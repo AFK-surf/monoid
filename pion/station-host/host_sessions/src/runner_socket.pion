@@ -101,6 +101,8 @@ fn RunnerSocket::leave(self : RunnerSocket, w : World) -> Unit {
   let _ = self.send(RunnerCommand::{op:"leave",signal:None,group:None}.to_json()+"\n")
   self.reactor.close(w)
   tcp_close(w,self.fd)
+  // (its exit is not waited for: its handle let go too)
+  if self.exit_handle >= 0 { tcp_close(w,self.exit_handle) }
 }
 
 fn RunnerSocket::close(self : RunnerSocket, w : World) -> Unit {

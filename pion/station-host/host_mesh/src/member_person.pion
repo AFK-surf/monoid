@@ -11,7 +11,10 @@ import "station_rules_bridge"
 
 let BROUGHT_MOST : Int = 64
 
-fn personal_role(store : station_cloud::CloudStore, state : lock::LockState, viewer : Viewer, named : String, hello : Option[base_codec::Json], secs : Int64) -> Result[String,(String,String)] {
+// Whether a hello's own lock was kept anew (the doors it binds are then checked again).
+struct PersonKept { mut anew : Bool }
+
+fn personal_role(store : station_cloud::CloudStore, state : lock::LockState, viewer : Viewer, named : String, hello : Option[base_codec::Json], kept : PersonKept, secs : Int64) -> Result[String,(String,String)] {
   let refused = fn(why : String) -> Result[String,(String,String)] { Err((why,"lock_unconfirmed")) }
   let pin = match state.persons.get(viewer.sub) { Some(p) => p; None => return refused("this device goes by its person's own lock in this workspace, and it brought none") }
   let combined : Array[form::Json] = []
@@ -38,12 +41,15 @@ fn personal_role(store : station_cloud::CloudStore, state : lock::LockState, vie
     Ok((_,role,_)) => {
       if brought {
         let before = store.person_chains
-        let kept : Array[(String,Array[form::Json])] = []
-        for kv in before { if kv.0 != pin { kept.push(kv) } }
-        kept.push((pin,chosen))
-        store.set_person_chains(kept)
-        // (not kept on disk: let in all the same as this hello, the next brings it again)
-        match store.save_person_chains() { Err(_) => store.set_person_chains(before); Ok(_) => () }
+        let chains : Array[(String,Array[form::Json])] = []
+        for kv in before { if kv.0 != pin { chains.push(kv) } }
+        chains.push((pin,chosen))
+        store.set_person_chains(chains)
+        // (not kept on disk: nobody let in by it, as what it says, a device taken off, would be lost)
+        match store.save_person_chains() {
+          Err(_) => { store.set_person_chains(before); return refused("its person's own lock could not be kept on this station; try again shortly") }
+          Ok(_) => kept.anew = true
+        }
       }
       Ok(if rank(role) < rank(named) { role } else { named })
     }

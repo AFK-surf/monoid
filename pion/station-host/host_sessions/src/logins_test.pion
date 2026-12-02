@@ -25,8 +25,13 @@ test "an ended login's record keeps no page, code or output; its cards closed on
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.run("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, card TEXT)", [])
   let _ = db.run("CREATE TABLE closed_cards (thread INTEGER, n INTEGER, viewer TEXT, at INTEGER, PRIMARY KEY(thread,n,viewer))", [])
-  let _ = db.run("INSERT INTO entries VALUES (1,1,'message','agent','s1','{\"type\":\"login\",\"login\":\"lg1\"}'),(2,1,'message','agent','s2','{\"type\":\"login\",\"login\":\"lg10\"}'),(3,1,'message','person','p','{\"type\":\"login\",\"login\":\"lg1\"}')", [])
-  debug_assert(close_login_cards(db, "lg1", 5L) == ["s1"], "the agent's card of that login alone")
-  debug_assert(close_login_cards(db, "lg1", 6L).length() == 0, "closed once")
+  let _ = db.run("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT)", [])
+  let _ = db.run("INSERT INTO sessions VALUES ('s1',NULL),('s2','w1'),('s3','w2'),('s4','w1')", [])
+  let _ = db.run("INSERT INTO entries VALUES (1,1,'message','agent','s1','{\"type\":\"login\",\"login\":\"lg1\"}'),(2,1,'message','agent','s2','{\"type\":\"login\",\"login\":\"lg10\"}'),(3,1,'message','person','p','{\"type\":\"login\",\"login\":\"lg1\"}'),(4,1,'message','agent','s3','{\"type\":\"login\",\"login\":\"lg1\"}'),(5,1,'message','agent','s4','{\"type\":\"login\",\"login\":\"lg1\"}')", [])
+  debug_assert(close_login_cards(db, "lg%", 5L, "w1", "w1", "").length() == 0 && close_login_cards(db, "lg_", 5L, "w1", "w1", "").length() == 0, "no wildcard: an id is letters and digits")
+  debug_assert(close_login_cards(db, "lg1", 5L, "w1", "w1", "s4") == ["s4"], "a session's own card alone where one is named")
+  debug_assert(close_login_cards(db, "lg1", 5L, "w1", "w1", "") == ["s1"], "the agents' cards of that login in its workspace (the home's, sessions naming none), never another workspace's")
+  debug_assert(close_login_cards(db, "lg1", 6L, "w1", "w1", "").length() == 0, "closed once")
+  debug_assert(close_login_cards(db, "lg1", 6L, "w2", "w1", "") == ["s3"], "another workspace's, by its own")
   db.close()
 }

@@ -12,15 +12,19 @@ let STREAM_BEHIND : Int = 4194304
 struct MemberStream {
   conn : Int64
   sid : Int64
+  // Whom it was opened for (`viewer_key`).
+  key : String
   mut queue : Array[Bytes]
   mut queued : Int
   mut writing : Bool
   mut ending : Bool
 }
 
-// Its head and first part: the request (`token`) answered as it goes from here.
-pub fn MemberAsk::stream(self : MemberAsk, status : Int, content_type : String, first : String) -> Bool {
-  let message = PlaneMessage::Streamed(self.token,status,content_type,first)
+// Its head (`headers`, the content type among them) and first part: the request (`token`) answered as it goes from here.
+pub fn MemberAsk::stream(self : MemberAsk, status : Int, headers : Array[(String,String)], first : String) -> Bool {
+  let fields : Array[(String,base_codec::Json)] = []
+  for h in headers { let (k,v) = h; fields.push((k,base_codec::json_str(v))) }
+  let message = PlaneMessage::Streamed(self.token,status,base_codec::json_stringify(base_codec::json_obj(fields)),first)
   self.inbox.input.send(move message)
 }
 
@@ -30,12 +34,14 @@ pub fn MemberAsk::more(self : MemberAsk, text : String, end : Bool) -> Bool {
   self.inbox.input.send(move message)
 }
 
-fn Plane::stream_open(self : Plane, token : Int64, status : Int, content_type : String, first : String) -> Unit {
+fn Plane::stream_open(self : Plane, token : Int64, status : Int, headers : String, first : String) -> Unit {
   let asked = match self.members.asked.get(token) { Some(a) => a; None => { self.stream_gone(token); return } }
   let _ = self.members.asked.remove(token)
   if !self.members.doors.contains(asked.conn) { self.stream_gone(token); return }
-  let head = mesh_wire::encode_line(base_codec::json_obj([("status",base_codec::json_int(status)),("headers",base_codec::json_obj([("content-type",base_codec::json_str(content_type)),("cache-control",base_codec::json_str("no-cache"))]))]))
-  self.members.streams.set(token,MemberStream::{conn:asked.conn,sid:asked.stream,queue:[],queued:0,writing:false,ending:false})
+  let head = mesh_wire::encode_line(base_codec::json_obj([("status",base_codec::json_int(status)),("headers",match base_codec::json_parse(headers) { Ok(Obj(f)) => base_codec::json_obj(f); _ => base_codec::json_obj([]) })]))
+  self.members.streams.set(token,MemberStream::{conn:asked.conn,sid:asked.stream,key:asked.key,queue:[],queued:0,writing:false,ending:false})
+  // (its viewer changed between the request and its answer: ended at once)
+  match self.members.doors.get(asked.conn) { Some(door) => self.streams_held(door); None => () }
   self.stream_push(token,station_common::bytes_concat_all([head,first.to_bytes()]),false)
 }
 
@@ -52,8 +58,7 @@ fn Plane::stream_push(self : Plane, token : Int64, part : Bytes, end : Bool) -> 
   }
   if end { st.ending = true }
   if st.queued > STREAM_BEHIND {
-    let _ = self.issue(mesh_door::direct_istream_reset(st.sid,0))
-    self.stream_gone(token)
+    self.stream_cut(token,st)
     return
   }
   self.stream_next(token)
@@ -85,6 +90,23 @@ fn Plane::stream_written(self : Plane, door : Door, token : Int64, ok : Bool) ->
     return
   }
   self.stream_next(token)
+}
+
+// A streamed answer ended from here: its stream reset, its place among its door's requests let go, its part told.
+fn Plane::stream_cut(self : Plane, token : Int64, st : MemberStream) -> Unit {
+  let _ = self.issue(mesh_door::direct_istream_reset(st.sid,0))
+  match self.members.doors.get(st.conn) { Some(d) => d.state.finish_request_stream(st.sid); None => () }
+  self.stream_gone(token)
+}
+
+// A door's member as they are now: what was told as it goes to whom they were before (another workspace, role or
+// person, or let go of) ends with nothing more of it sent.
+fn Plane::streams_held(self : Plane, door : Door) -> Unit {
+  let key = match door.viewer { Some(v) => viewer_key(v); None => "" }
+  for token in self.members.streams.keys() {
+    let st = match self.members.streams.get(token) { Some(s) => s; None => continue }
+    if st.conn == door.conn && st.key != key { self.stream_cut(token,st) }
+  }
 }
 
 // A streamed answer gone: the part that serves it told, so it tells it no more.

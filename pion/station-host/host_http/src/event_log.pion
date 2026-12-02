@@ -60,7 +60,8 @@ pub fn EventLog::from_kept(kept : base_codec::Json, now : Int64) -> Result[Event
     let at = match base_codec::json_get(e,"at") { Some(Num(a,_)) => a.to_int64(); _ => return Err("not a log") }
     let of = match base_codec::json_get(e,"of") { Some(Str(o)) => Some(o); _ => None }
     last = n
-    let logged = Logged::{n:n,to:base_codec::json_get(e,"to").unwrap_or(base_codec::json_obj([])),text:text,at:at,of:of}
+    // (one without whom it is for is for nobody)
+    let logged = Logged::{n:n,to:base_codec::json_get(e,"to").unwrap_or(base_codec::json_null()),text:text,at:at,of:of}
     log.kept.push(logged)
     log.bytes += text.length()
     match of { Some(o) => log.latest.set(o,logged); None => () }

@@ -93,9 +93,12 @@ fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk) -> Unit {
   first.write_string("retry: 3000\n\n")
   let resumes = match since { Some(s) => self.log.seq_of(s).is_some(); None => false }
   match since { Some(_) if !resumes => first.write_string("event: missed\ndata: {}\n\n"); _ => () }
-  if resumes { for e in self.log.after(since.unwrap_or("")) { if self.reaches(ask.viewer,lang,e.to) { first.write_string(e.text) } } }
+  if resumes { for e in self.log.after(since.unwrap_or("")) { if self.replays(ask.viewer,lang,e) { first.write_string(e.text) } } }
   first.write_string("id: " + self.log.at() + "\n\n")
-  if !ask.stream(200,"text/event-stream",first.to_string()) { return }
+  // (resumed: where the log was as it joined, what the client goes on from, events.ts RESUMED and HEAD)
+  let headers = [("content-type","text/event-stream"),("cache-control","no-store")]
+  if resumes { headers.push(("stillfail-resumed","1")); headers.push(("stillfail-head",self.log.at())) }
+  if !ask.stream(200,headers,first.to_string()) { return }
   if self.clients.length() == 0 { self.next_ping = events_now() + PING_MS }
   self.clients.set(ask.token(),EventClient::{ask:ask,lang:lang})
   self.listened = events_now()
@@ -125,6 +128,15 @@ fn MemberEvents::tick(self : MemberEvents, now : Int64) -> Unit {
   if self.clients.length() == 0 || now < self.next_ping { return }
   self.next_ping = now + PING_MS
   for token in self.clients.keys() { let _ = self.clients[token].ask.more(": keepalive\n\n",false) }
+}
+
+// Whether what was told is told again to a stream coming back: as `reaches` says, and, what the process before told
+// to no workspace in particular (Node's to every member who is not read-only, a login's page among it), only where
+// it says nothing but that something changed (`data: {}`).
+fn MemberEvents::replays(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, e : host_http::Logged) -> Bool {
+  if !self.reaches(viewer,lang,e.to) { return false }
+  let scoped = match e.to { Obj(f) => { let mut any = false; for kv in f { if kv.0 == "workspace" || kv.0 == "sees" || kv.0 == "viewer" { any = true } }; any }; _ => false }
+  scoped || e.text.contains("\ndata: {}\n")
 }
 
 // Whether a viewer sees the chats of `ws` (rows.ts `sees`: none is the home's).

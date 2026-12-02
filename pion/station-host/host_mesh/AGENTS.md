@@ -41,7 +41,7 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
   hello's `lock.person`, kept once brought). A pending lock file that cannot be read counts as one named. Admitted
   requests go to the part registered with `PlaneInbox::members` as a `MemberNote::Asked` carrying the `Viewer`; never
   trust a header or body for who asks. An answer told as it goes (an event stream) is `MemberAsk::stream` then
-  `more` (`src/member_stream.pion`), bounded behind its reader; its end is told back as `MemberNote::Gone`. The plane answers itself what its
+  `more` (`src/member_stream.pion`), bounded behind its reader and ended once its door's member is another (a renewal or check changing their workspace, role or person); its end is told back as `MemberNote::Gone`. The plane answers itself what its
   store holds: `GET/POST /lock` and `GET /workspaces`, `POST /workspaces/join` (`src/member_lock.pion`, the
   control plane's redemption fetched through the shell, never blocking the plane).
 - `src/peer_door.pion` is the agents' door's `/peer/<station>/<port>/…` (tools/http.ts): the door's thread sends the

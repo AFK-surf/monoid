@@ -126,6 +126,23 @@ fn take_up_left(w : World, db : sql_db::Db, owner : TurnOwner, keep : Int64) -> 
   for id in left { if held.contains(id) { owner.left.set(id,until) } else { end_left(w,runners,id) } }
 }
 
+// Whether the agent a runner left by the process before keeps runs as this session's would now: in its directory,
+// on the same account (its profile's home, its token or key, its endpoint). One that cannot be told is not taken up.
+fn runs_as(w : World, runners : String, id : String, spec : station_drivers::DriverLaunchSpec) -> Bool {
+  let info = match disk_json(w,runners + "/" + id + ".json") { Ok(j) => j; Err(_) => return false }
+  let pid = match prop(info,"pid") { Num(n,_) if n.to_int() > 1 => n.to_int(); _ => return false }
+  match station_sys::readlink("/proc/" + pid.to_string() + "/cwd") { Some(cwd) if cwd == spec.cwd => (); _ => return false }
+  let env = match station_sys::read_file_strict("/proc/" + pid.to_string() + "/environ") { Ok(b) => b.to_string().split("\u{0}"); Err(_) => return false }
+  for k in ["CLAUDE_CONFIG_DIR","CLAUDE_CODE_OAUTH_TOKEN","ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL"] {
+    let mut wanted = ""
+    for pair in spec.env { let (key,v) = pair; if key == k { wanted = v } }
+    let mut has = ""
+    for e in env { if e.starts_with(k + "=") { has = e.slice(k.length()+1,e.length()) } }
+    if wanted != has { return false }
+  }
+  true
+}
+
 // A runner left by the process before that nothing took up: ended with its agent.
 fn end_left(w : World, runners : String, id : String) -> Unit {
   let info = match disk_json(w,runners + "/" + id + ".json") { Ok(j) => j; Err(_) => return }
@@ -167,7 +184,10 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   owner.warm.set(key,slot)
   let runners = station_drivers::runners_dir(owner.data,"/")
   let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude,key)
-  let left = left_runner(w,runners,id,previous.is_none())
+  let left = match left_runner(w,runners,id,previous.is_none()) {
+    Some((socket,pid)) => if runs_as(w,runners,id,spec) { Some((socket,pid)) } else { end_left(w,runners,id); None }
+    None => None
+  }
   let _ = owner.left.remove(id)
   let argv = [binary,"--dir",runners,"--id",id,"--cwd",spec.cwd,"--",spec.program]
   for arg in spec.args { argv.push(arg) }

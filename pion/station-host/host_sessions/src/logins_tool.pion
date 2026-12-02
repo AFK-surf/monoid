@@ -103,7 +103,12 @@ fn Remoting::login_tool(self : Remoting, session : String, workspace : Option[St
   let starter = login_starter(self.db,session,home)
   let station = field(args,"station").trim()
   if station == "" {
-    self.logins.act(args,starter,None,fn(_ : String) -> Bool { true },done)
+    // (a login of this station's agents of the same workspace: never another workspace's, nor one another station's
+    // agent started here)
+    let ws = starter.workspace
+    self.logins.act(args,starter,None,fn(id : String) -> Bool {
+      !self.logins.peers.contains(id) && match self.logins.manager.get(id) { Some(v) => station_common::opt_str_eq(v.workspace,ws); None => false }
+    },done)
     self.logins_said()
     return
   }
@@ -118,7 +123,15 @@ fn Remoting::login_tool(self : Remoting, session : String, workspace : Option[St
   ])
   self.ask(if ws != "" { Some(ws) } else { None },peer,request,None,fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
     match r {
-      Ok(a) => match base_codec::json_get(a.json(),"text") { Some(Str(t)) => done(Ok(t)); _ => done(Err(station + " gave no answer")) }
+      Ok(a) => match base_codec::json_get(a.json(),"text") {
+        Some(Str(t)) => {
+          // (what it is told of later comes from that station alone, for this session: `login.told`)
+          let first = match t.index_of("\n") { -1 => t; at => t.slice(0,at) }
+          match base_codec::json_parse(first) { Ok(head) if is_login_id(field(head,"id")) => self.logins.sent.set(field(head,"id"),LoginPeer::{station:peer,workspace:ws,session:session}); _ => () }
+          done(Ok(t))
+        }
+        _ => done(Err(station + " gave no answer"))
+      }
       Err(e) => done(Err(if e.contains("unknown method") || e.contains("no such method") { station + " runs a still.fail that cannot be logged in from another station yet: update it, or log in on it from a chat of its own" } else { e }))
     }
   })
@@ -137,10 +150,11 @@ fn Remoting::login_request(self : Remoting, req : host_mesh::PeerRequest, reques
   let session = field(request,"session")
   if req.method() == "login.call" {
     let by = prop(request,"by")
-    let starter = station_devices::LoginStarter::{by:station_devices::LoginPerson::{email:field(by,"email"),name:field(by,"name")},workspace:optional(req.workspace),chat:None,chat_title:optional(field(request,"chatTitle"))}
+    // (its chat named by the station and session it came from: one of another's never answers it, nor shares its login)
+    let starter = station_devices::LoginStarter::{by:station_devices::LoginPerson::{email:field(by,"email"),name:field(by,"name")},workspace:optional(req.workspace),chat:Some("peer:" + req.peer + ":" + session),chat_title:optional(field(request,"chatTitle"))}
     let args = match prop(request,"args") { Obj(fs) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
     let peer = LoginPeer::{station:req.peer,workspace:req.workspace,session:session}
-    self.logins.act(args,starter,Some(peer),fn(id : String) -> Bool { match self.logins.peers.get(id) { Some(p) => p.station == req.peer && p.workspace == req.workspace; None => false } },fn(r : Result[String,String]) -> Unit {
+    self.logins.act(args,starter,Some(peer),fn(id : String) -> Bool { match self.logins.peers.get(id) { Some(p) => p.station == req.peer && p.workspace == req.workspace && p.session == session; None => false } },fn(r : Result[String,String]) -> Unit {
       req.answer(match r { Ok(t) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("text",base_codec::json_str(t))]),None)); Err(e) => Err(e) })
     })
     self.logins_said()
@@ -148,9 +162,15 @@ fn Remoting::login_request(self : Remoting, req : host_mesh::PeerRequest, reques
   }
   if req.method() == "login.told" {
     let text = field(request,"text")
+    let login = field(request,"login")
+    // (only of a login this station's agent asked that station for, in that workspace, still waited on)
+    let ours = match self.logins.sent.get(login) { Some(p) => p.station == req.peer && p.workspace == req.workspace && p.session == session; None => false }
     let known = match self.db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(ws,?2)=?3",[base_codec::json_str(session),base_codec::json_str(home_of(self.data).unwrap_or("")),base_codec::json_str(req.workspace)]) { Ok(Some(_)) => true; _ => false }
-    if !known || text == "" { req.answer(Err("no such session")); return }
-    if prop(request,"ended") is Bool(true) && field(request,"login") != "" { let _ = close_login_cards(self.db,field(request,"login"),login_now()) }
+    if !ours || !known || text == "" { req.answer(Err("no such login of this station's")); return }
+    if prop(request,"ended") is Bool(true) {
+      let _ = self.logins.sent.remove(login)
+      let _ = close_login_cards(self.db,login,login_now(),req.workspace,home_of(self.data).unwrap_or(""),session)
+    }
     self.notify(session,text)
     req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]),None)))
     return
@@ -163,9 +183,9 @@ fn Remoting::login_request(self : Remoting, req : host_mesh::PeerRequest, reques
 fn Remoting::logins_said(self : Remoting) -> Unit {
   for t in self.logins.take_tells() {
     match t {
-      Here(chat,id,ended,text) => {
+      Here(chat,id,ended,text,ws) => {
         let sessions : Array[String] = if chat != "" { [chat] } else { [] }
-        if ended { for s in close_login_cards(self.db,id,login_now()) { if !sessions.contains(s) { sessions.push(s) } } }
+        if ended { for s in close_login_cards(self.db,id,login_now(),ws,home_of(self.data).unwrap_or(""),"") { if !sessions.contains(s) { sessions.push(s) } } }
         for s in sessions { self.notify(s,text) }
       }
       There(p,id,ended,text) => {
@@ -182,7 +202,7 @@ fn Remoting::logins_said(self : Remoting) -> Unit {
 // A member's request of the machine's logins (api/routes/logins.ts): those of their workspace; a read-only member
 // sees how they stand only.
 fn Remoting::login_route(self : Remoting, ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
-  if !path.starts_with("/machine-logins") { return None }
+  if path != "/machine-logins" && !path.starts_with("/machine-logins/") { return None }
   let viewer = ask.viewer
   let inws = station_devices::InWorkspace::{workspace:viewer.workspace,home:viewer.home}
   let shown = fn(v : station_devices::LoginView) -> base_codec::Json { login_json(if viewer.read_only() { station_devices::login_limited(v) } else { v },false) }

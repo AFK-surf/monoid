@@ -45,7 +45,7 @@ fn stored_job(r : station_store::JobRecord) -> station_jobs::JobRecord {
   let int = fn(v : Option[Int64]) -> Option[Int] { match v { Some(n) => Some(n.to_int()); None => None } }
   station_jobs::JobRecord::{
     id:r.id,session:r.session_key,name:r.name,command:r.command,cwd:r.cwd,port:int(r.port),token:r.token,
-    state:station_jobs::job_state_from_str(r.state),pgid:int(r.pgid),start_time_ms:None,exit_code:int(r.exit_code),
+    state:station_jobs::job_state_from_str(r.state),pgid:int(r.pgid),start_time_ms:match r.ran_at { Some(t) => Some(t); None => Some(r.started_at) },exit_code:int(r.exit_code),
     started_at:r.started_at,ended_at:r.ended_at,restarts:r.restarts.to_int(),log_path:r.log,watch:r.watch,
     queued:r.queued.unwrap_or(0L) != 0L,screen:r.screen.unwrap_or(0L) != 0L,small:r.small.unwrap_or(0L) != 0L,ran_at:r.ran_at,
     notices:[],next_restart_at:None,stop_deadline_at:None,
