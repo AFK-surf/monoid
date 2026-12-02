@@ -117,3 +117,46 @@ test "a wide page's edge swipe goes back past back_far, short of a third of its 
     assert_eq(nav.depth(), depth, msg="\{dx} across a page 900 wide")
   }
 }
+
+///|
+test "two stacks side by side, one saying its page holds back itself: its edge's swipe goes nowhere, the other's still goes back" {
+  let held = Nav::new("a")
+  held.push("b")
+  held.settle()
+  held.finger.set(0.0)
+  held.set_back_held(Some(fn() { true }))
+  let free = Nav::new("a")
+  free.push("b")
+  free.settle()
+  free.finger.set(0.0)
+  let t = Tester::new(fn(_c) {  }, w=800.0, h=400.0, platform=1)
+  set_view_app(fn(root) {
+    for each in [(held, 100.0), (free, 450.0)] {
+      let (nav, left) = each
+      root.box(fn(h) {
+        h.over(Is(true)).offset(Is((left, 0.0))) |> ignore
+        h.box(fn(m) {
+          m.width(Is(Some(300.0))).height(Is(Some(300.0))) |> ignore
+          nav.backs_over(m, nav.pages[1].serial, 20.0, fn() {  })
+        })
+        |> ignore
+      })
+      |> ignore
+    }
+  })
+  t.draw()
+  for left in [100.0, 450.0] {
+    t.touch(0, left + 5.0, 50.0)
+    t.advance(input_step_ms)
+    for x in [20.0, 60.0, 100.0, 140.0, 180.0] {
+      t.touch(1, left + x, 50.0)
+      t.advance(input_step_ms)
+    }
+    t.advance(input_step_ms * 20.0)
+    t.touch(2, left + 180.0, 50.0)
+    t.run_for(move_most_ms)
+  }
+  assert_eq(held.depth(), 2)
+  assert_eq(free.depth(), 1)
+  held.set_back_held(None)
+}

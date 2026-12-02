@@ -1515,6 +1515,8 @@ pub fn new_nav() -> @ui.Nav[Page] {
   )
   nav.set_shelf_kind_filter(Some(shelf_kind_allowed))
   nav.set_shelf_serial_guard(Some(shelf_entry_identity_valid))
+  // (a page holding back while its changes are not saved: hold_back)
+  nav.set_back_held(Some(back_held_now))
   nav
 }
 
@@ -1662,6 +1664,7 @@ pub let restart_interrupted_gone : @sf.LiveMap[String, Bool] = @sf.LiveMap::new(
 /// As at the start: Home alone on the stack, nothing chosen here yet, nothing said, no page left (the app's reset; a
 /// toast's count goes on, as before it was here).
 pub fn reset() -> Unit {
+  back_hold_reset()
   restart_interrupted_gone.clear()
   workspace_stations_known.clear()
   workspaces_made.val = None

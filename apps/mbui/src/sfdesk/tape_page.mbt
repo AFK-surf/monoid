@@ -498,9 +498,9 @@ fn tape_made(
       })
     // (by its station, skill and the part first shown: another's another page)
     Setting(MemoryDoc(address, skill, at)) =>
-      made("memory-doc/" + address + "/" + skill + "/" + at.to_string(), fn(p, core, here, _stint, told, _acts) {
+      made("memory-doc/" + address + "/" + skill + "/" + at.to_string(), fn(p, core, here, _stint, told, acts) {
         context_node(p)
-        @sfpages.memory_doc_node(p, core, here, address, skill, at, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width~)
+        @sfpages.memory_doc_node(p, core, here, address, skill, at, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width~, bar_actions=acts)
       })
     Setting(AutoPolicy(st)) =>
       made("auto-policy/" + st, fn(p, core, here, _stint, told, _acts) {

@@ -754,6 +754,9 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   st_made.core.api.hooks.on_git_identity_changed = Some(fn(email : String, workspace : String) -> Unit {
     let _ = st_made.sessions_host.refresh_member_git_identity(ctx, st_made, email, workspace)
   })
+  st_made.core.api.hooks.on_memory_edit = Some(fn(ws : String, body : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+    st_made.memory_sync.edit(st_made.core, ctx.cloud, ws, body)
+  })
   control_plane_wire_mcp(ctx, st_made)
   // P0-B: True async deferred cross-station `chat_post` (with or without attachments) over
   // `PEER_BYTES_ALPN` (`connect.call upload` -> `connect.call post`), preserving exact file
