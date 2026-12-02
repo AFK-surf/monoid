@@ -3469,7 +3469,6 @@ let zh : Map[String, String] = {
   "web-pages.slackApp.useThis": "使用此项",
   "web-pages.stationUpdates.app": "当前客户端",
   "web-pages.stationUpdates.updateAll": "全部更新",
-  "web-pages.stationUpdates.updateAllStations": "更新全部 Station",
   "web-pages.stations.agentEnv": "Agent 环境变量",
   "web-pages.stations.agentEnvLead": "此 station 启动的 agent、登录和任务都会加载这些变量，常用于设置 HTTP 代理。每行一个「变量名=值」，可直接粘贴 .env 内容，打码的值保持原样即不修改。Profile 中的同名变量优先。保存后，空闲的 agent 进程会重新启动，运行中的在本轮结束后生效。",
   "web-pages.stations.copies.acceptOthers": "允许替其他 Station 存备份",

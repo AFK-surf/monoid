@@ -33,6 +33,21 @@ pub fn station_updates_dialog(src : @sfbase.Source, core : Core, ws : String) ->
       flag(Some(it), "canUpdate") && !is_doing(core, ["software.update"], [("station", station), ("id", "station")])
     })
   }
+  let app_queued = @signals.signal(false)
+  let app_has_action = fn() {
+    match @sfbase.update_as_row() {
+      Some((_, _, action)) => action != ""
+      None => false
+    }
+  }
+  let app_actionable = fn() { !app_queued.get() && !@sfbase.update.checking.get() && app_has_action() }
+  let run_app = fn() {
+    if @sfbase.stale_build_now() {
+      @sfbase.stale_build_action(src)
+    } else {
+      @sfbase.update_go(src)
+    }
+  }
   // (更新 where the app's own is among them, else the core's Station 更新)
   let title = fn() {
     if @sfbase.update_as_row() is Some(_) {
@@ -67,20 +82,38 @@ pub fn station_updates_dialog(src : @sfbase.Source, core : Core, ws : String) ->
     foot=fn(f, _) {
       @sf.button_node(
         f,
+        fn() { @sf.t("web-pages.stationUpdates.updateAll") },
         fn() {
-          if @sfbase.update_as_row() is Some(_) {
-            @sf.t("web-pages.stationUpdates.updateAllStations")
-          } else {
-            @sf.t("web-pages.stationUpdates.updateAll")
+          let stations = updatable()
+          let do_app = app_actionable()
+          if stations.is_empty() {
+            if do_app {
+              run_app()
+            }
+            return
           }
-        },
-        fn() {
-          for it in updatable() {
-            software_call(core, text(Some(it), "station"), "software.update", [("id", str("station"))])
+          if do_app {
+            app_queued.set(true)
+            let left = Ref(stations.length())
+            for it in stations {
+              software_call(core, text(Some(it), "station"), "software.update", [("id", str("station"))], after=fn() {
+                left.val -= 1
+                if left.val == 0 {
+                  app_queued.set(false)
+                  if app_has_action() {
+                    run_app()
+                  }
+                }
+              })
+            }
+          } else {
+            for it in stations {
+              software_call(core, text(Some(it), "station"), "software.update", [("id", str("station"))])
+            }
           }
         },
         tone=Primary,
-        disabled=fn() { updatable().is_empty() },
+        disabled=fn() { updatable().is_empty() && !app_actionable() },
       )
       |> ignore
     },

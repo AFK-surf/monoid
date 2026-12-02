@@ -172,19 +172,53 @@ test "全部更新 updates every updatable station at once, skips those already 
 }
 
 ///|
-test "combined app and station dialog labels the footer button 更新全部 Station and does not restart the app" {
+test "combined app and station dialog updates stations first and only triggers app update after all station calls settle" {
+  new_run()
+  let base = fixture("station-updates-app")
   let calls : Array[Made] = []
-  let t = wide_tester(calls, mode="home-station-updates-app", before=fn(_) { @sffixture.fixture_update("0.1.5640") })
+  let in_flight : @signals.Signal[Array[Json]] = @signals.signal([])
+  let src : @sfbase.Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "doing" {
+        let cur = in_flight.get()
+        { value: Some({ "doing": Json::array(cur) }), error: None, version: cur.length() }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+    call: fn(name, params, done) {
+      calls.push({ name, params, bytes: None, done })
+      if name == "software.update" {
+        let next = in_flight.get().copy()
+        next.push({ "call": Json::string(name), "params": params, "stage": Json::string("running") })
+        in_flight.set(next)
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  open_fixture_over("station-updates-app", src)
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.frame()
+  t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-beta-0.1.5640.apk\",\"away\":false}")
   t.run_for(@ui.move_most_ms)
-  let key = t.query(Button, label="有新版本 0.1.5640").unwrap()
-  let (kx, ky, kw, kh) = key.rect
-  t.tap(kx + kw / 2.0, ky + kh / 2.0)
-  t.run_for(@ui.move_most_ms)
-  assert_true(t.query(Button, label="全部更新") is None)
-  assert_true(t.query(Button, label="更新全部 Station") is Some(_))
-  t.click(Button, label="更新全部 Station")
+  let btn = t.query(Button, label="全部更新")
+  assert_true(btn is Some(_), msg=t.semantics_dump())
+  assert_true(!btn.unwrap().disabled)
+  t.click(Button, label="全部更新")
   t.frame()
   let asked = calls.filter(fn(c) { c.name == "software.update" })
   assert_eq(asked.length(), 2)
-  assert_true(!t.update_asked().contains("apply"))
+  // (app restart must not run while station update calls are still in flight, and the button disables)
+  assert_true(!t.update_asked().contains("apply"), msg="\{Repr(t.update_asked())}")
+  assert_true(t.query(Button, label="全部更新").unwrap().disabled)
+  // (first station settles: still waiting for the second)
+  (asked[0].done)(Ok(Json::object({})))
+  t.frame()
+  assert_true(!t.update_asked().contains("apply"), msg="\{Repr(t.update_asked())}")
+  // (second station settles — even with an error — so app update now fires)
+  (asked[1].done)(Err("timeout"))
+  t.frame()
+  assert_true(t.update_asked().contains("apply"), msg="\{Repr(t.update_asked())}")
 }

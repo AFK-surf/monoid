@@ -3500,7 +3500,6 @@ let en : Map[String, String] = {
   "web-pages.slackApp.useThis": "Use this account",
   "web-pages.stationUpdates.app": "This app",
   "web-pages.stationUpdates.updateAll": "Update all",
-  "web-pages.stationUpdates.updateAllStations": "Update all stations",
   "web-pages.stations.agentEnv": "Agent environment variables",
   "web-pages.stations.agentEnvLead": "Agents, logins and tasks started by this station load these variables, commonly to set an HTTP proxy. One NAME=value per line; you can paste a .env file. Leave a masked value as it is to keep it. A Profile's variable of the same name takes precedence. After saving, idle agent processes restart; running ones pick up the change after their current turn.",
   "web-pages.stations.copies.acceptOthers": "Store backups for other stations",
