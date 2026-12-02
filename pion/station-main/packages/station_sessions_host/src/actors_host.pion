@@ -48,6 +48,7 @@ pub struct ActorsHost {
   pub timers : Map[Int, PendingTimer]
   pub posted_counts : Map[String, Int]
   pub mut on_changes : Option[(Array[base_codec::Json]) -> Unit]
+  pub mut on_actor_turn_change : Option[(String, Option[String], Option[String]) -> Unit]
   pub mut on_close_db : Option[() -> Unit]
   pub mut on_fail_stop : Option[(Int) -> Unit]
   pub mut on_agent_frame : Option[(SaidFrame) -> Unit]
@@ -97,6 +98,7 @@ pub fn ActorsHost::new(transport : WorkerTransport, now_fn : () -> Int64) -> Act
     timers: Map::new(),
     posted_counts: Map::new(),
     on_changes: None,
+    on_actor_turn_change: None,
     on_close_db: None,
     on_fail_stop: None,
     on_agent_frame: None,

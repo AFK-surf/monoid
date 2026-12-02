@@ -1898,3 +1898,31 @@ test "slack_stands_text cuts words over 500 code points to 499 and an ellipsis" 
     assert_eq_str(ascii_499, "🔔 Needs you: " + stands_repeat(unit, 499), "499 " + unit)
   }
 }
+
+test "cmft_v2: comma_connect_url preserves ws:// and defer_connected_metadata avoids default metadata race" {
+  let u_ws = comma_connect_url("ws://127.0.0.1:4474/ignored?x=1", "dev", Some("ws-1"), "linux", "x64")
+  assert_eq_str(u_ws, "ws://127.0.0.1:4474/v1/connect?name=dev&stillfail_workspace=ws-1&os=linux&arch=x64", "ws scheme preserved")
+
+  let mock = MockNet::new(i64(2000))
+  let tr = mock.transport()
+  let c = CommaConnector::new("c1", "http://127.0.0.1:4474", "tok", "mac", "inst1", workspace=Some("ws-1"))
+  c.defer_connected_metadata = true
+  let _ = c.connect(tr)
+  let step = c.handle_frame(tr, WsFrame::Text("{\"type\":\"connected\",\"device_id\":\"d1\"}"))
+  match step {
+    CommaStep::Connected(did) => assert_eq_str(did, "d1", "connected device id")
+    _ => panic("expected CommaStep::Connected")
+  }
+  // With defer_connected_metadata=true, handle_frame emits task.hello ONLY (never empty default metadata).
+  assert_eq_str(mock.ws_sent.length().to_string(), "1", "only task.hello sent before on_comma_connected")
+  let cfg = CommaCapabilitiesConfig::default()
+  cfg.cmft_v2 = true
+  cfg.session_scoped_mcp = true
+  c.set_capabilities_config(cfg)
+  debug_assert(c.send_metadata(tr, force=false), "first metadata push after connected sends")
+  assert_eq_str(mock.ws_sent.length().to_string(), "2", "one authoritative metadata frame sent")
+  debug_assert(!c.send_metadata(tr, force=false), "duplicate unchanged metadata suppressed")
+  // Reconnect resets last_metadata_json so the same caps push cleanly once again.
+  let _ = c.handle_frame(tr, WsFrame::Text("{\"type\":\"connected\",\"device_id\":\"d1\"}"))
+  debug_assert(c.send_metadata(tr, force=false), "reconnect pushes metadata cleanly once")
+}

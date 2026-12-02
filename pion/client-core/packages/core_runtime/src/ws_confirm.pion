@@ -268,6 +268,9 @@ fn trigger_workspace_confirm_fetch(sess : RuntimeSession, ws_id : String) -> Uni
                     // (a new chat's page and a model control read the stations: `choose.ts`)
                     emit_topic_refresh(sess, "newChat")
                     emit_topic_refresh(sess, "pick")
+                    // (the add-profile pages and the connect wizard read the workspace too: its role, its stations)
+                    emit_topic_refresh(sess, "profileFlow")
+                    emit_topic_refresh(sess, "connectFlow")
                     let _ = reconcile_station_autodial(sess)
                   }
                   Ok(false) => {

@@ -72,7 +72,14 @@ fn build_actor_dispatch_ports(
         let key = sh_arg_str(args, 0, actor_key)
         let running = sh_arg_bool(args, 1, false)
         match sdb.set_session_running(key, running) {
-          Ok(changed) => reply(Ok(base_codec::json_bool(changed)))
+          Ok(changed) => {
+            if running {
+              control_plane_on_cmft_turn_started(st, key, host_shim::wall_ms())
+            } else {
+              control_plane_on_cmft_turn_ended(ctx, st, key, host_shim::wall_ms())
+            }
+            reply(Ok(base_codec::json_bool(changed)))
+          }
           Err(e) => reply(Err(station_sessions_host::RpcError::simple(e.message)))
         }
         return
@@ -134,7 +141,14 @@ fn build_actor_dispatch_ports(
         return true
       }
       if op == "maxNudges" {
-        reply(Ok(base_codec::json_int(2)))
+        let nudges = match st.core.store.require_open() {
+          Ok(sdb) => match cp_load_channel_session(sdb.db, actor_key) {
+            Some(row) if row.outbound_mode == "mcp_only" => 0
+            _ => 2
+          }
+          Err(_) => 2
+        }
+        reply(Ok(base_codec::json_int(nudges)))
         return true
       }
       if op == "canAuthRetry" {

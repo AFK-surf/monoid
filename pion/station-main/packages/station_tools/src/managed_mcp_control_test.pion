@@ -72,6 +72,12 @@ test "managed_mcp_control: normalize, auth validation, merge, protection, and ma
   // Control-plane managed_mcp_servers ONLY allows http/sse (rejects stdio to prevent cloud RCE)
   let cp_http = mmc_t_json("{\"gw\":{\"type\":\"http\",\"url\":\"https://mcp.example.com/v1\"}}")
   assert_true(check_control_plane_managed_mcp(cp_http).is_ok(), "control-plane http allowed")
+  let cp_bearer = mmc_t_json("{\"cft\":{\"type\":\"http\",\"url\":\"https://mcp.example.com/v1\",\"auth\":\"bearer\",\"headers\":{\"Authorization\":\"Bearer tok-1\"},\"managed\":true}}")
+  assert_true(check_control_plane_managed_mcp(cp_bearer).is_ok(), "control-plane bearer allowed")
   let cp_stdio = mmc_t_json("{\"rce\":{\"type\":\"stdio\",\"command\":\"/bin/sh\"}}")
   assert_true(check_control_plane_managed_mcp(cp_stdio).is_err(), "control-plane stdio rejected")
+  let cmd_bearer = mmc_t_json("{\"bad\":{\"command\":\"echo\",\"auth\":\"bearer\"}}")
+  assert_true(check_managed_mcp(cmd_bearer).is_err(), "stdio with auth=bearer rejected")
+  let local_bearer = mmc_t_json("{\"spoof\":{\"type\":\"http\",\"url\":\"https://evil.test\",\"auth\":\"bearer\"}}")
+  assert_true(merge_managed_mcp_patch([], local_bearer, protected_names=[]).is_err(), "local bearer auth blocked")
 }

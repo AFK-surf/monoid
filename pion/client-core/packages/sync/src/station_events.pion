@@ -880,7 +880,7 @@ pub fn StationEvents::set_on_overview_written(self : StationEvents, cb : (String
 
 /// The events of what a station holds in memory alone, taken by `on_memory_event` (`station/sync.ts` `#event`).
 fn is_memory_event(name : String) -> Bool {
-  name == "drive-transfers" || name == "screens" || name == "terminals"
+  name == "drive-transfers" || name == "screens" || name == "terminals" || name == "presets" || name == "stars"
 }
 
 pub fn StationEvents::set_on_workload_changed(self : StationEvents, cb : () -> Unit) -> Unit {

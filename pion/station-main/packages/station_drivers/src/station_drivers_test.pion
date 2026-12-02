@@ -1367,6 +1367,8 @@ test "wave17b3: Copilot chatModels includes models without policy (#9022)" {
   "{\"id\":\"claude-disabled\",\"policy\":{\"state\":\"disabled\"},\"capabilities\":{\"type\":\"chat\"}}," +
   "{\"id\":\"claude-unconfigured\",\"policy\":{\"state\":\"unconfigured\"},\"capabilities\":{\"type\":\"chat\"}}," +
   "{\"id\":\"empty-policy-obj\",\"policy\":{},\"capabilities\":{\"type\":\"chat\"}}," +
+  "{\"id\":\"gpt-4\",\"model_picker_enabled\":false,\"capabilities\":{\"type\":\"chat\"}}," +
+  "{\"id\":\"picker-on\",\"model_picker_enabled\":true,\"capabilities\":{\"type\":\"chat\"}}," +
   "{\"id\":\"embed-model\",\"capabilities\":{\"type\":\"embeddings\"}}" +
   "]}"
   let parsed = match json_parse_opt(payload) {
@@ -1374,10 +1376,11 @@ test "wave17b3: Copilot chatModels includes models without policy (#9022)" {
     None => panic("invalid test json")
   }
   let models = copilot_chat_models(parsed)
-  expect(models.length() == 3, "expected 3 usable chat models, got " + models.length().to_string())
+  expect(models.length() == 4, "expected 4 usable chat models, got " + models.length().to_string())
   expect(models[0] == "gemini-4-hydrogen", "missing policy included")
   expect(models[1] == "gpt-5-null-policy", "null policy included")
   expect(models[2] == "claude-enabled", "enabled policy included")
+  expect(models[3] == "picker-on", "picker-enabled model included, picker-disabled gpt-4 left out")
 }
 
 test "wave17b3: runner json sentinel removed last (#8954)" {
@@ -2439,7 +2442,8 @@ pub fn merge_agy_hooks_json(
 
 /// Extract usable chat model IDs from GitHub Copilot's model catalog JSON (`888341385d` #9022).
 /// GitHub omits `policy` for many available models (e.g. `gemini-4-hydrogen`); only a stated
-/// non-null `policy` whose `state` is not `"enabled"` excludes a chat model.
+/// non-null `policy` whose `state` is not `"enabled"` excludes a chat model, and so does
+/// `model_picker_enabled: false` (legacy snapshots and internal models the runtime refuses, #9889).
 pub fn copilot_chat_models(body : base_codec::Json) -> Array[String] {
   let data = match json_get_arr(body, "data") {
     Some(arr) => arr
@@ -2455,6 +2459,10 @@ pub fn copilot_chat_models(body : base_codec::Json) -> Array[String] {
     }
     if !policy_ok {
       continue
+    }
+    match base_codec::json_get(m, "model_picker_enabled") {
+      Some(base_codec::Json::Bool(false)) => continue
+      _ => ()
     }
     let is_chat = match base_codec::json_get(m, "capabilities") {
       Some(cap) => opt_str_eq(station_common::json_str_field(cap, "type"), Some("chat"))
@@ -3557,4 +3565,34 @@ pub fn is_credit_failure(text : String) -> Bool {
   let lower = station_common::ascii_lower(text)
   let words = split_word_tokens(lower)
   station_common::str_array_contains(words, "402") || any_contains(lower, credit_limit_phrases())
+}
+
+test "instructions: session_instructions injects extra_instructions for CMFT Router/Worker" {
+  let base_i = session_instructions(
+    "/tmp/ws",
+    None,
+    "/tmp/repos",
+    "/tmp/MEMORY.md",
+    "",
+    "",
+    "st-1",
+    false,
+    false,
+    "",
+  )
+  let with_extra = session_instructions(
+    "/tmp/ws",
+    None,
+    "/tmp/repos",
+    "/tmp/MEMORY.md",
+    "",
+    "",
+    "st-1",
+    false,
+    false,
+    "",
+    extra_instructions=Some("You are the CMFT Swarm Router for project alpha."),
+  )
+  expect(!base_i.contains("CMFT Swarm Router"), "base has no extra")
+  expect(with_extra.contains("You are the CMFT Swarm Router for project alpha."), "extra injected")
 }

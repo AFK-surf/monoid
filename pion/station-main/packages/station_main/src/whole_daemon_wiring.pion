@@ -818,6 +818,9 @@ pub fn wire_whole_core_runtime_hooks(
       core.agents.dynamic_tools_fn = fn() -> Array[station_tools::ToolDecl] {
         mmcp.exposed_tool_decls()
       }
+      core.agents.dynamic_tools_for_session_fn = Some(fn(skey : String) -> Array[station_tools::ToolDecl] {
+        mmcp.exposed_tool_decls_for_session(skey)
+      })
       core.agents.managed_mcp_config_raw_fn = fn() -> base_codec::Json {
         live_config_raw(core, ctx.cfg_raw)
       }

@@ -90,9 +90,14 @@ pub struct UpstreamTool {
 
 pub struct ExposedManagedTool {
   pub server : String
+  pub server_key : String
   pub original_name : String
   pub exported_name : String
   pub decl : station_tools::ToolDecl
+}
+
+fn session_mcp_store_key(session_key : String, name : String) -> String {
+  "\u{0000}" + session_key + "\u{0000}" + name
 }
 
 /// Byte-buffered SSE frame parser: preserves multi-byte UTF-8 sequences split across chunks
@@ -760,7 +765,9 @@ struct PendingStdioKill {
 
 struct ManagedServerState {
   id : Int
+  store_key : String
   name : String
+  session_key : Option[String]
   mut config_key : String
   mut cfg : station_tools::ManagedServerConfig
   mut status : String
@@ -832,6 +839,8 @@ pub struct ManagedMcpRuntime {
   pending_kills : Map[Int64, PendingStdioKill]
   delete_mux_calls : Map[Int64, Bool]
   mut exposed : Array[ExposedManagedTool]
+  session_exposed : Map[String, Array[ExposedManagedTool]]
+  session_shadowed : Map[String, Map[String, Bool]]
   pub mut sign_request_fn : Option[(String, String, String, Int64) -> Result[Array[(String, String)], String]]
 }
 
@@ -851,6 +860,8 @@ pub fn ManagedMcpRuntime::new(io : ManagedMcpIo) -> ManagedMcpRuntime {
     pending_kills: Map::new(),
     delete_mux_calls: Map::new(),
     exposed: [],
+    session_exposed: Map::new(),
+    session_shadowed: Map::new(),
     sign_request_fn: None,
   }
 }
@@ -878,13 +889,20 @@ fn ManagedMcpRuntime::make_server_state(
   self : ManagedMcpRuntime,
   name : String,
   cfg : station_tools::ManagedServerConfig,
+  session_key~ : Option[String] = None,
 ) -> ManagedServerState {
   let sid = self.next_server_id
   self.next_server_id = self.next_server_id + 1
+  let skey = match session_key {
+    Some(sk) => session_mcp_store_key(sk, name)
+    None => name
+  }
   let key = station_tools::canonical_json(station_tools::server_config_to_json(cfg))
   ManagedServerState::{
     id: sid,
+    store_key: skey,
     name: name,
+    session_key: session_key,
     config_key: key,
     cfg: cfg,
     status: if cfg.enabled { "stopped" } else { "disabled" },
@@ -971,12 +989,12 @@ fn ManagedMcpRuntime::settle_call(
   }
 }
 
-fn ManagedMcpRuntime::fail_server_calls(self : ManagedMcpRuntime, server_name : String, err_msg : String) -> Unit {
+fn ManagedMcpRuntime::fail_server_calls(self : ManagedMcpRuntime, server_id : Int, err_msg : String) -> Unit {
   let clean = clip_err_str(err_msg, 500)
   let keys = self.pending_calls.keys()
   for i in 0..<keys.length() {
     match self.pending_calls.get(keys[i]) {
-      Some(call) if call.server_name == server_name => {
+      Some(call) if call.server_id == server_id => {
         self.settle_call(call, station_tools::error_reply(clean))
       }
       _ => ()
@@ -1043,7 +1061,7 @@ fn ManagedMcpRuntime::teardown_server(
   s.tools = []
   s.pending_tools_refresh = false
   s.phase = ServerPhase::Idle
-  self.fail_server_calls(s.name, "MCP server " + s.name + " closed")
+  self.fail_server_calls(s.id, "MCP server " + s.name + " closed")
 
   self.close_handshake_io(s)
   if s.notify_mux_call_id > 0L {
@@ -1116,55 +1134,102 @@ fn ManagedMcpRuntime::teardown_server(
   }
 }
 
-fn ManagedMcpRuntime::rebuild_exposed(self : ManagedMcpRuntime) -> Unit {
-  let names = self.servers.keys()
+fn build_exposed_for_servers(list : Array[ManagedServerState]) -> Array[ExposedManagedTool] {
   let mut i = 1
-  while i < names.length() {
-    let key = names[i]
+  while i < list.length() {
+    let key = list[i]
     let mut j = i - 1
-    while j >= 0 && names[j] > key {
-      names[j + 1] = names[j]
+    while j >= 0 && list[j].name > key.name {
+      list[j + 1] = list[j]
       j = j - 1
     }
-    names[j + 1] = key
+    list[j + 1] = key
     i = i + 1
   }
   let out : Array[ExposedManagedTool] = []
-  for si in 0..<names.length() {
-    let sname = names[si]
-    match self.servers.get(sname) {
-      Some(s) if s.status == "ready" && s.tools.length() > 0 => {
-        let orig_names : Array[String] = []
-        for ti in 0..<s.tools.length() {
-          orig_names.push(s.tools[ti].name)
-        }
-        let mapped = station_tools::exported_tool_names(sname, orig_names)
-        for ti in 0..<s.tools.length() {
-          let ut = s.tools[ti]
-          let exported = if ti < mapped.length() { mapped[ti].1 } else { sname + "__" + ut.name }
-          let desc = if ut.description.length() > 0 {
-            "[" + sname + "] " + ut.description
-          } else {
-            "[" + sname + "] " + ut.name
-          }
-          let decl = station_tools::ToolDecl::{
-            name: exported,
-            description: desc,
-            input_schema: ut.input_schema,
-            outward: true,
-          }
-          out.push(ExposedManagedTool::{
-            server: sname,
-            original_name: ut.name,
-            exported_name: exported,
-            decl: decl,
-          })
-        }
+  for si in 0..<list.length() {
+    let s = list[si]
+    if s.status != "ready" || s.tools.length() == 0 {
+      continue
+    }
+    let sname = s.name
+    let orig_names : Array[String] = []
+    for ti in 0..<s.tools.length() {
+      orig_names.push(s.tools[ti].name)
+    }
+    let mapped = station_tools::exported_tool_names(sname, orig_names)
+    for ti in 0..<s.tools.length() {
+      let ut = s.tools[ti]
+      let exported = if ti < mapped.length() { mapped[ti].1 } else { sname + "__" + ut.name }
+      let desc = if ut.description.length() > 0 {
+        "[" + sname + "] " + ut.description
+      } else {
+        "[" + sname + "] " + ut.name
       }
-      _ => ()
+      let decl = station_tools::ToolDecl::{
+        name: exported,
+        description: desc,
+        input_schema: ut.input_schema,
+        outward: true,
+      }
+      out.push(ExposedManagedTool::{
+        server: sname,
+        server_key: s.store_key,
+        original_name: ut.name,
+        exported_name: exported,
+        decl: decl,
+      })
     }
   }
-  self.exposed = out
+  out
+}
+
+fn ManagedMcpRuntime::rebuild_exposed(self : ManagedMcpRuntime) -> Unit {
+  let global_list : Array[ManagedServerState] = []
+  let by_session : Map[String, Array[ManagedServerState]] = Map::new()
+  let ks = self.servers.keys()
+  for i in 0..<ks.length() {
+    match self.servers.get(ks[i]) {
+      Some(s) => match s.session_key {
+        None => global_list.push(s)
+        Some(sk) => {
+          let arr = match by_session.get(sk) {
+            Some(a) => a
+            None => {
+              let fresh : Array[ManagedServerState] = []
+              by_session.set(sk, fresh)
+              fresh
+            }
+          }
+          arr.push(s)
+        }
+      }
+      None => ()
+    }
+  }
+  self.exposed = build_exposed_for_servers(global_list)
+  self.session_exposed.clear()
+  self.session_shadowed.clear()
+  let sks = by_session.keys()
+  for i in 0..<sks.length() {
+    let sk = sks[i]
+    match by_session.get(sk) {
+      Some(arr) => {
+        let shadowed : Map[String, Bool] = Map::new()
+        for j in 0..<arr.length() {
+          shadowed.set(arr[j].name, true)
+        }
+        if shadowed.length() > 0 {
+          self.session_shadowed.set(sk, shadowed)
+        }
+        let built = build_exposed_for_servers(arr)
+        if built.length() > 0 {
+          self.session_exposed.set(sk, built)
+        }
+      }
+      None => ()
+    }
+  }
 }
 
 fn ManagedMcpRuntime::on_unexpected_failure(
@@ -1216,17 +1281,40 @@ pub fn ManagedMcpRuntime::server_config_for_tool(self : ManagedMcpRuntime, expor
   }
 }
 
+pub fn ManagedMcpRuntime::server_config_for_tool_in_session(
+  self : ManagedMcpRuntime,
+  session_key : String,
+  exported_name : String,
+) -> Option[(station_tools::ManagedServerConfig, Bool)] {
+  match self.lookup_exposed_tool_for_session(session_key, exported_name) {
+    Some((skey, _, is_sess)) => match self.servers.get(skey) {
+      Some(st) => Some((st.cfg, is_sess))
+      None => None
+    }
+    None => None
+  }
+}
+
 pub fn ManagedMcpRuntime::managed_server_names(self : ManagedMcpRuntime) -> Array[String] {
   let out : Array[String] = []
   let ks = self.servers.keys()
   for i in 0..<ks.length() {
-    match self.servers.get(ks[i]) { Some(st) if st.cfg.managed => out.push(ks[i]), _ => () }
+    match self.servers.get(ks[i]) {
+      Some(st) if st.session_key.is_none() && st.cfg.managed => out.push(st.name)
+      _ => ()
+    }
   }
   out
 }
 
 fn ManagedMcpRuntime::signed_remote_headers(self : ManagedMcpRuntime, s : ManagedServerState, url : String, body : String, now_ms : Int64) -> Result[Array[(String, String)], String] {
   let hdrs = server_remote_headers(s, false)
+  if s.cfg.auth == "bearer" {
+    match header_get_ci(hdrs, "authorization") {
+      Some(v) if v.trim().length() > 0 => return Ok(hdrs)
+      _ => return Err("bearer auth requires Authorization header for MCP server " + s.name)
+    }
+  }
   if s.cfg.auth != "station_ed25519" { return Ok(hdrs) }
   let signer = match self.sign_request_fn { Some(f) => f, None => return Err("station_ed25519 signer is not configured for MCP server " + s.name) }
   let signed = signer(url, s.cfg.auth_scope, body, now_ms)?
@@ -1408,7 +1496,7 @@ fn ManagedMcpRuntime::connect_server(self : ManagedMcpRuntime, s : ManagedServer
         Ok(ch) => {
           s.child = Some(ch)
           s.event_id = ev_id
-          self.server_by_ev.set(ev_id, s.name)
+          self.server_by_ev.set(ev_id, s.store_key)
           self.start_initialize(s, now_ms)
         }
       }
@@ -1585,6 +1673,15 @@ pub fn ManagedMcpRuntime::start(self : ManagedMcpRuntime, raw_cfg : base_codec::
   }
   self.running = true
   self.sync_config(raw_cfg, now_ms)
+  let ks = self.servers.keys()
+  for i in 0..<ks.length() {
+    match self.servers.get(ks[i]) {
+      Some(s) if s.session_key.is_some() && s.cfg.enabled && s.status == "stopped" => {
+        self.connect_server(s, now_ms)
+      }
+      _ => ()
+    }
+  }
 }
 
 // Note: Workspace leave/detach `stop()` hook (Node `left: managedMcp.stop()`) is deferred until
@@ -1601,30 +1698,30 @@ pub fn ManagedMcpRuntime::sync_config(self : ManagedMcpRuntime, raw_cfg : base_c
     cfg_map.set(entries[i].0, entries[i].1)
   }
 
-  // 1. Stop & remove deleted servers.
-  let existing_names = self.servers.keys()
-  for i in 0..<existing_names.length() {
-    let name = existing_names[i]
-    if cfg_map.get(name).is_none() {
-      match self.servers.get(name) {
-        Some(s) => {
-          self.servers.remove(name)
+  // 1. Stop & remove deleted global servers (never touch session-scoped servers).
+  let existing_keys = self.servers.keys()
+  for i in 0..<existing_keys.length() {
+    let k = existing_keys[i]
+    match self.servers.get(k) {
+      Some(s) if s.session_key.is_none() => {
+        if cfg_map.get(s.name).is_none() {
+          self.servers.remove(k)
           self.servers_by_id.remove(s.id)
           self.teardown_server(s, now_ms, true)
         }
-        None => ()
       }
+      _ => ()
     }
   }
 
-  // 2. Add or update configured servers.
+  // 2. Add or update configured global servers.
   for i in 0..<entries.length() {
     let (name, scfg) = entries[i]
     let ckey = station_tools::canonical_json(station_tools::server_config_to_json(scfg))
     match self.servers.get(name) {
       None => {
         let created = self.make_server_state(name, scfg)
-        self.servers.set(name, created)
+        self.servers.set(created.store_key, created)
         self.servers_by_id.set(created.id, created)
         if self.running && scfg.enabled {
           self.connect_server(created, now_ms)
@@ -1653,6 +1750,120 @@ pub fn ManagedMcpRuntime::sync_config(self : ManagedMcpRuntime, raw_cfg : base_c
   }
   self.rebuild_exposed()
   (self.io.on_status_changed)()
+}
+
+/// Reconcile strictly session-scoped remote HTTP/SSE MCP servers for `session_key`.
+/// Never touches global `live_config`, global `self.exposed`, or any other session's servers.
+pub fn ManagedMcpRuntime::sync_session_servers(
+  self : ManagedMcpRuntime,
+  session_key : String,
+  servers_json : base_codec::Json,
+  now_ms : Int64,
+) -> Result[Unit, String] {
+  if self.closed || session_key.trim().length() == 0 {
+    return Ok(())
+  }
+  let valid_obj = match servers_json {
+    base_codec::Json::Obj(fs) => base_codec::json_obj(fs)
+    _ => return Err("session_mcp must be a JSON object")
+  }
+  station_tools::check_control_plane_managed_mcp(valid_obj)?
+  let entries = parse_managed_mcp_entries(base_codec::json_obj([("mcpServers", valid_obj)]))
+  let cfg_map : Map[String, station_tools::ManagedServerConfig] = Map::new()
+  for i in 0..<entries.length() {
+    let (sname, scfg) = entries[i]
+    cfg_map.set(session_mcp_store_key(session_key, sname), scfg)
+  }
+  // 1. Remove deleted servers for THIS session only.
+  let existing_keys = self.servers.keys()
+  for i in 0..<existing_keys.length() {
+    let k = existing_keys[i]
+    match self.servers.get(k) {
+      Some(s) if s.session_key == Some(session_key) => {
+        if cfg_map.get(k).is_none() {
+          self.servers.remove(k)
+          self.servers_by_id.remove(s.id)
+          self.teardown_server(s, now_ms, true)
+        }
+      }
+      _ => ()
+    }
+  }
+  // 2. Add or update servers for THIS session only.
+  for i in 0..<entries.length() {
+    let (name, scfg) = entries[i]
+    let skey = session_mcp_store_key(session_key, name)
+    let ckey = station_tools::canonical_json(station_tools::server_config_to_json(scfg))
+    match self.servers.get(skey) {
+      None => {
+        let created = self.make_server_state(name, scfg, session_key=Some(session_key))
+        self.servers.set(created.store_key, created)
+        self.servers_by_id.set(created.id, created)
+        if self.running && scfg.enabled {
+          self.connect_server(created, now_ms)
+        }
+      }
+      Some(existing) => {
+        if existing.config_key != ckey {
+          let headers_only_refresh = existing.status == "ready" &&
+          scfg.enabled &&
+          existing.cfg.transport is station_tools::ManagedTransport::Http &&
+          scfg.transport is station_tools::ManagedTransport::Http &&
+          existing.cfg.url == scfg.url &&
+          existing.cfg.auth == scfg.auth &&
+          existing.cfg.auth_scope == scfg.auth_scope
+          if headers_only_refresh {
+            // In-place Bearer token refresh on a ready Streamable HTTP server: zero teardown or in-flight disruption.
+            existing.cfg = scfg
+            existing.config_key = ckey
+          } else {
+            self.teardown_server(existing, now_ms, true)
+            existing.cfg = scfg
+            existing.config_key = ckey
+            existing.failures = 0
+            existing.error = None
+            if !scfg.enabled {
+              existing.status = "disabled"
+            } else if self.running {
+              self.connect_server(existing, now_ms)
+            } else {
+              existing.status = "stopped"
+            }
+          }
+        } else if self.running && scfg.enabled && existing.status == "stopped" {
+          self.connect_server(existing, now_ms)
+        }
+      }
+    }
+  }
+  self.rebuild_exposed()
+  Ok(())
+}
+
+/// Tear down and remove all session-scoped MCP servers owned by `session_key`.
+pub fn ManagedMcpRuntime::remove_session_servers(
+  self : ManagedMcpRuntime,
+  session_key : String,
+  now_ms : Int64,
+) -> Unit {
+  if self.closed { return }
+  let existing_keys = self.servers.keys()
+  let mut changed = false
+  for i in 0..<existing_keys.length() {
+    let k = existing_keys[i]
+    match self.servers.get(k) {
+      Some(s) if s.session_key == Some(session_key) => {
+        self.servers.remove(k)
+        self.servers_by_id.remove(s.id)
+        self.teardown_server(s, now_ms, true)
+        changed = true
+      }
+      _ => ()
+    }
+  }
+  if changed {
+    self.rebuild_exposed()
+  }
 }
 
 /// Manually reconnect one server (or all enabled servers), resetting circuit-breaker state.
@@ -1778,7 +1989,7 @@ pub fn ManagedMcpRuntime::overview_inputs(
   out
 }
 
-/// Exposed `ToolDecl`s injected into `/mcp` `tools/list`.
+/// Exposed `ToolDecl`s injected into `/mcp` `tools/list` (global servers only).
 pub fn ManagedMcpRuntime::exposed_tool_decls(self : ManagedMcpRuntime) -> Array[station_tools::ToolDecl] {
   let out : Array[station_tools::ToolDecl] = []
   for i in 0..<self.exposed.length() {
@@ -1787,10 +1998,81 @@ pub fn ManagedMcpRuntime::exposed_tool_decls(self : ManagedMcpRuntime) -> Array[
   out
 }
 
+/// O(1) lookup against the precomputed `self.session_shadowed` index: returns `true` when
+/// `session_key` has mounted a session-scoped MCP server named `server_name` (including servers
+/// still connecting or returning 0 tools) so same-named global servers are completely shadowed.
+fn ManagedMcpRuntime::is_server_shadowed_for_session(
+  self : ManagedMcpRuntime,
+  session_key : String,
+  server_name : String,
+) -> Bool {
+  match self.session_shadowed.get(session_key) {
+    Some(shadowed) => shadowed.contains(server_name)
+    None => false
+  }
+}
+
+/// Exposed `ToolDecl`s visible strictly to `session_key` (that session's own session-scoped MCP
+/// servers + global managed MCP servers whose server name is NOT shadowed by `session_key`;
+/// NEVER includes any other session's MCP servers).
+pub fn ManagedMcpRuntime::exposed_tool_decls_for_session(
+  self : ManagedMcpRuntime,
+  session_key : String,
+) -> Array[station_tools::ToolDecl] {
+  let out : Array[station_tools::ToolDecl] = []
+  let seen : Map[String, Bool] = Map::new()
+  match self.session_exposed.get(session_key) {
+    Some(slist) => {
+      for i in 0..<slist.length() {
+        let d = slist[i].decl
+        seen.set(d.name, true)
+        out.push(d)
+      }
+    }
+    None => ()
+  }
+  for i in 0..<self.exposed.length() {
+    let item = self.exposed[i]
+    if self.is_server_shadowed_for_session(session_key, item.server) { continue }
+    let d = item.decl
+    if !seen.contains(d.name) {
+      out.push(d)
+    }
+  }
+  out
+}
+
 pub fn ManagedMcpRuntime::lookup_exposed_tool(self : ManagedMcpRuntime, exported_name : String) -> Option[(String, String)] {
   for i in 0..<self.exposed.length() {
     if self.exposed[i].exported_name == exported_name {
-      return Some((self.exposed[i].server, self.exposed[i].original_name))
+      return Some((self.exposed[i].server_key, self.exposed[i].original_name))
+    }
+  }
+  None
+}
+
+/// Look up an exposed tool visible to `session_key`: returns `(server_store_key, original_name, is_session_scoped)`.
+/// Global servers whose server name is shadowed by `session_key` are invisible and uncallable.
+pub fn ManagedMcpRuntime::lookup_exposed_tool_for_session(
+  self : ManagedMcpRuntime,
+  session_key : String,
+  exported_name : String,
+) -> Option[(String, String, Bool)] {
+  match self.session_exposed.get(session_key) {
+    Some(slist) => {
+      for i in 0..<slist.length() {
+        if slist[i].exported_name == exported_name {
+          return Some((slist[i].server_key, slist[i].original_name, true))
+        }
+      }
+    }
+    None => ()
+  }
+  for i in 0..<self.exposed.length() {
+    let item = self.exposed[i]
+    if self.is_server_shadowed_for_session(session_key, item.server) { continue }
+    if item.exported_name == exported_name {
+      return Some((item.server_key, item.original_name, false))
     }
   }
   None
@@ -1805,7 +2087,32 @@ pub fn ManagedMcpRuntime::lookup_exposed_decl(self : ManagedMcpRuntime, exported
   None
 }
 
-/// Start an asynchronous `tools/call` to a ready managed MCP server.
+pub fn ManagedMcpRuntime::lookup_exposed_decl_for_session(
+  self : ManagedMcpRuntime,
+  session_key : String,
+  exported_name : String,
+) -> Option[station_tools::ToolDecl] {
+  match self.session_exposed.get(session_key) {
+    Some(slist) => {
+      for i in 0..<slist.length() {
+        if slist[i].exported_name == exported_name {
+          return Some(slist[i].decl)
+        }
+      }
+    }
+    None => ()
+  }
+  for i in 0..<self.exposed.length() {
+    let item = self.exposed[i]
+    if self.is_server_shadowed_for_session(session_key, item.server) { continue }
+    if item.exported_name == exported_name {
+      return Some(item.decl)
+    }
+  }
+  None
+}
+
+/// Start an asynchronous `tools/call` to a ready managed MCP server (strictly scoped to `session_key` when given).
 /// Returns `Ok(call_id)` when dispatched asynchronously (caller returns `HandlerAction::Defer`),
 /// or `Err(ToolReply)` when the server is unavailable/not ready.
 pub fn ManagedMcpRuntime::start_tool_call(
@@ -1818,20 +2125,28 @@ pub fn ManagedMcpRuntime::start_tool_call(
   now_ms : Int64,
   on_done : Option[(station_tools::ToolReply) -> Unit],
   meta~ : Option[base_codec::Json] = None,
+  session_key~ : Option[String] = None,
 ) -> Result[Int64, station_tools::ToolReply] {
-  let (server_name, orig_name) = match self.lookup_exposed_tool(exported_name) {
-    Some(pair) => pair
-    None => return Err(station_tools::error_reply("unknown managed MCP tool: " + exported_name))
+  let (server_store_key, orig_name) = match session_key {
+    Some(sk) => match self.lookup_exposed_tool_for_session(sk, exported_name) {
+      Some((skey, oname, _)) => (skey, oname)
+      None => return Err(station_tools::error_reply("unknown managed MCP tool: " + exported_name))
+    }
+    None => match self.lookup_exposed_tool(exported_name) {
+      Some(pair) => pair
+      None => return Err(station_tools::error_reply("unknown managed MCP tool: " + exported_name))
+    }
   }
-  let s = match self.servers.get(server_name) {
+  let s = match self.servers.get(server_store_key) {
     Some(st) if st.status == "ready" => st
     Some(st) => {
-      return Err(station_tools::error_reply("MCP server " + server_name + " is not available right now (" + st.status + ")."))
+      return Err(station_tools::error_reply("MCP server " + st.name + " is not available right now (" + st.status + ")."))
     }
     None => {
-      return Err(station_tools::error_reply("MCP server " + server_name + " is not available right now (removed)."))
+      return Err(station_tools::error_reply("MCP server is not available right now (removed)."))
     }
   }
+  let server_name = s.name
   let call_id = self.alloc_call_id()
   let rpc_id = s.next_rpc_id
   s.next_rpc_id = s.next_rpc_id + 1
@@ -1929,7 +2244,7 @@ pub fn ManagedMcpRuntime::handle_sys_event(
         concat_byte_chunks([s.stdout_buf, chunk], s.stdout_buf.length() + chunk.length())
       }
       if combined.length() > MANAGED_MCP_MAX_FRAME_BYTES {
-        self.fail_server_calls(s.name, "stdio server " + s.name + ": stdout line exceeded 4 MiB limit")
+        self.fail_server_calls(s.id, "stdio server " + s.name + ": stdout line exceeded 4 MiB limit")
         self.on_unexpected_failure(s, gen, "stdio server " + s.name + ": stdout line exceeded 4 MiB limit", now_ms)
         return true
       }
@@ -1988,7 +2303,7 @@ pub fn ManagedMcpRuntime::handle_sys_event(
       }
       // Fail in-flight calls with the actual exit/stderr reason BEFORE teardown, and clean up any
       // surviving process-group descendants while `waitid(WNOWAIT)` keeps the PGID pinned until `close_proc`.
-      self.fail_server_calls(s.name, full_err)
+      self.fail_server_calls(s.id, full_err)
       self.server_by_ev.remove(ev_id)
       match s.child {
         Some(ch) => {
@@ -2661,6 +2976,31 @@ pub fn ManagedMcpRuntime::shutdown(self : ManagedMcpRuntime, now_ms : Int64) -> 
   self.servers_by_id.clear()
   self.server_by_ev.clear()
   self.exposed = []
+  self.session_exposed.clear()
+  self.session_shadowed.clear()
+}
+
+/// Returns `true` when every enabled session-scoped MCP server for `session_key` has finished
+/// its initial handshake (either `ready` or terminal `failed`/`reconnecting`/`disabled`), so
+/// waking the session actor will see the full tool catalog (or fail open without deadlocking).
+pub fn ManagedMcpRuntime::session_servers_settled(
+  self : ManagedMcpRuntime,
+  session_key : String,
+) -> Bool {
+  let sk = session_key.trim()
+  if sk.length() == 0 { return true }
+  let keys = self.servers.keys()
+  for i in 0..<keys.length() {
+    match self.servers.get(keys[i]) {
+      Some(s) if s.session_key == Some(sk) && s.cfg.enabled => {
+        if s.status == "connecting" || s.status == "stopped" {
+          return false
+        }
+      }
+      _ => ()
+    }
+  }
+  true
 }
 
 /// Drain pending stdio process kills and in-flight HTTP `DELETE` cleanups up to `max_ms`,

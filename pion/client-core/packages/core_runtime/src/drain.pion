@@ -194,6 +194,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     if refresh_stations {
       emit_topic_refresh(sess, "stations")
       emit_topic_refresh(sess, "settings")
+      // (the forms read their station's overview: `forms.ts` `overviewOf`)
+      emit_form_topics_refresh(sess)
     }
     // (a new chat's page and a model control read the stations, their overviews and the lock: `choose.ts`)
     if refresh_stations || refresh_lock || all_chats_dirty {
@@ -218,9 +220,16 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     flush_session_md_stores(sess)
   }
   // what is chosen changed (`choose.ts` `#changed`: a pick, a draft, a borrowing, a pending chat's key)
-  if sess.core.take_choose_touched() {
+  let choose_touched = sess.core.take_choose_touched()
+  if choose_touched {
     emit_topic_refresh(sess, "newChat")
     emit_topic_refresh(sess, "pick")
+    // (a wizard's model control changed: where its bot was made by scanning, the connect is added, `hooks.ready`)
+    sess.core.forms_station_changed("")
+  }
+  // a form changed, or what it reads did (its station's overview, the model control of the connect being added)
+  if sess.core.take_forms_touched() || choose_touched {
+    emit_form_topics_refresh(sess)
   }
   // what turning a workspace's lock on would sign, changed (`lockDraft`: a station asked, a device left out)
   if sess.core.take_lock_draft_touched() {

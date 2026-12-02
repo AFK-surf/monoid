@@ -1232,3 +1232,363 @@ test "w17e4a R5: drain_kills_with_hub drains shell_mux_inbox DELETE 204 to strea
     }
   }
 }
+
+test "cmft_v2: strict session_scoped_mcp isolation, bearer auth, _meta forwarding, and in-place token refresh" {
+  let (h, io) = MockMcpHarness::new()
+  let rt = ManagedMcpRuntime::new(io)
+
+  // Start with one global HTTP MCP server `shared_global`
+  let global_cfg = base_codec::json_obj([
+    (
+      "mcpServers",
+      base_codec::json_obj([
+        (
+          "shared_global",
+          base_codec::json_obj([
+            ("type", base_codec::json_str("http")),
+            ("url", base_codec::json_str("https://global.example/mcp")),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  rt.start(global_cfg, 1000L)
+  // Complete global server handshake -> tools: ["ping"]
+  let g_init_tok = h.stream_opens[0].0
+  let _ = rt.handle_role_done(g_init_tok, mock_shell_done_ok("{\"id\":10,\"status\":200,\"headers\":[[\"content-type\",\"application/json\"]]}", None), 1010L)
+  let g_init_read = h.stream_reads[h.stream_reads.length() - 1].0
+  let _ = rt.handle_role_done(g_init_read, mock_shell_done_ok("{\"end\":false}", Some("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}".to_bytes())), 1011L)
+  let g_init_eof = h.stream_reads[h.stream_reads.length() - 1].0
+  let _ = rt.handle_role_done(g_init_eof, mock_shell_done_ok("{\"end\":true}", None), 1012L)
+  let g_notify_tok = h.stream_opens[h.stream_opens.length() - 1].0
+  let _ = rt.handle_role_done(g_notify_tok, mock_shell_done_ok("{\"id\":11,\"status\":202,\"headers\":[]}", None), 1013L)
+  let g_list_tok = h.stream_opens[h.stream_opens.length() - 1].0
+  let _ = rt.handle_role_done(g_list_tok, mock_shell_done_ok("{\"id\":12,\"status\":200,\"headers\":[[\"content-type\",\"application/json\"]]}", None), 1014L)
+  let g_list_read = h.stream_reads[h.stream_reads.length() - 1].0
+  let _ = rt.handle_role_done(g_list_read, mock_shell_done_ok("{\"end\":false}", Some("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"ping\",\"description\":\"global ping\"}]}}".to_bytes())), 1015L)
+  let g_list_eof = h.stream_reads[h.stream_reads.length() - 1].0
+  let _ = rt.handle_role_done(g_list_eof, mock_shell_done_ok("{\"end\":true}", None), 1016L)
+
+  // Mount session-scoped `cft` MCP server ONLY for Session A (`channel:cmft:router:proj-1`) with Bearer auth!
+  let sess_a = "channel:cmft:router:proj-1"
+  let sess_b = "chat:personal-b"
+  let cft_mcp_v1 = base_codec::json_obj([
+    (
+      "cft",
+      base_codec::json_obj([
+        ("type", base_codec::json_str("http")),
+        ("url", base_codec::json_str("https://cue.example/v1/comma/stations/mcp")),
+        ("auth", base_codec::json_str("bearer")),
+        ("headers", base_codec::json_obj([("Authorization", base_codec::json_str("Bearer tok-A-v1"))])),
+        ("enabled", base_codec::json_bool(true)),
+        ("managed", base_codec::json_bool(true)),
+      ]),
+    ),
+  ])
+  match rt.sync_session_servers(sess_a, cft_mcp_v1, 1020L) {
+    Ok(_) => ()
+    Err(e) => panic("sync_session_servers failed: " + e)
+  }
+  // Verify initialize POST carried Authorization: Bearer tok-A-v1
+  let cft_init_open = h.stream_opens[h.stream_opens.length() - 1]
+  if !cft_init_open.1.contains("Bearer tok-A-v1") {
+    panic("session MCP initialize must carry Bearer tok-A-v1, got: " + cft_init_open.1)
+  }
+  let _ = rt.handle_role_done(cft_init_open.0, mock_shell_done_ok("{\"id\":20,\"status\":200,\"headers\":[[\"content-type\",\"application/json\"]]}", None), 1021L)
+  let cft_init_r = h.stream_reads[h.stream_reads.length() - 1].0
+  let _ = rt.handle_role_done(cft_init_r, mock_shell_done_ok("{\"end\":false}", Some("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}".to_bytes())), 1022L)
+  let cft_init_eof = h.stream_reads[h.stream_reads.length() - 1].0
+  let _ = rt.handle_role_done(cft_init_eof, mock_shell_done_ok("{\"end\":true}", None), 1023L)
+  let cft_notify = h.stream_opens[h.stream_opens.length() - 1].0
+  let _ = rt.handle_role_done(cft_notify, mock_shell_done_ok("{\"id\":21,\"status\":202,\"headers\":[]}", None), 1024L)
+  let cft_list_tok = h.stream_opens[h.stream_opens.length() - 1].0
+  let _ = rt.handle_role_done(cft_list_tok, mock_shell_done_ok("{\"id\":22,\"status\":200,\"headers\":[[\"content-type\",\"application/json\"]]}", None), 1025L)
+  let cft_list_r = h.stream_reads[h.stream_reads.length() - 1].0
+  let _ = rt.handle_role_done(cft_list_r, mock_shell_done_ok("{\"end\":false}", Some("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"im_api_send\",\"description\":\"send im\"}]}}".to_bytes())), 1026L)
+  let cft_list_eof = h.stream_reads[h.stream_reads.length() - 1].0
+  let _ = rt.handle_role_done(cft_list_eof, mock_shell_done_ok("{\"end\":true}", None), 1027L)
+
+  // 1. Session A sees BOTH `cft__im_api_send` and `shared_global__ping`
+  let decls_a = rt.exposed_tool_decls_for_session(sess_a)
+  let mut a_has_cft = false
+  let mut a_has_global = false
+  for i in 0..<decls_a.length() {
+    if decls_a[i].name == "cft__im_api_send" { a_has_cft = true }
+    if decls_a[i].name == "shared_global__ping" { a_has_global = true }
+  }
+  if !a_has_cft || !a_has_global {
+    panic("Session A must see both cft__im_api_send and shared_global__ping")
+  }
+
+  // 2. Personal Session B sees ONLY `shared_global__ping` and ZERO `cft__*` tools!
+  let decls_b = rt.exposed_tool_decls_for_session(sess_b)
+  for i in 0..<decls_b.length() {
+    if decls_b[i].name.starts_with("cft__") {
+      panic("ISOLATION BREACH: Session B saw session A's tool " + decls_b[i].name)
+    }
+  }
+  if rt.lookup_exposed_decl_for_session(sess_b, "cft__im_api_send").is_some() {
+    panic("ISOLATION BREACH: lookup_exposed_decl_for_session leaked cft tool to Session B")
+  }
+
+  // 3. Global exposed/view/managed_server_names MUST NOT leak session-scoped servers!
+  let global_decls = rt.exposed_tool_decls()
+  for i in 0..<global_decls.length() {
+    if global_decls[i].name.starts_with("cft__") {
+      panic("ISOLATION BREACH: global exposed_tool_decls leaked " + global_decls[i].name)
+    }
+  }
+  if rt.managed_server_names().length() != 0 {
+    panic("ISOLATION BREACH: managed_server_names leaked session-scoped server")
+  }
+
+  // 4. Direct call from Session B MUST BE REJECTED!
+  match rt.start_tool_call("cft__im_api_send", base_codec::json_obj([]), 101, base_codec::json_int(1), None, 1030L, None, session_key=Some(sess_b)) {
+    Ok(_) => panic("ISOLATION BREACH: Session B was allowed to call Session A's cft__im_api_send")
+    Err(_) => ()
+  }
+
+  // 5. Direct call from Session A SUCCEEDS and forwards `_meta` + Bearer tok-A-v1!
+  let meta = base_codec::json_obj([
+    ("thread_key", base_codec::json_str("cmft:router:proj-1")),
+    ("source_message_ids", base_codec::json_arr([base_codec::json_str("m-1"), base_codec::json_str("m-2")])),
+  ])
+  match rt.start_tool_call("cft__im_api_send", base_codec::json_obj([("text", base_codec::json_str("hi"))]), 102, base_codec::json_int(2), None, 1031L, None, meta=Some(meta), session_key=Some(sess_a)) {
+    Ok(_) => ()
+    Err(e) => panic("Session A call failed: " + base_codec::json_stringify(station_tools::tool_result_json(e, None)))
+  }
+  let call_open = h.stream_opens[h.stream_opens.length() - 1]
+  if !call_open.1.contains("Bearer tok-A-v1") {
+    panic("Session A call must include Bearer tok-A-v1")
+  }
+  let call_body = match call_open.2 { Some(b) => b.to_string(), None => "" }
+  if !call_body.contains("source_message_ids") || !call_body.contains("m-2") {
+    panic("Session A call body must forward _meta.source_message_ids, got: " + call_body)
+  }
+
+  // 6. In-place Bearer token refresh keeps server ready without tearing down or re-initializing!
+  let opens_before_refresh = h.stream_opens.length()
+  let cft_mcp_v2 = base_codec::json_obj([
+    (
+      "cft",
+      base_codec::json_obj([
+        ("type", base_codec::json_str("http")),
+        ("url", base_codec::json_str("https://cue.example/v1/comma/stations/mcp")),
+        ("auth", base_codec::json_str("bearer")),
+        ("headers", base_codec::json_obj([("Authorization", base_codec::json_str("Bearer tok-A-v2"))])),
+        ("enabled", base_codec::json_bool(true)),
+        ("managed", base_codec::json_bool(true)),
+      ]),
+    ),
+  ])
+  match rt.sync_session_servers(sess_a, cft_mcp_v2, 1040L) {
+    Ok(_) => ()
+    Err(e) => panic("token refresh failed: " + e)
+  }
+  if h.stream_opens.length() != opens_before_refresh {
+    panic("in-place Bearer token refresh on ready Http server must NOT reopen/teardown")
+  }
+  match rt.start_tool_call("cft__im_api_send", base_codec::json_obj([]), 103, base_codec::json_int(3), None, 1041L, None, session_key=Some(sess_a)) {
+    Ok(_) => ()
+    Err(_) => panic("Session A call after token refresh failed")
+  }
+  let call2_open = h.stream_opens[h.stream_opens.length() - 1]
+  if !call2_open.1.contains("Bearer tok-A-v2") {
+    panic("Session A call after refresh must carry Bearer tok-A-v2, got: " + call2_open.1)
+  }
+
+  // 7. Global `sync_config` reload MUST NOT disturb Session A's session-scoped server!
+  rt.sync_config(global_cfg, 1050L)
+  if rt.lookup_exposed_decl_for_session(sess_a, "cft__im_api_send").is_none() {
+    panic("global sync_config must preserve session-scoped servers")
+  }
+
+  // 8. Missing Authorization header with `auth: "bearer"` fails closed!
+  let bad_bearer = base_codec::json_obj([
+    (
+      "cft_nohdr",
+      base_codec::json_obj([
+        ("type", base_codec::json_str("http")),
+        ("url", base_codec::json_str("https://cue.example/v1/comma/stations/mcp")),
+        ("auth", base_codec::json_str("bearer")),
+        ("enabled", base_codec::json_bool(true)),
+        ("managed", base_codec::json_bool(true)),
+      ]),
+    ),
+  ])
+  let opens_before_bad = h.stream_opens.length()
+  let _ = rt.sync_session_servers("channel:cmft:bad", bad_bearer, 1060L)
+  if h.stream_opens.length() != opens_before_bad {
+    panic("bearer auth without Authorization header must fail closed without sending HTTP request")
+  }
+}
+
+test "cmft_v2: server-name shadowing hides global cft from worker, ed25519 x-cmft-session-token in-place refresh, settled & archive cleanup" {
+  let (h, io) = MockMcpHarness::new()
+  let rt = ManagedMcpRuntime::new(io)
+  rt.sign_request_fn = Some(fn(_u : String, _s : String, _b : String, _t : Int64) -> Result[Array[(String, String)], String] {
+    Ok([("x-comma-station-signature", "sig-ed25519")])
+  })
+  // Global config has `shared_global` + L4ES global `cft` (with router-only tool `router_admin`)
+  let global_cfg = base_codec::json_obj([
+    (
+      "mcpServers",
+      base_codec::json_obj([
+        (
+          "shared_global",
+          base_codec::json_obj([
+            ("type", base_codec::json_str("http")),
+            ("url", base_codec::json_str("https://global.example/mcp")),
+          ]),
+        ),
+        (
+          "cft",
+          base_codec::json_obj([
+            ("type", base_codec::json_str("http")),
+            ("url", base_codec::json_str("https://cue.example/v1/comma/stations/mcp")),
+            ("auth", base_codec::json_str("station_ed25519")),
+            ("authScope", base_codec::json_str("comma-station-mcp-v1")),
+            ("managed", base_codec::json_bool(true)),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  rt.start(global_cfg, 1000L)
+  // Complete both global handshakes: `shared_global` -> ["ping"], global `cft` -> ["router_admin", "im_api_send"]
+  let open0 = h.stream_opens[0]
+  let open1 = h.stream_opens[1]
+  let (sg_open, cft_open) = if open0.1.contains("global.example") { (open0, open1) } else { (open1, open0) }
+  let complete_http = fn(open_tok : builders_core::MuxToken, sid_base : Int, tools_json : String, t0 : Int64) -> Unit {
+    let _ = rt.handle_role_done(open_tok, mock_shell_done_ok("{\"id\":" + sid_base.to_string() + ",\"status\":200,\"headers\":[[\"content-type\",\"application/json\"]]}", None), t0)
+    let r1 = h.stream_reads[h.stream_reads.length() - 1].0
+    let _ = rt.handle_role_done(r1, mock_shell_done_ok("{\"end\":false}", Some("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}".to_bytes())), t0 + 1L)
+    let r1e = h.stream_reads[h.stream_reads.length() - 1].0
+    let _ = rt.handle_role_done(r1e, mock_shell_done_ok("{\"end\":true}", None), t0 + 2L)
+    let notif = h.stream_opens[h.stream_opens.length() - 1].0
+    let _ = rt.handle_role_done(notif, mock_shell_done_ok("{\"id\":" + (sid_base + 1).to_string() + ",\"status\":202,\"headers\":[]}", None), t0 + 3L)
+    let list_tok = h.stream_opens[h.stream_opens.length() - 1].0
+    let _ = rt.handle_role_done(list_tok, mock_shell_done_ok("{\"id\":" + (sid_base + 2).to_string() + ",\"status\":200,\"headers\":[[\"content-type\",\"application/json\"]]}", None), t0 + 4L)
+    let lr = h.stream_reads[h.stream_reads.length() - 1].0
+    let _ = rt.handle_role_done(lr, mock_shell_done_ok("{\"end\":false}", Some(("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":" + tools_json + "}}").to_bytes())), t0 + 5L)
+    let le = h.stream_reads[h.stream_reads.length() - 1].0
+    let _ = rt.handle_role_done(le, mock_shell_done_ok("{\"end\":true}", None), t0 + 6L)
+  }
+  complete_http(sg_open.0, 10, "[{\"name\":\"ping\"}]", 1010L)
+  complete_http(cft_open.0, 20, "[{\"name\":\"router_admin\"},{\"name\":\"im_api_send\"}]", 1020L)
+
+  // Worker session mounts its own session-scoped `cft` with `station_ed25519` + `x-cmft-session-token`
+  let worker_sess = "channel:cmft:worker:p1:ag2:s9"
+  let worker_mcp_v1 = base_codec::json_obj([
+    (
+      "cft",
+      base_codec::json_obj([
+        ("type", base_codec::json_str("http")),
+        ("url", base_codec::json_str("https://cue.example/v1/comma/stations/mcp")),
+        ("auth", base_codec::json_str("station_ed25519")),
+        ("authScope", base_codec::json_str("comma-station-mcp-v1")),
+        ("headers", base_codec::json_obj([("x-cmft-session-token", base_codec::json_str("w-tok-1"))])),
+        ("enabled", base_codec::json_bool(true)),
+        ("managed", base_codec::json_bool(true)),
+      ]),
+    ),
+  ])
+  match rt.sync_session_servers(worker_sess, worker_mcp_v1, 1040L) {
+    Ok(_) => ()
+    Err(e) => panic("worker sync_session_servers failed: " + e)
+  }
+  // While still handshaking: NOT settled, precomputed `session_shadowed` already indexes `"cft"`,
+  // AND global `cft` is ALREADY shadowed (0 cft__* tools leaked!)
+  if rt.session_servers_settled(worker_sess) {
+    panic("worker session_mcp must NOT report settled while connecting")
+  }
+  if !rt.is_server_shadowed_for_session(worker_sess, "cft") {
+    panic("session_shadowed must precompute cft immediately on sync_session_servers")
+  }
+  let mid_decls = rt.exposed_tool_decls_for_session(worker_sess)
+  for i in 0..<mid_decls.length() {
+    if mid_decls[i].name.starts_with("cft__") {
+      panic("global cft leaked into worker while worker cft connecting: " + mid_decls[i].name)
+    }
+  }
+  let w_init = h.stream_opens[h.stream_opens.length() - 1]
+  if !w_init.1.contains("w-tok-1") || !w_init.1.contains("sig-ed25519") {
+    panic("worker initialize must send BOTH x-cmft-session-token and Ed25519 signature: " + w_init.1)
+  }
+  complete_http(w_init.0, 30, "[{\"name\":\"im_api_send\"}]", 1050L)
+
+  // Now settled! Worker sees `cft__im_api_send` + `shared_global__ping`, NEVER `cft__router_admin`!
+  if !rt.session_servers_settled(worker_sess) {
+    panic("worker session_mcp must report settled once ready")
+  }
+  let w_decls = rt.exposed_tool_decls_for_session(worker_sess)
+  let mut has_send = false
+  let mut has_ping = false
+  for i in 0..<w_decls.length() {
+    if w_decls[i].name == "cft__router_admin" {
+      panic("SHADOW BREACH: global cft__router_admin leaked into worker session!")
+    }
+    if w_decls[i].name == "cft__im_api_send" { has_send = true }
+    if w_decls[i].name == "shared_global__ping" { has_ping = true }
+  }
+  if !has_send || !has_ping {
+    panic("worker must see its own cft__im_api_send and shared_global__ping")
+  }
+  if rt.lookup_exposed_decl_for_session(worker_sess, "cft__router_admin").is_some() {
+    panic("SHADOW BREACH: lookup_exposed_decl_for_session leaked global cft__router_admin")
+  }
+  match rt.start_tool_call("cft__router_admin", base_codec::json_obj([]), 201, base_codec::json_int(1), None, 1060L, None, session_key=Some(worker_sess)) {
+    Ok(_) => panic("SHADOW BREACH: worker was allowed to call shadowed global cft__router_admin")
+    Err(_) => ()
+  }
+
+  // In-place `x-cmft-session-token` refresh on `station_ed25519` keeps server ready (0 teardowns)
+  let opens_before = h.stream_opens.length()
+  let worker_mcp_v2 = base_codec::json_obj([
+    (
+      "cft",
+      base_codec::json_obj([
+        ("type", base_codec::json_str("http")),
+        ("url", base_codec::json_str("https://cue.example/v1/comma/stations/mcp")),
+        ("auth", base_codec::json_str("station_ed25519")),
+        ("authScope", base_codec::json_str("comma-station-mcp-v1")),
+        ("headers", base_codec::json_obj([("x-cmft-session-token", base_codec::json_str("w-tok-2"))])),
+        ("enabled", base_codec::json_bool(true)),
+        ("managed", base_codec::json_bool(true)),
+      ]),
+    ),
+  ])
+  match rt.sync_session_servers(worker_sess, worker_mcp_v2, 1070L) {
+    Ok(_) => ()
+    Err(e) => panic("ed25519 token refresh failed: " + e)
+  }
+  if h.stream_opens.length() != opens_before {
+    panic("in-place x-cmft-session-token refresh on ready station_ed25519 server must NOT reopen")
+  }
+  match rt.start_tool_call("cft__im_api_send", base_codec::json_obj([]), 202, base_codec::json_int(2), None, 1071L, None, session_key=Some(worker_sess)) {
+    Ok(_) => ()
+    Err(_) => panic("worker tool call after ed25519 token refresh failed")
+  }
+  let w_call = h.stream_opens[h.stream_opens.length() - 1]
+  if !w_call.1.contains("w-tok-2") || !w_call.1.contains("sig-ed25519") {
+    panic("worker tool call after refresh must send w-tok-2 + Ed25519 sig: " + w_call.1)
+  }
+
+  // Archive/delete cleanup removes session-scoped servers cleanly (including precomputed `session_shadowed`)
+  rt.remove_session_servers(worker_sess, 1080L)
+  if rt.session_exposed.get(worker_sess).is_some() {
+    panic("remove_session_servers must clear session_exposed for worker")
+  }
+  if rt.is_server_shadowed_for_session(worker_sess, "cft") {
+    panic("remove_session_servers must clear session_shadowed for worker")
+  }
+  // Shutdown also clears `session_shadowed`
+  let _ = rt.sync_session_servers(worker_sess, worker_mcp_v1, 1090L)
+  if !rt.is_server_shadowed_for_session(worker_sess, "cft") {
+    panic("re-mounted worker must restore session_shadowed")
+  }
+  rt.shutdown(1100L)
+  if rt.session_shadowed.length() != 0 {
+    panic("shutdown must clear session_shadowed")
+  }
+}
