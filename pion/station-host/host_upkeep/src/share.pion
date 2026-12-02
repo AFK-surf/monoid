@@ -19,8 +19,9 @@ pub enum ShareMsg {
   Heard(host_mesh::PeerReply)
   // A profile shared or not (`POST /profiles/:id/share`): its id, the request's body, who asked.
   Profile(String,String,String,host_http::Pending)
-  // A borrowed profile's login lent for a process here: its id, whether the one lent before was refused.
-  Lend(String,Bool,host_mesh::Reply)
+  // A borrowed profile's login lent for a process here: its id, the session's workspace, whether the one lent before
+  // was refused.
+  Lend(String,String,Bool,host_mesh::Reply)
   // A Codex login renewed by the Codex running on it here ("": done; else why not).
   Renewed(String,String)
   // Where the sessions actor takes renewals of Codex logins it runs: a queue and the system event that wakes it.
@@ -40,6 +41,8 @@ struct Rosters {
   station : String
   home : String
   removed : Bool
+  // This station only runs tasks (a rig).
+  rig : Bool
   of : Map[String,Array[String]]
   workspaces : Array[String]
 }
@@ -50,8 +53,20 @@ enum Asked {
   // A copy's id, the host asked and the copy's generation then (`gens`).
   Version(String,String,Int)
   Get(String,String,Int)
-  // A lend for a process here: the profile, its host and share id when asked, whether the one before was refused.
-  LendUp(String,String,String,Bool,host_mesh::Reply)
+  // A lend for a process here: the profile, its host, share id and the copy's generation when asked, whether the one
+  // before was refused.
+  LendUp(String,String,String,Int,Bool,host_mesh::Reply)
+  // The plane's word on the stations asked again before a login is lent (`share.lend`, a lend that waited).
+  Fresh(Lending_)
+  // This station's word on itself told (`share.autoChats`).
+  AutoTold(String)
+}
+
+// What waits for the stations asked again: a lend asked now (its request, the profile's share id, what it refused
+// before), or one that waited for a renewal.
+enum Lending_ {
+  Asked(host_mesh::PeerRequest,String,String)
+  Waited(PendingLend)
 }
 
 struct Sharing {
@@ -74,9 +89,14 @@ struct Sharing {
   gens : Map[String,Int]
   lending : Lending
   mut sessions : Option[(Channel[String],Int64)]
+  // Copies whose lent login could not be taken out of their home: none lent before is used for them.
+  unclean : Map[String,Bool]
+  // What this station said of itself last (`share.autoChats`), and the stations yet to be told it.
+  mut auto_said : String
+  auto_untold : Map[String,Bool]
 }
 
-fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",removed:false,of:Map::new(),workspaces:[]} }
+fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",removed:false,rig:false,of:Map::new(),workspaces:[]} }
 
 fn said_lang(w : World, data : String, zh : String, en : String) -> String {
   match read_json(w,data + "/config.json") { Ok(cfg) => if jstr(cfg,"language").starts_with("en") { en } else { zh }; Err(_) => zh }
@@ -84,7 +104,7 @@ fn said_lang(w : World, data : String, zh : String, en : String) -> String {
 
 pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox) -> ShareHandle {
   let h = ShareHandle::{input:Channel::new(256),peers:Channel::new(64),answers:Channel::new(128)}
-  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(w,data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),sessions:None}
+  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(w,data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),sessions:None,unclean:Map::new(),auto_said:"",auto_untold:Map::new()}
   spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => { if !h.input.send(Peer(r)) { break } }; None => break } } })
   spawn(s,fn() -> Unit { while true { match h.answers.recv() { Some(r) => { if !h.input.send(Heard(r)) { break } }; None => break } } })
   spawn(s,fn() -> Unit { (move sharing).run(w,h) })
@@ -114,7 +134,7 @@ fn Sharing::run(self : Sharing, w : World, h : ShareHandle) -> Unit {
       Ok(Some(Heard(r))) if r.token == 0L => self.pass(w)
       Ok(Some(Heard(r))) => match self.asks.get(r.token) { Some(a) => { let _ = self.asks.remove(r.token); self.answered(w,a,r.result) }; None => () }
       Ok(Some(Profile(id,body,by,done))) => { let _ = done.send(self.share_profile(w,id,body,by)) }
-      Ok(Some(Lend(id,rejected,to))) => self.borrow_lend(w,id,rejected,to)
+      Ok(Some(Lend(id,ws,rejected,to))) => self.borrow_lend(w,id,ws,rejected,to)
       Ok(Some(Renewed(id,why))) => self.renewed(w,id,why)
       Ok(Some(Sessions(queue,wake))) => self.sessions = Some((queue,wake))
       Ok(Some(Changed)) => self.pass(w)
@@ -124,7 +144,14 @@ fn Sharing::run(self : Sharing, w : World, h : ShareHandle) -> Unit {
     if self.retry_at >= 0L && self.retry_at <= now { self.retry_at = -1L; self.pass(w) }
   }
   for pl in self.lending.waiting { pl.req.answer(Err("station stopping")) }
-  for token in self.asks.keys() { match self.asks[token] { LendUp(_,_,_,_,to) => to.tell(Err("station stopping")); _ => () } }
+  for token in self.asks.keys() {
+    match self.asks[token] {
+      LendUp(_,_,_,_,_,to) => to.tell(Err("station stopping"))
+      Fresh(Asked(req,_,_)) => req.answer(Err("station stopping"))
+      Fresh(Waited(pl)) => pl.req.answer(Err("station stopping"))
+      _ => ()
+    }
+  }
 }
 
 fn Sharing::delay(self : Sharing, now : Int64) -> Int64 {
@@ -156,7 +183,7 @@ fn Sharing::pass(self : Sharing, w : World) -> Unit {
 }
 
 fn parse_rosters(j : base_codec::Json) -> Rosters {
-  let r = Rosters::{known:jtrue(j,"current"),station:jstr(j,"station"),home:jstr(j,"home"),removed:jtrue(j,"removed"),of:Map::new(),workspaces:[]}
+  let r = Rosters::{known:jtrue(j,"current"),station:jstr(j,"station"),home:jstr(j,"home"),removed:jtrue(j,"removed"),rig:jtrue(j,"rig"),of:Map::new(),workspaces:[]}
   match jget(j,"workspaces") {
     Arr(items) => {
       for m in items {
@@ -285,7 +312,10 @@ fn Sharing::rosters_heard(self : Sharing, w : World, result : Result[host_mesh::
     let allow = self.allow_now(p)
     let version = version_of(hosted)
     let told = told_of(hosted)
+    let auto = jtrue(jget(p,"share"),"allowAuto")
     for peer in self.rosters.of.keys() {
+      // (one following the whitelist, a station not heard from: neither told of it nor told it is gone, as it is lent)
+      if auto && !self.state.auto_peers.contains(peer) { continue }
       match (self.reach(p,peer),may_use(allow,peer)) {
         (Some(ws),true) => {
           match base_codec::json_obj_get(told,peer) { Some(v) if base_codec::json_eq(v,version) => continue; _ => () }
@@ -313,6 +343,7 @@ fn Sharing::rosters_heard(self : Sharing, w : World, result : Result[host_mesh::
     }
     if told.length() == 0 { let _ = self.state.hosted.remove(id) }
   }
+  self.tell_auto(w)
   // What this station borrows: fetched when its host said it changed, asked once a run, taken away when its host left.
   for id in self.state.borrowed.keys() {
     let had = base_codec::json_obj(self.state.borrowed[id])
@@ -357,7 +388,14 @@ fn share_request(method : String, id : String) -> base_codec::Json {
 
 fn Sharing::answered(self : Sharing, w : World, asked : Asked, result : Result[host_mesh::PeerAnswer,String]) -> Unit {
   match asked {
-    LendUp(id,host,share,rejected,to) => { self.lent_here(w,id,host,share,rejected,to,result); return }
+    LendUp(id,host,share,gen,rejected,to) => { self.lent_here(w,id,host,share,gen,rejected,to,result); return }
+    Fresh(what) => { self.fresh(w,what,result); return }
+    AutoTold(peer) => match result {
+      Ok(_) => { let _ = self.auto_untold.remove(peer) }
+      // (a station from before, which knows no such request: not told again)
+      Err(e) if e.contains("unknown share request") || e.contains("unsupported peer request") => { let _ = self.auto_untold.remove(peer) }
+      Err(_) => self.pending = true
+    }
     ToldRosters => self.rosters_heard(w,result)
     Tell(id,peer,version) => match result {
       Ok(_) => match self.state.hosted.get(id) {
@@ -437,7 +475,7 @@ fn Sharing::place(self : Sharing, w : World, id : String, host : String, got : b
   let given = match jget(got,"profile") { Obj(f) => base_codec::json_obj(f); _ => { self.fetch_failed(w,id,host,"the host sent no profile"); return } }
   let homes : Array[String] = []
   let result = update_profiles(w,self.data,fn(list : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
-    let (out,home) = copy_into(list,id,host,given,got)?
+    let (out,home) = copy_into(list,id,host,given,got,self.rosters.of.get(host).unwrap_or([]))?
     homes.push(home)
     Ok(out)
   })
@@ -459,18 +497,29 @@ fn Sharing::forget_copy(self : Sharing, w : World, id : String) -> Result[Unit,S
     for p in list { if jstr(jget(p,"share"),"id") == id && borrowed_profile(p) { homes.push(home_of(self.data,p)) } else { out.push(p) } }
     Ok(out)
   })?
-  for home in homes { unlent(home) }
-  let _ = self.state.borrowed.remove(id)
-  let _ = self.checked.remove(id)
-  self.bump(id)
-  self.state.save(w,self.data)
+  // (its lent login out of its home: one that stays there is never used, and taken out again on the next pass)
+  for home in homes { if !unlent(home) { self.unclean.set(id,true); return Err("cannot remove the login lent to " + home) } }
+  let _ = self.unclean.remove(id)
+  // (written without it before it is forgotten here: a `gone` asked again finds it still and is not answered at once)
+  if forgot(self.state.borrowed,id,fn() -> Result[Unit,String] { self.state.save(w,self.data) })? { let _ = self.checked.remove(id); self.bump(id) }
+  Ok(())
+}
+
+// Copy `id` out of `borrowed`, written by `save` (true: it was there). Not written: kept as it was, and refused.
+fn forgot(borrowed : Map[String,Array[(String,base_codec::Json)]], id : String, save : () -> Result[Unit,String]) -> Result[Bool,String] {
+  let had = match borrowed.get(id) { Some(h) => h; None => return Ok(false) }
+  let _ = borrowed.remove(id)
+  match save() {
+    Err(e) => { borrowed.set(id,had); Err(e) }
+    Ok(_) => Ok(true)
+  }
 }
 
 fn num_or0(v : base_codec::Json) -> base_codec::Json { match v { Num(_,_) => v; _ => base_codec::json_int(0) } }
 
 // config.json's profiles with share `id`'s copy from `host` made or changed as `got` says, and its home: only a copy
 // is ever written over, a profile of this station's own never, by its id or its share's.
-fn copy_into(list : Array[base_codec::Json], id : String, host : String, given : base_codec::Json, got : base_codec::Json) -> Result[(Array[base_codec::Json],String),String] {
+fn copy_into(list : Array[base_codec::Json], id : String, host : String, given : base_codec::Json, got : base_codec::Json, common : Array[String]) -> Result[(Array[base_codec::Json],String),String] {
   let mut at = -1
   for i in 0..<list.length() {
     let share = jget(list[i],"share")
@@ -491,7 +540,10 @@ fn copy_into(list : Array[base_codec::Json], id : String, host : String, given :
     base_codec::json_obj_set(made,"enabled",base_codec::json_bool(false))
   }
   if jstr(got,"email") != "" { base_codec::json_obj_set(share,"email",base_codec::json_str(jstr(got,"email"))) }
-  match jget(got,"workspaces") { Arr(_) => base_codec::json_obj_set(share,"workspaces",station_common::json_str_arr(json_strings(jget(got,"workspaces")))); _ => () }
+  // (the workspaces it serves here: those its host names that both stations are in, never more)
+  let serves : Array[String] = []
+  for ws in json_strings(jget(got,"workspaces")) { if station_common::str_array_contains(common,ws) && !station_common::str_array_contains(serves,ws) { serves.push(ws) } }
+  base_codec::json_obj_set(share,"workspaces",station_common::json_str_arr(serves))
   base_codec::json_obj_set(made,"share",base_codec::json_obj(share))
   match base_codec::json_obj_get(made,"env") { Some(Obj(_)) => (); _ => base_codec::json_obj_set(made,"env",base_codec::json_obj([])) }
   let out : Array[base_codec::Json] = []

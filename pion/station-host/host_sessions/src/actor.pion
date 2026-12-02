@@ -80,9 +80,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
             if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) { remoting.events.open(ask); continue }
             let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,ask) { Some(r) => r; None => continue }
-            ask.answer(r.status,"application/json",r.body)
+            // (what an archived session forwarded closed before it is answered: told the plane first, in order)
             for key in owner.archived { remoting.archived(key) }
             owner.archived.clear()
+            ask.answer(r.status,"application/json",r.body)
             if r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
           }
         }
@@ -211,9 +212,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Message(id,body) => message(w,db,id,body,"local")
             }
-            let _ = done.send(r)
             for key in owner.archived { remoting.archived(key) }
             owner.archived.clear()
+            let _ = done.send(r)
             if r.status == 200 && owner.inbox_changed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
           }
           Some(Renewed(profile,why)) => owner.borrow.renewed(profile,why)

@@ -41,23 +41,27 @@ fn borrowed_profile(w : World, data : String, id : String) -> Bool {
   }
 }
 
-fn Borrowing::asking(self : Borrowing, profile : String) -> Bool {
-  for token in self.asked.keys() { if self.asked[token] == profile { return true } }
+// A lend is for a profile in a session's workspace ("": the home one).
+fn lend_key(profile : String, ws : String) -> String { profile + "\n" + ws }
+
+fn Borrowing::asking(self : Borrowing, key : String) -> Bool {
+  for token in self.asked.keys() { if self.asked[token] == key { return true } }
   false
 }
 
 // Whether a turn on `profile` waits for its login to be lent: asked of its host when not asked yet.
-fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : String, runtime : String) -> Bool {
+fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : String, runtime : String, ws : String) -> Bool {
   if runtime == "codex" && owner.accounts.contains(profile) { return false }
-  match self.lent_at.get(profile) { Some(at) if clock_now_ms(w) - at > LENT_KEPT_MS => { let _ = self.lent.remove(profile); let _ = self.lent_at.remove(profile) }; _ => () }
-  if self.lent.contains(profile) || !borrowed_profile(w,owner.data,profile) { return false }
-  if self.asking(profile) { return true }
-  let share = match self.share { Some(sh) => sh; None => { self.lent.set(profile,Err("this station borrows no logins")); return false } }
+  let key = lend_key(profile,ws)
+  match self.lent_at.get(key) { Some(at) if clock_now_ms(w) - at > LENT_KEPT_MS => { let _ = self.lent.remove(key); let _ = self.lent_at.remove(key) }; _ => () }
+  if self.lent.contains(key) || !borrowed_profile(w,owner.data,profile) { return false }
+  if self.asking(key) { return true }
+  let share = match self.share { Some(sh) => sh; None => { self.lent.set(key,Err("this station borrows no logins")); return false } }
   self.next += 1L
-  self.asked.set(self.next,profile)
-  if !share.send(host_upkeep::ShareMsg::Lend(profile,false,host_mesh::Reply::{queue:self.replies,token:self.next,wake:MESH_WAKE})) {
+  self.asked.set(self.next,key)
+  if !share.send(host_upkeep::ShareMsg::Lend(profile,ws,false,host_mesh::Reply::{queue:self.replies,token:self.next,wake:MESH_WAKE})) {
     let _ = self.asked.remove(self.next)
-    self.lent.set(profile,Err("station stopping"))
+    self.lent.set(key,Err("station stopping"))
     return false
   }
   true
@@ -65,12 +69,13 @@ fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : St
 
 // The lent login a process on `profile` starts with (a Claude token; None for a Codex login, in its home, and for a
 // profile of this station's own), taken once.
-fn Borrowing::take(self : Borrowing, w : World, owner : TurnOwner, profile : String, runtime : String) -> Result[Option[String],String] {
+fn Borrowing::take(self : Borrowing, w : World, owner : TurnOwner, profile : String, runtime : String, ws : String) -> Result[Option[String],String] {
   if runtime == "codex" && owner.accounts.contains(profile) { return Ok(None) }
-  match self.lent.get(profile) {
+  let key = lend_key(profile,ws)
+  match self.lent.get(key) {
     Some(said) => {
-      let _ = self.lent.remove(profile)
-      let _ = self.lent_at.remove(profile)
+      let _ = self.lent.remove(key)
+      let _ = self.lent_at.remove(key)
       match said { Ok(token) => Ok(if token == "" { None } else { Some(token) }); Err(e) => Err(e) }
     }
     None => if borrowed_profile(w,owner.data,profile) { Err("borrowed session needs an account lease") } else { Ok(None) }
@@ -83,10 +88,10 @@ fn Borrowing::drain(self : Borrowing, w : World) -> Bool {
   while true {
     match self.replies.try_recv() {
       Ok(Some(r)) => match self.asked.get(r.token) {
-        Some(profile) => {
+        Some(key) => {
           let _ = self.asked.remove(r.token)
-          self.lent.set(profile,match r.result { Ok(a) => Ok(field(a.json(),"token")); Err(e) => Err(e) })
-          self.lent_at.set(profile,clock_now_ms(w))
+          self.lent.set(key,match r.result { Ok(a) => Ok(field(a.json(),"token")); Err(e) => Err(e) })
+          self.lent_at.set(key,clock_now_ms(w))
           any = true
         }
         None => ()

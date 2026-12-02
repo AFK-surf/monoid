@@ -16,8 +16,10 @@ fn Sharing::serve(self : Sharing, w : World, req : host_mesh::PeerRequest) -> Un
     return
   }
   if method == "share.autoChats" {
-    self.heard_auto(w,req.peer,jtrue(request,"acceptAutoChats") && !jtrue(request,"tasksOnly"))
-    answer_json(req,base_codec::json_obj([("heard",base_codec::json_bool(true))]))
+    match self.heard_auto(w,req.peer,jtrue(request,"acceptAutoChats") && !jtrue(request,"tasksOnly")) {
+      Ok(_) => answer_json(req,base_codec::json_obj([("heard",base_codec::json_bool(true))]))
+      Err(e) => req.answer(Err(e))
+    }
     return
   }
   // (handed to another station: where it went)
@@ -44,10 +46,8 @@ fn Sharing::serve(self : Sharing, w : World, req : host_mesh::PeerRequest) -> Un
         ("allow",self.allow_now(p)),("workspaces",station_common::json_str_arr(self.shared_in(p))),("quotaRevision",quota),
       ]))
     }
-    "share.lend" => {
-      match jget(p,"enabled") { Bool(false) => { req.answer(Err(HOST_DISABLED)); return }; _ => () }
-      self.lend(w,req,p,jstr(request,"rejected"))
-    }
+    // (the plane asked again first: nothing is lent on its word from before)
+    "share.lend" => self.ask_fresh(Asked(req,id,jstr(request,"rejected")))
     // What the host knows of the account's state (its check and allowance) is the sessions' and not kept here yet.
     "share.status" => answer_json(req,base_codec::json_obj([("check",base_codec::json_null()),("quota",base_codec::json_null())]))
     _ => req.answer(Err("unknown share request " + method))
@@ -75,11 +75,39 @@ fn share_refused(p : base_codec::Json, rosters : Rosters, auto_peers : Map[Strin
 
 // What another station says of itself (`share.autoChats`): on the workspace's whitelist or not, kept; a change brings
 // the shares following it in line (index.ts `heardAuto`).
-fn Sharing::heard_auto(self : Sharing, w : World, peer : String, on : Bool) -> Unit {
-  if self.state.auto_peers.get(peer) == Some(on) { return }
-  self.state.auto_peers.set(peer,on)
-  match self.state.save(w,self.data) { Err(e) => io_eprintln(w,"share: " + e); Ok(_) => () }
-  self.pass(w)
+fn Sharing::heard_auto(self : Sharing, w : World, peer : String, on : Bool) -> Result[Unit,String] {
+  if kept_auto_peer(self.state.auto_peers,peer,on,fn() -> Result[Unit,String] { self.state.save(w,self.data) })? { self.pass(w) }
+  Ok(())
+}
+
+// `peer`'s word on itself kept in `auto` and written by `save` (true: it changed). Not written: as it was, and
+// refused, so that it is said again.
+fn kept_auto_peer(auto : Map[String,Bool], peer : String, on : Bool, save : () -> Result[Unit,String]) -> Result[Bool,String] {
+  let was = auto.get(peer)
+  if was == Some(on) { return Ok(false) }
+  auto.set(peer,on)
+  match save() {
+    Err(e) => { match was { Some(b) => auto.set(peer,b); None => { let _ = auto.remove(peer) } }; Err(e) }
+    Ok(_) => Ok(true)
+  }
+}
+
+// What this station says of itself (`share.autoChats`: whether it takes chats assigned automatically, or only runs
+// tasks), told to each station of its workspaces once a run and whenever it changes (index.ts `notifyAutoChats`).
+fn Sharing::tell_auto(self : Sharing, w : World) -> Unit {
+  let accept = match read_json(w,self.data + "/config.json") { Ok(cfg) => jtrue(cfg,"acceptAutoChats"); Err(_) => return }
+  let said = base_codec::json_obj([("acceptAutoChats",base_codec::json_bool(accept)),("tasksOnly",base_codec::json_bool(self.rosters.rig))])
+  let text = base_codec::json_stringify(said)
+  if text != self.auto_said {
+    self.auto_said = text
+    for peer in self.rosters.of.keys() { self.auto_untold.set(peer,true) }
+  }
+  for peer in self.auto_untold.keys() {
+    if !self.rosters.of.contains(peer) { let _ = self.auto_untold.remove(peer); continue }
+    let request = base_codec::json_obj([("method",base_codec::json_str("share.autoChats")),("acceptAutoChats",base_codec::json_bool(accept)),("tasksOnly",base_codec::json_bool(self.rosters.rig))])
+    self.outstanding += 1
+    self.ask(peer,None,request,AutoTold(peer))
+  }
 }
 
 // What a host says of one of its shares, in workspace `ws`: there, changed, no longer for this station, or moved to

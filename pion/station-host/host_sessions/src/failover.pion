@@ -59,7 +59,7 @@ fn switch_unsupported(w : World, group : Scope, engine : SessionEngine, db : sql
   let row = match db.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL AND profile_pinned=0",[target]) { Ok(Some(r)) => r; _ => return false }
   let next = match fallback_profile(w,db,owner,row,run) { Some(id) => id; None => return false }
   // (a borrowed login is lent first: asked now; this turn ends as it is, the next one goes on it once lent)
-  if owner.borrow.waits(w,owner,next,text_column(row,"runtime")) { return false }
+  if owner.borrow.waits(w,owner,next,text_column(row,"runtime"),text_column(row,"ws")) { return false }
   let changed = db.run("UPDATE sessions SET profile=?1,runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL",[base_codec::json_str(next),target,base_codec::json_str(run.profile)])
   match changed { Ok(1) => (); _ => return false }
   row.set("profile",base_codec::json_str(next))

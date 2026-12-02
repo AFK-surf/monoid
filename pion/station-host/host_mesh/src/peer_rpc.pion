@@ -311,7 +311,7 @@ fn Plane::roster(self : Plane,wanted : Option[String],secs : Int64) -> base_code
 
 fn Plane::rosters(self : Plane,secs : Int64) -> base_codec::Json {
   let store=self.client.store
-  let (station,removed)=match store.state { Some(st) => (st.station,st.removed_at.is_some()); None => ("",false) }
+  let (station,removed,rig)=match store.state { Some(st) => (st.station,st.removed_at.is_some(),st.rig.is_some()); None => ("",false,false) }
   let workspaces : Array[base_codec::Json]=[]
   for m in store.full_memberships(secs.to_double()) {
     let ids : Array[base_codec::Json]=[]
@@ -323,7 +323,7 @@ fn Plane::rosters(self : Plane,secs : Int64) -> base_codec::Json {
   }
   base_codec::json_obj([
     ("station",base_codec::json_str(station)),("home",base_codec::json_str(store.home().unwrap_or(""))),
-    ("current",base_codec::json_bool(store.peers_current && store.state.is_some())),("removed",base_codec::json_bool(removed)),
+    ("current",base_codec::json_bool(store.peers_current && store.state.is_some())),("removed",base_codec::json_bool(removed)),("rig",base_codec::json_bool(rig)),
     ("workspaces",base_codec::json_arr(workspaces)),
   ])
 }

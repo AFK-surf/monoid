@@ -99,12 +99,35 @@ fn Sharing::lend_codex_now(self : Sharing, w : World, req : host_mesh::PeerReque
 // A lend that waited: who may have it asked again as it is now (shared still, enabled, this station's word and the
 // plane's), so that nothing goes out of a share withdrawn meanwhile.
 fn Sharing::lend_waited(self : Sharing, w : World, pl : PendingLend) -> Unit {
-  match self.lendable(w,pl.share,pl.req.peer,pl.req.workspace) {
-    Err(e) => pl.req.answer(Err(e))
-    Ok(p) => match jget(p,"enabled") {
-      Bool(false) => pl.req.answer(Err(HOST_DISABLED))
-      _ => if jstr(p,"id") != pl.id || !subscription(p) || jstr(p,"runtime") != "codex" { pl.req.answer(Err(NOT_SHARED)) } else { self.lend_codex_now(w,pl.req,codex_file(w,self.data,p)) }
-    }
+  let _ = w
+  self.ask_fresh(Waited(pl))
+}
+
+fn Sharing::ask_fresh(self : Sharing, what : Lending_) -> Unit {
+  self.next += 1L
+  self.asks.set(self.next,Fresh(what))
+  let _ = self.plane.rosters_to(host_mesh::Reply::{queue:self.answers,token:self.next,wake:0L})
+}
+
+// The plane's word on the stations, asked again: the lend goes on only if the asking station may still have it in the
+// workspace it asked in, as it is now (shared still, enabled, this station's word and the plane's).
+fn Sharing::fresh(self : Sharing, w : World, what : Lending_, result : Result[host_mesh::PeerAnswer,String]) -> Unit {
+  let (req,share) = match what { Asked(r,s,_) => (r,s); Waited(pl) => (pl.req,pl.share) }
+  let now = match result { Ok(a) => parse_rosters(a.json()); Err(e) => { req.answer(Err(e)); return } }
+  if !now.known || now.removed { req.answer(Err(STATIONS_UNKNOWN)); return }
+  self.rosters = now
+  let p = match self.lendable(w,share,req.peer,req.workspace) { Ok(p) => p; Err(e) => { req.answer(Err(e)); return } }
+  match jget(p,"enabled") { Bool(false) => { req.answer(Err(HOST_DISABLED)); return }; _ => () }
+  match what {
+    Asked(_,_,rejected) => self.lend(w,req,p,rejected)
+    Waited(pl) => self.lend_checked(w,pl,p)
+  }
+}
+
+fn Sharing::lend_checked(self : Sharing, w : World, pl : PendingLend, p : base_codec::Json) -> Unit {
+  match Some(p) {
+    None => ()
+    Some(p) => if jstr(p,"id") != pl.id || !subscription(p) || jstr(p,"runtime") != "codex" { pl.req.answer(Err(NOT_SHARED)) } else { self.lend_codex_now(w,pl.req,codex_file(w,self.data,p)) }
   }
 }
 
@@ -147,22 +170,26 @@ fn borrowed_of(w : World, data : String, id : String) -> Option[(base_codec::Jso
   }
 }
 
-extern "C" fn unlink(path : Ptr) -> Int
+extern "C" fn upkeep_remove_file(path : Ptr) -> Int
 
-// What a lent login was left in a copy's home: taken away.
-fn unlent(home : String) -> Unit { let _ = unlink((home + "/auth.json").as_cstr()) }
+// What a lent login was left in a copy's home: taken away (true: gone, or never there).
+fn unlent(home : String) -> Bool { upkeep_remove_file((home + "/auth.json").as_cstr()) == 1 }
 
 // Asks the host of borrowed profile `id` for its login, for a process starting here, in a workspace both are in.
-fn Sharing::borrow_lend(self : Sharing, w : World, id : String, rejected : Bool, to : host_mesh::Reply) -> Unit {
-  let (_,host,share) = match borrowed_of(w,self.data,id) { Some(b) => b; None => { to.tell(Err("no borrowed subscription " + id)); return } }
-  let ws = match self.ask_in(w,share) { Some(ws) => ws; None => { to.tell(Err(self.not_lent(w))); return } }
+fn Sharing::borrow_lend(self : Sharing, w : World, id : String, ws : String, rejected : Bool, to : host_mesh::Reply) -> Unit {
+  let (p,host,share) = match borrowed_of(w,self.data,id) { Some(b) => b; None => { to.tell(Err("no borrowed subscription " + id)); return } }
+  // (asked in the session's workspace alone: one the copy serves and both stations are in)
+  let at = if ws == "" { self.rosters.home } else { ws }
+  let theirs = self.rosters.of.get(host).unwrap_or([])
+  if at == "" || !station_common::str_array_contains(json_strings(jget(jget(p,"share"),"workspaces")),at) || !station_common::str_array_contains(theirs,at) { to.tell(Err(self.not_lent(w))); return }
+  if !self.state.borrowed.contains(share) { to.tell(Err(self.not_lent(w))); return }
   let request = base_codec::json_obj([("method",base_codec::json_str("share.lend")),("id",base_codec::json_str(share))])
-  self.ask(host,Some(ws),request,LendUp(id,host,share,rejected,to))
+  self.ask(host,Some(at),request,LendUp(id,host,share,self.gens.get(share).unwrap_or(0),rejected,to))
 }
 
-fn Sharing::lent_here(self : Sharing, w : World, id : String, host : String, share : String, rejected : Bool, to : host_mesh::Reply, result : Result[host_mesh::PeerAnswer,String]) -> Unit {
-  // (the copy as it is now: the same host's same share, or nothing is used of the answer)
-  let p = match borrowed_of(w,self.data,id) { Some((p,h,s)) if h == host && s == share => p; _ => { to.tell(Err(self.not_lent(w))); return } }
+fn Sharing::lent_here(self : Sharing, w : World, id : String, host : String, share : String, gen : Int, rejected : Bool, to : host_mesh::Reply, result : Result[host_mesh::PeerAnswer,String]) -> Unit {
+  // (the copy as it is now: the same host's same share, nothing heard of it since, or nothing is used of the answer)
+  let p = match borrowed_of(w,self.data,id) { Some((p,h,s)) if h == host && s == share && self.current(share,host,gen) => p; _ => { to.tell(Err(self.not_lent(w))); return } }
   let home = home_of(self.data,p)
   let now = clock_now_ms(w)
   match result {
@@ -175,7 +202,7 @@ fn Sharing::lent_here(self : Sharing, w : World, id : String, host : String, sha
           let auth = base_codec::json_obj([("auth_mode",base_codec::json_str("chatgpt")),("OPENAI_API_KEY",base_codec::json_null()),("tokens",base_codec::json_obj(tokens)),("last_refresh",base_codec::json_str(iso_ms(now)))])
           let _ = fs_mkdir_p(w,home)
           match write_private(home + "/auth.json",base_codec::json_stringify(auth) + "\n") {
-            Ok(_) => to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("expiresAt",jget(got,"expiresAt"))]),None)))
+            Ok(_) => { let _ = self.unclean.remove(share); to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("expiresAt",jget(got,"expiresAt"))]),None))) }
             Err(e) => to.tell(Err(e))
           }
         }
@@ -187,7 +214,7 @@ fn Sharing::lent_here(self : Sharing, w : World, id : String, host : String, sha
       // The host's own word that this station may not use it (no longer for it, disabled there): nothing lent before
       // is used, its copy fetched again.
       if e == NOT_FOR_IT || e == HOST_DISABLED {
-        unlent(home)
+        if unlent(home) { let _ = self.unclean.remove(share) } else { self.unclean.set(share,true) }
         match self.state.borrowed.get(share) { Some(had) => { base_codec::json_obj_set(had,"stale",base_codec::json_bool(true)); self.bump(share) }; None => () }
         self.pass(w)
         io_eprintln(w,"share: its host does not lend it: " + id + ": " + e)
@@ -195,7 +222,7 @@ fn Sharing::lent_here(self : Sharing, w : World, id : String, host : String, sha
         return
       }
       // (the Codex login lent before, while it lasts: a host not answering a while does not stop a chat)
-      if jstr(p,"runtime") == "codex" && !rejected {
+      if jstr(p,"runtime") == "codex" && !rejected && !self.unclean.contains(share) {
         let (_,kept) = codex_auth(w,home + "/auth.json")
         if kept - now >= KEEP_LENT_MS {
           io_eprintln(w,"share: the host did not lend a new login; the one lent before is used: " + id + ": " + e)

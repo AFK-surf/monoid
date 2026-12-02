@@ -141,6 +141,12 @@ int upkeep_random_hex(int n, char *out) {
     return 1;
 }
 
+// A file removed, or not there: 1; else 0.
+int upkeep_remove_file(const char *path) {
+    if (!path) return 0;
+    return unlink(path) == 0 || errno == ENOENT ? 1 : 0;
+}
+
 // config.json's writers in this process take turns (read, change, write whole): two at once lost one's change.
 #include <pthread.h>
 static pthread_mutex_t upkeep_config_mutex = PTHREAD_MUTEX_INITIALIZER;

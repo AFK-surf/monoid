@@ -44,7 +44,7 @@ fn rosters_of(station : String, home : String, peers : Array[(String,Array[Strin
   let of : Map[String,Array[String]] = Map::new()
   let wss : Array[String] = [home]
   for kv in peers { let (id,ws) = kv; of.set(id,ws); for x in ws { if !wss.contains(x) { wss.push(x) } } }
-  Rosters::{known:true,station:station,home:home,removed:false,of:of,workspaces:wss}
+  Rosters::{known:true,station:station,home:home,removed:false,rig:false,of:of,workspaces:wss}
 }
 
 test "a share is lent only in the workspace its request was admitted in, to a station it may reach there" {
@@ -79,14 +79,14 @@ test "a copy is placed only over a copy, never over a profile of this station's 
   let given = share_json("{\"name\":\"Plus\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}")
   let got = share_json("{\"workspaces\":[\"w1\"],\"email\":\"lin@example.com\"}")
   let own = share_json("{\"id\":\"sh-0123456789\",\"runtime\":\"claude\",\"home\":\"homes/mine\"}")
-  match copy_into([own],"sh-0123456789","host",given,got) { Err(e) => debug_assert(e == "a profile of this station's has that id",e); Ok(_) => panic("an own profile's id") }
+  match copy_into([own],"sh-0123456789","host",given,got,["w1"]) { Err(e) => debug_assert(e == "a profile of this station's has that id",e); Ok(_) => panic("an own profile's id") }
   let hosted = share_json("{\"id\":\"plus\",\"share\":{\"id\":\"sh-0123456789\"}}")
-  debug_assert(copy_into([hosted],"sh-0123456789","host",given,got).is_err(),"an own share's id")
-  match copy_into([],"sh-0123456789","host",given,got) {
+  debug_assert(copy_into([hosted],"sh-0123456789","host",given,got,["w1"]).is_err(),"an own share's id")
+  match copy_into([],"sh-0123456789","host",given,got,["w1"]) {
     Ok((list,home)) => {
       debug_assert(home == "homes/sh-0123456789" && list.length() == 1,"made")
       debug_assert(base_codec::json_stringify(jget(list[0],"share")) == "{\"id\":\"sh-0123456789\",\"borrowed\":true,\"host\":\"host\",\"email\":\"lin@example.com\",\"workspaces\":[\"w1\"]}",base_codec::json_stringify(jget(list[0],"share")))
-      match copy_into(list,"sh-0123456789","other",given,got) { Ok((again,_)) => debug_assert(again.length() == 1 && jstr(jget(again[0],"share"),"host") == "other","changed in place"); Err(e) => panic(e) }
+      match copy_into(list,"sh-0123456789","other",given,got,["w1"]) { Ok((again,_)) => debug_assert(again.length() == 1 && jstr(jget(again[0],"share"),"host") == "other","changed in place"); Err(e) => panic(e) }
     }
     Err(e) => panic(e)
   }
@@ -104,4 +104,32 @@ test "a Copilot profile goes without its GitHub login or provider keys" {
   debug_assert(base_codec::json_stringify(share_portable(p)) == "{\"runtime\":\"copilot\",\"env\":{\"KEEP\":\"1\"},\"disabledModels\":[\"x\"],\"priority\":2}",base_codec::json_stringify(share_portable(p)))
   let other = share_json("{\"runtime\":\"claude\",\"env\":{\"GH_TOKEN\":\"t\"}}")
   debug_assert(base_codec::json_stringify(share_portable(other)) == "{\"runtime\":\"claude\",\"env\":{\"GH_TOKEN\":\"t\"}}","others keep theirs")
+}
+
+test "a station's word on itself, or a copy taken away, not written stays as it was and is refused, so that it comes again" {
+  let auto : Map[String,Bool] = Map::new()
+  let failing = fn() -> Result[Unit,String] { Err("disk full") }
+  let fine = fn() -> Result[Unit,String] { Ok(()) }
+  debug_assert(kept_auto_peer(auto,"b",false,failing) == Err("disk full") && !auto.contains("b"),"first word not kept")
+  debug_assert(kept_auto_peer(auto,"b",false,fine) == Ok(true) && auto.get("b") == Some(false),"said again: kept")
+  debug_assert(kept_auto_peer(auto,"b",false,fine) == Ok(false),"the same again: nothing to do")
+  debug_assert(kept_auto_peer(auto,"b",true,failing).is_err() && auto.get("b") == Some(false),"a change not written: as it was")
+  let borrowed : Map[String,Array[(String,base_codec::Json)]] = Map::new()
+  borrowed.set("sh-0123456789",[("host",base_codec::json_str("a"))])
+  debug_assert(forgot(borrowed,"sh-0123456789",failing).is_err() && borrowed.contains("sh-0123456789"),"gone not written: still had, a gone asked again not answered at once")
+  debug_assert(forgot(borrowed,"sh-0123456789",fine) == Ok(true) && !borrowed.contains("sh-0123456789"),"written: forgotten")
+  debug_assert(forgot(borrowed,"sh-0123456789",fine) == Ok(false),"not there")
+}
+
+test "a copy serves only the workspaces its host names that both stations are in" {
+  let given = share_json("{\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}")
+  let got = share_json("{\"workspaces\":[\"w1\",\"w2\",\"w3\"]}")
+  match copy_into([],"sh-0123456789","host",given,got,["w2","w4"]) {
+    Ok((list,_)) => debug_assert(base_codec::json_stringify(jget(jget(list[0],"share"),"workspaces")) == "[\"w2\"]",base_codec::json_stringify(jget(list[0],"share")))
+    Err(e) => panic(e)
+  }
+  match copy_into([],"sh-0123456789","host",given,share_json("{}"),["w2"]) {
+    Ok((list,_)) => debug_assert(base_codec::json_stringify(jget(jget(list[0],"share"),"workspaces")) == "[]","none named: none served")
+    Err(e) => panic(e)
+  }
 }
