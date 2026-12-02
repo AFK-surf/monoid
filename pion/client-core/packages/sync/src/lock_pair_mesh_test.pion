@@ -1072,7 +1072,7 @@ fn pm_core(rt : effect::Runtime, name : String, chain : Array[form::Json], id : 
   let _ = core.set_db_account_sub("u-alice")
   core.set_viewer("alice@example.com", sub="u-alice", role="owner")
   core.membership.set_role(PT_WS, "owner")
-  match core.apply_lock_chain(chain, lw_hash(chain[chain.length() - 1])) {
+  match core.apply_lock_chain(chain, lw_hash(chain[0])) {
     Ok(_) => ()
     Err(e) => panic("chain: " + e)
   }
@@ -1162,4 +1162,55 @@ test "pair over the mesh: the trusted device's endpoint takes pair_alpn, the new
   }
   pt_must(fresh.lock_kept_entries().length() == 2, "the new device holds the chain naming it")
   pt_must(pt_pairing(trusted).length() == 0, "the prompt gone")
+}
+
+test "pair over the mesh: lines go one at a time in order, and the stream is finished only after the last" {
+  let net = PmNet::new()
+  let _ = net.relay(PM_R1, 10)
+  let t_mesh = pm_mesh(net, 1, pair_mesh_binding())
+  let n_mesh = pm_mesh(net, 0, mesh::Binding::none())
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    t_mesh.incoming_k(fn(ex : effect::Exit[Option[mesh::Incoming]]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(Some(inc)) =>
+        inc.accept_k(fn(aex : effect::Exit[Option[mesh::Inbound]]) -> Unit {
+          match aex {
+            effect::Exit::Succeeded(Some(inbound)) => {
+              let d = pair_stream_duplex(net.rt, inbound, fn() -> Unit { inc.close(reason="done") }, true, fn() -> Unit { () })
+              for i in 0..<30 {
+                d.send(base_codec::json_obj([("n", base_codec::json_int(i)), ("pad", base_codec::json_str("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"))]))
+              }
+              d.close()
+            }
+            _ => ()
+          }
+          fk(effect::Exit::Succeeded(()))
+        })
+        _ => fk(effect::Exit::Succeeded(()))
+      }
+    })
+  })
+  let got : Array[String] = []
+  let ended = [false]
+  pair_connect_k(net.rt, n_mesh, t_mesh.device_id(), fn() -> Unit { () }, fn(r : Result[PairDuplex, String]) -> Unit {
+    match r {
+      Ok(d) => {
+        d.listen(fn(m : Option[base_codec::Json]) -> Unit {
+          match m {
+            Some(j) => got.push(pt_js(j, "n"))
+            None => ended[0] = true
+          }
+        })
+        // (the other end reads a stream only once this end opened it with a word)
+        d.send(base_codec::json_obj([("t", base_codec::json_str("hello"))]))
+      }
+      Err(e) => panic("connect: " + e)
+    }
+  })
+  pm_settle(net.rt)
+  pt_must(got.length() == 30, "every line came: " + got.length().to_string())
+  for i in 0..<30 {
+    pt_must(got[i] == i.to_string(), "in order at " + i.to_string() + ": " + got[i])
+  }
+  pt_must(ended[0], "then the end of the stream")
 }

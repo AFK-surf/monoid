@@ -77,6 +77,7 @@ fn pair_rules(
   account : String,
   peer : String,
   who : String,
+  email : String,
   kind : String,
   sign_key : Option[String],
   now : Double,
@@ -96,7 +97,8 @@ fn pair_rules(
   if mine.sign_key != Some(key) || !mine.own || mine.sub != account || mine.kind != "app" {
     return Err("not_signer")
   }
-  if who.length() == 0 {
+  // (a name held for someone added by email is no person a credential may name)
+  if who.length() == 0 || who.starts_with("pending:") {
     return Err("no_person")
   }
   // One in the lock already: only an app that does not sign with the key it brings is approved again, as one that
@@ -121,7 +123,18 @@ fn pair_rules(
   if who != mine.sub && ((role != "owner" && role != "admin") || st.signed.contains(who)) {
     return Err("not_theirs")
   }
-  Ok(!st.members.contains(who))
+  let joins = !st.members.contains(who)
+  // (one made a member here under an email the lock gives another person: never, the stations find members by it)
+  if joins && email.length() > 0 {
+    let want = ascii_lower_trim(email)
+    let ms = st.members.values()
+    for i in 0..<ms.length() {
+      if ms[i].sub != who && ascii_lower_trim(ms[i].email) == want {
+        return Err("email_taken")
+      }
+    }
+  }
+  Ok(joins)
 }
 
 /// The requested workspaces whose cloud view names a lock this device has not read yet (`locksToRead`): not used to
@@ -243,7 +256,7 @@ fn ClientCore::pair_places_for(
       }
       continue
     }
-    let joins = match pair_rules(st, me, key, account, peer, c.sub, kind, sign_key, now) {
+    let joins = match pair_rules(st, me, key, account, peer, c.sub, c.email, kind, sign_key, now) {
       Ok(j) => j
       Err(_) => continue
     }
@@ -506,6 +519,12 @@ fn ClientCore::pair_served_code(self : ClientCore, s : PairServe, m : Option[bas
       return
     }
   }
+  // (too old by the clock, whether or not its timer ran first: nothing more of it is taken)
+  if self.rt.now() >= a.until {
+    self.pair_serve_say(s, pair_no("late", []))
+    self.pair_serve_over(s)
+    return
+  }
   let msg = match m {
     Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
     _ => {
@@ -691,7 +710,7 @@ fn ClientCore::pair_approve_k(
       None => return Err(changed)
     }
     let now = self.pair_now_secs()
-    match pair_rules(st, self.device_id, key, a.account, a.device, p.sub, a.kind, a.sign_key, now) {
+    match pair_rules(st, self.device_id, key, a.account, a.device, p.sub, a.email, a.kind, a.sign_key, now) {
       Err(_) => return Err(changed)
       Ok(_) => ()
     }
@@ -720,7 +739,7 @@ fn ClientCore::pair_approve_k(
     })
   }
   if p.joins {
-    self.pair_admit_k(fence, p.sub, a.email, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    self.pair_admit_k(fence, a, p.sub, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       match r {
         Ok(_) => sign_device()
         Err(e) => {
@@ -742,49 +761,68 @@ fn pair_pending_of(email : String) -> Option[String] {
 
 /// Someone the cloud made a member, in the lock now, as their first device is approved (`Lock.admit`): a member,
 /// whatever the cloud calls them; where they were added by email before they had an account, the role the one who
-/// added them signed (an owner only by an owner's device), the name it was held under taken out. One the lock has
-/// heard of since is left as they are; one heard of while this waited its turn is not signed over.
-fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, sub : String, email : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  let st = match self.held_lock_state(fence.ws) {
-    Some(s) => s
+/// added them signed (an owner only by an owner's device), the name it was held under taken out. Everything it signs
+/// is decided of the lock as it stands when its turn comes (and again for each signing again): `pair_rules` still
+/// letting this device approve them, the name held for their email and this device's own role there. One the lock has
+/// heard of since is not signed over; a name held for them taken out meanwhile is left taken out.
+fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking, sub : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  match self.held_lock_state(fence.ws) {
+    Some(st) => if st.members.contains(sub) {
+      k(Ok(()))
+      return
+    }
     None => {
       k(Err(lock_err("lock_none", "the workspace has no lock")))
       return
     }
   }
-  if st.members.contains(sub) {
-    k(Ok(()))
-    return
-  }
+  let email = a.email
   let name = pair_pending_of(email)
-  let pending = match name {
-    Some(n) => st.members.get(n)
-    None => None
-  }
-  let role = match pending {
-    Some(m) => m.role
-    None => "member"
-  }
-  let gives = pending.is_some() && (role != "owner" || self.signer_role_in(st, fence.sub) == Some("owner"))
   let changed = protocol::CoreError::{ code: "lock_refused", message: i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", email)]) }
-  let body = member_body(sub, email, if gives { role } else { "member" })
+  // (the name taken out after it, where the role it held was given: as the body signed last said)
+  let gave : Array[Option[String]] = [None]
   self.lock_append_k(fence, "member", fn(now_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
-    if now_st.members.contains(sub) { Err(changed) } else { Ok(body) }
+    gave[0] = None
+    let key = match self.device_sign_key {
+      Some(k) => k
+      None => return Err(changed)
+    }
+    match pair_rules(now_st, self.device_id, key, a.account, a.device, sub, email, a.kind, a.sign_key, self.pair_now_secs()) {
+      Ok(true) => ()
+      _ => return Err(changed)
+    }
+    let pending = match name {
+      Some(n) => now_st.members.get(n)
+      None => None
+    }
+    let role = match pending {
+      Some(m) => m.role
+      None => "member"
+    }
+    let gives = pending.is_some() && (role != "owner" || self.signer_role_in(now_st, fence.sub) == Some("owner"))
+    if gives {
+      gave[0] = name
+    }
+    Ok(member_body(sub, email, if gives { role } else { "member" }))
   }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     match r {
       Err(e) => k(Err(e))
       Ok(_) =>
-      match (gives, name) {
-        (true, Some(n)) =>
+      match gave[0] {
+        Some(n) =>
         self.lock_append_k(fence, "member.remove", fn(now_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
-          if now_st.members.contains(n) { Ok(form::Json::Obj([("sub", form::Json::Str(n))])) } else { Err(changed) }
+          if now_st.members.contains(n) {
+            Ok(form::Json::Obj([("sub", form::Json::Str(n))]))
+          } else {
+            Err(protocol::CoreError::{ code: "pair_pending_gone", message: "" })
+          }
         }, [], fn(r2 : Result[base_codec::Json, protocol::CoreError]) -> Unit {
           match r2 {
             Ok(_) => k(Ok(()))
-            Err(e) => k(Err(e))
+            Err(e) => if e.code == "pair_pending_gone" { k(Ok(())) } else { k(Err(e)) }
           }
         })
-        _ => k(Ok(()))
+        None => k(Ok(()))
       }
     }
   })

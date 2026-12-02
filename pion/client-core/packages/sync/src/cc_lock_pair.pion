@@ -283,7 +283,7 @@ fn pair_credential_of(token : String, keys : form::Json, ws : String, device : S
     }
   }
   parts.push(token.slice(from, token.length()))
-  if parts.length() < 3 || parts[0].length() == 0 || parts[1].length() == 0 || parts[2].length() == 0 {
+  if parts.length() != 3 || parts[0].length() == 0 || parts[1].length() == 0 || parts[2].length() == 0 {
     return None
   }
   let head = match pair_b64_json(parts[0]) {
@@ -311,8 +311,19 @@ fn pair_credential_of(token : String, keys : form::Json, ws : String, device : S
       Some(_) => false
     }
     if matches {
+      // (a key said to be of another kind is none: only an OKP Ed25519 key checks an EdDSA signature)
+      let kty_ok = match form::json_field(Some(k), "kty") {
+        None => true
+        Some(form::Json::Str(t)) => t == "OKP"
+        Some(_) => false
+      }
+      let crv_ok = match form::json_field(Some(k), "crv") {
+        None => true
+        Some(form::Json::Str(c)) => c == "Ed25519"
+        Some(_) => false
+      }
       x = match pair_fstr(k, "x") {
-        Some(s) => Some(s)
+        Some(s) => if kty_ok && crv_ok { Some(s) } else { Some("") }
         None => Some("")
       }
     }
