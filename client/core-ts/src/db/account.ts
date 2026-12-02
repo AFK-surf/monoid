@@ -909,6 +909,8 @@ export class AccountDb {
   keepMd(station: string, of: string, key: string, json: string, at: number, replaces?: string): void { this.#keptCache.keepMd(station, of, key, json, at, replaces); }
   flushMd(station: string, puts: readonly MdPut[], touches: readonly { key: string; at: number }[]): void { this.#keptCache.flushMd(station, puts, touches); }
   countLogs(): boolean { return this.#keptCache.countLogs(); }
+  transcriptsCounted(): boolean { return this.#keptCache.transcriptsCounted(); }
+  transcriptsUsed(): number | null { return this.#keptCache.transcriptsUsed(); }
   cacheUsage(): { station: string; thread: number; view: J | null; sessions: string[]; bytes: number }[] { return this.#keptCache.cacheUsage(); }
   forgetChat(station: string, thread: number): void { this.#keptCache.forgetChat(station, thread); }
 

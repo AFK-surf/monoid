@@ -316,6 +316,20 @@ export class KeptCacheStore {
     return false;
   }
 
+  /// Whether every station's transcripts are counted in `log_bytes` (`countLogs`).
+  transcriptsCounted(): boolean {
+    if (!this.#logBytes || this.#env.readOnly) return false;
+    if (!this.#logsCounted.has("transcript") && this.#env.sql.all("SELECT 1 FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''").length > 0) this.#logsCounted.add("transcript");
+    return this.#logsCounted.has("transcript");
+  }
+
+  /// What the agents' transcripts take, in characters of their JSON (near enough their bytes), of their counts
+  /// (`log_bytes`), never of their rows; null until every station's are counted (`countLogs`), or where they cannot be.
+  transcriptsUsed(): number | null {
+    if (!this.transcriptsCounted()) return null;
+    return Number(this.#env.sql.all("SELECT coalesce(sum(bytes), 0) FROM log_bytes WHERE tbl = 'transcript'")[0]?.[0] ?? 0);
+  }
+
   /// What this database keeps of each chat (a thread): its entries, its sessions' transcripts and what it shows small, in
   /// characters of their JSON (near enough their bytes), with its sessions and what of its row says what it is called
   /// (`view`: format.ts chatTitle's fields, null when no row is held); what a session has counted with its first

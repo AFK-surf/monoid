@@ -167,6 +167,12 @@ for (const newerFirst of [false, true]) test(`overlapping transfer reads keep th
   const s = await started(answers);
   const held: (() => void)[] = [];
   try {
+    // (a station's stream opening reads them only while the list is shown: views/transfers.ts `install`)
+    const ui = s.core.connect();
+    const values = new Map();
+    const now = () => (apply(s.host, values), v(values, 1));
+    subscribe(s.core, ui, 1, { topic: "driveTransfers", workspace: "ws" } as never);
+    await s.host.settle();
     stationLater(s.host, (req) => {
       if (req.method !== "GET" || !req.url.endsWith("/drive/transfers")) return undefined;
       const response = jsonResponse(200, answers["GET /drive/transfers"]);
@@ -176,10 +182,8 @@ for (const newerFirst of [false, true]) test(`overlapping transfer reads keep th
     await s.host.settle();
     assert.equal(held.length, 1);
     answers["GET /drive/transfers"] = { transfers: [transfer({ state: "done", copied: 2 * 1024 * 1024, endedAt: 10 })] };
-    const ui = s.core.connect();
-    const values = new Map();
-    const now = () => (apply(s.host, values), v(values, 1));
-    subscribe(s.core, ui, 1, { topic: "driveTransfers", workspace: "ws" } as never);
+    // (the list shown again: its own read of every station)
+    s.core.inner.router.start({ topic: "driveTransfers", workspace: "ws" } as never);
     await s.host.settle();
     assert.equal(held.length, 2, "the sync and shown-topic reads use separate scheduler keys");
     held[newerFirst ? 1 : 0]!();
@@ -224,7 +228,10 @@ test("a transfer read from a removed link cannot replace the same station's new 
       const response = jsonResponse(200, { transfers: [transfer({ id: "old" })] });
       return new Promise((resolve) => held.push(() => resolve(response)));
     });
-    s.core.inner.stations.snapshot("ws/st");
+    const ui = s.core.connect();
+    const values = new Map();
+    const now = () => (apply(s.host, values), v(values, 1));
+    subscribe(s.core, ui, 1, { topic: "driveTransfers", workspace: "ws" } as never);
     await s.host.settle();
     assert.equal(held.length, 1);
     const old = s.core.inner.stations.link("ws/st");
@@ -238,10 +245,6 @@ test("a transfer read from a removed link cannot replace the same station's new 
     s.core.inner.stations.reconcile();
     await s.host.settle();
     assert.notEqual(s.core.inner.stations.link("ws/st"), old);
-    const ui = s.core.connect();
-    const values = new Map();
-    const now = () => (apply(s.host, values), v(values, 1));
-    subscribe(s.core, ui, 1, { topic: "driveTransfers", workspace: "ws" } as never);
     s.push("drive-transfers", { transfer: transfer({ id: "new", state: "done" }) });
     await s.host.settle();
     assert.deepEqual(now().transfers.map((t: any) => t.id), ["new"]);

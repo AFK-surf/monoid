@@ -495,6 +495,10 @@ test("the_machines_own_display_is_listed_first_and_a_screen_an_agent_drives_says
 each("a_chat_says_the_screens_of_its_station_for_its_bar_and_which_an_agent_drives", async (seed) => {
   const { host, core, ui, push } = await viewing(seed);
   const values = new Map<number, unknown>();
+  // (Home's long jobs, as the app keeps them, read the screens of its workspace's stations; a chat's bar shows what
+  // they read: sync.ts `SHOWN_BY`)
+  subscribe(core, ui, 9, { topic: "longJobs", scope: "ws" });
+  await host.settle();
   subscribe(core, ui, 1, { topic: "chat", station: "ws/st", thread: 7, session: null });
   await host.settle();
   apply(host, values);

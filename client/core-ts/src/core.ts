@@ -301,6 +301,11 @@ const START_TOLD_MS = 30_000;
 /// ensuring Core restarts never regress `conn` to a value `<=` the client's previous `conn_id`.
 let nextConnSeq = 0;
 
+/// Whether a workspace's `rigs` or `devices` is shown (core.ts: their stations' reads wait for it).
+function shownOf(inner: Inner, topic: "rigs" | "devices", workspace: string): boolean {
+  return inner.store.inUse({ topic, workspace });
+}
+
 export class Core {
   readonly inner: Inner;
   #nextClient = 1;
@@ -382,6 +387,7 @@ export class Core {
           return sub !== null && !inner.cloudSync?.hasEarlierDeferred(sub);
         },
         derive: chatDerive,
+        phone: () => prefs.devicePhone(inner.data),
       });
       // What the former records store and the Rust core's kept chunks held, brought into an account's new database once
       // before the database is published in `#dbs` (so a concurrent sign-out cannot close it mid-import).
@@ -650,7 +656,7 @@ export class Core {
       handlers.rig = (_i, call) => inner.rigs.run((call as Extract<Call, { kind: "rig" }>).call);
       // (read whole as a station is first read; after that its `rigs` event says each change, a stream that was away
       // told the last of them as it goes on)
-      inner.stations.also.push({ read: (address) => inner.rigs.read(address), event: (address, name, data) => inner.rigs.heard(address, name, data) });
+      inner.stations.also.push({ read: (address) => (shownOf(inner, "rigs", ofAddress(address)) || shownOf(inner, "devices", ofAddress(address)) ? inner.rigs.read(address) : Effect.void), event: (address, name, data) => inner.rigs.heard(address, name, data) });
       // The workspaces' devices: the whole stations' own, the rigs' (as the rigs say them), the phones lent to stations.
       inner.devices = new Devices({
         host: inner.host,
@@ -666,7 +672,24 @@ export class Core {
         call: (station, method, path, body) => inner.stations.requests.call(station, method, path, body, { quiet: true }),
       });
       handlers.device = (_i, call) => inner.devices.run((call as Extract<Call, { kind: "device" }>).call);
-      inner.stations.also.push({ read: (address) => inner.devices.read(address), event: (address, name, data) => inner.devices.heard(address, name, data) });
+      inner.stations.also.push({ read: (address) => (shownOf(inner, "devices", ofAddress(address)) ? inner.devices.read(address) : Effect.void), event: (address, name, data) => inner.devices.heard(address, name, data) });
+      // The rigs and devices each station says: only for a workspace whose `rigs` or `devices` a page shows (共享调试,
+      // 设备, a rig's card in a chat), every station of it as one starts and as a stream opens while it is; told as they
+      // change meanwhile (their events). Nothing else reads them.
+      inner.router.owners.push({
+        owns: (topic) => topic.topic === "rigs" || topic.topic === "devices",
+        start: (topic) => {
+          const ws = String(topic.workspace);
+          const view = inner.data.shared({ topic: "workspace", workspace: ws });
+          for (const s of isObject(view) && Array.isArray(view.stations) ? view.stations : []) {
+            if (!isObject(s) || typeof s.id !== "string") continue;
+            const address = `${ws}/${s.id}`;
+            if (!inner.stations.reachable(address)) continue;
+            // (the devices' list has the rigs' devices too)
+            inner.scheduler.enqueue(address, `${address} ${topic.topic}Shown`, Priority.shown, topic.topic === "rigs" ? inner.rigs.read(address) : Effect.andThen(inner.rigs.read(address), inner.devices.read(address)));
+          }
+        },
+      });
       // This person's chats' grants of their phone, as each station says them.
       inner.stations.also.push({
         read: (address) => inner.adb.readGrants(address),

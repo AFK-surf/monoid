@@ -2,7 +2,7 @@
 // transfers a person asked, on every station of a workspace, and what they do about them. Each runs on the station the
 // files go to (station/src/drive/transfers.ts), whatever becomes of this device: the core only asks for it, and shows it
 // as its station says it. Held in each station's link's memory (kept, station/memory.ts: there as the app opens again),
-// as the stations say them: read when a station's stream opens (GET
+// as the stations say them: read as the list is shown, and when a station's stream opens while it is (GET
 // /drive/transfers; a station from before answers 404, and has none), told as they change (`drive-transfers`).
 //
 // Topic:
@@ -227,7 +227,9 @@ function run(inner: Inner, c: Of): Effect.Effect<unknown, CoreError> {
 export function install(inner: Inner): void {
   handlers.driveTransfer = (core, call) => run(core, call as Of);
   inner.stations.also.push({
-    read: (address) => read(inner, address),
+    // (as its stream opens only while its workspace's list is shown, which reads every station of it as it starts: the
+    // stream tells each change meanwhile)
+    read: (address) => (inner.store.inUse({ topic: "driveTransfers", workspace: ofAddress(address) }) ? read(inner, address) : Effect.void),
     event: (address, name, data) => {
       if (name === "drive-transfers" && isObject(get(data, "transfer"))) put(inner, address, get(data, "transfer"), true);
     },

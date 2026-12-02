@@ -1,0 +1,123 @@
+// What a station's link asks of it as it opens and as events come: a burst of events naming the viewer's marks becomes
+// one read of them (sync.ts `#marksRead`, EVENTS_COALESCE_MS).
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { EVENTS_COALESCE_MS, READ_RETRY_MS } from "../src/station/sync.ts";
+import { subscribe } from "./helpers.ts";
+import { run } from "./run.ts";
+import { base, started, stationReplies, status } from "./station-fixture.ts";
+
+/// The paths of the reads asked of the station since `from`, read one by one or in a batch (POST /batch).
+const asked = (host: { requests: { method: string; url: string; body?: Uint8Array | null }[] }, from = 0): string[] =>
+  host.requests.slice(from).flatMap((r) => {
+    const path = r.url.replace("https://stillfail.test/admin/api", "");
+    if (r.method === "POST" && path === "/batch") return (JSON.parse(new TextDecoder().decode(r.body ?? new Uint8Array())) as { gets: string[] }).gets;
+    return [`${r.method === "GET" ? "" : `${r.method} `}${path}`];
+  });
+
+test("a burst of events naming the viewer's marks is one read of them, of all they named", async () => {
+  const s = await started(base());
+  try {
+    await s.host.time.pass(5_000, 50);
+    const from = s.host.requests.length;
+    const person = (n: number) => ({ thread: 7, n, kind: "message", authorKind: "person", author: "a@x.com", text: `m${n}`, at: n });
+    for (let n = 4; n < 10; n++) {
+      s.push("said", { id: 7, entries: [person(n)] });
+      s.push("chat-mark", { session: "k1", thread: 7 });
+      s.push("chat-changed", { thread: 8 });
+      await s.host.time.pass(20, 5);
+    }
+    await s.host.time.pass(EVENTS_COALESCE_MS * 4, 50);
+    const marks = asked(s.host, from).filter((p) => p.startsWith("/chats?marks=1&own=1"));
+    assert.equal(marks.length, 1, JSON.stringify(marks));
+    assert.match(marks[0]!, /session=k1/);
+    assert.match(marks[0]!, /thread=7/);
+    assert.match(marks[0]!, /thread=8/);
+  } finally {
+    s.core.close();
+  }
+});
+
+/// What a station holds that no log of its events keeps, read only while something shows it (sync.ts `SHOWN_BY`,
+/// views/transfers.ts, core.ts rigs and devices): each path and the topic that shows it.
+const SHOWN: [string, Record<string, unknown>][] = [
+  ["/screens", { topic: "screens", station: "ws/st" }],
+  ["/terminals", { topic: "terminals", station: "ws/st" }],
+  ["/machine-logins", { topic: "machineLogins", station: "ws/st" }],
+  ["/drive/transfers", { topic: "driveTransfers", workspace: "ws" }],
+  ["/rigs", { topic: "rigs", workspace: "ws" }],
+  ["/devices", { topic: "devices", workspace: "ws" }],
+];
+
+test("a station's stream opening reads none of what nothing shows; each is read once as a page shows it", async () => {
+  const s = await started(base());
+  try {
+    await s.host.time.pass(5_000, 50);
+    const opened = asked(s.host);
+    assert.deepEqual(SHOWN.map(([path]) => path).filter((path) => opened.includes(path)), [], JSON.stringify(opened));
+    const ui = s.core.connect();
+    let id = 10;
+    for (const [path, topic] of SHOWN) {
+      const from = s.host.requests.length;
+      subscribe(s.core, ui, ++id, topic as never);
+      await s.host.time.pass(1_000, 50);
+      const read = asked(s.host, from).filter((p) => SHOWN.some(([q]) => p === q));
+      // (the devices' list has the rigs' devices too)
+      assert.deepEqual(read, path === "/devices" ? ["/rigs", "/devices"] : [path], `${JSON.stringify(topic)}: ${JSON.stringify(read)}`);
+    }
+    // Shown, a stream opened again reads them again.
+    const from = s.host.requests.length;
+    s.core.inner.stations.snapshot("ws/st");
+    await s.host.time.pass(5_000, 50);
+    const again = asked(s.host, from);
+    for (const [path] of SHOWN) assert.ok(again.includes(path), `${path} again: ${JSON.stringify(again)}`);
+  } finally {
+    s.core.close();
+  }
+});
+
+test("Home's long jobs shown, a stream opening reads its station's screens and terminals; a login a card waits on, its logins", async () => {
+  const s = await started(base());
+  try {
+    await s.host.time.pass(5_000, 50);
+    const ui = s.core.connect();
+    subscribe(s.core, ui, 1, { topic: "longJobs", scope: "ws" } as never);
+    await s.host.time.pass(1_000, 50);
+    const from = s.host.requests.length;
+    s.core.inner.stations.snapshot("ws/st");
+    await s.host.time.pass(5_000, 50);
+    const again = asked(s.host, from);
+    assert.ok(again.includes("/screens") && again.includes("/terminals"), JSON.stringify(again));
+    assert.ok(!again.includes("/machine-logins"), JSON.stringify(again));
+    // A login a chat's card in 待处理 names that is not held: its station's logins read, once.
+    const before = s.host.requests.length;
+    s.core.inner.views.loginOf("ws/st", "login-1");
+    s.core.inner.views.loginOf("ws/st", "login-1");
+    await s.host.time.pass(1_000, 50);
+    assert.deepEqual(asked(s.host, before).filter((p) => p === "/machine-logins"), ["/machine-logins"]);
+  } finally {
+    s.core.close();
+  }
+});
+
+for (const [list, path] of [["shared", "/admin/api/chats?shared=1"], ["marks", "/admin/api/chats?marks=1&own=1"], ["threads", "/admin/api/threads"]] as const) {
+  test(`a reading whose ${list} failed once in passing writes where the device is down once the read tried again brings it`, async () => {
+    let failed = 0;
+    const s = await started(base(), 0, undefined, (f) => {
+      f.gate.marks = true;
+      stationReplies(f.host, (req) => (req.method === "GET" && req.url.endsWith(path) && failed++ === 0 ? status(503, { error: "busy" }) : undefined));
+    });
+    try {
+      await s.host.time.pass(500, 50);
+      await run(s.core.inner.data.written);
+      assert.equal(failed > 0, true);
+      assert.equal(s.core.inner.data.record("heard", "ws/st"), undefined, "not while it is owed");
+      await s.host.time.pass(READ_RETRY_MS * 2, 50);
+      await run(s.core.inner.data.written);
+      assert.ok(failed >= 2, "tried again");
+      assert.equal(typeof s.core.inner.data.record("heard", "ws/st"), "string", "written once it is read: the next start goes on from it");
+    } finally {
+      s.core.close();
+    }
+  });
+}

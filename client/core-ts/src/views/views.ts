@@ -54,6 +54,7 @@ import { Local, PENDING_PREFIX } from "./local.ts";
 import { askAnswers } from "./vault.ts";
 import { passwordCardAnswer } from "./passwords.ts";
 import * as logins from "../station/machine-logins.ts";
+import { Priority } from "../sync/scheduler.ts";
 import { StationAddr } from "../station/addr.ts";
 import type { LinkDiag } from "../station/link.ts";
 import { relayHost, type PeerDiag } from "../mesh.ts";
@@ -1251,7 +1252,11 @@ export function envOf(core: Inner): ViewsEnv {
     historiesLetGo: (station) => core.stations.openEvents(station, false),
     historyBack: (topic) => core.stationTopics.resume(topic),
     loginOf: (station, id) => {
+      // (made again as the station's logins change; a list its stream's opening left unread, nothing showing it, is
+      // read now: sync.ts `owedShown`)
+      core.stations.seen.read(station, "logins");
       const l = logins.held(core.stations.link(station)).logins.find((x) => x.id === id);
+      if (!l) core.runner.fork(Effect.andThen(Effect.yieldNow, Effect.sync(() => core.stations.owedShown(station, "machineLogins", Priority.background))));
       if (!l || typeof l.name !== "string" || l.name === "") return null;
       const active = l.endedAt === undefined || l.endedAt === null;
       return { name: l.name, ends: active && typeof l.expiresAt === "number" && l.expiresAt > 0 ? l.expiresAt : null };

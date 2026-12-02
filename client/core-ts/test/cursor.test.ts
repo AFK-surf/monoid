@@ -45,10 +45,35 @@ test("a_cursor_is_not_written_down_while_its_station_is_read_afresh", () => {
   assert.equal(c.read(), "1f2e3d4c.12", "forgotten as the reading began: written again, though it moved nothing");
   // One that could not read all of it: nothing until another reads it all.
   c.reading();
-  c.unread();
+  c.owe("shared");
   c.heard("1f2e3d4c.13");
   assert.equal(c.read(), null);
   assert.equal(c.toKeep(), null);
   c.reading();
   assert.equal(c.read(), "1f2e3d4c.13");
+});
+
+test("a_list_a_reading_could_not_read_holds_the_cursor_back_until_a_read_of_it_begun_since_brings_it", () => {
+  const c = new Cursor();
+  c.reading();
+  const epoch = c.epoch;
+  c.heard("1f2e3d4c.5");
+  // Two lists failed in passing; the reading's other reads ended.
+  c.owe("shared");
+  c.owe("chats");
+  assert.equal(c.read(), null, "not while a list is owed");
+  // A read begun before the reading brings nothing of it; a list not owed, nothing either.
+  assert.equal(c.paid("shared", epoch - 1), null);
+  assert.equal(c.paid("overview", epoch), null);
+  // Tried again: once the last owed is read, written down.
+  assert.equal(c.paid("shared", epoch), null, "one still owed");
+  c.heard("1f2e3d4c.7");
+  assert.equal(c.paid("chats", epoch), "1f2e3d4c.7");
+  assert.equal(c.toKeep(), null, "as last written");
+  // A reading begun since: what an earlier one owed is forgotten, its late reads bring nothing.
+  c.owe("shared");
+  c.reading();
+  assert.equal(c.paid("shared", epoch), null);
+  c.heard("1f2e3d4c.8");
+  assert.equal(c.read(), "1f2e3d4c.8");
 });

@@ -252,6 +252,10 @@ export class Cache {
   clear(): void {
     this.#map.clear();
   }
+  /// Every key that starts with `prefix` let go (one log's items), the others kept.
+  deletePrefix(prefix: string): void {
+    for (const key of [...this.#map.keys()]) if (key.startsWith(prefix)) this.#map.delete(key);
+  }
 }
 
 export const K = (...parts: (string | number)[]) => parts.join("\u0001");
