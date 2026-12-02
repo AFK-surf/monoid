@@ -2,6 +2,7 @@ import "base_codec"
 import "builders_usage"
 import "crypto"
 import "host_runtime"
+import "host_upkeep"
 import "proc"
 import "sql_db"
 import "station_jobs"
@@ -84,7 +85,7 @@ fn remove_room_worktrees(w : World, data : String, room_paths : Array[String]) -
             if del_within(target, rp) { hit = true; break }
           }
           if hit {
-            let _ = del_run_cmd(w, ["rm", "-rf", "--one-file-system", "--", admin])
+            let _ = host_upkeep::remove_tree_under_root(real_data, admin)
           }
         }
       } else if !fs_exists(w, p + "/.git") {
@@ -204,7 +205,7 @@ fn remove_if_inside_data(w : World, path : String, real_data : String, is_dir : 
   match station_sys::realpath(path) {
     Some(rp) if del_within(rp, real_data) && rp != real_data => {
       if is_dir {
-        let _ = del_run_cmd(w, ["rm", "-rf", "--one-file-system", "--", rp])
+        let _ = host_upkeep::remove_tree_under_root(real_data, rp)
       } else {
         let _ = fs_remove(w, rp)
       }
@@ -345,7 +346,8 @@ fn delete_session_locked(w : World, db : sql_db::Db, jobs : station_jobs::JobMan
       let raw_room = del_dirname(ws)
       if raw_room != room { room_paths.push(raw_room) }
       remove_room_worktrees(w, owner.data, room_paths)
-      if !del_run_cmd(w, ["rm", "-rf", "--one-file-system", "--", room]) {
+      let rm_root = if room.starts_with(real_data + "/") { real_data } else { owner.data }
+      if host_upkeep::remove_tree_under_root(rm_root, room).is_err() {
         return Err("failed to remove session room " + room)
       }
       Ok("deleted")
