@@ -1,9 +1,9 @@
 // Wave 6A offline device explicit PAKE-anchored new-root recovery (`lock.adoptNewRoot` & `LockView.replacedGenesis`):
 // verifies fail-closed automatic reads, O(stations) replacement detection (including refusal heads, permanently dead
-// old stations, and Pion stations omitting `"told"`), real two-Core PAKE end-to-end exchanges with zero-disclosure
-// `later` hellos (unmoved unadmitted & moved already-admitted), wrong-code & biometric-cancel handling, and fail-closed
-// security rejection for old-root-alive (before & during PAKE), revocation rollback (station refusal head ahead of
-// Cloud), split genesis, forged/malformed/disabled Cloud chains, rogue peer / mismatched `wsRoots`, and invalid params.
+// old stations, and Pion stations omitting `"told"`), pure zero-disclosure two-Core PAKE workspace-root confirmation
+// (zero writes on approver, zero personal-lock/vault escalation, unadmitted devices entering standard `lock.pair`),
+// exact moved-workspace body verification (`bodyRefused(...).why === null` + `lackingOf === []`), Pion same-genesis
+// log+body sync without short-circuit, own-personal-lock persistence parity, and fail-closed security rejections.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect } from "effect";
@@ -67,6 +67,8 @@ interface SharedCluster {
   newSigner: Signer;
   newMovedLogs?: { genesis: string; entries: Entry[] }[];
   newMovedBodies?: unknown[];
+  newRootSigner: { id: string; signBytes(b: Uint8Array): string };
+  newPersonalRoot: string;
   asksA: string[];
   setAskCancelA: (cancel: boolean) => void;
   setCloudOverrideB: (fn: ((method: string, path: string) => unknown) | null) => void;
@@ -159,6 +161,7 @@ function buildMovedPayload(
   stationIds: string[],
   devices: { key: string; id: string; label: string; sign_key?: string }[],
   saltOffset: number,
+  extraMembers: { sub: string; email: string; lock: string; role: string }[] = [],
 ) {
   const firstDev = devices[0]!;
   const p0 = signEntry(rootSigner, next("person:s1", null, 1000, "genesis", {
@@ -193,7 +196,17 @@ function buildMovedPayload(
     prev: null as string | null,
     salt: (saltOffset + i + 2).toString(16).padStart(2, "0").repeat(16),
   }));
-  const allBodies: Record<string, unknown>[] = [openBody, ...stBodies];
+  const memBodies = extraMembers.map((m, i) => ({
+    ws,
+    kind: "member",
+    sub: m.sub,
+    email: m.email,
+    lock: m.lock,
+    role: m.role,
+    prev: null as string | null,
+    salt: (saltOffset + stationIds.length + i + 2).toString(16).padStart(2, "0").repeat(16),
+  }));
+  const allBodies: Record<string, unknown>[] = [openBody, ...stBodies, ...memBodies];
   for (let i = 1; i < allBodies.length; i++) {
     allBodies[i]!.prev = bodyHash(allBodies[i - 1]!);
   }
@@ -229,6 +242,7 @@ async function setupTwoCoreCluster(opts: {
   listedIds?: string[];
   moved?: boolean;
   newIncludesB?: boolean;
+  extraMembers?: { sub: string; email: string; lock: string; role: string }[];
   alsoA?: Record<string, unknown>;
 } = {}): Promise<SharedCluster> {
   const stationIds = opts.stationIds ?? [S1, S2];
@@ -264,6 +278,7 @@ async function setupTwoCoreCluster(opts: {
             ...(opts.newIncludesB ? [{ key: makeSigner(0x63).id, id: ME, label: "Offline Laptop" }] : []),
           ],
           0x20,
+          opts.extraMembers ?? [],
         );
         newChain = built.chain;
         newMovedLogs = built.logs;
@@ -487,6 +502,8 @@ async function setupTwoCoreCluster(opts: {
     newSigner,
     newMovedLogs,
     newMovedBodies,
+    newRootSigner,
+    newPersonalRoot,
     asksA,
     setAskCancelA: (c) => { cancelAskA = c; },
     setCloudOverrideB: (fn) => { cloudOverrideB = fn; },
@@ -556,17 +573,18 @@ test("unmoved offline device (unadmitted): real two-Core PAKE E2E adopts new roo
     const code = pairingA[0].code as string;
     assert.match(code, /^[0-9]{6}$/);
 
-    // 3. Zero-disclosure wire check: `hello` sent BEFORE PAKE confirmation leaks zero credentials/keys/labels/logs,
-    //    and carries only `{ ws, genesis, sub }` so the approver renders honest requester identity & `willSign`.
+    // 3. Zero-disclosure wire check: `hello` sent BEFORE PAKE confirmation carries ONLY `{ ws, genesis }` and leaks
+    //    zero `sub`, credentials, keys, labels, box certs, or logs; approver shows `ownRequest: false`, `willSign: false`.
     const rawHello = c.helloCaptured.get(DEV_A)!;
     assert.deepEqual(rawHello.workspaces, [], "zero credentials in hello");
-    assert.deepEqual(rawHello.adoptRoot, { ws: "ws", genesis: c.newGenesis, sub: "s1" });
+    assert.deepEqual(rawHello.adoptRoot, { ws: "ws", genesis: c.newGenesis });
     assert.equal(rawHello.label, "", "zero device label before PAKE");
     assert.equal(rawHello.sign_key, null, "zero sign_key before PAKE");
     assert.equal(rawHello.boxCerts, undefined, "zero boxCerts before PAKE");
     assert.equal(rawHello.log, undefined, "zero personal log before PAKE");
-    assert.equal(pairingA[0].ownRequest, true);
-    assert.equal(pairingA[0].willSign, true);
+    assert.equal(pairingA[0].ownRequest, false, "pure root confirmation never claims ownRequest");
+    assert.equal(pairingA[0].willSign, false, "pure root confirmation never claims willSign");
+    assert.equal(pairingA[0].handoverVaults, undefined, "pure root confirmation never previews vault handover");
 
     // 4. Device B's `lock` topic exposes `me.pair` in state `"code"`.
     const viewDuring = await c.lockTopicB();
@@ -578,44 +596,45 @@ test("unmoved offline device (unadmitted): real two-Core PAKE E2E adopts new roo
     assert.equal(wrong.error?.code, "pair_wrong");
     assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis, "wrong code MUST NOT swap pin");
 
-    // 6. Typing the REAL 6-digit code authenticates PAKE, Device A signs Device B onto `newGenesis` via Cloud CAS,
-    //    and Device B atomically swaps pin to `newGenesis` (minimal disclosure: unmoved `later` omits personal log!).
+    // 6. Typing the REAL 6-digit code authenticates PAKE, Device A performs ZERO lock/Cloud writes (pure root
+    //    confirmation), and Device B atomically swaps pin to `newGenesis` (seq 0) without admitting itself!
+    const postedBefore = c.rA.cloud.posted.length;
     const ok = await askB(c, "lock.pairCode", { workspace: "ws", code });
     assert.equal(ok.error, undefined, ok.error?.message);
     const later = c.laterCaptured.get(DEV_A)!;
     assert.ok(later !== undefined, "m.later sent after PAKE confirmation");
-    assert.equal(later.log, undefined, "unmoved adoptRoot MUST NOT disclose personal log in m.later");
-    assert.equal(later.personal, undefined, "unmoved adoptRoot MUST NOT disclose personal key in m.later");
+    assert.deepEqual(Object.keys(later), ["label"], "pure root confirmation sends ONLY label in m.later");
+    assert.equal(c.rA.cloud.posted.length, postedBefore, "pure root confirmation performs ZERO Cloud writes");
 
-    // Device A appended `device` for ME on shared Cloud (`seq: 1`).
+    // Shared Cloud chain stays untouched (`seq: 0`); Device A did NOT admit Device B!
     const sharedChain = c.rA.cloud.chains.get("ws")!;
-    assert.equal(sharedChain.length, 2, "Device A admitted Device B onto newGenesis via Cloud CAS");
-    assert.equal(sharedChain[1]!.kind, "device");
-    assert.equal((sharedChain[1]!.body as any).id, ME);
+    assert.equal(sharedChain.length, 1, "Device A must NOT mutate workspace lock during adoptNewRoot");
 
-    // Device B atomically swapped its pin to `newGenesis` at `seq: 1`, cleared `replacedGenesis`, and preserved `safeNow`.
+    // Device B atomically swapped its pin to `newGenesis` at `seq: 0`, cleared `replacedGenesis`, and preserved `safeNow`.
     const adopted = held(c.rB.core.inner, "ws");
     assert.equal(adopted?.head?.genesis, c.newGenesis);
-    assert.equal(adopted?.head?.seq, 1);
-    assert.equal(adopted?.head?.hash, entryHash(sharedChain[1]!));
+    assert.equal(adopted?.head?.seq, 0);
+    assert.equal(adopted?.head?.hash, entryHash(sharedChain[0]!));
     assert.notEqual(adopted?.cloudOnly, true);
     assert.equal(safeNow(c.rB.core.inner, "ws"), true);
 
-    // Stations now admit Device B on the updated `sharedChain`; `lock` view settles as confirmed & signing.
-    c.stationsB.set(S1, { kind: "admit", chain: [...sharedChain] });
-    c.stationsB.set(S2, { kind: "admit", chain: [...sharedChain] });
+    // Since Device B is not yet admitted on `newGenesis`, `runReadB()` settles cleanly into standard `waiting` (ready for `lock.pair`).
     await c.runReadB();
     const afterView = await c.lockTopicB();
     assert.equal(afterView.replacedGenesis, undefined);
-    assert.equal(afterView.me?.confirmed, true);
-    assert.equal(afterView.signs, true);
+    assert.equal(afterView.me?.waiting, true, "unadmitted device enters standard waiting/lock.pair flow after root swap");
+    assert.equal(afterView.signs, false);
   } finally {
     c.cleanup();
   }
 });
 
-test("moved workspace lock (already-admitted): real two-Core PAKE E2E prompts askPerson on Device A, retries after cancel, commits & wipes stale lockLogs/lockBodies", async () => {
-  const c = await setupTwoCoreCluster({ moved: true, newIncludesB: true });
+test("moved workspace lock (already-admitted): real two-Core PAKE E2E prompts askPerson on Device A, retries after cancel, commits & persists exact lockLogs/lockBodies", async () => {
+  const c = await setupTwoCoreCluster({
+    moved: true,
+    newIncludesB: true,
+    extraMembers: [{ sub: "s2", email: "b@example.com", lock: "ab".repeat(32), role: "admin" }],
+  });
   try {
     // Device B already had stale `lockLogs`/`lockBodies` from moved `oldGenesis`.
     assert.ok(c.rB.core.inner.data.record("lockLogs", "ws") !== undefined);
@@ -649,7 +668,7 @@ test("moved workspace lock (already-admitted): real two-Core PAKE E2E prompts as
     assert.match(c.asksA[0]!, /批准|Approve/, "Device A prompt says approving another device, not self-switching");
     assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis, "cancel MUST NOT swap pin");
 
-    // 2. User confirms biometric on Device A -> commits without redundant lock writes & wipes stale logs/bodies!
+    // 2. User confirms biometric on Device A -> commits with zero Cloud writes & persists BOTH lockLogs AND exact lockBodies!
     c.setAskCancelA(false);
     const postedBefore = c.rA.cloud.posted.length;
     const ok = await askB(c, "lock.pairCode", { workspace: "ws", code });
@@ -659,12 +678,20 @@ test("moved workspace lock (already-admitted): real two-Core PAKE E2E prompts as
     assert.equal(movedHere(c.rB.core.inner, "ws"), true);
     assert.equal(safeNow(c.rB.core.inner, "ws"), true);
 
+    // IMMEDIATELY BEFORE any subsequent read, BOTH exact `lockLogs` AND exact `lockBodies` MUST be persisted and reflected in `inForceOf`!
+    const keptRec = c.rB.core.inner.data.record("lockLogs", "ws") as { logs?: { genesis: string }[] } | undefined;
+    assert.deepEqual(keptRec?.logs?.map((l) => l.genesis), [c.newMovedLogs![0]!.genesis], "stale old moved log wiped and new moved log persisted");
+    const keptBodies = c.rB.core.inner.data.record("lockBodies", "ws") as { bodies?: unknown[] } | undefined;
+    const expectedBodyHashes = c.newMovedBodies!.map((b) => bodyHash(b)!).sort();
+    const persistedBodyHashes = (keptBodies?.bodies ?? []).map((b) => bodyHash(b)!).sort();
+    assert.deepEqual(persistedBodyHashes, expectedBodyHashes, "every verified moved statement body MUST be persisted");
+    const effImmediate = inForceOf(c.rB.core.inner, "ws");
+    assert.equal(effImmediate.said, "on");
+    assert.equal(effImmediate.f.members.get("s2")?.role, "admin", "post-move member body must be active immediately");
+
     await c.runReadB();
     const afterView = await c.lockTopicB();
     assert.equal(afterView.replacedGenesis, undefined);
-    // Verify stale old personal log root was wiped and replaced by `newMovedLogs`.
-    const keptRec = c.rB.core.inner.data.record("lockLogs", "ws") as { logs?: { genesis: string }[] } | undefined;
-    assert.deepEqual(keptRec?.logs?.map((l) => l.genesis), [c.newMovedLogs![0]!.genesis], "stale old moved log wiped and new moved log synced");
   } finally {
     c.cleanup();
   }
@@ -882,48 +909,108 @@ test("security: malformed/forged/disabled Cloud entries, split genesis, rogue pe
   }
 });
 
-test("Pion-only moved workspace (Astra P1 #3): recovers via /lock/heads + /lock/given without 'told' and immediately lands inForce 'on' (never waiting)", async () => {
-  const c = await setupTwoCoreCluster({ stationIds: [S1], listedIds: [S1], moved: true, newIncludesB: true });
+test("Pion-only moved workspace (Astra R3 P1 #1 & P2 #1): missing body fails closed, exact lockBodies persist immediately, and single Pion read saves BOTH new log + new body", async () => {
+  const c = await setupTwoCoreCluster({
+    stationIds: [S1],
+    listedIds: [S1],
+    moved: true,
+    newIncludesB: true,
+    extraMembers: [{ sub: "s2", email: "b@example.com", lock: "ab".repeat(32), role: "admin" }],
+  });
   try {
-    // Only station S1 is a Pion station omitting `"told"`, serving `heads` + `bodies` via `/lock/heads` + `/lock/given`.
-    c.stationsB.set(S1, { kind: "admit", chain: [...c.newChain], pion: true, logs: c.newMovedLogs, bodies: c.newMovedBodies });
-
+    // 1. Withholding a committed statement body (`lackingOf > 0`) MUST fail closed at `commitAdoptedRoot`!
+    const missingBodies = c.newMovedBodies!.slice(0, -1);
+    c.stationsB.set(S1, { kind: "admit", chain: [...c.newChain], pion: true, logs: c.newMovedLogs, bodies: missingBodies });
     await c.runReadB();
     assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis);
     assert.equal((await c.lockTopicB()).replacedGenesis, c.newGenesis);
 
-    const started = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
-    assert.equal(started.error, undefined, started.error?.message);
-
-    let code = "";
+    const sMissing = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(sMissing.error, undefined, sMissing.error?.message);
+    let code1 = "";
     for (let i = 0; i < 40; i++) {
       const pairing = (await c.promptsA()).pairing;
-      if (pairing.length === 1) { code = pairing[0].code; break; }
+      if (pairing.length === 1) { code1 = pairing[0].code; break; }
       await c.rA.host.time.pass(25);
       await c.rB.host.time.pass(25);
     }
-    assert.match(code, /^[0-9]{6}$/);
+    assert.match(code1, /^[0-9]{6}$/);
+    const rMissing = await askB(c, "lock.pairCode", { workspace: "ws", code: code1 });
+    assert.equal(rMissing.error?.code, "lock_refused", "missing committed statement body MUST fail closed");
+    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis, "missing body leaves old pin untouched");
 
-    const ok = await askB(c, "lock.pairCode", { workspace: "ws", code });
+    // 2. With all bodies present, Pion-only moved recovery persists BOTH `lockLogs` AND exact `lockBodies` immediately!
+    c.stationsB.set(S1, { kind: "admit", chain: [...c.newChain], pion: true, logs: c.newMovedLogs, bodies: c.newMovedBodies });
+    const started = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(started.error, undefined, started.error?.message);
+
+    let code2 = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { code2 = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(code2, /^[0-9]{6}$/);
+
+    const ok = await askB(c, "lock.pairCode", { workspace: "ws", code: code2 });
     assert.equal(ok.error, undefined, ok.error?.message);
     assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.newGenesis);
-    // Immediately after commit (even before any subsequent read), `inForceOf` MUST be `"on"`, NEVER `"waiting"`!
-    assert.equal(inForceOf(c.rB.core.inner, "ws").said, "on", "Pion-only moved recovery must immediately compute inForce 'on'");
+    const effBeforeRead = inForceOf(c.rB.core.inner, "ws");
+    assert.equal(effBeforeRead.said, "on", "Pion-only moved recovery must immediately compute inForce 'on'");
+    assert.equal(effBeforeRead.f.members.get("s2")?.role, "admin", "post-move member permission active immediately");
     const keptRec = c.rB.core.inner.data.record("lockLogs", "ws") as { logs?: { genesis: string }[] } | undefined;
     assert.deepEqual(keptRec?.logs?.map((l) => l.genesis), [c.newMovedLogs![0]!.genesis]);
+    const keptBodies = c.rB.core.inner.data.record("lockBodies", "ws") as { bodies?: unknown[] } | undefined;
+    assert.deepEqual(
+      (keptBodies?.bodies ?? []).map((b) => bodyHash(b)!).sort(),
+      c.newMovedBodies!.map((b) => bodyHash(b)!).sort(),
+      "exact moved bodyHashes must be persisted before any subsequent read",
+    );
 
-    // Subsequent normal read against the Pion-only station keeps `inForceOf === "on"`.
+    // 3. Astra R3 P2 #1 (`keepLogs || keepBodies` short-circuit fix): append a brand-new log entry + brand-new body
+    //    on the Pion station and run ONE `runReadB()` — BOTH log AND body MUST persist in that single read!
+    const prevBody = c.newMovedBodies![c.newMovedBodies!.length - 1]!;
+    const addedBody = {
+      ws: "ws",
+      kind: "member",
+      sub: "s3",
+      email: "c@example.com",
+      lock: "cd".repeat(32),
+      role: "member",
+      prev: bodyHash(prevBody)!,
+      salt: "ef".repeat(16),
+    };
+    const baseEntries = c.newMovedLogs![0]!.entries;
+    const appendedEntry = signEntry(c.newRootSigner, next("person:s1", headOf(baseEntries), 1020, "ws", {
+      t: wsTag("ws", c.newPersonalRoot),
+      h: bodyHash(addedBody)!,
+    }));
+    c.stationsB.set(S1, {
+      kind: "admit",
+      chain: [...c.newChain],
+      pion: true,
+      logs: [{ genesis: c.newPersonalRoot, entries: [...baseEntries, appendedEntry] }],
+      bodies: [...c.newMovedBodies!, addedBody],
+    });
     await c.runReadB();
-    assert.equal(inForceOf(c.rB.core.inner, "ws").said, "on");
+    const afterBodies = c.rB.core.inner.data.record("lockBodies", "ws") as { bodies?: unknown[] } | undefined;
+    assert.ok(
+      (afterBodies?.bodies ?? []).some((b) => bodyHash(b) === bodyHash(addedBody)),
+      "single Pion same-genesis read MUST persist new body even when keepLogs also returned true",
+    );
+    const effAfterOneRead = inForceOf(c.rB.core.inner, "ws");
+    assert.equal(effAfterOneRead.said, "on");
+    assert.equal(effAfterOneRead.f.members.get("s3")?.role, "member", "new member body active after one Pion read");
   } finally {
     c.cleanup();
   }
 });
 
-test("security (Astra P1 #2): moved workspace revocation rollback where station omits PAKE movedRoots head rejects with zero pin change", async () => {
+test("security (Astra R2 P1 #2 & R3 P1 #2): truncated moved log OR stale persisted ownRoot rejects with zero pin change", async () => {
   const c = await setupTwoCoreCluster({ moved: true, newIncludesB: true });
   try {
-    // Stations serve a TRUNCATED personal log (only seq 0..1, missing the newer head committed by Device A's `movedRoots`!).
+    // Case A: Stations serve a TRUNCATED personal log (missing the newer head committed by Device A's `movedRoots`!).
     const fullLog = c.newMovedLogs![0]!;
     const truncatedLogs = [{ genesis: fullLog.genesis, entries: fullLog.entries.slice(0, 2) }];
     c.stationsB.set(S1, { kind: "admit", chain: [...c.newChain], logs: truncatedLogs, bodies: c.newMovedBodies });
@@ -944,18 +1031,51 @@ test("security (Astra P1 #2): moved workspace revocation rollback where station 
     const rolledBack = await askB(c, "lock.pairCode", { workspace: "ws", code });
     assert.equal(rolledBack.error?.code, "lock_refused", "rolled-back moved personal log MUST reject");
     assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis, "old pin untouched on moved rollback");
+
+    // Case B (Astra R3 P1 #2): Stations serve the FULL log, BUT Device B's own pinned `ownRoot` is stale (seq 0..1)
+    // and `personal.refresh` cannot advance it! `commitAdoptedRoot` MUST verify against persisted `ownPinned` (NOT the
+    // station log it won't persist for `ownRoot`) and fail closed with `lock_refused`!
+    c.stationsB.set(S1, { kind: "admit", chain: [...c.newChain], logs: c.newMovedLogs, bodies: c.newMovedBodies });
+    c.stationsB.set(S2, { kind: "admit", chain: [...c.newChain], logs: c.newMovedLogs, bodies: c.newMovedBodies });
+    const staleOwnEntries = fullLog.entries.slice(0, 2);
+    const realPersonalB = c.rB.core.inner.adb.personal();
+    const staleProxyB = new Proxy(realPersonalB, {
+      get: (t, p) => {
+        if (p === "root") return (sub: string) => (sub === "s1" ? fullLog.genesis : (t as any).root(sub));
+        if (p === "pinnedOf") return (sub: string) => (sub === "s1" ? staleOwnEntries : (t as any).pinnedOf(sub));
+        if (p === "refresh") return () => Effect.fail(new CoreError("network", "personal refresh unavailable"));
+        return typeof (t as any)[p] === "function" ? (t as any)[p].bind(t) : (t as any)[p];
+      },
+    });
+    c.rB.core.inner.adb.personal = () => staleProxyB as never;
+
+    const sStale = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(sStale.error, undefined, sStale.error?.message);
+    let code2 = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { code2 = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(code2, /^[0-9]{6}$/);
+
+    const rStale = await askB(c, "lock.pairCode", { workspace: "ws", code: code2 });
+    assert.equal(rStale.error?.code, "lock_refused", "stale persisted ownRoot MUST NOT accept unpersisted station log");
+    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis, "old pin untouched when ownRoot is stale");
   } finally {
     c.cleanup();
   }
 });
 
-test("security (Astra P1 #4 & P1 #5): failed adoptRoot never mutates personal lock, and mid-commit pairCancel aborts with zero pin change", async () => {
+test("security (Astra R3 P0, P1 #5, P2 #2): peer NEVER triggers personal.joined even on valid swap, mid-commit pairCancel aborts, and last live station disappearing rejects lock_station_offline", async () => {
   const c = await setupTwoCoreCluster({ moved: false, newIncludesB: false });
   try {
     c.stationsB.set(S1, { kind: "refuse", head: headOf(c.newChain) });
     c.stationsB.set(S2, { kind: "refuse", head: headOf(c.newChain) });
 
-    // Spy on `personal.joined` to prove a failed adoptRoot NEVER mutates the personal lock!
+    // Spy on `personal.joined` to prove `adoptRoot` NEVER mutates the personal lock even when a workspace approver
+    // injects `person:s1` and a valid self-signed personal chain alongside a VALID `wsRoots`!
     const realPersonalB = c.rB.core.inner.adb.personal();
     let joinedCalls = 0;
     const proxyB = new Proxy(realPersonalB, {
@@ -971,8 +1091,80 @@ test("security (Astra P1 #4 & P1 #5): failed adoptRoot never mutates personal lo
     });
     c.rB.core.inner.adb.personal = () => proxyB as never;
 
-    // 1. Rogue peer sends `workspaces: ["ws", "person:s1"]` + a valid personal chain + mismatched `wsRoots` -> MUST reject
-    //    AND NEVER call `personal.joined`!
+    // 1. Mid-commit `lock.pairCancel` while awaiting Cloud GET in `commitAdoptedRoot` aborts with zero pin change!
+    const sCancel = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(sCancel.error, undefined, sCancel.error?.message);
+    let codeCancel = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { codeCancel = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(codeCancel, /^[0-9]{6}$/);
+
+    let cancelTriggered = false;
+    c.setCloudOverrideB(() => {
+      if (!cancelTriggered) {
+        cancelTriggered = true;
+        c.rB.core.inner.runner.fork(Effect.ignore(Effect.tryPromise(() => c.rB.ask("lock.pairCancel", { workspace: "ws" }))));
+      }
+      const cur = c.rA.cloud.chains.get("ws") ?? [];
+      return { head: c.rA.cloud.head("ws"), entries: [...cur] };
+    });
+    const rCancel = await askB(c, "lock.pairCode", { workspace: "ws", code: codeCancel });
+    assert.equal(cancelTriggered, true);
+    assert.equal(rCancel.error?.code, "pair_ended", "cancelled pairing aborts commit cleanly");
+    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis, "cancelled commit MUST NOT swap pin");
+    c.setCloudOverrideB(null);
+
+    // 2. Astra R3 P2 #2: S2 (in `pinnedHeld`) is offline, S3 (extra station NOT in `pinnedHeld`) is the sole live
+    //    station on `newGenesis`, and while `commitAdoptedRoot` awaits Cloud, the workspace view drops S3 ->
+    //    final live `agreedStations` is empty, MUST reject `lock_station_offline` with zero pin change!
+    c.stationsB.set(S1, { kind: "offline" });
+    c.stationsB.set(S2, { kind: "offline" });
+    const wsTopic = { topic: "workspace", workspace: "ws" } as const;
+    const origViewRec = c.rB.core.inner.data.shared(wsTopic) as Record<string, unknown>;
+    const origStationsList = (origViewRec.stations as Record<string, unknown>[]) ?? [];
+    c.rB.core.inner.data.set(wsTopic, {
+      ...origViewRec,
+      stations: [...origStationsList, { id: S3, name: "studio 3", online: true }],
+    });
+    c.stationsB.set(S3, { kind: "refuse", head: headOf(c.newChain) });
+
+    const sOffline = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(sOffline.error, undefined, sOffline.error?.message);
+    let codeOffline = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { codeOffline = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(codeOffline, /^[0-9]{6}$/);
+
+    let droppedStation = false;
+    c.setCloudOverrideB(() => {
+      if (!droppedStation) {
+        droppedStation = true;
+        // Workspace view drops S3 mid-commit, leaving only offline S1/S2 in `currentTargets`!
+        c.rB.core.inner.data.set(wsTopic, origViewRec);
+      }
+      const cur = c.rA.cloud.chains.get("ws") ?? [];
+      return { head: c.rA.cloud.head("ws"), entries: [...cur] };
+    });
+    const rOffline = await askB(c, "lock.pairCode", { workspace: "ws", code: codeOffline });
+    assert.equal(droppedStation, true);
+    assert.equal(rOffline.error?.code, "lock_station_offline", "zero live agreedStations at commit MUST reject lock_station_offline");
+    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis, "old pin untouched when live stations vanish");
+    c.setCloudOverrideB(null);
+    c.stationsB.delete(S3);
+    c.stationsB.set(S1, { kind: "refuse", head: headOf(c.newChain) });
+    c.stationsB.set(S2, { kind: "refuse", head: headOf(c.newChain) });
+
+    // 3. Astra R3 P0: Rogue workspace approver returns `workspaces: ["ws", "person:s1"]` + a valid self-signed personal
+    //    chain ALONGSIDE a VALID `wsRoots: { ws: headOf(c.newChain) }` -> workspace root swaps, `personal.joined` is
+    //    NEVER called (`joinedCalls === 0`)!
     const { pairSession, pakeKeys, pakeStart } = await import("../src/pair.ts");
     const foreignSigner = makeSigner(0x88);
     const p0 = signEntry(foreignSigner, next("person:s1", null, 1000, "genesis", {
@@ -1003,116 +1195,17 @@ test("security (Astra P1 #4 & P1 #5): failed adoptRoot never mutates personal lo
           workspaces: ["ws", "person:s1"],
           failed: [],
           chains: { s1: [p0, p1] },
-          wsRoots: { ws: { seq: 0, hash: "00".repeat(32), genesis: c.newGenesis } },
+          wsRoots: { ws: headOf(c.newChain) },
         });
       }));
     });
-    const s1 = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
-    assert.equal(s1.error, undefined, s1.error?.message);
+    const sEsc = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(sEsc.error, undefined, sEsc.error?.message);
     await pumpBoth(c, () => false, 200);
-    const r1 = await askB(c, "lock.pairCode", { workspace: "ws", code: fixedCode });
-    assert.equal(r1.error?.code, "lock_refused");
-    assert.equal(joinedCalls, 0, "failed adoptRoot MUST NOT call personal.joined");
-    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis);
-
-    // 2. Mid-commit `lock.pairCancel` while awaiting Cloud GET in `commitAdoptedRoot` aborts with zero pin change!
-    c.setPeerOverride(null);
-    const s2 = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
-    assert.equal(s2.error, undefined, s2.error?.message);
-    let code2 = "";
-    for (let i = 0; i < 40; i++) {
-      const pairing = (await c.promptsA()).pairing;
-      if (pairing.length === 1) { code2 = pairing[0].code; break; }
-      await c.rA.host.time.pass(25);
-      await c.rB.host.time.pass(25);
-    }
-    assert.match(code2, /^[0-9]{6}$/);
-
-    // Cancel pairing right when `commitAdoptedRoot` hits Cloud GET!
-    let cancelTriggered = false;
-    c.setCloudOverrideB(() => {
-      if (!cancelTriggered) {
-        cancelTriggered = true;
-        c.rB.core.inner.runner.fork(Effect.ignore(Effect.tryPromise(() => c.rB.ask("lock.pairCancel", { workspace: "ws" }))));
-      }
-      const cur = c.rA.cloud.chains.get("ws") ?? [];
-      return { head: c.rA.cloud.head("ws"), entries: [...cur] };
-    });
-    const r2 = await askB(c, "lock.pairCode", { workspace: "ws", code: code2 });
-    assert.equal(cancelTriggered, true);
-    assert.equal(r2.error?.code, "pair_ended", "cancelled pairing aborts commit cleanly");
-    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis, "cancelled commit MUST NOT swap pin");
-  } finally {
-    c.cleanup();
-  }
-});
-
-test("security (Astra P1 #1): cross-member adoptRoot displays real member identity (ownRequest=false) before PAKE and rejects post-PAKE sub swap", async () => {
-  const c = await setupTwoCoreCluster({
-    moved: false,
-    newIncludesB: false,
-    alsoA: {
-      members: [
-        { sub: "s1", email: "a@x.com", name: "Owner A", role: "owner" },
-        { sub: "s2", email: "b@x.com", name: "Member B", role: "member" },
-      ],
-    },
-  });
-  try {
-    const [trusted, remote] = await pipe();
-    c.rA.core.inner.runner.fork(serveTrusted(c.rA.core.inner, PHONE, DEV_A, trusted));
-
-    // Send hello claiming `sub: "s2"` (another member, NOT Device A's own `s1`).
-    await Effect.runPromise(remote.send({
-      t: "hello",
-      v: 1,
-      workspaces: [],
-      adoptRoot: { ws: "ws", genesis: c.newGenesis, sub: "s2" },
-      kind: "app",
-      build: "0.1.0",
-      label: "",
-      sign_key: null,
-    }));
-    let ans: any = null;
-    c.rA.core.inner.runner.fork(Effect.map(remote.next(), (m) => { ans = m; }));
-    await pumpBoth(c, () => ans !== null);
-    assert.deepEqual(ans, { t: "code", workspaces: ["ws"], adoptRoot: true });
-
-    // Device A's prompt MUST show `ownRequest: false` and `s2`'s real email & name BEFORE PAKE!
-    const pairing = (await c.promptsA()).pairing;
-    assert.equal(pairing.length, 1);
-    assert.equal(pairing[0].ownRequest, false, "cross-member adoptRoot MUST show ownRequest=false");
-    assert.equal(pairing[0].email, "b@x.com");
-    assert.equal(pairing[0].name, "Member B");
-
-    // Attempt a post-PAKE credential swap (`c.sub === "s1"` instead of `"s2"` shown on prompt) -> MUST deny!
-    const { pairSession, pakeKeys, pakeStart } = await import("../src/pair.ts");
-    const session = pairSession(PHONE, DEV_A, ["ws"]);
-    const st = pakeStart(pairing[0].code, session, (b) => { for (let i = 0; i < b.length; i++) b[i] = i + 3; });
-    await Effect.runPromise(remote.send({ t: "pake", y: hex(st.share) }));
-    let pReply: any = null;
-    c.rA.core.inner.runner.fork(Effect.map(remote.next(), (m) => { pReply = m; }));
-    await pumpBoth(c, () => pReply !== null);
-    const keys = pakeKeys(st, Uint8Array.from(String(pReply.y).match(/../g)!.map((x) => parseInt(x, 16))), "new")!;
-    await Effect.runPromise(remote.send({
-      t: "confirm",
-      mac: hex(keys.mine),
-      waitAsk: true,
-      later: {
-        label: "Spoofed",
-        sign_key: "ed25519:" + "11".repeat(32),
-        build: "0.1.0",
-        credentials: { ws: c.g.credential("ws", PHONE, "s1") }, // Wrong sub ("s1" != "s2")!
-      },
-    }));
-    let finalMsg: any = null;
-    c.rA.core.inner.runner.fork(Effect.gen(function* () {
-      let m = yield* remote.next();
-      while (m && (m as any).t === "asking") m = yield* remote.next();
-      finalMsg = m;
-    }));
-    await pumpBoth(c, () => finalMsg !== null);
-    assert.deepEqual(finalMsg, { t: "no", error: "denied" }, "post-PAKE sub mismatch MUST be denied");
+    const rEsc = await askB(c, "lock.pairCode", { workspace: "ws", code: fixedCode });
+    assert.equal(rEsc.error, undefined, rEsc.error?.message);
+    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.newGenesis, "valid workspace root swap completes");
+    assert.equal(joinedCalls, 0, "adoptRoot MUST NEVER call personal.joined even when peer injects person:s1 + valid chain");
   } finally {
     c.cleanup();
   }
