@@ -1068,6 +1068,14 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     // (whether a station said another head than it did before: what its lock shows, `keeps`, told as the lock is held)
     let headsMoved = false;
     let probesChanged = false;
+    const allLeftSeqAtStart = new Map(p.leftSeq);
+    const clearStationLeft = (stationId: string): boolean => {
+      const hadLeft = p.left.delete(stationId);
+      const hadApps = p.leftApps.delete(stationId);
+      const hadWaiting = p.waitingAt.delete(stationId);
+      const hadFirst = p.leftFirst.delete(stationId);
+      return hadLeft || hadApps || hadWaiting || hadFirst;
+    };
     const applyPionMoved = (id: string, expectedGenesis: string, leftAtStart: number, logs: readonly J[], bodies: readonly J[]): void => {
       const cur = held(inner, ws);
       if (!cur?.head || cur.head.genesis !== expectedGenesis || movedRoot(cur.entries) === null) return;
@@ -1078,17 +1086,14 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
       const newlyOffPion = forceAfterPion.said === "off" && (wasForcePion.said !== "off" || wasForcePion.checked?.head !== forceAfterPion.checked?.head);
       let leftCleared = false;
       if (newlyOffPion) {
-        if (p.left.size > 0 || p.leftApps.size > 0 || p.waitingAt.size > 0 || p.leftFirst.size > 0) leftCleared = true;
-        p.left.clear();
-        p.leftApps.clear();
-        p.waitingAt.clear();
-        p.leftFirst.clear();
+        // Clear pre-`off` refusals across stations, while preserving any refusal recorded AFTER this read began
+        // (e.g. another station already enforcing a subsequent reopen while an earlier `off` response was in flight).
+        const knownLeft = new Set<string>([...p.left.keys(), ...p.leftApps.keys(), ...p.waitingAt, ...p.leftFirst]);
+        for (const s of knownLeft) {
+          if ((p.leftSeq.get(s) ?? 0) === (allLeftSeqAtStart.get(s) ?? 0) && clearStationLeft(s)) leftCleared = true;
+        }
       } else if (forceAfterPion.said !== "waiting" && (p.leftSeq.get(id) ?? 0) === leftAtStart) {
-        const hadLeft = p.left.delete(id);
-        const hadApps = p.leftApps.delete(id);
-        const hadWaiting = p.waitingAt.delete(id);
-        const hadFirst = p.leftFirst.delete(id);
-        if (hadLeft || hadApps || hadWaiting || hadFirst) leftCleared = true;
+        if (clearStationLeft(id)) leftCleared = true;
       }
       if (logsKept || bodiesKept || leftCleared) {
         keepSafe(inner, ws);
@@ -4743,7 +4748,89 @@ function adoptNewRoot(inner: Inner, sub: string, ws: string, expectedGenesis: st
     const personalHints = isMoved
       ? inner.adb.personal().approvers(sub).map((d) => d.id)
       : [];
-    const approvers = [...new Set([...leftHints, ...personalHints, ...chainHints])].filter((id) => id !== base && HEX64.test(id));
+    // On a moved workspace where admitting stations exist (`leftHints` empty), discover current live approver app
+    // devices (including admins who replaced their phone after the move) read-only from the admitting stations'
+    // verified moved logs & bodies, without writing any local pin or cache before PAKE succeeds.
+    const movedLiveHints: string[] = [];
+    if (isMoved) {
+      const admitting = probed.filter(
+        (r): r is Extract<AdoptProbe, { kind: "head" }> =>
+          r.kind === "head"
+          && r.head.genesis === expectedGenesis
+          && r.entries !== null
+          && (r.serves.includes("heads") || (r.serves.includes("bodies") && r.serves.includes("logs"))),
+      );
+      if (admitting.length > 0) {
+        const fetched = yield* Effect.forEach(
+          admitting,
+          (r) =>
+            Effect.timeoutOption(
+              givenOf(inner, ws, r.id, {
+                heads: r.serves.includes("heads"),
+                bodies: r.serves.includes("bodies"),
+                logs: r.serves.includes("logs"),
+                always: true,
+                fresh: true,
+              }),
+              ASKED_MS,
+            ),
+          { concurrency: "unbounded" },
+        );
+        const hintLogs = new Map<string, { entries: Entry[]; aside: Entry[] }>();
+        const mergeHintLog = (entries: readonly Entry[]) => {
+          if (entries.length === 0 || entries.length > CHAIN_MOST) return;
+          const first = entries[0]!;
+          const who = get(first.body, "sub");
+          if (first.kind !== "genesis" || typeof who !== "string") return;
+          let genesis: string;
+          try {
+            genesis = hashOf(first);
+          } catch {
+            return;
+          }
+          if (!HEX64.test(genesis)) return;
+          const curLog = hintLogs.get(genesis) ?? { entries: [], aside: [] };
+          try {
+            const kept = keep(curLog, entries as Entry[], personRules(who, genesis));
+            hintLogs.set(genesis, { entries: kept.kept.entries, aside: kept.kept.aside });
+          } catch {}
+        };
+        const ownPinnedHint = inner.adb.personal().pinnedOf(sub);
+        if (ownPinnedHint.length > 0) mergeHintLog(ownPinnedHint);
+        for (const item of fetched) {
+          if (item._tag !== "Some") continue;
+          for (const c of item.value.logs) mergeHintLog(arr(get(c, "entries")) as Entry[]);
+        }
+        const chainsForHint = new Map<string, readonly Entry[]>();
+        const storedForHint = new Map<string, readonly Entry[]>();
+        for (const [g, l] of hintLogs) {
+          chainsForHint.set(g, l.entries);
+          storedForHint.set(g, [...l.entries, ...l.aside]);
+        }
+        const seenHintBodies = new Set<string>();
+        const bodiesForHint: unknown[] = [];
+        for (const item of fetched) {
+          if (item._tag !== "Some") continue;
+          for (const b of item.value.bodies) {
+            const br = bodyRefused(ws, b, storedForHint, hashOf);
+            if (br.hash === null || br.why !== null || seenHintBodies.has(br.hash)) continue;
+            seenHintBodies.add(br.hash);
+            bodiesForHint.push(b);
+          }
+        }
+        const atHint = now(inner);
+        const effHint = inForce(ws, cloudEntries, chainsForHint, bodiesForHint, inner.host.nowMs());
+        if (effHint.said === "on") {
+          for (const d of effHint.f.devices.values()) {
+            const liveDev = live(d, atHint);
+            if (!liveDev || liveDev.kind !== "app") continue;
+            const r = effHint.f.members.get(liveDev.sub)?.role;
+            if (liveDev.sub === sub || r === "owner" || r === "admin") movedLiveHints.push(liveDev.id);
+          }
+        }
+      }
+    }
+    const approvers = [...new Set([...leftHints, ...movedLiveHints, ...personalHints, ...chainHints])].filter((id) => id !== base && HEX64.test(id));
     if (approvers.length === 0) {
       return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
     }
