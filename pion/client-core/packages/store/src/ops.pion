@@ -284,11 +284,15 @@ pub fn search_chats(
   if stations.length() == 0 || limit <= 0 {
     return sql::SqlResult::Ok([])
   }
-  match db.all(sql_search_chats(), params=[
+  search_chat_hits(db.all(sql_search_chats(), params=[
     base_codec::json_str(in_order(stations)),
     base_codec::json_str(query),
     base_codec::json_int(limit),
-  ]) {
+  ]))
+}
+
+fn search_chat_hits(result : sql::SqlResult[Array[Array[base_codec::Json]]]) -> sql::SqlResult[Array[SearchChatHit]] {
+  match result {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       let out : Array[SearchChatHit] = []

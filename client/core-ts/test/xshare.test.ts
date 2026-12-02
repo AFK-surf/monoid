@@ -242,6 +242,7 @@ test("a_chat_of_another_workspace_referred_to_is_found_by_the_menu_and_shared_wi
   subscribe(core, ui, 6, { topic: "chatSearch", scope: "ws", query: "", elsewhere: true, limit: 8 });
   // Typed: 丙's chats whose title has it too, after W's own, saying whose.
   subscribe(core, ui, 1, { topic: "chatSearch", scope: "ws", query: "部署", elsewhere: true, limit: 8 });
+  subscribe(core, ui, 7, { topic: "chatSearch", scope: "ws", query: "bushu", elsewhere: true, limit: 8 });
   await host.settle();
   await host.time.pass(500);
   await host.settle();
@@ -251,7 +252,8 @@ test("a_chat_of_another_workspace_referred_to_is_found_by_the_menu_and_shared_wi
   assert.deepEqual(v(values, 6).items.map((i: J) => [i.station, i.outside ?? null]), [["ws/st", null]]);
   const items = v(values, 1).items;
   assert.deepEqual(items.map((i: J) => [i.station, i.outside ?? null, i.outsideIcon ?? null]), [["ws/st", null, null], ["wc/c1", "丙", "glyph:leaf"], ["wc/c2", "丙", "glyph:leaf"]]);
-  const item = items[1];
+  assert.deepEqual(v(values, 7).items, items);
+  const item = v(values, 7).items[1];
   // Picked: its mark kept for W's messages too.
   call(core, ui, 2, "chat.ref", { station: item.station, id: item.id, title: item.title, base: ORIGIN, into: "ws" });
   await host.settle();

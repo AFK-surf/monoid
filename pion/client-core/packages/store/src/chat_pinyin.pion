@@ -1,0 +1,206 @@
+import "base_codec"
+import "sql"
+
+struct TitleReading {
+  full : String
+  initials : String
+  starts : Array[Int]
+}
+
+fn read_title(title : String) -> TitleReading {
+  let units = utf16_code_units(title)
+  let full = StringBuilder::new()
+  let initials = StringBuilder::new()
+  let starts : Array[Int] = []
+  let mut size = 0
+  let mut in_run = false
+  let mut i = 0
+  while i < units.length() {
+    let unit = units[i]
+    i += 1
+    let index = unit - 0x3400
+    let mut reading = ""
+    if index >= 0 && index < 0x6c00 {
+      if i < units.length() {
+        reading = phrase_reading(unit, units[i])
+      }
+      if reading != "" {
+        i += 1
+      } else {
+        let page = pages[index >> 8]
+        let at = (index & 255) * 2
+        reading = syllables[(page.code_unit_at(at) - 65) * 32 + page.code_unit_at(at + 1) - 65]
+      }
+    }
+    if reading == "" {
+      if in_run {
+        full.write_string(" ")
+        initials.write_string(" ")
+        size += 1
+        in_run = false
+      }
+    } else {
+      for syllable in reading.split(" ") {
+        starts.push(size)
+        initials.write_byte(syllable.code_unit_at(0) as Byte)
+        full.write_string(syllable)
+        size += syllable.length()
+      }
+      in_run = true
+    }
+  }
+  TitleReading::{ full: full.to_string(), initials: initials.to_string(), starts }
+}
+
+fn roman_word(word : String) -> Bool {
+  if word == "" { return false }
+  for i in 0..<word.length() {
+    let c = word.code_unit_at(i)
+    if c < 97 || c > 122 { return false }
+  }
+  true
+}
+
+pub struct TitleReadings {
+  by_title : Map[String, TitleReading]
+}
+
+pub fn TitleReadings::new() -> TitleReadings {
+  TitleReadings::{ by_title: Map::new() }
+}
+
+fn TitleReadings::get(self : TitleReadings, title : String) -> TitleReading {
+  match self.by_title.get(title) {
+    Some(r) => r
+    None => {
+      let r = read_title(title)
+      if title.length() <= 1536 {
+        if self.by_title.length() >= 2048 { self.by_title.clear() }
+        self.by_title.set(title, r)
+      }
+      r
+    }
+  }
+}
+
+fn TitleReadings::rank(self : TitleReadings, title_lower : String, words : Array[String]) -> Int {
+  let mut rank = 0
+  for word in words {
+    if title_lower.contains(word) { continue }
+    if !roman_word(word) { return 3 }
+    let reading = self.get(title_lower)
+    let mut full = false
+    for at in reading.starts {
+      let end = at + word.length()
+      if end <= reading.full.length() && reading.full.slice(at, end) == word {
+        full = true
+        break
+      }
+    }
+    if full {
+      if rank < 1 { rank = 1 }
+    } else if word.length() >= 2 && reading.initials.contains(word) {
+      rank = 2
+    } else {
+      return 3
+    }
+  }
+  rank
+}
+
+struct RankedTitle {
+  key : base_codec::Json
+  rank : Int
+  pinned : Option[Int64]
+  active : Int64
+}
+
+fn precedes(a : RankedTitle, b : RankedTitle) -> Bool {
+  if a.rank != b.rank { return a.rank < b.rank }
+  if a.pinned != b.pinned {
+    return match (a.pinned, b.pinned) {
+      (Some(x), Some(y)) => x > y
+      (Some(_), None) => true
+      _ => false
+    }
+  }
+  a.active > b.active
+}
+
+/// Page over the primary key of each authorized station. Keep only the best keys.
+/// Fetch their full documents in one read after ranking.
+pub fn search_chat_titles(
+  db : sql::Sql,
+  stations : Array[String],
+  query : String,
+  words : Array[String],
+  cache : TitleReadings,
+  limit : Int,
+) -> sql::SqlResult[Array[SearchChatHit]] {
+  let mut roman = false
+  for word in words { if roman_word(word) { roman = true } }
+  if !roman || stations.length() == 0 || limit <= 0 {
+    return search_chats(db, stations, query, limit=limit)
+  }
+  // One word is the usual case while typing. If literal titles fill the menu, they already win.
+  let literal : Array[SearchChatHit] = []
+  if words.length() == 1 {
+    match search_chats(db, stations, words[0], limit=limit) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(hits) => {
+        for hit in hits { literal.push(hit) }
+      }
+    }
+    if literal.length() == limit { return sql::SqlResult::Ok(literal) }
+  }
+  let remaining = limit - literal.length()
+  let best : Array[RankedTitle] = []
+  for station in stations {
+    let mut after = ""
+    while true {
+      let page = match db.all(
+        "SELECT id, lower(coalesce(json_extract(json, '$.title'), id)), pinned_at, last_active FROM chat " +
+        "WHERE station = ?1 AND archived = 0 AND id > ?2 " +
+        "AND (?3 = '' OR (json_extract(json, '$.title') GLOB '*[㐀-鿿]*' AND instr(lower(json_extract(json, '$.title')), ?3) = 0)) " + // non-ui: Han range
+        "ORDER BY id LIMIT 128",
+        params=[base_codec::json_str(station), base_codec::json_str(after), base_codec::json_str(if words.length() == 1 { words[0] } else { "" })],
+      ) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => rows
+      }
+      for row in page {
+        after = sql::col_text(row, 0)
+        let rank = cache.rank(sql::col_text(row, 1), words)
+        if rank >= 3 { continue }
+        let hit = RankedTitle::{
+          key: base_codec::json_arr([base_codec::json_str(station), row[0]]),
+          rank, pinned: sql::col_opt_int64(row, 2), active: sql::col_int64(row, 3),
+        }
+        let mut pos = best.length()
+        if pos == remaining && !precedes(hit, best[pos - 1]) { continue }
+        if pos < remaining { best.push(hit) } else { pos -= 1 }
+        while pos > 0 && precedes(hit, best[pos - 1]) {
+          best[pos] = best[pos - 1]
+          pos -= 1
+        }
+        best[pos] = hit
+      }
+      if page.length() < 128 { break }
+    }
+  }
+  let keys : Array[base_codec::Json] = []
+  for hit in best { keys.push(hit.key) }
+  if keys.length() == 0 { return sql::SqlResult::Ok(literal) }
+  let selected = db.all(
+    "SELECT c.station, c.archived, c.id, c.thread, c.last_active, c.json FROM json_each(?1) k " +
+    "JOIN chat c ON c.station = json_extract(k.value, '$[0]') AND c.archived = 0 AND c.id = json_extract(k.value, '$[1]') ORDER BY k.key",
+    params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys)))],
+  )
+  match search_chat_hits(selected) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(hits) => {
+      for hit in hits { literal.push(hit) }
+      sql::SqlResult::Ok(literal)
+    }
+  }
+}

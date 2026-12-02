@@ -186,3 +186,33 @@ test("expand_and_marked_keep_latest_title_across_legacy_and_many_mark_lookups", 
     ],
   );
 });
+
+test("the mention picker ranks literal titles, syllable prefixes, initials and previews before applying its limit", () => {
+  const rows = [
+    { id: "preview", title: "Notes", last: { preview: "lx" } },
+    { id: "initials", title: "旅行清单" },
+    { id: "literal", title: "LX tracker" },
+    { id: "full", title: "旅行清单" },
+  ];
+  const find = (q: string, limit = 8) => search({ days: [{ items: rows }] }, q, null, null, limit, [], true).items.map((i: { id: string }) => i.id);
+  assert.deepEqual(find("LX", 2), ["literal", "initials"]);
+  for (const q of ["lvxing", "qingd", "lxqd", "旅行 qd"]) assert.deepEqual(find(q), ["initials", "full"]);
+  assert.deepEqual(find("ingdan"), []);
+  rows[3]!.title = "重庆银行";
+  for (const q of ["chongqing", "yinhang", "cqyh"]) assert.deepEqual(find(q), ["full"]);
+  assert.deepEqual(find("zhongqing"), []);
+  assert.deepEqual(find("lvxing"), ["initials"]);
+  rows[1]!.title = "旅 / 行";
+  assert.deepEqual(find("lvxing"), []);
+});
+
+test("a literal wins over a full spelling, then initials and a preview", () => {
+  const items = [
+    { title: "爱宁", lastActiveAt: 20 },
+    { title: "安", lastActiveAt: 10 },
+    { title: "AN", lastActiveAt: 0 },
+    { title: "Elsewhere", last: { preview: "an" }, lastActiveAt: 30 },
+  ];
+  const found = search({ days: [{ items }] }, "an", null, null, 4, [], true);
+  assert.deepEqual(found.items.map((i: { title: string }) => i.title), ["AN", "安", "爱宁", "Elsewhere"]);
+});

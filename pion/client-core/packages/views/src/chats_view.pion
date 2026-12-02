@@ -238,6 +238,7 @@ struct MemoEntry {
 /// or re-projecting, keeping single-chat updates at 1–2 rows regardless of total chats
 /// and preserving independent workspace slots across workspace switches.
 pub struct RowsMemo {
+  pub title_readings : store::TitleReadings
   pub mut whole : String
   scope_wholes : Map[String, String]
   rows : Map[String, MemoEntry]
@@ -251,6 +252,7 @@ let memo_max_entries : Int = 512
 
 pub fn RowsMemo::new() -> RowsMemo {
   RowsMemo::{
+    title_readings: store::TitleReadings::new(),
     whole: "",
     scope_wholes: Map::new(),
     rows: Map::new(),

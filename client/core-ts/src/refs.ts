@@ -7,6 +7,7 @@
 // latest 50 of each workspace), then the rest by when they were last active, pinned or not: the owner found the order
 // before, the pinned chats always first and the rest by whichever an agent last touched, useless (the user,
 // 2026-11-10: 「现在引用对话…到底是什么排序」).
+import { titleMatch } from "./chat-pinyin.ts";
 import type { Data } from "./data.ts";
 import { t } from "./i18n.ts";
 import { encode } from "./ops.ts";
@@ -173,7 +174,7 @@ export function opened(data: Data, station: string, key: string): void {
 /// say so (`otherStation`), as an agent reads a chat of any. Those whose title has it first, then those it finds only
 /// in what else they say; each in the order the menu has them: those `opened` (`[station, key]`, the latest first),
 /// then the rest by when they were last active, the latest first, pinned chats as any other.
-export function search(chats: J, query: string, station: string | null | undefined, exclude: string | null | undefined, limit: number | null | undefined, opened: readonly (readonly [string, string])[] = []): J {
+export function search(chats: J, query: string, station: string | null | undefined, exclude: string | null | undefined, limit: number | null | undefined, opened: readonly (readonly [string, string])[] = [], pinyin = false): J {
   const words = terms(query);
   const rows = arr(get(chats, "days")).flatMap((d) => arr(get(d, "items")));
   // Each opened's place, looked up once: a row by its id and by its key, the lower place.
@@ -203,7 +204,6 @@ export function search(chats: J, query: string, station: string | null | undefin
   const active = (i: J): number => (typeof get(i, "lastActiveAt") === "number" ? (get(i, "lastActiveAt") as number) : 0);
   // (only what it finds is ranked, cut to `limit` and copied: a letter typed in the `@` menu walked every chat of the
   // workspace's and its others' whole, each copied, 2026-11-17)
-  const titledOf = (i: J) => words.length === 0 || hasAll(get(i, "title"), words);
   const restOf = (i: J) => {
     if (words.length === 0) return false;
     const parts: string[] = [];
@@ -219,18 +219,14 @@ export function search(chats: J, query: string, station: string | null | undefin
     const combined = parts.join("\n").toLowerCase();
     return words.every((w) => combined.includes(w));
   };
-  const titled: { row: J; index: number; rank: number; active: number }[] = [];
-  const rest: { row: J; index: number; rank: number; active: number }[] = [];
+  const found: { row: J; index: number; match: number; rank: number; active: number }[] = [];
   rows.forEach((row, index) => {
     if (get(row, "pending") === true || matchesExclude(row)) return;
-    const into = titledOf(row) ? titled : restOf(row) ? rest : null;
-    into?.push({ row, index, rank: rank(row), active: active(row) });
+    const match = titleMatch(get(row, "title"), words, pinyin);
+    if (match < 3 || restOf(row)) found.push({ row, index, match, rank: rank(row), active: active(row) });
   });
-  const order = (a: { index: number; rank: number; active: number }, b: { index: number; rank: number; active: number }) => a.rank - b.rank || b.active - a.active || a.index - b.index;
-  titled.sort(order);
-  rest.sort(order);
-  const found = [...titled, ...rest].slice(0, limit ?? Infinity);
-  return { items: found.map(({ row: i }) => (station != null && get(i, "station") !== station ? { ...i, otherStation: true } : i)) };
+  found.sort((a, b) => a.match - b.match || a.rank - b.rank || b.active - a.active || a.index - b.index);
+  return { items: found.slice(0, limit ?? Infinity).map(({ row: i }) => (station != null && get(i, "station") !== station ? { ...i, otherStation: true } : i)) };
 }
 
 /// At most this many chats of the viewer's other workspaces the `@` menu offers at once.
@@ -243,17 +239,11 @@ export const OUTSIDE_SHOWN = 3;
 export function withOutside(local: J[], outside: J[], query: string, scope: string, limit: number | null | undefined): J[] {
   const words = terms(query);
   if (words.length === 0) return local;
-  const titled = (i: J) => hasAll(get(i, "title"), words);
+  const titled = (i: J) => titleMatch(get(i, "title"), words, true) < 3;
   const shared = (i: J) => arr(get(get(i, "xshare"), "to")).includes(scope);
   const theirs = outside.filter(titled);
   const offered = [...theirs.filter(shared), ...theirs.filter((i) => !shared(i))].slice(0, OUTSIDE_SHOWN);
   return [...local.filter(titled), ...offered, ...local.filter((i) => !titled(i))].slice(0, limit ?? Infinity);
-}
-
-function hasAll(v: unknown, words: readonly string[]): boolean {
-  if (typeof v !== "string") return false;
-  const low = v.toLowerCase();
-  return words.every((w) => low.includes(w));
 }
 
 /// The words a search looks for: what is typed, split at spaces, each to be found (case aside).
