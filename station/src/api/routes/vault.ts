@@ -7,11 +7,11 @@
 // gone). A vault is written on one station (its host) and copied to the
 // others by its members' devices (`?copy=1`: a later version than the one held, not necessarily the next; one not later
 // is answered with the one held, unchanged), so that agents on any station may ask for its secrets.
-import { type LockState, type Member, admit } from "../../../../shared/lock.ts";
+import { type LockState, type Member, admit, allDeviceEntries } from "../../../../shared/lock.ts";
 import type { Viewer } from "../../mesh/credential.ts";
 import {
   type BoxCert, type DiscoverableVault, type Item, type JoinAsk, type JoinDismiss, type KeyAsk, type Vault,
-  TAG, askOk, certOk, itemOk, itemSupersedes, joinAskOk, joinDismissOk, signedOk, signerOf, usableBoxKey, vaultOk, vaultSupersedes,
+  TAG, askOk, askOwners, certOk, itemOk, itemSupersedes, joinAskOk, joinDismissOk, signedOk, signersOf, usableBoxKey, vaultOk, vaultSupersedes,
 } from "../../vault/crypto.ts";
 import { isDeletedVaultWrite, type VaultStore } from "../../vault/store.ts";
 import type { Route } from "../admin.ts";
@@ -88,8 +88,8 @@ function discoverableWorkspaceVaults(vaults: VaultStore, l: LockState, viewerSub
     accept: (v) => {
       if (v.ws !== l.ws || v.deleted || v.scope !== "workspace" || !Array.isArray(v.members) || v.members.includes(viewerSub)) return false;
       if (!signedOk(v, TAG.vault)) return false;
-      const signer = signerOf(l, v.sig?.key);
-      return signer !== null && isAdminRole(l.members.get(signer.sub)?.role);
+      const signers = typeof v.sig?.key === "string" ? signersOf(l, v.sig.key) : [];
+      return signers.some((s) => isAdminRole(l.members.get(s.sub)?.role));
     },
   });
 }
@@ -105,9 +105,8 @@ function adminSubsOf(l: LockState, v: Vault): string[] {
 function workspaceCheckLock(l: LockState, prev: Vault | null, next: Vault): LockState {
   if (l.genesis !== "" || next.scope !== "workspace" || (prev !== null && prev.scope !== "workspace")) return l;
   if (!Array.isArray(next.members) || typeof next.sig?.key !== "string") return l;
-  const signer = signerOf(l, next.sig.key);
-  const role = signer === null ? undefined : l.members.get(signer.sub)?.role;
-  if (role !== "owner" && role !== "admin") return l;
+  const signers = signersOf(l, next.sig.key);
+  if (!signers.some((s) => isAdminRole(l.members.get(s.sub)?.role))) return l;
   let members: Map<string, Member> | null = null;
   for (const m of next.members) {
     if (typeof m !== "string" || m === "" || m.length > 200) continue;
@@ -162,17 +161,17 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
         for (const h of held as Vault[]) {
           if (h === null || typeof h !== "object" || typeof h.id !== "string" || h.ws !== r.viewer.workspace || !Array.isArray(h.members) || !h.members.includes(r.viewer.sub)) continue;
           if (!signedOk(h, TAG.vault)) continue;
-          const signer = signerOf(l, h.sig.key);
-          if (signer === null) continue;
+          const signers = typeof h.sig?.key === "string" ? signersOf(l, h.sig.key) : [];
+          if (signers.length === 0) continue;
           const isWs = h.scope === "workspace";
-          const role = l.members.get(signer.sub)?.role;
-          if (isWs ? !isAdminRole(role) : signer.sub !== h.owner) continue;
+          const matching = signers.filter((s) => isWs ? isAdminRole(l.members.get(s.sub)?.role) : s.sub === h.owner);
+          if (matching.length === 0) continue;
           const v = vaults.vault(l.ws, h.id);
           if (v === null) continue;
           if ((v.scope ?? null) !== (h.scope ?? null)) continue;
           if (!Number.isSafeInteger(h.seq) || h.seq > v.seq) continue;
           if (isWs) {
-            if (!v.members.includes(signer.sub) && signer.sub !== v.owner && signer.sub === r.viewer.sub) continue;
+            if (!matching.some((s) => v.members.includes(s.sub) || s.sub === v.owner || s.sub !== r.viewer.sub)) continue;
           } else if (v.owner !== h.owner) {
             continue;
           }
@@ -233,8 +232,8 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
           // takeover semantics in `rules/src/vault/vault.mbt`) so lagging stations always catch up across key rotations
           // and newly-added admins without requiring an unbreakable historical trail.
           if (prev !== null && prev.scope === "workspace" && !copy) {
-            const signer = typeof next.sig?.key === "string" ? signerOf(checkLock, next.sig.key) : null;
-            if (signer === null || !prev.members.includes(signer.sub) || !isAdminRole(l.members.get(signer.sub)?.role)) {
+            const signers = typeof next.sig?.key === "string" ? signersOf(checkLock, next.sig.key) : [];
+            if (!signers.some((s) => prev.members.includes(s.sub) && isAdminRole(l.members.get(s.sub)?.role))) {
               return viewerSeesPrev
                 ? refuse(403, "vault_not_admin", "only an existing managing admin of this workspace vault may update it")
                 : refuse(404, "vault_unknown", "no such vault here, or not one of yours");
@@ -253,7 +252,7 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
           }
           const scopeChanged = (next.scope ?? null) !== (prev?.scope ?? null);
           const ownerChanged = prev !== null && next.owner !== prev.owner &&
-            !(next.scope === "workspace" && prev.scope === "workspace" && signerOf(l, next.sig?.key)?.sub === next.owner);
+            !(next.scope === "workspace" && prev.scope === "workspace" && typeof next.sig?.key === "string" && signersOf(l, next.sig.key).some((s) => s.sub === next.owner && isAdminRole(l.members.get(s.sub)?.role)));
           const why = sibling
             ? vaultOk(checkLock, null, next, true) ?? (scopeChanged ? "a vault's scope does not change" : ownerChanged ? "a vault's owner does not change" : null)
             : vaultOk(checkLock, prev, next, copy);
@@ -293,7 +292,12 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
           if (writeRes === "conflict") continue;
           tell("vault", next, `vault\0${next.id}`, members(next));
           const gone = (prev?.members ?? []).filter((m) => !next.members.includes(m));
-          const goneDevices = gone.length === 0 ? [] : [...l.devices.values()].filter((d) => gone.includes(d.sub)).map((d) => d.id);
+          let goneDevices: string[] = [];
+          if (gone.length > 0) {
+            const allDevs = allDeviceEntries(l);
+            const keptDevs = new Set(allDevs.filter((e) => next.members.includes(e.device.sub)).map((e) => e.device.id));
+            goneDevices = [...new Set(allDevs.filter((e) => gone.includes(e.device.sub) && !keptDevs.has(e.device.id)).map((e) => e.device.id))];
+          }
           if (!next.deleted) vaults.pruneAsks(next.ws, next.id, next.keys, goneDevices);
           if (gone.length > 0) tell("vault-gone", { id: next.id, vault: next }, `vault-gone\0${next.id}`, { workspace: next.ws, subs: gone });
           if (next.scope === "workspace") {
@@ -434,10 +438,10 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
           devices: activeDevices,
           perVault: 64,
           accept: (a) => {
-            if (askOk(l, a) !== null) return false;
+            const owners = askOwners(l, a);
+            if (owners.length === 0) return false;
             const v = byId.get(a.vault);
-            const owner = l.devices.get(a.device)?.sub;
-            if (v === undefined || owner === undefined || !v.members.includes(owner)) return false;
+            if (v === undefined || !owners.some((sub) => v.members.includes(sub))) return false;
             return !v.keys.some((k) => k.cert.device === a.device && k.cert.box === a.box);
           },
         });

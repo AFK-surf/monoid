@@ -37,6 +37,7 @@ fn w3b_lock_state(ws : String) -> lock::LockState {
     members: form::OrderedMap::new(),
     devices: form::OrderedMap::new(),
     sign_keys: form::OrderedMap::new(),
+    extra_devices: [],
     passkeys: form::OrderedMap::new(),
     signed: form::OrderedMap::new(),
     stations: form::OrderedMap::new(),

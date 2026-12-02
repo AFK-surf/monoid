@@ -10,7 +10,7 @@ fn fixture_lock(public_key : String) -> vault::LockView {
   let devices : form::OrderedMap[vault::Device] = form::OrderedMap::new()
   devices.set("test-device", vault::Device::{ sub: "alice", kind: "app", sign_key: Some(public_key), own: true })
   vault::LockView::{
-    ws: "team", members: members, devices: devices, roles: form::OrderedMap::new(), sign_keys: form::OrderedMap::new()
+    ws: "team", members: members, devices: devices, roles: form::OrderedMap::new(), sign_keys: form::OrderedMap::new(), extra_devices: []
   }
 }
 

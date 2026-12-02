@@ -54,7 +54,7 @@ const EXPECTED_EXPORTS = [
   "canonical_of", "entry_text_of", "lower_role",
   "fold_js", "admit_js", "genesis_js", "apply_js", "signer_js", "admit_one_js",
   "copied_js", "stepped_js", "fold_held_js", "person_fold_js", "admit_person_js",
-  "cert_ok_js", "vault_ok_js", "item_ok_js", "browser_listing_ok_js", "signer_of_js",
+  "cert_ok_js", "vault_ok_js", "item_ok_js", "browser_listing_ok_js", "signer_of_js", "signers_of_js",
   "vault_supersedes_js", "item_supersedes_js",
   "tie_of_js", "fork_before_js", "lock_chain_js", "person_chain_js",
   "roster_js", "carried_js", "roster_carried_js", "roster_moved_js",
@@ -62,7 +62,7 @@ const EXPECTED_EXPORTS = [
   "bind_digest_js", "ws_tag_js", "body_hash_js", "body_refusal_js",
 ];
 
-test("export surface parity (all 36 functions) and Cloudflare Worker zero-RNG load", () => {
+test("export surface parity (all 37 functions) and Cloudflare Worker zero-RNG load", () => {
   for (const name of EXPECTED_EXPORTS) {
     assert.equal(typeof mbRules[name], "function", `MoonBit missing ${name}`);
     assert.equal(typeof pionRules[name], "function", `Pion missing ${name}`);
@@ -144,7 +144,7 @@ test("form, role, fork, supersedes, and edge-case parity", () => {
 });
 
 test("lock & vault random chains/certs/vaults/items parity against MoonBit JS", async () => {
-  const { endpointBytes, endpointProof, sigValid, validKeyId } = await import("../../../shared/lock.ts");
+  const { endpointBytes, endpointProof, sigValid, taggedSigValid, validKeyId } = await import("../../../shared/lock.ts");
   const { signedBytes, TAG } = await import("../../../station/src/vault/crypto.ts");
   const { WS, bases, genesisOf, key, nextOf, people, rng, signers, spare } = await import("../../../station/test/lock-chains.ts");
 
@@ -219,6 +219,42 @@ test("lock & vault random chains/certs/vaults/items parity against MoonBit JS", 
     };
     for (const k of [...signers, ...spare]) {
       assert.deepEqual(pionRules.signer_of_js(lockView, k.id), mbRules.signer_of_js(lockView, k.id));
+      assert.deepEqual(pionRules.signers_of_js(lockView, k.id), mbRules.signers_of_js(lockView, k.id));
+    }
+    // Cross-member colliding device id + sign_key via extraDevices: parity on signers_of/cert_ok/vault_ok/item_ok.
+    if (people.length >= 2) {
+      const collideLock = {
+        ws: WS,
+        members: new Map([[people[1], { sub: people[1], email: "", role: "member" }], [people[0], { sub: people[0], email: "", role: "owner" }]]),
+        devices: new Map([
+          [bases[1].hex, { id: bases[1].hex, sub: people[1], kind: "app", sign_key: signers[0].id, own: true }],
+          [bases[0].hex, { id: bases[0].hex, sub: people[1], kind: "app", sign_key: signers[1].id, own: true }],
+        ]),
+        signKeys: new Map([[bases[1].hex, [signers[0].id]], [bases[0].hex, [signers[1].id]]]),
+        extraDevices: [
+          { device: { id: bases[0].hex, sub: people[0], kind: "app", sign_key: signers[0].id, own: true }, signKeys: [signers[0].id] },
+        ],
+      };
+      assert.deepEqual(pionRules.signers_of_js(collideLock, signers[0].id), mbRules.signers_of_js(collideLock, signers[0].id));
+      assert.equal(pionRules.signers_of_js(collideLock, signers[0].id).length, 2);
+      const realCrypto = {
+        ...crypto,
+        recordSigValid: (sig, tag, text) => taggedSigValid(sig.key, sig.sig, tag, createHash("sha256").update(text).digest("hex")),
+      };
+      const cBox = `x25519:${key(71).hex}`;
+      const cObj = { v: 1, ws: WS, device: bases[0].hex, box: cBox, at: 1000 };
+      const cSigned = { ...cObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(cObj, TAG.box))) } };
+      assert.equal(pionRules.cert_ok_js(collideLock, cSigned, false, realCrypto), null);
+      assert.equal(mbRules.cert_ok_js(collideLock, cSigned, false, realCrypto), null);
+      const cvObj = { v: 1, ws: WS, id: "v_01HZZZZZZZZZZZZZZZZZZZZZZY", seq: 0, owner: people[0], name: "P", members: [people[0]], epoch: 0, keys: [{ cert: cSigned, wrapped: "A".repeat(40) }], at: 1000 };
+      const cv = { ...cvObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(cvObj, TAG.vault))) } };
+      assert.equal(pionRules.vault_ok_js(collideLock, null, cv, false, realCrypto), null);
+      assert.equal(mbRules.vault_ok_js(collideLock, null, cv, false, realCrypto), null);
+      const ciObj = { v: 1, ws: WS, vault: cv.id, id: "i_01HZZZZZZZZZZZZZZZZZZZZZZY", version: 0, epoch: 0, ct: "B".repeat(48), at: 1001 };
+      const ci = { ...ciObj, sig: { key: signers[0].id, alg: "Ed25519", sig: signers[0].sign(Buffer.from(signedBytes(ciObj, TAG.item))) } };
+      assert.equal(pionRules.item_ok_js(collideLock, cv, null, ci, false, realCrypto), null);
+      assert.equal(mbRules.item_ok_js(collideLock, cv, null, ci, false, realCrypto), null);
+      vaultChecks += 4;
     }
     const box = `x25519:${key(70).hex}`;
     const certObj = { v: 1, ws: WS, device: bases[0].hex, box, at: 1000 };

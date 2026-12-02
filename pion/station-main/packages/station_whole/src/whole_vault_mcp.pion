@@ -295,13 +295,18 @@ fn vault_certs_of(
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
 ) -> Array[(String, String)] {
   let lv = station_vault::lock_view_of(l)
-  let vc = station_rules_bridge::vault_crypto_with(verify_fn)
   let dev_ids : Array[String] = []
   let d_entries = l.devices.entries()
   for i in 0..<d_entries.length() {
     let (did, dev) = d_entries[i]
     if dev.sub == sub && dev.kind == "app" {
       dev_ids.push(did)
+    }
+  }
+  for i in 0..<l.extra_devices.length() {
+    let dev = l.extra_devices[i].0
+    if dev.sub == sub && dev.kind == "app" && !station_common::str_array_contains(dev_ids, dev.id) {
+      dev_ids.push(dev.id)
     }
   }
   // Sort device IDs lexicographically (matches Node `[...devicesFor(lock, sub)].sort()`).
@@ -322,22 +327,19 @@ fn vault_certs_of(
     let did = dev_ids[k]
     match vstore.box_cert(l.ws, did) {
       Ok(Some(cert_f)) => {
-        match vault::cert_ok(lv, Some(cert_f), false, vc) {
-          None => {
-            let c_dev = match form::json_field(Some(cert_f), "device") {
-              Some(form::Json::Str(s)) => s
-              _ => ""
-            }
-            let c_box = match form::json_field(Some(cert_f), "box") {
-              Some(form::Json::Str(s)) => s
-              _ => ""
-            }
-            match l.devices.get(c_dev) {
-              Some(d) if d.sub == sub && c_box.length() > 0 => out.push((c_dev, c_box))
-              _ => ()
-            }
+        let owners = station_vault::cert_owners(lv, cert_f, verify_fn=verify_fn)
+        if station_common::str_array_contains(owners, sub) {
+          let c_dev = match form::json_field(Some(cert_f), "device") {
+            Some(form::Json::Str(s)) => s
+            _ => ""
           }
-          Some(_) => ()
+          let c_box = match form::json_field(Some(cert_f), "box") {
+            Some(form::Json::Str(s)) => s
+            _ => ""
+          }
+          if c_dev.length() > 0 && c_box.length() > 0 {
+            out.push((c_dev, c_box))
+          }
         }
       }
       _ => ()
@@ -1561,22 +1563,23 @@ pub fn vault_rebox_for_cert(
     Err(_) => return true
   }
   let lv = station_vault::lock_view_of(l)
-  let vc = station_rules_bridge::vault_crypto_with(verify_fn)
-  match vault::cert_ok(lv, Some(cert_form), false, vc) {
-    Some(_) => return true
-    None => ()
+  let owners = station_vault::cert_owners(lv, cert_form, verify_fn=verify_fn)
+  if owners.length() == 0 {
+    return true
   }
   let cert_dev = match form::json_field(Some(cert_form), "device") { Some(form::Json::Str(s)) => s, _ => return true }
   let cert_box = match form::json_field(Some(cert_form), "box") { Some(form::Json::Str(s)) => s, _ => return true }
-  let sub = match l.devices.get(cert_dev) {
-    Some(d) => d.sub
-    None => return true
+  let owner_pairs : Array[(String, String)] = []
+  for oi in 0..<owners.length() {
+    match vd_lock_member_email(l, owners[oi]) {
+      Some(e) => owner_pairs.push((owners[oi], e))
+      None => ()
+    }
   }
-  let email = match vd_lock_member_email(l, sub) {
-    Some(e) => e
-    None => return true
+  if owner_pairs.length() == 0 {
+    return true
   }
-  // Collect unsaved request IDs scoped to `(l.ws, email)` (or unscoped carried saves).
+  // Collect unsaved request IDs scoped to `(l.ws, email)` for any owning sub (or unscoped carried saves).
   let cand_ids : Array[String] = []
   let ukeys = whole_store.vault_unsaved.keys()
   for i in 0..<ukeys.length() {
@@ -1585,8 +1588,16 @@ pub fn vault_rebox_for_cert(
       Some(scopes) if scopes.length() > 0 => {
         let mut matched = false
         for si in 0..<scopes.length() {
-          if scopes[si].0 == l.ws && jscase::lower(scopes[si].1) == email {
-            matched = true
+          if scopes[si].0 == l.ws {
+            let scope_email = jscase::lower(scopes[si].1)
+            for pi in 0..<owner_pairs.length() {
+              if owner_pairs[pi].1 == scope_email {
+                matched = true
+                break
+              }
+            }
+          }
+          if matched {
             break
           }
         }
@@ -1645,7 +1656,14 @@ pub fn vault_rebox_for_cert(
       Some(s) => jscase::lower(s)
       None => ""
     }
-    if req_owner != email {
+    let mut sub = ""
+    for pi in 0..<owner_pairs.length() {
+      if owner_pairs[pi].1 == req_owner {
+        sub = owner_pairs[pi].0
+        break
+      }
+    }
+    if sub.length() == 0 {
       continue
     }
     // Skip if already sealed to this exact `cert_box`.

@@ -9,7 +9,7 @@
 // someone holding their credential), the log their vaults are already signed by is theirs, then the one their box
 // certificate checks against, then the newest: so a log brought later takes neither their vaults nor the secrets kept
 // for them.
-import { type Device, type LockState, type Member, personFold } from "../../../shared/lock.ts";
+import { type Device, type ExtraDevice, type LockState, type Member, personFold } from "../../../shared/lock.ts";
 import type { BoxCert, Vault } from "../vault/crypto.ts";
 
 /// What the vault keeps of a workspace that this lock is made of: its vaults (whose owners and members it names, and
@@ -83,10 +83,22 @@ function lockOfOne(ws: string, sub: string, f: Folded): LockState {
   return bare(ws, new Map([[sub, { sub, email: "", role: "member" }]]), devices, signKeys, new Map([[sub, f.genesis]]));
 }
 
-function bare(ws: string, members: Map<string, Member>, devices: Map<string, Device>, signKeys: Map<string, string[]>, persons: Map<string, string>): LockState {
+function bare(
+  ws: string,
+  members: Map<string, Member>,
+  devices: Map<string, Device>,
+  signKeys: Map<string, string[]>,
+  persons: Map<string, string>,
+  extraDevices?: ExtraDevice[],
+): LockState {
+  const signed = new Set([...devices.values()].map((d) => d.sub));
+  if (extraDevices !== undefined) {
+    for (const row of extraDevices) signed.add(row.device.sub);
+  }
   return {
     ws, seq: 0, head: "", genesis: "", origins: [], rp_id: "", cloud_keys: null, members, devices, signKeys,
-    passkeys: new Map(), signed: new Set([...devices.values()].map((d) => d.sub)), stations: new Map(), gateways: new Set(), persons, disabled: false,
+    ...(extraDevices !== undefined && extraDevices.length > 0 ? { extraDevices } : {}),
+    passkeys: new Map(), signed, stations: new Map(), gateways: new Set(), persons, disabled: false,
   };
 }
 
@@ -176,18 +188,35 @@ function makeLock(ws: string, from: PersonalSources, held?: VaultsHeld): LockSta
   }
   const devices = new Map<string, Device>();
   const signKeys = new Map<string, string[]>();
+  const extraDevices: ExtraDevice[] = [];
   const persons = new Map<string, string>();
   for (const [sub, f] of picked) {
     name(sub);
     persons.set(sub, f.genesis);
     for (const d of f.devices) {
       const had = devices.get(d.id);
-      const sameSub = had?.sub === sub;
-      const prev = sameSub ? (signKeys.get(d.id) ?? []) : [];
-      const signKey = d.sign_key ?? (sameSub ? had?.sign_key : undefined);
-      devices.set(d.id, { id: d.id, sub, kind: "app", label: d.label, ...(signKey !== undefined ? { sign_key: signKey } : {}), own: true });
-      signKeys.set(d.id, prev.length === 0 ? d.sign_keys : [...new Set([...prev, ...d.sign_keys])]);
+      if (had === undefined || had.sub === sub) {
+        const prev = had === undefined ? [] : (signKeys.get(d.id) ?? []);
+        const signKey = d.sign_key ?? had?.sign_key;
+        devices.set(d.id, { id: d.id, sub, kind: "app", label: d.label, ...(signKey !== undefined ? { sign_key: signKey } : {}), own: true });
+        signKeys.set(d.id, prev.length === 0 ? d.sign_keys : [...new Set([...prev, ...d.sign_keys])]);
+      } else {
+        const idx = extraDevices.findIndex((e) => e.device.id === d.id && e.device.sub === sub);
+        if (idx >= 0) {
+          const prev = extraDevices[idx]!;
+          const signKey = d.sign_key ?? prev.device.sign_key;
+          extraDevices[idx] = {
+            device: { id: d.id, sub, kind: "app", label: d.label, ...(signKey !== undefined ? { sign_key: signKey } : {}), own: true },
+            signKeys: prev.signKeys.length === 0 ? d.sign_keys : [...new Set([...prev.signKeys, ...d.sign_keys])],
+          };
+        } else {
+          extraDevices.push({
+            device: { id: d.id, sub, kind: "app", label: d.label, ...(d.sign_key !== undefined ? { sign_key: d.sign_key } : {}), own: true },
+            signKeys: d.sign_keys,
+          });
+        }
+      }
     }
   }
-  return bare(ws, members, devices, signKeys, persons);
+  return bare(ws, members, devices, signKeys, persons, extraDevices);
 }

@@ -206,7 +206,7 @@ export const made: { count: number } = { count: 0 };
 /// kept here (by its genesis hash), the bodies kept and this device's clock (`nowMs`). `name`: a station's name by its
 /// key where its chain moved (a `station` body has none; what the workspace's view lists, deciding nothing), else its
 /// key's first characters.
-export function inForce(ws: string, entries: readonly Entry[], chains: ReadonlyMap<string, readonly Entry[]>, bodies: readonly unknown[], nowMs: number, name: (key: string) => string | undefined = () => undefined): InForce {
+export function inForce(ws: string, entries: readonly Entry[], chains: ReadonlyMap<string, readonly Entry[]>, bodies: readonly unknown[], nowMs: number, name: (key: string) => string | undefined = () => undefined, ownSub: string | null = null): InForce {
   made.count++;
   const root = movedRoot(entries);
   if (root === null) return { said: "chain", root: null, f: fold(entries) };
@@ -226,6 +226,19 @@ export function inForce(ws: string, entries: readonly Entry[], chains: ReadonlyM
     if (d.by === "chain") dev.by = "chain";
     if (typeof d.exp === "number") dev.exp = d.exp;
     f.devices.set(id, dev);
+  }
+  // When another member claimed this device's id ahead of `ownSub`, prefer `ownSub`'s own slot in `f.devices` so
+  // local status/pairing checks (`f.devices.get(base)`) always see this account's own device entry.
+  if (ownSub !== null) {
+    for (const row of arr(s.extraDevices)) {
+      const d = row?.device;
+      if (!d || d.sub !== ownSub || typeof d.id !== "string") continue;
+      const dev: J = { id: d.id, sub: d.sub, kind: d.kind, label: d.label };
+      if (typeof d.sign_key === "string") dev.sign_key = d.sign_key;
+      if (d.by === "chain") dev.by = "chain";
+      if (typeof d.exp === "number") dev.exp = d.exp;
+      f.devices.set(d.id, dev);
+    }
   }
   for (const [key] of arr(s.stations)) f.stations.set(key, name(key) || key.slice(0, 8));
   // (when each device was put on: the `at` of the entry of its person's log that put it on last)
@@ -252,5 +265,5 @@ export function inForce(ws: string, entries: readonly Entry[], chains: ReadonlyM
   // (one the chain as it moved still says: when the chain put it on)
   const was = fold(entries);
   for (const [id, d] of f.devices) if (d.by === "chain" && was.added.has(id)) f.added.set(id, was.added.get(id)!);
-  return { said: f.disabled ? "off" : "on", root, f, settings: { origins: arr(s.origins).map(String), rp_id: String(s.rp_id ?? ""), cloud_keys: s.cloud_keys ?? null }, checked: checkedOf(out) };
+  return { said: f.disabled ? "off" : "on", root, f, settings: { origins: arr(s.origins).map(String), rp_id: String(s.rp_id ?? ""), cloud_keys: s.cloud_keys ?? null }, checked: checkedOf(out, ownSub) };
 }

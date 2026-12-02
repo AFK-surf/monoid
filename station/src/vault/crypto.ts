@@ -3,11 +3,11 @@
 // checks here is who may write what, so a station or cloud taken over cannot add itself to a vault. Pure; the same
 // formats as client/core-ts/src/vault/crypto.ts, tested on the same values (test/fixtures/vault-vectors.json).
 import { createCipheriv, createDecipheriv, createHash, hkdfSync } from "node:crypto";
-import { type LockState } from "../../../shared/lock.ts";
+import { type LockState, deviceEntriesFor } from "../../../shared/lock.ts";
 import * as rules from "../../../shared/rules-runtime.ts";
-import { BOX, type Sig, boxBytes, boxPublic, newBoxPair, openSeal, seal, sealWith, sigOver, sigShapeOk, signedBytes, signedOk, signerOf, usableBoxKey } from "../secret-run/seal.ts";
+import { BOX, type Sig, boxBytes, boxPublic, newBoxPair, openSeal, seal, sealWith, sigOver, sigShapeOk, signedBytes, signedOk, signerOf, signersOf, usableBoxKey } from "../secret-run/seal.ts";
 
-export { type Sig, boxBytes, boxPublic, newBoxPair, openSeal, seal, sealWith, signedBytes, signedOk, signerOf, usableBoxKey };
+export { type Sig, boxBytes, boxPublic, newBoxPair, openSeal, seal, sealWith, signedBytes, signedOk, signerOf, signersOf, usableBoxKey };
 
 /// A device's box key, signed by that device's lock `sign_key`.
 export type BoxCert = { v: 1; ws: string; device: string; box: string; recovery?: string; at: number; sig: Sig };
@@ -225,17 +225,32 @@ export function askOk(lock: LockState, raw: unknown, ever = false): string | nul
   if (typeof a.box !== "string" || !BOX.test(a.box)) return "a key ask's box is an x25519 key";
   if (typeof a.at !== "number" || !Number.isSafeInteger(a.at) || a.at < 0) return "a key ask's at is a whole number";
   if (!sigShapeOk(a.sig)) return "a key ask's sig is invalid";
-  const d = lock.devices.get(a.device);
-  if (d === undefined || d.kind !== "app" || !lock.members.has(d.sub)) {
+  const entries = deviceEntriesFor(lock, a.device);
+  const appDevs = entries.filter((e) => e.device.kind === "app" && lock.members.has(e.device.sub));
+  if (appDevs.length === 0) {
     return "the key ask's device is not an app device in the lock";
   }
-  if (!ever && !d.own) return "the key ask's device was put in the lock by someone else, not its person";
-  const had = ever ? (lock.signKeys.get(a.device) ?? []) : [];
-  if (d.sign_key !== a.sig.key && !(ever && had.includes(a.sig.key))) {
+  const ownDevs = appDevs.filter((e) => ever || e.device.own);
+  if (ownDevs.length === 0) return "the key ask's device was put in the lock by someone else, not its person";
+  const keyDevs = ownDevs.filter((e) => e.device.sign_key === a.sig!.key || (ever && e.signKeys.includes(a.sig!.key)));
+  if (keyDevs.length === 0) {
     return "a key ask is signed by its own device's key";
   }
   if (!signedOk(a as KeyAsk, TAG.ask)) return "the key ask's signature is invalid";
   return null;
+}
+
+/// Every member `sub` whose device entry in `lock` authorizes a valid `KeyAsk` `a`.
+export function askOwners(lock: LockState, a: KeyAsk, ever = false): string[] {
+  if (askOk(lock, a, ever) !== null) return [];
+  const out: string[] = [];
+  for (const e of deviceEntriesFor(lock, a.device)) {
+    if (e.device.kind !== "app" || !lock.members.has(e.device.sub)) continue;
+    if (!ever && !e.device.own) continue;
+    if (e.device.sign_key !== a.sig.key && !(ever && e.signKeys.includes(a.sig.key))) continue;
+    if (!out.includes(e.device.sub)) out.push(e.device.sub);
+  }
+  return out;
 }
 
 /// Why a standalone workspace-vault join ask record is invalid for `lock`, or null when valid: exact fixed shape
@@ -255,13 +270,15 @@ export function joinAskOk(lock: LockState, raw: unknown, ever = false): string |
   if (a.state !== "pending" && a.state !== "cancelled") return "a join ask's state is pending or cancelled";
   if (typeof a.at !== "number" || !Number.isSafeInteger(a.at) || a.at < 0) return "a join ask's at is a whole number";
   if (!sigShapeOk(a.sig)) return "a join ask's sig is invalid";
-  const d = lock.devices.get(a.device);
-  if (d === undefined || d.kind !== "app" || d.sub !== a.sub || !lock.members.has(d.sub)) {
+  const entry = deviceEntriesFor(lock, a.device).find(
+    (e) => e.device.kind === "app" && e.device.sub === a.sub && lock.members.has(e.device.sub),
+  );
+  if (entry === undefined) {
     return "the join ask's device is not an app device of that member in the lock";
   }
-  if (!ever && !d.own) return "the join ask's device was put in the lock by someone else, not its person";
-  const had = ever ? (lock.signKeys.get(a.device) ?? []) : [];
-  if (d.sign_key !== a.sig.key && !(ever && had.includes(a.sig.key))) {
+  if (!ever && !entry.device.own) return "the join ask's device was put in the lock by someone else, not its person";
+  const had = ever ? entry.signKeys : [];
+  if (entry.device.sign_key !== a.sig.key && !(ever && had.includes(a.sig.key))) {
     return "a join ask is signed by its own device's key";
   }
   if (!signedOk(a as JoinAsk, TAG.join)) return "the join ask's signature is invalid";
@@ -284,10 +301,14 @@ export function joinDismissOk(lock: LockState, vault: Vault, raw: unknown): stri
   if (typeof d.upTo !== "number" || !Number.isSafeInteger(d.upTo) || d.upTo < 0) return "a join dismiss's upTo is a whole number";
   if (typeof d.at !== "number" || !Number.isSafeInteger(d.at) || d.at < 0) return "a join dismiss's at is a whole number";
   if (!sigShapeOk(d.sig)) return "a join dismiss's sig is invalid";
-  const signer = signerOf(lock, d.sig.key);
-  if (signer === null || !vault.members.includes(signer.sub)) return "only a managing member of the vault may dismiss join requests";
-  const role = lock.members.get(signer.sub)?.role;
-  if (role !== "owner" && role !== "admin") return "only a workspace owner or admin may dismiss join requests";
+  const signers = signersOf(lock, d.sig.key);
+  const inVault = signers.filter((s) => vault.members.includes(s.sub));
+  if (inVault.length === 0) return "only a managing member of the vault may dismiss join requests";
+  const hasAdmin = inVault.some((s) => {
+    const role = lock.members.get(s.sub)?.role;
+    return role === "owner" || role === "admin";
+  });
+  if (!hasAdmin) return "only a workspace owner or admin may dismiss join requests";
   if (!signedOk(d as JoinDismiss, TAG.joinDismiss)) return "the join dismiss's signature is invalid";
   return null;
 }
@@ -298,19 +319,40 @@ export function joinDismissOk(lock: LockState, vault: Vault, raw: unknown): stri
 /// key sealed to it under its certificate from before; 2026-11-03); and a device that is no longer its person's own
 /// keeps the key it was given, which the owner's own device signed into the vault (its new versions keep it).
 export function certOk(lock: LockState, cert: BoxCert, ever = false): string | null {
-  // The certificate rule reads only this device, its member and its own signing-key history. Give the rules bridge
-  // just those entries; otherwise it copies every member and device before checking each individual certificate.
+  // The certificate rule reads only entries for this device id, their members and their signing-key history. Give the
+  // rules bridge just those entries; otherwise it copies every member and device before checking each certificate.
   const id = typeof cert?.device === "string" ? cert.device : null;
   const device = id === null ? undefined : lock.devices.get(id);
-  const member = device === undefined ? undefined : lock.members.get(device.sub);
+  const extra = id === null || lock.extraDevices === undefined
+    ? []
+    : lock.extraDevices.filter((e) => e.device.id === id).map((e) => ({ device: e.device, signKeys: ever ? e.signKeys : [] }));
+  const members = new Map<string, unknown>();
+  if (device !== undefined && lock.members.has(device.sub)) members.set(device.sub, lock.members.get(device.sub));
+  for (const e of extra) {
+    if (lock.members.has(e.device.sub)) members.set(e.device.sub, lock.members.get(e.device.sub));
+  }
   // A newly published certificate must use the current key; historical keys matter only for `ever`.
   const keys = !ever || id === null ? undefined : lock.signKeys.get(id);
   return rules.cert_ok_js({
     ws: lock.ws,
     devices: new Map(id !== null && device !== undefined ? [[id, device]] : []),
-    members: new Map(device !== undefined && lock.members.has(device.sub) ? [[device.sub, member]] : []),
+    members,
     signKeys: new Map(id !== null && keys !== undefined ? [[id, keys]] : []),
+    ...(extra.length > 0 ? { extraDevices: extra } : {}),
   }, cert, ever, rulesCrypto);
+}
+
+/// Every member `sub` whose device entry in `lock` authorizes a valid box certificate `cert`.
+export function certOwners(lock: LockState, cert: BoxCert, ever = false): string[] {
+  if (certOk(lock, cert, ever) !== null) return [];
+  const out: string[] = [];
+  for (const e of deviceEntriesFor(lock, cert.device)) {
+    if (e.device.kind !== "app" || !lock.members.has(e.device.sub)) continue;
+    if (!ever && !e.device.own) continue;
+    if (e.device.sign_key !== cert.sig.key && !(ever && e.signKeys.includes(cert.sig.key))) continue;
+    if (!out.includes(e.device.sub)) out.push(e.device.sub);
+  }
+  return out;
 }
 
 /// Why `next` may not follow `prev` (null: it is the vault's first version), or null when it may. `copy`: a later

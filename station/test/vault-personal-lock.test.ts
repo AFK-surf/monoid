@@ -10,17 +10,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { type Entry, LockRefusal, admit, endpointBytes, entryHash, genesis as makeGenesis, memberWithEmail, signedBytes as lockBytes } from "../../shared/lock.ts";
+import { type Entry, LockRefusal, admit, deviceEntriesFor, endpointBytes, entryHash, genesis as makeGenesis, memberWithEmail, signedBytes as lockBytes } from "../../shared/lock.ts";
 import { personalVaultChains, personalVaultLock } from "../src/cloud/vault-lock.ts";
 import { Cloud, personChainsOf, seenDevicesOf, writeState } from "../src/cloud/state.ts";
 import { routes as requestRoutes } from "../src/api/routes/vault-requests.ts";
 import { routes as vaultRoutes } from "../src/api/routes/vault.ts";
-import { type BoxCert, type Deny, type Grant, type Item, type Sig, type Vault, TAG, certOk, grantContext, keyContext, newBoxPair, openSeal, saveContext, seal, signedBytes } from "../src/vault/crypto.ts";
+import { type BoxCert, type Deny, type Grant, type Item, type Sig, type Vault, TAG, certOk, grantContext, keyContext, newBoxPair, openSeal, saveContext, seal, signedBytes, vaultOk } from "../src/vault/crypto.ts";
 import { PlainStore } from "../src/vault/plain.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
 import { vaultTools } from "../src/vault/tool.ts";
 import { STILLFAIL_SURFACE } from "../src/store/store.ts";
+import { bring, handover, station as movedStation, world as movedWorld } from "./lock-moved-world.ts";
 import { withoutUseReader } from "./vault-no-reader.ts";
 
 const WS = "01HZZZZZZZZZZZZZZZZZZZZZZZ";
@@ -693,8 +694,10 @@ test("personalVaultLock preserves sign_key across duplicate device ids of the sa
     members: { version: () => 0, members: () => new Map([["alice", "alice@x.com"], ["bob", "bob@x.com"]]) },
   };
   const lockTwo = personalVaultLock({}, WS, sTwo);
-  assert.equal(lockTwo.devices.get(base.hex)?.sub, "bob");
-  assert.deepEqual(lockTwo.signKeys.get(base.hex), [signer2.id]);
+  const entries = deviceEntriesFor(lockTwo, base.hex);
+  assert.equal(entries.length, 2, "both alice and bob must be retained without overwriting each other");
+  assert.deepEqual(entries.find((e) => e.device.sub === "alice")?.signKeys, [signer1.id]);
+  assert.deepEqual(entries.find((e) => e.device.sub === "bob")?.signKeys, [signer2.id]);
 });
 
 test("non-security mode allows an owner/member's untrusted app device to deny pending save and use requests even after their personal lock exists elsewhere, while keeping security mode strict", async () => {
@@ -802,5 +805,135 @@ test("non-security mode allows an owner/member's untrusted app device to deny pe
     assert.match(h.secrets.deny(safeLock, "alice", safeHomeDeny, "alice@x.com")!, /one of their devices in the lock/);
   } finally {
     rmSync(h.dir, { recursive: true, force: true });
+  }
+});
+
+test("cross-member device id and sign_key spoofing on person:bob never DoS Alice in non-safe mode (both orders) or moved state4", async () => {
+  const alice = person("alice", 1000);
+  // Malicious Bob copies Alice's public mesh device id onto his genesis AND copies Alice's public sign_key onto another device of his.
+  const bobLog1 = ed(), bobLog2 = ed(), bobBase2 = ed(), bobSigner = ed();
+  const b0: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:bob", seq: 0, prev: null, at: 1001, kind: "genesis",
+    body: { sub: "bob", device: { key: bobLog1.id, id: alice.base.hex, label: "spoof-id", sign_key: bobSigner.id } },
+  };
+  const b0Signed = { ...b0, sig: { key: bobLog1.id, alg: "Ed25519" as const, sig: bobLog1.sign(lockBytes(entryHash(b0 as Entry))) } } as Entry;
+  const b1: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:bob", seq: 1, prev: entryHash(b0Signed), at: 1002, kind: "device",
+    body: { key: bobLog2.id, id: bobBase2.hex, label: "spoof-sign-key", sign_key: alice.signer.id },
+  };
+  const b1Signed = { ...b1, sig: { key: bobLog1.id, alg: "Ed25519" as const, sig: bobLog1.sign(lockBytes(entryHash(b1 as Entry))) } } as Entry;
+  const bobSpoof: Person = {
+    sub: "bob", log: bobLog1, base: bobBase2, signer: bobSigner, box: newBoxPair(),
+    chain: [b0Signed, b1Signed], genesis: entryHash(b0Signed),
+    cert: (boxAt = 1000): BoxCert => signed({ v: 1 as const, ws: WS, device: alice.base.hex, box: newBoxPair().pub, at: boxAt }, TAG.box, bobSigner),
+  };
+
+  for (const order of [[alice, bobSpoof], [bobSpoof, alice]]) {
+    const s = sources(order, { alice: "alice@x.com", bob: "bob@x.com" });
+    const owner = {};
+    const db = new DatabaseSync(":memory:");
+    const vaults = new VaultStore(db);
+    const getLock = () => personalVaultLock(owner, WS, s, heldBy(vaults));
+    const lock = getLock();
+
+    // 1. Alice is still admitted on her device id; Bob cannot admit as Alice's endpoint without Alice's mesh key,
+    //    and Bob's spoofed entry on person:bob never kicks Alice out.
+    const admittedAlice = admit(lock, { sub: "alice", endpoint: alice.base.hex }, 2000);
+    assert.equal(admittedAlice.device.sub, "alice");
+    assert.equal(admittedAlice.device.id, alice.base.hex);
+    assert.equal(admittedAlice.device.sign_key, alice.signer.id);
+
+    // 2. Alice publishes her BoxCert via PUT /vault/boxes and reads it back via GET /vault/boxes.
+    const routes = vaultRoutes({ vaults, lock: () => getLock() });
+    const putBox = routes.find((r) => r.method === "PUT" && r.pattern.test("/vault/boxes"))!;
+    const getBoxes = routes.find((r) => r.method === "GET" && r.pattern.test("/vault/boxes"))!;
+    const putVault = routes.find((r) => r.method === "PUT" && r.pattern.test("/vault/vaults"))!;
+    const putItem = routes.find((r) => r.method === "PUT" && r.pattern.test("/vault/items"))!;
+    const putAsk = routes.find((r) => r.method === "PUT" && r.pattern.test("/vault/asks"))!;
+    const getAsks = routes.find((r) => r.method === "GET" && r.pattern.test("/vault/asks"))!;
+
+    const aliceCert = alice.cert(1010);
+    const aliceViewer = { sub: "alice", email: "alice@x.com", workspace: WS, device: alice.base.hex, role: "owner" };
+    const bobViewer = { sub: "bob", email: "bob@x.com", workspace: WS, device: bobBase2.hex, role: "member" };
+    assert.equal((await putBox.handle({ method: "PUT", path: "/vault/boxes", query: [], headers: {}, body: Buffer.from(JSON.stringify(aliceCert)), viewer: aliceViewer, lang: "en" } as never, [])).status, 200);
+    // Bob cannot overwrite Alice's box cert using bobBase2 as his mesh identity.
+    assert.equal((await putBox.handle({ method: "PUT", path: "/vault/boxes", query: [], headers: {}, body: Buffer.from(JSON.stringify(bobSpoof.cert(9999))), viewer: bobViewer, lang: "en" } as never, [])).status, 403);
+    const boxesAns = await getBoxes.handle({ method: "GET", path: "/vault/boxes", query: [], headers: {}, body: Buffer.alloc(0), viewer: aliceViewer, lang: "en" } as never, []);
+    assert.equal(boxesAns.status, 200);
+    assert.equal(JSON.parse(String(boxesAns.body)).boxes.length, 1);
+
+    // 3. Alice creates her personal vault and writes an item despite Bob claiming both alice.base.hex AND alice.signer.id.
+    const dek = fill(7);
+    const v0: Vault = signed({
+      v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0,
+      keys: [{ cert: aliceCert, wrapped: seal(alice.box.pub, dek, keyContext(WS, VAULT, 0)) }], at: 1020,
+    }, TAG.vault, alice.signer);
+    assert.equal((await putVault.handle({ method: "PUT", path: "/vault/vaults", query: [], headers: {}, body: Buffer.from(JSON.stringify(v0)), viewer: aliceViewer, lang: "en" } as never, [])).status, 200);
+
+    const i0: Item = signed({
+      v: 1 as const, ws: WS, vault: VAULT, id: "i_01HZZZZZZZZZZZZZZZZZZZZZZZ", version: 0, epoch: 0,
+      ct: "B".repeat(48), listing: { name: "API", kind: "token" as const, modes: ["env" as const], hosts: [] }, at: 1021,
+    }, TAG.item, alice.signer);
+    assert.equal((await putItem.handle({ method: "PUT", path: "/vault/items", query: [], headers: {}, body: Buffer.from(JSON.stringify(i0)), viewer: aliceViewer, lang: "en" } as never, [])).status, 200);
+
+    // 4. Alice's KeyAsk for a fresh box key passes PUT/GET /vault/asks.
+    const freshBox = newBoxPair();
+    const ask = signed({ v: 1 as const, ws: WS, vault: VAULT, device: alice.base.hex, box: freshBox.pub, at: 1022 }, TAG.ask, alice.signer);
+    assert.equal((await putAsk.handle({ method: "PUT", path: "/vault/asks", query: [], headers: {}, body: Buffer.from(JSON.stringify(ask)), viewer: aliceViewer, lang: "en" } as never, [])).status, 200);
+    const asksAns = await getAsks.handle({ method: "GET", path: "/vault/asks", query: [], headers: {}, body: Buffer.alloc(0), viewer: aliceViewer, lang: "en" } as never, []);
+    assert.equal(asksAns.status, 200);
+    assert.equal(JSON.parse(String(asksAns.body)).asks.length, 1);
+
+    // 5. Alice's secret_save seals to Alice's device and Alice's Grant/Deny succeed even with Bob claiming alice.signer.id.
+    const h = harness(() => getLock());
+    try {
+      h.vaults.putBox(aliceCert);
+      h.vaults.putVault(v0);
+      h.vaults.putItem(i0);
+      void h.secrets.save("s1", { name: "Tok", kind: "token", reason: "need", value: "sec", cwd: h.dir });
+      await tick();
+      const [saveReq] = h.secrets.pending(WS, getLock(), { sub: "alice", email: "alice@x.com" });
+      assert.ok(saveReq && (saveReq.sealed?.length ?? 0) === 1 && saveReq.sealed![0]!.device === alice.base.hex, "save sealed to Alice's device");
+      const denySave: Deny = signed({ v: 1 as const, ws: WS, request: saveReq.id, at: 1030 }, TAG.deny, alice.signer);
+      assert.equal(h.secrets.deny(getLock(), "alice", denySave, "alice@x.com"), null);
+
+      const usePromise = h.secrets.ask("s1", { item: i0.id, mode: "env", reason: "run" });
+      await tick();
+      const [useReq] = h.secrets.pending(WS, getLock(), { sub: "alice", email: "alice@x.com" });
+      assert.ok(useReq);
+      const grant: Grant = signed({
+        v: 1 as const, ws: WS, request: useReq.id, vault: VAULT, item: i0.id, mode: "env" as const, hosts: [],
+        scope: "hour" as const, timeout: { kind: "idle" as const, seconds: 3600 }, exp: 1000 + 3600,
+        secret: seal(useReq.box, Buffer.from(JSON.stringify({ kind: "token", name: "API", fields: { value: "sec" } })), grantContext(WS, useReq.id)), at: 1000,
+      }, TAG.grant, alice.signer);
+      assert.equal(h.secrets.grant(getLock(), "alice", grant), null);
+      await usePromise.catch(() => {});
+    } finally {
+      rmSync(h.dir, { recursive: true, force: true });
+    }
+  }
+
+  // 6. Moved-workspace state4 (security mode): Bob spoofing Alice's device id AND sign_key on person:bob never DoS
+  //    Alice's admit, BoxCert, or personal vault regardless of bring order.
+  for (const bobFirst of [false, true]) {
+    const mw = movedWorld(WS);
+    handover(mw);
+    mw.bob.add("device", { key: ed().id, id: mw.alice.app.base.hex, label: "bob-spoof-id", sign_key: ed().id });
+    mw.bob.add("device", { key: ed().id, id: ed().hex, label: "bob-spoof-sign-key", sign_key: mw.alice.app.signer.id });
+    const c = movedStation(mw);
+    const logs = bobFirst ? [mw.bob, mw.alice, mw.carol] : [mw.alice, mw.bob, mw.carol];
+    for (const l of logs) bring(c, l, true, WS);
+    const st = c.locked()!.state!;
+    assert.equal(admit(st, { sub: "alice", endpoint: mw.alice.app.base.hex }, 2000).device.sub, "alice");
+    const aliceBox = newBoxPair();
+    const mwAliceSigner: Key = { ...mw.alice.app.signer, sign: (b) => mw.alice.app.signer.sign(Buffer.from(b)) };
+    const movedCert: BoxCert = signed({ v: 1 as const, ws: WS, device: mw.alice.app.base.hex, box: aliceBox.pub, at: 1050 }, TAG.box, mwAliceSigner);
+    const movedVault: Vault = signed({
+      v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "Safe Personal", members: ["alice"], epoch: 0,
+      keys: [{ cert: movedCert, wrapped: seal(aliceBox.pub, fill(9), keyContext(WS, VAULT, 0)) }], at: 1051,
+    }, TAG.vault, mwAliceSigner);
+    assert.equal(certOk(st, movedCert), null);
+    assert.equal(vaultOk(st, null, movedVault), null);
+    c.close();
   }
 });

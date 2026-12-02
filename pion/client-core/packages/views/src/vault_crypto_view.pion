@@ -518,7 +518,8 @@ pub fn personal_lock_of(
     }
   }
 
-  // Fold and verify teammates' personal chains locally; NEVER overwrite own_sub or existing device ids.
+  let extra_devices : Array[(String, vault::Device, Array[String])] = []
+  // Fold and verify teammates' personal chains locally; NEVER overwrite own_sub or another member's device slot.
   for i in 0..<member_chains.length() {
     let (m_sub, m_chain) = member_chains[i]
     if m_sub == own_sub || m_sub.length() == 0 || m_chain.length() == 0 {
@@ -529,16 +530,18 @@ pub fn personal_lock_of(
         let m_devs = mf.devices.entries()
         for j in 0..<m_devs.length() {
           let (_, d) = m_devs[j]
-          if devices_map.contains(d.id) {
-            continue
-          }
-          devices_map.set(d.id, vault::Device::{
+          let vdev = vault::Device::{
             sub: m_sub,
             kind: "app",
             sign_key: d.sign_key,
             own: true,
-          })
-          sign_keys_map.set(d.id, d.sign_keys)
+          }
+          if devices_map.contains(d.id) {
+            extra_devices.push((d.id, vdev, d.sign_keys))
+          } else {
+            devices_map.set(d.id, vdev)
+            sign_keys_map.set(d.id, d.sign_keys)
+          }
         }
         if !members_map.contains(m_sub) {
           members_map.set(m_sub, true)
@@ -555,6 +558,7 @@ pub fn personal_lock_of(
     roles: roles_map,
     devices: devices_map,
     sign_keys: sign_keys_map,
+    extra_devices: extra_devices,
   })
 }
 

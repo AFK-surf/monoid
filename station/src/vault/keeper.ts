@@ -8,7 +8,7 @@
 // device in the lock), that it answers the request as asked, and that it stays within what the item allows.
 import type { LockState } from "../../../shared/lock.ts";
 import { wall } from "../ops/fibers.ts";
-import { type CrossListing, type Grant, type Item, type Mode, type Request, type Scope, type Vault, TAG, allows, grantContext, newBoxPair, openSeal, signedOk, signerOf } from "./crypto.ts";
+import { type CrossListing, type Grant, type Item, type Mode, type Request, type Scope, type Vault, TAG, allows, grantContext, newBoxPair, openSeal, signedOk, signersOf } from "./crypto.ts";
 
 /// The longest a grant may last, by its scope (seconds), with a minute's slack for the clocks of phone and station. A
 /// chat's ends when the chat is archived; 30 days at most, should it never be.
@@ -224,8 +224,8 @@ export class Keeper {
     }
     if (g.mode === "proxy" && g.hosts.length === 0) return "a grant through the proxy names its hosts";
     if (g.mode === "browser" && g.hosts.length === 0) return "a sign-in's grant names its sites (an app from before sign-ins sends none: update it)";
-    const by = typeof g.sig?.key === "string" ? signerOf(lock, g.sig.key) : null;
-    if (by === null || !vault.members.includes(by.sub)) return "a grant is signed by a vault member's device in the lock";
+    const by = typeof g.sig?.key === "string" ? signersOf(lock, g.sig.key) : [];
+    if (!by.some((s) => vault.members.includes(s.sub))) return "a grant is signed by a vault member's device in the lock";
     if (!signedOk(g, TAG.grant)) return "the grant's signature is invalid";
     const box = this.#boxes.get(request.id);
     if (box === undefined) return "this station no longer holds the request's box (it restarted): ask again";
@@ -276,8 +276,8 @@ export class Keeper {
     }
     if (g.mode === "proxy" && g.hosts.length === 0) return "a grant through the proxy names its hosts";
     if (g.mode === "browser" && g.hosts.length === 0) return "a sign-in's grant names its sites (an app from before sign-ins sends none: update it)";
-    const by = typeof g.sig?.key === "string" ? signerOf(lock, g.sig.key) : null;
-    if (by === null || by.sub !== expectedSub) return "a cross-workspace grant is signed by its owner's device in the lock";
+    const by = typeof g.sig?.key === "string" ? signersOf(lock, g.sig.key) : [];
+    if (!by.some((s) => s.sub === expectedSub)) return "a cross-workspace grant is signed by its owner's device in the lock";
     if (!signedOk(g, TAG.grant)) return "the grant's signature is invalid";
     const box = this.#boxes.get(request.id);
     if (box === undefined) return "this station no longer holds the request's box (it restarted): ask again";

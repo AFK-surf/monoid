@@ -815,3 +815,64 @@ test("non-safe-mode unseen cloud member: creates with all members on new station
     aliceOld.core.close();
   }
 });
+
+test("malicious member spoofing teammate device id and owner sign_key never blocks personal or workspace vaults in client core", async () => {
+  const aliceSeed = fill(111), bobSeed = fill(112), carolSeed = fill(113);
+  const alicePSeed = fill(121), bobPSeed = fill(122), bobP2Seed = fill(123), carolPSeed = fill(124);
+  const aliceDev = "a9".repeat(32), bobDev = "b9".repeat(32), carolDev = "c9".repeat(32);
+  const aliceKey = edKey(aliceSeed), bobKey = edKey(bobSeed), carolKey = edKey(carolSeed);
+  const wsMembers = [
+    { sub: "alice", email: "alice@x.com", name: "Alice", role: "owner" },
+    { sub: "bob", email: "bob@x.com", name: "Bob", role: "member" },
+    { sub: "carol", email: "carol@x.com", name: "Carol", role: "member" },
+  ];
+  const aliceChain = makePersonalChain("alice", aliceDev, alicePSeed, aliceKey.id);
+  const carolChain = makePersonalChain("carol", carolDev, carolPSeed, carolKey.id);
+  // Bob puts Carol's device id on his genesis AND Alice's sign_key on a second device entry, listed BEFORE Carol in `chains`.
+  const bobP1 = edKey(bobPSeed), bobP2 = edKey(bobP2Seed);
+  const bobChain0 = makePersonalChain("bob", carolDev, bobPSeed, bobKey.id);
+  const bobHead0 = { seq: 0, hash: entryHash(bobChain0[0]!), genesis: entryHash(bobChain0[0]!) };
+  const bobChain = [
+    ...bobChain0,
+    lockEntry(next("person:bob", bobHead0, 1005, "device", { key: bobP2.id, id: bobDev, label: "spoof-key", sign_key: aliceKey.id }), bobP1),
+  ];
+
+  const st = sharedStation({
+    safeMode: false,
+    roles: { alice: "owner", bob: "member", carol: "member" },
+    // Place bob BEFORE carol and alice to maximize collision pressure.
+    chains: { bob: bobChain, carol: carolChain, alice: aliceChain },
+  });
+  const alice = await makeMemberDevice({ sub: "alice", email: "alice@x.com", devId: aliceDev, signerSeed: aliceSeed, personalSeed: alicePSeed, st, wsMembers, safeMode: false, personalChain: aliceChain });
+  const carol = await makeMemberDevice({ sub: "carol", email: "carol@x.com", devId: carolDev, signerSeed: carolSeed, personalSeed: carolPSeed, st, wsMembers, safeMode: false, personalChain: carolChain });
+  try {
+    const setupA = await alice.ask("vault.setup", {});
+    const setupC = await carol.ask("vault.setup", {});
+    await alice.sync();
+    await carol.sync();
+
+    // Alice creates a shared workspace vault including Carol (whose device id Bob spoofed!) and writes an item.
+    const wsVault = await alice.ask("vault.create", { name: "Shared", scope: "workspace", members: ["alice", "carol"] });
+    const sharedItem = await alice.ask("vault.putItem", {
+      vault: wsVault.id,
+      plain: { kind: "token", name: "SharedTok", fields: { value: "shared_secret_ok" } },
+      listing: { name: "SharedTok", kind: "token", modes: ["env"], hosts: [] },
+    });
+
+    // Carol syncs and decrypts the shared secret despite Bob claiming carolDev before Carol.
+    await carol.sync();
+    assert.equal((await carol.ask("vault.open", { item: sharedItem.id })).plain.fields.value, "shared_secret_ok");
+
+    // Carol also writes and opens her own personal vault secret.
+    const carolItem = await carol.ask("vault.putItem", {
+      vault: setupC.made,
+      plain: { kind: "token", name: "CarolTok", fields: { value: "carol_secret_ok" } },
+      listing: { name: "CarolTok", kind: "token", modes: ["env"], hosts: [] },
+    });
+    assert.equal((await carol.ask("vault.open", { item: carolItem.id })).plain.fields.value, "carol_secret_ok");
+    assert.ok(setupA.made);
+  } finally {
+    alice.core.close();
+    carol.core.close();
+  }
+});

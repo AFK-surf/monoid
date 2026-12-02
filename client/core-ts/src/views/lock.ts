@@ -516,7 +516,7 @@ export function stateWithOwn(inner: Inner, ws: string, sub: string, ownChain: re
   }
   const chains = new Map(logsOf(inner, ws, false));
   chains.set(own, ownChain);
-  return inForce(ws, h.entries, chains, bodiesHeld(inner, ws), inner.host.nowMs()).f;
+  return inForce(ws, h.entries, chains, bodiesHeld(inner, ws), inner.host.nowMs(), () => undefined, sub).f;
 }
 
 /// Whether the chain held of `ws` moved to its people's logs: nothing is signed on it then (`lockMoved`).
@@ -556,7 +556,7 @@ export function inForceOf(inner: Inner, ws: string, entries: readonly Entry[] = 
   if (was !== null && was.entries === entries && was.logs === logs && was.bodies === bodies && was.own === own && was.listed === listed && at >= was.from && at < was.until) return was.made;
   const chains = logsOf(inner, ws, false);
   const names = arr(listed);
-  const made = inForce(ws, entries, chains, bodiesHeld(inner, ws), inner.host.nowMs(), (key) => str(names.find((s) => s?.id === key)?.name) || undefined);
+  const made = inForce(ws, entries, chains, bodiesHeld(inner, ws), inner.host.nowMs(), (key) => str(names.find((s) => s?.id === key)?.name) || undefined, sub);
   p.force = { entries, logs, bodies, own, listed, ...goodFor(chains.values(), at, entries), made };
   // (the vaults follow the state as it is made anew, whatever made it so: a person's log, a body, the clock; in a turn
   // of their own, never on the read that made it, views/vault.ts vaultCome)

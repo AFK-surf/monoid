@@ -67,7 +67,20 @@ export type AskLockView = {
   members: ReadonlyMap<string, unknown>;
   devices: ReadonlyMap<string, { sub: string; kind: string; own: boolean; sign_key?: string }>;
   signKeys: ReadonlyMap<string, readonly string[]>;
+  extraDevices?: readonly { device: { id: string; sub: string; kind: string; own: boolean; sign_key?: string }; signKeys: readonly string[] }[];
 };
+
+function askEntriesFor(lock: AskLockView, id: string): { device: { sub: string; kind: string; own: boolean; sign_key?: string }; signKeys: readonly string[] }[] {
+  const out: { device: { sub: string; kind: string; own: boolean; sign_key?: string }; signKeys: readonly string[] }[] = [];
+  const d = lock.devices.get(id);
+  if (d !== undefined) out.push({ device: d, signKeys: lock.signKeys.get(id) ?? [] });
+  if (lock.extraDevices !== undefined) {
+    for (const row of lock.extraDevices) {
+      if (row.device.id === id) out.push(row);
+    }
+  }
+  return out;
+}
 
 function sigShapeOk(sig: unknown): sig is Sig {
   if (sig === null || typeof sig !== "object" || Array.isArray(sig)) return false;
@@ -127,13 +140,14 @@ export function askOk(lock: AskLockView, raw: unknown, ever = false): string | n
   if (typeof a.box !== "string" || !BOX.test(a.box)) return "a key ask's box is an x25519 key";
   if (typeof a.at !== "number" || !Number.isSafeInteger(a.at) || a.at < 0) return "a key ask's at is a whole number";
   if (!sigShapeOk(a.sig)) return "a key ask's sig is invalid";
-  const d = lock.devices.get(a.device);
-  if (d === undefined || d.kind !== "app" || !lock.members.has(d.sub)) {
+  const entries = askEntriesFor(lock, a.device);
+  const appDevs = entries.filter((e) => e.device.kind === "app" && lock.members.has(e.device.sub));
+  if (appDevs.length === 0) {
     return "the key ask's device is not an app device in the lock";
   }
-  if (!ever && !d.own) return "the key ask's device was put in the lock by someone else, not its person";
-  const had = ever ? (lock.signKeys.get(a.device) ?? []) : [];
-  if (d.sign_key !== a.sig.key && !(ever && had.includes(a.sig.key))) {
+  const ownDevs = appDevs.filter((e) => ever || e.device.own);
+  if (ownDevs.length === 0) return "the key ask's device was put in the lock by someone else, not its person";
+  if (!ownDevs.some((e) => e.device.sign_key === a.sig!.key || (ever && e.signKeys.includes(a.sig!.key)))) {
     return "a key ask is signed by its own device's key";
   }
   if (!signedOk(a as KeyAsk, TAG.ask)) return "the key ask's signature is invalid";
@@ -156,13 +170,15 @@ export function joinAskOk(lock: AskLockView, raw: unknown, ever = false): string
   if (a.state !== "pending" && a.state !== "cancelled") return "a join ask's state is pending or cancelled";
   if (typeof a.at !== "number" || !Number.isSafeInteger(a.at) || a.at < 0) return "a join ask's at is a whole number";
   if (!sigShapeOk(a.sig)) return "a join ask's sig is invalid";
-  const d = lock.devices.get(a.device);
-  if (d === undefined || d.kind !== "app" || d.sub !== a.sub || !lock.members.has(d.sub)) {
+  const entry = askEntriesFor(lock, a.device).find(
+    (e) => e.device.kind === "app" && e.device.sub === a.sub && lock.members.has(e.device.sub),
+  );
+  if (entry === undefined) {
     return "the join ask's device is not an app device of that member in the lock";
   }
-  if (!ever && !d.own) return "the join ask's device was put in the lock by someone else, not its person";
-  const had = ever ? (lock.signKeys.get(a.device) ?? []) : [];
-  if (d.sign_key !== a.sig.key && !(ever && had.includes(a.sig.key))) {
+  if (!ever && !entry.device.own) return "the join ask's device was put in the lock by someone else, not its person";
+  const had = ever ? entry.signKeys : [];
+  if (entry.device.sign_key !== a.sig.key && !(ever && had.includes(a.sig.key))) {
     return "a join ask is signed by its own device's key";
   }
   if (!signedOk(a as JoinAsk, TAG.join)) return "the join ask's signature is invalid";
@@ -189,14 +205,23 @@ export function joinDismissOk(
   if (typeof d.upTo !== "number" || !Number.isSafeInteger(d.upTo) || d.upTo < 0) return "a join dismiss's upTo is a whole number";
   if (typeof d.at !== "number" || !Number.isSafeInteger(d.at) || d.at < 0) return "a join dismiss's at is a whole number";
   if (!sigShapeOk(d.sig)) return "a join dismiss's sig is invalid";
-  let signerSub: string | null = null;
+  let authorized = false;
   for (const dev of lock.devices.values()) {
-    if (dev.kind === "app" && dev.own && dev.sign_key === d.sig.key) {
-      signerSub = dev.sub;
+    if (dev.kind === "app" && dev.own && dev.sign_key === d.sig.key && lock.members.has(dev.sub) && vault.members.includes(dev.sub) && isAdmin(dev.sub)) {
+      authorized = true;
       break;
     }
   }
-  if (signerSub === null || !vault.members.includes(signerSub) || !isAdmin(signerSub)) {
+  if (!authorized && lock.extraDevices !== undefined) {
+    for (const row of lock.extraDevices) {
+      const dev = row.device;
+      if (dev.kind === "app" && dev.own && dev.sign_key === d.sig.key && lock.members.has(dev.sub) && vault.members.includes(dev.sub) && isAdmin(dev.sub)) {
+        authorized = true;
+        break;
+      }
+    }
+  }
+  if (!authorized) {
     return "only a managing admin of this workspace vault may dismiss join requests";
   }
   if (!signedOk(d as JoinDismiss, TAG.joinDismiss)) return "the join dismiss's signature is invalid";

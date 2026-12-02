@@ -22,7 +22,7 @@ import {
   passwordGrantContext,
   passwordValueOf,
   signedOk,
-  signerOf,
+  signersOf,
 } from "./crypto.ts";
 
 export const PASSWORD_LASTS: Record<PasswordScope, number> = { once: 3600, hour: 3600, chat: 30 * 86400 };
@@ -114,8 +114,8 @@ export class PasswordKeeper {
     if (!isPasswordProvider(g.provider) || typeof g.matchedName !== "string" || g.matchedName.trim() === "") {
       return "the grant must name a supported password provider (typed, bitwarden, 1password) and matched item";
     }
-    const by = typeof g.sig?.key === "string" ? signerOf(lock, g.sig.key) : null;
-    if (by === null || by.sub !== expectedSub) return "a password grant must be signed by a device of the owner currently on their lock";
+    const by = typeof g.sig?.key === "string" ? signersOf(lock, g.sig.key) : [];
+    if (!by.some((s) => s.sub === expectedSub)) return "a password grant must be signed by a device of the owner currently on their lock";
     if (!signedOk(g, PASSWORD_TAG.grant)) return "the grant's signature is invalid";
     const box = this.#boxes.get(request.id);
     if (box === undefined) return "this station no longer holds the request's box (it restarted): ask again";
@@ -161,8 +161,8 @@ export class PasswordKeeper {
     if (d === null || typeof d !== "object" || d.v !== 1) return "a denial is {v: 1, …}";
     if (request.status !== "pending") return `the request is ${request.status}`;
     if (d.ws !== request.ws || d.request !== request.id) return "the denial is not for this request";
-    const by = typeof d.sig?.key === "string" ? signerOf(lock, d.sig.key) : null;
-    if (by === null || by.sub !== expectedSub) return "a password denial must be signed by a device of the owner currently on their lock";
+    const by = typeof d.sig?.key === "string" ? signersOf(lock, d.sig.key) : [];
+    if (!by.some((s) => s.sub === expectedSub)) return "a password denial must be signed by a device of the owner currently on their lock";
     if (!signedOk(d, PASSWORD_TAG.deny)) return "the denial's signature is invalid";
     return null;
   }

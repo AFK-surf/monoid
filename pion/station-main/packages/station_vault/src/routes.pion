@@ -175,14 +175,18 @@ pub fn workspace_check_lock(
     _ => return l
   }
   let lv = lock_view_of(l)
-  let signer_role = match vault::signer_of(lv, sig_key) {
-    Some((sub, _)) => match l.members.get(sub) {
-      Some(m) => Some(m.role)
-      None => None
+  let signers = vault::signers_of(lv, sig_key)
+  let mut is_admin = false
+  for i in 0..<signers.length() {
+    match l.members.get(signers[i].0) {
+      Some(m) if is_admin_role(Some(m.role)) => {
+        is_admin = true
+        break
+      }
+      _ => ()
     }
-    None => None
   }
-  if !is_admin_role(signer_role) {
+  if !is_admin {
     return l
   }
   let next_members = vault_members_of(next)
@@ -214,6 +218,7 @@ pub fn workspace_check_lock(
     members: cloned,
     devices: l.devices,
     sign_keys: l.sign_keys,
+    extra_devices: l.extra_devices,
     passkeys: l.passkeys,
     signed: l.signed,
     stations: l.stations,
@@ -300,13 +305,18 @@ pub fn discoverable_workspace_vaults(
         Some(form::Json::Str(k)) => k
         _ => return false
       }
-      match vault::signer_of(lv, sig_key) {
-        Some((sub, _)) => match l.members.get(sub) {
-          Some(m) => is_admin_role(Some(m.role))
-          None => false
+      let signers = vault::signers_of(lv, sig_key)
+      let mut ok = false
+      for si in 0..<signers.length() {
+        match l.members.get(signers[si].0) {
+          Some(m) if is_admin_role(Some(m.role)) => {
+            ok = true
+            break
+          }
+          _ => ()
         }
-        None => false
       }
+      ok
     }),
   )
 }
@@ -448,9 +458,9 @@ pub fn handle_post_vaults_latest(
       Some(form::Json::Str(k)) => k
       _ => continue
     }
-    let signer_sub = match vault::signer_of(lv, sig_key) {
-      Some((sub, _)) => sub
-      None => continue
+    let signers = vault::signers_of(lv, sig_key)
+    if signers.length() == 0 {
+      continue
     }
     let h_scope = match form::json_field(Some(h), "scope") {
       Some(form::Json::Str(s)) => Some(s)
@@ -460,15 +470,19 @@ pub fn handle_post_vaults_latest(
       Some(s) => s == "workspace"
       None => false
     }
-    let role_opt = match l.members.get(signer_sub) {
-      Some(m) => Some(m.role)
-      None => None
-    }
-    if is_ws {
-      if !is_admin_role(role_opt) {
-        continue
+    let matching_subs : Array[String] = []
+    for si in 0..<signers.length() {
+      let s_sub = signers[si].0
+      if is_ws {
+        match l.members.get(s_sub) {
+          Some(m) if is_admin_role(Some(m.role)) => matching_subs.push(s_sub)
+          _ => ()
+        }
+      } else if s_sub == json_str_f(h, "owner") {
+        matching_subs.push(s_sub)
       }
-    } else if signer_sub != json_str_f(h, "owner") {
+    }
+    if matching_subs.length() == 0 {
       continue
     }
     let v = match ctx.store.vault(l.ws, h_id) {
@@ -493,7 +507,16 @@ pub fn handle_post_vaults_latest(
     }
     if is_ws {
       let v_members = vault_members_of(v)
-      if !has_str(v_members, signer_sub) && signer_sub != json_str_f(v, "owner") && signer_sub == viewer.sub {
+      let v_owner = json_str_f(v, "owner")
+      let mut allowed = false
+      for mi in 0..<matching_subs.length() {
+        let ms = matching_subs[mi]
+        if has_str(v_members, ms) || ms == v_owner || ms != viewer.sub {
+          allowed = true
+          break
+        }
+      }
+      if !allowed {
         continue
       }
     } else if json_str_f(v, "owner") != json_str_f(h, "owner") {
@@ -618,12 +641,19 @@ pub fn handle_put_vault(
             _ => ""
           }
           let prev_members = vault_members_of(prev)
-          let admin_ok = match vault::signer_of(check_lv, sig_key) {
-            Some((sub, _)) => has_str(prev_members, sub) && match l.members.get(sub) {
-              Some(m) => is_admin_role(Some(m.role))
-              None => false
+          let signers = vault::signers_of(check_lv, sig_key)
+          let mut admin_ok = false
+          for si in 0..<signers.length() {
+            let sub = signers[si].0
+            if has_str(prev_members, sub) {
+              match l.members.get(sub) {
+                Some(m) if is_admin_role(Some(m.role)) => {
+                  admin_ok = true
+                  break
+                }
+                _ => ()
+              }
             }
-            None => false
           }
           if !admin_ok {
             return if viewer_sees_prev {
@@ -675,9 +705,22 @@ pub fn handle_put_vault(
                 Some(form::Json::Str(k)) => k
                 _ => ""
               }
-              let takeover = json_str_f(next, "scope") == "workspace" && json_str_f(prev, "scope") == "workspace" && match vault::signer_of(lv, sig_key) {
-                Some((sub, _)) => sub == json_str_f(next, "owner")
-                None => false
+              let next_owner = json_str_f(next, "owner")
+              let mut takeover = false
+              if json_str_f(next, "scope") == "workspace" && json_str_f(prev, "scope") == "workspace" {
+                let signers = vault::signers_of(lv, sig_key)
+                for si in 0..<signers.length() {
+                  let sub = signers[si].0
+                  if sub == next_owner {
+                    match l.members.get(sub) {
+                      Some(m) if is_admin_role(Some(m.role)) => {
+                        takeover = true
+                        break
+                      }
+                      _ => ()
+                    }
+                  }
+                }
               }
               if takeover { None } else { Some("a vault's owner does not change") }
             } else {
@@ -731,10 +774,28 @@ pub fn handle_put_vault(
     }
     let gone_devs : Array[String] = []
     if gone.length() > 0 {
+      let kept_devs : Map[String, Bool] = Map::new()
       let ds = l.devices.entries()
       for i in 0..<ds.length() {
-        if has_str(gone, ds[i].1.sub) {
+        if has_str(next_members, ds[i].1.sub) {
+          kept_devs.set(ds[i].0, true)
+        }
+      }
+      for i in 0..<l.extra_devices.length() {
+        let d = l.extra_devices[i].0
+        if has_str(next_members, d.sub) {
+          kept_devs.set(d.id, true)
+        }
+      }
+      for i in 0..<ds.length() {
+        if has_str(gone, ds[i].1.sub) && !kept_devs.contains(ds[i].0) && !has_str(gone_devs, ds[i].0) {
           gone_devs.push(ds[i].0)
+        }
+      }
+      for i in 0..<l.extra_devices.length() {
+        let d = l.extra_devices[i].0
+        if has_str(gone, d.sub) && !kept_devs.contains(d.id) && !has_str(gone_devs, d.id) {
+          gone_devs.push(d.id)
         }
       }
     }
@@ -975,7 +1036,8 @@ pub fn handle_get_asks(
     devices=Some(active_devices),
     per_vault=64,
     accept=Some(fn(a : form::Json) -> Bool {
-      if !(ask_ok(lv, a, verify_fn=ctx.verify_fn) is None) {
+      let owners = ask_owners(lv, a, verify_fn=ctx.verify_fn)
+      if owners.length() == 0 {
         return false
       }
       let vid = json_str_f(a, "vault")
@@ -983,14 +1045,18 @@ pub fn handle_get_asks(
         Some(x) => x
         None => return false
       }
-      let dev = json_str_f(a, "device")
-      let owner = match l.devices.get(dev) {
-        Some(d) => d.sub
-        None => return false
+      let v_members = vault_members_of(v)
+      let mut owner_in = false
+      for oi in 0..<owners.length() {
+        if has_str(v_members, owners[oi]) {
+          owner_in = true
+          break
+        }
       }
-      if !has_str(vault_members_of(v), owner) {
+      if !owner_in {
         return false
       }
+      let dev = json_str_f(a, "device")
       !vault_has_wrapped_key(v, dev, json_str_f(a, "box"))
     }),
   ) {

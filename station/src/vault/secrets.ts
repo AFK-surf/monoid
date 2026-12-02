@@ -29,7 +29,7 @@ import { ensureConversationChat } from "../sessions/lifecycle.ts";
 import { PLATFORM_STARTER_UNKNOWN, isPlatformName, starterOf } from "../sessions/starter.ts";
 import { hold } from "../updates/holds.ts";
 import { stateOf } from "../browser/signins.ts";
-import { ABOUT_MOST, type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type Grant, type Item, type Kind, type Listing, type Mode, type Request, type Save, type Scope, type Sealed, type Vault, SCOPES, TAG, allows, certOk, listingOk, saveContext, seal, signedOk, signerOf } from "./crypto.ts";
+import { ABOUT_MOST, type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type Grant, type Item, type Kind, type Listing, type Mode, type Request, type Save, type Scope, type Sealed, type Vault, SCOPES, TAG, allows, certOk, certOwners, listingOk, saveContext, seal, signedOk, signersOf } from "./crypto.ts";
 import { type Carried, type Held, Keeper, accountOf, hostAllowed, valueOf } from "./keeper.ts";
 import { FILE_MOST, KINDS, MODES, PLAIN, type PlainItem, type PlainStore, plainOk } from "./plain.ts";
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
@@ -1793,8 +1793,8 @@ export class Secrets {
     if (k.request.status !== "pending") return `the request is ${k.request.status}`;
     if (!Array.isArray(a.items) || a.items.length < 1 || a.items.length > 500) return "items must contain 1 to 500 cross-workspace listings";
     if (!Number.isSafeInteger(a.at)) return "at is unix seconds";
-    const by = typeof a.sig?.key === "string" ? signerOf(lock, a.sig.key) : null;
-    if (by === null || by.sub !== sub || lock.members.get(sub)?.email?.toLowerCase() !== k.request.owner) {
+    const by = typeof a.sig?.key === "string" ? signersOf(lock, a.sig.key) : [];
+    if (!by.some((s) => s.sub === sub) || lock.members.get(sub)?.email?.toLowerCase() !== k.request.owner) {
       return "only the owner's device in the lock may answer a browse request";
     }
     if (!signedOk(a, TAG.browse)) return "the browse answer's signature is invalid";
@@ -1865,7 +1865,7 @@ export class Secrets {
     // Keep the store's device order, but read certificates only for this person's lock devices.
     return [...devicesFor(lock, sub)].sort().flatMap((id) => {
       const cert = this.#d.vaults.box(lock.ws, id);
-      return cert !== null && certOk(lock, cert) === null && lock.devices.get(cert.device)?.sub === sub ? [cert] : [];
+      return cert !== null && certOwners(lock, cert).includes(sub) ? [cert] : [];
     });
   }
 
@@ -2196,9 +2196,17 @@ export class Secrets {
   }
 
   #boxed(lock: LockState, cert: BoxCert): boolean {
-    const sub = lock.devices.get(cert.device)?.sub;
-    const email = sub === undefined ? undefined : lock.members.get(sub)?.email.toLowerCase();
-    if (sub === undefined || email === undefined) return true;
+    const owners = certOwners(lock, cert);
+    let allComplete = true;
+    for (const sub of owners) {
+      if (!this.#boxedForSub(lock, cert, sub)) allComplete = false;
+    }
+    return allComplete;
+  }
+
+  #boxedForSub(lock: LockState, cert: BoxCert, sub: string): boolean {
+    const email = lock.members.get(sub)?.email.toLowerCase();
+    if (email === undefined) return true;
     // A handover from an older station may contain a save not written yet. Recheck those known ids in this workspace;
     // reboxed has already scoped those it could find. New saves and handovers carry their own scope.
     if (this.#unscopedSaves.size > 0) {
@@ -2624,7 +2632,7 @@ export class Secrets {
     const k = typeof d?.request === "string" ? this.#kept(lock.ws, d.request) : null;
     if (k === null) return "no such request";
     if (d.v !== 1 || d.ws !== lock.ws) return "a refusal is {v: 1, ws, request, at, sig} of this workspace";
-    const by = typeof d.sig?.key === "string" ? signerOf(lock, d.sig.key) : null;
+    const by = typeof d.sig?.key === "string" ? signersOf(lock, d.sig.key) : [];
     const ownerOnly = Boolean(k.request.save) || k.request.browse !== undefined || k.request.cross !== undefined;
     const reqOwner = typeof k.request.owner === "string" ? k.request.owner.toLowerCase() : "";
     const callerEmail = (email ?? lock.members.get(sub)?.email)?.toLowerCase() ?? "";
@@ -2633,15 +2641,15 @@ export class Secrets {
       // any of their signed-in app devices, even before this device joins their personal lock. Refusing never reads
       // or writes secrets or alters locks; the refusal signature is still verified and may never use another member's key.
       if (reqOwner === "" || callerEmail !== reqOwner) return "only the person it is kept for decides it";
-      if (by !== null && by.sub !== sub) return "a refusal is signed by one of their devices in the lock";
+      if (by.length > 0 && !by.some((s) => s.sub === sub)) return "a refusal is signed by one of their devices in the lock";
     } else if (ownerOnly) {
       // Security mode on: its owner's to turn down, from one of their devices in the lock.
       if (reqOwner === "" || lock.members.get(sub)?.email.toLowerCase() !== reqOwner) return "only the person it is kept for decides it";
-      if (by === null || by.sub !== sub) return "a refusal is signed by one of their devices in the lock";
+      if (!by.some((s) => s.sub === sub)) return "a refusal is signed by one of their devices in the lock";
     } else {
       const vault = this.#d.vaults.vault(lock.ws, k.request.vault);
       if (vault === null || !vault.members.includes(sub)) return "only the vault's members decide its requests";
-      if (by !== null ? !vault.members.includes(by.sub) : lock.genesis !== "") {
+      if (by.length > 0 ? !by.some((s) => vault.members.includes(s.sub)) : lock.genesis !== "") {
         return "a refusal is signed by a vault member's device in the lock";
       }
     }

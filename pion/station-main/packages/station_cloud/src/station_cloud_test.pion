@@ -2004,19 +2004,48 @@ test "FB-85: personal_vault_lock preserves sign_key for same-sub duplicate devic
     },
     verify_fn=vf,
   )
+  // Alice keeps the primary slot; Bob is isolated in extra_devices with no cross-account sign_key mixing.
   match lock2.devices.get(shared_dev) {
     Some(d) => {
-      assert_true(d.sub == "bob")
+      assert_true(d.sub == "alice")
       match d.sign_key {
-        Some(k) => assert_true(k == sign_b)
+        Some(k) => assert_true(k == sign_a)
         None => assert_true(false)
       }
     }
     None => assert_true(false)
   }
   match lock2.sign_keys.get(shared_dev) {
-    Some(ks) => assert_true(ks.length() == 1 && ks[0] == sign_b)
+    Some(ks) => assert_true(ks.length() == 1 && ks[0] == sign_a)
     None => assert_true(false)
+  }
+  assert_true(lock2.extra_devices.length() == 1)
+  assert_true(lock2.extra_devices[0].0.id == shared_dev && lock2.extra_devices[0].0.sub == "bob")
+  assert_true(lock2.extra_devices[0].0.sign_key == Some(sign_b))
+  assert_true(lock2.extra_devices[0].1.length() == 1 && lock2.extra_devices[0].1[0] == sign_b)
+
+  // Reverse member order `[bob, alice]`: neither account overwrites the other, and lock::admit admits BOTH.
+  let lock3 = personal_vault_lock(
+    "ws-1",
+    PersonalLockSources::{
+      chains: [(b0_h, [b0]), (a0_h, [a0, a1])],
+      member_emails: emails2,
+      member_roles: Map::new(),
+      vaults: [],
+      boxes: [],
+      cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    },
+    verify_fn=vf,
+  )
+  assert_true(lock3.extra_devices.length() == 1)
+  let lc = station_rules_bridge::lock_crypto_with(vf)
+  match lock::admit(lock3, "alice", shared_dev, None, None, 1700000100.0, lc) {
+    Ok((d, _)) => assert_true(d.sub == "alice" && d.sign_key == Some(sign_a))
+    Err(_) => assert_true(false)
+  }
+  match lock::admit(lock3, "bob", shared_dev, None, None, 1700000100.0, lc) {
+    Ok((d, _)) => assert_true(d.sub == "bob" && d.sign_key == Some(sign_b))
+    Err(_) => assert_true(false)
   }
 }
 

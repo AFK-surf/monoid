@@ -92,6 +92,7 @@ fn make_test_lock(ws : String, alice : TestSigner, bob : TestSigner, carol : Tes
     members: members,
     devices: devices,
     sign_keys: form::OrderedMap::new(),
+    extra_devices: [],
     passkeys: form::OrderedMap::new(),
     signed: form::OrderedMap::new(),
     stations: form::OrderedMap::new(),
@@ -975,7 +976,7 @@ fn vr_test_5() -> Unit {
       }
       dm
     },
-    sign_keys: state.sign_keys, passkeys: state.passkeys, signed: state.signed,
+    sign_keys: state.sign_keys, extra_devices: state.extra_devices, passkeys: state.passkeys, signed: state.signed,
     stations: state.stations, gateways: state.gateways, persons: state.persons,
     disabled: state.disabled, moved: state.moved,
   }
