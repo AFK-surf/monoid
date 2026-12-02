@@ -279,10 +279,11 @@ fn sorted_obj(j : base_codec::Json) -> base_codec::Json {
 }
 
 // How a home here has the sign-in files a hand-over brought: all of them as they came; one of them other than it came
-// (renewed here since: its name); or some missing or empty, to be written.
+// (renewed here since: its name); one there that cannot be read (its name, why); or some missing or empty, to be written.
 enum SignedIn {
   AllHere
   Other(String)
+  Unread(String,String)
   Missing
 }
 
@@ -295,7 +296,8 @@ fn signed_in_here(w : World, home : String, credentials : base_codec::Json) -> S
       Some(path) => match fs_read(w,path) {
         Ok(t) if t.length() == 0 => missing = true
         Ok(t) => if crypto::sha256_hex(t.to_bytes()) != crypto::sha256_hex(came) { return Other(name) }
-        Err(_) => missing = true
+        // (one there that cannot be read is not taken as missing: written over, it may be one renewed here)
+        Err(e) => if fs_exists(w,path) { return Unread(name,e) } else { missing = true }
       }
       None => missing = true
     }
@@ -385,6 +387,7 @@ fn Sharing::take(self : Sharing, w : World, peer : String, request : base_codec:
         AllHere => return Ok(base_codec::json_obj([("taken",base_codec::json_bool(true)),("id",base_codec::json_str(before))]))
         // (one renewed here since: never put back as it was, nor answered as taken)
         Other(name) => return Err("this station's copy of the account's sign-in " + name + " changed since it took it: not taken again, nothing here written over")
+        Unread(name,e) => return Err("this station's copy of the account's sign-in " + name + " cannot be read (" + e + "): not taken again, nothing here written over")
         Missing => ()
       }
       Some(_) => return Err("this station has another account under the id it took this one as: not taken again")

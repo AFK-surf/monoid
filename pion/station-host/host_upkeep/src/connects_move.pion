@@ -266,6 +266,29 @@ pub fn mapped_set(w : World, data : String, ws : String, to : String, pid : Stri
   write_private(data + "/move/accounts-mapped.json",base_codec::json_stringify(base_codec::json_obj(all)))
 }
 
+// The logins `ws`'s connects are bound to that are copies of station `to`'s (a whole move takes no host of those: its
+// host is there already), by their ids here and there, as `to` says by `move.accounts` that it hosts each (move_lend
+// `move_accounts_answer`); one it does not say it hosts left out, its connect kept here.
+pub fn hosted_there(w : World, data : String, home : String, ws : String, to : String, ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail]) -> Result[Map[String,String],String] {
+  let out : Map[String,String] = Map::new()
+  let asked : Array[(String,base_codec::Json)] = []
+  for c in connect_entries(w,data)? {
+    let pid = jstr(jget(c,"bind"),"profile")
+    if pid == "" || connect_ws(c,home) != ws || base_codec::json_obj_get(asked,pid) is Some(_) { continue }
+    match profile_by_id(w,data,pid) {
+      Some(p) if borrowed_profile(p) && jstr(jget(p,"share"),"host") == to => match account_of(p,"") { Some(a) => asked.push((pid,a)); None => () }
+      _ => ()
+    }
+  }
+  if asked.length() == 0 { return Ok(out) }
+  let a = match ask(base_codec::json_obj([("method",base_codec::json_str("move.accounts")),("accounts",base_codec::json_obj(asked))])) { Ok(a) => a; Err(e) => return Err(e.words()) }
+  for kv in asked {
+    let (pid,_) = kv
+    match (jget(jget(a,"here"),pid),jget(jget(a,"hosts"),pid)) { (Str(there),Bool(true)) if there != "" => out.set(pid,there); _ => () }
+  }
+  Ok(out)
+}
+
 // The move of `ws` to `to` done: what it kept of its logins' ids there let go.
 pub fn mapped_clear(w : World, data : String, ws : String, to : String) -> Result[Unit,String] {
   let at = ws + "\n" + to + "\n"

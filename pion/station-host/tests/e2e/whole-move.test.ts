@@ -4,7 +4,8 @@
 // bound to its login as the station it goes to names it, its socket here let go; a workspace's service account goes
 // with the rest, its sign-in file across, the move page planning it; an archived Feishu chat refuses it before any login
 // goes; one asked again after a refused connect binds it to the login it moved before; one taken up again leaves a
-// sign-in renewed there as it is; a connect moved there and back keeps one record of its last hand-over. Under scripts/native.ts run (mesh runner
+// sign-in renewed there as it is; a connect moved there and back keeps one record of its last hand-over; a connect bound to
+// a copy of a login of the station it goes to is bound to that login there. Under scripts/native.ts run (mesh runner
 // archive-rs reader launcher), as fault-replica-retire-move.test.ts.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
@@ -268,4 +269,32 @@ test("a connect moved there and back keeps one record of the hand-over it came b
     const receipts=[...raw.matchAll(/"movedIn"\s*:\s*"([^"]+)"/g)].map(m=>m[1]);
     assert.equal(receipts.length,1);
   }finally{await Promise.all([source.stop(),dest.stop()]);}
+});
+
+test("a connect bound to a copy of a login the station it goes to hosts is bound to that login there", { skip, timeout: 120_000 }, async () => {
+  const feishu = await FakeFeishu.start();
+  closers.push(() => void feishu.close());
+  const theirs = { id: "p", name: "target", runtime: "claude", access: { kind: "anthropic-api", key: "fixture" }, home: "homes/p" };
+  const f = { id: "f1", kind: "feishu", enabled: true, feishu: { appId: "cli_fixture", appSecret: "fixture", domain: "feishu" } };
+  const { a, b, stations: [source, dest] } = await pair(["source", "dest"], [{ language: "en", profiles: [], connects: [f] }, { language: "en", profiles: [theirs] }], [{ STILLFAIL_FEISHU_API: feishu.base }, { STILLFAIL_FEISHU_API: feishu.base }]);
+  const log = () => `${source.err().slice(-600)}\n${dest.err().slice(-600)}`;
+  const shared = await http(dest.door, "/admin-api/profiles/p/share", { body: { shared: true } });
+  assert.equal(shared.status, 200, shared.text);
+  const sourceFile = join(a.data, "config.json");
+  const copy = await given("the source borrows it", () => readJson(sourceFile)?.profiles?.find((p: any) => p.share?.host === b.id && p.share?.borrowed === true), log);
+  const target = readJson(join(b.data, "config.json")).profiles.find((p: any) => p.id === "p");
+  assert.equal(copy.share.id, target.share.id);
+  await given("Feishu connected here", () => feishu.sockets.some((s) => s.readyState === 1), log);
+  const bind = await http(source.door, "/admin-api/connects/f1", { method: "PUT", body: { bind: { runtime: "claude", profile: copy.id } } });
+  assert.equal(bind.status, 200, bind.text);
+  const moved = await http(source.door, "/admin-api/move", { body: { to: b.id, all: true } });
+  assert.equal(moved.status, 202, moved.text);
+  const last = await given("the whole move ended", ended(source.door, b.id), log, 90_000);
+  assert.equal(last.failed, null, JSON.stringify(last));
+  const there = readJson(join(b.data, "config.json"));
+  assert.deepEqual(readJson(sourceFile).connects ?? [], []);
+  assert.equal(there.connects[0].bind.profile, target.id);
+  // its host stays there, never a copy of it
+  assert.notEqual(there.profiles.find((p: any) => p.id === target.id).share?.borrowed, true);
+  await Promise.all([source.stop(), dest.stop()]);
 });

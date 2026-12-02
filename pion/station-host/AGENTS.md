@@ -66,7 +66,7 @@ preview's too: those its chats run on, its connects are bound to, its service ac
 kept in `<data>/move/hosts-moving.json` till all of it is done and asked again the same; a share the move made kept in
 `<data>/move/accounts-shared.json` and undone as it comes home, unless a person opened it further), then its connects,
 each bound to its login as the station it goes to names it (`<data>/move/accounts-mapped.json`, kept till the move is
-done) (host_upkeep `connects_move.pion`: `connect.take` with `drained`, sent only for one as it was stopped, the only
+done; a copy of a login that station hosts, as it says by `move.accounts`) (host_upkeep `connects_move.pion`: `connect.take` with `drained`, sent only for one as it was stopped, the only
 kind this host takes; `connect.holds` by workspace and secret, `verified` only for the hand-over it took (`transferId`,
 kept with the connect as `movedIn`), a bare word of a station from before never taken as holding it; the move kept in `<data>/replica/connects-moving/` until either answer settles it, settled before
 it is asked again, the connect taking nothing here meanwhile), and runs its
