@@ -371,211 +371,6 @@ fn fetch_model_catalog_once(w : World, data : String, last_etag : String, want_e
   last_etag
 }
 
-fn extract_rig_self(j : base_codec::Json) -> Option[base_codec::Json] {
-  let owner = field(j, "owner").trim()
-  let person = field(j, "person").trim()
-  if owner == "" || person.length() != 64 { return None }
-  Some(base_codec::json_obj([
-    ("owner", base_codec::json_str(owner)),
-    ("owner_email", base_codec::json_str(field(j, "owner_email"))),
-    ("owner_name", base_codec::json_str(field(j, "owner_name"))),
-    ("person", base_codec::json_str(person)),
-  ]))
-}
-
-fn json_obj_remove(fields : Array[(String, base_codec::Json)], key : String) -> Array[(String, base_codec::Json)] {
-  let out : Array[(String, base_codec::Json)] = []
-  for kv in fields {
-    if kv.0 != key { out.push(kv) }
-  }
-  out
-}
-
-enum RigApplyOutcome {
-  NoChange
-  WriteFailed
-  MixedMode
-  YieldRigOnly
-}
-
-fn clear_rig_grants_workspace(data : String, ws : String) -> Unit {
-  let path = data + "/rig/grants.json"
-  let raw = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => return }
-  let doc = match base_codec::json_parse(raw) { Ok(Obj(fs)) => fs; _ => return }
-  let mut changed = false
-  let next_fields : Array[(String, base_codec::Json)] = []
-  for kv in doc {
-    let k = kv.0
-    if k == "scopedGrants" || k == "settings" || k == "adds" || k == "devices" || k == "deviceSettings" || k == "wsPersons" {
-      match kv.1 {
-        Obj(sub) => {
-          let kept : Array[(String, base_codec::Json)] = []
-          for skv in sub {
-            if skv.0 == ws { changed = true } else { kept.push(skv) }
-          }
-          next_fields.push((k, base_codec::json_obj(kept)))
-        }
-        _ => next_fields.push(kv)
-      }
-    } else {
-      next_fields.push(kv)
-    }
-  }
-  if changed {
-    let _ = station_sys::write_file_atomic(path, (base_codec::json_stringify(base_codec::json_obj(next_fields)) + "\n").to_bytes())
-  }
-}
-
-fn stop_mixed_rig_workspace(data : String, ws : String, home_ws : String) -> Unit {
-  match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
-    Ok(db) => {
-      let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        if ws == home_ws {
-          let _ = t.run("UPDATE sessions SET ws=?1 WHERE ws IS NULL", [base_codec::json_str(ws)])?
-        }
-        let _ = t.run(
-          "UPDATE sessions SET running=0 WHERE COALESCE(ws, ?2)=?1",
-          [base_codec::json_str(ws), base_codec::json_str(home_ws)],
-        )?
-        Ok(())
-      })
-      db.close()
-    }
-    Err(_) => ()
-  }
-  clear_rig_grants_workspace(data, ws)
-}
-
-// Applies `rig_due` + `rig_pending` in `<data>/mesh/cloud.json` (aligned with station/src/sessions/agents.ts `follow`).
-// Preserves `at` timestamps on remaining `rig_pending` entries, fails closed if `cloud.json` write fails,
-// and in mixed mode stops that workspace's sessions and clears its rig grants without exiting the station.
-fn apply_rig_due_if_needed(data : String) -> RigApplyOutcome {
-  let path = data + "/mesh/cloud.json"
-  let raw = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => return RigApplyOutcome::NoChange }
-  let doc = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return RigApplyOutcome::NoChange }
-  let fields_in = match doc { Obj(fs) => fs; _ => return RigApplyOutcome::NoChange }
-  let home_ws = field(doc, "workspace").trim()
-  let due_list : Array[String] = []
-  match base_codec::json_get(doc, "rig_due") {
-    Some(Bool(true)) => if home_ws != "" { due_list.push(home_ws) }
-    Some(Arr(xs)) => {
-      for x in xs {
-        match x { Str(s) if s.trim() != "" => due_list.push(s.trim()); _ => () }
-      }
-    }
-    _ => return RigApplyOutcome::NoChange
-  }
-  if due_list.length() == 0 { return RigApplyOutcome::NoChange }
-  // Preserve full raw pending entries (including `at`) for workspaces not yet due.
-  let pending_raw : Map[String, base_codec::Json] = Map::new()
-  match base_codec::json_get(doc, "rig_pending") {
-    Some(pobj) => match extract_rig_self(pobj) {
-      Some(_) => if home_ws != "" { pending_raw.set(home_ws, pobj) }
-      None => match pobj {
-        Obj(pfs) => {
-          for kv in pfs {
-            if kv.0 != "" && extract_rig_self(kv.1).is_some() {
-              pending_raw.set(kv.0, kv.1)
-            }
-          }
-        }
-        _ => ()
-      }
-    }
-    None => ()
-  }
-  let mut fields : Array[(String, base_codec::Json)] = []
-  for kv in fields_in { fields.push(kv) }
-  let mut joined_arr : Option[Array[base_codec::Json]] = match base_codec::json_get(doc, "joined") {
-    Some(Arr(js)) => {
-      let cp : Array[base_codec::Json] = []
-      for j in js { cp.push(j) }
-      Some(cp)
-    }
-    _ => None
-  }
-  let applied_ws : Array[String] = []
-  for ws in due_list {
-    match pending_raw.get(ws) {
-      Some(raw_entry) => {
-        match extract_rig_self(raw_entry) {
-          Some(rig_self) => {
-            if ws == home_ws {
-              fields = json_obj_remove(fields, "rigs")
-              base_codec::json_obj_set(fields, "rig", rig_self)
-            } else {
-              match joined_arr {
-                Some(js) => {
-                  let next_js : Array[base_codec::Json] = []
-                  for j in js {
-                    if field(j, "workspace").trim() == ws {
-                      match j {
-                        Obj(jfs) => {
-                          let cleaned = json_obj_remove(jfs, "rigs")
-                          base_codec::json_obj_set(cleaned, "rig", rig_self)
-                          next_js.push(base_codec::json_obj(cleaned))
-                        }
-                        _ => next_js.push(j)
-                      }
-                    } else {
-                      next_js.push(j)
-                    }
-                  }
-                  joined_arr = Some(next_js)
-                }
-                None => ()
-              }
-            }
-            applied_ws.push(ws)
-            let _ = pending_raw.remove(ws)
-          }
-          None => ()
-        }
-      }
-      None => ()
-    }
-  }
-  match joined_arr {
-    Some(js) => base_codec::json_obj_set(fields, "joined", base_codec::json_arr(js))
-    None => ()
-  }
-  fields = json_obj_remove(fields, "rig_due")
-  if pending_raw.length() == 0 {
-    fields = json_obj_remove(fields, "rig_pending")
-  } else {
-    let rem : Array[(String, base_codec::Json)] = []
-    for k in pending_raw.keys() {
-      match pending_raw.get(k) { Some(v) => rem.push((k, v)); None => () }
-    }
-    base_codec::json_obj_set(fields, "rig_pending", base_codec::json_obj(rem))
-  }
-  let updated = base_codec::json_obj(fields)
-  if !station_sys::write_file_atomic(path, (base_codec::json_stringify(updated) + "\n").to_bytes()) {
-    return RigApplyOutcome::WriteFailed
-  }
-  // Check whether any full (non-rig) workspace remains
-  let home_is_full = home_ws != "" && base_codec::json_get(updated, "rig").is_none()
-  let mut joined_has_full = false
-  match base_codec::json_get(updated, "joined") {
-    Some(Arr(js)) => {
-      for j in js {
-        if field(j, "workspace").trim() != "" && base_codec::json_get(j, "rig").is_none() {
-          joined_has_full = true
-          break
-        }
-      }
-    }
-    _ => ()
-  }
-  if !home_is_full && !joined_has_full {
-    return RigApplyOutcome::YieldRigOnly
-  }
-  for ws in applied_ws {
-    stop_mixed_rig_workspace(data, ws, home_ws)
-  }
-  RigApplyOutcome::MixedMode
-}
-
 fn sleep_watch_ms(w : World, stop : host_runtime::CancelToken, ms : Int) -> Unit {
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
   match opened {
@@ -592,7 +387,8 @@ fn run_catalog_and_feed_watcher(
   data : String,
   on_change : Channel[Bool],
   stop : host_runtime::CancelToken,
-  plane_said : Option[Channel[host_mesh::PlaneSaid]] = None,
+  plane_said : Option[host_mesh::PlaneSaidLatch] = None,
+  box : Option[host_runtime::Mailbox[Request]] = None,
   on_rig_yield : Option[host_runtime::CancelToken] = None,
 ) -> Unit {
   let _ = fetch_release_feed(w, data)
@@ -602,35 +398,24 @@ fn run_catalog_and_feed_watcher(
   let mut last_cloud = fs_read(w, data + "/mesh/cloud.json").unwrap_or("")
   let mut checked_initial_rig = false
   while !host_runtime::cancelled(stop) {
-    let mut got_said : Array[host_mesh::PlaneSaid] = []
-    match plane_said {
-      Some(ch) => {
-        match ch.recv_timeout(150L) {
-          Ok(Some(ev)) => {
-            got_said.push(ev)
-            while true {
-              match ch.try_recv() {
-                Ok(Some(more)) => got_said.push(more)
-                _ => break
-              }
-            }
-          }
-          Ok(None) => break
-          Err(_) => ()
-        }
+    let batch = match plane_said {
+      Some(latch) => latch.wait_timeout(150L)
+      None => {
+        sleep_watch_ms(w, stop, 150)
+        host_mesh::PlaneSaidBatch::{ release: false, models: None }
       }
-      None => sleep_watch_ms(w, stop, 150)
     }
     if host_runtime::cancelled(stop) { break }
-    for ev in got_said {
-      match ev {
-        Release => { let _ = fetch_release_feed(w, data) }
-        Models(etag_opt) => { last_etag = fetch_model_catalog_once(w, data, last_etag, want_etag=etag_opt) }
-      }
+    if batch.release {
+      let _ = fetch_release_feed(w, data)
+    }
+    match batch.models {
+      Some(etag_opt) => { last_etag = fetch_model_catalog_once(w, data, last_etag, want_etag=etag_opt) }
+      None => ()
     }
     if !checked_initial_rig && fs_read(w, data + "/run/mcp.json").is_ok() {
       checked_initial_rig = true
-      match apply_rig_due_if_needed(data) {
+      match apply_rig_due_via_box(data, box) {
         YieldRigOnly => {
           match on_rig_yield { Some(tok) => host_runtime::cancel(tok); None => () }
           return
@@ -649,7 +434,7 @@ fn run_catalog_and_feed_watcher(
     let cfg_now = fs_read(w, data + "/config.json").unwrap_or("")
     let cloud_now = fs_read(w, data + "/mesh/cloud.json").unwrap_or("")
     if cloud_now != last_cloud {
-      match apply_rig_due_if_needed(data) {
+      match apply_rig_due_via_box(data, box) {
         YieldRigOnly => {
           match on_rig_yield { Some(tok) => host_runtime::cancel(tok); None => () }
           return

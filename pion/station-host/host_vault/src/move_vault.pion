@@ -6,10 +6,15 @@ import "station_sys"
 // stores transferred plain secrets, encrypted vaults, and items, tracking only rows newly created
 // by the move in `<data>/move/vaults.json` under key `workspace + "\u0000" + owner` so Node and
 // Pion stations interoperate seamlessly on `move.vault.back`.
-// The manifest is written inside the SQLite transaction before COMMIT so a manifest write failure
-// rolls back SQLite and a retry never misclassifies moved rows as pre-existing.
+// Concurrency and crash atomicity:
+// - Process-wide `MOVE_VAULT_LOCK` serializes concurrent local `/parts/peer/move.vault.*` and mesh RPC callers.
+// - Both `put` and `back` read `move/vaults.json` ONLY AFTER acquiring SQLite's write lock (`db.tx` / `BEGIN IMMEDIATE`).
+// - `put` writes `move/vaults.json` write-ahead inside `db.tx` before COMMIT (manifest write failure rolls back SQLite).
+// - `back` deletes SQLite rows and commits FIRST, and clears `key` from `move/vaults.json` ONLY AFTER SQLite COMMIT
+//   succeeds, so any SQL rollback or mid-flight crash leaves `move/vaults.json` intact and a retry cleans all rows.
 
 let MOVE_VAULT_PAGE : Int = 200
+let MOVE_VAULT_LOCK : Mutex[Int] = Mutex::new(0)
 
 fn move_vaults_path(data : String) -> String {
   data + "/move/vaults.json"
@@ -114,17 +119,25 @@ pub fn move_vault_put_local(data : String, auth_ws : String, body : base_codec::
   let owner = field(body, "owner").trim()
   if owner == "" { return Err("ws and owner are required") }
   let key = move_vault_key(eff_ws, owner)
-  let entries = load_move_vaults(data)
-  let existing = base_codec::json_get(base_codec::json_obj(entries), key).unwrap_or(base_codec::json_obj([]))
-  let put_plain = json_str_list(existing, "plain")
-  let put_vaults = json_str_list(existing, "vaults")
-  let put_items = json_pair_list(existing, "items")
 
+  let _ = MOVE_VAULT_LOCK.lock()
+  let out = move_vault_put_locked(data, eff_ws, owner, key, body)
+  MOVE_VAULT_LOCK.unlock()
+  out
+}
+
+fn move_vault_put_locked(data : String, eff_ws : String, owner : String, key : String, body : base_codec::Json) -> Result[String, String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let entries = load_move_vaults(data)
+    let existing = base_codec::json_get(base_codec::json_obj(entries), key).unwrap_or(base_codec::json_obj([]))
+    let put_plain = json_str_list(existing, "plain")
+    let put_vaults = json_str_list(existing, "vaults")
+    let put_items = json_pair_list(existing, "items")
+
     match base_codec::json_get(body, "plain") {
       Some(Arr(ps)) => {
         let mut count = 0
@@ -240,17 +253,25 @@ pub fn move_vault_back_local(data : String, auth_ws : String, body : base_codec:
   let owner = field(body, "owner").trim()
   if owner == "" { return Err("ws and owner are required") }
   let key = move_vault_key(eff_ws, owner)
-  let entries = load_move_vaults(data)
-  let existing = base_codec::json_get(base_codec::json_obj(entries), key).unwrap_or(base_codec::json_obj([]))
-  let put_plain = json_str_list(existing, "plain")
-  let put_vaults = json_str_list(existing, "vaults")
-  let put_items = json_pair_list(existing, "items")
 
+  let _ = MOVE_VAULT_LOCK.lock()
+  let out = move_vault_back_locked(data, eff_ws, key)
+  MOVE_VAULT_LOCK.unlock()
+  out
+}
+
+fn move_vault_back_locked(data : String, eff_ws : String, key : String) -> Result[String, String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Array[(String, base_codec::Json)], sql_db::SqlError] {
+    let entries = load_move_vaults(data)
+    let existing = base_codec::json_get(base_codec::json_obj(entries), key).unwrap_or(base_codec::json_obj([]))
+    let put_plain = json_str_list(existing, "plain")
+    let put_vaults = json_str_list(existing, "vaults")
+    let put_items = json_pair_list(existing, "items")
+
     for id in put_plain {
       let _ = t.run("DELETE FROM vault_plain WHERE ws=?1 AND id=?2", [text(eff_ws), text(id)])?
     }
@@ -264,14 +285,15 @@ pub fn move_vault_back_local(data : String, auth_ws : String, body : base_codec:
     for kv in entries {
       if kv.0 != key { next_entries.push(kv) }
     }
-    match save_move_vaults(data, next_entries) {
-      Ok(_) => Ok(())
-      Err(e) => Err(sql_db::SqlError::{ code: 1, message: e })
-    }
+    Ok(next_entries)
   })
   db.close()
-  match res {
-    Err(e) => Err(e.message)
-    Ok(_) => Ok("{\"ok\":true}")
+  // Clear the undo entry from move/vaults.json ONLY AFTER SQLite COMMIT succeeds:
+  // if SQLite rolled back or crashed before COMMIT, move/vaults.json stays intact for retry.
+  let next_entries = match res {
+    Err(e) => return Err(e.message)
+    Ok(ne) => ne
   }
+  save_move_vaults(data, next_entries)?
+  Ok("{\"ok\":true}")
 }

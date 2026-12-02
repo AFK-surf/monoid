@@ -442,8 +442,6 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
   } else {
     let post_res : Result[String, String] = if job.is_slack {
       host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text)
-    } else if job.is_comma {
-      host_connects::comma_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, job.text)
     } else {
       let card_opt = match job.card_raw {
         Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
@@ -629,16 +627,16 @@ fn try_post_connect_async(
   let rid = base_codec::json_stringify(id)
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
   let want_ws = workspace.unwrap_or(home_ws)
-  let (is_slack, is_comma, connect_id, channel, reply_ts_opt, existing_tid) = match existing {
+  let (is_slack, connect_id, channel, reply_ts_opt, existing_tid) = match existing {
     Some(row) => {
       let surf = text_column(row, "surface")
       let cid = text_column(row, "connect")
       let ch = text_column(row, "channel")
       let tts = text_column(row, "thread_ts")
       let tid_n = match sql_db::row_val(row, "id") { Num(d, _) => d.to_int64(); _ => 0L }
-      (surf.starts_with("slack:"), surf.starts_with("comma:"), if cid != "" { cid } else { session_connect }, ch, Some(tts), tid_n)
+      (surf.starts_with("slack:"), if cid != "" { cid } else { session_connect }, ch, Some(tts), tid_n)
     }
-    None => (false, false, if session_connect != "" && session_connect != "chat" { session_connect } else { "" }, new_feishu.unwrap_or(""), None, 0L)
+    None => (false, if session_connect != "" && session_connect != "chat" { session_connect } else { "" }, new_feishu.unwrap_or(""), None, 0L)
   }
   let job = ConnectPostJob::{
     stop: stop,
@@ -649,7 +647,6 @@ fn try_post_connect_async(
     want_ws: want_ws,
     home_ws: home_ws,
     is_slack: is_slack,
-    is_comma: is_comma,
     channel: channel,
     reply_ts_opt: reply_ts_opt,
     existing_tid: existing_tid,

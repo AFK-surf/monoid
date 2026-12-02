@@ -5,6 +5,7 @@ import "host_runtime"
 
 enum ExporterCmd {
   Trim(Channel[Int])
+  Ensure(Channel[Result[Int, String]])
   Stop(Channel[Result[Unit, String]])
 }
 
@@ -45,6 +46,108 @@ fn close_exporter_child(w : World, worker : proc::Child, pid : AtomicInt) -> Res
   match exit? { Exited(0) => Ok(()); _ => Err("replica exporter exited with an error") }
 }
 
+fn spawn_exporter_child(w : World, argv : Array[String], pid : AtomicInt) -> Result[proc::Child, String] {
+  let worker = proc::child_spawn(w, argv, proc::spawn_options())?
+  pid.store(proc::child_pid(worker))
+  let places = obj([json::field("home", json::JsonValue::JNull), json::field("workspaces", json::JsonValue::JArr([]))])
+  match exporter_ask(w, worker, obj([json::field("type", json::JsonValue::JStr("places")), json::field("places", places)]), 1L) {
+    Ok(_) => Ok(worker)
+    Err(e) => {
+      let _ = close_exporter_child(w, worker, pid)
+      Err(e)
+    }
+  }
+}
+
+fn ensure_exporter_running(cmds : Channel[ExporterCmd]) -> Result[Int, String] {
+  let reply : Channel[Result[Int, String]] = Channel::new(1)
+  if !cmds.send(ExporterCmd::Ensure(reply)) { return Err("replica exporter actor stopped") }
+  match reply.recv_timeout(5000L) {
+    Ok(Some(r)) => r
+    Ok(None) => Err("replica exporter actor stopped")
+    Err(_) => Err("replica exporter ensure timed out")
+  }
+}
+
+// Single-step state transition for the exporter actor (shared by production `run_exporter_actor` and unit tests).
+// Returns `(next_alive, keep_running)`.
+fn step_exporter_cmd[T](
+  cmd : ExporterCmd,
+  alive : Option[T],
+  pid_of : (T) -> Int,
+  spawn_fn : () -> Result[T, String],
+  close_fn : (T) -> Result[Unit, String],
+) -> (Option[T], Bool) {
+  match cmd {
+    Trim(reply) => match alive {
+      Some(ch) => {
+        let _ = close_fn(ch)
+        let _ = reply.send(1)
+        (None, true)
+      }
+      None => {
+        let _ = reply.send(0)
+        (None, true)
+      }
+    }
+    Ensure(reply) => match alive {
+      Some(ch) => {
+        let _ = reply.send(Ok(pid_of(ch)))
+        (Some(ch), true)
+      }
+      None => match spawn_fn() {
+        Ok(ch) => {
+          let p = pid_of(ch)
+          let _ = reply.send(Ok(p))
+          (Some(ch), true)
+        }
+        Err(e) => {
+          let _ = reply.send(Err(e))
+          (None, true)
+        }
+      }
+    }
+    Stop(reply) => {
+      let sr = match alive {
+        Some(ch) => close_fn(ch)
+        None => Ok(())
+      }
+      let _ = reply.send(sr)
+      (None, false)
+    }
+  }
+}
+
+fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, cmds : Channel[ExporterCmd], ready : Channel[Result[Unit, String]]) -> Unit {
+  let first = match spawn_exporter_child(w, argv, pid) {
+    Ok(ch) => { let _ = ready.send(Ok(())); ch }
+    Err(e) => { let _ = ready.send(Err(e)); return }
+  }
+  let mut alive : Option[proc::Child] = Some(first)
+  while true {
+    match cmds.recv() {
+      Some(cmd) => {
+        let (next_alive, keep) = step_exporter_cmd(
+          cmd,
+          alive,
+          fn(ch : proc::Child) -> Int { proc::child_pid(ch) },
+          fn() -> Result[proc::Child, String] { spawn_exporter_child(w, argv, pid) },
+          fn(ch : proc::Child) -> Result[Unit, String] { close_exporter_child(w, ch, pid) },
+        )
+        alive = next_alive
+        if !keep { break }
+      }
+      None => {
+        match alive {
+          Some(ch) => { alive = None; let _ = close_exporter_child(w, ch, pid) }
+          None => ()
+        }
+        break
+      }
+    }
+  }
+}
+
 fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, pid : AtomicInt, cmds : Channel[ExporterCmd]) -> Result[Unit,String] {
   if !fs_exists(w,reader) {
     return supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events)
@@ -55,53 +158,7 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
   let mut stop_res : Result[Unit,String] = Ok(())
   let ready : Channel[Result[Unit,String]] = Channel::new(1)
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      let worker = match proc::child_spawn(w,move argv,proc::spawn_options()) {
-        Ok(ch) => ch
-        Err(e) => { let _ = ready.send(Err(e)); return }
-      }
-      pid.store(proc::child_pid(worker))
-      let places = obj([json::field("home",json::JsonValue::JNull),json::field("workspaces",json::JsonValue::JArr([]))])
-      let init = exporter_ask(w,worker,obj([json::field("type",json::JsonValue::JStr("places")),json::field("places",places)]),1L)
-      let _ = ready.send(init)
-      if init.is_err() {
-        let _ = close_exporter_child(w, worker, pid)
-        return
-      }
-      let mut alive : Option[proc::Child] = Some(worker)
-      while true {
-        match cmds.recv() {
-          Some(Trim(reply)) => {
-            match alive {
-              Some(ch) => {
-                alive = None
-                let _ = close_exporter_child(w, ch, pid)
-                let _ = reply.send(1)
-              }
-              None => { let _ = reply.send(0) }
-            }
-          }
-          Some(Stop(reply)) => {
-            let sr = match alive {
-              Some(ch) => {
-                alive = None
-                close_exporter_child(w, ch, pid)
-              }
-              None => Ok(())
-            }
-            let _ = reply.send(sr)
-            break
-          }
-          None => {
-            match alive {
-              Some(ch) => { alive = None; let _ = close_exporter_child(w, ch, pid) }
-              None => ()
-            }
-            break
-          }
-        }
-      }
-    })
+    spawn(s, fn() -> Unit { run_exporter_actor(w, move argv, pid, cmds, ready) })
     match ready.recv() {
       Some(Ok(_)) => {
         result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events)

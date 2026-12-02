@@ -1,0 +1,404 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+enum RigApplyOutcome {
+  NoChange
+  WriteFailed
+  MixedMode
+  YieldRigOnly
+}
+
+struct RigDowngradePlan {
+  due_ws : Array[String]
+  home_ws : String
+  rig_only : Bool
+  persons_json : String
+  updated_cloud_json : String
+}
+
+fn extract_rig_self(j : base_codec::Json) -> Option[base_codec::Json] {
+  let owner = field(j, "owner").trim()
+  let person = field(j, "person").trim()
+  if owner == "" || person.length() != 64 { return None }
+  Some(base_codec::json_obj([
+    ("owner", base_codec::json_str(owner)),
+    ("owner_email", base_codec::json_str(field(j, "owner_email"))),
+    ("owner_name", base_codec::json_str(field(j, "owner_name"))),
+    ("person", base_codec::json_str(person)),
+  ]))
+}
+
+fn json_obj_remove(fields : Array[(String, base_codec::Json)], key : String) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  for kv in fields {
+    if kv.0 != key { out.push(kv) }
+  }
+  out
+}
+
+fn json_obj_get_map(j : base_codec::Json, key : String) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  match base_codec::json_get(j, key) {
+    Some(Obj(fs)) => { for kv in fs { out.push(kv) } }
+    _ => ()
+  }
+  out
+}
+
+fn json_int64_field(j : base_codec::Json, key : String) -> Int64 {
+  match base_codec::json_get(j, key) {
+    Some(Num(d, _)) => d.to_int64()
+    _ => 0L
+  }
+}
+
+// Aligned 1:1 with station/src/rig/grants.ts `clearWorkspace(ws)`:
+// records `settingsFloors[ws][person]` and `deviceSettingsFloors[ws][person][devId]` before deleting
+// `ws` from `scopedGrants`, `settings`, `adds`, `devices`, `deviceSettings`, and `wsPersons`.
+fn clear_rig_grants_workspace(data : String, ws : String, person_override : String) -> Result[Unit, String] {
+  let path = data + "/rig/grants.json"
+  let raw = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => return Ok(()) }
+  let root = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => return Err("corrupt rig/grants.json: " + e) }
+  let doc = match root { Obj(fs) => fs; _ => return Ok(()) }
+  let mut fields : Array[(String, base_codec::Json)] = []
+  for kv in doc { fields.push(kv) }
+
+  let mut person = person_override.trim()
+  if person == "" {
+    match base_codec::json_get(root, "wsPersons") {
+      Some(wp) => person = field(wp, ws).trim()
+      None => ()
+    }
+  }
+  let mut changed = false
+  if person != "" {
+    match base_codec::json_get(root, "settings") {
+      Some(s_all) => match base_codec::json_get(s_all, ws) {
+        Some(ws_s) => {
+          let seq = match base_codec::json_get(ws_s, "body") {
+            Some(b) => json_int64_field(b, "seq")
+            None => 0L
+          }
+          if seq > 0L {
+            let sf_all = json_obj_get_map(root, "settingsFloors")
+            let sf_ws = json_obj_get_map(base_codec::json_obj(sf_all), ws)
+            let prev = json_int64_field(base_codec::json_obj(sf_ws), person)
+            if seq > prev {
+              base_codec::json_obj_set(sf_ws, person, base_codec::json_int64(seq))
+              base_codec::json_obj_set(sf_all, ws, base_codec::json_obj(sf_ws))
+              base_codec::json_obj_set(fields, "settingsFloors", base_codec::json_obj(sf_all))
+              changed = true
+            }
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
+    match base_codec::json_get(root, "deviceSettings") {
+      Some(ds_all) => match base_codec::json_get(ds_all, ws) {
+        Some(Obj(devs)) => {
+          let dsf_all = json_obj_get_map(root, "deviceSettingsFloors")
+          let dsf_ws = json_obj_get_map(base_codec::json_obj(dsf_all), ws)
+          let dsf_p = json_obj_get_map(base_codec::json_obj(dsf_ws), person)
+          let mut dsf_changed = false
+          for dkv in devs {
+            let dev_id = dkv.0
+            let seq = match base_codec::json_get(dkv.1, "body") {
+              Some(b) => json_int64_field(b, "seq")
+              None => 0L
+            }
+            if dev_id != "" && seq > 0L {
+              let prev = json_int64_field(base_codec::json_obj(dsf_p), dev_id)
+              if seq > prev {
+                base_codec::json_obj_set(dsf_p, dev_id, base_codec::json_int64(seq))
+                dsf_changed = true
+              }
+            }
+          }
+          if dsf_changed {
+            base_codec::json_obj_set(dsf_ws, person, base_codec::json_obj(dsf_p))
+            base_codec::json_obj_set(dsf_all, ws, base_codec::json_obj(dsf_ws))
+            base_codec::json_obj_set(fields, "deviceSettingsFloors", base_codec::json_obj(dsf_all))
+            changed = true
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+
+  let next_fields : Array[(String, base_codec::Json)] = []
+  for kv in fields {
+    let k = kv.0
+    if k == "scopedGrants" || k == "settings" || k == "adds" || k == "devices" || k == "deviceSettings" || k == "wsPersons" {
+      match kv.1 {
+        Obj(sub) => {
+          let kept : Array[(String, base_codec::Json)] = []
+          for skv in sub {
+            if skv.0 == ws { changed = true } else { kept.push(skv) }
+          }
+          next_fields.push((k, base_codec::json_obj(kept)))
+        }
+        _ => next_fields.push(kv)
+      }
+    } else {
+      next_fields.push(kv)
+    }
+  }
+  if changed {
+    if !station_sys::write_file_atomic(path, (base_codec::json_stringify(base_codec::json_obj(next_fields)) + "\n").to_bytes()) {
+      return Err("cannot write rig/grants.json")
+    }
+  }
+  Ok(())
+}
+
+fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : String) -> Array[base_codec::Json] {
+  let now = host_shim::wall_ms()
+  let ids : Array[base_codec::Json] = []
+  let note = "\n[still.fail] stopped: " + (if why == "" { "station stopped" } else { why }) + "\n"
+  for j in jobs.list() {
+    if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
+      if jobs.stop(j.id, now, true).is_ok() {
+        let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
+        let _ = station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now), j.ran_at, Some(j.restarts.to_int64()), Some(j.token))
+        let _ = station_sys::write_file_mode(j.log_path, note.to_bytes(), 384, true)
+        ids.push(base_codec::json_str(j.id))
+      }
+    }
+  }
+  ids
+}
+
+fn apply_rig_downgrade_in_actor(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  data : String,
+  due_ws : Array[String],
+  home_ws : String,
+  rig_only : Bool,
+  persons_json : String,
+) -> Result[Unit, String] {
+  let persons = match base_codec::json_parse(persons_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+  if rig_only {
+    // Whole station becoming rig-only (station/src/sessions/agents.ts#L999-1003):
+    // cancel all active/warm sessions and stop all live jobs before yielding.
+    for key in owner.active.keys() {
+      match owner.active.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
+    }
+    for key in owner.warm.keys() {
+      match owner.warm.get(key) { Some(r) => { host_runtime::cancel(r.leave); host_runtime::cancel(r.stop) }; None => () }
+    }
+    let _ = stop_all_live_jobs(db, jobs, "this station only runs tasks now")
+    let sql_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("UPDATE sessions SET running=0 WHERE running<>0", [])?
+      Ok(())
+    })
+    match sql_res { Err(e) => return Err(e.message); Ok(_) => () }
+  } else {
+    // Mixed mode (station/src/sessions/agents.ts#L1004-1007):
+    // tag old home sessions, cancel active/warm sessions of each downgraded workspace, and persist running=0.
+    for ws in due_ws {
+      let sql_res = db.tx(fn(t : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
+        if ws == home_ws {
+          let _ = t.run("UPDATE sessions SET ws=?1 WHERE ws IS NULL", [base_codec::json_str(ws)])?
+        }
+        let rows = t.all(
+          "SELECT key FROM sessions WHERE COALESCE(ws, ?2)=?1",
+          [base_codec::json_str(ws), base_codec::json_str(home_ws)],
+        )?
+        let keys : Array[String] = []
+        for r in rows {
+          let k = text_column(r, "key")
+          if k != "" { keys.push(k) }
+        }
+        let _ = t.run(
+          "UPDATE sessions SET running=0 WHERE COALESCE(ws, ?2)=?1",
+          [base_codec::json_str(ws), base_codec::json_str(home_ws)],
+        )?
+        Ok(keys)
+      })
+      let keys = match sql_res { Ok(ks) => ks; Err(e) => return Err(e.message) }
+      for k in keys {
+        match owner.active.get(k) { Some(r) => host_runtime::cancel(r.stop); None => () }
+        match owner.warm.get(k) { Some(r) => { host_runtime::cancel(r.leave); host_runtime::cancel(r.stop) }; None => () }
+      }
+    }
+  }
+  for ws in due_ws {
+    clear_rig_grants_workspace(data, ws, field(persons, ws))?
+  }
+  Ok(())
+}
+
+fn plan_rig_due(data : String) -> Option[RigDowngradePlan] {
+  let path = data + "/mesh/cloud.json"
+  let raw = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => return None }
+  let doc = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return None }
+  let fields_in = match doc { Obj(fs) => fs; _ => return None }
+  let home_ws = field(doc, "workspace").trim()
+  let due_list : Array[String] = []
+  match base_codec::json_get(doc, "rig_due") {
+    Some(Bool(true)) => if home_ws != "" { due_list.push(home_ws) }
+    Some(Arr(xs)) => {
+      for x in xs {
+        match x { Str(s) if s.trim() != "" => due_list.push(s.trim()); _ => () }
+      }
+    }
+    _ => return None
+  }
+  if due_list.length() == 0 { return None }
+  let pending_raw : Map[String, base_codec::Json] = Map::new()
+  match base_codec::json_get(doc, "rig_pending") {
+    Some(pobj) => match extract_rig_self(pobj) {
+      Some(_) => if home_ws != "" { pending_raw.set(home_ws, pobj) }
+      None => match pobj {
+        Obj(pfs) => {
+          for kv in pfs {
+            if kv.0 != "" && extract_rig_self(kv.1).is_some() {
+              pending_raw.set(kv.0, kv.1)
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  let mut fields : Array[(String, base_codec::Json)] = []
+  for kv in fields_in { fields.push(kv) }
+  let mut joined_arr : Option[Array[base_codec::Json]] = match base_codec::json_get(doc, "joined") {
+    Some(Arr(js)) => {
+      let cp : Array[base_codec::Json] = []
+      for j in js { cp.push(j) }
+      Some(cp)
+    }
+    _ => None
+  }
+  let applied_ws : Array[String] = []
+  let person_entries : Array[(String, base_codec::Json)] = []
+  for ws in due_list {
+    match pending_raw.get(ws) {
+      Some(raw_entry) => {
+        match extract_rig_self(raw_entry) {
+          Some(rig_self) => {
+            if ws == home_ws {
+              fields = json_obj_remove(fields, "rigs")
+              base_codec::json_obj_set(fields, "rig", rig_self)
+            } else {
+              match joined_arr {
+                Some(js) => {
+                  let next_js : Array[base_codec::Json] = []
+                  for j in js {
+                    if field(j, "workspace").trim() == ws {
+                      match j {
+                        Obj(jfs) => {
+                          let cleaned = json_obj_remove(jfs, "rigs")
+                          base_codec::json_obj_set(cleaned, "rig", rig_self)
+                          next_js.push(base_codec::json_obj(cleaned))
+                        }
+                        _ => next_js.push(j)
+                      }
+                    } else {
+                      next_js.push(j)
+                    }
+                  }
+                  joined_arr = Some(next_js)
+                }
+                None => ()
+              }
+            }
+            applied_ws.push(ws)
+            person_entries.push((ws, base_codec::json_str(field(rig_self, "person"))))
+            let _ = pending_raw.remove(ws)
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  match joined_arr {
+    Some(js) => base_codec::json_obj_set(fields, "joined", base_codec::json_arr(js))
+    None => ()
+  }
+  fields = json_obj_remove(fields, "rig_due")
+  if pending_raw.length() == 0 {
+    fields = json_obj_remove(fields, "rig_pending")
+  } else {
+    let rem : Array[(String, base_codec::Json)] = []
+    for k in pending_raw.keys() {
+      match pending_raw.get(k) { Some(v) => rem.push((k, v)); None => () }
+    }
+    base_codec::json_obj_set(fields, "rig_pending", base_codec::json_obj(rem))
+  }
+  let updated = base_codec::json_obj(fields)
+  let home_is_full = home_ws != "" && base_codec::json_get(updated, "rig").is_none()
+  let mut joined_has_full = false
+  match base_codec::json_get(updated, "joined") {
+    Some(Arr(js)) => {
+      for j in js {
+        if field(j, "workspace").trim() != "" && base_codec::json_get(j, "rig").is_none() {
+          joined_has_full = true
+          break
+        }
+      }
+    }
+    _ => ()
+  }
+  Some(RigDowngradePlan::{
+    due_ws: applied_ws,
+    home_ws: home_ws,
+    rig_only: !home_is_full && !joined_has_full,
+    persons_json: base_codec::json_stringify(base_codec::json_obj(person_entries)),
+    updated_cloud_json: base_codec::json_stringify(updated) + "\n",
+  })
+}
+
+fn apply_rig_due_with_hook(data : String, before_write : (RigDowngradePlan) -> Result[Unit, String]) -> RigApplyOutcome {
+  let plan = match plan_rig_due(data) {
+    Some(p) => p
+    None => return RigApplyOutcome::NoChange
+  }
+  match before_write(plan) {
+    Err(_) => return RigApplyOutcome::WriteFailed
+    Ok(_) => ()
+  }
+  if !station_sys::write_file_atomic(data + "/mesh/cloud.json", plan.updated_cloud_json.to_bytes()) {
+    return RigApplyOutcome::WriteFailed
+  }
+  if plan.rig_only { RigApplyOutcome::YieldRigOnly } else { RigApplyOutcome::MixedMode }
+}
+
+fn apply_rig_due_via_box(data : String, box : Option[host_runtime::Mailbox[Request]]) -> RigApplyOutcome {
+  apply_rig_due_with_hook(data, fn(plan : RigDowngradePlan) -> Result[Unit, String] {
+    match box {
+      Some(b) => {
+        let reply : Channel[Result[Unit, String]] = Channel::new(1)
+        if !b.send(Request::RigDowngrade(plan.due_ws.join(","), plan.home_ws, plan.rig_only, plan.persons_json, reply)) {
+          return Err("sessions actor stopped")
+        }
+        wake()
+        match reply.recv_timeout(15000L) {
+          Ok(Some(r)) => r
+          _ => Err("rig downgrade actor reply timed out")
+        }
+      }
+      None => {
+        let persons = match base_codec::json_parse(plan.persons_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+        for ws in plan.due_ws {
+          clear_rig_grants_workspace(data, ws, field(persons, ws))?
+        }
+        Ok(())
+      }
+    }
+  })
+}

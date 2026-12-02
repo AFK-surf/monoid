@@ -18,8 +18,6 @@ pub struct LiveConnectConfig {
   pub feishu_app_id : String
   pub feishu_app_secret : String
   pub feishu_domain : String
-  pub comma_server : String
-  pub comma_token : String
   pub starts_on : Option[String]
   pub starts_on_stations : Option[Array[String]]
   pub starts_on_auto : Bool
@@ -58,7 +56,6 @@ pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
     let bind_prof = j_str(bind, "profile").trim()
     let slack = match base_codec::json_get(item, "slack") { Some(v) => v; None => base_codec::json_null() }
     let feishu = match base_codec::json_get(item, "feishu") { Some(v) => v; None => base_codec::json_null() }
-    let comma = match base_codec::json_get(item, "comma") { Some(v) => v; None => base_codec::json_null() }
     let auto_st = j_bool(item, "autoStation", false)
     let raw_sts : Array[String] = []
     match base_codec::json_get(item, "stations") {
@@ -91,8 +88,6 @@ pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
       feishu_app_id: j_str(feishu, "appId"),
       feishu_app_secret: j_str(feishu, "appSecret"),
       feishu_domain: j_str(feishu, "domain"),
-      comma_server: j_str(comma, "server"),
-      comma_token: j_str(comma, "token"),
       starts_on: starts_on,
       starts_on_stations: starts_on_stations,
       starts_on_auto: auto_st,
