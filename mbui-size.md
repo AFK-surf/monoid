@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b21d4e316](https://github.com/AFK-surf/monoid/commit/b21d4e3163ba6cc5eb31455c53f109526dd42a9e) fix(mbui): allow horizontal scrolling in file prev | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.29 | 123.95 | 142.97 |
 | [2db704c59](https://github.com/AFK-surf/monoid/commit/2db704c594ca89dc686b65793c92c039a3dc492c) fix(mesh): prevent local unix backlog ECONNREFUSED | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.29 | 123.95 | 142.97 |
 | [58c7d2f17](https://github.com/AFK-surf/monoid/commit/58c7d2f1748e23b2706d95e162439807169cb5ab) feat(pion/client-core): approve a new device face  | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.3 | 123.82 | 142.99 |
 | [7ae958ded](https://github.com/AFK-surf/monoid/commit/7ae958dede5e2157ca7f7a994ed8bfc11cb5c074) fix(ui): show the arrow in the window drag area (# | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.3 | 123.82 | 142.99 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3b4c90230](https://github.com/AFK-surf/monoid/commit/3b4c90230484c93c41bdbf61c312626643908453) fix(station): stop flipping an agy chat onto a dea | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
 | [b30f19710](https://github.com/AFK-surf/monoid/commit/b30f197100f5d231b4767e8925f669f0a7885406) feat(pion): STILLFAIL_UI=pion Android APK, link fl | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
 | [6e2520033](https://github.com/AFK-surf/monoid/commit/6e252003351dd9a4c3e7b7002308ba82c816b684) feat(pion/station-host): connects live channels, d | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
-| [514f590f7](https://github.com/AFK-surf/monoid/commit/514f590f715fe492deea1158cd2eb98491dc31a5) fix(ui/android): break Minikin sticky punctuation  | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b21d4e316](https://github.com/AFK-surf/monoid/commit/b21d4e3163ba6cc5eb31455c53f109526dd42a9e) fix(mbui): allow horizontal scrolling in file prev | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.02 |
 | [2db704c59](https://github.com/AFK-surf/monoid/commit/2db704c594ca89dc686b65793c92c039a3dc492c) fix(mesh): prevent local unix backlog ECONNREFUSED | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.03 |
 | [58c7d2f17](https://github.com/AFK-surf/monoid/commit/58c7d2f1748e23b2706d95e162439807169cb5ab) feat(pion/client-core): approve a new device face  | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.08 |
 | [7ae958ded](https://github.com/AFK-surf/monoid/commit/7ae958dede5e2157ca7f7a994ed8bfc11cb5c074) fix(ui): show the arrow in the window drag area (# | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.2 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3b4c90230](https://github.com/AFK-surf/monoid/commit/3b4c90230484c93c41bdbf61c312626643908453) fix(station): stop flipping an agy chat onto a dea | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.84 |
 | [b30f19710](https://github.com/AFK-surf/monoid/commit/b30f197100f5d231b4767e8925f669f0a7885406) feat(pion): STILLFAIL_UI=pion Android APK, link fl | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.84 |
 | [6e2520033](https://github.com/AFK-surf/monoid/commit/6e252003351dd9a4c3e7b7002308ba82c816b684) feat(pion/station-host): connects live channels, d | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.11 |
-| [514f590f7](https://github.com/AFK-surf/monoid/commit/514f590f715fe492deea1158cd2eb98491dc31a5) fix(ui/android): break Minikin sticky punctuation  | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.93 |
