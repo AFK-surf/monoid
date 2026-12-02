@@ -620,11 +620,10 @@ pub fn vault_ok(lock : LockView, prev : Option[form::Json], next : form::Json, c
     Some(_) => return Some("scope is workspace")
   }
   let deleted = is_true(field(v, "deleted"))
-  let has_rec_sign_pub = !(field(v, "recoverySignPub") is None)
   match field(v, "deleted") {
     Some(_) => {
       let has_rec = !(field(v, "recovery") is None)
-      if !deleted || keys.length() > 0 || has_rec || has_rec_sign_pub {
+      if !deleted || keys.length() > 0 || has_rec {
         return Some("a deleted vault is sealed to no one")
       }
     }
@@ -635,7 +634,13 @@ pub fn vault_ok(lock : LockView, prev : Option[form::Json], next : form::Json, c
       if is_workspace {
         return Some("only a personal vault carries recoverySignPub")
       }
-      if !ed25519_key(s) {
+      if s == "revoked" {
+        ()
+      } else if ed25519_key(s) {
+        if !deleted && (field(v, "recovery") is None) {
+          return Some("recoverySignPub requires recovery")
+        }
+      } else {
         return Some("recoverySignPub is an ed25519 key")
       }
     }
@@ -735,10 +740,19 @@ pub fn vault_ok(lock : LockView, prev : Option[form::Json], next : form::Json, c
         return Some("a deleted vault stays deleted")
       }
       if !deleted {
+        let next_has_rec = !(field(v, "recovery") is None)
         match text_of(field(prev, "recoverySignPub")) {
           Some(prev_rsp) => {
-            if !opt_str_eq(text_of(field(v, "recoverySignPub")), prev_rsp) {
-              return Some("recoverySignPub cannot be changed or removed")
+            if prev_rsp == "revoked" {
+              if !opt_str_eq(text_of(field(v, "recoverySignPub")), "revoked") {
+                return Some("revoked recoverySignPub cannot be restored")
+              }
+            } else if next_has_rec {
+              if !opt_str_eq(text_of(field(v, "recoverySignPub")), prev_rsp) {
+                return Some("recoverySignPub cannot be changed or removed")
+              }
+            } else if !opt_str_eq(text_of(field(v, "recoverySignPub")), "revoked") {
+              return Some("dropping recovery must mark recoverySignPub revoked")
             }
           }
           None => ()

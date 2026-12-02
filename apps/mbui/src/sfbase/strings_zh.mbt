@@ -3789,6 +3789,7 @@ let zh : Map[String, String] = {
   "web-pages.vault.recoveryLost": "这个个人密钥库目前没有可用的恢复码。请保留至少一台其他受信任设备，以便本机丢失时找回。",
   "web-pages.vault.recoverReplaced.body": "如果你保存了之前的 24 个恢复词，可将其重新绑定到当前设备并恢复其中的密钥。",
   "web-pages.vault.recoverReplaced.title": "发现旧受信任设备的个人密钥库",
+  "web-pages.vault.recoveredSanitized": "已恢复 {n} 个库；旧共享成员与可见列表已重置，如需共享请重新配置",
   "web-pages.vault.setupConfirm.action": "确认开启",
   "web-pages.vault.setupConfirm.body": "开启后仅已授权设备可解密，其他设备需在线批准后才能打开。",
   "web-pages.vault.setupConfirm.bodyExisting": "密钥库仅在已授权的设备上解密。尚未授权的其他设备需要由已授权设备在线批准后才能打开。",

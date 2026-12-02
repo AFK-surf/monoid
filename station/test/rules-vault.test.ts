@@ -298,13 +298,31 @@ test("rules/vault: recoverySignPub and recoverySig re-anchoring rules", () => {
   const wsWithRec = signRec({ ...v0, scope: "workspace" as const }, TAG.vault, aliceOld.signer);
   assert.equal(vaultOk(lockA, null, wsWithRec as any), "only a personal vault carries recoverySignPub");
 
-  // 1b. recoverySignPub immutability: once set, cannot be changed or removed on non-deleted updates.
+  // 1b. recoverySignPub coupling & terminal "revoked" transition:
+  // - non-deleted vault with ed25519 recoverySignPub requires recovery;
+  // - while recovery stays present, recoverySignPub cannot be changed or removed;
+  // - recoveryLost rekey dropping recovery MUST mark recoverySignPub: "revoked" (never silently drop to absent);
+  // - once recoverySignPub is "revoked", it is permanently terminal and cannot be restored or re-anchored.
   const { sig: _s0, ...v0Rest } = v0;
   const changedRsp = signRec({ ...v0Rest, seq: 1, recoverySignPub: wrongRecSign.pub, at: 1001 }, TAG.vault, aliceOld.signer);
   assert.equal(vaultOk(lockA, v0 as any, changedRsp as any), "recoverySignPub cannot be changed or removed");
   const { recoverySignPub: _dropRsp, ...v0NoRsp } = v0Rest;
   const removedRsp = signRec({ ...v0NoRsp, seq: 1, at: 1002 }, TAG.vault, aliceOld.signer);
   assert.equal(vaultOk(lockA, v0 as any, removedRsp as any), "recoverySignPub cannot be changed or removed");
+  const { recovery: _dropRec, ...v0NoRec } = v0Rest;
+  const rspWithoutRec = signRec({ ...v0NoRec, seq: 1, epoch: 1, at: 1003 }, TAG.vault, aliceOld.signer);
+  assert.equal(vaultOk(lockA, v0 as any, rspWithoutRec as any), "recoverySignPub requires recovery");
+  const { recovery: _dropRec2, recoverySignPub: _dropRsp2, ...v0NoRecOrRsp } = v0Rest;
+  const droppedBoth = signRec({ ...v0NoRecOrRsp, seq: 1, epoch: 1, at: 1004 }, TAG.vault, aliceOld.signer);
+  assert.equal(vaultOk(lockA, v0 as any, droppedBoth as any), "dropping recovery must mark recoverySignPub revoked");
+  const recoveryLostRevoked = signRec({ ...v0NoRecOrRsp, seq: 1, epoch: 1, recoverySignPub: "revoked", at: 1004 }, TAG.vault, aliceOld.signer);
+  assert.equal(vaultOk(lockA, v0 as any, recoveryLostRevoked as any), null);
+  const keepRevoked = signRec({ ...v0NoRecOrRsp, seq: 2, epoch: 1, recoverySignPub: "revoked", lasts: "hour" as const, at: 1005 }, TAG.vault, aliceOld.signer);
+  assert.equal(vaultOk(lockA, recoveryLostRevoked as any, keepRevoked as any), null);
+  const restoreRsp = signRec({ ...v0Rest, seq: 2, epoch: 1, recovery: "R".repeat(48), recoverySignPub: wrongRecSign.pub, at: 1006 }, TAG.vault, aliceOld.signer);
+  assert.equal(vaultOk(lockA, recoveryLostRevoked as any, restoreRsp as any), "revoked recoverySignPub cannot be restored");
+  const clearRevoked = signRec({ ...v0NoRecOrRsp, seq: 2, epoch: 1, at: 1007 }, TAG.vault, aliceOld.signer);
+  assert.equal(vaultOk(lockA, recoveryLostRevoked as any, clearRevoked as any), "revoked recoverySignPub cannot be restored");
 
   // 2. Valid persistent recoveryAnchor seq=1, epoch=1 signed by recoverySignPub and aliceNew under lockB accepted (direct + copy).
   const anchorB = signAnchor({ ws: WS, id: vid, owner: "alice", root: rootB, epoch: 1 }, recSign);
@@ -335,7 +353,7 @@ test("rules/vault: recoverySignPub and recoverySig re-anchoring rules", () => {
   assert.equal(vaultOk(lockB, v2 as any, v3Del as any, false), null);
   assert.equal(vaultOk(lockB, v0 as any, v3Del as any, true), null);
 
-  // 3. Negative checks: bad anchor shape, seq=0 non-copy, wrong key, anchor.epoch <= prev.epoch, tampered root, missing prev.recoverySignPub, deleted with recoverySignPub.
+  // 3. Negative checks: bad anchor shape, seq=0 non-copy, wrong key, anchor.epoch <= prev.epoch, mismatched root, missing prev.recoverySignPub.
   const badShape = signRec({ ...v1Base, recoveryAnchor: { root: rootB } }, TAG.vault, aliceNew.signer);
   assert.equal(vaultOk(lockB, v0 as any, badShape as any), "recoveryAnchor is {root, epoch, sig}");
 
@@ -348,8 +366,8 @@ test("rules/vault: recoverySignPub and recoverySig re-anchoring rules", () => {
   const v0Ep1 = signRec({ ...v0Rest, epoch: 1 }, TAG.vault, aliceOld.signer);
   assert.equal(vaultOk(lockB, v0Ep1 as any, v1 as any), "recovery re-anchoring takes a new epoch (a new vault key)");
 
-  const tamperedRoot = signRec({ ...v1Base, recoveryAnchor: { ...anchorB, root: rootEvil } }, TAG.vault, aliceNew.signer);
-  assert.equal(vaultOk(lockB, v0 as any, tamperedRoot as any), "the vault's recovery anchor signature is invalid");
+  const mismatchedRoot = signRec({ ...v1Base, recoveryAnchor: { ...anchorB, root: rootEvil } }, TAG.vault, aliceNew.signer);
+  assert.equal(vaultOk(lockB, v0 as any, mismatchedRoot as any), "the vault's recovery anchor signature is invalid");
 
   const v0NoRecPub = signRec({
     v: 1 as const, ws: WS, id: vid, seq: 0, owner: "alice", name: "Legacy", members: ["alice"], epoch: 0,
@@ -357,9 +375,10 @@ test("rules/vault: recoverySignPub and recoverySig re-anchoring rules", () => {
   }, TAG.vault, aliceOld.signer);
   assert.equal(vaultOk(lockB, v0NoRecPub as any, v1 as any), "previous vault has no recoverySignPub");
 
+  // 4. Rolling-compat tombstone: pre-6C-2 core delete() may carry recoverySignPub on deleted:true; accepted and ignored.
   const delWithRecPub = signRec({
     v: 1 as const, ws: WS, id: vid, seq: 1, owner: "alice", name: "Personal", members: ["alice"], epoch: 1,
     keys: [], deleted: true as const, recoverySignPub: recSign.pub, at: 2001,
   }, TAG.vault, aliceOld.signer);
-  assert.equal(vaultOk(lockA, v0 as any, delWithRecPub as any), "a deleted vault is sealed to no one");
+  assert.equal(vaultOk(lockA, v0 as any, delWithRecPub as any), null);
 });

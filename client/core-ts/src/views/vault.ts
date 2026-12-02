@@ -136,7 +136,8 @@ function isReplaceRecoveryCandidate(
     && v.owner === whoSub
     && v.members.includes(whoSub)
     && typeof v.recovery === "string"
-    && typeof v.recoverySignPub === "string";
+    && typeof v.recoverySignPub === "string"
+    && v.recoverySignPub.startsWith("ed25519:");
 }
 
 /// Current pinned personal-lock root genesis hash for `sub` outside safe mode, or null.
@@ -4990,7 +4991,7 @@ export class Vaults {
           ? recState?.pending.find((p) => p.vaultId === v.id)
           : undefined;
         const nextOwner = isWs && !members.includes(v.owner) ? who.sub : v.owner;
-        const { sig: _, recovery: _r, recoveryPub: _rp, recoveryEpoch: _re, ...rest } = v;
+        const { sig: _, recovery: _r, recoveryPub: _rp, recoveryEpoch: _re, recoverySignPub: _rsp, ...rest } = v;
         /// The version keyed anew, following `seq` under `epoch`.
         const made = (seq: number, epoch: number) => {
           const context = keyContext(self.ws, v.id, epoch);
@@ -5019,8 +5020,13 @@ export class Vaults {
                     recovery: sealedRecovery,
                     recoveryPub: recovery,
                     recoveryEpoch: epoch,
+                    ...(typeof v.recoverySignPub === "string" && v.recoverySignPub.startsWith("ed25519:")
+                      ? { recoverySignPub: v.recoverySignPub }
+                      : {}),
                   }
-                : {}),
+                : typeof v.recoverySignPub === "string"
+                  ? { recoverySignPub: "revoked" }
+                  : {}),
               at: nextVaultAt(inner, v),
             },
             TAG.vault,
@@ -7001,7 +7007,7 @@ export class Vaults {
               ? undefined
               : (opts?.recoverySignPub
                 ?? Object.values(curH.vaults).find(
-                  (ov) => !ov.deleted && ov.scope !== "workspace" && ov.owner === who.sub && ov.recoveryPub === recovery && typeof ov.recoverySignPub === "string" && curFit.vault(ov),
+                  (ov) => !ov.deleted && ov.scope !== "workspace" && ov.owner === who.sub && ov.recoveryPub === recovery && typeof ov.recoverySignPub === "string" && ov.recoverySignPub.startsWith("ed25519:") && curFit.vault(ov),
                 )?.recoverySignPub);
             const build = (subs: string[], sealedTo: Vouched[]) => {
               const sealedKeys: { cert: BoxCert; wrapped: string }[] = [];
@@ -7953,25 +7959,40 @@ export class Vaults {
         let reanchorAtBase = vaultsNow.reduce((m, x) => (x.owner === who.sub ? Math.max(m, x.at) : m), 0);
         let recovered = 0;
         let others = 0;
+        let sanitized = 0;
+        let incompleteRemaining = 0;
+        let rootMissing = false;
         // (one waiting to be keyed anew that this device would be keyed into: a version written, refused, said once the
         // others are done)
         let waited: Vault | null = null;
-        // Migrate every non-deleted earlier-epoch item under `committed.id` to `committed.epoch` using `extraOld` plus
-        // any persisted `before[committed.id]` versions whose `recovery` unseals with these 24 words. Preserves
-        // `it.listing` ONLY when `it` passes `item_ok_js` against a locally verified historical lock (`tookAs`); strips
-        // unverified station-supplied `listing` so a rogue station cannot widen `hosts`/`modes`/`lasts` on re-anchor.
+        // True only when `vault` is an already-re-anchored vault on `myRoot` with unfinished earlier-epoch items
+        // recorded in `before[vault.id]` for these same 24 recovery words. Normal non-reanchor recovery leaves
+        // unrelated earlier-epoch items (e.g. from member removals) to `carryOn` instead of failing.
+        const hasResumableReanchor = (vault: Vault): boolean => {
+          if (!vault.recoveryAnchor || myRoot === null || vault.recoveryAnchor.root !== myRoot) return false;
+          const beforeMap = held(inner, self.ws).before?.[vault.id];
+          if (!beforeMap) return false;
+          return Object.values(beforeMap).some(
+            (bv) => bv.epoch < vault.recoveryAnchor!.epoch && bv.recoverySignPub === recSign.pub,
+          );
+        };
+        // Migrate non-deleted earlier-epoch items (`it.epoch < maxEpoch`) under `committed.id` to `committed.epoch`
+        // using `extraOld` plus persisted `before[committed.id]` versions whose `recovery` unseals with these 24 words.
+        // Preserves `it.listing` ONLY when `it` passes `item_ok_js` against a locally verified historical lock
+        // (`tookAs`), discarding unverified station-supplied `listing` metadata on fresh-device re-anchor.
         const migrateEarlierItems = (
           committed: Vault,
           currentKey: Uint8Array,
           extraOld: Map<number, { vault: Vault; key: Uint8Array; verifiedLock: Checked | null }>,
           vCap: VaultCapability,
+          maxEpoch = committed.epoch,
         ): Effect.Effect<number, CoreError> =>
           Effect.gen(function* () {
             const oldEpochs = new Map(extraOld);
             const prevMap = held(inner, self.ws).before?.[committed.id] ?? {};
             for (const [epStr, bv] of Object.entries(prevMap)) {
               const ep = Number(epStr);
-              if (oldEpochs.has(ep) || !bv.recovery) continue;
+              if (ep >= maxEpoch || oldEpochs.has(ep) || !bv.recovery) continue;
               try {
                 const bKey = openSeal(priv, bv.recovery, keyContext(self.ws, committed.id, bv.epoch));
                 const bWas = tookAs(inner, self.ws, bv);
@@ -7982,7 +8003,7 @@ export class Vaults {
               }
             }
             const pending = Object.values(items(inner, self.ws, committed.id)).filter(
-              (it) => !it.deleted && it.epoch < committed.epoch,
+              (it) => !it.deleted && it.epoch < maxEpoch,
             );
             let failed = 0;
             for (const it of pending) {
@@ -8163,7 +8184,8 @@ export class Vaults {
             if (putRes._tag === "Success") {
               committed = putRes.success;
             } else if (putRes.failure.code === "vault_recovery_root_missing") {
-              return yield* fail("vault_recovery_root_missing", t("core-misc.vault.recoveryRootMissing"));
+              rootMissing = true;
+              continue;
             } else if (putRes.failure.code === "vault_conflict" && host !== "") {
               yield* Effect.ignore(readStationChecked(inner, `${self.ws}/${host}`, { force: true }), { log: "Unhandled", message: "vault re-read after reanchor conflict" });
               const cur = held(inner, self.ws).vaults[v.id];
@@ -8190,8 +8212,10 @@ export class Vaults {
             ]);
             const failed = yield* migrateEarlierItems(committed, committedKey, extraOld, vCap);
             if (failed > 0) {
-              return yield* fail("vault_recovery_incomplete", t("core-misc.vault.recoveryIncomplete", { n: failed }));
+              incompleteRemaining += failed;
+              continue;
             }
+            if (!verifiedPrev) sanitized++;
             recovered++;
             continue;
           }
@@ -8209,15 +8233,21 @@ export class Vaults {
               yield* recordVaultRecovery(inner, who.sub, self.ws, v.id, recoveryPubNow, true);
               inner.runner.fork(self.#flushPendingRecoveryCert(who.sub, recoveryPubNow, v.id));
             }
-            // Resume any unmigrated earlier-epoch items left behind by an interrupted re-anchor or crash.
-            const hasBefore = Object.keys(held(inner, self.ws).before?.[v.id] ?? {}).length > 0;
-            const hasEarlier = hasBefore || underEarlier(inner, self.ws, v).length > 0;
-            if (hasEarlier) {
+            // Resume only unfinished items from an interrupted re-anchor on `myRoot` matching these 24 words.
+            if (hasResumableReanchor(v)) {
               const host = hostOf(inner, self.ws, v.id);
-              if (host !== "") yield* readItems(inner, `${self.ws}/${host}`, v.id);
-              const failed = yield* migrateEarlierItems(v, key, new Map(), vCap);
+              const readRes = host !== "" ? yield* Effect.result(readItems(inner, `${self.ws}/${host}`, v.id)) : null;
+              if (readRes !== null && readRes._tag === "Failure") {
+                const pendingCount = Object.values(items(inner, self.ws, v.id)).filter(
+                  (it) => !it.deleted && it.epoch < v.recoveryAnchor!.epoch,
+                ).length;
+                incompleteRemaining += Math.max(1, pendingCount);
+                continue;
+              }
+              const failed = yield* migrateEarlierItems(v, key, new Map(), vCap, v.recoveryAnchor!.epoch);
               if (failed > 0) {
-                return yield* fail("vault_recovery_incomplete", t("core-misc.vault.recoveryIncomplete", { n: failed }));
+                incompleteRemaining += failed;
+                continue;
               }
             }
             recovered++;
@@ -8261,19 +8291,32 @@ export class Vaults {
             // in-flight stale `BoxCert` on a station is superseded at `at > stale.at`.
             inner.runner.fork(self.#flushPendingRecoveryCert(who.sub, recoveryPubNow, v.id));
           }
-          const hasBefore = Object.keys(held(inner, self.ws).before?.[updated.id] ?? {}).length > 0;
-          if (hasBefore || underEarlier(inner, self.ws, updated).length > 0) {
+          if (hasResumableReanchor(updated)) {
             const host = hostOf(inner, self.ws, updated.id);
-            if (host !== "") yield* readItems(inner, `${self.ws}/${host}`, updated.id);
-            const failed = yield* migrateEarlierItems(updated, key, new Map(), vCap);
+            const readRes = host !== "" ? yield* Effect.result(readItems(inner, `${self.ws}/${host}`, updated.id)) : null;
+            if (readRes !== null && readRes._tag === "Failure") {
+              const pendingCount = Object.values(items(inner, self.ws, updated.id)).filter(
+                (it) => !it.deleted && it.epoch < updated.recoveryAnchor!.epoch,
+              ).length;
+              incompleteRemaining += Math.max(1, pendingCount);
+              continue;
+            }
+            const failed = yield* migrateEarlierItems(updated, key, new Map(), vCap, updated.recoveryAnchor!.epoch);
             if (failed > 0) {
-              return yield* fail("vault_recovery_incomplete", t("core-misc.vault.recoveryIncomplete", { n: failed }));
+              incompleteRemaining += failed;
+              continue;
             }
           }
           recovered++;
         }
+        if (incompleteRemaining > 0) {
+          return yield* fail("vault_recovery_incomplete", t("core-misc.vault.recoveryIncomplete", { n: incompleteRemaining }));
+        }
+        if (rootMissing) {
+          return yield* fail("vault_recovery_root_missing", t("core-misc.vault.recoveryRootMissing"));
+        }
         if (waited !== null) return yield* Effect.fail(waitingError(inner, self.ws, waited));
-        return { recovered, others };
+        return { recovered, others, ...(sanitized > 0 ? { sanitized } : {}) };
       } finally {
         entropy.fill(0);
         priv.fill(0);

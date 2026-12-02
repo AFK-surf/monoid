@@ -7,7 +7,7 @@
 //    `recoveryAnchor`, switches station to root B, migrates all items, and allows `D_new` to open every secret;
 // 2) Offline lagging station `st2` catches up via `?copy=1` AFTER subsequent `setLasts` updates on `st1` (never needing
 //    the original seq=1 record) and switches to root B;
-// 3) Malicious station tampering with unverified `v.members` / `v.name` / `v.lasts` / `it.listing` is neutralized on fresh
+// 3) Unverified station overrides of `v.members` / `v.name` / `v.lasts` / `it.listing` are neutralized on fresh
 //    `D_new` (sanitized to single-owner, `lasts: "once"`, `listing: undefined`, while AEAD `Plain` secret survives intact);
 // 4) Interrupted/failed item migration fails with `vault_recovery_incomplete` (never falsely claiming success) and resumes
 //    cleanly on retry with the same 24 words even after a full Core restart (using persisted `before[id][prevEpoch]`);
@@ -96,8 +96,8 @@ function makeRealNodeStation(ws: string, sub: string) {
     chains: (w) => getChains(w),
   });
 
-  let tamperGetVaults: ((vs: Vault[]) => Vault[]) | null = null;
-  let tamperGetItems: ((its: Item[]) => Item[]) | null = null;
+  let overrideGetVaults: ((vs: Vault[]) => Vault[]) | null = null;
+  let overrideGetItems: ((its: Item[]) => Item[]) | null = null;
   let failPutItemOnce: ((it: Item) => boolean) | null = null;
 
   const callRoute = async (method: string, pathWithQuery: string, bodyBytes?: Uint8Array, device = ""): Promise<{ status: number; body: string }> => {
@@ -135,13 +135,13 @@ function makeRealNodeStation(ws: string, sub: string) {
       }
       const res = await callRoute(req.method, urlPath, req.body ?? undefined, device);
       let outBody = res.body;
-      if (res.status === 200 && req.method === "GET" && urlPath === "/vault/vaults" && tamperGetVaults !== null) {
+      if (res.status === 200 && req.method === "GET" && urlPath === "/vault/vaults" && overrideGetVaults !== null) {
         const parsed = JSON.parse(outBody) as { vaults: Vault[] };
-        outBody = JSON.stringify({ vaults: tamperGetVaults(parsed.vaults) });
+        outBody = JSON.stringify({ vaults: overrideGetVaults(parsed.vaults) });
       }
-      if (res.status === 200 && req.method === "GET" && urlPath.startsWith("/vault/items") && tamperGetItems !== null) {
+      if (res.status === 200 && req.method === "GET" && urlPath.startsWith("/vault/items") && overrideGetItems !== null) {
         const parsed = JSON.parse(outBody) as { items: Item[] };
-        outBody = JSON.stringify({ items: tamperGetItems(parsed.items) });
+        outBody = JSON.stringify({ items: overrideGetItems(parsed.items) });
       }
       return { status: res.status, headers: [["content-type", "application/json"]], body: utf8(outBody) };
     })();
@@ -158,9 +158,9 @@ function makeRealNodeStation(ws: string, sub: string) {
     },
     callRoute,
     handler,
-    setTamper(vFn: ((vs: Vault[]) => Vault[]) | null, iFn: ((its: Item[]) => Item[]) | null) {
-      tamperGetVaults = vFn;
-      tamperGetItems = iFn;
+    setOverride(vFn: ((vs: Vault[]) => Vault[]) | null, iFn: ((its: Item[]) => Item[]) | null) {
+      overrideGetVaults = vFn;
+      overrideGetItems = iFn;
     },
     setFailPutItemOnce(fn: ((it: Item) => boolean) | null) {
       failPutItemOnce = fn;
@@ -330,12 +330,12 @@ test("Wave 6C-2 E2E (real Node stations): replace -> UI flag -> missing root -> 
     assert.equal(missingRoot.error?.code, "vault_recovery_root_missing");
     assert.equal(st1.getLock().persons.get(sub), rootA.genesis);
 
-    // 3. Deliver root B to st1, simulate rogue station tampering unverified v.members/name/lasts & it.listing,
+    // 3. Deliver root B to st1, simulate altered unverified v.members/name/lasts & it.listing,
     //    and inject a transient PUT /vault/items error on item #2 to verify BOTH sanitization & crash resumption!
     st1.addChain(rootB.genesis, rootB.entries);
-    st1.setTamper(
-      (vs) => vs.map((v) => v.epoch === 0 ? { ...v, name: "EVIL_NAME", members: [sub, "eve"], lasts: "chat" } : v),
-      (its) => its.map((it) => it.epoch === 0 ? { ...it, listing: { name: "Evil", kind: "token", modes: ["env", "proxy"], hosts: ["*"], env: "ALL" } } : it),
+    st1.setOverride(
+      (vs) => vs.map((v) => v.epoch === 0 ? { ...v, name: "ALT_NAME", members: [sub, "eve"], lasts: "chat" } : v),
+      (its) => its.map((it) => it.epoch === 0 ? { ...it, listing: { name: "Alt", kind: "token", modes: ["env", "proxy"], hosts: ["*"], env: "ALL" } } : it),
     );
     let failedItem2Once = false;
     st1.setFailPutItemOnce((it) => {
@@ -349,7 +349,7 @@ test("Wave 6C-2 E2E (real Node stations): replace -> UI flag -> missing root -> 
 
     const incomplete = await dNew.askRaw("vault.recover", { words });
     assert.equal(incomplete.error?.code, "vault_recovery_incomplete");
-    st1.setTamper(null, null);
+    st1.setOverride(null, null);
     st1.setFailPutItemOnce(null);
 
     // Vault re-anchored cleanly AND sanitized all unverified station-supplied metadata!
@@ -363,7 +363,7 @@ test("Wave 6C-2 E2E (real Node stations): replace -> UI flag -> missing root -> 
     assert.equal(v1.recoveryAnchor?.epoch, 1);
     const migrated1 = st1.vaults.items("ws", vaultId).find((i) => i.id === itemId1)!;
     assert.equal(migrated1.epoch, 1);
-    assert.equal(migrated1.listing, undefined, "unverified tampered item listing must be stripped");
+    assert.equal(migrated1.listing, undefined, "unverified altered item listing must be stripped");
     const stuck2 = st1.vaults.items("ws", vaultId).find((i) => i.id === itemId2)!;
     assert.equal(stuck2.epoch, 0);
 
@@ -479,8 +479,12 @@ test("Wave 6C-2 E2E (Astra P1-6): concurrent dual-station recovery from same pre
   try {
     await dev1.sync();
     await dev2.sync();
-    await dev1.ask("vault.recover", { words });
-    await dev2.ask("vault.recover", { words });
+    const r1 = await dev1.ask("vault.recover", { words });
+    assert.equal(r1.recovered, 1);
+    assert.equal(r1.sanitized, 1, "fresh-device unverified re-anchor must report sanitized: 1");
+    const r2 = await dev2.ask("vault.recover", { words });
+    assert.equal(r2.recovered, 1);
+    assert.equal(r2.sanitized, 1);
 
     const vSt1 = st1.vaults.vault("ws", vaultId)!;
     const vSt2 = st2.vaults.vault("ws", vaultId)!;
@@ -500,5 +504,97 @@ test("Wave 6C-2 E2E (Astra P1-6): concurrent dual-station recovery from same pre
   } finally {
     dev1.s.core.close();
     dev2.s.core.close();
+  }
+});
+
+test("Wave 6C-2 E2E (Opus R2 P1-A): normal same-root 24-word recovery succeeds when an earlier-epoch item exists and does not interrupt remaining vaults", async () => {
+  const sub = "alice";
+  const email = "alice@example.com";
+  const dev1Id = edKey(fill(61)).hex;
+  const dev1SignerSeed = fill(62);
+  const dev1PersonalSeed = fill(63);
+  const dev2Id = edKey(fill(64)).hex;
+  const dev2SignerSeed = fill(65);
+  const dev2PersonalSeed = fill(66);
+
+  // Build one personal chain containing BOTH dev1 and dev2 under the SAME root (normal paired device, no replace).
+  const root1 = makePersonalChain(sub, dev1Id, dev1PersonalSeed, edKey(dev1SignerSeed).id, 1000);
+  const pk1 = edKey(dev1PersonalSeed);
+  const pk2 = edKey(dev2PersonalSeed);
+  const e2Body = next(`person:${sub}`, { seq: 0, hash: root1.genesis, genesis: root1.genesis }, 1010, "device", {
+    key: pk2.id, id: dev2Id, label: "alice-dev2", sign_key: edKey(dev2SignerSeed).id,
+  });
+  const e2Hash = entryHash(e2Body);
+  const e2: Entry = {
+    ...e2Body,
+    sig: { key: pk1.id, alg: "Ed25519", sig: pk1.signBytes(new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...unhex(e2Hash)])) },
+  };
+  const sameRootChain = [root1.entries[0]!, e2];
+
+  const st1 = makeRealNodeStation("ws", sub);
+  st1.addChain(root1.genesis, sameRootChain);
+
+  const d1 = await bootDevice({
+    sub, email, devId: dev1Id, signerSeed: dev1SignerSeed, personalSeed: dev1PersonalSeed, chain: sameRootChain, st: st1,
+  });
+  let words = "";
+  let v1Id = "";
+  let v2Id = "";
+  try {
+    await d1.sync();
+    const setupRes = await d1.ask("vault.setup");
+    v1Id = setupRes.made;
+    words = setupRes.words;
+    await d1.ask("vault.putItem", {
+      vault: v1Id,
+      plain: { kind: "token", name: "Earlier Epoch Item", fields: { value: "old_epoch_secret" }, domains: [], notes: "" },
+    });
+    const created2 = await d1.ask("vault.create", { name: "Second Personal" });
+    v2Id = created2.id;
+
+    // Advance v1 to epoch 1 on st1 (simulating a prior rekey whose old epoch-0 item has not been carried over yet).
+    const v1Cur = st1.vaults.vault("ws", v1Id)!;
+    const { sig: _sv, ...v1Rest } = v1Cur;
+    const recPub = recoveryPair(fromWords(words)).pub;
+    const newDek = fill(0x91);
+    const d1Cert = v1Cur.keys[0]!.cert;
+    const { sealWith, sign } = await import("../src/vault/crypto.ts");
+    const { TAG } = await import("../src/vault/crypto.ts");
+    const d1SignerKey = edKey(dev1SignerSeed);
+    const v1Ep1 = sign(
+      {
+        ...v1Rest,
+        seq: v1Cur.seq + 1,
+        epoch: 1,
+        keys: [{ cert: d1Cert, wrapped: sealWith(d1Cert.box, newDek, keyContext("ws", v1Id, 1), fill(0x92)) }],
+        recovery: sealWith(recPub, newDek, keyContext("ws", v1Id, 1), fill(0x93)),
+        recoveryPub: recPub,
+        recoveryEpoch: 1,
+        at: v1Cur.at + 10,
+      },
+      TAG.vault,
+      d1SignerKey,
+    );
+    assert.equal((await st1.callRoute("PUT", "/vault/vaults", utf8(JSON.stringify(v1Ep1)), dev1Id)).status, 200);
+  } finally {
+    d1.s.core.close();
+  }
+
+  // Dev2 (fresh paired device on SAME root) publishes its box cert and runs normal `vault.recover(words)`:
+  // must NOT fail with `vault_recovery_incomplete` even though v1 still holds an epoch-0 item!
+  const d2 = await bootDevice({
+    sub, email, devId: dev2Id, signerSeed: dev2SignerSeed, personalSeed: dev2PersonalSeed, chain: sameRootChain, st: st1,
+  });
+  try {
+    await d2.sync();
+    await d2.ask("vault.setup");
+    await d2.sync();
+    const res = await d2.ask("vault.recover", { words });
+    assert.equal(res.recovered, 2, "both personal vaults must recover without failing on uncarried epoch-0 item");
+    assert.equal(res.sanitized, undefined, "normal same-root recovery must not report sanitized");
+    assert.equal(st1.vaults.vault("ws", v1Id)!.keys.some((k) => k.cert.device === dev2Id), true);
+    assert.equal(st1.vaults.vault("ws", v2Id)!.keys.some((k) => k.cert.device === dev2Id), true);
+  } finally {
+    d2.s.core.close();
   }
 });

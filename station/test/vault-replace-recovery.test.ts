@@ -307,7 +307,8 @@ test("Wave 6C-2: chosen() uses recoveryAnchor.root to disambiguate chains sharin
   const v1OnA: Vault = signed({
     v: 1 as const, ws: WS, id: V1, seq: 1, owner: "alice", name: "Personal", members: ["alice"], epoch: 1,
     keys: [{ cert: certA, wrapped: sealWith(boxB, fill(0x66), keyContext(WS, V1, 1), fill(0x83)) }],
-    recoverySignPub: recSign.pub, recoveryAnchor: anchorB, at: 2100,
+    recovery: sealWith(recBox.pub, fill(0x66), keyContext(WS, V1, 1), fill(0x85)),
+    recoveryPub: recBox.pub, recoveryEpoch: 1, recoverySignPub: recSign.pub, recoveryAnchor: anchorB, at: 2100,
   }, TAG.vault, sharedSigner);
   assert.equal((await stOnlyA.call("PUT", "/vault/vaults", v1OnA)).status, 409);
 
@@ -316,7 +317,8 @@ test("Wave 6C-2: chosen() uses recoveryAnchor.root to disambiguate chains sharin
   const v1OnB: Vault = signed({
     v: 1 as const, ws: WS, id: V1, seq: 1, owner: "alice", name: "Personal", members: ["alice"], epoch: 1,
     keys: [{ cert: certB, wrapped: sealWith(boxB, fill(0x66), keyContext(WS, V1, 1), fill(0x84)) }],
-    recoverySignPub: recSign.pub, recoveryAnchor: anchorB, at: 2100,
+    recovery: sealWith(recBox.pub, fill(0x66), keyContext(WS, V1, 1), fill(0x86)),
+    recoveryPub: recBox.pub, recoveryEpoch: 1, recoverySignPub: recSign.pub, recoveryAnchor: anchorB, at: 2100,
   }, TAG.vault, sharedSigner);
   assert.equal((await stOnlyA.call("PUT", "/vault/vaults", v1OnB)).status, 200);
   assert.equal(stOnlyA.getLock(WS).persons.get("alice"), rootB.genesis);

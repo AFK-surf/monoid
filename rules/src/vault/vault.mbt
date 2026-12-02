@@ -438,15 +438,20 @@ pub fn vault_ok(lock : LockView, prev : Json?, next : Json, copy : Bool, c : &Cr
     Some(_) => return Some("scope is workspace")
   }
   let deleted = field(v, "deleted") is Some(True)
-  if field(v, "deleted") is Some(_) && (!deleted || keys.length() > 0 || field(v, "recovery") is Some(_) || field(v, "recoverySignPub") is Some(_)) {
+  if field(v, "deleted") is Some(_) && (!deleted || keys.length() > 0 || field(v, "recovery") is Some(_)) {
     return Some("a deleted vault is sealed to no one")
   }
   if field(v, "recoverySignPub") is Some(rsp) {
     if is_workspace {
       return Some("only a personal vault carries recoverySignPub")
     }
-    if !(rsp is String(s) && ed25519_key(s)) {
-      return Some("recoverySignPub is an ed25519 key")
+    match rsp {
+      String(s) if s == "revoked" => ()
+      String(s) if ed25519_key(s) =>
+        if !deleted && field(v, "recovery") is None {
+          return Some("recoverySignPub requires recovery")
+        }
+      _ => return Some("recoverySignPub is an ed25519 key")
     }
   }
   let seq = num(field(v, "seq"))
@@ -506,8 +511,18 @@ pub fn vault_ok(lock : LockView, prev : Json?, next : Json, copy : Bool, c : &Cr
         return Some("a deleted vault stays deleted")
       }
       if !deleted {
-        if text_of(field(p, "recoverySignPub")) is Some(prev_rsp) && text_of(field(v, "recoverySignPub")) != Some(prev_rsp) {
-          return Some("recoverySignPub cannot be changed or removed")
+        if text_of(field(p, "recoverySignPub")) is Some(prev_rsp) {
+          if prev_rsp == "revoked" {
+            if text_of(field(v, "recoverySignPub")) != Some("revoked") {
+              return Some("revoked recoverySignPub cannot be restored")
+            }
+          } else if field(v, "recovery") is Some(_) {
+            if text_of(field(v, "recoverySignPub")) != Some(prev_rsp) {
+              return Some("recoverySignPub cannot be changed or removed")
+            }
+          } else if text_of(field(v, "recoverySignPub")) != Some("revoked") {
+            return Some("dropping recovery must mark recoverySignPub revoked")
+          }
         }
       }
       let held_epoch = num(field(p, "epoch")).to_int64()
