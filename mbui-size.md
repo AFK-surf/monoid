@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [22159b60b](https://github.com/AFK-surf/monoid/commit/22159b60b7efb677bd5cc802b9c93fa006ba5abe) perf(ui): specialize ride_put, eliminate per-node  | 3.07 | 4.2 | 17.89 | 31.82 |  | 35.68 | 72.42 | 123.75 | 125.7 |
 | [ea2c8d351](https://github.com/AFK-surf/monoid/commit/ea2c8d351f45be31271be6f431a9fcd7f4e1a51d) fix(profiles): hide the status dot on disabled row | 3.06 | 4.2 | 17.88 | 31.82 |  | 35.66 | 72.37 | 123.95 | 118.15 |
 | [3878e3507](https://github.com/AFK-surf/monoid/commit/3878e35070832c49c001d2cdfd83c8cea359a40d) fix(core,mbui): show three-hop chain in station di | 3.07 | 4.2 | 17.88 | 31.82 |  | 35.66 | 72.37 | 124.19 | 118.36 |
 | [44bb0f36d](https://github.com/AFK-surf/monoid/commit/44bb0f36d5ba383c5b21feff9b60ed349a6e05b4) fix(mbui): stack version change and show station i | 3.07 | 4.2 | 17.88 | 31.82 |  | 35.66 | 72.37 | 124.19 | 118.36 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [119eefa9d](https://github.com/AFK-surf/monoid/commit/119eefa9d49623c0dc1cd0222918ad2f48b92e36) fix(ui,mbui): use update icon instead of download  | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 123.75 | 223.48 |
 | [3618c8731](https://github.com/AFK-surf/monoid/commit/3618c8731bb8e64474a1dc32be23199b67569d89) fix(mbui): unify iPhone Duo bottom bar settings an | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 123.75 | 223.48 |
 | [3ea4754c0](https://github.com/AFK-surf/monoid/commit/3ea4754c04b54a9f6773529375968070b216ec15) feat(usage): roll workload window to current bucke | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 123.83 | 144.47 |
-| [695cfc2b1](https://github.com/AFK-surf/monoid/commit/695cfc2b16c5fd6f545ae2ccbb229981e63628f6) fix(core): verify missing lock signer on personal- | 3.06 | 4.19 | 17.83 | 40.49 | 63.15 | 35.6 | 72.39 | 123.9 | 145.3 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [22159b60b](https://github.com/AFK-surf/monoid/commit/22159b60b7efb677bd5cc802b9c93fa006ba5abe) perf(ui): specialize ride_put, eliminate per-node  | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.92 |
 | [ea2c8d351](https://github.com/AFK-surf/monoid/commit/ea2c8d351f45be31271be6f431a9fcd7f4e1a51d) fix(profiles): hide the status dot on disabled row | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.07 |
 | [3878e3507](https://github.com/AFK-surf/monoid/commit/3878e35070832c49c001d2cdfd83c8cea359a40d) fix(core,mbui): show three-hop chain in station di | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.02 |
 | [44bb0f36d](https://github.com/AFK-surf/monoid/commit/44bb0f36d5ba383c5b21feff9b60ed349a6e05b4) fix(mbui): stack version change and show station i | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.18 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [119eefa9d](https://github.com/AFK-surf/monoid/commit/119eefa9d49623c0dc1cd0222918ad2f48b92e36) fix(ui,mbui): use update icon instead of download  | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.29 |
 | [3618c8731](https://github.com/AFK-surf/monoid/commit/3618c8731bb8e64474a1dc32be23199b67569d89) fix(mbui): unify iPhone Duo bottom bar settings an | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.02 |
 | [3ea4754c0](https://github.com/AFK-surf/monoid/commit/3ea4754c04b54a9f6773529375968070b216ec15) feat(usage): roll workload window to current bucke | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.21 |
-| [695cfc2b1](https://github.com/AFK-surf/monoid/commit/695cfc2b16c5fd6f545ae2ccbb229981e63628f6) fix(core): verify missing lock signer on personal- | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.18 |
