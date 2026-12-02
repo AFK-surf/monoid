@@ -298,55 +298,55 @@ fn station_move_to_node(
   @sf.group_node(b, fn(g) {
     // (made again only as there comes to be an action at its end or none: which it is, the action alone)
     g.pick(fn() { main() != "" }, fn(r, acts) {
-      @sf.link_row_opens_node(
+      @sf.row_box_node(
         r,
         fn() { @sf.t("web-pages.stations.move.to") },
-        fn(at) {
-          // (none to choose while a turn runs: its chevron absent, a press nothing)
-          guard !(field(@signals.untracked(v), "moving") is Some(Object(_))) else { return }
-          let marks = @signals.untracked(fn() {
-            let (topic, params) = @sfbase.station_rows_ask(@sfbase.workspace_of(address))
-            @sfbase.stations_of((core.topic)(topic, params).get().value)
-          })
-          let all = @signals.untracked(targets).map(fn(x) {
-            let id = text(Some(x), "station")
-            // (a station's id here, its address its workspace's and that: topics.ts #moveShown)
-            let there = @sfbase.workspace_of(address) + "/" + id
-            let (emoji, icon) = @sfbase.station_mark_in(marks, there)
-            @sfbase.station_choice(
-              id,
-              text(Some(x), "name"),
-              emoji,
-              icon,
-              address=there,
-              note=text(Some(x), "why"),
-              value=text(Some(x), "free"),
-              disabled=!move_target_can(x),
-            )
-          })
-          guard !all.is_empty() else { return }
-          @sf.pick("", all, @signals.untracked(to), fn(id) { @settings.move_target_set(core, address, id) }, from=Node(at), along=End)
-        },
-        value=fn() { if targets().is_empty() { @sf.t("web-pages.stations.move.none") } else { name() } },
-        // (a chevron after its name while there is a station to choose, before the action at its end)
-        chevron=false,
-        tail=fn(e) { station_move_chevron(e, fn() { "chevron-right" }) },
-        tail_shown=fn() { !targets().is_empty() && !(field(v(), "moving") is Some(Object(_))) },
-        control?=if acts {
-          Some(fn(c : @view.View) {
-            c.pick(main, fn(a, what) {
-              if what == "remove" {
-                @sf.button_node(a, fn() { @sf.t("web-pages.stations.retire.remove") }, remove, tone=Primary) |> ignore
-              } else {
-                @sf.button_node(a, fn() { @sf.t("web-pages.stations.move.all") }, fn() {
-                  station_move_all_confirm(core, address, @signals.untracked(v), false)
-                }, tone=Primary)
-                |> ignore
-              }
+        opener=fn(at) {
+          @sf.menu_drag_button(at, count=fn() { if field(v(), "moving") is Some(Object(_)) { 0 } else { targets().length() } }, search=true) |> ignore
+          fn() {
+            // (none to choose while a turn runs: its chevron absent, a press nothing)
+            guard !(field(@signals.untracked(v), "moving") is Some(Object(_))) else { return }
+            let marks = @signals.untracked(fn() {
+              let (topic, params) = @sfbase.station_rows_ask(@sfbase.workspace_of(address))
+              @sfbase.stations_of((core.topic)(topic, params).get().value)
             })
-          })
-        } else {
-          None
+            let all = @signals.untracked(targets).map(fn(x) {
+              let id = text(Some(x), "station")
+              // (a station's id here, its address its workspace's and that: topics.ts #moveShown)
+              let there = @sfbase.workspace_of(address) + "/" + id
+              let (emoji, icon) = @sfbase.station_mark_in(marks, there)
+              @sfbase.station_choice(
+                id,
+                text(Some(x), "name"),
+                emoji,
+                icon,
+                address=there,
+                note=text(Some(x), "why"),
+                value=text(Some(x), "free"),
+                disabled=!move_target_can(x),
+              )
+            })
+            guard !all.is_empty() else { return }
+            @sf.pick("", all, @signals.untracked(to), fn(id) { @settings.move_target_set(core, address, id) }, from=Node(at), along=End)
+          }
+        },
+        fn(s) {
+          s.value(fn() { if targets().is_empty() { @sf.t("web-pages.stations.move.none") } else { name() } })
+          s.tail(fn(e) { station_move_chevron(e, fn() { "chevron-right" }) }, shown=fn() { !targets().is_empty() && !(field(v(), "moving") is Some(Object(_))) })
+          if acts {
+            s.control(fn(c : @view.View) {
+              c.pick(main, fn(a, what) {
+                if what == "remove" {
+                  @sf.button_node(a, fn() { @sf.t("web-pages.stations.retire.remove") }, remove, tone=Primary) |> ignore
+                } else {
+                  @sf.button_node(a, fn() { @sf.t("web-pages.stations.move.all") }, fn() {
+                    station_move_all_confirm(core, address, @signals.untracked(v), false)
+                  }, tone=Primary)
+                  |> ignore
+                }
+              })
+            })
+          }
         },
       )
     })
