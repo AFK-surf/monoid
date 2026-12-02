@@ -1389,7 +1389,7 @@ function unpack(tgz: string, part: string, target: Target, k: string, from: stri
 /// next place asked. The CI Macs' route to the store stalls now and then, and a stall waited out to the download's
 /// 300 s cut the stable release's jobs at their limit (43458373814, 43460534865, 2026-11-13: four stalls of 177-303 s
 /// in one night, the same part from GitHub's release in 4 s); a part sent at all comes far faster than this.
-const STALLED_MS = 15_000;
+const STALLED_MS = Number(process.env.STILLFAIL_NATIVE_STALLED_MS ?? 15_000);
 /// A download still coming slower than this after SLOW_AFTER_MS is given up on as a stall is, and the next place asked.
 /// The CI Mac's direct route to the store (STILLFAIL_DIRECT_DNS) trickled for 300 s and broke off, part after part, while
 /// the usual route sent the same part in 20 s (mini1, Publish stable 43616763857, 2026-11-15: four attempts of the
@@ -1549,9 +1549,10 @@ async function download(part: string, target: Target, k: string): Promise<string
   const places: [string, boolean][] = [[`${STORE}/${name}`, true]];
   if (process.env.STILLFAIL_DIRECT_DNS) places.push([`${STORE}/${name}`, false]);
   places.push([releaseUrl, false]);
-  // One try of a place: its bytes, "next" (its answer, or a stall: the next place asked) or "again" (5xx, 429,
-  // a connection or a stream broken off: this place asked again, ATTEMPTS in all)
-  const once = async (at: string, direct: boolean): Promise<Buffer | "next" | "again"> => {
+  // One try of a place: its bytes, "next" (a hard 4xx answer: the next place asked), "stalled" (timed out or too slow:
+  // the next place asked first, then retried if every fallback misses), or "again" (5xx, 429, a connection or a stream
+  // broken off: this place asked again, ATTEMPTS in all).
+  const once = async (at: string, direct: boolean): Promise<Buffer | "next" | "again" | "stalled"> => {
     let answered = false;
     // (given up on once nothing came for STALLED_MS, the connection's or a byte's, or once it still comes slower than
     // SLOWEST_BYTES_PER_S after SLOW_AFTER_MS, and the next place asked)
@@ -1594,13 +1595,15 @@ async function download(part: string, target: Target, k: string): Promise<string
       if (at === releaseUrl) release.failed = true;
       const cause = (e as Error & { cause?: Error }).cause?.message;
       log(`${part} ${target}: ${answered ? `${at} broke off while sending it` : `could not reach ${new URL(at).host}`} (${(e as Error).message}${cause ? `: ${cause}` : ""})`);
-      return stalledOut(e) ? "next" : "again";
+      return stalledOut(e) ? "stalled" : "again";
     } finally { clearTimeout(timer); clearInterval(slow); }
   };
+  const stalledPlaces: [string, boolean, number][] = [];
   places: for (const [at, direct] of places) {
     for (let n = 1; ; n++) {
       const tried = await once(at, direct);
       if (Buffer.isBuffer(tried)) { bytes = tried; url = at; break places; }
+      if (tried === "stalled") { stalledPlaces.push([at, direct, n]); break; }
       if (tried === "next" || n >= ATTEMPTS) break;
       await pause(RETRY_MS * n);
     }
@@ -1611,6 +1614,19 @@ async function download(part: string, target: Target, k: string): Promise<string
   if (!bytes && (release.failed || (release.notFound && Boolean(process.env.STILLFAIL_NATIVE_INBOX)))) {
     const fromApi = await releaseThroughApi(name);
     if (fromApi !== null) { bytes = fromApi.bytes; url = fromApi.url; }
+  }
+  // If every fallback missed (e.g. Mac natives live only in the store and the GitHub release answers 404), retry any
+  // place that stalled on the first pass up to ATTEMPTS tries in all rather than declaring the part unbuilt after one
+  // transient stall (station-host-macos 46858444575).
+  if (!bytes && stalledPlaces.length > 0) {
+    retryStalled: for (const [at, direct, used] of stalledPlaces) {
+      for (let n = used + 1; n <= ATTEMPTS; n++) {
+        await pause(RETRY_MS * (n - 1));
+        const tried = await once(at, direct);
+        if (Buffer.isBuffer(tried)) { bytes = tried; url = at; break retryStalled; }
+        if (tried === "next") break;
+      }
+    }
   }
   if (!bytes) return null;
   const tgz = join(tmpdir(), `${name}.${process.pid}`);
