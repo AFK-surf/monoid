@@ -738,25 +738,31 @@ fn vault_lasts_row_node(g : @view.View, core : Core, ws : () -> String, mine : (
     }
   }
   let on = fn() { [("workspace", ws()), ("vault", id())] }
-  @sf.link_row_opens_node(
+  @sf.row_box_node(
     g,
     fn() { @sf.t("web-pages.vault.lasts.title") },
-    fn(row) {
-      let (was, vault) = @signals.untracked(fn() { (now(), id()) })
-      @sf.pick(
-        @sf.t("web-pages.vault.lasts.title"),
-        vault_scopes.map(fn(s) { @sf.choice(s, @sf.t("web-pages.vault.lasts." + s), note=@sf.t("web-pages.vault.lasts." + s + "Detail")) }),
-        was,
-        fn(picked) {
-          if picked != was {
-            vault_act(core, @signals.untracked(ws), "setLasts", [("vault", str(vault)), ("lasts", str(picked))], @sf.t("web-pages.vault.lasts.what"))
-          }
-        },
-        from=Node(row),
-      )
+    opener=fn(row) {
+      @sf.menu_drag_button(row, count=fn() { vault_scopes.length() }, search=true) |> ignore
+      fn() {
+        let (was, vault) = @signals.untracked(fn() { (now(), id()) })
+        @sf.pick(
+          @sf.t("web-pages.vault.lasts.title"),
+          vault_scopes.map(fn(s) { @sf.choice(s, @sf.t("web-pages.vault.lasts." + s), note=@sf.t("web-pages.vault.lasts." + s + "Detail")) }),
+          was,
+          fn(picked) {
+            if picked != was {
+              vault_act(core, @signals.untracked(ws), "setLasts", [("vault", str(vault)), ("lasts", str(picked))], @sf.t("web-pages.vault.lasts.what"))
+            }
+          },
+          from=Node(row),
+        )
+      }
     },
-    note=fn() { @sf.t("web-pages.vault.lasts." + now()) },
-    tail=fn(t) { doing_mark_node(t, fn() { is_doing(core, ["vault.setLasts"], on()) }, fn() { failed_of(core, ["vault.setLasts"], on()) }) },
+    fn(s) {
+      s.note(fn() { @sf.t("web-pages.vault.lasts." + now()) })
+      s.tail(fn(t) { doing_mark_node(t, fn() { is_doing(core, ["vault.setLasts"], on()) }, fn() { failed_of(core, ["vault.setLasts"], on()) }) })
+      s.chevron()
+    },
   )
 }
 
