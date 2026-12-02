@@ -72,12 +72,11 @@ fn ClientCore::links_workspace(self : ClientCore, prefs : base_codec::Json, ws :
   last.length() == 0 || last == ws
 }
 
-/// The stations this core keeps a link to now, in the order the account's `/v1/me` lists its workspaces and
-/// each workspace's view lists its stations: none while no account is signed in or its session ended, none
-/// of a workspace this device may not read (revoked, being purged, pending deletion), and none whose id is no
-/// endpoint id.
-pub fn ClientCore::autodial_targets(self : ClientCore) -> Array[AutodialTarget] {
-  let out : Array[AutodialTarget] = []
+/// The workspaces whose stations this core links now (`link.ts` `Links.reconcile`), in the order the
+/// account's `/v1/me` lists them: none while no account is signed in or its session ended, none this device
+/// may not read (revoked, being purged), and only the one in view where the device follows only it.
+pub fn ClientCore::linked_workspaces(self : ClientCore) -> Array[String] {
+  let out : Array[String] = []
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return out
   }
@@ -85,31 +84,64 @@ pub fn ClientCore::autodial_targets(self : ClientCore) -> Array[AutodialTarget] 
     Some(j) => j
     None => return out
   }
-  let relays = json_strs(me, "relay_urls")
   let prefs = match store::get_device_prefs(self.db) {
     sql::SqlResult::Ok(p) => p
     sql::SqlResult::Err(_) => base_codec::json_obj([])
   }
-  let ws_ids : Array[String] = []
   match base_codec::json_get(me, "workspaces") {
     Some(base_codec::Json::Arr(xs)) => {
       for i in 0..<xs.length() {
         match base_codec::json_get(xs[i], "id") {
-          Some(base_codec::Json::Str(id)) => if id.length() > 0 && !ws_ids.contains(id) { ws_ids.push(id) }
+          Some(base_codec::Json::Str(ws)) =>
+          if ws.length() > 0 &&
+          !out.contains(ws) &&
+          self.can_read_workspace(ws) &&
+          !self.membership.is_revoked(ws) &&
+          !self.membership.has_pending_purge(ws) &&
+          self.links_workspace(prefs, ws) {
+            out.push(ws)
+          }
           _ => ()
         }
       }
     }
     _ => ()
   }
+  out
+}
+
+/// The mesh's relays as the account's `/v1/me` names them (`relay_urls`, else `relays`, else one
+/// `relay_url`: `cloud_api.pion` `parse_cloud_me_strict`, `core.ts` relays).
+fn me_relays(me : base_codec::Json) -> Array[String] {
+  let urls = json_strs(me, "relay_urls")
+  if urls.length() > 0 {
+    return urls
+  }
+  let relays = json_strs(me, "relays")
+  if relays.length() > 0 {
+    return relays
+  }
+  match base_codec::json_get(me, "relay_url") {
+    Some(base_codec::Json::Str(r)) => if r.length() > 0 { [r] } else { [] }
+    _ => []
+  }
+}
+
+/// The stations this core keeps a link to now: each station the cached view (`/v1/workspaces/<ws>`, whose
+/// `stations` lists them; `/v1/me` only counts them) of each `linked_workspaces` lists, in its order, whose
+/// id is an endpoint id.
+pub fn ClientCore::autodial_targets(self : ClientCore) -> Array[AutodialTarget] {
+  let out : Array[AutodialTarget] = []
+  let ws_ids = self.linked_workspaces()
+  if ws_ids.length() == 0 {
+    return out
+  }
+  let relays = match account_doc_json(self.db, "me") {
+    Some(me) => me_relays(me)
+    None => []
+  }
   for wi in 0..<ws_ids.length() {
     let ws = ws_ids[wi]
-    if !self.can_read_workspace(ws) || self.membership.is_revoked(ws) || self.membership.has_pending_purge(ws) {
-      continue
-    }
-    if !self.links_workspace(prefs, ws) {
-      continue
-    }
     let view = match store::get_workspace(self.db, ws) {
       sql::SqlResult::Ok(Some(row)) =>
       match base_codec::json_parse(row.json) {

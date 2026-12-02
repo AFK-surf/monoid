@@ -176,6 +176,7 @@ fn finish_verified_auth_complete_k(
             rebind_cloud_for_account(sess, eff_origin, new_stored.sub, session_id, new_stored.access)
             let _ = attach_loopback_transport(sess)
             reattach_desired_mesh_stations(sess)
+            let _ = reconcile_station_autodial(sess)
             if sess.desired_live_sync && (sess.mesh_transports.keys().length() > 0 || is_loopback_http_url(sess.origin)) {
               sess.live_sync_enabled = true
               sess.core.start()

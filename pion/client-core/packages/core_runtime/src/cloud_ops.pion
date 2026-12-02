@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "effect"
+import "i18n"
 import "protocol"
 import "sync"
 
@@ -23,11 +24,25 @@ fn stored_access_of(sess : RuntimeSession, sub : String) -> Option[(String, Int6
   None
 }
 
+/// A refreshed token of account `sub`, or why there is none as `accounts.ts` `#refresh` says it: the session
+/// ended (`signed_out`, `session_expired` with the account's email), another sign-in took it (`signed_out`), or
+/// the refresh did not get through (`host`).
 fn refreshed_token_k(sess : RuntimeSession, sub : String, k : (Result[String, protocol::CoreError]) -> Unit) -> Unit {
-  runtime_refresh_account_token(sess, sub, fn(res : Result[String, String]) -> Unit {
-    match res {
-      Ok(access) => k(Ok(access))
-      Err(msg) => k(Err(protocol::CoreError::{ code: "auth_error", message: msg }))
+  let lang = sess_lang(sess)
+  runtime_refresh_account_outcome(sess, sub, fn(outcome : sync::AccountRefreshOutcome) -> Unit {
+    match outcome {
+      sync::AccountRefreshOutcome::Ok(access, _) => k(Ok(access))
+      sync::AccountRefreshOutcome::InvalidSession(_, _, _) => {
+        let mut email = ""
+        for i in 0..<sess.core.auth_store.accounts.length() {
+          if sess.core.auth_store.accounts[i].sub == sub {
+            email = sess.core.auth_store.accounts[i].email
+          }
+        }
+        k(Err(protocol::CoreError::{ code: "signed_out", message: i18n::tr(lang, "core-logic.accounts.session_expired", [("email", email)]) }))
+      }
+      sync::AccountRefreshOutcome::Stale(_) => k(Err(sync::signed_out_error(lang)))
+      sync::AccountRefreshOutcome::Transient(msg) => k(Err(sync::host_failure(lang, msg)))
     }
   })
 }
@@ -47,7 +62,7 @@ fn runtime_cloud_op_k(
     None => sess.origin
   }
   if origin.length() == 0 {
-    k(Err(protocol::CoreError::{ code: "bad_params", message: "missing cloud origin" }))
+    k(Err(sync::host_failure(lang, "missing cloud origin")))
     return
   }
   let req_gen = sess.session_gen
@@ -150,7 +165,13 @@ fn reread_after_write_k(
   done : () -> Unit,
 ) -> Unit {
   let first = sync::cloud_op_rereads(sub, method, path, answer, fn(ws : String) -> String { workspace_owner_of(sess, ws) })
+  let req_gen = sess.session_gen
   let then_workspaces = fn() -> Unit {
+    // (a session stopped or switched meanwhile reads nothing more)
+    if sess.stopped || sess.session_gen != req_gen || sess.core.membership.is_session_invalidated() {
+      done()
+      return
+    }
     // (asked again after `/v1/me`: a workspace made or joined is the account's once it lists it)
     let plan = sync::cloud_op_rereads(sub, method, path, answer, fn(ws : String) -> String { workspace_owner_of(sess, ws) })
     let left = [plan.workspaces.length()]
@@ -197,6 +218,7 @@ fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit) -> Unit {
             emit_topic_refresh(sess, "stations")
             emit_topic_refresh(sess, "chats")
             let _ = reconcile_station_autodial(sess)
+            read_linked_workspaces(sess)
           }
           Err(msg) => if msg == "reentrant_membership_commit" {
             schedule_deferred_me_reconcile(sess, cs)

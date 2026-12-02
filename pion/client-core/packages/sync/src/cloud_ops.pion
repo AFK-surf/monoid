@@ -173,6 +173,11 @@ pub fn cloud_op_k(
       Ok(token) => send(token, false, fn(first : Result[base_codec::Json, protocol::CoreError]) -> Unit {
         match first {
           Err(e) => if e.code == "__retry_401" {
+            // (a session that ended meanwhile asks for no new token)
+            if !(auth.still_current)() {
+              k(Err(stale))
+              return
+            }
             (auth.refresh_k)(fn(fresh : Result[String, protocol::CoreError]) -> Unit {
               match fresh {
                 Err(re) => k(Err(re))

@@ -153,7 +153,6 @@ fn start_runtime(dir : String, origin : String) -> Int {
     None => ()
   }
   g_session[0] = Some(sess)
-  forget_autodialed()
   // `secure.*` (src/secure.pion): values kept under `<dir>/secure` (or the system's store), answered on this thread.
   if !secure_open(dir) {
     log_runtime_warn("secure.* unavailable: data directory not named")
@@ -664,6 +663,7 @@ fn startup_dir_sync_retry_step(
       let _ = attach_loopback_transport(sess)
       let _ = sess.core.auth.bump_all()
       emit_account_switch_refresh(sess)
+      let _ = reconcile_station_autodial(sess)
       fk(effect::Exit::Succeeded(()))
     })
   })

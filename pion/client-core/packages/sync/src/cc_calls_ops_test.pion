@@ -54,6 +54,7 @@ fn ops_core(rt : effect::Runtime, sim_db : SimAccountDb, st : HeldStation) -> Cl
     sql::SqlResult::Err(_) => panic("sql open failed")
   }
   let core = ClientCore::new(OPS_WS, OPS_WS + "/st1", rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
   core.auth_store.register_account(views::StoredAccount::{
     sub: "u-alice",
     email: "lin@example.com",
@@ -153,7 +154,7 @@ test "cloud op: refused without a session, for an account not held, without an e
   let mut asked = 0
   let wire = "{\"id\":21,\"call\":\"workspace.removeMember\",\"params\":{\"account\":\"u-alice\",\"workspace\":\"" + OPS_WS + "\",\"member\":\"u-bob\"}}"
   // No executor wired (headless): said so.
-  match core.handle_wire(wire) {
+  match core.handle_wire("{\"id\":20,\"call\":\"workspace.rename\",\"params\":{\"account\":\"u-alice\",\"workspace\":\"" + OPS_WS + "\",\"name\":\"X\"}}") {
     Some((txt, _)) => debug_assert(txt.contains("cloud_transport_required"), "no executor: " + txt)
     None => debug_assert(false, "expected an answer")
   }
@@ -558,4 +559,150 @@ test "autodial targets: the cloud's stations of each readable workspace, endpoin
   // Signed out: none.
   core.membership.set_unauthenticated(true)
   debug_assert(core.autodial_targets().length() == 0, "none signed out")
+}
+
+test "cloud op: a roster change goes only for the mounted account in a workspace known out of safe mode" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.auth_store.register_account(views::StoredAccount::{
+    sub: "u-other",
+    email: "other@example.com",
+    name: "Other",
+    picture: "",
+    access: "acc-2",
+    refresh: "ref-2",
+    access_expires: 0L,
+  })
+  let asked : Array[String] = []
+  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, _b : Option[base_codec::Json], _k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    asked.push(sub + " " + m + " " + p)
+  })
+  let remove = fn(id : Int, account : String) -> Option[String] {
+    match core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"workspace.removeMember\",\"params\":{\"account\":\"" + account + "\",\"workspace\":\"" + OPS_WS + "\",\"member\":\"u-bob\"}}") {
+      Some((txt, _)) => Some(txt)
+      None => None
+    }
+  }
+  let refused = fn(r : Option[String]) -> Bool {
+    match r {
+      Some(t) => t.contains("lock_not_signer")
+      None => false
+    }
+  }
+  // 1. No view of the workspace held: refused.
+  debug_assert(refused(remove(51, "u-alice")), "no view: refused")
+  // 2. A partial view (no `members` list, as `/v1/me` summarizes it): refused.
+  sim_db.workspaces.set(OPS_WS, ("{\"id\":\"" + OPS_WS + "\",\"stations\":1,\"members\":1}", None))
+  debug_assert(refused(remove(52, "u-alice")), "partial view: refused")
+  // 3. An unreadable view: refused.
+  sim_db.workspaces.set(OPS_WS, ("{not json", None))
+  debug_assert(refused(remove(53, "u-alice")), "unreadable view: refused")
+  // 4. The whole view, not locked, no lock kept: it goes.
+  sim_db.workspaces.set(OPS_WS, ("{\"id\":\"" + OPS_WS + "\",\"members\":[],\"stations\":[]}", None))
+  debug_assert(remove(54, "u-alice").is_none(), "whole unlocked view: sent")
+  // 5. The same as another account the core holds (whose lock and view it does not): refused.
+  debug_assert(refused(remove(55, "u-other")), "another account: refused")
+  // 6. The cloud saying `locked`: refused.
+  sim_db.workspaces.set(OPS_WS, ("{\"id\":\"" + OPS_WS + "\",\"locked\":true,\"members\":[],\"stations\":[]}", None))
+  debug_assert(refused(remove(56, "u-alice")), "locked: refused")
+  debug_assert(asked == ["u-alice DELETE /v1/workspaces/" + OPS_WS + "/members/u-bob"], "only the one allowed went out")
+  // A rename as the other account is no roster change: it goes.
+  let _ = core.handle_wire("{\"id\":57,\"call\":\"workspace.rename\",\"params\":{\"account\":\"u-other\",\"workspace\":\"" + OPS_WS + "\",\"name\":\"N\"}}")
+  debug_assert(asked.length() == 2 && asked[1].starts_with("u-other PATCH"), "rename as another account sent")
+}
+
+test "station read: permissions confirmed again while a read was out answer auth_confirm_pending" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  let station = OPS_WS + "/st1"
+  let _ = core.handle_wire("{\"id\":61,\"call\":\"job.get\",\"params\":{\"station\":\"" + station + "\",\"id\":\"j\"}}")
+  let _ = rt.run_ready()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, 2L, 2L)
+  st.answer(200, "{\"job\":{\"secret\":1}}")
+  let _ = rt.run_ready()
+  let f = frame_of(ops_frames(core), 61)
+  debug_assert(err_code(f) == "auth_confirm_pending", "pending mid-flight: " + err_code(f))
+  match f {
+    Some(j) => debug_assert(!base_codec::json_stringify(j).contains("secret"), "nothing of the answer leaks")
+    None => ()
+  }
+}
+
+test "cloud_op_k: a session that ended before the 401's refresh asks for no new token" {
+  let rt = effect::Runtime::new()
+  let pending : Array[(Int64, String, base_codec::Json)] = []
+  let sh = ops_shell(rt, pending)
+  let refreshes = [0]
+  let current = [true]
+  let auth = CloudOpAuth::{
+    token_k: fn(k : (Result[String, protocol::CoreError]) -> Unit) -> Unit { k(Ok("tok-old")) },
+    refresh_k: fn(k : (Result[String, protocol::CoreError]) -> Unit) -> Unit {
+      refreshes[0] = refreshes[0] + 1
+      k(Ok("tok-new"))
+    },
+    still_current: fn() -> Bool { current[0] },
+  }
+  let got : Array[Result[base_codec::Json, protocol::CoreError]] = []
+  let _ = rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cloud_op_k(sh, "https://cloud.example", "zh", "DELETE", "/v1/me/picture", None, auth, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      got.push(r)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  current[0] = false
+  http_answer(sh, pending[0].0, 401, "{}")
+  let _ = rt.run_ready()
+  debug_assert(refreshes[0] == 0 && pending.length() == 1, "no refresh, no second request")
+  match got[0] {
+    Err(e) => debug_assert(e.code == "session_invalidated", "session_invalidated")
+    Ok(_) => debug_assert(false, "expected session_invalidated")
+  }
+}
+
+test "autodial: from a /v1/me that only counts stations, the workspace's view lists them to dial" {
+  let rt = effect::Runtime::new()
+  let (sim, db) = make_sim_db(rt)
+  let ws = OPS_WS
+  let core = ClientCore::new(ws, ws + "/st-1", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  // 1. `/v1/me` names the workspace and counts its stations (`stations: 1`): nothing to dial yet, the
+  //    workspace is one whose view the runtime reads next (`linked_workspaces`).
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(ws, "Core", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => debug_assert(false, "me committed")
+  }
+  debug_assert(core.linked_workspaces() == [ws], "the workspace whose view is read next")
+  debug_assert(core.autodial_targets().length() == 0, "a count of stations dials nothing")
+  // 2. Its view (`/v1/workspaces/<ws>`) lists the station: it is dialled at its endpoint id.
+  match core.commit_cloud_workspace(mt_make_ws(ws, "Core", "owner", [OPS_ST_ID, "st-legacy"]), req_seq=2L) {
+    Ok(true) => ()
+    _ => debug_assert(false, "workspace committed")
+  }
+  let t = core.autodial_targets()
+  debug_assert(t.length() == 1 && t[0].address == ws + "/" + OPS_ST_ID && t[0].peer_id == OPS_ST_ID, "the view's station dialled")
+  // 3. Taken out of the workspace by the next `/v1/me`: nothing to read, nothing to dial.
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", []), req_seq=3L) {
+    Ok(_) => ()
+    Err(e) => debug_assert(false, "me committed: " + e)
+  }
+  debug_assert(core.linked_workspaces().length() == 0 && core.autodial_targets().length() == 0, "left: none")
+  let _ = sim.ran.length()
+}
+
+test "autodial: the mesh's relays from /v1/me relay_urls, else relays, else relay_url" {
+  let with = fn(raw : String) -> Array[String] {
+    match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => me_relays(j)
+      base_codec::JsonParseResult::Err(_) => []
+    }
+  }
+  debug_assert(with("{\"relay_urls\":[\"https://a\"],\"relays\":[\"https://b\"]}") == ["https://a"], "relay_urls first")
+  debug_assert(with("{\"relays\":[\"https://b\"],\"relay_url\":\"https://c\"}") == ["https://b"], "relays next")
+  debug_assert(with("{\"relay_url\":\"https://c\"}") == ["https://c"], "relay_url last")
+  debug_assert(with("{}").length() == 0, "none")
 }

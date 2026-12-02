@@ -1,38 +1,42 @@
-// Stations linked as the cloud lists them (`client/core-ts/src/station/link.ts` `Links.reconcile`): after each
-// `/v1/me` or `/v1/workspaces/<ws>` commit, at start from the cached lists, and as workspaces are dropped,
-// every station of `sess.core.autodial_targets()` not linked yet is dialled once over the mesh, and every
-// station this dialled that is no longer listed (taken out, its workspace left or revoked) is let go.
-// Stations a host connected itself (`station.connect`) are never let go here. Off on a loopback test cloud
-// (no mesh there) and while `g_autodial_on` says so.
+// Stations linked as the cloud lists them (`client/core-ts/src/station/link.ts` `Links.reconcile`). A
+// `/v1/me` names the account's workspaces but only counts their stations, so each linked workspace's view
+// (`/v1/workspaces/<ws>`) is read after it (`sync/cloud.ts` `refreshAccount`); after each such commit, at
+// start from the cached lists, after a sign-in, and as `prefs.otherWorkspaces` or the workspace in view
+// changes, every station of `sess.core.autodial_targets()` not linked yet is dialled once over the mesh, one
+// dialled with other ways than it now has is dialled again, and every station this dialled that is no longer
+// listed (taken out, its workspace left or revoked) is let go. What this dialled is `sess.autodialed`;
+// stations a host connected itself (`station.connect`, `sess.desired_mesh_stations`) are never let go here.
+// Off on a loopback test cloud (no mesh there).
 
 import "base_codec"
 import "effect"
 import "sql"
 import "store"
 
-/// Whether stations are dialled as the cloud lists them (tests turn it off).
-let g_autodial_on : Array[Bool] = [true]
-
-/// The addresses this dialled itself, by the session generation it dialled them in.
-let g_autodialed : Array[Map[String, Int64]] = [Map::new()]
-
 fn autodial_enabled(sess : RuntimeSession) -> Bool {
-  g_autodial_on[0] && !sess.stopped && !is_loopback_http_url(sess.origin)
+  !sess.stopped && !is_loopback_http_url(sess.origin)
 }
 
-/// The addresses this dialled itself (`station.connect`'s are not among them).
-fn autodialed_addresses() -> Array[String] {
-  g_autodialed[0].keys()
-}
-
-/// Forget what this dialled (a session stopped, or its account let go): its links were closed with it.
-fn forget_autodialed() -> Unit {
-  g_autodialed[0].clear()
+/// What a station is dialled with: its endpoint id, the mesh's relays, the workspace's own relays and the
+/// ways it turned off. A link dialled with other ways is dialled again.
+fn autodial_sig(peer : String, relays : Array[String], theirs : Array[String], off : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(peer)
+  let parts = [relays, theirs, off]
+  for i in 0..<parts.length() {
+    sb.write_string("\n")
+    for j in 0..<parts[i].length() {
+      if j > 0 {
+        sb.write_string(" ")
+      }
+      sb.write_string(parts[i][j])
+    }
+  }
+  sb.to_string()
 }
 
 fn let_go_autodialed(sess : RuntimeSession, addr : String) -> Unit {
-  g_autodialed[0].remove(addr)
-  sess.desired_mesh_stations.remove(addr)
+  sess.autodialed.remove(addr)
   match sess.mesh_transports.get(addr) {
     Some(ctrl) => {
       sess.core.detach_station_transport(addr)
@@ -43,17 +47,9 @@ fn let_go_autodialed(sess : RuntimeSession, addr : String) -> Unit {
   }
 }
 
-/// Link every station the cloud lists that is not linked yet, and let go of those this linked that it no
-/// longer lists. Returns how many it dialled.
+/// Link every station the cloud lists that is not linked yet (again where its ways changed), and let go of
+/// those this linked that it no longer lists. Returns how many it dialled.
 fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
-  // (what an earlier session dialled went with it: its transports were closed on stop or switch)
-  let stale = autodialed_addresses()
-  for i in 0..<stale.length() {
-    match g_autodialed[0].get(stale[i]) {
-      Some(g) => if g != sess.session_gen { g_autodialed[0].remove(stale[i]) }
-      None => ()
-    }
-  }
   if !autodial_enabled(sess) {
     return 0
   }
@@ -62,7 +58,7 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
   for i in 0..<targets.length() {
     wanted.set(targets[i].address, true)
   }
-  let mine = autodialed_addresses()
+  let mine = sess.autodialed.keys()
   for i in 0..<mine.length() {
     if wanted.get(mine[i]).is_none() {
       let_go_autodialed(sess, mine[i])
@@ -71,23 +67,23 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
   let mut dialled = 0
   for i in 0..<targets.length() {
     let t = targets[i]
-    if sess.mesh_transports.get(t.address).is_some() {
-      continue
-    }
     let canon = match sess.core.membership.bind_station_checked(t.workspace, t.address) {
       Ok(c) => c
       Err(_) => continue
     }
-    if sess.mesh_transports.get(canon).is_some() {
+    // (one a host connected itself stays as the host made it)
+    if sess.desired_mesh_stations.get(canon).is_some() {
       continue
     }
-    sess.desired_mesh_stations.set(canon, DesiredMeshStation::{
-      workspace: t.workspace,
-      peer_id: t.peer_id,
-      relays: t.relays,
-    })
+    let (theirs, off) = workspace_ways(sess, t.workspace)
+    let sig = autodial_sig(t.peer_id, t.relays, theirs, off)
+    match (sess.mesh_transports.get(canon), sess.autodialed.get(canon)) {
+      (Some(_), Some(was)) => if was == sig { continue } else { let_go_autodialed(sess, canon) }
+      (Some(_), None) => continue
+      _ => ()
+    }
     runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays)
-    g_autodialed[0].set(canon, sess.session_gen)
+    sess.autodialed.set(canon, sig)
     dialled += 1
   }
   if dialled > 0 {
@@ -100,6 +96,28 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
     let _ = drain_and_emit(sess)
   }
   dialled
+}
+
+/// Read each linked workspace's view after a `/v1/me` (`sync/cloud.ts` `refreshAccount`): one read a
+/// workspace at a time, each commit linking its stations (`runtime_reread_workspace_k`).
+fn read_linked_workspaces(sess : RuntimeSession) -> Unit {
+  if sess.stopped || sess.cloud.is_none() {
+    return
+  }
+  let ids = sess.core.linked_workspaces()
+  for i in 0..<ids.length() {
+    let ws = ids[i]
+    if sess.ws_detail_inflight.get(ws).is_some() {
+      continue
+    }
+    sess.ws_detail_inflight.set(ws, true)
+    let _ = sess.core.rt.fork_quiet_named("cloud-workspace:" + ws, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      runtime_reread_workspace_k(sess, ws, fn() -> Unit {
+        sess.ws_detail_inflight.remove(ws)
+        fk(effect::Exit::Succeeded(()))
+      })
+    })
+  }
 }
 
 /// A workspace's own relays and the ways it turned off, as its cloud view keeps them (`sync/cloud.ts`

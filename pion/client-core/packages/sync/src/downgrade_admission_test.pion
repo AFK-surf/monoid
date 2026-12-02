@@ -660,10 +660,10 @@ test "2B-2.4: Real MeshStationTransport admission (initial, exchange_k, reconnec
         } else if full.contains("/threads/7/entries") {
           req_entries_count += 1
           stream_resp.set(sid, "{\"status\":200,\"headers\":{}}\n{\"last\":1,\"entries\":[{\"thread\":7,\"n\":1,\"ts\":1700000009000,\"body\":\"post-downgrade\"}]}")
-        } else if full.contains("\"/chats") {
+        } else if full.contains("\"/admin/api/chats") {
           req_chats_count += 1
           stream_resp.set(sid, "{\"status\":200,\"headers\":{}}\n{\"chats\":[],\"entries\":[]}")
-        } else if full.contains("\"/events") {
+        } else if full.contains("\"/admin/api/events") {
           req_events_count += 1
           stream_resp.set(sid, "{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream\"}}\nid: ev-live\nevent: chat-shared\ndata: {\"id\":\"c-live\",\"station\":\"" + DA_ST1 + "\",\"thread\":8,\"title\":\"Live\"}\n\n")
         } else {
@@ -1565,9 +1565,9 @@ fn make_r4_mesh_harness(reject_lock_initially : Bool) -> R4MeshHarness {
           let prev = match stream_req_buf.get(sid) { Some(p) => p; None => "" }
           let full = prev + payload
           stream_req_buf.set(sid, full)
-          if full.contains("\"/events") {
+          if full.contains("\"/admin/api/events") {
             stream_resp.set(sid, "{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream\"}}\n: ok\n\n")
-          } else if full.contains("\"/chats\"") {
+          } else if full.contains("\"/admin/api/chats\"") {
             stream_resp.set(sid, "{\"status\":200,\"headers\":{}}\n[{\"id\":\"c-r4\",\"session\":\"sess-r4\",\"station\":\"" + DA_ST1 + "\",\"thread\":7,\"title\":\"R4 Live Chat\",\"lastActive\":1700000020000}]")
           } else {
             stream_resp.set(sid, "{\"status\":200,\"headers\":{}}\n[]")

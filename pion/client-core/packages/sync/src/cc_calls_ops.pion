@@ -34,12 +34,15 @@ fn ClientCore::reply_later(self : ClientCore, ev : protocol::CoreEvent) -> Unit 
   self.emit_wire_out(j, bytes=b)
 }
 
-/// Whether workspace `ws` is in safe mode as this device knows it (`views/lock.ts` `safeMode`): the lock held
-/// here when it holds one (on unless its chain was turned off), failing closed when the lock kept here could
-/// not be read or verified; the cloud's view saying `locked` only when no lock is held.
-pub fn ClientCore::workspace_in_safe_mode(self : ClientCore, ws : String) -> Bool {
-  if ws.length() == 0 {
-    return false
+/// Whether a roster change of workspace `ws` as account `sub` is refused (`execute.ts` `hooks.roster` /
+/// `added` / `enrolled`, which sign it into the workspace's lock first): unless it is the mounted account's
+/// and its workspace is known out of safe mode, failing closed. Out of safe mode means: the lock held here
+/// (when one is) turned off, else none kept here and the cloud's whole view (`members` listed) not saying
+/// `locked`. A lock that could not be read or verified, a view missing, unreadable or partial, or another
+/// account (whose lock and view this core does not hold) refuse it.
+pub fn ClientCore::roster_change_refused(self : ClientCore, sub : String, ws : String) -> Bool {
+  if ws.length() == 0 || sub != self.membership.effective_sub() {
+    return true
   }
   let (corrupt, state, kept) = if ws == self.workspace {
     let kept = self.lock_kept_entries_for(ws).length()
@@ -60,21 +63,26 @@ pub fn ClientCore::workspace_in_safe_mode(self : ClientCore, ws : String) -> Boo
   match store::get_workspace(self.db, ws) {
     sql::SqlResult::Ok(Some(row)) =>
     match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) =>
-      match base_codec::json_get(j, "locked") {
-        Some(base_codec::Json::Bool(true)) => true
-        _ => false
+      base_codec::JsonParseResult::Ok(j) => {
+        match base_codec::json_get(j, "members") {
+          Some(base_codec::Json::Arr(_)) => ()
+          _ => return true
+        }
+        match base_codec::json_get(j, "locked") {
+          Some(base_codec::Json::Bool(false)) | None => false
+          _ => true
+        }
       }
-      base_codec::JsonParseResult::Err(_) => false
+      base_codec::JsonParseResult::Err(_) => true
     }
-    _ => false
+    _ => true
   }
 }
 
 /// Answer a cloud operation (`ops.ts` `OpTarget::Cloud`) as account `sub` through the host's executor.
 /// Refused at once when no account is signed in, when the account is not one this core holds, when no
-/// executor is wired (headless tests), or when it changes a safe-mode workspace's roster, which the lock
-/// must sign first (`execute.ts` `hooks.roster` / `added` / `enrolled`) and this core cannot sign yet.
+/// executor is wired (headless tests), or when it changes a roster `roster_change_refused` refuses: the lock
+/// must sign it first (`execute.ts` `hooks.roster` / `added` / `enrolled`) and this core cannot sign yet.
 fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, req : OpRequest, sub : String) -> Option[protocol::CoreEvent] {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return Some(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
@@ -90,7 +98,7 @@ fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, 
     return Some(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
   }
   match cloud_op_lock_workspace(req.method, req.path) {
-    Some(ws) => if self.workspace_in_safe_mode(ws) {
+    Some(ws) => if self.roster_change_refused(sub, ws) {
       return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
         code: "lock_not_signer",
         message: i18n::tr(self.lang, "core-misc.lock.notSigner"),
@@ -217,7 +225,13 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
   }
   let finish = fn(ex : effect::Exit[HttpReply], fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if !still_readable() {
-      self.reply_later(protocol::CoreEvent::Err(id, self.gate_err()))
+      // (permissions being confirmed again say so; access gone says the gate's error)
+      let err = if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) && self.can_read_station(st) {
+        ClientCore::pending_confirm_err()
+      } else {
+        self.gate_err()
+      }
+      self.reply_later(protocol::CoreEvent::Err(id, err))
       fk(effect::Exit::Succeeded(()))
       return
     }

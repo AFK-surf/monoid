@@ -228,8 +228,8 @@ fn handle_station_disconnect_call(sess : RuntimeSession, id : Int64, params : ba
   let lookup_st = if sess.mesh_transports.get(target_st).is_some() { target_st } else { raw_target_st }
   sess.desired_mesh_stations.remove(lookup_st)
   sess.desired_mesh_stations.remove(target_st)
-  g_autodialed[0].remove(lookup_st)
-  g_autodialed[0].remove(target_st)
+  sess.autodialed.remove(lookup_st)
+  sess.autodialed.remove(target_st)
   match sess.mesh_transports.get(lookup_st) {
     Some(ctrl) => {
       sess.core.detach_station_transport(lookup_st)
@@ -250,7 +250,7 @@ fn handle_station_disconnect_call(sess : RuntimeSession, id : Int64, params : ba
 fn forget_dropped_stations(sess : RuntimeSession, stations : Array[String]) -> Unit {
   for i in 0..<stations.length() {
     let st = stations[i]
-    g_autodialed[0].remove(st)
+    sess.autodialed.remove(st)
     sess.desired_mesh_stations.remove(st)
     match sess.mesh_transports.get(st) {
       Some(ctrl) => {
