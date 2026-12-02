@@ -439,7 +439,7 @@ export class Rig {
   toolsHeard: Map<string, number> | undefined;
 
   /// A hub over this rig's store and config (another station's, after a restart: given its own drivers).
-  newHub(o: { chats: (id: string) => ChatSurface | undefined; link?: boolean; cold?: ColdStorage; drivers?: AgentDriver[]; internal?: boolean; mcpUrl?: string; runners?: string[]; endRunner?: (info: RunnerInfo) => Promise<unknown>; toolsHeard?: Map<string, number> }) {
+  newHub(o: { chats: (id: string) => ChatSurface | undefined; link?: boolean; cold?: ColdStorage; drivers?: AgentDriver[]; internal?: boolean; mcpUrl?: string; runners?: string[]; endRunner?: (info: RunnerInfo) => Promise<unknown>; toolsHeard?: Map<string, number>; handedOver?: () => boolean }) {
     const heard = o.toolsHeard ?? this.toolsHeard;
     const hub = new Hub({
       config: () => this.config,
@@ -448,6 +448,7 @@ export class Rig {
       drivers: o.drivers ?? [this.claude, this.codex],
       mcpUrl: o.mcpUrl ?? "http://127.0.0.1:1/mcp",
       ...(heard ? { toolsHeard: (session: string) => heard.get(session) ?? 0 } : {}),
+      ...(o.handedOver ? { handedOver: o.handedOver } : {}),
       ...(this.projectsOn ? { projectsOn: this.projectsOn } : {}),
       ...(this.isRig ? { isRig: this.isRig } : {}),
       internal: o.internal === false ? null : new InternalChat(),

@@ -137,10 +137,13 @@ export function listingFor(runtime: RuntimeKind, tui: boolean): Listing | undefi
 /// How often the old sandbox-name lookup is looked for, to take it down (hub.ts `sweepSandboxes`).
 const SWEEP_MS = 3 * 60_000;
 /// Handover shutdown budgets fitted inside the launcher's 30 s `times.exit` window (`station/native/launcher/src/lifecycle.rs`):
-/// the three explicitly bounded steps are `door.close(DOOR_CLOSE_MS)` (8 s), `managedMcp.close()` (<= 3 s stdio / 2 s HTTP
-/// DELETE in parallel), and `hub.handOver(HANDOVER_SETTLE_MS)` (10 s shared deadline), totaling 21 s worst case. Other
-/// teardown steps (`memorySync.stop()`, `forwards`, `flushWorkload`, `jobs`, `updates`, `accounts`) have no hard cap and
-/// log `handover shutdown step was slow` at >= `SLOW_SHUTDOWN_STEP_MS` so any future `retiring_killed` names its culprit.
+/// `hub.handOver(HANDOVER_SETTLE_MS, { beforeFreeze, keepDrainOnFail: true })` aborts in-flight `node.open` calls and
+/// drains actors before closing the MCP door, with three explicitly bounded steps: `hub.handOver` settling
+/// (`HANDOVER_SETTLE_MS`, 10 s shared across pre- and post-freeze settles), `door.close(DOOR_CLOSE_MS)` (8 s), and
+/// `managedMcp.close()` (<= 3 s stdio / 2 s HTTP DELETE in parallel), totaling 21 s worst case. On handover failure,
+/// `hub.abandonHandover()` detaches all drivers without killing live runners (bounded 2 s detach wait). Other teardown
+/// steps (`memorySync.stop()`, `forwards`, `flushWorkload`, `jobs`, `updates`, `accounts`) log
+/// `handover shutdown step was slow` at >= `SLOW_SHUTDOWN_STEP_MS` so any future `retiring_killed` names its culprit.
 const DOOR_CLOSE_MS = 8_000;
 const HANDOVER_SETTLE_MS = 10_000;
 const SLOW_SHUTDOWN_STEP_MS = 2_000;
@@ -348,6 +351,7 @@ export const AgentsLive = (control: Control) =>
         onProjectsChanged: (ws) => events.projectsChanged(ws),
         onPresetProjectsChanged: (ws, sub) => events.tell("presetProjects", { workspace: ws }, `presetProjects\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }),
         taking: () => control.taking(),
+        handedOver: () => control.handedOver?.() === true,
         store,
         previous,
         // The connects' chats (Slack's: slack/module.ts, which says them below); the station's own chat is the hub's.
@@ -1322,6 +1326,7 @@ export const AgentsLive = (control: Control) =>
         Effect.promise(async () => {
           if (handing) return;
           handing = true;
+          hub.hold("drain");
           const step = async <T>(name: string, f: () => Promise<T>): Promise<T> => {
             const at = wall.now();
             try {
@@ -1342,15 +1347,21 @@ export const AgentsLive = (control: Control) =>
           await step("xshare", () => xshare.close());
           unlistenRule();
           notifier.close();
-          if (door) await step("door", () => door!.close(DOOR_CLOSE_MS));
-          await step("managedMcp", () => managedMcp.close());
-          await step("forwards", () => forwards.close());
-          await step("workload", () => host.flushWorkload());
+          let doorClosed = false;
+          const closeDoor = async () => {
+            if (doorClosed) return;
+            doorClosed = true;
+            if (door) await step("door", () => door!.close(DOOR_CLOSE_MS));
+            await step("managedMcp", () => managedMcp.close());
+            await step("forwards", () => forwards.close());
+            await step("workload", () => host.flushWorkload());
+          };
           try {
-            await step("handOver", () => hub.handOver(HANDOVER_SETTLE_MS));
+            await step("handOver", () => hub.handOver(HANDOVER_SETTLE_MS, { beforeFreeze: closeDoor, keepDrainOnFail: true }));
           } catch (error) {
-            log.warn("hub", "sessions not handed over; they resume the usual way", { error: (error as Error).message });
-            await step("hubShutdown", () => hub.shutdown());
+            log.warn("hub", "sessions not handed over; detaching runners for cold takeup", { error: (error as Error).message });
+            await closeDoor();
+            await step("hubAbandon", () => hub.abandonHandover());
           }
           await step("jobs", () => jobs.shutdown());
           await step("updates", () => updates.close());

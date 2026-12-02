@@ -264,6 +264,8 @@ export type HubOptions = {
   /// Optional Admin API idempotency hooks for cross-engine handover (`handover.json` `keptSends`).
   keptSends?: () => KeptSend[];
   keepSends?: (sends: readonly KeptSend[]) => void;
+  /// Whether this station process started via a launcher handover (e.g. received `carried` from a retiring predecessor).
+  handedOver?: () => boolean;
 };
 
 /// The handover file, in the data directory.
@@ -592,8 +594,12 @@ export class Hub {
   private holdsNow = new Set<Hold>();
   /// Sessions taken up from the previous station: their turns run on, not cut off.
   private adopted = new Set<string>();
-  /// Whether `takeUp` found no handover.json (crash / OOM / machine reboot, not an update handover).
+  /// Whether `takeUp` found neither a handover file nor a launcher handover (crash / OOM / reboot, not an update).
   private nonUpdateRestart = false;
+  /// Whether `handOver` is actively draining actors (propagated to newly created actors so they abort `node.open` too).
+  #drainingForHandover = false;
+  /// Turn opens aborted specifically because `handOver` started draining; restored as `running` for the next station.
+  private readonly abortedHandoverOpens = new Set<string>();
   /// Sessions whose turns were cut off by a non-update restart and still await manual resume or dismissal.
   private readonly interruptedByRestart = new Set<string>();
   private interruptedHook: (() => void) | null = null;
@@ -1159,19 +1165,62 @@ export class Hub {
 
   // ── handover ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-  /// Hands the sessions to the next station: turns held, every queue run out, each actor's snapshot written to
-  /// <data>/run/handover.json, and the drivers let go of their processes (the runners keep them). Until the snapshot
-  /// is taken it can fail (the queues did not settle within `limitMs`) and turns are released again; after, this hub
-  /// does nothing more.
-  async handOver(limitMs = 30_000): Promise<Handover> {
-    const deadline = this.now() + limitMs;
+  /// Hands the sessions to the next station: turns held, in-flight runtime opens aborted, every queue run out, optional
+  /// `beforeFreeze` (closing the `/mcp` door after actors drain), each actor's snapshot written to
+  /// `<data>/run/handover.json`, and the drivers let go of their processes (the runners keep them). Until the snapshot
+  /// is taken it can fail (the queues did not settle within `limitMs`): by default turns are released again, or with
+  /// `keepDrainOnFail: true` the drain hold stays in place for an immediate `abandonHandover()`.
+  async handOver(
+    limitMs = 30_000,
+    options?: (() => Promise<void>) | { beforeFreeze?: () => Promise<void>; keepDrainOnFail?: boolean },
+  ): Promise<Handover> {
+    const beforeFreeze = typeof options === "function" ? options : options?.beforeFreeze;
+    const keepDrainOnFail = typeof options === "function" ? false : options?.keepDrainOnFail === true;
+    const wasHoldsRunners = this.holdsRunners;
+    const wasDrained = this.holds("drain");
     this.hold("drain");
     // (what its drivers let go is the next station's)
     this.holdsRunners = false;
+    this.#drainingForHandover = true;
+    this.abortedHandoverOpens.clear();
+    for (const actor of this.actors.values()) {
+      actor.beginHandover(() => this.abortedHandoverOpens.add(actor.key));
+    }
+    let settledSpentMs = 0;
+    const settleWithinBudget = async () => {
+      const remaining = Math.max(1, limitMs - settledSpentMs);
+      const start = this.now();
+      try {
+        await this.settled(remaining);
+      } finally {
+        settledSpentMs += Math.max(0, this.now() - start);
+      }
+    };
+    const cancelDrain = (thawFrozen: AgentDriver[] = []) => {
+      if (keepDrainOnFail) return;
+      for (const d of thawFrozen) d.thaw?.();
+      this.#drainingForHandover = false;
+      for (const actor of this.actors.values()) actor.cancelHandover();
+      this.holdsRunners = wasHoldsRunners;
+      if (!wasDrained) this.release("drain");
+      const aborted = [...this.abortedHandoverOpens];
+      this.abortedHandoverOpens.clear();
+      for (const key of aborted) {
+        const row = this.store.getSession(key);
+        if (!row || row.archivedAt !== null || row.running || this.store.hasPending(key)) continue;
+        const actor = this.actors.get(key);
+        if (actor && (actor.processState() !== "cold" || actor.holdsState())) continue;
+        if (this.online(row)) void this.actor(row).recover();
+      }
+    };
     try {
-      await this.settled(limitMs);
+      await settleWithinBudget();
+      if (beforeFreeze) {
+        await beforeFreeze();
+        await settleWithinBudget();
+      }
     } catch (error) {
-      this.release("drain");
+      cancelDrain();
       throw error;
     }
     // What the reader reads of the processes (agents/mb-agents.ts) held from here: what it said before is
@@ -1180,10 +1229,9 @@ export class Hub {
     if (frozen.length > 0) {
       try {
         await Promise.all(frozen.map((d) => d.freeze!()));
-        await this.settled(Math.max(1, deadline - this.now()));
+        await settleWithinBudget();
       } catch (error) {
-        for (const d of frozen) d.thaw?.();
-        this.release("drain");
+        cancelDrain(frozen);
         throw error;
       }
     }
@@ -1204,6 +1252,15 @@ export class Hub {
     let text: string;
     try {
       sessions = await Promise.all(taking);
+      const snapped = new Map(sessions.map((s) => [s.key, s]));
+      for (const key of this.abortedHandoverOpens) {
+        const row = this.store.getSession(key);
+        if (!row || row.archivedAt !== null || row.running || this.store.hasPending(key)) continue;
+        const snap = snapped.get(key);
+        if (snap && (snap.agent !== null || snap.turn !== null || snap.notices.length > 0 || snap.deferredEnd != null || snap.waitingMs !== null || snap.refillMs !== null || snap.toolsRetryMs !== null)) continue;
+        this.store.setRunning(key, true);
+      }
+      this.abortedHandoverOpens.clear();
       keptSends = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
       handed = keptSends.length > 0 ? { sessions, keptSends } : { sessions };
       text = JSON.stringify(handed);
@@ -1232,6 +1289,41 @@ export class Hub {
     await writeFileAtomic(file, text);
     log.info("hub", "handed over", { sessions: sessions.length, keptSends: keptSends.length });
     return handed;
+  }
+
+  /// Fallback teardown when `handOver()` fails during a station stop or handover: detaches all drivers without killing
+  /// live agent runners so the successor station can take them up cold, flushes kept sends best-effort, and exits
+  /// promptly inside the launcher's exit timeout.
+  async abandonHandover(leftLimitMs = 2_000): Promise<void> {
+    this.holdsRunners = false;
+    this.#drainingForHandover = false;
+    this.incoming.abort();
+    this.stopTimers();
+    this.unlistenRunning();
+    for (const key of this.abortedHandoverOpens) {
+      const row = this.store.getSession(key);
+      if (!row || row.archivedAt !== null || row.running || this.store.hasPending(key)) continue;
+      this.store.setRunning(key, true);
+    }
+    this.abortedHandoverOpens.clear();
+    for (const actor of this.actors.values()) actor.close();
+    try {
+      const keptSends = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
+      if (keptSends.length > 0) {
+        const keptFile = keptSendsFile(this.config().dataDir);
+        await mkdir(join(keptFile, ".."), { recursive: true });
+        await writeFileAtomic(keptFile, JSON.stringify({ keptSends }));
+      }
+    } catch (error) {
+      log.warn("hub", "kept sends not written while abandoning handover", { error: (error as Error).message });
+    }
+    await this.actorsProgram?.close().catch(() => {});
+    for (const driver of this.drivers.values()) driver.detach();
+    await within(this.clock, leftLimitMs, allLeft(), () => new Error("runner detach timed out")).catch(() => {});
+    await this.live.close().catch(() => {});
+    await this.sandboxNames?.close().catch(() => {});
+    await this.sessionDirectories?.close().catch(() => {});
+    await this.processJobs?.close().catch(() => {});
   }
 
   /// Resolves once no actor has a task queued or running: each queue is run out, and again while new tasks came
@@ -1286,7 +1378,11 @@ export class Hub {
     let preserveClaimedOnDisk = false;
     let corruptClaimed = false;
     const supersededDeadClaims = discovered?.supersededDeadClaims ?? [];
-    this.nonUpdateRestart = discovered === null;
+    const handedOverByLauncher = this.options.handedOver?.() === true;
+    this.nonUpdateRestart = discovered === null && !handedOverByLauncher;
+    if (discovered === null && handedOverByLauncher) {
+      log.info("hub", "no handover file on launcher handover; resuming cut-off turns");
+    }
 
     if (discovered !== null) {
       const srcPath = join(runDir, discovered.winner);
@@ -1302,7 +1398,7 @@ export class Hub {
         } catch (error) {
           const code = (error as NodeJS.ErrnoException)?.code;
           if (code === "ENOENT") {
-            this.nonUpdateRestart = true;
+            this.nonUpdateRestart = !handedOverByLauncher;
           } else {
             // Preserve the original file on non-ENOENT I/O errors so a transient error never drops the snapshot.
             log.warn("hub", "could not claim the handover file; preserving original", { file: discovered.winner, error: (error as Error).message });
@@ -1314,7 +1410,7 @@ export class Hub {
         const text = await readFile(claimedPath, "utf8").catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : error));
         if (text === null) {
           claimedPath = null;
-          this.nonUpdateRestart = true;
+          this.nonUpdateRestart = !handedOverByLauncher;
         } else if (text instanceof Error) {
           // Non-ENOENT I/O error: preserve the claimed file on disk.
           preserveClaimedOnDisk = true;
@@ -3200,6 +3296,7 @@ export class Hub {
     // (the program is built for every system the station runs on: a checkout that did not build it cannot run a session)
     if (program === null) throw new Error("the station's reader is not built here (pion/station/scripts/build.sh): no session can run");
     const actor = program.actor(row.key, runtime, this.deps, () => this.syncActiveSlots(row.key));
+    if (this.#drainingForHandover) actor.beginHandover(() => this.abortedHandoverOpens.add(actor.key));
     this.actors.set(row.key, actor);
     return actor;
   }
