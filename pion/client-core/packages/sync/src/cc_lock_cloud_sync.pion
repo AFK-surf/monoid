@@ -58,14 +58,32 @@ pub fn ClientCore::workspace_lock_told(self : ClientCore, sub : String, ws : Str
     return
   }
   match self.lock_writes.ws_pulling.get(ws) {
-    Some(true) => return
+    Some(true) => {
+      // (one read at a time: a head told while it reads is read once more after it)
+      self.lock_writes.ws_again.set(ws, true)
+      return
+    }
     _ => ()
   }
+  self.pull_workspace_lock(sub, ws)
+}
+
+fn ClientCore::pull_workspace_lock(self : ClientCore, sub : String, ws : String) -> Unit {
   self.lock_writes.ws_pulling.set(ws, true)
+  self.lock_writes.ws_again.set(ws, false)
   let epoch = self.account_epoch
   self.cloud_lock_req_k(sub, "GET", workspace_lock_path(ws), None, LOCK_ASKED_MS, fn(step : CloudLockStep) -> Unit {
+    // (an answer for an account let go of meanwhile touches nothing of the account after it, its reads among them)
+    if self.account_epoch != epoch {
+      return
+    }
+    let again = match self.lock_writes.ws_again.get(ws) {
+      Some(b) => b
+      None => false
+    }
     self.lock_writes.ws_pulling.set(ws, false)
-    if self.account_epoch != epoch || sub != self.membership.effective_sub() || !self.can_read_workspace(ws) {
+    self.lock_writes.ws_again.set(ws, false)
+    if sub != self.membership.effective_sub() || !self.can_read_workspace(ws) {
       return
     }
     match step {
@@ -76,12 +94,44 @@ pub fn ClientCore::workspace_lock_told(self : ClientCore, sub : String, ws : Str
       }
       CloudLockStep::Refused(_, _, _) => ()
     }
+    if again {
+      self.pull_workspace_lock(sub, ws)
+    }
   })
 }
 
-/// Set where the person's own lock goes once it moved on here (`#pin`'s `keptAs(sub)`: the chain, a JSON list).
-pub fn ClientCore::set_on_person_lock_pinned(self : ClientCore, cb : (String, Array[base_codec::Json]) -> Unit) -> Unit {
+/// Set where the person's own lock goes once it moved on here (`#pin`'s `keptAs(sub)`: the chain, a JSON list):
+/// `cb(sub, entries, done)`, `done(true)` once it is written. One write at a time, the latest pin after it; one that
+/// failed is written again when the cloud next tells of the lock, even of the head pinned.
+pub fn ClientCore::set_on_person_lock_pinned(self : ClientCore, cb : (String, Array[base_codec::Json], (Bool) -> Unit) -> Unit) -> Unit {
   self.lock_writes.on_person_lock_pinned = Some(cb)
+}
+
+/// The person's own lock as pinned now, written by the host (`set_on_person_lock_pinned`), one write at a time.
+fn ClientCore::keep_person_lock_pinned(self : ClientCore, sub : String) -> Unit {
+  let cb = match self.lock_writes.on_person_lock_pinned {
+    Some(c) => c
+    None => return
+  }
+  self.lock_writes.person_kept = false
+  if self.lock_writes.person_writing {
+    self.lock_writes.person_write_again = true
+    return
+  }
+  self.lock_writes.person_writing = true
+  self.lock_writes.person_write_again = false
+  let epoch = self.account_epoch
+  cb(sub, self.person_lock_entries, fn(ok : Bool) -> Unit {
+    if self.account_epoch != epoch {
+      return
+    }
+    self.lock_writes.person_writing = false
+    if self.lock_writes.person_write_again && sub == self.membership.effective_sub() {
+      self.keep_person_lock_pinned(sub)
+      return
+    }
+    self.lock_writes.person_kept = ok
+  })
 }
 
 /// The genesis hash of the person's own lock pinned here, "" where none is.
@@ -100,12 +150,17 @@ pub fn ClientCore::personal_lock_notified(self : ClientCore, sub : String, head 
     return
   }
   let root = self.person_lock_root()
+  // (the head pinned already, and kept: nothing to read; kept not yet, written again)
   match (base_codec::json_get(head, "seq"), base_codec::json_get(head, "hash"), base_codec::json_get(head, "genesis")) {
-    (Some(base_codec::Json::Num(n, _)), Some(base_codec::Json::Str(h)), Some(base_codec::Json::Str(g))) => {
-      let at = n.to_int()
-      if g == root && at >= 0 && at < self.person_lock_entries.length() && lock_entry_hash(codec_to_form(self.person_lock_entries[at]), native_lock_crypto()) == h {
+    (Some(base_codec::Json::Num(n, _)), Some(base_codec::Json::Str(h)), Some(base_codec::Json::Str(g))) =>
+    match json_safe_int(n) {
+      Some(at) => if g == root && at < self.person_lock_entries.length() && lock_entry_hash(codec_to_form(self.person_lock_entries[at]), native_lock_crypto()) == h {
+        if !self.lock_writes.person_kept && !self.lock_writes.person_writing {
+          self.keep_person_lock_pinned(sub)
+        }
         return
       }
+      None => ()
     }
     _ => ()
   }
@@ -121,7 +176,11 @@ pub fn ClientCore::personal_lock_notified(self : ClientCore, sub : String, head 
 fn ClientCore::pull_person_lock(self : ClientCore, sub : String) -> Unit {
   let epoch = self.account_epoch
   let end = fn() -> Unit {
-    if self.lock_writes.person_again && self.account_epoch == epoch && sub == self.membership.effective_sub() {
+    // (an account let go of meanwhile: its pull's flags were reset with it, the account after it's left alone)
+    if self.account_epoch != epoch {
+      return
+    }
+    if self.lock_writes.person_again && sub == self.membership.effective_sub() {
       self.lock_writes.person_again = false
       self.pull_person_lock(sub)
     } else {
@@ -140,11 +199,8 @@ fn ClientCore::pull_person_lock(self : ClientCore, sub : String) -> Unit {
       raw.push(form_to_codec(entries[i]))
     }
     let (_, changed) = self.load_person_lock_json_inner(base_codec::json_arr(raw), sub, false)
-    if changed {
-      match self.lock_writes.on_person_lock_pinned {
-        Some(cb) => cb(sub, self.person_lock_entries)
-        None => ()
-      }
+    if changed || !self.lock_writes.person_kept {
+      self.keep_person_lock_pinned(sub)
     }
   }
   self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH, None, LOCK_ASKED_MS, fn(step : CloudLockStep) -> Unit {

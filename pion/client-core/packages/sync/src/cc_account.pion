@@ -98,6 +98,7 @@ pub fn ClientCore::set_db_account_sub(
 /// `chat_row_dest_ws`, `doing`, `md_store`, etc.) and advance `account_epoch`.
 pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit {
   self.account_epoch += 1L
+  self.lock_writes.reset_account()
   self.station_admitted_epochs.clear()
   self.inflight_confirm_refresh.clear()
   self.chat_peeks.clear()

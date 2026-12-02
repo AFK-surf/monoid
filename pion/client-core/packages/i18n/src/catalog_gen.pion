@@ -25,7 +25,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 348
+pub let CATALOG_COUNT : Int = 349
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -198,6 +198,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.lock.notAllowed" => Some(LangEntries::{ zh: CatalogEntry::Plain("你在此 workspace 中的角色无法做这项更改"), zh_tw: CatalogEntry::Plain("你在此 workspace 中的角色無法進行這項變更"), en: CatalogEntry::Plain("Your role in this workspace can't make this change"), ja: CatalogEntry::Plain("このワークスペースでのあなたのロールではこの変更を行えません"), ko: CatalogEntry::Plain("이 워크스페이스에서의 현재 역할로는 이 변경을 수행할 수 없습니다") })
     "core-misc.lock.notOwn" => Some(LangEntries::{ zh: CatalogEntry::Plain("此设备是别人以你的名义加进安全模式的，签不了任何东西：请在「设置 › 安全」中移除它，再用你自己的设备重新批准"), zh_tw: CatalogEntry::Plain("此裝置是別人以你的名義加進安全模式的，無法簽署任何內容：請在「設定 › 安全」中移除它，再用你自己的裝置重新核准"), en: CatalogEntry::Plain("This device was put in security mode under your name by someone else, so it signs nothing: remove it in Settings › Security and approve it again from a device of your own"), ja: CatalogEntry::Plain("このデバイスは他の人があなたの名義でセキュリティモードに追加したため、署名を行えません。「設定 › セキュリティ」で削除してから、ご自身のデバイスで再承認してください"), ko: CatalogEntry::Plain("이 기기는 다른 사람이 회원님 이름으로 보안 모드에 추가한 기기이므로 서명할 수 없습니다: '설정 › 보안'에서 제거한 후 본인 기기에서 다시 승인하세요") })
     "core-misc.lock.notSigner" => Some(LangEntries::{ zh: CatalogEntry::Plain("此设备不是受信任设备，无法更改安全模式：请先在「设置 › 安全」中将此设备设为受信任设备"), zh_tw: CatalogEntry::Plain("此裝置不是受信任裝置，無法變更安全模式：請先在「設定 › 安全」中將此裝置設為受信任裝置"), en: CatalogEntry::Plain("This device isn't trusted, so it can't change security mode: make it a trusted device in Settings › Security first"), ja: CatalogEntry::Plain("このデバイスは信頼済みデバイスではないため、セキュリティモードを変更できません。先に「設定 › セキュリティ」でこのデバイスを信頼済みデバイスに設定してください"), ko: CatalogEntry::Plain("이 기기는 신뢰할 수 있는 기기가 아니므로 보안 모드를 변경할 수 없습니다: 먼저 '설정 › 보안'에서 신뢰할 수 있는 기기로 설정하세요") })
+    "core-misc.lock.othersDevice" => Some(LangEntries::{ zh: CatalogEntry::Plain("此设备属于其他成员，只能由其本人移除；要让此成员不能再访问，请将其移出 workspace"), zh_tw: CatalogEntry::Plain("此裝置屬於其他成員，只能由其本人移除；要讓此成員無法再存取，請將其移出 workspace"), en: CatalogEntry::Plain("This device is another member's: only they can remove it. To stop this member reaching the workspace, remove them from it"), ja: CatalogEntry::Plain("このデバイスは他のメンバーのものであり、本人のみが削除できます。このメンバーのアクセスを止めるには、ワークスペースから削除してください"), ko: CatalogEntry::Plain("다른 멤버의 기기이므로 본인만 제거할 수 있습니다. 이 멤버의 워크스페이스 접근을 차단하려면 워크스페이스에서 멤버를 제거하세요") })
     "core-misc.lock.pending.act.addMember" => Some(LangEntries::{ zh: CatalogEntry::Plain("添加成员 {name}"), zh_tw: CatalogEntry::Plain("新增成員 {name}"), en: CatalogEntry::Plain("Add member {name}"), ja: CatalogEntry::Plain("メンバー {name} を追加"), ko: CatalogEntry::Plain("멤버 {name} 추가") })
     "core-misc.lock.pending.act.approve" => Some(LangEntries::{ zh: CatalogEntry::Plain("批准设备 {name}"), zh_tw: CatalogEntry::Plain("核准裝置 {name}"), en: CatalogEntry::Plain("Approve device {name}"), ja: CatalogEntry::Plain("デバイス {name} を承認"), ko: CatalogEntry::Plain("기기 {name} 승인") })
     "core-misc.lock.pending.act.disable" => Some(LangEntries::{ zh: CatalogEntry::Plain("关闭安全模式"), zh_tw: CatalogEntry::Plain("關閉安全模式"), en: CatalogEntry::Plain("Turn off safe mode"), ja: CatalogEntry::Plain("セキュリティモードをオフにする"), ko: CatalogEntry::Plain("보안 모드 끄기") })

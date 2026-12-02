@@ -255,23 +255,31 @@ fn ClientCore::hold_cloud_chain(self : ClientCore, ws : String, entries : Array[
 /// - a genesis (`seq == 0`) is not committed here: a lock is turned on elsewhere (`open`).
 fn ClientCore::commit_workspace_lock_k(
   self : ClientCore,
-  ws : String,
-  sub : String,
+  fence : LockFence,
   chain : Array[form::Json],
   adding : Array[form::Json],
   k : (LockCommit) -> Unit,
 ) -> Unit {
+  let ws = fence.ws
+  let sub = fence.sub
   let c = native_lock_crypto()
+  // Every answer is taken only while the write's account and workspace access stand (`fence_broken`): one that
+  // comes after they changed holds nothing, sends nothing more, and ends the write.
+  let stale = fn() -> Option[protocol::CoreError] { self.fence_broken(fence) }
+  let hold = fn(entries : Array[form::Json]) -> Unit {
+    self.hold_cloud_chain(ws, entries)
+    self.fence_rebase(fence)
+  }
   if adding.length() == 0 || lock_entry_seq(adding[0]) <= 0 {
     k(LockCommit::Failed(protocol::CoreError::{ code: "lock_invalid", message: i18n::tr(self.lang, "core-misc.lock.chainInvalid") }))
     return
   }
   let prefix_len = lock_entry_seq(adding[0])
   let path = workspace_lock_path(ws)
-  let deadline = self.rt.now().to_int() + CLOUD_WRITE_MS
+  let deadline : Int64 = self.rt.now() + CLOUD_WRITE_MS.to_int64()
   let remaining = fn() -> Int {
-    let left = deadline - self.rt.now().to_int()
-    if left < 0 { 0 } else { left }
+    let left = deadline - self.rt.now()
+    if left <= 0L { 0 } else if left > CLOUD_WRITE_MS.to_int64() { CLOUD_WRITE_MS } else { left.to_int() }
   }
   let now_secs = fn() -> Double { self.rt.now().to_double() / 1000.0 }
   let held_genesis = fn() -> Option[String] {
@@ -281,6 +289,13 @@ fn ClientCore::commit_workspace_lock_k(
     }
   }
   let post = fn(entries : Array[form::Json], pk : (CloudLockStep) -> Unit) -> Unit {
+    match stale() {
+      Some(e) => {
+        pk(CloudLockStep::Refused(e, 0, base_codec::json_null()))
+        return
+      }
+      None => ()
+    }
     let rem = remaining()
     if rem <= 0 {
       pk(CloudLockStep::Refused(self.cloud_silent(), 0, base_codec::json_null()))
@@ -296,6 +311,10 @@ fn ClientCore::commit_workspace_lock_k(
     self.cloud_lock_req_k(sub, "POST", path, Some(body), budget, pk)
   }
   let read_cloud = fn(rk : (Option[Array[form::Json]]) -> Unit) -> Unit {
+    if stale().is_some() {
+      rk(None)
+      return
+    }
     let rem = remaining()
     let wait = if rem < LOCK_ASKED_MS { rem } else { LOCK_ASKED_MS }
     if wait <= 0 {
@@ -303,6 +322,10 @@ fn ClientCore::commit_workspace_lock_k(
       return
     }
     self.cloud_lock_req_k(sub, "GET", path, None, wait, fn(step : CloudLockStep) -> Unit {
+      if stale().is_some() {
+        rk(None)
+        return
+      }
       match step {
         CloudLockStep::Done(j) => rk(cloud_lock_entries_of(j))
         CloudLockStep::Refused(_, _, _) => rk(None)
@@ -342,7 +365,7 @@ fn ClientCore::commit_workspace_lock_k(
         None => ()
       }
       if got.length() > chain.length() && lock_prefix_of(chain, got, c) {
-        self.hold_cloud_chain(ws, got)
+        hold(got)
       }
       vk(true)
     })
@@ -350,6 +373,13 @@ fn ClientCore::commit_workspace_lock_k(
   // The chain the cloud keeps, after a conflict: checked, of this lock, held; a conflict to sign again after where it
   // moved the head, else the refusal.
   let after_conflict = fn(err : protocol::CoreError, cloud_opt : Option[Array[form::Json]]) -> Unit {
+    match stale() {
+      Some(e) => {
+        k(LockCommit::Failed(e))
+        return
+      }
+      None => ()
+    }
     let cloud_entries = match cloud_opt {
       Some(xs) => xs
       None => {
@@ -376,7 +406,7 @@ fn ClientCore::commit_workspace_lock_k(
       }
     }
     if lock_all_present(cloud_entries, adding, c) {
-      self.hold_cloud_chain(ws, cloud_entries)
+      hold(cloud_entries)
       k(LockCommit::Committed)
       return
     }
@@ -384,7 +414,7 @@ fn ClientCore::commit_workspace_lock_k(
       Some((_, h, _, _)) => h
       None => ""
     }
-    self.hold_cloud_chain(ws, cloud_entries)
+    hold(cloud_entries)
     match self.held_lock_of(ws) {
       Some((g, h, entries_now, _)) =>
       if h != before_head || (g == cg && entries_now.length() > prefix_len) {
@@ -402,6 +432,13 @@ fn ClientCore::commit_workspace_lock_k(
     }
   }
   post(adding, fn(first : CloudLockStep) -> Unit {
+    match stale() {
+      Some(e) => {
+        k(LockCommit::Failed(e))
+        return
+      }
+      None => ()
+    }
     match first {
       CloudLockStep::Done(_) => k(LockCommit::Committed)
       CloudLockStep::Refused(err, status, data) =>
@@ -411,6 +448,13 @@ fn ClientCore::commit_workspace_lock_k(
         })
       } else {
         conflict_entries(data, fn(cloud_opt : Option[Array[form::Json]]) -> Unit {
+          match stale() {
+            Some(e) => {
+              k(LockCommit::Failed(e))
+              return
+            }
+            None => ()
+          }
           // The cloud behind on this very chain (it kept less of it, all of it this one): caught up, the prefix in
           // chunks and `adding` whole in one write where they do not fit one.
           let behind = match cloud_opt {
@@ -442,14 +486,20 @@ fn ClientCore::commit_workspace_lock_k(
             out.push(adding)
             out
           }
-          let run_step = fn(i : Int) -> Unit { () }
-          let runner : Array[(Int) -> Unit] = [run_step]
+          let runner : Array[(Int) -> Unit] = [fn(_i : Int) -> Unit { () }]
           runner[0] = fn(i : Int) -> Unit {
             if i >= steps.length() {
               k(LockCommit::Committed)
               return
             }
             post(steps[i], fn(st : CloudLockStep) -> Unit {
+              match stale() {
+                Some(e) => {
+                  k(LockCommit::Failed(e))
+                  return
+                }
+                None => ()
+              }
               match st {
                 CloudLockStep::Done(_) => runner[0](i + 1)
                 CloudLockStep::Refused(e2, s2, d2) =>

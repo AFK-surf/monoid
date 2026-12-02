@@ -158,17 +158,27 @@ pub fn cloud_raw_k(
   k : (Result[CloudReply, protocol::CoreError]) -> Unit,
 ) -> Unit {
   let stale = protocol::CoreError::{ code: "session_invalidated", message: i18n::tr(lang, "core-logic.accounts.signed_out") }
+  // Each request goes out in a task of its own: the token it carries may come from a refresh whose answer came in a
+  // task that has ended (one about to end refreshed first, or after a `401`), and a shell call's answer reaches only a
+  // task still waiting on it. Its answer is taken only while the session it was asked in stands.
   let send = fn(token : String, sk : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
     if !(auth.still_current)() {
       sk(Err(stale))
       return
     }
-    cloud_op_send_k(sh, origin, token, method, path, body, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
-      match ex {
-        effect::Exit::Interrupted => sk(Err(host_failure(lang, "interrupted")))
-        effect::Exit::Failed(e) => sk(Err(host_failure(lang, effect_error_text(e))))
-        effect::Exit::Succeeded(resp) => sk(Ok(cloud_reply_of(resp.status, resp.body)))
-      }
+    let _ = sh.rt.fork_quiet_named("cloud:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      cloud_op_send_k(sh, origin, token, method, path, body, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+        fk(effect::Exit::Succeeded(()))
+        if !(auth.still_current)() {
+          sk(Err(stale))
+          return
+        }
+        match ex {
+          effect::Exit::Interrupted => sk(Err(host_failure(lang, "interrupted")))
+          effect::Exit::Failed(e) => sk(Err(host_failure(lang, effect_error_text(e))))
+          effect::Exit::Succeeded(resp) => sk(Ok(cloud_reply_of(resp.status, resp.body)))
+        }
+      })
     })
   }
   (auth.token_k)(fn(tok : Result[String, protocol::CoreError]) -> Unit {
@@ -185,16 +195,7 @@ pub fn cloud_raw_k(
             (auth.refresh_k)(fn(fresh : Result[String, protocol::CoreError]) -> Unit {
               match fresh {
                 Err(re) => k(Err(re))
-                // (asked again in a task of its own: the refresh's answer comes in a task that has ended, and a
-                // shell call's answer reaches only a task still waiting on it)
-                Ok(next) => {
-                  let _ = sh.rt.fork_quiet_named("cloud-again:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                    send(next, fn(again : Result[CloudReply, protocol::CoreError]) -> Unit {
-                      k(again)
-                      fk(effect::Exit::Succeeded(()))
-                    })
-                  })
-                }
+                Ok(next) => send(next, k)
               }
             })
           } else {

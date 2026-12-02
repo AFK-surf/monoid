@@ -475,8 +475,8 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   core.set_lock_ask_person(fn(reason : String, k : (Result[Unit, String]) -> Unit) -> Unit {
     secure_ask_k(reason, k)
   })
-  core.set_on_person_lock_pinned(fn(sub : String, entries : Array[base_codec::Json]) -> Unit {
-    keep_person_lock(sess, sub, entries)
+  core.set_on_person_lock_pinned(fn(sub : String, entries : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+    keep_person_lock(sess, sub, entries, done)
   })
   core.set_on_runtime_boundary(fn(ev : sync::AuthBoundaryEvent) -> Unit {
     handle_runtime_auth_boundary(sess, ev)

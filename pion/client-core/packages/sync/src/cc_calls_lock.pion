@@ -1,9 +1,10 @@
 // The workspace lock's calls (`lock.<name>` with `workspace`, `client/core-ts/src/core/calls.ts` `LOCK_CALLS`,
 // `client/core-ts/src/views/lock.ts` `run`) this core answers: `state`, `dismiss`, `pendingDismiss`, and the changes
-// this device signs on a chain that has not moved (`renew`, `removeDevice`, `disable`, `addStation`). The others
-// (`open`, `toggle`, `joinStation`, `pair*`, `restartOwn`, `forgetOwn`, `switchToMonoid`, `handOver`,
-// `confirmSigner`) and every change of a moved workspace or one that goes through a person's own lock are not
-// answered yet: they fall through to the router's `unknown_call`, never to a weaker path.
+// this device signs on a chain that has not moved (`renew`, `disable`, `addStation`). The others (`open`, `toggle`,
+// `removeDevice`, `joinStation`, `pair*`, `restartOwn`, `forgetOwn`, `switchToMonoid`, `handOver`, `confirmSigner`)
+// and every change of a moved workspace or one that goes through a person's own lock are not answered yet: they fall
+// through to the router's `unknown_call`, never to a weaker path. (`removeDevice` waits for the vaults' keying anew
+// of what the device held, `tookOut`: answered without it, the device taken out would still open them.)
 
 import "base_codec"
 import "crypto"
@@ -15,15 +16,27 @@ import "protocol"
 /// The lock's calls answered here.
 pub fn is_lock_call_here(name : String) -> Bool {
   name == "lock.state" || name == "lock.dismiss" || name == "lock.pendingDismiss" || name == "lock.renew" ||
-  name == "lock.removeDevice" || name == "lock.disable" || name == "lock.addStation"
+  name == "lock.disable" || name == "lock.addStation"
 }
 
-/// What a lock call that answers later says (`reply_later`).
-fn ClientCore::lock_call_done(self : ClientCore, id : Int64, ws : String, r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+/// What a lock call that answers later says (`reply_later`): what the write was asked under no longer standing, the
+/// error it stands on (an account let go of is told nothing it did).
+fn ClientCore::lock_call_done(self : ClientCore, id : Int64, fence : LockFence, r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  if self.account_epoch != fence.epoch {
+    self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+    return
+  }
   match r {
     Ok(v) => {
+      match self.fence_broken(fence) {
+        Some(e) => {
+          self.reply_later(protocol::CoreEvent::Err(id, e))
+          return
+        }
+        None => ()
+      }
       // (what changed is read again of the stations, the pages shown it as it lands: `run`'s last read)
-      if ws == self.workspace {
+      if fence.ws == self.workspace {
         self.sync.schedule_lock_refresh(self.rt)
       }
       self.reply_later(protocol::CoreEvent::Ok(id, v, None))
@@ -88,8 +101,10 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
   if st.moved.is_some() {
     return Some(protocol::CoreEvent::Err(id, lock_moved_err()))
   }
+  let fence = self.lock_fence(ws, sub)
   match call_name {
-    // A web page's device, 30 days more from now (`renew`).
+    // A web page's device, 30 days more from now (`renew`): looked at again as its turn comes, and for each signing
+    // again, so one taken out or made another's meanwhile is never put back.
     "lock.renew" => {
       let device = param("device")
       let d = match st.devices.get(device) {
@@ -100,35 +115,41 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
       if d.kind != "web" {
         return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "only a web page's device runs out" }))
       }
-      let now = self.rt.now().to_double() / 1000.0
-      let body = lock_device_body(d, now.to_int64().to_double() + WEB_DEVICE_SECS)
-      self.lock_append_k(ws, sub, "device", body, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { self.lock_call_done(id, ws, r) })
-      None
-    }
-    // A device taken out of the chain. Its person's own app device where they bound a lock of their own is taken off
-    // that lock (`onOwnLock`): not answered here.
-    "lock.removeDevice" => {
-      let device = param("device")
-      match st.devices.get(device) {
-        Some(d) => if d.kind == "app" && d.sub == sub && st.persons.contains(sub) {
-          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "lock_personal", message: i18n::tr(self.lang, "core-misc.lock.notAllowed") }))
+      let whose = d.sub
+      let body_of = fn(now_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
+        match now_st.devices.get(device) {
+          Some(nd) => if nd.kind != "web" || nd.sub != whose {
+            Err(protocol::CoreError::{ code: "invalid_params", message: "only a web page's device runs out" })
+          } else {
+            let now = self.rt.now().to_double() / 1000.0
+            Ok(lock_device_body(nd, now.floor() + WEB_DEVICE_SECS))
+          }
+          None => Err(protocol::CoreError::{ code: "invalid_params", message: "no such device in the lock" })
         }
-        None => ()
       }
-      self.lock_append_k(ws, sub, "device.remove", form::Json::Obj([("id", form::Json::Str(device))]), [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-        self.lock_call_done(id, ws, r)
-      })
+      self.lock_append_k(fence, "device", body_of, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { self.lock_call_done(id, fence, r) })
       None
     }
-    // Off: the person asked once, then `disable` signed. The vaults stay as they are.
+    // Off: the person asked once, then `disable` signed. The vaults stay as they are. What the call was asked under
+    // is looked at again once they answered.
     "lock.disable" => {
-      let go = fn() -> Unit {
-        self.lock_append_k(ws, sub, "disable", form::Json::Obj([]), [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { self.lock_call_done(id, ws, r) })
-      }
       self.ask_person_k(i18n::tr(self.lang, "core-misc.lock.reason.disable"), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+        if self.account_epoch != fence.epoch {
+          self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+          return
+        }
         match r {
-          Ok(_) => go()
           Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+          Ok(_) =>
+          match self.fence_broken(fence) {
+            Some(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+            None =>
+            self.lock_append_k(fence, "disable", fn(_s : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(form::Json::Obj([])) }, [], fn(
+              r2 : Result[base_codec::Json, protocol::CoreError],
+            ) -> Unit {
+              self.lock_call_done(id, fence, r2)
+            })
+          }
         }
       })
       None
@@ -148,7 +169,11 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
         }
       }
       let body = form::Json::Obj([("key", form::Json::Str(station)), ("name", form::Json::Str(name))])
-      self.lock_append_k(ws, sub, "station", body, [station], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { self.lock_call_done(id, ws, r) })
+      self.lock_append_k(fence, "station", fn(_s : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [station], fn(
+        r : Result[base_codec::Json, protocol::CoreError],
+      ) -> Unit {
+        self.lock_call_done(id, fence, r)
+      })
       None
     }
     _ => self.router.handle(req)
