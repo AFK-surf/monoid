@@ -126,8 +126,10 @@ fn Remoting::login_tool(self : Remoting, session : String, workspace : Option[St
       Ok(a) => match base_codec::json_get(a.json(),"text") {
         Some(Str(t)) => {
           // (what it is told of later comes from that station alone, for this session: `login.told`)
-          let first = match t.index_of("\n") { -1 => t; at => t.slice(0,at) }
-          match base_codec::json_parse(first) { Ok(head) if is_login_id(field(head,"id")) => self.logins.sent.set(field(head,"id"),LoginPeer::{station:peer,workspace:ws,session:session}); _ => () }
+          match login_head(t) {
+            Some(head) if is_login_id(field(head,"id")) && !ended_state(field(head,"state")) => self.logins.sent.set(login_sent_key(peer,field(head,"id")),LoginPeer::{station:peer,workspace:ws,session:session})
+            _ => ()
+          }
           done(Ok(t))
         }
         _ => done(Err(station + " gave no answer"))
@@ -136,6 +138,20 @@ fn Remoting::login_tool(self : Remoting, session : String, workspace : Option[St
     }
   })
 }
+
+// What a station answered of a login, its head: the JSON before its screen, on one line (this host's) or over
+// several (Node's, `JSON.stringify(…, null, 2)`).
+fn login_head(text : String) -> Option[base_codec::Json] {
+  let at = text.index_of("\n\nScreen:")
+  let head = if at >= 0 { text.slice(0,at) } else { text }
+  match base_codec::json_parse(head.trim()) { Ok(Obj(f)) => Some(base_codec::json_obj(f)); _ => None }
+}
+
+// A login that ended (its record is all that is left): nothing more is told of it.
+fn ended_state(state : String) -> Bool { state == "done" || state == "failed" || state == "cancelled" }
+
+// The logins this station's agents started on other stations, by the station each runs on and its id there.
+fn login_sent_key(station : String, id : String) -> String { station + "\u{0}" + id }
 
 fn home_of(data : String) -> Option[String] {
   match station_sys::read_file_strict(data + "/mesh/cloud.json") {
@@ -164,12 +180,12 @@ fn Remoting::login_request(self : Remoting, req : host_mesh::PeerRequest, reques
     let text = field(request,"text")
     let login = field(request,"login")
     // (only of a login this station's agent asked that station for, in that workspace, still waited on)
-    let ours = match self.logins.sent.get(login) { Some(p) => p.station == req.peer && p.workspace == req.workspace && p.session == session; None => false }
+    let ours = match self.logins.sent.get(login_sent_key(req.peer,login)) { Some(p) => p.station == req.peer && p.workspace == req.workspace && p.session == session; None => false }
     let known = match self.db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(ws,?2)=?3",[base_codec::json_str(session),base_codec::json_str(home_of(self.data).unwrap_or("")),base_codec::json_str(req.workspace)]) { Ok(Some(_)) => true; _ => false }
     if !ours || !known || text == "" { req.answer(Err("no such login of this station's")); return }
     if prop(request,"ended") is Bool(true) {
-      let _ = self.logins.sent.remove(login)
-      let _ = close_login_cards(self.db,login,login_now(),req.workspace,home_of(self.data).unwrap_or(""),session)
+      let _ = self.logins.sent.remove(login_sent_key(req.peer,login))
+      let _ = close_login_cards(self.db,login,login_now(),req.workspace,home_of(self.data).unwrap_or(""),session,Some(req.peer))
     }
     self.notify(session,text)
     req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]),None)))
@@ -185,7 +201,7 @@ fn Remoting::logins_said(self : Remoting) -> Unit {
     match t {
       Here(chat,id,ended,text,ws) => {
         let sessions : Array[String] = if chat != "" { [chat] } else { [] }
-        if ended { for s in close_login_cards(self.db,id,login_now(),ws,home_of(self.data).unwrap_or(""),"") { if !sessions.contains(s) { sessions.push(s) } } }
+        if ended { for s in close_login_cards(self.db,id,login_now(),ws,home_of(self.data).unwrap_or(""),"",None) { if !sessions.contains(s) { sessions.push(s) } } }
         for s in sessions { self.notify(s,text) }
       }
       There(p,id,ended,text) => {

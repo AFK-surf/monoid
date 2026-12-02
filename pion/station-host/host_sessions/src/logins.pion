@@ -380,14 +380,27 @@ fn is_login_id(id : String) -> Bool {
   true
 }
 
+// A station's id: 64 lowercase hex digits.
+fn is_station_id(id : String) -> Bool {
+  if id.length() != 64 { return false }
+  for i in 0..<id.length() {
+    let c = id.code_unit_at(i)
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false }
+  }
+  true
+}
+
 // Closes the login cards posted for `login` (store.ts `closeLoginCards`) by the sessions of workspace `ws` (`home`:
 // the station's, whose sessions may name none), `author`'s alone where it names one: the sessions that posted them.
-fn close_login_cards(db : sql_db::Db, login : String, now : Int64, ws : String, home : String, author : String) -> Array[String] {
+// `there`: the station the login ran on, which its cards name (a card naming none, or another, is not its);
+// none: one of this station's, whose cards name no station.
+fn close_login_cards(db : sql_db::Db, login : String, now : Int64, ws : String, home : String, author : String, there : Option[String]) -> Array[String] {
   let authors : Array[String] = []
   if !is_login_id(login) || ws == "" { return authors }
   let pattern = "%\"login\":\"" + login + "\"%"
+  let station = match there { Some(st) if is_station_id(st) => "%\"station\":\"" + st + "\"%"; Some(_) => return authors; None => "" }
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let rows = t.all("SELECT thread,n,author FROM entries WHERE kind='message' AND author_kind='agent' AND card LIKE '%\"login\"%' AND card LIKE ?1 AND (?2='' OR author=?2) AND author IN (SELECT key FROM sessions WHERE COALESCE(ws,?3)=?4) AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=entries.thread AND c.n=entries.n)",[base_codec::json_str(pattern),base_codec::json_str(author),base_codec::json_str(home),base_codec::json_str(ws)])?
+    let rows = t.all("SELECT thread,n,author FROM entries WHERE kind='message' AND author_kind='agent' AND card LIKE '%\"login\"%' AND card LIKE ?1 AND (?2='' OR author=?2) AND author IN (SELECT key FROM sessions WHERE COALESCE(ws,?3)=?4) AND (CASE WHEN ?5='' THEN card NOT LIKE '%\"station\":%' ELSE card LIKE ?5 END) AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=entries.thread AND c.n=entries.n)",[base_codec::json_str(pattern),base_codec::json_str(author),base_codec::json_str(home),base_codec::json_str(ws),base_codec::json_str(station)])?
     for r in rows {
       let _ = t.run("INSERT OR IGNORE INTO closed_cards (thread,n,viewer,at) VALUES (?1,?2,?3,?4)",[sql_db::row_val(r,"thread"),sql_db::row_val(r,"n"),sql_db::row_val(r,"author"),sql_db::int64_to_json(now)])?
       let a = text_column(r,"author")

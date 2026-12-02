@@ -40,15 +40,16 @@ fn personal_role(store : station_cloud::CloudStore, state : lock::LockState, vie
     Err(Refused(why)) | Err(Refusal(why)) => refused(why)
     Ok((_,role,_)) => {
       if brought {
-        let before = store.person_chains
         let chains : Array[(String,Array[form::Json])] = []
-        for kv in before { if kv.0 != pin { chains.push(kv) } }
+        for kv in store.person_chains { if kv.0 != pin { chains.push(kv) } }
         chains.push((pin,chosen))
+        // (what it says goes for every door from now, a device taken off included, whether or not it is kept on
+        // disk; not kept there, nobody is let in by it, as the next process would not know it)
         store.set_person_chains(chains)
-        // (not kept on disk: nobody let in by it, as what it says, a device taken off, would be lost)
+        kept.anew = true
         match store.save_person_chains() {
-          Err(_) => { store.set_person_chains(before); return refused("its person's own lock could not be kept on this station; try again shortly") }
-          Ok(_) => kept.anew = true
+          Err(_) => return refused("its person's own lock could not be kept on this station; try again shortly")
+          Ok(_) => ()
         }
       }
       Ok(if rank(role) < rank(named) { role } else { named })

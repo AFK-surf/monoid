@@ -28,10 +28,38 @@ test "an ended login's record keeps no page, code or output; its cards closed on
   let _ = db.run("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT)", [])
   let _ = db.run("INSERT INTO sessions VALUES ('s1',NULL),('s2','w1'),('s3','w2'),('s4','w1')", [])
   let _ = db.run("INSERT INTO entries VALUES (1,1,'message','agent','s1','{\"type\":\"login\",\"login\":\"lg1\"}'),(2,1,'message','agent','s2','{\"type\":\"login\",\"login\":\"lg10\"}'),(3,1,'message','person','p','{\"type\":\"login\",\"login\":\"lg1\"}'),(4,1,'message','agent','s3','{\"type\":\"login\",\"login\":\"lg1\"}'),(5,1,'message','agent','s4','{\"type\":\"login\",\"login\":\"lg1\"}')", [])
-  debug_assert(close_login_cards(db, "lg%", 5L, "w1", "w1", "").length() == 0 && close_login_cards(db, "lg_", 5L, "w1", "w1", "").length() == 0, "no wildcard: an id is letters and digits")
-  debug_assert(close_login_cards(db, "lg1", 5L, "w1", "w1", "s4") == ["s4"], "a session's own card alone where one is named")
-  debug_assert(close_login_cards(db, "lg1", 5L, "w1", "w1", "") == ["s1"], "the agents' cards of that login in its workspace (the home's, sessions naming none), never another workspace's")
-  debug_assert(close_login_cards(db, "lg1", 6L, "w1", "w1", "").length() == 0, "closed once")
-  debug_assert(close_login_cards(db, "lg1", 6L, "w2", "w1", "") == ["s3"], "another workspace's, by its own")
+  debug_assert(close_login_cards(db, "lg%", 5L, "w1", "w1", "", None).length() == 0 && close_login_cards(db, "lg_", 5L, "w1", "w1", "", None).length() == 0, "no wildcard: an id is letters and digits")
+  debug_assert(close_login_cards(db, "lg1", 5L, "w1", "w1", "s4", None) == ["s4"], "a session's own card alone where one is named")
+  debug_assert(close_login_cards(db, "lg1", 5L, "w1", "w1", "", None) == ["s1"], "the agents' cards of that login in its workspace (the home's, sessions naming none), never another workspace's")
+  debug_assert(close_login_cards(db, "lg1", 6L, "w1", "w1", "", None).length() == 0, "closed once")
+  debug_assert(close_login_cards(db, "lg1", 6L, "w2", "w1", "", None) == ["s3"], "another workspace's, by its own")
+  db.close()
+}
+
+test "what another station answers of a login: its head read over one line or Node's several; only one waited on is told of later" {
+  let node = "{\n  \"id\": \"lg7\",\n  \"command\": \"gh auth login\",\n  \"state\": \"code\",\n  \"step\": \"device\"\n}\n\nScreen:\n! code <code>\n\nThe person's browser step is ready"
+  let host = "{ \"id\": \"lg8\", \"command\": \"gh auth login\", \"state\": \"done\" }\n\nScreen:\n(nothing yet)\n\nIt finished."
+  match login_head(node) { Some(h) => debug_assert(field(h, "id") == "lg7" && !ended_state(field(h, "state")), "Node's, over several lines, waited on"); None => panic("Node's head not read") }
+  match login_head(host) { Some(h) => debug_assert(field(h, "id") == "lg8" && ended_state(field(h, "state")), "this host's, ended: nothing more told of it"); None => panic("the host's head not read") }
+  debug_assert(login_head("no head at all").is_none(), "an answer without a head registers nothing")
+  debug_assert(login_sent_key("a", "lg1") != login_sent_key("b", "lg1"), "one id of two stations is two logins")
+}
+
+test "a login's cards closed by the station it ran on: one of another station's login is not this one's" {
+  let dir = scratch("login-station-cards")
+  let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.run("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, card TEXT)", [])
+  let _ = db.run("CREATE TABLE closed_cards (thread INTEGER, n INTEGER, viewer TEXT, at INTEGER, PRIMARY KEY(thread,n,viewer))", [])
+  let _ = db.run("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT)", [])
+  let _ = db.run("INSERT INTO sessions VALUES ('s1','w1')", [])
+  let a = "a000000000000000000000000000000000000000000000000000000000000000"
+  let b = "b000000000000000000000000000000000000000000000000000000000000000"
+  let card = fn(st : String) -> String { "{\"type\":\"login\",\"login\":\"lg1\",\"station\":\"" + st + "\"}" }
+  let _ = db.run("INSERT INTO entries VALUES (1,1,'message','agent','s1',?1),(2,1,'message','agent','s1',?2),(3,1,'message','agent','s1','{\"type\":\"login\",\"login\":\"lg1\"}')", [base_codec::json_str(card(a)), base_codec::json_str(card(b))])
+  debug_assert(close_login_cards(db, "lg1", 5L, "w1", "w1", "s1", Some("not a station")).length() == 0, "a station that is no station's id: nothing")
+  debug_assert(close_login_cards(db, "lg1", 5L, "w1", "w1", "s1", Some(a)) == ["s1"], "the card naming that station")
+  let left = match db.first("SELECT COUNT(*) AS n FROM closed_cards", []) { Ok(Some(r)) => sql_db::row_val(r, "n"); _ => base_codec::json_null() }
+  debug_assert(base_codec::json_stringify(left) == "1", "that card alone: not another station's, nor this one's own")
+  debug_assert(close_login_cards(db, "lg1", 6L, "w1", "w1", "", None) == ["s1"], "this station's own login: the card naming no station")
   db.close()
 }

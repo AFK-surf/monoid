@@ -133,7 +133,7 @@ fn runs_as(w : World, runners : String, id : String, spec : station_drivers::Dri
   let pid = match prop(info,"pid") { Num(n,_) if n.to_int() > 1 => n.to_int(); _ => return false }
   match station_sys::readlink("/proc/" + pid.to_string() + "/cwd") { Some(cwd) if cwd == spec.cwd => (); _ => return false }
   let env = match station_sys::read_file_strict("/proc/" + pid.to_string() + "/environ") { Ok(b) => b.to_string().split("\u{0}"); Err(_) => return false }
-  for k in ["CLAUDE_CONFIG_DIR","CLAUDE_CODE_OAUTH_TOKEN","ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL"] {
+  for k in ["CLAUDE_CONFIG_DIR","CLAUDE_CODE_OAUTH_TOKEN","ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL","STILLFAIL_MCP_TOKEN"] {
     let mut wanted = ""
     for pair in spec.env { let (key,v) = pair; if key == k { wanted = v } }
     let mut has = ""

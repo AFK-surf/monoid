@@ -198,9 +198,15 @@ test "a device on its person's own lock is let in by it, one taken off that lock
   let broken = MemFs::{ files: Map::new() }
   let failing = station_cloud::CloudFs::{ ..broken.as_fs(), write_private_text: fn(_ : String, _ : String) -> Result[Unit, String] { Err("EROFS") } }
   let nowhere = station_cloud::CloudStore::open("/e", failing)
-  match personal_role(nowhere, state, on(s1, b1), "owner", hello([e0]), PersonKept::{ anew: false }, 1800000000L) {
+  nowhere.set_person_chains([(h0, [station_rules_bridge::base_to_form(e0)])])
+  let anew = PersonKept::{ anew: false }
+  match personal_role(nowhere, state, on(s2, b2), "owner", hello([e0, e1, e2]), anew, 1800000000L) {
     Ok(_) => panic("let in by a lock that could not be kept")
-    Err(_) => debug_assert(nowhere.person_chains.length() == 0, "nothing kept in memory either")
+    Err(_) => debug_assert(anew.anew, "what it says goes all the same: the doors checked again")
+  }
+  match personal_role(nowhere, state, on(s1, b1), "owner", None, PersonKept::{ anew: false }, 1800000000L) {
+    Ok(_) => panic("a device taken off let in by the lock as it was before, its taking off not kept on disk")
+    Err(_) => ()
   }
 }
 
@@ -210,4 +216,5 @@ test "a stream told as it goes is its viewer's as they were: another workspace, 
   debug_assert(viewer_key(v) != viewer_key(Viewer::{ ..v, workspace: "w2", home: false }), "another workspace")
   debug_assert(viewer_key(v) != viewer_key(Viewer::{ ..v, role: "viewer" }), "a role lowered")
   debug_assert(viewer_key(v) != viewer_key(Viewer::{ ..v, sub: "bob", email: "bob@example.com" }), "another person")
+  debug_assert(viewer_key(v) != viewer_key(Viewer::{ ..v, home: false }), "a home that became a joined workspace")
 }

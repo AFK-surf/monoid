@@ -114,7 +114,7 @@ struct MemberAsked {
 
 // Who a member is to what is told them: their person, workspace and role (a renewal or a check that changes any of
 // them ends what was opened before it).
-fn viewer_key(v : Viewer) -> String { v.sub + "\u{0}" + v.workspace + "\u{0}" + v.role + "\u{0}" + v.email }
+fn viewer_key(v : Viewer) -> String { v.sub + "\u{0}" + v.workspace + "\u{0}" + v.role + "\u{0}" + v.email + "\u{0}" + (if v.home { "home" } else { "joined" }) }
 
 struct Members {
   doors : Map[Int64,Door]
@@ -166,11 +166,11 @@ fn Plane::verify_member(self : Plane, line : base_codec::Json, device : String, 
     store.grant_keys(secs.to_double(),ws=if home { None } else { Some(ws) })
   },device,secs)?
   let kept = PersonKept::{anew:false}
-  let role = lock_role_in(self.client.store,viewer,named,Some(line),kept,secs)?
-  // (a person's own lock kept anew here: every door as it is by it now, a device it took off closed, once this
-  // hello's answer is out: `member_completed`)
+  let role = lock_role_in(self.client.store,viewer,named,Some(line),kept,secs)
+  // (a person's own lock taken anew here, kept on disk or not: every door as it is by it now, a device it took off
+  // closed, once this hello's answer is out: `member_completed`)
   if kept.anew { self.members.recheck = true }
-  Ok((Viewer::{..viewer,role:role},named,exp,iat,sid))
+  Ok((Viewer::{..viewer,role:role?},named,exp,iat,sid))
 }
 
 // The credential a hello or renewal brings (credential.ts `verifyMember`): an EdDSA JWT the control plane signed with
@@ -309,6 +309,9 @@ fn Plane::member_gone(self : Plane, door : Door, secs : Int64) -> mesh_door::Str
     if door.iat <= r.at && ((r.kind == "sub" && r.id == viewer.sub) || (r.kind == "sid" && r.id == door.sid)) { return mesh_door::StreamGuardVerdict::Close(3,"credential_revoked") }
   }
   if door.exp <= secs { return mesh_door::StreamGuardVerdict::Close(3,"credential_expired") }
+  // (whether its workspace is the station's home as it is now: a home that became a joined one is not the home's
+  // chats any more, nor goes by the home's lock)
+  let viewer = Viewer::{..viewer,home:store.home() == Some(viewer.workspace)}
   match self.lock_role(viewer,door.named,secs) {
     Ok(role) => { door.viewer = Some(Viewer::{..viewer,role:role}); self.streams_held(door); mesh_door::StreamGuardVerdict::Allow }
     Err(_) => mesh_door::StreamGuardVerdict::Close(3,"lock_unconfirmed")
