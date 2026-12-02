@@ -369,9 +369,7 @@ fn agent_prose_node(
       found~,
       found_at~,
       lit~,
-      // (its tables slid sideways out over the row's side to the pane's edge: the side as the list is laid out now, a
-      // binding: the pane resized or the side panel opened moves its tables' ends, the same nodes; none in a picture)
-      bleed=fn() { if in_poke || here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } },
+      bleed=fn() { if in_poke { 0.0 } else { chat_table_bleed(here) } },
       // (none of its tables' copy keys in a picture of the chat; its tables fitted to the picture taken)
       copy=here.picture is None,
       fit_tables=here.picture is Some({ taking: true, .. }),

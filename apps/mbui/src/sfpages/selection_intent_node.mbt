@@ -347,6 +347,17 @@ fn intent_note_room(draft : String, w : Double) -> Double {
 }
 
 ///|
+/// Keep the table's scroll area in the message column while Poke cards occupy the margin.
+fn chat_table_bleed(here : MessageNodeHere) -> Double {
+  let w = (here.width)()
+  if here.picture is Some(_) || intent_note_room(here.station + ":" + here.session, w) > 0.0 {
+    0.0
+  } else {
+    row_side(w)
+  }
+}
+
+///|
 /// The words of the message of row `row` of chat `draft` its notes are of, each lit as it is kept (a quote's flash's
 /// ground at its full).
 fn intent_note_lits(draft : String, row : String) -> Array[(String, Int64, String?)] {

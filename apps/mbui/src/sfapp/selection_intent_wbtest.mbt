@@ -404,6 +404,39 @@ test "Poke on inline code in a later Markdown slice keeps its margin card beside
 }
 
 ///|
+test "A wide chat table scrolls within the message column while a Poke note is open" {
+  new_run()
+  let mode = "chat-poke-table"
+  let src = fixture(mode)
+  open_fixture_over(mode, src)
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform=0)
+  t.check_looks(false)
+  t.run_for(@ui.move_most_ms)
+  let tree = @ui.view_tree().unwrap()
+  let cell = fn() raise {
+    guard tree.drawn().iter().find_first(fn(d) { d.runs.iter().any(fn(r) { r.text == "联合类型" }) }) is Some(cell) else {
+      fail("missing table cell")
+    }
+    cell
+  }
+  let first = cell()
+  guard t.find("轻量模型结合当前对话上下文") is Some((nx, ny)) &&
+    tree.drawn().iter().find_first(fn(d) {
+      d.radius == @sf.card_corner && d.x < nx && nx < d.x + d.w && d.y < ny && ny < d.y + d.h
+    }) is Some(card) else { fail("missing Poke card") }
+  assert_true(first.y < card.y + card.h && first.y + first.h > card.y, msg="the table and note share vertical space")
+  let right = tree.draw_clip_bounds(first.id).2
+  assert_true(right < card.x, msg="table clip ends at \{right}, card starts at \{card.x}")
+  t.wheel_with(first.x + 12.0, first.y + first.h / 2.0, 72.0, 0.0, 0)
+  t.run_for(@ui.move_most_ms)
+  assert_true(cell().x < first.x, msg="the wide table still scrolls sideways")
+  assert_eq(tree.draw_clip_bounds(cell().id).2, right)
+  t.click(Button, label="关闭")
+  t.run_for(@ui.move_most_ms)
+  assert_true(tree.draw_clip_bounds(cell().id).2 > card.x, msg="closing Poke restores the table's full width")
+}
+
+///|
 test "Poke cards from adjacent Markdown blocks keep a gap and follow the first line of a selection across formatting" {
   new_run()
   @sf.presenters_reset()

@@ -567,7 +567,7 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : Map[String, Json]
             with_file_links(rich_chat(f.older))
           } else if f.mode == "chat-table-images" {
             with_table_images(rich_chat(f.older))
-          } else if f.mode == "chat-table-cells" {
+          } else if f.mode == "chat-table-cells" || f.mode == "chat-poke-table" {
             with_table_cells(rich_chat(f.older))
           } else if f.mode == "chat-table-long" {
             with_message(rich_chat(f.older), table_long_answer, md=Some(table_long_md()))
