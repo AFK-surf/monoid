@@ -1718,16 +1718,14 @@ pub fn login_steps_node(
     }
   }
   let page_more = fn(r : @view.View) {
-    // (beside the box that holds it, as it is pressed)
-    r.box(fn(k) {
-      @sf.icon_button_node(k, "more", fn() { @sf.t("common.login.otherWays") }, fn() {
-        let j = @signals.untracked(job)
-        let link = text(j, "url")
-        let items = [Some(@sf.menu_item_of(@sf.t("common.link.copy"), fn() { @sfbase.copy_out(link, said=@sf.t("common.link.copied")) }))]
-        @sf.menu(items, from=Node(k))
-      })
-      |> ignore
+    // (beside the button itself, as it is pressed)
+    @sf.icon_button_opens_node(r, "more", fn() { @sf.t("common.login.otherWays") }, fn(k) {
+      let j = @signals.untracked(job)
+      let link = text(j, "url")
+      let items = [Some(@sf.menu_item_of(@sf.t("common.link.copy"), fn() { @sfbase.copy_out(link, said=@sf.t("common.link.copied")) }))]
+      @sf.menu(items, from=Node(k))
     })
+    |> @sf.menu_drag_button
     |> ignore
   }
   let waiting = fn(q : @view.View, words : () -> String) {

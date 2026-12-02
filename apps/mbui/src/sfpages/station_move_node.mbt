@@ -165,6 +165,7 @@ pub fn station_move_node(
         let v = @signals.untracked(view)
         @sf.menu(station_move_menu(v, fn(back) { station_move_all_confirm(core, address, v, back) }), from=Node(at), along=End)
       })
+      |> @sf.menu_drag_button
       |> ignore
     })
   }

@@ -278,9 +278,17 @@ fn menu_node_by(
       // wide the panel goes to, from as wide as it stood, rather than snapping to it as the level changes)
       let ghost_ref : Ref[@view.View?] = Ref(None)
       let leaving_snap : @signals.Signal[(Int, String, MenuLevelKind, Int)?] = @signals.signal_ref(None)
+      let scrub_drag : MenuDrag = { tracking: false, layer: Some(layer), cancel: fn() {  }, over: @signals.signal(None) }
+      layer.owns(fn() {
+        scrub_drag.tracking = false
+        scrub_drag.layer = None
+        scrub_drag.over.set(None)
+      })
+      |> ignore
       let prev_level : Ref[(Int, String, MenuLevelKind, Int)] = Ref(@signals.untracked(cur_level))
       layer.reacts(fn() { cur_level().0 }, at_start=false, fn(new_id) {
         said.val = false
+        scrub_drag.over.set(None)
         let next_lv = @signals.untracked(cur_level)
         let prev_lv = prev_level.val
         if prev_lv.0 != new_id {
@@ -646,9 +654,39 @@ fn menu_node_by(
                       },
                     )
                   } else {
-                    slot.scrolls(@view.Scroll::new(), slop=@ui.touch_slop(), bar=@ui.tree_scroll_bar(), fn(b) {
+                    let menu_scroll = @view.Scroll::new()
+                    slot.scrolls(menu_scroll, slop=@ui.touch_slop(), bar=@ui.tree_scroll_bar(), fn(b) {
                       rows_ref.val = Some(b)
                       b.padding(Is((side, 0.0, side, 0.0))) |> ignore
+                      // (touch drag-to-scrub inside an already-open non-scrolling popover menu: highlights each enabled
+                      // item with haptic ticks and activates on release; yields to scrolling when `menu_scroll.most() > 0.5`)
+                      b
+                      .claims(fn(dx, dy) {
+                        @ui.pointing() is Finger &&
+                        @signals.untracked(live) &&
+                        !@signals.untracked(is_confirm) &&
+                        !(drag is Some(d) && d.tracking) &&
+                        menu_scroll.most() <= 0.5 &&
+                        (dy.abs() > @ui.touch_slop() || dx.abs() > @ui.touch_slop())
+                      })
+                      .on_drag(fn(d) {
+                        match d.kind {
+                          Down => {
+                            scrub_drag.tracking = true
+                            menu_drag_set_over(scrub_drag.over, scrub_drag.item_at(d.wx, d.wy).map(fn(v) { v.id() }))
+                          }
+                          Moved => menu_drag_set_over(scrub_drag.over, scrub_drag.item_at(d.wx, d.wy).map(fn(v) { v.id() }))
+                          Up | Off => {
+                            let target = if d.kind == Up { scrub_drag.item_at(d.wx, d.wy) } else { None }
+                            scrub_drag.tracking = false
+                            scrub_drag.over.set(None)
+                            if target is Some(v) {
+                              v.press() |> ignore
+                            }
+                          }
+                        }
+                      })
+                      |> ignore
                       // (submenu level header: concentric 24x24 `<` back button + submenu title; at_once=true because level switch is driven by horizontal slide_way)
                       // (where the level's rows have a column before their words, its head a row as they are: its `<` in
                       // that column, its title where their words begin (menu_back_row_node))
@@ -721,6 +759,7 @@ fn menu_node_by(
                                 fn() { go(i) },
                                 row_extra,
                                 drag?,
+                                scrub=scrub_drag,
                                 check_end~,
                                 clip_label=max_w > 0.0,
                               )
@@ -1275,6 +1314,7 @@ fn menu_row_node(
   go : () -> Unit,
   extra : MenuExtra,
   drag? : MenuDrag,
+  scrub? : MenuDrag,
   check_end? : Bool = false,
   clip_label? : Bool = false,
   loc~ : SourceLoc,
@@ -1294,7 +1334,9 @@ fn menu_row_node(
     .radius(Is(small_panel_inner(r_menu)))
     // det-ok(raw-hover-ground): roving menu active bar moves at once across items without trailing fade
     .ground(By(fn() {
-      if (drag is Some(d) && d.over.get() == Some(r.id())) || (r.focused() && (r.focus_shown() || r.pointed())) {
+      if (drag is Some(d) && d.over.get() == Some(r.id())) ||
+        (scrub is Some(s) && s.over.get() == Some(r.id())) ||
+        (r.focused() && (r.focus_shown() || r.pointed())) {
         if library_theme().dark {
           @ui.tree_theme().color(A(Fg, O5))
         } else {
