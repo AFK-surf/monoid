@@ -41,6 +41,18 @@ fn JobSchedule::delay(self : JobSchedule, jobs : station_jobs::JobManager, now :
   if warm<0L || left<warm { left } else { warm }
 }
 
+// A job as the store keeps it (`saved_job`'s other way).
+fn stored_job(r : station_store::JobRecord) -> station_jobs::JobRecord {
+  let int = fn(v : Option[Int64]) -> Option[Int] { match v { Some(n) => Some(n.to_int()); None => None } }
+  station_jobs::JobRecord::{
+    id:r.id,session:r.session_key,name:r.name,command:r.command,cwd:r.cwd,port:int(r.port),token:r.token,
+    state:station_jobs::job_state_from_str(r.state),pgid:int(r.pgid),start_time_ms:match r.ran_at { Some(t) => Some(t); None => Some(r.started_at) },exit_code:int(r.exit_code),
+    started_at:r.started_at,ended_at:r.ended_at,restarts:r.restarts.to_int(),log_path:r.log,watch:r.watch,
+    queued:r.queued.unwrap_or(0L) != 0L,screen:r.screen.unwrap_or(0L) != 0L,small:r.small.unwrap_or(0L) != 0L,ran_at:r.ran_at,
+    notices:[],next_restart_at:None,stop_deadline_at:None,
+  }
+}
+
 fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : JobSchedule) -> station_jobs::JobManager {
   let jobs = station_jobs::JobManager::new(data,station_jobs::sys_fs(),station_jobs::real_proc_backend(),"http://127.0.0.1:"+port.to_string()+"/jobs/notify",fn(_ : String,_ : String) -> Unit {},fn(_ : station_jobs::JobRecord) -> Unit {})
   jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
@@ -55,6 +67,11 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
   }
   let report = jobs.relaunch(clock_now_ms(w),Some(fn(id : String) -> Result[Option[(String,Option[Int],Option[Int64])],String] { station_store::lookup_job_status(db,id) }))
   for id in report.adopted { schedule.adopted.set(id,true) }
+  // (jobs the station before this one started, Node's at a handover, kept only in the store: followed as they run)
+  match station_store::list_adoptable_jobs(db) {
+    Ok(rows) => { for row in rows { if jobs.adopt_from_store(stored_job(row),clock_now_ms(w)) { schedule.adopted.set(row.id,true); report.adopted.push(row.id) } } }
+    Err(e) => io_eprintln(w,"jobs: the jobs of before were not read: " + e.message)
+  }
   if report.adopted.length() > 0 { io_eprintln(w,"jobs: the jobs of before taken up") }
   jobs
 }

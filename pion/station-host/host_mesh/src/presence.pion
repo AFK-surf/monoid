@@ -17,10 +17,15 @@ pub enum PlaneMessage {
   Answered(Int64,Result[PeerAnswer,String])
   Roster(Option[String],Reply)
   Forward(String,Reply)
-  Members(Channel[MemberAsk],Int64)
+  Members(Channel[MemberNote],Int64)
   Told(Int64,Int,String,String)
+  // A member's answer told as it goes: its head and first part; then more of it, the last ending it.
+  Streamed(Int64,Int,String,String)
+  More(Int64,String,Bool)
   // The station's own loopback ports (its doors), never reached by other stations' programs.
   Own(String)
+  // The station stops: the endpoint closed, its peers told, before the shell that carries it goes; then `true`.
+  Stop(Channel[Bool])
 }
 
 pub struct PlaneInbox {
@@ -35,6 +40,17 @@ pub fn PlaneInbox::own_ports(self : PlaneInbox, ports : Array[Int]) -> Bool {
   for p in ports { said.push(p.to_string()) }
   let message=PlaneMessage::Own(said.join(","))
   self.input.send(move message)
+}
+
+// Stops the plane while the shell still carries its calls (before the sessions actor lets it go): its connections
+// closed with the endpoint, so other stations and devices are told at once instead of waiting out QUIC's idle
+// timeout. Waits `ms` at most.
+pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
+  let done : Channel[Bool] = Channel::new(1)
+  let message = PlaneMessage::Stop(done)
+  if self.input.send(move message) { let _ = done.recv_timeout(ms) }
+  // (what the shell still answers for it is let go: nobody reads it any more)
+  self.input.close()
 }
 
 pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0)} }
@@ -235,6 +251,7 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
   let _=(fs.remove_file)(path)
   p.front_start()
   p.gate_start()
+  let mut stopping : Option[Channel[Bool]] = None
   while true {
     let now=clock_monotonic_us()/1000L
     let secs=clock_now_ms(w)/1000L
@@ -260,6 +277,7 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
     let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
     match inbox.input.recv_timeout(if delay<=0L { 1L } else if (p.net.busy()>0 || p.forwards.calls.length()>0 || p.members.doors.length()>0) && delay>250L { 250L } else if delay>1000L { 1000L } else { delay }) {
       Ok(None) => break
+      Ok(Some(Stop(done))) => { stopping = Some(done); break }
       Err(_) => ()
       Ok(Some(Completion(id,error,json,raw))) => {
         let d=host_shim::ShellDone::{id:id,error:error,json:json,bytes:match raw { Some(b) => Some(b.to_bytes()); None => None }}
@@ -275,14 +293,36 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
       Ok(Some(Roster(ws,to))) => to.tell(Ok(PeerAnswer::of(p.roster(ws,clock_now_ms(w)/1000L),None)))
       Ok(Some(Members(queue,wake))) => p.members.sink = Some((queue,wake))
       Ok(Some(Told(token,status,kind,body))) => p.member_told(token,status,kind,body)
+      Ok(Some(Streamed(token,status,kind,first))) => p.stream_open(token,status,kind,first)
+      Ok(Some(More(token,text,end))) => p.stream_more(token,text,end)
       Ok(Some(Own(ports))) => { let all : Array[Int]=[]; for t in ports.split(",") { match base_codec::parse_int64_str(t) { Some(n) => all.push(n.to_int()); None => () } }; p.own=all }
     }
   }
   for id in p.net.active.keys() { p.end_exchange(p.net.active[id],Err("station stopping")) }
   for token in p.net.waiting.keys() { p.end_exchange(p.net.waiting[token],Err("station stopping")) }
   for local in p.forwards.by_local.keys() { p.shut(local) }
-  if p.net.endpoint>=0L { let _=p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) }
+  let closing=if p.net.endpoint>=0L { p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) } else { 0L }
   match p.client.ws_handle { Some(id) => { let _=p.call("ws.close",socket_arg(id)) }; None => () }
   let _=(fs.remove_file)(path)
   match p.front { Some(f) => { let _=(fs.remove_file)(f.streams) }; None => () }
+  match stopping {
+    None => ()
+    Some(done) => {
+      // (the endpoint's close answered once its connections are closed and their peers told: waited for, bounded)
+      let until=clock_monotonic_us()/1000L+STOP_MS
+      while closing!=0L {
+        let left=until-clock_monotonic_us()/1000L
+        if left<=0L { break }
+        match inbox.input.recv_timeout(left) {
+          Ok(Some(Completion(id,_,_,_))) if id==closing => break
+          Ok(None) => break
+          _ => ()
+        }
+      }
+      let _=done.send(true)
+    }
+  }
 }
+
+// How long a stop waits for the endpoint's close.
+let STOP_MS : Int64 = 2000L
