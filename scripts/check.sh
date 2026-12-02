@@ -500,10 +500,11 @@ if part ts; then
     added 'station/src/*.ts' | grep -nE 'exec\(["`](BEGIN( DEFERRED)?["`;]|SAVEPOINT )' | grep -v 'deferred:' >> "$tmp/sqlite" || true
     step "a starting process waits its turn for the database (in what this adds)" sh -c "! grep . '$tmp/sqlite'"
   fi
-  # Every part speaks every language its people do: no Chinese string literal in station/src, client/core-ts/src or
-  # web/src beyond its list (scripts/{station,core,web}-words.allow), which only falls; a person's words go through the
+  # Every part speaks every language its people do: no Chinese string literal in station/src, client/core-ts/src,
+  # web/src, pion/client-core/packages or pion/station-main/packages beyond its list
+  # (scripts/{station,core,web,pion-core,pion-station}-words.allow), which only falls; a person's words go through the
   # catalog (scripts/i18n-words.ts). The web's .tsx are read by TypeScript's parser, so after the root's packages.
-  if touches '^station/src/|^client/core-ts/src/|^web/src/|^scripts/(station|core|web|i18n)-words\.(ts|allow)$'; then
+  if touches '^station/src/|^client/core-ts/src/|^web/src/|^pion/client-core/packages/|^pion/station-main/packages/|^scripts/(station|core|web|pion-core|pion-station|i18n)-words\.(ts|allow)$'; then
     case "$mode" in
       commit) words_args="--base $against" ;;
       push|full) words_args="$range" ;;
@@ -529,6 +530,14 @@ if part ts; then
     prep root deps .
     # shellcheck disable=SC2086
     step "web words: no Chinese literal or JSX text in web/src beyond the list that only falls" after root node scripts/i18n-words.ts --target web $words_args
+  fi
+  if touches '^pion/client-core/packages/|^scripts/i18n-words\.ts$|^scripts/pion-core-words\.allow$'; then
+    # shellcheck disable=SC2086
+    step "pion core words: no Chinese literal in pion/client-core/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-core $words_args
+  fi
+  if touches '^pion/station-main/packages/|^scripts/i18n-words\.ts$|^scripts/pion-station-words\.allow$'; then
+    # shellcheck disable=SC2086
+    step "pion station words: no Chinese literal in pion/station-main/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-station $words_args
   fi
   if touches '^scripts/(station|i18n)-words\.ts$|^test/(station|i18n)-words\.test\.ts$'; then
     prep root deps .

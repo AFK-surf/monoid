@@ -4,7 +4,7 @@
 //
 // Replays the 3 core traces:
 // 1. `agent-reply.trace`   — chat.send -> optimistic outbox -> SSE echo + agent reply -> chat/chats 0-diff
-// 2. `answer-option.trace` — interactive options card -> decision.answer (`quotes: [{ ts }]`) -> chat.read -> 0-diff
+// 2. `answer-option.trace` — interactive options card -> decision.answer (quoting the row card's message) -> chat.read -> 0-diff
 // 3. `draft-restart.trace` — chat.draft persisted to SQLite -> full core_runtime restart -> compact chat + draft 0-diff
 
 import assert from "node:assert/strict";
@@ -509,6 +509,12 @@ test("Gate #1 Trace 2: answer-option.trace interactive card + decision.answer 0-
               lastActiveAt: msgs[5].createdAt,
               unread: true,
               mine: true,
+              // (what `decision.answer` answers: the card the row asks, views/calls.ts `#pendingCard`)
+              card: {
+                seq: msgs[3].seq,
+                card: msgs[3].card,
+                message: { seq: msgs[3].seq, ts: msgs[3].ts, text: msgs[3].text, authorName: msgs[3].authorName ?? msgs[3].by?.name ?? msgs[3].author },
+              },
             },
           ],
         }),

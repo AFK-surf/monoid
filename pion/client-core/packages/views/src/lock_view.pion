@@ -1124,6 +1124,9 @@ pub struct PendingLockEntry {
   pub entry : form::Json
   pub act : String
   pub name : String
+  /// The role a `setRole` gives (`owner`, `admin`, `member`, `viewer`), taken from its entry's body (`pending_role`)
+  /// and said in the reader's words (`role_text`); empty for any other act (`lock-pending.ts` `Pending.role`).
+  pub role : String
   pub at_ms : Int64
   pub mut state : String
   pub mut why : Option[String]
@@ -1178,6 +1181,7 @@ pub fn LockPendingQueue::submit(
     entry: entry,
     act: act,
     name: name,
+    role: pending_role(entry, act),
     at_ms: now_ms,
     state: "waiting",
     why: None,
@@ -1321,26 +1325,6 @@ fn stations_text(names : Array[String], lang : String) -> String {
     return sb.to_string()
   }
   i18n::tr(lang, "core-misc.lock.pending.stationsMore", [("names", sb.to_string()), ("n", names.length().to_string())])
-}
-
-/// What a pending entry does, in words (`lock-pending.ts actText`); empty for an act no one asked for.
-fn pending_act_text(act : String, name : String, lang : String) -> String {
-  let args = [("name", name), ("role", "")]
-  match act {
-    "removeDevice" => i18n::tr(lang, "core-misc.lock.pending.act.removeDevice", args)
-    "renew" => i18n::tr(lang, "core-misc.lock.pending.act.renew", args)
-    "approve" => i18n::tr(lang, "core-misc.lock.pending.act.approve", args)
-    "addMember" => i18n::tr(lang, "core-misc.lock.pending.act.addMember", args)
-    "setRole" => i18n::tr(lang, "core-misc.lock.pending.act.setRole", args)
-    "removeMember" => i18n::tr(lang, "core-misc.lock.pending.act.removeMember", args)
-    "protectStation" => i18n::tr(lang, "core-misc.lock.pending.act.protectStation", args)
-    "removeStation" => i18n::tr(lang, "core-misc.lock.pending.act.removeStation", args)
-    "disable" => i18n::tr(lang, "core-misc.lock.pending.act.disable", args)
-    "handOver" => i18n::tr(lang, "core-misc.lock.pending.act.handOver", args)
-    "enable" => i18n::tr(lang, "core-misc.lock.pending.act.enable", args)
-    "switchToMonoid" => i18n::tr(lang, "core-misc.lock.pending.act.switchToMonoid", args)
-    _ => ""
-  }
 }
 
 /// Project unified `SafeModeView` from `EffectiveLockState` (or unlocked workspace).
@@ -1583,7 +1567,7 @@ pub fn project_safe_mode(
           ("state", base_codec::json_str(p.state)),
         ]
         if p.state == "waiting" {
-          let action = pending_act_text(p.act, p.name, lang)
+          let action = pending_act_text(p.act, p.name, p.role, lang)
           pf.push(("text", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.waiting", [("action", action), ("stations", station_label)]))))
           let st_arr : Array[base_codec::Json] = []
           let lim = if waiting_station_names.length() < 3 { waiting_station_names.length() } else { 3 }
@@ -1592,7 +1576,7 @@ pub fn project_safe_mode(
           }
           pf.push(("stations", base_codec::json_arr(st_arr)))
         } else {
-          let action = pending_act_text(p.act, p.name, lang)
+          let action = pending_act_text(p.act, p.name, p.role, lang)
           match p.why {
             Some(w) => {
               pf.push(("text", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.failedWhy", [("action", action)]))))

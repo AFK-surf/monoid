@@ -10,6 +10,7 @@ import "station_api"
 import "station_cloud"
 import "station_common"
 import "station_http"
+import "station_ops"
 import "station_rig"
 import "station_rules_bridge"
 import "station_store"
@@ -503,7 +504,7 @@ fn deliver_rig_grant(ctx : DaemonCtx, st : WholeRuntimeState, r : station_rig::R
       }
       PeerAskOutcome::Refused(msg) => {
         r.status = station_rig::RequestStatus::Denied
-        r.why = Some("这台 station 拒绝了这份授权：" + msg)
+        r.why = Some(station_ops::tr(station_ops::station_lang(), "station.rig.refused", [("said", msg)]))
         r.signed = None
         r.signed_json = None
         r.chain = None

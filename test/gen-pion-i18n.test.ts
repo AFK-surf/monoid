@@ -73,7 +73,7 @@ function repo(sources: Record<string, string>, edit: (lang: string, parts: Parts
 const VIEW = "pion/client-core/packages/views/src/view.pion";
 
 const SAYS = `// "core-views.unused" in a comment says nothing
-/* nor "core-views.unused" in a block comment */
+/// nor "core-views.unused" in a doc comment
 fn word(kind : String) -> String {
   let key = match kind {
     "table" => "core-views.in_table"

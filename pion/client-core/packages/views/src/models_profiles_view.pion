@@ -151,7 +151,7 @@ fn conform_access_mpv(raw : base_codec::Json) -> base_codec::Json {
   }
 }
 
-fn conform_quota_mpv(raw : base_codec::Json) -> base_codec::Json {
+fn conform_quota_mpv(raw : base_codec::Json, lang : String) -> base_codec::Json {
   match raw {
     base_codec::Json::Obj(_) => {
       let state_s = match j_opt_str(raw, "state") { Some(s) => s; None => "ok" }
@@ -159,7 +159,8 @@ fn conform_quota_mpv(raw : base_codec::Json) -> base_codec::Json {
       let w_out : Array[base_codec::Json] = []
       for i in 0..<wins.length() {
         let w = wins[i]
-        let lbl = match j_opt_str(w, "label") { Some(s) => s; None => "" }
+        // (named by what its station says it is and whose, else by its label: `present.ts` `windows`)
+        let lbl = window_name_for(w, lang)
         let left_i : Int64 = match j_opt_num_mpv(w, "left") {
           Some(l) => l.to_int64()
           None =>
@@ -209,7 +210,7 @@ fn conform_quota_mpv(raw : base_codec::Json) -> base_codec::Json {
 }
 
 /// Project one profile object strictly conforming to `shapes/profiles.ts RowProfile`, stripping ALL secrets/keys/tokens.
-pub fn conform_profile_row(raw : base_codec::Json) -> base_codec::Json {
+pub fn conform_profile_row(raw : base_codec::Json, lang : String = "zh") -> base_codec::Json {
   let check_tone_raw = j_str(raw, "checkTone")
   let check_tone = if check_tone_raw == "accent" || check_tone_raw == "green" || check_tone_raw == "blue" || check_tone_raw == "red" || check_tone_raw == "amber" || check_tone_raw == "neutral" {
     check_tone_raw
@@ -236,7 +237,7 @@ pub fn conform_profile_row(raw : base_codec::Json) -> base_codec::Json {
   match base_codec::json_get(raw, "quota") {
     Some(q) =>
     match q {
-      base_codec::Json::Obj(_) => out.push(("quota", conform_quota_mpv(q)))
+      base_codec::Json::Obj(_) => out.push(("quota", conform_quota_mpv(q, lang)))
       _ => ()
     }
     None => ()
@@ -598,7 +599,7 @@ pub fn project_profiles(
     let profs = extract_overview_profiles_mpv(doc)
     for pi in 0..<profs.length() {
       let raw_p = profs[pi]
-      let conformed = conform_profile_row(raw_p)
+      let conformed = conform_profile_row(raw_p, lang=lang)
       let p_id = j_str(conformed, "id")
       let p_name = j_str(conformed, "name")
       let p_email = j_str(raw_p, "email")

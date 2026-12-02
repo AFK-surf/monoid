@@ -1006,3 +1006,46 @@ test "workspace_view: workspaces, stations, accounts, and vaults strictly strip 
   assert(base_codec::json_get(v0, "encryptedBlob").is_none())
   assert(base_codec::json_get(vv, "plain").is_none())
 }
+
+test "project_chat: a message from before cards, with top-level options only, asks as an options card (decisions.ts ofMessage, inMessages)" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let station = "ws/st-1"
+  let now = 1700000000000.to_int64()
+  fake.threads.set(station + ":43", FakeThreadRow::{
+    id: 43,
+    last: Some(2),
+    read: Some(2),
+    unread: Some(0),
+    sort_at: now,
+    created_at: now - 60000.to_int64(),
+    surface: Some("chat"),
+    first_member: Some("alice@example.com"),
+    json: "{\"title\":\"Legacy\"}",
+  })
+  fake.entries.set(station + ":43", [
+    (1, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"text\":\"Go?\",\"at\":1000}"),
+    (2, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"claude\",\"text\":\"Which?\",\"at\":2000,\"options\":[{\"label\":\" Left \"},{\"label\":\"Right\",\"action\":\"close\"}]}"),
+  ])
+  let view = match project_chat(db, store::MdStore::new(db, station), station, 43, "alice@example.com", now, rows=30) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let msgs = j_arr(view, "messages")
+  assert_eq(msgs.length(), 2)
+  let m = msgs[1]
+  let card = match base_codec::json_get(m, "card") { Some(c) => c; None => panic("an options card") }
+  assert_eq(j_str(card, "type"), "options")
+  let shown = j_arr(card, "options")
+  assert_eq(shown.length(), 2)
+  assert_eq(j_str(shown[0], "label"), "Left")
+  assert(j_bool(shown[1], "closes"))
+  // (the message's own options are the card's as shown, `inMessages`)
+  assert_eq(base_codec::json_stringify(base_codec::json_arr(j_arr(m, "options"))), base_codec::json_stringify(base_codec::json_arr(shown)))
+  let dec = match base_codec::json_get(m, "decision") { Some(d) => d; None => panic("a decision") }
+  assert(!j_bool(dec, "resolved"))
+  assert(j_bool(m, "asked"))
+}

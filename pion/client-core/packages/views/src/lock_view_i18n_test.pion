@@ -52,6 +52,7 @@ test "lock_view i18n: pending cap refusal names the stations in five languages" 
         entry: form::Json::Obj([]),
         act: "protectStation",
         name: "S1",
+        role: "",
         at_ms: 0.to_int64(),
         state: "waiting",
         why: None,
@@ -74,12 +75,45 @@ test "lock_view i18n: stations list and pending action words in five languages" 
   assert_eq(stations_text(["A", "B", "C", "D"], "en"), "A; B; C (4 in all)")
   assert_eq(stations_text(["A", "B", "C", "D"], "ja"), "A；B；Cほか計 4 台")
   assert_eq(stations_text(["A", "B", "C", "D"], "ko"), "A; B; C 등 총 4대")
-  assert_eq(pending_act_text("protectStation", "S1", "zh"), "保护 station S1")
-  assert_eq(pending_act_text("protectStation", "S1", "zh-TW"), "保護 station S1")
-  assert_eq(pending_act_text("protectStation", "S1", "en"), "Protect station S1")
-  assert_eq(pending_act_text("protectStation", "S1", "ja"), "station S1 を保護")
-  assert_eq(pending_act_text("protectStation", "S1", "ko"), "station S1 보호")
-  assert_eq(pending_act_text("unknown", "S1", "en"), "")
+  assert_eq(pending_act_text("protectStation", "S1", "", "zh"), "保护 station S1")
+  assert_eq(pending_act_text("protectStation", "S1", "", "zh-TW"), "保護 station S1")
+  assert_eq(pending_act_text("protectStation", "S1", "", "en"), "Protect station S1")
+  assert_eq(pending_act_text("protectStation", "S1", "", "ja"), "station S1 を保護")
+  assert_eq(pending_act_text("protectStation", "S1", "", "ko"), "station S1 보호")
+  assert_eq(pending_act_text("unknown", "S1", "", "en"), "")
+}
+
+test "lock_view i18n: a pending role change names the role given in five languages" {
+  assert_eq(pending_act_text("setRole", "a@x.io", "admin", "zh"), "把 a@x.io 改为管理员")
+  assert_eq(pending_act_text("setRole", "a@x.io", "admin", "zh-TW"), "將 a@x.io 改為管理員")
+  assert_eq(pending_act_text("setRole", "a@x.io", "admin", "en"), "Make a@x.io Admin")
+  assert_eq(pending_act_text("setRole", "a@x.io", "viewer", "ja"), "a@x.io を閲覧のみに変更")
+  assert_eq(pending_act_text("setRole", "a@x.io", "member", "ko"), "a@x.io의 역할을 멤버(으)로 변경")
+  assert_eq(pending_act_text("setRole", "a@x.io", "viewer", "en"), "Make a@x.io Viewer")
+  // A role the security pages do not name is said as it is (`roleText`).
+  assert_eq(pending_act_text("setRole", "a@x.io", "guest", "en"), "Make a@x.io guest")
+}
+
+test "lock_view i18n: a waiting role change takes its role from the entry's body, as views/lock.ts actOf does" {
+  let c = views_lock_crypto()
+  let q = LockPendingQueue::new()
+  let member = fn(sub : String, role : String) -> form::Json {
+    form::Json::Obj([
+      ("kind", form::Json::Str("member")),
+      ("body", form::Json::Obj([("sub", form::Json::Str(sub)), ("email", form::Json::Str(sub + "@x.io")), ("role", form::Json::Str(role))])),
+    ])
+  }
+  for e in [(member("a", "admin"), "setRole"), (member("b", "viewer"), "addMember"), (form::Json::Obj([("kind", form::Json::Str("member"))]), "setRole")] {
+    match q.submit(e.0, e.1, "a@x.io", 1.to_int64(), c) {
+      Ok(_) => ()
+      Err(m) => panic(m)
+    }
+  }
+  // (a newcomer's role is not said: `addMember`; a body with no role says none)
+  assert_eq([q.items[0].role, q.items[1].role, q.items[2].role], ["admin", "", ""])
+  let p = q.items[0]
+  assert_eq(pending_act_text(p.act, p.name, p.role, "zh"), "把 a@x.io 改为管理员")
+  assert_eq(pending_act_text(p.act, p.name, p.role, "en"), "Make a@x.io Admin")
 }
 
 test "lock_view i18n: a rebound owner is told the product's own command" {

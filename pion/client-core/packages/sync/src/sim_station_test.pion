@@ -2657,6 +2657,22 @@ test "E2E 9: real ops (chat.hide, decision.dismiss, decision.answer, chat.read, 
       return
     }
   }
+  // (the card `decision.answer` answers is the one the chat's row asks: `views/calls.ts` `#pendingCard`)
+  sim_db.chats.set("st1:0:c-42", SimChatRow::{
+    station: "st1",
+    archived: 0,
+    id: "c-42",
+    ord: 1.0,
+    thread: Some(42),
+    session: Some("c-42"),
+    pinned_at: None,
+    last_active: 1000L,
+    unread: 0,
+    tone: None,
+    asks: 1,
+    json: "{\"id\":\"c-42\",\"thread\":42,\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"Deploy\"},{\"label\":\"Skip deploy\",\"action\":\"close\"}]}}}",
+  })
+  sim_db.chat_order.push("st1:0:c-42")
   let station = SimStation::new(rt)
   let core = ClientCore::new("ws-core", "st1", rt, db, station.transport(), fn() -> Unit {})
 
