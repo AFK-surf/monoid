@@ -354,10 +354,14 @@ export function base(): Answers {
   };
 }
 
+/// A sync window that takes in every chat of a fixture's (Options.autoSyncWindowMs).
+export const ALL_CHATS = Number.MAX_SAFE_INTEGER;
+
 export async function started(answers = base(), sample = 0, wire?: (host: FakeHost) => StationWire, before?: (s: ReturnType<typeof stationHost>) => void) {
   const s = stationHost(answers);
   before?.(s);
-  const core = await Core.create(s.host, { clock: s.host.time.clock, sample, ...(sample > 0 ? { reports: true } : {}), wire: () => (wire ? wire(s.host) : new HostWire(s.host)) });
+  // (its stations say their times from 1970: the sync brings all of their chats, as it does those said in lately)
+  const core = await Core.create(s.host, { clock: s.host.time.clock, sample, ...(sample > 0 ? { reports: true } : {}), wire: () => (wire ? wire(s.host) : new HostWire(s.host)), autoSyncWindowMs: ALL_CHATS });
   await s.host.time.pass(500);
   return { ...s, core };
 }

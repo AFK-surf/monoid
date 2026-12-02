@@ -54,18 +54,23 @@ test("abandoning a batch stops its waiting pages and a keyed retry reads them ag
   assert.equal(calls, 12, "the retry reads every page");
 });
 
-for (const how of ["let go of", "abandoned by its device"] as const) test(`a batch given a line at a time gives each page as it is read, and once ${how} stops the read under way and starts none`, async () => {
-  let calls = 0;
-  let waiting: AbortSignal | undefined;
+for (const how of ["let go of", "abandoned by its device"] as const) test(`a batch given a line at a time keeps four pages read ahead of the line asked for, gives each line in order as soon as it and those before it are read, and once ${how} stops every read under way and starts none`, async () => {
+  // Pages 1 and 3 answer at once; the others wait till they are answered or let go.
+  const waiting = new Map<number, { signal: AbortSignal; answer: (text: string) => void }>();
+  const started: number[] = [];
   let began!: () => void;
-  const begun = new Promise<void>((resolve) => { began = resolve; });
-  const readers = { data: "", names: new Map(), read: async (_op: string, _args: unknown, _lang: string, options: { signal?: AbortSignal; background?: boolean }) => {
-    calls++;
+  let begun = new Promise<void>((resolve) => { began = resolve; });
+  let want = 0;
+  const readers = { data: "", names: new Map(), read: async (_op: string, args: { thread?: number } | undefined, _lang: string, options: { signal?: AbortSignal; background?: boolean }) => {
     assert.equal(options.background, true);
-    if (calls === 1) return '{"page":1}';
-    waiting = options.signal;
-    began();
-    return new Promise<string>((_resolve, reject) => options.signal!.addEventListener("abort", () => reject(new HttpError(503, "read cancelled")), { once: true }));
+    const page = Number((args as { thread?: unknown } | undefined)?.thread ?? 0);
+    started.push(page);
+    if (page === 1 || page === 3) return `{"page":${page}}`;
+    return new Promise<string>((resolve, reject) => {
+      waiting.set(page, { signal: options.signal!, answer: resolve });
+      options.signal!.addEventListener("abort", () => reject(new HttpError(503, "read cancelled")), { once: true });
+      if (started.length === want) began();
+    });
   } };
   const admin = new Admin(readers as any);
   const device = new AbortController();
@@ -75,17 +80,28 @@ for (const how of ["let go of", "abandoned by its device"] as const) test(`a bat
   assert.equal(answer.headers["cache-control"], "no-store");
   assert.ok(!Buffer.isBuffer(answer.body));
   const it = (answer.body as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
-  const first = await it.next();
-  assert.equal(first.value!.toString(), '{"status":200,"body":{"page":1}}\n', "the first page, while the second is not read yet");
-  const pending = it.next();
+  assert.equal((await it.next()).value!.toString(), '{"status":200,"body":{"page":1}}\n');
+  assert.deepEqual(started.slice().sort(), [1, 2, 3, 4], "four read at once");
+  // The second's line held back by its read, not the third's read; the window going on behind it.
+  want = 5;
+  const second = it.next();
   await begun;
-  assert.equal(waiting?.aborted, false);
+  assert.deepEqual(started.slice().sort(), [1, 2, 3, 4, 5]);
+  waiting.get(2)!.answer('{"page":2}');
+  waiting.delete(2);
+  assert.equal((await second).value!.toString(), '{"status":200,"body":{"page":2}}\n');
+  assert.equal((await it.next()).value!.toString(), '{"status":200,"body":{"page":3}}\n', "the third, read meanwhile, given at once");
+  begun = new Promise<void>((resolve) => { began = resolve; });
+  want = 7;
+  const fourth = it.next();
+  await begun;
+  assert.deepEqual([...waiting.keys()].sort(), [4, 5, 6, 7], "at most four reads under way");
   if (how === "let go of") await it.return!();
   else device.abort();
-  assert.equal(waiting?.aborted, true);
-  assert.deepEqual(await pending, { done: true, value: undefined });
+  assert.ok([4, 5, 6, 7].every((page) => waiting.get(page)!.signal.aborted), "every read under way stopped");
+  assert.deepEqual(await fourth, { done: true, value: undefined });
   assert.deepEqual(await it.next(), { done: true, value: undefined });
-  assert.equal(calls, 2, "the pages after the one under way were not started");
+  assert.deepEqual(started.slice().sort(), [1, 2, 3, 4, 5, 6, 7], "the page after those under way was not started");
 });
 
 test("a batch given a line at a time is said to a client from before as the whole batch is", async () => {

@@ -77,7 +77,6 @@ const kind = (whole: boolean): Kind => ({
   first: 1,
   page: PAGE,
   whole,
-  cost: whole ? 1 : 3,
   task: (id) => `read/${id}`,
   path: (id, read) => `${id}?${"latest" in read ? "latest" : "after" in read ? `after=${read.after}` : "before" in read ? `before=${read.before}` : `from=${read.from}&to=${read.to}`}`,
   items: (answer) => (answer as { items: [number, unknown][] }).items,

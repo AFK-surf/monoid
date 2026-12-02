@@ -839,13 +839,14 @@ export class AccountDb {
   hasDetail(station: string, key: string): boolean { return this.#sessions.hasDetail(station, key); }
   setDetail(station: string, key: string, answer: J): void { this.#sessions.setDetail(station, key, answer); }
   patchDetail(station: string, key: string, change: (detail: J) => void): void { this.#sessions.patchDetail(station, key, change); }
-  sessionKeys(station: string): string[] { return this.#sessions.sessionKeys(station); }
+  sessionKeys(station: string, since: number): string[] { return this.#sessions.sessionKeys(station, since); }
   sessionsToRead(station: string, keys?: readonly string[]): [string, boolean][] { return this.#sessions.sessionsToRead(station, keys); }
   thread(station: string, id: number): J { return this.#sessions.thread(station, id); }
   listedThread(station: string, id: number): J { return this.#sessions.listedThread(station, id); }
   threadOf(station: string, session: string): number | null { return this.#sessions.threadOf(station, session); }
-  threadIds(station: string): number[] { return this.#sessions.threadIds(station); }
-  threadsBehind(station: string): number[] { return this.#sessions.threadsBehind(station); }
+  threadIds(station: string, since: number): number[] { return this.#sessions.threadIds(station, since); }
+  threadsBehind(station: string, since: number): number[] { return this.#sessions.threadsBehind(station, since); }
+  threadAutoSynced(station: string, id: number, since: number): boolean { return this.#sessions.threadAutoSynced(station, id, since); }
   threadLast(station: string, id: number): number { return this.#sessions.threadLast(station, id); }
   setThreads(station: string, list: J[], confirmed: number | null, changed?: ReadonlySet<string>): void { this.#sessions.setThreads(station, list, confirmed, changed); }
   putThread(station: string, view: J): void { this.#sessions.putThread(station, view); }
@@ -875,7 +876,6 @@ export class AccountDb {
   opened(kind: LogTable, station: string, id: string, at: number): boolean { return this.#logs.opened(kind, station, id, at); }
   openedHere(kind: LogTable, station: string, id: string): boolean { return this.#logs.openedHere(kind, station, id); }
   noteOpened(kind: LogTable, station: string, id: string, at: number): void { this.#logs.noteOpened(kind, station, id, at); }
-  lastOpened(kind: LogTable, station: string, id: string): number | null { return this.#logs.lastOpened(kind, station, id); }
   transcriptsByUse(limit: number): { station: string; id: string }[] { return this.#logs.transcriptsByUse(limit); }
   evict(station: string, session: string): void { this.#logs.evict(station, session); }
   logNumbers(table: LogTable, station: string, id: string): readonly number[] { return this.#logs.logNumbers(table, station, id); }

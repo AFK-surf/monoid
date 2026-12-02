@@ -4,6 +4,10 @@ import { equal, isObject } from "../util.ts";
 import { type DbEnv, type J, K, OWN_IN, frozen, get, membersOf, num, parse, placesFor, str, u64 } from "./collection.ts";
 import { type SchemaSnapshot, ensureSessionDetail } from "./schema.ts";
 
+/// A thread the sync brings by itself (`threadIds`; `?` the time since which): said in or begun since then, or with
+/// something unread whenever.
+const AUTO = "(max(sort_at, created_at) >= ? OR COALESCE(unread, 0) > 0)";
+
 export type SessionsThreadsHooks = {
   summaryCame(station: string, key: string, summary: J): void;
   readRows(station: string, thread: number, n: number): void;
@@ -313,8 +317,9 @@ export class SessionsThreadsStore {
   }
 
   /// The listed session keys, in order, so a sweep can inspect their details in bounded groups.
-  sessionKeys(station: string): string[] {
-    return this.#env.sql.all("SELECT key FROM session WHERE station = ? AND listed = 1 ORDER BY ord", [station]).map((r) => String(r[0]));
+  /// A station's listed sessions at work since `since`, in its list's order.
+  sessionKeys(station: string, since: number): string[] {
+    return this.#env.sql.all("SELECT key FROM session WHERE station = ? AND listed = 1 AND COALESCE(last_active, 0) >= ? ORDER BY ord", [station, since]).map((r) => String(r[0]));
   }
 
   /// A station's sessions with whether each one's detail is to be read again (none held, or its turns changed).
@@ -383,15 +388,21 @@ export class SessionsThreadsStore {
     return r ? (r[0] as number) : null;
   }
 
-  /// A station's listed threads' ids.
-  threadIds(station: string): number[] {
-    return this.#env.sql.all("SELECT id FROM thread WHERE station = ? AND listed = 1 ORDER BY sort_at DESC, created_at DESC, id DESC", [station]).map((r) => r[0] as number);
+  /// A station's listed threads the sync brings by itself (AUTO): said in (or begun) since `since`, or with something
+  /// unread whenever; the latest first.
+  threadIds(station: string, since: number): number[] {
+    return this.#env.sql.all(`SELECT id FROM thread WHERE station = ? AND listed = 1 AND ${AUTO} ORDER BY sort_at DESC, created_at DESC, id DESC`, [station, since]).map((r) => r[0] as number);
   }
 
-  /// A station's listed threads whose summary goes further than the entries held of them (none held, or fewer at the
-  /// end): what the device has yet to bring of each one's latest.
-  threadsBehind(station: string): number[] {
-    return this.#env.sql.all("SELECT id FROM thread WHERE station = ? AND listed = 1 AND last > COALESCE((SELECT max(n) FROM entry WHERE entry.station = thread.station AND entry.thread = thread.id), 0)", [station]).map((r) => r[0] as number);
+  /// Of those, the ones whose summary goes further than the entries held of them (none held, or fewer at the end): what
+  /// the device has yet to bring of each one's latest.
+  threadsBehind(station: string, since: number): number[] {
+    return this.#env.sql.all(`SELECT id FROM thread WHERE station = ? AND listed = 1 AND ${AUTO} AND last > COALESCE((SELECT max(n) FROM entry WHERE entry.station = thread.station AND entry.thread = thread.id), 0)`, [station, since]).map((r) => r[0] as number);
+  }
+
+  /// Whether a listed thread is one the sync brings by itself (`threadIds`).
+  threadAutoSynced(station: string, id: number, since: number): boolean {
+    return this.#env.sql.all(`SELECT 1 FROM thread WHERE station = ? AND id = ? AND listed = 1 AND ${AUTO}`, [station, id, since]).length > 0;
   }
 
   /// How far a thread goes as its summary says (0 when none is held).

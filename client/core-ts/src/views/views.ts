@@ -1171,6 +1171,8 @@ export type ViewsEnv = {
   /// (`key`: the session it is of; null where none is known); null where neither has it. The words of a message sent as
   /// a file (agy-file-input.ts).
   agyRead?: (station: string, key: string | null, name: string) => Effect.Effect<Uint8Array | null, CoreError>;
+  /// An agent's history page shown: its transcript to be brought whole (station/topics.ts `historyShown`).
+  historyShown?: (station: string, key: string) => void;
   /// A login of a station's as its station last told it (station/machine-logins.ts): the program it is to (gh, gcloud)
   /// and, under way, when it runs out of time; null where it has not been told. What 待处理 says of a login's card.
   loginOf?: (station: string, id: string) => { name: string; ends: number | null } | null;
@@ -1240,6 +1242,7 @@ export function envOf(core: Inner): ViewsEnv {
     },
     cloudDown: () => core.status.cloudDown(),
     held: (station, thread) => core.stationTopics.held(station, thread),
+    historyShown: (station, key) => core.stationTopics.historyShown(station, key),
     loginOf: (station, id) => {
       const l = logins.held(core.stations.link(station)).logins.find((x) => x.id === id);
       if (!l || typeof l.name !== "string" || l.name === "") return null;
@@ -1502,7 +1505,14 @@ export class Views implements Owner {
     const opening = view.topic === "chat";
     this.#views.set(topicKey(view), { topic: view, watches: new Map(), opening });
     this.#sync(view);
+    this.#historyShown(view);
     this.#core.store.invalidate(view);
+  }
+
+  /// An agent's history page shown: its transcript brought whole, though its `live` topic was watched already (by its
+  /// card, by a chat) and is not started again for it.
+  #historyShown(view: Topic): void {
+    if (view.topic === "history" && typeof view.station === "string" && typeof view.key === "string") this.#core.historyShown?.(view.station, view.key);
   }
 
   /// A view's first value went out: what it keeps watched from now on (`start`).
@@ -1518,6 +1528,7 @@ export class Views implements Owner {
   resume(view: Topic): void {
     // (one let go before its messages were looked for: looked for now, its value kept sent without them meanwhile)
     if (this.#saidSkipped.delete(topicKey(view))) this.#core.store.invalidate(view);
+    this.#historyShown(view);
     if (view.topic !== "search" && view.topic !== "archive" && view.topic !== "chatSubchats") return;
     const live = this.#views.get(topicKey(view));
     for (const key of live?.watches.keys() ?? []) {
@@ -1935,7 +1946,12 @@ export class Views implements Owner {
           const t0 = get(this.ok({ topic: "thread", station, thread }), "thread");
           return isObject(t0) ? t0 : null;
         };
-        for (const key of members(this.threadOf(station, thread) ?? kept())) topics.push({ topic: "session", station, key });
+        // (and the history of each agent that was in Slack, Feishu, Comma or a group: what it said and heard there shows
+        // among the chat's messages, read from it, `#sentElsewhere`; another's history is read only as it is opened)
+        for (const key of members(this.threadOf(station, thread) ?? kept())) {
+          topics.push({ topic: "session", station, key });
+          if (this.#heardElsewhere(station, key)) topics.push({ topic: "live", station, key });
+        }
         topics.push(
           { topic: "threads", station },
           { topic: "sessions", station },
@@ -5705,6 +5721,19 @@ export class Views implements Owner {
     return { words: f.words, days, total: all.length, more: all.length - listed.length, held: f.held, of: f.of, whole: f.whole };
   }
 
+  /// Whether an agent was ever in a Slack, Feishu, Comma or group thread (its session's threads, or the connect that
+  /// started it, are not still.fail's own): what it said and heard there is read from its history (`#sentElsewhere`).
+  #heardElsewhere(station: string, key: string): boolean {
+    const v = this.value({ topic: "session", station, key });
+    const detail = v !== undefined && "ok" in v ? v.ok : null;
+    const connect = get(get(detail, "session") ?? this.#core.data.listedSummary(station, key), "connect");
+    if (typeof connect === "string" && connect !== "" && !isOwnSurface(connect)) return true;
+    return arr(get(detail, "threads")).some((t) => {
+      const surface = get(t, "surface");
+      return typeof surface === "string" && !isOwnSurface(surface);
+    });
+  }
+
   /// What a chat's agents said in Slack and were given from it (not this chat's own thread), each after the message it
   /// followed. Only what falls in the window of messages shown (`more`/`newer`: the chat goes on before/after it): the
   /// rest comes with its page. A Slack message given to several of its agents shows once. With no chat (`thread`
@@ -5734,7 +5763,8 @@ export class Views implements Owner {
     };
     for (const a of agents) {
       const key = str(get(a.session, "key"));
-      if (key === null) continue;
+      // (of a chat's own agent never elsewhere, nothing: its history is not read for it, `#sources`)
+      if (key === null || (thread !== null && !this.#heardElsewhere(station, key))) continue;
       const said = this.#core.data.slackSaid(station, key).filter((s) => s.to !== own && !(more && s.at < first!) && !(newer && s.at >= last!));
       if (said.length === 0) continue;
       const threads = arr(get(this.ok({ topic: "session", station, key }), "threads"));

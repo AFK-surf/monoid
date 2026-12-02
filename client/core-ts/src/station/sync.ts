@@ -180,12 +180,13 @@ export const retryAfter = (n: number): number => Math.min(READ_RETRY_MS * 2 ** M
 const LIST_ID: Record<string, string> = { chatRows: "id", archivedRows: "id", threads: "id", sessions: "key" };
 /// A station from before POST /changed/<list> reads its lists whole, and is tried again after this.
 export const CHANGES_RETRY_MS = 3_600_000;
-/// How much of a station's history one batch asks (POST /batch, #history): a page of entries or a session's detail is
-/// one, a page of a transcript (200 steps in brief) five (each channel's kind says, channel-kinds.ts).
+/// How much of a station's history one batch asks (POST /batch, #history): each a page of entries or a session's detail.
+/// Transcripts are never in it: an agent's history is read only while something shows it (`#transcriptSpared`).
 export const HISTORY_BATCH = 40;
-/// A batch of transcripts' pages (a cost above one: read off the station's disk, not its database) goes alone, and
-/// smaller: what the database answers at once never waits behind them in one answer.
-export const HISTORY_TIMELINE_BATCH = 20;
+/// How far back the sync brings chats onto the device by itself (`#historyReads`, `#tally`): those said in within it, and
+/// every one with something unread whenever it was. One older is read as it is opened (topics.ts `start`), and what is
+/// held of any is kept.
+export const AUTO_SYNC_WINDOW_MS = 14 * 86_400_000;
 /// Background history work shares the engine with page input. Give other work a turn after a small slice, and sooner
 /// when a few large answers already took time. The count also bounds work when a test's clock is stopped. A slice's
 /// turn is the store's (`turn`): while a page waits for its first value, the next slice waits till it has gone out.
@@ -295,10 +296,6 @@ export class StationsSync {
   readonly #searches = new Map<string, Topic>();
   /// A usage preparation can take many bounded batches; it has its own cancellable stream, outside the sync lane.
   readonly #usageReading = new Map<string, { link: Link; fiber: Fiber.Fiber<void, never> | null }>();
-  /// Whether the device is on a cellular network and spares live events for chats not currently shown.
-  #sparing = false;
-  /// Links whose streams are currently spared (cellular, phone device, or unfocused workspace).
-  readonly #sparedLinks = new Set<string>();
   /// The stations whose history is to be swept as they are next reached (`roomAgain`).
   readonly #sweepOwed = new Set<string>();
   /// What the station topics want of a stream beyond what the sync wants (host samples, logs, logins, open sessions, rates).
@@ -345,11 +342,9 @@ export class StationsSync {
     this.requests = new Requests(core, wire);
     this.#links = new Links(core, this.requests, {
       wanted: (address) => {
+        // Live events only of the sessions shown (`spare`), but while a station's rates are (they are every session's).
         const w = this.wanted(address);
-        const sparing = this.isSparing(address);
-        if (sparing) this.#sparedLinks.add(address);
-        else this.#sparedLinks.delete(address);
-        const spare = sparing && !w.rates ? [...new Set(w.open ?? [])].sort() : null;
+        const spare = w.rates ? null : [...new Set(w.open ?? [])].sort();
         return { host: w.host, logs: w.logs, logins: w.logins, spare };
       },
       afresh: (address, ctx) => this.snapshot(address, ctx),
@@ -365,7 +360,6 @@ export class StationsSync {
         this.seen.touch(address, "rates");
       },
       gone: (address) => {
-        this.#sparedLinks.delete(address);
         this.#sweepOwed.delete(address);
         this.channels.forget(address);
       },
@@ -398,7 +392,7 @@ export class StationsSync {
     this.requests.onAnswered = (station) => this.#links.answered(station.toString());
     this.relays = new Relays(core);
     this.relays.onChange = (station) => this.onChange(station, "logins");
-    this.channels = new Channels(heldIn(core.data, (station, key) => this.#transcriptSpared(station, key)), {
+    this.channels = new Channels(heldIn(core.data, (station, key) => this.#transcriptSpared(station, key), (station, key) => this.#transcriptWhole(station, key)), {
       read: (station, path, options) => Effect.suspend(() => this.requests.call(this.#links.get(station)?.addr ?? StationAddr.parse(station), "GET", path, null, options)),
       reached: (station) => this.#links.has(station) && this.reachable(station),
       enqueue: (station, task, priority, work) => this.#enqueue(station, task, priority, work),
@@ -491,15 +485,6 @@ export class StationsSync {
     this.#links.openEvents(address, anew, keepHandover);
   }
 
-  /// Whether live events for unopened chats are spared for `address` (cellular network, phone device, or a workspace
-  /// the viewer is not currently looking at).
-  isSparing(address?: string): boolean {
-    if (this.#sparing || prefs.devicePhone(this.#core.data)) return true;
-    if (address === undefined) return false;
-    const current = this.#core.attention?.attend.currentWorkspaces() ?? null;
-    return current !== null && !current.has(ofAddress(address));
-  }
-
   /// Whether `workspace`'s stations are linked: every workspace's, unless the device follows only those in view
   /// (`prefs.otherWorkspaces` off), then those the UIs show (the one last open while none says).
   linksWorkspace(workspace: string): boolean {
@@ -528,30 +513,6 @@ export class StationsSync {
     this.reconcile();
   }
 
-  /// Re-evaluates sparing across open links after network, device, or workspace focus changes: seamlessly replaces
-  /// streams whose sparing flipped and sweeps lagging transcripts on links returning to full.
-  refreshSparing(): void {
-    for (const link of this.#links.values()) {
-      const now = this.isSparing(link.address);
-      const was = this.#sparedLinks.has(link.address);
-      if (now === was) continue;
-      if (now) this.#sparedLinks.add(link.address);
-      else this.#sparedLinks.delete(link.address);
-      this.openEvents(link.address, false);
-      if (!now) {
-        if (this.reachable(link.address)) this.#historyStart(link.address);
-        else this.#sweepOwed.add(link.address);
-      }
-    }
-  }
-
-  /// Switches cellular live-event sparing on or off, replacing open streams and sweeping transcripts on return to full.
-  spare(on: boolean): void {
-    if (this.#sparing === on) return;
-    this.#sparing = on;
-    this.refreshSparing();
-  }
-
   /// A database has room again (data.ts `onRoomAgain`): the transcripts of the stations kept in it that were left as
   /// they were while it had none are read again, as on leaving a cellular network.
   roomAgain(kept: (station: string) => boolean): void {
@@ -566,8 +527,23 @@ export class StationsSync {
     this.#links.replayWrites(affected);
   }
 
+  /// Whether a session's transcript is left as it is: nothing shows it (its history, its agent's card, a chat that reads
+  /// what it said in Slack from it: views.ts `#sources`) or reads it. Never swept in the background, nor written from
+  /// what a stream tells (which tells of none but those shown, `spare`): read as it is shown, what came since then, and
+  /// what was read of it before stays on the device.
   #transcriptSpared(address: string, key: string): boolean {
-    return this.isSparing(address) && !this.#core.store.inUse({ topic: "live", station: address, key }) && !this.#core.data.transcriptRead(address, key);
+    return !this.#core.store.inUse({ topic: "live", station: address, key }) && !this.#core.data.transcriptRead(address, key);
+  }
+
+  /// Whether a session's transcript shown is brought whole, down to its first entry: its history is shown, or a chat
+  /// reads what it said in Slack from it (views.ts `#sentElsewhere`). An agent's card shows its last steps alone.
+  #transcriptWhole(address: string, key: string): boolean {
+    return this.#core.store.inUse({ topic: "history", station: address, key }) || this.#core.data.slackSaidRead(address, key);
+  }
+
+  /// Since when a chat said in is brought onto the device by the sync itself (AUTO_SYNC_WINDOW_MS).
+  autoSince(): number {
+    return this.#core.host.nowMs() - this.#core.autoSyncWindowMs;
   }
 
   #transcriptLetGo(address: string, key: string): boolean {
@@ -696,7 +672,7 @@ export class StationsSync {
     const link = this.#links.get(address);
     if (!link?.catching || link.catching.tallied) return;
     const data = this.#core.data;
-    const behind = data.threadsBehind(address).filter((id) => !data.evicted("entry", address, String(id)));
+    const behind = data.threadsBehind(address, this.autoSince()).filter((id) => !data.evicted("entry", address, String(id)));
     link.catching = behind.length === 0 || !this.#core.scheduler.busy(address)
       ? null
       : { epoch: link.catching.epoch, tallied: true, behind: new Set(behind), boosted: link.catching.boosted };
@@ -2158,9 +2134,10 @@ export class StationsSync {
     });
   }
 
-  /// A station's history onto the device, in the background: each listed session's detail (turns, threads, jobs) where
-  /// it is not held or its turns changed, every thread's entries (the latest threads first, a page each in turn), and
-  /// the latest page of each listed session's transcript. A batch a run (POST /batch: some 40 reads in one request,
+  /// A station's history onto the device, in the background: the entries of every thread said in lately or with
+  /// something unread (AUTO_SYNC_WINDOW_MS; the latest threads first, a page each in turn), then the detail (turns,
+  /// threads, jobs) of each listed session at work lately where it is not held or its turns changed. No transcript: one
+  /// is read as it is shown (`#transcriptSpared`). A batch a run (POST /batch: some 40 reads in one request,
   /// compressed as one), the task asking itself again while there is more, so what is more urgent goes between: a read
   /// a request, a new device made some 500 of them of one station, each compressed on its own. Each read is asked once
   /// a sweep: one that brought nothing new waits for the next. A station from before batches is read a request a read.
@@ -2182,23 +2159,12 @@ export class StationsSync {
       const link = this.#links.get(address);
       if (!link || !this.reachable(address)) return;
       if (link.batchRefused !== null && this.#core.host.nowMs() - link.batchRefused < CHANGES_RETRY_MS) return yield* this.#historyEach(address);
-      // A batch is of what the database answers (a cost of one) or of transcripts' pages alone (HISTORY_TIMELINE_BATCH).
       const batch: HistoryRead[] = [];
-      let cost = 0;
-      while (link.history.length > 0) {
-        const next = link.history[0]!;
-        if (link.historyAsked.has(next.path)) {
-          link.history.shift();
-          continue;
-        }
-        if (batch.length > 0) {
-          const slow = batch[0]!.cost > 1;
-          if (slow !== next.cost > 1 || cost + next.cost > (slow ? HISTORY_TIMELINE_BATCH : HISTORY_BATCH)) break;
-        }
-        link.history.shift();
+      while (link.history.length > 0 && batch.length < HISTORY_BATCH) {
+        const next = link.history.shift()!;
+        if (link.historyAsked.has(next.path)) continue;
         link.historyAsked.add(next.path);
         batch.push(next);
-        cost += next.cost;
       }
       if (batch.length === 0) return;
       // Each answer put in as it comes (a station that streams them), a slice at a time: what came before a cut stays,
@@ -2252,17 +2218,33 @@ export class StationsSync {
     }));
   }
 
-  /// What a station's history has yet to bring onto the device, in the order it is brought: each listed session's
-  /// detail where its turns changed, each thread's next page of entries (the latest threads first), each listed
-  /// session's latest page of its transcript where none is held.
+  /// What a station's history has yet to bring onto the device, in the order it is brought: each thread's next page of
+  /// entries (the latest threads first), then each session's detail where its turns changed: a chat's messages come
+  /// before any agent's turns. Of the chats and sessions said in or at work lately (AUTO_SYNC_WINDOW_MS) and the chats
+  /// with something unread alone.
   #historyReads(address: string, link: Link, sweep: number): Effect.Effect<HistoryRead[] | null> {
     return Effect.gen({ self: this }, function* () {
       if (this.#links.get(address) !== link || link.historySweep !== sweep) return null;
       const data = this.#core.data;
-      const keys = data.sessionKeys(address);
-      const sessions: [string, boolean][] = [];
+      const since = this.autoSince();
+      const reads: HistoryRead[] = [];
       let sliceAt = this.#core.host.monotonicMs();
       let sliced = 0;
+      let visited = 0;
+      for (const id of data.threadIds(address, since)) {
+        if (this.#links.get(address) !== link || link.historySweep !== sweep) return null;
+        const read = this.#channelRead(entriesOf(address, id));
+        if (read !== null) reads.push(read);
+        // Finding the next page can read a chat's index from the database. Do not make a page being opened wait for
+        // every other chat's index to be read first.
+        if (visited++ === 0 || this.#core.store.firstValuesPending() || ++sliced >= HISTORY_SLICE_ITEMS || this.#core.host.monotonicMs() - sliceAt >= HISTORY_SLICE_MS) {
+          yield* this.#core.store.turn();
+          sliceAt = this.#core.host.monotonicMs();
+          sliced = 0;
+        }
+      }
+      const keys = data.sessionKeys(address, since);
+      const sessions: [string, boolean][] = [];
       for (let at = 0; at < keys.length; at += HISTORY_SESSION_GROUP) {
         if (this.#links.get(address) !== link || link.historySweep !== sweep) return null;
         const group = keys.slice(at, at + HISTORY_SESSION_GROUP);
@@ -2274,28 +2256,13 @@ export class StationsSync {
           sliced = 0;
         }
       }
-      const reads: HistoryRead[] = [];
       for (const [key, again] of sessions) {
         if (this.#links.get(address) !== link || link.historySweep !== sweep) return null;
         if (again) {
           const topic = { topic: "session", station: address, key };
-          reads.push({ path: sessionPath(key), cost: 1, apply: (a, readGen) => (this.#took(address, topic, a, readGen), null) });
+          reads.push({ path: sessionPath(key), apply: (a, readGen) => (this.#took(address, topic, a, readGen), null) });
         }
         if (this.#core.store.firstValuesPending() || ++sliced >= HISTORY_SLICE_ITEMS || this.#core.host.monotonicMs() - sliceAt >= HISTORY_SLICE_MS) {
-          yield* this.#core.store.turn();
-          sliceAt = this.#core.host.monotonicMs();
-          sliced = 0;
-        }
-      }
-      const channels = [...data.threadIds(address).map((id) => entriesOf(address, id)), ...sessions.map(([key]) => transcriptOf(address, key))];
-      let visited = 0;
-      for (const channel of channels) {
-        if (this.#links.get(address) !== link || link.historySweep !== sweep) return null;
-        const read = this.#channelRead(channel);
-        if (read !== null) reads.push(read);
-        // Finding the next page can read a chat's index from the database. Do not make a page being opened wait for
-        // every other chat's index to be read first.
-        if (visited++ === 0 || this.#core.store.firstValuesPending() || ++sliced >= HISTORY_SLICE_ITEMS || this.#core.host.monotonicMs() - sliceAt >= HISTORY_SLICE_MS) {
           yield* this.#core.store.turn();
           sliceAt = this.#core.host.monotonicMs();
           sliced = 0;
@@ -2314,7 +2281,7 @@ export class StationsSync {
       const came = read.took(a.status >= 200 && a.status < 300 ? { _tag: "Success", success: a.body } : { _tag: "Failure", failure: httpError(a.status, a.body) });
       return came > 0 ? this.#channelRead(channel) : null;
     };
-    return { path: read.path, cost: channel.kind.cost, apply };
+    return { path: read.path, apply };
   }
 
   /// A read of a channel made in the background answered. A thread's: one that is gone goes with what is held of it; one
@@ -2369,28 +2336,28 @@ export class StationsSync {
       const sweep = link.historySweep;
       link.history = [];
       const data = this.#core.data;
-      const keys = data.sessionKeys(address);
+      const since = this.autoSince();
       let at = this.#core.host.monotonicMs();
       let sliced = 0;
-      for (let start = 0; start < keys.length; start += HISTORY_SESSION_GROUP) {
+      let visited = 0;
+      for (const id of data.threadIds(address, since)) {
         if (this.#links.get(address) !== link || link.historySweep !== sweep) return;
-        for (const [key, again] of data.sessionsToRead(address, keys.slice(start, start + HISTORY_SESSION_GROUP))) {
-          if (again) this.#enqueue(address, `session/${key}`, Priority.background, this.#session(address, key, true));
-          this.channels.bring(transcriptOf(address, key), Priority.background - 1);
-          sliced++;
-        }
-        if (start === 0 || this.#core.store.firstValuesPending() || sliced >= HISTORY_SLICE_ITEMS || this.#core.host.monotonicMs() - at >= HISTORY_SLICE_MS) {
+        this.channels.bring(entriesOf(address, id), Priority.background);
+        sliced++;
+        if (visited++ === 0 || this.#core.store.firstValuesPending() || sliced >= HISTORY_SLICE_ITEMS || this.#core.host.monotonicMs() - at >= HISTORY_SLICE_MS) {
           yield* this.#core.store.turn();
           at = this.#core.host.monotonicMs();
           sliced = 0;
         }
       }
-      let visited = 0;
-      for (const id of data.threadIds(address)) {
+      const keys = data.sessionKeys(address, since);
+      for (let start = 0; start < keys.length; start += HISTORY_SESSION_GROUP) {
         if (this.#links.get(address) !== link || link.historySweep !== sweep) return;
-        this.channels.bring(entriesOf(address, id), Priority.background);
-        sliced++;
-        if (visited++ === 0 || this.#core.store.firstValuesPending() || sliced >= HISTORY_SLICE_ITEMS || this.#core.host.monotonicMs() - at >= HISTORY_SLICE_MS) {
+        for (const [key, again] of data.sessionsToRead(address, keys.slice(start, start + HISTORY_SESSION_GROUP))) {
+          if (again) this.#enqueue(address, `session/${key}`, Priority.background - 1, this.#session(address, key, true));
+          sliced++;
+        }
+        if (start === 0 || this.#core.store.firstValuesPending() || sliced >= HISTORY_SLICE_ITEMS || this.#core.host.monotonicMs() - at >= HISTORY_SLICE_MS) {
           yield* this.#core.store.turn();
           at = this.#core.host.monotonicMs();
           sliced = 0;
@@ -3477,9 +3444,10 @@ export class StationsSync {
     // (its letters' own log, as far as it goes: read if the device holds some of it and is behind)
     const letters = u64(get(view, "lettersLast"));
     if (id !== null && letters !== null) this.channels.goesTo(lettersOf(address, id), letters);
-    // Found further while catching up (its summary read again after what was missed): one more to catch up on.
+    // Found further while catching up (its summary read again after what was missed): one more to catch up on, where
+    // the sync brings it by itself (AUTO_SYNC_WINDOW_MS).
     const catching = this.#links.get(address)?.catching;
-    if (id !== null && catching?.tallied && !catching.behind.has(id) && this.#behind(address, id)) {
+    if (id !== null && catching?.tallied && !catching.behind.has(id) && this.#behind(address, id) && this.#core.data.threadAutoSynced(address, id, this.autoSince())) {
       catching.behind.add(id);
       this.onChange(address, "link");
     }
@@ -3539,16 +3507,16 @@ export class StationsSync {
     if (this.#links.has(address)) this.#enqueue(address, `thread/${id}`, Priority.shown, this.#threadSummary(address, id));
   }
 
-  /// An agent's session asked for (a chat opened by it) that the station's list read has not, with nothing held of it:
-  /// made since, or a reference the station has no chat for. Read at once, so the page has it or the station's no as
-  /// its error: the sweep reads only what the list has, so the page would wait for good (2026-11-12). Asked as the
-  /// topic starts (topics.ts `start`) and as the list comes, of those shown then.
+  /// An agent's session asked for (a chat opened by it) with no detail held of it: one the station's list read has not
+  /// (made since, or a reference the station has no chat for), or one the sweep has not brought (not at work lately,
+  /// AUTO_SYNC_WINDOW_MS). Read at once, so the page has it or the station's no as its error: else the page would wait
+  /// for good (2026-11-12). Asked as the topic starts (topics.ts `start`) and as the list comes, of those shown then.
   unlisted(address: string, key: string | null = null): void {
     const data = this.#core.data;
     if (!this.#links.has(address) || !data.listed(address, "sessions")) return;
-    const keys = key !== null ? [key] : this.#core.store.liveTopics().filter((t) => t.topic === "session" && t.station === address).map((t) => t.key as string);
+    const keys = key !== null ? [key] : this.#core.store.liveTopics().filter((t) => t.topic === "session" && t.station === address && this.#core.store.inUse(t)).map((t) => t.key as string);
     for (const k of keys) {
-      if (data.listedSummary(address, k) !== undefined || data.shared({ topic: "session", station: address, key: k }) !== undefined) continue;
+      if (data.shared({ topic: "session", station: address, key: k }) !== undefined) continue;
       this.#enqueue(address, `session/${k}`, Priority.shown, this.#session(address, k));
     }
   }

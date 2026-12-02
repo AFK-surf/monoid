@@ -38,8 +38,6 @@ export type Kind = {
   /// Of one not brought whole: whether it is kept whole from the lowest item held up to how far it goes (read when
   /// behind there: what came after what is held, a hole a stream left), what is before that still as asked.
   readonly holes?: boolean;
-  /// How much of a batch of reads one of it takes.
-  readonly cost: number;
   /// The task that reads a channel, as its station's lane names it (what a UI makes urgent goes by this name).
   task(id: string): string;
   /// A read as the station takes it, and what its answer holds: the items by number, and how far the channel goes
@@ -70,7 +68,7 @@ export type Held = {
   /// Of a kind kept whole from its lowest item held (`Kind.holes`): whether this one is, as its station can say how far
   /// it goes and gives what a read asks in brief (one from before does neither: its latest page alone). None: it is.
   holes?(channel: Channel): boolean;
-  /// Of those: whether this one is brought whole for now, down to its first item (a session used lately).
+  /// Of those: whether this one is brought whole for now, down to its first item (its history shown).
   whole?(channel: Channel): boolean;
 };
 

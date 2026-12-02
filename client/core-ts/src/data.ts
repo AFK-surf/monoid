@@ -525,9 +525,6 @@ function namedBefore(a: ChatFound, aOrd: number, b: ChatFound, bOrd: number, ask
   return a.id < b.id;
 }
 
-/// How long a session counts as used lately once its chat or history was opened (`usedLately`).
-export const RECENT_MS = 3 * 86_400_000;
-
 export type OpenTiming = { openMs: number; ensureMs: number; importMs: number };
 
 export class Data {
@@ -572,8 +569,6 @@ export class Data {
   #mdFlushing = false;
   /// What showing a page notes besides (a log opened: `opened`), by what it notes: written with the trees (`flushMd`).
   readonly #shownWrites = new Map<string, () => void>();
-  /// When each log was opened this run (`opened`), by `kind station id`: read as it is, its write maybe still to come.
-  readonly #openedAt = new Map<string, number>();
   /// When what is pending of the trees is written (`flushMd`): after what pages wait for (core.ts: store.ts `turn`).
   mdTurn: () => Effect.Effect<void> = () => Effect.yieldNow;
   /// Indexed reads can follow changes without loading a whole topic or keeping a network watch open.
@@ -2575,6 +2570,12 @@ export class Data {
     return this.#transcriptRead(station, id);
   }
 
+  /// Whether a query reads what a session said in Slack now (a chat's page, views.ts `#sentElsewhere`): its transcript
+  /// is then brought whole, down to its first entry (channel-kinds.ts `whole`).
+  slackSaidRead(station: string, id: string): boolean {
+    return this.#queryReads.has(topicKey({ topic: "$slack-said", station, session: id }));
+  }
+
   #transcriptRead(station: string, id: string): boolean {
     return this.#shown.has(`transcript\u0001${station}\u0001${id}`) ||
       this.#queryReads.has(topicKey({ topic: "$log", table: "transcript", station, id })) ||
@@ -2607,7 +2608,6 @@ export class Data {
     // (when it was opened written after what pages wait for, as what showing it reads of Markdown is: `flushMd`)
     const was = db.openedHere(kind, station, id);
     const at = this.#host.nowMs();
-    this.#openedAt.set(key, at);
     this.#afterShown(`opened\u0001${kind}\u0001${station}\u0001${id}`, () => db.noteOpened(kind, station, id, at));
     return was && open;
   }
@@ -2729,21 +2729,6 @@ export class Data {
     return Math.max(said, this.#transcriptHeads.get(`${station}\n${key}`)?.last ?? 0);
   }
 
-  /// Whether a session was used here lately (its chat or its history opened within RECENT_MS): its transcript is then
-  /// kept whole, down to its first entry (channel-kinds.ts `whole`).
-  usedLately(station: string, key: string): boolean {
-    const db = this.of(station);
-    if (db === undefined) return false;
-    const since = this.#host.nowMs() - RECENT_MS;
-    const thread = db.threadOf(station, key);
-    return this.#lastOpened(db, "transcript", station, key) >= since || (thread !== null && this.#lastOpened(db, "entry", station, String(thread)) >= since);
-  }
-
-  /// When a log was last opened: as noted this run, its write maybe still to come (`opened`), else as kept.
-  #lastOpened(db: AccountDb, kind: LogTable, station: string, id: string): number {
-    return this.#openedAt.get(`${kind}\u0001${station}\u0001${id}`) ?? db.lastOpened(kind, station, id) ?? 0;
-  }
-
   raiseTranscript(station: string, key: string, n: number): void {
     const k = `${station}\n${key}`;
     const head = this.#transcriptHeads.get(k);
@@ -2776,8 +2761,9 @@ export class Data {
     this.of(station)?.patchDetail(station, key, change);
   }
 
-  sessionKeys(station: string): string[] {
-    return this.of(station)?.sessionKeys(station) ?? [];
+  /// The station's listed sessions at work since `since` (`sync.ts` AUTO_SYNC_WINDOW_MS), in its list's order.
+  sessionKeys(station: string, since: number): string[] {
+    return this.of(station)?.sessionKeys(station, since) ?? [];
   }
 
   sessionsToRead(station: string, keys?: readonly string[]): [string, boolean][] {
@@ -2809,13 +2795,20 @@ export class Data {
     return this.of(station)?.threadOf(station, session) ?? null;
   }
 
-  threadIds(station: string): number[] {
-    return this.of(station)?.threadIds(station) ?? [];
+  /// The station's listed threads the sync brings by itself (said in since `since`, or with something unread), latest
+  /// first (db/sessions-threads.ts `threadIds`).
+  threadIds(station: string, since: number): number[] {
+    return this.of(station)?.threadIds(station, since) ?? [];
   }
 
-  /// The station's listed threads the device has yet to bring the latest of (db/account.ts `threadsBehind`).
-  threadsBehind(station: string): number[] {
-    return this.of(station)?.threadsBehind(station) ?? [];
+  /// Of those, the ones the device has yet to bring the latest of (db/sessions-threads.ts `threadsBehind`).
+  threadsBehind(station: string, since: number): number[] {
+    return this.of(station)?.threadsBehind(station, since) ?? [];
+  }
+
+  /// Whether a listed thread is one the sync brings by itself (`threadIds`).
+  threadAutoSynced(station: string, id: number, since: number): boolean {
+    return this.of(station)?.threadAutoSynced(station, id, since) ?? false;
   }
 
   threadLast(station: string, id: number): number {
