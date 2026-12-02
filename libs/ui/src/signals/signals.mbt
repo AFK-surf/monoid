@@ -695,7 +695,6 @@ pub fn trigger(f : () -> Unit) -> Unit {
   run.active_sub = prev_sub
   sub.flags = NONE
   let mut link = sub.deps
-  enter_link_walk()
   while true {
     match link {
       Some(l) => {
@@ -712,7 +711,6 @@ pub fn trigger(f : () -> Unit) -> Unit {
       None => break
     }
   }
-  leave_link_walk()
   run.batch_depth -= 1
   if run.batch_depth == 0 {
     flush()
@@ -723,7 +721,6 @@ pub fn trigger(f : () -> Unit) -> Unit {
 fn[T] update_computed(c : ReactiveNode, state : ComputedState[T]) -> Bool {
   if (c.flags & HAS_CHILD_EFFECT) != 0 {
     let mut link = c.deps_tail
-    enter_link_walk()
     while true {
       match link {
         Some(l) => {
@@ -736,7 +733,6 @@ fn[T] update_computed(c : ReactiveNode, state : ComputedState[T]) -> Bool {
         None => break
       }
     }
-    leave_link_walk()
   }
   c.deps_tail = None
   let deferred = c.flags & (UNWATCH_AFTER_UPDATE | DISPOSE_AFTER_UPDATE)
@@ -805,7 +801,6 @@ fn run_effect(e : ReactiveNode) -> Unit {
   if (flags & DIRTY) != 0 || ((flags & PENDING) != 0 && check_dirty(e.deps.unwrap(), e) is Dirty) {
     if (flags & HAS_CHILD_EFFECT) != 0 {
       let mut link = e.deps_tail
-      enter_link_walk()
       while true {
         match link {
           Some(l) => {
@@ -818,7 +813,6 @@ fn run_effect(e : ReactiveNode) -> Unit {
           None => break
         }
       }
-      leave_link_walk()
     }
     if e.cleanup is Some(_) {
       run_cleanup(e)
@@ -1179,17 +1173,12 @@ fn purge_deps(sub : ReactiveNode) -> Unit {
     Some(t) => t.next_dep
     None => sub.deps
   }
-  if dep is None {
-    return
-  }
-  enter_link_walk()
   while true {
     match dep {
       Some(d) => dep = unlink(d, sub)
       None => break
     }
   }
-  leave_link_walk()
 }
 
 // ── not alien-signals': for what keeps computeds of its own, and lets them go ──────────────────────────────

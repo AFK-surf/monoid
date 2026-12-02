@@ -1323,8 +1323,8 @@ fn same_pieces(
 /// style/border/glyphs, fill color, border/atlas/band slots, main clip rect, texture/ink). Used by `Damage::changed`
 /// when `seg != seg_old` for `having()` pre-filtering, `common_sorted()`'s `most_edits` check, and
 /// `match_between_checked()` pairing; instances whose mutation is confined to tail slots `24..59` pair through Myers
-/// unmatched, and every matched pair `(ko, kn)` is still unconditionally verified across all 60 slots (and band
-/// pieces) by `same_diff(ko, kn)` so damage coverage stays sound.
+/// instead of dropping as unmatched, and every matched pair `(ko, kn)` is still unconditionally verified across all 60
+/// slots (and band pieces) by `same_diff(ko, kn)` so damage coverage stays sound.
 fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
   let o = k * inst_size
   guard k >= 0 && o + inst_size <= a.length() else { @halt.saying("damage: an instance past its frame") }
