@@ -658,3 +658,44 @@ fn GroupWorkerState::say(
   }
   Ok(GroupSayResult::Refused("refused"))
 }
+
+// ── SSE Line Parser (exact match for `SseLines` in `station/src/group/link.ts:222-250`) ──
+
+pub struct GroupSseParser {
+  mut carry : String
+}
+
+pub fn GroupSseParser::new() -> GroupSseParser {
+  GroupSseParser::{ carry: "" }
+}
+
+pub fn GroupSseParser::feed(self : GroupSseParser, chunk : String) -> Array[(String, String)] {
+  self.carry = self.carry + chunk
+  let out : Array[(String, String)] = []
+  while true {
+    let end = self.carry.index_of("\n\n")
+    if end < 0 { break }
+    let block = self.carry.slice(0, end)
+    self.carry = self.carry.slice(end + 2, self.carry.length())
+    let mut ev = ""
+    let data_lines : Array[String] = []
+    for line in block.split("\n") {
+      if line.starts_with(":") { continue }
+      let at = line.index_of(":")
+      let (f, v) = if at < 0 {
+        (line, "")
+      } else {
+        let raw_v = line.slice(at + 1, line.length())
+        let trimmed_v = if raw_v.starts_with(" ") { raw_v.slice(1, raw_v.length()) } else { raw_v }
+        (line.slice(0, at), trimmed_v)
+      }
+      if f == "event" { ev = v }
+      else if f == "data" { data_lines.push(v) }
+    }
+    if ev == "" && data_lines.length() > 0 { ev = "message" }
+    if ev != "" {
+      out.push((ev, data_lines.join("\n")))
+    }
+  }
+  out
+}

@@ -29,10 +29,23 @@ test "group protocol helpers: code hash, mentions, thread keys, decision body, c
   let (words_zh, _) = group_card_words("继续吗？", card, lang="zh")
   debug_assert(words_zh.contains("直接回复选项序号即可"), "card words localized zh")
 
-  // Safe upload names include file ID prefix so two same-name files never collide.
-  let u1 = group_safe_upload_name("abcdef1234567890", "report.pdf")
-  let u2 = group_safe_upload_name("9999999999999999", "report.pdf")
-  debug_assert(u1 != u2 && u1.ends_with("report.pdf") && u2.ends_with("report.pdf"), "distinct safe upload names")
+  // Safe upload names match Node schema.ts:17 (preserve non-ASCII, 200-byte truncation with ext).
+  let u1 = group_safe_upload_name("abcdef1234567890", "报告.pdf")
+  let u2 = group_safe_upload_name("9999999999999999", "报告.pdf")
+  debug_assert(u1 == "abcdef1234567890-报告.pdf" && u1 != u2, "preserve non-ASCII and full ID <= 200B")
+  let sb_a = StringBuilder()
+  for _ in 0..<220 { sb_a.write_string("a") }
+  let long_name = sb_a.to_string() + ".pdf"
+  let u_long = group_safe_upload_name("abcdef1234567890", long_name)
+  debug_assert(u_long.length() <= 200 && u_long.ends_with(".pdf"), "200-byte truncation preserves extension")
+
+  // UTF-8 character-boundary splitting (4000 Chinese chars = 12000 bytes).
+  let sb_zh = StringBuilder()
+  for _ in 0..<4000 { sb_zh.write_string("汉") }
+  let long_zh = sb_zh.to_string()
+  let zh_parts = group_split_text(long_zh, 1500)
+  debug_assert(zh_parts.length() == 3 && zh_parts.join("") == long_zh, "4000 Chinese chars split on UTF-8 boundary")
+  debug_assert(utf8_char_count(zh_parts[0]) == 1500 && utf8_char_count(zh_parts[2]) == 1000, "exact char counts")
 
   // PNG dimension sniffing (24x16).
   let png = Bytes::new(24)
@@ -106,9 +119,13 @@ test "group config patch whitelist, joined writeback code guard, and delete" {
   // Invalid server hex is rejected.
   let bad_srv = match base_codec::json_parse("{\"group\":{\"server\":\"not-hex\"}}") { Ok(j) => j; _ => base_codec::json_null() }
   debug_assert(apply_connect_config_patch(fields, "grp", bad_srv).is_err(), "reject invalid server")
-  // Invalid relay URL is rejected.
+  // Invalid relay URL is rejected; empty relays rejected; external ips rejected.
   let bad_relay = match base_codec::json_parse("{\"group\":{\"relays\":[\"ftp://bad\"]}}") { Ok(j) => j; _ => base_codec::json_null() }
   debug_assert(apply_connect_config_patch(fields, "grp", bad_relay).is_err(), "reject non-http relay")
+  let empty_relay = match base_codec::json_parse("{\"group\":{\"relays\":[]}}") { Ok(j) => j; _ => base_codec::json_null() }
+  debug_assert(apply_connect_config_patch(fields, "grp", empty_relay).is_err(), "reject empty relays")
+  let bad_ips = match base_codec::json_parse("{\"group\":{\"ips\":[\"127.0.0.1:1\"]}}") { Ok(j) => j; _ => base_codec::json_null() }
+  debug_assert(apply_connect_config_patch(fields, "grp", bad_ips).is_err(), "reject external ips")
 
   // Joined writeback with wrong server is ignored (guard against stale dial).
   debug_assert(!apply_group_joined_fields(fields, "grp", srv_b, key_a, "m_1", "Bot", hash_a), "ignore mismatched server")
@@ -123,6 +140,10 @@ test "group config patch whitelist, joined writeback code guard, and delete" {
   let c0 = match base_codec::json_get(base_codec::json_obj(fields), "connects") { Some(Arr(xs)) => xs[0]; _ => base_codec::json_null() }
   let g0 = base_codec::json_get(c0, "group").unwrap_or(base_codec::json_null())
   debug_assert(j_str(g0, "memberId") == "m_1" && j_str(g0, "bound") == hash_a && j_str(g0, "code") == "", "code replaced by bound")
+
+  // Switching server after join (code already consumed) without a new code is rejected.
+  let srv_no_code = match base_codec::json_parse("{\"group\":{\"server\":\"" + srv_b + "\"}}") { Ok(j) => j; _ => base_codec::json_null() }
+  debug_assert(apply_connect_config_patch(fields, "grp", srv_no_code).is_err(), "reject server switch without code")
 
   // Changing server via patch clears memberId/name/bound and normalizes code.
   let patch = match base_codec::json_parse("{\"group\":{\"server\":\"" + srv_b + "\",\"code\":\"eeeeffff22223333\"}}") { Ok(j) => j; _ => base_codec::json_null() }

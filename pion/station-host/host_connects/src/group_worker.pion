@@ -42,10 +42,22 @@ fn group_stale_ms(w : World) -> Int64 {
   }
 }
 
+fn group_live_again_ms(w : World) -> Int64 {
+  match env_get(w, "STILLFAIL_GROUP_LIVE_MS") {
+    Some(s) => match base_codec::parse_int64_str(s.trim()) { Some(v) if v >= 100L => v; _ => 60000L }
+    None => 60000L
+  }
+}
+
 fn read_station_lang(data : String) -> String {
   match read_file_bytes(data + "/config.json") {
     Ok(b) => match base_codec::json_parse(b.to_string()) {
-      Ok(j) => { let l = j_str(j, "lang").trim(); if l != "" { l } else { "en" } }
+      Ok(j) => {
+        let l1 = j_str(j, "language").trim()
+        if l1 != "" { return l1 }
+        let l2 = j_str(j, "lang").trim()
+        if l2 != "" { l2 } else { "en" }
+      }
       Err(_) => "en"
     }
     Err(_) => "en"
@@ -77,9 +89,26 @@ fn drain_fail_group_out(ch : Channel[GroupOutboundCmd], reason : String) -> Unit
   }
 }
 
+fn drain_fail_aux(aux_in : Channel[GroupAuxTask], aux_out : Channel[GroupAuxDone], reason : String) -> Unit {
+  while true {
+    match aux_in.try_recv() {
+      Ok(Some(UploadAndPost(_, _, _, _, _, _, reply))) => { let _ = reply.send(Err(reason)) }
+      Ok(Some(Download(_, _, _, _, reply))) => { let _ = reply.send(Err(reason)) }
+      Ok(Some(Live(_, _, _, _))) => ()
+      _ => break
+    }
+  }
+  while true {
+    match aux_out.try_recv() {
+      Ok(Some(Uploaded(_, _, _, _, _, reply))) => { let _ = reply.send(Err(reason)) }
+      _ => break
+    }
+  }
+}
+
 fn post_group_live(link : GroupLink, space : String, topic : String, status : String, message_ts : Option[String]) -> Unit {
   let state_s = if status == "" { "done" } else { "working" }
-  let text_s = if status.length() > 200 { status.slice(0, 200) } else { status }
+  let text_s = group_cut_chars(status, 200)
   let fields : Array[(String, base_codec::Json)] = [
     ("topic", base_codec::json_str(topic)),
     ("state", base_codec::json_str(state_s)),
@@ -186,11 +215,14 @@ pub fn run_group_worker(
   stop : host_runtime::CancelToken,
 ) -> Unit {
   let out_ch : Channel[GroupOutboundCmd] = Channel::new(64)
-  bridge.register_worker(initial_cfg.id, out_ch)
+  let worker_stop = host_runtime::CancelToken::new()
+  let worker_ended : Channel[Bool] = Channel::new(1)
+  bridge.register_worker(initial_cfg.id, out_ch, worker_stop, worker_ended)
   let mut backoff = INITIAL_BACKOFF_MS
   let ping_iv = group_ping_ms(w)
   let stale_iv = group_stale_ms(w)
-  while !host_runtime::cancelled(stop) {
+  let live_iv = group_live_again_ms(w)
+  while !host_runtime::cancelled(stop) && !host_runtime::cancelled(worker_stop) {
     let cfg = match find_live_group_cfg(data, initial_cfg.id) {
       Some(c) if c.enabled && group_has_credentials(c) => c
       _ => break
@@ -202,7 +234,7 @@ pub fn run_group_worker(
       drain_fail_group_out(out_ch, "station is not a member of the connect workspace")
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("workspace out of scope"))
       let _ = on_change.send(true)
-      sleep_cancellable(w, stop, 1000L)
+      sleep_cancellable(w, worker_stop, 1000L)
       continue
     }
     let seed = match decode_hex_bytes(cfg.group_key) {
@@ -220,7 +252,38 @@ pub fn run_group_worker(
     let use_code = !st.joined && cfg.group_code != ""
     let cred = if use_code { cfg.group_code } else { "" }
     let want_name = if use_code && cfg.group_bot_name != "" { Some(cfg.group_bot_name) } else { None }
-    let me = match link.connect(cred, want_name) {
+    // P1-5: watchdog covers dial + hello read BEFORE returning from link.connect.
+    let dial_slot : Mutex[Array[Int64]] = Mutex::new([-1L, -1L])
+    let dial_stop = host_runtime::CancelToken::new()
+    let dial_watch_tr = transport.clone()
+    let mut dial_res = GroupConnectOutcome::Unreached("cancelled")
+    scope(w, fn(ds : Scope) -> Unit {
+      let dial_start_ms = clock_monotonic_us() / 1000L
+      spawn(ds, fn() -> Unit {
+        while !host_runtime::cancelled(dial_stop) {
+          sleep_cancellable(w, dial_stop, 50L)
+          if host_runtime::cancelled(dial_stop) { break }
+          let timed_out = (clock_monotonic_us() / 1000L) - dial_start_ms >= stale_iv
+          if timed_out || host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) {
+            let a = dial_slot.lock()
+            let cid = a[0]
+            let eid = a[1]
+            dial_slot.unlock()
+            if cid >= 0L {
+              let _ = dial_watch_tr.call("conn.close", base_codec::json_obj([
+                ("id", base_codec::json_int64(cid)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str("hello timeout")),
+              ]), None)
+            } else if eid >= 0L {
+              let _ = dial_watch_tr.call("iroh.close", base_codec::json_obj([("id", base_codec::json_int64(eid))]), None)
+            }
+            break
+          }
+        }
+      })
+      dial_res = link.connect(cred, want_name, conn_slot=Some(dial_slot))
+      host_runtime::cancel(dial_stop)
+    })
+    let me = match dial_res {
       Admitted(m) => m
       Refused(why, err_msg) => {
         link.close()
@@ -269,24 +332,27 @@ pub fn run_group_worker(
     let conn_id_val = link.conn_id
     let ctrl_id_val = link.control_stream
     let server_val = cfg.group_server
-    // Shared watchdog deadline: 0 = idle, >0 = monotonic_ms when current ping or initial sync started (P1-6).
-    let inflight_since : Mutex[Array[Int64]] = Mutex::new([clock_monotonic_us() / 1000L])
+    // Shared 2-slot watchdog deadlines: [0]=ping/init_sync, [1]=sync Post/Edit (P1-5/P1-6).
+    let inflight_since : Mutex[Array[Int64]] = Mutex::new([clock_monotonic_us() / 1000L, 0L])
     let mut auth_refused = false
     let mut permanent_stop = false
     let mut opened_ev_stream = -1L
 
     scope(w, fn(cs : Scope) -> Unit {
-      // Independent watchdog thread (P1-6): actively closes `conn_id_val` on stale deadline to abort hung reads/pings/sync!
+      // Independent watchdog thread: actively closes `conn_id_val` on stale deadline or worker_stop.
       spawn(cs, fn() -> Unit {
-        while !host_runtime::cancelled(conn_stop) && !host_runtime::cancelled(stop) {
+        while !host_runtime::cancelled(conn_stop) {
           sleep_cancellable(w, conn_stop, 50L)
-          if host_runtime::cancelled(conn_stop) || host_runtime::cancelled(stop) { break }
+          if host_runtime::cancelled(conn_stop) { break }
           let now_ms = clock_monotonic_us() / 1000L
           let arr = inflight_since.lock()
-          let since = arr[0]
+          let s0 = arr[0]
+          let s1 = arr[1]
           inflight_since.unlock()
-          if since > 0L && now_ms - since >= stale_iv {
-            let _ = ping_ch.send(GroupPingMsg::Dead("heartbeat stale timeout"))
+          let stale0 = s0 > 0L && now_ms - s0 >= stale_iv
+          let stale1 = s1 > 0L && now_ms - s1 >= stale_iv
+          if stale0 || stale1 || host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) {
+            if stale0 || stale1 { let _ = ping_ch.send(GroupPingMsg::Dead("deadline timeout")) }
             host_runtime::cancel(conn_stop)
             let _ = watch_tr.call("conn.close", base_codec::json_obj([
               ("id", base_codec::json_int64(conn_id_val)),
@@ -428,7 +494,9 @@ pub fn run_group_worker(
                 Some(e) => { let _ = reply.send(Err(e)) }
                 None => {
                   let refs_json = base_codec::json_stringify(base_codec::json_arr(refs))
-                  let _ = aux_out.send(GroupAuxDone::Uploaded(space, topic, text, card_raw, refs_json, reply))
+                  if !aux_out.send(GroupAuxDone::Uploaded(space, topic, text, card_raw, refs_json, reply)) {
+                    let _ = reply.send(Err("group worker stopped"))
+                  }
                 }
               }
             }
@@ -443,7 +511,8 @@ pub fn run_group_worker(
       })
 
       let mut last_cfg_check = clock_monotonic_us()
-      while !host_runtime::cancelled(stop) && !host_runtime::cancelled(conn_stop) {
+      let standing_live : Map[String, (String, String, String, Option[String], Int64)] = Map::new()
+      while !host_runtime::cancelled(stop) && !host_runtime::cancelled(worker_stop) && !host_runtime::cancelled(conn_stop) {
         let mut did_work = false
         while true {
           match sse_ch.try_recv() {
@@ -483,7 +552,10 @@ pub fn run_group_worker(
             Ok(Some(GroupAuxDone::Uploaded(space, topic, text, card_raw, refs_json, reply))) => {
               did_work = true
               let refs = match base_codec::json_parse(refs_json) { Ok(Arr(xs)) => xs; _ => [] }
-              let _ = reply.send(execute_post_with_refs(w, data, st, link, bridge, space, topic, text, card_raw, refs))
+              let a_op = inflight_since.lock(); a_op[1] = clock_monotonic_us() / 1000L; inflight_since.unlock()
+              let post_res = execute_post_with_refs(w, data, st, link, bridge, space, topic, text, card_raw, refs)
+              let a_op2 = inflight_since.lock(); a_op2[1] = 0L; inflight_since.unlock()
+              let _ = reply.send(post_res)
             }
             _ => break
           }
@@ -506,7 +578,10 @@ pub fn run_group_worker(
                       let _ = reply.send(Err("group upload queue busy"))
                     }
                   } else {
-                    let _ = reply.send(execute_post_with_refs(w, data, st, link, bridge, space, topic, text, card_raw, []))
+                    let a_op = inflight_since.lock(); a_op[1] = clock_monotonic_us() / 1000L; inflight_since.unlock()
+                    let post_res = execute_post_with_refs(w, data, st, link, bridge, space, topic, text, card_raw, [])
+                    let a_op2 = inflight_since.lock(); a_op2[1] = 0L; inflight_since.unlock()
+                    let _ = reply.send(post_res)
                   }
                 }
                 Edit(ws, space, topic, target_ts_or_id, text, reply) => {
@@ -518,7 +593,10 @@ pub fn run_group_worker(
                       None => target_ts_or_id
                     }
                     let ebody = base_codec::json_obj([("target", base_codec::json_str(target_id)), ("text", base_codec::json_str(text))])
-                    match st.say(w, link, bridge, space, topic, "msg.edit", ebody) {
+                    let a_op = inflight_since.lock(); a_op[1] = clock_monotonic_us() / 1000L; inflight_since.unlock()
+                    let edit_res = st.say(w, link, bridge, space, topic, "msg.edit", ebody)
+                    let a_op2 = inflight_since.lock(); a_op2[1] = 0L; inflight_since.unlock()
+                    match edit_res {
                       Ok(Taken(_, _)) => { let _ = reply.send(Ok(())) }
                       Ok(Refused(why)) => { let _ = reply.send(Err("edit refused: " + why)) }
                       Err(e) => { let _ = reply.send(Err(e)) }
@@ -537,6 +615,12 @@ pub fn run_group_worker(
                 }
                 Live(ws, space, topic, status_text, mts) => {
                   if ws == "" || eff_ws == "" || ws == eff_ws {
+                    let sk = group_stream_key(space, topic)
+                    if status_text == "" {
+                      let _ = standing_live.remove(sk)
+                    } else {
+                      standing_live.set(sk, (space, topic, status_text, mts, clock_monotonic_us() / 1000L))
+                    }
                     let _ = aux_in.send(GroupAuxTask::Live(space, topic, status_text, mts))
                   }
                 }
@@ -553,7 +637,59 @@ pub fn run_group_worker(
           }
         }
         if host_runtime::cancelled(conn_stop) { break }
+        for raw_item in bridge.drain_live(cfg.id) {
+          match base_codec::json_parse(raw_item) {
+            Ok(j) => {
+              let l_ws = j_str(j, "ws")
+              let l_space = j_str(j, "space")
+              let l_topic = j_str(j, "topic")
+              let l_status = j_str(j, "status")
+              let l_mts_s = j_str(j, "mts")
+              let l_mts : Option[String] = if l_mts_s != "" { Some(l_mts_s) } else { None }
+              if l_ws == "" || eff_ws == "" || l_ws == eff_ws {
+                did_work = true
+                let sk = group_stream_key(l_space, l_topic)
+                if l_status == "" {
+                  let _ = standing_live.remove(sk)
+                } else {
+                  standing_live.set(sk, (l_space, l_topic, l_status, l_mts, clock_monotonic_us() / 1000L))
+                }
+                let _ = aux_in.send(GroupAuxTask::Live(l_space, l_topic, l_status, l_mts))
+              }
+            }
+            Err(_) => ()
+          }
+        }
+        for raw_item in bridge.drain_cards(cfg.id) {
+          match base_codec::json_parse(raw_item) {
+            Ok(j) => {
+              let c_space = j_str(j, "space")
+              let c_topic = j_str(j, "topic")
+              let c_ts = j_str(j, "ts")
+              did_work = true
+              let sk = group_stream_key(c_space, c_topic)
+              match st.asked.get(sk) {
+                Some(waiting) if waiting.ts == c_ts => {
+                  let _ = st.asked.remove(sk)
+                  st.close_decision(waiting.id)
+                }
+                _ => ()
+              }
+            }
+            Err(_) => ()
+          }
+        }
         let now_us = clock_monotonic_us()
+        let now_ms = now_us / 1000L
+        for sk in standing_live.keys() {
+          match standing_live.get(sk) {
+            Some((l_space, l_topic, l_status, l_mts, last_ms)) if now_ms - last_ms >= live_iv => {
+              standing_live.set(sk, (l_space, l_topic, l_status, l_mts, now_ms))
+              let _ = aux_in.send(GroupAuxTask::Live(l_space, l_topic, l_status, l_mts))
+            }
+            _ => ()
+          }
+        }
         if now_us - last_cfg_check >= 200000L {
           last_cfg_check = now_us
           match find_live_group_cfg(data, cfg.id) {
@@ -567,18 +703,18 @@ pub fn run_group_worker(
             }
           }
         }
-        if !did_work { sleep_cancellable(w, stop, 20L) }
+        if !did_work { sleep_cancellable(w, worker_stop, 20L) }
       }
       host_runtime::cancel(conn_stop)
-      // P1-6: close bounded queues before closing connection so SSE/aux readers never deadlock on exit.
       sse_ch.close()
       aux_in.close()
       aux_out.close()
       link.reset_stream(opened_ev_stream)
       link.drop("connection ended")
     })
+    drain_fail_aux(aux_in, aux_out, "group connection ended")
     link.close()
-    if auth_refused || permanent_stop || host_runtime::cancelled(stop) { break }
+    if auth_refused || permanent_stop || host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) { break }
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
     let _ = on_change.send(true)
     sleep_cancellable(w, stop, backoff)

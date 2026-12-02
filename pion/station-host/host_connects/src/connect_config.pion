@@ -270,14 +270,7 @@ pub fn apply_connect_config_patch(
               _ => return Err("group.relays must be an array")
             }
           } else if pair.0 == "ips" {
-            match pair.1 {
-              Arr(xs) => {
-                let norm : Array[base_codec::Json] = []
-                for x in xs { match x { Str(s) if s.trim() != "" => norm.push(base_codec::json_str(s.trim())); _ => () } }
-                applied.push(("ips", base_codec::json_arr(norm)))
-              }
-              _ => ()
-            }
+            return Err("group.ips cannot be set via admin API")
           } else if pair.0 == "code" {
             let raw_c = match pair.1 { Str(s) => s.trim(); _ => return Err("group.code must be a string") }
             if raw_c != "" {
@@ -290,7 +283,7 @@ pub fn apply_connect_config_patch(
             match pair.1 {
               Str(s) if s.trim() != "" => {
                 let bn = s.trim()
-                if bn.length() > 40 { return Err("group.botName exceeds 40 characters") }
+                if utf8_char_count(bn) > 40 { return Err("group.botName exceeds 40 characters") }
                 applied.push(("botName", base_codec::json_str(bn)))
               }
               Str(_) | Null => { clear_bot_name = true }
@@ -305,7 +298,33 @@ pub fn apply_connect_config_patch(
           next_g.push(pair)
         }
         for pair in applied { base_codec::json_obj_set(next_g, pair.0, pair.1) }
-        base_codec::json_obj_set(fs, "group", base_codec::json_obj(next_g))
+        let merged_g = base_codec::json_obj(next_g)
+        let m_srv = http::ascii_lower(j_str(merged_g, "server").trim())
+        if !is_lower_hex_64(m_srv) { return Err("group.server must be 64 hex characters") }
+        let mut relay_count = 0
+        match base_codec::json_get(merged_g, "relays") {
+          Some(Arr(xs)) => {
+            for x in xs {
+              match x {
+                Str(s) if is_valid_group_relay_url(s.trim()) => { relay_count = relay_count + 1 }
+                _ => return Err("invalid group relay url")
+              }
+            }
+          }
+          _ => ()
+        }
+        if relay_count == 0 { return Err("group.relays must contain at least one http(s) relay URL") }
+        let m_code = j_str(merged_g, "code").trim()
+        let m_member = j_str(merged_g, "memberId").trim()
+        let m_bound = j_str(merged_g, "bound").trim()
+        if m_code == "" && m_member == "" && m_bound == "" {
+          return Err("group connect requires an invitation code")
+        }
+        let m_bot = j_str(merged_g, "botName").trim()
+        if m_bot != "" && utf8_char_count(m_bot) > 40 {
+          return Err("group.botName exceeds 40 characters")
+        }
+        base_codec::json_obj_set(fs, "group", merged_g)
       }
       _ => ()
     }

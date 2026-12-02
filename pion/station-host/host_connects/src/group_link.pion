@@ -145,12 +145,21 @@ fn GroupLink::write_json_line(self : GroupLink, stream_id : Int64, j : base_code
   Ok(())
 }
 
-pub fn GroupLink::connect(self : GroupLink, credential : String, bot_name : Option[String]) -> GroupConnectOutcome {
+pub fn GroupLink::connect(
+  self : GroupLink,
+  credential : String,
+  bot_name : Option[String],
+  conn_slot : Option[Mutex[Array[Int64]]] = None,
+) -> GroupConnectOutcome {
   if self.closed { return GroupConnectOutcome::Unreached("link is closed") }
   self.drop("dialled again")
   let eid = match self.ensure_bound() {
     Ok(id) => id
     Err(e) => return GroupConnectOutcome::Unreached("bind failed: " + e)
+  }
+  match conn_slot {
+    Some(mu) => { let a = mu.lock(); a[1] = eid; mu.unlock() }
+    None => ()
   }
   let relay_arr : Array[base_codec::Json] = []
   for r in self.relays { relay_arr.push(base_codec::json_str(r)) }
@@ -171,6 +180,10 @@ pub fn GroupLink::connect(self : GroupLink, credential : String, bot_name : Opti
     Err(e) => return GroupConnectOutcome::Unreached("the server was not reached: " + e)
   }
   if conn_id < 0L { return GroupConnectOutcome::Unreached("iroh.connect returned no conn id") }
+  match conn_slot {
+    Some(mu) => { let a = mu.lock(); a[0] = conn_id; mu.unlock() }
+    None => ()
+  }
   let ctrl = match self.transport.call("conn.openBi", base_codec::json_obj([("id", base_codec::json_int64(conn_id))]), None) {
     Ok((Some(j), _)) => match base_codec::json_get(j, "id") { Some(Num(d, _)) => d.to_int64(); _ => -1L }
     _ => -1L
@@ -600,4 +613,116 @@ fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, roo
   }
   let _ = hc_fs_close_root(root_fd)
   Ok(root_dir + "/" + rel_dest)
+}
+
+pub fn group_mime_of(name : String) -> String {
+  let lo = http::ascii_lower(name)
+  if lo.ends_with(".png") { "image/png" }
+  else if lo.ends_with(".jpg") || lo.ends_with(".jpeg") { "image/jpeg" }
+  else if lo.ends_with(".gif") { "image/gif" }
+  else if lo.ends_with(".webp") { "image/webp" }
+  else if lo.ends_with(".svg") { "image/svg+xml" }
+  else if lo.ends_with(".pdf") { "application/pdf" }
+  else if lo.ends_with(".txt") { "text/plain" }
+  else if lo.ends_with(".md") { "text/markdown" }
+  else if lo.ends_with(".json") { "application/json" }
+  else if lo.ends_with(".csv") { "text/csv" }
+  else if lo.ends_with(".html") { "text/html" }
+  else if lo.ends_with(".mp4") { "video/mp4" }
+  else if lo.ends_with(".mov") { "video/quicktime" }
+  else if lo.ends_with(".webm") { "video/webm" }
+  else if lo.ends_with(".mp3") { "audio/mpeg" }
+  else if lo.ends_with(".zip") { "application/zip" }
+  else { "application/octet-stream" }
+}
+
+fn u16_be(b : Bytes, at : Int) -> Int { (b[at].to_int() << 8) | b[at + 1].to_int() }
+fn u16_le(b : Bytes, at : Int) -> Int { b[at].to_int() | (b[at + 1].to_int() << 8) }
+fn u32_be(b : Bytes, at : Int) -> Int {
+  (b[at].to_int() << 24) | (b[at + 1].to_int() << 16) | (b[at + 2].to_int() << 8) | b[at + 3].to_int()
+}
+
+// Matches `imageSize` in `station/src/group/surface.ts:1109-1148` (PNG, GIF, JPEG, WebP).
+pub fn group_image_size(b : Bytes) -> Option[(Int, Int)] {
+  let n = b.length()
+  if n >= 24 && b[0].to_int() == 0x89 && b[1].to_int() == 80 && b[2].to_int() == 78 && b[3].to_int() == 71 &&
+  b[12].to_int() == 73 && b[13].to_int() == 72 && b[14].to_int() == 68 && b[15].to_int() == 82 {
+    let w = u32_be(b, 16)
+    let h = u32_be(b, 20)
+    if w > 0 && h > 0 { return Some((w, h)) }
+    return None
+  }
+  if n >= 10 && b[0].to_int() == 71 && b[1].to_int() == 73 && b[2].to_int() == 70 && b[3].to_int() == 56 &&
+  (b[4].to_int() == 55 || b[4].to_int() == 57) && b[5].to_int() == 97 {
+    let w = u16_le(b, 6)
+    let h = u16_le(b, 8)
+    if w > 0 && h > 0 { return Some((w, h)) }
+    return None
+  }
+  if n >= 4 && b[0].to_int() == 0xff && b[1].to_int() == 0xd8 {
+    let mut i = 2
+    while i + 4 <= n {
+      if b[i].to_int() != 0xff { return None }
+      let m = b[i + 1].to_int()
+      if m == 0xff { i = i + 1; continue }
+      if m == 0x01 || (m >= 0xd0 && m <= 0xd8) { i = i + 2; continue }
+      if m == 0xd9 || m == 0xda { return None }
+      let len = u16_be(b, i + 2)
+      if m >= 0xc0 && m <= 0xcf && m != 0xc4 && m != 0xc8 && m != 0xcc {
+        if i + 9 <= n {
+          let h = u16_be(b, i + 5)
+          let w = u16_be(b, i + 7)
+          if w > 0 && h > 0 { return Some((w, h)) }
+        }
+        return None
+      }
+      if len < 2 { return None }
+      i = i + 2 + len
+    }
+    return None
+  }
+  if n >= 30 && b[0].to_int() == 82 && b[1].to_int() == 73 && b[2].to_int() == 70 && b[3].to_int() == 70 &&
+  b[8].to_int() == 87 && b[9].to_int() == 69 && b[10].to_int() == 66 && b[11].to_int() == 80 {
+    let c0 = b[12].to_int()
+    let c1 = b[13].to_int()
+    let c2 = b[14].to_int()
+    let c3 = b[15].to_int()
+    if c0 == 86 && c1 == 80 && c2 == 56 && c3 == 32 && b[23].to_int() == 0x9d && b[24].to_int() == 0x01 && b[25].to_int() == 0x2a {
+      let w = u16_le(b, 26) & 0x3fff
+      let h = u16_le(b, 28) & 0x3fff
+      if w > 0 && h > 0 { return Some((w, h)) }
+    } else if c0 == 86 && c1 == 80 && c2 == 56 && c3 == 76 && b[20].to_int() == 0x2f {
+      let b0 = b[21].to_int()
+      let b1 = b[22].to_int()
+      let b2 = b[23].to_int()
+      let b3 = b[24].to_int()
+      let bits = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+      let w = (bits & 0x3fff) + 1
+      let h = ((bits >> 14) & 0x3fff) + 1
+      if w > 0 && h > 0 { return Some((w, h)) }
+    } else if c0 == 86 && c1 == 80 && c2 == 56 && c3 == 88 {
+      let w = (b[24].to_int() | (b[25].to_int() << 8) | (b[26].to_int() << 16)) + 1
+      let h = (b[27].to_int() | (b[28].to_int() << 8) | (b[29].to_int() << 16)) + 1
+      if w > 0 && h > 0 { return Some((w, h)) }
+    }
+  }
+  None
+}
+
+pub fn group_url_encode(s : String) -> String {
+  let hex = "0123456789ABCDEF"
+  let raw = s.to_bytes()
+  let sb = StringBuilder()
+  for i in 0..<raw.length() {
+    let b = raw[i].to_int()
+    let unreserved = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 126
+    if unreserved {
+      sb.write_byte(b as Byte)
+    } else {
+      sb.write_string("%")
+      sb.write_string(hex.slice(b / 16, b / 16 + 1))
+      sb.write_string(hex.slice(b % 16, b % 16 + 1))
+    }
+  }
+  sb.to_string()
 }

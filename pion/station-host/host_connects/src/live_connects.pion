@@ -336,6 +336,8 @@ fn run_feishu_worker(
 pub enum ConnectsCtl {
   // Run as config.json says now: one added started, one gone stopped and no longer listed.
   Reload
+  // Synchronous reload: waits for removed Slack/Feishu workers to exit before replying.
+  ReloadSync(Channel[Bool])
   // These connects (\n-joined ids) stopped taking what their platforms say, each worker ended (bounded), then
   // `inbound` told so after what they took before it: an event of kind "drained" naming the token given ("undrained"
   // where one did not end in time).
@@ -489,12 +491,20 @@ pub fn start_live_connects(
     let kept = move running
     let held = move paused
     // (config.json read again: one gone from it stopped and no longer listed, one new started; those paused stay so)
-    let reload = fn() -> Unit {
+    let reload = fn(wait_removed : Bool) -> Unit {
       let now : Array[String] = []
       for cfg in read_connects_config(w, data) { now.push(cfg.id) }
       for id in kept.keys() {
         if !now.contains(id) {
-          match kept.get(id) { Some(wk) => host_runtime::cancel(wk.stop); None => () }
+          match kept.get(id) {
+            Some(wk) => {
+              host_runtime::cancel(wk.stop)
+              if wait_removed {
+                match wk.ended { Some(ch) => { let _ = ch.recv_timeout(5000L) }; None => () }
+              }
+            }
+            None => ()
+          }
           let _ = kept.remove(id)
         }
       }
@@ -507,12 +517,16 @@ pub fn start_live_connects(
     }
     while !host_runtime::cancelled(stop) {
       match ctl.recv() {
-        Some(Reload) => if !host_runtime::cancelled(stop) { reload() }
+        Some(Reload) => if !host_runtime::cancelled(stop) { reload(false) }
+        Some(ReloadSync(done)) => {
+          if !host_runtime::cancelled(stop) { reload(true) }
+          let _ = done.send(true)
+        }
         Some(Resume) => if !host_runtime::cancelled(stop) {
           // (those paused started again where config.json still has them, as new)
           for id in held.keys() { let _ = kept.remove(id) }
           held.clear()
-          reload()
+          reload(false)
         }
         Some(Pause(ids, token)) => {
           let mut all = true

@@ -153,11 +153,14 @@ setTimeout(main, 120);
 
   const keyMain = randomBytes(32).toString("hex");
   const keyAuth = randomBytes(32).toString("hex");
+  const keySingle = randomBytes(32).toString("hex");
   const keyOtherWs = randomBytes(32).toString("hex");
+  const singleCode = server.code();
 
   writeFileSync(
     join(data, "config.json"),
     JSON.stringify({
+      language: "zh",
       profiles: [{ id: "cc", runtime: "claude", home: claudeHome, enabled: true, model: "claude-sonnet-4-6" }],
       connects: [
         {
@@ -168,7 +171,7 @@ setTimeout(main, 120);
           bind: { runtime: "claude", profile: "cc" },
           group: {
             server: serverId,
-            relays: [],
+            relays: ["https://relay.example"],
             ips: serverIps,
             key: keyMain,
             code: validCode,
@@ -183,11 +186,28 @@ setTimeout(main, 120);
           bind: { runtime: "claude", profile: "cc" },
           group: {
             server: serverId,
-            relays: [],
+            relays: ["https://relay.example"],
             ips: serverIps,
             key: keyAuth,
             code: "ZZZZ-ZZZZ-ZZZZ-ZZZZ",
             botName: "AuthBot",
+          },
+        },
+        {
+          id: "grp-single",
+          kind: "group",
+          enabled: true,
+          mode: "single-session",
+          requireMention: false,
+          workspace: "ws_home",
+          bind: { runtime: "claude", profile: "cc" },
+          group: {
+            server: serverId,
+            relays: ["https://relay.example"],
+            ips: serverIps,
+            key: keySingle,
+            code: singleCode,
+            botName: "SingleBot",
           },
         },
         {
@@ -198,7 +218,7 @@ setTimeout(main, 120);
           bind: { runtime: "claude", profile: "cc" },
           group: {
             server: serverId,
-            relays: [],
+            relays: ["https://relay.example"],
             ips: serverIps,
             key: keyOtherWs,
             code: server.code(),
@@ -244,13 +264,45 @@ setTimeout(main, 120);
     // Verify cross-workspace `grp-other-ws` never dialled the server.
     assert.equal(server.hellos.filter((h) => h.name === "ForeignBot").length, 0, "foreign workspace connect must not dial");
 
-    // Reject external group.key override via PUT /admin-api/connects/grp (P1-7).
+    // Reject external group.key, group.ips, empty relays, and server switch without code (P1-7, P2-2).
     const badKeyPut = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ group: { key: randomBytes(32).toString("hex") } }),
     });
     assert.equal(badKeyPut.status, 400, "external group.key override must be rejected");
+    const badIpsPut = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ group: { ips: ["127.0.0.1:1"] } }),
+    });
+    assert.equal(badIpsPut.status, 400, "external group.ips override must be rejected");
+    const badRelaysPut = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ group: { relays: [] } }),
+    });
+    assert.equal(badRelaysPut.status, 400, "empty relays must be rejected");
+    const badSrvPut = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ group: { server: randomBytes(32).toString("hex") } }),
+    });
+    assert.equal(badSrvPut.status, 400, "switching server without new code must be rejected");
+
+    // P2-1: re-saving the exact same refused code (even different case/hyphens) must NOT send a second hello!
+    const sameRefusedPut = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp-auth`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ group: { code: "zzzzzzzzzzzzzzzz" } }),
+    });
+    assert.equal(sameRefusedPut.status, 200);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(
+      server.hellos.filter((h) => h.credential === "ZZZZ-ZZZZ-ZZZZ-ZZZZ").length,
+      1,
+      "re-saving identical refused code must not restart handshake",
+    );
 
     // Recover `grp-auth` by updating its code via PUT /admin-api/connects/grp-auth.
     // Unchanged `grp` must NOT be reset to `connecting` (P2-1).
@@ -391,6 +443,74 @@ setTimeout(main, 120);
       return rows.some((r) => r.text === "Ship");
     });
 
+    // Verify P1-2: mode='single-session' + requireMention=false routes non-mention messages from TWO spaces to ONE session via `bindings`.
+    const singleMemberId = await waitFor("grp-single connected + memberId persisted", async () => {
+      const cfg = JSON.parse(readFileSync(join(data, "config.json"), "utf8"));
+      const mid = cfg.connects.find((c: Json) => c.id === "grp-single")?.group?.memberId;
+      if (!mid) return null;
+      const res = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/overview`);
+      const ov = await res.json();
+      return ov.connects?.find((c: Json) => c.id === "grp-single")?.connection?.state === "connected" ? (mid as string) : null;
+    });
+    const spSingleA = server.group("SingleA", ada, [ada, singleMemberId]);
+    server.say(spSingleA, ada, "first non-mention in SingleA");
+    await waitFor("grp-single binds first session on SingleA", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const b = db.prepare("SELECT session_key FROM bindings WHERE connect='grp-single'").get() as { session_key: string } | undefined;
+      db.close();
+      return Boolean(b?.session_key);
+    });
+    const spSingleB = server.group("SingleB", ada, [ada, singleMemberId]);
+    await new Promise((r) => setTimeout(r, 150));
+    server.say(spSingleB, ada, "first non-mention in SingleB");
+    await waitFor("grp-single binds one session across both spaces", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const b = db.prepare("SELECT session_key FROM bindings WHERE connect='grp-single'").get() as { session_key: string } | undefined;
+      if (!b) { db.close(); return false; }
+      const ts = db
+        .prepare("SELECT COUNT(DISTINCT m.thread) AS c FROM thread_sessions m WHERE m.session=? AND m.connect='grp-single'")
+        .get(b.session_key) as { c: number };
+      const sc = db.prepare("SELECT COUNT(*) AS c FROM sessions WHERE connect='grp-single'").get() as { c: number };
+      db.close();
+      return sc.c === 1 && ts.c === 2;
+    });
+
+    // Verify P1-2: manually hidden thread records non-mention history and restores visibility on @mention.
+    const dbHide = new DatabaseSync(join(data, "stillfail.db"));
+    dbHide.prepare("UPDATE threads SET hidden_at=1, hidden_by='manual' WHERE id=?").run(threadRow!.id);
+    dbHide.close();
+    server.say(spaceId, ada, "chatter while hidden");
+    await waitFor("hidden thread still records non-mention message", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const r = db.prepare("SELECT text FROM entries WHERE thread=? AND text='chatter while hidden'").get(threadRow!.id);
+      const h = db.prepare("SELECT hidden_at FROM threads WHERE id=?").get(threadRow!.id) as { hidden_at: number | null };
+      db.close();
+      return Boolean(r) && h.hidden_at !== null;
+    });
+    server.say(spaceId, ada, "Hey @Claude please wake up");
+    await waitFor("mention restores manually hidden thread", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const h = db.prepare("SELECT hidden_at FROM threads WHERE id=?").get(threadRow!.id) as { hidden_at: number | null };
+      db.close();
+      return h.hidden_at === null;
+    });
+
+    // Verify P1-1: 4,000 Chinese chars (12,000 bytes) split cleanly on UTF-8 boundary and pass anchor signature verification.
+    const longZh = "汉".repeat(4000);
+    const zhPostRes = await mcpCall(host.mcpPort, sessInfo.token, "chat_post", {
+      to: toThread,
+      text: longZh,
+    });
+    assert.notEqual(zhPostRes.result?.isError, true, `4000-char Chinese chat_post failed: ${JSON.stringify(zhPostRes)}`);
+    await waitFor("4000 Chinese chars accepted by ImServer", () => {
+      const joined = server
+        .messages(spaceId)
+        .filter((m) => m.author === botMemberId && m.text.startsWith("汉"))
+        .map((m) => m.text)
+        .join("");
+      return joined === longZh;
+    });
+
     // Outbound file upload + symlink O_NOFOLLOW refusal.
     const outFile = join(sessInfo.workspace, "report.txt");
     writeFileSync(outFile, "group-outbound-payload");
@@ -451,8 +571,20 @@ setTimeout(main, 120);
     const resolvedCount = dbResolved
       .prepare("SELECT COUNT(*) AS c FROM deferred_files WHERE thread=? AND resolved_at IS NOT NULL")
       .get(threadRow!.id) as { c: number };
+    const attEditRows = dbResolved
+      .prepare("SELECT attachments FROM entries WHERE thread=? AND kind='edit' AND attachments IS NOT NULL ORDER BY n DESC LIMIT 1")
+      .get(threadRow!.id) as { attachments: string } | undefined;
     dbResolved.close();
     assert.equal(resolvedCount.c, 2, "deferred_files marked resolved_at");
+    assert.ok(attEditRows?.attachments && attEditRows.attachments.includes(defRows[0].upload_name), "entries.attachments populated on resolve");
+
+    // P1-4: second fetch reuses local file without re-GETting from anchor (unlink server copy to prove zero GET).
+    server.spaces.get(spaceId)?.files.delete(inboundFile.sha256);
+    const fetchAgain = await mcpCall(host.mcpPort, sessInfo.token, "chat_history", {
+      to: toThread,
+      fetch: [inboundFile.sha256],
+    });
+    assert.notEqual(fetchAgain.result?.isError, true, `second fetch must reuse local copy: ${JSON.stringify(fetchAgain)}`);
 
     // 4. Disable via PUT & Delete via DELETE /admin-api/connects/:id.
     const disableRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp`, {

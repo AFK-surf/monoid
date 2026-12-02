@@ -212,6 +212,13 @@ fn admin_put_connect(
     Ok(Obj(fs)) => base_codec::json_obj(fs)
     _ => return reply(400, "{\"error\":\"invalid JSON\"}")
   }
+  let prev_group_sig = {
+    let mut s = ""
+    for c in host_connects::read_connects_config_path(data) {
+      if c.id == connect_id && c.kind == "group" { s = host_connects::group_scope_signature(data, c); break }
+    }
+    s
+  }
   match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     host_connects::apply_connect_config_patch(fields, connect_id, patch)
   }) {
@@ -231,19 +238,17 @@ fn admin_put_connect(
   }
   || base_codec::json_get(patch, "workspace").is_some()
   if clear_auth { owner.comma_bridge.clear_auth_failed(connect_id) }
-  let clear_group_auth = match base_codec::json_get(patch, "enabled") { Some(Bool(false)) => true; _ => false }
-  || match base_codec::json_get(patch, "group") {
-    Some(Obj(gfs)) => {
-      let go = base_codec::json_obj(gfs)
-      base_codec::json_get(go, "server").is_some()
-      || base_codec::json_get(go, "code").is_some()
-      || base_codec::json_get(go, "relays").is_some()
-      || base_codec::json_get(go, "ips").is_some()
+  let next_group_sig = {
+    let mut s = ""
+    for c in host_connects::read_connects_config_path(data) {
+      if c.id == connect_id && c.kind == "group" { s = host_connects::group_scope_signature(data, c); break }
     }
-    _ => false
+    s
   }
-  || base_codec::json_get(patch, "workspace").is_some()
-  if clear_group_auth { owner.group_bridge.clear_auth_failed(connect_id) }
+  let disabled_now = match base_codec::json_get(patch, "enabled") { Some(Bool(false)) => true; _ => false }
+  if disabled_now || (next_group_sig != "" && next_group_sig != prev_group_sig) {
+    owner.group_bridge.clear_auth_failed(connect_id)
+  }
   publish_overview(w, db, data, connects, owner, admin, events)
   admin_get_overview_full(w, db, data, None, connects, owner)
 }
@@ -266,7 +271,7 @@ fn admin_delete_connect(
   }
   owner.comma_bridge.clear_auth_failed(connect_id)
   owner.group_bridge.clear_auth_failed(connect_id)
-  owner.group_bridge.disconnect_worker(connect_id, "connect deleted")
+  let _ = owner.group_bridge.disconnect_and_wait(connect_id, "connect deleted", 5000L)
   host_connects::drop_group_threads_for(owner.group_bridge, data, connect_id)
   match connects { Some(h) => h.unregister_channel(connect_id); None => () }
   publish_overview(w, db, data, connects, owner, admin, events)

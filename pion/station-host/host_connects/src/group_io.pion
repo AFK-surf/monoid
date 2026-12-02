@@ -130,7 +130,11 @@ pub struct GroupBridge {
   pub reconcile_ver : AtomicInt
   pub threads_lock : Mutex[Int]
   workers : Mutex[Map[String, Channel[GroupOutboundCmd]]]
+  worker_stops : Mutex[Map[String, host_runtime::CancelToken]]
+  worker_ended : Mutex[Map[String, Channel[Bool]]]
   auth_failed : Mutex[Map[String, String]]
+  live_pending : Mutex[Map[String, String]]
+  card_pending : Mutex[Map[String, String]]
 }
 
 pub fn GroupBridge::new() -> GroupBridge {
@@ -139,7 +143,11 @@ pub fn GroupBridge::new() -> GroupBridge {
     reconcile_ver: AtomicInt::new(0),
     threads_lock: Mutex::new(0),
     workers: Mutex::new(Map::new()),
+    worker_stops: Mutex::new(Map::new()),
+    worker_ended: Mutex::new(Map::new()),
     auth_failed: Mutex::new(Map::new()),
+    live_pending: Mutex::new(Map::new()),
+    card_pending: Mutex::new(Map::new()),
   }
 }
 
@@ -149,7 +157,11 @@ pub fn GroupBridge::clone(self : GroupBridge) -> GroupBridge {
     reconcile_ver: self.reconcile_ver,
     threads_lock: self.threads_lock,
     workers: self.workers,
+    worker_stops: self.worker_stops,
+    worker_ended: self.worker_ended,
     auth_failed: self.auth_failed,
+    live_pending: self.live_pending,
+    card_pending: self.card_pending,
   }
 }
 
@@ -176,16 +188,29 @@ pub fn GroupBridge::reconcile_connects(self : GroupBridge) -> Unit {
   let _ = self.reconcile_ver.fetch_add(1)
 }
 
-pub fn GroupBridge::register_worker(self : GroupBridge, connect_id : String, ch : Channel[GroupOutboundCmd]) -> Unit {
-  let m = self.workers.lock()
-  m.set(connect_id, ch)
-  self.workers.unlock()
+pub fn GroupBridge::register_worker(
+  self : GroupBridge,
+  connect_id : String,
+  ch : Channel[GroupOutboundCmd],
+  stop : host_runtime::CancelToken,
+  ended : Channel[Bool],
+) -> Unit {
+  let m = self.workers.lock(); m.set(connect_id, ch); self.workers.unlock()
+  let ms = self.worker_stops.lock(); ms.set(connect_id, stop); self.worker_stops.unlock()
+  let me = self.worker_ended.lock(); me.set(connect_id, ended); self.worker_ended.unlock()
 }
 
 pub fn GroupBridge::unregister_worker(self : GroupBridge, connect_id : String) -> Unit {
-  let m = self.workers.lock()
-  let _ = m.remove(connect_id)
-  self.workers.unlock()
+  let m = self.workers.lock(); let _ = m.remove(connect_id); self.workers.unlock()
+  let ms = self.worker_stops.lock(); let _ = ms.remove(connect_id); self.worker_stops.unlock()
+  let me = self.worker_ended.lock()
+  let ended_opt = me.get(connect_id)
+  let _ = me.remove(connect_id)
+  self.worker_ended.unlock()
+  match ended_opt {
+    Some(ch) => { let _ = ch.send(true) }
+    None => ()
+  }
 }
 
 pub fn GroupBridge::has_worker(self : GroupBridge, connect_id : String) -> Bool {
@@ -205,8 +230,103 @@ pub fn GroupBridge::send_outbound(self : GroupBridge, connect_id : String, cmd :
   }
 }
 
-pub fn GroupBridge::disconnect_worker(self : GroupBridge, connect_id : String, reason : String) -> Unit {
-  let _ = self.send_outbound(connect_id, GroupOutboundCmd::Disconnect(reason))
+pub fn GroupBridge::notify_live(
+  self : GroupBridge,
+  connect_id : String,
+  ws : String,
+  space : String,
+  topic : String,
+  status_text : String,
+  mts : Option[String],
+) -> Bool {
+  if !self.has_worker(connect_id) { return false }
+  let payload = base_codec::json_stringify(base_codec::json_obj([
+    ("ws", base_codec::json_str(ws)),
+    ("space", base_codec::json_str(space)),
+    ("topic", base_codec::json_str(topic)),
+    ("status", base_codec::json_str(status_text)),
+    ("mts", base_codec::json_str(mts.unwrap_or(""))),
+  ]))
+  let lp = self.live_pending.lock()
+  lp.set(connect_id + "\n" + group_stream_key(space, topic), payload)
+  self.live_pending.unlock()
+  true
+}
+
+pub fn GroupBridge::drain_live(self : GroupBridge, connect_id : String) -> Array[String] {
+  let prefix = connect_id + "\n"
+  let out : Array[String] = []
+  let lp = self.live_pending.lock()
+  for k in lp.keys() {
+    if k.starts_with(prefix) {
+      match lp.get(k) { Some(item) => out.push(item); None => () }
+      let _ = lp.remove(k)
+    }
+  }
+  self.live_pending.unlock()
+  out
+}
+
+pub fn GroupBridge::notify_card_ended(
+  self : GroupBridge,
+  connect_id : String,
+  ws : String,
+  space : String,
+  topic : String,
+  ts : String,
+) -> Bool {
+  if !self.has_worker(connect_id) { return false }
+  let payload = base_codec::json_stringify(base_codec::json_obj([
+    ("ws", base_codec::json_str(ws)),
+    ("space", base_codec::json_str(space)),
+    ("topic", base_codec::json_str(topic)),
+    ("ts", base_codec::json_str(ts)),
+  ]))
+  let cp = self.card_pending.lock()
+  cp.set(connect_id + "\n" + space + "\n" + topic + "\n" + ts, payload)
+  self.card_pending.unlock()
+  true
+}
+
+pub fn GroupBridge::drain_cards(self : GroupBridge, connect_id : String) -> Array[String] {
+  let prefix = connect_id + "\n"
+  let out : Array[String] = []
+  let cp = self.card_pending.lock()
+  for k in cp.keys() {
+    if k.starts_with(prefix) {
+      match cp.get(k) { Some(item) => out.push(item); None => () }
+      let _ = cp.remove(k)
+    }
+  }
+  self.card_pending.unlock()
+  out
+}
+
+pub fn GroupBridge::disconnect_worker(self : GroupBridge, connect_id : String, _reason : String) -> Unit {
+  let ms = self.worker_stops.lock()
+  let st_opt = ms.get(connect_id)
+  self.worker_stops.unlock()
+  match st_opt {
+    Some(st) => host_runtime::cancel(st)
+    None => ()
+  }
+}
+
+pub fn GroupBridge::disconnect_and_wait(self : GroupBridge, connect_id : String, _reason : String, timeout_ms : Int64) -> Bool {
+  let ms = self.worker_stops.lock()
+  let st_opt = ms.get(connect_id)
+  self.worker_stops.unlock()
+  let me = self.worker_ended.lock()
+  let ended_opt = me.get(connect_id)
+  self.worker_ended.unlock()
+  match st_opt { Some(st) => host_runtime::cancel(st); None => () }
+  match ended_opt {
+    Some(ch) => match ch.recv_timeout(timeout_ms) {
+      Ok(Some(_)) => true
+      _ => !self.has_worker(connect_id)
+    }
+    None => true
+  }
 }
 
 pub fn GroupBridge::call_rpc(self : GroupBridge, connect_id : String, kind : GroupRpcKind) -> Result[String, String] {
@@ -369,188 +489,109 @@ pub fn group_card_words(text : String, card : base_codec::Json, lang : String = 
   (sb.to_string().trim(), labels)
 }
 
-pub fn group_mime_of(name : String) -> String {
-  let lo = http::ascii_lower(name)
-  if lo.ends_with(".png") { "image/png" }
-  else if lo.ends_with(".jpg") || lo.ends_with(".jpeg") { "image/jpeg" }
-  else if lo.ends_with(".gif") { "image/gif" }
-  else if lo.ends_with(".webp") { "image/webp" }
-  else if lo.ends_with(".svg") { "image/svg+xml" }
-  else if lo.ends_with(".pdf") { "application/pdf" }
-  else if lo.ends_with(".txt") { "text/plain" }
-  else if lo.ends_with(".md") { "text/markdown" }
-  else if lo.ends_with(".json") { "application/json" }
-  else if lo.ends_with(".csv") { "text/csv" }
-  else if lo.ends_with(".html") { "text/html" }
-  else if lo.ends_with(".mp4") { "video/mp4" }
-  else if lo.ends_with(".mov") { "video/quicktime" }
-  else if lo.ends_with(".webm") { "video/webm" }
-  else if lo.ends_with(".mp3") { "audio/mpeg" }
-  else if lo.ends_with(".zip") { "application/zip" }
-  else { "application/octet-stream" }
+fn utf8_char_step(s : String, at : Int) -> Int {
+  let b = s.code_unit_at(at)
+  let step = if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 }
+  if at + step <= s.length() { step } else { s.length() - at }
 }
 
-pub fn group_safe_upload_name(file_id : String, name : String) -> String {
+pub fn utf8_char_count(s : String) -> Int {
+  let mut i = 0
+  let mut n = 0
+  while i < s.length() {
+    i = i + utf8_char_step(s, i)
+    n = n + 1
+  }
+  n
+}
+
+pub fn group_cut_chars(s : String, max_chars : Int) -> String {
+  if max_chars <= 0 { return "" }
+  let mut i = 0
+  let mut n = 0
+  while i < s.length() && n < max_chars {
+    i = i + utf8_char_step(s, i)
+    n = n + 1
+  }
+  s.slice(0, i)
+}
+
+fn clean_upload_part(s : String) -> String {
   let sb = StringBuilder()
-  let prefix_len = if file_id.length() > 12 { 12 } else { file_id.length() }
-  for i in 0..<prefix_len {
-    let c = file_id.code_unit_at(i)
-    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95
-    sb.write_byte((if ok { c } else { 95 }) as Byte)
-  }
-  let base_sb = StringBuilder()
-  let raw_name = if name != "" { name } else { "file" }
-  for i in 0..<raw_name.length() {
-    let c = raw_name.code_unit_at(i)
-    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46
-    base_sb.write_byte((if ok { c } else { 95 }) as Byte)
-  }
-  let clean = base_sb.to_string()
-  let final_base = if clean == "" || clean == "." || clean == ".." { "file" } else { clean }
-  let id_part = sb.to_string()
-  if id_part != "" { id_part + "-" + final_base } else { final_base }
-}
-
-fn u16_be(b : Bytes, at : Int) -> Int { (b[at].to_int() << 8) | b[at + 1].to_int() }
-fn u16_le(b : Bytes, at : Int) -> Int { b[at].to_int() | (b[at + 1].to_int() << 8) }
-fn u32_be(b : Bytes, at : Int) -> Int {
-  (b[at].to_int() << 24) | (b[at + 1].to_int() << 16) | (b[at + 2].to_int() << 8) | b[at + 3].to_int()
-}
-
-// Matches `imageSize` in `station/src/group/surface.ts:1109-1148` (PNG, GIF, JPEG, WebP).
-pub fn group_image_size(b : Bytes) -> Option[(Int, Int)] {
-  let n = b.length()
-  if n >= 24 && b[0].to_int() == 0x89 && b[1].to_int() == 80 && b[2].to_int() == 78 && b[3].to_int() == 71 &&
-  b[12].to_int() == 73 && b[13].to_int() == 72 && b[14].to_int() == 68 && b[15].to_int() == 82 {
-    let w = u32_be(b, 16)
-    let h = u32_be(b, 20)
-    if w > 0 && h > 0 { return Some((w, h)) }
-    return None
-  }
-  if n >= 10 && b[0].to_int() == 71 && b[1].to_int() == 73 && b[2].to_int() == 70 && b[3].to_int() == 56 &&
-  (b[4].to_int() == 55 || b[4].to_int() == 57) && b[5].to_int() == 97 {
-    let w = u16_le(b, 6)
-    let h = u16_le(b, 8)
-    if w > 0 && h > 0 { return Some((w, h)) }
-    return None
-  }
-  if n >= 4 && b[0].to_int() == 0xff && b[1].to_int() == 0xd8 {
-    let mut i = 2
-    while i + 4 <= n {
-      if b[i].to_int() != 0xff { return None }
-      let m = b[i + 1].to_int()
-      if m == 0xff { i = i + 1; continue }
-      if m == 0x01 || (m >= 0xd0 && m <= 0xd8) { i = i + 2; continue }
-      if m == 0xd9 || m == 0xda { return None }
-      let len = u16_be(b, i + 2)
-      if m >= 0xc0 && m <= 0xcf && m != 0xc4 && m != 0xc8 && m != 0xcc {
-        if i + 9 <= n {
-          let h = u16_be(b, i + 5)
-          let w = u16_be(b, i + 7)
-          if w > 0 && h > 0 { return Some((w, h)) }
-        }
-        return None
+  let mut i = 0
+  while i < s.length() {
+    let step = utf8_char_step(s, i)
+    if step == 1 {
+      let c = s.code_unit_at(i)
+      if c == 47 || c == 92 || c < 32 {
+        sb.write_byte(95 as Byte)
+      } else {
+        sb.write_byte(c as Byte)
       }
-      if len < 2 { return None }
-      i = i + 2 + len
-    }
-    return None
-  }
-  if n >= 30 && b[0].to_int() == 82 && b[1].to_int() == 73 && b[2].to_int() == 70 && b[3].to_int() == 70 &&
-  b[8].to_int() == 87 && b[9].to_int() == 69 && b[10].to_int() == 66 && b[11].to_int() == 80 {
-    let c0 = b[12].to_int()
-    let c1 = b[13].to_int()
-    let c2 = b[14].to_int()
-    let c3 = b[15].to_int()
-    if c0 == 86 && c1 == 80 && c2 == 56 && c3 == 32 && b[23].to_int() == 0x9d && b[24].to_int() == 0x01 && b[25].to_int() == 0x2a {
-      let w = u16_le(b, 26) & 0x3fff
-      let h = u16_le(b, 28) & 0x3fff
-      if w > 0 && h > 0 { return Some((w, h)) }
-    } else if c0 == 86 && c1 == 80 && c2 == 56 && c3 == 76 && b[20].to_int() == 0x2f {
-      let b0 = b[21].to_int()
-      let b1 = b[22].to_int()
-      let b2 = b[23].to_int()
-      let b3 = b[24].to_int()
-      let bits = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
-      let w = (bits & 0x3fff) + 1
-      let h = ((bits >> 14) & 0x3fff) + 1
-      if w > 0 && h > 0 { return Some((w, h)) }
-    } else if c0 == 86 && c1 == 80 && c2 == 56 && c3 == 88 {
-      let w = (b[24].to_int() | (b[25].to_int() << 8) | (b[26].to_int() << 16)) + 1
-      let h = (b[27].to_int() | (b[28].to_int() << 8) | (b[29].to_int() << 16)) + 1
-      if w > 0 && h > 0 { return Some((w, h)) }
-    }
-  }
-  None
-}
-
-pub fn group_url_encode(s : String) -> String {
-  let hex = "0123456789ABCDEF"
-  let raw = s.to_bytes()
-  let sb = StringBuilder()
-  for i in 0..<raw.length() {
-    let b = raw[i].to_int()
-    let unreserved = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 126
-    if unreserved {
-      sb.write_byte(b as Byte)
     } else {
-      sb.write_string("%")
-      sb.write_string(hex.slice(b / 16, b / 16 + 1))
-      sb.write_string(hex.slice(b % 16, b % 16 + 1))
+      sb.write_string(s.slice(i, i + step))
     }
+    i = i + step
   }
   sb.to_string()
 }
 
-pub fn group_split_text(text : String, max_len : Int) -> Array[String] {
-  if text.length() <= max_len { return [text] }
+// Exact match for `safeUploadName` in `station/src/store/schema.ts:17-34`.
+pub fn group_safe_upload_name(file_id : String, name : String) -> String {
+  let raw_stem = clean_upload_part(file_id)
+  let stem = if raw_stem != "" { raw_stem } else { "file" }
+  let raw_name = clean_upload_part(name)
+  let safe_name = if raw_name != "" { raw_name } else { "attachment" }
+  let full = stem + "-" + safe_name
+  if full.length() <= 200 { return full }
+  let mut dot = -1
+  for i in 0..<safe_name.length() {
+    if safe_name.code_unit_at(i) == 46 { dot = i }
+  }
+  let ext = if dot > 0 && safe_name.length() - dot <= 24 { safe_name.slice(dot, safe_name.length()) } else { "" }
+  let hash_tag = crypto::sha256_hex(full.to_bytes()).slice(0, 12)
+  let prefix = group_cut_chars(stem, 48) + "-" + hash_tag
+  let room = 196 - (prefix.length() + ext.length())
+  let base_end = if dot > 0 { dot } else { safe_name.length() }
+  let mut i = 0
+  let mut cut_end = 0
+  while i < base_end {
+    let step = utf8_char_step(safe_name, i)
+    if i + step > room { break }
+    i = i + step
+    cut_end = i
+  }
+  if cut_end > 0 { prefix + "-" + safe_name.slice(0, cut_end) + ext } else { prefix + ext }
+}
+
+pub fn group_split_text(text : String, max_chars : Int) -> Array[String] {
+  if max_chars <= 0 || text == "" { return [text] }
   let out : Array[String] = []
   let mut start = 0
-  while start < text.length() {
-    let end = if start + max_len < text.length() { start + max_len } else { text.length() }
-    out.push(text.slice(start, end))
-    start = end
-  }
-  out
-}
-
-// ── SSE Line Parser (exact match for `SseLines` in `station/src/group/link.ts:222-250`) ──
-
-pub struct GroupSseParser {
-  mut carry : String
-}
-
-pub fn GroupSseParser::new() -> GroupSseParser {
-  GroupSseParser::{ carry: "" }
-}
-
-pub fn GroupSseParser::feed(self : GroupSseParser, chunk : String) -> Array[(String, String)] {
-  self.carry = self.carry + chunk
-  let out : Array[(String, String)] = []
-  while true {
-    let end = self.carry.index_of("\n\n")
-    if end < 0 { break }
-    let block = self.carry.slice(0, end)
-    self.carry = self.carry.slice(end + 2, self.carry.length())
-    let mut ev = ""
-    let data_lines : Array[String] = []
-    for line in block.split("\n") {
-      if line.starts_with(":") { continue }
-      let at = line.index_of(":")
-      let (f, v) = if at < 0 {
-        (line, "")
-      } else {
-        let raw_v = line.slice(at + 1, line.length())
-        let trimmed_v = if raw_v.starts_with(" ") { raw_v.slice(1, raw_v.length()) } else { raw_v }
-        (line.slice(0, at), trimmed_v)
+  let total = text.length()
+  let half = max_chars / 2
+  while start < total {
+    let mut i = start
+    let mut chars = 0
+    let mut last_nl = -1
+    let mut last_sp = -1
+    while i < total && chars < max_chars {
+      let step = utf8_char_step(text, i)
+      if step == 1 && chars >= half {
+        let c = text.code_unit_at(i)
+        if c == 10 { last_nl = i + 1 }
+        else if c == 32 { last_sp = i + 1 }
       }
-      if f == "event" { ev = v }
-      else if f == "data" { data_lines.push(v) }
+      i = i + step
+      chars = chars + 1
     }
-    if ev == "" && data_lines.length() > 0 { ev = "message" }
-    if ev != "" {
-      out.push((ev, data_lines.join("\n")))
+    if i >= total {
+      out.push(text.slice(start, total))
+      break
     }
+    let cut = if last_nl > start { last_nl } else if last_sp > start { last_sp } else { i }
+    out.push(text.slice(start, cut))
+    start = cut
   }
   out
 }
