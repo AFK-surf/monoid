@@ -1,6 +1,7 @@
 // still.fail's `secure.*` for the Pion core on Linux (core_secure.h), as apps/mbui/src/host/linux_core.c keeps them:
 // in the desktop's Secret Service (libsecret: GNOME Keyring, KWallet) where one answers, each value a secret of its
-// own under the schema fail.still.mbui.core (its `key`, and whether it is a `user` one: read only as it was kept);
+// own under the schema fail.still.mbui.core (its `key`, and whether it is a `user` one: read only as it was kept) for
+// linux_core.c's own data directory, under fail.still.mbui.core.dir {dir, key, user} for any other (`kr_slot`);
 // where none does (no session bus, no keyring running, no libsecret on the system), files of `<data>/secure` readable
 // by this user alone (0700 directory, 0600 files, written whole or not at all), one a key (its UTF-8 in hex, `.user`
 // after a `user` one's).
@@ -9,7 +10,8 @@
 // to build or run), and whether the Secret Service answers is asked once, as linux_core.c's `keyring()` does.
 // With it, a set first leaves `<file>.kr` (synced, its directory synced) and then stores the value, taking the plain
 // file away once stored; a get falls back to the plain file a session without a Secret Service wrote; a delete clears
-// both. Without it, a value whose `.kr` marker is there is kept in a Secret Service this session cannot reach: get,
+// both. What the Secret Service holds locked and was not let open (the person said no to unlocking) is never taken
+// as none: a get of it fails, and a delete that leaves it fails and keeps its marker. Without it, a value whose `.kr` marker is there is kept in a Secret Service this session cannot reach: get,
 // set and delete fail ("Secret Service unavailable") rather than read it as none or write over it.
 //
 // Every keyed call is answered off the core's thread, in the order made, by one thread of its own (a locked keyring
@@ -38,16 +40,29 @@ static const char *refused(void) { return NULL; }
 
 // ── the Secret Service ──
 
+// Which values a data directory's are there: linux_core.c's own data directory (`$XDG_DATA_HOME/fail.still.mbui/core`,
+// its default, whatever MBUI_CORE_DATA says) keeps its values under linux_core.c's schema, fail.still.mbui.core
+// {key, user}, the very items still.fail's app reads and writes (so either app finds what the other kept, and going
+// back to it loses nothing); every other directory keeps its under fail.still.mbui.core.dir {dir, key, user}, `dir`
+// that directory's real path, and never touches the other's. Two cores on two directories in one session never read,
+// write or clear each other's `lock-signer`.
+//
+// `slot`: NULL for linux_core.c's schema, else the `dir` attribute.
+
 // What the Secret Service is asked (libsecret's, or a test's): 1 found / done, 0 none, -1 failed with `why`.
 typedef struct {
   // Whether one answers (asked once).
   int (*available)(char *why, size_t wl);
-  // 1 and the value (malloc'd), 0 none, -1 failed.
-  int (*lookup)(const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl);
+  // 1 and the value (malloc'd), 0 none it would give (a locked item it was not let open is none too: see `count`),
+  // -1 failed.
+  int (*lookup)(const char *slot, const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl);
   // 1 stored, -1 failed.
-  int (*store)(const char *key, int user, const char *label, const uint8_t *bytes, size_t blen, char *why, size_t wl);
-  // 1 cleared (or there was none), -1 failed.
-  int (*clear)(const char *key, int user, char *why, size_t wl);
+  int (*store)(const char *slot, const char *key, int user, const char *label, const uint8_t *bytes, size_t blen, char *why,
+               size_t wl);
+  // 1 cleared what it could (perhaps not a locked item: see `count`), -1 failed.
+  int (*clear)(const char *slot, const char *key, int user, char *why, size_t wl);
+  // How many items there are under these attributes, locked ones too, asked without unlocking anything; -1 failed.
+  int (*count)(const char *slot, const char *key, int user, char *why, size_t wl);
 } cs_keyring;
 
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -68,6 +83,10 @@ typedef struct {
   int reserved;
   void *reserved1, *reserved2, *reserved3, *reserved4, *reserved5, *reserved6, *reserved7;
 } ls_schema;
+typedef struct ls_list {
+  void *data;
+  struct ls_list *next, *prev;
+} ls_list;
 
 static struct {
   void *(*service_get_sync)(int flags, void *cancellable, ls_error **error);
@@ -75,16 +94,23 @@ static struct {
   int (*store_binary_sync)(const ls_schema *schema, const char *collection, const char *label, void *value, void *cancellable,
                            ls_error **error, ...);
   int (*clear_sync)(const ls_schema *schema, void *cancellable, ls_error **error, ...);
-  void *(*value_new)(const char *secret, long length, const char *content_type);
+  ls_list *(*search_sync)(const ls_schema *schema, int flags, void *cancellable, ls_error **error, ...);
+  void *(*value_new)(const char *secret, ssize_t length, const char *content_type);
   const char *(*value_get)(void *value, size_t *length);
   void (*value_unref)(void *value);
   void (*error_free)(ls_error *error);
   void (*object_unref)(void *object);
+  void (*list_free_full)(ls_list *list, void (*free_fn)(void *));
 } LS;
 
 // linux_core.c's schema: fail.still.mbui.core {key: string, user: boolean}
 static const ls_schema ls_core_schema = {"fail.still.mbui.core", 0, {{"key", 0}, {"user", 2}, {NULL, 0}}, 0,
                                          NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+// Any other data directory's: fail.still.mbui.core.dir {dir: string, key: string, user: boolean}
+static const ls_schema ls_dir_schema = {"fail.still.mbui.core.dir", 0, {{"dir", 0}, {"key", 0}, {"user", 2}, {NULL, 0}}, 0,
+                                        NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+// SECRET_SEARCH_ALL: every item, locked ones too, nothing unlocked (no SECRET_SEARCH_UNLOCK)
+#define LS_SEARCH_ALL 2
 
 static void ls_said(ls_error *e, const char *op, char *why, size_t wl) {
   snprintf(why, wl, "%s: %s", op, e && e->message ? e->message : "keyring error");
@@ -104,9 +130,10 @@ static int ls_available(char *why, size_t wl) {
   return 1;
 }
 
-static int ls_lookup(const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl) {
+static int ls_lookup(const char *slot, const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl) {
   ls_error *e = NULL;
-  void *v = LS.lookup_binary_sync(&ls_core_schema, NULL, &e, "key", key, "user", user ? 1 : 0, (char *)NULL);
+  void *v = slot ? LS.lookup_binary_sync(&ls_dir_schema, NULL, &e, "dir", slot, "key", key, "user", user ? 1 : 0, (char *)NULL)
+                 : LS.lookup_binary_sync(&ls_core_schema, NULL, &e, "key", key, "user", user ? 1 : 0, (char *)NULL);
   if (e) {
     if (v) LS.value_unref(v);
     ls_said(e, "secure.get", why, wl);
@@ -124,11 +151,13 @@ static int ls_lookup(const char *key, int user, uint8_t **out, size_t *len, char
   return 1;
 }
 
-static int ls_store(const char *key, int user, const char *label, const uint8_t *bytes, size_t blen, char *why, size_t wl) {
+static int ls_store(const char *slot, const char *key, int user, const char *label, const uint8_t *bytes, size_t blen, char *why,
+                    size_t wl) {
   ls_error *e = NULL;
-  void *v = LS.value_new((const char *)bytes, (long)blen, "application/octet-stream");
-  int ok = LS.store_binary_sync(&ls_core_schema, "default" /* SECRET_COLLECTION_DEFAULT */, label, v, NULL, &e, "key", key,
-                                "user", user ? 1 : 0, (char *)NULL);
+  void *v = LS.value_new((const char *)bytes, (ssize_t)blen, "application/octet-stream");
+  int ok = slot ? LS.store_binary_sync(&ls_dir_schema, "default" /* SECRET_COLLECTION_DEFAULT */, label, v, NULL, &e, "dir", slot,
+                                       "key", key, "user", user ? 1 : 0, (char *)NULL)
+                : LS.store_binary_sync(&ls_core_schema, "default", label, v, NULL, &e, "key", key, "user", user ? 1 : 0, (char *)NULL);
   LS.value_unref(v);
   if (!ok || e) {
     if (e) ls_said(e, "secure.set", why, wl);
@@ -138,9 +167,10 @@ static int ls_store(const char *key, int user, const char *label, const uint8_t 
   return 1;
 }
 
-static int ls_clear(const char *key, int user, char *why, size_t wl) {
+static int ls_clear(const char *slot, const char *key, int user, char *why, size_t wl) {
   ls_error *e = NULL;
-  LS.clear_sync(&ls_core_schema, NULL, &e, "key", key, "user", user ? 1 : 0, (char *)NULL);
+  if (slot) LS.clear_sync(&ls_dir_schema, NULL, &e, "dir", slot, "key", key, "user", user ? 1 : 0, (char *)NULL);
+  else LS.clear_sync(&ls_core_schema, NULL, &e, "key", key, "user", user ? 1 : 0, (char *)NULL);
   if (e) {
     ls_said(e, "secure.delete", why, wl);
     return -1;
@@ -148,31 +178,49 @@ static int ls_clear(const char *key, int user, char *why, size_t wl) {
   return 1;
 }
 
-static const cs_keyring ls_keyring = {ls_available, ls_lookup, ls_store, ls_clear};
+static int ls_count(const char *slot, const char *key, int user, char *why, size_t wl) {
+  ls_error *e = NULL;
+  ls_list *found = slot ? LS.search_sync(&ls_dir_schema, LS_SEARCH_ALL, NULL, &e, "dir", slot, "key", key, "user", user ? 1 : 0,
+                                         (char *)NULL)
+                        : LS.search_sync(&ls_core_schema, LS_SEARCH_ALL, NULL, &e, "key", key, "user", user ? 1 : 0, (char *)NULL);
+  if (e) {
+    if (found) LS.list_free_full(found, LS.object_unref);
+    ls_said(e, "secure: keyring search", why, wl);
+    return -1;
+  }
+  int n = 0;
+  for (ls_list *l = found; l; l = l->next) n++;
+  if (found) LS.list_free_full(found, LS.object_unref);
+  return n;
+}
+
+static const cs_keyring ls_keyring = {ls_available, ls_lookup, ls_store, ls_clear, ls_count};
 
 // libsecret opened and its calls found: its keyring, else NULL (no libsecret: no Secret Service).
 static const cs_keyring *cs_keyring_load(void) {
   void *h = dlopen("libsecret-1.so.0", RTLD_NOW | RTLD_LOCAL);
   if (!h) return NULL;
   // (dlsym on libsecret's handle looks in what it loaded too: GLib's and GObject's)
-#define LS_SYM(field, name)                       \
-  do {                                            \
-    *(void **)(&LS.field) = dlsym(h, name);       \
-    if (!LS.field) {                              \
-      dlclose(h);                                 \
-      memset(&LS, 0, sizeof LS);                  \
-      return NULL;                                \
-    }                                             \
+#define LS_SYM(field, name)                 \
+  do {                                      \
+    *(void **)(&LS.field) = dlsym(h, name); \
+    if (!LS.field) {                        \
+      dlclose(h);                           \
+      memset(&LS, 0, sizeof LS);            \
+      return NULL;                          \
+    }                                       \
   } while (0)
   LS_SYM(service_get_sync, "secret_service_get_sync");
   LS_SYM(lookup_binary_sync, "secret_password_lookup_binary_sync");
   LS_SYM(store_binary_sync, "secret_password_store_binary_sync");
   LS_SYM(clear_sync, "secret_password_clear_sync");
+  LS_SYM(search_sync, "secret_password_search_sync");
   LS_SYM(value_new, "secret_value_new");
   LS_SYM(value_get, "secret_value_get");
   LS_SYM(value_unref, "secret_value_unref");
   LS_SYM(error_free, "g_error_free");
   LS_SYM(object_unref, "g_object_unref");
+  LS_SYM(list_free_full, "g_list_free_full");
 #undef LS_SYM
   return &ls_keyring;
 }
@@ -195,6 +243,54 @@ static int keyring(const char *dir) {
     if (!kr_there) fprintf(stderr, "[core] no Secret Service (%s): secure values kept in %s\n", why, dir);
   }
   return kr_there;
+}
+
+// `p`'s real path (malloc'd), else `p` as it is.
+static char *real_or_same(const char *p) {
+  char *r = realpath(p, NULL);
+  if (r) return r;
+  r = strdup(p);
+  if (!r) abort();
+  return r;
+}
+
+// The slot of `<data>/secure`'s data directory: NULL for linux_core.c's own (`$XDG_DATA_HOME`, else
+// `$HOME/.local/share`, then `fail.still.mbui/core`), else that directory's real path (malloc'd).
+static char *kr_slot(const char *secure) {
+  size_t n = strlen(secure);
+  char *data = strdup(secure);
+  if (!data) abort();
+  if (n > 7 && !strcmp(data + n - 7, "/secure")) data[n - 7] = 0;
+  char *slot = real_or_same(data);
+  free(data);
+  const char *xdg = getenv("XDG_DATA_HOME");
+  const char *home = getenv("HOME");
+  char def[4096];
+  int have = 0;
+  if (xdg && *xdg) have = snprintf(def, sizeof def, "%s/fail.still.mbui/core", xdg) < (int)sizeof def;
+  else if (home && *home) have = snprintf(def, sizeof def, "%s/.local/share/fail.still.mbui/core", home) < (int)sizeof def;
+  if (have) {
+    char *d = real_or_same(def);
+    int same = !strcmp(d, slot);
+    free(d);
+    if (same) {
+      free(slot);
+      return NULL;
+    }
+  }
+  return slot;
+}
+
+// Whether the Secret Service holds nothing under these attributes, locked or not: 1 none, 0 something (or the
+// search failed), with `why`. A lookup or clear that came back empty-handed is taken at its word only then: a locked
+// item it was not let open (the person said no to unlocking the keyring) is never none, and never cleared.
+static int kr_none_there(const char *slot, const char *key, int user, const char *op, char *why, size_t wl) {
+  char said[256] = "";
+  int n = kr->count(slot, key, user, said, sizeof said);
+  if (n == 0) return 1;
+  if (n < 0) snprintf(why, wl, "%s", said);
+  else snprintf(why, wl, "%s: the keyring is locked", op);
+  return 0;
 }
 
 // ── files ──
@@ -272,7 +368,11 @@ static int file_get(const char *path, uint8_t **out, size_t *len, char *why, siz
 static int secure_get(const char *dir, const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl) {
   int use_keyring = keyring(dir);
   if (use_keyring) {
-    int got = kr->lookup(key, user, out, len, why, wl);
+    char *slot = kr_slot(dir);
+    int got = kr->lookup(slot, key, user, out, len, why, wl);
+    // none given: only none when nothing is there at all (a locked item the person kept closed fails the call)
+    if (got == 0 && !kr_none_there(slot, key, user, "secure.get", why, wl)) got = -1;
+    free(slot);
     if (got != 0) return got;
     // not in the Secret Service: a session without one may have written the plain file, which is read, never
     // reported as none
@@ -396,7 +496,9 @@ static int keyring_set(const char *dir, const char *key, int user, const uint8_t
     char *label = (char *)malloc(ln);
     if (!label) abort();
     snprintf(label, ln, "%s: %s", name, key);
-    ok = kr->store(key, user, label, bytes, blen, why, wl) > 0;
+    char *slot = kr_slot(dir);
+    ok = kr->store(slot, key, user, label, bytes, blen, why, wl) > 0;
+    free(slot);
     free(label);
   }
   if (!ok && !kr_existed) remove(kr_path);
@@ -466,7 +568,11 @@ static int secure_delete(const char *dir, const char *key, char *why, size_t wl)
     }
     if (use_keyring) {
       char said[256] = "";
-      if (kr->clear(key, user, said, sizeof said) < 0) {
+      char *slot = kr_slot(dir);
+      // cleared only once nothing is left there, locked items too: else the marker stays, and the call fails
+      int cleared = kr->clear(slot, key, user, said, sizeof said) > 0 && kr_none_there(slot, key, user, "secure.delete", said, sizeof said);
+      free(slot);
+      if (!cleared) {
         if (ok) snprintf(why, wl, "%s", said);
         ok = 0;
       } else if (remove(kr_path) != 0 && errno != ENOENT) {

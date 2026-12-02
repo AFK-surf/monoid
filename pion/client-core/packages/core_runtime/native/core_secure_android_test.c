@@ -60,6 +60,7 @@ static struct {
   int answer_inline;  // onApp answers before it returns (CoreHost's thread being quick)
   int closing_answers;  // closing() comes while an answer is being handed over
   int lock_held_in_java;  // this file's lock found held while Java was called (a lock-order fault)
+  uint64_t gen_at_closing;  // core_secure.h's generation when closing() was told
   // the last onApp
   int on_apps;
   jlong seq;
@@ -273,6 +274,7 @@ static void JNICALL f_call_void(JNIEnv *env, jobject o, jmethodID m, ...) {
   } else if (m == (jmethodID)(uintptr_t)12) {
     h->closed = 1;
     J.closings++;
+    J.gen_at_closing = cs_now_gen();
     // an answer handed over meanwhile (CoreHost.answer holds its monitor while it calls complete): it must find this
     // file's lock free, or the two would wait for each other
     if (J.closing_answers && J.on_apps) java_answers(h->handle, J.seq, "{}", NULL, NULL, -1);
@@ -578,6 +580,26 @@ int main(void) {
   take_one(35);
   CHECK(J.live_globals == 4 && J.live_locals == 0, "after a new open: %d globals, %d locals", J.live_globals, J.live_locals);
 
+  // a call of a generation no longer current (its snapshot taken before an open another thread made) never takes
+  // down the CoreHost of the generation now, nor its call on its way: it is dropped
+  {
+    uint64_t stale = cs_now_gen();
+    CHECK(pion_core_secure_open(KEY("/data/newer")) == 1, "open again");
+    pion_core_secure_get(37, KEY("current"), 0, KEY(""));
+    jobj *current = J.host;
+    jlong current_seq = J.seq;
+    int made = J.hosts_made, apps_before = J.on_apps;
+    static const char json[] = "{\"key\":\"stale\"}";
+    sa_hand(stale, "/data/other", 38, "secure.get", json, sizeof json - 1, NULL, 0, 0);
+    CHECK(!current->closed && J.hosts_made == made && J.on_apps == apps_before && sa_host && obj(sa_host) == current,
+          "a stale call took down the CoreHost of now");
+    nothing_taken("a stale call's answer");
+    java_answers(current->handle, current_seq, "{}", NULL, value, sizeof value);
+    t = take_one(37);
+    CHECK(t.kind == 1 && t.blen == sizeof value, "the call of now still answered: %d %s", t.kind, t.text);
+    CHECK(J.live_locals == 0, "a stale call left %d locals", J.live_locals);
+  }
+
   // close: closing() told outside this file's lock (an answer handed over meanwhile takes it), every call forgotten,
   // later answers dropped
   pion_core_secure_get(36, KEY("on its way"), 0, KEY(""));
@@ -587,6 +609,7 @@ int main(void) {
   pion_core_secure_close();
   J.closing_answers = 0;
   CHECK(last->closed && !sa_host && !sa_calls, "close: the CoreHost closed, nothing waiting");
+  CHECK(J.gen_at_closing == cs_now_gen() && J.gen_at_closing != 0, "closing() told only once the generation moved on");
   java_answers(last->handle, last_seq, "{}", NULL, value, sizeof value);
   nothing_taken("an answer after close");
   CHECK(!J.lock_held_in_java, "Java called while this file's lock was held");

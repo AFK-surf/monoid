@@ -140,13 +140,12 @@ pub enum Side {
   Trusted
 }
 
-///| One try: this end's secret scalar (32 bytes, little-endian, 1 ≤ secret < ℓ), the share it sends, the session it
-///| is bound to and the generator the code made.
+///| One try: this end's secret scalar (32 bytes, little-endian, 1 ≤ secret < ℓ, its own copy), the share it sends and
+///| the session it is bound to.
 pub struct Pake {
   priv secret : Bytes
   priv share : Bytes
   priv session : Bytes
-  priv generator : Point
 }
 
 ///| The share this end sends (a copy).
@@ -219,15 +218,31 @@ pub fn pake_start(code : String, session : Bytes, random : (Int) -> Bytes) -> Pa
     secret = scalar_reduce_64(wide)
     wipe(wide)
   }
-  pake_start_with(generator, session, secret)
+  let p = pake_start_with(generator, session, secret)
+  wipe(secret)
+  p
 }
 
-///| A try begun with a given secret scalar (32 bytes little-endian, 1 ≤ secret < ℓ: tests and the parity checks).
-pub fn pake_start_with(generator : Point, session : Bytes, secret : Bytes) -> Pake {
-  if secret.length() != 32 || all_zero(secret) {
-    panic("pair: a secret is 32 bytes, not zero")
+///| Whether 32 little-endian bytes are below ℓ: the borrow out of `b - ℓ`, taken without a branch on `b`.
+fn below_order(b : Bytes) -> Bool {
+  let mut borrow = 0
+  let mut i = 0
+  while i < 32 {
+    let d = b[i].to_int() - ed25519_l[i].to_int() - borrow
+    borrow = (d >> 31) & 1
+    i = i + 1
   }
-  Pake::{ secret: secret, share: generator.multiply(secret).encode(), session: session, generator: generator }
+  borrow == 1
+}
+
+///| A try begun with a given secret scalar (32 bytes little-endian, 1 ≤ secret < ℓ: tests and the parity checks). The
+///| secret is copied: the caller's bytes may be wiped, and `forget` wipes only this try's.
+pub fn pake_start_with(generator : Point, session : Bytes, secret : Bytes) -> Pake {
+  if secret.length() != 32 || all_zero(secret) || !below_order(secret) {
+    panic("pair: a secret is 32 bytes, 1 <= secret < l")
+  }
+  let own = secret.slice(0, 32)
+  Pake::{ secret: own, share: generator.multiply(own).encode(), session: session }
 }
 
 ///| The MAC this end sends and the one it expects.

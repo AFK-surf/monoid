@@ -38,67 +38,101 @@ void mb_core_wake(void) {
   pthread_mutex_unlock(&woke_lock);
 }
 
-// The Secret Service as the test has it: values by (key, user), and what it is made to refuse.
+// The Secret Service as the test has it: items by (slot, key, user), several under the same attributes as a real one
+// may hold, each locked or not (a locked one is what a lookup the person did not let unlock gives nothing of, and
+// what a clear leaves), and what it is made to refuse. Slot "" is linux_core.c's schema.
 typedef struct {
+  char slot[512];
   char key[64];
   int user;
   uint8_t bytes[64];
   size_t len;
-  int used;
+  int used, locked;
 } kept_secret;
-static kept_secret secrets[8];
-static int refuse_lookup, refuse_store, refuse_clear, stores, clears;
-static char last_label[128];
+static kept_secret secrets[16];
+static int refuse_lookup, refuse_store, refuse_clear, refuse_count, stores, clears;
+static char last_label[128], last_slot[512];
 
-static kept_secret *secret_of(const char *key, int user) {
-  for (int i = 0; i < 8; i++)
-    if (secrets[i].used && secrets[i].user == user && !strcmp(secrets[i].key, key)) return &secrets[i];
+static int same_item(const kept_secret *k, const char *slot, const char *key, int user) {
+  return k->used && k->user == user && !strcmp(k->key, key) && !strcmp(k->slot, slot ? slot : "");
+}
+static kept_secret *secret_of(const char *slot, const char *key, int user) {
+  for (int i = 0; i < 16; i++)
+    if (same_item(&secrets[i], slot, key, user)) return &secrets[i];
   return NULL;
+}
+static kept_secret *plant(const char *slot, const char *key, int user, const uint8_t *bytes, size_t len, int locked) {
+  for (int i = 0; i < 16; i++) {
+    if (secrets[i].used) continue;
+    kept_secret *k = &secrets[i];
+    k->used = 1;
+    k->locked = locked;
+    k->user = user;
+    snprintf(k->slot, sizeof k->slot, "%s", slot ? slot : "");
+    snprintf(k->key, sizeof k->key, "%s", key);
+    memcpy(k->bytes, bytes, len);
+    k->len = len;
+    return k;
+  }
+  abort();
 }
 static int fake_available(char *why, size_t wl) {
   snprintf(why, wl, "asked");
   return 1;
 }
-static int fake_lookup(const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl) {
+static int fake_lookup(const char *slot, const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl) {
   if (refuse_lookup) {
     snprintf(why, wl, "secure.get: The collection is locked");
     return -1;
   }
-  kept_secret *k = secret_of(key, user);
-  if (!k) return 0;
-  *out = (uint8_t *)malloc(k->len ? k->len : 1);
-  memcpy(*out, k->bytes, k->len);
-  *len = k->len;
-  return 1;
+  for (int i = 0; i < 16; i++) {
+    kept_secret *k = &secrets[i];
+    if (!same_item(k, slot, key, user) || k->locked) continue;
+    *out = (uint8_t *)malloc(k->len ? k->len : 1);
+    memcpy(*out, k->bytes, k->len);
+    *len = k->len;
+    return 1;
+  }
+  return 0;
 }
-static int fake_store(const char *key, int user, const char *label, const uint8_t *bytes, size_t blen, char *why, size_t wl) {
+static int fake_store(const char *slot, const char *key, int user, const char *label, const uint8_t *bytes, size_t blen, char *why,
+                      size_t wl) {
   stores++;
   snprintf(last_label, sizeof last_label, "%s", label);
+  snprintf(last_slot, sizeof last_slot, "%s", slot ? slot : "");
   if (refuse_store) {
     snprintf(why, wl, "secure.set: Cannot create an item in a locked collection");
     return -1;
   }
-  kept_secret *k = secret_of(key, user);
-  for (int i = 0; !k && i < 8; i++)
-    if (!secrets[i].used) k = &secrets[i];
-  k->used = 1;
-  k->user = user;
-  snprintf(k->key, sizeof k->key, "%s", key);
-  memcpy(k->bytes, bytes, blen);
-  k->len = blen;
+  kept_secret *k = secret_of(slot, key, user);
+  if (k) {
+    memcpy(k->bytes, bytes, blen);
+    k->len = blen;
+  } else {
+    plant(slot, key, user, bytes, blen, 0);
+  }
   return 1;
 }
-static int fake_clear(const char *key, int user, char *why, size_t wl) {
+static int fake_clear(const char *slot, const char *key, int user, char *why, size_t wl) {
   clears++;
   if (refuse_clear) {
     snprintf(why, wl, "secure.delete: No such secret collection");
     return -1;
   }
-  kept_secret *k = secret_of(key, user);
-  if (k) memset(k, 0, sizeof *k);
+  for (int i = 0; i < 16; i++)
+    if (same_item(&secrets[i], slot, key, user) && !secrets[i].locked) memset(&secrets[i], 0, sizeof secrets[i]);
   return 1;
 }
-static const cs_keyring fake_keyring = {fake_available, fake_lookup, fake_store, fake_clear};
+static int fake_count(const char *slot, const char *key, int user, char *why, size_t wl) {
+  if (refuse_count) {
+    snprintf(why, wl, "secure: keyring search: The name is not activatable");
+    return -1;
+  }
+  int n = 0;
+  for (int i = 0; i < 16; i++) n += same_item(&secrets[i], slot, key, user);
+  return n;
+}
+static const cs_keyring fake_keyring = {fake_available, fake_lookup, fake_store, fake_clear, fake_count};
 
 #define CHECK(c, ...)               \
   do {                              \
@@ -285,11 +319,16 @@ int main(void) {
   // ── with a Secret Service ──
   kr = &fake_keyring;
   kr_there = 1;
+  // this directory is not linux_core.c's: its values are kept under its own real path
+  char here[4096];
+  CHECK(realpath(root, here) != NULL, "the data directory's real path");
+  setenv("XDG_DATA_HOME", "/nonexistent-xdg", 1);
   setenv("MBUI_PRODUCT", "monoid", 1);
   // a plain file a session without one wrote: read while the Secret Service has none, then taken away by a set
   pion_core_secure_set(30, KEY("lock-signer"), 0, value, 3);
   t = take_one(30);
-  CHECK(t.kind == 0 && stores == 1 && !strcmp(last_label, "monoid: lock-signer"), "keyring set: %s (%d stores, %s)", t.text, stores, last_label);
+  CHECK(t.kind == 0 && stores == 1 && !strcmp(last_label, "monoid: lock-signer") && !strcmp(last_slot, here),
+        "keyring set: %s (%d stores, %s, slot %s)", t.text, stores, last_label, last_slot);
   snprintf(path, sizeof path, "%s/secure/6c6f636b2d7369676e6572", root);
   CHECK(access(path, F_OK) != 0, "a value stored in the Secret Service left in a file");
   snprintf(path, sizeof path, "%s/secure/6c6f636b2d7369676e6572.kr", root);
@@ -342,7 +381,7 @@ int main(void) {
   clears = 0;
   pion_core_secure_delete(39, KEY("lock-signer"));
   t = take_one(39);
-  CHECK(t.kind == 0 && clears == 2 && access(path, F_OK) != 0 && secret_of("lock-signer", 0) == NULL, "keyring delete: %s (%d clears)", t.text, clears);
+  CHECK(t.kind == 0 && clears == 2 && access(path, F_OK) != 0 && secret_of(here, "lock-signer", 0) == NULL, "keyring delete: %s (%d clears)", t.text, clears);
   pion_core_secure_delete(40, KEY("file"));
   t = take_one(40);
   snprintf(path, sizeof path, "%s/secure/66696c65", root);
@@ -361,10 +400,107 @@ int main(void) {
   pion_core_secure_delete(44, KEY("kept"));
   t = take_one(44);
   CHECK(t.kind == 0, "delete: %s", t.text);
+  // a locked item the person kept closed: get fails (never none, never the plain file beside it); delete fails and
+  // keeps the marker, alone or beside an unlocked one it could clear
+  {
+    static const uint8_t plain[] = {9, 9};
+    plant(here, "held", 0, value, sizeof value, 1);
+    snprintf(path, sizeof path, "%s/secure/68656c64", root);
+    fd = open(path, O_WRONLY | O_CREAT, 0600);
+    CHECK(fd >= 0 && write(fd, plain, sizeof plain) == (ssize_t)sizeof plain, "a plain file beside a locked item");
+    if (fd >= 0) close(fd);
+    pion_core_secure_get(50, KEY("held"), 0, KEY(""));
+    t = take_one(50);
+    CHECK(t.kind == 2 && strstr(t.text, "secure.get: the keyring is locked"), "a locked item's get: %d %s", t.kind, t.text);
+    pion_core_secure_get_many(51, "held\0", 5, 0, KEY(""));
+    t = take_one(51);
+    CHECK(t.kind == 2 && strstr(t.text, "locked"), "a locked item's getMany: %d %s", t.kind, t.text);
+    remove(path);
+    // its marker as a set left it, and an unlocked item beside the locked one
+    plant(here, "held", 0, value, sizeof value, 0);
+    snprintf(path, sizeof path, "%s/secure/68656c64.kr", root);
+    fd = open(path, O_WRONLY | O_CREAT, 0600);
+    CHECK(fd >= 0, "the marker");
+    if (fd >= 0) close(fd);
+    pion_core_secure_delete(53, KEY("held"));
+    t = take_one(53);
+    CHECK(t.kind == 2 && strstr(t.text, "secure.delete: the keyring is locked") && access(path, F_OK) == 0,
+          "a delete leaving a locked item: %d %s, marker %s", t.kind, t.text, access(path, F_OK) == 0 ? "kept" : "GONE");
+    CHECK(secret_of(here, "held", 0) && secret_of(here, "held", 0)->locked, "the locked item cleared");
+    // the search failing: get and delete fail, the marker kept
+    refuse_count = 1;
+    pion_core_secure_get(54, KEY("nothing-here"), 0, KEY(""));
+    t = take_one(54);
+    CHECK(t.kind == 2 && strstr(t.text, "keyring search"), "a get whose search failed: %d %s", t.kind, t.text);
+    pion_core_secure_delete(55, KEY("held"));
+    t = take_one(55);
+    CHECK(t.kind == 2 && access(path, F_OK) == 0, "a delete whose search failed: %d %s", t.kind, t.text);
+    refuse_count = 0;
+    // unlocked at last: cleared, the marker gone
+    secret_of(here, "held", 0)->locked = 0;
+    pion_core_secure_delete(56, KEY("held"));
+    t = take_one(56);
+    CHECK(t.kind == 0 && access(path, F_OK) != 0 && !secret_of(here, "held", 0), "the delete once unlocked: %d %s", t.kind, t.text);
+    // a delete of nothing there at all: done
+    pion_core_secure_delete(57, KEY("never"));
+    t = take_one(57);
+    CHECK(t.kind == 0, "a delete of nothing: %s", t.text);
+  }
+  // two data directories, one session: each its own lock-signer; linux_core.c's own directory reads and writes its
+  // items, and no other directory ever does
+  {
+    char base[540], legacy[580], other[580];
+    snprintf(base, sizeof base, "%s/xdg", root);
+    snprintf(legacy, sizeof legacy, "%s/fail.still.mbui/core", base);
+    snprintf(other, sizeof other, "%s/other", root);
+    CHECK(mkdir(base, 0700) == 0 && mkdir(other, 0700) == 0, "two directories made");
+    snprintf(path, sizeof path, "%s/fail.still.mbui", base);
+    CHECK(mkdir(path, 0700) == 0 && mkdir(legacy, 0700) == 0, "linux_core.c's directory made");
+    setenv("XDG_DATA_HOME", base, 1);
+    static const uint8_t from_app[] = {0xa5, 0x5a};
+    plant(NULL, "lock-signer", 0, from_app, sizeof from_app, 0);  // what still.fail's app (linux_core.c) kept
+    CHECK(pion_core_secure_open(KEY(other)) == 1, "open another directory");
+    pion_core_secure_set(60, KEY("lock-signer"), 0, value, 4);
+    t = take_one(60);
+    char other_real[4096];
+    CHECK(t.kind == 0 && realpath(other, other_real) && !strcmp(last_slot, other_real), "another directory's slot: %s", last_slot);
+    pion_core_secure_get(61, KEY("lock-signer"), 0, KEY(""));
+    t = take_one(61);
+    CHECK(t.kind == 1 && t.blen == 4, "another directory's own value: %d %zu", t.kind, t.blen);
+    CHECK(pion_core_secure_open(KEY(root)) == 1, "open the first again");
+    pion_core_secure_get(62, KEY("lock-signer"), 0, KEY(""));
+    t = take_one(62);
+    CHECK(t.kind == 0 && !strcmp(t.text, "{\"none\":true}"), "one directory read another's: %d %s", t.kind, t.text);
+    CHECK(pion_core_secure_open(KEY(legacy)) == 1, "open linux_core.c's directory");
+    pion_core_secure_get(63, KEY("lock-signer"), 0, KEY(""));
+    t = take_one(63);
+    CHECK(t.kind == 1 && t.blen == 2 && !memcmp(t.bytes, from_app, 2), "linux_core.c's item in its directory: %d %s", t.kind, t.text);
+    pion_core_secure_set(64, KEY("lock-signer"), 0, value, 5);
+    t = take_one(64);
+    CHECK(t.kind == 0 && !strcmp(last_slot, "") && secret_of(NULL, "lock-signer", 0)->len == 5, "kept for linux_core.c: slot %s", last_slot);
+    pion_core_secure_delete(65, KEY("lock-signer"));
+    t = take_one(65);
+    CHECK(t.kind == 0 && !secret_of(NULL, "lock-signer", 0) && secret_of(other_real, "lock-signer", 0), "delete in linux_core.c's directory only: %s", t.text);
+    CHECK(pion_core_secure_open(KEY(other)) == 1, "open the other again");
+    pion_core_secure_delete(66, KEY("lock-signer"));
+    t = take_one(66);
+    CHECK(t.kind == 0 && !secret_of(other_real, "lock-signer", 0), "the other's delete: %s", t.text);
+    pion_core_secure_close();
+    snprintf(path, sizeof path, "%s/secure", other);
+    rmdir(path);
+    rmdir(other);
+    snprintf(path, sizeof path, "%s/secure", legacy);
+    rmdir(path);
+    rmdir(legacy);
+    snprintf(path, sizeof path, "%s/fail.still.mbui", base);
+    rmdir(path);
+    rmdir(base);
+    CHECK(pion_core_secure_open(KEY(root)) == 1, "open the first again");
+  }
   // libsecret on this system, or none: either all its calls found, or no keyring
   {
     const cs_keyring *real = cs_keyring_load();
-    CHECK(!real || (real->available && real->lookup && real->store && real->clear), "a half-loaded libsecret");
+    CHECK(!real || (real->available && real->lookup && real->store && real->clear && real->count), "a half-loaded libsecret");
   }
   // answers to calls made before a close are dropped
   uint64_t old = cs_now_gen();

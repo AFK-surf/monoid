@@ -1,7 +1,7 @@
 ///| GF(2^255 - 19) and the scalars mod the group's order ℓ, in the signed radix-2^25.5 form (10 `Int64` limbs, Ref10)
 ///| of `AFK-surf/pion-packages` `crypto` (`packages/crypto/src/ed25519.pion`, tag `crypto-v0.4.1`), whose field and
 ///| scalar helpers are private to it: copied as they are there, only `pub` and `#verify` dropped (`fe_*`, `sc_mod_l`,
-///| `sc_reduce_64`).
+///| `sc_reduce_64`, which alone also wipes its wide scratch value).
 
 val struct Fe {
   h0 : Int64
@@ -614,5 +614,11 @@ fn sc_reduce_64(digest : Bytes) -> FixedArray[Int] {
   }
   let r : FixedArray[Int] = FixedArray::make(32, 0)
   sc_mod_l(r, x)
+  // (the one change to crypto's: the wide value, a secret's here, wiped before it is let go)
+  let mut j = 0
+  while j < 64 {
+    x[j] = 0L
+    j = j + 1
+  }
   r
 }

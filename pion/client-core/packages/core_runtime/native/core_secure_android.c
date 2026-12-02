@@ -21,6 +21,8 @@
 // exception described and cleared, every local reference deleted, a global reference never cached when NewGlobalRef
 // failed, text passed as UTF-8 through `String(byte[], "UTF-8")` / `getBytes("UTF-8")` (JNI's modified UTF-8 is not
 // UTF-8), lengths checked against jsize, and the value bytes this file copies wiped once answered.
+// `CoreHost.complete` is bound here alone: the Pion core and the Hermes core's android_core.c (which binds it too) both
+// define `mb_core_start` and the rest of core_api.h, so no program links both, and an app has one or the other.
 // core_secure_android_test.c runs it over a made-up JavaVM on any OS.
 #define CORE_SECURE_OWN_CLOSE
 #include "core_secure.h"
@@ -143,7 +145,10 @@ static int sa_bind(JNIEnv *env, jclass cls) {
   JNINativeMethod natives[] = {
       {"complete", "(JJLjava/lang/String;Ljava/lang/String;[B)V", (void *)sa_complete},
   };
-  if ((*env)->RegisterNatives(env, g, natives, 1) != JNI_OK || sa_cleared(env)) {
+  int refused = (*env)->RegisterNatives(env, g, natives, 1) != JNI_OK;
+  // (cleared whatever RegisterNatives answered: an exception it left pending is never carried into the next call)
+  if (sa_cleared(env)) refused = 1;
+  if (refused) {
     (*env)->DeleteGlobalRef(env, g);
     return 0;
   }
@@ -231,9 +236,15 @@ static jstring sa_jstring(JNIEnv *env, const char *p, size_t n) {
 }
 
 // The CoreHost of the call's generation and directory (made now when it is not, the one before told it closes):
-// a local reference and its handle, else NULL with `why` (under sa_lock). One of an earlier generation is put in
-// `*old`, to be closed once sa_lock is let go.
-static jobject sa_host_for(JNIEnv *env, uint64_t gen, const char *dir, jlong *handle, const char **why, jobject *old) {
+// a local reference, else NULL with `why` (under sa_lock). One of an earlier generation is put in `*old`, to be
+// closed once sa_lock is let go. A call made under a generation no longer current (a close or open came after its
+// snapshot) gets none: it must never take down the CoreHost of the generation now, nor its calls on their way.
+// (sa_lock, then cs_lock inside cs_now_gen: cs_lock is never held while sa_lock is taken)
+static jobject sa_host_for(JNIEnv *env, uint64_t gen, const char *dir, const char **why, jobject *old) {
+  if (cs_now_gen() != gen) {
+    *why = "secure: closed";
+    return NULL;
+  }
   if (!sa_ready(env)) {
     *why = "secure: no dev.mbui.CoreHost";
     return NULL;
@@ -280,7 +291,6 @@ static jobject sa_host_for(JNIEnv *env, uint64_t gen, const char *dir, jlong *ha
     *why = "secure: the app's CoreHost not reached";
     return NULL;
   }
-  *handle = sa_handle;
   return local;
 }
 
@@ -317,11 +327,12 @@ static void JNICALL sa_complete(JNIEnv *env, jclass cls, jlong handle, jlong seq
   char *j = json ? sa_utf8(env, json, &jn) : NULL;
   char *er = error ? sa_utf8(env, error, &en) : NULL;
   uint8_t *b = NULL;
-  size_t bn = 0;
+  size_t bn = 0, held = 0;
   int read = 1;
   if (bytes) {
     jsize n = (*env)->GetArrayLength(env, bytes);
-    b = (uint8_t *)malloc(n > 0 ? (size_t)n : 1);
+    held = n > 0 ? (size_t)n : 0;
+    b = (uint8_t *)malloc(held ? held : 1);
     if (!b) abort();
     if (n > 0) (*env)->GetByteArrayRegion(env, bytes, 0, n, (jbyte *)b);
     if (sa_cleared(env)) read = 0;
@@ -336,7 +347,8 @@ static void JNICALL sa_complete(JNIEnv *env, jclass cls, jlong handle, jlong seq
   } else {
     cs_answer(c->gen, c->id, j && *j ? j : "{}", NULL, b, bn, bytes != NULL || c->with_bytes);
   }
-  if (b) cs_wipe(b, bn), free(b);
+  // (all that was taken from Java wiped, read whole or not)
+  if (b) cs_wipe(b, held), free(b);
   free(j);
   free(er);
   free(c);
@@ -409,6 +421,7 @@ static char *sa_args(const char *key, size_t key_len, const char *keys, int64_t 
     }
     sa_put(out, &at, "}");
     if (out) {
+      out[at] = 0;
       *len = at;
       return out;
     }
@@ -439,8 +452,7 @@ static void sa_hand(uint64_t gen, const char *dir, int64_t id, const char *op, c
   const char *why = NULL;
   jobject old = NULL;
   pthread_mutex_lock(&sa_lock);
-  jlong handle = 0;
-  jobject host = sa_host_for(env, gen, dir, &handle, &why, &old);
+  jobject host = sa_host_for(env, gen, dir, &why, &old);
   jstring name = NULL;
   jbyteArray head = NULL, body = NULL;
   if (host) {
@@ -590,8 +602,9 @@ void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) {
   free(dir);
 }
 
-// What closes with the core: the CoreHost told it closes (it answers nothing after) and every call on its way
-// forgotten, then core_secure.h's own close (what is queued dropped, later answers too).
+// What closes with the core: every call on its way forgotten and the CoreHost let go, then core_secure.h's own close
+// (the generation moved on: what is queued dropped, later answers too, and no call of the generation before makes a
+// CoreHost again), and only then the CoreHost told it closes (it answers nothing after).
 void pion_core_secure_close(void) {
   JNIEnv *env = sa_env();
   pthread_mutex_lock(&sa_lock);
@@ -602,7 +615,7 @@ void pion_core_secure_close(void) {
     free(c);
   }
   pthread_mutex_unlock(&sa_lock);
-  if (env) sa_close_host(env, h);
-  // (with no VM there is no CoreHost either: none was made)
   cs_close();
+  // (with no VM there is no CoreHost either: none was made)
+  if (env) sa_close_host(env, h);
 }

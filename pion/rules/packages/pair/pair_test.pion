@@ -70,3 +70,33 @@ test "the constants and the curve agree" {
     panic("pair_tries, pair_alpn")
   }
 }
+
+test "pake_start_with takes its own copy of a secret below l, and refuses one at or past it" {
+  let g = pake_generator("123456", pair_session("n", "t", []))
+  let s = Bytes::new(32)
+  s[0] = 7.to_byte()
+  let p = pake_start_with(g, pair_session("n", "t", []), s)
+  let share = p.share()
+  s[0] = 0.to_byte()
+  let q = pake_start_with(g, pair_session("n", "t", []), {
+    let k = Bytes::new(32)
+    k[0] = 7.to_byte()
+    k
+  })
+  if !same_mac(share, q.share()) {
+    panic("the caller's wipe reached the try's secret")
+  }
+  if !below_order(Bytes::new(32)) {
+    panic("0 < l")
+  }
+  let lm1 = group_order_le()
+  lm1[0] = (lm1[0].to_int() - 1).to_byte()
+  if !below_order(lm1) || below_order(group_order_le()) {
+    panic("l - 1 < l, l is not")
+  }
+  let over = group_order_le()
+  over[31] = 0xff.to_byte()
+  if below_order(over) {
+    panic("a value past l")
+  }
+}
