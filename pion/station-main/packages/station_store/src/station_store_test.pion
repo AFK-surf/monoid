@@ -212,6 +212,7 @@ test "w17b2_schema_indexes_and_sql_constants" {
   expect(LIVE_ON_PROFILE_SQL.contains("sessions_live_profile"), "LIVE_ON_PROFILE uses covering index")
   expect(LIVE_WITNESSES_ON_PROFILES_SQL.contains("json_each"), "LIVE_WITNESSES_ON_PROFILES batched")
   expect(LIVE_PROFILE_OF_SESSION_SQL.contains("WHERE s.key = ?1"), "LIVE_PROFILE_OF_SESSION O(1)")
+  expect(IN_USE_SESSION_PATHS_SQL.contains("INDEXED BY sessions_live") && IN_USE_SESSION_PATHS_SQL.contains("INDEXED BY sessions_running"), "IN_USE_SESSION_PATHS uses partial indexes")
   expect(PENDING_HANDED_MESSAGES_SQL.contains("deliveries_pending"), "PENDING_HANDED_MESSAGES indexed")
   expect(PENDING_HANDED_LETTERS_SQL.contains("letter_deliveries_pending"), "PENDING_HANDED_LETTERS indexed")
 

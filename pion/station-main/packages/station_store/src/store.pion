@@ -1499,6 +1499,10 @@ pub let LIVE_WITNESSES_ON_PROFILES_SQL : String =
 pub let LIVE_PROFILE_OF_SESSION_SQL : String =
 "SELECT s.profile AS profile FROM sessions s WHERE s.key = ?1 AND s.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) LIMIT 1"
 
+/// Lightweight `(key, workspace, cwd)` projection of in-use sessions (live or running) using partial indexes.
+pub let IN_USE_SESSION_PATHS_SQL : String =
+"SELECT key, workspace, cwd FROM sessions INDEXED BY sessions_live WHERE archived_at IS NULL UNION SELECT key, workspace, cwd FROM sessions INDEXED BY sessions_running WHERE running = 1"
+
 /// O(1) borrowed-profile witness tracker (`station/src/move/station.ts` `#usesMayEnd`, `#9025`):
 /// maintains one known live witness session key per borrowed profile, skipping `pending`-only updates
 /// and self-healing witnesses via O(1) `live_profile_of` PK seeks.

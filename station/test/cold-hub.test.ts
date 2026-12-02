@@ -1035,3 +1035,53 @@ test("ColdRooms.pack serializes concurrent packs across sessions and cancelPack 
     await r.close();
   }
 });
+
+test("ColdRooms indexed room conflict checks detect nested cwd sharing and invalidate on archive/unarchive", async () => {
+  const [r, cold] = coldRig();
+  try {
+    const ws1 = join(r.dir, "sessions", "cl", "s1", "workspace");
+    const nested = join(ws1, "sub", "nested");
+    mkdirSync(nested, { recursive: true });
+    r.store.insertSession({
+      key: "cl:C:100.1",
+      connect: "cl",
+      runtime: "claude",
+      profile: "cc",
+      workspace: ws1,
+      runtimeSessionId: null,
+      token: "tok-s1",
+      createdAt: 1,
+      lastActiveAt: 1,
+    });
+    r.store.setArchived("cl:C:100.1", true, MANUAL);
+
+    // Another live session whose cwd sits inside s1's room blocks packing s1.
+    const ws2 = join(r.dir, "sessions", "cl", "other", "workspace");
+    mkdirSync(ws2, { recursive: true });
+    r.store.insertSession({
+      key: "cl:C:200.1",
+      connect: "cl",
+      runtime: "claude",
+      profile: "cc",
+      workspace: ws2,
+      cwd: nested,
+      runtimeSessionId: null,
+      token: "tok-nested",
+      createdAt: 1,
+      lastActiveAt: 1,
+    });
+    assert.equal(await cold.needsPack("cl:C:100.1"), false, "nested live cwd blocks packing");
+    assert.equal(cold.archiveRoom("cl:C:100.1"), null);
+
+    // Archiving the sharing session immediately invalidates the cached room index.
+    r.store.setArchived("cl:C:200.1", true, MANUAL);
+    assert.equal(await cold.needsPack("cl:C:100.1"), true, "archiving sharing session allows packing");
+    assert.ok(cold.archiveRoom("cl:C:100.1") !== null);
+
+    // Unarchiving it again immediately re-blocks packing.
+    r.store.setArchived("cl:C:200.1", false, MANUAL);
+    assert.equal(cold.archiveRoom("cl:C:100.1"), null, "unarchiving re-blocks packing immediately");
+  } finally {
+    await r.close();
+  }
+});

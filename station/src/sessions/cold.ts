@@ -22,12 +22,14 @@ import type { ColdStorage, Hub } from "./hub.ts";
 import type { Located } from "./live.ts";
 import type { RuntimeKind } from "../agents/runtime.ts";
 import type { SessionRow } from "../store/rows.ts";
+import type { InUseSessionPath } from "../store/store.ts";
 
 /// Links followed off the station's thread, never into a folder macOS protects (a session continued there, a job's
 /// directory: ops/places.ts). Each path is kept for 15 minutes so repeated archive rounds do not follow the same
 /// folders again; one followed already is not followed again by a second asker meanwhile.
 const followed = new Map<string, { at: number; real: string | null }>();
 const following = new Map<string, Promise<string | null>>();
+let followedVersion = 0;
 const FOLLOWED_MS = 15 * 60_000;
 const canonical = (path: string): Promise<string | null> => {
   const kept = followed.get(path);
@@ -40,6 +42,7 @@ const canonical = (path: string): Promise<string | null> => {
         followed.delete(path);
         followed.set(path, { at: wall.now(), real });
         if (followed.size > 1024) followed.delete(followed.keys().next().value!);
+        followedVersion++;
         return real;
       },
       // (a link changed as it was followed: not kept, so it is still taken to be in use, and followed again next time)
@@ -49,6 +52,32 @@ const canonical = (path: string): Promise<string | null> => {
   following.set(path, follow);
   return follow;
 };
+
+/// Records `real` and every ancestor directory boundary in `owners` (value: single owning session key, or `null` when
+/// two or more sessions have paths under that directory), matching `platform.paths.within(real, dir)` on Unix/Windows.
+function markAncestors(real: string, sessionKey: string, owners: Map<string, string | null>): void {
+  const k = platform.paths.key(real);
+  const sep = platform.paths.sep;
+  const add = (p: string) => {
+    const prev = owners.get(p);
+    if (prev === undefined) owners.set(p, sessionKey);
+    else if (prev !== sessionKey) owners.set(p, null);
+  };
+  add(k);
+  let i = k.length;
+  while (i > 0) {
+    const slash = k.lastIndexOf(sep, i - 1);
+    if (slash < 0) break;
+    if (slash === 0) {
+      add(sep);
+      break;
+    }
+    const parent = sep === "\\" && slash === 2 && k[1] === ":" ? k.slice(0, 3) : k.slice(0, slash);
+    add(parent);
+    if (sep === "\\" && parent.length === 3 && parent[1] === ":") break;
+    i = slash;
+  }
+}
 
 /// `path` as last followed, whatever its age (`archiveRoom` is asked again before each piece packed, so it follows
 /// nothing itself: its work follows first, `followInUse`); undefined when it never was, and it is followed in the
@@ -154,6 +183,16 @@ export class ColdRooms implements ColdStorage {
   private readonly packWorkspace: typeof archive.packWorkspaceIf;
   /// Archived sessions whose workspace a lock kept from being packed: not asked again (`needsPack`) until `until`.
   private readonly busyRetry = new Map<string, { until: number; attempts: number }>();
+  /// Memoized in-use session follow state so repeated `findRoom`/`needsPack` checks avoid rescanning unchanged rows.
+  private lastFollowedInUse: { rows: readonly InUseSessionPath[]; followedVersion: number; minAt: number } | null = null;
+  /// Cached canonical ancestor index of in-use sessions for O(1) `cleanableRoom` conflict checks.
+  private roomIndex: {
+    rows: readonly InUseSessionPath[];
+    followedVersion: number;
+    minAt: number;
+    owners: Map<string, string | null>;
+    unfollowedKeys: Set<string>;
+  } | null = null;
 
   constructor(hub: () => Hub, opts?: { measureRoom?: typeof measureRoom; maxPackWorkspaceBytes?: number; packed?: PackedProgram; packWorkspace?: typeof archive.packWorkspaceIf }) {
     this.hub = hub;
@@ -185,12 +224,72 @@ export class ColdRooms implements ColdStorage {
   /// The directories of the sessions in use and the active jobs, followed (off the thread) for `archiveRoom`.
   private async followInUse(): Promise<void> {
     const store = this.hub().store;
+    const now = wall.now();
+    const inUse = store.inUseSessionPaths();
     const paths = new Set<string>();
-    for (const s of store.sessionsInUse()) for (const path of [s.workspace, s.cwd ?? s.workspace]) paths.add(path);
+    const prev = this.lastFollowedInUse;
+    if (prev === null || prev.rows !== inUse || prev.followedVersion !== followedVersion || now - prev.minAt >= FOLLOWED_MS) {
+      let minAt = Infinity;
+      for (const s of inUse) {
+        const w = followed.get(s.workspace);
+        if (w === undefined || now - w.at >= FOLLOWED_MS) paths.add(s.workspace);
+        else if (w.at < minAt) minAt = w.at;
+        if (s.cwd !== null && s.cwd !== s.workspace) {
+          const c = followed.get(s.cwd);
+          if (c === undefined || now - c.at >= FOLLOWED_MS) paths.add(s.cwd);
+          else if (c.at < minAt) minAt = c.at;
+        }
+      }
+      this.lastFollowedInUse = paths.size === 0 ? { rows: inUse, followedVersion, minAt: minAt === Infinity ? now : minAt } : null;
+    }
     try {
-      for (const job of store.jobsUp()) paths.add(job.cwd);
+      for (const job of store.jobsUp()) {
+        const j = followed.get(job.cwd);
+        if (j === undefined || now - j.at >= FOLLOWED_MS) paths.add(job.cwd);
+      }
     } catch {}
-    await Promise.all([...paths].map(canonical));
+    if (paths.size > 0) await Promise.all([...paths].map(canonical));
+  }
+
+  private inUseIndex() {
+    const inUse = this.hub().store.inUseSessionPaths();
+    const now = wall.now();
+    const cached = this.roomIndex;
+    if (
+      cached !== null &&
+      cached.rows === inUse &&
+      cached.followedVersion === followedVersion &&
+      now - cached.minAt < FOLLOWED_MS
+    ) {
+      return cached;
+    }
+    const owners = new Map<string, string | null>();
+    const unfollowedKeys = new Set<string>();
+    let minAt = Infinity;
+    const visit = (sessionKey: string, path: string) => {
+      const kept = followed.get(path);
+      if (kept === undefined) {
+        unfollowedKeys.add(sessionKey);
+        void canonical(path);
+        return;
+      }
+      if (kept.at < minAt) minAt = kept.at;
+      if (now - kept.at >= FOLLOWED_MS) void canonical(path);
+      if (kept.real !== null) markAncestors(kept.real, sessionKey, owners);
+    };
+    for (const s of inUse) {
+      visit(s.key, s.workspace);
+      if (s.cwd !== null && s.cwd !== s.workspace) visit(s.key, s.cwd);
+    }
+    const next = {
+      rows: inUse,
+      followedVersion,
+      minAt: minAt === Infinity ? now : minAt,
+      owners,
+      unfollowedKeys,
+    };
+    this.roomIndex = next;
+    return next;
   }
 
   /// A session's own directory, while nothing needs it: archived when `requireArchived` is true (else unarchived),
@@ -202,14 +301,14 @@ export class ColdRooms implements ColdStorage {
     const dir = keptRoom(row.workspace);
     const archivedMatch = requireArchived ? row.archivedAt !== null : row.archivedAt === null;
     if (dir === null || !archivedMatch || row.running || hub.processState(key) === "running") return null;
-    // The sessions in use alone (by their indexes): this is asked again and again as a session is packed.
-    const shared = hub.store
-      .sessionsInUse()
-      .some(
-        (s) =>
-          s.key !== key &&
-          [s.workspace, s.cwd ?? s.workspace].some((path) => inRoom(path, dir)),
-      );
+    // The sessions in use alone (by their indexes): indexed by canonical ancestor prefix for O(1) checks.
+    const idx = this.inUseIndex();
+    const shared =
+      idx.unfollowedKeys.size > (idx.unfollowedKeys.has(key) ? 1 : 0) ||
+      (() => {
+        const owner = idx.owners.get(platform.paths.key(dir));
+        return owner !== undefined && owner !== key;
+      })();
     if (shared || this.hasJobs(key, dir)) return null;
     return dir;
   }
