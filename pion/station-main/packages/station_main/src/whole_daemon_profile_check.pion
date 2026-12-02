@@ -235,16 +235,21 @@ fn live_complete_profile_check(
   }
   // OpenRouter step 2 (`/key`) -> its model list, unless the key was refused
   if op.acc_kind == "api-provider" && op.step == 2 {
+    let answer = fn(cj : base_codec::Json) -> Option[station_http::HttpResponse] { Some(live_save_check_and_answer(st, op.id, cj, now_w)) }
     match fetch_res {
-      Ok((status, _)) if status == 401 || status == 403 =>
-      return Some(live_save_check_and_answer(st, op.id, station_whole::make_profile_check_json("failed", station_ops::tr(ops_lang, "station.profile.keyRefused", [("provider", op.provider_label), ("status", status.to_string())]), None, now_w), now_w))
-      _ => match live_key_check_http_spec(op.acc_kind, Some("openrouter"), None, None, op.key) {
+      Ok((status, _)) if status >= 200 && status < 300 => match live_key_check_http_spec(op.acc_kind, Some("openrouter"), None, None, op.key) {
         Some((url, hdrs)) => {
           continue_async_http_step(ctx, state, AsyncAdminOpKind::ProfileCheck(ProfileCheckOp::{ ..op, step: 3 }), "GET", url, hdrs, None)
           return None
         }
-        None => ()
+        None => return answer(station_whole::make_profile_check_json("unknown", station_ops::tr(ops_lang, "station.profile.noModelList", [("provider", op.provider_label)]), None, now_w))
       }
+      Ok((status, _)) if status == 401 || status == 403 =>
+      return answer(station_whole::make_profile_check_json("failed", station_ops::tr(ops_lang, "station.profile.keyRefused", [("provider", op.provider_label), ("status", status.to_string())]), None, now_w))
+      Ok(_) =>
+      return answer(station_whole::make_profile_check_json("unknown", station_ops::tr(ops_lang, "station.profile.noModelList", [("provider", op.provider_label)]), None, now_w))
+      Err(e) =>
+      return answer(station_whole::make_profile_check_json("failed", station_ops::tr(ops_lang, "station.profile.checkError", [("error", e)]), None, now_w))
     }
   }
   // Claude subscription 401/403 -> refresh once via shared OAuth refresh lock before declaring login expired

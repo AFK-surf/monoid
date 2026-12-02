@@ -308,6 +308,11 @@ test "parse_acp: agy Verification Required is classified as auth failure even un
     "notice user location not supported",
   )
   lr_assert_opt_eq(
+    notice_failure("Looking at the renderer.\n⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use.\n"),
+    Some("refused"),
+    "notice trailing user location not supported",
+  )
+  lr_assert_opt_eq(
     notice_failure("⚠ Permission 'aiplatform.endpoints.predict' denied on resource '//aiplatform.googleapis.com/projects/p/locations/global/publishers/google/models/gemini-4-carbon' (or it may not exist)."),
     Some("auth"),
     "notice permission denied",

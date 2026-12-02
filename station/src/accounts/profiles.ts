@@ -639,6 +639,7 @@ async function checkApi(source: Source, at: Endpoints, key: string, lang: Lang, 
   if (source.id === "openrouter") {
     const probe = await get(`${listAt}/key`, headers);
     if (probe.status === 401 || probe.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: probe.status }), null);
+    if (!probe.ok) return check("unknown", t("station.profile.noModelList", { provider: source.name }), null);
   }
   const response = await get(`${listAt}/models`, headers);
   if (response.status === 401 || response.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: response.status }), null);

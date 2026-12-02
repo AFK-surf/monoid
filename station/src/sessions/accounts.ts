@@ -612,7 +612,7 @@ export class Accounts {
     const reachable = row.profilePinned ? pooled : pooled.filter((p) => !this.toolsOutOf(p.id, runtime));
     if (reachable.length === 0 && pooled.length > 0) {
       const own = all.find((p) => p.id === row.profile);
-      const moved = elsewhere(keptProfiles, own !== undefined && !billedPerUse(own));
+      const moved = elsewhere(keptProfiles, own !== undefined ? !billedPerUse(own) : pooled.some((p) => !billedPerUse(p)));
       if (moved) return moved;
     }
     const candidates = reachable.length > 0 ? reachable : pooled;

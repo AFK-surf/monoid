@@ -106,6 +106,7 @@ test("an OpenRouter key is read at /key, its model list answering any key", asyn
     asked.push(url);
     if (url === "https://openrouter.ai/api/v1/models") return new Response(JSON.stringify({ data: [{ id: "google/gemini-4-neon" }] }), { status: 200 });
     if (url === "https://openrouter.ai/api/v1/key") {
+      if (init.headers?.authorization === "Bearer down") return new Response("{}", { status: 502 });
       return init.headers?.authorization === "Bearer good"
         ? new Response(JSON.stringify({ data: { label: "k" } }), { status: 200 })
         : new Response(JSON.stringify({ error: { message: "User not found.", code: 401 } }), { status: 401 });
@@ -118,6 +119,8 @@ test("an OpenRouter key is read at /key, its model list answering any key", asyn
   assert.ok(!asked.includes("https://openrouter.ai/api/v1/models"), "the list not read for a refused key");
   const good = await checkProfile({ ...base, kind: "api-provider", key: "good", via });
   assert.deepEqual([good.state, good.models], ["ok", ["google/gemini-4-neon"]]);
+  const down = await checkProfile({ ...base, kind: "api-provider", key: "down", via });
+  assert.deepEqual([down.state, down.models], ["unknown", null], "a /key that does not answer is unchecked, never ok by the public list");
 });
 
 test("a subscription is checked by its runtime's own status command, in the profile's home", async () => {
