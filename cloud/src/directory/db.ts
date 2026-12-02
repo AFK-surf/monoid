@@ -65,32 +65,10 @@ export class DirectoryDb {
     ).map((r) => r.workspace as string);
   }
 
-  /** Owners of each workspace in `workspaces`, ordered by join time then sub. */
-  workspaceOwners(workspaces: Iterable<string>): Map<string, WorkspaceOwnerView[]> {
-    const ids = [...new Set(workspaces)];
-    const out = new Map<string, WorkspaceOwnerView[]>();
-    if (ids.length === 0) return out;
-    const placeholders = ids.map(() => "?").join(", ");
-    const rows = this.rows(
-      `SELECT m.workspace, m.sub, COALESCE(u.name, '') AS name, COALESCE(u.email, '') AS email
-       FROM members m LEFT JOIN users u ON u.sub = m.sub
-       WHERE m.workspace IN (${placeholders}) AND m.role = 'owner'
-       ORDER BY m.added_at, m.sub`,
-      ...ids,
-    );
-    for (const r of rows) {
-      const ws = r.workspace as string;
-      const list = out.get(ws) ?? [];
-      list.push({ sub: r.sub as string, name: r.name as string, email: r.email as string });
-      out.set(ws, list);
-    }
-    return out;
-  }
-
   /** For every station (full or rig) in `workspace`, every workspace it belongs to (home first) with its owners. */
   stationMemberships(workspace: string): StationMembershipsEntry[] {
     const rows = this.rows(
-      `SELECT m2.station, m2.workspace, w.name AS workspace_name, w.emoji AS workspace_emoji, w.icon AS workspace_icon, m2.name AS station_name, m2.rig
+      `SELECT m2.station, m2.workspace, w.name AS workspace_name, w.emoji AS workspace_emoji, w.icon AS workspace_icon
        FROM station_members m1
        JOIN station_members m2 ON m2.station = m1.station
        JOIN workspaces w ON w.id = m2.workspace
@@ -99,7 +77,28 @@ export class DirectoryDb {
       workspace,
     );
     if (rows.length === 0) return [];
-    const ownersByWs = this.workspaceOwners(rows.map((r) => r.workspace as string));
+    // Single fixed-parameter join (never binds one placeholder per workspace, avoiding DO SQL's 100-parameter cap).
+    const ownerRows = this.rows(
+      `SELECT mem.workspace, COALESCE(u.name, '') AS name, COALESCE(u.email, '') AS email
+       FROM members mem
+       LEFT JOIN users u ON u.sub = mem.sub
+       WHERE mem.role = 'owner'
+         AND mem.workspace IN (
+           SELECT DISTINCT m2.workspace
+           FROM station_members m1
+           JOIN station_members m2 ON m2.station = m1.station
+           WHERE m1.workspace = ?
+         )
+       ORDER BY mem.added_at, mem.sub`,
+      workspace,
+    );
+    const ownersByWs = new Map<string, WorkspaceOwnerView[]>();
+    for (const r of ownerRows) {
+      const ws = r.workspace as string;
+      const list = ownersByWs.get(ws) ?? [];
+      list.push({ name: r.name as string, email: r.email as string });
+      ownersByWs.set(ws, list);
+    }
     const byStation = new Map<string, StationMembershipItem[]>();
     for (const r of rows) {
       const station = r.station as string;
@@ -107,13 +106,11 @@ export class DirectoryDb {
       const ws = r.workspace as string;
       const wsMarks = marks(r.workspace_emoji, r.workspace_icon);
       list.push({
-        workspace: ws,
         workspace_name: r.workspace_name as string,
         ...(wsMarks.emoji ? { workspace_emoji: wsMarks.emoji } : {}),
         ...(wsMarks.icon ? { workspace_icon: wsMarks.icon } : {}),
-        station_name: r.station_name as string,
         home: list.length === 0,
-        mode: r.rig === 1 ? "tasks" : "full",
+        ...(ws === workspace ? { here: true as const } : {}),
         owners: ownersByWs.get(ws) ?? [],
       });
       byStation.set(station, list);

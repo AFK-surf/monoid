@@ -184,6 +184,7 @@ test("a_station_joins_with_an_enrollment_of_the_workspace_over_its_home_link", a
     manages: true,
     loading: false,
     canJoin: true,
+    unavailable: "当前云端版本暂不支持查看完整的所属 workspace 与 owner 信息",
     workspaces: [
       { workspace: "wa", name: "甲", stationName: "A1", home: true, here: true, mode: "full", line: "主 workspace" },
       { workspace: "ws", name: "W", stationName: "A1", home: false, here: false, mode: "full", line: "加入的 workspace" },
@@ -241,7 +242,7 @@ test("only_the_managers_of_a_workspace_a_station_is_in_see_its_workspaces", asyn
   subscribe(core, ui, 3, { topic: "memberships", station: "wa/a1" });
   await host.settle();
   apply(host, values);
-  assert.deepEqual(v(values, 3), { manages: true, loading: false, canJoin: false, workspaces: [], error: "此 station 尚不支持加入多个 workspace，请先更新" });
+  assert.deepEqual(v(values, 3), { manages: true, loading: false, canJoin: false, unavailable: "当前云端版本暂不支持查看完整的所属 workspace 与 owner 信息", workspaces: [], error: "此 station 尚不支持加入多个 workspace，请先更新" });
   core.close();
 });
 
@@ -446,7 +447,7 @@ test("station.join supports mixed mode (full station joining as tasks-only) and 
   s.core.close();
 });
 
-test("memberships reads cloud station_memberships with workspace owners for offline stations and rigs without mesh RPC", async () => {
+test("memberships reads minimal cloud station_memberships with workspace owners for offline stations and rigs without mesh RPC", async () => {
   const RIG = "aa".repeat(32);
   let wire: Wire | null = null;
   const s = await started(base(), 0, (host) => {
@@ -473,15 +474,15 @@ test("memberships reads cloud station_memberships with workspace owners for offl
             {
               id: "off1",
               workspaces: [
-                { workspace: "ws", workspace_name: "W", station_name: "OfflineBox", home: true, mode: "full", owners: [{ sub: "u1", name: "Alice", email: "alice@example.com" }] },
-                { workspace: "ext", workspace_name: "External Lab", workspace_emoji: "🧪", station_name: "LabBox", home: false, mode: "tasks", owners: [{ sub: "u2", name: "", email: "bob@example.com" }, { sub: "u3", name: "Carol", email: "carol@example.com" }] },
+                { workspace_name: "W", home: true, here: true, owners: [{ name: "Alice", email: "alice@example.com" }] },
+                { workspace_name: "External Lab", workspace_emoji: "🧪", home: false, owners: [{ name: "", email: "bob@example.com" }, { name: "Carol", email: "carol@example.com" }] },
               ],
             },
             {
               id: RIG,
               workspaces: [
-                { workspace: "ext", workspace_name: "External Lab", station_name: "RigHome", home: true, mode: "full", owners: [{ sub: "u2", name: "Bob", email: "bob@example.com" }] },
-                { workspace: "ws", workspace_name: "W", station_name: "RigBox", home: false, mode: "tasks", owners: [{ sub: "u1", name: "Alice", email: "alice@example.com" }] },
+                { workspace_name: "External Lab", home: true, owners: [{ name: "Bob", email: "bob@example.com" }] },
+                { workspace_name: "W", home: false, here: true, owners: [{ name: "Alice", email: "alice@example.com" }] },
               ],
             },
           ],
@@ -508,26 +509,25 @@ test("memberships reads cloud station_memberships with workspace owners for offl
       {
         workspace: "ws",
         name: "W",
-        stationName: "OfflineBox",
+        stationName: "",
         home: true,
         here: true,
         mode: "full",
         line: "主 workspace",
-        owners: [{ sub: "u1", name: "Alice", email: "alice@example.com" }],
+        owners: [{ name: "Alice", email: "alice@example.com" }],
         ownersText: "Alice (alice@example.com)",
       },
       {
-        workspace: "ext",
+        workspace: "",
         name: "External Lab",
         emoji: "🧪",
-        stationName: "LabBox",
+        stationName: "",
         home: false,
         here: false,
-        mode: "tasks",
-        line: "加入的 workspace · 只执行任务",
+        line: "加入的 workspace",
         owners: [
-          { sub: "u2", name: "", email: "bob@example.com" },
-          { sub: "u3", name: "Carol", email: "carol@example.com" },
+          { name: "", email: "bob@example.com" },
+          { name: "Carol", email: "carol@example.com" },
         ],
         ownersText: "bob@example.com, Carol (carol@example.com)",
       },
@@ -539,29 +539,90 @@ test("memberships reads cloud station_memberships with workspace owners for offl
     canJoin: false,
     workspaces: [
       {
-        workspace: "ext",
+        workspace: "",
         name: "External Lab",
-        stationName: "RigHome",
+        stationName: "",
         home: true,
         here: false,
-        mode: "full",
         line: "主 workspace",
-        owners: [{ sub: "u2", name: "Bob", email: "bob@example.com" }],
+        owners: [{ name: "Bob", email: "bob@example.com" }],
         ownersText: "Bob (bob@example.com)",
       },
       {
         workspace: "ws",
         name: "W",
-        stationName: "RigBox",
+        stationName: "",
         home: false,
         here: true,
         mode: "tasks",
         line: "加入的 workspace · 只执行任务",
-        owners: [{ sub: "u1", name: "Alice", email: "alice@example.com" }],
+        owners: [{ name: "Alice", email: "alice@example.com" }],
         ownersText: "Alice (alice@example.com)",
       },
     ],
   });
+
+  s.core.close();
+});
+
+test("older cloud without station_memberships marks full membership unavailable, rejects station-invented owners, and never fabricates a rig home", async () => {
+  const RIG = "bb".repeat(32);
+  let wire: Wire | null = null;
+  const s = await started(base(), 0, (host) => {
+    wire = new Wire(host);
+    wire.up.add("ws/st1");
+    wire.table["ws/st1 GET /workspaces"] = {
+      workspaces: [
+        { workspace: "ws", workspaceName: "W", name: "Box", home: true, mode: "full", owners: [{ name: "Spoofed", email: "spoof@evil.test" }] },
+      ],
+      canJoin: true,
+    };
+    return wire;
+  }, ({ host }) => {
+    const fetch = host.fetch.bind(host);
+    host.fetch = (req: HttpRequest) => {
+      const path = req.url.replace(ORIGIN, "");
+      if (path === "/v1/me") {
+        return Effect.succeed(jsonResponse(200, {
+          workspaces: [{ id: "ws", name: "W", role: "owner" }],
+          invitations: [],
+          relay_url: null,
+        }));
+      }
+      if (path === "/v1/workspaces/ws") {
+        // Older cloud: no `station_memberships` field.
+        return Effect.succeed(jsonResponse(200, {
+          id: "ws",
+          members: [{ sub: "u1", name: "Alice", email: "alice@example.com", role: "owner" }],
+          stations: [{ id: "st1", name: "Box", last_seen: null }],
+          rigs: [{ id: RIG, name: "ForeignRig", owner: "u2", owner_email: "bob@example.com", owner_name: "Bob" }],
+        }));
+      }
+      return fetch(req);
+    };
+  });
+  await s.host.time.pass(500);
+
+  const ui = s.core.connect();
+  const values = new Map<number, unknown>();
+  subscribe(s.core, ui, 1, { topic: "memberships", station: "ws/st1" });
+  subscribe(s.core, ui, 2, { topic: "memberships", station: `ws/${RIG}` });
+  await s.host.settle();
+  apply(s.host, values);
+
+  const stView = v(values, 1) as J;
+  assert.equal(stView.unavailable, "当前云端版本暂不支持查看完整的所属 workspace 与 owner 信息");
+  assert.equal(stView.workspaces[0].owners, undefined, "station-reported owners are never trusted");
+  assert.equal(stView.workspaces[0].ownersText, undefined, "station-reported ownersText is never synthesized");
+
+  const rigView = v(values, 2) as J;
+  assert.deepEqual(rigView, {
+    manages: true,
+    loading: false,
+    canJoin: false,
+    unavailable: "当前云端版本暂不支持查看完整的所属 workspace 与 owner 信息",
+    workspaces: [],
+  }, "older cloud rig never fabricates a one-row list with current workspace promoted to home");
 
   s.core.close();
 });

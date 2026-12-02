@@ -560,11 +560,11 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["manages", "bool", { doc: "The viewer is an owner or admin of its home workspace (the one the page is in): only they see this." }],
     ["loading", "bool", { doc: "Not read yet." }],
     ["error", opt("String"), { said: true, doc: "Why it could not be read (a station from before several workspaces is in its home one alone)." }],
+    ["unavailable", opt("String"), { said: true, doc: "Authoritative cross-workspace directory list is unavailable (older cloud without station_memberships)." }],
     ["canJoin", "bool", { doc: "It may join another workspace (not while a workspace lock holds it to one)." }],
     ["workspaces", vec("StationMembership"), { doc: "The workspaces it is in, its home one first." }],
   ], { doc: "The workspaces a station is in (the `memberships` topic; views/memberships.ts), for its home workspace's owners and admins." }),
   WorkspaceOwner: struct([
-    ["sub", "String"],
     ["name", "String", { said: true }],
     ["email", "String", { said: true }],
   ], { doc: "An owner of a workspace a station belongs to." }),

@@ -942,6 +942,10 @@ function workspaceOf(now: number): J {
     id: "ws", name: "Acme", role: "owner",
     stations: STATIONS.map((s, i) => ({ id: s.id, name: s.name, last_seen: Math.trunc(now / 1000) - (i < UP_COUNT ? 5 : 3 * 86400), version: "0.1.7018", ...(s.emoji ? { emoji: s.emoji } : {}) })),
     members: PEOPLE.map((p, i) => ({ sub: p.sub, email: p.email, name: p.name, role: i === 0 ? "owner" : i < 3 ? "admin" : "member", picture: i % 2 === 0 ? slackPicture(i) : "" })),
+    station_memberships: STATIONS.map((s) => ({
+      id: s.id,
+      workspaces: [{ workspace_name: "Acme", home: true, here: true, owners: [{ name: PEOPLE[0].name, email: PEOPLE[0].email }] }],
+    })),
   };
 }
 

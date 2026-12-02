@@ -11,7 +11,7 @@ import WebSocket from "ws";
 import { log } from "../ops/log.ts";
 import { nowSecs } from "../ops/files.ts";
 import { version } from "../ops/version.ts";
-import { type Cloud as CloudState, type RigSelf, MODE_PENDING_S, isRevocation, joinedOf, joinedPendingPath, pendingLockPath, personChainsOf, rigGrantsPath, rigsOf, waysSaidOf, workspaceOwnersOf } from "./state.ts";
+import { type Cloud as CloudState, type RigSelf, MODE_PENDING_S, isRevocation, joinedOf, joinedPendingPath, pendingLockPath, personChainsOf, rigGrantsPath, rigsOf, waysSaidOf } from "./state.ts";
 import { type Entry, asEntry, entryHash, fold } from "../../../shared/lock.ts";
 import { hashOf } from "../../../shared/log-keep.ts";
 import type { StationKey } from "./key.ts";
@@ -562,9 +562,6 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
         else delete st.workspace_emoji;
         if (typeof body.workspace_icon === "string" && body.workspace_icon !== "") st.workspace_icon = body.workspace_icon;
         else delete st.workspace_icon;
-        const homeOwners = workspaceOwnersOf(body.workspace_owners);
-        if (homeOwners.length > 0) st.workspace_owners = homeOwners;
-        else delete st.workspace_owners;
       }
       if (Array.isArray(body.relay_urls)) st.relay_urls = body.relay_urls.filter((u: unknown) => typeof u === "string");
       st.mesh_relays = meshRelays;

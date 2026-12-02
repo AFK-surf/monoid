@@ -5,14 +5,15 @@ import { grantKeys, verifyKeySignature } from "../grants";
 import { watchMessage, watchRequest, type MeshRelayEvents } from "../mesh-relay-events";
 import { personalHead, type PersonalEntry } from "../personal-lock";
 import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, WAY_KINDS, waysOf } from "../relays";
-import type { AccountEvent, StationEvent } from "../types";
+import type { AccountEvent, Role, StationEvent } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { CLOSE, EVENTS_PROTOCOLS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type PersonLockAsk } from "./types";
+import { CLOSE, EVENTS_PROTOCOLS, LIST, MANAGERS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type PersonLockAsk } from "./types";
 
 // ── notifications, deliveries, sockets, and presence ────────────────────
 
 const STALE_LIVE_BATCH = 64;
 const PERSON_LOCK_RETRY_MS = [100, 300];
+const PRIVILEGED_VIEW_KEYS = ["station_memberships", "invitations", "added"] as const;
 
 /** Builds the `person_lock_retry` hint sent back when an Account DO stays unreachable past inline retries. */
 export function personLockRetryFrame(q: PersonLockAsk): string | null {
@@ -218,8 +219,9 @@ export class DirectorySockets {
       const bodies = group.map((r) => JSON.parse(r.body as string) as Delivery);
       const tried = group.some((r) => (r.tries as number) > 0);
       const beta = [...bodies].reverse().find((b) => b.beta !== undefined)?.beta;
+      const rawFrames = bodies.flatMap((b) => b.frames ?? []);
       const body: Delivery = {
-        frames: bodies.flatMap((b) => b.frames ?? []),
+        frames: kind === "account" ? this.#authorizeAccountFrames(key, rawFrames) : rawFrames,
         ...(beta === undefined ? {} : { beta }),
         // Tried again, a station is told its state too: what was told late is then followed by all of it as it is.
         // Made as it is sent, so the station need not ask for it.
@@ -247,6 +249,60 @@ export class DirectorySockets {
         return;
       }
     }
+  }
+
+  /**
+   * Re-checks queued account frames against the account's current workspace role at delivery time so a patch serialized
+   * before a demotion or removal (e.g. carrying `station_memberships`, `invitations`, or `added`) never leaks on retry:
+   * unauthorized frames are downgraded to plain refresh hints.
+   */
+  #authorizeAccountFrames(sub: string, frames: string[]): string[] {
+    if (frames.length === 0) return frames;
+    const roles = new Map<string, Role | null>();
+    const roleIn = (workspace: string): Role | null => {
+      if (roles.has(workspace)) return roles.get(workspace)!;
+      const row = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
+      const role = (row?.role as Role | undefined) ?? null;
+      roles.set(workspace, role);
+      return role;
+    };
+    const hasPrivileged = (ev: Record<string, unknown>): boolean => {
+      for (const bag of [ev.put, ev.gone, ev.set]) {
+        if (bag && typeof bag === "object" && !Array.isArray(bag)) {
+          for (const k of PRIVILEGED_VIEW_KEYS) {
+            if (k in (bag as Record<string, unknown>)) return true;
+          }
+        }
+      }
+      if (Array.isArray(ev.unset)) {
+        for (const k of PRIVILEGED_VIEW_KEYS) {
+          if (ev.unset.includes(k)) return true;
+        }
+      }
+      return false;
+    };
+    return frames.map((raw) => {
+      let ev: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return raw;
+        ev = parsed as Record<string, unknown>;
+      } catch {
+        return raw;
+      }
+      if (ev.type === "workspace" && typeof ev.id === "string") {
+        const role = roleIn(ev.id);
+        if (role === null) return JSON.stringify({ type: "workspace", id: ev.id });
+        if (!MANAGERS.includes(role) && hasPrivileged(ev)) return JSON.stringify({ type: "workspace", id: ev.id });
+      } else if (ev.type === "workspaces" && ev.entry && typeof ev.entry === "object" && !Array.isArray(ev.entry)) {
+        const entry = ev.entry as Record<string, unknown>;
+        if (typeof entry.id === "string") {
+          const role = roleIn(entry.id);
+          if (role === null || role !== entry.role) return JSON.stringify(LIST);
+        }
+      }
+      return raw;
+    });
   }
 
   /** The alarm at the next delivery due again, unless it is set sooner. */
@@ -514,22 +570,17 @@ export class DirectorySockets {
     const told = relays(this.#db.relays(this.#host.meshRelays()), true);
     const ours = told.relay_urls.map(sameUrl);
     const theirs = (raw: unknown) => parseRelays(raw).filter((u) => !ours.includes(sameUrl(u)));
-    const ownersByWs = this.#db.workspaceOwners(found.map((r) => r.workspace as string));
-    const [home, ...joined] = found.map(({ relays: wsRelays, ways_off, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => {
-      const owners = ownersByWs.get(row.workspace as string) ?? [];
-      return {
-        ...(row as { workspace: string; workspace_name: string; name: string }),
-        ...(typeof workspace_emoji === "string" && workspace_emoji !== "" ? { workspace_emoji } : {}),
-        ...(typeof workspace_icon === "string" && workspace_icon !== "" ? { workspace_icon } : {}),
-        ...(owners.length > 0 ? { workspace_owners: owners } : {}),
-        ways: { relays: theirs(wsRelays), off: parseRelays(ways_off) },
-        peers: this.#db.rows("SELECT m.station AS id, m.name, s.version FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE m.workspace = ? AND m.rig IS NULL ORDER BY m.enrolled_at, m.rowid", row.workspace),
-        ...(rig === 1 ? { rig: { owner: enrolled_by as string } } : this.#db.rigsTold(row.workspace as string)),
-        revocations: this.#db.rows("SELECT kind, id, at FROM revocations WHERE workspace = ? AND at >= ?", row.workspace, since),
-        lock: this.#host.lockHead(row.workspace as string),
-        ...(this.#host.locked(row.workspace as string) ? { locked: true } : {}),
-      };
-    });
+    const [home, ...joined] = found.map(({ relays: wsRelays, ways_off, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => ({
+      ...(row as { workspace: string; workspace_name: string; name: string }),
+      ...(typeof workspace_emoji === "string" && workspace_emoji !== "" ? { workspace_emoji } : {}),
+      ...(typeof workspace_icon === "string" && workspace_icon !== "" ? { workspace_icon } : {}),
+      ways: { relays: theirs(wsRelays), off: parseRelays(ways_off) },
+      peers: this.#db.rows("SELECT m.station AS id, m.name, s.version FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE m.workspace = ? AND m.rig IS NULL ORDER BY m.enrolled_at, m.rowid", row.workspace),
+      ...(rig === 1 ? { rig: { owner: enrolled_by as string } } : this.#db.rigsTold(row.workspace as string)),
+      revocations: this.#db.rows("SELECT kind, id, at FROM revocations WHERE workspace = ? AND at >= ?", row.workspace, since),
+      lock: this.#host.lockHead(row.workspace as string),
+      ...(this.#host.locked(row.workspace as string) ? { locked: true } : {}),
+    }));
     const { peers, revocations, lock, locked: __, ...row } = home! as typeof home & { locked?: true };
     // Every workspace's own relays after still.fail's (one endpoint, homed on any of them): a station from before them
     // keeps one more relay as it keeps the rest.

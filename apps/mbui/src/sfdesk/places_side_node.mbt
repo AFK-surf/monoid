@@ -89,7 +89,11 @@ fn stations_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
       let made_as = stations_line_shape(@signals.untracked(key))
       if made_as == 6 {
         let summed = @signals.computed(fn(_) {
-          @sfpages.stations_overview_summary(stations_listed(src, w), @settings.rigs_listed(core, here()))
+          @sfpages.stations_overview_summary(
+            stations_listed(src, w),
+            @settings.rigs_listed(core, here()),
+            ws_view=src.topic("workspace", { "workspace": Json::string(w.id) }).get().value,
+          )
         })
         let ov_label = fn() { @sf.t("web-pages.stations.overview.title") }
         @sf.nav_item_node(

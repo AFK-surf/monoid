@@ -4894,7 +4894,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
             ("stationName", str("Maple")),
             ("mode", str("full")),
             ("line", str("主 workspace")),
-            ("owners", [obj([("sub", str("u1")), ("name", str("林深")), ("email", str("lin@spark.test"))])]),
+            ("owners", [obj([("name", str("林深")), ("email", str("lin@spark.test"))])]),
             ("ownersText", str("林深 (lin@spark.test)")),
           ]),
         ]
@@ -4909,7 +4909,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
             ("stationName", str("Willow")),
             ("mode", str("full")),
             ("line", str("主 workspace")),
-            ("owners", [obj([("sub", str("u1")), ("name", str("林深")), ("email", str("lin@spark.test"))])]),
+            ("owners", [obj([("name", str("林深")), ("email", str("lin@spark.test"))])]),
             ("ownersText", str("林深 (lin@spark.test)")),
           ]),
           obj([
@@ -4921,7 +4921,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
             ("stationName", str("willow-lab")),
             ("mode", str(if fx.profile_withheld && !fx.profile_joined_tasks { "full" } else { "tasks" })),
             ("line", str(if fx.profile_withheld && !fx.profile_joined_tasks { "加入的 workspace" } else { "加入的 workspace · 只执行任务" })),
-            ("owners", [obj([("sub", str("u2")), ("name", str("周宁")), ("email", str("zhou@lab.test"))])]),
+            ("owners", [obj([("name", str("周宁")), ("email", str("zhou@lab.test"))])]),
             ("ownersText", str("周宁 (zhou@lab.test)")),
           ]),
         ]

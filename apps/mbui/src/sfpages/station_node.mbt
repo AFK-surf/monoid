@@ -102,6 +102,7 @@ fn station_unprotected_node(
   width : (() -> Double)?,
   tips : @sf.TipLayer,
 ) -> Unit {
+  let address = text(@signals.untracked(s), "station")
   let id = fn() { text(s(), "id") }
   let title = fn() {
     match text(s(), "name") {
@@ -130,8 +131,18 @@ fn station_unprotected_node(
   @sf.page_node(
     p,
     title,
-    fn() { ["unprotected"] },
-    fn(b, _key) {
+    fn() {
+      if manager && (core.workspaces_on)() {
+        ["unprotected", "workspaces"]
+      } else {
+        ["unprotected"]
+      }
+    },
+    fn(b, key) {
+      if key == "workspaces" {
+        station_workspaces_node(b, core, address, station_name=fn() { text(s(), "name") })
+        return
+      }
       @sf.waiting_page_node(
         b,
         "shield-check",
@@ -2367,31 +2378,42 @@ fn station_network_node(b : @view.View, core : Core, address : String, network :
 fn station_workspaces_node(b : @view.View, core : Core, address : String, station_name? : () -> String = fn() { "" }) -> Unit {
   let m = fn() { station_part_read(core, address, station_memberships_ask(address)).value }
   let ws = fn() { items(m(), "workspaces") }
-  b.show(fn() { flag(m(), "manages") && ws().length() >= 1 }, fn(p) {
-    let has_tasks = fn() { ws().iter().any(fn(w) { text(Some(w), "mode") == "tasks" }) }
-    st_section_node(p, fn() { "Workspace" }, count=fn() { ws().length() }, note=fn() {
-      if ws().length() <= 1 {
-        @sf.t("web-pages.stations.workspacesLeadSingle")
-      } else if has_tasks() {
-        @sf.t("web-pages.stations.workspacesLeadMixed")
-      } else {
-        @sf.t("web-pages.stations.workspacesLead")
+  let unavail = fn() { text(m(), "unavailable") }
+  b.show(fn() { flag(m(), "manages") && (unavail() != "" || ws().length() >= 1) }, fn(p) {
+    p.pick(fn() { unavail() != "" }, fn(q, is_unavail) {
+      if is_unavail {
+        st_section_node(q, fn() { "Workspace" }, fn(sec) {
+          @sf.group_node(sec, fn(g) {
+            said_row_node(g, unavail)
+          })
+        })
+        return
       }
-    }, fn(sec) {
-      @sf.group_node(sec, fn(g) {
-        g.each(fn() { ws().mapi(fn(i, w) { (i, w) }) }, fn(x) { x.0 }, fn(row, x) {
-          let wv = fn() { Some(x.get().1) }
-          row.pick(fn() { @sf.has_station_mark(text(wv(), "emoji"), text(wv(), "icon")) }, fn(r, marked) {
-            said_row_node(
-              r,
-              fn() { text(wv(), "name") },
-              note=fn() { station_workspace_note(wv(), station_name(), ws().length()) },
-              lead=if marked {
-                LeadLine(fn(l) { @sf.station_mark_node(l, fn() { text(wv(), "emoji") }, fn() { text(wv(), "icon") }, st_ws_mark, fn() { @sf.theme().p.text }, fn() { 0 }) })
-              } else {
-                NoLead
-              },
-            )
+      let has_tasks = fn() { ws().iter().any(fn(w) { text(Some(w), "mode") == "tasks" }) }
+      st_section_node(q, fn() { "Workspace" }, count=fn() { ws().length() }, note=fn() {
+        if ws().length() <= 1 {
+          @sf.t("web-pages.stations.workspacesLeadSingle")
+        } else if has_tasks() {
+          @sf.t("web-pages.stations.workspacesLeadMixed")
+        } else {
+          @sf.t("web-pages.stations.workspacesLead")
+        }
+      }, fn(sec) {
+        @sf.group_node(sec, fn(g) {
+          g.each(fn() { ws().mapi(fn(i, w) { (i, w) }) }, fn(x) { x.0 }, fn(row, x) {
+            let wv = fn() { Some(x.get().1) }
+            row.pick(fn() { @sf.has_station_mark(text(wv(), "emoji"), text(wv(), "icon")) }, fn(r, marked) {
+              said_row_node(
+                r,
+                fn() { text(wv(), "name") },
+                note=fn() { station_workspace_note(wv(), station_name(), ws().length()) },
+                lead=if marked {
+                  LeadLine(fn(l) { @sf.station_mark_node(l, fn() { text(wv(), "emoji") }, fn() { text(wv(), "icon") }, st_ws_mark, fn() { @sf.theme().p.text }, fn() { 0 }) })
+                } else {
+                  NoLead
+                },
+              )
+            })
           })
         })
       })

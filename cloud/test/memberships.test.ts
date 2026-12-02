@@ -142,8 +142,8 @@ test("a station joins a second workspace: named there; its home's at the top of 
     const both = await sx.state();
     assert.deepEqual([both.workspace, both.workspace_name, both.name, both.lock], [home, "Home", "willow", null], "the home's at the top, as before");
     assert.deepEqual(both.peers.map((p: any) => p.id), [x.id, y.id]);
-    assert.deepEqual(both.workspace_owners, [{ sub: "alice", name: "Name of alice", email: "alice@example.test" }]);
-    assert.deepEqual(both.workspaces, [{ workspace: lab, workspace_name: "Lab", name: "lab box", workspace_owners: [{ sub: "bob", name: "Name of bob", email: "bob@example.test" }], peers: [{ id: x.id, name: "lab box", version: "0.5.0" }], revocations: [], lock: null, ways: { relays: ["https://relay-b.example", "https://relay-a.example"], off: [] } }]);
+    assert.equal(both.workspace_owners, undefined, "station state frames never carry workspace_owners");
+    assert.deepEqual(both.workspaces, [{ workspace: lab, workspace_name: "Lab", name: "lab box", peers: [{ id: x.id, name: "lab box", version: "0.5.0" }], revocations: [], lock: null, ways: { relays: ["https://relay-b.example", "https://relay-a.example"], off: [] } }]);
     assert.deepEqual(both.relay_urls, [h.origin, "https://relay-a.example", "https://relay-b.example"], "every workspace's relays, each once");
     assert.deepEqual(both.stillfail_relays, [h.origin], "still.fail's said apart from the workspaces' own");
     assert.equal((await sy.state())?.workspaces.length ?? 0, 0, "the home's other station hears nothing of the lab");
@@ -388,48 +388,207 @@ test("a relay a workspace added as its own before it became one of still.fail's 
   }
 });
 
-test("managers see each station's workspaces and workspace owners in WorkspaceView; regular members do not", async () => {
+async function listenRaw(h: Harness, accessToken: string) {
+  const response = await h.fetch("/v1/events", { headers: { upgrade: "websocket", "sec-websocket-protocol": `stillfail-events, stillfail-token.${accessToken}` } });
+  assert.equal(response.status, 101);
+  const ws = response.webSocket!;
+  const got: any[] = [];
+  ws.addEventListener("message", (event) => {
+    if (event.data !== "pong") got.push(JSON.parse(event.data as string));
+  });
+  ws.accept();
+  return {
+    async take(): Promise<any[]> {
+      await h.heard(ws);
+      return got.splice(0);
+    },
+    close: () => ws.close(1000),
+  };
+}
+
+test("managers see minimal station_memberships with live peer fan-out on open sockets; demotion to member strips access", async () => {
   const h = await harness();
   try {
     const aliceTokens = await h.login("alice");
+    const bobTokens = await h.login("bob");
+    const carolTokens = await h.login("carol");
+    const daveTokens = await h.login("dave");
     const alice = h.as(aliceTokens);
-    const bob = h.as(await h.login("bob"));
-    const carol = h.as(await h.login("carol"));
+    const bob = h.as(bobTokens);
+    const carol = h.as(carolTokens);
+    const dave = h.as(daveTokens);
     // Admit bob to the standard plan so Lab can hold multiple owners.
     assert.equal((await h.as(aliceTokens, "admin")("POST", "/v1/admin/users/bob/may-create", { on: true })).status, 200);
     const home = await create(alice, "Home");
     const lab = await create(bob, "Lab");
     assert.equal((await alice("POST", `/v1/workspaces/${home}/members`, { role: "member", emails: ["carol@example.test"] })).status, 200);
+    assert.equal((await alice("POST", `/v1/workspaces/${home}/members`, { role: "admin", emails: ["dave@example.test"] })).status, 200);
     assert.equal((await bob("POST", `/v1/workspaces/${lab}/members`, { role: "owner", emails: ["carol@example.test"] })).status, 200);
     const x = await key();
     assert.equal((await enroll(h, x, await token(alice, home, "willow"))).status, 200);
     assert.equal((await enroll(h, x, await token(bob, lab, "lab-willow"), true)).status, 200);
 
-    // Owner of Home sees both Home (with alice) and Lab (with bob and carol) on willow.
+    // Owner of Home sees minimal projection only (workspace_name, home, here?, owners{name,email}): no peer id, alias, mode, or owner sub.
     const aliceView = await view(alice, home);
     assert.deepEqual(aliceView.station_memberships, [
       {
         id: x.id,
         workspaces: [
-          { workspace: home, workspace_name: "Home", station_name: "willow", home: true, mode: "full", owners: [{ sub: "alice", name: "Name of alice", email: "alice@example.test" }] },
-          { workspace: lab, workspace_name: "Lab", station_name: "lab-willow", home: false, mode: "full", owners: [{ sub: "bob", name: "Name of bob", email: "bob@example.test" }, { sub: "carol", name: "Name of carol", email: "carol@example.test" }] },
+          { workspace_name: "Home", home: true, here: true, owners: [{ name: "Name of alice", email: "alice@example.test" }] },
+          { workspace_name: "Lab", home: false, owners: [{ name: "Name of bob", email: "bob@example.test" }, { name: "Name of carol", email: "carol@example.test" }] },
         ],
       },
     ]);
-
     // Regular member of Home does not receive station_memberships.
-    const carolHomeView = await view(carol, home);
-    assert.equal(carolHomeView.station_memberships, undefined);
+    assert.equal((await view(carol, home)).station_memberships, undefined);
 
-    // Demoting carol from Lab owner updates Home's station_memberships too.
-    assert.equal((await bob("PATCH", `/v1/workspaces/${lab}/members/carol`, { role: "admin" })).status, 200);
-    const afterDemote = await view(alice, home);
-    assert.deepEqual(afterDemote.station_memberships[0].workspaces[1].owners, [{ sub: "bob", name: "Name of bob", email: "bob@example.test" }]);
+    // Open sockets on both sides before making peer changes.
+    const aliceSock = await listenRaw(h, aliceTokens.access_token);
+    const bobSock = await listenRaw(h, bobTokens.access_token);
+    const carolSock = await listenRaw(h, carolTokens.access_token);
+    const daveSock = await listenRaw(h, daveTokens.access_token);
+    // Warm up told snapshot for both workspaces.
+    await aliceSock.take();
+    await bobSock.take();
+    await carolSock.take();
+    await daveSock.take();
 
-    // Renaming Lab updates Home's station_memberships too.
+    // Demoting carol in Lab from owner -> ordinary member:
+    // - Home managers (alice, dave) receive live station_memberships patch on open sockets.
+    // - Home regular member (carol) receives NO station_memberships for Home and plain refresh for Lab (role changed).
+    assert.equal((await bob("PATCH", `/v1/workspaces/${lab}/members/${carolTokens.subject}`, { role: "member" })).status, 200);
+    const aliceEv1 = await aliceSock.take();
+    const bobEv1 = await bobSock.take();
+    const carolEv1 = await carolSock.take();
+    const daveEv1 = await daveSock.take();
+    const aliceHomePatch1 = aliceEv1.find((e) => e.type === "workspace" && e.id === home);
+    assert.ok(aliceHomePatch1?.put?.station_memberships, `alice receives live peer patch on open socket: ${JSON.stringify(aliceEv1)}`);
+    assert.deepEqual(aliceHomePatch1.put.station_memberships[0].workspaces[1].owners, [{ name: "Name of bob", email: "bob@example.test" }]);
+    assert.ok(daveEv1.find((e) => e.type === "workspace" && e.id === home)?.put?.station_memberships, "home admin dave also receives live peer patch");
+    assert.ok(bobEv1.some((e) => e.type === "workspace" && e.id === lab), "lab owner bob receives lab event");
+    const carolHomeEv1 = carolEv1.find((e) => e.type === "workspace" && e.id === home);
+    assert.equal(carolHomeEv1?.put?.station_memberships, undefined, "regular member carol never receives station_memberships in Home event");
+    const carolLabEv1 = carolEv1.find((e) => e.type === "workspace" && e.id === lab);
+    assert.equal(carolLabEv1?.put?.station_memberships, undefined, "demoted member carol receives no station_memberships in Lab event");
+    assert.equal((await view(carol, lab)).station_memberships, undefined, "demoted member carol no longer sees station_memberships on Lab GET");
+
+    // Demoting dave in Home from admin -> ordinary member, then renaming Lab:
+    // - alice's open socket receives updated workspace_name in Home's station_memberships;
+    // - dave's open socket receives NO station_memberships after demotion.
+    assert.equal((await alice("PATCH", `/v1/workspaces/${home}/members/${daveTokens.subject}`, { role: "member" })).status, 200);
+    await aliceSock.take();
+    await daveSock.take();
+    assert.equal((await view(dave, home)).station_memberships, undefined);
+
     assert.equal((await bob("PATCH", `/v1/workspaces/${lab}`, { name: "Lab Prime" })).status, 200);
-    const afterRename = await view(alice, home);
-    assert.equal(afterRename.station_memberships[0].workspaces[1].workspace_name, "Lab Prime");
+    const aliceEv2 = await aliceSock.take();
+    const daveEv2 = await daveSock.take();
+    const aliceHomePatch2 = aliceEv2.find((e) => e.type === "workspace" && e.id === home);
+    assert.equal(aliceHomePatch2?.put?.station_memberships?.[0]?.workspaces?.[1]?.workspace_name, "Lab Prime");
+    const daveHomeEv2 = daveEv2.find((e) => e.type === "workspace" && e.id === home);
+    assert.equal(daveHomeEv2?.put?.station_memberships, undefined, "demoted member dave receives no station_memberships patch on open socket");
+
+    // Station presence state frame never leaks workspace_owners.
+    const sx = await connect(h, x);
+    const st = await sx.state();
+    assert.equal(st.workspace_owners, undefined);
+    assert.equal(st.workspaces[0].workspace_owners, undefined);
+  } finally {
+    await h.close();
+  }
+});
+
+test("queued manager patches in outbox never leak station_memberships after demotion or removal", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const bobTokens = await h.login("bob");
+    const daveTokens = await h.login("dave");
+    const erinTokens = await h.login("erin");
+    const alice = h.as(aliceTokens);
+    const bob = h.as(bobTokens);
+    assert.equal((await h.as(aliceTokens, "admin")("POST", "/v1/admin/users/bob/may-create", { on: true })).status, 200);
+    const home = await create(alice, "Home");
+    const lab = await create(bob, "Lab");
+    assert.equal((await alice("POST", `/v1/workspaces/${home}/members`, { role: "admin", emails: ["dave@example.test", "erin@example.test"] })).status, 200);
+    const x = await key();
+    assert.equal((await enroll(h, x, await token(alice, home, "willow"))).status, 200);
+    assert.equal((await enroll(h, x, await token(bob, lab, "lab-willow"), true)).status, 200);
+
+    const daveSock = await listenRaw(h, daveTokens.access_token);
+    const erinSock = await listenRaw(h, erinTokens.access_token);
+    await daveSock.take();
+    await erinSock.take();
+
+    // Simulate transient delivery failure to dave and erin while they are still admins of Home.
+    const dir = await h.object("DIRECTORY", "primary");
+    await dir.failTo(`account ${daveTokens.subject}`, `account ${erinTokens.subject}`);
+
+    // Peer change queues manager patches carrying Lab's station_memberships into outbox for dave and erin.
+    assert.equal((await bob("PATCH", `/v1/workspaces/${lab}`, { name: "Secret Lab" })).status, 200);
+    await h.settled();
+    assert.ok(((await dir.waiting()) as any[]).length >= 2, "patches queued in outbox while delivery fails");
+
+    // Before retry succeeds: demote dave to member, and remove erin from Home completely.
+    assert.equal((await alice("PATCH", `/v1/workspaces/${home}/members/${daveTokens.subject}`, { role: "member" })).status, 200);
+    assert.equal((await alice("DELETE", `/v1/workspaces/${home}/members/${erinTokens.subject}`)).status, 200);
+    await h.settled();
+
+    // Now delivery recovers and outbox retries.
+    await dir.failTo();
+    await dir.retry();
+    assert.deepEqual(await dir.waiting(), []);
+
+    const daveFrames = await daveSock.take();
+    const erinFrames = await erinSock.take();
+    for (const f of daveFrames) {
+      assert.equal(f.put?.station_memberships, undefined, `demoted dave must not receive queued station_memberships: ${JSON.stringify(f)}`);
+      assert.equal(JSON.stringify(f).includes("Secret Lab"), false, `demoted dave must not receive peer name from queued patch: ${JSON.stringify(f)}`);
+    }
+    for (const f of erinFrames) {
+      assert.equal(f.put?.station_memberships, undefined, `removed erin must not receive queued station_memberships: ${JSON.stringify(f)}`);
+      assert.equal(JSON.stringify(f).includes("Secret Lab"), false, `removed erin must not receive peer name from queued patch: ${JSON.stringify(f)}`);
+    }
+    assert.ok(daveFrames.some((f) => f.type === "workspace" && f.id === home), "demoted dave still gets plain refresh hint");
+    assert.ok(erinFrames.some((f) => f.type === "workspace" && f.id === home), "removed erin still gets plain refresh hint");
+  } finally {
+    await h.close();
+  }
+});
+
+test("stationMemberships handles more than 100 distinct peer workspaces without exceeding SQLite parameter limit", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const alice = h.as(aliceTokens);
+    const memberTokens = await h.login("bob");
+    const member = h.as(memberTokens);
+    const admin = h.as(aliceTokens, "admin");
+    const home = await create(alice, "Home");
+    assert.equal((await alice("POST", `/v1/workspaces/${home}/members`, { role: "member", emails: ["bob@example.test"] })).status, 200);
+    const x = await key();
+    assert.equal((await enroll(h, x, await token(alice, home, "mega-box"))).status, 200);
+
+    const carol = h.as(await h.login("carol"));
+    // Create 105 distinct peer workspaces (exceeding DO SQL's 100-parameter limit) and join the station to all of them.
+    for (let i = 0; i < 105; i++) {
+      const res = await admin("POST", "/v1/admin/workspaces", { name: `Peer-${i}`, owners: ["carol@example.test"], members: 5, stations: 5 });
+      assert.equal(res.status, 200);
+      const wsId = ((await res.json()) as any).id as string;
+      assert.equal((await enroll(h, x, await token(carol, wsId, `box-${i}`), true)).status, 200);
+    }
+
+    // Both manager and ordinary member workspace reads succeed cleanly.
+    const aliceView = await view(alice, home);
+    assert.equal(aliceView.station_memberships.length, 1);
+    assert.equal(aliceView.station_memberships[0].workspaces.length, 106);
+    assert.equal(aliceView.station_memberships[0].workspaces[0].home, true);
+    assert.equal(aliceView.station_memberships[0].workspaces[0].here, true);
+    assert.equal(aliceView.station_memberships[0].workspaces[105].owners[0].email, "carol@example.test");
+
+    const memberView = await view(member, home);
+    assert.equal(memberView.id, home);
+    assert.equal(memberView.station_memberships, undefined);
   } finally {
     await h.close();
   }

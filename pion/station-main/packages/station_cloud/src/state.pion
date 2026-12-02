@@ -53,18 +53,11 @@ pub struct RigPendingEntry {
   pub at : Int64
 }
 
-pub struct WorkspaceOwner {
-  pub sub : String
-  pub name : String
-  pub email : String
-}
-
 pub struct Joined {
   pub workspace : String
   pub workspace_name : String
   pub workspace_emoji : Option[String]
   pub workspace_icon : Option[String]
-  pub workspace_owners : Array[WorkspaceOwner]
   pub name : String
   pub peers : Array[base_codec::Json]
   pub revocations : Array[Revocation]
@@ -79,7 +72,6 @@ pub struct Membership {
   pub workspace_name : String
   pub workspace_emoji : Option[String]
   pub workspace_icon : Option[String]
-  pub workspace_owners : Array[WorkspaceOwner]
   pub name : String
   pub peers : Array[base_codec::Json]
   pub revocations : Array[Revocation]
@@ -98,7 +90,6 @@ pub struct CloudState {
   pub mut workspace_name : String
   pub mut workspace_emoji : Option[String]
   pub mut workspace_icon : Option[String]
-  pub mut workspace_owners : Array[WorkspaceOwner]
   pub mut name : String
   pub mut relay_url : String
   pub mut relay_urls : Array[String]
@@ -519,44 +510,6 @@ pub fn parse_rig_self(j : Option[base_codec::Json]) -> Option[RigSelf] {
   }
 }
 
-pub fn parse_workspace_owners(j : Option[base_codec::Json]) -> Array[WorkspaceOwner] {
-  let out : Array[WorkspaceOwner] = []
-  match j {
-    Some(base_codec::Json::Arr(xs)) => {
-      let mut i = 0
-      while i < xs.length() {
-        let item = xs[i]
-        let sub = json_str_or(base_codec::json_get(item, "sub"), "")
-        if sub != "" {
-          out.push(WorkspaceOwner::{
-            sub: sub,
-            name: json_str_or(base_codec::json_get(item, "name"), ""),
-            email: json_str_or(base_codec::json_get(item, "email"), ""),
-          })
-        }
-        i = i + 1
-      }
-    }
-    _ => ()
-  }
-  out
-}
-
-pub fn workspace_owners_to_json(xs : Array[WorkspaceOwner]) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  let mut i = 0
-  while i < xs.length() {
-    let o = xs[i]
-    out.push(base_codec::json_obj([
-      ("sub", base_codec::json_str(o.sub)),
-      ("name", base_codec::json_str(o.name)),
-      ("email", base_codec::json_str(o.email)),
-    ]))
-    i = i + 1
-  }
-  base_codec::json_arr(out)
-}
-
 pub fn parse_joined(j : Option[base_codec::Json]) -> Array[Joined] {
   let out : Array[Joined] = []
   match j {
@@ -578,7 +531,6 @@ pub fn parse_joined(j : Option[base_codec::Json]) -> Array[Joined] {
             workspace_name: json_str_or(base_codec::json_get(item, "workspace_name"), ws),
             workspace_emoji: json_nonempty_str(base_codec::json_get(item, "workspace_emoji")),
             workspace_icon: json_nonempty_str(base_codec::json_get(item, "workspace_icon")),
-            workspace_owners: parse_workspace_owners(base_codec::json_get(item, "workspace_owners")),
             name: json_str_or(base_codec::json_get(item, "name"), ""),
             peers: peers,
             revocations: parse_revocations(base_codec::json_get(item, "revocations")),
@@ -812,7 +764,6 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
     workspace_name: json_str_or(base_codec::json_obj_get(fields, "workspace_name"), ""),
     workspace_emoji: json_nonempty_str(base_codec::json_obj_get(fields, "workspace_emoji")),
     workspace_icon: json_nonempty_str(base_codec::json_obj_get(fields, "workspace_icon")),
-    workspace_owners: parse_workspace_owners(base_codec::json_obj_get(fields, "workspace_owners")),
     name: json_str_or(base_codec::json_obj_get(fields, "name"), ""),
     relay_url: json_str_or(base_codec::json_obj_get(fields, "relay_url"), ""),
     relay_urls: json_str_array(base_codec::json_obj_get(fields, "relay_urls")),
@@ -915,9 +866,6 @@ fn joined_to_json(j : Joined) -> base_codec::Json {
     Some(ic) => if ic != "" { fields.push(("workspace_icon", base_codec::json_str(ic))) }
     None => ()
   }
-  if j.workspace_owners.length() > 0 {
-    fields.push(("workspace_owners", workspace_owners_to_json(j.workspace_owners)))
-  }
   fields.push(("name", base_codec::json_str(j.name)))
   fields.push(("peers", base_codec::json_arr(j.peers)))
   fields.push(("revocations", revocations_to_json(j.revocations)))
@@ -957,9 +905,6 @@ pub fn serialize_cloud_state(s : CloudState) -> String {
   match s.workspace_icon {
     Some(ic) => if ic != "" { fields.push(("workspace_icon", base_codec::json_str(ic))) }
     None => ()
-  }
-  if s.workspace_owners.length() > 0 {
-    fields.push(("workspace_owners", workspace_owners_to_json(s.workspace_owners)))
   }
   fields.push(("name", base_codec::json_str(s.name)))
   fields.push(("relay_url", base_codec::json_str(s.relay_url)))
@@ -2645,7 +2590,6 @@ fn home_membership(s : CloudState, peers : Array[base_codec::Json]) -> Membershi
     workspace_name: s.workspace_name,
     workspace_emoji: s.workspace_emoji,
     workspace_icon: s.workspace_icon,
-    workspace_owners: s.workspace_owners,
     name: s.name,
     peers: peers,
     revocations: s.revocations,
@@ -2695,7 +2639,6 @@ fn CloudStore::joined_membership(
     workspace_name: j.workspace_name,
     workspace_emoji: j.workspace_emoji,
     workspace_icon: j.workspace_icon,
-    workspace_owners: j.workspace_owners,
     name: j.name,
     peers: peers,
     revocations: j.revocations,
@@ -3816,7 +3759,6 @@ pub fn apply_join_workspace_response(
         workspace_name: now.workspace_name,
         workspace_emoji: now.workspace_emoji,
         workspace_icon: now.workspace_icon,
-        workspace_owners: now.workspace_owners,
         name: now.name,
         peers: now.peers,
         revocations: now.revocations,
@@ -3845,7 +3787,6 @@ pub fn apply_join_workspace_response(
       now.revocations = []
       now.workspace_emoji = None
       now.workspace_icon = None
-      now.workspace_owners = []
       now.rigs = []
       now.ways = None
       now.rig = rig_self
@@ -3919,7 +3860,6 @@ pub fn apply_join_workspace_response(
         workspace_name: joined_ws_name,
         workspace_emoji: None,
         workspace_icon: None,
-        workspace_owners: [],
         name: joined_name,
         peers: [],
         revocations: [],
@@ -3938,7 +3878,6 @@ pub fn apply_join_workspace_response(
             workspace_name: ex.workspace_name,
             workspace_emoji: ex.workspace_emoji,
             workspace_icon: ex.workspace_icon,
-            workspace_owners: ex.workspace_owners,
             name: ex.name,
             peers: ex.peers,
             revocations: ex.revocations,

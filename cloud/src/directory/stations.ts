@@ -231,12 +231,7 @@ export class DirectoryStations {
     if (emoji !== undefined) this.#db.run("UPDATE station_members SET emoji = ? WHERE station = ? AND workspace = ?", emoji, station, workspace);
     if (icon !== undefined) this.#db.run("UPDATE station_members SET icon = ? WHERE station = ? AND workspace = ?", icon, station, workspace);
     const kept = this.#host.changed(workspace, false, [], null, existing?.rig === 1 ? "full" : "all");
-    if (name !== undefined) {
-      this.#host.sendState(station);
-      for (const other of this.#db.memberships(station)) {
-        if (other !== workspace) this.#host.changed(other, false, [], null, "none");
-      }
-    }
+    if (name !== undefined) this.#host.sendState(station);
     return this.#host.view(sub, workspace, kept);
   }
 

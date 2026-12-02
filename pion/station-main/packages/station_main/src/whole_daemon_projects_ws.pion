@@ -150,26 +150,14 @@ pub fn workspaces_view_json(
         Some(_) => "tasks"
         None => "full"
       }
-      let fields : Array[(String, base_codec::Json)] = [
+      arr.push(base_codec::json_obj([
         ("id", base_codec::json_str(m.workspace)),
         ("workspace", base_codec::json_str(m.workspace)),
         ("workspaceName", base_codec::json_str(m.workspace_name)),
-      ]
-      match m.workspace_emoji {
-        Some(e) => if e != "" { fields.push(("workspaceEmoji", base_codec::json_str(e))) }
-        None => ()
-      }
-      match m.workspace_icon {
-        Some(ic) => if ic != "" { fields.push(("workspaceIcon", base_codec::json_str(ic))) }
-        None => ()
-      }
-      fields.push(("name", base_codec::json_str(m.name)))
-      fields.push(("home", base_codec::json_bool(m.home)))
-      fields.push(("mode", base_codec::json_str(mode)))
-      if m.workspace_owners.length() > 0 {
-        fields.push(("owners", station_cloud::workspace_owners_to_json(m.workspace_owners)))
-      }
-      arr.push(base_codec::json_obj(fields))
+        ("name", base_codec::json_str(m.name)),
+        ("home", base_codec::json_bool(m.home)),
+        ("mode", base_codec::json_str(mode)),
+      ]))
     }
   }
   base_codec::json_obj([

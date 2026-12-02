@@ -106,16 +106,16 @@ export class DirectoryWorkspaces {
 
   /** What a workspace's view says alike to every member: `#view` but the viewer's role and lock requests, the managers'
    * parts (invitations, added, station_memberships) of it, `rigs` with none too. */
-  #alike(id: string): AlikeView | null {
+  #alike(id: string, includeManager = true): AlikeView | null {
     const w = this.#db.one("SELECT id, name, created_at, relays, ways_off, emoji, icon FROM workspaces WHERE id = ?", id);
     if (!w) return null;
     const members = this.#db.rows(`
       SELECT m.sub, COALESCE(u.email, '') AS email, COALESCE(u.name, '') AS name, COALESCE(${SHOWN_PICTURE}, '') AS picture, m.role, m.added_at
       FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace = ? ORDER BY m.added_at`, id) as unknown as MemberView[];
     const stations = this.#db.stationViews(id).map(({ workspace: _, ...station }) => station);
-    const station_memberships = this.#db.stationMemberships(id);
-    const invitations = this.#db.rows("SELECT id, role, email, created_by, expires_at FROM invitations WHERE workspace = ? AND expires_at > ? ORDER BY expires_at", id, nowSeconds()) as unknown as InvitationView[];
-    const added = this.#db.rows("SELECT email, role, added_by, added_at FROM added WHERE workspace = ? ORDER BY added_at", id) as unknown as AddedView[];
+    const station_memberships = includeManager ? this.#db.stationMemberships(id) : [];
+    const invitations = includeManager ? (this.#db.rows("SELECT id, role, email, created_by, expires_at FROM invitations WHERE workspace = ? AND expires_at > ? ORDER BY expires_at", id, nowSeconds()) as unknown as InvitationView[]) : [];
+    const added = includeManager ? (this.#db.rows("SELECT email, role, added_by, added_at FROM added WHERE workspace = ? ORDER BY added_at", id) as unknown as AddedView[]) : [];
     const ownRelays = parseRelays(w.relays);
     const waysOff = parseRelays(w.ways_off);
     return { id, name: w.name as string, ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, rigs: this.#db.rigViews(id), station_memberships, invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
@@ -451,9 +451,9 @@ export class DirectoryWorkspaces {
   /** A workspace as the caller sees it (what its changes answer with: called within them, it is not counted again). */
   view(sub: string, id: string, kept?: ChangedView | null): WorkspaceView {
     const role = this.#db.role(sub, id);
-    const { rigs, station_memberships, invitations, added, ...alike } = kept?.now ?? this.#alike(id)!;
-    const rev = kept?.rev ?? (this.#db.one("SELECT rev FROM told WHERE workspace = ?", id)?.rev as number | undefined);
     const manager = MANAGERS.includes(role);
+    const { rigs, station_memberships, invitations, added, ...alike } = kept?.now ?? this.#alike(id, manager)!;
+    const rev = kept?.rev ?? (this.#db.one("SELECT rev FROM told WHERE workspace = ?", id)?.rev as number | undefined);
     return { ...(rev !== undefined ? { rev } : {}), ...alike, role, ...(rigs.length ? { rigs } : {}), ...(manager ? { station_memberships } : {}), invitations: manager ? invitations : [], added: manager ? added : [], lock_requests: this.#host.lockRequestCount(id, sub, role) };
   }
 

@@ -222,7 +222,6 @@ fn rsec_make_cloud_state(
     workspace_name: "Example WS",
     workspace_emoji: None,
     workspace_icon: None,
-    workspace_owners: [],
     name: "self-box",
     relay_url: "https://relay.example.com",
     relay_urls: ["https://relay.example.com"],
@@ -447,7 +446,6 @@ test "non-security mode, self-id exclusion, is_rig_here exclusion, and joined un
         workspace_name: "Joined Locked WS",
         workspace_emoji: None,
         workspace_icon: None,
-        workspace_owners: [],
         name: "self-box",
         peers: [
           rsec_peer_json(self_id, "self-box"),

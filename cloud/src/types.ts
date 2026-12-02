@@ -30,16 +30,14 @@ export interface AddedView { email: string; role: Role; added_by: string; added_
  * entries' keys (members by `sub`, stations, rigs and invitations by `id`, added by `email`). */
 export interface ViewTold { set?: Record<string, unknown>; unset?: string[]; put?: Record<string, unknown[]>; gone?: Record<string, unknown[]> }
 /** An owner of a workspace, shown alongside station workspace memberships so managers know who owns each workspace. */
-export interface WorkspaceOwnerView { sub: string; name: string; email: string }
+export interface WorkspaceOwnerView { name: string; email: string }
 /** One workspace a station (full or tasks-only rig) belongs to, as managers see it in `WorkspaceView.station_memberships`. */
 export interface StationMembershipItem {
-  workspace: string;
   workspace_name: string;
   workspace_emoji?: string;
   workspace_icon?: string;
-  station_name: string;
   home: boolean;
-  mode: "full" | "tasks";
+  here?: true;
   owners: WorkspaceOwnerView[];
 }
 /** Every workspace a station of this workspace belongs to, home first (keyed by station `id` in `ViewTold`). */

@@ -175,7 +175,9 @@ pub fn stations_list_node(
           )
         "first" => sl_first_node(b, core, here, add, adding)
         "overview" => {
-          let summed = @signals.computed(fn(_) { stations_overview_summary(stations().unwrap_or([]), rigs_now.get()) })
+          let summed = @signals.computed(fn(_) {
+            stations_overview_summary(stations().unwrap_or([]), rigs_now.get(), ws_view=workspace_view(core, here()).value)
+          })
           @sf.group_node(b, fn(g) {
             @sf.link_row_node(
               g,

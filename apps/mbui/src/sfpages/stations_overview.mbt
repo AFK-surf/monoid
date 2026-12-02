@@ -4,25 +4,48 @@
 
 ///|
 /// Concise one-line summary of the workspace's stations for the Stations sidebar `概览` row and narrow list entry.
-pub fn stations_overview_summary(stations : Array[Json], rigs : Array[Json]) -> String {
+/// Counts multi-workspace stations and rigs from `ws_view.station_memberships` when available (including stations homed
+/// here and shared elsewhere, and shared rigs); falls back to `joined` on full stations for non-managers or older clouds.
+pub fn stations_overview_summary(stations : Array[Json], rigs : Array[Json], ws_view? : Json? = None) -> String {
   let total = stations.length() + rigs.length()
   if total == 0 {
     return ""
   }
   let mut online = 0
-  let mut shared = 0
+  let known : Map[String, Bool] = Map([])
   for st in stations {
     if flag(Some(st), "online") {
       online += 1
     }
-    if flag(Some(st), "joined") {
-      shared += 1
+    let id = text(Some(st), "id")
+    if id != "" {
+      known[id] = true
     }
   }
   for r in rigs {
     if flag(Some(r), "reached") {
       online += 1
     }
+    let id = text(Some(r), "id")
+    if id != "" {
+      known[id] = true
+    }
+  }
+  let mut shared = 0
+  match field(ws_view, "station_memberships") {
+    Some(Array(entries)) =>
+      for e in entries {
+        let id = text(Some(e), "id")
+        if known.contains(id) && items(Some(e), "workspaces").length() >= 2 {
+          shared += 1
+        }
+      }
+    _ =>
+      for st in stations {
+        if flag(Some(st), "joined") {
+          shared += 1
+        }
+      }
   }
   if shared > 0 {
     @sf.t("web-pages.stations.overview.summaryShared", args=[
@@ -249,6 +272,7 @@ fn ov_station_card_node(
     }
   }
   let ws_list = fn() { items(m(), "workspaces") }
+  let unavail = fn() { text(m(), "unavailable") }
   let name = fn() {
     let n = text(st(), "name")
     if n != "" { n } else { address }
@@ -261,7 +285,7 @@ fn ov_station_card_node(
     }
     parts.push(@sf.t(if online() { "web-pages.stations.overview.online" } else { "web-pages.stations.overview.offline" }))
     let n = ws_list().length()
-    if n > 0 {
+    if unavail() == "" && n > 0 {
       parts.push(@sf.t("web-pages.stations.overview.workspaceCount", args=[("n", n.to_string())]))
     } else {
       let jt = joined_text(st())
@@ -288,7 +312,10 @@ fn ov_station_card_node(
       }),
     )
     @sf.panel_rule_node(g)
-    g.show(fn() { manager() && flag(m(), "manages") && ws_list().length() > 0 }, fn(rows) {
+    g.show(fn() { manager() && flag(m(), "manages") && unavail() != "" }, fn(uv) {
+      said_row_node(uv, unavail)
+    })
+    g.show(fn() { manager() && flag(m(), "manages") && unavail() == "" && ws_list().length() > 0 }, fn(rows) {
       rows.each(fn() { ws_list().mapi(fn(i, w) { (i, w) }) }, fn(x) { x.0 }, fn(row, x) {
         let wv = fn() { Some(x.get().1) }
         row.pick(fn() { @sf.has_station_mark(text(wv(), "emoji"), text(wv(), "icon")) }, fn(r, marked) {
@@ -306,7 +333,7 @@ fn ov_station_card_node(
       })
     })
     // Fallback for non-managers (or while memberships has not loaded): show the current workspace and its owner(s).
-    g.show(fn() { !(manager() && flag(m(), "manages") && ws_list().length() > 0) }, fn(fallback) {
+    g.show(fn() { !(manager() && flag(m(), "manages") && (unavail() != "" || ws_list().length() > 0)) }, fn(fallback) {
       let cur_note = fn() {
         let parts : Array[String] = []
         let jt = joined_text(st())
@@ -344,11 +371,12 @@ fn ov_rig_card_node(
     }
   }
   let ws_list = fn() { items(m(), "workspaces") }
+  let unavail = fn() { text(m(), "unavailable") }
   let name = fn() { text(r(), "name") }
   let note = fn() {
     let parts = [@settings.rig_whose(r()), @settings.rig_state(r())]
     let n = ws_list().length()
-    if n > 0 {
+    if unavail() == "" && n > 0 {
       parts.push(@sf.t("web-pages.stations.overview.workspaceCount", args=[("n", n.to_string())]))
     }
     join(parts, " · ")
@@ -362,7 +390,10 @@ fn ov_rig_card_node(
       lead=LeadLine(fn(l) { @sf.icon_node(l, "boxes", st_row_glyph, By(fn() { @sf.theme().p.muted })) |> ignore }),
     )
     @sf.panel_rule_node(g)
-    g.show(fn() { manager() && flag(m(), "manages") && ws_list().length() > 0 }, fn(rows) {
+    g.show(fn() { manager() && flag(m(), "manages") && unavail() != "" }, fn(uv) {
+      said_row_node(uv, unavail)
+    })
+    g.show(fn() { manager() && flag(m(), "manages") && unavail() == "" && ws_list().length() > 0 }, fn(rows) {
       rows.each(fn() { ws_list().mapi(fn(i, w) { (i, w) }) }, fn(x) { x.0 }, fn(row, x) {
         let wv = fn() { Some(x.get().1) }
         row.pick(fn() { @sf.has_station_mark(text(wv(), "emoji"), text(wv(), "icon")) }, fn(row_v, marked) {
@@ -379,7 +410,7 @@ fn ov_rig_card_node(
         })
       })
     })
-    g.show(fn() { !(manager() && flag(m(), "manages") && ws_list().length() > 0) }, fn(fallback) {
+    g.show(fn() { !(manager() && flag(m(), "manages") && (unavail() != "" || ws_list().length() > 0)) }, fn(fallback) {
       let owners = fn() {
         let o = workspace_owners_from_view(ws_view())
         if o != "" { @sf.t("web-pages.stations.workspaceOwner", args=[("owner", o)]) } else { "" }

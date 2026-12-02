@@ -22,13 +22,12 @@ import { type VaultsHeld, personalVaultChains, personalVaultLock } from "./vault
 import { type Provider, providerOf } from "./provider.ts";
 
 export type Revocation = { kind: string; id: string; at: number };
-export type WorkspaceOwner = { sub: string; name: string; email: string };
 
 /// A workspace the station is in besides its home one: what it is called there, the other
 /// stations there and what that workspace takes back.
 /// `locked`: that workspace is in security mode, as the control plane says (its lock is pinned here before any of its
 /// members is taken).
-export type Joined = { workspace: string; workspace_name: string; workspace_emoji?: string; workspace_icon?: string; workspace_owners?: WorkspaceOwner[]; name: string; peers: any[]; revocations: Revocation[]; locked?: true; rigs?: Rig[]; ways?: WaysSaid; rig?: RigSelf };
+export type Joined = { workspace: string; workspace_name: string; workspace_emoji?: string; workspace_icon?: string; name: string; peers: any[]; revocations: Revocation[]; locked?: true; rigs?: Rig[]; ways?: WaysSaid; rig?: RigSelf };
 
 /// A workspace's own relays and the ways its members' devices do not take to its stations (`lan`, `tailnet`, `direct`,
 /// a relay's URL), as still.fail cloud kept them before the stations did: what a station takes as its first of them
@@ -62,7 +61,6 @@ export type CloudState = {
   workspace_name: string;
   workspace_emoji?: string;
   workspace_icon?: string;
-  workspace_owners?: WorkspaceOwner[];
   name: string;
   relay_url: string;
   /// Every relay, still.fail's (`relay_url`) first; missing from files of before there were several.
@@ -422,9 +420,6 @@ export function readState(data: string): CloudState | null {
   else delete state.workspace_emoji;
   if (typeof raw.workspace_icon === "string" && raw.workspace_icon !== "") state.workspace_icon = raw.workspace_icon;
   else delete state.workspace_icon;
-  const homeOwners = workspaceOwnersOf(raw.workspace_owners);
-  if (homeOwners.length > 0) state.workspace_owners = homeOwners;
-  else delete state.workspace_owners;
   if (raw.joined !== undefined) state.joined = joinedOf(raw.joined);
   if (raw.provider !== undefined) state.provider = providerOf(raw.provider);
   if (raw.rigs !== undefined) state.rigs = rigsOf(raw.rigs);
@@ -481,17 +476,6 @@ export function readState(data: string): CloudState | null {
 
 const HEX32 = /^[0-9a-f]{64}$/;
 
-/// The owners a file or `state` frame names for a workspace, malformed entries left out.
-export function workspaceOwnersOf(raw: unknown): WorkspaceOwner[] {
-  if (!Array.isArray(raw)) return [];
-  const text = (v: unknown) => (typeof v === "string" ? v : "");
-  return raw.flatMap((o: any) =>
-    typeof o?.sub === "string" && o.sub !== ""
-      ? [{ sub: o.sub, name: text(o.name), email: text(o.email) }]
-      : [],
-  );
-}
-
 /// The rigs a file or a `state` frame names, what is malformed in them left out.
 export function rigsOf(raw: unknown): Rig[] {
   if (!Array.isArray(raw)) return [];
@@ -521,7 +505,6 @@ function stateText(s: CloudState): string {
     origin: s.origin, station: s.station, workspace: s.workspace, workspace_name: s.workspace_name,
     ...(typeof s.workspace_emoji === "string" && s.workspace_emoji !== "" ? { workspace_emoji: s.workspace_emoji } : {}),
     ...(typeof s.workspace_icon === "string" && s.workspace_icon !== "" ? { workspace_icon: s.workspace_icon } : {}),
-    ...(s.workspace_owners !== undefined && s.workspace_owners.length > 0 ? { workspace_owners: s.workspace_owners } : {}),
     name: s.name,
     relay_url: s.relay_url, relay_urls: s.relay_urls, grant_keys: s.grant_keys, peers: s.peers, revocations: s.revocations,
   };
@@ -552,7 +535,6 @@ export function joinedOf(raw: unknown): Joined[] {
           workspace_name: typeof j.workspace_name === "string" ? j.workspace_name : j.workspace,
           ...(typeof j.workspace_emoji === "string" && j.workspace_emoji !== "" ? { workspace_emoji: j.workspace_emoji } : {}),
           ...(typeof j.workspace_icon === "string" && j.workspace_icon !== "" ? { workspace_icon: j.workspace_icon } : {}),
-          ...(workspaceOwnersOf(j.workspace_owners).length > 0 ? { workspace_owners: workspaceOwnersOf(j.workspace_owners) } : {}),
           name: typeof j.name === "string" ? j.name : "",
           peers: Array.isArray(j.peers) ? j.peers : [],
           revocations: Array.isArray(j.revocations) ? j.revocations.filter(isRevocation) : [],
@@ -1461,7 +1443,6 @@ export class Cloud {
       workspace_name: s.workspace_name,
       ...(typeof s.workspace_emoji === "string" && s.workspace_emoji !== "" ? { workspace_emoji: s.workspace_emoji } : {}),
       ...(typeof s.workspace_icon === "string" && s.workspace_icon !== "" ? { workspace_icon: s.workspace_icon } : {}),
-      ...(s.workspace_owners !== undefined && s.workspace_owners.length > 0 ? { workspace_owners: s.workspace_owners } : {}),
       name: s.name,
       peers: s.peers,
       revocations: s.revocations,
