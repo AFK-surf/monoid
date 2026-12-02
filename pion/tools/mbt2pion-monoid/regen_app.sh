@@ -1521,13 +1521,21 @@ for spec in APP_SPECS:
         shutil.copytree(native_src, os.path.join(gen_pkg, "native"))
 
     w_toml = [f'[package]\nname = "{pkg_name}"\nversion = "0.1.0"\n\n[dependencies]\nmbt_compat = {{ path = "{compat_dir}" }}']
+    # Upstream `import { ... } for "test" | "wbtest"` edges (and what only they bring in) go to `[dev-dependencies]`,
+    # which `pionc check` never loads: a generated production file reaching a test-only package fails here.
+    prod_w = set(trans_deps(key))
     seen_w = set()
+    dev_w = []
     for imp in trans_deps(key, include_tests=with_tests):
         if imp in wired_map:
             dn = "ui_effect" if imp == "ui/effect" else step1_dep_name(imp)
             if dn not in seen_w:
                 seen_w.add(dn)
-                w_toml.append(f'{dn} = {{ path = "{wired_map[imp]}" }}')
+                line = f'{dn} = {{ path = "{wired_map[imp]}" }}'
+                if imp in prod_w:
+                    w_toml.append(line)
+                else:
+                    dev_w.append(line)
     for extra_dep in spec.get("extra_wired_deps", []):
         if extra_dep == "sfapp_assets_native" and "sfapp_assets_native" not in wired_extra_pkgs:
             w_app_assets = os.path.join(wired_check_root, "sfapp_assets_native")
@@ -1542,6 +1550,9 @@ for spec in APP_SPECS:
         if extra_dep in wired_extra_pkgs and extra_dep not in seen_w:
             seen_w.add(extra_dep)
             w_toml.append(f'{extra_dep} = {{ path = "{wired_extra_pkgs[extra_dep]}" }}')
+    if dev_w:
+        w_toml.append("\n[dev-dependencies]")
+        w_toml.extend(dev_w)
     dst_toml_p = os.path.join(dst_pkg_dir, "pion.toml")
     if os.path.isfile(dst_toml_p):
         dt = open(dst_toml_p).read()

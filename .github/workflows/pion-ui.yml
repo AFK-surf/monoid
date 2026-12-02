@@ -1395,10 +1395,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      # pionc runs git through Git's MSYS `env.exe`, whose command-line globbing turns `<rev>^{commit}` into
-      # `<rev>^commit` and makes every locked git dependency look missing.
-      MSYS: noglob
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
