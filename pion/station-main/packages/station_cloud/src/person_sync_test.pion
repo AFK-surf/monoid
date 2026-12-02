@@ -841,21 +841,14 @@ test "person_sync: person_lock_retry bounded backoff (1s..60s, max 8), dedupe, f
 }
 
 fn ps_sign_tagged(seed_hex : String, tag : String, digest_hex : String) -> String {
-  let sk = match StationKey::from_seed(must_hex(seed_hex)) {
-    Ok(k) => k
-    Err(_) => panic("bad seed")
+  let msg = match station_rules_bridge::tagged_bytes(tag, digest_hex) {
+    Some(b) => b
+    None => Bytes::new(0)
   }
-  let tag_bytes = tag.to_utf8_bytes()
-  let dig_bytes = must_hex(digest_hex)
-  let msg : Array[Byte] = []
-  for i in 0..<tag_bytes.length() {
-    msg.push(tag_bytes[i])
+  match crypto::ed25519_sign(must_hex(seed_hex), msg) {
+    Ok(s) => crypto::bytes_to_hex(s)
+    Err(_) => ""
   }
-  msg.push(0.to_byte())
-  for i in 0..<dig_bytes.length() {
-    msg.push(dig_bytes[i])
-  }
-  base_codec::hex_encode(sk.sign(Bytes::from_array(msg)))
 }
 
 fn ps_make_recovery_entry(
@@ -894,34 +887,36 @@ fn ps_make_recovery_entry(
   ])
 }
 
-test "person recovery succession advances chosen() across A->B->C, concurrent B1/B2, tombstones, and stops on revoked" {
+test "person recovery succession advances chosen() across A->B->C, chainPaths, and undirected connected component" {
   let rec_seed = "9192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0"
   let rec_pub = "ed25519:" + ps_pub_of(rec_seed)
   let ws = "ws_rec"
   let t = station_rules_bridge::sha256_hex_str("stillfail-person-recovery-ws/1:alice:" + ws)
   let pub_sig = fn(gen : String) -> String {
-    let dig = station_rules_bridge::sha256_hex_str(
-      form::canonical(form::Json::Obj([
-        ("genesis", form::Json::Str(gen)),
-        ("pub", form::Json::Str(rec_pub)),
-        ("sub", form::Json::Str("alice")),
-        ("t", form::Json::Str(t)),
-        ("v", form::Json::Num(1.0)),
-      ])).unwrap(),
-    )
-    ps_sign_tagged(rec_seed, "stillfail-person-recovery-pub/1", dig)
+    let text = match form::canonical(form::Json::Obj([
+      ("genesis", form::Json::Str(gen)),
+      ("pub", form::Json::Str(rec_pub)),
+      ("sub", form::Json::Str("alice")),
+      ("t", form::Json::Str(t)),
+      ("v", form::Json::Num(1.0)),
+    ])) {
+      Ok(s) => s
+      Err(_) => ""
+    }
+    ps_sign_tagged(rec_seed, "stillfail-person-recovery-pub/1", station_rules_bridge::sha256_hex_str(text))
   }
   let suc_sig = fn(prev_root : String, new_root : String) -> String {
-    let dig = station_rules_bridge::sha256_hex_str(
-      form::canonical(form::Json::Obj([
-        ("genesis", form::Json::Str(new_root)),
-        ("root", form::Json::Str(prev_root)),
-        ("sub", form::Json::Str("alice")),
-        ("t", form::Json::Str(t)),
-        ("v", form::Json::Num(1.0)),
-      ])).unwrap(),
-    )
-    ps_sign_tagged(rec_seed, "stillfail-person-succeed/1", dig)
+    let text = match form::canonical(form::Json::Obj([
+      ("genesis", form::Json::Str(new_root)),
+      ("root", form::Json::Str(prev_root)),
+      ("sub", form::Json::Str("alice")),
+      ("t", form::Json::Str(t)),
+      ("v", form::Json::Num(1.0)),
+    ])) {
+      Ok(s) => s
+      Err(_) => ""
+    }
+    ps_sign_tagged(rec_seed, "stillfail-person-succeed/1", station_rules_bridge::sha256_hex_str(text))
   }
 
   let e_a0 = ps_make_genesis("alice", ps_dev1_seed, 1000.0, "old-mac")
@@ -936,14 +931,14 @@ test "person recovery succession advances chosen() across A->B->C, concurrent B1
   let e_b1 = ps_make_recovery_entry(
     "alice", ps_dev2_seed, 1.0, g_b, 2010.0, "new-mac",
     Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(pub_sig(g_b)))])),
-    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(g_a)), ("sig", form::Json::Str(suc_sig(g_a, g_b)))])]))])),
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(g_a)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(suc_sig(g_a, g_b)))])]))])),
   )
   let e_c0 = ps_make_genesis("alice", ps_dev3_seed, 3000.0, "third-mac")
   let g_c = hash_of_entry(e_c0)
   let e_c1 = ps_make_recovery_entry(
     "alice", ps_dev3_seed, 1.0, g_c, 3010.0, "third-mac",
     Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(pub_sig(g_c)))])),
-    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(g_b)), ("sig", form::Json::Str(suc_sig(g_b, g_c)))])]))])),
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(g_b)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(suc_sig(g_b, g_c)))])]))])),
   )
   let sk_a = "ed25519:" + ps_pub_of(ps_dev1_seed)
   let sk_b = "ed25519:" + ps_pub_of(ps_dev2_seed)
@@ -975,7 +970,7 @@ test "person recovery succession advances chosen() across A->B->C, concurrent B1
   assert_true(personal_vault_lock(ws, src_ab).persons.get("alice") == Some(g_b))
   assert_true(personal_own_vault_chains(src_ab, "alice").length() == 2)
 
-  // 3. A -> B -> C advances to C even if A & B have vaults/tombstones and C has none yet.
+  // 3. A -> B -> C advances to C even if A & B have vaults/tombstones and C has none yet, and exposes [B, A] in chain_paths.
   let src_abc = PersonalLockSources::{
     chains: [(g_a, [e_a0, e_a1]), (g_b, [e_b0, e_b1]), (g_c, [e_c0, e_c1])],
     member_emails: members,
@@ -988,20 +983,62 @@ test "person recovery succession advances chosen() across A->B->C, concurrent B1
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   assert_true(personal_vault_lock(ws, src_abc).persons.get("alice") == Some(g_c))
+  let paths_abc = personal_vault_chain_paths(ws, src_abc)
+  match paths_abc.get("alice") {
+    Some(arr) => assert_true(arr.length() == 2)
+    None => assert_true(false)
+  }
 
-  // 4. Revoking recovery_pub on A breaks the A -> B edge so chosen() stays on A.
-  let e_a2_rev = ps_make_recovery_entry(
-    "alice", ps_dev1_seed, 2.0, hash_of_entry(e_a1), 1020.0, "old-mac",
-    Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str("revoked"))])),
-    None,
+  // 4. Undirected connected component: A -> C, B -> C, B -> D -> E picks E from BOTH base A and base B.
+  let s4 = "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60"
+  let s5 = "5152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f70"
+  let n_a0 = ps_make_genesis("alice", ps_dev1_seed, 1000.0, "nA")
+  let ga = hash_of_entry(n_a0)
+  let n_a1 = ps_make_recovery_entry("alice", ps_dev1_seed, 1.0, ga, 1010.0, "nA", Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(pub_sig(ga)))])), None)
+  let n_b0 = ps_make_genesis("alice", ps_dev2_seed, 1100.0, "nB")
+  let gb = hash_of_entry(n_b0)
+  let n_b1 = ps_make_recovery_entry("alice", ps_dev2_seed, 1.0, gb, 1110.0, "nB", Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(pub_sig(gb)))])), None)
+  let n_c0 = ps_make_genesis("alice", ps_dev3_seed, 1200.0, "nC")
+  let gc = hash_of_entry(n_c0)
+  let n_c1 = ps_make_recovery_entry(
+    "alice", ps_dev3_seed, 1.0, gc, 1210.0, "nC",
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(pub_sig(gc)))])),
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([
+      form::Json::Obj([("root", form::Json::Str(ga)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(suc_sig(ga, gc)))]),
+      form::Json::Obj([("root", form::Json::Str(gb)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(suc_sig(gb, gc)))]),
+    ]))])),
   )
-  let src_rev = PersonalLockSources::{
-    chains: [(g_a, [e_a0, e_a1, e_a2_rev]), (g_b, [e_b0, e_b1])],
+  let n_d0 = ps_make_genesis("alice", s4, 1300.0, "nD")
+  let gd = hash_of_entry(n_d0)
+  let n_d1 = ps_make_recovery_entry(
+    "alice", s4, 1.0, gd, 1310.0, "nD",
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(pub_sig(gd)))])),
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(gb)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(suc_sig(gb, gd)))])]))])),
+  )
+  let n_e0 = ps_make_genesis("alice", s5, 1400.0, "nE")
+  let ge = hash_of_entry(n_e0)
+  let n_e1 = ps_make_recovery_entry(
+    "alice", s5, 1.0, ge, 1410.0, "nE",
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(pub_sig(ge)))])),
+    Some(form::Json::Obj([("t", form::Json::Str(t)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(gd)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(suc_sig(gd, ge)))])]))])),
+  )
+  let comp_chains = [(ga, [n_a0, n_a1]), (gb, [n_b0, n_b1]), (gc, [n_c0, n_c1]), (gd, [n_d0, n_d1]), (ge, [n_e0, n_e1])]
+  let src_from_a = PersonalLockSources::{
+    chains: comp_chains,
     member_emails: members,
     member_roles: roles,
     vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"] }],
     boxes: [],
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
-  assert_true(personal_vault_lock(ws, src_rev).persons.get("alice") == Some(g_a))
+  let src_from_b = PersonalLockSources::{
+    chains: comp_chains,
+    member_emails: members,
+    member_roles: roles,
+    vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_b, members: ["alice"] }],
+    boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  assert_true(personal_vault_lock(ws, src_from_a).persons.get("alice") == Some(ge))
+  assert_true(personal_vault_lock(ws, src_from_b).persons.get("alice") == Some(ge))
 }

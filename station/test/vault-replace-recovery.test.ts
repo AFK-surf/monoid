@@ -1,9 +1,9 @@
 // Node station unit & route tests for per-workspace 24-word recovery root succession on `person:<sub>`:
-// - Confluent `chosen()` graph advancement (`A -> B`, `A -> B -> C`, concurrent `A -> B1`/`A -> B2`, tombstones,
-//   unrelated fake root isolation, high-epoch vault on retired root ignored, revoked `recovery_pub` stops succession).
-// - `GET /vault/boxes` `ownChains` outside safe mode.
-// - `PUT /vault/vaults?copy=1` winning-root same-`seq` sibling convergence (concurrent dual-station recovery) and
-//   ordinary post-convergence writes under the winning root.
+// - Confluent undirected connected-component `chosen()` advancement (`A -> B -> C`, `A -> C, B -> C, B -> D -> E`,
+//   concurrent `A -> B1`/`A -> B2`, multi-key same workspace, tombstones, unrelated root isolation, unsigned "revoked" rejected).
+// - `GET /vault/boxes` `ownChains` and `chainPaths` outside safe mode.
+// - `PUT /vault/vaults?copy=1` and `PUT /vault/items?copy=1` winning-root convergence (including higher-seq/version
+//   losing branch and equal-version item tie-break) without allowing rollback of a removed device on the current root.
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign as edSign } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -14,13 +14,14 @@ import {
   PERSON_RECOVERY_PUB_TAG,
   PERSON_RECOVERY_SUCCEED_TAG,
   entryHash,
+  personFold,
   personRecoveryPubDigest,
   personRecoverySucceedDigest,
   recoveryWsTag,
   signedBytes as lockSignedBytes,
 } from "../../shared/lock.ts";
-import { type VaultsHeld, personalOwnVaultChains, personalVaultChains, personalVaultLock } from "../src/cloud/vault-lock.ts";
-import { type BoxCert, TAG, type Vault, certOk, signedBytes } from "../src/vault/crypto.ts";
+import { type VaultsHeld, personalOwnVaultChains, personalVaultChainPaths, personalVaultChains, personalVaultLock } from "../src/cloud/vault-lock.ts";
+import { type BoxCert, type Item, TAG, type Vault, certOk, signedBytes } from "../src/vault/crypto.ts";
 import { VaultStore } from "../src/vault/store.ts";
 import { routes as vaultRoutes } from "../src/api/routes/vault.ts";
 import type { Viewer } from "../src/mesh/credential.ts";
@@ -76,8 +77,10 @@ function makeStationFixture(ws: string, sub: string) {
   };
   const ownerObj = {};
   const lockFn = (w: string): LockState => personalVaultLock(ownerObj, w, sources, held);
+  const chainsFn = (w: string) => personalVaultChains(w, sources, held);
   const ownChainsFn = (w: string, s: string) => personalOwnVaultChains(w, sources, s);
-  const routes = vaultRoutes({ vaults: store, lock: lockFn, ownChains: ownChainsFn });
+  const chainPathsFn = (w: string) => personalVaultChainPaths(w, sources, held);
+  const routes = vaultRoutes({ vaults: store, lock: lockFn, chains: chainsFn, ownChains: ownChainsFn, chainPaths: chainPathsFn });
   const callRoute = async (method: string, path: string, viewer: Viewer, body?: unknown) => {
     const url = new URL(`http://local${path}`);
     const route = routes.find((rt) => rt.method === method && rt.pattern.test(url.pathname));
@@ -109,11 +112,12 @@ function makeStationFixture(ws: string, sub: string) {
       return c && c.length > 0 ? entryHash(c[0]!) : undefined;
     },
     ownChains: () => ownChainsFn(ws, sub),
+    chainPaths: () => chainPathsFn(ws),
     callRoute,
   };
 }
 
-test("chosen() advances A -> B -> C regardless of retired-root high-epoch vaults/tombstones, ignores unrelated roots, and stops when revoked", () => {
+test("chosen() advances A -> B -> C, supports multiple recovery keys per workspace, rejects unsigned revoked, and converges on undirected connected components", async () => {
   const ws = "ws_suc";
   const sub = "alice";
   const t = recoveryWsTag(sub, ws);
@@ -122,6 +126,7 @@ test("chosen() advances A -> B -> C regardless of retired-root high-epoch vaults
   const dC = makeEdKey();
   const dOther = makeEdKey();
   const rec = makeEdKey();
+  const rec2 = makeEdKey();
   const otherRec = makeEdKey();
   const baseA = makeEdKey().hex;
   const baseB = makeEdKey().hex;
@@ -134,6 +139,11 @@ test("chosen() advances A -> B -> C regardless of retired-root high-epoch vaults
     v: 1, ws: `person:${sub}`, seq: 1, prev: rootA, at: 1010, kind: "device",
     body: { key: dA.id, id: baseA, label: "A", sign_key: dA.id, recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootA, rec.id)) } },
   }, dA);
+  // Second distinct 24-word recovery key for another personal vault in the same workspace.
+  const a2 = makePersonEntry({
+    v: 1, ws: `person:${sub}`, seq: 2, prev: entryHash(a1), at: 1015, kind: "device",
+    body: { key: dA.id, id: baseA, label: "A", sign_key: dA.id, recovery_pub: { t, pub: rec2.id, sig: signTagged(rec2, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootA, rec2.id)) } },
+  }, dA);
 
   const gB = makePersonEntry({ v: 1, ws: `person:${sub}`, seq: 0, prev: null, at: 2000, kind: "genesis", body: { sub, device: { key: dB.id, id: baseB, label: "B", sign_key: dB.id } } }, dB);
   const rootB = entryHash(gB);
@@ -142,7 +152,7 @@ test("chosen() advances A -> B -> C regardless of retired-root high-epoch vaults
     body: {
       key: dB.id, id: baseB, label: "B", sign_key: dB.id,
       recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootB, rec.id)) },
-      recovery_succeeds: { t, roots: [{ root: rootA, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB)) }] },
+      recovery_succeeds: { t, roots: [{ root: rootA, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB)) }] },
     },
   }, dB);
 
@@ -153,7 +163,7 @@ test("chosen() advances A -> B -> C regardless of retired-root high-epoch vaults
     body: {
       key: dC.id, id: baseC, label: "C", sign_key: dC.id,
       recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootC, rec.id)) },
-      recovery_succeeds: { t, roots: [{ root: rootB, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootB, rootC)) }] },
+      recovery_succeeds: { t, roots: [{ root: rootB, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootB, rootC)) }] },
     },
   }, dC);
 
@@ -165,7 +175,7 @@ test("chosen() advances A -> B -> C regardless of retired-root high-epoch vaults
   }, dOther);
 
   const st = makeStationFixture(ws, sub);
-  st.addChain([gA, a1]);
+  st.addChain([gA, a1, a2]);
   st.addChain([gOther, o1]);
 
   // High-epoch vault + tombstone on A must NOT keep chosen() on A once B succeeds A, nor let unrelated rootOther win.
@@ -182,6 +192,7 @@ test("chosen() advances A -> B -> C regardless of retired-root high-epoch vaults
   st.store.putVault(tombA);
 
   assert.equal(st.chosenRoot(), rootA, "before B arrives, A owns existing vaults and ignores unrelated newer rootOther");
+  assert.deepEqual(personFold([gA, a1, a2], sub).recovery_pubs?.[t], [rec.id, rec2.id], "A pins two distinct recovery keys under tag t");
 
   st.addChain([gB, b1]);
   assert.equal(st.chosenRoot(), rootB, "once B succeeds A, chosen() switches to B despite high-epoch vault/tombstone on A");
@@ -189,17 +200,52 @@ test("chosen() advances A -> B -> C regardless of retired-root high-epoch vaults
 
   st.addChain([gC, c1]);
   assert.equal(st.chosenRoot(), rootC, "A -> B -> C advances chosen() to C even with 0 vaults on C");
+  const viewerC: Viewer = { sub, email: `${sub}@example.com`, name: sub, role: "owner", workspace: ws, device: baseC };
+  const boxesRes = await st.callRoute("GET", "/vault/boxes", viewerC);
+  assert.equal(boxesRes.status, 200);
+  assert.equal(boxesRes.body.ownChains.length, 4, "GET /vault/boxes includes all ownChains");
+  assert.equal(boxesRes.body.chainPaths[sub].length, 2, "GET /vault/boxes includes intermediate chainPaths [B, A] for multi-hop teammates");
 
-  // Revoking recovery_pub on A halts succession when only [A(revoked), B] are present and vaults live on A.
-  const stRev = makeStationFixture(ws, sub);
-  const a2Rev = makePersonEntry({
-    v: 1, ws: `person:${sub}`, seq: 2, prev: entryHash(a1), at: 1020, kind: "device",
+  // Unsigned "revoked" entry is rejected by personFold (old device cannot break or revert succession).
+  const a3Rev = makePersonEntry({
+    v: 1, ws: `person:${sub}`, seq: 3, prev: entryHash(a2), at: 1020, kind: "device",
     body: { key: dA.id, id: baseA, label: "A", sign_key: dA.id, recovery_pub: { t, pub: "revoked" } },
   }, dA);
-  stRev.addChain([gA, a1, a2Rev]);
-  stRev.addChain([gB, b1]);
-  stRev.store.putVault(junkHighEpoch);
-  assert.equal(stRev.chosenRoot(), rootA, "revoked recovery_pub on A prevents B from succeeding A");
+  assert.throws(() => personFold([gA, a1, a2, a3Rev], sub), "unsigned revoked recovery_pub is rejected");
+
+  // Undirected connected-component confluence: A -> C, B -> C, B -> D, D -> E must pick E from BOTH base A and base B.
+  const d1 = makeEdKey(), d2 = makeEdKey(), d3 = makeEdKey(), d4 = makeEdKey(), d5 = makeEdKey();
+  const b1Id = makeEdKey().hex, b2Id = makeEdKey().hex, b3Id = makeEdKey().hex, b4Id = makeEdKey().hex, b5Id = makeEdKey().hex;
+  const mkNode = (d: ReturnType<typeof makeEdKey>, id: string, label: string, at: number, preds: string[]) => {
+    const g = makePersonEntry({ v: 1, ws: `person:${sub}`, seq: 0, prev: null, at, kind: "genesis", body: { sub, device: { key: d.id, id, label, sign_key: d.id } } }, d);
+    const root = entryHash(g);
+    const e1 = makePersonEntry({
+      v: 1, ws: `person:${sub}`, seq: 1, prev: root, at: at + 10, kind: "device",
+      body: {
+        key: d.id, id, label, sign_key: d.id,
+        recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, root, rec.id)) },
+        ...(preds.length > 0 ? { recovery_succeeds: { t, roots: preds.map((p) => ({ root: p, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, p, root)) })) } } : {}),
+      },
+    }, d);
+    return { root, chain: [g, e1] };
+  };
+  const nA = mkNode(d1, b1Id, "nA", 1000, []);
+  const nB = mkNode(d2, b2Id, "nB", 1100, []);
+  const nC = mkNode(d3, b3Id, "nC", 1200, [nA.root, nB.root]);
+  const nD = mkNode(d4, b4Id, "nD", 1300, [nB.root]);
+  const nE = mkNode(d5, b5Id, "nE", 1400, [nD.root]);
+  const certNA: BoxCert = signRecord({ v: 1 as const, ws, device: b1Id, box: `x25519:${makeEdKey().hex}`, at: 1000 }, TAG.box, d1);
+  const certNB: BoxCert = signRecord({ v: 1 as const, ws, device: b2Id, box: `x25519:${makeEdKey().hex}`, at: 1100 }, TAG.box, d2);
+  const vNA: Vault = signRecord({ v: 1 as const, ws, id: "v_01HZZZZZZZZZZZZZZZZZZZZZ11", seq: 0, owner: sub, name: "A", members: [sub], epoch: 0, keys: [{ cert: certNA, wrapped: "A".repeat(80) }], at: 1000 }, TAG.vault, d1);
+  const vNB: Vault = signRecord({ v: 1 as const, ws, id: "v_01HZZZZZZZZZZZZZZZZZZZZZ12", seq: 0, owner: sub, name: "B", members: [sub], epoch: 0, keys: [{ cert: certNB, wrapped: "B".repeat(80) }], at: 1100 }, TAG.vault, d2);
+
+  const stFromA = makeStationFixture(ws, sub);
+  const stFromB = makeStationFixture(ws, sub);
+  for (const n of [nA, nB, nC, nD, nE]) { stFromA.addChain(n.chain); stFromB.addChain(n.chain); }
+  stFromA.store.putVault(vNA);
+  stFromB.store.putVault(vNB);
+  assert.equal(stFromA.chosenRoot(), nE.root, "connected component from base A picks E");
+  assert.equal(stFromB.chosenRoot(), nE.root, "connected component from base B picks E");
 });
 
 test("concurrent dual-station recovery (A -> B1 and A -> B2) converges deterministically across stations via ?copy=1 and allows ordinary writes", async () => {
@@ -228,7 +274,7 @@ test("concurrent dual-station recovery (A -> B1 and A -> B2) converges determini
     body: {
       key: dB1.id, id: baseB1, label: "B1", sign_key: dB1.id,
       recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootB1, rec.id)) },
-      recovery_succeeds: { t, roots: [{ root: rootA, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB1)) }] },
+      recovery_succeeds: { t, roots: [{ root: rootA, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB1)) }] },
     },
   }, dB1);
 
@@ -239,7 +285,7 @@ test("concurrent dual-station recovery (A -> B1 and A -> B2) converges determini
     body: {
       key: dB2.id, id: baseB2, label: "B2", sign_key: dB2.id,
       recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, t, rootB2, rec.id)) },
-      recovery_succeeds: { t, roots: [{ root: rootA, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB2)) }] },
+      recovery_succeeds: { t, roots: [{ root: rootA, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(sub, t, rootA, rootB2)) }] },
     },
   }, dB2);
 
@@ -263,18 +309,31 @@ test("concurrent dual-station recovery (A -> B1 and A -> B2) converges determini
   const viewerB1: Viewer = { sub, email: `${sub}@example.com`, name: sub, role: "owner", workspace: ws, device: baseB1 };
   const viewerB2: Viewer = { sub, email: `${sub}@example.com`, name: sub, role: "owner", workspace: ws, device: baseB2 };
 
-  // Partition: st1 gets B1 + v1B1; st2 gets B2 + v1B2.
+  // Partition: st1 gets B1 + v1B1 AND an extra metadata edit v2B1 (seq=2) + item writes (version=1 & version=2);
+  // st2 gets B2 + v1B2 (seq=1) + item write (version=1).
   const st1 = makeStationFixture(ws, sub);
   const st2 = makeStationFixture(ws, sub);
   st1.addChain([gA, a1]);
   st1.store.putVault(v0);
   st1.addChain([gB1, b1e1]);
   assert.equal((await st1.callRoute("PUT", "/vault/vaults", viewerB1, v1B1)).status, 200);
+  const v2B1: Vault = signRecord({
+    v: 1 as const, ws, id: vid, seq: 2, owner: sub, name: "Losing Branch Edit",
+    members: [sub], epoch: 1, keys: [{ cert: certB1, wrapped: "B".repeat(80) }], recovery: "R".repeat(80), at: 2050,
+  }, TAG.vault, dB1);
+  assert.equal((await st1.callRoute("PUT", "/vault/vaults", viewerB1, v2B1)).status, 200);
+  const itemId = "i_01HZZZZZZZZZZZZZZZZZZZZZ01";
+  const it1B1: Item = signRecord({ v: 1 as const, ws, vault: vid, id: itemId, version: 0, epoch: 1, ct: "Z".repeat(90), at: 2030 }, TAG.item, dB1);
+  const it2B1: Item = signRecord({ v: 1 as const, ws, vault: vid, id: itemId, version: 1, epoch: 1, ct: "Z".repeat(90), at: 2040 }, TAG.item, dB1);
+  assert.equal((await st1.callRoute("PUT", "/vault/items", viewerB1, it1B1)).status, 200);
+  assert.equal((await st1.callRoute("PUT", "/vault/items", viewerB1, it2B1)).status, 200);
 
   st2.addChain([gA, a1]);
   st2.store.putVault(v0);
   st2.addChain([gB2, b2e1]);
   assert.equal((await st2.callRoute("PUT", "/vault/vaults", viewerB2, v1B2)).status, 200);
+  const it1B2: Item = signRecord({ v: 1 as const, ws, vault: vid, id: itemId, version: 0, epoch: 1, ct: "A".repeat(90), at: 2130 }, TAG.item, dB2);
+  assert.equal((await st2.callRoute("PUT", "/vault/items", viewerB2, it1B2)).status, 200);
 
   // Heal: exchange chains; BOTH stations deterministically pick B2 (newer succeedAt 2110 > 2010).
   st1.addChain([gB2, b2e1]);
@@ -282,14 +341,23 @@ test("concurrent dual-station recovery (A -> B1 and A -> B2) converges determini
   assert.equal(st1.chosenRoot(), rootB2, "st1 converges on winning root B2");
   assert.equal(st2.chosenRoot(), rootB2, "st2 converges on winning root B2");
 
-  // Bidirectional ?copy=1: B2's same-seq v1B2 supersedes B1's v1B1 on st1, while B1's v1B1 does NOT overwrite v1B2 on st2.
+  // Bidirectional ?copy=1: B2's seq=1 v1B2 supersedes B1's higher-seq seq=2 v2B1 on st1, AND B2's version=0 it1B2
+  // supersedes B1's higher-version version=1 it2B1 (and equal-version tie-break), while B1 cannot overwrite st2.
   const copyToSt1 = await st1.callRoute("PUT", "/vault/vaults?copy=1", viewerB2, v1B2);
   assert.equal(copyToSt1.status, 200);
-  assert.equal(copyToSt1.body.vault.sig.key, dB2.id, "st1 replaced loser-root sibling v1B1 with winning-root v1B2");
+  assert.equal(copyToSt1.body.vault.sig.key, dB2.id, "st1 replaced losing-root higher-seq v2B1 with winning-root v1B2");
 
-  const copyToSt2 = await st2.callRoute("PUT", "/vault/vaults?copy=1", viewerB2, v1B1);
-  assert.equal(copyToSt2.status, 200);
-  assert.equal(copyToSt2.body.vault.sig.key, dB2.id, "st2 kept winning-root v1B2");
+  const copyItemToSt1 = await st1.callRoute("PUT", "/vault/items?copy=1", viewerB2, it1B2);
+  assert.equal(copyItemToSt1.status, 200);
+  assert.equal(copyItemToSt1.body.item.sig.key, dB2.id, "st1 replaced losing-root higher-version it2B1 with winning-root it1B2");
+
+  const copyToSt2 = await st2.callRoute("PUT", "/vault/vaults?copy=1", viewerB2, v2B1);
+  assert.equal(copyToSt2.status, 400, "st2 rejects losing-root vault copy");
+  assert.equal(st2.store.vault(ws, vid)?.sig.key, dB2.id, "st2 kept winning-root v1B2");
+
+  const copyItemToSt2 = await st2.callRoute("PUT", "/vault/items?copy=1", viewerB2, it2B1);
+  assert.equal(copyItemToSt2.status, 400, "st2 rejects losing-root item copy");
+  assert.equal(st2.store.items(ws, vid)[0]?.sig.key, dB2.id, "st2 kept winning-root it1B2");
 
   // Ordinary seq=2 write under winning root B2 now succeeds on BOTH st1 and st2!
   const v2B2: Vault = signRecord({

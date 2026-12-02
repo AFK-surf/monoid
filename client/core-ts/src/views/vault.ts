@@ -150,8 +150,8 @@ function isReplaceRecoveryCandidate(
     try {
       const folded = timed("vault.personal", () => rules.person_fold_js(chain, whoSub, personCrypto)) as J;
       if (!isObject(folded) || "error" in folded) continue;
-      const rpub = isObject(folded.recovery_pubs) ? folded.recovery_pubs[wsTag] : undefined;
-      if (typeof rpub !== "string" || !rpub.startsWith("ed25519:")) continue;
+      const rpubs = isObject(folded.recovery_pubs) ? folded.recovery_pubs[wsTag] : undefined;
+      if (!Array.isArray(rpubs) || !rpubs.some((p) => typeof p === "string" && p.startsWith("ed25519:"))) continue;
       const devs = Array.isArray(folded.devices) ? (folded.devices as { sign_key?: string; sign_keys?: string[] }[]) : [];
       if (devs.some((d) => d.sign_key === sigKey || (Array.isArray(d.sign_keys) && d.sign_keys.includes(sigKey)))) {
         return true;
@@ -256,7 +256,8 @@ function mergeOwnStationChains(
     for (const r of keys) {
       try {
         const folded = timed("vault.personal", () => rules.person_fold_js(next[r]!, ownerSub, personCrypto)) as J;
-        if (isObject(folded) && isObject(folded.recovery_pubs) && typeof folded.recovery_pubs[wsTag] === "string") keepRoots.add(r);
+        const rpubs = isObject(folded) && isObject(folded.recovery_pubs) ? folded.recovery_pubs[wsTag] : undefined;
+        if (Array.isArray(rpubs) && rpubs.length > 0) keepRoots.add(r);
       } catch {
         // ignore
       }
@@ -284,6 +285,77 @@ function currentPersonalRoot(inner: Inner, ws: string, sub: string): string | nu
   if (safeMode(inner, ws) || typeof inner.adb.personal().pinnedOf !== "function") return null;
   const pinned = inner.adb.personal().pinnedOf(sub);
   return pinned.length > 0 ? entryHash(pinned[0]!) : null;
+}
+
+/// Durably queue (if `entry` is supplied) and opportunistically flush public 24-word `recovery_pub` attestations onto
+/// `person:<sub>` via Cloud CAS (`personal.recordRecovery`). Keeps entries persisted in `Held.pendingPersonRecovery`
+/// until confirmed in `personal.chain(sub)?.recoveryPubs`, so a transient Cloud failure during `vault.setup` or
+/// `revealPendingRecovery` is cleanly retried on the next foreground action without retaining secret entropy.
+function queueAndFlushPersonRecovery(
+  inner: Inner,
+  ws: string,
+  sub: string,
+  entry?: { wsTag: string; root: string; pub: string; sig: string },
+): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    if (safeMode(inner, ws) || !able(inner)) return;
+    if (entry !== undefined) {
+      change(inner, ws, (h) => {
+        const list = h.pendingPersonRecovery ?? [];
+        if (!list.some((x) => x.wsTag === entry.wsTag && x.root === entry.root && x.pub === entry.pub)) {
+          h.pendingPersonRecovery = [...list, entry].slice(-8);
+        }
+      });
+    }
+    const personal = inner.adb.personal();
+    if (typeof personal.recordRecovery !== "function") return;
+    const myRoot = currentPersonalRoot(inner, ws, sub);
+    if (myRoot === null) return;
+    const snap = held(inner, ws).pendingPersonRecovery;
+    if (!snap || snap.length === 0) return;
+    const remaining: { wsTag: string; root: string; pub: string; sig: string }[] = [];
+    let pushed = false;
+    for (const item of snap) {
+      if (item.root !== myRoot) continue;
+      const curPubs = personal.chain(sub)?.recoveryPubs?.[item.wsTag] ?? [];
+      if (curPubs.includes(item.pub) || curPubs.length >= 4) continue;
+      const res = yield* Effect.result(
+        personal.recordRecovery(sub, t("core-misc.vault.reason.turnOn"), {
+          wsTag: item.wsTag,
+          pub: item.pub,
+          sig: item.sig,
+        }),
+      );
+      if (res._tag === "Success") {
+        pushed = true;
+        const afterPubs = personal.chain(sub)?.recoveryPubs?.[item.wsTag] ?? [];
+        if (!afterPubs.includes(item.pub)) remaining.push(item);
+      } else if (res.failure.code !== "personal_recovery_conflict") {
+        remaining.push(item);
+      }
+    }
+    if (pushed) {
+      if (typeof personal.deliverNow === "function") {
+        yield* Effect.ignore(personal.deliverNow(sub), { log: "Unhandled", message: "personal lock recovery_pub deliver" });
+      }
+      if (typeof personal.pushPinnedNow === "function") {
+        yield* Effect.ignore(personal.pushPinnedNow(sub), { log: "Unhandled", message: "personal lock recovery_pub push" });
+      }
+    }
+    change(inner, ws, (h) => {
+      const cur = h.pendingPersonRecovery ?? [];
+      const curRootNow = currentPersonalRoot(inner, ws, sub);
+      const keep = cur.filter((x) => {
+        if (curRootNow !== null && x.root !== curRootNow) return false;
+        const pubs = personal.chain(sub)?.recoveryPubs?.[x.wsTag] ?? [];
+        if (pubs.includes(x.pub) || pubs.length >= 4) return false;
+        const wasProcessed = snap.some((s) => s.wsTag === x.wsTag && s.root === x.root && s.pub === x.pub);
+        return !wasProcessed || remaining.some((r) => r.wsTag === x.wsTag && r.root === x.root && r.pub === x.pub);
+      });
+      if (keep.length === 0) delete h.pendingPersonRecovery;
+      else h.pendingPersonRecovery = keep;
+    });
+  });
 }
 
 /// How long a vault's key stays unsealed in memory after it was last unsealed.
@@ -585,8 +657,11 @@ type Held = {
   /// after verifying the prior root chain (`vaultId -> itemId -> itemVersion`), kept so `hasUnfinishedReanchor` does
   /// not re-prompt forever on corrupt items.
   unrecoverableReanchor?: Record<string, Record<string, number>>;
-  /// Personal vaults whose re-anchor item scan saw a reachable secondary station read error and must remain retryable.
+  /// Personal vaults whose re-anchor item scan saw a reachable secondary station read error or missing history and must remain retryable.
   incompleteReanchor?: Record<string, boolean>;
+  /// Public (zero-secret) 24-word `recovery_pub` attestations queued for Cloud CAS pinning on `person:<sub>` so a
+  /// transient Cloud outage during `vault.setup` or `revealPendingRecovery` is retried durably on the next foreground action.
+  pendingPersonRecovery?: { wsTag: string; root: string; pub: string; sig: string }[];
   /// Cross-workspace personal secret uses recorded on each station of this workspace (by station id).
   crossUses?: Record<string, CrossUse[]>;
   /// Explicit per-vault key asks (`vaultId -> device -> KeyAsk`), decoupled from `BoxCert` so automatic certificate
@@ -606,7 +681,17 @@ type Held = {
 
 /// A vault's version a station holds, and its items' versions; the signatures of those (`sig`, `sigs`): which of two of
 /// one number it holds (written on two stations at once), so the one every station keeps is brought where it is not.
-type Holding = { seq: number; items: Record<string, number>; sig?: string; sigs?: Record<string, string> };
+type Holding = {
+  seq: number;
+  items: Record<string, number>;
+  sig?: string;
+  sigs?: Record<string, string>;
+  /// True when the station's currently stored vault failed local `fit.vault` (e.g. a losing recovery branch) so
+  /// `spread` replicates our winning-root copy even when the losing branch has a higher `seq`.
+  untrusted?: true;
+  /// Items on this station that failed local `fit.item` so `spread` replicates our winning-root copies even at higher `version`.
+  untrustedItems?: Record<string, true>;
+};
 
 /// An item of the plain library as a station lists it (vault/plain.ts `shown`), and where it is.
 type PlainRow = { id: string; owner: string; version: number; kind: string; name: string; notes: string; listing?: Listing; at: number; deleted?: true; station: string };
@@ -939,8 +1024,10 @@ function personalLockOf(inner: Inner, ws: string): Checked | CoreError {
 /// - Same genesis: applies the exact rules fork choice (`rules.person_chain_js` via `lock-keep.ts` `keep` +
 ///   `personRules`, one vote per device with `device.remove` semantics) so a revoked device's longer fork can NEVER
 ///   override the removal branch.
-/// - Different genesis (e.g. teammate reopened their personal lock): mirrors `station/src/cloud/vault-lock.ts`
-///   `chosen` (active vault owned by `sub` -> newest valid `BoxCert` -> tail `at` timestamp -> genesis hash).
+/// - Different genesis: first checks the full undirected connected component of verified per-workspace 24-word
+///   recovery succession edges across `[existing, incoming, ...extraChains]` (using `chainPaths` from `GET /vault/boxes`
+///   so teammates who skipped an intermediate replacement `A -> B -> C` advance deterministically), then falls back to
+///   active vault -> newest valid `BoxCert` -> tail `at` timestamp -> genesis hash.
 function mergeMemberChain(
   existing: readonly Entry[] | undefined,
   incoming: readonly Entry[],
@@ -948,6 +1035,7 @@ function mergeMemberChain(
   ws: string,
   vaults: Record<string, Vault>,
   boxes: readonly BoxCert[],
+  extraChains: readonly (readonly Entry[])[] = [],
 ): Entry[] | null {
   if (incoming.length === 0) return null;
   try {
@@ -962,31 +1050,109 @@ function mergeMemberChain(
       const merged = keep({ entries: [...existing], aside: [] }, incoming, personRules(sub, curRoot));
       return merged.kept.entries;
     }
-    // Check cryptographically verified per-workspace 24-word recovery succession on `person:<sub>` BEFORE checking
-    // cached vaults, so a teammate holding an A-signed vault immediately advances to B when B succeeds A (and
-    // concurrent B1/B2 siblings sharing a predecessor converge deterministically with station `chosen()`).
+    // Build the full undirected connected component of verified 24-word recovery succession edges across
+    // `[existing, incoming, ...extraChains]` (mirroring `station/src/cloud/vault-lock.ts` `successionResult`).
     const wsTag = recoveryWsTag(sub, ws);
-    const curPub = curOut.recovery_pubs?.[wsTag];
-    const incPub = incOut.recovery_pubs?.[wsTag];
-    const curSucs = Array.isArray(curOut.recovery_succeeds?.[wsTag])
-      ? (curOut.recovery_succeeds[wsTag] as { root: string; at: number }[])
-      : [];
-    const incSucs = Array.isArray(incOut.recovery_succeeds?.[wsTag])
-      ? (incOut.recovery_succeeds[wsTag] as { root: string; at: number }[])
-      : [];
-    if (typeof curPub === "string" && curPub.startsWith("ed25519:") && incPub === curPub) {
-      if (incSucs.some((s) => s.root === curRoot)) return [...incoming];
-      if (curSucs.some((s) => s.root === incRoot)) return [...existing];
-      const curRoots = new Set(curSucs.map((s) => s.root));
-      const sharedPred = incSucs.some((s) => curRoots.has(s.root));
-      if (sharedPred) {
-        const curMaxAt = curSucs.reduce((m, s) => Math.max(m, typeof s.at === "number" ? s.at : 0), 0);
-        const incMaxAt = incSucs.reduce((m, s) => Math.max(m, typeof s.at === "number" ? s.at : 0), 0);
-        if (incMaxAt !== curMaxAt) return incMaxAt > curMaxAt ? [...incoming] : [...existing];
-        const curGenAt = typeof existing[0]?.at === "number" ? existing[0]!.at : 0;
-        const incGenAt = typeof incoming[0]?.at === "number" ? incoming[0]!.at : 0;
-        if (incGenAt !== curGenAt) return incGenAt > curGenAt ? [...incoming] : [...existing];
-        return incRoot < curRoot ? [...incoming] : [...existing];
+    type Node = {
+      root: string;
+      chain: Entry[];
+      genesisAt: number;
+      pubs: string[];
+      sucs: { root: string; pub: string; at: number }[];
+    };
+    const byGen = new Map<string, Node>();
+    const addCandidate = (ch: readonly Entry[], prefolded?: J) => {
+      if (ch.length === 0) return;
+      try {
+        const root = entryHash(ch[0]!);
+        const had = byGen.get(root);
+        const mergedChain = had !== undefined
+          ? keep({ entries: [...had.chain], aside: [] }, ch, personRules(sub, root)).kept.entries
+          : [...ch];
+        const out = had === undefined && prefolded !== undefined
+          ? prefolded
+          : (timed("vault.personal", () => rules.person_fold_js(mergedChain, sub, personCrypto)) as J);
+        if (!isObject(out) || "error" in out) return;
+        const rawPubs = isObject(out.recovery_pubs) ? out.recovery_pubs[wsTag] : undefined;
+        const pubs = Array.isArray(rawPubs)
+          ? rawPubs.filter((p): p is string => typeof p === "string" && p.startsWith("ed25519:"))
+          : [];
+        const rawSucs = isObject(out.recovery_succeeds) ? out.recovery_succeeds[wsTag] : undefined;
+        const sucs = Array.isArray(rawSucs)
+          ? (rawSucs as { root?: unknown; pub?: unknown; at?: unknown }[])
+              .filter((s): s is { root: string; pub: string; at: number } =>
+                typeof s?.root === "string" && typeof s?.pub === "string" && typeof s?.at === "number")
+          : [];
+        const genesisAt = typeof mergedChain[0]?.at === "number" ? mergedChain[0]!.at : 0;
+        byGen.set(root, { root, chain: mergedChain, genesisAt, pubs, sucs });
+      } catch {
+        // Ignore malformed bridge chain.
+      }
+    };
+    addCandidate(existing, curOut);
+    addCandidate(incoming, incOut);
+    for (const ex of extraChains) addCandidate(ex);
+    const outEdges = new Map<string, { to: string; at: number }[]>();
+    const inEdges = new Map<string, string[]>();
+    for (const y of byGen.values()) {
+      if (y.pubs.length === 0 || y.sucs.length === 0) continue;
+      for (const s of y.sucs) {
+        if (s.root === y.root || !y.pubs.includes(s.pub)) continue;
+        const x = byGen.get(s.root);
+        if (x === undefined || !x.pubs.includes(s.pub)) continue;
+        const list = outEdges.get(x.root) ?? [];
+        const hadEdge = list.find((e) => e.to === y.root);
+        if (hadEdge !== undefined) {
+          if (s.at > hadEdge.at) hadEdge.at = s.at;
+        } else {
+          list.push({ to: y.root, at: s.at });
+          outEdges.set(x.root, list);
+          const rev = inEdges.get(y.root) ?? [];
+          rev.push(x.root);
+          inEdges.set(y.root, rev);
+        }
+      }
+    }
+    if (outEdges.size > 0) {
+      const comp = new Set<string>([curRoot]);
+      const queue: string[] = [curRoot];
+      for (let i = 0; i < queue.length; i++) {
+        const u = queue[i]!;
+        for (const e of outEdges.get(u) ?? []) {
+          if (!comp.has(e.to)) { comp.add(e.to); queue.push(e.to); }
+        }
+        for (const prev of inEdges.get(u) ?? []) {
+          if (!comp.has(prev)) { comp.add(prev); queue.push(prev); }
+        }
+      }
+      if (comp.has(incRoot)) {
+        const depth = new Map<string, number>();
+        const maxAt = new Map<string, number>();
+        for (const g of comp) { depth.set(g, 0); maxAt.set(g, 0); }
+        for (let round = 0; round < comp.size; round++) {
+          let changed = false;
+          for (const u of comp) {
+            const du = depth.get(u) ?? 0;
+            for (const e of outEdges.get(u) ?? []) {
+              if (!comp.has(e.to)) continue;
+              const cand = Math.min(du + 1, comp.size);
+              if (cand > (depth.get(e.to) ?? 0)) { depth.set(e.to, cand); changed = true; }
+              if (e.at > (maxAt.get(e.to) ?? 0)) maxAt.set(e.to, e.at);
+            }
+          }
+          if (!changed) break;
+        }
+        const terms = [...comp].filter((g) => !(outEdges.get(g) ?? []).some((e) => comp.has(e.to)));
+        const candidates = (terms.length > 0 ? terms : [...comp]).map((g) => byGen.get(g)!);
+        candidates.sort((a, b) => {
+          const dd = (depth.get(b.root) ?? 0) - (depth.get(a.root) ?? 0);
+          if (dd !== 0) return dd;
+          const da = (maxAt.get(b.root) ?? 0) - (maxAt.get(a.root) ?? 0);
+          if (da !== 0) return da;
+          if (b.genesisAt !== a.genesisAt) return b.genesisAt - a.genesisAt;
+          return a.root < b.root ? -1 : a.root > b.root ? 1 : 0;
+        });
+        if (candidates[0] !== undefined) return candidates[0].chain;
       }
     }
     const devicesOf = (out: J) => (Array.isArray(out.devices) ? (out.devices as { id: string; sign_key?: string; sign_keys?: string[] }[]) : []);
@@ -1914,6 +2080,7 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
     let keyAsks: KeyAsk[] = [];
     let joinsRes: { joins: JoinAsk[]; dismisses: JoinDismiss[]; nextDismissCursor?: { vault: string; sub: string } } | null = null;
     const incomingChains: Record<string, Entry[]> = {};
+    const incomingChainPaths: Record<string, Entry[][]> = {};
     const incomingOwnChains: Entry[][] = [];
     const incomingRoles: Record<string, string> = {};
     if (vaults._tag === "Failure") {
@@ -1947,6 +2114,14 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
           if (Array.isArray(oc) && oc.length > 0) incomingOwnChains.push(oc as Entry[]);
         }
       }
+      const rawChainPaths = get(boxesRes, "chainPaths");
+      if (isObject(rawChainPaths)) {
+        for (const [mSub, paths] of Object.entries(rawChainPaths as Record<string, unknown>)) {
+          if (!Array.isArray(paths)) continue;
+          const valid = paths.filter((p): p is Entry[] => Array.isArray(p) && p.length > 0);
+          if (valid.length > 0) incomingChainPaths[mSub] = valid;
+        }
+      }
       const rawRoles = get(boxesRes, "roles");
       if (isObject(rawRoles)) {
         for (const [mSub, mRole] of Object.entries(rawRoles as Record<string, unknown>)) {
@@ -1972,7 +2147,7 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
           }
           for (const [mSub, mChain] of Object.entries(incomingChains)) {
             if (!allowed(mSub)) continue;
-            const chosen = mergeMemberChain(nextChains[mSub], mChain, mSub, ws, h.vaults, mergedBoxes);
+            const chosen = mergeMemberChain(nextChains[mSub], mChain, mSub, ws, h.vaults, mergedBoxes, incomingChainPaths[mSub]);
             if (chosen !== null) nextChains[mSub] = chosen;
           }
           h.memberChains = nextChains;
@@ -2248,6 +2423,7 @@ function readJoins(inner: Inner, address: string): Effect.Effect<void> {
         refreshedBoxes = arr(get(boxesRes, "boxes")) as BoxCert[];
         const ownerSub = inner.workspaces.owner(ws);
         const incomingChains: Record<string, Entry[]> = {};
+        const incomingChainPaths: Record<string, Entry[][]> = {};
         const incomingOwnChains: Entry[][] = [];
         const incomingRoles: Record<string, string> = {};
         const rawChains = get(boxesRes, "chains");
@@ -2263,6 +2439,14 @@ function readJoins(inner: Inner, address: string): Effect.Effect<void> {
         if (Array.isArray(rawOwnChains)) {
           for (const oc of rawOwnChains) {
             if (Array.isArray(oc) && oc.length > 0) incomingOwnChains.push(oc as Entry[]);
+          }
+        }
+        const rawChainPaths = get(boxesRes, "chainPaths");
+        if (isObject(rawChainPaths)) {
+          for (const [mSub, paths] of Object.entries(rawChainPaths as Record<string, unknown>)) {
+            if (!Array.isArray(paths)) continue;
+            const valid = paths.filter((p): p is Entry[] => Array.isArray(p) && p.length > 0);
+            if (valid.length > 0) incomingChainPaths[mSub] = valid;
           }
         }
         const rawRoles = get(boxesRes, "roles");
@@ -2285,7 +2469,7 @@ function readJoins(inner: Inner, address: string): Effect.Effect<void> {
                 }
                 for (const [mSub, mChain] of Object.entries(incomingChains)) {
                   if (!allowed(mSub)) continue;
-                  const chosen = mergeMemberChain(nextChains[mSub], mChain, mSub, ws, h.vaults, mergedBoxes);
+                  const chosen = mergeMemberChain(nextChains[mSub], mChain, mSub, ws, h.vaults, mergedBoxes, incomingChainPaths[mSub]);
                   if (chosen !== null) nextChains[mSub] = chosen;
                 }
                 h.memberChains = nextChains;
@@ -2466,10 +2650,20 @@ function mergeAsk(h: Held, a: KeyAsk, fit: Fits): void {
   extras[aKey] = bestForKey;
 }
 
-/// That `at` (a station's holding) holds item `i` at its version.
-function holdsItem(at: Holding, i: Item): void {
+/// That `at` (a station's holding) holds item `i` at its version. When `fit` is provided and `i` fails local
+/// signature verification (e.g. a losing concurrent recovery branch), marks `at.untrustedItems[i.id] = true` so
+/// `spread` replicates the winning-root item even if the losing copy carries a higher `version`.
+function holdsItem(at: Holding, i: Item, fit?: Fits): void {
   at.items[i.id] = i.version;
   if (typeof i.sig?.sig === "string") (at.sigs ??= {})[i.id] = i.sig.sig;
+  if (fit !== undefined) {
+    if (!fit.item(i)) {
+      (at.untrustedItems ??= {})[i.id] = true;
+    } else if (at.untrustedItems !== undefined) {
+      delete at.untrustedItems[i.id];
+      if (Object.keys(at.untrustedItems).length === 0) delete at.untrustedItems;
+    }
+  }
 }
 
 /// `station` keeps vaults: one it refused before (no lock pinned, a station from before) has since been updated or
@@ -2494,10 +2688,18 @@ function holds(h: Held, v: Vault, station: string, items: Item[] | null, fit: Fi
   keeps(h, station);
   const on = (h.on[v.id] ??= {});
   const was = on[station];
-  on[station] = { seq: v.seq, items: was?.items ?? {}, sig: v.sig?.sig, ...(was?.sigs ? { sigs: was.sigs } : {}) };
+  const untrusted = !fit.vault(v);
+  on[station] = {
+    seq: v.seq,
+    items: was?.items ?? {},
+    sig: v.sig?.sig,
+    ...(was?.sigs ? { sigs: was.sigs } : {}),
+    ...(untrusted ? { untrusted: true as const } : {}),
+    ...(was?.untrustedItems ? { untrustedItems: was.untrustedItems } : {}),
+  };
   if (items !== null) {
-    on[station] = { seq: v.seq, items: {}, sig: v.sig?.sig };
-    for (const i of items) holdsItem(on[station]!, i);
+    on[station] = { seq: v.seq, items: {}, sig: v.sig?.sig, ...(untrusted ? { untrusted: true as const } : {}) };
+    for (const i of items) holdsItem(on[station]!, i, fit);
   }
   // Its host the first of the stations holding it by id, the same on every device: what each writes there follows on
   // from the same version (one written to another meanwhile is refused, not a second of its seq).
@@ -2584,7 +2786,16 @@ function take(h: Held, v: Vault, fit: Fits): void {
       }
     }
     if (h.later?.[v.id] !== undefined && !rules.vault_supersedes_js(h.later[v.id], v)) delete h.later[v.id];
-  } else if (later && (h.later?.[v.id] === undefined || rules.vault_supersedes_js(v, h.later[v.id]))) (h.later ??= {})[v.id] = v;
+  } else {
+    if (!v.deleted && had !== undefined && !had.deleted && v.epoch < had.epoch) {
+      const before = (h.before ??= {});
+      const cur = before[v.id]?.[v.epoch];
+      if (cur === undefined || rules.vault_supersedes_js(v, cur)) {
+        before[v.id] = { ...before[v.id], [v.epoch]: v };
+      }
+    }
+    if (later && (h.later?.[v.id] === undefined || rules.vault_supersedes_js(v, h.later[v.id]))) (h.later ??= {})[v.id] = v;
+  }
 }
 
 /// The versions kept of vault `id`'s earlier keys (`before`) let go where no item held of it sits under them any more.
@@ -2709,15 +2920,26 @@ function letGo(h: Held, id: string, station: string): void {
 /// What `station` lacks of what the vaults' latest versions are: the vaults it holds none or an older version of, and
 /// the items it holds none or an older version of (of the vaults it will hold). A vault deleted that it never held
 /// (made and deleted here while no station took it) it lacks nothing of.
-function lacks(h: Pick<Held, "vaults" | "on">, items: (vault: string) => Record<string, Item>, station: string): { id: string; vault: Vault | null; items: Item[] }[] {
+function lacks(
+  h: Pick<Held, "vaults" | "on">,
+  items: (vault: string) => Record<string, Item>,
+  station: string,
+  fit?: Fits,
+): { id: string; vault: Vault | null; items: Item[] }[] {
   return Object.values(h.vaults).flatMap((v) => {
     const have = h.on[v.id]?.[station];
     // (or the other one of its seq, or of an item's version: brought the one kept)
     const other = (held: string | undefined, sig: unknown) => held !== undefined && typeof sig === "string" && held !== sig;
-    const behind = have === undefined ? !v.deleted : have.seq < v.seq || (have.seq === v.seq && other(have.sig, v.sig?.sig));
+    const behind = have === undefined
+      ? !v.deleted
+      : (have.untrusted === true && fit !== undefined && fit.vault(v))
+        || have.seq < v.seq
+        || (have.seq === v.seq && other(have.sig, v.sig?.sig));
     const missing = v.deleted ? [] : Object.values(items(v.id)).filter((i) => {
       const at = have?.items[i.id] ?? -1;
-      return at < i.version || (at === i.version && other(have?.sigs?.[i.id], i.sig?.sig));
+      return (have?.untrustedItems?.[i.id] === true && fit !== undefined && fit.item(i))
+        || at < i.version
+        || (at === i.version && other(have?.sigs?.[i.id], i.sig?.sig));
     });
     return behind || missing.length > 0 ? [{ id: v.id, vault: behind ? v : null, items: missing }] : [];
   });
@@ -2740,7 +2962,7 @@ export function spread(inner: Inner, address: string, opts?: { cap?: AuthScopeCa
   const station = address.slice(ws.length + 1);
   return Effect.gen(function* () {
     if (!inner.stations.link(address) || !inner.stations.reachable(address)) return;
-    const allWanted = lacks(held(inner, ws), (vault) => items(inner, ws, vault), station);
+    const allWanted = lacks(held(inner, ws), (vault) => items(inner, ws, vault), station, fits(inner, ws));
     const wanted = opts?.vaultId !== undefined ? allWanted.filter((w) => w.id === opts.vaultId) : allWanted;
     // Capture every vault's capability synchronously alongside the planned items before the first yield*,
     // so an auth boundary while copying Vault 1 also invalidates Vault 2's planned work.
@@ -2777,10 +2999,11 @@ export function spread(inner: Inner, address: string, opts?: { cap?: AuthScopeCa
         if (said._tag === "Failure") continue;
         const raw = get(said.success, "item") as Item | undefined;
         const kept = raw && raw.ws === ws && raw.vault === want.id && raw.id === i.id ? raw : i;
+        const fit = fits(inner, ws);
         cap.commit(() =>
           change(inner, ws, (h) => {
             const at = h.on[want.id]?.[station];
-            if (at !== undefined) holdsItem(at, kept);
+            if (at !== undefined) holdsItem(at, kept, fit);
           }),
         );
       }
@@ -2866,7 +3089,7 @@ function heard(inner: Inner, address: string, name: string, data: unknown): void
         change(inner, ws, (h) => {
           keeps(h, station);
           const at = h.on[d.vault]?.[station];
-          if (at !== undefined) holdsItem(at, d as Item);
+          if (at !== undefined) holdsItem(at, d as Item, fit);
         });
         spreadAll(inner, ws);
       }
@@ -2961,7 +3184,8 @@ function readItems(inner: Inner, address: string, vault: string): Effect.Effect<
       if (at !== undefined) {
         at.items = {};
         delete at.sigs;
-        for (const i of all) holdsItem(at, i);
+        delete at.untrustedItems;
+        for (const i of all) holdsItem(at, i, fit);
       }
     });
     spreadAll(inner, ws);
@@ -5296,19 +5520,6 @@ export class Vaults {
           if (pendingForThisVault !== undefined) {
             inner.runner.fork(self.#flushPendingRecoveryCert(who.sub, pendingForThisVault.recoveryPub, nv.id));
           }
-          // When a `recoveryLost` rekey drops `recovery` on a personal vault outside safe mode, also mark
-          // `recovery_pub[wsTag] = "revoked"` on `person:<sub>` so revoked 24 words can never succeed this root.
-          if (!isWs && !safeMode(inner, self.ws) && v.owner === who.sub && typeof v.recovery === "string" && typeof nv.recovery !== "string") {
-            const personal = inner.adb.personal();
-            const wsTag = recoveryWsTag(who.sub, self.ws);
-            const curPub = personal.chain(who.sub)?.recoveryPubs?.[wsTag];
-            if (curPub !== undefined && curPub !== "revoked" && typeof personal.recordRecovery === "function") {
-              yield* Effect.ignore(
-                personal.recordRecovery(who.sub, t("core-misc.vault.reason.turnOn"), { wsTag, pub: "revoked" }),
-                { log: "Unhandled", message: "personal lock recovery_pub revoke" },
-              );
-            }
-          }
         } else {
           if (first.failure.code !== "vault_conflict") return yield* Effect.fail(first.failure);
           // Another version there: read again, one that checks is taken (on a chain, by the chain as it stood); where the
@@ -6404,25 +6615,23 @@ export class Vaults {
             || sub === null
             || recoverySignPub === null
             || recoverySignSeedRef.seed === null
-            || typeof personal.recordRecovery !== "function"
           ) {
             return;
           }
           const myRootNow = currentPersonalRoot(inner, self.ws, sub);
+          if (myRootNow === null || !/^[0-9a-f]{64}$/.test(myRootNow)) return;
           const wsTag = recoveryWsTag(sub, self.ws);
-          const curPub = personal.chain(sub)?.recoveryPubs?.[wsTag];
-          if (myRootNow !== null && curPub === undefined) {
+          const curPubs = personal.chain(sub)?.recoveryPubs?.[wsTag] ?? [];
+          if (!curPubs.includes(recoverySignPub)) {
             const pubSig = signPersonRecoveryPub(recoverySignSeedRef.seed, sub, wsTag, myRootNow);
-            yield* Effect.ignore(
-              personal.recordRecovery(sub, t("core-misc.vault.reason.turnOn"), { wsTag, pub: recoverySignPub, sig: pubSig }),
-              { log: "Unhandled", message: "personal lock recovery_pub setup" },
-            );
-            if (typeof personal.deliverNow === "function") {
-              yield* Effect.ignore(personal.deliverNow(sub), { log: "Unhandled", message: "personal lock recovery_pub deliver" });
-            }
-            if (typeof personal.pushPinnedNow === "function") {
-              yield* Effect.ignore(personal.pushPinnedNow(sub), { log: "Unhandled", message: "personal lock recovery_pub push" });
-            }
+            yield* queueAndFlushPersonRecovery(inner, self.ws, sub, {
+              wsTag,
+              root: myRootNow,
+              pub: recoverySignPub,
+              sig: pubSig,
+            });
+          } else {
+            yield* queueAndFlushPersonRecovery(inner, self.ws, sub);
           }
         });
       const publishCommittedRecoveryCert = (recPub: string, vaultId: string): Effect.Effect<void, CoreError> =>
@@ -6813,6 +7022,27 @@ export class Vaults {
           }
           if (!unverified) {
             yield* self.#flushPendingRecoveryCert(sub, keepAfter.localRecoveryPub);
+            const myRootNow = currentPersonalRoot(inner, self.ws, sub);
+            if (myRootNow !== null && /^[0-9a-f]{64}$/.test(myRootNow)) {
+              const wsTag = recoveryWsTag(sub, self.ws);
+              const recSign = recoverySignPair(savedEntropy);
+              try {
+                const curPubs = personal.chain(sub)?.recoveryPubs?.[wsTag] ?? [];
+                if (!curPubs.includes(recSign.pub)) {
+                  const pubSig = signPersonRecoveryPub(recSign.seed, sub, wsTag, myRootNow);
+                  yield* queueAndFlushPersonRecovery(inner, self.ws, sub, {
+                    wsTag,
+                    root: myRootNow,
+                    pub: recSign.pub,
+                    sig: pubSig,
+                  });
+                } else {
+                  yield* queueAndFlushPersonRecovery(inner, self.ws, sub);
+                }
+              } finally {
+                recSign.seed.fill(0);
+              }
+            }
           }
           // Final post-async capability, owner, and record-identity gate immediately before emitting plaintext words
           // (catches any `vault.lock` / `vaultGen` bump or account/record change that occurred during station reads or cert flush).
@@ -6855,6 +7085,7 @@ export class Vaults {
       if (sub !== null) {
         const personal = inner.adb.personal();
         yield* self.#flushPendingRecoveryCert(sub, recoveryId);
+        yield* queueAndFlushPersonRecovery(inner, self.ws, sub);
         if (recoveryId !== undefined && recoveryId !== "") {
           yield* personal.confirmAndClearTofuRecovery(sub, { localRecoveryPub: recoveryId });
           changed(inner, self.ws);
@@ -8175,7 +8406,7 @@ export class Vaults {
           changeItems(inner, self.ws, v.id, (all) => { if (newer(item, all[item.id], fit)) all[item.id] = item; });
           change(inner, self.ws, (h) => {
             const at = h.on[v.id]?.[on];
-            if (at !== undefined) holdsItem(at, item);
+            if (at !== undefined) holdsItem(at, item, fit);
           });
           spreadAll(inner, self.ws);
         });
@@ -8282,7 +8513,8 @@ export class Vaults {
               if (entryHash(chain[0]!) !== root) continue;
               const folded = timed("vault.personal", () => rules.person_fold_js(chain, who.sub, personCrypto)) as J;
               if (!isObject(folded) || "error" in folded) continue;
-              if (!isObject(folded.recovery_pubs) || folded.recovery_pubs[wsTag] !== recSign.pub) continue;
+              const rpubs = isObject(folded.recovery_pubs) ? folded.recovery_pubs[wsTag] : undefined;
+              if (!Array.isArray(rpubs) || !rpubs.includes(recSign.pub)) continue;
               const anchorLock = personalChecked(self.ws, who.sub, chain, extras.memberChains, extras.memberRoles);
               if (!(anchorLock instanceof CoreError)) out.set(root, anchorLock);
             } catch {
@@ -8545,6 +8777,7 @@ export class Vaults {
                 const pubSig = signPersonRecoveryPub(recSign.seed, who.sub, wsTag, myRoot);
                 const succeeds = succeedRoots.map((r) => ({
                   root: r,
+                  pub: recSign.pub,
                   sig: signPersonSucceed(recSign.seed, who.sub, wsTag, r, myRoot),
                 }));
                 const recRes = yield* Effect.result(
@@ -8684,7 +8917,7 @@ export class Vaults {
             const mig = yield* migrateEarlierItems(committed, committedKey, extraOld, vCap);
             unrecoverableCount += mig.unrecoverable;
             const totalRetry = mig.retryable + readRes.failedSecondaries;
-            recordIncompleteFlag(committed.id, readRes.failedSecondaries > 0);
+            recordIncompleteFlag(committed.id, totalRetry > 0);
             if (totalRetry > 0) {
               incompleteRemaining += totalRetry;
               continue;
@@ -8702,14 +8935,19 @@ export class Vaults {
                 !safeMode(inner, self.ws)
                 && myRoot !== null
                 && /^[0-9a-f]{64}$/.test(myRoot)
-                && personal.chain(who.sub)?.recoveryPubs?.[wsTag] === undefined
-                && typeof personal.recordRecovery === "function"
               ) {
-                const pubSig = signPersonRecoveryPub(recSign.seed, who.sub, wsTag, myRoot);
-                yield* Effect.ignore(
-                  personal.recordRecovery(who.sub, t("core-misc.vault.reason.turnOn"), { wsTag, pub: recSign.pub, sig: pubSig }),
-                  { log: "Unhandled", message: "personal lock legacy recovery_pub backfill" },
-                );
+                const curPubs = personal.chain(who.sub)?.recoveryPubs?.[wsTag] ?? [];
+                if (!curPubs.includes(recSign.pub)) {
+                  const pubSig = signPersonRecoveryPub(recSign.seed, who.sub, wsTag, myRoot);
+                  yield* queueAndFlushPersonRecovery(inner, self.ws, who.sub, {
+                    wsTag,
+                    root: myRoot,
+                    pub: recSign.pub,
+                    sig: pubSig,
+                  });
+                } else {
+                  yield* queueAndFlushPersonRecovery(inner, self.ws, who.sub);
+                }
               }
             });
           const needsRecoveryHeal = v.recoveryPub !== recoveryPubNow || v.recoveryEpoch !== v.epoch;
@@ -8734,7 +8972,7 @@ export class Vaults {
               const mig = yield* migrateEarlierItems(v, key, new Map(), vCap, v.epoch);
               unrecoverableCount += mig.unrecoverable;
               const totalRetry = mig.retryable + readRes.failedSecondaries;
-              recordIncompleteFlag(v.id, readRes.failedSecondaries > 0);
+              recordIncompleteFlag(v.id, totalRetry > 0);
               if (totalRetry > 0) {
                 incompleteRemaining += totalRetry;
                 continue;
@@ -8794,7 +9032,7 @@ export class Vaults {
             const mig = yield* migrateEarlierItems(updated, key, new Map(), vCap, updated.epoch);
             unrecoverableCount += mig.unrecoverable;
             const totalRetry = mig.retryable + readRes.failedSecondaries;
-            recordIncompleteFlag(updated.id, readRes.failedSecondaries > 0);
+            recordIncompleteFlag(updated.id, totalRetry > 0);
             if (totalRetry > 0) {
               incompleteRemaining += totalRetry;
               continue;

@@ -51,7 +51,7 @@ struct FoldedPerson {
   genesis_at : Int64
   chain : Array[form::Json]
   devices : Array[lock::PersonDevice]
-  recovery_pubs : form::OrderedMap[String]
+  recovery_pubs : form::OrderedMap[Array[String]]
   recovery_succeeds : form::OrderedMap[Array[lock::PersonSucceed]]
 }
 
@@ -244,7 +244,25 @@ fn recovery_ws_tag(sub : String, ws : String) -> String {
   station_rules_bridge::sha256_hex_str("stillfail-person-recovery-ws/1:" + sub + ":" + ws)
 }
 
-fn advance_by_succession(ws : String, sub : String, logs : Array[FoldedPerson], base : FoldedPerson) -> FoldedPerson {
+fn arr_has_str(xs : Array[String], target : String) -> Bool {
+  let mut i = 0
+  while i < xs.length() {
+    if xs[i] == target {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+/// Build the verified 24-word recovery succession graph for `(sub, ws)` and return `(winner, component)`
+/// over the full undirected connected component containing `base` (confluent from any starting `base`).
+fn succession_result(
+  ws : String,
+  sub : String,
+  logs : Array[FoldedPerson],
+  base : FoldedPerson,
+) -> (FoldedPerson, Array[FoldedPerson]) {
   let t = recovery_ws_tag(sub, ws)
   let by_gen : Map[String, FoldedPerson] = Map::new()
   let mut li = 0
@@ -259,32 +277,36 @@ fn advance_by_succession(ws : String, sub : String, logs : Array[FoldedPerson], 
   while yi < logs.length() {
     let y = logs[yi]
     match y.recovery_pubs.get(t) {
-      Some(y_pub) if y_pub.starts_with("ed25519:") => {
+      Some(y_pubs) if y_pubs.length() > 0 => {
         match y.recovery_succeeds.get(t) {
           Some(sucs) => {
             let mut si = 0
             while si < sucs.length() {
               let s = sucs[si]
-              if s.root != y.genesis {
+              if s.root != y.genesis && arr_has_str(y_pubs, s.pub_key) {
                 match by_gen.get(s.root) {
                   Some(x) => {
                     match x.recovery_pubs.get(t) {
-                      Some(x_pub) if x_pub == y_pub => {
+                      Some(x_pubs) if arr_has_str(x_pubs, s.pub_key) => {
                         let list = match out_edges.get(x.genesis) {
                           Some(arr) => arr
                           None => []
                         }
+                        let s_at = s.at.to_int64()
                         let mut exists = false
                         let mut ej = 0
                         while ej < list.length() {
                           if list[ej].0 == y.genesis {
+                            if s_at > list[ej].1 {
+                              list[ej] = (y.genesis, s_at)
+                            }
                             exists = true
                             break
                           }
                           ej = ej + 1
                         }
                         if !exists {
-                          list.push((y.genesis, s.at.to_int64()))
+                          list.push((y.genesis, s_at))
                           out_edges.set(x.genesis, list)
                           let rev = match in_edges.get(y.genesis) {
                             Some(arr) => arr
@@ -312,74 +334,20 @@ fn advance_by_succession(ws : String, sub : String, logs : Array[FoldedPerson], 
     yi = yi + 1
   }
   if edge_count == 0 {
-    return base
+    return (base, [base])
   }
-  // Walk backward from `base` to find all verified ancestors and minimal origin(s).
-  let ancestors : Map[String, Bool] = Map::new()
-  let anc_list : Array[String] = [base.genesis]
-  ancestors.set(base.genesis, true)
-  let mut bi = 0
-  while bi < anc_list.length() {
-    match in_edges.get(anc_list[bi]) {
-      Some(prevs) => {
-        let mut pi = 0
-        while pi < prevs.length() {
-          if !ancestors.contains(prevs[pi]) {
-            ancestors.set(prevs[pi], true)
-            anc_list.push(prevs[pi])
-          }
-          pi = pi + 1
-        }
-      }
-      None => ()
-    }
-    bi = bi + 1
-  }
-  let seeds : Array[String] = []
-  let mut ai = 0
-  while ai < anc_list.length() {
-    let g = anc_list[ai]
-    let mut has_in = false
-    match in_edges.get(g) {
-      Some(prevs) => {
-        let mut pi = 0
-        while pi < prevs.length() {
-          if ancestors.contains(prevs[pi]) {
-            has_in = true
-            break
-          }
-          pi = pi + 1
-        }
-      }
-      None => ()
-    }
-    if !has_in {
-      seeds.push(g)
-    }
-    ai = ai + 1
-  }
-  if seeds.length() == 0 {
-    seeds.push(base.genesis)
-  }
-  // Walk forward from origins and compute longest simple-path depth + max succeed `at`.
+  // Undirected BFS over `out_edges ∪ in_edges` from `base.genesis` to collect the full connected component.
   let comp : Map[String, Bool] = Map::new()
-  let comp_list : Array[String] = []
+  let comp_list : Array[String] = [base.genesis]
   let depth : Map[String, Int] = Map::new()
   let max_at : Map[String, Int64] = Map::new()
-  let mut si = 0
-  while si < seeds.length() {
-    let g = seeds[si]
-    if !comp.contains(g) {
-      comp.set(g, true)
-      comp_list.push(g)
-      depth.set(g, 0)
-      max_at.set(g, 0L)
-    }
-    si = si + 1
-  }
-  let mut fi = 0
-  while fi < comp_list.length() {
-    match out_edges.get(comp_list[fi]) {
+  comp.set(base.genesis, true)
+  depth.set(base.genesis, 0)
+  max_at.set(base.genesis, 0L)
+  let mut qi = 0
+  while qi < comp_list.length() {
+    let u = comp_list[qi]
+    match out_edges.get(u) {
       Some(es) => {
         let mut ej = 0
         while ej < es.length() {
@@ -395,7 +363,23 @@ fn advance_by_succession(ws : String, sub : String, logs : Array[FoldedPerson], 
       }
       None => ()
     }
-    fi = fi + 1
+    match in_edges.get(u) {
+      Some(prevs) => {
+        let mut pi = 0
+        while pi < prevs.length() {
+          let prev = prevs[pi]
+          if !comp.contains(prev) {
+            comp.set(prev, true)
+            comp_list.push(prev)
+            depth.set(prev, 0)
+            max_at.set(prev, 0L)
+          }
+          pi = pi + 1
+        }
+      }
+      None => ()
+    }
+    qi = qi + 1
   }
   let n = comp_list.length()
   let mut round = 0
@@ -485,7 +469,45 @@ fn advance_by_succession(ws : String, sub : String, logs : Array[FoldedPerson], 
     }
     pi = pi + 1
   }
-  best
+  let comp_folded : Array[FoldedPerson] = []
+  let mut ci = 0
+  while ci < n {
+    match by_gen.get(comp_list[ci]) {
+      Some(f) => comp_folded.push(f)
+      None => ()
+    }
+    ci = ci + 1
+  }
+  // Insertion sort component by `(depth desc, genesis_at desc, genesis asc)` matching TS.
+  let mut si = 1
+  while si < comp_folded.length() {
+    let cur = comp_folded[si]
+    let cd = depth.get(cur.genesis).unwrap_or(0)
+    let mut sj = si - 1
+    while sj >= 0 {
+      let prev = comp_folded[sj]
+      let pd = depth.get(prev.genesis).unwrap_or(0)
+      let cur_before = if cd != pd {
+        cd > pd
+      } else if cur.genesis_at != prev.genesis_at {
+        cur.genesis_at > prev.genesis_at
+      } else {
+        cur.genesis < prev.genesis
+      }
+      if !cur_before {
+        break
+      }
+      comp_folded[sj + 1] = prev
+      sj = sj - 1
+    }
+    comp_folded[sj + 1] = cur
+    si = si + 1
+  }
+  (best, comp_folded)
+}
+
+fn advance_by_succession(ws : String, sub : String, logs : Array[FoldedPerson], base : FoldedPerson) -> FoldedPerson {
+  succession_result(ws, sub, logs, base).0
 }
 
 fn choose_person_log(
@@ -576,11 +598,11 @@ fn choose_person_log(
   advance_by_succession(ws, sub, logs, base)
 }
 
-fn select_person_logs(
+fn select_person_logs_with_all(
   ws : String,
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
-) -> form::OrderedMap[FoldedPerson] {
+) -> (form::OrderedMap[FoldedPerson], form::OrderedMap[Array[FoldedPerson]]) {
   let by_sub : form::OrderedMap[Array[FoldedPerson]] = form::OrderedMap::new()
   let mut i = 0
   while i < sources.chains.length() {
@@ -610,7 +632,15 @@ fn select_person_logs(
     picked.set(sub, chosen)
     ei = ei + 1
   }
-  picked
+  (picked, by_sub)
+}
+
+fn select_person_logs(
+  ws : String,
+  sources : PersonalLockSources,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
+) -> form::OrderedMap[FoldedPerson] {
+  select_person_logs_with_all(ws, sources, verify_fn).0
 }
 
 fn normalize_role(r : Option[String]) -> String {
@@ -808,6 +838,41 @@ pub fn personal_vault_chains(
   while i < entries.length() {
     let (sub, f) = entries[i]
     out.set(sub, f.chain)
+    i = i + 1
+  }
+  out
+}
+
+/// Non-chosen chains in each member's connected 24-word recovery succession component outside security mode
+/// (`GET /vault/boxes` `chainPaths`), 1:1 with `vault-lock.ts` `personalVaultChainPaths`.
+pub fn personal_vault_chain_paths(
+  ws : String,
+  sources : PersonalLockSources,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Map[String, Array[Array[form::Json]]] {
+  let (picked, by_sub) = select_person_logs_with_all(ws, sources, verify_fn)
+  let out : Map[String, Array[Array[form::Json]]] = Map::new()
+  let entries = picked.entries()
+  let mut i = 0
+  while i < entries.length() {
+    let (sub, winner) = entries[i]
+    match by_sub.get(sub) {
+      Some(of) if of.length() > 1 => {
+        let (_, comp) = succession_result(ws, sub, of, winner)
+        let extras : Array[Array[form::Json]] = []
+        let mut ci = 0
+        while ci < comp.length() && extras.length() < 8 {
+          if comp[ci].genesis != winner.genesis {
+            extras.push(comp[ci].chain)
+          }
+          ci = ci + 1
+        }
+        if extras.length() > 0 {
+          out.set(sub, extras)
+        }
+      }
+      _ => ()
+    }
     i = i + 1
   }
   out

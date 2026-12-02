@@ -900,6 +900,7 @@ fn dispatch_vault_op(
       vviewer,
       station_rules_bridge::base_to_form(body),
       query,
+      chains_fn=hooks.chains_of,
     )))
   }
   if op == "vault.boxes.PUT" {
@@ -911,7 +912,7 @@ fn dispatch_vault_op(
     )))
   }
   if op == "vault.boxes.GET" {
-    return Some(vault_response_to_result(station_vault::handle_get_boxes(vctx, vviewer, chains_fn=hooks.chains_of, own_chains_fn=hooks.own_chains_of)))
+    return Some(vault_response_to_result(station_vault::handle_get_boxes(vctx, vviewer, chains_fn=hooks.chains_of, own_chains_fn=hooks.own_chains_of, chain_paths_fn=hooks.chain_paths_of)))
   }
   if op == "vault.asks.GET" {
     return Some(vault_response_to_result(station_vault::handle_get_asks(vctx, vviewer, query)))
@@ -952,6 +953,7 @@ fn dispatch_vault_op(
       vviewer,
       station_rules_bridge::base_to_form(body),
       query,
+      chains_fn=hooks.chains_of,
     )))
   }
   Some(Err(err_not_implemented(op)))

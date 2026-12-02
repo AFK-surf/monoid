@@ -343,21 +343,21 @@ export function admit(s: LockState, who: { sub: string; endpoint: string; base?:
 
 /// A person's own lock as its chain says it (rules/src/lock/person.mbt).
 export type PersonDevice = { key: string; id: string; label: string; sign_key?: string; sign_keys?: string[] };
-export type PersonSucceed = { root: string; at: number };
+export type PersonSucceed = { root: string; pub: string; at: number };
 export type Person = {
   sub: string;
   genesis: string;
   head: string;
   seq: number;
   devices: PersonDevice[];
-  recovery_pubs?: Record<string, string>;
+  recovery_pubs?: Record<string, string[]>;
   recovery_succeeds?: Record<string, PersonSucceed[]>;
 };
 
 export const PERSON_RECOVERY_PUB_TAG = "stillfail-person-recovery-pub/1";
 export const PERSON_RECOVERY_SUCCEED_TAG = "stillfail-person-succeed/1";
 
-/// Blinded per-workspace recovery tag (`t`, 64-hex) stored on `person:<sub>` so Cloud never sees plaintext workspace ids.
+/// Per-workspace recovery tag (`t`, 64-hex) stored on `person:<sub>` (omits literal workspace ID; Cloud still knows `(sub, ws)` membership).
 export function recoveryWsTag(sub: string, ws: string): string {
   return createHash("sha256").update(`stillfail-person-recovery-ws/1:${sub}:${ws}`).digest("hex");
 }

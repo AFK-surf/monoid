@@ -614,8 +614,14 @@ fn person_json(p : lock::Person) -> form::Json {
     let entries = p.recovery_pubs.entries()
     let mut ri = 0
     while ri < entries.length() {
-      let (k, v) = entries[ri]
-      rps.push((k, form::Json::Str(v)))
+      let (k, vs) = entries[ri]
+      let parr : Array[form::Json] = []
+      let mut pi = 0
+      while pi < vs.length() {
+        parr.push(form::Json::Str(vs[pi]))
+        pi = pi + 1
+      }
+      rps.push((k, form::Json::Arr(parr)))
       ri = ri + 1
     }
     out.push(("recovery_pubs", form::Json::Obj(rps)))
@@ -631,6 +637,7 @@ fn person_json(p : lock::Person) -> form::Json {
       while xi < xs.length() {
         arr.push(form::Json::Obj([
           ("root", form::Json::Str(xs[xi].root)),
+          ("pub", form::Json::Str(xs[xi].pub_key)),
           ("at", form::Json::Num(xs[xi].at)),
         ]))
         xi = xi + 1

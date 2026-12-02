@@ -32,9 +32,10 @@ pub(all) struct PersonWeb {
 }
 
 ///|
-/// A prior personal-lock root superseded for a workspace recovery tag (`t`) by this chain's 24-word recovery key.
+/// A prior personal-lock root superseded for a workspace recovery tag (`t`) by one of this chain's 24-word recovery keys.
 pub(all) struct PersonSucceed {
   root : String
+  pub_key : String
   at : Double
 }
 
@@ -46,8 +47,8 @@ pub(all) struct Person {
   seq : Double
   devices : Map[String, PersonDevice]
   webs : Map[String, PersonWeb]
-  /// Per-workspace-tag (`t`, 64-hex) immutable 24-word recovery signing key (`ed25519:...`) or terminal `"revoked"`.
-  recovery_pubs : Map[String, String]
+  /// Per-workspace-tag (`t`, 64-hex) append-only set of 24-word recovery signing keys (`ed25519:...`, up to 4 per tag).
+  recovery_pubs : Map[String, Array[String]]
   /// Per-workspace-tag (`t`, 64-hex) prior personal-lock genesis hashes cryptographically superseded by this chain.
   recovery_succeeds : Map[String, Array[PersonSucceed]]
 }
@@ -55,6 +56,7 @@ pub(all) struct Person {
 let person_recovery_pub_tag : String = "stillfail-person-recovery-pub/1"
 let person_recovery_succeed_tag : String = "stillfail-person-succeed/1"
 let max_recovery_tags : Int = 64
+let max_recovery_pubs_per_tag : Int = 4
 let max_recovery_succeeds : Int = 16
 
 fn recovery_pub_digest(sub : String, t : String, genesis : String, pub_key : String, c : &Crypto) -> String {
@@ -156,7 +158,7 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
     None => Map([])
     Some(w) => w.webs
   }
-  let mut recovery_pubs : Map[String, String] = match was {
+  let mut recovery_pubs : Map[String, Array[String]] = match was {
     None => Map([])
     Some(w) => w.recovery_pubs
   }
@@ -192,35 +194,34 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
           devices[d.key] = { ..d, sign_keys }
           if field(b, "recovery_pub") is Some(rp_v) {
             let rp = Some(rp_v)
-            guard obj_keys(rp) is Some(rks) && text_of(field(rp, "t")) is Some(t) && is_hex32(t) && text_of(field(rp, "pub")) is Some(rpub) else {
-              raise Refused("recovery_pub is {t, pub, sig?}")
+            guard obj_keys(rp) is Some(rks) && keys_exact(rks, ["t", "pub", "sig"]) && text_of(field(rp, "t")) is Some(t) && is_hex32(t) && text_of(field(rp, "pub")) is Some(rpub) else {
+              raise Refused("recovery_pub is {t, pub, sig}")
             }
-            if rpub == "revoked" {
-              guard keys_exact(rks, ["t", "pub"]) else { raise Refused("revoked recovery_pub is {t, pub}") }
-              if !recovery_pubs.contains(t) && recovery_pubs.length() >= max_recovery_tags {
-                raise Refused("too many recovery_pub entries")
+            guard rpub.has_prefix("ed25519:") && c.valid_key_id(rpub) else {
+              raise Refused("recovery_pub.pub is an ed25519 key")
+            }
+            guard text_of(field(rp, "sig")) is Some(rsig) && is_hex_of(rsig, 128) else {
+              raise Refused("recovery_pub.sig is a 64-byte hex signature")
+            }
+            if !c.tagged_sig_valid(rpub, rsig, person_recovery_pub_tag, recovery_pub_digest(sub, t, w.genesis, rpub, c)) {
+              raise Refused("recovery_pub signature invalid")
+            }
+            let next_pubs : Array[String] = match recovery_pubs.get(t) {
+              Some(existing) => existing.copy()
+              None => {
+                if recovery_pubs.length() >= max_recovery_tags {
+                  raise Refused("too many recovery_pub entries")
+                }
+                []
               }
+            }
+            if !next_pubs.contains(rpub) {
+              if next_pubs.length() >= max_recovery_pubs_per_tag {
+                raise Refused("too many recovery_pub keys for workspace")
+              }
+              next_pubs.push(rpub)
               recovery_pubs = copy(recovery_pubs)
-              recovery_pubs[t] = "revoked"
-            } else {
-              guard keys_exact(rks, ["t", "pub", "sig"]) else { raise Refused("recovery_pub is {t, pub, sig}") }
-              guard rpub.has_prefix("ed25519:") && c.valid_key_id(rpub) else {
-                raise Refused("recovery_pub.pub is an ed25519 key or revoked")
-              }
-              guard text_of(field(rp, "sig")) is Some(rsig) && is_hex_of(rsig, 128) else {
-                raise Refused("recovery_pub.sig is a 64-byte hex signature")
-              }
-              match recovery_pubs.get(t) {
-                Some("revoked") => raise Refused("revoked recovery_pub cannot be restored")
-                Some(existing) if existing != rpub => raise Refused("recovery_pub cannot be changed")
-                None if recovery_pubs.length() >= max_recovery_tags => raise Refused("too many recovery_pub entries")
-                _ => ()
-              }
-              if !c.tagged_sig_valid(rpub, rsig, person_recovery_pub_tag, recovery_pub_digest(sub, t, w.genesis, rpub, c)) {
-                raise Refused("recovery_pub signature invalid")
-              }
-              recovery_pubs = copy(recovery_pubs)
-              recovery_pubs[t] = rpub
+              recovery_pubs[t] = next_pubs
             }
           }
           if field(b, "recovery_succeeds") is Some(rs_v) {
@@ -231,7 +232,7 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
             guard field(rs, "roots") is Some(Array(rxs)) && rxs.length() >= 1 && rxs.length() <= max_recovery_succeeds else {
               raise Refused("recovery_succeeds.roots is a non-empty list")
             }
-            guard recovery_pubs.get(t) is Some(rpub) && rpub != "revoked" else {
+            guard recovery_pubs.get(t) is Some(rpubs) && rpubs.length() > 0 else {
               raise Refused("recovery_succeeds requires an active recovery_pub")
             }
             if !recovery_succeeds.contains(t) && recovery_succeeds.length() >= max_recovery_tags {
@@ -244,27 +245,31 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
             let seen_in_entry : Array[String] = []
             for item in rxs {
               let iv = Some(item)
-              guard obj_keys(iv) is Some(iks) && keys_exact(iks, ["root", "sig"]) else {
-                raise Refused("recovery_succeeds item is {root, sig}")
+              guard obj_keys(iv) is Some(iks) && keys_exact(iks, ["root", "pub", "sig"]) else {
+                raise Refused("recovery_succeeds item is {root, pub, sig}")
               }
               guard text_of(field(iv, "root")) is Some(rroot) && is_hex32(rroot) && rroot != w.genesis else {
                 raise Refused("recovery_succeeds root must be a prior 32-byte hex genesis")
               }
-              guard !seen_in_entry.contains(rroot) else {
+              guard text_of(field(iv, "pub")) is Some(ipub) && rpubs.contains(ipub) else {
+                raise Refused("recovery_succeeds pub must be pinned in recovery_pub")
+              }
+              let pair_key = rroot + ":" + ipub
+              guard !seen_in_entry.contains(pair_key) else {
                 raise Refused("recovery_succeeds roots must be distinct")
               }
-              seen_in_entry.push(rroot)
+              seen_in_entry.push(pair_key)
               guard text_of(field(iv, "sig")) is Some(ssig) && is_hex_of(ssig, 128) else {
                 raise Refused("recovery_succeeds sig is a 64-byte hex signature")
               }
-              if !c.tagged_sig_valid(rpub, ssig, person_recovery_succeed_tag, recovery_succeed_digest(sub, t, rroot, w.genesis, c)) {
+              if !c.tagged_sig_valid(ipub, ssig, person_recovery_succeed_tag, recovery_succeed_digest(sub, t, rroot, w.genesis, c)) {
                 raise Refused("recovery_succeeds signature invalid")
               }
-              if !next_list.iter().any(fn(x) { x.root == rroot }) {
+              if !next_list.iter().any(fn(x) { x.root == rroot && x.pub_key == ipub }) {
                 if next_list.length() >= max_recovery_succeeds {
                   raise Refused("too many recovery_succeeds roots")
                 }
-                next_list.push({ root: rroot, at })
+                next_list.push({ root: rroot, pub_key: ipub, at })
               }
             }
             recovery_succeeds = copy(recovery_succeeds)

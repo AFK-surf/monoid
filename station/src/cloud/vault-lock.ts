@@ -48,7 +48,7 @@ type Folded = {
   genesisAt: number;
   chain: unknown[];
   devices: { id: string; label: string; sign_key?: string; sign_keys: string[] }[];
-  recoveryPubs: Record<string, string>;
+  recoveryPubs: Record<string, string[]>;
   recoverySucceeds: Record<string, PersonSucceed[]>;
 };
 
@@ -57,7 +57,7 @@ function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
     const p = personFold(chain, sub) as unknown as {
       head: string;
       devices: { id: string; label: string; sign_key?: string; sign_keys?: string[] }[];
-      recovery_pubs?: Record<string, string>;
+      recovery_pubs?: Record<string, string[]>;
       recovery_succeeds?: Record<string, PersonSucceed[]>;
     };
     const first = chain[0] as { at?: unknown } | undefined;
@@ -118,27 +118,35 @@ function bare(
   };
 }
 
-/// Advance a selected personal-lock root along cryptographically verified 24-word recovery succession edges
-/// (`recovery_pubs[t]` + `recovery_succeeds[t]`) for `(sub, ws)`. Walks backward from `base` to its origin(s) and
-/// forward to all reachable maximal terminal roots so multi-replace chains (`A -> B -> C`) and concurrent dual-station
-/// recoveries (`A -> B1`, `A -> B2`) converge deterministically across every station without comparing vault epochs.
-function advanceBySuccession(ws: string, sub: string, logs: Folded[], base: Folded): Folded {
+/// Build the verified 24-word recovery succession graph for `(sub, ws)` and return the undirected connected
+/// component containing `base` along with the deterministically chosen maximal terminal root.
+///
+/// Edge `x -> y` holds iff `y.recoverySucceeds[t]` has a verified proof `{ root: x.genesis, pub, at }` where
+/// `pub` is pinned in BOTH `x.recoveryPubs[t]` and `y.recoveryPubs[t]`. Traversing the full undirected connected
+/// component makes selection confluent from ANY starting `base` in the component (multi-replace chains `A -> B -> C`,
+/// multi-parent merges `A -> C, B -> C, B -> D -> E`, and concurrent dual-station recoveries `A -> B1, A -> B2`).
+function successionResult(ws: string, sub: string, logs: Folded[], base: Folded): { winner: Folded; component: Folded[] } {
   const t = recoveryWsTag(sub, ws);
   const byGen = new Map<string, Folded>();
   for (const l of logs) byGen.set(l.genesis, l);
   const outEdges = new Map<string, { to: string; at: number }[]>();
   const inEdges = new Map<string, string[]>();
   for (const y of logs) {
-    const yPub = y.recoveryPubs[t];
-    if (typeof yPub !== "string" || !yPub.startsWith("ed25519:")) continue;
+    const yPubs = y.recoveryPubs[t];
+    if (!Array.isArray(yPubs) || yPubs.length === 0) continue;
     const sucs = y.recoverySucceeds[t];
     if (!Array.isArray(sucs)) continue;
     for (const s of sucs) {
-      if (s.root === y.genesis) continue;
+      if (s.root === y.genesis || !yPubs.includes(s.pub)) continue;
       const x = byGen.get(s.root);
-      if (x === undefined || x.recoveryPubs[t] !== yPub) continue;
+      if (x === undefined) continue;
+      const xPubs = x.recoveryPubs[t];
+      if (!Array.isArray(xPubs) || !xPubs.includes(s.pub)) continue;
       const list = outEdges.get(x.genesis) ?? [];
-      if (!list.some((e) => e.to === y.genesis)) {
+      const existing = list.find((e) => e.to === y.genesis);
+      if (existing !== undefined) {
+        if (s.at > existing.at) existing.at = s.at;
+      } else {
         list.push({ to: y.genesis, at: s.at });
         outEdges.set(x.genesis, list);
         const rev = inEdges.get(y.genesis) ?? [];
@@ -147,41 +155,32 @@ function advanceBySuccession(ws: string, sub: string, logs: Folded[], base: Fold
       }
     }
   }
-  if (outEdges.size === 0) return base;
-  // Walk backward from `base` to find all verified ancestors and minimal origin(s).
-  const ancestors = new Set<string>([base.genesis]);
-  const bq: string[] = [base.genesis];
-  for (let i = 0; i < bq.length; i++) {
-    for (const prev of inEdges.get(bq[i]!) ?? []) {
-      if (!ancestors.has(prev)) {
-        ancestors.add(prev);
-        bq.push(prev);
-      }
-    }
-  }
-  const origins = [...ancestors].filter((g) => !(inEdges.get(g) ?? []).some((p) => ancestors.has(p)));
-  const seeds = origins.length > 0 ? origins : [base.genesis];
-  // Walk forward from origins, relaxing longest simple-path depth (bounded by `logs.length` for cycle safety).
-  const depth = new Map<string, number>();
-  const maxAt = new Map<string, number>();
-  const comp = new Set<string>();
-  const fq: string[] = [];
-  for (const s of seeds) {
-    depth.set(s, 0);
-    maxAt.set(s, 0);
-    comp.add(s);
-    fq.push(s);
-  }
-  for (let i = 0; i < fq.length; i++) {
-    for (const e of outEdges.get(fq[i]!) ?? []) {
+  if (outEdges.size === 0) return { winner: base, component: [base] };
+  // Undirected BFS over `outEdges ∪ inEdges` from `base.genesis` to collect the full connected component.
+  const comp = new Set<string>([base.genesis]);
+  const queue: string[] = [base.genesis];
+  for (let i = 0; i < queue.length; i++) {
+    const u = queue[i]!;
+    for (const e of outEdges.get(u) ?? []) {
       if (!comp.has(e.to)) {
         comp.add(e.to);
-        depth.set(e.to, 0);
-        maxAt.set(e.to, 0);
-        fq.push(e.to);
+        queue.push(e.to);
+      }
+    }
+    for (const prev of inEdges.get(u) ?? []) {
+      if (!comp.has(prev)) {
+        comp.add(prev);
+        queue.push(prev);
       }
     }
   }
+  const depth = new Map<string, number>();
+  const maxAt = new Map<string, number>();
+  for (const g of comp) {
+    depth.set(g, 0);
+    maxAt.set(g, 0);
+  }
+  // Relax longest simple-path depth (bounded by `comp.size` for cycle safety) and record max incoming edge `at`.
   for (let round = 0; round < comp.size; round++) {
     let changed = false;
     for (const u of comp) {
@@ -210,7 +209,18 @@ function advanceBySuccession(ws: string, sub: string, logs: Folded[], base: Fold
     if (b.genesisAt !== a.genesisAt) return b.genesisAt - a.genesisAt;
     return a.genesis < b.genesis ? -1 : a.genesis > b.genesis ? 1 : 0;
   });
-  return candidates[0] ?? base;
+  const winner = candidates[0] ?? base;
+  const component = [...comp].map((g) => byGen.get(g)!).sort((a, b) => {
+    const dd = (depth.get(b.genesis) ?? 0) - (depth.get(a.genesis) ?? 0);
+    if (dd !== 0) return dd;
+    if (b.genesisAt !== a.genesisAt) return b.genesisAt - a.genesisAt;
+    return a.genesis < b.genesis ? -1 : a.genesis > b.genesis ? 1 : 0;
+  });
+  return { winner, component };
+}
+
+function advanceBySuccession(ws: string, sub: string, logs: Folded[], base: Folded): Folded {
+  return successionResult(ws, sub, logs, base).winner;
 }
 
 /// Which of `sub`'s logs is theirs here: the one an own vault of theirs (active first, then tombstones) is signed by,
@@ -253,7 +263,7 @@ function selectLogs(
   from: PersonalSources,
   held?: VaultsHeld,
   knownSubs?: ReadonlySet<string>,
-): { vaults: Vault[] | null; picked: Map<string, Folded> } {
+): { vaults: Vault[] | null; picked: Map<string, Folded>; logs: Map<string, Folded[]> } {
   // Scope personal logs to members of `ws` (seen members, known roles, active vaults in `ws`) or logs explicitly heard
   // in `ws`: never let another workspace's personal chain leak into `ws` or overwrite a shared device's owner.
   const vaults = held === undefined ? null : held.vaults(ws);
@@ -286,7 +296,7 @@ function selectLogs(
   for (const [sub, of] of logs) {
     picked.set(sub, chosen(ws, sub, of, vaults, boxes?.filter((c) => of.some((l) => l.devices.some((d) => d.id === c.device))) ?? null, held?.certOk ?? (() => false)));
   }
-  return { vaults, picked };
+  return { vaults, picked, logs };
 }
 
 /// The personal chain selected for each member in `personalVaultLock` (for GET /vault/boxes outside security mode).
@@ -294,6 +304,24 @@ export function personalVaultChains(ws: string, from: PersonalSources, held?: Va
   const { picked } = selectLogs(ws, from, held);
   const out: Record<string, unknown[]> = {};
   for (const [sub, f] of picked) out[sub] = f.chain;
+  return out;
+}
+
+const MAX_CHAIN_PATH_PER_MEMBER = 8;
+
+/// Verified non-chosen chains in each member's connected 24-word recovery succession component for `(sub, ws)`
+/// (omitted for members with no succession edges). Allows a teammate who skipped an intermediate replacement
+/// (`A -> B -> C`) to verify the full succession path from their cached root `A` to the station's selected root `C`.
+export function personalVaultChainPaths(ws: string, from: PersonalSources, held?: VaultsHeld): Record<string, unknown[][]> {
+  const { picked, logs } = selectLogs(ws, from, held);
+  const out: Record<string, unknown[][]> = {};
+  for (const [sub, winner] of picked) {
+    const of = logs.get(sub);
+    if (of === undefined || of.length <= 1) continue;
+    const { component } = successionResult(ws, sub, of, winner);
+    const extras = component.filter((f) => f.genesis !== winner.genesis).slice(0, MAX_CHAIN_PATH_PER_MEMBER).map((f) => f.chain);
+    if (extras.length > 0) out[sub] = extras;
+  }
   return out;
 }
 

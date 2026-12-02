@@ -31,13 +31,16 @@
   `item_ok` evaluate all matching `(sub, id)` entries order-independently across both MoonBit (`rules/`) and Pion
   (`pion/rules/`). Personal locks (`person:<sub>`, `rules/src/lock/person.mbt` & `pion/rules/packages/lock/src/person.pion`)
   also carry optional backward-compatible fields on `kind: "device"` entries (`seq >= 1`, ignored by pre-6C-2 nodes) for
-  per-workspace 24-word recovery root succession keyed by an opaque blinded tag `t = sha256("stillfail-person-recovery-ws/1:"
-  + sub + ":" + ws)` (never leaking plaintext `ws` into `person:<sub>` or Cloud): `recovery_pub` (`{t, pub: "ed25519:...",
-  sig}` signed by the HKDF-derived 24-word Ed25519 key under `"stillfail-person-recovery-pub/1"` over canonical
-  `{v: 1, sub, t, genesis, pub}`, immutable once set except transitioning to terminal `{t, pub: "revoked"}`) and
-  `recovery_succeeds` (`{t, roots: [{root, sig}]}` signed by the active `recovery_pub[t]` under `"stillfail-person-succeed/1"`
-  over canonical `{v: 1, sub, t, root, genesis}`), enabling stations and peers to deterministically advance personal-lock
-  root selection (`A -> B -> C` and concurrent `B1`/`B2`) without trusting vault epochs or station-fabricated chains.
+  per-workspace 24-word recovery root succession keyed by `t = sha256("stillfail-person-recovery-ws/1:" + sub + ":" + ws)`
+  (omitting the literal workspace ID from `person:<sub>`, though linkable by Cloud which already knows membership `(sub, ws)`):
+  `recovery_pub` (`{t, pub: "ed25519:...", sig}` signed by the HKDF-derived 24-word Ed25519 key under
+  `"stillfail-person-recovery-pub/1"` over canonical `{v: 1, sub, t, genesis, pub}`, append-only set of up to 4 immutable
+  keys per tag — never unsigned-revocable by a device key alone, so a lost/compromised old device cannot block recovery or
+  revert an accepted replacement; note that first-pinning a key on a pre-existing root without `recovery_pub` is TOFU until
+  the owner sets up or recovers once) and `recovery_succeeds` (`{t, roots: [{root, pub, sig}]}` signed by a pinned `pub`
+  in `recovery_pubs[t]` under `"stillfail-person-succeed/1"` over canonical `{v: 1, sub, t, root, genesis}`), enabling
+  stations and peers to deterministically advance personal-lock root selection across the connected succession component
+  (`A -> B -> C` and concurrent `B1`/`B2`) without trusting vault epochs or station-fabricated chains.
 - Once a chain moved, the station and the core read it with `state4_moved` and `roster_moved`, as it moved beside the
   logs (the model's D6, the lead's, 2026-11-14): what the logs have not said yet of someone it named, it still says
   (`roster.mbt` `Carried`, `state4.mbt` `carry_of`), so `moved` alone hands it over, nobody waited for or asked. A

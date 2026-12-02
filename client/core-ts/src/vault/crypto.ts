@@ -486,7 +486,8 @@ export function recoveryPair(entropy: Uint8Array): { pub: string; priv: Uint8Arr
 export const PERSON_RECOVERY_PUB_TAG = "stillfail-person-recovery-pub/1";
 export const PERSON_RECOVERY_SUCCEED_TAG = "stillfail-person-succeed/1";
 
-/// Blinded per-workspace recovery tag (`t`, 64-hex) stored on `person:<sub>` so Cloud never sees plaintext workspace ids.
+/// Per-workspace recovery tag (`t`, 64-hex) stored on `person:<sub>`. Omits the literal workspace id from personal-lock
+/// entries; Cloud (which already knows `(sub, ws)` membership) can still link `t` to a workspace.
 export function recoveryWsTag(sub: string, ws: string): string {
   return hex(sha256(utf8(`stillfail-person-recovery-ws/1:${sub}:${ws}`)));
 }

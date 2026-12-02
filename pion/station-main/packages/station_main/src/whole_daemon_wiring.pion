@@ -469,6 +469,44 @@ pub fn resolve_vault_chains_for_ws(
   }
 }
 
+/// Resolve non-chosen chains in each member's connected succession component for `GET /vault/boxes` `chainPaths`.
+pub fn resolve_vault_chain_paths_for_ws(
+  cloud : station_cloud::CloudStore,
+  vault_store : Option[station_vault::VaultStore],
+  known_members : (String) -> (Map[String, String], Map[String, String]),
+  ws : String,
+  now_secs : Double,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
+) -> form::Json {
+  if !is_full_membership_ws(cloud, ws, now_secs) {
+    return form::Json::Obj([])
+  }
+  let home_ws = cloud.home().unwrap_or("")
+  let joined_ws : Option[String] = if ws == home_ws { None } else { Some(ws) }
+  match cloud.locked(now_secs, ws=joined_ws) {
+    Some(_) => form::Json::Obj([])
+    None => {
+      let sources = build_personal_lock_sources(cloud, vault_store, known_members, ws, verify_fn)
+      let paths = station_cloud::personal_vault_chain_paths(ws, sources, verify_fn=verify_fn)
+      let fields : Array[(String, form::Json)] = []
+      let ks = paths.keys()
+      for i in 0..<ks.length() {
+        match paths.get(ks[i]) {
+          Some(chs) if chs.length() > 0 => {
+            let arr : Array[form::Json] = []
+            for j in 0..<chs.length() {
+              arr.push(form::Json::Arr(chs[j]))
+            }
+            fields.push((ks[i], form::Json::Arr(arr)))
+          }
+          _ => ()
+        }
+      }
+      form::Json::Obj(fields)
+    }
+  }
+}
+
 /// Resolve all valid kept personal-lock chains of `sub` for `GET /vault/boxes` `ownChains` outside security mode.
 pub fn resolve_vault_own_chains_for_ws(
   cloud : station_cloud::CloudStore,
@@ -653,6 +691,14 @@ pub fn wire_whole_core_runtime_hooks(
       active_seen_members_for_ws(seen_members, ctx.cloud, target_ws, now_s)
     }
     resolve_vault_own_chains_for_ws(ctx.cloud, core.store.vault_store, known_members, ws, sub, now_s, core.api.auth_policy.verify_fn)
+  })
+  core.api.hooks.chain_paths_of = Some(fn(ws : String) -> form::Json {
+    let now_s = host_shim::wall_ms().to_double() / 1000.0
+    let _ = prune_expired_seen_members(seen_members, now_s)
+    let known_members = fn(target_ws : String) -> (Map[String, String], Map[String, String]) {
+      active_seen_members_for_ws(seen_members, ctx.cloud, target_ws, now_s)
+    }
+    resolve_vault_chain_paths_for_ws(ctx.cloud, core.store.vault_store, known_members, ws, now_s, core.api.auth_policy.verify_fn)
   })
   core.api.hooks.on_restart = Some(fn() -> Result[Unit, station_api::ApiError] {
     let os = station_sys::os_name()

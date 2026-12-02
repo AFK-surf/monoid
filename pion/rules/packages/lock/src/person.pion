@@ -17,6 +17,7 @@ pub struct PersonWeb {
 
 pub struct PersonSucceed {
   root : String
+  pub_key : String
   at : Double
 }
 
@@ -27,13 +28,14 @@ pub struct Person {
   seq : Double
   devices : form::OrderedMap[PersonDevice]
   webs : form::OrderedMap[PersonWeb]
-  recovery_pubs : form::OrderedMap[String]
+  recovery_pubs : form::OrderedMap[Array[String]]
   recovery_succeeds : form::OrderedMap[Array[PersonSucceed]]
 }
 
 let person_recovery_pub_tag : String = "stillfail-person-recovery-pub/1"
 let person_recovery_succeed_tag : String = "stillfail-person-succeed/1"
 let max_recovery_tags : Int = 64
+let max_recovery_pubs_per_tag : Int = 4
 let max_recovery_succeeds : Int = 16
 
 fn recovery_pub_digest(sub : String, t : String, genesis : String, pub_key : String, c : Crypto) -> String {
@@ -215,7 +217,7 @@ fn person_step_hashed(
     None => form::OrderedMap::new()
     Some(w) => w.webs
   }
-  let mut recovery_pubs : form::OrderedMap[String] = match was {
+  let mut recovery_pubs : form::OrderedMap[Array[String]] = match was {
     None => form::OrderedMap::new()
     Some(w) => w.recovery_pubs
   }
@@ -278,54 +280,44 @@ fn person_step_hashed(
         match field(b, "recovery_pub") {
           Some(rp_v) => {
             let rp = Some(rp_v)
-            let (rks, t, rpub) = match (obj_keys(rp), text_of(field(rp, "t")), text_of(field(rp, "pub"))) {
-              (Some(ks), Some(tv), Some(pv)) if is_hex32(tv) => (ks, tv, pv)
-              _ => return Err(LockError::Refused("recovery_pub is {t, pub, sig?}"))
+            let (t, rpub) = match (obj_keys(rp), text_of(field(rp, "t")), text_of(field(rp, "pub"))) {
+              (Some(ks), Some(tv), Some(pv)) if keys_only(ks, ["t", "pub", "sig"]) && is_hex32(tv) => (tv, pv)
+              _ => return Err(LockError::Refused("recovery_pub is {t, pub, sig}"))
             }
-            if rpub == "revoked" {
-              if !keys_only(rks, ["t", "pub"]) {
-                return Err(LockError::Refused("revoked recovery_pub is {t, pub}"))
+            if !(rpub.starts_with("ed25519:") && (c.valid_key_id)(rpub)) {
+              return Err(LockError::Refused("recovery_pub.pub is an ed25519 key"))
+            }
+            let rsig = match text_of(field(rp, "sig")) {
+              Some(sv) if is_hex_of(sv, 128) => sv
+              _ => return Err(LockError::Refused("recovery_pub.sig is a 64-byte hex signature"))
+            }
+            if !(c.tagged_sig_valid)(rpub, rsig, person_recovery_pub_tag, recovery_pub_digest(sub, t, w.genesis, rpub, c)) {
+              return Err(LockError::Refused("recovery_pub signature invalid"))
+            }
+            let next_pubs : Array[String] = []
+            match recovery_pubs.get(t) {
+              Some(existing) => {
+                let mut pi = 0
+                while pi < existing.length() {
+                  next_pubs.push(existing[pi])
+                  pi = pi + 1
+                }
               }
-              if !recovery_pubs.contains(t) && recovery_pubs.length() >= max_recovery_tags {
-                return Err(LockError::Refused("too many recovery_pub entries"))
+              None => {
+                if recovery_pubs.length() >= max_recovery_tags {
+                  return Err(LockError::Refused("too many recovery_pub entries"))
+                }
               }
+            }
+            if !str_in(next_pubs, rpub) {
+              if next_pubs.length() >= max_recovery_pubs_per_tag {
+                return Err(LockError::Refused("too many recovery_pub keys for workspace"))
+              }
+              next_pubs.push(rpub)
               if !in_place {
                 recovery_pubs = copy_map(recovery_pubs)
               }
-              recovery_pubs.set(t, "revoked")
-            } else {
-              if !keys_only(rks, ["t", "pub", "sig"]) {
-                return Err(LockError::Refused("recovery_pub is {t, pub, sig}"))
-              }
-              if !(rpub.starts_with("ed25519:") && (c.valid_key_id)(rpub)) {
-                return Err(LockError::Refused("recovery_pub.pub is an ed25519 key or revoked"))
-              }
-              let rsig = match text_of(field(rp, "sig")) {
-                Some(sv) if is_hex_of(sv, 128) => sv
-                _ => return Err(LockError::Refused("recovery_pub.sig is a 64-byte hex signature"))
-              }
-              match recovery_pubs.get(t) {
-                Some(existing) => {
-                  if existing == "revoked" {
-                    return Err(LockError::Refused("revoked recovery_pub cannot be restored"))
-                  }
-                  if existing != rpub {
-                    return Err(LockError::Refused("recovery_pub cannot be changed"))
-                  }
-                }
-                None => {
-                  if recovery_pubs.length() >= max_recovery_tags {
-                    return Err(LockError::Refused("too many recovery_pub entries"))
-                  }
-                }
-              }
-              if !(c.tagged_sig_valid)(rpub, rsig, person_recovery_pub_tag, recovery_pub_digest(sub, t, w.genesis, rpub, c)) {
-                return Err(LockError::Refused("recovery_pub signature invalid"))
-              }
-              if !in_place {
-                recovery_pubs = copy_map(recovery_pubs)
-              }
-              recovery_pubs.set(t, rpub)
+              recovery_pubs.set(t, next_pubs)
             }
           }
           None => ()
@@ -341,8 +333,8 @@ fn person_step_hashed(
               Some(form::Json::Arr(xs)) if xs.length() >= 1 && xs.length() <= max_recovery_succeeds => xs
               _ => return Err(LockError::Refused("recovery_succeeds.roots is a non-empty list"))
             }
-            let rpub = match recovery_pubs.get(t) {
-              Some(pv) if pv != "revoked" => pv
+            let rpubs = match recovery_pubs.get(t) {
+              Some(pvs) if pvs.length() > 0 => pvs
               _ => return Err(LockError::Refused("recovery_succeeds requires an active recovery_pub"))
             }
             if !recovery_succeeds.contains(t) && recovery_succeeds.length() >= max_recovery_tags {
@@ -364,28 +356,33 @@ fn person_step_hashed(
             while ri < rxs.length() {
               let iv = Some(rxs[ri])
               match obj_keys(iv) {
-                Some(iks) if keys_only(iks, ["root", "sig"]) => ()
-                _ => return Err(LockError::Refused("recovery_succeeds item is {root, sig}"))
+                Some(iks) if keys_only(iks, ["root", "pub", "sig"]) => ()
+                _ => return Err(LockError::Refused("recovery_succeeds item is {root, pub, sig}"))
               }
               let rroot = match text_of(field(iv, "root")) {
                 Some(rv) if is_hex32(rv) && rv != w.genesis => rv
                 _ => return Err(LockError::Refused("recovery_succeeds root must be a prior 32-byte hex genesis"))
               }
-              if str_in(seen_in_entry, rroot) {
+              let ipub = match text_of(field(iv, "pub")) {
+                Some(pv) if str_in(rpubs, pv) => pv
+                _ => return Err(LockError::Refused("recovery_succeeds pub must be pinned in recovery_pub"))
+              }
+              let pair_key = rroot + ":" + ipub
+              if str_in(seen_in_entry, pair_key) {
                 return Err(LockError::Refused("recovery_succeeds roots must be distinct"))
               }
-              seen_in_entry.push(rroot)
+              seen_in_entry.push(pair_key)
               let ssig = match text_of(field(iv, "sig")) {
                 Some(sv) if is_hex_of(sv, 128) => sv
                 _ => return Err(LockError::Refused("recovery_succeeds sig is a 64-byte hex signature"))
               }
-              if !(c.tagged_sig_valid)(rpub, ssig, person_recovery_succeed_tag, recovery_succeed_digest(sub, t, rroot, w.genesis, c)) {
+              if !(c.tagged_sig_valid)(ipub, ssig, person_recovery_succeed_tag, recovery_succeed_digest(sub, t, rroot, w.genesis, c)) {
                 return Err(LockError::Refused("recovery_succeeds signature invalid"))
               }
               let mut exists = false
               let mut ni = 0
               while ni < next_list.length() {
-                if next_list[ni].root == rroot {
+                if next_list[ni].root == rroot && next_list[ni].pub_key == ipub {
                   exists = true
                   break
                 }
@@ -395,7 +392,7 @@ fn person_step_hashed(
                 if next_list.length() >= max_recovery_succeeds {
                   return Err(LockError::Refused("too many recovery_succeeds roots"))
                 }
-                next_list.push(PersonSucceed::{ root: rroot, at: at })
+                next_list.push(PersonSucceed::{ root: rroot, pub_key: ipub, at: at })
               }
               ri = ri + 1
             }
