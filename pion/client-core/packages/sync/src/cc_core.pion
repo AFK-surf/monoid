@@ -105,13 +105,21 @@ pub struct ClientCore {
   pub account_sessions : Map[String, String]
   pub login_flow : views::LoginFlowMachine
   pub vault_approvals : views::VaultApprovalQueue
-  pub file_reads : views::SharedFileReads
   pub mut cloud_origin : String
   pub presets_held : Array[views::PresetRecord]
   pub other_presets_held : Array[views::PresetRecord]
   pub stars_held : Array[views::StarEntry]
   pub board_drafts_held : Array[views::BoardDraftRecord]
-  pub downloads_held : Array[views::DownloadEntry]
+  /// Files of stations kept on this device (`drive_kept.pion`; nothing kept until the host gives its database).
+  pub mut drive_kept : DriveKept
+  /// The reads of stations' files under way (`cc_station_files.pion`).
+  station_files : StationFiles
+  /// This device's downloads of the account mounted (`cc_downloads.pion`).
+  downloads : Downloads
+  /// What is opened and let go, brought whole after everything else (`cc_fill.pion`).
+  fill : Fill
+  /// The requests waited on now (`cc_status.pion`).
+  status : Status
   pub status_waits : Array[views::StatusWaitEntry]
   pub status_downs : Array[views::StatusDownSocket]
   pub status_db_notes : Array[views::StatusDbNote]
@@ -258,13 +266,16 @@ pub fn ClientCore::new(
     account_sessions: Map::new(),
     login_flow: views::LoginFlowMachine::new(),
     vault_approvals: views::VaultApprovalQueue::new(),
-    file_reads: views::SharedFileReads::new(),
     cloud_origin: "https://app.still.fail",
     presets_held: [],
     other_presets_held: [],
     stars_held: [],
     board_drafts_held: [],
-    downloads_held: [],
+    drive_kept: DriveKept::none(fn() -> Int64 { rt.now() }),
+    station_files: StationFiles::new(),
+    downloads: Downloads::new(),
+    fill: Fill::new(),
+    status: Status::new(),
     status_waits: [],
     status_downs: [],
     status_db_notes: [],

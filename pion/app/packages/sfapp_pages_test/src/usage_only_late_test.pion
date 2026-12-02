@@ -2,7 +2,7 @@
 // source: usage_only_late_test.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -63,8 +63,8 @@ test "用量: a person picked in the breakdown, their view answered late, the ca
     let note = t.rect_of("按各服务商公开的 API 价格折算，不是实际账单。")
     match (row, note) {
       (Some(r), Some(n)) =>
-      { let __mbt_aa_5637 = n.1 >= r.1 + r.3 + 16.0; let __mbt_aa_5638 : String = "\{at}: the card's last row at \{mbt_compat::double_to_string(r.1)}+\{mbt_compat::double_to_string(r.3)}, the note under it at \{mbt_compat::double_to_string(n.1)}"; if !(__mbt_aa_5637) { panic("assertion failed at usage_only_late_test.mbt:49: " + __mbt_aa_5638) } }
-      _ => { let __mbt_aa_5639 = "\{at}: the last row at \{mbt_compat::opt_map(row, ui::rect_text).unwrap_or("none")}, the note at \{mbt_compat::opt_map(note, ui::rect_text).unwrap_or("none")}"; panic("abort: fail at usage_only_late_test.mbt:50: " + __mbt_aa_5639) }
+      { let __mbt_aa_5686 = n.1 >= r.1 + r.3 + 16.0; let __mbt_aa_5687 : String = "\{at}: the card's last row at \{mbt_compat::double_to_string(r.1)}+\{mbt_compat::double_to_string(r.3)}, the note under it at \{mbt_compat::double_to_string(n.1)}"; if !(__mbt_aa_5686) { panic("assertion failed at usage_only_late_test.mbt:49: " + __mbt_aa_5687) } }
+      _ => { let __mbt_aa_5688 = "\{at}: the last row at \{mbt_compat::opt_map(row, ui::rect_text).unwrap_or("none")}, the note at \{mbt_compat::opt_map(note, ui::rect_text).unwrap_or("none")}"; panic("abort: fail at usage_only_late_test.mbt:50: " + __mbt_aa_5688) }
     }
   }
 }
@@ -73,6 +73,6 @@ test "用量: a person picked in the breakdown, their view answered late, the ca
 fn only_late_tap(t : ui::Tester, words : String) -> Unit {
   match mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.0 == words && w.2 > 60.0 && w.2 < 740.0 }) {
     Some(w) => t.tap(w.1 + 4.0, w.2 + 4.0)
-    None => { let __mbt_aa_5640 = "no \{words} on screen"; panic("abort: fail at usage_only_late_test.mbt:59: " + __mbt_aa_5640) }
+    None => { let __mbt_aa_5689 = "no \{words} on screen"; panic("abort: fail at usage_only_late_test.mbt:59: " + __mbt_aa_5689) }
   }
 }

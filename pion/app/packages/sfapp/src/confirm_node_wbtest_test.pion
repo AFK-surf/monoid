@@ -2,7 +2,7 @@
 // source: confirm_node_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -65,7 +65,7 @@ test "大屏: a confirm, at its serial's place in the window's stack of layers, 
   t.ctx().ask_action(button_id(t, "取消"), .Activate)
   let second = sf::presenting()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9553 = (placed, nodes, first, second, sf::presenting(), runs.v); let __mbt_aa_9554 = (true, (true, true), false, false, false, 0); if !(__mbt_aa_9553 == __mbt_aa_9554) { panic("assert_eq failed at confirm_node_wbtest.mbt:49") } }
+  { let __mbt_aa_9572 = (placed, nodes, first, second, sf::presenting(), runs.v); let __mbt_aa_9573 = (true, (true, true), false, false, false, 0); if !(__mbt_aa_9572 == __mbt_aa_9573) { panic("assert_eq failed at confirm_node_wbtest.mbt:49") } }
 }
 
 ///|
@@ -85,7 +85,7 @@ test "大屏: a confirm whose action asks another: its action done once, the oth
   t.ctx().ask_action(go, .Activate)
   t.draw()
   let open = t.all(.Button, label="归档").length()
-  { let __mbt_aa_9555 = (at_once, first.v, second.v, open, sf::presenting()); let __mbt_aa_9556 = ((1, true), 1, 0, 1, true); if !(__mbt_aa_9555 == __mbt_aa_9556) { panic("assert_eq failed at confirm_node_wbtest.mbt:69") } }
+  { let __mbt_aa_9574 = (at_once, first.v, second.v, open, sf::presenting()); let __mbt_aa_9575 = ((1, true), 1, 0, 1, true); if !(__mbt_aa_9574 == __mbt_aa_9575) { panic("assert_eq failed at confirm_node_wbtest.mbt:69") } }
 }
 
 ///|
@@ -99,7 +99,7 @@ test "大屏: a confirm asked and closed in one change, never shown: no confirm 
   t.draw()
   let at_once = (sf::presenter_visible(), tree_said(.Button, "删除") is Option::None, t.all(.Button, label="删除").length())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9557 = (at_once, sf::presenter_visible(), mbt_compat::opt_map(t.focused(), fn(s) { s.label }) == focus, t.at_rest()); let __mbt_aa_9558 = ((false, true, 0), false, true, true); let __mbt_aa_9559 : String = "\{t.rest_why()}"; if !(__mbt_aa_9557 == __mbt_aa_9558) { panic("assert_eq failed at confirm_node_wbtest.mbt:83" + ": " + __mbt_aa_9559) } }
+  { let __mbt_aa_9576 = (at_once, sf::presenter_visible(), mbt_compat::opt_map(t.focused(), fn(s) { s.label }) == focus, t.at_rest()); let __mbt_aa_9577 = ((false, true, 0), false, true, true); let __mbt_aa_9578 : String = "\{t.rest_why()}"; if !(__mbt_aa_9576 == __mbt_aa_9577) { panic("assert_eq failed at confirm_node_wbtest.mbt:83" + ": " + __mbt_aa_9578) } }
 }
 
 ///|
@@ -117,7 +117,7 @@ test "大屏: a confirm of what cannot be undone opened from what has the focus:
   let entered = (runs.v, sf::presenting())
   t.key_named("escape") |> ignore
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9560 = (before, at_once, drawn, entered, runs.v, sf::presenting(), mbt_compat::opt_map(t.focused(), fn(s) { s.label })); if !(__mbt_aa_9560 == (Some("新建对话"), (None, true), (None, true), (0, true), 0, false, Some("新建对话"))) { panic("assert_eq failed at confirm_node_wbtest.mbt:105") } }
+  { let __mbt_aa_9579 = (before, at_once, drawn, entered, runs.v, sf::presenting(), mbt_compat::opt_map(t.focused(), fn(s) { s.label })); if !(__mbt_aa_9579 == (Some("新建对话"), (None, true), (None, true), (0, true), 0, false, Some("新建对话"))) { panic("assert_eq failed at confirm_node_wbtest.mbt:105") } }
 }
 
 ///|
@@ -133,7 +133,7 @@ test "大屏: a confirm opened, the focus its own: Tab to its cancel, its action
   }
   t.tab()
   t.enter()
-  { let __mbt_aa_9561 = (stops, runs.v); let __mbt_aa_9562 = ([Some("取消"), Some("删除"), Some("取消")], 1); if !(__mbt_aa_9561 == __mbt_aa_9562) { panic("assert_eq failed at confirm_node_wbtest.mbt:124") } }
+  { let __mbt_aa_9580 = (stops, runs.v); let __mbt_aa_9581 = ([Some("取消"), Some("删除"), Some("取消")], 1); if !(__mbt_aa_9580 == __mbt_aa_9581) { panic("assert_eq failed at confirm_node_wbtest.mbt:124") } }
 }
 
 ///|
@@ -151,7 +151,7 @@ test "大屏: a confirm of what can be undone: Enter with the focus its own does
   let on = mbt_compat::opt_map(t.focused(), fn(s) { s.label })
   t.enter()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9563 = (by_enter, on, runs.v, sf::presenting()); let __mbt_aa_9564 = ((1, false), Some("取消"), 1, false); if !(__mbt_aa_9563 == __mbt_aa_9564) { panic("assert_eq failed at confirm_node_wbtest.mbt:142") } }
+  { let __mbt_aa_9582 = (by_enter, on, runs.v, sf::presenting()); let __mbt_aa_9583 = ((1, false), Some("取消"), 1, false); if !(__mbt_aa_9582 == __mbt_aa_9583) { panic("assert_eq failed at confirm_node_wbtest.mbt:142") } }
 }
 
 ///|
@@ -167,7 +167,7 @@ test "大屏 on a Mac: ⌘. closes a confirm as Escape does (a Mac's cancel), it
   let up = sf::presenting()
   t.key(ui::key_of_char('.'), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9565 = (up, runs.v, sf::presenting()); let __mbt_aa_9566 = (true, 0, false); if !(__mbt_aa_9565 == __mbt_aa_9566) { panic("assert_eq failed at confirm_node_wbtest.mbt:158") } }
+  { let __mbt_aa_9584 = (up, runs.v, sf::presenting()); let __mbt_aa_9585 = (true, 0, false); if !(__mbt_aa_9584 == __mbt_aa_9585) { panic("assert_eq failed at confirm_node_wbtest.mbt:158") } }
 }
 
 ///|
@@ -213,8 +213,8 @@ test "大屏: confirm_node, panel_centred_node, and ⌘K switcher emit single-la
       let hits1 = mbt_compat::arr_filter(t1
         .drawn_glass(), fn(g) { g.4 == 6 && (g.0 - dlg1.0).abs() < 1.0 && (g.1 - dlg1.1).abs() < 1.0 })
 
-      { let __mbt_aa_9567 = hits1.length(); let __mbt_aa_9568 = if solid { 0 } else { 1 }; let __mbt_aa_9569 : String = "confirm dark=\{dark} solid=\{solid}"; if !(__mbt_aa_9567 == __mbt_aa_9568) { panic("assert_eq failed at confirm_node_wbtest.mbt:207" + ": " + __mbt_aa_9569) } }
-      { let __mbt_aa_9570 = glass_nested_pairs(t1); let __mbt_aa_9571 = 0; let __mbt_aa_9572 : String = "confirm nested glass dark=\{dark}"; if !(__mbt_aa_9570 == __mbt_aa_9571) { panic("assert_eq failed at confirm_node_wbtest.mbt:208" + ": " + __mbt_aa_9572) } }
+      { let __mbt_aa_9586 = hits1.length(); let __mbt_aa_9587 = if solid { 0 } else { 1 }; let __mbt_aa_9588 : String = "confirm dark=\{dark} solid=\{solid}"; if !(__mbt_aa_9586 == __mbt_aa_9587) { panic("assert_eq failed at confirm_node_wbtest.mbt:207" + ": " + __mbt_aa_9588) } }
+      { let __mbt_aa_9589 = glass_nested_pairs(t1); let __mbt_aa_9590 = 0; let __mbt_aa_9591 : String = "confirm nested glass dark=\{dark}"; if !(__mbt_aa_9589 == __mbt_aa_9590) { panic("assert_eq failed at confirm_node_wbtest.mbt:208" + ": " + __mbt_aa_9591) } }
 
       // 2. ⌘K switcher_node
       let t2 = confirm_wide()
@@ -226,8 +226,8 @@ test "大屏: confirm_node, panel_centred_node, and ⌘K switcher emit single-la
       let hits2 = mbt_compat::arr_filter(t2
         .drawn_glass(), fn(g) { g.4 == 6 && (g.0 - dlg2.0).abs() < 1.0 && (g.1 - dlg2.1).abs() < 1.0 })
 
-      { let __mbt_aa_9573 = hits2.length(); let __mbt_aa_9574 = if solid { 0 } else { 1 }; let __mbt_aa_9575 : String = "switcher dark=\{dark} solid=\{solid}"; if !(__mbt_aa_9573 == __mbt_aa_9574) { panic("assert_eq failed at confirm_node_wbtest.mbt:220" + ": " + __mbt_aa_9575) } }
-      { let __mbt_aa_9576 = glass_nested_pairs(t2); let __mbt_aa_9577 = 0; let __mbt_aa_9578 : String = "switcher nested glass dark=\{dark}"; if !(__mbt_aa_9576 == __mbt_aa_9577) { panic("assert_eq failed at confirm_node_wbtest.mbt:221" + ": " + __mbt_aa_9578) } }
+      { let __mbt_aa_9592 = hits2.length(); let __mbt_aa_9593 = if solid { 0 } else { 1 }; let __mbt_aa_9594 : String = "switcher dark=\{dark} solid=\{solid}"; if !(__mbt_aa_9592 == __mbt_aa_9593) { panic("assert_eq failed at confirm_node_wbtest.mbt:220" + ": " + __mbt_aa_9594) } }
+      { let __mbt_aa_9595 = glass_nested_pairs(t2); let __mbt_aa_9596 = 0; let __mbt_aa_9597 : String = "switcher nested glass dark=\{dark}"; if !(__mbt_aa_9595 == __mbt_aa_9596) { panic("assert_eq failed at confirm_node_wbtest.mbt:221" + ": " + __mbt_aa_9597) } }
     }
   }
   ui::set_glass_solid(Option::None)

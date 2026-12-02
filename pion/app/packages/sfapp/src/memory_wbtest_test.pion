@@ -2,7 +2,7 @@
 // source: memory_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -26,9 +26,9 @@ test "记忆 as a place of the bottom bar: the top bar names it, no title of its
   sfbase::app.nav.replace(.Place("memories"))
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16357 = t.find("发布流程") is Some(_); if !(__mbt_aa_16357) { panic("assertion failed at memory_wbtest.mbt:12: expected true") } }
+  { let __mbt_aa_16376 = t.find("发布流程") is Some(_); if !(__mbt_aa_16376) { panic("assertion failed at memory_wbtest.mbt:12: expected true") } }
   // no large title of its own under the top bar's
-  { let __mbt_aa_16358 = mbt_compat::arr_any(t.words(), fn(w) { w.0 == "记忆" && w.4 > 30.0 && w.5 > 0.5 }); let __mbt_aa_16359 : String = t.drawn_text(); if __mbt_aa_16358 { panic("assertion failed at memory_wbtest.mbt:14: " + __mbt_aa_16359) } }
+  { let __mbt_aa_16377 = mbt_compat::arr_any(t.words(), fn(w) { w.0 == "记忆" && w.4 > 30.0 && w.5 > 0.5 }); let __mbt_aa_16378 : String = t.drawn_text(); if __mbt_aa_16377 { panic("assertion failed at memory_wbtest.mbt:14: " + __mbt_aa_16378) } }
 }
 
 ///|
@@ -54,23 +54,23 @@ test "记忆, 关于, 更新日志, 一台 station 的记忆, 归档, 一台 sta
           Some(i) => {
 
             let name_y = t.words()[i].2
-            { let __mbt_aa_16362 = name_y < y; let __mbt_aa_16363 : String = "\{place}: the bar over what it holds: \{mbt_compat::double_to_string(name_y)} \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_16362) { panic("assertion failed at memory_wbtest.mbt:44: " + __mbt_aa_16363) } }
+            { let __mbt_aa_16381 = name_y < y; let __mbt_aa_16382 : String = "\{place}: the bar over what it holds: \{mbt_compat::double_to_string(name_y)} \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_16381) { panic("assertion failed at memory_wbtest.mbt:44: " + __mbt_aa_16382) } }
             let settings = t.get(.Button, label=sfbase::tr("android-chat.home.settings"))
-            { let __mbt_aa_16364 = settings.rect.1 < y; let __mbt_aa_16365 : String = "\{place}: settings in the bar"; if !(__mbt_aa_16364) { panic("assertion failed at memory_wbtest.mbt:46: " + __mbt_aa_16365) } }
+            { let __mbt_aa_16383 = settings.rect.1 < y; let __mbt_aa_16384 : String = "\{place}: settings in the bar"; if !(__mbt_aa_16383) { panic("assertion failed at memory_wbtest.mbt:46: " + __mbt_aa_16384) } }
             // (no large title of its own under the bar's)
-            { let __mbt_aa_16366 = mbt_compat::arr_any(t.words(), fn(w) { w.0 == label && w.4 > 30.0 && w.5 > 0.5 }); let __mbt_aa_16367 : String = "\{place}: \{t.drawn_text()}"; if __mbt_aa_16366 { panic("assertion failed at memory_wbtest.mbt:48: " + __mbt_aa_16367) } }
+            { let __mbt_aa_16385 = mbt_compat::arr_any(t.words(), fn(w) { w.0 == label && w.4 > 30.0 && w.5 > 0.5 }); let __mbt_aa_16386 : String = "\{place}: \{t.drawn_text()}"; if __mbt_aa_16385 { panic("assertion failed at memory_wbtest.mbt:48: " + __mbt_aa_16386) } }
             // (wider: on the tape, then beside the sidebar, the place shown still)
             for w in [600.0, 1280.0] {
               t.resize(w, 900.0)
               t.run_for(ui::move_most_ms)
-              { let __mbt_aa_16368 = sfbase::app.nav.top() == .Place(place); let __mbt_aa_16369 : String = "\{place} at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_16368) { panic("assertion failed at memory_wbtest.mbt:53: " + __mbt_aa_16369) } }
-              { let __mbt_aa_16370 = t.find(words) is Some(_); let __mbt_aa_16371 : String = "\{place} at \{mbt_compat::double_to_string(w)}: \{t.drawn_text()}"; if !(__mbt_aa_16370) { panic("assertion failed at memory_wbtest.mbt:54: " + __mbt_aa_16371) } }
+              { let __mbt_aa_16387 = sfbase::app.nav.top() == .Place(place); let __mbt_aa_16388 : String = "\{place} at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_16387) { panic("assertion failed at memory_wbtest.mbt:53: " + __mbt_aa_16388) } }
+              { let __mbt_aa_16389 = t.find(words) is Some(_); let __mbt_aa_16390 : String = "\{place} at \{mbt_compat::double_to_string(w)}: \{t.drawn_text()}"; if !(__mbt_aa_16389) { panic("assertion failed at memory_wbtest.mbt:54: " + __mbt_aa_16390) } }
             }
           }
-          _ => { { let __mbt_aa_16361 = "\{place}: no top bar's name"; panic("abort: fail at memory_wbtest.mbt:42: " + __mbt_aa_16361) } }
+          _ => { { let __mbt_aa_16380 = "\{place}: no top bar's name"; panic("abort: fail at memory_wbtest.mbt:42: " + __mbt_aa_16380) } }
         }
       }
-      _ => { { let __mbt_aa_16360 = "\{place}: \{words} not shown"; panic("abort: fail at memory_wbtest.mbt:39: " + __mbt_aa_16360) } }
+      _ => { { let __mbt_aa_16379 = "\{place}: \{words} not shown"; panic("abort: fail at memory_wbtest.mbt:39: " + __mbt_aa_16379) } }
     }
   }
 }
@@ -90,7 +90,7 @@ test "一台 station 的记忆 as a place, become another station's in its place
     sfbase::app.nav.become(.Place("memory:ws1/st2"))
     t.run_for(ui::move_most_ms)
     let own = tree_words_drawn()
-    { let __mbt_aa_16372 = (first, mbt_compat::arr_last(asked), mbt_compat::arr_iter(own).any(fn(o) { o.contains("发布流程") })); let __mbt_aa_16373 = ((Some("ws1/st1"), true), Some("ws1/st2"), true); let __mbt_aa_16374 : String = "at \{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = own; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16372 == __mbt_aa_16373) { panic("assert_eq failed at memory_wbtest.mbt:74" + ": " + __mbt_aa_16374) } }
+    { let __mbt_aa_16391 = (first, mbt_compat::arr_last(asked), mbt_compat::arr_iter(own).any(fn(o) { o.contains("发布流程") })); let __mbt_aa_16392 = ((Some("ws1/st1"), true), Some("ws1/st2"), true); let __mbt_aa_16393 : String = "at \{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = own; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16391 == __mbt_aa_16392) { panic("assert_eq failed at memory_wbtest.mbt:74" + ": " + __mbt_aa_16393) } }
   }
 }
 
@@ -113,8 +113,8 @@ test "一台 station 的记忆 as a place over another place, on the tape and wi
     // (on the tape, its panel the one in use: what its bar says read out)
     sfdesk::bring_page()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16375 = mbt_compat::arr_iter(tree_words_drawn()).any(fn(o) { o.contains("发布流程") }); let __mbt_aa_16376 : String = "at \{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = tree_words_drawn(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16375) { panic("assertion failed at memory_wbtest.mbt:101: " + __mbt_aa_16376) } }
-    { let __mbt_aa_16377 = backs(); let __mbt_aa_16378 = alone; let __mbt_aa_16379 : String = "a back over it at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_16377 == __mbt_aa_16378) { panic("assert_eq failed at memory_wbtest.mbt:102" + ": " + __mbt_aa_16379) } }
+    { let __mbt_aa_16394 = mbt_compat::arr_iter(tree_words_drawn()).any(fn(o) { o.contains("发布流程") }); let __mbt_aa_16395 : String = "at \{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = tree_words_drawn(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16394) { panic("assertion failed at memory_wbtest.mbt:101: " + __mbt_aa_16395) } }
+    { let __mbt_aa_16396 = backs(); let __mbt_aa_16397 = alone; let __mbt_aa_16398 : String = "a back over it at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_16396 == __mbt_aa_16397) { panic("assert_eq failed at memory_wbtest.mbt:102" + ": " + __mbt_aa_16398) } }
   }
 }
 
@@ -126,12 +126,12 @@ test "关于 as a place of the bottom bar become 版本 in its place (another of
   t.draw()
   sfbase::app.nav.replace(.Place("about"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16380 = t.find(place_label("about")) is Some(_); let __mbt_aa_16381 : String = "named 关于's"; if !(__mbt_aa_16380) { panic("assertion failed at memory_wbtest.mbt:114: " + __mbt_aa_16381) } }
+  { let __mbt_aa_16399 = t.find(place_label("about")) is Some(_); let __mbt_aa_16400 : String = "named 关于's"; if !(__mbt_aa_16399) { panic("assertion failed at memory_wbtest.mbt:114: " + __mbt_aa_16400) } }
   sfbase::app.nav.replace(.Place("version"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16382 = t.find("服务条款") is Some(_); let __mbt_aa_16383 : String = "the same page"; if !(__mbt_aa_16382) { panic("assertion failed at memory_wbtest.mbt:117: " + __mbt_aa_16383) } }
+  { let __mbt_aa_16401 = t.find("服务条款") is Some(_); let __mbt_aa_16402 : String = "the same page"; if !(__mbt_aa_16401) { panic("assertion failed at memory_wbtest.mbt:117: " + __mbt_aa_16402) } }
   if place_label("version") != place_label("about") {
-    { let __mbt_aa_16384 = t.find(place_label("version")) is Some(_); let __mbt_aa_16385 : String = "named anew: \{t.drawn_text()}"; if !(__mbt_aa_16384) { panic("assertion failed at memory_wbtest.mbt:119: " + __mbt_aa_16385) } }
-    { let __mbt_aa_16386 = t.find(place_label("about")) is Option::None; let __mbt_aa_16387 : String = "the old name gone"; if !(__mbt_aa_16386) { panic("assertion failed at memory_wbtest.mbt:120: " + __mbt_aa_16387) } }
+    { let __mbt_aa_16403 = t.find(place_label("version")) is Some(_); let __mbt_aa_16404 : String = "named anew: \{t.drawn_text()}"; if !(__mbt_aa_16403) { panic("assertion failed at memory_wbtest.mbt:119: " + __mbt_aa_16404) } }
+    { let __mbt_aa_16405 = t.find(place_label("about")) is Option::None; let __mbt_aa_16406 : String = "the old name gone"; if !(__mbt_aa_16405) { panic("assertion failed at memory_wbtest.mbt:120: " + __mbt_aa_16406) } }
   }
 }

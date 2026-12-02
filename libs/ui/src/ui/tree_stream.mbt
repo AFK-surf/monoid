@@ -22,8 +22,8 @@ priv struct TreeStream {
 
 ///|
 /// The streams of the window's tree, by the node each is drawn in.
-// kept across runs: emptied as a run begins (view_forget); each let go with its node (tree_stream_gone)
-let tree_streams : Map[@view.NodeId, TreeStream] = Map([])
+// kept across runs: window-tree nodes only; emptied as a run begins (view_forget); each let go with its node (tree_stream_gone)
+let tree_streams : ByNode[TreeStream] = ByNode::new()
 
 ///|
 /// How many times a stream was put in tree_streams or taken out: what view_draws reads besides a node's content (as
@@ -57,7 +57,7 @@ pub fn stream(
       let root = tree.root().id()
       let gone : Array[@view.NodeId] = []
       let mut live_dup = false
-      for o, e in tree_streams {
+      tree_streams.each(fn(o, e) {
         if o != id && physical_equal(e.stream, s) {
           if tree.holds(root, o) && !tree.leaving(o) && !tree.laid_out_nowhere(o) {
             live_dup = true
@@ -65,7 +65,7 @@ pub fn stream(
             gone.push(o)
           }
         }
-      }
+      })
       for o in gone {
         tree_streams.remove(o)
         tree_streams_rev.val = tree_streams_rev.val + 1

@@ -2,7 +2,7 @@
 // source: job_sheet_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -62,14 +62,14 @@ test "小屏: a job's sheet whose body is nodes: each of its words where the old
   t.run_for(ui::move_most_ms)
   let output = words_below(t, sheet_share)
   let ground = sf::alpha(sf::theme().p.text, job_output_ink)
-  { let __mbt_aa_14710 = job_rects_of(t, ground).contains(job_output_box_was); let __mbt_aa_14711 : String = "its output's ground"; if !(__mbt_aa_14710) { panic("assertion failed at job_sheet_wbtest.mbt:71: " + __mbt_aa_14711) } }
-  { let __mbt_aa_14712 = job_rects_of(t, 0xFFFFFFFFL).contains(job_thumb_was); let __mbt_aa_14713 : String = "the thumb under 输出"; if !(__mbt_aa_14712) { panic("assertion failed at job_sheet_wbtest.mbt:72: " + __mbt_aa_14713) } }
+  { let __mbt_aa_14729 = job_rects_of(t, ground).contains(job_output_box_was); let __mbt_aa_14730 : String = "its output's ground"; if !(__mbt_aa_14729) { panic("assertion failed at job_sheet_wbtest.mbt:71: " + __mbt_aa_14730) } }
+  { let __mbt_aa_14731 = job_rects_of(t, 0xFFFFFFFFL).contains(job_thumb_was); let __mbt_aa_14732 : String = "the thumb under 输出"; if !(__mbt_aa_14731) { panic("assertion failed at job_sheet_wbtest.mbt:72: " + __mbt_aa_14732) } }
   t.key(ui::key_escape)
   t.run_for(sheet_way_ms(t))
-  { let __mbt_aa_14714 = sf::presenting(); let __mbt_aa_14715 : String = "closed"; if __mbt_aa_14714 { panic("assertion failed at job_sheet_wbtest.mbt:75: " + __mbt_aa_14715) } }
+  { let __mbt_aa_14733 = sf::presenting(); let __mbt_aa_14734 : String = "closed"; if __mbt_aa_14733 { panic("assertion failed at job_sheet_wbtest.mbt:75: " + __mbt_aa_14734) } }
   let chat = words_below(t, sheet_share)
-  { let __mbt_aa_14716 = job_words_seen(said, chat); let __mbt_aa_14717 = job_said_was; if !(__mbt_aa_14716 == __mbt_aa_14717) { panic("assert_eq failed at job_sheet_wbtest.mbt:77") } }
-  { let __mbt_aa_14718 = job_words_seen(output, chat); let __mbt_aa_14719 = job_output_was; if !(__mbt_aa_14718 == __mbt_aa_14719) { panic("assert_eq failed at job_sheet_wbtest.mbt:78") } }
+  { let __mbt_aa_14735 = job_words_seen(said, chat); let __mbt_aa_14736 = job_said_was; if !(__mbt_aa_14735 == __mbt_aa_14736) { panic("assert_eq failed at job_sheet_wbtest.mbt:77") } }
+  { let __mbt_aa_14737 = job_words_seen(output, chat); let __mbt_aa_14738 = job_output_was; if !(__mbt_aa_14737 == __mbt_aa_14738) { panic("assert_eq failed at job_sheet_wbtest.mbt:78") } }
 }
 
 ///|
@@ -80,7 +80,7 @@ test "小屏: a job's sheet whose body is nodes: 停止 asks the core to stop it
   t.tap_text("停止")
   t.run_for(ui::move_most_ms)
   // (asked: felt as it is pressed, act's)
-  { let __mbt_aa_14720 = t.haptics().length(); let __mbt_aa_14721 = felt + 1; let __mbt_aa_14722 : String = "asked"; if !(__mbt_aa_14720 == __mbt_aa_14721) { panic("assert_eq failed at job_sheet_wbtest.mbt:89" + ": " + __mbt_aa_14722) } }
+  { let __mbt_aa_14739 = t.haptics().length(); let __mbt_aa_14740 = felt + 1; let __mbt_aa_14741 : String = "asked"; if !(__mbt_aa_14739 == __mbt_aa_14740) { panic("assert_eq failed at job_sheet_wbtest.mbt:89" + ": " + __mbt_aa_14741) } }
 }
 
 ///|
@@ -123,27 +123,27 @@ test "小屏: a job's output as nodes follows its end as the old one's did (Ctx:
   sffixture::fix_now(fn() { sffixture::fix_job_more.v += job_lines_come })
   t.run_for(ui::move_most_ms)
   let newest = "deploy check \{job_lines_come}"
-  { let __mbt_aa_14723 = mbt_compat::arr_last(job_lines_drawn(t)); let __mbt_aa_14724 = Some(newest); let __mbt_aa_14725 : String = "followed to its newest: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = job_lines_drawn(t); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_14723 == __mbt_aa_14724) { panic("assert_eq failed at job_sheet_wbtest.mbt:132" + ": " + __mbt_aa_14725) } }
+  { let __mbt_aa_14742 = mbt_compat::arr_last(job_lines_drawn(t)); let __mbt_aa_14743 = Some(newest); let __mbt_aa_14744 : String = "followed to its newest: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = job_lines_drawn(t); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_14742 == __mbt_aa_14743) { panic("assert_eq failed at job_sheet_wbtest.mbt:132" + ": " + __mbt_aa_14744) } }
   // (its box as the old one's, however many lines it holds: never pushed past the sheet)
   let ground = sf::alpha(sf::theme().p.text, job_output_ink)
-  { let __mbt_aa_14726 = job_rects_of(t, ground).contains(job_output_box_was); let __mbt_aa_14727 : String = "its output's ground: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = job_rects_of(t, ground); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_14726) { panic("assertion failed at job_sheet_wbtest.mbt:135: " + __mbt_aa_14727) } }
-  { let __mbt_aa_14728 = job_lines_drawn(t).contains("✓ build (1m 12s)"); let __mbt_aa_14729 : String = "its first gone up"; if __mbt_aa_14728 { panic("assertion failed at job_sheet_wbtest.mbt:136: " + __mbt_aa_14729) } }
+  { let __mbt_aa_14745 = job_rects_of(t, ground).contains(job_output_box_was); let __mbt_aa_14746 : String = "its output's ground: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = job_rects_of(t, ground); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_14745) { panic("assertion failed at job_sheet_wbtest.mbt:135: " + __mbt_aa_14746) } }
+  { let __mbt_aa_14747 = job_lines_drawn(t).contains("✓ build (1m 12s)"); let __mbt_aa_14748 : String = "its first gone up"; if __mbt_aa_14747 { panic("assertion failed at job_sheet_wbtest.mbt:136: " + __mbt_aa_14748) } }
   // (scrolled back off its end: more come, left where it was)
   let (x, y, w, h) = job_output_box_was
   t.wheel(x + w / 2.0, y + h / 2.0, job_wheel_back)
   t.run_for(ui::move_most_ms)
   let seen = job_lines_drawn(t)
-  { let __mbt_aa_14730 = seen.contains(newest); let __mbt_aa_14731 : String = "scrolled off its end: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if __mbt_aa_14730 { panic("assertion failed at job_sheet_wbtest.mbt:142: " + __mbt_aa_14731) } }
+  { let __mbt_aa_14749 = seen.contains(newest); let __mbt_aa_14750 : String = "scrolled off its end: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if __mbt_aa_14749 { panic("assertion failed at job_sheet_wbtest.mbt:142: " + __mbt_aa_14750) } }
   sffixture::fix_now(fn() { sffixture::fix_job_more.v += job_lines_more })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_14732 = job_lines_drawn(t); let __mbt_aa_14733 = seen; let __mbt_aa_14734 : String = "left where it was"; if !(__mbt_aa_14732 == __mbt_aa_14733) { panic("assert_eq failed at job_sheet_wbtest.mbt:145" + ": " + __mbt_aa_14734) } }
+  { let __mbt_aa_14751 = job_lines_drawn(t); let __mbt_aa_14752 = seen; let __mbt_aa_14753 : String = "left where it was"; if !(__mbt_aa_14751 == __mbt_aa_14752) { panic("assert_eq failed at job_sheet_wbtest.mbt:145" + ": " + __mbt_aa_14753) } }
   // (scrolled to its end again: followed again)
   t.wheel(x + w / 2.0, y + h / 2.0, job_wheel_end)
   t.run_for(ui::move_most_ms)
   sffixture::fix_now(fn() { sffixture::fix_job_more.v += job_lines_more })
   t.run_for(ui::move_most_ms)
   let last = "deploy check \{job_lines_come + job_lines_more * 2}"
-  { let __mbt_aa_14735 = mbt_compat::arr_last(job_lines_drawn(t)); let __mbt_aa_14736 = Some(last); let __mbt_aa_14737 : String = "followed again: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = job_lines_drawn(t); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_14735 == __mbt_aa_14736) { panic("assert_eq failed at job_sheet_wbtest.mbt:152" + ": " + __mbt_aa_14737) } }
+  { let __mbt_aa_14754 = mbt_compat::arr_last(job_lines_drawn(t)); let __mbt_aa_14755 = Some(last); let __mbt_aa_14756 : String = "followed again: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = job_lines_drawn(t); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_14754 == __mbt_aa_14755) { panic("assert_eq failed at job_sheet_wbtest.mbt:152" + ": " + __mbt_aa_14756) } }
 }
 
 ///|
@@ -176,7 +176,7 @@ fn job_long_sheet(log : signals::Signal[mbt_compat::MbtJson]) -> ui::Tester {
   // (its version: one more each time it is another value)
   let version = mbt_compat::ref_new(0)
   let seen : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
-  let src : sfbase::Source = { let __mbt_su_b_14738 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_14757 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "jobLog" && mbt_compat::ordered_map_get_mapkey(params, "lines") == Some(mbt_compat::MbtJson::Number(job_long_most.to_double(), Option::None)) {
       let value = log.get()
       if !(seen.v is Some(v) && physical_equal(v, value)) {
@@ -186,7 +186,7 @@ fn job_long_sheet(log : signals::Signal[mbt_compat::MbtJson]) -> ui::Tester {
       return sfbase::Topic::{ value: Some(value), error: Option::None, version: version.v }
     }
     base.topic(name, params).get().snapshot()
-  }, topic_key: __mbt_su_b_14738.topic_key, topic_keyed: __mbt_su_b_14738.topic_keyed, topic_scope: __mbt_su_b_14738.topic_scope, topic_alive: __mbt_su_b_14738.topic_alive, topic_lease_own: __mbt_su_b_14738.topic_lease_own, waits: __mbt_su_b_14738.waits, generation: __mbt_su_b_14738.generation, call: __mbt_su_b_14738.call, call_bytes: __mbt_su_b_14738.call_bytes, read_bytes: __mbt_su_b_14738.read_bytes, read_going: __mbt_su_b_14738.read_going, stream: __mbt_su_b_14738.stream, cancel: __mbt_su_b_14738.cancel, sign_in: __mbt_su_b_14738.sign_in, signing_in: __mbt_su_b_14738.signing_in, sign_in_step: __mbt_su_b_14738.sign_in_step, picture: __mbt_su_b_14738.picture, picture_waits: __mbt_su_b_14738.picture_waits, fatal: __mbt_su_b_14738.fatal, file: __mbt_su_b_14738.file, poster: __mbt_su_b_14738.poster, draft_picture: __mbt_su_b_14738.draft_picture, images: __mbt_su_b_14738.images, now: __mbt_su_b_14738.now, leave: __mbt_su_b_14738.leave, release: __mbt_su_b_14738.release, refresh: __mbt_su_b_14738.refresh, read_only: __mbt_su_b_14738.read_only, reads_ahead: __mbt_su_b_14738.reads_ahead, asks_devices: __mbt_su_b_14738.asks_devices, asks_outline: __mbt_su_b_14738.asks_outline, switches_ahead: __mbt_su_b_14738.switches_ahead, asks_station_updates: __mbt_su_b_14738.asks_station_updates, asks_station_move: __mbt_su_b_14738.asks_station_move, asks_station_workspaces: __mbt_su_b_14738.asks_station_workspaces, asks_terminals: __mbt_su_b_14738.asks_terminals, asks_agent_rates: __mbt_su_b_14738.asks_agent_rates, swr_views: __mbt_su_b_14738.swr_views, gates_opens: __mbt_su_b_14738.gates_opens } }
+  }, topic_key: __mbt_su_b_14757.topic_key, topic_keyed: __mbt_su_b_14757.topic_keyed, topic_scope: __mbt_su_b_14757.topic_scope, topic_alive: __mbt_su_b_14757.topic_alive, topic_lease_own: __mbt_su_b_14757.topic_lease_own, waits: __mbt_su_b_14757.waits, generation: __mbt_su_b_14757.generation, call: __mbt_su_b_14757.call, call_bytes: __mbt_su_b_14757.call_bytes, read_bytes: __mbt_su_b_14757.read_bytes, read_going: __mbt_su_b_14757.read_going, stream: __mbt_su_b_14757.stream, cancel: __mbt_su_b_14757.cancel, sign_in: __mbt_su_b_14757.sign_in, signing_in: __mbt_su_b_14757.signing_in, sign_in_step: __mbt_su_b_14757.sign_in_step, picture: __mbt_su_b_14757.picture, picture_waits: __mbt_su_b_14757.picture_waits, fatal: __mbt_su_b_14757.fatal, file: __mbt_su_b_14757.file, poster: __mbt_su_b_14757.poster, draft_picture: __mbt_su_b_14757.draft_picture, images: __mbt_su_b_14757.images, now: __mbt_su_b_14757.now, leave: __mbt_su_b_14757.leave, release: __mbt_su_b_14757.release, refresh: __mbt_su_b_14757.refresh, read_only: __mbt_su_b_14757.read_only, reads_ahead: __mbt_su_b_14757.reads_ahead, asks_devices: __mbt_su_b_14757.asks_devices, asks_outline: __mbt_su_b_14757.asks_outline, switches_ahead: __mbt_su_b_14757.switches_ahead, asks_station_updates: __mbt_su_b_14757.asks_station_updates, asks_station_move: __mbt_su_b_14757.asks_station_move, asks_station_workspaces: __mbt_su_b_14757.asks_station_workspaces, asks_terminals: __mbt_su_b_14757.asks_terminals, asks_agent_rates: __mbt_su_b_14757.asks_agent_rates, swr_views: __mbt_su_b_14757.swr_views, gates_opens: __mbt_su_b_14757.gates_opens } }
   open_fixture_over("chat-job", src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/job_sheet_wbtest.mbt:207:11-207:100@stillfail")
   t.run_for(ui::move_most_ms)
@@ -230,9 +230,9 @@ fn job_long_end(t : ui::Tester) -> (Bool, String) {
 ///|
 test "小屏: a job's output of 300 coloured lines: in the frame a line comes, what is made is that line's row alone (one line came, one row made; two, two), and its end is followed" {
   let lines = mbt_compat::arr_makei(job_long_most - 1, fn(k) { job_long_line(k) })
-  let log = signals::signal(({ let __mbt_asc_14739 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("lines", mbt_compat::MbtJson::Array(lines)), ("said", mbt_compat::MbtJson::String("最后输出 · 刚刚")), ("last", mbt_compat::MbtJson::String("x"))])); __mbt_asc_14739 }), same=fn(a, b) { physical_equal(a, b) })
+  let log = signals::signal(({ let __mbt_asc_14758 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("lines", mbt_compat::MbtJson::Array(lines)), ("said", mbt_compat::MbtJson::String("最后输出 · 刚刚")), ("last", mbt_compat::MbtJson::String("x"))])); __mbt_asc_14758 }), same=fn(a, b) { physical_equal(a, b) })
   let t = job_long_sheet(log)
-  { let __mbt_aa_14740 = job_long_end(t); let __mbt_aa_14741 = (true, job_long_words(job_long_most - 2)); let __mbt_aa_14742 : String = "opened at its end"; if !(__mbt_aa_14740 == __mbt_aa_14741) { panic("assert_eq failed at job_sheet_wbtest.mbt:254" + ": " + __mbt_aa_14742) } }
+  { let __mbt_aa_14759 = job_long_end(t); let __mbt_aa_14760 = (true, job_long_words(job_long_most - 2)); let __mbt_aa_14761 : String = "opened at its end"; if !(__mbt_aa_14759 == __mbt_aa_14760) { panic("assert_eq failed at job_sheet_wbtest.mbt:254" + ": " + __mbt_aa_14761) } }
   let next = mbt_compat::ref_new(job_long_most - 1)
   let first = mbt_compat::ref_new(0)
   // (the core's keyed ops for `come` lines more, the first gone past its 300: as the core client applies them)
@@ -250,16 +250,16 @@ test "小屏: a job's output of 300 coloured lines: in the frame a line comes, w
   }
   // A line more under its 300, then one at them (the first gone), then two at once.
   let one = job_frame_after(t, fn() { more(1) })
-  { let __mbt_aa_14743 = job_long_end(t); let __mbt_aa_14744 = (true, job_long_words(next.v - 1)); let __mbt_aa_14745 : String = "followed to the line come"; if !(__mbt_aa_14743 == __mbt_aa_14744) { panic("assert_eq failed at job_sheet_wbtest.mbt:272" + ": " + __mbt_aa_14745) } }
+  { let __mbt_aa_14762 = job_long_end(t); let __mbt_aa_14763 = (true, job_long_words(next.v - 1)); let __mbt_aa_14764 : String = "followed to the line come"; if !(__mbt_aa_14762 == __mbt_aa_14763) { panic("assert_eq failed at job_sheet_wbtest.mbt:272" + ": " + __mbt_aa_14764) } }
   let capped = job_frame_after(t, fn() { more(1) })
-  { let __mbt_aa_14746 = job_long_end(t); let __mbt_aa_14747 = (true, job_long_words(next.v - 1)); let __mbt_aa_14748 : String = "at its 300, followed to the line come"; if !(__mbt_aa_14746 == __mbt_aa_14747) { panic("assert_eq failed at job_sheet_wbtest.mbt:274" + ": " + __mbt_aa_14748) } }
+  { let __mbt_aa_14765 = job_long_end(t); let __mbt_aa_14766 = (true, job_long_words(next.v - 1)); let __mbt_aa_14767 : String = "at its 300, followed to the line come"; if !(__mbt_aa_14765 == __mbt_aa_14766) { panic("assert_eq failed at job_sheet_wbtest.mbt:274" + ": " + __mbt_aa_14767) } }
   let two = job_frame_after(t, fn() { more(2) })
-  { let __mbt_aa_14749 = job_long_end(t); let __mbt_aa_14750 = (true, job_long_words(next.v - 1)); let __mbt_aa_14751 : String = "two come, followed to the last"; if !(__mbt_aa_14749 == __mbt_aa_14750) { panic("assert_eq failed at job_sheet_wbtest.mbt:276" + ": " + __mbt_aa_14751) } }
+  { let __mbt_aa_14768 = job_long_end(t); let __mbt_aa_14769 = (true, job_long_words(next.v - 1)); let __mbt_aa_14770 : String = "two come, followed to the last"; if !(__mbt_aa_14768 == __mbt_aa_14769) { panic("assert_eq failed at job_sheet_wbtest.mbt:276" + ": " + __mbt_aa_14770) } }
   mbt_compat::mbt_println(("a line more: \{mbt_compat::mbt_debug_render(((one).__mbt_debug_repr()))}; at its 300: \{mbt_compat::mbt_debug_render(((capped).__mbt_debug_repr()))}; two at once: \{mbt_compat::mbt_debug_render(((two).__mbt_debug_repr()))}").to_string())
   // One line came, one row made, its words alone measured once (static by default: no entrance height animation);
   // as many again for each line more come at once, whatever rows show.
-  { let __mbt_aa_14752 = one.made > 0; let __mbt_aa_14753 : String = "the line come made: \{mbt_compat::mbt_debug_render(((one).__mbt_debug_repr()))}"; if !(__mbt_aa_14752) { panic("assertion failed at job_sheet_wbtest.mbt:280: " + __mbt_aa_14753) } }
-  { let __mbt_aa_14754 = one.measured; let __mbt_aa_14755 = 1; let __mbt_aa_14756 : String = "the line come's words alone measured: \{mbt_compat::mbt_debug_render(((one).__mbt_debug_repr()))}"; if !(__mbt_aa_14754 == __mbt_aa_14755) { panic("assert_eq failed at job_sheet_wbtest.mbt:281" + ": " + __mbt_aa_14756) } }
-  { let __mbt_aa_14757 = (capped.made, capped.measured); let __mbt_aa_14758 = (one.made, one.measured); let __mbt_aa_14759 : String = "at its 300 as under them: \{mbt_compat::mbt_debug_render(((capped).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((one).__mbt_debug_repr()))}"; if !(__mbt_aa_14757 == __mbt_aa_14758) { panic("assert_eq failed at job_sheet_wbtest.mbt:282" + ": " + __mbt_aa_14759) } }
-  { let __mbt_aa_14760 = (two.made, two.measured); let __mbt_aa_14761 = (2 * one.made, 2 * one.measured); let __mbt_aa_14762 : String = "two come: twice one's: \{mbt_compat::mbt_debug_render(((two).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((one).__mbt_debug_repr()))}"; if !(__mbt_aa_14760 == __mbt_aa_14761) { panic("assert_eq failed at job_sheet_wbtest.mbt:283" + ": " + __mbt_aa_14762) } }
+  { let __mbt_aa_14771 = one.made > 0; let __mbt_aa_14772 : String = "the line come made: \{mbt_compat::mbt_debug_render(((one).__mbt_debug_repr()))}"; if !(__mbt_aa_14771) { panic("assertion failed at job_sheet_wbtest.mbt:280: " + __mbt_aa_14772) } }
+  { let __mbt_aa_14773 = one.measured; let __mbt_aa_14774 = 1; let __mbt_aa_14775 : String = "the line come's words alone measured: \{mbt_compat::mbt_debug_render(((one).__mbt_debug_repr()))}"; if !(__mbt_aa_14773 == __mbt_aa_14774) { panic("assert_eq failed at job_sheet_wbtest.mbt:281" + ": " + __mbt_aa_14775) } }
+  { let __mbt_aa_14776 = (capped.made, capped.measured); let __mbt_aa_14777 = (one.made, one.measured); let __mbt_aa_14778 : String = "at its 300 as under them: \{mbt_compat::mbt_debug_render(((capped).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((one).__mbt_debug_repr()))}"; if !(__mbt_aa_14776 == __mbt_aa_14777) { panic("assert_eq failed at job_sheet_wbtest.mbt:282" + ": " + __mbt_aa_14778) } }
+  { let __mbt_aa_14779 = (two.made, two.measured); let __mbt_aa_14780 = (2 * one.made, 2 * one.measured); let __mbt_aa_14781 : String = "two come: twice one's: \{mbt_compat::mbt_debug_render(((two).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((one).__mbt_debug_repr()))}"; if !(__mbt_aa_14779 == __mbt_aa_14780) { panic("assert_eq failed at job_sheet_wbtest.mbt:283" + ": " + __mbt_aa_14781) } }
 }

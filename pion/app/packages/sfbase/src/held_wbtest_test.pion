@@ -2,11 +2,11 @@
 // source: held_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "mbt_compat"
 import "settings"
@@ -16,9 +16,9 @@ test "what a page read is let go of as it ends, once, and nothing it never read"
   held_reset()
   let left : Array[String] = []
   let made = made_source()
-  let src : Source = { let __mbt_su_b_384 : Source = made; Source::{ topic_read: __mbt_su_b_384.topic_read, topic_key: __mbt_su_b_384.topic_key, topic_keyed: __mbt_su_b_384.topic_keyed, topic_scope: __mbt_su_b_384.topic_scope, topic_alive: __mbt_su_b_384.topic_alive, topic_lease_own: __mbt_su_b_384.topic_lease_own, waits: __mbt_su_b_384.waits, generation: __mbt_su_b_384.generation, call: __mbt_su_b_384.call, call_bytes: __mbt_su_b_384.call_bytes, read_bytes: __mbt_su_b_384.read_bytes, read_going: __mbt_su_b_384.read_going, stream: __mbt_su_b_384.stream, cancel: __mbt_su_b_384.cancel, sign_in: __mbt_su_b_384.sign_in, signing_in: __mbt_su_b_384.signing_in, sign_in_step: __mbt_su_b_384.sign_in_step, picture: __mbt_su_b_384.picture, picture_waits: __mbt_su_b_384.picture_waits, fatal: __mbt_su_b_384.fatal, file: __mbt_su_b_384.file, poster: __mbt_su_b_384.poster, draft_picture: __mbt_su_b_384.draft_picture, images: __mbt_su_b_384.images, now: __mbt_su_b_384.now, leave: fn(name, params, __reason) {
+  let src : Source = { let __mbt_su_b_385 : Source = made; Source::{ topic_read: __mbt_su_b_385.topic_read, topic_key: __mbt_su_b_385.topic_key, topic_keyed: __mbt_su_b_385.topic_keyed, topic_scope: __mbt_su_b_385.topic_scope, topic_alive: __mbt_su_b_385.topic_alive, topic_lease_own: __mbt_su_b_385.topic_lease_own, waits: __mbt_su_b_385.waits, generation: __mbt_su_b_385.generation, call: __mbt_su_b_385.call, call_bytes: __mbt_su_b_385.call_bytes, read_bytes: __mbt_su_b_385.read_bytes, read_going: __mbt_su_b_385.read_going, stream: __mbt_su_b_385.stream, cancel: __mbt_su_b_385.cancel, sign_in: __mbt_su_b_385.sign_in, signing_in: __mbt_su_b_385.signing_in, sign_in_step: __mbt_su_b_385.sign_in_step, picture: __mbt_su_b_385.picture, picture_waits: __mbt_su_b_385.picture_waits, fatal: __mbt_su_b_385.fatal, file: __mbt_su_b_385.file, poster: __mbt_su_b_385.poster, draft_picture: __mbt_su_b_385.draft_picture, images: __mbt_su_b_385.images, now: __mbt_su_b_385.now, leave: fn(name, params, __reason) {
     if __reason is TopicLeave::Owned(__stop) { __stop(); return }
-    left.push(name + " " + mbt_compat::opt_unwrap((if mbt_compat::ordered_map_get_mapkey(params, "job").unwrap_or(mbt_compat::MbtJson::String("")) is String(s) { Some(s) } else { None }))) }, release: fn(name, params) { left.push(name + " " + mbt_compat::opt_unwrap((if mbt_compat::ordered_map_get_mapkey(params, "job").unwrap_or(mbt_compat::MbtJson::String("")) is String(s) { Some(s) } else { None }))) }, refresh: __mbt_su_b_384.refresh, read_only: __mbt_su_b_384.read_only, reads_ahead: __mbt_su_b_384.reads_ahead, asks_devices: __mbt_su_b_384.asks_devices, asks_outline: __mbt_su_b_384.asks_outline, switches_ahead: __mbt_su_b_384.switches_ahead, asks_station_updates: __mbt_su_b_384.asks_station_updates, asks_station_move: __mbt_su_b_384.asks_station_move, asks_station_workspaces: __mbt_su_b_384.asks_station_workspaces, asks_terminals: __mbt_su_b_384.asks_terminals, asks_agent_rates: __mbt_su_b_384.asks_agent_rates, swr_views: __mbt_su_b_384.swr_views, gates_opens: __mbt_su_b_384.gates_opens } }
+    left.push(name + " " + mbt_compat::opt_unwrap((if mbt_compat::ordered_map_get_mapkey(params, "job").unwrap_or(mbt_compat::MbtJson::String("")) is String(s) { Some(s) } else { None }))) }, release: fn(name, params) { left.push(name + " " + mbt_compat::opt_unwrap((if mbt_compat::ordered_map_get_mapkey(params, "job").unwrap_or(mbt_compat::MbtJson::String("")) is String(s) { Some(s) } else { None }))) }, refresh: __mbt_su_b_385.refresh, read_only: __mbt_su_b_385.read_only, reads_ahead: __mbt_su_b_385.reads_ahead, asks_devices: __mbt_su_b_385.asks_devices, asks_outline: __mbt_su_b_385.asks_outline, switches_ahead: __mbt_su_b_385.switches_ahead, asks_station_updates: __mbt_su_b_385.asks_station_updates, asks_station_move: __mbt_su_b_385.asks_station_move, asks_station_workspaces: __mbt_su_b_385.asks_station_workspaces, asks_terminals: __mbt_su_b_385.asks_terminals, asks_agent_rates: __mbt_su_b_385.asks_agent_rates, swr_views: __mbt_su_b_385.swr_views, gates_opens: __mbt_su_b_385.gates_opens } }
   let log = fn(job : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
     ({ let __mbt_pairs_14_5 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("s")), ("job", mbt_compat::MbtJson::String(job)), ("lines", mbt_compat::MbtJson::Number(1.0, Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_14_5) })
   }
@@ -31,21 +31,21 @@ test "what a page read is let go of as it ends, once, and nothing it never read"
   ignore(hold(src, chat_scope("s", "c"), "jobLog", log("a")).get().snapshot())
   // what is read in the build it ends in is still shown: kept
   let_go(src, jobs_scope("s"))
-  { let __mbt_aa_385 = left; if !(__mbt_aa_385 == []) { panic("assert_eq failed at held_wbtest.mbt:25") } }
+  { let __mbt_aa_386 = left; if !(__mbt_aa_386 == []) { panic("assert_eq failed at held_wbtest.mbt:25") } }
   ignore(hold(src, jobs_scope("s"), "jobLog", log("a")).get().snapshot())
   ignore(hold(src, jobs_scope("s"), "jobLog", log("b")).get().snapshot())
   held_build()
   let_go(src, chat_scope("s", "x"))
-  { let __mbt_aa_386 = left; if !(__mbt_aa_386 == []) { panic("assert_eq failed at held_wbtest.mbt:30") } }
+  { let __mbt_aa_387 = left; if !(__mbt_aa_387 == []) { panic("assert_eq failed at held_wbtest.mbt:30") } }
   let_go(src, jobs_scope("s"))
-  { let __mbt_aa_387 = left; let __mbt_aa_388 = ["jobLog b"]; if !(__mbt_aa_387 == __mbt_aa_388) { panic("assert_eq failed at held_wbtest.mbt:32") } }
+  { let __mbt_aa_388 = left; let __mbt_aa_389 = ["jobLog b"]; if !(__mbt_aa_388 == __mbt_aa_389) { panic("assert_eq failed at held_wbtest.mbt:32") } }
   // The other scope still holds a until it too leaves.
   let_go(src, chat_scope("s", "c"))
   mbt_compat::arr_sort_string(left)
-  { let __mbt_aa_389 = left; let __mbt_aa_390 = ["jobLog a", "jobLog b"]; if !(__mbt_aa_389 == __mbt_aa_390) { panic("assert_eq failed at held_wbtest.mbt:36") } }
-  { let __mbt_aa_391 = left.length(); let __mbt_aa_392 = 2; if !(__mbt_aa_391 == __mbt_aa_392) { panic("assert_eq failed at held_wbtest.mbt:37") } }
+  { let __mbt_aa_390 = left; let __mbt_aa_391 = ["jobLog a", "jobLog b"]; if !(__mbt_aa_390 == __mbt_aa_391) { panic("assert_eq failed at held_wbtest.mbt:36") } }
+  { let __mbt_aa_392 = left.length(); let __mbt_aa_393 = 2; if !(__mbt_aa_392 == __mbt_aa_393) { panic("assert_eq failed at held_wbtest.mbt:37") } }
   let_go(src, jobs_scope("s"))
-  { let __mbt_aa_393 = left.length(); let __mbt_aa_394 = 2; if !(__mbt_aa_393 == __mbt_aa_394) { panic("assert_eq failed at held_wbtest.mbt:39") } }
+  { let __mbt_aa_394 = left.length(); let __mbt_aa_395 = 2; if !(__mbt_aa_394 == __mbt_aa_395) { panic("assert_eq failed at held_wbtest.mbt:39") } }
 }
 
 ///|
@@ -54,8 +54,8 @@ test "the same scope and topic read a changed source" {
   let first = made_source(topic=fn(_, _) { Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("value", mbt_compat::MbtJson::String("first"))]))) })
   let second = made_source(topic=fn(_, _) { Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("value", mbt_compat::MbtJson::String("second"))]))) })
   held_build()
-  { let __mbt_aa_395 = settings::text(hold(first, "scope", "topic", mbt_compat::ordered_map_new()).get().value, "value"); let __mbt_aa_396 = "first"; if !(__mbt_aa_395 == __mbt_aa_396) { panic("assert_eq failed at held_wbtest.mbt:48") } }
-  { let __mbt_aa_397 = settings::text(hold(second, "scope", "topic", mbt_compat::ordered_map_new()).get().value, "value"); let __mbt_aa_398 = "second"; if !(__mbt_aa_397 == __mbt_aa_398) { panic("assert_eq failed at held_wbtest.mbt:49") } }
+  { let __mbt_aa_396 = settings::text(hold(first, "scope", "topic", mbt_compat::ordered_map_new()).get().value, "value"); let __mbt_aa_397 = "first"; if !(__mbt_aa_396 == __mbt_aa_397) { panic("assert_eq failed at held_wbtest.mbt:48") } }
+  { let __mbt_aa_398 = settings::text(hold(second, "scope", "topic", mbt_compat::ordered_map_new()).get().value, "value"); let __mbt_aa_399 = "second"; if !(__mbt_aa_398 == __mbt_aa_399) { panic("assert_eq failed at held_wbtest.mbt:49") } }
   held_build()
   let_go(second, "scope")
   held_reset()

@@ -1301,32 +1301,50 @@ export class Exporter {
       }
       return null;
     };
+    const isFile = (p: string): boolean => {
+      try {
+        return statSync(p).isFile(); // sync: in the export's own thread (worker.ts)
+      } catch {
+        return false;
+      }
+    };
+    const isStored = (p: string): boolean => isFile(p) || isFile(`${p}.zst`);
+    const listNames = (dir: string): string[] | null => {
+      try {
+        this.#o.testFaults?.onReaddir?.(dir);
+        const faultErr = this.#o.testFaults?.finderReaddirError?.(dir) ?? this.#o.testFaults?.readdirError?.(dir);
+        if (faultErr) throw faultErr;
+        return readdirSync(dir); // sync: in the export's own thread (worker.ts)
+      } catch (e) {
+        if (!isMissingError(e)) onUnreadableDir(dir);
+        return null;
+      }
+    };
     const answer = (look: Look): unknown => {
       switch (look.ask) {
         case "there":
           return existsSync(look.path); // sync: in the export's own thread (worker.ts)
         case "file":
-          try {
-            return statSync(look.path).isFile(); // sync: in the export's own thread (worker.ts)
-          } catch {
-            return false;
-          }
+          return isFile(look.path);
+        case "stored":
+          return isStored(look.path);
         case "names":
-          try {
-            this.#o.testFaults?.onReaddir?.(look.path);
-            const faultErr = this.#o.testFaults?.finderReaddirError?.(look.path) ?? this.#o.testFaults?.readdirError?.(look.path);
-            if (faultErr) throw faultErr;
-            return readdirSync(look.path); // sync: in the export's own thread (worker.ts)
-          } catch (e) {
-            if (!isMissingError(e)) onUnreadableDir(look.path);
-            return null;
-          }
+          return listNames(look.path);
         case "real":
           try {
             return realpathSync(look.path); // sync: in the export's own thread (worker.ts)
           } catch {
             return null;
           }
+        case "claudeProject": {
+          const projects = listNames(look.path);
+          if (projects === null) return undefined;
+          for (const project of projects) {
+            const p = join(look.path, project, `${look.id}.jsonl`);
+            if (isStored(p)) return p;
+          }
+          return null;
+        }
         case "rollout":
           return rolloutUnder(look.path, look.id);
       }

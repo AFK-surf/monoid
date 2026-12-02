@@ -1066,8 +1066,8 @@ int main(void) {
 
     // Register a private download + muted workspace preference for Alice before Phase 5 401 logout
     // to verify 0 download/notify/outbox leakage to Bob!
-    send_json("{\"id\":2041,\"call\":\"download.join\",\"params\":{\"reader\":\"dl-alice-live\",\"fileKey\":\"alice-private-doc.pdf\",\"name\":\"alice-private-doc.pdf\",\"start\":0,\"end\":4096}}");
-    wait_for_matching_msg(&g_host, "\"id\":2041,", "\"ok\"", 10);
+    send_json("{\"id\":2041,\"call\":\"download.start\",\"params\":{\"station\":\"" WS1_ID "/st-local\",\"key\":\"chat:c-alice\",\"name\":\"alice-private-doc.pdf\",\"size\":4096}}");
+    wait_for_matching_msg(&g_host, "\"id\":2041,", "alice-private-doc.pdf", 10);
     send_json("{\"id\":2042,\"call\":\"notify.set\",\"params\":{\"muted\":[\"" WS1_ID "\"]}}");
     wait_for_matching_msg(&g_host, "\"id\":2042,", "\"ok\"", 10);
 
