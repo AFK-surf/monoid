@@ -120,16 +120,12 @@ fn ClientCore::personal_dismiss_failed(self : ClientCore, id : String, k : (Resu
   let fence = self.personal_fence()
   // (what is kept beside the lock read first: a row shown of a cold start's read is dropped of the disk's)
   self.personal_loaded_k(fence, fn() -> Unit {
-    match self.personal_fence_broken(fence) {
+    match self.personal_unloaded(fence) {
       Some(e) => {
         k(Err(e))
         return
       }
       None => ()
-    }
-    if !self.lock_writes.personal.loaded {
-      k(Err(personal_err("personal_unknown", i18n::tr(self.lang, "core-misc.personal.unknown"))))
-      return
     }
     self.personal_dismiss_failed_now(fence, id)
     k(Ok(()))
