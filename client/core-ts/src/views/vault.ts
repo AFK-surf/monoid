@@ -8697,17 +8697,19 @@ export class Vaults {
               if (oldEpochs.has(ep)) continue;
               const verified = resolveVerifiedPrevLock(bv);
               if (verified === null) continue;
+              // Predecessor-root signature verification alone establishes that `ep` is a pre-replace epoch even when
+              // `bv.recovery` was sealed under an older recovery phrase (`openSeal` fails -> stays retryable, Astra R13 P1 #2).
+              if (ep > maxReanchorEpoch) maxReanchorEpoch = ep;
               try {
                 const bKey = openSeal(priv, bv.recovery, keyContext(self.ws, committed.id, bv.epoch));
                 oldEpochs.set(bv.epoch, { vault: bv, key: bKey, itemLock: verified.itemLock });
-                if (ep > maxReanchorEpoch) maxReanchorEpoch = ep;
                 if (!isPersistedReanchor) newlyRetained.push([epStr, bv]);
               } catch {
                 // Earlier epoch sealed under a different recovery key.
               }
             }
-            // Durably retain verified pre-replace envelopes discovered from `before` on a peer device so `settleBefore`
-            // never drops the sole copy before a subsequent offline secondary station reconnects (Astra R12 P1).
+            // Durably retain verified pre-replace envelopes discovered from `before` on a peer device and verify
+            // post-commit SQLite readback BEFORE writing any migrated items (Astra R12 P1 + R13 P1 #1).
             if (newlyRetained.length > 0) {
               change(inner, self.ws, (h) => {
                 const rb = (h.reanchorBefore ??= {});
@@ -8721,6 +8723,13 @@ export class Vaults {
                 inner.data.writtenDurableForWorkspace(self.ws),
                 (e) => new CoreError("storage", e.message),
               );
+              const persistedMap = held(inner, self.ws).reanchorBefore?.[committed.id];
+              for (const [epStr, bv] of newlyRetained) {
+                const got = persistedMap?.[epStr];
+                if (got?.sig?.sig !== bv.sig.sig || got?.seq !== bv.seq) {
+                  return yield* fail("storage", "could not persist pre-replace vault envelope");
+                }
+              }
             }
             if (maxReanchorEpoch < 0) return { retryable: 0, unrecoverable: 0 };
             for (const [epStr, bv] of Object.entries(hCur.before?.[committed.id] ?? {})) {

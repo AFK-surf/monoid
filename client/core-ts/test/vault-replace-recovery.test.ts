@@ -1758,6 +1758,25 @@ test("Wave 6C-2 E2E (Astra R11 P1): another device on root B resumes replacement
     await peer.ask("vault.setup");
     await peer.sync();
     assert.equal((vaultsView(peer.s.core.inner, "ws") as { canRecoverReplaced?: boolean }).canRecoverReplaced, true, "second B device surfaces recovery prompt from verified predecessor envelope");
+    // Astra R13 P1 #1: BEGIN IMMEDIATE disk-full on peer device MUST fail closed with `"storage"` BEFORE writing any migrated items!
+    const { dbName } = await import("../src/data.ts");
+    const { SqlError } = await import("../src/host.ts");
+    const peerSql = peer.s.host.sqls.get(dbName(sub))!;
+    const peerOrigExec = peerSql.exec.bind(peerSql);
+    let peerBeginFails = 0;
+    peerSql.exec = (query) => {
+      if (query === "BEGIN IMMEDIATE") {
+        peerBeginFails++;
+        throw new SqlError("database or disk is full", "full");
+      }
+      return peerOrigExec(query);
+    };
+    const peerFailRes = await peer.askRaw("vault.recover", { words });
+    peerSql.exec = peerOrigExec;
+    assert.ok(peerBeginFails > 0, "expected peer BEGIN IMMEDIATE fault to trigger");
+    assert.equal(peerFailRes.error?.code, "storage", "peer SQLite BEGIN IMMEDIATE failure MUST fail closed with storage");
+    assert.notEqual(st1.vaults.items("ws", vaultId).find((it) => it.id === itemIdSt2)?.epoch, 1, "0 station item writes before peer reanchorBefore readback succeeds");
+    await peer.sync();
     const rec = await peer.ask("vault.recover", { words });
     assert.equal(rec.recovered, 1);
     const open = await peer.ask("vault.open", { vault: vaultId, item: itemIdSt2 });
@@ -1793,6 +1812,118 @@ test("Wave 6C-2 E2E (Astra R11 P1): another device on root B resumes replacement
     } finally {
       resumed.s.core.close();
     }
+  } finally {
+    peer.s.core.close();
+  }
+});
+
+test("Wave 6C-2 E2E (Astra R13 P1 #2): verified old-root envelope sealed under legacy recovery words still counts as pending", async () => {
+  const sub = "alice";
+  const email = "alice@example.com";
+  const oldDevId = edKey(fill(171)).hex;
+  const oldSignerSeed = fill(172);
+  const oldPersonalSeed = fill(173);
+  const rootA = makePersonalChain(sub, oldDevId, oldPersonalSeed, edKey(oldSignerSeed).id, 1000);
+
+  const newDevId = edKey(fill(181)).hex;
+  const newSignerSeed = fill(182);
+  const newPersonalSeed = fill(183);
+  const rootB = makePersonalChain(sub, newDevId, newPersonalSeed, edKey(newSignerSeed).id, 2000);
+
+  const peerId = edKey(fill(191)).hex;
+  const peerSigner = fill(192);
+  const peerSeed = fill(193);
+  const body = next(`person:${sub}`, { seq: 0, hash: rootB.genesis, genesis: rootB.genesis }, 2010, "device", {
+    key: edKey(peerSeed).id, id: peerId, label: "second B device", sign_key: edKey(peerSigner).id,
+  });
+  const b = edKey(newPersonalSeed);
+  rootB.entries.push({ ...body, sig: { key: b.id, alg: "Ed25519", sig: b.signBytes(new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...unhex(entryHash(body))])) } });
+
+  const st1 = makeRealNodeStation("ws", sub);
+  const st2 = makeRealNodeStation("ws", sub);
+  st1.addChain(rootA.genesis, rootA.entries);
+  st2.addChain(rootA.genesis, rootA.entries);
+
+  const dOld = await bootDevice({
+    sub, email, devId: oldDevId, signerSeed: oldSignerSeed, personalSeed: oldPersonalSeed, chain: rootA.entries, st: st1,
+  });
+  let vaultId = "";
+  let words = "";
+  let itemIdSt2 = "";
+  try {
+    await dOld.sync();
+    const setupRes = await dOld.ask("vault.setup");
+    vaultId = setupRes.made;
+    words = setupRes.words;
+    const latest = st1.vaults.vault("ws", vaultId)!;
+    const legacy = recoveryPair(fill(137));
+    const context0 = keyContext("ws", vaultId, 0);
+    const key0 = openSeal(recoveryPair(fromWords(words)).priv, latest.recovery!, context0);
+    const { sig: _sig, ...body0 } = latest;
+    const v0 = sign(
+      { ...body0, seq: latest.seq + 1, at: latest.at + 1, recovery: sealWith(legacy.pub, key0, context0, fill(138)), recoveryPub: legacy.pub },
+      TAG.vault,
+      edKey(oldSignerSeed),
+    );
+    assert.equal((await st1.callRoute("PUT", "/vault/vaults", utf8(JSON.stringify(v0)), oldDevId)).status, 200);
+    const aChain = st1.getChain(rootA.genesis)!;
+    st2.addChain(rootA.genesis, aChain);
+
+    const dOldSt2 = await bootDevice({
+      sub, email, devId: oldDevId, signerSeed: oldSignerSeed, personalSeed: oldPersonalSeed, chain: aChain, st: st2,
+      persistStorage: new Map(dOld.s.host.storage), persistSecure: new Map(dOld.s.host.secure),
+    });
+    try {
+      for (const bx of st1.vaults.boxes("ws")) {
+        assert.equal((await st2.callRoute("PUT", "/vault/boxes", utf8(JSON.stringify(bx)), oldDevId)).status, 200);
+      }
+      assert.equal((await st2.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(v0)), oldDevId)).status, 200);
+      await dOldSt2.sync();
+      const p3 = await dOldSt2.ask("vault.putItem", {
+        vault: vaultId,
+        plain: { kind: "token", name: "Offline Station Token", fields: { value: "tok_secret_st2" }, domains: ["st2.example.com"], notes: "n3" },
+      });
+      itemIdSt2 = p3.id;
+    } finally {
+      dOldSt2.s.core.close();
+    }
+    await dOld.sync();
+    await dOld.ask("vault.recover", { words });
+    assert.equal((st1.vaults.vault("ws", vaultId) as { recoveryPub?: string } | undefined)?.recoveryPub, recoveryPair(fromWords(words)).pub);
+    assert.equal((st2.vaults.vault("ws", vaultId) as { recoveryPub?: string } | undefined)?.recoveryPub, legacy.pub);
+  } finally {
+    dOld.s.core.close();
+  }
+
+  const dNew = await bootDevice({
+    sub, email, devId: newDevId, signerSeed: newSignerSeed, personalSeed: newPersonalSeed, chain: rootB.entries, st: st1,
+  });
+  let rootBChainSnap!: Entry[];
+  try {
+    await dNew.sync();
+    const first = await dNew.ask("vault.recover", { words });
+    assert.equal(first.recovered, 1);
+    rootBChainSnap = dNew.getCloudChain();
+  } finally {
+    dNew.s.core.close();
+  }
+
+  st2.addChain(rootB.genesis, rootBChainSnap);
+  assert.equal(st1.vaults.vault("ws", vaultId)!.epoch, 1);
+  assert.equal(st2.vaults.vault("ws", vaultId)!.epoch, 0);
+  const peer = await bootDevice({
+    sub, email, devId: peerId, signerSeed: peerSigner, personalSeed: peerSeed, chain: rootBChainSnap, st: st1,
+    extraStations: [{ id: "st2", st: st2 }],
+  });
+  try {
+    await peer.sync();
+    await peer.ask("vault.setup");
+    await peer.sync();
+    assert.equal((vaultsView(peer.s.core.inner, "ws") as { canRecoverReplaced?: boolean }).canRecoverReplaced, true);
+    const rec = await peer.askRaw("vault.recover", { words });
+    assert.equal(rec.error?.code, "vault_recovery_incomplete", "verified predecessor envelope with legacy recovery key MUST report incomplete rather than silent success");
+    assert.equal((vaultsView(peer.s.core.inner, "ws") as { canRecoverReplaced?: boolean }).canRecoverReplaced, true);
+    assert.equal(st2.vaults.items("ws", vaultId).find((i) => i.id === itemIdSt2)!.epoch, 0);
   } finally {
     peer.s.core.close();
   }
