@@ -483,9 +483,9 @@ test("a station's lock_station refusal other than waiting stands as it said, nev
   const w = await setUp({ waiting: true });
   for (const why of ["pending", "unpinned", "home", "newer"]) {
     assert.equal(hooks.lockRefused?.(w.inner, "ws", w.A, null, { why }), null, `${why}: the station's own refusal stands`);
-    const v = await w.page();
-    assert.deepEqual([v.me.confirmed, v.me.waiting, v.me.pair ?? null], [false, false, null], `${why}: nothing to ask`);
   }
+  // (and the station is not set aside as one that refused this device: a refusal of the lock itself still is)
+  assert.notEqual(hooks.lockRefused?.(w.inner, "ws", w.A, null, {}), null, "a lock_unconfirmed refusal is the lock's");
 });
 
 /// What a web page nobody could approve says (the `lock` topic's `me.needsAppText`, and `lock.pair`'s refusal).

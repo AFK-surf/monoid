@@ -5,14 +5,11 @@ import "host_runtime"
 /// The station's reader program: STILLFAIL_PION_READER (STILLFAIL_MB_READER as tests and older runs name it), else the
 /// release's `<app>/station/stillfail-pion`.
 fn reader_of(w : World, app_dir : String) -> String {
-  match env_get(w, "STILLFAIL_PION_READER") {
-    Some(r) if r != "" => r
-    _ =>
-      match env_get(w, "STILLFAIL_MB_READER") {
-        Some(r) if r != "" => r
-        _ => app_dir + "/station/stillfail-pion"
-      }
-  }
+  let pion = env_get(w, "STILLFAIL_PION_READER").unwrap_or("")
+  if pion != "" { return pion }
+  let mb = env_get(w, "STILLFAIL_MB_READER").unwrap_or("")
+  if mb != "" { return mb }
+  app_dir + "/station/stillfail-pion"
 }
 
 fn run_builder(w : World, args : Array[String]) -> Int {
