@@ -430,7 +430,14 @@ static int mac_download_once(NSURL *url, NSString *partPath, int64_t expectedSiz
   [fh synchronizeFile];
   [fh closeFile];
 
-  if (del.statusCode == 416) return 0;
+  if (del.statusCode == 416) {
+    if (expectedSize > 0 && del.doneBytes == expectedSize) return 0;
+    unlink(partPath.UTF8String);
+    *canRetry = YES;
+    snprintf(err_buf, (size_t)err_cap, "HTTP 416 with size %lld != expected %lld",
+             (long long)del.doneBytes, (long long)expectedSize);
+    return -EIO;
+  }
   if (del.statusCode != 200 && del.statusCode != 206) {
     *canRetry = (del.statusCode == 0 || del.statusCode >= 500 || del.statusCode == 429);
     if (del.statusCode != 0) {
@@ -502,6 +509,21 @@ int32_t up_http_download(
       return rr;
     }
     return 0;
+  }
+}
+
+int64_t up_mac_bundle_build(const char *app_path) {
+  if (!app_path || !*app_path) return -1;
+  @autoreleasepool {
+    NSString *plistPath = [@(app_path) stringByAppendingPathComponent:@"Contents/Info.plist"];
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+    if (![info isKindOfClass:NSDictionary.class]) return -1;
+    NSString *verStr = info[@"CFBundleVersion"];
+    if (![verStr isKindOfClass:NSString.class] || verStr.length == 0) return -1;
+    char *endptr = NULL;
+    long long v = strtoll(verStr.UTF8String, &endptr, 10);
+    if (!endptr || *endptr != '\0' || v <= 0) return -1;
+    return (int64_t)v;
   }
 }
 

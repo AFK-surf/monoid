@@ -7,6 +7,10 @@ on:
       - "pion/base/**"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
+      - "shared/release-keys.ts"
+      - "shared/release-signed.ts"
+      - "scripts/release-sign.ts"
+      - "scripts/mac-feeds.sh"
       - ".github/workflows/pion-updater.yml"
       - ".github/actions/pion-cas/**"
   workflow_dispatch:
@@ -37,6 +41,14 @@ jobs:
             pion/base
             pion/station/TOOLCHAIN
             pion/station/scripts/ensure-pionc.sh
+            shared/release-keys.ts
+            shared/release-signed.ts
+            shared/delta.ts
+            scripts/release-sign.ts
+            scripts/mac-feeds.sh
+            scripts/delta.ts
+            scripts/release-included.ts
+            scripts/changelog.ts
 
       - name: Cache pinned Pion toolchain
         uses: actions/cache@v4
@@ -118,6 +130,14 @@ jobs:
             pion/base
             pion/station/TOOLCHAIN
             pion/station/scripts/ensure-pionc.sh
+            shared/release-keys.ts
+            shared/release-signed.ts
+            shared/delta.ts
+            scripts/release-sign.ts
+            scripts/mac-feeds.sh
+            scripts/delta.ts
+            scripts/release-included.ts
+            scripts/changelog.ts
 
       - name: Cache pinned Pion toolchain
         uses: actions/cache@v4

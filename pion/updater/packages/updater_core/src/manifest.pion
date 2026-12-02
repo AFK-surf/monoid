@@ -562,3 +562,124 @@ pub fn verify_desktop_feed(
     key_id: kid,
   })
 }
+
+pub struct StationManifest {
+  pub version : String
+  pub build : Int64
+  pub commit : String
+  pub platform : String
+  pub sha256 : String
+  pub size : Int64
+  pub node_sha256 : String
+  pub raw : Option[RawArtifact]
+  pub key_id : String
+}
+
+/// Verify a `stillfail-station-release` feed (`station.json` / `station-beta.json`) produced by
+/// `scripts/release-sign.ts station`: top-level `{ version, build, commit, release, signature, key }`
+/// whose signed words carry `builds[platform]`.
+pub fn verify_station_feed(
+  feed : base_codec::Json,
+  platform : String,
+  trusted : Map[String, String],
+  current_build : Int64,
+  bad_builds : Array[Int64] = [],
+  allow_downgrade : Bool = false,
+) -> Result[StationManifest, String] {
+  if platform.length() == 0 {
+    return Err("station manifest verification requires a non-empty platform")
+  }
+  let (words, kid) = verify_envelope(feed, trusted)?
+  let kind = match json_str(base_codec::json_get(words, "kind")) {
+    Some(k) => k
+    None => return Err("the signed station manifest is missing kind")
+  }
+  if kind != KIND_STATION {
+    return Err("manifest kind mismatch: expected " + KIND_STATION + ", got " + kind)
+  }
+  let version = match json_str(base_codec::json_get(words, "version")) {
+    Some(v) => v
+    None => return Err("the signed station manifest is missing version")
+  }
+  let build = match json_i64(base_codec::json_get(words, "build")) {
+    Some(b) => if b > 0L { b } else { return Err("signed station build must be positive") }
+    None => return Err("the signed station manifest is missing build")
+  }
+  match parse_version_build(version) {
+    Some(vb) => if vb != build {
+      return Err("signed station version " + version + " does not match build " + build.to_string())
+    }
+    None => return Err("signed station version is malformed: " + version)
+  }
+  match json_str(base_codec::json_get(feed, "version")) {
+    Some(fv) => if fv != version {
+      return Err("feed version " + fv + " does not match signed version " + version)
+    }
+    None => ()
+  }
+  match base_codec::json_get(feed, "build") {
+    Some(fb) => match json_i64(Some(fb)) {
+      Some(n) => if n != build {
+        return Err("feed build " + n.to_string() + " does not match signed build " + build.to_string())
+      }
+      None => return Err("feed build is malformed")
+    }
+    None => ()
+  }
+  let commit = json_str(base_codec::json_get(words, "commit")).unwrap_or("")
+  let builds_obj = match base_codec::json_get(words, "builds") {
+    Some(b) => b
+    None => return Err("the signed station manifest is missing builds")
+  }
+  let plat_obj = match base_codec::json_get(builds_obj, platform) {
+    Some(p) => p
+    None => return Err("the signed station manifest has no build for " + platform)
+  }
+  let sha256_raw = match json_str(base_codec::json_get(plat_obj, "sha256")) {
+    Some(s) => s
+    None => return Err("the signed station build is missing sha256")
+  }
+  let sha256 = ascii_lower(sha256_raw)
+  if !is_sha256_hex(sha256) {
+    return Err("the signed station build sha256 is malformed")
+  }
+  let size = match json_i64(base_codec::json_get(plat_obj, "size")) {
+    Some(sz) => if sz > 0L { sz } else { return Err("the signed station build size must be positive") }
+    None => return Err("the signed station build is missing size")
+  }
+  let node_sha = json_str(base_codec::json_get(plat_obj, "nodeSha256")).unwrap_or("")
+  if node_sha.length() > 0 && !is_sha256_hex(ascii_lower(node_sha)) {
+    return Err("the signed station build nodeSha256 is malformed")
+  }
+  let raw : Option[RawArtifact] = match (
+    json_str(base_codec::json_get(plat_obj, "rawSha256")),
+    json_i64(base_codec::json_get(plat_obj, "rawSize")),
+  ) {
+    (Some(rs), Some(rz)) => {
+      let low = ascii_lower(rs)
+      if !is_sha256_hex(low) || rz <= 0L {
+        return Err("the signed station build raw metadata is malformed")
+      }
+      Some(RawArtifact::{ sha256: low, size: rz })
+    }
+    (None, None) => None
+    _ => return Err("the signed station build rawSha256/rawSize must appear together")
+  }
+  if contains_i64(bad_builds, build) {
+    return Err("build " + build.to_string() + " is quarantined in local bad_builds")
+  }
+  if !allow_downgrade && current_build > 0L && build <= current_build {
+    return Err("build " + build.to_string() + " is not newer than current build " + current_build.to_string())
+  }
+  Ok(StationManifest::{
+    version: version,
+    build: build,
+    commit: commit,
+    platform: platform,
+    sha256: sha256,
+    size: size,
+    node_sha256: ascii_lower(node_sha),
+    raw: raw,
+    key_id: kid,
+  })
+}

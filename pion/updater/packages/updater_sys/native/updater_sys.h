@@ -12,6 +12,7 @@ extern "C" {
 // ---- Process & runtime basics ----
 
 int64_t up_pid(void);
+int64_t up_ppid(void);
 int64_t up_wall_unix(void);
 int64_t up_mono_ms(void);
 void up_sleep_ms(int64_t ms);
@@ -20,6 +21,7 @@ int32_t up_write_stdout(const char *data, int64_t len);
 int32_t up_write_stderr(const char *data, int64_t len);
 char *up_args(int64_t *out_len);
 char *up_getenv(const char *name, int64_t *out_len);
+int32_t up_setenv(const char *name, const char *val);
 char *up_os_name(int64_t *out_len);
 char *up_os_version(int64_t *out_len);
 char *up_random_hex(int32_t nbytes, int64_t *out_len);
@@ -66,6 +68,10 @@ int32_t up_pid_alive(int64_t pid);
 
 // Waits up to timeout_ms for pid to exit. Returns 1 if exited, 0 if timed out.
 int32_t up_wait_pid_gone(int64_t pid, int64_t timeout_ms);
+
+// Gracefully terminate pid (SIGTERM + grace_ms + SIGKILL on POSIX; TerminateProcess on Windows), waiting until exited.
+// Returns 1 if pid is confirmed gone, 0 otherwise.
+int32_t up_terminate_pid(int64_t pid, int64_t grace_ms);
 
 // Spawn a child process (no shell). argv_nul is NUL-separated arguments (including argv[0]).
 // Returns child pid > 0 on success, <= 0 on error (err_buf populated).
@@ -132,6 +138,9 @@ int32_t up_mac_verify_bundle(
 
 // Open a macOS .app bundle via /usr/bin/open (or spawn directly on non-macOS).
 int32_t up_mac_open_app(const char *app_path, char *err_buf, int64_t err_cap);
+
+// Read integer CFBundleVersion from a macOS .app bundle's Contents/Info.plist (returns > 0 on success, -1 otherwise).
+int64_t up_mac_bundle_build(const char *app_path);
 
 #ifdef __cplusplus
 }

@@ -466,3 +466,65 @@ test("interrupting the leader of Asks.picture cleans up the unsettled entry for 
   assert.deepEqual([sharedType, [...sharedBytes]], ["image/png", [7, 8, 9]]);
   assert.equal(host.requests.filter((r) => r.url === "https://p.test/shared.png").length, 2);
 });
+
+test("signed macOS and Linux feeds bind deltas strictly to signed raw and respect manifest expiry in cache", async () => {
+  const secret = ed25519.utils.randomSecretKey();
+  const key = base64(ed25519.getPublicKey(secret));
+  const sha = (c: string) => c.repeat(64);
+  const makeMacFeed = (signedRaw: J, expires: number) => {
+    const wordsObj: Record<string, unknown> = {
+      kind: "stillfail-desktop-mac",
+      version: "0.1.70001",
+      build: 70001,
+      file: "stillfail-0.1.70001-arm64-mac.zip",
+      sha256: sha("a"),
+      size: 9000,
+      expires,
+    };
+    if (signedRaw) wordsObj.raw = signedRaw;
+    const words = utf8(JSON.stringify(wordsObj));
+    const signed = { release: base64(words), signature: base64(ed25519.sign(words, secret)), key: keyIdOf(ed25519.getPublicKey(secret)) };
+    return {
+      versionCode: 70001,
+      versionName: "0.1.70001",
+      file: "desktop/stillfail-0.1.70001-arm64-mac.zip",
+      sha256: sha("a"),
+      size: 9000,
+      signed,
+      raw: { sha256: sha("f"), size: 50_000 },
+      deltas: [{ from: 70000, file: "desktop/stillfail-0.1.70001-arm64-mac.zip.from-70000.delta", sha256: sha("1"), size: 700 }],
+    };
+  };
+
+  let nowSec = 1_800_000_000;
+  let served: J = makeMacFeed(null, nowSec + 60);
+  const host = new FakeHost();
+  host.nowMs = () => nowSec * 1000;
+  host.onFetch(() => jsonResponse(200, served));
+  const asks = new Asks(host, nothing);
+
+  // 1. Signed macOS feed WITHOUT signed.raw MUST NOT fall back to unauthenticated outer feed.raw
+  const noRaw = await run(asks.update("mac", 70000, false, false, [key]));
+  assert.equal(noRaw.versionCode, 70001);
+  assert.equal(noRaw.delta, null);
+  assert.equal(host.requests.length, 1);
+
+  // 2. While within expires, cache hits (no second fetch)
+  nowSec += 30;
+  const cached = await run(asks.update("mac", 70000, false, false, [key]));
+  assert.equal(cached.versionCode, 70001);
+  assert.equal(host.requests.length, 1);
+
+  // 3. Once nowSec > expires, cache invalidates, refetches, and rejects expired feed
+  nowSec += 31;
+  const expired = await run(asks.update("mac", 70000, false, false, [key]));
+  assert.equal(expired, null);
+  assert.equal(host.requests.length, 2);
+
+  // 4. Fresh signed macOS feed WITH signed.raw offers delta bound to signed.raw (not outer feed.raw)
+  served = makeMacFeed({ sha256: sha("c"), size: 40_000 }, nowSec + 3600);
+  const withRaw = await run(asks.update("mac", 70000, false, false, [key]));
+  assert.equal(withRaw.versionCode, 70001);
+  assert.equal(withRaw.delta.makesSha256, sha("c"));
+  assert.equal(withRaw.delta.makesSize, 40_000);
+});

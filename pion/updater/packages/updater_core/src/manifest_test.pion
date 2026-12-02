@@ -231,3 +231,56 @@ test "OS version comparison handles arbitrary tuple lengths and rejects malforme
   debug_assert(compare_os_version("13.x", "13.0").is_err(), "non-numeric rejected")
   debug_assert(compare_os_version("", "13.0").is_err(), "empty rejected")
 }
+
+test "station manifest verifies top-level envelope and per-platform builds" {
+  let kp = match crypto::Ed25519KeyPair::from_seed(test_seed(9)) {
+    Ok(k) => k
+    Err(_) => panic("bad seed")
+  }
+  let pk_b64 = base64::encode(kp.public_key())
+  let kid = key_id(pk_b64).unwrap_or("")
+  let sha = crypto::sha256_hex("station-tar".to_bytes())
+  let raw_sha = crypto::sha256_hex("station-raw".to_bytes())
+  let node_sha = crypto::sha256_hex("node-bin".to_bytes())
+  let words = base_codec::json_obj([
+    ("kind", base_codec::json_str(KIND_STATION)),
+    ("version", base_codec::json_str("0.1.70100")),
+    ("build", base_codec::json_int64(70100L)),
+    ("commit", base_codec::json_str("abcdef123456")),
+    ("builds", base_codec::json_obj([
+      ("linux-x64", base_codec::json_obj([
+        ("sha256", base_codec::json_str(sha)),
+        ("size", base_codec::json_int64(4096L)),
+        ("nodeSha256", base_codec::json_str(node_sha)),
+        ("rawSha256", base_codec::json_str(raw_sha)),
+        ("rawSize", base_codec::json_int64(8192L)),
+      ])),
+    ])),
+  ])
+  let words_bytes = base_codec::json_stringify(words).to_bytes()
+  let sig = kp.sign(words_bytes)
+  let feed = base_codec::json_obj([
+    ("version", base_codec::json_str("0.1.70100")),
+    ("build", base_codec::json_int64(70100L)),
+    ("commit", base_codec::json_str("abcdef123456")),
+    ("release", base_codec::json_str(base64::encode(words_bytes))),
+    ("signature", base_codec::json_str(base64::encode(sig))),
+    ("key", base_codec::json_str(kid)),
+  ])
+  let keys = trusted_keys(extra_keys_csv=pk_b64)
+  match verify_station_feed(feed, "linux-x64", keys, 70099L) {
+    Ok(m) => {
+      debug_assert(m.build == 70100L, "station build verified")
+      debug_assert(m.sha256 == sha, "station sha256 verified")
+      debug_assert(m.node_sha256 == node_sha, "station nodeSha256 verified")
+      match m.raw {
+        Some(r) => debug_assert(r.sha256 == raw_sha && r.size == 8192L, "station raw verified")
+        None => debug_assert(false, "expected station raw")
+      }
+    }
+    Err(e) => debug_assert(false, "station verify failed: " + e)
+  }
+  debug_assert(verify_station_feed(feed, "darwin-arm64", keys, 70099L).is_err(), "missing platform rejected")
+  debug_assert(verify_station_feed(feed, "linux-x64", keys, 70100L).is_err(), "non-newer build rejected")
+  debug_assert(verify_station_feed(feed, "linux-x64", keys, 70000L, bad_builds=[70100L]).is_err(), "quarantined station build rejected")
+}

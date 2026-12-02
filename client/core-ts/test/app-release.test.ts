@@ -147,12 +147,29 @@ test("macOS and Linux signed desktop feeds verify with kind, min_os, expires, an
     file: "stillfail-mbui-70002-x64-linux.tar.gz",
     sha256: sha,
     size: 36_000_000,
+    raw: { sha256: "e".repeat(64), size: 72_000_000 },
   };
   const linuxFeed = release(linuxWords, {
     versionCode: 70002,
     versionName: "0.1.70002",
     file: "linux/stillfail-mbui-70002-x64-linux.tar.gz",
     size: 36_000_000,
+    raw: { sha256: "f".repeat(64), size: 99_000_000 },
+    deltas: [delta(70001, { file: "linux/stillfail-mbui-70002.from-70001.delta", size: 2_000_000 })],
   });
   assert.equal(desktopReleaseUnverified(linuxFeed, "stillfail-desktop-linux", keys), "");
+  const linuxVerified = desktopReleaseWords(linuxFeed, "stillfail-desktop-linux", keys);
+  assert.ok("words" in linuxVerified);
+  // Signed desktop feeds MUST bind deltas to `words.raw`, never unauthenticated outer `feed.raw`
+  const boundDeltas = feedDeltas(linuxFeed, linuxFeed, linuxVerified.words.raw ?? null);
+  assert.equal(deltaFrom(boundDeltas, 70001)?.makesSha256, "e".repeat(64));
+  assert.equal(deltaFrom(boundDeltas, 70001)?.makesSize, 72_000_000);
+  // Signed macOS/Linux feed WITHOUT signed `raw` MUST refuse unauthenticated outer `feed.raw` deltas
+  const macFeedWithUnsignedRaw = {
+    ...macFeed,
+    raw: { sha256: "f".repeat(64), size: 80_000_000 },
+    deltas: [delta(70000, { file: "desktop/stillfail-beta-0.1.70001.from-70000.delta", size: 1_000_000 })],
+  };
+  const macNoRawDeltas = feedDeltas(macFeedWithUnsignedRaw, macFeedWithUnsignedRaw, macOk.words.raw ?? null);
+  assert.equal(macNoRawDeltas.deltas.length, 0);
 });

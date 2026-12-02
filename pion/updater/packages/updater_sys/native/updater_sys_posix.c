@@ -40,6 +40,10 @@ int64_t up_pid(void) {
   return (int64_t)getpid();
 }
 
+int64_t up_ppid(void) {
+  return (int64_t)getppid();
+}
+
 int64_t up_mono_ms(void) {
   struct timespec ts;
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
@@ -153,7 +157,10 @@ int64_t up_lock_try(const char *lock_path) {
   if (ftruncate(fd, 0) == 0) {
     char pidbuf[32];
     int pn = snprintf(pidbuf, sizeof pidbuf, "%lld\n", (long long)getpid());
-    if (pn > 0) (void)write(fd, pidbuf, (size_t)pn);
+    if (pn > 0) {
+      ssize_t wr = write(fd, pidbuf, (size_t)pn);
+      (void)wr;
+    }
   }
   return (int64_t)(fd + 1); // shift by +1 so fd 0 is distinguishable from "busy" (0)
 }
@@ -403,6 +410,10 @@ char *up_list_dir(const char *dir_path, int64_t *out_len) {
 
 int32_t up_pid_alive(int64_t pid) {
   if (pid <= 0) return 0;
+  // Reap zombie if this pid happens to be our own direct child so crashed children don't look alive until timeout.
+  int st = 0;
+  pid_t wp = waitpid((pid_t)pid, &st, WNOHANG);
+  if (wp == (pid_t)pid) return 0;
   if (kill((pid_t)pid, 0) == 0) return 1;
   if (errno == EPERM) return 1;
   return 0;
@@ -412,13 +423,20 @@ int32_t up_wait_pid_gone(int64_t pid, int64_t timeout_ms) {
   if (pid <= 0) return 1;
   int64_t start = up_mono_ms();
   for (;;) {
-    // Reap if it happens to be our own direct child
-    int st = 0;
-    (void)waitpid((pid_t)pid, &st, WNOHANG);
     if (up_pid_alive(pid) == 0) return 1;
     if (timeout_ms >= 0 && (up_mono_ms() - start) >= timeout_ms) return 0;
     up_sleep_ms(50);
   }
+}
+
+int32_t up_terminate_pid(int64_t pid, int64_t grace_ms) {
+  if (pid <= 0) return 1;
+  if (up_pid_alive(pid) == 0) return 1;
+  (void)kill((pid_t)pid, SIGTERM);
+  int64_t g = grace_ms > 0 ? grace_ms : 1500;
+  if (up_wait_pid_gone(pid, g) == 1) return 1;
+  (void)kill((pid_t)pid, SIGKILL);
+  return up_wait_pid_gone(pid, 3000);
 }
 
 static char **split_nul_argv(const char *program, const char *argv_nul, int64_t argv_len, int *out_argc) {
@@ -455,6 +473,15 @@ static void free_argv(char **av, int argc) {
   free(av);
 }
 
+static char *resolve_spawn_program(const char *program, const char *cwd) {
+  // If `program` is a relative path containing `/` and `cwd` will change, resolve it before chdir so execvp finds it.
+  if (cwd && *cwd && program[0] != '/' && strchr(program, '/') != NULL) {
+    char *abs = realpath(program, NULL);
+    if (abs) return abs;
+  }
+  return strdup(program);
+}
+
 int64_t up_spawn_detached(
     const char *program,
     const char *argv_nul,
@@ -466,27 +493,72 @@ int64_t up_spawn_detached(
     set_err(err_buf, err_cap, "empty program path");
     return -EINVAL;
   }
-  int argc = 0;
-  char **av = split_nul_argv(program, argv_nul, argv_len, &argc);
-  if (!av) {
+  char *resolved_prog = resolve_spawn_program(program, cwd);
+  if (!resolved_prog) {
     set_err(err_buf, err_cap, "out of memory");
     return -ENOMEM;
   }
+  int argc = 0;
+  char **av = split_nul_argv(resolved_prog, argv_nul, argv_len, &argc);
+  if (!av) {
+    free(resolved_prog);
+    set_err(err_buf, err_cap, "out of memory");
+    return -ENOMEM;
+  }
+  // CLOEXEC error pipe: child writes errno if chdir/execvp fails; EOF means execvp succeeded.
+  int errpipe[2] = {-1, -1};
+  if (pipe(errpipe) != 0) {
+    int e = errno;
+    free(resolved_prog);
+    free_argv(av, argc);
+    set_err(err_buf, err_cap, strerror(e));
+    return -e;
+  }
+  (void)fcntl(errpipe[0], F_SETFD, FD_CLOEXEC);
+  (void)fcntl(errpipe[1], F_SETFD, FD_CLOEXEC);
+
   pid_t pid = fork();
   if (pid < 0) {
     int e = errno;
+    close(errpipe[0]);
+    close(errpipe[1]);
+    free(resolved_prog);
     free_argv(av, argc);
     set_err(err_buf, err_cap, strerror(e));
     return -e;
   }
   if (pid == 0) {
+    close(errpipe[0]);
     // Detach into its own session so parent termination / logout doesn't SIGHUP us.
     (void)setsid();
-    if (cwd && *cwd) (void)chdir(cwd);
-    execvp(program, av);
+    if (cwd && *cwd && chdir(cwd) != 0) {
+      int ce = errno ? errno : EIO;
+      ssize_t wr = write(errpipe[1], &ce, sizeof ce);
+      (void)wr;
+      _exit(126);
+    }
+    execvp(resolved_prog, av);
+    int ee = errno ? errno : ENOENT;
+    ssize_t wr = write(errpipe[1], &ee, sizeof ee);
+    (void)wr;
     _exit(127);
   }
+  close(errpipe[1]);
+  free(resolved_prog);
   free_argv(av, argc);
+
+  int child_err = 0;
+  ssize_t nr = 0;
+  do {
+    nr = read(errpipe[0], &child_err, sizeof child_err);
+  } while (nr < 0 && errno == EINTR);
+  close(errpipe[0]);
+  if (nr == (ssize_t)sizeof child_err) {
+    int st = 0;
+    (void)waitpid(pid, &st, 0);
+    set_err(err_buf, err_cap, strerror(child_err));
+    return -(child_err > 0 ? child_err : EIO);
+  }
   return (int64_t)pid;
 }
 
@@ -504,25 +576,69 @@ int32_t up_spawn_wait(
     set_err(err_buf, err_cap, "empty program path");
     return -EINVAL;
   }
-  int argc = 0;
-  char **av = split_nul_argv(program, argv_nul, argv_len, &argc);
-  if (!av) {
+  char *resolved_prog = resolve_spawn_program(program, cwd);
+  if (!resolved_prog) {
     set_err(err_buf, err_cap, "out of memory");
     return -ENOMEM;
   }
+  int argc = 0;
+  char **av = split_nul_argv(resolved_prog, argv_nul, argv_len, &argc);
+  if (!av) {
+    free(resolved_prog);
+    set_err(err_buf, err_cap, "out of memory");
+    return -ENOMEM;
+  }
+  int errpipe[2] = {-1, -1};
+  if (pipe(errpipe) != 0) {
+    int e = errno;
+    free(resolved_prog);
+    free_argv(av, argc);
+    set_err(err_buf, err_cap, strerror(e));
+    return -e;
+  }
+  (void)fcntl(errpipe[0], F_SETFD, FD_CLOEXEC);
+  (void)fcntl(errpipe[1], F_SETFD, FD_CLOEXEC);
+
   pid_t pid = fork();
   if (pid < 0) {
     int e = errno;
+    close(errpipe[0]);
+    close(errpipe[1]);
+    free(resolved_prog);
     free_argv(av, argc);
     set_err(err_buf, err_cap, strerror(e));
     return -e;
   }
   if (pid == 0) {
-    if (cwd && *cwd) (void)chdir(cwd);
-    execvp(program, av);
+    close(errpipe[0]);
+    if (cwd && *cwd && chdir(cwd) != 0) {
+      int ce = errno ? errno : EIO;
+      ssize_t wr = write(errpipe[1], &ce, sizeof ce);
+      (void)wr;
+      _exit(126);
+    }
+    execvp(resolved_prog, av);
+    int ee = errno ? errno : ENOENT;
+    ssize_t wr = write(errpipe[1], &ee, sizeof ee);
+    (void)wr;
     _exit(127);
   }
+  close(errpipe[1]);
+  free(resolved_prog);
   free_argv(av, argc);
+
+  int child_err = 0;
+  ssize_t nr = 0;
+  do {
+    nr = read(errpipe[0], &child_err, sizeof child_err);
+  } while (nr < 0 && errno == EINTR);
+  close(errpipe[0]);
+  if (nr == (ssize_t)sizeof child_err) {
+    int st = 0;
+    (void)waitpid(pid, &st, 0);
+    set_err(err_buf, err_cap, strerror(child_err));
+    return -(child_err > 0 ? child_err : EIO);
+  }
 
   int64_t start = up_mono_ms();
   int status = 0;
@@ -706,6 +822,11 @@ int32_t up_http_download(
     return rr;
   }
   return 0;
+}
+
+int64_t up_mac_bundle_build(const char *app_path) {
+  (void)app_path;
+  return -1;
 }
 
 #endif // !__APPLE__

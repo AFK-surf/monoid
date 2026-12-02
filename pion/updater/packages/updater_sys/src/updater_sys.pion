@@ -1,6 +1,7 @@
 // Type-safe Pion bindings over `packages/updater_sys/native/updater_sys.h`.
 
 extern "C" fn up_pid() -> Int64
+extern "C" fn up_ppid() -> Int64
 extern "C" fn up_wall_unix() -> Int64
 extern "C" fn up_mono_ms() -> Int64
 extern "C" fn up_sleep_ms(ms : Int64) -> Unit
@@ -9,6 +10,7 @@ extern "C" fn up_write_stdout(data : Ptr, len : Int64) -> Int
 extern "C" fn up_write_stderr(data : Ptr, len : Int64) -> Int
 extern "C" fn up_args(out_len : Ptr) -> Ptr
 extern "C" fn up_getenv(name : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn up_setenv(name : Ptr, value : Ptr) -> Int
 extern "C" fn up_os_name(out_len : Ptr) -> Ptr
 extern "C" fn up_os_version(out_len : Ptr) -> Ptr
 extern "C" fn up_random_hex(nbytes : Int, out_len : Ptr) -> Ptr
@@ -33,6 +35,7 @@ extern "C" fn up_log_append(log_path : Ptr, line : Ptr, len : Int64) -> Int
 
 extern "C" fn up_pid_alive(pid : Int64) -> Int
 extern "C" fn up_wait_pid_gone(pid : Int64, timeout_ms : Int64) -> Int
+extern "C" fn up_terminate_pid(pid : Int64, grace_ms : Int64) -> Int
 extern "C" fn up_spawn_detached(
   program : Ptr,
   argv_nul : Ptr,
@@ -74,6 +77,7 @@ extern "C" fn up_mac_verify_bundle(
   err_cap : Int64,
 ) -> Int
 extern "C" fn up_mac_open_app(app_path : Ptr, err_buf : Ptr, err_cap : Int64) -> Int
+extern "C" fn up_mac_bundle_build(app_path : Ptr) -> Int64
 
 fn take_owned_bytes(p : Ptr, n : Int64) -> Option[Bytes] {
   if ptr_is_null(p) {
@@ -142,6 +146,7 @@ pub fn split_nul_bytes(raw : Bytes) -> Array[String] {
 }
 
 pub fn pid() -> Int64 { up_pid() }
+pub fn ppid() -> Int64 { up_ppid() }
 pub fn wall_unix() -> Int64 { up_wall_unix() }
 pub fn mono_ms() -> Int64 { up_mono_ms() }
 pub fn sleep_ms(ms : Int64) -> Unit { up_sleep_ms(ms) }
@@ -500,4 +505,21 @@ pub fn mac_open_app(app_path : String) -> Result[Unit, String] {
     up_free(err_buf)
     Ok(())
   }
+}
+
+pub fn mac_bundle_build(app_path : String) -> Option[Int64] {
+  let v = up_mac_bundle_build(app_path.as_cstr())
+  let _ = app_path.length()
+  if v > 0L { Some(v) } else { None }
+}
+
+pub fn setenv(name : String, value : String) -> Bool {
+  let rc = up_setenv(name.as_cstr(), value.as_cstr())
+  let _ = name.length()
+  let _ = value.length()
+  rc == 0
+}
+
+pub fn terminate_pid(pid : Int64, grace_ms : Int64) -> Bool {
+  up_terminate_pid(pid, grace_ms) == 1
 }

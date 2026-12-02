@@ -80,12 +80,43 @@ int main(void) {
   check(osv != NULL && vlen > 0, "os_version non-empty");
   up_free(osv);
 
-  // 5. Spawn + wait
+  // 5. Spawn + wait + exec-failure reporting + zombie reap + terminate_pid + setenv
   const char av[] = "/bin/sh\0-c\0exit 0\0";
   int32_t ec = -1;
   char err[256] = "";
   check(up_spawn_wait("/bin/sh", av, (int64_t)sizeof(av) - 1, root, 5000, &ec, err, sizeof err) == 0 && ec == 0,
         "spawn_wait exit 0");
+
+  // setenv / getenv round-trip
+  check(up_setenv("STILLFAIL_TEST_VAR", "ok-42") == 0, "setenv succeeds");
+  int64_t elen = 0;
+  char *eval = up_getenv("STILLFAIL_TEST_VAR", &elen);
+  check(eval != NULL && elen == 5 && strcmp(eval, "ok-42") == 0, "getenv sees setenv value");
+  up_free(eval);
+
+  // Non-existent executable must fail immediately via CLOEXEC exec-error pipe
+  const char bad_av[] = "/no/such/updater-bin-xyz\0";
+  err[0] = '\0';
+  check(up_spawn_detached("/no/such/updater-bin-xyz", bad_av, (int64_t)sizeof(bad_av) - 1, root, err, sizeof err) < 0,
+        "spawn_detached reports exec failure immediately");
+
+  // Zombie child must be reaped by up_pid_alive so immediate crash returns dead quickly
+  const char fast_av[] = "/bin/sh\0-c\0exit 7\0";
+  int64_t fast_pid = up_spawn_detached("/bin/sh", fast_av, (int64_t)sizeof(fast_av) - 1, root, err, sizeof err);
+  check(fast_pid > 0, "spawn fast-exiting child");
+  int reaped = 0;
+  for (int i = 0; i < 40; i++) {
+    if (up_pid_alive(fast_pid) == 0) { reaped = 1; break; }
+    up_sleep_ms(25);
+  }
+  check(reaped == 1, "up_pid_alive reaps zombie child and reports dead");
+
+  // Hung child terminated cleanly by up_terminate_pid
+  const char hang_av[] = "/bin/sh\0-c\0sleep 30\0";
+  int64_t hang_pid = up_spawn_detached("/bin/sh", hang_av, (int64_t)sizeof(hang_av) - 1, root, err, sizeof err);
+  check(hang_pid > 0 && up_pid_alive(hang_pid) == 1, "spawn hung child");
+  check(up_terminate_pid(hang_pid, 1000) == 1, "up_terminate_pid terminates hung child");
+  check(up_pid_alive(hang_pid) == 0, "terminated child is no longer alive");
 
   // 6. Atomic directory exchange (APFS RENAME_SWAP on macOS; renameat2 RENAME_EXCHANGE on Linux)
   char dirA[600], dirB[600], fileA[650], fileB[650];
@@ -158,13 +189,30 @@ int main(void) {
   check(up_mac_verify_bundle(appNew, appOld, 101, 100, 0, err, sizeof err) < 0,
         "deleted CFBundleExecutable rejected before swap");
 
-  // Restore +x -> passes unsigned verification
+  // Restore +x -> passes unsigned verification and mac_bundle_build reads CFBundleVersion
   check(up_write_file_atomic(exeNew, "#!/bin/sh\nexit 0\n", 17) == 0, "restore new exe");
   chmod(exeNew, 0755);
+  check(up_mac_bundle_build(appOld) == 100, "mac_bundle_build reads CFBundleVersion 100");
+  check(up_mac_bundle_build(appNew) == 101, "mac_bundle_build reads CFBundleVersion 101");
   err[0] = '\0';
   check(up_mac_verify_bundle(appNew, appOld, 101, 100, 0, err, sizeof err) == 0,
         "valid staged bundle passes verification");
   check(up_strip_quarantine(appNew) == 0, "strip_quarantine succeeds");
+
+  // Real Security.framework ad-hoc codesign test (require_signed=1) + post-sign tamper rejection!
+  char sign_cmd[1600];
+  snprintf(sign_cmd, sizeof sign_cmd, "codesign --force --deep -s - '%s' >/dev/null 2>&1 && codesign --force --deep -s - '%s' >/dev/null 2>&1", appOld, appNew);
+  if (system(sign_cmd) == 0) {
+    err[0] = '\0';
+    check(up_mac_verify_bundle(appNew, appOld, 101, 100, 1, err, sizeof err) == 0,
+          "ad-hoc signed bundle passes SecStaticCodeCheckValidity (require_signed=1)");
+    // Tamper executable after signing -> Security.framework MUST reject!
+    check(up_write_file_atomic(exeNew, "#!/bin/sh\n# tampered\nexit 0\n", 28) == 0, "tamper signed exe");
+    chmod(exeNew, 0755);
+    err[0] = '\0';
+    check(up_mac_verify_bundle(appNew, appOld, 101, 100, 1, err, sizeof err) < 0,
+          "tampered signed bundle rejected by SecStaticCodeCheckValidity");
+  }
 #endif
 
   check(up_rm_rf(root) == 0, "cleanup root");

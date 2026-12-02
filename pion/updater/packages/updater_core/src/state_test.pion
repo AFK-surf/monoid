@@ -104,6 +104,16 @@ test "crash recovery decisions cover every intermediate phase" {
     RecoveryAction::RestoreFromBackup => ()
     _ => debug_assert(false, "crashed Swapping with backup must RestoreFromBackup")
   }
+  // Post-swap / pre-rename crash: target=NEW, staged=OLD, backup missing
+  match decide_recovery(swapping, true, true, false) {
+    RecoveryAction::RestoreFromBackup => ()
+    _ => debug_assert(false, "crashed Swapping with staged dir must inspect and RestoreFromBackup")
+  }
+  // Aborting an interrupted swap restores current_build WITHOUT blacklisting trial_build
+  let aborted = abort_swap_rollback(swapping, "interrupted swap", 4L)
+  debug_assert(phase_eq(aborted.phase, Phase::Idle), "abort_swap returns to Idle")
+  debug_assert(aborted.current_build == 100L, "abort_swap restores current_build")
+  debug_assert(!is_bad_build(aborted, 101L), "abort_swap must NOT quarantine candidate build")
 
   let trial = enter_trial(swapping, "tok", 4L).unwrap_or(swapping)
   match decide_recovery(trial, true, false, true) {
@@ -122,7 +132,7 @@ test "state and health receipt JSON round-trip preserves 64-bit builds and bad_b
   let s0 = initial_state(70000L, now_unix=1796230000L)
   let s1 = mark_staged(s0, 70005L, "/var/data/staged", 1796230010L).unwrap_or(s0)
   let s2 = begin_swap(s1, "/Applications/still.fail.app", "/var/data/backup", 1796230020L).unwrap_or(s1)
-  let s3 = enter_trial(s2, "nonce-999", 1796230030L).unwrap_or(s2)
+  let s3 = set_trial_pid(enter_trial(s2, "nonce-999", 1796230030L).unwrap_or(s2), 42424L)
   let encoded = state_to_json_string(s3)
   match state_from_json_string(encoded) {
     Ok(decoded) => {
@@ -131,9 +141,16 @@ test "state and health receipt JSON round-trip preserves 64-bit builds and bad_b
       debug_assert(decoded.previous_build == 70000L, "previous_build round-tripped")
       debug_assert(decoded.trial_build == 70005L, "trial_build round-tripped")
       debug_assert(decoded.trial_nonce == "nonce-999", "nonce round-tripped")
+      debug_assert(decoded.trial_pid == 42424L, "trial_pid round-tripped")
       debug_assert(decoded.backup_path == "/var/data/backup", "backup_path round-tripped")
     }
     Err(e) => debug_assert(false, "state decode failed: " + e)
+  }
+
+  let lkg = LkgRecord::{ build: 70000L, updated_at: 1796230000L }
+  match lkg_from_json_string(lkg_to_json_string(lkg)) {
+    Ok(d) => debug_assert(d.build == 70000L && d.updated_at == 1796230000L, "lkg round-tripped")
+    Err(e) => debug_assert(false, "lkg decode failed: " + e)
   }
 
   let hr = HealthReceipt::{ build: 70005L, pid: 12345L, nonce: "nonce-999", recorded_at: 1796230035L }

@@ -60,6 +60,11 @@ int64_t up_pid(void) {
   return (int64_t)GetCurrentProcessId();
 }
 
+int64_t up_ppid(void) {
+  // Windows callers pass explicit --pid (or STILLFAIL_UPDATER_TARGET_PID); return 0 so we never fall back to self pid.
+  return 0;
+}
+
 int64_t up_mono_ms(void) {
   return (int64_t)GetTickCount64();
 }
@@ -426,6 +431,21 @@ int32_t up_wait_pid_gone(int64_t pid, int64_t timeout_ms) {
   return w == WAIT_OBJECT_0 ? 1 : 0;
 }
 
+int32_t up_terminate_pid(int64_t pid, int64_t grace_ms) {
+  (void)grace_ms;
+  if (pid <= 0) return 1;
+  HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+  if (!h) return up_pid_alive(pid) == 0 ? 1 : 0;
+  DWORD code = 0;
+  if (GetExitCodeProcess(h, &code) && code == STILL_ACTIVE) {
+    TerminateProcess(h, 1);
+    WaitForSingleObject(h, 5000);
+  }
+  DWORD w = WaitForSingleObject(h, 100);
+  CloseHandle(h);
+  return w == WAIT_OBJECT_0 ? 1 : (up_pid_alive(pid) == 0 ? 1 : 0);
+}
+
 static wchar_t *build_win_cmdline(const char *program, const char *argv_nul, int64_t argv_len) {
   // Build properly quoted Windows command line from NUL-separated UTF-8 argv.
   size_t cap = 512, used = 0;
@@ -456,9 +476,21 @@ static wchar_t *build_win_cmdline(const char *program, const char *argv_nul, int
     }
     if (idx > 0) cmd[used++] = L' ';
     cmd[used++] = L'"';
-    for (size_t k = 0; k < wl; k++) {
-      if (w[k] == L'"') cmd[used++] = L'\\';
-      cmd[used++] = w[k];
+    // MSVC CommandLineToArgvW rules: backslashes are literal unless followed by `"` or end-of-arg closing `"`.
+    size_t k = 0;
+    while (k < wl) {
+      size_t bs = 0;
+      while (k < wl && w[k] == L'\\') { bs++; k++; }
+      if (k == wl) {
+        for (size_t b = 0; b < bs * 2; b++) cmd[used++] = L'\\';
+      } else if (w[k] == L'"') {
+        for (size_t b = 0; b < bs * 2 + 1; b++) cmd[used++] = L'\\';
+        cmd[used++] = L'"';
+        k++;
+      } else {
+        for (size_t b = 0; b < bs; b++) cmd[used++] = L'\\';
+        cmd[used++] = w[k++];
+      }
     }
     cmd[used++] = L'"';
     free(w);
@@ -487,7 +519,7 @@ static int win_spawn_impl(
   void *env = NULL;
   HANDLE tok = NULL;
   if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &tok)) {
-    if (!CreateEnvironmentBlock(&env, tok, FALSE)) env = NULL;
+    if (!CreateEnvironmentBlock(&env, tok, TRUE)) env = NULL;
     CloseHandle(tok);
   }
   STARTUPINFOW si;
@@ -597,7 +629,15 @@ static int win_download_once(const wchar_t *wurl, const wchar_t *wpart, int64_t 
       WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                           WINHTTP_HEADER_NAME_BY_INDEX, &status, &sn, WINHTTP_NO_HEADER_INDEX)) {
     if (status == 416) {
-      rc = 0;
+      // HTTP 416 is only valid if we already hold the exact expected byte count; otherwise wipe stale .part and retry.
+      if (expected_size > 0 && have == expected_size) {
+        rc = 0;
+      } else {
+        DeleteFileW(wpart);
+        *can_retry = 1;
+        snprintf(err_buf, (size_t)err_cap, "HTTP 416 with size %lld != expected %lld",
+                 (long long)have, (long long)expected_size);
+      }
     } else if (status == 200 || status == 206) {
       if (status == 200 && have > 0) {
         DeleteFileW(wpart);
@@ -673,6 +713,15 @@ int32_t up_http_download(
     if (++failures >= 5) break;
     up_sleep_ms((int64_t)(1000 << (failures - 1)));
   }
+  if (rc == 0 && expected_size > 0) {
+    int64_t got = up_file_size(part8);
+    if (got != expected_size) {
+      DeleteFileW(wpart);
+      snprintf(err_buf, (size_t)err_cap, "downloaded size %lld != expected %lld",
+               (long long)got, (long long)expected_size);
+      rc = -1;
+    }
+  }
   free(wurl);
   free(wpart);
   if (rc == 0) {
@@ -720,6 +769,11 @@ int32_t up_mac_verify_bundle(
 int32_t up_mac_open_app(const char *app_path, char *err_buf, int64_t err_cap) {
   (void)app_path;
   win_set_err(err_buf, err_cap, "mac open is only available on macOS");
+  return -1;
+}
+
+int64_t up_mac_bundle_build(const char *app_path) {
+  (void)app_path;
   return -1;
 }
 

@@ -161,6 +161,32 @@ char *up_getenv(const char *name, int64_t *out_len) {
 #endif
 }
 
+int32_t up_setenv(const char *name, const char *val) {
+  if (!name || !*name) return -1;
+#ifdef _WIN32
+  int wn = MultiByteToWideChar(CP_UTF8, 0, name, -1, NULL, 0);
+  if (wn <= 0) return -1;
+  wchar_t *wname = (wchar_t *)malloc((size_t)wn * sizeof(wchar_t));
+  if (!wname) return -1;
+  MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, wn);
+  wchar_t *wval = NULL;
+  if (val) {
+    int wv = MultiByteToWideChar(CP_UTF8, 0, val, -1, NULL, 0);
+    if (wv > 0) {
+      wval = (wchar_t *)malloc((size_t)wv * sizeof(wchar_t));
+      if (wval) MultiByteToWideChar(CP_UTF8, 0, val, -1, wval, wv);
+    }
+  }
+  BOOL ok = SetEnvironmentVariableW(wname, wval);
+  free(wname);
+  free(wval);
+  return ok ? 0 : -1;
+#else
+  if (!val) return unsetenv(name) == 0 ? 0 : -1;
+  return setenv(name, val, 1) == 0 ? 0 : -1;
+#endif
+}
+
 // ---- Streaming FIPS 180-4 SHA-256 ----
 
 typedef struct {
@@ -257,10 +283,34 @@ static void up_sha_final(up_sha_ctx *c, unsigned char out[32]) {
   }
 }
 
+static FILE *up_fopen_utf8(const char *path, const char *mode) {
+  if (!path || !*path || !mode) return NULL;
+#ifdef _WIN32
+  int wn = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+  int wm = MultiByteToWideChar(CP_UTF8, 0, mode, -1, NULL, 0);
+  if (wn <= 0 || wm <= 0) return NULL;
+  wchar_t *wpath = (wchar_t *)malloc((size_t)wn * sizeof(wchar_t));
+  wchar_t *wmode = (wchar_t *)malloc((size_t)wm * sizeof(wchar_t));
+  if (!wpath || !wmode) {
+    free(wpath);
+    free(wmode);
+    return NULL;
+  }
+  MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, wn);
+  MultiByteToWideChar(CP_UTF8, 0, mode, -1, wmode, wm);
+  FILE *f = _wfopen(wpath, wmode);
+  free(wpath);
+  free(wmode);
+  return f;
+#else
+  return fopen(path, mode);
+#endif
+}
+
 char *up_file_sha256(const char *path, int64_t *out_len) {
   if (out_len) *out_len = 0;
   if (!path || !*path) return NULL;
-  FILE *f = fopen(path, "rb");
+  FILE *f = up_fopen_utf8(path, "rb");
   if (!f) return NULL;
   unsigned char *buf = (unsigned char *)malloc(65536);
   if (!buf) {
@@ -331,7 +381,7 @@ int32_t up_log_append(const char *log_path, const char *line, int64_t len) {
       free(bak);
     }
   }
-  FILE *f = fopen(log_path, "ab");
+  FILE *f = up_fopen_utf8(log_path, "ab");
   if (!f) return -1;
   time_t now = time(NULL);
   struct tm tm_utc;

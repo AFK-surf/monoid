@@ -106,8 +106,9 @@ mkdir -p "$(dirname "$out")"
 
 case "$target" in
   darwin-arm64)
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
     qbe_target="arm64_apple"
-    cc=(cc -arch arm64 -mmacosx-version-min=13.0)
+    cc=(cc -arch arm64 "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET")
     cc_extra=(-ffunction-sections -fdata-sections)
     libs=(-framework Foundation -framework Security -lobjc -Wl,-dead_strip)
     ;;

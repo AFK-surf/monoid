@@ -10,10 +10,11 @@
 //       NODE_DIST: its words say `node` "" and a `nodeSha256` of 64 zeros, which every station from before takes (it
 //       asks for 64 hex digits) and hands its installer, which hands the release to the release's own installer before
 //       any Node, which, finding no NODE_VERSION, fetches none (cloud/src/install.ts).
-//   release-sign.ts file FILE --kind stillfail-desktop-win|stillfail-desktop-mac|stillfail-desktop-linux --build N [--name NAME] [--min-os VER] [--expires UNIX] [--raw RAW]
+//   release-sign.ts file FILE --kind stillfail-desktop-win|stillfail-desktop-mac|stillfail-desktop-linux --build N [--name NAME] [--min-os VER] [--expires UNIX] [--raw RAW | --raw-archive]
 //       FILE.sig: the signed words naming FILE (or NAME when the published filename differs from the local staging
-//       path), its SHA-256 and size, optional `min_os` / `expires`, and given RAW, `raw` {sha256, size}: what a delta
-//       to it makes, verified by both client/core-ts (src/app-release.ts) and pion/updater (stillfail-updater).
+//       path), its SHA-256 and size, optional `min_os` / `expires`, and given RAW (or --raw-archive for `.zip` /
+//       `.tar.gz` archives), `raw` {sha256, size}: what a delta to it makes, verified by both client/core-ts
+//       (src/app-release.ts) and pion/updater (stillfail-updater).
 //   release-sign.ts keygen PRIVATE_FILE
 //       a new key: the private one written to PRIVATE_FILE (PEM), the public one (for RELEASE_KEYS) said
 // Without a key: in CI (CI set) an error; elsewhere, with --unsigned-ok, a warning and the feed unsigned (a release for
@@ -37,13 +38,14 @@ const flag = (name: string) => {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;
 };
-const positional = args.filter((a, i) => !a.startsWith("--") && !(i > 0 && args[i - 1]!.startsWith("--") && args[i - 1] !== "--unsigned-ok"));
+const BOOL_FLAGS = new Set(["--unsigned-ok", "--raw-archive"]);
+const positional = args.filter((a, i) => !a.startsWith("--") && !(i > 0 && args[i - 1]!.startsWith("--") && !BOOL_FLAGS.has(args[i - 1]!)));
 const fail = (why: string): never => {
   console.error(`release-sign: ${why}`);
   process.exit(1);
 };
 const usage = (): never => {
-  console.error("usage: release-sign.ts station OUT --build N --commit SHA [--node VERSION] PLATFORM=ARCHIVE[,NODE_DIST]… | rescue OUT --build N --commit SHA PLATFORM=FILE[,BUCKET_PATH]… | file FILE --kind KIND --build N [--name NAME] [--min-os VER] [--expires UNIX] [--raw RAW] | keygen PRIVATE_FILE");
+  console.error("usage: release-sign.ts station OUT --build N --commit SHA [--node VERSION] PLATFORM=ARCHIVE[,NODE_DIST]… | rescue OUT --build N --commit SHA PLATFORM=FILE[,BUCKET_PATH]… | file FILE --kind KIND --build N [--name NAME] [--min-os VER] [--expires UNIX] [--raw RAW | --raw-archive] | keygen PRIVATE_FILE");
   process.exit(2);
 };
 
@@ -201,7 +203,12 @@ switch (positional[0]) {
     const k = keyOrNone();
     if (!k) break;
     const rawFile = flag("--raw");
-    const [{ sha256, size }, raw] = await Promise.all([hashFile(file), rawFile === undefined ? null : hashFile(rawFile)]);
+    const rawArchive = args.includes("--raw-archive");
+    if (rawFile !== undefined && rawArchive) fail("pass either --raw or --raw-archive, not both");
+    const [{ sha256, size }, raw] = await Promise.all([
+      hashFile(file),
+      rawFile !== undefined ? hashFile(rawFile) : rawArchive ? hashRaw(file) : null,
+    ]);
     const words = {
       kind,
       version: `0.1.${n}`,

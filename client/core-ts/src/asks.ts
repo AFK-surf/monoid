@@ -48,8 +48,8 @@ export type Brings = (from: number, to: number) => Effect.Effect<string[]>;
 export class Asks {
   readonly #host: Host;
   readonly #brings: Brings;
-  /// The newest release of each feed as read (when, the release, its deltas), shared by every build asking.
-  readonly #releases = new Map<string, [number, J, Deltas | null]>();
+  /// The newest release of each feed as read (when, the release, its deltas, optional expiry ms), shared by every build asking.
+  readonly #releases = new Map<string, [number, J, Deltas | null, number | null]>();
   readonly #pictures = new Map<string, PictureEntry>();
   #pictureBytes = 0;
   /// Pictures that could not be fetched: when, and why.
@@ -121,15 +121,18 @@ export class Asks {
   #newest(platform: string, version: number, now: boolean, beta: boolean, keys: readonly string[]): Effect.Effect<[J, Deltas | null] | null, CoreError> {
     return Effect.gen({ self: this }, function* () {
       const feed = beta ? `${platform}/beta` : platform;
-      const newer = (kept: [number, J, Deltas | null] | undefined): [J, Deltas | null] | null => {
-        const release = kept?.[1];
-        return release !== null && release !== undefined && typeof release.versionCode === "number" && release.versionCode > version ? [release, kept![2]] : null;
+      const newer = (kept: [number, J, Deltas | null, number | null] | undefined): [J, Deltas | null] | null => {
+        if (!kept) return null;
+        if (kept[3] !== null && time > kept[3]) return null;
+        const release = kept[1];
+        return release !== null && release !== undefined && typeof release.versionCode === "number" && release.versionCode > version ? [release, kept[2]] : null;
       };
       const time = this.#host.nowMs();
       const kept = this.#releases.get(feed);
-      // What was read is kept until still.fail cloud says a release is out (`released`); the person's own check asks.
-      if (kept && !now) return newer(kept);
-      this.#releases.set(feed, [time, kept?.[1] ?? null, kept?.[2] ?? null]);
+      // What was read is kept until still.fail cloud says a release is out (`released`), or its signed `expires` passes;
+      // the person's own check always asks anew.
+      if (kept && !now && (kept[3] === null || time <= kept[3])) return newer(kept);
+      this.#releases.set(feed, [time, kept?.[1] ?? null, kept?.[2] ?? null, kept?.[3] ?? null]);
       const url = `${this.#host.cloudOrigin()}/releases/${feed}/latest.json`;
       const response = yield* Effect.result(this.#host.fetch({ method: "GET", url, headers: [["cache-control", "no-cache"]], body: null }));
       if (response._tag === "Failure") {
@@ -163,13 +166,18 @@ export class Asks {
         release = null;
       }
       if (now && release === null) return yield* Effect.fail(new CoreError("app_update", t("core-misc.ask.update_retry")));
-      // On Windows, what a delta makes comes only from its signed words (`raw`: none there -> no delta).
-      // On macOS/Linux, when signed words carry `raw`, prefer it; otherwise fall back to feed `raw` / release file.
+      // Whenever a desktop feed is Ed25519-verified (Windows always; macOS/Linux when signed), delta reconstruction MUST
+      // bind to the signed words' `raw` hash/size (never falling back to an unauthenticated outer `feed.raw`).
+      // If signed words omit `raw`, `signedRaw = null` disables deltas and falls back cleanly to the signed full package.
       const signedRaw =
         verified !== null && "words" in verified
-          ? (platHead === "win" ? (verified.words.raw ?? null) : verified.words.raw)
+          ? (verified.words.raw ?? null)
           : undefined;
-      if (release !== null) this.#releases.set(feed, [time, release, feedDeltas(raw, release, signedRaw)]);
+      const expiresAtMs =
+        verified !== null && "words" in verified && typeof verified.words.expires === "number"
+          ? verified.words.expires * 1000
+          : null;
+      if (release !== null) this.#releases.set(feed, [time, release, feedDeltas(raw, release, signedRaw), expiresAtMs]);
       return newer(this.#releases.get(feed));
     });
   }

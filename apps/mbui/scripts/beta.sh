@@ -361,8 +361,12 @@ linux() {
   tgz=$RELEASE_DIR/$part/$name
   tar -C "$C/linux-stage" -czf "$tgz" still.fail-mbui
   local linux_sig=""
-  if [ -n "${RELEASE_SIGNING_KEY:-}" ]; then
-    node "$REPO/scripts/release-sign.ts" file "$tgz" --kind stillfail-desktop-linux --build "$n"
+  # Fail closed on main (production publish) so Linux releases never ship unsigned; bind the gunzipped tar hash
+  # (--raw-archive) and 90-day expiry into the Ed25519 signature so delta reconstruction cannot be tampered with.
+  if [ -n "${RELEASE_SIGNING_KEY:-}" ] || [ "${GITHUB_REF:-}" = refs/heads/main ]; then
+    local linux_expires=$(( $(date +%s) + 7776000 ))
+    node "$REPO/scripts/release-sign.ts" file "$tgz" --kind stillfail-desktop-linux --build "$n" \
+      --expires "$linux_expires" --raw-archive
     linux_sig="$tgz.sig"
   fi
   feed "$part" "$n" "$name" "$tgz" "$linux_sig"
