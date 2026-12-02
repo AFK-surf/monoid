@@ -15,7 +15,7 @@ import { type Look, type Looking, onTranscriptLocateCacheReset, rememberCodexRol
 /// every lookup. Cache hits verify the file with one `stat` (`storedSoon`); cache misses refresh only subdirectories
 /// whose mtime changed (or whose mtime fell inside the same coarse FS timestamp tick as their last scan), so newly
 /// written transcripts are never missed and `elsewhere` is never poisoned with stale negatives.
-const CLAUDE_INDEX_MAX_DIRS = 16;
+const CLAUDE_INDEX_MAX_DIRS = 64;
 const CLAUDE_INDEX_CONCURRENCY = 16;
 const SAME_TICK_MS = 1_500;
 type ProjectEntry = { mtimeNs: bigint; mtimeMs: number; scannedAt: number; ids: string[] };
