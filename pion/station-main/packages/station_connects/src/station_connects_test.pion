@@ -1852,3 +1852,49 @@ test "InboundDedupe: re-inserted key after TTL is not wiped by old order evictio
   // k1 MUST still be deduplicated at 1300!
   debug_assert(dedupe.is_duplicate("k1", i64(1300)), "new k1 must not be wiped by old entry eviction")
 }
+
+fn assert_eq_str(got : String, want : String, label : String) -> Unit {
+  if got != want {
+    panic(label + ": got " + got + ", want " + want)
+  }
+}
+
+test "slack_stands_text reads the station catalog in every locale" {
+  // (lang, left, done bare, done with words, need bare, need with words)
+  let cases : Array[(String, String, String, String, String, String)] = [
+    ("zh", "已退出这个 thread，@ 我即可回来", "已完成", "已完成：CI", "需要你处理", "需要你处理：CI"),
+    ("zh-TW", "已退出這個 thread，@ 我即可回來", "已完成", "已完成：CI", "需要你處理", "需要你處理：CI"),
+    ("en", "Left this thread: mention me to bring me back", "Done", "Done: CI", "Needs you", "Needs you: CI"),
+    ("ja", "このスレッドから退出しました。メンションすると戻ります", "完了", "完了: CI", "対応が必要です", "対応が必要です: CI"),
+    ("ko", "이 스레드에서 나갔습니다. 다시 부르려면 멘션(@)하세요", "완료됨", "완료됨: CI", "확인 필요", "확인 필요: CI"),
+  ]
+  for c in cases {
+    let (lang, left, done_bare, done_w, need_bare, need_w) = c
+    let w = Some(" CI ")
+    assert_eq_str(slack_stands_text("left", None, lang=lang), "🔕 " + left, lang + " left")
+    assert_eq_str(slack_stands_text("done", None, lang=lang), "✓ " + done_bare, lang + " done bare")
+    assert_eq_str(slack_stands_text("done", w, lang=lang), "✓ " + done_w, lang + " done words")
+    assert_eq_str(slack_stands_text("need", None, lang=lang), "🔔 " + need_bare, lang + " need bare")
+    assert_eq_str(slack_stands_text("need", w, lang=lang), "🔔 " + need_w, lang + " need words")
+  }
+}
+
+fn stands_repeat(unit : String, n : Int) -> String {
+  let mut out = ""
+  for _ in 0..<n { out = out + unit }
+  out
+}
+
+test "slack_stands_text cuts words over 500 code points to 499 and an ellipsis" {
+  for unit in ["a", "字", "😀"] {
+    let over = slack_stands_text("done", Some(stands_repeat(unit, 600)), lang="en")
+    assert_eq_str(over, "✓ Done: " + stands_repeat(unit, 499) + "…", "over " + unit)
+    let line = str_slice(over, "✓ Done: ".to_bytes().length(), over.to_bytes().length())
+    assert_eq_str(line, stands_repeat(unit, 499) + "…", "tail " + unit)
+    assert_eq_str(utf8_code_points(line).length().to_string(), "500", "points " + unit)
+    let exact = slack_stands_text("need", Some(" " + stands_repeat(unit, 500) + " "), lang="en")
+    assert_eq_str(exact, "🔔 Needs you: " + stands_repeat(unit, 500), "exact " + unit)
+    let ascii_499 = slack_stands_text("need", Some(stands_repeat(unit, 499)), lang="en")
+    assert_eq_str(ascii_499, "🔔 Needs you: " + stands_repeat(unit, 499), "499 " + unit)
+  }
+}

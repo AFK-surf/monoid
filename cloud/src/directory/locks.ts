@@ -243,17 +243,7 @@ export class DirectoryLocks {
       )
       .map((r) => r.station as string);
     if (stations.length === 0) return;
-    const frame = JSON.stringify({ type: "person_lock", sub });
-    for (const station of stations) {
-      this.#host.deliver("station", station, { frames: [frame] });
-      for (const ws of this.#host.presence(station)) {
-        try {
-          ws.send(frame);
-        } catch {
-          // Closing already; station syncs on reconnect.
-        }
-      }
-    }
+    this.#host.wakePersonLocks(stations, [sub]);
   }
 
   /** Whether `station` is enrolled in a workspace (or specifically `workspace`) where `sub` is a member. */

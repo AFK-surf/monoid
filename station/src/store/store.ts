@@ -20,6 +20,7 @@ import { liveClock } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { readArchive, threadFile } from "./archive.ts";
+import { matchCloseCardOption } from "./card-choice.ts";
 import {
   type Attachment, type AutoTitle, type ChatShare, type EntryRow, type JobNotice, type JobRow, type Json, type Membership,
   type MessageRow, type NewMessage, type NewSession, type Opened, type PendingMessage, type Handed, type HandedChat, type Letter, type AuthorKind, type ProcessRow, type ProfileStatus,
@@ -5114,7 +5115,8 @@ export class Store {
   /// click cannot close a newer question or overwrite a newer turn's state. Its agent may still be in the turn that
   /// asked (it goes on after posting, or a notice woke it): the card closes all the same, the choice is kept on that
   /// turn as its need, and the turn ends final when it ends (endTurn). `lang` is lang.rs `spoken()`: the request's.
-  closeCard(viewer: string, thread: number, n: number, option: string, lang: Lang = stationLang()): boolean {
+  /// `option` is the chosen option's label, `optionId` its id (card-choice.ts): the card's own label is what is kept.
+  closeCard(viewer: string, thread: number, n: number, option: string, lang: Lang = stationLang(), optionId?: string): boolean {
     return this.#with((changes) => {
       // Told only when it got as far as closing it (one already closed says true and tells nothing, as the Rust).
       let closed: { agent: string; changed: boolean } | null = null;
@@ -5123,17 +5125,16 @@ export class Store {
         if (offered === undefined) return false;
         const card = cardOf(offered.card, offered.options);
         if (card === undefined) return false;
-        const choices: Json[] = card !== null && Array.isArray(card.options) ? card.options : [];
-        const closes = choices.some((o) => o !== null && typeof o === "object" && typeof o.label === "string" && o.label.trim() === option && o.action === "close");
-        if (card === null || card.type !== "options" || !closes) return false;
+        const matched = matchCloseCardOption(card, option, optionId);
+        if (matched === null) return false;
         if (this.#one("SELECT 1 FROM closed_cards WHERE thread = ? AND n = ?", thread, n) !== undefined) return true;
         // The offered row exists and has a card. Only a later person, card or legacy options can end its wait;
         // reuse the same indexed checks as closedCard instead of walking the intervening ordinary messages.
         if (this.#cardEndedAfter(thread, n)) return false;
         this.#run("INSERT INTO closed_cards (thread, n, viewer, at) VALUES (?, ?, ?, ?)", thread, n, viewer, this.now());
         // Its agent hears nothing now: it is told the choice with what it is next handed (untoldCardChoices).
-        this.#run("INSERT OR REPLACE INTO card_choices (thread, n, session, ts, viewer, option, at) VALUES (?, ?, ?, ?, ?, ?, ?)", thread, n, offered.author, offered.ts ?? null, viewer, option, this.now());
-        const chosen = tr(lang, "station.card.chosen", { option });
+        this.#run("INSERT OR REPLACE INTO card_choices (thread, n, session, ts, viewer, option, at) VALUES (?, ?, ?, ?, ?, ?, ?)", thread, n, offered.author, offered.ts ?? null, viewer, matched.label, this.now());
+        const chosen = tr(lang, "station.card.chosen", { option: matched.label });
         const changed = this.#run(
           `UPDATE turns SET declared = 'final', need = ?5, wait_seconds = NULL
            WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1)

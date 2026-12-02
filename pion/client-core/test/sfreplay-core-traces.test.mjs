@@ -129,6 +129,16 @@ before(() => {
   compileC(path.join(repoRoot, "pion/client-core/packages/core_runtime/native/core_runtime_bridge.c"), bridgeO, [
     "-Wall", "-Wextra", "-Werror", `-I${path.join(repoRoot, "apps/mbui/src/host")}`,
   ]);
+  // secure.* (native/core_secure.h): the Keychain on macOS, files elsewhere
+  const secureO = path.join(buildDir, "core_secure.o");
+  const secureLibs = process.platform === "darwin" ? ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication"] : [];
+  if (process.platform === "darwin") {
+    compileC(path.join(repoRoot, "pion/client-core/packages/core_runtime/native/core_secure_apple.m"), secureO, [
+      "-Wall", "-Wextra", "-Werror", "-fobjc-arc", `-I${path.join(repoRoot, "apps/mbui/src/host")}`,
+    ]);
+  } else {
+    compileC(path.join(repoRoot, "pion/client-core/packages/core_runtime/native/core_secure_posix.c"), secureO, ["-Wall", "-Wextra", "-Werror"]);
+  }
   compileC(path.join(repoRoot, "pion/client-core/packages/core_runtime/native/core_runtime_stdio.c"), stdioO, [
     "-Wall", "-Wextra", "-Werror", `-I${path.join(repoRoot, "apps/mbui/src/host")}`,
   ]);
@@ -136,7 +146,7 @@ before(() => {
   driverBin = path.join(buildDir, "core_runtime_stdio");
   execFileSync(
     "cc",
-    ["-O2", stdioO, bridgeO, coreO, shellO, staticLib, pionRtO, shellLib, ...extraLibs, "-lpthread", "-lm", "-ldl", "-o", driverBin],
+    ["-O2", stdioO, bridgeO, secureO, coreO, shellO, staticLib, pionRtO, shellLib, ...extraLibs, ...secureLibs, "-lpthread", "-lm", "-ldl", "-o", driverBin],
     { cwd: repoRoot, stdio: "pipe" },
   );
   assert.ok(fs.existsSync(driverBin), "core_runtime_stdio binary was not created");

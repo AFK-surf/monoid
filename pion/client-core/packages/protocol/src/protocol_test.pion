@@ -442,14 +442,20 @@ test "Slice1Router serves accounts, account.switch, vault, search (said + chats)
     None => debug_assert(false, "expected account.switch")
   }
 
-  // vault.status + vault.secrets (with filter)
+  // vault.status, and no plain vault secrets
   match router.handle_wire("{\"id\":3,\"call\":\"vault.status\",\"params\":{}}") {
     Some((txt, _)) => debug_assert(txt.contains("\"secretCount\":2"), "vault.status")
     None => debug_assert(false, "expected vault.status")
   }
+  // Red line: the vault is always encrypted. A plain `vault_secrets` document planted in `account_doc`
+  // is never answered, neither by the removed `vault.secrets` call nor by `account.doc`.
   match router.handle_wire("{\"id\":4,\"call\":\"vault.secrets\",\"params\":{\"vault\":\"v1\",\"query\":\"GitHub\"}}") {
-    Some((txt, _)) => debug_assert(txt.contains("GitHub PAT") && !txt.contains("Stripe"), "vault.secrets filtered")
-    None => debug_assert(false, "expected vault.secrets")
+    Some((txt, _)) => debug_assert(txt.contains("unknown_call") && !txt.contains("GitHub PAT") && !txt.contains("Stripe"), "vault.secrets is gone")
+    None => debug_assert(false, "expected vault.secrets refusal")
+  }
+  match router.handle_wire("{\"id\":40,\"call\":\"account.doc\",\"params\":{\"name\":\"vault_secrets\"}}") {
+    Some((txt, _)) => debug_assert(txt.contains("\"ok\":null") && !txt.contains("GitHub PAT") && !txt.contains("sec-1"), "account.doc(vault_secrets) answers null")
+    None => debug_assert(false, "expected account.doc answer")
   }
 
   // search.chats + search.messages (via said)

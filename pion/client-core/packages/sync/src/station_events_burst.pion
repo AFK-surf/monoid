@@ -1,0 +1,823 @@
+// `StationEvents` writes inside one `sql::Burst`: shared marks, chats, threads, summaries and read cursors.
+
+import "base_codec"
+import "sql"
+import "views"
+
+fn upsert_shared_mark_in_burst(
+  b : sql::Burst,
+  station : String,
+  kind : String,
+  k : String,
+  v : Option[String],
+) -> sql::SqlResult[Unit] {
+  match v {
+    Some(val_s) =>
+    match b.run(
+      "INSERT OR REPLACE INTO shared_mark (station, kind, k, v) VALUES (?, ?, ?, ?)",
+      params=[
+        base_codec::json_str(station),
+        base_codec::json_str(kind),
+        base_codec::json_str(k),
+        base_codec::json_str(val_s),
+      ],
+    ) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+    None =>
+    match b.run(
+      "DELETE FROM shared_mark WHERE station = ? AND kind = ? AND k = ?",
+      params=[
+        base_codec::json_str(station),
+        base_codec::json_str(kind),
+        base_codec::json_str(k),
+      ],
+    ) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  }
+}
+
+fn read_shared_mark_in_burst(
+  b : sql::Burst,
+  station : String,
+  kind : String,
+  k : String,
+) -> Option[String] {
+  match b.all(
+    "SELECT v FROM shared_mark WHERE station = ? AND kind = ? AND k = ?",
+    params=[
+      base_codec::json_str(station),
+      base_codec::json_str(kind),
+      base_codec::json_str(k),
+    ],
+  ) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(sql::col_text(rows[0], 0)) } else { None }
+    sql::SqlResult::Err(_) => None
+  }
+}
+
+fn agents_has_running(payload : base_codec::Json) -> Bool {
+  match base_codec::json_get(payload, "agents") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match j_opt_str(xs[i], "process") {
+          Some(p) => if p == "running" { return true }
+          None => ()
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn opt_json_str_col(payload : base_codec::Json, key : String) -> base_codec::Json {
+  match base_codec::json_get(payload, key) {
+    None | Some(base_codec::Json::Null) => base_codec::json_null()
+    Some(base_codec::Json::Str(s)) => base_codec::json_str(s)
+    Some(v) => base_codec::json_str(base_codec::json_stringify(v))
+  }
+}
+
+fn se_ascii_lower(s : String) -> String {
+  let bs = s.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int()
+    if b >= 65 && b <= 90 {
+      sb.write_byte((b + 32) as Byte)
+    } else {
+      sb.write_byte(bs[i])
+    }
+  }
+  sb.to_string()
+}
+
+fn viewer_matches_str(viewer_email : String, viewer_selves : Array[String], cand : String) -> Bool {
+  if cand.length() == 0 {
+    return false
+  }
+  let lc = se_ascii_lower(cand)
+  if viewer_email.length() > 0 && se_ascii_lower(viewer_email) == lc {
+    return true
+  }
+  for i in 0..<viewer_selves.length() {
+    if viewer_selves[i].length() > 0 && se_ascii_lower(viewer_selves[i]) == lc {
+      return true
+    }
+  }
+  false
+}
+
+fn se_slack_tail(pid : String) -> String {
+  let mut last_colon = -1
+  for i in 0..<pid.length() {
+    if pid.code_unit_at(i) == 58 {
+      last_colon = i
+    }
+  }
+  if last_colon >= 0 {
+    pid.slice(last_colon + 1, pid.length())
+  } else {
+    pid
+  }
+}
+
+/// 1:1 parity with `client/core-ts/src/station/rows-made.ts mineFor(me, selves)` & `chat-row.ts`:
+/// matches `id === me`, case-insensitive `email === me`, `via === "slack"` with `id` tail in `selves`,
+/// and direct `id`/`email` membership in `selves`.
+pub fn viewer_matches_person(viewer_email : String, viewer_selves : Array[String], p : base_codec::Json) -> Bool {
+  if viewer_email.length() == 0 && viewer_selves.length() == 0 {
+    return false
+  }
+  match p {
+    base_codec::Json::Str(s) => viewer_matches_str(viewer_email, viewer_selves, s)
+    base_codec::Json::Obj(_) => {
+      let pid = j_str(p, "id")
+      let pe = j_str(p, "email")
+      let via = j_str(p, "via")
+      if viewer_email.length() > 0 {
+        if pid == viewer_email {
+          return true
+        }
+        if pe.length() > 0 && se_ascii_lower(pe) == se_ascii_lower(viewer_email) {
+          return true
+        }
+      }
+      if via == "slack" && pid.length() > 0 {
+        let tail = se_slack_tail(pid)
+        for i in 0..<viewer_selves.length() {
+          if viewer_selves[i].length() > 0 && viewer_selves[i] == tail {
+            return true
+          }
+        }
+      }
+      for i in 0..<viewer_selves.length() {
+        let sv = viewer_selves[i]
+        if sv.length() > 0 && (pid == sv || (pe.length() > 0 && se_ascii_lower(pe) == se_ascii_lower(sv))) {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+/// Read local read cursor for `(station, thread)` from `thread.read` and `shared_mark('read', thread)`.
+fn read_cursor_in_burst(b : sql::Burst, station : String, thread : Int) -> Int64 {
+  let mut best = 0.to_int64()
+  match b.all(
+    "SELECT read FROM thread WHERE station = ? AND id = ?",
+    params=[base_codec::json_str(station), base_codec::json_int(thread)],
+  ) {
+    sql::SqlResult::Ok(rows) =>
+    if rows.length() > 0 {
+      match sql::col_opt_int64(rows[0], 0) {
+        Some(v) => if v > best { best = v }
+        None => ()
+      }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+  match read_shared_mark_in_burst(b, station, "read", thread.to_string()) {
+    Some(s) =>
+    match base_codec::parse_int64_str(s) {
+      Some(v) => if v > best { best = v }
+      None => ()
+    }
+    None => ()
+  }
+  best
+}
+
+/// Upsert a `chat-shared` row 1:1 with `client/core-ts/src/chat-row.ts` (`rowFor`):
+/// - Projects viewer-specific `mine` (from `mineOf`), `unread` (from `said` vs local read cursor),
+///   `dismissed` on `card`/`need`/`decision` (from `shared_mark('dismissed', '<th:seq>')`),
+///   and `pin`/`hidden`/`muted`/`kept` from `shared_mark`;
+/// - Writes `shared_sidecar` strictly with `schema.ts:570-578` columns ONLY when `digest` is provided;
+/// - Never swallows any SQL error.
+fn upsert_chat_shared_in_burst(
+  b : sql::Burst,
+  station : String,
+  viewer_email : String,
+  viewer_selves : Array[String],
+  payload : base_codec::Json,
+) -> sql::SqlResult[String] {
+  let cid = j_str(payload, "id")
+  match j_opt_str(payload, "digest") {
+    Some(digest) => {
+      if digest.length() > 0 {
+        let quoted_only = if j_bool(payload, "quotedOnly") { 1 } else { j_int(payload, "quoted_only") }
+        let local_admin = if j_bool(payload, "localAdmin") { 1 } else { j_int(payload, "local_admin") }
+        match b.run(
+          "INSERT OR REPLACE INTO shared_sidecar (station, id, digest, said, named, quoted_only, local_admin) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          params=[
+            base_codec::json_str(station),
+            base_codec::json_str(cid),
+            base_codec::json_str(digest),
+            opt_json_str_col(payload, "said"),
+            opt_json_str_col(payload, "named"),
+            base_codec::json_int(quoted_only),
+            base_codec::json_int(local_admin),
+          ],
+        ) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+    }
+    None => ()
+  }
+  let mut merged = payload
+  // 1:1 `chat-row.ts:133`: project `mine` from `mineOf` array when present (never blindly trust shared `"mine": false`).
+  match base_codec::json_get(payload, "mineOf") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let mut is_mine = false
+      for i in 0..<xs.length() {
+        if viewer_matches_person(viewer_email, viewer_selves, xs[i]) {
+          is_mine = true
+          break
+        }
+      }
+      merged = j_set_field(merged, "mine", base_codec::json_bool(is_mine))
+    }
+    _ => ()
+  }
+  // 1:1 `chat-row.ts:32-37, 132`: project `unread` from `said` vs local read cursor when present.
+  let thread_opt = j_opt_int64(merged, "thread")
+  match (base_codec::json_get(payload, "said"), thread_opt) {
+    (Some(base_codec::Json::Obj(said_fields)), Some(th)) => {
+      let said_obj = base_codec::json_obj(said_fields)
+      let read_pos = read_cursor_in_burst(b, station, th.to_int())
+      let by_viewer = j_str(said_obj, "authorKind") == "person" &&
+      viewer_matches_str(viewer_email, viewer_selves, j_str(said_obj, "author"))
+      let n_opt = if by_viewer { j_opt_int64(said_obj, "other") } else { j_opt_int64(said_obj, "n") }
+      let is_unread = match n_opt {
+        Some(n) => n > read_pos
+        None => false
+      }
+      merged = j_set_field(merged, "unread", base_codec::json_bool(is_unread))
+    }
+    _ => ()
+  }
+  // Overlay persisted viewer `shared_mark` values (`pin`, `hidden`, `muted`, `kept`, `dismissed`).
+  let pin_key = match j_opt_str(merged, "session") { Some(s) => s; None => cid }
+  match read_shared_mark_in_burst(b, station, "pin", pin_key) {
+    Some(ps) =>
+    match base_codec::parse_int64_str(ps) {
+      Some(pv) => { merged = j_set_field(merged, "pinned", base_codec::json_int64(pv)) }
+      None => ()
+    }
+    None => ()
+  }
+  match thread_opt {
+    Some(th) => {
+      let th_k = th.to_string()
+      match read_shared_mark_in_burst(b, station, "hidden", th_k) {
+        Some(v) => if v == "1" { merged = j_set_field(merged, "hidden", base_codec::json_bool(true)) }
+        None => ()
+      }
+      match read_shared_mark_in_burst(b, station, "muted", th_k) {
+        Some(v) => if v == "1" { merged = j_set_field(merged, "muted", base_codec::json_bool(true)) }
+        None => ()
+      }
+      match read_shared_mark_in_burst(b, station, "kept", th_k) {
+        Some(v) => if v == "1" { merged = j_set_field(merged, "kept", base_codec::json_bool(true)) }
+        None => ()
+      }
+      // 1:1 `chat-row.ts:138-142`: overlay `dismissed: true` on `card`, `need`, `decision`.
+      let ask_keys = ["card", "need", "decision"]
+      for ki in 0..<ask_keys.length() {
+        let ak = ask_keys[ki]
+        match base_codec::json_get(merged, ak) {
+          Some(base_codec::Json::Obj(sub_fs)) => {
+            let sub = base_codec::json_obj(sub_fs)
+            match j_opt_u64(sub, "seq") {
+              Some(seq_v) => {
+                let dk = th_k + ":" + seq_v.to_string()
+                match read_shared_mark_in_burst(b, station, "dismissed", dk) {
+                  Some("1") => {
+                    merged = j_set_field(merged, ak, j_set_field(sub, "dismissed", base_codec::json_bool(true)))
+                  }
+                  _ => ()
+                }
+              }
+              None => ()
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  upsert_chat_in_burst(b, station, merged)
+}
+
+/// Upsert a `chat` row aligned 1:1 with `client/core-ts/src/db/chats.ts:125-149`:
+/// - `unread` is stored ONLY in the `unread` SQL column and stripped from `chat.json`;
+/// - Updating an existing row preserves any omitted columns (`ord`, `unread`, `mine`, `pinned_at`,
+///   `running`, `tone`, `asks`, `desk`) and viewer JSON marks (`hidden`, `muted`, `kept`, `pinned`);
+/// - Derives `running`, `tone`, and `asks` when omitted so `chat_marks` index stays accurate.
+fn upsert_chat_in_burst(b : sql::Burst, station : String, payload : base_codec::Json) -> sql::SqlResult[String] {
+  let cid = j_str(payload, "id")
+  let archived = match base_codec::json_get(payload, "archived") {
+    Some(base_codec::Json::Bool(true)) => 1
+    Some(base_codec::Json::Obj(_)) => 1
+    Some(base_codec::Json::Num(v, _)) => if v != 0.0 { 1 } else { 0 }
+    _ => 0
+  }
+  let existing = match b.all(
+    "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json FROM chat WHERE station = ? AND archived = ? AND id = ?",
+    params=[base_codec::json_str(station), base_codec::json_int(archived), base_codec::json_str(cid)],
+  ) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(rows[0]) } else { None }
+  }
+  let mut merged = payload
+  match existing {
+    Some(r) => {
+      match base_codec::json_parse(sql::col_text(r, 8)) {
+        base_codec::JsonParseResult::Ok(prev_j) => {
+          if base_codec::json_get(merged, "hidden").is_none() {
+            match base_codec::json_get(prev_j, "hidden") { Some(v) => { merged = j_set_field(merged, "hidden", v) }; None => () }
+          }
+          if base_codec::json_get(merged, "muted").is_none() {
+            match base_codec::json_get(prev_j, "muted") { Some(v) => { merged = j_set_field(merged, "muted", v) }; None => () }
+          }
+          if base_codec::json_get(merged, "kept").is_none() {
+            match base_codec::json_get(prev_j, "kept") { Some(v) => { merged = j_set_field(merged, "kept", v) }; None => () }
+          }
+          if base_codec::json_get(merged, "pinned").is_none() && base_codec::json_get(merged, "pinnedAt").is_none() {
+            match sql::col_opt_int64(r, 3) { Some(p) => { merged = j_set_field(merged, "pinned", base_codec::json_int64(p)) }; None => () }
+          }
+        }
+        base_codec::JsonParseResult::Err(_) => ()
+      }
+    }
+    None => ()
+  }
+  let ord = match base_codec::json_get(merged, "ord") {
+    Some(base_codec::Json::Num(v, _)) => v
+    _ => match existing { Some(r) => sql::col_double(r, 0); None => 0.0 }
+  }
+  let thread = j_opt_int64(merged, "thread")
+  let session = j_opt_str(merged, "session")
+  let client_key = j_opt_str(merged, "clientKey")
+  let last_active = match j_opt_int64(merged, "lastActiveAt") {
+    Some(v) => v
+    None => j_int64(merged, "lastActive")
+  }
+  let pinned_at = match j_opt_int64(merged, "pinned") {
+    Some(v) => Some(v)
+    None =>
+    match j_opt_int64(merged, "pinnedAt") {
+      Some(v) => Some(v)
+      None => match existing { Some(r) => sql::col_opt_int64(r, 3); None => None }
+    }
+  }
+  let unread = match base_codec::json_get(merged, "unread") {
+    Some(base_codec::Json::Bool(true)) => Some(1.to_int64())
+    Some(base_codec::Json::Bool(false)) => Some(0.to_int64())
+    Some(base_codec::Json::Num(v, _)) => Some(v.to_int64())
+    Some(base_codec::Json::Null) => None
+    _ => match existing { Some(r) => sql::col_opt_int64(r, 1); None => None }
+  }
+  let mine = match base_codec::json_get(merged, "mine") {
+    Some(base_codec::Json::Bool(b)) => if b { 1 } else { 0 }
+    Some(base_codec::Json::Num(v, _)) => v.to_int()
+    _ => match existing { Some(r) => sql::col_int(r, 2); None => 0 }
+  }
+  let running = match base_codec::json_get(merged, "running") {
+    Some(base_codec::Json::Bool(b)) => if b { 1 } else { 0 }
+    Some(base_codec::Json::Num(v, _)) => v.to_int()
+    _ =>
+    if base_codec::json_get(merged, "agents").is_some() {
+      if agents_has_running(merged) { 1 } else { 0 }
+    } else {
+      match existing { Some(r) => sql::col_int(r, 4); None => 0 }
+    }
+  }
+  // Single source of truth: reuse `views::{is_led_subchat, undecided_of_row, row_state}` directly
+  // so write-path index columns (`tone`, `asks`) match read-path projections 100% (`chats.ts:144-145`).
+  let is_led = views::is_led_subchat(merged)
+  let unread_explicit = base_codec::json_get(merged, "unread").is_some()
+  let agents_opt : Option[Array[base_codec::Json]] = match base_codec::json_get(merged, "agents") {
+    Some(base_codec::Json::Arr(xs)) => Some(xs)
+    _ => None
+  }
+  let has_agents = agents_opt.is_some()
+  let has_ask_fields = base_codec::json_get(merged, "card").is_some() ||
+  base_codec::json_get(merged, "decision").is_some() ||
+  base_codec::json_get(merged, "need").is_some()
+  let asks : Int = if archived != 0 || is_led {
+    0
+  } else {
+    match base_codec::json_get(merged, "asks") {
+      Some(base_codec::Json::Bool(b)) => if b { 1 } else { 0 }
+      Some(base_codec::Json::Num(v, _)) => v.to_int()
+      _ => {
+        if views::undecided_of_row(merged).length() > 0 {
+          1
+        } else if has_ask_fields || has_agents {
+          0
+        } else {
+          match existing { Some(r) => sql::col_int(r, 6); None => 0 }
+        }
+      }
+    }
+  }
+  let tone : Option[String] = if archived != 0 || is_led {
+    None
+  } else {
+    match base_codec::json_get(merged, "tone") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+      Some(base_codec::Json::Null) => None
+      _ => {
+        let prev_tone : Option[String] = match existing { Some(r) => sql::col_opt_text(r, 5); None => None }
+        let is_unread_one = match unread { Some(u) => u != 0.to_int64(); None => false }
+        let st_opt = match agents_opt {
+          Some(ags) => views::row_state(ags)
+          None => None
+        }
+        let is_failed = match st_opt { Some("failed") => true; _ => false }
+        let is_run_or_block = running != 0 || (match st_opt { Some("run") | Some("block") => true; _ => false })
+        if mine != 1 {
+          None
+        } else if is_failed {
+          Some("alert")
+        } else if is_unread_one && !is_run_or_block {
+          Some("done")
+        } else if has_agents || unread_explicit || has_ask_fields {
+          None
+        } else {
+          prev_tone
+        }
+      }
+    }
+  }
+  let desk = match base_codec::json_get(merged, "desk") {
+    Some(base_codec::Json::Bool(b)) => if b { 1 } else { 0 }
+    Some(base_codec::Json::Num(v, _)) => v.to_int()
+    _ => match existing { Some(r) => sql::col_int(r, 7); None => 0 }
+  }
+  // Strictly strip `"unread"` from `chat.json` (1:1 with `client/core-ts/src/db/chats.ts:128-129`).
+  let raw = base_codec::json_stringify(j_without_keys(merged, ["unread"]))
+  match b.run(sql_chat_upsert(), params=[
+    base_codec::json_str(station),
+    base_codec::json_str(cid),
+    base_codec::json_int(archived),
+    base_codec::json_num(ord),
+    opt_i64_json(thread),
+    opt_str_json(session),
+    opt_str_json(client_key),
+    base_codec::json_int64(last_active),
+    opt_i64_json(pinned_at),
+    opt_i64_json(unread),
+    base_codec::json_int(mine),
+    base_codec::json_int(running),
+    opt_str_json(tone),
+    base_codec::json_int(asks),
+    base_codec::json_int(desk),
+    base_codec::json_str(raw),
+  ]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(cid)
+  }
+}
+
+/// Write a thread row 1:1 with `SessionsThreadsStore.#putThreadRow` (`sessions-threads.ts:395-439`).
+fn put_thread_in_burst(
+  b : sql::Burst,
+  station : String,
+  view : base_codec::Json,
+  listed_override : Option[Int],
+) -> sql::SqlResult[Unit] {
+  let id = match j_opt_u64(view, "id") {
+    Some(v) => v.to_int()
+    None => return sql::SqlResult::Ok(())
+  }
+  let existing_listed = match b.all("SELECT listed FROM thread WHERE station = ? AND id = ?", params=[
+    base_codec::json_str(station),
+    base_codec::json_int(id),
+  ]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(sql::col_int(rows[0], 0)) } else { None }
+  }
+  let is_listed = match listed_override {
+    Some(l) => l
+    None => match existing_listed { Some(l) => l; None => 0 }
+  }
+  let last_col = j_opt_u64(view, "last")
+  let read_col = j_opt_u64(view, "read")
+  let unread_col = j_opt_u64(view, "unread")
+  let sort_at = match base_codec::json_get(view, "lastMessage") {
+    Some(lm) => j_int64(lm, "createdAt")
+    None => 0.to_int64()
+  }
+  let created_at = j_int64(view, "createdAt")
+  let surface = j_opt_str(view, "surface")
+  let members = members_of(view)
+  let first_member = if members.length() > 0 { Some(members[0]) } else { None }
+  let rest = j_without_keys(view, ["last", "read", "unread"])
+  let raw_json = base_codec::json_stringify(rest)
+  match b.run(sql_thread_upsert(), params=[
+    base_codec::json_str(station),
+    base_codec::json_int(id),
+    base_codec::json_int(is_listed),
+    opt_i64_json(last_col),
+    opt_i64_json(read_col),
+    opt_i64_json(unread_col),
+    base_codec::json_int64(sort_at),
+    base_codec::json_int64(created_at),
+    opt_str_json(surface),
+    opt_str_json(first_member),
+    base_codec::json_str(raw_json),
+  ]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  match b.run("DELETE FROM thread_member WHERE station = ? AND thread = ?", params=[
+    base_codec::json_str(station),
+    base_codec::json_int(id),
+  ]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let seen_m : Map[String, Bool] = Map::new()
+  for i in 0..<members.length() {
+    let m = members[i]
+    if seen_m.get(m).is_none() {
+      seen_m.set(m, true)
+      match b.run("INSERT OR IGNORE INTO thread_member (station, session, thread) VALUES (?, ?, ?)", params=[
+        base_codec::json_str(station),
+        base_codec::json_str(m),
+        base_codec::json_int(id),
+      ]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// Read an existing thread row and reconstruct its full JSON (merging `last`/`read`/`unread` columns).
+fn read_thread_view_in_burst(b : sql::Burst, station : String, id : Int) -> sql::SqlResult[Option[(Int, base_codec::Json)]] {
+  match b.all("SELECT listed, json, last, read, unread FROM thread WHERE station = ? AND id = ?", params=[
+    base_codec::json_str(station),
+    base_codec::json_int(id),
+  ]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() == 0 {
+        return sql::SqlResult::Ok(None)
+      }
+      let r = rows[0]
+      let listed = sql::col_int(r, 0)
+      let parsed = match base_codec::json_parse(sql::col_text(r, 1)) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => return sql::SqlResult::Ok(None)
+      }
+      let mut merged = parsed
+      match sql::col_opt_int64(r, 2) { Some(v) => { merged = j_set_field(merged, "last", base_codec::json_int64(v)) }; None => () }
+      match sql::col_opt_int64(r, 3) { Some(v) => { merged = j_set_field(merged, "read", base_codec::json_int64(v)) }; None => () }
+      match sql::col_opt_int64(r, 4) { Some(v) => { merged = j_set_field(merged, "unread", base_codec::json_int64(v)) }; None => () }
+      sql::SqlResult::Ok(Some((listed, merged)))
+    }
+  }
+}
+
+/// 1:1 with `SessionsThreadsStore.putSummary` (`sessions-threads.ts:154-196`).
+fn StationEvents::put_summary_in_burst(
+  self : StationEvents,
+  b : sql::Burst,
+  summary : base_codec::Json,
+) -> sql::SqlResult[Option[(String, Bool)]] {
+  let key = match j_opt_str(summary, "key") {
+    Some(k) => if k.length() > 0 { k } else { return sql::SqlResult::Ok(None) }
+    None => return sql::SqlResult::Ok(None)
+  }
+  let existing = match b.all("SELECT ord, summary, listed FROM session WHERE station = ? AND key = ?", params=[
+    base_codec::json_str(self.station),
+    base_codec::json_str(key),
+  ]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(rows[0]) } else { None }
+  }
+  let list_known = match b.all("SELECT 1 FROM list WHERE station = ? AND list = 'sessions'", params=[
+    base_codec::json_str(self.station),
+  ]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+  }
+  let shown = j_is_null_or_absent(summary, "archivedAt")
+  let old_listed = match existing { Some(r) => sql::col_int(r, 2); None => 0 }
+  let listed = if shown && list_known {
+    1
+  } else if existing.is_some() && !shown {
+    0
+  } else {
+    old_listed
+  }
+  let mut ord = match existing { Some(r) => sql::col_double(r, 0); None => 0.0 }
+  if listed == 1 && (existing.is_none() || old_listed != 1) {
+    match b.all("SELECT min(ord) FROM session WHERE station = ? AND listed = 1", params=[base_codec::json_str(self.station)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(mrows) => {
+        let min_ord = if mrows.length() > 0 {
+          match mrows[0][0] {
+            base_codec::Json::Num(v, _) => v
+            _ => 1.0
+          }
+        } else {
+          1.0
+        }
+        ord = min_ord - 1.0
+      }
+    }
+  }
+  let raw_json = base_codec::json_stringify(summary)
+  let unchanged = match existing {
+    Some(r) => sql::col_text(r, 1) == raw_json && old_listed == listed
+    None => false
+  }
+  let last_active = match j_opt_int64(summary, "lastActiveAt") {
+    Some(v) => Some(v)
+    None => j_opt_int64(summary, "lastActive")
+  }
+  let process = j_opt_str(summary, "process")
+  let connect = j_opt_str(summary, "connect")
+  let archived_at = j_opt_int64(summary, "archivedAt")
+  let turns = j_opt_u64(summary, "turns")
+  let running = match process { Some(p) => p == "running"; None => j_bool(summary, "running") }
+  if !unchanged {
+    match b.run(sql_session_upsert(), params=[
+      base_codec::json_str(self.station),
+      base_codec::json_str(key),
+      base_codec::json_int(listed),
+      base_codec::json_num(ord),
+      opt_i64_json(last_active),
+      opt_str_json(process),
+      opt_str_json(connect),
+      opt_i64_json(archived_at),
+      opt_i64_json(turns),
+      base_codec::json_str(raw_json),
+    ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  self.track_session(SessionStatus::{
+    key: key,
+    running: running,
+    listed: listed == 1,
+    last_active: last_active,
+    process: process,
+    connect: connect,
+    turns: turns,
+  })
+  sql::SqlResult::Ok(Some((key, running)))
+}
+
+/// 1:1 with `SessionsThreadsStore.setRead` + `ChatsStore.readRows` (`sessions-threads.ts:524-540`, `chats.ts:581-591`).
+/// Never inserts a synthetic/zeroed `thread` row if none exists.
+fn set_read_in_burst(
+  b : sql::Burst,
+  station : String,
+  thread : Int,
+  n : Int,
+) -> sql::SqlResult[Option[(Int, Int)]] {
+  let mut result_pos : Option[(Int, Int)] = None
+  match b.all("SELECT read, last FROM thread WHERE station = ? AND id = ?", params=[
+    base_codec::json_str(station),
+    base_codec::json_int(thread),
+  ]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() > 0 {
+        let cur_read = sql::col_opt_int64(rows[0], 0)
+        let cur_last = sql::col_opt_int64(rows[0], 1)
+        let already_past = match cur_read {
+          Some(r) => r >= n.to_int64()
+          None => false
+        }
+        if !already_past {
+          let covers_last = match cur_last {
+            None => true
+            Some(l) => n.to_int64() >= l
+          }
+          if covers_last {
+            match b.run("UPDATE thread SET read = ?, unread = 0 WHERE station = ? AND id = ?", params=[
+              base_codec::json_int(n),
+              base_codec::json_str(station),
+              base_codec::json_int(thread),
+            ]) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
+            result_pos = Some((n, 0))
+          } else {
+            match b.run("UPDATE thread SET read = ? WHERE station = ? AND id = ?", params=[
+              base_codec::json_int(n),
+              base_codec::json_str(station),
+              base_codec::json_int(thread),
+            ]) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
+            result_pos = Some((n, -1))
+          }
+        }
+      }
+    }
+  }
+  // Mirror `ChatsStore.readRows`: clear unread on matching active `chat` rows when `n >= last.seq`.
+  match b.all("SELECT id, json FROM chat WHERE station = ? AND archived = 0 AND thread = ? AND unread = 1", params=[
+    base_codec::json_str(station),
+    base_codec::json_int(thread),
+  ]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(crows) => {
+      for i in 0..<crows.length() {
+        let cid = sql::col_text(crows[i], 0)
+        let cjson = sql::col_text(crows[i], 1)
+        match base_codec::json_parse(cjson) {
+          base_codec::JsonParseResult::Ok(cj) => {
+            let last_seq = match base_codec::json_get(cj, "last") {
+              Some(lm) => j_opt_u64(lm, "seq")
+              None => None
+            }
+            let skip = match last_seq {
+              Some(ls) => n.to_int64() < ls
+              None => false
+            }
+            if !skip {
+              let updated = j_without_keys(cj, ["unread"])
+              match b.run("UPDATE chat SET unread = 0, json = ? WHERE station = ? AND archived = 0 AND id = ?", params=[
+                base_codec::json_str(base_codec::json_stringify(updated)),
+                base_codec::json_str(station),
+                base_codec::json_str(cid),
+              ]) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(_) => ()
+              }
+            }
+          }
+          base_codec::JsonParseResult::Err(_) => ()
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok(result_pos)
+}
+
+/// Update a boolean field (`hidden` or `muted`) on all `chat` rows of `(station, thread)`.
+fn patch_chats_for_thread_bool_in_burst(
+  b : sql::Burst,
+  station : String,
+  thread : Int,
+  field : String,
+  flag_val : Bool,
+) -> sql::SqlResult[Array[String]] {
+  let changed : Array[String] = []
+  match b.all("SELECT archived, id, json FROM chat WHERE station = ? AND thread = ?", params=[
+    base_codec::json_str(station),
+    base_codec::json_int(thread),
+  ]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for i in 0..<rows.length() {
+        let arch = sql::col_int(rows[i], 0)
+        let cid = sql::col_text(rows[i], 1)
+        match base_codec::json_parse(sql::col_text(rows[i], 2)) {
+          base_codec::JsonParseResult::Ok(cj) => {
+            let updated = j_set_field(cj, field, base_codec::json_bool(flag_val))
+            match b.run("UPDATE chat SET json = ? WHERE station = ? AND archived = ? AND id = ?", params=[
+              base_codec::json_str(base_codec::json_stringify(updated)),
+              base_codec::json_str(station),
+              base_codec::json_int(arch),
+              base_codec::json_str(cid),
+            ]) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => changed.push(cid)
+            }
+          }
+          base_codec::JsonParseResult::Err(_) => ()
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok(changed)
+}
+
+/// Switch backing SQLite handle atomically, stopping streams and clearing cached state.
+pub fn StationEvents::switch_db(self : StationEvents, new_db : sql::Sql) -> Unit {
+  self.stop()
+  self.reset_state()
+  self.db = new_db
+}

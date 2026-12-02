@@ -28,7 +28,20 @@ let max_hijacks : Int = 64
 
 fn reply(c : Client, status : String, body : String) -> Unit {
   c.answered = true
-  c.response = "HTTP/1.1 " + status + (if status.length() == 3 { " " } else { "" }) + "\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body
+  c.response = "HTTP/1.1 " + status + (if status.length() == 3 { " " } else { "" }) + "\r\nConnection: close\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\n\r\n" + body
+}
+
+fn reply_raw(c : Client, status : Int, headers : Array[(String, String)], body : String) -> Unit {
+  c.answered = true
+  let sb = StringBuilder()
+  sb.write_string("HTTP/1.1 " + status.to_string() + " \r\n")
+  for pair in headers {
+    let (k, v) = pair
+    sb.write_string(k + ": " + v + "\r\n")
+  }
+  sb.write_string("Connection: close\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\n\r\n")
+  sb.write_string(body)
+  c.response = sb.to_string()
 }
 
 struct Server {
@@ -49,16 +62,17 @@ fn Server::detach_client(self : Server, w : World, fd : Int) -> Unit {
 }
 
 fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Client, req : http1::Request, leftover : Bytes, status : () -> String) -> Bool {
-  if self.port > 0 && !allowed(req, self.port) { reply(c, "403 Forbidden", "local requests only\n"); return false }
+  let is_preview = req.path.starts_with("/preview/") || req.path.starts_with("/admin-api/preview/")
+  if self.port > 0 && !allowed(req, self.port) && !(is_preview && local_host_only(req)) { reply(c, "403 Forbidden", "local requests only\n"); return false }
   let target = request(req)
-  let methods = match self.routes.lookup(target.path) {
-    Some(m) => m
-    None => { reply(c,"404 Not Found","unknown path\n"); return false }
+  let route = match self.routes.lookup_method(target.path, req.method) {
+    Missing => { reply(c,"404 Not Found","unknown path\n"); return false }
+    WrongMethod => { reply(c,"405 Method Not Allowed",""); return false }
+    Matched(r) => r
   }
-  match methods.get(req.method) {
-    None => reply(c,"405 Method Not Allowed","")
-    Some(Handle(f)) => begin_body(c,req,f(target))
-    Some(Hijack(decide)) => match decide(target) {
+  match route {
+    Handle(f) => begin_body(c,req,f(target))
+    Hijack(decide) => match decide(target) {
       Reject(r) => reply(c, r.status.to_string(), r.body)
       Accept(handler) => {
         if self.active_hijacks.fetch_add(1) >= max_hijacks {
@@ -77,11 +91,11 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
         return true
       }
     }
-    Some(Health) => reply(c, "200 OK", "ok\n")
-    Some(Status) => reply(c, "200 OK", status())
-    Some(Events) | Some(SessionEvents) => {
-      match methods.get(req.method) {
-        Some(SessionEvents) => {
+    Health => reply(c, "200 OK", "ok\n")
+    Status => reply(c, "200 OK", status())
+    Events | SessionEvents => {
+      match route {
+        SessionEvents => {
           c.live = target.params.get("live")
           if c.live.is_none() { reply(c,"400 Bad Request","missing live session"); return false }
         }

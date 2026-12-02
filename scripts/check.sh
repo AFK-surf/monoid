@@ -559,6 +559,14 @@ if part ts; then
   if touches '^scripts/pion-station-hygiene\.mjs$|^station/test/pion-station-hygiene\.test\.ts$'; then
     step "pion station hygiene's own test" node --test station/test/pion-station-hygiene.test.ts
   fi
+  # The Pion catalogs are generated from client/i18n (scripts/gen-pion-i18n.mjs): the station's every station.json key,
+  # the client core's only the keys its sources name, each a `tr` call names being in the catalog.
+  if touches '^client/i18n/|^scripts/gen-pion-i18n\.mjs$|^pion/station-main/scripts/gen-i18n\.mjs$|^pion/station-main/packages/station_ops/src/i18n_catalog\.pion$|^pion/client-core/packages/'; then
+    step "pion catalogs generated from client/i18n" node scripts/gen-pion-i18n.mjs --check
+  fi
+  if touches '^scripts/gen-pion-i18n\.mjs$|^test/gen-pion-i18n\.test\.ts$'; then
+    step "pion catalogs' generator's own test" node --test test/gen-pion-i18n.test.ts
+  fi
   # Symmetric static invariants for the Pion station workspace (pion/station-main/packages/):
   # Comment-stripping scanner (BSD/GNU identical) enforcing:
   # - no polling timers without a `timer:` comment on the line or previous line;

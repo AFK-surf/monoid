@@ -6,6 +6,7 @@ import { DurableObject } from "cloudflare:workers";
 import { nowSeconds } from "./auth";
 import { header } from "./compat";
 import { CLOSE, SILENT_MS, sockets, type Delivery } from "./directory";
+import { readPersonalLockWithRetry } from "./directory/sockets";
 import type { Env } from "./env";
 
 /** How long a station's socket opening is taken as noted (`fetch`): one replacing it meanwhile, same version, only reads its state. */
@@ -197,10 +198,41 @@ export class Station extends DurableObject<Env> {
   }
 
   /** "ping" is answered by the runtime; what else a station says (of the workspace locks, of its ways) is answered by
-   * the Directory. */
+   * the Directory. `person_lock.get` asks are authorized synchronously by the Directory and fanned out directly to each
+   * Account DO so each root's entries travel in their own independent RPC (avoiding single-RPC batch size limits and
+   * isolating individual Account failures). */
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== "string") return;
     const { station, origin } = ws.deserializeAttachment() as Attachment;
+    let isPersonLockGet = false;
+    try {
+      const parsed = JSON.parse(message) as { type?: unknown } | null;
+      isPersonLockGet = parsed !== null && typeof parsed === "object" && parsed.type === "person_lock.get";
+    } catch {
+      return;
+    }
+    if (isPersonLockGet) {
+      const asks = await this.#directory().stationPersonLockAsks(station, message);
+      if (asks.length === 0) return;
+      const results = await Promise.allSettled(
+        asks.map(async (q) => {
+          const state = await readPersonalLockWithRetry(this.env.ACCOUNTS, q);
+          if (ws.readyState !== WebSocket.OPEN || (ws.deserializeAttachment() as Attachment).dropped) return;
+          try {
+            ws.send(JSON.stringify({ type: "person_lock", sub: q.sub, head: state.head, entries: state.entries, ...(q.named === null ? {} : { workspace: q.named }) }));
+          } catch {
+            // Closing already; station syncs on reconnect.
+          }
+        }),
+      );
+      for (let i = 0; i < results.length; i++) {
+        const r = results[i]!;
+        if (r.status === "rejected") {
+          console.warn(`person_lock.get failed for ${asks[i]!.sub}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`);
+        }
+      }
+      return;
+    }
     for (const frame of await this.#directory().stationSaid(station, message)) ws.send(framed(frame, origin));
   }
 

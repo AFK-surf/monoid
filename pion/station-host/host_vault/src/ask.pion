@@ -67,3 +67,43 @@ pub fn VaultDoor::ask(self : VaultDoor, w : World, caller : Caller, home : Strin
     Err(e) => Err(grant_error(e))
   }
 }
+
+pub fn VaultDoor::cancel_request(
+  self : VaultDoor,
+  caller : Caller,
+  home : String,
+  request_id : String,
+) -> Result[String, String] {
+  let db = match sql_db::Db::attach(self.actor.path) {
+    Ok(d) => d
+    Err(_) => return Err("vault storage unavailable")
+  }
+  let res = cancel_request_in_db(db, caller, home, request_id)
+  db.close()
+  res
+}
+
+fn cancel_request_in_db(
+  db : sql_db::Db,
+  caller : Caller,
+  home : String,
+  request_id : String,
+) -> Result[String, String] {
+  let rid = request_id.trim()
+  if rid == "" { return Err("request is required: the pending request id (r_...) to cancel") }
+  let _ = ensure_vault_use_index_schema(db)
+  let done = db.tx_err(fn(tx : sql_db::Db) -> Result[String, GrantError] {
+    let session = authenticate(tx, caller, home)?
+    let ws = caller.workspace
+    let sql = "UPDATE vault_requests SET status='withdrawn' WHERE ws=?1 AND id=?2 AND session=?3 AND status='pending'"
+    match write_request(tx, sql, [text(ws), text(rid), text(session)]) {
+      Ok(1) => Ok("Request " + rid + " withdrawn.")
+      Ok(_) => Err(Refused(404, "No pending request \"" + rid + "\" for this chat."))
+      Err(_) => Err(Storage)
+    }
+  }, storage)
+  match done {
+    Ok(msg) => Ok(msg)
+    Err(e) => Err(grant_error(e))
+  }
+}

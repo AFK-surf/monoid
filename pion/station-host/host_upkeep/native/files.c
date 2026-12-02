@@ -14,6 +14,11 @@ int upkeep_stat(const char *p, int64_t *dev, int64_t *mtime) {
     if (S_ISREG(s.st_mode)) return 2;
     return 3;
 }
+int64_t upkeep_file_size(const char *p) {
+    struct stat s;
+    if (lstat(p, &s) != 0 || !S_ISREG(s.st_mode)) return -1;
+    return (int64_t)s.st_size;
+}
 char *upkeep_real(const char *path, int *length) {
     char *s = realpath(path,NULL);
     if (s) *length = (int)strlen(s);
@@ -73,6 +78,16 @@ int upkeep_pool_lock(const char *path) {
 }
 
 #include <signal.h>
+#include <sys/statvfs.h>
 int upkeep_pid_gone(int pid) {
     return pid > 0 && kill(pid,0) < 0 && errno == ESRCH;
+}
+
+int upkeep_disk_space(const char *path, int64_t *free_out, int64_t *total_out) {
+    struct statvfs st;
+    if (statvfs(path, &st) != 0) return -1;
+    uint64_t unit = st.f_frsize ? (uint64_t)st.f_frsize : (uint64_t)st.f_bsize;
+    *free_out = (int64_t)((uint64_t)st.f_bavail * unit);
+    *total_out = (int64_t)((uint64_t)st.f_blocks * unit);
+    return 0;
 }

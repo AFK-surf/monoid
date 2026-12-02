@@ -735,7 +735,7 @@ export const AgentsLive = (control: Control) =>
       });
       parts.cardChoice("mcpServer", {
         may: (viewer, card, at) => mcpAsks.may(viewer, card, at),
-        chosen: (viewer, card, option, at) => mcpAsks.chosen(viewer, card, option, at),
+        chosen: (viewer, card, option, at, optionId) => mcpAsks.chosen(viewer, card, option, at, optionId),
       });
       parts.tools(mcpServerTools(mcpAsks));
       along.push({

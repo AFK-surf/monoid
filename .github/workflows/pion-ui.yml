@@ -148,6 +148,8 @@ jobs:
             sh pion/tools/mbt2pion-monoid/regen.sh --assets-only --check
             node pion/tools/mbt2pion-monoid/gen_app_assets.mjs --check
             sh pion/tools/mbt2pion-monoid/check_hygiene.sh
+            node pion/client-core/scripts/check-structure.mjs --self-test
+            node pion/client-core/scripts/check-structure.mjs
             printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c -
             printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c++ -
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
@@ -1223,7 +1225,7 @@ jobs:
               mkdir -p "$RUNNER_TEMP/apt-sources"
               BEST_MIRROR=""
               for m in http://mirrors.edge.kernel.org/ubuntu http://azure.archive.ubuntu.com/ubuntu http://archive.ubuntu.com/ubuntu; do
-                if curl -fsI --max-time 2 "$m/dists/noble/InRelease" >/dev/null 2>&1; then
+                if curl -4 -fsI --max-time 2 "$m/dists/noble/InRelease" >/dev/null 2>&1; then
                   BEST_MIRROR="$m"
                   break
                 fi
@@ -1239,13 +1241,13 @@ jobs:
             # shellcheck disable=SC2086
             sudo DEBIAN_FRONTEND=noninteractive apt-get update -q \
               $APT_SRC_ARGS \
-              -o Acquire::Languages=none \
+              -o Acquire::Languages=none -o Acquire::ForceIPv4=true \
               -o Acquire::http::Pipeline-Depth=10 \
               -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=1 </dev/null
             # shellcheck disable=SC2086
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
               $APT_SRC_ARGS \
-              -o Acquire::Languages=none \
+              -o Acquire::Languages=none -o Acquire::ForceIPv4=true \
               -o Acquire::http::Pipeline-Depth=10 \
               -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2 \
               -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
@@ -1260,6 +1262,9 @@ jobs:
           # there and runs on beside the apt install and the Linux builds; the build step waits for its exit code.
           start_android() {
             T_A0="$(date +%s)"
+            # Check out pion.lock's git dependencies before the gate goes to the background, so it never writes
+            # ~/.cache/pion/git at the same time as the build step's own `pionc fetch pion/app` (cold after a pin change).
+            timeout 30 "$PREFIX/bin/pionc" fetch pion/app >/dev/null || timeout 30 "$PREFIX/bin/pionc" fetch pion/app >/dev/null
             nohup sh -c 'PIONC="$1" PIONC_JOBS=4 sh pion/app/scripts/check-native-host.sh android "$2/android" > "$2/android.log" 2>&1
               rc=$?; echo "Phase Android arm64 gate: $(( $(date +%s) - $3 ))s" >> "$2/android.log"; echo "$rc" > "$2/android.rc"' \
               android-gate "$PREFIX/bin/pionc" "$RUNNER_TEMP" "$T_A0" > /dev/null 2>&1 &
@@ -1310,12 +1315,10 @@ jobs:
           timeout 30 "$PIONC" fetch pion/app >/dev/null || timeout 30 "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           echo "Phase pionc fetch pion/app: $((T0 - TF0))s"
-          # Use --jobs 1 for deep 36-package native-host builds on 4-vCPU Linux runners to avoid
-          # pion@b37d036617's parallel DAG worker hang while keeping total cold build ~45s.
-          "$PIONC" build --release --jobs 1 pion/app/packages/sffilm -o "$RUNNER_TEMP/sffilm_linux"
+          "$PIONC" build --release pion/app/packages/sffilm -o "$RUNNER_TEMP/sffilm_linux"
           TS1="$(date +%s)"
           echo "Phase sffilm Linux build: $((TS1 - T0))s"
-          "$PIONC" build --release --jobs 1 --emit-staticlib "$RUNNER_TEMP/libstillfail_host_linux.a" pion/app/packages/stillfail_host
+          "$PIONC" build --release --emit-staticlib "$RUNNER_TEMP/libstillfail_host_linux.a" pion/app/packages/stillfail_host
           T1="$(date +%s)"
           echo "Phase stillfail_host staticlib build: $((T1 - TS1))s (total $((T1 - T0))s)"
           ls -lh "$RUNNER_TEMP/sffilm_linux" "$RUNNER_TEMP/libstillfail_host_linux.a"
@@ -1347,8 +1350,8 @@ jobs:
           STUB
           cc -O2 -c "$RUNNER_TEMP/sf_shell_ci_stub.c" -o "$RUNNER_TEMP/sf_shell_ci_stub.o"
           ar rcs "$RUNNER_TEMP/libstillfail_shell.a" "$RUNNER_TEMP/sf_shell_ci_stub.o"
-          LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=1 "$PIONC" test --release --jobs 1 --json -l stillfail_shell pion/app/packages/stillfail_host
-          LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=0 "$PIONC" test --release --jobs 1 --json -l stillfail_shell pion/app/packages/stillfail_host
+          LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=1 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
+          LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=0 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
           echo "OK: verified sffilm_linux link, libstillfail_host_linux.a symbols, and Linux stillfail_host MBUI_READONLY=1/0 tests"
           # The Android gate started with the toolchain step.
           while [ ! -f "$RUNNER_TEMP/android.rc" ]; do sleep 1; done
@@ -1551,6 +1554,12 @@ jobs:
           # The POSIX threads shim the shell and core bridges use on MSVC builds, run on threads.
           clang -O2 -Wall -Wextra -Werror pion/base/packages/shell/native/win_pthread_test.c -o "$RUNNER_TEMP/win_pthread_test.exe"
           "$RUNNER_TEMP/win_pthread_test.exe"
+          # secure.* on Windows (DPAPI, Windows Hello compiled in, Electron's sealed keys taken once and never after
+          # a delete), run against this runner's own DPAPI.
+          clang -O2 -Wall -Wextra -Werror -Iapps/mbui/src/host -Ipion/base/packages/shell/native \
+            pion/client-core/packages/core_runtime/native/core_secure_win_test.c \
+            -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject -o "$RUNNER_TEMP/core_secure_win_test.exe"
+          "$RUNNER_TEMP/core_secure_win_test.exe"
           export CC=clang CXX=clang++ AR=llvm-ar PIONC_JOBS=4
           sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows"
           echo "Phase Windows x64 gate: $(( $(date +%s) - T0 ))s"

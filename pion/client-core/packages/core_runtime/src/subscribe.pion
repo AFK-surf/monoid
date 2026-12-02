@@ -1,0 +1,202 @@
+// Runtime subscription lifecycle: kept values (`have`/`keep` tokens), auth-boundary re-evaluation,
+// and `subscribe` / `unsubscribe` of the topics the runtime answers itself.
+
+import "base_codec"
+import "protocol"
+import "sync"
+
+fn runtime_kept_key(topic : protocol::Topic, tok : String) -> String {
+  protocol::topic_key(topic) + "\u{01}" + tok
+}
+
+fn kept_put(sess : RuntimeSession, tok : String, topic : protocol::Topic, v : base_codec::Json) -> Unit {
+  let k = runtime_kept_key(topic, tok)
+  let existed = sess.kept_vals.get(k).is_some()
+  sess.kept_vals.set(k, v)
+  sess.kept_topics.set(k, topic)
+  if !existed {
+    sess.kept_order.push(k)
+    while sess.kept_vals.length() > 64 && sess.kept_order.length() > 0 {
+      let oldest = sess.kept_order[0]
+      let next_ord : Array[String] = []
+      for i in 1..<sess.kept_order.length() {
+        next_ord.push(sess.kept_order[i])
+      }
+      sess.kept_order.clear()
+      for i in 0..<next_ord.length() {
+        sess.kept_order.push(next_ord[i])
+      }
+      sess.kept_vals.remove(oldest)
+      sess.kept_topics.remove(oldest)
+    }
+  }
+}
+
+fn kept_purge_where(sess : RuntimeSession, pred : (protocol::Topic) -> Bool) -> Unit {
+  let next_ord : Array[String] = []
+  for i in 0..<sess.kept_order.length() {
+    let k = sess.kept_order[i]
+    let drop = match sess.kept_topics.get(k) {
+      Some(t) => pred(t)
+      None => true
+    }
+    if drop {
+      sess.kept_vals.remove(k)
+      sess.kept_topics.remove(k)
+    } else {
+      next_ord.push(k)
+    }
+  }
+  sess.kept_order.clear()
+  for i in 0..<next_ord.length() {
+    sess.kept_order.push(next_ord[i])
+  }
+}
+
+fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEvent) -> Unit {
+  kept_purge_where(sess, fn(t : protocol::Topic) -> Bool {
+    sess.core.auth.matches_topic(t, ev)
+  })
+  for i in 0..<sess.runtime_subs.length() {
+    let sub = sess.runtime_subs[i]
+    if sess.core.auth.matches_topic(sub.topic, ev) {
+      sub.last_val = None
+      match evaluate_runtime_topic(sess, sub.id, sub.topic) {
+        Some(sev) => {
+          match sev {
+            protocol::CoreEvent::Value(_, new_val, _) => {
+              sub.last_val = Some(new_val)
+            }
+            _ => ()
+          }
+          let (j, b) = sess.core.encode_sub_event(sub.topic, sev)
+          emit_wire(j, payload=b)
+        }
+        None => ()
+      }
+    }
+  }
+}
+
+fn remove_runtime_sub(sess : RuntimeSession, id : Int64) -> Option[RuntimeSub] {
+  let mut found_idx = -1
+  for i in 0..<sess.runtime_subs.length() {
+    if sess.runtime_subs[i].id == id {
+      found_idx = i
+      break
+    }
+  }
+  if found_idx < 0 {
+    return None
+  }
+  let removed = sess.runtime_subs[found_idx]
+  let next_subs : Array[RuntimeSub] = []
+  for i in 0..<sess.runtime_subs.length() {
+    if i != found_idx {
+      next_subs.push(sess.runtime_subs[i])
+    }
+  }
+  sess.runtime_subs.clear()
+  for i in 0..<next_subs.length() {
+    sess.runtime_subs.push(next_subs[i])
+  }
+  Some(removed)
+}
+
+/// Subscribe to a topic the runtime answers itself (`evaluate_runtime_topic`): register it in
+/// `sess.runtime_subs`, answer `same`/`delta` against a kept value, and say `true`. Says `false`,
+/// dropping any stale runtime subscription with the same `id`, when `sess.core` answers the topic.
+fn runtime_subscribe(
+  sess : RuntimeSession,
+  id : Int64,
+  topic : protocol::Topic,
+  keyed : Bool,
+  have : Option[String],
+) -> Bool {
+  sess.core.drop_chat_sub_snapshot(id)
+  match evaluate_runtime_topic(sess, id, topic) {
+    Some(ev) => {
+      let val_opt : Option[base_codec::Json] = match ev {
+        protocol::CoreEvent::Value(_, v, _) => Some(v)
+        _ => None
+      }
+      // Register live subscription in `sess.runtime_subs` (replacing any prior entry with same `id`).
+      let mut replaced = false
+      for i in 0..<sess.runtime_subs.length() {
+        if sess.runtime_subs[i].id == id {
+          sess.runtime_subs[i] = RuntimeSub::{ id: id, topic: topic, keyed: keyed, last_val: val_opt }
+          replaced = true
+          break
+        }
+      }
+      if !replaced {
+        sess.runtime_subs.push(RuntimeSub::{ id: id, topic: topic, keyed: keyed, last_val: val_opt })
+      }
+      let allow_kept = !protocol::is_sensitive_topic(topic) && !sync::is_vault_topic(topic.name)
+      let out_ev = if allow_kept {
+        match (have, val_opt) {
+          (Some(tok), Some(cur_val)) => match sess.kept_vals.get(runtime_kept_key(topic, tok)) {
+            Some(prev_val) => {
+              if protocol::json_equal(prev_val, cur_val) {
+                protocol::CoreEvent::Same(id)
+              } else if keyed {
+                let ops = protocol::diff_keyed(prev_val, cur_val, protocol::spec_for_topic(topic.name))
+                protocol::CoreEvent::Delta(id, ops, None, true)
+              } else {
+                ev
+              }
+            }
+            None => ev
+          }
+          _ => ev
+        }
+      } else {
+        ev
+      }
+      let (out_j, out_b) = sess.core.encode_sub_event(topic, out_ev)
+      emit_wire(out_j, payload=out_b)
+      let _ = drain_and_emit(sess)
+      flush_session_md_stores(sess)
+      return true
+    }
+    None => {
+      // Falling back to `sess.core`: drop any stale runtime subscription with the same `id`.
+      let _ = remove_runtime_sub(sess, id)
+    }
+  }
+  false
+}
+
+/// Unsubscribe a runtime subscription (keeping its last value under a token when `keep` allows it)
+/// and say `true`; `false` when `id` is `sess.core`'s subscription.
+fn runtime_unsubscribe(sess : RuntimeSession, id : Int64, keep : Bool) -> Bool {
+  match remove_runtime_sub(sess, id) {
+    Some(removed) => {
+      sess.core.close_chat_sub_snapshot(id)
+      if keep {
+        let allow_keep = !protocol::is_sensitive_topic(removed.topic) && !sync::is_vault_topic(removed.topic.name)
+        if allow_keep {
+          match removed.last_val {
+            Some(v) => {
+              let tok = protocol::value_token(v)
+              kept_put(sess, tok, removed.topic, v)
+              let (uj, ub) = sess.core.encode_sub_event(removed.topic, protocol::CoreEvent::Unsubscribed(id, Some(tok)))
+              emit_wire(uj, payload=ub)
+            }
+            None => {
+              let (uj, ub) = sess.core.encode_sub_event(removed.topic, protocol::CoreEvent::Unsubscribed(id, None))
+              emit_wire(uj, payload=ub)
+            }
+          }
+        } else {
+          let (uj, ub) = sess.core.encode_sub_event(removed.topic, protocol::CoreEvent::Unsubscribed(id, None))
+          emit_wire(uj, payload=ub)
+        }
+      }
+      let _ = drain_and_emit(sess)
+      return true
+    }
+    None => ()
+  }
+  false
+}

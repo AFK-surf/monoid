@@ -1393,70 +1393,64 @@ fn DaemonLoop::on_presence_ws_next_done(self : DaemonLoop, owner_id : Int, kind 
         }
         match (res.control_frame, hooks.on_control_frame) { (Some((ctyp, cfj)), Some(on_cf)) => on_cf(ctx, ctyp, cfj, w_ms), _ => () }
         self.evict_revoked_outbound_conns(w_s.to_double())
-        (hooks.on_cloud_changed)(ctx, w_s, w_ms, true)
-        let _ = ws_client.recv_async(owner_id)
+        if res.person_persist_failed {
+          self.finish_presence_close(ctx, owner_id, None, "person-chains-persist-failed", w_s, w_ms)
+        } else {
+          (hooks.on_cloud_changed)(ctx, w_s, w_ms, true)
+          let _ = ws_client.recv_async(owner_id)
+        }
       }
       Ok(station_http::WsClientEvent::Closed(code_opt, why)) => {
-        let _ = ws_guard.clear_if_current(owner_id)
-        let _ = ws_client.close_async(owner_id)
-        let now_c = host_shim::now_ms()
         let w_ms = host_shim::wall_ms()
-        let w_s = w_ms / 1000L
-        let phase = presence.on_close(code_opt, why, w_s, now_c)
-        self.write_presence_status_if_changed()
-        if cloud.removed() {
-          cloud.peers_current = false
-          self.lapse_due_ms = 0L
-          self.sync_rescue_trust_now()
-        } else {
-          self.schedule_presence_lapse(now_c)
-        }
-        self.evict_revoked_outbound_conns(w_s.to_double())
-        (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
-        match phase {
-          station_cloud::PresencePhase::Removed => ()
-          station_cloud::PresencePhase::BackingOff(ms) => {
-            // timer: presence reconnect backoff
-            self.next_ws_connect_ms = now_c + ms
-          }
-          _ => {
-            // timer: presence reconnect backoff
-            self.next_ws_connect_ms = now_c + 3000L
-          }
-        }
+        self.finish_presence_close(ctx, owner_id, code_opt, why, w_ms / 1000L, w_ms)
       }
       Ok(_) => {
         let _ = ws_client.recv_async(owner_id)
       }
       Err(he) => {
-        let _ = ws_guard.clear_if_current(owner_id)
-        let _ = ws_client.close_async(owner_id)
-        let now_c = host_shim::now_ms()
         let w_ms = host_shim::wall_ms()
-        let w_s = w_ms / 1000L
-        let phase = presence.on_close(None, he.message, w_s, now_c)
-        self.write_presence_status_if_changed()
-        if cloud.removed() {
-          cloud.peers_current = false
-          self.lapse_due_ms = 0L
-          self.sync_rescue_trust_now()
-        } else {
-          self.schedule_presence_lapse(now_c)
-        }
-        self.evict_revoked_outbound_conns(w_s.to_double())
-        (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
-        match phase {
-          station_cloud::PresencePhase::Removed => ()
-          station_cloud::PresencePhase::BackingOff(ms) => {
-            // timer: presence reconnect backoff
-            self.next_ws_connect_ms = now_c + ms
-          }
-          _ => {
-            // timer: presence reconnect backoff
-            self.next_ws_connect_ms = now_c + 3000L
-          }
-        }
+        self.finish_presence_close(ctx, owner_id, None, he.message, w_ms / 1000L, w_ms)
       }
+    }
+  }
+}
+
+/// Shared presence WebSocket close/error teardown (used by `Closed`, `Err`, and `person_persist_failed`):
+/// clears the active handle, closes the socket, updates `PresenceClient` backoff/removed state, schedules
+/// `next_ws_connect_ms` from `PresencePhase::BackingOff(ms)` (never tight-looping), and notifies `on_cloud_changed`.
+fn DaemonLoop::finish_presence_close(
+  self : DaemonLoop,
+  ctx : DaemonCtx,
+  owner_id : Int,
+  code_opt : Option[Int],
+  why : String,
+  w_s : Int64,
+  w_ms : Int64,
+) -> Unit {
+  let _ = self.ws_guard.clear_if_current(owner_id)
+  let _ = self.ws_client.close_async(owner_id)
+  self.bg_sync.synced_person_roots = Map::new()
+  let now_c = host_shim::now_ms()
+  let phase = self.presence.on_close(code_opt, why, w_s, now_c)
+  self.write_presence_status_if_changed()
+  if self.cloud.removed() {
+    self.cloud.peers_current = false
+    self.lapse_due_ms = 0L
+    self.sync_rescue_trust_now()
+  } else {
+    self.schedule_presence_lapse(now_c)
+  }
+  self.evict_revoked_outbound_conns(w_s.to_double())
+  (self.hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
+  match phase {
+    station_cloud::PresencePhase::Removed => ()
+    station_cloud::PresencePhase::BackingOff(ms) => {
+      // timer: presence reconnect backoff
+      self.next_ws_connect_ms = now_c + ms
+    }
+    _ => {
+      // timer: presence reconnect backoff
+      self.next_ws_connect_ms = now_c + 3000L
     }
   }
 }

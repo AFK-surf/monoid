@@ -10,6 +10,7 @@ import "sqlite_ffi"
 import "json"
 
 extern "C" fn host_move_admin_history(old : Ptr, dest : Ptr) -> Int
+extern "C" fn host_exec_builder(bin : Ptr, nul_args : Ptr, count : Int) -> Int
 extern "C" fn host_local_mode() -> Int
 extern "C" fn host_signal_fd() -> Int
 extern "C" fn host_run_lock(path : Ptr) -> Int
@@ -34,6 +35,7 @@ pub fn main(w : World) -> Int {
     io_println(w,"stillfail-station-pion "+version(w,args)+" roles:whole commands:admin,channel,enroll,heap,id,status")
     return 0
   }
+  if args.length() >= 2 && args[1] == "--builder" { return run_builder(w, args) }
   if args.length() >= 2 && args[1] == "admin" { return admin(w, args) }
   if args.length() < 2 { return error(w,"Usage: stillfail-station-host COMMAND --data DIR") }
   let data = opt(args,"--data-dir").unwrap_or(opt(args,"--data").unwrap_or(""))
@@ -76,7 +78,7 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
   }
   let signals = host_signal_fd()
   let watch = host_watch_dir(dir.as_cstr())
-  let channel = Launcher::{fd:control, ready:false, pending:"", carried:obj([])}
+  let channel = Launcher::{fd:control, ready:false, pending:"", carried:default_carried()}
   let ver = version(w,args)
   let result = if mcp < 0 || api < 0 || signals < 0 || watch < 0 { Err("cannot open station listeners") } else {
     let lock = acquire(w,dir,ver,channel,signals,watch)
@@ -154,7 +156,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let vault = actors.vault
   let devices = actors.devices
   let connects = actors.connects
+  let admin_pool = AdminPool::new(4, 16)
   scope(w, fn(owners : Scope) -> Unit {
+    admin_pool.start(w, owners, data, sessions, upkeep, token)
     let sess_devices = devices.clone()
     let sess_connects = connects.clone()
     spawn(owners, fn() -> Unit {
@@ -174,6 +178,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           let carry = if i == 1 { Some(dir + "/admin-events.json") } else { None }
           let door_devices = devices.clone()
           let door_connects = connects.clone()
+          let control_fd = control.fd
           spawn(s, fn() -> Unit {
             let report = fn() -> String {
               station_status(w,db,data,ver)
@@ -182,10 +187,17 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             if i == 0 {
               host_sessions::register(routes,sessions,local_admin)
               host_mesh::register_peer_door(routes,plane)
+              register_preview(w,routes,data,local_admin)
+              register_host_routes(w,routes,data,local_admin,parts)
+              register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts)
+              register_admin_handover(w,routes,data,sessions,control_fd,local_admin,parts)
               if parts {
-                host_sessions::register_upkeep(routes,sessions)
+                register_admin_upkeep(w,routes,data,sessions,upkeep,admin_pool)
                 register_memory(w,routes,exporter_pid,upkeep.memory)
               }
+            }
+            if i == 1 {
+              register_loopback(w,routes,data)
             }
             if i == 1 || (i == 0 && local_admin) {
               register_devices_connects(w,routes,data,move door_devices,move door_connects,local_admin)
@@ -213,6 +225,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       })
     } else { failed.store(1) }
     plane.input.close()
+    admin_pool.stop()
     host_runtime::cancel(session_stop)
     host_sessions::wake()
   })

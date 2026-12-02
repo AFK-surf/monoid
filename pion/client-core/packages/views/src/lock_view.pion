@@ -17,6 +17,7 @@
 import "base_codec"
 import "crypto"
 import "form"
+import "i18n"
 import "fork"
 import "lock"
 import "mesh"
@@ -1157,9 +1158,11 @@ pub fn LockPendingQueue::submit(
   name : String,
   now_ms : Int64,
   c : lock::Crypto,
+  stations : Array[String] = [],
+  lang : String = "zh",
 ) -> Result[String, String] {
   if self.waiting_count() >= pending_most() {
-    return Err("已有 8 项安全模式改动等待 station 确认，请等待任一受保护的 station 上线后再试")
+    return Err(i18n::tr(lang, "core-misc.lock.pending.past", [("stations", stations_text(stations, lang))]))
   }
   let id = match lock::entry_hash(entry, c) {
     Ok(h) => h
@@ -1303,16 +1306,41 @@ pub struct SafeModeInput {
   pub pending : LockPendingQueue
 }
 
-fn join_names(names : Array[String], most : Int) -> String {
+/// The stations an entry waits for, in words (`lock-pending.ts stationsText`): at most three by name, then how many in all.
+fn stations_text(names : Array[String], lang : String) -> String {
+  let sep = i18n::tr(lang, "core-misc.lock.listSep")
   let sb = StringBuilder::new()
-  let n = if names.length() < most { names.length() } else { most }
+  let n = if names.length() < 3 { names.length() } else { 3 }
   for i in 0..<n {
     if i > 0 {
-      sb.write_string("、")
+      sb.write_string(sep)
     }
     sb.write_string(names[i])
   }
-  sb.to_string()
+  if names.length() <= 3 {
+    return sb.to_string()
+  }
+  i18n::tr(lang, "core-misc.lock.pending.stationsMore", [("names", sb.to_string()), ("n", names.length().to_string())])
+}
+
+/// What a pending entry does, in words (`lock-pending.ts actText`); empty for an act no one asked for.
+fn pending_act_text(act : String, name : String, lang : String) -> String {
+  let args = [("name", name), ("role", "")]
+  match act {
+    "removeDevice" => i18n::tr(lang, "core-misc.lock.pending.act.removeDevice", args)
+    "renew" => i18n::tr(lang, "core-misc.lock.pending.act.renew", args)
+    "approve" => i18n::tr(lang, "core-misc.lock.pending.act.approve", args)
+    "addMember" => i18n::tr(lang, "core-misc.lock.pending.act.addMember", args)
+    "setRole" => i18n::tr(lang, "core-misc.lock.pending.act.setRole", args)
+    "removeMember" => i18n::tr(lang, "core-misc.lock.pending.act.removeMember", args)
+    "protectStation" => i18n::tr(lang, "core-misc.lock.pending.act.protectStation", args)
+    "removeStation" => i18n::tr(lang, "core-misc.lock.pending.act.removeStation", args)
+    "disable" => i18n::tr(lang, "core-misc.lock.pending.act.disable", args)
+    "handOver" => i18n::tr(lang, "core-misc.lock.pending.act.handOver", args)
+    "enable" => i18n::tr(lang, "core-misc.lock.pending.act.enable", args)
+    "switchToMonoid" => i18n::tr(lang, "core-misc.lock.pending.act.switchToMonoid", args)
+    _ => ""
+  }
 }
 
 /// Project unified `SafeModeView` from `EffectiveLockState` (or unlocked workspace).
@@ -1326,6 +1354,8 @@ pub fn project_safe_mode(
   eff : Option[EffectiveLockState],
   inp : SafeModeInput,
   lock_corrupt : Bool = false,
+  lang : String = "zh",
+  cloud_origin : String = "",
 ) -> SafeModeView {
   let is_app = inp.device_kind == "app"
   let is_owner = inp.viewer_role == "owner"
@@ -1349,7 +1379,7 @@ pub fn project_safe_mode(
         unsigned: false,
         out_text: None,
         needs_app_text: None,
-        state_text: Some("本地安全模式数据已损坏，为防止安全降级已保持锁定；请重新同步受保护的 station 或重启此设备的安全模式状态。"),
+        state_text: Some(i18n::tr(lang, "core-misc.lock.corrupt")),
         confirm_text: None,
         restart_text: None,
         restart_note_text: None,
@@ -1361,7 +1391,7 @@ pub fn project_safe_mode(
       signers: 0,
       protected_stations: 0,
       pending_rows: [],
-      pending_text: Some("本地安全模式状态损坏，等待重新同步恢复"),
+      pending_text: Some(i18n::tr(lang, "core-misc.lock.corruptPending")),
       root_text: None,
       on_again_text: None,
       members_json: [],
@@ -1388,8 +1418,8 @@ pub fn project_safe_mode(
           unsigned: false,
           out_text: None,
           needs_app_text: None,
-          state_text: if inp.signer_unsaid && is_app { Some("请验证此设备以启用签名") } else { None },
-          confirm_text: if inp.signer_unsaid && is_app { Some("验证") } else { None },
+          state_text: if inp.signer_unsaid && is_app { Some(i18n::tr(lang, "core-misc.lock.signerUnsaid")) } else { None },
+          confirm_text: if inp.signer_unsaid && is_app { Some(i18n::tr(lang, "core-misc.vault.confirm")) } else { None },
           restart_text: None,
           restart_note_text: None,
           replaced_title_text: None,
@@ -1450,7 +1480,7 @@ pub fn project_safe_mode(
       // Law B: compute explicit recovery guidance for every unconfirmed / non-signing state.
       let mut waiting = false
       let mut unsigned = false
-      let mut out_text : Option[String] = None
+      let out_text : Option[String] = None
       let mut needs_app_text : Option[String] = None
       let mut state_text : Option[String] = None
       let mut confirm_text : Option[String] = None
@@ -1463,31 +1493,34 @@ pub fn project_safe_mode(
 
       if locked && !confirmed {
         if inp.personal_standing == "replaced" {
-          replaced_title_text = Some("你的受信任设备已在另一台设备上重新开始")
-          replaced_note_text = Some("确认是本人操作后，可切换到新的受信任设备列表并重新请求批准；若不是本人操作请勿继续。")
-          forget_text = Some("是我本人操作，继续请求批准")
+          replaced_title_text = Some(i18n::tr(lang, "android-misc.personal.replaced"))
+          replaced_note_text = Some(i18n::tr(lang, "android-misc.personal.replaced.note"))
+          forget_text = Some(i18n::tr(lang, "android-misc.personal.forget"))
         } else if inp.personal_standing == "rebound" {
-          let who = if inp.rebound_admins.length() > 0 { join_names(inp.rebound_admins, 3) } else { "工作区管理员" }
-          rebound_text = Some("请联系 " + who + " 将你移出工作区并重新添加，以完成安全模式重新绑定。")
+          rebound_text = Some(if is_owner {
+            i18n::tr_branded(lang, "core-misc.lock.reboundOwner", cloud_origin)
+          } else {
+            i18n::tr(lang, "core-misc.lock.reboundMember")
+          })
         } else if !is_member {
-          let who = if inp.rebound_admins.length() > 0 { join_names(inp.rebound_admins, 3) } else { "工作区所有者或管理员" }
-          out_text = Some("你当前不在安全模式成员列表中，请联系 " + who + " 重新添加。")
+          // Out of the lock with who took them out and when unknown here (`lock.ts` `outText`): it waits, as one not
+          // in the lock does, and asks by hand.
+          waiting = true
         } else if inp.device_kind == "web" && !viewer_has_app {
-          needs_app_text = Some("请先在桌面端或移动端安装并登录应用成为受信任设备，再批准此网页版。")
+          needs_app_text = Some(i18n::tr(lang, "core-misc.lock.needsApp"))
         } else if inp.no_device_answered && is_app {
           waiting = true
-          restart_text = Some("我的其它设备都不在了")
-          restart_note_text = Some("将此设备设为唯一受信任设备后，需由工作区管理员重新添加你，并重新批准你的其它设备。")
+          restart_text = Some(i18n::tr(lang, "android-misc.personal.restart"))
+          restart_note_text = Some(i18n::tr(lang, "core-misc.lock.restartNote"))
         } else {
           waiting = true
         }
       } else if locked && confirmed && is_app && !signs {
         if inp.signer_unsaid {
-          state_text = Some("此设备尚未在安全模式中完成签名验证")
-          confirm_text = Some("验证")
+          state_text = Some(i18n::tr(lang, "core-misc.lock.signerUnsaid"))
+          confirm_text = Some(i18n::tr(lang, "core-misc.vault.confirm"))
         } else {
           unsigned = true
-          state_text = Some("此设备尚未启用签名，请通过受信任设备面对面批准以升级为受信任设备")
         }
       }
 
@@ -1501,17 +1534,20 @@ pub fn project_safe_mode(
         }
         if is_root {
           if !locked {
-            on_again_text = Some("重新开启安全模式")
+            on_again_text = Some(i18n::tr(lang, "core-misc.lock.reason.enable"))
           }
         } else {
-          let root_name = match ef.root_sub {
-            Some(rs) => match st.members.get(rs) {
-              Some(m) => if m.email.length() > 0 { m.email } else { rs }
-              None => rs
+          // Said only of a known root (`lock.ts` `rootText`).
+          root_text = match ef.root_sub {
+            Some(rs) => {
+              let root_name = match st.members.get(rs) {
+                Some(m) => if m.email.length() > 0 { m.email } else { rs }
+                None => rs
+              }
+              Some(i18n::tr_branded(lang, "core-misc.lock.rootOnlyPage", cloud_origin, [("name", root_name)]))
             }
-            None => "安全模式创建者"
+            None => None
           }
-          root_text = Some("仅 " + root_name + " 可关闭或重新开启安全模式；如无法联系，可在 station 上运行 stillfail lock reset 重置。")
         }
       }
 
@@ -1539,7 +1575,7 @@ pub fn project_safe_mode(
       }
 
       let pending_rows : Array[base_codec::Json] = []
-      let station_label = if waiting_station_names.length() > 0 { join_names(waiting_station_names, 3) } else { "受保护的 station" }
+      let station_label = stations_text(waiting_station_names, lang)
       for i in 0..<inp.pending.items.length() {
         let p = inp.pending.items[i]
         let pf : Array[(String, base_codec::Json)] = [
@@ -1547,7 +1583,8 @@ pub fn project_safe_mode(
           ("state", base_codec::json_str(p.state)),
         ]
         if p.state == "waiting" {
-          pf.push(("text", base_codec::json_str(p.name + "：等待 " + station_label + " 确认")))
+          let action = pending_act_text(p.act, p.name, lang)
+          pf.push(("text", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.waiting", [("action", action), ("stations", station_label)]))))
           let st_arr : Array[base_codec::Json] = []
           let lim = if waiting_station_names.length() < 3 { waiting_station_names.length() } else { 3 }
           for j in 0..<lim {
@@ -1555,14 +1592,19 @@ pub fn project_safe_mode(
           }
           pf.push(("stations", base_codec::json_arr(st_arr)))
         } else {
-          let why_str = match p.why {
-            Some(w) => w
-            None => "改动未能生效，请刷新后重试"
+          let action = pending_act_text(p.act, p.name, lang)
+          match p.why {
+            Some(w) => {
+              pf.push(("text", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.failedWhy", [("action", action)]))))
+              pf.push(("stations", base_codec::json_arr([])))
+              pf.push(("why", base_codec::json_str(w)))
+            }
+            None => {
+              pf.push(("text", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.failed", [("action", action), ("what", p.name)]))))
+              pf.push(("stations", base_codec::json_arr([])))
+            }
           }
-          pf.push(("text", base_codec::json_str(p.name + " 未生效：" + why_str)))
-          pf.push(("stations", base_codec::json_arr([])))
-          pf.push(("why", base_codec::json_str(why_str)))
-          pf.push(("dismissText", base_codec::json_str("知道了")))
+          pf.push(("dismissText", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.dismiss"))))
         }
         pending_rows.push(base_codec::json_obj(pf))
       }
@@ -1613,7 +1655,7 @@ pub fn project_safe_mode(
         signers: signers_cnt,
         protected_stations: station_keys.length(),
         pending_rows: pending_rows,
-        pending_text: if pending_rows.length() > 0 { Some("以下改动还没有生效") } else { None },
+        pending_text: if pending_rows.length() > 0 { Some(i18n::tr(lang, "core-misc.lock.pending.header")) } else { None },
         root_text: root_text,
         on_again_text: on_again_text,
         members_json: members_json,
