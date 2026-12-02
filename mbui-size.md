@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [953c9ccb0](https://github.com/AFK-surf/monoid/commit/953c9ccb0826628270e2b8227a1d0a05f9e79421) feat(workspace): add workspace-scoped Antigravity  | 3.08 | 4.22 | 17.97 | 31.79 |  | 35.75 | 72.59 | 120.73 | 119.48 |
 | [5e2fa018e](https://github.com/AFK-surf/monoid/commit/5e2fa018e83cebd29b2eac3df3455c913ff91b06) feat(client,mbui): distinguish inline web service, | 3.08 | 4.22 | 17.97 | 31.79 |  | 35.75 | 72.59 | 120.73 | 119.48 |
 | [f35bee683](https://github.com/AFK-surf/monoid/commit/f35bee683e1e2266e887b774756bd3962681540b) perf(ui): memoize pill_morph_eval, bound glass mer | 3.08 | 4.21 | 17.94 | 31.79 |  | 35.73 | 72.54 | 124.21 | 129.46 |
 | [712eb87d6](https://github.com/AFK-surf/monoid/commit/712eb87d6ec6de3b8c2e4c81e9ccca75a8e27414) feat(pion/client-core): answer a station's presets | 3.07 | 4.21 | 17.94 | 31.79 |  | 35.71 | 72.54 | 123.96 | 113.26 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [92efce2f8](https://github.com/AFK-surf/monoid/commit/92efce2f86ef105cc7e4642f3f3ec570c491922d) perf(station): cache in-use session paths and inde | 3.07 | 4.2 | 17.88 | 40.54 | 63.12 | 35.66 | 72.37 | 123.83 | 140.92 |
 | [90257f128](https://github.com/AFK-surf/monoid/commit/90257f128965f1940637d7675972a1d04fbb36f2) feat(cloud,station,core,mbui): show station worksp | 3.07 | 4.2 | 17.88 | 40.54 | 63.12 | 35.63 | 72.29 | 123.88 | 139.23 |
 | [d92e17ccf](https://github.com/AFK-surf/monoid/commit/d92e17ccfa8374abb8c58dad5d0d3470755d60b4) perf(station): index model candidate lookups and s | 3.06 | 4.2 | 17.86 | 40.51 | 63.03 | 35.63 | 72.29 | 123.88 | 144.06 |
-| [59af026fe](https://github.com/AFK-surf/monoid/commit/59af026fe522e6600997fc29833eabe5d9c1b5cc) fix(ci): retry stalled native store downloads and  | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.29 | 123.88 | 144.06 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [953c9ccb0](https://github.com/AFK-surf/monoid/commit/953c9ccb0826628270e2b8227a1d0a05f9e79421) feat(workspace): add workspace-scoped Antigravity  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.36 |
 | [5e2fa018e](https://github.com/AFK-surf/monoid/commit/5e2fa018e83cebd29b2eac3df3455c913ff91b06) feat(client,mbui): distinguish inline web service, | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.46 |
 | [f35bee683](https://github.com/AFK-surf/monoid/commit/f35bee683e1e2266e887b774756bd3962681540b) perf(ui): memoize pill_morph_eval, bound glass mer | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.03 |
 | [712eb87d6](https://github.com/AFK-surf/monoid/commit/712eb87d6ec6de3b8c2e4c81e9ccca75a8e27414) feat(pion/client-core): answer a station's presets | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.31 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [92efce2f8](https://github.com/AFK-surf/monoid/commit/92efce2f86ef105cc7e4642f3f3ec570c491922d) perf(station): cache in-use session paths and inde | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.38 |
 | [90257f128](https://github.com/AFK-surf/monoid/commit/90257f128965f1940637d7675972a1d04fbb36f2) feat(cloud,station,core,mbui): show station worksp | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.34 |
 | [d92e17ccf](https://github.com/AFK-surf/monoid/commit/d92e17ccfa8374abb8c58dad5d0d3470755d60b4) perf(station): index model candidate lookups and s | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 58.82 |
-| [59af026fe](https://github.com/AFK-surf/monoid/commit/59af026fe522e6600997fc29833eabe5d9c1b5cc) fix(ci): retry stalled native store downloads and  | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 58.82 |
