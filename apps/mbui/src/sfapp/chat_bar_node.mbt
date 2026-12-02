@@ -725,7 +725,7 @@ fn bar_end_node(
     pill.box(fn(k) {
       slides(k)
       k.row(Is(true)) |> ignore
-      @sf.round_key_opens_node(
+      let more_btn = @sf.round_key_opens_node(
         k,
         "more",
         fn() { tr("common.more") },
@@ -739,7 +739,17 @@ fn bar_end_node(
         },
         icon_size=18.0,
       )
-      |> @sf.menu_drag_button
+      @sf.menu_drag_button(more_btn, count=fn() {
+        let w = match workspace_in_view(src).0 {
+          Some(w) => w.id
+          None => ""
+        }
+        let chat = src.topic("chat", chat_params(r)).get().value
+        @sfpages.chat_menu_of(src, w, r, @sfpages.chat_extra_items(src, r, chat), share_from=fn() { Node(more_btn) })
+        .iter()
+        .filter(fn(x) { x is Some(_) })
+        .count()
+      })
       |> ignore
     })
     |> ignore

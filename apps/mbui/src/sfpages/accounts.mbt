@@ -1725,7 +1725,7 @@ pub fn login_steps_node(
       let items = [Some(@sf.menu_item_of(@sf.t("common.link.copy"), fn() { @sfbase.copy_out(link, said=@sf.t("common.link.copied")) }))]
       @sf.menu(items, from=Node(k))
     })
-    |> @sf.menu_drag_button
+    |> @sf.menu_drag_button(count=fn() { 1 })
     |> ignore
   }
   let waiting = fn(q : @view.View, words : () -> String) {

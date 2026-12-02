@@ -280,7 +280,6 @@ fn menu_node_by(
       let leaving_snap : @signals.Signal[(Int, String, MenuLevelKind, Int)?] = @signals.signal_ref(None)
       let scrub_drag : MenuDrag = { tracking: false, layer: Some(layer), cancel: fn() {  }, over: @signals.signal(None) }
       layer.owns(fn() {
-        scrub_drag.tracking = false
         scrub_drag.layer = None
         scrub_drag.over.set(None)
       })
@@ -671,14 +670,10 @@ fn menu_node_by(
                       })
                       .on_drag(fn(d) {
                         match d.kind {
-                          Down => {
-                            scrub_drag.tracking = true
-                            menu_drag_set_over(scrub_drag.over, scrub_drag.item_at(d.wx, d.wy).map(fn(v) { v.id() }))
-                          }
+                          Down => scrub_drag.over.set(scrub_drag.item_at(d.wx, d.wy).map(fn(v) { v.id() }))
                           Moved => menu_drag_set_over(scrub_drag.over, scrub_drag.item_at(d.wx, d.wy).map(fn(v) { v.id() }))
                           Up | Off => {
                             let target = if d.kind == Up { scrub_drag.item_at(d.wx, d.wy) } else { None }
-                            scrub_drag.tracking = false
                             scrub_drag.over.set(None)
                             if target is Some(v) {
                               v.press() |> ignore

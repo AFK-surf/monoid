@@ -239,25 +239,25 @@ test "already-open non-scrolling popover menu supports finger scrub with haptics
   let (dx, dy) = t.find("Disabled").unwrap()
   let (sx, sy) = t.find("Share").unwrap()
   let before = ticks()
-  // Press on Copy, slide across Disabled (0 tick) onto Share (tick), release outside -> stays open, picks nothing
+  // Press on Copy (0 tick on initial press-row), slide across Disabled (0 tick) onto Share (exact 1 tick)
   t.touch(0, cx, cy)
   t.touch(1, dx, dy)
+  assert_eq(ticks() - before, 0, msg="initial press-row and disabled item must not emit haptic")
   t.touch(1, sx, sy)
-  let after_share = ticks() - before
-  assert_true(after_share >= 1, msg="scrubbing onto Share must emit TextHandleMove haptic, got \{after_share}")
+  assert_eq(ticks() - before, 1, msg="crossing onto Share must emit exact 1 TextHandleMove haptic")
   // Slide back to Disabled -> no extra haptic; release outside -> nothing picked, menu stays open
   t.touch(1, dx, dy)
-  assert_eq(ticks() - before, after_share, msg="disabled item must not emit haptic")
+  assert_eq(ticks() - before, 1, msg="disabled item must not emit haptic")
   t.touch(1, 380.0, sy)
   t.touch(2, 380.0, sy)
   t.draw()
   assert_eq(picked.val, "")
   assert_true(opened.get(), msg="releasing scrub outside leaves already-open menu open")
-  // Now scrub from Copy to Share and release on Share -> selects Share
+  // Now scrub from Copy to Share and release on Share -> exact 1 haptic and selects Share
   let before2 = ticks()
   t.touch(0, cx, cy)
   t.touch(1, sx, sy)
-  assert_true(ticks() - before2 >= 1, msg="scrubbing to Share emits haptic")
+  assert_eq(ticks() - before2, 1, msg="scrubbing from Copy to Share emits exact 1 haptic")
   t.touch(2, sx, sy)
   t.draw()
   assert_eq(picked.val, "share")

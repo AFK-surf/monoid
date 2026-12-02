@@ -534,6 +534,7 @@ test "home workspace pull-down emits TextHandleMove haptic once per crossed work
   // Release outside to dismiss without switching
   t.touch(1, 10.0, 800.0)
   t.touch(2, 10.0, 800.0)
-  t.run_for(@ui.move_most_ms)
+  t.draw()
+  assert_false(@sf.presenting())
   assert_eq(ticks() - before, 2, msg="leaving and releasing outside must not emit extra haptic")
 }
