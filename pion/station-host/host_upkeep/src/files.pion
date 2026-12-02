@@ -7,8 +7,10 @@ extern "C" fn upkeep_disk_space(path : Ptr, free_out : Ptr, total_out : Ptr) -> 
 extern "C" fn upkeep_is_macos() -> Int
 extern "C" fn upkeep_copy_mode(src : Ptr, dst : Ptr) -> Int
 extern "C" fn upkeep_has_mount_within(path : Ptr) -> Int
-extern "C" fn upkeep_rm_rf_one_fs(path : Ptr) -> Int
-extern "C" fn upkeep_workspace_manifest(path : Ptr, length : Ptr) -> Ptr
+extern "C" fn upkeep_rm_rf_one_fs(path : Ptr, wake : Int, timeout_ms : Int) -> Int
+extern "C" fn upkeep_rm_rf_one_fs_checked(path : Ptr, require_dev : Int64, wake : Int, timeout_ms : Int) -> Int
+extern "C" fn upkeep_workspace_manifest(path : Ptr, length : Ptr, wake : Int, timeout_ms : Int) -> Ptr
+extern "C" fn upkeep_compare_trees(src : Ptr, dst : Ptr, wake : Int, timeout_ms : Int) -> Int
 
 fn file_size(path : String) -> Int64 { upkeep_file_size(path.as_cstr()) }
 
@@ -130,7 +132,7 @@ fn prune_worktrees_named(w : World,t : host_runtime::CancelToken,root : String,r
       }
       _ => continue
     }
-    remove_tree_one_fs(admin)?
+    remove_tree_one_fs_cancellable(w,t,admin,15000)?
     removed.push(repo_name + "/" + name)
   }
   Ok(removed)
@@ -142,20 +144,47 @@ fn prune_worktrees(w : World,t : host_runtime::CancelToken,root : String,repo : 
 
 pub fn remove_tree_one_fs(path : String) -> Result[Unit,String] {
   if !safe_absolute(path) || path == "/" { return Err("refusing to remove invalid path") }
-  if upkeep_rm_rf_one_fs(path.as_cstr()) == 0 { Ok(()) } else { Err("failed to remove " + path) }
+  if upkeep_rm_rf_one_fs(path.as_cstr(),-1,60000) == 0 { Ok(()) } else { Err("failed to remove " + path) }
 }
 
-fn workspace_manifest(path : String) -> Result[String,String] {
+fn remove_tree_one_fs_cancellable(w : World,t : host_runtime::CancelToken,path : String,timeout_ms : Int) -> Result[Unit,String] {
+  if !safe_absolute(path) || path == "/" { return Err("refusing to remove invalid path") }
+  if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
+  let wake = host_runtime::subscribe(t)
+  if wake < 0 { return Err("cannot subscribe to cancellation") }
+  let rc = upkeep_rm_rf_one_fs(path.as_cstr(),wake,timeout_ms)
+  host_runtime::unsubscribe(w,t,wake)
+  if host_runtime::cancelled(t) || rc == -2 { return Err("upkeep cancelled") }
+  if rc == 0 { Ok(()) } else { Err("failed to remove " + path) }
+}
+
+fn workspace_manifest(w : World,t : host_runtime::CancelToken,path : String,timeout_ms : Int) -> Result[String,String] {
+  if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
+  let wake = host_runtime::subscribe(t)
+  if wake < 0 { return Err("cannot subscribe to cancellation") }
   let n = ptr_alloc(4L)
-  let p = upkeep_workspace_manifest(path.as_cstr(),n)
+  let p = upkeep_workspace_manifest(path.as_cstr(),n,wake,timeout_ms)
   let len = ptr_read_i32(n,0L)
   ptr_free(n)
+  host_runtime::unsubscribe(w,t,wake)
   if ptr_is_null(p) {
+    if host_runtime::cancelled(t) || len == -4 { return Err("upkeep cancelled") }
+    if len == -3 { return Err("workspace manifest exceeds 8 MiB limit") }
     return if len == -1 { Err("workspace contains a mount or special file") } else { Err("failed to inspect workspace") }
   }
   let text = bytes_from_ptr(p,len).to_string()
   ptr_free(p)
   Ok(text)
+}
+
+fn compare_trees(w : World,t : host_runtime::CancelToken,src : String,dst : String,timeout_ms : Int) -> Result[Unit,String] {
+  if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
+  let wake = host_runtime::subscribe(t)
+  if wake < 0 { return Err("cannot subscribe to cancellation") }
+  let rc = upkeep_compare_trees(src.as_cstr(),dst.as_cstr(),wake,timeout_ms)
+  host_runtime::unsubscribe(w,t,wake)
+  if host_runtime::cancelled(t) || rc == -2 { return Err("upkeep cancelled") }
+  if rc == 0 { Ok(()) } else { Err("workspace archive content mismatch") }
 }
 
 // Device IDs alone do not distinguish a bind mount on the same filesystem.

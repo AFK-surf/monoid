@@ -1,9 +1,11 @@
 #include <dirent.h>
 #include <errno.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <sys/mount.h>
@@ -120,7 +122,37 @@ int upkeep_copy_mode(const char *src, const char *dst) {
     return chmod(dst, st.st_mode & 07777);
 }
 
-// macOS: inspect mounted filesystems via getfsstat(MNT_NOWAIT).
+static int64_t upkeep_now_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static int64_t upkeep_deadline_ms(int timeout_ms) {
+    if (timeout_ms <= 0) return 0;
+    int64_t now = upkeep_now_ms();
+    return now > 0 ? now + (int64_t)timeout_ms : 0;
+}
+
+static int upkeep_cancelled_or_expired(int wake_fd, int64_t deadline_ms) {
+    if (deadline_ms > 0 && upkeep_now_ms() >= deadline_ms) {
+        errno = ETIMEDOUT;
+        return 1;
+    }
+    if (wake_fd >= 0) {
+        struct pollfd pfd;
+        pfd.fd = wake_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1, 0) > 0) {
+            errno = ECANCELED;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// macOS: inspect mounted filesystems via getfsstat(MNT_NOWAIT) with truncation retry.
 // Returns 1 if any mount point is at or within path, 0 if clean, -1 on error.
 // Linux: returns -2 so callers use /proc/self/mountinfo.
 int upkeep_has_mount_within(const char *path) {
@@ -132,12 +164,23 @@ int upkeep_has_mount_within(const char *path) {
     if (count < 0) return -1;
     if (count == 0) return 0;
     size_t cap = (size_t)count + 16;
-    struct statfs *buf = (struct statfs *)malloc(cap * sizeof(struct statfs));
-    if (!buf) return -1;
-    int n = getfsstat(buf, (int)(cap * sizeof(struct statfs)), MNT_NOWAIT);
-    if (n < 0) {
+    struct statfs *buf = NULL;
+    int n = -1;
+    for (int attempt = 0; attempt < 4; ++attempt) {
         free(buf);
-        return -1;
+        buf = (struct statfs *)malloc(cap * sizeof(struct statfs));
+        if (!buf) return -1;
+        n = getfsstat(buf, (int)(cap * sizeof(struct statfs)), MNT_NOWAIT);
+        if (n < 0) {
+            free(buf);
+            return -1;
+        }
+        if ((size_t)n < cap) break;
+        cap *= 2;
+        if (attempt == 3) {
+            free(buf);
+            return -1;
+        }
     }
     int found = 0;
     for (int i = 0; i < n; ++i) {
@@ -160,7 +203,7 @@ int upkeep_has_mount_within(const char *path) {
 #endif
 }
 
-static int upkeep_rm_dir_fd(int dirfd, dev_t root_dev, int depth) {
+static int upkeep_rm_dir_fd(int dirfd, dev_t allowed_dev, int depth, int wake_fd, int64_t deadline_ms) {
     if (depth > 256) {
         close(dirfd);
         errno = ELOOP;
@@ -174,6 +217,10 @@ static int upkeep_rm_dir_fd(int dirfd, dev_t root_dev, int depth) {
     int err = 0;
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
+        if (upkeep_cancelled_or_expired(wake_fd, deadline_ms)) {
+            err = -2;
+            break;
+        }
         const char *name = ent->d_name;
         if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) continue;
         struct stat cst;
@@ -183,7 +230,7 @@ static int upkeep_rm_dir_fd(int dirfd, dev_t root_dev, int depth) {
             continue;
         }
         if (S_ISDIR(cst.st_mode)) {
-            if (cst.st_dev != root_dev) {
+            if (cst.st_dev != allowed_dev) {
                 err = -1;
                 continue;
             }
@@ -194,13 +241,31 @@ static int upkeep_rm_dir_fd(int dirfd, dev_t root_dev, int depth) {
                 continue;
             }
             struct stat sst;
-            if (fstat(sub, &sst) != 0 || sst.st_dev != root_dev) {
+            if (fstat(sub, &sst) != 0 || sst.st_dev != allowed_dev || sst.st_ino != cst.st_ino) {
                 close(sub);
                 err = -1;
                 continue;
             }
-            if (upkeep_rm_dir_fd(sub, root_dev, depth + 1) != 0) {
+            int sub_rc = upkeep_rm_dir_fd(sub, allowed_dev, depth + 1, wake_fd, deadline_ms);
+            if (sub_rc == -2) {
+                err = -2;
+                break;
+            }
+            if (sub_rc != 0) {
                 err = -1;
+                continue;
+            }
+            struct stat post;
+            if (fstatat(dirfd, name, &post, AT_SYMLINK_NOFOLLOW) == 0) {
+                if (post.st_dev != allowed_dev || post.st_ino != cst.st_ino) {
+                    err = -1;
+                    continue;
+                }
+            } else if (errno == ENOENT) {
+                continue;
+            } else {
+                err = -1;
+                continue;
             }
             if (unlinkat(dirfd, name, AT_REMOVEDIR) != 0 && errno != ENOENT) {
                 err = -1;
@@ -215,32 +280,132 @@ static int upkeep_rm_dir_fd(int dirfd, dev_t root_dev, int depth) {
     return err;
 }
 
-int upkeep_rm_rf_one_fs(const char *path) {
+// Parent-fd anchored, (st_dev, st_ino) identity-pinned recursive deletion.
+// Returns 0 on success (including ENOENT), -2 on cancel/timeout, -1 on error.
+int upkeep_rm_rf_one_fs_checked(const char *path, int64_t require_dev, int wake_fd, int timeout_ms) {
     if (!path || path[0] != '/' || path[1] == '\0') {
         errno = EINVAL;
         return -1;
     }
-    struct stat st;
-    if (lstat(path, &st) != 0) {
+    int64_t deadline = upkeep_deadline_ms(timeout_ms);
+    if (upkeep_cancelled_or_expired(wake_fd, deadline)) return -2;
+
+    size_t len = strlen(path);
+    while (len > 1 && path[len - 1] == '/') len--;
+    if (len <= 1) {
+        errno = EINVAL;
+        return -1;
+    }
+    size_t slash = len - 1;
+    while (slash > 0 && path[slash] != '/') slash--;
+    size_t leaf_len = len - slash - 1;
+    if (leaf_len == 0 || (leaf_len == 1 && path[slash + 1] == '.') ||
+        (leaf_len == 2 && path[slash + 1] == '.' && path[slash + 2] == '.')) {
+        errno = EINVAL;
+        return -1;
+    }
+    size_t parent_len = slash == 0 ? 1 : slash;
+    char *parent = (char *)malloc(parent_len + 1);
+    char *leaf = (char *)malloc(leaf_len + 1);
+    if (!parent || !leaf) {
+        free(parent);
+        free(leaf);
+        return -1;
+    }
+    memcpy(parent, path, parent_len);
+    parent[parent_len] = '\0';
+    memcpy(leaf, path + slash + 1, leaf_len);
+    leaf[leaf_len] = '\0';
+
+    int parent_fd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    free(parent);
+    if (parent_fd < 0) {
+        free(leaf);
         return errno == ENOENT ? 0 : -1;
     }
-    if (!S_ISDIR(st.st_mode)) {
-        return (unlink(path) == 0 || errno == ENOENT) ? 0 : -1;
+    struct stat pst;
+    if (fstat(parent_fd, &pst) != 0) {
+        close(parent_fd);
+        free(leaf);
+        return -1;
     }
-    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    dev_t allowed_dev = pst.st_dev;
+    if (require_dev >= 0 && (int64_t)allowed_dev != require_dev) {
+        close(parent_fd);
+        free(leaf);
+        errno = EXDEV;
+        return -1;
+    }
+
+    struct stat tst;
+    if (fstatat(parent_fd, leaf, &tst, AT_SYMLINK_NOFOLLOW) != 0) {
+        int e = errno;
+        close(parent_fd);
+        free(leaf);
+        return e == ENOENT ? 0 : -1;
+    }
+    if (!S_ISDIR(tst.st_mode)) {
+        int rc = (unlinkat(parent_fd, leaf, 0) == 0 || errno == ENOENT) ? 0 : -1;
+        close(parent_fd);
+        free(leaf);
+        return rc;
+    }
+    // Refuse if the target directory itself is a mount point on a different device.
+    if (tst.st_dev != allowed_dev) {
+        close(parent_fd);
+        free(leaf);
+        errno = EXDEV;
+        return -1;
+    }
+    int fd = openat(parent_fd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
-        return errno == ENOENT ? 0 : -1;
+        int e = errno;
+        close(parent_fd);
+        free(leaf);
+        return e == ENOENT ? 0 : -1;
     }
     struct stat fst;
-    if (fstat(fd, &fst) != 0 || fst.st_dev != st.st_dev) {
+    if (fstat(fd, &fst) != 0 || fst.st_dev != allowed_dev || fst.st_ino != tst.st_ino) {
         close(fd);
+        close(parent_fd);
+        free(leaf);
+        errno = EXDEV;
         return -1;
     }
-    if (upkeep_rm_dir_fd(fd, st.st_dev, 0) != 0) {
+    int rm_rc = upkeep_rm_dir_fd(fd, allowed_dev, 0, wake_fd, deadline);
+    if (rm_rc != 0) {
+        close(parent_fd);
+        free(leaf);
+        return rm_rc;
+    }
+    struct stat post;
+    if (fstatat(parent_fd, leaf, &post, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (post.st_dev != allowed_dev || post.st_ino != tst.st_ino) {
+            close(parent_fd);
+            free(leaf);
+            errno = EXDEV;
+            return -1;
+        }
+    } else if (errno == ENOENT) {
+        close(parent_fd);
+        free(leaf);
+        return 0;
+    } else {
+        close(parent_fd);
+        free(leaf);
         return -1;
     }
-    return (rmdir(path) == 0 || errno == ENOENT) ? 0 : -1;
+    int rc = (unlinkat(parent_fd, leaf, AT_REMOVEDIR) == 0 || errno == ENOENT) ? 0 : -1;
+    close(parent_fd);
+    free(leaf);
+    return rc;
 }
+
+int upkeep_rm_rf_one_fs(const char *path, int wake_fd, int timeout_ms) {
+    return upkeep_rm_rf_one_fs_checked(path, -1, wake_fd, timeout_ms);
+}
+
+#define UPKEEP_MANIFEST_MAX_BYTES (8 * 1024 * 1024)
 
 typedef struct {
     char *data;
@@ -249,11 +414,15 @@ typedef struct {
 } upkeep_buf;
 
 static int upkeep_buf_append(upkeep_buf *b, const char *s, size_t n) {
+    if (n > UPKEEP_MANIFEST_MAX_BYTES || b->len > UPKEEP_MANIFEST_MAX_BYTES - n) {
+        return -3;
+    }
     if (b->len + n > b->cap) {
         size_t next = b->cap ? b->cap * 2 : 4096;
         while (next < b->len + n) next *= 2;
+        if (next > UPKEEP_MANIFEST_MAX_BYTES) next = UPKEEP_MANIFEST_MAX_BYTES;
         char *p = (char *)realloc(b->data, next);
-        if (!p) return -1;
+        if (!p) return -2;
         b->data = p;
         b->cap = next;
     }
@@ -289,16 +458,12 @@ static int upkeep_manifest_record(upkeep_buf *out, const struct stat *st, char k
         (unsigned)(st->st_mode & 07777),
         kind);
     if (hn < 0 || (size_t)hn >= sizeof head) return -2;
-    if (upkeep_buf_append(out, head, (size_t)hn) != 0) return -2;
-    if (upkeep_buf_append(out, path, strlen(path) + 1) != 0) return -2;
-    return 0;
+    int rc = upkeep_buf_append(out, head, (size_t)hn);
+    if (rc != 0) return rc;
+    return upkeep_buf_append(out, path, strlen(path) + 1);
 }
 
-static int upkeep_manifest_walk(int dirfd, dev_t root_dev, const char *prefix, int depth, upkeep_buf *out) {
-    if (depth > 256) {
-        close(dirfd);
-        return -2;
-    }
+static int upkeep_read_sorted_names(int dirfd, char ***names_out, size_t *count_out) {
     DIR *d = fdopendir(dirfd);
     if (!d) {
         close(dirfd);
@@ -323,11 +488,43 @@ static int upkeep_manifest_walk(int dirfd, dev_t root_dev, const char *prefix, i
         if (!names[count]) { rc = -2; break; }
         count++;
     }
-    if (rc == 0 && count > 1) {
+    closedir(d);
+    if (rc != 0) {
+        for (size_t i = 0; i < count; ++i) free(names[i]);
+        free(names);
+        return rc;
+    }
+    if (count > 1) {
         qsort(names, count, sizeof(char *), upkeep_cmp_str);
     }
+    *names_out = names;
+    *count_out = count;
+    return 0;
+}
+
+static int upkeep_manifest_walk(int dirfd, dev_t root_dev, const char *prefix, int depth, upkeep_buf *out, int wake_fd, int64_t deadline_ms) {
+    if (depth > 256) {
+        close(dirfd);
+        return -2;
+    }
+    if (upkeep_cancelled_or_expired(wake_fd, deadline_ms)) {
+        close(dirfd);
+        return -4;
+    }
+    int list_fd = dup(dirfd);
+    if (list_fd < 0) {
+        close(dirfd);
+        return -2;
+    }
+    char **names = NULL;
+    size_t count = 0;
+    int rc = upkeep_read_sorted_names(list_fd, &names, &count);
     size_t plen = strlen(prefix);
     for (size_t i = 0; rc == 0 && i < count; ++i) {
+        if (upkeep_cancelled_or_expired(wake_fd, deadline_ms)) {
+            rc = -4;
+            break;
+        }
         const char *name = names[i];
         struct stat st;
         if (fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
@@ -362,11 +559,11 @@ static int upkeep_manifest_walk(int dirfd, dev_t root_dev, const char *prefix, i
                 rc = -2;
             } else {
                 struct stat sst;
-                if (fstat(sub, &sst) != 0 || sst.st_dev != root_dev) {
+                if (fstat(sub, &sst) != 0 || sst.st_dev != root_dev || sst.st_ino != st.st_ino) {
                     close(sub);
                     rc = -1;
                 } else {
-                    rc = upkeep_manifest_walk(sub, root_dev, child, depth + 1, out);
+                    rc = upkeep_manifest_walk(sub, root_dev, child, depth + 1, out, wake_fd, deadline_ms);
                 }
             }
         }
@@ -374,11 +571,16 @@ static int upkeep_manifest_walk(int dirfd, dev_t root_dev, const char *prefix, i
     }
     for (size_t i = 0; i < count; ++i) free(names[i]);
     free(names);
-    closedir(d);
+    close(dirfd);
     return rc;
 }
 
-char *upkeep_workspace_manifest(const char *root, int *length) {
+char *upkeep_workspace_manifest(const char *root, int *length, int wake_fd, int timeout_ms) {
+    int64_t deadline = upkeep_deadline_ms(timeout_ms);
+    if (upkeep_cancelled_or_expired(wake_fd, deadline)) {
+        *length = -4;
+        return NULL;
+    }
     struct stat st;
     if (!root || lstat(root, &st) != 0 || !S_ISDIR(st.st_mode)) {
         *length = -2;
@@ -390,7 +592,7 @@ char *upkeep_workspace_manifest(const char *root, int *length) {
         return NULL;
     }
     struct stat fst;
-    if (fstat(fd, &fst) != 0 || fst.st_dev != st.st_dev) {
+    if (fstat(fd, &fst) != 0 || fst.st_dev != st.st_dev || fst.st_ino != st.st_ino) {
         close(fd);
         *length = -1;
         return NULL;
@@ -398,7 +600,7 @@ char *upkeep_workspace_manifest(const char *root, int *length) {
     upkeep_buf out = { NULL, 0, 0 };
     int rc = upkeep_manifest_record(&out, &fst, 'd', root);
     if (rc == 0) {
-        rc = upkeep_manifest_walk(fd, fst.st_dev, root, 0, &out);
+        rc = upkeep_manifest_walk(fd, fst.st_dev, root, 0, &out, wake_fd, deadline);
     } else {
         close(fd);
     }
@@ -409,4 +611,168 @@ char *upkeep_workspace_manifest(const char *root, int *length) {
     }
     *length = (int)out.len;
     return out.data;
+}
+
+static int upkeep_compare_files(int fd1, int fd2, int wake_fd, int64_t deadline_ms) {
+    unsigned char b1[65536];
+    unsigned char b2[65536];
+    for (;;) {
+        if (upkeep_cancelled_or_expired(wake_fd, deadline_ms)) return -2;
+        ssize_t n1 = read(fd1, b1, sizeof b1);
+        if (n1 < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        size_t want = (size_t)n1;
+        size_t got = 0;
+        while (got < want) {
+            ssize_t n2 = read(fd2, b2 + got, want - got);
+            if (n2 < 0) {
+                if (errno == EINTR) continue;
+                return -1;
+            }
+            if (n2 == 0) return -1;
+            got += (size_t)n2;
+        }
+        if (want == 0) {
+            unsigned char extra;
+            ssize_t n2 = read(fd2, &extra, 1);
+            return n2 == 0 ? 0 : -1;
+        }
+        if (memcmp(b1, b2, want) != 0) return -1;
+    }
+}
+
+static int upkeep_compare_links(int dir1, int dir2, const char *name) {
+    char t1[4096];
+    char t2[4096];
+    ssize_t n1 = readlinkat(dir1, name, t1, sizeof t1);
+    ssize_t n2 = readlinkat(dir2, name, t2, sizeof t2);
+    if (n1 < 0 || n2 < 0 || (size_t)n1 >= sizeof t1 || (size_t)n2 >= sizeof t2) return -1;
+    if (n1 != n2) return -1;
+    return memcmp(t1, t2, (size_t)n1) == 0 ? 0 : -1;
+}
+
+static int upkeep_compare_dir_fd(int fd1, dev_t dev1, int fd2, dev_t dev2, int depth, int wake_fd, int64_t deadline_ms) {
+    if (depth > 256) {
+        close(fd1);
+        close(fd2);
+        return -1;
+    }
+    if (upkeep_cancelled_or_expired(wake_fd, deadline_ms)) {
+        close(fd1);
+        close(fd2);
+        return -2;
+    }
+    int l1 = dup(fd1);
+    int l2 = dup(fd2);
+    if (l1 < 0 || l2 < 0) {
+        if (l1 >= 0) close(l1);
+        if (l2 >= 0) close(l2);
+        close(fd1);
+        close(fd2);
+        return -1;
+    }
+    char **n1 = NULL;
+    char **n2 = NULL;
+    size_t c1 = 0;
+    size_t c2 = 0;
+    int rc = upkeep_read_sorted_names(l1, &n1, &c1);
+    int rc2 = upkeep_read_sorted_names(l2, &n2, &c2);
+    if (rc == 0) rc = rc2;
+    if (rc == 0 && c1 != c2) rc = -1;
+    for (size_t i = 0; rc == 0 && i < c1; ++i) {
+        if (upkeep_cancelled_or_expired(wake_fd, deadline_ms)) {
+            rc = -2;
+            break;
+        }
+        if (strcmp(n1[i], n2[i]) != 0) {
+            rc = -1;
+            break;
+        }
+        const char *name = n1[i];
+        struct stat s1;
+        struct stat s2;
+        if (fstatat(fd1, name, &s1, AT_SYMLINK_NOFOLLOW) != 0 ||
+            fstatat(fd2, name, &s2, AT_SYMLINK_NOFOLLOW) != 0) {
+            rc = -1;
+            break;
+        }
+        if (s1.st_dev != dev1 || s2.st_dev != dev2) {
+            rc = -1;
+            break;
+        }
+        if (S_ISDIR(s1.st_mode) && S_ISDIR(s2.st_mode)) {
+            int sub1 = openat(fd1, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            int sub2 = openat(fd2, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (sub1 < 0 || sub2 < 0) {
+                if (sub1 >= 0) close(sub1);
+                if (sub2 >= 0) close(sub2);
+                rc = -1;
+                break;
+            }
+            struct stat fs1;
+            struct stat fs2;
+            if (fstat(sub1, &fs1) != 0 || fs1.st_dev != dev1 || fs1.st_ino != s1.st_ino ||
+                fstat(sub2, &fs2) != 0 || fs2.st_dev != dev2 || fs2.st_ino != s2.st_ino) {
+                close(sub1);
+                close(sub2);
+                rc = -1;
+                break;
+            }
+            rc = upkeep_compare_dir_fd(sub1, dev1, sub2, dev2, depth + 1, wake_fd, deadline_ms);
+        } else if (S_ISREG(s1.st_mode) && S_ISREG(s2.st_mode)) {
+            if (s1.st_size != s2.st_size) {
+                rc = -1;
+                break;
+            }
+            int f1 = openat(fd1, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+            int f2 = openat(fd2, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+            if (f1 < 0 || f2 < 0) {
+                if (f1 >= 0) close(f1);
+                if (f2 >= 0) close(f2);
+                rc = -1;
+                break;
+            }
+            rc = upkeep_compare_files(f1, f2, wake_fd, deadline_ms);
+            close(f1);
+            close(f2);
+        } else if (S_ISLNK(s1.st_mode) && S_ISLNK(s2.st_mode)) {
+            rc = upkeep_compare_links(fd1, fd2, name);
+        } else {
+            rc = -1;
+        }
+    }
+    for (size_t i = 0; i < c1; ++i) free(n1[i]);
+    for (size_t i = 0; i < c2; ++i) free(n2[i]);
+    free(n1);
+    free(n2);
+    close(fd1);
+    close(fd2);
+    return rc;
+}
+
+int upkeep_compare_trees(const char *src_root, const char *dst_root, int wake_fd, int timeout_ms) {
+    int64_t deadline = upkeep_deadline_ms(timeout_ms);
+    if (upkeep_cancelled_or_expired(wake_fd, deadline)) return -2;
+    struct stat s1;
+    struct stat s2;
+    if (!src_root || !dst_root || lstat(src_root, &s1) != 0 || lstat(dst_root, &s2) != 0) return -1;
+    if (!S_ISDIR(s1.st_mode) || !S_ISDIR(s2.st_mode)) return -1;
+    int fd1 = open(src_root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int fd2 = open(dst_root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd1 < 0 || fd2 < 0) {
+        if (fd1 >= 0) close(fd1);
+        if (fd2 >= 0) close(fd2);
+        return -1;
+    }
+    struct stat fs1;
+    struct stat fs2;
+    if (fstat(fd1, &fs1) != 0 || fs1.st_dev != s1.st_dev || fs1.st_ino != s1.st_ino ||
+        fstat(fd2, &fs2) != 0 || fs2.st_dev != s2.st_dev || fs2.st_ino != s2.st_ino) {
+        close(fd1);
+        close(fd2);
+        return -1;
+    }
+    return upkeep_compare_dir_fd(fd1, fs1.st_dev, fd2, fs2.st_dev, 0, wake_fd, deadline);
 }
