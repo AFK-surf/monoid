@@ -343,8 +343,13 @@ fn ClientCore::pair_served(self : ClientCore, s : PairServe, m : Option[base_cod
   match s.phase {
     0 => self.pair_served_hello(s, m)
     1 => self.pair_served_code(s, m)
-    // (what comes while it is signed in waits for its answer: taken after a try the person did not get through)
-    2 => s.held.push(m)
+    // (what comes while it is signed in waits for its answer: taken after a try the person did not get through; a
+    // device that says more than any exchange would meanwhile is let go)
+    2 => if s.held.length() >= PAIR_HELD_MOST {
+      self.pair_serve_over(s)
+    } else {
+      s.held.push(m)
+    }
     _ => ()
   }
 }
@@ -433,7 +438,11 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
     }
   }
   // (met again on another connection: that one is turned away, this one shows a new code)
-  let all = self.pair.askings
+  // (a copy: turning one away takes it out of the list)
+  let all : Array[PairAsking] = []
+  for i in 0..<self.pair.askings.length() {
+    all.push(self.pair.askings[i])
+  }
   for i in 0..<all.length() {
     if all[i].device == s.peer {
       let f = all[i].on_away
@@ -809,19 +818,23 @@ fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking
       Err(e) => k(Err(e))
       Ok(_) =>
       match gave[0] {
-        Some(n) =>
-        self.lock_append_k(fence, "member.remove", fn(now_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
-          if now_st.members.contains(n) {
-            Ok(form::Json::Obj([("sub", form::Json::Str(n))]))
-          } else {
-            Err(protocol::CoreError::{ code: "pair_pending_gone", message: "" })
-          }
-        }, [], fn(r2 : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-          match r2 {
-            Ok(_) => k(Ok(()))
-            Err(e) => if e.code == "pair_pending_gone" { k(Ok(())) } else { k(Err(e)) }
-          }
-        })
+        Some(n) => {
+          // (taken out meanwhile: said by this body alone, never by an answer's code)
+          let gone = [false]
+          self.lock_append_k(fence, "member.remove", fn(now_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
+            gone[0] = !now_st.members.contains(n)
+            if gone[0] {
+              Err(changed)
+            } else {
+              Ok(form::Json::Obj([("sub", form::Json::Str(n))]))
+            }
+          }, [], fn(r2 : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+            match r2 {
+              Ok(_) => k(Ok(()))
+              Err(e) => if gone[0] { k(Ok(())) } else { k(Err(e)) }
+            }
+          })
+        }
         None => k(Ok(()))
       }
     }

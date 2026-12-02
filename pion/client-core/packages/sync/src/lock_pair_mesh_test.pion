@@ -1214,3 +1214,77 @@ test "pair over the mesh: lines go one at a time in order, and the stream is fin
   }
   pt_must(ended[0], "then the end of the stream")
 }
+
+test "pair over the mesh: a line past PAIR_MAX_HELLO_BYTES is the stream's end, newline or not" {
+  let net = PmNet::new()
+  let _ = net.relay(PM_R1, 10)
+  let t_mesh = pm_mesh(net, 1, pair_mesh_binding())
+  let n_mesh = pm_mesh(net, 0, mesh::Binding::none())
+  let got : Array[Option[base_codec::Json]] = []
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    t_mesh.incoming_k(fn(ex : effect::Exit[Option[mesh::Incoming]]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(Some(inc)) =>
+        inc.accept_k(fn(aex : effect::Exit[Option[mesh::Inbound]]) -> Unit {
+          match aex {
+            effect::Exit::Succeeded(Some(inbound)) => {
+              let d = pair_stream_duplex(net.rt, inbound, fn() -> Unit { inc.close() }, true, fn() -> Unit { () })
+              d.listen(fn(m : Option[base_codec::Json]) -> Unit { got.push(m) })
+            }
+            _ => ()
+          }
+          fk(effect::Exit::Succeeded(()))
+        })
+        _ => fk(effect::Exit::Succeeded(()))
+      }
+    })
+  })
+  let big = StringBuilder::new()
+  for _ in 0..<(PAIR_MAX_HELLO_BYTES + 100) {
+    big.write_string("x")
+  }
+  pair_connect_k(net.rt, n_mesh, t_mesh.device_id(), fn() -> Unit { () }, fn(r : Result[PairDuplex, String]) -> Unit {
+    match r {
+      Ok(d) => d.send(base_codec::json_obj([("t", base_codec::json_str("hello")), ("pad", base_codec::json_str(big.to_string()))]))
+      Err(e) => panic("connect: " + e)
+    }
+  })
+  pm_settle(net.rt)
+  pt_must(got.length() == 1, "one word heard: " + got.length().to_string())
+  pt_must(got[0].is_none(), "the too long line taken as the end, never parsed")
+}
+
+test "pair over the mesh: a connection that opens no stream is let go after PAIR_HELLO_MS" {
+  let net = PmNet::new()
+  let _ = net.relay(PM_R1, 10)
+  let k = pt_keys()
+  let t_mesh = pm_mesh(net, 1, pair_mesh_binding())
+  let n_mesh = pm_mesh(net, 0, mesh::Binding::none())
+  let g = pt_genesis(k, PT_WS, [])
+  let trusted = pm_core(net.rt, "pm-idle", [g], t_mesh.device_id(), k.a1_sign, LwStation::new(net.rt))
+  trusted.pair_take_loop(t_mesh, fn() -> Bool { true }, fn() -> Unit { () })
+  let gone = [false]
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    n_mesh.connect_k(t_mesh.device_id(), pair_alpn_text(), fn(ex : effect::Exit[mesh::Incoming]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(inc) => {
+          let _ = net.rt.fork_quiet(fn(ck : (effect::Exit[Unit]) -> Unit) -> Unit {
+            inc.closed_k(fn(_ : effect::Exit[mesh::Closed]) -> Unit {
+              gone[0] = true
+              ck(effect::Exit::Succeeded(()))
+            })
+          })
+        }
+        _ => ()
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  pm_settle(net.rt)
+  pt_must(!gone[0], "kept while it may still open its stream")
+  for _ in 0..<(PAIR_HELLO_MS / 1000 + 2) {
+    net.rt.advance(1000)
+  }
+  pm_settle(net.rt)
+  pt_must(gone[0], "let go once PAIR_HELLO_MS passed with no stream")
+}

@@ -146,8 +146,6 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
     }
   }
   sess.mesh_transports.clear()
-  sess.core.pair_let_go()
-  close_pair_mesh(sess)
   sess.autodialed.clear()
   sess.ws_detail_inflight.clear()
   sess.inflight_ws_confirm.clear()
@@ -225,6 +223,9 @@ fn is_station_online(sess : RuntimeSession, addr : String) -> Bool {
 /// stop `ClientCore`, close SQLite and `secure.*`, stop the native shell and release `<dir>/.core.lock`.
 fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.stopped = true
+  // (approving face to face ends with the session: its connections and its endpoint closed)
+  sess.core.pair_let_go()
+  close_pair_mesh(sess)
   cancel_startup_dir_sync_retry(sess)
   let _ = bump_runtime_session_gen(sess)
   sess.live_sync_enabled = false

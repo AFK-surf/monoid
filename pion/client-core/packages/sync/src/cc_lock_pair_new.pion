@@ -296,7 +296,9 @@ fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[b
   }
   // What it says of itself: an app's signing key (made where none is kept), and each workspace's credential.
   let go = fn(sign_key : Option[String]) -> Unit {
+    // (given up, or another begun, or another account mounted, while its key was made: said so)
     if !self.pair_current(y) {
+      k(Err(protocol::CoreError::{ code: "pair_ended", message: pair_ended_text(self.lang, []) }))
       return
     }
     k(Ok(base_codec::json_null()))

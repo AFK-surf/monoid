@@ -762,8 +762,11 @@ test "pair: lock.pairCancel closes every line at once; an account let go of answ
   pt_call(w2.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
   pt_settle(w2.rt)
   let code2 = pt_code(w2.trusted)
+  // (the account let go of alone, as every switch, sign-out and ended session does it: nothing else called)
   w2.fresh.clear_account_scoped_runtime_state()
-  w2.fresh.pair_let_go()
+  pt_must(pt_me_pair(w2.fresh, PT_WS).is_none(), "no try of the account before")
+  let (n2, _) = w2.ends[0]
+  pt_must(n2.closed, "its line closed at once")
   pt_settle(w2.rt)
   pt_must(pt_pairing(w2.trusted).length() == 0, "the trusted device's prompt gone with the line")
   pt_call(w2.fresh, 2, "lock.pairCode", pt_code_param(PT_WS, code2))
@@ -776,6 +779,9 @@ test "pair: lock.pairCancel closes every line at once; an account let go of answ
   pt_settle(w3.rt)
   let code3 = pt_code(w3.trusted)
   w3.trusted.clear_account_scoped_runtime_state()
+  let (_, t3) = w3.ends[0]
+  pt_must(t3.closed, "the trusted device's line closed at once")
+  pt_must(pt_pairing(w3.trusted).length() == 0, "its code no longer shown")
   pt_call(w3.fresh, 2, "lock.pairCode", pt_code_param(PT_WS, code3))
   pt_settle(w3.rt)
   w3.rt.advance(PAIR_PROVE_MS)
@@ -1078,4 +1084,87 @@ test "pair: a newcomer whose credential names another member's email is never sh
   pt_must(pt_pairing(w.trusted).length() == 0, "no code")
   let (_, t_end) = w.ends[0]
   pt_must(pt_any_sent(t_end, "not_here"), "not_here")
+}
+
+fn pt_hello(k : PtKeys, device : String, sign : Bytes) -> base_codec::Json {
+  base_codec::json_obj([
+    ("t", base_codec::json_str("hello")),
+    ("workspaces", base_codec::json_arr([base_codec::json_obj([
+      ("ws", base_codec::json_str(PT_WS)),
+      ("credential", base_codec::json_str(pt_jwt(k.cloud, PT_WS, device, "u-alice", "alice@example.com", 4000000000.0))),
+    ])])),
+    ("kind", base_codec::json_str("app")),
+    ("sign_key", base_codec::json_str(ed25519_key_id(sign))),
+  ])
+}
+
+test "pair: a device met again while another also shows a code: the first turned away, both shown, nothing broken" {
+  let k = pt_keys()
+  let w = pt_world("pt-again", "u-alice", "alice@example.com", "owner", [pt_genesis(k, PT_WS, [])], k)
+  let x = lw_pub_hex(k.n_base)
+  let y_seed = lw_seed(113)
+  let y = lw_pub_hex(y_seed)
+  let (_, bx1, dx1, tx1) = pt_link(w.rt, 1)
+  w.trusted.pair_serve(x, tx1)
+  dx1.send(pt_hello(k, x, k.n_sign))
+  pt_settle(w.rt)
+  let (_, _by, dy, ty) = pt_link(w.rt, 1)
+  w.trusted.pair_serve(y, ty)
+  dy.send(pt_hello(k, y, lw_seed(127)))
+  pt_settle(w.rt)
+  pt_must(pt_pairing(w.trusted).length() == 2, "two new devices show a code")
+  // the first met again on another connection
+  let (_, bx2, dx2, tx2) = pt_link(w.rt, 1)
+  w.trusted.pair_serve(x, tx2)
+  dx2.send(pt_hello(k, x, k.n_sign))
+  pt_settle(w.rt)
+  pt_must(pt_any_sent(bx1, "\"error\":\"denied\""), "its first connection turned away")
+  pt_must(pt_any_sent(bx2, "\"t\":\"code\""), "the new one shows a code")
+  let p = pt_pairing(w.trusted)
+  pt_must(p.length() == 2, "still two shown: " + p.length().to_string())
+}
+
+test "pair: what a new device says while it is signed in is bounded: past PAIR_HELD_MOST it is let go" {
+  let k = pt_keys()
+  let w = pt_world("pt-flood", "u-alice", "alice@example.com", "owner", [pt_genesis(k, PT_WS, [])], k)
+  pt_call(w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  let code = pt_code(w.trusted)
+  pt_call(w.fresh, 2, "lock.pairCode", pt_code_param(PT_WS, code))
+  pt_settle(w.rt)
+  pt_must(w.t_cloud.waiting() == 1, "signing it in: the cloud asked, its answer held")
+  let (_, t_end) = w.ends[0]
+  let on = match t_end.on {
+    Some(f) => f
+    None => panic("no listener")
+  }
+  for i in 0..<(PAIR_HELD_MOST + 4) {
+    if !t_end.closed {
+      on(Some(base_codec::json_obj([("t", base_codec::json_str("noise")), ("n", base_codec::json_int(i))])))
+    }
+  }
+  pt_must(t_end.closed, "let go once it said too much")
+  pt_must(pt_pairing(w.trusted).length() == 0, "its prompt gone")
+}
+
+test "pair: lock.pair given up while its key is made is answered pair_ended, never left without an answer" {
+  let k = pt_keys()
+  let w = pt_world("pt-keymade", "u-alice", "alice@example.com", "owner", [pt_genesis(k, PT_WS, [])], k)
+  // no key kept yet: the host makes one, its answer held
+  let _ = w.fresh.set_device_identity(lw_pub_hex(k.n_base), None)
+  let made : Array[(Result[String, String]) -> Unit] = []
+  w.fresh.set_lock_signer_maker(fn(mk : (Result[String, String]) -> Unit) -> Unit { made.push(mk) })
+  pt_call(w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  pt_must(made.length() == 1, "its key asked for")
+  pt_must(pt_answer(w.fresh, 1).is_none(), "not answered while its key is made")
+  pt_call(w.fresh, 2, "lock.pairCancel", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  pt_must(pt_ok(pt_answer(w.fresh, 2)), "cancel answered")
+  let _ = w.fresh.set_device_identity(lw_pub_hex(k.n_base), Some(ed25519_key_id(k.n_sign)))
+  let f = made[0]
+  f(Ok(ed25519_key_id(k.n_sign)))
+  pt_settle(w.rt)
+  pt_must(pt_err(pt_answer(w.fresh, 1)) == "pair_ended", "lock.pair answered pair_ended")
+  pt_must(w.dials.length() == 0, "nobody dialled")
 }

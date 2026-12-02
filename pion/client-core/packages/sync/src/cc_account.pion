@@ -97,6 +97,8 @@ pub fn ClientCore::set_db_account_sub(
 /// `lock_pairing_prompts`, `vault_key_asks`, `rows_memo`, `sub_cache`, `chat_sub_snapshots`,
 /// `chat_row_dest_ws`, `doing`, `md_store`, etc.) and advance `account_epoch`.
 pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit {
+  // (approving face to face is the account's: its try given up, the new devices showing its code let go)
+  self.pair_let_go()
   self.account_epoch += 1L
   self.lock_writes.reset_account()
   self.station_admitted_epochs.clear()

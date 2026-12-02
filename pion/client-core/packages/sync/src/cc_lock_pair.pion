@@ -61,6 +61,9 @@ pub let PAIR_ASK_QUIET_MS : Int = 15000
 /// The most a `hello` line may be (below the mesh's `MAX_HEAD`, 64 KiB).
 pub let PAIR_MAX_HELLO_BYTES : Int = 57344
 
+/// The most a new device may say while it is signed in, before its answer (it says nothing then).
+pub let PAIR_HELD_MOST : Int = 16
+
 /// Who signs member credentials, and what kind they are (station/src/cloud/provider.ts STILLFAIL `credential`).
 let PAIR_ISSUER : String = "stillfail-cloud"
 let PAIR_CRED_TYPE : String = "stillfail-member+jwt"

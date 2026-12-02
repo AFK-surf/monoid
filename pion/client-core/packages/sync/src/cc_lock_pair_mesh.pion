@@ -150,16 +150,28 @@ fn pair_read_loop(
       }
       match ex {
         effect::Exit::Succeeded(Some(chunk)) => {
+          // (no line of this exchange is longer than a hello may be: one past it, said whole or not, is its end)
+          if carry.length() + chunk.length() > PAIR_MAX_HELLO_BYTES * 2 {
+            on(None)
+            after()
+            return
+          }
           carry.push(chunk)
           while true {
             match carry.line() {
-              Some(l) =>
-              match base_codec::json_parse(l) {
-                base_codec::JsonParseResult::Ok(j) => on(Some(j))
-                base_codec::JsonParseResult::Err(_) => {
+              Some(l) => {
+                if l.to_bytes().length() > PAIR_MAX_HELLO_BYTES {
                   on(None)
                   after()
                   return
+                }
+                match base_codec::json_parse(l) {
+                  base_codec::JsonParseResult::Ok(j) => on(Some(j))
+                  base_codec::JsonParseResult::Err(_) => {
+                    on(None)
+                    after()
+                    return
+                  }
                 }
               }
               None => break
@@ -214,9 +226,25 @@ pub fn ClientCore::pair_take_loop(self : ClientCore, m : mesh::Mesh, alive : () 
 
 /// A new device's connection: its first stream served, what was said last finished before it is closed.
 fn ClientCore::pair_serve_incoming(self : ClientCore, inc : mesh::Incoming, after : () -> Unit) -> Unit {
+  // (one that connects and opens no stream within PAIR_HELLO_MS is let go)
+  let opened = [false]
+  self.pair_after(PAIR_HELLO_MS, "pair accept", fn() -> Unit {
+    if !opened[0] {
+      opened[0] = true
+      inc.close()
+    }
+  })
   let _ = self.rt.fork_quiet_named("pair served", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     inc.accept_k(fn(ex : effect::Exit[Option[mesh::Inbound]]) -> Unit {
       fk(effect::Exit::Succeeded(()))
+      if opened[0] {
+        match ex {
+          effect::Exit::Succeeded(Some(inbound)) => inbound.cancel()
+          _ => ()
+        }
+        return
+      }
+      opened[0] = true
       match ex {
         effect::Exit::Succeeded(Some(inbound)) => {
           let d = pair_stream_duplex(self.rt, inbound, fn() -> Unit { inc.close(reason="done") }, true, after)
