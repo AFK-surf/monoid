@@ -215,11 +215,11 @@ pub fn prune_orphan_rooms_now(
         if stat(room_path).kind != 1 || real(room_path) != Some(room_path) || !within(room_path, connect_path) { return Ok(()) }
         if !confirm_orphan_unreferenced(db, room_path, raw_room)? { return Ok(()) }
         let wts = collect_worktrees_for_room(w, root, [room_path, raw_room])
-        match command(w, t, ["rm", "-rf", "--one-file-system", "--", room_path], 60000) {
+        match remove_tree_one_fs(room_path) {
           Ok(_) => {
             for admin in wts {
               if stat(admin + "/locked").kind == 0 {
-                let _ = command(w, t, ["rm", "-rf", "--one-file-system", "--", admin], 15000)
+                let _ = remove_tree_one_fs(admin)
               }
             }
             gone.push(connect + "/" + room)
@@ -341,7 +341,7 @@ pub fn relieve_orphan_transcripts_now(w : World, t : host_runtime::CancelToken, 
           if safe_inside(comp) {
             match dir_newest_mtime(w, comp, 0) {
               Some(newest) if now - newest >= min_age => {
-                let _ = command(w, t, ["rm", "-rf", "--one-file-system", "--", comp], 60000)
+                let _ = remove_tree_one_fs(comp)
               }
               _ => ()
             }
@@ -361,7 +361,7 @@ pub fn relieve_orphan_transcripts_now(w : World, t : host_runtime::CancelToken, 
         if !safe_inside(path) { continue }
         match dir_newest_mtime(w, path, 0) {
           Some(newest) if now - newest >= min_age => {
-            if command(w, t, ["rm", "-rf", "--one-file-system", "--", path], 60000).is_ok() {
+            if remove_tree_one_fs(path).is_ok() {
               gone.push(rel_of(path))
             }
           }
@@ -425,7 +425,7 @@ fn remove_stale_entries(w : World, t : host_runtime::CancelToken, dir : String, 
     let st = stat(p)
     if st.kind <= 0 || now - st.mtime < max_age { continue }
     if st.kind == 1 {
-      let _ = command(w, t, ["rm", "-rf", "--one-file-system", "--", p], 15000)
+      let _ = remove_tree_one_fs(p)
     } else {
       let _ = fs_remove(w, p)
     }
@@ -482,7 +482,7 @@ fn clean_gone_board_files(w : World, t : host_runtime::CancelToken, dir : String
         if st.kind <= 0 || now - st.mtime < max_age { continue }
         let removed = if st.kind == 1 {
           if real(fp) == Some(fp) && within(fp, ddir) {
-            command(w, t, ["rm", "-rf", "--one-file-system", "--", fp], 15000).is_ok()
+            remove_tree_one_fs(fp).is_ok()
           } else {
             false
           }

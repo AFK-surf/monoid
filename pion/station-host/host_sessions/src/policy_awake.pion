@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_http"
+import "host_upkeep"
 import "proc"
 import "sql_db"
 import "station_jobs"
@@ -312,7 +313,7 @@ fn expire_archived_workspaces(w : World, db : sql_db::Db, jobs : station_jobs::J
             if fs_exists(w, ws_dir) {
               for entry in fs_list_dir(w, ws_dir) {
                 let target = ws_dir + "/" + entry
-                if !del_run_cmd(w, ["rm", "-rf", "--one-file-system", "--", target]) {
+                if host_upkeep::remove_tree_one_fs(target).is_err() {
                   io_eprintln(w, "expire_archived_workspaces: failed to remove " + target)
                 }
               }

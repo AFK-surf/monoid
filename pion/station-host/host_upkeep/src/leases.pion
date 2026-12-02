@@ -27,7 +27,13 @@ pub fn ColabLeasePool::reserve(self : ColabLeasePool,w : World,t : host_runtime:
   let mut eligible = false
   for a in self.accounts { if a.id == account { eligible = true } }
   if !eligible { return Err("Colab account unavailable") }
-  if !fs_mkdir_p(w,self.pool) || real(self.pool) != Some(self.pool) { return Err("invalid Colab pool directory") }
+  if !fs_mkdir_p(w,self.pool) { return Err("invalid Colab pool directory") }
+  let parent = dirname_posix(self.pool)
+  let base = self.pool.slice(parent.length()+1,self.pool.length())
+  match (real(parent),real(self.pool)) {
+    (Some(rp),Some(rs)) if rs == rp + "/" + base => ()
+    _ => return Err("invalid Colab pool directory")
+  }
   let lock = self.pool + "/lock"
   let state = upkeep_pool_lock(lock.as_cstr())
   if state == 0 { return Ok(Busy) }

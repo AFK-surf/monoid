@@ -146,3 +146,39 @@ test "confirm_orphan_unreferenced blocks deletion when a new job or cwd referenc
   let _ = rmdir((base + "/sessions").as_cstr())
   let _ = rmdir(base.as_cstr())
 }
+
+test "remove_tree_one_fs does not follow symlinks and refuses root or traversal" {
+  let base = "/tmp/upkeep-rm-" + clock_monotonic_us().to_string()
+  let target = base + "/keep"
+  let victim = base + "/victim"
+  debug_assert(station_sys::mkdir_p(target) && station_sys::mkdir_p(victim + "/nested"), "mkdir")
+  debug_assert(station_sys::write_file_atomic(target + "/secret.txt", "keep".to_bytes()), "write target")
+  debug_assert(station_sys::write_file_atomic(victim + "/nested/file.txt", "gone".to_bytes()), "write victim")
+  let link_path = victim + "/link-to-keep"
+  debug_assert(station_sys::symlink(target, link_path), "symlink")
+  debug_assert(remove_tree_one_fs("/").is_err(), "must refuse /")
+  debug_assert(remove_tree_one_fs("relative/path").is_err(), "must refuse relative")
+  debug_assert(remove_tree_one_fs(base + "/../victim").is_err(), "must refuse traversal")
+  debug_assert(remove_tree_one_fs(victim).is_ok(), "remove victim tree")
+  debug_assert(stat(victim).kind == 0, "victim removed")
+  debug_assert(stat(target + "/secret.txt").kind == 2, "symlink target preserved")
+  debug_assert(remove_tree_one_fs(victim).is_ok(), "idempotent on missing path")
+  debug_assert(remove_tree_one_fs(base).is_ok(), "cleanup base")
+}
+
+test "workspace_manifest is deterministic and native mount check runs cleanly" {
+  let base = "/tmp/upkeep-mnt-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(base + "/sub"), "mkdir")
+  debug_assert(station_sys::write_file_atomic(base + "/sub/a.txt", "hello".to_bytes()), "write file")
+  let real_base = real(base).unwrap_or(base)
+  if upkeep_is_macos() == 1 {
+    debug_assert(upkeep_has_mount_within(real_base.as_cstr()) == 0, "temp dir has no child mount")
+    debug_assert(upkeep_has_mount_within("/".as_cstr()) == 1, "root path is a mount point")
+  } else {
+    debug_assert(upkeep_has_mount_within(real_base.as_cstr()) == -2, "linux uses /proc/self/mountinfo")
+  }
+  let m1 = workspace_manifest(real_base)
+  let m2 = workspace_manifest(real_base)
+  debug_assert(m1.is_ok() && m1 == m2, "manifest is deterministic")
+  debug_assert(remove_tree_one_fs(base).is_ok(), "cleanup")
+}

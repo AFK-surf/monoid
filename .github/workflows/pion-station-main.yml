@@ -222,6 +222,86 @@ jobs:
           elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host took ${elapsed}s"; fi
 
+  station-host-macos:
+    runs-on: macos-26
+    timeout-minutes: 3
+    steps:
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/node
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with: { slot: station-host-macos }
+      - name: Restore pinned host compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+      - name: Install native Apple station shell and host tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/native.ts ensure shell-apple-station:darwin-arm64
+          SHELL_DIR="$(node scripts/native.ts path shell-apple-station darwin-arm64)"
+          missing=""
+          OPENSSL_PREFIX="$(brew --prefix openssl@3 2>/dev/null || true)"
+          [ -n "$OPENSSL_PREFIX" ] && [ -d "$OPENSSL_PREFIX/include" ] || missing="$missing openssl@3"
+          command -v zstd >/dev/null 2>&1 || missing="$missing zstd"
+          if [ -n "$missing" ]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet $missing
+            OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          fi
+          echo "C_INCLUDE_PATH=$OPENSSL_PREFIX/include:${C_INCLUDE_PATH:-}" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$SHELL_DIR:$OPENSSL_PREFIX/lib:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Check, test and build the macOS host
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
+          node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$PION_TOOLCHAIN_FILE"
+          compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
+          if [ -n "${PION_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            export GIT_CONFIG_VALUE_0
+          fi
+          export PATH="$(dirname "$compiler"):$PATH"
+          # Phase 1: check + unit tests (warms CAS for Phase 2).
+          pionc check --json pion/station-host
+          pionc test --json pion/station-host
+          # Phase 2: runtime/streams contracts + host_main & upkeep contract builds in parallel.
+          binary="$RUNNER_TEMP/stillfail-station-host-darwin-arm64"
+          upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
+          pionc run pion/station-host/tests/runtime & p_rt=$!
+          pionc run pion/station-host/tests/streams & p_st=$!
+          pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
+          pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" & p_up=$!
+          rc=0
+          wait "$p_rt" || rc=1
+          wait "$p_st" || rc=1
+          wait "$p_bin" || rc=1
+          wait "$p_up" || rc=1
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          file "$binary" | grep -E 'Mach-O 64-bit executable arm64'
+          # Phase 3: host_upkeep macOS arm64 14/14 integration contract.
+          node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin"
+      - if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: station-host-macos, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
+          if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host-macos took ${elapsed}s"; fi
+
   pion-main-unit:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
