@@ -87,7 +87,7 @@ describe("the Copilot driver's rules", () => {
     assert.doesNotMatch(rules, /mcp__stillfail__/);
   });
 
-  test("its models: GitHub's chat models with no policy or an enabled one; none disabled, unconfigured or not for chat", () => {
+  test("its models: GitHub's chat models with no policy or an enabled one; none disabled, unconfigured, kept out of the picker or not for chat", () => {
     const chat = { type: "chat" };
     const body = {
       data: [
@@ -96,6 +96,8 @@ describe("the Copilot driver's rules", () => {
         { id: "grok-4.7", policy: null, capabilities: chat },
         { id: "claude-opus-5-5", policy: { state: "disabled" }, capabilities: chat },
         { id: "o9", policy: { state: "unconfigured" }, capabilities: chat },
+        { id: "gpt-4", model_picker_enabled: false, capabilities: chat },
+        { id: "gpt-4o-mini", policy: { state: "enabled" }, model_picker_enabled: false, capabilities: chat },
         { id: "text-embedding-3", capabilities: { type: "embeddings" } },
         { policy: { state: "enabled" }, capabilities: chat },
       ],
