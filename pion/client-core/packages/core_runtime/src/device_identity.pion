@@ -55,6 +55,12 @@ pub struct DeviceIdentity {
   mut busy : Bool
   queue : Array[(() -> Unit) -> Unit]
   mut head : Int
+  /// Set by `forget`: every call answers "closed", every answer still to come is wiped and dropped.
+  mut closed : Bool
+  /// An app's plain `lock-signer` file from before is known gone (looked at, or deleted once the same seed was sealed).
+  mut plain_cleaned : Bool
+  /// Seed bytes read or drawn while an op runs: wiped by `forget` whatever the op came to.
+  inflight : Array[Bytes]
 }
 
 pub fn DeviceIdentity::new(keep : IdentityKeep) -> DeviceIdentity {
@@ -66,6 +72,9 @@ pub fn DeviceIdentity::new(keep : IdentityKeep) -> DeviceIdentity {
     busy: false,
     queue: [],
     head: 0,
+    closed: false,
+    plain_cleaned: false,
+    inflight: [],
   }
 }
 
@@ -116,6 +125,20 @@ fn wipe(b : Bytes) -> Unit {
   }
 }
 
+/// `b` (a seed read or drawn), kept in sight so `forget` can wipe it while the op that has it still runs.
+fn DeviceIdentity::hold(self : DeviceIdentity, b : Bytes) -> Bytes {
+  self.inflight.push(b)
+  b
+}
+
+/// What an answer that came after `forget` comes to: its bytes wiped, "closed".
+fn closed_read(bufs : Array[Bytes]) -> SignerRead {
+  for i in 0..<bufs.length() {
+    wipe(bufs[i])
+  }
+  SignerRead::Unreadable("closed")
+}
+
 /// `op` once every op queued before it ended; `op` calls its `done` exactly once when it ends.
 fn DeviceIdentity::run(self : DeviceIdentity, op : (() -> Unit) -> Unit) -> Unit {
   self.queue.push(op)
@@ -129,6 +152,8 @@ fn DeviceIdentity::next(self : DeviceIdentity) -> Unit {
   if self.head >= self.queue.length() {
     self.queue.clear()
     self.head = 0
+    // (no op runs: every seed it held was wiped or is the one in hand)
+    self.inflight.clear()
     return
   }
   let op = self.queue[self.head]
@@ -145,13 +170,18 @@ fn DeviceIdentity::next(self : DeviceIdentity) -> Unit {
   })
 }
 
+/// Take `seed` (or none) as the one in hand, the one before it wiped. Never after `forget`.
 fn DeviceIdentity::settle(self : DeviceIdentity, seed : Option[Bytes], read : SignerRead) -> SignerRead {
-  match self.seed {
-    Some(old) =>
+  if self.closed {
     match seed {
-      Some(s) => if !same_bytes(old, s) { wipe(old) }
-      None => wipe(old)
+      Some(s) => wipe(s)
+      None => ()
     }
+    return SignerRead::Unreadable("closed")
+  }
+  // (each read hands fresh bytes: the one before is never the one taken now)
+  match self.seed {
+    Some(old) => wipe(old)
     None => ()
   }
   self.seed = seed
@@ -159,11 +189,24 @@ fn DeviceIdentity::settle(self : DeviceIdentity, seed : Option[Bytes], read : Si
   read
 }
 
-/// The seed in hand let go (zeroed) and what waits dropped: the session stopped, `secure.*` closed under it.
+/// The session stopped, `secure.*` closed under it: the seed in hand and every one an op still holds wiped, the ids
+/// let go, every call from now on and every op queued answered "closed", every answer still to come wiped and dropped.
 pub fn DeviceIdentity::forget(self : DeviceIdentity) -> Unit {
-  let _ = self.settle(None, SignerRead::Unreadable("closed"))
-  self.queue.clear()
-  self.head = 0
+  self.closed = true
+  for i in 0..<self.inflight.length() {
+    wipe(self.inflight[i])
+  }
+  self.inflight.clear()
+  match self.seed {
+    Some(old) => wipe(old)
+    None => ()
+  }
+  self.seed = None
+  self.signer = SignerRead::Unreadable("closed")
+  self.base_id = ""
+  // (what waits runs now and answers "closed" at once; what runs answers so as its store does)
+  self.busy = false
+  self.next()
 }
 
 /// The signing key's id as last read (None while unread, none kept, or unreadable).
@@ -182,7 +225,19 @@ pub fn DeviceIdentity::base_id(self : DeviceIdentity) -> String {
 /// Read the base key (`device`, the mesh's): its id, "" where none is kept yet or it is no 32-byte seed (the mesh
 /// makes it anew then, as src/mesh.ts does), Err where it could not be read.
 pub fn DeviceIdentity::read_base_k(self : DeviceIdentity, k : (Result[String, String]) -> Unit) -> Unit {
+  if self.closed {
+    k(Err("closed"))
+    return
+  }
   self.keep.get_plain(DEVICE_BASE_KEY, fn(r : Result[Option[Bytes], String]) -> Unit {
+    if self.closed {
+      match r {
+        Ok(Some(seed)) => wipe(seed)
+        _ => ()
+      }
+      k(Err("closed"))
+      return
+    }
     match r {
       Err(e) => k(Err("device base key not read: " + e))
       Ok(None) => k(Ok(""))
@@ -203,6 +258,10 @@ pub fn DeviceIdentity::read_base_k(self : DeviceIdentity, k : (Result[String, St
 
 /// Read the signing key (`Signer.load`): kept sealed, or moved in from an app's plain file from before.
 pub fn DeviceIdentity::load_k(self : DeviceIdentity, k : (SignerRead) -> Unit) -> Unit {
+  if self.closed {
+    k(SignerRead::Unreadable("closed"))
+    return
+  }
   self.run(fn(done : () -> Unit) -> Unit {
     self.load_now(fn(r : SignerRead) -> Unit {
       done()
@@ -215,6 +274,10 @@ pub fn DeviceIdentity::load_k(self : DeviceIdentity, k : (SignerRead) -> Unit) -
 /// drawn anew from the system's randomness, sealed, read back the same and only then taken. Never where what is kept
 /// could not be read.
 pub fn DeviceIdentity::make_k(self : DeviceIdentity, k : (SignerRead) -> Unit) -> Unit {
+  if self.closed {
+    k(SignerRead::Unreadable("closed"))
+    return
+  }
   self.run(fn(done : () -> Unit) -> Unit {
     let finish = fn(r : SignerRead) -> Unit {
       done()
@@ -230,7 +293,11 @@ pub fn DeviceIdentity::make_k(self : DeviceIdentity, k : (SignerRead) -> Unit) -
 }
 
 fn DeviceIdentity::make_now(self : DeviceIdentity, k : (SignerRead) -> Unit) -> Unit {
-  let drawn = self.keep.draw(32)
+  if self.closed {
+    k(SignerRead::Unreadable("closed"))
+    return
+  }
+  let drawn = self.hold(self.keep.draw(32))
   let id = match signer_id_of(drawn) {
     Some(i) => i
     None => {
@@ -240,6 +307,10 @@ fn DeviceIdentity::make_now(self : DeviceIdentity, k : (SignerRead) -> Unit) -> 
     }
   }
   self.keep.set_sealed(SIGNER_KEY, drawn, fn(s : Result[Unit, String]) -> Unit {
+    if self.closed {
+      k(closed_read([drawn]))
+      return
+    }
     match s {
       Err(e) => {
         wipe(drawn)
@@ -248,23 +319,32 @@ fn DeviceIdentity::make_now(self : DeviceIdentity, k : (SignerRead) -> Unit) -> 
       Ok(_) =>
       // read back the same before it is taken: what signs is what the next run reads
       self.keep.get_sealed(SIGNER_KEY, fn(g : Result[Option[Bytes], String]) -> Unit {
-        match g {
-          Ok(Some(back)) =>
-          if same_bytes(back, drawn) {
-            wipe(back)
-            k(self.settle(Some(drawn), SignerRead::Kept(id)))
-          } else {
-            wipe(back)
-            wipe(drawn)
-            k(self.settle(None, SignerRead::Unreadable("lock-signer did not read back as it was kept")))
+        let back = match g {
+          Ok(Some(b)) => Some(self.hold(b))
+          _ => None
+        }
+        if self.closed {
+          k(closed_read(match back { Some(b) => [drawn, b]; None => [drawn] }))
+          return
+        }
+        match back {
+          Some(b) => {
+            let same = same_bytes(b, drawn)
+            wipe(b)
+            if same {
+              k(self.settle(Some(drawn), SignerRead::Kept(id)))
+            } else {
+              wipe(drawn)
+              k(self.settle(None, SignerRead::Unreadable("lock-signer did not read back as it was kept")))
+            }
           }
-          Ok(None) => {
+          None => {
             wipe(drawn)
-            k(self.settle(None, SignerRead::Unreadable("lock-signer did not read back as it was kept")))
-          }
-          Err(e) => {
-            wipe(drawn)
-            k(self.settle(None, SignerRead::Unreadable("lock-signer not read back: " + e)))
+            let why = match g {
+              Err(e) => "lock-signer not read back: " + e
+              _ => "lock-signer did not read back as it was kept"
+            }
+            k(self.settle(None, SignerRead::Unreadable(why)))
           }
         }
       })
@@ -273,24 +353,91 @@ fn DeviceIdentity::make_now(self : DeviceIdentity, k : (SignerRead) -> Unit) -> 
 }
 
 fn DeviceIdentity::load_now(self : DeviceIdentity, k : (SignerRead) -> Unit) -> Unit {
+  if self.closed {
+    k(SignerRead::Unreadable("closed"))
+    return
+  }
   self.keep.get_sealed(SIGNER_KEY, fn(r : Result[Option[Bytes], String]) -> Unit {
+    let sealed = match r {
+      Ok(Some(b)) => Some(self.hold(b))
+      _ => None
+    }
+    if self.closed {
+      k(closed_read(match sealed { Some(b) => [b]; None => [] }))
+      return
+    }
     match r {
       Err(e) => k(self.settle(None, SignerRead::Unreadable("lock-signer not read: " + e)))
-      Ok(Some(seed)) =>
-      match signer_id_of(seed) {
-        Some(id) => {
-          // a move cut short after sealing leaves the plain file: it goes now (`Signer.load`'s cleanup), its
-          // failure changing nothing read
-          self.keep.delete_plain(SIGNER_KEY, fn(_ : Result[Unit, String]) -> Unit {})
-          k(self.settle(Some(seed), SignerRead::Kept(id)))
+      Ok(None) => self.load_plain(k)
+      Ok(Some(_)) => {
+        let seed = match sealed {
+          Some(b) => b
+          None => Bytes::new(0)
         }
-        None => {
-          let n = seed.length()
-          wipe(seed)
-          k(self.settle(None, SignerRead::Unreadable("lock-signer kept is " + n.to_string() + " bytes, not a 32-byte seed")))
+        match signer_id_of(seed) {
+          Some(id) => self.after_sealed(seed, id, k)
+          None => {
+            let n = seed.length()
+            wipe(seed)
+            k(self.settle(None, SignerRead::Unreadable("lock-signer kept is " + n.to_string() + " bytes, not a 32-byte seed")))
+          }
         }
       }
-      Ok(None) => self.load_plain(k)
+    }
+  })
+}
+
+/// A seed sealed: taken, once an app's plain file from before is known gone or the same (a move cut short after
+/// sealing: the file goes now, `Signer.load`'s cleanup). A plain file of another seed, or one that cannot be looked
+/// at, is no key: neither is deleted nor taken (two keys for one device: what signed before is not known).
+fn DeviceIdentity::after_sealed(self : DeviceIdentity, seed : Bytes, id : String, k : (SignerRead) -> Unit) -> Unit {
+  if self.plain_cleaned {
+    k(self.settle(Some(seed), SignerRead::Kept(id)))
+    return
+  }
+  self.keep.get_plain(SIGNER_KEY, fn(p : Result[Option[Bytes], String]) -> Unit {
+    let plain = match p {
+      Ok(Some(b)) => Some(self.hold(b))
+      _ => None
+    }
+    if self.closed {
+      k(closed_read(match plain { Some(b) => [seed, b]; None => [seed] }))
+      return
+    }
+    match p {
+      Err(e) => {
+        wipe(seed)
+        k(self.settle(None, SignerRead::Unreadable("lock-signer file not looked at: " + e)))
+      }
+      Ok(None) => {
+        self.plain_cleaned = true
+        k(self.settle(Some(seed), SignerRead::Kept(id)))
+      }
+      Ok(Some(_)) => {
+        let old = match plain {
+          Some(b) => b
+          None => Bytes::new(0)
+        }
+        let same = same_bytes(old, seed)
+        wipe(old)
+        if !same {
+          wipe(seed)
+          k(self.settle(None, SignerRead::Unreadable("lock-signer sealed and its plain file from before differ")))
+          return
+        }
+        self.keep.delete_plain(SIGNER_KEY, fn(d : Result[Unit, String]) -> Unit {
+          if self.closed {
+            k(closed_read([seed]))
+            return
+          }
+          // (not deleted: the same seed either way, taken; looked at again by the next read)
+          match d {
+            Ok(_) => self.plain_cleaned = true
+            Err(_) => ()
+          }
+          k(self.settle(Some(seed), SignerRead::Kept(id)))
+        })
+      }
     }
   })
 }
@@ -298,10 +445,25 @@ fn DeviceIdentity::load_now(self : DeviceIdentity, k : (SignerRead) -> Unit) -> 
 /// None sealed: one an app from before kept as a plain file, sealed, read back the same, then the file deleted.
 fn DeviceIdentity::load_plain(self : DeviceIdentity, k : (SignerRead) -> Unit) -> Unit {
   self.keep.get_plain(SIGNER_KEY, fn(r : Result[Option[Bytes], String]) -> Unit {
+    let plain = match r {
+      Ok(Some(b)) => Some(self.hold(b))
+      _ => None
+    }
+    if self.closed {
+      k(closed_read(match plain { Some(b) => [b]; None => [] }))
+      return
+    }
     match r {
       Err(e) => k(self.settle(None, SignerRead::Unreadable("lock-signer file not read: " + e)))
-      Ok(None) => k(self.settle(None, SignerRead::NoneKept))
-      Ok(Some(old)) => {
+      Ok(None) => {
+        self.plain_cleaned = true
+        k(self.settle(None, SignerRead::NoneKept))
+      }
+      Ok(Some(_)) => {
+        let old = match plain {
+          Some(b) => b
+          None => Bytes::new(0)
+        }
         let id = match signer_id_of(old) {
           Some(i) => i
           None => {
@@ -313,6 +475,10 @@ fn DeviceIdentity::load_plain(self : DeviceIdentity, k : (SignerRead) -> Unit) -
         }
         // sealed, and read back the same, before the file goes: a failure on the way leaves the file as it was
         self.keep.set_sealed(SIGNER_KEY, old, fn(s : Result[Unit, String]) -> Unit {
+          if self.closed {
+            k(closed_read([old]))
+            return
+          }
           match s {
             Err(e) => {
               wipe(old)
@@ -320,13 +486,21 @@ fn DeviceIdentity::load_plain(self : DeviceIdentity, k : (SignerRead) -> Unit) -
             }
             Ok(_) =>
             self.keep.get_sealed(SIGNER_KEY, fn(g : Result[Option[Bytes], String]) -> Unit {
-              let back_same = match g {
-                Ok(Some(back)) => {
-                  let same = same_bytes(back, old)
-                  wipe(back)
+              let back = match g {
+                Ok(Some(b)) => Some(self.hold(b))
+                _ => None
+              }
+              if self.closed {
+                k(closed_read(match back { Some(b) => [old, b]; None => [old] }))
+                return
+              }
+              let back_same = match back {
+                Some(b) => {
+                  let same = same_bytes(b, old)
+                  wipe(b)
                   same
                 }
-                _ => false
+                None => false
               }
               if !back_same {
                 wipe(old)
@@ -334,12 +508,19 @@ fn DeviceIdentity::load_plain(self : DeviceIdentity, k : (SignerRead) -> Unit) -
                 return
               }
               self.keep.delete_plain(SIGNER_KEY, fn(d : Result[Unit, String]) -> Unit {
+                if self.closed {
+                  k(closed_read([old]))
+                  return
+                }
                 match d {
                   Err(e) => {
                     wipe(old)
                     k(self.settle(None, SignerRead::Unreadable("lock-signer file not deleted: " + e)))
                   }
-                  Ok(_) => k(self.settle(Some(old), SignerRead::Kept(id)))
+                  Ok(_) => {
+                    self.plain_cleaned = true
+                    k(self.settle(Some(old), SignerRead::Kept(id)))
+                  }
                 }
               })
             })
@@ -408,8 +589,10 @@ fn tell_device_identity(sess : RuntimeSession, identity : DeviceIdentity) -> Uni
   if sess.stopped {
     return
   }
+  // (the vaults' page reads the same view of this device: `vaults` is projected from the lock's)
   if sess.core.set_device_identity(identity.base_id(), identity.signer_id()) {
     emit_topic_refresh(sess, "lock")
+    emit_topic_refresh(sess, "vaults")
   }
 }
 

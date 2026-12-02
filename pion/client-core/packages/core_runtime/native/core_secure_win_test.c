@@ -293,7 +293,16 @@ int main(void) {
     WaitForSingleObject(woken, INFINITE);
     t = take_one(27);
     CHECK(t.kind == 2, "a sealed file whose outer user byte was changed taken as %s", t.text);
+    // the same flip (0 → 1) asked as it was kept (`false`): the key is there, never none
+    pion_core_secure_get(30, KEY("lock-broken"), 0, KEY(""));
+    t = take_one(30);
+    CHECK(t.kind == 2, "outer user byte 0 → 1 taken as %s for `false`", t.text);
   }
+  // an empty value kept ("0:"): read as empty, not as a file that does not open
+  seal_file(udir, "lock-empty", 0, seed, 0);
+  pion_core_secure_get(31, KEY("lock-empty"), 0, KEY(""));
+  t = take_one(31);
+  CHECK(t.kind == 1 && t.blen == 0, "an empty value kept: %d %s", t.kind, t.text);
   // a directory in the sealed file's place
   DeleteFileA(sealed_path);
   CreateDirectoryA(sealed_path, NULL);

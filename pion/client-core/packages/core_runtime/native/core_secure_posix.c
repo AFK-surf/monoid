@@ -117,6 +117,36 @@ static int mkdirs(const char *dir) {
   return ok;
 }
 
+// `path`'s directory entries made durable (fsync of the directory itself): 0 once done, else errno.
+static int sync_dir(const char *path) {
+  int fd = open(path, O_RDONLY | O_CLOEXEC
+#ifdef O_DIRECTORY
+                          | O_DIRECTORY
+#endif
+  );
+  if (fd < 0) return errno;
+  int e = fsync(fd) != 0 ? errno : 0;
+  close(fd);
+  return e;
+}
+
+// `dir`'s parent, malloc'd ("/" or "." where it has none).
+static char *parent_of(const char *dir) {
+  const char *cut = strrchr(dir, '/');
+  char *p;
+  if (!cut || cut == dir) {
+    p = strdup(cut ? "/" : ".");
+    if (!p) abort();
+    return p;
+  }
+  size_t n = (size_t)(cut - dir);
+  p = (char *)malloc(n + 1);
+  if (!p) abort();
+  memcpy(p, dir, n);
+  p[n] = 0;
+  return p;
+}
+
 static int secure_set(const char *dir, const char *key, int user, const uint8_t *bytes, size_t blen, char *why, size_t wl) {
   // kept in the Secret Service by linux_core.c (its marker): not written over in a file here
   char *kr = secure_path(dir, key, user, ".kr");
@@ -131,9 +161,20 @@ static int secure_set(const char *dir, const char *key, int user, const uint8_t 
     snprintf(why, wl, "secure.set: %s", strerror(kr_errno));
     return 0;
   }
+  int made = access(dir, F_OK) != 0;
   if (!mkdirs(dir)) {
     snprintf(why, wl, "secure.set: not written (%s)", strerror(errno));
     return 0;
+  }
+  // (a directory made just now: its own entry in its parent made durable first, or the value's would hang on nothing)
+  if (made) {
+    char *parent = parent_of(dir);
+    int e = sync_dir(parent);
+    free(parent);
+    if (e) {
+      snprintf(why, wl, "secure.set: not written (%s)", strerror(e));
+      return 0;
+    }
   }
   char *path = secure_path(dir, key, user, ""), *tmp = secure_path(dir, key, user, ".new");
   // whole or not at all, readable by this user alone
@@ -150,6 +191,9 @@ static int secure_set(const char *dir, const char *key, int user, const uint8_t 
     if (close(fd) != 0 && !saved) saved = errno;
   }
   if (!saved && rename(tmp, path) != 0) saved = errno;
+  // the rename made durable before the set is said done: a caller deleting what it moved here (an app's plain key file)
+  // only after this answer never loses both to a power cut
+  if (!saved) saved = sync_dir(dir);
   if (saved) {
     snprintf(why, wl, "secure.set: not written (%s)", strerror(saved));
     remove(tmp);

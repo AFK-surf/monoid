@@ -85,6 +85,12 @@ test "device identity: the lock topic trusts this device only by its base key's 
     Err(e) => panic("apply genesis: " + e)
   }
   core.set_viewer("alice@example.com", sub="alice", role="owner")
+  // the vaults' page subscribed before the keys are read
+  let vaults_first = match core.handle_request(protocol::CoreRequest::Subscribe(9L, protocol::Topic::{ name: "vaults", params: [] }, false, None, None)) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(_) => "not a value"
+    None => "none"
+  }
 
   // not read yet: no device, not trusted, signs nothing
   let sm0 = core.current_safe_mode_view()
@@ -96,6 +102,17 @@ test "device identity: the lock topic trusts this device only by its base key's 
   let sm1 = core.current_safe_mode_view()
   debug_assert(sm1.locked && sm1.me.confirmed && sm1.signs, "on the lock: trusted and signing")
   debug_assert(sm1.me.device == Some(dev_id), "its device the base key's id")
+  // the vaults' subscription, refreshed as the runtime refreshes it (`tell_device_identity`), now says it signs
+  let refreshed = core.refresh_topic_with_topics("vaults")
+  let sb = StringBuilder::new()
+  for i in 0..<refreshed.length() {
+    let (topic, ev) = refreshed[i]
+    let (text, _) = core.encode_sub_event(topic, ev)
+    sb.write_string(text)
+  }
+  let vaults_now = sb.to_string()
+  debug_assert(vaults_first.contains("\"canSign\":false"), "before: not signing: " + vaults_first)
+  debug_assert(vaults_now.contains("canSign") && vaults_now.contains("true") && !vaults_now.contains("\"canSign\":false"), "after: signing: " + vaults_now)
   let t1 = lock_topic_text(core, 1L)
   debug_assert(t1.contains(dev_id) && t1.contains("\"signs\":true"), "the lock topic says so: " + t1)
 
@@ -115,5 +132,15 @@ test "device identity: the lock topic trusts this device only by its base key's 
   debug_assert(sm4.locked && !sm4.me.confirmed && !sm4.signs, "another device: not trusted, not signing")
   let t4 = lock_topic_text(core, 2L)
   debug_assert(t4.contains("\"signs\":false"), "the lock topic says so: " + t4)
+
+  // a workspace with no lock held: the key kept signs nothing there (views/lock.ts `signs` of a `mine` only), though
+  // the app could (`can_sign`)
+  let _ = core.set_device_identity(dev_id, Some(sign_key))
+  debug_assert(core.current_safe_mode_view().signs, "back on its own workspace's lock: signing")
+  core.switch_workspace("ws-none")
+  let sm5 = core.current_safe_mode_view()
+  debug_assert(!sm5.locked && !sm5.signs && sm5.can_sign, "no lock held: not signing, could")
+  core.switch_workspace("ws-dev")
+  debug_assert(core.current_safe_mode_view().signs, "switched back: signing again")
   core.stop()
 }

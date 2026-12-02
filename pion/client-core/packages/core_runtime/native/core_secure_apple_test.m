@@ -29,11 +29,13 @@ static void (*before_write_back)(void);
 // read), and how many times it was asked for.
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
+// (only while `safe_storage_stub` is on, in sealed_errors: else the real Keychain, as CORE_SECURE_TEST_KEYCHAIN=1 needs)
+static BOOL safe_storage_stub = NO;
 static OSStatus safe_storage_status = errSecItemNotFound;
 static NSData *safe_storage_password;
 static int safe_storage_asked;
 static OSStatus safe_storage_copy(CFDictionaryRef query, CFTypeRef *out) {
-  (void)query;
+  if (!safe_storage_stub) return SecItemCopyMatching(query, out);
   safe_storage_asked++;
   *out = NULL;
   if (safe_storage_status == errSecSuccess) *out = CFBridgingRetain(safe_storage_password);
@@ -295,17 +297,28 @@ static void sealed_errors(NSString *root) {
   NSData *value = hex("61206b6579206f662074686520636f7265c3a9");
   NSData *password = [@"cGFzc3dvcmQtZm9yLXRlc3Q=" dataUsingEncoding:NSUTF8StringEncoding];
   NSString *error = nil;
+  safe_storage_stub = YES;
   // no file: none, nothing asked
   safe_storage_asked = 0;
   CHECK(electron_sealed(sdir, key, NO, &error) == nil && error == nil && safe_storage_asked == 0, "no file: %s", error.UTF8String);
-  // kept with the other `user`: none, its password not asked for
+  // kept with the other `user`: none only once it opened and its sealed text says so too (asking nobody)
   [blob writeToFile:file atomically:YES];
   error = nil;
-  CHECK(electron_sealed(sdir, key, YES, &error) == nil && error == nil && safe_storage_asked == 0,
-        "a `false` file asked as the person's: %s (asked %d)", error.UTF8String, safe_storage_asked);
-  // opened with its password
+  CHECK(electron_sealed(sdir, key, YES, &error) == nil && error != nil, "the other `user`'s file, its password not had, taken as none");
   safe_storage_status = errSecSuccess;
   safe_storage_password = password;
+  error = nil;
+  CHECK(electron_sealed(sdir, key, YES, &error) == nil && error == nil, "a `false` file asked as the person's: %s", error.UTF8String);
+  // its outer `user` byte flipped 0 → 1 (not sealed: changed or damaged): the key is there, never none
+  NSMutableData *flipped_user = [blob mutableCopy];
+  ((uint8_t *)flipped_user.mutableBytes)[4] = 1;
+  [flipped_user writeToFile:file atomically:YES];
+  error = nil;
+  CHECK(electron_sealed(sdir, key, NO, &error) == nil && error != nil, "outer user byte 0 → 1 taken as none for `false`");
+  error = nil;
+  CHECK(electron_sealed(sdir, key, YES, &error) == nil && error != nil, "outer user byte 0 → 1 taken as the person's none");
+  [blob writeToFile:file atomically:YES];
+  // opened with its password
   error = nil;
   CHECK([electron_sealed(sdir, key, NO, &error) isEqualToData:value] && error == nil, "not opened: %s", error.UTF8String);
   // the password not given: locked (or asked about), gone, another Keychain failure
@@ -354,6 +367,7 @@ static void sealed_errors(NSString *root) {
   }
   safe_storage_status = errSecItemNotFound;
   safe_storage_password = nil;
+  safe_storage_stub = NO;
   [NSFileManager.defaultManager removeItemAtPath:user_data error:nil];
   printf("sealed file errors: %s\n", bad ? "FAILED" : "ok");
 }

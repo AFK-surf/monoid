@@ -30,15 +30,16 @@ static void electron_sealed_wipe(void *p, size_t n) {
   while (n--) *b++ = 0;
 }
 
-// A file's value, opened with safeStorage's password: 1 and `*value`, 0 when it was kept with the other `user` (its
-// outer byte says so: none for this one), -1 when it is no such file or does not open (another password, a file cut
-// short, its inner `user` not its outer one's). Only 0 is "none": a file that is there but does not open is never
-// taken as no key.
+// A file's value, opened with safeStorage's password: 1 and `*value`, 0 when it was kept with the other `user` (none
+// for this one: its outer byte and its sealed text both say so), -1 when it is no such file or does not open (another
+// password, a file cut short, its inner `user` not its outer one's). Only 0 is "none": a file that is there but does
+// not open, or whose unsealed outer byte was changed (either way), is never taken as no key. Opening asks nobody (the
+// password is read unasked), so the other `user`'s file is opened too, to tell it from a changed one.
 static int electron_sealed_open_status(NSData *blob, NSData *password, BOOL user, NSData **value) {
   *value = nil;
   const uint8_t *b = (const uint8_t *)blob.bytes;
   if (blob.length < 5 || memcmp(b, "SFS1", 4) != 0 || b[4] > 1) return -1;
-  if (b[4] != (user ? 1 : 0)) return 0;
+  BOOL outer = b[4] == 1;
   if (blob.length < 5 + 3 + kCCBlockSizeAES128) return -1;
   const uint8_t *sealed = b + 5;
   size_t n = blob.length - 5;
@@ -62,7 +63,8 @@ static int electron_sealed_open_status(NSData *blob, NSData *password, BOOL user
   NSString *s = [[NSString alloc] initWithData:plain encoding:NSUTF8StringEncoding];
   electron_sealed_wipe(plain.mutableBytes, plain.length);
   // `user` is in the sealed part too: a file whose outer byte was changed does not open
-  if (![s hasPrefix:user ? @"1:" : @"0:"]) return -1;
+  if (![s hasPrefix:outer ? @"1:" : @"0:"]) return -1;
+  if (outer != user) return 0;
   // base64url, unpadded: as base64
   NSMutableString *b64 = [[[s substringFromIndex:2] stringByReplacingOccurrencesOfString:@"-" withString:@"+"]
       mutableCopy];

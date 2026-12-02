@@ -159,9 +159,10 @@ static void es_name(const char *key, WCHAR *out, size_t cap) {
 }
 
 // What that app kept under `key` (`user` as it was kept), from its userData `userdata`: 1 and the value (malloc'd), 0
-// none (no such file, or one kept with the other `user`), -1 a file there that is not read or does not open (its key
-// not had from `Local State`, another user's, cut short, its inner `user` not its outer one's). Only 0 is "none": a file
-// that is there but does not open is never taken as no key.
+// none (no such file, or one kept with the other `user`: its outer byte and its sealed text both say so, the file
+// opened to tell it from a changed one, which needs no prompt), -1 a file there that is not read or does not open (its
+// key not had from `Local State`, another Windows user's, cut short, its inner `user` not its outer one's). Only 0 is
+// "none": a file that is there but does not open is never taken as no key.
 static int electron_sealed_get_status(const WCHAR *userdata, const char *key, int user, uint8_t **value, size_t *len) {
   WCHAR name[1024], path[MAX_PATH * 4];
   es_name(key, name, 1024);
@@ -173,18 +174,20 @@ static int electron_sealed_get_status(const WCHAR *userdata, const char *key, in
   if (!blob) return missing ? 0 : -1;
   int got = -1;
   uint8_t k[32];
-  if (n < 5 || memcmp(blob, "SFS1", 4) != 0 || blob[4] > 1) {
-    got = -1;
-  } else if (blob[4] != (user ? 1 : 0)) {
-    got = 0;
-  } else if (es_key(userdata, k)) {
+  if (n >= 5 && memcmp(blob, "SFS1", 4) == 0 && blob[4] <= 1 && es_key(userdata, k)) {
+    int outer = blob[4];
     size_t tn = 0;
     uint8_t *text = es_unseal(k, blob + 5, n - 5, &tn);
     SecureZeroMemory(k, sizeof k);
-    // "<user>:<the value in base64url>", its user the same as the file's
-    if (text && tn > 2 && text[0] == (user ? '1' : '0') && text[1] == ':') {
-      *value = es_b64((const char *)text + 2, tn - 2, len, 1);
-      got = *value != NULL ? 1 : -1;
+    // "<user>:<the value in base64url>", its user the same as the outer byte's (a changed one does not open); kept
+    // with the other `user`, none for this one
+    if (text && tn >= 2 && text[0] == (outer ? '1' : '0') && text[1] == ':') {
+      if (outer != (user ? 1 : 0)) {
+        got = 0;
+      } else {
+        *value = es_b64((const char *)text + 2, tn - 2, len, 1);
+        got = *value != NULL ? 1 : -1;
+      }
     }
     if (text) SecureZeroMemory(text, tn), free(text);
   }

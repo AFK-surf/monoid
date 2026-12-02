@@ -199,9 +199,10 @@ static NSArray<NSData *> *kept_past(NSString *sdir, NSString *key, BOOL user, NS
 // that one did (<that app's userData>/core): its file in userData/sealed, opened with the password Electron's
 // safeStorage keeps in the Keychain ("<app> Safe Storage", the userData's name being the app's), which this app reads
 // unasked as its designated requirement is that app's. nil and no `*error` only where there is none: no such file, or
-// one kept with the other `user`. A file that is there but is not read, whose password the Keychain does not give
-// (gone, locked, or asked about: errSecInteractionNotAllowed under kSecUseAuthenticationUIFail) or that does not open is
-// the call's failure (`*error`), never none: taken as none, a caller would make a key anew in place of the person's.
+// one kept with the other `user` (opened, its sealed text saying so too). A file that is there but is not read, whose
+// password the Keychain does not give (gone, locked, or asked about: errSecInteractionNotAllowed under
+// kSecUseAuthenticationUIFail) or that does not open is the call's failure (`*error`), never none: taken as none, a
+// caller would make a key anew in place of the person's.
 #ifndef CORE_SECURE_SAFE_STORAGE_COPY
 #define CORE_SECURE_SAFE_STORAGE_COPY(query, out) SecItemCopyMatching((query), (out))
 #endif
@@ -217,9 +218,8 @@ static NSData *electron_sealed(NSString *sdir, NSString *key, BOOL user, NSStrin
     if (!none) *error = [NSString stringWithFormat:@"secure.get: the desktop app's sealed file not read (%@)", fe.localizedDescription ?: @"?"];
     return nil;
   }
-  // (kept with the other `user`: none for this one, and its password not asked for)
-  const uint8_t *b = (const uint8_t *)blob.bytes;
-  if (blob.length >= 5 && memcmp(b, "SFS1", 4) == 0 && b[4] == (user ? 0 : 1)) return nil;
+  // (kept with the other `user` is none only once it opened and its sealed text says so too: its outer byte alone is
+  // not sealed, and a changed one would hide a key that is there; the password is read unasked, nobody is prompted)
   NSDictionary *q = @{
     (id)kSecClass : (id)kSecClassGenericPassword,
     (id)kSecAttrService : [user_data.lastPathComponent stringByAppendingString:@" Safe Storage"],
@@ -236,7 +236,9 @@ static NSData *electron_sealed(NSString *sdir, NSString *key, BOOL user, NSStrin
   }
   NSData *password = (__bridge_transfer NSData *)out;
   NSData *value = nil;
-  if (electron_sealed_open_status(blob, password, user, &value) != 1) {
+  int opened = electron_sealed_open_status(blob, password, user, &value);
+  if (opened == 0) return nil;
+  if (opened != 1) {
     *error = @"secure.get: the desktop app's sealed file does not open";
     return nil;
   }
