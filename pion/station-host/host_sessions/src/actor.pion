@@ -34,6 +34,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let comma_bridge = host_connects::CommaBridge::new()
   let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),owner_active:Map::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop}
   take_up_left(w,db,owner,grace)
+  // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
+  link_transcripts(data,fs_read(w,data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) })
   let counter = UsageCounter::new()
   let started = clock_now_ms(w)
   let waits = WaitPool::new(4,16)
@@ -47,6 +49,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let mut last_auto = 0L
   let connect_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
   let overview_dirty : Channel[Bool] = Channel::new(64)
+  let connects_reload : Channel[host_connects::ConnectsCtl] = Channel::new(8)
+  // The pauses of connects asked and not told done yet, by the token their end comes back with.
+  let pausing : Map[String,Channel[Bool]] = Map::new()
   scope(w,fn(s : Scope) -> Unit {
     waits.start(w,s,runs)
     grants.start(w,s,runs)
@@ -101,7 +106,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       version: env_get(w, "STILLFAIL_VERSION").unwrap_or(current_station_version(w, data)),
     }
     match connects {
-      Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host))
+      Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host))
       None => ()
     }
     while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
@@ -127,6 +132,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         Some(Sys(id, _)) if id == MESH_WAKE => {
           remoting.drain(w, s, engine, owner)
           owner.borrow.renew(owner)
+          owner.borrow.homes_made(w,data)
           if owner.borrow.drain(w) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
           while true {
             let ask = match remoting.members_in.try_recv() {
@@ -155,6 +161,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             publish_overview(w, db, data, connects, owner, admin, events)
             match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
           }
+          Some(ConnectsChanged) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Reload) }
+          Some(ConnectsPause(ids,reply)) => {
+            let token = station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
+            pausing.set(token,reply)
+            if !connects_reload.send(host_connects::ConnectsCtl::Pause(ids,token)) { let _ = pausing.remove(token); let _ = reply.send(false) }
+          }
+          Some(ConnectsResume) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Resume) }
           Some(LeasePath(room_path,ch)) => { let _ = ch.send(lease_orphan_path(jobs,owner,room_path)) }
           Some(Release(key)) => {
             owner.rooms.end(key)
@@ -166,6 +179,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             publish_overview(w, db, data, connects, owner, admin, events)
             match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
           }
+          // (a pause's end: what the paused connects took before it is in the store now)
+          Some(ConnectInbound(ev)) if ev.kind == "drained" || ev.kind == "undrained" => match pausing.get(ev.connect_id) { Some(reply) => { let _ = pausing.remove(ev.connect_id); let _ = reply.send(ev.kind == "drained") }; None => () }
           Some(ConnectInbound(ev)) => {
             if handle_connect_inbound(w, db, data, ev) {
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -379,6 +394,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     connect_inbound.close()
     comma_bridge.rpc_in.close()
     overview_dirty.close()
+    connects_reload.close()
     counter.wake.close()
     counter.done.close()
     awake.release(w)

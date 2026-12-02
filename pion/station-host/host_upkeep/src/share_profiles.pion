@@ -36,7 +36,13 @@ fn machine_proxy(name : String) -> Bool {
 
 // A profile as another station gets it: what it is, its key when it has one, never where its files are or a login,
 // nor this machine's proxy (index.ts `portable`).
-pub fn share_portable(p : base_codec::Json) -> base_codec::Json {
+pub fn share_portable(p : base_codec::Json) -> base_codec::Json { portable_of(p,false) }
+
+// A profile as the station it moves to takes it (index.ts `portable(p, true)`): a Copilot profile's own login in its
+// variables goes with it, as it does not when it is only lent.
+fn portable_moving(p : base_codec::Json) -> base_codec::Json { portable_of(p,true) }
+
+fn portable_of(p : base_codec::Json, moving : Bool) -> base_codec::Json {
   let out : Array[(String,base_codec::Json)] = []
   for k in ["name","runtime","access","env","model","models","disabledModels","backgroundOnMessage","fast","enabled","maxConcurrentSessions","newAccountProtection","directQuota","priority"] {
     match base_codec::json_get(p,k) {
@@ -58,7 +64,7 @@ pub fn share_portable(p : base_codec::Json) -> base_codec::Json {
     Some(Obj(e)) => {
       for k in keys_of(e) {
         // (Copilot: any GitHub login, provider key or other account the session would take instead)
-        if machine_proxy(k) || (jstr(p,"runtime") == "copilot" && station_common::str_array_contains(COPILOT_SCRUBBED,ascii_upper(k))) { remove_key(e,k) }
+        if machine_proxy(k) || (!moving && jstr(p,"runtime") == "copilot" && station_common::str_array_contains(COPILOT_SCRUBBED,ascii_upper(k))) { remove_key(e,k) }
       }
     }
     _ => ()

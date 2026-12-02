@@ -120,10 +120,16 @@ fn MemberMove::run(self : MemberMove) -> Unit {
   let done = host_http::Pending::waiting(ch)
   let ws = self.ask.viewer.workspace
   let by = if self.ask.viewer.email != "" { self.ask.viewer.email } else { self.ask.viewer.sub }
-  if self.path == "/moved" { self.moves.moved_later(ws,self.query,done) }
-  else if self.ask.method == "GET" && self.path == "/move" { self.moves.page_later(ws,self.query,done) }
-  else if self.ask.method == "POST" { self.moves.start_later(ws,self.path == "/move/back",self.ask.body,by,done) }
-  else { let _ = done.send(reply(404,"{\"error\":\"not served\"}")) }
+  // (each path by the one method it is served by: move/routes.ts, api/routes/copies.ts)
+  match (self.ask.method,self.path) {
+    ("GET","/moved") => self.moves.moved_later(ws,self.query,done)
+    ("GET","/move") => self.moves.page_later(ws,self.query,done)
+    ("POST","/move") => self.moves.start_later(ws,false,self.ask.body,by,done)
+    ("POST","/move/back") => self.moves.start_later(ws,true,self.ask.body,by,done)
+    ("GET","/retire/preview") => self.moves.retire_later(ws,false,done)
+    ("POST","/retire") => self.moves.retire_later(ws,true,done)
+    _ => { let _ = done.send(reply(405,"{\"error\":\"method not allowed\"}")) }
+  }
   match ch.recv() { Some(r) => self.ask.answer(r.status,"application/json",r.body); None => self.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}") }
 }
 
