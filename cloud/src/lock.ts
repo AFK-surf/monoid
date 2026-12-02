@@ -11,7 +11,7 @@
 // different entries at one place while the cloud took the one that lost, the cloud follows them once one of them gives
 // it theirs: its head is theirs again, and what comes after it is taken (before, it refused every entry after their
 // head for good, and the core, which reads a lock again as the cloud's view of it moves, never did).
-export { apply, canonical, fold, genesis, lockResetMessage, parseLockLogHead, parseLockResetReceipt, shortCode, type Entry, type LockLogHead, type LockResetReceipt, type LockState } from "../../shared/lock.ts";
+export { apply, canonical, fold, genesis, lockResetMessage, parseLockResetReceipt, shortCode, type Entry, type LockResetReceipt, type LockState } from "../../shared/lock.ts";
 import { apply, asEntry as stationAsEntry, entryHash as stationEntryHash, genesis, lockChain, signer, type Entry, type LockState } from "../../shared/lock.ts";
 import { type Kept, type LogRules, keep } from "../../shared/log-keep.ts";
 export { ASIDE_MOST } from "../../shared/log-keep.ts";

@@ -1009,79 +1009,51 @@ test("moved workspace reset receipts: Pion serves (without `told`), bringMoved n
   assert.equal(held(w.inner, "ws")?.head?.hash, beforeHead, "partial reset keeps lock");
 
   // 2. Both Pion stations (no `"told"`) present verified receipts, even on a device with empty `pinnedHeld`:
-  //    Simulate in-flight roster growth adding s3Id DURING Cloud DELETE -> local confirmed lock stays preserved!
+  //    First verify the lacking-body intermediate state (personal log commits to adding s3Id, body not yet arrived
+  //    from mesh -> `lackingOf > 0` -> Core MUST send 0 DELETEs and preserve both local and Cloud roots!), then
+  //    deliver the body -> s3Id enters inForce -> still 0 DELETEs until s3Id also presents a verified Pion receipt!
   st2.keeps = "none";
   st2.reset = signReceipt(s2Seed, s2Id, "ws", movedGenesis);
-  let injectNewStation = true;
-  let pendingAddBody: Record<string, unknown> | null = null;
   let deleteCalls = 0;
   const grantKeys = grant().keys;
   stationReplies(w.r.host, (req) => {
     if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return grantKeys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") deleteCalls += 1;
     return w.r.cloud.reply(req);
   });
-  stationLater(w.r.host, (req) => {
-    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
-      return (async () => {
-        deleteCalls += 1;
-        if (injectNewStation) {
-          injectNewStation = false;
-          // Simulate a newly added station commitment arriving in s1's personal log (on Cloud + local Core) while Cloud
-          // DELETE is in flight — WITHOUT its mesh statement body arriving yet (`lacking` intermediate state!).
-          const ownLog = [...w.inner.adb.personal().entries("s1")];
-          const ownGen = entryHash(ownLog[0]!);
-          const tag = wsTag("ws", ownGen);
-          const lastOwn = ownLog.at(-1)!;
-          const lastOwnWs = [...ownLog].reverse().find((e) => e.kind === "ws" && (e.body as { t?: string })?.t === tag);
-          const prevHash = (lastOwnWs?.body as { h?: string } | undefined)?.h ?? null;
-          const addBody = { ws: "ws", kind: "station", key: s3Id, prev: prevHash, salt: "deadbeef".repeat(4) };
-          pendingAddBody = addBody;
-          const addEntry = signed(
-            { v: 1, ws: "person:s1", seq: ownLog.length, prev: stationHash(lastOwn as unknown as StationEntry), at: T + 300, kind: "ws", body: { t: tag, h: bodyHash(addBody)! } } as Omit<StationEntry, "sig">,
-            key(MINE),
-          ) as unknown as Entry;
-          const nextOwn = [...ownLog, addEntry];
-          w.r.cloud.personHeads.set(`s1\n${ownGen}`, { seq: addEntry.seq, hash: entryHash(addEntry) });
-          await Effect.runPromise(w.inner.adb.personal().heardFrom("s1", [nextOwn]));
-        }
-        const rep = w.r.cloud.reply(req);
-        if (rep instanceof Status) return jsonResponse(rep.code, rep.body);
-        return jsonResponse(200, rep);
-      })();
-    }
-    return undefined;
-  });
-  await w.run(read(w.inner, "ws"));
-  assert.equal(deleteCalls, 1, "Pion stations without `told` produced a real conditional DELETE");
-  assert.equal(held(w.inner, "ws")?.head?.hash, beforeHead, "in-flight roster growth preserves local confirmed lock");
-  assert.equal(w.r.cloud.chains.get("ws")?.length, 2, "Cloud ALSO refused stale DELETE 409 and preserved the moved lock");
-  assert.equal(entryHash(w.r.cloud.chains.get("ws")![0]!), movedGenesis, "Cloud still holds original moved genesis");
 
-  // 2b. Intermediate lacking-body state: personal-log head is now synced with Cloud, and inForce still shows only
-  //     [s1Id, s2Id] (both with valid receipts), BUT `addBody` for s3Id has NOT arrived from mesh yet (`lacking` > 0).
-  //     Core MUST NOT send DELETE and MUST preserve both local and Cloud roots!
+  const ownLog = [...w.inner.adb.personal().entries("s1")];
+  const ownGen = entryHash(ownLog[0]!);
+  const tag = wsTag("ws", ownGen);
+  const lastOwn = ownLog.at(-1)!;
+  const lastOwnWs = [...ownLog].reverse().find((e) => e.kind === "ws" && (e.body as { t?: string })?.t === tag);
+  const prevHash = (lastOwnWs?.body as { h?: string } | undefined)?.h ?? null;
+  const addBody = { ws: "ws", kind: "station", key: s3Id, prev: prevHash, salt: "deadbeef".repeat(4) };
+  const addEntry = signed(
+    { v: 1, ws: "person:s1", seq: ownLog.length, prev: stationHash(lastOwn as unknown as StationEntry), at: T + 300, kind: "ws", body: { t: tag, h: bodyHash(addBody)! } } as Omit<StationEntry, "sig">,
+    key(MINE),
+  ) as unknown as Entry;
+  await Effect.runPromise(w.inner.adb.personal().heardFrom("s1", [[...ownLog, addEntry]]));
+
+  // 2a. Intermediate lacking-body state: s3Id is NOT yet in inForce (body missing), [s1Id, s2Id] both have valid Pion
+  //     receipts, yet `lackingOf` is non-empty -> Core sends 0 DELETEs and preserves BOTH local and Cloud locks!
   assert.equal(inForceOf(w.inner, "ws").f.stations.has(s3Id), false, "s3Id not yet visible in inForce while body is lacking");
   await w.run(read(w.inner, "ws"));
-  assert.equal(deleteCalls, 1, "missing statement body (`lacking` > 0) MUST block automatic DELETE even when log heads match Cloud");
+  assert.equal(deleteCalls, 0, "missing statement body (`lacking` > 0) MUST block automatic DELETE");
   assert.equal(held(w.inner, "ws")?.head?.hash, beforeHead, "local lock preserved while body is lacking");
   assert.equal(w.r.cloud.chains.get("ws")?.length, 2, "Cloud lock preserved while body is lacking");
 
-  // 2c. Missing body arrives from mesh -> s3Id enters inForce -> still stays fail-closed until s3Id also resets!
+  // 2b. Missing body arrives from mesh -> s3Id enters inForce -> still 0 DELETEs until s3Id also resets!
   const prevBodies = ((w.inner.data.record("lockBodies", "ws") as { bodies?: unknown[] } | null)?.bodies ?? []) as Record<string, unknown>[];
-  w.inner.data.put("lockBodies", "ws", { bodies: [...prevBodies, pendingAddBody!] });
+  w.inner.data.put("lockBodies", "ws", { bodies: [...prevBodies, addBody] });
   assert.equal(inForceOf(w.inner, "ws").f.stations.has(s3Id), true, "s3Id enters inForce once missing body arrives");
   await w.run(read(w.inner, "ws"));
-  assert.equal(deleteCalls, 1, "still 0 new DELETEs until newly discovered s3Id resets");
-  // Competing open on Cloud MUST fail while s3Id has not reset (no artificial backfill!).
-  const competingGenesis = w.inner.provider.request("s1", "POST", "/v1/workspaces/ws/lock", {
-    entries: [{ v: 1, ws: "ws", seq: 0, prev: null, at: T + 400, kind: "genesis", body: {}, sig: { alg: "Ed25519", key: "11".repeat(32), sig: "22".repeat(64) } }],
-    cas: true,
-  }, null);
-  const competingRes = await w.run(competingGenesis);
-  assert.equal(competingRes.error?.code, "lock_exists", "Cloud rejects any competing new genesis while original moved lock stays preserved");
+  assert.equal(deleteCalls, 0, "still 0 DELETEs until newly discovered s3Id resets");
+  assert.equal(held(w.inner, "ws")?.head?.hash, beforeHead, "local lock preserved while s3Id has not reset");
+  assert.equal(w.r.cloud.chains.get("ws")?.length, 2, "Cloud still holds original moved chain");
 
-  // 3. Once s3Id also resets with a verified Pion receipt, the next read sends updated `logs` (covering s3Id) + all 3
-  //    verified Pion receipts -> BOTH Cloud and local Core clear cleanly without any manual Cloud backfill!
+  // 3. Once s3Id also resets with a verified Pion receipt, the next read sends conditional DELETE with all 3 verified
+  //    Pion receipts (no `told` on any station, empty `pinnedHeld` on this device) -> BOTH Cloud and Core clear cleanly!
   const st3 = resetStation(w, s3Id, PION_SERVES);
   st3.keeps = "none";
   st3.reset = signReceipt(s3Seed, s3Id, "ws", movedGenesis);
@@ -1095,7 +1067,7 @@ test("moved workspace reset receipts: Pion serves (without `told`), bringMoved n
     ],
   }));
   await w.run(read(w.inner, "ws"));
-  assert.equal(deleteCalls, 2, "DELETE sent with updated personal-log heads and all 3 verified Pion receipts");
+  assert.equal(deleteCalls, 1, "Pion stations without `told` produced a real conditional DELETE once all 3 receipts verified");
   assert.equal(held(w.inner, "ws")?.head, null, "local moved lock cleared once all 3 stations verified");
   assert.equal(w.r.cloud.chains.has("ws"), false, "cloud moved lock cleared naturally on Cloud");
 });

@@ -17,7 +17,7 @@ import { cleanEmoji, cleanName, fail } from "./directory/types";
 import type { Env } from "./env";
 import { isLang, requestLang, tr, type Lang } from "./i18n.ts";
 import { mailConfigured, sendAdded } from "./mail";
-import type { AdminFeedback, FeedbackStatus, LockHead } from "./types";
+import type { AdminFeedback, FeedbackStatus } from "./types";
 import { grantKeys, signCredential, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
 import { changelog, changelogCacheSeconds, changelogFixesOf, serveChangelog, serveFixed } from "./changelog";
 import { serveModels } from "./models";
@@ -422,26 +422,18 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "POST") {
       const replace = typeof input.replace === "string" ? input.replace : undefined;
       const root = typeof input.root === "string" ? input.root : undefined;
-      const writeToken = await dir.beginPersonalLockWrite(sub);
-      let wakeHead: LockHead | null = null;
-      let wakeChanged = false;
-      try {
-        const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace, root });
-        if ("refused" in said) {
-          return said.current
-            ? reply({ error: said.refused, head: said.current.head, entries: said.current.entries }, said.status)
-            : reply({ error: said.refused }, said.status);
-        }
-        // Wake member stations on state change, or on idempotent `cas: true` retries (to self-heal a dropped wakeup)
-        // without amplifying routine non-CAS mirrors (`#bringPinned` / `#pin`).
-        if (said.head !== null && (said.changed || input.cas === true)) {
-          wakeHead = said.head;
-          wakeChanged = said.changed;
-        }
-        return reply({ head: said.head, entries: said.entries });
-      } finally {
-        await dir.endPersonalLockWrite(sub, writeToken, wakeHead, wakeChanged);
+      const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace, root });
+      if ("refused" in said) {
+        return said.current
+          ? reply({ error: said.refused, head: said.current.head, entries: said.current.entries }, said.status)
+          : reply({ error: said.refused }, said.status);
       }
+      // Wake member stations on state change, or on idempotent `cas: true` retries (to self-heal a dropped wakeup)
+      // without amplifying routine non-CAS mirrors (`#bringPinned` / `#pin`).
+      if (said.head !== null && (said.changed || input.cas === true)) {
+        await dir.personalLockChanged(sub, said.head, said.changed);
+      }
+      return reply({ head: said.head, entries: said.entries });
     }
   }
   // The picture the account puts up for itself, sent as a data URL and kept in the bucket as icons are (icons.ts), or
@@ -579,15 +571,13 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       const genesis = url.searchParams.has("genesis") ? (url.searchParams.get("genesis") ?? "") : undefined;
       const head = url.searchParams.has("head") ? (url.searchParams.get("head") ?? "") : undefined;
       let resets: unknown = undefined;
-      let logs: unknown = undefined;
       if (request.headers.get("content-type")) {
         const delBody = await readJson(request, 65_536).catch(() => null);
         if (delBody === null) return reply({ error: "invalid_request" }, 400);
         resets = delBody.resets;
-        logs = delBody.logs;
       }
       return directory(async () => {
-        const said = await dir.clearLock(sub, ws, genesis, head, resets, logs);
+        const said = await dir.clearLock(sub, ws, genesis, head, resets);
         if ("refused" in said) {
           return reply({ error: said.refused, head: said.head, entries: said.entries }, said.status);
         }

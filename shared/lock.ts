@@ -471,23 +471,3 @@ export function parseLockResetReceipt(raw: unknown): LockResetReceipt | null {
   if (typeof r.sig !== "string" || !HEX128_RESET.test(r.sig)) return null;
   return { ws: r.ws, station: r.station, genesis: r.genesis, at: r.at, sig: r.sig };
 }
-
-/// Personal-log head version precondition sent on conditional moved-lock `DELETE` so Cloud refuses deletion whenever
-/// any workspace personal log (including the moved root) has already advanced past the snapshot that determined the
-/// in-force station roster, without ever sending plaintext statement bodies to Cloud.
-export type LockLogHead = {
-  sub: string;
-  root: string;
-  seq: number;
-  head: string;
-};
-
-export function parseLockLogHead(raw: unknown): LockLogHead | null {
-  if (raw === null || typeof raw !== "object") return null;
-  const r = raw as Record<string, unknown>;
-  if (typeof r.sub !== "string" || r.sub.length === 0 || r.sub.length > 128) return null;
-  if (typeof r.root !== "string" || !HEX64_RESET.test(r.root)) return null;
-  if (typeof r.seq !== "number" || !Number.isSafeInteger(r.seq) || r.seq < 0) return null;
-  if (typeof r.head !== "string" || !HEX64_RESET.test(r.head)) return null;
-  return { sub: r.sub, root: r.root, seq: r.seq, head: r.head };
-}

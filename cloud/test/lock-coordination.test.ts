@@ -648,7 +648,7 @@ test("real Cloud DOs: regaining shared workspace wakes open station socket for p
   }
 });
 
-test("moved workspace lock conditional DELETE verifies signed station reset receipts and personal-log head preconditions atomically", async () => {
+test("moved workspace lock conditional DELETE verifies signed station reset receipts atomically", async () => {
   const h = await harness();
   try {
     const ownerTok = await h.login("owner");
@@ -659,16 +659,10 @@ test("moved workspace lock conditional DELETE verifies signed station reset rece
     const { st: st2, socket: ws2 } = await enrollAndConnectStation(h, asOwner, wsId, "st2");
     const stranger = await stationKey();
 
-    // Owner's real personal log stored in Account DO (acts as moved root).
-    const pKey = edKey();
-    const pGen = pEntry(ownerTok.subject, pKey, 0, null, "genesis", { sub: ownerTok.subject, device: pDevice(pKey) }, 1700000000);
-    const pRoot = pHash(pGen);
-    assert.equal((await asOwner("POST", "/v1/me/personal-lock", { entries: [pGen], cas: true })).status, 200);
-
     const s = await signer(ownerTok.subject);
     const g0 = await s.genesis(wsId, { stations: [{ key: st1.id, name: "st1" }] });
     const g0Hash = entryHash(g0 as unknown as Entry);
-    const moved = await s.entry(wsId, g0, "moved", { root: pRoot });
+    const moved = await s.entry(wsId, g0, "moved", { root: "22".repeat(32) });
     const movedHash = entryHash(moved as unknown as Entry);
 
     const postRes = await asOwner("POST", `/v1/workspaces/${wsId}/lock`, { entries: [g0, moved], cas: true });
@@ -682,111 +676,48 @@ test("moved workspace lock conditional DELETE verifies signed station reset rece
       at,
       sig: await st.sign(lockResetMessage(ws, st.id, genesis, at)),
     });
-    const logsAtGen = [{ sub: ownerTok.subject, root: pRoot, seq: 0, head: pRoot }];
 
-    // 1. Conditional DELETE without resets/logs body -> 409 lock_exists, chain preserved.
+    // 1. Conditional DELETE without resets body -> 409 lock_exists, chain preserved.
     const noBody = await asOwner("DELETE", delUrl);
     assert.equal(noBody.status, 409);
 
-    // 2. Empty resets or missing logs -> 409.
-    assert.equal((await asOwner("DELETE", delUrl, { resets: [], logs: logsAtGen })).status, 409);
-    const valid1 = await makeReceipt(st1);
-    assert.equal((await asOwner("DELETE", delUrl, { resets: [valid1] })).status, 409);
-    assert.equal((await asOwner("DELETE", delUrl, { resets: [valid1], logs: [] })).status, 409);
+    // 2. Empty resets array -> 409.
+    const emptyResets = await asOwner("DELETE", delUrl, { resets: [] });
+    assert.equal(emptyResets.status, 409);
 
     // 3. Forged signature -> 409.
+    const valid1 = await makeReceipt(st1);
     const forged = { ...valid1, sig: "00".repeat(64) };
-    assert.equal((await asOwner("DELETE", delUrl, { resets: [forged], logs: logsAtGen })).status, 409);
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [forged] })).status, 409);
 
     // 4. Receipt from a stranger (not enrolled & not in pre-move lock) -> 409.
     const strangerReceipt = await makeReceipt(stranger);
-    assert.equal((await asOwner("DELETE", delUrl, { resets: [strangerReceipt], logs: logsAtGen })).status, 409);
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [strangerReceipt] })).status, 409);
 
     // 5. Wrong workspace or wrong genesis -> 409.
-    assert.equal((await asOwner("DELETE", delUrl, { resets: [await makeReceipt(st1, "01OTHERWS00000000000000000")], logs: logsAtGen })).status, 409);
-    assert.equal((await asOwner("DELETE", delUrl, { resets: [await makeReceipt(st1, wsId, "33".repeat(32))], logs: logsAtGen })).status, 409);
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [await makeReceipt(st1, "01OTHERWS00000000000000000")] })).status, 409);
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [await makeReceipt(st1, wsId, "33".repeat(32))] })).status, 409);
 
     // 6. Mixed valid + forged receipt -> 409 (fail closed!).
-    assert.equal((await asOwner("DELETE", delUrl, { resets: [valid1, forged], logs: logsAtGen })).status, 409);
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [valid1, forged] })).status, 409);
 
-    // 7. Stale workspace head with valid receipt -> 409.
+    // 7. Stale head with valid receipt -> 409.
     assert.equal(
-      (await asOwner("DELETE", `/v1/workspaces/${wsId}/lock?genesis=${g0Hash}&head=${"44".repeat(32)}`, { resets: [valid1], logs: logsAtGen })).status,
+      (await asOwner("DELETE", `/v1/workspaces/${wsId}/lock?genesis=${g0Hash}&head=${"44".repeat(32)}`, { resets: [valid1] })).status,
       409,
     );
 
-    // 8. Roster/personal-log race: owner commits a new statement (e.g. adding st2) to Account DO -> DELETE with stale
-    //    `logsAtGen` (seq 0) MUST return 409, preserve the moved lock on Cloud, and reject any competing new genesis!
-    const pWsAdd = pEntry(ownerTok.subject, pKey, 1, pRoot, "ws", { t: "aa".repeat(32), h: "bb".repeat(32) }, 1700000010);
-    const pWsAddHash = pHash(pWsAdd);
-    assert.equal((await asOwner("POST", "/v1/me/personal-lock", { entries: [pWsAdd], cas: true })).status, 200);
+    // 8. Valid signed receipt(s) from enrolled workspace station(s) (including st2 added post-move) -> 200 & cleared!
     const valid2 = await makeReceipt(st2);
-    assert.equal((await asOwner("DELETE", delUrl, { resets: [valid1, valid2], logs: logsAtGen })).status, 409, "stale personal-log head refused 409");
-    const stillHeld = (await (await asOwner("GET", `/v1/workspaces/${wsId}/lock`)).json()) as { head: { hash?: string } | null; entries: unknown[] };
-    assert.equal(stillHeld.head?.hash, movedHash, "Cloud preserved moved lock on stale personal-log head");
-    const competingG1 = await s.genesis(wsId, { stations: [{ key: st2.id, name: "st2" }] });
-    assert.equal((await asOwner("POST", `/v1/workspaces/${wsId}/lock`, { entries: [competingG1], cas: true })).status, 409, "competing new genesis refused while moved lock preserved");
-
-    // 8b. Unverifiable snapshots MUST be refused 409: unknown personal root (Account DO has null) or client claiming
-    //     ahead of Account DO (`seq > cur.seq`).
-    assert.equal(
-      (await asOwner("DELETE", delUrl, {
-        resets: [valid1, valid2],
-        logs: [
-          { sub: ownerTok.subject, root: pRoot, seq: 1, head: pWsAddHash },
-          { sub: ownerTok.subject, root: "55".repeat(32), seq: 0, head: "55".repeat(32) },
-        ],
-      })).status,
-      409,
-      "unknown personal root refused 409",
-    );
-    assert.equal(
-      (await asOwner("DELETE", delUrl, {
-        resets: [valid1, valid2],
-        logs: [{ sub: ownerTok.subject, root: pRoot, seq: 2, head: "66".repeat(32) }],
-      })).status,
-      409,
-      "client self-reported seq ahead of Account DO refused 409",
-    );
-
-    // 8c. Controlled concurrent write fence: while a `POST /v1/me/personal-lock` write is in flight for `ownerTok.subject`
-    //     (after `beginPersonalLockWrite` and before `endPersonalLockWrite`, even while Account DO still shows seq=1),
-    //     conditional DELETE MUST return 409 and keep the moved lock intact!
-    const dirObj = (await h.object("DIRECTORY", "primary")) as unknown as {
-      beginPersonalLockWrite(sub: string): Promise<string>;
-      endPersonalLockWrite(sub: string, token: string, head?: unknown, notifyAccount?: boolean): Promise<void>;
-    };
-    const writeFenceToken = await dirObj.beginPersonalLockWrite(ownerTok.subject);
-    assert.equal(
-      (await asOwner("DELETE", delUrl, {
-        resets: [valid1, valid2],
-        logs: [{ sub: ownerTok.subject, root: pRoot, seq: 1, head: pWsAddHash }],
-      })).status,
-      409,
-      "concurrent in-flight personal-lock write fence refuses DELETE 409",
-    );
-    const heldDuringWrite = (await (await asOwner("GET", `/v1/workspaces/${wsId}/lock`)).json()) as { head: { hash?: string } | null };
-    assert.equal(heldDuringWrite.head?.hash, movedHash, "moved lock preserved during concurrent personal-lock write");
-    await dirObj.endPersonalLockWrite(ownerTok.subject, writeFenceToken, null, false);
-
-    // 9. Fresh `logs` matching Account DO head + valid signed receipt(s), EVEN when accompanied by departed
-    //    non-member logs across both sides of the old 64 limit (65+ total logs) -> 200 & cleared!
-    const extraDepartedLogs = Array.from({ length: 64 }, (_, i) => ({
-      sub: `departed-${i}`,
-      root: i.toString(16).padStart(64, "a"),
-      seq: 0,
-      head: i.toString(16).padStart(64, "b"),
-    }));
-    const logsFresh = [{ sub: ownerTok.subject, root: pRoot, seq: 1, head: pWsAddHash }, ...extraDepartedLogs];
-    assert.equal(logsFresh.length, 65, "explicitly exercises 65 logs (> old 64 cap)");
-    const okDel = await asOwner("DELETE", delUrl, { resets: [valid1, valid2], logs: logsFresh });
+    const okDel = await asOwner("DELETE", delUrl, { resets: [valid2] });
     assert.equal(okDel.status, 200);
     const afterGet = (await (await asOwner("GET", `/v1/workspaces/${wsId}/lock`)).json()) as { head: unknown; entries: unknown[] };
     assert.equal(afterGet.head, null);
     assert.equal(afterGet.entries.length, 0);
 
-    // 10. New genesis succeeds immediately via CAS after moved lock was cleared with verified receipts + fresh logs.
-    assert.equal((await asOwner("POST", `/v1/workspaces/${wsId}/lock`, { entries: [competingG1], cas: true })).status, 200);
+    // 9. New genesis succeeds immediately via CAS after moved lock was cleared with verified receipt.
+    const g1 = await s.genesis(wsId, { stations: [{ key: st2.id, name: "st2" }] });
+    assert.equal((await asOwner("POST", `/v1/workspaces/${wsId}/lock`, { entries: [g1], cas: true })).status, 200);
 
     ws1.close();
     ws2.close();

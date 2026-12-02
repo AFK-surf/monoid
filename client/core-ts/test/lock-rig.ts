@@ -47,7 +47,6 @@ export function elsewhere() {
 /// `devices` has the workspace's, the devices that asked it for credentials (/v1/workspaces/:ws/devices).
 export function lockCloud() {
   const chains = new Map<string, Entry[]>();
-  const personHeads = new Map<string, { seq: number; hash: string }>();
   const requests = new Map<string, Record<string, unknown>[]>();
   const devices = new Map<string, Record<string, unknown>[]>();
   const posted: { ws: string; kind: string; id?: string }[] = [];
@@ -97,13 +96,8 @@ export function lockCloud() {
       const conditional = genesis !== undefined || wantHead !== undefined;
       if (conditional && cur.length > 0 && cur.at(-1)?.kind === "moved") {
         const curGen = entryHash(cur[0]!);
-        const movedRoot = (cur.at(-1)?.body as { root?: unknown } | undefined)?.root;
         const rawResets = body?.resets;
-        const rawLogs = body?.logs;
         if (!Array.isArray(rawResets) || rawResets.length === 0 || rawResets.length > 64) {
-          return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
-        }
-        if (!Array.isArray(rawLogs) || rawLogs.length === 0 || typeof movedRoot !== "string") {
           return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
         }
         for (const item of rawResets) {
@@ -111,28 +105,6 @@ export function lockCloud() {
           if (parsed === null || verifyLockResetReceipt(ws, parsed.station, curGen, parsed) === null) {
             return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
           }
-        }
-        const seenRoots = new Set<string>();
-        for (const l of rawLogs) {
-          if (
-            l === null
-            || typeof l !== "object"
-            || typeof l.sub !== "string"
-            || typeof l.root !== "string"
-            || typeof l.seq !== "number"
-            || typeof l.head !== "string"
-            || seenRoots.has(l.root)
-          ) {
-            return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
-          }
-          seenRoots.add(l.root);
-          const cloudP = personHeads.get(`${l.sub}\n${l.root}`);
-          if (cloudP !== undefined && (cloudP.seq > l.seq || (cloudP.seq === l.seq && cloudP.hash !== l.head))) {
-            return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
-          }
-        }
-        if (!seenRoots.has(movedRoot)) {
-          return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
         }
       }
       chains.delete(ws);
@@ -173,7 +145,7 @@ export function lockCloud() {
     }
     return { head: head(ws) };
   };
-  return { chains, personHeads, requests, devices, posted, asked, lose, head, reply };
+  return { chains, requests, devices, posted, asked, lose, head, reply };
 }
 
 /// A core on an app's host reaching `ws` (W) and `w2` (日常), each with its lock in the cloud; `before` changes the host.

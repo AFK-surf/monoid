@@ -346,14 +346,6 @@ export class Directory extends DurableObject<Env> {
     return this.#locks.appendLock(sub, workspace, entries, keep, cas);
   }
 
-  beginPersonalLockWrite(sub: string): string {
-    return this.#locks.beginPersonalLockWrite(sub);
-  }
-
-  endPersonalLockWrite(sub: string, token: string, head: LockHead | null = null, notifyAccount = true): void {
-    this.#locks.endPersonalLockWrite(sub, token, head, notifyAccount);
-  }
-
   personalLockChanged(sub: string, head: LockHead | null, notifyAccount = true): void {
     this.#locks.personalLockChanged(sub, head, notifyAccount);
   }
@@ -364,9 +356,8 @@ export class Directory extends DurableObject<Env> {
     genesis?: string,
     head?: string,
     resets?: unknown,
-    logs?: unknown,
   ): Promise<{ ok: true } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
-    return this.#locks.clearLock(sub, workspace, genesis, head, resets, logs);
+    return this.#locks.clearLock(sub, workspace, genesis, head, resets);
   }
 
   recordDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }): ReturnType<typeof relays> {

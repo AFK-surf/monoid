@@ -1249,9 +1249,10 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
       }
     }
     const resetStationIds = new Set(resetByStation.keys());
-    const movedResets = isMovedWas && movedRosterCovered(inner, ws, was!.entries, resetStationIds)
-      ? named.map((id) => resetByStation.get(id)!)
-      : null;
+    const movedResets =
+      isMovedWas && named.length > 0 && named.every((id) => resetByStation.has(id)) && movedRosterCovered(inner, ws, was!.entries, resetStationIds)
+        ? named.map((id) => resetByStation.get(id)!)
+        : null;
     let preserveReset = false;
     if (served.every((a) => a.head === null) && (was?.head == null || (named.length > 0 && named.every((id) => none.has(id)) && (!isMovedWas || movedResets !== null)))) {
       if (changedWhileReading) {
@@ -1278,7 +1279,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
             entries = [];
           } else if (get(view(inner, ws), "role") === "owner") {
             const delPath = `/v1/workspaces/${encodeURIComponent(ws)}/lock?genesis=${encodeURIComponent(was.head.genesis)}&head=${encodeURIComponent(was.head.hash)}`;
-            const delBody = isMovedWas ? { resets: movedResets, logs: movedLogHeads(inner, ws) } : null;
+            const delBody = isMovedWas ? { resets: movedResets } : null;
             const del = yield* Effect.timeoutOption(
               Effect.result(inner.provider.request(sub, "DELETE", delPath, delBody, null)),
               ASKED_MS,
@@ -4432,8 +4433,9 @@ function movedRosterCovered(
   entries: readonly Entry[],
   receipts: ReadonlySet<string>,
 ): boolean {
+  if (receipts.size === 0) return false;
   const f = inForceOf(inner, ws, entries);
-  if (f.said === "waiting" || f.f.stations.size === 0) return false;
+  if (f.said === "waiting" || f.f.stations.size === 0 || ![...f.f.stations.keys()].every((id) => receipts.has(id))) return false;
   const chains = logsOf(inner, ws, false);
   const kept = new Set<string>();
   for (const b of bodiesHeld(inner, ws)) {
@@ -4447,35 +4449,7 @@ function movedRosterCovered(
       if (typeof pRoot === "string" && !chains.has(pRoot)) return false;
     }
   }
-  return [...f.f.stations.keys()].every((id) => receipts.has(id));
-}
-/// Returns the personal-log head snapshot `(sub, root, seq, head)` currently held for `ws` (moved `root` plus bound
-/// logs of active `owner`/`admin` members who can mutate workspace stations/rosters), passed to Cloud on conditional
-/// moved-lock `DELETE` so Cloud refuses cleanup with 409 if any such log advanced on `Account` DO (zero plaintext
-/// statement bodies ever leave the workspace, and departed/plain members never bloat or block recovery).
-function movedLogHeads(inner: Inner, ws: string, entries?: readonly Entry[]): { sub: string; root: string; seq: number; head: string }[] {
-  const activeEntries = entries ?? held(inner, ws)?.entries ?? [];
-  const rootHash = movedRoot(activeEntries);
-  const f = rootHash !== null ? inForceOf(inner, ws, activeEntries) : null;
-  const keepRoots = new Set<string>();
-  if (rootHash !== null) keepRoots.add(rootHash);
-  if (f !== null && f.said !== "waiting") {
-    for (const [mSub, member] of f.f.members) {
-      if (member.role === "owner" || member.role === "admin") {
-        const pRoot = f.f.persons.get(mSub);
-        if (typeof pRoot === "string") keepRoots.add(pRoot);
-      }
-    }
-  }
-  const out: { sub: string; root: string; seq: number; head: string }[] = [];
-  for (const [root, chain] of logsOf(inner, ws, false)) {
-    if (chain.length === 0) continue;
-    if (keepRoots.size > 0 && !keepRoots.has(root)) continue;
-    const who = get(chain[0]!.body, "sub");
-    if (typeof who !== "string" || who.length === 0) continue;
-    out.push({ sub: who, root, seq: chain.length - 1, head: entryHash(chain.at(-1)!) });
-  }
-  return out;
+  return true;
 }
 const HEX64 = /^[0-9a-f]{64}$/;
 /// Strict head classifier shared across `readLockOnce`, `open()` probes, and `#allCloudNamedReset`:
@@ -5521,7 +5495,7 @@ export class Lock {
           return yield* Effect.fail(new CoreError("lock_exists", "workspace lock is still active", 409));
         }
         const delPath = `/lock?genesis=${encodeURIComponent(blockingBefore.head.genesis)}&head=${encodeURIComponent(resetRec.head)}`;
-        const delBody = resetProof.resets !== undefined ? { resets: resetProof.resets, logs: movedLogHeads(inner, self.ws) } : null;
+        const delBody = resetProof.resets !== undefined ? { resets: resetProof.resets } : null;
         const del = yield* Effect.timeoutOption(
           Effect.result(self.#cloud("DELETE", delPath, delBody)),
           Math.min(ASKED_MS, yield* remaining()),
@@ -5600,7 +5574,7 @@ export class Lock {
           && (proofIds === null || movedRosterCovered(inner, self.ws, cloudEntries, proofIds))
         ) {
           const delPath = `/lock?genesis=${encodeURIComponent(cloudHead.genesis)}&head=${encodeURIComponent(resetRec.head)}`;
-          const delBody = resetProof.resets !== undefined ? { resets: resetProof.resets, logs: movedLogHeads(inner, self.ws) } : null;
+          const delBody = resetProof.resets !== undefined ? { resets: resetProof.resets } : null;
           const del = yield* Effect.result(
             Effect.timeoutOption(self.#cloud("DELETE", delPath, delBody), Math.min(ASKED_MS, yield* remaining())),
           );
