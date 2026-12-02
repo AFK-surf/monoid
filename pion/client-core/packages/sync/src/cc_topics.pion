@@ -55,6 +55,8 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     "screens" => self.evaluate_station_memory_topic(id, topic)
     "terminals" => self.evaluate_station_memory_topic(id, topic)
     "drive" => self.evaluate_drive_topic(id, topic)
+    "newChat" => self.evaluate_new_chat_topic(id, topic)
+    "pick" => self.evaluate_pick_topic(id, topic)
     _ => None
   }
 }
