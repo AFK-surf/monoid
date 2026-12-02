@@ -154,6 +154,9 @@ fn ClientCore::personal_dismiss_failed_now(self : ClientCore, fence : PersonalFe
   if dropped {
     self.personal_put_failed(fence, rows)
   }
-  // (a statement the chain pinned left, told by its first signing's id: not told again, `#dismissed`)
-  st.dismissed.set(id, true)
+  // (a statement the chain pinned left, told by its first signing's id: not told again, `#dismissed`, the page told)
+  if !dropped && !st.dismissed.contains(id) {
+    st.dismissed.set(id, true)
+    self.pair_told(false, true)
+  }
 }

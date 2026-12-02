@@ -278,14 +278,102 @@ test "review r4: a statement a fork left aside that another device said otherwis
   let again = r4_restart(w, person, [s], cloud)
   let res = match lw_call(again, 2, "lock.state", "{\"workspace\":\"" + LW_WS + "\"}") { Some(t) => t; None => "" }
   r4_must(res.contains("own:" + lw_hash(s)), "told: " + res)
-  // read and dismissed: not told again
+  // read and dismissed: not told again, the page told
+  again.pair.touched_lock = false
   let _ = lw_call(again, 4, "lock.pendingDismiss", "{\"workspace\":\"" + LW_WS + "\",\"id\":\"own:" + lw_hash(s) + "\"}")
   let _ = w.rt.run_ready()
   let gone = match lw_call(again, 5, "lock.state", "{\"workspace\":\"" + LW_WS + "\"}") { Some(t) => t; None => "" }
   r4_must(!gone.contains("own:" + lw_hash(s)), "dismissed: " + gone)
+  r4_must(again.pair.touched_lock, "the lock topic told")
   r4_sign_again(again)
   r4_must(cloud.asked.length() == 0, "never signed again")
   let let_be = match lw_call(again, 3, "lock.state", "{\"workspace\":\"" + LW_WS + "\"}") { Some(t) => t; None => "" }
   let words = i18n::tr("zh", "core-misc.lock.pending.failed", [("action", views::pending_act_text("disable", "Core", "", "zh")), ("what", "Core")])
   r4_must(let_be.contains(words), "let be, as what the person did: " + let_be)
+}
+
+test "review r4: a statement left aside whose prev is not on the chain now is signed again with a body made anew, kept first" {
+  let w = mw_world("r4-lost-fresh", [mv_st()], [mv_st()])
+  let k = lw_keys()
+  let c = native_lock_crypto()
+  let base = w.core.personal_pinned()
+  // (a statement of this device's whose body goes on from one the chain pinned now does not say)
+  let b0 = form::Json::Obj([("ws", lw_s(LW_WS)), ("kind", lw_s("off")), ("prev", lw_s("abababababababababababababababababababababababababababababababab")), ("salt", lw_s("11111111111111111111111111111111"))])
+  let h0 = match st_body_hash(b0) {
+    Some(h) => h
+    None => panic("hash")
+  }
+  match w.core.keep_said_bodies(LW_WS, [b0]) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let s = lw_entry(k.a1_sign, "person:u-alice", base.length(), Some(lw_hash(base[base.length() - 1])), 2.0, "ws", form::Json::Obj([("t", lw_s(lock::ws_tag(LW_WS, lw_hash(base[0]), c))), ("h", lw_s(h0))]))
+  let x = lw_person_add(k.a1_sign, "u-alice", base.length(), lw_hash(base[base.length() - 1]), lw_seed(244))
+  let x2 = lw_person_add(k.a1_sign, "u-alice", base.length() + 1, lw_hash(x), lw_seed(245))
+  let person = base.copy()
+  person.push(x)
+  person.push(x2)
+  let cloud = LwCloud::new(w.rt)
+  let again = r4_restart(w, person, [s], cloud)
+  r4_sign_again(again)
+  r4_must(cloud.asked.length() == 1, "signed again: " + cloud.asked.length().to_string())
+  let posted = pl_last_post(cloud)
+  let h1 = match st_text_of(form::json_field(Some(posted[0]), "body"), "h") {
+    Some(h) => h
+    None => panic("no h")
+  }
+  r4_must(h1 != h0, "a body made anew")
+  let kept = mv_pref(again, "lockBodies")
+  r4_must(kept.contains("\"salt\":\"" + "00000000000000000000000000000000" + "\"") && kept.contains("\"kind\":\"off\""), "kept before the cloud was asked, its salt anew: " + kept)
+  let mut found = false
+  match again.moved_bodies_held(LW_WS) {
+    Ok(bs) => {
+      for i in 0..<bs.length() {
+        if st_body_hash(bs[i]) == Some(h1) {
+          found = true
+          r4_must(st_text_of(Some(bs[i]), "prev") == Some(mv_body_hash(w.fx.open)), "its prev as prevOf names it now (the root's own statement)")
+        }
+      }
+    }
+    Err(e) => panic(e)
+  }
+  r4_must(found, "the body it commits to kept")
+  cloud.reply(200, base_codec::json_obj([]))
+  w.rt.advance(LOCK_ASKED_MS)
+  r4_must(w.st1.count("POST /lock/person") >= 1, "brought to its station")
+}
+
+test "review r4: a body made anew for a statement signed again is let go of by no one once its workspace was let go of and joined again" {
+  let w = mw_world("r4-lost-fresh-pg", [mv_st()], [mv_st()])
+  let k = lw_keys()
+  let c = native_lock_crypto()
+  let base = w.core.personal_pinned()
+  // (a statement of this device's whose body goes on from one the chain pinned now does not say)
+  let b0 = form::Json::Obj([("ws", lw_s(LW_WS)), ("kind", lw_s("off")), ("prev", lw_s("abababababababababababababababababababababababababababababababab")), ("salt", lw_s("11111111111111111111111111111111"))])
+  let h0 = match st_body_hash(b0) {
+    Some(h) => h
+    None => panic("hash")
+  }
+  match w.core.keep_said_bodies(LW_WS, [b0]) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let s = lw_entry(k.a1_sign, "person:u-alice", base.length(), Some(lw_hash(base[base.length() - 1])), 2.0, "ws", form::Json::Obj([("t", lw_s(lock::ws_tag(LW_WS, lw_hash(base[0]), c))), ("h", lw_s(h0))]))
+  let x = lw_person_add(k.a1_sign, "u-alice", base.length(), lw_hash(base[base.length() - 1]), lw_seed(244))
+  let x2 = lw_person_add(k.a1_sign, "u-alice", base.length() + 1, lw_hash(x), lw_seed(245))
+  let person = base.copy()
+  person.push(x)
+  person.push(x2)
+  let cloud = LwCloud::new(w.rt)
+  let again = r4_restart(w, person, [s], cloud)
+  r4_sign_again(again)
+  r4_must(cloud.asked.length() == 1, "signed again: " + cloud.asked.length().to_string())
+  let kept = mv_pref(again, "lockBodies")
+  r4_must(kept.contains("\"salt\":\"00000000000000000000000000000000\""), "kept: " + kept)
+  // (the workspace let go of and joined again while the cloud is asked: refused, what was kept not this act's to clean)
+  let _ = again.membership.bump_workspace_purge_gen(LW_WS)
+  let before = w.st1.count("POST /lock/person")
+  cloud.reply(400, base_codec::json_obj([("error", base_codec::json_str("bad_request"))]))
+  r4_must(mv_pref(again, "lockBodies") == kept, "nothing let go of: " + mv_pref(again, "lockBodies"))
+  r4_must(w.st1.count("POST /lock/person") == before, "nothing brought")
 }

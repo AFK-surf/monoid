@@ -712,13 +712,19 @@ fn ClientCore::personal_sign_here_k(
     }
     _ => []
   }
+  // (the workspace as it was when signed: let go of and joined again since is another's to write or clean)
+  let ws_pg : Int64 = match said_ws {
+    Some((ws, _, _)) => self.membership.workspace_purge_gen_of(ws)
+    None => 0L
+  }
+  let ws_stands = fn(ws : String) -> Bool { self.can_read_workspace(ws) && self.membership.workspace_purge_gen_of(ws) == ws_pg }
   let stands_now : Option[() -> Bool] = match said_ws {
-    Some((ws, _, _)) => Some(fn() -> Bool { personal_stands(stands) && self.can_read_workspace(ws) })
+    Some((ws, _, _)) => Some(fn() -> Bool { personal_stands(stands) && ws_stands(ws) })
     None => stands
   }
   let let_go = fn() -> Unit {
     match said_ws {
-      Some((ws, _, _)) => if self.can_read_workspace(ws) {
+      Some((ws, _, _)) => if ws_stands(ws) {
         self.drop_said_bodies(ws, added)
       }
       None => ()
