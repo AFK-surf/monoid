@@ -407,7 +407,7 @@ fn home_top_bar_node(
         // offers them beside the app's own; pressed, their dialog (sfpages station_updates.mbt)
         pill.show(fn() { stations_said() != "" }, fn(s) {
           s.drops(Is(1)) |> ignore
-          @sf.round_key_node(s, "download", stations_said, fn() {
+          @sf.round_key_node(s, "update", stations_said, fn() {
             match @signals.untracked(workspace) {
               Some(w) => @sfpages.station_updates_dialog(src, settings_core(src, w), w.id)
               None => ()
