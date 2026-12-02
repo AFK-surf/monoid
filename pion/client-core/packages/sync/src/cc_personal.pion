@@ -497,6 +497,10 @@ fn personal_genesis_kept(g : base_codec::Json, sub : String) -> Option[(Option[S
 fn ClientCore::personal_loaded_now(self : ClientCore, st : PersonalState) -> Unit {
   st.loading = false
   st.loaded = true
+  // (a page shown already, its own read failed or not, is told whenever it is read: by an act, a call or itself)
+  if st.shown_read {
+    self.pair_told(false, true)
+  }
   let ws = st.waiters.copy()
   st.waiters.clear()
   for i in 0..<ws.length() {
@@ -969,10 +973,6 @@ fn ClientCore::personal_load_shown(self : ClientCore) -> Unit {
     return
   }
   st.shown_read = true
-  self.personal_loaded_k(fence, fn() -> Unit {
-    // (told only where it was read: a failed read tells nothing, and nothing makes the page ask again)
-    if self.personal_fence_broken(fence).is_none() && self.lock_writes.personal.loaded {
-      self.pair_told(false, true)
-    }
-  })
+  // (told as it is read, by `personal_loaded_now`: a failed read tells nothing, and nothing makes the page ask again)
+  self.personal_loaded_k(fence, fn() -> Unit { () })
 }

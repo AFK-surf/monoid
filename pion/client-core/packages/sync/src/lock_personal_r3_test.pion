@@ -19,12 +19,15 @@ test "personal lock R3: what an app from before keeps holds acts back before a s
   // a genesis of this person's kept for another root than the one pinned, beside a TOFU set-up from before
   let stale = pl_genesis(lw_seed(312), None)
   let gkey = pr_hex_key("personal-lock-genesis-")
-  let doc = base_codec::json_stringify(base_codec::json_obj([("replace", base_codec::json_str("00")), ("entry", form_to_codec(stale))]))
+  // (in place of a root no longer pinned, a whole one: let go of on any other read)
+  let gone_root = lw_hash(pl_genesis(lw_seed(309), None))
+  let doc = base_codec::json_stringify(base_codec::json_obj([("replace", base_codec::json_str(gone_root)), ("entry", form_to_codec(stale))]))
   h.kv.set(gkey, doc)
   h.kv.set(pr_hex_key("personal-tofu-wal-"), "{\"v\":1}")
   let before = h.writes.length()
   let _ = lw_call(core, 60, "lock.restartOwn", "{\"workspace\":\"" + LW_WS + "\"}")
   lw_must(pr_err_of(core, 60) == "personal_unknown", "held back")
+  lw_must(core.lock_writes.personal.loaded && core.lock_writes.personal.blocked.is_some(), "read whole, held back by what the app from before keeps")
   core.lock_writes.personal.seen = [form_to_codec(pl_genesis(lw_seed(313), None))]
   let _ = lw_call(core, 61, "lock.forgetOwn", "{\"workspace\":\"" + LW_WS + "\"}")
   lw_must(pr_err_of(core, 61) == "personal_unknown", "held back")

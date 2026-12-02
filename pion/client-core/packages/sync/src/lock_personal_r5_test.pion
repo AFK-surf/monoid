@@ -81,3 +81,30 @@ test "personal lock R5: a genesis kept whose replace is no root is no read: noth
   lw_must(core.lock_writes.personal.loaded, "read again")
   lw_must(cloud.asked.length() == 1, "the restart goes on: " + pr_err_of(core, 84))
 }
+
+test "personal lock R5: a page whose own read failed is told once a later act reads what is kept" {
+  let rt = effect::Runtime::new()
+  let pseed = lw_seed(514)
+  let h = PlHost::new(pseed)
+  h.id = Some(ed25519_key_id(pseed))
+  let kept : Array[(String, Int)] = []
+  let core = pl_core(rt, "pr5-page-later", h, LwStation::new(rt), kept)
+  let g = pl_genesis(pseed, None)
+  pl_pin(core, [g])
+  let pkey = pr_hex_key("personal-lock-pending-")
+  h.kv.set(pkey, pr4_failed_row(pseed, g))
+  h.fail_reads.push(pkey)
+  let _ = core.current_safe_mode_view()
+  let (_, told) = core.take_pair_touched()
+  lw_must(!told, "its own read failed: nothing told")
+  h.fail_reads.clear()
+  let ans = match lw_call(core, 85, "lock.state", "{\"workspace\":\"" + LW_WS + "\"}") {
+    Some(t) => t
+    None => ""
+  }
+  lw_must(ans.contains("own:f1"), "the call read it: " + ans)
+  let (_, told2) = core.take_pair_touched()
+  lw_must(told2, "the page shown told too")
+  let shown = base_codec::json_stringify(core.current_safe_mode_view().to_json())
+  lw_must(shown.contains("own:f1"), "and shows it: " + shown)
+}
