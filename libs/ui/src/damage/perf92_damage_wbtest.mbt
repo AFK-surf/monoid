@@ -44,12 +44,21 @@ test "perf92: unrolled same_pair_diff matches reference for all 60 slots, -0.0, 
 }
 
 ///|
+/// Independent multiset-difference reference (frequency map, does not call `common_sorted`).
 fn perf92_ref_unmatched(ha : FixedArray[Int64], hb : FixedArray[Int64]) -> Int {
-  let sa = ha.copy()
-  let sb = hb.copy()
-  sa.sort()
-  sb.sort()
-  sa.length() + sb.length() - 2 * common_sorted(sa, sb)
+  let counts : Map[Int64, Int] = Map([])
+  for x in ha {
+    counts[x] = counts.get(x).unwrap_or(0) + 1
+  }
+  let mut matched = 0
+  for y in hb {
+    let c = counts.get(y).unwrap_or(0)
+    if c > 0 {
+      counts[y] = c - 1
+      matched = matched + 1
+    }
+  }
+  ha.length() + hb.length() - 2 * matched
 }
 
 ///|

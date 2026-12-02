@@ -1321,8 +1321,8 @@ fn same_pieces(
 ///|
 /// Fast unrolled 4-lane FNV-1a fingerprint over an instance's 24 core slots (`0..23`: rect, radius, kind,
 /// style/border/glyphs, fill color, border/atlas/band slots, main clip rect, texture/ink). Used by `Damage::changed`
-/// when `seg != seg_old` for `having()` pre-filtering, `unmatched()`'s `most_edits` check, and `match_between()`
-/// pairing; instances whose mutation is confined to tail slots `24..59` pair through Myers instead of dropping as
+/// when `seg != seg_old` for `having()` pre-filtering, `common_sorted()`'s `most_edits` check, and
+/// `match_between_checked()` pairing; instances whose mutation is confined to tail slots `24..59` pair through Myers
 /// unmatched, and every matched pair `(ko, kn)` is still unconditionally verified across all 60 slots (and band
 /// pieces) by `same_diff(ko, kn)` so damage coverage stays sound.
 fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
@@ -1472,8 +1472,9 @@ fn having(h : FixedArray[Int64], sorted : FixedArray[Int64]) -> Array[Int] {
 
 ///|
 /// Two runs of instances, by their hashes `ha` and `hb` (inst_hash), matched in order where they are equal, the fewest
-/// left over (Myers's O(ND) diff), assuming the caller already proved `unmatched(ha, hb) <= most_edits`: each pair
-/// (place in `ha`, place in `hb`), one of them -1 where the other has no match. None past `most_edits`.
+/// left over (Myers's O(ND) diff), assuming the caller already proved via `common_sorted(sa, sb)` that the unmatched
+/// edit lower bound is `<= most_edits`: each pair (place in `ha`, place in `hb`), one of them -1 where the other has
+/// no match. None past `most_edits`.
 fn match_between_checked(ha : FixedArray[Int64], hb : FixedArray[Int64]) -> Array[(Int, Int)]? {
   let n = ha.length()
   let m = hb.length()

@@ -40,7 +40,6 @@ priv struct PillMorphState {
   /// The opening frame at dismissal, as fractions of the local menu bounds.
   close_from : Ref[(Double, Double, Double, Double)]
   /// Single-slot pure memoization of `pill_morph_eval` so the ~8 per-frame property closures share one evaluation.
-  mut eval_valid : Bool
   mut eval_px : Double
   mut eval_py : Double
   mut eval_w : Double
@@ -65,7 +64,7 @@ fn pill_morph_eval(
   t : Double,
 ) -> @glass.LiquidMorphFrame {
   let cf = if closing { pm.close_from.val } else { (0.0, 0.0, 1.0, 1.0) }
-  if pm.eval_valid &&
+  if pm.eval_frame is Some(cached) &&
     pm.eval_closing == closing &&
     pm.eval_t == t &&
     pm.eval_px == px_win &&
@@ -73,10 +72,7 @@ fn pill_morph_eval(
     pm.eval_w == menu_w &&
     pm.eval_h == menu_h &&
     (!closing || pm.eval_cf == cf) {
-    match pm.eval_frame {
-      Some(cached) => return cached
-      None => ()
-    }
+    return cached
   }
   let horizontal_side = pm.side is (Left | Right)
   let vertical = pm.direction == Vertical
@@ -117,7 +113,6 @@ fn pill_morph_eval(
   } else {
     { ..frame, mx: x + frame.mx, my: y + frame.my }
   }
-  pm.eval_valid = true
   pm.eval_px = px_win
   pm.eval_py = py_win
   pm.eval_w = menu_w
@@ -316,7 +311,6 @@ pub fn anchored_popover_bridge(
         shell_ref,
         last_shell_bounds,
         close_from: Ref((0.0, 0.0, 1.0, 1.0)),
-        eval_valid: false,
         eval_px: 0.0,
         eval_py: 0.0,
         eval_w: 0.0,

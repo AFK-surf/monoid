@@ -30,6 +30,7 @@ test "perf92: merge_liquid_layers bounded [lo..<hi] preserves untouched prefix/s
       c.inst[k * inst_size + 15] = if k == 12 { 0.9 } else { 0.5 }
     }
   }
+  let saved_ride_spans = ride_spans.copy()
   ride_spans.clear()
   ride_spans.push(3) // untouched prefix (< lo)
   ride_spans.push(15) // inside [lo ..< hi], moves before merged cluster
@@ -73,6 +74,11 @@ test "perf92: merge_liquid_layers bounded [lo..<hi] preserves untouched prefix/s
     break_gap: 32.0,
   }
   c.merge_liquid_layers(0, [s0, s1])
+  let remapped_ride_spans = ride_spans.copy()
+  ride_spans.clear()
+  for v in saved_ride_spans {
+    ride_spans.push(v)
+  }
   // Prefix [0..12) and suffix [19..29) must remain strictly untouched in-place.
   for k in 0..<12 {
     assert_eq(c.inst[k * inst_size + 12], k.to_double())
@@ -91,6 +97,5 @@ test "perf92: merge_liquid_layers bounded [lo..<hi] preserves untouched prefix/s
   assert_true(c.inst[15 * inst_size + 20] < 0.0)
   assert_eq(c.inst[15 * inst_size + 20], c.inst[16 * inst_size + 20])
   // `ride_spans` remapped accurately across prefix, interior, and suffix.
-  assert_eq(ride_spans, [3, 12, 24])
-  ride_spans.clear()
+  assert_eq(remapped_ride_spans, [3, 12, 24])
 }
