@@ -1386,17 +1386,18 @@ function unpack(tgz: string, part: string, target: Target, k: string, from: stri
 }
 
 /// How long a download may go with nothing coming (no connection, no answer, no byte) before it is given up on and the
-/// next place asked. The CI Macs' route to the store stalls now and then, and a stall waited out to the download's
+/// next place asked (retried later only if every fallback misses). The CI Macs' route to the store stalls now and then, and a stall waited out to the download's
 /// 300 s cut the stable release's jobs at their limit (43458373814, 43460534865, 2026-11-13: four stalls of 177-303 s
 /// in one night, the same part from GitHub's release in 4 s); a part sent at all comes far faster than this.
-const STALLED_MS = Number(process.env.STILLFAIL_NATIVE_STALLED_MS ?? 15_000);
+const STALLED_MS = (() => { const n = Number(process.env.STILLFAIL_NATIVE_STALLED_MS); return Number.isFinite(n) && n > 0 ? n : 15_000; })();
 /// A download still coming slower than this after SLOW_AFTER_MS is given up on as a stall is, and the next place asked.
 /// The CI Mac's direct route to the store (STILLFAIL_DIRECT_DNS) trickled for 300 s and broke off, part after part, while
 /// the usual route sent the same part in 20 s (mini1, Publish stable 43616763857, 2026-11-15: four attempts of the
 /// station job, each cut at its 10 minutes by one such part); every part is at most tens of MB.
 const SLOW_AFTER_MS = 20_000;
 const SLOWEST_BYTES_PER_S = 200_000;
-/// A download given up on as stalled or too slow (STALLED_MS, SLOWEST_BYTES_PER_S): the next place is asked, not this.
+/// A download given up on as stalled or too slow (STALLED_MS, SLOWEST_BYTES_PER_S): the next place is asked first, and
+/// stalled places are retried only if every fallback misses.
 class Stalled extends Error {}
 const stalledOut = (e: unknown) => e instanceof Stalled || (e as Error | undefined)?.name === "TimeoutError";
 /// A place that answered 5xx or 429, or whose connection or stream broke off (not a stall), is asked again, ATTEMPTS
@@ -1617,9 +1618,10 @@ async function download(part: string, target: Target, k: string): Promise<string
   }
   // If every fallback missed (e.g. Mac natives live only in the store and the GitHub release answers 404), retry any
   // place that stalled on the first pass up to ATTEMPTS tries in all rather than declaring the part unbuilt after one
-  // transient stall (station-host-macos 46858444575).
+  // transient stall (station-host-macos 46858444575). Prefer non-direct routes before STILLFAIL_DIRECT_DNS.
   if (!bytes && stalledPlaces.length > 0) {
-    retryStalled: for (const [at, direct, used] of stalledPlaces) {
+    const ordered = [...stalledPlaces.filter(([, d]) => !d), ...stalledPlaces.filter(([, d]) => d)];
+    retryStalled: for (const [at, direct, used] of ordered) {
       for (let n = used + 1; n <= ATTEMPTS; n++) {
         await pause(RETRY_MS * (n - 1));
         const tried = await once(at, direct);

@@ -121,7 +121,10 @@ jobs:
       - name: Install the native station shell for SessionsApp
         env:
           GH_TOKEN: ${{ github.token }}
-        run: echo "LIBRARY_PATH=$(node scripts/native.ts fetch shell-station linux-x64)" >> "$GITHUB_ENV"
+        run: |
+          set -euo pipefail
+          SHELL_DIR="$(node scripts/native.ts fetch shell-station linux-x64)"
+          echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
       - name: Check, test and build the Linux host
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
