@@ -183,7 +183,7 @@ fn ClientCore::read_drive_transfers(self : ClientCore, st : String) -> Unit {
       }
       StationGot::NotAnswered(_) => ()
     }
-  })
+  }, on_drop=fn() -> Unit { order.pending.remove(version) })
   if !sent {
     order.pending.remove(version)
   }

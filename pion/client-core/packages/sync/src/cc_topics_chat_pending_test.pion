@@ -106,3 +106,26 @@ test "chat topic of a new: chat its station refused: failed, what waited shown f
     _ => ()
   }
 }
+
+test "chat topic of a new: chat asked for on another station: no such chat there" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = BodyStation::new()
+  let core = st_core(rt, sim_db, st, "acct-pending-other")
+  let station = OPS_WS + "/st1"
+  let key = cw_key_of(cw_now(core, 1, "chat.create", "{\"station\":\"" + station + "\",\"runtime\":\"codex\"}"))
+  let _ = rt.run_ready()
+  let _ = st_send(core, 2, station, key, "only-here")
+  match cp_sub(core, 10, OPS_WS + "/st2", key) {
+    protocol::CoreEvent::Err(_, e) => st_must(e.code == "http_404", "no_chat: " + e.code)
+    protocol::CoreEvent::Value(_, v, _) => panic("shown on another station: " + base_codec::json_stringify(v))
+    _ => ()
+  }
+  // made: still no chat of the other station's
+  st.answer(rt, 200, "{\"key\":\"s-other\",\"thread\":{\"id\":9}}")
+  match cp_sub(core, 11, OPS_WS + "/st2", key) {
+    protocol::CoreEvent::Err(_, e) => st_must(e.code == "http_404", "no_chat once made: " + e.code)
+    protocol::CoreEvent::Value(_, v, _) => panic("made chat bound to another station: " + base_codec::json_stringify(v))
+    _ => ()
+  }
+}

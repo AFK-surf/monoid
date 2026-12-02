@@ -35,8 +35,15 @@ fn ClientCore::station_read_open(self : ClientCore, st : String) -> Bool {
 /// One GET of station `st` for a topic. Sent only where the station may be read now (`station_read_open`) and its
 /// transport mounted (false returned, nothing sent, `k` never called, otherwise). `k` is
 /// called only while the account, the station's readability and its workspace's `authGen` are what they were as it
-/// was asked: an answer arriving after any of them changed is dropped.
-fn ClientCore::station_get_k(self : ClientCore, st : String, path : String, label : String, k : (StationGot) -> Unit) -> Bool {
+/// was asked: an answer arriving after any of them changed is dropped (`on_drop` called then).
+fn ClientCore::station_get_k(
+  self : ClientCore,
+  st : String,
+  path : String,
+  label : String,
+  k : (StationGot) -> Unit,
+  on_drop : () -> Unit = fn() -> Unit { () },
+) -> Bool {
   if !self.station_read_open(st) {
     return false
   }
@@ -71,6 +78,8 @@ fn ClientCore::station_get_k(self : ClientCore, st : String, path : String, labe
           effect::Exit::Failed(e) => k(StationGot::NotAnswered(effect_error_text(e)))
           effect::Exit::Interrupted => k(StationGot::NotAnswered("interrupted"))
         }
+      } else {
+        on_drop()
       }
       fk(effect::Exit::Succeeded(()))
     })

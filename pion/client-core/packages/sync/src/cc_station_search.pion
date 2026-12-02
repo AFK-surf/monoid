@@ -21,6 +21,8 @@ struct SearchHeld {
   mut refused : Option[(Int, protocol::CoreError)]
   /// The ask on its way (its number), 0 where none is.
   mut asking : Int64
+  /// The `authGen` of its station's workspace what it holds was asked in.
+  mut gen : Int
 }
 
 /// The searches of every station held while shown (`link.memory`, `link.errors`, `#searches`, `#searchTimers`).
@@ -75,10 +77,18 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
   let h = match self.station_searches.held.get(key) {
     Some(h) => h
     None => {
-      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L }
+      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L, gen: self.station_gen(st) }
       self.station_searches.held.set(key, h)
       h
     }
+  }
+  // (what was found or refused in an authorization before this one is none, and asked anew)
+  let gen = self.station_gen(st)
+  if h.gen != gen {
+    h.found = None
+    h.refused = None
+    h.asking = 0L
+    h.gen = gen
   }
   match h.refused {
     // (a station from before search refuses it as it is: not asked again while shown)
@@ -117,7 +127,7 @@ fn ClientCore::search_ask(self : ClientCore, key : String, n : Int64, again : Bo
   }
   let sent = self.station_get_k(h.station, station_search_path(h.topic, again), "search", fn(got : StationGot) -> Unit {
     match self.station_searches.held.get(key) {
-      Some(now) => if now.asking == n && self.topic_held_now(key) {
+      Some(now) => if now.asking == n && now.gen == self.station_gen(now.station) && self.topic_held_now(key) {
         now.asking = 0L
         match got {
           StationGot::Answered(status, said) =>
@@ -161,6 +171,8 @@ fn ClientCore::evaluate_station_search_topic(self : ClientCore, id : Int64, topi
     return Some(protocol::CoreEvent::Waiting(id))
   }
   match self.station_searches.held.get(protocol::topic_key(topic)) {
+    // (nothing of an authorization before this one)
+    Some(h) if h.gen != self.station_gen(st) => Some(protocol::CoreEvent::Waiting(id))
     Some(h) =>
     match (h.found, h.refused) {
       (_, Some((_, e))) => Some(protocol::CoreEvent::Err(id, e))

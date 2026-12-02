@@ -17,17 +17,21 @@ struct DriveFolders {
   refused : Map[String, protocol::CoreError]
   /// The `authGen` of its station's workspace each was read (or refused) in.
   gens : Map[String, Int]
+  /// The latest read of each (its number): an older one answering after it is dropped.
+  seqs : Map[String, Int64]
+  mut next : Int64
   order : Array[String]
 }
 
 fn DriveFolders::new() -> DriveFolders {
-  DriveFolders::{ held: Map::new(), refused: Map::new(), gens: Map::new(), order: [] }
+  DriveFolders::{ held: Map::new(), refused: Map::new(), gens: Map::new(), seqs: Map::new(), next: 0L, order: [] }
 }
 
 fn DriveFolders::clear(self : DriveFolders) -> Unit {
   self.held.clear()
   self.refused.clear()
   self.gens.clear()
+  self.seqs.clear()
   self.order.clear()
 }
 
@@ -59,7 +63,14 @@ fn ClientCore::drive_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   let st = topic_text(topic, "station")
   let key = protocol::topic_key(topic)
   let path = "/drive/list?root=" + encode_uri_component(topic_text(topic, "root")) + "&path=" + encode_uri_component(topic_text(topic, "path"))
+  self.drive_folders.next += 1L
+  let seq = self.drive_folders.next
+  self.drive_folders.seqs.set(key, seq)
   let _ = self.station_get_k(st, path, "drive", fn(got : StationGot) -> Unit {
+    // (a newer read of it out or answered: this one's answer is not what it is now)
+    if self.drive_folders.seqs.get(key) != Some(seq) {
+      return
+    }
     let gen = self.station_gen(st)
     // (what was held in an authorization before this one is none)
     if self.drive_folders.gens.get(key) != Some(gen) {

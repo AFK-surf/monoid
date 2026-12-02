@@ -130,3 +130,61 @@ test "station reads: nothing of an earlier authorization shown, nothing told whi
   let after = sr_sub(core, 7, "driveTransfers", sr_ws_more())
   sr_must(!after.contains("told-meanwhile") && after.contains("\"loaded\":true"), "dropped: " + after)
 }
+
+test "station reads: a search of an authorization before shows nothing and is asked anew, a refusal of it too" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  let _ = sr_sub(core, 1, "stationSearch", sr_station_more() + ",\"q\":\"a\"")
+  let _ = sr_sub(core, 2, "stationSearch", sr_station_more() + ",\"q\":\"b\"")
+  rt.advance(200)
+  sr_must(sr_count(st, "GET /search?q=a") == 1 && sr_count(st, "GET /search?q=b") == 1, "both asked: " + st.seen.join(" | "))
+  sr_answer(st, "GET /search?q=a", 200, "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"chat\":\"old-secret\"}]}]}")
+  sr_answer(st, "GET /search?q=b", 403, "{\"code\":\"forbidden\",\"error\":\"no\"}")
+  let _ = rt.run_ready()
+  sr_must(sr_sub(core, 3, "stationSearch", sr_station_more() + ",\"q\":\"a\"").contains("old-secret"), "found under this authorization")
+  // the authorization moves: what was found is none, and each is asked anew, the refused one too
+  let _ = ops_frames(core)
+  let _ = core.auth.bump_workspace(OPS_WS)
+  let _ = rt.run_ready()
+  let after = sr_frames_text(core)
+  sr_must(!after.contains("old-secret"), "nothing of before pushed: " + after)
+  let now = sr_sub(core, 4, "stationSearch", sr_station_more() + ",\"q\":\"a\"")
+  sr_must(!now.contains("old-secret") && now.contains("\"waiting\":true"), "nothing of before shown: " + now)
+  rt.advance(200)
+  sr_must(sr_count(st, "GET /search?q=a") >= 2 && sr_count(st, "GET /search?q=b") == 2, "asked anew: " + st.seen.join(" | "))
+  sr_answer(st, "GET /search?q=b", 200, "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"chat\":\"now-allowed\"}]}]}")
+  let _ = rt.run_ready()
+  sr_must(sr_sub(core, 5, "stationSearch", sr_station_more() + ",\"q\":\"b\"").contains("now-allowed"), "the refusal of before not kept")
+}
+
+test "station reads: an older read of a folder answering after a newer one is dropped; a dropped transfers read leaves nothing waiting" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  dt_put_workspace(core)
+  let station = OPS_WS + "/st1"
+  let _ = sr_sub(core, 1, "drive", sr_drive_more())
+  let _ = sr_sub(core, 2, "drive", sr_drive_more())
+  let _ = rt.run_ready()
+  sr_must(sr_count(st, "GET /drive/list") == 2, "two reads")
+  // the newer answers first, the older after it
+  sr_answer(st, "GET /drive/list", 200, "{\"path\":\"\",\"entries\":[{\"name\":\"newer.md\",\"dir\":false,\"size\":1,\"mtime\":0}]}")
+  sr_answer(st, "GET /drive/list", 200, "{\"path\":\"\",\"entries\":[{\"name\":\"older.md\",\"dir\":false,\"size\":1,\"mtime\":0}]}")
+  let _ = rt.run_ready()
+  let shown = sr_sub(core, 3, "drive", sr_drive_more())
+  sr_must(shown.contains("newer.md") && !shown.contains("older.md"), "the newer kept: " + shown)
+  // a transfers read whose answer is dropped (the station no longer readable) leaves nothing waiting on it
+  let _ = sr_sub(core, 4, "driveTransfers", sr_ws_more())
+  let _ = rt.run_ready()
+  let gen = core.auth.workspace_auth_gen(OPS_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen, 2L)
+  sr_answer(st, "GET /drive/transfers", 200, "{\"transfers\":[{\"id\":\"t\",\"createdAt\":1}]}")
+  let _ = rt.run_ready()
+  match core.drive_transfers.reads.get(station) {
+    Some(r) => sr_must(r.pending.length() == 0, "nothing left waiting: " + r.pending.length().to_string())
+    None => panic("read")
+  }
+}

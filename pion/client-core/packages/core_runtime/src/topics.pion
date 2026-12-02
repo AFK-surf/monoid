@@ -442,8 +442,14 @@ fn evaluate_pending_chat_topic(sess : RuntimeSession, id : Int64, topic : protoc
     return Some(protocol::CoreEvent::Waiting(id))
   }
   let lang = sess_lang(sess)
+  // (one asked for on another station is no chat of this one's)
   let op = match sess.core.local_outbox.pending_of(key) {
-    Some(o) => o
+    Some(o) =>
+    if sess.core.membership.canonicalize(o.station, fallback_ws=sess.core.workspace) == sess.core.membership.canonicalize(st, fallback_ws=sess.core.workspace) {
+      o
+    } else {
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(lang, "core-views.error.no_chat") }))
+    }
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(lang, "core-views.error.no_chat") }))
   }
   let compact = match topic.param("compact") {

@@ -15,7 +15,7 @@ test "runtime: drain refreshes a new: chat's page as it is asked for, a message 
   let sess = signed_in_session(h)
   read_me(h, sess)
   answer_me(h, [IT_WS1])
-  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
   dc_must(sess.live_sync_enabled, "live sync started")
   let station = IT_WS1 + "/" + IT_ST1
   let key = "new:it-drain"
@@ -28,6 +28,9 @@ test "runtime: drain refreshes a new: chat's page as it is asked for, a message 
     Err(e) => panic("asked: " + e)
   }
   let _ = drain_and_emit(sess)
+  // the same key on another station of the workspace: no such chat there
+  send(h, sess, "{\"id\":31,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + IT_WS1 + "/" + IT_ST2 + "\",\"session\":\"" + key + "\"}}")
+  dc_must(emitted("\"id\":31,\"error\"") == 1 && emitted("\"id\":31,\"value\"") == 0, "another station's: " + emitted_text())
   dc_must(emitted("\"id\":30,\"value\"") >= 1 && emitted("\"pending\":true") >= 1, "shown as asked for: " + emitted_text())
   // a message queued to it: its page's outbox
   match sess.core.local_outbox.pending_queue(key, base_codec::json_obj([("idem", base_codec::json_str("m-1")), ("text", base_codec::json_str("hello-queued"))]), 2L) {
