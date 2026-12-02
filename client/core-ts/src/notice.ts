@@ -419,7 +419,7 @@ const ACCOUNT_CAP_NOTICES: { match: RegExp; lang: Lang; protection: boolean }[] 
   { match: /^(?:⏳\s*)?(?:대기 중|대기열 등록됨): (?:사용 가능한 )?계정 “(.+)”이\(가\) 신규 계정 보호 (?:중|기간)\((\d+)\/(\d+)(?:개 세션 실행 중)?\)/u, lang: "ko", protection: true },
 ];
 
-function accountCapNoticeOf(words: string): { words: string; short: string; lines: string[] } | null {
+export function accountCapNoticeOf(words: string): { words: string; short: string; lines: string[] } | null {
   for (const entry of ACCOUNT_CAP_NOTICES) {
     const m = entry.match.exec(words);
     if (m === null) continue;

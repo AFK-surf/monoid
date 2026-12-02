@@ -3635,8 +3635,9 @@ export class Views implements Owner {
     const origin = originOf(row.connect, row.origin);
     if (origin !== null) Object.assign(row, origin);
     if (isObject(row.last)) {
-      const text = format.cleanText(format.plainText(str(row.last.text) ?? ""));
-      row.last.preview = text === "" ? t("core-views.file") : text;
+      const said = str(row.last.text) ?? "";
+      const text = format.cleanText(format.plainText(said));
+      row.last.preview = text === "" ? t("core-views.file") : present.lastLine(text, said, agents);
     }
     Object.assign(row, present.rowPeople(row, me, slackUsers, members_));
     const by = present.lastBy(row, me, slackUsers, members_);
@@ -3714,11 +3715,12 @@ export class Views implements Owner {
     // Its last line: what it draws of it (RowMessage) and no more.
     const last = raw.last;
     if (isObject(last)) {
-      const text = format.cleanText(format.plainText(str(last.text) ?? ""));
+      const said = str(last.text) ?? "";
+      const text = format.cleanText(format.plainText(said));
       const made: J = {};
       if (last.seq !== undefined) made.seq = last.seq;
       made.by = { mine: present.lastByMine(raw, me, slackUsers) };
-      made.preview = text === "" ? t("core-views.file") : text;
+      made.preview = text === "" ? t("core-views.file") : present.lastLine(text, said, agents);
       row.last = made;
     } else if (last !== undefined) row.last = last;
     // Its people as its pictures draw them (RowPerson, RowCreator).

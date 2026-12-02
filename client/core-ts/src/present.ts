@@ -25,6 +25,7 @@ import { GROUPS as PROFILE_GROUPS, group as profileGroup, groupTitle as profileG
 import { codexQuotaFailure } from "./codex-quota.ts";
 import { linkShown, peekShown } from "./peek-pictures.ts";
 import { isStationAuthor } from "./titles.ts";
+import { accountCapNoticeOf } from "./notice.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -813,6 +814,18 @@ export function listedAgent(s: J): J {
 }
 
 /// Whether the viewer said a row's last thing: lastBy's `mine`, all a chat list's row says of who said it (LastBy).
+/// A row's last message as its line says it (`text`: its words, plain; `raw`: as the station sent them). still.fail's
+/// notice that the chat waits for its account's concurrency limit stands only while one of its agents is still queued,
+/// and is said then as the chat shows it (notice.ts accountCapNoticeOf). The station posts nothing when the wait ends:
+/// once none is queued (started, stopped), the line says where its agents stand instead of a wait that is over.
+export function lastLine(text: string, raw: string, agents: J[]): string {
+  const cap = accountCapNoticeOf(raw.replace(/^\s+/u, ""));
+  if (cap === null) return text;
+  const statuses = agents.map(shownStatus);
+  if (statuses.includes("queued")) return cap.words;
+  return format.statusText(statuses.includes("running") ? "running" : statuses[0] ?? "idle")[0];
+}
+
 export function lastByMine(row: J, me: J, slackUsers: string[]): boolean | null {
   const last = get(row, "last");
   if (!isObject(last)) return null;

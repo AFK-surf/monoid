@@ -1321,3 +1321,18 @@ test("present.connect distinguishes Comma for Teams and personal Comma in both z
   assert.equal(unknown.name, "Comma");
   assert.equal(unknown.placeText, "salix.comma.surf");
 });
+
+test("a row's last line drops the account-cap queue notice once its agent is no longer queued", () => {
+  const raw = "⏳ 排队中：账号「alice@example.com」处于新号保护期（8/8），有空位后自动启动。回复或点重试可插队，也可在账号设置关闭保护";
+  const legacy = "⏳ 已进入排队：当前可用账号「alice@example.com」处于新号保护期（8/8 个运行中会话）。为避免新接入的订阅账号初期高并发触发风控或封号，系统默认限制并发，有空位后将自动启动。";
+  const queued = { lastTurn: { outcome: "failed", detail: "other: session_cap", endedAt: 1 } };
+  const running = { process: "running", lastTurn: { endedAt: null, outcome: null } };
+  const stopped = { lastTurn: { outcome: "aborted", endedAt: 2 } };
+  assert.equal(p.lastLine(raw, raw, [queued]), "⏳ 排队中 · 「alice@example.com」新号保护（8/8）");
+  assert.equal(p.lastLine(legacy, legacy, [queued]), "⏳ 排队中 · 「alice@example.com」新号保护（8/8）");
+  assert.equal(p.lastLine(raw, raw, [running]), format.statusText("running")[0]);
+  assert.equal(p.lastLine(legacy, legacy, [running]), format.statusText("running")[0]);
+  assert.equal(p.lastLine(raw, raw, [stopped]), format.statusText("aborted")[0]);
+  // (any other last line stays as it was said)
+  assert.equal(p.lastLine("好的，开始处理", "好的，开始处理", [running]), "好的，开始处理");
+});
