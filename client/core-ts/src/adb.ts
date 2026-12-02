@@ -1198,7 +1198,7 @@ export class Adb {
 
   /// (`at`: as that station is reached, read of it alone)
   #readPersonal(sub: string, at?: string): void {
-    this.#env.runner.fork(Effect.ensuring(Effect.ignore(this.#env.personal.refresh(sub, at), { log: "Unhandled", message: "personal lock read" }), Effect.sync(() => {
+    this.#env.runner.fork(Effect.ensuring(Effect.ignore(this.#env.personal.refresh(sub, at, undefined, true), { log: "Unhandled", message: "personal lock read" }), Effect.sync(() => {
       this.#recheck();
       this.#sync();
     })));

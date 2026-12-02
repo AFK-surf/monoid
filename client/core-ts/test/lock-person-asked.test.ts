@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Deferred, Effect } from "effect";
 import type { Inner } from "../src/core.ts";
+import { CoreError } from "../src/error.ts";
 import { Runner } from "../src/runtime.ts";
 import { StationAddr } from "../src/station/addr.ts";
 import { Requests } from "../src/station/requests.ts";
@@ -116,6 +117,8 @@ test("a read asked with the tag of what the station said last: unchanged, the an
   let body = '{"chains":[]}';
   const asked: [string, string][][] = [];
   const requests = new Requests(core, taggingWire(() => body, asked));
+  let answered = 0;
+  requests.onAnswered = () => void answered++;
   const at = StationAddr.parse(`ws/${S1}`);
   try {
     let tag: string | null = null;
@@ -128,11 +131,108 @@ test("a read asked with the tag of what the station said last: unchanged, the an
     const same = await runner.run(requests.call(at, "GET", "/lock/person", null, { quiet: true, held, tagged: (t) => void (again = t) }));
     assert.equal(asked[1]!.find(([k]) => k === "if-none-match")?.[1], tag, "asked with the tag held");
     assert.equal(same, first, "unchanged (304): the answer held");
+    assert.equal(answered, 2, "a 304 is the station answering too (its link counted as there)");
     assert.equal(again, tag);
     body = '{"chains":[{"genesis":"g"}]}';
     const changed = await runner.run(requests.call(at, "GET", "/lock/person", null, { quiet: true, held, tagged: (t) => void (again = t) }));
     assert.deepEqual(changed, { chains: [{ genesis: "g" }] });
     assert.notEqual(again, tag, "the new tag told");
+  } finally {
+    runner.shutdown();
+  }
+});
+
+test("a read out longer than a later one keeps not the tag it lands with: the next read sends the later one's", async () => {
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  const at = Math.floor(host.nowMs() / 1000);
+  const sent: { held: { tag: string } | null; release: Deferred.Deferred<void>; tag: string }[] = [];
+  const inner = {
+    host,
+    runner,
+    workspaces: { owned: () => [["ws", SUB]], owner: () => null },
+    provider: { kind: "stillfail" },
+    data: { shared: () => ({ stations: [{ id: S1, last_seen: at - 60 }] }), record: () => null, put: () => undefined },
+    stations: {
+      requests: {
+        call: (_to: StationAddr, _method: string, _path: string, _body: unknown, options: { held?: { tag: string } | null; tagged?: (t: string | null) => void } = {}) => {
+          const release = Deferred.makeUnsafe<void>();
+          const s = { held: options.held ?? null, release, tag: `"t${sent.length + 1}"` };
+          sent.push(s);
+          return Effect.andThen(Deferred.await(release), Effect.sync(() => (options.tagged?.(s.tag), { chains: [] })));
+        },
+      },
+    },
+  } as unknown as Inner;
+  const env = personalStations(inner);
+  try {
+    runner.fork(env.read(SUB));
+    await host.time.pass(10);
+    // (out past OTHERS_MS: the next goes without it)
+    runner.fork(env.read(SUB));
+    await host.time.pass(2_100);
+    assert.equal(sent.length, 2);
+    await runner.run(Deferred.succeed(sent[1]!.release, undefined));
+    await host.time.pass(10);
+    // The first lands now, older than the second.
+    await runner.run(Deferred.succeed(sent[0]!.release, undefined));
+    await host.time.pass(10);
+    runner.fork(env.read(SUB));
+    await host.time.pass(10);
+    assert.equal(sent.length, 3);
+    assert.equal(sent[2]!.held?.tag, '"t2"', "asked with the tag of the later answer");
+    await runner.run(Deferred.succeed(sent[2]!.release, undefined));
+    await host.time.pass(10);
+  } finally {
+    runner.shutdown();
+  }
+});
+
+test("a read as the stations are first reached takes the answer of one out; where that one fails, it asks anew", async () => {
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  const at = Math.floor(host.nowMs() / 1000);
+  const sent: { release: Deferred.Deferred<void>; fail: boolean }[] = [];
+  const inner = {
+    host,
+    runner,
+    workspaces: { owned: () => [["ws", SUB]], owner: () => null },
+    provider: { kind: "stillfail" },
+    data: { shared: () => ({ stations: [{ id: S1, last_seen: at - 60 }] }), record: () => null, put: () => undefined },
+    stations: {
+      requests: {
+        call: () => {
+          const s = { release: Deferred.makeUnsafe<void>(), fail: false };
+          sent.push(s);
+          return Effect.andThen(Deferred.await(s.release), Effect.suspend(() => (s.fail ? Effect.fail(new CoreError("station_offline", "link gone")) : Effect.succeed({ chains: [] }))));
+        },
+      },
+    },
+  } as unknown as Inner;
+  const env = personalStations(inner);
+  const answers: unknown[] = [];
+  try {
+    runner.fork(env.read(SUB));
+    await host.time.pass(10);
+    runner.fork(Effect.map(env.read(SUB, undefined, true), (r) => void answers.push(r)));
+    await host.time.pass(10);
+    assert.equal(sent.length, 1, "joined the one out");
+    await runner.run(Deferred.succeed(sent[0]!.release, undefined));
+    await host.time.pass(10);
+    assert.equal(answers.length, 1, "answered with it");
+    // One out that fails (its link gone): the read that joined it asks anew.
+    runner.fork(env.read(SUB));
+    await host.time.pass(10);
+    runner.fork(Effect.map(env.read(SUB, undefined, true), (r) => void answers.push(r)));
+    await host.time.pass(10);
+    assert.equal(sent.length, 2);
+    sent[1]!.fail = true;
+    await runner.run(Deferred.succeed(sent[1]!.release, undefined));
+    await host.time.pass(10);
+    assert.equal(sent.length, 3, "asked anew");
+    await runner.run(Deferred.succeed(sent[2]!.release, undefined));
+    await host.time.pass(10);
+    assert.equal(answers.length, 2);
   } finally {
     runner.shutdown();
   }

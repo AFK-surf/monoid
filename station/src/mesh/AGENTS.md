@@ -20,7 +20,7 @@
 
 ## Lock routes on the wire
 
-- `/lock*`, `/ways` and `/station-mark(s)` answers go through `serve.ts` `sentOf` like every other admin answer: compressed for a client that asks so, as they were for one that does not. Devices read them at every reconnect.
+- On the Node station, `/lock*`, `/ways` and `/station-mark(s)` answers go through `serve.ts` `sentOf` like every other admin answer: compressed for a client that asks so, as they were for one that does not. Devices read them at every reconnect. The Pion whole station's admin door compresses no answer yet.
 - `GET /lock/person` carries an `ETag` and answers `304` with no body to a matching `If-None-Match` (Node `serve.ts` `tagged`, Pion `whole_daemon_lock_http.pion` `lock_http_tagged`). A device that sends none is answered whole.
 - `seen-devices.json` keeps one row a device by `(workspace, sub, base)`, by endpoint only for a client that says no base key, and merges a file's older per-endpoint rows on load (Node `seen-devices.ts`, Pion `seen_devices.pion`): an app's endpoint changes at every start.
 

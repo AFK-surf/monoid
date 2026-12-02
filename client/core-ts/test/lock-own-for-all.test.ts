@@ -109,14 +109,14 @@ const chainOf = (signers: string[], signed: string[], ids: string[] = [], keys: 
 /// workspaces (ws, w2) are read, as they are before it returns: read, this device does its part, and is not to say its
 /// key before a test has put what it puts. The stations answer as `st.answered` says, not at first.
 type Prepare = (at: { A: Key; put: (by: Key, kind: string, body: unknown, ws?: string) => void; cloud: { devices: Map<string, Record<string, unknown>[]> } }) => void;
-async function first(locks?: (me: Key, keys: unknown) => Record<string, Entry>, prepare?: Prepare) {
+async function first(locks?: (me: Key, keys: unknown) => Record<string, Entry>, prepare?: Prepare, station?: string) {
   const g = grant();
   let signer!: Signer;
   const r = await rig((me) => {
     signer = me;
     const key: Key = { id: me.id, signBytes: (b) => me.signBytes(b) };
     return locks ? locks(key, g.keys) : { ws: genesis("ws", me, true, [], g.keys, ME) };
-  });
+  }, undefined, station);
   const inner = r.core.inner;
   const st = stations(false);
   const pc = personCloud();
@@ -309,6 +309,50 @@ test("the one to begin waits while a device of theirs that came lately has not s
     assert.equal(s.personal.standing(SUB), "none");
     assert.equal(s.personal.mayBeginQuietly(SUB), false, "its key made, as it said it");
     assert.equal(s.r.host.secureAsked.length, s.asked);
+  }
+});
+
+// Held back by a device that came lately and never says its key, the one to begin is not held back for good: once the
+// stations list it no more (SEEN_SECS after it last came), its next try reads them anew and begins, nothing else having
+// changed (views/lock.ts `ownLockOnce`: a wait on the devices that came is not kept as tried, `readSeen`).
+test("the one to begin, held back by a device that came lately and says no key, begins once the stations list it as come no more", async () => {
+  const kB = wsKey(2), kC = wsKey(3);
+  const seenRow = (base: string) => ({ sub: SUB, email: "a@x.com", device: base, base, kind: "app", label: "x", first_seen: 1, last_seen: 1 });
+  const B = idOf("b"), C = idOf("c");
+  const ST = "5a".repeat(32);
+  const s = await first(undefined, ({ A, put, cloud }) => {
+    put(A, "device", app(B, "b", kB));
+    put(A, "device", app(C, "c", kC));
+    put(kC, "device", app(C, "c", kC, { person_key: keyOf("c") }));
+    cloud.devices.set("ws", [seenRow(B), seenRow(C)]);
+  }, ST);
+  // (the workspace's station: the devices that came to it, as it lists them; nothing else of it reached)
+  let came = [seenRow(B), seenRow(C)];
+  let devicesAsked = 0;
+  const call = s.inner.stations.requests.call.bind(s.inner.stations.requests);
+  s.inner.stations.requests.call = ((addr: StationAddr, method: string, path: string, ...rest: unknown[]) =>
+    addr.station === ST && method === "GET" && path === "/lock/devices" ? (devicesAsked++, Effect.succeed({ devices: came })) : (call as (...x: unknown[]) => Effect.Effect<unknown, CoreError>)(addr, method, path, ...rest)) as typeof s.inner.stations.requests.call;
+  const c = device("c", s.pc, s.st);
+  try {
+    await c.runner.run(c.lock.makeKey());
+    await s.go();
+    await s.r.host.time.pass(2_000);
+    assert.equal(s.st.kept.size, 0, "not begun while B, come lately, has not said its key");
+    assert.equal(s.personal.standing(SUB), "none");
+    assert.ok(devicesAsked > 0, "the station's devices read as it decides");
+    // Tried again, nothing changed: still held back.
+    await s.run(ownLockFor(s.inner, "ws"));
+    await s.r.host.time.pass(2_000);
+    assert.equal(s.st.kept.size, 0, "still not begun");
+    // B not come for SEEN_SECS: the station lists it no more. Nothing else changes; the next try begins.
+    came = [seenRow(C)];
+    await s.run(ownLockFor(s.inner, "ws"));
+    await s.until(() => s.standing().devices.get(ME)?.said != null, "begun, and its key said");
+    assert.equal(s.personal.standing(SUB), "member");
+    assert.deepEqual(idsOn(s.personal.entries(SUB)), [ME, c.id].sort(), "B, with no key said, not on it");
+    assert.equal(s.r.host.secureAsked.length, s.asked);
+  } finally {
+    c.runner.shutdown();
   }
 });
 

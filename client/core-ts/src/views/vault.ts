@@ -5347,7 +5347,7 @@ export class Vaults {
       const clock = clockOf(inner);
 
       // (and, beside them, the devices that came to the stations lately: `readSeen`, read as the preview is asked)
-      const [results] = yield* Effect.all([
+      const [results, seenNow] = yield* Effect.all([
         answersOf(
           inner,
           stations.map((s) => self.#station(s.id, "GET", "/lock/device-keys", null).pipe(Effect.map((r) => ({ id: s.id, body: r })))),
@@ -5430,7 +5430,8 @@ export class Vaults {
       // Surface recently seen same-account web or older app devices (grayed-out non-checkable rows).
       const coveredBases = new Set<string>([myBase, ...byBase.keys()]);
       const extraRows: J[] = [];
-      const seenLock = lockHeld(inner, self.ws)?.seen;
+      // (as read now; where it could not be read, as kept with the lock held)
+      const seenLock = seenNow ?? lockHeld(inner, self.ws)?.seen;
       for (const d of arr(seenLock)) {
         const dSub = str(get(d, "sub"));
         const dBase = str(get(d, "id")) ?? str(get(d, "base"));

@@ -297,7 +297,8 @@ export class Requests {
             if (json && parsed === undefined && reply.status >= 200 && reply.status < 300 && reply.status !== 204 && reply.status !== 205) {
               return yield* Effect.fail(new CoreError("bad_response", t("station.core.invalidReply")));
             }
-            if (reply.status >= 200 && reply.status < 300) this.onAnswered(station);
+            // (unchanged, 304, is an answer too: the station is there)
+            if ((reply.status >= 200 && reply.status < 300) || reply.status === 304) this.onAnswered(station);
             return { status: reply.status, headers: reply.headers, body: bytes, ...(json ? { json: parsed } : {}) };
           }).pipe(
             Effect.onInterrupt(() =>
