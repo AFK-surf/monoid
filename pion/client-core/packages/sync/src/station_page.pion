@@ -97,8 +97,27 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock) -> base_codec:
   out.push(("stateText", base_codec::json_str(state_text)))
   out.push(("stateBusy", base_codec::json_bool(state_busy)))
   out.push(("problems", problems))
-  // (`canUpdate` only of a station up: `#stationsOf`'s `s.online`)
-  let block = if s.online { input.safe_mode_block } else { cj_without_if_obj(input.safe_mode_block, "canUpdate") }
+  // (`canUpdate`: too old, managed, up, and its overview as read here, one it can read, offering the station's update:
+  // `#stationsOf`'s `canUpdate`)
+  let can_update = s.online && match overview {
+    Some(o) => {
+      let us = cj_arr(o, "updates")
+      let mut found = false
+      for i in 0..<us.length() {
+        if cj_string(us[i], "id") == Some("station") && cj_true(us[i], "updatable") {
+          found = true
+        }
+      }
+      found
+    }
+    None => false
+  }
+  let block = if cj_is_obj(input.safe_mode_block) {
+    let b = cj_without(input.safe_mode_block, "canUpdate")
+    if can_update && cj_string(b, "reason") == Some("tooOld") && cj_true(b, "canManage") { cj_with(b, "canUpdate", base_codec::json_bool(true)) } else { b }
+  } else {
+    input.safe_mode_block
+  }
   if !cj_none(block) {
     out.push(("unprotected", base_codec::json_bool(true)))
     if cj_true(block, "canProtect") {
@@ -187,12 +206,11 @@ pub fn station_part(overview : Option[base_codec::Json], station : String, part 
     Some(t) => SchTy::Opt(t)
     None => return base_codec::Json::Null
   }
+  // (`decorate` of the `stationPart` topic puts its times in words again: the part is not the shaped overview itself, so
+  // `times` walks it once more. Not the same as once: a window named in Traditional Chinese, 5 小時, is marked by that
+  // name the second time, as `format.ts` `windowMark` reads it)
   match conform_ty(ty, present_times(value, c)) {
     Some(v) => v
     None => base_codec::Json::Null
   }
-}
-
-fn cj_without_if_obj(v : base_codec::Json, k : String) -> base_codec::Json {
-  if cj_is_obj(v) { cj_without(v, k) } else { v }
 }

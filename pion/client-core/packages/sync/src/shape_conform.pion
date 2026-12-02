@@ -272,15 +272,31 @@ fn sh_walk_named(v : Option[base_codec::Json], name : String) -> Walked {
     match v {
       Some(base_codec::Json::Obj(fs)) => {
         let obj = base_codec::Json::Obj(fs)
+        // (serde reads the fields as the object has them, its keys sorted: a field there that does not fit, or holds a
+        // word not known, is said before one missing)
+        let keys : Array[String] = []
+        for i in 0..<fs.length() {
+          if !keys.contains(fs[i].0) {
+            keys.push(fs[i].0)
+          }
+        }
+        keys.sort()
+        let read : Array[(String, base_codec::Json)] = []
+        for i in 0..<keys.length() {
+          for j in 0..<fields.length() {
+            if fields[j].name == keys[i] {
+              match sh_walk(base_codec::json_get(obj, keys[i]), fields[j].ty) {
+                Walked::Fits(y) => read.push((keys[i], y))
+                other => return other
+              }
+            }
+          }
+        }
         let out : Array[(String, base_codec::Json)] = []
         for i in 0..<fields.length() {
           let f = fields[i]
-          let value = match base_codec::json_get(obj, f.name) {
-            Some(x) =>
-            match sh_walk(Some(x), f.ty) {
-              Walked::Fits(y) => y
-              other => return other
-            }
+          let value = match base_codec::json_obj_get(read, f.name) {
+            Some(y) => y
             None =>
             if f.dflt || all_default {
               sch_default(f.ty)

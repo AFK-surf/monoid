@@ -244,3 +244,48 @@ test "agent_attention: a disk worth a look by its share free as much as by its b
   pst_must(of("10737418240", "1073741824000000") == 1, "10 GB free")
   pst_must(of("1", "0") == 0, "no size known")
 }
+
+test "conform: an item lacking a field before a word it does not know is left out as that word leaves it, not the whole list" {
+  let got = conform_ty(
+    SchTy::Vec(SchTy::Named("AgentProcess")),
+    pst_parse("[{\"runtime\":\"nova\"},{\"pgid\":7,\"startedAt\":1,\"runtime\":\"claude\",\"label\":\"l\",\"rssMb\":2.5}]"),
+  )
+  pst_must(
+    match got {
+      Some(v) => cj_eq(v, pst_parse("[{\"pgid\":7,\"startedAt\":1,\"runtime\":\"claude\",\"label\":\"l\",\"rssMb\":2.5}]"))
+      None => false
+    },
+    "the unknown runtime's item alone left out",
+  )
+  pst_must(conform_ty(SchTy::Named("AgentProcess"), pst_parse("{\"runtime\":\"nova\"}")).is_none(), "nothing to leave it out of")
+}
+
+test "station_page: a station too old offers its one-click update only while it is up and its overview, readable, offers it" {
+  let block = pst_parse("{\"reason\":\"tooOld\",\"canManage\":true}")
+  let updatable = Some(
+    pst_parse(
+      "{\"viewer\":{\"via\":\"m\"},\"connects\":[],\"profiles\":[],\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"updates\":[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"newer\":false,\"updatable\":true,\"state\":\"idle\"}]}",
+    ),
+  )
+  pst_must(cj_true(cj_at(pst_page(updatable, true, block), "safeModeBlock"), "canUpdate"), "up, offered")
+  pst_must(!cj_true(cj_at(pst_page(None, true, block), "safeModeBlock"), "canUpdate"), "no overview read")
+  pst_must(
+    !cj_true(cj_at(pst_page(Some(pst_parse("{\"updates\":[{\"id\":\"station\",\"updatable\":true}]}")), true, block), "safeModeBlock"), "canUpdate"),
+    "an overview this core cannot read",
+  )
+  pst_must(!cj_true(cj_at(pst_page(updatable, false, block), "safeModeBlock"), "canUpdate"), "down")
+  pst_must(!cj_true(cj_at(pst_page(updatable, true, pst_parse("{\"reason\":\"tooOld\",\"canManage\":false}")), "safeModeBlock"), "canUpdate"), "not managed")
+  pst_must(!cj_true(cj_at(pst_page(updatable, true, pst_parse("{\"reason\":\"unprotected\",\"canManage\":true,\"canUpdate\":true}")), "safeModeBlock"), "canUpdate"), "not too old")
+}
+
+test "station_part: a part's times put in words again as its topic goes out, as decorate does (a Traditional Chinese window then marked by its name)" {
+  let o = pst_parse(
+    "{\"viewer\":{\"via\":\"mesh\"},\"connects\":[],\"profiles\":[{\"id\":\"p-max\",\"name\":\"Lin's Max\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"env\":[],\"usedBy\":[],\"loginCommand\":\"claude /login\",\"models\":[\"claude-opus-5-5\"],\"check\":{\"state\":\"ok\",\"plan\":\"max_20x\",\"detail\":\"\",\"checkedAt\":1},\"quota\":{\"state\":\"ok\",\"checkedAt\":1,\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":10}]}}],\"processes\":[],\"counts\":{\"sessions\":3,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[]}",
+  )
+  let window = fn(lang : String) -> base_codec::Json {
+    cj_arr(cj_at(cj_arr_of(station_part(Some(o), "ws/st", "profiles", pst_clock(lang=lang)))[0], "quota"), "windows")[0]
+  }
+  pst_has(window("zh-TW"), "{\"label\":\"5 小時\",\"mark\":\"5 小時\"}", "zh-TW, its mark its name the second time")
+  pst_has(window("zh"), "{\"label\":\"5 小时\",\"mark\":\"5H\"}", "zh")
+  pst_has(window("en"), "{\"label\":\"5 hours\",\"mark\":\"5H\"}", "en")
+}
