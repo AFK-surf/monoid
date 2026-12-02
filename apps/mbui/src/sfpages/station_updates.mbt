@@ -31,16 +31,12 @@ let station_updates_in_flight : @signals.Signal[Int] = @signals.signal(0)
 let station_updates_app_queued : @signals.Signal[Bool] = @signals.signal(false)
 
 ///|
-// kept across runs: stopped and emptied by station_updates_reset
-let station_updates_watch_stop : Ref[(() -> Unit)?] = Ref(None)
+// kept across runs: emptied by station_updates_reset
+let station_updates_watch_core : Ref[Core?] = Ref(None)
 
 ///|
 fn station_updates_reset() -> Unit {
-  match station_updates_watch_stop.val {
-    Some(stop) => stop()
-    None => ()
-  }
-  station_updates_watch_stop.val = None
+  station_updates_watch_core.val = None
   station_updates_app_queued.set(false)
   station_updates_in_flight.set(0)
 }
@@ -56,7 +52,9 @@ fn station_update_call(core : Core, station : String) -> Unit {
 
 ///|
 fn any_station_updating(core : Core) -> Bool {
-  station_updates_in_flight.get() > 0 || is_doing(core, ["software.update"], [("id", "station")])
+  station_updates_in_flight.get() > 0 ||
+  is_doing(core, ["software.update"], [("id", "station")]) ||
+  is_doing(core, ["software.updateAll"], [])
 }
 
 ///|
@@ -77,6 +75,32 @@ fn run_app_update(src : @sfbase.Source) -> Unit {
 }
 
 ///|
+/// Whether a queued "全部更新" batch has finished waiting on all in-flight station updates and is ready to run the
+/// client's own update. Observed from the app root (`sfapp/app.mbt`) so the barrier survives dialog close/reopen.
+pub fn station_updates_app_ready() -> Bool {
+  if !station_updates_app_queued.get() {
+    return false
+  }
+  match station_updates_watch_core.val {
+    Some(core) => !any_station_updating(core)
+    None => true
+  }
+}
+
+///|
+/// Complete a queued "全部更新" batch once all in-flight station updates have settled.
+pub fn station_updates_finish_app(src : @sfbase.Source) -> Unit {
+  if !station_updates_app_queued.untracked() {
+    return
+  }
+  station_updates_app_queued.set(false)
+  station_updates_watch_core.val = None
+  if app_has_action() {
+    run_app_update(src)
+  }
+}
+
+///|
 fn queue_app_after_stations(src : @sfbase.Source, core : Core) -> Unit {
   if station_updates_app_queued.untracked() {
     return
@@ -87,32 +111,8 @@ fn queue_app_after_stations(src : @sfbase.Source, core : Core) -> Unit {
     }
     return
   }
+  station_updates_watch_core.val = Some(core)
   station_updates_app_queued.set(true)
-  match station_updates_watch_stop.val {
-    Some(stop) => stop()
-    None => ()
-  }
-  let stop = @signals.effect(fn() {
-    if !station_updates_app_queued.get() {
-      return
-    }
-    if !any_station_updating(core) {
-      station_updates_app_queued.set(false)
-      match station_updates_watch_stop.val {
-        Some(s) => s()
-        None => ()
-      }
-      station_updates_watch_stop.val = None
-      if app_has_action() {
-        run_app_update(src)
-      }
-    }
-  })
-  if station_updates_app_queued.untracked() {
-    station_updates_watch_stop.val = Some(stop)
-  } else {
-    stop()
-  }
 }
 
 ///|
