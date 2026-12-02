@@ -22,6 +22,10 @@ fn Sharing::serve(self : Sharing, w : World, req : host_mesh::PeerRequest) -> Un
     }
     return
   }
+  if method == "share.borrow" {
+    match self.borrow(w,req,id,request) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
+    return
+  }
   // (handed to another station: where it went)
   match base_codec::json_obj_get(self.state.rest,"moved") {
     Some(Obj(moved)) if method == "share.version" => match base_codec::json_obj_get(moved,id) {

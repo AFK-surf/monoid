@@ -27,6 +27,8 @@
 #   PION_RT_LIB        Pion's runtime already built for this target, else built from
 #   PION_RT_SRC        pion_rt.c (default <pionc>/../share/pion/runtime/pion_rt.c; on macOS the libpionrt.a beside a
 #                      bootstrapped pionc when there is no source)
+#   PION_RT_CFLAGS     more flags for that pion_rt.c (android-pion.sh's: its allocator, PION_RT_MALLOC and the rest,
+#                      whose object then goes among the core link args)
 #   MACOSX_DEPLOYMENT_TARGET  macOS: the oldest macOS the program runs on (the UI and the runtime are built for it too)
 #   CC / CXX           linux: the C compiler (default cc); windows: clang++ for x86_64-pc-windows-msvc (lld-link)
 #   ANDROID_NDK_HOME   android: the NDK (else ANDROID_NDK_LATEST_HOME, ANDROID_NDK_ROOT, or the newest under the SDK);
@@ -126,8 +128,10 @@ if [ -z "$RT" ]; then
   [ -f "$RT_SRC" ] || [ ! -f "$PIONC_REAL_DIR/../share/pion/runtime/pion_rt.c" ] || RT_SRC="$PIONC_REAL_DIR/../share/pion/runtime/pion_rt.c"
   if [ -f "$RT_SRC" ]; then
     case "$PLATFORM" in windows) RT="$WORK/pion_rt.obj" ;; *) RT="$WORK/pion_rt.o" ;; esac
+    # -O3, not build-runtime.sh's -O2/-Os: that one holds libpionrt.a under its 64 KB gate, which an app's runtime is not
+    # bound by, and the hot paths (RC, allocation, maps, array pushes) carry no PION_MINSIZE to keep them small.
     # shellcheck disable=SC2086 # CC_CMD is a command and its flags
-    $CC_CMD -O2 -c "$RT_SRC" -o "$RT"
+    $CC_CMD -O3 ${PION_RT_CFLAGS:-} -c "$RT_SRC" -o "$RT"
   elif [ "$PLATFORM" = macos ] && [ -f "$PIONC_REAL_DIR/libpionrt.a" ]; then
     RT="$PIONC_REAL_DIR/libpionrt.a"
   elif [ "$PLATFORM" = macos ] && [ -f "$PIONC_DIR/../lib/libpionrt.a" ]; then
@@ -280,6 +284,11 @@ case "$PLATFORM" in
     for sym in JNI_OnLoad Java_dev_invar_Native_start invar_main; do
       grep -qx "$sym" "$WORK/dynsym.txt" || { echo "link-stillfail-ts.sh: $OUT does not export $sym" >&2; exit 1; }
     done
+    # (an allocator of its own, linked in, stays its own: the rest of the process keeps the system's)
+    if grep -E '^(malloc|free|calloc|realloc|posix_memalign|aligned_alloc|mi_.*)$' "$WORK/dynsym.txt"; then
+      echo "link-stillfail-ts.sh: $OUT exports an allocator (above)" >&2
+      exit 1
+    fi
     ;;
 esac
 echo "Linked the pure-Pion $PLATFORM UI with its core_api.h core (STILLFAIL_UI=pion): $OUT ($(wc -c < "$OUT" | tr -d ' ') B)"
