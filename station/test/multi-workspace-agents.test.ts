@@ -130,6 +130,21 @@ test("chat_list and chat_read show a session its own workspace's chats; another'
   assert.deepEqual(t.xshare.address("A", { method: "session.read", workspace: W1 }), { method: "session.read", workspace: W1 });
 }));
 
+test("a share on one chat of a session reads only that chat: its own chat, not shared, stays unread and untold", () => withTwo(async (t) => {
+  const { rig, one, two } = t;
+  // W2's session `two` has its own chat, not shared, and takes part in `three`'s chat, shared with W1.
+  const [three] = await newSession(rig.hub, { runtime: "claude", createdBy: "b@x", ws: W2, title: "shared plan of three" });
+  assert.ok(rig.store.joinThread(rig.store.homeChat(three)!.id, two, ""));
+  rig.store.setChatShare(three, [{ workspace: W1, name: "One" }], false, "b@x");
+  // By `two`'s link, W1 is refused: that link reads `two`'s own chat, which is not shared with it.
+  assert.match(await rig.refused(one, "chat_read", { chat: rig.hub.link(two)! }), /not shared with your workspace/);
+  // The shared chat reads, and tells nothing of the other chats its agents take part in.
+  const read = await rig.call(one, "chat_read", { chat: rig.hub.link(three)! });
+  assert.ok(read.startsWith("Conversation") && !read.includes("also takes part in"), read);
+  // W2's own session still reads `two`'s chat.
+  assert.ok((await rig.call(three, "chat_read", { chat: rig.hub.link(two)! })).startsWith("Conversation"));
+}));
+
 test("station_list lists a station safe mode leaves out, saying why it cannot be called; naming it is refused the same", () => withTwo(async (t) => {
   const { one, station, asked } = t;
   // W1's lock names st and A; the control plane lists win too (offline or too old when safe mode was turned on).

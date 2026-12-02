@@ -271,10 +271,13 @@ export function inTargetWorkspace(hub: Hub, key: string, targetWs: string | null
 
 /// Whether session `key`'s chat is shared with workspace `ws` (without extending share TTL).
 export function isSharedWith(hub: Hub, key: string, ws: string, write = false): boolean {
-  return [...chatsOf(hub, key)].some((c) => {
-    const share = hub.store.chatShare(c);
-    return share !== null && share.to.some((t) => t.workspace === ws) && (!write || share.write);
-  });
+  return [...chatsOf(hub, key)].some((c) => sharedTo(hub, c, ws, write));
+}
+
+/// Whether the chat shared by key `chat` (chatKeyOf) is shared with workspace `ws` (to write in: shared to write).
+function sharedTo(hub: Hub, chat: string, ws: string, write = false): boolean {
+  const share = hub.store.chatShare(chat);
+  return share !== null && share.to.some((t) => t.workspace === ws) && (!write || share.write);
 }
 
 /// Whether workspace `ws` may reach session `key`'s chat: one of that workspace's, or one
@@ -836,9 +839,13 @@ export async function chatRead(hub: Hub, key: string, args: Args, seen: Attachme
     connect = hub.store.threadSessions(thread.id)[0]?.connect ?? "";
   } else {
     const found = sessionThreadOf(hub, what.key);
+    // A reader of another workspace reaches the session by a share on one of its chats (`reachable`): it reads the
+    // chat it is read in only where that very chat is shared with it, and is not told of the session's other chats.
+    const outside = ws !== null && !hub.inWorkspace(what.key, ws);
+    if (outside && !sharedTo(hub, chatKeyOf(hub, found.thread), ws)) throw new Error(`${reference} is a chat of another workspace: that chat is not shared with your workspace`);
     [thread, connect] = [found.thread, found.connect];
     const recent = hub.store.recentSessionThreads(what.key);
-    const others = threadsToldOf(hub, what.key, { threads: recent.threads.filter((t) => t.thread.id !== found.thread.id), more: recent.more });
+    const others = outside ? [] : threadsToldOf(hub, what.key, { threads: recent.threads.filter((t) => t.thread.id !== found.thread.id), more: recent.more });
     if (others.length > 0) note = `\n(Session ${what.key} also takes part in ${others.join(", ")}; read them with chat_read chat=<address>.)`;
   }
   const address = threadAddress(thread.channel, thread.threadTs);
