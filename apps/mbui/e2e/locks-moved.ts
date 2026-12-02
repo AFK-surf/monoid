@@ -543,8 +543,8 @@ try {
     // before the next round writes vault rekeys to them.
     await vDev.answered(fifthId, "/chats", frozenAt, 60_000, true);
     await vDev.answered(sixthId, "/chats", secondRestartedAt, 60_000, true);
-    await vDev.answered(fifthId, "/vault/vaults", frozenAt, 60_000, true);
-    await vDev.answered(sixthId, "/vault/vaults", secondRestartedAt, 60_000, true);
+    await vDev.answered(fifthId, "/lock/heads", frozenAt, 60_000, true);
+    await vDev.answered(sixthId, "/lock/heads", secondRestartedAt, 60_000, true);
     for (const id of both()) await inThree(vDev, id, (s) => s.state === "online");
     for (const id of both()) log(`  Y sees ${id === fifthId ? "the first" : "the second"}: ${short(await inThree(yDev, id, (s) => s.state !== "online" && s.state !== "connecting"))}`);
   });
