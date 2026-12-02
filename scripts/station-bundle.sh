@@ -10,7 +10,7 @@
 #   stillfail/mesh/target/release/stillfail-station       (the launcher, with the Rust station's command line and path:
 #                                                          what the installer, bin/stillfail, the desktop app and
 #                                                          services run)
-#   stillfail/station/{main.js, built workers and assets, mesh.node, stillfail-runner, stillfail-reader,
+#   stillfail/station/{main.js, built workers and assets, mesh.node, stillfail-runner,
 #                      stillfail-pion, stillfail-station-pion, package.json, pion-rules/ (pion/rules/js)}
 #                                                         (and on darwin-arm64 "still.fail Helper.app": the station's
 #                                                          macOS app for what macOS grants §4;
@@ -46,8 +46,7 @@ mesh="$(native mesh)"
 runner="$(native runner)"
 rescue="$(native rescue)"
 helper=; [ "$platform" = darwin-arm64 ] && helper="$(native helper)"
-# The reader in MoonBit (station/mb), its Pion counterpart (pion/station), and the opt-in full Pion station (pion/station-main).
-reader="$(native reader)"
+# The reader (pion/station) and the opt-in full Pion station (pion/station-main).
 pion_reader="$(native pion-reader)"
 station_pion="$(native station-pion)"
 screen=; [ "$platform" = win32-x64 ] && screen="$(native screen)"
@@ -74,7 +73,7 @@ cp "$launcher" "$app/mesh/target/release/stillfail-station$x"
 [ "$platform" = win32-x64 ] && cp "$(dirname "$launcher")/stillfail-station-w.exe" "$app/mesh/target/release/"
 cp "$mesh" "$runner" "$app/station/"
 cp "$rescue" "$app/rescue/stillfail-rescue$x"
-cp "$reader" "$pion_reader" "$station_pion" "$app/station/"
+cp "$pion_reader" "$station_pion" "$app/station/"
 [ -z "$helper" ] || cp -R "$helper" "$app/station/"
 [ -z "$screen" ] || cp "$screen" "$app/station/"
 [ -z "$screen" ] || [ ! -f "$(dirname "$screen")/stillfail-screen-svc.exe" ] || cp "$(dirname "$screen")/stillfail-screen-svc.exe" "$app/station/"
@@ -90,13 +89,12 @@ if [ "$platform" = darwin-arm64 ] && [ -n "${STILLFAIL_SIGN_STATION:-}" ]; then
   sh "$root/.github/sign-station.sh" "$app/mesh/target/release/stillfail-station" fail.still.station \
     "$app/station/$(basename "$runner")" fail.still.runner "$app/station/$(basename "$mesh")" fail.still.mesh \
     "$app/rescue/stillfail-rescue" fail.still.rescue \
-    "$app/station/stillfail-reader" fail.still.reader \
     "$app/station/stillfail-pion" fail.still.pion \
     "$app/station/stillfail-station-pion" fail.still.station-pion \
     "$hm/agent-desktop" fail.still.agent-desktop "$hm/agent-desktop-macos-helper" fail.still.agent-desktop-macos-helper \
     "$app/station/still.fail Helper.app" fail.still.helper >&2 ||
     { echo "::warning::the station's native parts were not signed (.github/sign-station.sh): ad hoc" >&2
-      cp "$launcher" "$app/mesh/target/release/stillfail-station"; cp "$mesh" "$runner" "$reader" "$pion_reader" "$station_pion" "$app/station/"; cp "$rescue" "$app/rescue/stillfail-rescue"
+      cp "$launcher" "$app/mesh/target/release/stillfail-station"; cp "$mesh" "$runner" "$pion_reader" "$station_pion" "$app/station/"; cp "$rescue" "$app/rescue/stillfail-rescue"
       rm -rf "$app/station/still.fail Helper.app"; cp -R "$helper" "$app/station/"; }
 fi
 # Copy all files produced by the station build, including workers in new directories. Naming individual workers here

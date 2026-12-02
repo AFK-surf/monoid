@@ -1,4 +1,4 @@
-// How a process the MoonBit program reads (mb-agents.ts, mb agents.mbt) is told ended: its last words on stderr kept
+// How a process the reader reads (mb-agents.ts, stillfail-pion) is told ended: its last words on stderr kept
 // where it wrote no newline after them (a runtime that would not start says why on one line and exits), what was held
 // of a step's words told before a runner gone with no end said (killed, the machine short of memory), and a handover's
 // hold that the program's end does not leave waiting. The runner here is a fake on a Unix socket, as
@@ -18,7 +18,7 @@ import type { RunnerInfo } from "../src/agents/runner.ts";
 const until = async (f: () => boolean) => {
   while (!f()) await new Promise((r) => setTimeout(r, 20));
 };
-const skip = (process.platform === "win32" && "runner-windows.test.ts takes it up with the real runner's pipe") || (!sessionsBinaryAvailable() && "no stillfail-reader/stillfail-pion built");
+const skip = (process.platform === "win32" && "runner-windows.test.ts takes it up with the real runner's pipe") || (!sessionsBinaryAvailable() && "no stillfail-pion built");
 
 /// What a runner says: `stream`'s bytes from `at`.
 const out = (stream: "out" | "err", at: number, text: string) => JSON.stringify({ op: "out", stream, at, data: Buffer.from(text).toString("base64") }) + "\n";

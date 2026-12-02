@@ -384,7 +384,7 @@ export function archiveLookOf(db: DatabaseSync, now: number, after: number, slac
   return { next, sessions: idleSessions.flatMap((s) => { const f = facts[s.row.key]; return f ? [{ ...s, facts: f }] : []; }), own, ownUnknown, marksReady };
 }
 
-/// store `recentSessionThreads` on `db` (readers' too: mb/src/readops/archive.mbt `recent_threads`), as rows: its own
+/// store `recentSessionThreads` on `db` (readers' too: stillfail-pion `recent_threads`), as rows: its own
 /// chat, then half of those it heard from last (the latest thread's order, once prepared: `unprepared` while not) and
 /// half of those it joined last, then the rest of each, at most `limit`; all of them, in sessionThreads' order, where
 /// it has no more. Those it heard from rank every thread that ever had a delivery above one that never did, as a new
@@ -1016,7 +1016,7 @@ export class Store {
   }
 
   /// What another writer of the database wrote, told those who follow the store as its own writes are (mesh/served.ts:
-  /// the marks the MoonBit program writes for a device).
+  /// the marks the reader writes for a device).
   told(changes: Changes): void {
     this.#send(changes);
   }
@@ -2596,7 +2596,7 @@ export class Store {
     });
   }
 
-  /// A chat named by hand by another program (the MoonBit program serving devices, mesh/served.ts): as `setThreadTitle`.
+  /// A chat named by hand by another program (the reader serving devices, mesh/served.ts): as `setThreadTitle`.
   retitled(thread: number): void {
     this.#titleRevisions.set(thread, this.titleRevision(thread) + 1);
   }
@@ -4361,7 +4361,7 @@ export class Store {
       session,
     ).map((r) => {
       const item: PendingMessage = { message: toMessage(r), surface: r.surface, channel: r.channel, threadTs: r.thread_ts, connect: r.connect };
-      // Non-enumerable so PendingMessage keeps the exact wire shape of MoonBit/Pion readers
+      // Non-enumerable so PendingMessage keeps the exact wire shape of Pion readers
       // (`pending-delivery-reader.test.ts`). Callers fail open (query `deferred_files` directly) if spread/JSON-cloned.
       Object.defineProperty(item, "hasDeferred", { value: r.has_deferred === 1, configurable: true });
       return item;

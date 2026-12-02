@@ -39,7 +39,7 @@ test("one part's key asks git of its own paths alone, and is the one off a listi
   const calls = join(dir, "calls"), git = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
   writeFileSync(join(dir, "git"), `#!/bin/sh\nprintf '%s ' "$@" >> "${calls}"; echo >> "${calls}"\nexec "${git}" "$@"\n`);
   chmodSync(join(dir, "git"), 0o755);
-  for (const [part, target] of [["shell-apple", "ios-arm64"], ["reader", "darwin-arm64"]] as const) {
+  for (const [part, target] of [["shell-apple", "ios-arm64"], ["pion-reader", "darwin-arm64"]] as const) {
     const ours = key(part, target);
     assert.equal(ours, key(part, target, inputsByGit), `${part}:${target}`);
     assert.equal(ours, key(part, target, (paths) => inputsIn(listed, paths)!), `${part}:${target}`);
@@ -112,7 +112,7 @@ test("plan splits one missing by what its lists name, as each list asked alone d
     "BRANCH_NATIVES",
     "BRANCH_WIN_READER",
   ]);
-  assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["reader:darwin-arm64", "pion-reader:darwin-arm64"]);
+  assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["pion-reader:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_SHELL_STATION, ["shell-apple-station:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_STATION_PION, ["station-pion:darwin-arm64"]);
   for (const list of Object.values(BRANCH)) for (const a of list) assert.equal(pair(a.split(":")).join(":"), a);
@@ -122,7 +122,7 @@ test("plan splits one missing by what its lists name, as each list asked alone d
   }
   assert.deepEqual(missingWanted([]), defaults(false, false, false));
   assert.deepEqual(missingWanted(BRANCH.BRANCH_NATIVES!), BRANCH.BRANCH_NATIVES!.map((a) => pair(a.split(":"))));
-  assert.deepEqual(missingWanted(["reader:linux-x64", "--linux", "reader:linux-x64"]).filter(([p, t]) => p === "reader" && t === "linux-x64").length, 1);
+  assert.deepEqual(missingWanted(["pion-reader:linux-x64", "--linux", "pion-reader:linux-x64"]).filter(([p, t]) => p === "pion-reader" && t === "linux-x64").length, 1);
 });
 
 test("one missing for every list plan asks checks R2 first, uses GraphQL for misses, and falls back to REST", (t) => {
@@ -132,7 +132,7 @@ test("one missing for every list plan asks checks R2 first, uses GraphQL for mis
   // Parts absent from R2; `mesh-darwin-arm64-` is also present only in the release when NATIVE_TEST_IN_RELEASE=1.
   const lacking = [
     "mesh-darwin-arm64-",
-    "reader-linux-x64-",
+    "pion-reader-linux-x64-",
     "shell-station-linux-x64-",
     "shell-apple-station-darwin-arm64-",
     "station-pion-darwin-arm64-",
@@ -176,7 +176,7 @@ test("one missing for every list plan asks checks R2 first, uses GraphQL for mis
     return { out: run.stdout.split("\n").filter(Boolean), asked };
   };
   // When every wanted part is already in R2, zero GitHub API calls are made.
-  const allHit = runMissing({}, "mesh:linux-x64", "reader:darwin-arm64");
+  const allHit = runMissing({}, "mesh:linux-x64", "pion-reader:darwin-arm64");
   assert.deepEqual(allHit.out, []);
   assert.equal(allHit.asked.filter((r) => r.startsWith("api.github.com ")).length, 0, allHit.asked.join("\n"));
 
@@ -195,13 +195,13 @@ test("one missing for every list plan asks checks R2 first, uses GraphQL for mis
     "mesh:darwin-arm64",
     "station-pion:darwin-arm64",
     "shell-apple-station:darwin-arm64",
-    "reader:linux-x64",
+    "pion-reader:linux-x64",
     "station-pion:linux-x64",
     "station-pion:win32-x64",
     "shell-station:linux-x64",
   ]);
   assert.deepEqual(missing("--mac"), ["mesh:darwin-arm64", "station-pion:darwin-arm64", "shell-apple-station:darwin-arm64"]);
-  assert.deepEqual(missing("--linux"), ["reader:linux-x64", "station-pion:linux-x64", "station-pion:win32-x64", "shell-station:linux-x64"]);
+  assert.deepEqual(missing("--linux"), ["pion-reader:linux-x64", "station-pion:linux-x64", "station-pion:win32-x64", "shell-station:linux-x64"]);
   // GraphQL failure cleanly falls back to REST release listing once.
   const restFallback = runMissing({ NATIVE_TEST_GQL_FAIL: "1" }, "--mac");
   assert.deepEqual(restFallback.out, ["mesh:darwin-arm64", "station-pion:darwin-arm64", "shell-apple-station:darwin-arm64"]);
@@ -222,11 +222,11 @@ test("one missing for every list plan asks checks R2 first, uses GraphQL for mis
     "station-pion:linux-arm64",
     "shell-station:linux-x64",
     "shell-station:win32-x64",
-    "reader:linux-x64",
+    "pion-reader:linux-x64",
   ];
   assert.deepEqual(missing(...want), [
     "shell-station:linux-x64",
-    "reader:linux-x64",
+    "pion-reader:linux-x64",
     "station-pion:win32-x64",
     "mesh:darwin-arm64",
     "shell-apple-station:darwin-arm64",

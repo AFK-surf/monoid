@@ -1,4 +1,4 @@
-// The jobs' ends read by the readers (read/pool.ts `jobsEnds`, `internalJobsEnds`: station/mb src/readops/jobs_ends.mbt,
+// The jobs' ends read by the readers (read/pool.ts `jobsEnds`, `internalJobsEnds`: stillfail-pion,
 // pion/station readops_core jobs_ends.pion) as the station's own writer reads them (store/job-ends.ts `readJobsEnds`,
 // Store.jobsEnds) and the reader thread of before: byte for byte, on a store whose job_ends holds every job and on one
 // still being copied (answered by jobs), with an end that is a number and one that is none, an id the store has not, an
@@ -8,15 +8,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { mbReaderBinary, pionBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
 
-const mb = mbReaderBinary();
+const mb = pionBinary();
 const pion = pionBinary();
 
-test("the readers read the jobs' ends as the store does, from job_ends once it holds every job and from jobs before", { skip: mb === null ? "the MoonBit program is not built here" : false }, async () => {
+test("the readers read the jobs' ends as the store does, from job_ends once it holds every job and from jobs before", { skip: mb === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-jobs-ends-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const T = 1_795_580_000_000;
@@ -30,7 +30,7 @@ test("the readers read the jobs' ends as the store does, from job_ends once it h
   store.insertJob(row("remote_task", "exited", null));
   const asks: string[][] = [[], ["ended"], ["ended", "failed", "running", "remote_task"], ["missing"], ["running", "missing", "ended", "ended"]];
   const engines: [string, Readers][] = [["reference", new Readers(data, 1, REFERENCE)], ["mb", readersOf(data, mb)]];
-  if (pion !== null) engines.push(["pion", new Readers(data, 1, undefined, 1, { readers: () => ({ readers: { data: "pion" } }) })]);
+  if (pion !== null) engines.push(["pion", new Readers(data, 1, undefined, 1, {})]);
   const read = async (readers: Readers) => {
     const out: string[] = [];
     for (const ids of asks) out.push(ids.length === 0 ? JSON.stringify(await readers.jobsEnds(ids)) : await readers.read("internalJobsEnds", { ids }, "zh", { background: true }));

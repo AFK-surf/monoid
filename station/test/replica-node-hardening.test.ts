@@ -194,7 +194,7 @@ describe("Node replica hardening (Opus + Astra R1/R2)", () => {
       // (a) Real place restores roundtrip room file & transcript while preserving local existing session
       const filteredPath = join(carryFrom, "filtered.json");
       writeFileSync(filteredPath, JSON.stringify({ ...idx, sessions: plan.newSessions.filter((s) => s.key !== "chat:deleted") }));
-      await placeSoon(dataDir, filteredPath, carryFrom, null, null, null, false, undefined, {
+      await placeSoon(dataDir, filteredPath, carryFrom, null, null, null, false, {
         allowedRooms: plan.allowedRoomsMap, allowedWorkspaces: plan.allowedWorkspacesMap,
         allowedTranscripts: plan.allowedTranscripts, skipUnallowedTranscripts: plan.skipUnallowedTranscripts,
       });
@@ -208,7 +208,7 @@ describe("Node replica hardening (Opus + Astra R1/R2)", () => {
         { key: "chat:fresh", workspace: join(oldData, "sessions", "chat", "fresh", "workspace"), room: join(oldData, "sessions", "chat", "fresh"), list: lSneakH, files: 1, bytes: payload.length, at: lSneakH },
       ])));
       await assert.rejects(
-        () => placeSoon(dataDir, sneakIdxPath, carryFrom, null, null, null, false, undefined, {
+        () => placeSoon(dataDir, sneakIdxPath, carryFrom, null, null, null, false, {
           allowedRooms: plan.allowedRoomsMap, allowedWorkspaces: plan.allowedWorkspacesMap,
           allowedTranscripts: plan.allowedTranscripts, skipUnallowedTranscripts: plan.skipUnallowedTranscripts,
         }),
@@ -317,7 +317,7 @@ describe("Node replica hardening (Opus + Astra R1/R2)", () => {
       writeFileSync(join(fromDir, listRH), listR);
       const idxR = join(fromDir, "idx-rtrb.json");
       writeFileSync(idxR, JSON.stringify({ v: 2, dataDir: "/old/data", sessions: [{ key: "chat:rtrb", workspace: "/old/data/sessions/chat/rtrb/workspace", room: "/old/data/sessions/chat/rtrb", list: listRH, files: 1, bytes: newP.length, at: listRH }], gits: [], skipped: [], jobs: [], bundles: {}, files: 1, bytes: newP.length }));
-      await placeSoon(dataDir, idxR, fromDir, join(hoR, "made.txt"), asideR, null, true, undefined, { allowedRooms: { "chat:rtrb": roomR } });
+      await placeSoon(dataDir, idxR, fromDir, join(hoR, "made.txt"), asideR, null, true, { allowedRooms: { "chat:rtrb": roomR } });
       assert.equal(readFileSync(dstR, "utf8"), newP);
       assert.equal(readFileSync(join(asideR, "slot-before-crash"), "utf8"), "ORIG-BEFORE-CRASH");
       await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id: idRetry }, HOME);

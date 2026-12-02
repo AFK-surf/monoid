@@ -177,9 +177,8 @@ jobs:
         run: |
           pnpm --dir station install --frozen-lockfile --prefer-offline
           set -euo pipefail
-          # Provide a self-contained replica-export protocol stub instead of downloading MoonBit
-          # reader/reader-harness from pipeline.yml (which races whenever a commit touches station/mb/
-          # and breaks on branch PRs because station-host has no moon toolchain).
+          # Provide a self-contained replica-export protocol stub instead of downloading the
+          # reader from pipeline.yml.
           exporter="$RUNNER_TEMP/replica-export-stub"
           {
             printf '#!%s\n' "$(command -v python3)"
@@ -203,14 +202,13 @@ jobs:
           chmod +x "$exporter"
           STILLFAIL_MB_READER="$exporter" node pion/station-host/tests/peers.mjs "$STILLFAIL_MB_STATION_BIN"
           # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly
-          # (the combined lifecycle case needs additional MCP tools; the 7 frozen
-          # MoonBit reader-harness cases skip via harnessSkip when STILLFAIL_MB_HARNESS is unset).
+          # (the combined lifecycle case needs additional MCP tools).
           # Using --test-skip-pattern ensures any new host test runs by default rather than being skipped.
           STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap \
             --test-skip-pattern='^run: ready, serving' \
             station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts | tee "$RUNNER_TEMP/host.tap"
           grep -Fx '# pass 7' "$RUNNER_TEMP/host.tap"
-          grep -Fx '# skipped 7' "$RUNNER_TEMP/host.tap"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
@@ -751,6 +749,17 @@ jobs:
           pnpm --dir station install --frozen-lockfile --prefer-offline > /dev/null
           pnpm --dir cloud install --frozen-lockfile --prefer-offline > /dev/null
           pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline > /dev/null
+
+      # The launcher prebuilt for this commit's sources, else (a change to station/native/launcher, published only
+      # once it merges) built here as launcher-and-guards builds it: the gate's own resolve would need cargo-zigbuild.
+      - name: The launcher, prebuilt or built here
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! node scripts/native.ts fetch launcher > /dev/null; then
+            cargo build --manifest-path station/native/launcher/Cargo.toml
+            echo "STILLFAIL_LAUNCHER=$GITHUB_WORKSPACE/station/native/launcher/target/debug/stillfail-station" >> "$GITHUB_ENV"
+          fi
 
       - name: Run real-binary Pion station E2E gate
         env:

@@ -10,7 +10,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { join, sep } from "node:path";
 import { after, test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { direct } from "../src/drive/fs.ts";
 import { Copies, tell } from "../src/replica/copies.ts";
 import { type Head, VERSION, asHead } from "../src/replica/format.ts";
@@ -40,8 +40,8 @@ import { testClock } from "./hub-fakes.ts";
 
 const sid = (ch: string) => ch.repeat(64);
 
-const binary = mbReaderBinary();
-const skipMb = binary === null ? "the MoonBit program is not built here" : false;
+const binary = pionBinary();
+const skipMb = binary === null ? "the reader is not built here" : false;
 const closing: (() => Promise<void> | void)[] = [];
 after(async () => {
   for (const fn of closing.splice(0)) await fn();

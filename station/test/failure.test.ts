@@ -1,6 +1,6 @@
 // What failed a turn, from what any runtime said of it (agents/runtime.ts `failureOf`): the account, the provider
 // refusing it, a limit, the provider out of room, the network, the conversation's size, else the model. (Claude Code's
-// own are told apart by the MoonBit program: station/mb/src/claude/frames_test.mbt.)
+// own are told apart by the reader: stillfail-pion.)
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { accountRestricted, failureOf } from "../src/agents/runtime.ts";

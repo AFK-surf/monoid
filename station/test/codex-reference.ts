@@ -1,5 +1,5 @@
-// What the TypeScript station made of a Codex app-server's thread notifications before the MoonBit program read them
-// (station/mb/src/codex, mb/src/reader/agents_codex.mbt): live.ts `LiveFromCodex`, codex.ts `classifyCodexError`,
+// What the TypeScript station made of a Codex app-server's thread notifications before the reader read them
+// (stillfail-pion): live.ts `LiveFromCodex`, codex.ts `classifyCodexError`,
 // `codexToolsLost`, `codexCompacted` and the outcome `CodexSession.sink` made of `turn/completed`, as they were. Only
 // the tests' now: what the program says is compared with what these say of the same notifications.
 import { chars } from "../src/agents/live.ts";

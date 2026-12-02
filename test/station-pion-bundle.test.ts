@@ -34,8 +34,6 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
     "natives/stillfail-screen.exe",
     "natives/stillfail-screen-linux",
     "natives/agent-desktop.exe",
-    "natives/stillfail-reader",
-    "natives/stillfail-reader.exe",
     "natives/stillfail-pion",
     "natives/stillfail-pion.exe",
     "natives/still.fail Helper.app/Contents/MacOS/helper",
@@ -63,7 +61,6 @@ case "$1" in
       runner) name=stillfail-runner ;;
       rescue) name=stillfail-rescue; [ "$4" = win32-x64 ] && name=stillfail-rescue.exe ;;
       helper) name='still.fail Helper.app' ;;
-      reader) name=stillfail-reader; [ "$4" = win32-x64 ] && name=stillfail-reader.exe ;;
       pion-reader) name=stillfail-pion; [ "$4" = win32-x64 ] && name=stillfail-pion.exe ;;
       station-pion)
         if [ -n "\${STILLFAIL_STATION_PION:-}" ]; then

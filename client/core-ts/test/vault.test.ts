@@ -35,7 +35,7 @@ import { type Duplex, dialer, personalBegin, personalProve, serveTrusted } from 
 import { PERSONAL_KEY } from "../src/personal-lock.ts";
 import { Queue } from "effect";
 import { world as pairWorld } from "./lock-pair-world.ts";
-import { MbLockStation } from "./mb-lock-station.ts";
+import { LockStation } from "./lock-station.ts";
 import { subscribe, call } from "./helpers.ts";
 import { withoutMesh } from "./lock-rig.ts";
 import { type Answers, Status, base, entry, started, stationLater, stationReplies, status } from "./station-fixture.ts";
@@ -2851,7 +2851,7 @@ test("turning the lock off: asked once, for the entry alone; nobody's vault open
 /// log as kept there.
 async function lockStation(r: Awaited<ReturnType<typeof rig>>, locked = true) {
   const data = mkdtempSync(join(tmpdir(), "vault-lock-"));
-  const c = await MbLockStation.create(data, { origin: "https://stillfail.test", station: S, workspace: "ws", workspace_name: "W", name: "studio", relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [{ id: S, name: "studio" }], revocations: [] }, () => r.host.nowMs());
+  const c = await LockStation.create(data, { origin: "https://stillfail.test", station: S, workspace: "ws", workspace_name: "W", name: "studio", relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [{ id: S, name: "studio" }], revocations: [] }, () => r.host.nowMs());
   if (locked) await c.takeLock(r.lock.entries);
   const viewer = { sub: "s1", email: "a@x.com", name: "s1", role: "owner", workspace: "ws", device: "ab".repeat(32) };
   const routed = (req: HttpRequest): Promise<HttpResponse> | undefined => {

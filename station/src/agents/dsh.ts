@@ -165,7 +165,7 @@ export async function sessionDir(home: string, sessionId: string): Promise<strin
 }
 
 /// What failed a turn, from dsh's error (its code first: AUTH, RATE_LIMIT, QUOTA, UNKNOWN_MODEL, …). What the program
-/// reads a process by does this (mb/src/dsh `classify_failure`, `outcome_of`); this is what it is held to.
+/// reads a process by does this (stillfail-pion `classify_failure`, `outcome_of`); this is what it is held to.
 export const classifyFailure = (code: string, text: string): FailureReason =>
   failureOf(`${code} ${text}`, { authCodes: ["auth", "missing_credential", "invalid_credential"], limit: ["insufficient balance"] });
 
@@ -184,7 +184,7 @@ export function outcomeOf(reason: Json): TurnOutcome {
 /// The turn as its handled lines leave it. `prompted`: a turn of ours is asked for and has not started yet.
 export type Turn = TurnState & { prompted: boolean };
 
-/// Its live steps as the program keeps them (mb/src/dsh `Live::state`): the steps open with what each is, a stream
+/// Its live steps as the program keeps them (stillfail-pion `Live::state`): the steps open with what each is, a stream
 /// block's call, where the turn stands with the model.
 export type DshLiveState = { open: [string, string][]; calls: [string, string][]; phase: string | null };
 
@@ -287,7 +287,7 @@ export class DshDriver extends OwnProcessDriver<DshSession> {
   }
 }
 
-/// A session: what its driver's lines do to its turn and its live steps is the program's to read (mb/src/dsh), which
+/// A session: what its driver's lines do to its turn and its live steps is the program's to read (stillfail-pion), which
 /// gives this the answers to its requests.
 export class DshSession extends OwnProcessSession<Turn> {
   constructor(driver: DshDriver, sessionId: string, turn: Turn, live: DshLiveState | null, events: Events) {

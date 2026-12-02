@@ -1,5 +1,5 @@
 // Adversarial security tests for replica-carry, replica-restore, replica-export, peer restore,
-// verified send, rebuildGits, mergeAgentHome, and Handover rollback across Pion and MoonBit engines.
+// verified send, rebuildGits, mergeAgentHome, and Handover rollback in the station's reader.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import { withBytes } from "../src/mesh/bus.ts";
-import { mbReaderBinary, pionBinary, resetReaderSelectionStateForTest, setPionProbeRunnerForTest } from "../src/read/mb-reader.ts";
+import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { mergeAgentHome } from "../src/replica/agent-carry.ts";
 import { type PlaceAuth, placeSoon } from "../src/replica/carry.ts";
 import { Copies } from "../src/replica/copies.ts";
@@ -31,24 +31,11 @@ const tempDir = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); clean
 const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 async function* oneBytes(buf: Buffer): AsyncIterable<Buffer> { yield buf; }
 
-async function forEachEngine(t: test.TestContext, fn: (engine: "pion" | "mb") => Promise<void>) {
-  const mb = mbReaderBinary(), pion = pionBinary();
-  if (process.env.STILLFAIL_REQUIRE_DUAL_READER === "1") {
-    assert.ok(pion !== null && mb !== null, "STILLFAIL_REQUIRE_DUAL_READER=1 requires both Pion and MoonBit reader binaries");
-  }
-  const engines: Array<"pion" | "mb"> = [...(pion ? ["pion" as const] : []), ...(mb ? ["mb" as const] : [])];
-  if (engines.length === 0) return t.skip("no reader binary built");
-  for (const engine of engines) {
-    const prev = process.env.STILLFAIL_READER_ENGINE;
-    process.env.STILLFAIL_READER_ENGINE = engine;
-    resetReaderSelectionStateForTest();
-    setPionProbeRunnerForTest(null);
-    try { await fn(engine); } finally {
-      if (prev === undefined) delete process.env.STILLFAIL_READER_ENGINE;
-      else process.env.STILLFAIL_READER_ENGINE = prev;
-      resetReaderSelectionStateForTest();
-    }
-  }
+/// Runs `fn` with the station's reader (`stillfail-pion`); skipped where it is not built.
+async function forEachEngine(t: test.TestContext, fn: (engine: "pion") => Promise<void>) {
+  if (pionBinary() === null) return t.skip("no reader binary built");
+  resetReaderSelectionStateForTest();
+  try { await fn("pion"); } finally { resetReaderSelectionStateForTest(); }
 }
 
 function makeCarryFx(prefix: string) {
@@ -103,7 +90,7 @@ const makeHandover = (dataDir: string, store: Store) => new Handover({
 } as any);
 
 // ===========================================================================
-// 1. replica-carry security (Pion + MoonBit)
+// 1. replica-carry security
 // ===========================================================================
 
 test("carry: rejects hash/list traversal, symlink & room escapes, widening, and empty allowedRooms", async (t) => {
@@ -123,7 +110,7 @@ test("carry: rejects hash/list traversal, symlink & room escapes, widening, and 
     for (const c of cases) {
       const fx = makeCarryFx("carry-rej-");
       const { idx, auth, secret } = c.setup(fx);
-      await assert.rejects(() => placeSoon(fx.newData, idx, fx.fromDir, null, null, null, false, undefined, auth), `[${eng}] ${c.name}`);
+      await assert.rejects(() => placeSoon(fx.newData, idx, fx.fromDir, null, null, null, false, auth), `[${eng}] ${c.name}`);
       if (secret) assert.equal(readFileSync(secret, "utf8"), "SECRET");
       assert.equal(existsSync(join(fx.outsideDir, "pwn.txt")), false, `[${eng}] ${c.name} leaked outside`);
     }
@@ -151,7 +138,7 @@ test("carry: mode masking, no CAS hardlink, harmless external symlink, JSONL log
       allowedRooms: { "chat:room-a": fx.roomNew },
       allowedTranscripts: ["grok-id:g1", "dsh-id:d1", "codex-id:cid1"],
     };
-    const r1 = await placeSoon(fx.newData, idx, fx.fromDir, made, null, placed, false, undefined, auth);
+    const r1 = await placeSoon(fx.newData, idx, fx.fromDir, made, null, placed, false, auth);
     assert.equal(r1.placed, 6, `[${eng}] placed 6`);
     const suid = join(fx.roomNew, "workspace", "suid.sh");
     assert.equal(statSync(suid).mode & 0o7777, 0o755, `[${eng}] setuid bit masked`);
@@ -161,10 +148,10 @@ test("carry: mode masking, no CAS hardlink, harmless external symlink, JSONL log
     assert.ok(madeRecs.includes(join(fx.roomNew, "workspace", tricky)), `[${eng}] JSONL encodes tab filename`);
 
     // Fast-path keeps same (size, mtime), but replaces same-size different-mtime tampered file.
-    const r2 = await placeSoon(fx.newData, idx, fx.fromDir, made, null, placed, false, undefined, auth);
+    const r2 = await placeSoon(fx.newData, idx, fx.fromDir, made, null, placed, false, auth);
     assert.equal(r2.kept, 6, `[${eng}] fast-path kept all 6`);
     writeFileSync(suid, "TAMPERED!!!"); // same length 11, different mtime
-    const r3 = await placeSoon(fx.newData, idx, fx.fromDir, made, null, placed, false, undefined, auth);
+    const r3 = await placeSoon(fx.newData, idx, fx.fromDir, made, null, placed, false, auth);
     assert.equal(readFileSync(suid, "utf8"), body, `[${eng}] tampered same-size file replaced`);
     assert.equal(r3.placed, 1);
 
@@ -176,15 +163,15 @@ test("carry: mode masking, no CAS hardlink, harmless external symlink, JSONL log
     ];
     for (const bt of badTrs) {
       const idxBad = writeCarryIndex(fx.fromDir, fx.oldData, { workspace: fx.wsOld, list: "bad.jsonl" }, "bad.jsonl", [{ path: bt, hash: h, size: body.length, mode: 0o644, mtimeMs: NOW }]);
-      await assert.rejects(() => placeSoon(fx.newData, idxBad, fx.fromDir, null, null, null, false, undefined, auth), `[${eng}] reject ${bt}`);
-      const skipped = await placeSoon(fx.newData, idxBad, fx.fromDir, null, null, null, false, undefined, { ...auth, skipUnallowedTranscripts: true });
+      await assert.rejects(() => placeSoon(fx.newData, idxBad, fx.fromDir, null, null, null, false, auth), `[${eng}] reject ${bt}`);
+      const skipped = await placeSoon(fx.newData, idxBad, fx.fromDir, null, null, null, false, { ...auth, skipUnallowedTranscripts: true });
       assert.equal(skipped.placed, 0, `[${eng}] skipUnallowedTranscripts skips ${bt}`);
     }
   });
 });
 
 // ===========================================================================
-// 2. replica-restore security (Pion + MoonBit)
+// 2. replica-restore security
 // ===========================================================================
 
 test("restore: attachment confinement, hash/partialHead checks, stripping, merge isolation, AGY annotations, and auth_v=2", async (t) => {
@@ -313,7 +300,7 @@ test("restore: attachment confinement, hash/partialHead checks, stripping, merge
 });
 
 // ===========================================================================
-// 3. replica-export security (Pion + MoonBit)
+// 3. replica-export security
 // ===========================================================================
 
 test("export: blocks final/intermediate symlinks & cross-room uploads symlink, preserves external workspace & cross-disk uploads symlink", async (t) => {
@@ -554,7 +541,7 @@ test("Handover: Slack room key, allowedTranscripts + runtimeIdOwnedByOther, and 
   }
 });
 
-test("Dual-engine Opus P1-3 + Astra P1-5: carry rejects workspace/uploads symlink; restore publish_excl preserves local conflict", async (t) => {
+test("carry rejects workspace/uploads symlink; restore publish_excl preserves local conflict", async (t) => {
   await forEachEngine(t, async (engine) => {
     const fx = makeCarryFx(`s1-p1-${engine}-`);
     const hostSecretDir = join(fx.outsideDir, "host-ssh");
@@ -565,7 +552,7 @@ test("Dual-engine Opus P1-3 + Astra P1-5: carry rejects workspace/uploads symlin
     for (const badLinkPath of [join(fx.wsOld, "uploads"), join(fx.wsOld, "UPLOADS"), join(fx.roomOld, "Uploads")]) {
       const idxPath = writeCarryIndex(fx.fromDir, fx.oldData, { workspace: fx.wsOld, room: fx.roomOld, list: "up.jsonl" }, "up.jsonl", [{ path: badLinkPath, link: hostSecretDir }]);
       await assert.rejects(
-        () => placeSoon(fx.newData, idxPath, fx.fromDir, null, null, null, true, undefined, { allowedRooms: { "chat:room-a": fx.roomNew } }),
+        () => placeSoon(fx.newData, idxPath, fx.fromDir, null, null, null, true, { allowedRooms: { "chat:room-a": fx.roomNew } }),
         /uploads/i,
         `[${engine}] carry must reject symlink at ${badLinkPath}`,
       );
@@ -584,7 +571,7 @@ test("Dual-engine Opus P1-3 + Astra P1-5: carry rejects workspace/uploads symlin
     const idxCrash = writeCarryIndex(fx.fromDir, fx.oldData, { workspace: fx.wsOld, room: fx.roomOld, list: "cr.jsonl" }, "cr.jsonl", [
       { path: join(fx.wsOld, "keep.txt"), hash: repH, size: repPayload.length, mode: 0o644, mtimeMs: NOW },
     ]);
-    await placeSoon(fx.newData, idxCrash, fx.fromDir, null, asideDir, null, true, undefined, { allowedRooms: { "chat:room-a": fx.roomNew } });
+    await placeSoon(fx.newData, idxCrash, fx.fromDir, null, asideDir, null, true, { allowedRooms: { "chat:room-a": fx.roomNew } });
     const asideLines = readFileSync(join(asideDir, "list.txt"), "utf8").trim().split("\n");
     assert.equal(asideLines.length, 1, `[${engine}] retry must reuse pending slot without appending duplicate intent`);
     assert.equal(readFileSync(join(asideDir, "missing-slot-1234"), "utf8"), "KEEP-ORIGINAL", `[${engine}] reused slot must hold original content`);

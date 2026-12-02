@@ -76,7 +76,6 @@ import { profileFetch } from "../ops/agent-env.ts";
 import { workspaceAgentHomePath } from "../sessions/agent-home.ts";
 import { SKIPPED } from "./memory.ts";
 import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { allowedIn } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
 
@@ -184,10 +183,8 @@ export type SharingDeps = {
   /// Tests: Codex's token endpoint.
   codexTokenUrl?: string;
   copilotExchange?: typeof profileFetch;
-  /// Tests: the MoonBit program that reads and writes the skills' files (readerBinary's where none is given).
+  /// Tests: the reader that reads and writes the skills' files (readerBinary's where none is given).
   binary?: string;
-  /// Live `config.json` `readers` snapshot getter for `--builder memory`.
-  readers?: () => ReaderSelectConfig;
   /// Service profile adapters for non-agent-runtime accounts (`access.kind === "service"`).
   services?: ServiceRegistry;
   /// Canonical account key for a local profile id (e.g. `account:<email>` or `profile:<id>`).
@@ -347,7 +344,7 @@ async function dirKey(dir: string): Promise<string | null> {
   }
 }
 
-/// What the memory's program says of a skill's files (mb/src/memory skills.mbt `skill_read`; what it replaced is
+/// What the memory's program says of a skill's files (stillfail-pion `skill_read`; what it replaced is
 /// test/reference/share-skills.ts `readSkill`, `skillHash`): its hash and whether it has its SKILL.md, with `bytes` its
 /// files too (path → base64), as another station is sent them.
 type SkillRead = { hash: string; hasSkillMd: boolean; files?: Record<string, string> };
@@ -434,7 +431,7 @@ export class Sharing {
   private autoUntold = new Set<string>();
   /// What this station told of itself last (null: nothing yet this run).
   private autoSaid: string | null = null;
-  /// The skills' files read, hashed and written off the station's thread (mb/src/memory skills.mbt), let go idle.
+  /// The skills' files read, hashed and written off the station's thread (stillfail-pion), let go idle.
   private program: MemoryProgram;
   /// What reads the skills shared from here and changes `state.hosted` by it (`syncHosted`, `takeEdit`, a skill
   /// sent): one at a time, so that what one read is not written over by another that read before it.
@@ -467,7 +464,6 @@ export class Sharing {
     this.time = new Fibers("share", deps.clock);
     this.program = new MemoryProgram(this.root, {
       ...(deps.binary === undefined ? {} : { binary: deps.binary }),
-      ...(deps.readers === undefined ? {} : { readers: deps.readers }),
     });
     this.readState();
   }

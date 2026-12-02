@@ -1,6 +1,5 @@
 import type { EventEmitter } from "node:events";
-import { MbBackfill, resolveReaderSelection } from "../read/mb-reader.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
+import { MbBackfill, readerBinary } from "../read/mb-reader.ts";
 import { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { releaseStoppedBackfill } from "./backfill.ts";
@@ -36,11 +35,10 @@ const PAGE_LETTER_GC_PERIODIC_MS = 5 * 60_000;
 
 /// Keep an old store readable during handover. One builder takes turns preparing its missing entry lookups, so one
 /// steadily changing lookup cannot starve another and their transactions still yield to foreground writes. By the
-/// MoonBit builder (station/mb, src/legacy; `MbBackfill`; `binary`: the program, a test's own where it gives one).
+/// builder (stillfail-pion; `MbBackfill`; `binary`: the program, a test's own where it gives one).
 /// A test can give `startWorker` to decide when each batch answers without starting a process.
 function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kind[], binary?: string,
-  startWorker?: StartLookupWorker,
-  readers?: () => ReaderSelectConfig): {
+  startWorker?: StartLookupWorker): {
   ready: Promise<boolean>; waitForDecisionSessions: () => Promise<boolean>;
   wake: () => void; close: () => Promise<void>;
 } {
@@ -156,8 +154,8 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
     let current: LookupWorker;
     try {
       current = startWorker !== undefined
-        ? startWorker(resolveReaderSelection("session-backfill", { binary, config: readers, logAt: "readers" }).primaryBinary, ["--builder", "session-backfill", "--db", path], store.backfillPriority, 20)
-        : new MbBackfill({ mode: "session-backfill", options: { binary, config: readers, logAt: "readers" } }, ["--builder", "session-backfill", "--db", path], store.backfillPriority, 20);
+        ? startWorker(readerBinary(binary), ["--builder", "session-backfill", "--db", path], store.backfillPriority, 20)
+        : new MbBackfill(binary, ["--builder", "session-backfill", "--db", path], store.backfillPriority, 20);
     }
     catch (error) {
       log.warn("store", "the old message lookup worker could not start", { error: (error as Error).message });
@@ -304,30 +302,30 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
 }
 
 /// Prepare only the old ordinary-message lookup (also used by its standalone recovery tests).
-export function buildLegacySaid(store: Store, previous: Promise<void>, binary?: string, readers?: () => ReaderSelectConfig): ReturnType<typeof buildLookups> {
-  return buildLookups(store,previous,["legacy-said"],binary,undefined,readers);
+export function buildLegacySaid(store: Store, previous: Promise<void>, binary?: string): ReturnType<typeof buildLookups> {
+  return buildLookups(store,previous,["legacy-said"],binary);
 }
 
 /// Prepare the old lookups a store needs after the old station has handed over.
 export function buildLegacyEntryLookups(store: Store, previous: Promise<void>, binary?: string,
-  startWorker?: StartLookupWorker, readers?: () => ReaderSelectConfig): ReturnType<typeof buildLookups> {
-  return buildLookups(store,previous,["legacy-said","legacy-agent","legacy-login","legacy-edits","legacy-policy","job-ends","job-ended-time","usage-files-session","legacy-decision-time","legacy-decision-session","page-letter-gc"],binary,startWorker,readers);
+  startWorker?: StartLookupWorker): ReturnType<typeof buildLookups> {
+  return buildLookups(store,previous,["legacy-said","legacy-agent","legacy-login","legacy-edits","legacy-policy","job-ends","job-ended-time","usage-files-session","legacy-decision-time","legacy-decision-session","page-letter-gc"],binary,startWorker);
 }
 
 /// Copy only the jobs' ends (job-ends.ts) of an old store (its own tests).
 export function buildJobEnds(store: Store, previous: Promise<void>, binary?: string,
-  startWorker?: StartLookupWorker, readers?: () => ReaderSelectConfig): ReturnType<typeof buildLookups> {
-  return buildLookups(store,previous,["job-ends"],binary,startWorker,readers);
+  startWorker?: StartLookupWorker): ReturnType<typeof buildLookups> {
+  return buildLookups(store,previous,["job-ends"],binary,startWorker);
 }
 
 /// Copy only the jobs' ended-by-time lookup (`job-ended-time.ts`) of an old store.
 export function buildJobEndedTime(store: Store, previous: Promise<void>, binary?: string,
-  startWorker?: StartLookupWorker, readers?: () => ReaderSelectConfig): ReturnType<typeof buildLookups> {
-  return buildLookups(store,previous,["job-ended-time"],binary,startWorker,readers);
+  startWorker?: StartLookupWorker): ReturnType<typeof buildLookups> {
+  return buildLookups(store,previous,["job-ended-time"],binary,startWorker);
 }
 
 /// Copy only the usage files' by-session lookup (`usage-files-session.ts`) of an old store.
 export function buildUsageFilesSession(store: Store, previous: Promise<void>, binary?: string,
-  startWorker?: StartLookupWorker, readers?: () => ReaderSelectConfig): ReturnType<typeof buildLookups> {
-  return buildLookups(store,previous,["usage-files-session"],binary,startWorker,readers);
+  startWorker?: StartLookupWorker): ReturnType<typeof buildLookups> {
+  return buildLookups(store,previous,["usage-files-session"],binary,startWorker);
 }

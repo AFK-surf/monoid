@@ -1,4 +1,4 @@
-// The sending side of station_task's directory sync, in the MoonBit program (station/mb src/reader/dirsync_source.mbt),
+// The sending side of station_task's directory sync, in the reader (stillfail-pion),
 // compared with the TypeScript it replaced (test/dirsync-reference.ts) on the same directories: what each lists of
 // them, and what each sends a target to bring a mirror up to date, request by request, the bytes after them unpacked.
 import assert from "node:assert/strict";

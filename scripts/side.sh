@@ -30,7 +30,7 @@ for part in $parts; do
       for f in side/*.test.ts; do
         case $f in side/pion-station-*.test.ts) ;; *) set -- "$@" "$f" ;; esac
       done
-      node ../scripts/native.ts run mesh runner archive-rs reader iroh-relay mesh-relay -- \
+      node ../scripts/native.ts run mesh runner archive-rs pion-reader iroh-relay mesh-relay -- \
         node --import ./test/setup-env.mjs --test --test-concurrency=1 "$@"
     ) || status=1 ;;
     # The full Pion station's real-machine E2E suite (station/side/pion-station-*.test.ts), using the prebuilt
@@ -38,7 +38,7 @@ for part in $parts; do
     # Run up to 3 independent files in parallel (each uses its own mkdtempSync dir and ephemeral ports; Node sorts
     # test files alphabetically) so macOS and 4-vCPU Linux stay well under the 5-minute cap.
     station-pion) (
-      cd station && node ../scripts/native.ts run mesh runner archive-rs reader pion-reader launcher station-pion -- \
+      cd station && node ../scripts/native.ts run mesh runner archive-rs pion-reader launcher station-pion -- \
         node --import ./test/setup-env.mjs --test --test-concurrency="${STILLFAIL_SIDE_PION_JOBS:-3}" side/pion-station-*.test.ts
     ) || status=1 ;;
     # The native parts' tests of real processes' timing (#[ignore = "side: …"]): a handover with no gap on real ports,
