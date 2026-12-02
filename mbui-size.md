@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3b36e2af8](https://github.com/AFK-surf/monoid/commit/3b36e2af876caa6b66c427d901b2d1aaf0c6642d) feat(station-host): add local admin/upkeep/jobs/pa | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
 | [c5f5c55f4](https://github.com/AFK-surf/monoid/commit/c5f5c55f4760a483c9f1574d544fe8129231f707) feat(pion/client-core): answer secure.* with the K | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
 | [f1a93e1ff](https://github.com/AFK-surf/monoid/commit/f1a93e1fff87a33af08cdcf473b27b543c6daf7a) feat(i18n,station,core,pion): add card option IDs  | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
 | [a5f34d8e5](https://github.com/AFK-surf/monoid/commit/a5f34d8e56929409f58110f8cb3f4719d058e49e) feat(station): sync personal locks over cloud pres | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ffcdde224](https://github.com/AFK-surf/monoid/commit/ffcdde224122e7be4445d1716250122e8a07a094) feat(pion,ci): Wave 5A — bump invar@d41bb4d7 & pio | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 | [85e4dcae3](https://github.com/AFK-surf/monoid/commit/85e4dcae339d4ca429b0f8bf912524b974e3b4da) fix(station): keep borrowed accounts usable on slo | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 | [930db4b8c](https://github.com/AFK-surf/monoid/commit/930db4b8c0f4ef4b6567638c3b038cc26bf24404) fix(mbui): show drives at the Windows station home | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
-| [1ced88265](https://github.com/AFK-surf/monoid/commit/1ced88265d5a548d409e36845759a7c81196a4f3) perf(ui,mbui): Perf-86 ride_put, view_paint, damag | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3b36e2af8](https://github.com/AFK-surf/monoid/commit/3b36e2af876caa6b66c427d901b2d1aaf0c6642d) feat(station-host): add local admin/upkeep/jobs/pa | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.13 |
 | [c5f5c55f4](https://github.com/AFK-surf/monoid/commit/c5f5c55f4760a483c9f1574d544fe8129231f707) feat(pion/client-core): answer secure.* with the K | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.33 |
 | [f1a93e1ff](https://github.com/AFK-surf/monoid/commit/f1a93e1fff87a33af08cdcf473b27b543c6daf7a) feat(i18n,station,core,pion): add card option IDs  | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.13 |
 | [a5f34d8e5](https://github.com/AFK-surf/monoid/commit/a5f34d8e56929409f58110f8cb3f4719d058e49e) feat(station): sync personal locks over cloud pres | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.15 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ffcdde224](https://github.com/AFK-surf/monoid/commit/ffcdde224122e7be4445d1716250122e8a07a094) feat(pion,ci): Wave 5A — bump invar@d41bb4d7 & pio | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.98 |
 | [85e4dcae3](https://github.com/AFK-surf/monoid/commit/85e4dcae339d4ca429b0f8bf912524b974e3b4da) fix(station): keep borrowed accounts usable on slo | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.9 |
 | [930db4b8c](https://github.com/AFK-surf/monoid/commit/930db4b8c0f4ef4b6567638c3b038cc26bf24404) fix(mbui): show drives at the Windows station home | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 59.1 |
-| [1ced88265](https://github.com/AFK-surf/monoid/commit/1ced88265d5a548d409e36845759a7c81196a4f3) perf(ui,mbui): Perf-86 ride_put, view_paint, damag | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.98 |
