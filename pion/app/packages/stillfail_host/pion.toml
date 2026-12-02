@@ -119,6 +119,8 @@ c_sources = [
 cc_flags = [
   "-O2",
   "-DPION_CORE_IN_PION_APP",
+  # (the MSVC CRT calls getenv, _wgetenv and _snwprintf unsafe; the station and glue use them as their POSIX twins)
+  "-D_CRT_SECURE_NO_WARNINGS",
   "-I../../../../apps/mbui/src/host",
   "-I../../../../libs/ui/src/host",
   "-I../core/native",
