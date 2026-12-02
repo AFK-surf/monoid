@@ -789,20 +789,20 @@ test("interleaved parallel readLockOnce: stale pre-confirmation head:null never 
   inner.stations.requests.call = (addr, method, path, body) => {
     if (addr.station === ST) {
       if (stationDown) return Effect.fail(new CoreError("offline", "down"));
-      if (method === "GET" && path.startsWith("/lock/devices")) {
+      if (method === "GET" && path.startsWith("/lock/devices")) return Effect.succeed({ devices: [] });
+      if (method === "GET" && path.startsWith("/lock")) {
+        const h = stationChain.length === 0 ? null : { seq: stationChain.length - 1, hash: entryHash(stationChain.at(-1)!), genesis: entryHash(stationChain[0]!) };
+        const said = { head: h, entries: [...stationChain], serves: ["told", "forks", "devices"] };
+        // (the station's answer as of now, landing only once released: a read begun before the station took the lock)
         if (holdFirstDevices) {
           holdFirstDevices = false;
           return Effect.gen(function* () {
             yield* Deferred.succeed(devicesStarted, undefined);
             yield* Deferred.await(devicesRelease);
-            return { devices: [] };
+            return said;
           });
         }
-        return Effect.succeed({ devices: [] });
-      }
-      if (method === "GET" && path.startsWith("/lock")) {
-        const h = stationChain.length === 0 ? null : { seq: stationChain.length - 1, hash: entryHash(stationChain.at(-1)!), genesis: entryHash(stationChain[0]!) };
-        return Effect.succeed({ head: h, entries: [...stationChain], serves: ["told", "forks", "devices"] });
+        return Effect.succeed(said);
       }
       if (method === "POST" && path === "/lock" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
         stationDown = true;
@@ -830,7 +830,7 @@ test("interleaved parallel readLockOnce: stale pre-confirmation head:null never 
   assert.equal(held(inner, "ws")?.head?.genesis, gen);
   assert.equal(held(inner, "ws")?.cloudOnly, true);
   stationDown = false;
-  // Start Read A while station still returns head: null; hold Read A on /lock/devices.
+  // Start Read A while station still returns head: null; hold Read A's answer (head: null) in flight.
   holdFirstDevices = true;
   const readA = inner.runner.fork(read(inner, "ws"));
   await inner.runner.run(Deferred.await(devicesStarted));

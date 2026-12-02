@@ -67,7 +67,7 @@ import { t } from "../i18n.ts";
 import { type Entry, Signer, canonical, entryHash } from "../lock.ts";
 import { keep } from "../lock-keep.ts";
 import { allFoldedDevices } from "../lock-moved.ts";
-import { OTHERS_MS, answersOf, askPerson, baseOf, tookOrRefused, deviceText, deviceVerifyCode, held as lockHeld, inForceOf, leftIn, lockSeen, movedHere, onBoundPerson, reopenedIn, servesDeviceKeys, view as workspaceView, nameOf as workspaceName, KEYS_SHOWN, signerKnown, signerOf, signerShown, stateOf } from "./lock.ts";
+import { OTHERS_MS, answersOf, askPerson, baseOf, tookOrRefused, deviceText, deviceVerifyCode, held as lockHeld, inForceOf, leftIn, lockSeen, movedHere, onBoundPerson, readSeen, reopenedIn, servesDeviceKeys, view as workspaceView, nameOf as workspaceName, KEYS_SHOWN, signerKnown, signerOf, signerShown, stateOf } from "./lock.ts";
 import { checkChain, crypto as personCrypto, personRules } from "../personal-lock.ts";
 import {
   type PreRegDeviceKey,
@@ -5346,11 +5346,15 @@ export class Vaults {
       const nowSecs = nowS(inner);
       const clock = clockOf(inner);
 
-      const results = yield* answersOf(
-        inner,
-        stations.map((s) => self.#station(s.id, "GET", "/lock/device-keys", null).pipe(Effect.map((r) => ({ id: s.id, body: r })))),
-        () => OTHERS_MS,
-      );
+      // (and, beside them, the devices that came to the stations lately: `readSeen`, read as the preview is asked)
+      const [results, seenNow] = yield* Effect.all([
+        answersOf(
+          inner,
+          stations.map((s) => self.#station(s.id, "GET", "/lock/device-keys", null).pipe(Effect.map((r) => ({ id: s.id, body: r })))),
+          () => OTHERS_MS,
+        ),
+        readSeen(inner, self.ws),
+      ], { concurrency: "unbounded" });
       let answeredCount = 0;
       const byBase = new Map<string, PreRegDeviceKey[]>();
       const maxRevokedAt = new Map<string, number>();
@@ -5426,7 +5430,8 @@ export class Vaults {
       // Surface recently seen same-account web or older app devices (grayed-out non-checkable rows).
       const coveredBases = new Set<string>([myBase, ...byBase.keys()]);
       const extraRows: J[] = [];
-      const seenLock = lockHeld(inner, self.ws)?.seen;
+      // (as read now; where it could not be read, as kept with the lock held)
+      const seenLock = seenNow ?? lockHeld(inner, self.ws)?.seen;
       for (const d of arr(seenLock)) {
         const dSub = str(get(d, "sub"));
         const dBase = str(get(d, "id")) ?? str(get(d, "base"));

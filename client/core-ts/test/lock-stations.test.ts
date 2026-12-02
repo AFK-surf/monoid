@@ -4,9 +4,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Deferred, Effect } from "effect";
+import type { Inner } from "../src/core.ts";
 import { CoreError } from "../src/error.ts";
+import { StationAddr } from "../src/station/addr.ts";
 import { type Entry, type Head, Signer, entryHash, next } from "../src/lock.ts";
-import { ASKED_MS, Lock, OTHERS_MS, answersOf, fold, held, pendingHeld, personalStations, read } from "../src/views/lock.ts";
+import { ASKED_MS, Lock, OTHERS_MS, answersOf, fold, held, pendingHeld, personalStations, read, readSeen } from "../src/views/lock.ts";
 import { ME, genesis, grant, rig } from "./lock-rig.ts";
 import { REREAD_WAIT_MS, hooks } from "../src/core/execute.ts";
 import { jsonResponse } from "../src/testing.ts";
@@ -187,8 +189,8 @@ test("a station the lock does not name, keeping none, read alone does not make t
   // S tells its lock moved: it alone is read.
   atS.length = 0;
   inner.stations.onEvent(`ws/${S}`, "lock", JSON.stringify({ workspace: "ws", head: null }));
-  await r.host.time.passUntil(500, () => atS.includes("GET /lock/devices"));
-  assert.ok(atS.includes("GET /lock/devices"), atS.join());
+  await r.host.time.passUntil(500, () => atS.some((a) => a.startsWith("GET /lock?")));
+  assert.ok(atS.some((a) => a.startsWith("GET /lock?")), atS.join());
   await r.host.time.pass(100);
   assert.equal(held(inner, "ws")?.head?.hash, h.head!.hash);
   assert.deepEqual(held(inner, "ws")?.entries, h.entries);
@@ -201,18 +203,23 @@ test("a station the lock does not name, keeping none, read alone does not make t
   assert.deepEqual(held(inner, "ws")?.entries, h.entries);
 });
 
-test("a station read alone tells who came to it: the devices that came to the others are kept", async () => {
+test("the devices that came are read where shown, not with a station's read of the lock: those that came to the others are kept", async () => {
   const { inner, st, run, r, atS } = await setUp(false, { unnamed: true });
   st.came.push({ sub: "s1", email: "a@x.com", device: "dd".repeat(32), base: ME, kind: "app", label: "Mac", first_seen: 900, last_seen: 1000 });
   await run(read(inner, "ws"));
   await r.host.time.pass(100);
+  // (read as they are shown or decide, views/lock.ts `readSeen`: here as this device, with no lock of its person's,
+  // would begin one, `ownLockFor`)
+  await run(readSeen(inner, "ws"));
   assert.deepEqual(held(inner, "ws")?.seen?.map((d) => d.label), ["Mac"]);
-  // S, to which none came, tells its lock moved and is read alone: the Mac that came to A is listed still.
+  // S, to which none came, tells its lock moved and is read alone: the Mac that came to A is listed still, and the
+  // devices are not read again.
   atS.length = 0;
   inner.stations.onEvent(`ws/${S}`, "lock", JSON.stringify({ workspace: "ws", head: null }));
-  await r.host.time.passUntil(500, () => atS.includes("GET /lock/devices"));
-  assert.ok(atS.includes("GET /lock/devices"), atS.join());
+  await r.host.time.passUntil(500, () => atS.some((a) => a.startsWith("GET /lock?")));
+  assert.ok(atS.some((a) => a.startsWith("GET /lock?")), atS.join());
   await r.host.time.pass(100);
+  assert.ok(!atS.includes("GET /lock/devices"), atS.join());
   assert.deepEqual(held(inner, "ws")?.seen?.map((d) => d.label), ["Mac"]);
 });
 
@@ -530,4 +537,72 @@ test("each station's word comes with the stations on the lists now", async () =>
   asleep.now = false;
   await run(own.read("s1"));
   assert.deepEqual([...(own.words?.("s1").listed ?? [])].sort(), [A, S].sort());
+});
+
+/// `inner`'s requests of A for `path` held until `release` (each answered then as A answers it then), counted.
+function holding(inner: Inner, path: (p: string) => boolean) {
+  const gate = { on: true, release: Deferred.makeUnsafe<void>(), started: 0 };
+  const call = inner.stations.requests.call.bind(inner.stations.requests);
+  inner.stations.requests.call = ((addr: StationAddr, method: string, p: string, ...rest: unknown[]) => {
+    const go = () => (call as (...x: unknown[]) => Effect.Effect<unknown, CoreError>)(addr, method, p, ...rest);
+    if (!gate.on || addr.station !== A || method !== "GET" || !path(p)) return go();
+    gate.started++;
+    return Effect.andThen(Deferred.await(gate.release), Effect.suspend(go));
+  }) as typeof inner.stations.requests.call;
+  return gate;
+}
+
+// The devices that came, read as one account in one standing: an answer landing after the workspace's account or role
+// changed (an admin's list of everyone's devices, read before they were made a member) is let go (views/lock.ts
+// `readSeen`).
+test("the devices that came, read before the workspace's standing changed, are not kept once it did", async () => {
+  const { inner, st, run, r } = await setUp();
+  await run(read(inner, "ws"));
+  const before = held(inner, "ws")?.seen ?? null;
+  st.came.push({ sub: "s2", email: "b@x.com", device: "ee".repeat(32), base: "ee".repeat(32), kind: "app", label: "Someone else's", first_seen: 900, last_seen: 1000 });
+  const gate = holding(inner, (p) => p === "/lock/devices");
+  let landed = false;
+  inner.runner.fork(Effect.ensuring(readSeen(inner, "ws"), Effect.sync(() => void (landed = true))));
+  await r.host.time.passUntil(1000, () => gate.started > 0);
+  // (made a member meanwhile: its standing moved on)
+  inner.store.authGen.bumpWorkspace("ws");
+  gate.on = false;
+  Deferred.doneUnsafe(gate.release, Effect.void);
+  await r.host.time.passUntil(5000, () => landed);
+  assert.ok(landed);
+  assert.deepEqual(held(inner, "ws")?.seen ?? null, before, "what the admin's read brought not kept");
+  // Read again in the standing now: kept.
+  await run(readSeen(inner, "ws"));
+  assert.ok(held(inner, "ws")?.seen?.some((d) => d.label === "Someone else's"));
+});
+
+// Where no lock of the workspace is held, the devices that came are told to who asked (the vault's first setup) and no
+// lock record is made for them: one made would say the lock was read (`held`).
+test("the devices that came, read where no lock is held, make no lock record", async () => {
+  const { inner, st, run } = await setUp();
+  st.came.push({ sub: "s1", email: "a@x.com", device: "dd".repeat(32), base: ME, kind: "app", label: "Mac", first_seen: 900, last_seen: 1000 });
+  inner.data.put("lock", "ws", {});
+  assert.equal(held(inner, "ws"), null);
+  const seen = await run(readSeen(inner, "ws"));
+  assert.deepEqual(seen?.map((d) => d.label), ["Mac"]);
+  assert.equal(held(inner, "ws"), null, "no lock record made");
+});
+
+// A read of the lock begun before the devices that came were read, landing after: what they brought stays (`hold`
+// keeps the devices held as it writes, `SEEN_KEPT`).
+test("a read of the lock landing after the devices that came were read keeps what they brought", async () => {
+  const { inner, st, run, r } = await setUp();
+  await run(read(inner, "ws"));
+  const gate = holding(inner, (p) => p === "/lock" || p.startsWith("/lock?"));
+  let landed = false;
+  inner.runner.fork(Effect.ensuring(Effect.ignore(read(inner, "ws")), Effect.sync(() => void (landed = true))));
+  await r.host.time.passUntil(1000, () => gate.started > 0);
+  st.came.push({ sub: "s1", email: "a@x.com", device: "dd".repeat(32), base: ME, kind: "app", label: "Mac", first_seen: 900, last_seen: 1000 });
+  gate.on = false;
+  await run(readSeen(inner, "ws"));
+  assert.deepEqual(held(inner, "ws")?.seen?.map((d) => d.label), ["Mac"]);
+  Deferred.doneUnsafe(gate.release, Effect.void);
+  await r.host.time.passUntil(5000, () => landed);
+  assert.ok(landed);
+  assert.deepEqual(held(inner, "ws")?.seen?.map((d) => d.label), ["Mac"], "the read of before took nothing back");
 });
