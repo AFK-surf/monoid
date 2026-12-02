@@ -11,7 +11,8 @@ import "station_rules_bridge"
 
 let BROUGHT_MOST : Int = 64
 
-// The people whose own lock a hello brought, checked, could not be kept on disk (`quarantined`, with that lock):
+// The people's own locks a hello brought, checked, could not be kept on disk (`quarantined`, by each lock's genesis as
+// `person_chains` keeps them, with that lock):
 // none of their devices is let in until the lock the rules choose, that one among those weighed, is kept, so what
 // this station goes by never parts from what the next process reads, and a lock from before never ends it; and
 // whether a hello's lock changed what goes (`anew`: every door is then checked again).
@@ -25,7 +26,7 @@ fn person_kept(quarantined : Map[String,Array[form::Json]]) -> PersonKept { Pers
 fn personal_role(store : station_cloud::CloudStore, state : lock::LockState, viewer : Viewer, named : String, hello : Option[base_codec::Json], kept : PersonKept, secs : Int64) -> Result[String,(String,String)] {
   let refused = fn(why : String) -> Result[String,(String,String)] { Err((why,"lock_unconfirmed")) }
   let pin = match state.persons.get(viewer.sub) { Some(p) => p; None => return refused("this device goes by its person's own lock in this workspace, and it brought none") }
-  let held = kept.quarantined.get(viewer.sub)
+  let held = kept.quarantined.get(pin)
   let combined : Array[form::Json] = []
   for kv in store.person_chains { let (g,es) = kv; if g == pin { for e in es { combined.push(e) } } }
   // (one not kept on disk is weighed too: a branch of the same length that kept a device it took off loses to it)
@@ -64,10 +65,10 @@ fn personal_role(store : station_cloud::CloudStore, state : lock::LockState, vie
           // hello's is kept, their doors closed meanwhile)
           Err(_) => {
             store.set_person_chains(before)
-            kept.quarantined.set(viewer.sub,chosen)
+            kept.quarantined.set(pin,chosen)
             return refused("its person's own lock could not be kept on this station; open the app again shortly")
           }
-          Ok(_) => { let _ = kept.quarantined.remove(viewer.sub) }
+          Ok(_) => { let _ = kept.quarantined.remove(pin) }
         }
       }
       Ok(if rank(role) < rank(named) { role } else { named })

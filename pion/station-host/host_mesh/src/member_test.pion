@@ -207,7 +207,7 @@ test "a device on its person's own lock is let in by it, one taken off that lock
   let tried = person_kept(q)
   match personal_role(disk, state, on(s2, b2), "owner", hello([e0, e1, e2]), tried, 1800000000L) {
     Ok(_) => panic("let in by a lock that could not be kept")
-    Err(_) => debug_assert(tried.anew && q.contains("alice"), "the person set apart, every door checked again")
+    Err(_) => debug_assert(tried.anew && q.contains(h0), "the lock set apart, every door checked again")
   }
   for d in [(s1, b1), (s2, b2)] {
     let (seed, base) = d
@@ -215,8 +215,19 @@ test "a device on its person's own lock is let in by it, one taken off that lock
   }
   match personal_role(disk, state, on(s1, b1), "owner", hello([e0]), person_kept(q), 1800000000L) { Ok(_) => panic("the device taken off let in, bringing the lock as it was"); Err(_) => () }
   fail.remove("on")
+  // The same person's lock of another workspace (another genesis), kept: the first lock stays set apart.
+  let g2 = match make_signed_genesis("w2", "alice", "alice@example.com", [hex64("a")], test_seed(8)) { Ok(e) => e; Err(e) => panic(e) }
+  let state2 = match lock::fold([match base_codec::json_parse(g2.raw_json) { Ok(j) => station_rules_bridge::base_to_form(j); Err(_) => panic("json") }], None, mesh_lock_crypto()) { Ok(s) => s; Err(_) => panic("folds") }
+  let s5 = test_seed(15)
+  let (k5, b5) = device_of(s5)
+  let (h0b, f0) = person_entry(0L, None, "genesis", "{\"sub\":\"alice\",\"device\":{\"key\":\"" + k5 + "\",\"id\":\"" + b5 + "\",\"label\":\"Work phone\"}}", s5)
+  state2.persons.set("alice", h0b)
+  let in_w2 = Viewer::{ sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w2", device: "ep-w2", home: false, lock_base: Some(b5), lock_proof: Some(match crypto::ed25519_sign(s5, endpoint_signed_bytes("w2", "ep-w2")) { Ok(sig) => base_codec::hex_encode(sig); Err(_) => panic("sign") }) }
+  match personal_role(disk, state2, in_w2, "owner", hello([f0]), person_kept(q), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("the other workspace's lock kept: " + why) }
+  debug_assert(q.contains(h0) && !q.contains(h0b), "the first lock still set apart, the other's never")
+  match personal_role(disk, state, on(s1, b1), "owner", None, person_kept(q), 1800000000L) { Ok(_) => panic("the device taken off let in once another of the person's locks was kept"); Err(_) => () }
   match personal_role(disk, state, on(s1, b1), "owner", hello([e0]), person_kept(q), 1800000000L) { Ok(_) => panic("the device taken off let in, the disk writable again, bringing the lock from before"); Err(_) => () }
-  debug_assert(match q.get("alice") { Some(apart) => apart.length() == 3; None => false }, "still set apart: a lock from before does not end it")
+  debug_assert(match q.get(h0) { Some(apart) => apart.length() == 3; None => false }, "still set apart: a lock from before does not end it")
   // A branch as long, from before the taking off, that keeps the device taken off: weighed against the one set apart.
   let (k3, b3) = device_of(test_seed(13))
   let (k4, b4) = device_of(test_seed(14))
@@ -228,9 +239,9 @@ test "a device on its person's own lock is let in by it, one taken off that lock
     Err(_) => panic("the two branches weighed")
   }
   match personal_role(disk, state, on(s1, b1), "owner", hello([e0, e1b, e2b]), person_kept(q), 1800000000L) { Ok(_) => panic("a branch as long that kept the device taken off let it in"); Err(_) => () }
-  debug_assert(match q.get("alice") { Some(apart) => apart.length() == 3 && base_codec::json_stringify(station_rules_bridge::form_to_base(apart[2])) == base_codec::json_stringify(e2); None => false }, "still set apart by the taking off: the other branch ends nothing")
+  debug_assert(match q.get(h0) { Some(apart) => apart.length() == 3 && base_codec::json_stringify(station_rules_bridge::form_to_base(apart[2])) == base_codec::json_stringify(e2); None => false }, "still set apart by the taking off: the other branch ends nothing")
   match personal_role(disk, state, on(s2, b2), "owner", hello([e0, e1, e2]), person_kept(q), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("kept at last: " + why) }
-  debug_assert(!q.contains("alice"), "kept on disk: no longer set apart")
+  debug_assert(!q.contains(h0), "kept on disk: no longer set apart")
   let again = station_cloud::CloudStore::open("/e", flaky)
   match personal_role(again, state, on(s2, b2), "owner", None, person_kept(Map::new()), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("the next process lets in the device added: " + why) }
   match personal_role(again, state, on(s1, b1), "owner", None, person_kept(Map::new()), 1800000000L) { Ok(_) => panic("the next process lets in the device taken off"); Err(_) => () }
