@@ -372,6 +372,11 @@ fn evaluate_chat_topic(sess : RuntimeSession, id : Int64, topic : protocol::Topi
   if th_param.is_none() && sess_param.is_none() {
     return Some(protocol::CoreEvent::Waiting(id))
   }
+  // (a chat asked for here, `new:…`: what is known of it here till its station makes it, `#pendingChat`)
+  match (th_param, sess_param) {
+    (None, Some(key)) if key.starts_with("new:") => return evaluate_pending_chat_topic(sess, id, topic, st, key)
+    _ => ()
+  }
   let (consistent_st, consistent_th, consistent_sess) = match sess.core.resolve_consistent_chat_target(st, th_param, sess_param) {
     Ok(t) => t
     Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "chat_selector_mismatch", message: msg }))
@@ -426,6 +431,55 @@ fn evaluate_chat_topic(sess : RuntimeSession, id : Int64, topic : protocol::Topi
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
+/// The `chat` topic of a chat asked for here (`views/views.ts` `#pendingChat`), as `sync`'s
+/// `evaluate_pending_chat_topic` answers it, with the station's link as the runtime knows it: what was sent to it
+/// waits in its outbox till its station makes it; once made, its station's chat under the key its station gave.
+fn evaluate_pending_chat_topic(sess : RuntimeSession, id : Int64, topic : protocol::Topic, st : String, key : String) -> Option[protocol::CoreEvent] {
+  if !sess.core.can_read_station(st) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  let lang = sess_lang(sess)
+  let op = match sess.core.local_outbox.pending_of(key) {
+    Some(o) => o
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(lang, "core-views.error.no_chat") }))
+  }
+  let compact = match topic.param("compact") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+  match op.made {
+    Some((made_key, th)) => {
+      let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))]
+      if compact {
+        params.push(("compact", base_codec::json_bool(true)))
+      }
+      match evaluate_chat_topic(sess, id, protocol::Topic::{ name: "chat", params }) {
+        Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
+        other => other
+      }
+    }
+    None => {
+      let confirm_key = "chats:" + st
+      if !sess.core.can_read_station_key(st, confirm_key) {
+        sess.core.ensure_confirmed_station_refresh(st, confirm_key, thread=None)
+        return Some(protocol::CoreEvent::Waiting(id))
+      }
+      let now_ms = pion_core_wall_now_ms()
+      let view = views::project_pending_chat(
+        op.queue,
+        op.failed,
+        sess_viewer_email(sess),
+        now_ms,
+        compact=compact,
+        utc_offset_min=pion_core_utc_offset_min(now_ms),
+        lang=lang,
+        online=is_station_online(sess, st),
+      )
+      Some(protocol::CoreEvent::Value(id, view, None))
+    }
   }
 }
 

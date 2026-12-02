@@ -97,6 +97,10 @@ fn ClientCore::refresh_subs_for_confirmed_key(
         }
         None => ()
       }
+      // (what its station is asked as it is shown, not asked while the permissions were confirmed again: asked now)
+      if self.shown_again_on_confirm(topic, ws, resource_key) {
+        self.topic_shown(topic)
+      }
     }
   }
   if resource_key.starts_with("chats:") {

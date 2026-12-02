@@ -15,19 +15,35 @@ struct TransferReads {
   pending : Map[Int64, Map[String, base_codec::Json]]
 }
 
-/// What is held of each station's transfers, by its address.
+/// What is held of each station's transfers, by its address, and the `authGen` of its workspace it was said in.
 struct DriveTransfersStore {
   held : Map[String, views::DriveTransfersHeld]
+  gens : Map[String, Int]
   reads : Map[String, TransferReads]
 }
 
 fn DriveTransfersStore::new() -> DriveTransfersStore {
-  DriveTransfersStore::{ held: Map::new(), reads: Map::new() }
+  DriveTransfersStore::{ held: Map::new(), gens: Map::new(), reads: Map::new() }
 }
 
 fn DriveTransfersStore::clear(self : DriveTransfersStore) -> Unit {
   self.held.clear()
+  self.gens.clear()
   self.reads.clear()
+}
+
+/// What is held of station `st`'s transfers in its workspace's current authorization; None otherwise.
+fn ClientCore::drive_transfers_now(self : ClientCore, st : String) -> Option[views::DriveTransfersHeld] {
+  match (self.drive_transfers.held.get(st), self.drive_transfers.gens.get(st)) {
+    (Some(h), Some(g)) => if g == self.station_gen(st) { Some(h) } else { None }
+    _ => None
+  }
+}
+
+fn ClientCore::hold_drive_transfers(self : ClientCore, st : String, held : views::DriveTransfersHeld) -> Unit {
+  self.drive_transfers.held.set(st, held)
+  self.drive_transfers.gens.set(st, self.station_gen(st))
+  self.push_drive_transfers(st)
 }
 
 fn transfer_id(t : base_codec::Json) -> Option[String] {
@@ -49,6 +65,9 @@ fn ClientCore::push_drive_transfers(self : ClientCore, st : String) -> Unit {
 /// One station's transfer as it says it now (`put`): in place, a new one first; `told` by its stream, it is also put
 /// over what each read still out brings.
 fn ClientCore::put_drive_transfer(self : ClientCore, st : String, transfer : base_codec::Json, told : Bool) -> Unit {
+  if !self.station_read_open(st) {
+    return
+  }
   let id = match transfer_id(transfer) {
     Some(i) => i
     None => return
@@ -67,7 +86,7 @@ fn ClientCore::put_drive_transfer(self : ClientCore, st : String, transfer : bas
       None => ()
     }
   }
-  let was = match self.drive_transfers.held.get(st) {
+  let was = match self.drive_transfers_now(st) {
     Some(h) => h.transfers
     None => []
   }
@@ -90,8 +109,7 @@ fn ClientCore::put_drive_transfer(self : ClientCore, st : String, transfer : bas
     }
     first
   }
-  self.drive_transfers.held.set(st, views::DriveTransfersHeld::{ supported: true, transfers })
-  self.push_drive_transfers(st)
+  self.hold_drive_transfers(st, views::DriveTransfersHeld::{ supported: true, transfers })
 }
 
 /// A station's transfers read whole (`read`).
@@ -154,16 +172,14 @@ fn ClientCore::read_drive_transfers(self : ClientCore, st : String) -> Unit {
         for i in 0..<read.length() {
           transfers.push(read[i])
         }
-        self.drive_transfers.held.set(st, views::DriveTransfersHeld::{ supported: true, transfers })
-        self.push_drive_transfers(st)
+        self.hold_drive_transfers(st, views::DriveTransfersHeld::{ supported: true, transfers })
       } else if status == 404 {
         order.applied = version
         // (a transfer told meanwhile proves this station has them)
         if changes.length() > 0 {
           return
         }
-        self.drive_transfers.held.set(st, views::DriveTransfersHeld::{ supported: false, transfers: [] })
-        self.push_drive_transfers(st)
+        self.hold_drive_transfers(st, views::DriveTransfersHeld::{ supported: false, transfers: [] })
       }
       StationGot::NotAnswered(_) => ()
     }
@@ -208,7 +224,7 @@ fn ClientCore::evaluate_drive_transfers_topic(self : ClientCore, id : Int64, top
   let rows : Array[(String, String, Option[views::DriveTransfersHeld])] = []
   for i in 0..<stations.length() {
     let address = ws + "/" + stations[i].0
-    let held = if self.station_read_open(address) { self.drive_transfers.held.get(address) } else { None }
+    let held = if self.station_read_open(address) { self.drive_transfers_now(address) } else { None }
     rows.push((stations[i].0, stations[i].1, held))
   }
   Some(protocol::CoreEvent::Value(id, views::project_drive_transfers(ws, rows, lang=self.lang), None))

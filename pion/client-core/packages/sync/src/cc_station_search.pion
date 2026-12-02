@@ -165,17 +165,8 @@ fn ClientCore::evaluate_station_search_topic(self : ClientCore, id : Int64, topi
     match (h.found, h.refused) {
       (_, Some((_, e))) => Some(protocol::CoreEvent::Err(id, e))
       (Some(v), None) => Some(protocol::CoreEvent::Value(id, v, None))
-      (None, None) => {
-        // (not asked yet: its station could not be read as it was shown, and can now)
-        if h.asking == 0L {
-          self.search_shown(topic, false)
-        }
-        Some(protocol::CoreEvent::Waiting(id))
-      }
+      (None, None) => Some(protocol::CoreEvent::Waiting(id))
     }
-    None => {
-      self.search_shown(topic, false)
-      Some(protocol::CoreEvent::Waiting(id))
-    }
+    None => Some(protocol::CoreEvent::Waiting(id))
   }
 }

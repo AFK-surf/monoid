@@ -15,21 +15,25 @@ let DRIVE_HELD_MOST : Int = 64
 struct DriveFolders {
   held : Map[String, base_codec::Json]
   refused : Map[String, protocol::CoreError]
+  /// The `authGen` of its station's workspace each was read (or refused) in.
+  gens : Map[String, Int]
   order : Array[String]
 }
 
 fn DriveFolders::new() -> DriveFolders {
-  DriveFolders::{ held: Map::new(), refused: Map::new(), order: [] }
+  DriveFolders::{ held: Map::new(), refused: Map::new(), gens: Map::new(), order: [] }
 }
 
 fn DriveFolders::clear(self : DriveFolders) -> Unit {
   self.held.clear()
   self.refused.clear()
+  self.gens.clear()
   self.order.clear()
 }
 
-fn DriveFolders::keep(self : DriveFolders, key : String, value : base_codec::Json) -> Unit {
+fn DriveFolders::keep(self : DriveFolders, key : String, value : base_codec::Json, gen : Int) -> Unit {
   self.held.set(key, value)
+  self.gens.set(key, gen)
   let next : Array[String] = []
   for i in 0..<self.order.length() {
     if self.order[i] != key {
@@ -43,6 +47,7 @@ fn DriveFolders::keep(self : DriveFolders, key : String, value : base_codec::Jso
   for i in 0..<next.length() {
     if i < over {
       self.held.remove(next[i])
+      self.gens.remove(next[i])
     } else {
       self.order.push(next[i])
     }
@@ -55,11 +60,18 @@ fn ClientCore::drive_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   let key = protocol::topic_key(topic)
   let path = "/drive/list?root=" + encode_uri_component(topic_text(topic, "root")) + "&path=" + encode_uri_component(topic_text(topic, "path"))
   let _ = self.station_get_k(st, path, "drive", fn(got : StationGot) -> Unit {
+    let gen = self.station_gen(st)
+    // (what was held in an authorization before this one is none)
+    if self.drive_folders.gens.get(key) != Some(gen) {
+      self.drive_folders.held.remove(key)
+      self.drive_folders.refused.remove(key)
+    }
+    self.drive_folders.gens.set(key, gen)
     match got {
       StationGot::Answered(status, said) =>
       if status >= 200 && status < 300 {
         self.drive_folders.refused.remove(key)
-        self.drive_folders.keep(key, said)
+        self.drive_folders.keep(key, said, gen)
       } else if status >= 400 && status < 500 {
         // not there now: what was held of it let go, for the refusal to be what is shown
         self.drive_folders.refused.set(key, self.station_refusal(status, said))
@@ -91,6 +103,10 @@ fn ClientCore::evaluate_drive_topic(self : ClientCore, id : Int64, topic : proto
     return Some(protocol::CoreEvent::Waiting(id))
   }
   let key = protocol::topic_key(topic)
+  // (only what was read in its workspace's current authorization)
+  if self.drive_folders.gens.get(key) != Some(self.station_gen(st)) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
   match self.drive_folders.held.get(key) {
     Some(raw) => Some(protocol::CoreEvent::Value(id, views::project_drive_folder(raw, self.rt.now(), self.utc_offset_min, lang=self.lang), None))
     None =>

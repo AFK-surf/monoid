@@ -115,7 +115,17 @@ fn ClientCore::topic_held_now(self : ClientCore, key : String) -> Bool {
 
 /// The topics a station answers itself, read here as they are shown (not kept in the database).
 fn is_station_read_topic(name : String) -> Bool {
-  name == "stationSearch" || name == "screens" || name == "terminals" || name == "drive"
+  name == "stationSearch" || name == "screens" || name == "terminals" || name == "drive" || name == "driveTransfers"
+}
+
+/// Whether `topic`, refreshed as `resource_key` of `ws` is confirmed, is one whose station is asked as it is shown,
+/// and of what was confirmed: a station's own topic as that station's chats are (`chats:<station>`), the workspace's
+/// transfers as the workspace or any of its stations is.
+fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic, ws : String, resource_key : String) -> Bool {
+  if topic.name == "driveTransfers" {
+    return topic_text(topic, "workspace") == ws
+  }
+  is_station_read_topic(topic.name) && resource_key == "chats:" + topic_text(topic, "station")
 }
 
 /// A topic subscribed to (`topics.ts` `resume`): what its station is asked as it is shown.
