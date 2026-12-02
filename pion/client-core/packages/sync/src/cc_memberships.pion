@@ -235,6 +235,11 @@ fn ClientCore::memberships_station_back(self : ClientCore, st : String) -> Unit 
 /// shown with changed, or, of that workspace, where the cloud said again what it said (a peer's change it does not
 /// patch); its topic is told either way.
 pub fn ClientCore::memberships_workspace_committed(self : ClientCore, ws : String) -> Unit {
+  // (the view committed whole is the cloud's word now: a list the TypeScript core kept beside an older view of it, as
+  // `db/docs.ts` `putWorkspace` keeps it, would otherwise outlive it)
+  if self.can_read_workspace(ws) {
+    let _ = store::delete_workspace_pref(self.db, ws, "station_memberships")
+  }
   let rev = match self.mb_workspace(ws) {
     Some(v) => match base_codec::json_get(v, "rev") {
       Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())

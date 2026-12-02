@@ -14,6 +14,8 @@ import "views"
 /// What the stream to a station last said: its state, the misses in a row since it was last up, when it opens again.
 pub struct StationLinkSeen {
   state : String
+  /// Its state before, where it was down (`connecting` after `offline` is down too: `views.ts` `down`).
+  last : Option[String]
   cause : Option[String]
   misses : Int
   retry_at : Option[Int64]
@@ -27,14 +29,19 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   }
   let was = self.station_links.get(st)
   let misses = match was { Some(w) => w.misses; None => 0 }
+  // (opening again after it was down stays down till it is up; opening again and again keeps what it was before)
+  let last_down = match was {
+    Some(w) => if w.state == "offline" { Some("offline") } else if w.state == "connecting" { w.last } else { None }
+    None => None
+  }
   let seen = match state {
-    ConnectionState::Connected => StationLinkSeen::{ state: "online", cause: None, misses: 0, retry_at: None }
-    ConnectionState::Connecting => StationLinkSeen::{ state: "connecting", cause: None, misses, retry_at: None }
+    ConnectionState::Connected => StationLinkSeen::{ state: "online", last: None, cause: None, misses: 0, retry_at: None }
+    ConnectionState::Connecting => StationLinkSeen::{ state: "connecting", last: last_down, cause: None, misses, retry_at: None }
     ConnectionState::Reconnecting(delay) =>
-    StationLinkSeen::{ state: "offline", cause: None, misses: misses + 1, retry_at: Some(self.choose_now() + delay.to_int64()) }
+    StationLinkSeen::{ state: "offline", last: None, cause: None, misses: misses + 1, retry_at: Some(self.choose_now() + delay.to_int64()) }
     // (its stream held until the station lets this device in under the authorization now)
-    ConnectionState::Disconnected("awaiting_admission") => StationLinkSeen::{ state: "offline", cause: Some("lock"), misses, retry_at: None }
-    ConnectionState::Disconnected(_) => StationLinkSeen::{ state: "offline", cause: None, misses, retry_at: None }
+    ConnectionState::Disconnected("awaiting_admission") => StationLinkSeen::{ state: "offline", last: None, cause: Some("lock"), misses, retry_at: None }
+    ConnectionState::Disconnected(_) => StationLinkSeen::{ state: "offline", last: None, cause: None, misses, retry_at: None }
   }
   self.station_links.set(st, seen)
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "stationDiag" && topic_text(t, "station") == st })
@@ -78,7 +85,7 @@ fn ClientCore::evaluate_station_diag_topic(self : ClientCore, id : Int64, topic 
   let seen = match self.station_links.get(st) {
     Some(s) => s
     // (none told yet: up where the host's link is, else being opened)
-    None => StationLinkSeen::{ state: if self.link_up(st) { "online" } else { "connecting" }, cause: None, misses: 0, retry_at: None }
+    None => StationLinkSeen::{ state: if self.link_up(st) { "online" } else { "connecting" }, last: None, cause: None, misses: 0, retry_at: None }
   }
   let last_seen = match base_codec::json_get(listed, "last_seen") {
     Some(base_codec::Json::Num(n, _)) => if n > 0.0 { Some(n.to_int64()) } else { None }
@@ -89,7 +96,7 @@ fn ClientCore::evaluate_station_diag_topic(self : ClientCore, id : Int64, topic 
     name: match cj_string(listed, "name") { Some(n) => if n != "" { n } else { sid }; None => sid },
     version: cj_string(listed, "version"),
     last_seen_sec: last_seen,
-    link: views::DiagLink::{ state: seen.state, cause: seen.cause, message: None, last: None },
+    link: views::DiagLink::{ state: seen.state, cause: seen.cause, message: None, last: seen.last },
     link_diag: Some(views::LinkDiag::{ misses: seen.misses, slow_backoff: false, retry_at: seen.retry_at, last_end: None, cloud_down: false }),
     peer_diag: None,
     net: None,

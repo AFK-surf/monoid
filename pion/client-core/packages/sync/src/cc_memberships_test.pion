@@ -258,3 +258,36 @@ test "memberships: nothing of it once the account or the workspace goes, an answ
   core.clear_account_scoped_runtime_state()
   mb_must(core.memberships.live.length() == 0 && core.memberships.failures.length() == 0, "let go with the account")
 }
+
+test "memberships: a list the TypeScript core kept beside an older view never hides the view this core committed" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mb_core(rt, st, false)
+  mb_me(core, "owner")
+  // (a database the TypeScript core wrote: the view stripped of its list, the list kept beside it)
+  mb_workspace(core, 1, "")
+  let stale = "[{\"id\":\"st1\",\"workspaces\":[{\"workspace_name\":\"W\",\"home\":true,\"here\":true},{\"workspace_name\":\"Gone Lab\",\"home\":false}]}]"
+  let _ = store::put_workspace_pref(core.db, OPS_WS, "station_memberships", stale)
+  let before = mb_value(core, 1, OPS_WS + "/st1")
+  mb_must(before.contains("Gone Lab") && !before.contains("unavailable"), "the kept list read till this core commits: " + before)
+  // this core commits the view with the cloud's list: that is shown, the kept one let go of
+  mb_workspace(core, 2, mb_cloud_list())
+  core.memberships_workspace_committed(OPS_WS)
+  let after = mb_value(core, 2, OPS_WS + "/st1")
+  mb_must(after.contains("External Lab") && !after.contains("Gone Lab"), "the committed list: " + after)
+  match store::get_workspace_pref(core.db, OPS_WS, "station_memberships") {
+    sql::SqlResult::Ok(Some(raw)) => mb_must(false, "the kept list left: " + raw)
+    _ => ()
+  }
+  // an older cloud's view after it: said so, nothing of a list kept before
+  let _ = store::put_workspace_pref(core.db, OPS_WS, "station_memberships", stale)
+  mb_workspace(core, 3, "")
+  core.memberships_workspace_committed(OPS_WS)
+  let older = mb_value(core, 3, OPS_WS + "/st1")
+  mb_must(older.contains("当前云端版本暂不支持") && !older.contains("Gone Lab"), "an older cloud: " + older)
+  // the view's own list read before a kept one in any case
+  let _ = store::put_workspace_pref(core.db, OPS_WS, "station_memberships", stale)
+  mb_workspace(core, 4, mb_cloud_list())
+  let both = mb_value(core, 4, OPS_WS + "/st1")
+  mb_must(both.contains("External Lab") && !both.contains("Gone Lab"), "the view's own list first: " + both)
+}

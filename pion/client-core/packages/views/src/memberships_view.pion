@@ -233,9 +233,10 @@ fn mv_mark(out : Array[(String, base_codec::Json)], p : Option[MembershipPlace])
   }
 }
 
-/// `cloudMembershipsOf`: the cloud's word on the workspaces `address` is in, none from a cloud before it. The list kept
-/// beside the workspace's view is read first, as the TypeScript core keeps it there; a station the list leaves out is
-/// in this workspace alone.
+/// `cloudMembershipsOf`: the cloud's word on the workspaces `address` is in, none from a cloud before it. The view's own
+/// list first (this core keeps the view whole), else the one the TypeScript core kept beside a view it stripped of it
+/// (`db/docs.ts` `putWorkspace`), until this core commits the view again; a station the list leaves out is in this
+/// workspace alone.
 pub fn membership_cloud_of(env : MembershipsEnv, address : String) -> Option[Array[base_codec::Json]] {
   let (ws, id) = match membership_address(address) {
     Some(p) => p
@@ -245,11 +246,11 @@ pub fn membership_cloud_of(env : MembershipsEnv, address : String) -> Option[Arr
     Some(v) => if mv_is_obj(v) { v } else { return None }
     None => return None
   }
-  let sm = match (env.kept_memberships)(ws) {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => match mv_list(v, "station_memberships") {
-      Some(xs) => xs
-      None => return None
+  let sm = match mv_list(v, "station_memberships") {
+    Some(xs) => xs
+    None => match (env.kept_memberships)(ws) {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => return None
     }
   }
   for i in 0..<sm.length() {
