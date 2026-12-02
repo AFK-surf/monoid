@@ -13,7 +13,7 @@ import { hooks } from "../src/core/execute.ts";
 import { type Entry, type Head, Signer, entryHash, next, signedBytes } from "../src/lock.ts";
 import { bodyHash, wsTag } from "../src/lock-moved.ts";
 import { hex } from "../src/util.ts";
-import { held, inForceOf, movedHere, read, refusedAgain, safeNow } from "../src/views/lock.ts";
+import { held, inForceOf, movedHere, movedRootHeads, read, refusedAgain, safeNow } from "../src/views/lock.ts";
 import { dialer, serveTrusted } from "../src/views/pair.ts";
 import { ME, PHONE, genesis as wsGenesis, grant, pipe, rig } from "./lock-rig.ts";
 
@@ -624,6 +624,32 @@ test("unmoved offline device (unadmitted): real two-Core PAKE E2E adopts new roo
     assert.equal(afterView.replacedGenesis, undefined);
     assert.equal(afterView.me?.waiting, true, "unadmitted device enters standard waiting/lock.pair flow after root swap");
     assert.equal(afterView.signs, false);
+
+    // 7. Complete standard step-2 `lock.pair` + `lock.pairCode` against Device A (Opus P2 #1 full two-step E2E):
+    //    Device A now admits Device B onto `newGenesis` via Cloud CAS (`seq: 1`), stations admit Device B, and Device B
+    //    settles as confirmed & signing!
+    const pairStarted = await askB(c, "lock.pair", { workspace: "ws" });
+    assert.equal(pairStarted.error, undefined, pairStarted.error?.message);
+    let step2Code = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { step2Code = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(step2Code, /^[0-9]{6}$/);
+    const pairOk = await askB(c, "lock.pairCode", { workspace: "ws", code: step2Code });
+    assert.equal(pairOk.error, undefined, pairOk.error?.message);
+    const admittedChain = c.rA.cloud.chains.get("ws")!;
+    assert.equal(admittedChain.length, 2, "standard lock.pair signs Device B onto newGenesis");
+    assert.equal(admittedChain[1]!.kind, "device");
+    assert.equal((admittedChain[1]!.body as any).id, ME);
+    c.stationsB.set(S1, { kind: "admit", chain: [...admittedChain] });
+    c.stationsB.set(S2, { kind: "admit", chain: [...admittedChain] });
+    await c.runReadB();
+    const finalView = await c.lockTopicB();
+    assert.equal(finalView.me?.confirmed, true, "two-step recovery ends confirmed on newGenesis");
+    assert.equal(finalView.signs, true, "two-step recovery ends signing on newGenesis");
   } finally {
     c.cleanup();
   }
@@ -1206,6 +1232,205 @@ test("security (Astra R3 P0, P1 #5, P2 #2): peer NEVER triggers personal.joined 
     assert.equal(rEsc.error, undefined, rEsc.error?.message);
     assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.newGenesis, "valid workspace root swap completes");
     assert.equal(joinedCalls, 0, "adoptRoot MUST NEVER call personal.joined even when peer injects person:s1 + valid chain");
+  } finally {
+    c.cleanup();
+  }
+});
+
+test("security (Astra R4 P1 #1): admitting station serving a newer valid ownRoot entry than BOTH approver and local pin forces personal refresh and rejects revoked/unreached state", async () => {
+  const c = await setupTwoCoreCluster({ moved: true, newIncludesB: true });
+  try {
+    const baseEntries = c.newMovedLogs![0]!.entries;
+    const bDevKey = (baseEntries[1]!.body as any).key as string;
+    // Append a valid post-approval `device.remove` for Device B on `ownRoot` (known ONLY to station S1, newer than
+    // BOTH Device A's `movedRoots[ownRoot]` AND Device B's local `ownPinned`!).
+    const revokeB = signEntry(c.newRootSigner, next("person:s1", headOf(baseEntries), 1030, "device.remove", { key: bDevKey }));
+    const stationNewerEntries = [...baseEntries, revokeB];
+
+    c.stationsB.set(S1, {
+      kind: "admit",
+      chain: [...c.newChain],
+      logs: [{ genesis: c.newPersonalRoot, entries: stationNewerEntries }],
+      bodies: c.newMovedBodies,
+    });
+    c.stationsB.set(S2, { kind: "admit", chain: [...c.newChain], logs: c.newMovedLogs, bodies: c.newMovedBodies });
+
+    // Device B starts with `ownRoot` pinned at the SAME `baseEntries` head as Device A!
+    let ownPinnedNow: Entry[] = [...baseEntries];
+    let refreshMode: "fail" | "catchup" = "fail";
+    let refreshCalls = 0;
+    const realPersonalB = c.rB.core.inner.adb.personal();
+    const ownProxyB = new Proxy(realPersonalB, {
+      get: (t, p) => {
+        if (p === "root") return (sub: string) => (sub === "s1" ? c.newPersonalRoot : (t as any).root(sub));
+        if (p === "pinnedOf") return (sub: string) => (sub === "s1" ? ownPinnedNow : (t as any).pinnedOf(sub));
+        if (p === "refresh") {
+          return () => {
+            refreshCalls++;
+            if (refreshMode === "catchup") {
+              ownPinnedNow = [...stationNewerEntries];
+              return Effect.succeed(undefined);
+            }
+            return Effect.fail(new CoreError("network", "personal refresh unavailable"));
+          };
+        }
+        return typeof (t as any)[p] === "function" ? (t as any)[p].bind(t) : (t as any)[p];
+      },
+    });
+    c.rB.core.inner.adb.personal = () => ownProxyB as never;
+
+    // Case A: `personal.refresh` cannot catch up to station's newer `ownRoot` head -> MUST reject `lock_refused`!
+    const sA = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(sA.error, undefined, sA.error?.message);
+    let codeA = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { codeA = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(codeA, /^[0-9]{6}$/);
+    const rA = await askB(c, "lock.pairCode", { workspace: "ws", code: codeA });
+    assert.equal(refreshCalls, 1, "station newer ownRoot head MUST trigger personal.refresh");
+    assert.equal(rA.error?.code, "lock_refused", "unreachable station-newer ownRoot MUST fail closed");
+    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis);
+
+    // Case B: `personal.refresh` catches up `ownPinned` to the station's newer `device.remove(ME)` -> MUST reject!
+    refreshMode = "catchup";
+    const sB = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(sB.error, undefined, sB.error?.message);
+    let codeB = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { codeB = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(codeB, /^[0-9]{6}$/);
+    const rB = await askB(c, "lock.pairCode", { workspace: "ws", code: codeB });
+    assert.equal(refreshCalls, 2);
+    assert.equal(rB.error?.code, "lock_refused", "post-approval revocation on station ownRoot MUST reject");
+    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis);
+  } finally {
+    c.cleanup();
+  }
+});
+
+test("security (Astra R4 P1 #2): moved unadmitted device persists adoptFloor across cold restart, blocks rolled-back Node/Pion logs, and activates once honest logs arrive", async () => {
+  const c = await setupTwoCoreCluster({
+    stationIds: [S1],
+    listedIds: [S1],
+    moved: true,
+    newIncludesB: false,
+    extraMembers: [{ sub: "s2", email: "b@example.com", lock: "ab".repeat(32), role: "admin" }],
+  });
+  try {
+    // All stations refuse Device B on moved `newGenesis` (`admitting.length === 0`).
+    c.stationsB.set(S1, { kind: "refuse", head: headOf(c.newChain), left: { approvers: [DEV_A], apps: true, first: false, v: 2 } });
+    await c.runReadB();
+    assert.equal((await c.lockTopicB()).replacedGenesis, c.newGenesis);
+
+    const started = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(started.error, undefined, started.error?.message);
+    let code = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { code = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(code, /^[0-9]{6}$/);
+
+    const ok = await askB(c, "lock.pairCode", { workspace: "ws", code });
+    assert.equal(ok.error, undefined, ok.error?.message);
+
+    // Persisted `"lock"` record holds `newGenesis` + `adoptFloor` (with `movedRoots` + `by: DEV_A`), and `inForceOf` is `"waiting"`.
+    const persistedLock = JSON.parse(JSON.stringify(c.rB.core.inner.data.record("lock", "ws"))) as Record<string, any>;
+    assert.equal(persistedLock.head?.genesis, c.newGenesis);
+    assert.equal(persistedLock.adoptFloor?.by, DEV_A);
+    const fullLog = c.newMovedLogs![0]!;
+    assert.equal(persistedLock.adoptFloor?.roots?.[fullLog.genesis], entryHash(fullLog.entries[fullLog.entries.length - 1]!));
+    assert.equal(inForceOf(c.rB.core.inner, "ws").said, "waiting");
+
+    // Simulate COLD RESTART into a brand-new Core initialized from the persisted `"lock"` record alone!
+    const rRestart = await rig(() => ({}), undefined, [S1]);
+    rRestart.core.inner.mesh = () => meshWithSign(ME);
+    rRestart.core.inner.data.put("lock", "ws", persistedLock);
+    const stationsR = new Map<string, FakeStationMode>();
+    installStationInterceptor(rRestart, stationsR);
+    const runReadR = async () => {
+      let done = false;
+      let failed: unknown;
+      rRestart.core.inner.runner.fork(Effect.match(read(rRestart.core.inner, "ws"), { onSuccess: () => { done = true; }, onFailure: (e) => { failed = e; done = true; } }));
+      await rRestart.host.time.passUntil(10_000, () => done);
+      assert.ok(done, "restarted Core read timed out");
+      if (failed !== undefined) throw failed;
+      await rRestart.host.time.pass(50);
+    };
+
+    // 1. After cold restart, malicious Pion station serves ROLLED-BACK logs (missing committed head!) -> MUST stay `"waiting"`!
+    const rolledBackLogs = [{ genesis: fullLog.genesis, entries: fullLog.entries.slice(0, 2) }];
+    stationsR.set(S1, { kind: "admit", chain: [...c.newChain], pion: true, logs: rolledBackLogs, bodies: c.newMovedBodies!.slice(0, 1) });
+    await runReadR();
+    assert.equal(inForceOf(rRestart.core.inner, "ws").said, "waiting", "rolled-back Pion log MUST NOT satisfy adoptFloor after cold restart");
+    assert.ok((rRestart.core.inner.data.record("lock", "ws") as any)?.adoptFloor !== undefined, "adoptFloor MUST remain persisted while unsatisfied");
+
+    // 2. Same with malicious Node station serving rolled-back logs -> MUST STILL stay `"waiting"`!
+    stationsR.set(S1, { kind: "admit", chain: [...c.newChain], pion: false, logs: rolledBackLogs, bodies: c.newMovedBodies!.slice(0, 1) });
+    await runReadR();
+    assert.equal(inForceOf(rRestart.core.inner, "ws").said, "waiting", "rolled-back Node log MUST NOT satisfy adoptFloor");
+
+    // 3. Honest station serves FULL logs + bodies (extending `movedRoots` with `DEV_A` verified) -> transitions to `"on"` and clears `adoptFloor`!
+    stationsR.set(S1, { kind: "admit", chain: [...c.newChain], pion: true, logs: c.newMovedLogs, bodies: c.newMovedBodies });
+    await runReadR();
+    const effAfter = inForceOf(rRestart.core.inner, "ws");
+    assert.equal(effAfter.said, "on", "honest full logs + bodies satisfy adoptFloor and activate moved workspace");
+    assert.equal(effAfter.f.members.get("s2")?.role, "admin");
+    await rRestart.host.time.pass(50);
+    assert.equal((rRestart.core.inner.data.record("lock", "ws") as any)?.adoptFloor, undefined, "adoptFloor cleared once satisfied");
+  } finally {
+    c.cleanup();
+  }
+});
+
+test("reliability (Astra R4 P1 #3): departed member's stale cached log on approver is excluded from movedRoots and never blocks recovery", async () => {
+  const c = await setupTwoCoreCluster({ moved: true, newIncludesB: true });
+  try {
+    // Inject a stale cached personal log of a departed member `s9` (no longer in `force.f.persons` and zero `ws`
+    // statements for `"ws"`) into Device A's `lockLogs`, while stations only serve active needed logs!
+    const departedSigner = makeSigner(0x99);
+    const dep0 = signEntry(departedSigner, next("person:s9", null, 1000, "genesis", {
+      sub: "s9",
+      device: { key: departedSigner.id, id: "99".repeat(32), label: "Departed Phone" },
+    }));
+    const depGenesis = entryHash(dep0);
+    const existingLogsA = ((c.rA.core.inner.data.record("lockLogs", "ws") as any)?.logs ?? []) as { genesis: string; entries: Entry[] }[];
+    c.rA.core.inner.data.put("lockLogs", "ws", { logs: [...existingLogsA, { genesis: depGenesis, entries: [dep0] }] });
+
+    // `movedRootHeads` MUST exclude departed `s9`'s unreferenced stale log!
+    const headsA = movedRootHeads(c.rA.core.inner, "ws");
+    assert.equal(headsA[depGenesis], undefined, "departed member stale log MUST be omitted from movedRootHeads");
+    assert.ok(headsA[c.newPersonalRoot] !== undefined, "active root log MUST be included in movedRootHeads");
+
+    // Stations serve ONLY `c.newMovedLogs` (without departed `s9`), matching Node `state.ts` & Pion `cloud.needs`.
+    c.stationsB.set(S1, { kind: "admit", chain: [...c.newChain], logs: c.newMovedLogs, bodies: c.newMovedBodies });
+    c.stationsB.set(S2, { kind: "admit", chain: [...c.newChain], logs: c.newMovedLogs, bodies: c.newMovedBodies });
+
+    const started = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(started.error, undefined, started.error?.message);
+    let code = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { code = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(code, /^[0-9]{6}$/);
+
+    const ok = await askB(c, "lock.pairCode", { workspace: "ws", code });
+    assert.equal(ok.error, undefined, ok.error?.message);
+    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.newGenesis);
+    assert.equal(inForceOf(c.rB.core.inner, "ws").said, "on");
   } finally {
     c.cleanup();
   }
