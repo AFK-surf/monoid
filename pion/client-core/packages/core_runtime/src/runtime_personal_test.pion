@@ -103,7 +103,10 @@ fn rp_session(h : Harness, other : Bytes) -> RuntimeSession {
 /// What is kept beside the person's own lock read once as the first act needs it (each none).
 fn rp_kept_read(h : Harness, sess : RuntimeSession) -> Unit {
   let hex = base_codec::hex_encode("u-a".to_bytes())
-  let keys = ["personal-lock-aside-" + hex, "personal-lock-left-" + hex, "personal-lock-pending-" + hex, "personal-lock-genesis-" + hex]
+  let keys = [
+    "personal-lock-aside-" + hex, "personal-lock-left-" + hex, "personal-lock-pending-" + hex, "personal-lock-genesis-" + hex,
+    "personal-prereg-meta-" + hex, "personal-tofu-wal-" + hex, "personal-tofu-rec-keep-" + hex,
+  ]
   for i in 0..<keys.length() {
     let _ = drain_and_emit(sess)
     let _ = h.rt.run_ready()

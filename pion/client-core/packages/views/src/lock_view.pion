@@ -390,6 +390,7 @@ pub fn again_of(
   subject_of : (form::Json) -> Option[String],
   tries : Int,
   c : lock::Crypto,
+  before : (form::Json) -> Bool = fn(_e : form::Json) -> Bool { false },
 ) -> AgainDecision {
   let lost_h = entry_hash_or_empty(lost, c)
   let at : Map[String, Int] = Map::new()
@@ -449,8 +450,13 @@ pub fn again_of(
     Err(_) => ""
   }
   let lost_sub = subject_of(lost)
+  // (what the chain says since the fork, but the entries `before` names: signed again here for acts made before this
+  // one, which are looked past, `againOf`'s `before`)
   for i in (fork_idx + 1)..<chain.length() {
     let e = chain[i]
+    if before(e) {
+      continue
+    }
     let ek = match form_str_lv(e, "kind") {
       Some(k) => k
       None => ""
@@ -466,6 +472,9 @@ pub fn again_of(
   match lost_sub {
     Some(about) => {
       for i in (fork_idx + 1)..<chain.length() {
+        if before(chain[i]) {
+          continue
+        }
         match subject_of(chain[i]) {
           Some(s) => if s == about { return AgainDecision::Otherwise }
           None => ()

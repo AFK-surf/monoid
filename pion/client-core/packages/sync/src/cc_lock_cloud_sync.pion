@@ -128,7 +128,7 @@ fn ClientCore::keep_person_lock_pinned_k(self : ClientCore, sub : String, k : (B
   let w = match self.lock_writes.person_writes.get(sub) {
     Some(x) => x
     None => {
-      let x = PersonWrite::{ latest: [], writing: false, again: false, kept: true, waiting: [] }
+      let x = PersonWrite::{ latest: [], writing: false, again: false, kept: true, waiting: [], deleting: false }
       self.lock_writes.person_writes.set(sub, x)
       x
     }
@@ -139,6 +139,8 @@ fn ClientCore::keep_person_lock_pinned_k(self : ClientCore, sub : String, k : (B
     snap.push(self.person_lock_entries[i])
   }
   w.latest = snap
+  // (none pinned: the lock let go of, `forget`, is the latest word, written as none and never taken back by the disk)
+  w.deleting = snap.length() == 0
   w.kept = false
   w.waiting.push(k)
   if w.writing {
@@ -192,6 +194,14 @@ pub fn ClientCore::merge_person_writes(self : ClientCore, sub : String) -> Unit 
   let w = match self.lock_writes.person_writes.get(sub) {
     Some(x) => x
     None => return
+  }
+  if w.deleting {
+    // (the lock let go of here is the latest word: what the disk still keeps of it, a deletion not written yet or
+    // failed, is not pinned again, and the deletion is written again where it did not go through)
+    self.person_lock_entries = []
+    self.person_lock_aside = []
+    self.retry_person_write(sub)
+    return
   }
   if w.latest.length() == 0 {
     return

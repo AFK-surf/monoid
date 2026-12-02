@@ -182,9 +182,9 @@ pub fn DeviceIdentity::make_personal_k(self : DeviceIdentity, reason : Option[St
         Some(words) =>
         keep.ask(words, fn(a : Result[Unit, String]) -> Unit {
           match a {
-            // (a device with no lock screen asks nobody: as the host's `secureAsk` lets it by, so is this)
             Ok(_) => draw()
-            Err(e) => if e == "no_device_lock" { draw() } else { finish(Err(e)) }
+            // (any refusal, `no_device_lock` too, makes no key: `#madeKey` takes the ask's refusal as its own)
+            Err(e) => finish(Err(e))
           }
         })
       }

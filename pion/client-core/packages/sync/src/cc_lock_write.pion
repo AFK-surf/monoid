@@ -105,6 +105,8 @@ struct PersonWrite {
   // who waits for the latest to be written (`#pin`'s own write): told once a write of it, or of one pinned after it,
   // ends
   waiting : Array[(Bool) -> Unit]
+  // the latest is the lock let go of (`forget`), written as none: a disk read after it never pins what it kept again
+  mut deleting : Bool
 }
 
 /// What a lock write was asked under: the account (`epoch`, `sub`) and the workspace's authorization as it stood

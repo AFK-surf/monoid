@@ -86,6 +86,12 @@ fn storage_put_json_k(sh : shell::Shell, key : String, v : Option[base_codec::Js
 fn runtime_personal_host(sess : RuntimeSession, identity : DeviceIdentity) -> sync::PersonalHost {
   sync::PersonalHost::{
     key_id: fn() -> Result[Option[String], String] { identity.personal_id() },
+    key_id_k: fn(k : (Result[Option[String], String]) -> Unit) -> Unit {
+      identity.personal_id_read_k(fn(r : Result[Option[String], String]) -> Unit {
+        k(r)
+        let _ = drain_and_emit(sess)
+      })
+    },
     make: fn(reason : Option[String], k : (Result[(String, Option[Int]), String]) -> Unit) -> Unit {
       identity.make_personal_k(reason, fn(r : Result[(String, Option[Int]), String]) -> Unit {
         k(r)

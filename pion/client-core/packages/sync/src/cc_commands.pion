@@ -509,13 +509,15 @@ pub fn ClientCore::safe_mode_view_for(self : ClientCore, ws : String) -> views::
     device_id: self.device_id,
     device_kind: self.device_kind,
     device_sign_key: self.device_sign_key,
-    personal_standing: self.personal_standing(),
+    // (where the workspace's state binds this person to the lock pinned alone, `views/lock.ts` `own`/`off`: elsewhere a
+    // device trusted by the workspace's own lock signs there whatever its person's own lock says)
+    personal_standing: if self.personal_bound_in(effective) { self.personal_standing() } else { "" },
     signer_unsaid: self.personal_signer_unsaid_in(effective),
     no_device_answered: false,
     rebound_admins: [],
     station_names: station_names,
     online_stations: online_stations,
-    pending: if primary { self.lock_pending } else { views::LockPendingQueue::new() },
+    pending: self.personal_pending_queue(if primary { self.lock_pending } else { views::LockPendingQueue::new() }),
   }
   views::project_safe_mode(effective, inp, lock_corrupt=corrupt, lang=self.lang, cloud_origin=self.cloud_origin)
 }

@@ -75,6 +75,11 @@ fn ClientCore::personal_surface_k(self : ClientCore, fence : PersonalFence, rest
     }
   }
   self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH, None, LOCK_ASKED_MS, fn() -> Bool { self.personal_fence_broken(fence).is_none() }, fn(step : CloudLockStep) -> Unit {
+    // (an account let go of meanwhile: nothing of what the cloud said put anywhere)
+    if self.personal_fence_broken(fence).is_some() {
+      k(signed_out_error(self.lang))
+      return
+    }
     let entries = match step {
       CloudLockStep::Done(j) =>
       match cloud_lock_entries_of(j) {
@@ -110,7 +115,7 @@ fn ClientCore::personal_surface_k(self : ClientCore, fence : PersonalFence, rest
         _ => false
       }
       if mine {
-        self.personal_put_genesis_k(None, entries[0], fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
+        self.personal_put_genesis_k(fence, None, entries[0], fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
           st.cloud_seen = false
           st.seen = []
           held(true)
@@ -187,7 +192,7 @@ fn ClientCore::personal_sign_genesis_k(
   let may = fn() -> Bool { self.rt.now() < deadline && self.personal_fence_broken(fence).is_none() }
   // (refused for good: nothing is begun here any more; what the cloud keeps decided on at once)
   let reject = fn() -> Unit {
-    self.personal_clear_genesis()
+    self.personal_clear_genesis(fence)
     st.beginning = None
     self.personal_surface_k(fence, restart, fn(err : protocol::CoreError) -> Unit { k(Err(err)) })
   }
@@ -205,7 +210,7 @@ fn ClientCore::personal_sign_genesis_k(
     }
     self.cloud_lock_req_k(sub, "POST", PERSONAL_LOCK_PATH, Some(base_codec::json_obj(fields)), rem, may, fn(step : CloudLockStep) -> Unit {
       match step {
-        CloudLockStep::Refused(err, _, _) => if err.code == "rate_limited" && tries < PERSONAL_LIMITED_TRIES && remaining() > 10000 {
+        CloudLockStep::Refused(err, _, _) => if err.code == "rate_limited" && tries < PERSONAL_LIMITED_TRIES && remaining() > 10000 && self.personal_fence_broken(fence).is_none() {
           // timer: a retry after a failure (429), every ten seconds within the genesis's deadline
           self.rt.after_with(10000, fn() -> Unit { post_cloud[0](rep, tries + 1, pk) }, true, "personal-lock:limited")
         } else {
@@ -232,7 +237,7 @@ fn ClientCore::personal_sign_genesis_k(
       k(Err(self.personal_begun_err()))
       return
     }
-    self.personal_pin_k([e], None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    self.personal_pin_k(fence, [e], None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       match r {
         Err(err) => k(Err(err))
         Ok(_) => {
@@ -248,15 +253,25 @@ fn ClientCore::personal_sign_genesis_k(
   }
   let after_cloud = fn() -> Unit {
     // (a genesis begins a lock no station keeps yet: brought to them, and pinned whether or not one took it, as the
-    // cloud took it; one refusing it is the refusal of the begin)
-    self.personal_bring_k(fence, [e], fn(took : Int, refused : Option[protocol::CoreError]) -> Unit {
-      match refused {
-        Some(err) => if took == 0 && err.code == "lock_refused" {
-          st.handled.set(lock_entry_hash(e, c), true)
-          k(Err(err))
-          return
+    // cloud took it; one refusing it, or full, is the refusal of the begin, the genesis kept to be sent again)
+    self.personal_bring_k(fence, [e], fn(b : PersonalBrought) -> Unit {
+      if self.personal_fence_broken(fence).is_some() {
+        k(Err(signed_out_error(self.lang)))
+        return
+      }
+      if b.took == 0 {
+        match (b.full, b.refused) {
+          (Some(err), _) => {
+            k(Err(err))
+            return
+          }
+          (None, Some(err)) => {
+            st.handled.set(lock_entry_hash(e, c), true)
+            k(Err(err))
+            return
+          }
+          _ => ()
         }
-        None => ()
       }
       st.cloud_seen = false
       landed()
@@ -264,7 +279,7 @@ fn ClientCore::personal_sign_genesis_k(
   }
   // Persist before publish: the exact genesis kept before the cloud is asked, so a lost answer or a restart of the app
   // sends the same one again.
-  self.personal_put_genesis_k(target, e, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+  self.personal_put_genesis_k(fence, target, e, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
     match r {
       Err(err) => {
         k(Err(err))
@@ -288,6 +303,10 @@ fn ClientCore::personal_sign_genesis_k(
         } else {
           // The person's own restart where no root was known to them: the cloud's exact root read once, replaced by it.
           self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH, None, if remaining() < LOCK_ASKED_MS { remaining() } else { LOCK_ASKED_MS }, may, fn(got : CloudLockStep) -> Unit {
+            if self.personal_fence_broken(fence).is_some() {
+              k(Err(signed_out_error(self.lang)))
+              return
+            }
             let genesis = match got {
               CloudLockStep::Done(j) =>
               match base_codec::json_get(match base_codec::json_get(j, "head") { Some(h) => h; None => base_codec::json_null() }, "genesis") {
@@ -304,6 +323,10 @@ fn ClientCore::personal_sign_genesis_k(
               None => k(Err(err))
               Some(g) =>
               post_cloud[0](Some(g), 0, fn(again : CloudLockStep) -> Unit {
+                if self.personal_fence_broken(fence).is_some() {
+                  k(Err(signed_out_error(self.lang)))
+                  return
+                }
                 match again {
                   CloudLockStep::Done(_) => after_cloud()
                   CloudLockStep::Refused(e2, _, _) => if e2.code == "lock_exists" { reject() } else { k(Err(e2)) }
@@ -331,6 +354,15 @@ fn ClientCore::personal_begin_here_k(
 ) -> Unit {
   let st = self.lock_writes.personal
   self.in_personal_turn(fn(done : () -> Unit) -> Unit {
+    // (its turn come after the account was let go of: nothing begun for it)
+    match self.personal_fence_broken(fence) {
+      Some(e) => {
+        done()
+        k(Err(e))
+        return
+      }
+      None => ()
+    }
     let finish = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       st.beginning = None
       match r {
@@ -385,6 +417,19 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
       finish(Err(signed_out_error(self.lang)))
       return
     }
+    // (as the person was asked, the lock may have moved: begun anew only where this device still stands outside the
+    // very root it was shown, nothing kept here holding it back)
+    match self.personal_blocked_err() {
+      Some(e) => {
+        finish(Err(e))
+        return
+      }
+      None => ()
+    }
+    if self.personal_standing() != "outside" || self.personal_root() != over {
+      finish(Err(self.personal_begun_err()))
+      return
+    }
     let leaving : Array[String] = []
     match over {
       Some(r) => leaving.push(r)
@@ -395,6 +440,10 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
       None => ()
     }
     let go = fn(sign_key : Option[String], base_sig : Option[String]) -> Unit {
+      if self.personal_fence_broken(fence).is_some() {
+        finish(Err(signed_out_error(self.lang)))
+        return
+      }
       let device : Array[(String, form::Json)] = [
         ("key", form::Json::Str(key)),
         ("id", form::Json::Str(base)),
@@ -427,7 +476,7 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
               Some(l) => if !leaving.contains(l) { leaving.push(l) }
               None => ()
             }
-            self.personal_leave_k(leaving, fn(lr : Result[Unit, protocol::CoreError]) -> Unit {
+            self.personal_leave_k(fence, leaving, fn(lr : Result[Unit, protocol::CoreError]) -> Unit {
               st.seen = []
               self.pair_told(false, true)
               finish(lr)
@@ -472,6 +521,7 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
       (host.unseal)(reason, fn(u : Result[Int, String]) -> Unit {
         match u {
           Err(e) => k(Err(self.personal_key_refused(e)))
+          // (with_handle looks at the account first, and lets the seed go on any refusal)
           Ok(h) => with_handle(key, h)
         }
       })
@@ -511,8 +561,16 @@ fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reaso
         k(Err(personal_err("storage", "the person's own lock was not let go of on this device")))
         return
       }
+      // (what is kept beside it is this person's, by `sub`: let go of whichever account is mounted by now)
       self.personal_write(personal_aside_key(sub), None, fn(_ : Result[Unit, String]) -> Unit {
         self.personal_write(personal_genesis_key(sub), None, fn(_ : Result[Unit, String]) -> Unit {
+          match self.personal_fence_broken(fence) {
+            Some(e) => {
+              k(Err(e))
+              return
+            }
+            None => ()
+          }
           self.pair_told(false, true)
           k(Ok(()))
         })
@@ -521,9 +579,33 @@ fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reaso
   })
 }
 
+/// The acts an entry of this device's is, by hash (`#actsOf`): itself, and each it was signed again for, back to the
+/// first signed.
+fn ClientCore::personal_acts_of(self : ClientCore, e : form::Json) -> Array[String] {
+  let st = self.lock_writes.personal
+  let out = [lock_entry_hash(e, native_lock_crypto())]
+  let mut at = out[0]
+  while true {
+    match st.again.get(at) {
+      Some(up) => if out.contains(up) {
+        break
+      } else {
+        out.push(up)
+        at = up
+      }
+      None => break
+    }
+  }
+  out
+}
+
 /// With the seed in hand: this device's entries the chain pinned left aside, each signed again after the head once
-/// where that still says what was meant (`#signAgain`'s first part): let be, told as failed, where someone else said
-/// otherwise since or it was signed again AGAIN_MOST times. In the person's turn, one after another in the order made.
+/// where that still says what was meant (`#signAgain`'s first part), in the order made, each as if made then: what it
+/// signed again of those before it is looked past (`again_of`'s `before`), never another entry of its own. Let be, told
+/// as failed, where someone else said otherwise since (one decided otherwise by this device's own later acts alone
+/// stands as the person last did it) or it was signed again AGAIN_MOST times. A statement of a moved workspace is not
+/// signed again here (its body is not kept by this core, `lock_unkept`): it is left aside as it is, for the core that
+/// keeps it. In the person's turn, one after another.
 fn ClientCore::personal_sign_again_k(self : ClientCore, fence : PersonalFence, handle : Int, k : () -> Unit) -> Unit {
   let c = native_lock_crypto()
   let st = self.lock_writes.personal
@@ -534,16 +616,18 @@ fn ClientCore::personal_sign_again_k(self : ClientCore, fence : PersonalFence, h
       return
     }
   }
+  let by_me = fn(e : form::Json) -> Bool {
+    match form::json_field(form::json_field(Some(e), "sig"), "key") {
+      Some(form::Json::Str(s)) => s == my
+      _ => false
+    }
+  }
   let lost : Array[form::Json] = []
   let aside = self.personal_aside()
   lock_sort_by_seq(aside)
   for i in 0..<aside.length() {
     let e = aside[i]
-    let by = match form::json_field(form::json_field(Some(e), "sig"), "key") {
-      Some(form::Json::Str(s)) => s
-      _ => ""
-    }
-    if lock_entry_seq(e) > 0 && by == my && !st.handled.contains(lock_entry_hash(e, c)) {
+    if lock_entry_seq(e) > 0 && by_me(e) && form_str(e, "kind") != Some("ws") && !st.handled.contains(lock_entry_hash(e, c)) {
       lost.push(e)
     }
   }
@@ -560,12 +644,41 @@ fn ClientCore::personal_sign_again_k(self : ClientCore, fence : PersonalFence, h
       Some(t) => t
       None => 0
     }
+    let earlier : Map[String, Bool] = Map::new()
+    for j in 0..<i {
+      earlier.set(lock_entry_hash(lost[j], c), true)
+    }
+    let before = fn(x : form::Json) -> Bool {
+      let acts = self.personal_acts_of(x)
+      for j in 0..<acts.length() {
+        if earlier.contains(acts[j]) {
+          return true
+        }
+      }
+      false
+    }
     self.in_personal_turn(fn(done : () -> Unit) -> Unit {
       let next = fn() -> Unit {
         done()
         step[0](i + 1)
       }
-      match views::again_of(self.personal_pinned(), self.personal_aside(), e, personal_subject_of, tries, c) {
+      if self.personal_fence_broken(fence).is_some() {
+        next()
+        return
+      }
+      let pinned = self.personal_pinned()
+      let aside_now = self.personal_aside()
+      // (decided otherwise since by this device's own later acts alone: what the person did last stands)
+      let others = fn() -> Bool {
+        let not_mine = fn(x : form::Json) -> Option[String] {
+          if by_me(x) && lock_entry_hash(x, c) != h { None } else { personal_subject_of(x) }
+        }
+        match views::again_of(pinned, aside_now, e, not_mine, 0, c, before=before) {
+          views::AgainDecision::Otherwise => true
+          _ => false
+        }
+      }
+      match views::again_of(pinned, aside_now, e, personal_subject_of, tries, c, before=before) {
         views::AgainDecision::ReSign => {
           let body = match form::json_field(Some(e), "body") {
             Some(b) => b
@@ -578,13 +691,19 @@ fn ClientCore::personal_sign_again_k(self : ClientCore, fence : PersonalFence, h
           self.personal_sign_here_k(fence, handle, kind, body, true, tries + 1, Some(h), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
             match r {
               Ok(_) => ()
-              Err(err) => self.personal_let_be(e, if err.message == self.personal_changed_err(e).message { None } else { Some(err.message) })
+              Err(err) => self.personal_let_be(fence, e, if err.message == self.personal_changed_err(e).message || err.code == "lock_unkept" { None } else { Some(err.message) })
             }
             next()
           })
         }
-        views::AgainDecision::Otherwise | views::AgainDecision::Exhausted => {
-          self.personal_let_be(e, None)
+        views::AgainDecision::Otherwise => {
+          if others() {
+            self.personal_let_be(fence, e, None)
+          }
+          next()
+        }
+        views::AgainDecision::Exhausted => {
+          self.personal_let_be(fence, e, None)
           next()
         }
         _ => next()
@@ -596,7 +715,7 @@ fn ClientCore::personal_sign_again_k(self : ClientCore, fence : PersonalFence, h
 
 /// An entry of this device's that lost its place, not signed again (`#letBe`): told as a failed one is, a device put
 /// on or taken off by its name; not this device's own entry (the core's).
-fn ClientCore::personal_let_be(self : ClientCore, e : form::Json, why : Option[String]) -> Unit {
+fn ClientCore::personal_let_be(self : ClientCore, fence : PersonalFence, e : form::Json, why : Option[String]) -> Unit {
   let c = native_lock_crypto()
   let st = self.lock_writes.personal
   let body = form::json_field(Some(e), "body")
@@ -673,13 +792,20 @@ fn ClientCore::personal_let_be(self : ClientCore, e : form::Json, why : Option[S
   if !put {
     rows.push(row)
   }
-  self.personal_put_failed(rows)
+  self.personal_put_failed(fence, rows)
 }
 
 /// This device's signer said on the person's own lock by itself, the person asked once (`confirmSigner`): refused where
 /// this device is not on it, nothing where it is said already; else what lost its place signed again first, then
 /// `device {key, id, label, sign_key}`.
 fn ClientCore::personal_confirm_signer_k(self : ClientCore, fence : PersonalFence, reason : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  match self.personal_blocked_err() {
+    Some(e) => {
+      k(Err(e))
+      return
+    }
+    None => ()
+  }
   if self.personal_standing() != "member" {
     k(Err(self.personal_outside_err()))
     return
@@ -712,6 +838,10 @@ fn ClientCore::personal_confirm_signer_k(self : ClientCore, fence : PersonalFenc
       return
     }
     self.personal_sign_again_k(fence, handle, fn() -> Unit {
+      if self.personal_fence_broken(fence).is_some() {
+        finish(Err(signed_out_error(self.lang)))
+        return
+      }
       let my = match self.personal_key() {
         Some(x) => x
         None => {
@@ -727,6 +857,10 @@ fn ClientCore::personal_confirm_signer_k(self : ClientCore, fence : PersonalFenc
         }
       }
       let with_signer = fn() -> Unit {
+        if self.personal_fence_broken(fence).is_some() {
+          finish(Err(signed_out_error(self.lang)))
+          return
+        }
         let sk = match self.personal_sign_key() {
           Some(s) => s
           None => {
@@ -746,6 +880,7 @@ fn ClientCore::personal_confirm_signer_k(self : ClientCore, fence : PersonalFenc
         let (id, label, _) = mine
         let body = form::Json::Obj([("key", form::Json::Str(my)), ("id", form::Json::Str(id)), ("label", form::Json::Str(label)), ("sign_key", form::Json::Str(sk))])
         self.in_personal_turn(fn(done : () -> Unit) -> Unit {
+          // (sign_here looks at the account first, its turn come)
           self.personal_sign_here_k(fence, handle, "device", body, false, 0, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
             done()
             finish(r)
@@ -785,10 +920,24 @@ fn ClientCore::call_personal_lock(self : ClientCore, id : Int64, name : String, 
       Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
     }
   }
-  self.personal_loaded_k(fn() -> Unit {
-    if self.account_epoch != fence.epoch {
-      answer(Err(signed_out_error(self.lang)))
-      return
+  self.personal_loaded_k(fence, fn() -> Unit {
+    match self.personal_fence_broken(fence) {
+      Some(e) => {
+        answer(Err(e))
+        return
+      }
+      None => ()
+    }
+    // (what is kept here this core does not take up, or a genesis kept that could not be read: nothing done that
+    // begins the lock anew or lets go of it, the disk as it is)
+    if name != "lock.confirmSigner" {
+      match self.personal_blocked_err() {
+        Some(e) => {
+          answer(Err(e))
+          return
+        }
+        None => ()
+      }
     }
     match name {
       "lock.restartOwn" => {

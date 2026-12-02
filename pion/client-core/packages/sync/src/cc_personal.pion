@@ -20,6 +20,8 @@ import "views"
 /// Ok(None) where nothing is; `write` of None deletes).
 pub struct PersonalHost {
   key_id : () -> Result[Option[String], String]
+  /// The same once it was read (an act never goes by a key not read yet).
+  key_id_k : ((Result[Option[String], String]) -> Unit) -> Unit
   make : (Option[String], (Result[(String, Option[Int]), String]) -> Unit) -> Unit
   unseal : (String, (Result[Int, String]) -> Unit) -> Unit
   sign : (Int, Bytes) -> Option[Bytes]
@@ -69,6 +71,9 @@ struct PersonalState {
   pending : Array[base_codec::Json]
   /// How many pins this run made (`#pin`): a write's failure takes back only the pin it wrote.
   mut pins : Int
+  /// Why what is kept here holds back what begins this lock anew or lets go of it (a genesis kept that could not be
+  /// read, what an app from before keeps that this core does not take up), None where nothing does.
+  mut blocked : Option[String]
 }
 
 fn PersonalState::new() -> PersonalState {
@@ -90,6 +95,7 @@ fn PersonalState::new() -> PersonalState {
     again: Map::new(),
     pending: [],
     pins: 0,
+    blocked: None,
   }
 }
 
@@ -198,6 +204,14 @@ pub fn ClientCore::personal_standing(self : ClientCore) -> String {
   let sub = self.membership.effective_sub()
   let st = self.lock_writes.personal
   let pinned = self.personal_pinned()
+  // (this device's key not read yet, or not readable: where it stands is not known, never taken for outside it)
+  match self.lock_writes.personal_host {
+    Some(h) => match (h.key_id)() {
+      Err(_) => return "none"
+      Ok(_) => ()
+    }
+    None => ()
+  }
   if st.seen.length() > 0 && pinned.length() > 0 {
     return "replaced"
   }
@@ -302,9 +316,26 @@ pub fn ClientCore::personal_signer_unsaid(self : ClientCore) -> Bool {
 
 // ── what is kept beside the chain, read once (`refresh`'s first part) ──
 
-/// What is kept beside the mounted account's chain read once (`#loaded`); `k` once it is (at once where it was), never
-/// for an account let go of meanwhile.
-fn ClientCore::personal_loaded_k(self : ClientCore, k : () -> Unit) -> Unit {
+/// What the TypeScript core keeps of a person's lock that this core does not take up yet (`personal-lock.ts`: a
+/// claimed pre-registration key, `preregMetaAs`; a TOFU set-up under way, `tofuWalAs`; a recovery keep, `tofuRecoveryKeepAs`):
+/// where one is kept, or could not be looked at, the key this device signs with may be another than the one read here,
+/// so nothing that begins the lock anew or lets go of it is done (`blocked`).
+fn personal_prereg_key(sub : String) -> String {
+  "personal-prereg-meta-" + base_codec::hex_encode(sub.to_bytes())
+}
+
+fn personal_tofu_wal_key(sub : String) -> String {
+  "personal-tofu-wal-" + base_codec::hex_encode(sub.to_bytes())
+}
+
+fn personal_tofu_keep_key(sub : String) -> String {
+  "personal-tofu-rec-keep-" + base_codec::hex_encode(sub.to_bytes())
+}
+
+/// What is kept beside the mounted account's chain read once (`#loaded`), this device's key's id read with it
+/// (`key_id_k`: an act never goes by a key not read yet); `k` once it is (at once where it was). For an account let go
+/// of meanwhile nothing read is taken, and every act waiting is told (each then answers as its account is gone).
+fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : () -> Unit) -> Unit {
   let st = self.lock_writes.personal
   if st.loaded {
     k()
@@ -321,28 +352,59 @@ fn ClientCore::personal_loaded_k(self : ClientCore, k : () -> Unit) -> Unit {
       return
     }
   }
-  let sub = self.membership.effective_sub()
-  let epoch = self.account_epoch
+  let sub = fence.sub
   st.loading = true
-  let still = fn() -> Bool { self.account_epoch == epoch }
-  let read = fn(key : String, rk : (Option[base_codec::Json]) -> Unit) -> Unit {
+  let let_go = fn() -> Unit {
+    // (the account let go of: what waits is told, each answering as its account is gone, and nothing read is taken)
+    st.loading = false
+    let ws = st.waiters.copy()
+    st.waiters.clear()
+    for i in 0..<ws.length() {
+      (ws[i])()
+    }
+  }
+  let read = fn(key : String, rk : (Result[Option[base_codec::Json], String]) -> Unit) -> Unit {
     (host.read)(key, fn(r : Result[Option[base_codec::Json], String]) -> Unit {
-      // (each read falling back to none, as `refresh` reads them)
-      rk(match r {
-        Ok(v) => v
-        Err(_) => None
-      })
+      if self.personal_fence_broken(fence).is_some() {
+        let_go()
+        return
+      }
+      rk(r)
     })
   }
-  read(personal_aside_key(sub), fn(aside : Option[base_codec::Json]) -> Unit {
-    read(personal_left_key(sub), fn(left : Option[base_codec::Json]) -> Unit {
-      read(personal_pending_key(sub), fn(pending : Option[base_codec::Json]) -> Unit {
-        read(personal_genesis_key(sub), fn(genesis : Option[base_codec::Json]) -> Unit {
-          if !still() {
-            return
-          }
-          self.personal_take_kept(sub, aside, left, pending, genesis)
-          self.personal_loaded_now(st)
+  // (each read but the genesis kept and what this core does not take up falls back to none, as `refresh` reads them)
+  let soft = fn(r : Result[Option[base_codec::Json], String]) -> Option[base_codec::Json] {
+    match r {
+      Ok(v) => v
+      Err(_) => None
+    }
+  }
+  (host.key_id_k)(fn(_ : Result[Option[String], String]) -> Unit {
+    if self.personal_fence_broken(fence).is_some() {
+      let_go()
+      return
+    }
+    read(personal_aside_key(sub), fn(aside : Result[Option[base_codec::Json], String]) -> Unit {
+      read(personal_left_key(sub), fn(left : Result[Option[base_codec::Json], String]) -> Unit {
+        read(personal_pending_key(sub), fn(pending : Result[Option[base_codec::Json], String]) -> Unit {
+          read(personal_genesis_key(sub), fn(genesis : Result[Option[base_codec::Json], String]) -> Unit {
+            read(personal_prereg_key(sub), fn(prereg : Result[Option[base_codec::Json], String]) -> Unit {
+              read(personal_tofu_wal_key(sub), fn(wal : Result[Option[base_codec::Json], String]) -> Unit {
+                read(personal_tofu_keep_key(sub), fn(keep : Result[Option[base_codec::Json], String]) -> Unit {
+                  let foreign = match (prereg, wal, keep) {
+                    (Ok(None), Ok(None), Ok(None)) => None
+                    _ => Some("kept by an app from before: a pre-registration or a vault set-up of this lock's")
+                  }
+                  self.personal_take_kept(fence, soft(aside), soft(left), soft(pending), genesis)
+                  match foreign {
+                    Some(why) => st.blocked = Some(why)
+                    None => ()
+                  }
+                  self.personal_loaded_now(st)
+                })
+              })
+            })
+          })
         })
       })
     })
@@ -359,30 +421,70 @@ fn ClientCore::personal_loaded_now(self : ClientCore, st : PersonalState) -> Uni
   }
 }
 
-/// What was read of what is kept beside the chain, taken as `refresh` takes it.
+/// An entry kept aside on the disk (`asideAs`) that may stand beside the chain: of this person's lock, its signature
+/// holding by the key it names, and hanging off the chain pinned or another such entry (`below`, the hashes it may go
+/// on from). Anything else is not taken.
+fn personal_aside_holds(e : form::Json, sub : String, below : Map[String, Bool]) -> Bool {
+  let c = native_lock_crypto()
+  if form_str(e, "ws") != Some(lock::person_ws(sub)) || lock_entry_seq(e) <= 0 {
+    return false
+  }
+  let h = match lock::entry_hash(e, c) {
+    Ok(x) => x
+    Err(_) => return false
+  }
+  let sig = match form::json_field(Some(e), "sig") {
+    Some(s) => s
+    None => return false
+  }
+  if !(c.sig_valid)(sig, h, [], "", false) {
+    return false
+  }
+  match lock_entry_prev(e) {
+    Some(p) => below.contains(p)
+    None => false
+  }
+}
+
+/// What was read of what is kept beside the chain, taken as `refresh` takes it. A genesis kept that could not be read,
+/// or that is no genesis of this person's, is never taken as none: nothing begins the lock anew over it, and it stays on
+/// the disk as it is (`blocked`).
 fn ClientCore::personal_take_kept(
   self : ClientCore,
-  sub : String,
+  fence : PersonalFence,
   aside : Option[base_codec::Json],
   left : Option[base_codec::Json],
   pending : Option[base_codec::Json],
-  genesis : Option[base_codec::Json],
+  genesis : Result[Option[base_codec::Json], String],
 ) -> Unit {
+  let sub = fence.sub
   let st = self.lock_writes.personal
   let c = native_lock_crypto()
   let pinned = self.personal_pinned()
-  // (one on the chain now, written before the chain was, is not aside)
+  // (one on the chain now, written before the chain was, is not aside; one that does not hold is not taken)
   match aside {
     Some(base_codec::Json::Arr(xs)) => if pinned.length() > 0 && self.person_lock_aside.length() == 0 {
       let on : Map[String, Bool] = Map::new()
+      let below : Map[String, Bool] = Map::new()
       for i in 0..<pinned.length() {
-        on.set(lock_entry_hash(pinned[i], c), true)
+        let h = lock_entry_hash(pinned[i], c)
+        on.set(h, true)
+        below.set(h, true)
       }
-      let kept : Array[base_codec::Json] = []
+      let cand : Array[form::Json] = []
       for i in 0..<xs.length() {
         match xs[i] {
-          base_codec::Json::Obj(_) => if !on.contains(lock_entry_hash(codec_to_form(xs[i]), c)) { kept.push(xs[i]) }
+          base_codec::Json::Obj(_) => cand.push(codec_to_form(xs[i]))
           _ => ()
+        }
+      }
+      lock_sort_by_seq(cand)
+      let kept : Array[base_codec::Json] = []
+      for i in 0..<cand.length() {
+        let h = lock_entry_hash(cand[i], c)
+        if h.length() > 0 && !on.contains(h) && personal_aside_holds(cand[i], sub, below) {
+          below.set(h, true)
+          kept.push(form_to_codec(cand[i]))
         }
       }
       self.person_lock_aside = kept
@@ -412,40 +514,43 @@ fn ClientCore::personal_take_kept(
     _ => ()
   }
   let pinned_root = personal_root_of(pinned)
-  match genesis {
-    Some(g) => {
-      let entry = base_codec::json_get(g, "entry")
-      let replace = match base_codec::json_get(g, "replace") {
-        Some(base_codec::Json::Str(r)) => Some(Some(r))
-        Some(base_codec::Json::Null) => Some(None)
-        _ => None
-      }
-      let valid = match (entry, replace) {
-        (Some(base_codec::Json::Obj(_)), Some(_)) => {
-          let fe = match entry {
-            Some(x) => codec_to_form(x)
-            None => form::Json::Null
-          }
-          lock_entry_seq(fe) == 0 && form_str(fe, "kind") == Some("genesis") && personal_check([fe], sub).is_some()
-        }
-        _ => false
-      }
-      if valid {
-        let rep = match replace {
-          Some(r) => r
-          None => None
-        }
-        let keep = pinned_root.length() == 0 || (match rep { Some(r) => r == pinned_root; None => false })
-        if keep {
-          st.cloud_genesis = Some((rep, match entry { Some(x) => x; None => base_codec::json_null() }))
-        } else {
-          self.personal_write(personal_genesis_key(sub), None, fn(_ : Result[Unit, String]) -> Unit { () })
-        }
-      } else if pinned_root.length() > 0 {
-        self.personal_write(personal_genesis_key(sub), None, fn(_ : Result[Unit, String]) -> Unit { () })
-      }
+  let g = match genesis {
+    Err(_) => {
+      st.blocked = Some("a genesis kept here could not be read")
+      return
     }
-    None => ()
+    Ok(None) => return
+    Ok(Some(g)) => g
+  }
+  let entry = base_codec::json_get(g, "entry")
+  let replace = match base_codec::json_get(g, "replace") {
+    Some(base_codec::Json::Str(r)) => Some(Some(r))
+    Some(base_codec::Json::Null) => Some(None)
+    _ => None
+  }
+  let fe = match entry {
+    Some(base_codec::Json::Obj(_)) =>
+    match entry {
+      Some(x) => codec_to_form(x)
+      None => form::Json::Null
+    }
+    _ => form::Json::Null
+  }
+  let valid = replace.is_some() && lock_entry_seq(fe) == 0 && form_str(fe, "kind") == Some("genesis") && personal_check([fe], sub).is_some()
+  if !valid {
+    st.blocked = Some("a genesis kept here is no genesis of this person's")
+    return
+  }
+  let rep = match replace {
+    Some(r) => r
+    None => None
+  }
+  let keep = pinned_root.length() == 0 || (match rep { Some(r) => r == pinned_root; None => false })
+  if keep {
+    st.cloud_genesis = Some((rep, form_to_codec(fe)))
+  } else {
+    // (a genesis of this person's for a root no longer pinned: let go of, as `refresh` lets it go)
+    self.personal_write(personal_genesis_key(sub), None, fn(_ : Result[Unit, String]) -> Unit { () })
   }
 }
 
@@ -459,19 +564,28 @@ fn ClientCore::personal_write(self : ClientCore, key : String, v : Option[base_c
 
 // ── the pin (`#pin`) ──
 
-/// `entries` pinned, `aside` kept beside them (by default what was aside, where it is of the same lock and off them),
-/// what is aside written first, then the chain (`keptAs`); `k` once the chain is written, Err where it was not. Where
-/// this pins this device's own genesis not known taken (`#cloudGenesis`), in place of none or of the root it says it
-/// goes in place of, a write that fails takes the pin back (nothing is pinned that the disk does not keep); never for
-/// one that goes on from a chain pinned. The genesis kept (`genesisAs`) is let go of once the chain is written and is
-/// not the one it goes in place of.
+/// `entries` pinned for the act `fence` (its account's, never another's), `aside` kept beside them (by default what was
+/// aside, where it is of the same lock and off them), what is aside written first, then the chain (`keptAs`); `k` once
+/// the chain is written, Err where it was not. Where this pins this device's own genesis not known taken
+/// (`#cloudGenesis`), in place of none or of the root it says it goes in place of, a write that fails takes the pin
+/// back (nothing is pinned that the disk does not keep); never for one that goes on from a chain pinned. The genesis
+/// kept (`genesisAs`) is let go of once the chain is written and is not the one it goes in place of. An account let go
+/// of while it writes: nothing more is written or put back for it, the act told so.
 fn ClientCore::personal_pin_k(
   self : ClientCore,
+  fence : PersonalFence,
   entries : Array[form::Json],
   aside : Option[Array[form::Json]],
   k : (Result[Unit, protocol::CoreError]) -> Unit,
 ) -> Unit {
-  let sub = self.membership.effective_sub()
+  match self.personal_fence_broken(fence) {
+    Some(e) => {
+      k(Err(e))
+      return
+    }
+    None => ()
+  }
+  let sub = fence.sub
   let st = self.lock_writes.personal
   let c = native_lock_crypto()
   st.unheld = false
@@ -522,7 +636,7 @@ fn ClientCore::personal_pin_k(
     }
   }
   if left_rows.length() != st.pending.length() {
-    self.personal_put_failed(left_rows)
+    self.personal_put_failed(fence, left_rows)
   }
   self.wake_paused_stations_on_lock_change("")
   let rollback = match st.cloud_genesis {
@@ -539,18 +653,31 @@ fn ClientCore::personal_pin_k(
       }
     }
   }
-  let epoch = self.account_epoch
+  let take_back = fn() -> Unit {
+    if rollback && st.pins == pin_no {
+      self.person_lock_entries = was
+      self.person_lock_aside = had
+    }
+  }
   let write_chain = fn() -> Unit {
-    self.keep_person_lock_pinned_k(sub, fn(ok : Bool) -> Unit {
-      if self.account_epoch != epoch {
-        k(Err(signed_out_error(self.lang)))
+    // (the chain written is the one pinned for this account: never another account's, mounted since)
+    match self.personal_fence_broken(fence) {
+      Some(e) => {
+        k(Err(e))
         return
       }
-      if !ok {
-        if rollback && st.pins == pin_no {
-          self.person_lock_entries = was
-          self.person_lock_aside = had
+      None => ()
+    }
+    self.keep_person_lock_pinned_k(sub, fn(ok : Bool) -> Unit {
+      match self.personal_fence_broken(fence) {
+        Some(e) => {
+          k(Err(e))
+          return
         }
+        None => ()
+      }
+      if !ok {
+        take_back()
         k(Err(personal_err("storage", "the person's own lock was not kept on this device")))
         return
       }
@@ -559,7 +686,7 @@ fn ClientCore::personal_pin_k(
         Some((rep, _)) => {
           let now_root = self.person_lock_root()
           if now_root.length() > 0 && (match rep { None => true; Some(r) => now_root != r }) {
-            self.personal_clear_genesis()
+            self.personal_clear_genesis(fence)
           }
         }
         None => ()
@@ -572,34 +699,60 @@ fn ClientCore::personal_pin_k(
     return
   }
   self.personal_write(personal_aside_key(sub), if off.length() == 0 { None } else { Some(base_codec::json_arr(off)) }, fn(r : Result[Unit, String]) -> Unit {
+    match self.personal_fence_broken(fence) {
+      Some(e) => {
+        k(Err(e))
+        return
+      }
+      None => ()
+    }
     match r {
       Ok(_) => write_chain()
       Err(e) => {
-        if rollback && st.pins == pin_no {
-          self.person_lock_entries = was
-          self.person_lock_aside = had
-        }
+        take_back()
         k(Err(personal_err("storage", e)))
       }
     }
   })
 }
 
-/// The genesis kept as not known taken let go of (`#clearPendingGenesis`).
-fn ClientCore::personal_clear_genesis(self : ClientCore) -> Unit {
-  let sub = self.membership.effective_sub()
+/// The genesis kept as not known taken let go of for the act `fence` (`#clearPendingGenesis`): nothing for an
+/// account let go of.
+fn ClientCore::personal_clear_genesis(self : ClientCore, fence : PersonalFence) -> Unit {
+  if self.personal_fence_broken(fence).is_some() {
+    return
+  }
   self.lock_writes.personal.cloud_genesis = None
-  self.personal_write(personal_genesis_key(sub), None, fn(_ : Result[Unit, String]) -> Unit { () })
+  self.personal_write(personal_genesis_key(fence.sub), None, fn(_ : Result[Unit, String]) -> Unit { () })
 }
 
-/// The genesis kept as not known taken (`#putPendingGenesis`): on the disk first, then held.
-fn ClientCore::personal_put_genesis_k(self : ClientCore, replace : Option[String], entry : form::Json, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  let sub = self.membership.effective_sub()
+/// The genesis kept as not known taken (`#putPendingGenesis`): on the disk first, then held, the act's account's alone.
+fn ClientCore::personal_put_genesis_k(
+  self : ClientCore,
+  fence : PersonalFence,
+  replace : Option[String],
+  entry : form::Json,
+  k : (Result[Unit, protocol::CoreError]) -> Unit,
+) -> Unit {
+  match self.personal_fence_broken(fence) {
+    Some(e) => {
+      k(Err(e))
+      return
+    }
+    None => ()
+  }
   let doc = base_codec::json_obj([
     ("replace", match replace { Some(r) => base_codec::json_str(r); None => base_codec::json_null() }),
     ("entry", form_to_codec(entry)),
   ])
-  self.personal_write(personal_genesis_key(sub), Some(doc), fn(r : Result[Unit, String]) -> Unit {
+  self.personal_write(personal_genesis_key(fence.sub), Some(doc), fn(r : Result[Unit, String]) -> Unit {
+    match self.personal_fence_broken(fence) {
+      Some(e) => {
+        k(Err(e))
+        return
+      }
+      None => ()
+    }
     match r {
       Ok(_) => {
         self.lock_writes.personal.cloud_genesis = Some((replace, form_to_codec(entry)))
@@ -612,35 +765,48 @@ fn ClientCore::personal_put_genesis_k(self : ClientCore, replace : Option[String
 
 /// The failed rows of what this device signed kept (`#putPending`): written beside the lock, a failure leaving them
 /// held this run.
-fn ClientCore::personal_put_failed(self : ClientCore, rows : Array[base_codec::Json]) -> Unit {
+fn ClientCore::personal_put_failed(self : ClientCore, fence : PersonalFence, rows : Array[base_codec::Json]) -> Unit {
+  if self.personal_fence_broken(fence).is_some() {
+    return
+  }
   let st = self.lock_writes.personal
   st.pending.clear()
   for i in 0..<rows.length() {
     st.pending.push(rows[i])
   }
-  let sub = self.membership.effective_sub()
-  self.personal_write(personal_pending_key(sub), if rows.length() == 0 { None } else { Some(base_codec::json_arr(rows)) }, fn(_ : Result[Unit, String]) -> Unit { () })
+  self.personal_write(personal_pending_key(fence.sub), if rows.length() == 0 { None } else { Some(base_codec::json_arr(rows)) }, fn(_ : Result[Unit, String]) -> Unit { () })
   self.pair_told(false, true)
 }
 
-/// `roots` kept as left behind (`#leave`), never the root pinned now.
-fn ClientCore::personal_leave_k(self : ClientCore, roots : Array[String], k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+/// `roots` kept as left behind for the act `fence` (`#leave`), never the root pinned now.
+fn ClientCore::personal_leave_k(self : ClientCore, fence : PersonalFence, roots : Array[String], k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  match self.personal_fence_broken(fence) {
+    Some(e) => {
+      k(Err(e))
+      return
+    }
+    None => ()
+  }
   let st = self.lock_writes.personal
   let now_root = self.person_lock_root()
-  let before = st.left.length()
+  let mut changed = false
   for i in 0..<roots.length() {
     if roots[i] != now_root && !st.left.contains(roots[i]) {
       st.left.push(roots[i])
+      changed = true
     }
   }
-  let kept = st.left.copy()
-  st.left.clear()
-  for j in 0..<kept.length() {
-    if kept[j] != now_root {
-      st.left.push(kept[j])
+  if st.left.contains(now_root) {
+    let kept = st.left.copy()
+    st.left.clear()
+    for j in 0..<kept.length() {
+      if kept[j] != now_root {
+        st.left.push(kept[j])
+      }
     }
+    changed = true
   }
-  if st.left.length() == before {
+  if !changed {
     k(Ok(()))
     return
   }
@@ -648,12 +814,55 @@ fn ClientCore::personal_leave_k(self : ClientCore, roots : Array[String], k : (R
   for j in 0..<st.left.length() {
     arr.push(base_codec::json_str(st.left[j]))
   }
-  self.personal_write(personal_left_key(self.membership.effective_sub()), Some(base_codec::json_arr(arr)), fn(r : Result[Unit, String]) -> Unit {
+  self.personal_write(personal_left_key(fence.sub), Some(base_codec::json_arr(arr)), fn(r : Result[Unit, String]) -> Unit {
+    match self.personal_fence_broken(fence) {
+      Some(e) => {
+        k(Err(e))
+        return
+      }
+      None => ()
+    }
     match r {
       Ok(_) => k(Ok(()))
       Err(e) => k(Err(personal_err("storage", e)))
     }
   })
+}
+
+/// Whether what is kept here holds this lock's acts back (`blocked`): why, in the words of a lock not known.
+fn ClientCore::personal_blocked_err(self : ClientCore) -> Option[protocol::CoreError] {
+  match self.lock_writes.personal.blocked {
+    Some(_) => Some(personal_err("personal_unknown", i18n::tr(self.lang, "core-misc.personal.unknown")))
+    None => None
+  }
+}
+
+/// Whether what this device signed is still waiting for its stations from before (`#pendingTail`, written by the
+/// TypeScript core): nothing more is signed after it until it is decided, which this core does not do yet.
+fn ClientCore::personal_waiting_err(self : ClientCore) -> Option[protocol::CoreError] {
+  let st = self.lock_writes.personal
+  for i in 0..<st.pending.length() {
+    match base_codec::json_get(st.pending[i], "state") {
+      Some(base_codec::Json::Str("waiting")) =>
+      return Some(personal_err("lock_pending_full", i18n::tr(self.lang, "core-misc.lock.pending.past", [("stations", self.personal_station_names())])))
+      _ => ()
+    }
+  }
+  None
+}
+
+/// The person's stations by name, three at most, as a pending change waiting for them says them (`stationsText`).
+fn ClientCore::personal_station_names(self : ClientCore) -> String {
+  let at = self.personal_stations()
+  let names : Array[String] = []
+  for i in 0..<at.length() {
+    if names.length() >= 3 {
+      break
+    }
+    let (ws, id) = at[i]
+    names.push(self.lock_station_name(ws, id))
+  }
+  names.join(i18n::tr(self.lang, "core-misc.lock.listSep"))
 }
 
 /// Run `work` in the person's turn (`#turn`): one entry at a time.
@@ -674,6 +883,12 @@ fn form_str(j : form::Json, key : String) -> Option[String] {
 /// person's own lock (`views/lock.ts` `confirmSigner`'s `boundOwn`): a moved workspace whose state binds this person to
 /// the lock pinned here (`onBoundPerson`), that lock not saying the signer this device keeps (`signerUnsaid`).
 fn ClientCore::personal_signer_unsaid_in(self : ClientCore, effective : Option[views::EffectiveLockState]) -> Bool {
+  self.personal_bound_in(effective) && self.personal_signer_unsaid()
+}
+
+/// Whether a workspace whose state in force is `effective` binds this person to the lock pinned here (`onBoundPerson`:
+/// a moved workspace in safe mode naming that lock as theirs).
+fn ClientCore::personal_bound_in(self : ClientCore, effective : Option[views::EffectiveLockState]) -> Bool {
   let ef = match effective {
     Some(e) => e
     None => return false
@@ -686,7 +901,7 @@ fn ClientCore::personal_signer_unsaid_in(self : ClientCore, effective : Option[v
     return false
   }
   match ef.state.persons.get(self.membership.effective_sub()) {
-    Some(g) => g == root && self.personal_signer_unsaid()
+    Some(g) => g == root
     None => false
   }
 }

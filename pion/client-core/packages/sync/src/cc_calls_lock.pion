@@ -102,10 +102,13 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
         _ => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
       }
     }
-    // A failed pending change, read: dropped (a waiting one stays). One of the person's own lock is not kept here.
+    // A failed pending change, read: dropped (a waiting one stays), of the person's own lock where its id says so.
     "lock.pendingDismiss" => {
       let pid = param("id")
-      if ws == self.workspace && !pid.starts_with("own:") {
+      // (one of the person's own lock, as this topic shows it: dropped of that lock)
+      if pid.starts_with("own:") {
+        self.personal_dismiss_failed(pid.slice(4, pid.length()))
+      } else if ws == self.workspace {
         let _ = self.lock_pending.dismiss_failed(pid)
       }
       return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))

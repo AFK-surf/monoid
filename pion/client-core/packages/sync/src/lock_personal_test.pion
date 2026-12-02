@@ -25,15 +25,56 @@ struct PlHost {
   writes : Array[String]
   mut refuse : Option[String]
   mut id_unreadable : Bool
+  // (the id's read held until the test lets it answer, as `DeviceIdentity` reads it at start)
+  mut id_held : Bool
+  id_waiting : Array[(Result[Option[String], String]) -> Unit]
+  // (keys whose next write fails, once each)
+  fail_writes : Array[String]
+  // (keys whose read fails)
+  fail_reads : Array[String]
+  // (the chain's write, `keptAs`, fails while set)
+  mut fail_keep : Bool
+  // (keys whose writes are held until `release`, and the base key's signing while `hold_base`)
+  hold : Array[String]
+  held : Array[() -> Unit]
+  mut hold_base : Bool
+  // (held writes fail as they are let go)
+  mut hold_fails : Bool
 }
 
 fn PlHost::new(seed : Bytes) -> PlHost {
-  PlHost::{ id: None, seed: seed, seeds: Map::new(), next: 0, asked: [], kv: Map::new(), writes: [], refuse: None, id_unreadable: false }
+  PlHost::{
+    id: None,
+    seed: seed,
+    seeds: Map::new(),
+    next: 0,
+    asked: [],
+    kv: Map::new(),
+    writes: [],
+    refuse: None,
+    id_unreadable: false,
+    id_held: false,
+    id_waiting: [],
+    fail_writes: [],
+    fail_reads: [],
+    fail_keep: false,
+    hold: [],
+    held: [],
+    hold_base: false,
+    hold_fails: false,
+  }
 }
 
 fn PlHost::host(self : PlHost) -> PersonalHost {
   PersonalHost::{
-    key_id: fn() -> Result[Option[String], String] { if self.id_unreadable { Err("unreadable") } else { Ok(self.id) } },
+    key_id: fn() -> Result[Option[String], String] { if self.id_unreadable { Err("unreadable") } else if self.id_held { Err("not read yet") } else { Ok(self.id) } },
+    key_id_k: fn(k : (Result[Option[String], String]) -> Unit) -> Unit {
+      if self.id_held {
+        self.id_waiting.push(k)
+      } else {
+        k(if self.id_unreadable { Err("unreadable") } else { Ok(self.id) })
+      }
+    },
     make: fn(reason : Option[String], k : (Result[(String, Option[Int]), String]) -> Unit) -> Unit {
       if self.id_unreadable {
         k(Err("unreadable"))
@@ -81,8 +122,18 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
       }
     },
     release: fn(h : Int) -> Unit { self.seeds.remove(h) },
-    sign_base: fn(_b : Bytes, k : (Option[Bytes]) -> Unit) -> Unit { k(None) },
+    sign_base: fn(_b : Bytes, k : (Option[Bytes]) -> Unit) -> Unit {
+      if self.hold_base {
+        self.held.push(fn() -> Unit { k(None) })
+      } else {
+        k(None)
+      }
+    },
     read: fn(key : String, k : (Result[Option[base_codec::Json], String]) -> Unit) -> Unit {
+      if self.fail_reads.contains(key) {
+        k(Err("unreadable"))
+        return
+      }
       match self.kv.get(key) {
         Some(t) =>
         match base_codec::json_parse(t) {
@@ -93,6 +144,35 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
       }
     },
     write: fn(key : String, v : Option[base_codec::Json], k : (Result[Unit, String]) -> Unit) -> Unit {
+      if self.hold.contains(key) {
+        self.held.push(fn() -> Unit {
+          if self.hold_fails {
+            k(Err("disk full"))
+            return
+          }
+          match v {
+            Some(j) => self.kv.set(key, base_codec::json_stringify(j))
+            None => self.kv.remove(key)
+          }
+          self.writes.push("held " + key)
+          k(Ok(()))
+        })
+        return
+      }
+      if self.fail_writes.contains(key) {
+        let left = self.fail_writes.copy()
+        self.fail_writes.clear()
+        let mut once = false
+        for i in 0..<left.length() {
+          if left[i] == key && !once {
+            once = true
+          } else {
+            self.fail_writes.push(left[i])
+          }
+        }
+        k(Err("disk full"))
+        return
+      }
       match v {
         Some(j) => {
           self.kv.set(key, base_codec::json_stringify(j))
@@ -116,9 +196,11 @@ fn pl_core(rt : effect::Runtime, name : String, h : PlHost, st : LwStation, kept
   core.set_personal_host(h.host())
   let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\"}]}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\"}]}"
+  let _ = core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
   core.set_on_person_lock_pinned(fn(sub : String, es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
     kept.push((sub, es.length()))
-    done(true)
+    done(!h.fail_keep)
   })
   core
 }
@@ -476,4 +558,25 @@ fn LwStation::reply_any(self : LwStation, status : Int, body : String) -> Unit {
   self.next += 1
   k(effect::Exit::Succeeded(HttpReply::{ status: status, headers: [], body: body.to_bytes() }))
   let _ = self.rt.run_ready()
+}
+
+/// Let the held read of the key's id answer.
+fn PlHost::let_id_answer(self : PlHost) -> Unit {
+  self.id_held = false
+  let ws = self.id_waiting.copy()
+  self.id_waiting.clear()
+  for i in 0..<ws.length() {
+    (ws[i])(if self.id_unreadable { Err("unreadable") } else { Ok(self.id) })
+  }
+}
+
+/// Let every held write and signing answer, in order.
+fn PlHost::release(self : PlHost) -> Unit {
+  self.hold.clear()
+  self.hold_base = false
+  let fs = self.held.copy()
+  self.held.clear()
+  for i in 0..<fs.length() {
+    (fs[i])()
+  }
 }

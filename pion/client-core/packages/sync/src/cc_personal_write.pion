@@ -198,7 +198,12 @@ fn ClientCore::personal_chosen(self : ClientCore, brought : Array[form::Json]) -
 /// A chain the cloud gave, put to the chain pinned (`#advanceSameRoot`): the pin read again as it is now (a later pin
 /// made while the cloud answered is what it meets), moved on only where `entries` is of the same root and goes on from
 /// it, or wins the rules' choice beside it; never another root, never back.
-fn ClientCore::personal_advance_k(self : ClientCore, entries : Array[form::Json], k : (Result[PersonalAdvance, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::personal_advance_k(
+  self : ClientCore,
+  fence : PersonalFence,
+  entries : Array[form::Json],
+  k : (Result[PersonalAdvance, protocol::CoreError]) -> Unit,
+) -> Unit {
   let c = native_lock_crypto()
   let latest = self.personal_pinned()
   if latest.length() == 0 || entries.length() == 0 || personal_root_of(entries) != personal_root_of(latest) {
@@ -207,7 +212,7 @@ fn ClientCore::personal_advance_k(self : ClientCore, entries : Array[form::Json]
   }
   let grows = entries.length() > latest.length() && lock_prefix_of(latest, entries, c)
   if grows {
-    self.personal_pin_k(entries, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    self.personal_pin_k(fence, entries, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       match r {
         Ok(_) => {
           self.lock_writes.personal.seen = []
@@ -222,7 +227,7 @@ fn ClientCore::personal_advance_k(self : ClientCore, entries : Array[form::Json]
   if !behind {
     match self.personal_chosen(entries) {
       Some((chain, aside, true)) => {
-        self.personal_pin_k(chain, Some(aside), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+        self.personal_pin_k(fence, chain, Some(aside), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
           match r {
             Ok(_) => k(Ok(PersonalAdvance::Advanced))
             Err(e) => k(Err(e))
@@ -329,6 +334,14 @@ fn ClientCore::personal_commit_k(
               pk(step)
               return
             }
+            // (an account let go of meanwhile: nothing sent again for it)
+            match stale() {
+              Some(e) => {
+                pk(CloudLockStep::Refused(e, 0, base_codec::json_null()))
+                return
+              }
+              None => ()
+            }
             let wait = if left > 4000 { (if 10000 < left - 3500 { 10000 } else { left - 3500 }) } else { (if 1000 < left - 500 { 1000 } else { left - 500 }) }
             // timer: a retry after a failure (429), bounded by the write's deadline
             self.rt.after_with(if wait < 100 { 100 } else { wait }, fn() -> Unit { attempt[0](tries + 1) }, true, "personal-lock:limited")
@@ -342,38 +355,44 @@ fn ClientCore::personal_commit_k(
     attempt[0](0)
   }
   // A write's answer lost: the cloud read once; committed where its checked chain of the root pinned holds `wanted`.
-  let verify_committed = fn(err : protocol::CoreError, status : Int, wanted : Array[form::Json], root : Option[String], vk : (Bool) -> Unit) -> Unit {
+  let verify_committed = fn(err : protocol::CoreError, status : Int, wanted : Array[form::Json], root : Option[String], vk : (Result[Bool, protocol::CoreError]) -> Unit) -> Unit {
     if !lock_write_uncertain(err, status) {
-      vk(false)
+      vk(Ok(false))
       return
     }
     let rem = remaining()
     if rem <= 0 {
-      vk(false)
+      vk(Ok(false))
       return
     }
     self.personal_cloud_entries_k(fence, base_codec::json_null(), if rem < LOCK_ASKED_MS { rem } else { LOCK_ASKED_MS }, root, may, fn(got_opt : Option[Array[form::Json]]) -> Unit {
       if stale().is_some() {
-        vk(false)
+        vk(Ok(false))
         return
       }
       let got = match got_opt {
         Some(g) => g
         None => {
-          vk(false)
+          vk(Ok(false))
           return
         }
       }
       if got.length() == 0 || personal_check(got, sub).is_none() || !all_present(got, wanted) {
-        vk(false)
+        vk(Ok(false))
         return
       }
       let latest = self.personal_pinned()
       if latest.length() > 0 && personal_root_of(got) != personal_root_of(latest) {
-        vk(false)
+        vk(Ok(false))
         return
       }
-      self.personal_advance_k(got, fn(_ : Result[PersonalAdvance, protocol::CoreError]) -> Unit { vk(true) })
+      // (committed at the cloud; what the pin comes to here is that write's own: a failure to keep it is the call's)
+      self.personal_advance_k(fence, got, fn(adv : Result[PersonalAdvance, protocol::CoreError]) -> Unit {
+        match adv {
+          Ok(_) => vk(Ok(true))
+          Err(e) => vk(Err(e))
+        }
+      })
     })
   }
   // The commit on one root (`runOnRoot`): None for the cloud's active root, Some(root) for one it replaced.
@@ -390,8 +409,12 @@ fn ClientCore::personal_commit_k(
         CloudLockStep::Done(_) => rk(Ok(PersonalCommit::Committed))
         CloudLockStep::Refused(err, status, data) =>
         if !is_personal_conflict(err.code) {
-          verify_committed(err, status, adding, root, fn(ok : Bool) -> Unit {
-            rk(Ok(if ok { PersonalCommit::Committed } else { PersonalCommit::Failed(err) }))
+          verify_committed(err, status, adding, root, fn(ok : Result[Bool, protocol::CoreError]) -> Unit {
+            rk(Ok(match ok {
+              Ok(true) => PersonalCommit::Committed
+              Ok(false) => PersonalCommit::Failed(err)
+              Err(e) => PersonalCommit::Failed(e)
+            }))
           })
         } else {
           let rem = remaining()
@@ -423,17 +446,24 @@ fn ClientCore::personal_commit_k(
                 return
               }
               if all_present(cloud_entries, adding) {
-                self.personal_advance_k(cloud_entries, fn(_ : Result[PersonalAdvance, protocol::CoreError]) -> Unit {
-                  rk(Ok(PersonalCommit::Committed))
+                self.personal_advance_k(fence, cloud_entries, fn(adv : Result[PersonalAdvance, protocol::CoreError]) -> Unit {
+                  match adv {
+                    Ok(_) => rk(Ok(PersonalCommit::Committed))
+                    Err(e) => rk(Ok(PersonalCommit::Failed(e)))
+                  }
                 })
                 return
               }
-              self.personal_advance_k(cloud_entries, fn(adv : Result[PersonalAdvance, protocol::CoreError]) -> Unit {
-                let after = self.personal_pinned()
+              self.personal_advance_k(fence, cloud_entries, fn(adv : Result[PersonalAdvance, protocol::CoreError]) -> Unit {
                 let moved = match adv {
                   Ok(PersonalAdvance::Advanced) => true
-                  _ => false
+                  Ok(_) => false
+                  Err(e) => {
+                    rk(Ok(PersonalCommit::Failed(e)))
+                    return
+                  }
                 }
+                let after = self.personal_pinned()
                 if moved || (after.length() > prefix_len && personal_root_of(after) == personal_root_of(cloud_entries)) {
                   rk(Ok(PersonalCommit::Conflict(err2)))
                 } else {
@@ -499,8 +529,12 @@ fn ClientCore::personal_commit_k(
                   CloudLockStep::Done(_) => runner[0](i + 1)
                   CloudLockStep::Refused(e2, s2, d2) =>
                   if !is_personal_conflict(e2.code) {
-                    verify_committed(e2, s2, steps[i], root, fn(ok : Bool) -> Unit {
-                      if ok { runner[0](i + 1) } else { rk(Ok(PersonalCommit::Failed(e2))) }
+                    verify_committed(e2, s2, steps[i], root, fn(ok : Result[Bool, protocol::CoreError]) -> Unit {
+                      match ok {
+                        Ok(true) => runner[0](i + 1)
+                        Ok(false) => rk(Ok(PersonalCommit::Failed(e2)))
+                        Err(e) => rk(Ok(PersonalCommit::Failed(e)))
+                      }
                     })
                   } else {
                     let rem2 = remaining()
@@ -580,6 +614,14 @@ fn ClientCore::personal_sign_here_k(
     k(Err(self.personal_outside_err()))
     return
   }
+  // (what an app from before left waiting after the chain pinned goes first: nothing is signed after it here)
+  match self.personal_waiting_err() {
+    Some(e) => {
+      k(Err(e))
+      return
+    }
+    None => ()
+  }
   let key = match self.personal_key() {
     Some(x) => x
     None => {
@@ -657,7 +699,7 @@ fn ClientCore::personal_landed_k(
   if follows {
     let next = now.copy()
     next.push(e)
-    self.personal_pin_k(next, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    self.personal_pin_k(fence, next, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       match r {
         Ok(_) => done()
         Err(err) => k(Err(err))
@@ -685,7 +727,7 @@ fn ClientCore::personal_landed_k(
   }
   match self.personal_chosen(chain) {
     Some((entries, aside, true)) =>
-    self.personal_pin_k(entries, Some(aside), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    self.personal_pin_k(fence, entries, Some(aside), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       match r {
         Ok(_) => on_chosen()
         Err(err) => k(Err(err))
@@ -723,6 +765,9 @@ fn ClientCore::personal_lost_k(
     }
     views::AgainDecision::Otherwise => k(Err(self.personal_changed_err(e)))
     views::AgainDecision::Unmoved | views::AgainDecision::Exhausted => k(Err(refusal))
+    // (a statement of a moved workspace is signed again only with its body as it is kept, `restated`, which this core
+    // does not keep yet: `lock_unkept`, nothing signed)
+    views::AgainDecision::ReSign if form_str(e, "kind") == Some("ws") => k(Err(personal_unkept_err()))
     views::AgainDecision::ReSign => {
       let body = match form::json_field(Some(e), "body") {
         Some(b) => b
@@ -735,6 +780,11 @@ fn ClientCore::personal_lost_k(
       self.personal_sign_here_k(fence, handle, kind, body, once, tries + 1, Some(lock_entry_hash(e, c)), k)
     }
   }
+}
+
+/// A statement that lost its place whose body is not kept here (`lock_unkept`, `#signHere`'s refusal of it).
+fn personal_unkept_err() -> protocol::CoreError {
+  personal_err("lock_unkept", "the body of a statement signed again is not kept here")
 }
 
 /// An entry that lost its place not signed again, the lock having changed meanwhile (`#changed`): what to do, the
@@ -763,17 +813,12 @@ fn ClientCore::personal_changed_err(self : ClientCore, e : form::Json) -> protoc
 }
 
 /// The person's stations (`personStations`): each station the cloud's view lists of each workspace of the account's
-/// it reads (those `/v1/me` links and those it holds a role in), once (by id), with the workspace it is asked in.
+/// this device follows (`linked_workspaces`, `otherWorkspaces` as the person set it), once (by id), with the workspace
+/// it is asked in.
 fn ClientCore::personal_stations(self : ClientCore) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   let ids : Map[String, Bool] = Map::new()
   let wss = self.linked_workspaces()
-  let known = self.membership.known_workspaces()
-  for i in 0..<known.length() {
-    if !wss.contains(known[i]) && self.membership.role_of(known[i]).is_some() && self.can_read_workspace(known[i]) {
-      wss.push(known[i])
-    }
-  }
   for i in 0..<wss.length() {
     let listed = list_workspace_stations(self.db, wss[i])
     for j in 0..<listed.length() {
@@ -787,12 +832,25 @@ fn ClientCore::personal_stations(self : ClientCore) -> Array[(String, String)] {
   out
 }
 
+/// How long the others are waited for once one station took or refused what was brought (`OTHERS_MS`).
+let PERSONAL_OTHERS_MS : Int = 2000
+
+/// What bringing the person's own lock to their stations came to: how many took it, the first `person_full` of one
+/// (its station named) and the first `409` refusal of one, each apart.
+struct PersonalBrought {
+  took : Int
+  full : Option[protocol::CoreError]
+  refused : Option[protocol::CoreError]
+}
+
 /// `chain` brought to the person's stations (`personalStations` `bring`: `POST /lock/person {chain}`), each on its own,
-/// LOCK_ASKED_MS at most: how many took it, and the first refusal of one that heard it (`person_full`, or a `409`).
-fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain : Array[form::Json], k : (Int, Option[protocol::CoreError]) -> Unit) -> Unit {
+/// LOCK_ASKED_MS at most (`answersOf` with `tookOrRefused`): answered once all answered, or OTHERS_MS after the first
+/// took or refused it; those still out are brought it all the same, and what they say comes to nothing. Nothing is
+/// asked for an account let go of.
+fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain : Array[form::Json], k : (PersonalBrought) -> Unit) -> Unit {
   let stations = self.personal_stations()
   if stations.length() == 0 || self.personal_fence_broken(fence).is_some() {
-    k(0, None)
+    k(PersonalBrought::{ took: 0, full: None, refused: None })
     return
   }
   let arr : Array[base_codec::Json] = []
@@ -803,11 +861,37 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
   let left = [stations.length()]
   let took = [0]
   let full : Array[Option[protocol::CoreError]] = [None]
-  let conflict : Array[Option[protocol::CoreError]] = [None]
+  let refused : Array[Option[protocol::CoreError]] = [None]
+  let done = [false]
+  let finish = fn() -> Unit {
+    if done[0] {
+      return
+    }
+    done[0] = true
+    k(PersonalBrought::{ took: took[0], full: full[0], refused: refused[0] })
+  }
+  let waiting_others = [false]
+  let heard = fn() -> Unit {
+    // (one took or refused it: the others OTHERS_MS more)
+    if waiting_others[0] || done[0] {
+      return
+    }
+    waiting_others[0] = true
+    let _ = self.rt.fork_quiet_named("personal-bring-others", fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // timer: a deadline on the other stations once one answered (`OTHERS_MS`)
+      effect::sleep_k(PERSONAL_OTHERS_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(_) => finish()
+          _ => ()
+        }
+        dk(effect::Exit::Succeeded(()))
+      })
+    })
+  }
   let one = fn() -> Unit {
     left[0] -= 1
     if left[0] == 0 {
-      k(took[0], match full[0] { Some(e) => Some(e); None => conflict[0] })
+      finish()
     }
   }
   for i in 0..<stations.length() {
@@ -821,7 +905,9 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
             return
           }
           answered[0] = true
-          f()
+          if !done[0] && self.personal_fence_broken(fence).is_none() {
+            f()
+          }
           one()
         }
         let deadline = self.rt.fork_quiet_named("personal-bring-deadline:" + id, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -843,14 +929,20 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
               once(fn() -> Unit {
                 if reply.status >= 200 && reply.status < 300 {
                   took[0] += 1
+                  heard()
                 } else {
                   let e = station_http_error(self.lang, reply.status, reply.body)
                   if e.code == "person_full" {
                     if full[0].is_none() {
-                      full[0] = Some(e)
+                      // (its station named, `bringPerson`)
+                      full[0] = Some(personal_err("person_full", i18n::tr_branded(self.lang, "core-misc.personal.full", self.cloud_origin, [("station", self.lock_station_name(ws, id)), ("account", fence.sub)])))
                     }
-                  } else if reply.status == 409 && conflict[0].is_none() {
-                    conflict[0] = Some(personal_err("lock_refused", e.message))
+                    heard()
+                  } else if reply.status == 409 {
+                    if refused[0].is_none() {
+                      refused[0] = Some(personal_err("lock_refused", e.message))
+                    }
+                    heard()
                   }
                 }
               })
@@ -864,10 +956,10 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
 }
 
 /// `chain`, committed at the cloud and pinned, brought to the person's stations (`#fastPathStations`): those not
-/// answering are no failure; none taking it while one that heard it refuses it (`lock_refused`) is the call's refusal,
-/// as a station did not take what it was told.
+/// answering are no failure; none taking it while one that heard it refused it (`409`) is the call's refusal, whatever
+/// another said of being full, as a station did not take what it was told.
 fn ClientCore::personal_fast_path_k(self : ClientCore, fence : PersonalFence, chain : Array[form::Json], k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  self.personal_bring_k(fence, chain, fn(took : Int, refused : Option[protocol::CoreError]) -> Unit {
+  self.personal_bring_k(fence, chain, fn(b : PersonalBrought) -> Unit {
     match self.personal_fence_broken(fence) {
       Some(e) => {
         k(Err(e))
@@ -875,8 +967,8 @@ fn ClientCore::personal_fast_path_k(self : ClientCore, fence : PersonalFence, ch
       }
       None => ()
     }
-    match refused {
-      Some(e) => if took == 0 && e.code == "lock_refused" {
+    match b.refused {
+      Some(e) => if b.took == 0 {
         k(Err(e))
         return
       }
