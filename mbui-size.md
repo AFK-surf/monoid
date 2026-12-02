@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [695cfc2b1](https://github.com/AFK-surf/monoid/commit/695cfc2b16c5fd6f545ae2ccbb229981e63628f6) fix(core): verify missing lock signer on personal- | 3.06 | 4.19 | 17.83 | 40.49 | 63.15 | 35.6 | 72.39 | 123.9 | 145.3 |
 | [fd9e2c368](https://github.com/AFK-surf/monoid/commit/fd9e2c36801fac89fe55ffb2dea86b7274d131f7) feat(pion/client-core): add second-account sign-in | 3.06 | 4.19 | 17.83 | 40.49 | 63.15 | 35.6 | 72.39 | 123.9 | 145.3 |
 | [dd3cc373c](https://github.com/AFK-surf/monoid/commit/dd3cc373c0cad25fc4cb2b1aad447fad839cac66) fix(ci): exclude CLAUDE.md from Pion native inputs | 3.06 | 4.19 | 17.83 | 40.49 | 63.15 | 35.6 | 72.39 | 123.9 | 145.3 |
 | [32832ee84](https://github.com/AFK-surf/monoid/commit/32832ee84ba3a4799f9f8a3fedad6698d2e29a80) fix(i18n): clarify Chinese disabled-in-workspace p | 3.06 | 4.19 | 17.83 | 40.49 | 63.15 | 35.6 | 72.39 | 123.9 | 145.3 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [46e3f3c05](https://github.com/AFK-surf/monoid/commit/46e3f3c0527e20c5799c8e6e019a5d77aa1d1269) refactor(pion/client-core): split core_runtime int | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
 | [bc88eb7e9](https://github.com/AFK-surf/monoid/commit/bc88eb7e96de73fd61eb95a277e44497f4cc83c0) fix(ci): guard Windows preview Post Run cache save | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
 | [3b36e2af8](https://github.com/AFK-surf/monoid/commit/3b36e2af876caa6b66c427d901b2d1aaf0c6642d) feat(station-host): add local admin/upkeep/jobs/pa | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
-| [c5f5c55f4](https://github.com/AFK-surf/monoid/commit/c5f5c55f4760a483c9f1574d544fe8129231f707) feat(pion/client-core): answer secure.* with the K | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.68 | 132.47 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [695cfc2b1](https://github.com/AFK-surf/monoid/commit/695cfc2b16c5fd6f545ae2ccbb229981e63628f6) fix(core): verify missing lock signer on personal- | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.18 |
 | [fd9e2c368](https://github.com/AFK-surf/monoid/commit/fd9e2c36801fac89fe55ffb2dea86b7274d131f7) feat(pion/client-core): add second-account sign-in | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.18 |
 | [dd3cc373c](https://github.com/AFK-surf/monoid/commit/dd3cc373c0cad25fc4cb2b1aad447fad839cac66) fix(ci): exclude CLAUDE.md from Pion native inputs | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.03 |
 | [32832ee84](https://github.com/AFK-surf/monoid/commit/32832ee84ba3a4799f9f8a3fedad6698d2e29a80) fix(i18n): clarify Chinese disabled-in-workspace p | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.16 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [46e3f3c05](https://github.com/AFK-surf/monoid/commit/46e3f3c0527e20c5799c8e6e019a5d77aa1d1269) refactor(pion/client-core): split core_runtime int | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.16 |
 | [bc88eb7e9](https://github.com/AFK-surf/monoid/commit/bc88eb7e96de73fd61eb95a277e44497f4cc83c0) fix(ci): guard Windows preview Post Run cache save | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.84 |
 | [3b36e2af8](https://github.com/AFK-surf/monoid/commit/3b36e2af876caa6b66c427d901b2d1aaf0c6642d) feat(station-host): add local admin/upkeep/jobs/pa | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.13 |
-| [c5f5c55f4](https://github.com/AFK-surf/monoid/commit/c5f5c55f4760a483c9f1574d544fe8129231f707) feat(pion/client-core): answer secure.* with the K | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.33 |
