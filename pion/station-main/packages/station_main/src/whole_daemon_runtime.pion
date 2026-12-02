@@ -1020,6 +1020,9 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
         return
       }
       st.memory_sync.on_cloud_changed(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), host_shim::now_ms(), w_ms, true)
+      if st.core.store.is_primary_open() {
+        xshare_reconcile_unlisted_on_cloud_changed(ctx, st)
+      }
       run_pending_project_rename_continuations(ctx, st)
       commit_rig_due(ctx, st)
       if ctx.cloud.is_rig_only(now_s) && !st.becoming_rig {

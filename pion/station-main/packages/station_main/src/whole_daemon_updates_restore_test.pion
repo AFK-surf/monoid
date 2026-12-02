@@ -1005,3 +1005,171 @@ test "pr9825 round-2 P1: legacy borrowed-only upgrade row requires hosts approva
     panic("vouched reconcile did not persist hosts, refreshed borrowed, and roster hash: " + s2)
   }
 }
+
+test "pr9825 round-3 P2-2: boot enumeration reconciles quiet legacy borrowed-only shares and retries unavailable approver" {
+  // Saved state after restart:
+  // - quiet legacy borrowed-only row for (ws-w2, st-x, ws-w3) with NO matching ws-w2 hosts entry
+  // - approved host (ws-w4, st-y, ws-w1) present in both hosts and borrowed (must deduplicate)
+  let saved = base_codec::json_obj([
+    ("hosts", base_codec::json_obj([
+      ("ws-w4/st-y/ws-w1", base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-w1")),
+        ("name", base_codec::json_str("Alpha")),
+        ("stationName", base_codec::json_str("hub")),
+        ("as", base_codec::json_str("ws-w4")),
+      ])),
+    ])),
+    ("borrowed", base_codec::json_obj([
+      ("ws-w2/st-x/c3", base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-w3")),
+        ("workspaceName", base_codec::json_str("Beta")),
+        ("station", base_codec::json_str("st-x")),
+        ("chat", base_codec::json_str("c3")),
+        ("title", base_codec::json_str("Quiet Legacy W3")),
+        ("link", base_codec::json_str("https://app.still.fail/o/ws-w3/st-x/c3")),
+        ("write", base_codec::json_bool(false)),
+        ("version", base_codec::json_int(1)),
+        ("as", base_codec::json_str("ws-w2")),
+      ])),
+      ("ws-w4/st-y/ws-w1/c1", base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-w1")),
+        ("workspaceName", base_codec::json_str("Alpha")),
+        ("station", base_codec::json_str("st-y")),
+        ("chat", base_codec::json_str("c1")),
+        ("title", base_codec::json_str("Approved W1")),
+        ("link", base_codec::json_str("https://app.still.fail/o/ws-w1/st-y/c1")),
+        ("write", base_codec::json_bool(false)),
+        ("version", base_codec::json_int(1)),
+        ("as", base_codec::json_str("ws-w4")),
+      ])),
+    ])),
+  ])
+
+  let tuples = xshare_collect_reconcile_tuples(saved, "ws-w2")
+  if tuples.length() != 2 {
+    panic("expected 2 deduplicated boot tuples, got " + tuples.length().to_string())
+  }
+  if tuples[0] != ("ws-w2", "st-x", "ws-w3") || tuples[1] != ("ws-w4", "st-y", "ws-w1") {
+    panic("unexpected boot tuples order/contents")
+  }
+
+  // Boot reconcile: W2 approver is initially unreachable (transient error) -> schedules retry for (ws-w2, st-x, ws-w3),
+  // does NOT dial st-x yet, while approved (ws-w4, st-y, ws-w1) lists normally.
+  let cell : Array[base_codec::Json] = [saved]
+  let xs = XshareState::new()
+  let mut approver_online = false
+  let mut trust_calls = 0
+  let mut w3_list_calls = 0
+  let mut w1_list_calls = 0
+  let retries : Array[(String, String, String)] = []
+  let run_one = fn(own_ws : String, host_st : String, target_ws : String) -> Unit {
+    xshare_reconcile_host_with(
+      xs,
+      fn() -> Result[base_codec::Json, String] { Ok(cell[0]) },
+      fn(ns : base_codec::Json) -> Result[Unit, String] { cell[0] = ns; Ok(()) },
+      "st-self",
+      true,
+      true,
+      ["st-w2-approver"],
+      fn() -> Option[(Array[base_codec::Json], String)] {
+        Some(([base_codec::json_obj([("id", base_codec::json_str("st-self")), ("name", base_codec::json_str("self"))])], "hash-" + own_ws))
+      },
+      fn(_pid : String, _req : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Int64 {
+        trust_calls = trust_calls + 1
+        if !approver_online {
+          cb(Err("peer unavailable"))
+        } else {
+          cb(Ok(base_codec::json_obj([
+            ("result", base_codec::json_obj([
+              ("trusted", base_codec::json_bool(true)),
+              ("workspace", base_codec::json_str("ws-w3")),
+              ("name", base_codec::json_str("Beta")),
+              ("stationName", base_codec::json_str("studio")),
+            ])),
+          ])))
+        }
+        1L
+      },
+      fn(_aid : Int64) -> Unit { () },
+      fn(peer : String, target : String, req : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+        let m = match live_json_str_f(req, "method") { Some(s) => s, None => "" }
+        if m == "xshare.list" && peer == "st-x" && target == "ws-w3" {
+          w3_list_calls = w3_list_calls + 1
+          cb(Ok(base_codec::json_obj([
+            ("result", base_codec::json_obj([
+              ("from", base_codec::json_str("ws-w3")),
+              ("fromName", base_codec::json_str("Beta")),
+              ("chats", base_codec::json_arr([
+                base_codec::json_obj([
+                  ("chat", base_codec::json_str("c3")),
+                  ("title", base_codec::json_str("Recovered On Boot")),
+                  ("link", base_codec::json_str("https://app.still.fail/o/ws-w3/st-x/c3")),
+                  ("write", base_codec::json_bool(true)),
+                  ("version", base_codec::json_int(2)),
+                ]),
+              ])),
+            ])),
+          ])))
+        } else if m == "xshare.list" && peer == "st-y" && target == "ws-w1" {
+          w1_list_calls = w1_list_calls + 1
+          cb(Ok(base_codec::json_obj([
+            ("result", base_codec::json_obj([
+              ("from", base_codec::json_str("ws-w1")),
+              ("fromName", base_codec::json_str("Alpha")),
+              ("chats", base_codec::json_arr([])),
+            ])),
+          ])))
+        } else if m == "xshare.roster" {
+          cb(Ok(base_codec::json_obj([("result", base_codec::json_obj([("ok", base_codec::json_bool(true))]))])))
+        }
+      },
+      fn() -> Unit { () },
+      fn(w : String, h : String, t : String) -> Unit { retries.push((w, h, t)) },
+      own_ws,
+      "ws-w2",
+      host_st,
+      target_ws,
+    )
+  }
+
+  let count = xshare_reconcile_saved_with(fn() -> Result[base_codec::Json, String] { Ok(cell[0]) }, "ws-w2", run_one)
+  if count != 2 || trust_calls != 1 || w3_list_calls != 0 || w1_list_calls != 1 || retries.length() != 1 || retries[0] != ("ws-w2", "st-x", "ws-w3") {
+    panic(
+      "boot enumeration must ask approver and retry on unavailable without dialing st-x: count="
+      + count.to_string()
+      + " trusts="
+      + trust_calls.to_string()
+      + " w3_list="
+      + w3_list_calls.to_string()
+      + " w1_list="
+      + w1_list_calls.to_string()
+      + " retries="
+      + retries.length().to_string(),
+    )
+  }
+  if xshare_workspace_trusts(cell[0], "ws-w2", "ws-w2", "st-x", "ws-w3") {
+    panic("st-x must not be trusted while approver is unavailable")
+  }
+
+  // Once the W2 approver comes online and retry runs, legacy borrowed-only row recovers automatically!
+  approver_online = true
+  let retry_tuple = retries[0]
+  retries.clear()
+  run_one(retry_tuple.0, retry_tuple.1, retry_tuple.2)
+  if trust_calls != 2 || w3_list_calls != 1 || retries.length() != 0 {
+    panic(
+      "retry after approver online must vouch and list st-x: trusts="
+      + trust_calls.to_string()
+      + " w3_list="
+      + w3_list_calls.to_string()
+      + " retries="
+      + retries.length().to_string(),
+    )
+  }
+  if !xshare_workspace_trusts(cell[0], "ws-w2", "ws-w2", "st-x", "ws-w3") {
+    panic("recovered legacy row must persist ws-w2/st-x/ws-w3 in hosts")
+  }
+  if !base_codec::json_stringify(cell[0]).contains("Recovered On Boot") {
+    panic("recovered legacy row must refresh borrowed chat after vouch")
+  }
+}

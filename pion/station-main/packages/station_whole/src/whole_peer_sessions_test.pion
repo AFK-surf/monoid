@@ -600,3 +600,14 @@ test "disabledModels blocks all-disabled default pick, unstrict fallback, and Fu
   wps_assert(!profile_runs_model(agy, "agy", "gemini-4-pro-high"), "disabled agy tier is refused even when sibling tier is enabled")
   wps_assert(!station_drivers::profile_serves_model(agy, Some("gemini-4-pro-high")), "profile_serves_model refuses disabled agy tier")
 }
+
+test "pr9825 round-3 P1: ps_target_ws_allowed enforces explicit toWorkspace against actual destination session workspace" {
+  let no_tw = base_codec::json_obj([("method", base_codec::json_str("session.message"))])
+  let match_w2 = base_codec::json_obj([("toWorkspace", base_codec::json_str("W2"))])
+  let stale_w3 = base_codec::json_obj([("toWorkspace", base_codec::json_str("W3"))])
+  wps_assert(ps_target_ws_allowed("W2", "W2", no_tw), "matching envelope without toWorkspace allowed")
+  wps_assert(ps_target_ws_allowed("W2", "W2", match_w2), "matching envelope and toWorkspace allowed")
+  wps_assert(!ps_target_ws_allowed("W2", "W2", stale_w3), "stale W3 link must not deliver to W2 session")
+  wps_assert(!ps_target_ws_allowed("W1", "W2", stale_w3), "moved W1 session must not accept W3 link over W2 envelope")
+  wps_assert(!ps_target_ws_allowed("W1", "W2", no_tw), "envelope mismatch rejected")
+}

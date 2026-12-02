@@ -91,6 +91,17 @@ const chatKeyOf = (hub: Hub, t: ThreadRow) => t.home ?? hub.store.threadSessions
 /// The chats session `key` is in, by the keys they are shared by.
 const chatsOf = (hub: Hub, key: string) => new Set([key, ...hub.store.sessionThreads(key).map((t) => chatKeyOf(hub, t.thread))]);
 
+/// Whether session `key` matches an explicit target workspace `targetWs`: when the session row records a workspace
+/// or this hub knows its workspaces, the session's workspace must equal `targetWs`.
+export function inTargetWorkspace(hub: Hub, key: string, targetWs: string | null): boolean {
+  if (targetWs === null) return true;
+  const row = hub.store.getSession(key);
+  if (row === null) return false;
+  if (row.ws !== null) return row.ws === targetWs;
+  const home = hub.wsOf(null);
+  return home === null || home === targetWs;
+}
+
 /// Whether workspace `ws` may reach session `key`'s chat: one of that workspace's, or one
 /// another workspace of this station shares with it (to write in: shared to write), whose share goes on from now. `ws`
 /// null: any.
@@ -208,6 +219,8 @@ export function chatsTouched(hub: Hub, request: Json): string[] {
     case "session.message": {
       const to = typeof request?.to === "string" ? request.to : "";
       if (hub.store.getSession(to) === null) return [];
+      const targetWs = typeof request?.toWorkspace === "string" && request.toWorkspace !== "" ? request.toWorkspace : null;
+      if (targetWs !== null && !inTargetWorkspace(hub, to, targetWs)) return [];
       return [keyOf(sessionThreadOf(hub, to).thread)];
     }
   }
@@ -260,6 +273,9 @@ export function named(hub: Hub, given: string, ws: string | null = null, write =
     const [key, entry] = linked;
     const there = linkedWorkspace(reference);
     const known = hub.store.getSession(key) !== null;
+    if (known && there !== null && hub.workspaces().length > 0 && !hub.inWorkspace(key, there)) {
+      throw new Error(`${reference} names session ${key}, which is not in workspace ${there}`);
+    }
     if (known && !reachable(hub, key, ws, false) && there !== null && there !== ws) {
       if (ws !== null && [...chatsOf(hub, key)].some((c) => hub.store.chatShareLapsed(c, [ws]))) throw new Error(`${reference} is a chat of another workspace: ${LAPSED}`);
       throw new Error(`${reference} is a chat of another workspace: that chat is not shared with your workspace`);

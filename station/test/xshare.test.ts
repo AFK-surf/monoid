@@ -954,3 +954,110 @@ test("pre-upgrade hosted entry for deleted W3 session revokes without bogus home
   await x.close();
   store.close();
 });
+
+test("askTrust transient peer failure schedules retry and recovers legacy borrowed row once approver is reachable", async () => {
+  const { testClock } = await import("./hub-fakes.ts");
+  const W3 = "01W3";
+  const w2 = new Roster(W2, "Target", [{ id: P, name: "laptop" }, { id: Q, name: "desk" }]);
+  const legacyBorrowed = {
+    [`${W2}/${X}/c3`]: {
+      workspace: W3,
+      workspaceName: "Beta",
+      station: X,
+      chat: "c3",
+      title: "Legacy W3",
+      link: `https://app.still.fail/o/${W3}/${X}/c3`,
+      write: false,
+      version: 1,
+      as: W2,
+    },
+  };
+
+  // Case 1: Only W2 approver Q is transiently unreachable at startup -> schedules retry, then recovers when Q returns.
+  const time1 = testClock();
+  const dir1 = mkdtempSync(join(tmpdir(), "xshare-asktrust-retry-"));
+  mkdirSync(join(dir1, "xshare"), { recursive: true });
+  writeFileSync(join(dir1, "xshare", "state.json"), JSON.stringify({ borrowed: legacyBorrowed }));
+  let qOnline = false;
+  let trustCalls = 0;
+  let listCalls = 0;
+  let rosterCalls = 0;
+  const p1 = new ChatShares({
+    data: dir1,
+    store: new Shares() as any,
+    cloud: w2.cloudFor(P),
+    clock: time1.clock,
+    ask: async (to, req) => {
+      if (to === Q && req.method === "xshare.trusts") {
+        trustCalls += 1;
+        if (!qOnline) throw new Error("peer unavailable");
+        return { trusted: true, workspace: W3, name: "Beta", stationName: "studio" };
+      }
+      if (to === X && req.method === "xshare.list") {
+        listCalls += 1;
+        return {
+          from: W3,
+          fromName: "Beta",
+          chats: [{ chat: "c3", title: "Recovered W3", link: `https://app.still.fail/o/${W3}/${X}/c3`, write: true, version: 2 }],
+        };
+      }
+      if (to === X && req.method === "xshare.roster") {
+        rosterCalls += 1;
+        return { ok: true };
+      }
+      throw new Error(`unexpected ask ${to} ${req.method}`);
+    },
+    link: (c) => `https://app.still.fail/o/${W2}/${P}/${c}`,
+    title: (c) => c,
+    touches: () => [],
+    inbox: async () => ({ ok: true }),
+  });
+
+  await p1.reconcile();
+  assert.equal(trustCalls, 1);
+  assert.equal(listCalls, 0);
+  assert.equal(rosterCalls, 0);
+  assert.equal(p1.reaches(X, W3), false);
+  assert.deepEqual(p1.borrowed(W2), []);
+
+  // Approver Q comes back; advancing the clock past RETRY_MS (60s) triggers the scheduled retry automatically.
+  qOnline = true;
+  await time1.adjust(60_000);
+  await p1.reconcile();
+  assert.equal(trustCalls, 2);
+  assert.equal(listCalls, 1);
+  assert.equal(rosterCalls, 1);
+  assert.equal(p1.reaches(X, W3), true);
+  assert.deepEqual(p1.borrowed(W2).map((b) => [b.workspace, b.chat, b.title]), [[W3, "c3", "Recovered W3"]]);
+  await p1.close();
+
+  // Case 2: Explicit refusal ({ trusted: false }) does NOT schedule an automatic retry.
+  const time2 = testClock();
+  const dir2 = mkdtempSync(join(tmpdir(), "xshare-asktrust-refused-"));
+  mkdirSync(join(dir2, "xshare"), { recursive: true });
+  writeFileSync(join(dir2, "xshare", "state.json"), JSON.stringify({ borrowed: legacyBorrowed }));
+  let refusedTrustCalls = 0;
+  const p2 = new ChatShares({
+    data: dir2,
+    store: new Shares() as any,
+    cloud: w2.cloudFor(P),
+    clock: time2.clock,
+    ask: async (to, req) => {
+      if (to === Q && req.method === "xshare.trusts") {
+        refusedTrustCalls += 1;
+        return { trusted: false };
+      }
+      throw new Error(`unexpected ask ${to} ${req.method}`);
+    },
+    link: (c) => `https://app.still.fail/o/${W2}/${P}/${c}`,
+    title: (c) => c,
+    touches: () => [],
+    inbox: async () => ({ ok: true }),
+  });
+
+  await p2.reconcile();
+  assert.equal(refusedTrustCalls, 1);
+  await time2.adjust(120_000);
+  assert.equal(refusedTrustCalls, 1, "explicit refusal must not trigger retry timer");
+  await p2.close();
+});

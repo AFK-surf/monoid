@@ -90,7 +90,8 @@ export type XshareDeps = {
   /// The chats (by the session keys their links name) a session.* request of another station reads or writes in.
   touches: (request: Json) => string[];
   /// Where session.* requests go once allowed (as they do from the stations of this workspace, for any of its chats).
-  inbox: (peer: string, request: Json) => Promise<Json>;
+  /// `targetWs`: the workspace on this station the sender addressed, when known.
+  inbox: (peer: string, request: Json, targetWs?: string | null) => Promise<Json>;
   /// Start or resume the bounded lookup without delaying a share operation.
   prepareIndex?: () => void;
   clock?: Clock.Clock;
@@ -297,21 +298,15 @@ export class ChatShares {
 
   private addressOf(station: string, request: Json): { addressed: Json; outside: boolean } {
     const as = typeof request?.workspace === "string" ? request.workspace : this.home();
-    const clean =
-      request !== null && typeof request === "object" && !Array.isArray(request) && "toWorkspace" in request
-        ? (() => {
-            const { toWorkspace: _tw, ...rest } = request;
-            return rest;
-          })()
-        : request;
     const own = as === null ? null : this.deps.cloud.membership(as);
-    // Out of it (or a station of it): the transport says.
-    if (own === null || own.peers.some((p: Json) => p?.id === station)) return { addressed: clean, outside: false };
+    // Out of it (or a station of it): the transport says. Preserve any explicit `toWorkspace` so the receiving host
+    // checks the actual destination workspace even on the same-workspace-peer shortcut.
+    if (own === null || own.peers.some((p: Json) => p?.id === station)) return { addressed: request, outside: false };
     const workspace = this.targetWorkspaceFor(station, as, request);
-    if (workspace === null) return { addressed: clean, outside: false };
+    if (workspace === null) return { addressed: request, outside: false };
     // For which of this station's workspaces, when it is not plain: not the home one, or the host's is one of this
     // station's too (it would take the request for one of that workspace's).
-    const addressed = as !== this.home() || this.deps.cloud.membership(workspace) !== null ? { ...clean, workspace, as } : { ...clean, workspace };
+    const addressed = as !== this.home() || this.deps.cloud.membership(workspace) !== null ? { ...request, workspace, as } : { ...request, workspace };
     return { addressed, outside: true };
   }
 
@@ -530,11 +525,13 @@ export class ChatShares {
       // Require an explicit host approval for `(as, host, workspace)` (or a peer of workspace `as` vouching via
       // `xshare.trusts`) before dialing, listing, or sending workspace `as`'s roster for a legacy `borrowed`-only row.
       if (this.hostOf(host, as, workspace) === null) {
-        const vouched = await this.askTrust(host, as, workspace);
-        if (vouched !== null) {
-          for (const [k] of this.hostsOf(host, as, vouched.workspace)) delete state.hosts[k];
-          state.hosts[`${as}/${host}/${vouched.workspace}`] = { ...vouched, as };
+        const trust = await this.askTrust(host, as, workspace);
+        if (trust.status === "trusted") {
+          for (const [k] of this.hostsOf(host, as, trust.host.workspace)) delete state.hosts[k];
+          state.hosts[`${as}/${host}/${trust.host.workspace}`] = { ...trust.host, as };
           this.writeState();
+        } else if (trust.status === "unavailable") {
+          pending = true;
         }
         if (this.hostOf(host, as, workspace) === null) continue;
       }
@@ -694,8 +691,15 @@ export class ChatShares {
     const method = String(request?.method ?? "");
     const here = workspace ?? this.home();
     if (method === "xshare.changed") return this.changed(peer, request, here);
+    const reqToWs = typeof request?.toWorkspace === "string" && request.toWorkspace !== "" ? request.toWorkspace : null;
+    if (reqToWs !== null && here !== null && reqToWs !== here) {
+      throw new Error("that chat is not in the workspace you addressed");
+    }
+    const targetWs = reqToWs ?? here;
     const to = typeof request?.to === "string" ? request.to : "";
-    if ((method === "session.message" || method === "session.put") && this.answers(to, peer)) return this.deps.inbox(peer, request);
+    if ((method === "session.message" || method === "session.put") && (targetWs === null || this.chatWs(to) === targetWs) && this.answers(to, peer)) {
+      return this.deps.inbox(peer, request, targetWs);
+    }
     const guests = this.guestsOf(peer, request?.as);
     if (guests.length === 0) throw new Error("this station shares no chat with your workspace");
     switch (method) {
@@ -707,27 +711,28 @@ export class ChatShares {
         return this.rosterOf(peer, guests[0]!, request);
       case "session.read":
       case "session.file":
-        this.check(guests, request, false);
-        return this.deps.inbox(peer, request);
+        this.check(guests, request, false, targetWs);
+        return this.deps.inbox(peer, request, targetWs);
       case "session.put":
       case "session.message":
-        this.check(guests, request, true);
-        return this.deps.inbox(peer, request);
+        this.check(guests, request, true, targetWs);
+        return this.deps.inbox(peer, request, targetWs);
     }
     throw new Error(`${method} is not open to other workspaces: only reading and writing in the chats shared with them`);
   }
 
-  /// Whether a request reads (or writes in) a chat shared with one of `workspaces`; throws why not. Its share goes on
-  /// from now.
-  private check(workspaces: string[], request: Json, write: boolean) {
+  /// Whether a request reads (or writes in) a chat of `targetWs` (when given) shared with one of `workspaces`; throws
+  /// why not. Its share goes on from now.
+  private check(workspaces: string[], request: Json, write: boolean, targetWs: string | null = null) {
     const store = this.deps.store;
     const chats = this.deps.touches(request);
-    const shared = chats.flatMap((c) => {
+    const scoped = targetWs === null ? chats : chats.filter((c) => this.chatWs(c) === targetWs);
+    const shared = scoped.flatMap((c) => {
       const s = store.chatShare(c);
       return s !== null && s.to.some((t) => workspaces.includes(t.workspace)) ? [{ chat: c, share: s }] : [];
     });
     if (shared.length === 0) {
-      if (chats.some((c) => store.chatShareLapsed(c, workspaces))) throw new Error(LAPSED);
+      if (scoped.some((c) => store.chatShareLapsed(c, workspaces))) throw new Error(LAPSED);
       throw new Error("that chat is not shared with your workspace");
     }
     if (write && !shared.some((s) => s.share.write)) throw new Error("that chat is shared with your workspace to read only: nothing can be sent to it");
@@ -802,11 +807,12 @@ export class ChatShares {
     }
     let host = (from !== "" ? this.hostOf(peer, as, from) : this.hostOf(peer, as))?.[1];
     if (!host) {
-      host = (await this.askTrust(peer, as, from !== "" ? from : undefined)) ?? undefined;
-      if (!host) {
+      const trust = await this.askTrust(peer, as, from !== "" ? from : undefined);
+      if (trust.status !== "trusted") {
         if (from !== "" && this.hostsOf(peer, as).length > 0) throw new Error("your station is not of the workspace it was said to be");
         throw new Error("no member of this workspace said to take chats from your station");
       }
+      host = trust.host;
       for (const [k] of this.hostsOf(peer, as, host.workspace)) delete state.hosts[k];
       state.hosts[`${as}/${peer}/${host.workspace}`] = { ...host, as };
     }
@@ -823,16 +829,31 @@ export class ChatShares {
   }
 
   /// Whether another station of workspace `as` was told to take chats from `station` (of workspace `from`, when given):
-  /// its word on it.
-  private async askTrust(station: string, as: string, from?: string): Promise<Host | null> {
+  /// distinguishes a vouch (`trusted`), a transient peer/roster outage (`unavailable`, retryable), and an explicit
+  /// non-vouch (`refused`).
+  private async askTrust(
+    station: string,
+    as: string,
+    from?: string,
+  ): Promise<{ status: "trusted"; host: Host } | { status: "unavailable" } | { status: "refused" }> {
     const me = this.station();
     const of = this.deps.cloud.membership(as);
-    if (of === null || !this.deps.cloud.peersCurrent) return null;
+    if (of === null) return { status: "refused" };
+    if (!this.deps.cloud.peersCurrent) return { status: "unavailable" };
     const peers = (of.peers ?? []).flatMap((p: Json) => (typeof p?.id === "string" && p.id !== me ? [p.id as string] : []));
     const req = from !== undefined ? { method: "xshare.trusts", station, workspace: as, from } : { method: "xshare.trusts", station, workspace: as };
-    const answers = await Promise.all(peers.map((p: string) => this.deps.ask(p, req).catch(() => null)));
+    let unavailable = false;
+    const answers = await Promise.all(
+      peers.map((p: string) =>
+        this.deps.ask(p, req).catch((e) => {
+          if (!(e instanceof Refused)) unavailable = true;
+          return null;
+        }),
+      ),
+    );
     const yes = answers.find((a) => a?.trusted === true && isId(a?.workspace) && (from === undefined || a.workspace === from));
-    return yes ? { workspace: yes.workspace, name: text(yes.name, 80) || yes.workspace, stationName: text(yes.stationName, 80) } : null;
+    if (yes) return { status: "trusted", host: { workspace: yes.workspace, name: text(yes.name, 80) || yes.workspace, stationName: text(yes.stationName, 80) } };
+    return unavailable ? { status: "unavailable" } : { status: "refused" };
   }
 
   // ── the pages ──

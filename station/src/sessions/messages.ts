@@ -10,7 +10,7 @@ import { type Args, jsString, slackWithFiles } from "./args.ts";
 import { attach } from "./conversations.ts";
 import type { Hub } from "./hub.ts";
 import { Refused } from "../jobs/remote.ts";
-import { fromBefore, linkedSession, linkedStation, linkedWorkspace, named, peersOf, reachable, scopeOf, sessionThreadOf } from "./others.ts";
+import { fromBefore, inTargetWorkspace, linkedSession, linkedStation, linkedWorkspace, named, peersOf, reachable, scopeOf, sessionThreadOf } from "./others.ts";
 import { claim, sendable, sendAlong } from "./peer-files.ts";
 import { dir as thumbsDir, keep } from "../drive/thumbs.ts";
 
@@ -159,15 +159,25 @@ export async function sessionSend(hub: Hub, key: string, args: Args): Promise<st
 
 /// A message another station's session sent here (session_send there), from station `peer`. `ws`: the workspace it was
 /// sent in, whose chats (and those shared with it to write in) it reaches (null: any, as xshare/index.ts checked).
-export async function fromPeer(hub: Hub, peer: string, request: Json, ws: string | null = null): Promise<Json> {
+/// `targetWs`: when given (or present as `request.toWorkspace`), the destination session must actually belong to it.
+export async function fromPeer(hub: Hub, peer: string, request: Json, ws: string | null = null, targetWs: string | null = null): Promise<Json> {
   const text = typeof request?.text === "string" ? request.text.trim() : "";
   const target = typeof request?.to === "string" ? request.to : "";
   const from = typeof request?.session === "string" ? request.session : "";
   if (text === "" || target === "" || from === "" || chars(text) > MAX_TEXT) throw new Error(`a message needs to, session and text (at most ${MAX_TEXT} characters)`);
+  const reqTargetWs = typeof request?.toWorkspace === "string" && request.toWorkspace !== "" ? request.toWorkspace : null;
+  if (reqTargetWs !== null && targetWs !== null && reqTargetWs !== targetWs) {
+    throw new Error(`no session ${target} on this station (it may have been deleted)`);
+  }
+  const wantWs = reqTargetWs ?? targetWs;
   // (a chat handed from here to another station takes it there, as the sender would have sent it)
   const handed = hub.store.handedTo(target);
-  if (handed !== null && hub.peers() !== null && handed.station !== peer) return await hub.peers()!(handed.station, { ...request, ...(ws !== null ? { workspace: ws } : {}) });
-  if (hub.store.getSession(target) === null || !reachable(hub, target, ws, true)) throw new Error(`no session ${target} on this station (it may have been deleted)`);
+  if (handed !== null && hub.peers() !== null && handed.station !== peer) {
+    return await hub.peers()!(handed.station, { ...request, ...(ws !== null ? { workspace: ws } : {}), ...(wantWs !== null ? { toWorkspace: wantWs } : {}) });
+  }
+  if (hub.store.getSession(target) === null || !inTargetWorkspace(hub, target, wantWs) || !reachable(hub, target, ws, true)) {
+    throw new Error(`no session ${target} on this station (it may have been deleted)`);
+  }
   const thread = sessionThreadOf(hub, target);
   if (hub.store.manuallyArchived(thread.thread.id)) throw new Error(`that chat was archived by hand: it takes no messages until someone restores it`);
   const targets = hub.store.threadSessions(thread.thread.id).map((m) => m.session);

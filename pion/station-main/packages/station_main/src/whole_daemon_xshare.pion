@@ -730,6 +730,14 @@ pub fn xshare_finish_reconcile(
   }
 }
 
+/// Outcome of asking workspace peers to vouch for a host via `xshare.trusts`.
+/// Distinguishes transient peer/roster unavailability (retryable) from explicit non-vouch.
+pub enum XshareTrustOutcome {
+  Trusted(XshareTrustedHost)
+  Unavailable
+  Refused
+}
+
 /// Shared async `xshare.trusts` peer-vouching fan-out for workspace `here`.
 fn xshare_ask_trust_async_with(
   peers_current : Bool,
@@ -739,10 +747,14 @@ fn xshare_ask_trust_async_with(
   peer_id : String,
   here : String,
   from_ws : String,
-  on_done : (Option[XshareTrustedHost]) -> Unit,
+  on_done : (XshareTrustOutcome) -> Unit,
 ) -> Unit {
-  if !peers_current || workspace_peers.length() == 0 {
-    on_done(None)
+  if !peers_current {
+    on_done(XshareTrustOutcome::Unavailable)
+    return
+  }
+  if workspace_peers.length() == 0 {
+    on_done(XshareTrustOutcome::Refused)
     return
   }
   let trust_fields : Array[(String, base_codec::Json)] = [
@@ -756,6 +768,7 @@ fn xshare_ask_trust_async_with(
   let trust_req = base_codec::json_obj(trust_fields)
   let rem : Array[Int] = [workspace_peers.length()]
   let settled : Array[Bool] = [false]
+  let had_unavailable : Array[Bool] = [false]
   let ask_ids : Array[Int64] = []
   for i in 0..<workspace_peers.length() {
     if settled[0] {
@@ -775,17 +788,19 @@ fn xshare_ask_trust_async_with(
                 cancel_ask(ask_ids[k])
               }
             }
-            on_done(Some(host))
+            on_done(XshareTrustOutcome::Trusted(host))
             return
           }
           None => ()
         }
-        Err(_) => ()
+        Err(e) => if !xshare_is_refusal(e) {
+          had_unavailable[0] = true
+        }
       }
       rem[0] = rem[0] - 1
       if rem[0] == 0 && !settled[0] {
         settled[0] = true
-        on_done(None)
+        on_done(if had_unavailable[0] { XshareTrustOutcome::Unavailable } else { XshareTrustOutcome::Refused })
       }
     })
     ask_ids.push(aid)
@@ -838,10 +853,11 @@ pub fn xshare_reconcile_host_with(
       host_station,
       own_ws,
       target_ws,
-      fn(vouched_opt : Option[XshareTrustedHost]) -> Unit {
-        match vouched_opt {
-          None => ()
-          Some(host) => {
+      fn(outcome : XshareTrustOutcome) -> Unit {
+        match outcome {
+          XshareTrustOutcome::Refused => ()
+          XshareTrustOutcome::Unavailable => on_retry(own_ws, host_station, target_ws)
+          XshareTrustOutcome::Trusted(host) => {
             let latest = match read_state() {
               Ok(j) => j
               Err(_) => return
@@ -1464,16 +1480,16 @@ pub fn xshare_handle_changed_async_with(
     peer_id,
     here,
     from_ws,
-    fn(vouched_opt : Option[XshareTrustedHost]) -> Unit {
-      match vouched_opt {
-        None => {
+    fn(outcome : XshareTrustOutcome) -> Unit {
+      match outcome {
+        XshareTrustOutcome::Refused | XshareTrustOutcome::Unavailable => {
           let latest = match read_state() {
             Ok(j) => j
             Err(_) => existing
           }
           refuse_untrusted(latest)
         }
-        Some(host) => {
+        XshareTrustOutcome::Trusted(host) => {
           let latest = match read_state() {
             Ok(j) => j
             Err(e) => {
@@ -1609,6 +1625,99 @@ pub fn xshare_handle_peer_rpc_async(
       }
     }
   }
+}
+
+/// Enumerate deduplicated `(as, host, workspace)` tuples from persisted `state.borrowed` and `state.hosts`
+/// (1:1 with Node `station/src/xshare/index.ts:513-522`), so startup reconciliation recovers quiet legacy
+/// `borrowed`-only shares via W2 peer `xshare.trusts` confirmation as well as approved hosts.
+pub fn xshare_collect_reconcile_tuples(
+  state : base_codec::Json,
+  home_ws : String,
+) -> Array[(String, String, String)] {
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[(String, String, String)] = []
+  match base_codec::json_get(state, "borrowed") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for i in 0..<fs.length() {
+        let bv = fs[i].1
+        let b_as = match live_json_str_f(bv, "as") { Some(s) if s.length() > 0 => s, _ => home_ws }
+        let b_st = match live_json_str_f(bv, "station") { Some(s) => s, None => "" }
+        let b_ws = match live_json_str_f(bv, "workspace") { Some(s) => s, None => "" }
+        if b_as.length() > 0 && b_st.length() > 0 && b_ws.length() > 0 {
+          let key = b_as + "/" + b_st + "/" + b_ws
+          if !seen.contains(key) {
+            seen.set(key, true)
+            out.push((b_as, b_st, b_ws))
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(state, "hosts") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for i in 0..<fs.length() {
+        let (hk, hv) = fs[i]
+        let h_as = match live_json_str_f(hv, "as") { Some(s) if s.length() > 0 => s, _ => home_ws }
+        let h_st = xshare_host_station_of(hk)
+        let h_ws = match live_json_str_f(hv, "workspace") { Some(s) => s, None => "" }
+        if h_as.length() > 0 && h_st.length() > 0 && h_ws.length() > 0 {
+          let key = h_as + "/" + h_st + "/" + h_ws
+          if !seen.contains(key) {
+            seen.set(key, true)
+            out.push((h_as, h_st, h_ws))
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Injectable startup reconciliation over all saved `state.borrowed` + `state.hosts` tuples.
+pub fn xshare_reconcile_saved_with(
+  read_state : () -> Result[base_codec::Json, String],
+  home_ws : String,
+  reconcile_one : (String, String, String) -> Unit,
+) -> Int {
+  let state = match read_state() {
+    Ok(j) => j
+    Err(_) => return 0
+  }
+  let tuples = xshare_collect_reconcile_tuples(state, home_ws)
+  for i in 0..<tuples.length() {
+    let (own_ws, host_st, target_ws) = tuples[i]
+    reconcile_one(own_ws, host_st, target_ws)
+  }
+  tuples.length()
+}
+
+/// Kick off startup xshare reconciliation for all saved `(as, host, workspace)` tuples (including
+/// legacy `borrowed`-only rows without matching `hosts`) once this daemon owns `<data>`.
+pub fn xshare_reconcile_saved_on_boot(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
+  let _ = xshare_reconcile_saved_with(
+    fn() -> Result[base_codec::Json, String] { xshare_read_state_anchored(ctx.data, ctx.sep) },
+    st.core.config.home_workspace,
+    fn(own_ws : String, host_st : String, target_ws : String) -> Unit {
+      xshare_reconcile_host(ctx, st, own_ws, host_st, target_ws)
+    },
+  )
+}
+
+/// Reconcile any saved `(as, host, workspace)` tuple not yet listed (e.g. a legacy `borrowed`-only row
+/// that booted before `ctx.cloud.peers_current` became true) once cloud state updates.
+pub fn xshare_reconcile_unlisted_on_cloud_changed(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
+  let _ = xshare_reconcile_saved_with(
+    fn() -> Result[base_codec::Json, String] { xshare_read_state_anchored(ctx.data, ctx.sep) },
+    st.core.config.home_workspace,
+    fn(own_ws : String, host_st : String, target_ws : String) -> Unit {
+      let list_key = own_ws + "/" + host_st + "/" + target_ws
+      if !st.updates_restore.xshare.listed.contains(list_key) && !st.updates_restore.xshare.inflight.contains(list_key) {
+        xshare_reconcile_host(ctx, st, own_ws, host_st, target_ws)
+      }
+    },
+  )
 }
 
 /// Periodic tick driving exponential-backoff retries for transient `xshare` reconcile failures.

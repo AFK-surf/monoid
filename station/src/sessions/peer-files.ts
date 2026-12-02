@@ -17,7 +17,7 @@ import { roomOfSoon } from "./footprint.ts";
 import type { PackedProgram } from "./packed-mb.ts";
 import type { Hub } from "./hub.ts";
 import { shownFactsSoon } from "./image-size.ts";
-import { fromBefore, named, reachable } from "./others.ts";
+import { fromBefore, inTargetWorkspace, named, reachable } from "./others.ts";
 import { copyAttachment } from "./attachment-copy.ts";
 
 type Json = any;
@@ -252,16 +252,23 @@ const staged = (hub: Hub, peer: string, from: string, id: string) => join(staged
 
 /// A file another station's session sends along with a message to a session here (`sendAlong` there), in workspace
 /// `ws` (null: any, as xshare/index.ts checked): whole after the request, or (from a station from before) a chunk of it.
-export async function putForPeer(hub: Hub, peer: string, request: Json, ws: string | null = null): Promise<Json> {
+/// `targetWs`: when given (or present as `request.toWorkspace`), the destination session must actually belong to it.
+export async function putForPeer(hub: Hub, peer: string, request: Json, ws: string | null = null, targetWs: string | null = null): Promise<Json> {
   const from = typeof request?.session === "string" ? request.session : "";
   const to = typeof request?.to === "string" ? request.to : "";
   const id = typeof request?.id === "string" ? request.id : "";
+  const reqTargetWs = typeof request?.toWorkspace === "string" && request.toWorkspace !== "" ? request.toWorkspace : null;
+  if (reqTargetWs !== null && targetWs !== null && reqTargetWs !== targetWs) {
+    throw new Error(`no session ${to} on this station (it may have been deleted)`);
+  }
+  const wantWs = reqTargetWs ?? targetWs;
+  const allowedTarget = () => hub.store.getSession(to) !== null && inTargetWorkspace(hub, to, wantWs) && reachable(hub, to, ws, true);
   const incoming = bytesOf(request);
   if (incoming !== null) {
     const size = typeof request?.size === "number" && Number.isSafeInteger(request.size) && request.size >= 0 ? request.size : null;
     if (from === "" || id === "" || id.length > 64 || size === null) throw new Error("a file needs session, id and size");
     if (size > MAX_SENT) throw new Error("too large (over 50 MB)");
-    if (hub.store.getSession(to) === null || !reachable(hub, to, ws, true)) throw new Error(`no session ${to} on this station (it may have been deleted)`);
+    if (!allowedTarget()) throw new Error(`no session ${to} on this station (it may have been deleted)`);
     const dir = stagedDir(hub);
     await mkdir(dir, { recursive: true });
     await sweep(hub, dir);
@@ -277,7 +284,7 @@ export async function putForPeer(hub: Hub, peer: string, request: Json, ws: stri
   }
   const offset = typeof request?.offset === "number" && Number.isSafeInteger(request.offset) && request.offset >= 0 ? request.offset : null;
   if (from === "" || id === "" || id.length > 64 || offset === null) throw new Error("a file needs session, id and offset");
-  if (hub.store.getSession(to) === null || !reachable(hub, to, ws, true)) throw new Error(`no session ${to} on this station (it may have been deleted)`);
+  if (!allowedTarget()) throw new Error(`no session ${to} on this station (it may have been deleted)`);
   const data = Buffer.from(typeof request?.data === "string" ? request.data : "", "base64");
   if (data.length > CHUNK || offset + data.length > MAX_SENT) throw new Error("too large (over 50 MB)");
   const dir = stagedDir(hub);

@@ -906,6 +906,17 @@ fn sweep_staged_dir(rroot : String, dir : String, sep : String, now_ms : Int64) 
   }
 }
 
+/// Pure destination-workspace check for `session.put` and `session.message`:
+/// the session's actual workspace (`session_ws`) must match the peer envelope's workspace (`envelope_ws`),
+/// and when the sender explicitly selected `req.toWorkspace`, it must match `session_ws` too.
+pub fn ps_target_ws_allowed(session_ws : String, envelope_ws : String, req : base_codec::Json) -> Bool {
+  if session_ws != envelope_ws {
+    return false
+  }
+  let req_target_ws = station_common::json_str_field(req, "toWorkspace").unwrap_or("")
+  req_target_ws.length() == 0 || req_target_ws == session_ws
+}
+
 fn handle_session_put(
   core : WholeCore,
   peer : String,
@@ -927,7 +938,7 @@ fn handle_session_put(
   let home_ws = core.config.home_workspace
   match session_effective_ws(st, to, home_ws) {
     Ok(Some(tws)) => {
-      if tws != ws {
+      if !ps_target_ws_allowed(tws, ws, req) {
         return PeerSessionRpcOutcome::Err("no session " + to + " on this station (it may have been deleted)")
       }
     }
@@ -1052,7 +1063,7 @@ fn handle_session_message(
     _ => return PeerSessionRpcOutcome::Err("no session " + target + " on this station (it may have been deleted)")
   }
   let target_ws = match target_row.ws { Some(w) => if w.length() > 0 { w } else { home_ws }, None => home_ws }
-  if target_ws != ws {
+  if !ps_target_ws_allowed(target_ws, ws, req) {
     return PeerSessionRpcOutcome::Err("no session " + target + " on this station (it may have been deleted)")
   }
   let (tid, _, ch, tts, _) = match session_home_or_latest_thread(st, target) {

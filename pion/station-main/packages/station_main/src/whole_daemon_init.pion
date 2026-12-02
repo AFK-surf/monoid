@@ -1046,6 +1046,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
           recover_pending_workspace_join(ctx, st)
           run_pending_project_rename_continuations(ctx, st)
           upd_restore_on_predecessor_gone(ctx, st)
+          xshare_reconcile_saved_on_boot(ctx, st)
           // Reconcile persisted `used/*.json` (closing: true or archived in SQLite) AFTER `WholeStore` opens primary DB.
           st.remote_outbox.load_pending_closes(
             host_shim::now_ms(),

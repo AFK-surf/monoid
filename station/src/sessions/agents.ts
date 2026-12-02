@@ -550,15 +550,15 @@ export const AgentsLive = (control: Control) =>
         }),
       );
       // What other stations' sessions ask of this one's chats: those of the workspace asked in (`ws`; none: any, once
-      // xshare checked what is shared).
-      const local = async (peer: string, request: any, ws: string | null = null) => {
+      // xshare checked what is shared). `targetWs`, when given, constrains the destination session's actual workspace.
+      const local = async (peer: string, request: any, ws: string | null = null, targetWs: string | null = null) => {
         switch (request?.method) {
           case READ:
             return forPeer(hub, peer, request, ws);
           case FILE:
             return fileForPeer(hub, request, ws, packed);
           case PUT:
-            return putForPeer(hub, peer, request, ws);
+            return putForPeer(hub, peer, request, ws, targetWs);
           case CREATE:
           case CREATE_PRESET:
           case CREATE_SPEED:
@@ -578,7 +578,7 @@ export const AgentsLive = (control: Control) =>
           case NOTICE:
             return noticeForPeer(hub, peer, request, ws);
           default:
-            return fromPeer(hub, peer, request, ws);
+            return fromPeer(hub, peer, request, ws, targetWs);
         }
       };
       // A station of the workspace asking for a session of another of its workspaces (`as`)
@@ -604,7 +604,7 @@ export const AgentsLive = (control: Control) =>
           }
         },
         touches: (request) => chatsTouched(hub, request),
-        inbox: (peer, request) => local(peer, request),
+        inbox: (peer, request, targetWs) => local(peer, request, null, targetWs ?? null),
         chatWs: (chat) => {
           const ws = store.sessionWs(chat);
           return ws === undefined ? null : (ws ?? hub.wsOf(null));

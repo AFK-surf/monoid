@@ -1,11 +1,12 @@
 // A chat shared with another workspace, as the agents there use it: two stations of different
 // workspaces, their hubs and chat shares wired as agents.ts wires them, the transport between them a direct call.
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Refused } from "../src/jobs/remote.ts";
+import { newSession } from "../src/sessions/lifecycle.ts";
 import { fromPeer, sender } from "../src/sessions/messages.ts";
 import { chatsTouched, forPeer, READ } from "../src/sessions/others.ts";
 import { FILE, fileForPeer, PUT, putForPeer } from "../src/sessions/peer-files.ts";
@@ -19,18 +20,18 @@ import { Rig, say, settle, testClock } from "./hub-fakes.ts";
 type Side = { rig: Rig; xshare: ChatShares };
 
 function side(workspace: string, station: string, name: string, other: () => Side, clock?: Clock.Clock): Side {
-  const rig = new Rig({ link: true, place: { workspace, station }, clock });
+  const rig = new Rig({ link: true, place: { workspace, station }, workspaces: [workspace], clock });
   const hub = rig.hub;
-  const inbox = async (peer: string, request: any) => {
+  const inbox = async (peer: string, request: any, targetWs?: string | null) => {
     switch (request?.method) {
       case READ:
         return forPeer(hub, peer, request);
       case FILE:
         return fileForPeer(hub, request);
       case PUT:
-        return putForPeer(hub, peer, request);
+        return putForPeer(hub, peer, request, null, targetWs ?? null);
       default:
-        return fromPeer(hub, peer, request);
+        return fromPeer(hub, peer, request, null, targetWs ?? null);
     }
   };
   const cloud: any = Object.assign(Object.create(Cloud.prototype), {
@@ -45,7 +46,7 @@ function side(workspace: string, station: string, name: string, other: () => Sid
     const there = other();
     if (to !== there.rig.place.station || !me.xshare.reaches(to, request?.workspace)) throw new Error("that station is of another workspace that shares no chat with this one");
     try {
-      return await there.xshare.outside(station, request);
+      return await there.xshare.outside(station, request, request?.workspace);
     } catch (e) {
       throw new Refused((e as Error).message);
     }
@@ -191,77 +192,224 @@ test("a share lapses once its agents have not read or written for six hours, unt
   await near.rig.close();
 });
 
-test("session_send preserves link source workspace on same-id collision regardless of trust order", async () => {
-  const { writeFileSync } = await import("node:fs");
-  for (const order of [["W1", "W3"], ["W3", "W1"]] as const) {
-    const rig = new Rig({ link: true, place: { workspace: "W2", station: "near" } });
-    const hub = rig.hub;
-    const cloud: any = Object.assign(Object.create(Cloud.prototype), {
-      peersCurrent: true,
-      lock: null,
-      state: { station: "near", workspace: "W2", workspace_name: "Home", peers: [{ id: "near", name: "laptop" }], revocations: [] },
-      listen: () => () => {},
-    });
-    const sent: any[] = [];
-    const xshare = new ChatShares({
-      data: mkdtempSync(join(tmpdir(), "xshare-send-collide-")),
-      store: rig.store,
-      cloud,
-      ask: async (_to, req) => {
-        if (req.method === "xshare.list") return { from: req.workspace, fromName: req.workspace, chats: [] };
-        if (req.method === "xshare.roster") return { ok: true };
-        throw new Error(`unexpected ask ${req.method}`);
-      },
-      link: (chat) => hub.link(chat) ?? null,
-      title: (chat) => sender(hub, chat)[0],
-      touches: (request) => chatsTouched(hub, request),
-      inbox: async () => ({ ok: true }),
-    });
-    hub.onPeer((to, request) =>
-      xshare.send(to, request, async (addressed) => {
-        if (!xshare.reaches(to, addressed.workspace)) throw new Error("that station is of another workspace that shares no chat with this one");
-        sent.push(addressed);
-        if (addressed.method === PUT) return { bytes: 5 };
-        return { thread: "CHAT/1.0", title: `Title-${addressed.workspace}`, link: `https://app.still.fail/o/${addressed.workspace}/${to}/${addressed.to}` };
-      }),
+function listDirSafe(dir: string): string[] {
+  return existsSync(dir) ? readdirSync(dir) : [];
+}
+
+test("real receiving host enforces target workspace on session.message and session.put (outside and same-workspace shortcut)", async () => {
+  const scenarios = [
+    { name: "outside trust order [W1, W3]", hostInW2: false, order: ["W1", "W3"] as const },
+    { name: "outside trust order [W3, W1]", hostInW2: false, order: ["W3", "W1"] as const },
+    { name: "same-workspace-peer shortcut (host also in W2)", hostInW2: true, order: ["W1", "W3"] as const },
+  ];
+
+  for (const sc of scenarios) {
+    const farWorkspaces = sc.hostInW2 ? ["W1", "W3", "W2"] : ["W1", "W3"];
+    const farRig = new Rig({ link: true, place: { workspace: "W1", station: "far" }, workspaces: farWorkspaces });
+    const nearRig = new Rig({ link: true, place: { workspace: "W2", station: "near" }, workspaces: ["W2"] });
+    const w2Peers = sc.hostInW2
+      ? [{ id: "near", name: "laptop" }, { id: "far", name: "studio" }]
+      : [{ id: "near", name: "laptop" }];
+
+    const makeCloud = (station: string, homeWs: string, homeName: string, homePeers: { id: string; name: string }[], joined: { workspace: string; workspace_name: string; peers: { id: string; name: string }[] }[]) =>
+      Object.assign(Object.create(Cloud.prototype), {
+        peersCurrent: true,
+        lock: null,
+        state: {
+          station,
+          workspace: homeWs,
+          workspace_name: homeName,
+          peers: homePeers,
+          revocations: [],
+          joined: joined.map((j) => ({ ...j, revocations: [] })),
+        },
+        listen: () => () => {},
+      });
+
+    const farCloud: any = makeCloud(
+      "far",
+      "W1",
+      "One",
+      [{ id: "far", name: "studio" }],
+      [
+        { workspace: "W3", workspace_name: "Three", peers: [{ id: "far", name: "studio" }] },
+        ...(sc.hostInW2 ? [{ workspace: "W2", workspace_name: "Home", peers: w2Peers }] : []),
+      ],
     );
-    hub.onOutsideChats(() => xshare.borrowed());
+    const nearCloud: any = makeCloud("near", "W2", "Home", w2Peers, []);
 
-    for (const ws of order) await xshare.trust(ws, ws, "far", "studio", "W2");
-    await xshare.reconcile();
-    await xshare.outside("far", { method: "xshare.changed", chat: "same-chat", from: "W1", link: "https://app.still.fail/o/W1/far/same-chat", write: true, version: 1 }, "W2");
-    await xshare.outside("far", { method: "xshare.changed", chat: "same-chat", from: "W3", link: "https://app.still.fail/o/W3/far/same-chat", write: true, version: 2 }, "W2");
+    const makeLocal = (rig: Rig) => async (peer: string, request: any, ws: string | null = null, targetWs: string | null = null) => {
+      switch (request?.method) {
+        case READ:
+          return forPeer(rig.hub, peer, request, ws);
+        case FILE:
+          return fileForPeer(rig.hub, request, ws);
+        case PUT:
+          return putForPeer(rig.hub, peer, request, ws, targetWs);
+        default:
+          return fromPeer(rig.hub, peer, request, ws, targetWs);
+      }
+    };
+    const farLocal = makeLocal(farRig);
+    const nearLocal = makeLocal(nearRig);
 
-    const n = say("<@UBOT> ping W3 same-chat");
-    await rig.accept(n);
-    await settle();
-    const keyN = sessionKey("cl", "C1", n.threadTs);
-    const sessionRow = rig.store.getSession(keyN)!;
-    const notePath = join(sessionRow.workspace, "note.txt");
-    writeFileSync(notePath, "hello");
+    let farXshare!: ChatShares;
+    let nearXshare!: ChatShares;
 
-    // 1. Sending to the W3 link (with a file attachment too) must target W3 for BOTH session.put and session.message,
-    //    stripping internal `toWorkspace`, regardless of whether W1 or W3 was trusted first.
-    await rig.call(keyN, "session_send", { to: "https://app.still.fail/o/W3/far/same-chat", text: "hello w3", files: ["note.txt"] });
-    const putReq = sent.find((r) => r.method === PUT);
-    const msgW3 = sent.find((r) => r.method === "session.message" && r.text === "hello w3");
-    assert.equal(putReq?.workspace, "W3", `order=${order.join(",")}: PUT must target W3`);
-    assert.equal("toWorkspace" in putReq, false, "PUT must not leak internal toWorkspace");
-    assert.equal(msgW3?.workspace, "W3", `order=${order.join(",")}: message must target W3`);
-    assert.equal(msgW3?.to, "same-chat");
-    assert.equal("toWorkspace" in msgW3, false, "message must not leak internal toWorkspace");
+    // Mirror real mesh/peer.ts + agents.ts:586-587 routing between near and far.
+    const dispatch = (fromId: string, fromCloud: any, fromXshare: () => ChatShares, toId: string, toCloud: any, toXshare: () => ChatShares, toLocal: ReturnType<typeof makeLocal>) =>
+      async (target: string, request: any) => {
+        if (target !== toId) throw new Error(`unexpected station ${target}`);
+        const ws: string = typeof request?.workspace === "string" ? request.workspace : fromCloud.home();
+        const own = fromCloud.membership(ws);
+        const sameWsPeer = own !== null && own.peers.some((p: any) => p.id === toId);
+        if (!sameWsPeer) {
+          if (!fromXshare().reaches(toId, ws)) throw new Error("that station is of another workspace that shares no chat with this one");
+          if (toCloud.membership(ws) === null) throw new Error("station is outside this workspace");
+          try {
+            return await toXshare().outside(fromId, request, ws);
+          } catch (e) {
+            throw new Refused((e as Error).message);
+          }
+        }
+        try {
+          if (String(request?.method ?? "").startsWith("xshare.")) return await toXshare().inside(fromId, request, ws);
+          if (typeof request?.as === "string" && request.as !== ws) return await toXshare().outside(fromId, request, ws);
+          return await toLocal(fromId, request, ws);
+        } catch (e) {
+          throw new Refused((e as Error).message);
+        }
+      };
 
-    // 2. Sending to the W1 link targets W1.
-    await rig.call(keyN, "session_send", { to: "https://app.still.fail/o/W1/far/same-chat", text: "hello w1" });
-    const msgW1 = sent.find((r) => r.method === "session.message" && r.text === "hello w1");
-    assert.equal(msgW1?.workspace, "W1", `order=${order.join(",")}: message must target W1`);
+    const farAsk = dispatch("far", farCloud, () => farXshare, "near", nearCloud, () => nearXshare, nearLocal);
+    const nearAsk = dispatch("near", nearCloud, () => nearXshare, "far", farCloud, () => farXshare, farLocal);
 
-    // 3. Sending to an untrusted W9 link must NOT fall back to W1 or W3; it must be refused.
-    const beforeCount = sent.length;
-    await assert.rejects(rig.call(keyN, "session_send", { to: "https://app.still.fail/o/W9/far/same-chat", text: "evil" }));
-    assert.equal(sent.length, beforeCount, "untrusted W9 link must never dispatch to W1/W3");
+    farXshare = new ChatShares({
+      data: farRig.dir,
+      store: farRig.store,
+      cloud: farCloud,
+      ask: farAsk,
+      link: (chat) => farRig.hub.link(chat) ?? null,
+      title: (chat) => sender(farRig.hub, chat)[0],
+      touches: (request) => chatsTouched(farRig.hub, request),
+      inbox: (peer, request, targetWs) => farLocal(peer, request, null, targetWs ?? null),
+      chatWs: (chat) => {
+        const ws = farRig.store.sessionWs(chat);
+        return ws === undefined ? null : (ws ?? farRig.hub.wsOf(null));
+      },
+    });
+    nearXshare = new ChatShares({
+      data: nearRig.dir,
+      store: nearRig.store,
+      cloud: nearCloud,
+      ask: nearAsk,
+      link: (chat) => nearRig.hub.link(chat) ?? null,
+      title: (chat) => sender(nearRig.hub, chat)[0],
+      touches: (request) => chatsTouched(nearRig.hub, request),
+      inbox: (peer, request, targetWs) => nearLocal(peer, request, null, targetWs ?? null),
+      chatWs: (chat) => {
+        const ws = nearRig.store.sessionWs(chat);
+        return ws === undefined ? null : (ws ?? nearRig.hub.wsOf(null));
+      },
+    });
 
-    await xshare.close();
-    await rig.close();
+    farRig.hub.onPeer((to, request) => farXshare.send(to, request, (r) => farAsk(to, r)));
+    nearRig.hub.onPeer((to, request) => nearXshare.send(to, request, (r) => nearAsk(to, r)));
+    farRig.hub.onOutsideChats((ws) => farXshare.borrowed(ws));
+    nearRig.hub.onOutsideChats((ws) => nearXshare.borrowed(ws));
+
+    // Create real W3 chat on far (shared writable with W2) and real W2 sender chat on near.
+    const [chatKey] = await newSession(farRig.hub, { runtime: "claude", createdBy: "a@x", ws: "W3", title: "W3 Chat" });
+    const [senderKey] = await newSession(nearRig.hub, { runtime: "claude", createdBy: "b@x", ws: "W2", title: "W2 Sender" });
+    await farXshare.share(chatKey, [{ workspace: "W2", name: "Home", stations: w2Peers }], true, "a@x");
+    for (const ws of sc.order) await nearXshare.trust(ws, ws, "far", "studio", "W2");
+    await Promise.all([farXshare.reconcile(), nearXshare.reconcile()]);
+    await Promise.all([farXshare.reconcile(), nearXshare.reconcile()]);
+
+    const senderRow = nearRig.store.getSession(senderKey)!;
+    const chatRow = farRig.store.getSession(chatKey)!;
+    const chatThread = farRig.store.homeChat(chatKey)!;
+    const uploadsDir = join(chatRow.workspace, "uploads");
+    const stagedDir = join(farRig.dir, "remote", "staged");
+
+    writeFileSync(join(senderRow.workspace, "for-w3.txt"), "payload-for-w3");
+    writeFileSync(join(senderRow.workspace, "for-w1.txt"), "payload-for-w1");
+    writeFileSync(join(senderRow.workspace, "stale-w3.txt"), "must-not-deliver");
+
+    const linkW3 = `https://app.still.fail/o/W3/far/${encodeURIComponent(chatKey)}`;
+    const linkW1 = `https://app.still.fail/o/W1/far/${encodeURIComponent(chatKey)}`;
+    const linkW2 = `https://app.still.fail/o/W2/far/${encodeURIComponent(chatKey)}`;
+    const linkW9 = `https://app.still.fail/o/W9/far/${encodeURIComponent(chatKey)}`;
+
+    // 1. Matching W3-addressed message + attachment delivers to the actual W3 conversation and file destination.
+    await nearRig.call(senderKey, "session_send", { to: linkW3, text: "hello w3", files: ["for-w3.txt"] });
+    const lettersAfterW3 = farRig.letters(chatThread.id);
+    assert.equal(lettersAfterW3.length, 1, `${sc.name}: W3 letter must arrive`);
+    assert.ok(lettersAfterW3[0]!.text.endsWith("hello w3"), lettersAfterW3[0]!.text);
+    const uploadsAfterW3 = listDirSafe(uploadsDir);
+    assert.equal(uploadsAfterW3.length, 1, `${sc.name}: W3 attachment must land in uploads`);
+    assert.equal(readFileSync(join(uploadsDir, uploadsAfterW3[0]!), "utf8"), "payload-for-w3");
+    assert.deepEqual(listDirSafe(stagedDir), [], `${sc.name}: staged dir must be drained after claim`);
+
+    // 2. Chat moves from W3 to W1 keeping its session key, and W1 shares it writable with W2.
+    //    Sending a W3-addressed message OR attachment MUST be rejected, with NOTHING reaching W1's conversation or file store!
+    farRig.store.setSessionsWs("W3", "W1");
+    assert.equal(farRig.hub.wsOf(chatKey), "W1");
+    assert.equal(farRig.store.sessionWs(chatKey), "W1");
+    assert.equal(farRig.store.chatShare(chatKey)?.write, true);
+
+    await assert.rejects(
+      nearRig.call(senderKey, "session_send", { to: linkW3, text: "stale w3 with file", files: ["stale-w3.txt"] }),
+      /not shared|not in the workspace|no session/,
+      `${sc.name}: W3-addressed attachment+message after move to W1 must be rejected`,
+    );
+    assert.equal(farRig.letters(chatThread.id).length, 1, `${sc.name}: no letter may reach moved W1 conversation`);
+    assert.deepEqual(listDirSafe(uploadsDir), uploadsAfterW3, `${sc.name}: no file may reach moved W1 uploads`);
+    assert.deepEqual(listDirSafe(stagedDir), [], `${sc.name}: rejected session.put must not stage any file`);
+
+    await assert.rejects(
+      nearRig.call(senderKey, "session_send", { to: linkW3, text: "stale w3 text only" }),
+      /not shared|not in the workspace|no session/,
+      `${sc.name}: W3-addressed text-only message after move to W1 must be rejected`,
+    );
+    assert.equal(farRig.letters(chatThread.id).length, 1, `${sc.name}: no text-only letter may reach moved W1 conversation`);
+
+    // 3. Untrusted W9 link is also rejected without delivering or staging anything.
+    await assert.rejects(
+      nearRig.call(senderKey, "session_send", { to: linkW9, text: "evil w9", files: ["stale-w3.txt"] }),
+      /./,
+      `${sc.name}: untrusted W9 link must be rejected`,
+    );
+    assert.equal(farRig.letters(chatThread.id).length, 1);
+    assert.deepEqual(listDirSafe(stagedDir), []);
+
+    // 4. Addressing the actual new workspace W1 delivers to W1 conversation and uploads.
+    await nearRig.call(senderKey, "session_send", { to: linkW1, text: "hello w1", files: ["for-w1.txt"] });
+    const lettersAfterW1 = farRig.letters(chatThread.id);
+    assert.equal(lettersAfterW1.length, 2, `${sc.name}: matching W1 letter must arrive`);
+    assert.ok(lettersAfterW1[1]!.text.endsWith("hello w1"));
+    const uploadsAfterW1 = listDirSafe(uploadsDir);
+    assert.equal(uploadsAfterW1.length, 2, `${sc.name}: matching W1 attachment must land in uploads`);
+    assert.ok(uploadsAfterW1.some((f) => readFileSync(join(uploadsDir, f), "utf8") === "payload-for-w1"));
+
+    // 5. On the same-workspace-peer shortcut, if the chat moves into W2 itself, an old W3 link is STILL rejected,
+    //    while the W2 link succeeds.
+    if (sc.hostInW2) {
+      farRig.store.setSessionsWs("W1", "W2");
+      await assert.rejects(
+        nearRig.call(senderKey, "session_send", { to: linkW3, text: "stale w3 into w2", files: ["stale-w3.txt"] }),
+        /no session/,
+        `${sc.name}: W3 link must not deliver into W2 chat via same-workspace shortcut`,
+      );
+      assert.equal(farRig.letters(chatThread.id).length, 2);
+      assert.deepEqual(listDirSafe(stagedDir), []);
+
+      await nearRig.call(senderKey, "session_send", { to: linkW2, text: "hello w2" });
+      assert.equal(farRig.letters(chatThread.id).length, 3);
+      assert.ok(farRig.letters(chatThread.id)[2]!.text.endsWith("hello w2"));
+    }
+
+    await Promise.all([farXshare.close(), nearXshare.close()]);
+    await Promise.all([farRig.close(), nearRig.close()]);
   }
 });
