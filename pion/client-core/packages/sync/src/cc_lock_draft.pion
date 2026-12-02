@@ -88,7 +88,16 @@ fn ClientCore::lock_toggle(self : ClientCore, ws : String, id : String) -> Unit 
 }
 
 /// One request of the lock's to station `id` of `ws`, LOCK_ASKED_MS at most.
-fn ClientCore::lock_station_ask_k(self : ClientCore, ws : String, id : String, method : String, path : String, body : Bytes, k : (StationSaid) -> Unit) -> Unit {
+fn ClientCore::lock_station_ask_k(
+  self : ClientCore,
+  ws : String,
+  id : String,
+  method : String,
+  path : String,
+  body : Bytes,
+  k : (StationSaid) -> Unit,
+  may : Option[() -> Bool] = None,
+) -> Unit {
   let tr = match self.lock_station_transport(ws, id) {
     Some(t) => t
     None => {
@@ -116,6 +125,16 @@ fn ClientCore::lock_station_ask_k(self : ClientCore, ws : String, id : String, m
   })
   let headers = if body.length() > 0 { [("content-type", "application/json")] } else { [("accept", "application/json")] }
   let _ = self.rt.fork_quiet_named("lock-ask:" + id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // (what it is asked for looked at again as its task runs: nothing sent once that no longer stands)
+    match may {
+      Some(m) => if !m() {
+        deadline.interrupt()
+        once(StationSaid::NoAnswer("no longer asked"))
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      None => ()
+    }
     (tr.request_k)(method, path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       deadline.interrupt()
       match ex {

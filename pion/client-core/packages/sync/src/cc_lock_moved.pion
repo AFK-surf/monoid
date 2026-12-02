@@ -522,7 +522,7 @@ fn mv_has_moved(entries : Array[form::Json]) -> Bool {
 /// The span of this device's clock, in seconds, a state in force made at `now` stands for (`goodFor`): from the last
 /// web device's time passed to the next to come, of the devices it lists (their `exp`) and the `web` entries of the
 /// logs (their `at` less `web_skew_secs`, their `exp`).
-fn mv_good_for(chains : Array[Array[form::Json]], now : Double, devices : Array[lock::Device]) -> (Double, Double) {
+fn mv_good_for(chains : Array[Array[form::Json]], now : Double, devices : Array[lock::Device], chain : Array[form::Json]) -> (Double, Double) {
   let span = [-1.0e300, 1.0e300]
   let take = fn(x : Double) -> Unit {
     if x <= now {
@@ -537,6 +537,34 @@ fn mv_good_for(chains : Array[Array[form::Json]], now : Double, devices : Array[
         Some(x) => take(x)
         None => ()
       }
+    }
+  }
+  // (the web devices of the chain as it moved, `fold(entries).devices`: its genesis's and those its entries put on,
+  // read only for their times, a span made too narrow being only made again sooner)
+  let web_of = fn(d : form::Json) -> Unit {
+    if mv_ftext(Some(d), "kind") == Some("web") {
+      match mv_fget(d, "exp") {
+        Some(form::Json::Num(x)) => take(x)
+        _ => ()
+      }
+    }
+  }
+  for i in 0..<chain.length() {
+    match mv_fget(chain[i], "body") {
+      Some(b) =>
+      if mv_ftext(Some(chain[i]), "kind") == Some("genesis") {
+        match mv_fget(b, "devices") {
+          Some(form::Json::Arr(ds)) => {
+            for j in 0..<ds.length() {
+              web_of(ds[j])
+            }
+          }
+          _ => ()
+        }
+      } else {
+        web_of(b)
+      }
+      None => ()
     }
   }
   for i in 0..<chains.length() {
@@ -562,39 +590,60 @@ fn mv_good_for(chains : Array[Array[form::Json]], now : Double, devices : Array[
   (span[0], span[1])
 }
 
+/// A state in force as made (`MovedMade`): it, the span of this device's clock it stands for (`goodFor`), and whether
+/// what is kept could not be read as it was made. Made without writing anything; held only as it is put on a lock held
+/// (`moved_install`).
+pub struct MovedMade {
+  pub eff : Option[views::EffectiveLockState]
+  pub span : Option[(Double, Double)]
+  pub unread : Bool
+}
+
 /// The state in force in `ws` by the chain `entries` (`inForceOf`): folded where it moved nowhere (nothing kept beside
 /// it read), else the rules' state of the person logs and bodies kept here and the person's own pinned log, by this
-/// device's clock, the span it stands for kept (`moved_span`). What is kept not read: `waiting`, nobody listed (never the
-/// chain's roster, never off), made again at the next read (`moved_unread`).
-pub fn ClientCore::moved_effective_of(self : ClientCore, ws : String, entries : Array[form::Json], now_secs : Double) -> Option[views::EffectiveLockState] {
+/// device's clock. What is kept not read: `waiting`, nobody listed (never the chain's roster, never off), `unread`.
+pub fn ClientCore::moved_made_of(self : ClientCore, ws : String, entries : Array[form::Json], now_secs : Double) -> MovedMade {
   let c = native_lock_crypto()
-  let unread = fn() -> Option[views::EffectiveLockState] {
-    self.moved_unread.set(ws, true)
-    self.moved_span.remove(ws)
-    mv_some(views::effective_state(ws, entries, [], [], now_secs, c))
+  let folded = fn(unread : Bool) -> MovedMade {
+    MovedMade::{ eff: mv_some(views::effective_state(ws, entries, [], [], now_secs, c)), span: None, unread: unread }
   }
   if !mv_has_moved(entries) {
-    return mv_some(views::effective_state(ws, entries, [], [], now_secs, c))
+    return folded(false)
   }
   let chains = match self.moved_logs_of(ws, false) {
     Ok(l) => l
-    Err(_) => return unread()
+    Err(_) => return folded(true)
   }
   let bodies = match self.moved_bodies_held(ws) {
     Ok(b) => b
-    Err(_) => return unread()
+    Err(_) => return folded(true)
   }
-  self.moved_unread.remove(ws)
   let pcs : Array[Array[form::Json]] = []
   for i in 0..<chains.length() {
     pcs.push(chains[i].1)
   }
   match views::effective_state(ws, entries, pcs, bodies, now_secs, c) {
-    Ok(e) => {
-      self.moved_span.set(ws, mv_good_for(pcs, now_secs, e.state.devices.values()))
-      Some(e)
-    }
-    Err(_) => None
+    Ok(e) => MovedMade::{ eff: Some(e), span: Some(mv_good_for(pcs, now_secs, e.state.devices.values(), entries)), unread: false }
+    Err(_) => MovedMade::{ eff: None, span: None, unread: false }
+  }
+}
+
+/// The state in force alone (`moved_made_of`), nothing held of it.
+pub fn ClientCore::moved_effective_of(self : ClientCore, ws : String, entries : Array[form::Json], now_secs : Double) -> Option[views::EffectiveLockState] {
+  self.moved_made_of(ws, entries, now_secs).eff
+}
+
+/// What a state made says of its making held for the lock of `ws` it is put on: the span it stands for, and whether it
+/// is to be made again at the next read.
+fn ClientCore::moved_install(self : ClientCore, ws : String, m : MovedMade) -> Unit {
+  match m.span {
+    Some(sp) => self.moved_span.set(ws, sp)
+    None => self.moved_span.remove(ws)
+  }
+  if m.unread {
+    self.moved_unread.set(ws, true)
+  } else {
+    self.moved_unread.remove(ws)
   }
 }
 
@@ -648,26 +697,28 @@ pub fn ClientCore::moved_roster_covered(self : ClientCore, ws : String, entries 
   if moved_lacking_of(ws, chains, kept, native_lock_crypto()).length() > 0 {
     return false
   }
-  // (a log counts as kept only where it is one: entries that begin at the genesis it is named by and hold whole by
-  // the person logs' rules, as the rules fold only such)
+  // (a log counts for an owner or admin only as the rules fold it for them, in its own order: `fold_person` of their
+  // sub giving the genesis the state binds them to)
   let c = native_lock_crypto()
-  let have : Map[String, Bool] = Map::new()
+  let by : Map[String, Array[form::Json]] = Map::new()
   for i in 0..<chains.length() {
-    let (g, es) = chains[i]
-    if es.length() == 0 || lock_entry_hash(es[0], c) != g {
-      continue
-    }
-    match lock::person_chain(es, g, c) {
-      Ok(ch) => if ch.hashes.length() == es.length() { have.set(g, true) }
-      Err(_) => ()
-    }
+    by.set(chains[i].0, chains[i].1)
   }
   let ms = f.state.members.entries()
   for i in 0..<ms.length() {
     let (sub, m) = ms[i]
     if m.role == "owner" || m.role == "admin" {
       match f.state.persons.get(sub) {
-        Some(g) => if have.get(g).is_none() { return false }
+        Some(g) => {
+          let es = match by.get(g) {
+            Some(x) => x
+            None => return false
+          }
+          match lock::fold_person(es, sub, c) {
+            Ok(p) => if p.genesis != g { return false }
+            Err(_) => return false
+          }
+        }
         None => ()
       }
     }
@@ -826,7 +877,38 @@ fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String) -> Unit {
     None => return
   }
   let now_secs = self.rt.now().to_double() / 1000.0
-  let next = self.moved_effective_of(ws, entries, now_secs)
+  let made = self.moved_made_of(ws, entries, now_secs)
+  let next = made.eff
+  let (new_full, new_sec) = canonical_lock_digest(lock_auth_state(state, next))
+  let prev_full = self.lock_digest_by_ws.get(ws)
+  let prev_sec = self.lock_sec_digest_by_ws.get(ws)
+  let same_on = match (prev, next) {
+    (Some(a), Some(b)) => a.on == b.on && a.safe_mode == b.safe_mode
+    (None, None) => true
+    _ => false
+  }
+  // (made the same as it was: held as made, nobody told, so a record still not read is read again by the next read
+  // and never wakes those reading the lock to read it again)
+  if same_on && prev_full == Some(new_full) {
+    if primary {
+      self.lock_effective = next
+    } else {
+      match slot_opt {
+        Some(sl) => sl.lock_effective = next
+        None => ()
+      }
+    }
+    self.moved_install(ws, made)
+    return
+  }
+  // (what the TypeScript core keeps of it let go of first: where that cannot be done, nothing here is changed)
+  match self.forget_lock_safe(ws) {
+    Ok(_) => ()
+    Err(msg) => {
+      self.outbox.tell(CoreEvent::LockRejected(ws, msg))
+      return
+    }
+  }
   if primary {
     self.lock_effective = next
   } else {
@@ -835,9 +917,7 @@ fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String) -> Unit {
       None => ()
     }
   }
-  let (new_full, new_sec) = canonical_lock_digest(lock_auth_state(state, next))
-  let prev_full = self.lock_digest_by_ws.get(ws)
-  let prev_sec = self.lock_sec_digest_by_ws.get(ws)
+  self.moved_install(ws, made)
   self.lock_digest_by_ws.set(ws, new_full)
   self.lock_sec_digest_by_ws.set(ws, new_sec)
   let full_changed = match prev_full {
@@ -865,7 +945,6 @@ fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String) -> Unit {
     None => state.members.length()
   }))
   if full_changed {
-    self.forget_lock_safe(ws)
     self.wake_paused_stations_on_lock_change(ws)
   }
 }
@@ -873,12 +952,15 @@ fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String) -> Unit {
 /// What the TypeScript core keeps of the lock's safe mode beside it (`lockSafe`, `keepSafe`) let go of as the state in
 /// force changed here: that core reads it before the lock and would go by what it said before; with none it makes it
 /// again of the lock held.
-fn ClientCore::forget_lock_safe(self : ClientCore, ws : String) -> Unit {
+fn ClientCore::forget_lock_safe(self : ClientCore, ws : String) -> Result[Unit, String] {
   match store::get_workspace_pref(self.db, ws, "lockSafe") {
-    sql::SqlResult::Ok(Some(_)) => {
-      let _ = store::delete_workspace_pref(self.db, ws, "lockSafe")
+    sql::SqlResult::Ok(None) => Ok(())
+    sql::SqlResult::Ok(Some(_)) =>
+    match store::delete_workspace_pref(self.db, ws, "lockSafe") {
+      sql::SqlResult::Ok(_) => Ok(())
+      sql::SqlResult::Err(e) => Err("lockSafe not let go of: " + e.to_string())
     }
-    _ => ()
+    sql::SqlResult::Err(e) => Err("lockSafe not read: " + e.to_string())
   }
 }
 
@@ -898,5 +980,14 @@ fn ClientCore::refresh_all_moved_effective(self : ClientCore) -> Unit {
   }
   for i in 0..<wss.length() {
     self.refresh_moved_effective(wss[i])
+  }
+}
+
+/// A workspace whose lock record says it holds none (`{head: null, entries: []}`, as one that ended or never began):
+/// its authorization stands on none held, so the next lock held moves it, a start of the app or not.
+fn ClientCore::lock_none_digest(self : ClientCore, ws : String) -> Unit {
+  if self.lock_digest_by_ws.get(ws).is_none() {
+    self.lock_digest_by_ws.set(ws, LOCK_NONE_DIGEST)
+    self.lock_sec_digest_by_ws.set(ws, LOCK_NONE_DIGEST)
   }
 }

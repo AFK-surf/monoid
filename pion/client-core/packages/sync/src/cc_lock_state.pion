@@ -183,11 +183,13 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
       match base_codec::json_get(doc, "entries") {
         None => {
           slot.lock_seen = base_codec::json_get(doc, "seen")
+          self.lock_none_digest(target_ws)
           return Ok(slot)
         }
         Some(base_codec::Json::Arr(xs)) => {
           if xs.length() == 0 {
             slot.lock_seen = base_codec::json_get(doc, "seen")
+            self.lock_none_digest(target_ws)
             return Ok(slot)
           }
           mark_corrupt("head is null with non-empty entries")
@@ -265,8 +267,10 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
       slot.lock_kept_aside = kept_aside
       // Seed canonical lock digests from SQLite at startup without bumping `authGen` / `vaultGen`.
       let now_secs = self.rt.now().to_double() / 1000.0
-      let eff_opt = self.moved_effective_of(target_ws, v.chain.entries, now_secs)
+      let made = self.moved_made_of(target_ws, v.chain.entries, now_secs)
+      let eff_opt = made.eff
       slot.lock_effective = eff_opt
+      self.moved_install(target_ws, made)
       let (full_dig, sec_dig) = canonical_lock_digest(lock_auth_state(v.state, eff_opt))
       self.lock_digest_by_ws.set(target_ws, full_dig)
       self.lock_sec_digest_by_ws.set(target_ws, sec_dig)

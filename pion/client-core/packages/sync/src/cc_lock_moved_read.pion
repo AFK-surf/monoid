@@ -117,7 +117,7 @@ fn ClientCore::moved_given_of_k(
     return
   }
   if heads {
-    self.lock_station_ask_k(ws, id, "GET", "/lock/heads", Bytes::new(0), fn(h : StationSaid) -> Unit {
+    self.moved_ask_k(f, id, "GET", "/lock/heads", Bytes::new(0), fn(h : StationSaid) -> Unit {
       let hj = match mv_ok(h) {
         Some(j) => j
         None => {
@@ -167,7 +167,7 @@ fn ClientCore::moved_given_of_k(
         bs.push(base_codec::json_str(want_bodies[i]))
       }
       let want = base_codec::json_stringify(base_codec::json_obj([("logs", base_codec::json_arr(ls)), ("bodies", base_codec::json_arr(bs))]))
-      self.lock_station_ask_k(ws, id, "POST", "/lock/given", want.to_bytes(), fn(g : StationSaid) -> Unit {
+      self.moved_ask_k(f, id, "POST", "/lock/given", want.to_bytes(), fn(g : StationSaid) -> Unit {
         match mv_ok(g) {
           Some(gj) =>
           k(MovedGiven::{
@@ -189,7 +189,7 @@ fn ClientCore::moved_given_of_k(
       return
     }
     if logs && (always || got_bodies.length() > 0 || lacking.length() > 0) {
-      self.lock_station_ask_k(ws, id, "GET", "/lock/logs", Bytes::new(0), fn(l : StationSaid) -> Unit {
+      self.moved_ask_k(f, id, "GET", "/lock/logs", Bytes::new(0), fn(l : StationSaid) -> Unit {
         match mv_ok(l) {
           Some(lj) =>
           k(MovedGiven::{ bodies: got_bodies, lacking: lacking, logs: mv_arr(base_codec::json_get(lj, "chains")), answered: answered, complete: complete })
@@ -202,7 +202,7 @@ fn ClientCore::moved_given_of_k(
     }
   }
   if bodies {
-    self.lock_station_ask_k(ws, id, "GET", "/lock/bodies", Bytes::new(0), fn(b : StationSaid) -> Unit {
+    self.moved_ask_k(f, id, "GET", "/lock/bodies", Bytes::new(0), fn(b : StationSaid) -> Unit {
       match mv_ok(b) {
         Some(bj) => then_logs(mv_arr(base_codec::json_get(bj, "bodies")), mv_strings(base_codec::json_get(bj, "lacking")), true, true)
         None => then_logs([], [], false, false)
@@ -273,18 +273,8 @@ fn ClientCore::moved_station_read(self : ClientCore, ws : String, station : Stri
       return
     }
     // (a head whole, `classifyLockHead`: its `seq` a whole number from 0, its `hash` and `genesis` 64-hex)
-    Some(h) => {
-      let seq_ok = match base_codec::json_get(h, "seq") {
-        Some(base_codec::Json::Num(d, _)) => d >= 0.0 && d.floor() == d && d <= 9007199254740991.0
-        _ => false
-      }
-      let hash_ok = match proto_str(h, "hash") {
-        Some(x) => mv_hex64(x)
-        None => false
-      }
-      if !seq_ok || !hash_ok || proto_str(h, "genesis") != Some(genesis) {
-        return
-      }
+    Some(h) => if !lock_head_whole(h) || proto_str(h, "genesis") != Some(genesis) {
+      return
     }
     None => return
   }
@@ -331,7 +321,7 @@ fn ClientCore::keep_reset_genesis(self : ClientCore, ws : String, genesis : Stri
 /// The lock held of `ws` ended (`endConfirmedLock`) only where it is still the one of `(genesis, head)`: the stations
 /// seen keeping it let go of (`letPinnedGo`), `{head: null, entries: []}` written as the TypeScript core writes it, what
 /// is held here let go of, the authorization moved and the `lock` topic told. Whether this call ended it.
-fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : String, head : String) -> Bool {
+fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : String, head : String, reset_kept : Bool = false) -> Bool {
   match self.moved_held(ws) {
     Some((g, h, _)) => if g != genesis || h != head { return false }
     None => return false
@@ -347,10 +337,23 @@ fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : Stri
   }
   // (the record and the stations seen keeping it let go of in one transaction, `{head: null, entries: []}` as the
   // TypeScript core writes it: where it cannot be written, nothing here is let go of)
-  let serves = match self.lock_serves(ws) {
-    Ok(j) => if base_codec::json_get(j, "pinned").is_some() { Some(with_field(j, "pinned", None)) } else { None }
-    Err(_) => None
+  // (with them, where the cloud ended it on this device's word, the cleanup recorded, `keepResetGenesis`: one record,
+  // one transaction; what is kept beside the lock not read ends nothing)
+  let was = match self.lock_serves(ws) {
+    Ok(j) => j
+    Err(msg) => {
+      self.outbox.tell(CoreEvent::LockRejected(ws, msg))
+      return false
+    }
   }
+  let unpinned = if base_codec::json_get(was, "pinned").is_some() { with_field(was, "pinned", None) } else { was }
+  let keeps_reset = reset_kept && mv_hex64(genesis) && mv_hex64(head) && self.uncertain_open(ws, genesis) == Ok(false)
+  let next = if keeps_reset {
+    with_field(unpinned, "resetGenesis", Some(base_codec::json_obj([("genesis", base_codec::json_str(genesis)), ("head", base_codec::json_str(head))])))
+  } else {
+    unpinned
+  }
+  let serves = if base_codec::json_stringify(next) != base_codec::json_stringify(was) { Some(next) } else { None }
   let wrote = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     match b.run(store::sql_pref_put(), params=[base_codec::json_str(ws), base_codec::json_str("lock"), base_codec::json_str("{\"head\":null,\"entries\":[]}")]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -435,7 +438,7 @@ fn ClientCore::moved_reset_receipts_k(
   }
   for i in 0..<named.length() {
     let id = named[i]
-    self.lock_station_ask_k(ws, id, "GET", "/lock?after=" + seq.to_string(), Bytes::new(0), fn(said : StationSaid) -> Unit {
+    self.moved_ask_k(f, id, "GET", "/lock?after=" + seq.to_string(), Bytes::new(0), fn(said : StationSaid) -> Unit {
       match mv_ok(said) {
         Some(j) =>
         match base_codec::json_get(j, "head") {
@@ -516,7 +519,16 @@ fn ClientCore::moved_reset_read_k(self : ClientCore, ws : String, k : (Bool) -> 
         }
       }
     }
+    // (the lock held still the one read, and still the cloud's alone or still not, as it was: one a station confirmed
+    // meanwhile is no longer what this read may end, `readLockOnce`'s `changedWhileReading`)
     let covered = fn() -> Bool {
+      let still_cloud_only = match self.lock_writes.cloud_only.get(ws) {
+        Some(b) => b
+        None => false
+      }
+      if still_cloud_only != cloud_only {
+        return false
+      }
       match self.moved_held(ws) {
         Some((g, h, es)) => g == genesis && h == head && self.moved_roster_covered(ws, es, ids)
         None => false
@@ -551,14 +563,7 @@ fn ClientCore::moved_reset_read_k(self : ClientCore, ws : String, k : (Bool) -> 
       }
       self.cloud_lock_req_k(sub, "DELETE", path, Some(body), LOCK_ASKED_MS, may, fn(step : CloudLockStep) -> Unit {
         match step {
-          CloudLockStep::Done(_) => {
-            if self.moved_read_stands(f) && covered() && self.end_confirmed_lock(ws, genesis, head) {
-              self.keep_reset_genesis(ws, genesis, head)
-              k(true)
-            } else {
-              k(false)
-            }
-          }
+          CloudLockStep::Done(_) => k(self.moved_read_stands(f) && covered() && self.end_confirmed_lock(ws, genesis, head, reset_kept=true))
           CloudLockStep::Refused(err, status, _) => {
             // (the cloud not reached or its answer lost: kept here, the cleanup finished later; a refusal: kept, nothing)
             if lock_write_uncertain(err, status) && self.moved_read_stands(f) && covered() {
@@ -581,4 +586,33 @@ fn ClientCore::moved_reset_read_k(self : ClientCore, ws : String, k : (Bool) -> 
       })
     }
   })
+}
+
+/// One request of a moved lock's read to station `id`, sent only while what the read was asked under stands, looked at
+/// again as its task runs (`moved_read_stands`).
+fn ClientCore::moved_ask_k(self : ClientCore, f : MovedReadFence, id : String, method : String, path : String, body : Bytes, k : (StationSaid) -> Unit) -> Unit {
+  self.lock_station_ask_k(f.ws, id, method, path, body, k, may=Some(fn() -> Bool { self.moved_read_stands(f) }))
+}
+
+/// A station's head whole (`classifyLockHead`): an object whose `seq` is a whole number from 0, whose `hash` is 64-hex,
+/// and whose `genesis`, where it says one, is too.
+fn lock_head_whole(h : base_codec::Json) -> Bool {
+  match h {
+    base_codec::Json::Obj(_) => ()
+    _ => return false
+  }
+  let seq_ok = match base_codec::json_get(h, "seq") {
+    Some(base_codec::Json::Num(d, _)) => d >= 0.0 && d.floor() == d && d <= 9007199254740991.0
+    _ => false
+  }
+  let hash_ok = match proto_str(h, "hash") {
+    Some(x) => mv_hex64(x)
+    None => false
+  }
+  let genesis_ok = match base_codec::json_get(h, "genesis") {
+    None => true
+    Some(base_codec::Json::Str(g)) => mv_hex64(g)
+    Some(_) => false
+  }
+  seq_ok && hash_ok && genesis_ok
 }

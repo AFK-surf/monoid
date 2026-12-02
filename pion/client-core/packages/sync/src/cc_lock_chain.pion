@@ -320,7 +320,21 @@ fn ClientCore::apply_lock_chain_for_workspace(
         None => self.rt.now().to_double() / 1000.0
       }
       // (where it moved, of the person logs and bodies kept beside it and the person's own pinned log, `inForceOf`)
-      let eff_opt : Option[views::EffectiveLockState] = self.moved_effective_of(target_ws, v.chain.entries, now_secs)
+      let made = self.moved_made_of(target_ws, v.chain.entries, now_secs)
+      let eff_opt : Option[views::EffectiveLockState] = made.eff
+      // (where the state in force is a moved one, now or before, what the TypeScript core keeps of its safe mode beside
+      // it let go of first, so that core makes it again of the lock held: where that cannot be done, nothing is held)
+      let moved_now = match eff_opt { Some(e) => e.moved; None => false }
+      let moved_before = match cur_effective { Some(e) => e.moved; None => false }
+      if moved_now || moved_before {
+        match self.forget_lock_safe(target_ws) {
+          Ok(_) => ()
+          Err(msg) => {
+            tell_rejected(msg)
+            return Err(msg)
+          }
+        }
+      }
 
       // Persist to SQLite FIRST before mutating in-memory lock state, digests, or bumping authGen/vaultGen.
       // If SQLite fails, memory stays at the prior committed state so retrying the same head succeeds cleanly.
@@ -328,6 +342,7 @@ fn ClientCore::apply_lock_chain_for_workspace(
         Ok(_) => ()
         Err(msg) => return Err(msg)
       }
+      self.moved_install(target_ws, made)
 
       match extra_slot_opt {
         Some(sl) => {
@@ -534,6 +549,18 @@ fn ClientCore::handle_lock_event_for_workspace(
       }
     }
     return Ok(())
+  }
+  // (a station's answer naming a head that is not whole holds nothing: never applied, nor a lock the cloud alone kept
+  // taken as a station's for it)
+  match base_codec::json_get(payload, "head") {
+    Some(base_codec::Json::Obj(fs)) => if !lock_head_whole(base_codec::Json::Obj(fs)) {
+      let msg = "lock head malformed"
+      if emit_rejected {
+        self.outbox.tell(CoreEvent::LockRejected(target_ws, msg))
+      }
+      return Err(msg)
+    }
+    _ => ()
   }
   let form_entries : Array[form::Json] = []
   for i in 0..<raw_entries.length() {

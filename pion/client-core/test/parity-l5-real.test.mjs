@@ -1144,31 +1144,34 @@ test("W25b-v3 P1-3: strict single-thread FIFO head-of-line blocking on HTTP 503 
   }
 });
 
-test("Moved lock records: a real SQLite file's lockLogs/lockBodies written by TS AccountDb, read and kept by Pion, read back by TS after close and reopen", async () => {
+test("Moved lock records: a real SQLite file's lockLogs/lockBodies/lockSafe written by TS AccountDb, read and kept by Pion through its own entries, read back by TS after close and reopen", async () => {
   const ws = "ws-moved";
   const dbPath = path.join(os.tmpdir(), `pion-moved-lock-${process.pid}.db`);
   try {
     const time = new TestTime();
     const fx = await rpc.call("l5real.movedFixture", { ws });
-    // TS writes the records as views/lock.ts keeps them, then closes the file.
+    // TS keeps the root's log and what it says of safe mode, then closes the file.
     {
       const sql = makeNodeSql(dbPath);
       const acct = new AccountDb("sub-1", "moved-ts-write", sql, new Runner(time.clock), makeDummyDerive());
       acct.putWorkspacePref(ws, "lockLogs", { logs: [fx.rootLog] });
-      acct.putWorkspacePref(ws, "lockBodies", { bodies: [fx.open] });
+      acct.putWorkspacePref(ws, "lockSafe", { on: true, stations: [], keys: [], moved: false });
       acct.commitNow();
       acct.close();
     }
-    // Pion opens the same file anew: reads both, keeps another person's log beside them.
+    // Pion opens the same file anew: reads the log, keeps another person's log and the statement's body its root log
+    // commits to, and holds the workspace's moved chain.
     {
       const sql = makeNodeSql(dbPath);
-      const res = await rpc.call("l5real.movedKeep", { ws, logs: [fx.otherLog, fx.rootLog] }, { sql });
+      const res = await rpc.call("l5real.movedKeep", { ws, logs: [fx.otherLog, fx.rootLog], bodies: [fx.open], chain: fx.chain }, { sql });
       sql.close();
       assert.equal(res.heldLogs, 1, "Pion reads the log TS wrote");
-      assert.equal(res.heldBodies, 1, "Pion reads the body TS wrote");
+      assert.equal(res.heldBodies, 0, "no body kept yet");
       assert.equal(res.kept, true, "Pion keeps the new log");
+      assert.equal(res.bodiesKept, true, "Pion keeps the body its root log commits to");
+      assert.equal(res.on, "on", "the state in force said");
     }
-    // TS reopens the file: both logs as TS reads them, the first untouched, the body as it was.
+    // TS reopens the file: both logs, the body whole, and its own word on safe mode let go of to be made again.
     {
       const sql = makeNodeSql(dbPath);
       const acct = new AccountDb("sub-1", "moved-ts-read", sql, new Runner(time.clock), makeDummyDerive());
@@ -1178,7 +1181,8 @@ test("Moved lock records: a real SQLite file's lockLogs/lockBodies written by TS
       assert.equal(logs.logs[1].genesis, fx.otherLog.genesis, "Pion's log by its genesis");
       assert.deepEqual(logs.logs[1].entries, fx.otherLog.entries, "Pion's log's entries");
       assert.equal("aside" in logs.logs[1], false, "nothing aside written as none");
-      assert.deepEqual(acct.workspacePref(ws, "lockBodies"), { bodies: [fx.open] }, "bodies as they were");
+      assert.deepEqual(acct.workspacePref(ws, "lockBodies"), { bodies: [fx.open] }, "the body Pion kept, field for field");
+      assert.equal(acct.workspacePref(ws, "lockSafe") ?? null, null, "lockSafe let go of as the chain moved");
       acct.close();
     }
     // A record TS left in another shape: Pion refuses it and writes nothing over it.

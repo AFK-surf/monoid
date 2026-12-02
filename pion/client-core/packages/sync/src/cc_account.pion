@@ -125,6 +125,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.extra_locks.clear()
   self.lock_digest_by_ws.clear()
   self.lock_sec_digest_by_ws.clear()
+  self.moved_span.clear()
+  self.moved_unread.clear()
   self.lock_state = None
   self.lock_root = None
   self.lock_kept_entries = []

@@ -462,10 +462,33 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
       Ok(b) => b
       Err(e) => return Some(err_resp("logs not kept: " + e))
     }
+    let bodies_kept = match core.keep_moved_bodies(ws, j_arr_l3(args, "bodies")) {
+      Ok(b) => b
+      Err(e) => return Some(err_resp("bodies not kept: " + e))
+    }
+    // (the workspace's chain held through the core's own entry, where one is given)
+    let chain_raw = j_arr_l3(args, "chain")
+    let mut on = ""
+    if chain_raw.length() > 0 {
+      let chain : Array[form::Json] = []
+      for i in 0..<chain_raw.length() {
+        chain.push(sync::codec_to_form(chain_raw[i]))
+      }
+      match core.apply_lock_chain(chain, moved_hash(chain[0]), workspace=ws) {
+        Ok(_) => ()
+        Err(e) => return Some(err_resp("chain not held: " + e))
+      }
+      on = match core.lock_effective {
+        Some(e) => e.on
+        None => "none"
+      }
+    }
     return Some(ok_resp(base_codec::json_obj([
       ("heldLogs", base_codec::json_int(held_logs)),
       ("heldBodies", base_codec::json_int(held_bodies)),
       ("kept", base_codec::json_bool(kept)),
+      ("bodiesKept", base_codec::json_bool(bodies_kept)),
+      ("on", base_codec::json_str(on)),
     ])))
   }
 
@@ -870,7 +893,24 @@ fn moved_fixture_json(ws : String) -> base_codec::Json {
     }
     base_codec::json_obj([("genesis", base_codec::json_str(g)), ("entries", base_codec::json_arr(arr))])
   }
+  let g = moved_entry(a, ws, 0, None, "genesis", form::Json::Obj([
+    ("owner", form::Json::Str("u-a")),
+    ("origins", form::Json::Arr([form::Json::Str("https://app.example")])),
+    ("rp_id", form::Json::Str("app.example")),
+    ("cloud_keys", form::Json::Obj([])),
+    ("members", form::Json::Arr([form::Json::Obj([("sub", form::Json::Str("u-a")), ("email", form::Json::Str("a@example.com")), ("role", form::Json::Str("owner"))])])),
+    ("devices", form::Json::Arr([form::Json::Obj([
+      ("id", form::Json::Str(base_codec::hex_encode(a))), ("sub", form::Json::Str("u-a")), ("kind", form::Json::Str("app")),
+      ("label", form::Json::Str("Mac")), ("sign_key", form::Json::Str(sync::ed25519_key_id(a))),
+    ])])),
+    ("passkeys", form::Json::Arr([])),
+    ("stations", form::Json::Arr([])),
+    ("gateways", form::Json::Arr([])),
+  ]))
+  let mv = moved_entry(a, ws, 1, Some(moved_hash(g)), "moved", form::Json::Obj([("root", form::Json::Str(root))]))
+  let chain : Array[base_codec::Json] = [sync::form_to_codec(g), sync::form_to_codec(mv)]
   base_codec::json_obj([
+    ("chain", base_codec::json_arr(chain)),
     ("rootLog", log(root, [pg, we])),
     ("otherLog", log(moved_hash(pb), [pb])),
     ("open", sync::form_to_codec(open)),

@@ -1,0 +1,277 @@
+// A moved workspace's lock, the third look: a lock confirmed by a station while its reset was read, a state made
+// without holding anything, a record that stays unreadable, an owner's log folded as the rules fold it, none held
+// across a start of the app, the end's one transaction, what TypeScript keeps beside the lock, and a read's requests
+// looked at as their tasks run.
+
+import "base_codec"
+import "effect"
+import "form"
+import "lock"
+import "sql"
+
+fn r2_sim_db(rt : effect::Runtime, name : String) -> (SimAccountDb, sql::Sql) {
+  let sim = SimAccountDb::new(rt)
+  match sql::Sql::open(sim.sh, name) {
+    sql::SqlResult::Ok(d) => (sim, d)
+    sql::SqlResult::Err(e) => panic("open: " + e.to_string())
+  }
+}
+
+fn r2_lock_updates(core : ClientCore) -> Int {
+  let evs = core.outbox.take(most=Some(1000))
+  let mut n = 0
+  for i in 0..<evs.length() {
+    match evs[i] {
+      CoreEvent::LockUpdated(_, _, _, _) => n += 1
+      _ => ()
+    }
+  }
+  n
+}
+
+test "moved r2: a cloud-only lock a station confirms while its reset is read is never let go of by that read" {
+  let rt = effect::Runtime::new()
+  let st = MhStation::new(rt)
+  let (core, fx, _) = mh_said(rt, "r2-confirmed", [mv_st()], st)
+  core.lock_writes.cloud_only.set(LW_WS, true)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  st.holds.set("GET /lock?after=1", true)
+  let ended : Array[Bool] = []
+  core.moved_reset_read_k(LW_WS, fn(b : Bool) -> Unit { ended.push(b) })
+  let _ = rt.run_ready()
+  mv_must(st.parked.length() == 1, "the station asked")
+  // the station says it keeps the same chain: no longer the cloud's alone
+  let _ = core.handle_lock_event_for_workspace(LW_WS, mh_answer(fx, true), station=LW_WS + "/" + mv_st())
+  let _ = rt.run_ready()
+  mv_must(core.lock_writes.cloud_only.get(LW_WS) == Some(false), "confirmed by the station")
+  st.release("GET /lock?after=1", mv_reset_answer(mv_st_seed(), lw_hash(fx.chain[0])))
+  mv_must(ended == [false] && core.lock_state.is_some() && cloud.asked.length() == 0, "the read of before ends nothing")
+}
+
+test "moved r2: a state made for a look holds nothing; one held stands for the chain's own web devices' times too" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let fx = mv_fixture(k, [mv_st()])
+  let (_, db) = r2_sim_db(rt, "r2-pure")
+  let core = mh_core(rt, db, k, MhStation::new(rt), LW_WS, [])
+  match store::put_workspace_pref(db, LW_WS, "lockLogs", "{") { _ => () }
+  let _ = core.moved_effective_of(LW_WS, fx.chain, 0.0)
+  let ids : Map[String, Bool] = Map::new()
+  ids.set(mv_st(), true)
+  let _ = core.moved_roster_covered(LW_WS, fx.chain, ids)
+  mv_must(core.moved_unread.length() == 0 && core.moved_span.length() == 0, "a look holds nothing")
+  // a chain whose genesis lists a web page lasting till 500: the state held stands till then
+  let g = mv_genesis(k, [mv_st()])
+  let web_g = match g {
+    form::Json::Obj(fs) => {
+      let out : Array[(String, form::Json)] = []
+      for i in 0..<fs.length() {
+        if fs[i].0 == "body" {
+          match fs[i].1 {
+            form::Json::Obj(bs) => {
+              let b2 : Array[(String, form::Json)] = []
+              for j in 0..<bs.length() {
+                if bs[j].0 == "devices" {
+                  match bs[j].1 {
+                    form::Json::Arr(ds) => {
+                      let d2 : Array[form::Json] = []
+                      for x in 0..<ds.length() {
+                        d2.push(ds[x])
+                      }
+                      d2.push(form::Json::Obj([("id", lw_s(k.web_id)), ("sub", lw_s("u-alice")), ("kind", lw_s("web")), ("label", lw_s("Alice Web")), ("exp", form::Json::Num(500.0))]))
+                      b2.push(("devices", form::Json::Arr(d2)))
+                    }
+                    x => b2.push(("devices", x))
+                  }
+                } else {
+                  b2.push(bs[j])
+                }
+              }
+              out.push(("body", form::Json::Obj(b2)))
+            }
+            x => out.push(("body", x))
+          }
+        } else if fs[i].0 != "sig" {
+          out.push(fs[i])
+        }
+      }
+      form::Json::Obj(out)
+    }
+    x => x
+  }
+  let g2 = match sign_lock_entry(k.a1_sign, web_g) {
+    Ok(e) => e
+    Err(e) => panic("sign: " + e)
+  }
+  let mv = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g2)), 2.0, "moved", form::Json::Obj([("root", lw_s(fx.root))]))
+  let (_, db2) = r2_sim_db(rt, "r2-span")
+  mh_records(db2, fx)
+  let c2 = mh_core(rt, db2, k, MhStation::new(rt), LW_WS, [g2, mv])
+  mv_must(match c2.moved_span.get(LW_WS) { Some((_, until)) => until == 500.0; None => false }, "it stands till the chain's web page's time")
+  // past it, the page gone from the state: it stands from then on, so a clock set back before it makes it again
+  let _ = rt.advance(501 * 1000)
+  let _ = lw_call(c2, 9, "lock.state", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = lw_frames(c2)
+  mv_must(match c2.moved_span.get(LW_WS) { Some((from, _)) => from == 500.0; None => false }, "it stands from the page's time")
+}
+
+test "moved r2: a record that stays unreadable is read again by each look but tells nobody, and goes with the account" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let fx = mv_fixture(k, [mv_st()])
+  let (_, db) = r2_sim_db(rt, "r2-spin")
+  let core = mh_core(rt, db, k, MhStation::new(rt), LW_WS, [])
+  match store::put_workspace_pref(db, LW_WS, "lockLogs", "{") { _ => () }
+  match core.apply_lock_chain(fx.chain, lw_hash(fx.chain[0])) {
+    Ok(_) => ()
+    Err(e) => panic("chain: " + e)
+  }
+  mv_must(core.moved_unread.get(LW_WS).is_some(), "marked to be read again")
+  let _ = r2_lock_updates(core)
+  for i in 0..<3 {
+    let _ = lw_call(core, 30 + i, "lock.state", "{\"workspace\":\"" + LW_WS + "\"}")
+    let _ = lw_frames(core)
+  }
+  mv_must(r2_lock_updates(core) == 0, "read again, nobody told: nothing to read again for")
+  mv_must(core.moved_unread.get(LW_WS).is_some(), "still to be read again")
+  mh_records(db, fx)
+  let _ = lw_call(core, 40, "lock.state", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = lw_frames(core)
+  mv_must(mv_on(core) == "on" && core.moved_unread.length() == 0, "read whole now: made anew")
+  core.clear_account_scoped_runtime_state()
+  mv_must(core.moved_span.length() == 0 && core.moved_unread.length() == 0, "the account's let go of")
+}
+
+test "moved r2: an admin's log counts as the rules fold it in its own order, never as sorted" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let c = native_lock_crypto()
+  let fx0 = mv_fixture(k, [mv_st()])
+  let bob_seed = lw_seed(53)
+  let bob_g = lw_person_genesis(bob_seed, "u-bob")
+  let bob_root = lw_hash(bob_g)
+  let e1 = lw_person_add(bob_seed, "u-bob", 1, bob_root, lw_seed(61))
+  let e2 = lw_person_add(bob_seed, "u-bob", 2, lw_hash(e1), lw_seed(67))
+  let admit = form::Json::Obj([
+    ("ws", lw_s(LW_WS)), ("kind", lw_s("member")), ("sub", lw_s("u-bob")), ("email", lw_s("bob@example.com")),
+    ("lock", lw_s(bob_root)), ("role", lw_s("admin")), ("prev", lw_s(mv_body_hash(fx0.open))), ("salt", lw_s("64646464646464646464646464646464")),
+  ])
+  let ea = lw_entry(k.a1_sign, "person:u-alice", 2, Some(lw_hash(fx0.root_log[1])), 3.0, "ws", form::Json::Obj([("t", lw_s(lock::ws_tag(LW_WS, fx0.root, c))), ("h", lw_s(mv_body_hash(admit)))]))
+  let root_log = [fx0.root_log[0], fx0.root_log[1], ea]
+  let cases : Array[(String, Array[form::Json], Bool)] = [("out of order", [bob_g, e2, e1], false), ("in order", [bob_g, e1, e2], true)]
+  for i in 0..<cases.length() {
+    let (what, bob_entries, covers) = cases[i]
+    let (_, db) = r2_sim_db(rt, "r2-fold-" + i.to_string())
+    let logs = base_codec::json_stringify(base_codec::json_obj([("logs", base_codec::json_arr([mv_log_json(fx0.root, root_log), mv_log_json(bob_root, bob_entries)]))]))
+    let bodies = base_codec::json_stringify(base_codec::json_obj([("bodies", base_codec::json_arr([form_to_codec(fx0.open), form_to_codec(admit)]))]))
+    match store::put_workspace_pref(db, LW_WS, "lockLogs", logs) { _ => () }
+    match store::put_workspace_pref(db, LW_WS, "lockBodies", bodies) { _ => () }
+    let st = MhStation::new(rt)
+    let core = mh_core(rt, db, k, st, LW_WS, fx0.chain)
+    let cloud = LwCloud::new(rt)
+    cloud.wire(core)
+    st.routes.set("GET /lock?after=1", (200, mv_reset_answer(mv_st_seed(), lw_hash(fx0.chain[0]))))
+    core.moved_reset_read_k(LW_WS, fn(_b : Bool) -> Unit { () })
+    let _ = rt.run_ready()
+    mv_must((cloud.asked.length() == 1) == covers, "bob's log " + what)
+  }
+}
+
+test "moved r2: none held, as the disk says it, stands across a start of the app: the next lock moves the authorization" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let (_, db) = r2_sim_db(rt, "r2-none")
+  match store::put_workspace_pref(db, LW_WS, "lock", "{\"head\":null,\"entries\":[]}") { _ => () }
+  let core = mh_core(rt, db, k, MhStation::new(rt), LW_WS, [])
+  core.restore_lock_state()
+  let gen = core.auth.workspace_auth_gen(LW_WS)
+  let vgen = core.auth.vault_gen(LW_WS, "")
+  let g = mv_genesis(k, [mv_st()])
+  match core.apply_lock_chain([g], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("lock: " + e)
+  }
+  mv_must(core.auth.workspace_auth_gen(LW_WS) > gen && core.auth.vault_gen(LW_WS, "") > vgen, "authGen and vaultGen moved")
+}
+
+test "moved r2: the end, its stations and its cleanup are one transaction: one failing, nothing is let go of here or on the disk" {
+  let rt = effect::Runtime::new()
+  let st = MhStation::new(rt)
+  let k = lw_keys()
+  let fx = mv_fixture(k, [mv_st()])
+  let (sim, db) = r2_sim_db(rt, "r2-tx")
+  mh_records(db, fx)
+  let g = lw_hash(fx.chain[0])
+  match store::put_workspace_pref(db, LW_WS, "lockServes", "{\"pinned\":{\"genesis\":\"" + g + "\",\"ids\":[\"" + mv_st() + "\"]}}") { _ => () }
+  let core = mh_core(rt, db, k, st, LW_WS, fx.chain)
+  let lock_before = mv_pref(core, "lock")
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  st.routes.set("GET /lock?after=1", (200, mv_reset_answer(mv_st_seed(), g)))
+  sim.fail_pref_key = "lockServes"
+  let ended : Array[Bool] = []
+  core.moved_reset_read_k(LW_WS, fn(b : Bool) -> Unit { ended.push(b) })
+  let _ = rt.run_ready()
+  cloud.reply(200, base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  mv_must(ended == [false], "answered not ended")
+  mv_must(core.lock_state.is_some(), "held here")
+  mv_must(mv_pref(core, "lock") == lock_before, "the record on the disk as it was")
+  mv_must(mv_pref(core, "lockServes").contains("pinned") && !mv_pref(core, "lockServes").contains("resetGenesis"), "the stations seen as they were, no cleanup recorded")
+  // the disk writing again: the same read ends it, the cleanup with it
+  sim.fail_pref_key = ""
+  core.moved_reset_read_k(LW_WS, fn(b : Bool) -> Unit { ended.push(b) })
+  let _ = rt.run_ready()
+  cloud.reply(200, base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  mv_must(ended == [false, true] && core.lock_state.is_none(), "ended")
+  let serves = mv_pref(core, "lockServes")
+  mv_must(!serves.contains("pinned") && serves.contains("resetGenesis"), "stations let go of and the cleanup recorded together")
+}
+
+test "moved r2: what TypeScript keeps of safe mode beside the lock goes as the chain held moves" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let fx = mv_fixture(k, [mv_st()])
+  let (_, db) = r2_sim_db(rt, "r2-safe")
+  let core = mh_core(rt, db, k, MhStation::new(rt), LW_WS, [fx.chain[0]])
+  match store::put_workspace_pref(db, LW_WS, "lockSafe", "{\"on\":true,\"stations\":[],\"keys\":[],\"moved\":false}") { _ => () }
+  match core.apply_lock_chain(fx.chain, lw_hash(fx.chain[0])) {
+    Ok(_) => ()
+    Err(e) => panic("moved: " + e)
+  }
+  mv_must(mv_pref(core, "lockSafe") == "", "let go of as the chain moved")
+}
+
+test "moved r2: a read's request queued is not sent once the account changed before its task ran" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let fx = mv_fixture(k, [mv_st()])
+  let st = MhStation::new(rt)
+  let core = mh_core(rt, mv_db(rt, "r2-queued"), k, st, LW_WS, fx.chain)
+  st.routes.set("GET /lock/heads", (200, "{\"bodies\":[],\"lacking\":[],\"logs\":[]}"))
+  let _ = core.handle_lock_event_for_workspace(LW_WS, mh_answer(fx, false), station=LW_WS + "/" + mv_st())
+  core.clear_account_scoped_runtime_state()
+  let _ = rt.run_ready()
+  mv_must(st.count("GET /lock/heads") == 0, "never sent")
+}
+
+test "moved r2: a station's chain with a head not whole is never applied, nor a cloud-only lock taken as confirmed by it" {
+  let rt = effect::Runtime::new()
+  let st = MhStation::new(rt)
+  let (core, fx, _) = mh_said(rt, "r2-head", [mv_st()], st)
+  core.lock_writes.cloud_only.set(LW_WS, true)
+  let bad = match mh_answer(fx, true) {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fs.length() {
+        out.push(if fs[i].0 == "head" { ("head", base_codec::json_obj([("seq", base_codec::json_int(1)), ("hash", base_codec::json_str("x")), ("genesis", base_codec::json_str(lw_hash(fx.chain[0])))])) } else { fs[i] })
+      }
+      base_codec::json_obj(out)
+    }
+    j => j
+  }
+  mv_must(core.handle_lock_event_for_workspace(LW_WS, bad, station=LW_WS + "/" + mv_st()).is_err(), "refused")
+  mv_must(core.lock_writes.cloud_only.get(LW_WS) == Some(true), "still the cloud's alone")
+}
