@@ -614,8 +614,10 @@ void pion_core_secure_close(void) {
     sa_calls = c->next;
     free(c);
   }
-  pthread_mutex_unlock(&sa_lock);
+  // (inside sa_lock, as sa_host_for reads the generation: no call of the generation before can make a CoreHost
+  // between letting this one go and the generation moving on)
   cs_close();
+  pthread_mutex_unlock(&sa_lock);
   // (with no VM there is no CoreHost either: none was made)
   if (env) sa_close_host(env, h);
 }

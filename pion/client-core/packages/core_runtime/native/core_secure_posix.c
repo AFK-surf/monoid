@@ -40,12 +40,14 @@ static const char *refused(void) { return NULL; }
 
 // ── the Secret Service ──
 
-// Which values a data directory's are there: linux_core.c's own data directory (`$XDG_DATA_HOME/fail.still.mbui/core`,
-// its default, whatever MBUI_CORE_DATA says) keeps its values under linux_core.c's schema, fail.still.mbui.core
-// {key, user}, the very items still.fail's app reads and writes (so either app finds what the other kept, and going
-// back to it loses nothing); every other directory keeps its under fail.still.mbui.core.dir {dir, key, user}, `dir`
-// that directory's real path, and never touches the other's. Two cores on two directories in one session never read,
-// write or clear each other's `lock-signer`.
+// Which values a data directory's are there: linux_core.c's default data directory (`$HOME/.local/share/
+// fail.still.mbui/core`) keeps its values under linux_core.c's schema, fail.still.mbui.core {key, user}, the very items
+// still.fail's app reads and writes there (so either app finds what the other kept, and going back to it loses
+// nothing); every other directory (another MBUI_CORE_DATA or XDG_DATA_HOME) keeps its under fail.still.mbui.core.dir
+// {dir, key, user}, `dir` that directory's real path, and never takes the shared items. Two cores on two directories
+// in one session never read, write or clear each other's `lock-signer`. Where such a directory's marker says a value was
+// kept and only the shared items hold one (linux_core.c kept it there for that directory), it is refused
+// (`kr_shared_holds`), never read as none.
 //
 // `slot`: NULL for linux_core.c's schema, else the `dir` attribute.
 
@@ -254,8 +256,8 @@ static char *real_or_same(const char *p) {
   return r;
 }
 
-// The slot of `<data>/secure`'s data directory: NULL for linux_core.c's own (`$XDG_DATA_HOME`, else
-// `$HOME/.local/share`, then `fail.still.mbui/core`), else that directory's real path (malloc'd).
+// The slot of `<data>/secure`'s data directory: NULL for linux_core.c's default one (`$HOME/.local/share/
+// fail.still.mbui/core`, by real path), else that directory's real path (malloc'd).
 static char *kr_slot(const char *secure) {
   size_t n = strlen(secure);
   char *data = strdup(secure);
@@ -263,12 +265,10 @@ static char *kr_slot(const char *secure) {
   if (n > 7 && !strcmp(data + n - 7, "/secure")) data[n - 7] = 0;
   char *slot = real_or_same(data);
   free(data);
-  const char *xdg = getenv("XDG_DATA_HOME");
+  // (only `$HOME/.local/share`'s: two sessions with other XDG_DATA_HOMEs on one keyring never share an item)
   const char *home = getenv("HOME");
   char def[4096];
-  int have = 0;
-  if (xdg && *xdg) have = snprintf(def, sizeof def, "%s/fail.still.mbui/core", xdg) < (int)sizeof def;
-  else if (home && *home) have = snprintf(def, sizeof def, "%s/.local/share/fail.still.mbui/core", home) < (int)sizeof def;
+  int have = home && *home && snprintf(def, sizeof def, "%s/.local/share/fail.still.mbui/core", home) < (int)sizeof def;
   if (have) {
     char *d = real_or_same(def);
     int same = !strcmp(d, slot);
@@ -279,6 +279,25 @@ static char *kr_slot(const char *secure) {
     }
   }
   return slot;
+}
+
+// Whether a directory with a slot of its own must refuse `key`: its marker says a value was kept in the Secret Service,
+// none is under its own slot, and the shared items (linux_core.c's schema) hold one, which linux_core.c kept for it
+// under another XDG_DATA_HOME or MBUI_CORE_DATA. Neither this directory's (it would make a key anew in place of the
+// person's) nor another's to take: refused, never read as none, written over or said deleted. 1 when so, with `why`.
+static int kr_shared_holds(const char *slot, const char *kr_path, const char *key, int user, const char *op, char *why, size_t wl) {
+  if (!slot) return 0;
+  if (access(kr_path, F_OK) != 0) {
+    if (errno == ENOENT) return 0;
+    snprintf(why, wl, "%s: %s", op, strerror(errno));
+    return 1;
+  }
+  char said[256] = "";
+  int n = kr->count(NULL, key, user, said, sizeof said);
+  if (n == 0) return 0;
+  if (n < 0) snprintf(why, wl, "%s", said);
+  else snprintf(why, wl, "%s: kept in the keyring for another directory", op);
+  return 1;
 }
 
 // Whether the Secret Service holds nothing under these attributes, locked or not: 1 none, 0 something (or the
@@ -370,8 +389,14 @@ static int secure_get(const char *dir, const char *key, int user, uint8_t **out,
   if (use_keyring) {
     char *slot = kr_slot(dir);
     int got = kr->lookup(slot, key, user, out, len, why, wl);
-    // none given: only none when nothing is there at all (a locked item the person kept closed fails the call)
+    // none given: only none when nothing is there at all (a locked item the person kept closed fails the call), nor
+    // under the shared items for this directory's marker
     if (got == 0 && !kr_none_there(slot, key, user, "secure.get", why, wl)) got = -1;
+    if (got == 0) {
+      char *kr_path = secure_path(dir, key, user, ".kr");
+      if (kr_shared_holds(slot, kr_path, key, user, "secure.get", why, wl)) got = -1;
+      free(kr_path);
+    }
     free(slot);
     if (got != 0) return got;
     // not in the Secret Service: a session without one may have written the plain file, which is read, never
@@ -475,6 +500,19 @@ static int keyring_set(const char *dir, const char *key, int user, const uint8_t
   if (!secure_dir_ready(dir, why, wl)) return 0;
   char *path = secure_path(dir, key, user, ""), *kr_path = secure_path(dir, key, user, ".kr");
   int kr_existed = access(kr_path, F_OK) == 0;
+  // a marker with nothing under this directory's slot but a value under the shared items: not written over
+  char *slot = kr_slot(dir);
+  if (kr_existed && slot) {
+    char said[256] = "";
+    int mine = kr->count(slot, key, user, said, sizeof said);
+    if (mine < 0 || (mine == 0 && kr_shared_holds(slot, kr_path, key, user, "secure.set", said, sizeof said))) {
+      snprintf(why, wl, "%s", said);
+      free(slot);
+      free(kr_path);
+      free(path);
+      return 0;
+    }
+  }
   int fd = open(kr_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
   int saved = fd < 0 ? errno : 0;
   if (fd >= 0) {
@@ -496,11 +534,10 @@ static int keyring_set(const char *dir, const char *key, int user, const uint8_t
     char *label = (char *)malloc(ln);
     if (!label) abort();
     snprintf(label, ln, "%s: %s", name, key);
-    char *slot = kr_slot(dir);
     ok = kr->store(slot, key, user, label, bytes, blen, why, wl) > 0;
-    free(slot);
     free(label);
   }
+  free(slot);
   if (!ok && !kr_existed) remove(kr_path);
   if (ok && remove(path) != 0 && errno != ENOENT) {
     // stored, but the plain file a session without a Secret Service wrote is still there: said, as it would be read
@@ -569,8 +606,12 @@ static int secure_delete(const char *dir, const char *key, char *why, size_t wl)
     if (use_keyring) {
       char said[256] = "";
       char *slot = kr_slot(dir);
+      // what this directory's slot held before (a marker over none of its own may be the shared items')
+      int had = slot ? kr->count(slot, key, user, said, sizeof said) : 1;
       // cleared only once nothing is left there, locked items too: else the marker stays, and the call fails
-      int cleared = kr->clear(slot, key, user, said, sizeof said) > 0 && kr_none_there(slot, key, user, "secure.delete", said, sizeof said);
+      int cleared = had >= 0 && kr->clear(slot, key, user, said, sizeof said) > 0 &&
+                    kr_none_there(slot, key, user, "secure.delete", said, sizeof said);
+      if (cleared && had == 0 && kr_shared_holds(slot, kr_path, key, user, "secure.delete", said, sizeof said)) cleared = 0;
       free(slot);
       if (!cleared) {
         if (ok) snprintf(why, wl, "%s", said);

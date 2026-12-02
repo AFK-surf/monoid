@@ -446,55 +446,101 @@ int main(void) {
     t = take_one(57);
     CHECK(t.kind == 0, "a delete of nothing: %s", t.text);
   }
-  // two data directories, one session: each its own lock-signer; linux_core.c's own directory reads and writes its
-  // items, and no other directory ever does
+  // linux_core.c's default directory ($HOME/.local/share/fail.still.mbui/core) reads and writes the shared items; two
+  // other XDG_DATA_HOMEs on one keyring each keep their own lock-signer and never take the shared items
   {
-    char base[540], legacy[580], other[580];
-    snprintf(base, sizeof base, "%s/xdg", root);
-    snprintf(legacy, sizeof legacy, "%s/fail.still.mbui/core", base);
-    snprintf(other, sizeof other, "%s/other", root);
-    CHECK(mkdir(base, 0700) == 0 && mkdir(other, 0700) == 0, "two directories made");
-    snprintf(path, sizeof path, "%s/fail.still.mbui", base);
-    CHECK(mkdir(path, 0700) == 0 && mkdir(legacy, 0700) == 0, "linux_core.c's directory made");
-    setenv("XDG_DATA_HOME", base, 1);
+    char home[540], legacy[600], xa[600], xb[600], real_a[4096], real_b[4096];
+    snprintf(home, sizeof home, "%s/home", root);
+    snprintf(legacy, sizeof legacy, "%s/.local/share/fail.still.mbui/core", home);
+    snprintf(xa, sizeof xa, "%s/xa/fail.still.mbui/core", root);
+    snprintf(xb, sizeof xb, "%s/xb/fail.still.mbui/core", root);
+    const char *made[] = {home, legacy, xa, xb};
+    for (int i = 0; i < 4; i++) {
+      char mk[1024];
+      snprintf(mk, sizeof mk, "mkdir -p '%s'", made[i]);
+      CHECK(system(mk) == 0, "made %s", made[i]);
+    }
+    CHECK(realpath(xa, real_a) && realpath(xb, real_b), "real paths");
+    setenv("HOME", home, 1);
     static const uint8_t from_app[] = {0xa5, 0x5a};
-    plant(NULL, "lock-signer", 0, from_app, sizeof from_app, 0);  // what still.fail's app (linux_core.c) kept
-    CHECK(pion_core_secure_open(KEY(other)) == 1, "open another directory");
-    pion_core_secure_set(60, KEY("lock-signer"), 0, value, 4);
+    plant(NULL, "lock-signer", 0, from_app, sizeof from_app, 0);  // what still.fail's app kept in its default directory
+    setenv("XDG_DATA_HOME", "/nowhere/a", 1);
+    CHECK(pion_core_secure_open(KEY(xa)) == 1, "open under one XDG_DATA_HOME");
+    pion_core_secure_get(60, KEY("lock-signer"), 0, KEY(""));
     t = take_one(60);
-    char other_real[4096];
-    CHECK(t.kind == 0 && realpath(other, other_real) && !strcmp(last_slot, other_real), "another directory's slot: %s", last_slot);
-    pion_core_secure_get(61, KEY("lock-signer"), 0, KEY(""));
+    CHECK(t.kind == 0 && !strcmp(t.text, "{\"none\":true}"), "a fresh directory read the shared item: %d %s", t.kind, t.text);
+    pion_core_secure_set(61, KEY("lock-signer"), 0, value, 4);
     t = take_one(61);
-    CHECK(t.kind == 1 && t.blen == 4, "another directory's own value: %d %zu", t.kind, t.blen);
-    CHECK(pion_core_secure_open(KEY(root)) == 1, "open the first again");
-    pion_core_secure_get(62, KEY("lock-signer"), 0, KEY(""));
+    CHECK(t.kind == 0 && !strcmp(last_slot, real_a), "a's slot: %d %s %s", t.kind, t.text, last_slot);
+    pion_core_secure_set(62, KEY("lock-signer"), 0, value, 3);  // written over, its marker there
     t = take_one(62);
-    CHECK(t.kind == 0 && !strcmp(t.text, "{\"none\":true}"), "one directory read another's: %d %s", t.kind, t.text);
-    CHECK(pion_core_secure_open(KEY(legacy)) == 1, "open linux_core.c's directory");
-    pion_core_secure_get(63, KEY("lock-signer"), 0, KEY(""));
+    CHECK(t.kind == 0 && secret_of(real_a, "lock-signer", 0)->len == 3, "a written over: %s", t.text);
+    setenv("XDG_DATA_HOME", "/nowhere/b", 1);
+    CHECK(pion_core_secure_open(KEY(xb)) == 1, "open under another");
+    pion_core_secure_set(63, KEY("lock-signer"), 0, value, 5);
     t = take_one(63);
-    CHECK(t.kind == 1 && t.blen == 2 && !memcmp(t.bytes, from_app, 2), "linux_core.c's item in its directory: %d %s", t.kind, t.text);
-    pion_core_secure_set(64, KEY("lock-signer"), 0, value, 5);
+    CHECK(t.kind == 0 && !strcmp(last_slot, real_b), "b's slot: %s", last_slot);
+    pion_core_secure_get(64, KEY("lock-signer"), 0, KEY(""));
     t = take_one(64);
-    CHECK(t.kind == 0 && !strcmp(last_slot, "") && secret_of(NULL, "lock-signer", 0)->len == 5, "kept for linux_core.c: slot %s", last_slot);
-    pion_core_secure_delete(65, KEY("lock-signer"));
+    CHECK(t.kind == 1 && t.blen == 5, "b's own: %d %zu", t.kind, t.blen);
+    CHECK(pion_core_secure_open(KEY(xa)) == 1, "a again");
+    pion_core_secure_get(65, KEY("lock-signer"), 0, KEY(""));
     t = take_one(65);
-    CHECK(t.kind == 0 && !secret_of(NULL, "lock-signer", 0) && secret_of(other_real, "lock-signer", 0), "delete in linux_core.c's directory only: %s", t.text);
-    CHECK(pion_core_secure_open(KEY(other)) == 1, "open the other again");
+    CHECK(t.kind == 1 && t.blen == 3, "a's own: %d %zu", t.kind, t.blen);
     pion_core_secure_delete(66, KEY("lock-signer"));
     t = take_one(66);
-    CHECK(t.kind == 0 && !secret_of(other_real, "lock-signer", 0), "the other's delete: %s", t.text);
+    CHECK(t.kind == 0 && !secret_of(real_a, "lock-signer", 0) && secret_of(real_b, "lock-signer", 0) && secret_of(NULL, "lock-signer", 0),
+          "a's delete took a's alone: %s", t.text);
+    CHECK(pion_core_secure_open(KEY(legacy)) == 1, "the default directory");
+    pion_core_secure_get(67, KEY("lock-signer"), 0, KEY(""));
+    t = take_one(67);
+    CHECK(t.kind == 1 && t.blen == 2 && !memcmp(t.bytes, from_app, 2), "the app's item in its directory: %d %s", t.kind, t.text);
+    pion_core_secure_set(68, KEY("lock-signer"), 0, value, 6);
+    t = take_one(68);
+    CHECK(t.kind == 0 && !strcmp(last_slot, "") && secret_of(NULL, "lock-signer", 0)->len == 6, "kept for the app: slot %s", last_slot);
+    // a directory whose marker says it kept a value, none under its own slot, the shared items holding one (the app kept
+    // it there under that XDG_DATA_HOME): get, set and delete refused, the marker and the shared item left as they are
+    CHECK(pion_core_secure_open(KEY(xb)) == 1, "b again");
+    plant(NULL, "box", 1, from_app, sizeof from_app, 0);
+    char marker[1024];
+    snprintf(marker, sizeof marker, "%s/secure/626f78.user.kr", xb);
+    int mfd = open(marker, O_WRONLY | O_CREAT, 0600);
+    CHECK(mfd >= 0, "b's marker");
+    if (mfd >= 0) close(mfd);
+    pion_core_secure_get(69, KEY("box"), 1, KEY(""));
+    t = take_one(69);
+    CHECK(t.kind == 2 && strstr(t.text, "kept in the keyring for another directory"), "b's get of the app's item: %d %s", t.kind, t.text);
+    pion_core_secure_set(70, KEY("box"), 1, value, 2);
+    t = take_one(70);
+    CHECK(t.kind == 2 && !secret_of(real_b, "box", 1) && access(marker, F_OK) == 0, "b's set over the app's item: %d %s", t.kind, t.text);
+    pion_core_secure_delete(71, KEY("box"));
+    t = take_one(71);
+    CHECK(t.kind == 2 && access(marker, F_OK) == 0 && secret_of(NULL, "box", 1), "b's delete of the app's item: %d %s", t.kind, t.text);
+    // the search of the shared items failing: refused too
+    refuse_count = 1;
+    pion_core_secure_get(72, KEY("box"), 1, KEY(""));
+    t = take_one(72);
+    CHECK(t.kind == 2, "b's get, the search failing: %d %s", t.kind, t.text);
+    refuse_count = 0;
+    // with no shared item left, the marker alone: none, and the delete takes the marker
+    memset(secret_of(NULL, "box", 1), 0, sizeof(kept_secret));
+    pion_core_secure_get(73, KEY("box"), 1, KEY(""));
+    t = take_one(73);
+    CHECK(t.kind == 0 && !strcmp(t.text, "{\"none\":true}"), "b's marker alone: %d %s", t.kind, t.text);
+    pion_core_secure_delete(74, KEY("box"));
+    t = take_one(74);
+    CHECK(t.kind == 0 && access(marker, F_OK) != 0, "b's delete of a marker alone: %d %s", t.kind, t.text);
+    pion_core_secure_delete(75, KEY("lock-signer"));
+    t = take_one(75);
+    CHECK(t.kind == 0 && !secret_of(real_b, "lock-signer", 0) && secret_of(NULL, "lock-signer", 0), "b's delete: %s", t.text);
+    CHECK(pion_core_secure_open(KEY(legacy)) == 1, "the default directory again");
+    pion_core_secure_delete(76, KEY("lock-signer"));
+    t = take_one(76);
+    CHECK(t.kind == 0 && !secret_of(NULL, "lock-signer", 0), "the default directory's delete: %s", t.text);
     pion_core_secure_close();
-    snprintf(path, sizeof path, "%s/secure", other);
-    rmdir(path);
-    rmdir(other);
-    snprintf(path, sizeof path, "%s/secure", legacy);
-    rmdir(path);
-    rmdir(legacy);
-    snprintf(path, sizeof path, "%s/fail.still.mbui", base);
-    rmdir(path);
-    rmdir(base);
+    char rm[2048];
+    snprintf(rm, sizeof rm, "rm -r '%s/home' '%s/xa' '%s/xb'", root, root, root);
+    CHECK(system(rm) == 0, "cleaned");
     CHECK(pion_core_secure_open(KEY(root)) == 1, "open the first again");
   }
   // libsecret on this system, or none: either all its calls found, or no keyring

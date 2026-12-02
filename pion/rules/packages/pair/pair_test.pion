@@ -72,19 +72,38 @@ test "the constants and the curve agree" {
 }
 
 test "pake_start_with takes its own copy of a secret below l, and refuses one at or past it" {
-  let g = pake_generator("123456", pair_session("n", "t", []))
-  let s = Bytes::new(32)
-  s[0] = 7.to_byte()
-  let p = pake_start_with(g, pair_session("n", "t", []), s)
-  let share = p.share()
-  s[0] = 0.to_byte()
-  let q = pake_start_with(g, pair_session("n", "t", []), {
+  let session = pair_session("n", "t", [])
+  let g = pake_generator("123456", session)
+  let seven = fn() -> Bytes {
     let k = Bytes::new(32)
     k[0] = 7.to_byte()
     k
-  })
-  if !same_mac(share, q.share()) {
+  }
+  let nine = Bytes::new(32)
+  nine[0] = 9.to_byte()
+  let peer = pake_start_with(g, session, nine)
+  // the caller's bytes wiped after the try began: its key and both MACs still those of secret 7
+  let s = seven()
+  let p = pake_start_with(g, session, s)
+  s[0] = 0.to_byte()
+  let q = pake_start_with(g, session, seven())
+  let kp = match pake_keys(p, peer.share(), New) {
+    Some(k) => k
+    None => panic("p refused")
+  }
+  let kq = match pake_keys(q, peer.share(), New) {
+    Some(k) => k
+    None => panic("q refused")
+  }
+  if !same_mac(kp.mine, kq.mine) || !same_mac(kp.theirs, kq.theirs) {
     panic("the caller's wipe reached the try's secret")
+  }
+  let kpeer = match pake_keys(peer, p.share(), Trusted) {
+    Some(k) => k
+    None => panic("peer refused")
+  }
+  if !same_mac(kp.mine, kpeer.theirs) || !same_mac(kp.theirs, kpeer.mine) {
+    panic("the two ends do not agree")
   }
   if !below_order(Bytes::new(32)) {
     panic("0 < l")
