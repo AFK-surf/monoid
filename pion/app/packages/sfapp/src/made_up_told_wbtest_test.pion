@@ -2,7 +2,7 @@
 // source: made_up_told_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -38,22 +38,22 @@ test "a made-up topic answered late: told once to the reader that read it first 
   let early = signals::watch(fn() { told[0] += 1 })
   let late = signals::watch(fn() { told[1] += 1 })
   // the first reads it before its answer: none yet; the second after the first, the same
-  { let __mbt_aa_15990 = early.read(fn() { step.get() }); if !(__mbt_aa_15990 == None) { panic("assert_eq failed at made_up_told_wbtest.mbt:25") } }
-  { let __mbt_aa_15991 = late.read(fn() { step.get() }); if !(__mbt_aa_15991 == None) { panic("assert_eq failed at made_up_told_wbtest.mbt:26") } }
+  { let __mbt_aa_16009 = early.read(fn() { step.get() }); if !(__mbt_aa_16009 == None) { panic("assert_eq failed at made_up_told_wbtest.mbt:25") } }
+  { let __mbt_aa_16010 = late.read(fn() { step.get() }); if !(__mbt_aa_16010 == None) { panic("assert_eq failed at made_up_told_wbtest.mbt:26") } }
   // its answer comes late: both told, once
   sffixture::fix_clock_set(clock, 100.0)
-  { let __mbt_aa_15992 = told; let __mbt_aa_15993 = [1, 1]; if !(__mbt_aa_15992 == __mbt_aa_15993) { panic("assert_eq failed at made_up_told_wbtest.mbt:29") } }
+  { let __mbt_aa_16011 = told; let __mbt_aa_16012 = [1, 1]; if !(__mbt_aa_16011 == __mbt_aa_16012) { panic("assert_eq failed at made_up_told_wbtest.mbt:29") } }
   let first = early.read(fn() { step.get() })
-  { let __mbt_aa_15994 = first is Some(_); if !(__mbt_aa_15994) { panic("assertion failed at made_up_told_wbtest.mbt:31: expected true") } }
-  { let __mbt_aa_15995 = late.read(fn() { step.get() }); let __mbt_aa_15996 = first; if !(__mbt_aa_15995 == __mbt_aa_15996) { panic("assert_eq failed at made_up_told_wbtest.mbt:32") } }
+  { let __mbt_aa_16013 = first is Some(_); if !(__mbt_aa_16013) { panic("assertion failed at made_up_told_wbtest.mbt:31: expected true") } }
+  { let __mbt_aa_16014 = late.read(fn() { step.get() }); let __mbt_aa_16015 = first; if !(__mbt_aa_16014 == __mbt_aa_16015) { panic("assert_eq failed at made_up_told_wbtest.mbt:32") } }
   // it changes again: both told again
   sffixture::fix_now(fn() { sffixture::fix_working_now.v = ("call:2", "整理下一步") })
-  { let __mbt_aa_15997 = told; let __mbt_aa_15998 = [2, 2]; if !(__mbt_aa_15997 == __mbt_aa_15998) { panic("assert_eq failed at made_up_told_wbtest.mbt:35") } }
-  { let __mbt_aa_15999 = early.read(fn() { step.get() }); if !(__mbt_aa_15999 == Some("整理下一步")) { panic("assert_eq failed at made_up_told_wbtest.mbt:36") } }
-  { let __mbt_aa_16000 = late.read(fn() { step.get() }); if !(__mbt_aa_16000 == Some("整理下一步")) { panic("assert_eq failed at made_up_told_wbtest.mbt:37") } }
+  { let __mbt_aa_16016 = told; let __mbt_aa_16017 = [2, 2]; if !(__mbt_aa_16016 == __mbt_aa_16017) { panic("assert_eq failed at made_up_told_wbtest.mbt:35") } }
+  { let __mbt_aa_16018 = early.read(fn() { step.get() }); if !(__mbt_aa_16018 == Some("整理下一步")) { panic("assert_eq failed at made_up_told_wbtest.mbt:36") } }
+  { let __mbt_aa_16019 = late.read(fn() { step.get() }); if !(__mbt_aa_16019 == Some("整理下一步")) { panic("assert_eq failed at made_up_told_wbtest.mbt:37") } }
   // set as it was: the made-up core says it changed, what was made of it is the same, neither told
   sffixture::fix_now(fn() { sffixture::fix_working_now.v = ("call:2", "整理下一步") })
-  { let __mbt_aa_16001 = told; let __mbt_aa_16002 = [2, 2]; if !(__mbt_aa_16001 == __mbt_aa_16002) { panic("assert_eq failed at made_up_told_wbtest.mbt:40") } }
+  { let __mbt_aa_16020 = told; let __mbt_aa_16021 = [2, 2]; if !(__mbt_aa_16020 == __mbt_aa_16021) { panic("assert_eq failed at made_up_told_wbtest.mbt:40") } }
   early.stop()
   late.stop()
   step.dispose()

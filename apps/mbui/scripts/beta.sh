@@ -9,7 +9,9 @@
 #                                        with ANDROID_DEBUG_KEYSTORE_B64 (every still.fail Android release's key;
 #                                        POSTHOG_JSON: the key its crash reports go with), into $RELEASE_DIR as
 #                                        android/app-<variant>.apk; stable's and beta's with their libmbui.so's
-#                                        function symbols beside it, android/app-<variant>.syms.xz
+#                                        function symbols beside it, android/app-<variant>.syms.xz. STILLFAIL_UI=pion:
+#                                        the pure-Pion UI's APK (scripts/android-pion.sh), its libinvar_android.so's
+#                                        symbols
 #   apps/mbui/scripts/beta.sh mac        the macOS app (scripts/mac-app.sh, MBUI_VARIANT stable or beta: still.fail's
 #                                        Mac app itself, in the Electron app's place), signed with still.fail's identity
 #                                        (.github/mac_signing.py), zipped, into $RELEASE_DIR as mac/app-<variant>.zip
@@ -268,6 +270,8 @@ build() {
   [ -z "$posthog" ] || rm -rf "$posthog"
   [ $r = 0 ] || exit $r
   apk=$WORK/android/app/build/outputs/apk/$variant/app-$variant.apk
+  # (STILLFAIL_UI=pion: the pure-Pion UI's APK, scripts/android-pion.sh's, its symbols libinvar_android.so's)
+  [ "${STILLFAIL_UI:-mbui}" != pion ] || apk=$WORK/out/pion-ui/android/app-$variant.apk
   badging=$("$BT/aapt2" dump badging "$apk" | sed -n '1p')
   echo "$badging" | grep -q "name='$id' versionCode='$n' " || { echo "beta: not this build's APK: $badging" >&2; exit 1; }
   cert=$("$BT/apksigner" verify --print-certs "$apk" | sed -n '/certificate SHA-256 digest/{s/.*: //;p;}' | sed -n '1p')

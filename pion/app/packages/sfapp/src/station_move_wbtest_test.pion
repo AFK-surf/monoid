@@ -2,7 +2,7 @@
 // source: station_move_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -145,20 +145,20 @@ test "its ⋯: 迁移到另一台 station only while the station offers moving; 
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
   move_audit(t, "")
-  { let __mbt_aa_26961 = move_said(t, "从 workspace 移除"); let __mbt_aa_26962 : String = move_all_words(t); if !(__mbt_aa_26961) { panic("assertion failed at station_move_wbtest.mbt:121: " + __mbt_aa_26962) } }
-  { let __mbt_aa_26963 = !move_said(t, "迁移到另一台 station"); let __mbt_aa_26964 : String = move_all_words(t); if !(__mbt_aa_26963) { panic("assertion failed at station_move_wbtest.mbt:122: " + __mbt_aa_26964) } }
+  { let __mbt_aa_26991 = move_said(t, "从 workspace 移除"); let __mbt_aa_26992 : String = move_all_words(t); if !(__mbt_aa_26991) { panic("assertion failed at station_move_wbtest.mbt:121: " + __mbt_aa_26992) } }
+  { let __mbt_aa_26993 = !move_said(t, "迁移到另一台 station"); let __mbt_aa_26994 : String = move_all_words(t); if !(__mbt_aa_26993) { panic("assertion failed at station_move_wbtest.mbt:122: " + __mbt_aa_26994) } }
   // one that offers it
   let calls : Array[Made] = []
   let t = move_tester(calls, "settings-station-move-offered")
-  { let __mbt_aa_26965 = !move_said(t, "迁移"); let __mbt_aa_26966 : String = "nothing of it moved: no 迁移 on its page: " + move_all_words(t); if !(__mbt_aa_26965) { panic("assertion failed at station_move_wbtest.mbt:126: " + __mbt_aa_26966) } }
+  { let __mbt_aa_26995 = !move_said(t, "迁移"); let __mbt_aa_26996 : String = "nothing of it moved: no 迁移 on its page: " + move_all_words(t); if !(__mbt_aa_26995) { panic("assertion failed at station_move_wbtest.mbt:126: " + __mbt_aa_26996) } }
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
   move_audit(t, "")
-  { let __mbt_aa_26967 = move_said(t, "迁移到另一台 station"); let __mbt_aa_26968 : String = move_all_words(t); if !(__mbt_aa_26967) { panic("assertion failed at station_move_wbtest.mbt:130: " + __mbt_aa_26968) } }
+  { let __mbt_aa_26997 = move_said(t, "迁移到另一台 station"); let __mbt_aa_26998 : String = move_all_words(t); if !(__mbt_aa_26997) { panic("assertion failed at station_move_wbtest.mbt:130: " + __mbt_aa_26998) } }
   move_press(t, "迁移到另一台 station")
   move_audit(t, "")
-  { let __mbt_aa_26969 = move_said(t, "迁移 · Willow") || move_said(t, "迁移"); let __mbt_aa_26970 : String = move_all_words(t); if !(__mbt_aa_26969) { panic("assertion failed at station_move_wbtest.mbt:133: " + __mbt_aa_26970) } }
-  { let __mbt_aa_26971 = move_said(t, "迁到"); let __mbt_aa_26972 : String = move_all_words(t); if !(__mbt_aa_26971) { panic("assertion failed at station_move_wbtest.mbt:134: " + __mbt_aa_26972) } }
+  { let __mbt_aa_26999 = move_said(t, "迁移 · Willow") || move_said(t, "迁移"); let __mbt_aa_27000 : String = move_all_words(t); if !(__mbt_aa_26999) { panic("assertion failed at station_move_wbtest.mbt:133: " + __mbt_aa_27000) } }
+  { let __mbt_aa_27001 = move_said(t, "迁到"); let __mbt_aa_27002 : String = move_all_words(t); if !(__mbt_aa_27001) { panic("assertion failed at station_move_wbtest.mbt:134: " + __mbt_aa_27002) } }
   // offline: none
   let calls : Array[Made] = []
   let t = move_tester(calls, "settings-station-away")
@@ -166,7 +166,7 @@ test "its ⋯: 迁移到另一台 station only while the station offers moving; 
   t.draw()
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_26973 = !move_said(t, "迁移到另一台 station"); let __mbt_aa_26974 : String = move_all_words(t); if !(__mbt_aa_26973) { panic("assertion failed at station_move_wbtest.mbt:142: " + __mbt_aa_26974) } }
+  { let __mbt_aa_27003 = !move_said(t, "迁移到另一台 station"); let __mbt_aa_27004 : String = move_all_words(t); if !(__mbt_aa_27003) { panic("assertion failed at station_move_wbtest.mbt:142: " + __mbt_aa_27004) } }
 }
 
 ///|
@@ -174,30 +174,30 @@ test "no station chosen: the row to choose it alone, its choices each with its r
   let calls : Array[Made] = []
   let t = move_tester(calls, "settings-station-move-none")
   move_audit(t, "")
-  { let __mbt_aa_26975 = move_said(t, "迁到") && move_said(t, "选择 station"); let __mbt_aa_26976 : String = move_all_words(t); if !(__mbt_aa_26975) { panic("assertion failed at station_move_wbtest.mbt:150: " + __mbt_aa_26976) } }
-  { let __mbt_aa_26977 = !move_said(t, "账号") && !move_said(t, "聊天") && !move_said(t, "全部迁移"); let __mbt_aa_26978 : String = "nothing else till one is chosen: " + move_all_words(t); if !(__mbt_aa_26977) { panic("assertion failed at station_move_wbtest.mbt:151: " + __mbt_aa_26978) } }
+  { let __mbt_aa_27005 = move_said(t, "迁到") && move_said(t, "选择 station"); let __mbt_aa_27006 : String = move_all_words(t); if !(__mbt_aa_27005) { panic("assertion failed at station_move_wbtest.mbt:150: " + __mbt_aa_27006) } }
+  { let __mbt_aa_27007 = !move_said(t, "账号") && !move_said(t, "聊天") && !move_said(t, "全部迁移"); let __mbt_aa_27008 : String = "nothing else till one is chosen: " + move_all_words(t); if !(__mbt_aa_27007) { panic("assertion failed at station_move_wbtest.mbt:151: " + __mbt_aa_27008) } }
   move_press(t, "选择 station")
-  { let __mbt_aa_26979 = move_said(t, "Maple") && move_said(t, "空闲 120 GB") && move_said(t, "Cedar") && move_said(t, "空闲 2.1 TB"); let __mbt_aa_26980 : String = move_all_words(t); if !(__mbt_aa_26979) { panic("assertion failed at station_move_wbtest.mbt:153: " + __mbt_aa_26980) } }
+  { let __mbt_aa_27009 = move_said(t, "Maple") && move_said(t, "空闲 120 GB") && move_said(t, "Cedar") && move_said(t, "空闲 2.1 TB"); let __mbt_aa_27010 : String = move_all_words(t); if !(__mbt_aa_27009) { panic("assertion failed at station_move_wbtest.mbt:153: " + __mbt_aa_27010) } }
   // (Birch, offline: after them, faint, why under it; pressed, nothing chosen)
-  { let __mbt_aa_26981 = move_said(t, "Birch") && move_said(t, "离线：它上线后可选"); let __mbt_aa_26982 : String = move_all_words(t); if !(__mbt_aa_26981) { panic("assertion failed at station_move_wbtest.mbt:155: " + __mbt_aa_26982) } }
-  { let __mbt_aa_26983 = move_at(t, "Cedar").1 < move_at(t, "Birch").1; let __mbt_aa_26984 : String = move_all_words(t); if !(__mbt_aa_26983) { panic("assertion failed at station_move_wbtest.mbt:156: " + __mbt_aa_26984) } }
+  { let __mbt_aa_27011 = move_said(t, "Birch") && move_said(t, "离线：它上线后可选"); let __mbt_aa_27012 : String = move_all_words(t); if !(__mbt_aa_27011) { panic("assertion failed at station_move_wbtest.mbt:155: " + __mbt_aa_27012) } }
+  { let __mbt_aa_27013 = move_at(t, "Cedar").1 < move_at(t, "Birch").1; let __mbt_aa_27014 : String = move_all_words(t); if !(__mbt_aa_27013) { panic("assertion failed at station_move_wbtest.mbt:156: " + __mbt_aa_27014) } }
   move_press(t, "Birch")
-  { let __mbt_aa_26985 = move_calls(calls, "prefs.set").length(); let __mbt_aa_26986 = 0; if !(__mbt_aa_26985 == __mbt_aa_26986) { panic("assert_eq failed at station_move_wbtest.mbt:158") } }
+  { let __mbt_aa_27015 = move_calls(calls, "prefs.set").length(); let __mbt_aa_27016 = 0; if !(__mbt_aa_27015 == __mbt_aa_27016) { panic("assert_eq failed at station_move_wbtest.mbt:158") } }
   move_press(t, "Maple")
   move_audit(t, "")
-  { let __mbt_aa_26987 = mbt_compat::arr_map(move_calls(calls, "prefs.set"), fn(p) { settings::text(settings::field(Some(p), "moveTo"), "ws1/st1") }); let __mbt_aa_26988 = ["st2"]; if !(__mbt_aa_26987 == __mbt_aa_26988) { panic("assert_eq failed at station_move_wbtest.mbt:161") } }
-  { let __mbt_aa_26989 = move_said(t, "Maple") && move_said(t, "账号") && move_said(t, "聊天"); let __mbt_aa_26990 : String = move_all_words(t); if !(__mbt_aa_26989) { panic("assertion failed at station_move_wbtest.mbt:162: " + __mbt_aa_26990) } }
+  { let __mbt_aa_27017 = mbt_compat::arr_map(move_calls(calls, "prefs.set"), fn(p) { settings::text(settings::field(Some(p), "moveTo"), "ws1/st1") }); let __mbt_aa_27018 = ["st2"]; if !(__mbt_aa_27017 == __mbt_aa_27018) { panic("assert_eq failed at station_move_wbtest.mbt:161") } }
+  { let __mbt_aa_27019 = move_said(t, "Maple") && move_said(t, "账号") && move_said(t, "聊天"); let __mbt_aa_27020 : String = move_all_words(t); if !(__mbt_aa_27019) { panic("assertion failed at station_move_wbtest.mbt:162: " + __mbt_aa_27020) } }
   // none it may go to: each other station still listed, saying why and what makes it one, none to be chosen
   let calls : Array[Made] = []
   let t = move_tester(calls, "settings-station-move-none")
   settings::fixture_move(stage="half", targets=false)
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_26991 = move_said(t, "选择 station") && !move_said(t, "没有可迁往的 station"); let __mbt_aa_26992 : String = move_all_words(t); if !(__mbt_aa_26991) { panic("assertion failed at station_move_wbtest.mbt:169: " + __mbt_aa_26992) } }
+  { let __mbt_aa_27021 = move_said(t, "选择 station") && !move_said(t, "没有可迁往的 station"); let __mbt_aa_27022 : String = move_all_words(t); if !(__mbt_aa_27021) { panic("assertion failed at station_move_wbtest.mbt:169: " + __mbt_aa_27022) } }
   move_press(t, "选择 station")
-  { let __mbt_aa_26993 = move_said(t, "正式版：在它的「软件与更新」里打开「测试版」后可选") && move_said(t, "离线：它上线后可选"); let __mbt_aa_26994 : String = move_all_words(t); if !(__mbt_aa_26993) { panic("assertion failed at station_move_wbtest.mbt:171: " + __mbt_aa_26994) } }
+  { let __mbt_aa_27023 = move_said(t, "正式版：在它的「软件与更新」里打开「测试版」后可选") && move_said(t, "离线：它上线后可选"); let __mbt_aa_27024 : String = move_all_words(t); if !(__mbt_aa_27023) { panic("assertion failed at station_move_wbtest.mbt:171: " + __mbt_aa_27024) } }
   move_press(t, "Maple")
-  { let __mbt_aa_26995 = move_calls(calls, "prefs.set").length(); let __mbt_aa_26996 = 0; if !(__mbt_aa_26995 == __mbt_aa_26996) { panic("assert_eq failed at station_move_wbtest.mbt:173") } }
+  { let __mbt_aa_27025 = move_calls(calls, "prefs.set").length(); let __mbt_aa_27026 = 0; if !(__mbt_aa_27025 == __mbt_aa_27026) { panic("assert_eq failed at station_move_wbtest.mbt:173") } }
 }
 
 ///|
@@ -210,53 +210,53 @@ test "the modules one card, a row each in their order: its name, done of total a
   // sidebar having a row of it too; 后台任务 has nothing here)
   let names = ["账号", "仓库缓存", "密钥库", "Station 设置", "聊天"]
   for i in 1..<names.length() {
-    { let __mbt_aa_26997 = move_at(t, names[i - 1]).1 < move_at(t, names[i]).1; let __mbt_aa_26998 : String = "1280: \{names[i]}: " + move_all_words(t); if !(__mbt_aa_26997) { panic("assertion failed at station_move_wbtest.mbt:186: " + __mbt_aa_26998) } }
+    { let __mbt_aa_27027 = move_at(t, names[i - 1]).1 < move_at(t, names[i]).1; let __mbt_aa_27028 : String = "1280: \{names[i]}: " + move_all_words(t); if !(__mbt_aa_27027) { panic("assertion failed at station_move_wbtest.mbt:186: " + __mbt_aa_27028) } }
   }
   // (连接 is the settings' sidebar's row too beside it: two of it, the module's between 账号 and 仓库缓存, on the card)
-  { let __mbt_aa_26999 = mbt_compat::arr_iter(t.words()).any(fn(x) { x.0 == "连接" && x.1 > move_at(t, "账号").0 - 2.0 && x.2 > move_at(t, "账号").1 && x.2 < move_at(t, "仓库缓存").1 }); let __mbt_aa_27000 : String = "1280: " + move_all_words(t); if !(__mbt_aa_26999) { panic("assertion failed at station_move_wbtest.mbt:189: " + __mbt_aa_27000) } }
+  { let __mbt_aa_27029 = mbt_compat::arr_iter(t.words()).any(fn(x) { x.0 == "连接" && x.1 > move_at(t, "账号").0 - 2.0 && x.2 > move_at(t, "账号").1 && x.2 < move_at(t, "仓库缓存").1 }); let __mbt_aa_27030 : String = "1280: " + move_all_words(t); if !(__mbt_aa_27029) { panic("assertion failed at station_move_wbtest.mbt:189: " + __mbt_aa_27030) } }
   // (后台任务 has nothing: not shown)
-  { let __mbt_aa_27001 = !move_said(t, "后台任务") && !move_said(t, "空"); let __mbt_aa_27002 : String = "1280: " + move_all_words(t); if !(__mbt_aa_27001) { panic("assertion failed at station_move_wbtest.mbt:194: " + __mbt_aa_27002) } }
-  { let __mbt_aa_27003 = move_said(t, "0 / 2"); let __mbt_aa_27004 : String = move_all_words(t); if !(__mbt_aa_27003) { panic("assertion failed at station_move_wbtest.mbt:195: " + __mbt_aa_27004) } }
+  { let __mbt_aa_27031 = !move_said(t, "后台任务") && !move_said(t, "空"); let __mbt_aa_27032 : String = "1280: " + move_all_words(t); if !(__mbt_aa_27031) { panic("assertion failed at station_move_wbtest.mbt:194: " + __mbt_aa_27032) } }
+  { let __mbt_aa_27033 = move_said(t, "0 / 2"); let __mbt_aa_27034 : String = move_all_words(t); if !(__mbt_aa_27033) { panic("assertion failed at station_move_wbtest.mbt:195: " + __mbt_aa_27034) } }
   // (one card: its rows closer than cards of their own would stand)
   let a = move_at(t, "账号")
   let b = move_at(t, "仓库缓存")
-  { let __mbt_aa_27005 = b.1 - a.1 < 140.0; let __mbt_aa_27006 : String = "1280: a row each on one card: \{mbt_compat::double_to_string(a.1)} \{mbt_compat::double_to_string(b.1)}"; if !(__mbt_aa_27005) { panic("assertion failed at station_move_wbtest.mbt:199: " + __mbt_aa_27006) } }
+  { let __mbt_aa_27035 = b.1 - a.1 < 140.0; let __mbt_aa_27036 : String = "1280: a row each on one card: \{mbt_compat::double_to_string(a.1)} \{mbt_compat::double_to_string(b.1)}"; if !(__mbt_aa_27035) { panic("assertion failed at station_move_wbtest.mbt:199: " + __mbt_aa_27036) } }
   for size in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
     let (w, h, platform) = size
     let calls : Array[Made] = []
     let t = move_tester(calls, "settings-station-move", w=w, h=h, platform=platform)
     move_audit(t, "\{mbt_compat::double_to_string(w)}")
     for x in ["2 / 3", "1 / 1", "0 / 1", "2 / 4"] {
-      { let __mbt_aa_27007 = move_said(t, x); let __mbt_aa_27008 : String = "\{mbt_compat::double_to_string(w)}: \{x}: " + move_all_words(t); if !(__mbt_aa_27007) { panic("assertion failed at station_move_wbtest.mbt:206: " + __mbt_aa_27008) } }
+      { let __mbt_aa_27037 = move_said(t, x); let __mbt_aa_27038 : String = "\{mbt_compat::double_to_string(w)}: \{x}: " + move_all_words(t); if !(__mbt_aa_27037) { panic("assertion failed at station_move_wbtest.mbt:206: " + __mbt_aa_27038) } }
     }
-    { let __mbt_aa_27009 = mbt_compat::arr_filter(move_seen(t), fn(x) { x.0 == "迁回" }).length(); let __mbt_aa_27010 = 1; let __mbt_aa_27011 : String = "\{mbt_compat::double_to_string(w)}: 密钥库 all there: " + move_all_words(t); if !(__mbt_aa_27009 == __mbt_aa_27010) { panic("assert_eq failed at station_move_wbtest.mbt:208" + ": " + __mbt_aa_27011) } }
-    { let __mbt_aa_27012 = mbt_compat::arr_map(mbt_compat::arr_filter(t.words(), fn(x) { x.0.ends_with("…") }), fn(x) { x.0 }); let __mbt_aa_27013 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_27012 == []) { panic("assert_eq failed at station_move_wbtest.mbt:209" + ": " + __mbt_aa_27013) } }
+    { let __mbt_aa_27039 = mbt_compat::arr_filter(move_seen(t), fn(x) { x.0 == "迁回" }).length(); let __mbt_aa_27040 = 1; let __mbt_aa_27041 : String = "\{mbt_compat::double_to_string(w)}: 密钥库 all there: " + move_all_words(t); if !(__mbt_aa_27039 == __mbt_aa_27040) { panic("assert_eq failed at station_move_wbtest.mbt:208" + ": " + __mbt_aa_27041) } }
+    { let __mbt_aa_27042 = mbt_compat::arr_map(mbt_compat::arr_filter(t.words(), fn(x) { x.0.ends_with("…") }), fn(x) { x.0 }); let __mbt_aa_27043 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_27042 == []) { panic("assert_eq failed at station_move_wbtest.mbt:209" + ": " + __mbt_aa_27043) } }
     // (the page's main action at the end of the row it goes to)
     let to = move_at(t, "迁到")
     let all = move_at(t, "全部迁移")
-    { let __mbt_aa_27014 = (all.1 + all.3 / 2.0 - (to.1 + to.3 / 2.0)).abs() <= 2.0; let __mbt_aa_27015 : String = "\{mbt_compat::double_to_string(w)}: 全部迁移 on its first card's line"; if !(__mbt_aa_27014) { panic("assertion failed at station_move_wbtest.mbt:213: " + __mbt_aa_27015) } }
+    { let __mbt_aa_27044 = (all.1 + all.3 / 2.0 - (to.1 + to.3 / 2.0)).abs() <= 2.0; let __mbt_aa_27045 : String = "\{mbt_compat::double_to_string(w)}: 全部迁移 on its first card's line"; if !(__mbt_aa_27044) { panic("assertion failed at station_move_wbtest.mbt:213: " + __mbt_aa_27045) } }
     move_scroll(t, 300.0, x=w - 200.0)
     move_audit(t, "\{mbt_compat::double_to_string(w)} scrolled")
-    { let __mbt_aa_27016 = t.find("依赖 账号、连接、仓库缓存、密钥库") is Some(_); let __mbt_aa_27017 : String = "\{mbt_compat::double_to_string(w)}: " + move_all_words(t); if !(__mbt_aa_27016) { panic("assertion failed at station_move_wbtest.mbt:216: " + __mbt_aa_27017) } }
+    { let __mbt_aa_27046 = t.find("依赖 账号、连接、仓库缓存、密钥库") is Some(_); let __mbt_aa_27047 : String = "\{mbt_compat::double_to_string(w)}: " + move_all_words(t); if !(__mbt_aa_27046) { panic("assertion failed at station_move_wbtest.mbt:216: " + __mbt_aa_27047) } }
     // (closed: nothing of it moving, failed or stopped)
-    { let __mbt_aa_27018 = !move_said(t, "整理发布清单"); let __mbt_aa_27019 : String = "\{mbt_compat::double_to_string(w)}: " + move_all_words(t); if !(__mbt_aa_27018) { panic("assertion failed at station_move_wbtest.mbt:218: " + __mbt_aa_27019) } }
+    { let __mbt_aa_27048 = !move_said(t, "整理发布清单"); let __mbt_aa_27049 : String = "\{mbt_compat::double_to_string(w)}: " + move_all_words(t); if !(__mbt_aa_27048) { panic("assertion failed at station_move_wbtest.mbt:218: " + __mbt_aa_27049) } }
     let chats = move_at(t, "聊天")
     let count = move_at(t, "2 / 5")
-    { let __mbt_aa_27020 = (count.1 + count.3 / 2.0 - (chats.1 + chats.3 / 2.0)).abs() <= 2.0; let __mbt_aa_27021 : String = "\{mbt_compat::double_to_string(w)}: its count on its first line: \{mbt_compat::double_to_string(count.1)} \{mbt_compat::double_to_string(chats.1)}"; if !(__mbt_aa_27020) { panic("assertion failed at station_move_wbtest.mbt:221: " + __mbt_aa_27021) } }
-    { let __mbt_aa_27022 = count.0 > chats.0 + chats.2; let __mbt_aa_27023 : String = "\{mbt_compat::double_to_string(w)}: its count at its end"; if !(__mbt_aa_27022) { panic("assertion failed at station_move_wbtest.mbt:222: " + __mbt_aa_27023) } }
+    { let __mbt_aa_27050 = (count.1 + count.3 / 2.0 - (chats.1 + chats.3 / 2.0)).abs() <= 2.0; let __mbt_aa_27051 : String = "\{mbt_compat::double_to_string(w)}: its count on its first line: \{mbt_compat::double_to_string(count.1)} \{mbt_compat::double_to_string(chats.1)}"; if !(__mbt_aa_27050) { panic("assertion failed at station_move_wbtest.mbt:221: " + __mbt_aa_27051) } }
+    { let __mbt_aa_27052 = count.0 > chats.0 + chats.2; let __mbt_aa_27053 : String = "\{mbt_compat::double_to_string(w)}: its count at its end"; if !(__mbt_aa_27052) { panic("assertion failed at station_move_wbtest.mbt:222: " + __mbt_aa_27053) } }
     match mbt_compat::arr_iter(t.words()).find_first(fn(x) { x.0.starts_with("依赖 账号") }) {
-      Some(x) => { let __mbt_aa_27024 = x.2 > chats.1 + chats.3 - 1.0; let __mbt_aa_27025 : String = "\{mbt_compat::double_to_string(w)}: what it needs under its name"; if !(__mbt_aa_27024) { panic("assertion failed at station_move_wbtest.mbt:224: " + __mbt_aa_27025) } }
+      Some(x) => { let __mbt_aa_27054 = x.2 > chats.1 + chats.3 - 1.0; let __mbt_aa_27055 : String = "\{mbt_compat::double_to_string(w)}: what it needs under its name"; if !(__mbt_aa_27054) { panic("assertion failed at station_move_wbtest.mbt:224: " + __mbt_aa_27055) } }
       None => halt::saying("\{mbt_compat::double_to_string(w)}: no needs line: " + move_all_words(t), loc="src/sfapp/station_move_wbtest.mbt:225:15-225:72@stillfail")
     }
     // (its action on its first line, after its count)
     let act = move_on(t, "迁移", "聊天")
-    { let __mbt_aa_27026 = act.0 > count.0 + count.2; let __mbt_aa_27027 : String = "\{mbt_compat::double_to_string(w)}: 迁移 after its count"; if !(__mbt_aa_27026) { panic("assertion failed at station_move_wbtest.mbt:229: " + __mbt_aa_27027) } }
+    { let __mbt_aa_27056 = act.0 > count.0 + count.2; let __mbt_aa_27057 : String = "\{mbt_compat::double_to_string(w)}: 迁移 after its count"; if !(__mbt_aa_27056) { panic("assertion failed at station_move_wbtest.mbt:229: " + __mbt_aa_27057) } }
   }
   // every module empty: the card's one line
   let calls : Array[Made] = []
   let t = move_tester(calls, "settings-station-move-empty")
   move_audit(t, "empty")
-  { let __mbt_aa_27028 = move_said(t, "没有要迁移的") && !move_said(t, "账号") && !move_said(t, "全部迁移"); let __mbt_aa_27029 : String = move_all_words(t); if !(__mbt_aa_27028) { panic("assertion failed at station_move_wbtest.mbt:235: " + __mbt_aa_27029) } }
+  { let __mbt_aa_27058 = move_said(t, "没有要迁移的") && !move_said(t, "账号") && !move_said(t, "全部迁移"); let __mbt_aa_27059 : String = move_all_words(t); if !(__mbt_aa_27058) { panic("assertion failed at station_move_wbtest.mbt:235: " + __mbt_aa_27059) } }
 }
 
 ///|
@@ -266,10 +266,10 @@ test "a module with something moving opens by itself: what moves now over it, ea
     let calls : Array[Made] = []
     let t = move_tester(calls, "settings-station-move-chats", w=w, h=h, platform=platform)
     move_audit(t, "\{mbt_compat::double_to_string(w)}")
-    { let __mbt_aa_27030 = move_said(t, "聊天 · 修复登录后首页闪白 · 12 MB / 40 MB"); let __mbt_aa_27031 : String = "\{mbt_compat::double_to_string(w)}: " + move_all_words(t); if !(__mbt_aa_27030) { panic("assertion failed at station_move_wbtest.mbt:245: " + __mbt_aa_27031) } }
+    { let __mbt_aa_27060 = move_said(t, "聊天 · 修复登录后首页闪白 · 12 MB / 40 MB"); let __mbt_aa_27061 : String = "\{mbt_compat::double_to_string(w)}: " + move_all_words(t); if !(__mbt_aa_27060) { panic("assertion failed at station_move_wbtest.mbt:245: " + __mbt_aa_27061) } }
     let now = move_at(t, "聊天 · 修复登录后首页闪白 · 12 MB / 40 MB")
     let stop = move_at(t, "停止")
-    { let __mbt_aa_27032 = (stop.1 + stop.3 / 2.0 - (now.1 + now.3 / 2.0)).abs() <= 2.0; let __mbt_aa_27033 : String = "\{mbt_compat::double_to_string(w)}: 停止 on its line"; if !(__mbt_aa_27032) { panic("assertion failed at station_move_wbtest.mbt:248: " + __mbt_aa_27033) } }
+    { let __mbt_aa_27062 = (stop.1 + stop.3 / 2.0 - (now.1 + now.3 / 2.0)).abs() <= 2.0; let __mbt_aa_27063 : String = "\{mbt_compat::double_to_string(w)}: 停止 on its line"; if !(__mbt_aa_27062) { panic("assertion failed at station_move_wbtest.mbt:248: " + __mbt_aa_27063) } }
     move_scroll(t, 500.0, x=w - 200.0)
     move_audit(t, "\{mbt_compat::double_to_string(w)}")
     let states = [
@@ -284,37 +284,37 @@ test "a module with something moving opens by itself: what moves now over it, ea
       let l = move_at(t, label)
       let at = move_at(t, state)
       // (at the row's end, on its first line)
-      { let __mbt_aa_27034 = at.0 > l.0 + l.2; let __mbt_aa_27035 : String = "\{mbt_compat::double_to_string(w)}: \{state} after \{label}"; if !(__mbt_aa_27034) { panic("assertion failed at station_move_wbtest.mbt:263: " + __mbt_aa_27035) } }
-      { let __mbt_aa_27036 = (at.1 + at.3 / 2.0 - (l.1 + l.3 / 2.0)).abs() <= 2.0; let __mbt_aa_27037 : String = "\{mbt_compat::double_to_string(w)}: \{state} on \{label}'s line: \{mbt_compat::double_to_string(at.1)} \{mbt_compat::double_to_string(l.1)}"; if !(__mbt_aa_27036) { panic("assertion failed at station_move_wbtest.mbt:264: " + __mbt_aa_27037) } }
+      { let __mbt_aa_27064 = at.0 > l.0 + l.2; let __mbt_aa_27065 : String = "\{mbt_compat::double_to_string(w)}: \{state} after \{label}"; if !(__mbt_aa_27064) { panic("assertion failed at station_move_wbtest.mbt:263: " + __mbt_aa_27065) } }
+      { let __mbt_aa_27066 = (at.1 + at.3 / 2.0 - (l.1 + l.3 / 2.0)).abs() <= 2.0; let __mbt_aa_27067 : String = "\{mbt_compat::double_to_string(w)}: \{state} on \{label}'s line: \{mbt_compat::double_to_string(at.1)} \{mbt_compat::double_to_string(l.1)}"; if !(__mbt_aa_27066) { panic("assertion failed at station_move_wbtest.mbt:264: " + __mbt_aa_27067) } }
     }
     // (why, under it)
     for s in [("整理设计稿", "Maple 的磁盘只剩 2.1 GB，这个聊天的文件要 3.4 GB：在 Maple 上腾出空间再试"), ("周报", "它的工作目录在 station 之外（/Volumes/Work）：把目录移进 station 的工作区再迁")] {
       let (_, why) = s
-      { let __mbt_aa_27038 = t.find(why) is Some(_); let __mbt_aa_27039 : String = "\{mbt_compat::double_to_string(w)}: \{why}: " + move_all_words(t); if !(__mbt_aa_27038) { panic("assertion failed at station_move_wbtest.mbt:269: " + __mbt_aa_27039) } }
+      { let __mbt_aa_27068 = t.find(why) is Some(_); let __mbt_aa_27069 : String = "\{mbt_compat::double_to_string(w)}: \{why}: " + move_all_words(t); if !(__mbt_aa_27068) { panic("assertion failed at station_move_wbtest.mbt:269: " + __mbt_aa_27069) } }
     }
-    { let __mbt_aa_27040 = move_said(t, "草稿"); if !(__mbt_aa_27040) { panic("assertion failed at station_move_wbtest.mbt:271: expected true") } }
+    { let __mbt_aa_27070 = move_said(t, "草稿"); if !(__mbt_aa_27070) { panic("assertion failed at station_move_wbtest.mbt:271: expected true") } }
     // (while it runs 停止 is the only action: no 全部迁移, no module's or item's 迁移, 迁回 or 重试, nothing to choose
     // where it goes)
     for x in ["全部迁移", "迁移", "迁回", "重试"] {
-      { let __mbt_aa_27041 = !move_said(t, x); let __mbt_aa_27042 : String = "\{mbt_compat::double_to_string(w)}: \{x} while a turn runs: " + move_all_words(t); if !(__mbt_aa_27041) { panic("assertion failed at station_move_wbtest.mbt:275: " + __mbt_aa_27042) } }
+      { let __mbt_aa_27071 = !move_said(t, x); let __mbt_aa_27072 : String = "\{mbt_compat::double_to_string(w)}: \{x} while a turn runs: " + move_all_words(t); if !(__mbt_aa_27071) { panic("assertion failed at station_move_wbtest.mbt:275: " + __mbt_aa_27072) } }
     }
     // pressed shut, and open again
     // (the station it goes to: no choice while it runs)
     move_scroll(t, -2000.0, x=w - 200.0)
     move_press(t, "迁到")
-    { let __mbt_aa_27043 = !move_said(t, "Cedar · 空闲 2.1 TB"); let __mbt_aa_27044 : String = "\{mbt_compat::double_to_string(w)}: no choice while a turn runs: " + move_all_words(t); if !(__mbt_aa_27043) { panic("assertion failed at station_move_wbtest.mbt:281: " + __mbt_aa_27044) } }
+    { let __mbt_aa_27073 = !move_said(t, "Cedar · 空闲 2.1 TB"); let __mbt_aa_27074 : String = "\{mbt_compat::double_to_string(w)}: no choice while a turn runs: " + move_all_words(t); if !(__mbt_aa_27073) { panic("assertion failed at station_move_wbtest.mbt:281: " + __mbt_aa_27074) } }
     move_scroll(t, 500.0, x=w - 200.0)
     move_press(t, "聊天")
-    { let __mbt_aa_27045 = !move_said(t, "草稿"); let __mbt_aa_27046 : String = "\{mbt_compat::double_to_string(w)}: " + move_all_words(t); if !(__mbt_aa_27045) { panic("assertion failed at station_move_wbtest.mbt:284: " + __mbt_aa_27046) } }
+    { let __mbt_aa_27075 = !move_said(t, "草稿"); let __mbt_aa_27076 : String = "\{mbt_compat::double_to_string(w)}: " + move_all_words(t); if !(__mbt_aa_27075) { panic("assertion failed at station_move_wbtest.mbt:284: " + __mbt_aa_27076) } }
     move_press(t, "聊天")
-    { let __mbt_aa_27047 = move_said(t, "草稿"); let __mbt_aa_27048 : String = "\{mbt_compat::double_to_string(w)}: " + move_all_words(t); if !(__mbt_aa_27047) { panic("assertion failed at station_move_wbtest.mbt:286: " + __mbt_aa_27048) } }
+    { let __mbt_aa_27077 = move_said(t, "草稿"); let __mbt_aa_27078 : String = "\{mbt_compat::double_to_string(w)}: " + move_all_words(t); if !(__mbt_aa_27077) { panic("assertion failed at station_move_wbtest.mbt:286: " + __mbt_aa_27078) } }
     // the turn ended: the actions back, the counts and states as they were
     settings::fixture_move(stage="ended")
     t.draw()
     t.run_for(ui::move_most_ms)
     move_audit(t, "\{mbt_compat::double_to_string(w)} ended")
     for x in ["迁移", "迁回", "重试"] {
-      { let __mbt_aa_27049 = move_said(t, x); let __mbt_aa_27050 : String = "\{mbt_compat::double_to_string(w)}: \{x} once the turn ended: " + move_all_words(t); if !(__mbt_aa_27049) { panic("assertion failed at station_move_wbtest.mbt:293: " + __mbt_aa_27050) } }
+      { let __mbt_aa_27079 = move_said(t, x); let __mbt_aa_27080 : String = "\{mbt_compat::double_to_string(w)}: \{x} once the turn ended: " + move_all_words(t); if !(__mbt_aa_27079) { panic("assertion failed at station_move_wbtest.mbt:293: " + __mbt_aa_27080) } }
     }
   }
 }
@@ -333,24 +333,24 @@ test "each item's own action at its row's end, after where it stands: 迁移 her
     for s in [("整理发布清单", "迁回"), ("整理设计稿", "重试"), ("草稿", "迁移")] {
       let (label, act) = s
       let a = move_on(t, act, label)
-      { let __mbt_aa_27051 = (end(a) - chats).abs() <= 2.0; let __mbt_aa_27052 : String = "\{mbt_compat::double_to_string(w)}: \{act} at \{label}'s end: \{mbt_compat::double_to_string(end(a))}, 无法迁移 \{mbt_compat::double_to_string(chats)}"; if !(__mbt_aa_27051) { panic("assertion failed at station_move_wbtest.mbt:312: " + __mbt_aa_27052) } }
+      { let __mbt_aa_27081 = (end(a) - chats).abs() <= 2.0; let __mbt_aa_27082 : String = "\{mbt_compat::double_to_string(w)}: \{act} at \{label}'s end: \{mbt_compat::double_to_string(end(a))}, 无法迁移 \{mbt_compat::double_to_string(chats)}"; if !(__mbt_aa_27081) { panic("assertion failed at station_move_wbtest.mbt:312: " + __mbt_aa_27082) } }
     }
     // (a label never cut short beside where it stands: that goes under it where both have not the room)
     for label in ["发版前跑一遍回归", "周会纪要：本周发布前要逐项确认的事情和每一项的负责人"] {
       let l = move_at(t, label)
-      { let __mbt_aa_27053 = l.2 >= 100.0; let __mbt_aa_27054 : String = "\{mbt_compat::double_to_string(w)}: \{label} drawn whole: \{mbt_compat::double_to_string(l.2)} wide"; if !(__mbt_aa_27053) { panic("assertion failed at station_move_wbtest.mbt:317: " + __mbt_aa_27054) } }
+      { let __mbt_aa_27083 = l.2 >= 100.0; let __mbt_aa_27084 : String = "\{mbt_compat::double_to_string(w)}: \{label} drawn whole: \{mbt_compat::double_to_string(l.2)} wide"; if !(__mbt_aa_27083) { panic("assertion failed at station_move_wbtest.mbt:317: " + __mbt_aa_27084) } }
     }
-    { let __mbt_aa_27055 = mbt_compat::arr_iter(move_seen(t)).all(fn(x) { !x.0.ends_with("…") }); let __mbt_aa_27056 : String = "\{mbt_compat::double_to_string(w)}: " + move_all_words(t); if !(__mbt_aa_27055) { panic("assertion failed at station_move_wbtest.mbt:319: " + __mbt_aa_27056) } }
+    { let __mbt_aa_27085 = mbt_compat::arr_iter(move_seen(t)).all(fn(x) { !x.0.ends_with("…") }); let __mbt_aa_27086 : String = "\{mbt_compat::double_to_string(w)}: " + move_all_words(t); if !(__mbt_aa_27085) { panic("assertion failed at station_move_wbtest.mbt:319: " + __mbt_aa_27086) } }
     // (where it stands, then its action)
-    { let __mbt_aa_27057 = move_on(t, "迁回", "整理发布清单").0 > move_on(t, "已迁移", "整理发布清单").0; let __mbt_aa_27058 : String = "\{mbt_compat::double_to_string(w)}: 已迁移 then 迁回"; if !(__mbt_aa_27057) { panic("assertion failed at station_move_wbtest.mbt:321: " + __mbt_aa_27058) } }
-    { let __mbt_aa_27059 = move_on(t, "重试", "整理设计稿").0 > move_on(t, "失败", "整理设计稿").0; let __mbt_aa_27060 : String = "\{mbt_compat::double_to_string(w)}: 失败 then 重试"; if !(__mbt_aa_27059) { panic("assertion failed at station_move_wbtest.mbt:322: " + __mbt_aa_27060) } }
+    { let __mbt_aa_27087 = move_on(t, "迁回", "整理发布清单").0 > move_on(t, "已迁移", "整理发布清单").0; let __mbt_aa_27088 : String = "\{mbt_compat::double_to_string(w)}: 已迁移 then 迁回"; if !(__mbt_aa_27087) { panic("assertion failed at station_move_wbtest.mbt:321: " + __mbt_aa_27088) } }
+    { let __mbt_aa_27089 = move_on(t, "重试", "整理设计稿").0 > move_on(t, "失败", "整理设计稿").0; let __mbt_aa_27090 : String = "\{mbt_compat::double_to_string(w)}: 失败 then 重试"; if !(__mbt_aa_27089) { panic("assertion failed at station_move_wbtest.mbt:322: " + __mbt_aa_27090) } }
     // (its action on its label's line where where it stands went under it, never across the middle of both)
     move_on(t, "迁回", "周会纪要：本周发布前要逐项确认的事情和每一项的负责人") |> ignore
     // (none where it is stopped or cannot move)
     for label in ["发版前跑一遍回归", "周报"] {
       let l = move_at(t, label)
       let mid = l.1 + l.3 / 2.0
-      { let __mbt_aa_27061 = !mbt_compat::arr_iter(move_seen(t)).any(fn(x) { (x.0 == "迁移" || x.0 == "迁回" || x.0 == "重试") && (x.2 + x.4 / 2.0 - mid).abs() <= 2.0 }); let __mbt_aa_27062 : String = "\{mbt_compat::double_to_string(w)}: no action on \{label}: " + move_all_words(t); if !(__mbt_aa_27061) { panic("assertion failed at station_move_wbtest.mbt:329: " + __mbt_aa_27062) } }
+      { let __mbt_aa_27091 = !mbt_compat::arr_iter(move_seen(t)).any(fn(x) { (x.0 == "迁移" || x.0 == "迁回" || x.0 == "重试") && (x.2 + x.4 / 2.0 - mid).abs() <= 2.0 }); let __mbt_aa_27092 : String = "\{mbt_compat::double_to_string(w)}: no action on \{label}: " + move_all_words(t); if !(__mbt_aa_27091) { panic("assertion failed at station_move_wbtest.mbt:329: " + __mbt_aa_27092) } }
     }
   }
 }
@@ -366,24 +366,24 @@ test "迁移, 迁回 and 重试 pressed: the core called with the station, where
     let p = Some(a.1)
     (a.0, settings::text(p, "station"), settings::text(p, if a.0 == "move.back" { "from" } else { "to" }), settings::text(p, "module"), settings::text(p, "item"), settings::flag(p, "all"))
   })
-  { let __mbt_aa_27063 = asked; let __mbt_aa_27064 = [("move.start", "ws1/st1", "st2", "accounts", "", true), ("move.back", "ws1/st1", "st2", "vault", "", false)]; if !(__mbt_aa_27063 == __mbt_aa_27064) { panic("assert_eq failed at station_move_wbtest.mbt:348") } }
+  { let __mbt_aa_27093 = asked; let __mbt_aa_27094 = [("move.start", "ws1/st1", "st2", "accounts", "", true), ("move.back", "ws1/st1", "st2", "vault", "", false)]; if !(__mbt_aa_27093 == __mbt_aa_27094) { panic("assert_eq failed at station_move_wbtest.mbt:348") } }
   // an item's own, at its row's end
   move_scroll(t, 500.0)
   move_audit(t, "")
   move_press_on(t, "迁移", "草稿")
   let p = Some(move_calls(calls, "move.start")[1])
-  { let __mbt_aa_27065 = (settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::flag(p, "withNeeds")); let __mbt_aa_27066 = ("st2", "chats", "k7", true); if !(__mbt_aa_27065 == __mbt_aa_27066) { panic("assert_eq failed at station_move_wbtest.mbt:354") } }
+  { let __mbt_aa_27095 = (settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::flag(p, "withNeeds")); let __mbt_aa_27096 = ("st2", "chats", "k7", true); if !(__mbt_aa_27095 == __mbt_aa_27096) { panic("assert_eq failed at station_move_wbtest.mbt:354") } }
   move_press_on(t, "重试", "整理设计稿")
   let p = Some(move_calls(calls, "move.start")[2])
-  { let __mbt_aa_27067 = (settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::flag(p, "withNeeds")); let __mbt_aa_27068 = ("st2", "chats", "k5", true); if !(__mbt_aa_27067 == __mbt_aa_27068) { panic("assert_eq failed at station_move_wbtest.mbt:357") } }
+  { let __mbt_aa_27097 = (settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::flag(p, "withNeeds")); let __mbt_aa_27098 = ("st2", "chats", "k5", true); if !(__mbt_aa_27097 == __mbt_aa_27098) { panic("assert_eq failed at station_move_wbtest.mbt:357") } }
   move_press_on(t, "迁回", "整理发布清单")
   let p = Some(move_calls(calls, "move.back")[1])
-  { let __mbt_aa_27069 = (settings::text(p, "from"), settings::text(p, "module"), settings::text(p, "item")); let __mbt_aa_27070 = ("st2", "chats", "k1"); if !(__mbt_aa_27069 == __mbt_aa_27070) { panic("assert_eq failed at station_move_wbtest.mbt:360") } }
+  { let __mbt_aa_27099 = (settings::text(p, "from"), settings::text(p, "module"), settings::text(p, "item")); let __mbt_aa_27100 = ("st2", "chats", "k1"); if !(__mbt_aa_27099 == __mbt_aa_27100) { panic("assert_eq failed at station_move_wbtest.mbt:360") } }
   // (pressing a row's name starts nothing)
   let moves = fn() { move_calls(calls, "move.start").length() + move_calls(calls, "move.back").length() }
   let before = moves()
   move_press(t, "周会纪要：本周发布前要逐项确认的事情和每一项的负责人")
-  { let __mbt_aa_27071 = moves(); let __mbt_aa_27072 = before; if !(__mbt_aa_27071 == __mbt_aa_27072) { panic("assert_eq failed at station_move_wbtest.mbt:365") } }
+  { let __mbt_aa_27101 = moves(); let __mbt_aa_27102 = before; if !(__mbt_aa_27101 == __mbt_aa_27102) { panic("assert_eq failed at station_move_wbtest.mbt:365") } }
 }
 
 ///|
@@ -401,8 +401,8 @@ test "a move refused (moving off where it goes): its words on the row pressed, n
     Some(_) => ()
     Option::None => halt::saying("not said: " + move_all_words(t), loc="src/sfapp/station_move_wbtest.mbt:381:13-381:59@stillfail")
   }
-  { let __mbt_aa_27073 = move_at(t, "草稿").1 < move_at(t, why).1; let __mbt_aa_27074 : String = "under the row pressed"; if !(__mbt_aa_27073) { panic("assertion failed at station_move_wbtest.mbt:383: " + __mbt_aa_27074) } }
-  { let __mbt_aa_27075 = !move_said(t, "确定"); let __mbt_aa_27076 : String = "no dialog: " + move_all_words(t); if !(__mbt_aa_27075) { panic("assertion failed at station_move_wbtest.mbt:384: " + __mbt_aa_27076) } }
+  { let __mbt_aa_27103 = move_at(t, "草稿").1 < move_at(t, why).1; let __mbt_aa_27104 : String = "under the row pressed"; if !(__mbt_aa_27103) { panic("assertion failed at station_move_wbtest.mbt:383: " + __mbt_aa_27104) } }
+  { let __mbt_aa_27105 = !move_said(t, "确定"); let __mbt_aa_27106 : String = "no dialog: " + move_all_words(t); if !(__mbt_aa_27105) { panic("assertion failed at station_move_wbtest.mbt:384: " + __mbt_aa_27106) } }
 }
 
 ///|
@@ -412,24 +412,24 @@ test "全部迁移 at the first card's end, asked once naming the station and ho
   move_press(t, "全部迁移")
   move_audit(t, "")
   // (how many, and on the same line how many cannot move)
-  { let __mbt_aa_27077 = move_said(t, "全部迁移") && move_said(t, "Maple") && move_said(t, "9 项 · 1 项无法迁移"); let __mbt_aa_27078 : String = move_all_words(t); if !(__mbt_aa_27077) { panic("assertion failed at station_move_wbtest.mbt:394: " + __mbt_aa_27078) } }
+  { let __mbt_aa_27107 = move_said(t, "全部迁移") && move_said(t, "Maple") && move_said(t, "9 项 · 1 项无法迁移"); let __mbt_aa_27108 : String = move_all_words(t); if !(__mbt_aa_27107) { panic("assertion failed at station_move_wbtest.mbt:394: " + __mbt_aa_27108) } }
   move_pick(t, "全部迁移")
   let asked = move_calls(calls, "move.start")
-  { let __mbt_aa_27079 = asked.length(); let __mbt_aa_27080 = 1; if !(__mbt_aa_27079 == __mbt_aa_27080) { panic("assert_eq failed at station_move_wbtest.mbt:397") } }
-  { let __mbt_aa_27081 = (settings::text(Some(asked[0]), "station"), settings::text(Some(asked[0]), "to"), settings::flag(Some(asked[0]), "all")); let __mbt_aa_27082 = ("ws1/st1", "st2", true); if !(__mbt_aa_27081 == __mbt_aa_27082) { panic("assert_eq failed at station_move_wbtest.mbt:398") } }
+  { let __mbt_aa_27109 = asked.length(); let __mbt_aa_27110 = 1; if !(__mbt_aa_27109 == __mbt_aa_27110) { panic("assert_eq failed at station_move_wbtest.mbt:397") } }
+  { let __mbt_aa_27111 = (settings::text(Some(asked[0]), "station"), settings::text(Some(asked[0]), "to"), settings::flag(Some(asked[0]), "all")); let __mbt_aa_27112 = ("ws1/st1", "st2", true); if !(__mbt_aa_27111 == __mbt_aa_27112) { panic("assert_eq failed at station_move_wbtest.mbt:398") } }
   // (its ⋯: 全部迁回 alone; choosing it steps into confirm inside the menu with a back button)
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27083 = move_said(t, "全部迁回"); let __mbt_aa_27084 : String = move_all_words(t); if !(__mbt_aa_27083) { panic("assertion failed at station_move_wbtest.mbt:402: " + __mbt_aa_27084) } }
+  { let __mbt_aa_27113 = move_said(t, "全部迁回"); let __mbt_aa_27114 : String = move_all_words(t); if !(__mbt_aa_27113) { panic("assertion failed at station_move_wbtest.mbt:402: " + __mbt_aa_27114) } }
   t.click(.MenuItem, label="全部迁回")
   t.run_for(ui::move_most_ms)
   move_audit(t, "all-back")
-  { let __mbt_aa_27085 = move_said(t, "返回") && move_said(t, "Maple") && move_said(t, "Willow"); let __mbt_aa_27086 : String = move_all_words(t); if !(__mbt_aa_27085) { panic("assertion failed at station_move_wbtest.mbt:406: " + __mbt_aa_27086) } }
+  { let __mbt_aa_27115 = move_said(t, "返回") && move_said(t, "Maple") && move_said(t, "Willow"); let __mbt_aa_27116 : String = move_all_words(t); if !(__mbt_aa_27115) { panic("assertion failed at station_move_wbtest.mbt:406: " + __mbt_aa_27116) } }
   // (the fixture's mode puts it up too: what the sweeps see)
   let calls : Array[Made] = []
   let t = move_tester(calls, "settings-station-move-all")
   move_audit(t, "")
-  { let __mbt_aa_27087 = move_said(t, "全部迁移") && move_said(t, "Maple") && move_said(t, "9 项 · 1 项无法迁移"); let __mbt_aa_27088 : String = move_all_words(t); if !(__mbt_aa_27087) { panic("assertion failed at station_move_wbtest.mbt:411: " + __mbt_aa_27088) } }
+  { let __mbt_aa_27117 = move_said(t, "全部迁移") && move_said(t, "Maple") && move_said(t, "9 项 · 1 项无法迁移"); let __mbt_aa_27118 : String = move_all_words(t); if !(__mbt_aa_27117) { panic("assertion failed at station_move_wbtest.mbt:411: " + __mbt_aa_27118) } }
   // all of it there: 移出 workspace, asked as the station's ⋯ asks it
   let calls : Array[Made] = []
   let t = move_tester(calls, "settings-station-move")
@@ -437,9 +437,9 @@ test "全部迁移 at the first card's end, asked once naming the station and ho
   t.draw()
   t.run_for(ui::move_most_ms)
   move_audit(t, "done")
-  { let __mbt_aa_27089 = !move_said(t, "全部迁移") && move_said(t, "移出 workspace"); let __mbt_aa_27090 : String = move_all_words(t); if !(__mbt_aa_27089) { panic("assertion failed at station_move_wbtest.mbt:419: " + __mbt_aa_27090) } }
+  { let __mbt_aa_27119 = !move_said(t, "全部迁移") && move_said(t, "移出 workspace"); let __mbt_aa_27120 : String = move_all_words(t); if !(__mbt_aa_27119) { panic("assertion failed at station_move_wbtest.mbt:419: " + __mbt_aa_27120) } }
   move_press(t, "移出 workspace")
-  { let __mbt_aa_27091 = move_said(t, "移除 Station") && move_said(t, "Willow"); let __mbt_aa_27092 : String = move_all_words(t); if !(__mbt_aa_27091) { panic("assertion failed at station_move_wbtest.mbt:421: " + __mbt_aa_27092) } }
+  { let __mbt_aa_27121 = move_said(t, "移除 Station") && move_said(t, "Willow"); let __mbt_aa_27122 : String = move_all_words(t); if !(__mbt_aa_27121) { panic("assertion failed at station_move_wbtest.mbt:421: " + __mbt_aa_27122) } }
 }
 
 ///|
@@ -449,10 +449,10 @@ test "停止 at the end of what moves now: the core asked once, 正在停止… 
   move_press(t, "停止")
   t.run_for(ui::move_most_ms)
   move_audit(t, "")
-  { let __mbt_aa_27093 = mbt_compat::arr_map(move_calls(calls, "move.stop"), fn(p) { settings::text(Some(p), "station") }); let __mbt_aa_27094 = ["ws1/st1"]; if !(__mbt_aa_27093 == __mbt_aa_27094) { panic("assert_eq failed at station_move_wbtest.mbt:431") } }
-  { let __mbt_aa_27095 = move_said(t, "正在停止…") && !move_said(t, "停止"); let __mbt_aa_27096 : String = move_all_words(t); if !(__mbt_aa_27095) { panic("assertion failed at station_move_wbtest.mbt:432: " + __mbt_aa_27096) } }
+  { let __mbt_aa_27123 = mbt_compat::arr_map(move_calls(calls, "move.stop"), fn(p) { settings::text(Some(p), "station") }); let __mbt_aa_27124 = ["ws1/st1"]; if !(__mbt_aa_27123 == __mbt_aa_27124) { panic("assert_eq failed at station_move_wbtest.mbt:431") } }
+  { let __mbt_aa_27125 = move_said(t, "正在停止…") && !move_said(t, "停止"); let __mbt_aa_27126 : String = move_all_words(t); if !(__mbt_aa_27125) { panic("assertion failed at station_move_wbtest.mbt:432: " + __mbt_aa_27126) } }
   move_press(t, "正在停止…")
-  { let __mbt_aa_27097 = move_calls(calls, "move.stop").length(); let __mbt_aa_27098 = 1; if !(__mbt_aa_27097 == __mbt_aa_27098) { panic("assert_eq failed at station_move_wbtest.mbt:434") } }
+  { let __mbt_aa_27127 = move_calls(calls, "move.stop").length(); let __mbt_aa_27128 = 1; if !(__mbt_aa_27127 == __mbt_aa_27128) { panic("assert_eq failed at station_move_wbtest.mbt:434") } }
 }
 
 ///|
@@ -460,16 +460,16 @@ test "its station's page shows one row of it only while a move runs, something i
   let calls : Array[Made] = []
   let t = move_tester(calls, "settings-station-move-section")
   move_audit(t, "")
-  { let __mbt_aa_27099 = move_said(t, "迁移到 Maple") && move_said(t, "7 / 18"); let __mbt_aa_27100 : String = move_all_words(t); if !(__mbt_aa_27099) { panic("assertion failed at station_move_wbtest.mbt:442: " + __mbt_aa_27100) } }
-  { let __mbt_aa_27101 = t.find("1 项失败 · 1 项已停 · 迁移中 · 聊天「修复登录后首页闪白」") is Some(_); let __mbt_aa_27102 : String = move_all_words(t); if !(__mbt_aa_27101) { panic("assertion failed at station_move_wbtest.mbt:443: " + __mbt_aa_27102) } }
-  { let __mbt_aa_27103 = move_at(t, "迁移到 Maple").1 < move_at(t, "概览").1; let __mbt_aa_27104 : String = "under its head, over its parts"; if !(__mbt_aa_27103) { panic("assertion failed at station_move_wbtest.mbt:444: " + __mbt_aa_27104) } }
+  { let __mbt_aa_27129 = move_said(t, "迁移到 Maple") && move_said(t, "7 / 18"); let __mbt_aa_27130 : String = move_all_words(t); if !(__mbt_aa_27129) { panic("assertion failed at station_move_wbtest.mbt:442: " + __mbt_aa_27130) } }
+  { let __mbt_aa_27131 = t.find("1 项失败 · 1 项已停 · 迁移中 · 聊天「修复登录后首页闪白」") is Some(_); let __mbt_aa_27132 : String = move_all_words(t); if !(__mbt_aa_27131) { panic("assertion failed at station_move_wbtest.mbt:443: " + __mbt_aa_27132) } }
+  { let __mbt_aa_27133 = move_at(t, "迁移到 Maple").1 < move_at(t, "概览").1; let __mbt_aa_27134 : String = "under its head, over its parts"; if !(__mbt_aa_27133) { panic("assertion failed at station_move_wbtest.mbt:444: " + __mbt_aa_27134) } }
   // (one row: no module of it named on the station's page)
-  { let __mbt_aa_27105 = !move_said(t, "账号") && !move_said(t, "仓库缓存"); let __mbt_aa_27106 : String = move_all_words(t); if !(__mbt_aa_27105) { panic("assertion failed at station_move_wbtest.mbt:446: " + __mbt_aa_27106) } }
+  { let __mbt_aa_27135 = !move_said(t, "账号") && !move_said(t, "仓库缓存"); let __mbt_aa_27136 : String = move_all_words(t); if !(__mbt_aa_27135) { panic("assertion failed at station_move_wbtest.mbt:446: " + __mbt_aa_27136) } }
   let count = move_at(t, "7 / 18")
   let title = move_at(t, "迁移到 Maple")
-  { let __mbt_aa_27107 = (count.1 + count.3 / 2.0 - (title.1 + title.3 / 2.0)).abs() <= 2.0; let __mbt_aa_27108 : String = "its count on its first line"; if !(__mbt_aa_27107) { panic("assertion failed at station_move_wbtest.mbt:449: " + __mbt_aa_27108) } }
+  { let __mbt_aa_27137 = (count.1 + count.3 / 2.0 - (title.1 + title.3 / 2.0)).abs() <= 2.0; let __mbt_aa_27138 : String = "its count on its first line"; if !(__mbt_aa_27137) { panic("assertion failed at station_move_wbtest.mbt:449: " + __mbt_aa_27138) } }
   move_press(t, "迁移到 Maple")
-  { let __mbt_aa_27109 = move_said(t, "迁到"); let __mbt_aa_27110 : String = move_all_words(t); if !(__mbt_aa_27109) { panic("assertion failed at station_move_wbtest.mbt:451: " + __mbt_aa_27110) } }
+  { let __mbt_aa_27139 = move_said(t, "迁到"); let __mbt_aa_27140 : String = move_all_words(t); if !(__mbt_aa_27139) { panic("assertion failed at station_move_wbtest.mbt:451: " + __mbt_aa_27140) } }
   // (all of it here: none, the switch on or off)
   for stage in [(true, ""), (false, "")] {
     let calls : Array[Made] = []
@@ -477,7 +477,7 @@ test "its station's page shows one row of it only while a move runs, something i
     settings::fixture_move(offered=stage.0, stage=stage.1)
     t.draw()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27111 = !move_said(t, "迁移") && !move_said(t, "迁移到 Maple"); let __mbt_aa_27112 : String = move_all_words(t); if !(__mbt_aa_27111) { panic("assertion failed at station_move_wbtest.mbt:459: " + __mbt_aa_27112) } }
+    { let __mbt_aa_27141 = !move_said(t, "迁移") && !move_said(t, "迁移到 Maple"); let __mbt_aa_27142 : String = move_all_words(t); if !(__mbt_aa_27141) { panic("assertion failed at station_move_wbtest.mbt:459: " + __mbt_aa_27142) } }
   }
   // (something there alone, nothing moving, stopped or failed: none, the switch on or off; reached by its ⋯)
   for offered in [true, false] {
@@ -486,7 +486,7 @@ test "its station's page shows one row of it only while a move runs, something i
     settings::fixture_move(offered=offered, stage="half")
     t.draw()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27113 = !move_said(t, "迁移") && !move_said(t, "迁移到 Maple"); let __mbt_aa_27114 : String = move_all_words(t); if !(__mbt_aa_27113) { panic("assertion failed at station_move_wbtest.mbt:468: " + __mbt_aa_27114) } }
+    { let __mbt_aa_27143 = !move_said(t, "迁移") && !move_said(t, "迁移到 Maple"); let __mbt_aa_27144 : String = move_all_words(t); if !(__mbt_aa_27143) { panic("assertion failed at station_move_wbtest.mbt:468: " + __mbt_aa_27144) } }
   }
   // (a turn that left something stopped and something failed, the switch off: shown all the same)
   let calls : Array[Made] = []
@@ -494,7 +494,7 @@ test "its station's page shows one row of it only while a move runs, something i
   settings::fixture_move(offered=false, stage="ended")
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27115 = move_said(t, "迁移到 Maple") && t.find("1 项失败 · 1 项已停") is Some(_); let __mbt_aa_27116 : String = move_all_words(t); if !(__mbt_aa_27115) { panic("assertion failed at station_move_wbtest.mbt:476: " + __mbt_aa_27116) } }
+  { let __mbt_aa_27145 = move_said(t, "迁移到 Maple") && t.find("1 项失败 · 1 项已停") is Some(_); let __mbt_aa_27146 : String = move_all_words(t); if !(__mbt_aa_27145) { panic("assertion failed at station_move_wbtest.mbt:476: " + __mbt_aa_27146) } }
 }
 
 ///|
@@ -506,16 +506,16 @@ test "an item's state takes a line more under its label where it has not the roo
   move_audit(t, "en 1.3, scrolled")
   let words = t.words()
   // (none of it cut short, and all of it there: what it waits for, its name whole, on the line its words end on)
-  { let __mbt_aa_27117 = !mbt_compat::arr_iter(words).any(fn(x) { x.0.starts_with("Stopped") && x.0.ends_with("…") }); let __mbt_aa_27118 : String = move_all_words(t); if !(__mbt_aa_27117) { panic("assertion failed at station_move_wbtest.mbt:488: " + __mbt_aa_27118) } }
-  { let __mbt_aa_27119 = mbt_compat::arr_iter(words).any(fn(x) { x.0.starts_with("Stopped") }); let __mbt_aa_27120 : String = move_all_words(t); if !(__mbt_aa_27119) { panic("assertion failed at station_move_wbtest.mbt:489: " + __mbt_aa_27120) } }
-  { let __mbt_aa_27121 = mbt_compat::arr_iter(words).any(fn(x) { x.0.ends_with("星火”") }); let __mbt_aa_27122 : String = move_all_words(t); if !(__mbt_aa_27121) { panic("assertion failed at station_move_wbtest.mbt:490: " + __mbt_aa_27122) } }
+  { let __mbt_aa_27147 = !mbt_compat::arr_iter(words).any(fn(x) { x.0.starts_with("Stopped") && x.0.ends_with("…") }); let __mbt_aa_27148 : String = move_all_words(t); if !(__mbt_aa_27147) { panic("assertion failed at station_move_wbtest.mbt:488: " + __mbt_aa_27148) } }
+  { let __mbt_aa_27149 = mbt_compat::arr_iter(words).any(fn(x) { x.0.starts_with("Stopped") }); let __mbt_aa_27150 : String = move_all_words(t); if !(__mbt_aa_27149) { panic("assertion failed at station_move_wbtest.mbt:489: " + __mbt_aa_27150) } }
+  { let __mbt_aa_27151 = mbt_compat::arr_iter(words).any(fn(x) { x.0.ends_with("星火”") }); let __mbt_aa_27152 : String = move_all_words(t); if !(__mbt_aa_27151) { panic("assertion failed at station_move_wbtest.mbt:490: " + __mbt_aa_27152) } }
   // (under its label, which is whole)
   let label = move_at(t, "发版前跑一遍回归")
   let stopped = match mbt_compat::arr_iter(words).find_first(fn(x) { x.0.starts_with("Stopped") }) {
     Some(x) => x
     None => halt::saying("no Stopped: " + move_all_words(t), loc="src/sfapp/station_move_wbtest.mbt:495:13-495:61@stillfail")
   }
-  { let __mbt_aa_27123 = stopped.2 > label.1; let __mbt_aa_27124 : String = "under its label: \{mbt_compat::double_to_string(stopped.2)} \{mbt_compat::double_to_string(label.1)}"; if !(__mbt_aa_27123) { panic("assertion failed at station_move_wbtest.mbt:497: " + __mbt_aa_27124) } }
+  { let __mbt_aa_27153 = stopped.2 > label.1; let __mbt_aa_27154 : String = "under its label: \{mbt_compat::double_to_string(stopped.2)} \{mbt_compat::double_to_string(label.1)}"; if !(__mbt_aa_27153) { panic("assertion failed at station_move_wbtest.mbt:497: " + __mbt_aa_27154) } }
 }
 
 ///|
@@ -524,11 +524,11 @@ test "in English the modules and what they need are said in English, from the ta
   let t = screen_in("settings-station-move", ("phone", 390.0, 844.0, 2, ""), "en", loc="src/sfapp/station_move_wbtest.mbt:503:11-503:83@stillfail")
   move_audit(t, "en")
   for x in ["Accounts", "Vault", "Station settings", "Repository cache"] {
-    { let __mbt_aa_27125 = move_said(t, x); let __mbt_aa_27126 : String = "\{x}: " + move_all_words(t); if !(__mbt_aa_27125) { panic("assertion failed at station_move_wbtest.mbt:506: " + __mbt_aa_27126) } }
+    { let __mbt_aa_27155 = move_said(t, x); let __mbt_aa_27156 : String = "\{x}: " + move_all_words(t); if !(__mbt_aa_27155) { panic("assertion failed at station_move_wbtest.mbt:506: " + __mbt_aa_27156) } }
   }
   move_scroll(t, 300.0)
-  { let __mbt_aa_27127 = t.find("Needs accounts, connects, the repository cache, the vault") is Some(_); let __mbt_aa_27128 : String = move_all_words(t); if !(__mbt_aa_27127) { panic("assertion failed at station_move_wbtest.mbt:509: " + __mbt_aa_27128) } }
-  { let __mbt_aa_27129 = mbt_compat::arr_iter(t.words()).all(fn(x) { !x.0.contains("依赖") && x.0 != "聊天" && x.0 != "账号" }); let __mbt_aa_27130 : String = move_all_words(t); if !(__mbt_aa_27129) { panic("assertion failed at station_move_wbtest.mbt:510: " + __mbt_aa_27130) } }
+  { let __mbt_aa_27157 = t.find("Needs accounts, connects, the repository cache, the vault") is Some(_); let __mbt_aa_27158 : String = move_all_words(t); if !(__mbt_aa_27157) { panic("assertion failed at station_move_wbtest.mbt:509: " + __mbt_aa_27158) } }
+  { let __mbt_aa_27159 = mbt_compat::arr_iter(t.words()).all(fn(x) { !x.0.contains("依赖") && x.0 != "聊天" && x.0 != "账号" }); let __mbt_aa_27160 : String = move_all_words(t); if !(__mbt_aa_27159) { panic("assertion failed at station_move_wbtest.mbt:510: " + __mbt_aa_27160) } }
 }
 
 ///|
@@ -540,8 +540,8 @@ test "a chat's menu: 迁移到另一台 station to the workspace's owners and ad
   let (x, y) = mbt_compat::opt_unwrap(t.find("整理发布清单"))
   t.right_click(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27131 = t.find("重命名") is Some(_); let __mbt_aa_27132 : String = move_all_words(t); if !(__mbt_aa_27131) { panic("assertion failed at station_move_wbtest.mbt:522: " + __mbt_aa_27132) } }
-  { let __mbt_aa_27133 = !move_said(t, "迁移到另一台 station"); let __mbt_aa_27134 : String = move_all_words(t); if !(__mbt_aa_27133) { panic("assertion failed at station_move_wbtest.mbt:523: " + __mbt_aa_27134) } }
+  { let __mbt_aa_27161 = t.find("重命名") is Some(_); let __mbt_aa_27162 : String = move_all_words(t); if !(__mbt_aa_27161) { panic("assertion failed at station_move_wbtest.mbt:522: " + __mbt_aa_27162) } }
+  { let __mbt_aa_27163 = !move_said(t, "迁移到另一台 station"); let __mbt_aa_27164 : String = move_all_words(t); if !(__mbt_aa_27163) { panic("assertion failed at station_move_wbtest.mbt:523: " + __mbt_aa_27164) } }
   // an owner
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="home-move")
@@ -552,14 +552,14 @@ test "a chat's menu: 迁移到另一台 station to the workspace's owners and ad
   move_pick(t, "迁移到另一台 station")
   move_audit(t, "picked among")
   // (each with its room; one it may not go to faint, why under it)
-  { let __mbt_aa_27135 = move_said(t, "Cedar") && move_said(t, "Maple") && move_said(t, "Birch"); let __mbt_aa_27136 : String = move_all_words(t); if !(__mbt_aa_27135) { panic("assertion failed at station_move_wbtest.mbt:534: " + __mbt_aa_27136) } }
-  { let __mbt_aa_27137 = move_said(t, "离线：它上线后可选"); let __mbt_aa_27138 : String = move_all_words(t); if !(__mbt_aa_27137) { panic("assertion failed at station_move_wbtest.mbt:535: " + __mbt_aa_27138) } }
-  { let __mbt_aa_27139 = move_calls(calls, "move.start").length(); let __mbt_aa_27140 = 0; if !(__mbt_aa_27139 == __mbt_aa_27140) { panic("assert_eq failed at station_move_wbtest.mbt:536") } }
+  { let __mbt_aa_27165 = move_said(t, "Cedar") && move_said(t, "Maple") && move_said(t, "Birch"); let __mbt_aa_27166 : String = move_all_words(t); if !(__mbt_aa_27165) { panic("assertion failed at station_move_wbtest.mbt:534: " + __mbt_aa_27166) } }
+  { let __mbt_aa_27167 = move_said(t, "离线：它上线后可选"); let __mbt_aa_27168 : String = move_all_words(t); if !(__mbt_aa_27167) { panic("assertion failed at station_move_wbtest.mbt:535: " + __mbt_aa_27168) } }
+  { let __mbt_aa_27169 = move_calls(calls, "move.start").length(); let __mbt_aa_27170 = 0; if !(__mbt_aa_27169 == __mbt_aa_27170) { panic("assert_eq failed at station_move_wbtest.mbt:536") } }
   move_press(t, "Cedar")
   let asked = move_calls(calls, "move.start")
-  { let __mbt_aa_27141 = asked.length(); let __mbt_aa_27142 = 1; if !(__mbt_aa_27141 == __mbt_aa_27142) { panic("assert_eq failed at station_move_wbtest.mbt:539") } }
+  { let __mbt_aa_27171 = asked.length(); let __mbt_aa_27172 = 1; if !(__mbt_aa_27171 == __mbt_aa_27172) { panic("assert_eq failed at station_move_wbtest.mbt:539") } }
   let p = Some(asked[0])
-  { let __mbt_aa_27143 = (settings::text(p, "station"), settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::flag(p, "withNeeds")); let __mbt_aa_27144 = ("ws1/st1", "st3", "chats", "s-c1", true); if !(__mbt_aa_27143 == __mbt_aa_27144) { panic("assert_eq failed at station_move_wbtest.mbt:541") } }
+  { let __mbt_aa_27173 = (settings::text(p, "station"), settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::flag(p, "withNeeds")); let __mbt_aa_27174 = ("ws1/st1", "st3", "chats", "s-c1", true); if !(__mbt_aa_27173 == __mbt_aa_27174) { panic("assert_eq failed at station_move_wbtest.mbt:541") } }
 }
 
 ///|
@@ -570,14 +570,14 @@ test "a chat going to another station: its bar says where, its composer shut say
     t.draw()
     t.run_for(ui::move_most_ms)
     let at = "\{mbt_compat::double_to_string(w)}"
-    { let __mbt_aa_27145 = t.find("正在迁移到「Cedar」，迁完前暂不能发送") is Some(_); let __mbt_aa_27146 : String = at + ": " + move_all_words(t); if !(__mbt_aa_27145) { panic("assertion failed at station_move_wbtest.mbt:555: " + __mbt_aa_27146) } }
-    { let __mbt_aa_27147 = t.find("迁移到 Cedar") is Some(_); let __mbt_aa_27148 : String = at + ": " + move_all_words(t); if !(__mbt_aa_27147) { panic("assertion failed at station_move_wbtest.mbt:556: " + __mbt_aa_27148) } }
+    { let __mbt_aa_27175 = t.find("正在迁移到「Cedar」，迁完前暂不能发送") is Some(_); let __mbt_aa_27176 : String = at + ": " + move_all_words(t); if !(__mbt_aa_27175) { panic("assertion failed at station_move_wbtest.mbt:555: " + __mbt_aa_27176) } }
+    { let __mbt_aa_27177 = t.find("迁移到 Cedar") is Some(_); let __mbt_aa_27178 : String = at + ": " + move_all_words(t); if !(__mbt_aa_27177) { panic("assertion failed at station_move_wbtest.mbt:556: " + __mbt_aa_27178) } }
     let (x, y) = mbt_compat::opt_unwrap(t.find("正在迁移到「Cedar」，迁完前暂不能发送"))
     t.tap(x, y)
     t.type_text("发不出去的话")
     // (send pressed where there is one to press: out of reach, nothing)
     t.try_click(.Button, label=sf::t("web-main.composer.send")) |> ignore
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27149 = move_calls(calls, "chat.send").length(); let __mbt_aa_27150 = 0; let __mbt_aa_27151 : String = at; if !(__mbt_aa_27149 == __mbt_aa_27150) { panic("assert_eq failed at station_move_wbtest.mbt:563" + ": " + __mbt_aa_27151) } }
+    { let __mbt_aa_27179 = move_calls(calls, "chat.send").length(); let __mbt_aa_27180 = 0; let __mbt_aa_27181 : String = at; if !(__mbt_aa_27179 == __mbt_aa_27180) { panic("assert_eq failed at station_move_wbtest.mbt:563" + ": " + __mbt_aa_27181) } }
   }
 }

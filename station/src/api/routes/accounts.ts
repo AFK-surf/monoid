@@ -153,9 +153,10 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         // Its new state is reported once known (skip external check when only priority changed, or when only
         // disabledModels changed on a profile with no decision capability to re-probe).
         const keys = Object.keys(body);
-        const skipCheck =
-          keys.length === 1 &&
-          (keys[0] === "priority" || keys[0] === "withheld" || keys[0] === "workspaces" || (keys[0] === "disabledModels" && !a.hasDecisionCapability(profile)));
+        const onlyScopeOrPriority =
+          keys.length > 0 &&
+          keys.every((k) => k === "priority" || k === "withheld" || k === "workspaces" || (k === "disabledModels" && !a.hasDecisionCapability(profile)));
+        const skipCheck = onlyScopeOrPriority || a.profiles().find((p) => p.id === profile)?.enabled === false;
         if (!skipCheck) void a.check(profile).catch(() => {});
         return answered;
       }),

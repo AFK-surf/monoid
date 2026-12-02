@@ -2,7 +2,7 @@
 // source: notify_made_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -46,7 +46,7 @@ test "通知 and 权限 made once on each screen, as a page of the settings and 
           [sf::t("web-pages.permissions.notify.purpose"), sf::t("web-pages.permissions.state.granted")]
         }
         for word in words {
-          { let __mbt_aa_18270 = mbt_compat::arr_iter(own).any(fn(o) { o.contains(word) }); let __mbt_aa_18271 : String = "\{word} not the tree's own at \{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = own; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_18270) { panic("assertion failed at notify_made_wbtest.mbt:32: " + __mbt_aa_18271) } }
+          { let __mbt_aa_18289 = mbt_compat::arr_iter(own).any(fn(o) { o.contains(word) }); let __mbt_aa_18290 : String = "\{word} not the tree's own at \{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = own; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_18289) { panic("assertion failed at notify_made_wbtest.mbt:32: " + __mbt_aa_18290) } }
         }
         if route is .Notifications {
           t.click(.Button, label=sf::t("web-pages.notifications.kinds.wait"))
@@ -54,8 +54,8 @@ test "通知 and 权限 made once on each screen, as a page of the settings and 
           t.click(.Switch, label=sf::t("web-pages.notifications.ways.banner"))
           t.frame()
           let set = named(calls, "notify.set")
-          { let __mbt_aa_18272 = set.length(); let __mbt_aa_18273 = 1; let __mbt_aa_18274 : String = at; if !(__mbt_aa_18272 == __mbt_aa_18273) { panic("assert_eq failed at notify_made_wbtest.mbt:40" + ": " + __mbt_aa_18274) } }
-          { let __mbt_aa_18275 = settings::field(settings::field(Some(set[0].params), "kinds"), "wait"); let __mbt_aa_18276 = Some(mbt_compat::MbtJson::False); let __mbt_aa_18277 : String = at; if !(__mbt_aa_18275 == __mbt_aa_18276) { panic("assert_eq failed at notify_made_wbtest.mbt:41" + ": " + __mbt_aa_18277) } }
+          { let __mbt_aa_18291 = set.length(); let __mbt_aa_18292 = 1; let __mbt_aa_18293 : String = at; if !(__mbt_aa_18291 == __mbt_aa_18292) { panic("assert_eq failed at notify_made_wbtest.mbt:40" + ": " + __mbt_aa_18293) } }
+          { let __mbt_aa_18294 = settings::field(settings::field(Some(set[0].params), "kinds"), "wait"); let __mbt_aa_18295 = Some(mbt_compat::MbtJson::False); let __mbt_aa_18296 : String = at; if !(__mbt_aa_18294 == __mbt_aa_18295) { panic("assert_eq failed at notify_made_wbtest.mbt:41" + ": " + __mbt_aa_18296) } }
           // Pay-as-you-go fallback row: off by default, expands with only banner switch (no badge switch).
           t.wheel(w / 2.0, 400.0, 400.0)
           t.run_for(ui::move_most_ms)
@@ -64,13 +64,13 @@ test "通知 and 权限 made once on each screen, as a page of the settings and 
           t.wheel(w / 2.0, 400.0, 400.0)
           t.run_for(ui::move_most_ms)
           let drawn = tree_words_drawn()
-          { let __mbt_aa_18278 = mbt_compat::arr_iter(drawn).any(fn(o) { o.contains(sf::t("web-pages.notifications.kinds.billed")) }); let __mbt_aa_18279 : String = at; if !(__mbt_aa_18278) { panic("assertion failed at notify_made_wbtest.mbt:50: " + __mbt_aa_18279) } }
-          { let __mbt_aa_18280 = mbt_compat::arr_iter(drawn).any(fn(o) { o.contains(sf::t("web-pages.notifications.inBadge")) }); let __mbt_aa_18281 : String = "billed has no badge switch at \{at}"; if __mbt_aa_18280 { panic("assertion failed at notify_made_wbtest.mbt:51: " + __mbt_aa_18281) } }
+          { let __mbt_aa_18297 = mbt_compat::arr_iter(drawn).any(fn(o) { o.contains(sf::t("web-pages.notifications.kinds.billed")) }); let __mbt_aa_18298 : String = at; if !(__mbt_aa_18297) { panic("assertion failed at notify_made_wbtest.mbt:50: " + __mbt_aa_18298) } }
+          { let __mbt_aa_18299 = mbt_compat::arr_iter(drawn).any(fn(o) { o.contains(sf::t("web-pages.notifications.inBadge")) }); let __mbt_aa_18300 : String = "billed has no badge switch at \{at}"; if __mbt_aa_18299 { panic("assertion failed at notify_made_wbtest.mbt:51: " + __mbt_aa_18300) } }
           t.click(.Switch, label=sf::t("web-pages.notifications.ways.banner"))
           t.frame()
           let set2 = named(calls, "notify.set")
-          { let __mbt_aa_18282 = set2.length(); let __mbt_aa_18283 = 2; let __mbt_aa_18284 : String = at; if !(__mbt_aa_18282 == __mbt_aa_18283) { panic("assert_eq failed at notify_made_wbtest.mbt:55" + ": " + __mbt_aa_18284) } }
-          { let __mbt_aa_18285 = settings::field(settings::field(Some(set2[1].params), "kinds"), "billed"); let __mbt_aa_18286 = Some(mbt_compat::MbtJson::True); let __mbt_aa_18287 : String = at; if !(__mbt_aa_18285 == __mbt_aa_18286) { panic("assert_eq failed at notify_made_wbtest.mbt:56" + ": " + __mbt_aa_18287) } }
+          { let __mbt_aa_18301 = set2.length(); let __mbt_aa_18302 = 2; let __mbt_aa_18303 : String = at; if !(__mbt_aa_18301 == __mbt_aa_18302) { panic("assert_eq failed at notify_made_wbtest.mbt:55" + ": " + __mbt_aa_18303) } }
+          { let __mbt_aa_18304 = settings::field(settings::field(Some(set2[1].params), "kinds"), "billed"); let __mbt_aa_18305 = Some(mbt_compat::MbtJson::True); let __mbt_aa_18306 : String = at; if !(__mbt_aa_18304 == __mbt_aa_18305) { panic("assert_eq failed at notify_made_wbtest.mbt:56" + ": " + __mbt_aa_18306) } }
         }
       }
     }

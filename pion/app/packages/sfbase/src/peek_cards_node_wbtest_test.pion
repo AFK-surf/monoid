@@ -2,11 +2,11 @@
 // source: peek_cards_node_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "halt"
 import "hostapi"
@@ -74,15 +74,15 @@ test "a page's tile: its title over where it goes, its address to copy saying so
     }, loc="src/sfbase/peek_cards_node_wbtest.mbt:51:5-62:7@stillfail")
     |> ignore
   })
-  { let __mbt_aa_611 = t.find("一个网页的标题") is Some(_); if !(__mbt_aa_611) { panic("assertion failed at peek_cards_node_wbtest.mbt:65: expected true") } }
-  { let __mbt_aa_612 = t.find("example.com/a/page") is Some(_); if !(__mbt_aa_612) { panic("assertion failed at peek_cards_node_wbtest.mbt:66: expected true") } }
-  { let __mbt_aa_613 = peek_faults(t); if !(__mbt_aa_613 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:67") } }
+  { let __mbt_aa_612 = t.find("一个网页的标题") is Some(_); if !(__mbt_aa_612) { panic("assertion failed at peek_cards_node_wbtest.mbt:65: expected true") } }
+  { let __mbt_aa_613 = t.find("example.com/a/page") is Some(_); if !(__mbt_aa_613) { panic("assertion failed at peek_cards_node_wbtest.mbt:66: expected true") } }
+  { let __mbt_aa_614 = peek_faults(t); if !(__mbt_aa_614 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:67") } }
   t.click(view::Role::Button, label="common.link.copy")
   t.run_for(sf::copied_ms / 2.0)
-  { let __mbt_aa_614 = t.find("common.copied") is Some(_); let __mbt_aa_615 : String = "copied"; if !(__mbt_aa_614) { panic("assertion failed at peek_cards_node_wbtest.mbt:70: " + __mbt_aa_615) } }
-  { let __mbt_aa_616 = mbt_compat::ordered_map_contains_mapkey(copied, "https://example.com/a/page"); if !(__mbt_aa_616) { panic("assertion failed at peek_cards_node_wbtest.mbt:71: expected true") } }
+  { let __mbt_aa_615 = t.find("common.copied") is Some(_); let __mbt_aa_616 : String = "copied"; if !(__mbt_aa_615) { panic("assertion failed at peek_cards_node_wbtest.mbt:70: " + __mbt_aa_616) } }
+  { let __mbt_aa_617 = mbt_compat::ordered_map_contains_mapkey(copied, "https://example.com/a/page"); if !(__mbt_aa_617) { panic("assertion failed at peek_cards_node_wbtest.mbt:71: expected true") } }
   t.run_for(sf::copied_ms)
-  { let __mbt_aa_617 = t.find("common.link.copy") is Some(_); let __mbt_aa_618 : String = "said so no more once copied_ms is over"; if !(__mbt_aa_617) { panic("assertion failed at peek_cards_node_wbtest.mbt:73: " + __mbt_aa_618) } }
+  { let __mbt_aa_618 = t.find("common.link.copy") is Some(_); let __mbt_aa_619 : String = "said so no more once copied_ms is over"; if !(__mbt_aa_618) { panic("assertion failed at peek_cards_node_wbtest.mbt:73: " + __mbt_aa_619) } }
 }
 
 ///|
@@ -117,24 +117,24 @@ test "a page's tile with its picture: the picture in the card's top corners, the
       t.set_font_scale(scale)
       t.draw()
       let said = "\{mbt_compat::double_to_string(scale)} \{mbt_compat::double_to_string(wide)} \{title}"
-      { let __mbt_aa_619 = peek_faults(t); let __mbt_aa_620 : String = said; if !(__mbt_aa_619 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:108" + ": " + __mbt_aa_620) } }
+      { let __mbt_aa_620 = peek_faults(t); let __mbt_aa_621 : String = said; if !(__mbt_aa_620 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:108" + ": " + __mbt_aa_621) } }
       let rects = t.drawn_rects()
       // (the rig's card: 40 in, `wide` across, its words 10 in; the picture's ground out past them as far as the card's
       // corner has it, as far from its top as from its sides, 16:9)
       let across = wide - 20.0 - 2.0 * peek_thumb_out
       let picture = mbt_compat::arr_filter(rects, fn(d) { (d.2 - across).abs() < 0.01 && (d.3 - across / peek_picture_aspect).abs() < 0.5 })
-      { let __mbt_aa_621 = picture.length(); let __mbt_aa_622 = 1; let __mbt_aa_623 : String = said; if !(__mbt_aa_621 == __mbt_aa_622) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:114" + ": " + __mbt_aa_623) } }
+      { let __mbt_aa_622 = picture.length(); let __mbt_aa_623 = 1; let __mbt_aa_624 : String = said; if !(__mbt_aa_622 == __mbt_aa_623) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:114" + ": " + __mbt_aa_624) } }
       let (px, py, pw, ph, _) = picture[0]
       let side = px - 40.0
-      { let __mbt_aa_624 = side; let __mbt_aa_625 = 10.0 + peek_thumb_out; let __mbt_aa_626 : String = said; if !(__mbt_aa_624 == __mbt_aa_625) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:117" + ": " + __mbt_aa_626) } }
-      { let __mbt_aa_627 = py - 40.0; let __mbt_aa_628 = side; let __mbt_aa_629 : String = said; if !(__mbt_aa_627 == __mbt_aa_628) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:118" + ": " + __mbt_aa_629) } }
-      { let __mbt_aa_630 = 40.0 + wide - (px + pw); let __mbt_aa_631 = side; let __mbt_aa_632 : String = said; if !(__mbt_aa_630 == __mbt_aa_631) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:119" + ": " + __mbt_aa_632) } }
+      { let __mbt_aa_625 = side; let __mbt_aa_626 = 10.0 + peek_thumb_out; let __mbt_aa_627 : String = said; if !(__mbt_aa_625 == __mbt_aa_626) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:117" + ": " + __mbt_aa_627) } }
+      { let __mbt_aa_628 = py - 40.0; let __mbt_aa_629 = side; let __mbt_aa_630 : String = said; if !(__mbt_aa_628 == __mbt_aa_629) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:118" + ": " + __mbt_aa_630) } }
+      { let __mbt_aa_631 = 40.0 + wide - (px + pw); let __mbt_aa_632 = side; let __mbt_aa_633 : String = said; if !(__mbt_aa_631 == __mbt_aa_632) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:119" + ": " + __mbt_aa_633) } }
       // (the thumb under it beside the title's first line: its top at the title's, its start at the picture's)
       let thumb = mbt_compat::arr_filter(rects, fn(d) { d.2 == d.3 && d.2 >= 30.0 && d.1 > py + ph })
-      { let __mbt_aa_633 = thumb.length(); let __mbt_aa_634 = 1; let __mbt_aa_635 : String = said; if !(__mbt_aa_633 == __mbt_aa_634) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:122" + ": " + __mbt_aa_635) } }
+      { let __mbt_aa_634 = thumb.length(); let __mbt_aa_635 = 1; let __mbt_aa_636 : String = said; if !(__mbt_aa_634 == __mbt_aa_635) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:122" + ": " + __mbt_aa_636) } }
       let words = mbt_compat::opt_unwrap(t.rect_of("一个网页的标题"))
-      { let __mbt_aa_636 = (thumb[0].1 - words.1).abs() < 0.5; let __mbt_aa_637 : String = "\{said}: thumb \{mbt_compat::double_to_string(thumb[0].1)}, title \{mbt_compat::double_to_string(words.1)}"; if !(__mbt_aa_636) { panic("assertion failed at peek_cards_node_wbtest.mbt:124: " + __mbt_aa_637) } }
-      { let __mbt_aa_638 = thumb[0].0; let __mbt_aa_639 = px; let __mbt_aa_640 : String = said; if !(__mbt_aa_638 == __mbt_aa_639) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:125" + ": " + __mbt_aa_640) } }
+      { let __mbt_aa_637 = (thumb[0].1 - words.1).abs() < 0.5; let __mbt_aa_638 : String = "\{said}: thumb \{mbt_compat::double_to_string(thumb[0].1)}, title \{mbt_compat::double_to_string(words.1)}"; if !(__mbt_aa_637) { panic("assertion failed at peek_cards_node_wbtest.mbt:124: " + __mbt_aa_638) } }
+      { let __mbt_aa_639 = thumb[0].0; let __mbt_aa_640 = px; let __mbt_aa_641 : String = said; if !(__mbt_aa_639 == __mbt_aa_640) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:125" + ": " + __mbt_aa_641) } }
     }
   }
 }
@@ -146,19 +146,19 @@ test "a pull request's card: its state's pill, where it is, its title and its fa
     peek_change_node(card, true, fn() { state.get() }, fn() { "state." + state.get() }, fn() { "AFK-surf/monoid #7279" }, fn() { "5 分钟前" }, fn() { "修好站点的几处问题" }, fn() { [.Person("zuozijian", ""), PeekFact::Size(12, 3), PeekFact::Chip("4 个文件"), .Checks("passed", "检查通过")] }, fn(_) { }, loc="src/sfbase/peek_cards_node_wbtest.mbt:134:5-144:6@stillfail")
   })
   for w in ["state.open", "AFK-surf/monoid #7279", "5 分钟前", "修好站点的几处问题", "zuozijian", "+12", "\u{2212}3", "4 个文件", "检查通过"] {
-    { let __mbt_aa_641 = t.find(w) is Some(_); let __mbt_aa_642 : String = w; if !(__mbt_aa_641) { panic("assertion failed at peek_cards_node_wbtest.mbt:147: " + __mbt_aa_642) } }
+    { let __mbt_aa_642 = t.find(w) is Some(_); let __mbt_aa_643 : String = w; if !(__mbt_aa_642) { panic("assertion failed at peek_cards_node_wbtest.mbt:147: " + __mbt_aa_643) } }
   }
-  { let __mbt_aa_643 = peek_faults(t); if !(__mbt_aa_643 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:149") } }
+  { let __mbt_aa_644 = peek_faults(t); if !(__mbt_aa_644 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:149") } }
   // (its checks' pill, no glyph: its words as far in from both its ends)
   let w = mbt_compat::opt_unwrap(t.rect_of("检查通过"))
   let pill = mbt_compat::opt_unwrap(peek_ground_round(t, w))
   let ends = (w.0 - pill.0, pill.0 + pill.2 - (w.0 + w.2))
-  { let __mbt_aa_644 = (ends.0 - 8.0).abs() < 0.5 && (ends.1 - 8.0).abs() < 0.5; let __mbt_aa_645 : String = "checks' pill: \{mbt_compat::double_to_string(ends.0)} and \{mbt_compat::double_to_string(ends.1)} in"; if !(__mbt_aa_644) { panic("assertion failed at peek_cards_node_wbtest.mbt:154: " + __mbt_aa_645) } }
+  { let __mbt_aa_645 = (ends.0 - 8.0).abs() < 0.5 && (ends.1 - 8.0).abs() < 0.5; let __mbt_aa_646 : String = "checks' pill: \{mbt_compat::double_to_string(ends.0)} and \{mbt_compat::double_to_string(ends.1)} in"; if !(__mbt_aa_645) { panic("assertion failed at peek_cards_node_wbtest.mbt:154: " + __mbt_aa_646) } }
   state.set("merged")
   t.draw()
-  { let __mbt_aa_646 = t.find("state.merged") is Some(_); if !(__mbt_aa_646) { panic("assertion failed at peek_cards_node_wbtest.mbt:157: expected true") } }
-  { let __mbt_aa_647 = t.find("state.open") is Option::None; if !(__mbt_aa_647) { panic("assertion failed at peek_cards_node_wbtest.mbt:158: expected true") } }
-  { let __mbt_aa_648 = peek_faults(t); if !(__mbt_aa_648 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:159") } }
+  { let __mbt_aa_647 = t.find("state.merged") is Some(_); if !(__mbt_aa_647) { panic("assertion failed at peek_cards_node_wbtest.mbt:157: expected true") } }
+  { let __mbt_aa_648 = t.find("state.open") is Option::None; if !(__mbt_aa_648) { panic("assertion failed at peek_cards_node_wbtest.mbt:158: expected true") } }
+  { let __mbt_aa_649 = peek_faults(t); if !(__mbt_aa_649 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:159") } }
 }
 
 ///|
@@ -175,9 +175,9 @@ test "a file's card: its head, its lines (the one named marked), a directory's e
     }, loc="src/sfbase/peek_cards_node_wbtest.mbt:165:5-173:7@stillfail")
   })
   for w in ["main.mbt:2", "~/src/main.mbt", "刚刚", "fn main {", "  println(1)", "src", "moon.mod", "README.md", "1 KB"] {
-    { let __mbt_aa_649 = t.find(w) is Some(_); let __mbt_aa_650 : String = w; if !(__mbt_aa_649) { panic("assertion failed at peek_cards_node_wbtest.mbt:176: " + __mbt_aa_650) } }
+    { let __mbt_aa_650 = t.find(w) is Some(_); let __mbt_aa_651 : String = w; if !(__mbt_aa_650) { panic("assertion failed at peek_cards_node_wbtest.mbt:176: " + __mbt_aa_651) } }
   }
-  { let __mbt_aa_651 = peek_faults(t); if !(__mbt_aa_651 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:178") } }
+  { let __mbt_aa_652 = peek_faults(t); if !(__mbt_aa_652 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:178") } }
 }
 
 ///|
@@ -199,14 +199,14 @@ test "a chat's card: its head, where it is, the message a link names; a note whe
     }, loc="src/sfbase/peek_cards_node_wbtest.mbt:185:5-197:7@stillfail")
   })
   for w in ["首页的列表改成按天分组", "5 分钟前", "Willow 的工作站", "林小满 · 5 分钟前", "列表按天分组做好了"] {
-    { let __mbt_aa_652 = t.find(w) is Some(_); let __mbt_aa_653 : String = w; if !(__mbt_aa_652) { panic("assertion failed at peek_cards_node_wbtest.mbt:200: " + __mbt_aa_653) } }
+    { let __mbt_aa_653 = t.find(w) is Some(_); let __mbt_aa_654 : String = w; if !(__mbt_aa_653) { panic("assertion failed at peek_cards_node_wbtest.mbt:200: " + __mbt_aa_654) } }
   }
-  { let __mbt_aa_654 = peek_faults(t); if !(__mbt_aa_654 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:202") } }
+  { let __mbt_aa_655 = peek_faults(t); if !(__mbt_aa_655 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:202") } }
   found.set(false)
   t.run_for(peek_test_left_ms)
-  { let __mbt_aa_655 = t.find("这个对话已经不在了") is Some(_); if !(__mbt_aa_655) { panic("assertion failed at peek_cards_node_wbtest.mbt:205: expected true") } }
-  { let __mbt_aa_656 = t.find("首页的列表改成按天分组") is Option::None; if !(__mbt_aa_656) { panic("assertion failed at peek_cards_node_wbtest.mbt:206: expected true") } }
-  { let __mbt_aa_657 = peek_faults(t); if !(__mbt_aa_657 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:207") } }
+  { let __mbt_aa_656 = t.find("这个对话已经不在了") is Some(_); if !(__mbt_aa_656) { panic("assertion failed at peek_cards_node_wbtest.mbt:205: expected true") } }
+  { let __mbt_aa_657 = t.find("首页的列表改成按天分组") is Option::None; if !(__mbt_aa_657) { panic("assertion failed at peek_cards_node_wbtest.mbt:206: expected true") } }
+  { let __mbt_aa_658 = peek_faults(t); if !(__mbt_aa_658 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:207") } }
 }
 
 ///|
@@ -218,18 +218,18 @@ test "a link's card in an agent's words: its title over its line, pressed where 
       pressed.v += 1
     }, loc="src/sfbase/peek_cards_node_wbtest.mbt:215:5-217:7@stillfail")
   })
-  { let __mbt_aa_658 = t.find("Willow 的屏幕") is Some(_); if !(__mbt_aa_658) { panic("assertion failed at peek_cards_node_wbtest.mbt:219: expected true") } }
-  { let __mbt_aa_659 = t.find("1920×1080") is Some(_); if !(__mbt_aa_659) { panic("assertion failed at peek_cards_node_wbtest.mbt:220: expected true") } }
-  { let __mbt_aa_660 = peek_faults(t); if !(__mbt_aa_660 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:221") } }
+  { let __mbt_aa_659 = t.find("Willow 的屏幕") is Some(_); if !(__mbt_aa_659) { panic("assertion failed at peek_cards_node_wbtest.mbt:219: expected true") } }
+  { let __mbt_aa_660 = t.find("1920×1080") is Some(_); if !(__mbt_aa_660) { panic("assertion failed at peek_cards_node_wbtest.mbt:220: expected true") } }
+  { let __mbt_aa_661 = peek_faults(t); if !(__mbt_aa_661 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:221") } }
   t.click(view::Role::Link, label="Willow 的屏幕")
-  { let __mbt_aa_661 = pressed.v; let __mbt_aa_662 = 1; if !(__mbt_aa_661 == __mbt_aa_662) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:223") } }
+  { let __mbt_aa_662 = pressed.v; let __mbt_aa_663 = 1; if !(__mbt_aa_662 == __mbt_aa_663) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:223") } }
   // (its title drawn in another ink, nothing else of it changed: the draw list told apart)
   let before = t.drawlist()
   gone.set(true)
   t.draw()
-  { let __mbt_aa_663 = t.drawlist() != before; let __mbt_aa_664 : String = "quieter once gone"; if !(__mbt_aa_663) { panic("assertion failed at peek_cards_node_wbtest.mbt:228: " + __mbt_aa_664) } }
-  { let __mbt_aa_665 = t.find("Willow 的屏幕") is Some(_); if !(__mbt_aa_665) { panic("assertion failed at peek_cards_node_wbtest.mbt:229: expected true") } }
-  { let __mbt_aa_666 = peek_faults(t); if !(__mbt_aa_666 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:230") } }
+  { let __mbt_aa_664 = t.drawlist() != before; let __mbt_aa_665 : String = "quieter once gone"; if !(__mbt_aa_664) { panic("assertion failed at peek_cards_node_wbtest.mbt:228: " + __mbt_aa_665) } }
+  { let __mbt_aa_666 = t.find("Willow 的屏幕") is Some(_); if !(__mbt_aa_666) { panic("assertion failed at peek_cards_node_wbtest.mbt:229: expected true") } }
+  { let __mbt_aa_667 = peek_faults(t); if !(__mbt_aa_667 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:230") } }
 }
 
 ///|
@@ -269,11 +269,11 @@ test "a narrow card's head: how long ago kept whole at its end, what is before i
   let is_ago = fn(s : String) { s == "3 分钟前" }
   let room = peek_rig(fn(card) { peek_ago_heads(card, "标题", "3 分钟前") })
   let whole = peek_agos_inside(room, 308.0, is_ago)
-  { let __mbt_aa_667 = whole.length(); let __mbt_aa_668 = 3; if !(__mbt_aa_667 == __mbt_aa_668) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:268") } }
+  { let __mbt_aa_668 = whole.length(); let __mbt_aa_669 = 3; if !(__mbt_aa_668 == __mbt_aa_669) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:268") } }
   let t = peek_rig(fn(card) { peek_ago_heads(card, long, "3 分钟前") }, wide=200.0)
   let agos = peek_agos_inside(t, 200.0, is_ago)
-  { let __mbt_aa_669 = agos; let __mbt_aa_670 = whole; if !(__mbt_aa_669 == __mbt_aa_670) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:271") } }
-  { let __mbt_aa_671 = peek_faults(t); if !(__mbt_aa_671 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:272") } }
+  { let __mbt_aa_670 = agos; let __mbt_aa_671 = whole; if !(__mbt_aa_670 == __mbt_aa_671) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:271") } }
+  { let __mbt_aa_672 = peek_faults(t); if !(__mbt_aa_672 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:272") } }
 }
 
 ///|
@@ -281,8 +281,8 @@ test "a card's head whose how long ago is longer than its line: cut short inside
   let ago = "三年零四个月又十七天之前的某一个下午快要下班的时候"
   let t = peek_rig(fn(card) { peek_ago_heads(card, "标题", ago) }, wide=200.0)
   let agos = peek_agos_inside(t, 200.0, fn(s) { s == ago })
-  { let __mbt_aa_672 = agos.length(); let __mbt_aa_673 = 3; if !(__mbt_aa_672 == __mbt_aa_673) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:280") } }
-  { let __mbt_aa_674 = peek_faults(t); if !(__mbt_aa_674 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:281") } }
+  { let __mbt_aa_673 = agos.length(); let __mbt_aa_674 = 3; if !(__mbt_aa_673 == __mbt_aa_674) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:280") } }
+  { let __mbt_aa_675 = peek_faults(t); if !(__mbt_aa_675 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:281") } }
 }
 
 ///|
@@ -328,22 +328,22 @@ test "peek_excerpt_node and peek_message_node follow the configured text face wh
   let t = build()
   t.face_wider(hostapi::face_text, 0.25)
   t.face_wider(hostapi::face_text_cjk, 0.25)
-  { let __mbt_aa_675 = ui::face_add(hostapi::face_text, "/fonts/text-latin.ttf"); if !(__mbt_aa_675) { panic("assertion failed at peek_cards_node_wbtest.mbt:325: expected true") } }
-  { let __mbt_aa_676 = ui::face_add(hostapi::face_text_cjk, "/fonts/text-cjk.ttf"); if !(__mbt_aa_676) { panic("assertion failed at peek_cards_node_wbtest.mbt:326: expected true") } }
+  { let __mbt_aa_676 = ui::face_add(hostapi::face_text, "/fonts/text-latin.ttf"); if !(__mbt_aa_676) { panic("assertion failed at peek_cards_node_wbtest.mbt:325: expected true") } }
+  { let __mbt_aa_677 = ui::face_add(hostapi::face_text_cjk, "/fonts/text-cjk.ttf"); if !(__mbt_aa_677) { panic("assertion failed at peek_cards_node_wbtest.mbt:326: expected true") } }
   ui::face_set_cjk(hostapi::face_text, hostapi::face_text_cjk, scale=1.0, weight_off=0)
   t.draw()
 
   // UI chrome (title, ago, author/time head, gone note) stays in face_ui
-  { let __mbt_aa_677 = word_w(t, "移动端 native 移植"); let __mbt_aa_678 = base_title; if !(__mbt_aa_677 == __mbt_aa_678) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:331") } }
-  { let __mbt_aa_679 = word_w(t, "34 分钟前"); let __mbt_aa_680 = base_ago; if !(__mbt_aa_679 == __mbt_aa_680) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:332") } }
-  { let __mbt_aa_681 = word_w(t, "林小满 · 5 分钟前"); let __mbt_aa_682 = base_head; if !(__mbt_aa_681 == __mbt_aa_682) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:333") } }
-  { let __mbt_aa_683 = word_w(t, "这个对话已经不在了"); let __mbt_aa_684 = base_note; if !(__mbt_aa_683 == __mbt_aa_684) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:334") } }
+  { let __mbt_aa_678 = word_w(t, "移动端 native 移植"); let __mbt_aa_679 = base_title; if !(__mbt_aa_678 == __mbt_aa_679) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:331") } }
+  { let __mbt_aa_680 = word_w(t, "34 分钟前"); let __mbt_aa_681 = base_ago; if !(__mbt_aa_680 == __mbt_aa_681) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:332") } }
+  { let __mbt_aa_682 = word_w(t, "林小满 · 5 分钟前"); let __mbt_aa_683 = base_head; if !(__mbt_aa_682 == __mbt_aa_683) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:333") } }
+  { let __mbt_aa_684 = word_w(t, "这个对话已经不在了"); let __mbt_aa_685 = base_note; if !(__mbt_aa_684 == __mbt_aa_685) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:334") } }
   // Message prose (chat excerpt and linked message body) shapes in face_text / face_text_cjk
-  { let __mbt_aa_685 = run_w(t, "收到 1.. 并在移出时自动合回") > base_excerpt + 10.0; if !(__mbt_aa_685) { panic("assertion failed at peek_cards_node_wbtest.mbt:336: expected true") } }
-  { let __mbt_aa_686 = run_w(t, "列表 Day 1 按天分组做好了") > base_msg + 10.0; if !(__mbt_aa_686) { panic("assertion failed at peek_cards_node_wbtest.mbt:337: expected true") } }
-  { let __mbt_aa_687 = peek_faults(t); if !(__mbt_aa_687 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:338") } }
+  { let __mbt_aa_686 = run_w(t, "收到 1.. 并在移出时自动合回") > base_excerpt + 10.0; if !(__mbt_aa_686) { panic("assertion failed at peek_cards_node_wbtest.mbt:336: expected true") } }
+  { let __mbt_aa_687 = run_w(t, "列表 Day 1 按天分组做好了") > base_msg + 10.0; if !(__mbt_aa_687) { panic("assertion failed at peek_cards_node_wbtest.mbt:337: expected true") } }
+  { let __mbt_aa_688 = peek_faults(t); if !(__mbt_aa_688 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:338") } }
 
   t.set_font_scale(1.3)
   t.draw()
-  { let __mbt_aa_688 = peek_faults(t); if !(__mbt_aa_688 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:342") } }
+  { let __mbt_aa_689 = peek_faults(t); if !(__mbt_aa_689 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:342") } }
 }

@@ -757,7 +757,11 @@ fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
                 base_codec::json_str(base_codec::json_stringify(base_codec::Json::Obj(fs))),
               ])
             }) {
-              sql::SqlResult::Ok(_) => self.outbox.tell(overview_changed(self.station))
+              sql::SqlResult::Ok(_) => {
+                self.outbox.tell(overview_changed(self.station))
+                let cb = self.on_overview_written
+                cb(self.station)
+              }
               sql::SqlResult::Err(_) => ()
             }
           }

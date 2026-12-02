@@ -2,11 +2,11 @@
 // source: station_updates.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 89c54a2c10e0d68bf3f588f09d371c7e82d777d9c18f1c10b311269c042c7f5f
+// abi-sha256: c5b2493cc1709523941e4730f53a25365cc3248b73d8bbefe700de5b23860319
 
 import "mbt_compat"
 import "settings"
@@ -39,12 +39,114 @@ pub fn station_updates_said(core : settings::Core, ws : String) -> String {
 }
 
 ///|
+/// In-flight `software.update` calls for stations started from this dialog (across open/close cycles).
+// kept across runs: emptied by station_updates_reset
+// moved to 00_init_order.pion: station_updates_in_flight
+
+///|
+/// Whether a "全部更新" press is waiting for all in-flight station updates to settle before updating this app.
+// kept across runs: emptied by station_updates_reset
+// moved to 00_init_order.pion: station_updates_app_queued
+
+///|
+// kept across runs: emptied by station_updates_reset
+// moved to 00_init_order.pion: station_updates_watch_core
+
+///|
+fn station_updates_reset() -> Unit {
+  station_updates_watch_core.v = Option::None
+  station_updates_app_queued.set(false)
+  station_updates_in_flight.set(0)
+}
+
+///|
+fn station_update_call(core : settings::Core, station : String) -> Unit {
+  station_updates_in_flight.set(station_updates_in_flight.untracked() + 1)
+  software_call(core, station, "software.update", [("id", settings::str("station"))], after=fn() {
+    let n = station_updates_in_flight.untracked()
+    station_updates_in_flight.set(if n > 0 { n - 1 } else { 0 })
+  })
+}
+
+///|
+fn any_station_updating(core : settings::Core) -> Bool {
+  station_updates_in_flight.get() > 0 ||
+  settings::is_doing(core, ["software.update"], [("id", "station")]) ||
+  settings::is_doing(core, ["software.updateAll"], [])
+}
+
+///|
+fn app_has_action() -> Bool {
+  match sfbase::update_as_row() {
+    Some((_, _, action)) => action != ""
+    Option::None => false
+  }
+}
+
+///|
+fn run_app_update(src : sfbase::Source) -> Unit {
+  if sfbase::stale_build_now() {
+    sfbase::stale_build_action(src)
+  } else {
+    sfbase::update_go(src)
+  }
+}
+
+///|
+/// Whether a queued "全部更新" batch has finished waiting on all in-flight station updates and is ready to run the
+/// client's own update. Observed from the app root (`sfapp/app.mbt`) so the barrier survives dialog close/reopen.
+pub fn station_updates_app_ready() -> Bool {
+  if !station_updates_app_queued.get() {
+    return false
+  }
+  match station_updates_watch_core.v {
+    Some(core) => !any_station_updating(core)
+    Option::None => true
+  }
+}
+
+///|
+/// Complete a queued "全部更新" batch once all in-flight station updates have settled.
+pub fn station_updates_finish_app(src : sfbase::Source) -> Unit {
+  if !station_updates_app_queued.untracked() {
+    return
+  }
+  station_updates_app_queued.set(false)
+  station_updates_watch_core.v = Option::None
+  if app_has_action() {
+    run_app_update(src)
+  }
+}
+
+///|
+fn queue_app_after_stations(src : sfbase::Source, core : settings::Core) -> Unit {
+  if station_updates_app_queued.untracked() {
+    return
+  }
+  if !signals::untracked(fn() { any_station_updating(core) }) {
+    if app_has_action() {
+      run_app_update(src)
+    }
+    return
+  }
+  station_updates_watch_core.v = Some(core)
+  station_updates_app_queued.set(true)
+}
+
+///|
 /// The dialog of workspace `ws`'s stations whose newer release waits (a sheet from the foot on 小屏), over what is open:
 /// one card, the app's own newer build first where one is offered too (app_update_row_node), a row a station
 /// (station_update_row_node); a station updated, or turned to update itself, leaves it, and
 /// with the last gone it closes.
 pub fn station_updates_dialog(src : sfbase::Source, core : settings::Core, ws : String) -> Unit {
   let listed = fn() { settings::items(station_updates_now(core, ws), "items") }
+  let updatable = fn() {
+    mbt_compat::arr_filter(listed(), fn(it) {
+      let station = settings::text(Some(it), "station")
+      settings::flag(Some(it), "canUpdate") && !settings::is_doing(core, ["software.update"], [("station", station), ("id", "station")])
+    })
+  }
+  let app_actionable = fn() { !station_updates_app_queued.get() && !sfbase::update.checking.get() && app_has_action() }
   // (更新 where the app's own is among them, else the core's Station 更新)
   let title = fn() {
     if sfbase::update_as_row() is Some(_) {
@@ -65,13 +167,28 @@ pub fn station_updates_dialog(src : sfbase::Source, core : settings::Core, ws : 
     })
     // (its rows straight under the title, no card of their own: nothing in them stands in a corner to be concentric with)
     v.box(fn(g) {
-      sf::style_node(g, fn() { station_updates_block }, loc="src/sfpages/station_updates.mbt:52:9-52:58@stillfail")
+      sf::style_node(g, fn() { station_updates_block }, loc="src/sfpages/station_updates.mbt:154:9-154:58@stillfail")
       // (the app's own newer build first, where one is offered too: one dialog for both)
-      g.show(fn() { sfbase::update_as_row() is Some(_) }, fn(r) { app_update_row_node(r, src) }, loc="src/sfpages/station_updates.mbt:54:9-54:99@stillfail")
+      g.show(fn() { sfbase::update_as_row() is Some(_) }, fn(r) { app_update_row_node(r, src) }, loc="src/sfpages/station_updates.mbt:156:9-156:99@stillfail")
       g.each(listed, fn(it) { settings::text(Some(it), "station") }, fn(row, it) {
         station_update_row_node(row, core, fn() { Some(it.get()) })
-      }, loc="src/sfpages/station_updates.mbt:55:9-57:11@stillfail")
-    }, loc="src/sfpages/station_updates.mbt:51:7-58:9@stillfail")
+      }, loc="src/sfpages/station_updates.mbt:157:9-159:11@stillfail")
+    }, loc="src/sfpages/station_updates.mbt:153:7-160:9@stillfail")
+    |> ignore
+  }, foot=fn(f, _) {
+    sf::button_node(f, fn() { sf::t("web-pages.stationUpdates.updateAll") }, fn() {
+      if station_updates_app_queued.untracked() {
+        return
+      }
+      let stations = updatable()
+      let do_app = app_actionable()
+      for it in stations {
+        station_update_call(core, settings::text(Some(it), "station"))
+      }
+      if do_app {
+        queue_app_after_stations(src, core)
+      }
+    }, tone=.Primary, disabled=fn() { station_updates_app_queued.get() || (updatable().is_empty() && !app_actionable()) }, loc="src/sfpages/station_updates.mbt:164:7-182:8@stillfail")
     |> ignore
   }, from=.Unanchored, live=fn() { (title(), "", "") })
 }
@@ -83,38 +200,38 @@ pub fn station_updates_dialog(src : sfbase::Source, core : settings::Core, ws : 
 fn station_update_row_node(row : view::View, core : settings::Core, it : () -> Option[mbt_compat::MbtJson]) -> Unit {
   let station = settings::text(signals::untracked(it), "station")
   let busy = fn() { settings::is_doing(core, ["software.update"], [("station", station), ("id", "station")]) }
-  let update = fn() { software_call(core, station, "software.update", [("id", settings::str("station"))]) }
+  let update = fn() { station_update_call(core, station) }
   sf::item_row_node(row, fn(r) {
     sf::row_lines_node(r, fn(h) {
       h.box(fn(n) {
-        sf::style_node(n, fn() { sw_name_line.then(sw_name_grow).then(su_name_baseline) }, in_row=true, loc="src/sfpages/station_updates.mbt:79:11-79:106@stillfail")
-        n.min_width(.Is(Some(0.0)), loc="src/sfpages/station_updates.mbt:80:11-80:37@stillfail") |> ignore
-        sf::words_node(n, fn() { settings::text(it(), "name") }, fn() { sw_name }, loc="src/sfpages/station_updates.mbt:81:11-81:75@stillfail") |> ignore
+        sf::style_node(n, fn() { sw_name_line.then(sw_name_grow).then(su_name_baseline) }, in_row=true, loc="src/sfpages/station_updates.mbt:203:11-203:106@stillfail")
+        n.min_width(.Is(Some(0.0)), loc="src/sfpages/station_updates.mbt:204:11-204:37@stillfail") |> ignore
+        sf::words_node(n, fn() { settings::text(it(), "name") }, fn() { sw_name }, loc="src/sfpages/station_updates.mbt:205:11-205:75@stillfail") |> ignore
         // (what runs and what is out on the same line: dense, the user, 2026-11-14 「信息密度有点低」)
-        sf::words_node(n, fn() { settings::text(it(), "versionText") }, fn() { su_version }, loc="src/sfpages/station_updates.mbt:83:11-83:85@stillfail") |> ignore
-      }, loc="src/sfpages/station_updates.mbt:78:9-84:11@stillfail")
+        sf::words_node(n, fn() { settings::text(it(), "versionText") }, fn() { su_version }, loc="src/sfpages/station_updates.mbt:207:11-207:85@stillfail") |> ignore
+      }, loc="src/sfpages/station_updates.mbt:202:9-208:11@stillfail")
       |> ignore
       h.pick(fn() { settings::text(it(), "state") }, fn(e, state) {
-        sf::style_node(e, fn() { sw_rest }, loc="src/sfpages/station_updates.mbt:87:11-87:46@stillfail")
+        sf::style_node(e, fn() { sw_rest }, loc="src/sfpages/station_updates.mbt:211:11-211:46@stillfail")
         match state {
           "updating" =>
           e.show(fn() { settings::field(it(), "percent") is Some(mbt_compat::MbtJson::Number(_, _)) }, fn(bar) {
-            bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_updates.mbt:91:17-91:51@stillfail") |> ignore
+            bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_updates.mbt:215:17-215:51@stillfail") |> ignore
             sf::progress_node(bar, fn() { Some(settings::number(it(), "percent") / 100.0) }, fn() { ui::tree_theme().line }, fn() {
               sf::theme().p.accent
-            }, loc="src/sfpages/station_updates.mbt:92:17-94:19@stillfail")
+            }, loc="src/sfpages/station_updates.mbt:216:17-218:19@stillfail")
             |> ignore
-          }, loc="src/sfpages/station_updates.mbt:90:15-96:17@stillfail")
+          }, loc="src/sfpages/station_updates.mbt:214:15-220:17@stillfail")
           "failed" =>
-          sf::button_node(e, fn() { sf::t("common.retry") }, update, disabled=fn() { busy() || !settings::flag(it(), "canUpdate") }, loc="src/sfpages/station_updates.mbt:98:15-98:127@stillfail")
+          sf::button_node(e, fn() { sf::t("common.retry") }, update, disabled=fn() { busy() || !settings::flag(it(), "canUpdate") }, loc="src/sfpages/station_updates.mbt:222:15-222:127@stillfail")
           |> ignore
           _ =>
           sf::button_node(e, fn() { sf::t("web-main.versions.update") }, update, tone=.Primary, disabled=fn() {
             busy() || !settings::flag(it(), "canUpdate")
-          }, loc="src/sfpages/station_updates.mbt:101:15-103:17@stillfail")
+          }, loc="src/sfpages/station_updates.mbt:225:15-227:17@stillfail")
           |> ignore
         }
-      }, loc="src/sfpages/station_updates.mbt:86:9-106:11@stillfail")
+      }, loc="src/sfpages/station_updates.mbt:210:9-230:11@stillfail")
     }, fn(u) {
       u.show(fn() { settings::text(it(), "detail") != "" || software_failed.get(station) is Option::Some(_) }, fn(w) {
         sf::words_node(w, fn() {
@@ -122,16 +239,16 @@ fn station_update_row_node(row : view::View, core : settings::Core, it : () -> O
             Option::Some(why) => why
             Option::None => settings::text(it(), "detail")
           }
-        }, fn() { if settings::text(it(), "state") == "failed" || software_failed.get(station) is Option::Some(_) { sw_failed_line } else { sw_note } }, loc="src/sfpages/station_updates.mbt:110:11-119:12@stillfail")
+        }, fn() { if settings::text(it(), "state") == "failed" || software_failed.get(station) is Option::Some(_) { sw_failed_line } else { sw_note } }, loc="src/sfpages/station_updates.mbt:234:11-243:12@stillfail")
         |> ignore
-      }, loc="src/sfpages/station_updates.mbt:109:9-121:11@stillfail")
-    }, loc="src/sfpages/station_updates.mbt:75:5-123:6@stillfail")
-  }, loc="src/sfpages/station_updates.mbt:74:3-124:5@stillfail")
+      }, loc="src/sfpages/station_updates.mbt:233:9-245:11@stillfail")
+    }, loc="src/sfpages/station_updates.mbt:199:5-247:6@stillfail")
+  }, loc="src/sfpages/station_updates.mbt:198:3-248:5@stillfail")
 }
 
 ///|
-/// The dialog's rows: the room a part of a dialog has over them (composer_ref's ref_block's) and under the last, their
-/// words out at the title's edge (the rows' own room in at their sides taken back).
+/// The dialog's rows: the room a part of a dialog has over them (composer_ref's ref_block's), their words out at the
+/// title's edge (the rows' own room in at their sides taken back); the foot below carries its own top room.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: station_updates_block
 
@@ -144,30 +261,30 @@ fn app_update_row_node(row : view::View, src : sfbase::Source) -> Unit {
   sf::item_row_node(row, fn(r) {
     sf::row_lines_node(r, fn(h) {
       h.box(fn(n) {
-        sf::style_node(n, fn() { sw_name_line.then(sw_name_grow) }, in_row=true, loc="src/sfpages/station_updates.mbt:144:11-144:83@stillfail")
-        n.min_width(.Is(Some(0.0)), loc="src/sfpages/station_updates.mbt:145:11-145:37@stillfail") |> ignore
-        sf::words_node(n, fn() { sf::t("web-pages.stationUpdates.app") }, fn() { sw_name }, loc="src/sfpages/station_updates.mbt:146:11-146:94@stillfail") |> ignore
-      }, loc="src/sfpages/station_updates.mbt:143:9-147:11@stillfail")
+        sf::style_node(n, fn() { sw_name_line.then(sw_name_grow) }, in_row=true, loc="src/sfpages/station_updates.mbt:268:11-268:83@stillfail")
+        n.min_width(.Is(Some(0.0)), loc="src/sfpages/station_updates.mbt:269:11-269:37@stillfail") |> ignore
+        sf::words_node(n, fn() { sf::t("web-pages.stationUpdates.app") }, fn() { sw_name }, loc="src/sfpages/station_updates.mbt:270:11-270:94@stillfail") |> ignore
+      }, loc="src/sfpages/station_updates.mbt:267:9-271:11@stillfail")
       |> ignore
       h.pick(fn() { now().2 != "" }, fn(e, pressed) {
-        sf::style_node(e, fn() { sw_rest }, loc="src/sfpages/station_updates.mbt:150:11-150:46@stillfail")
+        sf::style_node(e, fn() { sw_rest }, loc="src/sfpages/station_updates.mbt:274:11-274:46@stillfail")
         if pressed {
-          sf::button_node(e, fn() { now().2 }, fn() { if sfbase::stale_build_now() { sfbase::stale_build_action(src) } else { sfbase::update_go(src) } }, tone=.Primary, loc="src/sfpages/station_updates.mbt:152:13-157:14@stillfail")
+          sf::button_node(e, fn() { now().2 }, fn() { run_app_update(src) }, tone=.Primary, disabled=fn() { station_updates_app_queued.get() || sfbase::update.checking.get() }, loc="src/sfpages/station_updates.mbt:276:13-282:14@stillfail")
           |> ignore
         } else {
           e.show(fn() { now().1 is Some(_) }, fn(bar) {
-            bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_updates.mbt:161:15-161:49@stillfail") |> ignore
+            bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_updates.mbt:286:15-286:49@stillfail") |> ignore
             sf::progress_node(bar, fn() { now().1.unwrap_or(None) }, fn() { ui::tree_theme().line }, fn() {
               sf::theme().p.accent
-            }, loc="src/sfpages/station_updates.mbt:162:15-164:17@stillfail")
+            }, loc="src/sfpages/station_updates.mbt:287:15-289:17@stillfail")
             |> ignore
-          }, loc="src/sfpages/station_updates.mbt:160:13-166:15@stillfail")
+          }, loc="src/sfpages/station_updates.mbt:285:13-291:15@stillfail")
         }
-      }, loc="src/sfpages/station_updates.mbt:149:9-168:11@stillfail")
+      }, loc="src/sfpages/station_updates.mbt:273:9-293:11@stillfail")
     }, // (how it stands on a line of its own under its name, as a station's under way: whole however long, wrapping
     // where the row is narrow)
-    fn(u) { sf::words_node(u, fn() { now().0 }, fn() { sw_note }, loc="src/sfpages/station_updates.mbt:172:15-172:68@stillfail") |> ignore }, loc="src/sfpages/station_updates.mbt:140:5-173:6@stillfail")
-  }, loc="src/sfpages/station_updates.mbt:139:3-174:5@stillfail")
+    fn(u) { sf::words_node(u, fn() { now().0 }, fn() { sw_note }, loc="src/sfpages/station_updates.mbt:297:15-297:68@stillfail") |> ignore }, loc="src/sfpages/station_updates.mbt:264:5-298:6@stillfail")
+  }, loc="src/sfpages/station_updates.mbt:263:3-299:5@stillfail")
 }
 
 ///|

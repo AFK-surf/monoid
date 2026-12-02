@@ -64,26 +64,6 @@ fn runtime_topic_host(sess : RuntimeSession) -> sync::TopicHost {
   }
 }
 
-fn build_new_chat_view() -> base_codec::Json {
-  base_codec::json_obj([
-    ("kept", base_codec::json_str("")),
-    ("next", base_codec::json_str("new:chat-pion")),
-    ("stations", base_codec::json_arr([])),
-    ("any", base_codec::json_bool(true)),
-    ("down", base_codec::json_bool(false)),
-    ("waiting", base_codec::json_bool(false)),
-    ("preset", base_codec::json_str("")),
-    ("presetStation", base_codec::json_str("")),
-    ("presetName", base_codec::json_str("")),
-    ("presets", base_codec::json_arr([])),
-    ("presetMarks", base_codec::json_arr([])),
-    ("presetModel", base_codec::json_bool(false)),
-    ("presetStations", base_codec::json_bool(false)),
-    ("autoStation", base_codec::json_bool(false)),
-    ("autoPoolCount", base_codec::json_int(0)),
-  ])
-}
-
 /// The value of a subscription the runtime answers itself (`chats`, `chat`, `stations`, by `sess.core` with the
 /// runtime's `TopicHost`, then the static topics of `handle_runtime_subscribe`); `None` when `sess.core` answers the
 /// topic.

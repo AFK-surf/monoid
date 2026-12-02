@@ -110,6 +110,12 @@ pub struct ClientCore {
   pub other_presets_held : Array[views::PresetRecord]
   pub stars_held : Array[views::StarEntry]
   pub board_drafts_held : Array[views::BoardDraftRecord]
+  /// What a chat runs on, chosen: drafts, borrowings, pending chats' keys (`cc_choose.pion`).
+  choose : ChooseState
+  /// What each station's `presets` topic said last (`{ presets, candidates }`), by address.
+  station_presets : Map[String, base_codec::Json]
+  /// Where a star changed in a workspace is carried to its stations (`views/presets.ts` `carryAll(…, "stars")`).
+  mut on_stars_changed : Option[(String) -> Unit]
   /// Files of stations kept on this device (`drive_kept.pion`; nothing kept until the host gives its database).
   pub mut drive_kept : DriveKept
   /// The reads of stations' files under way (`cc_station_files.pion`).
@@ -275,6 +281,9 @@ pub fn ClientCore::new(
     other_presets_held: [],
     stars_held: [],
     board_drafts_held: [],
+    choose: ChooseState::new(),
+    station_presets: Map::new(),
+    on_stars_changed: None,
     drive_kept: DriveKept::none(fn() -> Int64 { rt.now() }),
     station_files: StationFiles::new(),
     downloads: Downloads::new(),

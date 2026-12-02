@@ -2,7 +2,7 @@
 // source: idle_steps_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -49,11 +49,11 @@ test "a wide window left alone, its field focused, an agent at work: each step o
     t.set_rows_on_pixels(true)
     t.check_looks(false)
     ignore(host_frames_till(t, t.time() + 4000.0))
-    { let __mbt_aa_14635 = t.ime().0; let __mbt_aa_14636 : String = "\{mode}: the message field focused"; if !(__mbt_aa_14635) { panic("assertion failed at idle_steps_wbtest.mbt:39: " + __mbt_aa_14636) } }
+    { let __mbt_aa_14654 = t.ime().0; let __mbt_aa_14655 : String = "\{mode}: the message field focused"; if !(__mbt_aa_14654) { panic("assertion failed at idle_steps_wbtest.mbt:39: " + __mbt_aa_14655) } }
     let (frames, built) = steps_built(t, 2000.0)
     // (the marks still step: frames come, a step each)
-    { let __mbt_aa_14637 = frames >= 10; let __mbt_aa_14638 : String = "\{mode}: \{frames} frames"; if !(__mbt_aa_14637) { panic("assertion failed at idle_steps_wbtest.mbt:42: " + __mbt_aa_14638) } }
-    { let __mbt_aa_14639 = built; let __mbt_aa_14640 : String = "\{mode}: \{built.length()} of \{frames} frames built"; if !(__mbt_aa_14639 == []) { panic("assert_eq failed at idle_steps_wbtest.mbt:43" + ": " + __mbt_aa_14640) } }
+    { let __mbt_aa_14656 = frames >= 10; let __mbt_aa_14657 : String = "\{mode}: \{frames} frames"; if !(__mbt_aa_14656) { panic("assertion failed at idle_steps_wbtest.mbt:42: " + __mbt_aa_14657) } }
+    { let __mbt_aa_14658 = built; let __mbt_aa_14659 : String = "\{mode}: \{built.length()} of \{frames} frames built"; if !(__mbt_aa_14658 == []) { panic("assert_eq failed at idle_steps_wbtest.mbt:43" + ": " + __mbt_aa_14659) } }
   }
 }
 
@@ -67,8 +67,8 @@ test "a wide window not shown while an agent works: its marks draw no steps till
   ignore(host_frames_till(t, t.time() + ui::caret_blinks_for_ms + 1000.0))
   t.app_state(false, false)
   let (hidden, _) = steps_built(t, 2000.0)
-  { let __mbt_aa_14641 = hidden <= 1; let __mbt_aa_14642 : String = "\{hidden} frames drawn while not shown"; if !(__mbt_aa_14641) { panic("assertion failed at idle_steps_wbtest.mbt:57: " + __mbt_aa_14642) } }
+  { let __mbt_aa_14660 = hidden <= 1; let __mbt_aa_14661 : String = "\{hidden} frames drawn while not shown"; if !(__mbt_aa_14660) { panic("assertion failed at idle_steps_wbtest.mbt:57: " + __mbt_aa_14661) } }
   t.app_state(true, true)
   let (shown, _) = steps_built(t, 2000.0)
-  { let __mbt_aa_14643 = shown >= 10; let __mbt_aa_14644 : String = "\{shown} frames once shown again"; if !(__mbt_aa_14643) { panic("assertion failed at idle_steps_wbtest.mbt:60: " + __mbt_aa_14644) } }
+  { let __mbt_aa_14662 = shown >= 10; let __mbt_aa_14663 : String = "\{shown} frames once shown again"; if !(__mbt_aa_14662) { panic("assertion failed at idle_steps_wbtest.mbt:60: " + __mbt_aa_14663) } }
 }

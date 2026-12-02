@@ -110,7 +110,8 @@ fn call_refresh_followers(tname : String) -> Array[String] {
   if tname == "chats" || tname == "chat" {
     ["workspaceMarks", "chatRow"]
   } else if tname == "prefs" {
-    ["chats", "workspaceMarks"]
+    // (the language: a new chat's page and a model control said again in it)
+    ["chats", "workspaceMarks", "newChat", "pick"]
   } else if tname == "composer" {
     ["draft"]
   } else if tname == "draft" {
@@ -200,13 +201,13 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
 /// The runtime topics a confirmed `PendingAuthConfirm` resource key unblocks, in refresh order.
 fn confirmed_key_topics(key : String) -> Array[String] {
   if key.starts_with("workspace:") {
-    ["workspace", "settings", "vaults", "vaultItems", "vaultUses", "fleet", "usage", "lockDraft", "projects", "project", "tags", "driveTransfers"]
+    ["workspace", "settings", "vaults", "vaultItems", "vaultUses", "fleet", "usage", "lockDraft", "projects", "project", "tags", "driveTransfers", "newChat", "pick"]
   } else if key.starts_with("stations:") {
-    ["stations"]
+    ["stations", "newChat", "pick"]
   } else if key.starts_with("chats:") {
     [
       "chats", "chatRow", "chat", "chatJobs", "longJobs", "archive", "search", "chatSearch", "workspaceMarks",
-      "fleet", "usage", "settings", "projects", "project", "tags", "stationSearch", "screens", "terminals", "drive",
+      "fleet", "usage", "settings", "projects", "project", "tags", "stationSearch", "screens", "terminals", "drive", "newChat", "pick",
     ]
   } else if key.starts_with("chat:") {
     ["chat", "chatOutline"]

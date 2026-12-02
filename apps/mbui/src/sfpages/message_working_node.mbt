@@ -31,9 +31,14 @@ priv struct AgentFace {
 }
 
 ///|
-/// What agent `a` says it does now, as its row reads it (activity_row's `said`): what it waits on (important: a wait
-/// is read), else what the core's `live` says it does (`now`), else that it is at work.
+/// What agent `a` says it does now, as its row reads it (activity_row's `said`): queued at its account's concurrency
+/// cap, else what it waits on (important: a wait is read), else what the core's `live` says it does (`now`), else that
+/// it is at work.
 fn working_said(a : Agent, live : Json?) -> ActivitySaid {
+  if a.cap_queued {
+    let w = if a.status_text != "" { a.status_text } else { @sf.t("android-chat.chat.waiting") }
+    return { key: "queued", words: w, mono: false, important: true }
+  }
   match a.wait {
     Some((_, _, w)) =>
       { key: "wait", words: if w != "" { w } else { @sf.t("web-main.activity.waiting") }, mono: false, important: true }
@@ -224,7 +229,7 @@ fn working_said_node(
               ring_box.val = Some(ring)
               ring.over(Is(true)) |> ignore
               @sf.style_node(ring, fn() { ring_room_style })
-              ring.pick(fn() { a().wait is Some(_) }, fn(k, waiting) {
+              ring.pick(fn() { a().wait is Some(_) || a().cap_queued }, fn(k, waiting) {
                 if waiting {
                   k.box(fn(w) { @sf.style_node(w, fn() { ring_waiting }) }) |> ignore
                 } else {

@@ -2,7 +2,7 @@
 // source: tape_edge_moment_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -44,7 +44,7 @@ fn EdgeSeen::__mbt_debug_repr(self : EdgeSeen) -> mbt_compat::MbtDebugRepr {
 /// read as it is handed on, no frame after it.
 fn edge_seen(frames : Bool) -> EdgeSeen {
   let t = tape_chat(2, 720.0, 840.0, width="medium", height="medium")
-  { let __mbt_aa_28071 = (sfdesk::wide.tape_at.get(), sfdesk::wide.side_w.get()); let __mbt_aa_28072 = (sfdesk::TapePane::Side, 240.0); if !(__mbt_aa_28071 == __mbt_aa_28072) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:26") } }
+  { let __mbt_aa_28101 = (sfdesk::wide.tape_at.get(), sfdesk::wide.side_w.get()); let __mbt_aa_28102 = (sfdesk::TapePane::Side, 240.0); if !(__mbt_aa_28101 == __mbt_aa_28102) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:26") } }
   let tree = mbt_compat::opt_unwrap(ui::view_tree())
   let (ex, ey) = edge_middle(t, "调整侧边栏宽度")
   // (where the page shows from before: the press after at where it shows from once 60 wider, the same in each run)
@@ -88,7 +88,7 @@ fn edge_seen(frames : Bool) -> EdgeSeen {
   tree.bring_to(press_at)
   // (where the edge reaches over the page once 60 wider: as it was before, 60 on)
   let px = page_from + 60.0 + 1.0
-  { let __mbt_aa_28073 = px > sx + 60.0 && px < sx + 60.0 + sw; let __mbt_aa_28074 : String = "the press where the edge reaches over the page: \{mbt_compat::double_to_string(px)} in \{mbt_compat::double_to_string(sx + 60.0)}+\{mbt_compat::double_to_string(sw)}"; if !(__mbt_aa_28073) { panic("assertion failed at tape_edge_moment_wbtest.mbt:70: " + __mbt_aa_28074) } }
+  { let __mbt_aa_28103 = px > sx + 60.0 && px < sx + 60.0 + sw; let __mbt_aa_28104 : String = "the press where the edge reaches over the page: \{mbt_compat::double_to_string(px)} in \{mbt_compat::double_to_string(sx + 60.0)}+\{mbt_compat::double_to_string(sw)}"; if !(__mbt_aa_28103) { panic("assertion failed at tape_edge_moment_wbtest.mbt:70: " + __mbt_aa_28104) } }
   t.touch_raw(0, 2, px, ey, press_at)
   t.touch_raw(2, 2, px, ey, press_at)
   let pressed = sfdesk::wide.tape_at.get()
@@ -108,8 +108,8 @@ test "中屏: the sidebar's edge on the tape held, dragged and let go by a finge
     rest: sfdesk::TapePane::Page,
   }
   let none = edge_seen(false)
-  { let __mbt_aa_28075 = stepped; let __mbt_aa_28076 = want; let __mbt_aa_28077 : String = "frames all along: \{mbt_compat::mbt_debug_render(((stepped).__mbt_debug_repr()))}; no frame: \{mbt_compat::mbt_debug_render(((none).__mbt_debug_repr()))}"; if !(__mbt_aa_28075 == __mbt_aa_28076) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:90" + ": " + __mbt_aa_28077) } }
-  { let __mbt_aa_28078 = none; let __mbt_aa_28079 = want; let __mbt_aa_28080 : String = "no frame: \{mbt_compat::mbt_debug_render(((none).__mbt_debug_repr()))}"; if !(__mbt_aa_28078 == __mbt_aa_28079) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:91" + ": " + __mbt_aa_28080) } }
+  { let __mbt_aa_28105 = stepped; let __mbt_aa_28106 = want; let __mbt_aa_28107 : String = "frames all along: \{mbt_compat::mbt_debug_render(((stepped).__mbt_debug_repr()))}; no frame: \{mbt_compat::mbt_debug_render(((none).__mbt_debug_repr()))}"; if !(__mbt_aa_28105 == __mbt_aa_28106) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:90" + ": " + __mbt_aa_28107) } }
+  { let __mbt_aa_28108 = none; let __mbt_aa_28109 = want; let __mbt_aa_28110 : String = "no frame: \{mbt_compat::mbt_debug_render(((none).__mbt_debug_repr()))}"; if !(__mbt_aa_28108 == __mbt_aa_28109) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:91" + ": " + __mbt_aa_28110) } }
 }
 
 ///|
@@ -118,12 +118,12 @@ test "中屏: the sidebar's edge on the tape held, dragged and let go by a finge
 /// (no frame after it), and once the tape's move had its while; frames each 16 before it (`frames`) or none.
 fn edge_page_pressed(frames : Bool) -> (sfdesk::TapePane, sfdesk::TapePane) {
   let t = tape_chat(2, 720.0, 840.0, width="medium", height="medium")
-  { let __mbt_aa_28081 = sfdesk::wide.tape_at.get(); let __mbt_aa_28082 = sfdesk::TapePane::Side; if !(__mbt_aa_28081 == __mbt_aa_28082) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:100") } }
+  { let __mbt_aa_28111 = sfdesk::wide.tape_at.get(); let __mbt_aa_28112 = sfdesk::TapePane::Side; if !(__mbt_aa_28111 == __mbt_aa_28112) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:100") } }
   let tree = mbt_compat::opt_unwrap(ui::view_tree())
   let (_, ey) = edge_middle(t, "调整侧边栏宽度")
   let px = mbt_compat::opt_unwrap(covered(t, "收起侧边栏")).0 + 1.0
   let (sx, _, sw, _) = mbt_compat::opt_unwrap(said_at(t, "调整侧边栏宽度"))
-  { let __mbt_aa_28083 = px > sx && px < sx + sw; let __mbt_aa_28084 : String = "the press where the edge reaches over the page: \{mbt_compat::double_to_string(px)} in \{mbt_compat::double_to_string(sx)}+\{mbt_compat::double_to_string(sw)}"; if !(__mbt_aa_28083) { panic("assertion failed at tape_edge_moment_wbtest.mbt:105: " + __mbt_aa_28084) } }
+  { let __mbt_aa_28113 = px > sx && px < sx + sw; let __mbt_aa_28114 : String = "the press where the edge reaches over the page: \{mbt_compat::double_to_string(px)} in \{mbt_compat::double_to_string(sx)}+\{mbt_compat::double_to_string(sw)}"; if !(__mbt_aa_28113) { panic("assertion failed at tape_edge_moment_wbtest.mbt:105: " + __mbt_aa_28114) } }
   let t0 = t.time() + between_frames_ms * 6.0
   if frames {
     let mut f = t.time() + 16.0
@@ -146,8 +146,8 @@ test "中屏: what shows of the page where the sidebar's edge reaches over it pr
   let want = (sfdesk::TapePane::Page, sfdesk::TapePane::Page)
   let stepped = edge_page_pressed(true)
   let none = edge_page_pressed(false)
-  { let __mbt_aa_28085 = stepped; let __mbt_aa_28086 = want; let __mbt_aa_28087 : String = "frames before: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = stepped; mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_0.0).__mbt_debug_repr()), ((__mbt_dbg_t_0.1).__mbt_debug_repr())]) })}; none: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = none; mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_0.0).__mbt_debug_repr()), ((__mbt_dbg_t_0.1).__mbt_debug_repr())]) })}"; if !(__mbt_aa_28085 == __mbt_aa_28086) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:128" + ": " + __mbt_aa_28087) } }
-  { let __mbt_aa_28088 = none; let __mbt_aa_28089 = want; let __mbt_aa_28090 : String = "none: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = none; mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_0.0).__mbt_debug_repr()), ((__mbt_dbg_t_0.1).__mbt_debug_repr())]) })}"; if !(__mbt_aa_28088 == __mbt_aa_28089) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:129" + ": " + __mbt_aa_28090) } }
+  { let __mbt_aa_28115 = stepped; let __mbt_aa_28116 = want; let __mbt_aa_28117 : String = "frames before: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = stepped; mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_0.0).__mbt_debug_repr()), ((__mbt_dbg_t_0.1).__mbt_debug_repr())]) })}; none: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = none; mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_0.0).__mbt_debug_repr()), ((__mbt_dbg_t_0.1).__mbt_debug_repr())]) })}"; if !(__mbt_aa_28115 == __mbt_aa_28116) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:128" + ": " + __mbt_aa_28117) } }
+  { let __mbt_aa_28118 = none; let __mbt_aa_28119 = want; let __mbt_aa_28120 : String = "none: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = none; mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_0.0).__mbt_debug_repr()), ((__mbt_dbg_t_0.1).__mbt_debug_repr())]) })}"; if !(__mbt_aa_28118 == __mbt_aa_28119) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:129" + ": " + __mbt_aa_28120) } }
 }
 
 ///|
@@ -157,7 +157,7 @@ test "中屏: what shows of the page where the sidebar's edge reaches over it pr
 /// and the tape's move had its while: the width, the pane in use, and whether anything of the page was picked.
 fn edge_swiped(by : Double, frames : Bool) -> (Double, Option[sfdesk::TapePane], Bool, Double, sfdesk::TapePane, String) {
   let t = tape_chat(2, 720.0, 840.0, width="medium", height="medium")
-  { let __mbt_aa_28091 = (sfdesk::wide.tape_at.get(), sfdesk::wide.side_w.get()); let __mbt_aa_28092 = (sfdesk::TapePane::Side, 240.0); if !(__mbt_aa_28091 == __mbt_aa_28092) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:139") } }
+  { let __mbt_aa_28121 = (sfdesk::wide.tape_at.get(), sfdesk::wide.side_w.get()); let __mbt_aa_28122 = (sfdesk::TapePane::Side, 240.0); if !(__mbt_aa_28121 == __mbt_aa_28122) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:139") } }
   let (_, ey) = edge_middle(t, "调整侧边栏宽度")
   let px = mbt_compat::opt_unwrap(covered(t, "收起侧边栏")).0 + 1.0
   let t0 = t.time() + between_frames_ms
@@ -186,7 +186,7 @@ fn edge_swiped(by : Double, frames : Bool) -> (Double, Option[sfdesk::TapePane],
 test "中屏: a finger swiped across the sidebar's edge on the tape at once, not held first: the edge's width as it was; the page under it pulled, as a swipe there without the edge; nothing picked; frames or none" {
   for frames in [true, false] {
     let (width, pulled, dragged, after, _, picked) = edge_swiped(-80.0, frames)
-    { let __mbt_aa_28093 = (width, pulled, dragged, after, picked); let __mbt_aa_28094 = (240.0, Some(sfdesk::TapePane::Page), true, 240.0, ""); let __mbt_aa_28095 : String = "frames \{frames}"; if !(__mbt_aa_28093 == __mbt_aa_28094) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:168" + ": " + __mbt_aa_28095) } }
+    { let __mbt_aa_28123 = (width, pulled, dragged, after, picked); let __mbt_aa_28124 = (240.0, Some(sfdesk::TapePane::Page), true, 240.0, ""); let __mbt_aa_28125 : String = "frames \{frames}"; if !(__mbt_aa_28123 == __mbt_aa_28124) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:168" + ": " + __mbt_aa_28125) } }
   }
 }
 
@@ -197,22 +197,22 @@ test "中屏: the sidebar's edge held by a finger, the touch called off by the s
   let t0 = t.time() + between_frames_ms
   t.advance(t0 - t.time())
   t.touch_raw(0, 1, ex, ey, t0)
-  { let __mbt_aa_28096 = sfdesk::wide.edge_held.get(); let __mbt_aa_28097 : String = "held as it goes down"; if !(__mbt_aa_28096) { panic("assertion failed at tape_edge_moment_wbtest.mbt:179: " + __mbt_aa_28097) } }
+  { let __mbt_aa_28126 = sfdesk::wide.edge_held.get(); let __mbt_aa_28127 : String = "held as it goes down"; if !(__mbt_aa_28126) { panic("assertion failed at tape_edge_moment_wbtest.mbt:179: " + __mbt_aa_28127) } }
   let off = t0 + ui::long_press_ms * 2.0
   t.advance(off - t.time())
   t.touch_raw(3, 1, ex, ey, off)
-  { let __mbt_aa_28098 = (sfdesk::wide.edge_held.get(), sfdesk::wide.side_w.get()); let __mbt_aa_28099 = (false, 240.0); let __mbt_aa_28100 : String = "called off"; if !(__mbt_aa_28098 == __mbt_aa_28099) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:183" + ": " + __mbt_aa_28100) } }
+  { let __mbt_aa_28128 = (sfdesk::wide.edge_held.get(), sfdesk::wide.side_w.get()); let __mbt_aa_28129 = (false, 240.0); let __mbt_aa_28130 : String = "called off"; if !(__mbt_aa_28128 == __mbt_aa_28129) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:183" + ": " + __mbt_aa_28130) } }
   // (a mouse's, its tip by the pointer)
   let m = tape_chat(0, 720.0, 840.0)
   let (mx, my) = edge_middle(m, "调整侧边栏宽度")
   let tip = fn() { mbt_compat::arr_filter(m.semantics(), fn(s) { s.role == .Tooltip && s.label == "调整侧边栏宽度" }).length() }
   m.move_to(mx, my)
   m.run_for(sf::edge_tip_ms * 2.0)
-  { let __mbt_aa_28101 = tip(); let __mbt_aa_28102 = 1; let __mbt_aa_28103 : String = "its tip shown"; if !(__mbt_aa_28101 == __mbt_aa_28102) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:190" + ": " + __mbt_aa_28103) } }
+  { let __mbt_aa_28131 = tip(); let __mbt_aa_28132 = 1; let __mbt_aa_28133 : String = "its tip shown"; if !(__mbt_aa_28131 == __mbt_aa_28132) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:190" + ": " + __mbt_aa_28133) } }
   mbt_compat::opt_unwrap(ui::view_tree()).event(m.time(), fn() { sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page)) })
   m.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_28104 = sfdesk::wide.tape_at.get(); let __mbt_aa_28105 = sfdesk::TapePane::Page; if !(__mbt_aa_28104 == __mbt_aa_28105) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:193") } }
-  { let __mbt_aa_28106 = (tip(), said_at(m, "调整侧边栏宽度") is Option::None); let __mbt_aa_28107 = (0, true); let __mbt_aa_28108 : String = "gone with the edge"; if !(__mbt_aa_28106 == __mbt_aa_28107) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:194" + ": " + __mbt_aa_28108) } }
+  { let __mbt_aa_28134 = sfdesk::wide.tape_at.get(); let __mbt_aa_28135 = sfdesk::TapePane::Page; if !(__mbt_aa_28134 == __mbt_aa_28135) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:193") } }
+  { let __mbt_aa_28136 = (tip(), said_at(m, "调整侧边栏宽度") is Option::None); let __mbt_aa_28137 = (0, true); let __mbt_aa_28138 : String = "gone with the edge"; if !(__mbt_aa_28136 == __mbt_aa_28137) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:194" + ": " + __mbt_aa_28138) } }
 }
 
 ///|
@@ -226,11 +226,11 @@ fn edge_gap_pressed(nav_able : Bool, dx : Double) -> (Bool, sfdesk::TapePane) {
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=720.0, h=840.0, platform=1, native=.Mouse, nav_able=nav_able, loc="src/sfapp/tape_edge_moment_wbtest.mbt:206:11-206:125@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28109 = sfdesk::wide.tape_at.get(); let __mbt_aa_28110 = sfdesk::TapePane::Side; if !(__mbt_aa_28109 == __mbt_aa_28110) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:208") } }
+  { let __mbt_aa_28139 = sfdesk::wide.tape_at.get(); let __mbt_aa_28140 = sfdesk::TapePane::Side; if !(__mbt_aa_28139 == __mbt_aa_28140) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:208") } }
   let (_, ey) = edge_middle(t, "调整侧边栏宽度")
   let x = mbt_compat::opt_unwrap(covered(t, "收起侧边栏")).0 + dx
   let (sx, _, sw, _) = mbt_compat::opt_unwrap(said_at(t, "调整侧边栏宽度"))
-  { let __mbt_aa_28111 = x > sx && x < sx + sw; let __mbt_aa_28112 : String = "on the edge: \{mbt_compat::double_to_string(x)} in \{mbt_compat::double_to_string(sx)}+\{mbt_compat::double_to_string(sw)}"; if !(__mbt_aa_28111) { panic("assertion failed at tape_edge_moment_wbtest.mbt:212: " + __mbt_aa_28112) } }
+  { let __mbt_aa_28141 = x > sx && x < sx + sw; let __mbt_aa_28142 : String = "on the edge: \{mbt_compat::double_to_string(x)} in \{mbt_compat::double_to_string(sx)}+\{mbt_compat::double_to_string(sw)}"; if !(__mbt_aa_28141) { panic("assertion failed at tape_edge_moment_wbtest.mbt:212: " + __mbt_aa_28142) } }
   let at = t.time() + between_frames_ms
   t.advance(at - t.time())
   t.touch_at(0, x, ey, at)
@@ -242,8 +242,8 @@ fn edge_gap_pressed(nav_able : Bool, dx : Double) -> (Bool, sfdesk::TapePane) {
 ///|
 test "中屏 laid out for a mouse: the sidebar's edge pressed a point before where the page shows from, in the gap, the system's bars on or off: the edge's own; a point after, the page's" {
   for able in [false, true] {
-    { let __mbt_aa_28113 = edge_gap_pressed(able, -1.0); let __mbt_aa_28114 = (able, sfdesk::TapePane::Side); let __mbt_aa_28115 : String = "in the gap, bars \{able}"; if !(__mbt_aa_28113 == __mbt_aa_28114) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:224" + ": " + __mbt_aa_28115) } }
-    { let __mbt_aa_28116 = edge_gap_pressed(able, 1.0); let __mbt_aa_28117 = (able, sfdesk::TapePane::Page); let __mbt_aa_28118 : String = "past it, bars \{able}"; if !(__mbt_aa_28116 == __mbt_aa_28117) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:225" + ": " + __mbt_aa_28118) } }
+    { let __mbt_aa_28143 = edge_gap_pressed(able, -1.0); let __mbt_aa_28144 = (able, sfdesk::TapePane::Side); let __mbt_aa_28145 : String = "in the gap, bars \{able}"; if !(__mbt_aa_28143 == __mbt_aa_28144) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:224" + ": " + __mbt_aa_28145) } }
+    { let __mbt_aa_28146 = edge_gap_pressed(able, 1.0); let __mbt_aa_28147 = (able, sfdesk::TapePane::Page); let __mbt_aa_28148 : String = "past it, bars \{able}"; if !(__mbt_aa_28146 == __mbt_aa_28147) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:225" + ": " + __mbt_aa_28148) } }
   }
 }
 
@@ -257,8 +257,8 @@ test "中屏 laid out for a mouse: the sidebar's edge pressed a point before whe
 fn edge_bar_drawn(t : ui::Tester) -> Option[(Double, Double, Int64)] {
   let page = mbt_compat::opt_unwrap(covered(t, "收起侧边栏")).0
   match mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.2 == sf::edge_bar_w && r.0 < page }) {
-    __mbt_ap_28119 if __mbt_ap_28119.length() >= 1 && (match __mbt_ap_28119[0] { r => true, _ => false }) => match __mbt_ap_28119[0] { r => Some((r.0 - page, r.3, r.4)), _ => panic("unreachable") }
-    __mbt_ap_28120 if __mbt_ap_28120.length() == 0 => Option::None
+    __mbt_ap_28149 if __mbt_ap_28149.length() >= 1 && (match __mbt_ap_28149[0] { r => true, _ => false }) => match __mbt_ap_28149[0] { r => Some((r.0 - page, r.3, r.4)), _ => panic("unreachable") }
+    __mbt_ap_28150 if __mbt_ap_28150.length() == 0 => Option::None
     _ => panic("unreachable")
   }
 }
@@ -273,13 +273,13 @@ test "中屏 (a finger's: its bar always shown): the sidebar's edge as the tape 
     say_room(t, "medium", "medium")
     t.run_for(ui::move_most_ms)
     let rest = edge_bar_drawn(t)
-    { let __mbt_aa_28121 = rest is Some(_); let __mbt_aa_28122 : String = "scale \{mbt_compat::double_to_string(scale)}: shown to touch"; if !(__mbt_aa_28121) { panic("assertion failed at tape_edge_moment_wbtest.mbt:254: " + __mbt_aa_28122) } }
+    { let __mbt_aa_28151 = rest is Some(_); let __mbt_aa_28152 : String = "scale \{mbt_compat::double_to_string(scale)}: shown to touch"; if !(__mbt_aa_28151) { panic("assertion failed at tape_edge_moment_wbtest.mbt:254: " + __mbt_aa_28152) } }
     // (where its bar is in the window, less where the edge's own room is: the node it is drawn in)
     let in_edge = fn() {
       let (sx, _, _, _) = mbt_compat::opt_unwrap(said_at(t, "调整侧边栏宽度"))
       match mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.2 == sf::edge_bar_w }) {
-        __mbt_ap_28123 if __mbt_ap_28123.length() >= 1 && (match __mbt_ap_28123[0] { r => true, _ => false }) => match __mbt_ap_28123[0] { r => (r.0, r.0 - sx), _ => panic("unreachable") }
-        __mbt_ap_28125 if __mbt_ap_28125.length() == 0 => { let __mbt_aa_28124 = "no bar"; panic("abort: fail at tape_edge_moment_wbtest.mbt:260: " + __mbt_aa_28124) }
+        __mbt_ap_28153 if __mbt_ap_28153.length() >= 1 && (match __mbt_ap_28153[0] { r => true, _ => false }) => match __mbt_ap_28153[0] { r => (r.0, r.0 - sx), _ => panic("unreachable") }
+        __mbt_ap_28155 if __mbt_ap_28155.length() == 0 => { let __mbt_aa_28154 = "no bar"; panic("abort: fail at tape_edge_moment_wbtest.mbt:260: " + __mbt_aa_28154) }
         _ => panic("unreachable")
       }
     }
@@ -289,17 +289,17 @@ test "中屏 (a finger's: its bar always shown): the sidebar's edge as the tape 
     t.advance(t0 - t.time())
     mbt_compat::opt_unwrap(ui::view_tree()).event(t0, fn() { sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side)) })
     t.frame_at(t0 + ui::move_most_ms / 3.0)
-    { let __mbt_aa_28126 = sfdesk::wide.tape_at.get(); let __mbt_aa_28127 = sfdesk::TapePane::Side; if !(__mbt_aa_28126 == __mbt_aa_28127) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:269") } }
+    { let __mbt_aa_28156 = sfdesk::wide.tape_at.get(); let __mbt_aa_28157 = sfdesk::TapePane::Side; if !(__mbt_aa_28156 == __mbt_aa_28157) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:269") } }
     let half = edge_bar_drawn(t)
     let (half_x, half_in) = in_edge()
     let half_page = mbt_compat::opt_unwrap(covered(t, "收起侧边栏")).0
     t.frame_at(t0 + ui::move_most_ms * 2.0)
     // (half way: the tape still moving (the page not where it ends), snapped onto the host's device pixels)
-    { let __mbt_aa_28128 = half_page != mbt_compat::opt_unwrap(covered(t, "收起侧边栏")).0; let __mbt_aa_28129 : String = "scale \{mbt_compat::double_to_string(scale)}: still moving"; if !(__mbt_aa_28128) { panic("assertion failed at tape_edge_moment_wbtest.mbt:275: " + __mbt_aa_28129) } }
-    { let __mbt_aa_28130 = (half_page * scale - (half_page * scale).round()).abs() < 1.0e-6; let __mbt_aa_28131 : String = "scale \{mbt_compat::double_to_string(scale)}: \{mbt_compat::double_to_string(half_page)} on whole device pixels"; if !(__mbt_aa_28130) { panic("assertion failed at tape_edge_moment_wbtest.mbt:276: " + __mbt_aa_28131) } }
-    { let __mbt_aa_28132 = half_x != in_edge().0; let __mbt_aa_28133 : String = "scale \{mbt_compat::double_to_string(scale)}: bar moved to rest"; if !(__mbt_aa_28132) { panic("assertion failed at tape_edge_moment_wbtest.mbt:280: " + __mbt_aa_28133) } }
-    { let __mbt_aa_28134 = (half, edge_bar_drawn(t)); let __mbt_aa_28135 = (rest, rest); let __mbt_aa_28136 : String = "scale \{mbt_compat::double_to_string(scale)}"; if !(__mbt_aa_28134 == __mbt_aa_28135) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:281" + ": " + __mbt_aa_28136) } }
-    { let __mbt_aa_28137 = (half_in, in_edge().1); let __mbt_aa_28138 = (rest_in, rest_in); let __mbt_aa_28139 : String = "scale \{mbt_compat::double_to_string(scale)}: in its edge"; if !(__mbt_aa_28137 == __mbt_aa_28138) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:282" + ": " + __mbt_aa_28139) } }
+    { let __mbt_aa_28158 = half_page != mbt_compat::opt_unwrap(covered(t, "收起侧边栏")).0; let __mbt_aa_28159 : String = "scale \{mbt_compat::double_to_string(scale)}: still moving"; if !(__mbt_aa_28158) { panic("assertion failed at tape_edge_moment_wbtest.mbt:275: " + __mbt_aa_28159) } }
+    { let __mbt_aa_28160 = (half_page * scale - (half_page * scale).round()).abs() < 1.0e-6; let __mbt_aa_28161 : String = "scale \{mbt_compat::double_to_string(scale)}: \{mbt_compat::double_to_string(half_page)} on whole device pixels"; if !(__mbt_aa_28160) { panic("assertion failed at tape_edge_moment_wbtest.mbt:276: " + __mbt_aa_28161) } }
+    { let __mbt_aa_28162 = half_x != in_edge().0; let __mbt_aa_28163 : String = "scale \{mbt_compat::double_to_string(scale)}: bar moved to rest"; if !(__mbt_aa_28162) { panic("assertion failed at tape_edge_moment_wbtest.mbt:280: " + __mbt_aa_28163) } }
+    { let __mbt_aa_28164 = (half, edge_bar_drawn(t)); let __mbt_aa_28165 = (rest, rest); let __mbt_aa_28166 : String = "scale \{mbt_compat::double_to_string(scale)}"; if !(__mbt_aa_28164 == __mbt_aa_28165) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:281" + ": " + __mbt_aa_28166) } }
+    { let __mbt_aa_28167 = (half_in, in_edge().1); let __mbt_aa_28168 = (rest_in, rest_in); let __mbt_aa_28169 : String = "scale \{mbt_compat::double_to_string(scale)}: in its edge"; if !(__mbt_aa_28167 == __mbt_aa_28168) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:282" + ": " + __mbt_aa_28169) } }
   }
 }
 
@@ -310,43 +310,43 @@ test "中屏: the sidebar's edge by a mouse: hidden at rest; pointed at, its bar
   let room = mbt_compat::opt_unwrap(said_at(t, "调整侧边栏宽度"))
   let page = mbt_compat::opt_unwrap(covered(t, "收起侧边栏"))
   let s12 = ui::Space::px(.S12)
-  { let __mbt_aa_28140 = edge_bar_drawn(t) is Option::None; let __mbt_aa_28141 : String = "at rest: hidden"; if !(__mbt_aa_28140) { panic("assertion failed at tape_edge_moment_wbtest.mbt:293: " + __mbt_aa_28141) } }
+  { let __mbt_aa_28170 = edge_bar_drawn(t) is Option::None; let __mbt_aa_28171 : String = "at rest: hidden"; if !(__mbt_aa_28170) { panic("assertion failed at tape_edge_moment_wbtest.mbt:293: " + __mbt_aa_28171) } }
   // (pointed at: shown, long, the strong line's grey)
   t.move_to(ex, ey)
   t.run_for(edge_look_ms)
   match edge_bar_drawn(t) {
     Some((x1, h1, on_ink)) => {
 
-      { let __mbt_aa_28143 = h1; let __mbt_aa_28144 = s12; let __mbt_aa_28145 : String = "on it: long"; if !(__mbt_aa_28143 == __mbt_aa_28144) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:298" + ": " + __mbt_aa_28145) } }
+      { let __mbt_aa_28173 = h1; let __mbt_aa_28174 = s12; let __mbt_aa_28175 : String = "on it: long"; if !(__mbt_aa_28173 == __mbt_aa_28174) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:298" + ": " + __mbt_aa_28175) } }
       // (pressed: in hand, its ink the field's grey, nothing of the room around it moved)
       t.press_at(ex, ey)
       t.run_for(edge_look_ms)
-      { let __mbt_aa_28146 = sfdesk::wide.edge_held.get(); let __mbt_aa_28147 : String = "pressed: in hand"; if !(__mbt_aa_28146) { panic("assertion failed at tape_edge_moment_wbtest.mbt:302: " + __mbt_aa_28147) } }
+      { let __mbt_aa_28176 = sfdesk::wide.edge_held.get(); let __mbt_aa_28177 : String = "pressed: in hand"; if !(__mbt_aa_28176) { panic("assertion failed at tape_edge_moment_wbtest.mbt:302: " + __mbt_aa_28177) } }
       match edge_bar_drawn(t) {
         Some((x2, h2, held_ink)) => {
 
-          { let __mbt_aa_28149 = (x2, h2) == (x1, s12) && held_ink != on_ink; let __mbt_aa_28150 : String = "in hand: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x2, h2, held_ink); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string())]) })}, on it \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x1, on_ink); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })}"; if !(__mbt_aa_28149) { panic("assertion failed at tape_edge_moment_wbtest.mbt:304: " + __mbt_aa_28150) } }
-          { let __mbt_aa_28151 = (mbt_compat::opt_unwrap(said_at(t, "调整侧边栏宽度")), mbt_compat::opt_unwrap(covered(t, "收起侧边栏"))); let __mbt_aa_28152 = (room, page); let __mbt_aa_28153 : String = "in hand: where it was"; if !(__mbt_aa_28151 == __mbt_aa_28152) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:305" + ": " + __mbt_aa_28153) } }
+          { let __mbt_aa_28179 = (x2, h2) == (x1, s12) && held_ink != on_ink; let __mbt_aa_28180 : String = "in hand: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x2, h2, held_ink); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string())]) })}, on it \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x1, on_ink); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })}"; if !(__mbt_aa_28179) { panic("assertion failed at tape_edge_moment_wbtest.mbt:304: " + __mbt_aa_28180) } }
+          { let __mbt_aa_28181 = (mbt_compat::opt_unwrap(said_at(t, "调整侧边栏宽度")), mbt_compat::opt_unwrap(covered(t, "收起侧边栏"))); let __mbt_aa_28182 = (room, page); let __mbt_aa_28183 : String = "in hand: where it was"; if !(__mbt_aa_28181 == __mbt_aa_28182) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:305" + ": " + __mbt_aa_28183) } }
           // (dragged 20 wider: the width, the page beside it and the edge 20 on, its bar with it)
           t.move_to(ex + 20.0, ey)
           t.run_for(edge_look_ms)
-          { let __mbt_aa_28154 = sfdesk::wide.side_w.get(); let __mbt_aa_28155 = 260.0; let __mbt_aa_28156 : String = "dragged"; if !(__mbt_aa_28154 == __mbt_aa_28155) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:309" + ": " + __mbt_aa_28156) } }
-          { let __mbt_aa_28157 = mbt_compat::opt_unwrap(covered(t, "收起侧边栏")).0; let __mbt_aa_28158 = page.0 + 20.0; let __mbt_aa_28159 : String = "the page as far on"; if !(__mbt_aa_28157 == __mbt_aa_28158) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:310" + ": " + __mbt_aa_28159) } }
-          { let __mbt_aa_28160 = mbt_compat::opt_map(edge_bar_drawn(t), fn(b) { (b.0, b.1) }); let __mbt_aa_28161 = Some((x1, s12)); let __mbt_aa_28162 : String = "its bar with the edge"; if !(__mbt_aa_28160 == __mbt_aa_28161) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:311" + ": " + __mbt_aa_28162) } }
+          { let __mbt_aa_28184 = sfdesk::wide.side_w.get(); let __mbt_aa_28185 = 260.0; let __mbt_aa_28186 : String = "dragged"; if !(__mbt_aa_28184 == __mbt_aa_28185) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:309" + ": " + __mbt_aa_28186) } }
+          { let __mbt_aa_28187 = mbt_compat::opt_unwrap(covered(t, "收起侧边栏")).0; let __mbt_aa_28188 = page.0 + 20.0; let __mbt_aa_28189 : String = "the page as far on"; if !(__mbt_aa_28187 == __mbt_aa_28188) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:310" + ": " + __mbt_aa_28189) } }
+          { let __mbt_aa_28190 = mbt_compat::opt_map(edge_bar_drawn(t), fn(b) { (b.0, b.1) }); let __mbt_aa_28191 = Some((x1, s12)); let __mbt_aa_28192 : String = "its bar with the edge"; if !(__mbt_aa_28190 == __mbt_aa_28191) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:311" + ": " + __mbt_aa_28192) } }
           // (let go on it: out of hand, its grey the strong line's again)
           t.release(ex + 20.0, ey)
           t.run_for(edge_look_ms)
-          { let __mbt_aa_28163 = !sfdesk::wide.edge_held.get(); let __mbt_aa_28164 : String = "let go: out of hand"; if !(__mbt_aa_28163) { panic("assertion failed at tape_edge_moment_wbtest.mbt:315: " + __mbt_aa_28164) } }
-          { let __mbt_aa_28165 = mbt_compat::opt_map(edge_bar_drawn(t), fn(b) { (b.1, b.2) }); let __mbt_aa_28166 = Some((s12, on_ink)); let __mbt_aa_28167 : String = "let go, still on it"; if !(__mbt_aa_28165 == __mbt_aa_28166) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:316" + ": " + __mbt_aa_28167) } }
+          { let __mbt_aa_28193 = !sfdesk::wide.edge_held.get(); let __mbt_aa_28194 : String = "let go: out of hand"; if !(__mbt_aa_28193) { panic("assertion failed at tape_edge_moment_wbtest.mbt:315: " + __mbt_aa_28194) } }
+          { let __mbt_aa_28195 = mbt_compat::opt_map(edge_bar_drawn(t), fn(b) { (b.1, b.2) }); let __mbt_aa_28196 = Some((s12, on_ink)); let __mbt_aa_28197 : String = "let go, still on it"; if !(__mbt_aa_28195 == __mbt_aa_28196) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:316" + ": " + __mbt_aa_28197) } }
           // (left: hidden, nothing asked of the frames after)
           t.leave()
           t.run_for(edge_look_ms)
-          { let __mbt_aa_28168 = edge_bar_drawn(t) is Option::None; let __mbt_aa_28169 : String = "left: hidden"; if !(__mbt_aa_28168) { panic("assertion failed at tape_edge_moment_wbtest.mbt:320: " + __mbt_aa_28169) } }
-          { let __mbt_aa_28170 = t.at_rest(); let __mbt_aa_28171 : String = "left: \{t.rest_why()}"; if !(__mbt_aa_28170) { panic("assertion failed at tape_edge_moment_wbtest.mbt:321: " + __mbt_aa_28171) } }
+          { let __mbt_aa_28198 = edge_bar_drawn(t) is Option::None; let __mbt_aa_28199 : String = "left: hidden"; if !(__mbt_aa_28198) { panic("assertion failed at tape_edge_moment_wbtest.mbt:320: " + __mbt_aa_28199) } }
+          { let __mbt_aa_28200 = t.at_rest(); let __mbt_aa_28201 : String = "left: \{t.rest_why()}"; if !(__mbt_aa_28200) { panic("assertion failed at tape_edge_moment_wbtest.mbt:321: " + __mbt_aa_28201) } }
         }
-        _ => { { let __mbt_aa_28148 = "in hand: not shown"; panic("abort: fail at tape_edge_moment_wbtest.mbt:303: " + __mbt_aa_28148) } }
+        _ => { { let __mbt_aa_28178 = "in hand: not shown"; panic("abort: fail at tape_edge_moment_wbtest.mbt:303: " + __mbt_aa_28178) } }
       }
     }
-    _ => { { let __mbt_aa_28142 = "on it: not shown"; panic("abort: fail at tape_edge_moment_wbtest.mbt:297: " + __mbt_aa_28142) } }
+    _ => { { let __mbt_aa_28172 = "on it: not shown"; panic("abort: fail at tape_edge_moment_wbtest.mbt:297: " + __mbt_aa_28172) } }
   }
 }

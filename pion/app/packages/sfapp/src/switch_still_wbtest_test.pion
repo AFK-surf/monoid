@@ -2,7 +2,7 @@
 // source: switch_still_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -93,14 +93,14 @@ fn still_open(s : StillScreen) -> (ui::Tester, sfbase::Source, signals::Signal[I
   let base = sffixture::fixture("chat")
   // (read as the core's topic is worked out: a change of it told as the core tells one, to what holds the list)
   let bump = signals::signal(0)
-  let made : sfbase::Source = { let __mbt_su_b_27666 = base; let __mbt_su_f_27667 : () -> Bool = fn() { true }; let __mbt_su_f_27668 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let made : sfbase::Source = { let __mbt_su_b_27696 = base; let __mbt_su_f_27697 : () -> Bool = fn() { true }; let __mbt_su_f_27698 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let t = (base.topic_read)(name, params)
     if name == "chats" {
-      { let __mbt_su_b_27669 : sfbase::Topic = t; sfbase::Topic::{ value: still_chats(t.value, bump.get(), params), error: __mbt_su_b_27669.error, version: __mbt_su_b_27669.version } }
+      { let __mbt_su_b_27699 : sfbase::Topic = t; sfbase::Topic::{ value: still_chats(t.value, bump.get(), params), error: __mbt_su_b_27699.error, version: __mbt_su_b_27699.version } }
     } else {
       t
     }
-  }; sfbase::Source::{ ..__mbt_su_b_27666, reads_ahead: __mbt_su_f_27667, topic_read: __mbt_su_f_27668 } }
+  }; sfbase::Source::{ ..__mbt_su_b_27696, reads_ahead: __mbt_su_f_27697, topic_read: __mbt_su_f_27698 } }
   let src = sffixture::round_trip_again(sffixture::round_trip(made, still_late), 0.0, late=fn(_, _) { still_late })
   sfbase::open_chat(still_chat("s-c1", "整理发布清单"))
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=s.w, h=s.h, platform=0, loc="src/sfapp/switch_still_wbtest.mbt:94:11-94:96@stillfail")
@@ -177,7 +177,7 @@ fn still_each(walk : (StillScreen) -> Array[String]) -> Unit {
     }
   }
   if found.length() > 0 {
-    { let __mbt_aa_27670 = found.join("\n"); panic("abort: fail at switch_still_wbtest.mbt:166: " + __mbt_aa_27670) }
+    { let __mbt_aa_27700 = found.join("\n"); panic("abort: fail at switch_still_wbtest.mbt:166: " + __mbt_aa_27700) }
   }
 }
 

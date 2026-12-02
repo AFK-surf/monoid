@@ -2,7 +2,7 @@
 // source: composer_under_sheet_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -38,26 +38,26 @@ test "小屏: a chat's message field focused, a panel of nodes over it: none of 
     t.act(.TextField, .Focus, label="发消息")
     t.type_text("写")
     t.draw()
-    { let __mbt_aa_9254 = composer_said(t); let __mbt_aa_9255 = "写"; let __mbt_aa_9256 : String = msg; if !(__mbt_aa_9254 == __mbt_aa_9255) { panic("assert_eq failed at composer_under_sheet_wbtest.mbt:25" + ": " + __mbt_aa_9256) } }
-    { let __mbt_aa_9257 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_9258 : String = msg; if !(__mbt_aa_9257 == Some("发消息")) { panic("assert_eq failed at composer_under_sheet_wbtest.mbt:26" + ": " + __mbt_aa_9258) } }
+    { let __mbt_aa_9269 = composer_said(t); let __mbt_aa_9270 = "写"; let __mbt_aa_9271 : String = msg; if !(__mbt_aa_9269 == __mbt_aa_9270) { panic("assert_eq failed at composer_under_sheet_wbtest.mbt:25" + ": " + __mbt_aa_9271) } }
+    { let __mbt_aa_9272 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_9273 : String = msg; if !(__mbt_aa_9272 == Some("发消息")) { panic("assert_eq failed at composer_under_sheet_wbtest.mbt:26" + ": " + __mbt_aa_9273) } }
     open_things(src, chat_a, 0.0)
     t.frame()
     t.run_for(sf::presented_rest() - t.time())
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_9259 = t.find(sfbase::tr("web-main.things.title")) is Some(_); let __mbt_aa_9260 : String = "\{msg}: open"; if !(__mbt_aa_9259) { panic("assertion failed at composer_under_sheet_wbtest.mbt:31: " + __mbt_aa_9260) } }
-    { let __mbt_aa_9261 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }) == Some("发消息"); let __mbt_aa_9262 : String = "\{msg}: the focus under it"; if __mbt_aa_9261 { panic("assertion failed at composer_under_sheet_wbtest.mbt:32: " + __mbt_aa_9262) } }
-    { let __mbt_aa_9263 = t.ime().0; let __mbt_aa_9264 : String = "\{msg}: the input method up under it: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if __mbt_aa_9263 { panic("assertion failed at composer_under_sheet_wbtest.mbt:33: " + __mbt_aa_9264) } }
+    { let __mbt_aa_9274 = t.find(sfbase::tr("web-main.things.title")) is Some(_); let __mbt_aa_9275 : String = "\{msg}: open"; if !(__mbt_aa_9274) { panic("assertion failed at composer_under_sheet_wbtest.mbt:31: " + __mbt_aa_9275) } }
+    { let __mbt_aa_9276 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }) == Some("发消息"); let __mbt_aa_9277 : String = "\{msg}: the focus under it"; if __mbt_aa_9276 { panic("assertion failed at composer_under_sheet_wbtest.mbt:32: " + __mbt_aa_9277) } }
+    { let __mbt_aa_9278 = t.ime().0; let __mbt_aa_9279 : String = "\{msg}: the input method up under it: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if __mbt_aa_9278 { panic("assertion failed at composer_under_sheet_wbtest.mbt:33: " + __mbt_aa_9279) } }
     // (typed while it is up: into nothing under it, the field read out once it is back, below)
     t.type_text("下")
     t.draw()
     t.press("Escape")
     t.run_for(ui::move_most_ms)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_9265 = t.find(sfbase::tr("web-main.things.title")) is Option::None; let __mbt_aa_9266 : String = "\{msg}: Escape closes it"; if !(__mbt_aa_9265) { panic("assertion failed at composer_under_sheet_wbtest.mbt:40: " + __mbt_aa_9266) } }
-    { let __mbt_aa_9267 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_9268 : String = "\{msg}: the focus back"; if !(__mbt_aa_9267 == Some("发消息")) { panic("assert_eq failed at composer_under_sheet_wbtest.mbt:41" + ": " + __mbt_aa_9268) } }
-    { let __mbt_aa_9269 = t.ime().0; let __mbt_aa_9270 : String = "\{msg}: the input method back: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if !(__mbt_aa_9269) { panic("assertion failed at composer_under_sheet_wbtest.mbt:42: " + __mbt_aa_9270) } }
+    { let __mbt_aa_9280 = t.find(sfbase::tr("web-main.things.title")) is Option::None; let __mbt_aa_9281 : String = "\{msg}: Escape closes it"; if !(__mbt_aa_9280) { panic("assertion failed at composer_under_sheet_wbtest.mbt:40: " + __mbt_aa_9281) } }
+    { let __mbt_aa_9282 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_9283 : String = "\{msg}: the focus back"; if !(__mbt_aa_9282 == Some("发消息")) { panic("assert_eq failed at composer_under_sheet_wbtest.mbt:41" + ": " + __mbt_aa_9283) } }
+    { let __mbt_aa_9284 = t.ime().0; let __mbt_aa_9285 : String = "\{msg}: the input method back: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if !(__mbt_aa_9284) { panic("assertion failed at composer_under_sheet_wbtest.mbt:42: " + __mbt_aa_9285) } }
     t.type_text("回")
     t.draw()
-    { let __mbt_aa_9271 = composer_said(t); let __mbt_aa_9272 = "写回"; let __mbt_aa_9273 : String = "\{msg}: what was written still there, nothing typed while it was up"; if !(__mbt_aa_9271 == __mbt_aa_9272) { panic("assert_eq failed at composer_under_sheet_wbtest.mbt:45" + ": " + __mbt_aa_9273) } }
+    { let __mbt_aa_9286 = composer_said(t); let __mbt_aa_9287 = "写回"; let __mbt_aa_9288 : String = "\{msg}: what was written still there, nothing typed while it was up"; if !(__mbt_aa_9286 == __mbt_aa_9287) { panic("assert_eq failed at composer_under_sheet_wbtest.mbt:45" + ": " + __mbt_aa_9288) } }
   }
 }

@@ -2,7 +2,7 @@
 // source: emit_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -68,10 +68,10 @@ test "an answer taller than the window out of the avatar, the list at its end: r
   match t.drawn_of(first) {
     Some((_, y)) => {
 
-      { let __mbt_aa_12753 = y > bar_foot_at(t.ctx().window_size().0) && y < 844.0 / 2.0; let __mbt_aa_12754 : String = "the answer's top at \{mbt_compat::double_to_string(y)}, the bar's foot at \{mbt_compat::double_to_string(bar_foot_at(t.ctx().window_size().0))}"; if !(__mbt_aa_12753) { panic("assertion failed at emit_wbtest.mbt:57: " + __mbt_aa_12754) } }
+      { let __mbt_aa_12772 = y > bar_foot_at(t.ctx().window_size().0) && y < 844.0 / 2.0; let __mbt_aa_12773 : String = "the answer's top at \{mbt_compat::double_to_string(y)}, the bar's foot at \{mbt_compat::double_to_string(bar_foot_at(t.ctx().window_size().0))}"; if !(__mbt_aa_12772) { panic("assertion failed at emit_wbtest.mbt:57: " + __mbt_aa_12773) } }
       emit_restore()
     }
-    _ => { { let __mbt_aa_12752 = "the answer's top is not in view"; panic("abort: fail at emit_wbtest.mbt:56: " + __mbt_aa_12752) } }
+    _ => { { let __mbt_aa_12771 = "the answer's top is not in view"; panic("abort: fail at emit_wbtest.mbt:56: " + __mbt_aa_12771) } }
   }
 }
 
@@ -83,9 +83,9 @@ test "with the reader scrolled up (not watched), an answer just appears" {
   let em = sfbase::emits_of("ws1/st1\u{1}s-c1")
   sffixture::fix_clock_set(clock, clock.v + sffixture::fix_answer_ms)
   t.draw()
-  { let __mbt_aa_12755 = em.current is Option::None; if !(__mbt_aa_12755) { panic("assertion failed at emit_wbtest.mbt:69: expected true") } }
-  { let __mbt_aa_12756 = em.queue.length(); let __mbt_aa_12757 = 0; if !(__mbt_aa_12756 == __mbt_aa_12757) { panic("assert_eq failed at emit_wbtest.mbt:70") } }
-  { let __mbt_aa_12758 = sfbase::emit_held(em, 102.0); if __mbt_aa_12758 { panic("assertion failed at emit_wbtest.mbt:71: expected false") } }
+  { let __mbt_aa_12774 = em.current is Option::None; if !(__mbt_aa_12774) { panic("assertion failed at emit_wbtest.mbt:69: expected true") } }
+  { let __mbt_aa_12775 = em.queue.length(); let __mbt_aa_12776 = 0; if !(__mbt_aa_12775 == __mbt_aa_12776) { panic("assert_eq failed at emit_wbtest.mbt:70") } }
+  { let __mbt_aa_12777 = sfbase::emit_held(em, 102.0); if __mbt_aa_12777 { panic("assertion failed at emit_wbtest.mbt:71: expected false") } }
   emit_restore()
 }
 
@@ -100,21 +100,21 @@ test "read up a little, the answer coming in under what is read comes where it i
   t.frame()
   let answer = fn() { mbt_compat::arr_filter(t.words(), fn(w) { w.0.starts_with("收到") }) }
   // (in view, as it sets out: nothing of it shown yet)
-  match ({ let __mbt_ap_12760 = answer(); if __mbt_ap_12760.length() >= 1 { let w = __mbt_ap_12760[0]; Option::Some({
+  match ({ let __mbt_ap_12779 = answer(); if __mbt_ap_12779.length() >= 1 { let w = __mbt_ap_12779[0]; Option::Some({
 
-    { let __mbt_aa_12761 = w.5 < 1.0; let __mbt_aa_12762 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = w; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })}"; if !(__mbt_aa_12761) { panic("assertion failed at emit_wbtest.mbt:87: " + __mbt_aa_12762) } }
+    { let __mbt_aa_12780 = w.5 < 1.0; let __mbt_aa_12781 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = w; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })}"; if !(__mbt_aa_12780) { panic("assertion failed at emit_wbtest.mbt:87: " + __mbt_aa_12781) } }
     // in at last where the list has it: over nothing else (its words over no other's)
     t.run_for(emit_all_ms())
-    match ({ let __mbt_ap_12764 = answer(); if __mbt_ap_12764.length() >= 1 { let w = __mbt_ap_12764[0]; Option::Some({
+    match ({ let __mbt_ap_12783 = answer(); if __mbt_ap_12783.length() >= 1 { let w = __mbt_ap_12783[0]; Option::Some({
 
-      { let __mbt_aa_12765 = w.5; let __mbt_aa_12766 = 1.0; if !(__mbt_aa_12765 == __mbt_aa_12766) { panic("assert_eq failed at emit_wbtest.mbt:91") } }
+      { let __mbt_aa_12784 = w.5; let __mbt_aa_12785 = 1.0; if !(__mbt_aa_12784 == __mbt_aa_12785) { panic("assert_eq failed at emit_wbtest.mbt:91") } }
       for o in t.words() {
         if o.0 != w.0 && o.5 > 0.0 {
           let apart = o.2 + o.4 <= w.2 + 0.5 || w.2 + w.4 <= o.2 + 0.5 || o.1 + o.3 <= w.1 + 0.5 || w.1 + w.3 <= o.1 + 0.5
-          { let __mbt_aa_12767 = apart; let __mbt_aa_12768 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = w; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })} over \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = o; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })}"; if !(__mbt_aa_12767) { panic("assertion failed at emit_wbtest.mbt:95: " + __mbt_aa_12768) } }
+          { let __mbt_aa_12786 = apart; let __mbt_aa_12787 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = w; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })} over \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = o; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })}"; if !(__mbt_aa_12786) { panic("assertion failed at emit_wbtest.mbt:95: " + __mbt_aa_12787) } }
         }
       }
       emit_restore()
-    }) } else { Option::None } }) { Option::Some(__mbt_gv_12769) => __mbt_gv_12769, Option::None => { { let __mbt_aa_12763 = "no answer in view"; panic("abort: fail at emit_wbtest.mbt:90: " + __mbt_aa_12763) } } }
-  }) } else { Option::None } }) { Option::Some(__mbt_gv_12770) => __mbt_gv_12770, Option::None => { { let __mbt_aa_12759 = "no answer in view"; panic("abort: fail at emit_wbtest.mbt:86: " + __mbt_aa_12759) } } }
+    }) } else { Option::None } }) { Option::Some(__mbt_gv_12788) => __mbt_gv_12788, Option::None => { { let __mbt_aa_12782 = "no answer in view"; panic("abort: fail at emit_wbtest.mbt:90: " + __mbt_aa_12782) } } }
+  }) } else { Option::None } }) { Option::Some(__mbt_gv_12789) => __mbt_gv_12789, Option::None => { { let __mbt_aa_12778 = "no answer in view"; panic("abort: fail at emit_wbtest.mbt:86: " + __mbt_aa_12778) } } }
 }

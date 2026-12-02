@@ -34,6 +34,12 @@ final class Host {
     /** The activity resumed, and its window with the focus (MainActivity): what Native.appState is told. */
     static volatile boolean resumed, focused;
 
+    // An app's own Java reads the activity, whether it is resumed and the main thread's handler through these, as
+    // invar's public dev.invar.Host says them, so the same sources build against either host.
+    static MainActivity activity() { return activity; }
+    static boolean isResumed() { return resumed; }
+    static Handler mainHandler() { return main; }
+
     /** 1 while the app is shown (resumed), | 2 while its window also has the focus (in front). */
     static int appState() {
         return (resumed ? 1 : 0) | (resumed && focused ? 2 : 0);
