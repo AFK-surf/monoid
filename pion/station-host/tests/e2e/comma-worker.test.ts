@@ -228,10 +228,14 @@ async function mcpCall(mcpPort: number, token: string, name: string, args: Json)
 }
 
 test("Comma WS Worker full Node parity on real Pion ELF (handshake, cursors, memory/links, files, leave/reinvite, router, declared, workspace exit/switch, stale reconnect)", async () => {
-  const bin = resolve(process.env.STILLFAIL_HOST_BIN || "/tmp/stillfail-station-host-comma-test");
-  assert.ok(existsSync(bin), `STILLFAIL_HOST_BIN not found at ${bin}`);
+  const bin = resolve(
+    process.env.STILLFAIL_MB_STATION_BIN ||
+      process.env.STILLFAIL_HOST_BIN ||
+      "/tmp/stillfail-station-host-comma-test",
+  );
+  assert.ok(existsSync(bin), `STILLFAIL_MB_STATION_BIN / STILLFAIL_HOST_BIN not found at ${bin}`);
 
-  const dir = mkdtempSync(join(tmpdir(), "pion-comma-e2e-"));
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "pion-comma-e2e-"));
   const data = join(dir, "data");
   const fakeBin = join(dir, "fakebin");
   const claudeHome = join(dir, "claude-home");
