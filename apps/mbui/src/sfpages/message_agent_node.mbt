@@ -346,7 +346,7 @@ fn agent_prose_node(
       (None, Some((path, _))) => message_path_held(src, here.station, @signals.untracked(m).by.agent, path, rect)
       (None, None) => {
         let now = @signals.untracked(m)
-        message_link_held_for(href, rect, link_to_in(now)(href), src~, fallback_session=here.session)
+        message_link_held_for(href, rect, link_to_in(now)(href), src~)
       }
     }
   }

@@ -445,14 +445,24 @@ fn rich_least_w(r : Rich) -> Double {
 
 ///|
 /// Whether cluster `i` is within a run drawn on a ground of its own, not at its start: where rich_lines breaks no line
-/// unless the run is wider than a whole one. Also keeps consecutive runs of one multi-run pill (`same_pill`) together.
+/// unless the run is wider than a whole one. Also keeps consecutive runs of one multi-run pill (`same_pill`) together,
+/// and a mark of no text that trails what is before it (`rich_trails`: a link's ↗) with that.
 fn rich_within_ground(r : Rich, p : RichPrep, i : Int) -> Bool {
   let k = p.run_of[i]
   let run = r.runs[k]
   if i > p.run_c0[k] && p.run_c1[k] - p.run_c0[k] >= 2 && run.ground is Some(_) && r.run_bg(run) != 0L {
     return true
   }
-  i == p.run_c0[k] && k > 0 && r.same_pill(r.runs[k - 1], run)
+  (i == p.run_c0[k] && k > 0 && r.same_pill(r.runs[k - 1], run)) || rich_trails(p.lens, p.pre, p.drawings, p.run_of, i)
+}
+
+///|
+/// Whether cluster `c` is an inline drawing of no text of its own that trails the cluster before it (a link's ↗, a
+/// capsule's divider or dot): no line breaks before it, and a caret or a selection at its offset (which it shares with
+/// what comes after it) takes it with what is before it. One that leads a ground (a capsule's globe: room before it)
+/// leads what follows instead.
+fn rich_trails(lens : Array[Int], pre : Array[Double], drawings : Array[InlineDrawing?], run_of : Array[Int], c : Int) -> Bool {
+  c > 0 && c < lens.length() && lens[c] == 0 && pre[c] == 0.0 && drawings[run_of[c]] is Some(_)
 }
 
 ///|
@@ -504,7 +514,8 @@ fn RichPrep::breaks(self : RichPrep) -> Array[Int] {
       if n > 1 {
         let b = @text.line_breaks(self.text)
         for i in 1..<n {
-          arr[i] = b[self.starts[i]]
+          // (a mark of no text trailing a link (its ↗) shares its offset with what follows it: never a line's start)
+          arr[i] = if rich_trails(self.lens, self.pre, self.drawings, self.run_of, i) { 0 } else { b[self.starts[i]] }
         }
       }
       arr
@@ -1325,9 +1336,17 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
   // rather than within it, unless it is wider than a whole line; each cluster in one kept whole: where it starts
   let mut whole : Array[Int] = []
   if r.wrap {
-    for k, run in r.runs {
+    let mut k = 0
+    while k < r.runs.length() {
+      let run = r.runs[k]
+      // (the runs of one capsule (same_pill: a service's globe, title, divider, dot and status) kept whole together)
+      let mut k_end = k
+      while k_end + 1 < r.runs.length() && r.same_pill(r.runs[k_end], r.runs[k_end + 1]) {
+        k_end = k_end + 1
+      }
       let c0 = run_c0[k]
-      let c1 = run_c1[k]
+      let c1 = run_c1[k_end]
+      k = k_end + 1
       if run.ground is None || r.run_bg(run) == 0L || c1 - c0 < 2 {
         continue
       }
@@ -1478,14 +1497,26 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
           e
         }
       }
-      let b = if !whole.is_empty() && whole[b] > ls { whole[b] } else { b }
-      finish(ls, b, true)
-      ls = b
-      i = b
-      x = hang
-      last_break = -1
-      wrapped = true
-      continue
+      let mut b = if !whole.is_empty() && whole[b] > ls { whole[b] } else { b }
+      // (a mark of no text trailing a link (its ↗) never starts a wrapped line alone: pull the cluster before it onto
+      // the next line with it, or leave it on this line if that cluster is the line's only one)
+      if b > ls && rich_trails(lens, pre, drawings, run_of, b) {
+        while b > ls && rich_trails(lens, pre, drawings, run_of, b) {
+          b = b - 1
+        }
+        if b <= ls {
+          b = -1
+        }
+      }
+      if b > ls {
+        finish(ls, b, true)
+        ls = b
+        i = b
+        x = hang
+        last_break = -1
+        wrapped = true
+        continue
+      }
     }
     let ld = if wrapped && i == ls && hang == 0.0 && p.bidi is None { sparse_at(lead, i) } else { 0.0 }
     if ld != 0.0 {
@@ -1518,7 +1549,67 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
         while e > a && (cu[e - 1] == 32 || is_nl(cu[e - 1])) {
           e = e - 1
         }
-        bidi_line(bd, starts, lens, adv, xs, lay.lv, a, e, 0.0)
+        bidi_line(bd, starts, lens, adv_laid, xs, lay.lv, a, e, 0.0)
+        // (a pill's outer room (run_pill_edges) was put on its logical ends before bidi reordering: where an RTL
+        // title moved those clusters inside the capsule, shift the room onto the pill's visual left and right ends)
+        let mut shifted = false
+        let mut k = 0
+        while k < r.runs.length() {
+          let run = r.runs[k]
+          let mut k_end = k
+          while k_end + 1 < r.runs.length() && r.same_pill(r.runs[k_end], r.runs[k_end + 1]) {
+            k_end = k_end + 1
+          }
+          let c_start = run_c0[k]
+          let c_end = run_c1[k_end]
+          let p0 = if c_start > a { c_start } else { a }
+          let p1 = if c_end < e { c_end } else { e }
+          if p0 < p1 && r.run_bg(run) != 0L {
+            let left_room = r.run_pill_edges(k, run_size[k]).0
+            let right_room = r.run_pill_edges(k_end, run_size[k_end]).1
+            if left_room != 0.0 || right_room != 0.0 {
+              let mut v_first = p0
+              let mut v_last = p0
+              for c in (p0 + 1)..<p1 {
+                if xs[c] < xs[v_first] {
+                  v_first = c
+                }
+                if xs[c] + adv_laid[c] > xs[v_last] + adv_laid[v_last] {
+                  v_last = c
+                }
+              }
+              let move_l = p0 == c_start && left_room != 0.0 && v_first != c_start
+              let move_r = p1 == c_end && right_room != 0.0 && v_last != c_end - 1
+              if move_l || move_r {
+                if !own_adv {
+                  adv_laid = adv.copy()
+                  pre_laid = pre.copy()
+                  own_adv = true
+                }
+                if move_l {
+                  adv_laid[c_start] = adv_laid[c_start] - left_room
+                  pre_laid[c_start] = pre_laid[c_start] - left_room
+                  adv_laid[v_first] = adv_laid[v_first] + left_room
+                  pre_laid[v_first] = pre_laid[v_first] + left_room
+                }
+                if move_r {
+                  adv_laid[c_end - 1] = adv_laid[c_end - 1] - right_room
+                  adv_laid[v_last] = adv_laid[v_last] + right_room
+                }
+                shifted = true
+              }
+            }
+          }
+          k = k_end + 1
+        }
+        if shifted {
+          let levels = Array::makei(e - a, fn(j) { lay.lv[a + j] })
+          let mut x = 0.0
+          for j in @text.visual_order(levels) {
+            xs[a + j] = x
+            x = x + adv_laid[a + j]
+          }
+        }
       }
     }
     None => ()
@@ -1660,7 +1751,10 @@ pub fn RichLayout::caret(self : RichLayout, off : Int) -> (Double, Double, Doubl
     return (0.0, 0.0, if self.line_h.length() > 0 { self.line_h[0] } else { 0.0 })
   }
   let mut c = 0
-  while c < n && self.starts[c] < off {
+  // (a mark trailing what is before it (a link's ↗) stays before a caret at its offset)
+  while c < n &&
+        (self.starts[c] < off ||
+        (self.starts[c] == off && rich_trails(self.lens, self.pre, self.drawings, self.run_of, c))) {
     c = c + 1
   }
   if c >= n {
@@ -1715,7 +1809,9 @@ pub fn RichLayout::rects(
   let mut x1 = 0.0
   for c in 0..<n {
     let s = self.starts[c]
-    if s < a || s >= b || is_nl(self.cu[c]) {
+    // (a mark trailing what is before it (a link's ↗) is in the text before its offset, not after it)
+    let trails = rich_trails(self.lens, self.pre, self.drawings, self.run_of, c)
+    if (if trails { s <= a || s > b } else { s < a || s >= b }) || is_nl(self.cu[c]) {
       continue
     }
     let cl = self.line_of[c]

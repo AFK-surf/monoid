@@ -399,3 +399,137 @@ test "consecutive pill runs sharing link, bg, and ground draw one unified capsul
   assert_eq((gx, gw), (25.0, 70.0))
   assert_true(gx + gw >= sx + sw - 0.5, msg="pill rect (\{gx}, \{gw}) covers icon + Panel + :8080")
 }
+
+///|
+/// A mark 10 wide (at size 10) of no text of its own, as a link's trailing ↗ is.
+fn trailing_mark() -> @ui.InlineDrawing {
+  { width: 1.0, height: 0.9, baseline: 0.75, paths: [], words: [] }
+}
+
+///|
+test "a capsule of many runs goes to the next line whole where it fits there, its leading mark with it" {
+  let pill : @ui.Ground = { room: 0.5, height: 1.6, corner: 0.8, after: 0.0 }
+  let href = "https://app.example.com/o/ws/st/c-1?service=job_1"
+  // "aaaa " 25, then the capsule: 5 of room, the mark 10, "Panel" 25, ":80" 15, 5 of room = 60; 85 in 70
+  let t = rich_view(
+    [
+      @ui.plain("aaaa "),
+      @ui.span("", drawing=Some(trailing_mark()), link=href, bg=0x224488FFL, ground=Some(pill)),
+      @ui.span("Panel", link=href, bg=0x224488FFL, ground=Some(pill)),
+      @ui.span(":80", link=href, bg=0x224488FFL, ground=Some(pill)),
+    ],
+    70.0,
+  )
+  assert_eq(t.lines_of("aaaa"), ["aaaa ", "Panel:80"])
+  let (rl, _, _) = t.rich_of("aaaa").unwrap()
+  // the mark (the capsule's first cluster) on the second line with its words, not left at the end of the first
+  assert_eq(rl.line_of[rl.run_c0[1]], 1)
+  assert_eq(rl.line_of[rl.run_c0[2]], 1)
+  // one capsule, whole, on the second line
+  let grounds = t.drawn_rects().filter(fn(r) { r.4 == 0x224488FFL })
+  assert_eq(grounds.length(), 1)
+  assert_eq((grounds[0].0, grounds[0].2), (0.0, 60.0))
+}
+
+///|
+test "a link's trailing mark stays on its link's line, where it would not fit there alone" {
+  let href = "https://example.com/docs"
+  // "aaaa bbbb" 45 fills the line, the mark (10) after it past its end: it stays with \"bbbb\"
+  let t = rich_view(
+    [@ui.plain("aaaa "), @ui.span("bbbb", link=href), @ui.span("", drawing=Some(trailing_mark()), link=href)],
+    45.0,
+  )
+  let (rl, _, _) = t.rich_of("bbbb").unwrap()
+  let mark = rl.run_c0[2]
+  assert_eq(rl.line_of[mark], rl.line_of[mark - 1])
+  // and before Chinese words that may start a line anywhere: still with the link, they on the next line
+  let t2 = rich_view(
+    [@ui.span("bbbb", link=href), @ui.span("", drawing=Some(trailing_mark()), link=href), @ui.plain("你好")],
+    35.0,
+  )
+  let (rl2, _, _) = t2.rich_of("bbbb").unwrap()
+  assert_eq(rl2.line_of[rl2.run_c0[1]], 0)
+  assert_eq(t2.lines_of("bbbb"), ["bbbb", "你好"])
+}
+
+///|
+test "a caret and a selection at a link's end take its trailing mark with the link" {
+  let href = "https://example.com/docs"
+  let t = rich_view(
+    [@ui.span("bbbb", link=href), @ui.span("", drawing=Some(trailing_mark()), link=href), @ui.plain(" cc")],
+    200.0,
+  )
+  let (rl, _, _) = t.rich_of("bbbb").unwrap()
+  // the link 20, its mark 10: a caret at the link's end after the mark
+  assert_eq(rl.caret(4).0, 30.0)
+  // " cc" selected: from the mark's right edge on, the mark not in it
+  assert_eq(rl.rects(4, 7), [(30.0, 0.0, 15.0, 14.0)])
+  // the link selected: the mark in it
+  assert_eq(rl.rects(0, 4), [(0.0, 0.0, 30.0, 14.0)])
+  // at the paragraph's end too
+  let t2 = rich_view([@ui.span("bbbb", link=href), @ui.span("", drawing=Some(trailing_mark()), link=href)], 200.0)
+  let (rl2, _, _) = t2.rich_of("bbbb").unwrap()
+  assert_eq(rl2.caret(4).0, 30.0)
+}
+
+///|
+test "right to left words ending in a link with a trailing mark: laid out, the mark beside its link" {
+  let href = "https://example.com/docs"
+  for words in ["مرحبا ", "שלום "] {
+    let t = rich_view(
+      [@ui.plain(words), @ui.span("docs", link=href), @ui.span("", drawing=Some(trailing_mark()), link=href)],
+      200.0,
+    )
+    let (rl, _, _) = t.rich_of("docs").unwrap()
+    assert_true(rl.lv.length() > 0)
+    let mark = rl.run_c0[2]
+    // left to right "docs" in its right-to-left line: the mark right after its "s"
+    assert_eq(rl.xs[mark], rl.xs[mark - 1] + rl.adv[mark - 1])
+    // wrapped where the mark would start a line of its own: no line of only it, nothing out of bounds
+    let t2 = rich_view(
+      [@ui.plain(words), @ui.span("docs", link=href), @ui.span("", drawing=Some(trailing_mark()), link=href)],
+      rl.xs[mark] - rl.xs[mark - 4] + 1.0,
+    )
+    let (rl2, _, _) = t2.rich_of("docs").unwrap()
+    let mark2 = rl2.run_c0[2]
+    assert_eq(rl2.line_of[mark2], rl2.line_of[mark2 - 1])
+  }
+}
+
+///|
+test "an RTL title inside a multi-run capsule keeps its padding on the visual outer edges" {
+  let g : @ui.Ground = { height: 1.5, corner: 0.75, room: 1.0, after: 0.0 }
+  let href = "https://app.example.com/o/w/s/c?service=j1"
+  let t = rich_view(
+    [
+      @ui.plain("See "),
+      @ui.span("", drawing=Some(trailing_mark()), link=href, bg=0x224488FFL, ground=Some(g)),
+      @ui.span("שלום", link=href, bg=0x224488FFL, ground=Some(g)),
+    ],
+    200.0,
+  )
+  let (rl, _, _) = t.rich_of("See").unwrap()
+  let c_start = rl.run_c0[1]
+  let c_end = rl.run_c1[2]
+  // Collect clusters in visual order by x
+  let cs : Array[Int] = Array::makei(c_end - c_start, fn(i) { c_start + i })
+  cs.sort_by(fn(a, b) { rl.xs[a].compare(rl.xs[b]) })
+  let v_first = cs[0]
+  let v_last = cs[cs.length() - 1]
+  // Visual leftmost has room (10.0) before its glyph; interior clusters have no pill room; visual rightmost has room after.
+  assert_eq(rl.pre[v_first], 10.0, msg="left outer padding")
+  for i in 1..<cs.length() {
+    let c = cs[i]
+    assert_eq(rl.pre[c], 0.0, msg="no interior left padding at visual index \{i}")
+  }
+  // Visual gaps between adjacent glyphs inside the RTL title are all uniform (glyph width, no room inside).
+  let mut min_w = 1.0e9
+  let mut max_w = 0.0
+  for i in 1..<(cs.length() - 1) {
+    let w = rl.adv[cs[i]]
+    if w < min_w { min_w = w }
+    if w > max_w { max_w = w }
+  }
+  assert_true((max_w - min_w).abs() < 0.01, msg="interior glyph advances uniform: min=\{min_w} max=\{max_w}")
+  assert_true(rl.adv[v_last] >= max_w + 9.5, msg="right outer padding on visual last cluster: \{rl.adv[v_last]} vs \{max_w}")
+}

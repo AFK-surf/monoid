@@ -712,4 +712,173 @@ test "right-clicking links in a message offers per-type menus for service, chat,
   assert_true(t.find("在浏览器中打开链接") is Some(_), msg="external menu offers 在浏览器中打开链接")
   assert_true(t.find("复制链接") is Some(_), msg="external menu offers 复制链接")
   assert_true(t.find("打开服务") is None && t.find("打开对话") is None, msg="external menu has no in-app open items")
+  t.key_told(@ui.key_escape, 0, t.time())
+  t.run_for(@sf.presented_rest() - t.time())
+  // 4. Hovering the web service capsule shows its title once (never repeating the `:8080` status tag in the title).
+  t.move_to(sx + sw / 2.0, sy + sh / 2.0)
+  t.run_for(@sfpages.hover_open_ms * 2.0)
+  assert_true(t.words().iter().any(fn(w) { w.0 == "集群监控" }), msg="service hover card shows clean title 集群监控")
+  assert_false(t.words().iter().any(fn(w) { w.0 == "集群监控:8080" }), msg="service hover card must not repeat :8080 in title")
+}
+
+///|
+test "service link new-window menu is gated on the job topic's own session and error job topics render muted" {
+  let svc_url = "https://app.still.fail/o/ws1/st1/s-other?service=j-remote"
+  let md : Json = [
+    [
+      "p",
+      [
+        "查看 ",
+        ["a", ["远端监控"], { "href": Json::string(svc_url), "to": { "card": "service", "station": "ws1/st1", "job": "j-remote" } }],
+      ],
+    ],
+  ]
+  let words = "查看 [远端监控](\{svc_url})"
+  // Case A: job topic has an error and no value (offline station / gone job): capsule renders muted (neutral_bg) and
+  // desktop right-click menu hides 在新窗口打开 rather than falling back to the current chat's session.
+  new_run()
+  let base_a = fixture("chat")
+  let src_a : Source = {
+    ..base_a,
+    topic_read: fn(name, params) {
+      let t = base_a.topic(name, params).get().snapshot()
+      if name == "chat" {
+        match t.value {
+          Some(v) => {
+            let msg : Json = {
+              "seq": 1,
+              "ts": "t-err",
+              "at": 1700000000000.0,
+              "outgoing": false,
+              "by": { "agent": "a1", "name": "Claude · Opus 5.5" },
+              "text": Json::string(words),
+              "md": md,
+              "attachments": [],
+            }
+            { ..t, value: Some(with_fields(v, [("messages", [msg])])) }
+          }
+          None => t
+        }
+      } else if name == "job" {
+        { ..t, value: None, error: Some({ "code": "offline", "message": "offline" }) }
+      } else {
+        t
+      }
+    },
+  }
+  open_fixture_over("chat", src_a)
+  let ta = @ui.Tester::new(fn(c) { view(c, src_a) }, tree=app_tree(src_a), w=390.0, h=844.0, platform=0)
+  ta.set_window_opens(true)
+  ta.set_windows_in_process(true)
+  ta.run_for(@ui.move_most_ms)
+  let p = @sf.theme().p
+  assert_true(ta.drawn_rects().iter().any(fn(r) { r.4 == p.neutral_bg }), msg="errored job capsule renders muted neutral_bg")
+  assert_false(ta.drawn_rects().iter().any(fn(r) { r.4 == p.blue_bg }), msg="errored job capsule must not render running blue_bg")
+  let (ax, ay, aw, ah) = ta.run_rects("远端监控")[0]
+  ta.right_click(ax + aw / 2.0, ay + ah / 2.0)
+  ta.run_for(@sf.presented_rest() - ta.time())
+  assert_true(ta.find("打开服务") is Some(_), msg="errored job menu still offers 打开服务")
+  assert_true(ta.find("在新窗口打开") is None, msg="new-window item hidden when service session is unknown")
+  // Case B: job topic resolves with its own session: desktop right-click menu offers 在新窗口打开.
+  let calls_b : Array[Made] = []
+  let tb = edited_core(
+    calls_b,
+    "chat",
+    fn(name, v) {
+      if name == "chat" {
+        let msg : Json = {
+          "seq": 1,
+          "ts": "t-ok",
+          "at": 1700000000000.0,
+          "outgoing": false,
+          "by": { "agent": "a1", "name": "Claude · Opus 5.5" },
+          "text": Json::string(words),
+          "md": md,
+          "attachments": [],
+        }
+        with_fields(v, [("messages", [msg])])
+      } else if name == "job" {
+        { "id": "j-remote", "session": "s-other", "name": "远端监控", "port": 9090, "open": true, "word": "在线" }
+      } else {
+        v
+      }
+    },
+    platform=0,
+  )
+  tb.set_window_opens(true)
+  tb.set_windows_in_process(true)
+  let (bx, by, bw, bh) = tb.run_rects("远端监控")[0]
+  tb.right_click(bx + bw / 2.0, by + bh / 2.0)
+  tb.run_for(@sf.presented_rest() - tb.time())
+  assert_true(tb.find("在新窗口打开") is Some(_), msg="new-window item offered once service session is known")
+}
+
+///|
+test "touch long-pressing links in a message offers per-type menus for service, chat, and external web links" {
+  let calls : Array[Made] = []
+  let chat_url = "https://app.still.fail/o/ws1/st1/s-c2"
+  let svc_url = "https://app.still.fail/o/ws1/st1/s-c1?service=j-web"
+  let ext_url = "https://example.com/docs"
+  let md : Json = [
+    [
+      "p",
+      [
+        "参考 ",
+        ["a", ["目标对话"], { "href": Json::string(chat_url), "to": { "chat": true } }],
+        "，打开 ",
+        ["a", ["集群监控"], { "href": Json::string(svc_url), "to": { "card": "service", "station": "ws1/st1", "job": "j-web" } }],
+        "，见 ",
+        ["a", ["外部文档"], { "href": Json::string(ext_url) }],
+      ],
+    ],
+  ]
+  let words = "参考 [目标对话](\{chat_url})，打开 [集群监控](\{svc_url})，见 [外部文档](\{ext_url})"
+  let t = edited_core(
+    calls,
+    "chat",
+    fn(name, v) {
+      if name == "chat" {
+        let msg : Json = {
+          "seq": 1,
+          "ts": "t-touch",
+          "at": 1700000000000.0,
+          "outgoing": false,
+          "by": { "agent": "a1", "name": "Claude · Opus 5.5" },
+          "text": Json::string(words),
+          "md": md,
+          "attachments": [],
+        }
+        with_fields(v, [("messages", [msg])])
+      } else if name == "job" {
+        { "id": "j-web", "session": "s-c1", "name": "集群监控", "port": 8080, "open": true, "word": "在线" }
+      } else {
+        v
+      }
+    },
+    answer=fn(name) { if name == "link.parse" { fixture_link_parse(chat_url) } else { Json::object({}) } },
+    platform=2,
+  )
+  let hold_at = fn(label : String) {
+    let (x, y, w, h) = t.run_rects(label)[0]
+    let cx = x + w / 2.0
+    let cy = y + h / 2.0
+    t.touch(0, cx, cy)
+    t.run_for(long_press_ms + 50.0)
+    t.touch(2, cx, cy)
+    t.run_for(@sf.presented_rest() - t.time())
+  }
+  hold_at("集群监控")
+  assert_true(t.find("打开服务") is Some(_), msg="touch hold service offers 打开服务")
+  assert_true(t.find("打开对话") is None, msg="touch hold service hides 打开对话")
+  t.key_told(@ui.key_escape, 0, t.time())
+  t.run_for(@sf.presented_rest() - t.time())
+  hold_at("目标对话")
+  assert_true(t.find("打开对话") is Some(_), msg="touch hold chat offers 打开对话")
+  assert_true(t.find("打开服务") is None, msg="touch hold chat hides 打开服务")
+  t.key_told(@ui.key_escape, 0, t.time())
+  t.run_for(@sf.presented_rest() - t.time())
+  hold_at("外部文档")
+  assert_true(t.find(@sf.t("common.link.open")) is Some(_), msg="touch hold external offers common.link.open")
+  assert_true(t.find(@sf.t("common.link.copy")) is Some(_), msg="touch hold external offers common.link.copy")
+  assert_true(t.find("打开服务") is None && t.find("打开对话") is None, msg="touch hold external has no in-app items")
 }

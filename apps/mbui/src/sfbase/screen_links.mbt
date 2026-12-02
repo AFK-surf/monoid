@@ -235,15 +235,17 @@ pub fn service_card_of(src : Source, to : @sf.LinkTo) -> (String, String, Bool) 
 
 ///|
 /// Live inline state of a web service link (`job` topic): its name (used when bare), short status tag (`:port` or
-/// `word` when running, `word` when stopped; empty while loading), and whether it is stopped.
+/// `word` when running, `word` when stopped; empty while loading), and whether it is stopped (or not to be had: its
+/// topic failed with nothing said, its station offline or the job gone, quieter as a stopped one).
 pub fn service_inline_of(src : Source, to : @sf.LinkTo) -> @sf.ServiceInline? {
   guard to.card == "service" && link_card_ask(to) is Some((name, params)) else { return None }
-  let j = src.topic(name, params).get().value
+  let said = src.topic(name, params).get()
+  let j = said.value
   let title = match text(j, "name") {
     "" => @sf.t("android-chat.preview.service")
     n => n
   }
-  guard j is Some(Object(_)) else { return Some({ title, status: "", stopped: false }) }
+  guard j is Some(Object(_)) else { return Some({ title, status: "", stopped: said.error is Some(_) }) }
   let open = flag(j, "open")
   let port = number(j, "port").to_int()
   let word = text(j, "word")
@@ -258,7 +260,7 @@ pub fn service_inline_of(src : Source, to : @sf.LinkTo) -> @sf.ServiceInline? {
 }
 
 ///|
-/// The session key of a web service (`job` topic's `session` field), or empty when not yet loaded.
+/// The session key of a web service (`job` topic's `session` field), or empty when not yet loaded (or not to be had).
 pub fn service_session_of(src : Source, to : @sf.LinkTo) -> String {
   guard to.card == "service" && link_card_ask(to) is Some((name, params)) else { return "" }
   text(@signals.untracked(fn() { src.topic(name, params).get().value }), "session")

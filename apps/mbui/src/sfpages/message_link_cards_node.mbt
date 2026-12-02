@@ -177,8 +177,20 @@ fn chat_link_card(l : @sf.LinkOf, src : Source, here : String, href : String, li
 /// A web service's hover card of link `l` to `href`: shows its live service status card (`service_link_card_node`)
 /// without misidentifying it as a chat or triggering an external linkPreview request.
 fn service_link_hover_card(l : @sf.LinkOf, src : Source, href : String, to : @sf.LinkTo) -> @sf.LinkCard {
-  let words = @signals.untracked(l.words).trim().to_owned()
-  let label = if words == "" || words.has_prefix("http://") || words.has_prefix("https://") { None } else { Some(words) }
+  // (the link's words are all its capsule's runs, its status (`:8080`, 已停止) after its title: the title alone, the
+  // card saying how it stands under it)
+  let words = @signals.untracked(l.words)
+  let status = match @signals.untracked(fn() { @sfbase.service_inline_of(src, to) }) {
+    Some(s) => s.status
+    None => ""
+  }
+  let title = if status != "" && words.has_suffix(status) {
+    words.unsafe_substring(start=0, end=words.length() - status.length())
+  } else {
+    words
+  }
+  let title = title.trim().to_owned()
+  let label = if title == "" || title.has_prefix("http://") || title.has_prefix("https://") { None } else { Some(title) }
   {
     tile: false,
     body: fn(b) {

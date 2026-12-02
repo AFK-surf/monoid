@@ -395,12 +395,19 @@ fn md_table_body_node(
               on_link_shown~,
             )
             if copy && has_head {
-              table_key_node(beside, key, fn() { table() }, fn() {
-                match head_h.val {
-                  Some(h) => given.tall(h)
-                  None => 0.0
-                }
-              }, widths_for)
+              table_key_node(
+                beside,
+                key,
+                fn() { table() },
+                fn() {
+                  match head_h.val {
+                    Some(h) => given.tall(h)
+                    None => 0.0
+                  }
+                },
+                widths_for,
+                cell_runs~,
+              )
             }
           })
           |> ignore
@@ -763,6 +770,7 @@ fn table_key_node(
   table : () -> MdTable?,
   head_h : () -> Double,
   widths_for : (MdTable) -> (Array[Double], Double),
+  cell_runs? : (Array[MdInline], Bool) -> Array[@ui.Run] = table_cell_runs,
   loc~ : SourceLoc,
 ) -> Unit {
   let copied = @signals.signal(false)
@@ -801,7 +809,7 @@ fn table_key_node(
     // (the key itself at once: what it is is there as it fades in, all of it, nothing of its place making its way in a
     // room kept as tall as it)
     k.show(fn() { shown_open.get() }, leave=dur_ms, at_once=true, fn(slot) {
-      table_copy_button_node(slot, k, key, table, widths_for, copied, copied_off, menu_open)
+      table_copy_button_node(slot, k, key, table, widths_for, copied, copied_off, menu_open, cell_runs~)
     })
   })
   |> ignore
@@ -822,6 +830,7 @@ fn table_copy_button_node(
   copied : @signals.Signal[Bool],
   copied_off : Ref[() -> Unit],
   menu_open : @signals.Signal[Bool],
+  cell_runs? : (Array[MdInline], Bool) -> Array[@ui.Run] = table_cell_runs,
 ) -> Unit {
   let button : Ref[@view.View?] = Ref(None)
   let said = fn() {
@@ -868,7 +877,7 @@ fn table_copy_button_node(
                   .padding(Is((table_shot_in, table_shot_in, table_shot_in, table_shot_in)))
                   .ground(By(fn() { theme().p.bg }))
                   |> ignore
-                  table_frame_node(paper, fn() { Some(now) }, fn() { (ws, total) })
+                  table_frame_node(paper, fn() { Some(now) }, fn() { (ws, total) }, cell_runs~)
                 },
                 fn(png) { if (picture_out_now_by.val)(png, !album) && !album { said() } },
                 scale=dmax(slot.pixel_scale(), table_shot_scale),

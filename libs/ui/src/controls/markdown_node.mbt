@@ -1186,7 +1186,7 @@ pub fn words_links_node(
   shown? : ((Array[(String, String, Int)]) -> Unit)? = None,
   loc~ : SourceLoc,
 ) -> Unit {
-  let has_links = @signals.computed(fn(_) {
+  let any_link = fn() {
     let rs = runs()
     for i in 0..<rs.length() {
       if rs[i].link != "" {
@@ -1194,7 +1194,7 @@ pub fn words_links_node(
       }
     }
     false
-  })
+  }
   let made = Ref(false)
   let make = fn() {
     guard !made.val else { return }
@@ -1217,12 +1217,14 @@ pub fn words_links_node(
       None => ()
     }
   }
-  if @signals.untracked(fn() { has_links.get() }) {
+  if @signals.untracked(any_link) {
     make()
   } else {
     // (nothing made for their cards till a link comes: link_cards_node's box, over `parent` and taking no room, made in
     // it then. A room held for them in every paragraph with none was once (#6597) what kept `parent` a ride kept with
-    // the words its one child (view_ride's ride_holder, #6613): no more)
+    // the words its one child (view_ride's ride_holder, #6613): no more; has_links computed only here where words.reacts
+    // owns it, never orphaned when links are present from frame 0)
+    let has_links = @signals.computed(fn(_) { any_link() })
     words.as_ground().cursor(Is(Some(@view.Cursor::Arrow))) |> ignore
     match shown {
       Some(f) => f([])

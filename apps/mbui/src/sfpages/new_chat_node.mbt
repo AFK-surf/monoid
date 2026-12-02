@@ -1060,7 +1060,7 @@ fn new_send_node(on : NewOn, station : String, name : String, d : Writing) -> Un
   let up = @signals.untracked(fn() { up_files(d) })
   let going = @signals.untracked(fn() { going_files(d) })
   let quotes = @signals.untracked(fn() { sent_quotes(d) })
-  let runs = @sfbase.refs_sent_runs(d.key, words)
+  let runs = sent_runs(d, words)
   let rk = station + "\u{1}" + key
   // called what the page was (新对话) until someone names it, as the core calls it
   let r : ChatRef = { station, session: key, title: @sf.t("web-main.newChat.title"), station_name: name }

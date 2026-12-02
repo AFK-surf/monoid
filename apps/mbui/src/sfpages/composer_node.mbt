@@ -3610,7 +3610,7 @@ pub fn send_in_chat_node(src : Source, r : ChatRef, v : ChatView, w : Writing) -
   remember_sent_pictures_now(src, w, r.station)
   let marks = @sfbase.refs_sent_marks(w.key, words)
   ignore(marks)
-  let runs = @sfbase.refs_sent_runs(w.key, words)
+  let runs = sent_runs(w, words)
   let from = composer_sent_from_node(src, w)
   @signals.start_batch()
   let row = sent_local(
@@ -4179,6 +4179,78 @@ fn sent_words(w : Writing) -> String {
     }
   }
   parts.join("\n")
+}
+
+///|
+/// The runs words sent from draft `w` are drawn in until the core's row has them (`sent_words`'s companion): the typed
+/// field's runs (`refs_sent_runs`), followed by each shared link's title and bare URL (marked with `link` when an
+/// external http(s) URL so its trailing ↗ is present from frame 0 and the right-aligned bubble does not jump in width
+/// when the core's row arrives), then each path ref.
+fn sent_runs(w : Writing, words : String) -> Json? {
+  let files = @signals.untracked(fn() { @sfbase.writing_files(w) })
+  let mut has_link = false
+  for f in files {
+    match field(Some(f), "link") {
+      Some(Object(_)) as l if text(l, "url") != "" => {
+        has_link = true
+        break
+      }
+      _ => ()
+    }
+  }
+  if !has_link {
+    return @sfbase.refs_sent_runs(w.key, words)
+  }
+  let out : Array[Json] = []
+  let written = @signals.untracked(fn() { w.text.get() }).trim(chars=" \n\t").to_owned()
+  let mut has_prev = false
+  if written != "" {
+    match @sfbase.refs_sent_runs(w.key, written) {
+      Some(Array(a)) =>
+        for r in a {
+          out.push(r)
+        }
+      _ => out.push({ "text": Json::string(written) })
+    }
+    has_prev = true
+  }
+  for f in files {
+    match field(Some(f), "link") {
+      Some(Object(_)) as l if text(l, "url") != "" => {
+        let url = text(l, "url")
+        let title = text(l, "title")
+        let prefix = (if has_prev { "\n" } else { "" }) + (if title != "" { title + "\n" } else { "" })
+        if prefix != "" {
+          out.push({ "text": Json::string(prefix) })
+        }
+        let external = (url.has_prefix("https://") || url.has_prefix("http://")) &&
+          !url.contains("/o/") &&
+          !url.contains("/chats/")
+        if external {
+          out.push({ "text": Json::string(url), "link": Json::string(url) })
+        } else {
+          out.push({ "text": Json::string(url) })
+        }
+        has_prev = true
+      }
+      _ => ()
+    }
+  }
+  for f in files {
+    match field(Some(f), "ref") {
+      Some(Object(_)) as r if text(r, "mode") == "path" => {
+        let p = (if has_prev { "\n" } else { "" }) +
+          @sf.t(if flag(r, "dir") { "common.folderOn" } else { "common.pathOn" }, args=[
+            ("station", text(r, "stationName")),
+            ("path", text(r, "path")),
+          ])
+        out.push({ "text": Json::string(p) })
+        has_prev = true
+      }
+      _ => ()
+    }
+  }
+  Some(Json::array(out))
 }
 
 ///|

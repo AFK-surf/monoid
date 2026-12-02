@@ -23,7 +23,6 @@ fn person_words_node(
   lit? : () -> (String, Int64) = fn() { ("", 0L) },
   cards? : (@sf.TipLayer, (@sf.LinkOf) -> @sf.LinkCard?),
   src? : Source,
-  session? : String = "",
 ) -> @view.View {
   let service_inline = match src {
     Some(s) => fn(to : @sf.LinkTo) { @sfbase.service_inline_of(s, to) }
@@ -93,7 +92,7 @@ fn person_words_node(
     fn(h) { open_link(h) },
     hold=Some(fn(href, at) {
       let now = @signals.untracked(m)
-      message_link_held_for(href, at, link_to_in(now)(href), src?, fallback_session=session)
+      message_link_held_for(href, at, link_to_in(now)(href), src?)
     }),
     cards~,
   )
@@ -109,19 +108,17 @@ fn message_link_held_for(
   at : (Double, Double, Double, Double),
   to : @sf.LinkTo,
   src? : Source,
-  fallback_session? : String = "",
 ) -> Unit {
   @sf.menu_held_node()
   let from : @sf.Beside = At(at.0, at.1, at.2, at.3)
   let before : Array[@sf.MenuItem?] = []
   if to.card == "service" {
     before.push(Some(@sf.menu_item_of(@sf.t("common.link.openService"), fn() { open_link(href) }, icon="web")))
+    // (its window the service's own chat's, as its `job` topic says it: not offered until that is known, never the
+    // chat the link was written in, which may be another one)
     let session = match src {
-      Some(s) => {
-        let from_job = @sfbase.service_session_of(s, to)
-        if from_job != "" { from_job } else { fallback_session }
-      }
-      None => fallback_session
+      Some(s) => @sfbase.service_session_of(s, to)
+      None => ""
     }
     if to.station != "" && to.job != "" && session != "" {
       let title = match src {
@@ -150,13 +147,6 @@ fn message_link_held_for(
     fn() { @ui.open_url(href) |> ignore },
     fn() { @sfbase.copy_out(href, said=@sf.t("common.link.copied")) },
   )
-}
-
-///|
-/// A link of what a person wrote held (or right clicked: link_held's), its menu by the piece of line under the hand
-/// (`at`, in the window): open it (a web address), copy it.
-fn message_link_held(href : String, at : (Double, Double, Double, Double)) -> Unit {
-  message_link_held_for(href, at, @sf.no_link_to)
 }
 
 ///|
@@ -299,7 +289,7 @@ fn mine_bubble_node(
       })
     }
     if !embedded_at_start {
-      person_words_node(b, m, found~, found_at~, lit~, cards?, src~, session=here.session) |> ignore
+      person_words_node(b, m, found~, found_at~, lit~, cards?, src~) |> ignore
     } else if !outbox_at_start {
       if @signals.untracked(embed_quote) is Some(_) {
         let eq = fn() -> Quote {
@@ -367,7 +357,7 @@ fn mine_bubble_node(
           }
           None => ()
         }
-        person_words_node(wbox, m, found~, found_at~, lit~, cards?, src~, session=here.session) |> ignore
+        person_words_node(wbox, m, found~, found_at~, lit~, cards?, src~) |> ignore
       })
       |> ignore
     } else {
@@ -473,7 +463,7 @@ fn mine_bubble_node(
           }
           None => ()
         }
-        person_words_node(wbox, m, found~, found_at~, lit~, cards?, src~, session=here.session) |> ignore
+        person_words_node(wbox, m, found~, found_at~, lit~, cards?, src~) |> ignore
       })
       |> ignore
     }
@@ -983,7 +973,6 @@ fn person_said_node(
             lit~,
             cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)),
             src~,
-            session=here.session,
           )
           |> ignore
         })

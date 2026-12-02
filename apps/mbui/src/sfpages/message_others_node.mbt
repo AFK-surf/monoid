@@ -286,7 +286,10 @@ fn sent_elsewhere_body(v : @view.View, src : Source, here : MessageNodeHere, key
         // (agent_prose_node's): the side as the list is laid out now; none in a picture)
         bleed=fn() { if here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } },
         on_link=fn(h) { open_link(h) },
-        on_link_hold=Some(message_link_held),
+        on_link_hold=Some(fn(href, rect) {
+          let to = @sf.md_links_to(@signals.untracked(fn() { s().text }), None).get(href).unwrap_or(@sf.no_link_to)
+          message_link_held_for(href, rect, to, src~)
+        }),
       )
       w.read_from() |> ignore
       @ui.picked_of(w, key, whole=true) |> ignore

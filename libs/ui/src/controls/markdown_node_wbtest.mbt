@@ -774,3 +774,51 @@ test "inline markdown links distinguish chat (@), 4B web service capsule (live/s
   }
   set_dark(None)
 }
+
+///|
+test "web service links inside a markdown table cell render as live capsules with status" {
+  let s = fn(x : String) { Json::string(x) }
+  let live_url = "https://app.example.com/o/ws1/st1/c-1?service=job_tbl"
+  let link = Json::array([
+    s("a"),
+    Json::array([s("集群监控")]),
+    Json::object({ "href": s(live_url), "to": { "card": "service", "station": "ws1/st1", "job": "job_tbl" } }),
+  ])
+  let cell = fn(kids : Array[Json]) { Json::array([s("td"), Json::array(kids)]) }
+  let tr = fn(cells : Array[Json]) { Json::array([s("tr"), Json::array(cells)]) }
+  let doc = Json::array([
+    Json::array([
+      s("table"),
+      Json::array([
+        tr([cell([s("服务")]), cell([s("备注")])]),
+        tr([cell([link]), cell([s("运行中")])]),
+      ]),
+      Json::object({ "md": s("| 服务 | 备注 |\n| --- | --- |\n| 集群监控 | 运行中 |"), "csv": s("服务,备注\n集群监控,运行中") }),
+    ]),
+  ])
+  let screens : ScreensNode = {
+    card: fn(_, _, _, _) {  },
+    title: fn(_, _) { "" },
+    service: fn(_href, to) {
+      if to.job == "job_tbl" {
+        Some({ title: "集群监控", status: ":8080", stopped: false })
+      } else {
+        None
+      }
+    },
+  }
+  let tt = @ui.Tester::new(fn(c) { begin(c) |> ignore }, w=520.0, h=240.0, platform=0)
+  @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(ui_theme_now)
+    root.box(fn(b) { markdown_node(b, fn() { "table-service-link" }, tree=fn() { Some(doc) }, screens~) |> ignore }) |> ignore
+  })
+  tt.draw()
+  let all_runs = @ui.view_tree().unwrap().drawn().fold(init=[], fn(acc : Array[@ui.Run], d) {
+    acc.append(d.runs)
+    acc
+  })
+  let svc_runs = all_runs.filter(fn(r) { r.link == live_url })
+  assert_eq(svc_runs.map(fn(r) { r.text }), ["", "集群监控", "", "", ":8080"])
+  assert_eq(svc_runs[1].bg, theme().p.blue_bg)
+  assert_eq(svc_runs[4].color, theme().p.green_ink)
+}
