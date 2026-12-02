@@ -124,11 +124,21 @@ export const diskLow = (total: number): number => Math.min(DISK_LOW_BYTES, total
 /// The soft mark of a disk of `total` bytes.
 export const diskSoft = (total: number): number => Math.max(DISK_SOFT_BYTES, total / 10);
 
+export type DiskTier = "ok" | "soft" | "low";
+
 /// Where a disk with `free` of `total` bytes free stands: well, under the soft mark, or low.
-export function diskTier(free: number, total: number): "ok" | "soft" | "low" {
+export function diskTier(free: number, total: number): DiskTier {
   if (free < diskLow(total)) return "low";
   return free < diskSoft(total) ? "soft" : "ok";
 }
 
+/// Hysteresis for pausing new incoming work under low disk: enters paused on `"low"`,
+/// clears only on `"ok"`, and holds its current state across the `"soft"` band (`diskLow..diskSoft`).
+export function nextDiskLowPaused(paused: boolean, tier: DiskTier): boolean {
+  if (tier === "low") return true;
+  if (tier === "ok") return false;
+  return paused;
+}
+
 /// How long until the disk is looked at again, as it stands.
-export const diskEvery = (tier: "ok" | "soft" | "low"): number => (tier === "ok" ? DISK_EVERY_MS : DISK_SOFT_EVERY_MS);
+export const diskEvery = (tier: DiskTier): number => (tier === "ok" ? DISK_EVERY_MS : DISK_SOFT_EVERY_MS);

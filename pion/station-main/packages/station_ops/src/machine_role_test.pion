@@ -70,3 +70,24 @@ test "machine_role: explicit config overrides markers and mounted-disk counterex
   )
   mr_expect_eq(machine_role_name(r6.role), "personal")
 }
+
+test "disk: next_disk_low_paused hysteresis holds across soft band" {
+  if next_disk_low_paused(false, DiskTier::Ok) != false {
+    panic("ok from false must stay false")
+  }
+  if next_disk_low_paused(false, DiskTier::Soft) != false {
+    panic("soft from false must stay false")
+  }
+  if next_disk_low_paused(false, DiskTier::Low) != true {
+    panic("low from false must pause")
+  }
+  if next_disk_low_paused(true, DiskTier::Low) != true {
+    panic("low from true must stay paused")
+  }
+  if next_disk_low_paused(true, DiskTier::Soft) != true {
+    panic("soft from true must hold paused (hysteresis)")
+  }
+  if next_disk_low_paused(true, DiskTier::Ok) != false {
+    panic("ok from true must resume")
+  }
+}

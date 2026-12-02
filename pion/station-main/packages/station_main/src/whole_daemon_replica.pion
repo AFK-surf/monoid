@@ -1999,11 +1999,19 @@ fn replica_parse_uint(s : String) -> Option[Int] {
   Some(acc)
 }
 
+/// Classify whether a peer upload error means the keeper explicitly refuses copies (either
+/// `acceptOthers: false` or paused due to low disk), so auto mode switches keeper immediately
+/// without marking the peer offline or hammering it with backoff retries.
+pub fn replica_is_peer_not_accepting_error(err : String) -> Bool {
+  let lo = station_common::ascii_lower(err)
+  lo.contains("not accepting copies") || lo.contains("disk is low")
+}
+
 /// Classify whether a peer upload error means the keeper is unreachable/timed out (should trigger
 /// rendezvous fallback), vs an explicit semantic refusal / head conflict (must NOT mark offline).
 pub fn replica_is_peer_offline_error(err : String) -> Bool {
   let lo = station_common::ascii_lower(err)
-  if lo.contains("refused") || lo.contains("conflict") || lo.contains("invalid") || lo.contains("not here yet") || lo.contains("mismatch") {
+  if replica_is_peer_not_accepting_error(err) || lo.contains("refused") || lo.contains("conflict") || lo.contains("invalid") || lo.contains("not here yet") || lo.contains("mismatch") {
     return false
   }
   lo.contains("timed out")
@@ -2103,6 +2111,7 @@ pub fn ReplicaDaemonRunner::complete_target_err(
   target_key : String,
   err : String,
   now_ms : Int64,
+  peer_accept_copies~ : Option[Map[String, Bool]] = None,
 ) -> Unit {
   let full_k = ws + "\u{0000}" + target_key
   match self.targets.get(full_k) {
@@ -2114,11 +2123,20 @@ pub fn ReplicaDaemonRunner::complete_target_err(
     }
     None => ()
   }
-  // P1-4 / P2: Mark unreachable/timed-out keeper peer offline so rendezvous falls back to next keeper;
-  // do NOT mark offline on explicit semantic `Refused` or head conflict!
-  if target_key.starts_with("peer:") && replica_is_peer_offline_error(err) {
+  if target_key.starts_with("peer:") {
     let pid = target_key.slice(5, target_key.length())
-    self.peer_offline.set(ws + "\u{0000}" + pid, true)
+    if replica_is_peer_not_accepting_error(err) {
+      match peer_accept_copies {
+        Some(m) => m.set(ws + "\u{0000}" + pid, false)
+        None => ()
+      }
+      return
+    }
+    // P1-4 / P2: Mark unreachable/timed-out keeper peer offline so rendezvous falls back to next keeper;
+    // do NOT mark offline on explicit semantic `Refused` or head conflict!
+    if replica_is_peer_offline_error(err) {
+      self.peer_offline.set(ws + "\u{0000}" + pid, true)
+    }
   }
 }
 
@@ -2186,6 +2204,78 @@ fn replica_current_backup_cfg(ctx : DaemonCtx, st : WholeRuntimeState) -> statio
 
 fn replica_is_read_only(st : WholeRuntimeState) -> Bool {
   st.core.api.read_only_handover || st.becoming_rig
+}
+
+/// Broadcast `replica.hello` to workspace peers so senders immediately learn about a
+/// `disk_low_paused` transition (`acceptCopies: false` on low disk, `true` on recovery).
+pub fn broadcast_replica_hello_for_disk_state(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  wall_ms : Int64,
+) -> Unit {
+  let cfg = replica_current_backup_cfg(ctx, st)
+  let accept_copies = cfg.accept_others && !st.replica_rpc.disk_low_paused
+  let formerly_arr : Array[base_codec::Json] = []
+  for fi in 0..<st.replica_rpc.local_formerly.length() {
+    formerly_arr.push(base_codec::json_str(st.replica_rpc.local_formerly[fi]))
+  }
+  let now_secs = (wall_ms / 1000L).to_double()
+  let memberships = ctx.cloud.full_memberships(now_secs)
+  for mi in 0..<memberships.length() {
+    let ws = memberships[mi].workspace
+    let peers = memberships[mi].peers
+    for pi in 0..<peers.length() {
+      match base_codec::json_get(peers[pi], "id") {
+        Some(base_codec::Json::Str(pid)) => {
+          if pid == ctx.station_key.id {
+            continue
+          }
+          let ws_c = ws
+          let pid_c = pid
+          let req = base_codec::json_obj([
+            ("method", base_codec::json_str("replica.hello")),
+            ("workspace", base_codec::json_str(ws_c)),
+            ("formerly", base_codec::json_arr(formerly_arr)),
+            ("acceptCopies", base_codec::json_bool(accept_copies)),
+          ])
+          let _ = ctx.ask_peer_rpc(pid_c, ws_c, req, fn(res : Result[base_codec::Json, String]) -> Unit {
+            match res {
+              Ok(ans) => {
+                let peer_acc = station_common::json_bool_field(ans, "acceptCopies").unwrap_or(true)
+                st.replica_rpc.peer_accept_copies.set(ws_c + "\u{0000}" + pid_c, peer_acc)
+                st.replica_runner.peer_offline.remove(ws_c + "\u{0000}" + pid_c)
+              }
+              Err(_) => ()
+            }
+          })
+        }
+        _ => ()
+      }
+    }
+  }
+}
+
+/// Update `replica_rpc.disk_low_paused` using `next_disk_low_paused` hysteresis.
+/// On state flip, logs and re-announces `replica.hello` without handing over already-kept copies.
+pub fn update_replica_disk_tier(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  tier : station_ops::DiskTier,
+  wall_ms : Int64,
+) -> Bool {
+  let prev = st.replica_rpc.disk_low_paused
+  let next = station_ops::next_disk_low_paused(prev, tier)
+  if next == prev {
+    return false
+  }
+  st.replica_rpc.disk_low_paused = next
+  if next {
+    ctx.log("copies: pausing incoming replica copies while disk is low")
+  } else {
+    ctx.log("copies: resuming incoming replica copies after disk recovered")
+  }
+  broadcast_replica_hello_for_disk_state(ctx, st, wall_ms)
+  true
 }
 
 fn reply_replica_rpc_outcome(
@@ -3249,7 +3339,13 @@ fn step_active_peer_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job_key 
           }
           Err(e) => {
             st.replica_runner.active_peer_jobs.remove(job_key)
-            st.replica_runner.complete_target_err(ws_c, "peer:" + peer_c, e, host_shim::now_ms())
+            st.replica_runner.complete_target_err(
+              ws_c,
+              "peer:" + peer_c,
+              e,
+              host_shim::now_ms(),
+              peer_accept_copies=Some(st.replica_rpc.peer_accept_copies),
+            )
           }
         }
         None => ()
