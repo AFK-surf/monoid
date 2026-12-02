@@ -236,8 +236,9 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     // (its workspace's ways changed: `views/ways-stations.ts` reads them again only where it names the workspace)
     self.ways_told(st, data)
   } else if name == "person" {
-    // (the person's own lock changed on that station: read of it alone, views/lock.ts `event` `person`)
-    self.personal_read_soon(Some(st))
+    // (the person's own lock changed on that station: read of it alone, an answer sent after it, views/lock.ts
+    // `event` `person`)
+    self.personal_read_soon(Some(st), join=false)
   } else if name == "stars" {
     // (its person's stars of this workspace changed: `views/presets.ts` takes it only where it names the workspace)
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {

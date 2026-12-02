@@ -81,6 +81,10 @@ struct PersonalRead {
   others_folded : Map[String, (String, Option[Array[form::Json]])]
   /// Valid chains heard before `#best` collapses them (`#candidates`), only while nothing is pinned.
   mut candidates : Array[Array[form::Json]]
+  /// Of each station's reads of the lock (`personAsks`), the request out and the next; the newest tag held of each
+  /// and its answer, by the read's number (`personHeld`).
+  asks : Map[String, PersonAskTurn]
+  tags : Map[String, (Int, Option[String], Option[base_codec::Json])]
   /// What is pending brought now (`#delivering`), and asked again meanwhile.
   mut delivering : Bool
   mut deliver_again : Bool
@@ -115,6 +119,8 @@ fn PersonalRead::new() -> PersonalRead {
     carried: Map::new(),
     others_folded: Map::new(),
     candidates: [],
+    asks: Map::new(),
+    tags: Map::new(),
     delivering: false,
     deliver_again: false,
   }
@@ -511,6 +517,7 @@ fn ClientCore::personal_refresh_k(
   fence : PersonalFence,
   at : Option[String],
   k : (Result[Option[LockRead], protocol::CoreError]) -> Unit,
+  join : Bool = false,
 ) -> Unit {
   self.personal_loaded_k(fence, fn() -> Unit {
     match self.personal_fence_broken(fence) {
@@ -557,7 +564,7 @@ fn ClientCore::personal_refresh_k(
         }
         None => self.personal_read_cloud_k(fence, n, no, k)
       }
-    })
+    }, join=join)
   })
 }
 
@@ -641,6 +648,7 @@ fn ClientCore::personal_read_stations_k(
   fence : PersonalFence,
   only : Option[String],
   k : (Option[Array[Array[form::Json]]]) -> Unit,
+  join : Bool = false,
 ) -> Unit {
   let rd = self.lock_writes.personal.read
   let all = self.personal_stations()
@@ -735,15 +743,11 @@ fn ClientCore::personal_read_stations_k(
       dk(effect::Exit::Succeeded(()))
     })
   }))
-  let may = Some(fn() -> Bool { !done[0] && self.personal_fence_broken(fence).is_none() })
   for i in 0..<asked.length() {
     let (ws, id) = asked[i]
     let address = ws + "/" + id
-    // (numbered as it begins: what it hears is the station's word as of then, `said`)
-    let n = self.personal_next_word()
-    let unconfirmed = [false]
-    let failed = Some(fn(e : effect::EffectError) -> Unit { unconfirmed[0] = effect_error_text(e).contains("lock_unconfirmed") })
-    self.lock_station_ask_k(ws, id, "GET", "/lock/person", Bytes::new(0), fn(said : StationSaid) -> Unit {
+    // (one request out a station, `personAsk`: what it hears is the station's word as of its read's number, `said`)
+    self.personal_ask_k(ws, id, join, fn(r : PersonAsked) -> Unit {
       if !done[0] && self.personal_fence_broken(fence).is_some() {
         // (the account let go of meanwhile: nothing it said taken, the read ended)
         came()
@@ -751,8 +755,8 @@ fn ClientCore::personal_read_stations_k(
       }
       if done[0] {
         // (a late answer is still the station's word, as `kept` takes it after the read: noted, nothing decided by it)
-        match said {
-          StationSaid::Answered(status, j) => if status >= 200 && status < 300 && self.personal_fence_broken(fence).is_none() {
+        match r {
+          PersonAsked::Answer(j, n) => if self.personal_fence_broken(fence).is_none() {
             self.personal_noted(fence, ws, id)
             self.personal_kept_word(address, j, n)
           }
@@ -760,26 +764,22 @@ fn ClientCore::personal_read_stations_k(
         }
         return
       }
-      match said {
-        StationSaid::Answered(status, j) =>
-        if status >= 200 && status < 300 {
+      match r {
+        PersonAsked::Answer(j, n) => {
           answered_now.set(id, true)
           self.personal_noted(fence, ws, id)
           self.personal_kept_word(address, j, n)
           ok.push(person_chains_of(j))
-        } else if proto_str(j, "code") == Some("lock_unconfirmed") {
+        }
+        PersonAsked::Unconfirmed => {
           refused_now.set(id, true)
           answered_now.set(id, true)
           self.personal_noted(fence, ws, id)
         }
-        StationSaid::NoAnswer(_) => if unconfirmed[0] {
-          refused_now.set(id, true)
-          answered_now.set(id, true)
-          self.personal_noted(fence, ws, id)
-        }
+        PersonAsked::Failed => ()
       }
       came()
-    }, may=may, failed=failed)
+    })
   }
 }
 
@@ -960,9 +960,10 @@ fn ClientCore::personal_carried_bodies(
 }
 
 /// The person's own lock read in the background (`adb.ts` `#readPersonal`: as the account is known, `at` as a station
-/// of theirs is reached, and as a station tells `person`), then what it lets this phone lend for said again. Nothing
+/// of theirs is reached, `join` taking the answer of a read out; and as a station tells `person`, `join` false), then
+/// what it lets this phone lend for said again. Nothing
 /// where no host keeps this lock's records, or no account is mounted.
-pub fn ClientCore::personal_read_soon(self : ClientCore, at : Option[String]) -> Unit {
+pub fn ClientCore::personal_read_soon(self : ClientCore, at : Option[String], join : Bool = true) -> Unit {
   if self.lock_writes.personal_host.is_none() || self.membership.effective_sub().length() == 0 || self.membership.is_unauthenticated() {
     return
   }
@@ -971,5 +972,5 @@ pub fn ClientCore::personal_read_soon(self : ClientCore, at : Option[String]) ->
     if self.personal_fence_broken(fence).is_none() {
       self.adb_lock_changed()
     }
-  })
+  }, join=join)
 }

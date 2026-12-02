@@ -33,10 +33,27 @@ fn PrStation::new(rt : effect::Runtime) -> PrStation {
 
 fn PrStation::transport(self : PrStation) -> StationTransport {
   StationTransport::{
-    request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
-      self.seen.push(m + " " + p + (if b.length() > 0 { " " + bytes_to_str(b) } else { "" }))
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      let mut inm = ""
+      for i in 0..<h.length() {
+        if h[i].0 == "if-none-match" {
+          inm = " inm=" + h[i].1
+        }
+      }
+      self.seen.push(m + " " + p + inm + (if b.length() > 0 { " " + bytes_to_str(b) } else { "" }))
       match self.routes.get(m + " " + p) {
-        Some((status, body)) => k(effect::Exit::Succeeded(HttpReply::{ status: status, headers: [], body: body.to_bytes() }))
+        // (a body of `tag:<t>|<answer>` answers with that tag; `304` where the tag sent is it)
+        Some((status, body)) => if body.starts_with("tag:") {
+          let cut = body.index_of("|")
+          let tag = body.slice(4, cut)
+          if inm == " inm=" + tag {
+            k(effect::Exit::Succeeded(HttpReply::{ status: 304, headers: [], body: Bytes::new(0) }))
+          } else {
+            k(effect::Exit::Succeeded(HttpReply::{ status: status, headers: [("ETag", tag)], body: body.slice(cut + 1, body.length()).to_bytes() }))
+          }
+        } else {
+          k(effect::Exit::Succeeded(HttpReply::{ status: status, headers: [], body: body.to_bytes() }))
+        }
         None => self.held.push((m + " " + p, k))
       }
     },
@@ -399,4 +416,25 @@ test "personal read: a row an app from before left waiting is brought as the sta
   pr_must(w2.cloud.asked.length() == 0, "nothing sent for a row that lost its place")
   let rows = w2.core.lock_writes.personal.pending
   pr_must(rows.length() == 1 && proto_str(rows[0], "state") == Some("failed"), "a failed row: " + base_codec::json_stringify(base_codec::json_arr(rows)))
+}
+
+test "personal read: one request out a station, reads meanwhile sharing the next; the tag held sent, a 304 that answer again" {
+  let pseed = lw_seed(296)
+  let w = pr_world("pr-ask", pseed, true)
+  let g = pl_genesis(pseed, None)
+  pl_pin(w.core, [g])
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  // (station one held: three reads, the two after the first sharing one request sent once the first lands)
+  let a = w.read()
+  let b = w.read()
+  let c = w.read()
+  pr_must(w.s1.count("GET /lock/person") == 1, "one request out: " + w.s1.seen.join(" | "))
+  w.s1.routes.set("GET /lock/person", (200, "tag:t1|" + pr_chains([[g]])))
+  w.s1.answer("GET /lock/person", 200, pr_chains([[g]]))
+  pr_must(w.s1.count("GET /lock/person") == 2, "the next sent as the first landed, once for both: " + w.s1.seen.join(" | "))
+  pr_must(a[0].is_some() && b[0].is_some() && c[0].is_some(), "every read answered")
+  // (the tag held sent: unchanged, 304, the answer held again)
+  let r = w.read()
+  pr_must(w.s1.seen[w.s1.seen.length() - 1].contains("inm=t1"), "the tag held sent: " + w.s1.seen.join(" | "))
+  pr_must(r[0].is_some() && w.core.personal_standing() == "member", "a 304 is that answer again")
 }
