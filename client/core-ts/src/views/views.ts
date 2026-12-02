@@ -4031,7 +4031,9 @@ export class Views implements Owner {
 
   /// Each chat a chat's agent opened, as #opened lists it. `archivedRecords` false: an archived one is titled and threaded
   /// of its columns, its record not read (Data.chatNamedMany): what is shown of it is its title and that it is archived.
-  #openedEntries(station: string, raw: J, opts?: { archivedRecords?: boolean }): { item: J; at: string; row: J | undefined; thread: number | null; idx: number }[] {
+  /// `places` false: no station's name nor mark (#chatSubchats': the workspace's record read for them alone weighed more
+  /// than a search's few hits; the app takes them of the chat's own `opened`).
+  #openedEntries(station: string, raw: J, opts?: { archivedRecords?: boolean; places?: boolean }): { item: J; at: string; row: J | undefined; thread: number | null; idx: number }[] {
     const items: { item: J; at: string; row: J | undefined; thread: number | null; idx: number }[] = [];
     const rawOpened = arr(get(raw, "opened"));
     if (rawOpened.length === 0) return items;
@@ -4041,6 +4043,20 @@ export class Views implements Owner {
       return where === null ? null : { o, ...where };
     });
     const named = this.#core.data.chatNamedMany(asked.flatMap((a) => (a === null ? [] : [[a.at, a.session] as const])), { archivedRecords: opts?.archivedRecords });
+    // (each one's station by name and, its workspace having several, by its mark, as a list's row has it (#placeOf):
+    // the stations each workspace has, asked once)
+    const stationsIn = new Map<string, StationInfo[] | null>();
+    const stationOf = (at: string): { s: StationInfo; several: boolean } | null => {
+      const scope = ofAddress(at);
+      let list = stationsIn.get(scope);
+      if (list === undefined) {
+        const got = this.#stationsOr(scope);
+        list = Array.isArray(got) ? got : null;
+        stationsIn.set(scope, list);
+      }
+      const s = list?.find((x) => x.address === at);
+      return s === undefined || list === null ? null : { s, several: list.length > 1 };
+    };
     for (let idx = 0; idx < asked.length; idx++) {
       const a = asked[idx];
       if (a === null) continue;
@@ -4049,13 +4065,27 @@ export class Views implements Owner {
       const row = found?.row as J | undefined;
       const title = str(get(row, "title")) || (found?.title ? found.title : null) || str(get(o, "title")) || t("core-views.new_chat");
       const out: J = { station: at, session, title };
+      const place = opts?.places === false ? null : stationOf(at);
+      if (place !== null) {
+        out.stationName = place.s.name;
+        if (place.several && place.s.emoji) out.stationEmoji = place.s.emoji;
+        if (place.several && place.s.icon) out.stationIcon = place.s.icon;
+      }
       if (isObject(row)) {
+        // (its row's mark, tone, line, last words and agents, as the chats' list's row says them)
         const state = this.#openedState(row);
         if (state.mark !== null) out.mark = state.mark;
+        if (state.tone !== null) out.tone = state.tone;
         if (state.text !== null) {
           out.stateText = state.text;
-          if (state.lead !== null) out.stateLead = state.lead;
+          if (state.lead !== null) {
+            out.stateLead = state.lead;
+            if (state.leadText !== null) out.stateLeadText = state.leadText;
+            if (state.rest !== null) out.stateRest = state.rest;
+          }
         }
+        if (state.last !== null) out.last = state.last;
+        if (state.agents.length > 0) out.agents = state.agents;
       }
       if (found?.archived === true) {
         out.archived = true;
@@ -4086,7 +4116,7 @@ export class Views implements Owner {
     const parent = this.#parentRow(station, thread, session);
     if (!isObject(parent)) return { ok: { items: [], words, reading: false } };
     // (searched, what an archived one's agent needs and its last words are found: their records read; else none is)
-    const entries = this.#openedEntries(station, parent, { archivedRecords: words.length > 0 });
+    const entries = this.#openedEntries(station, parent, { archivedRecords: words.length > 0, places: false });
     if (words.length === 0) {
       const items = entries
         .sort((a, b) => this.#openedRank(a.item) - this.#openedRank(b.item) || b.idx - a.idx)
@@ -4170,8 +4200,8 @@ export class Views implements Owner {
   /// (and the words of the language they are said in), so kept by the record, the same object while it does not change.
   /// A chat that leads many is made again on each change while its agent is working: each of them was copied whole and
   /// presented again every time (present.openedState: its agents as the line reads them alone).
-  readonly #openedStates = new WeakMap<object, { lang: string; mark: string | null; text: string | null; lead: string | null }>();
-  #openedState(row: J): { mark: string | null; text: string | null; lead: string | null } {
+  readonly #openedStates = new WeakMap<object, present.OpenedState & { lang: string }>();
+  #openedState(row: J): present.OpenedState {
     const said = lang();
     const was = this.#openedStates.get(row);
     if (was !== undefined && was.lang === said) return was;

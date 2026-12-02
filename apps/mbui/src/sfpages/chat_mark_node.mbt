@@ -201,6 +201,30 @@ fn lead_icon_node(parent : @view.View, lead : String, ink : () -> Int64, centred
 }
 
 ///|
+/// A chat's agents' marks (row_aside's) in `parent`, as `agents` says them now: a maker's once (agent_groups), past
+/// three +N, read out and their tip in `tips` naming each agent's model; nothing while there are none. A chat list's
+/// row's and a sub-chat's alike.
+pub fn row_agents_node(parent : @view.View, tips : @sf.TipLayer, agents : () -> Array[@sfbase.RowAgent]) -> Unit {
+  let groups = fn() { @sfbase.agent_groups(agents()) }
+  let said = fn() { agents().map(fn(a) { a.text }).filter(fn(s) { s != "" }).join(@sf.t("web-main.list.separator")) }
+  parent.show(fn() { groups().length() > 0 }, fn(g) {
+    @sf.style_node(g, fn() { aside_agents })
+    g.says(By(fn() { Some(@view.said(Image, label=said())) })) |> ignore
+    let key = fn(x : @sfbase.RowAgent) { x.maker + "\u{1}" + x.runtime }
+    // (each mark its own group, given it by the list: its maker and runtime are its key)
+    g.each(fn() { groups().iter().take(aside_most).collect() }, key, fn(slot, x) {
+      let x = x.untracked()
+      @sf.style_node(slot, fn() { aside_agent }, in_row=true)
+      @sf.maker_mark_node(slot, x.maker, x.runtime, @sf.theme().chat_list.agent_mark) |> ignore
+    })
+    g.show(fn() { groups().length() > aside_most }, fn(n) {
+      @sf.words_node(n, fn() { "+\{groups().length() - aside_most}" }, fn() { aside_more }) |> ignore
+    })
+    @sf.tip_node(tips, g, said, within=true) |> ignore
+  })
+}
+
+///|
 /// Who is in a chat (row_aside's) in `parent`, as the core says it now: its agents' marks (past three, +N) and its
 /// people's faces (each 3 over the one before with a pixel of `ground` round it as it is now; who started it, of more
 /// than one, ringed in ink a pixel past that, over the others), those that lead first, 6 apart; their tips in `tips`.
@@ -216,28 +240,8 @@ pub fn row_aside_node(
   stint : () -> Int,
   reach? : () -> Double,
 ) -> Unit {
-  let groups = fn() { @sfbase.row_agent_groups(item()) }
   let with_people = fn() { row_with_people(item(), lead) }
-  let agents = fn(a : @view.View) {
-    let said = fn() {
-      item().agents.map(fn(a) { a.text }).filter(fn(s) { s != "" }).join(@sf.t("web-main.list.separator"))
-    }
-    a.show(fn() { groups().length() > 0 }, fn(g) {
-      @sf.style_node(g, fn() { aside_agents })
-      g.says(By(fn() { Some(@view.said(Image, label=said())) })) |> ignore
-      let key = fn(x : @sfbase.RowAgent) { x.maker + "\u{1}" + x.runtime }
-      // (each mark its own group, given it by the list: its maker and runtime are its key)
-      g.each(fn() { groups().iter().take(aside_most).collect() }, key, fn(slot, x) {
-        let x = x.untracked()
-        @sf.style_node(slot, fn() { aside_agent }, in_row=true)
-        @sf.maker_mark_node(slot, x.maker, x.runtime, @sf.theme().chat_list.agent_mark) |> ignore
-      })
-      g.show(fn() { groups().length() > aside_most }, fn(n) {
-        @sf.words_node(n, fn() { "+\{groups().length() - aside_most}" }, fn() { aside_more }) |> ignore
-      })
-      @sf.tip_node(tips, g, said, within=true) |> ignore
-    })
-  }
+  let agents = fn(a : @view.View) { row_agents_node(a, tips, fn() { item().agents }) }
   let faces = fn(a : @view.View) {
     a.show(with_people, fn(g) {
       let l = @sf.theme().chat_list
