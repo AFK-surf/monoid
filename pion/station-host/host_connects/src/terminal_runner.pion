@@ -63,12 +63,33 @@ fn runner_send_screen(fd : Int) -> Bool {
   runner_write_line(fd, "{\"op\":\"screen\"}\n")
 }
 
-fn runner_send_write(fd : Int, data : String) -> Bool {
+fn runner_send_write_chunk(fd : Int, data : String) -> Bool {
   let obj = base_codec::json_obj([
     ("op", base_codec::json_str("write")),
     ("data", base_codec::json_str(base_codec::base64_encode(data.to_bytes()))),
   ])
   runner_write_line(fd, base_codec::json_stringify(obj) + "\n")
+}
+
+// Pace large (> 512 B) pastes in 512-byte chunks so macOS XNU PTYs (1024-byte TTYHOG)
+// do not overflow into BSD PENDIN re-echo amplification or drop trailing input.
+fn runner_send_write(fd : Int, data : String) -> Bool {
+  if data.length() <= 512 {
+    return runner_send_write_chunk(fd, data)
+  }
+  let mut off = 0
+  let total = data.length()
+  while off < total {
+    let end = if off + 512 < total { off + 512 } else { total }
+    if !runner_send_write_chunk(fd, data.slice(off, end)) {
+      return false
+    }
+    off = end
+    if off < total {
+      hc_sleep_ms(3)
+    }
+  }
+  true
 }
 
 fn runner_send_resize(fd : Int, cols : Int, rows : Int) -> Bool {
