@@ -27,39 +27,57 @@ fn personal_stated_key(sub : String) -> String {
 
 let STATED_KEPT : Int = 64
 
-/// What the statements taken showed (`#stated`, `[hash, {act, name, role?}]` each), put after what is kept and
-/// written; what is kept not read, or of another shape, is never written over.
+/// What the statements taken showed (`#stated`, `[hash, {act, name, role?}]` each): put on the account's own list at
+/// once, the last `STATED_KEPT` of it, then the list as it stands written whole, one write at a time and the latest
+/// after it; an account let go of meanwhile has its own list written, never this one's.
 fn ClientCore::personal_keep_stated(self : ClientCore, sub : String, said : Array[(String, String, String, String)]) -> Unit {
   if said.length() == 0 {
     return
+  }
+  let st = self.lock_writes.personal
+  for i in 0..<said.length() {
+    let (h, act, name, role) = said[i]
+    st.stated.set(h, (act, name, role))
+    st.stated_order.push(said[i])
+  }
+  if st.stated_order.length() > STATED_KEPT {
+    let from = st.stated_order.length() - STATED_KEPT
+    let last : Array[(String, String, String, String)] = []
+    for i in from..<st.stated_order.length() {
+      last.push(st.stated_order[i])
+    }
+    st.stated_order = last
   }
   let host = match self.lock_writes.personal_host {
     Some(h) => h
     None => return
   }
+  if st.stated_writing {
+    st.stated_again = true
+    return
+  }
   let key = personal_stated_key(sub)
-  (host.read)(key, fn(r : Result[Option[base_codec::Json], String]) -> Unit {
-    let kept : Array[base_codec::Json] = match r {
-      Ok(None) => []
-      Ok(Some(base_codec::Json::Arr(xs))) => xs.copy()
-      _ => return
-    }
-    for i in 0..<said.length() {
-      let (h, act, name, role) = said[i]
-      self.lock_writes.personal.stated.set(h, (act, name, role))
+  let write_now : Array[() -> Unit] = [fn() -> Unit { () }]
+  write_now[0] = fn() -> Unit {
+    st.stated_writing = true
+    st.stated_again = false
+    let arr : Array[base_codec::Json] = []
+    for i in 0..<st.stated_order.length() {
+      let (h, act, name, role) = st.stated_order[i]
       let fs : Array[(String, base_codec::Json)] = [("act", base_codec::json_str(act)), ("name", base_codec::json_str(name))]
       if role.length() > 0 {
         fs.push(("role", base_codec::json_str(role)))
       }
-      kept.push(base_codec::json_arr([base_codec::json_str(h), base_codec::json_obj(fs)]))
+      arr.push(base_codec::json_arr([base_codec::json_str(h), base_codec::json_obj(fs)]))
     }
-    let from = if kept.length() > STATED_KEPT { kept.length() - STATED_KEPT } else { 0 }
-    let last : Array[base_codec::Json] = []
-    for i in from..<kept.length() {
-      last.push(kept[i])
-    }
-    (host.write)(key, Some(base_codec::json_arr(last)), fn(_ : Result[Unit, String]) -> Unit { () })
-  })
+    (host.write)(key, Some(base_codec::json_arr(arr)), fn(_ : Result[Unit, String]) -> Unit {
+      st.stated_writing = false
+      if st.stated_again {
+        write_now[0]()
+      }
+    })
+  }
+  write_now[0]()
 }
 
 /// Whether what an act was asked under beside the account (`stands`, a moved workspace's) still stands.

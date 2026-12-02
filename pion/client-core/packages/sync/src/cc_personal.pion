@@ -79,6 +79,13 @@ struct PersonalState {
   /// What each statement of a moved workspace this device said showed (`#shown`, kept as `statedAs`): its act, name
   /// and role, by the entry's hash.
   stated : Map[String, (String, String, String)]
+  /// The same in the order said (`#stated`), the last `STATED_KEPT`: what is written, whole, as `statedAs`.
+  mut stated_order : Array[(String, String, String, String)]
+  /// `statedAs` being written, and a newer list to write after it.
+  mut stated_writing : Bool
+  mut stated_again : Bool
+  /// The failed rows the person read of statements the chain pinned left (`#dismissed`, by id).
+  dismissed : Map[String, Bool]
 }
 
 fn PersonalState::new() -> PersonalState {
@@ -103,6 +110,10 @@ fn PersonalState::new() -> PersonalState {
     blocked: None,
     shown_read: false,
     stated: Map::new(),
+    stated_order: [],
+    stated_writing: false,
+    stated_again: false,
+    dismissed: Map::new(),
   }
 }
 
@@ -467,18 +478,26 @@ fn personal_take_stated(st : PersonalState, v : Option[base_codec::Json]) -> Uni
     _ => return
   }
   let from = if xs.length() > STATED_KEPT { xs.length() - STATED_KEPT } else { 0 }
+  let order : Array[(String, String, String, String)] = []
   for i in from..<xs.length() {
     match xs[i] {
       base_codec::Json::Arr(pair) => if pair.length() == 2 {
         match (pair[0], proto_str(pair[1], "act"), proto_str(pair[1], "name")) {
-          (base_codec::Json::Str(h), Some(act), Some(name)) =>
-          st.stated.set(h, (act, name, match proto_str(pair[1], "role") { Some(r) => r; None => "" }))
+          (base_codec::Json::Str(h), Some(act), Some(name)) => {
+            let role = match proto_str(pair[1], "role") {
+              Some(r) => r
+              None => ""
+            }
+            st.stated.set(h, (act, name, role))
+            order.push((h, act, name, role))
+          }
           _ => ()
         }
       }
       _ => ()
     }
   }
+  st.stated_order = order
 }
 
 /// The rows kept of what this device signed that waits (`pendingAs`), each one whole (an id, an entry, `waiting` or

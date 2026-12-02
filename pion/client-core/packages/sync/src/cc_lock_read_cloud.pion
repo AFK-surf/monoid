@@ -14,11 +14,77 @@ fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> 
   let f = self.lock_read_fence(ws)
   let ends = self.lock_read_part(ws).ends
   self.read_lock_of_k(ws, self.lock_stations(ws), fn(out : LockReadOut) -> Unit {
-    if out.got || !out.cloud || !self.lock_read_stands(f) || self.lock_read_part(ws).ends != ends {
+    if !self.lock_read_stands(f) || self.lock_read_part(ws).ends != ends {
+      k(out)
+      return
+    }
+    if out.got {
+      // (the cloud's view saying a head on the root held, on, past what the stations brought (they lag behind a
+      // device that committed by the cloud's CAS): that head pulled of the cloud and checked here; never another
+      // root, never a lock ended or off)
+      if self.lock_cloud_ahead(ws) {
+        self.read_lock_cloud_k(f, ends, fn(_ : LockReadOut) -> Unit { k(out) })
+      } else {
+        k(out)
+      }
+      return
+    }
+    if !out.cloud {
       k(out)
       return
     }
     self.read_lock_cloud_k(f, ends, k)
+  })
+}
+
+/// Whether the workspace view says a head of the lock held, on, that the chain held does not reach (`hasHead`).
+fn ClientCore::lock_cloud_ahead(self : ClientCore, ws : String) -> Bool {
+  let was = self.lock_was(ws)
+  let held = match was.head {
+    Some(h) => h
+    None => return false
+  }
+  if was.off {
+    return false
+  }
+  let says = match self.lock_view_says(ws) {
+    Some(s) => s
+    None => return false
+  }
+  if says.genesis != held.genesis {
+    return false
+  }
+  if says.seq >= 0 && says.seq < was.entries.length() && lock_entry_seq(was.entries[says.seq]) == says.seq && lock_entry_hash(was.entries[says.seq], native_lock_crypto()) == says.hash {
+    return false
+  }
+  true
+}
+
+/// `readSaid`: the lock read as the workspace view says the cloud's went (`says`, its head's hash; "" saying none), once
+/// for each, not where it is held as far already; one whose read failed (the cloud asked too often, the stations not
+/// answering) is let go of, so the next view reads it again.
+fn ClientCore::read_lock_said(self : ClientCore, ws : String, says : String) -> Unit {
+  let held = self.held_lock_of(ws)
+  let at = self.lock_writes.said_read
+  if at.get(ws) == Some(says) && held.is_some() {
+    return
+  }
+  match held {
+    Some((_, head, _, _)) => if says != "" && head == says {
+      return
+    }
+    None => ()
+  }
+  if !self.lock_read_stands(self.lock_read_fence(ws)) {
+    return
+  }
+  at.set(ws, says)
+  self.read_lock_k(ws, fn(out : LockReadOut) -> Unit {
+    if out.err.is_some() || (!out.got && self.held_lock_of(ws).is_none()) {
+      if at.get(ws) == Some(says) {
+        at.remove(ws)
+      }
+    }
   })
 }
 

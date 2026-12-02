@@ -352,7 +352,9 @@ fn ClientCore::lock_read_decide_k(
   if err.is_none() && head.is_some() {
     self.keep_lock_seen(ws, lock_merge_seen(lists))
   }
-  // (where the chain held moved and its logs and bodies were not taken before it was held: taken now, of that root)
+  // (where the chain held moved and its logs and bodies were not taken before it was held: taken now, of that root;
+  // what could not be written is the read's failure, the sync to read again)
+  let kept_err : Array[Option[String]] = [err]
   if err.is_none() && !(!changed && is_moved_was) {
     match head {
       Some(h) => {
@@ -368,18 +370,26 @@ fn ClientCore::lock_read_decide_k(
               bodies.push(served[i].bodies[j])
             }
           }
-          let _ = self.keep_moved_given(mf, logs, bodies)
+          match self.keep_moved_given(mf, logs, bodies) {
+            Err(e) => kept_err[0] = Some(e)
+            Ok(_) => ()
+          }
         }
       }
       None => ()
     }
   }
-  // (what a moved chain held only now is made of, read of those that named it before it was held)
-  self.lock_read_given_later(ws, served)
-  self.lock_carry(ws, served)
-  self.lock_carry_bodies(ws, served)
-  self.lock_bring_moved(ws, served)
-  k(LockReadOut::{ got: true, err: err, cloud: false })
+  // (what a moved chain held only now is made of, read of those that named it before it was held, waited for: one
+  // not read or not kept is the read's failure too)
+  self.lock_read_given_later_k(ws, served, fn(later : Option[String]) -> Unit {
+    if kept_err[0].is_none() {
+      kept_err[0] = later
+    }
+    self.lock_carry(ws, served)
+    self.lock_carry_bodies(ws, served)
+    self.lock_bring_moved(ws, served)
+    k(LockReadOut::{ got: true, err: kept_err[0], cloud: false })
+  })
 }
 
 /// The chains that go on from the one held, longest first (`on.sort`).
@@ -595,8 +605,17 @@ fn ClientCore::lock_read_end_k(
 }
 
 /// What the moved chain held only now is made of, read of each station that named its head before it was held
-/// (`givenOf` once held: the read that brought the chain brings its state too).
-fn ClientCore::lock_read_given_later(self : ClientCore, ws : String, served : Array[LockServed]) -> Unit {
+/// (`givenOf` once held: the read that brought the chain brings its state too); `done` once every one answered, with
+/// the first failure: a station not answering while what the read was asked under stands, or what it gave not kept.
+fn ClientCore::lock_read_given_later_k(self : ClientCore, ws : String, served : Array[LockServed], done : (Option[String]) -> Unit) -> Unit {
+  let left = [1]
+  let failed : Array[Option[String]] = [None]
+  let one_done = fn() -> Unit {
+    left[0] -= 1
+    if left[0] == 0 {
+      done(failed[0])
+    }
+  }
   for i in 0..<served.length() {
     let a = served[i]
     match (a.given_later, a.head) {
@@ -605,11 +624,26 @@ fn ClientCore::lock_read_given_later(self : ClientCore, ws : String, served : Ar
         if !self.moved_read_stands(mf) {
           continue
         }
+        left[0] += 1
         self.moved_given_of_k(mf, a.id, serves.contains("heads"), serves.contains("bodies"), serves.contains("logs"), true, fn(g : MovedGiven) -> Unit {
-          let _ = self.keep_moved_given(mf, g.logs, g.bodies)
+          if self.moved_read_stands(mf) {
+            let why = if !g.answered {
+              Some("what the moved chain is made of not read of " + a.id)
+            } else {
+              match self.keep_moved_given(mf, g.logs, g.bodies) {
+                Err(e) => Some(e)
+                Ok(_) => None
+              }
+            }
+            if failed[0].is_none() {
+              failed[0] = why
+            }
+          }
+          one_done()
         })
       }
       _ => ()
     }
   }
+  one_done()
 }

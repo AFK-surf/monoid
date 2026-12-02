@@ -6,12 +6,24 @@ import "base_codec"
 import "form"
 import "views"
 
-/// What failed of what this device signed on its person's own lock (`#pending`'s failed rows, `pendingShown`), as rows of
-/// a workspace's `lock` topic beside its own (`ownPendingRows`): each id `own:` and its own, one the workspace's own
-/// rows say already (the same kind on the same device) left out, statements of a moved workspace not here.
-fn ClientCore::personal_pending_queue(self : ClientCore, mine : views::LockPendingQueue) -> views::LockPendingQueue {
+/// What failed of what this device signed on its person's own lock (`#pending`'s failed rows and `#lostStated`,
+/// `pendingShown`), as rows of a workspace's `lock` topic beside its own (`ownPendingRows`): each id `own:` and its own,
+/// one the workspace's own rows say already (the same kind on the same device) left out, a statement on its own
+/// workspace's (`ws`) alone, one whose body is not kept here on none; `ws` None: the person's page, all of them.
+fn ClientCore::personal_pending_queue(self : ClientCore, mine : views::LockPendingQueue, ws : Option[String] = None) -> views::LockPendingQueue {
   let st = self.lock_writes.personal
-  if st.pending.length() == 0 {
+  let lost : Array[views::PendingLockEntry] = []
+  let wss = match ws {
+    Some(w) => [w]
+    None => self.personal_owned_workspaces()
+  }
+  for i in 0..<wss.length() {
+    let rows = self.personal_lost_stated(wss[i])
+    for j in 0..<rows.length() {
+      lost.push(rows[j])
+    }
+  }
+  if st.pending.length() == 0 && lost.length() == 0 {
     return mine
   }
   let out = views::LockPendingQueue::new()
@@ -43,7 +55,14 @@ fn ClientCore::personal_pending_queue(self : ClientCore, mine : views::LockPendi
       None => continue
     }
     if form_str(entry, "kind") == Some("ws") {
-      continue
+      let of = match self.personal_body_of_entry(entry) {
+        Some((w, _)) => w
+        None => continue
+      }
+      match ws {
+        Some(w) => if w != of { continue }
+        None => ()
+      }
     }
     let body = form::json_field(Some(entry), "body")
     let id = match form::json_field(body, "id") {
@@ -85,7 +104,11 @@ fn ClientCore::personal_pending_queue(self : ClientCore, mine : views::LockPendi
       why: match base_codec::json_get(row, "why") { Some(base_codec::Json::Str(w)) => Some(w); _ => None },
       cloud_mirrored: false,
       tries: 0,
+      shown_as: "",
     })
+  }
+  for i in 0..<lost.length() {
+    out.items.push(lost[i])
   }
   out
 }
@@ -131,4 +154,6 @@ fn ClientCore::personal_dismiss_failed_now(self : ClientCore, fence : PersonalFe
   if dropped {
     self.personal_put_failed(fence, rows)
   }
+  // (a statement the chain pinned left, told by its first signing's id: not told again, `#dismissed`)
+  st.dismissed.set(id, true)
 }

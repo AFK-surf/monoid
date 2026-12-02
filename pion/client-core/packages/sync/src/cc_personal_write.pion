@@ -620,6 +620,7 @@ fn ClientCore::personal_sign_here_k(
   from : Option[String],
   k : (Result[Unit, protocol::CoreError]) -> Unit,
   stands : Option[() -> Bool] = None,
+  restate : Option[form::Json] = None,
 ) -> Unit {
   match self.personal_fence_broken(fence) {
     Some(e) => {
@@ -657,7 +658,30 @@ fn ClientCore::personal_sign_here_k(
       return
     }
   }
-  let e = match self.personal_entry(sub, handle, key, kind, body, after) {
+  // (a statement signed again: its body as `restated` makes it after the chain pinned now, committed to by `{t, h}`)
+  let said_ws : Option[(String, form::Json, Bool)] = match restate {
+    Some(lost) =>
+    match self.personal_restated(lost, after) {
+      Some(x) => Some(x)
+      None => {
+        k(Err(personal_unkept_err()))
+        return
+      }
+    }
+    None => None
+  }
+  let body_now = match said_ws {
+    Some((ws, b, _)) =>
+    match st_body_hash(b) {
+      Some(bh) => form::Json::Obj([("t", form::Json::Str(lock::ws_tag(ws, lock_entry_hash(after[0], c), c))), ("h", form::Json::Str(bh))])
+      None => {
+        k(Err(personal_unkept_err()))
+        return
+      }
+    }
+    None => body
+  }
+  let e = match self.personal_entry(sub, handle, key, kind, body_now, after) {
     Ok(x) => x
     Err(err) => {
       k(Err(err))
@@ -676,11 +700,35 @@ fn ClientCore::personal_sign_here_k(
   if tries > 0 {
     st.tries.set(h, tries)
   }
+  // (a body made anew kept before the cloud is asked, or nothing sent; its workspace's to stand while it is sent)
+  let added : Array[String] = match said_ws {
+    Some((ws, b, true)) =>
+    match self.keep_said_bodies(ws, [b]) {
+      Ok(a) => a
+      Err(err) => {
+        k(Err(err))
+        return
+      }
+    }
+    _ => []
+  }
+  let stands_now : Option[() -> Bool] = match said_ws {
+    Some((ws, _, _)) => Some(fn() -> Bool { personal_stands(stands) && self.can_read_workspace(ws) })
+    None => stands
+  }
+  let let_go = fn() -> Unit {
+    match said_ws {
+      Some((ws, _, _)) => if self.can_read_workspace(ws) {
+        self.drop_said_bodies(ws, added)
+      }
+      None => ()
+    }
+  }
   match from {
     Some(f) => st.again.set(h, f)
     None => ()
   }
-  self.personal_commit_k(fence, chain, [e], once, stands=stands, fn(out : PersonalCommit) -> Unit {
+  self.personal_commit_k(fence, chain, [e], once, stands=stands_now, fn(out : PersonalCommit) -> Unit {
     match self.personal_fence_broken(fence) {
       Some(err) => {
         k(Err(err))
@@ -689,13 +737,30 @@ fn ClientCore::personal_sign_here_k(
       None => ()
     }
     match out {
-      PersonalCommit::Failed(err, _) => k(Err(err))
-      PersonalCommit::Conflict(err) => self.personal_lost_k(fence, handle, e, once, tries, err, k, stands=stands)
+      PersonalCommit::Failed(err, uncertain) => {
+        if !uncertain {
+          let_go()
+        }
+        k(Err(err))
+      }
+      PersonalCommit::Conflict(err) => {
+        let_go()
+        self.personal_lost_k(fence, handle, e, once, tries, err, k, stands=stands)
+      }
       PersonalCommit::Committed =>
       self.personal_landed_k(fence, handle, e, chain, once, tries, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
         match r {
           Err(err) => k(Err(err))
-          Ok(_) => self.personal_fast_path_k(fence, self.personal_pinned(), k)
+          Ok(_) =>
+          match said_ws {
+            // (its body brought to its workspace's stations alone, the chain to the person's)
+            Some((ws, b, _)) => if personal_stands(stands_now) {
+              self.bring_said_k(fence, ws, self.personal_pinned(), [b], k, stands=stands_now)
+            } else {
+              k(Err(self.gate_err()))
+            }
+            None => self.personal_fast_path_k(fence, self.personal_pinned(), k)
+          }
         }
       }, stands=stands)
     }
@@ -788,16 +853,13 @@ fn ClientCore::personal_lost_k(
     k(Err(refusal))
     return
   }
-  match views::again_of(self.personal_pinned(), self.personal_aside(), e, personal_subject_of, tries, c) {
+  match self.personal_how(self.personal_pinned(), self.personal_aside(), e, tries) {
     views::AgainDecision::Done => {
       st.seen = []
       k(Ok(()))
     }
     views::AgainDecision::Otherwise => k(Err(self.personal_changed_err(e)))
     views::AgainDecision::Unmoved | views::AgainDecision::Exhausted => k(Err(refusal))
-    // (a statement of a moved workspace is signed again only with its body as it is kept, `restated`, which this core
-    // does not keep yet: `lock_unkept`, nothing signed)
-    views::AgainDecision::ReSign if form_str(e, "kind") == Some("ws") => k(Err(personal_unkept_err()))
     views::AgainDecision::ReSign => {
       let body = match form::json_field(Some(e), "body") {
         Some(b) => b
@@ -807,7 +869,8 @@ fn ClientCore::personal_lost_k(
         Some(x) => x
         None => ""
       }
-      self.personal_sign_here_k(fence, handle, kind, body, once, tries + 1, Some(lock_entry_hash(e, c)), k, stands=stands)
+      // (a statement of a workspace: its body as `restated` makes it after the chain it is signed after, `#again_`)
+      self.personal_sign_here_k(fence, handle, kind, body, once, tries + 1, Some(lock_entry_hash(e, c)), k, stands=stands, restate=if kind == "ws" { Some(e) } else { None })
     }
   }
 }
