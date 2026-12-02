@@ -48,7 +48,8 @@ export const routes = ({ xshare, store }: { xshare?: ChatShares; store?: Store }
               ? "this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it"
               : "this chat's agent goes by more than one conversation: update the app to share it");
           }
-          if (!stopping && kept !== null && kept.id !== home.id) {
+          // (a share lapsed for every workspace blocks nothing: it is shared no longer)
+          if (!stopping && kept !== null && kept.id !== home.id && s.chatShare(key) !== null) {
             throw new Refused(409, "another chat of this agent is shared: stop sharing that one first");
           }
           const viewer = r.viewer;

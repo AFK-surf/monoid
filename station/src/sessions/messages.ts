@@ -162,7 +162,10 @@ export async function sessionSend(hub: Hub, key: string, args: Args): Promise<st
   if (hub.store.manuallyArchived(thread.thread.id)) throw new Error(`not sent to ${to}: that chat was archived by hand: it takes no messages until someone restores it`);
   // Kept in the uploads of the session the chat's files are read from (its first agent's).
   const files = paths.length > 0 ? await attach(hub, key, paths, targets[0] ?? key) : [];
-  const place = await postFrom(hub, thread, key, headedAs(hub, key, title, sessionWorkspace(hub, targets[0] ?? key)), link, text, targets, files);
+  // (headed as every agent hearing it may see: one of another workspace among them heads it for that one)
+  const heard = [...new Set(targets.map((t) => sessionWorkspace(hub, t)))];
+  const foreign = heard.find((w) => w !== scope) ?? scope;
+  const place = await postFrom(hub, thread, key, heard.every((w) => w === scope || w === foreign) ? headedAs(hub, key, title, foreign) : key, link, text, targets, files);
   // A chat of another workspace is kept and said as the one chat its share gives (sharedTitle), and its agents by how
   // many: an agent's key may name where it began, a chat not shared with this one.
   const guest = what.type === "session" && scope !== null && !hub.inWorkspace(what.key, scope);

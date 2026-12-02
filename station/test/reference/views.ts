@@ -978,10 +978,9 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
   const shares = store.chatShares(s, ids);
   for (const row of rows) {
     if (typeof row.id !== "string") continue;
-    for (const mk of rowKeys(row)) {
-      const shared = shares.get(mk);
-      if (shared) { row.xshare = { to: shared.to.map((t) => t.workspace), write: shared.write }; break; }
-    }
+    // (its own key's share alone, never one of another chat an agent of it takes part in)
+    const shared = shares.get(rowKeys(row)[0] ?? "");
+    if (shared) row.xshare = { to: shared.to.map((t) => t.workspace), write: shared.write };
   }
   return scope === null ? rows : rows.filter((row) => scope.rows.has(String(row.id)));
 }
