@@ -167,6 +167,8 @@ pub struct ClientCore {
   mut device_sign_key : Option[String]
   mut lock_available : Bool
   mut vaults_set_up : Bool
+  /// A chat's sharing asked here and not answered yet (`cc_xshare.pion`).
+  xshare : XshareAsking
 }
 
 fn default_notify_kinds() -> views::NotifyKindsInput {
@@ -316,6 +318,7 @@ pub fn ClientCore::new(
     device_sign_key: None,
     lock_available: true,
     vaults_set_up: false,
+    xshare: XshareAsking::new(),
   }
   // The language its person's prefs say (`prefs.ts` `withLang`), any of the five, from the first view on.
   match store::get_device_prefs(db) {
