@@ -3,8 +3,8 @@
 // empty and NULL slices as ""), `n` and `m` pass through, its answer comes back, and every failure (no VM, no Reports
 // class, a Java exception) answers 0 with the exception cleared and no local reference left. Built and run with any
 // C compiler and a JDK's `jni.h`, e.g.
-// `cc -Wall -Wextra -Werror -std=c11 -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/<os>" \
-//   pion/app/packages/stillfail_host/native/stillfail_reports_android_test.c -lpthread`
+// `cc -Wall -Wextra -Werror -std=c11 -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/<os>"
+// pion/app/packages/stillfail_host/native/stillfail_reports_android_test.c -lpthread` (one line)
 // (CI: `pion-app-host-build`).
 #include <stdarg.h>
 #include <stdio.h>
