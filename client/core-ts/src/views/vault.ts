@@ -1123,7 +1123,7 @@ function recomputeMemberSelection(
     }
     // Prune verified-superseded witnesses BEFORE counting against `MAX_PERSISTED_MEMBER_ROOTS`, so a member with
     // >= 9 honest successive roots converges to the single winner without tripping `memberOverflowed`.
-    const live = unsupersededPersonChains(candidates).sort((a, b) => a.genesis.localeCompare(b.genesis));
+    const live = unsupersededPersonChains(candidates).sort((a, b) => (a.genesis < b.genesis ? -1 : a.genesis > b.genesis ? 1 : 0));
     const conflictStations = Object.keys(nextConflictsByStation[mSub] ?? {}).sort();
     const reportingStations = Object.keys(nextByStation[mSub] ?? {}).sort();
     const hasUpgradedAttestation = live.length === 1 && Object.entries(nextByStation[mSub] ?? {}).some(
