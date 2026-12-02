@@ -27,7 +27,7 @@ fn view_text(lang : String, params : base_codec::Json, field : String) -> Result
 /// What a failure to open says the view is now (`verdict`): done for good (its phase and words), or worth trying again.
 fn open_verdict(r : DuplexOpen) -> Option[(String, String)] {
   match r {
-    DuplexOpen::Refused(status, e, no_route) =>
+    DuplexOpen::Refused(status, e, no_route, _) =>
     if status == 404 {
       Some((if no_route { "outdated" } else { "gone" }, e.message))
     } else if status >= 400 {
@@ -42,7 +42,7 @@ fn open_verdict(r : DuplexOpen) -> Option[(String, String)] {
 
 fn open_failure_text(r : DuplexOpen) -> String {
   match r {
-    DuplexOpen::Refused(_, e, _) | DuplexOpen::Failed(e) => e.message
+    DuplexOpen::Refused(_, e, _, _) | DuplexOpen::Failed(e) => e.message
     DuplexOpen::Open(_) => ""
   }
 }

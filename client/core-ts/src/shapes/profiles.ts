@@ -49,6 +49,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["hasCredits", "bool"],
     ["unlimited", "bool"],
     ["balance", opt("String")],
+    ["overage", opt("bool"), { doc: "Past its included allowance the provider bills further use to a budget the account turned on (Copilot's additional budget)." }],
   ]),
   QuotaReset: struct([
     ["id", opt("String"), { doc: "What `profile.resetQuota` is asked for as `reset`; none: any of the account's." }],

@@ -2004,19 +2004,48 @@ test "FB-85: personal_vault_lock preserves sign_key for same-sub duplicate devic
     },
     verify_fn=vf,
   )
+  // Alice keeps the primary slot; Bob is isolated in extra_devices with no cross-account sign_key mixing.
   match lock2.devices.get(shared_dev) {
     Some(d) => {
-      assert_true(d.sub == "bob")
+      assert_true(d.sub == "alice")
       match d.sign_key {
-        Some(k) => assert_true(k == sign_b)
+        Some(k) => assert_true(k == sign_a)
         None => assert_true(false)
       }
     }
     None => assert_true(false)
   }
   match lock2.sign_keys.get(shared_dev) {
-    Some(ks) => assert_true(ks.length() == 1 && ks[0] == sign_b)
+    Some(ks) => assert_true(ks.length() == 1 && ks[0] == sign_a)
     None => assert_true(false)
+  }
+  assert_true(lock2.extra_devices.length() == 1)
+  assert_true(lock2.extra_devices[0].0.id == shared_dev && lock2.extra_devices[0].0.sub == "bob")
+  assert_true(lock2.extra_devices[0].0.sign_key == Some(sign_b))
+  assert_true(lock2.extra_devices[0].1.length() == 1 && lock2.extra_devices[0].1[0] == sign_b)
+
+  // Reverse member order `[bob, alice]`: neither account overwrites the other, and lock::admit admits BOTH.
+  let lock3 = personal_vault_lock(
+    "ws-1",
+    PersonalLockSources::{
+      chains: [(b0_h, [b0]), (a0_h, [a0, a1])],
+      member_emails: emails2,
+      member_roles: Map::new(),
+      vaults: [],
+      boxes: [],
+      cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    },
+    verify_fn=vf,
+  )
+  assert_true(lock3.extra_devices.length() == 1)
+  let lc = station_rules_bridge::lock_crypto_with(vf)
+  match lock::admit(lock3, "alice", shared_dev, None, None, 1700000100.0, lc) {
+    Ok((d, _)) => assert_true(d.sub == "alice" && d.sign_key == Some(sign_a))
+    Err(_) => assert_true(false)
+  }
+  match lock::admit(lock3, "bob", shared_dev, None, None, 1700000100.0, lc) {
+    Ok((d, _)) => assert_true(d.sub == "bob" && d.sign_key == Some(sign_b))
+    Err(_) => assert_true(false)
   }
 }
 
@@ -2243,5 +2272,70 @@ test "CloudStore::switch_to_monoid_origin validates target, provider, removed, l
   match CloudStore::open("/tmp/sw-r", fs_removed.as_fs()).switch_to_monoid_origin(MONOID_ORIGIN) {
     Err((code, _)) => assert_true(code == 409)
     Ok(_) => panic("expected 409 for removed station")
+  }
+}
+
+test "R2 (Astra P1-2): compute_moved_state_word changes when extra_devices or its sign_keys change" {
+  let dev_bob = lock::Device::{
+    id: test_owner_pub,
+    sub: "bob",
+    kind: "app",
+    label: "bob-spoof",
+    sign_key: Some("ed25519:" + test_station_pub),
+    endpoints: None,
+    exp: None,
+    by: None,
+    own: true,
+  }
+  let dev_alice = lock::Device::{
+    id: test_owner_pub,
+    sub: "alice",
+    kind: "app",
+    label: "alice-mac",
+    sign_key: Some("ed25519:" + test_owner_pub),
+    endpoints: None,
+    exp: None,
+    by: None,
+    own: true,
+  }
+  let make_state = fn(extras : Array[(lock::Device, Array[String])]) -> lock::LockState {
+    let members : form::OrderedMap[lock::Member] = form::OrderedMap::new()
+    members.set("alice", lock::Member::{ sub: "alice", email: "alice@example.com", role: "owner" })
+    members.set("bob", lock::Member::{ sub: "bob", email: "bob@example.com", role: "member" })
+    let devices : form::OrderedMap[lock::Device] = form::OrderedMap::new()
+    devices.set(test_owner_pub, dev_bob)
+    let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
+    sign_keys.set(test_owner_pub, ["ed25519:" + test_station_pub])
+    lock::LockState::{
+      ws: "ws_extra",
+      genesis: test_owner_pub,
+      seq: 0.0,
+      head: test_owner_pub,
+      disabled: false,
+      origins: ["https://app.still.fail"],
+      rp_id: "still.fail",
+      cloud_keys: form::Json::Obj([("keys", form::Json::Arr([]))]),
+      members: members,
+      devices: devices,
+      sign_keys: sign_keys,
+      extra_devices: extras,
+      passkeys: form::OrderedMap::new(),
+      signed: form::OrderedMap::new(),
+      stations: form::OrderedMap::new(),
+      gateways: form::OrderedMap::new(),
+      persons: form::OrderedMap::new(),
+      moved: Some(test_owner_pub),
+    }
+  }
+  let w_with = compute_moved_state_word("on", make_state([(dev_alice, ["ed25519:" + test_owner_pub])]))
+  let w_extra_sk = compute_moved_state_word("on", make_state([(dev_alice, ["ed25519:" + test_owner_pub, "ed25519:" + test_station2_pub])]))
+  let w_removed = compute_moved_state_word("on", make_state([]))
+  match (w_with, w_extra_sk, w_removed) {
+    (Some(a), Some(b), Some(c)) => {
+      assert_true(a != b)
+      assert_true(a != c)
+      assert_true(b != c)
+    }
+    _ => panic("compute_moved_state_word returned None")
   }
 }

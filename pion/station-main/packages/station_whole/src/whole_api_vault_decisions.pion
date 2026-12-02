@@ -1352,13 +1352,20 @@ fn vd_prepare_encrypted_grant(
   let g_form = station_rules_bridge::base_to_form(grant_json)
   let lv = station_vault::lock_view_of(lock_state)
   let sig_key = vd_sig_key_of(g_form)
-  let signer_sub = match vault::signer_of(lv, sig_key) {
-    Some((sub, _)) => sub
-    None => return Err(vault_err_json(409, "vault_refused", "a grant is signed by an authorized device in the lock"))
+  let signers = vault::signers_of(lv, sig_key)
+  if signers.length() == 0 {
+    return Err(vault_err_json(409, "vault_refused", "a grant is signed by an authorized device in the lock"))
   }
   match expected_sub {
     Some(esub) => {
-      if signer_sub != esub {
+      let mut found = false
+      for si in 0..<signers.length() {
+        if signers[si].0 == esub {
+          found = true
+          break
+        }
+      }
+      if !found {
         return Err(vault_err_json(409, "vault_refused", "a cross-workspace grant is signed by its owner's device in the lock"))
       }
     }
@@ -1366,7 +1373,14 @@ fn vd_prepare_encrypted_grant(
   }
   match allowed_signers {
     Some(ms) => {
-      if !station_common::str_array_contains(ms, signer_sub) {
+      let mut found = false
+      for si in 0..<signers.length() {
+        if station_common::str_array_contains(ms, signers[si].0) {
+          found = true
+          break
+        }
+      }
+      if !found {
         return Err(vault_err_json(409, "vault_refused", "a grant is signed by a vault member's device in the lock"))
       }
     }
@@ -1757,7 +1771,7 @@ pub fn dispatch_vault_decisions_op(
         return vd_refused("a refusal is {v: 1, ws, request, at, sig} of this workspace")
       }
       let d_form = station_rules_bridge::base_to_form(body)
-      let signer_opt = vault::signer_of(lv, vd_sig_key_of(d_form))
+      let signers = vault::signers_of(lv, vd_sig_key_of(d_form))
       let owner_only = json_is_truthy(row.body, "save") ||
       json_is_non_null(row.body, "browse") ||
       json_is_non_null(row.body, "cross")
@@ -1767,23 +1781,26 @@ pub fn dispatch_vault_decisions_op(
         // of their signed-in app devices (even before this device joins their personal lock), while
         // still verifying the refusal signature and rejecting another member's lock key.
         let r_owner = station_common::ascii_lower(station_common::json_str_field(row.body, "owner").unwrap_or(""))
+        let mut by_viewer = false
+        for si in 0..<signers.length() {
+          if signers[si].0 == req.viewer.sub {
+            by_viewer = true
+            break
+          }
+        }
         if l.genesis == "" {
           if r_owner.length() == 0 || owner != r_owner {
             return vd_refused("only the person it is kept for decides it")
           }
-          match signer_opt {
-            Some((by_sub, _)) if by_sub != req.viewer.sub => {
-              return vd_refused("a refusal is signed by one of their devices in the lock")
-            }
-            _ => ()
+          if signers.length() > 0 && !by_viewer {
+            return vd_refused("a refusal is signed by one of their devices in the lock")
           }
         } else {
           if r_owner.length() == 0 || vd_lock_member_email(l, req.viewer.sub) != Some(r_owner) {
             return vd_refused("only the person it is kept for decides it")
           }
-          match signer_opt {
-            Some((by_sub, _)) if by_sub == req.viewer.sub => ()
-            _ => return vd_refused("a refusal is signed by one of their devices in the lock")
+          if !by_viewer {
+            return vd_refused("a refusal is signed by one of their devices in the lock")
           }
         }
       } else {
@@ -1798,10 +1815,19 @@ pub fn dispatch_vault_decisions_op(
         if !station_common::str_array_contains(v_members, req.viewer.sub) {
           return vd_refused("only the vault's members decide its requests")
         }
-        match signer_opt {
-          Some((by_sub, _)) if station_common::str_array_contains(v_members, by_sub) => ()
-          None if l.genesis == "" => ()
-          _ => return vd_refused("a refusal is signed by a vault member's device in the lock")
+        let mut by_member = false
+        for si in 0..<signers.length() {
+          if station_common::str_array_contains(v_members, signers[si].0) {
+            by_member = true
+            break
+          }
+        }
+        if signers.length() > 0 {
+          if !by_member {
+            return vd_refused("a refusal is signed by a vault member's device in the lock")
+          }
+        } else if l.genesis != "" {
+          return vd_refused("a refusal is signed by a vault member's device in the lock")
         }
       }
       if !station_vault::record_signed_ok(d_form, VAULT_TAG_DENY, verify_fn=verify_fn) {
@@ -2057,9 +2083,16 @@ pub fn dispatch_vault_decisions_op(
       // Cryptographic owner & signature check (fail-closed, 409 `vault_refused` 1:1 Node `vault-requests.ts:73`)
       let a_form = station_rules_bridge::base_to_form(body)
       let r_owner = station_common::ascii_lower(station_common::json_str_field(row.body, "owner").unwrap_or(""))
-      match vault::signer_of(lv, vd_sig_key_of(a_form)) {
-        Some((by_sub, _)) if by_sub == req.viewer.sub && vd_lock_member_email(l, req.viewer.sub) == Some(r_owner) => ()
-        _ => return vd_refused("only the owner's device in the lock may answer a browse request")
+      let b_signers = vault::signers_of(lv, vd_sig_key_of(a_form))
+      let mut by_owner = false
+      for si in 0..<b_signers.length() {
+        if b_signers[si].0 == req.viewer.sub {
+          by_owner = true
+          break
+        }
+      }
+      if !by_owner || vd_lock_member_email(l, req.viewer.sub) != Some(r_owner) {
+        return vd_refused("only the owner's device in the lock may answer a browse request")
       }
       if !station_vault::record_signed_ok(a_form, VAULT_TAG_BROWSE, verify_fn=verify_fn) {
         return vd_refused("the browse answer's signature is invalid")

@@ -48,11 +48,13 @@ struct OpenView {
 pub struct OpenCalls {
   calls : Map[Int64, OpenCall]
   views : Map[String, OpenView]
+  /// Screens' views open (`screens.ts` `opened`), by the name their page gave them.
+  screens : Map[String, ScreenOpen]
   mut next : Int64
 }
 
 pub fn OpenCalls::new() -> OpenCalls {
-  OpenCalls::{ calls: Map::new(), views: Map::new(), next: 0L }
+  OpenCalls::{ calls: Map::new(), views: Map::new(), screens: Map::new(), next: 0L }
 }
 
 fn view_key(kind : String, view : String) -> String {
@@ -94,6 +96,15 @@ fn ClientCore::open_call_forget(self : ClientCore, c : OpenCall) -> Unit {
     match self.open_calls.views.get(keys[i]) {
       Some(v) => if v.call.n == c.n {
         self.open_calls.views.remove(keys[i])
+      }
+      None => ()
+    }
+  }
+  let screens = self.open_calls.screens.keys()
+  for i in 0..<screens.length() {
+    match self.open_calls.screens.get(screens[i]) {
+      Some(v) => if v.call.n == c.n {
+        self.open_calls.screens.remove(screens[i])
       }
       None => ()
     }
@@ -165,6 +176,20 @@ fn ClientCore::open_calls_let_go(self : ClientCore) -> Unit {
   }
   self.open_calls.calls.clear()
   self.open_calls.views.clear()
+  self.open_calls.screens.clear()
+}
+
+/// A station's screens said again (`screensChanged`): its open screens' views hear who is on them.
+fn ClientCore::open_screens_listed(self : ClientCore, st : String) -> Unit {
+  let keys = self.open_calls.screens.keys()
+  for i in 0..<keys.length() {
+    match self.open_calls.screens.get(keys[i]) {
+      Some(v) => if v.call.station == st {
+        (v.listed)()
+      }
+      None => ()
+    }
+  }
 }
 
 /// A station's terminals said again (`terminalsChanged`): its open terminal views look at whether they still may be.
@@ -184,8 +209,8 @@ fn ClientCore::open_views_listed(self : ClientCore, st : String) -> Unit {
 enum DuplexOpen {
   Open(StationDuplex)
   /// The station answered other than 200: its status, what it said as `httpError` says it, whether it is a station
-  /// from before the route (`no route …`).
-  Refused(Int, protocol::CoreError, Bool)
+  /// from before the route (`no route …`), and what it said (its JSON; null where it said none).
+  Refused(Int, protocol::CoreError, Bool, base_codec::Json)
   /// Not opened: no way to it here (`unsupported`), not answered in time (`timeout`), or the link failed (`host`).
   Failed(protocol::CoreError)
 }
@@ -250,7 +275,11 @@ fn ClientCore::station_duplex_k(
                   (d.close)()
                   fk(effect::Exit::Succeeded(()))
                   let body = join_pieces(pieces)
-                  end(DuplexOpen::Refused(d.status, station_http_error(self.lang, d.status, body), d.status == 404 && is_no_route(body)))
+                  let said = match base_codec::json_parse(bytes_to_str(body)) {
+                    base_codec::JsonParseResult::Ok(j) => j
+                    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+                  }
+                  end(DuplexOpen::Refused(d.status, station_http_error(self.lang, d.status, body), d.status == 404 && is_no_route(body), said))
                 }
               }
             })

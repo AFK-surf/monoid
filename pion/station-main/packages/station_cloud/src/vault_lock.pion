@@ -125,6 +125,7 @@ fn bare_lock_state(
   devices : form::OrderedMap[lock::Device],
   sign_keys : form::OrderedMap[Array[String]],
   persons : form::OrderedMap[String],
+  extra_devices : Array[(lock::Device, Array[String])] = [],
 ) -> lock::LockState {
   let signed : form::OrderedMap[Bool] = form::OrderedMap::new()
   let ds = devices.values()
@@ -132,6 +133,11 @@ fn bare_lock_state(
   while i < ds.length() {
     signed.set(ds[i].sub, true)
     i = i + 1
+  }
+  let mut ei = 0
+  while ei < extra_devices.length() {
+    signed.set(extra_devices[ei].0.sub, true)
+    ei = ei + 1
   }
   lock::LockState::{
     ws: ws,
@@ -144,6 +150,7 @@ fn bare_lock_state(
     members: members,
     devices: devices,
     sign_keys: sign_keys,
+    extra_devices: extra_devices,
     passkeys: form::OrderedMap::new(),
     signed: signed,
     stations: form::OrderedMap::new(),
@@ -410,6 +417,7 @@ pub fn personal_vault_lock(
   }
   let devices : form::OrderedMap[lock::Device] = form::OrderedMap::new()
   let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
+  let extra_devices : Array[(lock::Device, Array[String])] = []
   let persons : form::OrderedMap[String] = form::OrderedMap::new()
   let p_entries = picked.entries()
   let mut pi = 0
@@ -420,46 +428,96 @@ pub fn personal_vault_lock(
     let mut di = 0
     while di < f.devices.length() {
       let d = f.devices[di]
-      let same_sub = match devices.get(d.id) {
-        Some(existing) => existing.sub == sub
-        None => false
-      }
-      let sign_key = match d.sign_key {
-        Some(k) => Some(k)
-        None => if same_sub {
-          match devices.get(d.id) {
-            Some(existing) => existing.sign_key
-            None => None
+      match devices.get(d.id) {
+        None => {
+          devices.set(d.id, lock::Device::{
+            id: d.id,
+            sub: sub,
+            kind: "app",
+            label: d.label,
+            sign_key: d.sign_key,
+            endpoints: None,
+            exp: None,
+            by: None,
+            own: true,
+          })
+          sign_keys.set(d.id, d.sign_keys)
+        }
+        Some(existing) if existing.sub == sub => {
+          let sign_key = match d.sign_key {
+            Some(k) => Some(k)
+            None => existing.sign_key
           }
-        } else {
-          None
+          devices.set(d.id, lock::Device::{
+            id: d.id,
+            sub: sub,
+            kind: "app",
+            label: d.label,
+            sign_key: sign_key,
+            endpoints: None,
+            exp: None,
+            by: None,
+            own: true,
+          })
+          let merged = match sign_keys.get(d.id) {
+            Some(prev) => merge_unique_strings(prev, d.sign_keys)
+            None => d.sign_keys
+          }
+          sign_keys.set(d.id, merged)
+        }
+        Some(_) => {
+          let mut found_idx = -1
+          let mut xi = 0
+          while xi < extra_devices.length() {
+            if extra_devices[xi].0.id == d.id && extra_devices[xi].0.sub == sub {
+              found_idx = xi
+              break
+            }
+            xi = xi + 1
+          }
+          if found_idx >= 0 {
+            let (prev_dev, prev_ks) = extra_devices[found_idx]
+            let sign_key = match d.sign_key {
+              Some(k) => Some(k)
+              None => prev_dev.sign_key
+            }
+            extra_devices[found_idx] = (
+              lock::Device::{
+                id: d.id,
+                sub: sub,
+                kind: "app",
+                label: d.label,
+                sign_key: sign_key,
+                endpoints: None,
+                exp: None,
+                by: None,
+                own: true,
+              },
+              merge_unique_strings(prev_ks, d.sign_keys),
+            )
+          } else {
+            extra_devices.push((
+              lock::Device::{
+                id: d.id,
+                sub: sub,
+                kind: "app",
+                label: d.label,
+                sign_key: d.sign_key,
+                endpoints: None,
+                exp: None,
+                by: None,
+                own: true,
+              },
+              d.sign_keys,
+            ))
+          }
         }
       }
-      devices.set(d.id, lock::Device::{
-        id: d.id,
-        sub: sub,
-        kind: "app",
-        label: d.label,
-        sign_key: sign_key,
-        endpoints: None,
-        exp: None,
-        by: None,
-        own: true,
-      })
-      let merged = if same_sub {
-        match sign_keys.get(d.id) {
-          Some(prev) => merge_unique_strings(prev, d.sign_keys)
-          None => d.sign_keys
-        }
-      } else {
-        d.sign_keys
-      }
-      sign_keys.set(d.id, merged)
       di = di + 1
     }
     pi = pi + 1
   }
-  bare_lock_state(ws, members, devices, sign_keys, persons)
+  bare_lock_state(ws, members, devices, sign_keys, persons, extra_devices=extra_devices)
 }
 
 /// Selected personal chain per member `sub` outside security mode.
