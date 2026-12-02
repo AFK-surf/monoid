@@ -97,20 +97,50 @@ fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken
   (Ok(()), exited)
 }
 
+fn handle_warm_closed(owner : TurnOwner, key : String, stamp : String, retry_left : Bool) -> Unit {
+  match owner.warm.get(key) {
+    Some(r) if r.stamp == stamp => {
+      let _ = owner.warm.remove(key)
+      if retry_left {
+        let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)
+        owner.left.set(id, clock_monotonic_us() / 1000L)
+      }
+    }
+    _ => ()
+  }
+}
+
+fn finalize_spawned_exit(attached : Bool, link_exited : Bool, child_waited : Bool, runners : String, id : String) -> Bool {
+  if attached {
+    // Never overwrite real daemon exit confirmation with launcher `child_wait` status.
+    link_exited
+  } else {
+    child_waited && end_left_runner_hard(runners, id).is_ok()
+  }
+}
+
 // A new runner for the session's agent, its turns run on it.
-fn spawned(w : World, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[ClaudeTurn], first : ClaudeTurn, token : Option[String]) -> (Result[Unit,String], Bool) {
+fn spawned(w : World, runners : String, id : String, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[ClaudeTurn], first : ClaudeTurn, token : Option[String]) -> (Result[Unit,String], Bool) {
   let child = match proc::child_spawn(w,move argv,move options) { Ok(c) => c; Err(e) => return (Err(e), true) }
-  let (ran, link_exited) = match runner_attach(w,child,stop) {
-    Ok(link) => warm_session(w,link,stop,leave,box,first,ActiveCredential::{token:token})
-    Err(e) => (Err(e), false)
+  let (ran, attached, link_exited) = match runner_attach(w,child,stop) {
+    Ok(link) => {
+      let (r, ex) = warm_session(w,link,stop,leave,box,first,ActiveCredential::{token:token})
+      (r, true, ex)
+    }
+    Err(e) => (Err(e), false, false)
   }
   // (left running as the station stops, for the next process: neither ended nor waited for)
-  let mut exited = link_exited
+  let mut child_waited = false
   if !host_runtime::cancelled(leave) || ran.is_err() {
     let _ = proc::child_kill_tree(w,child)
-    exited = proc::child_wait(w,child).is_ok()
+    child_waited = proc::child_wait(w,child).is_ok()
   }
   proc::child_close(w,child)
+  let exited = if host_runtime::cancelled(leave) && ran.is_ok() {
+    false
+  } else {
+    finalize_spawned_exit(attached, link_exited, child_waited, runners, id)
+  }
   (ran, exited)
 }
 
@@ -120,14 +150,30 @@ fn forget_runner(w : World, runners : String, id : String) -> Unit {
 
 // The agents' runners the process before left running (`claude-…`, never a person's terminal's): each taken up as its
 // session goes on, or ended once it was not for as long as an idle one is kept (hub.ts `endOrphans`, `warmMs`).
+// Fails closed: includes unreadable/corrupt/invalid-PID records so `owner.left` retains them instead of silently dropping.
 fn left_runners_sys(runners : String) -> Array[String] {
   let out : Array[String] = []
   for name in station_sys::read_dir(runners).unwrap_or([]) {
     if !name.starts_with("claude-") || !name.ends_with(".json") { continue }
     let id = name.slice(0,name.length()-5)
-    let raw = match station_sys::read_file_strict(runners + "/" + name) { Ok(b) => b.to_string(); Err(_) => continue }
-    let info = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => continue }
-    match prop(info,"runner") { Num(n,_) if n.to_int() > 1 && kill(n.to_int(),0) == 0 => out.push(id); _ => () }
+    let raw = match station_sys::read_file_strict(runners + "/" + name) {
+      Ok(b) => b.to_string()
+      Err(NotFound) => continue
+      Err(_) => { out.push(id); continue }
+    }
+    let info = match base_codec::json_parse(raw) {
+      Ok(Obj(fs)) => base_codec::json_obj(fs)
+      _ => { out.push(id); continue }
+    }
+    match base_codec::json_get(info,"runner") {
+      Some(Num(n,_)) if n > 1.0 && n.to_int().to_double() == n => {
+        let pid = n.to_int()
+        if !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid,station_sys::SIG_PROBE,false)) {
+          out.push(id)
+        }
+      }
+      _ => out.push(id)
+    }
   }
   out
 }
@@ -306,18 +352,32 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   let joined = slot.joined
   let before = match previous { Some(old) => Some(old.joined); None => None }
   spawn(s,fn() -> Unit {
-    match before { Some(ch) => { let _ = ch.recv() }; None => () }
+    let prev_ok = match before {
+      Some(ch) => match ch.recv() { Some(true) => true; _ => false }
+      None => true
+    }
+    if !prev_ok {
+      host_runtime::cancel(stop)
+      box.stop()
+      let _ = first.input.report(Request::Ended(key,first.input.turn,Some("previous runner did not exit")))
+      match box.receive() { Some(left) => { let _ = left.input.report(Request::Ended(key,left.input.turn,Some("runner closed"))) }; None => () }
+      box.release(w)
+      let _ = joined.send(false)
+      let _ = first.input.report(Request::WarmClosed(key,stamp,true))
+      return
+    }
     let (result, exited) = match move adopted {
       Adopted(link) => warm_session(w,link,stop,leave,box,first,ActiveCredential::{token:token})
-      SpawnFresh => spawned(w,move argv,move options,stop,leave,box,first,token)
+      SpawnFresh => spawned(w,runners,id,move argv,move options,stop,leave,box,first,token)
     }
     host_runtime::cancel(stop)
     box.stop()
     match result { Err(e) => { let _ = first.input.report(Request::Ended(key,first.input.turn,Some(e))) }; Ok(_) => () }
     match box.receive() { Some(left) => { let _ = left.input.report(Request::Ended(key,left.input.turn,Some("runner closed"))) }; None => () }
     box.release(w)
+    let retry_left = !exited && !host_runtime::cancelled(leave)
     let _ = joined.send(exited)
-    let _ = first.input.report(Request::WarmClosed(key,stamp))
+    let _ = first.input.report(Request::WarmClosed(key,stamp,retry_left))
   })
   Ok(())
 }

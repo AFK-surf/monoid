@@ -314,6 +314,14 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   assert.ok(rj.ok === true && typeof rj.pid === "number" && rj.pid > 0 && !t.programs.includes(rj.pid), `replica.export respawned a fresh exporter pid: ${restarted.body} (prev: ${JSON.stringify(t.programs)})`);
   const kidsAfter = childrenOf(a.child.pid!);
   assert.ok(kidsAfter.includes(rj.pid), `respawned exporter ${rj.pid} is a live child of the station (${kidsAfter.join(",")})`);
+  // P2-3: Verify the respawned exporter stays healthy and answers a subsequent export + memory sample cleanly.
+  const reused = await ask(door, "/parts/ask/replica.export", { body: {} });
+  assert.equal(reused.status, 200, reused.body);
+  const reusedJson = JSON.parse(reused.body);
+  assert.equal(reusedJson.ok, true, reused.body);
+  assert.equal(reusedJson.pid, rj.pid, `subsequent replica.export reused live respawned exporter: ${reused.body}`);
+  const sampleAfter = JSON.parse((await ask(door, "/parts/ask/memory.sample", { body: {} })).body);
+  assert.equal(typeof sampleAfter.mbChildrenRssMb, "number", JSON.stringify(sampleAfter));
 
   // ── the moves: an owner's plain secret is an item of the vault's module ──
   const db = new DatabaseSync(join(data, "stillfail.db"));

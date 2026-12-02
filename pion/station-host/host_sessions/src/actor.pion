@@ -278,7 +278,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             if r.status == 200 && owner.inbox_changed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
           }
           Some(Renewed(profile,why)) => owner.borrow.renewed(profile,why)
-          Some(WarmClosed(key,stamp)) => match owner.warm.get(key) { Some(r) if r.stamp==stamp => { let _ = owner.warm.remove(key) }; _ => () }
+          Some(WarmClosed(key,stamp,retry_left)) => handle_warm_closed(owner,key,stamp,retry_left)
           Some(AccountClosed(id)) => match owner.accounts.get(id) { Some(a) => { a.box.release(w); let _ = owner.accounts.remove(id) }; None => () }
           Some(Usage(key,turn,generation,info)) => match keep_usage(w,db,owner,key,turn,generation,info) { Err(err) => io_eprintln(w,err.message); _ => () }
           Some(Fallback(key,turn,text)) => match fallback_reply(w,db,key,turn,text) { Err(e) => io_eprintln(w,e.message); _ => () }

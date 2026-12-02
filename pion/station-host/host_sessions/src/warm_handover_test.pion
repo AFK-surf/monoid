@@ -1,0 +1,88 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+test "R12 P1-1/P1-2/P2-1: WarmClosed atomic handoff to owner.left, spawned exit preservation, and cold-start corrupt metadata fail-closed" {
+  let dir = "/tmp/sf-warm-handoff-" + host_shim::wall_ms().to_string()
+  let runners = station_drivers::runners_dir(dir, "/")
+  let _ = station_sys::mkdir_p(runners)
+  let _ = station_sys::mkdir_p(dir + "/rig")
+  let _ = station_sys::write_file_atomic(dir + "/rig/grants.json", "{}".to_bytes())
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s-handoff','chat','s','claude','cc','m','/tmp','tok-1',1,1000,1000,NULL)", []).is_ok(), "insert session")
+
+  let ev_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let ev_box = match ev_r { Ok(m) => m; Err(e) => panic(e) }
+  let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let owner = TurnOwner::{
+    rooms: RoomUses::{ counts: Mutex::new(Map::new()) }, inbox_changed: false, assets: "",
+    failed_input: Map::new(), quota_generation: Map::new(), warm: Map::new(), left: Map::new(),
+    warm_count: 0, warm_grace: 0L, accounts: Map::new(), events: ev_box,
+    active: Map::new(), box: req_box, data: dir, port: 0, archived: [], borrow: Borrowing::new(None),
+  }
+
+  // Spawn a real live runner process for `s-handoff` with unreachable socket.
+  let rjob = match jobs.start(station_jobs::JobStartRequest::{ session: "s-h-runner", name: "handoff-runner", command: "sleep 30", cwd: dir, port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false }, host_shim::wall_ms()) {
+    Ok(j) => j
+    Err(e) => panic("spawn runner failed: " + e)
+  }
+  let rpid = match rjob.pgid { Some(p) => p; None => panic("expected rpid") }
+  let rstart = match station_sys::proc_start_time_ms(rpid) { Some(ms) => ms; None => panic("expected rstart") }
+  let rid = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-handoff")
+  let _ = station_sys::write_file_atomic(runners + "/" + rid + ".json", ("{\"runner\":" + rpid.to_string() + ",\"startedAt\":" + rstart.to_string() + ",\"socket\":\"/nonexistent.sock\"}").to_bytes())
+
+  // (1) R12 P1-2: `finalize_spawned_exit` with attached=true & link_exited=false MUST NOT be overwritten by launcher child_waited=true!
+  debug_assert(!finalize_spawned_exit(true, false, true, runners, rid), "R12 P1-2: attached link_exited=false not overwritten by launcher child_wait")
+  debug_assert(!finalize_spawned_exit(false, false, true, runners, rid), "R12 P1-2: attach-failed with live forked runner json returns false")
+  debug_assert(finalize_spawned_exit(false, false, true, runners, "claude-no-such-runner"), "R12 P1-2: attach-failed with no runner json returns true")
+
+  // (2) R12 P1-1 (path A): WarmClosed(key, stamp, retry_left=true) atomically removes owner.warm[key] and moves rid into owner.left!
+  let wbox_r : Result[host_runtime::Mailbox[ClaudeTurn], String] = host_runtime::Mailbox::new(2)
+  let wbox = match wbox_r { Ok(m) => m; Err(e) => panic(e) }
+  let wjoined : Channel[Bool] = Channel::new(1)
+  owner.warm.set("s-handoff", WarmRunner::{ stamp: "st-1", signature: "sig", box: wbox, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: wjoined, idle_at: 0L })
+  handle_warm_closed(owner, "s-handoff", "st-1", true)
+  debug_assert(!owner.warm.contains("s-handoff") && owner.left.contains(rid), "R12 P1-1: WarmClosed moved unconfirmed runner from owner.warm to owner.left")
+  // Two consecutive rig downgrades MUST both return Err and keep rid in owner.left (never hand-sending true to joined!).
+  debug_assert(apply_rig_downgrade_in_actor(db, jobs, owner, dir, ["ws-a"], "ws-a", false, "{\"ws-a\":\"p1\"}", warm_wait_ms=20L).is_err(), "R12 P1-1: 1st downgrade fails while live runner stays in owner.left")
+  debug_assert(owner.left.contains(rid), "R12 P1-1: rid retained after 1st downgrade")
+  debug_assert(apply_rig_downgrade_in_actor(db, jobs, owner, dir, ["ws-a"], "ws-a", false, "{\"ws-a\":\"p1\"}", warm_wait_ms=20L).is_err(), "R12 P1-1: 2nd downgrade also fails while live runner stays in owner.left")
+  debug_assert(owner.left.contains(rid), "R12 P1-1: rid retained after 2nd downgrade")
+  // Once real process exits, 3rd downgrade succeeds and clears owner.left!
+  let _ = station_sys::proc_kill(rpid, station_sys::SIG_KILL, true)
+  let _ = waitpid(rpid, ptr_null(), 0)
+  debug_assert(apply_rig_downgrade_in_actor(db, jobs, owner, dir, ["ws-a"], "ws-a", false, "{\"ws-a\":\"p1\"}", warm_wait_ms=20L).is_ok(), "R12 P1-1: 3rd downgrade succeeds after real runner exits")
+  debug_assert(!owner.left.contains(rid), "R12 P1-1: rid removed from owner.left after confirmed exit")
+
+  // (3) R12 P1-1 (path B): wait_warm_runners_exited receiving Ok(Some(false)) hands off once to owner.left; late WarmClosed does NOT resurrect!
+  let wbox2_r : Result[host_runtime::Mailbox[ClaudeTurn], String] = host_runtime::Mailbox::new(2)
+  let wbox2 = match wbox2_r { Ok(m) => m; Err(e) => panic(e) }
+  let wjoined2 : Channel[Bool] = Channel::new(1)
+  let _ = wjoined2.send(false)
+  owner.warm.set("s-handoff", WarmRunner::{ stamp: "st-2", signature: "sig", box: wbox2, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: wjoined2, idle_at: 0L })
+  let res_false = wait_warm_runners_exited(owner, [("s-handoff", wjoined2)], timeout_ms=20L)
+  debug_assert(res_false.is_err() && !owner.warm.contains("s-handoff") && owner.left.contains(rid), "R12 P1-1: wait_warm_runners_exited(false) hands off to owner.left")
+  // Clean owner.left (simulating successful retry), then late WarmClosed(st-2, true) MUST NOT resurrect rid!
+  let _ = owner.left.remove(rid)
+  handle_warm_closed(owner, "s-handoff", "st-2", true)
+  debug_assert(!owner.left.contains(rid), "R12 P1-1: late WarmClosed does not resurrect already-handed-off runner")
+
+  // (4) R12 P2-1: Cold-start `left_runners_sys` + `take_up_left_from` includes corrupt metadata fail-closed and blocks rig downgrade!
+  let corrupt_cold = runners + "/claude-cold-corrupt.json"
+  let _ = station_sys::write_file_atomic(corrupt_cold, "{corrupt-cold".to_bytes())
+  take_up_left_from(db, owner, 60000L, 1000L)
+  debug_assert(owner.left.contains("claude-cold-corrupt"), "R12 P2-1: cold-start corrupt metadata retained in owner.left")
+  debug_assert(apply_rig_downgrade_in_actor(db, jobs, owner, dir, ["ws-a"], "ws-a", true, "{\"ws-a\":\"p1\"}", warm_wait_ms=20L).is_err(), "R12 P2-1: corrupt cold-start metadata blocks whole-station downgrade")
+  debug_assert(station_sys::read_file_strict(corrupt_cold).is_ok(), "R12 P2-1: corrupt cold-start metadata preserved on disk")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

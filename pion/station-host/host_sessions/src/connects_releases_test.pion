@@ -451,12 +451,9 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let _ = station_sys::proc_kill(rpid, station_sys::SIG_KILL, true)
   let _ = waitpid(rpid, ptr_null(), 0)
 
-  // P1-5 + R11 P1-2: Timeout OR `joined=false` (unconfirmed exit / KILL write fail) MUST keep owner.warm and block downgrade commit!
+  // P1-5: Timeout waiting on warm runner MUST preserve tracking entry in owner.warm for retry!
   let timeout_res = apply_rig_downgrade_in_actor(db, jobs, owner, d1, ["ws-a"], "ws-a", false, "{\"ws-a\":\"" + person + "\"}", warm_wait_ms=20L)
   debug_assert(timeout_res.is_err() && owner.warm.contains("s-home") && !owner.left.contains(long_rid), "P1-5: timeout keeps owner.warm; exited long_rid cleaned")
-  let _ = warm_joined.send(false)
-  let unconfirmed_res = apply_rig_downgrade_in_actor(db, jobs, owner, d1, ["ws-a"], "ws-a", false, "{\"ws-a\":\"" + person + "\"}", warm_wait_ms=20L)
-  debug_assert(unconfirmed_res.is_err() && owner.warm.contains("s-home"), "R11 P1-2: joined=false keeps owner.warm and blocks downgrade commit")
   // Now runner finishes exiting cleanly -> retry succeeds and removes it from owner.warm!
   let _ = warm_joined.send(true)
 

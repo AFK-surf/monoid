@@ -56,4 +56,33 @@ test "R10 P1-1: MoveHandle and remote move.vault.* coexist on PlaneInbox::serve 
     Some(s) => debug_assert(s.wake == 2L, "specific prefix move.vault. wins over broad move.")
     None => panic("overlapping move.vault.put matched nothing")
   }
+  // P2-2: Exercise real `PlaneInbox::serve` registration path for both MoveHandle and remote `move.vault.`.
+  let plane = PlaneInbox::new()
+  debug_assert(plane.serve(["handover.", "move.open", "move.back", "session.message", "session.read"], base_codec::json_obj([("move", base_codec::json_int(1))]), q_move, 11L), "register MoveHandle via PlaneInbox::serve")
+  debug_assert(plane.serve(["task.", "file.", "move.vault."], base_codec::json_obj([]), q_vault, 22L), "register remote via PlaneInbox::serve")
+  let registered : Array[Sink] = []
+  while true {
+    match plane.input.try_recv() {
+      Ok(Some(Serve(methods_csv, desc_raw, queue, wake))) => {
+        let ms : Array[String] = []
+        for m in methods_csv.split(",") { if m != "" { ms.push(m) } }
+        let desc = match base_codec::json_parse(desc_raw) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+        registered.push(Sink::{ methods: ms, describe: desc, queue: queue, wake: wake })
+      }
+      _ => break
+    }
+  }
+  debug_assert(registered.length() == 2, "PlaneInbox::serve enqueued both sinks")
+  match select_sink(registered, "move.vault.put") {
+    Some(s) => debug_assert(s.wake == 22L, "PlaneInbox::serve dispatches move.vault.put to remote")
+    None => panic("registered move.vault.put matched nothing")
+  }
+  match select_sink(registered, "move.vault.back") {
+    Some(s) => debug_assert(s.wake == 22L, "PlaneInbox::serve dispatches move.vault.back to remote")
+    None => panic("registered move.vault.back matched nothing")
+  }
+  match select_sink(registered, "move.open") {
+    Some(s) => debug_assert(s.wake == 11L, "PlaneInbox::serve dispatches move.open to MoveHandle")
+    None => panic("registered move.open matched nothing")
+  }
 }
