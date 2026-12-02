@@ -946,7 +946,7 @@ fn pl_account_row_node(
             |> ignore
           })
         }
-        head.show(at_once=true, fn() { (!is_key_row || !sorting_this()) && (state_tone() >= 1 || !usable()) }, fn(dot) {
+        head.show(at_once=true, fn() { (!is_key_row || !sorting_this()) && (state_tone() >= 1 || (!usable() && state_text() == "")) }, fn(dot) {
           @sf.state_dot_node(
             dot,
             fn() {

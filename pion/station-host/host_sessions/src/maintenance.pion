@@ -98,7 +98,7 @@ fn lease_room(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,
 // an idle room is, so no turn starts until it is let go.
 fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String) -> Bool {
   if owner.active.contains(key) { return false }
-  match owner.warm.get(key) { Some(r) => { host_runtime::cancel(r.stop); let _ = owner.warm.remove(key) }; None => () }
+  detach_warm_for_retry(owner,key)
   let at = match db.first("SELECT last_active_at FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => match sql_db::row_val(r,"last_active_at") { Num(d,_) => d.to_int64(); _ => return false }; _ => return false }
   lease_room(db,jobs,owner,key,at,false)
 }

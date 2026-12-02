@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "monoid_source_commit": "4ad90f9346b2deb23c974fe785e547ebed84b4c7",
-  "invar_target_commit": "22dd1d0310ca9dc8bdd20877ee68080b67faa447",
+  "monoid_source_commit": "c8854607cb9aefe77fec5b06e9b52f6bff8b9e01",
+  "invar_target_commit": "44baa89c0d2712e014d3b756fc5b54b1c2e4b77e",
   "summary": {
     "strict_invar_blockers": 13,
     "pure_logic_escape_hatch_candidates": 35,
@@ -107,7 +107,7 @@
       "source_sig": null,
       "call_count": 7,
       "locations": [
-        "libs/ui/src/controls/chooser_node.mbt:193",
+        "libs/ui/src/controls/chooser_node.mbt:196",
         "libs/ui/src/controls/hover_card_node.mbt:399",
         "libs/ui/src/controls/hover_card_node.mbt:680",
         "libs/ui/src/controls/player_node.mbt:1415",
@@ -458,7 +458,7 @@
       "call_count": 2,
       "locations": [
         "libs/ui/src/controls/marks_node.mbt:216",
-        "libs/ui/src/controls/side_rows_node.mbt:280"
+        "libs/ui/src/controls/side_rows_node.mbt:267"
       ],
       "note": "Pure-logic builder/helper; upstream to invar preferred, temporary 100%-real-logic overlay allowed if upstream PR is in flight"
     },
@@ -520,7 +520,7 @@
         "libs/ui/src/controls/chooser_button_node.mbt:22",
         "libs/ui/src/controls/chooser_node.mbt:43",
         "libs/ui/src/controls/chooser_node.mbt:65",
-        "libs/ui/src/controls/chooser_node.mbt:185",
+        "libs/ui/src/controls/chooser_node.mbt:188",
         "libs/ui/src/controls/edge_node.mbt:27",
         "libs/ui/src/controls/menu_drag_node.mbt:20",
         "libs/ui/src/controls/menu_node.mbt:47"
@@ -599,7 +599,7 @@
       "locations": [
         "libs/ui/src/controls/ask_card_node.mbt:68",
         "libs/ui/src/controls/change_node.mbt:154",
-        "libs/ui/src/controls/chat_notice_pill_node.mbt:228",
+        "libs/ui/src/controls/chat_notice_pill_node.mbt:239",
         "libs/ui/src/controls/code_display_node.mbt:54",
         "libs/ui/src/controls/form_swatch_node.mbt:18",
         "libs/ui/src/controls/form_swatch_node.mbt:340",
@@ -633,7 +633,7 @@
         "libs/ui/src/controls/ask_outcome_node.mbt:98",
         "libs/ui/src/controls/change_node.mbt:127",
         "libs/ui/src/controls/chat_list.mbt:605",
-        "libs/ui/src/controls/chat_notice_pill_node.mbt:229"
+        "libs/ui/src/controls/chat_notice_pill_node.mbt:240"
       ],
       "note": "NEVER map to hostapi::style_words (const Int bitflag); @ui.style_words is a Style builder fn"
     }

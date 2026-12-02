@@ -13,6 +13,8 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     "workspaces" => self.evaluate_workspaces_topic(id, topic)
     "workspace" => self.evaluate_workspace_topic(id, topic)
     "stations" => self.evaluate_stations_topic(id, topic)
+    "memberships" => self.evaluate_memberships_topic(id, topic)
+    "stationDiag" => self.evaluate_station_diag_topic(id, topic)
     "accounts" => self.evaluate_accounts_topic(id, topic)
     "lock" => self.evaluate_lock_topic(id, topic)
     "vaults" => self.evaluate_vaults_topic(id, topic)
@@ -37,6 +39,8 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     "longJobs" => self.evaluate_long_jobs_topic(id, topic)
     "status" => self.evaluate_status_topic(id, topic)
     "lockPrompts" => self.evaluate_lock_prompts_topic(id, topic)
+    "adbShare" => self.evaluate_adb_share_topic(id, topic)
+    "adbCard" => self.evaluate_adb_card_topic(id, topic)
     "lockDraft" => self.evaluate_lock_draft_topic(id, topic)
     "notices" => self.evaluate_notices_topic(id, topic)
     "notify" => self.evaluate_notify_topic(id, topic)
@@ -55,6 +59,15 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     "screens" => self.evaluate_station_memory_topic(id, topic)
     "terminals" => self.evaluate_station_memory_topic(id, topic)
     "drive" => self.evaluate_drive_topic(id, topic)
+    "memory" => self.evaluate_memory_doc_topic(id, topic)
+    "newChat" => self.evaluate_new_chat_topic(id, topic)
+    "pick" => self.evaluate_pick_topic(id, topic)
+    "decisionForm" => self.evaluate_form_topic(id, topic)
+    "policyForm" => self.evaluate_form_topic(id, topic)
+    "agentEnvForm" => self.evaluate_form_topic(id, topic)
+    "profileFlow" => self.evaluate_form_topic(id, topic)
+    "connectFlow" => self.evaluate_form_topic(id, topic)
+    "slackTokens" => self.evaluate_form_topic(id, topic)
     _ => None
   }
 }

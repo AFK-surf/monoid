@@ -1908,6 +1908,8 @@ export class Data {
     if (table === "progressPrefs") return [this.#ofWorkspace(key) ?? null, [key, "progressPrefs"]];
     // Its person's Git commit identity (user.name / user.email) as the device carries it across their stations (views/git-identity.ts): in the workspace's, by its id.
     if (table === "gitIdentityPrefs") return [this.#ofWorkspace(key) ?? null, [key, "gitIdentityPrefs"]];
+    // Workspace-wide settings as its stations keep them (views/workspace-settings.ts): in the workspace's, by its id.
+    if (table === "workspaceSettings") return [this.#ofWorkspace(key) ?? null, [key, "workspaceSettings"]];
     // A workspace's vaults as its stations hold them (views/vault.ts): the vaults, box certificates and requests by the
     // workspace's id; each vault's items by `<workspace>/<vault>`.
     if (table === "vault") return [this.#ofWorkspace(key) ?? null, [key, "vault"]];

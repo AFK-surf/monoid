@@ -1,0 +1,289 @@
+// The workspace an Antigravity CLI conversation keeps for itself, said anew where its chat's working directory is
+// another (1:1 with Node `station/src/agents/agy.ts` `agyRebase`/`agyRebased`, FB-109): `session/load` takes `cwd` and
+// its `run_command` still runs in the kept one ("Command failed to run: <old>: no such directory", agy 1.5.22).
+
+/// The conversation's workspace as its CLI keeps it: a `file://` URI, field 7 of `trajectory_metadata_blob` (and 1.1).
+let agy_workspace_field : Int = 7
+
+/// One field of a protobuf message: its key (field << 3 | wire), where it starts and ends, and where a length-delimited
+/// one's bytes are (`vs`/`ve`, -1 for other wires).
+struct AgyPbField {
+  key : Int64
+  start : Int
+  end : Int
+  vs : Int
+  ve : Int
+}
+
+fn agy_pb_varint(b : Bytes, at : Int) -> Option[(Int64, Int)] {
+  let mut i = at
+  let mut v = 0L
+  let mut shift = 0
+  while i < b.length() {
+    let x = b[i].to_int() & 0xFF
+    i = i + 1
+    v = v | ((x & 0x7F).to_int64() << shift)
+    if (x & 0x80) == 0 {
+      return Some((v, i))
+    }
+    shift = shift + 7
+    if shift > 42 {
+      return None
+    }
+  }
+  None
+}
+
+/// A protobuf message's fields; None where `b` is not one whole message.
+fn agy_pb_fields(b : Bytes) -> Option[Array[AgyPbField]] {
+  let out : Array[AgyPbField] = []
+  let mut i = 0
+  while i < b.length() {
+    let start = i
+    let (key, after_key) = match agy_pb_varint(b, i) {
+      Some(p) => p
+      None => return None
+    }
+    if key < 8L {
+      return None
+    }
+    let wire = (key & 7L).to_int()
+    i = after_key
+    if wire == 0 {
+      match agy_pb_varint(b, i) {
+        Some((_, n)) => i = n
+        None => return None
+      }
+    } else if wire == 1 {
+      i = i + 8
+    } else if wire == 5 {
+      i = i + 4
+    } else if wire == 2 {
+      let (len, vs) = match agy_pb_varint(b, i) {
+        Some(p) => p
+        None => return None
+      }
+      if vs.to_int64() + len > b.length().to_int64() {
+        return None
+      }
+      let ve = vs + len.to_int()
+      out.push(AgyPbField::{ key: key, start: start, end: ve, vs: vs, ve: ve })
+      i = ve
+      continue
+    } else {
+      return None
+    }
+    if i > b.length() {
+      return None
+    }
+    out.push(AgyPbField::{ key: key, start: start, end: i, vs: -1, ve: -1 })
+  }
+  Some(out)
+}
+
+fn agy_pb_push_varint(buf : Array[Byte], v : Int64) -> Unit {
+  let mut n = v
+  while n >= 0x80L {
+    buf.push(((n & 0x7FL).to_int() | 0x80) as Byte)
+    n = n >> 7
+  }
+  buf.push(n.to_int() as Byte)
+}
+
+fn agy_bytes_eq_at(b : Bytes, at : Int, f : Bytes) -> Bool {
+  if at + f.length() > b.length() {
+    return false
+  }
+  for j in 0..<f.length() {
+    if b[at + j] != f[j] {
+      return false
+    }
+  }
+  true
+}
+
+fn agy_bytes_contains(b : Bytes, vs : Int, ve : Int, f : Bytes) -> Bool {
+  if f.length() == 0 {
+    return false
+  }
+  let mut i = vs
+  while i + f.length() <= ve {
+    if agy_bytes_eq_at(b, i, f) {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+fn agy_slice(b : Bytes, s : Int, e : Int) -> Bytes {
+  let out = Bytes::new(e - s)
+  for i in s..<e {
+    out[i - s] = b[i]
+  }
+  out
+}
+
+fn agy_rebased_at(b : Bytes, f : Bytes, t : Bytes, depth : Int) -> Option[Bytes] {
+  let fields = match agy_pb_fields(b) {
+    Some(fs) => fs
+    None => return None
+  }
+  let buf : Array[Byte] = []
+  let mut changed = false
+  for k in 0..<fields.length() {
+    let x = fields[k]
+    let mut next : Option[Bytes] = None
+    if x.vs >= 0 {
+      let len = x.ve - x.vs
+      let is_it = agy_bytes_eq_at(b, x.vs, f) && (len == f.length() || (len > f.length() && b[x.vs + f.length()].to_int() == 0x2F))
+      if is_it {
+        let nb : Array[Byte] = []
+        for j in 0..<t.length() { nb.push(t[j]) }
+        for j in (x.vs + f.length())..<x.ve { nb.push(b[j]) }
+        let out = Bytes::new(nb.length())
+        for j in 0..<nb.length() { out[j] = nb[j] }
+        next = Some(out)
+      } else if depth < 32 && agy_bytes_contains(b, x.vs, x.ve, f) {
+        next = agy_rebased_at(agy_slice(b, x.vs, x.ve), f, t, depth + 1)
+      }
+    }
+    match next {
+      Some(nv) => {
+        changed = true
+        agy_pb_push_varint(buf, x.key)
+        agy_pb_push_varint(buf, nv.length().to_int64())
+        for j in 0..<nv.length() { buf.push(nv[j]) }
+      }
+      None => {
+        for j in x.start..<x.end { buf.push(b[j]) }
+      }
+    }
+  }
+  if !changed {
+    return None
+  }
+  let out = Bytes::new(buf.length())
+  for j in 0..<buf.length() { out[j] = buf[j] }
+  Some(out)
+}
+
+/// Protobuf message `blob` with every string field that is URI `from`, or a path under it, said under `to` instead, in
+/// messages nested at any depth (their lengths written again); None where none is.
+pub fn agy_rebased(blob : Bytes, from : String, to : String) -> Option[Bytes] {
+  agy_rebased_at(blob, from.to_bytes(), to.to_bytes(), 0)
+}
+
+/// The `file://` URI of absolute path `path` as Node's `pathToFileURL` says it (a Windows path with `/`, bytes outside
+/// a path's own characters percent-encoded).
+pub fn agy_file_uri(path : String) -> String {
+  let hex = "0123456789ABCDEF".to_bytes()
+  let src = path.to_bytes()
+  let buf : Array[Byte] = []
+  for j in 0..<7 { buf.push("file://".to_bytes()[j]) }
+  if src.length() == 0 || (src[0].to_int() != 0x2F && src[0].to_int() != 0x5C) {
+    buf.push(0x2F as Byte)
+  }
+  for i in 0..<src.length() {
+    let c = src[i].to_int() & 0xFF
+    let plain = (c >= 0x61 && c <= 0x7A) || (c >= 0x41 && c <= 0x5A) || (c >= 0x30 && c <= 0x39) ||
+    c == 0x2F || c == 0x2D || c == 0x2E || c == 0x5F || c == 0x7E || c == 0x21 || c == 0x24 || c == 0x26 ||
+    c == 0x27 || c == 0x28 || c == 0x29 || c == 0x2A || c == 0x2B || c == 0x2C || c == 0x3B || c == 0x3D ||
+    c == 0x3A || c == 0x40
+    if c == 0x5C {
+      buf.push(0x2F as Byte)
+    } else if plain {
+      buf.push(src[i])
+    } else {
+      buf.push(0x25 as Byte)
+      buf.push(hex[c >> 4])
+      buf.push(hex[c & 15])
+    }
+  }
+  let out = Bytes::new(buf.length())
+  for j in 0..<buf.length() { out[j] = buf[j] }
+  sql_db::decode_utf8_lossy_bytes(out)
+}
+
+/// The kept workspace URI of conversation blob `blob` (top-level field 7), where it is a `file://` one.
+pub fn agy_kept_workspace(blob : Bytes) -> Option[String] {
+  match agy_pb_fields(blob) {
+    Some(fields) => {
+      for k in 0..<fields.length() {
+        let x = fields[k]
+        if (x.key >> 3).to_int() == agy_workspace_field && x.vs >= 0 {
+          let s = sql_db::decode_utf8_lossy_bytes(agy_slice(blob, x.vs, x.ve))
+          return if s.starts_with("file://") { Some(s) } else { None }
+        }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+/// Said anew in conversation `id`'s database of profile home `home`, before a process opens it, where it keeps another
+/// workspace than `cwd`: whether it was. Nothing where it keeps none, the same one, or is not the CLI's as known.
+pub fn agy_rebase(home : String, id : String, cwd : String, sep : String) -> Bool {
+  if id.length() == 0 || id.contains("/") || id.contains("\\") || id.contains("..") {
+    return false
+  }
+  let file = nodepath::join(sep, [home, "agy", ".gemini", "antigravity-cli", "conversations", id + ".db"])
+  // (not a database: left as it is; read without writing, so that its -wal stays as the CLI left it, written only
+  // where it keeps another workspace)
+  let magic = "SQLite format 3".to_bytes()
+  match station_sys::read_range(file, 0L, 16L) {
+    Some(head) => {
+      if head.length() != 16 || head[15].to_int() != 0 || !agy_bytes_eq_at(head, 0, magic) {
+        return false
+      }
+    }
+    None => return false
+  }
+  // sync: one small row of the conversation's own database, before its process starts
+  let rdb = match sqlite_ffi::Db::open(file, sqlite_ffi::OPEN_READONLY | sqlite_ffi::OPEN_FULLMUTEX, busy_timeout_ms=1000) {
+    Ok(d) => d
+    Err(_) => return false
+  }
+  let mut blob : Option[Bytes] = None
+  match rdb.prepare("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'") {
+    Ok(stmt) => {
+      if stmt.step() == sqlite_ffi::SQLITE_ROW {
+        blob = Some(stmt.column_blob(0))
+      }
+      let _ = stmt.finalize()
+    }
+    Err(_) => ()
+  }
+  let _ = rdb.close()
+  let rebased = match blob {
+    Some(b) => match agy_kept_workspace(b) {
+      Some(from) => {
+        let to = agy_file_uri(cwd)
+        if from == to { None } else { agy_rebased(b, from, to) }
+      }
+      None => None
+    }
+    None => None
+  }
+  let nb = match rebased {
+    Some(b) => b
+    None => return false
+  }
+  // sync: the same row written, before its process starts
+  let wdb = match sqlite_ffi::Db::open(file, sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_FULLMUTEX, busy_timeout_ms=1000) {
+    Ok(d) => d
+    Err(_) => return false
+  }
+  let done = match wdb.prepare("UPDATE trajectory_metadata_blob SET data = ?1 WHERE id = 'main'") {
+    Ok(stmt) => {
+      let _ = stmt.bind_blob(1, nb)
+      let ok = stmt.step() == sqlite_ffi::SQLITE_DONE
+      let _ = stmt.finalize()
+      ok
+    }
+    Err(_) => false
+  }
+  let _ = wdb.close()
+  done
+}

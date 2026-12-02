@@ -47,6 +47,7 @@ pub fn screen_links_node(src : Source, message? : String = "") -> @sf.ScreensNod
         }
       }
     },
+    service: fn(_href, to) { service_inline_of(src, to) },
   }
 }
 
@@ -146,7 +147,7 @@ fn screen_link_card_node(
 /// A link to a chat's web service as its card (service_link_card's) in `v`: the web's mark, its title (the link's own
 /// words, where it has them) over its station and port and how it stands; quieter where it is no longer up. Tapped,
 /// where the link leads. As the core says it as that changes.
-fn service_link_card_node(v : @view.View, src : Source, href : String, to : @sf.LinkTo, words : String?) -> Unit {
+pub fn service_link_card_node(v : @view.View, src : Source, href : String, to : @sf.LinkTo, words : String?) -> Unit {
   let said = fn() { service_card_of(src, to) }
   screen_href_link_card_node(
     v,

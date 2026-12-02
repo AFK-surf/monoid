@@ -21,12 +21,13 @@ import { foldChain, takeChain } from "./person-sync.ts";
 import { AT_ODDS, PersonFull } from "./person-chains.ts";
 import { MarkRefusal, stationMarksOf } from "./station-marks.ts";
 import { WaysRefusal, setRelays, setWay, waysOf as workspaceWaysOf } from "./ways.ts";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { FORK, NOT_GIVEN, deviceKeysOf, meshDir, personChainsOf, seenDevicesOf } from "../cloud/state.ts";
 import { TOFU_MAX_BODY_BYTES } from "../../../shared/tofu-form.ts";
 import { verifyPreRegRecord } from "./device-keys.ts";
 import { hashOf } from "../../../shared/log-keep.ts";
-import { type Entry, LockRefusal, admit, admitPerson, asEntry, endpointProof, fold, lowerRole, personFold } from "../../../shared/lock.ts";
+import { type Entry, LockRefusal, admit, admitPerson, allDeviceEntries, asEntry, deviceEntriesFor, endpointProof, fold, lowerRole, personFold } from "../../../shared/lock.ts";
 import type { Connection, Stream } from "./native.ts";
 import { answerScreen } from "./screens.ts";
 import { pinBrought } from "./moved-pin.ts";
@@ -192,17 +193,18 @@ function leftOf(cloud: Cloud, ws: string | null, device: string, hello: any, sub
   const s = locked.state;
   const proof = lockProof(hello?.lock);
   const ids = [device, ...(proof && endpointProof(ws ?? cloud.home() ?? "", proof.base, device, proof.proof) ? [proof.base] : [])];
-  if (ids.some((id) => s.devices.has(id))) return null;
-  const apps = [...s.devices.values()].some((d) => d.kind === "app" && d.sub === sub);
+  if (ids.some((id) => deviceEntriesFor(s, id).some((e) => e.device.sub === sub))) return null;
+  const allDevs = allDeviceEntries(s).map((e) => e.device);
+  const apps = allDevs.some((d) => d.kind === "app" && d.sub === sub);
   const ownOnly = s.members.has(sub) && (s.persons.has(sub) || apps);
   let approvers: string[];
   if (ownOnly) {
-    approvers = [...s.devices.values()].filter((d) => d.kind === "app" && d.sub === sub).map((d) => d.id).slice(0, APPROVERS_MOST);
+    approvers = allDevs.filter((d) => d.kind === "app" && d.sub === sub).map((d) => d.id).slice(0, APPROVERS_MOST);
   } else {
     const needOwner = s.members.get(sub)?.role === "owner";
     const owners: string[] = [];
     const admins: string[] = [];
-    for (const d of s.devices.values()) {
+    for (const d of allDevs) {
       if (d.kind !== "app") continue;
       const role = s.members.get(d.sub)?.role;
       if (role === "owner") owners.push(d.id);
@@ -1155,14 +1157,33 @@ async function answerRequest(m: Members, stream: Stream, reader: Reader, head: a
   const controller = readsOf(method, path) ? new AbortController() : null;
   let handling = true;
   if (controller) void stream.stopped().then(() => { if (handling) controller.abort(); }, () => { if (handling) controller.abort(); });
-  const { handled, headers, rest, plain } = await handledOf(m, method, path, head, body, viewer, controller?.signal).finally(() => { handling = false; });
-  if (plain) return answer(handled.status, (handled.body as Buffer).toString());
-  // Compressed, for a client that asks so (compress.ts).
-  const sent = await compressed(handled, headers, rest, ["application/vnd.stillfail.batch-lines+json"]);
+  const { sent, rest, plain } = await sentOf(m, method, path, head, body, viewer, controller?.signal).finally(() => { handling = false; });
+  if (plain) return answer(sent.status, (sent.body as Buffer).toString());
   const ready = wall.now();
   await send(stream, sent);
   await stream.finish();
   if (Buffer.isBuffer(sent.body) && sent.body.length >= SLOW_REPLY_BYTES) slowly(stream, conn, () => `${method} ${route(rest.split("?")[0] ?? rest)}`, sent.body.length, ready - asked, ready);
+}
+
+/// A request's answer as it goes on its stream once its body is in: compressed for a client that asks so (compress.ts),
+/// the locks' and the ways' too (a workspace's devices seen, its people's logs: the largest answers a device reads as it
+/// connects, read at every reconnect); `plain`, the station's own word that it is not started, as it is.
+export async function sentOf(m: Members, method: string, path: string, head: any, body: Buffer, viewer: Admitted["viewer"], signal?: AbortSignal): Promise<{ sent: Answer; rest: string; plain?: true }> {
+  const { handled, headers, rest, plain } = await handledOf(m, method, path, head, body, viewer, signal);
+  if (plain) return { sent: handled, rest, plain };
+  return { sent: await compressed(handled, headers, rest, ["application/vnd.stillfail.batch-lines+json"]), rest };
+}
+
+/// A read whose answer is often what the device was answered last (GET /lock/person: a person's chains change seldom,
+/// and their devices read them at every reconnect): tagged by what it says (`etag`), and told only that it is unchanged
+/// (304, no body) to a device that says it holds that (`if-none-match`). A device from before says none, and is answered
+/// whole as before.
+export function tagged(handled: Answer, headers: Record<string, string>): Answer {
+  if (handled.status !== 200 || !Buffer.isBuffer(handled.body)) return handled;
+  const tag = `"${createHash("sha256").update(handled.body).digest("hex").slice(0, 32)}"`;
+  const held = Object.entries(headers).find(([k]) => k.toLowerCase() === "if-none-match")?.[1];
+  if (held !== undefined && held.split(",").some((t) => t.trim() === tag)) return { status: 304, headers: { etag: tag }, body: Buffer.alloc(0) };
+  return { ...handled, headers: { ...handled.headers, etag: tag } };
 }
 
 /// Whether a request only reads (what is let go when its device stops reading).
@@ -1174,7 +1195,7 @@ const readsOf = (method: string, path: string) => {
 
 /// A request's answer once its body is in, as the admin API and the station's own routes give it (not compressed), with
 /// the headers it went on with and its path after /admin/api.
-/// `plain`: the station's own answer, said as it is (not compressed, no length said).
+/// `plain`: the station's own word that it is not started, said as it is (not compressed, no length said).
 async function handledOf(m: Members, method: string, path: string, head: any, body: Buffer, viewer: Admitted["viewer"], signal?: AbortSignal): Promise<{ handled: Answer; headers: Record<string, string>; rest: string; plain?: true }> {
   const json = (status: number, said: unknown): Answer => ({ status, headers: { "content-type": "application/json" }, body: Buffer.from(typeof said === "string" ? said : JSON.stringify(said)) });
   // A lock route's answer, a POST's once the person's chains it took are on disk (person-chains.ts `written`): one that
@@ -1203,26 +1224,27 @@ async function handledOf(m: Members, method: string, path: string, head: any, bo
   // The workspace lock (cloud/lock.ts): the station's, here where the device that brings it is known.
   if (route === "/lock") {
     const [status, said] = lockRoute(m.cloud, method, at < 0 ? [] : queryPairs(rest.slice(at + 1)), body, viewer);
-    return { handled: await kept(status, said), headers, rest, plain: true };
+    return { handled: await kept(status, said), headers, rest };
   }
   // The workspace's ways (mesh/ways.ts): read by its members' devices, changed from the app's 连接方式.
   if (route === "/ways") {
     const [status, said] = waysRoute(m.cloud, method, body, viewer);
-    return { handled: json(status, said), headers, rest, plain: true };
+    return { handled: json(status, said), headers, rest };
   }
   // The stations' names and marks (mesh/station-marks.ts): read by its members' devices, this station's own changed.
   if (route === "/station-marks" || route === "/station-mark") {
     const [status, said] = stationMarksRoute(m.cloud, method, body, viewer, route === "/station-mark");
-    return { handled: json(status, said), headers, rest, plain: true };
+    return { handled: json(status, said), headers, rest };
   }
   const lockPart = /^\/lock\/(person|devices|device-keys|bodies|logs|heads|given)$/.exec(route);
   if (lockPart) {
     if (lockPart[1] === "device-keys" && (method === "PUT" || method === "DELETE")) {
       const [status, said] = await lockDeviceKeysDurable(m.cloud, method, body, viewer);
-      return { handled: json(status, said), headers, rest, plain: true };
+      return { handled: json(status, said), headers, rest };
     }
     const [status, said] = lockPartRoute(m.cloud, lockPart[1]!, method, body, viewer);
-    return { handled: await kept(status, said), headers, rest, plain: true };
+    const handled = await kept(status, said);
+    return { handled: lockPart[1] === "person" && method === "GET" ? tagged(handled, headers) : handled, headers, rest };
   }
   const handled = await m.admin.handle({
     method,

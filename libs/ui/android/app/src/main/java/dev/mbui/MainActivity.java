@@ -250,6 +250,9 @@ public class MainActivity extends Activity {
      */
     static volatile long hiddenAt;
 
+    /** {@link #hiddenAt}, as invar's public dev.invar.MainActivity says it. */
+    static long hiddenAt() { return hiddenAt; }
+
     /**
      * How many of the app's activities are started (main thread): it is off the screen once none is. One going over
      * another (OverActivity coming and going) starts before the other stops.

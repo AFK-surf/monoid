@@ -482,6 +482,12 @@ fn ops_connect_request(op : String, params : base_codec::Json) -> OpResult {
   if op == "slack.verify" {
     return make_station_op(params, "POST", "/slack/verify", Some(p_pick(params, ["connect", "install", "appToken", "botToken"])), OpEffect::None)
   }
+  if op == "slack.makeApp" {
+    return make_station_op(params, "POST", "/slack/apps", Some(p_pick(params, ["team", "settings", "icon"])), OpEffect::Slack)
+  }
+  if op == "slack.addConfigToken" {
+    return make_station_op(params, "POST", "/slack/config-tokens", Some(p_pick(params, ["refreshToken"])), OpEffect::Slack)
+  }
   if op == "slack.people" {
     return make_station_op(params, "GET", "/slack/people", None, OpEffect::None)
   }

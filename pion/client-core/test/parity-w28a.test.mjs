@@ -365,6 +365,8 @@ fn op_runtime_topics(world : World, _args : base_codec::Json) -> base_codec::Jso
         vault: "v-1",
         vault_name: "Personal",
         device: "dev-ask-1",
+        sub: None,
+        box: None,
         device_text: "MacBook Pro · still.fail",
         device_code: Some("XYZ-789"),
         owner_name: Some("Alice"),

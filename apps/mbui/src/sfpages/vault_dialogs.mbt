@@ -1091,17 +1091,29 @@ pub fn vault_devices_dialog(core : Core, here : Here, vault_id : String) -> Unit
         |> ignore
         @sf.words_node(sec, fn() { @sf.t("web-pages.vault.devicesDialog.pendingNote") }, fn() { @sf.pg_note }) |> ignore
         @sf.group_node(sec, fn(g) {
-          g.each(pending, fn(d) { text(Some(d), "device") }, fn(row, d) {
+          let pending_key = fn(d : Json) {
+            text(Some(d), "device") + "\u{0}" + text(Some(d), "sub") + "\u{0}" + text(Some(d), "box")
+          }
+          g.each(pending, pending_key, fn(row, d) {
             let dv = fn() { Some(d.get()) }
             let dev_id = @signals.untracked(fn() { text(dv(), "device") })
-            let is_first = fn() { pending().get(0).map(fn(x) { text(Some(x), "device") }) == Some(dev_id) }
-            let busy = fn() { is_doing(core, ["vault.addDevice"], [("workspace", ws), ("vault", vault_id), ("device", dev_id)]) }
+            let dev_sub = @signals.untracked(fn() { text(dv(), "sub") })
+            let dev_box = @signals.untracked(fn() { text(dv(), "box") })
+            let cur_key = dev_id + "\u{0}" + dev_sub + "\u{0}" + dev_box
+            let is_first = fn() { pending().get(0).map(pending_key) == Some(cur_key) }
+            let doing_on : Array[(String, String)] = [("workspace", ws), ("vault", vault_id), ("device", dev_id)]
+            if dev_sub != "" { doing_on.push(("sub", dev_sub)) }
+            if dev_box != "" { doing_on.push(("box", dev_box)) }
+            let busy = fn() { is_doing(core, ["vault.addDevice"], doing_on) }
             let press = fn() {
+              let params : Array[(String, Json)] = [("vault", str(vault_id)), ("device", str(dev_id))]
+              if dev_sub != "" { params.push(("sub", str(dev_sub))) }
+              if dev_box != "" { params.push(("box", str(dev_box))) }
               vault_act(
                 core,
                 ws,
                 "addDevice",
-                [("vault", str(vault_id)), ("device", str(dev_id))],
+                params,
                 @sf.t("web-pages.vault.addDeviceWhat"),
                 done=@sf.t("web-pages.vault.addedDevice"),
               )

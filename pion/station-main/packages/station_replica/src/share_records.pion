@@ -332,3 +332,35 @@ pub fn newer_progress(a : ProgressPrefs, b : ProgressPrefs) -> ProgressPrefs {
   }
   if str_cmp(progress_canonical(a), progress_canonical(b)) >= 0 { a } else { b }
 }
+
+// ── 5. Workspace-wide shared settings (`workspace-settings.ts`) ──
+
+pub struct WorkspaceSettings {
+  pub agy_file_input : Bool
+  pub rev : Int64
+  pub at : Int64
+}
+
+let ws_max_safe_int : Int64 = 9007199254740991L
+
+pub fn validate_workspace_settings(s : WorkspaceSettings) -> Result[WorkspaceSettings, String] {
+  if s.rev < 1.to_int64() || s.rev > ws_max_safe_int || s.at < 0.to_int64() || s.at > ws_max_safe_int {
+    return Err("workspaceSettings: rev and at are whole numbers")
+  }
+  Ok(s)
+}
+
+fn workspace_settings_canonical(s : WorkspaceSettings) -> String {
+  let flag = if s.agy_file_input { "true" } else { "false" }
+  "{\"agyFileInput\":" + flag + ",\"at\":" + s.at.to_string() + ",\"rev\":" + s.rev.to_string() + "}"
+}
+
+pub fn newer_workspace_settings(a : WorkspaceSettings, b : WorkspaceSettings) -> WorkspaceSettings {
+  if a.rev != b.rev {
+    return if a.rev > b.rev { a } else { b }
+  }
+  if a.at != b.at {
+    return if a.at > b.at { a } else { b }
+  }
+  if str_cmp(workspace_settings_canonical(a), workspace_settings_canonical(b)) >= 0 { a } else { b }
+}

@@ -848,7 +848,69 @@ pub fn handle_l3_op(
       sql::SqlResult::Ok(v) => out.push(("vaults", v))
       sql::SqlResult::Err(e) => return Some(err_resp("vaults: " + e.to_string()))
     }
-    out.push(("presets", views::project_own_presets(fresh.core.presets_held, "user-alice")))
+    // (the station's own list as it answered `GET /presets`, a field no shape names among it)
+    let presets_said = match base_codec::json_parse(
+      "{\"presets\":[{\"id\":\"p-1\",\"name\":\"App\",\"dirs\":[{\"path\":\"/w/app\",\"repo\":\"github.com/acme/app\"}],\"instructions\":\"\",\"model\":{\"model\":\"opus\",\"context\":200000},\"createdBy\":\"alice@example.com\",\"createdAt\":1,\"updatedAt\":2,\"owed\":true}]," +
+      "\"candidates\":[{\"path\":\"/w/app\",\"name\":\"app\",\"chats\":3,\"lastAt\":4,\"cached\":true}],\"clones\":[{\"id\":\"c-1\",\"url\":\"https://github.com/acme/b\",\"repo\":\"github.com/acme/b\",\"name\":\"b\",\"state\":\"failed\",\"startedAt\":5}]}",
+    ) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => return Some(err_resp("presets: " + e))
+    }
+    out.push(("presets", views::project_station_presets(presets_said)))
+    // (a station in two workspaces as the cloud lists it, and its own `GET /workspaces` beside it)
+    let ms_view = match base_codec::json_parse(
+      "{\"id\":\"ws1\",\"name\":\"Acme Lab\",\"members\":[{\"sub\":\"user-alice\",\"name\":\"Alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}]," +
+      "\"stations\":[{\"id\":\"s1\",\"name\":\"Mac Studio\"}],\"station_memberships\":[{\"id\":\"s1\",\"workspaces\":[" +
+      "{\"workspace_name\":\"Acme Lab\",\"home\":true,\"here\":true,\"owners\":[{\"name\":\"Alice\",\"email\":\"alice@example.com\"}]}," +
+      "{\"workspace_name\":\"Lab\",\"home\":false,\"owners\":[{\"name\":\"\",\"email\":\"bob@example.com\"}]}]}]}",
+    ) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => return Some(err_resp("memberships: " + e))
+    }
+    let ms_held = match base_codec::json_parse(
+      "{\"workspaces\":[{\"workspace\":\"ws1\",\"workspaceName\":\"Acme Lab\",\"name\":\"Mac Studio\",\"home\":true,\"mode\":\"full\",\"owners\":[]},{\"workspace\":\"ws9\",\"workspaceName\":\"Lab\",\"name\":\"Mac\",\"home\":false,\"mode\":\"tasks\"}],\"canJoin\":true}",
+    ) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => return Some(err_resp("memberships: " + e))
+    }
+    out.push((
+      "memberships",
+      views::project_memberships(
+        views::MembershipsEnv::{
+          places: [views::MembershipPlace::{ id: "ws1", name: "Acme Lab", role: Some("owner"), emoji: Some("🧪"), icon: None }],
+          workspace: fn(w : String) -> Option[base_codec::Json] { if w == "ws1" { Some(ms_view) } else { None } },
+          kept_memberships: fn(_w : String) -> Option[base_codec::Json] { None },
+          held: Some(ms_held),
+          error: None,
+          lang: "zh",
+        },
+        "ws1/s1",
+      ),
+    ))
+    out.push((
+      "stationDiag",
+      views::project_station_diag(views::StationDiagInput::{
+        id: "s1",
+        name: "Mac Studio",
+        version: Some("0.1.1288"),
+        last_seen_sec: Some(now_ms / 1000L - 300L),
+        link: views::DiagLink::{ state: "offline", cause: Some("unreached"), message: Some("unreached"), last: None },
+        link_diag: Some(views::LinkDiag::{ misses: 2, slow_backoff: false, retry_at: Some(now_ms + 4000L), last_end: None, cloud_down: false }),
+        peer_diag: Some(views::PeerDiag::{
+          relays: [("https://relay.test", true)],
+          lan: ["192.168.1.24:41901"],
+          tailnet: [],
+          attempts: [views::DiagAttempt::{ via: "lan", outcome: "no_answer", stage: "dial", total_ms: 10000L, error: None }],
+        }),
+        net: Some(("relay.test", Some("42 ms"))),
+        cloud_down: false,
+        now_ms,
+        utc_offset_min: 480,
+        brand: "still.fail",
+        lang: "zh",
+        relay_name: fn(_h : String) -> Option[String] { None },
+      }),
+    ))
     out.push(("otherPresets", views::project_other_presets([fresh.core.other_presets_held], fresh.core.presets_held, "user-alice", false)))
     out.push(("boardDrafts", views::project_board_drafts(fresh.core.board_drafts_held, "user-alice")))
     out.push(("downloads", views::project_downloads([parity_download_row(st, now_ms)], [])))

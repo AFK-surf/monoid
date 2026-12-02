@@ -44,7 +44,11 @@ pub fn ClientCore::workspace_lock_told(self : ClientCore, sub : String, ws : Str
   }
   let (genesis, held_head, _, _) = match self.held_lock_of(ws) {
     Some(h) => h
-    None => return
+    // (none held: read as `read` reads it, the stations, then the cloud where none of them answered)
+    None => {
+      self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { () })
+      return
+    }
   }
   let told_genesis = match base_codec::json_get(head, "genesis") {
     Some(base_codec::Json::Str(g)) => g
@@ -89,7 +93,7 @@ fn ClientCore::pull_workspace_lock(self : ClientCore, sub : String, ws : String)
     match step {
       CloudLockStep::Done(j) =>
       match cloud_lock_entries_of(j) {
-        Some(entries) => self.hold_cloud_chain(ws, entries)
+        Some(entries) => { let _ = self.hold_cloud_chain(ws, entries) }
         None => ()
       }
       CloudLockStep::Refused(_, _, _) => ()
@@ -200,6 +204,7 @@ pub fn ClientCore::merge_person_writes(self : ClientCore, sub : String) -> Unit 
     // failed, is not pinned again, and the deletion is written again where it did not go through)
     self.person_lock_entries = []
     self.person_lock_aside = []
+    self.refresh_all_moved_effective()
     self.retry_person_write(sub)
     return
   }

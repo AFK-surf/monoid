@@ -132,6 +132,9 @@ pub struct QuotaCredits {
   pub has_credits : Bool
   pub unlimited : Bool
   pub balance : Option[String]
+  /// Past its included allowance the provider bills further use to a budget the account turned on (Copilot's
+  /// additional budget), so a used-up window does not stop it (`overage`).
+  pub overage : Bool
 }
 
 pub struct ProfileQuota {
@@ -436,7 +439,7 @@ pub fn quota_overage_credits(quota : Option[ProfileQuota]) -> Bool {
           if !c.has_credits {
             return false
           }
-          if c.unlimited {
+          if c.unlimited || c.overage {
             return true
           }
           match c.balance {
@@ -512,7 +515,8 @@ pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
           None => None
         }
       }
-      Some(QuotaCredits::{ has_credits: has, unlimited: unlim, balance: bal })
+      let overage = station_common::json_bool_field(c, "overage") == Some(true)
+      Some(QuotaCredits::{ has_credits: has, unlimited: unlim, balance: bal, overage: overage })
     }
     None => None
   }

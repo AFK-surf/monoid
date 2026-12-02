@@ -503,3 +503,22 @@ fn protocol_must(cond : Bool, msg : String) -> Unit {
     panic("check failed: " + msg)
   }
 }
+
+test "protocol: passwords is a workspace's topic, sensitive, as `protocol.ts` and `topic-policy.ts` say" {
+  match base_codec::json_parse("{\"topic\":\"passwords\",\"workspace\":\"w1\"}") {
+    base_codec::JsonParseResult::Ok(raw) =>
+    match parse_topic(raw) {
+      Some(t) => {
+        if t.name != "passwords" || topic_workspace(t) != Some("w1") || !is_sensitive_topic(t) {
+          panic("passwords parsed as said")
+        }
+      }
+      None => panic("passwords not parsed")
+    }
+    base_codec::JsonParseResult::Err(_) => panic("json")
+  }
+  match base_codec::json_parse("{\"topic\":\"passwords\"}") {
+    base_codec::JsonParseResult::Ok(raw) => if parse_topic(raw).is_some() { panic("its workspace is required") }
+    base_codec::JsonParseResult::Err(_) => panic("json")
+  }
+}

@@ -1,0 +1,183 @@
+// `whole_memory_edit.pion` (`PUT /memory`), 1:1 with `station/test/memory-edit.test.ts`: written 0644 as asked, a
+// stale `baseHash` refused with 409, paths no person edits with 400, links and private files with 403, a missing
+// skill with 404, text past `MEMORY_FILE_MOST` bytes with 413; then the scan makes a record of it.
+
+import "base_codec"
+import "crypto"
+
+fn wme_cfg() -> MemFsConfig {
+  MemFsConfig::{
+    data_dir: "/d-edit",
+    sep: "/",
+    station_id: crypto::sha256_hex("st-edit".to_bytes()),
+    home_workspace: "ws-1",
+    allowed_workspaces: ["ws-1", "ws-2"],
+    agent_home: "/d-edit/agent",
+  }
+}
+
+fn wme_body(path : String, text : String, base : Option[String]) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [("path", base_codec::json_str(path)), ("text", base_codec::json_str(text))]
+  match base {
+    Some(b) => fields.push(("baseHash", base_codec::json_str(b)))
+    None => ()
+  }
+  base_codec::json_obj(fields)
+}
+
+fn wme_status(r : Result[base_codec::Json, station_api::ApiError]) -> Int {
+  match r {
+    Ok(_) => 200
+    Err(e) => e.status
+  }
+}
+
+fn wme_has(fs : WmsMemFs, path : String, text : String) -> Bool {
+  match fs.files.get(path) {
+    Some(f) => crypto::sha256_hex(f.bytes) == crypto::sha256_hex(text.to_bytes())
+    None => false
+  }
+}
+
+fn wme_mode(fs : WmsMemFs, path : String) -> Int {
+  match fs.files.get(path) {
+    Some(f) => f.mode
+    None => -1
+  }
+}
+
+fn wme_xs(n : Int) -> String {
+  let xs : Array[String] = []
+  for _ in 0..<n {
+    xs.push("x")
+  }
+  xs.join("")
+}
+
+test "memory edit: MEMORY.md written 0644 with the right base, 409 on a stale one, none writes over it" {
+  let fs = WmsMemFs::new()
+  let cfg = wme_cfg()
+  fs.put_file("/d-edit/agent/MEMORY.md", "- old\n")
+  let r = mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("MEMORY.md", "- old\n- 新\n", Some(crypto::sha256_hex("- old\n".to_bytes()))))
+  match r {
+    Ok(v) => {
+      wms_assert(station_common::json_str_field(v, "hash") == Some(crypto::sha256_hex("- old\n- 新\n".to_bytes())), "hash answered")
+    }
+    Err(e) => panic("edit failed: " + e.message)
+  }
+  wms_assert(wme_has(fs, "/d-edit/agent/MEMORY.md", "- old\n- 新\n"), "written")
+  wms_assert(wme_mode(fs, "/d-edit/agent/MEMORY.md") == 420, "0644")
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("MEMORY.md", "x", Some(crypto::sha256_hex("- old\n".to_bytes()))))) == 409, "stale base 409")
+  wms_assert(wme_has(fs, "/d-edit/agent/MEMORY.md", "- old\n- 新\n"), "nothing written on 409")
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("MEMORY.md", "- mine\n", None))) == 200, "no base overwrites")
+  wms_assert(wme_has(fs, "/d-edit/agent/MEMORY.md", "- mine\n"), "overwritten")
+  // A joined workspace's, not there yet: its directory made, "" the base of nothing.
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-2", wme_body("MEMORY.md", "- joined\n", Some("")))) == 200, "joined ws made")
+  wms_assert(wme_has(fs, "/d-edit/agent/workspaces/ws-2/MEMORY.md", "- joined\n"), "joined ws written")
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-2", wme_body("MEMORY.md", "again", Some("")))) == 409, "\"\" only for nothing")
+  // The scan makes a record of it.
+  match mem_scan_workspace_with(cfg, fs.as_ops(), "ws-1", 5000L) {
+    Ok(res) => match res.files.get("MEMORY.md") {
+      Some(rec) => wms_assert(rec.hash == crypto::sha256_hex("- mine\n".to_bytes()) && rec.mode == 420, "scanned as shared")
+      None => panic("no record of the edit")
+    }
+    Err(e) => panic("scan failed: " + e)
+  }
+}
+
+test "memory edit: skill files edited, links, private files, missing skills and other paths refused" {
+  let fs = WmsMemFs::new()
+  let cfg = wme_cfg()
+  fs.put_file("/d-edit/agent/skills/release/SKILL.md", "---\nname: release\n---\n")
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("skills/release/SKILL.md", "---\nname: release\ndescription: d\n---\n", None))) == 200, "SKILL.md")
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("skills/release/checklist.md", "- tag\n", Some("")))) == 200, "reference")
+  wms_assert(wme_has(fs, "/d-edit/agent/skills/release/checklist.md", "- tag\n"), "reference written")
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("skills/nothing/SKILL.md", "x", None))) == 404, "missing skill 404")
+  let bad = ["PROJECTS.jsonl", "skills/release/run.sh", "skills/release/deep/a.md", "skills/.hidden/SKILL.md", "skills/../MEMORY.md", "skills/release/SKILL.conflict-ccvm.md", "skills/stillfail-chats/SKILL.md", "../MEMORY.md", "/etc/passwd"]
+  for i in 0..<bad.length() {
+    wms_assert(!mem_editable_path(bad[i]), "not editable: " + bad[i])
+    wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body(bad[i], "x", None))) == 400, "400: " + bad[i])
+  }
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", base_codec::json_obj([("path", base_codec::json_str("MEMORY.md")), ("text", base_codec::json_int(3))]))) == 400, "text not a string")
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("MEMORY.md", "x", Some("nothex")))) == 400, "bad base")
+  fs.put_link("/d-edit/agent/skills/borrowed")
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("skills/borrowed/SKILL.md", "x", None))) == 403, "linked skill 403")
+  fs.put_link("/d-edit/agent/skills/release/linked.md")
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("skills/release/linked.md", "x", None))) == 403, "linked file 403")
+  fs.put_file("/d-edit/agent/skills/release/host.md", "secret\n", mode=384)
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("skills/release/host.md", "open\n", None))) == 403, "private 403")
+  wms_assert(wme_mode(fs, "/d-edit/agent/skills/release/host.md") == 384, "private kept private")
+}
+
+test "memory edit: text past MEMORY_FILE_MOST UTF-8 bytes refused with 413" {
+  let fs = WmsMemFs::new()
+  let cfg = wme_cfg()
+  let over = wme_xs(MEMORY_FILE_MOST + 1)
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("MEMORY.md", over, None))) == 413, "413")
+  wms_assert(!fs.files.contains("/d-edit/agent/MEMORY.md"), "nothing written")
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("MEMORY.md", wme_xs(MEMORY_FILE_MOST), None))) == 200, "at the limit")
+}
+
+test "memory edit: PUT /memory goes to the hook with the viewer's workspace; read-only 403, unhooked 503" {
+  let (_, _, api, _, _, hooks) = make_mem_whole_api_fixture()
+  hooks.read_only_handover_cell[0] = false
+  let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
+  let joined = make_test_viewer("lin@example.com", "u-lin", "ws-joined", false, "member")
+  let ro_viewer = make_test_viewer("ro@example.com", "u-ro", "ws-main", true, "viewer")
+  let body = wme_body("MEMORY.md", "- x\n", None)
+  match (api.admin.host.call)("memory.put", make_test_api_req_as("PUT", "/memory", owner), [], body) {
+    Err(e) => wms_assert(e.status == 503, "unhooked 503")
+    Ok(_) => panic("unhooked must fail")
+  }
+  let asked : Array[String] = []
+  hooks.on_memory_edit = Some(fn(ws : String, b : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+    asked.push(ws + ":" + station_common::json_str_field(b, "path").unwrap_or(""))
+    Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+  })
+  match (api.admin.host.call)("memory.put", make_test_api_req_as("PUT", "/memory", ro_viewer), [], body) {
+    Err(e) => wms_assert(e.status == 403, "read-only 403")
+    Ok(_) => panic("read-only must fail")
+  }
+  wms_assert(asked.length() == 0, "403 never reaches the hook")
+  let _ = (api.admin.host.call)("memory.put", make_test_api_req_as("PUT", "/memory", owner), [], body)
+  let _ = (api.admin.host.call)("memory.put", make_test_api_req_as("PUT", "/memory", joined), [], body)
+  wms_assert(asked.length() == 2 && asked[0] == "ws-main:MEMORY.md" && asked[1] == "ws-joined:MEMORY.md", "home and joined workspaces")
+}
+
+test "memory edit: names told apart as a case-ignoring file system would, a private MEMORY.md, a linked joined home" {
+  let fs = WmsMemFs::new()
+  let cfg = wme_cfg()
+  let bad = ["skills/Stillfail-Browser/SKILL.md", "skills/STILLFAIL-CHATS/SKILL.md", "skills/foo/SKILL.CONFLICT-x.md", "skills/foo/skill.conflict-x.md", "memory.md", "Memory.md"]
+  for i in 0..<bad.length() {
+    wms_assert(!mem_editable_path(bad[i]), "not editable: " + bad[i])
+    wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body(bad[i], "x", None))) == 400, "400: " + bad[i])
+  }
+  fs.put_file("/d-edit/agent/MEMORY.md", "- secret\n", mode=384)
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("MEMORY.md", "- open\n", None))) == 403, "private MEMORY.md 403")
+  wms_assert(wme_mode(fs, "/d-edit/agent/MEMORY.md") == 384, "kept private")
+  fs.put_link("/d-edit/agent/workspaces")
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-2", wme_body("MEMORY.md", "x", None))) == 403, "joined home through a link 403")
+  wms_assert(!fs.files.contains("/d-edit/agent/workspaces/ws-2/MEMORY.md"), "nothing written through it")
+}
+
+test "memory edit: a UTF-8 byte order mark at the file's head, and a file larger than any a person read" {
+  let fs = WmsMemFs::new()
+  let cfg = wme_cfg()
+  let body = "- 旧\n".to_bytes()
+  // (U+FEFF in UTF-8: EF BB BF)
+  fs.put_file("/d-edit/agent/MEMORY.md", "\u{FEFF}- 旧\n")
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("MEMORY.md", "- 新\n", Some(crypto::sha256_hex(body))))) == 200, "the page's version (no BOM) is the one there")
+  wms_assert(wme_has(fs, "/d-edit/agent/MEMORY.md", "- 新\n"), "written")
+  fs.put_file("/d-edit/agent/MEMORY.md", wme_xs(MEMORY_FILE_MOST + 10))
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("MEMORY.md", "x", Some(crypto::sha256_hex(wme_xs(MEMORY_FILE_MOST + 10).to_bytes()))))) == 409, "too large to be read: no match")
+}
+
+test "memory edit: a joined workspace's MEMORY.md of nothing yet (the one a station writes) is what a page read as nothing" {
+  let fs = WmsMemFs::new()
+  let cfg = wme_cfg()
+  fs.put_file("/d-edit/agent/workspaces/ws-2/MEMORY.md", "# still.fail memory\n")
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-2", wme_body("MEMORY.md", "- first\n", Some("")))) == 200, "200 from nothing")
+  wms_assert(wme_has(fs, "/d-edit/agent/workspaces/ws-2/MEMORY.md", "- first\n"), "written")
+  fs.put_file("/d-edit/agent/workspaces/ws-2/MEMORY.md", "- someone's\n")
+  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-2", wme_body("MEMORY.md", "x", Some("")))) == 409, "something there: 409")
+}

@@ -1,0 +1,69 @@
+// `seen_devices.pion` one row a device by its base key (1:1 with `station/test/seen-devices.test.ts`).
+
+import "base_codec"
+
+fn seen_test_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "seen devices: a file of before is one row a device by its base key, a new endpoint the same row" {
+  let fs = MemFs::new()
+  let path = "/sd/mesh/seen-devices.json"
+  // (a file of before: 803 rows, 80 devices by their base keys, one older client with three endpoints)
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<800 {
+    let b = i % 80
+    rows.push(base_codec::json_obj([
+      ("workspace", base_codec::json_str("w1")),
+      ("sub", base_codec::json_str("s" + b.to_string())),
+      ("email", base_codec::json_str(b.to_string() + "@x")),
+      ("role", base_codec::json_str("member")),
+      ("device", base_codec::json_str("e" + i.to_string())),
+      ("base", base_codec::json_str("b" + b.to_string())),
+      ("kind", base_codec::json_str("app")),
+      ("label", if i < 80 { base_codec::json_null() } else { base_codec::json_str("Mac " + b.to_string()) }),
+      ("first_seen", base_codec::json_int64(1000L + i.to_int64())),
+      ("last_seen", base_codec::json_int64(2000L + i.to_int64())),
+    ]))
+  }
+  for i in 0..<3 {
+    rows.push(base_codec::json_obj([
+      ("workspace", base_codec::json_str("w1")),
+      ("sub", base_codec::json_str("old")),
+      ("email", base_codec::json_str("old@x")),
+      ("device", base_codec::json_str("o" + i.to_string())),
+      ("base", base_codec::json_null()),
+      ("first_seen", base_codec::json_int64(500L)),
+      ("last_seen", base_codec::json_int64(600L)),
+    ]))
+  }
+  let _ = fs.put_text(path, base_codec::json_stringify(base_codec::json_arr(rows)))
+  let sd = SeenDevices::open(fs.ops(), path, 7, sep="/")
+  let listed = sd.of("w1", 3000L, "s0", true)
+  seen_test_assert(listed.length() == 83, "83 rows, got " + listed.length().to_string())
+  let b5 = sd.of("w1", 3000L, "s5", false)
+  seen_test_assert(b5.length() == 1, "one row for b5")
+  seen_test_assert(b5[0].device == "e725", "latest endpoint, got " + b5[0].device)
+  seen_test_assert(b5[0].first_seen == 1005L && b5[0].last_seen == 2725L, "first and last seen")
+  seen_test_assert(b5[0].label == Some("Mac 5"), "latest label")
+  // Written again as one row a device.
+  let again = SeenDevices::open(fs.ops(), path, 7, sep="/")
+  seen_test_assert(again.of("w1", 3000L, "s0", true).length() == 83, "the file written again as one row a device")
+  // From a new endpoint: the same row.
+  sd.saw(4000L, "w1", "s5", "5@x", "", "e-new", Some("b5"), None)
+  let after = sd.of("w1", 4000L, "s5", false)
+  seen_test_assert(after.length() == 1 && after[0].device == "e-new" && after[0].first_seen == 1005L, "the same row, its latest endpoint")
+  // Come once without its lock proof: still that row.
+  sd.saw(7700L, "w1", "s5", "5@x", "", "e-new", None, None)
+  let unproved = sd.of("w1", 7700L, "s5", false)
+  seen_test_assert(unproved.length() == 1 && unproved[0].base == Some("b5") && unproved[0].last_seen == 7700L, "still b5's row")
+  // First without its base key, then with it: one row.
+  sd.saw(7800L, "w1", "t9", "t9@x", "", "f1", None, None)
+  sd.saw(7900L, "w1", "t9", "t9@x", "", "f1", Some("c9"), None)
+  let joined = sd.of("w1", 7900L, "t9", false)
+  seen_test_assert(joined.length() == 1 && joined[0].first_seen == 7800L && joined[0].base == Some("c9"), "one row once its base key is said")
+  // Older clients stay one row an endpoint.
+  seen_test_assert(sd.of("w1", 7900L, "old", false).length() == 3, "older clients: one row an endpoint")
+}

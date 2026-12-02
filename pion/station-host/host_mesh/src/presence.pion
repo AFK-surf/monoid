@@ -9,6 +9,81 @@ import "mesh_door"
 // read from ever being applied to the next connection. Bytes cross threads as
 // a `String`, which carries them as they are (any byte, NUL and invalid UTF-8
 // included), never decoded.
+pub struct PlaneSaidBatch {
+  pub release : Bool
+  pub models : Option[Option[String]]
+}
+
+// Coalescing, strictly non-blocking wakeup latch from the single Plane thread to the catalog/release watcher.
+// Single `Mutex[String]` atomically encodes `(release, has_models, has_etag, wake_queued, etag)` in one lock
+// (Send-safe in Pion) paired with a 1-slot wakeup channel, so `notify_*` never blocks and never loses an ETag.
+pub struct PlaneSaidLatch {
+  state : Mutex[String]
+  wake : Channel[Bool]
+}
+
+fn encode_latch(rel : Bool, has_m : Bool, has_et : Bool, wq : Bool, etag : String) -> String {
+  (if rel { "1" } else { "0" }) +
+  (if has_m { "1" } else { "0" }) +
+  (if has_et { "1" } else { "0" }) +
+  (if wq { "1" } else { "0" }) +
+  etag
+}
+
+fn decode_latch(raw : String) -> (Bool, Bool, Bool, Bool, String) {
+  if raw.length() < 4 { return (false, false, false, false, "") }
+  (
+    raw.slice(0, 1) == "1",
+    raw.slice(1, 2) == "1",
+    raw.slice(2, 3) == "1",
+    raw.slice(3, 4) == "1",
+    if raw.length() > 4 { raw.slice(4, raw.length()) } else { "" },
+  )
+}
+
+pub fn PlaneSaidLatch::new() -> PlaneSaidLatch {
+  PlaneSaidLatch::{
+    state: Mutex::new("0000"),
+    wake: Channel::new(1),
+  }
+}
+
+pub fn PlaneSaidLatch::notify_release(self : PlaneSaidLatch) -> Unit {
+  let (_, has_m, has_et, wq, etag) = decode_latch(self.state.lock())
+  let should_ring = !wq
+  self.state.set(encode_latch(true, has_m, has_et, true, etag))
+  self.state.unlock()
+  if should_ring { let _ = self.wake.send(true) }
+}
+
+pub fn PlaneSaidLatch::notify_models(self : PlaneSaidLatch, etag : Option[String]) -> Unit {
+  let (rel, _, _, wq, _) = decode_latch(self.state.lock())
+  let should_ring = !wq
+  self.state.set(encode_latch(rel, true, etag.is_some(), true, etag.unwrap_or("")))
+  self.state.unlock()
+  if should_ring { let _ = self.wake.send(true) }
+}
+
+pub fn PlaneSaidLatch::take(self : PlaneSaidLatch) -> PlaneSaidBatch {
+  let (rel, has_m, has_et, wq, etag) = decode_latch(self.state.lock())
+  if wq {
+    let _ = self.wake.recv_timeout(0L)
+  }
+  self.state.set("0000")
+  self.state.unlock()
+  let models : Option[Option[String]] = if has_m {
+    if has_et && etag != "" { Some(Some(etag)) } else { Some(None) }
+  } else {
+    None
+  }
+  PlaneSaidBatch::{ release: rel, models: models }
+}
+
+pub fn PlaneSaidLatch::wait_timeout(self : PlaneSaidLatch, timeout_ms : Int64) -> PlaneSaidBatch {
+  let _ = self.wake.recv_timeout(timeout_ms)
+  self.take()
+}
+
 pub enum PlaneMessage {
   Completion(Int64,String,String,Option[String])
   List(Option[String],String,Reply)
@@ -19,6 +94,7 @@ pub enum PlaneMessage {
   Rosters(Reply)
   // Told `{changed: true}` each time the control plane's word on this station's workspaces may have changed.
   Watch(Reply)
+  WatchSaid(PlaneSaidLatch)
   Forward(String,Reply)
   Members(Channel[MemberNote],Int64)
   Told(Int64,Int,String,String)
@@ -29,6 +105,8 @@ pub enum PlaneMessage {
   Own(String)
   // The station stops: the endpoint closed, its peers told, before the shell that carries it goes; then `true`.
   Stop(Channel[Bool])
+  // Commit rig downgrade delta for comma-separated workspaces on the live CloudStore; carries rig_only_cleaned, replies Ok(rig_only).
+  CommitRigDue(String, Bool, Channel[Result[Bool, String]])
 }
 
 pub struct PlaneInbox {
@@ -57,6 +135,91 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
 }
 
 pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0)} }
+
+// Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
+// presence updates (revocations, memberships, locks) are never clobbered.
+pub fn PlaneInbox::commit_rig_due(self : PlaneInbox, due_ws : Array[String], rig_only_cleaned : Bool) -> Result[Bool, String] {
+  let reply : Channel[Result[Bool, String]] = Channel::new(1)
+  let msg = PlaneMessage::CommitRigDue(due_ws.join(","), rig_only_cleaned, reply)
+  if !self.input.send(move msg) { return Err("plane actor stopped") }
+  match reply.recv_timeout(10000L) {
+    Ok(Some(r)) => r
+    Ok(None) => Err("plane actor stopped")
+    Err(_) => Err("commit_rig_due timed out")
+  }
+}
+
+// Applies only the rig-mode delta for `due_ws` directly on `store` (after reloading any newer disk state)
+// and persists via `CloudStore::save_state()`, preserving all concurrent revocations/memberships.
+// Refuses to commit a whole-station `rig_only` yield if `!rig_only_cleaned` (concurrent membership removal
+// escalated mixed-mode into rig-only before full-station job cleanup ran).
+// Returns `Ok(rig_only)` when saved.
+pub fn commit_rig_due_in_store(store : station_cloud::CloudStore, due_ws : Array[String], rig_only_cleaned : Bool) -> Result[Bool, String] {
+  let _ = store.reload_state_if_changed()
+  let st = match store.state {
+    Some(s) => s
+    None => return Err("cloud state not loaded")
+  }
+  // Pre-check whether applying `due_ws` escalates to whole-station rig-only BEFORE mutating `st`.
+  let home_becomes_rig = st.rig.is_some() || (due_ws.contains(st.workspace) && st.rig_pending.contains(st.workspace))
+  let home_will_be_full = st.workspace != "" && !home_becomes_rig
+  let mut joined_will_have_full = false
+  for j in st.joined {
+    let j_becomes_rig = j.rig.is_some() || (due_ws.contains(j.workspace) && st.rig_pending.contains(j.workspace))
+    if j.workspace != "" && !j_becomes_rig {
+      joined_will_have_full = true
+      break
+    }
+  }
+  let becoming_rig_only = !home_will_be_full && !joined_will_have_full
+  if becoming_rig_only && !rig_only_cleaned {
+    return Err("rig downgrade escalated to rig_only before full-station cleanup")
+  }
+  let mut applied = false
+  for raw_ws in due_ws {
+    let ws = raw_ws.trim()
+    if ws == "" { continue }
+    match st.rig_pending.get(ws) {
+      Some(entry) => {
+        if ws == st.workspace {
+          st.rigs = []
+          st.rig = Some(entry.rig)
+          applied = true
+        } else {
+          let next_joined : Array[station_cloud::Joined] = []
+          for j in st.joined {
+            if j.workspace == ws {
+              next_joined.push(station_cloud::Joined::{ ..j, rigs: None, rig: Some(entry.rig) })
+              applied = true
+            } else {
+              next_joined.push(j)
+            }
+          }
+          st.joined = next_joined
+        }
+        let _ = st.rig_pending.remove(ws)
+      }
+      None => ()
+    }
+  }
+  let next_due : Array[String] = []
+  for d in st.rig_due {
+    if !due_ws.contains(d) { next_due.push(d) }
+  }
+  st.rig_due = next_due
+  if applied || st.rig_due.length() == 0 {
+    store.save_state()?
+  }
+  let home_is_full = st.workspace != "" && st.rig.is_none()
+  let mut joined_has_full = false
+  for j in st.joined {
+    if j.workspace != "" && j.rig.is_none() {
+      joined_has_full = true
+      break
+    }
+  }
+  Ok(!home_is_full && !joined_has_full)
+}
 
 // `station_list`'s row of station `name` (all of the workspace's when empty), told how it answered `describe`.
 pub fn PlaneInbox::list_to(self : PlaneInbox, ws : Option[String], name : String, to : Reply) -> Bool {
@@ -119,6 +282,12 @@ pub fn PlaneInbox::watch_rosters(self : PlaneInbox, to : Reply) -> Bool {
   self.input.send(move message)
 }
 
+// `to` is woken non-blockingly with coalesced Release / Models(etag) flags when the control plane pushes them.
+pub fn PlaneInbox::watch_said(self : PlaneInbox, to : PlaneSaidLatch) -> Bool {
+  let message=PlaneMessage::WatchSaid(to)
+  self.input.send(move message)
+}
+
 // peer_forward for a session (`{session, station, port}` opens, `{session, close}` closes, `{session}` lists,
 // `{session, archived: true}` closes the session's): the tool's text or view goes to `to`.
 pub fn PlaneInbox::forward_to(self : PlaneInbox, request : base_codec::Json, to : Reply) -> Bool {
@@ -160,6 +329,8 @@ struct Plane {
   said : Array[String]
   // Who is told the workspaces' rosters may have changed.
   watchers : Array[Reply]
+  // Who is told `release` / `models` frames pushed by the control plane (coalescing, non-blocking).
+  said_watchers : Array[PlaneSaidLatch]
 }
 
 fn Plane::rosters_changed(self : Plane) -> Unit {
@@ -258,6 +429,15 @@ fn Plane::completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int
       Ok(Closed(code,why)) => { self.disconnect(code,why,now,secs); return }
       Ok(Text(frame)) => {
         let applied=self.client.on_text_frame(frame,secs)
+        match applied.cloud_said {
+          Some(station_cloud::CloudSaid::Release) => {
+            for latch in self.said_watchers { latch.notify_release() }
+          }
+          Some(station_cloud::CloudSaid::Models(etag)) => {
+            for latch in self.said_watchers { latch.notify_models(etag) }
+          }
+          None => ()
+        }
         // (a revocation, a role or a membership the frame changed: members' doors as they are now)
         if frame!="pong" { self.members_changed(secs); self.rosters_changed() }
         for f in applied.outbound { self.queued.push(base_codec::json_stringify(f)) }
@@ -272,7 +452,7 @@ fn Plane::completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int
 
 pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
-  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),own:[],inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[]}
+  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),own:[],inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],said_watchers:[]}
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)
   p.front_start()
@@ -319,12 +499,20 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
       Ok(Some(Forward(request,to))) => p.forward(request,to,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
       Ok(Some(Roster(ws,to))) => to.tell(Ok(PeerAnswer::of(p.roster(ws,clock_now_ms(w)/1000L),None)))
       Ok(Some(Watch(to))) => p.watchers.push(to)
+      Ok(Some(WatchSaid(ch))) => p.said_watchers.push(ch)
       Ok(Some(Rosters(to))) => to.tell(Ok(PeerAnswer::of(p.rosters(clock_now_ms(w)/1000L),None)))
       Ok(Some(Members(queue,wake))) => p.members.sink = Some((queue,wake))
       Ok(Some(Told(token,status,kind,body))) => p.member_told(token,status,kind,body)
       Ok(Some(Streamed(token,status,kind,first))) => p.stream_open(token,status,kind,first)
       Ok(Some(More(token,text,end))) => p.stream_more(token,text,end)
       Ok(Some(Own(ports))) => { let all : Array[Int]=[]; for t in ports.split(",") { match base_codec::parse_int64_str(t) { Some(n) => all.push(n.to_int()); None => () } }; p.own=all }
+      Ok(Some(CommitRigDue(ws_csv, rig_only_cleaned, reply))) => {
+        let ws_list : Array[String] = []
+        for t in ws_csv.split(",") { if t.trim() != "" { ws_list.push(t.trim()) } }
+        let res = commit_rig_due_in_store(store, ws_list, rig_only_cleaned)
+        if res.is_ok() { p.members_changed(secs); p.rosters_changed() }
+        let _ = reply.send(res)
+      }
     }
   }
   for id in p.net.active.keys() { p.end_exchange(p.net.active[id],Err("station stopping")) }

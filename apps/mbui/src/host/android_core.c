@@ -44,22 +44,16 @@
 
 #define CORE_LOG(...) __android_log_print(ANDROID_LOG_INFO, "mbui", __VA_ARGS__)
 
-// The Java package of the classes it finds (the host's Host, the app's CoreHost, AdbCore, CoreProfile) and binds
-// (CoreHost's natives): mbui's dev.mbui, or invar's dev.invar for the pure-Pion UI (STILLFAIL_UI=pion,
-// scripts/android.sh: still.fail's Java built into invar's package, whose host classes it reaches package-private).
-#ifdef MB_CORE_JAVA_INVAR
-#define MB_CORE_CLASS(name) "dev/invar/" name
-#define MB_CORE_JNI(name) Java_dev_invar_CoreHost_##name
-#else
+// The app's classes it finds (CoreHost, AdbCore, CoreProfile) and binds (CoreHost's natives): still.fail's Java,
+// dev.mbui, whichever host it is built with (mbui's, or invar's for the pure-Pion UI: STILLFAIL_UI=pion).
 #define MB_CORE_CLASS(name) "dev/mbui/" name
 #define MB_CORE_JNI(name) Java_dev_mbui_CoreHost_##name
-#endif
 
 JavaVM *mb_android_vm(void);  // android_host.c
 
 static struct {
   int ready;
-  jclass host, core_host, string, adb_core;
+  jclass core_host, string, adb_core;
   jmethodID adb_says;
   jmethodID data_dir, asset, init, started, closing, string_init, secure_test, on_app, get_bytes, sync;
   jstring utf8_name;
@@ -399,10 +393,8 @@ static void init_shell_android(JNIEnv *env) {
 // The classes and methods, once, from the UI's thread (a thread of the app's, whose class loader finds dev.mbui.*).
 static int core_init(JNIEnv *env) {
   if (A.ready) return 1;
-  jclass host = (*env)->FindClass(env, MB_CORE_CLASS("Host"));
   jclass ch = (*env)->FindClass(env, MB_CORE_CLASS("CoreHost"));
-  if (cleared(env) || !host || !ch) return 0;
-  A.host = (*env)->NewGlobalRef(env, host);
+  if (cleared(env) || !ch) return 0;
   A.core_host = (*env)->NewGlobalRef(env, ch);
   init_shell_android(env);
   A.string = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "java/lang/String"));

@@ -72,7 +72,9 @@ export type QuotaWindow = {
   minutes?: number | null;
   scope?: string;
 };
-export type QuotaCredits = { hasCredits: boolean; unlimited: boolean; balance: string | null };
+/// `overage`: past its included allowance the provider bills further use to a budget the account turned on (Copilot's
+/// additional budget), so a used-up window does not stop it; the provider's own refusal does, as for credits.
+export type QuotaCredits = { hasCredits: boolean; unlimited: boolean; balance: string | null; overage?: boolean };
 
 /// How much of a profile's allowance is used, where the provider says.
 export type ProfileQuota = {

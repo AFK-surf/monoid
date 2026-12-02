@@ -315,3 +315,106 @@ test "a station's ⋯: one line, over what takes it away, never two, on the test
     }
   }
 }
+
+///|
+test "实验性功能 agyFileInput: outer link row opens workspace picker dialog with per-workspace and all-workspaces toggles; non-managers read-only" {
+  for win in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = win
+    let (t, _src) = exp_at("settings-experimental", w, h, platform~)
+    let at = "\{w}"
+    // Outer page keeps only the 3 per-device switches; agyFileInput is a link row showing status summary.
+    assert_eq(t.all(Switch).length(), 3, msg="\{at}: outer switches")
+    assert_true(t.find("Antigravity 消息走文件读取") is Some(_), msg="\{at}: row title")
+    assert_true(t.find("未开启") is Some(_), msg="\{at}: initially off")
+
+    // Tap the link row (or its value on narrow) to open the workspace picker dialog.
+    if w < 700.0 {
+      t.tap_text("未开启")
+    } else {
+      t.tap_text("Antigravity 消息走文件读取")
+    }
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("全部 workspace") is Some(_), msg="\{at}: dialog all row")
+    assert_true(t.find("按 workspace 选择") is Some(_), msg="\{at}: dialog section")
+    assert_true(t.find("星火工作室") is Some(_), msg="\{at}: ws1 row")
+    assert_true(t.find("个人") is Some(_), msg="\{at}: ws2 row")
+    let faults = t.audit().filter(fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.mbt:") })
+    assert_true(faults.is_empty(), msg="\{at} dialog audit: " + faults.join("\n"))
+
+    // Toggle ws1 on -> summary becomes 已开 1/2 个, 全部 workspace still Off.
+    t.click(Switch, label="星火工作室")
+    t.run_for(@ui.move_most_ms)
+    assert_eq(t.get(Switch, label="星火工作室").check, Some(On), msg="\{at}: ws1 on")
+    assert_eq(t.get(Switch, label="个人").check, Some(Off), msg="\{at}: ws2 still off")
+    assert_eq(t.get(Switch, label="全部 workspace").check, Some(Off), msg="\{at}: all still off")
+
+    // Toggle 全部 workspace on -> both ws1 and ws2 become On.
+    t.click(Switch, label="全部 workspace")
+    t.run_for(@ui.move_most_ms)
+    assert_eq(t.get(Switch, label="星火工作室").check, Some(On), msg="\{at}: all->ws1 on")
+    assert_eq(t.get(Switch, label="个人").check, Some(On), msg="\{at}: all->ws2 on")
+    assert_eq(t.get(Switch, label="全部 workspace").check, Some(On), msg="\{at}: all on")
+
+    // Toggle 全部 workspace off -> both become Off again.
+    t.click(Switch, label="全部 workspace")
+    t.run_for(@ui.move_most_ms)
+    assert_eq(t.get(Switch, label="星火工作室").check, Some(Off), msg="\{at}: all->ws1 off")
+    assert_eq(t.get(Switch, label="个人").check, Some(Off), msg="\{at}: all->ws2 off")
+    assert_eq(t.get(Switch, label="全部 workspace").check, Some(Off), msg="\{at}: all off")
+  }
+
+  // Settings search finds Antigravity file input and routes to Experimental.
+  let ts = settings_search_tester(390.0, 2)
+  ts.tap_text("搜索设置")
+  ts.type_text("Antigravity")
+  ts.run_for(@ui.move_most_ms)
+  assert_true(ts.find("Antigravity 消息走文件读取") is Some(_), msg="search hit")
+  ts.tap_text("Antigravity 消息走文件读取")
+  ts.run_for(@ui.move_most_ms)
+  assert_true(app.nav.top() == Setting(@settings.Route::Experimental), msg="search opens Experimental")
+}
+
+///|
+test "实验性功能 agyFileInput: non-manager workspace row is read-only disabled and sends no call" {
+  new_run()
+  let base = fixture("settings-experimental")
+  let calls : Array[(String, Json)] = []
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      let snap = base.topic(name, params).get().snapshot()
+      if name == "workspace" {
+        match snap.value {
+          Some(Object(m)) => {
+            let next : Map[String, Json] = Map([])
+            for k, v in m {
+              next[k] = v
+            }
+            next["role"] = Json::string("member")
+            { ..snap, value: Some(Json::object(next)) }
+          }
+          _ => snap
+        }
+      } else {
+        snap
+      }
+    },
+    call: fn(name, params, done) {
+      calls.push((name, params))
+      (base.call)(name, params, done)
+    },
+  }
+  open_fixture_over("settings-experimental", src)
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  t.run_for(@ui.move_most_ms)
+  t.tap_text("未开启")
+  t.run_for(@ui.move_most_ms)
+  let all_sw = t.get(Switch, label="全部 workspace")
+  let ws1_sw = t.get(Switch, label="星火工作室")
+  assert_true(all_sw.disabled, msg="all disabled for member")
+  assert_true(ws1_sw.disabled, msg="ws1 disabled for member")
+  assert_true(t.find("仅管理员可修改") is Some(_), msg="readOnly note shown")
+  t.click(Switch, label="星火工作室")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(calls.filter(fn(c) { c.0 == "workspaceSettings.set" }).length(), 0, msg="no set call for member")
+}

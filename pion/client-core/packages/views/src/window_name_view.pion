@@ -133,3 +133,99 @@ pub fn window_name_for(w : base_codec::Json, lang : String) -> String {
     name
   }
 }
+
+/// A quota window marked by its length (5H, W, M, 3D), and where it goes among the others (`format.ts` `windowMark`):
+/// one that is a single model's (每周 · Fable) marked by the model, after the account's of its length.
+pub fn window_mark(label : String) -> (String, Int) {
+  let of = label.index_of(" · ")
+  if of >= 0 && label.slice(of + " · ".length(), label.length()).trim().length() > 0 {
+    let (_, order) = window_mark(label.slice(0, of))
+    return (label.slice(of + " · ".length(), label.length()).trim(), order)
+  }
+  if label.starts_with("Monthly") || label.starts_with("每月") { // non-ui: the station's Chinese label matched
+    return ("M", 3)
+  }
+  if label.starts_with("Weekly") || label.starts_with("每周") { // non-ui: the station's Chinese label matched
+    return ("W", 2)
+  }
+  let lead = fn(unit : String) -> Option[String] {
+    let at = label.index_of(unit)
+    if at <= 0 {
+      return None
+    }
+    let n = label.slice(0, at)
+    for i in 0..<n.length() {
+      if !fv_is_digit(s_code(n, i)) {
+        return None
+      }
+    }
+    Some(n)
+  }
+  let h = match lead(" 小时") { // non-ui: the station's Chinese label matched
+    Some(n) => Some(n)
+    None => lead(" hour")
+  }
+  match h {
+    Some(n) => return (n + "H", 0)
+    None => ()
+  }
+  let d = match lead(" 天") { // non-ui: the station's Chinese label matched
+    Some(n) => Some(n)
+    None => lead(" day")
+  }
+  match d {
+    Some(n) => (n + "D", 1)
+    None => (label, 1)
+  }
+}
+
+/// A window's mark by what its station says it is (`format.ts` `windowBase`'s `mark`); `None` where it did not say.
+fn fv_window_base_mark(w : base_codec::Json, lang : String) -> Option[(String, Int)] {
+  let kind = match base_codec::json_get(w, "kind") {
+    Some(base_codec::Json::Str(k)) => k
+    _ => return None
+  }
+  match kind {
+    "rolling" => {
+      let minutes = match base_codec::json_get(w, "minutes") {
+        Some(base_codec::Json::Num(m, _)) => if m > 0.0 && m - m == 0.0 { m } else { return None }
+        _ => return None
+      }
+      if minutes <= 360.0 {
+        Some((round_half_away(minutes / 60.0).to_string() + "H", 0))
+      } else {
+        Some((round_half_away(minutes / 60.0 / 24.0).to_string() + "D", 1))
+      }
+    }
+    "weekly" => Some(("W", 2))
+    "monthly" => Some(("M", 3))
+    "trial" => Some((i18n::tr(lang, "core-logic.format.window.trial"), 1))
+    "bonus" => Some((i18n::tr(lang, "core-logic.format.window.bonus"), 1))
+    "premium" => Some((i18n::tr(lang, "core-logic.format.window.premium"), 1))
+    "limit" => Some((i18n::tr(lang, "core-logic.format.window.limit"), 1))
+    _ => None
+  }
+}
+
+/// A window's mark and where it goes among the others (`format.ts` `windowMarkFor`): of what its station says it is
+/// and whose (one of a group marked by the group, after the account's of its length), else of its label alone.
+pub fn window_mark_for(w : base_codec::Json, lang : String) -> (String, Int) {
+  let label = match base_codec::json_get(w, "label") {
+    Some(base_codec::Json::Str(l)) => l
+    _ => ""
+  }
+  match fv_window_base_mark(w, lang) {
+    None => window_mark(label)
+    Some((mark, order)) => {
+      let group = match base_codec::json_get(w, "group") {
+        Some(base_codec::Json::Str(g)) => g.trim()
+        _ => ""
+      }
+      if group.length() > 0 {
+        (group, order)
+      } else {
+        (mark, order)
+      }
+    }
+  }
+}

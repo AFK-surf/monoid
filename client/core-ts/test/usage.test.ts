@@ -379,15 +379,33 @@ test("a_day_picked_the_lists_parts_and_each_allowance_beside_what_it_spent", () 
   ];
   const sources: Source[] = [{ address: "ws/st", name: "studio", online: true, value: ok(station(rows)) }];
   const me = { id: "a@x", email: "a@x" };
-  // a day picked: the days' bars all of them, the rest of that day alone, against nothing
+  // a day picked: the days' bars all of them, the rest of that day alone, against nothing, no daily-average subtitle on calls
   const day = usageView(sources, 7, NOW, 480, me, [], { day: "2026-10-01" });
-  assert.deepEqual([day.day, day.period, day.tiles[0].value, day.tiles[0].change, day.daily[6].cost], ["2026-10-01", "10/1", "$2.50", null, 3]);
+  assert.deepEqual([day.day, day.period, day.tiles[0].value, day.tiles[0].change, day.tiles[1].sub, day.daily[6].cost], ["2026-10-01", "10/1", "$2.50", null, null, 3]);
+  // picked day's series only sums that day, not the whole period
+  const dayByPeople = usageView(
+    [{ address: "ws/st", name: "studio", online: true, value: ok(station([...rows, row("2026-10-01", "a@x", 7, "cc", "claude-opus-5-5", 1, 1.0)])) }],
+    7,
+    NOW,
+    480,
+    me,
+    [],
+    { day: "2026-10-01", split: "people" },
+  );
+  assert.deepEqual(dayByPeople.series.map((s: J) => [s.key, s.costText]), [["b@x", "$2.50"], ["a@x", "$1.00"]]);
   assert.equal(usageView(sources, 7, NOW, 480, me, [], { day: "2025-01-01" }).day, null);
+  // what goes out keeps each day's per-series cost text aligned with `series` (including 其他 and $0)
+  const five = usageView([{ address: "ws/st", name: "studio", online: true, value: ok(station([...rows, row("2026-09-29", "e@x", 8, "kimi", "gpt-6", 1, 0.125), row("2026-10-01", "f@x", 8, "kimi", "gpt-6", 1, 0.05)])) }], 7, NOW, 480, me, []);
+  const fiveShaped = conform("UsageView", five) as J;
+  assert.ok("ok" in fiveShaped, JSON.stringify(fiveShaped));
+  assert.deepEqual(fiveShaped.ok.series.map((s: J) => s.key), ["a@x", "b@x", "c@x", "d@x", ""]);
+  assert.deepEqual(fiveShaped.ok.daily[5].partsText, ["$0", "$2.50", "$0", "$0", "$0.05"]);
+  assert.deepEqual(fiveShaped.ok.daily[6].partsText, ["$3.00", "$0", "$0", "$0", "$0"]);
   // a list's first three and the rest
   const v = usageView(sources, 7, NOW, 480, me, []);
   assert.deepEqual(v.lists[0].parts.map((p: J) => [p.key, p.title, p.costText]), [["a@x", "你", "$3.00"], ["b@x", "b@x", "$2.50"], ["c@x", "未知用户", "$0.25"], ["d@x", "未知用户", "$0.13"]]);
-  const five = usageView([{ address: "ws/st", name: "studio", online: true, value: ok(station([...rows, row("2026-09-29", "e@x", 8, "kimi", "gpt-6", 1, 0.125)])) }], 7, NOW, 480, me, []);
-  assert.deepEqual(five.lists[0].parts.map((p: J) => [p.key, p.title, p.costText]), [["a@x", "你", "$3.00"], ["b@x", "b@x", "$2.50"], ["c@x", "未知用户", "$0.25"], ["", "其他", "$0.25"]]);
+  const fiveOrig = usageView([{ address: "ws/st", name: "studio", online: true, value: ok(station([...rows, row("2026-09-29", "e@x", 8, "kimi", "gpt-6", 1, 0.125)])) }], 7, NOW, 480, me, []);
+  assert.deepEqual(fiveOrig.lists[0].parts.map((p: J) => [p.key, p.title, p.costText]), [["a@x", "你", "$3.00"], ["b@x", "b@x", "$2.50"], ["c@x", "未知用户", "$0.25"], ["", "其他", "$0.25"]]);
   // a subscription with an allowance, what its copies spent beside it; one without, none
   const quota = { state: "ok", windows: [{ label: "5h", usedPercent: 40, mark: "5H", left: 60, level: "ok", checkedAt: 0 }], checkedAt: 0 };
   const accounts = [

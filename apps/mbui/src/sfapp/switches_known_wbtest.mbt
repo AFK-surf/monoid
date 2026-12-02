@@ -23,7 +23,6 @@ let switches_known : Map[String, Int] = Map([
     ("大屏 search-jobs: opener 「筛选会话：全部」 › 「我参与的」", 2),
     ("大屏 search-results: opener 「筛选会话：全部」 › 「我参与的」", 2),
     ("大屏 search: opener 「筛选会话：全部」 › 「我参与的」", 2),
-    ("大屏 settings-profile-login-failed: opener 「筛选会话：全部」 › 「我参与的」", 2),
     // (the rest, each its own)
     ("中屏 newchat-preset-new-browse-repos: opener 「选择文件夹所在的 station: Willow」 › 「Maple」", 2),
     ("中屏 player-ended: toggle 「下一个」", 2),

@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
-import { AGY_SKILL_BUDGET, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure } from "../src/agents/agy.ts";
+import { AGY_SKILL_BUDGET, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure } from "../src/agents/agy.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
 import { ACP_STALL_MS } from "../src/agents/acp.ts";
 import { STOP_GRACE_MS } from "../src/agents/own-process.ts";
@@ -148,6 +149,87 @@ test("a conversation the station kept but its CLI does not is not taken up: fail
   await resumed.prompt("again");
   await until(() => ended(events).length === 1);
   await resumed.dispose();
+});
+
+// A protobuf message of `[field, value]`: a string or a message (an array) length-delimited, a number a varint.
+type Proto = [number, string | number | Proto][];
+const varint = (n: number): number[] => {
+  const out: number[] = [];
+  do {
+    let x = n % 128;
+    n = Math.floor(n / 128);
+    if (n > 0) x |= 0x80;
+    out.push(x);
+  } while (n > 0);
+  return out;
+};
+const proto = (fields: Proto): Buffer =>
+  Buffer.concat(fields.map(([f, v]) => {
+    if (typeof v === "number") return Buffer.from([...varint(f * 8), ...varint(v)]);
+    const b = typeof v === "string" ? Buffer.from(v) : proto(v);
+    return Buffer.concat([Buffer.from([...varint(f * 8 + 2), ...varint(b.length)]), b]);
+  }));
+// What agy 1.5.22 keeps of a conversation's workspace (trajectory_metadata_blob, FB-109), and beside it what must stay.
+const OLD_ROOM = "/Users/alice/.stillfail/sessions/chat/c-0123456789/workspace";
+const kept = (room: string): Proto => [
+  [1, [[1, `file://${room}`], [2, 3]]],
+  [3, "a1b2c3"],
+  [5, `Command output:\n${room}\nhere.txt`],
+  [7, `file://${room}`],
+  [8, [[1, `file://${room}/src/main.ts`], [4, 42]]],
+];
+
+test("a conversation's kept workspace said under another (FB-109): every field that is the old URI or a path under it, in messages at any depth with their lengths written again; text that only mentions it, and all else, stays", () => {
+  const room = "/Users/bob/.stillfail/sessions/chat/c-0123456789/workspace";
+  assert.deepEqual(agyRebased(proto(kept(OLD_ROOM)), `file://${OLD_ROOM}`, `file://${room}`), proto([
+    [1, [[1, `file://${room}`], [2, 3]]],
+    [3, "a1b2c3"],
+    [5, `Command output:\n${OLD_ROOM}\nhere.txt`],
+    [7, `file://${room}`],
+    [8, [[1, `file://${room}/src/main.ts`], [4, 42]]],
+  ]));
+  // (a longer name than 127 bytes: its length's varint grows a byte, the message holding it too)
+  const long = `/Users/bob/${"deep/".repeat(40)}workspace`;
+  const rebased = agyRebased(proto(kept(OLD_ROOM)), `file://${OLD_ROOM}`, `file://${long}`);
+  assert.deepEqual(rebased, proto(kept(long).map(([f, v]) => (f === 5 ? [f, `Command output:\n${OLD_ROOM}\nhere.txt`] : [f, v])) as Proto));
+  assert.equal(agyRebased(proto(kept(OLD_ROOM)), `file://${OLD_ROOM}-other`, `file://${room}`), null, "none is: nothing said");
+  assert.equal(agyRebased(proto([[7, `file://${OLD_ROOM}2`]]), `file://${OLD_ROOM}`, `file://${room}`), null, "a sibling directory of the same prefix is not under it");
+});
+
+test("a conversation moved here from a station whose data directory is another (FB-109) is opened with the workspace it keeps said as its chat's working directory here, so its run_command runs there; one already there is not written", async () => {
+  const { options, events, driver, dump } = setup();
+  const session = await driver.open(options, (e) => events.push(e));
+  await session.prompt("hello");
+  await until(() => ended(events).length === 1);
+  const id = session.id();
+  await session.dispose();
+  // Its CLI's database as it came from the other station: its workspace under alice's home there.
+  const file = join(agyConversations(options.profile.home), `${id}.db`);
+  rmSync(file);
+  const made = new DatabaseSync(file);
+  made.exec("CREATE TABLE trajectory_metadata_blob (id text DEFAULT 'main', data blob, PRIMARY KEY (id)); CREATE TABLE steps (idx integer PRIMARY KEY, step_payload blob)");
+  made.prepare("INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)").run(proto(kept(OLD_ROOM)));
+  made.prepare("INSERT INTO steps (idx, step_payload) VALUES (0, ?)").run(proto([[19, [[12, `file://${OLD_ROOM}`]]]]));
+  made.close();
+  const room = mkdtempSync(join(data, "moved-room-"));
+  const read = () => {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      return [Buffer.from((db.prepare("SELECT data FROM trajectory_metadata_blob").get() as { data: Uint8Array }).data), Buffer.from((db.prepare("SELECT step_payload FROM steps").get() as { step_payload: Uint8Array }).step_payload)];
+    } finally {
+      db.close();
+    }
+  };
+  const resumed = await driver.open({ ...options, cwd: room, resume: id }, (e) => events.push(e));
+  const here = pathToFileURL(room).href.slice("file://".length);
+  const [meta, step] = read();
+  assert.deepEqual(meta, proto(kept(here).map(([f, v]) => (f === 5 ? [f, `Command output:\n${OLD_ROOM}\nhere.txt`] : [f, v])) as Proto));
+  assert.deepEqual(step, proto([[19, [[12, `file://${OLD_ROOM}`]]]]), "what it did then, as it was");
+  assert.equal(rpc(dump).filter((m) => m.method === "session/load").at(-1).params.cwd, room);
+  await resumed.dispose();
+  // Opened again in the same place: already said so, nothing written.
+  assert.equal(await agyRebase(options.profile.home, id, room), false);
+  assert.deepEqual(read()[0], meta);
 });
 
 test("a conversation that went from one profile to another and back (P1, P2, P1): the home that wrote it last is brought in whole, what P1 kept of it before gone, its old -wal and -shm too; one P1 wrote last stays as it is", async () => {

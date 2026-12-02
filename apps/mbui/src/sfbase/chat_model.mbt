@@ -902,6 +902,10 @@ pub(all) struct Agent {
   badge : String
   /// running while its turn runs
   status : String
+  /// the session's status words (e.g. 排队中), as the core localized them
+  status_text : String
+  /// paused at its account's concurrency cap (status queued, lastTurn detail other: session_cap)
+  cap_queued : Bool
   since : Double?
   wait : (Double, Double?, String)?
   /// seen starting while the chat shows: its activity comes in
@@ -917,6 +921,8 @@ pub(all) struct Agent {
 pub fn agent_of(a : Json) -> Agent {
   let s = Some(a)
   let session = field(s, "session")
+  let status = text(s, "status")
+  let last_turn = field(session, "lastTurn")
   {
     key: text(session, "key"),
     runtime: text(session, "runtime"),
@@ -927,15 +933,17 @@ pub fn agent_of(a : Json) -> Agent {
     effort: text(session, "effort"),
     fast_text: text(s, "fastText"),
     badge: text(s, "badge"),
-    status: text(s, "status"),
+    status,
+    status_text: text(session, "statusText"),
+    cap_queued: status == "queued" && text(last_turn, "detail") == "other: session_cap",
     since: opt_number(s, "since"),
     wait: match field(s, "wait") {
       Some(Object(_)) as w => Some((number(w, "since"), opt_number(w, "seconds"), text(w, "text")))
       _ => None
     },
     started: flag(s, "started"),
-    last_turn: text(field(session, "lastTurn"), "id"),
-    about: opt_number(field(field(session, "lastTurn"), "about"), "seq"),
+    last_turn: text(last_turn, "id"),
+    about: opt_number(field(last_turn, "about"), "seq"),
   }
 }
 

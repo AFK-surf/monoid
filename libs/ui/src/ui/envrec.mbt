@@ -12,7 +12,10 @@
 //       layer (stream.mbt; 2 one that shows it as sRGB; a tape without it: not), H.265 decoded ("h265":1, said only then), AV1 decoded ("av1":1, said only then), more contrast asked
 //       ("contrast":1, said only then), the soft
 //       keyboard's height (points; each step of its motion a line), the system saying a copy itself (device.mbt), the
-//       system's size of words (font_scale; said only when not 1, a line without it: 1)
+//       system's size of words (font_scale; said only when not 1, a line without it: 1), who spaces Chinese and
+//       Japanese words ("spaced": @hostapi.words_spaced's 0 mbui, 1 the host's shaper; said only when someone does, a
+//       line without it: nobody, a Tester's own): what sets where a line may end on a mark's empty half (text.mbt's
+//       trail), so a run's words wrap again where they wrapped
 
 ///|
 /// The settings last kept on the tape ("" none yet).
@@ -57,6 +60,10 @@ fn env_at_frame() -> Unit {
   let fs = font_scale()
   if fs != 1.0 {
     m["font"] = Json::number(fs)
+  }
+  let spaced = spaced_now()
+  if spaced != @hostapi.words_spaced_none {
+    m["spaced"] = Json::number(spaced.to_double())
   }
   let line = "ENV " + Json::object(m).stringify()
   if line != env_kept.val {
@@ -173,6 +180,14 @@ fn replay_env(f : FakeHost, line : String) -> Unit {
   f.font_scale = match m.get("font") {
     Some(Number(d, ..)) if d > 0.0 => d
     _ => 1.0
+  }
+  // (who spaces words, as the run's host did: a line without it, a Tester's own; asked again as words are next shaped)
+  match m.get("spaced") {
+    Some(Number(d, ..)) if d.to_int() != f.words_spaced => {
+      f.words_spaced = d.to_int()
+      spaced_said.val = None
+    }
+    _ => ()
   }
   f.wants = true
 }
