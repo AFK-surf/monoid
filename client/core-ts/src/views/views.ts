@@ -6371,8 +6371,11 @@ export function stationDiagView(input: {
   const relaysTotal = relays.length;
   const relaysUp = relays.filter((r) => r.connected).length;
   const attempts = peerDiag?.attempts ?? [];
-  const allOntoFailed = attempts.length > 0 && attempts.every((a) => a.outcome !== "ok" && a.stage === "onto");
-  const relaysUnreachable = cause !== "network" && ((relaysTotal > 0 && relaysUp === 0) || allOntoFailed);
+  const nonInterrupted = attempts.filter((a) => a.outcome !== "interrupted");
+  const allOntoFailed = nonInterrupted.length > 0 && nonInterrupted.every((a) => a.outcome !== "ok" && a.stage === "onto");
+  const relaysUnreachable =
+    (cause === "unreached" || cause === "station") &&
+    ((relaysTotal > 0 && relaysUp === 0) || (relaysUp === 0 && allOntoFailed));
   const hop1Down = cause === "network" || relaysUnreachable;
   const relayNodeText =
     cause === "network"
@@ -6438,7 +6441,7 @@ export function stationDiagView(input: {
   const lines: string[] = [
     `Station: ${name} (${id})${version ? ` v${version}` : ""}`,
     `Cause: ${cause} — ${summary}`,
-    `Chain: This device --[${hop1.status}]--> ${relayNodeText} --[${hop2.status}]--> ${name} (${hopsSummary})`,
+    `Chain: This device --[${hop1.status}: ${hop1.label}]--> ${relayNodeText} --[${hop2.status}: ${hop2.label}]--> ${name} (${hopsSummary})`,
     `Cloud: ${cloudStatus}`,
   ];
   if (lastOnlineText !== null) lines.push(`Last online: ${lastOnlineText}`);

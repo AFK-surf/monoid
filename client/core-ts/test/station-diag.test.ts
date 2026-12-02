@@ -10,6 +10,7 @@ import { FakeHost } from "../src/testing.ts";
 import { Tracer } from "../src/trace.ts";
 import { stationDiagView, stationProblems } from "../src/views/views.ts";
 import { Wakes } from "../src/wake.ts";
+import { Station } from "./mesh-station.ts";
 import { SimNet, SimTime } from "./sim-iroh.ts";
 
 holdLanguage();
@@ -114,7 +115,7 @@ test("stationDiagView formats unreached, network, station, lock, updating, error
   assert.equal(unreached.ways[2]!.name, "东京中继");
   assert.match(unreached.copyText, /Station: Willow \(st1\) v0\.1\.1288/);
   assert.match(unreached.copyText, /Cause: unreached/);
-  assert.match(unreached.copyText, /Chain: This device --\[ok\]--> 中继 1\/2 --\[error\]--> Willow/);
+  assert.match(unreached.copyText, /Chain: This device --\[ok: 已连上\]--> 中继 1\/2 --\[error: 无法连接\]--> Willow/);
   assert.match(unreached.copyText, /Routes:/);
   assert.ok(new TextEncoder().encode(JSON.stringify(unreached)).length < 2048);
 
@@ -222,6 +223,146 @@ test("stationDiagView formats unreached, network, station, lock, updating, error
     assert.equal(d.cause, expected);
     assert.equal(d.hops[0]!.status, "ok");
     assert.equal(d.hops[1]!.status, hop2Status);
+  }
+
+  // P1-1: onto failures while relays are up must NOT blame hop 1
+  const ontoWithRelaysUp = stationDiagView({
+    station: "ws1/st1",
+    id: "st1",
+    name: "Willow",
+    version: null,
+    lastSeenSec: null,
+    link: { state: "offline", cause: "unreached", message: null },
+    linkDiag: null,
+    peerDiag: {
+      at: now - 5_000,
+      relays: [
+        { url: "https://relay-tyo.still.fail", connected: true },
+        { url: "https://relay-sin.still.fail", connected: false },
+      ],
+      lan: [],
+      tailnet: [],
+      attempts: [
+        { via: "relay:relay-sin.still.fail", outcome: "error", stage: "onto", totalMs: 500, error: "early establish" },
+      ],
+    },
+    net: null,
+    cloudDown: false,
+    clock,
+    relayName,
+  });
+  assert.equal(ontoWithRelaysUp.hops[0]!.status, "ok");
+  assert.equal(ontoWithRelaysUp.hops[1]!.status, "error");
+  assert.doesNotMatch(ontoWithRelaysUp.hopsSummary, /本机无法连接中继/);
+
+  // P1-1: interrupted onto attempts alone with no relay status must NOT blame hop 1
+  const interruptedOnto = stationDiagView({
+    station: "ws1/st1",
+    id: "st1",
+    name: "Willow",
+    version: null,
+    lastSeenSec: null,
+    link: { state: "offline", cause: "unreached", message: null },
+    linkDiag: null,
+    peerDiag: {
+      at: now - 5_000,
+      relays: [],
+      lan: [],
+      tailnet: [],
+      attempts: [{ via: "relay:relay-tyo.still.fail", outcome: "interrupted", stage: "onto", totalMs: 120 }],
+    },
+    net: null,
+    cloudDown: false,
+    clock,
+    relayName,
+  });
+  assert.equal(interruptedOnto.hops[0]!.status, "ok");
+  assert.equal(interruptedOnto.hops[1]!.status, "error");
+
+  // P1-1: non-unreached/station causes reached directly (lock, error, silent, updating) must NOT blame hop 1 even when relays are down
+  for (const [link, expected, hop2Status] of [
+    [{ state: "offline", cause: "lock", message: "等待批准" }, "lock", "warn"],
+    [{ state: "error", message: "426" }, "error", "warn"],
+    [{ state: "online" }, "silent", "error"],
+    [{ state: "offline", cause: "updating" }, "updating", "wait"],
+  ] as const) {
+    const d = stationDiagView({
+      station: "ws1/st1",
+      id: "st1",
+      name: "Willow",
+      version: null,
+      lastSeenSec: null,
+      link,
+      linkDiag: null,
+      peerDiag: {
+        at: now - 5_000,
+        relays: [{ url: "https://relay-tyo.still.fail", connected: false }],
+        lan: ["192.168.1.24:41901"],
+        tailnet: [],
+        attempts: [{ via: "relay:relay-tyo.still.fail", outcome: "error", stage: "onto", totalMs: 500 }],
+      },
+      net: null,
+      cloudDown: false,
+      clock,
+      relayName,
+    });
+    assert.equal(d.cause, expected);
+    assert.equal(d.hops[0]!.status, "ok");
+    assert.equal(d.hops[1]!.status, hop2Status);
+  }
+});
+
+test("Mesh.diag does not let a lagging attempt from a succeeded round re-insert a stale ok", async () => {
+  const time = new SimTime();
+  const net = new SimNet(time.clock, 7);
+  const host = new FakeHost(time);
+  const wakes = new Wakes();
+  const runner = new Runner(time.clock);
+  try {
+    const fastRelay = net.relay("https://relay-fast.still.fail/", { device: { ms: 10 }, station: { ms: 10 } });
+    const slowRelay = net.relay("https://relay-slow.still.fail/", { device: { ms: 1_500 }, station: { ms: 1_500 } });
+    const world = net.world();
+    const station = await time.settle(Station.on(fastRelay, [slowRelay], world));
+    const addr = station.id();
+    const mesh = await time.settle(
+      runner.run(
+        Mesh.make(
+          {
+            host,
+            runner,
+            tracer: new Tracer(host, runner, 1),
+            iroh: net.iroh(),
+            wakes,
+            ...STATION_MESH,
+          },
+          [fastRelay, slowRelay],
+        ),
+      ),
+    );
+    const creds: CredentialSource = () => Effect.succeed({ credential: "tok-1", also: null });
+
+    // Round 1 succeeds quickly over fastRelay while slowRelay's pinned attempt is still in flight.
+    const link1 = await time.settle(runner.run(mesh.link(addr, creds)), 200);
+    assert.ok(mesh.diag(addr).attempts.some((a) => a.outcome === "ok"));
+
+    // Drop the station and close link1, then start Round 2 before slowRelay's Round-1 attempt finishes.
+    await time.settle(station.close(), 50);
+    link1.close();
+    await time.pass(50);
+    const round2Promise = runner.run(Effect.result(mesh.link(addr, creds)));
+    // Advance past slowRelay's latency while Round 2 is still dialing (< CONNECT_TIMEOUT_MS).
+    await time.pass(5_000);
+    const midRound2 = mesh.diag(addr);
+    assert.equal(
+      midRound2.attempts.some((a) => a.outcome === "ok"),
+      false,
+      "lagging attempt from succeeded round must not re-insert stale ok",
+    );
+
+    await time.settle(round2Promise, CONNECT_TIMEOUT_MS + 10_000);
+    await time.settle(runner.run(mesh.close()));
+  } finally {
+    runner.shutdown();
   }
 });
 

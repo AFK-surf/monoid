@@ -949,27 +949,6 @@ fn station_diag_node(
         @sf.group_node(sec, fn(g) {
           g.show(fn() { diag() is Some(Object(_)) }, fn(s) {
             @sf.block_node(s, fn(k) {
-              k.show(fn() { items(diag(), "hops").length() >= 2 }, fn(ch) {
-                diag_chain_node(ch, diag, station_name)
-              })
-              k.show(
-                fn() {
-                  items(diag(), "hops").length() >= 2 &&
-                  (text(diag(), "detail") != "" || text(diag(), "retryText") != "" || items(diag(), "ways").length() > 0)
-                },
-                fn(sep) {
-                  @sf.style_node(sep, fn() { st_diag_chain_sep })
-                },
-              )
-              k.show(fn() { text(diag(), "detail") != "" || text(diag(), "retryText") != "" }, fn(h) {
-                @sf.style_node(h, fn() { st_diag_head })
-                h.show(fn() { text(diag(), "detail") != "" }, fn(w) {
-                  @sf.words_node(w, fn() { text(diag(), "detail") }, fn() { st_diag_summary }) |> ignore
-                })
-                h.show(fn() { text(diag(), "retryText") != "" }, fn(w) {
-                  @sf.words_node(w, fn() { text(diag(), "retryText") }, fn() { st_problem }) |> ignore
-                })
-              })
               let meta_rows = fn() {
                 let out : Array[(String, String)] = []
                 let cloud = text(diag(), "cloudStatus")
@@ -986,6 +965,30 @@ fn station_diag_node(
                 }
                 out
               }
+              k.show(fn() { items(diag(), "hops").length() >= 2 }, fn(ch) {
+                diag_chain_node(ch, diag, station_name)
+              })
+              k.show(
+                fn() {
+                  items(diag(), "hops").length() >= 2 &&
+                  (text(diag(), "detail") != "" ||
+                  text(diag(), "retryText") != "" ||
+                  meta_rows().length() > 0 ||
+                  items(diag(), "ways").length() > 0)
+                },
+                fn(sep) {
+                  @sf.style_node(sep, fn() { st_diag_chain_sep })
+                },
+              )
+              k.show(fn() { text(diag(), "detail") != "" || text(diag(), "retryText") != "" }, fn(h) {
+                @sf.style_node(h, fn() { st_diag_head })
+                h.show(fn() { text(diag(), "detail") != "" }, fn(w) {
+                  @sf.words_node(w, fn() { text(diag(), "detail") }, fn() { st_diag_summary }) |> ignore
+                })
+                h.show(fn() { text(diag(), "retryText") != "" }, fn(w) {
+                  @sf.words_node(w, fn() { text(diag(), "retryText") }, fn() { st_problem }) |> ignore
+                })
+              })
               k.show(fn() { meta_rows().length() > 0 }, fn(m) { diag_meta_node(m, meta_rows) })
               k.show(fn() { items(diag(), "ways").length() > 0 }, fn(w) {
                 diag_ways_node(

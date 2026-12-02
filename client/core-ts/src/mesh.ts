@@ -3335,13 +3335,16 @@ export class Mesh {
       if (control?.cancelled) return Effect.fail(unreached({ message: "dial cancelled" }));
       this.#exploredAt.set(addr, this.now());
       // Keep the previous failed round visible while a retry is in flight so offline diagnostics do not flash back to
-      // the local-relay fallback on every retry; drop a previous succeeded round so a fresh outage does not show "ok".
-      const prevDiag = this.#diags.get(addr);
-      if (prevDiag !== undefined && prevDiag.attempts.some((a) => a.outcome === "ok")) this.#diags.delete(addr);
+      // the local-relay fallback on every retry; replace a previous succeeded round with the new empty round (keeping
+      // the newer `seq` watermark) so a fresh outage does not show "ok" and lagging attempts from that old round cannot
+      // re-insert it.
       const round = { seq: ++this.#diagSeq, at: this.now(), attempts: [] as DialAttempt[] };
+      const prevDiag = this.#diags.get(addr);
+      if (prevDiag !== undefined && prevDiag.attempts.some((a) => a.outcome === "ok")) this.#diags.set(addr, round);
       const onDone = (attempt: DialAttempt) => {
         const cur = this.#diags.get(addr);
         if (cur === undefined || cur.seq < round.seq) this.#diags.set(addr, round);
+        else if (cur.seq > round.seq) return;
         if (round.attempts.length < 12) round.attempts.push(attempt);
       };
       // On the main endpoint, one connection: a path through every relay the station is on (the endpoint is home on
