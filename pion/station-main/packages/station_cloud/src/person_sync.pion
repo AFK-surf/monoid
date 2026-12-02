@@ -703,8 +703,21 @@ pub fn handle_person_lock_frame(
   if took.kept.entries.length() == 0 {
     return empty_person_lock_outcome()
   }
+  let last_raw_hash = hash_of_entry(raw_entries[raw_entries.length() - 1])
+  let mut last_on_chain = false
+  for ci in 0..<took.kept.entries.length() {
+    if hash_of_entry(took.kept.entries[ci]) == last_raw_hash {
+      last_on_chain = true
+      break
+    }
+  }
+  let reply_root : Option[(String, String)] = if last_on_chain {
+    Some((sub, genesis))
+  } else {
+    None
+  }
   if took.taken == 0 {
-    return PersonLockFrameOutcome::{ ..empty_person_lock_outcome(), reply_root: Some((sub, genesis)) }
+    return PersonLockFrameOutcome::{ ..empty_person_lock_outcome(), reply_root }
   }
 
   let before_moved = moved_workspace_snapshot(store, now_secs)
@@ -724,10 +737,10 @@ pub fn handle_person_lock_frame(
           moved_ws: moved_changed,
           persist_failed: false,
           wakeup_sub: None,
-          reply_root: Some((sub, genesis)),
+          reply_root,
         }
       } else {
-        PersonLockFrameOutcome::{ ..empty_person_lock_outcome(), reply_root: Some((sub, genesis)) }
+        PersonLockFrameOutcome::{ ..empty_person_lock_outcome(), reply_root }
       }
     }
     Err(_) => PersonLockFrameOutcome::{ ..empty_person_lock_outcome(), persist_failed: true }
