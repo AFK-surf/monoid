@@ -220,98 +220,6 @@ jobs:
           elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host took ${elapsed}s"; fi
 
-  station-host-macos:
-    needs: [wait-shell]
-    if: ${{ !cancelled() && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: macos-26
-    timeout-minutes: 3
-    steps:
-      - name: Record job start time
-        run: |
-          now=$(date +%s)
-          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
-          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/node
-      - id: pion-cas
-        uses: ./.github/actions/pion-cas
-        with: { slot: station-host-macos }
-      - name: Restore pinned host compiler
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pion-station-toolchain
-          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
-      - name: Acquire shell-apple-station:darwin-arm64 (wait for same-SHA pipeline natives when missing)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        # Leave >= 70 s for R2 restore (~6 s), fetch (~3 s), host check/test/build (~35 s), and upkeep integration (~10 s).
-        run: bash scripts/acquire-shell-station.sh darwin-arm64 70
-      - name: Install native Apple station shell and host tools
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          SHELL_DIR="$(node scripts/native.ts fetch shell-apple-station darwin-arm64)"
-          missing=""
-          OPENSSL_PREFIX="$(brew --prefix openssl@3 2>/dev/null || true)"
-          [ -n "$OPENSSL_PREFIX" ] && [ -d "$OPENSSL_PREFIX/include" ] || missing="$missing openssl@3"
-          command -v zstd >/dev/null 2>&1 || missing="$missing zstd"
-          if [ -n "$missing" ]; then
-            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet $missing
-            OPENSSL_PREFIX="$(brew --prefix openssl@3)"
-          fi
-          echo "C_INCLUDE_PATH=$OPENSSL_PREFIX/include:${C_INCLUDE_PATH:-}" >> "$GITHUB_ENV"
-          echo "LIBRARY_PATH=$SHELL_DIR:$OPENSSL_PREFIX/lib:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Check, test and build the macOS host
-        env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-        run: |
-          set -euo pipefail
-          export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
-          node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$PION_TOOLCHAIN_FILE"
-          # Apple clang on macos-26 emits libpionrt.a 192 bytes over pion's 64 KB -O2 gate during cold bootstrap;
-          # pass -Os for pion_rt.c only (matching pion's Linux arm64 runtime flags) so bootstrap stays under budget.
-          real_clang="$(xcrun --find clang)"
-          cc_wrap="$RUNNER_TEMP/pion-rt-cc"
-          printf '#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n' "$real_clang" "$real_clang" > "$cc_wrap"
-          chmod +x "$cc_wrap"
-          compiler=$(CC="$cc_wrap" sh pion/station/scripts/ensure-pionc.sh --print-path)
-          if [ -n "${PION_TOKEN:-}" ]; then
-            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
-            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
-            export GIT_CONFIG_VALUE_0
-          fi
-          export PATH="$(dirname "$compiler"):$PATH"
-          # Phase 1: check + unit tests (warms CAS for Phase 2).
-          pionc check --json pion/station-host
-          pionc test --json pion/station-host
-          # Phase 2: runtime/streams contracts + host_main & upkeep contract builds in parallel.
-          binary="$RUNNER_TEMP/stillfail-station-host-darwin-arm64"
-          upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
-          pionc run pion/station-host/tests/runtime & p_rt=$!
-          pionc run pion/station-host/tests/streams & p_st=$!
-          pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
-          pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" & p_up=$!
-          rc=0
-          wait "$p_rt" || rc=1
-          wait "$p_st" || rc=1
-          wait "$p_bin" || rc=1
-          wait "$p_up" || rc=1
-          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          file "$binary" | grep -E 'Mach-O 64-bit executable arm64'
-          # Phase 3: host_upkeep macOS arm64 14/14 integration contract.
-          node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin"
-      - if: always() && !cancelled()
-        uses: ./.github/actions/pion-cas
-        timeout-minutes: 1
-        with: { mode: save, slot: station-host-macos, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
-      - name: Warn if job exceeded 60s budget
-        if: always()
-        run: |
-          elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
-          if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host-macos took ${elapsed}s"; fi
-
   pion-main-unit:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -327,18 +235,18 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
 
-      - name: Check whether station shell targets are prebuilt
+      - name: Check whether shell-station targets are prebuilt
         id: shell-check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if ! missing="$(node scripts/native.ts missing shell-station:linux-x64 shell-station:linux-arm64 shell-station:win32-x64 shell-apple-station:darwin-arm64)"; then
+          if ! missing="$(node scripts/native.ts missing shell-station:linux-x64 shell-station:linux-arm64 shell-station:win32-x64)"; then
             echo "warning: native.ts missing check failed; falling back to wait-shell"
             missing="unknown"
           fi
           echo "missing=$([ -n "$missing" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-          echo "station shell missing=${missing:-none}"
+          echo "shell-station missing=${missing:-none}"
 
       - name: Verify access to AFK-surf/pion and AFK-surf/pion-packages
         env:
@@ -530,7 +438,7 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
-      - name: Wait for same-SHA pipeline station shell targets
+      - name: Wait for same-SHA pipeline shell-station targets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -538,52 +446,32 @@ jobs:
           set +e
           bash scripts/with-timeout.sh @$((JOB_END - 10)) bash -euo pipefail -c '
             api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
-            all_specs="shell-station:linux-x64 shell-station:linux-arm64 shell-station:win32-x64 shell-apple-station:darwin-arm64"
-            if ! missing="$(node scripts/native.ts missing $all_specs)"; then
-              echo "warning: initial native.ts missing failed; watching all 4 targets"
-              missing="$all_specs"
+            if ! missing="$(node scripts/native.ts missing shell-station:linux-x64 shell-station:linux-arm64 shell-station:win32-x64)"; then
+              echo "warning: initial native.ts missing failed; watching all 3 targets"
+              missing="shell-station:linux-x64 shell-station:linux-arm64 shell-station:win32-x64"
             fi
             if [ -z "$missing" ]; then
-              echo "all station shell targets already published"
+              echo "all shell-station targets already published"
               exit 0
             fi
-            specs=()
-            for spec in $missing; do
-              specs+=("$spec")
+            targets=()
+            for part in $missing; do
+              targets+=("${part#shell-station:}")
             done
-            echo "waiting for same-SHA pipeline station shell targets: ${specs[*]}"
-            job_state_for() {
-              local spec="$1"
-              local part="${spec%%:*}"
-              local target="${spec#*:}"
-              if [ "$part" = "shell-apple-station" ]; then
-                printf "%s" "$jobs_json" | jq -r "[.jobs[]? | select(.name == \"natives-mac-shell-station\") | \"\(.status) \(.conclusion // \"\")\"] | (map(select(. == \"completed success\"))[0] // map(select(startswith(\"completed \") and . != \"completed skipped\"))[0] // .[0] // empty)" 2>/dev/null || true
-              else
-                printf "%s" "$jobs_json" | jq -r "[.jobs[]? | select(.name == \"natives-build ($target · shell)\" or .name == \"natives-build ($target)\") | \"\(.status) \(.conclusion // \"\")\"] | (map(select(. == \"completed success\"))[0] // map(select(startswith(\"completed \") and . != \"completed skipped\"))[0] // .[0] // empty)" 2>/dev/null || true
-              fi
-            }
-            art_name_for() {
-              local spec="$1"
-              local part="${spec%%:*}"
-              local target="${spec#*:}"
-              if [ "$part" = "shell-apple-station" ]; then
-                printf "natives-mac-shell-station-%s" "$GITHUB_SHA"
-              else
-                printf "natives-%s-shell-%s" "$target" "$GITHUB_SHA"
-              fi
-            }
+            echo "waiting for same-SHA pipeline shell-station targets: ${targets[*]}"
             t0=$SECONDS
             run=""
             tick=0
-            mac_unplanned_seen=0
             while :; do
               missing_now=""
               checked_missing=0
               if [ "$GITHUB_REF" = refs/heads/main ] && [ $((tick % 3)) -eq 0 ]; then
+                specs=()
+                for target in "${targets[@]}"; do specs+=("shell-station:$target"); done
                 if missing_now="$(node scripts/native.ts missing "${specs[@]}")"; then
                   checked_missing=1
                   if [ -z "$missing_now" ]; then
-                    echo "(all station shell targets published after $((SECONDS - t0)) s)"
+                    echo "(all shell-station targets published after $((SECONDS - t0)) s)"
                     exit 0
                   fi
                 fi
@@ -592,84 +480,62 @@ jobs:
               if [ -n "$run" ]; then
                 jobs_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" || true)"
                 natives_state="$(printf "%s" "$jobs_json" | jq -r "[.jobs[]? | select(.name == \"natives\") | \"\(.status) \(.conclusion // \"\")\"] | .[0] // empty" 2>/dev/null || true)"
-                plan_state="$(printf "%s" "$jobs_json" | jq -r "[.jobs[]? | select(.name == \"plan\") | \"\(.status) \(.conclusion // \"\")\"] | .[0] // empty" 2>/dev/null || true)"
                 arts_json=""
                 if [ "$GITHUB_REF" != refs/heads/main ]; then
                   arts_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" || true)"
                 elif [ "$checked_missing" -eq 0 ]; then
                   any_done=0
-                  for spec in "${specs[@]}"; do
-                    st_chk="$(job_state_for "$spec")"
+                  for target in "${targets[@]}"; do
+                    st_chk="$(printf "%s" "$jobs_json" | jq -r "[.jobs[]? | select(.name == \"natives-build ($target · shell)\" or .name == \"natives-build ($target)\") | \"\(.status) \(.conclusion // \"\")\"] | (map(select(. == \"completed success\"))[0] // empty)" 2>/dev/null || true)"
                     if [ "$st_chk" = "completed success" ]; then any_done=1; break; fi
                   done
                   if [ "$any_done" -eq 1 ]; then
+                    specs=()
+                    for target in "${targets[@]}"; do specs+=("shell-station:$target"); done
                     if missing_now="$(node scripts/native.ts missing "${specs[@]}")"; then
                       checked_missing=1
                       if [ -z "$missing_now" ]; then
-                        echo "(all station shell targets published after $((SECONDS - t0)) s)"
+                        echo "(all shell-station targets published after $((SECONDS - t0)) s)"
                         exit 0
                       fi
                     fi
                   fi
                 fi
                 remaining=()
-                for spec in "${specs[@]}"; do
-                  st="$(job_state_for "$spec")"
+                for target in "${targets[@]}"; do
+                  st="$(printf "%s" "$jobs_json" | jq -r "[.jobs[]? | select(.name == \"natives-build ($target · shell)\" or .name == \"natives-build ($target)\") | \"\(.status) \(.conclusion // \"\")\"] | (map(select(. == \"completed success\"))[0] // map(select(startswith(\"completed \") and . != \"completed skipped\"))[0] // .[0] // empty)" 2>/dev/null || true)"
                   if [ "$GITHUB_REF" != refs/heads/main ]; then
-                    art_name="$(art_name_for "$spec")"
-                    art="$(printf "%s" "$arts_json" | jq -r "[.artifacts[]? | select((.expired | not) and .name == \"$art_name\") | .name][0] // empty" 2>/dev/null || true)"
+                    art="$(printf "%s" "$arts_json" | jq -r "[.artifacts[]? | select((.expired | not) and .name == \"natives-$target-shell-$GITHUB_SHA\") | .name][0] // empty" 2>/dev/null || true)"
                     if [ -n "$art" ] || [ "$st" = "completed success" ]; then
                       continue
                     fi
                   elif [ "$checked_missing" -eq 1 ]; then
-                    if ! printf "%s\n" "$missing_now" | grep -qx "$spec"; then
+                    if ! printf "%s\n" "$missing_now" | grep -qx "shell-station:$target"; then
                       continue
                     fi
                   fi
                   case "$st" in
                     "completed success")
                       # main only: release listing may lag briefly after job completion; keep polling
-                      remaining+=("$spec") ;;
+                      remaining+=("$target") ;;
                     completed*)
                       # Drop failed/cancelled/skipped target so healthy targets still finish and each build job reports its own status.
-                      echo "::warning::same-SHA pipeline $spec ended '\''$st'\'' (run $run); dropping from pre-wait" ;;
+                      echo "::warning::same-SHA pipeline shell-station:$target ended '\''$st'\'' (run $run); dropping from pre-wait" ;;
                     *)
-                      # If the job was never planned (absent once plan/natives completed), stop waiting on it.
-                      part="${spec%%:*}"
-                      if [ "$part" = "shell-apple-station" ]; then
-                        case "$plan_state" in
-                          "completed success")
-                            if [ -z "$st" ]; then
-                              if [ "$mac_unplanned_seen" -ge 1 ]; then
-                                echo "pipeline plan ended '\''$plan_state'\'' with $spec unplanned (run $run); dropping from pre-wait"
-                              else
-                                mac_unplanned_seen=1
-                                remaining+=("$spec")
-                              fi
-                            else
-                              mac_unplanned_seen=0
-                              remaining+=("$spec")
-                            fi ;;
-                          completed*)
-                            echo "pipeline plan ended '\''$plan_state'\'' before $spec ran (run $run); dropping from pre-wait" ;;
-                          *)
-                            remaining+=("$spec") ;;
-                        esac
-                      else
-                        case "$natives_state" in
-                          completed*)
-                            echo "pipeline natives ended '\''$natives_state'\'' with $spec unplanned (run $run); dropping from pre-wait" ;;
-                          *)
-                            remaining+=("$spec") ;;
-                        esac
-                      fi ;;
+                      # If the aggregate natives job already completed (e.g. skipped or target was not planned), stop waiting on it.
+                      case "$natives_state" in
+                        completed*)
+                          echo "pipeline natives ended '\''$natives_state'\'' with shell-station:$target unplanned (run $run); dropping from pre-wait" ;;
+                        *)
+                          remaining+=("$target") ;;
+                      esac ;;
                   esac
                 done
                 if [ "${#remaining[@]}" -eq 0 ]; then
-                  echo "(all watched station shell targets settled after $((SECONDS - t0)) s: run $run)"
+                  echo "(all watched shell-station targets settled after $((SECONDS - t0)) s: run $run)"
                   exit 0
                 fi
-                specs=("${remaining[@]}")
+                targets=("${remaining[@]}")
               elif [ $((SECONDS - t0)) -ge 25 ]; then
                 echo "no same-SHA pipeline run found after $((SECONDS - t0)) s (e.g. workflow_dispatch); continuing to build jobs"
                 exit 0
