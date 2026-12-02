@@ -529,3 +529,50 @@ test "screens registry enumerates desktop screens and terminal frame codec round
   debug_assert(lb.terminals.length() == 1 && lb.terminals[0].id == "term-b", "ws-B sees only term-b")
   debug_assert(le.terminals.length() == 0, "empty workspace sees zero terminals")
 }
+
+// ── 7. Feishu Protobuf Frame Codec & Outbound API Security Guardrails ──
+
+test "feishu protobuf frame encodes, decodes, and builds valid ACK with preserved headers" {
+  let payload = "{\"schema\":\"2.0\",\"header\":{\"event_type\":\"im.message.receive_v1\"}}".to_bytes()
+  let frame = FeishuFrame::{
+    seq_id: 42L,
+    log_id: 9001L,
+    service: 7,
+    method: FEISHU_DATA,
+    headers: [("type", "event"), ("message_id", "frame-ev-1"), ("sum", "1"), ("seq", "0"), ("trace_id", "tr-9")],
+    payload_encoding: Some("json"),
+    payload_type: Some("event"),
+    payload: payload,
+    log_id_new: Some("log-new-9"),
+  }
+  let encoded = feishu_frame_encode(frame)
+  match feishu_frame_decode(encoded) {
+    Err(e) => debug_assert(false, "decode failed: " + e)
+    Ok(dec) => {
+      debug_assert(dec.seq_id == 42L && dec.log_id == 9001L, "seq/log id")
+      debug_assert(dec.service == 7 && dec.method == FEISHU_DATA, "service/method")
+      debug_assert(feishu_frame_header(dec, "message_id") == Some("frame-ev-1"), "message_id header")
+      debug_assert(dec.payload.to_string() == payload.to_string(), "payload roundtrip")
+      debug_assert(dec.log_id_new == Some("log-new-9"), "log_id_new")
+      let ack_raw = feishu_frame_ack(dec)
+      match feishu_frame_decode(ack_raw) {
+        Ok(ack) => {
+          debug_assert(ack.method == FEISHU_DATA, "ack method")
+          debug_assert(feishu_frame_header(ack, "message_id") == Some("frame-ev-1"), "ack preserves message_id")
+          debug_assert(ack.payload.to_string() == "{\"code\":200}", "ack payload code 200")
+        }
+        Err(e) => debug_assert(false, "ack decode failed: " + e)
+      }
+    }
+  }
+}
+
+test "connects API guardrails block admin methods, SSRF paths, and normalize station allowlists" {
+  debug_assert(!is_valid_slack_method("../evil"), "reject path traversal in slack method")
+  debug_assert(!is_valid_slack_method("conversations.info?x=1"), "reject query in slack method")
+  debug_assert(is_valid_slack_method("conversations.info"), "allow normal slack method")
+  let norm = normalize_station_list([" w1/s1 ", "w1/s2", "s1", "", "  "])
+  debug_assert(norm.length() == 2 && norm[0] == "s1" && norm[1] == "s2", "normalized station allowlist")
+  debug_assert(strip_feishu_mentions("@_user_1 hello world") == "hello world", "strip feishu @ mention")
+  debug_assert(strip_feishu_mentions("@_user_1 @_user_2 hi") == "hi", "strip multiple feishu @ mentions")
+}

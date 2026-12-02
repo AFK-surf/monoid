@@ -1,0 +1,362 @@
+import "base_codec"
+import "connects_proto"
+import "host_runtime"
+import "http"
+
+pub struct ConnectInboundEvent {
+  pub kind : String
+  pub connect_id : String
+  pub workspace : String
+  pub surface : String
+  pub channel : String
+  pub thread_ts : String
+  pub message_ts : String
+  pub author : String
+  pub text : String
+  pub is_mention : Bool
+  pub bind_runtime : String
+  pub bind_profile : String
+}
+
+fn ws_read_once(handle : Int64, cancel_fd : Int, timeout_ms : Int) -> (Int, Bytes) {
+  let op_ptr = ptr_alloc(4L)
+  let len_ptr = ptr_alloc(4L)
+  ptr_write_i32(op_ptr, 0L, -2)
+  ptr_write_i32(len_ptr, 0L, 0)
+  let raw = hc_ws_read_frame(handle, cancel_fd, timeout_ms, op_ptr, len_ptr)
+  let op = ptr_read_i32(op_ptr, 0L)
+  let n = ptr_read_i32(len_ptr, 0L)
+  ptr_free(op_ptr)
+  ptr_free(len_ptr)
+  if ptr_is_null(raw) {
+    return (op, Bytes::new(0))
+  }
+  let out = if n > 0 { bytes_from_ptr(raw, n) } else { Bytes::new(0) }
+  ptr_free(raw)
+  (op, out)
+}
+
+fn ws_write_bytes(handle : Int64, opcode : Int, data : Bytes) -> Bool {
+  let s = data.to_string()
+  hc_ws_write_frame(handle, opcode, s.as_cstr(), data.length()) == 0
+}
+
+fn sleep_cancellable(w : World, stop : host_runtime::CancelToken, ms : Int64) -> Unit {
+  let end = clock_monotonic_us() + ms * 1000L
+  while !host_runtime::cancelled(stop) && clock_monotonic_us() < end {
+    let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+    match opened {
+      Ok(r) => {
+        let left = (end - clock_monotonic_us()) / 1000L
+        let wait = if left > 100L { 100 } else if left < 1L { 1 } else { left.to_int() }
+        let _ = r.wait(w, wait)
+        r.close(w)
+      }
+      Err(_) => break
+    }
+  }
+}
+
+fn run_slack_worker(
+  w : World,
+  cfg : LiveConnectConfig,
+  handle : ConnectsHandle,
+  inbound : Channel[ConnectInboundEvent],
+  on_change : Channel[Bool],
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  let base = slack_base_url(w)
+  let mut backoff = 500L
+  while !host_runtime::cancelled(stop) {
+    // 1. auth.test with botToken
+    let auth_res = http_request(
+      "POST",
+      base + "/auth.test",
+      [
+        ("Authorization", "Bearer " + cfg.slack_bot_token),
+        ("Content-Type", "application/x-www-form-urlencoded"),
+      ],
+      "",
+      15000,
+    )
+    let (team_id, bot_uid) = match auth_res {
+      Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+        Ok(j) if j_bool(j, "ok", false) => (j_str(j, "team_id"), j_str(j, "user_id"))
+        _ => {
+          let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("auth.test failed"))
+          sleep_cancellable(w, stop, backoff)
+          backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
+          continue
+        }
+      }
+      _ => {
+        let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("auth.test unreachable"))
+        sleep_cancellable(w, stop, backoff)
+        backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
+        continue
+      }
+    }
+    // 2. apps.connections.open with appToken
+    let open_res = http_request(
+      "POST",
+      base + "/apps.connections.open",
+      [
+        ("Authorization", "Bearer " + cfg.slack_app_token),
+        ("Content-Type", "application/x-www-form-urlencoded"),
+      ],
+      "",
+      15000,
+    )
+    let ws_url = match open_res {
+      Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+        Ok(j) if j_bool(j, "ok", false) => j_str(j, "url")
+        _ => ""
+      }
+      _ => ""
+    }
+    if ws_url == "" {
+      let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("connections.open failed"))
+      sleep_cancellable(w, stop, backoff)
+      backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
+      continue
+    }
+    let ws = hc_ws_connect(ws_url.as_cstr(), 15000)
+    if ws == 0L {
+      let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("ws connect failed"))
+      sleep_cancellable(w, stop, backoff)
+      backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
+      continue
+    }
+    backoff = 500L
+    let cancel_fd = host_runtime::subscribe(stop)
+    while !host_runtime::cancelled(stop) {
+      let (op, data) = ws_read_once(ws, cancel_fd, 5000)
+      if op == -1 { continue }
+      if op < 0 || op == 8 { break }
+      if op != 1 { continue }
+      let text = data.to_string()
+      match base_codec::json_parse(text) {
+        Ok(msg) => {
+          let mtype = j_str(msg, "type")
+          if mtype == "hello" {
+            let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(bot_uid))
+            let _ = on_change.send(true)
+          } else if mtype == "disconnect" {
+            break
+          } else if mtype == "events_api" {
+            let eid = j_str(msg, "envelope_id")
+            if eid != "" {
+              let ack = base_codec::json_stringify(base_codec::json_obj([("envelope_id", base_codec::json_str(eid))]))
+              let _ = ws_write_bytes(ws, 1, ack.to_bytes())
+            }
+            let payload = base_codec::json_get(msg, "payload").unwrap_or(base_codec::json_null())
+            let ev = base_codec::json_get(payload, "event").unwrap_or(base_codec::json_null())
+            let etype = j_str(ev, "type")
+            let subtype = j_str(ev, "subtype")
+            let ev_bot = j_str(ev, "bot_id")
+            let ev_user = j_str(ev, "user")
+            if (etype == "app_mention" || etype == "message") && subtype == "" && ev_bot == "" && ev_user != "" && ev_user != bot_uid {
+              let ch = j_str(ev, "channel")
+              let ts = j_str(ev, "ts")
+              let tts = j_str(ev, "thread_ts")
+              let root_ts = if tts != "" { tts } else { ts }
+              let ev_text = j_str(ev, "text")
+              let ev_team = j_str(payload, "team_id")
+              let tid = if ev_team != "" { ev_team } else { team_id }
+              let is_at = etype == "app_mention" || (bot_uid != "" && ev_text.contains("<@" + bot_uid + ">"))
+              let ev_item = ConnectInboundEvent::{
+                kind: "slack",
+                connect_id: cfg.id,
+                workspace: cfg.workspace,
+                surface: "slack:" + tid,
+                channel: ch,
+                thread_ts: root_ts,
+                message_ts: ts,
+                author: ev_user,
+                text: ev_text,
+                is_mention: is_at,
+                bind_runtime: cfg.bind_runtime,
+                bind_profile: cfg.bind_profile,
+              }
+              let _ = inbound.send(move ev_item)
+            }
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
+    hc_ws_close(ws)
+    if !host_runtime::cancelled(stop) {
+      let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
+      let _ = on_change.send(true)
+      sleep_cancellable(w, stop, backoff)
+    }
+  }
+}
+
+fn strip_feishu_mentions(raw_text : String) -> String {
+  let mut t = raw_text.trim()
+  while t.starts_with("@_user_") {
+    let sp = t.index_of(" ")
+    if sp < 0 { return "" }
+    t = t.slice(sp + 1, t.length()).trim()
+  }
+  t
+}
+
+fn run_feishu_worker(
+  w : World,
+  cfg : LiveConnectConfig,
+  handle : ConnectsHandle,
+  inbound : Channel[ConnectInboundEvent],
+  on_change : Channel[Bool],
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  let base = feishu_base_url(w, cfg.feishu_domain)
+  let mut backoff = 500L
+  while !host_runtime::cancelled(stop) {
+    // 1. Fetch tenant_access_token
+    if feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret).is_err() {
+      let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("tenant token failed"))
+      sleep_cancellable(w, stop, backoff)
+      backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
+      continue
+    }
+    // 2. Request WS endpoint
+    let ep_body = base_codec::json_stringify(base_codec::json_obj([
+      ("AppID", base_codec::json_str(cfg.feishu_app_id)),
+      ("AppSecret", base_codec::json_str(cfg.feishu_app_secret)),
+    ]))
+    let ws_url = match http_request("POST", base + "/callback/ws/endpoint", [("Content-Type", "application/json; charset=utf-8")], ep_body, 15000) {
+      Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+        Ok(j) => j_str(base_codec::json_get(j, "data").unwrap_or(base_codec::json_null()), "URL")
+        Err(_) => ""
+      }
+      _ => ""
+    }
+    if ws_url == "" {
+      let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("ws endpoint failed"))
+      sleep_cancellable(w, stop, backoff)
+      backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
+      continue
+    }
+    let ws = hc_ws_connect(ws_url.as_cstr(), 15000)
+    if ws == 0L {
+      let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("feishu ws connect failed"))
+      sleep_cancellable(w, stop, backoff)
+      backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
+      continue
+    }
+    backoff = 500L
+    let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(cfg.feishu_app_id))
+    let _ = on_change.send(true)
+    let cancel_fd = host_runtime::subscribe(stop)
+    while !host_runtime::cancelled(stop) {
+      let (op, data) = ws_read_once(ws, cancel_fd, 5000)
+      if op == -1 { continue }
+      if op < 0 || op == 8 { break }
+      if op != 2 { continue }
+      match feishu_frame_decode(data) {
+        Ok(frame) => {
+          if frame.method == FEISHU_DATA {
+            let ack_bytes = feishu_frame_ack(frame)
+            let _ = ws_write_bytes(ws, 2, ack_bytes)
+            if frame.payload.length() > 0 {
+              match base_codec::json_parse(frame.payload.to_string()) {
+                Ok(env) => {
+                  let hdr = base_codec::json_get(env, "header").unwrap_or(base_codec::json_null())
+                  if j_str(hdr, "event_type") == "im.message.receive_v1" {
+                    let ev = base_codec::json_get(env, "event").unwrap_or(base_codec::json_null())
+                    let msg = base_codec::json_get(ev, "message").unwrap_or(base_codec::json_null())
+                    let sender = base_codec::json_get(ev, "sender").unwrap_or(base_codec::json_null())
+                    let sid = base_codec::json_get(sender, "sender_id").unwrap_or(base_codec::json_null())
+                    let author = j_str(sid, "open_id")
+                    let chat_id = j_str(msg, "chat_id")
+                    let mid = j_str(msg, "message_id")
+                    let root_id = j_str(msg, "root_id")
+                    let parent_id = j_str(msg, "parent_id")
+                    let thread_ts = if root_id != "" { root_id } else if parent_id != "" { parent_id } else { mid }
+                    let chat_type = j_str(msg, "chat_type")
+                    let content_raw = j_str(msg, "content")
+                    let text_raw = match base_codec::json_parse(content_raw) {
+                      Ok(cj) => j_str(cj, "text")
+                      Err(_) => content_raw
+                    }
+                    let has_mentions = match base_codec::json_get(msg, "mentions") {
+                      Some(Arr(ms)) => ms.length() > 0
+                      _ => false
+                    }
+                    let tenant = j_str(hdr, "tenant_key")
+                    let surface = if tenant != "" { "feishu:" + tenant } else { "feishu" }
+                    let ev_item = ConnectInboundEvent::{
+                      kind: "feishu",
+                      connect_id: cfg.id,
+                      workspace: cfg.workspace,
+                      surface: surface,
+                      channel: chat_id,
+                      thread_ts: thread_ts,
+                      message_ts: mid,
+                      author: if author != "" { author } else { "feishu-user" },
+                      text: strip_feishu_mentions(text_raw),
+                      is_mention: chat_type == "p2p" || has_mentions,
+                      bind_runtime: cfg.bind_runtime,
+                      bind_profile: cfg.bind_profile,
+                    }
+                    let _ = inbound.send(move ev_item)
+                  }
+                }
+                Err(_) => ()
+              }
+            }
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
+    hc_ws_close(ws)
+    if !host_runtime::cancelled(stop) {
+      let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
+      let _ = on_change.send(true)
+      sleep_cancellable(w, stop, backoff)
+    }
+  }
+}
+
+pub fn start_live_connects(
+  w : World,
+  s : Scope,
+  data : String,
+  handle : ConnectsHandle,
+  inbound : Channel[ConnectInboundEvent],
+  on_change : Channel[Bool],
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  let configs = read_connects_config(w, data)
+  for cfg in configs {
+    let kind_enum = match cfg.kind {
+      "slack" => connects_proto::ConnectKind::Slack
+      "feishu" => connects_proto::ConnectKind::Feishu
+      "group" => connects_proto::ConnectKind::Group
+      _ => connects_proto::ConnectKind::Comma
+    }
+    let tok = if cfg.kind == "slack" { cfg.slack_bot_token } else { cfg.feishu_app_secret }
+    let base = if cfg.kind == "slack" { slack_base_url(w) } else { feishu_base_url(w, cfg.feishu_domain) }
+    handle.register_channel(cfg.id, kind_enum, cfg.enabled, tok, base)
+    if !cfg.enabled { continue }
+    if cfg.kind == "slack" && cfg.slack_app_token != "" && cfg.slack_bot_token != "" {
+      let h = handle.clone()
+      let c = cfg
+      spawn(s, fn() -> Unit {
+        run_slack_worker(w, move c, move h, inbound, on_change, stop)
+      })
+    } else if cfg.kind == "feishu" && cfg.feishu_app_id != "" && cfg.feishu_app_secret != "" {
+      let h = handle.clone()
+      let c = cfg
+      spawn(s, fn() -> Unit {
+        run_feishu_worker(w, move c, move h, inbound, on_change, stop)
+      })
+    }
+  }
+}

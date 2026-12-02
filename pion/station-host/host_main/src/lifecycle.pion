@@ -63,7 +63,7 @@ struct Launcher {
   fd : Int
   mut pending : String
   mut ready : Bool
-  mut carried : json::JsonValue
+  carried : Mutex[json::JsonValue]
 }
 
 fn default_carried() -> json::JsonValue {
@@ -99,12 +99,19 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
       "stop" => return Ok(false)
       "hup" => if data != "" && dir != "" { answer_requests(w, data, dir) }
       "handover" => {
-        self.say(w,json::stringify(obj([json::field("carry",self.carried)])))?
+        let cur = self.carried.lock()
+        let out = json::stringify(obj([json::field("carry",cur)]))
+        self.carried.unlock()
+        self.say(w, out)?
         return Ok(false)
       }
       "drain" => self.say(w,"{\"drained\":\"idle\"}")?
       "carried" => match field_value(m,"carried") {
-        JObj(fs) => self.carried = obj(fs)
+        JObj(fs) => {
+          let _ = self.carried.lock()
+          self.carried.set(obj(fs))
+          self.carried.unlock()
+        }
         _ => return Err("invalid handover data")
       }
       _ => ()

@@ -1,4 +1,5 @@
 import "base_codec"
+import "jscase"
 import "sql_db"
 import "station_vault"
 import "vault"
@@ -89,32 +90,77 @@ pub fn VaultActor::revoke_locked(self : VaultActor, ws : String, viewer : String
   })
 }
 
-// Member denial applies only to a pending use request. The same signed denial
-// cannot withdraw a grant that has already won the transaction.
-pub fn VaultActor::deny_locked(self : VaultActor, ws : String, viewer : String, lock : vault::LockView, d : base_codec::Json) -> Result[Unit, GrantError] {
+// Member denial applies to pending use, save, describe, remove, browse, or cross requests
+// (aligned with station/src/vault/secrets.ts `deny`). The same signed denial cannot withdraw
+// a grant that has already won the transaction.
+pub fn VaultActor::deny_locked(
+  self : VaultActor,
+  ws : String,
+  viewer : String,
+  lock : vault::LockView,
+  d : base_codec::Json,
+  viewer_email : String = "",
+  now : Int64 = 0L,
+) -> Result[Unit, GrantError] {
   if !valid_workspace(ws) || ws != field(d, "ws") || lock.ws != ws || integer(d, "v") != Some(1L) {
     return Err(Refused(403, "invalid workspace denial"))
   }
+  if !lock.members.contains(viewer) {
+    return Err(Refused(403, "workspace membership required"))
+  }
   let id = field(d, "request")
+  let email_lc = jscase::lower(viewer_email.trim())
   with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[Unit, GrantError] {
     db.tx_err(fn(tx : sql_db::Db) -> Result[Unit, GrantError] {
-      let row = match tx.first("SELECT body FROM vault_requests WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
+      let row = match tx.first("SELECT body, session FROM vault_requests WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
         Ok(Some(r)) => r
         Ok(None) => return Err(Refused(409, "request ended"))
         Err(_) => return Err(Storage)
       }
       let r = from_row(row, "body")?
-      if !entries.contains(held_key(ws, id)) { return Err(Refused(409, "request ended")) }
-      let (_, members) = locked_item(tx, ws, field(r, "vault"), field(r, "item"))?
-      if !lock.members.contains(viewer) || !members.contains(viewer) || !signer_allowed(lock, members, d, "stillfail-vault-deny/1") {
-        return Err(Refused(403, "a vault member must sign this denial"))
+      let session = row_text(row, "session")
+      let is_save = base_codec::json_get(r, "save") is Some(Obj(_))
+      let is_describe = base_codec::json_get(r, "describe") is Some(Obj(_))
+      let is_remove = base_codec::json_get(r, "remove") is Some(Obj(_))
+      let is_browse = base_codec::json_get(r, "browse") is Some(Obj(_))
+      let is_cross = base_codec::json_get(r, "cross") is Some(Obj(_))
+      let owner_only = is_save || is_browse || is_cross
+      if owner_only {
+        let req_owner = jscase::lower(field(r, "owner"))
+        if req_owner == "" || email_lc != req_owner {
+          return Err(Refused(403, "only the person it is kept for decides it"))
+        }
+        if !signer_allowed(lock, [viewer], d, "stillfail-vault-deny/1") {
+          return Err(Refused(403, "a refusal is signed by one of their devices in the lock"))
+        }
+      } else if is_describe || is_remove {
+        let vid = field(r, "vault")
+        let vrow = match tx.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(ws), text(vid)]) {
+          Ok(Some(vr)) => vr
+          Ok(None) => return Err(Refused(403, "only the vault's members decide its requests"))
+          Err(_) => return Err(Storage)
+        }
+        let vbody = from_row(vrow, "body")?
+        let members = arr(vbody, "members")
+        if base_codec::json_get(vbody, "deleted") is Some(Bool(true)) || !members.contains(viewer) || !signer_allowed(lock, members, d, "stillfail-vault-deny/1") {
+          return Err(Refused(403, "a vault member must sign this denial"))
+        }
+      } else {
+        if !entries.contains(held_key(ws, id)) { return Err(Refused(409, "request ended")) }
+        let (_, members) = locked_item(tx, ws, field(r, "vault"), field(r, "item"))?
+        if !members.contains(viewer) || !signer_allowed(lock, members, d, "stillfail-vault-deny/1") {
+          return Err(Refused(403, "a vault member must sign this denial"))
+        }
       }
       match write_request(tx, "UPDATE vault_requests SET status='denied',body=json_set(body,'$.status','denied') WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
-        Ok(1) => Ok(())
-        _ => Err(Storage)
+        Ok(1) => ()
+        _ => return Err(Storage)
       }
+      close_vault_card_in_tx(tx, now * 1000L, session, id, "denied")
+      Ok(())
     }, storage)?
-    entries.remove(held_key(ws, id))
+    let _ = entries.remove(held_key(ws, id))
+    unsaved_drop(Some(self.unsaved), ws, id)
     Ok(())
   })
 }

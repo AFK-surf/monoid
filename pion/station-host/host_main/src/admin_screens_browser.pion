@@ -1,0 +1,95 @@
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "http"
+import "json"
+import "station_common"
+
+// Screens and Browser WS door Admin API routes (thin wiring; sign-in mutations live in `host_sessions/src/signin_admin.pion`).
+
+fn screens_list_json(connects : host_connects::ConnectsHandle) -> base_codec::Json {
+  let out : Array[base_codec::Json] = [
+    base_codec::json_obj([
+      ("id", base_codec::json_str("desktop")),
+      ("kind", base_codec::json_str("desktop")),
+      ("title", base_codec::json_str("Desktop")),
+      ("viewers", base_codec::json_arr([])),
+      ("controlledBy", base_codec::json_arr([])),
+      ("views", base_codec::json_arr([])),
+    ]),
+  ]
+  match base_codec::json_parse(connects.list_screens_json()) {
+    Ok(parsed) => match base_codec::json_get(parsed, "screens") {
+      Some(Arr(xs)) => {
+        for s in xs {
+          if station_common::json_str_field(s, "id") != Some("desktop") {
+            out.push(s)
+          }
+        }
+      }
+      _ => ()
+    }
+    Err(_) => ()
+  }
+  base_codec::json_obj([("screens", base_codec::json_arr(out))])
+}
+
+fn is_valid_user_screen_id(id : String) -> Bool {
+  if id.length() != 14 || !id.starts_with("u_") { return false }
+  for i in 2..<14 {
+    let c = id.code_unit_at(i)
+    let hex = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
+    if !hex { return false }
+  }
+  true
+}
+
+fn register_screens_browser_routes(
+  _w : World,
+  routes : host_http::Routes,
+  _data : String,
+  connects : host_connects::ConnectsHandle,
+  local_admin : Bool,
+) -> Unit {
+  // Always mount /browser/:session and /browser/ boundary checks on agents' door.
+  routes.pattern("GET", "/browser/:session", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let upgrade = http::ascii_lower(req.head.header("upgrade").unwrap_or(""))
+    if upgrade != "websocket" {
+      return host_http::Handler::Respond(host_http::Reply::{ status: 400, body: "WebSocket upgrade required\n" })
+    }
+    if req.head.header("sec-websocket-key").unwrap_or("") == "" {
+      return host_http::Handler::Respond(host_http::Reply::{ status: 400, body: "missing Sec-WebSocket-Key\n" })
+    }
+    host_http::Handler::Respond(host_http::Reply::{ status: 503, body: "browser proxy unavailable\n" })
+  }))
+  routes.get("/browser/", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Respond(host_http::Reply::{ status: 400, body: "missing session\n" })
+  }))
+
+  if !local_admin { return }
+
+  routes.get("/admin-api/screens", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Respond(parts_json_ok(screens_list_json(connects)))
+  }))
+  routes.add("POST", "/admin-api/screens/browser", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      let url = match json::obj_get(v, "url") { Some(JStr(s)) => s.trim(); _ => "" }
+      if url == "" { return parts_err(400, "url is required") }
+      match json::obj_get(v, "id") {
+        Some(JStr(id)) if id != "" && !is_valid_user_screen_id(id) =>
+        return parts_err(400, "id must be u_ and 12 hex digits")
+        _ => ()
+      }
+      parts_err(501, "browser screen launch requires local browser host")
+    })
+  }))
+  // Unknown screen action/read routes return 404 cleanly.
+  routes.prefix_any("/admin-api/screens/", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let parts = req.path.split("/")
+    let sid = if parts.length() >= 4 { parts[3] } else { "" }
+    if sid != "desktop" {
+      return host_http::Handler::Respond(parts_err(404, "no screen " + sid))
+    }
+    host_http::Handler::Respond(parts_err(503, "screen control unavailable on headless Linux"))
+  }))
+}

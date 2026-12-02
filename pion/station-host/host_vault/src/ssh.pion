@@ -1,5 +1,12 @@
+import "crypto"
 import "host_runtime"
 import "station_vault"
+
+extern "C" fn vault_ssh_load_pem(pem : Ptr) -> Ptr
+extern "C" fn vault_ssh_free(k : Ptr) -> Unit
+extern "C" fn vault_ssh_kind(k : Ptr) -> Int
+extern "C" fn vault_ssh_pub_blob(k : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn vault_ssh_sign(k : Ptr, data : Ptr, data_len : Int, flags : Int, out_len : Ptr) -> Ptr
 
 fn ssh_loop(w : World, c : Connection, key : station_vault::SshEd25519Key, active : () -> Bool) -> Result[Unit, String] {
   let mut pending = ""
@@ -17,18 +24,132 @@ fn ssh_loop(w : World, c : Connection, key : station_vault::SshEd25519Key, activ
   Ok(())
 }
 
+fn bytes_eq(a : Bytes, b : Bytes) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i] != b[i] { return false }
+  }
+  true
+}
+
+fn handle_evp_agent_message(k : Ptr, pub_blob : Bytes, frame : Bytes) -> Bytes {
+  if frame.length() == 0 {
+    let fail = station_vault::SshBuf::new()
+    fail.write_byte(station_vault::SSH_AGENT_FAILURE)
+    return fail.to_bytes()
+  }
+  let mtype = frame[0].to_int() & 0xFF
+  if mtype == station_vault::SSH_AGENTC_REQUEST_IDENTITIES {
+    let out = station_vault::SshBuf::new()
+    out.write_byte(station_vault::SSH_AGENT_IDENTITIES_ANSWER)
+    out.write_u32_be(1)
+    out.write_bytes(pub_blob)
+    out.write_string("stillfail-vault")
+    return out.to_bytes()
+  }
+  if mtype == station_vault::SSH_AGENTC_SIGN_REQUEST {
+    let r = station_vault::SshReader::new(frame.slice(1, frame.length()))
+    let req_blob = match r.read_bytes() { Ok(b) => b; Err(_) => return failure_msg() }
+    let data = match r.read_bytes() { Ok(b) => b; Err(_) => return failure_msg() }
+    let flags = match r.read_u32_be() { Ok(v) => v; Err(_) => 0 }
+    if !bytes_eq(req_blob, pub_blob) { return failure_msg() }
+    let len_p = ptr_alloc(4L)
+    let ds = data.to_string()
+    let sp = vault_ssh_sign(k, ds.as_cstr(), data.length(), flags, len_p)
+    let slen = if ptr_is_null(sp) { 0 } else { ptr_read_i32(len_p, 0L) }
+    ptr_free(len_p)
+    if ptr_is_null(sp) || slen <= 0 { return failure_msg() }
+    let sig_blob = bytes_from_ptr(sp, slen)
+    ptr_free(sp)
+    let out = station_vault::SshBuf::new()
+    out.write_byte(station_vault::SSH_AGENT_SIGN_RESPONSE)
+    out.write_bytes(sig_blob)
+    return out.to_bytes()
+  }
+  failure_msg()
+}
+
+fn failure_msg() -> Bytes {
+  let out = station_vault::SshBuf::new()
+  out.write_byte(station_vault::SSH_AGENT_FAILURE)
+  out.to_bytes()
+}
+
+fn evp_ssh_loop(w : World, c : Connection, k : Ptr, pub_blob : Bytes, active : () -> Bool) -> Result[Unit, String] {
+  let mut pending = ""
+  while true {
+    let part = c.read(w, 16384)?
+    if part == "" { return if pending == "" { Ok(()) } else { Err("incomplete SSH agent message") } }
+    let (frames, rest) = station_vault::unframe_agent_messages((pending + part).to_bytes())?
+    pending = rest.to_string()
+    for frame in frames {
+      if !active() { return Err("SSH grant ended") }
+      let resp = handle_evp_agent_message(k, pub_blob, frame)
+      c.write(w, station_vault::frame_agent_message(resp).to_string())?
+    }
+  }
+  Ok(())
+}
+
+// Inspects a PKCS#8 PEM private key (Ed25519 or RSA), returning `(kind, pub_blob_hex)`.
+pub fn inspect_ssh_pem(pem : String) -> Result[(String, String), String] {
+  let k = vault_ssh_load_pem(pem.as_cstr())
+  if ptr_is_null(k) { return Err("unsupported SSH private key") }
+  let kind_id = vault_ssh_kind(k)
+  let kind = if kind_id == 1 {
+    "ssh-ed25519"
+  } else if kind_id == 2 {
+    "ssh-rsa"
+  } else {
+    vault_ssh_free(k)
+    return Err("unsupported SSH key type")
+  }
+  let len_p = ptr_alloc(4L)
+  let bp = vault_ssh_pub_blob(k, len_p)
+  let blen = if ptr_is_null(bp) { 0 } else { ptr_read_i32(len_p, 0L) }
+  ptr_free(len_p)
+  vault_ssh_free(k)
+  if ptr_is_null(bp) || blen <= 0 { return Err("cannot encode SSH public key blob") }
+  let blob = bytes_from_ptr(bp, blen)
+  ptr_free(bp)
+  Ok((kind, crypto::bytes_to_hex(blob)))
+}
+
+// Serves one accepted Unix-socket client for a PKCS#8 PEM key (Ed25519 or RSA).
+pub fn serve_ssh_pem_connection(w : World, pem : String, fd : Int, stop : host_runtime::CancelToken, timeout_ms : Int, active : () -> Bool) -> Result[Unit, String] {
+  let k = vault_ssh_load_pem(pem.as_cstr())
+  if ptr_is_null(k) { return Err("cannot open SSH PEM key") }
+  let len_p = ptr_alloc(4L)
+  let bp = vault_ssh_pub_blob(k, len_p)
+  let blen = if ptr_is_null(bp) { 0 } else { ptr_read_i32(len_p, 0L) }
+  ptr_free(len_p)
+  if ptr_is_null(bp) || blen <= 0 {
+    vault_ssh_free(k)
+    return Err("cannot encode SSH public key blob")
+  }
+  let pub_blob = bytes_from_ptr(bp, blen)
+  ptr_free(bp)
+  let c = match Connection::open(w, fd, stop, clock_monotonic_us() + timeout_ms.to_int64() * 1000L) {
+    Ok(conn) => conn
+    Err(e) => { vault_ssh_free(k); return Err(e) }
+  }
+  let r = evp_ssh_loop(w, c, k, pub_blob, active)
+  c.close(w)
+  vault_ssh_free(k)
+  r
+}
+
 // The run owns the private Unix listener. Each client can use only this key.
 pub fn RunGrant::ssh_connection(self : RunGrant, w : World, fd : Int, stop : host_runtime::CancelToken, timeout_ms : Int, active : () -> Bool) -> Result[Unit, String] {
   if self.mode != "ssh" || !active() { return Err("active SSH grant required") }
-  let c = Connection::open(w, fd, stop, clock_monotonic_us()+timeout_ms.to_int64()*1000L)?
-  let result : Result[Unit, String] = match station_vault::parse_ssh_private_key(self.secret) {
-    Err(_) => Err("cannot open approved SSH key")
+  match station_vault::parse_ssh_private_key(self.secret) {
     Ok(key) => {
+      let c = Connection::open(w, fd, stop, clock_monotonic_us()+timeout_ms.to_int64()*1000L)?
       let r = ssh_loop(w, c, key, active)
       key.scrub()
+      c.close(w)
       r
     }
+    Err(_) => serve_ssh_pem_connection(w, self.secret, fd, stop, timeout_ms, active)
   }
-  c.close(w)
-  result
 }

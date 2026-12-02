@@ -28,16 +28,56 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
       }
     }
     let src = match t.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL",[caller])? { Some(r) => r; None => return Err(reject("unknown chat")) }
+    let preset_name = field(args,"preset").trim()
+    let preset_opt = if preset_name != "" { find_preset_by_name_or_id(w, data, preset_name) } else { None }
+    if preset_name != "" && preset_opt.is_none() { return Err(reject("unknown preset: " + preset_name)) }
+    let mut use_rt = sql_db::row_val(src,"runtime")
+    let mut use_prof = sql_db::row_val(src,"profile")
+    let mut use_model = sql_db::row_val(src,"model")
+    let mut use_effort = sql_db::row_val(src,"effort")
+    match preset_opt {
+      Some(p) => {
+        match base_codec::json_get(p, "model") {
+          Some(Obj(mfs)) => {
+            let pm = base_codec::json_obj(mfs)
+            let prt = field(pm, "runtime").trim()
+            let pmod = field(pm, "model").trim()
+            let peff = field(pm, "effort").trim()
+            if prt != "" {
+              use_rt = base_codec::json_str(prt)
+              let (_, resolved_prof, _) = resolve_connect_profile(data, prt, "")
+              if resolved_prof != "" { use_prof = base_codec::json_str(resolved_prof) }
+            }
+            if pmod != "" { use_model = base_codec::json_str(pmod) }
+            if peff != "" { use_effort = base_codec::json_str(peff) }
+          }
+          _ => ()
+        }
+      }
+      None => ()
+    }
     let rt = field(args,"runtime")
     if rt != "" && rt != text_column(src,"runtime") { return Err(reject("no profile selected for that runtime")) }
     let title = prop(args,"title")
-    let (key,thread) = new_chat(w,t,data,field(args,"title"),sql_db::row_val(src,"created_by"),sql_db::row_val(src,"runtime"),sql_db::row_val(src,"profile"),sql_db::row_val(src,"model"),sql_db::row_val(src,"effort"),sql_db::row_val(src,"ws"),now)?
+    let (key,thread) = new_chat(w,t,data,field(args,"title"),sql_db::row_val(src,"created_by"),use_rt,use_prof,use_model,use_effort,sql_db::row_val(src,"ws"),now)?
+    match preset_opt {
+      Some(p) => {
+        let wd = match t.first("SELECT workspace FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key)])? {
+          Some(wr) => text_column(wr, "workspace")
+          None => ""
+        }
+        if wd != "" {
+          let _ = station_sys::write_file_atomic(wd + "/.stillfail-preset.json", (base_codec::json_stringify(p) + "\n").to_bytes())
+        }
+      }
+      None => ()
+    }
     let keyarg = base_codec::json_str(key)
     let _ = t.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,created_at,led) VALUES('',?1,'',?2,?3,?4,?5,?6)",[keyarg,caller,base_codec::json_str(optional(userkey).unwrap_or(key)),title,at,base_codec::json_int(if mode == "me" { 1 } else { 0 })])?
     let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"agent",author:session,agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
     let _ = station_store::insert_message_in_tx(t,msg,deliver_to=[key])?
 
-    Ok("Opened "+key)
+    Ok("Opened " + key + "; its agent is " + key + ".")
   })
 }
 

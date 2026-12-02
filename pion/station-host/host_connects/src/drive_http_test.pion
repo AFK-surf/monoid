@@ -1,0 +1,120 @@
+import "base_codec"
+
+test "P1-1: plaintext ws:// to non-loopback host is refused" {
+  let h = hc_ws_connect("ws://example.com/socket".as_cstr(), 1000)
+  debug_assert(h == 0L, "plaintext ws:// to remote host must be refused")
+}
+
+test "P1-2: find_connect_cfg enforces workspace isolation and refuses disabled connects" {
+  let dir = make_temp_dir("hc-cfg")
+  let cfg = "{\"connects\":[{\"id\":\"sl-a\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"enabled\":true,\"slack\":{\"botToken\":\"xoxb-a\"}},{\"id\":\"sl-dis\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"enabled\":false,\"slack\":{\"botToken\":\"xoxb-dis\"}},{\"id\":\"sl-b\",\"kind\":\"slack\",\"workspace\":\"ws_b\",\"enabled\":true,\"slack\":{\"botToken\":\"xoxb-b\"}}]}"
+  debug_assert(write_atomic_bytes(dir + "/config.json", cfg.to_bytes()), "write config")
+  debug_assert(find_connect_cfg_in_data(dir, "slack", "sl-a", "ws_a", "ws_a").is_ok(), "ws_a finds sl-a")
+  debug_assert(find_connect_cfg_in_data(dir, "slack", "sl-b", "ws_a", "ws_a").is_err(), "ws_a cannot access ws_b connect")
+  debug_assert(find_connect_cfg_in_data(dir, "slack", "sl-dis", "ws_a", "ws_a").is_err(), "disabled connect refused")
+  let _ = remove_path_tree_strict(dir, [])
+}
+
+test "P1-4: Drive ZIP refuses escaping symlinks, same-path replace preserves source, workspace isolation and grants enforced" {
+  let base = make_temp_dir("drv-sec")
+  let data = base + "/data"
+  let root = base + "/root"
+  let folder = root + "/sub"
+  let ws_b_root = base + "/ws_b_root"
+  debug_assert(hc_mkdir_p(data.as_cstr()) == 0 && hc_mkdir_p(folder.as_cstr()) == 0 && hc_mkdir_p(ws_b_root.as_cstr()) == 0, "mkdir test dirs")
+  debug_assert(write_atomic_bytes(base + "/outside.txt", "secret-outside".to_bytes()), "write outside")
+  debug_assert(write_atomic_bytes(root + "/a.txt", "precious-data".to_bytes()), "write a.txt")
+  debug_assert(write_atomic_bytes(folder + "/ok.txt", "inside".to_bytes()), "write ok.txt")
+  let cfg = "{\"drive\":{\"roots\":[\"" + root + "\"],\"workspaces\":{\"ws_b\":[\"" + ws_b_root + "\"]}}}"
+  debug_assert(write_atomic_bytes(data + "/config.json", cfg.to_bytes()), "write drive config")
+  let prot = protected_dirs_in_data(data, "")
+
+  // 1. Workspace isolation: non-home ws_c gets [] and cannot access home root; ws_b sees only ws_b_root.
+  let v_c = DriveViewer::for_workspace("ws_c", false, false)
+  let v_b = DriveViewer::for_workspace("ws_b", false, false)
+  let v_home = DriveViewer::local_home()
+  debug_assert(read_configured_roots_in_data(data, v_c).length() == 0, "unconfigured non-home ws has no roots")
+  debug_assert(drive_op_list_with_prot(data, prot, v_c, root, "", true).is_err(), "non-home ws cannot access home root even with anywhere=true")
+  debug_assert(drive_op_list_with_prot(data, prot, v_b, root, "", true).is_err(), "ws_b cannot access home root")
+  debug_assert(drive_op_list_with_prot(data, prot, v_b, ws_b_root, "", false).is_ok(), "ws_b can access its own root")
+
+  // 2. Same-path replace guard: transferring a.txt onto same folder with conflicts.replace MUST fail and preserve a.txt!
+  let state = DriveHttpState::new()
+  let same_body = "{\"from\":{\"root\":\"" + root + "\",\"path\":\"\",\"names\":[\"a.txt\"]},\"to\":{\"root\":\"" + root + "\",\"path\":\"\"},\"conflicts\":{\"a.txt\":\"replace\"},\"move\":false}"
+  let rec = execute_drive_transfer_with_prot(data, prot, v_home, state, "tr-same", same_body)
+  debug_assert(rec.state == "failed", "same-path replace must fail")
+  let kept = match read_file_bytes(root + "/a.txt") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(kept == "precious-data", "same-path replace MUST preserve source file")
+
+  // 3. Symlink inside directory refused by ZIP (never leaks outside.txt).
+  debug_assert(hc_symlink((base + "/outside.txt").as_cstr(), (folder + "/escape.txt").as_cstr()) == 0, "create escape symlink")
+  let zip_res = drive_op_zip_with_prot(data, prot, v_home, root, "sub", true)
+  debug_assert(zip_res.is_err(), "ZIP must refuse folder containing symlink")
+
+  // 4. Real grant issuance & verification: valid succeeds, wrong path/root/ws/move/expired/unknown refused.
+  let root_real = path_realpath_opt(root).unwrap_or(root)
+  let now = 1700000000000L
+  let (tok, exp) = state.issue_grant_at(now, "ws_a", root_real, "sub", ["ok.txt"], false)
+  debug_assert(state.verify_grant(tok, now, "ws_a", root_real, "sub/ok.txt", false).is_ok(), "valid grant accepted")
+  debug_assert(state.verify_grant(tok, now, "ws_a", root_real, "sub/ok.txt", true).is_err(), "move refused when grant allow_move=false")
+  debug_assert(state.verify_grant(tok, now, "ws_b", root_real, "sub/ok.txt", false).is_err(), "cross-workspace grant refused")
+  debug_assert(state.verify_grant(tok, now, "ws_a", root_real, "a.txt", false).is_err(), "out-of-scope path refused")
+  debug_assert(state.verify_grant(tok, exp + 1L, "ws_a", root_real, "sub/ok.txt", false).is_err(), "expired grant refused")
+  debug_assert(state.verify_grant("dg_bogus", now, "ws_a", root_real, "sub/ok.txt", false).is_err(), "unknown grant refused")
+
+  // 5. R2 P1-1: cross-station transfer (from.station / from.grant / to.station) fails explicitly before touching local files.
+  let cross_body = "{\"from\":{\"station\":\"remote-st\",\"grant\":\"dg_remote\",\"root\":\"" + root + "\",\"path\":\"\",\"names\":[\"a.txt\"]},\"to\":{\"root\":\"" + root + "\",\"path\":\"sub\"},\"move\":true}"
+  let cross_j = match base_codec::json_parse(cross_body) { Ok(v) => v; Err(_) => panic("bad json") }
+  debug_assert(is_cross_station_transfer(cross_j), "cross-station transfer detected")
+  let cross_rec = execute_drive_transfer_with_prot(data, prot, v_home, state, "tr-cross", cross_body)
+  debug_assert(cross_rec.state == "failed" && cross_rec.error.unwrap_or("").contains("cross-station"), "cross-station transfer fails explicitly")
+  debug_assert(read_file_bytes(root + "/a.txt").is_ok(), "cross-station refusal does not move or delete local source")
+
+  // 6. R2 P1-2a: hc_path_write_at refuses writing through a pre-placed symlink (O_NOFOLLOW) and leaves target untouched.
+  let sym_tmp = root + "/.stillfail-up-sym1"
+  debug_assert(hc_symlink((base + "/outside.txt").as_cstr(), sym_tmp.as_cstr()) == 0, "create upload symlink")
+  let sz_p = ptr_alloc(8L)
+  let payload = "clobbered"
+  let wrc = hc_path_write_at(sym_tmp.as_cstr(), 0L, payload.as_cstr(), payload.length(), 1, sz_p)
+  ptr_free(sz_p)
+  debug_assert(wrc == -1001, "hc_path_write_at refuses symlink with -1001 (O_NOFOLLOW)")
+  let outside_after = match read_file_bytes(base + "/outside.txt") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(outside_after == "secret-outside", "symlink target file remains completely untouched")
+
+  // 7. R2 P1-2b: deleting an ancestor directory containing station data dir is refused with 403 protected!
+  let anc_dir = root + "/holder"
+  let fake_data = anc_dir + "/nested-data"
+  debug_assert(hc_mkdir_p(fake_data.as_cstr()) == 0, "mkdir nested protected dir")
+  debug_assert(write_atomic_bytes(fake_data + "/db.bin", "keep-me".to_bytes()), "write protected sentinel")
+  let prot2 = protected_dirs_in_data(fake_data, "")
+  let rem_res = drive_op_remove_with_prot(data, prot2, v_home, root, "holder", false)
+  match rem_res {
+    Err(e) => debug_assert(e.status == 403 && e.code == "protected", "ancestor removal returns 403 protected")
+    Ok(_) => panic("ancestor directory containing station data MUST NOT be deleted")
+  }
+  let sentinel = match read_file_bytes(fake_data + "/db.bin") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(sentinel == "keep-me", "protected station data inside ancestor preserved intact")
+
+  // 8. R3 P1-3: Transfer Replace AND drive_op_rename hitting protected ancestor directory MUST be refused!
+  let src_holder = folder + "/holder"
+  debug_assert(hc_mkdir_p(src_holder.as_cstr()) == 0, "mkdir replacement source dir")
+  debug_assert(write_atomic_bytes(src_holder + "/new.txt", "overwrite".to_bytes()), "write replacement file")
+  let replace_body = "{\"from\":{\"root\":\"" + root + "\",\"path\":\"sub\",\"names\":[\"holder\"]},\"to\":{\"root\":\"" + root + "\",\"path\":\"\"},\"conflicts\":{\"holder\":\"replace\"},\"move\":false}"
+  let rep_rec = execute_drive_transfer_with_prot(data, prot2, v_home, state, "tr-rep-prot", replace_body)
+  debug_assert(rep_rec.state == "failed" && rep_rec.error.unwrap_or("").contains("protected"), "Replace on protected ancestor directory refused")
+  let sentinel_after_rep = match read_file_bytes(fake_data + "/db.bin") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(sentinel_after_rep == "keep-me", "protected station data preserved after refused Replace")
+
+  match drive_op_rename_with_prot(data, prot2, v_home, root, "holder", "holder-moved", false) {
+    Err(e) => debug_assert(e.status == 403 && e.code == "protected", "rename of protected ancestor returns 403 protected")
+    Ok(_) => panic("renaming ancestor of protected station directory MUST be refused")
+  }
+  match drive_op_rename_with_prot(data, prot2, v_home, root, "a.txt", "holder", false) {
+    Err(e) => debug_assert(e.status == 403 && e.code == "protected", "rename onto protected ancestor returns 403 protected")
+    Ok(_) => panic("renaming onto ancestor of protected station directory MUST be refused")
+  }
+  let sentinel_after_ren = match read_file_bytes(fake_data + "/db.bin") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(sentinel_after_ren == "keep-me", "protected station data preserved after refused rename")
+
+  let _ = remove_path_tree_strict(base, [])
+}
