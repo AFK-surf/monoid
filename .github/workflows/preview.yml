@@ -406,6 +406,8 @@ jobs:
           path: .ci/hbc
           key: ${{ env.HBC_KEY }}
       - name: Tarred with its installer
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: bash apps/mbui/scripts/beta.sh linux
       # (its deltas given 25 s at most, and what leaves 45 s of the job after them: the put and its checks ~12 s, then
       # moon's build saved. With beta.sh's own 35 s, the deltas and the put took all but 11 s and moon's build was not
