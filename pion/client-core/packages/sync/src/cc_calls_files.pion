@@ -3,7 +3,8 @@
 // `drivePart` (the params as `client/core-ts/src/core/calls.ts` reads them). With `keep`, what is kept of it is
 // answered as the station would, and only what is not is asked of it, kept as it comes (`kept_first_k`); a chat's file
 // sent up from this device is answered from what was kept as it went. Nothing is read or asked of a station that may
-// not be read now. A whole part is answered at once (`stream`, each piece as it comes, is not answered here).
+// not be read now. A whole part is answered at once (`stream`, each piece as it comes, is not answered here). A
+// viewer's read of what is kept pokes what brings files whole after everything else (`cc_fill.pion`) as it ends.
 
 import "base_codec"
 import "protocol"
@@ -23,15 +24,19 @@ fn ClientCore::chat_part_k(
   keep : Option[Int64],
   quiet : Bool,
   k : (Result[(PartHead, Bytes), FileFail]) -> Unit,
+  held : Option[FileHeld] = None,
+  no_hedge : Bool = false,
 ) -> Unit {
   let from_station = fn() -> Unit {
     match keep {
       None => {
-        let _ = self.file_part_k(st, key, name, offset, length, fn(r : Result[PartGot, FileFail]) -> Unit {
-          match r {
-            Ok(got) => k(Ok((got.head, got.bytes)))
-            Err(f) => k(Err(f))
-          }
+        let _ = file_held_read(held, fn() -> RangeRead {
+          self.file_part_k(st, key, name, offset, length, fn(r : Result[PartGot, FileFail]) -> Unit {
+            match r {
+              Ok(got) => k(Ok((got.head, got.bytes)))
+              Err(f) => k(Err(f))
+            }
+          }, quiet=quiet, no_hedge=no_hedge)
         })
       }
       Some(listed) => {
@@ -48,7 +53,9 @@ fn ClientCore::chat_part_k(
             if size > 0L { self.drive_kept.from_k(id, 0L, size, at, n, kk) } else { kk(None) }
           },
           fn(at : Int64, end : Int64) -> Int64 { if size > 0L { self.drive_kept.next_kept(id, 0L, size, at, end) } else { end } },
-          fn(at : Int64, n : Int64, kk : (Result[PartGot, FileFail]) -> Unit) -> RangeRead { self.file_part_k(st, key, name, at, n, kk) },
+          fn(at : Int64, n : Int64, kk : (Result[PartGot, FileFail]) -> Unit) -> RangeRead {
+            file_held_read(held, fn() -> RangeRead { self.file_part_k(st, key, name, at, n, kk, quiet=quiet, no_hedge=no_hedge) })
+          },
           fn(head : PartHead, at : Int64, bytes : Bytes, done : () -> Unit) -> Unit {
             if (size == 0L || head.total == size) && at + bytes.length().to_int64() <= head.total {
               self.drive_kept.keep_k(id, "chat", 0L, head.total, head.type_, at, bytes, done)
@@ -95,14 +102,18 @@ fn ClientCore::drive_part_k(
   keep : Option[(String, Int64, Int64)],
   quiet : Bool,
   k : (Result[(PartHead, Bytes), FileFail]) -> Unit,
+  held : Option[FileHeld] = None,
+  no_hedge : Bool = false,
 ) -> Unit {
   match keep {
     None => {
-      let _ = self.drive_read_k(st, root, path, offset, length, None, fn(r : Result[PartGot, FileFail]) -> Unit {
-        match r {
-          Ok(got) => k(Ok((got.head, got.bytes)))
-          Err(f) => k(Err(f))
-        }
+      let _ = file_held_read(held, fn() -> RangeRead {
+        self.drive_read_k(st, root, path, offset, length, None, fn(r : Result[PartGot, FileFail]) -> Unit {
+          match r {
+            Ok(got) => k(Ok((got.head, got.bytes)))
+            Err(f) => k(Err(f))
+          }
+        }, quiet=quiet, no_hedge=no_hedge)
       })
     }
     Some((kind, mtime, size)) => {
@@ -120,7 +131,9 @@ fn ClientCore::drive_part_k(
         size,
         fn(at : Int64, n : Int64, kk : (Option[KeptBytes]) -> Unit) -> Unit { self.drive_kept.from_k(id, mtime, size, at, n, kk) },
         fn(at : Int64, end : Int64) -> Int64 { self.drive_kept.next_kept(id, mtime, size, at, end) },
-        fn(at : Int64, n : Int64, kk : (Result[PartGot, FileFail]) -> Unit) -> RangeRead { self.drive_read_k(st, root, path, at, n, Some((mtime, size)), kk) },
+        fn(at : Int64, n : Int64, kk : (Result[PartGot, FileFail]) -> Unit) -> RangeRead {
+          file_held_read(held, fn() -> RangeRead { self.drive_read_k(st, root, path, at, n, Some((mtime, size)), kk, quiet=quiet, no_hedge=no_hedge) })
+        },
         // (kept as the folder said it is; the station's says it changed: what was kept of it goes)
         fn(head : PartHead, at : Int64, bytes : Bytes, done : () -> Unit) -> Unit {
           if is_it(head) {
@@ -254,6 +267,10 @@ fn ClientCore::call_station_file_part(self : ClientCore, id : Int64, params : ba
   let epoch = self.account_epoch
   let gen = self.station_gen(st)
   self.chat_part_k(st, key, name, param_num(p, "offset").to_int64(), param_num(p, "length").to_int64(), keep, false, fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
+    // (a viewer's read of what is kept ended: what it let go may be brought whole after everything else)
+    if keep.is_some() {
+      self.fill_poke()
+    }
     match r {
       Ok((head, bytes)) => self.file_answer_later(epoch, gen, st, part_answer(id, head, bytes, false))
       Err(f) => self.file_answer_later(epoch, gen, st, protocol::CoreEvent::Err(id, f.error))
@@ -312,6 +329,11 @@ fn ClientCore::call_drive_read(self : ClientCore, id : Int64, params : base_code
   let epoch = self.account_epoch
   let gen = self.station_gen(st)
   self.drive_part_k(st, root, path, param_num(p, "offset").to_int64(), param_num(p, "length").to_int64(), keep, false, fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
+    // (a video's or song's read ended: what it let go may be brought whole after everything else)
+    match kind {
+      Some("played") => self.fill_poke()
+      _ => ()
+    }
     match r {
       Ok((head, bytes)) => self.file_answer_later(epoch, gen, st, part_answer(id, head, bytes, true))
       Err(f) => self.file_answer_later(epoch, gen, st, protocol::CoreEvent::Err(id, f.error))

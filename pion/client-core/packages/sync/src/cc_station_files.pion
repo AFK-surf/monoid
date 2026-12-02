@@ -113,7 +113,8 @@ fn ClientCore::file_unreadable(self : ClientCore) -> protocol::CoreError {
 
 /// One request of station `st` for a file (`requests.ts` `exchange`): sent only while the station may be read now and
 /// its transport is mounted, its answer taken only while what it was asked under stands. What it gives back stops it
-/// (nothing answered after).
+/// (nothing answered after). Not `quiet` (the core's own, in the background), it is waited on (`status_begin`) until
+/// it is answered or stopped.
 fn ClientCore::station_file_request(
   self : ClientCore,
   st : String,
@@ -122,6 +123,7 @@ fn ClientCore::station_file_request(
   body : Bytes,
   label : String,
   k : (Result[HttpReply, FileFail]) -> Unit,
+  quiet : Bool = false,
 ) -> () -> Unit {
   let none = fn() -> Unit { () }
   if !self.station_is_accounts(st) {
@@ -148,6 +150,15 @@ fn ClientCore::station_file_request(
   let epoch = self.account_epoch
   let over : Array[Bool] = [false]
   let headers : Array[(String, String)] = if method_name == "GET" { [] } else { [("content-type", "application/json")] }
+  let waiting : Array[StatusWaiting] = []
+  if !quiet {
+    waiting.push(self.status_begin(st, method_name, path))
+  }
+  let ended = fn(n : Int64) -> Unit {
+    if waiting.length() > 0 {
+      self.status_end(waiting[0], n)
+    }
+  }
   let fiber = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     (tr.request_k)(method_name, path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       fk(effect::Exit::Succeeded(()))
@@ -155,6 +166,10 @@ fn ClientCore::station_file_request(
         return
       }
       over[0] = true
+      ended(match ex {
+        effect::Exit::Succeeded(r) => r.body.length().to_int64()
+        _ => 0L
+      })
       let stands = self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) && self.station_is_accounts(st)
       if !stands {
         k(Err(file_fail(protocol::CoreError::{ code: "auth_stale", message: ClientCore::pending_confirm_err().message }, 0)))
@@ -170,6 +185,7 @@ fn ClientCore::station_file_request(
   fn() -> Unit {
     if !over[0] {
       over[0] = true
+      ended(0L)
       fiber.interrupt()
     }
   }
@@ -228,12 +244,14 @@ fn ClientCore::file_part_k(
   offset : Int64,
   length : Int64,
   k : (Result[PartGot, FileFail]) -> Unit,
+  quiet : Bool = false,
+  no_hedge : Bool = false,
 ) -> RangeRead {
   let rkey = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(name)]))
   self.station_files.chat_parts.read(rkey, offset, length, fn(at : Int64, count : Int64, kk : (Result[PartGot, FileFail]) -> Unit) -> (() -> Unit) {
     let path = "/sessions/" + encode_uri_component(key) + "/parts?name=" + encode_uri_component(name) + "&offset=" + at.to_string() + "&length=" + count.to_string()
-    self.station_file_request(st, "GET", path, Bytes::new(0), "file.part", fn(r : Result[HttpReply, FileFail]) -> Unit { kk(self.chat_part_answer(at, r)) })
-  }, false, self.lang, k)
+    self.station_file_request(st, "GET", path, Bytes::new(0), "file.part", fn(r : Result[HttpReply, FileFail]) -> Unit { kk(self.chat_part_answer(at, r)) }, quiet=quiet)
+  }, no_hedge, self.lang, k)
 }
 
 /// A part of a file of a station's drive, its whole size and time (`requests.ts` `driveRead`), shared with every other
@@ -247,6 +265,8 @@ fn ClientCore::drive_read_k(
   length : Int64,
   version : Option[(Int64, Int64)],
   k : (Result[PartGot, FileFail]) -> Unit,
+  quiet : Bool = false,
+  no_hedge : Bool = false,
 ) -> RangeRead {
   let v = match version {
     Some((m, s)) => base_codec::json_arr([base_codec::json_int64(m), base_codec::json_int64(s)])
@@ -255,8 +275,8 @@ fn ClientCore::drive_read_k(
   let rkey = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(root), base_codec::json_str(path), v]))
   self.station_files.drive_parts.read(rkey, offset, length, fn(at : Int64, count : Int64, kk : (Result[PartGot, FileFail]) -> Unit) -> (() -> Unit) {
     let asked = "/drive/read?root=" + encode_uri_component(root) + "&path=" + encode_uri_component(path) + "&offset=" + at.to_string() + "&length=" + count.to_string()
-    self.station_file_request(st, "GET", asked, Bytes::new(0), "drive.read", fn(r : Result[HttpReply, FileFail]) -> Unit { kk(self.drive_part_answer(at, r)) })
-  }, false, self.lang, k)
+    self.station_file_request(st, "GET", asked, Bytes::new(0), "drive.read", fn(r : Result[HttpReply, FileFail]) -> Unit { kk(self.drive_part_answer(at, r)) }, quiet=quiet)
+  }, no_hedge, self.lang, k)
 }
 
 /// A chat's file whole (`requests.ts` `file`, through `whole-file.ts` `wholeFile`/`once`): one read for every asker of it
@@ -313,6 +333,43 @@ struct KeptFirstGot {
   type_ : String
   bytes : Bytes
   got : Option[PartGot]
+}
+
+/// The reads of one part out now, for what may stop it (the core's own, `cc_fill.pion`): once `stopped`, each is let go
+/// and none more is asked (`file_held_read`).
+pub struct FileHeld {
+  mut stopped : Bool
+  reads : Array[RangeRead]
+}
+
+pub fn FileHeld::new() -> FileHeld {
+  FileHeld::{ stopped: false, reads: [] }
+}
+
+/// Every read of it let go (only the last reader of a range stops its request), none asked after.
+pub fn FileHeld::stop(self : FileHeld) -> Unit {
+  self.stopped = true
+  for i in 0..<self.reads.length() {
+    self.reads[i].cancel()
+  }
+  self.reads.clear()
+}
+
+/// `read` asked, unless what holds it was stopped (then nothing is asked, and it is never answered).
+fn file_held_read(held : Option[FileHeld], read : () -> RangeRead) -> RangeRead {
+  match held {
+    None => read()
+    Some(h) =>
+    if h.stopped {
+      RangeRead::{ done: true, leave: fn() -> Unit { () } }
+    } else {
+      let r = read()
+      if !r.done {
+        h.reads.push(r)
+      }
+      r
+    }
+  }
 }
 
 /// A part read with `keep` (`calls.ts` `keptFirst`): from `offset`, `length` bytes of a file `size` long, each stretch
