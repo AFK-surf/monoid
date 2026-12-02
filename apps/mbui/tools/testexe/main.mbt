@@ -6,8 +6,10 @@
 // taking the next part when done with one: dealt out beforehand, by name round four, one took 75 s while another took
 // 21 on CI's four cores, 2026-11-01); this says what to run and what they said.
 //
-//   testexe parts INFO JOBS FILE… | FILE --index FROM-TO
-//       the driver's arguments, a line each ("K ARG"): a file each when JOBS > 1 and there are files, else one
+//   testexe parts INFO JOBS [--chunk N] FILE… | FILE --index FROM-TO
+//       the driver's arguments, a line each ("K ARG"): a file each when JOBS > 1 and there are files, else one.
+//       With --chunk N (N > 0) and JOBS > 1, files with more than N tests are split into balanced slices of at most N
+//       tests and all parts are ordered by file test count descending so the largest files start first.
 //   testexe said INFO DIR PKG
 //       what the programs said (DIR/parts as parts wrote it, DIR/K.out, DIR/K.code: "EXIT SECONDS"), as moon says
 //       it: their own output, each failure, then "Total tests: N, passed: P, failed: F."; exits 1 on a failure. A test
@@ -123,17 +125,16 @@ fn arg_of(parts : Array[(String, Int, Int)]) -> String {
 }
 
 ///|
-fn cmd_parts(args : Array[String]) -> Unit {
-  if args.length() < 2 {
-    fail("parts INFO JOBS FILE… | FILE --index FROM-TO")
-  }
-  let tests = tests_of(args[0])
-  let jobs = parse_int(args[1])
-  let rest = args[2:].to_owned()
-  let asked : Array[(String, Int, Int)] = []
+fn plan_parts(
+  tests : Map[String, Array[String]],
+  jobs : Int,
+  chunk : Int,
+  rest : Array[String],
+) -> Array[String] {
+  let asked : Array[(String, Int, Int, Int)] = []
   if rest.length() == 3 && rest[1] == "--index" {
     let r = parts_of("x:" + rest[2])
-    asked.push((base(rest[0]), r[0].1, r[0].2))
+    asked.push((base(rest[0]), r[0].1, r[0].2, r[0].2 - r[0].1))
   } else {
     for p in rest {
       let f = base(p)
@@ -142,19 +143,88 @@ fn cmd_parts(args : Array[String]) -> Unit {
         None => 0
       }
       if n > 0 {
-        asked.push((f, 0, n))
+        if chunk > 0 && jobs > 1 && n > chunk {
+          let parts_n = (n + chunk - 1) / chunk
+          for i = 0; i < parts_n; i = i + 1 {
+            let a = i * n / parts_n
+            let b = (i + 1) * n / parts_n
+            if b > a {
+              asked.push((f, a, b, n))
+            }
+          }
+        } else {
+          asked.push((f, 0, n, n))
+        }
       }
     }
   }
   if asked.is_empty() {
-    return
+    return []
+  }
+  if chunk > 0 && jobs > 1 {
+    asked.sort_by(fn(a, b) {
+      if b.3 != a.3 {
+        b.3 - a.3
+      } else if a.0 != b.0 {
+        a.0.compare(b.0)
+      } else {
+        a.1 - b.1
+      }
+    })
   }
   if jobs > 1 {
+    let out : Array[String] = []
     for k, x in asked {
-      @sys.println_out("\{k} \{arg_of([x])}")
+      out.push("\{k} \{arg_of([(x.0, x.1, x.2)])}")
     }
+    out
   } else {
-    @sys.println_out("0 \{arg_of(asked)}")
+    ["0 \{arg_of(asked.map(fn(x) { (x.0, x.1, x.2) }))}"]
+  }
+}
+
+///|
+fn aggregate_times(raw : Array[(String, Int)]) -> Array[(String, Int)] {
+  let sums : Map[String, Int] = Map([])
+  for entry in raw {
+    let prev = sums.get(entry.0).unwrap_or(0)
+    sums[entry.0] = prev + entry.1
+  }
+  let out : Array[(String, Int)] = []
+  for f, secs in sums {
+    out.push((f, secs))
+  }
+  out.sort_by(fn(a, b) {
+    if b.1 != a.1 {
+      b.1 - a.1
+    } else {
+      a.0.compare(b.0)
+    }
+  })
+  out
+}
+
+///|
+fn cmd_parts(args : Array[String]) -> Unit {
+  if args.length() < 2 {
+    fail("parts INFO JOBS [--chunk N] FILE… | FILE --index FROM-TO")
+  }
+  let tests = tests_of(args[0])
+  let jobs = parse_int(args[1])
+  let mut start = 2
+  let mut chunk = 0
+  if args.length() >= 3 && args[2] == "--chunk" {
+    if args.length() < 4 {
+      fail("missing value for --chunk")
+    }
+    chunk = parse_int(args[3])
+    if chunk < 0 {
+      fail("bad --chunk: \{args[3]}")
+    }
+    start = 4
+  }
+  for line in plan_parts(tests, jobs, chunk, args[start:].to_owned()) {
+    @sys.println_out(line)
   }
 }
 
@@ -287,12 +357,12 @@ fn cmd_said(args : Array[String]) -> Unit {
     }
   }
   if times.length() > 1 {
-    times.sort_by(fn(a, b) { b.1 - a.1 })
-    let top = times[0:@cmp.minimum(5, times.length())].to_owned()
+    let by_file = aggregate_times(times)
+    let top = by_file[0:@cmp.minimum(5, by_file.length())].to_owned()
     @sys.println_out("testexe: the slowest files: " + top.map(fn(t) { "\{t.0} \{t.1} s" }).join(", "))
     // (every file's, for scripts/page-seconds.sh: check-mbui deals sfapp's pages by them, scripts/page-seconds.txt;
     // the package said, as the small packages' programs beside them say theirs too)
-    @sys.println_out("testexe: each file's seconds of \{pkg}: " + times.map(fn(t) { "\{t.0} \{t.1}" }).join(", "))
+    @sys.println_out("testexe: each file's seconds of \{pkg}: " + by_file.map(fn(t) { "\{t.0} \{t.1}" }).join(", "))
   }
   for f in failed {
     @sys.println_out(f)
