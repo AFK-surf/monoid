@@ -121,6 +121,8 @@ fn runtime_attach_mesh_station(
     workspace=target_ws,
     admitted_cred_epoch_getter=Some(fn() -> Int64 { ctrl.live_admitted_cred_epoch() }),
     serving_link_getter=Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }),
+    // (a part of a file read as it comes, a view's stream both ways: over the same link)
+    streams=Some(ctrl.streams()),
   )
 }
 

@@ -460,13 +460,33 @@ fn ClientCore::download_fetch_file(self : ClientCore, d : Download, run : Int, z
       }
     }
     if d.kind == "chat" && d.size == 0L {
-      let read = self.file_part_k(d.station, d.key, d.file, 0L, DOWNLOAD_PART, fn(r : Result[PartGot, FileFail]) -> Unit {
+      let read = self.download_received_part(
+        fn(heard : Option[(Int64) -> Unit], take : (Bytes) -> Unit, said : (PartHead) -> Unit, kk : (Result[PartGot, FileFail]) -> Unit) -> RangeRead {
+          self.file_part_k(d.station, d.key, d.file, 0L, DOWNLOAD_PART, kk, heard=heard, sink=Some(take), said=Some(said))
+        },
+        fn(_ : Int64) -> Unit { () },
+        // (cut short: what came kept, its size as the station says it)
+        fn(head : PartHead, came : Bytes, done : () -> Unit) -> Unit {
+          if head.total < came.length().to_int64() || !self.download_current(d, run) {
+            done()
+            return
+          }
+          d.size = head.total
+          self.drive_kept.keep_k(fid, "chat", 0L, d.size, head.type_, 0L, came, fn() -> Unit {
+            if self.download_current(d, run) {
+              self.download_note(d)
+            }
+            done()
+          })
+        },
+        fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
         if !self.download_current(d, run) {
           return
         }
         match r {
           Err(f) => k(Err(f))
-          Ok(first) => {
+          Ok((first_head, first_bytes)) => {
+            let first = PartGot::{ head: first_head, bytes: first_bytes }
             d.size = first.head.total
             if first.bytes.length() == 0 && d.size > 0L {
               k(Err(file_fail(self.file_unreadable(), 0)))
@@ -487,7 +507,8 @@ fn ClientCore::download_fetch_file(self : ClientCore, d : Download, run : Int, z
             }
           }
         }
-      })
+      },
+      )
       d.reads.push(read)
       return
     }
@@ -535,18 +556,42 @@ fn ClientCore::download_parts(
       return
     }
   }
+  // (how much of the part came so far, told as it comes: `#came`, `inflight`)
+  let heard_n : Array[Int64] = [0L]
+  let heard = fn(n : Int64) -> Unit {
+    if !self.download_current(d, run) {
+      return
+    }
+    d.flow.came(self.rt.now(), n - heard_n[0])
+    heard_n[0] = n
+    self.download_moved(d, kept_done + n)
+  }
   let came_part = fn(type_ : String, kind : String, mtime : Int64, size : Int64, bytes : Bytes) -> Unit {
     self.drive_kept.keep_k(fid, kind, mtime, size, type_, at, bytes, fn() -> Unit {
       if !self.download_current(d, run) {
         return
       }
-      d.flow.came(self.rt.now(), bytes.length().to_int64())
+      d.flow.came(self.rt.now(), bytes.length().to_int64() - heard_n[0])
       self.download_moved(d, kept_done + bytes.length().to_int64())
       self.download_parts(d, run, zipped, fid, fmtime, k)
     })
   }
   if d.kind == "chat" {
-    let read = self.file_part_k(d.station, d.key, d.file, at, length, fn(r : Result[PartGot, FileFail]) -> Unit {
+    let read = self.download_received_part(
+      fn(h : Option[(Int64) -> Unit], take : (Bytes) -> Unit, said : (PartHead) -> Unit, kk : (Result[PartGot, FileFail]) -> Unit) -> RangeRead {
+        self.file_part_k(d.station, d.key, d.file, at, length, kk, heard=h, sink=Some(take), said=Some(said))
+      },
+      heard,
+      // (cut short: what came kept where it is of the file as the message said it)
+      fn(head : PartHead, came : Bytes, done : () -> Unit) -> Unit {
+        if head.total == expected && at + came.length().to_int64() <= expected && self.station_is_accounts(d.station) {
+          self.drive_kept.keep_k(fid, "chat", 0L, expected, head.type_, at, came, done)
+        } else {
+          done()
+        }
+      },
+      fn(rr : Result[(PartHead, Bytes), FileFail]) -> Unit {
+      let r : Result[PartGot, FileFail] = match rr { Ok((h, b)) => Ok(PartGot::{ head: h, bytes: b }); Err(f) => Err(f) }
       if !self.download_current(d, run) {
         return
       }
@@ -574,7 +619,8 @@ fn ClientCore::download_parts(
           came_part(ans.head.type_, "chat", 0L, d.size, ans.bytes)
         }
       }
-    })
+    },
+    )
     d.reads.push(read)
     return
   }
@@ -582,7 +628,22 @@ fn ClientCore::download_parts(
     Some(m) => if d.kind == "zip" { (m.root, m.path) } else { (d.root, d.path) }
     None => (d.root, d.path)
   }
-  let read = self.drive_read_k(d.station, wroot, wpath, at, length, Some((fmtime, expected)), fn(r : Result[PartGot, FileFail]) -> Unit {
+  let read = self.download_received_part(
+    fn(h : Option[(Int64) -> Unit], take : (Bytes) -> Unit, said : (PartHead) -> Unit, kk : (Result[PartGot, FileFail]) -> Unit) -> RangeRead {
+      self.drive_read_k(d.station, wroot, wpath, at, length, Some((fmtime, expected)), kk, heard=h, sink=Some(take), said=Some(said))
+    },
+    heard,
+    // (cut short: what came kept where it is the file as its folder said it)
+    fn(head : PartHead, came : Bytes, done : () -> Unit) -> Unit {
+      let same = match head.mtime { Some(m) => m == fmtime; None => true }
+      if head.total == expected && same && at + came.length().to_int64() <= expected && self.station_is_accounts(d.station) {
+        self.drive_kept.keep_k(fid, "file", fmtime, expected, head.type_, at, came, done)
+      } else {
+        done()
+      }
+    },
+    fn(rr : Result[(PartHead, Bytes), FileFail]) -> Unit {
+    let r : Result[PartGot, FileFail] = match rr { Ok((h, b)) => Ok(PartGot::{ head: h, bytes: b }); Err(f) => Err(f) }
     if !self.download_current(d, run) {
       return
     }
@@ -640,8 +701,50 @@ fn ClientCore::download_parts(
         came_part(ans.head.type_, "file", fmtime, expected, ans.bytes)
       }
     }
-  })
+  },
+  )
   d.reads.push(read)
+}
+
+/// A part received as it comes (`downloads.ts` `receivedPart`): its pieces gathered (`heard` told how many came) and
+/// its answer with them. Cut short (it failed, or it was let go of), what came is kept first (`keep_cut`, where the
+/// station said what the file is, and only while the account holds its station's workspace) and is not asked again.
+fn ClientCore::download_received_part(
+  self : ClientCore,
+  read : (Option[(Int64) -> Unit], (Bytes) -> Unit, (PartHead) -> Unit, (Result[PartGot, FileFail]) -> Unit) -> RangeRead,
+  heard : (Int64) -> Unit,
+  keep_cut : (PartHead, Bytes, () -> Unit) -> Unit,
+  k : (Result[(PartHead, Bytes), FileFail]) -> Unit,
+) -> RangeRead {
+  let _ = self
+  let pieces : Array[Bytes] = []
+  let head : Array[PartHead] = []
+  let cut_once : Array[Bool] = [false]
+  let cut = fn(then : () -> Unit) -> Unit {
+    if cut_once[0] || head.length() == 0 || pieces.length() == 0 {
+      then()
+      return
+    }
+    cut_once[0] = true
+    keep_cut(head[0], join_pieces(pieces), then)
+  }
+  let inner = read(Some(heard), fn(piece : Bytes) -> Unit { pieces.push(piece) }, fn(h : PartHead) -> Unit {
+    if head.length() == 0 {
+      head.push(h)
+    }
+  }, fn(r : Result[PartGot, FileFail]) -> Unit {
+    match r {
+      Ok(got) => k(Ok((got.head, join_pieces(pieces))))
+      Err(f) => cut(fn() -> Unit { k(Err(f)) })
+    }
+  })
+  RangeRead::{
+    done: inner.done,
+    leave: fn() -> Unit {
+      inner.cancel()
+      cut(fn() -> Unit { () })
+    },
+  }
 }
 
 /// A chat's file from a station from before parts: whole (`wholeFile`), kept whole.

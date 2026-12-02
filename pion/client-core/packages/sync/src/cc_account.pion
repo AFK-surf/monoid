@@ -101,6 +101,9 @@ pub fn ClientCore::set_db_account_sub(
 pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit {
   // (approving face to face is the account's: its try given up, the new devices showing its code let go)
   self.pair_let_go()
+  // (what is held open for the page is the account's: let go of before anything of the next is mounted)
+  self.open_calls_let_go()
+  self.classify_let_go()
   self.account_epoch += 1L
   self.lock_writes.reset_account()
   self.station_admitted_epochs.clear()

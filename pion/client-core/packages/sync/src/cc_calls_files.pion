@@ -3,8 +3,9 @@
 // `drivePart` (the params as `client/core-ts/src/core/calls.ts` reads them). With `keep`, what is kept of it is
 // answered as the station would, and only what is not is asked of it, kept as it comes (`kept_first_k`); a chat's file
 // sent up from this device is answered from what was kept as it went. Nothing is read or asked of a station that may
-// not be read now. A whole part is answered at once (`stream`, each piece as it comes, is not answered here). A
-// viewer's read of what is kept pokes what brings files whole after everything else (`cc_fill.pion`) as it ends.
+// not be read now. With `progress`, how much of the part came is said as it comes (`{loaded}`); with `stream`, each
+// piece of it beside `{loaded}` as it comes and none beside its answer, the call cancellable (`cc_calls_open.pion`).
+// A viewer's read of what is kept pokes what brings files whole after everything else (`cc_fill.pion`) as it ends.
 
 import "base_codec"
 import "protocol"
@@ -26,6 +27,8 @@ fn ClientCore::chat_part_k(
   k : (Result[(PartHead, Bytes), FileFail]) -> Unit,
   held : Option[FileHeld] = None,
   no_hedge : Bool = false,
+  heard : Option[(Int64) -> Unit] = None,
+  sink : Option[(Bytes) -> Unit] = None,
 ) -> Unit {
   let from_station = fn() -> Unit {
     match keep {
@@ -36,7 +39,7 @@ fn ClientCore::chat_part_k(
               Ok(got) => k(Ok((got.head, got.bytes)))
               Err(f) => k(Err(f))
             }
-          }, quiet=quiet, no_hedge=no_hedge)
+          }, quiet=quiet, no_hedge=no_hedge, heard=heard, sink=sink)
         })
       }
       Some(listed) => {
@@ -53,8 +56,10 @@ fn ClientCore::chat_part_k(
             if size > 0L { self.drive_kept.from_k(id, 0L, size, at, n, kk) } else { kk(None) }
           },
           fn(at : Int64, end : Int64) -> Int64 { if size > 0L { self.drive_kept.next_kept(id, 0L, size, at, end) } else { end } },
-          fn(at : Int64, n : Int64, kk : (Result[PartGot, FileFail]) -> Unit) -> RangeRead {
-            file_held_read(held, fn() -> RangeRead { self.file_part_k(st, key, name, at, n, kk, quiet=quiet, no_hedge=no_hedge) })
+          fn(at : Int64, n : Int64, before : Int64, take : (Bytes) -> Unit, said : (PartHead) -> Unit, kk : (Result[PartGot, FileFail]) -> Unit) -> RangeRead {
+            file_held_read(held, fn() -> RangeRead {
+              self.file_part_k(st, key, name, at, n, kk, quiet=quiet, no_hedge=no_hedge, heard=heard_after(heard, before), sink=Some(take), said=Some(said))
+            })
           },
           fn(head : PartHead, at : Int64, bytes : Bytes, done : () -> Unit) -> Unit {
             if (size == 0L || head.total == size) && at + bytes.length().to_int64() <= head.total {
@@ -76,6 +81,8 @@ fn ClientCore::chat_part_k(
               }
             }
           },
+          heard=heard,
+          sink=sink,
         )
       }
     }
@@ -83,7 +90,17 @@ fn ClientCore::chat_part_k(
   // One sent up from here: as it went (`station.file`'s).
   self.drive_kept.held_k(sent_kept_id(st, name), offset, length, fn(sent : Option[(KeptBytes, Int64)]) -> Unit {
     match sent {
-      Some((g, size)) => k(Ok((PartHead::{ type_: g.type_, total: size, mtime: None }, g.bytes)))
+      Some((g, size)) => {
+        // (what is kept here of it, answered as the station would)
+        match sink {
+          Some(f) => f(g.bytes)
+          None => match heard {
+            Some(f) => f(g.bytes.length().to_int64())
+            None => ()
+          }
+        }
+        k(Ok((PartHead::{ type_: g.type_, total: size, mtime: None }, if sink.is_some() { Bytes::new(0) } else { g.bytes })))
+      }
       None => from_station()
     }
   })
@@ -104,6 +121,8 @@ fn ClientCore::drive_part_k(
   k : (Result[(PartHead, Bytes), FileFail]) -> Unit,
   held : Option[FileHeld] = None,
   no_hedge : Bool = false,
+  heard : Option[(Int64) -> Unit] = None,
+  sink : Option[(Bytes) -> Unit] = None,
 ) -> Unit {
   match keep {
     None => {
@@ -113,7 +132,7 @@ fn ClientCore::drive_part_k(
             Ok(got) => k(Ok((got.head, got.bytes)))
             Err(f) => k(Err(f))
           }
-        }, quiet=quiet, no_hedge=no_hedge)
+        }, quiet=quiet, no_hedge=no_hedge, heard=heard, sink=sink)
       })
     }
     Some((kind, mtime, size)) => {
@@ -131,8 +150,10 @@ fn ClientCore::drive_part_k(
         size,
         fn(at : Int64, n : Int64, kk : (Option[KeptBytes]) -> Unit) -> Unit { self.drive_kept.from_k(id, mtime, size, at, n, kk) },
         fn(at : Int64, end : Int64) -> Int64 { self.drive_kept.next_kept(id, mtime, size, at, end) },
-        fn(at : Int64, n : Int64, kk : (Result[PartGot, FileFail]) -> Unit) -> RangeRead {
-          file_held_read(held, fn() -> RangeRead { self.drive_read_k(st, root, path, at, n, Some((mtime, size)), kk, quiet=quiet, no_hedge=no_hedge) })
+        fn(at : Int64, n : Int64, before : Int64, take : (Bytes) -> Unit, said : (PartHead) -> Unit, kk : (Result[PartGot, FileFail]) -> Unit) -> RangeRead {
+          file_held_read(held, fn() -> RangeRead {
+            self.drive_read_k(st, root, path, at, n, Some((mtime, size)), kk, quiet=quiet, no_hedge=no_hedge, heard=heard_after(heard, before), sink=Some(take), said=Some(said))
+          })
         },
         // (kept as the folder said it is; the station's says it changed: what was kept of it goes)
         fn(head : PartHead, at : Int64, bytes : Bytes, done : () -> Unit) -> Unit {
@@ -155,13 +176,23 @@ fn ClientCore::drive_part_k(
             }
           }
         },
+        heard=heard,
+        sink=sink,
       )
     }
   }
 }
 
+/// `heard` told of a stretch's bytes as of the part's: `before` of it had already.
+fn heard_after(heard : Option[(Int64) -> Unit], before : Int64) -> Option[(Int64) -> Unit] {
+  match heard {
+    Some(f) => Some(fn(loaded : Int64) -> Unit { f(before + loaded) })
+    None => None
+  }
+}
+
 /// A part read's answer (`partAnswer`): `{type, total}` (a drive's with its `mtime`), its bytes beside it.
-fn part_answer(id : Int64, head : PartHead, bytes : Bytes, drive : Bool) -> protocol::CoreEvent {
+fn part_answer(id : Int64, head : PartHead, bytes : Bytes, drive : Bool, stream : Bool = false) -> protocol::CoreEvent {
   let fields : Array[(String, base_codec::Json)] = [("type", base_codec::json_str(head.type_)), ("total", base_codec::json_int64(head.total))]
   if drive {
     fields.push(("mtime", match head.mtime {
@@ -169,7 +200,58 @@ fn part_answer(id : Int64, head : PartHead, bytes : Bytes, drive : Bool) -> prot
       None => base_codec::json_null()
     }))
   }
-  protocol::CoreEvent::Ok(id, base_codec::json_obj(fields), Some(bytes))
+  protocol::CoreEvent::Ok(id, base_codec::json_obj(fields), if stream { None } else { Some(bytes) })
+}
+
+/// How a part read says what came as it comes (`partProgress`): with `stream`, each piece beside `{loaded}` (the call
+/// open, `oc`); else with `progress`, `{loaded}` alone. Said only while what it was asked under stands.
+fn ClientCore::part_progress(
+  self : ClientCore,
+  id : Int64,
+  st : String,
+  progress : Bool,
+  oc : Option[OpenCall],
+) -> (Option[(Int64) -> Unit], Option[(Bytes) -> Unit]) {
+  match oc {
+    Some(c) => {
+      let loaded : Array[Int64] = [0L]
+      (None, Some(fn(piece : Bytes) -> Unit {
+        loaded[0] = loaded[0] + piece.length().to_int64()
+        let _ = self.open_call_progress(c, base_codec::json_obj([("loaded", base_codec::json_int64(loaded[0]))]), bytes=Some(piece))
+      }))
+    }
+    None =>
+    if progress {
+      let epoch = self.account_epoch
+      let gen = self.station_gen(st)
+      (Some(fn(n : Int64) -> Unit {
+        if self.account_epoch == epoch && self.station_gen(st) == gen && self.station_read_open(st) && self.station_is_accounts(st) {
+          self.reply_later(protocol::CoreEvent::Value(id, base_codec::json_obj([("loaded", base_codec::json_int64(n))]), None))
+        }
+      }), None)
+    } else {
+      (None, None)
+    }
+  }
+}
+
+/// A part read's end: a streamed one's answered as its open call is (only while what it was asked under stands),
+/// another's as `file_answer_later` answers.
+fn ClientCore::part_end(self : ClientCore, oc : Option[OpenCall], epoch : Int64, gen : Int, st : String, ev : protocol::CoreEvent) -> Unit {
+  match oc {
+    Some(c) => if self.open_call_stands(c) { self.open_call_answer(c, ev) } else { self.open_call_stale(c) }
+    None => self.file_answer_later(epoch, gen, st, ev)
+  }
+}
+
+/// A part read with `stream` held open for its page (cancellable), what it reads stopped with it.
+fn ClientCore::part_open(self : ClientCore, id : Int64, st : String, stream : Bool, held : FileHeld) -> Option[OpenCall] {
+  if !stream {
+    return None
+  }
+  let c = self.open_call_begin(id, st)
+  c.stop = fn() -> Unit { held.stop() }
+  Some(c)
 }
 
 /// Whether station `st` is of a workspace the mounted account holds (its row in the account's own database) and may be
@@ -246,9 +328,7 @@ fn ClientCore::call_station_file_part(self : ClientCore, id : Int64, params : ba
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
     None => ()
   }
-  if param_bool(p, "stream") {
-    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: "station.file.part stream" }))
-  }
+  let stream = param_bool(p, "stream")
   let key = param_str(p, "key")
   let name = param_str(p, "name")
   let keep = match p.get("size") {
@@ -266,16 +346,19 @@ fn ClientCore::call_station_file_part(self : ClientCore, id : Int64, params : ba
   }
   let epoch = self.account_epoch
   let gen = self.station_gen(st)
+  let held = FileHeld::new()
+  let oc = self.part_open(id, st, stream, held)
+  let (heard, sink) = self.part_progress(id, st, param_bool(p, "progress"), oc)
   self.chat_part_k(st, key, name, param_num(p, "offset").to_int64(), param_num(p, "length").to_int64(), keep, false, fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
     // (a viewer's read of what is kept ended: what it let go may be brought whole after everything else)
     if keep.is_some() {
       self.fill_poke()
     }
     match r {
-      Ok((head, bytes)) => self.file_answer_later(epoch, gen, st, part_answer(id, head, bytes, false))
-      Err(f) => self.file_answer_later(epoch, gen, st, protocol::CoreEvent::Err(id, f.error))
+      Ok((head, bytes)) => self.part_end(oc, epoch, gen, st, part_answer(id, head, bytes, false, stream=stream))
+      Err(f) => self.part_end(oc, epoch, gen, st, protocol::CoreEvent::Err(id, f.error))
     }
-  })
+  }, held=Some(held), heard=heard, sink=sink)
   None
 }
 
@@ -308,9 +391,7 @@ fn ClientCore::call_drive_read(self : ClientCore, id : Int64, params : base_code
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
     None => ()
   }
-  if param_bool(p, "stream") {
-    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: "drive.read stream" }))
-  }
+  let stream = param_bool(p, "stream")
   let root = param_str(p, "root")
   let path = param_str(p, "path")
   let keep = match (kind, p.get("mtime"), p.get("size")) {
@@ -328,6 +409,9 @@ fn ClientCore::call_drive_read(self : ClientCore, id : Int64, params : base_code
   }
   let epoch = self.account_epoch
   let gen = self.station_gen(st)
+  let held = FileHeld::new()
+  let oc = self.part_open(id, st, stream, held)
+  let (heard, sink) = self.part_progress(id, st, param_bool(p, "progress"), oc)
   self.drive_part_k(st, root, path, param_num(p, "offset").to_int64(), param_num(p, "length").to_int64(), keep, false, fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
     // (a video's or song's read ended: what it let go may be brought whole after everything else)
     match kind {
@@ -335,9 +419,9 @@ fn ClientCore::call_drive_read(self : ClientCore, id : Int64, params : base_code
       _ => ()
     }
     match r {
-      Ok((head, bytes)) => self.file_answer_later(epoch, gen, st, part_answer(id, head, bytes, true))
-      Err(f) => self.file_answer_later(epoch, gen, st, protocol::CoreEvent::Err(id, f.error))
+      Ok((head, bytes)) => self.part_end(oc, epoch, gen, st, part_answer(id, head, bytes, true, stream=stream))
+      Err(f) => self.part_end(oc, epoch, gen, st, protocol::CoreEvent::Err(id, f.error))
     }
-  })
+  }, held=Some(held), heard=heard, sink=sink)
   None
 }
