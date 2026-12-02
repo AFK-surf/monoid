@@ -45,15 +45,19 @@ void upkeep_read_memory(const char *meminfo, const char *psi, int64_t *avail,
         size_t sz = sizeof(hw_total);
         vm_statistics64_data_t vm;
         mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
-        if (sysctlbyname("hw.memsize", &hw_total, &sz, NULL, 0) == 0 && hw_total > 0 &&
-            host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &count) == KERN_SUCCESS) {
-            int64_t used_pages = (int64_t)vm.internal_page_count - (int64_t)vm.purgeable_count
-                               + (int64_t)vm.wire_count + (int64_t)vm.compressor_page_count;
-            if (used_pages < 0) used_pages = 0;
-            uint64_t used_b = (uint64_t)used_pages * (uint64_t)vm_page_size;
-            if (used_b > hw_total) used_b = hw_total;
-            *total = (int64_t)(hw_total / 1024ULL);
-            *avail = (int64_t)((hw_total - used_b) / 1024ULL);
+        if (sysctlbyname("hw.memsize", &hw_total, &sz, NULL, 0) == 0 && hw_total > 0) {
+            mach_port_t host = mach_host_self();
+            kern_return_t kr = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &count);
+            mach_port_deallocate(mach_task_self(), host);
+            if (kr == KERN_SUCCESS) {
+                int64_t used_pages = (int64_t)vm.internal_page_count - (int64_t)vm.purgeable_count
+                                   + (int64_t)vm.wire_count + (int64_t)vm.compressor_page_count;
+                if (used_pages < 0) used_pages = 0;
+                uint64_t used_b = (uint64_t)used_pages * (uint64_t)vm_page_size;
+                if (used_b > hw_total) used_b = hw_total;
+                *total = (int64_t)(hw_total / 1024ULL);
+                *avail = (int64_t)((hw_total - used_b) / 1024ULL);
+            }
         }
     }
 #endif

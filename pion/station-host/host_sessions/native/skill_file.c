@@ -14,37 +14,47 @@
 #endif
 
 #ifdef __APPLE__
-// Component-by-component O_NOFOLLOW traversal matching RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS.
+// Single-syscall lookup from the pinned root dirfd using Darwin's O_NOFOLLOW_ANY and
+// O_RESOLVE_BENEATH, plus F_GETPATH verification against the canonical root path.
 static int open_beneath_nofollow(int parent, const char *relative) {
     if (!relative || relative[0] == '\0' || relative[0] == '/') return -1;
-    int dirfd = fcntl(parent, F_DUPFD_CLOEXEC, 3);
-    if (dirfd < 0) return -1;
     const char *p = relative;
     while (*p != '\0') {
         const char *slash = strchr(p, '/');
         size_t len = slash ? (size_t)(slash - p) : strlen(p);
-        if (len == 0 || len >= NAME_MAX) { close(dirfd); return -1; }
-        if ((len == 1 && p[0] == '.') || (len == 2 && p[0] == '.' && p[1] == '.')) {
-            close(dirfd);
-            return -1;
-        }
-        char seg[NAME_MAX + 1];
-        memcpy(seg, p, len);
-        seg[len] = '\0';
-        if (!slash) {
-            int fd = openat(dirfd, seg, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
-            close(dirfd);
-            return fd;
-        }
-        int next = openat(dirfd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        close(dirfd);
-        if (next < 0) return -1;
-        dirfd = next;
+        if (len == 0 || len >= NAME_MAX) return -1;
+        if ((len == 1 && p[0] == '.') || (len == 2 && p[0] == '.' && p[1] == '.')) return -1;
+        if (!slash) break;
         p = slash + 1;
-        if (*p == '\0') { close(dirfd); return -1; }
+        if (*p == '\0') return -1;
     }
-    close(dirfd);
-    return -1;
+    int flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
+#ifdef O_NOFOLLOW_ANY
+    flags |= O_NOFOLLOW_ANY;
+#else
+    flags |= O_NOFOLLOW;
+#endif
+#ifdef O_RESOLVE_BENEATH
+    flags |= O_RESOLVE_BENEATH;
+#endif
+    int fd = openat(parent, relative, flags);
+    if (fd < 0) return -1;
+    char root_path[PATH_MAX];
+    char file_path[PATH_MAX];
+    if (fcntl(parent, F_GETPATH, root_path) != 0 || fcntl(fd, F_GETPATH, file_path) != 0) {
+        close(fd);
+        return -1;
+    }
+    size_t rlen = strlen(root_path);
+    while (rlen > 1 && root_path[rlen - 1] == '/') rlen--;
+    int beneath = (rlen == 1 && root_path[0] == '/')
+        ? (file_path[0] == '/' && file_path[1] != '\0')
+        : (strncmp(file_path, root_path, rlen) == 0 && file_path[rlen] == '/' && file_path[rlen + 1] != '\0');
+    if (!beneath) {
+        close(fd);
+        return -1;
+    }
+    return fd;
 }
 #endif
 

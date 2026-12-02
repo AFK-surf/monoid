@@ -1,5 +1,7 @@
 import "net"
 
+extern "C" fn host_shutdown_write(fd : Int) -> Int
+
 pub struct Stream {
   pub fd : Int
   queue : net::WriteQueue
@@ -54,8 +56,7 @@ fn flush(w : World, dest : Stream, source : Stream) -> Bool {
   if !dest.drain(w) { return false }
   let pending = dest.pending()
   if source.eof && pending == 0 && !dest.finished {
-    // BSD/macOS shutdown(SHUT_WR) returns ENOTCONN if the peer already closed.
-    let _ = tcp_shutdown_write(w, dest.fd)
+    if host_shutdown_write(dest.fd) < 0 { return false }
     dest.finished = true
   }
   true

@@ -22,7 +22,7 @@ fn text_result(text : String, error : Bool) -> base_codec::Json {
   ToolResult::{content:[TextContent::{kind:"text",text:text}],is_error:if error { Some(true) } else { None }}.to_json_value()
 }
 
-fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], done : host_http::Pending) -> Option[host_http::Reply] {
+fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], done : host_http::Pending) -> Option[host_http::Reply] {
   let token = station_tools::extract_bearer_token(Some(auth))
   let unauthorized = reply(401,"{\"error\":\"unknown session token\"}")
   if token == "" || token.starts_with("revoked:") { return Some(unauthorized) }
@@ -76,7 +76,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               match result { Ok(s) => text_result(s,false); Err(e) => text_result(e.message,true) }
             }
             "job_start" if owner.rooms.held(session) => text_result("workspace maintenance in progress",true)
-            "job_start" | "job_list" | "job_log" | "job_stop" => job_tool(w,db,jobs,session,c.name,c.arguments.unwrap_or(base_codec::json_null()))
+            "job_start" | "job_list" | "job_log" | "job_stop" => match job_tool(w,db,jobs,schedule,session,c.name,c.arguments.unwrap_or(base_codec::json_null()),id,done) { Some(v) => v; None => return None }
             "search" => {
               let service=match upkeep { Some(h) => h; None => return Some(failure(id,-32601,"search unavailable")) }
               let args=c.arguments.unwrap_or(base_codec::json_null())

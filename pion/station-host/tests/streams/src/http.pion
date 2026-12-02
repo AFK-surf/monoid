@@ -91,7 +91,17 @@ fn body_contract(w : World) -> Unit {
   let created : Result[host_runtime::Mailbox[host_http::Publication],String] = host_runtime::Mailbox::new(1)
   let inbox = match created { Ok(b) => b; Err(e) => { debug_assert(false,e); return } }
   let closed = AtomicInt::new(0)
+  let later_req : Channel[(String, host_http::Pending)] = Channel::new(2)
   scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit {
+      match later_req.recv() {
+        Some((payload, pending)) => {
+          sleep_ms(w, 50)
+          let _ = pending.send(host_http::Reply::{status: 200, body: "later:" + payload})
+        }
+        None => ()
+      }
+    })
     spawn(s,fn() -> Unit {
       let routes = host_http::Routes::new()
       for method in ["GET","POST","PUT","PATCH","DELETE","OPTIONS"] {
@@ -102,6 +112,11 @@ fn body_contract(w : World) -> Unit {
       }
       routes.add("POST","/stream",host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
         host_http::Handler::Stream(host_http::BodyStream::{status:200,chunk:fn(b : Bytes) -> String { b.to_string() },finish:fn() -> String { "finished" },close:fn() -> Unit { closed.store(1) }})
+      }))
+      routes.add("POST","/later",host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+        host_http::Handler::Later(fn(j : json::JsonValue, pending : host_http::Pending) -> Unit {
+          let _ = later_req.send((json::stringify(j), pending))
+        })
       }))
       let res = host_http::serve_routes(w,None,token,fd,host_http::Door::Admin,inbox,fn() -> String { "" },ready,routes)
       debug_assert(res.is_ok(),"server exited")
@@ -132,6 +147,26 @@ fn body_contract(w : World) -> Unit {
     let _ = tcp_write(w,stream,"0\r\n\r\n")
     let _ = read_until(w,stream,"finished")
     tcp_close(w,stream)
+    // Async Handler::Later must keep the connection open when the client sends SHUT_WR.
+    let later_body = "{\"ok\":123}"
+    let later = open_request(w,port,"POST","/later","Content-Length: " + later_body.length().to_string() + "\r\n")
+    debug_assert(tcp_write(w,later,later_body) == later_body.length(),"later body written")
+    debug_assert(contract_fin(later) == 0,"later client half-close")
+    let later_resp = StringBuilder()
+    while true {
+      let chunk = tcp_read(w,later,4096)
+      if chunk == "" { break }
+      later_resp.write_string(chunk)
+    }
+    debug_assert(later_resp.to_string().starts_with("HTTP/1.1 200 ") && later_resp.to_string().ends_with("later:" + later_body), "Later response survived client SHUT_WR")
+    tcp_close(w,later)
+    // Truncated body + SHUT_WR must still drop the client cleanly.
+    let trunc = open_request(w,port,"POST","/later","Content-Length: 20\r\n")
+    debug_assert(tcp_write(w,trunc,"short") == 5,"truncated body written")
+    debug_assert(contract_fin(trunc) == 0,"truncated client half-close")
+    debug_assert(tcp_read(w,trunc,4096) == "", "truncated body dropped on EOF")
+    tcp_close(w,trunc)
+    later_req.close()
     host_runtime::cancel(token)
   })
   debug_assert(closed.load() == 1,"stream cleanup")

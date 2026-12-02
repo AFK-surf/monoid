@@ -5,7 +5,6 @@
 #include <limits.h>
 #ifdef __APPLE__
 #include <pthread.h>
-#include <sched.h>
 #include <sys/event.h>
 #include <util.h>
 #else
@@ -517,6 +516,53 @@ int hc_watch_drain(int ifd) {
   return total;
 }
 
+#ifdef __APPLE__
+extern int __getdirentries64(int fd, void *buf, size_t nbytes, off_t *basep);
+
+// Async-signal-safe FD closing after fork(): closes all fds >= 3 so descriptors opened
+// concurrently before fcntl(FD_CLOEXEC) cannot leak into the PTY shell child.
+static void hc_close_fds_from_3(void) {
+  for (int pass = 0; pass < 64; ++pass) {
+    int dirfd = open("/dev/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirfd < 0) {
+      long max_fd = sysconf(_SC_OPEN_MAX);
+      if (max_fd < 0 || max_fd > 65536) max_fd = 65536;
+      for (int fd = 3; fd < (int)max_fd; ++fd) close(fd);
+      return;
+    }
+    int to_close[256];
+    int count = 0;
+    char buf[4096];
+    off_t base = 0;
+    for (;;) {
+      int n = __getdirentries64(dirfd, buf, sizeof(buf), &base);
+      if (n <= 0) break;
+      int off = 0;
+      while (off < n) {
+        struct dirent *de = (struct dirent *)(buf + off);
+        if (de->d_reclen == 0) break;
+        off += de->d_reclen;
+        const char *s = de->d_name;
+        if (s[0] < '0' || s[0] > '9') continue;
+        int fd = 0;
+        int ok = 1;
+        for (; *s; ++s) {
+          if (*s < '0' || *s > '9' || fd > 100000000) { ok = 0; break; }
+          fd = fd * 10 + (*s - '0');
+        }
+        if (ok && fd >= 3 && fd != dirfd && count < 256) {
+          to_close[count++] = fd;
+        }
+      }
+      if (count >= 256) break;
+    }
+    close(dirfd);
+    if (count == 0) return;
+    for (int i = 0; i < count; ++i) close(to_close[i]);
+  }
+}
+#endif
+
 int hc_pty_spawn(const char *cmd, const char *cwd, int cols, int rows, int *out_pid) {
   struct winsize ws;
   memset(&ws, 0, sizeof(ws));
@@ -542,6 +588,9 @@ int hc_pty_spawn(const char *cmd, const char *cwd, int cols, int rows, int *out_
     dup2(slave, 1);
     dup2(slave, 2);
     if (slave > 2) close(slave);
+#ifdef __APPLE__
+    hc_close_fds_from_3();
+#endif
     if (cwd && cwd[0] != '\0') {
       if (chdir(cwd) != 0) _exit(126);
     }
@@ -629,12 +678,13 @@ int32_t hc_fd_write_nb(int fd, const char *data, int32_t len) {
   // macOS XNU PTYs have a 1024-byte TTYHOG input queue; filling it while an interactive
   // shell toggles ICANON triggers BSD PENDIN re-echo amplification and input drops.
   // Keep queued slave input bounded below 256 bytes using FIONREAD on PTY masters.
+  // Return -12 (distinct from EAGAIN -11) so the reactor pauses EV_WRITE instead of spinning.
   struct winsize ws;
   if (ioctl(fd, TIOCGWINSZ, &ws) == 0) {
     int in_q = 0;
     if (ioctl(fd, FIONREAD, &in_q) == 0) {
       int room = 256 - in_q;
-      if (room <= 0) { sched_yield(); return -11; }
+      if (room <= 0) return -12;
       if (len > room) len = room;
     }
   }

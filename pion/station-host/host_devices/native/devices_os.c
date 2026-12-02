@@ -424,9 +424,21 @@ int hd_count_open_fds(void) {
   closedir(d);
   return n;
 #elif defined(__APPLE__)
-  int bytes = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
-  if (bytes < 0) return -1;
-  return bytes / (int)sizeof(struct proc_fdinfo);
+  int cap = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
+  if (cap < 0) return -1;
+  if (cap == 0) return 0;
+  for (int attempt = 0; attempt < 4; ++attempt) {
+    if (cap > 64 * 1024 * 1024) return -1;
+    int alloc = cap + 16 * (int)sizeof(struct proc_fdinfo);
+    void *buf = malloc((size_t)alloc);
+    if (!buf) return -1;
+    int got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, buf, alloc);
+    free(buf);
+    if (got < 0) return -1;
+    if (got < alloc) return got / (int)sizeof(struct proc_fdinfo);
+    cap = alloc * 2;
+  }
+  return -1;
 #else
   return -1;
 #endif
