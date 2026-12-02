@@ -16,8 +16,6 @@ export type Passkey = { credentialId: string; rpId: string; privateKey: string; 
 
 /// What DevTools says when a tab's page is in another environment than the one asked of (it navigated).
 const MOVED = /not been enabled|matching the ID/;
-/// DevTools errors indicating a tab, authenticator, or credential is already gone (not a transient removal failure).
-const GONE = /not been enabled|matching the ID|No credential|not found|Target closed|Session closed|Cannot find context/i;
 
 const OPTIONS = {
   protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true,
@@ -197,48 +195,14 @@ export class Authenticators {
   }
 
   /// The passkeys of `sites` taken out of `ctx` (each of its tabs, and what is kept for it): what they were.
-  /// Throws when an active tab refuses to list or remove credentials so callers retain pending revocation state.
   async takeOut(ctx: string, sites: string[]): Promise<Passkey[]> {
-    await Promise.all([...this.#making.values()]);
-    const keys = this.#keys.get(ctx) ?? new Map<string, Passkey>();
-    let firstErr: unknown = null;
-    for (const [targetId, t] of [...this.#tabs.entries()]) {
-      if (t.ctx !== ctx || t.id === "") continue;
-      try {
-        const { credentials } = await this.#cdp.send("WebAuthn.getCredentials", { authenticatorId: t.id }, t.session);
-        for (const c of credentials ?? []) {
-          const p = passkeyOf(c);
-          if (p === null) continue;
-          const had = keys.get(p.credentialId);
-          if (had === undefined || p.signCount >= had.signCount) keys.set(p.credentialId, p);
-        }
-      } catch (e) {
-        if (!GONE.test((e as Error).message) && this.#tabs.has(targetId)) {
-          firstErr ??= e;
-        }
-      }
-    }
-    this.#keys.set(ctx, keys);
-    const out = sitePasskeys([...keys.values()], sites);
-    const failedIds = new Set<string>();
-    for (const [targetId, t] of [...this.#tabs.entries()]) {
-      if (t.ctx !== ctx || t.id === "") continue;
-      for (const p of out) {
-        try {
-          await this.#cdp.send("WebAuthn.removeCredential", { authenticatorId: t.id, credentialId: p.credentialId }, t.session);
-        } catch (e) {
-          if (!GONE.test((e as Error).message) && this.#tabs.has(targetId)) {
-            failedIds.add(p.credentialId);
-            firstErr ??= e;
-          }
-        }
-      }
-    }
+    const out = await this.read(ctx, sites);
     const held = this.#keys.get(ctx);
-    for (const p of out) {
-      if (!failedIds.has(p.credentialId)) held?.delete(p.credentialId);
+    for (const p of out) held?.delete(p.credentialId);
+    for (const t of this.#tabs.values()) {
+      if (t.ctx !== ctx || t.id === "") continue;
+      for (const p of out) await this.#cdp.send("WebAuthn.removeCredential", { authenticatorId: t.id, credentialId: p.credentialId }, t.session).catch(() => {});
     }
-    if (firstErr !== null) throw firstErr;
     return out;
   }
 

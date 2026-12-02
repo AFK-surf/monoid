@@ -71,14 +71,6 @@ export function expired(cookies: CookieParam[]): CookieParam[] {
   return cookies.map((c) => ({ ...c, value: "", expires: 1 }));
 }
 
-/// A sign-in put into a chat's browser: its request and workspace, sites, end (unix seconds), owning browser engine,
-/// and whether it was revoked (held until the owning browser confirms cookies and passkeys are cleared, without renewal).
-/// Older kept contexts do not have `workspace`, `engine`, or `revoked`.
-export type SignedIn = {
-  request: string;
-  workspace?: string;
-  sites: string[];
-  until: number;
-  engine?: "farview" | "chrome";
-  revoked?: true;
-};
+/// A sign-in put into a chat's browser: its request and workspace, sites, and end (unix seconds). Older kept contexts
+/// do not have the workspace.
+export type SignedIn = { request: string; workspace?: string; sites: string[]; until: number };

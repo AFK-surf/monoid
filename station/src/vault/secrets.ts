@@ -187,12 +187,11 @@ export type SignIns = {
   /// (`station`: where sign-ins were made before chats had browsers of their own), as JSON; the browser started if need be.
   cookies(session: string, sites: string[], station: boolean): Promise<string>;
   /// The passkeys of a sign-in still granted put into `session`'s chat's browser again (passkeysAgain).
-  passkeysIn?(session: string, d: { request?: string; sites: string[]; cookies: string }): Promise<void>;
+  passkeysIn?(session: string, d: { sites: string[]; cookies: string }): Promise<void>;
   /// Grant `request`'s sign-in put into `session`'s chat's browser until `until` (unix seconds): its cookies of `sites`
   /// set now, taken out again then.
   signIn(session: string, d: { request: string; workspace?: string; sites: string[]; cookies: string; until: number }): Promise<void>;
   extendSignIn?(session: string, request: string, until: number): void;
-  revokeSignIn?(session: string, request: string): void | Promise<void>;
 };
 
 /// What goes over to the next station process at a handover, from memory to memory (never written down): the keeper's
@@ -336,21 +335,14 @@ export class Secrets {
         },
         current: (h) => {
           if (h.request.vault !== PLAIN) {
-            const revoke = (): false => {
-              if (h.grant.mode === "browser") {
-                void Promise.resolve(d.browsers?.revokeSignIn?.(h.request.session, h.request.id)).catch((e) =>
-                  log.warn("vault", "a revoked sign-in could not be removed from its chat's browser", { request: h.request.id, error: (e as Error).message }));
-              }
-              return false;
-            };
-            if (!hasValidSigner(h)) return revoke();
+            if (!hasValidSigner(h)) return false;
             const lock = d.lock(h.request.ws);
-            if (lock === null || !lock.members.has(h.signer!.sub)) return revoke();
+            if (lock === null || !lock.members.has(h.signer!.sub)) return false;
             const active = signersOf(lock, h.signer!.signKey).some((s) => s.sub === h.signer!.sub && s.device === h.signer!.device);
-            if (!active) return revoke();
+            if (!active) return false;
             if (h.request.cross === undefined) {
               const v = d.vaults.vault(h.request.ws, h.request.vault);
-              if (v === null || v.deleted || !v.members.includes(h.signer!.sub)) return revoke();
+              if (v === null || v.deleted || !v.members.includes(h.signer!.sub)) return false;
             }
             return null;
           }
@@ -659,18 +651,10 @@ export class Secrets {
   }
 
   /// What the process before this one held (`carried`), held here too.
+  /// Rolling upgrade: encrypted leases carried from pre-Wave-6C-1 processes without `signer` attribution are dropped
+  /// fail-closed so approver revocation is enforced unconditionally.
   carry(c: SecretsCarried) {
-    const held: Held[] = [];
-    for (const h of c.keeper?.held ?? []) {
-      if (h.request.vault !== PLAIN && !hasValidSigner(h)) {
-        if (h.grant.mode === "browser") {
-          void Promise.resolve(this.#d.browsers?.revokeSignIn?.(h.request.session, h.request.id)).catch((e) =>
-            log.warn("vault", "an unattributed carried sign-in could not be removed from its chat's browser", { request: h.request.id, error: (e as Error).message }));
-        }
-        continue;
-      }
-      held.push(h);
-    }
+    const held = (c.keeper?.held ?? []).filter((h) => h.request.vault === PLAIN || hasValidSigner(h));
     this.keeper.carry({ boxes: c.keeper?.boxes ?? [], held });
     for (const [id, fields, scopes] of c.unsaved ?? []) {
       if (this.#unsaved.has(id)) continue;
@@ -2492,12 +2476,6 @@ export class Secrets {
     }
   }
 
-  /// Proactively re-verify active grants (optionally scoped to workspace `ws`) after lock, signer, or vault membership
-  /// changes so revoked browser sign-ins and held leases are dropped immediately without waiting for the next action.
-  recheck(ws?: string) {
-    this.keeper.recheck(ws);
-  }
-
   /// A deliberate browser action on a granted site extends that sign-in's idle time.
   browserUsed(session: string, host: string) {
     for (const h of this.keeper.held(session)) {
@@ -2517,7 +2495,7 @@ export class Secrets {
         this.#signIn(h.request);
         continue;
       }
-      void this.#d.browsers.passkeysIn(session, { request: h.request.id, sites: h.grant.hosts, cookies }).catch((e) =>
+      void this.#d.browsers.passkeysIn(session, { sites: h.grant.hosts, cookies }).catch((e) =>
         log.warn("vault", "a sign-in's passkeys could not be put into its chat's browser again", { request: h.request.id, error: (e as Error).message }));
     }
   }

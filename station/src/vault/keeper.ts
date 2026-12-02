@@ -441,14 +441,6 @@ export class Keeper {
     return result;
   }
 
-  /// Proactively re-verify every held grant (optionally scoped to workspace `ws`) against current lock/vault state.
-  recheck(ws?: string) {
-    for (const h of [...this.#held.values()]) {
-      if (ws !== undefined && h.request.ws !== ws) continue;
-      this.#refresh(h);
-    }
-  }
-
   /// Whether request `id` still has its box here.
   waiting(id: string): boolean {
     return this.#boxes.has(id);

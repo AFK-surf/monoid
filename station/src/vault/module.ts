@@ -9,10 +9,9 @@ import { routes as vaultRoutes } from "../api/routes/vault.ts";
 import { routes as requestRoutes } from "../api/routes/vault-requests.ts";
 import { wall } from "../ops/fibers.ts";
 import { Browser } from "../browser/service.ts";
-import type { Browsers } from "../browser/browsers.ts";
 import { Agents } from "../sessions/agents.ts";
 import { sender, senderTitleIfReady } from "../sessions/messages.ts";
-import { personChainsOf, seenDevicesOf } from "../cloud/state.ts";
+import { seenDevicesOf } from "../cloud/state.ts";
 import { ControlPlane, Events, Parts, Paths, Previous, Readers, Store } from "../services.ts";
 import { vaultTools } from "./tool.ts";
 import { SignIns } from "./signin.ts";
@@ -20,24 +19,11 @@ import { routes as signInRoutes } from "../api/routes/signins.ts";
 import { drive } from "../browser/signin-form.ts";
 import { ofSites } from "../browser/signins.ts";
 import { plainStore, shown } from "./plain.ts";
-import { Secrets, type SignIns as VaultBrowserSignIns } from "./secrets.ts";
+import { Secrets } from "./secrets.ts";
 import { vaultStore } from "./store.ts";
 import { type BoxCert, certOk } from "./crypto.ts";
 import type { LockState } from "../../../shared/lock.ts";
 import { vaultWriteGate } from "./write-gate.ts";
-
-/// Production adapter from `Browsers` to `Secrets`'s `SignIns` dependency (exported so tests exercise the exact wiring).
-export function browserSignIns(
-  browsers: Pick<Browsers, "cookies" | "signIn" | "extendSignIn" | "passkeysIn" | "revokeSignIn">,
-): VaultBrowserSignIns {
-  return {
-    cookies: (session, sites, station) => browsers.cookies(session, sites, station),
-    signIn: (session, d) => browsers.signIn(session, d),
-    extendSignIn: (session, request, until) => browsers.extendSignIn(session, request, until),
-    passkeysIn: (session, d) => browsers.passkeysIn(session, d),
-    revokeSignIn: (session, request) => browsers.revokeSignIn(session, request),
-  };
-}
 
 export const VaultLive = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -79,13 +65,12 @@ export const VaultLive = Layer.effectDiscard(
       coming: () => coming,
       backfill: { previousGone: previous.exited, priority: store.backfillPriority },
       // Sign-ins (kind browser) go into each chat's own context in the station's browser ( 登录态).
-      browsers: browserSignIns(browsers),
+      browsers: {
+        cookies: (session, sites, station) => browsers.cookies(session, sites, station), signIn: (session, d) => browsers.signIn(session, d), extendSignIn: (session, request, until) => browsers.extendSignIn(session, request, until),
+        passkeysIn: (session, d) => browsers.passkeysIn(session, d),
+      },
     });
     yield* Effect.addFinalizer(() => Effect.promise(() => secrets.close()));
-    const stopVaults = vaults.onChange((ws) => secrets.recheck(ws));
-    const stopCloud = cloud.listen(() => secrets.recheck());
-    const stopPersons = personChainsOf(cloud).watch(() => secrets.recheck());
-    yield* Effect.addFinalizer(() => Effect.sync(() => { stopVaults(); stopCloud(); stopPersons(); }));
     // (the use index's program let go with the readers' idle ones when the station is short of memory)
     (yield* Readers).onTrim(() => secrets.trimIdle());
     browsers.onTakenOut((session, request, cookies, workspace) => secrets.renewed(session, request, cookies, workspace));

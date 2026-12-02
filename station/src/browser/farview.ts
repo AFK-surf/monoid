@@ -142,11 +142,6 @@ export class FarviewTabs {
   readonly #o: FarviewOptions;
   /// Each chat's tabs that run, by session and number.
   readonly #hosts = new Map<string, Map<number, Host>>();
-  /// Temporary `about:blank` scrub hosts running before first navigation when a stopped profile has pending revocations.
-  readonly #scrubHosts = new Map<string, Host>();
-  readonly #scrubbing = new Map<string, Promise<void>>();
-  #onHostReady: ((session: string) => Promise<void> | void) | null = null;
-  #needsCleanup: ((session: string) => boolean) | null = null;
   /// Starts under way, by session and number: asked again meanwhile, the same one.
   readonly #starting = new Map<string, Promise<Host>>();
   /// What each chat's agent chose (`engine` in its directory), read as the station starts and as it is chosen.
@@ -163,13 +158,6 @@ export class FarviewTabs {
   /// Where Farview is, where the config names it (whoever's browser it is).
   active(): FarviewConfig | null {
     return this.#o.config();
-  }
-
-  /// Hook invoked whenever a chat's Farview host starts or is resumed, before callers use its profile (and before
-  /// first navigation to a non-blank URL when `needsCleanup(session)` reports pending revocations).
-  onHostReady(f: (session: string) => Promise<void> | void, needsCleanup?: (session: string) => boolean): void {
-    this.#onHostReady = f;
-    this.#needsCleanup = needsCleanup ?? null;
   }
 
   /// Whether `session`'s chat has Farview for its browser (its tabs, sign-ins and form are here, not in Chrome).
@@ -305,72 +293,6 @@ export class FarviewTabs {
     }
   }
 
-  async #scrubBeforeStart(session: string, config: FarviewConfig, n: number): Promise<void> {
-    const existing = this.#scrubbing.get(session);
-    if (existing !== undefined) return existing;
-    const job = (async () => {
-      const chat = this.#chatOf(session);
-      const scrubDir = join(chat, `scrub-${n}`);
-      await mkdir(scrubDir, { recursive: true, mode: 0o700 });
-      await mkdir(this.#profileOf(session), { recursive: true, mode: 0o700 });
-      await rm(join(scrubDir, "host.json"), { force: true });
-      const child = startLasting(...niced(config.host, ["--tab", "0", FIRST_PAGE]), {
-        cwd: scrubDir,
-        stdio: "ignore",
-        env: {
-          ...process.env,
-          FV_STATE_DIR: scrubDir,
-          FV_PROFILE_DIR: this.#profileOf(session),
-          FV_AGENT_PORT: "0",
-          FV_FRAME_PORT: "0",
-          FV_BIND: "127.0.0.1",
-          FV_TAB_ID: `fv_scrub_${chatDir(session)}_${n}`,
-        },
-      });
-      let ended: number | null | undefined;
-      child.once("exit", (code) => (ended = code));
-      child.once("error", () => (ended = -1));
-      const pid = child.pid ?? null;
-      let hostPid: number | null = pid;
-      try {
-        let file: HostFile | null = null;
-        for (let waited = 0; ; waited += LOOK_MS) {
-          if (ended !== undefined) throw new Error(`Farview's scrub host ended as it started (exit ${ended})`);
-          if (waited >= START_MS) throw new Error(`Farview's scrub host did not open its ports within ${START_MS / 1000} s`);
-          await wall.sleep(LOOK_MS);
-          try {
-            const parsed = hostFileOf(JSON.parse(await readFile(join(scrubDir, "host.json"), "utf8")));
-            if (parsed !== null && (pid === null || parsed.pid === pid)) {
-              file = parsed;
-              hostPid = parsed.pid;
-              break;
-            }
-          } catch {}
-        }
-        const scrubHost: Host = {
-          ...file,
-          started: hostPid === null ? null : await startTimeOf(hostPid),
-          dir: scrubDir,
-          n: -1,
-          screen: null as unknown as FarviewScreen,
-          unscreen: () => {},
-        };
-        this.#scrubHosts.set(session, scrubHost);
-        await this.#onHostReady!(session);
-      } finally {
-        this.#scrubHosts.delete(session);
-        if (hostPid !== null) await this.#end(hostPid).catch(() => {});
-        await rm(scrubDir, { recursive: true, force: true }).catch(() => {});
-      }
-    })();
-    this.#scrubbing.set(session, job);
-    try {
-      await job;
-    } finally {
-      if (this.#scrubbing.get(session) === job) this.#scrubbing.delete(session);
-    }
-  }
-
   async #start(session: string, n: number, url?: string, meta?: OpenTabMeta): Promise<Host> {
     const config = this.active();
     if (config === null) throw new Error("Farview is not this station's browser (config.json `browser`).");
@@ -382,17 +304,7 @@ export class FarviewTabs {
     }
     const dir = this.#tabDir(session, n);
     const found = await this.#find(session, n, dir);
-    if (found !== null) {
-      if (this.#onHostReady !== null && (this.#needsCleanup === null || this.#needsCleanup(session))) {
-        try {
-          await this.#onHostReady(session);
-        } catch (err) {
-          this.#forget(session, n);
-          throw err;
-        }
-      }
-      return found;
-    }
+    if (found !== null) return found;
     const chat = this.#chatOf(session);
     if (n === 0) await this.#moveOld(session);
     await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -406,9 +318,6 @@ export class FarviewTabs {
       } catch {
         url = FIRST_PAGE;
       }
-    }
-    if (this.#onHostReady !== null && this.#needsCleanup?.(session) === true && url !== FIRST_PAGE) {
-      await this.#scrubBeforeStart(session, config, n);
     }
     // (its id among the profile's tabs: the window id its opener's page holds, else its screen's)
     const tabId = meta?.window ? meta.window : `fv_${chatDir(session)}${n ? `_${n}` : ""}`;
@@ -440,24 +349,13 @@ export class FarviewTabs {
         throw new Error(`Farview's host did not open its ports within ${START_MS / 1000} s`);
       }
       await wall.sleep(LOOK_MS);
-      let file: HostFile | null = null;
       try {
-        file = hostFileOf(JSON.parse(await readFile(join(dir, "host.json"), "utf8")));
-      } catch {}
-      if (file !== null && (pid === null || file.pid === pid)) {
-        log.info("browser", "a chat's Farview tab started", { session, tab: n, pid: file.pid, agent: file.agent });
-        const host = this.#up(session, n, dir, file, pid === null ? null : await startTimeOf(pid));
-        if (this.#onHostReady !== null && (this.#needsCleanup === null || this.#needsCleanup(session))) {
-          try {
-            await this.#onHostReady(session);
-          } catch (err) {
-            this.#forget(session, n);
-            await this.#end(host.pid).catch(() => {});
-            throw err;
-          }
+        const file = hostFileOf(JSON.parse(await readFile(join(dir, "host.json"), "utf8")));
+        if (file !== null && (pid === null || file.pid === pid)) {
+          log.info("browser", "a chat's Farview tab started", { session, tab: n, pid: file.pid, agent: file.agent });
+          return this.#up(session, n, dir, file, pid === null ? null : await startTimeOf(pid));
         }
-        return host;
-      }
+      } catch {}
     }
   }
 
@@ -556,17 +454,7 @@ export class FarviewTabs {
           }
         }
         const found = await this.#find(session, n, join(chat, "tabs", t)).catch(() => null);
-        if (found !== null) {
-          log.info("browser", "a chat's Farview tab taken up", { session, tab: n, pid: found.pid });
-          if (this.#onHostReady !== null && (this.#needsCleanup === null || this.#needsCleanup(session))) {
-            try {
-              await this.#onHostReady(session);
-            } catch (e) {
-              this.#forget(session, n);
-              log.warn("browser", "a chat's Farview resume sign-in cleanup failed", { session, error: (e as Error).message });
-            }
-          }
-        }
+        if (found !== null) log.info("browser", "a chat's Farview tab taken up", { session, tab: n, pid: found.pid });
       }
     }
   }
@@ -635,71 +523,32 @@ export class FarviewTabs {
     if (cookies.length > 0) await this.#cookies(session, "set", JSON.stringify(cookies));
   }
 
-  /// The cookies and passkeys of `sites` taken out of the chat's profile where a tab runs (a sign-in's grant ended or
-  /// was revoked): them, as they were, plus `cleared: false` when no host runs while the profile directory still exists
-  /// on disk (so the caller keeps the revocation pending until Farview next starts for this session).
-  async takeOut(session: string, sites: string[]): Promise<{ cookies: CookieParam[]; passkeys: Passkey[]; cleared: boolean }> {
-    let host = this.#scrubHosts.get(session) ?? this.#hosts.get(session)?.get(0) ?? this.#hosts.get(session)?.values().next().value;
-    if (host === undefined) {
-      host = (await this.#find(session, 0, this.#tabDir(session, 0))) ?? undefined;
+  /// The cookies and passkeys of `sites` taken out of the chat's profile where its first tab runs (a sign-in's grant
+  /// ended): them, as they were.
+  async takeOut(session: string, sites: string[]): Promise<{ cookies: CookieParam[]; passkeys: Passkey[] }> {
+    if (!this.#hosts.get(session)?.has(0)) {
+      const found = await this.#find(session, 0, this.#tabDir(session, 0));
+      if (found === null) return { cookies: [], passkeys: [] };
     }
-    if (host === undefined) {
-      try {
-        await access(this.#profileOf(session));
-        return { cookies: [], passkeys: [], cleared: false };
-      } catch {
-        return { cookies: [], passkeys: [], cleared: true };
-      }
-    }
-    const cookieAns = await askTab(host.agent, { kind: "cookies", verb: "get", arg: "" });
-    if (cookieAns.kind !== "value" || cookieAns.value.startsWith("error:")) {
-      throw new Error(`Farview: could not read cookies (${cookieAns.kind === "value" ? cookieAns.value : cookieAns.kind})`);
-    }
-    const parsedCookies: unknown = JSON.parse(cookieAns.value);
-    if (!Array.isArray(parsedCookies)) throw new Error("Farview: invalid cookies payload");
-    const taken = allCookies(parsedCookies).filter((c) => ofSites(c.domain, sites));
+    const taken = (await this.cookies(session)).filter((c) => ofSites(c.domain, sites));
     // (Farview clears a host's cookies and its parent domains': each of theirs by its own, the site's among them)
-    for (const domain of new Set(taken.map((c) => c.domain.replace(/^\./, "")))) {
-      const a = await askTab(host.agent, { kind: "cookies", verb: "clear", arg: domain });
-      if (a.kind !== "value" || a.value.startsWith("error:")) throw new Error(`Farview: could not clear cookies for ${domain}`);
-    }
-    let passkeys: Passkey[] = [];
-    if (await this.#authenticator(host, true)) {
-      const pkAns = await askTab(host.agent, { kind: "passkeys", verb: "get", arg: "" });
-      if (pkAns.kind !== "value" || pkAns.value.startsWith("error:")) {
-        throw new Error(`Farview: could not read passkeys (${pkAns.kind === "value" ? pkAns.value : pkAns.kind})`);
-      }
-      const parsedKeys: unknown = JSON.parse(pkAns.value);
-      if (!Array.isArray(parsedKeys)) throw new Error("Farview: invalid passkeys payload");
-      passkeys = sitePasskeys(parsedKeys.map(passkeyOf).filter((p): p is Passkey => p !== null), sites);
-      // (a site's passkeys cleared by the site: its own relying party and those under it, as sitePasskeys has them)
-      for (const site of sites) {
-        if (passkeys.some((p) => ofSites(p.rpId, [site]))) {
-          const a = await askTab(host.agent, { kind: "passkeys", verb: "clear", arg: site });
-          if (a.kind !== "value" || a.value.startsWith("error:")) throw new Error(`Farview: could not clear passkeys for ${site}`);
-        }
-      }
-    }
-    return { cookies: taken, passkeys, cleared: true };
+    for (const domain of new Set(taken.map((c) => c.domain.replace(/^\./, "")))) await this.#cookies(session, "clear", domain);
+    const passkeys = sitePasskeys(await this.passkeys(session), sites);
+    // (a site's passkeys cleared by the site: its own relying party and those under it, as sitePasskeys has them)
+    for (const site of sites) if (passkeys.some((p) => ofSites(p.rpId, [site]))) await this.#passkeys(session, "clear", site);
+    return { cookies: taken, passkeys };
   }
 
   /// Whether the host of `host` has an authenticator of its own (a page of it sees PublicKeyCredential), asked once a
-  /// host: one from before it had one would not read a passkeys ask. When `strict`, protocol errors throw instead of
-  /// caching `false` so callers never drop pending passkey cleanup on transient failure.
-  async #authenticator(host: Host, strict = false): Promise<boolean> {
+  /// host: one from before it had one would not read a passkeys ask.
+  async #authenticator(host: Host): Promise<boolean> {
     if (host.authenticator === undefined) {
-      let a;
+      let has = false;
       try {
-        a = await askTab(host.agent, { kind: "eval", script: "typeof PublicKeyCredential === 'function' && typeof navigator.credentials.get === 'function'" });
-      } catch (e) {
-        if (strict) throw e;
-        return false;
-      }
-      if (a.kind !== "value" || (a.value !== "true" && a.value !== "false")) {
-        if (strict) throw new Error(`Farview: could not check authenticator (${a.kind === "value" ? a.value : a.kind})`);
-        return false;
-      }
-      host.authenticator = a.value === "true";
+        const a = await askTab(host.agent, { kind: "eval", script: "typeof PublicKeyCredential === 'function' && typeof navigator.credentials.get === 'function'" });
+        has = a.kind === "value" && a.value === "true";
+      } catch {}
+      host.authenticator = has;
     }
     return host.authenticator;
   }
