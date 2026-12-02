@@ -2,11 +2,11 @@
 // source: press_hold_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "mbt_compat"
 import "sf"
@@ -26,7 +26,7 @@ test "Source::topic holds for local data and immediately opens on a station wait
     for remote in [false, true] {
       let ready = signals::signal(false)
       let base = made_source(topic=fn(_, _) { if ready.get() { Some(mbt_compat::MbtJson::String("ready")) } else { Option::None } })
-      let src : Source = { let __mbt_su_b_689 : Source = base; Source::{ topic_read: __mbt_su_b_689.topic_read, topic_key: __mbt_su_b_689.topic_key, topic_keyed: __mbt_su_b_689.topic_keyed, topic_scope: __mbt_su_b_689.topic_scope, topic_alive: __mbt_su_b_689.topic_alive, topic_lease_own: __mbt_su_b_689.topic_lease_own, waits: fn(_, _) { remote }, generation: __mbt_su_b_689.generation, call: __mbt_su_b_689.call, call_bytes: __mbt_su_b_689.call_bytes, read_bytes: __mbt_su_b_689.read_bytes, read_going: __mbt_su_b_689.read_going, stream: __mbt_su_b_689.stream, cancel: __mbt_su_b_689.cancel, sign_in: __mbt_su_b_689.sign_in, signing_in: __mbt_su_b_689.signing_in, sign_in_step: __mbt_su_b_689.sign_in_step, picture: __mbt_su_b_689.picture, picture_waits: __mbt_su_b_689.picture_waits, fatal: __mbt_su_b_689.fatal, file: __mbt_su_b_689.file, poster: __mbt_su_b_689.poster, draft_picture: __mbt_su_b_689.draft_picture, images: __mbt_su_b_689.images, now: __mbt_su_b_689.now, leave: __mbt_su_b_689.leave, release: __mbt_su_b_689.release, refresh: __mbt_su_b_689.refresh, read_only: __mbt_su_b_689.read_only, reads_ahead: __mbt_su_b_689.reads_ahead, asks_devices: __mbt_su_b_689.asks_devices, asks_outline: __mbt_su_b_689.asks_outline, switches_ahead: __mbt_su_b_689.switches_ahead, asks_station_updates: __mbt_su_b_689.asks_station_updates, asks_station_move: __mbt_su_b_689.asks_station_move, asks_station_workspaces: __mbt_su_b_689.asks_station_workspaces, asks_terminals: __mbt_su_b_689.asks_terminals, asks_agent_rates: __mbt_su_b_689.asks_agent_rates, swr_views: __mbt_su_b_689.swr_views, gates_opens: __mbt_su_b_689.gates_opens } }
+      let src : Source = { let __mbt_su_b_690 : Source = base; Source::{ topic_read: __mbt_su_b_690.topic_read, topic_key: __mbt_su_b_690.topic_key, topic_keyed: __mbt_su_b_690.topic_keyed, topic_scope: __mbt_su_b_690.topic_scope, topic_alive: __mbt_su_b_690.topic_alive, topic_lease_own: __mbt_su_b_690.topic_lease_own, waits: fn(_, _) { remote }, generation: __mbt_su_b_690.generation, call: __mbt_su_b_690.call, call_bytes: __mbt_su_b_690.call_bytes, read_bytes: __mbt_su_b_690.read_bytes, read_going: __mbt_su_b_690.read_going, stream: __mbt_su_b_690.stream, cancel: __mbt_su_b_690.cancel, sign_in: __mbt_su_b_690.sign_in, signing_in: __mbt_su_b_690.signing_in, sign_in_step: __mbt_su_b_690.sign_in_step, picture: __mbt_su_b_690.picture, picture_waits: __mbt_su_b_690.picture_waits, fatal: __mbt_su_b_690.fatal, file: __mbt_su_b_690.file, poster: __mbt_su_b_690.poster, draft_picture: __mbt_su_b_690.draft_picture, images: __mbt_su_b_690.images, now: __mbt_su_b_690.now, leave: __mbt_su_b_690.leave, release: __mbt_su_b_690.release, refresh: __mbt_su_b_690.refresh, read_only: __mbt_su_b_690.read_only, reads_ahead: __mbt_su_b_690.reads_ahead, asks_devices: __mbt_su_b_690.asks_devices, asks_outline: __mbt_su_b_690.asks_outline, switches_ahead: __mbt_su_b_690.switches_ahead, asks_station_updates: __mbt_su_b_690.asks_station_updates, asks_station_move: __mbt_su_b_690.asks_station_move, asks_station_workspaces: __mbt_su_b_690.asks_station_workspaces, asks_terminals: __mbt_su_b_690.asks_terminals, asks_agent_rates: __mbt_su_b_690.asks_agent_rates, swr_views: __mbt_su_b_690.swr_views, gates_opens: __mbt_su_b_690.gates_opens } }
       let t = ui::Tester::new(fn(_) { }, tree=fn(_) { }, loc="src/sfbase/press_hold_wbtest.mbt:14:15-14:59@stillfail")
       let tree = mbt_compat::opt_unwrap(ui::view_tree())
       let root = tree.root()
@@ -48,17 +48,17 @@ test "Source::topic holds for local data and immediately opens on a station wait
         root.at_moment(start + press_hold_answer_ms, fn() { ready.set(true) }, loc="src/sfbase/press_hold_wbtest.mbt:32:9-32:79@stillfail") |> ignore
       })
       if remote {
-        { let __mbt_aa_690 = gate.is_pending(); if __mbt_aa_690 { panic("assertion failed at press_hold_wbtest.mbt:35: expected false") } }
-        { let __mbt_aa_691 = opened; let __mbt_aa_692 = [start.reinterpret_as_int64()]; if !(__mbt_aa_691 == __mbt_aa_692) { panic("assert_eq failed at press_hold_wbtest.mbt:36") } }
+        { let __mbt_aa_691 = gate.is_pending(); if __mbt_aa_691 { panic("assertion failed at press_hold_wbtest.mbt:35: expected false") } }
+        { let __mbt_aa_692 = opened; let __mbt_aa_693 = [start.reinterpret_as_int64()]; if !(__mbt_aa_692 == __mbt_aa_693) { panic("assert_eq failed at press_hold_wbtest.mbt:36") } }
       } else {
-        { let __mbt_aa_693 = gate.is_pending(); if !(__mbt_aa_693) { panic("assertion failed at press_hold_wbtest.mbt:38: expected true") } }
-        { let __mbt_aa_694 = opened; if !(__mbt_aa_694 == []) { panic("assert_eq failed at press_hold_wbtest.mbt:39") } }
+        { let __mbt_aa_694 = gate.is_pending(); if !(__mbt_aa_694) { panic("assertion failed at press_hold_wbtest.mbt:38: expected true") } }
+        { let __mbt_aa_695 = opened; if !(__mbt_aa_695 == []) { panic("assert_eq failed at press_hold_wbtest.mbt:39") } }
       }
       t.run_for(press_hold_budget_ms)
       let opened_at = if remote { start } else { start + press_hold_answer_ms }
-      { let __mbt_aa_695 = opened; let __mbt_aa_696 = [opened_at.reinterpret_as_int64()]; if !(__mbt_aa_695 == __mbt_aa_696) { panic("assert_eq failed at press_hold_wbtest.mbt:43") } }
-      { let __mbt_aa_697 = gate.is_pending(); if __mbt_aa_697 { panic("assertion failed at press_hold_wbtest.mbt:44: expected false") } }
-      { let __mbt_aa_698 = tree.due_count(); let __mbt_aa_699 = 0; if !(__mbt_aa_698 == __mbt_aa_699) { panic("assert_eq failed at press_hold_wbtest.mbt:45") } }
+      { let __mbt_aa_696 = opened; let __mbt_aa_697 = [opened_at.reinterpret_as_int64()]; if !(__mbt_aa_696 == __mbt_aa_697) { panic("assert_eq failed at press_hold_wbtest.mbt:43") } }
+      { let __mbt_aa_698 = gate.is_pending(); if __mbt_aa_698 { panic("assertion failed at press_hold_wbtest.mbt:44: expected false") } }
+      { let __mbt_aa_699 = tree.due_count(); let __mbt_aa_700 = 0; if !(__mbt_aa_699 == __mbt_aa_700) { panic("assert_eq failed at press_hold_wbtest.mbt:45") } }
     }
   }
 }
@@ -93,20 +93,20 @@ test "OpenGate waits for local topics and decodes across a stop and passes on a 
       gate.go(root, open)
       root.at_moment(start + topic_after, fn() { ready.set(true) }, loc="src/sfbase/press_hold_wbtest.mbt:78:7-78:68@stillfail") |> ignore
     })
-    { let __mbt_aa_700 = gate.holding(); if !(__mbt_aa_700) { panic("assertion failed at press_hold_wbtest.mbt:80: expected true") } }
-    { let __mbt_aa_701 = opened.v; let __mbt_aa_702 = 0; if !(__mbt_aa_701 == __mbt_aa_702) { panic("assert_eq failed at press_hold_wbtest.mbt:81") } }
+    { let __mbt_aa_701 = gate.holding(); if !(__mbt_aa_701) { panic("assertion failed at press_hold_wbtest.mbt:80: expected true") } }
+    { let __mbt_aa_702 = opened.v; let __mbt_aa_703 = 0; if !(__mbt_aa_702 == __mbt_aa_703) { panic("assert_eq failed at press_hold_wbtest.mbt:81") } }
 
     tree.event(start, fn() { gate.stop() })
-    { let __mbt_aa_703 = gate.holding(); if __mbt_aa_703 { panic("assertion failed at press_hold_wbtest.mbt:84: expected false") } }
+    { let __mbt_aa_704 = gate.holding(); if __mbt_aa_704 { panic("assertion failed at press_hold_wbtest.mbt:84: expected false") } }
     tree.event(start, fn() { gate.go(root, open) })
-    { let __mbt_aa_704 = gate.holding(); if !(__mbt_aa_704) { panic("assertion failed at press_hold_wbtest.mbt:86: expected true") } }
-    { let __mbt_aa_705 = opened.v; let __mbt_aa_706 = 0; if !(__mbt_aa_705 == __mbt_aa_706) { panic("assert_eq failed at press_hold_wbtest.mbt:87") } }
+    { let __mbt_aa_705 = gate.holding(); if !(__mbt_aa_705) { panic("assertion failed at press_hold_wbtest.mbt:86: expected true") } }
+    { let __mbt_aa_706 = opened.v; let __mbt_aa_707 = 0; if !(__mbt_aa_706 == __mbt_aa_707) { panic("assert_eq failed at press_hold_wbtest.mbt:87") } }
     t.run_for(first)
-    { let __mbt_aa_707 = gate.holding(); if !(__mbt_aa_707) { panic("assertion failed at press_hold_wbtest.mbt:89: expected true") } }
-    { let __mbt_aa_708 = opened.v; let __mbt_aa_709 = 0; if !(__mbt_aa_708 == __mbt_aa_709) { panic("assert_eq failed at press_hold_wbtest.mbt:90") } }
+    { let __mbt_aa_708 = gate.holding(); if !(__mbt_aa_708) { panic("assertion failed at press_hold_wbtest.mbt:89: expected true") } }
+    { let __mbt_aa_709 = opened.v; let __mbt_aa_710 = 0; if !(__mbt_aa_709 == __mbt_aa_710) { panic("assert_eq failed at press_hold_wbtest.mbt:90") } }
     t.run_for(last - first)
-    { let __mbt_aa_710 = gate.holding(); if __mbt_aa_710 { panic("assertion failed at press_hold_wbtest.mbt:92: expected false") } }
-    { let __mbt_aa_711 = opened.v; let __mbt_aa_712 = 1; if !(__mbt_aa_711 == __mbt_aa_712) { panic("assert_eq failed at press_hold_wbtest.mbt:93") } }
+    { let __mbt_aa_711 = gate.holding(); if __mbt_aa_711 { panic("assertion failed at press_hold_wbtest.mbt:92: expected false") } }
+    { let __mbt_aa_712 = opened.v; let __mbt_aa_713 = 1; if !(__mbt_aa_712 == __mbt_aa_713) { panic("assert_eq failed at press_hold_wbtest.mbt:93") } }
 
     let reopened = mbt_compat::ref_new(0)
     tree.event(t.time(), fn() {
@@ -114,9 +114,9 @@ test "OpenGate waits for local topics and decodes across a stop and passes on a 
       gate.go(root, open)
       reopened.v = opened.v
     })
-    { let __mbt_aa_713 = reopened.v; let __mbt_aa_714 = 2; if !(__mbt_aa_713 == __mbt_aa_714) { panic("assert_eq failed at press_hold_wbtest.mbt:101") } }
+    { let __mbt_aa_714 = reopened.v; let __mbt_aa_715 = 2; if !(__mbt_aa_714 == __mbt_aa_715) { panic("assert_eq failed at press_hold_wbtest.mbt:101") } }
 
-    let remote : Source = { let __mbt_su_b_715 : Source = src; Source::{ topic_read: __mbt_su_b_715.topic_read, topic_key: __mbt_su_b_715.topic_key, topic_keyed: __mbt_su_b_715.topic_keyed, topic_scope: __mbt_su_b_715.topic_scope, topic_alive: __mbt_su_b_715.topic_alive, topic_lease_own: __mbt_su_b_715.topic_lease_own, waits: fn(_, _) { true }, generation: __mbt_su_b_715.generation, call: __mbt_su_b_715.call, call_bytes: __mbt_su_b_715.call_bytes, read_bytes: __mbt_su_b_715.read_bytes, read_going: __mbt_su_b_715.read_going, stream: __mbt_su_b_715.stream, cancel: __mbt_su_b_715.cancel, sign_in: __mbt_su_b_715.sign_in, signing_in: __mbt_su_b_715.signing_in, sign_in_step: __mbt_su_b_715.sign_in_step, picture: __mbt_su_b_715.picture, picture_waits: __mbt_su_b_715.picture_waits, fatal: __mbt_su_b_715.fatal, file: __mbt_su_b_715.file, poster: __mbt_su_b_715.poster, draft_picture: __mbt_su_b_715.draft_picture, images: __mbt_su_b_715.images, now: __mbt_su_b_715.now, leave: __mbt_su_b_715.leave, release: __mbt_su_b_715.release, refresh: __mbt_su_b_715.refresh, read_only: __mbt_su_b_715.read_only, reads_ahead: __mbt_su_b_715.reads_ahead, asks_devices: __mbt_su_b_715.asks_devices, asks_outline: __mbt_su_b_715.asks_outline, switches_ahead: __mbt_su_b_715.switches_ahead, asks_station_updates: __mbt_su_b_715.asks_station_updates, asks_station_move: __mbt_su_b_715.asks_station_move, asks_station_workspaces: __mbt_su_b_715.asks_station_workspaces, asks_terminals: __mbt_su_b_715.asks_terminals, asks_agent_rates: __mbt_su_b_715.asks_agent_rates, swr_views: __mbt_su_b_715.swr_views, gates_opens: __mbt_su_b_715.gates_opens } }
+    let remote : Source = { let __mbt_su_b_716 : Source = src; Source::{ topic_read: __mbt_su_b_716.topic_read, topic_key: __mbt_su_b_716.topic_key, topic_keyed: __mbt_su_b_716.topic_keyed, topic_scope: __mbt_su_b_716.topic_scope, topic_alive: __mbt_su_b_716.topic_alive, topic_lease_own: __mbt_su_b_716.topic_lease_own, waits: fn(_, _) { true }, generation: __mbt_su_b_716.generation, call: __mbt_su_b_716.call, call_bytes: __mbt_su_b_716.call_bytes, read_bytes: __mbt_su_b_716.read_bytes, read_going: __mbt_su_b_716.read_going, stream: __mbt_su_b_716.stream, cancel: __mbt_su_b_716.cancel, sign_in: __mbt_su_b_716.sign_in, signing_in: __mbt_su_b_716.signing_in, sign_in_step: __mbt_su_b_716.sign_in_step, picture: __mbt_su_b_716.picture, picture_waits: __mbt_su_b_716.picture_waits, fatal: __mbt_su_b_716.fatal, file: __mbt_su_b_716.file, poster: __mbt_su_b_716.poster, draft_picture: __mbt_su_b_716.draft_picture, images: __mbt_su_b_716.images, now: __mbt_su_b_716.now, leave: __mbt_su_b_716.leave, release: __mbt_su_b_716.release, refresh: __mbt_su_b_716.refresh, read_only: __mbt_su_b_716.read_only, reads_ahead: __mbt_su_b_716.reads_ahead, asks_devices: __mbt_su_b_716.asks_devices, asks_outline: __mbt_su_b_716.asks_outline, switches_ahead: __mbt_su_b_716.switches_ahead, asks_station_updates: __mbt_su_b_716.asks_station_updates, asks_station_move: __mbt_su_b_716.asks_station_move, asks_station_workspaces: __mbt_su_b_716.asks_station_workspaces, asks_terminals: __mbt_su_b_716.asks_terminals, asks_agent_rates: __mbt_su_b_716.asks_agent_rates, swr_views: __mbt_su_b_716.swr_views, gates_opens: __mbt_su_b_716.gates_opens } }
     let remote_gate = sf::OpenGate::new()
     let remote_opened = mbt_compat::ref_new(0)
     tree.event(t.time(), fn() {
@@ -128,8 +128,8 @@ test "OpenGate waits for local topics and decodes across a stop and passes on a 
       remote_gate.go(root, open)
       remote_opened.v = opened.v
     })
-    { let __mbt_aa_716 = remote_gate.holding(); if __mbt_aa_716 { panic("assertion failed at press_hold_wbtest.mbt:115: expected false") } }
-    { let __mbt_aa_717 = remote_opened.v; let __mbt_aa_718 = 3; if !(__mbt_aa_717 == __mbt_aa_718) { panic("assert_eq failed at press_hold_wbtest.mbt:116") } }
+    { let __mbt_aa_717 = remote_gate.holding(); if __mbt_aa_717 { panic("assertion failed at press_hold_wbtest.mbt:115: expected false") } }
+    { let __mbt_aa_718 = remote_opened.v; let __mbt_aa_719 = 3; if !(__mbt_aa_718 == __mbt_aa_719) { panic("assert_eq failed at press_hold_wbtest.mbt:116") } }
   }
 }
 
@@ -150,8 +150,8 @@ test "bounded press waits settle at the answer or deadline and release at most o
       wait.v = Some(press_wait(fn() { ready.get() || checked.v }, fn() { opened.push(root.cause_at().reinterpret_as_int64()) }, let_go=fn() { released.v += 1 }, most=press_hold_budget_ms, holds=false))
     })
     let press = mbt_compat::opt_unwrap(wait.v)
-    { let __mbt_aa_719 = press.waiting(); if !(__mbt_aa_719) { panic("assertion failed at press_hold_wbtest.mbt:143: expected true") } }
-    { let __mbt_aa_720 = tree.due_count(); let __mbt_aa_721 = 1; if !(__mbt_aa_720 == __mbt_aa_721) { panic("assert_eq failed at press_hold_wbtest.mbt:144") } }
+    { let __mbt_aa_720 = press.waiting(); if !(__mbt_aa_720) { panic("assertion failed at press_hold_wbtest.mbt:143: expected true") } }
+    { let __mbt_aa_721 = tree.due_count(); let __mbt_aa_722 = 1; if !(__mbt_aa_721 == __mbt_aa_722) { panic("assert_eq failed at press_hold_wbtest.mbt:144") } }
     root.at_moment(answer_at, fn() {
       match reason {
         "answer" => ready.set(true)
@@ -173,17 +173,17 @@ test "bounded press waits settle at the answer or deadline and release at most o
       "deadline" => [(start + press_hold_budget_ms).reinterpret_as_int64()]
       _ => []
     }
-    { let __mbt_aa_722 = press.waiting(); if __mbt_aa_722 { panic("assertion failed at press_hold_wbtest.mbt:166: expected false") } }
-    { let __mbt_aa_723 = tree.due_count(); let __mbt_aa_724 = 0; if !(__mbt_aa_723 == __mbt_aa_724) { panic("assert_eq failed at press_hold_wbtest.mbt:167") } }
-    { let __mbt_aa_725 = opened; let __mbt_aa_726 = wanted; if !(__mbt_aa_725 == __mbt_aa_726) { panic("assert_eq failed at press_hold_wbtest.mbt:168") } }
+    { let __mbt_aa_723 = press.waiting(); if __mbt_aa_723 { panic("assertion failed at press_hold_wbtest.mbt:166: expected false") } }
+    { let __mbt_aa_724 = tree.due_count(); let __mbt_aa_725 = 0; if !(__mbt_aa_724 == __mbt_aa_725) { panic("assert_eq failed at press_hold_wbtest.mbt:167") } }
+    { let __mbt_aa_726 = opened; let __mbt_aa_727 = wanted; if !(__mbt_aa_726 == __mbt_aa_727) { panic("assert_eq failed at press_hold_wbtest.mbt:168") } }
     let released_once = if reason == "give up" || reason == "context changed" { 1 } else { 0 }
-    { let __mbt_aa_727 = released.v; let __mbt_aa_728 = released_once; if !(__mbt_aa_727 == __mbt_aa_728) { panic("assert_eq failed at press_hold_wbtest.mbt:170") } }
+    { let __mbt_aa_728 = released.v; let __mbt_aa_729 = released_once; if !(__mbt_aa_728 == __mbt_aa_729) { panic("assert_eq failed at press_hold_wbtest.mbt:170") } }
     tree.event(t.time(), fn() {
       ready.set(true)
       press.give_up()
       press.check()
     })
-    { let __mbt_aa_729 = opened; let __mbt_aa_730 = wanted; if !(__mbt_aa_729 == __mbt_aa_730) { panic("assert_eq failed at press_hold_wbtest.mbt:176") } }
-    { let __mbt_aa_731 = released.v; let __mbt_aa_732 = released_once; if !(__mbt_aa_731 == __mbt_aa_732) { panic("assert_eq failed at press_hold_wbtest.mbt:177") } }
+    { let __mbt_aa_730 = opened; let __mbt_aa_731 = wanted; if !(__mbt_aa_730 == __mbt_aa_731) { panic("assert_eq failed at press_hold_wbtest.mbt:176") } }
+    { let __mbt_aa_732 = released.v; let __mbt_aa_733 = released_once; if !(__mbt_aa_732 == __mbt_aa_733) { panic("assert_eq failed at press_hold_wbtest.mbt:177") } }
   }
 }

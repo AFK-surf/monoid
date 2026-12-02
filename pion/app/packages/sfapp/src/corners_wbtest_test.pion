@@ -2,7 +2,7 @@
 // source: corners_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -257,11 +257,11 @@ test "each player failure reason fits without adding a spacing or corner fault" 
       for mode in ["player-damaged", "player-unplayable", "player-unsupported"] {
         let t = screen_in(mode, win, lang, loc="src/sfapp/corners_wbtest.mbt:262:17-262:43@stillfail")
         let at = "\{win.0}-\{lang} \{mode}"
-        { let __mbt_aa_10554 = mbt_compat::arr_map(t.gap_faults(), gap_without_nodes); let __mbt_aa_10555 = baseline; let __mbt_aa_10556 : String = at; if !(__mbt_aa_10554 == __mbt_aa_10555) { panic("assert_eq failed at corners_wbtest.mbt:264" + ": " + __mbt_aa_10556) } }
-        { let __mbt_aa_10557 = mbt_compat::arr_map(t.corner_faults(), gap_without_nodes); let __mbt_aa_10558 = corners; let __mbt_aa_10559 : String = at; if !(__mbt_aa_10557 == __mbt_aa_10558) { panic("assert_eq failed at corners_wbtest.mbt:265" + ": " + __mbt_aa_10559) } }
-        { let __mbt_aa_10560 = mbt_compat::arr_map(t.lit_all_faults(), gap_without_nodes); let __mbt_aa_10561 = lit; let __mbt_aa_10562 : String = at; if !(__mbt_aa_10560 == __mbt_aa_10561) { panic("assert_eq failed at corners_wbtest.mbt:266" + ": " + __mbt_aa_10562) } }
+        { let __mbt_aa_10573 = mbt_compat::arr_map(t.gap_faults(), gap_without_nodes); let __mbt_aa_10574 = baseline; let __mbt_aa_10575 : String = at; if !(__mbt_aa_10573 == __mbt_aa_10574) { panic("assert_eq failed at corners_wbtest.mbt:264" + ": " + __mbt_aa_10575) } }
+        { let __mbt_aa_10576 = mbt_compat::arr_map(t.corner_faults(), gap_without_nodes); let __mbt_aa_10577 = corners; let __mbt_aa_10578 : String = at; if !(__mbt_aa_10576 == __mbt_aa_10577) { panic("assert_eq failed at corners_wbtest.mbt:265" + ": " + __mbt_aa_10578) } }
+        { let __mbt_aa_10579 = mbt_compat::arr_map(t.lit_all_faults(), gap_without_nodes); let __mbt_aa_10580 = lit; let __mbt_aa_10581 : String = at; if !(__mbt_aa_10579 == __mbt_aa_10580) { panic("assert_eq failed at corners_wbtest.mbt:266" + ": " + __mbt_aa_10581) } }
         if squeeze_windows.contains(win.0) {
-          { let __mbt_aa_10563 = t.squeeze_faults().is_empty(); let __mbt_aa_10564 : String = at; if !(__mbt_aa_10563) { panic("assertion failed at corners_wbtest.mbt:268: " + __mbt_aa_10564) } }
+          { let __mbt_aa_10582 = t.squeeze_faults().is_empty(); let __mbt_aa_10583 : String = at; if !(__mbt_aa_10582) { panic("assertion failed at corners_wbtest.mbt:268: " + __mbt_aa_10583) } }
         }
       }
     }

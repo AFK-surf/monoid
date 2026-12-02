@@ -27,7 +27,7 @@ public final class StillfailApp extends Application {
         // 共享调试's native calls for the app (adb.phone, adb.open, adb.switch, adb.start: AdbShare.java)
         AdbShare.install(this);
         // a video's player reading its parts of the core itself, past the app's (GL) thread (NativeViews.Direct)
-        NativeViews.direct = AdbCore::read;
+        NativeViews.setDirect(AdbCore::read);
         // FCM's token for the app to register as the core says (Push.java; none where this package has no Firebase app),
         // asked off the main thread: Firebase's set-up (its options read from resources, FirebaseApp and its components
         // made, FirebaseMessaging's instance) kept the activity from being made. Push.init is synchronized, so Push.Service

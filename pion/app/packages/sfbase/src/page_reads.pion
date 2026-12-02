@@ -2,11 +2,11 @@
 // source: page_reads.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "mbt_compat"
 import "settings"
@@ -281,7 +281,7 @@ pub fn page_reads(src : Source, ws : String, p : Page, wide : Bool) -> OpenReads
     // (中屏 and 大屏: beside the list, its first row's page: sfdesk's settings_landing, the account's)
     if wide {
       let me = route_reads(src, ws, .Me)
-      OpenReads::{ asks: ({ let __mbt_sp_558 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; let __mbt_sps_560 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = settings_list_asks(ws); for __mbt_spe_559 in __mbt_sps_560 { __mbt_sp_558.push(__mbt_spe_559) }; let __mbt_sps_562 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = me.asks; for __mbt_spe_561 in __mbt_sps_562 { __mbt_sp_558.push(__mbt_spe_561) }; __mbt_sp_558 }), then: me.then }
+      OpenReads::{ asks: ({ let __mbt_sp_559 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; let __mbt_sps_561 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = settings_list_asks(ws); for __mbt_spe_560 in __mbt_sps_561 { __mbt_sp_559.push(__mbt_spe_560) }; let __mbt_sps_563 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = me.asks; for __mbt_spe_562 in __mbt_sps_563 { __mbt_sp_559.push(__mbt_spe_562) }; __mbt_sp_559 }), then: me.then }
     } else {
       reads_of(settings_list_asks(ws))
     }
@@ -289,7 +289,7 @@ pub fn page_reads(src : Source, ws : String, p : Page, wide : Bool) -> OpenReads
       let own = route_reads(src, ws, r)
       // (中屏 and 大屏: the settings' list beside it)
       if wide {
-        OpenReads::{ asks: ({ let __mbt_sp_563 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; let __mbt_sps_565 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = settings_list_asks(ws); for __mbt_spe_564 in __mbt_sps_565 { __mbt_sp_563.push(__mbt_spe_564) }; let __mbt_sps_567 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = own.asks; for __mbt_spe_566 in __mbt_sps_567 { __mbt_sp_563.push(__mbt_spe_566) }; __mbt_sp_563 }), then: own.then }
+        OpenReads::{ asks: ({ let __mbt_sp_564 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; let __mbt_sps_566 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = settings_list_asks(ws); for __mbt_spe_565 in __mbt_sps_566 { __mbt_sp_564.push(__mbt_spe_565) }; let __mbt_sps_568 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = own.asks; for __mbt_spe_567 in __mbt_sps_568 { __mbt_sp_564.push(__mbt_spe_567) }; __mbt_sp_564 }), then: own.then }
       } else {
         own
       }
@@ -301,7 +301,7 @@ pub fn page_reads(src : Source, ws : String, p : Page, wide : Bool) -> OpenReads
     Page::Place("remote") => {
       let terms_on = (src.asks_terminals)()
       OpenReads::{
-        asks: ({ let __mbt_sp_568 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; __mbt_sp_568.push(stations); let __mbt_sps_570 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = if wide { [("prefs", mbt_compat::ordered_map_new())] } else { [] }; for __mbt_spe_569 in __mbt_sps_570 { __mbt_sp_568.push(__mbt_spe_569) }; __mbt_sp_568 }),
+        asks: ({ let __mbt_sp_569 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; __mbt_sp_569.push(stations); let __mbt_sps_571 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = if wide { [("prefs", mbt_compat::ordered_map_new())] } else { [] }; for __mbt_spe_570 in __mbt_sps_571 { __mbt_sp_569.push(__mbt_spe_570) }; __mbt_sp_569 }),
         then: Some(fn(read) {
           let out : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []
           match read(stations) {
@@ -334,9 +334,9 @@ pub fn page_reads(src : Source, ws : String, p : Page, wide : Bool) -> OpenReads
     })
     .Drive(at) =>
     reads_of(if wide {
-      ({ let __mbt_sp_571 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; let __mbt_sps_573 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = drive(at); for __mbt_spe_572 in __mbt_sps_573 { __mbt_sp_571.push(__mbt_spe_572) }; __mbt_sp_571.push(stations); __mbt_sp_571.push(("filesTabs", ({ let __mbt_pairs_339_49 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_339_49) }))); __mbt_sp_571.push(("workspace", ({ let __mbt_pairs_339_85 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_339_85) }))); __mbt_sp_571 })
+      ({ let __mbt_sp_572 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; let __mbt_sps_574 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = drive(at); for __mbt_spe_573 in __mbt_sps_574 { __mbt_sp_572.push(__mbt_spe_573) }; __mbt_sp_572.push(stations); __mbt_sp_572.push(("filesTabs", ({ let __mbt_pairs_339_49 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_339_49) }))); __mbt_sp_572.push(("workspace", ({ let __mbt_pairs_339_85 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_339_85) }))); __mbt_sp_572 })
     } else {
-      ({ let __mbt_sp_574 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; let __mbt_sps_576 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = drive(at); for __mbt_spe_575 in __mbt_sps_576 { __mbt_sp_574.push(__mbt_spe_575) }; __mbt_sp_574.push(stations); __mbt_sp_574.push(("workspace", ({ let __mbt_pairs_341_49 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_341_49) }))); __mbt_sp_574 })
+      ({ let __mbt_sp_575 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; let __mbt_sps_577 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = drive(at); for __mbt_spe_576 in __mbt_sps_577 { __mbt_sp_575.push(__mbt_spe_576) }; __mbt_sp_575.push(stations); __mbt_sp_575.push(("workspace", ({ let __mbt_pairs_341_49 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_341_49) }))); __mbt_sp_575 })
     })
     .NewChat => reads_of([("newChat", ({ let __mbt_pairs_344_38 : Array[(String, mbt_compat::MbtJson)] = [("scope", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_344_38) }))])
     // (on 小屏 a page of the stack; in the wide frame beside its chat, shown already, what is beside it waited for in

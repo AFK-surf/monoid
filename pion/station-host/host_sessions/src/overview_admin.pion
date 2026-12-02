@@ -1,4 +1,5 @@
 import "base_codec"
+import "builders_requested"
 import "host_connects"
 import "host_http"
 import "host_runtime"
@@ -405,4 +406,98 @@ fn admin_get_session_detail(w : World, db : sql_db::Db, data : String, key : Str
     ("usage", usage_val),
   ])
   reply(200, base_codec::json_stringify(base_codec::json_obj([("session", sess)])))
+}
+pub fn prepare_session_chat_scope(data : String, session_key : String) -> Result[Option[base_codec::Json], String] {
+  if session_key == "" { return Ok(None) }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  // Drive the canonical cc-index builder (`builders_requested/src/cc_index.pion`) so both
+  // `cc_session_rows` (copy-destination ordering via thread_state) and `session_chat_rows`
+  // (`name_*` ordering + triggers) are maintained 1:1 with the production reader.
+  let cc = builders_requested::Cc::new()
+  while true {
+    match cc.names_step(db, session_key, existing=false) {
+      Ok(true) => break
+      Ok(false) => ()
+      Err(e) => {
+        db.close()
+        let msg = match e {
+          Sql(se) => se.message
+          App(s) => s
+          Fallback => "cc_index fallback"
+        }
+        return Err(msg)
+      }
+    }
+  }
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Option[base_codec::Json], sql_db::SqlError] {
+    let sk = base_codec::json_str(session_key)
+    let sc_ready = match t.first("SELECT complete FROM session_chat_scopes WHERE session=?1", [sk])? {
+      Some(sr) => match sr.get("complete") { Some(Num(d, _)) => d.to_int() == 1; _ => false }
+      None => false
+    }
+    let cc_ok = match builders_requested::cc_ready(t, sk) {
+      Ok(v) => v
+      Err(_) => false
+    }
+    if !sc_ready || !cc_ok {
+      return Err(sql_db::SqlError::{ code: 1, message: "session chat is still being prepared" })
+    }
+    let row = t.first(
+      "SELECT t.id, t.surface, t.channel, t.thread_ts, t.title, t.auto_title, t.created_by, t.created_at, t.home FROM session_chat_rows r CROSS JOIN threads t ON t.id=r.thread WHERE r.session=?1 ORDER BY r.has_last DESC, r.last_at DESC, r.created_at DESC, r.thread DESC LIMIT 1",
+      [sk],
+    )?
+    match row {
+      None => Ok(None)
+      Some(r) => {
+        let tid = row_id(r, "id")?
+        let surface = text_column(r, "surface")
+        let first_text : base_codec::Json = if surface == "chat" {
+          base_codec::json_null()
+        } else {
+          let ft1 = match t.first(
+            "SELECT substr(m.text, 1, 300) AS t FROM thread_state s JOIN merged m ON m.thread=s.thread AND m.n=s.person_n WHERE s.thread=?1",
+            [sql_db::int64_to_json(tid)],
+          ) {
+            Ok(Some(fr)) => text_column(fr, "t")
+            _ => ""
+          }
+          let ft = if ft1 != "" {
+            ft1
+          } else {
+            match t.first(
+              "SELECT substr(text, 1, 300) AS t FROM entries WHERE thread=?1 AND kind='message' AND author_kind='person' AND COALESCE(text,'')<>'' ORDER BY n ASC LIMIT 1",
+              [sql_db::int64_to_json(tid)],
+            ) {
+              Ok(Some(fr)) => text_column(fr, "t")
+              _ => ""
+            }
+          }
+          if ft != "" { base_codec::json_str(ft) } else { base_codec::json_null() }
+        }
+        let thread_json = base_codec::json_obj([
+          ("id", sql_db::int64_to_json(tid)),
+          ("surface", base_codec::json_str(surface)),
+          ("channel", base_codec::json_str(text_column(r, "channel"))),
+          ("threadTs", base_codec::json_str(text_column(r, "thread_ts"))),
+          ("title", sql_db::row_val(r, "title")),
+          ("autoTitle", sql_db::row_val(r, "auto_title")),
+          ("createdBy", sql_db::row_val(r, "created_by")),
+          ("createdAt", sql_db::row_val(r, "created_at")),
+          ("home", sql_db::row_val(r, "home")),
+        ])
+        Ok(Some(base_codec::json_obj([
+          ("thread", thread_json),
+          ("firstText", first_text),
+        ])))
+      }
+    }
+  })
+  db.close()
+  match res {
+    Ok(v) => Ok(v)
+    Err(e) => Err(e.message)
+  }
 }

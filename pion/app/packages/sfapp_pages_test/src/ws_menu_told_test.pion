@@ -2,7 +2,7 @@
 // source: ws_menu_told_test.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -41,13 +41,13 @@ fn ws_menu_dismissed(how : (ui::Tester) -> Unit) -> Array[Bool] {
       seen.push(sfpages::workspace_menu_open())
       seen
     }
-    _ => { { let __mbt_aa_6056 = "no ＋"; panic("abort: fail at ws_menu_told_test.mbt:12: " + __mbt_aa_6056) } }
+    _ => { { let __mbt_aa_6105 = "no ＋"; panic("abort: fail at ws_menu_told_test.mbt:12: " + __mbt_aa_6105) } }
   }
 }
 
 ///|
 test "大屏: the ＋'s menu dismissed by Escape: closed as the key is taken; the frame after closes nothing more, opened again its own" {
-  { let __mbt_aa_6057 = ws_menu_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_6058 = [true, false, false, true, true]; if !(__mbt_aa_6057 == __mbt_aa_6058) { panic("assert_eq failed at ws_menu_told_test.mbt:31") } }
+  { let __mbt_aa_6106 = ws_menu_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_6107 = [true, false, false, true, true]; if !(__mbt_aa_6106 == __mbt_aa_6107) { panic("assert_eq failed at ws_menu_told_test.mbt:31") } }
 }
 
 ///|
@@ -58,7 +58,7 @@ test "大屏: the ＋'s menu dismissed by a press on the page: closed as it goes
     down.push(sfpages::workspace_menu_open())
     t.touch_at(2, 900.0, 300.0, t.time())
   })
-  { let __mbt_aa_6059 = (down, seen); let __mbt_aa_6060 = ([false], [true, false, false, true, true]); if !(__mbt_aa_6059 == __mbt_aa_6060) { panic("assert_eq failed at ws_menu_told_test.mbt:42") } }
+  { let __mbt_aa_6108 = (down, seen); let __mbt_aa_6109 = ([false], [true, false, false, true, true]); if !(__mbt_aa_6108 == __mbt_aa_6109) { panic("assert_eq failed at ws_menu_told_test.mbt:42") } }
 }
 
 ///|
@@ -66,5 +66,5 @@ test "大屏: the ＋ pressed again with its menu open, then Escape at once: clo
   let run = fn(frames : Bool) {
     button_then_escape(sfapptest::wide_tester([], loc="src/sfapp_pages_test/ws_menu_told_test.mbt:48:24-48:39@stillfail"), "新建 workspace、添加账号", fn() { sfpages::workspace_menu_open() }, frames)
   }
-  { let __mbt_aa_6061 = (run(false), run(true)); let __mbt_aa_6062 = ([false, false, false], [false, false, false]); if !(__mbt_aa_6061 == __mbt_aa_6062) { panic("assert_eq failed at ws_menu_told_test.mbt:50") } }
+  { let __mbt_aa_6110 = (run(false), run(true)); let __mbt_aa_6111 = ([false, false, false], [false, false, false]); if !(__mbt_aa_6110 == __mbt_aa_6111) { panic("assert_eq failed at ws_menu_told_test.mbt:50") } }
 }

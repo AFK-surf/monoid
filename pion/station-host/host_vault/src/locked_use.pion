@@ -156,7 +156,7 @@ pub fn VaultActor::deny_locked(
         Ok(1) => ()
         _ => return Err(Storage)
       }
-      close_vault_card_in_tx(tx, now * 1000L, session, id, "denied")
+      close_vault_card_in_tx(tx, now * 1000L, session, id, "denied")?
       Ok(())
     }, storage)?
     let _ = entries.remove(held_key(ws, id))

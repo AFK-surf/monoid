@@ -201,6 +201,7 @@ priv struct SettingsFixture {
   mut retire_home : Bool
   // (settings-station-away: Willow away, what it last said of itself kept)
   mut willow_away : Bool
+  mut willow_away_kind : String
   mut station_legacy : Bool
   // (settings-stations-incompatible: Willow up, saying what this core cannot read)
   mut willow_incompatible : Bool
@@ -341,6 +342,7 @@ let fx : SettingsFixture = {
   retire_others: 0,
   retire_home: true,
   willow_away: false,
+  willow_away_kind: "",
   station_legacy: false,
   willow_incompatible: false,
   willow_theirs: false,
@@ -816,6 +818,7 @@ fn fixture_reset() -> Unit {
   fx.retire_others = 0
   fx.retire_home = true
   fx.willow_away = false
+  fx.willow_away_kind = ""
   fx.station_legacy = false
   fx.willow_incompatible = false
   fx.willow_theirs = false
@@ -1207,6 +1210,20 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-away" => {
       fx.willow_away = true
       station_parts["ws1/st1"] = "settings"
+    }
+    "settings-station-away-overview" => {
+      fx.willow_away = true
+      station_parts["ws1/st1"] = "overview"
+    }
+    "settings-station-away-relays" => {
+      fx.willow_away = true
+      fx.willow_away_kind = "relays"
+      station_parts["ws1/st1"] = "overview"
+    }
+    "settings-station-away-network" => {
+      fx.willow_away = true
+      fx.willow_away_kind = "network"
+      station_parts["ws1/st1"] = "overview"
     }
     "settings-station-legacy" => {
       fx.station_legacy = true
@@ -1712,7 +1729,7 @@ pub fn fixture_page(mode : String) -> String {
     _ if moves => "move:ws1/st1"
     "settings-backup" => "backup"
     "settings-backup-station" | "settings-backup-s3-form" | "settings-backup-restore-s3" => "backup:ws1/st1"
-    "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
+    "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
       "station:ws1/st1"
     "settings-stations-add" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" =>
       "stations"
@@ -3190,26 +3207,97 @@ fn fx_station(address : String) -> Json {
       (
         "diag",
         if fx.willow_away {
-          obj([
-            ("cause", str("unreached")),
-            ("summary", str("本机已连上 still.fail cloud，但所有路径均无法连上这台 station")),
-            ("detail", str("连接超时，未收到 station 响应")),
-            ("lastOnlineText", str("5 分钟前（15:42）")),
-            ("cloudStatus", str("正常")),
-            ("retryText", str("已连续失败 5 次 · 下次重试 15:52:10（每 10 分钟）")),
-            ("lastNetText", str("东京中继 · 42 ms")),
-            ("addresses", [str("192.168.1.24:41901"), str("100.64.0.12:41901")]),
-            (
-              "ways",
-              [
-                obj([("name", str("局域网直连")), ("status", str("timeout")), ("resultText", str("无响应（握手 · 10 秒）"))]),
-                obj([("name", str("Tailscale")), ("status", str("error")), ("resultText", str("失败（握手 · 320ms） · connection refused"))]),
-                obj([("name", str("东京中继")), ("status", str("timeout")), ("resultText", str("无响应（等待认证 · 10 秒）"))]),
-                obj([("name", str("新加坡中继")), ("status", str("down")), ("resultText", str("中继未连接"))]),
-              ],
-            ),
-            ("copyText", str("Station: Willow (st1) v0.1.1288\nCause: unreached — 本机已连上 still.fail cloud，但所有路径均无法连上这台 station\nCloud: 正常\nLast online: 5 分钟前（15:42）\nLast route: 东京中继 · 42 ms\nAddresses: 192.168.1.24:41901, 100.64.0.12:41901\nRetry: 已连续失败 5 次 · 下次重试 15:52:10（每 10 分钟）\nDetail: 连接超时，未收到 station 响应\nRoutes:\n  - [timeout] 局域网直连: 无响应（握手 · 10 秒）\n  - [error] Tailscale: 失败（握手 · 320ms） · connection refused\n  - [timeout] 东京中继: 无响应（等待认证 · 10 秒）\n  - [down] 新加坡中继: 中继未连接")),
-          ])
+          if fx.willow_away_kind == "network" {
+            obj([
+              ("cause", str("network")),
+              ("summary", str("本机网络不可用，无法连接 still.fail cloud")),
+              ("detail", str("本机无法连接 still.fail cloud，请检查网络连接")),
+              ("lastOnlineText", str("5 分钟前（15:42）")),
+              ("cloudStatus", str("不可达")),
+              ("retryText", str("已连续失败 3 次 · 下次重试 15:52:10")),
+              ("lastNetText", str("东京中继 · 42 ms")),
+              ("addresses", [str("192.168.1.24:41901")]),
+              ("relayNodeText", str("云端与中继")),
+              ("hopsSummary", str("本机无法连接云端与中继 · 未到达 Willow")),
+              (
+                "hops",
+                [
+                  obj([("kind", str("local_relay")), ("status", str("error")), ("label", str("无法连接"))]),
+                  obj([("kind", str("relay_station")), ("status", str("unknown")), ("label", str("未到达"))]),
+                ],
+              ),
+              ("waysKind", str("relays")),
+              (
+                "ways",
+                [
+                  obj([("name", str("东京")), ("status", str("down")), ("resultText", str("本机未连上"))]),
+                  obj([("name", str("香港")), ("status", str("down")), ("resultText", str("本机未连上"))]),
+                ],
+              ),
+              ("copyText", str("Station: Willow (st1) v0.1.1288\nCause: network — 本机网络不可用，无法连接 still.fail cloud\nChain: This device --[error]--> 云端与中继 --[unknown]--> Willow (本机无法连接云端与中继 · 未到达 Willow)\nCloud: 不可达\nLocal relays:\n  - [down] 东京: 本机未连上\n  - [down] 香港: 本机未连上")),
+            ])
+          } else if fx.willow_away_kind == "relays" {
+            obj([
+              ("cause", str("unreached")),
+              ("summary", str("本机已连上 still.fail cloud，但所有路径均无法连上这台 station")),
+              ("detail", str("无法连接此 station：无响应")),
+              ("lastOnlineText", str("5 分钟前（15:42）")),
+              ("cloudStatus", str("正常")),
+              ("retryText", str("已连续失败 5 次")),
+              ("lastNetText", str("东京中继 · 42 ms")),
+              ("addresses", [str("192.168.1.24:41901")]),
+              ("relayNodeText", str("中继 7/8")),
+              ("hopsSummary", str("本机已连上中继 · 中继无法连上 Willow")),
+              (
+                "hops",
+                [
+                  obj([("kind", str("local_relay")), ("status", str("ok")), ("label", str("已连上"))]),
+                  obj([("kind", str("relay_station")), ("status", str("error")), ("label", str("无法连接"))]),
+                ],
+              ),
+              ("waysKind", str("relays")),
+              (
+                "ways",
+                [
+                  obj([("name", str("圣路易斯")), ("status", str("ok")), ("resultText", str("本机已连上"))]),
+                  obj([("name", str("东京")), ("status", str("ok")), ("resultText", str("本机已连上"))]),
+                  obj([("name", str("大阪")), ("status", str("down")), ("resultText", str("本机未连上"))]),
+                ],
+              ),
+              ("copyText", str("Station: Willow (st1) v0.1.1288\nCause: unreached\nChain: This device --[ok]--> 中继 7/8 --[error]--> Willow (本机已连上中继 · 中继无法连上 Willow)\nCloud: 正常\nLocal relays:\n  - [ok] 圣路易斯: 本机已连上\n  - [ok] 东京: 本机已连上\n  - [down] 大阪: 本机未连上")),
+            ])
+          } else {
+            obj([
+              ("cause", str("unreached")),
+              ("summary", str("本机已连上 still.fail cloud，但所有路径均无法连上这台 station")),
+              ("detail", str("连接超时，未收到 station 响应")),
+              ("lastOnlineText", str("5 分钟前（15:42）")),
+              ("cloudStatus", str("正常")),
+              ("retryText", str("已连续失败 5 次 · 下次重试 15:52:10（每 10 分钟）")),
+              ("lastNetText", str("东京中继 · 42 ms")),
+              ("addresses", [str("192.168.1.24:41901"), str("100.64.0.12:41901")]),
+              ("relayNodeText", str("中继 7/8")),
+              ("hopsSummary", str("本机已连上中继 · 中继无法连上 Willow")),
+              (
+                "hops",
+                [
+                  obj([("kind", str("local_relay")), ("status", str("ok")), ("label", str("已连上"))]),
+                  obj([("kind", str("relay_station")), ("status", str("error")), ("label", str("无法连接"))]),
+                ],
+              ),
+              ("waysKind", str("attempts")),
+              (
+                "ways",
+                [
+                  obj([("name", str("局域网直连")), ("status", str("timeout")), ("resultText", str("无响应（握手 · 10 秒）"))]),
+                  obj([("name", str("Tailscale")), ("status", str("error")), ("resultText", str("失败（握手 · 320ms） · connection refused"))]),
+                  obj([("name", str("东京中继")), ("status", str("timeout")), ("resultText", str("无响应（等待认证 · 10 秒）"))]),
+                  obj([("name", str("新加坡中继")), ("status", str("down")), ("resultText", str("本机未连上"))]),
+                ],
+              ),
+              ("copyText", str("Station: Willow (st1) v0.1.1288\nCause: unreached — 本机已连上 still.fail cloud，但所有路径均无法连上这台 station\nChain: This device --[ok]--> 中继 7/8 --[error]--> Willow (本机已连上中继 · 中继无法连上 Willow)\nCloud: 正常\nLast online: 5 分钟前（15:42）\nLast route: 东京中继 · 42 ms\nAddresses: 192.168.1.24:41901, 100.64.0.12:41901\nRetry: 已连续失败 5 次 · 下次重试 15:52:10（每 10 分钟）\nDetail: 连接超时，未收到 station 响应\nRoutes:\n  - [timeout] 局域网直连: 无响应（握手 · 10 秒）\n  - [error] Tailscale: 失败（握手 · 320ms） · connection refused\n  - [timeout] 东京中继: 无响应（等待认证 · 10 秒）\n  - [down] 新加坡中继: 本机未连上")),
+            ])
+          }
         } else {
           Json::null()
         },

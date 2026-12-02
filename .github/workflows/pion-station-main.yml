@@ -218,8 +218,9 @@ jobs:
           # Using --test-skip-pattern ensures any new host test runs by default rather than being skipped.
           STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap \
             --test-skip-pattern='^run: ready, serving' \
-            station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts | tee "$RUNNER_TEMP/host.tap"
-          grep -Fx '# pass 7' "$RUNNER_TEMP/host.tap"
+            station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts \
+            pion/station-host/tests/e2e/live-hooks-parity.test.ts | tee "$RUNNER_TEMP/host.tap"
+          grep -Fx '# pass 10' "$RUNNER_TEMP/host.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
           wait "$p_e2e" || { cat "$RUNNER_TEMP/e2e.tap"; exit 1; }

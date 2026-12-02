@@ -2,11 +2,11 @@
 // source: login_step_card_node_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "mbt_compat"
 import "sf"
@@ -61,19 +61,19 @@ test "a login's card: its × on its title's first line, cancelled as pressed; it
     let (_, ty, _, _) = mbt_compat::opt_unwrap(tt.rect_of("GitHub CLI"))
     let x = mbt_compat::opt_unwrap(tt.query(.Button, label=sf::t("web-main.logins.cancelWhat"))).rect
     // (the × in the card's top corner, over the title's first line, not under it)
-    { let __mbt_aa_399 = x.1 <= ty; let __mbt_aa_400 : String = "\{at}: × at \{mbt_compat::double_to_string(x.1)}, title at \{mbt_compat::double_to_string(ty)}"; if !(__mbt_aa_399) { panic("assertion failed at login_step_card_node_wbtest.mbt:50: " + __mbt_aa_400) } }
+    { let __mbt_aa_400 = x.1 <= ty; let __mbt_aa_401 : String = "\{at}: × at \{mbt_compat::double_to_string(x.1)}, title at \{mbt_compat::double_to_string(ty)}"; if !(__mbt_aa_400) { panic("assertion failed at login_step_card_node_wbtest.mbt:50: " + __mbt_aa_401) } }
     tt.tap(x.0 + x.2 / 2.0, x.1 + x.3 / 2.0)
     tt.run_for(ui::move_most_ms)
-    { let __mbt_aa_401 = cancelled.get(); let __mbt_aa_402 = 1; if !(__mbt_aa_401 == __mbt_aa_402) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:53") } }
+    { let __mbt_aa_402 = cancelled.get(); let __mbt_aa_403 = 1; if !(__mbt_aa_402 == __mbt_aa_403) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:53") } }
     tt.tap_text("复制并打开")
     tt.run_for(ui::move_most_ms)
-    { let __mbt_aa_403 = pressed.get(); let __mbt_aa_404 = 1; if !(__mbt_aa_403 == __mbt_aa_404) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:56") } }
+    { let __mbt_aa_404 = pressed.get(); let __mbt_aa_405 = 1; if !(__mbt_aa_404 == __mbt_aa_405) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:56") } }
     tt.tap_text("8F2C-41DA")
     tt.run_for(ui::move_most_ms)
-    { let __mbt_aa_405 = copied.get(); let __mbt_aa_406 = "8F2C-41DA"; if !(__mbt_aa_405 == __mbt_aa_406) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:59") } }
-    { let __mbt_aa_407 = tt.query(.Button, label=sf::t("common.login.otherWays")) is Some(_); let __mbt_aa_408 : String = "\{at}: the ⋯ beside the step"; if !(__mbt_aa_407) { panic("assertion failed at login_step_card_node_wbtest.mbt:60: " + __mbt_aa_408) } }
+    { let __mbt_aa_406 = copied.get(); let __mbt_aa_407 = "8F2C-41DA"; if !(__mbt_aa_406 == __mbt_aa_407) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:59") } }
+    { let __mbt_aa_408 = tt.query(.Button, label=sf::t("common.login.otherWays")) is Some(_); let __mbt_aa_409 : String = "\{at}: the ⋯ beside the step"; if !(__mbt_aa_408) { panic("assertion failed at login_step_card_node_wbtest.mbt:60: " + __mbt_aa_409) } }
     let faults = tt.audit()
-    { let __mbt_aa_409 = faults.is_empty(); let __mbt_aa_410 : String = "\{at}: \{faults.join("\n")}"; if !(__mbt_aa_409) { panic("assertion failed at login_step_card_node_wbtest.mbt:62: " + __mbt_aa_410) } }
+    { let __mbt_aa_410 = faults.is_empty(); let __mbt_aa_411 : String = "\{at}: \{faults.join("\n")}"; if !(__mbt_aa_410) { panic("assertion failed at login_step_card_node_wbtest.mbt:62: " + __mbt_aa_411) } }
   }
 }
 
@@ -89,10 +89,10 @@ test "a login's card with nothing to cancel here: no ×, its line last; ended, o
     }, loc="src/sfbase/login_step_card_node_wbtest.mbt:69:5-75:7@stillfail")
     |> ignore
   })
-  { let __mbt_aa_411 = tt.query(.Button, label=sf::t("web-main.logins.cancelWhat")) is Option::None; if !(__mbt_aa_411) { panic("assertion failed at login_step_card_node_wbtest.mbt:78: expected true") } }
-  { let __mbt_aa_412 = tt.rect_of("请在工作站上完成登录") is Some(_); if !(__mbt_aa_412) { panic("assertion failed at login_step_card_node_wbtest.mbt:79: expected true") } }
-  { let __mbt_aa_413 = tt.rect_of("gcloud · 登录失败") is Some(_); if !(__mbt_aa_413) { panic("assertion failed at login_step_card_node_wbtest.mbt:80: expected true") } }
-  { let __mbt_aa_414 = tt.audit(); if !(__mbt_aa_414 == []) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:81") } }
+  { let __mbt_aa_412 = tt.query(.Button, label=sf::t("web-main.logins.cancelWhat")) is Option::None; if !(__mbt_aa_412) { panic("assertion failed at login_step_card_node_wbtest.mbt:78: expected true") } }
+  { let __mbt_aa_413 = tt.rect_of("请在工作站上完成登录") is Some(_); if !(__mbt_aa_413) { panic("assertion failed at login_step_card_node_wbtest.mbt:79: expected true") } }
+  { let __mbt_aa_414 = tt.rect_of("gcloud · 登录失败") is Some(_); if !(__mbt_aa_414) { panic("assertion failed at login_step_card_node_wbtest.mbt:80: expected true") } }
+  { let __mbt_aa_415 = tt.audit(); if !(__mbt_aa_415 == []) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:81") } }
 }
 
 ///|
@@ -107,20 +107,20 @@ test "a code pasted back: 完成 comes in once a code is typed, Enter sends it a
     }, loc="src/sfbase/login_step_card_node_wbtest.mbt:89:5-100:7@stillfail")
   })
   let finish = sf::t("web-main.logins.finish")
-  { let __mbt_aa_415 = tt.query(.Button, label=finish) is Option::None; let __mbt_aa_416 : String = "nothing typed: no 完成"; if !(__mbt_aa_415) { panic("assertion failed at login_step_card_node_wbtest.mbt:103: " + __mbt_aa_416) } }
+  { let __mbt_aa_416 = tt.query(.Button, label=finish) is Option::None; let __mbt_aa_417 : String = "nothing typed: no 完成"; if !(__mbt_aa_416) { panic("assertion failed at login_step_card_node_wbtest.mbt:103: " + __mbt_aa_417) } }
   tt.tap_text(sf::t("web-main.logins.pasteCode"))
   tt.type_text("abc123 ")
   tt.run_for(ui::move_most_ms)
-  { let __mbt_aa_417 = tt.query(.Button, label=finish) is Some(_); let __mbt_aa_418 : String = "typed: 完成"; if !(__mbt_aa_417) { panic("assertion failed at login_step_card_node_wbtest.mbt:107: " + __mbt_aa_418) } }
+  { let __mbt_aa_418 = tt.query(.Button, label=finish) is Some(_); let __mbt_aa_419 : String = "typed: 完成"; if !(__mbt_aa_418) { panic("assertion failed at login_step_card_node_wbtest.mbt:107: " + __mbt_aa_419) } }
   tt.key(ui::key_code_enter)
   tt.run_for(ui::move_most_ms)
-  { let __mbt_aa_419 = sent.get(); let __mbt_aa_420 = "abc123"; if !(__mbt_aa_419 == __mbt_aa_420) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:110") } }
+  { let __mbt_aa_420 = sent.get(); let __mbt_aa_421 = "abc123"; if !(__mbt_aa_420 == __mbt_aa_421) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:110") } }
   // (sent: 完成 stays, turning, taking no press)
-  { let __mbt_aa_421 = tt.query(.Button, label=finish) is Some(_); let __mbt_aa_422 : String = "sent: 完成 still there"; if !(__mbt_aa_421) { panic("assertion failed at login_step_card_node_wbtest.mbt:112: " + __mbt_aa_422) } }
+  { let __mbt_aa_422 = tt.query(.Button, label=finish) is Some(_); let __mbt_aa_423 : String = "sent: 完成 still there"; if !(__mbt_aa_422) { panic("assertion failed at login_step_card_node_wbtest.mbt:112: " + __mbt_aa_423) } }
   // (the field's words 12 in, 完成 4 from its end, concentric with its corner: the card's look, cardPaste's, as the
   // app's was)
   let faults = mbt_compat::arr_filter(tt.audit(), fn(f) { !(f.starts_with("rule 4:") && f.contains(finish)) })
-  { let __mbt_aa_423 = faults.is_empty(); let __mbt_aa_424 : String = faults.join("\n"); if !(__mbt_aa_423) { panic("assertion failed at login_step_card_node_wbtest.mbt:116: " + __mbt_aa_424) } }
+  { let __mbt_aa_424 = faults.is_empty(); let __mbt_aa_425 : String = faults.join("\n"); if !(__mbt_aa_424) { panic("assertion failed at login_step_card_node_wbtest.mbt:116: " + __mbt_aa_425) } }
 }
 
 ///|
@@ -130,12 +130,12 @@ test "a step left: the whole card pressed where it goes somewhere, a card alone 
     step_card_node(root, fn() { "在手机上配对" }, fn() { "打开无线调试" }, fn() { Some(fn() { went.set(went.get() + 1) }) }, loc="src/sfbase/login_step_card_node_wbtest.mbt:123:5-123:113@stillfail")
     step_card_node(root, fn() { "不能共享调试" }, fn() { "" }, fn() { Option::None }, loc="src/sfbase/login_step_card_node_wbtest.mbt:124:5-124:72@stillfail")
   })
-  { let __mbt_aa_425 = t.query(.Button, label="在手机上配对") is Some(_); if !(__mbt_aa_425) { panic("assertion failed at login_step_card_node_wbtest.mbt:126: expected true") } }
-  { let __mbt_aa_426 = t.query(.Button, label="不能共享调试") is Option::None; if !(__mbt_aa_426) { panic("assertion failed at login_step_card_node_wbtest.mbt:127: expected true") } }
+  { let __mbt_aa_426 = t.query(.Button, label="在手机上配对") is Some(_); if !(__mbt_aa_426) { panic("assertion failed at login_step_card_node_wbtest.mbt:126: expected true") } }
+  { let __mbt_aa_427 = t.query(.Button, label="不能共享调试") is Option::None; if !(__mbt_aa_427) { panic("assertion failed at login_step_card_node_wbtest.mbt:127: expected true") } }
   t.tap_text("在手机上配对")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_427 = went.get(); let __mbt_aa_428 = 1; if !(__mbt_aa_427 == __mbt_aa_428) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:130") } }
-  { let __mbt_aa_429 = t.audit(); if !(__mbt_aa_429 == []) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:131") } }
+  { let __mbt_aa_428 = went.get(); let __mbt_aa_429 = 1; if !(__mbt_aa_428 == __mbt_aa_429) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:130") } }
+  { let __mbt_aa_430 = t.audit(); if !(__mbt_aa_430 == []) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:131") } }
 }
 
 ///|
@@ -174,18 +174,18 @@ test "a step left: as wide pressed as not, all of a column narrower than 360, 36
     t.run_for(ui::move_most_ms)
     let want = if col < 360.0 { col } else { 360.0 }
     let at = "a column of \{mbt_compat::double_to_string(col)}"
-    { let __mbt_aa_430 = t.query(.Button, label="在手机上配对") is Some(_); let __mbt_aa_431 : String = "\{at}: pressed"; if !(__mbt_aa_430) { panic("assertion failed at login_step_card_node_wbtest.mbt:170: " + __mbt_aa_431) } }
+    { let __mbt_aa_431 = t.query(.Button, label="在手机上配对") is Some(_); let __mbt_aa_432 : String = "\{at}: pressed"; if !(__mbt_aa_431) { panic("assertion failed at login_step_card_node_wbtest.mbt:170: " + __mbt_aa_432) } }
     let seen = [u16_card_w(t, "在手机上配对"), u16_card_w(t, "不能共享调试")]
     goes.set(false)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_432 = t.query(.Button, label="在手机上配对") is Option::None; let __mbt_aa_433 : String = "\{at}: going nowhere, no button"; if !(__mbt_aa_432) { panic("assertion failed at login_step_card_node_wbtest.mbt:174: " + __mbt_aa_433) } }
+    { let __mbt_aa_433 = t.query(.Button, label="在手机上配对") is Option::None; let __mbt_aa_434 : String = "\{at}: going nowhere, no button"; if !(__mbt_aa_433) { panic("assertion failed at login_step_card_node_wbtest.mbt:174: " + __mbt_aa_434) } }
     seen.push(u16_card_w(t, "在手机上配对"))
     goes.set(true)
     t.run_for(ui::move_most_ms)
     seen.push(u16_card_w(t, "在手机上配对"))
-    { let __mbt_aa_434 = seen; let __mbt_aa_435 = [want, want, want, want]; let __mbt_aa_436 : String = "\{at}"; if !(__mbt_aa_434 == __mbt_aa_435) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:179" + ": " + __mbt_aa_436) } }
+    { let __mbt_aa_435 = seen; let __mbt_aa_436 = [want, want, want, want]; let __mbt_aa_437 : String = "\{at}"; if !(__mbt_aa_435 == __mbt_aa_436) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:179" + ": " + __mbt_aa_437) } }
     let faults = t.audit()
-    { let __mbt_aa_437 = faults.is_empty(); let __mbt_aa_438 : String = "\{at}: \{faults.join("\n")}"; if !(__mbt_aa_437) { panic("assertion failed at login_step_card_node_wbtest.mbt:181: " + __mbt_aa_438) } }
+    { let __mbt_aa_438 = faults.is_empty(); let __mbt_aa_439 : String = "\{at}: \{faults.join("\n")}"; if !(__mbt_aa_438) { panic("assertion failed at login_step_card_node_wbtest.mbt:181: " + __mbt_aa_439) } }
   }
 }
 
@@ -213,24 +213,24 @@ test "answered in place: the answer gives way to how it went where it stood, the
   let (_, ay, _, _) = mbt_compat::opt_unwrap(t.rect_of("允许"))
   t.click(.Button, label="允许")
   t.run_for(sf::answered_fade_ms * 2.0 + ui::move_most_ms)
-  { let __mbt_aa_439 = ended.get() is Some(_); let __mbt_aa_440 : String = "允许 pressed"; if !(__mbt_aa_439) { panic("assertion failed at login_step_card_node_wbtest.mbt:209: " + __mbt_aa_440) } }
+  { let __mbt_aa_440 = ended.get() is Some(_); let __mbt_aa_441 : String = "允许 pressed"; if !(__mbt_aa_440) { panic("assertion failed at login_step_card_node_wbtest.mbt:209: " + __mbt_aa_441) } }
   let words = mbt_compat::arr_map(t.words(), fn(w) { w.0 })
   match t.rect_of("已允许 · 1 小时") {
     Some((_, wy, _, _)) => {
 
-      { let __mbt_aa_442 = wy >= ay - 1.0; let __mbt_aa_443 : String = "how it went where the answer was: \{mbt_compat::double_to_string(wy)} against \{mbt_compat::double_to_string(ay)}"; if !(__mbt_aa_442) { panic("assertion failed at login_step_card_node_wbtest.mbt:214: " + __mbt_aa_443) } }
-      { let __mbt_aa_444 = mbt_compat::opt_map(t.rect_of("允许调试你的手机"), fn(r) { r.3 }); let __mbt_aa_445 = Some(before); if !(__mbt_aa_444 == __mbt_aa_445) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:215") } }
+      { let __mbt_aa_443 = wy >= ay - 1.0; let __mbt_aa_444 : String = "how it went where the answer was: \{mbt_compat::double_to_string(wy)} against \{mbt_compat::double_to_string(ay)}"; if !(__mbt_aa_443) { panic("assertion failed at login_step_card_node_wbtest.mbt:214: " + __mbt_aa_444) } }
+      { let __mbt_aa_445 = mbt_compat::opt_map(t.rect_of("允许调试你的手机"), fn(r) { r.3 }); let __mbt_aa_446 = Some(before); if !(__mbt_aa_445 == __mbt_aa_446) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:215") } }
       // (the answer gone takes no press)
       t.tap_text("拒绝")
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_446 = t.rect_of("已拒绝") is Option::None; let __mbt_aa_447 : String = "拒绝 taken after the answer"; if !(__mbt_aa_446) { panic("assertion failed at login_step_card_node_wbtest.mbt:219: " + __mbt_aa_447) } }
+      { let __mbt_aa_447 = t.rect_of("已拒绝") is Option::None; let __mbt_aa_448 : String = "拒绝 taken after the answer"; if !(__mbt_aa_447) { panic("assertion failed at login_step_card_node_wbtest.mbt:219: " + __mbt_aa_448) } }
       t.tap_text("已允许使用 GitHub 令牌")
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_448 = opened.get(); let __mbt_aa_449 = 1; if !(__mbt_aa_448 == __mbt_aa_449) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:222") } }
-      { let __mbt_aa_450 = t.audit(); if !(__mbt_aa_450 == []) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:223") } }
+      { let __mbt_aa_449 = opened.get(); let __mbt_aa_450 = 1; if !(__mbt_aa_449 == __mbt_aa_450) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:222") } }
+      { let __mbt_aa_451 = t.audit(); if !(__mbt_aa_451 == []) { panic("assert_eq failed at login_step_card_node_wbtest.mbt:223") } }
     }
     _ => {
-      { let __mbt_aa_441 = "how it went shown: \{words.join(" | ")}"; panic("abort: fail at login_step_card_node_wbtest.mbt:212: " + __mbt_aa_441) }
+      { let __mbt_aa_442 = "how it went shown: \{words.join(" | ")}"; panic("abort: fail at login_step_card_node_wbtest.mbt:212: " + __mbt_aa_442) }
     }
   }
 }

@@ -2,7 +2,7 @@
 // source: mark_pick_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -59,10 +59,10 @@ fn mark_open(platform? : Int, wide? : Bool, name? : String, emoji? : String, ico
   let said = []
   let asked = mbt_compat::ref_new(None)
   let w : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }
-  let core = { let __mbt_su_b_16010 : settings::Core = sfbase::settings_core(src, w); settings::Core::{ topic: __mbt_su_b_16010.topic, generation: __mbt_su_b_16010.generation, call: __mbt_su_b_16010.call, push: __mbt_su_b_16010.push, pop: __mbt_su_b_16010.pop, in_place: __mbt_su_b_16010.in_place, home: __mbt_su_b_16010.home, open_chat: __mbt_su_b_16010.open_chat, open_drive: __mbt_su_b_16010.open_drive, open_folder: __mbt_su_b_16010.open_folder, sign_in: __mbt_su_b_16010.sign_in, say: fn(s) { said.push(s) }, picture: __mbt_su_b_16010.picture, notify_ask: __mbt_su_b_16010.notify_ask, push_sync: __mbt_su_b_16010.push_sync, under: __mbt_su_b_16010.under, version_now: __mbt_su_b_16010.version_now, version_tap: __mbt_su_b_16010.version_tap, version_check: __mbt_su_b_16010.version_check, update_auto_on: __mbt_su_b_16010.update_auto_on, local_install: __mbt_su_b_16010.local_install, open_link: __mbt_su_b_16010.open_link, vault_oauth: __mbt_su_b_16010.vault_oauth, open_screen: __mbt_su_b_16010.open_screen, pick_picture: fn(done) {
+  let core = { let __mbt_su_b_16029 : settings::Core = sfbase::settings_core(src, w); settings::Core::{ topic: __mbt_su_b_16029.topic, generation: __mbt_su_b_16029.generation, call: __mbt_su_b_16029.call, push: __mbt_su_b_16029.push, pop: __mbt_su_b_16029.pop, in_place: __mbt_su_b_16029.in_place, home: __mbt_su_b_16029.home, open_chat: __mbt_su_b_16029.open_chat, open_drive: __mbt_su_b_16029.open_drive, open_folder: __mbt_su_b_16029.open_folder, sign_in: __mbt_su_b_16029.sign_in, say: fn(s) { said.push(s) }, picture: __mbt_su_b_16029.picture, notify_ask: __mbt_su_b_16029.notify_ask, push_sync: __mbt_su_b_16029.push_sync, under: __mbt_su_b_16029.under, version_now: __mbt_su_b_16029.version_now, version_tap: __mbt_su_b_16029.version_tap, version_check: __mbt_su_b_16029.version_check, update_auto_on: __mbt_su_b_16029.update_auto_on, local_install: __mbt_su_b_16029.local_install, open_link: __mbt_su_b_16029.open_link, vault_oauth: __mbt_su_b_16029.vault_oauth, open_screen: __mbt_su_b_16029.open_screen, pick_picture: fn(done) {
     asked.v = Some(done)
     true
-  }, bars: __mbt_su_b_16010.bars, set_bars: __mbt_su_b_16010.set_bars, reporting: __mbt_su_b_16010.reporting, set_reporting: __mbt_su_b_16010.set_reporting, share_card: __mbt_su_b_16010.share_card, face_preview: __mbt_su_b_16010.face_preview, face_here: __mbt_su_b_16010.face_here, face_failed: __mbt_su_b_16010.face_failed, own_code_face: __mbt_su_b_16010.own_code_face, now: __mbt_su_b_16010.now, read_only: __mbt_su_b_16010.read_only, devices_on: __mbt_su_b_16010.devices_on, move_on: __mbt_su_b_16010.move_on, workspaces_on: __mbt_su_b_16010.workspaces_on, terminals_on: __mbt_su_b_16010.terminals_on } }
+  }, bars: __mbt_su_b_16029.bars, set_bars: __mbt_su_b_16029.set_bars, reporting: __mbt_su_b_16029.reporting, set_reporting: __mbt_su_b_16029.set_reporting, share_card: __mbt_su_b_16029.share_card, face_preview: __mbt_su_b_16029.face_preview, face_here: __mbt_su_b_16029.face_here, face_failed: __mbt_su_b_16029.face_failed, own_code_face: __mbt_su_b_16029.own_code_face, now: __mbt_su_b_16029.now, read_only: __mbt_su_b_16029.read_only, devices_on: __mbt_su_b_16029.devices_on, move_on: __mbt_su_b_16029.move_on, workspaces_on: __mbt_su_b_16029.workspaces_on, terminals_on: __mbt_su_b_16029.terminals_on } }
   let run = MarkRun::{ t: t, set: set, said: said, asked: asked, core: core }
   mark_again(run, name=name, emoji=emoji, icon=icon)
   if rest {
@@ -114,7 +114,7 @@ fn mark_buttons(t : ui::Tester, label : String) -> Array[ui::SemNode] {
 /// The one button named `label`'s room.
 fn mark_button(t : ui::Tester, label : String) -> (Double, Double, Double, Double) {
   match mark_buttons(t, label) {
-    __mbt_ap_16011 if __mbt_ap_16011.length() == 1 && (match __mbt_ap_16011[0] { b => true, _ => false }) => match __mbt_ap_16011[0] { b => b.rect, _ => panic("unreachable") }
+    __mbt_ap_16030 if __mbt_ap_16030.length() == 1 && (match __mbt_ap_16030[0] { b => true, _ => false }) => match __mbt_ap_16030[0] { b => b.rect, _ => panic("unreachable") }
     l => halt::saying("\{l.length()} buttons \{label}", loc="src/sfapp/mark_pick_wbtest.mbt:101:10-101:56@stillfail")
   }
 }
@@ -165,38 +165,38 @@ test "图标: on each screen the icons' side, its field, the colours with the ma
     let t = run.t
     let about = "platform \{s.0}, wide \{s.1}"
     for w in ["选择图标", "Willow", "图标", "Emoji", "搜索图标"] {
-      { let __mbt_aa_16012 = t.find(w) is Some(_); let __mbt_aa_16013 : String = "\{about}: \{w}"; if !(__mbt_aa_16012) { panic("assertion failed at mark_pick_wbtest.mbt:149: " + __mbt_aa_16013) } }
+      { let __mbt_aa_16031 = t.find(w) is Some(_); let __mbt_aa_16032 : String = "\{about}: \{w}"; if !(__mbt_aa_16031) { panic("assertion failed at mark_pick_wbtest.mbt:149: " + __mbt_aa_16032) } }
     }
     // (the side over the field, the colours under it, the grid under them)
     let side = mark_word(t, "Emoji")
     let field = mark_word(t, "搜索图标")
     let red = mark_button(t, "red")
     let cell = mark_cells(t)[0].rect
-    { let __mbt_aa_16014 = side.1 < field.1 && field.1 < red.1 && red.1 < cell.1; let __mbt_aa_16015 : String = "\{about}"; if !(__mbt_aa_16014) { panic("assertion failed at mark_pick_wbtest.mbt:156: " + __mbt_aa_16015) } }
+    { let __mbt_aa_16033 = side.1 < field.1 && field.1 < red.1 && red.1 < cell.1; let __mbt_aa_16034 : String = "\{about}"; if !(__mbt_aa_16033) { panic("assertion failed at mark_pick_wbtest.mbt:156: " + __mbt_aa_16034) } }
     // the colours: the words' own first, the mark's orange picked
     let said = mark_colours_said(t)
-    { let __mbt_aa_16016 = mbt_compat::arr_map(mbt_compat::arr_filter(said, fn(c) { c.1 }), fn(c) { c.0 }); let __mbt_aa_16017 = ["orange"]; if !(__mbt_aa_16016 == __mbt_aa_16017) { panic("assert_eq failed at mark_pick_wbtest.mbt:159") } }
-    { let __mbt_aa_16018 = said.length(); let __mbt_aa_16019 = 9; if !(__mbt_aa_16018 == __mbt_aa_16019) { panic("assert_eq failed at mark_pick_wbtest.mbt:160") } }
-    { let __mbt_aa_16020 = mbt_compat::arr_iter(said).all(fn(c) { !c.0.ends_with(" none") }); let __mbt_aa_16021 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = said; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16020) { panic("assertion failed at mark_pick_wbtest.mbt:161: " + __mbt_aa_16021) } }
+    { let __mbt_aa_16035 = mbt_compat::arr_map(mbt_compat::arr_filter(said, fn(c) { c.1 }), fn(c) { c.0 }); let __mbt_aa_16036 = ["orange"]; if !(__mbt_aa_16035 == __mbt_aa_16036) { panic("assert_eq failed at mark_pick_wbtest.mbt:159") } }
+    { let __mbt_aa_16037 = said.length(); let __mbt_aa_16038 = 9; if !(__mbt_aa_16037 == __mbt_aa_16038) { panic("assert_eq failed at mark_pick_wbtest.mbt:160") } }
+    { let __mbt_aa_16039 = mbt_compat::arr_iter(said).all(fn(c) { !c.0.ends_with(" none") }); let __mbt_aa_16040 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = said; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16039) { panic("assertion failed at mark_pick_wbtest.mbt:161: " + __mbt_aa_16040) } }
     // six to a row, as wide as they are tall, none of them picked but the mark's own
     let cells = mark_cells(t)
-    { let __mbt_aa_16022 = cells.length() >= 12; let __mbt_aa_16023 : String = about; if !(__mbt_aa_16022) { panic("assertion failed at mark_pick_wbtest.mbt:164: " + __mbt_aa_16023) } }
-    { let __mbt_aa_16024 = (cells[6].rect.1 - cells[5].rect.1) > cell.3; let __mbt_aa_16025 : String = about; if !(__mbt_aa_16024) { panic("assertion failed at mark_pick_wbtest.mbt:165: " + __mbt_aa_16025) } }
-    { let __mbt_aa_16026 = mbt_compat::arr_iter(cells).all(fn(b) { b.selected == Some(b.label == "rocket") }); let __mbt_aa_16027 : String = about; if !(__mbt_aa_16026) { panic("assertion failed at mark_pick_wbtest.mbt:166: " + __mbt_aa_16027) } }
+    { let __mbt_aa_16041 = cells.length() >= 12; let __mbt_aa_16042 : String = about; if !(__mbt_aa_16041) { panic("assertion failed at mark_pick_wbtest.mbt:164: " + __mbt_aa_16042) } }
+    { let __mbt_aa_16043 = (cells[6].rect.1 - cells[5].rect.1) > cell.3; let __mbt_aa_16044 : String = about; if !(__mbt_aa_16043) { panic("assertion failed at mark_pick_wbtest.mbt:165: " + __mbt_aa_16044) } }
+    { let __mbt_aa_16045 = mbt_compat::arr_iter(cells).all(fn(b) { b.selected == Some(b.label == "rocket") }); let __mbt_aa_16046 : String = about; if !(__mbt_aa_16045) { panic("assertion failed at mark_pick_wbtest.mbt:166: " + __mbt_aa_16046) } }
     // none the grid's first cell, not the mark's; a picture its own side, the third
-    { let __mbt_aa_16028 = cells[0].label; let __mbt_aa_16029 = "不使用图标"; let __mbt_aa_16030 : String = about; if !(__mbt_aa_16028 == __mbt_aa_16029) { panic("assert_eq failed at mark_pick_wbtest.mbt:168" + ": " + __mbt_aa_16030) } }
-    { let __mbt_aa_16031 = cells[0].selected; let __mbt_aa_16032 : String = about; if !(__mbt_aa_16031 == Some(false)) { panic("assert_eq failed at mark_pick_wbtest.mbt:169" + ": " + __mbt_aa_16032) } }
-    { let __mbt_aa_16033 = mark_word(t, "图片").0 > side.0; let __mbt_aa_16034 : String = about; if !(__mbt_aa_16033) { panic("assertion failed at mark_pick_wbtest.mbt:170: " + __mbt_aa_16034) } }
-    { let __mbt_aa_16035 = t.find("上传图片") is Option::None; let __mbt_aa_16036 : String = about; if !(__mbt_aa_16035) { panic("assertion failed at mark_pick_wbtest.mbt:171: " + __mbt_aa_16036) } }
+    { let __mbt_aa_16047 = cells[0].label; let __mbt_aa_16048 = "不使用图标"; let __mbt_aa_16049 : String = about; if !(__mbt_aa_16047 == __mbt_aa_16048) { panic("assert_eq failed at mark_pick_wbtest.mbt:168" + ": " + __mbt_aa_16049) } }
+    { let __mbt_aa_16050 = cells[0].selected; let __mbt_aa_16051 : String = about; if !(__mbt_aa_16050 == Some(false)) { panic("assert_eq failed at mark_pick_wbtest.mbt:169" + ": " + __mbt_aa_16051) } }
+    { let __mbt_aa_16052 = mark_word(t, "图片").0 > side.0; let __mbt_aa_16053 : String = about; if !(__mbt_aa_16052) { panic("assertion failed at mark_pick_wbtest.mbt:170: " + __mbt_aa_16053) } }
+    { let __mbt_aa_16054 = t.find("上传图片") is Option::None; let __mbt_aa_16055 : String = about; if !(__mbt_aa_16054) { panic("assertion failed at mark_pick_wbtest.mbt:171: " + __mbt_aa_16055) } }
     mark_press(t, "图片")
     let up = mark_word(t, "上传图片")
-    { let __mbt_aa_16037 = up.1 > side.1; let __mbt_aa_16038 : String = about; if !(__mbt_aa_16037) { panic("assertion failed at mark_pick_wbtest.mbt:174: " + __mbt_aa_16038) } }
-    { let __mbt_aa_16039 = mark_cells(t).length(); let __mbt_aa_16040 = 0; let __mbt_aa_16041 : String = "\{about}: no grid"; if !(__mbt_aa_16039 == __mbt_aa_16040) { panic("assert_eq failed at mark_pick_wbtest.mbt:175" + ": " + __mbt_aa_16041) } }
-    { let __mbt_aa_16042 = t.find("搜索图标") is Option::None; let __mbt_aa_16043 : String = "\{about}: no field"; if !(__mbt_aa_16042) { panic("assertion failed at mark_pick_wbtest.mbt:176: " + __mbt_aa_16043) } }
-    { let __mbt_aa_16044 = mark_buttons(t, "red").length() == 0; let __mbt_aa_16045 : String = "\{about}: no colours"; if !(__mbt_aa_16044) { panic("assertion failed at mark_pick_wbtest.mbt:177: " + __mbt_aa_16045) } }
+    { let __mbt_aa_16056 = up.1 > side.1; let __mbt_aa_16057 : String = about; if !(__mbt_aa_16056) { panic("assertion failed at mark_pick_wbtest.mbt:174: " + __mbt_aa_16057) } }
+    { let __mbt_aa_16058 = mark_cells(t).length(); let __mbt_aa_16059 = 0; let __mbt_aa_16060 : String = "\{about}: no grid"; if !(__mbt_aa_16058 == __mbt_aa_16059) { panic("assert_eq failed at mark_pick_wbtest.mbt:175" + ": " + __mbt_aa_16060) } }
+    { let __mbt_aa_16061 = t.find("搜索图标") is Option::None; let __mbt_aa_16062 : String = "\{about}: no field"; if !(__mbt_aa_16061) { panic("assertion failed at mark_pick_wbtest.mbt:176: " + __mbt_aa_16062) } }
+    { let __mbt_aa_16063 = mark_buttons(t, "red").length() == 0; let __mbt_aa_16064 : String = "\{about}: no colours"; if !(__mbt_aa_16063) { panic("assertion failed at mark_pick_wbtest.mbt:177: " + __mbt_aa_16064) } }
     mark_close(t)
-    { let __mbt_aa_16046 = !sf::presenter_visible(); let __mbt_aa_16047 : String = "\{about}: closed"; if !(__mbt_aa_16046) { panic("assertion failed at mark_pick_wbtest.mbt:179: " + __mbt_aa_16047) } }
-    { let __mbt_aa_16048 = run.set; if !(__mbt_aa_16048 == []) { panic("assert_eq failed at mark_pick_wbtest.mbt:180") } }
+    { let __mbt_aa_16065 = !sf::presenter_visible(); let __mbt_aa_16066 : String = "\{about}: closed"; if !(__mbt_aa_16065) { panic("assertion failed at mark_pick_wbtest.mbt:179: " + __mbt_aa_16066) } }
+    { let __mbt_aa_16067 = run.set; if !(__mbt_aa_16067 == []) { panic("assert_eq failed at mark_pick_wbtest.mbt:180") } }
   }
 }
 
@@ -208,14 +208,14 @@ test "图标: an icon pressed sets it in the colour picked, the sheet going; a c
     let t = run.t
     t.click(.Button, label="teal")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16049 = run.set; let __mbt_aa_16050 = [("🚀", "glyph:rocket:teal")]; let __mbt_aa_16051 : String = about; if !(__mbt_aa_16049 == __mbt_aa_16050) { panic("assert_eq failed at mark_pick_wbtest.mbt:192" + ": " + __mbt_aa_16051) } }
-    { let __mbt_aa_16052 = mbt_compat::arr_map(mbt_compat::arr_filter(mark_colours_said(t), fn(c) { c.1 }), fn(c) { c.0 }); let __mbt_aa_16053 = ["teal"]; let __mbt_aa_16054 : String = about; if !(__mbt_aa_16052 == __mbt_aa_16053) { panic("assert_eq failed at mark_pick_wbtest.mbt:193" + ": " + __mbt_aa_16054) } }
-    { let __mbt_aa_16055 = sf::presenting(); let __mbt_aa_16056 : String = "\{about}: still up"; if !(__mbt_aa_16055) { panic("assertion failed at mark_pick_wbtest.mbt:194: " + __mbt_aa_16056) } }
+    { let __mbt_aa_16068 = run.set; let __mbt_aa_16069 = [("🚀", "glyph:rocket:teal")]; let __mbt_aa_16070 : String = about; if !(__mbt_aa_16068 == __mbt_aa_16069) { panic("assert_eq failed at mark_pick_wbtest.mbt:192" + ": " + __mbt_aa_16070) } }
+    { let __mbt_aa_16071 = mbt_compat::arr_map(mbt_compat::arr_filter(mark_colours_said(t), fn(c) { c.1 }), fn(c) { c.0 }); let __mbt_aa_16072 = ["teal"]; let __mbt_aa_16073 : String = about; if !(__mbt_aa_16071 == __mbt_aa_16072) { panic("assert_eq failed at mark_pick_wbtest.mbt:193" + ": " + __mbt_aa_16073) } }
+    { let __mbt_aa_16074 = sf::presenting(); let __mbt_aa_16075 : String = "\{about}: still up"; if !(__mbt_aa_16074) { panic("assertion failed at mark_pick_wbtest.mbt:194: " + __mbt_aa_16075) } }
     // the words' own colour: the icon as it is
     let (x, y, w, h) = mbt_compat::opt_unwrap(mbt_compat::arr_iter(mark_buttons(t, "图标")).find_first(fn(b) { b.rect.2 < 48.0 })).rect
     t.tap(x + w / 2.0, y + h / 2.0)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16057 = run.set[1]; let __mbt_aa_16058 = ("🚀", "glyph:rocket"); let __mbt_aa_16059 : String = about; if !(__mbt_aa_16057 == __mbt_aa_16058) { panic("assert_eq failed at mark_pick_wbtest.mbt:199" + ": " + __mbt_aa_16059) } }
+    { let __mbt_aa_16076 = run.set[1]; let __mbt_aa_16077 = ("🚀", "glyph:rocket"); let __mbt_aa_16078 : String = about; if !(__mbt_aa_16076 == __mbt_aa_16077) { panic("assert_eq failed at mark_pick_wbtest.mbt:199" + ": " + __mbt_aa_16078) } }
     // an icon: in the colour picked
     t.click(.Button, label="purple")
     t.run_for(ui::move_most_ms)
@@ -224,8 +224,8 @@ test "图标: an icon pressed sets it in the colour picked, the sheet going; a c
     let (ox, oy, ow, oh) = other.rect
     t.tap(ox + ow / 2.0, oy + oh / 2.0)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16060 = run.set[run.set.length() - 1].1 == "glyph:" + other.label + ":purple"; let __mbt_aa_16061 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = run.set; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16060) { panic("assertion failed at mark_pick_wbtest.mbt:208: " + __mbt_aa_16061) } }
-    { let __mbt_aa_16062 = !sf::presenter_visible(); let __mbt_aa_16063 : String = "\{about}: gone"; if !(__mbt_aa_16062) { panic("assertion failed at mark_pick_wbtest.mbt:209: " + __mbt_aa_16063) } }
+    { let __mbt_aa_16079 = run.set[run.set.length() - 1].1 == "glyph:" + other.label + ":purple"; let __mbt_aa_16080 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = run.set; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16079) { panic("assertion failed at mark_pick_wbtest.mbt:208: " + __mbt_aa_16080) } }
+    { let __mbt_aa_16081 = !sf::presenter_visible(); let __mbt_aa_16082 : String = "\{about}: gone"; if !(__mbt_aa_16081) { panic("assertion failed at mark_pick_wbtest.mbt:209: " + __mbt_aa_16082) } }
   }
 }
 
@@ -239,22 +239,22 @@ test "图标: words typed find the icons named by them; none found says so, none
     // (the mark's own found: picked)
     t.type_text("rocket")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16064 = mbt_compat::arr_map(mark_buttons(t, "rocket"), fn(b) { b.selected }); let __mbt_aa_16065 = [Some(true)]; let __mbt_aa_16066 : String = about; if !(__mbt_aa_16064 == __mbt_aa_16065) { panic("assert_eq failed at mark_pick_wbtest.mbt:223" + ": " + __mbt_aa_16066) } }
+    { let __mbt_aa_16083 = mbt_compat::arr_map(mark_buttons(t, "rocket"), fn(b) { b.selected }); let __mbt_aa_16084 = [Some(true)]; let __mbt_aa_16085 : String = about; if !(__mbt_aa_16083 == __mbt_aa_16084) { panic("assert_eq failed at mark_pick_wbtest.mbt:223" + ": " + __mbt_aa_16085) } }
     for _ in 0..<6 {
       t.backspace()
     }
     t.type_text("robot")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16067 = mark_buttons(t, "robot").length(); let __mbt_aa_16068 = 1; let __mbt_aa_16069 : String = about; if !(__mbt_aa_16067 == __mbt_aa_16068) { panic("assert_eq failed at mark_pick_wbtest.mbt:229" + ": " + __mbt_aa_16069) } }
-    { let __mbt_aa_16070 = mark_buttons(t, "rocket").length(); let __mbt_aa_16071 = 0; let __mbt_aa_16072 : String = about; if !(__mbt_aa_16070 == __mbt_aa_16071) { panic("assert_eq failed at mark_pick_wbtest.mbt:230" + ": " + __mbt_aa_16072) } }
+    { let __mbt_aa_16086 = mark_buttons(t, "robot").length(); let __mbt_aa_16087 = 1; let __mbt_aa_16088 : String = about; if !(__mbt_aa_16086 == __mbt_aa_16087) { panic("assert_eq failed at mark_pick_wbtest.mbt:229" + ": " + __mbt_aa_16088) } }
+    { let __mbt_aa_16089 = mark_buttons(t, "rocket").length(); let __mbt_aa_16090 = 0; let __mbt_aa_16091 : String = about; if !(__mbt_aa_16089 == __mbt_aa_16090) { panic("assert_eq failed at mark_pick_wbtest.mbt:230" + ": " + __mbt_aa_16091) } }
     t.type_text("zzzz")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16073 = t.find("未找到图标") is Some(_); let __mbt_aa_16074 : String = about; if !(__mbt_aa_16073) { panic("assertion failed at mark_pick_wbtest.mbt:233: " + __mbt_aa_16074) } }
-    { let __mbt_aa_16075 = mark_buttons(t, "robot").length(); let __mbt_aa_16076 = 0; let __mbt_aa_16077 : String = about; if !(__mbt_aa_16075 == __mbt_aa_16076) { panic("assert_eq failed at mark_pick_wbtest.mbt:234" + ": " + __mbt_aa_16077) } }
+    { let __mbt_aa_16092 = t.find("未找到图标") is Some(_); let __mbt_aa_16093 : String = about; if !(__mbt_aa_16092) { panic("assertion failed at mark_pick_wbtest.mbt:233: " + __mbt_aa_16093) } }
+    { let __mbt_aa_16094 = mark_buttons(t, "robot").length(); let __mbt_aa_16095 = 0; let __mbt_aa_16096 : String = about; if !(__mbt_aa_16094 == __mbt_aa_16095) { panic("assert_eq failed at mark_pick_wbtest.mbt:234" + ": " + __mbt_aa_16096) } }
     t.click(.Button, label="不使用图标")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16078 = run.set; let __mbt_aa_16079 = [("", "")]; let __mbt_aa_16080 : String = about; if !(__mbt_aa_16078 == __mbt_aa_16079) { panic("assert_eq failed at mark_pick_wbtest.mbt:237" + ": " + __mbt_aa_16080) } }
-    { let __mbt_aa_16081 = !sf::presenter_visible(); let __mbt_aa_16082 : String = "\{about}: gone"; if !(__mbt_aa_16081) { panic("assertion failed at mark_pick_wbtest.mbt:238: " + __mbt_aa_16082) } }
+    { let __mbt_aa_16097 = run.set; let __mbt_aa_16098 = [("", "")]; let __mbt_aa_16099 : String = about; if !(__mbt_aa_16097 == __mbt_aa_16098) { panic("assert_eq failed at mark_pick_wbtest.mbt:237" + ": " + __mbt_aa_16099) } }
+    { let __mbt_aa_16100 = !sf::presenter_visible(); let __mbt_aa_16101 : String = "\{about}: gone"; if !(__mbt_aa_16100) { panic("assertion failed at mark_pick_wbtest.mbt:238: " + __mbt_aa_16101) } }
   }
 }
 
@@ -265,27 +265,27 @@ test "Emoji: its side the emoji, the mark's own first where it is none of them; 
     // (an emoji not offered: first, picked)
     let run = mark_open(platform=s.0, wide=s.1, emoji="🦖", icon="")
     let t = run.t
-    { let __mbt_aa_16083 = t.find("粘贴或输入任意 emoji") is Some(_); let __mbt_aa_16084 : String = about; if !(__mbt_aa_16083) { panic("assertion failed at mark_pick_wbtest.mbt:249: " + __mbt_aa_16084) } }
-    { let __mbt_aa_16085 = mbt_compat::arr_map(mark_buttons(t, "🦖"), fn(b) { b.selected }); let __mbt_aa_16086 = [Some(true)]; let __mbt_aa_16087 : String = about; if !(__mbt_aa_16085 == __mbt_aa_16086) { panic("assert_eq failed at mark_pick_wbtest.mbt:250" + ": " + __mbt_aa_16087) } }
-    { let __mbt_aa_16088 = mark_button(t, "🦖").1 <= mark_button(t, "🖥️").1; let __mbt_aa_16089 : String = about; if !(__mbt_aa_16088) { panic("assertion failed at mark_pick_wbtest.mbt:251: " + __mbt_aa_16089) } }
-    { let __mbt_aa_16090 = mark_buttons(t, "red").length() == 0; let __mbt_aa_16091 : String = "\{about}: no colours"; if !(__mbt_aa_16090) { panic("assertion failed at mark_pick_wbtest.mbt:252: " + __mbt_aa_16091) } }
+    { let __mbt_aa_16102 = t.find("粘贴或输入任意 emoji") is Some(_); let __mbt_aa_16103 : String = about; if !(__mbt_aa_16102) { panic("assertion failed at mark_pick_wbtest.mbt:249: " + __mbt_aa_16103) } }
+    { let __mbt_aa_16104 = mbt_compat::arr_map(mark_buttons(t, "🦖"), fn(b) { b.selected }); let __mbt_aa_16105 = [Some(true)]; let __mbt_aa_16106 : String = about; if !(__mbt_aa_16104 == __mbt_aa_16105) { panic("assert_eq failed at mark_pick_wbtest.mbt:250" + ": " + __mbt_aa_16106) } }
+    { let __mbt_aa_16107 = mark_button(t, "🦖").1 <= mark_button(t, "🖥️").1; let __mbt_aa_16108 : String = about; if !(__mbt_aa_16107) { panic("assertion failed at mark_pick_wbtest.mbt:251: " + __mbt_aa_16108) } }
+    { let __mbt_aa_16109 = mark_buttons(t, "red").length() == 0; let __mbt_aa_16110 : String = "\{about}: no colours"; if !(__mbt_aa_16109) { panic("assertion failed at mark_pick_wbtest.mbt:252: " + __mbt_aa_16110) } }
     // the icons' side and back: the emoji's again
     mark_press(t, "图标")
-    { let __mbt_aa_16092 = t.find("搜索图标") is Some(_); let __mbt_aa_16093 : String = about; if !(__mbt_aa_16092) { panic("assertion failed at mark_pick_wbtest.mbt:255: " + __mbt_aa_16093) } }
+    { let __mbt_aa_16111 = t.find("搜索图标") is Some(_); let __mbt_aa_16112 : String = about; if !(__mbt_aa_16111) { panic("assertion failed at mark_pick_wbtest.mbt:255: " + __mbt_aa_16112) } }
     mark_press(t, "Emoji")
-    { let __mbt_aa_16094 = t.find("粘贴或输入任意 emoji") is Some(_); let __mbt_aa_16095 : String = about; if !(__mbt_aa_16094) { panic("assertion failed at mark_pick_wbtest.mbt:257: " + __mbt_aa_16095) } }
+    { let __mbt_aa_16113 = t.find("粘贴或输入任意 emoji") is Some(_); let __mbt_aa_16114 : String = about; if !(__mbt_aa_16113) { panic("assertion failed at mark_pick_wbtest.mbt:257: " + __mbt_aa_16114) } }
     t.click(.Button, label="🐳")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16096 = run.set; let __mbt_aa_16097 = [("🐳", "")]; let __mbt_aa_16098 : String = about; if !(__mbt_aa_16096 == __mbt_aa_16097) { panic("assert_eq failed at mark_pick_wbtest.mbt:260" + ": " + __mbt_aa_16098) } }
-    { let __mbt_aa_16099 = !sf::presenter_visible(); let __mbt_aa_16100 : String = "\{about}: gone"; if !(__mbt_aa_16099) { panic("assertion failed at mark_pick_wbtest.mbt:261: " + __mbt_aa_16100) } }
+    { let __mbt_aa_16115 = run.set; let __mbt_aa_16116 = [("🐳", "")]; let __mbt_aa_16117 : String = about; if !(__mbt_aa_16115 == __mbt_aa_16116) { panic("assert_eq failed at mark_pick_wbtest.mbt:260" + ": " + __mbt_aa_16117) } }
+    { let __mbt_aa_16118 = !sf::presenter_visible(); let __mbt_aa_16119 : String = "\{about}: gone"; if !(__mbt_aa_16118) { panic("assertion failed at mark_pick_wbtest.mbt:261: " + __mbt_aa_16119) } }
     // one pasted, words after it: the emoji alone
     mark_again(run, name="Willow", emoji="🐳")
     t.run_for(ui::move_most_ms)
     mark_press(t, "粘贴或输入任意 emoji")
     t.paste("🇯🇵 日本")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16101 = run.set[1]; let __mbt_aa_16102 = ("🇯🇵", ""); let __mbt_aa_16103 : String = about; if !(__mbt_aa_16101 == __mbt_aa_16102) { panic("assert_eq failed at mark_pick_wbtest.mbt:268" + ": " + __mbt_aa_16103) } }
-    { let __mbt_aa_16104 = !sf::presenter_visible(); let __mbt_aa_16105 : String = "\{about}: gone"; if !(__mbt_aa_16104) { panic("assertion failed at mark_pick_wbtest.mbt:269: " + __mbt_aa_16105) } }
+    { let __mbt_aa_16120 = run.set[1]; let __mbt_aa_16121 = ("🇯🇵", ""); let __mbt_aa_16122 : String = about; if !(__mbt_aa_16120 == __mbt_aa_16121) { panic("assert_eq failed at mark_pick_wbtest.mbt:268" + ": " + __mbt_aa_16122) } }
+    { let __mbt_aa_16123 = !sf::presenter_visible(); let __mbt_aa_16124 : String = "\{about}: gone"; if !(__mbt_aa_16123) { panic("assertion failed at mark_pick_wbtest.mbt:269: " + __mbt_aa_16124) } }
   }
 }
 
@@ -300,23 +300,23 @@ test "上传图片: a small picture put up as it is; a large one read and made s
     (mbt_compat::opt_unwrap(run.asked.v))(Some("\x89PNG\r\n\x1a\nxyz".to_bytes()))
     t.draw()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16106 = run.set; let __mbt_aa_16107 = [("", "data:image/png;base64,iVBORw0KGgp4eXo=")]; let __mbt_aa_16108 : String = about; if !(__mbt_aa_16106 == __mbt_aa_16107) { panic("assert_eq failed at mark_pick_wbtest.mbt:284" + ": " + __mbt_aa_16108) } }
-    { let __mbt_aa_16109 = !sf::presenter_visible(); let __mbt_aa_16110 : String = "\{about}: gone"; if !(__mbt_aa_16109) { panic("assertion failed at mark_pick_wbtest.mbt:285: " + __mbt_aa_16110) } }
+    { let __mbt_aa_16125 = run.set; let __mbt_aa_16126 = [("", "data:image/png;base64,iVBORw0KGgp4eXo=")]; let __mbt_aa_16127 : String = about; if !(__mbt_aa_16125 == __mbt_aa_16126) { panic("assert_eq failed at mark_pick_wbtest.mbt:284" + ": " + __mbt_aa_16127) } }
+    { let __mbt_aa_16128 = !sf::presenter_visible(); let __mbt_aa_16129 : String = "\{about}: gone"; if !(__mbt_aa_16128) { panic("assertion failed at mark_pick_wbtest.mbt:285: " + __mbt_aa_16129) } }
     // a picture put up: 更换图片
     mark_again(run, name="Willow", icon="data:image/png;base64,iVBORw0KGgp4eXo=")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16111 = t.find("更换图片") is Some(_); let __mbt_aa_16112 : String = about; if !(__mbt_aa_16111) { panic("assertion failed at mark_pick_wbtest.mbt:289: " + __mbt_aa_16112) } }
+    { let __mbt_aa_16130 = t.find("更换图片") is Some(_); let __mbt_aa_16131 : String = about; if !(__mbt_aa_16130) { panic("assertion failed at mark_pick_wbtest.mbt:289: " + __mbt_aa_16131) } }
     mark_press(t, "更换图片")
     (mbt_compat::opt_unwrap(run.asked.v))(Some("BM not one put up as it is".to_bytes()))
     t.draw()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16113 = run.set.length(); let __mbt_aa_16114 = 1; let __mbt_aa_16115 : String = "\{about}: read first"; if !(__mbt_aa_16113 == __mbt_aa_16114) { panic("assert_eq failed at mark_pick_wbtest.mbt:294" + ": " + __mbt_aa_16115) } }
-    { let __mbt_aa_16116 = sf::presenting(); let __mbt_aa_16117 : String = "\{about}: still up while it is read"; if !(__mbt_aa_16116) { panic("assertion failed at mark_pick_wbtest.mbt:295: " + __mbt_aa_16117) } }
+    { let __mbt_aa_16132 = run.set.length(); let __mbt_aa_16133 = 1; let __mbt_aa_16134 : String = "\{about}: read first"; if !(__mbt_aa_16132 == __mbt_aa_16133) { panic("assert_eq failed at mark_pick_wbtest.mbt:294" + ": " + __mbt_aa_16134) } }
+    { let __mbt_aa_16135 = sf::presenting(); let __mbt_aa_16136 : String = "\{about}: still up while it is read"; if !(__mbt_aa_16135) { panic("assertion failed at mark_pick_wbtest.mbt:295: " + __mbt_aa_16136) } }
     mark_decoded(t)
-    { let __mbt_aa_16118 = run.set.length(); let __mbt_aa_16119 = 2; let __mbt_aa_16120 : String = about; if !(__mbt_aa_16118 == __mbt_aa_16119) { panic("assert_eq failed at mark_pick_wbtest.mbt:297" + ": " + __mbt_aa_16120) } }
-    { let __mbt_aa_16121 = run.set[1].0 == "" && run.set[1].1.starts_with("data:image/jpeg;base64,"); let __mbt_aa_16122 : String = about; if !(__mbt_aa_16121) { panic("assertion failed at mark_pick_wbtest.mbt:298: " + __mbt_aa_16122) } }
-    { let __mbt_aa_16123 = !sf::presenter_visible(); let __mbt_aa_16124 : String = "\{about}: gone"; if !(__mbt_aa_16123) { panic("assertion failed at mark_pick_wbtest.mbt:299: " + __mbt_aa_16124) } }
-    { let __mbt_aa_16125 = run.said; let __mbt_aa_16126 : String = about; if !(__mbt_aa_16125 == []) { panic("assert_eq failed at mark_pick_wbtest.mbt:300" + ": " + __mbt_aa_16126) } }
+    { let __mbt_aa_16137 = run.set.length(); let __mbt_aa_16138 = 2; let __mbt_aa_16139 : String = about; if !(__mbt_aa_16137 == __mbt_aa_16138) { panic("assert_eq failed at mark_pick_wbtest.mbt:297" + ": " + __mbt_aa_16139) } }
+    { let __mbt_aa_16140 = run.set[1].0 == "" && run.set[1].1.starts_with("data:image/jpeg;base64,"); let __mbt_aa_16141 : String = about; if !(__mbt_aa_16140) { panic("assertion failed at mark_pick_wbtest.mbt:298: " + __mbt_aa_16141) } }
+    { let __mbt_aa_16142 = !sf::presenter_visible(); let __mbt_aa_16143 : String = "\{about}: gone"; if !(__mbt_aa_16142) { panic("assertion failed at mark_pick_wbtest.mbt:299: " + __mbt_aa_16143) } }
+    { let __mbt_aa_16144 = run.said; let __mbt_aa_16145 : String = about; if !(__mbt_aa_16144 == []) { panic("assert_eq failed at mark_pick_wbtest.mbt:300" + ": " + __mbt_aa_16145) } }
     // one that does not decode: said so, the sheet staying
     mark_again(run, name="Willow", emoji="🚀")
     t.run_for(ui::move_most_ms)
@@ -326,11 +326,11 @@ test "上传图片: a small picture put up as it is; a large one read and made s
     t.draw()
     t.run_for(ui::move_most_ms)
     mark_decoded(t, ok=false)
-    { let __mbt_aa_16127 = run.said; let __mbt_aa_16128 = ["无法读取此图片，或无法压缩到足够小"]; let __mbt_aa_16129 : String = about; if !(__mbt_aa_16127 == __mbt_aa_16128) { panic("assert_eq failed at mark_pick_wbtest.mbt:310" + ": " + __mbt_aa_16129) } }
-    { let __mbt_aa_16130 = run.set.length(); let __mbt_aa_16131 = 2; let __mbt_aa_16132 : String = about; if !(__mbt_aa_16130 == __mbt_aa_16131) { panic("assert_eq failed at mark_pick_wbtest.mbt:311" + ": " + __mbt_aa_16132) } }
-    { let __mbt_aa_16133 = sf::presenting(); let __mbt_aa_16134 : String = "\{about}: still up"; if !(__mbt_aa_16133) { panic("assertion failed at mark_pick_wbtest.mbt:312: " + __mbt_aa_16134) } }
+    { let __mbt_aa_16146 = run.said; let __mbt_aa_16147 = ["无法读取此图片，或无法压缩到足够小"]; let __mbt_aa_16148 : String = about; if !(__mbt_aa_16146 == __mbt_aa_16147) { panic("assert_eq failed at mark_pick_wbtest.mbt:310" + ": " + __mbt_aa_16148) } }
+    { let __mbt_aa_16149 = run.set.length(); let __mbt_aa_16150 = 2; let __mbt_aa_16151 : String = about; if !(__mbt_aa_16149 == __mbt_aa_16150) { panic("assert_eq failed at mark_pick_wbtest.mbt:311" + ": " + __mbt_aa_16151) } }
+    { let __mbt_aa_16152 = sf::presenting(); let __mbt_aa_16153 : String = "\{about}: still up"; if !(__mbt_aa_16152) { panic("assertion failed at mark_pick_wbtest.mbt:312: " + __mbt_aa_16153) } }
     mark_close(t)
-    { let __mbt_aa_16135 = !sf::presenter_visible(); let __mbt_aa_16136 : String = "\{about}: closed"; if !(__mbt_aa_16135) { panic("assertion failed at mark_pick_wbtest.mbt:314: " + __mbt_aa_16136) } }
+    { let __mbt_aa_16154 = !sf::presenter_visible(); let __mbt_aa_16155 : String = "\{about}: closed"; if !(__mbt_aa_16154) { panic("assertion failed at mark_pick_wbtest.mbt:314: " + __mbt_aa_16155) } }
   }
 }
 
@@ -346,10 +346,10 @@ test "上传图片: a picture still being read as the sheet is closed is let go 
       (mbt_compat::opt_unwrap(run.asked.v))(Some("BM not one put up as it is".to_bytes()))
       t.draw()
       mark_close(t)
-      { let __mbt_aa_16137 = !sf::presenter_visible(); let __mbt_aa_16138 : String = "\{about}: closed"; if !(__mbt_aa_16137) { panic("assertion failed at mark_pick_wbtest.mbt:330: " + __mbt_aa_16138) } }
+      { let __mbt_aa_16156 = !sf::presenter_visible(); let __mbt_aa_16157 : String = "\{about}: closed"; if !(__mbt_aa_16156) { panic("assertion failed at mark_pick_wbtest.mbt:330: " + __mbt_aa_16157) } }
       mark_decoded(t, ok=ok)
-      { let __mbt_aa_16139 = (run.set, run.said); let __mbt_aa_16140 : String = about; if !(__mbt_aa_16139 == ([], [])) { panic("assert_eq failed at mark_pick_wbtest.mbt:332" + ": " + __mbt_aa_16140) } }
-      { let __mbt_aa_16141 = !sf::presenter_visible(); let __mbt_aa_16142 : String = "\{about}: still closed"; if !(__mbt_aa_16141) { panic("assertion failed at mark_pick_wbtest.mbt:333: " + __mbt_aa_16142) } }
+      { let __mbt_aa_16158 = (run.set, run.said); let __mbt_aa_16159 : String = about; if !(__mbt_aa_16158 == ([], [])) { panic("assert_eq failed at mark_pick_wbtest.mbt:332" + ": " + __mbt_aa_16159) } }
+      { let __mbt_aa_16160 = !sf::presenter_visible(); let __mbt_aa_16161 : String = "\{about}: still closed"; if !(__mbt_aa_16160) { panic("assertion failed at mark_pick_wbtest.mbt:333: " + __mbt_aa_16161) } }
     }
   }
 }
@@ -366,7 +366,7 @@ test "上传图片: the picker answering after the sheet has closed and opened f
     mark_close(t)
     mark_again(run, name="Maple", emoji="🌲")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16143 = t.find("选择图标") is Some(_) && t.find("Maple") is Some(_); let __mbt_aa_16144 : String = about; if !(__mbt_aa_16143) { panic("assertion failed at mark_pick_wbtest.mbt:350: " + __mbt_aa_16144) } }
+    { let __mbt_aa_16162 = t.find("选择图标") is Some(_) && t.find("Maple") is Some(_); let __mbt_aa_16163 : String = about; if !(__mbt_aa_16162) { panic("assertion failed at mark_pick_wbtest.mbt:350: " + __mbt_aa_16163) } }
     // (one too large, read; then one put up as it is)
     answer(Some("BM not one put up as it is".to_bytes()))
     t.draw()
@@ -374,10 +374,10 @@ test "上传图片: the picker answering after the sheet has closed and opened f
     answer(Some("\x89PNG\r\n\x1a\nxyz".to_bytes()))
     t.draw()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16145 = (run.set, run.said); let __mbt_aa_16146 : String = about; if !(__mbt_aa_16145 == ([], [])) { panic("assert_eq failed at mark_pick_wbtest.mbt:358" + ": " + __mbt_aa_16146) } }
-    { let __mbt_aa_16147 = sf::presenting(); let __mbt_aa_16148 : String = "\{about}: Maple's still up"; if !(__mbt_aa_16147) { panic("assertion failed at mark_pick_wbtest.mbt:359: " + __mbt_aa_16148) } }
+    { let __mbt_aa_16164 = (run.set, run.said); let __mbt_aa_16165 : String = about; if !(__mbt_aa_16164 == ([], [])) { panic("assert_eq failed at mark_pick_wbtest.mbt:358" + ": " + __mbt_aa_16165) } }
+    { let __mbt_aa_16166 = sf::presenting(); let __mbt_aa_16167 : String = "\{about}: Maple's still up"; if !(__mbt_aa_16166) { panic("assertion failed at mark_pick_wbtest.mbt:359: " + __mbt_aa_16167) } }
     mark_close(t)
-    { let __mbt_aa_16149 = !sf::presenter_visible(); let __mbt_aa_16150 : String = "\{about}: closed"; if !(__mbt_aa_16149) { panic("assertion failed at mark_pick_wbtest.mbt:361: " + __mbt_aa_16150) } }
+    { let __mbt_aa_16168 = !sf::presenter_visible(); let __mbt_aa_16169 : String = "\{about}: closed"; if !(__mbt_aa_16168) { panic("assertion failed at mark_pick_wbtest.mbt:361: " + __mbt_aa_16169) } }
   }
 }
 
@@ -391,9 +391,9 @@ test "图标 and Emoji: the grid is the other side's, or what the words typed fi
     // a word typed: in that frame the icons it finds alone
     mark_press(t, "搜索图标")
     t.type_text("robot")
-    { let __mbt_aa_16151 = mark_buttons(t, "robot").length(); let __mbt_aa_16152 = 1; let __mbt_aa_16153 : String = "\{about}: at once"; if !(__mbt_aa_16151 == __mbt_aa_16152) { panic("assert_eq failed at mark_pick_wbtest.mbt:375" + ": " + __mbt_aa_16153) } }
-    { let __mbt_aa_16154 = mark_buttons(t, "rocket").length(); let __mbt_aa_16155 = 0; let __mbt_aa_16156 : String = "\{about}: at once"; if !(__mbt_aa_16154 == __mbt_aa_16155) { panic("assert_eq failed at mark_pick_wbtest.mbt:376" + ": " + __mbt_aa_16156) } }
-    { let __mbt_aa_16157 = (mark_button(t, "robot").1 - top.1).abs() < 0.5; let __mbt_aa_16158 : String = "\{about}: first"; if !(__mbt_aa_16157) { panic("assertion failed at mark_pick_wbtest.mbt:377: " + __mbt_aa_16158) } }
+    { let __mbt_aa_16170 = mark_buttons(t, "robot").length(); let __mbt_aa_16171 = 1; let __mbt_aa_16172 : String = "\{about}: at once"; if !(__mbt_aa_16170 == __mbt_aa_16171) { panic("assert_eq failed at mark_pick_wbtest.mbt:375" + ": " + __mbt_aa_16172) } }
+    { let __mbt_aa_16173 = mark_buttons(t, "rocket").length(); let __mbt_aa_16174 = 0; let __mbt_aa_16175 : String = "\{about}: at once"; if !(__mbt_aa_16173 == __mbt_aa_16174) { panic("assert_eq failed at mark_pick_wbtest.mbt:376" + ": " + __mbt_aa_16175) } }
+    { let __mbt_aa_16176 = (mark_button(t, "robot").1 - top.1).abs() < 0.5; let __mbt_aa_16177 : String = "\{about}: first"; if !(__mbt_aa_16176) { panic("assertion failed at mark_pick_wbtest.mbt:377: " + __mbt_aa_16177) } }
     mark_close(t)
     // scrolled down the icons, then the emoji's side: its first row where the grid begins, in that frame
     let run = mark_open(platform=s.0, wide=s.1)
@@ -402,21 +402,21 @@ test "图标 and Emoji: the grid is the other side's, or what the words typed fi
     let (x, y, w, h) = first.rect
     t.wheel(x + w / 2.0, y + h / 2.0, 600.0)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16159 = mark_buttons(t, first.label).length() == 0; let __mbt_aa_16160 : String = "\{about}: scrolled"; if !(__mbt_aa_16159) { panic("assertion failed at mark_pick_wbtest.mbt:386: " + __mbt_aa_16160) } }
+    { let __mbt_aa_16178 = mark_buttons(t, first.label).length() == 0; let __mbt_aa_16179 : String = "\{about}: scrolled"; if !(__mbt_aa_16178) { panic("assertion failed at mark_pick_wbtest.mbt:386: " + __mbt_aa_16179) } }
     let (ex, ey, ew, eh) = mark_word(t, "Emoji")
     t.tap(ex + ew / 2.0, ey + eh / 2.0)
     t.draw()
     // (the emoji's first row the first of the grid, the icons gone; at rest where the colours were, as they go)
     let cells = mark_cells(t)
-    { let __mbt_aa_16161 = mbt_compat::arr_filter(cells, fn(b) { b.label != "不使用图标" && !station_emoji_has(b.label) }).length(); let __mbt_aa_16162 = 0; let __mbt_aa_16163 : String = "\{about}: the icons gone"; if !(__mbt_aa_16161 == __mbt_aa_16162) { panic("assert_eq failed at mark_pick_wbtest.mbt:392" + ": " + __mbt_aa_16163) } }
+    { let __mbt_aa_16180 = mbt_compat::arr_filter(cells, fn(b) { b.label != "不使用图标" && !station_emoji_has(b.label) }).length(); let __mbt_aa_16181 = 0; let __mbt_aa_16182 : String = "\{about}: the icons gone"; if !(__mbt_aa_16180 == __mbt_aa_16181) { panic("assert_eq failed at mark_pick_wbtest.mbt:392" + ": " + __mbt_aa_16182) } }
     // (none not picked there either: the mark is an icon)
-    { let __mbt_aa_16164 = cells[0].selected; let __mbt_aa_16165 : String = "\{about}: none"; if !(__mbt_aa_16164 == Some(false)) { panic("assert_eq failed at mark_pick_wbtest.mbt:394" + ": " + __mbt_aa_16165) } }
-    { let __mbt_aa_16166 = mbt_compat::arr_iter(cells).all(fn(b) { b.rect.1 >= mark_button(t, "🖥️").1 - 0.5 }); let __mbt_aa_16167 : String = "\{about}: from its top"; if !(__mbt_aa_16166) { panic("assertion failed at mark_pick_wbtest.mbt:395: " + __mbt_aa_16167) } }
+    { let __mbt_aa_16183 = cells[0].selected; let __mbt_aa_16184 : String = "\{about}: none"; if !(__mbt_aa_16183 == Some(false)) { panic("assert_eq failed at mark_pick_wbtest.mbt:394" + ": " + __mbt_aa_16184) } }
+    { let __mbt_aa_16185 = mbt_compat::arr_iter(cells).all(fn(b) { b.rect.1 >= mark_button(t, "🖥️").1 - 0.5 }); let __mbt_aa_16186 : String = "\{about}: from its top"; if !(__mbt_aa_16185) { panic("assertion failed at mark_pick_wbtest.mbt:395: " + __mbt_aa_16186) } }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16168 = mark_button(t, "🖥️").1 < top.1 - 30.0; let __mbt_aa_16169 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = mark_button(t, "🖥️"); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = top; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_16168) { panic("assertion failed at mark_pick_wbtest.mbt:397: " + __mbt_aa_16169) } }
-    { let __mbt_aa_16170 = mark_buttons(t, "red").length() == 0; let __mbt_aa_16171 : String = "\{about}: no colours"; if !(__mbt_aa_16170) { panic("assertion failed at mark_pick_wbtest.mbt:398: " + __mbt_aa_16171) } }
+    { let __mbt_aa_16187 = mark_button(t, "🖥️").1 < top.1 - 30.0; let __mbt_aa_16188 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = mark_button(t, "🖥️"); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = top; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_16187) { panic("assertion failed at mark_pick_wbtest.mbt:397: " + __mbt_aa_16188) } }
+    { let __mbt_aa_16189 = mark_buttons(t, "red").length() == 0; let __mbt_aa_16190 : String = "\{about}: no colours"; if !(__mbt_aa_16189) { panic("assertion failed at mark_pick_wbtest.mbt:398: " + __mbt_aa_16190) } }
     mark_close(t)
-    { let __mbt_aa_16172 = !sf::presenter_visible(); let __mbt_aa_16173 : String = "\{about}: closed"; if !(__mbt_aa_16172) { panic("assertion failed at mark_pick_wbtest.mbt:400: " + __mbt_aa_16173) } }
+    { let __mbt_aa_16191 = !sf::presenter_visible(); let __mbt_aa_16192 : String = "\{about}: closed"; if !(__mbt_aa_16191) { panic("assertion failed at mark_pick_wbtest.mbt:400: " + __mbt_aa_16192) } }
   }
 }
 
@@ -426,7 +426,7 @@ test "图标: the colours read out as buttons by their names, the picked one sai
     let about = "platform \{s.0}, wide \{s.1}"
     let run = mark_open(platform=s.0, wide=s.1)
     let t = run.t
-    { let __mbt_aa_16174 = mark_colours_said(t); let __mbt_aa_16175 = [
+    { let __mbt_aa_16193 = mark_colours_said(t); let __mbt_aa_16194 = [
       ("图标", false),
       ("red", false),
       ("orange", true),
@@ -436,22 +436,22 @@ test "图标: the colours read out as buttons by their names, the picked one sai
       ("blue", false),
       ("purple", false),
       ("pink", false),
-    ]; let __mbt_aa_16176 : String = about; if !(__mbt_aa_16174 == __mbt_aa_16175) { panic("assert_eq failed at mark_pick_wbtest.mbt:410" + ": " + __mbt_aa_16176) } }
+    ]; let __mbt_aa_16195 : String = about; if !(__mbt_aa_16193 == __mbt_aa_16194) { panic("assert_eq failed at mark_pick_wbtest.mbt:410" + ": " + __mbt_aa_16195) } }
     // (as far apart as they go across the field's width: the first at its start, the last at its end)
     let field = mbt_compat::arr_filter(t.all(.TextField), fn(f) { !f.hidden })[0].rect
     let first = mark_buttons(t, "red")[0].rect
     let words = mbt_compat::opt_unwrap(mbt_compat::arr_iter(mark_buttons(t, "图标")).find_first(fn(b) { b.rect.2 < 48.0 })).rect
     let last = mark_button(t, "pink")
-    { let __mbt_aa_16177 = words.0 <= field.0 + 0.5 && last.0 + last.2 >= field.0 + field.2 - 0.5; let __mbt_aa_16178 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = words; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = last; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = field; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_16177) { panic("assertion failed at mark_pick_wbtest.mbt:430: " + __mbt_aa_16178) } }
-    { let __mbt_aa_16179 = first.0 - (words.0 + words.2) > 0.0; let __mbt_aa_16180 : String = about; if !(__mbt_aa_16179) { panic("assertion failed at mark_pick_wbtest.mbt:431: " + __mbt_aa_16180) } }
+    { let __mbt_aa_16196 = words.0 <= field.0 + 0.5 && last.0 + last.2 >= field.0 + field.2 - 0.5; let __mbt_aa_16197 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = words; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = last; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = field; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_16196) { panic("assertion failed at mark_pick_wbtest.mbt:430: " + __mbt_aa_16197) } }
+    { let __mbt_aa_16198 = first.0 - (words.0 + words.2) > 0.0; let __mbt_aa_16199 : String = about; if !(__mbt_aa_16198) { panic("assertion failed at mark_pick_wbtest.mbt:431: " + __mbt_aa_16199) } }
     // 4 under the ring: a finger's press there is the dot's; a mouse's is not
     let (x, y, w, h) = mark_button(t, "teal")
     t.tap(x + w / 2.0, y + h + 4.0)
     t.run_for(ui::move_most_ms)
     let want = if s.0 == 2 { [("🚀", "glyph:rocket:teal")] } else { [] }
-    { let __mbt_aa_16181 = run.set; let __mbt_aa_16182 = want; let __mbt_aa_16183 : String = about; if !(__mbt_aa_16181 == __mbt_aa_16182) { panic("assert_eq failed at mark_pick_wbtest.mbt:437" + ": " + __mbt_aa_16183) } }
+    { let __mbt_aa_16200 = run.set; let __mbt_aa_16201 = want; let __mbt_aa_16202 : String = about; if !(__mbt_aa_16200 == __mbt_aa_16201) { panic("assert_eq failed at mark_pick_wbtest.mbt:437" + ": " + __mbt_aa_16202) } }
     mark_close(t)
-    { let __mbt_aa_16184 = !sf::presenter_visible(); let __mbt_aa_16185 : String = "\{about}: closed"; if !(__mbt_aa_16184) { panic("assertion failed at mark_pick_wbtest.mbt:439: " + __mbt_aa_16185) } }
+    { let __mbt_aa_16203 = !sf::presenter_visible(); let __mbt_aa_16204 : String = "\{about}: closed"; if !(__mbt_aa_16203) { panic("assertion failed at mark_pick_wbtest.mbt:439: " + __mbt_aa_16204) } }
   }
 }
 
@@ -470,10 +470,10 @@ test "图标 with keys: Tab goes from the field to the colours, then the grid; E
       }
     }
     let from = mbt_compat::arr_search(order, "TextField 搜索图标").unwrap_or(-1)
-    { let __mbt_aa_16186 = from >= 0; let __mbt_aa_16187 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = order; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16186) { panic("assertion failed at mark_pick_wbtest.mbt:458: " + __mbt_aa_16187) } }
-    { let __mbt_aa_16188 = mbt_compat::array_slice_clamp(order, from + 1, from + 10); let __mbt_aa_16189 = ["Button 图标", "Button red", "Button orange", "Button amber", "Button green", "Button teal", "Button blue", "Button purple", "Button pink"]; let __mbt_aa_16190 : String = about; if !(__mbt_aa_16188 == __mbt_aa_16189) { panic("assert_eq failed at mark_pick_wbtest.mbt:459" + ": " + __mbt_aa_16190) } }
+    { let __mbt_aa_16205 = from >= 0; let __mbt_aa_16206 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = order; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16205) { panic("assertion failed at mark_pick_wbtest.mbt:458: " + __mbt_aa_16206) } }
+    { let __mbt_aa_16207 = mbt_compat::array_slice_clamp(order, from + 1, from + 10); let __mbt_aa_16208 = ["Button 图标", "Button red", "Button orange", "Button amber", "Button green", "Button teal", "Button blue", "Button purple", "Button pink"]; let __mbt_aa_16209 : String = about; if !(__mbt_aa_16207 == __mbt_aa_16208) { panic("assert_eq failed at mark_pick_wbtest.mbt:459" + ": " + __mbt_aa_16209) } }
     // (none the grid's first, then its icons)
-    { let __mbt_aa_16191 = order[from + 10]; let __mbt_aa_16192 = "Button 不使用图标"; let __mbt_aa_16193 : String = about; if !(__mbt_aa_16191 == __mbt_aa_16192) { panic("assert_eq failed at mark_pick_wbtest.mbt:465" + ": " + __mbt_aa_16193) } }
+    { let __mbt_aa_16210 = order[from + 10]; let __mbt_aa_16211 = "Button 不使用图标"; let __mbt_aa_16212 : String = about; if !(__mbt_aa_16210 == __mbt_aa_16211) { panic("assert_eq failed at mark_pick_wbtest.mbt:465" + ": " + __mbt_aa_16212) } }
     let first = mark_cells(t)[1].label
     // back to blue: Enter picks it, the focus staying there
     for _ in 0..<14 {
@@ -484,8 +484,8 @@ test "图标 with keys: Tab goes from the field to the colours, then the grid; E
     }
     t.key(ui::key_code_enter)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16194 = run.set; let __mbt_aa_16195 = [("🚀", "glyph:rocket:blue")]; let __mbt_aa_16196 : String = about; if !(__mbt_aa_16194 == __mbt_aa_16195) { panic("assert_eq failed at mark_pick_wbtest.mbt:476" + ": " + __mbt_aa_16196) } }
-    { let __mbt_aa_16197 = t.focused() is Some(f) && f.label == "blue"; let __mbt_aa_16198 : String = "\{about}: \{t.focus_said()}"; if !(__mbt_aa_16197) { panic("assertion failed at mark_pick_wbtest.mbt:477: " + __mbt_aa_16198) } }
+    { let __mbt_aa_16213 = run.set; let __mbt_aa_16214 = [("🚀", "glyph:rocket:blue")]; let __mbt_aa_16215 : String = about; if !(__mbt_aa_16213 == __mbt_aa_16214) { panic("assert_eq failed at mark_pick_wbtest.mbt:476" + ": " + __mbt_aa_16215) } }
+    { let __mbt_aa_16216 = t.focused() is Some(f) && f.label == "blue"; let __mbt_aa_16217 : String = "\{about}: \{t.focus_said()}"; if !(__mbt_aa_16216) { panic("assertion failed at mark_pick_wbtest.mbt:477: " + __mbt_aa_16217) } }
     // on to the grid's first: Space sets it in blue, the sheet going
     for _ in 0..<14 {
       if t.focused() is Some(f) && f.label == first {
@@ -495,8 +495,8 @@ test "图标 with keys: Tab goes from the field to the colours, then the grid; E
     }
     t.key(ui::key_space)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16199 = run.set[1].1; let __mbt_aa_16200 = "glyph:" + first + ":blue"; let __mbt_aa_16201 : String = about; if !(__mbt_aa_16199 == __mbt_aa_16200) { panic("assert_eq failed at mark_pick_wbtest.mbt:487" + ": " + __mbt_aa_16201) } }
-    { let __mbt_aa_16202 = !sf::presenter_visible(); let __mbt_aa_16203 : String = "\{about}: gone"; if !(__mbt_aa_16202) { panic("assertion failed at mark_pick_wbtest.mbt:488: " + __mbt_aa_16203) } }
+    { let __mbt_aa_16218 = run.set[1].1; let __mbt_aa_16219 = "glyph:" + first + ":blue"; let __mbt_aa_16220 : String = about; if !(__mbt_aa_16218 == __mbt_aa_16219) { panic("assert_eq failed at mark_pick_wbtest.mbt:487" + ": " + __mbt_aa_16220) } }
+    { let __mbt_aa_16221 = !sf::presenter_visible(); let __mbt_aa_16222 : String = "\{about}: gone"; if !(__mbt_aa_16221) { panic("assertion failed at mark_pick_wbtest.mbt:488: " + __mbt_aa_16222) } }
   }
 }
 
@@ -512,9 +512,9 @@ test "不使用图标: a mark with none has none's cell picked, the grid's first
     let about = "platform \{s.0}, wide \{s.1}"
     let run = mark_open(platform=s.0, wide=s.1, emoji="", icon="")
     let t = run.t
-    { let __mbt_aa_16204 = mbt_compat::arr_map(mbt_compat::arr_filter(mark_cells(t), fn(b) { b.selected == Some(true) }), fn(b) { b.label }); let __mbt_aa_16205 = ["不使用图标"]; let __mbt_aa_16206 : String = about; if !(__mbt_aa_16204 == __mbt_aa_16205) { panic("assert_eq failed at mark_pick_wbtest.mbt:504" + ": " + __mbt_aa_16206) } }
+    { let __mbt_aa_16223 = mbt_compat::arr_map(mbt_compat::arr_filter(mark_cells(t), fn(b) { b.selected == Some(true) }), fn(b) { b.label }); let __mbt_aa_16224 = ["不使用图标"]; let __mbt_aa_16225 : String = about; if !(__mbt_aa_16223 == __mbt_aa_16224) { panic("assert_eq failed at mark_pick_wbtest.mbt:504" + ": " + __mbt_aa_16225) } }
     mark_press(t, "Emoji")
-    { let __mbt_aa_16207 = mbt_compat::arr_map(mbt_compat::arr_filter(mark_cells(t), fn(b) { b.selected == Some(true) }), fn(b) { b.label }); let __mbt_aa_16208 = ["不使用图标"]; let __mbt_aa_16209 : String = about; if !(__mbt_aa_16207 == __mbt_aa_16208) { panic("assert_eq failed at mark_pick_wbtest.mbt:506" + ": " + __mbt_aa_16209) } }
+    { let __mbt_aa_16226 = mbt_compat::arr_map(mbt_compat::arr_filter(mark_cells(t), fn(b) { b.selected == Some(true) }), fn(b) { b.label }); let __mbt_aa_16227 = ["不使用图标"]; let __mbt_aa_16228 : String = about; if !(__mbt_aa_16226 == __mbt_aa_16227) { panic("assert_eq failed at mark_pick_wbtest.mbt:506" + ": " + __mbt_aa_16228) } }
     mark_close(t)
   }
 }
@@ -524,6 +524,6 @@ test "图标: a station shown by its system's icon (the core's osIcon, given no 
   let t = settings_tester("station:ws1/st1", shows="settings-stations-os")
   t.click(.Button, label="图标")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16210 = mbt_compat::arr_map(mbt_compat::arr_filter(mark_cells(t), fn(b) { b.selected == Some(true) }), fn(b) { b.label }); let __mbt_aa_16211 = ["不使用图标"]; if !(__mbt_aa_16210 == __mbt_aa_16211) { panic("assert_eq failed at mark_pick_wbtest.mbt:516") } }
-  { let __mbt_aa_16212 = mbt_compat::arr_iter(mark_cells(t)).all(fn(b) { b.label != "linux" || b.selected == Some(false) }); if !(__mbt_aa_16212) { panic("assertion failed at mark_pick_wbtest.mbt:517: expected true") } }
+  { let __mbt_aa_16229 = mbt_compat::arr_map(mbt_compat::arr_filter(mark_cells(t), fn(b) { b.selected == Some(true) }), fn(b) { b.label }); let __mbt_aa_16230 = ["不使用图标"]; if !(__mbt_aa_16229 == __mbt_aa_16230) { panic("assert_eq failed at mark_pick_wbtest.mbt:516") } }
+  { let __mbt_aa_16231 = mbt_compat::arr_iter(mark_cells(t)).all(fn(b) { b.label != "linux" || b.selected == Some(false) }); if !(__mbt_aa_16231) { panic("assertion failed at mark_pick_wbtest.mbt:517: expected true") } }
 }

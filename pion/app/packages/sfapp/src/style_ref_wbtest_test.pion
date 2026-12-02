@@ -2,7 +2,7 @@
 // source: style_ref_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -75,7 +75,7 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // with workspace_stations_hint keeping the filter key visible during waiting and the
   // others dot overlaid inside the 16pt right-padded workspace pill.
   // The folded rail rests on the page's ground, with no line or shadow of its own.
-  { let __mbt_aa_27598 = out.to_string(); let __mbt_aa_27599 : String = (
+  { let __mbt_aa_27628 = out.to_string(); let __mbt_aa_27629 : String = (
     #|waiting narrow 29755:5d1df9a2
     #|waiting wide 65573:89448a95
     #|waiting-dark narrow 29672:a93f29a5
@@ -110,7 +110,7 @@ test "styles: the lock's waiting page, every state, drawn as before" {
     #|nocode-dark wide 65458:98f11ef6
     #|
 
-  ); mbt_compat::inspect_eq((__mbt_aa_27598).to_string(), __mbt_aa_27599, "style_ref_wbtest.mbt:59") }
+  ); mbt_compat::inspect_eq((__mbt_aa_27628).to_string(), __mbt_aa_27629, "style_ref_wbtest.mbt:59") }
 }
 
 ///|
@@ -154,7 +154,7 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // The folded rail rests on the page's ground, with no line or shadow of its own.
   // iOS 27.0 .soft scroll-edge backdrop (tint 0.96, +24/28pt feather) on narrow page_node and shell bars.
   // The settings' list has one more row, 插件.
-  { let __mbt_aa_27600 = out.to_string(); let __mbt_aa_27601 : String = (
+  { let __mbt_aa_27630 = out.to_string(); let __mbt_aa_27631 : String = (
     #|settings narrow 134505:1ba4883f
     #|station narrow 97535:3e5f85b2
     #|me-reading narrow 40802:85b5a596
@@ -169,5 +169,5 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
     #|me-reading-dark wide 232447:9f21dbee
     #|
 
-  ); mbt_compat::inspect_eq((__mbt_aa_27600).to_string(), __mbt_aa_27601, "style_ref_wbtest.mbt:184") }
+  ); mbt_compat::inspect_eq((__mbt_aa_27630).to_string(), __mbt_aa_27631, "style_ref_wbtest.mbt:184") }
 }

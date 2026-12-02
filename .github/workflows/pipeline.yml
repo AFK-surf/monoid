@@ -2024,6 +2024,8 @@ jobs:
           echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
 
   # The Android app (fail.still.android.beta: mbui's, apps/mbui, in the place of the Kotlin one), on android/beta/latest.json.
+  # Its UI is the pure-Pion one (STILLFAIL_UI=pion: apps/mbui/scripts/android-pion.sh, on the same core, identity and
+  # key, updating an installed beta in place), monoid's beta's with it; stable.yml's stable app stays mbui's.
   android:
     needs: [plan, natives]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.android_beta == 'true' }}
@@ -2035,6 +2037,7 @@ jobs:
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
+      STILLFAIL_UI: pion
     steps:
       # (when the job began, for monoid's deadline below)
       - run: echo "JOB_BEGAN=$(date +%s)" >> "$GITHUB_ENV"
@@ -2042,6 +2045,18 @@ jobs:
         with: { fetch-depth: 0 } # versionCode is the commits in the history
       - uses: ./.github/actions/setup-mac
       - uses: ./.github/actions/natives
+      # pionc at the pure-Pion UI's pin (pion/tools/mbt2pion-monoid/manifest.toml's mbt2pion_commit), bootstrapped once
+      # a pin on this machine's disk as the Pion station's is (pion/station/scripts/ensure-pionc.sh: locked, its files
+      # checked); its packages' checkouts and compiled units stay there too (~/.cache/pion).
+      - name: The pure-Pion UI's pionc
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          sha=$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml)
+          echo "$sha" > "$RUNNER_TEMP/pion-ui-toolchain"
+          pionc=$(PION_TOOLCHAIN_FILE="$RUNNER_TEMP/pion-ui-toolchain" sh pion/station/scripts/ensure-pionc.sh --print-path)
+          "$pionc" --version
+          echo "PIONC=$pionc" >> "$GITHUB_ENV"
       - name: Build and sign the beta Android app
         env:
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}

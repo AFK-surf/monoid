@@ -119,6 +119,7 @@ fn start_runtime(dir : String, origin : String) -> Int {
   core.utc_offset_min = pion_core_utc_offset_min(pion_core_wall_now_ms())
   seed_core_prefs(db, prefs_map, core)
   wire_core_storage(core, sh, prefs_map)
+  wire_drive_kept(core, sh)
   if origin.length() > 0 {
     core.set_cloud_origin(origin)
   }
@@ -126,6 +127,8 @@ fn start_runtime(dir : String, origin : String) -> Int {
     core.membership.set_unauthenticated(true)
   } else {
     mount_startup_account(core, sh, db, prefs_map, accounts)
+    // (what the account asked and had not saved when the core last stopped goes on)
+    core.downloads_resume()
   }
   let sess = new_runtime_session(
     dir,

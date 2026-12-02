@@ -2,7 +2,7 @@
 // source: rail_node.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -759,6 +759,8 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
       body.box(fn(col) {
         sf::style_node(col, fn() { rail_ws_list }, loc="src/sfdesk/rail_node.mbt:831:9-831:51@stillfail")
         col.padding(.Is((rail_ground_in + rail_ground_in, rail_ground_in, rail_ground_in, rail_ground_in)), loc="src/sfdesk/rail_node.mbt:832:9-832:107@stillfail") |> ignore
+        let rows : mbt_compat::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
+        let dragging = signals::signal("", same=fn(a, b) { a == b })
         // the ＋
         let add = rail_key_node(col, tips, at, sfpages::workspace_menu_open, fn() { sf::t("web-main.rail.addWorkspace") }, fn() {
           match rail_add.v {
@@ -767,12 +769,12 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
           }
         }, square=true, rest=sfpages::workspace_menu_open, lit=false, fn(k) {
           // (always seen: what stands over it, what comes to this device, would else stand alone over a gap)
-          sf::icon_node(k.sq, "plus", rail_plus_size, .By(k.ink), loc="src/sfdesk/rail_node.mbt:851:13-851:67@stillfail") |> ignore
+          sf::icon_node(k.sq, "plus", rail_plus_size, .By(k.ink), loc="src/sfdesk/rail_node.mbt:853:13-853:67@stillfail") |> ignore
           // an invitation waiting: the accent's dot
           k.sq.show(fn() { sfpages::invitations_waiting(src).length() > 0 }, fn(m) {
-            m.over(.Is(true), loc="src/sfdesk/rail_node.mbt:854:15-854:31@stillfail") |> ignore
+            m.over(.Is(true), loc="src/sfdesk/rail_node.mbt:856:15-856:31@stillfail") |> ignore
             rail_hung_node(m, at, fn() { 1.0 }, rail_invite_node, under?=under, glass?=glass)
-          }, loc="src/sfdesk/rail_node.mbt:853:13-856:15@stillfail")
+          }, loc="src/sfdesk/rail_node.mbt:855:13-858:15@stillfail")
         })
         rail_add.v = Some(add)
         add.owns(fn() {
@@ -811,36 +813,37 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
             // its mark, else its letter (sfpages' workspace_mark)
             k.sq.pick(fn() { if marked() { 1 } else { 0 } }, fn(m, which) {
               if which == 1 {
-                sf::station_mark_node(m, fn() { mbt_compat::opt_map(it(), fn(x) { x.emoji }).unwrap_or("") }, fn() { mbt_compat::opt_map(it(), fn(x) { x.icon }).unwrap_or("") }, rail_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfdesk/rail_node.mbt:908:21-915:22@stillfail")
+                sf::station_mark_node(m, fn() { mbt_compat::opt_map(it(), fn(x) { x.emoji }).unwrap_or("") }, fn() { mbt_compat::opt_map(it(), fn(x) { x.icon }).unwrap_or("") }, rail_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfdesk/rail_node.mbt:910:21-917:22@stillfail")
               } else {
-                sf::words_node(m, fn() { sf::initial(mbt_compat::opt_map(it(), fn(x) { x.name }).unwrap_or("")) }, fn() { rail_letter }, loc="src/sfdesk/rail_node.mbt:917:21-917:124@stillfail")
-                .ink(.By(k.ink), loc="src/sfdesk/rail_node.mbt:917:21-918:36@stillfail")
+                sf::words_node(m, fn() { sf::initial(mbt_compat::opt_map(it(), fn(x) { x.name }).unwrap_or("")) }, fn() { rail_letter }, loc="src/sfdesk/rail_node.mbt:919:21-919:124@stillfail")
+                .ink(.By(k.ink), loc="src/sfdesk/rail_node.mbt:919:21-920:36@stillfail")
                 |> ignore
               }
-            }, loc="src/sfdesk/rail_node.mbt:906:17-921:19@stillfail")
+            }, loc="src/sfdesk/rail_node.mbt:908:17-923:19@stillfail")
             // the one in view: a short bar in the margin at its left
             k.sq.show(here, fn(m) {
-              m.over(.Is(true), loc="src/sfdesk/rail_node.mbt:924:19-924:35@stillfail") |> ignore
+              m.over(.Is(true), loc="src/sfdesk/rail_node.mbt:926:19-926:35@stillfail") |> ignore
               m.box(fn(bar) {
-                sf::style_node(bar, fn() { rail_bar }, loc="src/sfdesk/rail_node.mbt:926:21-926:59@stillfail")
-                bar.offset(.Is((-rail_bar_out, rail_bar_down)), loc="src/sfdesk/rail_node.mbt:927:21-927:67@stillfail") |> ignore
-              }, loc="src/sfdesk/rail_node.mbt:925:19-928:21@stillfail")
+                sf::style_node(bar, fn() { rail_bar }, loc="src/sfdesk/rail_node.mbt:928:21-928:59@stillfail")
+                bar.offset(.Is((-rail_bar_out, rail_bar_down)), loc="src/sfdesk/rail_node.mbt:929:21-929:67@stillfail") |> ignore
+              }, loc="src/sfdesk/rail_node.mbt:927:19-930:21@stillfail")
               |> ignore
-            }, loc="src/sfdesk/rail_node.mbt:923:17-930:19@stillfail")
+            }, loc="src/sfdesk/rail_node.mbt:925:17-932:19@stillfail")
             // another's: what waits there, as its rows' marks
             k.sq.show(fn() { tone() != "" }, fn(m) {
-              m.over(.Is(true), loc="src/sfdesk/rail_node.mbt:933:19-933:35@stillfail") |> ignore
+              m.over(.Is(true), loc="src/sfdesk/rail_node.mbt:935:19-935:35@stillfail") |> ignore
               rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { sfpages::chat_mark_node(ring, tone) }, under?=under, glass?=glass)
-            }, loc="src/sfdesk/rail_node.mbt:932:17-935:19@stillfail")
+            }, loc="src/sfdesk/rail_node.mbt:934:17-937:19@stillfail")
           })
+          workspace_drag(row, key, src, id, rows, cap, list, dragging)
           // A workspace has no place to remove, but the rail's menu still opens beside the workspace asked on.
           key.on_menu(fn(_) { wide.rail_menu.set(Some(("", Some(key.placed_window_now())))) }) |> ignore
-        }, loc="src/sfdesk/rail_node.mbt:871:9-941:10@stillfail")
-      }, loc="src/sfdesk/rail_node.mbt:830:7-942:9@stillfail")
+        }, loc="src/sfdesk/rail_node.mbt:873:9-944:10@stillfail")
+      }, loc="src/sfdesk/rail_node.mbt:830:7-945:9@stillfail")
       |> ignore
     })
     |> ignore
-  }, loc="src/sfdesk/rail_node.mbt:827:3-946:5@stillfail")
+  }, loc="src/sfdesk/rail_node.mbt:827:3-949:5@stillfail")
   |> ignore
 }
 
@@ -852,7 +855,7 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
 ///|
 /// An invitation waiting, hung on the ＋'s corner (sfpages' invite_dot): the chats' blue dot, 8 across.
 fn rail_invite_node(ring : view::View) -> Unit {
-  ring.box(fn(d) { sf::style_node(d, fn() { rail_invite_dot }, loc="src/sfdesk/rail_node.mbt:958:20-958:63@stillfail") }, loc="src/sfdesk/rail_node.mbt:958:3-958:66@stillfail") |> ignore
+  ring.box(fn(d) { sf::style_node(d, fn() { rail_invite_dot }, loc="src/sfdesk/rail_node.mbt:961:20-961:63@stillfail") }, loc="src/sfdesk/rail_node.mbt:961:3-961:66@stillfail") |> ignore
 }
 
 ///|
