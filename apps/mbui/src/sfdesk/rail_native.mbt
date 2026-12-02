@@ -711,9 +711,9 @@ fn rail_nav(src : Source, w : Workspace, _all : Array[Workspace], card : Array[@
       item("place/" + p, title, @sfbase.place_icon(p))
     }
   }
-  // the bar's places as the phone's own bar lays them out (native_slots: 对话, 文件, Station by default, a tab each; the
-  // rest the last tab's menu, that tab the menu's place it stands for), 待处理 (the chats that want the viewer), 我的
-  // (the settings, the other places' pages in them)
+  // the bar's places as the phone's own bar lays them out (native_slots: 对话, Profile, Station by default, a tab each;
+  // the rest the last tab's menu, that tab the menu's place it stands for), 待处理 (the chats that want the viewer),
+  // 我的 (the settings, the other places' pages in them)
   let tabs : Array[@hostapi.NavItem] = []
   for p in slots.fixed {
     tabs.push(place_item(p))
@@ -767,19 +767,9 @@ fn rail_nav(src : Source, w : Workspace, _all : Array[Workspace], card : Array[@
 ///|
 /// The places the system's tabs hold, laid out as the phone's own bar lays its out (@sfbase.bar_slots: this device's
 /// bars for the workspace, 下方栏, every place of them in their order; the first three a tab each, the rest the last
-/// tab's menu, that tab the one of them shown now or last), 文件 left out of the ones it starts with where the rail has
-/// none (as before the bar could be set).
+/// tab's menu, that tab the one of them shown now or last).
 fn native_slots(src : Source, ws : String) -> @sfbase.BarSlots {
-  let all = @sfbase.bar_slots(src, ws, None).flat
-  let prefs = src.topic("prefs", {}).get().value
-  let set = @sfbase.bars_picked.get() is Some(_) || field(field(prefs, "barsBy"), ws) is Some(Object(_))
-  let flat : Array[String] = []
-  for p in all {
-    if p == "files" && !set && !rail_items(src, ws).contains("files") {
-      continue
-    }
-    flat.push(p)
-  }
+  let flat = @sfbase.bars_flat(@sfbase.bars_in(src, ws).0)
   @sfbase.bar_slots_of(flat, ws, Some(native_place_shown(flat)))
 }
 
