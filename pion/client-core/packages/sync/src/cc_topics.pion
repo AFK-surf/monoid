@@ -46,6 +46,9 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     "draft" => self.evaluate_draft_topic(id, topic)
     "chatRow" => self.evaluate_chat_row_topic(id, topic)
     "chatPeek" => self.evaluate_chat_peek_topic(id, topic)
+    "projects" => self.evaluate_projects_topic(id, topic)
+    "project" => self.evaluate_project_topic(id, topic)
+    "tags" => self.evaluate_tags_topic(id, topic)
     _ => None
   }
 }

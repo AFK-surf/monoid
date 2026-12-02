@@ -854,6 +854,57 @@ test "lock R2: answered only where the entry is on the chain held; a station's 4
   lw_must(lw_err(lw_frame(lw_frames(core2), 37)) == "lock_refused", "the station's refusal said")
 }
 
+test "lock R5: a write waiting on no station is answered as the first station takes it, the others still brought it" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st = LwStation::new(rt)
+  let st2 = LwStation::new(rt)
+  let core = lw_core(rt, "lw-r5-first", k, Some(k.a1_sign), st)
+  core.attach_station_transport(LW_WS + "/" + LW_ST2, st2.transport(), workspace=LW_WS)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let g = core.lock_kept_entries()[0]
+  let add2 = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 0.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  match core.apply_lock_chain([g, add2], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("two stations: " + e)
+  }
+  let _ = lw_call(core, 90, "lock.renew", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + k.web_id + "\"}")
+  let mine = lw_posted_entries(cloud.asked[0].3)[0]
+  cloud.reply(200, base_codec::json_obj([]))
+  lw_must(st.posts() == 1 && st2.posts() == 1, "brought to both stations")
+  // the first station says nothing (held); the second takes it: answered at once, not at the deadline
+  st2.reply(200, "{\"head\":{\"seq\":2,\"hash\":\"" + lw_hash(mine) + "\"}}")
+  let fr = lw_frames(core)
+  lw_must(lw_ok(lw_frame(fr, 90)), "answered as the first station took it, the other still silent")
+  // the silent one's deadline comes, then it answers late: nothing answered twice
+  rt.advance(LOCK_ASKED_MS)
+  st.reply(200, "{\"head\":{\"seq\":2,\"hash\":\"" + lw_hash(mine) + "\"}}")
+  let later = lw_frames(core)
+  lw_must(lw_frame(later, 90).is_none(), "answered once")
+
+  // one refuses (409) and the other takes it: taken wins, whatever came first
+  let st3 = LwStation::new(rt)
+  let st4 = LwStation::new(rt)
+  let core2 = lw_core(rt, "lw-r5-first2", k, Some(k.a1_sign), st3)
+  core2.attach_station_transport(LW_WS + "/" + LW_ST2, st4.transport(), workspace=LW_WS)
+  let cloud2 = LwCloud::new(rt)
+  cloud2.wire(core2)
+  let g2 = core2.lock_kept_entries()[0]
+  let add22 = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g2)), 0.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  match core2.apply_lock_chain([g2, add22], lw_hash(g2)) {
+    Ok(_) => ()
+    Err(e) => panic("two stations: " + e)
+  }
+  let _ = lw_call(core2, 91, "lock.renew", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + k.web_id + "\"}")
+  let mine2 = lw_posted_entries(cloud2.asked[0].3)[0]
+  cloud2.reply(200, base_codec::json_obj([]))
+  st3.reply(409, "{\"code\":\"lock_refused\",\"error\":\"not on my head\"}")
+  lw_must(lw_frame(lw_frames(core2), 91).is_none(), "one refusal with another station still out: not answered yet")
+  st4.reply(200, "{\"head\":{\"seq\":2,\"hash\":\"" + lw_hash(mine2) + "\"}}")
+  lw_must(lw_ok(lw_frame(lw_frames(core2), 91)), "the other's taking answers it")
+}
+
 test "lock R2: reads in flight never swallow what the cloud tells meanwhile, nor another account's" {
   let rt = effect::Runtime::new()
   let k = lw_keys()
@@ -1219,6 +1270,40 @@ test "lock R4: what waits to be written of the person's own lock is never put ba
   for i in 0..<writes.length() {
     lw_must(writes[i] == 2, "never written shorter")
   }
+}
+
+test "lock R4: on a switch back whose disk read gave nothing, what waits to be written of the person's lock is pinned and written" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lw_core(rt, "lw-r4-person-none", k, Some(k.a1_sign), LwStation::new(rt))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let writes : Array[Int] = []
+  let ok = [false]
+  core.set_on_person_lock_pinned(fn(_s : String, es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+    writes.push(es.length())
+    done(ok[0])
+  })
+  let pseed = lw_seed(112)
+  let pg = lw_person_genesis(pseed, "u-alice")
+  lw_must(core.load_person_lock_json(lw_codec([pg]), "u-alice"), "pinned")
+  let p1 = lw_person_add(pseed, "u-alice", 1, lw_hash(pg), lw_seed(132))
+  core.on_cloud_event("u-alice", CloudEvent::Other("personal_lock", base_codec::json_obj([])))
+  cloud.reply(200, base_codec::json_obj([("entries", lw_codec([pg, p1]))]))
+  lw_must(writes.length() == 1 && writes[0] == 2, "written, and it failed")
+  // another account, then back: the disk's read gave nothing (none kept, or a read that failed)
+  core.account_epoch += 1L
+  core.lock_writes.reset_account()
+  core.person_lock_entries = []
+  core.account_epoch += 1L
+  core.lock_writes.reset_account()
+  ok[0] = true
+  core.merge_person_writes("u-alice")
+  lw_must(core.person_lock_kept_entries().length() == 2, "what waited pinned, though the disk gave nothing")
+  lw_must(writes.length() == 2 && writes[1] == 2, "and written again, whole")
+  // nothing waits once written: nothing more
+  core.merge_person_writes("u-alice")
+  lw_must(core.person_lock_kept_entries().length() == 2 && writes.length() == 2, "still pinned, nothing written again")
 }
 
 test "lock R4: a request not sent yet is past its deadline by the clock, even before the deadline's timer ran" {

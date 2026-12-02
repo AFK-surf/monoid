@@ -158,7 +158,8 @@ test("usageWorkload aggregates reporting stations across rigs, offline snapshots
       assert.equal(tailBucket.agent, 3000);
     }
 
-    // Single-station filter exposes peak, cpuPeak, memPeak, machine capacity, and >=90% warning flags.
+    // Single-station filter exposes peak, cpuPeak, memPeak, machine capacity; station rows report window averages
+    // (not 60s spikes!) so transient 92% 1-minute bursts at 26% sustained load do not trigger false warning ink.
     assert.equal(singleView.value.station, "ws/willow");
     assert.equal(singleView.value.stationName, "Willow");
     assert.equal(singleView.value.concurrent.peakValue, "3");
@@ -167,11 +168,40 @@ test("usageWorkload aggregates reporting stations across rigs, offline snapshots
     const singleClosed = singleView.value.buckets.find((b: J) => b.at + win.stepMs <= now);
     assert.equal(singleClosed.peak, 3);
     assert.equal(singleClosed.cpuPeak, 4300);
+    assert.equal(singleClosed.st, undefined, "single-station bucket omits multi-station st breakdown");
     const willowRow = allView.value.stations.find((s: J) => s.id === "ws/willow");
-    assert.equal(willowRow.memWarn, true);
+    assert.equal(willowRow.peakText, "平均 1.5");
+    assert.equal(willowRow.cpuText, "2.8 / 14 核");
+    assert.equal(willowRow.memText, "32 GB / 64 GB");
+    assert.equal(willowRow.memWarn, false, "50% sustained RAM must not warn despite 93% transient spike");
     assert.equal(willowRow.cpuWarn, false);
-    const mapleWarnRow = allView.value.stations.find((s: J) => s.id === "ws/maple");
-    assert.equal(mapleWarnRow.cpuWarn, true);
+    assert.equal(willowRow.cpus, 14);
+    assert.equal(willowRow.memTotalKib, 64 * 1024 * 1024);
+    const mapleRow = allView.value.stations.find((s: J) => s.id === "ws/maple");
+    assert.equal(mapleRow.peakText, "平均 3.5");
+    assert.equal(mapleRow.cpuText, "4.2 / 16 核");
+    assert.equal(mapleRow.memText, "48 GB / 128 GB");
+    assert.equal(mapleRow.cpuWarn, false, "26% sustained CPU must not warn despite 92% transient spike");
+    assert.equal(typeof closedBucket.st, "string", "multi-station bucket carries packed st scrub breakdown");
+    const stTokens = String(closedBucket.st).split(",");
+    assert.equal(stTokens.length, 2);
+    const decodePacked = (tok: string) => {
+      const b64 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_";
+      let n = 0;
+      for (const ch of tok) n = n * 64 + b64.indexOf(ch);
+      const mCode = n % 6144;
+      const rem = Math.trunc(n / 6144);
+      const pCode = rem % 1600;
+      const c10 = Math.trunc(rem / 1600);
+      return { c10, cpu10: pCode - 1, gib10: mCode - 1016 };
+    };
+    assert.deepEqual(decodePacked(stTokens[0]!), { c10: 35, cpu10: 42, gib10: 480 });
+    assert.deepEqual(decodePacked(stTokens[1]!), { c10: 15, cpu10: 28, gib10: 320 });
+
+    // Every bucket in 7d rolling mode has already started (`b.at < now`), leaving zero trailing future blank gap.
+    for (const b of allView.value.buckets) {
+      assert.ok(b.at < now, `rolling 7d window must not emit future unstarted bucket at=${b.at} >= now=${now}`);
+    }
 
     // 1b. Online idle station whose `asOf` is 10 minutes old (idle stations flush on 15m quarter rollover)
     //     remains counted in `totalReported` (no false `1/2` note) and contributes to the current bucket.
@@ -345,16 +375,58 @@ test("usageWorkload worst-case 30d 120-bucket single-station payload with 12x80-
       },
     };
   });
-  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"] as const) {
-    setCurrent(lang);
-    const out = usageWorkloadView(sources, win, "ws/st-1", now, () => 480);
-    const wireBytes = Buffer.byteLength(JSON.stringify({ id: 99, value: out }), "utf8");
-    assert.ok(wireBytes < 32_768, `expected ${lang} worst-case wire envelope < 32768 B, got ${wireBytes} B`);
+  try {
+    for (const lang of ["zh", "zh-TW", "en", "ja", "ko"] as const) {
+      setCurrent(lang);
+      for (const sel of [undefined, "ws/st-1"] as const) {
+        const out = usageWorkloadView(sources, win, sel, now, () => 480);
+        const wireBytes = Buffer.byteLength(JSON.stringify({ id: 99, value: out }), "utf8");
+        assert.ok(
+          wireBytes < 32_768,
+          `expected ${lang} (${sel ?? "all"}) worst-case wire envelope < 32768 B, got ${wireBytes} B`,
+        );
+      }
+    }
+  } finally {
+    setCurrent("zh");
   }
-  setCurrent("zh");
 });
 
-test("workloadWindow produces 92 15m buckets on 23h spring-forward day and 100 15m buckets on 25h fall-back day", () => {
+test("workloadWindow rolls 7d/30d end to current local step boundary (zero future gap at 03:07) and preserves DST single-day buckets", () => {
+  // Early morning 03:07 UTC+8 on 2026-12-02 (= 2026-12-01T19:07:00Z): 7d ends at 04:00 local (bucket #83 = 02:00–04:00).
+  const now0307 = Date.UTC(2026, 11, 1, 19, 7, 0);
+  const w7 = workloadWindow(7, undefined, now0307, () => 480);
+  assert.equal((w7.to - w7.from) / w7.stepMs, 84);
+  assert.equal(w7.to, Date.UTC(2026, 11, 1, 20, 0, 0), "03:07 UTC+8 must end at 04:00 UTC+8 (20:00Z)");
+  assert.ok(w7.to - w7.stepMs <= now0307 && now0307 < w7.to);
+
+  const w30 = workloadWindow(30, undefined, now0307, () => 480);
+  assert.equal((w30.to - w30.from) / w30.stepMs, 120);
+  assert.equal(w30.to, Date.UTC(2026, 11, 1, 22, 0, 0), "03:07 UTC+8 6h step must end at 06:00 UTC+8 (22:00Z)");
+  assert.ok(w30.to - w30.stepMs <= now0307 && now0307 < w30.to);
+
+  // Sustained >=90% load triggers cpuWarn / memWarn on station rows.
+  const hotDoc = makeStationWorkload(w7, now0307, {
+    cpus: 8,
+    memGb: 28,
+    agentMilli: 4000,
+    jobMilli: 2000,
+    taskMilli: 2000,
+    peak: 13,
+    cpuMilli: 7600, // 95% sustained
+    memGbUsed: 26.1, // 93.2% sustained
+    complete: true,
+  });
+  const hotOut = usageWorkloadView(
+    [{ address: "ws/hot", name: "pool-0", online: true, value: { ok: hotDoc } }],
+    w7,
+    undefined,
+    now0307,
+    () => 480,
+  ) as J;
+  assert.equal(hotOut.stations[0].cpuWarn, true);
+  assert.equal(hotOut.stations[0].memWarn, true);
+  assert.equal(hotOut.stations[0].cpuText, "7.6 / 8 核");
   // US Eastern 2026-03-08 (UTC-5 before 07:00Z, UTC-4 from 07:00Z)
   const springTransition = Date.UTC(2026, 2, 8, 7, 0, 0);
   const offsetSpring = (ms: number) => (ms < springTransition ? -300 : -240);

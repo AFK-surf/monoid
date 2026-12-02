@@ -168,7 +168,7 @@ fn ClientCore::retry_person_write(self : ClientCore, sub : String) -> Unit {
 /// The person's own lock read from the disk (`load_person_lock_json`) met with what this run pinned of them: both
 /// given to the rules (`lock::person_chain`), whose choice is what is pinned and, where it is not what waited to be
 /// written, what is written now.
-fn ClientCore::merge_person_writes(self : ClientCore, sub : String) -> Unit {
+pub fn ClientCore::merge_person_writes(self : ClientCore, sub : String) -> Unit {
   let w = match self.lock_writes.person_writes.get(sub) {
     Some(x) => x
     None => return

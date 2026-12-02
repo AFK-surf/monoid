@@ -888,40 +888,46 @@ fn usage_workload_node(
   }, fn(at) {
     at.padding(Is((0.0, ug_body_gap, 0.0, 0.0))) |> ignore
     ug_card_node(at, fn(k) {
+      let title_c = @signals.computed(fn(_) { text(wl(), "title") })
+      let station_sel_c = @signals.computed(fn(_) { (text(wl(), "station"), text(wl(), "stationName")) })
+      let series_c = @signals.computed(fn(_) { strings(wl(), "series") })
+      let conc_c = @signals.computed(fn(_) { field(wl(), "concurrent") })
+      let cpu_c = @signals.computed(fn(_) { field(wl(), "cpu") })
+      let mem_c = @signals.computed(fn(_) { field(wl(), "memory") })
       let buckets_c = @signals.computed(fn(_) { items(wl(), "buckets") })
       let stations_c = @signals.computed(fn(_) { items(wl(), "stations") })
       let chart_ref : Ref[@view.View?] = Ref(None)
       let scale_col_w = fn() { wl_scale_w_of(page_w()) }
-      let piece_fn = fn(px : Double, _py : Double) -> Int {
+      let piece_fn = fn(px : Double, py : Double) -> Int {
         match chart_ref.val {
           Some(ca) => {
-            let (_, _, aw, _) = ca.rect()
+            let (_, _, aw, ah) = ca.rect()
+            if py < 0.0 || py > ah {
+              return -1
+            }
             let lw = @signals.untracked(scale_col_w) * ca.words_scale() + wl_scale_gap
-            wl_bucket_at_x(px, lw, aw, buckets_c.get().length())
+            wl_bucket_at_x(px, lw, aw, @signals.untracked(fn() { buckets_c.get().length() }))
           }
           None => -1
         }
       }
-      k.owns(fn() {
-        chart_ref.val = None
-        stations_c.dispose()
-        buckets_c.dispose()
-      })
-      |> ignore
       let active_idx = fn() -> Int {
+        let h = match chart_ref.val {
+          Some(ca) => ca.pointer_piece(piece_fn)
+          None => -1
+        }
+        let s_at = usage_pick.scrub.get()
+        if h < 0 && s_at < 0.0 {
+          return -1
+        }
         let bs = buckets_c.get()
         let n = bs.length()
         if n <= 0 {
           return -1
         }
-        let h = match chart_ref.val {
-          Some(ca) => ca.pointer_piece(piece_fn)
-          None => -1
-        }
         if h >= 0 && h < n {
           return h
         }
-        let s_at = usage_pick.scrub.get()
         if s_at < 0.0 {
           return -1
         }
@@ -930,11 +936,28 @@ fn usage_workload_node(
           None => -1
         }
       }
-      let active_bucket = fn() -> Json? {
+      let active_bucket_c = @signals.computed(fn(_) -> Json? {
         let idx = active_idx()
+        if idx < 0 {
+          return None
+        }
         let bs = buckets_c.get()
-        if idx >= 0 && idx < bs.length() { Some(bs[idx]) } else { None }
-      }
+        if idx < bs.length() { Some(bs[idx]) } else { None }
+      })
+      let active_bucket = fn() -> Json? { active_bucket_c.get() }
+      k.owns(fn() {
+        chart_ref.val = None
+        active_bucket_c.dispose()
+        stations_c.dispose()
+        buckets_c.dispose()
+        mem_c.dispose()
+        cpu_c.dispose()
+        conc_c.dispose()
+        series_c.dispose()
+        station_sel_c.dispose()
+        title_c.dispose()
+      })
+      |> ignore
       // Reserve header slot before chart_area in flex order, then populate once chart_ref is bound so hover pointer_piece updates header too.
       let head = k.box(fn(_) { () })
       // Unified 3-row synchronized scrub chart area + shared X-axis ticks.
@@ -943,7 +966,7 @@ fn usage_workload_node(
         head.gap(Is(10.0)) |> ignore
         head.box(fn(line) {
           line.row(Is(true)).gap(Is(8.0)).lines_up(Is(Some(Middle))) |> ignore
-          ug_grow_words(line, fn() { text(wl(), "title") }, ug_named_title) |> ignore
+          ug_grow_words(line, fn() { title_c.get() }, ug_named_title) |> ignore
           @sf.words_node(line, fn() {
             match active_bucket() {
               Some(b) => text(Some(b), "label")
@@ -959,7 +982,7 @@ fn usage_workload_node(
           meta.box(fn(leg) {
             leg.row(Is(true)).gap(Is(12.0)).wraps(Is(Some(6.0))).lines_up(Is(Some(Middle))) |> ignore
             leg.each(
-              fn() { strings(wl(), "series").mapi(fn(i, name) { (i, name) }) },
+              fn() { series_c.get().mapi(fn(i, name) { (i, name) }) },
               fn(p) { p.0 },
               fn(item, p) {
                 item.row(Is(true)).gap(Is(6.0)).lines_up(Is(Some(Middle))) |> ignore
@@ -977,8 +1000,11 @@ fn usage_workload_node(
             )
           })
           |> ignore
-          meta.show(fn() { text(wl(), "station") != "" && text(wl(), "stationName") != "" }, fn(chip_slot) {
-            let sname = fn() { text(wl(), "stationName") }
+          meta.show(fn() {
+            let (st, sn) = station_sel_c.get()
+            st != "" && sn != ""
+          }, fn(chip_slot) {
+            let sname = fn() { station_sel_c.get().1 }
             @sf.chip_node(
               chip_slot,
               fn() { @sf.t("web-main.usage.only", args=[("name", sname())]) },
@@ -1003,7 +1029,7 @@ fn usage_workload_node(
         }
         chart_area
         .gap(Is(14.0))
-        .says(By(fn() { Some(@view.said(Region, label=text(wl(), "title"))) }))
+        .says(By(fn() { Some(@view.said(Region, label=title_c.get())) }))
         .gesture(
           @ui.touch_slop(),
           tap=fn(d) {
@@ -1125,7 +1151,7 @@ fn usage_workload_node(
           |> ignore
         }
         // Row 1: Concurrent agents + background jobs + cross-station tasks
-        let conc_sum = fn() { field(wl(), "concurrent") }
+        let conc_sum = fn() { conc_c.get() }
         chart_area.box(fn(r1) {
           r1.gap(Is(6.0)) |> ignore
           make_row_head(
@@ -1135,7 +1161,7 @@ fn usage_workload_node(
               if flag(conc_sum(), "empty") {
                 return "—"
               }
-              let sers = strings(wl(), "series")
+              let sers = series_c.get()
               let s0 = sers.get(0).unwrap_or("Agent")
               let s1 = sers.get(1).unwrap_or("Job")
               let s2 = sers.get(2).unwrap_or("Task")
@@ -1164,7 +1190,7 @@ fn usage_workload_node(
         })
         |> ignore
         // Row 2: Whole-machine CPU
-        let cpu_sum = fn() { field(wl(), "cpu") }
+        let cpu_sum = fn() { cpu_c.get() }
         chart_area.box(fn(r2) {
           r2.gap(Is(6.0)) |> ignore
           make_row_head(
@@ -1205,7 +1231,7 @@ fn usage_workload_node(
         })
         |> ignore
         // Row 3: Whole-machine Memory + shared X-axis ticks
-        let mem_sum = fn() { field(wl(), "memory") }
+        let mem_sum = fn() { mem_c.get() }
         chart_area.box(fn(r3) {
           r3.gap(Is(6.0)) |> ignore
           make_row_head(
@@ -1293,13 +1319,30 @@ fn usage_workload_node(
         let out = @sf.corner_inset - @sf.card_pad
         st_block.margin(Is((out, 0.0, out, 0.0))).gap(Is(2.0)) |> ignore
         st_block.each(
-          fn() { stations_c.get() },
-          fn(s) { text(Some(s), "id") },
-          fn(row, s) {
-            let sv = fn() { Some(s.get()) }
+          fn() { stations_c.get().mapi(fn(i, item) { (i, item) }) },
+          fn(p) { text(Some(p.1), "id") },
+          fn(row, p) {
+            let st_idx = fn() { p.get().0 }
+            let sv = fn() { Some(p.get().1) }
             let sid = fn() { text(sv(), "id") }
             let sname = fn() { text(sv(), "name") }
-            let selected = fn() { sid() != "" && text(wl(), "station") == sid() }
+            let selected = fn() {
+              let s = sid()
+              s != "" && station_sel_c.get().0 == s
+            }
+            let row_disp = fn() -> (String, String, Bool, String, Bool) {
+              match active_bucket() {
+                Some(b) => wl_station_scrub_display(b, st_idx(), sv(), selected())
+                None =>
+                  (
+                    text(sv(), "peakText"),
+                    text(sv(), "cpuText"),
+                    flag(sv(), "cpuWarn"),
+                    text(sv(), "memText"),
+                    flag(sv(), "memWarn"),
+                  )
+              }
+            }
             @sf.action_box_node(
               row,
               fn() {
@@ -1341,20 +1384,23 @@ fn usage_workload_node(
                   })
                   |> ignore
                   ug_grow_words(left, sname, ug_row_title)
-                  .words_look(By(fn() { @ui.style_words(if lit() { ug_row_title_lit } else { ug_row_title }) }))
                   .ink(By(fn() { @ui.style_ink(if lit() { ug_row_title_lit } else { ug_row_title }) }))
                   |> ignore
                 })
                 |> ignore
                 r.box(fn(nums) {
+                  let stat_look = @ui.style_words(ug_wl_station_stat)
                   nums.row(Is(true)).gap(Is(12.0)).wraps(Is(Some(4.0))).lines_up(Is(Some(Middle))) |> ignore
-                  @sf.words_node(nums, fn() { text(sv(), "peakText") }, fn() { ug_wl_station_stat }) |> ignore
-                  @sf.words_node(nums, fn() { text(sv(), "cpuText") }, fn() {
-                    if flag(sv(), "cpuWarn") { ug_wl_station_warn } else { ug_wl_station_stat }
+                  nums.box(fn(n0) {
+                    n0.words(By(fn() { row_disp().0 })).words_look(Is(stat_look)).ink(By(fn() { @ui.style_ink(ug_wl_station_stat) })) |> ignore
                   })
                   |> ignore
-                  @sf.words_node(nums, fn() { text(sv(), "memText") }, fn() {
-                    if flag(sv(), "memWarn") { ug_wl_station_warn } else { ug_wl_station_stat }
+                  nums.box(fn(n1) {
+                    n1.words(By(fn() { row_disp().1 })).words_look(Is(stat_look)).ink(By(fn() { @ui.style_ink(if row_disp().2 { ug_wl_station_warn } else { ug_wl_station_stat }) })) |> ignore
+                  })
+                  |> ignore
+                  nums.box(fn(n2) {
+                    n2.words(By(fn() { row_disp().3 })).words_look(Is(stat_look)).ink(By(fn() { @ui.style_ink(if row_disp().4 { ug_wl_station_warn } else { ug_wl_station_stat }) })) |> ignore
                   })
                   |> ignore
                 })
