@@ -1028,7 +1028,7 @@ async function twoGeneses() {
   return { a: x.lock.pinnedOf(SUB) as Entry[], b: y.lock.pinnedOf(SUB) as Entry[], x, y };
 }
 
-test("a refusal told before the load is numbered before what waits on the load wakes: a read begun then is not dropped by it", async () => {
+test("a refusal told before the load, and a read begun as the load ends: the newer read is not dropped by it", async () => {
   const { a, b, y } = await twoGeneses();
   let reads = 0;
   const n = device("n");
