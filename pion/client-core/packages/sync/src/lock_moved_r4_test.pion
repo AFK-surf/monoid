@@ -1,0 +1,110 @@
+// A moved workspace's lock, the fifth look: every station answer read through one classifier, a station's word on the
+// lock held counted (`lock_confirmed_gen`) so a reset read begun before ends nothing, whatever `cloudOnly` says.
+
+import "base_codec"
+import "effect"
+import "form"
+import "lock"
+
+fn r4_empty_answer(fx : MvFixture, seq : Int, hash : String, after : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("head", base_codec::json_obj([("seq", base_codec::json_int(seq)), ("hash", base_codec::json_str(hash)), ("genesis", base_codec::json_str(lw_hash(fx.chain[0])))])),
+    ("after_hash", base_codec::json_str(after)),
+    ("entries", base_codec::json_arr([])),
+    ("serves", base_codec::json_arr([base_codec::json_str("told")])),
+  ])
+}
+
+fn r4_two_reads(rt : effect::Runtime, core : ClientCore, st : MhStation, fx : MvFixture) -> Array[Bool] {
+  st.holds.set("GET /lock?after=1", true)
+  let ended : Array[Bool] = []
+  core.moved_reset_read_k(LW_WS, fn(b : Bool) -> Unit { ended.push(b) })
+  core.moved_reset_read_k(LW_WS, fn(b : Bool) -> Unit { ended.push(b) })
+  let _ = rt.run_ready()
+  mv_must(st.parked.length() == 2, "both asked")
+  let (_, later) = st.parked[1]
+  later(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(r4_empty_answer(fx, 1, lw_hash(fx.chain[1]), lw_hash(fx.chain[1]))).to_bytes() }))
+  let _ = rt.run_ready()
+  let (_, earlier) = st.parked[0]
+  earlier(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: mv_reset_answer(mv_st_seed(), lw_hash(fx.chain[0])).to_bytes() }))
+  let _ = rt.run_ready()
+  ended
+}
+
+test "moved r4: a station's word on the lock held voids a reset read begun before, a lock the cloud alone kept or not" {
+  let rt = effect::Runtime::new()
+  // (a) a lock already a station's
+  let st = MhStation::new(rt)
+  let (core, fx, _) = mh_said(rt, "r4-confirmed", [mv_st()], st)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let ended = r4_two_reads(rt, core, st, fx)
+  mv_must(ended == [false, false] && core.lock_state.is_some() && cloud.asked.length() == 0, "a station's lock: held, no delete")
+  // (b) the cloud's alone, its taking as a station's failing to be written
+  let k = lw_keys()
+  let fx2 = mv_fixture(k, [mv_st()])
+  let (sim, db) = r2_sim_db(rt, "r4-fail")
+  mh_records(db, fx2)
+  let st2 = MhStation::new(rt)
+  let c2 = mh_core(rt, db, k, st2, LW_WS, fx2.chain)
+  c2.lock_writes.cloud_only.set(LW_WS, true)
+  let cl2 = LwCloud::new(rt)
+  cl2.wire(c2)
+  sim.fail_pref_key = "lock"
+  let ended2 = r4_two_reads(rt, c2, st2, fx2)
+  mv_must(ended2 == [false, false] && c2.lock_state.is_some() && cl2.asked.length() == 0, "the cloud's alone, its confirmation not written: held all the same")
+  mv_must(c2.lock_writes.cloud_only.get(LW_WS) == Some(true), "still the cloud's alone, to be confirmed again")
+}
+
+test "moved r4: an answer asked before the workspace was left and joined again changes nothing of the lock held after" {
+  let rt = effect::Runtime::new()
+  let st = MhStation::new(rt)
+  let (core, fx, _) = mh_said(rt, "r4-rejoin", [mv_st()], st)
+  core.lock_writes.cloud_only.set(LW_WS, true)
+  st.holds.set("GET /lock?after=1", true)
+  core.moved_reset_read_k(LW_WS, fn(_b : Bool) -> Unit { () })
+  let _ = rt.run_ready()
+  mv_must(st.parked.length() == 1, "asked")
+  // left and joined again, the same lock the cloud's alone
+  let _ = core.membership.bump_workspace_purge_gen(LW_WS)
+  let gen = core.lock_confirmed_gen_of(LW_WS)
+  let lock_before = mv_pref(core, "lock")
+  let (_, old) = st.parked[0]
+  old(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(r4_empty_answer(fx, 1, lw_hash(fx.chain[1]), lw_hash(fx.chain[1]))).to_bytes() }))
+  let _ = rt.run_ready()
+  mv_must(core.lock_writes.cloud_only.get(LW_WS) == Some(true), "still the cloud's alone in memory")
+  mv_must(core.lock_confirmed_gen_of(LW_WS) == gen && mv_pref(core, "lock") == lock_before, "not counted, nothing written")
+}
+
+test "moved r4: a station's GET /lock answer saying no head is no answer: nothing held of it" {
+  let rt = effect::Runtime::new()
+  let st = MhStation::new(rt)
+  let (core, fx, _) = mh_said(rt, "r4-nohead", [mv_st()], st)
+  core.lock_writes.cloud_only.set(LW_WS, true)
+  let lock_before = mv_pref(core, "lock")
+  st.routes.set("GET /lock", (200, base_codec::json_stringify(base_codec::json_obj([("entries", lw_codec(fx.chain)), ("serves", base_codec::json_arr([base_codec::json_str("told")]))]))))
+  core.sync.schedule_lock_refresh(rt)
+  let _ = rt.run_ready()
+  mv_must(st.count("GET /lock") >= 1, "asked")
+  mv_must(core.lock_writes.cloud_only.get(LW_WS) == Some(true) && mv_pref(core, "lock") == lock_before, "nothing written, nothing confirmed")
+}
+
+test "moved r4: an answer with no entries whose head is not on the chain held at its seq confirms nothing" {
+  let rt = effect::Runtime::new()
+  let st = MhStation::new(rt)
+  let (core, fx, _) = mh_said(rt, "r4-seq", [mv_st()], st)
+  core.lock_writes.cloud_only.set(LW_WS, true)
+  let gen = core.lock_confirmed_gen_of(LW_WS)
+  let h1 = lw_hash(fx.chain[1])
+  // (a) seq 0 under seq 1's hash
+  let _ = core.handle_lock_event_for_workspace(LW_WS, r4_empty_answer(fx, 0, h1, h1), station=LW_WS + "/" + mv_st())
+  // (b) seq 1 under another hash, its after_hash the head held
+  let _ = core.handle_lock_event_for_workspace(LW_WS, r4_empty_answer(fx, 1, lw_hash(fx.chain[0]), h1), station=LW_WS + "/" + mv_st())
+  // (c) past the chain held with nothing after it
+  let _ = core.handle_lock_event_for_workspace(LW_WS, r4_empty_answer(fx, 2, h1, h1), station=LW_WS + "/" + mv_st())
+  let _ = rt.run_ready()
+  mv_must(core.lock_writes.cloud_only.get(LW_WS) == Some(true) && core.lock_confirmed_gen_of(LW_WS) == gen, "none confirms")
+  // the head held at its seq: confirms
+  let _ = core.handle_lock_event_for_workspace(LW_WS, r4_empty_answer(fx, 1, h1, h1), station=LW_WS + "/" + mv_st())
+  mv_must(core.lock_writes.cloud_only.get(LW_WS) == Some(false) && core.lock_confirmed_gen_of(LW_WS) == gen + 1, "the head held confirms")
+}

@@ -481,20 +481,26 @@ fn ClientCore::moved_reset_receipts_k(
   for i in 0..<named.length() {
     let id = named[i]
     self.moved_ask_k(f, id, "GET", "/lock?after=" + seq.to_string(), Bytes::new(0), fn(said : StationSaid) -> Unit {
-      match mv_ok(said) {
-        Some(j) =>
-        match base_codec::json_get(j, "head") {
-          Some(base_codec::Json::Null) =>
-          match verify_lock_reset_receipt(ws, id, genesis, base_codec::json_get(j, "reset")) {
-            Some(r) => receipts.set(id, r)
-            None => ()
+      // (nothing of an answer taken, nor anything it says done, once what it was asked under no longer stands)
+      if !self.moved_read_stands(f) {
+        all_none[0] = false
+      } else {
+        match mv_ok(said) {
+          Some(j) =>
+          match classify_station_lock_reply(j) {
+            StationLockReply::Empty =>
+            match verify_lock_reset_receipt(ws, id, genesis, base_codec::json_get(j, "reset")) {
+              Some(r) => receipts.set(id, r)
+              None => ()
+            }
+            StationLockReply::Head(_) => {
+              all_none[0] = false
+              self.observe_station_lock_reply(ws, j)
+            }
+            StationLockReply::Unknown => all_none[0] = false
           }
-          _ => {
-            all_none[0] = false
-            self.station_confirms(ws, j)
-          }
+          None => all_none[0] = false
         }
-        None => all_none[0] = false
       }
       left[0] = left[0] - 1
       if left[0] == 0 {
@@ -523,6 +529,7 @@ fn ClientCore::moved_reset_read_k(self : ClientCore, ws : String, k : (Bool) -> 
     Some(b) => b
     None => false
   }
+  let confirmed_at_start = self.lock_confirmed_gen_of(ws)
   if !mv_hex64(genesis) || !mv_hex64(head) {
     k(false)
     return
@@ -571,7 +578,7 @@ fn ClientCore::moved_reset_read_k(self : ClientCore, ws : String, k : (Bool) -> 
         Some(b) => b
         None => false
       }
-      if still_cloud_only != cloud_only {
+      if still_cloud_only != cloud_only || self.lock_confirmed_gen_of(ws) != confirmed_at_start {
         return false
       }
       match self.moved_held(ws) {
@@ -662,30 +669,69 @@ fn lock_head_whole(h : base_codec::Json) -> Bool {
   seq_ok && hash_ok && genesis_ok
 }
 
-/// A station's answer keeping the lock held of `ws` as it is held here (a head whole of its genesis whose `hash`, or
-/// the `after_hash` it answers after, is the head held) confirms it: a lock the cloud alone kept is a station's word
-/// now (`held_as_station_said`), as a station's chain makes it (`hold`'s `!cloudOnly && said.genesis === head.genesis`),
-/// whatever read asked it.
-fn ClientCore::station_confirms(self : ClientCore, ws : String, said : base_codec::Json) -> Unit {
-  let h = match base_codec::json_get(said, "head") {
-    Some(x) => x
-    None => return
+/// What a station's answer to `GET /lock` says (`classifyLockHead`): it keeps none (`head: null`), a head whole of a
+/// genesis (`{seq, hash, genesis}`), or nothing that can be read (no `head` at all, or one of another shape).
+enum StationLockReply {
+  Empty
+  Head(base_codec::Json)
+  Unknown
+}
+
+fn classify_station_lock_reply(said : base_codec::Json) -> StationLockReply {
+  match base_codec::json_get(said, "head") {
+    Some(base_codec::Json::Null) => StationLockReply::Empty
+    Some(h) => if lock_head_whole(h) && base_codec::json_get(h, "genesis").is_some() { StationLockReply::Head(h) } else { StationLockReply::Unknown }
+    None => StationLockReply::Unknown
   }
-  if !lock_head_whole(h) {
-    return
+}
+
+/// How many times a station said it keeps the lock held of `ws` as it is held here.
+fn ClientCore::lock_confirmed_gen_of(self : ClientCore, ws : String) -> Int {
+  match self.lock_confirmed_gen.get(ws) {
+    Some(n) => n
+    None => 0
   }
+}
+
+/// A station said it keeps the lock held of `ws` (its chain held from it, or a head of it on the chain held): the
+/// count moved, so a read begun before ends nothing, and a lock the cloud alone kept a station's word now
+/// (`held_as_station_said`; that write failing is told, the lock still the cloud's alone to be confirmed again).
+fn ClientCore::lock_confirmed(self : ClientCore, ws : String) -> Unit {
+  self.lock_confirmed_gen.set(ws, self.lock_confirmed_gen_of(ws) + 1)
   let cloud_only = match self.lock_writes.cloud_only.get(ws) {
     Some(b) => b
     None => false
   }
-  if !cloud_only {
-    return
+  if cloud_only {
+    match self.held_as_station_said(ws) {
+      Ok(_) => ()
+      Err(e) => self.outbox.tell(CoreEvent::LockRejected(ws, e.message))
+    }
+  }
+}
+
+/// A station's answer with no entry after the head held (`GET /lock?after=`) looked at against the chain held of
+/// `ws` (`ahead`): a head of its genesis whose `seq` is on the chain held and whose `hash` is that entry's says it keeps
+/// it (`lock_confirmed`); one past the chain held with no entries, or another hash at that seq, says nothing.
+fn ClientCore::observe_station_lock_reply(self : ClientCore, ws : String, said : base_codec::Json) -> Unit {
+  let h = match classify_station_lock_reply(said) {
+    StationLockReply::Head(h) => h
+    _ => return
   }
   match self.held_lock_of(ws) {
-    Some((g, head, _, _)) => {
-      let same = proto_str(h, "genesis") == Some(g) && (proto_str(h, "hash") == Some(head) || proto_str(said, "after_hash") == Some(head))
-      if same {
-        let _ = self.held_as_station_said(ws)
+    Some((g, _, entries, _)) => {
+      if proto_str(h, "genesis") != Some(g) {
+        return
+      }
+      let seq = match base_codec::json_get(h, "seq") {
+        Some(base_codec::Json::Num(d, _)) => d.to_int()
+        _ => return
+      }
+      if seq < 0 || seq >= entries.length() {
+        return
+      }
+      if proto_str(h, "hash") == Some(lock_entry_hash(entries[seq], native_lock_crypto())) {
+        self.lock_confirmed(ws)
       }
     }
     None => ()

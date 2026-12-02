@@ -130,6 +130,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.lock_digest_by_ws.remove(ws)
   self.lock_sec_digest_by_ws.remove(ws)
   self.moved_span.remove(ws)
+  self.lock_confirmed_gen.remove(ws)
   self.moved_unread.remove(ws)
   if self.workspace == ws {
     self.lock_state = None

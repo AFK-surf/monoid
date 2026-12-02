@@ -552,7 +552,10 @@ fn SyncScheduler::fetch_lock_inner_k(
                   }
                   _ => false
                 }
-                if has_entries || says_reset {
+                // (a station's answer that says no head at all is no answer, `classifyLockHead`'s unknown: nothing of it
+                // held or taken as its word on the lock)
+                let says_head = base_codec::json_get(j, "head").is_some()
+                if says_head && (has_entries || says_reset) {
                   match self.events.notify_lock_payload_result(j) {
                     Ok(_) => ()
                     Err(msg) => {

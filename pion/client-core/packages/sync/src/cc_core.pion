@@ -176,6 +176,9 @@ pub struct ClientCore {
   // (of each moved lock held: the span of the clock its state in force stands for, `goodFor`; and those whose records
   // could not be read as it was made, made again at the next read)
   moved_span : Map[String, (Double, Double)]
+  // (of each workspace, how many times a station said it keeps the lock held as it is held here: a read begun before
+  // one that ends nothing, `observe_station_lock_reply`)
+  lock_confirmed_gen : Map[String, Int]
   moved_unread : Map[String, Bool]
   mut lock_effective : Option[views::EffectiveLockState]
   mut viewer_sub : String
@@ -335,6 +338,7 @@ pub fn ClientCore::new(
     lock_corrupt: false,
     lock_read_pending: false,
     moved_span: Map::new(),
+    lock_confirmed_gen: Map::new(),
     moved_unread: Map::new(),
     lock_effective: None,
     viewer_sub: "",

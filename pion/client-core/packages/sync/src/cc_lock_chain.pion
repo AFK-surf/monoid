@@ -533,7 +533,7 @@ fn ClientCore::handle_lock_event_for_workspace(
     // `station_confirms`, as a station's chain does)
     match base_codec::json_get(payload, "head") {
       Some(base_codec::Json::Obj(_)) => if mv_strings(base_codec::json_get(payload, "serves")).length() > 0 {
-        self.station_confirms(target_ws, payload)
+        self.observe_station_lock_reply(target_ws, payload)
         self.moved_station_read(target_ws, station, payload)
         return Ok(())
       }
@@ -557,9 +557,15 @@ fn ClientCore::handle_lock_event_for_workspace(
   // taken as a station's for it)
   // (`classifyLockHead`: entries come only under a head whole with its genesis, or with none said at all; `null`, a
   // string or any other value under entries holds nothing)
+  // (a station's `GET /lock` answer says its head always, one saying none dropped by the sync before it comes here;
+  // a stream's or a refusal's chain may say none)
   let head_ok = match base_codec::json_get(payload, "head") {
     None => true
-    Some(h) => lock_head_whole(h) && base_codec::json_get(h, "genesis").is_some()
+    Some(_) =>
+    match classify_station_lock_reply(payload) {
+      StationLockReply::Head(_) => true
+      _ => false
+    }
   }
   if !head_ok {
     let msg = "lock head malformed"
@@ -651,6 +657,15 @@ fn ClientCore::handle_lock_event_for_workspace(
   // never after a chain that did not hold)
   match r {
     Ok(_) => {
+      // (its chain held, of the root held: it keeps the lock held, `lock_confirmed`)
+      match classify_station_lock_reply(payload) {
+        StationLockReply::Head(h) =>
+        match self.held_lock_of(target_ws) {
+          Some((g, _, _, _)) => if proto_str(h, "genesis") == Some(g) { self.lock_confirmed(target_ws) }
+          None => ()
+        }
+        _ => ()
+      }
       self.moved_station_read(target_ws, station, payload)
       Ok(())
     }
