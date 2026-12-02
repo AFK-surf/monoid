@@ -11,6 +11,7 @@ import { kiroAuthFromKv, kiroQuota, parseKiroQuota } from "../src/accounts/kiro-
 import { claudeOAuthToken, RefreshLock } from "../src/accounts/oauth.ts";
 import { readClaudeCredentials } from "../src/agents/machine-logins.ts";
 import { URLS } from "../src/accounts/profiles.ts";
+import { formatOverageCreditsNotice } from "../src/sessions/accounts.ts";
 import { overageCredits } from "../src/sessions/pool.ts";
 import { at, checkQuota, claudeUsage, claudeWithRefresh, codexQuota, codexUsage, codexWindows, copilotQuotaOf, grokQuotaOf, kimiWindows, machineUsage, windowKind, windowLabel } from "../src/accounts/quota.ts";
 import { AGY_FILE_TOKENS, SESSIONS, agyAccountFile, agyConversations, agyHome, agyKeychain, agyToken, geminiDir } from "../src/agents/agy.ts";
@@ -1500,5 +1501,12 @@ describe("what each window is and whose, beside its label for cores from before"
     const off = copilotQuotaOf({ quota_snapshots: { premium_interactions: { ...spent, overage_permitted: false } } }, "en");
     assert.deepEqual(off.credits, { hasCredits: false, unlimited: false, balance: "0 / 300" });
     assert.equal(overageCredits(off), false);
+  });
+
+  test("going past the included requests on an additional budget is told as that, never as credits remaining", () => {
+    assert.equal(formatOverageCreditsNotice("en", "Copilot", { unlimited: false, balance: "0 / 300", overage: true }), tr("en", "station.notice.overageBudget", { profile: "Copilot" }));
+    assert.equal(formatOverageCreditsNotice("zh", "Copilot", { unlimited: false, balance: null, overage: true }), "账号「Copilot」月度额度已用完，开始使用额外预算");
+    assert.equal(formatOverageCreditsNotice("en", "Codex", { unlimited: true, balance: null, overage: true }), tr("en", "station.notice.overageCreditsUnlimited", { profile: "Codex" }));
+    assert.match(formatOverageCreditsNotice("en", "Codex", { unlimited: false, balance: "12.5" }), /12\.5/);
   });
 });

@@ -1776,6 +1776,23 @@ test "subscription overage credits keep 100% window usable after included subscr
     }
     None => panic("expected active overage window")
   }
+  match parse_stored_profile_quota("{\"state\":\"ok\",\"windows\":[{\"label\":\"Premium requests\",\"usedPercent\":100,\"resetsAt\":1796558113000}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0 / 300\",\"overage\":true},\"checkedAt\":1795953688349}") {
+    Some(q) => match q.credits {
+      Some(c) => {
+        expect(c.overage, "stored overage read")
+        expect(quota_overage_credits(Some(q)), "a stored additional budget counts as overage credits")
+      }
+      None => panic("expected credits")
+    }
+    None => panic("expected stored quota")
+  }
+  match parse_stored_profile_quota("{\"state\":\"ok\",\"windows\":[],\"credits\":{\"hasCredits\":false,\"unlimited\":false,\"balance\":\"0 / 300\"},\"checkedAt\":1795953688349}") {
+    Some(q) => match q.credits {
+      Some(c) => expect(!c.overage, "absent overage reads false")
+      None => panic("expected credits")
+    }
+    None => panic("expected stored quota")
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1893,7 +1910,7 @@ test "quota_has_headroom, quota_can_return_to_paid, and spent_cleared_by_quota g
       checked_at: checked_at,
     })
   }
-  let overage = Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("25.00") })
+  let overage = Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("25.00"), overage: false })
 
   expect(!quota_has_headroom(q_of("ok", [w99], 2000L, None), 3000L), "99% has no headroom")
   expect(!quota_has_headroom(q_of("ok", [w96], 2000L, None), 3000L), "96% has no headroom")
