@@ -67,3 +67,78 @@ test "secret_cancel withdraws pending vault_requests row for its session and ref
   debug_assert(cancel_request_in_db(db, caller, "w1", req_id).is_err(), "second cancel returns Err")
   db.close()
 }
+
+test "secret_save, secret_describe, and secret_delete end-to-end member approval lifecycle and adversarial isolation" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER)")
+  let _ = db.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT)")
+  let _ = db.exec("CREATE TABLE thread_sessions (thread INTEGER, session TEXT)")
+  let _ = db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, at INTEGER)")
+  let _ = db.exec("CREATE TABLE vault_plain (ws TEXT, id TEXT, owner TEXT, body TEXT, PRIMARY KEY(ws, id))")
+  let _ = db.exec("CREATE TABLE vault_plain_lasts (ws TEXT, owner TEXT, lasts TEXT)")
+  match ensure_vault_use_index_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s1','w1','tok1','alice@example.com',NULL)", [])
+  let caller = Caller::{ token: "tok1", workspace: "w1" }
+  let now_ms = 1700000000000L
+  let now = 1700000000L
+
+  // 1. secret_save creates pending request + card; wrong owner and wrong workspace cannot approve
+  let save_args = base_codec::json_obj([
+    ("kind", text("token")),
+    ("name", text("Stripe Key")),
+    ("about", text("Test key")),
+    ("reason", text("Run billing tests")),
+  ])
+  let saved_card = match request_save_in_db(db, caller, "w1", save_args, now_ms, true) {
+    Ok(c) => c
+    Err(e) => panic("request_save_in_db failed: " + grant_error(e))
+  }
+  debug_assert(saved_card.owner == "alice@example.com", "save owner matches starter")
+  let extra = base_codec::json_obj([("value", text("sk_test_123"))])
+  debug_assert(approve_plain_save(db, "w1", "w1", "bob@example.com", saved_card.request_id, extra, now, fn() -> Bool { true }).is_err(), "wrong owner refused")
+  debug_assert(approve_plain_save(db, "w2", "w1", "alice@example.com", saved_card.request_id, extra, now, fn() -> Bool { true }).is_err(), "wrong workspace refused")
+  debug_assert(approve_plain_save(db, "w1", "w1", "alice@example.com", saved_card.request_id, base_codec::json_obj([]), now, fn() -> Bool { true }).is_err(), "missing secret value refused")
+
+  // Owner approves save with value -> item stored & immediate grant issued; replay refused
+  let save_ok = match approve_plain_save(db, "w1", "w1", "Alice@Example.com", saved_card.request_id, extra, now, fn() -> Bool { true }) {
+    Ok(s) => s
+    Err(e) => panic("approve_plain_save failed: " + grant_error(e))
+  }
+  debug_assert(save_ok.contains("\"ok\":true"), "save approval returns ok")
+  debug_assert(approve_plain_save(db, "w1", "w1", "alice@example.com", saved_card.request_id, extra, now, fn() -> Bool { true }).is_err(), "replay save approval refused")
+
+  let listed1 = match list_plain(db, caller, "w1", "", now) { Ok(s) => s; Err(e) => panic(grant_error(e)) }
+  debug_assert(listed1.contains("Stripe Key") && listed1.contains("Test key") && listed1.contains(saved_card.request_id), "saved item and immediate grant visible in secret_list")
+  debug_assert(!listed1.contains("sk_test_123"), "secret value never exposed in secret_list")
+
+  // 2. secret_describe -> owner approves -> updated name/about visible
+  let desc_args = base_codec::json_obj([
+    ("item", text("Stripe Key")),
+    ("name", text("Stripe Sandbox")),
+    ("about", text("Updated sandbox token")),
+    ("reason", text("Clarify environment")),
+  ])
+  let desc_card = match request_describe_in_db(db, caller, "w1", desc_args, now_ms + 1000L) {
+    Ok(c) => c
+    Err(e) => panic("request_describe_in_db failed: " + grant_error(e))
+  }
+  debug_assert(approve_plain_describe(db, "w1", "w1", "bob@example.com", desc_card.request_id, now + 1L, fn() -> Bool { true }).is_err(), "wrong owner cannot approve describe")
+  debug_assert(approve_plain_describe(db, "w1", "w1", "alice@example.com", desc_card.request_id, now + 1L, fn() -> Bool { true }).is_ok(), "owner approves describe")
+  let listed2 = match list_plain(db, caller, "w1", "", now + 1L) { Ok(s) => s; Err(e) => panic(grant_error(e)) }
+  debug_assert(listed2.contains("Stripe Sandbox") && listed2.contains("Updated sandbox token"), "updated name/about visible")
+
+  // 3. secret_delete -> owner approves -> item gone and grants revoked
+  let del_args = base_codec::json_obj([
+    ("item", text("Stripe Sandbox")),
+    ("reason", text("Key rotated")),
+  ])
+  let del_card = match request_delete_in_db(db, caller, "w1", del_args, now_ms + 2000L) {
+    Ok(c) => c
+    Err(e) => panic("request_delete_in_db failed: " + grant_error(e))
+  }
+  debug_assert(approve_plain_delete(db, "w1", "w1", "bob@example.com", del_card.request_id, now + 2L, fn() -> Bool { true }).is_err(), "wrong owner cannot approve delete")
+  debug_assert(approve_plain_delete(db, "w1", "w1", "alice@example.com", del_card.request_id, now + 2L, fn() -> Bool { true }).is_ok(), "owner approves delete")
+  let listed3 = match list_plain(db, caller, "w1", "", now + 2L) { Ok(s) => s; Err(e) => panic(grant_error(e)) }
+  debug_assert(!listed3.contains("Stripe Sandbox") && !listed3.contains(saved_card.request_id), "deleted item and its grant removed")
+  db.close()
+}

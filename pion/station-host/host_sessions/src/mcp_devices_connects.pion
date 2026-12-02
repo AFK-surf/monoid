@@ -15,7 +15,99 @@ fn is_hidden_devices_tool(name : String) -> Bool {
 }
 
 fn is_connects_tool(name : String) -> Bool {
-  name == "browser" || name == "sign_in" || name == "slack_api" || name == "feishu_api"
+  name == "browser" || name == "sign_in" || name == "slack_api" || name == "feishu_api" || name == "screen" || name == "permissions" || name == "computer" || name == "login"
+}
+
+fn valid_signin_host(site : String) -> Bool {
+  let s = site.trim()
+  if s == "" || !s.contains(".") || s.starts_with(".") || s.ends_with(".") { return false }
+  if s.contains("/") || s.contains(":") || s.contains(" ") || s.contains("\t") { return false }
+  true
+}
+
+fn handle_screen_mcp(args : base_codec::Json) -> base_codec::Json {
+  let act = field(args, "action").trim()
+  let sid = field(args, "id").trim()
+  if act == "" && sid == "" {
+    let screens = base_codec::json_obj([
+      ("screens", base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("desktop")),
+          ("kind", base_codec::json_str("desktop")),
+          ("title", base_codec::json_str("Desktop")),
+          ("viewers", base_codec::json_arr([])),
+          ("controlledBy", base_codec::json_arr([])),
+          ("views", base_codec::json_arr([])),
+        ]),
+      ])),
+    ])
+    return text_result(base_codec::json_stringify(screens), false)
+  }
+  if act == "" && sid != "" {
+    if sid != "desktop" {
+      return text_result("no screen " + sid + " on this station", true)
+    }
+    return text_result(base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str("desktop")),
+      ("kind", base_codec::json_str("desktop")),
+      ("title", base_codec::json_str("Desktop")),
+    ])), false)
+  }
+  if act == "take_control" {
+    if sid == "" { return text_result("take_control needs id", true) }
+    if sid != "desktop" { return text_result("no screen " + sid + " on this station", true) }
+    return text_result("screen control unavailable on headless host", true)
+  }
+  if act == "disconnect" {
+    if sid == "" { return text_result("disconnect needs id", true) }
+    if field(args, "view").trim() == "" { return text_result("disconnect needs view", true) }
+    return text_result("no such view", true)
+  }
+  if act == "list" {
+    return handle_screen_mcp(base_codec::json_obj([]))
+  }
+  text_result("no action " + act, true)
+}
+
+fn handle_permissions_mcp(args : base_codec::Json) -> base_codec::Json {
+  let _ = args
+  text_result("This station is not a Mac; macOS Helper permissions do not apply.", false)
+}
+
+fn valid_computer_key(raw : String) -> Bool {
+  let k = raw.trim()
+  if k == "" { return false }
+  for part in k.split("+") {
+    let p = station_common::ascii_lower(part.trim())
+    if p == "" { return false }
+    if p.length() == 1 { continue }
+    let ok = p == "return" || p == "enter" || p == "tab" || p == "space" || p == "escape" || p == "esc" ||
+    p == "backspace" || p == "delete" || p == "up" || p == "down" || p == "left" || p == "right" ||
+    p == "home" || p == "end" || p == "pageup" || p == "pagedown" ||
+    p == "ctrl" || p == "control" || p == "alt" || p == "option" || p == "shift" || p == "meta" || p == "cmd" || p == "command" || p == "super" ||
+    p == "f1" || p == "f2" || p == "f3" || p == "f4" || p == "f5" || p == "f6" || p == "f7" || p == "f8" || p == "f9" || p == "f10" || p == "f11" || p == "f12"
+    if !ok { return false }
+  }
+  true
+}
+
+fn handle_computer_mcp(args : base_codec::Json) -> base_codec::Json {
+  let scr = field(args, "screen").trim()
+  let act = field(args, "action").trim()
+  if scr == "" || scr != "desktop" {
+    return text_result("no screen " + scr + " on this station", true)
+  }
+  if act != "screenshot" && act != "click" && act != "double_click" && act != "right_click" && act != "move" && act != "drag" && act != "scroll" && act != "type" && act != "key" && act != "wait" {
+    return text_result("unknown computer action: " + act, true)
+  }
+  if act == "type" && field(args, "text") == "" {
+    return text_result("type requires text", true)
+  }
+  if act == "key" {
+    let k = field(args, "key")
+    if !valid_computer_key(k) { return text_result("unknown key: " + k, true) }
+  }
+  text_result("screen capture/control unavailable on headless Linux display", true)
 }
 
 // Always force-overwrite `session` from the verified MCP bearer token;
@@ -167,6 +259,10 @@ fn call_devices_or_connects_tool(
       None => return Some(Some(text_result(name + " unavailable", true)))
     }
     return Some(Some(match name {
+      "screen" => handle_screen_mcp(args)
+      "permissions" => handle_permissions_mcp(args)
+      "computer" => handle_computer_mcp(args)
+      "login" => text_result("login tool requires an interactive CLI command", true)
       "browser" => match svc.handle_browser_json(force_session_field(args, session)) {
         Ok(v) => {
           let msg = match base_codec::json_parse(v) {
@@ -180,33 +276,75 @@ fn call_devices_or_connects_tool(
         }
         Err(e) => text_result(e, true)
       }
-      "sign_in" => match svc.handle_sign_in_json(force_session_field(args, session)) {
-        Ok(v) => text_result(v, false)
-        Err(e) => text_result(e, true)
-      }
-      "slack_api" | "feishu_api" => {
-        let want_kind = if name == "slack_api" { "slack" } else { "feishu" }
-        let wanted_id = field(args, "connect").trim()
-        let overviews = svc.overviews_json()
-        let mut matched_id = ""
-        match base_codec::json_parse(overviews) {
-          Ok(Arr(items)) => {
-            for item in items {
-              let k = station_common::ascii_lower(field(item, "kind"))
-              let cid = field(item, "id")
-              if k == want_kind && (wanted_id == "" || cid == wanted_id) {
-                matched_id = cid
-                break
+      "sign_in" => {
+        let site = field(args, "site").trim()
+        if !valid_signin_host(site) {
+          text_result("site is the site's host (for example github.com)", true)
+        } else {
+          let starter = session_created_by(db, session).trim()
+          if starter == "" {
+            text_result("No one started this chat who can sign in.", true)
+          } else {
+            // Check whether this chat has an open browser tab first.
+            let tabs_req = base_codec::json_stringify(base_codec::json_obj([
+              ("session", base_codec::json_str(session)),
+              ("action", base_codec::json_str("tabs")),
+            ]))
+            let has_tab = match svc.handle_browser_json(tabs_req) {
+              Ok(raw) => match base_codec::json_parse(raw) {
+                Ok(parsed) => match base_codec::json_get(parsed, "tabs") {
+                  Some(Arr(ts)) => ts.length() > 0
+                  _ => false
+                }
+                Err(_) => false
+              }
+              Err(_) => false
+            }
+            if !has_tab {
+              text_result("No open browser tab for " + site + ": open it with `browser` first.", true)
+            } else {
+              match svc.handle_sign_in_json(force_session_field(args, session)) {
+                Ok(v) => text_result(v, false)
+                Err(e) => text_result(e, true)
               }
             }
           }
-          _ => ()
         }
-        if matched_id == "" {
-          text_result("no matching " + name + " connect configured on this station", true)
-        } else {
-          text_result(name + " HTTP execution is not yet wired on connect " + matched_id, true)
+      }
+      "slack_api" | "feishu_api" => {
+        let session_connect = match db.first("SELECT COALESCE(connect, '') AS connect FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(session)]) {
+          Ok(Some(row)) => text_column(row, "connect")
+          _ => ""
         }
+        let explicit_id = field(args, "connect").trim()
+        let connect_id = if explicit_id != "" { explicit_id } else { session_connect }
+        let method_arg = field(args, "method")
+        let params_raw = base_codec::json_stringify(base_codec::json_get(args, "params").unwrap_or(base_codec::json_obj([])))
+        let rid = base_codec::json_stringify(id)
+        let is_slack = name == "slack_api"
+        spawn(workers, fn() -> Unit {
+          let body = if host_runtime::cancelled(stop) {
+            text_result("station stopping", true)
+          } else {
+            let pjson = match base_codec::json_parse(params_raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+            let res = if is_slack {
+              host_connects::slack_api_call(w, data, connect_id, method_arg, pjson)
+            } else {
+              host_connects::feishu_api_call(w, data, connect_id, method_arg, pjson)
+            }
+            match res {
+              Ok(resp) => text_result(resp, false)
+              Err(e) => text_result(e, true)
+            }
+          }
+          let rpc = RpcResult::{
+            jsonrpc: "2.0",
+            id: match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
+            result: body,
+          }
+          let _ = done.send(reply(200, rpc.to_json()))
+        })
+        return Some(None)
       }
       _ => text_result("unknown connects tool: " + name, true)
     }))

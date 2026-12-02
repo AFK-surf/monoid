@@ -1,0 +1,680 @@
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "http"
+import "station_common"
+import "station_sys"
+
+// Core Drive filesystem operations (aligned with station/src/drive/).
+// Strict path confinement, protected station data directory refusal,
+// natural numeric sort, chunked atomic uploads, and store-mode PK ZIP writer.
+
+struct DriveErr {
+  status : Int
+  code : String
+  message : String
+  have : Option[Int64]
+}
+
+fn parse_json_or(raw : String, fallback : base_codec::Json) -> base_codec::Json {
+  match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => fallback }
+}
+
+fn d_err(status : Int, code : String, msg : String) -> DriveErr {
+  DriveErr::{ status: status, code: code, message: msg, have: None }
+}
+
+fn d_err_have(status : Int, code : String, msg : String, have : Int64) -> DriveErr {
+  DriveErr::{ status: status, code: code, message: msg, have: Some(have) }
+}
+
+fn drive_err_json(e : DriveErr) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("code", base_codec::json_str(e.code)),
+    ("error", base_codec::json_str(e.message)),
+  ]
+  match e.have {
+    Some(h) => fs.push(("have", base_codec::json_int64(h)))
+    None => ()
+  }
+  base_codec::json_obj(fs)
+}
+
+struct StatInfo {
+  is_dir : Bool
+  is_symlink : Bool
+  size : Int64
+  mtime_ms : Int64
+}
+
+fn parse_stat_raw(raw : String) -> Option[StatInfo] {
+  let parts = raw.split("|")
+  if parts.length() < 4 { return None }
+  let kind = parts[0]
+  let sz = base_codec::parse_int64_str(parts[1]).unwrap_or(0L)
+  let mt = base_codec::parse_int64_str(parts[3]).unwrap_or(0L)
+  let is_dir = kind == "dir" || kind == "d" || kind == "D" || kind == "2"
+  let is_sym = kind == "symlink" || kind == "l" || kind == "L" || kind == "3"
+  Some(StatInfo::{ is_dir: is_dir, is_symlink: is_sym, size: sz, mtime_ms: mt })
+}
+
+fn stat_follow(path : String) -> Result[StatInfo, Int] {
+  let raw = station_sys::stat_raw_err(path)?
+  match parse_stat_raw(raw) { Some(s) => Ok(s); None => Err(-1) }
+}
+
+fn stat_nofollow(path : String) -> Result[StatInfo, Int] {
+  let raw = station_sys::lstat_raw_err(path)?
+  match parse_stat_raw(raw) { Some(s) => Ok(s); None => Err(-1) }
+}
+
+fn drive_path_within(candidate : String, base : String) -> Bool {
+  if candidate == base { return true }
+  if base == "/" { return candidate.starts_with("/") }
+  candidate.starts_with(base + "/")
+}
+
+fn drive_base_name(path : String) -> String {
+  let mut end = path.length()
+  while end > 1 && path.code_unit_at(end - 1) == 47 { end = end - 1 }
+  let trimmed = path.slice(0, end)
+  let mut slash = -1
+  for i in 0..<trimmed.length() {
+    if trimmed.code_unit_at(i) == 47 { slash = i }
+  }
+  if slash < 0 { trimmed } else { trimmed.slice(slash + 1, trimmed.length()) }
+}
+
+fn drive_parent_dir(path : String) -> String {
+  let mut slash = -1
+  for i in 0..<path.length() {
+    if path.code_unit_at(i) == 47 { slash = i }
+  }
+  if slash <= 0 { "/" } else { path.slice(0, slash) }
+}
+
+fn read_configured_roots(w : World, data : String) -> Array[String] {
+  let out : Array[String] = []
+  match parts_read_json(w, data + "/config.json") {
+    Some(cfg) => match base_codec::json_get(cfg, "drive") {
+      Some(drv) => match base_codec::json_get(drv, "roots") {
+        Some(Arr(xs)) => {
+          for x in xs {
+            match x {
+              Str(s) if s.trim() != "" => {
+                let r = s.trim()
+                if !out.contains(r) { out.push(r) }
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  out
+}
+
+fn drive_roots_json_arr(roots : Array[String]) -> base_codec::Json {
+  let arr : Array[base_codec::Json] = []
+  for r in roots {
+    arr.push(base_codec::json_obj([
+      ("path", base_codec::json_str(r)),
+      ("name", base_codec::json_str(drive_base_name(r))),
+    ]))
+  }
+  base_codec::json_arr(arr)
+}
+
+fn validate_rel_path(rel : String) -> Result[String, DriveErr] {
+  if rel == "" { return Ok("") }
+  if rel.starts_with("/") { return Err(d_err(403, "path_escape", "absolute relative path forbidden")) }
+  for i in 0..<rel.length() {
+    if rel.code_unit_at(i) == 0 { return Err(d_err(403, "path_escape", "NUL byte in path")) }
+  }
+  let clean : Array[String] = []
+  for seg in rel.split("/") {
+    if seg == "" || seg == "." { continue }
+    if seg == ".." { return Err(d_err(403, "path_escape", "path escapes root")) }
+    clean.push(seg)
+  }
+  Ok(clean.join("/"))
+}
+
+fn canonical_data_dir(data : String) -> String {
+  station_sys::realpath(data).unwrap_or(data)
+}
+
+fn resolve_drive_root(w : World, data : String, root : String, anywhere : Bool) -> Result[String, DriveErr] {
+  let trimmed = root.trim()
+  if trimmed == "" { return Err(d_err(400, "invalid_request", "root is required")) }
+  let data_real = canonical_data_dir(data)
+  let root_real = match station_sys::realpath(trimmed) {
+    Some(p) => p
+    None => {
+      if drive_path_within(trimmed, data) || drive_path_within(trimmed, data_real) {
+        return Err(d_err(403, "protected", "station data directory is protected"))
+      }
+      return Err(d_err(404, "not_found", "root not found"))
+    }
+  }
+  if !anywhere {
+    let configured = read_configured_roots(w, data)
+    let mut matched = false
+    for r in configured {
+      let cr = station_sys::realpath(r).unwrap_or(r)
+      if cr == root_real || r == trimmed { matched = true; break }
+    }
+    if !matched {
+      return Err(d_err(403, "not_a_root", "path is not a configured drive root"))
+    }
+  }
+  if drive_path_within(root_real, data_real) || drive_path_within(data_real, root_real) && root_real == data_real {
+    return Err(d_err(403, "protected", "station data directory is protected"))
+  }
+  Ok(root_real)
+}
+
+fn resolve_drive_target(
+  w : World,
+  data : String,
+  root : String,
+  rel : String,
+  anywhere : Bool,
+  must_exist : Bool,
+) -> Result[(String, String, String), DriveErr] {
+  let root_real = resolve_drive_root(w, data, root, anywhere)?
+  let clean_rel = validate_rel_path(rel)?
+  let full = if clean_rel == "" { root_real } else { root_real + "/" + clean_rel }
+  let data_real = canonical_data_dir(data)
+  match station_sys::realpath(full) {
+    Some(target_real) => {
+      if drive_path_within(target_real, data_real) {
+        return Err(d_err(403, "protected", "station data directory is protected"))
+      }
+      if !anywhere && !drive_path_within(target_real, root_real) {
+        return Err(d_err(403, "path_escape", "path escapes root via symlink"))
+      }
+      Ok((root_real, clean_rel, full))
+    }
+    None => {
+      if must_exist { return Err(d_err(404, "not_found", "file or folder not found")) }
+      // Check parent directory exists & doesn't escape.
+      let par = drive_parent_dir(full)
+      match station_sys::realpath(par) {
+        Some(par_real) => {
+          if drive_path_within(par_real, data_real) {
+            return Err(d_err(403, "protected", "station data directory is protected"))
+          }
+          if !anywhere && !drive_path_within(par_real, root_real) {
+            return Err(d_err(403, "path_escape", "parent escapes root"))
+          }
+          Ok((root_real, clean_rel, full))
+        }
+        None => Err(d_err(404, "not_found", "parent folder not found"))
+      }
+    }
+  }
+}
+
+fn mime_for_name(name : String) -> String {
+  let mut dot = -1
+  for i in 0..<name.length() {
+    if name.code_unit_at(i) == 46 { dot = i }
+  }
+  if dot < 0 { return "application/octet-stream" }
+  let ext = http::ascii_lower(name.slice(dot + 1, name.length()))
+  match ext {
+    "md" | "markdown" => "text/markdown; charset=utf-8"
+    "txt" | "log" | "csv" => "text/plain; charset=utf-8"
+    "json" => "application/json; charset=utf-8"
+    "html" | "htm" => "text/html; charset=utf-8"
+    "css" => "text/css; charset=utf-8"
+    "js" | "mjs" => "text/javascript; charset=utf-8"
+    "png" => "image/png"
+    "jpg" | "jpeg" => "image/jpeg"
+    "gif" => "image/gif"
+    "webp" => "image/webp"
+    "svg" => "image/svg+xml"
+    "pdf" => "application/pdf"
+    "zip" => "application/zip"
+    "mp4" | "m4v" => "video/mp4"
+    "webm" => "video/webm"
+    "ogv" => "video/ogg"
+    "mov" => "video/quicktime"
+    "3gp" => "video/3gpp"
+    "3g2" => "video/3gpp2"
+    "mp3" => "audio/mpeg"
+    "wav" => "audio/wav"
+    "ogg" => "audio/ogg"
+    _ => "application/octet-stream"
+  }
+}
+
+fn is_digit(c : Int) -> Bool { c >= 48 && c <= 57 }
+
+fn ascii_lc_char(c : Int) -> Int {
+  if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+// Natural case-insensitive comparison: "e1.mp4" < "E2.mp4" < "E10.mp4".
+fn natural_cmp(a : String, b : String) -> Int {
+  let mut ia = 0
+  let mut ib = 0
+  let la = a.length()
+  let lb = b.length()
+  while ia < la && ib < lb {
+    let ca = a.code_unit_at(ia)
+    let cb = b.code_unit_at(ib)
+    if is_digit(ca) && is_digit(cb) {
+      let mut na = 0L
+      let mut nb = 0L
+      let sa = ia
+      let sb = ib
+      while ia < la && is_digit(a.code_unit_at(ia)) {
+        if na < 1000000000000000L { na = na * 10L + (a.code_unit_at(ia) - 48).to_int64() }
+        ia = ia + 1
+      }
+      while ib < lb && is_digit(b.code_unit_at(ib)) {
+        if nb < 1000000000000000L { nb = nb * 10L + (b.code_unit_at(ib) - 48).to_int64() }
+        ib = ib + 1
+      }
+      if na != nb { return if na < nb { -1 } else { 1 } }
+      if (ia - sa) != (ib - sb) { return if (ia - sa) < (ib - sb) { -1 } else { 1 } }
+    } else {
+      let lca = ascii_lc_char(ca)
+      let lcb = ascii_lc_char(cb)
+      if lca != lcb { return if lca < lcb { -1 } else { 1 } }
+      ia = ia + 1
+      ib = ib + 1
+    }
+  }
+  if la != lb { return if la < lb { -1 } else { 1 } }
+  for i in 0..<la {
+    let ca = a.code_unit_at(i)
+    let cb = b.code_unit_at(i)
+    if ca != cb { return if ca < cb { -1 } else { 1 } }
+  }
+  0
+}
+
+fn entry_json(name : String, rel_path : String, st : StatInfo) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("name", base_codec::json_str(name)),
+    ("path", base_codec::json_str(rel_path)),
+    ("dir", base_codec::json_bool(st.is_dir)),
+    ("size", base_codec::json_int64(if st.is_dir { 0L } else { st.size })),
+    ("mtime", base_codec::json_int64(st.mtime_ms)),
+  ]
+  if !st.is_dir {
+    fs.push(("type", base_codec::json_str(mime_for_name(name))))
+  }
+  base_codec::json_obj(fs)
+}
+
+fn drive_op_list(w : World, data : String, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
+  let (root_real, clean_rel, full) = resolve_drive_target(w, data, root, rel, anywhere, true)?
+  let st = match stat_follow(full) {
+    Ok(s) => s
+    Err(-2) => return Err(d_err(404, "not_found", "folder not found"))
+    Err(_) => return Err(d_err(500, "io_error", "cannot stat folder"))
+  }
+  if !st.is_dir { return Err(d_err(400, "not_a_directory", "path is not a directory")) }
+  let names = match station_sys::read_dir(full) {
+    Some(xs) => xs
+    None => return Err(d_err(500, "io_error", "cannot read directory"))
+  }
+  let data_real = canonical_data_dir(data)
+  let rows : Array[(Bool, String, String, StatInfo)] = []
+  for name in names {
+    if name.starts_with(".stillfail-up-") { continue }
+    let child_full = full + "/" + name
+    let child_rel = if clean_rel == "" { name } else { clean_rel + "/" + name }
+    let child_real = match station_sys::realpath(child_full) {
+      Some(p) => p
+      None => continue
+    }
+    if drive_path_within(child_real, data_real) { continue }
+    if !anywhere && !drive_path_within(child_real, root_real) { continue }
+    match stat_follow(child_full) {
+      Ok(cst) => rows.push((cst.is_dir, name, child_rel, cst))
+      Err(_) => ()
+    }
+  }
+  // Insertion sort: folders first, then natural numeric order.
+  for i in 1..<rows.length() {
+    let cur = rows[i]
+    let mut j = i
+    while j > 0 {
+      let prev = rows[j - 1]
+      let less = if cur.0 != prev.0 { cur.0 } else { natural_cmp(cur.1, prev.1) < 0 }
+      if !less { break }
+      rows[j] = prev
+      j = j - 1
+    }
+    rows[j] = cur
+  }
+  let out : Array[base_codec::Json] = []
+  for r in rows { out.push(entry_json(r.1, r.2, r.3)) }
+  Ok(base_codec::json_obj([
+    ("root", base_codec::json_str(root)),
+    ("path", base_codec::json_str(clean_rel)),
+    ("entries", base_codec::json_arr(out)),
+  ]))
+}
+
+fn drive_op_stat(w : World, data : String, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
+  let (_, clean_rel, full) = resolve_drive_target(w, data, root, rel, anywhere, true)?
+  let st = match stat_follow(full) {
+    Ok(s) => s
+    Err(-2) => return Err(d_err(404, "not_found", "not found"))
+    Err(_) => return Err(d_err(500, "io_error", "cannot stat path"))
+  }
+  Ok(entry_json(drive_base_name(full), clean_rel, st))
+}
+
+fn drive_op_read(w : World, data : String, root : String, rel : String, offset : Int64, length : Int64, anywhere : Bool) -> Result[(Bytes, Int64, Int64, String), DriveErr] {
+  let (_, _, full) = resolve_drive_target(w, data, root, rel, anywhere, true)?
+  let st = match stat_follow(full) {
+    Ok(s) => s
+    Err(-2) => return Err(d_err(404, "not_found", "file not found"))
+    Err(_) => return Err(d_err(500, "io_error", "cannot stat file"))
+  }
+  if st.is_dir { return Err(d_err(409, "is_a_directory", "cannot read a directory")) }
+  if offset < 0L { return Err(d_err(400, "invalid_request", "negative offset")) }
+  let want = if length <= 0L { st.size - offset } else { length }
+  let capped = if want <= 0L { 0L } else if want > 4194304L { 4194304L } else { want }
+  if offset >= st.size || capped == 0L {
+    return Ok((Bytes::new(0), st.size, st.mtime_ms, mime_for_name(drive_base_name(full))))
+  }
+  match station_sys::read_range_meta(full, offset, capped) {
+    Ok((bytes, total, mtime)) => Ok((bytes, total, mtime, mime_for_name(drive_base_name(full))))
+    Err(-4) => Err(d_err(409, "is_a_directory", "cannot read a directory"))
+    Err(-2) => Err(d_err(404, "not_found", "file not found"))
+    Err(_) => Err(d_err(500, "io_error", "cannot read file"))
+  }
+}
+
+fn safe_upload_id(raw : String) -> String {
+  let sb = StringBuilder()
+  for i in 0..<raw.length() {
+    let c = raw.code_unit_at(i)
+    if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 {
+      sb.write_char(c.unsafe_to_char())
+    }
+  }
+  let s = sb.to_string()
+  if s == "" { "up" } else { s }
+}
+
+fn drive_op_upload(
+  w : World,
+  data : String,
+  root : String,
+  rel : String,
+  id : String,
+  offset : Int64,
+  total : Int64,
+  chunk : Bytes,
+  replace : Bool,
+  anywhere : Bool,
+) -> Result[(Int64, Option[base_codec::Json]), DriveErr] {
+  let (_, clean_rel, full) = resolve_drive_target(w, data, root, rel, anywhere, false)?
+  if clean_rel == "" { return Err(d_err(400, "invalid_request", "file path required")) }
+  if offset < 0L || total < 0L { return Err(d_err(400, "invalid_request", "invalid offset or total")) }
+  if !replace {
+    match stat_nofollow(full) {
+      Ok(_) => return Err(d_err(409, "exists", "file already exists"))
+      Err(_) => ()
+    }
+  }
+  let parent = drive_parent_dir(full)
+  let tmp = parent + "/.stillfail-up-" + safe_upload_id(id)
+  let cur_have : Int64 = match stat_nofollow(tmp) {
+    Ok(st) => st.size
+    Err(_) => 0L
+  }
+  if offset > cur_have {
+    return Err(d_err_have(409, "upload_lost", "upload chunk gap", cur_have))
+  }
+  let end_off = offset + chunk.length().to_int64()
+  let next_have = if end_off <= cur_have && cur_have > 0L {
+    cur_have
+  } else {
+    match station_sys::write_at(tmp, offset, chunk, offset == 0L, None, None, false) {
+      Ok((sz, _)) => if sz > cur_have { sz } else { cur_have }
+      Err(_) => return Err(d_err(500, "io_error", "cannot write upload chunk"))
+    }
+  }
+  if next_have < total {
+    return Ok((next_have, None))
+  }
+  if !replace {
+    match stat_nofollow(full) {
+      Ok(_) => {
+        let _ = station_sys::unlink(tmp)
+        return Err(d_err(409, "exists", "file already exists"))
+      }
+      Err(_) => ()
+    }
+  }
+  let _ = station_sys::sync_file(tmp)
+  if !station_sys::rename(tmp, full) {
+    return Err(d_err(500, "io_error", "cannot commit upload"))
+  }
+  let st = stat_follow(full).unwrap_or(StatInfo::{ is_dir: false, is_symlink: false, size: total, mtime_ms: clock_now_ms(w) })
+  Ok((total, Some(entry_json(drive_base_name(full), clean_rel, st))))
+}
+
+fn drive_op_mkdir(w : World, data : String, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
+  let (_, clean_rel, full) = resolve_drive_target(w, data, root, rel, anywhere, false)?
+  if clean_rel == "" { return Err(d_err(400, "invalid_request", "path required")) }
+  if !station_sys::mkdir_p(full) { return Err(d_err(500, "io_error", "cannot create directory")) }
+  let st = stat_follow(full).unwrap_or(StatInfo::{ is_dir: true, is_symlink: false, size: 0L, mtime_ms: clock_now_ms(w) })
+  Ok(entry_json(drive_base_name(full), clean_rel, st))
+}
+
+fn drive_op_rename(w : World, data : String, root : String, from_rel : String, to_rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
+  let (_, _, src_full) = resolve_drive_target(w, data, root, from_rel, anywhere, true)?
+  let (_, dst_clean, dst_full) = resolve_drive_target(w, data, root, to_rel, anywhere, false)?
+  if !station_sys::rename(src_full, dst_full) { return Err(d_err(500, "io_error", "rename failed")) }
+  let st = stat_follow(dst_full).unwrap_or(StatInfo::{ is_dir: false, is_symlink: false, size: 0L, mtime_ms: clock_now_ms(w) })
+  Ok(entry_json(drive_base_name(dst_full), dst_clean, st))
+}
+
+fn remove_path_tree(full : String) -> Bool {
+  match stat_nofollow(full) {
+    Ok(st) if st.is_dir && !st.is_symlink => {
+      match station_sys::read_dir(full) {
+        Some(xs) => {
+          for name in xs {
+            if !remove_path_tree(full + "/" + name) { return false }
+          }
+        }
+        None => ()
+      }
+      station_sys::rmdir(full)
+    }
+    Ok(_) => station_sys::unlink(full)
+    Err(_) => false
+  }
+}
+
+fn drive_op_remove(w : World, data : String, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
+  let (_, clean_rel, full) = resolve_drive_target(w, data, root, rel, anywhere, true)?
+  if clean_rel == "" { return Err(d_err(403, "protected", "cannot remove root")) }
+  if !remove_path_tree(full) { return Err(d_err(500, "io_error", "cannot remove path")) }
+  Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+}
+
+// ── Minimal Pure-Pion PK ZIP (Store Method 0 + IEEE CRC32) ──
+
+fn crc32_bytes(b : Bytes) -> UInt {
+  let mut crc : UInt = 0xFFFFFFFFU
+  for i in 0..<b.length() {
+    crc = crc ^ (b[i].to_int() & 0xFF).to_uint()
+    for _ in 0..<8 {
+      if (crc & 1U) != 0U { crc = (crc >> 1) ^ 0xEDB88320U } else { crc = crc >> 1 }
+    }
+  }
+  crc ^ 0xFFFFFFFFU
+}
+
+fn push_u16_le(out : Array[Byte], v : Int) -> Unit {
+  out.push((v & 0xFF) as Byte)
+  out.push(((v >> 8) & 0xFF) as Byte)
+}
+
+fn push_u32_le(out : Array[Byte], v : UInt) -> Unit {
+  out.push((v & 0xFFU).to_int() as Byte)
+  out.push(((v >> 8) & 0xFFU).to_int() as Byte)
+  out.push(((v >> 16) & 0xFFU).to_int() as Byte)
+  out.push(((v >> 24) & 0xFFU).to_int() as Byte)
+}
+
+fn push_bytes(out : Array[Byte], b : Bytes) -> Unit {
+  for i in 0..<b.length() { out.push(b[i]) }
+}
+
+fn collect_zip_files(full : String, prefix : String, acc : Array[(String, Bytes)]) -> Unit {
+  match stat_follow(full) {
+    Ok(st) if st.is_dir => {
+      match station_sys::read_dir(full) {
+        Some(xs) => {
+          for name in xs {
+            if name.starts_with(".stillfail-up-") { continue }
+            let next_p = if prefix == "" { name } else { prefix + "/" + name }
+            collect_zip_files(full + "/" + name, next_p, acc)
+          }
+        }
+        None => ()
+      }
+    }
+    Ok(_) => match station_sys::read_file_strict(full) {
+      Ok(b) => acc.push((prefix, b))
+      Err(_) => ()
+    }
+    Err(_) => ()
+  }
+}
+
+fn build_zip_bytes(entries : Array[(String, Bytes)]) -> Bytes {
+  let body : Array[Byte] = []
+  let central : Array[Byte] = []
+  for item in entries {
+    let (name, data) = item
+    let nb = name.to_bytes()
+    let off = body.length().to_uint()
+    let crc = crc32_bytes(data)
+    let sz = data.length().to_uint()
+    // Local file header (PK\x03\x04)
+    push_u32_le(body, 0x04034B50U)
+    push_u16_le(body, 20)
+    push_u16_le(body, 0)
+    push_u16_le(body, 0)
+    push_u16_le(body, 0)
+    push_u16_le(body, 0)
+    push_u32_le(body, crc)
+    push_u32_le(body, sz)
+    push_u32_le(body, sz)
+    push_u16_le(body, nb.length())
+    push_u16_le(body, 0)
+    push_bytes(body, nb)
+    push_bytes(body, data)
+    // Central directory header (PK\x01\x02)
+    push_u32_le(central, 0x02014B50U)
+    push_u16_le(central, 20)
+    push_u16_le(central, 20)
+    push_u16_le(central, 0)
+    push_u16_le(central, 0)
+    push_u16_le(central, 0)
+    push_u16_le(central, 0)
+    push_u32_le(central, crc)
+    push_u32_le(central, sz)
+    push_u32_le(central, sz)
+    push_u16_le(central, nb.length())
+    push_u16_le(central, 0)
+    push_u16_le(central, 0)
+    push_u16_le(central, 0)
+    push_u16_le(central, 0)
+    push_u32_le(central, 0U)
+    push_u32_le(central, off)
+    push_bytes(central, nb)
+  }
+  let cd_off = body.length().to_uint()
+  let cd_sz = central.length().to_uint()
+  for b in central { body.push(b) }
+  // End of central directory (PK\x05\x06)
+  push_u32_le(body, 0x06054B50U)
+  push_u16_le(body, 0)
+  push_u16_le(body, 0)
+  push_u16_le(body, entries.length())
+  push_u16_le(body, entries.length())
+  push_u32_le(body, cd_sz)
+  push_u32_le(body, cd_off)
+  push_u16_le(body, 0)
+  let out = Bytes::new(body.length())
+  for i in 0..<body.length() { out[i] = body[i] }
+  out
+}
+
+fn drive_op_zip(w : World, data : String, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
+  let (_, clean_rel, full) = resolve_drive_target(w, data, root, rel, anywhere, true)?
+  let name = drive_base_name(full)
+  let zip_name = name + ".zip"
+  let zip_full = drive_parent_dir(full) + "/" + zip_name
+  let zip_rel = if clean_rel.contains("/") {
+    let idx = clean_rel.length() - name.length()
+    clean_rel.slice(0, idx) + zip_name
+  } else { zip_name }
+  let files : Array[(String, Bytes)] = []
+  collect_zip_files(full, name, files)
+  let raw = build_zip_bytes(files)
+  if !station_sys::write_file_atomic(zip_full, raw) {
+    return Err(d_err(500, "io_error", "cannot write zip"))
+  }
+  Ok(base_codec::json_obj([
+    ("name", base_codec::json_str(zip_name)),
+    ("path", base_codec::json_str(zip_rel)),
+    ("size", base_codec::json_int(raw.length())),
+  ]))
+}
+
+fn drive_op_stage(w : World, data : String, root : String, rel : String, zip : Bool, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
+  let (_, _, full) = resolve_drive_target(w, data, root, rel, anywhere, true)?
+  let st = match stat_follow(full) {
+    Ok(s) => s
+    Err(-2) => return Err(d_err(404, "not_found", "not found"))
+    Err(_) => return Err(d_err(500, "io_error", "cannot stat"))
+  }
+  if st.is_dir && !zip {
+    return Err(d_err(409, "is_a_directory", "cannot stage a folder without zip"))
+  }
+  let stage_dir = data + "/uploads/staged"
+  if !fs_mkdir_p(w, stage_dir) { return Err(d_err(500, "io_error", "cannot create uploads/staged")) }
+  let base = drive_base_name(full)
+  let out_name = if zip { base + ".zip" } else { base }
+  let nonce = station_sys::random_hex(6).unwrap_or("000000")
+  let dest = stage_dir + "/" + nonce + "-" + out_name
+  let raw = if zip {
+    let files : Array[(String, Bytes)] = []
+    collect_zip_files(full, base, files)
+    build_zip_bytes(files)
+  } else {
+    match station_sys::read_file_strict(full) {
+      Ok(b) => b
+      Err(_) => return Err(d_err(500, "io_error", "cannot read file to stage"))
+    }
+  }
+  if !station_sys::write_file_atomic(dest, raw) {
+    return Err(d_err(500, "io_error", "cannot write staged file"))
+  }
+  Ok(base_codec::json_obj([
+    ("name", base_codec::json_str(out_name)),
+    ("path", base_codec::json_str(dest)),
+    ("size", base_codec::json_int(raw.length())),
+  ]))
+}

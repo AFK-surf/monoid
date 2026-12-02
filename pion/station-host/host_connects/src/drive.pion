@@ -670,3 +670,98 @@ pub fn watch_drive_dir(
   events.close()
   Ok(())
 }
+
+// Serves a Drive directory watch directly on an accepted HTTP client fd (either SSE
+// stream or single-shot long-poll) using a single Reactor watching inotify, client
+// disconnect, and the station CancelToken — zero extra threads, instant teardown.
+pub fn serve_drive_watch_fd(
+  w : World,
+  dir : String,
+  client_fd : Int,
+  is_sse : Bool,
+  token : host_runtime::CancelToken,
+  timeout_ms : Int,
+) -> Unit {
+  let ifd = hc_watch_open()
+  if ifd < 0 {
+    let body = "{\"error\":\"cannot open inotify watcher\"}"
+    let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body
+    let _ = tcp_write(w, client_fd, resp)
+    return
+  }
+  let wd = hc_watch_add(ifd, dir.as_cstr())
+  if wd < 0 {
+    tcp_close(w, ifd)
+    let body = "{\"error\":\"cannot watch directory\"}"
+    let resp = "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body
+    let _ = tcp_write(w, client_fd, resp)
+    return
+  }
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+  let reactor = match opened {
+    Ok(r) => r
+    Err(_) => { tcp_close(w, ifd); return }
+  }
+  let _ = tcp_set_nonblock(w, client_fd, true)
+  if !reactor.add(w, ifd, 1, net::EV_READ) || !reactor.add(w, client_fd, 2, net::EV_READ) {
+    reactor.close(w)
+    tcp_close(w, ifd)
+    return
+  }
+  if is_sse {
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: connected\n\n"
+    if tcp_write(w, client_fd, head) != head.length() {
+      reactor.close(w)
+      tcp_close(w, ifd)
+      return
+    }
+    while !host_runtime::cancelled(token) {
+      let batch = match reactor.wait(w, timeout_ms) { Ok(xs) => xs; Err(_) => break }
+      let mut stop_now = false
+      for ev in batch {
+        match ev {
+          Cancelled | Timeout => { stop_now = true }
+          Source(2, _) => {
+            let probe = StringBuilder()
+            let n = tcp_read_nb(w, client_fd, probe, 64)
+            if n <= 0 && n != net::IO_AGAIN { stop_now = true }
+          }
+          Source(1, _) => {
+            if hc_watch_drain(ifd) > 0 {
+              let frame = "event: changed\ndata: {\"changed\":true}\n\n"
+              if tcp_write(w, client_fd, frame) != frame.length() { stop_now = true }
+            }
+          }
+          _ => ()
+        }
+      }
+      if stop_now { break }
+    }
+  } else {
+    let mut changed = false
+    while !host_runtime::cancelled(token) {
+      let batch = match reactor.wait(w, timeout_ms) { Ok(xs) => xs; Err(_) => break }
+      let mut stop_now = false
+      for ev in batch {
+        match ev {
+          Cancelled | Timeout => { stop_now = true }
+          Source(2, _) => {
+            let probe = StringBuilder()
+            let n = tcp_read_nb(w, client_fd, probe, 64)
+            if n <= 0 && n != net::IO_AGAIN { stop_now = true }
+          }
+          Source(1, _) => {
+            if hc_watch_drain(ifd) > 0 { changed = true; stop_now = true }
+          }
+          _ => ()
+        }
+      }
+      if stop_now { break }
+    }
+    let body = if changed { "{\"changed\":true}" } else { "{\"changed\":false}" }
+    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body
+    let _ = tcp_write(w, client_fd, resp)
+  }
+  reactor.close(w)
+  tcp_close(w, ifd)
+}

@@ -88,9 +88,13 @@ void *host_admin_http(const char *url, const char *bearer, const char *body, int
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef __linux__
@@ -336,4 +340,85 @@ int host_fd_pump(int upstream_fd, int client_fd, int cancel_fd) {
       if (host_fd_write_cancellable(client_fd, buf, (int)n, cancel_fd, 5000) < 0) return 0;
     }
   }
+}
+
+int host_utimes_ms(const char *path, int64_t ms) {
+  struct timespec ts[2];
+  ts[0].tv_sec = (time_t)(ms / 1000);
+  ts[0].tv_nsec = (long)((ms % 1000) * 1000000);
+  ts[1] = ts[0];
+  if (utimensat(AT_FDCWD, path, ts, 0) != 0) return -errno;
+  return 0;
+}
+
+int host_fd_shutdown_write(int fd) {
+  return shutdown(fd, SHUT_WR) == 0 ? 0 : -errno;
+}
+
+int host_unix_connect_err(const char *path) {
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0) return -errno;
+  struct sockaddr_un addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sun_family = AF_UNIX;
+  size_t len = strlen(path);
+  if (len >= sizeof(addr.sun_path)) { close(fd); return -EINVAL; }
+  memcpy(addr.sun_path, path, len + 1);
+  int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+  int err = rc == 0 ? 0 : -errno;
+  close(fd);
+  return err;
+}
+
+// Non-blocking, cancel-aware TCP connect to any host:port.
+// Returns >=0 connected non-blocking fd, -2 if cancelled, -1 on failure/timeout.
+int host_tcp_connect_host(const char *host, int port, int cancel_fd, int timeout_ms) {
+  if (!host || !*host || port <= 0 || port > 65535) return -1;
+  struct addrinfo hints, *res = NULL;
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  char port_s[16];
+  snprintf(port_s, sizeof(port_s), "%d", port);
+  if (getaddrinfo(host, port_s, &hints, &res) != 0 || !res) return -1;
+  int fd = -1;
+  for (struct addrinfo *p = res; p; p = p->ai_next) {
+    fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+    if (fd < 0) continue;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    host_fd_set_nonblocking(fd);
+    int rc = connect(fd, p->ai_addr, p->ai_addrlen);
+    if (rc == 0) { freeaddrinfo(res); return fd; }
+    if (errno != EINPROGRESS) { close(fd); fd = -1; continue; }
+    int64_t deadline = host_mono_ms() + (timeout_ms > 0 ? (int64_t)timeout_ms : 5000);
+    int connected = 0;
+    for (;;) {
+      int rem = (int)(deadline - host_mono_ms());
+      if (rem <= 0) break;
+      struct pollfd pfs[2];
+      pfs[0].fd = fd; pfs[0].events = POLLOUT; pfs[0].revents = 0;
+      int nfds = 1;
+      if (cancel_fd >= 0) { pfs[1].fd = cancel_fd; pfs[1].events = POLLIN; pfs[1].revents = 0; nfds = 2; }
+      int pr = poll(pfs, (nfds_t)nfds, rem);
+      if (pr < 0) { if (errno == EINTR) continue; break; }
+      if (pr == 0) break;
+      if (nfds == 2 && (pfs[1].revents & (POLLIN | POLLHUP | POLLERR))) {
+        close(fd); freeaddrinfo(res); return -2;
+      }
+      if (pfs[0].revents & (POLLOUT | POLLERR | POLLHUP)) {
+        int err = 0; socklen_t len = sizeof(err);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) connected = 1;
+        break;
+      }
+    }
+    if (connected) { freeaddrinfo(res); return fd; }
+    close(fd); fd = -1;
+  }
+  freeaddrinfo(res);
+  return -1;
+}
+
+int host_kill_pgid(int pgid, int sig) {
+  if (pgid <= 1) return -1;
+  return kill(-pgid, sig) == 0 ? 0 : -errno;
 }

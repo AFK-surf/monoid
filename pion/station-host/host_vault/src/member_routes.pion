@@ -56,6 +56,46 @@ fn VaultDoor::route(self : VaultDoor, w : World, db : sql_db::Db, m : Member, me
   let home = match station_cloud_home(w, self.data) { Some(h) => h; None => "" }
   match (method, rest) {
     ("GET", "/requests") => return self.requests(w, db, m)
+    ("GET", "/plain") => {
+      if !plain_library(w, self.data, m.workspace) {
+        return said(409, "vault_locked", "workspace is in security mode")
+      }
+      let items = plain_items_for_owner(db, m.workspace, m.email)
+      return (200, base_codec::json_stringify(base_codec::json_obj([("items", base_codec::json_arr(items))])))
+    }
+    ("POST", "/plain/saves") => {
+      let rid = field(body, "request").trim()
+      let extra = base_codec::json_get(body, "fields").unwrap_or(base_codec::json_obj([]))
+      let res = approve_plain_save(db, m.workspace, home, m.email, rid, extra, now_ms / 1000L, fn() -> Bool { plain_library(w, self.data, m.workspace) })
+      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said(409, "vault_refused", grant_error(e)) }
+    }
+    ("POST", "/plain/described") => {
+      let rid = field(body, "request").trim()
+      let res = approve_plain_describe(db, m.workspace, home, m.email, rid, now_ms / 1000L, fn() -> Bool { plain_library(w, self.data, m.workspace) })
+      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said(409, "vault_refused", grant_error(e)) }
+    }
+    ("POST", "/plain/removed") => {
+      let rid = field(body, "request").trim()
+      let res = approve_plain_delete(db, m.workspace, home, m.email, rid, now_ms / 1000L, fn() -> Bool { plain_library(w, self.data, m.workspace) })
+      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said(409, "vault_refused", grant_error(e)) }
+    }
+    ("POST", "/plain/grants") => {
+      let rid = field(body, "request").trim()
+      let grant_scope = match field(body, "scope") { "" => "once"; s => s }
+      let d = match grant_scope {
+        "once" => Decision::Once
+        "hour" => Decision::Fixed("hour", 3600)
+        "chat" => Decision::Fixed("chat", 86400)
+        _ => Decision::Once
+      }
+      let res = decide_plain(db, m.workspace, home, m.email, rid, d, now_ms / 1000L, fn() -> Bool { plain_library(w, self.data, m.workspace) })
+      return match res { Ok(_) => (200, "{\"ok\":true}"); Err(e) => said(409, "vault_refused", grant_error(e)) }
+    }
+    ("POST", "/plain/denials") => {
+      let rid = field(body, "request").trim()
+      let res = deny_plain_any(db, m.workspace, home, m.email, rid)
+      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said(409, "vault_refused", grant_error(e)) }
+    }
     ("POST", "/grants") | ("POST", "/denials") => {
       let lock = match workspace_lock(w, self.data, self.station, m.workspace) {
         Some(l) => station_vault::lock_view_of(l)
@@ -127,7 +167,7 @@ fn VaultDoor::requests(self : VaultDoor, w : World, db : sql_db::Db, m : Member)
 fn decides(r : base_codec::Json, m : Member, members : Map[String, Bool], db : sql_db::Db) -> Bool {
   let v = field(r, "vault")
   let said = fn(k : String) -> Bool { match base_codec::json_get(r, k) { None | Some(Null) | Some(Bool(false)) => false; _ => true } }
-  if v == "plain" || said("save") || said("browse") || said("cross") {
+  if v == "plain" || said("save") || said("describe") || said("remove") || said("browse") || said("cross") {
     return field(r, "owner") != "" && jscase::lower(field(r, "owner")) == jscase::lower(m.email)
   }
   match members.get(v) {

@@ -37,12 +37,39 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
   let awake = AwakeHolder::new()
   let mut last_auto = 0L
+  let connect_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
+  let overview_dirty : Channel[Bool] = Channel::new(64)
   scope(w,fn(s : Scope) -> Unit {
     waits.start(w,s,runs)
     grants.start(w,s,runs)
     spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) })
     counter.changed("")
     match upkeep { Some(h) => spawn(s,fn() -> Unit { patrol_rooms(w,data,box,rooms,h.limits,stop) }); None => () }
+    spawn(s, fn() -> Unit { run_catalog_and_feed_watcher(w, data, overview_dirty, stop) })
+    spawn(s, fn() -> Unit {
+      while true {
+        match connect_inbound.recv() {
+          None => break
+          Some(ev) => {
+            if box.send(Request::ConnectInbound(move ev)) { wake() }
+          }
+        }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      while true {
+        match overview_dirty.recv() {
+          None => break
+          Some(_) => {
+            if box.send(Request::PublishOverview) { wake() }
+          }
+        }
+      }
+    })
+    match connects {
+      Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop)
+      None => ()
+    }
     while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
       engine.tr.drain()
       remoting.fire(remote_now())
@@ -88,7 +115,19 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(Serving) => {
             remoting.start()
             expire_archived_workspaces(w, db, jobs, owner, data, clock_now_ms(w))
+            publish_overview(w, db, data, connects, owner, admin, events)
             match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+          }
+          Some(ConnectInbound(ev)) => {
+            if handle_connect_inbound(w, db, data, ev) {
+              match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+            }
+          }
+          Some(PostProgress(key, is_prog)) => {
+            match owner.active.get(key) { Some(run) => run.progress_post = is_prog; None => () }
+          }
+          Some(PublishOverview) => {
+            publish_overview(w, db, data, connects, owner, admin, events)
           }
           Some(Http(command,done)) => {
             owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
@@ -177,7 +216,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               ListChats => admin_list_chats(w,db,jobs)
               PutArchiving(body) => admin_put_archiving(w,data,body)
               PutDecisionPolicy(ws, body) => admin_put_decision_policy(w,db,data,ws,body)
-              GetOverview(ws) => admin_get_overview(w,db,data,ws)
+              GetOverview(ws) => admin_get_overview_full(w,db,data,ws,connects,owner)
+              PutConnect(cid, body) => admin_put_connect(w,db,data,cid,body,connects,owner,admin,events)
+              ListPresets => admin_list_presets(w,data)
+              CreatePreset(body) => admin_create_preset(w,data,body)
+              UpdatePreset(pid, body) => admin_update_preset(w,data,pid,body)
+              DeletePreset(pid) => admin_delete_preset(w,data,pid)
+              GetUsage => admin_get_usage(w,db,data)
+              GetSessionDetail(skey) => admin_get_session_detail(w,db,data,skey)
+              GetMove(to_peer) => admin_get_move(w,db,data,to_peer)
               DeleteSession(key) => match delete_session(w,db,jobs,owner,key) {
                 Ok(outcome) => reply(200,base_codec::json_stringify(base_codec::json_obj([("ok",base_codec::json_bool(true)),("workspace",base_codec::json_str(outcome))])))
                 Err(e) => reply(if e.starts_with("unknown session") { 404 } else { 409 },base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
@@ -256,6 +303,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     grants.stop()
     for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].stop) }
     host_runtime::cancel(stop)
+    connect_inbound.close()
+    overview_dirty.close()
     counter.wake.close()
     counter.done.close()
     awake.release(w)

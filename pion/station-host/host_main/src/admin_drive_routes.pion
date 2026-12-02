@@ -1,0 +1,461 @@
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_http"
+import "host_runtime"
+import "http"
+import "json"
+import "station_common"
+import "station_sys"
+
+// Async Drive Admin API routes (all I/O offloaded to AdminPool via Handler::Later /
+// Handler::LaterText; folder watch SSE via Route::Hijack + inotify).
+
+struct DriveTransferRecord {
+  id : String
+  state : String
+  count : Int
+  done : Int
+  total : Int64
+  copied : Int64
+  error : Option[String]
+}
+
+fn transfer_record_json(r : DriveTransferRecord) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(r.id)),
+    ("state", base_codec::json_str(r.state)),
+    ("count", base_codec::json_int(r.count)),
+    ("done", base_codec::json_int(r.done)),
+    ("total", base_codec::json_int64(r.total)),
+    ("copied", base_codec::json_int64(r.copied)),
+  ]
+  match r.error {
+    Some(e) => fs.push(("error", base_codec::json_str(e)))
+    None => ()
+  }
+  base_codec::json_obj(fs)
+}
+
+struct DriveTransferState {
+  records : Mutex[Map[String, DriveTransferRecord]]
+  next_id : AtomicInt
+}
+
+fn DriveTransferState::new() -> DriveTransferState {
+  DriveTransferState::{ records: Mutex::new(Map::new()), next_id: AtomicInt::new(1) }
+}
+
+fn DriveTransferState::list_json(self : DriveTransferState) -> String {
+  let m = self.records.lock()
+  let arr : Array[base_codec::Json] = []
+  for k in m.keys() {
+    match m.get(k) {
+      Some(r) => arr.push(transfer_record_json(r))
+      None => ()
+    }
+  }
+  self.records.unlock()
+  base_codec::json_stringify(base_codec::json_obj([("transfers", base_codec::json_arr(arr))]))
+}
+
+fn DriveTransferState::set(self : DriveTransferState, r : DriveTransferRecord) -> Unit {
+  let m = self.records.lock()
+  m.set(r.id, r)
+  self.records.unlock()
+}
+
+fn pick_free_dest_name(dst_dir : String, name : String, is_dir : Bool) -> String {
+  let mut dot = -1
+  if !is_dir {
+    for i in 0..<name.length() {
+      if name.code_unit_at(i) == 46 { dot = i }
+    }
+  }
+  let (stem, ext) = if dot > 0 { (name.slice(0, dot), name.slice(dot, name.length())) } else { (name, "") }
+  let mut n = 2
+  while n < 1000 {
+    let cand = stem + " " + n.to_string() + ext
+    if stat_nofollow(dst_dir + "/" + cand).is_err() { return cand }
+    n = n + 1
+  }
+  stem + " copy" + ext
+}
+
+fn copy_file_chunked(src : String, dst : String) -> Result[Int64, String] {
+  let st = match stat_follow(src) {
+    Ok(s) => s
+    Err(_) => return Err("cannot stat source file")
+  }
+  let mut off = 0L
+  let mut first = true
+  while off < st.size || first {
+    let want = if st.size - off > 262144L { 262144L } else { st.size - off }
+    let chunk = if want <= 0L {
+      Bytes::new(0)
+    } else {
+      match station_sys::read_range_meta(src, off, want) {
+        Ok((b, _, _)) => b
+        Err(_) => return Err("read failed during copy")
+      }
+    }
+    if chunk.length() == 0 && off < st.size {
+      return Err("premature EOF during copy")
+    }
+    match station_sys::write_at(dst, off, chunk, first, None, if first { Some(chunk.length().to_int64()) } else { None }, false) {
+      Ok(_) => ()
+      Err(_) => return Err("write failed during copy")
+    }
+    off = off + chunk.length().to_int64()
+    first = false
+    if chunk.length() == 0 { break }
+  }
+  let _ = station_sys::sync_file(dst)
+  Ok(off)
+}
+
+fn copy_tree_chunked(src : String, dst : String) -> Result[(Int, Int64), String] {
+  let st = match stat_follow(src) {
+    Ok(s) => s
+    Err(_) => return Err("source missing")
+  }
+  if st.is_dir {
+    if !station_sys::mkdir_p(dst) { return Err("cannot create destination folder") }
+    let mut cnt = 1
+    let mut bytes = 0L
+    match station_sys::read_dir(src) {
+      Some(xs) => {
+        for name in xs {
+          if name.starts_with(".stillfail-up-") { continue }
+          let (c, b) = copy_tree_chunked(src + "/" + name, dst + "/" + name)?
+          cnt = cnt + c
+          bytes = bytes + b
+        }
+      }
+      None => ()
+    }
+    Ok((cnt, bytes))
+  } else {
+    let b = copy_file_chunked(src, dst)?
+    Ok((1, b))
+  }
+}
+
+fn execute_drive_transfer(
+  w : World,
+  data : String,
+  state : DriveTransferState,
+  tid : String,
+  raw : String,
+) -> Unit {
+  let fail = fn(msg : String) -> Unit {
+    state.set(DriveTransferRecord::{ id: tid, state: "failed", count: 0, done: 0, total: 0L, copied: 0L, error: Some(msg) })
+  }
+  let body = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => { fail("invalid JSON"); return } }
+  let move_files = station_common::json_bool_field(body, "move").unwrap_or(false)
+  let from_obj = base_codec::json_get(body, "from").unwrap_or(base_codec::json_null())
+  let to_obj = base_codec::json_get(body, "to").unwrap_or(base_codec::json_null())
+  let from_root = station_common::json_str_field(from_obj, "root").unwrap_or("")
+  let from_path = station_common::json_str_field(from_obj, "path").unwrap_or("")
+  let to_root = station_common::json_str_field(to_obj, "root").unwrap_or("")
+  let to_path = station_common::json_str_field(to_obj, "path").unwrap_or("")
+  let names : Array[String] = []
+  match base_codec::json_get(from_obj, "names") {
+    Some(Arr(xs)) => { for x in xs { match x { Str(s) if s != "" => names.push(s); _ => () } } }
+    _ => ()
+  }
+  let conflicts : Map[String, String] = Map::new()
+  match base_codec::json_get(body, "conflicts") {
+    Some(Obj(fs)) => { for kv in fs { match kv.1 { Str(v) => conflicts.set(kv.0, v); _ => () } } }
+    _ => ()
+  }
+  let (_, _, src_dir) = match resolve_drive_target(w, data, from_root, from_path, true, true) {
+    Ok(v) => v
+    Err(e) => { fail(e.message); return }
+  }
+  let (_, _, dst_dir) = match resolve_drive_target(w, data, to_root, to_path, true, true) {
+    Ok(v) => v
+    Err(e) => { fail(e.message); return }
+  }
+  let planned : Array[(String, String, Bool)] = []
+  for name in names {
+    if name.contains("/") || name == "." || name == ".." { fail("invalid source name"); return }
+    let src_full = src_dir + "/" + name
+    let src_st = match stat_follow(src_full) { Ok(s) => s; Err(_) => { fail("source not found: " + name); return } }
+    let src_real = station_sys::realpath(src_full).unwrap_or(src_full)
+    let dst_dir_real = station_sys::realpath(dst_dir).unwrap_or(dst_dir)
+    if drive_path_within(dst_dir_real, src_real) { fail("cannot transfer folder into itself"); return }
+    let mut target_name = name
+    let dst_cand = dst_dir + "/" + name
+    let mut remove_existing = false
+    if stat_nofollow(dst_cand).is_ok() {
+      match conflicts.get(name) {
+        Some("skip") => continue
+        Some("keep") => target_name = pick_free_dest_name(dst_dir, name, src_st.is_dir)
+        Some("replace") => remove_existing = true
+        _ => { fail("destination already exists: " + name); return }
+      }
+    }
+    planned.push((src_full, dst_dir + "/" + target_name, remove_existing))
+  }
+  let mut done = 0
+  let mut copied = 0L
+  for step in planned {
+    let (src_full, dst_full, rem) = step
+    if rem { let _ = remove_path_tree(dst_full) }
+    match copy_tree_chunked(src_full, dst_full) {
+      Ok((c, b)) => {
+        done = done + c
+        copied = copied + b
+      }
+      Err(e) => { fail(e); return }
+    }
+  }
+  if move_files {
+    for step in planned {
+      let _ = remove_path_tree(step.0)
+    }
+  }
+  state.set(DriveTransferRecord::{ id: tid, state: "done", count: done, done: done, total: copied, copied: copied, error: None })
+}
+
+fn reply_drive_err(e : DriveErr) -> host_http::Reply {
+  host_http::Reply::{ status: e.status, body: base_codec::json_stringify(drive_err_json(e)) }
+}
+
+fn execute_drive_http(
+  w : World,
+  data : String,
+  stop : host_runtime::CancelToken,
+  transfers : DriveTransferState,
+  action : String,
+  params : Map[String, String],
+  body_raw : String,
+  done : host_http::Pending,
+) -> Unit {
+  if action == "read" {
+    let root = params.get("root").unwrap_or("")
+    let rel = params.get("path").unwrap_or("")
+    let off = match params.get("offset") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L); None => 0L }
+    let len = match params.get("length") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L); None => 0L }
+    match drive_op_read(w, data, root, rel, off, len, true) {
+      Ok((bytes, total, mtime, mime)) => {
+        let hdrs = [
+          ("Content-Type", mime),
+          ("Cache-Control", "no-store"),
+          ("stillfail-total", total.to_string()),
+          ("stillfail-mtime", mtime.to_string()),
+        ]
+        let _ = done.send_raw(200, hdrs, bytes.to_string())
+      }
+      Err(e) => { let _ = done.send(reply_drive_err(e)) }
+    }
+    return
+  }
+  if action == "watch_poll" {
+    let _ = done.send(parts_err(400, "use /admin-api/drive/watch"))
+    return
+  }
+  let _ = stop
+  let rep = match action {
+    "get" => {
+      let roots = read_configured_roots(w, data)
+      parts_json_ok(base_codec::json_obj([
+        ("roots", drive_roots_json_arr(roots)),
+        ("manage", base_codec::json_bool(true)),
+        ("write", base_codec::json_bool(true)),
+        ("anywhere", base_codec::json_bool(true)),
+        ("watch", base_codec::json_bool(true)),
+        ("zip", base_codec::json_bool(true)),
+        ("transfers", base_codec::json_bool(true)),
+      ]))
+    }
+    "put_roots" => {
+      let parsed = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => return { let _ = done.send(reply_drive_err(d_err(400, "invalid_request", "invalid JSON"))) } }
+      let raw_roots = match base_codec::json_get(parsed, "roots") {
+        Some(Arr(xs)) => xs
+        _ => return { let _ = done.send(reply_drive_err(d_err(400, "invalid_request", "roots must be an array"))) }
+      }
+      let dedup : Array[String] = []
+      for x in raw_roots {
+        let p = match x { Str(s) if s.trim() != "" => s.trim(); _ => return { let _ = done.send(reply_drive_err(d_err(400, "invalid_request", "root must be a non-empty string"))) } }
+        match stat_follow(p) {
+          Ok(st) if st.is_dir => ()
+          _ => return { let _ = done.send(reply_drive_err(d_err(404, "not_found", "root folder not found: " + p))) }
+        }
+        if !dedup.contains(p) { dedup.push(p) }
+      }
+      let mut cfg_fields : Array[(String, base_codec::Json)] = []
+      match parts_read_json(w, data + "/config.json") {
+        Some(Obj(fs)) => { for kv in fs { cfg_fields.push(kv) } }
+        _ => ()
+      }
+      let rarr : Array[base_codec::Json] = []
+      for p in dedup { rarr.push(base_codec::json_str(p)) }
+      base_codec::json_obj_set(cfg_fields, "drive", base_codec::json_obj([("roots", base_codec::json_arr(rarr))]))
+      if !station_sys::write_file_atomic(data + "/config.json", (base_codec::json_stringify(base_codec::json_obj(cfg_fields)) + "\n").to_bytes()) {
+        return { let _ = done.send(reply_drive_err(d_err(500, "io_error", "cannot write config.json"))) }
+      }
+      parts_json_ok(base_codec::json_obj([("roots", drive_roots_json_arr(dedup))]))
+    }
+    "folders" => {
+      let path = params.get("path").unwrap_or("/")
+      match station_sys::read_dir(path) {
+        Some(names) => {
+          let dirs : Array[base_codec::Json] = []
+          for name in names {
+            let full = if path == "/" { "/" + name } else { path + "/" + name }
+            match stat_follow(full) {
+              Ok(st) if st.is_dir => dirs.push(base_codec::json_obj([("name", base_codec::json_str(name)), ("path", base_codec::json_str(full)), ("dir", base_codec::json_bool(true))]))
+              _ => ()
+            }
+          }
+          parts_json_ok(base_codec::json_obj([("path", base_codec::json_str(path)), ("entries", base_codec::json_arr(dirs))]))
+        }
+        None => reply_drive_err(d_err(404, "not_found", "folder not found"))
+      }
+    }
+    "list" => match drive_op_list(w, data, params.get("root").unwrap_or(""), params.get("path").unwrap_or(""), true) {
+      Ok(v) => parts_json_ok(v)
+      Err(e) => reply_drive_err(e)
+    }
+    "stat" => match drive_op_stat(w, data, params.get("root").unwrap_or(""), params.get("path").unwrap_or(""), true) {
+      Ok(v) => parts_json_ok(v)
+      Err(e) => reply_drive_err(e)
+    }
+    "upload" => {
+      let root = params.get("root").unwrap_or("")
+      let rel = params.get("path").unwrap_or("")
+      let id = params.get("id").unwrap_or("up")
+      let off = match params.get("offset") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L); None => 0L }
+      let tot = match params.get("total") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L); None => body_raw.length().to_int64() }
+      let rep_flag = params.get("replace") == Some("1") || params.get("replace") == Some("true")
+      match drive_op_upload(w, data, root, rel, id, off, tot, body_raw.to_bytes(), rep_flag, true) {
+        Ok((have, entry_opt)) => parts_json_ok(base_codec::json_obj([
+          ("have", base_codec::json_int64(have)),
+          ("entry", entry_opt.unwrap_or(base_codec::json_null())),
+        ]))
+        Err(e) => reply_drive_err(e)
+      }
+    }
+    "mkdir" => {
+      let j = parse_json_or(body_raw, base_codec::json_null())
+      match drive_op_mkdir(w, data, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), true) {
+        Ok(v) => parts_json_ok(v)
+        Err(e) => reply_drive_err(e)
+      }
+    }
+    "rename" => {
+      let j = parse_json_or(body_raw, base_codec::json_null())
+      match drive_op_rename(w, data, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "from").unwrap_or(""), station_common::json_str_field(j, "to").unwrap_or(""), true) {
+        Ok(v) => parts_json_ok(v)
+        Err(e) => reply_drive_err(e)
+      }
+    }
+    "remove" => {
+      let j = parse_json_or(body_raw, base_codec::json_null())
+      match drive_op_remove(w, data, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), true) {
+        Ok(v) => parts_json_ok(v)
+        Err(e) => reply_drive_err(e)
+      }
+    }
+    "zip" => {
+      let j = parse_json_or(body_raw, base_codec::json_null())
+      match drive_op_zip(w, data, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), true) {
+        Ok(v) => parts_json_ok(v)
+        Err(e) => reply_drive_err(e)
+      }
+    }
+    "stage" => {
+      let j = parse_json_or(body_raw, base_codec::json_null())
+      let zip = station_common::json_bool_field(j, "zip").unwrap_or(false)
+      match drive_op_stage(w, data, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), zip, true) {
+        Ok(v) => parts_json_ok(v)
+        Err(e) => reply_drive_err(e)
+      }
+    }
+    "grant" => {
+      let expires = clock_now_ms(w) + 3600000L
+      let nonce = station_sys::random_hex(16).unwrap_or("0123456789abcdef0123456789abcdef")
+      let sig = crypto::sha256_hex((body_raw + "\n" + expires.to_string() + "\n" + nonce).to_bytes())
+      parts_json_ok(base_codec::json_obj([
+        ("grant", base_codec::json_str("dg_" + sig)),
+        ("expires", base_codec::json_int64(expires)),
+      ]))
+    }
+    "transfers_post" => {
+      let tid = "tr-" + transfers.next_id.fetch_add(1).to_string()
+      let running = DriveTransferRecord::{ id: tid, state: "running", count: 0, done: 0, total: 0L, copied: 0L, error: None }
+      transfers.set(running)
+      execute_drive_transfer(w, data, transfers, tid, body_raw)
+      let cur = {
+        let m = transfers.records.lock()
+        let v = m.get(tid).unwrap_or(running)
+        transfers.records.unlock()
+        v
+      }
+      parts_json_ok(base_codec::json_obj([("transfer", transfer_record_json(cur))]))
+    }
+    _ => parts_err(404, "unknown drive action")
+  }
+  let _ = done.send(rep)
+}
+
+fn drive_params_copy(req : host_http::Request) -> ImmArray[(String, String)] {
+  let out : Array[(String, String)] = []
+  for k in req.params.keys() {
+    match req.params.get(k) { Some(v) => out.push((k, v)); None => () }
+  }
+  out.to_imm()
+}
+
+fn register_drive_routes(
+  w : World,
+  routes : host_http::Routes,
+  data : String,
+  pool : AdminPool,
+  transfers : DriveTransferState,
+  local_admin : Bool,
+) -> Unit {
+  if !local_admin { return }
+  let mount = fn(method : String, path : String, action : String) -> Unit {
+    routes.add(method, path, host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let ps = drive_params_copy(req)
+      host_http::Handler::LaterText(fn(raw : String, done : host_http::Pending) -> Unit {
+        submit_or_503(pool, AdminTask::Drive(action, ps, raw, done), done)
+      })
+    }))
+  }
+  mount("GET", "/admin-api/drive", "get")
+  mount("PUT", "/admin-api/drive/roots", "put_roots")
+  mount("GET", "/admin-api/drive/folders", "folders")
+  mount("GET", "/admin-api/drive/list", "list")
+  mount("GET", "/admin-api/drive/stat", "stat")
+  mount("GET", "/admin-api/drive/read", "read")
+  mount("PUT", "/admin-api/drive/upload", "upload")
+  mount("POST", "/admin-api/drive/mkdir", "mkdir")
+  mount("POST", "/admin-api/drive/rename", "rename")
+  mount("POST", "/admin-api/drive/remove", "remove")
+  mount("POST", "/admin-api/drive/zip", "zip")
+  mount("POST", "/admin-api/drive/stage", "stage")
+  mount("POST", "/admin-api/drive/grant", "grant")
+  mount("POST", "/admin-api/drive/transfers", "transfers_post")
+  routes.get("/admin-api/drive/transfers", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Respond(host_http::Reply::{ status: 200, body: transfers.list_json() })
+  }))
+  // Folder watch: SSE when Accept contains text/event-stream, otherwise long-poll via AdminPool.
+  routes.add("GET", "/admin-api/drive/watch", host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
+    let accept = http::ascii_lower(req.head.header("accept").unwrap_or(""))
+    let root = req.params.get("root").unwrap_or("")
+    let rel = req.params.get("path").unwrap_or("")
+    let (_, _, full) = match resolve_drive_target(w, data, root, rel, true, true) {
+      Ok(v) => v
+      Err(e) => return host_http::HijackDecision::Reject(reply_drive_err(e))
+    }
+    let is_sse = accept.contains("text/event-stream")
+    let watch_dir = full
+    host_http::HijackDecision::Accept(fn(hw : World, fd : Int, _initial : Bytes, tok : host_runtime::CancelToken) -> Unit {
+      host_connects::serve_drive_watch_fd(hw, watch_dir, fd, is_sse, tok, if is_sse { 30000 } else { 5000 })
+    })
+  }))
+}

@@ -41,11 +41,46 @@ fn format_search_mcp(query : String, raw : String) -> String {
         } else {
           for g in groups {
             let kind = field(g, "kind")
-            sb.write_string("\n[" + kind + "]\n")
+            sb.write_string("\n### " + kind + "\n")
             match base_codec::json_get(g, "hits") {
               Some(Arr(hits)) => {
                 for h in hits {
-                  sb.write_string("- " + base_codec::json_stringify(h) + "\n")
+                  if kind == "job" {
+                    let raw_jid = field(h, "job")
+                    let jid = if raw_jid != "" { raw_jid } else { field(h, "id") }
+                    let raw_jname = field(h, "title")
+                    let jname = if raw_jname != "" { raw_jname } else { field(h, "name") }
+                    let jcmd = field(h, "snippet")
+                    let mut line = "- job " + jid
+                    if jname != "" { line = line + " (" + jname + ")" }
+                    if jcmd != "" { line = line + ": " + jcmd }
+                    sb.write_string(line + "\n")
+                  } else if kind == "skill" {
+                    let raw_sname = field(h, "skill")
+                    let sname = if raw_sname != "" { raw_sname } else { let t = field(h, "title"); if t != "" { t } else { field(h, "name") } }
+                    let sdesc = field(h, "description")
+                    let ssnip = field(h, "snippet")
+                    let mut line = "- " + sname
+                    if sdesc != "" { line = line + " — " + sdesc }
+                    else if ssnip != "" { line = line + " — " + ssnip }
+                    line = line + " (read with skill_read)"
+                    sb.write_string(line + "\n")
+                  } else if kind == "chat" || kind == "message" {
+                    let title = field(h, "title")
+                    let snippet = field(h, "snippet")
+                    let text = field(h, "text")
+                    let link = field(h, "link")
+                    let chat = field(h, "chat")
+                    let mut line = "- "
+                    if title != "" { line = line + title }
+                    else if chat != "" { line = line + chat }
+                    if snippet != "" { line = line + ": " + snippet }
+                    else if text != "" { line = line + ": " + text }
+                    if link != "" { line = line + " " + link }
+                    sb.write_string(line + "\n")
+                  } else {
+                    sb.write_string("- " + base_codec::json_stringify(h) + "\n")
+                  }
                 }
               }
               _ => ()

@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -40,4 +41,16 @@ void *host_skill_file(const char *root, const char *relative, int contents, int 
     }
     close(fd);
     return data;
+}
+
+int host_disk_space(const char *path, int64_t *out_free, int64_t *out_total) {
+    if (out_free) *out_free = 0;
+    if (out_total) *out_total = 0;
+    if (!path || !path[0]) return -1;
+    struct statvfs st;
+    if (statvfs(path, &st) != 0) return -1;
+    uint64_t frsize = st.f_frsize ? (uint64_t)st.f_frsize : (uint64_t)st.f_bsize;
+    if (out_free) *out_free = (int64_t)((uint64_t)st.f_bavail * frsize);
+    if (out_total) *out_total = (int64_t)((uint64_t)st.f_blocks * frsize);
+    return 0;
 }

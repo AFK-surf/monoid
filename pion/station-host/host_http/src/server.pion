@@ -54,6 +54,7 @@ struct Server {
   port : Int
   token : host_runtime::CancelToken
   active_hijacks : AtomicInt
+  mut last_overview : Option[String]
 }
 
 fn Server::detach_client(self : Server, w : World, fd : Int) -> Unit {
@@ -97,14 +98,17 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
       match route {
         SessionEvents => {
           c.live = target.params.get("live")
-          if c.live.is_none() { reply(c,"400 Bad Request","missing live session"); return false }
         }
         _ => ()
       }
       c.answered = true
       c.streaming = true
       c.cursor = self.history.cursor(req.header("last-event-id"))
-      c.response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: connected\n\n"
+      let initial = match (c.live, self.last_overview) {
+        (None, Some(ov)) => "event: overview\ndata: " + ov + "\n\n"
+        _ => ""
+      }
+      c.response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: connected\n\n" + initial
     }
   }
   false
@@ -195,7 +199,15 @@ fn Server::answered(self : Server, w : World) -> Unit {
   while true {
     match self.answers.try_recv() {
       Ok(Some(a)) => match self.clients.get(a.client) {
-        Some(c) if c.held == a.serial => { c.held = 0L; reply(c,a.reply.status.to_string(),a.reply.body); self.update(w, a.client, c) }
+        Some(c) if c.held == a.serial => {
+          c.held = 0L
+          if a.headers.length() > 0 {
+            reply_raw(c, a.reply.status, a.headers.to_array(), a.reply.body)
+          } else {
+            reply(c, a.reply.status.to_string(), a.reply.body)
+          }
+          self.update(w, a.client, c)
+        }
         _ => ()
       }
       _ => break
@@ -226,6 +238,7 @@ fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox 
         Source(Inbox, _) => match inbox.receive() {
           None => return Ok(())
           Some(p) => {
+            if p.name == "overview" { self.last_overview = Some(p.data) }
             match self.history.publish(p.name, p.data) {
               Err(_) => continue
               Ok(_) => ()
@@ -280,7 +293,7 @@ pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::Can
   let answers = match opened_answers { Ok(b) => b; Err(e) => { reactor.close(w); let _ = ready.send(false); return Err(e) } }
   let mut result : Result[Unit, String] = Ok(())
   scope(w, fn(workers : Scope) -> Unit {
-    let s = Server::{ reactor: reactor, answers: answers, serial: 0L, clients: Map::new(), routes: routes, history: history, port: port, token: token, active_hijacks: AtomicInt::new(0) }
+    let s = Server::{ reactor: reactor, answers: answers, serial: 0L, clients: Map::new(), routes: routes, history: history, port: port, token: token, active_hijacks: AtomicInt::new(0), last_overview: None }
     result = s.run(w, workers, listener, inbox, status, ready)
     for fd in s.clients.keys() { s.drop_client(w, fd) }
     answers.stop()
