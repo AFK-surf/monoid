@@ -35,8 +35,7 @@ fn finish_verified_auth_complete_k(
   }
   match sess.core.db_account_sub {
     Some(existing) => if existing != new_stored.sub {
-      emit_call_err(id, "account_sub_mismatch", "account_sub_mismatch: expected " + existing + ", got " + new_stored.sub)
-      done()
+      add_signed_in_account_k(sess, id, existing, req_origin, new_stored, session_id, return_to, done)
       return
     }
     None => ()
@@ -213,6 +212,56 @@ fn finish_verified_auth_complete_k(
         Ok(())
       }),
     )
+  })
+}
+
+/// Another account signed in while `mounted` is (`accounts.ts` `#signedIn`: kept beside the accounts signed in here,
+/// none of them signed out): one account's database is mounted here at a time, so the one mounted is torn down whole
+/// first, as `account.switch` does (`account_switch.pion`), and the new one signed in and mounted in its place, first
+/// in `<dir>/accounts`. Where that sign-in fails and nothing else moved the session on meanwhile (`login_gen`), the
+/// account that was mounted is mounted again, so a failed second sign-in never leaves the person signed out.
+fn add_signed_in_account_k(
+  sess : RuntimeSession,
+  id : Int64,
+  mounted : String,
+  req_origin : String,
+  new_stored : views::StoredAccount,
+  session_id : String,
+  return_to : String,
+  done : () -> Unit,
+) -> Unit {
+  let mut was : Option[AccountInfo] = None
+  for i in 0..<sess.accounts.length() {
+    if sess.accounts[i].sub == mounted {
+      was = Some(sess.accounts[i])
+    }
+  }
+  // (whether live sync is wanted stays the person's; the stations linked stay the old account's: let go)
+  let live = sess.desired_live_sync
+  runtime_switch_to_unauth_memory_db(sess, clear_desired_stations=true)
+  sess.desired_live_sync = live
+  let torn_gen = sess.login_gen
+  finish_verified_auth_complete_k(sess, id, torn_gen, req_origin, new_stored, session_id, return_to, fn() -> Unit {
+    if sess.stopped || sess.login_gen != torn_gen || sess.core.db_account_sub.is_some() {
+      emit_account_mount_refresh(sess)
+      done()
+      return
+    }
+    match was {
+      Some(a) =>
+      switch_mounted_account_k(sess, a, fn(r : Result[Unit, (String, String)]) -> Unit {
+        match r {
+          Ok(_) => ()
+          Err((code, msg)) => log_runtime_warn("auth.complete: " + a.sub + " not mounted again (" + code + "): " + msg)
+        }
+        emit_account_mount_refresh(sess)
+        done()
+      })
+      None => {
+        emit_account_mount_refresh(sess)
+        done()
+      }
+    }
   })
 }
 

@@ -62,6 +62,9 @@ pub struct PendingChatOp {
   pub mut made : Option[(String, Int)]
   pub mut failed : Option[String]
   pub mut making : Bool
+  // What was sent to it before its station made it (`views/local.ts` `Pending.queue`), oldest first: each goes to the
+  // chat's outbox, in order, once it is made (`pendingMade`).
+  pub mut queue : Array[base_codec::Json]
 }
 
 pub struct ChangingOverlay {

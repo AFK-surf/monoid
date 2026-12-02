@@ -157,6 +157,15 @@ pub fn project_prefs(
     Some(b) => store::bars_of(b)
     None => store::bars_of(base_codec::json_obj([]))
   }
+  // (whole, as text is set: what is not kept takes its default, `typographyOf`)
+  let typography_kept = match prefs_m.get("typography") {
+    Some(t) => t
+    None => base_codec::json_null()
+  }
+  let fonts_kept = match prefs_m.get("fonts") {
+    Some(f) => f
+    None => base_codec::json_obj([])
+  }
   let badge_kinds_norm = match prefs_m.get("badgeKinds") {
     Some(bk) => store::badge_kinds_of(prefs_m, bk)
     None => store::badge_kinds_of(prefs_m, base_codec::json_obj([]))
@@ -171,6 +180,8 @@ pub fn project_prefs(
     ("boardShowEmpty", base_codec::json_obj([])),
     ("boardDrafts", base_codec::json_obj([])),
     ("listFilter", base_codec::json_obj([])),
+    ("listGroups", base_codec::json_obj([])),
+    ("groupCollapsed", base_codec::json_obj([])),
     ("appearance", base_codec::json_str(appearance_val)),
     ("rowPicture", base_codec::json_str("auto")),
     ("absoluteTime", base_codec::json_bool(false)),
@@ -202,6 +213,7 @@ pub fn project_prefs(
     ("bars", bars_norm),
     ("barsBy", base_codec::json_obj([])),
     ("fonts", base_codec::json_obj([])),
+    ("typography", store::typography_of(typography_kept, fonts_kept)),
     (
       "faces",
       base_codec::json_obj([
@@ -239,7 +251,7 @@ pub fn project_prefs(
   let pkeys = prefs_m.keys()
   for i in 0..<pkeys.length() {
     let k = pkeys[i]
-    if k == "workspace" || k == "reader" || k == "bars" || k == "badgeKinds" || k == "lang" || k == "device" {
+    if k == "workspace" || k == "reader" || k == "bars" || k == "badgeKinds" || k == "lang" || k == "device" || k == "typography" {
       continue
     }
     match prefs_m.get(k) {
