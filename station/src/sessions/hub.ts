@@ -1165,6 +1165,7 @@ export class Hub {
   /// is taken it can fail (the queues did not settle within `limitMs`) and turns are released again; after, this hub
   /// does nothing more.
   async handOver(limitMs = 30_000): Promise<Handover> {
+    const deadline = this.now() + limitMs;
     this.hold("drain");
     // (what its drivers let go is the next station's)
     this.holdsRunners = false;
@@ -1180,7 +1181,7 @@ export class Hub {
     if (frozen.length > 0) {
       try {
         await Promise.all(frozen.map((d) => d.freeze!()));
-        await this.settled(limitMs);
+        await this.settled(Math.max(1, deadline - this.now()));
       } catch (error) {
         for (const d of frozen) d.thaw?.();
         this.release("drain");
@@ -1237,6 +1238,7 @@ export class Hub {
   /// Resolves once no actor has a task queued or running: each queue is run out, and again while new tasks came
   /// meanwhile (a runtime's events). Fails after `limitMs`.
   private async settled(limitMs: number) {
+    if ([...this.actors.values()].every((a) => a.settled())) return;
     const runOut = async () => {
       for (;;) {
         await Promise.all([...this.actors.values()].map((a) => a.flushed()));

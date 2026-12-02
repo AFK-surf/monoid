@@ -20,6 +20,7 @@ import {
 export const HANDSHAKE_TIMEOUT_MS = 30_000;
 export const CALL_TIMEOUT_MS = 15 * 60_000;
 const STDIO_GRACE_MS = 3_000;
+const HTTP_CLOSE_TIMEOUT_MS = 2_000;
 const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 const MAX_STDERR_BYTES = 4 * 1024;
 const MCP_PROTOCOL_VERSION = "2025-06-18";
@@ -453,7 +454,7 @@ export class RemoteMcpClient implements McpClient {
     this.ssePending.clear();
     if (this.cfg.type === "http" && this.sessionId) {
       const headers: Record<string, string> = { ...(this.cfg.headers ?? {}), "mcp-session-id": this.sessionId };
-      await this.fetchImpl(this.cfg.url, { method: "DELETE", headers }).catch(() => {});
+      await this.fetchImpl(this.cfg.url, { method: "DELETE", headers, signal: AbortSignal.timeout(HTTP_CLOSE_TIMEOUT_MS) }).catch(() => {});
     }
   }
 
