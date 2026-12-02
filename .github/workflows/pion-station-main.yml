@@ -303,32 +303,8 @@ jobs:
           export PATH="$(dirname "$compiler"):$PATH"
           set -euo pipefail
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-linux-x64"
-          host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
-          pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" & p_up=$!
-          pionc build pion/station-host/host_main -o "$host_bin" & p_host=$!
-          pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
-          node scripts/native.ts ensure launcher:linux-x64 mesh:linux-x64 pion-reader:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 & p_nat=$!
-          wait "$p_up"
-          node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin" & p_int=$!
-          wait "$p_host"
-          wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
-          wait "$p_nat" || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
-          # A station handed between the engines by the real launcher (tests/e2e/cross-engine-handover.test.ts), and a
-          # chat moved between a Node station and this host and back (cross-engine-move.test.ts), each file a process.
-          export STILLFAIL_MB_STATION_BIN="$host_bin"
-          export STILLFAIL_LAUNCHER="$(node scripts/native.ts file launcher linux-x64)"
-          export STILLFAIL_MESH_NATIVE="$(node scripts/native.ts file mesh linux-x64)"
-          export STILLFAIL_PION_READER="$(node scripts/native.ts file pion-reader linux-x64)"
-          export STILLFAIL_RUNNER="$(node scripts/native.ts file runner linux-x64)"
-          node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
-            pion/station-host/tests/e2e/cross-engine-handover.test.ts pion/station-host/tests/e2e/cross-engine-move.test.ts \
-            > "$RUNNER_TEMP/engines.tap" 2>&1 & p_eng=$!
-          rc=0
-          wait "$p_int" || rc=1
-          wait "$p_eng" || { cat "$RUNNER_TEMP/engines.tap"; rc=1; }
-          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          grep -Fx '# pass 5' "$RUNNER_TEMP/engines.tap"
-          grep -Fx '# skipped 0' "$RUNNER_TEMP/engines.tap"
+          pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin"
+          node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -338,6 +314,101 @@ jobs:
         run: |
           elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host-upkeep took ${elapsed}s"; fi
+
+  # A station handed between the engines by the real launcher (tests/e2e/cross-engine-handover.test.ts) and a chat moved
+  # between a Node station and this host and back (cross-engine-move.test.ts): a job of their own, its setting up done
+  # side by side in one step (the host's headers, Node's packages, the natives), the cases in three processes.
+  station-host-engines:
+    needs: [wait-shell]
+    if: ${{ !cancelled() && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with: { slot: station-host-engines }
+      - name: Restore pinned host compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+      - name: Acquire shell-station:linux-x64 (wait for same-SHA pipeline natives when missing)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/acquire-shell-station.sh linux-x64 70
+      - name: Build the host and hand stations between the engines
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          (
+            missing=""
+            for pkg in libcurl4-openssl-dev libsqlite3-dev libssl-dev; do dpkg -s "$pkg" >/dev/null 2>&1 || missing="$missing $pkg"; done
+            if [ -n "$missing" ]; then
+              if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+                apt_parts="$(mktemp -d)"
+                ln -s /etc/apt/sources.list.d/ubuntu.sources "$apt_parts/ubuntu.sources"
+                sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts="$apt_parts" \
+                  -o APT::Get::List-Cleanup=0 -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
+              else
+                sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
+              fi
+              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends $missing
+            fi
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 & p_apt=$!
+          pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
+          node scripts/native.ts ensure shell-station:linux-x64 launcher:linux-x64 mesh:linux-x64 pion-reader:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 & p_nat=$!
+          export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
+          python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
+          compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
+          if [ -n "$PION_TOKEN" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
+            export GIT_CONFIG_VALUE_0
+          fi
+          export PATH="$(dirname "$compiler"):$PATH"
+          wait "$p_apt" || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
+          wait "$p_nat" || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
+          host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
+          pionc build pion/station-host/host_main -o "$host_bin"
+          wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
+          export STILLFAIL_MB_STATION_BIN="$host_bin"
+          export STILLFAIL_LAUNCHER="$(node scripts/native.ts file launcher linux-x64)"
+          export STILLFAIL_MESH_NATIVE="$(node scripts/native.ts file mesh linux-x64)"
+          export STILLFAIL_PION_READER="$(node scripts/native.ts file pion-reader linux-x64)"
+          export STILLFAIL_RUNNER="$(node scripts/native.ts file runner linux-x64)"
+          engines() { node --import ./station/test/setup-env.mjs --test --test-reporter=tap "$@"; }
+          engines --test-name-pattern='Node → Pion|a mesh bind' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/hops.tap" 2>&1 & p_hops=$!
+          engines --test-skip-pattern='Node → Pion|a mesh bind' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/retired.tap" 2>&1 & p_ret=$!
+          engines pion/station-host/tests/e2e/cross-engine-move.test.ts > "$RUNNER_TEMP/moves.tap" 2>&1 & p_mov=$!
+          rc=0
+          wait "$p_hops" || { cat "$RUNNER_TEMP/hops.tap"; rc=1; }
+          wait "$p_ret" || { cat "$RUNNER_TEMP/retired.tap"; rc=1; }
+          wait "$p_mov" || { cat "$RUNNER_TEMP/moves.tap"; rc=1; }
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          grep -Fx '# pass 2' "$RUNNER_TEMP/hops.tap"
+          grep -Fx '# pass 2' "$RUNNER_TEMP/retired.tap"
+          grep -Fx '# pass 1' "$RUNNER_TEMP/moves.tap"
+          for f in hops retired moves; do grep -Fx '# fail 0' "$RUNNER_TEMP/$f.tap"; done
+      - if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: station-host-engines, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
+          if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host-engines took ${elapsed}s"; fi
 
   pion-main-unit:
     runs-on: ubuntu-24.04

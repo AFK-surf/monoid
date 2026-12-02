@@ -90,5 +90,5 @@ reader or a `replica-export` protocol stub, as `pion-station-main.yml`'s
 `tests/e2e/` holds the multi-station black-box suites restored from the deleted `station/test/mb-*` files with their
 assertions unchanged; `pion-station-main.yml`'s `station-host` job runs the cases the host passes, skipping by name
 those it does not do yet. The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
-Node and this host, a chat moved between a Node station and this host) run in its `station-host-upkeep` job; Node's
+Node and this host, a chat moved between a Node station and this host) run in its `station-host-engines` job; Node's
 reader is given in the release's `main.js`, never as STILLFAIL_PION_READER, which the launcher takes for a front's.
