@@ -16,7 +16,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "boardViews" ||
   f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "appearance" ||
   f == "accent" || f == "windowZoom" || f == "terminalZoom" || f == "motion" ||
-  f == "glassFrost" || f == "haptics" || f == "dht" || f == "appUpdate" ||
+  f == "glassFrost" || f == "haptics" || f == "dht" || f == "otherWorkspaces" || f == "appUpdate" ||
   f == "rowPicture" || f == "absoluteTime" || f == "language" || f == "keys" ||
   f == "workspace" || f == "lastChat" || f == "chatTabs" || f == "dropFiles" ||
   f == "dropAs" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
@@ -717,6 +717,11 @@ pub fn apply_prefs_patch(
   match prefs.get("dht") {
     Some(base_codec::Json::Str("off")) => ()
     Some(_) => return Err("invalid:dht")
+    None => ()
+  }
+  match prefs.get("otherWorkspaces") {
+    Some(base_codec::Json::Str("off")) => ()
+    Some(_) => return Err("invalid:otherWorkspaces")
     None => ()
   }
   match prefs.get("appUpdate") {

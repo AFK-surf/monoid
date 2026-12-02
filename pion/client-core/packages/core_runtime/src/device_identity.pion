@@ -583,31 +583,39 @@ pub fn DeviceIdentity::sign(self : DeviceIdentity, bytes : Bytes) -> Option[Byte
 
 // ── the runtime's own stores ──
 
+// (a shell call waits on its answer, which only a task may: each is a fiber of its own, as these are reached from
+// `secure.*` answers drained outside any task and from the session's start; the runtime's waker runs it)
 fn storage_get_k(sh : shell::Shell, key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit {
-  sh.call_k("storage.get", base_codec::json_obj([("key", base_codec::json_str(key))]), fn(ex : effect::Exit[shell::Answer]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(ans) =>
-      match base_codec::json_get(ans.json, "none") {
-        Some(base_codec::Json::Bool(true)) => k(Ok(None))
-        _ =>
-        match ans.bytes {
-          Some(b) => k(Ok(Some(b)))
-          None => k(Err("storage.get: neither bytes nor none"))
+  let _ = sh.rt.fork_quiet_named("device-identity:storage.get", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.call_k("storage.get", base_codec::json_obj([("key", base_codec::json_str(key))]), fn(ex : effect::Exit[shell::Answer]) -> Unit {
+      fk(effect::Exit::Succeeded(()))
+      match ex {
+        effect::Exit::Succeeded(ans) =>
+        match base_codec::json_get(ans.json, "none") {
+          Some(base_codec::Json::Bool(true)) => k(Ok(None))
+          _ =>
+          match ans.bytes {
+            Some(b) => k(Ok(Some(b)))
+            None => k(Err("storage.get: neither bytes nor none"))
+          }
         }
+        effect::Exit::Failed(e) => k(Err("storage.get: " + effect_err_msg(e)))
+        effect::Exit::Interrupted => k(Err("storage.get: interrupted"))
       }
-      effect::Exit::Failed(e) => k(Err("storage.get: " + effect_err_msg(e)))
-      effect::Exit::Interrupted => k(Err("storage.get: interrupted"))
-    }
+    })
   })
 }
 
 fn storage_delete_k(sh : shell::Shell, key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
-  sh.call_k("storage.delete", base_codec::json_obj([("key", base_codec::json_str(key))]), fn(ex : effect::Exit[shell::Answer]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(_) => k(Ok(()))
-      effect::Exit::Failed(e) => k(Err("storage.delete: " + effect_err_msg(e)))
-      effect::Exit::Interrupted => k(Err("storage.delete: interrupted"))
-    }
+  let _ = sh.rt.fork_quiet_named("device-identity:storage.delete", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.call_k("storage.delete", base_codec::json_obj([("key", base_codec::json_str(key))]), fn(ex : effect::Exit[shell::Answer]) -> Unit {
+      fk(effect::Exit::Succeeded(()))
+      match ex {
+        effect::Exit::Succeeded(_) => k(Ok(()))
+        effect::Exit::Failed(e) => k(Err("storage.delete: " + effect_err_msg(e)))
+        effect::Exit::Interrupted => k(Err("storage.delete: interrupted"))
+      }
+    })
   })
 }
 

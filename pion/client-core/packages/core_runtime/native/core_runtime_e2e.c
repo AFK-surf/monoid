@@ -279,7 +279,8 @@ int main(int argc, char **argv) {
         mb_core_stop();
         return ok_locked ? 0 : 5;
     }
-    // Self-exec child mode holding `<dir>/.core.lock` until SIGKILLed by parent (crash recovery test!).
+    // Self-exec child mode holding `<dir>/.core.lock` until SIGKILLed by parent (crash recovery test!): its stdin is a
+    // pipe the parent never writes, so its `read` waits until the kill.
     if (argc >= 3 && strcmp(argv[1], "--lock-hold-sigkill") == 0) {
         const char *hold_dir = argv[2];
         int64_t h = pion_core_dir_owner_lock_acquire(hold_dir, (int64_t)strlen(hold_dir));
@@ -302,9 +303,10 @@ int main(int argc, char **argv) {
     mb_core_attach_pion_runtime();
     mb_core_route_media(media_cb);
 
+    // (a directory of this run's own: one named by the second collided with another run in the same second)
     char data_dir[128];
-    snprintf(data_dir, sizeof(data_dir), "/tmp/pion_core_runtime_e2e_%ld", (long)time(NULL));
-    assert(mkdir(data_dir, 0755) == 0);
+    snprintf(data_dir, sizeof(data_dir), "/tmp/pion_core_runtime_e2e_XXXXXX");
+    assert(mkdtemp(data_dir) != NULL);
 
     // 0a. Cold boot on completely empty `data_dir` (unauthenticated):
     // verify `account.doc("me")` is null, `workspaces.list` is [], `chat.draft` returns `unauthenticated`,
@@ -1020,18 +1022,26 @@ int main(int argc, char **argv) {
     // 7d. R11 E2E: Real `SIGKILL` crash recovery — OS kernel automatically releases `<dir>/.core.lock`
     //     on sudden process death (ZERO zombie lock!), and parent starts immediately!
     {
+        // (the holder's stdin a pipe held open here until it is killed: the test's own stdin, `/dev/null` under CI or a
+        // script, ended its `read` at once, so it let go of the lock before the probe below and the probe took it)
         int ready_pipe[2];
+        int hold_pipe[2];
         assert(pipe(ready_pipe) == 0);
+        assert(pipe(hold_pipe) == 0);
         pid_t holder = fork();
         assert(holder >= 0);
         if (holder == 0) {
             close(ready_pipe[0]);
             dup2(ready_pipe[1], STDOUT_FILENO);
             close(ready_pipe[1]);
+            close(hold_pipe[1]);
+            dup2(hold_pipe[0], STDIN_FILENO);
+            close(hold_pipe[0]);
             execl(argv[0], argv[0], "--lock-hold-sigkill", data_dir, (char *)NULL);
             _exit(127);
         }
         close(ready_pipe[1]);
+        close(hold_pipe[0]);
         char locked = 0;
         assert(read(ready_pipe[0], &locked, 1) == 1 && locked == 'L');
         close(ready_pipe[0]);
@@ -1043,6 +1053,7 @@ int main(int argc, char **argv) {
         assert(kill(holder, SIGKILL) == 0);
         int kst = 0;
         assert(waitpid(holder, &kst, 0) == holder && WIFSIGNALED(kst) && WTERMSIG(kst) == SIGKILL);
+        close(hold_pipe[1]);
 
         // OS kernel released `.core.lock` immediately -> parent `mb_core_start` succeeds at 0ms!
         atomic_store(&g_ctx.stopped, 0);
