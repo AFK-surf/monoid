@@ -46,3 +46,10 @@ test "GET /moved pages every chat shown there and none gone but not shown" {
   debug_assert(!seen.contains("n-unshown") && !seen.contains("far-chat"),"none gone and not shown, none of another workspace")
   db.close()
 }
+
+test "a chat said gone takes no letter here, from this station or another" {
+  let db = move_db()
+  debug_assert(can_accept_letter(db,"me").is_ok(),"one here takes it")
+  debug_assert(can_accept_letter(db,"home-chat").is_err(),"one said gone does not, shown there or not yet")
+  db.close()
+}

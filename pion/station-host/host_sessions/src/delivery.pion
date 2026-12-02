@@ -47,6 +47,16 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
   match result { Ok(n) => reply(200,base_codec::json_stringify(base_codec::json_obj([("n",sql_db::int64_to_json(n))]))); Err(e) => reply(if e.code == -1 { 409 } else { 500 },e.message) }
 }
 
+// Whether session `key` takes a letter here now, asked in the letter's own transaction for a letter from here and from
+// another station alike: not one said gone (`handed_over`), shown where it went or not yet, whose letter would stay
+// behind.
+fn can_accept_letter(t : sql_db::Db, key : String) -> Result[Unit,sql_db::SqlError] {
+  match t.first("SELECT 1 FROM handed_over WHERE session=?1",[base_codec::json_str(key)])? {
+    Some(_) => Err(reject("that chat is moving to another station or went there: send it again in a moment, to where it is"))
+    None => Ok(())
+  }
+}
+
 fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64) -> Result[base_codec::Json,sql_db::SqlError] {
   let metadata = base_codec::json_obj([("way",base_codec::json_str(way)),("title",base_codec::json_str(title)),("link",base_codec::json_null())])
   let count = match db.first("SELECT COALESCE(MAX(n),0)+1 next FROM letters WHERE thread=?",[thread])? { Some(r) => row_id(r,"next")?; None => 1L }
@@ -70,8 +80,7 @@ fn send_letter(w : World, db : sql_db::Db, sender : String, request : Letter) ->
     let tid = sql_db::row_val(row,"id")
     let targets = recipients(t,tid,Some(sql_db::row_val(row,"ws")))?
     for key in targets { if key == sender { return Err(reject("use chat_post for your own conversation")) } }
-    // (a chat said gone and not shown where it went yet takes no letter here: it would stay behind)
-    for key in targets { match t.first("SELECT 1 FROM handed_over WHERE session=?1",[base_codec::json_str(key)])? { Some(_) => return Err(reject("that chat is moving to another station: send it again in a moment")); None => () } }
+    for key in targets { can_accept_letter(t,key)? }
     let now = clock_now_ms(w)
     let title = text_column(row,"sender_title")
     let n = append_letter(t,tid,sender,"From " + title + " (" + sender + ")\n\n" + text,"in",title,now)?
@@ -106,6 +115,7 @@ fn letter_from_peer(w : World, data : String, home : String, req : host_mesh::Pe
     if text_column(row,"hidden_by") == "manual" || text_column(row,"archived_by") == "manual" { return Err(reject("that chat was archived by hand")) }
     let tid = sql_db::row_val(row,"id")
     let targets = recipients(t,tid,None)?
+    for key in targets { can_accept_letter(t,key)? }
     let n = append_letter(t,tid,req.peer + "/" + from,"From " + title + " (" + from + ")\n\n" + text,"in",title,clock_now_ms(w))?
     for key in targets { let _ = t.run("INSERT INTO letter_deliveries(thread,n,session) VALUES(?1,?2,?3)",[tid,n,base_codec::json_str(key)])? }
     Ok(base_codec::json_obj([("thread",base_codec::json_str(text_column(row,"title"))),("title",base_codec::json_str(text_column(row,"title")))]))

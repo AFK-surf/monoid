@@ -80,6 +80,28 @@ fn keys_live(data : String, home : String, ws : String, keys : Array[String]) ->
   r
 }
 
+// A hand-over's step here, each one's next as `answer_from` takes them: coming (shown, or dropped), shown (done), done
+// and dropped (ends).
+enum InStep { Coming, Shown, Done, Dropped }
+
+struct InMeta {
+  origin : String
+  ws : String
+  keys : Array[String]
+  step : InStep
+  raw : base_codec::Json
+}
+
+// A record of the shape this station writes, or why not: never one taken for none or for another's.
+fn parse_in_meta(raw : base_codec::Json) -> Result[InMeta,String] {
+  let origin = jstr(raw,"origin")
+  let ws = jstr(raw,"ws")
+  let keys = strs(jget(raw,"keys"))
+  let step = match jstr(raw,"step") { "coming" => Coming; "shown" => Shown; "done" => Done; "dropped" => Dropped; s => return Err("a hand-over kept here in an unknown step: " + s) }
+  if origin == "" || ws == "" || keys.length() == 0 { return Err("a hand-over kept here without its station, workspace or chats") }
+  Ok(InMeta::{origin:origin,ws:ws,keys:keys,step:step,raw:raw})
+}
+
 // Whether `m` was begun by the station and in the workspace asking now.
 fn same_asker(m : base_codec::Json, req : HandoverAsk) -> Bool { jstr(m,"origin") == req.peer && jstr(m,"ws") == req.workspace }
 
@@ -225,29 +247,43 @@ pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : Strin
   if req.workspace == "" || jstr(request,"workspace") != req.workspace || jstr(request,"origin") != req.peer { return Err(why_in(self.lang,"notStationOfWs",[])) }
   if !valid_handover_id(id) { return Err(why_in(self.lang,"badRequest",[("detail","not a hand-over")])) }
   if method == "handover.begin" { return self.begin(w,req,request,id) }
-  let meta = meta_of(w,self.data,id)?
+  // (its record read whole, or an error: a record of the wrong shape never reads as none)
+  let meta = match meta_of(w,self.data,id)? { Some(raw) => Some(parse_in_meta(raw)?); None => None }
   if method == "handover.held" {
-    // (only a record read whole says no: anything unread is an error, for the asker to ask again, never taken back on)
-    let held = match meta {
-      Some(m) => same_asker(m,req) && jstr(m,"step") != "dropped"
-      None => if keys_live(self.data,self.home,req.workspace,strs(jget(request,"keys")))? { return Err("hand-over " + id + " has no record here though its chat is in sight: ask again later") } else { false }
+    let answer = match meta {
+      Some(m) if m.origin == req.peer && m.ws == req.workspace => match m.step {
+        Coming => [("held",true),("shown",false)]
+        Shown => [("held",true),("shown",true)]
+        Done => [("held",true),("shown",true),("done",true)]
+        Dropped => [("held",false)]
+      }
+      Some(_) => [("held",false)]
+      None => if keys_live(self.data,self.home,req.workspace,strs(jget(request,"keys")))? { return Err("hand-over " + id + " has no record here though its chat is in sight: ask again later") } else { [("held",false)] }
     }
-    return Ok(base_codec::json_obj([("held",base_codec::json_bool(held))]))
+    let fields : Array[(String,base_codec::Json)] = []
+    for x in answer { let (k,v) = x; fields.push((k,base_codec::json_bool(v))) }
+    return Ok(base_codec::json_obj(fields))
   }
+  let not_begun = why_in(self.lang,"badRequest",[("detail","not begun: handover.begin first")])
   if method == "handover.drop" {
     match meta {
       None => return Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))]))
-      Some(m) => {
-        if !same_asker(m,req) { return Err(why_in(self.lang,"badRequest",[("detail","not begun: handover.begin first")])) }
-        if jstr(m,"step") == "dropped" { return Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))])) }
-        if jstr(m,"step") == "shown" { return Err(why_in(self.lang,"shownHere",[])) }
-        self.drop(w,id,m)?
-        return Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))]))
+      Some(m) if m.origin != req.peer || m.ws != req.workspace => return Err(not_begun)
+      Some(m) => match m.step {
+        Dropped => return Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))]))
+        Shown | Done => return Err(why_in(self.lang,"shownHere",[]))
+        Coming => { self.drop(w,id,m.raw)?; return Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))])) }
       }
     }
   }
-  let m = match meta { Some(m) if same_asker(m,req) => m; _ => return Err(why_in(self.lang,"badRequest",[("detail","not begun: handover.begin first")])) }
-  if jstr(m,"step") == "dropped" { return Err(why_in(self.lang,"droppedThere",[])) }
+  let im = match meta { Some(m) if m.origin == req.peer && m.ws == req.workspace => m; _ => return Err(not_begun) }
+  let m = im.raw
+  match im.step {
+    Dropped => return Err(why_in(self.lang,"droppedThere",[]))
+    // (all of it came and was let go: a show asked again is the same, nothing else is taken)
+    Done => return if method == "handover.show" { Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))])) } else { Err(why_in(self.lang,"shownAlready",[])) }
+    Coming | Shown => ()
+  }
   let r = match method {
     "handover.lacking" => self.lacking(w,id,request)
     "handover.put" => self.put(id,request,req.raw)

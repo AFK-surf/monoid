@@ -105,6 +105,36 @@ pub fn drop_scratch(data : String, id : String) -> Unit {
 
 // Where each runtime session's transcripts may be placed here (carry.ts `deriveAllowedTranscripts`): by the runtime
 // sessions the sender named for these keys and the rooms they have here, never a path the copy names alone.
+// The rooms of a hand-over's chats here and their workspaces, as this station derives them from their keys, never as
+// a copy names them: what its placing and its pruning go by alike.
+fn carry_rooms(files : builders_replica::Files, data : String, keys : Array[String]) -> (Map[String,String],Map[String,String]) {
+  let rooms : Map[String,String] = Map::new()
+  let workspaces : Map[String,String] = Map::new()
+  for k in keys { match files.session_room_dir_of(data,k) { Some(r) => { rooms.set(k,r); workspaces.set(k,files.join([r,"workspace"])) }; None => () } }
+  (rooms,workspaces)
+}
+
+// Where a hand-over's placing takes chat `key`'s paths from (carry.pion `resolve_carry_session_ctx` with projects): its
+// workspace here as it really is, a Claude project named by it. One answer for placing and pruning.
+fn placing_room(files : builders_replica::Files, workspaces : Map[String,String], key : String) -> Option[String] {
+  match workspaces.get(key) { Some(ws) => Some(files.real_of(ws)); None => None }
+}
+
+// The transcripts hand-over of `keys` may place or prune here: its runtime sessions' (as `allowed_transcripts` names
+// them), never one another chat here goes on with. One answer for placing and for pruning.
+fn authorized_transcripts(files : builders_replica::Files, data : String, keys : Array[String], runtime_sessions : base_codec::Json, workspaces : Map[String,String]) -> Result[Array[String],String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let ours = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys)))
+  let failed : Array[String] = []
+  let taken = fn(id : String) -> Bool {
+    match db.first("SELECT 1 v FROM runtime_sessions WHERE id=?1 AND session_key NOT IN (SELECT value FROM json_each(?2)) UNION ALL SELECT 1 FROM sessions WHERE runtime_session_id=?1 AND key NOT IN (SELECT value FROM json_each(?2)) LIMIT 1",[base_codec::json_str(id),ours]) { Ok(None) => false; Ok(Some(_)) => true; Err(e) => { failed.push(e.message); true } }
+  }
+  let allowed = allowed_transcripts(files,data,runtime_sessions,workspaces,taken)
+  db.close()
+  if failed.length() > 0 { return Err(failed[0]) }
+  Ok(allowed)
+}
+
 fn allowed_transcripts(files : builders_replica::Files, data : String, runtime_sessions : base_codec::Json, workspaces : Map[String,String], taken : (String) -> Bool) -> Array[String] {
   let out : Array[String] = []
   let valid = fn(s : String) -> Bool { s != "" && !s.contains("/") && !s.contains("\\") && s != "." && s != ".." }
@@ -149,11 +179,7 @@ pub fn place_carried(w : World, data : String, id : String, carry : String, keys
   with_files(data,fn(files : builders_replica::Files) -> Result[base_codec::Json,String] {
     let index_path = match files.safe_blob(in_files(data,id),carry)? { Some(p) => p; None => return Err("missing or unsafe copy index") }
     let index = match files.read(index_path)? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("missing copy index") }
-    let rooms : Map[String,String] = Map::new()
-    let workspaces : Map[String,String] = Map::new()
-    for k in keys {
-      match files.session_room_dir_of(data,k) { Some(r) => { rooms.set(k,r); workspaces.set(k,files.join([r,"workspace"])) }; None => () }
-    }
+    let (rooms,workspaces) = carry_rooms(files,data,keys)
     match jget(index,"sessions") {
       Arr(xs) => { for s in xs {
         if !keys.contains(jstr(s,"key")) { return Err("session key not authorized for this handover") }
@@ -163,14 +189,7 @@ pub fn place_carried(w : World, data : String, id : String, carry : String, keys
       _ => ()
     }
     let _ = from_data
-    // (a runtime session another chat here goes on is never this one's: its files are left as they are)
-    let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
-    let ours = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys)))
-    let taken = fn(id : String) -> Bool {
-      match db.first("SELECT 1 v FROM runtime_sessions WHERE id=?1 AND session_key NOT IN (SELECT value FROM json_each(?2)) UNION ALL SELECT 1 FROM sessions WHERE runtime_session_id=?1 AND key NOT IN (SELECT value FROM json_each(?2)) LIMIT 1",[base_codec::json_str(id),ours]) { Ok(None) => false; _ => true }
-    }
-    let allowed = allowed_transcripts(files,data,runtime_sessions,workspaces,taken)
-    db.close()
+    let allowed = authorized_transcripts(files,data,keys,runtime_sessions,workspaces)?
     let placed = builders_replica::carry_place(files,data,index_path,in_files(data,id),Some(dir + "/made.txt"),Some(dir + "/aside"),Some(dir + "/placed.txt"),true,allowed_rooms=Some(rooms),allowed_workspaces=Some(workspaces),allowed_transcripts=Some(allowed),skip_unallowed_transcripts=true)?
     Ok(jv(placed))
   })
@@ -219,12 +238,15 @@ pub fn prune_carried(w : World, data : String, id : String, carry : String, keys
     let index_path = match files.safe_blob(in_files(data,id),carry)? { Some(p) => p; None => return Err("missing or unsafe copy index") }
     let index = match files.read(index_path)? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("missing copy index") }
     let from = jstr(index,"dataDir")
+    let (_,workspaces) = carry_rooms(files,data,keys)
     let named : Map[String,Bool] = Map::new()
     match jget(index,"sessions") {
       Arr(xs) => { for s in xs {
         let list = match files.safe_blob(in_files(data,id),jstr(s,"list"))? { Some(p) => p; None => return Err("missing carry list") }
+        // (each named where its placing put it: carry's own mapping, a transcript's project as this station names it)
+        let room = placing_room(files,workspaces,jstr(s,"key"))
         files.each_line(list,fn(line : String) -> Result[Unit,String] {
-          match base_codec::json_parse(line) { Ok(f) => named.set(station_store::moved_path(jstr(f,"path"),from,data),true); Err(_) => () }
+          match base_codec::json_parse(line) { Ok(f) => named.set(files.resolve(builders_replica::carried_to(files,jstr(f,"path"),from,data,room)),true); Err(_) => () }
           Ok(())
         })?
       } }
@@ -234,9 +256,7 @@ pub fn prune_carried(w : World, data : String, id : String, carry : String, keys
     // lists them, rebuilt ones left; less what the copy names)
     let gone : Array[String] = []
     // (its own runtime sessions' files are its to prune, a database's -wal beside it too; another chat's never)
-    let workspaces : Map[String,String] = Map::new()
-    for k in keys { match files.session_room_dir_of(data,k) { Some(r) => workspaces.set(k,files.join([r,"workspace"])); None => () } }
-    let allowed = allowed_transcripts(files,data,runtime_sessions,workspaces,fn(_ : String) -> Bool { false })
+    let allowed = authorized_transcripts(files,data,keys,runtime_sessions,workspaces)?
     let scratch = dir + "/prune"
     if !fs_mkdir_p(w,scratch) { return Err("cannot write " + scratch) }
     let here = jv(builders_replica::carry_gather(files,data,data + "/stillfail.db","",false,scratch,None,Some(keys),[])?)
@@ -244,7 +264,7 @@ pub fn prune_carried(w : World, data : String, id : String, carry : String, keys
     match jget(mine,"sessions") {
       Arr(xs) => { for s in xs {
         files.each_line(jstr(s,"at"),fn(line : String) -> Result[Unit,String] {
-          match base_codec::json_parse(line) { Ok(f) => { let p = jstr(f,"path"); if p != "" && !named.contains(p) && files.carried_place(data,p) && (!files.is_transcript_path(data,p) || files.transcript_path_allowed(data,p,allowed)) { gone.push(p) } }; Err(_) => () }
+          match base_codec::json_parse(line) { Ok(f) => { let p = jstr(f,"path"); if p != "" && !named.contains(files.resolve(p)) && files.carried_place(data,p) && (!files.is_transcript_path(data,p) || files.transcript_path_allowed(data,p,allowed)) { gone.push(p) } }; Err(_) => () }
           Ok(())
         })?
       } }

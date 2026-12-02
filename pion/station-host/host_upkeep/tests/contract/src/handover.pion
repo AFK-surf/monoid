@@ -50,6 +50,8 @@ fn hand(w : World, a : String, b : String, cut : String, again : Bool) -> Result
   host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
     let method = match base_codec::json_get(req,"method") { Some(Str(m)) => m; _ => "" }
     if method == cut || (cut == "done-show" && base_codec::json_stringify(req).contains("\"done\":true")) { return Err("peer connection lost") }
+    // (taken there, only its answer lost)
+    if cut == "done-answer" && base_codec::json_stringify(req).contains("\"done\":true") { let _ = ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes); return Err("peer connection lost") }
     let text = base_codec::json_stringify(req)
     if again && method == "handover.rows" { let _ = ins.answer_from(w,"A","w1",text,bytes) }
     ins.answer_from(w,"A","w1",text,bytes)
@@ -91,7 +93,13 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     Ok(())
   }
   if case == "ok" || case == "replay" {
+    // (its runtime session's transcript, from one data directory to another: where Claude names its project there)
+    match sql_db::Db::attach(a + "/stillfail.db") { Ok(db) => { let _ = db.exec("UPDATE sessions SET runtime_session_id='rs-1' WHERE key='" + KEY + "'"); db.close() }; Err(e) => return Err(e.message) }
+    let ta = a + "/transcripts/claude/" + claude_dir(a + "/sessions/chat/c-1/workspace")
+    if !fs_mkdir_p(w,ta) { return Err("transcripts") }
+    fs_write(w,ta + "/rs-1.jsonl","{\"turn\":1}\n")?
     hand(w,a,b,"",case == "replay")?
+    debug_assert(fs_read(w,b + "/transcripts/claude/" + claude_dir(b + "/sessions/chat/c-1/workspace") + "/rs-1.jsonl").unwrap_or("") == "{\"turn\":1}\n","its transcript there byte for byte, kept by the prune")
     debug_assert(said(one(b,"SELECT ws v FROM sessions WHERE key=?1")) == "null","shown there in its home workspace")
     debug_assert(said(one(b,"SELECT COUNT(*) v FROM entries e JOIN threads t ON t.id=e.thread WHERE t.home=?1")) == "2","each entry once: " + said(one(b,"SELECT COUNT(*) v FROM entries e JOIN threads t ON t.id=e.thread WHERE t.home=?1")))
     debug_assert(fs_read(w,notes_there).unwrap_or("") == "# notes\n","its files there")
@@ -148,7 +156,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     debug_assert(ins.answer_from(w,"A","w1",begin_of("h-1"),None).is_ok(),"the same begun again is the same")
     debug_assert(ins.answer_from(w,"C","w1",begin_of("h-1").replace("\"origin\":\"A\"","\"origin\":\"C\""),None).is_err(),"another station's begin of that id")
     debug_assert(ins.answer_from(w,"A","w2",begin_of("h-1").replace("\"workspace\":\"w1\"","\"workspace\":\"w2\""),None).is_err(),"that id begun in another workspace")
-    debug_assert(said(ins.answer_from(w,"A","w1",ask_b("h-1","\"method\":\"handover.held\""),None).unwrap_or(base_codec::json_null())) == "{\"held\":true}","still the first's")
+    debug_assert(said(ins.answer_from(w,"A","w1",ask_b("h-1","\"method\":\"handover.held\""),None).unwrap_or(base_codec::json_null())) .contains("\"held\":true"),"still the first's")
     debug_assert(ins.answer_from(w,"A","w1",begin_of("h-2"),None).is_err(),"a second hand-over of a chat still coming")
     return Ok(())
   }
@@ -166,7 +174,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     fs_write(w,b + "/replica/handover/in/h-d/made.txt","not a record\n")?
     debug_assert(ins.answer_from(w,"A","w1",ask_b("h-d","\"method\":\"handover.drop\""),None).is_err(),"a drop it cannot finish is not answered done")
     debug_assert(fs_exists(w,b + "/replica/handover/in/h-d/made.txt"),"its records kept for the drop asked again")
-    debug_assert(said(ins.answer_from(w,"A","w1",ask_b("h-d","\"method\":\"handover.held\""),None).unwrap_or(base_codec::json_null())) == "{\"held\":true}","not said dropped")
+    debug_assert(said(ins.answer_from(w,"A","w1",ask_b("h-d","\"method\":\"handover.held\""),None).unwrap_or(base_codec::json_null())) .contains("\"held\":true"),"not said dropped")
     return Ok(())
   }
   if case == "settle-held" {
@@ -187,6 +195,35 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     let made = sql_db::Db::attach(b + "/stillfail.db")
     match made { Ok(db) => { let _ = db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('" + KEY + "','chat','thread','claude','cc','/x','t',1,1,'handed:w2'); INSERT INTO handed_over(session,station,ws,at) VALUES('" + KEY + "','A','w2',1)"); db.close() }; Err(e) => return Err(e.message) }
     debug_assert(ins.answer_from(w,"A","w1",begin_of("h-f"),None).is_err(),"another workspace's chat of that key")
+    return Ok(())
+  }
+  if case == "shared-runtime" {
+    // (a runtime session another chat there goes on: its files there are that chat's, never pruned by this one)
+    match sql_db::Db::attach(a + "/stillfail.db") { Ok(db) => { let _ = db.exec("UPDATE sessions SET runtime='codex', runtime_session_id='rs-9' WHERE key='" + KEY + "'"); db.close() }; Err(e) => return Err(e.message) }
+    match sql_db::Db::attach(b + "/stillfail.db") { Ok(db) => { let _ = db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id) VALUES('chat:c-other','chat','thread','codex','cc','" + b + "/sessions/chat/c-other/workspace','t2',1,1,'rs-9')"); db.close() }; Err(e) => return Err(e.message) }
+    if !fs_mkdir_p(w,b + "/transcripts/codex") { return Err("codex") }
+    fs_write(w,b + "/transcripts/codex/rs-9.jsonl","theirs\n")?
+    fs_write(w,b + "/transcripts/codex/rs-9.db-wal","theirs too\n")?
+    hand(w,a,b,"",false)?
+    debug_assert(fs_read(w,b + "/transcripts/codex/rs-9.jsonl").unwrap_or("") == "theirs\n","another chat's transcript kept")
+    debug_assert(fs_read(w,b + "/transcripts/codex/rs-9.db-wal").unwrap_or("") == "theirs too\n","and its -wal")
+    return Ok(())
+  }
+  if case == "done-lost" {
+    // (all of it taken there, the answer to its last show lost: done there stays done, never shown again)
+    match hand(w,a,b,"done-answer",false) { Ok(_) => return Err("a lost answer said done"); Err(_) => () }
+    let asked : Array[String] = []
+    let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
+    host_upkeep::settle_outs(w,a,"A","",hooks,fn(_ : String, _ : String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String]) {
+      fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { asked.push(base_codec::json_stringify(req)); ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes) }
+    })
+    debug_assert(asked.length() == 1 && asked[0].contains("handover.held"),"only asked whether it holds it: " + asked.join(" "))
+    debug_assert(fs_read(w,a + "/replica/handover/out/h-contract.json").unwrap_or("").contains("\"done\""),"done here")
+    debug_assert(fs_read(w,b + "/replica/handover/in/h-contract.json").unwrap_or("").contains("\"done\""),"done there")
+    debug_assert(ins.answer_from(w,"A","w1",ask_b("h-contract","\"method\":\"handover.drop\""),None).is_err(),"a done one is not dropped")
+    // (its record emptied: an error, never `held: false`)
+    fs_write(w,b + "/replica/handover/in/h-contract.json","{}")?
+    debug_assert(ins.answer_from(w,"A","w1",ask_b("h-contract","\"method\":\"handover.held\""),None).is_err(),"a record of no shape is an error")
     return Ok(())
   }
   if case == "letter-race" {

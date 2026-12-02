@@ -174,6 +174,8 @@ for (const [name, what] of [
   ["foreign-retired", "a retired chat of the same key is not merged into"],
   ["letter-race", "a letter that comes as a chat goes to a station taking none keeps it here, nothing of it there"],
   ["tail-late", "a hand-over's last pages still go a day on, its record let go only once its sender says all came"],
+  ["shared-runtime", "a runtime session another chat there goes on keeps its transcripts there"],
+  ["done-lost", "a hand-over done there with its answer lost stays done, is not shown again nor dropped"],
 ]) {
   test(`handover: ${what}`, async (t) => {
     const data = await sandbox(t);

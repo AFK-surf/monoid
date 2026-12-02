@@ -365,14 +365,7 @@ fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, us
   send_rows(db,o.keys,usage,letters,sent,true,ask)?
   let _ = note_out(o,"gone",sent_fields(sent,usage,letters))
   let _ = ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr([])),("done",base_codec::json_bool(true))]),None)?
-  match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    for k in o.keys {
-      let _ = t.run("UPDATE deliveries SET delivered_at=?2 WHERE session=?1 AND delivered_at IS NULL",[base_codec::json_str(k),base_codec::json_int64(clock_now_ms(w))])?
-    }
-    // (only the letters that went: one said meanwhile and not sent stays to be taken here)
-    for g in sent.given { match g { Arr(p) if p.length() == 3 => { let _ = t.run("UPDATE letter_deliveries SET delivered_at=?4 WHERE thread=?1 AND n=?2 AND session=?3 AND delivered_at IS NULL",[p[0],p[1],p[2],base_codec::json_int64(clock_now_ms(w))])? }; _ => () } }
-    Ok(())
-  }) { Err(e) => return Err(e.message); Ok(_) => () }
+  given_there(w,o,db,sent)?
   note_out(o,"done",[])
 }
 
@@ -437,7 +430,18 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
       }
       continue
     }
-    let held = match ask(base_codec::json_obj([("method",base_codec::json_str("handover.held")),("keys",station_common::json_str_arr(o.keys))])) { Ok(a) => station_common::json_bool_field(a,"held"); Err(_) => None }
+    let asked = ask(base_codec::json_obj([("method",base_codec::json_str("handover.held")),("keys",station_common::json_str_arr(o.keys))]))
+    // (all of it came there already, only its answer lost: done here too, nothing shown again)
+    match asked {
+      Ok(a) if station_common::json_bool_field(a,"done").unwrap_or(false) => {
+        let r = given_there(w,o,db,sent_of(meta))
+        db.close()
+        match r { Ok(_) => { let _ = note_out(o,"done",[]) }; Err(e) => io_eprintln(w,"handover: " + id + " not marked given: " + e) }
+        continue
+      }
+      _ => ()
+    }
+    let held = match asked { Ok(a) => station_common::json_bool_field(a,"held"); Err(_) => None }
     match held {
       Some(true) => {
         let usage = station_common::json_bool_field(meta,"usage").unwrap_or(false)
@@ -468,4 +472,16 @@ fn count_handed(db : sql_db::Db, keys : Array[String], to : String) -> Result[In
     Ok(None) => Ok(0)
     Err(e) => Err(e.message)
   }
+}
+
+// Its input given there, here marked so, the letters that went alone (handover.ts `deliveredThere`).
+fn given_there(w : World, o : HandOut, db : sql_db::Db, sent : Sent) -> Result[Unit,String] {
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    for k in o.keys {
+      let _ = t.run("UPDATE deliveries SET delivered_at=?2 WHERE session=?1 AND delivered_at IS NULL",[base_codec::json_str(k),base_codec::json_int64(clock_now_ms(w))])?
+    }
+    // (only the letters that went: one said meanwhile and not sent stays to be taken here)
+    for g in sent.given { match g { Arr(p) if p.length() == 3 => { let _ = t.run("UPDATE letter_deliveries SET delivered_at=?4 WHERE thread=?1 AND n=?2 AND session=?3 AND delivered_at IS NULL",[p[0],p[1],p[2],base_codec::json_int64(clock_now_ms(w))])? }; _ => () } }
+    Ok(())
+  }) { Err(e) => Err(e.message); Ok(_) => Ok(()) }
 }
