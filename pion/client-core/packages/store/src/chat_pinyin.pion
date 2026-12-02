@@ -1,57 +1,6 @@
 import "base_codec"
 import "sql"
 
-struct TitleReading {
-  full : String
-  initials : String
-  starts : Array[Int]
-}
-
-fn read_title(title : String) -> TitleReading {
-  let units = utf16_code_units(title)
-  let full = StringBuilder::new()
-  let initials = StringBuilder::new()
-  let starts : Array[Int] = []
-  let mut size = 0
-  let mut in_run = false
-  let mut i = 0
-  while i < units.length() {
-    let unit = units[i]
-    i += 1
-    let index = unit - 0x3400
-    let mut reading = ""
-    if index >= 0 && index < 0x6c00 {
-      if i < units.length() {
-        reading = phrase_reading(unit, units[i])
-      }
-      if reading != "" {
-        i += 1
-      } else {
-        let page = pages[index >> 8]
-        let at = (index & 255) * 2
-        reading = syllables[(page.code_unit_at(at) - 65) * 32 + page.code_unit_at(at + 1) - 65]
-      }
-    }
-    if reading == "" {
-      if in_run {
-        full.write_string(" ")
-        initials.write_string(" ")
-        size += 1
-        in_run = false
-      }
-    } else {
-      for syllable in reading.split(" ") {
-        starts.push(size)
-        initials.write_byte(syllable.code_unit_at(0) as Byte)
-        full.write_string(syllable)
-        size += syllable.length()
-      }
-      in_run = true
-    }
-  }
-  TitleReading::{ full: full.to_string(), initials: initials.to_string(), starts }
-}
-
 fn roman_mention(word : String) -> String {
   let folded = word.replace("ü", "v").replace("Ü", "v")
   if folded.length() < 2 { return "" }
@@ -62,128 +11,8 @@ fn roman_mention(word : String) -> String {
   folded
 }
 
-// Created only on the first mention search. Triggers and postings share the account connection
-// and roll back with chat changes. Each newly searched station seeds its own keys once.
-
-fn mention_schema() -> String {
-  "CREATE TEMP TABLE mention_scope(station TEXT PRIMARY KEY) WITHOUT ROWID; " +
-  "CREATE TEMP TABLE mention_dirty(station TEXT, id TEXT, PRIMARY KEY(station,id)) WITHOUT ROWID; " +
-  "CREATE TEMP TABLE mention_doc(station TEXT,id TEXT,title TEXT,preview TEXT,full TEXT,initials TEXT,starts TEXT,thread INTEGER,session TEXT,last_active INTEGER,PRIMARY KEY(station,id)) WITHOUT ROWID; " +
-  "CREATE TEMP TABLE mention_post(station TEXT,kind INTEGER,head TEXT,id TEXT,pos INTEGER,PRIMARY KEY(station,kind,head,id,pos)) WITHOUT ROWID; " +
-  "CREATE INDEX temp.mention_post_doc ON mention_post(station,id); " +
-  "CREATE TEMP TRIGGER mention_seed AFTER INSERT ON mention_scope BEGIN " +
-  "INSERT INTO mention_dirty SELECT station,id FROM chat WHERE station=NEW.station AND archived=0; " +
-  "END; " +
-  "CREATE TEMP TRIGGER mention_chat_insert AFTER INSERT ON main.chat BEGIN " +
-  "UPDATE mention_doc SET thread=NEW.thread,session=NEW.session,last_active=NEW.last_active WHERE station=NEW.station AND id=NEW.id AND NEW.archived=0; " +
-  "INSERT INTO mention_dirty SELECT NEW.station,NEW.id WHERE NEW.archived=0 AND EXISTS(SELECT 1 FROM mention_scope WHERE station=NEW.station) ON CONFLICT DO NOTHING; " +
-  "END; " +
-  "CREATE TEMP TRIGGER mention_chat_delete AFTER DELETE ON main.chat BEGIN " +
-  "INSERT INTO mention_dirty SELECT OLD.station,OLD.id WHERE OLD.archived=0 AND EXISTS(SELECT 1 FROM mention_scope WHERE station=OLD.station) ON CONFLICT DO NOTHING; " +
-  "END; " +
-  "CREATE TEMP TRIGGER mention_chat_update AFTER UPDATE OF station,id,archived,json ON main.chat BEGIN " +
-  "INSERT INTO mention_dirty SELECT OLD.station,OLD.id WHERE OLD.archived=0 AND EXISTS(SELECT 1 FROM mention_scope WHERE station=OLD.station) ON CONFLICT DO NOTHING; " +
-  "INSERT INTO mention_dirty SELECT NEW.station,NEW.id WHERE NEW.archived=0 AND EXISTS(SELECT 1 FROM mention_scope WHERE station=NEW.station) ON CONFLICT DO NOTHING; " +
-  "END; " +
-  "CREATE TEMP TRIGGER mention_order AFTER UPDATE OF thread,session,last_active ON main.chat BEGIN " +
-  "UPDATE mention_doc SET thread=NEW.thread,session=NEW.session,last_active=NEW.last_active WHERE station=NEW.station AND id=NEW.id AND NEW.archived=0; " +
-  "END; " +
-  "CREATE TEMP TRIGGER mention_drop AFTER DELETE ON mention_doc BEGIN " +
-  "DELETE FROM mention_post WHERE station=OLD.station AND id=OLD.id; " +
-  "END; " +
-  "CREATE TEMP TRIGGER mention_index AFTER INSERT ON mention_doc BEGIN " +
-  "INSERT INTO mention_post " +
-  "WITH RECURSIVE positions(kind,text,pos) AS ( " +
-  "SELECT 0,NEW.title,1 UNION ALL SELECT 2,NEW.initials,1 UNION ALL SELECT 3,NEW.preview,1 " +
-  "UNION ALL SELECT kind,text,pos+1 FROM positions WHERE pos<length(text)) " +
-  "SELECT NEW.station,kind,substr(text,pos,3),NEW.id,pos FROM positions WHERE pos<=length(text) " +
-  "UNION ALL SELECT NEW.station,1,substr(NEW.full,value,3),NEW.id,value FROM json_each(NEW.starts); " +
-  "END; "
-}
-
-fn mention_dirty_rows() -> String {
-  "SELECT d.station,d.id,lower(coalesce(json_extract(c.json,'$.title'),c.id)), " +
-  "lower(coalesce(json_extract(c.json,'$.last.preview'),substr(json_extract(c.json,'$.last.text'),1,300),'')), " +
-  "o.title,o.preview,o.full,o.initials,o.starts " +
-  "FROM json_each(?1) s CROSS JOIN mention_dirty d ON d.station=s.value " +
-  "LEFT JOIN chat c ON c.station=d.station AND c.archived=0 AND c.id=d.id " +
-  "LEFT JOIN mention_doc o ON o.station=d.station AND o.id=d.id LIMIT 128 "
-}
-
 fn json_list_text(values : Array[base_codec::Json]) -> base_codec::Json {
   base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(values)))
-}
-
-fn refresh_mentions(db : sql::Sql, station_list : base_codec::Json, ready : Bool) -> sql::SqlResult[Unit] {
-  if !ready {
-    match db.exec(mention_schema()) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-  }
-  match db.run("INSERT OR IGNORE INTO mention_scope SELECT value FROM json_each(?)", params=[station_list]) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
-  while true {
-    let rows = match db.all(mention_dirty_rows(), params=[station_list]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rs) => rs
-    }
-    if rows.length() == 0 { break }
-    let processed : Array[base_codec::Json] = []
-    let changed : Array[base_codec::Json] = []
-    let docs : Array[base_codec::Json] = []
-    for row in rows {
-      let key = base_codec::json_arr([row[0], row[1]])
-      processed.push(key)
-      let title = sql::col_opt_text(row, 2)
-      let old = sql::col_opt_text(row, 4)
-      if title == old && sql::col_text(row, 3) == sql::col_text(row, 5) { continue }
-      changed.push(key)
-      match title {
-        None => ()
-        Some(t) => {
-          let fields = [row[0], row[1], row[2], row[3]]
-          if old == title {
-            for i in 6..<9 { fields.push(row[i]) }
-          } else {
-            let py = read_title(t)
-            let starts : Array[base_codec::Json] = []
-            for at in py.starts { starts.push(base_codec::json_int(at + 1)) }
-            fields.push(base_codec::json_str(py.full))
-            fields.push(base_codec::json_str(py.initials))
-            fields.push(json_list_text(starts))
-          }
-          docs.push(base_codec::json_arr(fields))
-        }
-      }
-    }
-    let keys = " WHERE (station,id) IN (SELECT value->>0,value->>1 FROM json_each(?))"
-    if changed.length() > 0 {
-      match db.run("DELETE FROM mention_doc" + keys, params=[json_list_text(changed)]) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
-    }
-    if docs.length() > 0 {
-      match db.run(
-        "INSERT INTO mention_doc SELECT k.value->>0,k.value->>1,k.value->>2,k.value->>3,k.value->>4,k.value->>5,k.value->>6," +
-        "c.thread,c.session,c.last_active FROM json_each(?) k CROSS JOIN chat c " +
-        "ON c.station=k.value->>0 AND c.archived=0 AND c.id=k.value->>1",
-        params=[json_list_text(docs)],
-      ) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
-    }
-    match db.run("DELETE FROM mention_dirty" + keys, params=[json_list_text(processed)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    if rows.length() < 128 { break }
-  }
-  sql::SqlResult::Ok(())
 }
 
 // A title must match every word. A preview can fill the remaining words if every word also matches literally.
@@ -194,8 +23,8 @@ fn mention_matches() -> String {
   "SELECT p.station,p.id,n.word,min(p.kind) AS rank,min(CASE WHEN p.kind IN (0,3) THEN 0 ELSE 1 END) AS needs_pinyin " +
   "FROM needles n CROSS JOIN json_each(?1) s CROSS JOIN mention_post p " +
   "ON p.station=s.value AND p.kind=n.kind AND p.head>=substr(n.needle,1,3) AND p.head<substr(n.needle,1,3)||char(1114111) " +
-  "CROSS JOIN mention_doc d ON d.station=p.station AND d.id=p.id " +
-  "WHERE substr(CASE p.kind WHEN 0 THEN d.title WHEN 1 THEN d.full WHEN 2 THEN d.initials ELSE d.preview END,p.pos,length(n.needle))=n.needle " +
+  "CROSS JOIN mention_field d ON d.station=p.station AND d.id=p.id AND d.kind=p.kind " +
+  "WHERE substr(d.text,p.pos,length(n.needle))=n.needle " +
   "GROUP BY p.station,p.id,n.word), " +
   "matched AS ( " +
   "SELECT station,id,max(rank) AS rank FROM per_word GROUP BY station,id " +
@@ -204,10 +33,9 @@ fn mention_matches() -> String {
 
 fn mention_winners() -> String {
   ",winners AS MATERIALIZED ( " +
-  "SELECT m.station,m.id,m.rank,o.opened,c.last_active FROM matched m " +
+  "SELECT m.station,m.id,m.rank,c.opened,c.last_active FROM matched m " +
   "CROSS JOIN mention_doc c ON c.station=m.station AND c.id=m.id " +
-  "LEFT JOIN log_use o ON o.kind='entry' AND o.station=c.station AND o.id=cast(c.thread AS TEXT) " +
-  "WHERE (?5 IS NULL OR (c.id<>?5 AND c.session IS NOT ?5)) ORDER BY m.rank,o.opened DESC,c.last_active DESC,m.station,m.id LIMIT ?4) " +
+  "WHERE (?5 IS NULL OR (c.id<>?5 AND c.session IS NOT ?5 AND NOT EXISTS (SELECT 1 FROM json_each(c.agents) a WHERE a.value=?5))) ORDER BY m.rank,c.opened DESC,c.last_active DESC,m.station,m.id LIMIT ?4) " +
   "SELECT c.station,c.archived,c.id,c.thread,c.last_active,c.json FROM winners w " +
   "CROSS JOIN chat c ON c.station=w.station AND c.archived=0 AND c.id=w.id " +
   "ORDER BY w.rank,w.opened DESC,w.last_active DESC,w.station,w.id "
@@ -221,39 +49,15 @@ pub fn search_chat_titles(
   exclude : Option[String] = None,
 ) -> sql::SqlResult[Array[SearchChatHit]] {
   if stations.length() == 0 || limit <= 0 { return sql::SqlResult::Ok([]) }
-  let names : Array[base_codec::Json] = []
-  for st in stations { names.push(base_codec::json_str(st)) }
-  let station_list = json_list_text(names)
-  let ready = match db.all("SELECT 1 FROM sqlite_temp_master WHERE name='mention_scope'") {
+  let station_list = mention_strings(stations)
+  // Forward-version stores can be query-only and can predate this optional side table.
+  match db.all(mention_version_check()) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => rows.length() > 0
-  }
-  let current = if ready {
-    match db.all(
-      "SELECT 1 FROM json_each(?1) s WHERE NOT EXISTS (SELECT 1 FROM mention_scope WHERE station=s.value) " +
-      "OR EXISTS (SELECT 1 FROM mention_dirty WHERE station=s.value) LIMIT 1", params=[station_list],
-    ) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => rows.length() == 0
-    }
-  } else { false }
-  if !current {
-    match db.exec("SAVEPOINT mention_search") {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    match refresh_mentions(db, station_list, ready) {
-      sql::SqlResult::Err(e) => {
-        let _ = db.exec("ROLLBACK TO mention_search; RELEASE mention_search")
-        return sql::SqlResult::Err(e)
-      }
-      _ => ()
-    }
-    match db.exec("RELEASE mention_search") {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
+    sql::SqlResult::Ok(rows) => if rows.length() == 0 {
+      return search_chat_titles_legacy(db, stations, words, limit, exclude)
     }
   }
+  let omitted = match exclude { Some(key) => base_codec::json_str(key); None => base_codec::json_null() }
   let needles : Array[base_codec::Json] = []
   for i in 0..<words.length() {
     let py = roman_mention(words[i])
@@ -264,9 +68,34 @@ pub fn search_chat_titles(
         base_codec::json_str(if phonetic { py } else { words[i] })]))
     }
   }
-  let matched = if words.length() == 0 {
-    "WITH matched AS (SELECT d.station,d.id,0 AS rank FROM json_each(?1) s CROSS JOIN mention_doc d ON d.station=s.value)"
-  } else { mention_matches() }
-  search_chat_hits(db.all(matched + mention_winners(), params=[station_list, json_list_text(needles), base_codec::json_int(words.length()), base_codec::json_int(limit),
-    match exclude { Some(key) => base_codec::json_str(key); None => base_codec::json_null() }]))
+  let mut matched = mention_matches()
+  let mut seeds = json_list_text(needles)
+  if words.length() == 0 {
+    // Each station contributes at most the menu limit from its opened/activity index.
+    let candidates : Array[base_codec::Json] = []
+    for station in stations {
+      match db.all("SELECT c.id FROM mention_doc c WHERE c.station=?1 AND " +
+        "(?2 IS NULL OR (c.id<>?2 AND c.session IS NOT ?2 AND NOT EXISTS (SELECT 1 FROM json_each(c.agents) a WHERE a.value=?2))) " +
+        "ORDER BY c.opened DESC,c.last_active DESC,c.id LIMIT ?3", params=[base_codec::json_str(station), omitted, base_codec::json_int(limit)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => {
+          for row in rows { candidates.push(base_codec::json_arr([base_codec::json_str(station), row[0]])) }
+        }
+      }
+    }
+    matched = "WITH matched AS (SELECT value->>0 AS station,value->>1 AS id,0 AS rank FROM json_each(?2))"
+    seeds = json_list_text(candidates)
+  }
+  search_chat_hits(db.all(matched + mention_winners(), params=[station_list, seeds, base_codec::json_int(words.length()), base_codec::json_int(limit), omitted]))
+}
+
+// When a newer core owns the schema and has no mention index, keep its existing literal menu read-only.
+fn search_chat_titles_legacy(db : sql::Sql, stations : Array[String], words : Array[String], limit : Int, exclude : Option[String]) -> sql::SqlResult[Array[SearchChatHit]] {
+  let omitted = match exclude { Some(key) => base_codec::json_str(key); None => base_codec::json_null() }
+  search_chat_hits(db.all("SELECT c.station,c.archived,c.id,c.thread,c.last_active,c.json FROM chat c WHERE c.archived=0 " +
+    "AND c.station IN (SELECT value FROM json_each(?1)) AND NOT EXISTS (SELECT 1 FROM json_each(?2) w WHERE instr(lower(coalesce(c.json->>'$.title',c.id)),w.value)=0) " +
+    "AND (?3 IS NULL OR (c.id<>?3 AND c.session IS NOT ?3 AND NOT EXISTS (SELECT 1 FROM json_each(c.json,'$.agents') a " +
+    "WHERE a.type='object' AND coalesce(a.value->>'$.key',a.value->>'$.session.key')=?3))) " +
+    "ORDER BY c.pinned_at DESC,c.last_active DESC LIMIT ?4",
+    params=[mention_strings(stations), mention_strings(words), omitted, base_codec::json_int(limit)]))
 }

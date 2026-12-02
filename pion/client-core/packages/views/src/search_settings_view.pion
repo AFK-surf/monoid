@@ -14,38 +14,15 @@ import "store"
 
 let stale_build_ms_ssv : Int64 = (7 * 86400 * 1000).to_int64()
 
-fn lower_ascii_ssv(s : String) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<s.length() {
-    let c = s.code_unit_at(i)
-    if c >= 65 && c <= 90 {
-      sb.write_byte((c + 32) as Byte)
-    } else {
-      sb.write_byte(c as Byte)
-    }
-  }
-  sb.to_string()
-}
-
 fn split_words_ssv(q : String) -> Array[String] {
   let out : Array[String] = []
-  let sb = StringBuilder::new()
-  let mut has = false
-  for i in 0..<q.length() {
-    let c = q.code_unit_at(i)
-    if c == 32 || c == 9 || c == 10 || c == 13 {
-      if has {
-        out.push(lower_ascii_ssv(sb.to_string()))
-        sb.reset()
-        has = false
-      }
-    } else {
-      sb.write_byte(c as Byte)
-      has = true
+  let seen : Map[String, Bool] = Map::new()
+  let text = store::search_lower(q, spaces=true)
+  for word in text.split(" ") {
+    if word != "" && seen.get(word).is_none() {
+      seen.set(word, true)
+      out.push(word)
     }
-  }
-  if has {
-    out.push(lower_ascii_ssv(sb.to_string()))
   }
   out
 }
@@ -54,7 +31,7 @@ fn contains_all_words_ssv(text : String, words : Array[String]) -> Bool {
   if words.length() == 0 {
     return true
   }
-  let low = lower_ascii_ssv(text)
+  let low = store::search_lower(text)
   for i in 0..<words.length() {
     if !low.contains(words[i]) {
       return false

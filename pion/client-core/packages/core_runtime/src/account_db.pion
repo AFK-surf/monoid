@@ -264,6 +264,15 @@ fn open_and_migrate_account_db(sh : shell::Shell, db_name : String) -> Result[sq
     sql::SqlResult::Ok(a) => a
     sql::SqlResult::Err(e) => return Err("open_account_db failed: " + e.to_string())
   }
+  if acct.read_only {
+    match acct.db.exec("PRAGMA query_only=ON") {
+      sql::SqlResult::Ok(_) => return Ok(acct.db)
+      sql::SqlResult::Err(e) => {
+        acct.db.close()
+        return Err(e.to_string())
+      }
+    }
+  }
   match store::ensure_md_kept(acct.db) {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => {

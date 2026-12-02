@@ -445,7 +445,8 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
     let st = j_s(args, "station")
     let brief = views::StationBrief::{ address: st, id: st, name: st, emoji: None, icon: None, online: true,
       updating: false, offline_text: None, reconnecting_text: None, running: 0 }
-    match views::project_chat_search(db, "", [brief], j_s(args, "query"), mentions=true, limit=3) {
+    let exclude = match base_codec::json_get(args, "exclude") { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
+    match views::project_chat_search(db, "", [brief], j_s(args, "query"), mentions=true, exclude=exclude, limit=3) {
       sql::SqlResult::Ok(v) => return Some(ok_resp(v))
       sql::SqlResult::Err(e) => return Some(err_resp(e.to_string()))
     }

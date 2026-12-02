@@ -205,15 +205,35 @@ test("the triggers keep chat_tag and the columns made of the JSON as Pion and sc
 });
 
 test("mention search uses indexed candidates and exact chat keys at 3,000 chats", async () => {
-  const sql = nodeSql(":memory:");
-  await pion.open(sql);
+  const file = path.join(dir, "mentions.db");
+  let sql = nodeSql(file);
+  // The account existed before the Pion core installed its mention index.
+  migrate(sql);
   sql.exec("BEGIN");
   for (let i = 0; i < 3000; i++) putChat(sql, String(i), { title: `调试长期弹窗 ${i}` });
   putChat(sql, "trip", { title: "API 旅行清单" });
   putChat(sql, "raw", { title: "LX" });
   putChat(sql, "notes", { title: "Notes", last: { preview: "lx" } });
-  sql.exec("UPDATE chat SET thread=37 WHERE id='trip'; INSERT INTO log_use(kind,station,id,opened) VALUES('entry','ws/st','37',100); UPDATE chat SET pinned_at=100,last_active=101 WHERE id='notes'; COMMIT");
-  const find = async (query, station = "ws/st") => (await pion.call(sql, "l5real.mentionSearch", { query, station })).items.map(r => r.id);
+  sql.exec("COMMIT");
+  ensureChatColumns(sql, derive);
+  await pion.open(sql);
+  sql.exec("UPDATE chat SET thread=37 WHERE id='trip'; INSERT INTO log_use(kind,station,id,opened) VALUES('entry','ws/st','37',100); UPDATE chat SET pinned_at=100,last_active=101 WHERE id='notes'");
+  const find = async (query, station = "ws/st", exclude) => (await pion.call(sql, "l5real.mentionSearch", { query, station, exclude })).items.map(r => r.id);
+  const posts = sql.all("SELECT count(*) FROM mention_post")[0][0];
+  assert.ok(posts > 3000);
+  sql.close();
+  sql = nodeSql(file);
+  const opened = await pion.open(sql);
+  assert.equal(opened.filter(q => /mention/i.test(q) && !/^SELECT/.test(q)).length, 0, "no index rebuild on reopen");
+  sql.exec("PRAGMA query_only=ON");
+  assert.deepEqual(await find("lüxing"), ["trip"]);
+  assert.deepEqual(await find(""), ["trip", "notes", "0"]);
+  const recent = pion.ran.find(q => q.startsWith("SELECT c.id FROM mention_doc"));
+  const emptyPlan = sql.all("EXPLAIN QUERY PLAN " + recent, ["ws/st", null, 3]).map(r => r[3]).join("\n");
+  assert.match(emptyPlan, /SEARCH c USING (?:COVERING )?INDEX mention_recent_v1/);
+  assert.doesNotMatch(emptyPlan, /TEMP B-TREE|SCAN c\b/);
+  sql.exec("PRAGMA query_only=OFF");
+  assert.equal(sql.all("SELECT count(*) FROM mention_post")[0][0], posts);
   assert.deepEqual(await find("lx"), ["raw", "trip", "notes"]);
   for (const q of ["lv", "lvx", "lüxing", "LÜXING", "清单 旅行", "API lxqd"]) {
     assert.deepEqual(await find(q), ["trip"]);
@@ -242,7 +262,51 @@ test("mention search uses indexed candidates and exact chat keys at 3,000 chats"
   assert.deepEqual(await find("cqyh"), []);
   sql.run("UPDATE chat SET archived=0 WHERE id='trip'");
   assert.deepEqual(await find("cqyh"), ["trip"]);
+  putChat(sql, "trip", { title: "CAFÉ Ω 调试", agents: [{ key: "exclude-this" }] });
+  const unicode = await pion.call(sql, "l5real.mentionSearch", { station: "ws/st", query: "CAFÉ　café Ω" });
+  assert.deepEqual(unicode.words, ["café", "ω"]);
+  assert.deepEqual(unicode.items.map(r => r.id), ["trip"]);
+  assert.deepEqual(await find("café", "ws/st", "exclude-this"), []);
+  // A replacement with the same title and preview must reuse its text and postings.
+  sql.exec("CREATE TEMP TRIGGER detect_reindex BEFORE INSERT ON mention_field BEGIN SELECT RAISE(ABORT,'unchanged field indexed'); END");
+  putChat(sql, "trip", { title: "CAFÉ Ω 调试", agents: [{ session: { key: "alias" } }] });
+  assert.deepEqual(await find("café", "ws/st", "alias"), []);
+  assert.deepEqual(await find("café", "ws/st", "exclude-this"), ["trip"]);
+  sql.exec("DROP TRIGGER detect_reindex");
   sql.run("DELETE FROM chat WHERE id='trip'");
-  assert.deepEqual(await find("cqyh"), []);
+  assert.deepEqual(await find("café"), []);
+  assert.deepEqual(sql.all("SELECT id FROM mention_post WHERE station='ws/st' AND id='trip' LIMIT 1"), []);
+  sql.close();
+});
+
+test("mention search on a forward-version database never tries to create its missing index", async () => {
+  const sql = nodeSql(":memory:");
+  migrate(sql);
+  putChat(sql, "a", { title: "Test chat", agents: [{ key: "self" }] });
+  sql.exec("PRAGMA user_version=1000; PRAGMA query_only=ON");
+  assert.equal((await pion.call(sql, "l5real.initPionDb", {})).readOnly, true);
+  const find = async (query, exclude) => (await pion.call(sql, "l5real.mentionSearch", { station: "ws/st", query, exclude })).items.map(r => r.id);
+  assert.deepEqual(await find("chat"), ["a"]);
+  assert.deepEqual(await find("", "self"), []);
+  assert.deepEqual(sql.all("SELECT name FROM sqlite_master WHERE name LIKE 'mention_%'"), []);
+  sql.close();
+});
+
+test("an interrupted mention migration rolls back its version marker and can run again", async () => {
+  const sql = nodeSql(":memory:");
+  migrate(sql);
+  putChat(sql, "old", { title: "旅行" });
+  const failing = {
+    ...sql,
+    exec(stmt) {
+      if (stmt === "INSERT INTO mention_source SELECT * FROM mention_source") throw new Error("interrupted backfill");
+      sql.exec(stmt);
+    },
+  };
+  await assert.rejects(pion.open(failing), /interrupted backfill/);
+  assert.deepEqual(sql.all("SELECT name FROM sqlite_master WHERE name LIKE 'mention_%'"), []);
+  await pion.open(sql);
+  const result = await pion.call(sql, "l5real.mentionSearch", { station: "ws/st", query: "lüxing" });
+  assert.deepEqual(result.items.map(r => r.id), ["old"]);
   sql.close();
 });

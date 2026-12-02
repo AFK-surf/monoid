@@ -1,7 +1,4 @@
-test "title readings preserve syllable boundaries and end a run at punctuation" {
-  let py = read_title("旅行 / 重庆银行")
-  if py.full != "lvxing chongqingyinhang" || py.initials != "lx cqyh" || py.starts[2] != 7 {
-    panic("incorrect title readings")
-  }
+test "mention words use Unicode lowercase and require two phonetic letters" {
+  if search_lower("CAFÉ Ü Ω") != "café ü ω" { panic("incorrect lowercase") }
   if roman_mention("x") != "" || roman_mention("lüxing") != "lvxing" { panic("incorrect phonetic query") }
 }

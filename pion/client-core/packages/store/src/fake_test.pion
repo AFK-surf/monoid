@@ -254,6 +254,9 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     for i in 0..<info.length() {
       rows.push(info[i])
     }
+  } else if stmt == mention_version_check() {
+    // The persistent mention migration runs against real SQLite in schema-chat-tag.test.mjs.
+    rows.push(base_codec::json_arr([base_codec::json_int(1)]))
   } else if stmt == sql_chat_triggers_had() {
     let names = self.triggers.keys()
     for i in 0..<names.length() {

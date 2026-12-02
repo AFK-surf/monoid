@@ -56,8 +56,20 @@ ts += "};\n"
 (root / "client/core-ts/src/chat-pinyin-data.ts").write_text(ts)
 
 pion = header + f"let syllables : Array[String] = {array(syllables)}\n\nlet pages : Array[String] = {array(pages)}\n"
-pion += "\nfn phrase_reading(first : Int, second : Int) -> String {\n  match (first, second) {\n"
-for phrase, reading in phrases.items():
-    pion += f'    ({ord(phrase[0])}, {ord(phrase[1])}) => "{reading}"\n'
-pion += '    _ => ""\n  }\n}\n'
+# Keep the SQL dictionary compact in the executable; expand it once on the first migration.
+phrase_rows = [[ord(k[0]), ord(k[1]), *v.split()] for k, v in phrases.items()]
+pion += "\nlet mention_phrases : String = " + json.dumps(json.dumps(phrase_rows, separators=(",", ":"))) + "\n"
+
+# Convert each scalar on its own so a neighboring letter cannot change ICU's result.
+scalars = [chr(n) for n in range(65, 0x110000) if not 0xD800 <= n <= 0xDFFF]
+lower = subprocess.check_output([uconv, "-f", "UTF-8", "-t", "UTF-8", "-x", "Lower"],
+                                input=" ".join(scalars), encoding="utf-8").split(" ")
+assert len(lower) == len(scalars)
+pairs = [(a, b) for a, b in zip(scalars, lower) if a != b]
+for name, values in zip(["upper", "lower"], zip(*pairs)):
+    chunks = [" ".join(values[i:i + 64]) for i in range(0, len(values), 64)]
+    pion += f"\nlet mention_{name}_chunks : Array[String] = [\n"
+    for chunk in chunks:
+        pion += "  " + json.dumps(chunk, ensure_ascii=False) + ", // non-ui: Unicode case mapping\n"
+    pion += "]\n"
 (root / "pion/client-core/packages/store/src/chat_pinyin_data.pion").write_text(pion)

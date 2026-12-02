@@ -1,0 +1,205 @@
+// Account-local mention index. Like chat_tag, its additive migration runs on writable account open.
+// Keep the dictionary and triggers on disk so a different core can write chats without any Pion callback.
+import "base_codec"
+import "sql"
+
+fn mention_tables() -> String {
+  "CREATE TABLE mention_reading(token TEXT PRIMARY KEY, first TEXT NOT NULL, second TEXT) WITHOUT ROWID; " +
+  "CREATE TABLE mention_case(letter TEXT PRIMARY KEY, folded TEXT NOT NULL) WITHOUT ROWID; " +
+  "CREATE TABLE mention_doc(station TEXT, id TEXT, thread INTEGER, session TEXT, agents TEXT NOT NULL, " +
+  "  last_active INTEGER NOT NULL, opened INTEGER, PRIMARY KEY(station,id)) WITHOUT ROWID; " +
+  "CREATE INDEX mention_recent_v1 ON mention_doc(station,opened DESC,last_active DESC,id); " +
+  "CREATE INDEX mention_thread ON mention_doc(station,thread); " +
+  "CREATE TABLE mention_text(station TEXT,id TEXT,kind INTEGER,raw TEXT NOT NULL,PRIMARY KEY(station,id,kind)) WITHOUT ROWID; " +
+  "CREATE TABLE mention_field(station TEXT,id TEXT,kind INTEGER,text TEXT NOT NULL,starts TEXT,PRIMARY KEY(station,id,kind)) WITHOUT ROWID; " +
+  "CREATE TABLE mention_post(station TEXT,kind INTEGER,head TEXT,id TEXT,pos INTEGER,PRIMARY KEY(station,kind,head,id,pos)) WITHOUT ROWID; " +
+  "CREATE INDEX mention_post_doc ON mention_post(station,id,kind); "
+}
+
+// Store literal text (0 and 3), full spellings (1) and initials (2). A phrase consumes two Han characters.
+// Carry its second syllable to the next position so both syllables have searchable starts.
+fn mention_index_fields() -> String {
+  "CREATE TRIGGER mention_derive AFTER INSERT ON mention_text BEGIN " +
+  "  INSERT INTO mention_field " +
+  "  WITH RECURSIVE chars(pos,ch,reading,carry) AS ( " +
+  "    SELECT 0,'','','' UNION ALL " +
+  "    SELECT pos+1,coalesce(f.folded,substr(NEW.raw,pos+1,1)), " +
+  "      coalesce(nullif(carry,''),pair.first,single.first,' '), " +
+  "      CASE WHEN carry='' THEN coalesce(pair.second,'') ELSE '' END " +
+  "    FROM chars LEFT JOIN mention_case f ON f.letter=substr(NEW.raw,pos+1,1) " +
+  "    LEFT JOIN mention_reading pair ON NEW.kind=0 AND pair.token=substr(NEW.raw,pos+1,2) AND pair.second IS NOT NULL " +
+  "    LEFT JOIN mention_reading single ON NEW.kind=0 AND single.token=substr(NEW.raw,pos+1,1) " +
+  "    WHERE pos<length(NEW.raw)), " +
+  "  letters AS (SELECT ch,reading, " +
+  "    sum(length(reading)) OVER (ORDER BY pos ROWS UNBOUNDED PRECEDING)-length(reading)+1 AS start " +
+  "    FROM chars WHERE pos>0 ORDER BY pos), " +
+  "  fields AS (SELECT coalesce(group_concat(ch,''),'') AS literal, " +
+  "    coalesce(group_concat(reading,''),'') AS full,coalesce(group_concat(substr(reading,1,1),''),'') AS initials, " +
+  "    json_group_array(start) FILTER (WHERE reading<>' ') AS starts FROM letters) " +
+  "  SELECT NEW.station,NEW.id,NEW.kind,literal,NULL FROM fields " +
+  "  UNION ALL SELECT NEW.station,NEW.id,1,full,starts FROM fields WHERE NEW.kind=0 AND starts<>'[]' " +
+  "  UNION ALL SELECT NEW.station,NEW.id,2,initials,NULL FROM fields WHERE NEW.kind=0 AND starts<>'[]'; " +
+  "END; " +
+  "CREATE TRIGGER mention_index AFTER INSERT ON mention_field BEGIN " +
+  "  INSERT INTO mention_post " +
+  "  WITH RECURSIVE positions(pos) AS ( " +
+  "    SELECT 1 WHERE NEW.kind<>1 AND length(NEW.text)>0 " +
+  "    UNION ALL SELECT pos+1 FROM positions WHERE pos<length(NEW.text)) " +
+  "  SELECT NEW.station,NEW.kind,substr(NEW.text,pos,3),NEW.id,pos FROM positions " +
+  "    WHERE NEW.kind<>2 OR substr(NEW.text,pos,1)<>' ' " +
+  "  UNION ALL SELECT NEW.station,1,substr(NEW.text,value,3),NEW.id,value FROM json_each(NEW.starts); " +
+  "END; " +
+  "CREATE TRIGGER mention_drop_field AFTER DELETE ON mention_field BEGIN " +
+  "  DELETE FROM mention_post WHERE station=OLD.station AND id=OLD.id AND kind=OLD.kind; " +
+  "END; " +
+  "CREATE TRIGGER mention_drop_text AFTER DELETE ON mention_text BEGIN " +
+  "  DELETE FROM mention_field WHERE station=OLD.station AND id=OLD.id " +
+  "    AND kind BETWEEN OLD.kind AND CASE OLD.kind WHEN 0 THEN 2 ELSE 3 END; " +
+  "END; " +
+  "CREATE TRIGGER mention_drop_doc AFTER DELETE ON mention_doc BEGIN " +
+  "  DELETE FROM mention_text WHERE station=OLD.station AND id=OLD.id; " +
+  "END; "
+}
+
+// Inserts, replacements and the one-time backfill use the same projection. Change a text field
+// only if its source changed: a new preview, open time or agent list can reuse the title postings.
+fn mention_index_chats() -> String {
+  "CREATE VIEW mention_source AS SELECT c.station,c.id,c.thread,c.session,c.last_active,o.opened, " +
+  "  coalesce(json_extract(c.json,'$.title'),c.id) AS title, " +
+  "  coalesce(json_extract(c.json,'$.last.preview'),substr(json_extract(c.json,'$.last.text'),1,300),'') AS preview, " +
+  "  (SELECT json_group_array(coalesce(a.value->>'$.key',a.value->>'$.session.key')) FROM json_each(c.json,'$.agents') a " +
+  "   WHERE a.type='object') AS agents " +
+  "  FROM chat c LEFT JOIN log_use o ON o.kind='entry' AND o.station=c.station AND o.id=cast(c.thread AS TEXT) " +
+  "  WHERE c.archived=0; " +
+  "CREATE TRIGGER mention_put INSTEAD OF INSERT ON mention_source BEGIN " +
+  "  INSERT INTO mention_doc VALUES(NEW.station,NEW.id,NEW.thread,NEW.session,NEW.agents,NEW.last_active,NEW.opened) " +
+  "    ON CONFLICT(station,id) DO UPDATE SET thread=excluded.thread,session=excluded.session, " +
+  "    agents=excluded.agents,last_active=excluded.last_active,opened=excluded.opened; " +
+  "  DELETE FROM mention_text WHERE station=NEW.station AND id=NEW.id " +
+  "    AND raw IS NOT CASE kind WHEN 0 THEN NEW.title ELSE NEW.preview END; " +
+  "  INSERT INTO mention_text SELECT NEW.station,NEW.id,0,NEW.title " +
+  "    WHERE NOT EXISTS (SELECT 1 FROM mention_text WHERE station=NEW.station AND id=NEW.id AND kind=0); " +
+  "  INSERT INTO mention_text SELECT NEW.station,NEW.id,3,NEW.preview " +
+  "    WHERE NEW.preview<>'' AND NOT EXISTS (SELECT 1 FROM mention_text WHERE station=NEW.station AND id=NEW.id AND kind=3); " +
+  "END; " +
+  "CREATE TRIGGER mention_chat_insert AFTER INSERT ON chat WHEN NEW.archived=0 BEGIN " +
+  "  INSERT INTO mention_source SELECT * FROM mention_source WHERE station=NEW.station AND id=NEW.id; " +
+  "END; " +
+  "CREATE TRIGGER mention_chat_update AFTER UPDATE OF station,id,archived,thread,session,json ON chat BEGIN " +
+  "  DELETE FROM mention_doc WHERE station=OLD.station AND id=OLD.id AND OLD.archived=0 " +
+  "    AND (NEW.archived<>0 OR OLD.station<>NEW.station OR OLD.id<>NEW.id); " +
+  "  INSERT INTO mention_source SELECT * FROM mention_source WHERE NEW.archived=0 AND station=NEW.station AND id=NEW.id; " +
+  "END; " +
+  "CREATE TRIGGER mention_activity AFTER UPDATE OF last_active ON chat WHEN NEW.archived=0 BEGIN " +
+  "  UPDATE mention_doc SET last_active=NEW.last_active WHERE station=NEW.station AND id=NEW.id; " +
+  "END; " +
+  "CREATE TRIGGER mention_chat_delete AFTER DELETE ON chat WHEN OLD.archived=0 BEGIN " +
+  "  DELETE FROM mention_doc WHERE station=OLD.station AND id=OLD.id; " +
+  "END; " +
+  "CREATE TRIGGER mention_open_insert AFTER INSERT ON log_use WHEN NEW.kind='entry' BEGIN " +
+  "  UPDATE mention_doc SET opened=NEW.opened WHERE station=NEW.station AND thread=cast(NEW.id AS INTEGER) AND cast(thread AS TEXT)=NEW.id; " +
+  "END; " +
+  "CREATE TRIGGER mention_open_update AFTER UPDATE ON log_use BEGIN " +
+  "  UPDATE mention_doc SET opened=NULL WHERE OLD.kind='entry' AND station=OLD.station AND thread=cast(OLD.id AS INTEGER) AND cast(thread AS TEXT)=OLD.id; " +
+  "  UPDATE mention_doc SET opened=NEW.opened WHERE NEW.kind='entry' AND station=NEW.station AND thread=cast(NEW.id AS INTEGER) AND cast(thread AS TEXT)=NEW.id; " +
+  "END; " +
+  "CREATE TRIGGER mention_open_delete AFTER DELETE ON log_use WHEN OLD.kind='entry' BEGIN " +
+  "  UPDATE mention_doc SET opened=NULL WHERE station=OLD.station AND thread=cast(OLD.id AS INTEGER) AND cast(thread AS TEXT)=OLD.id; " +
+  "END; "
+}
+
+fn mention_character_seed() -> String {
+  "INSERT INTO mention_reading " +
+  "WITH RECURSIVE offsets(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM offsets WHERE n<255), " +
+  "syllables(code,word) AS MATERIALIZED (SELECT key,value FROM json_each(?2)) " +
+  "SELECT char(13312+p.key*256+n),s.word,NULL FROM json_each(?1) p CROSS JOIN offsets " +
+  "JOIN syllables s ON s.code=(unicode(substr(p.value,2*n+1,1))-65)*32+unicode(substr(p.value,2*n+2,1))-65 " +
+  "WHERE s.word<>'' "
+}
+
+fn mention_strings(values : Array[String]) -> base_codec::Json {
+  let json : Array[base_codec::Json] = []
+  for value in values { json.push(base_codec::json_str(value)) }
+  return json_list_text(json)
+}
+
+fn case_letters(chunks : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for chunk in chunks { for letter in chunk.split(" ") { out.push(letter) } }
+  out
+}
+
+fn search_case_map() -> Map[String, String] {
+  let upper = case_letters(mention_upper_chunks)
+  let lower = case_letters(mention_lower_chunks)
+  let m : Map[String, String] = Map::new()
+  for i in 0..<upper.length() { m.set(upper[i], lower[i]) }
+  m
+}
+
+let search_case : Map[String, String] = search_case_map()
+
+// ECMAScript whitespace used by refs.terms when it splits the query.
+fn search_space(ch : String) -> Bool {
+  match ch {
+    " " | "\t" | "\n" | "\r" | "\u{b}" | "\u{c}" | "\u{a0}" | "\u{1680}" |
+    "\u{2028}" | "\u{2029}" | "\u{202f}" | "\u{205f}" | "\u{feff}" | "\u{3000}" => true // non-ui: whitespace in search input
+    _ => ch >= "\u{2000}" && ch <= "\u{200a}"
+  }
+}
+
+pub fn search_lower(text : String, spaces : Bool = false) -> String {
+  let out = StringBuilder::new()
+  let mut i = 0
+  while i < text.length() {
+    let start = i
+    i += 1
+    while i < text.length() && (text.code_unit_at(i) & 192) == 128 { i += 1 }
+    let ch = text.slice(start, i)
+    if spaces && search_space(ch) { out.write_string(" "); continue }
+    match search_case.get(ch) {
+      Some(lower) => out.write_string(lower)
+      None => out.write_string(ch)
+    }
+  }
+  out.to_string()
+}
+
+// The migration creates this index and backfills the records in one transaction.
+fn mention_version_check() -> String {
+  "SELECT 1 FROM sqlite_master WHERE type='index' AND name='mention_recent_v1'"
+}
+
+fn ensure_mention_index(db : sql::Sql) -> sql::SqlResult[Unit] {
+  match db.all(mention_version_check()) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(()) }
+  }
+  sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.exec(mention_tables() + mention_index_fields() + mention_index_chats()) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    match b.run(mention_character_seed(), params=[mention_strings(pages), mention_strings(syllables)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    match b.run("INSERT INTO mention_reading SELECT char(value->>0,value->>1),value->>2,value->>3 FROM json_each(?)",
+      params=[base_codec::json_str(mention_phrases)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    let case_pairs : Array[base_codec::Json] = []
+    for letter in search_case.keys() {
+      match search_case.get(letter) {
+        Some(lower) => case_pairs.push(base_codec::json_arr([base_codec::json_str(letter), base_codec::json_str(lower)]))
+        None => ()
+      }
+    }
+    match b.run("INSERT INTO mention_case SELECT value->>0,value->>1 FROM json_each(?)", params=[json_list_text(case_pairs)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    b.exec("INSERT INTO mention_source SELECT * FROM mention_source")
+  })
+}

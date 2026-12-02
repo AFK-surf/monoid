@@ -155,7 +155,7 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
     }
   } else if stmt == store::sql_search_chats() {
     let in_st = b3_p_str(p, 0)
-    let q = lower_ascii_ssv(b3_p_str(p, 1))
+    let q = store::search_lower(b3_p_str(p, 1))
     let lim = b3_p_int(p, 2)
     for i in 0..<self.chats.length() {
       if rows.length() >= lim {
@@ -163,7 +163,7 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
       }
       let c = self.chats[i]
       if c.archived == 0 && in_st.contains(c.station) {
-        if q.length() == 0 || lower_ascii_ssv(c.json).contains(q) || lower_ascii_ssv(c.id).contains(q) {
+        if q.length() == 0 || store::search_lower(c.json).contains(q) || store::search_lower(c.id).contains(q) {
           let th_j = match c.thread { Some(t) => base_codec::json_int(t); None => base_codec::json_null() }
           rows.push(base_codec::json_arr([
             base_codec::json_str(c.station),
@@ -177,14 +177,14 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
       }
     }
   } else if stmt == store::sql_search_messages_all() {
-    let q = lower_ascii_ssv(b3_p_str(p, 0))
+    let q = store::search_lower(b3_p_str(p, 0))
     let lim = b3_p_int(p, 1)
     for i in 0..<self.said.length() {
       if rows.length() >= lim {
         break
       }
       let s = self.said[i]
-      if lower_ascii_ssv(s.text).contains(q) {
+      if store::search_lower(s.text).contains(q) {
         let at_j = match s.at { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() }
         rows.push(base_codec::json_arr([
           base_codec::json_str(s.station),
