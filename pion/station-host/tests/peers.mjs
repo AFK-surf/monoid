@@ -28,7 +28,10 @@ async function until(check) {
 
 test("station_list describes an admitted peer over QUIC and loses it after shutdown", async () => {
   const root = await mkdtemp(join(tmpdir(), "n3-peer-"));
-  const server = createServer();
+  const server = createServer((_req, res) => {
+    res.statusCode = 404;
+    res.end();
+  });
   const sockets = new WebSocketServer({ server });
   const live = new Set();
   try {
@@ -113,5 +116,69 @@ test("station_list describes an admitted peer over QUIC and loses it after shutd
     server.close();
     await rm(root, { recursive: true, force: true });
     for (const status of exits) assert.deepEqual(status, [0, null]);
+  }
+});
+
+test("SIGTERM exits promptly while cloud HTTP requests hang", async () => {
+  const root = await mkdtemp(join(tmpdir(), "n3-http-cancel-"));
+  const stalled = new Set();
+  let seenHttp;
+  const httpSeen = new Promise((resolve) => { seenHttp = resolve; });
+  const server = createServer((req, _res) => {
+    stalled.add(req.socket);
+    req.socket.once("close", () => stalled.delete(req.socket));
+    seenHttp(req.url);
+  });
+  const sockets = new WebSocketServer({ server });
+  let child;
+  let ended;
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const origin = "http://127.0.0.1:" + server.address().port;
+    const dir = join(root, "alpha");
+    const id = execFileSync(binary, ["id", "--data", dir], { encoding: "utf8" }).trim();
+    const udp = createSocket("udp4");
+    udp.bind(0, "127.0.0.1");
+    await once(udp, "listening");
+    const addr = "127.0.0.1:" + udp.address().port;
+    udp.close();
+    await once(udp, "close");
+    await writeFile(join(dir, "BUILD"), "41");
+    await mkdir(join(dir, "homes/local"), { recursive: true });
+    await writeFile(join(dir, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: "homes/local" }] }));
+    const place = { workspace: "team", workspace_name: "Team", name: "alpha", peers: [{ id, name: "alpha", ips: [addr] }], relay_urls: [], relay_url: "", revocations: [], grant_keys: null };
+    sockets.on("connection", (ws) => {
+      ws.send(JSON.stringify({ type: "state", ...place }));
+      ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    });
+    await writeFile(join(dir, "mesh/cloud.json"), JSON.stringify({ origin, station: id, ...place }));
+    child = spawn(binary, ["run", "--data", dir, "--app", dir], {
+      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: addr },
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+    ended = once(child, "exit");
+    await until(async () => assert.equal(JSON.parse(await readFile(join(dir, "run/presence.json"))).online, true));
+    // Wait until the background release-feed/catalog watcher has an active stalled HTTP request in flight.
+    const url = await Promise.race([httpSeen, delay(5000).then(() => { throw new Error("expected cloud HTTP request"); })]);
+    assert.match(url, /^\/(releases\/station(?:-beta)?\.json|v1\/models)$/);
+    const t0 = Date.now();
+    child.kill("SIGTERM");
+    const killTimer = setTimeout(() => child.kill("SIGKILL"), 5000);
+    const status = await ended;
+    clearTimeout(killTimer);
+    const elapsedMs = Date.now() - t0;
+    assert.deepEqual(status, [0, null], `expected clean SIGTERM exit, got ${JSON.stringify(status)} after ${elapsedMs}ms`);
+    assert.ok(elapsedMs < 4000, `expected shutdown well below 10s HTTP timeout, took ${elapsedMs}ms`);
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+      await ended;
+    }
+    for (const sock of stalled) sock.destroy();
+    for (const client of sockets.clients) client.terminate();
+    sockets.close();
+    server.close();
+    await rm(root, { recursive: true, force: true });
   }
 });
