@@ -385,14 +385,15 @@ fn sleep_watch_ms(w : World, stop : host_runtime::CancelToken, ms : Int) -> Unit
 struct RigWatchState {
   mut checked_initial : Bool
   mut last_cloud : String
+  mut pending_rig_due : Bool
   mut retry_at : Int64
   mut backoff_ms : Int64
 }
 
 // Single step of rig-due startup & hot-reload watcher (shared by production and unit tests).
 // On `WriteFailed`, NEVER advances `checked_initial` or `last_cloud`, and arms exponential backoff retry.
-// Triggers whenever `cloud.json` changed OR `has_due_fn()` reports remaining `rig_due` entries (so a second
-// workspace arriving while the first is being downgraded is never masked as quiescent).
+// Calls `has_due_fn()` ONLY when `cloud.json` changed or `st.pending_rig_due` was set by a prior step
+// (0 `CloudStore::open` calls/sec when idle!).
 // Returns `(yield_rig_only, emit_overview_change)`.
 fn step_rig_watch(
   st : RigWatchState,
@@ -413,6 +414,7 @@ fn step_rig_watch(
         st.retry_at = 0L
         st.backoff_ms = 500L
         st.last_cloud = read_cloud_fn()
+        st.pending_rig_due = has_due_fn()
         return (false, true)
       }
       NoChange => {
@@ -420,9 +422,11 @@ fn step_rig_watch(
         st.retry_at = 0L
         st.backoff_ms = 500L
         st.last_cloud = read_cloud_fn()
+        st.pending_rig_due = false
         return (false, false)
       }
       WriteFailed => {
+        st.pending_rig_due = true
         st.retry_at = now_ms + st.backoff_ms
         st.backoff_ms = if st.backoff_ms * 2L > 10000L { 10000L } else { st.backoff_ms * 2L }
         return (false, false)
@@ -430,23 +434,25 @@ fn step_rig_watch(
     }
   }
   let cloud_changed = cloud_now != st.last_cloud
-  let still_due = has_due_fn()
-  if (cloud_changed || still_due) && (st.retry_at == 0L || retry_due) {
+  if (cloud_changed || st.pending_rig_due) && (st.retry_at == 0L || retry_due) {
     match apply_fn() {
       YieldRigOnly => return (true, false)
       MixedMode => {
         st.retry_at = 0L
         st.backoff_ms = 500L
         st.last_cloud = read_cloud_fn()
+        st.pending_rig_due = has_due_fn()
         return (false, true)
       }
       NoChange => {
         st.retry_at = 0L
         st.backoff_ms = 500L
         st.last_cloud = read_cloud_fn()
+        st.pending_rig_due = false
         return (false, cloud_changed)
       }
       WriteFailed => {
+        st.pending_rig_due = true
         st.retry_at = now_ms + st.backoff_ms
         st.backoff_ms = if st.backoff_ms * 2L > 10000L { 10000L } else { st.backoff_ms * 2L }
         return (false, false)
@@ -476,6 +482,7 @@ fn run_catalog_and_feed_watcher(
   let rig_watch = RigWatchState::{
     checked_initial: false,
     last_cloud: fs_read(w, data + "/mesh/cloud.json").unwrap_or(""),
+    pending_rig_due: false,
     retry_at: 0L,
     backoff_ms: 500L,
   }

@@ -43,8 +43,41 @@ fn rig_cloud_fs() -> station_cloud::CloudFs {
   }
 }
 
-// Gracefully stops a left-over runner: socket-first (`{"op":"done"}`), then fallback OS signal
-// ONLY after verifying OS process start time via `station_drivers::is_runner_live_strict`
+// Shared socket-termination protocol (1:1 with `runner_socket.pion:108-115`):
+// sends `signal(KILL, group=true)` FIRST so the Rust runner kills the agent process group,
+// then sends `done`, and finally returns `wait_exit_fn()`'s Result (timeout -> Err blocks downgrade).
+fn close_runner_via_socket_with(
+  write_fn : (String) -> Bool,
+  wait_exit_fn : () -> Result[Unit, String],
+) -> Result[Unit, String] {
+  let kill_line = station_drivers::encode_runner_signal("KILL", true)
+  if !write_fn(kill_line) {
+    return Err("failed to send KILL signal to runner socket")
+  }
+  let done_line = station_drivers::encode_runner_done()
+  if !write_fn(done_line) {
+    return Err("failed to send done command to runner socket")
+  }
+  wait_exit_fn()
+}
+
+fn wait_pid_exited(pid : Int, timeout_ms : Int64) -> Result[Unit, String] {
+  let deadline = clock_monotonic_us() / 1000L + timeout_ms
+  while true {
+    let _ = waitpid(pid, ptr_null(), 1)
+    if station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false)) {
+      return Ok(())
+    }
+    if clock_monotonic_us() / 1000L >= deadline {
+      return Err("timed out waiting for runner pid " + pid.to_string() + " to exit")
+    }
+    let _ = usleep(20000)
+  }
+  Ok(())
+}
+
+// Gracefully stops a left-over runner: socket-first (`signal(KILL, group=true)` then `done` + bounded exit wait),
+// then fallback OS signal ONLY after verifying OS process start time via `station_drivers::is_runner_live_strict`
 // (preventing PID-reuse mis-kills).
 fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
   let info_path = runners + "/" + id + ".json"
@@ -61,15 +94,33 @@ fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
     let s1 = json_int64_field(doc, "startedAt")
     if s1 > 0L { s1 } else { json_int64_field(doc, "started_at") }
   }
-  // 1. Socket-first graceful close
+  // 1. Socket-first: kill agent process group via runner socket, then send `done`, and check exit wait Result.
   if pid > 1 && socket != "" {
     let fd = host_runner_connect(socket.as_cstr(), pid)
     if fd >= 0 {
-      let done_line = station_drivers::encode_runner_done()
-      let _ = host_runner_write(fd, done_line.as_cstr(), done_line.to_bytes().length().to_int64())
-      let eh = host_runner_exit_handle(fd)
-      let _ = close(fd)
-      host_runner_wait_exit(eh)
+      let sock_res = close_runner_via_socket_with(
+        fn(line : String) -> Bool {
+          host_runner_write(fd, line.as_cstr(), line.to_bytes().length().to_int64()) >= 0
+        },
+        fn() -> Result[Unit, String] {
+          let eh = host_runner_exit_handle(fd)
+          let _ = close(fd)
+          host_runner_wait_exit(eh)
+          wait_pid_exited(pid, 3000L)
+        },
+      )
+      match sock_res {
+        Ok(_) => {
+          let _ = unlink(info_path.as_cstr())
+          let _ = unlink((runners + "/" + id + ".sock").as_cstr())
+          return Ok(())
+        }
+        Err(e) => {
+          let _ = close(fd)
+          // Fall through only if we can strictly verify start-time for fallback OS kill; else propagate Err!
+          if started_at <= 0L { return Err(e) }
+        }
+      }
     }
   }
   // 2. Fallback OS signal ONLY if strict start-time identity matches (never kill a reused PID)
@@ -83,20 +134,9 @@ fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
       }
       if station_drivers::is_runner_live_strict(rinfo, true, station_sys::proc_start_time_ms(pid)) {
         let _ = station_sys::proc_kill(pid, station_sys::SIG_TERM, false)
-        let deadline = clock_monotonic_us() / 1000L + 3000L
-        while true {
-          let _ = waitpid(pid, ptr_null(), 1)
-          if station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false)) { break }
-          if clock_monotonic_us() / 1000L >= deadline {
-            let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false)
-            let _ = usleep(50000)
-            let _ = waitpid(pid, ptr_null(), 1)
-            if !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false)) {
-              return Err("left runner pid " + pid.to_string() + " did not exit")
-            }
-            break
-          }
-          let _ = usleep(20000)
+        if wait_pid_exited(pid, 3000L).is_err() {
+          let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false)
+          wait_pid_exited(pid, 500L)?
         }
       }
     }
