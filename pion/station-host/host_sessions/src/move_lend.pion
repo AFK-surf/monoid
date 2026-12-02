@@ -99,9 +99,9 @@ fn unlend_now(share : host_upkeep::ShareHandle, l : host_upkeep::LentShare, to :
 
 // What another station asks of a plan toward here (`move.accounts`, `move.uses`, `move.setting.values`,
 // `move.chats.live`).
-fn peer_accounts(w : World, data : String, plane : host_mesh::PlaneInbox, req : host_mesh::PeerRequest, method : String) -> Result[base_codec::Json,String] {
+fn peer_accounts(w : World, data : String, plane : host_mesh::PlaneInbox, req : host_mesh::PeerRequest, method : String, logins : host_upkeep::MachineLogins) -> Result[base_codec::Json,String] {
   let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => return Err("invalid move request") }
-  if method == "move.accounts" { return host_upkeep::move_accounts_answer(w,data,request) }
+  if method == "move.accounts" { return host_upkeep::move_accounts_answer(w,data,request,fn(r : String) -> Bool { logins.signed_in(w,r) }) }
   if method == "move.setting.values" { return host_upkeep::move_setting_values(w,data,request) }
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
   let r = if method == "move.uses" {

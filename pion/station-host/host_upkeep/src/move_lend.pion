@@ -41,7 +41,7 @@ fn account_items(lang : Words, here : String, profiles : Array[base_codec::Json]
 // `move.accounts` (move/station.ts): which of the asker's accounts this station has, as which profile, and whether it
 // hosts each (false: it borrows it); and, of the asker's machine logins (by their tool), this station's own login of
 // that tool, which a chat on one goes on here.
-pub fn move_accounts_answer(w : World, data : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
+pub fn move_accounts_answer(w : World, data : String, request : base_codec::Json, signed_in : (String) -> Bool) -> Result[base_codec::Json,String] {
   let cfg = read_json(w,data + "/config.json")?
   let profiles = match jget(cfg,"profiles") { Arr(a) => a; _ => [] }
   let out : Array[(String,base_codec::Json)] = []
@@ -59,7 +59,7 @@ pub fn move_accounts_answer(w : World, data : String, request : base_codec::Json
   let machines : Array[(String,base_codec::Json)] = []
   for kv in obj_fields(jget(request,"machines")) {
     let (id,runtime) = kv
-    match runtime { Str(r) => match machine_here(w,profiles,r) { Some(pid) => machines.push((id,base_codec::json_str(pid))); None => () }; _ => () }
+    match runtime { Str(r) => match machine_here(profiles,r,signed_in) { Some(pid) => machines.push((id,base_codec::json_str(pid))); None => () }; _ => () }
   }
   Ok(base_codec::json_obj([("here",base_codec::json_obj(out)),("hosts",base_codec::json_obj(hosts)),("machines",base_codec::json_obj(machines))]))
 }

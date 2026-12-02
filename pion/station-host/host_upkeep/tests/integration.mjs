@@ -182,6 +182,8 @@ for (const [name, what] of [
   ["lend-back", "a login lent is taken back only once nothing there runs on it, at once where first lent for what did not go"],
   ["lend-one-station", "a login lent to one station for a move is not lent to a second"],
   ["lend-recover", "a lend begun as the station stopped is put right by what it changed; a chat's line taken off where the chat is here"],
+  ["machine-login-shell", "a chat on this machine's own login goes on where its CLI is only on the PATH its user's shell sets"],
+  ["machine-logins-parallel", "this machine's Claude Code and Codex are read at once, and their reading kept"],
   ["machine-signed-out", "a chat on this machine's own login is refused where that station's own CLI says it is signed out, a credentials file there or not"],
   ["recycle", "a hand-over whose sender never says all came keeps only what maps its late pages, let go once its chat is gone, never said done"],
   ["shared-runtime", "a runtime session another chat there goes on keeps its transcripts there"],
@@ -218,11 +220,25 @@ for (const [name, what] of [
     const home = join(data,"home");
     await mkdir(join(home,"bin"),{recursive:true});
     // (this machine's Claude Code on PATH, signed in or not as its `auth status` says, exiting non-zero when not)
+    const env = { ...process.env, TMPDIR: data, HOME: home, PATH: `${join(home,"bin")}:${process.env.PATH}` };
     if (name === "machine-login" || name === "env-key" || name === "machine-signed-out") {
       const signedIn = name !== "machine-signed-out";
       await writeFile(join(home,"bin","claude"),`#!/bin/sh\n[ "$1 $2" = "auth status" ] || exit 2\necho '{"loggedIn":${signedIn}}'\nexit ${signedIn ? 0 : 1}\n`,{mode:0o755});
     }
-    await exec(binary,["handover",data,name],{ env: { ...process.env, TMPDIR: data, HOME: home, PATH: `${join(home,"bin")}:${process.env.PATH}` }, timeout: 20000 });
+    if (name === "machine-login-shell") {
+      // (the station's own PATH bare, the CLI only on the PATH its user's interactive shell sets)
+      await mkdir(join(home,"cli"),{recursive:true});
+      await writeFile(join(home,"cli","claude"),`#!/bin/sh\n[ "$1 $2" = "auth status" ] || exit 2\necho '{"loggedIn":true}'\n`,{mode:0o755});
+      await writeFile(join(home,".bashrc"),`export PATH="${join(home,"cli")}:$PATH"\n`);
+      Object.assign(env, { PATH: "/usr/bin:/bin", SHELL: "/bin/bash" });
+    }
+    if (name === "machine-logins-parallel") {
+      // (each waits for the other to have begun, 5 s at most, counting its starts)
+      for (const [me, other, said] of [["claude","codex",`echo '{"loggedIn":true}'`],["codex","claude","echo 'Logged in using ChatGPT'"]]) {
+        await writeFile(join(home,"bin",me),`#!/bin/sh\ntouch "$HOME/${me}.began"\nn=0\nwhile [ ! -f "$HOME/${other}.began" ]; do n=$((n+1)); [ $n -gt 100 ] && exit 1; sleep 0.05; done\n${said}\n`,{mode:0o755});
+      }
+    }
+    await exec(binary,["handover",data,name],{ env, timeout: 20000 });
   });
 }
 

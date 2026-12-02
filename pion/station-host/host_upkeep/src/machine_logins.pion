@@ -1,0 +1,211 @@
+import "base_codec"
+import "host_runtime"
+import "station_common"
+import "sql_db"
+
+// Who this machine's own Claude Code and Codex are signed in as (station/src/accounts/machine.ts `MachineLogins`, and
+// the PATH a person's shell would give them, ops/shell-path.ts): read as each CLI says (`claude auth status`'s
+// `loggedIn`, `codex login status` saying it is logged in), both at once, kept FRESH_MS; a reading asked while one is
+// under way waits for that one; one older than FRESH_MS is answered as it is and read again behind (by the worker
+// `start` makes, else in the asker's thread). Never two of one reading at a time; a hand-over's question never waits
+// on more than one reading.
+
+// accounts/machine.ts FRESH_MS.
+let FRESH_MS : Int64 = 120000L
+// accounts/machine.ts: a CLI's answer waited for 20 s at most.
+let CLI_MS : Int = 20000
+// ops/shell-path.ts KEEP_MS and PROBE_MS.
+let SHELL_KEEP_MS : Int64 = 30000L
+let SHELL_MS : Int = 8000
+
+pub struct MachineLogins {
+  // "claude"/"codex": "true" or "false" as last read; "at": when; "reading": while a reading is under way; "shell:<0|1>":
+  // a shell's PATH as read last and "shell-at:<0|1>" when.
+  state : Mutex[Map[String,String]]
+  // Who waits for the reading under way.
+  waiters : Mutex[Array[Channel[Bool]]]
+  // A worker's asks (none: readings are made in the asker's thread).
+  asks : Option[Channel[Bool]]
+  // How often each CLI was started (what a test counts).
+  runs : Mutex[Map[String,Int]]
+  // Cancelled as the station stops: a CLI or shell under way is ended, never waited for.
+  stopping : host_runtime::CancelToken
+}
+
+pub fn MachineLogins::new() -> MachineLogins {
+  MachineLogins::{state:Mutex::new(Map::new()),waiters:Mutex::new([]),asks:None,runs:Mutex::new(Map::new()),stopping:host_runtime::CancelToken::new()}
+}
+
+// One with a worker of its own in `s`, which reads once at once (warmed before anything asks) and again as asked.
+pub fn MachineLogins::start(w : World, s : Scope) -> MachineLogins {
+  let ch : Channel[Bool] = Channel::new(1)
+  let m = MachineLogins::{state:Mutex::new(Map::new()),waiters:Mutex::new([]),asks:Some(ch),runs:Mutex::new(Map::new()),stopping:host_runtime::CancelToken::new()}
+  spawn(s,fn() -> Unit { while true { match ch.recv() { Some(_) => m.read(w); None => break } } })
+  if m.begin() { let _ = ch.send(true) }
+  m
+}
+
+pub fn MachineLogins::stop(self : MachineLogins) -> Unit {
+  host_runtime::cancel(self.stopping)
+  match self.asks { Some(ch) => ch.close(); None => () }
+}
+
+// How many times `cli` was started.
+pub fn MachineLogins::runs_of(self : MachineLogins, cli : String) -> Int {
+  let r = self.runs.lock()
+  let n = r.get(cli).unwrap_or(0)
+  self.runs.unlock()
+  n
+}
+
+// Whether this machine's own login of `runtime` is signed in (move/live.ts `machineSignedIn`); one of another runtime,
+// whose sign-in this station does not read, as Node takes it (`?? true`).
+pub fn MachineLogins::signed_in(self : MachineLogins, w : World, runtime : String) -> Bool {
+  if runtime != "claude" && runtime != "codex" { return true }
+  let now = clock_now_ms(w)
+  let st = self.state.lock()
+  let had = st.get(runtime)
+  let at = match st.get("at") { Some(t) => match sql_db_int(t) { Some(n) => n; None => 0L }; None => 0L }
+  let reading = st.contains("reading")
+  self.state.unlock()
+  match had {
+    // (one older than FRESH_MS answered as it is, read again behind)
+    Some(v) => { if now - at >= FRESH_MS && !reading { self.again(w) }; v == "true" }
+    None => {
+      // (none read yet: the one under way waited for, or one read now)
+      if reading || !self.begin() { self.wait(); return self.value(runtime) }
+      self.read(w)
+      self.value(runtime)
+    }
+  }
+}
+
+fn sql_db_int(t : String) -> Option[Int64] { sql_db::parse_int64_strict(t) }
+
+fn MachineLogins::value(self : MachineLogins, runtime : String) -> Bool {
+  let st = self.state.lock()
+  let v = st.get(runtime) == Some("true")
+  self.state.unlock()
+  v
+}
+
+// Takes the one reading there is: false while another is under way.
+fn MachineLogins::begin(self : MachineLogins) -> Bool {
+  let st = self.state.lock()
+  let free = !st.contains("reading")
+  if free { st.set("reading","1") }
+  self.state.unlock()
+  free
+}
+
+// A reading behind the answer: by the worker, else here.
+fn MachineLogins::again(self : MachineLogins, w : World) -> Unit {
+  if !self.begin() { return }
+  match self.asks { Some(ch) => { let _ = ch.send(true) }; None => self.read(w) }
+}
+
+fn MachineLogins::wait(self : MachineLogins) -> Unit {
+  let ch : Channel[Bool] = Channel::new(1)
+  let ws = self.waiters.lock()
+  ws.push(ch)
+  self.waiters.unlock()
+  // (the reading's own bound, its two CLIs at once, and their shells' before them)
+  let _ = ch.recv_timeout((CLI_MS + 2 * SHELL_MS + 1000).to_int64())
+}
+
+// A reading (taken by `begin`): both CLIs at once, then kept and told to who waits.
+fn MachineLogins::read(self : MachineLogins, w : World) -> Unit {
+  let out : Mutex[Map[String,Bool]] = Mutex::new(Map::new())
+  scope(w,fn(s : Scope) -> Unit {
+    for runtime in ["claude","codex"] {
+      spawn(s,fn() -> Unit { let v = self.probe(w,runtime); let o = out.lock(); o.set(runtime,v); out.unlock() })
+    }
+  })
+  let o = out.lock()
+  let st = self.state.lock()
+  for runtime in ["claude","codex"] { st.set(runtime,if o.get(runtime) == Some(true) { "true" } else { "false" }) }
+  st.set("at",clock_now_ms(w).to_string())
+  let _ = st.remove("reading")
+  self.state.unlock()
+  out.unlock()
+  let ws = self.waiters.lock()
+  for ch in ws { let _ = ch.send(true) }
+  ws.clear()
+  self.waiters.unlock()
+}
+
+// One CLI asked, as the machine's own would run (none of what points it at another home or account), on the PATH that
+// finds it (`path_for`).
+fn MachineLogins::probe(self : MachineLogins, w : World, runtime : String) -> Bool {
+  let path = match self.path_for(w,runtime) { Some(p) => p; None => return false }
+  let r = self.runs.lock()
+  r.set(runtime,r.get(runtime).unwrap_or(0) + 1)
+  self.runs.unlock()
+  let t = self.stopping
+  if runtime == "claude" {
+    match command(w,t,["env","-u","CLAUDE_CONFIG_DIR","-u","ANTHROPIC_API_KEY","-u","ANTHROPIC_AUTH_TOKEN","-u","CLAUDE_CODE_OAUTH_TOKEN","PATH=" + path,"claude","auth","status"],CLI_MS) {
+      Ok(text) => match base_codec::json_parse(text) { Ok(j) => jtrue(j,"loggedIn"); Err(_) => false }
+      Err(_) => false
+    }
+  } else {
+    let home = env_get(w,"HOME").unwrap_or("")
+    let codex = match env_get(w,"CODEX_HOME") { Some(h) if h != "" => h; _ => home + "/.codex" }
+    match command(w,t,["env","-u","OPENAI_API_KEY","-u","CODEX_API_KEY","CODEX_HOME=" + codex,"PATH=" + path,"/bin/sh","-c","codex login status 2>&1"],CLI_MS) {
+      Ok(text) => { let said = station_common::ascii_lower(text); said.contains("logged in") && !said.contains("not logged in") }
+      Err(_) => false
+    }
+  }
+}
+
+// The PATH `cli` is found on (shell-path.ts `withShellCommand`): the station's own where it is there; else its user's
+// shell's (`$SHELL`, else /bin/sh), interactive first, then a login one, before the station's own; none: not found.
+fn MachineLogins::path_for(self : MachineLogins, w : World, cli : String) -> Option[String] {
+  let own = env_get(w,"PATH").unwrap_or("")
+  if found_on(w,own,cli) { return Some(own) }
+  for login in [false,true] {
+    match self.shell_path(w,login) {
+      Some(dirs) => { let candidate = if own == "" { dirs } else { dirs + ":" + own }; if found_on(w,candidate,cli) { return Some(candidate) } }
+      None => ()
+    }
+  }
+  None
+}
+
+fn found_on(w : World, path : String, cli : String) -> Bool {
+  for dir in path.split(":") { if dir.starts_with("/") && fs_exists(w,dir + "/" + cli) { return true } }
+  false
+}
+
+// The PATH the user's shell sets (shell-path.ts `readShellPath`), kept SHELL_KEEP_MS: run without the station's
+// credentials (`PROBE_ENV`), its output but the marked line ignored, SHELL_MS at most.
+fn MachineLogins::shell_path(self : MachineLogins, w : World, login : Bool) -> Option[String] {
+  let k = if login { "1" } else { "0" }
+  let now = clock_now_ms(w)
+  let st = self.state.lock()
+  let kept = match (st.get("shell:" + k),st.get("shell-at:" + k)) { (Some(p),Some(at)) => match sql_db_int(at) { Some(t) if now - t < SHELL_KEEP_MS => Some(p); _ => None }; _ => None }
+  self.state.unlock()
+  match kept { Some(p) => return if p == "" { None } else { Some(p) }; None => () }
+  let shell = match env_get(w,"SHELL") { Some(s) if s.starts_with("/") => s; _ => "/bin/sh" }
+  let mark = "__STILLFAIL_PATH_" + random_hex(16) + "__"
+  let args : Array[String] = ["env","-i"]
+  for k in PROBE_ENV { match env_get(w,k) { Some(v) => args.push(k + "=" + v); None => () } }
+  args.push("STILLFAIL_SHELL_MARK=" + mark)
+  args.push(shell)
+  args.push("-i")
+  if login { args.push("-l") }
+  args.push("-c")
+  args.push("printf '\\n%s%s\\n' \"$STILLFAIL_SHELL_MARK\" \"$PATH\"")
+  let found = match command(w,self.stopping,args,SHELL_MS) {
+    Ok(text) => { let mut p = ""; for line in text.split("\n") { if line.starts_with(mark) { p = line.slice(mark.length(),line.length()) } }; p }
+    Err(_) => ""
+  }
+  let st2 = self.state.lock()
+  st2.set("shell:" + k,found)
+  st2.set("shell-at:" + k,now.to_string())
+  self.state.unlock()
+  if found == "" { None } else { Some(found) }
+}
+
+// What a shell is asked with (shell-path.ts `probeEnv`, which keeps all but credentials): only these, so that none of
+// the station's credentials, nor what points a CLI at another home, reaches it.
+let PROBE_ENV : Array[String] = ["HOME","USER","LOGNAME","SHELL","PATH","LANG","LC_ALL","TERM","TMPDIR","XDG_CONFIG_HOME","XDG_DATA_HOME"]

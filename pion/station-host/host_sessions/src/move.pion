@@ -53,6 +53,8 @@ pub struct MoveHandle {
   // chat shown here (move/station.ts `shown`); `unused:<station>\n<share>`, a login a borrower is done with (its
   // workspace); and "nudged" while a `Pending` is on its way, so that the peers' thread never fills the turns' queue.
   pending : Mutex[Map[String,String]]
+  // This machine's own logins as their CLIs say (read at start, kept, read again behind: never a peer's question's wait).
+  logins : host_upkeep::MachineLogins
 }
 
 fn move_reply(status : Int, body : base_codec::Json) -> host_http::Reply { host_http::Reply::{status:status,body:base_codec::json_stringify(body)} }
@@ -139,13 +141,14 @@ pub fn MoveHandle::moved_later(self : MoveHandle, ws : String, q : String, done 
 }
 
 pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
+  self.logins.stop()
   self.asks.close()
   self.peers.close()
   self.turns.close()
 }
 
 pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None) -> MoveHandle {
-  let h = MoveHandle::{asks:Channel::new(64),peers:Channel::new(64),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new())}
+  let h = MoveHandle::{asks:Channel::new(64),peers:Channel::new(64),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s)}
   match fs_read(w,data + "/move/turn.json") { Ok(t) => { let m = h.state.lock(); m.set("last",t); h.state.unlock() }; Err(_) => () }
   spawn(s,fn() -> Unit { h.front(w,data,plane) })
   spawn(s,fn() -> Unit { h.turn_loop(w,data,plane,box) })
@@ -153,7 +156,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
     let changed = fn(keys : Array[String]) -> Unit { if box.send(Request::Moved(keys.join("\n"))) { wake() } }
     // (a chat shown here, come by any way: what was lent for it looked at by the turns' thread)
     let shown = fn(keys : Array[String]) -> Unit { changed(keys); for k in keys { h.note("home:" + k,"") } }
-    let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown}
+    let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,signed_in:fn(r : String) -> Bool { h.logins.signed_in(w,r) }}
     ins.settle(w)
     while true {
       let req = match h.peers.recv() { Some(r) => r; None => break }
@@ -171,7 +174,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
         // (what came there told: nothing here waits stopped for an item, so nothing goes on by it)
         req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true)),("resumed",base_codec::json_arr([]))]),None)))
       } else if method == "move.accounts" || method == "move.uses" || method == "move.setting.values" || method == "move.chats.live" {
-        match peer_accounts(w,data,plane,req,method) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
+        match peer_accounts(w,data,plane,req,method,h.logins) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
       } else if method == "move.back" {
         h.peer_back(lang,req)
       } else if method == "move.told" {

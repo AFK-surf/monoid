@@ -9,6 +9,9 @@ import "crypto"
 
 let KEY : String = "chat:c-1"
 
+// This machine's own logins as their CLIs say, read once a run (the station keeps one too: `MoveHandle`).
+let MACHINE : host_upkeep::MachineLogins = host_upkeep::MachineLogins::new()
+
 fn station_dir(w : World, data : String, notes : Bool) -> Result[Unit,String] {
   if !fs_mkdir_p(w,data + "/mesh") { return Err("cannot make " + data) }
   fs_write(w,data + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-test\"}}]}")?
@@ -45,7 +48,7 @@ fn said(j : base_codec::Json) -> String { base_codec::json_stringify(j) }
 // `cut`: the request whose method it names fails as a connection lost in the middle would; `again`: each rows page
 // asked twice, as one whose answer was lost.
 fn hand(w : World, a : String, b : String, cut : String, again : Bool) -> Result[Unit,String] {
-  let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () }}
+  let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },signed_in:fn(r : String) -> Bool { MACHINE.signed_in(w,r) }}
   let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
   let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-contract",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a)}
   host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
@@ -65,6 +68,15 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
   station_dir(w,a,true)?
   station_dir(w,b,false)?
   if case.starts_with("lend-") { return lend_case(w,a,case) }
+  if case == "machine-logins-parallel" {
+    // (each CLI waits, a while at most, for the other to have begun, else says it is signed out: read one after the
+    // other, neither would be signed in)
+    debug_assert(MACHINE.signed_in(w,"claude") && MACHINE.signed_in(w,"codex"),"both read at once")
+    debug_assert(MACHINE.runs_of("claude") == 1 && MACHINE.runs_of("codex") == 1,"each started once")
+    // (asked again: the reading kept, no CLI started)
+    debug_assert(MACHINE.signed_in(w,"codex") && MACHINE.signed_in(w,"claude") && MACHINE.runs_of("claude") == 1 && MACHINE.runs_of("codex") == 1,"kept, nothing started again")
+    return Ok(())
+  }
   if case == "machine-signed-out" {
     // (that station's own login of the tool signed out as its CLI says (integration.mjs puts it on PATH), a credentials
     // file left in its home: refused)
@@ -77,7 +89,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     debug_assert(said(one(a,"SELECT COUNT(*) v FROM handed_over WHERE session=?1")) == "0","the chat here")
     return Ok(())
   }
-  if case == "machine-login" || case == "env-key" {
+  if case == "machine-login" || case == "env-key" || case == "machine-login-shell" {
     // (signed in as its CLI says (integration.mjs puts it on PATH), no credentials file in its home: as on a Mac, the
     // login in the keychain)
     // (as move/station.ts `accountOf` knows a login across stations: this machine's own by its tool, one of an
@@ -184,7 +196,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     return nothing_there()
   }
   if case == "forged" {
-    let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () }}
+    let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },signed_in:fn(r : String) -> Bool { MACHINE.signed_in(w,r) }}
     let begin = "{\"method\":\"handover.begin\",\"workspace\":\"w1\",\"origin\":\"A\",\"id\":\"h-x\",\"keys\":[\"" + KEY + "\"],\"accounts\":{}}"
     debug_assert(ins.answer_from(w,"A","w2",begin,None).is_err(),"a workspace the mesh did not admit it in")
     debug_assert(ins.answer_from(w,"C","w1",begin,None).is_err(),"another station's name in its body")
@@ -206,7 +218,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     debug_assert(ins.answer_from(w,"C","w1",other,None).is_err(),"another station's hand-over")
     return Ok(())
   }
-  let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () }}
+  let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },signed_in:fn(r : String) -> Bool { MACHINE.signed_in(w,r) }}
   let ask_b = fn(id : String, rest : String) -> String { "{\"workspace\":\"w1\",\"origin\":\"A\",\"id\":\"" + id + "\"," + rest + "}" }
   let begin_of = fn(id : String) -> String { ask_b(id,"\"method\":\"handover.begin\",\"keys\":[\"" + KEY + "\"],\"accounts\":{}") }
   if case == "exclusive" {
@@ -382,7 +394,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     // (removed where it went; moved back, it does not come back from what was left here)
     let _ = fs_remove(w,b + "/sessions/chat/c-1/workspace/notes.md")
     fs_write(w,b + "/sessions/chat/c-1/workspace/new.md","made there\n")?
-    let ins_a = host_upkeep::HandIns::{data:a,here:"A",home:"w1",lang:host_upkeep::config_lang(w,a),shown:fn(_ : Array[String]) -> Unit { () }}
+    let ins_a = host_upkeep::HandIns::{data:a,here:"A",home:"w1",lang:host_upkeep::config_lang(w,a),shown:fn(_ : Array[String]) -> Unit { () },signed_in:fn(r : String) -> Bool { MACHINE.signed_in(w,r) }}
     let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
     let o = host_upkeep::HandOut::{data:b,here:"B",home:"w1",id:"h-back",to:"A",to_name:"alpha",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,b)}
     host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),bytes) })?
