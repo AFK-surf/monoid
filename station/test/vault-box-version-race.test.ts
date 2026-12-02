@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { type Entry, admit, entryHash, genesis, signedBytes as lockBytes } from "../../shared/lock.ts";
 import type { Request } from "../src/api/request.ts";
 import { routes } from "../src/api/routes/vault.ts";
+import { Browsers } from "../src/browser/browsers.ts";
 import { boxPublic, certOk, grantContext, seal, signedBytes, TAG, type BoxCert, type Grant, type Item, type Request as VaultRequest, type Vault } from "../src/vault/crypto.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
@@ -266,6 +267,101 @@ test("R7 P1-1: Node encrypted grants attribute signer to authenticated viewer an
   } finally {
     await secrets.close();
     memDb.close();
+    f.close();
+  }
+});
+
+test("R8 P1-2 & P1-3: Secrets.carry drops unattributed encrypted grants and browser lease revocation clears injected cookies without renewal", async () => {
+  const f = fixture();
+  const memDb = new DatabaseSync(":memory:");
+  const memVaults = new VaultStore(memDb);
+  const bDir = mkdtempSync(join("/tmp", "sf-browsers-r8-"));
+  const nowSec = 3000;
+  const takenOutRenewal: string[] = [];
+  const fvTakeOuts: { session: string; sites: string[] }[] = [];
+  const browsers = new Browsers({ dir: bDir, chrome: { binary: () => null } as never });
+  browsers.onTakenOut((_s, req) => { takenOutRenewal.push(req); });
+  browsers.useFarview({
+    activeFor: () => true,
+    tabs: () => [],
+    form: async () => { throw new Error("unused"); },
+    cookies: async () => [],
+    passkeys: async () => [],
+    putCookies: async () => {},
+    putPasskeys: async () => {},
+    takeOut: async (session: string, sites: string[]) => {
+      fvTakeOuts.push({ session, sites: [...sites] });
+      return { cookies: [{ name: "sid", value: "v", domain: "example.com" }], passkeys: [] };
+    },
+    status: () => ({ running: true }),
+  } as never);
+  const vault: Vault = {
+    v: 1, ws: f.v.ws, id: "v_br", seq: 0, owner: "alice", name: "Web", members: ["alice"], epoch: 0,
+    keys: [], at: 1000, sig: f.v.cert.sig,
+  };
+  const item: Item = {
+    v: 1, ws: f.v.ws, vault: "v_br", id: "i_br", version: 0, epoch: 0, ct: "AA==",
+    listing: { name: "Site", kind: "browser", modes: ["browser"], hosts: ["example.com"] }, at: 1000, sig: f.v.cert.sig,
+  };
+  memVaults.putVault(vault);
+  memVaults.putItem(item);
+  const secrets = new Secrets({
+    db: memDb, data: bDir, now: () => nowSec * 1000, home: () => f.v.ws, lock: () => f.state,
+    hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
+    proxy: {} as never, vaults: memVaults, plain: {} as never, browsers,
+  });
+  try {
+    // 1. P1-2: carrying a legacy encrypted browser grant without `signer` MUST reject it and clear its browser sign-in!
+    await browsers.signIn("s_legacy", { request: "r_legacy", workspace: f.v.ws, sites: ["example.com"], cookies: JSON.stringify({ cookies: [], passkeys: [] }), until: nowSec + 3600 });
+    secrets.carry({
+      keeper: {
+        boxes: [],
+        held: [{
+          request: { ws: f.v.ws, id: "r_legacy", vault: "v_br", item: "i_br", session: "s_legacy", chat: "c1", mode: "browser", hosts: ["example.com"], reason: "login", at: nowSec, box: "", status: "granted" },
+          grant: { v: 1, ws: f.v.ws, request: "r_legacy", vault: "v_br", item: "i_br", mode: "browser", hosts: ["example.com"], scope: "hour", exp: nowSec + 3600, secret: "", at: nowSec, sig: f.v.cert.sig },
+          secret: { kind: "browser", name: "Site", fields: { cookies: JSON.stringify({ cookies: [], passkeys: [] }) } },
+          uses: 0,
+        }],
+      },
+      unsaved: [],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(secrets.keeper.hasGrant("r_legacy"), false, "unattributed carried encrypted grant must be dropped");
+    assert.ok(fvTakeOuts.some((x) => x.session === "s_legacy"), "unattributed carried browser grant must be cleared from browser");
+    assert.deepEqual(takenOutRenewal, [], "revocation must not trigger renewal write-back");
+
+    // 2. P1-3: live browser grant revoked on approver removal -> browserUsed clears Keeper AND browser cookies/passkeys!
+    const reqPub = secrets.keeper.open("r_br");
+    const req: VaultRequest = {
+      ws: f.v.ws, id: "r_br", vault: "v_br", item: "i_br", session: "s_br", chat: "c2", mode: "browser", hosts: ["example.com"],
+      reason: "login", at: nowSec, box: reqPub, status: "pending",
+    };
+    const unsignedGrant = {
+      v: 1 as const, ws: f.v.ws, request: "r_br", vault: "v_br", item: "i_br", mode: "browser" as const,
+      hosts: ["example.com"], scope: "hour" as const, exp: nowSec + 3600,
+      secret: seal(reqPub, Buffer.from(JSON.stringify({ kind: "browser", name: "Site", fields: { cookies: JSON.stringify({ cookies: [], passkeys: [] }) } })), grantContext(f.v.ws, "r_br")),
+      at: nowSec,
+    };
+    const grant: Grant = {
+      ...unsignedGrant,
+      sig: { key: f.v.signer.key, alg: "Ed25519", sig: sign(null, signedBytes(unsignedGrant, TAG.grant), f.key).toString("hex") },
+    };
+    assert.equal(secrets.keeper.accept(f.state, vault, item, req, grant, "alice"), null);
+    await browsers.signIn("s_br", { request: "r_br", workspace: f.v.ws, sites: ["example.com"], cookies: JSON.stringify({ cookies: [], passkeys: [] }), until: nowSec + 3600 });
+    assert.equal(secrets.keeper.active("s_br", "r_br"), true);
+
+    // Revoke alice from lock -> browserUsed must drop grant AND clear browser sign-in immediately without renewal!
+    f.state.members.delete("alice");
+    secrets.browserUsed("s_br", "example.com");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(secrets.keeper.hasGrant("r_br"), false, "revoked browser grant must be removed from keeper");
+    assert.ok(fvTakeOuts.some((x) => x.session === "s_br"), "revoked browser grant must clear cookies/passkeys from browser");
+    assert.deepEqual(takenOutRenewal, [], "revoking a browser grant must not trigger renewal write-back");
+  } finally {
+    await browsers.close();
+    await secrets.close();
+    memDb.close();
+    rmSync(bDir, { recursive: true, force: true });
     f.close();
   }
 });

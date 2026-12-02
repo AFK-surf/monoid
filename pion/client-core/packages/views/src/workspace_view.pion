@@ -349,6 +349,36 @@ pub fn project_accounts(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
   sql::SqlResult::Ok(base_codec::json_arr(out))
 }
 
+fn push_opt_device_rows(
+  out : Array[(String, base_codec::Json)],
+  key : String,
+  raw : Option[base_codec::Json],
+) -> Unit {
+  match raw {
+    Some(base_codec::Json::Arr(xs)) => {
+      let rows : Array[base_codec::Json] = []
+      for i in 0..<xs.length() {
+        let r = xs[i]
+        let rf : Array[(String, base_codec::Json)] = [
+          ("device", base_codec::json_str(j_str(r, "device"))),
+          ("deviceText", base_codec::json_str(j_str(r, "deviceText"))),
+          ("deviceCode", base_codec::json_str(j_str(r, "deviceCode"))),
+          ("ownerName", base_codec::json_str(j_str(r, "ownerName"))),
+          ("current", base_codec::json_bool(j_bool(r, "current"))),
+          ("at", base_codec::json_int64(match j_opt_int64(r, "at") { Some(n) => n; None => 0L })),
+          ("atText", base_codec::json_str(j_str(r, "atText"))),
+        ]
+        push_opt_str(rf, "sub", j_opt_str(r, "sub"))
+        push_opt_str(rf, "box", j_opt_str(r, "box"))
+        push_opt_str(rf, "ownerEmail", j_opt_str(r, "ownerEmail"))
+        rows.push(base_codec::json_obj(rf))
+      }
+      out.push((key, base_codec::json_arr(rows)))
+    }
+    _ => ()
+  }
+}
+
 /// Project `vaults` topic (`VaultsView`, strictly conforming to `shapes/vault.ts` and Law C).
 /// Guarantees:
 /// - `vaults.locked == safe_mode.locked`
@@ -408,6 +438,8 @@ pub fn project_vaults(
     push_opt_bool(vf, "manages", j_opt_bool(v, "manages"))
     push_opt_str(vf, "lasts", j_opt_str(v, "lasts"))
     push_opt_str(vf, "waits", j_opt_str(v, "waits"))
+    push_opt_device_rows(vf, "authorizedDevices", base_codec::json_get(v, "authorizedDevices"))
+    push_opt_device_rows(vf, "pendingDevices", base_codec::json_get(v, "pendingDevices"))
     vaults_out.push(base_codec::json_obj(vf))
   }
 

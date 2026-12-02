@@ -192,6 +192,7 @@ export type SignIns = {
   /// set now, taken out again then.
   signIn(session: string, d: { request: string; workspace?: string; sites: string[]; cookies: string; until: number }): Promise<void>;
   extendSignIn?(session: string, request: string, until: number): void;
+  revokeSignIn?(session: string, request: string): void | Promise<void>;
 };
 
 /// What goes over to the next station process at a handover, from memory to memory (never written down): the keeper's
@@ -234,6 +235,14 @@ export type CrossUse = {
 
 /// What a station from before a method answers it with: as a method it does not know, or as one of its remote tasks.
 const FROM_BEFORE = /unknown method|task key are required|unknown task/;
+
+/// Whether an encrypted `Held` grant carries complete approver attribution (`sub`, `device`, `signKey`).
+function hasValidSigner(h: Held): boolean {
+  return h.signer !== undefined
+    && typeof h.signer.sub === "string" && h.signer.sub !== ""
+    && typeof h.signer.device === "string" && h.signer.device !== ""
+    && typeof h.signer.signKey === "string" && h.signer.signKey !== "";
+}
 
 export class Secrets {
   readonly keeper: Keeper;
@@ -327,14 +336,21 @@ export class Secrets {
         },
         current: (h) => {
           if (h.request.vault !== PLAIN) {
-            if (h.signer === undefined) return null;
+            const revoke = (): false => {
+              if (h.grant.mode === "browser") {
+                void Promise.resolve(d.browsers?.revokeSignIn?.(h.request.session, h.request.id)).catch((e) =>
+                  log.warn("vault", "a revoked sign-in could not be removed from its chat's browser", { request: h.request.id, error: (e as Error).message }));
+              }
+              return false;
+            };
+            if (!hasValidSigner(h)) return revoke();
             const lock = d.lock(h.request.ws);
-            if (lock === null || !lock.members.has(h.signer.sub)) return false;
-            const active = signersOf(lock, h.signer.signKey).some((s) => s.sub === h.signer!.sub && s.device === h.signer!.device);
-            if (!active) return false;
+            if (lock === null || !lock.members.has(h.signer!.sub)) return revoke();
+            const active = signersOf(lock, h.signer!.signKey).some((s) => s.sub === h.signer!.sub && s.device === h.signer!.device);
+            if (!active) return revoke();
             if (h.request.cross === undefined) {
               const v = d.vaults.vault(h.request.ws, h.request.vault);
-              if (v === null || v.deleted || !v.members.includes(h.signer.sub)) return false;
+              if (v === null || v.deleted || !v.members.includes(h.signer!.sub)) return revoke();
             }
             return null;
           }
@@ -644,7 +660,18 @@ export class Secrets {
 
   /// What the process before this one held (`carried`), held here too.
   carry(c: SecretsCarried) {
-    this.keeper.carry(c.keeper);
+    const held: Held[] = [];
+    for (const h of c.keeper?.held ?? []) {
+      if (h.request.vault !== PLAIN && !hasValidSigner(h)) {
+        if (h.grant.mode === "browser") {
+          void Promise.resolve(this.#d.browsers?.revokeSignIn?.(h.request.session, h.request.id)).catch((e) =>
+            log.warn("vault", "an unattributed carried sign-in could not be removed from its chat's browser", { request: h.request.id, error: (e as Error).message }));
+        }
+        continue;
+      }
+      held.push(h);
+    }
+    this.keeper.carry({ boxes: c.keeper?.boxes ?? [], held });
     for (const [id, fields, scopes] of c.unsaved ?? []) {
       if (this.#unsaved.has(id)) continue;
       this.#unsaved.set(id, fields);

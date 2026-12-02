@@ -9,6 +9,7 @@ import { STORAGE_KEY } from "../src/accounts.ts";
 import { conformTy } from "../src/conform.ts";
 import { CoreError } from "../src/error.ts";
 import { type Entry, Signer, entryHash, next } from "../src/lock.ts";
+import { bodyHash, wsTag } from "../src/lock-moved.ts";
 import { PERSONAL_KEY, crypto as personCrypto } from "../src/personal-lock.ts";
 import type { HttpRequest } from "../src/host.ts";
 import { hex, utf8 } from "../src/util.ts";
@@ -19,7 +20,7 @@ import {
 import {
   BOX_KEY, askAnswers, handoverForApproved, needsBoxForHandover, pairBoxCerts, takeHanded, vaultAsks, vaultCome, vaultsView, waitingAs,
 } from "../src/views/vault.ts";
-import { signerKnown } from "../src/views/lock.ts";
+import { signerKnown, stateOf } from "../src/views/lock.ts";
 import { account, call, subscribe } from "./helpers.ts";
 import { withoutMesh } from "./lock-rig.ts";
 import { base, started, stationReplies, status } from "./station-fixture.ts";
@@ -1264,6 +1265,108 @@ test("R4 (Astra P1-1/P1-2/P1-5/P1-7): colliding members converge without seq osc
       alice2RotatedBox,
       "teamVault key on aliceDev2 must advance to alice2RotatedBox",
     );
+
+    // R8 P2-1: `pairBoxCerts` MUST share the monotonic watermark allocator (including legacy pre-sub-scoped
+    // `vault-box-at-<hex(ws)>-<hex(device)>` migration floor) even under a 3,600s clock rollback.
+    const pairDev = "99".repeat(32);
+    const pairKey = edKey(fill(99));
+    const pairSigner = { id: pairKey.id, signBytes: pairKey.signBytes } as unknown as Signer;
+    const legacyAt = Math.floor(alice.host.time.now() / 1000) + 3600;
+    alice.host.storage.set(`vault-box-at-${hex(utf8("ws"))}-${hex(utf8(pairDev))}`, utf8(String(legacyAt)));
+    const paired1 = await alice.core.inner.runner.run(pairBoxCerts(alice.core.inner, pairDev, pairSigner, ["alice"], ["ws"]));
+    assert.equal(paired1.certs.ws!.at, legacyAt + 1, "pairBoxCerts must respect legacy pre-sub-scoped watermark under clock rollback");
+    const paired2 = await alice.core.inner.runner.run(pairBoxCerts(alice.core.inner, pairDev, pairSigner, ["alice"], ["ws"]));
+    assert.equal(paired2.certs.ws!.at, legacyAt + 2, "subsequent pairBoxCerts must advance monotonically via shared in-memory watermark");
+
+    // R8 P1-1: moved-workspace `inForce.extraDevices` stores flat `LockDevice` rows (`{ id, sub, label, ... }`).
+    // Verify `deviceLabelOf` resolves Bob's label without throwing TypeError in BOTH `VaultsView` and `LockPromptsView`!
+    const movedDev = sharedDev;
+    const movedBobKey = edKey(fill(101));
+    const movedBobBox = boxPublic(fill(102));
+    const movedBobPKey = edKey(bobPSeed);
+    const movedBobChain = [
+      lockEntry(next("person:bob", null, 1100, "genesis", { sub: "bob", device: { key: movedBobPKey.id, id: movedDev, label: "Bob Moved Laptop", sign_key: movedBobKey.id } }), movedBobPKey),
+    ];
+    const carolKey = edKey(fill(104));
+    const carolPKey = edKey(fill(105));
+    const carolDev = "cc".repeat(32);
+    const carolGenEntry = lockEntry(next("person:carol", null, 1000, "genesis", { sub: "carol", device: { key: carolPKey.id, id: carolDev, label: "Carol Root", sign_key: carolKey.id } }), carolPKey);
+    const carolGenesis = entryHash(carolGenEntry);
+    const aliceGenesis = entryHash(alice.core.inner.adb.personal().pinnedOf("alice")[0]!);
+    const bobGenesis = entryHash(movedBobChain[0]!);
+    const carolChain: Entry[] = [carolGenEntry];
+    const carolBodies: Record<string, unknown>[] = [];
+    let prevStmt: string | null = null;
+    for (const [idx, baseBody] of [
+      { ws: "ws", kind: "open", origins: ["https://app.still.fail"], rp_id: "app.still.fail", cloud_keys: { keys: [] }, email: "carol@x.com" },
+      { ws: "ws", kind: "member", sub: "alice", email: "alice@x.com", role: "owner", lock: aliceGenesis },
+      { ws: "ws", kind: "member", sub: "bob", email: "bob@x.com", role: "member", lock: bobGenesis },
+    ].entries()) {
+      const b: Record<string, unknown> = { ...baseBody, prev: prevStmt, salt: (idx + 1).toString(16).padStart(32, "0") };
+      const h: string | null = bodyHash(b);
+      assert.ok(h, "precondition: statement body hash must compute");
+      carolBodies.push(b);
+      carolChain.push(lockEntry(
+        next("person:carol", { seq: carolChain.length - 1, hash: entryHash(carolChain[carolChain.length - 1]!), genesis: carolGenesis }, 1010 + idx, "ws", { t: wsTag("ws", carolGenesis), h }),
+        carolPKey,
+      ));
+      prevStmt = h;
+    }
+    chains.bob = movedBobChain;
+    roles.bob = "member";
+    wsMembers.push({ sub: "bob", email: "bob@x.com", name: "Bob", role: "member" });
+    const movedBobCert = sign(
+      { v: 1 as const, ws: "ws", device: movedDev, box: movedBobBox, at: 1800 },
+      TAG.box,
+      { id: movedBobKey.id, signBytes: movedBobKey.signBytes } as unknown as Signer,
+    );
+    const movedBobAsk = sign(
+      { v: 1 as const, ws: "ws", vault: teamVault.id, device: movedDev, box: movedBobBox, at: 999_999_999 },
+      TAG.ask,
+      { id: movedBobKey.id, signBytes: movedBobKey.signBytes } as unknown as Signer,
+    );
+    st.boxes.set(`${movedDev}\0${movedBobKey.id}`, movedBobCert);
+    st.asks.set(`${teamVault.id}\0${movedDev}\0${movedBobKey.id}`, movedBobAsk);
+    await alice.sync();
+    // Add Bob back to `teamVault` so Bob's `movedDev` appears in `pendingDevices` and `LockPromptsView`.
+    await alice.ask("vault.addMember", { vault: teamVault.id, sub: "bob" });
+    const origLockRec = structuredClone(alice.core.inner.data.record("lock", "ws"));
+    const origLockLogs = structuredClone(alice.core.inner.data.record("lockLogs", "ws"));
+    const origLockBodies = structuredClone(alice.core.inner.data.record("lockBodies", "ws"));
+    const wsClient2 = alice.core.connect();
+    try {
+      subscribe(alice.core, wsClient2, 902, { topic: "workspaces" });
+      await alice.host.time.pass(200);
+      const movedRootEntry = lockEntry(next("ws", null, 1000, "genesis", {
+        owner: "carol", origins: ["https://app.still.fail"], rp_id: "app.still.fail", cloud_keys: { keys: [] },
+        members: [{ sub: "carol", email: "carol@x.com", role: "owner" }],
+        devices: [{ id: carolDev, sub: "carol", kind: "app", label: "Carol Root", sign_key: carolKey.id }],
+        passkeys: [], stations: [], gateways: [],
+      }), carolKey);
+      const movedEntry = lockEntry(next("ws", { seq: 0, hash: entryHash(movedRootEntry), genesis: entryHash(movedRootEntry) }, 1050, "moved", { root: carolGenesis }), carolKey);
+      alice.core.inner.data.put("lock", "ws", { entries: [movedRootEntry, movedEntry], head: entryHash(movedEntry), genesis: entryHash(movedRootEntry), seq: 1 });
+      alice.core.inner.data.put("lockLogs", "ws", { logs: [{ genesis: carolGenesis, entries: carolChain }, { genesis: bobGenesis, entries: movedBobChain }] });
+      alice.core.inner.data.put("lockBodies", "ws", { bodies: carolBodies });
+      const foldedMoved = stateOf(alice.core.inner, "ws");
+      assert.ok(
+        foldedMoved.extraDevices?.some((d) => d.id === movedDev && d.sub === "bob"),
+        `precondition: moved stateOf must carry Bob in flat extraDevices (got devices=${foldedMoved.devices.size}, extra=${foldedMoved.extraDevices?.length ?? 0})`,
+      );
+      const vView = vaultsView(alice.core.inner, "ws") as { vaults: { id: string; pendingDevices?: { device: string; sub?: string; deviceText: string }[] }[] };
+      const teamRow = vView.vaults.find((v) => v.id === teamVault.id);
+      const bobMovedPending = teamRow?.pendingDevices?.find((d) => d.device === movedDev && d.sub === "bob");
+      assert.ok(bobMovedPending, "VaultsView must render Bob's moved-workspace colliding pendingDevices row without throwing");
+      assert.ok(bobMovedPending!.deviceText.includes("Bob Moved Laptop"), `expected Bob's moved label, got: ${bobMovedPending!.deviceText}`);
+      const movedPrompts = vaultAsks(alice.core.inner) as { vault: string; device: string; sub?: string; deviceText: string }[];
+      const bobMovedPrompt = movedPrompts.find((p) => p.vault === teamVault.id && p.device === movedDev && p.sub === "bob");
+      assert.ok(bobMovedPrompt, "LockPromptsView must render Bob's moved-workspace colliding ask without throwing");
+      assert.ok(bobMovedPrompt!.deviceText.includes("Bob Moved Laptop"), `expected Bob's moved prompt label, got: ${bobMovedPrompt!.deviceText}`);
+    } finally {
+      alice.core.disconnect(wsClient2);
+      alice.core.inner.data.put("lock", "ws", origLockRec);
+      alice.core.inner.data.put("lockLogs", "ws", origLockLogs);
+      alice.core.inner.data.put("lockBodies", "ws", origLockBodies);
+    }
   } finally {
     alice.core.close();
   }

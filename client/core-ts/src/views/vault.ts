@@ -66,6 +66,7 @@ import { CoreError, asCoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import { type Entry, Signer, canonical, entryHash } from "../lock.ts";
 import { keep } from "../lock-keep.ts";
+import { allFoldedDevices } from "../lock-moved.ts";
 import { OTHERS_MS, answersOf, askPerson, baseOf, tookOrRefused, deviceText, deviceVerifyCode, held as lockHeld, inForceOf, leftIn, lockSeen, movedHere, onBoundPerson, reopenedIn, servesDeviceKeys, view as workspaceView, nameOf as workspaceName, KEYS_SHOWN, signerKnown, signerOf, signerShown, stateOf } from "./lock.ts";
 import { checkChain, crypto as personCrypto, personRules } from "../personal-lock.ts";
 import {
@@ -985,18 +986,16 @@ const boxAtLock = (inner: Inner, ws: string, device: string, sub?: string): Retu
   return one;
 };
 
-/// Monotonic, crash-durable per-`(ws, device, sub)` `BoxCert.at` allocator: serialized per `(ws, device, sub)`, fails
-/// closed on host storage read/write errors (never falling back to an in-memory-only timestamp or overwriting
-/// an unreadable disk watermark), strictly exceeds `extraPrevAt`, `verifiedBoxAt` (scoped to `sub`), in-memory
-/// `lastSignedBoxAt`, and persisted watermark, and durably persists the new watermark to `host.storageSet` BEFORE
-/// updating `lastSignedBoxAt` or returning `at` for signing/sending.
-function nextBoxCertAt(
+/// Shared serialized, crash-durable per-`(ws, device, sub)` `BoxCert.at` allocator used by both `nextBoxCertAt` and
+/// `pairBoxCerts`: acquires `boxAtLock`, reads `lastBoxAtAs(ws, device, sub)` (migrating from the pre-sub-scoped key
+/// once if needed), strictly exceeds `knownPrevAt`, in-memory `lastSignedBoxAt`, and the persisted watermark, fails
+/// closed on storage read/write errors, and persists to `host.storageSet` BEFORE updating RAM or returning `at`.
+function allocateBoxCertAt(
   inner: Inner,
   ws: string,
-  lock: Checked,
   device: string,
-  extraPrevAt = -1,
-  sub: string | undefined = lock.ownSub,
+  sub: string | undefined,
+  knownPrevAt: number,
 ): Effect.Effect<number, CoreError> {
   return boxAtLock(inner, ws, device, sub).withPermits(1)(
     Effect.gen(function* () {
@@ -1023,8 +1022,7 @@ function nextBoxCertAt(
         }
       }
       const prev = Math.max(
-        extraPrevAt,
-        verifiedBoxAt(lock, held(inner, ws), device, sub),
+        knownPrevAt,
         mem(inner).lastSignedBoxAt.get(k) ?? -1,
         persisted,
       );
@@ -1038,6 +1036,18 @@ function nextBoxCertAt(
       return at;
     }),
   );
+}
+
+/// Monotonic, crash-durable per-`(ws, device, sub)` `BoxCert.at` allocator scoped to a checked lock.
+function nextBoxCertAt(
+  inner: Inner,
+  ws: string,
+  lock: Checked,
+  device: string,
+  extraPrevAt = -1,
+  sub: string | undefined = lock.ownSub,
+): Effect.Effect<number, CoreError> {
+  return allocateBoxCertAt(inner, ws, device, sub, Math.max(extraPrevAt, verifiedBoxAt(lock, held(inner, ws), device, sub)));
 }
 
 /// All cached standalone `KeyAsk`s for `(vaultId, device)` across primary `h.asks` and signer-isolated `h.extraAsks`.
@@ -3325,18 +3335,23 @@ export function pairBoxCerts(inner: Inner, device: string, signer: Signer, subs:
     const signed: Record<string, BoxCert> = {};
     for (const ws of handoverWorkspaces(inner, subs, workspaces)) {
       const wsSub = inner.workspaces.owner(ws) ?? subs[0] ?? undefined;
+      const h = held(inner, ws);
       let prevAt = -1;
-      for (const c of boxesForDevice(held(inner, ws), device)) {
-        if (c.sig?.key === signer.id && typeof c.at === "number" && c.at > prevAt) prevAt = c.at;
+      for (const c of boxesForDevice(h, device)) {
+        if (
+          c.v === 1 && c.ws === ws && c.device === device
+          && c.sig?.key === signer.id && typeof c.at === "number" && Number.isSafeInteger(c.at) && c.at > prevAt
+          && signedOk(c, TAG.box)
+        ) {
+          prevAt = c.at;
+        }
       }
-      const wmKey = lastBoxAtAs(ws, device, wsSub);
-      const wmRaw = yield* Effect.orElseSucceed(inner.host.storageGet(wmKey), () => null);
-      if (wmRaw !== null) {
-        const parsed = Number(new TextDecoder().decode(wmRaw).trim());
-        if (Number.isSafeInteger(parsed) && parsed > prevAt) prevAt = parsed;
+      const lock = lockOf(inner, ws);
+      if (!(lock instanceof CoreError)) {
+        const lockPrev = verifiedBoxAt(lock, h, device, wsSub);
+        if (lockPrev > prevAt) prevAt = lockPrev;
       }
-      const at = Math.max(nowS(inner), prevAt + 1);
-      yield* Effect.ignore(inner.host.storageSet(wmKey, utf8(String(at))));
+      const at = yield* allocateBoxCertAt(inner, ws, device, wsSub, prevAt);
       signed[ws] = sign({ v: 1 as const, ws, device, box, at }, TAG.box, signer);
     }
     return { box, certs: signed };
@@ -3605,7 +3620,7 @@ function deviceLabelOf(inner: Inner, ws: string, deviceId: string, sub: string):
   const d = st.devices.get(deviceId);
   if (d !== undefined && (sub === "" || d.sub === sub)) return { kind: str(d.kind) ?? "app", label: str(d.label) ?? "" };
   if (sub !== "") {
-    const extra = st.extraDevices?.find((e) => e.device.id === deviceId && e.device.sub === sub)?.device;
+    const extra = allFoldedDevices(st).find((e) => e.id === deviceId && e.sub === sub);
     if (extra !== undefined) return { kind: str(extra.kind) ?? "app", label: str(extra.label) ?? "" };
   }
   try {
@@ -6563,17 +6578,18 @@ export class Vaults {
       // that takes it keeps vaults, a later one than the first too: one refused before, since updated, is no more.)
       // Verify the returned receipt when present so a legacy single-slot station that kept another member's higher-at
       // cert under the same device ID is never misreported as having stored ours.
+      const expectedCanonical = canonical(cert);
       const published = yield* answersOf(inner, stations.map((s) => self.#station(s.id, "PUT", "/vault/boxes", cert).pipe(
         Effect.flatMap((res) => {
           const ret = get(res, "box");
           if (!isObject(ret)) return Effect.fail(new CoreError("vault_box_unconfirmed", "station omitted box certificate receipt"));
           const retKey = isObject(ret.sig) && typeof ret.sig.key === "string" ? ret.sig.key : "";
-          const retSig = isObject(ret.sig) && typeof ret.sig.sig === "string" ? ret.sig.sig : "";
           const retAt = typeof ret.at === "number" ? ret.at : -1;
-          const sameSigner = ret.ws === cert.ws && ret.device === cert.device && retKey === cert.sig.key;
           const sameRecovery = (typeof ret.recovery === "string" ? ret.recovery : "") === (typeof cert.recovery === "string" ? cert.recovery : "");
-          const exactEcho = sameSigner && retAt === cert.at && ret.box === cert.box && sameRecovery && retSig === cert.sig.sig;
-          const newerValid = sameSigner && retAt > cert.at && ret.box === cert.box && sameRecovery && signedOk(ret as BoxCert, TAG.box);
+          const exactEcho = canonical(ret) === expectedCanonical;
+          const newerValid =
+            ret.v === 1 && ret.ws === cert.ws && ret.device === cert.device && retKey === cert.sig.key
+            && retAt > cert.at && ret.box === cert.box && sameRecovery && signedOk(ret as BoxCert, TAG.box);
           if (!exactEcho && !newerValid) return Effect.fail(new CoreError("vault_box_unconfirmed", "station kept a different certificate"));
           kept(inner, self.ws, s.id);
           return Effect.succeed(s.id);
@@ -6593,16 +6609,17 @@ export class Vaults {
       const inner = self.#inner;
       const stations = stationsOf(inner, self.ws);
       if (stations.length === 0) return yield* fail("vault_ask_unsent", t("core-misc.vault.askNoStation"));
+      const expectedCanonical = canonical(record);
       const published = yield* answersOf(inner, stations.map((s) => self.#station(s.id, "PUT", "/vault/asks", record).pipe(
         Effect.flatMap((res) => {
           const ret = get(res, "ask");
           if (!isObject(ret)) return Effect.fail(new CoreError("vault_ask_unconfirmed", "station omitted key ask receipt"));
           const retKey = isObject(ret.sig) && typeof ret.sig.key === "string" ? ret.sig.key : "";
-          const retSig = isObject(ret.sig) && typeof ret.sig.sig === "string" ? ret.sig.sig : "";
           const retAt = typeof ret.at === "number" ? ret.at : -1;
-          const sameSigner = ret.ws === record.ws && ret.vault === record.vault && ret.device === record.device && retKey === record.sig.key;
-          const exactEcho = sameSigner && retAt === record.at && ret.box === record.box && retSig === record.sig.sig;
-          const newerValid = sameSigner && retAt > record.at && ret.box === record.box && signedOk(ret as KeyAsk, TAG.ask);
+          const exactEcho = canonical(ret) === expectedCanonical;
+          const newerValid =
+            ret.v === 1 && ret.ws === record.ws && ret.vault === record.vault && ret.device === record.device
+            && retKey === record.sig.key && retAt > record.at && ret.box === record.box && signedOk(ret as KeyAsk, TAG.ask);
           if (!exactEcho && !newerValid) return Effect.fail(new CoreError("vault_ask_unconfirmed", "station kept a different key ask"));
           return Effect.succeed({ id: s.id, ask: ret as KeyAsk });
         }),

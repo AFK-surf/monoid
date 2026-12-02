@@ -147,6 +147,34 @@ export class Browsers {
     this.#arm(session, x);
   }
 
+  /// Immediately revoke a granted sign-in (for example when its approver loses lock or vault authority): cancel its
+  /// expiry timer, forget it from persisted sign-ins, and clear its cookies and passkeys from the chat's browser
+  /// context without triggering a renewal write-back.
+  async revokeSignIn(session: string, request: string): Promise<void> {
+    const list = this.#signedIn.get(session);
+    const x = list?.find((y) => y.request === request);
+    if (!x) return;
+    this.#timers.get(request)?.();
+    this.#timers.delete(request);
+    const remaining = list!.filter((y) => y.request !== request);
+    if (remaining.length > 0) this.#signedIn.set(session, remaining);
+    else this.#signedIn.delete(session);
+    this.#write();
+    const fv = this.#fv(session);
+    if (fv !== null) {
+      await fv.takeOut(session, x.sites);
+      log.info("browser", "a sign-in taken out of a chat's Farview as its grant was revoked", { session, request: x.request, sites: x.sites });
+      return;
+    }
+    const ctx = this.#contexts.get(session);
+    if (!this.station.status().running || ctx === undefined) return;
+    const { cookies: read } = await this.station.send("Storage.getCookies", { browserContextId: ctx });
+    const cookies = siteCookies(read, x.sites);
+    if (cookies.length > 0) await this.station.send("Storage.setCookies", { browserContextId: ctx, cookies: expired(cookies) });
+    await (await this.station.passkeys()).takeOut(ctx, x.sites);
+    log.info("browser", "a sign-in taken out of a chat's context as its grant was revoked", { session, request: x.request, sites: x.sites });
+  }
+
   /// Takes up the Chrome an earlier station process left running, with the chats' contexts in it.
   async resume(): Promise<void> {
     await this.station.resume();
