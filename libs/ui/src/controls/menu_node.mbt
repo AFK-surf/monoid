@@ -229,7 +229,7 @@ fn menu_node_by(
             let head_row = depth > 0 && menu_level_past(items, ex, check_end) > 0.0
             if depth > 0 && !head_row {
               r_menu - 12.0
-            } else if head_row || (depth == 0 && items.length() > 0 && (items[0] is Some(i) && !i.heading) && lv_title == "") {
+            } else if head_row || (depth == 0 && items.length() > 0 && (items[0] is Some(i) && !i.heading && i.swatches.is_empty()) && lv_title == "") {
               panel_pad - reach
             } else {
               panel_pad
@@ -239,7 +239,7 @@ fn menu_node_by(
         let bot_pad = match kind {
           MenuConfirmLevel(_) => 0.0
           MenuItems(items, _) =>
-            if items.length() > 0 && (items[items.length() - 1] is Some(i) && !i.heading) {
+            if items.length() > 0 && (items[items.length() - 1] is Some(i) && !i.heading && i.swatches.is_empty()) {
               panel_pad - reach
             } else {
               panel_pad
@@ -742,6 +742,15 @@ fn menu_node_by(
                           match kind {
                             0 => menu_rule_node(cell, reach)
                             1 => menu_heading_node(cell, fn() { item().label }, past, reach)
+                            5 =>
+                              menu_swatches_node(cell, item, reach, fn(sw) {
+                                if !said.val && !@signals.untracked(item).disabled {
+                                  if !ticks {
+                                    said.val = true
+                                  }
+                                  choose({ ..menu_none, label: sw.label, select: sw.select })
+                                }
+                              })
                             _ =>
                               menu_row_node(
                                 cell,
@@ -979,22 +988,23 @@ fn menu_mark_leads(item : MenuItem, extra : MenuExtra, check_end? : Bool = false
 }
 
 ///|
-/// What a menu holds at a place is, by its kind: a line (0), a heading (1), a row (2).
+/// What a menu holds at a place is, by its kind: a line (0), a heading (1), a row (2), a swatch bar (5).
 fn menu_kind(x : MenuItem?) -> Int {
   match x {
     None => 0
     Some(item) if item.heading => 1
+    Some(item) if !item.swatches.is_empty() => 5
     Some(_) => 2
   }
 }
 
 ///|
 /// What a menu (not a sheet's) holds at a place is, by its kind: a line (0), a heading (1), a row: an action (2), a
-/// check (3: a choice's checkbox, or any choice of a menu ticking several), a radio (4); a row turned another kind made
-/// anew, said as what it is now.
+/// check (3: a choice's checkbox, or any choice of a menu ticking several), a radio (4), a swatch bar (5); a row
+/// turned another kind made anew, said as what it is now.
 fn menu_row_kind(x : MenuItem?, ticks : Bool) -> Int {
   match x {
-    Some(item) if !item.heading =>
+    Some(item) if !item.heading && item.swatches.is_empty() =>
       match item.chosen {
         Some(_) if item.checkbox || ticks => 3
         Some(_) => 4
@@ -1015,6 +1025,7 @@ let menu_none : MenuItem = {
   checkbox: false,
   heading: false,
   further: false,
+  swatches: [],
   select: fn() {  },
 }
 
@@ -1667,6 +1678,7 @@ fn menu_leaving_level_node(
     match x {
       None => menu_rule_node(parent, reach)
       Some(item) if item.heading => menu_heading_node(parent, fn() { item.label }, fn() { past }, reach)
+      Some(item) if !item.swatches.is_empty() => menu_swatches_preview_node(parent, item.swatches, reach)
       Some(item) => {
         let ex = extra(n)
         let mark_leads = menu_mark_leads(item, ex, check_end~) && lead

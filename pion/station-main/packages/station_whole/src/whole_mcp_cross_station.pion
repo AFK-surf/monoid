@@ -958,11 +958,20 @@ pub fn cs_format_local_chat_list_text(
   }
   let archived = station_common::json_bool_field(args, "archived")
   let project = station_common::json_str_field(args, "project")
+  let color : Option[String] = match station_common::json_str_field(args, "color") {
+    Some(raw_c) => match station_store::normalize_color(raw_c) {
+      Ok(Some(c)) => Some(c)
+      Ok(None) => Some("")
+      Err(e) => return Err(e)
+    }
+    None => None
+  }
   let filter = station_store::ChatListFilter::{
     model: model,
     created_by: created_by,
     archived: archived,
     project: project,
+    color: color,
     offset: offset,
   }
   let (threads, total) = match st.search_chat_threads(Some(caller_ws), Some(home_ws), query, filter, limit) {
@@ -970,9 +979,9 @@ pub fn cs_format_local_chat_list_text(
     Err(e) => return Err("chat_list failed: " + e.message)
   }
   if threads.length() == 0 {
-    let empty = if query.length() == 0 && model.is_none() && created_by.is_none() && archived.is_none() && project.is_none() && offset == 0 {
+    let empty = if query.length() == 0 && model.is_none() && created_by.is_none() && archived.is_none() && project.is_none() && color.is_none() && offset == 0 {
       "No conversations on this station."
-    } else if query.length() > 0 && model.is_none() && created_by.is_none() && archived.is_none() && project.is_none() && offset == 0 {
+    } else if query.length() > 0 && model.is_none() && created_by.is_none() && archived.is_none() && project.is_none() && color.is_none() && offset == 0 {
       "No conversation matches \"" + query + "\"."
     } else {
       "No conversation matches the filter."
@@ -991,8 +1000,12 @@ pub fn cs_format_local_chat_list_text(
       }
     }
     let proj_name = match t.project { Some(p) => p, None => "" }
+    let color_name = match t.color { Some(c) => c, None => "" }
     if compact {
-      let meta = if proj_name.length() > 0 { proj_name } else { "unclassified" }
+      let mut meta = if proj_name.length() > 0 { proj_name } else { "unclassified" }
+      if color_name.length() > 0 {
+        meta = meta + " | color:" + color_name
+      }
       lines.push("- " + address + " \"" + title + "\" [" + meta + "]")
       continue
     }
@@ -1003,6 +1016,9 @@ pub fn cs_format_local_chat_list_text(
     let mut entry = "- " + address + " (" + place + hidden + ") \"" + title + "\"\n  agents: " + agents_str
     if proj_name.length() > 0 {
       entry = entry + "\n  project: " + proj_name
+    }
+    if color_name.length() > 0 {
+      entry = entry + "\n  color: " + color_name
     }
     if members.length() > 0 {
       match agents.chat_link_fn {
@@ -1462,12 +1478,15 @@ pub fn mcp_handle_chat_configure(
     Some(s) => cs_strip_query_if_link(s)
     None => ""
   }
+  let station_hint = jstr_nonempty(args, "station").unwrap_or("")
   let is_self = chat_raw.length() == 0 || jscase::lower(chat_raw) == "self"
   let has_proj = base_codec::json_get(args, "project").is_some()
   let has_tags = base_codec::json_get(args, "tags").is_some()
   let has_tags_add = base_codec::json_get(args, "tags_add").is_some()
   let has_tags_rem = base_codec::json_get(args, "tags_remove").is_some()
-  let has_class = has_proj || has_tags || has_tags_add || has_tags_rem
+  let has_color = base_codec::json_get(args, "color").is_some()
+  let has_chats = base_codec::json_get(args, "chats").is_some()
+  let has_class = has_proj || has_tags || has_tags_add || has_tags_rem || has_color || has_chats
   let has_model_or_for =
   base_codec::json_get(args, "runtime").is_some() ||
   base_codec::json_get(args, "model").is_some() ||
@@ -1479,10 +1498,90 @@ pub fn mcp_handle_chat_configure(
   base_codec::json_get(args, "repick").is_some() ||
   base_codec::json_get(args, "for").is_some()
   if has_class && has_model_or_for {
-    return station_tools::error_reply("project/tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately")
+    return station_tools::error_reply("project/tags/color/chats cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately")
   }
   if has_class || has_model_or_for {
     match cs_check_read_only_handover(agents) { Some(r) => return r, None => () }
+  }
+  if has_chats {
+    if chat_raw.length() > 0 {
+      return station_tools::error_reply("cannot combine chats with chat")
+    }
+    if has_proj || has_tags || has_tags_add || has_tags_rem {
+      return station_tools::error_reply("chats batch mode only sets color; use project_manage(action=\"reclassify\") for batch project/tags")
+    }
+    if !has_color {
+      return station_tools::error_reply("color is required with chats (pass a color name or \"\" to clear)")
+    }
+    let batch_color : Option[String] = match base_codec::json_get(args, "color") {
+      Some(base_codec::Json::Null) => None
+      Some(base_codec::Json::Str(raw_c)) => match station_store::normalize_color(raw_c) {
+        Ok(v) => v
+        Err(e) => return station_tools::error_reply(e)
+      }
+      _ => return station_tools::error_reply("color must be a string or null")
+    }
+    let chat_list = match base_codec::json_get(args, "chats") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => return station_tools::error_reply("chats must be an array of chat links, session keys, or thread addresses")
+    }
+    if chat_list.length() == 0 {
+      return station_tools::error_reply("chats must be a non-empty array of chat links, session keys, or thread addresses")
+    }
+    if chat_list.length() > 500 {
+      return station_tools::error_reply("chats supports at most 500 chats per call")
+    }
+    let results : Array[base_codec::Json] = []
+    let mut ok_count = 0
+    let mut updated_count = 0
+    for i in 0..<chat_list.length() {
+      let c_raw = match chat_list[i] {
+        base_codec::Json::Str(s) => s.trim()
+        _ => ""
+      }
+      if c_raw.length() == 0 {
+        results.push(base_codec::json_obj([("chat", base_codec::json_str("")), ("ok", base_codec::json_bool(false)), ("error", base_codec::json_str("chat is required"))]))
+        continue
+      }
+      let c_opt : Option[String] = if jscase::lower(c_raw) == "self" { None } else { Some(cs_strip_query_if_link(c_raw)) }
+      match resolve_scoped_thread_id(st, session, c_opt, caller_ws, home_ws) {
+        Err(e) => results.push(base_codec::json_obj([("chat", base_codec::json_str(c_raw)), ("ok", base_codec::json_bool(false)), ("error", base_codec::json_str(e))]))
+        Ok(tid) => match st.set_thread_color(tid, batch_color) {
+          Err(e) => results.push(base_codec::json_obj([("chat", base_codec::json_str(c_raw)), ("ok", base_codec::json_bool(false)), ("error", base_codec::json_str(e.message))]))
+          Ok(changed) => {
+            ok_count = ok_count + 1
+            if changed { updated_count = updated_count + 1 }
+            let after_t = match st.get_thread(tid) { Ok(Some(t)) => Some(t), _ => None }
+            results.push(
+              base_codec::json_obj([
+                ("chat", base_codec::json_str(c_raw)),
+                ("ok", base_codec::json_bool(true)),
+                (
+                  "result",
+                  base_codec::json_obj([
+                    ("updated", base_codec::json_bool(changed)),
+                    ("thread", base_codec::json_int64(tid)),
+                    ("project", match after_t { Some(t) => jopt_str(t.project), None => base_codec::json_null() }),
+                    ("projectLocked", base_codec::json_bool(match after_t { Some(t) => t.project_locked, None => false })),
+                    ("tags", match after_t { Some(t) => jstr_arr(t.tags), None => base_codec::json_arr([]) }),
+                    ("color", match after_t { Some(t) => jopt_str(t.color), None => base_codec::json_null() }),
+                  ]),
+                ),
+              ]),
+            )
+          }
+        }
+      }
+    }
+    return mcp_json_reply(
+      base_codec::json_obj([
+        ("total", base_codec::json_int(results.length())),
+        ("ok", base_codec::json_int(ok_count)),
+        ("updated", base_codec::json_int(updated_count)),
+        ("failed", base_codec::json_int(results.length() - ok_count)),
+        ("results", base_codec::json_arr(results)),
+      ]),
+    )
   }
   match jstr_nonempty(args, "preset") {
     Some(_) => return station_tools::error_reply("preset is not supported on this station yet")
@@ -1503,9 +1602,13 @@ pub fn mcp_handle_chat_configure(
   }
 
   // Check if `chat_raw` points to another station (via link or `handed_over`)
-  let mut remote_station : Option[String] = None
+  let mut remote_station : Option[String] = if station_hint.length() > 0 && agents.other_station_arg(Some(station_hint)).is_some() {
+    Some(station_hint)
+  } else {
+    None
+  }
   let mut target_chat = chat_raw
-  if !is_self {
+  if !is_self && remote_station.is_none() {
     match parse_chat_link_parts(chat_raw) {
       Some(lnk) => {
         match lnk.workspace {
@@ -1582,6 +1685,16 @@ pub fn mcp_handle_chat_configure(
             fields.push(("tags_remove", base_codec::json_arr(arr)))
           }
           _ => ()
+        }
+        match base_codec::json_get(args, "color") {
+          Some(base_codec::Json::Null) => fields.push(("color", base_codec::json_str("")))
+          Some(base_codec::Json::Str(raw_c)) => match station_store::normalize_color(raw_c) {
+            Ok(Some(c)) => fields.push(("color", base_codec::json_str(c)))
+            Ok(None) => fields.push(("color", base_codec::json_str("")))
+            Err(e) => return station_tools::error_reply(e)
+          }
+          Some(_) => return station_tools::error_reply("color must be a string or null")
+          None => ()
         }
         match cs_capture_deferred_intent(
           agents,
@@ -1864,9 +1977,26 @@ pub fn mcp_handle_chat_configure(
       }
       None => ()
     }
+    let color_change : Option[Option[String]] = match base_codec::json_get(args, "color") {
+      None => None
+      Some(base_codec::Json::Null) => Some(None)
+      Some(base_codec::Json::Str(raw_c)) => match station_store::normalize_color(raw_c) {
+        Ok(v) => Some(v)
+        Err(e) => return station_tools::error_reply(e)
+      }
+      _ => return station_tools::error_reply("color must be a string or null")
+    }
     let mut changed = false
-    if req_proj_opt.is_some() || tags_opt.is_some() {
-      match st.update_thread_metadata(tid, None, req_proj_opt, None, tags_opt) {
+    if req_proj_opt.is_none() && tags_opt.is_none() {
+      match color_change {
+        Some(next_c) => match st.set_thread_color(tid, next_c) {
+          Ok(ch) => changed = ch
+          Err(e) => return station_tools::error_reply("chat_configure failed: " + e.message)
+        }
+        None => ()
+      }
+    } else {
+      match st.update_thread_metadata(tid, None, req_proj_opt, None, tags_opt, color=color_change) {
         Ok(ch) => changed = ch
         Err(e) => return station_tools::error_reply("chat_configure failed: " + e.message)
       }
@@ -1881,6 +2011,7 @@ pub fn mcp_handle_chat_configure(
         ("project", match after_t.project { Some(p) => base_codec::json_str(p), None => base_codec::json_null() }),
         ("projectLocked", base_codec::json_bool(after_t.project_locked)),
         ("tags", base_codec::json_arr(tgs_j)),
+        ("color", match after_t.color { Some(c) => base_codec::json_str(c), None => base_codec::json_null() }),
       ]),
     )
   }
@@ -2348,6 +2479,7 @@ pub fn mcp_handle_chat_list_cross(
   jpush_opt_str(fwd_kvs, "created_by", resolved_creator)
   match base_codec::json_get(args, "archived") { Some(v) => fwd_kvs.push(("archived", v)), None => () }
   match base_codec::json_get(args, "project") { Some(v) => fwd_kvs.push(("project", v)), None => () }
+  match base_codec::json_get(args, "color") { Some(v) => fwd_kvs.push(("color", v)), None => () }
   match base_codec::json_get(args, "offset") { Some(v) => fwd_kvs.push(("offset", v)), None => () }
   match base_codec::json_get(args, "compact") { Some(v) => fwd_kvs.push(("compact", v)), None => () }
   match base_codec::json_get(args, "limit") { Some(v) => fwd_kvs.push(("limit", v)), None => () }

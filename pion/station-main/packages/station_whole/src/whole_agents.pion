@@ -2593,22 +2593,21 @@ fn resolve_owned_thread_id(
 }
 
 fn thread_row_to_json(t : station_store::ThreadRow) -> base_codec::Json {
-  base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_int64(t.id)),
     ("surface", base_codec::json_str(t.surface)),
     ("channel", base_codec::json_str(t.channel)),
     ("threadTs", base_codec::json_str(t.thread_ts)),
-    (
-      "title",
-      jopt_str(t.title),
-    ),
-    (
-      "project",
-      jopt_str(t.project),
-    ),
+    ("title", jopt_str(t.title)),
+    ("project", jopt_str(t.project)),
     ("tags", jstr_arr(t.tags)),
     ("createdAt", base_codec::json_int64(t.created_at)),
-  ])
+  ]
+  match t.color {
+    Some(c) => fields.push(("color", base_codec::json_str(c)))
+    None => ()
+  }
+  base_codec::json_obj(fields)
 }
 
 fn WholeAgents::resolve_caller_ws(
@@ -3279,11 +3278,20 @@ pub fn WholeAgents::build_domain_handlers(
       }
       let q = station_common::json_str_field(args, "query").unwrap_or("")
       let limit = jint_or(args, "limit", 20)
+      let color_filter : Option[String] = match station_common::json_str_field(args, "color") {
+        Some(raw_c) => match station_store::normalize_color(raw_c) {
+          Ok(Some(c)) => Some(c)
+          Ok(None) => Some("")
+          Err(e) => return station_tools::error_reply(e)
+        }
+        None => None
+      }
       let filter = station_store::ChatListFilter::{
         model: station_common::json_str_field(args, "model"),
         created_by: station_common::json_str_field(args, "created_by"),
         archived: station_common::json_bool_field(args, "archived"),
         project: station_common::json_str_field(args, "project"),
+        color: color_filter,
         offset: jint_or(args, "offset", 0),
       }
       // Strictly scoped to `caller_ws` (NEVER `None`).
@@ -4635,22 +4643,49 @@ pub fn WholeAgents::build_domain_handlers(
         Ok(id) => id
         Err(e) => return station_tools::error_reply(e)
       }
-      let raw_proj = match p_str("project") {
-        Some(p) => p
-        None => return station_tools::error_reply("project is required for reclassify")
+      let proj_opt : Option[String] = match p_str("project") {
+        Some(raw_proj) => match station_api::normalize_project_name(raw_proj) {
+          Ok(c) => Some(c)
+          Err(e) => return station_tools::error_reply(e)
+        }
+        None => None
       }
-      let clean = match station_api::normalize_project_name(raw_proj) {
-        Ok(c) => c
-        Err(e) => return station_tools::error_reply(e)
+      let color_opt : Option[Option[String]] = match base_codec::json_get(sub_args, "color") {
+        None => match base_codec::json_get(args, "color") {
+          None => None
+          Some(base_codec::Json::Null) => Some(None)
+          Some(base_codec::Json::Str(raw_c)) => match station_store::normalize_color(raw_c) {
+            Ok(v) => Some(v)
+            Err(e) => return station_tools::error_reply(e)
+          }
+          _ => return station_tools::error_reply("color must be a string or null")
+        }
+        Some(base_codec::Json::Null) => Some(None)
+        Some(base_codec::Json::Str(raw_c)) => match station_store::normalize_color(raw_c) {
+          Ok(v) => Some(v)
+          Err(e) => return station_tools::error_reply(e)
+        }
+        _ => return station_tools::error_reply("color must be a string or null")
       }
-      match st.update_thread_metadata(tid, None, Some(clean), None, None) {
-        Ok(updated) => return mcp_json_reply(
-          base_codec::json_obj([
-            ("updated", base_codec::json_bool(updated)),
-            ("thread", base_codec::json_int64(tid)),
-            ("project", base_codec::json_str(clean)),
-          ]),
-        )
+      if proj_opt.is_none() && color_opt.is_none() {
+        return station_tools::error_reply("project or color is required for reclassify")
+      }
+      let upd_res = match (proj_opt, color_opt) {
+        (None, Some(c)) => st.set_thread_color(tid, c)
+        _ => st.update_thread_metadata(tid, None, proj_opt, None, None, color=color_opt)
+      }
+      match upd_res {
+        Ok(updated) => {
+          let after = match st.get_thread(tid) { Ok(Some(t)) => Some(t), _ => None }
+          return mcp_json_reply(
+            base_codec::json_obj([
+              ("updated", base_codec::json_bool(updated)),
+              ("thread", base_codec::json_int64(tid)),
+              ("project", match after { Some(t) => jopt_str(t.project), None => base_codec::json_null() }),
+              ("color", match after { Some(t) => jopt_str(t.color), None => base_codec::json_null() }),
+            ]),
+          )
+        }
         Err(e) => return station_tools::error_reply("project_manage reclassify failed: " + e.message)
       }
     }

@@ -470,6 +470,14 @@ pub fn thread_json(r : Map[String, base_codec::Json]) -> base_codec::Json {
     }
     None => ()
   }
+  match col(r, "color") {
+    Some(base_codec::Json::Str(c)) => {
+      if c == "red" || c == "orange" || c == "yellow" || c == "green" || c == "blue" || c == "purple" {
+        out.push(("color", base_codec::json_str(c)))
+      }
+    }
+    _ => ()
+  }
   base_codec::json_obj(out)
 }
 

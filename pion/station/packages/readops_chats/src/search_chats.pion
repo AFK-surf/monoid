@@ -104,6 +104,10 @@ pub fn search_chat_list(
     Some(base_codec::Json::Str(s)) => Some(s)
     _ => None
   }
+  let filter_color = match readops_core::json_val(args, "color") {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
   let offset = match readops_core::json_val(args, "offset") {
     Some(base_codec::Json::Num(n, _)) => if n > 0.0 { n.to_int() } else { 0 }
     _ => 0
@@ -186,6 +190,22 @@ pub fn search_chat_list(
                 continue
               }
             } else if cur_project != want_project {
+              continue
+            }
+          }
+          None => ()
+        }
+        match filter_color {
+          Some(want_color) => {
+            let cur_color = match readops_core::col(row, "color") {
+              Some(base_codec::Json::Str(c)) => c
+              _ => ""
+            }
+            if want_color == "" {
+              if cur_color != "" {
+                continue
+              }
+            } else if cur_color != want_color {
               continue
             }
           }

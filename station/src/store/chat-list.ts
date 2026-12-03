@@ -6,7 +6,7 @@ import { toThread, type Membership, type MessageRow, type SessionRow, type Threa
 export type ChatListSession = Pick<SessionRow, "key" | "title" | "archivedAt" | "ws" | "runtime" | "model" | "effort" | "running" | "createdBy">;
 export type ChatListThread = Pick<ThreadSummary, "thread" | "sessions" | "lastMessage" | "firstText">;
 export type RecentChatList = { threads: ChatListThread[]; sessions: ChatListSession[]; total: number };
-export type ChatListFilter = { model?: string; createdBy?: string; archived?: boolean; project?: string; offset?: number };
+export type ChatListFilter = { model?: string; createdBy?: string; archived?: boolean; project?: string; color?: string; offset?: number };
 
 /// A chat with a home belongs there; otherwise it belongs to any of its sessions' workspaces, or the home workspace
 /// when it has none. Unknown sessions, and sessions with no workspace, belong to the home workspace too.
@@ -50,7 +50,7 @@ type SearchMember = {
 type SearchSummary = { saidText: string | null; firstText: string | null };
 
 export function matchesChatFilter(
-  thread: { hiddenAt: number | null; home: string | null; createdBy: string | null; project?: string | null },
+  thread: { hiddenAt: number | null; home: string | null; createdBy: string | null; project?: string | null; color?: string | null },
   members: readonly { session: string; archivedAt: number | null; model: string | null; createdBy: string | null }[],
   filter?: ChatListFilter,
 ): boolean {
@@ -64,6 +64,14 @@ export function matchesChatFilter(
     if (filter.project === "") {
       if (cur !== null && cur !== "") return false;
     } else if (cur !== filter.project) {
+      return false;
+    }
+  }
+  if (filter.color !== undefined) {
+    const cur = thread.color ?? null;
+    if (filter.color === "") {
+      if (cur !== null && cur !== "") return false;
+    } else if (cur !== filter.color) {
       return false;
     }
   }

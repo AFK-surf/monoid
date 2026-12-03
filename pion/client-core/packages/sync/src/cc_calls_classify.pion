@@ -118,6 +118,65 @@ fn ClientCore::call_chat_classify(self : ClientCore, id : Int64, params : base_c
   None
 }
 
+/// `chat.color {station, thread, color}` (`""` clears; sets color without touching `projectLocked`).
+fn ClientCore::call_chat_color(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let missing = fn(field : String) -> Option[protocol::CoreEvent] {
+    Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.missing", [("field", field)]))))
+  }
+  let st = match projects_text(params, "station") { Some(s) => s; None => return missing("station") }
+  let thread = match projects_u64(params, "thread") { Some(t) => t; None => return missing("thread") }
+  let raw_color = match base_codec::json_get(params, "color") {
+    Some(base_codec::Json::Str(s)) => s.trim()
+    _ => return missing("color")
+  }
+  match station_addr_error(self.lang, st) {
+    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    None => ()
+  }
+  match self.write_refused(st) {
+    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    None => ()
+  }
+  let color_val = if raw_color == "" { base_codec::json_null() } else { base_codec::json_str(raw_color) }
+  let body : Array[(String, base_codec::Json)] = [("color", color_val)]
+  let row : Array[(String, base_codec::Json)] = [("color", color_val)]
+  let cid = self.local_outbox.next_change_id
+  self.local_outbox.next_change_id = cid + 1
+  let change = ClassifyChange::{ station: st, thread, epoch: self.account_epoch, done: false }
+  let json = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_int(cid)),
+    ("station", base_codec::json_str(st)),
+    ("thread", base_codec::json_int64(thread)),
+    ("kind", base_codec::json_str("classify")),
+    ("row", base_codec::json_obj(row)),
+  ]))
+  let shown = self.classify_row_put(st, cid, json)
+  if shown {
+    self.classify_changes.set(cid, change)
+    self.classify_push()
+  }
+  self.projects_ask_k(st, "PUT", "/threads/" + thread.to_string() + "/color", base_codec::json_obj(body), fn(r : Result[base_codec::Json, (protocol::CoreError, Int, base_codec::Json)]) -> Unit {
+    if self.account_epoch != change.epoch {
+      return
+    }
+    match r {
+      Err((e, _, _)) => {
+        if self.classify_changes.get(cid).is_some() {
+          self.classify_changes.remove(cid)
+          self.classify_row_drop(st, cid)
+          self.classify_push()
+        }
+        self.reply_later(protocol::CoreEvent::Err(id, e))
+      }
+      Ok(res) => {
+        change.done = true
+        self.reply_later(protocol::CoreEvent::Ok(id, res, None))
+      }
+    }
+  })
+  None
+}
+
 /// Station `st`'s rows changed (`local.ts` `settle`): what was classified there and is done is shown as the station
 /// says it from now on.
 pub fn ClientCore::classify_rows_changed(self : ClientCore, st : String) -> Unit {

@@ -989,7 +989,7 @@ export class Handover {
             const page = this.#d.store.chatThreads(o.keys, scanAfter, 200);
             for (const tid of page) {
               const t = this.#d.store.getThread(tid);
-              if (t !== null && (t.project !== undefined || (t.tags !== undefined && t.tags.length > 0))) {
+              if (t !== null && (t.project !== undefined || t.color !== undefined || (t.tags !== undefined && t.tags.length > 0))) {
                 hasClassificationOrProposal = true;
                 break;
               }

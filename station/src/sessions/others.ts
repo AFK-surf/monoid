@@ -5,7 +5,7 @@ import { parseThreadAddress, threadAddress } from "../agents/instructions.ts";
 import { wall } from "../ops/fibers.ts";
 import { iso, type TimelineEntry } from "../read/transcript.ts";
 import { type ChatListFilter, matchesChatFilter } from "../store/chat-list.ts";
-import { LAPSED } from "../store/rows.ts";
+import { LAPSED, normalizeColor } from "../store/rows.ts";
 import { type Attachment, type HandedChat, STILLFAIL_SURFACE, type SessionThread, type ThreadRow } from "../store/store.ts";
 import { type Args, jsNumber, jsString } from "./args.ts";
 import { threadHistory } from "./conversations.ts";
@@ -632,13 +632,19 @@ async function chatListHere(hub: Hub, key: string, args: Args, ws: string | null
   const createdBy = args.created_by === undefined ? "" : resolveCreator(hub, key, jsString(args.created_by)).toLowerCase();
   const archived = typeof args.archived === "boolean" ? args.archived : undefined;
   const project = typeof args.project === "string" ? args.project.trim() : undefined;
+  let color: string | undefined;
+  if (typeof args.color === "string") {
+    const trimmed = args.color.trim();
+    color = trimmed === "" ? "" : (normalizeColor(trimmed) ?? "");
+  }
   const filter: ChatListFilter | undefined =
-    model !== "" || createdBy !== "" || archived !== undefined || project !== undefined || offset > 0
+    model !== "" || createdBy !== "" || archived !== undefined || project !== undefined || color !== undefined || offset > 0
       ? {
           ...(model !== "" ? { model } : {}),
           ...(createdBy !== "" ? { createdBy } : {}),
           ...(archived !== undefined ? { archived } : {}),
           ...(project !== undefined ? { project } : {}),
+          ...(color !== undefined ? { color } : {}),
           ...(offset > 0 ? { offset } : {}),
         }
       : undefined;
@@ -684,9 +690,11 @@ async function chatListHere(hub: Hub, key: string, args: Args, ws: string | null
     const link = t.sessions[0] ? hub.link(t.sessions[0].session) : undefined;
     const projName = typeof t.thread.project === "string" && t.thread.project !== "" ? t.thread.project : "";
     const threadTags = Array.isArray(t.thread.tags) && t.thread.tags.length > 0 ? t.thread.tags : [];
+    const threadColor = t.thread.color ?? "";
     if (compact) {
       const metaParts: string[] = [projName !== "" ? projName : "unclassified"];
       if (threadTags.length > 0) metaParts.push(threadTags.map((tg) => `#${tg}`).join(" "));
+      if (threadColor !== "") metaParts.push(`color:${threadColor}`);
       if (t.thread.projectLocked === true) metaParts.push("locked");
       // Always emit exact thread address (never session link) so multi-thread sessions target the exact thread in reclassify.
       lines.push(`- ${address} "${title}" [${metaParts.join(" | ")}]`);
@@ -714,6 +722,7 @@ async function chatListHere(hub: Hub, key: string, args: Args, ws: string | null
     if (creator) details.push(`by: ${creator}`);
     if (projName !== "") details.push(`project: ${projName}`);
     if (threadTags.length > 0) details.push(`tags: ${threadTags.join(", ")}`);
+    if (threadColor !== "") details.push(`color: ${threadColor}`);
     if (details.length > 0) entry += `\n  ${details.join("; ")}`;
     // Its link: what to give people, who cannot open an address or a session key.
     if (link) entry += `\n  link: ${link}`;
@@ -755,6 +764,7 @@ export async function chatList(hub: Hub, key: string, args: Args, signal?: Abort
     ...(resolvedCreator !== "" ? { created_by: resolvedCreator } : {}),
     ...(typeof args.archived === "boolean" ? { archived: args.archived } : {}),
     ...(typeof args.project === "string" ? { project: args.project } : {}),
+    ...(typeof args.color === "string" ? { color: args.color } : {}),
     ...(args.offset !== undefined ? { offset: args.offset } : {}),
     ...(typeof args.compact === "boolean" ? { compact: args.compact } : {}),
     ...(args.limit !== undefined ? { limit: args.limit } : {}),
@@ -783,6 +793,7 @@ export async function chatList(hub: Hub, key: string, args: Args, signal?: Abort
     typeof args.project === "string" ||
     args.compact === true ||
     (args.offset !== undefined && Math.trunc(Math.max(0, Number(args.offset) || 0)) > 0);
+  const wantsColorFilter = typeof args.color === "string";
   if (station.toLowerCase() === "all") {
     const fullStations = stations.filter((s) => !s.isRig);
     const targets = fullStations.some((s) => s.id === here) ? fullStations : [{ id: here ?? "", name: "this station", isRig: false }, ...fullStations];
@@ -795,6 +806,7 @@ export async function chatList(hub: Hub, key: string, args: Args, signal?: Abort
           const answer = await wall.within(LIST_WAIT_MS, call(s.id, { method: LIST, session: key, args: forwarded }), `did not answer within ${LIST_WAIT_MS / 1000} s`);
           if (typeof answer?.text !== "string") return `${header}\nNot listed: station answered without a list`;
           if (wantsNewFilter && answer.filtered !== true) return `${header}\nNot listed: station is not updated yet (does not support project/offset/compact options)`;
+          if (wantsColorFilter && answer.colorFiltered !== true) return `${header}\nNot listed: station is not updated yet (does not support color filter)`;
           return `${header}\n${answer.text}`;
         } catch (error) {
           const why = (error as Error).message;
@@ -822,13 +834,14 @@ export async function chatList(hub: Hub, key: string, args: Args, signal?: Abort
   }
   if (typeof answer?.text !== "string") throw new Error(`station ${found.name} answered without a list`);
   if (wantsNewFilter && answer.filtered !== true) throw new Error(`station ${found.name} is not updated yet (does not support project/offset/compact options)`);
+  if (wantsColorFilter && answer.colorFiltered !== true) throw new Error(`station ${found.name} is not updated yet (does not support color filter)`);
   return answer.text;
 }
 
 /// Another station's agent lists this station's chats in workspace `ws`.
-export async function listForPeer(hub: Hub, request: Json, ws: string | null = null): Promise<{ text: string; filtered: true }> {
+export async function listForPeer(hub: Hub, request: Json, ws: string | null = null): Promise<{ text: string; filtered: true; colorFiltered: true }> {
   const args: Args = request?.args !== null && typeof request?.args === "object" && !Array.isArray(request.args) ? request.args : {};
-  return { text: await chatListHere(hub, "", args, ws), filtered: true };
+  return { text: await chatListHere(hub, "", args, ws), filtered: true, colorFiltered: true };
 }
 
 /// chat_read: the messages of any conversation of the station that workspace `ws` reaches (`named`). `seen` gets the

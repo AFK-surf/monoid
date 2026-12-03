@@ -303,6 +303,13 @@ fn sheet_menu_node(
             }
           })
           |> ignore
+        5 =>
+          sheet_swatches_node(cell, item, fn(sw) {
+            if open() {
+              close()
+              chosen_in(serial, sw.select)
+            }
+          })
         _ =>
           sheet_row_node(
             cell,

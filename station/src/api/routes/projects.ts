@@ -15,7 +15,7 @@ import {
   stripInternalProjectInfo,
   updateProjectInfo,
 } from "../../projects/info.ts";
-import { normalizeProject, normalizeTags } from "../../store/rows.ts";
+import { type ChatColor, normalizeColor, normalizeProject, normalizeTags } from "../../store/rows.ts";
 import { renameOrMergeProject } from "../../sessions/projects.ts";
 import type { Cloud } from "../../cloud/state.ts";
 
@@ -258,6 +258,38 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
     },
     {
       method: "PUT",
+      pattern: /^\/threads\/([^/]+)\/color$/,
+      handle: async (r: Request, [rawThread]: string[]): Promise<Answer> => {
+        if (!tools.store) return error(503, "station store is not ready");
+        if (!/^\d+$/.test(rawThread!)) return error(400, "thread must be a positive integer");
+        const body = parseBody(r);
+        if (body === null) return error(r.body.length > BODY_MOST ? 413 : 400, r.body.length > BODY_MOST ? "request too large" : "invalid JSON body");
+        if (!("color" in body)) return error(400, "color is required (string or null)");
+
+        let color: ChatColor | null;
+        try {
+          if (body.color === null || body.color === "") {
+            color = null;
+          } else if (typeof body.color === "string") {
+            color = normalizeColor(body.color);
+          } else {
+            return error(400, "color must be a string or null");
+          }
+        } catch (e) {
+          return error(400, (e as Error).message);
+        }
+
+        try {
+          const res = tools.store.setThreadColor(Number(rawThread), color);
+          return json(200, JSON.stringify({ thread: res.thread, changed: res.changed }));
+        } catch (e) {
+          const msg = (e as Error).message;
+          return error(msg.startsWith("unknown thread") ? 404 : 400, msg);
+        }
+      },
+    },
+    {
+      method: "PUT",
       pattern: /^\/threads\/([^/]+)\/classification$/,
       handle: async (r: Request, [rawThread]: string[]): Promise<Answer> => {
         if (!tools.store) return error(503, "station store is not ready");
@@ -265,7 +297,8 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
         const body = parseBody(r);
         if (body === null) return error(r.body.length > BODY_MOST ? 413 : 400, r.body.length > BODY_MOST ? "request too large" : "invalid JSON body");
 
-        const change: { project?: string | null; tags?: string[] | null; lock: boolean; force: boolean } = { lock: true, force: true };
+        const touchesClassification = "project" in body || "tags" in body;
+        const change: { project?: string | null; tags?: string[] | null; color?: ChatColor | null; lock: boolean; force: boolean } = { lock: touchesClassification, force: true };
         try {
           if ("project" in body) {
             if (body.project !== null && typeof body.project !== "string") return error(400, "project must be a string or null");
@@ -274,6 +307,15 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
           if ("tags" in body) {
             if (body.tags !== null && !Array.isArray(body.tags)) return error(400, "tags must be an array of strings or null");
             change.tags = body.tags === null ? null : normalizeTags(body.tags, true);
+          }
+          if ("color" in body) {
+            if (body.color === null || body.color === "") {
+              change.color = null;
+            } else if (typeof body.color === "string") {
+              change.color = normalizeColor(body.color);
+            } else {
+              return error(400, "color must be a string or null");
+            }
           }
         } catch (e) {
           return error(400, (e as Error).message);

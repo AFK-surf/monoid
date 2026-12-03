@@ -1031,6 +1031,8 @@ pub(all) struct ChatView {
   project_locked : Bool
   /// Up to 3 reusable short tags.
   tags : Array[String]
+  /// Optional basic color dot label ("red" | "orange" | "yellow" | "green" | "blue" | "purple").
+  color : String?
   /// Whether this chat's station advertises the `projects` feature.
   projects : Bool
   projects_writable : Bool
@@ -1237,6 +1239,7 @@ fn chat_view_of(v : Json, messages : Array[Message], was : (Json, ChatView)?) ->
         }
       })
     }),
+    color: opt_text(s, "color"),
     projects: flag(s, "projects"),
     projects_writable: flag(s, "projectsWritable"),
   }

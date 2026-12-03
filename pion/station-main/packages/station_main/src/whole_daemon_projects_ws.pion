@@ -2723,6 +2723,7 @@ struct PeerClassifyInput {
   tags : Option[Array[String]]
   tags_add : Option[Array[String]]
   tags_remove : Option[Array[String]]
+  color : Option[Option[String]]
 }
 
 fn pw_parse_str_array_strict(obj : base_codec::Json, key : String) -> Result[Option[Array[String]], String] {
@@ -2781,10 +2782,19 @@ fn parse_peer_classify_input(obj : base_codec::Json) -> Result[PeerClassifyInput
     Ok(None) => None
     Err(e) => return Err(e)
   }
+  let color : Option[Option[String]] = match base_codec::json_get(obj, "color") {
+    None => None
+    Some(base_codec::Json::Null) => Some(None)
+    Some(base_codec::Json::Str(raw_c)) => match station_store::normalize_color(raw_c) {
+      Ok(v) => Some(v)
+      Err(e) => return Err(e)
+    }
+    _ => return Err("color must be one of red, orange, yellow, green, blue, purple, or \"\" to clear")
+  }
   if tags.is_some() && (tags_add.is_some() || tags_remove.is_some()) {
     return Err("cannot combine tags with tags_add or tags_remove")
   }
-  Ok(PeerClassifyInput::{ project: project, tags: tags, tags_add: tags_add, tags_remove: tags_remove })
+  Ok(PeerClassifyInput::{ project: project, tags: tags, tags_add: tags_add, tags_remove: tags_remove, color: color })
 }
 
 fn pw_strip_query_if_link(raw : String) -> String {
@@ -2955,13 +2965,46 @@ fn pw_tags_to_json_arr(tags : Array[String]) -> base_codec::Json {
   base_codec::json_arr(arr)
 }
 
+fn pw_item_color_only(obj : base_codec::Json) -> Bool {
+  match obj {
+    base_codec::Json::Obj(_) =>
+    base_codec::json_get(obj, "color").is_some() &&
+    base_codec::json_get(obj, "project").is_none() &&
+    base_codec::json_get(obj, "tags").is_none() &&
+    base_codec::json_get(obj, "tags_add").is_none() &&
+    base_codec::json_get(obj, "tags_remove").is_none()
+    _ => false
+  }
+}
+
+fn pw_req_color_only(req : base_codec::Json) -> Bool {
+  if base_codec::json_get(req, "rename").is_some() {
+    return false
+  }
+  match base_codec::json_get(req, "batch") {
+    Some(base_codec::Json::Arr(items)) => {
+      if items.length() == 0 {
+        return false
+      }
+      for i in 0..<items.length() {
+        if !pw_item_color_only(items[i]) {
+          return false
+        }
+      }
+      true
+    }
+    _ => pw_item_color_only(req)
+  }
+}
+
 /// Pure classification transition with `project_locked` and tag-count guards (shared by `peer_classify_single_in_store` and unit tests).
 pub fn apply_peer_classify_transition(
   cur_proj : Option[String],
   cur_locked : Bool,
   cur_tags : Array[String],
+  cur_color : Option[String],
   item : base_codec::Json,
-) -> Result[(Bool, Option[String], Array[String]), String] {
+) -> Result[(Bool, Option[String], Array[String], Option[String]), String] {
   let input = parse_peer_classify_input(item)?
   let cur_tags_json = pw_tags_to_json_opt(cur_tags)
   let next_proj : Option[String] = match input.project {
@@ -3014,8 +3057,12 @@ pub fn apply_peer_classify_transition(
   if cur_locked && tags_requested && next_tags_json != cur_tags_json {
     return Err("this chat's classification is locked by a member: agents cannot overwrite tags")
   }
-  let changed = next_proj != cur_proj || next_tags_json != cur_tags_json
-  Ok((changed, next_proj, next_tags))
+  let next_color : Option[String] = match input.color {
+    Some(c) => c
+    None => cur_color
+  }
+  let changed = next_proj != cur_proj || next_tags_json != cur_tags_json || next_color != cur_color
+  Ok((changed, next_proj, next_tags, next_color))
 }
 
 /// Enforces station-level guards for inbound `thread.classify` (1:1 with `projects.ts:491-493`):
@@ -3056,7 +3103,7 @@ pub fn peer_classify_single_with(
   item : base_codec::Json,
   resolve_thread : (String) -> Result[Int64, String],
   is_known_project : (String) -> Bool,
-  apply_in_tx : (Int64, (Option[String], Bool, Array[String]) -> Result[(Bool, Option[String], Array[String]), String]) -> Result[(Bool, Option[String], Bool, Array[String]), String],
+  apply_in_tx : (Int64, (Option[String], Bool, Array[String], Option[String]) -> Result[(Bool, Option[String], Array[String], Option[String]), String]) -> Result[(Bool, Option[String], Bool, Array[String], Option[String]), String],
 ) -> Result[(Bool, Int64, base_codec::Json), String] {
   let chat = match station_common::json_str_field(item, "chat") {
     Some(s) => s.trim()
@@ -3075,17 +3122,18 @@ pub fn peer_classify_single_with(
     _ => ()
   }
   let tid = resolve_thread(chat)?
-  let tx_res = apply_in_tx(tid, fn(cur_proj : Option[String], cur_locked : Bool, cur_tags : Array[String]) -> Result[(Bool, Option[String], Array[String]), String] {
-    apply_peer_classify_transition(cur_proj, cur_locked, cur_tags, item)
+  let tx_res = apply_in_tx(tid, fn(cur_proj : Option[String], cur_locked : Bool, cur_tags : Array[String], cur_color : Option[String]) -> Result[(Bool, Option[String], Array[String], Option[String]), String] {
+    apply_peer_classify_transition(cur_proj, cur_locked, cur_tags, cur_color, item)
   })
   match tx_res {
-    Ok((changed, proj_opt, locked, tags)) => {
+    Ok((changed, proj_opt, locked, tags, color_opt)) => {
       let res_j = base_codec::json_obj([
         ("updated", base_codec::json_bool(changed)),
         ("thread", base_codec::json_int64(tid)),
         ("project", match proj_opt { Some(p) => base_codec::json_str(p), None => base_codec::json_null() }),
         ("projectLocked", base_codec::json_bool(locked)),
         ("tags", pw_tags_to_json_arr(tags)),
+        ("color", match color_opt { Some(c) => base_codec::json_str(c), None => base_codec::json_null() }),
       ])
       Ok((changed, tid, res_j))
     }
@@ -3106,11 +3154,11 @@ pub fn peer_classify_single_in_store(
     item,
     fn(chat : String) -> Result[Int64, String] { pw_resolve_peer_thread_id(st_db, chat, eff_ws, home_ws) },
     is_known_project,
-    fn(tid : Int64, transition : (Option[String], Bool, Array[String]) -> Result[(Bool, Option[String], Array[String]), String]) -> Result[(Bool, Option[String], Bool, Array[String]), String] {
+    fn(tid : Int64, transition : (Option[String], Bool, Array[String], Option[String]) -> Result[(Bool, Option[String], Array[String], Option[String]), String]) -> Result[(Bool, Option[String], Bool, Array[String], Option[String]), String] {
       st_db.db.tx_err(
-        fn(t : sql_db::Db) -> Result[(Bool, Option[String], Bool, Array[String]), String] {
+        fn(t : sql_db::Db) -> Result[(Bool, Option[String], Bool, Array[String], Option[String]), String] {
           let row = match t.first(
-            "SELECT project, project_locked, tags FROM threads WHERE id = ?1 LIMIT 1",
+            "SELECT project, project_locked, tags, color FROM threads WHERE id = ?1 LIMIT 1",
             [sql_db::int64_to_json(tid)],
           ) {
             Ok(Some(r)) => r
@@ -3129,8 +3177,13 @@ pub fn peer_classify_single_in_store(
             Some(base_codec::Json::Str(s)) => Some(s)
             _ => None
           }
+          let cur_color_raw : Option[String] = match row.get("color") {
+            Some(base_codec::Json::Str(s)) => Some(s)
+            _ => None
+          }
           let cur_tags = pw_parse_tags_json_str(cur_tags_raw)
-          let (changed, next_proj, next_tags) = transition(cur_proj, cur_locked, cur_tags)?
+          let cur_color = station_store::parse_thread_color(cur_color_raw)
+          let (changed, next_proj, next_tags, next_color) = transition(cur_proj, cur_locked, cur_tags, cur_color)?
           if changed {
             let next_tags_json = pw_tags_to_json_opt(next_tags)
             let proj_param = match next_proj {
@@ -3141,15 +3194,19 @@ pub fn peer_classify_single_in_store(
               Some(tj) => base_codec::json_str(tj)
               None => base_codec::json_null()
             }
+            let color_param = match next_color {
+              Some(c) => base_codec::json_str(c)
+              None => base_codec::json_null()
+            }
             match t.run(
-              "UPDATE threads SET project = ?1, tags = ?2 WHERE id = ?3",
-              [proj_param, tags_param, sql_db::int64_to_json(tid)],
+              "UPDATE threads SET project = ?1, tags = ?2, color = ?3 WHERE id = ?4",
+              [proj_param, tags_param, color_param, sql_db::int64_to_json(tid)],
             ) {
               Ok(_) => ()
               Err(e) => return Err("classify update failed: " + e.message)
             }
           }
-          Ok((changed, next_proj, cur_locked, next_tags))
+          Ok((changed, next_proj, cur_locked, next_tags, next_color))
         },
         fn(e : sql_db::SqlError) -> String { "classify failed: " + e.message },
       )
@@ -3168,7 +3225,8 @@ pub fn dispatch_peer_thread_classify_with(
   on_thread_changed : (Int64) -> Unit,
   on_projects_changed : () -> Unit,
 ) -> Result[base_codec::Json, String] {
-  match check_peer_classify_guards(projects_on, is_rig, is_quiet, read_only_handover) {
+  let effective_projects_on = projects_on || pw_req_color_only(req)
+  match check_peer_classify_guards(effective_projects_on, is_rig, is_quiet, read_only_handover) {
     Err(e) => return Err(e)
     Ok(()) => ()
   }
@@ -3246,7 +3304,7 @@ pub fn handle_peer_thread_classify(
   let projects_on = pw_projects_on(ctx, st)
   let is_rig = ctx.cloud.rig_in(eff_ws).is_some()
   let is_quiet = false // station retirement is disabled in Pion station (`station_replica`: retiring disabled)
-  match check_peer_classify_guards(projects_on, is_rig, is_quiet, st.core.api.read_only_handover) {
+  match check_peer_classify_guards(projects_on || pw_req_color_only(req), is_rig, is_quiet, st.core.api.read_only_handover) {
     Err(e) => return Err(e)
     Ok(()) => ()
   }

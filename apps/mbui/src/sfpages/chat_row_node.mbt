@@ -334,19 +334,44 @@ pub fn chat_row_node(
           }
           @sf.tip_node(tips, s, said, within=true) |> ignore
         })
-        // opened by another chat's agent: marked so, that chat named on it
-        h.show(fn() { item().opener is Some(_) && !renaming() }, along_row=true, fn(s) {
-          @sf.style_node(s, fn() { kind_slot }, in_row=true)
-          let said = fn() {
-            match item().opener {
-              Some(o) => if o.archived { o.text + " · " + o.note } else { o.text }
-              None => ""
+        // color dot label and/or opened-by mark: one reactive list (empty when neither is set: 0 extra nodes/bindings on uncolored rows)
+        h.each(
+          fn() {
+            let out : Array[Int] = []
+            if !renaming() {
+              match item().color {
+                Some(c) if @sf.chat_color_pair(c) is Some(_) => out.push(2)
+                _ => ()
+              }
+              if item().opener is Some(_) {
+                out.push(1)
+              }
             }
-          }
-          s.says(By(fn() { Some(@view.said(Image, label=said())) })) |> ignore
-          @sf.icon_node(s, "spawned", kind_glyph, By(fn() { t().p.subtle })) |> ignore
-          @sf.tip_node(tips, s, said, within=true) |> ignore
-        })
+            out
+          },
+          fn(k) { k },
+          at_once=true,
+          fn(s, ksig) {
+            let k = ksig.untracked()
+            @sf.style_node(s, fn() { kind_slot }, in_row=true)
+            if k == 2 {
+              let said = fn() { @sfbase.color_label(item().color.unwrap_or("")) }
+              s.says(By(fn() { Some(@view.said(Image, label=said())) })) |> ignore
+              @sf.chat_color_dot_node(s, fn() { item().color.unwrap_or("") }, size=8.0)
+              @sf.tip_node(tips, s, said, within=true) |> ignore
+            } else {
+              let said = fn() {
+                match item().opener {
+                  Some(o) => if o.archived { o.text + " · " + o.note } else { o.text }
+                  None => ""
+                }
+              }
+              s.says(By(fn() { Some(@view.said(Image, label=said())) })) |> ignore
+              @sf.icon_node(s, "spawned", kind_glyph, By(fn() { t().p.subtle })) |> ignore
+              @sf.tip_node(tips, s, said, within=true) |> ignore
+            }
+          },
+        )
         // the station it runs on, by its mark: last, in the same column at every row's end
         // (as big as its kind of mark is: made again where another chat's is of another, the row taken for that one)
         h.pick(fn() {

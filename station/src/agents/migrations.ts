@@ -208,6 +208,7 @@ export const NOTES: [number, string][] = [
   [201, "Per-member Git commit identity on shared stations: new tool git_identity inspects, sets, or clears a member's Git user.name and user.email (injected per session via GIT_CONFIG_*). Keep a dedicated bot/machine GitHub account signed in once on the station instead of personal tokens."],
   [202, "A small station_task (small: true) holds the target's small-task slot for at most 10 minutes: one still running after that goes on, and the next small task starts beside it. Keep small for brief offscreen work; never for builds, test suites or waiting on CI."],
   [203, "station_task has action run: prepare and start in one call under the same key and inputs (run again with the same key after an uncertain answer or syncing: true); prepare, station_file, start remain for uploading inputs first."],
+  [204, "Chats now support 6 color dot labels (red, orange, yellow, green, blue, purple): filter with chat_list(color=..., \"\" for unlabeled), set/clear one with chat_configure(chat, color, station?), or batch-label up to 500 chats with chat_configure(chats, color, station?) (silent; ignores project lock)."],
 ];
 
 /// The last note that replaces every one before it (the instructions rewritten whole): a session behind it hears only

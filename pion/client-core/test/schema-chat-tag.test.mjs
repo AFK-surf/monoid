@@ -106,7 +106,7 @@ class Pion {
 const num = (v) => (typeof v === "bigint" ? Number(v) : v);
 const spaced = (s) => s.replace(/\s+/g, " ").trim();
 const NAMES = [
-  "chat_tag", "chat_tag_window", "chat_tag_station", "chat_tag_row", "chat_project", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
+  "chat_tag", "chat_tag_window", "chat_tag_station", "chat_tag_row", "chat_project", "chat_color", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
   "chat_agent", "chat_agent_row", "chat_agent_put", "chat_agent_set", "chat_agent_drop",
 ];
 const madeOf = (sql) =>
@@ -146,7 +146,7 @@ test("chat_tag, its indexes and triggers, and chat_project are the same whicheve
   const pn = nodeSql(path.join(dir, "pion.db"));
   await pion.open(pn);
   assert.deepEqual(madeOf(pn), tsMade, "Pion makes what schema.ts makes");
-  for (const c of ["state", "watched", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project"]) assert.ok(columns(pn, "chat").includes(c), `chat.${c}`);
+  for (const c of ["state", "watched", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project", "color"]) assert.ok(columns(pn, "chat").includes(c), `chat.${c}`);
   assert.deepEqual(columns(pn, "chat_tag"), columns(ts, "chat_tag"));
 
   // Pion opening schema.ts's database writes nothing; schema.ts opening Pion's makes none of these again.
@@ -172,7 +172,7 @@ test("an old Pion database migrates once: columns added, rows derived, chat_tag 
   await pion.open(sql);
   assert.deepEqual(agents(sql), [["s-a", "c3"], ["s-b", "c3"]], "chat_agent of every agent's text key, once");
   const cols = columns(sql, "chat");
-  for (const c of ["state", "watched", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project"]) assert.ok(cols.includes(c), `chat.${c}`);
+  for (const c of ["state", "watched", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project", "color"]) assert.ok(cols.includes(c), `chat.${c}`);
   assert.equal(cols.filter((c) => c === "hidden").length, 1, "hidden kept, not added twice");
   const rows = sql.all("SELECT id, project, hidden, title, archived_mark, archived_at, made FROM chat ORDER BY id").map((r) => r.map(num));
   assert.deepEqual(rows, [
@@ -222,7 +222,7 @@ test("the triggers keep chat_tag, chat_agent and the columns made of the JSON as
   const before = madeOf(sql);
   ensureChatColumns(sql, derive);
   assert.deepEqual(madeOf(sql), before);
-  assert.deepEqual(sql.all("SELECT project, made FROM chat WHERE id = 'c2'").map((r) => r.map(num)), [["R", 3]]);
+  assert.deepEqual(sql.all("SELECT project, made FROM chat WHERE id = 'c2'").map((r) => r.map(num)), [["R", 4]]);
   sql.close();
 });
 

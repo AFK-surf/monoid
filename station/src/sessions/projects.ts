@@ -19,11 +19,13 @@ import {
   updateProjectInfo,
 } from "../projects/info.ts";
 import {
+  type ChatColor,
   MAX_THREAD_TAGS,
   type ProjectProposal,
   STILLFAIL_SURFACE,
   type SessionThread,
   type ThreadRow,
+  normalizeColor,
   normalizeProject,
   normalizeTags,
 } from "../store/rows.ts";
@@ -95,10 +97,28 @@ export type ClassificationInput = {
   tags?: string[];
   tagsAdd?: string[];
   tagsRemove?: string[];
+  color?: ChatColor | null;
 };
 
+export function isColorOnlyInput(input: ClassificationInput): boolean {
+  return (
+    input.color !== undefined &&
+    input.project === undefined &&
+    input.tags === undefined &&
+    input.tagsAdd === undefined &&
+    input.tagsRemove === undefined
+  );
+}
+
 export function hasClassificationArgs(args: Args): boolean {
-  return args.project !== undefined || args.tags !== undefined || args.tags_add !== undefined || args.tags_remove !== undefined;
+  return (
+    args.project !== undefined ||
+    args.tags !== undefined ||
+    args.tags_add !== undefined ||
+    args.tags_remove !== undefined ||
+    args.color !== undefined ||
+    args.chats !== undefined
+  );
 }
 
 export function parseClassificationArgs(args: Args): ClassificationInput {
@@ -118,6 +138,15 @@ export function parseClassificationArgs(args: Args): ClassificationInput {
   if (args.tags_remove !== undefined) {
     if (!Array.isArray(args.tags_remove)) throw new Error("tags_remove must be an array of strings");
     out.tagsRemove = args.tags_remove.filter((x): x is string => typeof x === "string").map((s) => s.trim()).filter((s) => s !== "");
+  }
+  if (args.color !== undefined) {
+    if (args.color === null || args.color === "") {
+      out.color = null;
+    } else if (typeof args.color === "string") {
+      out.color = normalizeColor(args.color);
+    } else {
+      throw new Error('color must be one of red, orange, yellow, green, blue, purple, or "" to clear');
+    }
   }
   if (out.tags !== undefined && (out.tagsAdd !== undefined || out.tagsRemove !== undefined)) {
     throw new Error("cannot combine tags with tags_add or tags_remove");
@@ -172,8 +201,11 @@ export function resolveThreadHere(hub: Hub, chat: string, ws: string | null, cal
   }
 }
 
-/// Applies classification changes silently to a local thread (no notice posted).
+/// Applies classification and/or color label changes silently to a local thread (no notice posted).
 export function applyClassificationHere(hub: Hub, thread: ThreadRow, input: ClassificationInput): { thread: ThreadRow; changed: boolean } {
+  if (isColorOnlyInput(input)) {
+    return hub.store.setThreadColor(thread.id, input.color ?? null);
+  }
   let nextTags: string[] | undefined;
   if (input.tags !== undefined) {
     nextTags = input.tags;
@@ -193,6 +225,7 @@ export function applyClassificationHere(hub: Hub, thread: ThreadRow, input: Clas
   return hub.store.setThreadClassification(thread.id, {
     ...(input.project !== undefined ? { project: input.project } : {}),
     ...(nextTags !== undefined ? { tags: nextTags } : {}),
+    ...(input.color !== undefined ? { color: input.color } : {}),
     force: false,
   });
 }
@@ -341,21 +374,23 @@ async function assertKnownProject(
   throw new HttpRefused(404, `unknown project ${JSON.stringify(project)}: agents cannot create new projects directly — use project_manage(action="propose") to propose it, or pick an existing project`);
 }
 
-/// Classifies a local or cross-station chat (called by `chat_configure` when only classification params are given).
+/// Classifies or color-labels a local or cross-station chat (called by `chat_configure` when only classification/color params are given).
 export async function classifyChat(
   hub: Hub,
   key: string,
   chatRaw: string,
   input: ClassificationInput,
+  stationHintRaw = "",
 ): Promise<string> {
-  assertProjectsEnabled(hub);
+  if (!isColorOnlyInput(input)) assertProjectsEnabled(hub);
   const ws = assertCallerWorkspaceAllowed(hub, key);
   if (input.project !== undefined && input.project !== "") {
     await assertKnownProject(hub, key, ws, input.project);
   }
   const chat = chatRaw.trim();
+  const stationHint = stationHintRaw.trim();
   const self = chat === "" || chat.toLowerCase() === "self";
-  let station = self ? null : elsewhere(hub, key, chat);
+  let station = stationHint !== "" ? stationHint : self ? null : elsewhere(hub, key, chat);
   let targetChat = chat;
   if (!self && station === null) {
     const ref = linkedSession(chat)?.[0] ?? chat;
@@ -389,6 +424,7 @@ export async function classifyChat(
       project: res.thread.project ?? null,
       projectLocked: res.thread.projectLocked === true,
       tags: res.thread.tags ?? [],
+      color: res.thread.color ?? null,
     });
   }
   if (!call) throw new Error("other stations cannot be reached from this one yet");
@@ -403,6 +439,7 @@ export async function classifyChat(
         ...(input.tags !== undefined ? { tags: input.tags } : {}),
         ...(input.tagsAdd !== undefined ? { tags_add: input.tagsAdd } : {}),
         ...(input.tagsRemove !== undefined ? { tags_remove: input.tagsRemove } : {}),
+        ...(input.color !== undefined ? { color: input.color ?? "" } : {}),
       }),
       `classify request to station ${station} timed out`,
     );
@@ -485,10 +522,27 @@ function forwardResolveTarget(
   return { target: cur, advanced, at: curAt, wallAt: curWallAt, originSeq: curOriginSeq, seq: curSeq };
 }
 
-/// Mesh RPC handler: `thread.classify` (single thread classification or bulk project rename/merge in `ws`).
+function isColorOnlyPeerRequest(request: Json): boolean {
+  if (request == null || typeof request !== "object" || request.rename) return false;
+  const itemColorOnly = (rec: Json): boolean =>
+    rec !== null &&
+    typeof rec === "object" &&
+    !Array.isArray(rec) &&
+    rec.color !== undefined &&
+    rec.project === undefined &&
+    rec.tags === undefined &&
+    rec.tags_add === undefined &&
+    rec.tags_remove === undefined;
+  if (Array.isArray(request.batch)) {
+    return request.batch.length > 0 && request.batch.every(itemColorOnly);
+  }
+  return itemColorOnly(request);
+}
+
+/// Mesh RPC handler: `thread.classify` (single thread classification/color, batch reclassify/color, or bulk project rename/merge in `ws`).
 export async function classifyForPeer(hub: Hub, request: Json, ws: string | null): Promise<Json> {
   const effectiveWs = ws ?? hub.homeWorkspace();
-  if (!hub.projectsOn()) throw new Refused(`unknown peer method ${THREAD_CLASSIFY}`);
+  if (!hub.projectsOn() && !isColorOnlyPeerRequest(request)) throw new Refused(`unknown peer method ${THREAD_CLASSIFY}`);
   if (hub.isRigIn(effectiveWs)) throw new Refused(`a rig does not answer ${THREAD_CLASSIFY}`);
   if (effectiveWs !== null && hub.quietIn(effectiveWs)) throw new Refused("this station is retiring from this workspace");
   if (request?.rename && typeof request.rename === "object") {
@@ -595,6 +649,7 @@ export async function classifyForPeer(hub: Hub, request: Json, ws: string | null
             project: res.thread.project ?? null,
             projectLocked: res.thread.projectLocked === true,
             tags: res.thread.tags ?? [],
+            color: res.thread.color ?? null,
           },
         });
       } catch (e) {
@@ -617,6 +672,7 @@ export async function classifyForPeer(hub: Hub, request: Json, ws: string | null
     project: res.thread.project ?? null,
     projectLocked: res.thread.projectLocked === true,
     tags: res.thread.tags ?? [],
+    color: res.thread.color ?? null,
   };
 }
 
@@ -1699,244 +1755,8 @@ export async function projectManage(hub: Hub, key: string, raw: Args): Promise<s
     }
     case "reclassify": {
       const items = Array.isArray(args.items) ? args.items : [];
-      if (items.length === 0) throw new Error("args.items must be a non-empty array of { chat, station?, project?, tags?, tags_add?, tags_remove? }");
-      if (items.length > MAX_RECLASSIFY_BATCH) throw new Error(`args.items supports at most ${MAX_RECLASSIFY_BATCH} chats per call`);
-
-      type Prepared = {
-        idx: number;
-        chat: string;
-        targetChat: string;
-        station: string | null;
-        input: ClassificationInput;
-      };
-      const results: Record<string, unknown>[] = new Array(items.length);
-      const call = peersOf(hub, key);
-      const selfId = hub.station() ?? "";
-      let rosterLoaded = false;
-      let roster: Json = null;
-      const getRoster = async (): Promise<Json> => {
-        if (rosterLoaded) return roster;
-        rosterLoaded = true;
-        if (!call) return null;
-        roster = await wall.within(PEER_RPC_TIMEOUT_MS, call("", { method: "peers" }), "peer roster timed out").catch(() => null);
-        return roster;
-      };
-
-      const prepared: Prepared[] = [];
-      const distinctProjects = new Set<string>();
-      for (let i = 0; i < items.length; i++) {
-        const item = items[i];
-        if (item === null || typeof item !== "object" || Array.isArray(item)) {
-          results[i] = { ok: false, error: "item must be an object" };
-          continue;
-        }
-        const rec = item as Record<string, unknown>;
-        const chatRaw = typeof rec.chat === "string" ? rec.chat.trim() : "";
-        if (chatRaw === "") {
-          results[i] = { chat: "", ok: false, error: "chat is required (pass a chat address, session key, link, or \"self\")" };
-          continue;
-        }
-        const stationHint = typeof rec.station === "string" ? rec.station.trim() : "";
-        try {
-          const input = parseClassificationArgs(rec);
-          if (input.project !== undefined && input.project !== "") distinctProjects.add(input.project);
-          const self = chatRaw.toLowerCase() === "self";
-          let station = stationHint !== "" ? stationHint : self ? null : elsewhere(hub, key, chatRaw);
-          let targetChat = chatRaw;
-          if (!self && station === null) {
-            const ref = linkedSession(chatRaw)?.[0] ?? chatRaw;
-            const moved = hub.store.handedTo(ref);
-            if (moved !== null) {
-              station = moved.station;
-              targetChat = ref;
-            }
-          }
-          if (station !== null) {
-            if (selfId !== "" && station === selfId) {
-              station = null;
-            } else if (!STATION_ID_HEX.test(station)) {
-              const r = await getRoster();
-              if (r !== null) {
-                const resolved = resolveStationInRoster(r, station, selfId);
-                if (resolved !== null) {
-                  station = resolved.isSelf ? null : resolved.id;
-                }
-              }
-            }
-          }
-          prepared.push({ idx: i, chat: chatRaw, targetChat, station, input });
-        } catch (e) {
-          results[i] = { chat: chatRaw, ok: false, error: (e as Error).message };
-        }
-      }
-
-      // Validate each distinct target project name ONCE across the workspace instead of N times.
-      const projectErrors = new Map<string, string>();
-      for (const proj of distinctProjects) {
-        try {
-          await assertKnownProject(hub, key, ws, proj);
-        } catch (e) {
-          projectErrors.set(proj, (e as Error).message);
-        }
-      }
-
-      const localItems: Prepared[] = [];
-      const byStation = new Map<string, Prepared[]>();
-      for (const entry of prepared) {
-        const pErr = entry.input.project !== undefined && entry.input.project !== "" ? projectErrors.get(entry.input.project) : undefined;
-        if (pErr !== undefined) {
-          results[entry.idx] = { chat: entry.chat, ok: false, error: pErr };
-          continue;
-        }
-        if (entry.station === null) {
-          localItems.push(entry);
-        } else {
-          let list = byStation.get(entry.station);
-          if (list === undefined) byStation.set(entry.station, (list = []));
-          list.push(entry);
-        }
-      }
-
-      for (const entry of localItems) {
-        try {
-          const thread = resolveThreadHere(hub, entry.targetChat, ws, key);
-          const res = applyClassificationHere(hub, thread, entry.input);
-          results[entry.idx] = {
-            chat: entry.chat,
-            ok: true,
-            result: {
-              updated: res.changed,
-              thread: res.thread.id,
-              project: res.thread.project ?? null,
-              projectLocked: res.thread.projectLocked === true,
-              tags: res.thread.tags ?? [],
-            },
-          };
-        } catch (e) {
-          results[entry.idx] = { chat: entry.chat, ok: false, error: (e as Error).message };
-        }
-      }
-
-      const isUncertainTransportError = (err: unknown, msg: string): boolean => {
-        if (err instanceof Refused) return false;
-        return /timed out|PeerStopped|PeerGone|process stopped or handed over|connection (was gone|closed|ended|reset)|socket hang up|ECONNRESET|EPIPE|broken pipe/i.test(msg);
-      };
-
-      // Fan out ONE batch RPC per peer station in parallel (with automatic sequential per-item fallback for older stations).
-      await Promise.all([...byStation.entries()].map(async ([peerId, list]) => {
-        if (!call) {
-          for (const entry of list) results[entry.idx] = { chat: entry.chat, ok: false, error: "other stations cannot be reached from this one yet" };
-          return;
-        }
-        const batchPayload = list.map((entry) => ({
-          chat: entry.targetChat,
-          ...(entry.input.project !== undefined ? { project: entry.input.project } : {}),
-          ...(entry.input.tags !== undefined ? { tags: entry.input.tags } : {}),
-          ...(entry.input.tagsAdd !== undefined ? { tags_add: entry.input.tagsAdd } : {}),
-          ...(entry.input.tagsRemove !== undefined ? { tags_remove: entry.input.tagsRemove } : {}),
-        }));
-        try {
-          const ans = await wall.within(
-            PEER_BATCH_TIMEOUT_MS,
-            call(peerId, { method: THREAD_CLASSIFY, session: key, batch: batchPayload }),
-            `batch classify request to station ${peerId} timed out`,
-          );
-          if (Array.isArray(ans?.results) && ans.results.length === list.length) {
-            for (let j = 0; j < list.length; j++) {
-              const entry = list[j]!;
-              const r = ans.results[j];
-              if (r?.ok === true) results[entry.idx] = { chat: entry.chat, ok: true, result: r.result };
-              else results[entry.idx] = { chat: entry.chat, ok: false, error: typeof r?.error === "string" ? r.error : "classify failed" };
-            }
-            return;
-          }
-          // Older peer didn't understand `batch` (treated it as missing `chat`): fall back to sequential per-item RPC.
-        } catch (err) {
-          const why = (err as Error).message;
-          if (err instanceof Refused && isUnsupportedError(why)) {
-            for (const entry of list) results[entry.idx] = { chat: entry.chat, ok: false, error: `station ${peerId} does not support chat classification yet (needs update)` };
-            return;
-          }
-          if (!/chat is required/i.test(why)) {
-            const uncertain = isUncertainTransportError(err, why);
-            for (const entry of list) {
-              results[entry.idx] = {
-                chat: entry.chat,
-                ok: false,
-                ...(uncertain ? { uncertain: true } : {}),
-                error: uncertain
-                  ? `batch classify request to station ${peerId} had an uncertain result (${why} — remote changes may still be applying; re-check with chat_list before retrying)`
-                  : `classify request to station ${peerId} failed: ${why}`,
-              };
-            }
-            return;
-          }
-        }
-        // Sequential per-item fallback (preserving exact input order for any aliased links/addresses on the same peer)
-        // for peers from before batch `thread.classify`. On any uncertain transport failure (timeout, PeerStopped,
-        // dropped connection), stop immediately and mark remaining items `notSent: true` so later writes cannot race
-        // with an in-flight earlier write on the same thread.
-        for (let j = 0; j < list.length; j++) {
-          const entry = list[j]!;
-          try {
-            const ans = await wall.within(
-              PEER_WRITE_TIMEOUT_MS,
-              call(peerId, {
-                method: THREAD_CLASSIFY,
-                session: key,
-                chat: entry.targetChat,
-                ...(entry.input.project !== undefined ? { project: entry.input.project } : {}),
-                ...(entry.input.tags !== undefined ? { tags: entry.input.tags } : {}),
-                ...(entry.input.tagsAdd !== undefined ? { tags_add: entry.input.tagsAdd } : {}),
-                ...(entry.input.tagsRemove !== undefined ? { tags_remove: entry.input.tagsRemove } : {}),
-              }),
-              `classify request to station ${peerId} timed out`,
-            );
-            results[entry.idx] = { chat: entry.chat, ok: true, result: ans };
-          } catch (e) {
-            const why = (e as Error).message;
-            const uncertain = isUncertainTransportError(e, why);
-            results[entry.idx] = {
-              chat: entry.chat,
-              ok: false,
-              ...(uncertain ? { uncertain: true } : {}),
-              error: e instanceof Refused && isUnsupportedError(why)
-                ? `station ${peerId} does not support chat classification yet (needs update)`
-                : uncertain
-                  ? `classify request to station ${peerId} had an uncertain result (${why} — remote changes may still be applying; re-check with chat_list before retrying)`
-                  : `classify request to station ${peerId} failed: ${why}`,
-            };
-            if (uncertain) {
-              for (let k = j + 1; k < list.length; k++) {
-                const rest = list[k]!;
-                results[rest.idx] = {
-                  chat: rest.chat,
-                  ok: false,
-                  notSent: true,
-                  error: `not sent: previous write on station ${peerId} had an uncertain result — re-check with chat_list before retrying`,
-                };
-              }
-              break;
-            }
-          }
-        }
-      }));
-
-      let okCount = 0;
-      let updatedCount = 0;
-      for (const r of results) {
-        if (r?.ok === true) {
-          okCount++;
-          if ((r.result as Record<string, unknown> | undefined)?.updated === true) updatedCount++;
-        }
-      }
-      return JSON.stringify({
-        total: results.length,
-        ok: okCount,
-        updated: updatedCount,
-        failed: results.length - okCount,
-        results,
-      }, null, 2);
+      if (items.length === 0) throw new Error("args.items must be a non-empty array of { chat, station?, project?, tags?, tags_add?, tags_remove?, color? }");
+      return reclassifyBatch(hub, key, ws, items);
     }
     default:
       throw new Error(
@@ -1945,4 +1765,272 @@ export async function projectManage(hub: Hub, key: string, raw: Args): Promise<s
           : `unknown action ${JSON.stringify(action)}: expected list, propose, set_info, rename, merge, or reclassify`,
       );
   }
+}
+
+/// Batch-applies color dot labels on up to 500 local or cross-station chats (works even when `FEATURES.projects` is off).
+export async function batchColorChats(
+  hub: Hub,
+  key: string,
+  chats: readonly unknown[],
+  color: ChatColor | null,
+  stationHint = "",
+): Promise<string> {
+  const ws = assertCallerWorkspaceAllowed(hub, key);
+  if (chats.length === 0) throw new Error("chats must be a non-empty array of chat links, session keys, or thread addresses");
+  if (chats.length > MAX_RECLASSIFY_BATCH) throw new Error(`chats supports at most ${MAX_RECLASSIFY_BATCH} chats per call`);
+  const station = stationHint.trim();
+  const items = chats.map((chat) => ({
+    chat,
+    ...(station !== "" ? { station } : {}),
+    color: color ?? "",
+  }));
+  return reclassifyBatch(hub, key, ws, items);
+}
+
+async function reclassifyBatch(
+  hub: Hub,
+  key: string,
+  ws: string,
+  items: readonly unknown[],
+): Promise<string> {
+  if (items.length > MAX_RECLASSIFY_BATCH) throw new Error(`args.items supports at most ${MAX_RECLASSIFY_BATCH} chats per call`);
+
+  type Prepared = {
+    idx: number;
+    chat: string;
+    targetChat: string;
+    station: string | null;
+    input: ClassificationInput;
+  };
+  const results: Record<string, unknown>[] = new Array(items.length);
+  const call = peersOf(hub, key);
+  const selfId = hub.station() ?? "";
+  let rosterLoaded = false;
+  let roster: Json = null;
+  const getRoster = async (): Promise<Json> => {
+    if (rosterLoaded) return roster;
+    rosterLoaded = true;
+    if (!call) return null;
+    roster = await wall.within(PEER_RPC_TIMEOUT_MS, call("", { method: "peers" }), "peer roster timed out").catch(() => null);
+    return roster;
+  };
+
+  const prepared: Prepared[] = [];
+  const distinctProjects = new Set<string>();
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      results[i] = { ok: false, error: "item must be an object" };
+      continue;
+    }
+    const rec = item as Record<string, unknown>;
+    const chatRaw = typeof rec.chat === "string" ? rec.chat.trim() : "";
+    if (chatRaw === "") {
+      results[i] = { chat: "", ok: false, error: "chat is required (pass a chat address, session key, link, or \"self\")" };
+      continue;
+    }
+    const stationHint = typeof rec.station === "string" ? rec.station.trim() : "";
+    try {
+      const input = parseClassificationArgs(rec);
+      if (input.project !== undefined && input.project !== "") distinctProjects.add(input.project);
+      const self = chatRaw.toLowerCase() === "self";
+      let station = stationHint !== "" ? stationHint : self ? null : elsewhere(hub, key, chatRaw);
+      let targetChat = chatRaw;
+      if (!self && station === null) {
+        const ref = linkedSession(chatRaw)?.[0] ?? chatRaw;
+        const moved = hub.store.handedTo(ref);
+        if (moved !== null) {
+          station = moved.station;
+          targetChat = ref;
+        }
+      }
+      if (station !== null) {
+        if (selfId !== "" && station === selfId) {
+          station = null;
+        } else if (!STATION_ID_HEX.test(station)) {
+          const r = await getRoster();
+          if (r !== null) {
+            const resolved = resolveStationInRoster(r, station, selfId);
+            if (resolved !== null) {
+              station = resolved.isSelf ? null : resolved.id;
+            }
+          }
+        }
+      }
+      prepared.push({ idx: i, chat: chatRaw, targetChat, station, input });
+    } catch (e) {
+      results[i] = { chat: chatRaw, ok: false, error: (e as Error).message };
+    }
+  }
+
+  // Validate each distinct target project name ONCE across the workspace instead of N times.
+  const projectErrors = new Map<string, string>();
+  for (const proj of distinctProjects) {
+    try {
+      await assertKnownProject(hub, key, ws, proj);
+    } catch (e) {
+      projectErrors.set(proj, (e as Error).message);
+    }
+  }
+
+  const localItems: Prepared[] = [];
+  const byStation = new Map<string, Prepared[]>();
+  for (const entry of prepared) {
+    const pErr = entry.input.project !== undefined && entry.input.project !== "" ? projectErrors.get(entry.input.project) : undefined;
+    if (pErr !== undefined) {
+      results[entry.idx] = { chat: entry.chat, ok: false, error: pErr };
+      continue;
+    }
+    if (entry.station === null) {
+      localItems.push(entry);
+    } else {
+      let list = byStation.get(entry.station);
+      if (list === undefined) byStation.set(entry.station, (list = []));
+      list.push(entry);
+    }
+  }
+
+  for (const entry of localItems) {
+    try {
+      const thread = resolveThreadHere(hub, entry.targetChat, ws, key);
+      const res = applyClassificationHere(hub, thread, entry.input);
+      results[entry.idx] = {
+        chat: entry.chat,
+        ok: true,
+        result: {
+          updated: res.changed,
+          thread: res.thread.id,
+          project: res.thread.project ?? null,
+          projectLocked: res.thread.projectLocked === true,
+          tags: res.thread.tags ?? [],
+          color: res.thread.color ?? null,
+        },
+      };
+    } catch (e) {
+      results[entry.idx] = { chat: entry.chat, ok: false, error: (e as Error).message };
+    }
+  }
+
+  const isUncertainTransportError = (err: unknown, msg: string): boolean => {
+    if (err instanceof Refused) return false;
+    return /timed out|PeerStopped|PeerGone|process stopped or handed over|connection (was gone|closed|ended|reset)|socket hang up|ECONNRESET|EPIPE|broken pipe/i.test(msg);
+  };
+
+  // Fan out ONE batch RPC per peer station in parallel (with automatic sequential per-item fallback for older stations).
+  await Promise.all([...byStation.entries()].map(async ([peerId, list]) => {
+    if (!call) {
+      for (const entry of list) results[entry.idx] = { chat: entry.chat, ok: false, error: "other stations cannot be reached from this one yet" };
+      return;
+    }
+    const batchPayload = list.map((entry) => ({
+      chat: entry.targetChat,
+      ...(entry.input.project !== undefined ? { project: entry.input.project } : {}),
+      ...(entry.input.tags !== undefined ? { tags: entry.input.tags } : {}),
+      ...(entry.input.tagsAdd !== undefined ? { tags_add: entry.input.tagsAdd } : {}),
+      ...(entry.input.tagsRemove !== undefined ? { tags_remove: entry.input.tagsRemove } : {}),
+      ...(entry.input.color !== undefined ? { color: entry.input.color ?? "" } : {}),
+    }));
+    try {
+      const ans = await wall.within(
+        PEER_BATCH_TIMEOUT_MS,
+        call(peerId, { method: THREAD_CLASSIFY, session: key, batch: batchPayload }),
+        `batch classify request to station ${peerId} timed out`,
+      );
+      if (Array.isArray(ans?.results) && ans.results.length === list.length) {
+        for (let j = 0; j < list.length; j++) {
+          const entry = list[j]!;
+          const r = ans.results[j];
+          if (r?.ok === true) results[entry.idx] = { chat: entry.chat, ok: true, result: r.result };
+          else results[entry.idx] = { chat: entry.chat, ok: false, error: typeof r?.error === "string" ? r.error : "classify failed" };
+        }
+        return;
+      }
+      // Older peer didn't understand `batch` (treated it as missing `chat`): fall back to sequential per-item RPC.
+    } catch (err) {
+      const why = (err as Error).message;
+      if (err instanceof Refused && isUnsupportedError(why)) {
+        for (const entry of list) results[entry.idx] = { chat: entry.chat, ok: false, error: `station ${peerId} does not support chat classification yet (needs update)` };
+        return;
+      }
+      if (!/chat is required/i.test(why)) {
+        const uncertain = isUncertainTransportError(err, why);
+        for (const entry of list) {
+          results[entry.idx] = {
+            chat: entry.chat,
+            ok: false,
+            ...(uncertain ? { uncertain: true } : {}),
+            error: uncertain
+              ? `batch classify request to station ${peerId} had an uncertain result (${why} — remote changes may still be applying; re-check with chat_list before retrying)`
+              : `classify request to station ${peerId} failed: ${why}`,
+          };
+        }
+        return;
+      }
+    }
+    // Sequential per-item fallback (preserving exact input order for any aliased links/addresses on the same peer)
+    // for peers from before batch `thread.classify`. On any uncertain transport failure (timeout, PeerStopped,
+    // dropped connection), stop immediately and mark remaining items `notSent: true` so later writes cannot race
+    // with an in-flight earlier write on the same thread.
+    for (let j = 0; j < list.length; j++) {
+      const entry = list[j]!;
+      try {
+        const ans = await wall.within(
+          PEER_WRITE_TIMEOUT_MS,
+          call(peerId, {
+            method: THREAD_CLASSIFY,
+            session: key,
+            chat: entry.targetChat,
+            ...(entry.input.project !== undefined ? { project: entry.input.project } : {}),
+            ...(entry.input.tags !== undefined ? { tags: entry.input.tags } : {}),
+            ...(entry.input.tagsAdd !== undefined ? { tags_add: entry.input.tagsAdd } : {}),
+            ...(entry.input.tagsRemove !== undefined ? { tags_remove: entry.input.tagsRemove } : {}),
+            ...(entry.input.color !== undefined ? { color: entry.input.color ?? "" } : {}),
+          }),
+          `classify request to station ${peerId} timed out`,
+        );
+        results[entry.idx] = { chat: entry.chat, ok: true, result: ans };
+      } catch (e) {
+        const why = (e as Error).message;
+        const uncertain = isUncertainTransportError(e, why);
+        results[entry.idx] = {
+          chat: entry.chat,
+          ok: false,
+          ...(uncertain ? { uncertain: true } : {}),
+          error: e instanceof Refused && isUnsupportedError(why)
+            ? `station ${peerId} does not support chat classification yet (needs update)`
+            : uncertain
+              ? `classify request to station ${peerId} had an uncertain result (${why} — remote changes may still be applying; re-check with chat_list before retrying)`
+              : `classify request to station ${peerId} failed: ${why}`,
+        };
+        if (uncertain) {
+          for (let k = j + 1; k < list.length; k++) {
+            const rest = list[k]!;
+            results[rest.idx] = {
+              chat: rest.chat,
+              ok: false,
+              notSent: true,
+              error: `not sent: previous write on station ${peerId} had an uncertain result — re-check with chat_list before retrying`,
+            };
+          }
+          break;
+        }
+      }
+    }
+  }));
+
+  let okCount = 0;
+  let updatedCount = 0;
+  for (const r of results) {
+    if (r?.ok === true) {
+      okCount++;
+      if ((r.result as Record<string, unknown> | undefined)?.updated === true) updatedCount++;
+    }
+  }
+  return JSON.stringify({
+    total: results.length,
+    ok: okCount,
+    updated: updatedCount,
+    failed: results.length - okCount,
+    results,
+  }, null, 2);
 }

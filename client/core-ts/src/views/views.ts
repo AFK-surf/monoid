@@ -560,16 +560,18 @@ type ChatFilter = {
   project?: string;
   unclassified?: boolean;
   tag?: string;
+  color?: string;
   groupBy?: "time" | "project";
 };
 
 const filterKey = (f: ChatFilter): string =>
-  `${f.project === undefined ? "" : `p:${f.project}`}\u0002${f.unclassified === true ? "u" : ""}\u0002${f.tag ?? ""}\u0002${f.groupBy ?? "time"}`;
+  `${f.project === undefined ? "" : `p:${f.project}`}\u0002${f.unclassified === true ? "u" : ""}\u0002${f.tag ?? ""}\u0002${f.color ?? ""}\u0002${f.groupBy ?? "time"}`;
 
 const filterOfTopic = (view: Topic): ChatFilter => ({
   ...(typeof view.project === "string" ? { project: view.project } : {}),
   ...(view.unclassified === true ? { unclassified: true } : {}),
   ...(typeof view.tag === "string" && view.tag !== "" ? { tag: view.tag } : {}),
+  ...(typeof view.color === "string" && view.color !== "" ? { color: view.color } : {}),
   ...(view.groupBy === "project" ? { groupBy: "project" as const } : {}),
 });
 
@@ -592,6 +594,7 @@ const windowKey = (list: Topic): string =>
     typeof list.project === "string" ? list.project : null,
     list.unclassified === true,
     typeof list.tag === "string" ? list.tag : null,
+    typeof list.color === "string" ? list.color : null,
     list.groupBy === "project" ? "project" : "time",
   ]);
 
@@ -608,6 +611,9 @@ function matchesClassification(row: J, filter: ChatFilter): boolean {
   if (filter.tag !== undefined) {
     const tags = get(row, "tags");
     if (!Array.isArray(tags) || !tags.includes(filter.tag)) return false;
+  }
+  if (filter.color !== undefined) {
+    if (get(row, "color") !== filter.color) return false;
   }
   return true;
 }
@@ -3388,15 +3394,17 @@ export class Views implements Owner {
     const wantUnassigned = filter.unclassified === true || filter.project === "";
     const projectMode: 0 | 1 | 2 = wantUnassigned ? 1 : filter.project !== undefined ? 2 : 0;
     const found = filter.tag !== undefined
-      ? data.chatFound(CHAT_READS.windowTag, { ...p, tag: filter.tag, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
-      : projectMode === 1
-        ? [
-            ...data.chatFound(CHAT_READS.windowUnclassified, p, () => false),
-            ...data.chatFound(CHAT_READS.windowProject, { ...p, project: "" }, () => false),
-          ]
-        : projectMode === 2
-          ? data.chatFound(CHAT_READS.windowProject, { ...p, project: filter.project! }, () => false)
-          : data.chatFound(CHAT_READS.window, p, () => false);
+      ? data.chatFound(CHAT_READS.windowTag, { ...p, tag: filter.tag, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}), ...(filter.color !== undefined ? { color: filter.color } : {}) }, () => false)
+      : filter.color !== undefined
+        ? data.chatFound(CHAT_READS.windowColor, { ...p, color: filter.color, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
+        : projectMode === 1
+          ? [
+              ...data.chatFound(CHAT_READS.windowUnclassified, p, () => false),
+              ...data.chatFound(CHAT_READS.windowProject, { ...p, project: "" }, () => false),
+            ]
+          : projectMode === 2
+            ? data.chatFound(CHAT_READS.windowProject, { ...p, project: filter.project! }, () => false)
+            : data.chatFound(CHAT_READS.window, p, () => false);
     const place = new Map(addresses.map((a, i) => [a, i]));
     const shown = [...found].sort((a, b) => {
       const pa = typeof a.cols[0] === "number";
@@ -3438,15 +3446,15 @@ export class Views implements Owner {
     // (each station's counted alone, kept by itself: one station's chat starting its work reads that station's again)
     for (const station of addresses) {
       const r = filter.tag !== undefined
-        ? data.chatCounted(CHAT_READS.countsTag, { station, tag: filter.tag, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
-        : projectMode !== 0
-          ? data.chatCounted(CHAT_READS.countsProject, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
+        ? data.chatCounted(CHAT_READS.countsTag, { station, tag: filter.tag, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), ...(filter.color !== undefined ? { color: filter.color } : {}), threads, sessions })[0]
+        : projectMode !== 0 || filter.color !== undefined
+          ? data.chatCounted(CHAT_READS.countsProject, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), ...(filter.color !== undefined ? { color: filter.color } : {}), threads, sessions })[0]
           : data.chatCounted(CHAT_READS.counts, { station, mine, hidden: p.hidden, watching, threads, sessions })[0];
       if (r !== undefined) counts.set(station, { n: Number(r[0] ?? 0), runs: r[1] === 1, running: Number(r[2] ?? 0) });
       if (filter.groupBy === "project") {
         const gRows = filter.tag !== undefined
-          ? data.chatCounted(CHAT_READS.groupSummaryTag, { station, tag: filter.tag, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })
-          : data.chatCounted(CHAT_READS.groupSummary, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions });
+          ? data.chatCounted(CHAT_READS.groupSummaryTag, { station, tag: filter.tag, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), ...(filter.color !== undefined ? { color: filter.color } : {}), threads, sessions })
+          : data.chatCounted(CHAT_READS.groupSummary, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), ...(filter.color !== undefined ? { color: filter.color } : {}), threads, sessions });
         for (const gr of gRows) {
           const kindNum = Number(gr[0]);
           const proj = typeof gr[1] === "string" ? gr[1] : "";
@@ -3765,6 +3773,8 @@ export class Views implements Owner {
       if (tags.length > 0) row.tags = tags;
       else delete row.tags;
     } else delete row.tags;
+    if (typeof raw.color === "string" && raw.color !== "") row.color = raw.color;
+    else delete row.color;
     if (typeof raw.pinned === "number") pinnedAt.set(row, raw.pinned);
     return row;
   }
@@ -3858,6 +3868,8 @@ export class Views implements Owner {
       if (tags.length > 0) row.tags = tags;
       else delete row.tags;
     } else delete row.tags;
+    if (typeof raw.color === "string" && raw.color !== "") row.color = raw.color;
+    else delete row.color;
     if (typeof raw.pinned === "number") pinnedAt.set(row, raw.pinned);
     return row;
   }
@@ -5170,7 +5182,7 @@ export class Views implements Owner {
     if (archived !== null) view.archived = archived;
     if (row !== undefined && row.pinned !== undefined) view.pinned = typeof row.pinned === "number";
     const overlaid = this.local.asChanging(station, row ?? { thread: id });
-    const hasOverlay = overlaid !== (row ?? undefined) && ("project" in overlaid || "projectLocked" in overlaid || "tags" in overlaid);
+    const hasOverlay = overlaid !== (row ?? undefined) && ("project" in overlaid || "projectLocked" in overlaid || "tags" in overlaid || "color" in overlaid);
     // Its classification as its row has it: the row follows the station (`chat-changed` reads it again), the thread is
     // as the page last read it and may still say what was there before (a change made by another device or an agent).
     const classified: J = row ?? thread;
@@ -5186,6 +5198,10 @@ export class Views implements Owner {
       const tags = rawTags.filter((x: unknown): x is string => typeof x === "string" && x !== "");
       if (tags.length > 0) view.tags = tags;
     }
+    const chatColor = hasOverlay && "color" in overlaid
+      ? (typeof overlaid.color === "string" && overlaid.color !== "" ? overlaid.color : undefined)
+      : (typeof classified.color === "string" && classified.color !== "" ? classified.color : undefined);
+    if (chatColor !== undefined) view.color = chatColor;
     const archivedRow = found === null ? this.#archivedRow(station, thread) : undefined;
     const lineage = this.#lineageRow(thread, row, archivedRow);
     const opener = lineage !== undefined ? this.#opener(station, lineage) : null;

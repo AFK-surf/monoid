@@ -269,7 +269,7 @@ export const CHAT_HISTORY = {
 export const CHAT_LIST = {
   name: "chat_list",
   description:
-    "List chats on this or another/all stations, latest first, with title, agents, project, last message and link. Filter by query/model/created_by/archived/project; paginate with offset; compact for bulk scans.",
+    "List chats on this or another/all stations, latest first, with title, agents, project, color, last message and link. Filter by query/model/created_by/archived/project/color; paginate with offset; compact for bulk scans.",
   inputSchema: {
     "type": "object",
     "properties": {
@@ -292,6 +292,11 @@ export const CHAT_LIST = {
       "project": {
         "type": "string",
         "description": "Project name, or \"\" for unclassified."
+      },
+      "color": {
+        "type": "string",
+        "enum": ["red", "orange", "yellow", "green", "blue", "purple", ""],
+        "description": "Color dot label, or \"\" for unlabeled."
       },
       "station": {
         "type": "string",
@@ -475,7 +480,7 @@ export const CHAT_ARCHIVE = {
 export const CHAT_CONFIGURE = {
   name: "chat_configure",
   description:
-    "Read or change a session's runtime, model, effort, speed, context, preset, ownership (for), or project/tags, on this station or another workspace station. Omit change fields to inspect; omit chat (or \"self\") for your own. Model/for changes apply next turn and post a notice; project/tags are silent. Skill stillfail-chats says more.",
+    "Read or change a session's runtime, model, effort, speed, context, preset, ownership (for), or project/tags/color, on this station or another workspace station. Omit change fields to inspect; omit chat (or \"self\") for your own. Model/for changes apply next turn and post a notice; project/tags/color are silent (pass chats with color to batch-label up to 500). Skill stillfail-chats says more.",
   inputSchema: {
     type: "object",
     properties: {
@@ -493,6 +498,9 @@ export const CHAT_CONFIGURE = {
       tags: { type: "array", items: { type: "string" }, description: "Replace chat tags (max 3)." },
       tags_add: { type: "array", items: { type: "string" }, description: "Add tags (max 3 total)." },
       tags_remove: { type: "array", items: { type: "string" }, description: "Remove tags." },
+      color: { type: "string", enum: ["red", "orange", "yellow", "green", "blue", "purple", ""], description: "Color dot label (\"\" to clear). Silent; ignores project lock." },
+      chats: { type: "array", items: { type: "string" }, description: "Batch target chats (up to 500 links/keys/addresses) to apply color to." },
+      station: { type: "string", description: "Station name/id when chat or chats use addresses on another station." },
     },
     additionalProperties: false,
   },

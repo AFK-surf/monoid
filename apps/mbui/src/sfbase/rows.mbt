@@ -80,6 +80,10 @@ pub fn chats_params_query(scope : String, q : ListQuery) -> Map[String, Json] {
     Some(t) if t != "" => params["tag"] = Json::string(t)
     _ => ()
   }
+  match q.color {
+    Some(c) if c != "" => params["color"] = Json::string(c)
+    _ => ()
+  }
   params
 }
 
@@ -92,7 +96,8 @@ pub fn chats_query_cache_key(scope : String, q : ListQuery) -> String {
     Named(n) => "p:" + n
   }
   let tf = q.tag.unwrap_or("")
-  scope + "\u{1}" + q.filter + "\u{1}" + q.group_by + "\u{1}" + pf + "\u{1}" + tf
+  let cf = q.color.unwrap_or("")
+  scope + "\u{1}" + q.filter + "\u{1}" + q.group_by + "\u{1}" + pf + "\u{1}" + tf + "\u{1}" + cf
 }
 
 ///|
@@ -244,7 +249,9 @@ fn list_window_key(p : Map[String, Json]) -> String {
   "\u{1}" +
   proj +
   "\u{1}" +
-  text(j, "tag")
+  text(j, "tag") +
+  "\u{1}" +
+  text(j, "color")
 }
 
 ///|
@@ -260,7 +267,7 @@ pub fn chats_told_before(name : String, topic : Json) -> Array[(String, Json)] {
   }
   guard name == "chats" && topic is Object(t) else { return [] }
   let params : Map[String, Json] = Map([])
-  for k in ["scope", "mine", "watching", "hidden", "groupBy", "project", "unclassified", "tag"] {
+  for k in ["scope", "mine", "watching", "hidden", "groupBy", "project", "unclassified", "tag", "color"] {
     match t.get(k) {
       Some(v) => params[k] = v
       None => ()

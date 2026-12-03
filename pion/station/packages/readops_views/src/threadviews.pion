@@ -449,6 +449,10 @@ fn listed_thread_json(t : Map[String, base_codec::Json]) -> Array[(String, base_
     Some(ts) => v.push(("tags", ts))
     None => ()
   }
+  match readops_core::col(t, "color") {
+    Some(base_codec::Json::Str(c)) if c != "" => v.push(("color", base_codec::json_str(c)))
+    _ => ()
+  }
   v
 }
 

@@ -219,6 +219,8 @@ pub(all) struct MenuItem {
   /// what it does needs more asked first (a menu, a dialog, a page a step further in): a chevron at its end, in place
   /// of words that end in … (the user, 2026-11-17: 「改成用图标来表达，然后文字说全」)
   further : Bool
+  /// Optional horizontal row of circular color swatches (empty for ordinary menu rows).
+  swatches : Array[MenuSwatch]
   select : () -> Unit
 }
 
@@ -235,9 +237,30 @@ pub fn menu_item_of(
   further? : Bool = false,
 ) -> MenuItem {
   {
-    label, icon, danger, disabled, heading, further, select,
+    label, icon, danger, disabled, heading, further, swatches: [], select,
     chosen: if checked is Some(_) { checked } else { chosen },
     checkbox: checked is Some(_),
+  }
+}
+
+///|
+/// A horizontal swatch-bar menu item (e.g. Finder-style color dot row) inside a popover menu or bottom sheet.
+pub fn menu_swatches_of(
+  label : String,
+  swatches : Array[MenuSwatch],
+  disabled? : Bool = false,
+) -> MenuItem {
+  {
+    label,
+    icon: "",
+    danger: false,
+    disabled,
+    chosen: None,
+    checkbox: false,
+    heading: false,
+    further: false,
+    swatches,
+    select: fn() {  },
   }
 }
 

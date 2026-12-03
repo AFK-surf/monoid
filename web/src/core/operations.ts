@@ -41,6 +41,7 @@ export interface OperationParams {
   "chat.keep": { kept?: boolean | null | undefined; thread: number };
   "chat.hide": { hidden: boolean; thread: number };
   "chat.mute": { muted: boolean; thread: number };
+  "chat.color": { color: string; thread: number };
   "chat.rename": { session?: string | null | undefined; title?: string | null | undefined; thread?: number | null | undefined };
   "chat.regenerateTitle": { thread: number };
   "chat.selectionIntent": { thread: number; selection: string; messageTs?: string | null | undefined; author?: string | null | undefined };
@@ -272,6 +273,7 @@ export function bindStationOperations(call: Call) {
     chatKeep: <T = unknown>(params: OperationParams["chat.keep"]) => call("chat.keep", params) as Promise<T>,
     chatHide: <T = unknown>(params: OperationParams["chat.hide"]) => call("chat.hide", params) as Promise<T>,
     chatMute: <T = unknown>(params: OperationParams["chat.mute"]) => call("chat.mute", params) as Promise<T>,
+    chatColor: <T = unknown>(params: OperationParams["chat.color"]) => call("chat.color", params) as Promise<T>,
     chatRename: <T = unknown>(params: OperationParams["chat.rename"] = {}) => call("chat.rename", params) as Promise<T>,
     chatRegenerateTitle: <T = unknown>(params: OperationParams["chat.regenerateTitle"]) => call("chat.regenerateTitle", params) as Promise<T>,
     chatSelectionIntent: <T = unknown>(params: OperationParams["chat.selectionIntent"]) => call("chat.selectionIntent", params) as Promise<T>,

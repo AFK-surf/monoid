@@ -77,6 +77,28 @@ pub struct ThreadRow {
   pub project : Option[String]
   pub project_locked : Bool
   pub tags : Array[String]
+  pub color : Option[String]
+}
+
+pub fn normalize_color(raw : String) -> Result[Option[String], String] {
+  let c = jscase::lower(raw.trim())
+  if c.length() == 0 {
+    return Ok(None)
+  }
+  if c == "red" || c == "orange" || c == "yellow" || c == "green" || c == "blue" || c == "purple" {
+    return Ok(Some(c))
+  }
+  Err("color must be one of red, orange, yellow, green, blue, purple, or \"\" to clear")
+}
+
+pub fn parse_thread_color(raw : Option[String]) -> Option[String] {
+  match raw {
+    Some(s) => match normalize_color(s) {
+      Ok(v) => v
+      Err(_) => None
+    }
+    None => None
+  }
 }
 
 pub struct NewMessage {
@@ -101,6 +123,7 @@ pub struct ChatListFilter {
   pub created_by : Option[String]
   pub archived : Option[Bool]
   pub project : Option[String]
+  pub color : Option[String]
   pub offset : Int
 }
 
@@ -110,6 +133,7 @@ pub fn ChatListFilter::empty() -> ChatListFilter {
     created_by: None,
     archived: None,
     project: None,
+    color: None,
     offset: 0,
   }
 }
@@ -426,6 +450,7 @@ fn decode_thread_row(r : Map[String, base_codec::Json]) -> ThreadRow {
     project: row_str_opt(r, "project"),
     project_locked: row_bool(r, "project_locked"),
     tags: parse_json_str_arr(row_str_opt(r, "tags")),
+    color: parse_thread_color(row_str_opt(r, "color")),
   }
 }
 
@@ -507,6 +532,28 @@ pub fn Store::join_thread(
   })
 }
 
+pub fn Store::set_thread_color(
+  self : Store,
+  thread_id : Int64,
+  color : Option[String],
+) -> Result[Bool, sql_db::SqlError] {
+  with_write_tx(self.db, "st_set_thread_color", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let row = match t.first("SELECT color FROM threads WHERE id = ?1 LIMIT 1", [sql_db::int64_to_json(thread_id)]) {
+      Ok(Some(r)) => r
+      Ok(None) => return Err(sql_db::sql_error(1, "unknown thread " + thread_id.to_string()))
+      Err(e) => return Err(e)
+    }
+    let cur_color = parse_thread_color(row_str_opt(row, "color"))
+    if cur_color == color {
+      return Ok(false)
+    }
+    match t.run("UPDATE threads SET color = ?1 WHERE id = ?2", [opt_str_to_json(color), sql_db::int64_to_json(thread_id)]) {
+      Ok(n) => Ok(n > 0)
+      Err(e) => Err(e)
+    }
+  })
+}
+
 pub fn Store::update_thread_metadata(
   self : Store,
   thread_id : Int64,
@@ -515,6 +562,7 @@ pub fn Store::update_thread_metadata(
   project_locked : Option[Bool],
   tags : Option[Array[String]],
   manual_title : Bool = false,
+  color : Option[Option[String]] = None,
 ) -> Result[Bool, sql_db::SqlError] {
   let tags_json = match tags {
     Some(arr) => Some(json_str_arr(arr))
@@ -526,16 +574,30 @@ pub fn Store::update_thread_metadata(
     "CASE WHEN ?1 IS NOT NULL AND (title IS NULL OR trim(title) = '') THEN ?1 ELSE title END"
   }
   with_write_tx(self.db, "st_update_thread_meta", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    match t.run(
-      "UPDATE threads SET title = " + title_expr + ", project = COALESCE(?2, project), project_locked = COALESCE(?3, project_locked), tags = COALESCE(?4, tags) WHERE id = ?5",
-      [
-        opt_str_to_json(title),
-        opt_str_to_json(project),
-        opt_bool_to_json(project_locked),
-        opt_str_to_json(tags_json),
-        sql_db::int64_to_json(thread_id),
-      ],
-    ) {
+    let (sql, params) = match color {
+      Some(next_color) => (
+        "UPDATE threads SET title = " + title_expr + ", project = COALESCE(?2, project), project_locked = COALESCE(?3, project_locked), tags = COALESCE(?4, tags), color = ?5 WHERE id = ?6",
+        [
+          opt_str_to_json(title),
+          opt_str_to_json(project),
+          opt_bool_to_json(project_locked),
+          opt_str_to_json(tags_json),
+          opt_str_to_json(next_color),
+          sql_db::int64_to_json(thread_id),
+        ],
+      )
+      None => (
+        "UPDATE threads SET title = " + title_expr + ", project = COALESCE(?2, project), project_locked = COALESCE(?3, project_locked), tags = COALESCE(?4, tags) WHERE id = ?5",
+        [
+          opt_str_to_json(title),
+          opt_str_to_json(project),
+          opt_bool_to_json(project_locked),
+          opt_str_to_json(tags_json),
+          sql_db::int64_to_json(thread_id),
+        ],
+      )
+    }
+    match t.run(sql, params) {
       Ok(n) => Ok(n > 0)
       Err(e) => Err(e)
     }
@@ -1201,6 +1263,7 @@ pub fn matches_chat_filter(
   member_models : Array[Option[String]],
   member_creators : Array[Option[String]],
   filter : ChatListFilter,
+  thread_color : Option[String] = None,
 ) -> Bool {
   match filter.archived {
     Some(want_arch) => {
@@ -1237,6 +1300,22 @@ pub fn matches_chat_filter(
       } else {
         match thread_project {
           Some(p) => if p != want_proj { return false }
+          None => return false
+        }
+      }
+    }
+    None => ()
+  }
+  match filter.color {
+    Some(want_color) => {
+      if want_color.length() == 0 {
+        match thread_color {
+          Some(c) => if c.length() > 0 { return false }
+          None => ()
+        }
+      } else {
+        match thread_color {
+          Some(c) => if c != want_color { return false }
           None => return false
         }
       }
@@ -1387,7 +1466,7 @@ pub fn Store::search_chat_threads(
       hay_sb.write_string(sk)
       hay_sb.write_string(" ")
     }
-    if !matches_chat_filter(thread.hidden_at, thread.home, thread.created_by, thread.project, m_sessions, m_archived, m_models, m_creators, filter) {
+    if !matches_chat_filter(thread.hidden_at, thread.home, thread.created_by, thread.project, m_sessions, m_archived, m_models, m_creators, filter, thread_color=thread.color) {
       continue
     }
     if q_lower.length() > 0 && !station_common::str_contains(jscase::lower(hay_sb.to_string()), q_lower) {

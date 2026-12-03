@@ -35,6 +35,10 @@ let fx_chat_tags : Map[String, Array[String]] = Map([])
 
 ///|
 // kept across runs: cleared by fx_projects_reset (made.mbt fixture_reset)
+let fx_chat_color : Map[String, String] = Map([])
+
+///|
+// kept across runs: cleared by fx_projects_reset (made.mbt fixture_reset)
 let fx_proposal_state : Map[String, (String, String?)] = Map([])
 
 ///|
@@ -75,6 +79,7 @@ pub fn fx_projects_reset() -> Unit {
   fx_chat_project.clear()
   fx_chat_locked.clear()
   fx_chat_tags.clear()
+  fx_chat_color.clear()
   fx_proposal_state.clear()
   fx_project_notes.clear()
   fx_preset_projects.clear()
@@ -301,10 +306,115 @@ fn fx_sticky_days(quiet : Bool) -> Array[Json] {
 }
 
 ///|
-/// Decorate `chats` topic output when `fx_projects_on` is true; returns `v` untouched when false.
+/// Seed distinct thread ids and sample color dot labels for isolated `home-colors` / `projects-colors` scenes.
+fn fx_seed_color_row(raw : Json, fallback_idx : Int) -> Json {
+  guard raw is Object(m) else { return raw }
+  let out = m.copy()
+  let id = text(Some(raw), "id")
+  let th = match id {
+    "c1" => 1
+    "c2" => 2
+    "c3" => 3
+    "c4" => 4
+    "c5" => 5
+    "c6" => 6
+    "c7" => 7
+    "c8" => 8
+    "c9" => 9
+    "c10" => 10
+    _ => fallback_idx + 11
+  }
+  out["thread"] = Json::number(th.to_double())
+  let seeded = match id {
+    "c1" => Some("red")
+    "c3" => Some("blue")
+    "c4" => Some("green")
+    "c5" => Some("purple")
+    "c6" => Some("orange")
+    "c7" => Some("yellow")
+    _ => None
+  }
+  match seeded {
+    Some(c) => out["color"] = Json::string(c)
+    None => ()
+  }
+  Json::object(out)
+}
+
+///|
+/// Apply scene color seeding (in `home-colors` / `projects-colors`) and live `fx_chat_color` override to a single row.
+fn fx_apply_chat_color_for(raw : Json, mode : String) -> Json {
+  let seeded = if mode == "home-colors" || mode == "projects-colors" {
+    fx_seed_color_row(raw, 0)
+  } else {
+    raw
+  }
+  fx_apply_chat_color(seeded)
+}
+
+///|
+/// Apply in-memory `fx_chat_color` override to a single chat item / chatRow JSON object (zero-cost no-op when map is empty).
+fn fx_apply_chat_color(raw : Json) -> Json {
+  if fx_chat_color.is_empty() {
+    return raw
+  }
+  guard raw is Object(m) else { return raw }
+  let station = text(Some(raw), "station")
+  let th = match field(Some(raw), "thread") {
+    Some(Number(n, ..)) => n.to_int()
+    _ => return raw
+  }
+  let ckey = station + ":" + th.to_string()
+  match fx_chat_color.get(ckey) {
+    Some(c) if c != "" => {
+      let out = m.copy()
+      out["color"] = Json::string(c)
+      Json::object(out)
+    }
+    Some(_) => {
+      let out = m.copy()
+      out.remove("color")
+      Json::object(out)
+    }
+    None => raw
+  }
+}
+
+///|
+/// Decorate `chats` topic output when `fx_projects_on` is true, or when color labels/filters are active; returns `v` untouched otherwise.
 fn fx_decorate_chats(v : Json, params : Map[String, Json], mode? : String = "") -> Json {
+  let color_scene = mode == "home-colors" || mode == "projects-colors"
   if !fx_projects_on.val {
-    return v
+    let want_color = match params.get("color") {
+      Some(String(c)) if c != "" => Some(c)
+      _ => None
+    }
+    if !color_scene && fx_chat_color.is_empty() && want_color is None {
+      return v
+    }
+    guard v is Object(m) else { return v }
+    let out = m.copy()
+    let new_days : Array[Json] = []
+    let mut idx = 0
+    for d in items(Some(v), "days") {
+      guard d is Object(dm) else { continue }
+      let d_items : Array[Json] = []
+      for raw in items(Some(d), "items") {
+        let seeded = if color_scene { fx_seed_color_row(raw, idx) } else { raw }
+        idx += 1
+        let item = fx_apply_chat_color(seeded)
+        if fx_item_matches_filters(item, params) {
+          d_items.push(item)
+        }
+      }
+      if !d_items.is_empty() {
+        let dm2 = dm.copy()
+        dm2["items"] = Json::array(d_items)
+        new_days.push(Json::object(dm2))
+      }
+    }
+    out["days"] = Json::array(new_days)
+    return Json::object(out)
   }
   guard v is Object(m) else { return v }
   let out = m.copy()
@@ -343,7 +453,8 @@ fn fx_decorate_chats(v : Json, params : Map[String, Json], mode? : String = "") 
     guard d is Object(dm) else { continue }
     let d_items : Array[Json] = []
     for raw in items(Some(d), "items") {
-      let item = fx_decorate_chat_item(raw, idx)
+      let seeded = if color_scene { fx_seed_color_row(raw, idx) } else { raw }
+      let item = fx_decorate_chat_item(seeded, idx)
       idx += 1
       if fx_item_matches_filters(item, params) {
         d_items.push(item)
@@ -407,7 +518,7 @@ fn fx_decorate_chat_item(raw : Json, idx : Int) -> Json {
   if !tags.is_empty() {
     out["tags"] = Json::array(tags.map(Json::string))
   }
-  Json::object(out)
+  fx_apply_chat_color(Json::object(out))
 }
 
 ///|
@@ -431,6 +542,14 @@ fn fx_item_matches_filters(item : Json, params : Map[String, Json]) -> Bool {
         return false
       }
     }
+    _ => ()
+  }
+  match params.get("color") {
+    Some(String(want_color)) if want_color != "" =>
+      match field(s, "color") {
+        Some(String(got)) if got == want_color => ()
+        _ => return false
+      }
     _ => ()
   }
   true
@@ -728,6 +847,15 @@ fn fx_projects_call(
 ) -> Bool {
   let s = Some(params)
   match name {
+    "chat.color" => {
+      let station = text(s, "station")
+      let thread = number(s, "thread").to_int()
+      let color = text(s, "color")
+      fx_chat_color[station + ":" + thread.to_string()] = color
+      f.changed()
+      done(Ok(Json::object({ "ok": Json::boolean(true) })))
+      true
+    }
     "chat.classify" => {
       let station = text(s, "station")
       let thread = number(s, "thread").to_int()

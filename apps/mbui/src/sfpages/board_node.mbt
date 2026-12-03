@@ -370,8 +370,9 @@ pub fn board_node(
   let items = fn() { items_now.get() }
   let drafts_now = @signals.computed(fn(_) {
     let w = ws()
-    if @sfbase.workspace_projects_on(src, w) &&
-      (@sfbase.project_filter_of(w) is Named(_) || @sfbase.tag_filter_of(w) is Some(_)) {
+    if @sfbase.color_filter_of(w) is Some(_) ||
+      (@sfbase.workspace_projects_on(src, w) &&
+      (@sfbase.project_filter_of(w) is Named(_) || @sfbase.tag_filter_of(w) is Some(_))) {
       []
     } else {
       @sfbase.board_drafts_of(src, w)
@@ -2617,6 +2618,9 @@ fn card_title_marks(head : @view.View, tips : @sf.TipLayer, said : () -> CardHea
   let which = fn() {
     let h = said()
     let out : Array[CardMark] = []
+    if h.color != "" && @sf.chat_color_pair(h.color) is Some(_) {
+      out.push(Color)
+    }
     if h.pinned {
       out.push(Pinned)
     }
@@ -2633,6 +2637,7 @@ fn card_title_marks(head : @view.View, tips : @sf.TipLayer, said : () -> CardHea
   head.each(which, fn(k) { k }, fn(s, k) {
     let k = k.untracked()
     let says = match k {
+      Color => fn() { @sfbase.color_label(said().color) }
       Pinned => fn() { board_words("pinned") }
       Unplugged | Updating => fn() { said().away }
       Opened => fn() { said().opened }
@@ -2640,6 +2645,7 @@ fn card_title_marks(head : @view.View, tips : @sf.TipLayer, said : () -> CardHea
     card_line_slot(s, card_title_look, kind_slot_w)
     s.says(By(fn() { Some(@view.said(Image, label=says())) })) |> ignore
     match k {
+      Color => @sf.chat_color_dot_node(s, fn() { said().color }, size=8.0)
       Pinned => @sf.icon_node(s, "pin", card_mark_icon, By(fn() { @sf.theme().p.muted })) |> ignore
       Unplugged => @sf.icon_node(s, "unplug", card_mark_icon, By(ink)) |> ignore
       Updating => @sf.updating_mark_node(s, card_mark_icon, ink)
@@ -2653,6 +2659,7 @@ fn card_title_marks(head : @view.View, tips : @sf.TipLayer, said : () -> CardHea
 /// A mark at a card's title's end (card_title_marks').
 #derive(Eq, Hash)
 enum CardMark {
+  Color
   Pinned
   Unplugged
   Updating
@@ -2745,6 +2752,7 @@ struct CardHead {
   title : String
   unread : Bool
   done : Bool
+  color : String
   pinned : Bool
   gone : Int
   away : String
@@ -2756,7 +2764,7 @@ struct CardHead {
 /// What a card shows on its title's line of row `i` (none: a card as it is done, nothing said).
 fn card_head_of(i : ChatItem?) -> CardHead {
   guard i is Some(i) else {
-    return { title: "", unread: false, done: true, pinned: false, gone: 0, away: "", opener: false, opened: "" }
+    return { title: "", unread: false, done: true, color: "", pinned: false, gone: 0, away: "", opener: false, opened: "" }
   }
   let away = match (i.offline, i.reconnecting) {
     (Some(why), _) | (None, Some(why)) => why
@@ -2766,6 +2774,7 @@ fn card_head_of(i : ChatItem?) -> CardHead {
     title: @sfbase.board_title_of(i),
     unread: i.unread,
     done: @sfbase.board_lane_of(i) == "done",
+    color: i.color.unwrap_or(""),
     pinned: i.pinned == Some(true),
     gone: if away == "" { 0 } else if i.updating { 2 } else { 1 },
     away,

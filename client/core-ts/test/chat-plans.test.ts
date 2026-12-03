@@ -58,6 +58,7 @@ const ASKED: J = {
   project: "monoid",
   projectMode: 2,
   tag: "bug",
+  color: "red",
 };
 
 type Step = { id: number; parent: number; detail: string };
@@ -156,7 +157,7 @@ test("every_declared_read_of_the_chat_table_does_the_work_its_bound_says_in_sqli
     // Explicit regression assertions: atWork keeps exact (station, archived, state) seek; new project/tag reads all use COVERING INDEX.
     const atWorkPlan = shown(planOf(sql, CHAT_READS.atWork));
     assert.match(atWorkPlan, /station=\? AND archived=\? AND state=\?/, `atWork must seek (station, archived, state): ${atWorkPlan}`);
-    for (const key of ["windowProject", "windowUnclassified", "windowTag", "countsProject", "countsTag", "projectSummary", "tagSummary"] as const) {
+    for (const key of ["windowProject", "windowUnclassified", "windowColor", "windowTag", "countsProject", "countsTag", "projectSummary", "tagSummary"] as const) {
       const p = shown(planOf(sql, CHAT_READS[key]));
       assert.match(p, /USING COVERING INDEX/, `${key} must use COVERING INDEX: ${p}`);
     }

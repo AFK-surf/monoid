@@ -54,7 +54,7 @@ export type Call =
   | { kind: "profileModels"; op: ops.Request; id: string; models?: unknown; disabledModels?: unknown }
   | { kind: "profilesReorder"; scope: string; station: string | null; keys: string[] }
   | { kind: "chatArchive"; op: ops.Request; thread: number | null; session: string; archived: boolean }
-  | { kind: "chatChange"; op: ops.Request; thread: number | null; session: string; title: string | null; pinned: boolean | null; keep: boolean | null; hidden: boolean | null; muted: boolean | null }
+  | { kind: "chatChange"; op: ops.Request; thread: number | null; session: string; title: string | null; pinned: boolean | null; keep: boolean | null; hidden: boolean | null; muted: boolean | null; color: string | null }
   | { kind: "widgetState"; op: ops.Request; key: string; path: string; state: unknown | undefined }
   | { kind: "chatXshare"; station: string; workspace: string | null; session: string; thread: number | null; to: string[]; write: boolean }
   | { kind: "stationJoin"; workspace: string; station: string; name: string | null; mode?: "full" | "tasks" }
@@ -1505,13 +1505,14 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     const op = ops.request(name, p)!;
     return { kind: "decisionDismiss", op, station: "station" in op.target ? op.target.station : "", thread: get(p, "thread") as number, seq: get(p, "seq") as number };
   }
-  if (name === "chat.rename" || name === "chat.pin" || name === "chat.keep" || name === "chat.hide" || name === "chat.mute") {
+  if (name === "chat.rename" || name === "chat.pin" || name === "chat.keep" || name === "chat.hide" || name === "chat.mute" || name === "chat.color") {
     const p = orEmpty(params);
     const op = ops.request(name, p)!;
     const session = get(p, "session");
     const thread = get(p, "thread");
     const rawTitle = get(p, "title");
     const title = name === "chat.rename" ? (typeof rawTitle === "string" ? rawTitle : "").trim() : "";
+    const rawColor = get(p, "color");
     return {
       kind: "chatChange",
       op,
@@ -1522,6 +1523,7 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       keep: name === "chat.keep" ? get(p, "kept") !== false : null,
       hidden: name === "chat.hide" ? get(p, "hidden") === true : null,
       muted: name === "chat.mute" ? get(p, "muted") === true : null,
+      color: name === "chat.color" ? (typeof rawColor === "string" ? rawColor.trim() : "") : null,
     };
   }
   const p = orEmpty(params);

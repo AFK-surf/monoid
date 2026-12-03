@@ -153,6 +153,7 @@ export const TOPICS = {
     project: ["string", "skip"],
     unclassified: ["bool", "skipFalse"],
     tag: ["string", "skip"],
+    color: ["string", "skip"],
     groupBy: ["string", "skip"],
   },
   projects: { scope: S, cursor: ["string", "skip"], q: ["string", "skip"] },

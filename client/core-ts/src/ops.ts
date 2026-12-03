@@ -110,6 +110,7 @@ export const PARAMS: Record<string, string> = {
   "chat.keep": "kept?:boolean thread:number",
   "chat.hide": "hidden:boolean thread:number",
   "chat.mute": "muted:boolean thread:number",
+  "chat.color": "color:string thread:number",
   "chat.rename": "session?:string title?:string thread?:number",
   "chat.regenerateTitle": "thread:number",
   "chat.selectionIntent": "thread:number selection:string messageTs?:string author?:string",
@@ -519,6 +520,11 @@ function stationOp(name: string, params: unknown): Request | null {
     case "chat.mute": {
       const thread = p.u64("thread");
       return op("PUT", () => `/threads/${thread}/muted`, p.pick(["muted"]), { kind: "thread", archived: false });
+    }
+    case "chat.color": {
+      const thread = p.u64("thread");
+      const raw = p.str("color").trim();
+      return op("PUT", () => `/threads/${thread}/color`, { color: raw === "" ? null : raw }, { kind: "thread", archived: false });
     }
     case "chat.rename": {
       const thread = optU64("thread");

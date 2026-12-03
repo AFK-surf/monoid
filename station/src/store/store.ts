@@ -22,11 +22,11 @@ import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { readArchive, threadFile } from "./archive.ts";
 import { matchCloseCardOption } from "./card-choice.ts";
 import {
-  type Attachment, type AutoTitle, type ChatShare, type EntryRow, type JobNotice, type JobRow, type Json, type Membership,
+  type Attachment, type AutoTitle, type ChatColor, type ChatShare, type EntryRow, type JobNotice, type JobRow, type Json, type Membership,
   type MessageRow, type NewMessage, type NewSession, type Opened, type PendingMessage, type Handed, type HandedChat, type Letter, type AuthorKind, type ProcessRow, type ProfileStatus,
   type SessionBusy, type SessionRow, type SessionStats, type SessionThread, type StoreChange, type ThreadRow, type ThreadSummary,
   type CardChoice, type TurnFor, type TurnRow, type TurnSummary, type WidgetModel, type InWorkspace, type ProjectProposal, AUTO, XSHARE_IDLE_MS, I64_MAX, MANUAL, STATION_AUTHOR, STILLFAIL_SURFACE, ownName, attachment, handedWs,
-  byBytes, cardOf, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
+  byBytes, cardOf, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeColor, normalizeProject, normalizeTags, optionsCard, parseThreadColor, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
   LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT,
 } from "./rows.ts";
 import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, renameOwnChats } from "./schema.ts";
@@ -6283,11 +6283,37 @@ export class Store {
     );
   }
 
-  /// Sets a thread's `project`, `project_locked` and/or `tags` in one BEGIN IMMEDIATE transaction.
-  /// When `force` is false (agent call) and `project_locked = 1`, changing `project` or `tags` throws.
+  /// Sets or clears a thread's color dot label in one BEGIN IMMEDIATE transaction.
+  /// Orthogonal to project classification: never checks or modifies `project_locked`.
+  setThreadColor(
+    threadId: number,
+    color: ChatColor | null,
+  ): { thread: ThreadRow; changed: boolean } {
+    return this.#with((changes) => {
+      const pending: StoreChange[] = [];
+      const result = this.#tx(() => {
+        const row = this.#one("SELECT * FROM threads WHERE id = ?", threadId);
+        if (row == null) throw new Error(`unknown thread ${threadId}`);
+        const curColor = parseThreadColor(row.color) ?? null;
+        const nextColor = color === null ? null : normalizeColor(color);
+        const changed = nextColor !== curColor;
+        if (changed) {
+          this.#run("UPDATE threads SET color = ? WHERE id = ?", nextColor, threadId);
+          pending.push({ type: "thread", id: threadId, entries: [] });
+        }
+        const updated = this.#one("SELECT * FROM threads WHERE id = ?", threadId);
+        return { thread: toThread(updated!), changed };
+      });
+      changes.push(...pending);
+      return result;
+    });
+  }
+
+  /// Sets a thread's `project`, `project_locked`, `tags` and/or `color` in one BEGIN IMMEDIATE transaction.
+  /// When `force` is false (agent call) and `project_locked = 1`, changing `project` or `tags` throws; `color` is always allowed.
   setThreadClassification(
     threadId: number,
-    change: { project?: string | null; tags?: readonly string[] | null; lock?: boolean; force?: boolean },
+    change: { project?: string | null; tags?: readonly string[] | null; color?: ChatColor | null; lock?: boolean; force?: boolean },
   ): { thread: ThreadRow; changed: boolean } {
     return this.#with((changes) => {
       const pending: StoreChange[] = [];
@@ -6297,6 +6323,7 @@ export class Store {
         const curProject = typeof row.project === "string" ? row.project : null;
         const curLocked = row.project_locked === 1;
         const curTags = parseThreadTags(row.tags) ?? [];
+        const curColor = parseThreadColor(row.color) ?? null;
 
         let nextProject = curProject;
         if (change.project !== undefined) {
@@ -6315,12 +6342,16 @@ export class Store {
         if (!change.force && curLocked && change.tags !== undefined && nextTagsJson !== curTagsJson) {
           throw new Error("this chat's classification is locked by a member: agents cannot overwrite tags");
         }
+        let nextColor = curColor;
+        if (change.color !== undefined) {
+          nextColor = change.color === null ? null : normalizeColor(change.color);
+        }
 
-        const changed = nextProject !== curProject || nextLocked !== (curLocked ? 1 : 0) || nextTagsJson !== curTagsJson;
+        const changed = nextProject !== curProject || nextLocked !== (curLocked ? 1 : 0) || nextTagsJson !== curTagsJson || nextColor !== curColor;
         if (changed) {
           this.#run(
-            "UPDATE threads SET project = ?, project_locked = ?, tags = ? WHERE id = ?",
-            nextProject, nextLocked, nextTagsJson, threadId,
+            "UPDATE threads SET project = ?, project_locked = ?, tags = ?, color = ? WHERE id = ?",
+            nextProject, nextLocked, nextTagsJson, nextColor, threadId,
           );
           pending.push({ type: "thread", id: threadId, entries: [] });
         }

@@ -550,6 +550,9 @@ pub fn dispatch_core_route(
           }
         }
       }
+      if m == "PUT" && n == 3 && segs[2] == "color" {
+        return Some(call_with_json(host, "projects.thread.color", r, [tid]))
+      }
       if m == "PUT" && n == 3 && segs[2] == "classification" {
         return Some(call_with_json(host, "projects.thread.classification", r, [tid]))
       }

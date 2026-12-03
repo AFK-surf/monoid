@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS threads (
   project TEXT,
   project_locked INTEGER NOT NULL DEFAULT 0,
   tags TEXT,
+  color TEXT,
   UNIQUE (surface, channel, thread_ts)
 );
 CREATE TABLE IF NOT EXISTS thread_sessions (
@@ -1684,6 +1685,7 @@ export function addProjectColumns(db: DatabaseSync): void {
   if (!has(db, "threads", "project")) db.exec("ALTER TABLE threads ADD COLUMN project TEXT");
   if (!has(db, "threads", "project_locked")) db.exec("ALTER TABLE threads ADD COLUMN project_locked INTEGER NOT NULL DEFAULT 0");
   if (!has(db, "threads", "tags")) db.exec("ALTER TABLE threads ADD COLUMN tags TEXT");
+  if (!has(db, "threads", "color")) db.exec("ALTER TABLE threads ADD COLUMN color TEXT");
   if (!has(db, "entries", "proposal")) db.exec("ALTER TABLE entries ADD COLUMN proposal TEXT");
   db.exec(`CREATE TABLE IF NOT EXISTS proposal_outcomes (
     thread INTEGER NOT NULL,
@@ -1699,7 +1701,8 @@ export function addProjectColumns(db: DatabaseSync): void {
     PRIMARY KEY (thread, n)
   );
   CREATE INDEX IF NOT EXISTS threads_project ON threads (project, id) WHERE project IS NOT NULL AND project != '';
-  CREATE INDEX IF NOT EXISTS threads_tags ON threads (id) WHERE tags IS NOT NULL;`);
+  CREATE INDEX IF NOT EXISTS threads_tags ON threads (id) WHERE tags IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS threads_color ON threads (color, id) WHERE color IS NOT NULL;`);
   if (!has(db, "proposal_outcomes", "info_note")) db.exec("ALTER TABLE proposal_outcomes ADD COLUMN info_note TEXT");
   if (!has(db, "proposal_outcomes", "info_refs")) db.exec("ALTER TABLE proposal_outcomes ADD COLUMN info_refs TEXT");
   // Existing resolved outcomes from older schemas default to 1 so an upgrade never resurrects deleted projects.

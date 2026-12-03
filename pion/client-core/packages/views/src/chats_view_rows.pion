@@ -655,4 +655,8 @@ fn push_classified(out : Array[(String, base_codec::Json)], raw : base_codec::Js
     }
     _ => ()
   }
+  match field("color") {
+    Some(base_codec::Json::Str(c)) => if c.length() > 0 { out.push(("color", base_codec::json_str(c))) }
+    _ => ()
+  }
 }

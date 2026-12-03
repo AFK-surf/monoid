@@ -2609,9 +2609,9 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : Map[String, Json
     "chats" => fixture_chats(f, params).map(fn(v) { fx_decorate_chats(listed_chats(v), params, mode=f.mode) })
     "projects" | "project" | "tags" => fx_projects_topic(name, params)
     // (one chat's whole row, of the same made-up chats: what the list's rows are cut from)
-    "chatRow" => fixture_chat_row(f, params)
+    "chatRow" => fixture_chat_row(f, params).map(fn(r) { fx_apply_chat_color_for(r, f.mode) })
     // (one chat's row on demand, active or archived, for a link's hover card: peeks_chat_node.mbt)
-    "chatPeek" => fixture_chat_row(f, params)
+    "chatPeek" => fixture_chat_row(f, params).map(fn(r) { fx_apply_chat_color_for(r, f.mode) })
     "fleet" => Some(fixture_fleet(f))
     "agentRates" => Some({
       "title": "实时输出速度",
@@ -3798,7 +3798,7 @@ pub fn fixture(mode : String) -> Source {
           f.changed()
           done(Ok(Json::object({})))
         }
-        "chat.classify" | "proposal.resolve" | "preset.setProject" | "project.updateInfo" | "project.rename" | "project.merge" =>
+        "chat.color" | "chat.classify" | "proposal.resolve" | "preset.setProject" | "project.updateInfo" | "project.rename" | "project.merge" =>
           fx_projects_call(f, name, params, done) |> ignore
         "prefs.set" => {
           if field(Some(params), "workspaceOrder") is Some(Array(order)) { f.workspace_order = Json::array(order) }

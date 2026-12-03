@@ -29,7 +29,7 @@ pub(all) enum ProjectFilter {
 }
 
 ///|
-/// Unified chat list query combining list tab filter, optional project grouping, and optional project/tag filters.
+/// Unified chat list query combining list tab filter, optional project grouping, and optional project/tag/color filters.
 #derive(Eq)
 pub(all) struct ListQuery {
   /// "all" | "mine" | "watching" | "hidden"
@@ -38,12 +38,13 @@ pub(all) struct ListQuery {
   group_by : String
   project : ProjectFilter
   tag : String?
+  color : String?
 }
 
 ///|
 /// Default time-mode unfiltered list query for `filter`.
 pub fn default_list_query(filter : String) -> ListQuery {
-  { filter, group_by: "", project: All, tag: None }
+  { filter, group_by: "", project: All, tag: None, color: None }
 }
 
 ///|
@@ -99,6 +100,10 @@ let project_filters : Map[String, ProjectFilter] = Map([])
 ///|
 // kept across runs: cleared by projects_reset (pages.mbt reset)
 let tag_filters : Map[String, String] = Map([])
+
+///|
+// kept across runs: cleared by projects_reset (pages.mbt reset)
+let color_filters : Map[String, String] = Map([])
 
 ///|
 /// Serialized per-workspace group collapse state (`prefs.groupCollapsed[ws]`), matching `client/core-ts/src/prefs.ts`:
@@ -157,6 +162,7 @@ pub fn projects_reset() -> Unit {
   list_group_gen_seq.val = 0
   project_filters.clear()
   tag_filters.clear()
+  color_filters.clear()
   group_collapse_overrides.clear()
   group_collapse_inflight.clear()
   group_collapse_queued.clear()
@@ -327,10 +333,47 @@ pub fn set_tag_filter(ws : String, tag : String?) -> Unit {
 }
 
 ///|
+pub fn color_filter_of(ws : String) -> String? {
+  projects_filter_tick.get() |> ignore
+  color_filters.get(ws)
+}
+
+///|
+pub fn set_color_filter(ws : String, color : String?) -> Unit {
+  let next = match color {
+    Some(c) if c != "" => Some(c)
+    _ => None
+  }
+  if color_filters.get(ws) == next {
+    return
+  }
+  match next {
+    Some(c) => color_filters[ws] = c
+    None => color_filters.remove(ws)
+  }
+  bump_filter_tick()
+}
+
+///|
+/// Localized display name for a canonical chat color dot key (`red`..`purple`).
+pub fn color_label(key : String) -> String {
+  match key {
+    "red" => @sf.t("web-main.chat.color.red")
+    "orange" => @sf.t("web-main.chat.color.orange")
+    "yellow" => @sf.t("web-main.chat.color.yellow")
+    "green" => @sf.t("web-main.chat.color.green")
+    "blue" => @sf.t("web-main.chat.color.blue")
+    "purple" => @sf.t("web-main.chat.color.purple")
+    _ => key
+  }
+}
+
+///|
 pub fn clear_list_filters(ws : String) -> Unit {
-  let changed = project_filters.contains(ws) || tag_filters.contains(ws)
+  let changed = project_filters.contains(ws) || tag_filters.contains(ws) || color_filters.contains(ws)
   project_filters.remove(ws)
   tag_filters.remove(ws)
+  color_filters.remove(ws)
   if changed {
     bump_filter_tick()
   }
@@ -339,15 +382,29 @@ pub fn clear_list_filters(ws : String) -> Unit {
 ///|
 pub fn has_active_list_filters(ws : String) -> Bool {
   projects_filter_tick.get() |> ignore
-  project_filters.get(ws).unwrap_or(All) != All || tag_filters.contains(ws)
+  project_filters.get(ws).unwrap_or(All) != All || tag_filters.contains(ws) || color_filters.contains(ws)
+}
+
+///|
+/// True iff the active filter bar should be visible for workspace `ws` (checks in-memory filters before `workspace_projects_on`
+/// so unfiltered views never subscribe to `chats_topic`, and still shows when only a color filter is active with `projects` off).
+pub fn active_filter_bar_shown(src : Source, ws : String) -> Bool {
+  if color_filter_of(ws) is Some(_) {
+    return true
+  }
+  if project_filter_of(ws) == All && tag_filter_of(ws) is None {
+    return false
+  }
+  workspace_projects_on(src, ws)
 }
 
 ///|
 /// Unified query constructor for a workspace's chat list pane (`sidebar_node.mbt` & `rows.mbt` `list_opens`).
 /// Single-project filters automatically fall back to time grouping so there are no redundant single-group headers.
 pub fn pane_list_query(src : Source, ws : String, filter : String) -> ListQuery {
+  let cf = color_filter_of(ws)
   if projects_cap(src, ws) != On {
-    return default_list_query(filter)
+    return { filter, group_by: "", project: All, tag: None, color: cf }
   }
   let pf = project_filter_of(ws)
   let group_by = match pf {
@@ -359,6 +416,7 @@ pub fn pane_list_query(src : Source, ws : String, filter : String) -> ListQuery 
     group_by,
     project: pf,
     tag: tag_filter_of(ws),
+    color: cf,
   }
 }
 
@@ -375,17 +433,19 @@ pub fn pane_scroll_key(src : Source, ws : String, filter : String) -> String {
 }
 
 ///|
-/// Active `ListQuery` for workspace `ws`'s board view (inherits project/tag filters without `groupBy`).
+/// Active `ListQuery` for workspace `ws`'s board view (inherits project/tag/color filters without `groupBy`).
 pub fn board_list_query(src : Source, ws : String) -> ListQuery {
   let filter = board_filter_of(src, ws)
+  let cf = color_filter_of(ws)
   if projects_cap(src, ws) != On {
-    return default_list_query(filter)
+    return { filter, group_by: "", project: All, tag: None, color: cf }
   }
   {
     filter,
     group_by: "",
     project: project_filter_of(ws),
     tag: tag_filter_of(ws),
+    color: cf,
   }
 }
 
@@ -2055,6 +2115,37 @@ pub fn chat_classify(
   }
   q.push((Json::object(params), on_done))
   classify_drain(src, key)
+}
+
+///|
+/// Set or clear a chat's color dot label (`color`: `"red"`..`"purple"` or `""` to clear).
+/// Core-TS applies an instant optimistic overlay and serializes writes per thread.
+pub fn chat_set_color(
+  src : Source,
+  station : String,
+  thread : Double,
+  color : String,
+  on_done? : (Bool) -> Unit = fn(_) {  },
+) -> Unit {
+  if src.read_only {
+    on_done(false)
+    return
+  }
+  let body = Json::object({
+    "station": Json::string(station),
+    "thread": Json::number(thread),
+    "color": Json::string(color),
+  })
+  (src.call)("chat.color", body, fn(res) {
+    match res {
+      Ok(_) => on_done(true)
+      Err(e) => {
+        let msg = text(Some(e), "message")
+        toast_later(if msg != "" { msg } else { @sf.t("web-main.projects.save_failed") })
+        on_done(false)
+      }
+    }
+  })
 }
 
 ///|

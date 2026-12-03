@@ -261,6 +261,27 @@ fn row_menu_offered(item : ChatItem) -> Bool {
 }
 
 ///|
+/// Six basic circular color dot swatches for menus and filter panels (`active` checked; clicking active passes `""` to clear).
+fn chat_color_swatches(active : String?, pick : (String) -> Unit) -> Array[@sf.MenuSwatch] {
+  @sf.chat_color_keys.filter_map(fn(key) {
+    match @sf.chat_color_pair(key) {
+      Some((color_light, color_dark)) => {
+        let is_on = active == Some(key)
+        Some({
+          key,
+          label: @sfbase.color_label(key),
+          color_light,
+          color_dark,
+          chosen: is_on,
+          select: fn() { pick(if is_on { "" } else { key }) },
+        })
+      }
+      None => None
+    }
+  })
+}
+
+///|
 /// What a chat's menu offers (a row's, and the "…" of the chat's page, one and the same, 2026-11-06 Peng Xiao: 「这里的...和
 /// 侧边栏右键点击 chat，我感觉需要统一一下」). `page`: the page's own of share_items (chat_extra_items, from its view, which it
 /// has read already), in place of the row's. What shares it or takes it elsewhere (复制会话链接, 接力到频道 for a thread with an
@@ -295,6 +316,23 @@ fn chat_menu_items(
       ),
     )
     return items
+  }
+  match item.thread {
+    Some(th) => {
+      items.push(
+        Some(
+          @sf.menu_swatches_of(
+            @sf.t("web-main.chat.color.label"),
+            chat_color_swatches(item.color, fn(c) {
+              @ui.haptic(Confirm)
+              @sfbase.chat_set_color(src, item.station, th, c)
+            }),
+          ),
+        ),
+      )
+      rule_after(items)
+    }
+    None => ()
   }
   match item.pinned {
     Some(p) =>

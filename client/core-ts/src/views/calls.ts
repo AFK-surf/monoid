@@ -658,6 +658,7 @@ export class ViewCalls {
         if (c.keep !== null) row.archiveReminderDismissed = c.keep;
         if (c.hidden !== null) row.hidden = c.hidden;
         if (c.muted !== null) row.muted = c.muted;
+        if (c.color !== null) row.color = c.color === "" ? null : c.color;
         const change = local.changing(station, c.thread, c.session, row, null);
         const result = yield* Effect.result(self.#writeInOrder(JSON.stringify([station, c.op.path]), handlers.op!(inner, { kind: "op", op: c.op }, progress, at, ctx)));
         local.changed(change, result._tag === "Success", inner.data.rowsRev(station));

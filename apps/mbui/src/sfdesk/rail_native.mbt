@@ -243,6 +243,9 @@ fn bar_action(
       for row in rows {
         match row {
           Some(item) => {
+            if !item.swatches.is_empty() {
+              continue
+            }
             let rid = key + "/" + n.to_string()
             n += 1
             menu.push((rid, item.label, item.chosen == Some(true), @sf.icon_path(item.icon), false))

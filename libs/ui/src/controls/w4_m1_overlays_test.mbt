@@ -33,6 +33,7 @@ fn w4_item(
     checkbox: false,
     heading,
     further: false,
+    swatches: [],
     select,
   }
 }
@@ -464,5 +465,35 @@ test "W4-M1: action_sheet_node keyboard wrap-around, Home/End, and Space activat
     false,
     0,
   ))
+  @controls.set_dark(None)
+}
+
+///|
+test "color_dot_strip_node: every chosen color dot passes icon contrast audit in light and dark themes" {
+  let swatches = @controls.chat_color_keys.filter_map(fn(key) {
+    match @controls.chat_color_pair(key) {
+      Some((color_light, color_dark)) =>
+        Some(@controls.MenuSwatch::{
+          key,
+          label: key,
+          color_light,
+          color_dark,
+          chosen: true,
+          select: fn() {  },
+        })
+      None => None
+    }
+  })
+  for dark in [false, true] {
+    @controls.set_dark(Some(dark))
+    let t = w4_tester(400.0, 120.0, fn(root) {
+      root.box(fn(page) {
+        page.padding(Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+        @controls.color_dot_strip_node(page, fn() { swatches })
+      })
+      |> ignore
+    })
+    assert_eq(t.contrast_faults(), [], msg="contrast faults (dark=" + dark.to_string() + "): " + t.contrast_faults().join("; "))
+  }
   @controls.set_dark(None)
 }

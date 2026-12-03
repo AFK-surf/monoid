@@ -16,7 +16,7 @@ import type { Hub } from "./hub.ts";
 import { configure } from "./lifecycle.ts";
 import { given, spokenIn, titleOf } from "../read/views.ts";
 import { elsewhere, fromBefore, linkedSession, named, peersOf, scopeOf, sessionThreadOf, threadIn } from "./others.ts";
-import { classifyChat, hasClassificationArgs, parseClassificationArgs } from "./projects.ts";
+import { batchColorChats, classifyChat, hasClassificationArgs, parseClassificationArgs } from "./projects.ts";
 
 type Json = any;
 
@@ -70,6 +70,7 @@ function describeRow(hub: Hub, row: SessionRow) {
     project: thread?.project ?? null,
     project_locked: thread?.projectLocked === true,
     tags: thread?.tags ?? [],
+    color: thread?.color ?? null,
   };
 }
 
@@ -399,13 +400,24 @@ async function applyHere(
 export async function chatConfigure(hub: Hub, key: string, args: Args): Promise<string> {
   const ws = scopeOf(hub, key);
   const chat = typeof args.chat === "string" ? args.chat.trim() : "";
+  const stationHint = typeof args.station === "string" ? args.station.trim() : "";
   const hasClass = hasClassificationArgs(args);
   const hasModelOrFor = args.for !== undefined || MODEL_CHANGE_KEYS.some((k) => args[k] !== undefined);
   if (hasClass && hasModelOrFor) {
-    throw new Error("project/tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately");
+    throw new Error("project/tags/color/chats cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately");
+  }
+  if (args.chats !== undefined) {
+    if (!Array.isArray(args.chats)) throw new Error("chats must be an array of chat links, session keys, or thread addresses");
+    if (chat !== "") throw new Error("cannot combine chats with chat");
+    if (args.project !== undefined || args.tags !== undefined || args.tags_add !== undefined || args.tags_remove !== undefined) {
+      throw new Error("chats batch mode only sets color; use project_manage(action=\"reclassify\") for batch project/tags");
+    }
+    if (args.color === undefined) throw new Error('color is required with chats (pass a color name or "" to clear)');
+    const parsed = parseClassificationArgs({ color: args.color });
+    return batchColorChats(hub, key, args.chats, parsed.color ?? null, stationHint);
   }
   if (hasClass) {
-    return classifyChat(hub, key, chat, parseClassificationArgs(args));
+    return classifyChat(hub, key, chat, parseClassificationArgs(args), stationHint);
   }
   const forMode = parseFor(args);
   const change = await parseChange(hub, ws, args);

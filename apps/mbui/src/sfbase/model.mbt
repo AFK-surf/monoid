@@ -148,6 +148,8 @@ pub(all) struct ChatItem {
   project_locked : Bool
   /// Up to 3 reusable short tags.
   tags : Array[String]
+  /// Optional basic color dot label ("red" | "orange" | "yellow" | "green" | "blue" | "purple").
+  color : String?
 }
 
 ///|
@@ -489,6 +491,7 @@ pub fn chat_item(v : Json) -> ChatItem {
         _ => None
       }
     }),
+    color: opt_text(s, "color"),
   }
 }
 

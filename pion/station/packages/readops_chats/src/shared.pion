@@ -1725,6 +1725,20 @@ pub fn shared_rows(
         }
       }
     }
+    match readops_core::col(t.thread, "color") {
+      Some(base_codec::Json::Str(c)) if c != "" => row.push(("color", base_codec::json_str(c)))
+      _ => {
+        match from_opt {
+          Some(f) => {
+            match readops_core::col(f.thread, "color") {
+              Some(base_codec::Json::Str(c)) if c != "" => row.push(("color", base_codec::json_str(c)))
+              _ => ()
+            }
+          }
+          None => ()
+        }
+      }
+    }
     row.push(("named", named))
     row.push(("mineOf", base_codec::json_arr(mine_of)))
     row.push(("said", said_val))
@@ -2082,6 +2096,10 @@ pub fn shared_rows(
         match readops_core::parsed_thread_tags(readops_core::field(f.thread, "tags")) {
           Some(ts) => row.push(("tags", ts))
           None => ()
+        }
+        match readops_core::col(f.thread, "color") {
+          Some(base_codec::Json::Str(c)) if c != "" => row.push(("color", base_codec::json_str(c)))
+          _ => ()
         }
       }
       None => ()

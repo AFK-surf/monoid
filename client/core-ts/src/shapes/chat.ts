@@ -66,6 +66,7 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["project", opt("String"), { doc: "Project classification (\"\" cross-project, non-empty project name; absent when unclassified)." }],
   ["projectLocked", opt("bool"), { doc: "True when a member explicitly set or resolved this chat's project (agents cannot overwrite)." }],
   ["tags", opt(vec("String")), { doc: "Up to 3 orthogonal tags on this chat. Absent when none." }],
+  ["color", opt("String"), { doc: "Optional color dot label (\"red\", \"orange\", \"yellow\", \"green\", \"blue\", \"purple\"). Absent when unlabeled." }],
   ["moveFailed", opt("ChatMoveFailed"), { doc: "The chat's latest move to another station failed or was refused (overview `move.failed`), until dismissed locally or retried. Absent otherwise." }],
 ];
 
@@ -74,7 +75,7 @@ export const LISTED_CHAT: readonly string[] = [
   "id", "session", "thread", "clientKey", "station", "stationName", "stationEmoji", "stationIcon", "title", "unread", "hidden",
   "settled", "tone", "state", "connect", "originKind", "originText", "opener", "stateText", "stateLead", "stateLeadText",
   "stateRest", "stateAbout", "unsent", "last", "agents", "people", "creator", "peopleText", "pinned", "pending", "swipeArchive",
-  "stage", "subchats", "archiveRead", "project", "projectLocked", "tags", "moveFailed",
+  "stage", "subchats", "archiveRead", "project", "projectLocked", "tags", "color", "moveFailed",
 ];
 
 export const CHAT_SHAPES: Record<string, Shape> = {
@@ -384,6 +385,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["project", opt("String"), { doc: "Project classification (\"\" cross-project, non-empty project name; absent when unclassified)." }],
     ["projectLocked", opt("bool"), { doc: "True when a member explicitly set or resolved this chat's project (agents cannot overwrite)." }],
     ["tags", opt(vec("String")), { doc: "Up to 3 orthogonal tags on this chat. Absent when none." }],
+    ["color", opt("String"), { doc: "Optional color dot label (\"red\", \"orange\", \"yellow\", \"green\", \"blue\", \"purple\"). Absent when unlabeled." }],
     ["projects", opt("bool"), { doc: "True when this chat's host station advertises the `projects` feature." }],
     ["projectsWritable", opt("bool"), { doc: "True when this chat's host station is online, advertises `projects`, and the viewer is not a read-only member." }],
   ], { doc: "An item's page: its chat (with the viewer's read position), or its agent before it has one." }),

@@ -143,6 +143,7 @@ test "matches_chat_filter checks archived, project, model, and created_by" {
     created_by: Some("alice"),
     archived: Some(false),
     project: Some("Monoid"),
+    color: None,
     offset: 0,
   }
   expect(
@@ -173,9 +174,15 @@ test "matches_chat_filter checks archived, project, model, and created_by" {
     ),
     "archived home session rejected",
   )
-  let unclass = ChatListFilter::{ model: None, created_by: None, archived: None, project: Some(""), offset: 0 }
+  let unclass = ChatListFilter::{ model: None, created_by: None, archived: None, project: Some(""), color: None, offset: 0 }
   expect(matches_chat_filter(None, None, None, None, [], [], [], [], unclass), "empty project matches NULL")
   expect(!matches_chat_filter(None, None, None, Some("Monoid"), [], [], [], [], unclass), "empty project rejects named")
+  let by_red = ChatListFilter::{ model: None, created_by: None, archived: None, project: None, color: Some("red"), offset: 0 }
+  expect(matches_chat_filter(None, None, None, None, [], [], [], [], by_red, thread_color=Some("red")), "color red matches")
+  expect(!matches_chat_filter(None, None, None, None, [], [], [], [], by_red, thread_color=Some("blue")), "color red rejects blue")
+  let uncolored = ChatListFilter::{ model: None, created_by: None, archived: None, project: None, color: Some(""), offset: 0 }
+  expect(matches_chat_filter(None, None, None, None, [], [], [], [], uncolored, thread_color=None), "empty color matches NULL")
+  expect(!matches_chat_filter(None, None, None, None, [], [], [], [], uncolored, thread_color=Some("red")), "empty color rejects red")
 }
 
 test "complement_card_options and validate_outcome_json enforce strict contracts" {

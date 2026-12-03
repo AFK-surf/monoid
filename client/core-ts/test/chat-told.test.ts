@@ -44,6 +44,7 @@ const TOLD_SAME: Record<string, number> = {
   counts: 54,
   windowProject: 72,
   windowUnclassified: 74,
+  windowColor: 90,
   windowTag: 77,
   countsProject: 66,
   countsTag: 70,
@@ -81,6 +82,7 @@ function asked(row: J, station: string, archived: boolean): J[] {
     project: typeof row.project === "string" ? row.project : "monoid",
     projectMode: 2 as const,
     tag: Array.isArray(row.tags) && typeof row.tags[0] === "string" ? row.tags[0] : "bug",
+    color: typeof row.color === "string" ? row.color : "",
     pairs: [[station, String(row.id)]],
   };
   return [

@@ -12,6 +12,7 @@ Chats in a workspace can be classified with:
   - unset (`null`) or `""`: **Unclassified** (shown together in one unified fallback bucket; use `""` when explicitly marking a chat as having no project)
   - `"<name>"`: belongs to that project (e.g. `"Monoid"`, `"客户交付"`, `"团队招聘"`, `"Q4 增长"`)
 - **`tags`** (up to 3 short, reusable strings per chat, trimmed and deduplicated)
+- **`color`** (single optional color dot label per chat: `"red"`, `"orange"`, `"yellow"`, `"green"`, `"blue"`, `"purple"`, or `""` / `null` to clear; orthogonal to `project`/`tags` and never blocked by `projectLocked`)
 
 Projects are plain strings stored on each chat's host station. There are no project IDs or separate registries: a project exists as soon as a chat uses its name or an entry is saved in the workspace's shared `PROJECTS.jsonl`.
 
@@ -23,6 +24,8 @@ Use `chat_configure` with classification parameters only (do **not** combine wit
 - `project`: existing project name, or `""` to leave unclassified. Unknown project names are rejected (use `project_manage(action="propose")` instead).
 - `tags`: replace all tags (array of up to 3 short strings).
 - `tags_add` / `tags_remove`: incrementally add or remove tags (cannot combine with `tags`).
+- `color`: set a color dot label (`"red"`, `"orange"`, `"yellow"`, `"green"`, `"blue"`, `"purple"`) or `""` to clear. Ignores `projectLocked`.
+- `chats` + `color` (+ optional `station`): batch-apply one color (or `""` to clear) to up to 500 chats across workspace stations in a single call.
 
 Rules:
 - Classification changes are silent (no notice posted in the chat) and work on multi-agent threads.
@@ -36,6 +39,7 @@ When organizing or auditing chats across the workspace, use `chat_list` with:
 - `compact: true`: compact one-line summary per chat (`- <address> "<title>" [project: <p>, tags: ..., locked, archived]`) with `limit` up to `500`. When listing another station or `station: "all"`, pass `{ station: "<station>", chat: "<address>" }` into `reclassify`.
 - `offset`: paginate through all matching chats on a station (`offset: 0, 500, 1000, ...`).
 - `project`: filter by an existing project name, or `""` to list only unclassified chats.
+- `color`: filter by color dot label (`"red"`, `"orange"`, `"yellow"`, `"green"`, `"blue"`, `"purple"`), or `""` to list only unlabeled chats.
 - `archived: false`: list only active chats.
 - `station`: query one station at a time (by name or id) when paginating large workspaces.
 
@@ -75,9 +79,9 @@ Bulk-replaces `project = from` with `to` on this station and all online full sta
 - Updates `projectLocked: true` chats as well while preserving their lock so no dangling project names remain.
 
 ### 5. `action: "reclassify"`
-Batch-updates `project` and/or `tags` on up to **500** chats (local or cross-station), automatically grouped into one batch RPC per station. Only accepts existing projects (or `""`) and respects `projectLocked: true`.
+Batch-updates `project`, `tags`, and/or `color` on up to **500** chats (local or cross-station), automatically grouped into one batch RPC per station. Only accepts existing projects (or `""`) and respects `projectLocked: true` for `project`/`tags` (`color` always applies).
 - `args`:
-  - `items`: array of `{ chat, station?, project?, tags?, tags_add?, tags_remove? }` (`chat` can be a full link, or a session key / `CHANNEL/THREAD_TS` paired with `station` name or id).
+  - `items`: array of `{ chat, station?, project?, tags?, tags_add?, tags_remove?, color? }` (`chat` can be a full link, or a session key / `CHANNEL/THREAD_TS` paired with `station` name or id).
 
 ## Reporting partial results to people
 

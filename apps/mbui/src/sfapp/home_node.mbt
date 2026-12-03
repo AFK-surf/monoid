@@ -513,7 +513,7 @@ fn home_top_bar_node(
       g.show(
         at_once=true,
         fn() {
-          workspace().map(fn(w) { @sfbase.has_active_list_filters(w.id) && @sfbase.workspace_projects_on(src, w.id) }).unwrap_or(false)
+          workspace().map(fn(w) { @sfbase.active_filter_bar_shown(src, w.id) }).unwrap_or(false)
         },
         fn(bar) {
           @sfpages.active_filter_bar_node(bar, src, fn() { workspace().map_or("", fn(w) { w.id }) }, px=12.0, along=Start)

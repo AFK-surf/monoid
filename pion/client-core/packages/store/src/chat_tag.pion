@@ -23,6 +23,7 @@ pub fn chat_columns(j : String) -> Array[(String, String)] {
       "    WHEN json_type(" + j + ", '$.archived.at') IN ('integer', 'real') THEN json_extract(" + j + ", '$.archived.at') END)",
     ),
     ("project", "(CASE json_type(" + j + ", '$.project') WHEN 'text' THEN json_extract(" + j + ", '$.project') END)"),
+    ("color", "(CASE json_type(" + j + ", '$.color') WHEN 'text' THEN json_extract(" + j + ", '$.color') END)"),
   ]
 }
 
@@ -46,7 +47,7 @@ fn chat_columns_set(j : String) -> String {
 }
 
 fn chat_tag_columns() -> String {
-  "tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread"
+  "tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, color, state, tone, asks, unread"
 }
 
 fn tags_of(row : String) -> String {
@@ -74,7 +75,7 @@ fn chat_tags_of(row : String) -> String {
   "INSERT OR REPLACE INTO chat_tag (" + chat_tag_columns() + ")\n" +
   "        SELECT DISTINCT t.value, " + row + ".pinned_at, " + row + ".last_active, " + row + ".station, " + row + ".ord, " + row + ".id, " + row + ".archived, " + row + ".mine,\n" +
   "          coalesce(" + row + ".hidden, 0), coalesce(" + row + ".led, 0), coalesce(" + row + ".watched, 0),\n" +
-  "          " + row + ".thread, " + row + ".session, " + row + ".project, " + row + ".state, " + row + ".tone, coalesce(" + row + ".asks, 0), " + row + ".unread\n" +
+  "          " + row + ".thread, " + row + ".session, " + row + ".project, " + row + ".color, " + row + ".state, " + row + ".tone, coalesce(" + row + ".asks, 0), " + row + ".unread\n" +
   "        FROM " + tags_of(row) + "\n" +
   "        WHERE t.type = 'text' AND t.value <> '';"
 }
@@ -84,7 +85,7 @@ fn chat_tags_derived(row : String) -> String {
   "INSERT OR REPLACE INTO chat_tag (" + chat_tag_columns() + ")\n" +
   "        SELECT DISTINCT t.value, " + row + ".pinned_at, " + row + ".last_active, " + row + ".station, " + row + ".ord, " + row + ".id, " + row + ".archived, " + row + ".mine,\n" +
   "          (json_type(" + row + ".json, '$.hidden') IS 'true'), (json_type(" + row + ".json, '$.opener.led') IS 'true'), coalesce(" + row + ".watched, 0),\n" +
-  "          " + row + ".thread, " + row + ".session, (CASE json_type(" + row + ".json, '$.project') WHEN 'text' THEN json_extract(" + row + ".json, '$.project') END), " + row + ".state, " + row + ".tone, coalesce(" + row + ".asks, 0), " + row + ".unread\n" +
+  "          " + row + ".thread, " + row + ".session, (CASE json_type(" + row + ".json, '$.project') WHEN 'text' THEN json_extract(" + row + ".json, '$.project') END), (CASE json_type(" + row + ".json, '$.color') WHEN 'text' THEN json_extract(" + row + ".json, '$.color') END), " + row + ".state, " + row + ".tone, coalesce(" + row + ".asks, 0), " + row + ".unread\n" +
   "        FROM " + tags_of(row) + "\n" +
   "        WHERE t.type = 'text' AND t.value <> '';"
 }
@@ -128,12 +129,12 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
     ),
     (
       "chat_tag_set",
-      "CREATE TRIGGER chat_tag_set AFTER UPDATE OF station, archived, id, pinned_at, last_active, ord, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, json ON chat\n" +
+      "CREATE TRIGGER chat_tag_set AFTER UPDATE OF station, archived, id, pinned_at, last_active, ord, mine, hidden, led, watched, thread, session, project, color, state, tone, asks, unread, json ON chat\n" +
       "      WHEN (old.made IS NOT new.made OR old.json IS new.json)\n" +
       "        AND (old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id\n" +
       "        OR old.pinned_at IS NOT new.pinned_at OR old.last_active IS NOT new.last_active OR old.ord IS NOT new.ord\n" +
       "        OR old.mine IS NOT new.mine OR old.hidden IS NOT new.hidden OR old.led IS NOT new.led OR old.watched IS NOT new.watched\n" +
-      "        OR old.thread IS NOT new.thread OR old.session IS NOT new.session OR old.project IS NOT new.project OR old.state IS NOT new.state\n" +
+      "        OR old.thread IS NOT new.thread OR old.session IS NOT new.session OR old.project IS NOT new.project OR old.color IS NOT new.color OR old.state IS NOT new.state\n" +
       "        OR old.tone IS NOT new.tone OR old.asks IS NOT new.asks OR old.unread IS NOT new.unread\n" +
       "        OR (old.json -> '$.tags') IS NOT (new.json -> '$.tags'))\n" +
       "      BEGIN\n" +
@@ -161,26 +162,27 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
   ]
 }
 
-/// `chat_agent`, `chat_tag`, their indexes, and `chat_project` (schema.ts `ensureChatColumns`).
+/// `chat_agent`, `chat_tag`, their indexes, `chat_project`, and `chat_color` (schema.ts `ensureChatColumns`).
 pub fn sql_chat_tag_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_color ON chat (archived, color, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0;\n" +
   "CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id);\n" +
   "CREATE TABLE IF NOT EXISTS chat_tag (\n" +
   "  tag TEXT NOT NULL, pinned_at INTEGER, last_active INTEGER NOT NULL DEFAULT 0,\n" +
   "  station TEXT NOT NULL, ord REAL NOT NULL DEFAULT 0, id TEXT NOT NULL, archived INTEGER NOT NULL,\n" +
   "  mine INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0, led INTEGER NOT NULL DEFAULT 0, watched INTEGER NOT NULL DEFAULT 0,\n" +
-  "  thread INTEGER, session TEXT, project TEXT, state TEXT, tone TEXT, asks INTEGER NOT NULL DEFAULT 0, unread INTEGER,\n" +
+  "  thread INTEGER, session TEXT, project TEXT, color TEXT, state TEXT, tone TEXT, asks INTEGER NOT NULL DEFAULT 0, unread INTEGER,\n" +
   "  PRIMARY KEY (tag, archived, station, id)\n" +
   ") WITHOUT ROWID;\n" +
-  "CREATE INDEX IF NOT EXISTS chat_tag_window ON chat_tag (archived, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0;\n" +
-  "CREATE INDEX IF NOT EXISTS chat_tag_station ON chat_tag (station, archived, tag, hidden, led, mine, watched, thread, session, project, state, pinned_at, last_active, tone, asks, unread) WHERE archived = 0;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_tag_window ON chat_tag (archived, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project, color) WHERE archived = 0;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_tag_station ON chat_tag (station, archived, tag, hidden, led, mine, watched, thread, session, project, color, state, pinned_at, last_active, tone, asks, unread) WHERE archived = 0;\n" +
   "CREATE INDEX IF NOT EXISTS chat_tag_row ON chat_tag (station, archived, id);"
 }
 
 /// The rows not derived by the TypeScript core (schema.ts `ensureChatColumns` `unmade`).
 pub fn sql_chat_unmade() -> String {
-  "made IS NULL OR made NOT IN (3, -3)"
+  "made IS NULL OR made NOT IN (4, -4)"
 }
 
 /// Derive `chat_columns` of every row not derived yet (once, as the columns are added).
@@ -193,7 +195,7 @@ pub fn sql_chat_tag_refill() -> String {
   "INSERT OR REPLACE INTO chat_tag (" + chat_tag_columns() + ")\n" +
   "        SELECT DISTINCT t.value, c.pinned_at, c.last_active, c.station, c.ord, c.id, c.archived, c.mine,\n" +
   "          coalesce(c.hidden, 0), coalesce(c.led, 0), coalesce(c.watched, 0),\n" +
-  "          c.thread, c.session, c.project, c.state, c.tone, coalesce(c.asks, 0), c.unread\n" +
+  "          c.thread, c.session, c.project, c.color, c.state, c.tone, coalesce(c.asks, 0), c.unread\n" +
   "        FROM chat AS c, " + tags_of("c") + "\n" +
   "        WHERE t.type = 'text' AND t.value <> ''"
 }
@@ -295,7 +297,7 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
       None => remake.push(triggers[i])
     }
   }
-  let tag_ok = has_name(tag_cols, "unread")
+  let tag_ok = has_name(tag_cols, "unread") && has_name(tag_cols, "color")
   // (its triggers there, `chat_agent` is: both are made in one transaction)
   if missing.length() == 0 && remake.length() == 0 && tag_ok {
     return sql::SqlResult::Ok(ChatTagMade::{ added: 0, derived: 0, triggers: 0, refilled: false })

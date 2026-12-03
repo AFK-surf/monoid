@@ -45,6 +45,7 @@ fn pick_menu_items(choices : Array[Choice], chosen : String, choose : (String) -
       checkbox: false,
       heading: false,
       further: false,
+      swatches: [],
       select: fn() { choose(x.key) },
     })
   })

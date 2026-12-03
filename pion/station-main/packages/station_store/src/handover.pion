@@ -540,6 +540,7 @@ pub struct HandoverImportState {
   pub added_rows : Array[(String, Array[(String, base_codec::Json)])]
   pub before_rows : Array[(String, Map[String, base_codec::Json])]
   pub thread_written_class : Array[(Int64, Option[String], Int64, Option[String])]
+  pub thread_written_color : Array[(Int64, Option[String])]
 }
 
 pub fn HandoverImportState::new(
@@ -566,6 +567,7 @@ pub fn HandoverImportState::new(
     added_rows: [],
     before_rows: [],
     thread_written_class: [],
+    thread_written_color: [],
   }
 }
 
@@ -606,6 +608,10 @@ pub fn HandoverImportState::clone(self : HandoverImportState) -> HandoverImportS
   for i in 0..<self.thread_written_class.length() {
     thread_written_class.push(self.thread_written_class[i])
   }
+  let thread_written_color : Array[(Int64, Option[String])] = []
+  for i in 0..<self.thread_written_color.length() {
+    thread_written_color.push(self.thread_written_color[i])
+  }
   HandoverImportState::{
     from_station: self.from_station,
     here_station: self.here_station,
@@ -623,6 +629,7 @@ pub fn HandoverImportState::clone(self : HandoverImportState) -> HandoverImportS
     added_rows: added_rows,
     before_rows: before_rows,
     thread_written_class: thread_written_class,
+    thread_written_color: thread_written_color,
   }
 }
 
@@ -790,6 +797,19 @@ fn merge_existing_thread_classification(
     )?
   }
   next.thread_written_class.push((local_id, next_proj, next_locked_i64, next_tags))
+  if station_common::str_array_contains(have, "color") {
+    let cur_color = match row_str_opt(cur, "color") { Some(s) => if s.length() > 0 { Some(s) } else { None }, None => None }
+    let in_color = match row_str_opt(r, "color") { Some(s) => if s.length() > 0 { Some(s) } else { None }, None => None }
+    let next_color = match cur_color { Some(_) => cur_color, None => in_color }
+    if !opt_str_eq(next_color, cur_color) {
+      record_before_row(next, "threads", "id", local_id.to_string(), cur)
+      let _ = db.run(
+        "UPDATE threads SET color = ?1 WHERE id = ?2",
+        [opt_str_to_json(next_color), sql_db::int64_to_json(local_id)],
+      )?
+    }
+    next.thread_written_color.push((local_id, next_color))
+  }
   Ok(())
 }
 
@@ -1544,21 +1564,49 @@ fn restore_thread_if_untouched(
     }
     None => ()
   }
-  if !untouched {
-    return Ok(())
+  if untouched {
+    match db.run(
+      "UPDATE threads SET project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
+      [
+        opt_str_to_json(row_str_opt(old_row, "project")),
+        sql_db::int64_to_json(row_i64(old_row, "project_locked", 0.to_int64())),
+        opt_str_to_json(row_str_opt(old_row, "tags")),
+        sql_db::int64_to_json(tid),
+      ],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
   }
-  match db.run(
-    "UPDATE threads SET project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
-    [
-      opt_str_to_json(row_str_opt(old_row, "project")),
-      sql_db::int64_to_json(row_i64(old_row, "project_locked", 0.to_int64())),
-      opt_str_to_json(row_str_opt(old_row, "tags")),
-      sql_db::int64_to_json(tid),
-    ],
-  ) {
-    Ok(_) => Ok(())
-    Err(e) => Err(e)
+  let mut written_color : Option[Option[String]] = None
+  for i in 0..<state.thread_written_color.length() {
+    let (id, c) = state.thread_written_color[i]
+    if id == tid {
+      written_color = Some(c)
+    }
   }
+  match written_color {
+    Some(last_color) => {
+      let have = table_columns(db, "threads")?
+      if station_common::str_array_contains(have, "color") {
+        match db.first("SELECT color FROM threads WHERE id = ?1", [sql_db::int64_to_json(tid)]) {
+          Ok(Some(cur)) => {
+            let cur_color = match row_str_opt(cur, "color") { Some(s) => if s.length() > 0 { Some(s) } else { None }, None => None }
+            if opt_str_eq(cur_color, last_color) {
+              let _ = db.run(
+                "UPDATE threads SET color = ?1 WHERE id = ?2",
+                [opt_str_to_json(row_str_opt(old_row, "color")), sql_db::int64_to_json(tid)],
+              )?
+            }
+          }
+          Ok(None) => ()
+          Err(e) => return Err(e)
+        }
+      }
+    }
+    None => ()
+  }
+  Ok(())
 }
 
 /// Cleanly roll back all rows inserted or overwritten across pages during an aborted handover inside an open tx.

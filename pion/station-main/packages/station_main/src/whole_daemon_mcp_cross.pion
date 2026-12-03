@@ -2003,6 +2003,7 @@ pub fn dispatch_cross_station_deferred_mcp(
                               ("project", match after_t.project { Some(p) => base_codec::json_str(p), None => base_codec::json_null() }),
                               ("projectLocked", base_codec::json_bool(after_t.project_locked)),
                               ("tags", base_codec::json_arr(tgs_j)),
+                              ("color", match after_t.color { Some(c) => base_codec::json_str(c), None => base_codec::json_null() }),
                             ]),
                           ),
                         )

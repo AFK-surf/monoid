@@ -85,3 +85,43 @@ test "chat page: a subscribed chat page is told as chat.classify puts its classi
   }
   sx_must(saw, "the page told: " + told.length().to_string())
 }
+
+test "chat page: chat.color shows the row's color at once without locking project, takes it back on error, clears with empty string" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = dl_core(rt, st, KeptSim::new(rt))
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  let _ = core.events.apply_snapshot(base_codec::json_obj([
+    ("chats", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("c-1")),
+        ("session", base_codec::json_str("c-1")),
+        ("thread", base_codec::json_int(11)),
+        ("title", base_codec::json_str("Chat 1")),
+        ("lastActiveAt", base_codec::json_int64(2000L)),
+        ("color", base_codec::json_str("blue")),
+      ]),
+    ])),
+  ]))
+  let before = cc_chat_page(core, 90)
+  sx_must(before.contains("\"color\":\"blue\"") && !before.contains("projectLocked"), "station color: " + before)
+  let _ = dl_call(core, 91, "chat.color", "{\"station\":\"" + DL_ST + "\",\"thread\":11,\"color\":\"red\"}")
+  let shown = cc_chat_page(core, 92)
+  sx_must(shown.contains("\"color\":\"red\"") && !shown.contains("projectLocked"), "at once: " + shown)
+  let listed = sx_chats(core, 93)
+  sx_must(listed.contains("\"color\":\"red\"") && !listed.contains("projectLocked"), "list at once: " + listed)
+  let _ = rt.run_ready()
+  st.reply(403, [], "{\"error\":\"read only\"}".to_bytes())
+  let _ = rt.run_ready()
+  let back = cc_chat_page(core, 94)
+  sx_must(back.contains("\"color\":\"blue\""), "rollback: " + back)
+  let _ = dl_call(core, 95, "chat.color", "{\"station\":\"" + DL_ST + "\",\"thread\":11,\"color\":\"\"}")
+  let _ = rt.run_ready()
+  st.reply(200, [], "{\"ok\":true}".to_bytes())
+  let _ = rt.run_ready()
+  let cleared = cc_chat_page(core, 96)
+  sx_must(!cleared.contains("\"color\"") && !cleared.contains("projectLocked"), "cleared: " + cleared)
+  core.classify_rows_changed(DL_ST)
+  let settled = cc_chat_page(core, 97)
+  sx_must(settled.contains("\"color\":\"blue\""), "settled: " + settled)
+}

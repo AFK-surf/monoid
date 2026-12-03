@@ -877,6 +877,12 @@ pub fn chats_unsupported_param(topic : protocol::Topic) -> Option[String] {
     }
     _ => ()
   }
+  match topic.param("color") {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 {
+      return Some("chats color filter requires schema color column (not yet wired)")
+    }
+    _ => ()
+  }
   match topic.param("unclassified") {
     Some(base_codec::Json::Bool(true)) => {
       return Some("chats unclassified filter requires schema project column (not yet wired)")

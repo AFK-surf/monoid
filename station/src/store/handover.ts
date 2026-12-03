@@ -174,6 +174,7 @@ export type ThreadThere = {
   lastProject?: string | null;
   lastLocked?: number;
   lastTags?: string | null;
+  lastColor?: string | null;
   ns: Record<string, number>;
   ls: Record<string, number>;
 };
@@ -296,8 +297,8 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
           // Catch-up re-send: preserve `ctx.threads[was]` (id, fresh, linear, lettersLinear, ns, ls, preLocked)!
           // Skip if target was already locked before round 1 (`preLocked`), OR if a target member newly locked/changed
           // classification during handover (`curLocked === 1` and differs from our post-round-1 snapshot).
+          const have = columnsOf(db, "threads");
           if (already.preLocked !== true) {
-            const have = columnsOf(db, "threads");
             if (have.has("project") && have.has("project_locked") && have.has("tags")) {
               const cur = db.prepare("SELECT * FROM threads WHERE id = ?").get(already.id) as Row | undefined;
               if (cur !== undefined) {
@@ -324,6 +325,21 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
               }
             }
           }
+          if (have.has("color")) {
+            const cur = db.prepare("SELECT * FROM threads WHERE id = ?").get(already.id) as Row | undefined;
+            if (cur !== undefined) {
+              const curColor = typeof cur.color === "string" && cur.color !== "" ? cur.color : null;
+              const targetColorChanged = curColor !== (already.lastColor ?? null);
+              if (!targetColorChanged) {
+                const inColor = typeof r.color === "string" && r.color !== "" ? r.color : null;
+                if (inColor !== curColor) {
+                  if (!already.fresh) madeBefore(ctx, "threads", "id", cur);
+                  db.prepare("UPDATE threads SET color = ? WHERE id = ?").run(inColor, already.id);
+                }
+                already.lastColor = inColor;
+              }
+            }
+          }
           touched.threads.add(already.id);
           break;
         }
@@ -344,6 +360,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
           let lastProject: string | null = null;
           let lastLocked = 0;
           let lastTags: string | null = null;
+          let lastColor: string | null = null;
           const have = columnsOf(db, "threads");
           if (have.has("project") && have.has("project_locked") && have.has("tags")) {
             const cur = db.prepare("SELECT * FROM threads WHERE id = ?").get(here.id) as Row | undefined;
@@ -368,13 +385,27 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
               lastTags = nextTags;
             }
           }
-          ctx.threads[String(was)] = { id: here.id, fresh: false, linear: true, lettersLinear: true, preLocked, lastProject, lastLocked, lastTags, ns: {}, ls: {} };
+          if (have.has("color")) {
+            const cur = db.prepare("SELECT * FROM threads WHERE id = ?").get(here.id) as Row | undefined;
+            if (cur !== undefined) {
+              const curColor = typeof cur.color === "string" && cur.color !== "" ? cur.color : null;
+              const inColor = typeof r.color === "string" && r.color !== "" ? r.color : null;
+              const nextColor = curColor ?? inColor;
+              if (nextColor !== curColor) {
+                madeBefore(ctx, "threads", "id", cur);
+                db.prepare("UPDATE threads SET color = ? WHERE id = ?").run(nextColor, here.id);
+              }
+              lastColor = nextColor;
+            }
+          }
+          ctx.threads[String(was)] = { id: here.id, fresh: false, linear: true, lettersLinear: true, preLocked, lastProject, lastLocked, lastTags, lastColor, ns: {}, ls: {} };
         } else {
           const made = insert(db, "threads", r);
           const lastProject = r.project === undefined ? null : (r.project as string | null);
           const lastLocked = Number(r.project_locked ?? 0) === 1 ? 1 : 0;
           const lastTags = typeof r.tags === "string" && r.tags !== "" ? r.tags : null;
-          ctx.threads[String(was)] = { id: made.id, fresh: true, linear: true, lettersLinear: true, preLocked: false, lastProject, lastLocked, lastTags, ns: {}, ls: {} };
+          const lastColor = typeof r.color === "string" && r.color !== "" ? r.color : null;
+          ctx.threads[String(was)] = { id: made.id, fresh: true, linear: true, lettersLinear: true, preLocked: false, lastProject, lastLocked, lastTags, lastColor, ns: {}, ls: {} };
         }
         touched.threads.add(ctx.threads[String(was)]!.id);
         break;
@@ -738,6 +769,12 @@ export function dropImport(db: DatabaseSync, ctx: ImportCtx): string[] {
               (row.tags ?? null) as SQLInputValue,
               row.id as SQLInputValue,
             );
+          }
+          if (have.has("color")) {
+            const curColor = typeof cur.color === "string" && cur.color !== "" ? cur.color : null;
+            if (curColor === (meta.lastColor ?? null)) {
+              run("UPDATE threads SET color = ? WHERE id = ?", (row.color ?? null) as SQLInputValue, row.id as SQLInputValue);
+            }
           }
           continue;
         }

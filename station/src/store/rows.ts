@@ -125,6 +125,28 @@ export type ProjectProposal = {
   resolvedAt?: number;
 };
 
+/// Allowed basic color dot labels on a thread.
+export const CHAT_COLORS = ["red", "orange", "yellow", "green", "blue", "purple"] as const;
+export type ChatColor = (typeof CHAT_COLORS)[number];
+const CHAT_COLOR_SET: ReadonlySet<string> = new Set(CHAT_COLORS);
+
+/// Normalizes a thread color dot label: trims and lowercases; "" clears (returns null); rejects unknown values.
+export function normalizeColor(raw: string): ChatColor | null {
+  const s = raw.trim().toLowerCase();
+  if (s === "") return null;
+  if (!CHAT_COLOR_SET.has(s)) {
+    throw new Error(`color must be one of ${CHAT_COLORS.join(", ")}, or "" to clear`);
+  }
+  return s as ChatColor;
+}
+
+/// Parses a stored `threads.color` column into a validated ChatColor (undefined when empty/invalid).
+export function parseThreadColor(raw: unknown): ChatColor | undefined {
+  if (typeof raw !== "string") return undefined;
+  const s = raw.trim().toLowerCase();
+  return CHAT_COLOR_SET.has(s) ? (s as ChatColor) : undefined;
+}
+
 /// Maximum number of tags on a thread.
 export const MAX_THREAD_TAGS = 3;
 /// Maximum length of a project name or a single tag (characters).
@@ -232,6 +254,8 @@ export type ThreadRow = {
   projectLocked?: boolean;
   /// Up to 3 short tags (omitted when empty).
   tags?: string[];
+  /// Optional basic color dot label (omitted when unlabeled).
+  color?: ChatColor;
   /// True when at least one unresolved platform file exists in `deferred_files` for this thread.
   hasDeferred?: boolean;
 };
@@ -669,6 +693,7 @@ function parseThreadLinks(raw: unknown): ThreadLinks | null {
 export function toThread(r: Json): ThreadRow {
   const links = parseThreadLinks(r.links);
   const tags = parseThreadTags(r.tags);
+  const color = parseThreadColor(r.color);
   return {
     id: r.id, surface: r.surface, channel: r.channel, threadTs: r.thread_ts, title: r.title, autoTitle: r.auto_title,
     createdBy: r.created_by, createdAt: r.created_at, home: r.home, hiddenAt: r.hidden_at, hiddenBy: r.hidden_by,
@@ -676,6 +701,7 @@ export function toThread(r: Json): ThreadRow {
     ...(typeof r.project === "string" ? { project: r.project } : {}),
     ...(r.project_locked === 1 ? { projectLocked: true } : {}),
     ...(tags !== undefined ? { tags } : {}),
+    ...(color !== undefined ? { color } : {}),
     ...(r.has_deferred === 1 ? { hasDeferred: true } : {}),
   };
 }

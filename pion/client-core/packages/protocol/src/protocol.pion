@@ -249,6 +249,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("project", ParamKind::PStr, ParamHow::HSkip),
       ("unclassified", ParamKind::PBool, ParamHow::HSkipFalse),
       ("tag", ParamKind::PStr, ParamHow::HSkip),
+      ("color", ParamKind::PStr, ParamHow::HSkip),
       ("groupBy", ParamKind::PStr, ParamHow::HSkip),
     ])
   }

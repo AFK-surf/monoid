@@ -460,11 +460,20 @@ fn handle_session_list(
   let created_by = jstr_nonempty(args, "created_by")
   let archived = station_common::json_bool_field(args, "archived")
   let project = station_common::json_str_field(args, "project")
+  let color : Option[String] = match station_common::json_str_field(args, "color") {
+    Some(raw_c) => match station_store::normalize_color(raw_c) {
+      Ok(Some(c)) => Some(c)
+      Ok(None) => Some("")
+      Err(e) => return PeerSessionRpcOutcome::Err(e)
+    }
+    None => None
+  }
   let filter = station_store::ChatListFilter::{
     model: model,
     created_by: created_by,
     archived: archived,
     project: project,
+    color: color,
     offset: offset,
   }
   let home_ws = core.config.home_workspace
@@ -473,9 +482,9 @@ fn handle_session_list(
     Err(e) => return PeerSessionRpcOutcome::Err("session.list failed: " + e.message)
   }
   if threads.length() == 0 {
-    let empty = if query.length() == 0 && model.is_none() && created_by.is_none() && archived.is_none() && project.is_none() && offset == 0 {
+    let empty = if query.length() == 0 && model.is_none() && created_by.is_none() && archived.is_none() && project.is_none() && color.is_none() && offset == 0 {
       "No conversations on this station."
-    } else if query.length() > 0 && model.is_none() && created_by.is_none() && archived.is_none() && project.is_none() && offset == 0 {
+    } else if query.length() > 0 && model.is_none() && created_by.is_none() && archived.is_none() && project.is_none() && color.is_none() && offset == 0 {
       "No conversation matches \"" + query + "\"."
     } else {
       "No conversation matches the filter."
@@ -484,6 +493,7 @@ fn handle_session_list(
       base_codec::json_obj([
         ("text", base_codec::json_str(empty)),
         ("filtered", base_codec::json_bool(true)),
+        ("colorFiltered", base_codec::json_bool(true)),
       ]),
       None,
     )
@@ -500,8 +510,12 @@ fn handle_session_list(
       }
     }
     let proj_name = match t.project { Some(p) => p, None => "" }
+    let color_name = match t.color { Some(c) => c, None => "" }
     if compact {
-      let meta = if proj_name.length() > 0 { proj_name } else { "unclassified" }
+      let mut meta = if proj_name.length() > 0 { proj_name } else { "unclassified" }
+      if color_name.length() > 0 {
+        meta = meta + " | color:" + color_name
+      }
       lines.push("- " + address + " \"" + title + "\" [" + meta + "]")
       continue
     }
@@ -519,6 +533,9 @@ fn handle_session_list(
     let mut entry = "- " + address + " (" + place + hidden + ") \"" + title + "\"\n  agents: " + agents_str
     if proj_name.length() > 0 {
       entry = entry + "\n  project: " + proj_name
+    }
+    if color_name.length() > 0 {
+      entry = entry + "\n  color: " + color_name
     }
     if agents.length() > 0 {
       let lnk = ps_chat_link(core, ws, agents[0], hooks)
@@ -545,6 +562,7 @@ fn handle_session_list(
     base_codec::json_obj([
       ("text", base_codec::json_str(sb.to_string())),
       ("filtered", base_codec::json_bool(true)),
+      ("colorFiltered", base_codec::json_bool(true)),
     ]),
     None,
   )
@@ -1995,13 +2013,13 @@ fn handle_session_archive(
 // ---------------------------------------------------------------------------
 
 fn describe_session_row_json(st : station_store::Store, row : station_store::SessionRow, tid : Int64) -> base_codec::Json {
-  let (proj_j, tags_j) = match st.get_thread(tid) {
+  let (proj_j, tags_j, color_j) = match st.get_thread(tid) {
     Ok(Some(t)) => {
       let p = match t.project { Some(s) => base_codec::json_str(s), None => base_codec::json_null() }
-
-      (p, jstr_arr(t.tags))
+      let c = match t.color { Some(s) => base_codec::json_str(s), None => base_codec::json_null() }
+      (p, jstr_arr(t.tags), c)
     }
-    _ => (base_codec::json_null(), base_codec::json_arr([]))
+    _ => (base_codec::json_null(), base_codec::json_arr([]), base_codec::json_null())
   }
   let (speed_j, fast_j, context_j) = match st.db.first(
     "SELECT speed, fast, context FROM sessions WHERE key = ?1 LIMIT 1",
@@ -2025,6 +2043,7 @@ fn describe_session_row_json(st : station_store::Store, row : station_store::Ses
     ("profile", base_codec::json_str(row.profile)),
     ("project", proj_j),
     ("tags", tags_j),
+    ("color", color_j),
   ])
 }
 

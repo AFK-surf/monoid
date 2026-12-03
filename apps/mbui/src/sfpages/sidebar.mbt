@@ -125,10 +125,7 @@ pub fn filter_narrowed(src : Source, ws : String, shown : String) -> Bool {
   if norm != "all" {
     return true
   }
-  if !@sfbase.has_active_list_filters(ws) {
-    return false
-  }
-  @sfbase.workspace_projects_on(src, ws)
+  @sfbase.active_filter_bar_shown(src, ws)
 }
 
 ///|
@@ -156,15 +153,20 @@ pub fn filter_summary(src : Source, ws : String, shown : String) -> String {
     "archive" => parts.push(@sf.t("web-main.filter.archived"))
     _ => ()
   }
-  if norm != "archive" && @sfbase.has_active_list_filters(ws) && @sfbase.workspace_projects_on(src, ws) {
-    match @sfbase.project_filter_of(ws) {
-      Named(name) => parts.push(name)
-      Unclassified => parts.push(@sf.t("web-main.projects.unclassified"))
-      All => ()
+  if norm != "archive" {
+    if @sfbase.color_filter_of(ws) is Some(c) {
+      parts.push(@sfbase.color_label(c))
     }
-    match @sfbase.tag_filter_of(ws) {
-      Some(tg) => parts.push("#" + tg)
-      None => ()
+    if (@sfbase.project_filter_of(ws) != All || @sfbase.tag_filter_of(ws) is Some(_)) && @sfbase.workspace_projects_on(src, ws) {
+      match @sfbase.project_filter_of(ws) {
+        Named(name) => parts.push(name)
+        Unclassified => parts.push(@sf.t("web-main.projects.unclassified"))
+        All => ()
+      }
+      match @sfbase.tag_filter_of(ws) {
+        Some(tg) => parts.push("#" + tg)
+        None => ()
+      }
     }
   }
   parts.join(", ")
@@ -215,6 +217,20 @@ pub fn filter_menu(
   if in_board {
     items.push(item("all", "web-main.filter.chats.all"))
     items.push(item("mine", "web-main.filter.chats.mine"))
+    if ws != "" && shown != "archive" {
+      items.push(None)
+      items.push(Some(@sf.menu_item_of(@sf.t("web-main.projects.filter_color"), heading=true, fn() {  })))
+      items.push(
+        Some(
+          @sf.menu_swatches_of(
+            @sf.t("web-main.projects.filter_color"),
+            chat_color_swatches(@sfbase.color_filter_of(ws), fn(c) {
+              @sfbase.set_color_filter(ws, if c == "" { None } else { Some(c) })
+            }),
+          ),
+        ),
+      )
+    }
     items.push(None)
     items.push(item("hidden", "web-main.filter.hidden"))
     items.push(item("archive", "web-main.filter.archived"))
@@ -223,6 +239,20 @@ pub fn filter_menu(
     items.push(item("mine", "web-main.filter.chats.mine"))
     items.push(item("watching", "web-main.filter.watching"))
     items.push(item("hidden", "web-main.filter.hidden"))
+    if ws != "" && shown != "archive" {
+      items.push(None)
+      items.push(Some(@sf.menu_item_of(@sf.t("web-main.projects.filter_color"), heading=true, fn() {  })))
+      items.push(
+        Some(
+          @sf.menu_swatches_of(
+            @sf.t("web-main.projects.filter_color"),
+            chat_color_swatches(@sfbase.color_filter_of(ws), fn(c) {
+              @sfbase.set_color_filter(ws, if c == "" { None } else { Some(c) })
+            }),
+          ),
+        ),
+      )
+    }
     items.push(None)
     items.push(item("archive", "web-main.filter.archived"))
   }
@@ -621,6 +651,21 @@ fn chats_view_panel(
                 @sfbase.clear_list_filters(ws)
               }, tone=Accent)
               |> ignore
+            })
+          })
+          |> ignore
+          // Color quick-pick (6 basic color dots, live toggle)
+          sec.box(fn(csec) {
+            csec.row(Is(false)).gap(Is(4.0)).padding(Is((0.0, 2.0, 0.0, 6.0))).width_share(Is(1.0)) |> ignore
+            csec.box(fn(sh) {
+              sh.row(Is(true)).lines_up(Is(Some(Middle))).padding(Is((cvp_in, 0.0, 0.0, 0.0))).width_share(Is(1.0)) |> ignore
+              @sf.words_node(sh, fn() { @sf.t("web-main.projects.filter_color") }, fn() { cvp_sub_head_look }) |> ignore
+            })
+            |> ignore
+            @sf.color_dot_strip_node(csec, fn() {
+              chat_color_swatches(@sfbase.color_filter_of(ws), fn(c) {
+                @sfbase.set_color_filter(ws, if c == "" { None } else { Some(c) })
+              })
             })
           })
           |> ignore
@@ -1136,9 +1181,9 @@ fn open_tag_filter_panel(
 }
 
 ///|
-/// Single height source for the fixed active filter bar (0 when hidden, in archive mode, or `projects` off).
+/// Single height source for the fixed active filter bar (0 when hidden or in archive mode).
 pub fn active_filter_bar_h(src : Source, ws : String, in_archive? : Bool = false) -> Double {
-  if !in_archive && @sfbase.has_active_list_filters(ws) && @sfbase.workspace_projects_on(src, ws) {
+  if !in_archive && @sfbase.active_filter_bar_shown(src, ws) {
     active_filter_bar_row_h()
   } else {
     0.0
@@ -1168,10 +1213,60 @@ pub fn active_filter_bar_node(
       |> ignore
       let pill_max_w = fn() -> Double? {
         let avail = dmax(140.0, given.width() - 2.0 * px)
-        let both = @sfbase.project_filter_of(ws()) != All && @sfbase.tag_filter_of(ws()) is Some(_)
-        Some(if both { dmin(avail, dmax(150.0, avail * 0.62)) } else { avail })
+        let w = ws()
+        let mut n = 0
+        if @sfbase.color_filter_of(w) is Some(_) {
+          n += 1
+        }
+        if (@sfbase.project_filter_of(w) != All || @sfbase.tag_filter_of(w) is Some(_)) && @sfbase.workspace_projects_on(src, w) {
+          if @sfbase.project_filter_of(w) != All {
+            n += 1
+          }
+          if @sfbase.tag_filter_of(w) is Some(_) {
+            n += 1
+          }
+        }
+        Some(if n >= 2 { dmin(avail, dmax(150.0, avail * 0.62)) } else { avail })
       }
-      bar.show(at_once=true, fn() { @sfbase.project_filter_of(ws()) != All }, fn(slot) {
+      bar.show(at_once=true, fn() { @sfbase.color_filter_of(ws()) is Some(_) }, fn(slot) {
+        slot.shrink(Is(0.0)).max_width(By(pill_max_w)) |> ignore
+        let label = fn() {
+          match @sfbase.color_filter_of(ws()) {
+            Some(c) => @sfbase.color_label(c)
+            None => ""
+          }
+        }
+        @sf.filter_pill_node(
+          slot,
+          label,
+          fn(pill) {
+            let w = @signals.untracked(ws)
+            @sf.menu(
+              [
+                Some(
+                  @sf.menu_swatches_of(
+                    @sf.t("web-main.projects.filter_color"),
+                    chat_color_swatches(@sfbase.color_filter_of(w), fn(c) {
+                      @sfbase.set_color_filter(w, if c == "" { None } else { Some(c) })
+                    }),
+                  ),
+                ),
+              ],
+              from=Node(pill),
+              along~,
+            )
+          },
+          picked=fn() { true },
+          chevron=false,
+          lead=fn(b) {
+            @sf.chat_color_dot_node(b, fn() { @sfbase.color_filter_of(ws()).unwrap_or("") }, size=8.0)
+          },
+          clear=fn() { @sfbase.set_color_filter(@signals.untracked(ws), None) },
+          clear_label=fn() { @sf.t("web-main.projects.clear_color_filter") },
+        )
+        |> ignore
+      })
+      bar.show(at_once=true, fn() { @sfbase.project_filter_of(ws()) != All && @sfbase.workspace_projects_on(src, ws()) }, fn(slot) {
         slot.shrink(Is(0.0)).max_width(By(pill_max_w)) |> ignore
         let label = fn() {
           match @sfbase.project_filter_of(ws()) {
@@ -1194,7 +1289,7 @@ pub fn active_filter_bar_node(
         )
         |> ignore
       })
-      bar.show(at_once=true, fn() { @sfbase.tag_filter_of(ws()) is Some(_) }, fn(slot) {
+      bar.show(at_once=true, fn() { @sfbase.tag_filter_of(ws()) is Some(_) && @sfbase.workspace_projects_on(src, ws()) }, fn(slot) {
         slot.shrink(Is(0.0)).max_width(By(pill_max_w)) |> ignore
         let label = fn() {
           match @sfbase.tag_filter_of(ws()) {

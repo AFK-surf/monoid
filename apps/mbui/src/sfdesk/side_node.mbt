@@ -605,7 +605,7 @@ fn lists_band_node(
     // (combined under one `band.show` so zero extra nodes exist when both are inactive).
     let todo_on = fn() { workspace().map(fn(w) { todo_shown(src, w) }).unwrap_or(false) }
     let filter_bar_on = fn() {
-      workspace().map(fn(w) { @sfbase.has_active_list_filters(w.id) && @sfbase.workspace_projects_on(src, w.id) }).unwrap_or(false) &&
+      workspace().map(fn(w) { @sfbase.active_filter_bar_shown(src, w.id) }).unwrap_or(false) &&
       side_place() != "archive"
     }
     band.show(at_once=true, fn() { todo_on() || filter_bar_on() }, fn(extra) {
