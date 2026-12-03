@@ -15,7 +15,7 @@ import type { Ask } from "../replica/peers.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionPage } from "../store/store.ts";
 import { type ShareMoves, accountItemId, accountsModule } from "./accounts.ts";
-import { PLAN_PAGE, chatsModule, giveBack } from "./chats.ts";
+import { HISTORY_ASK_BYTES, PLAN_PAGE, chatsModule, giveBack } from "./chats.ts";
 import { connectsModule } from "./connects.ts";
 import { JobsModule } from "./jobs.ts";
 import { AskAgain, Gone, type Module, type PlanReads, Said } from "./module.ts";
@@ -144,6 +144,9 @@ export class Moves {
   readonly #d: MovesDeps;
   /// Whether a busy chat's turn is waited for as it moves (station_move `wait`, for the request under way).
   wait = true;
+  /// What a chat's history may weigh before station_move asks the person (move/chats.ts `HISTORY_ASK_BYTES`; a test's
+  /// less).
+  historyAskBytes = HISTORY_ASK_BYTES;
   /// What each profile here was known by, kept as it moves away (`move/accounts-known.json`, with the accounts
   /// module's state): a chat stopped for one names it so after a start too.
   readonly #known: Map<string, AccountOf>;
@@ -347,7 +350,7 @@ export class Moves {
       this.#accounts,
       chatsModule({
         store: d.store, handover: this.handover, hub: d.hub, ask: this.#ask, told: this.told, here, reads: (ws) => this.reads(ws),
-        kindOf: (id) => d.connects?.kindOf(id) ?? null, wait: () => this.wait, sizes: this.sizes,
+        kindOf: (id) => d.connects?.kindOf(id) ?? null, wait: () => this.wait, sizes: this.sizes, historyAskBytes: () => this.historyAskBytes,
         name: (id) => d.roster(d.home() ?? "")?.find((r) => r.id === id)?.name || id.slice(0, 12),
         vaultsOf: (keys, ws) => new Map([...v.grantOwners(keys)].map(([k, owners]) => [k, owners.map((o) => `${vaultItemId(o)}@${ws}`)])),
         jobs: { keep: async (keys, why) => void (await this.jobs.keep(keys, why)), startKept: (keys) => this.jobs.startKept(keys) },

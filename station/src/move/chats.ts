@@ -53,8 +53,15 @@ export type ChatsDeps = {
   /// What a plan of `ws` reads once (move/station.ts), where the scheduler gave none.
   reads: (ws: string) => PlanReads;
   /// What a move would send of each chat (sizes.ts): told each chat here the plan read, its sessions as they are now.
-  sizes?: { seen(id: string, sessions: { key: string; stamp: string }[]): void; read(): void };
+  sizes?: { seen(id: string, sessions: { key: string; stamp: string }[]): void; read(): void; historyOf?(keys: string[]): Promise<number | null> };
+  /// What a chat's history may weigh before a move asked to asks (`HISTORY_ASK_BYTES`; a test's less).
+  historyAskBytes?: () => number;
 };
+
+/// What a chat's runtimes ran by may weigh before a move asked to (station_move's `askHistory`) is refused until the
+/// person chose whether it goes along (`history`): a chat goes on without it, afresh (`resumeLost`), as after an
+/// account switch, and a move of gigabytes of it takes long and fills the other's disk.
+export const HISTORY_ASK_BYTES = 1024 ** 3;
 
 /// What a session's room is measured against (sizes.ts): its last activity (a turn's start and end), whether it is
 /// archived (its workspace packed), and its last job and where that stands.
@@ -155,7 +162,13 @@ export function chatsModule(d: ChatsDeps): Module {
       return busy === undefined ? null : tr(stationLang(), "station.move.why.inTurn", { chat: d.store.getSession(busy)?.title ?? shortKey(busy) });
     },
     async move(item, to, progress: (p: Progress) => void, opts) {
-      await d.handover.handOver(item.id, to, { wait: d.wait?.() ?? true, progress, stoppedFor: opts?.stoppedFor });
+      if (opts?.askHistory === true && opts.history === undefined) {
+        const bytes = await d.sizes?.historyOf?.(keysOf(item)) ?? null;
+        if (bytes !== null && bytes > (d.historyAskBytes?.() ?? HISTORY_ASK_BYTES)) {
+          throw new Said(tr(stationLang(), "station.move.askHistory", { chat: item.label ?? shortKey(item.id), size: `${(bytes / 1024 ** 3).toFixed(1)} GB` }));
+        }
+      }
+      await d.handover.handOver(item.id, to, { wait: d.wait?.() ?? true, progress, stoppedFor: opts?.stoppedFor, ...(opts?.history === "without" ? { noHistory: true } : {}) });
     },
     async back(item, from, opts) {
       const request = { method: "move.back", module: "chats", id: item.id, to: d.here(), ...(opts?.stoppedFor ? { stoppedFor: opts.stoppedFor } : {}) };

@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
@@ -351,8 +351,32 @@ test("the program sizes what the worker thread's walk would gather (move/sizes.t
     // (the other side's: what is at the same places)
     const places = ref.map((x) => ({ key: x.key, room: x.room, transcripts: x.transcripts }));
     assert.deepEqual(await sizesSoon(data, "", [], { most, places }), sizes(data, "", [], { most, places }), "the same, by places");
+    if (most === 500_000) {
+      const a = mb.find((x) => x.key === "chat:a")!;
+      assert.ok(a.transcriptBytes! > 0 && a.transcriptBytes! < a.bytes, "what its runtimes ran by, apart, a part of the whole");
+    }
   }
   // (what the world closed opened again, as the other tests do)
+  chmodSync(join(wsOf2(data, "chat:a"), "closed"), 0o755);
+  chmodSync(join(wsOf2(data, "chat:a"), "secret.txt"), 0o644);
+});
+
+test("a chat gathered without its history (a move's noHistory) names none of its transcripts, as the worker thread's walk would not", { skip }, async () => {
+  const { data, db } = world();
+  const [r, m] = [dataDir("scratch-ref-nh"), dataDir("scratch-mb-nh")];
+  const ref = gather(data, db, HOME, false, r, null, ["chat:a"], false);
+  const mb = await gatherSoon(data, db, HOME, false, m, undefined, null, ["chat:a"], true);
+  const a = written(ref, r);
+  const b = written(mb, m);
+  assert.deepEqual(b.answer, a.answer, "the same answer");
+  assert.equal(b.index, a.index, "the same index, byte for byte");
+  assert.deepEqual(b.lists, a.lists, "the same lists, byte for byte");
+  const paths = [...linesOf(indexOf(mb).sessions.find((s) => s.key === "chat:a")!.at)].map((l) => JSON.parse(l).path as string);
+  assert.ok(paths.length > 0, "its room goes");
+  assert.ok(!paths.some((p) => p.includes(`${sep}transcripts${sep}`)), "none of its transcripts");
+  const whole = await gatherSoon(data, db, HOME, false, dataDir("scratch-mb-whole"), undefined, null, ["chat:a"]);
+  const wholePaths = [...linesOf(indexOf(whole).sessions.find((s) => s.key === "chat:a")!.at)].map((l) => JSON.parse(l).path as string);
+  assert.ok(wholePaths.some((p) => p.includes(`${sep}transcripts${sep}`)), "with its history, its transcripts go");
   chmodSync(join(wsOf2(data, "chat:a"), "closed"), 0o755);
   chmodSync(join(wsOf2(data, "chat:a"), "secret.txt"), 0o644);
 });

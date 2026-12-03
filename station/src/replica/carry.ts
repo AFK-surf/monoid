@@ -68,7 +68,9 @@ export type Sizing = { most: number; places?: SizedPlaces[] };
 export type SizedPlaces = { key: string; room: string | null; transcripts: string[] };
 /// A session sized: its bytes, whether all of it was walked, and where its things are (here: what the other station is
 /// asked to size of its own).
-export type Sized = SizedPlaces & { bytes: number; files: number; complete: boolean };
+/// `transcriptBytes`: of `bytes`, what the runtimes ran by (its transcripts, an Antigravity CLI's own store), which a move
+/// asks about before taking a gigabyte of (move/chats.ts `HISTORY_ASK_BYTES`).
+export type Sized = SizedPlaces & { bytes: number; transcriptBytes?: number; files: number; complete: boolean };
 /// The most of a session's transcripts' places a sizing names (more are left out of the other station's sizing, which
 /// then says less there: the move is never refused for them).
 export const SIZED_TRANSCRIPTS = 64;
@@ -272,7 +274,9 @@ export const gatherSoon = (
   signal?: AbortSignal,
   agent: string | null = null,
   keys: readonly string[] | null = null,
-) => inProgram<Gathered>({ op: "gather", dataDir, db, ws, home, scratch, agent, keys, own: OWN_SKILLS }, signal);
+  /// None of what the runtimes ran by (a chat moved alone, move/chats.ts `history`): it goes on afresh there.
+  noHistory = false,
+) => inProgram<Gathered>({ op: "gather", dataDir, db, ws, home, scratch, agent, keys, own: OWN_SKILLS, ...(noHistory ? { noHistory: true } : {}) }, signal);
 
 export type PlaceAuth = {
   allowedRooms?: Record<string, string>;
