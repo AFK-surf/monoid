@@ -311,7 +311,8 @@ fn recent_tile_node(
 /// its top end corner (chosen: its number on the primary), a video's play mark in its foot's start corner, each
 /// concentric with the tile's `corner`. Pressed while none is chosen, `tapped` with its place (1 the first); while
 /// some are, it is chosen or not, as its ring does. `floating`: a tile of the floating strip (recent_floating_strip_node,
-/// recent_floating_w × recent_floating_h), a hairline inside its edge on the light where no glass parts it from the page.
+/// recent_floating_w × recent_floating_h), a soft shadow under it and a hairline inside its edge on the light where no
+/// glass parts it from the page.
 fn recent_photo_node(
   parent : @view.View,
   p : @signals.Signal[(String, Bool)],
@@ -370,6 +371,8 @@ fn recent_photo_node(
       })
       |> ignore
       if floating {
+        // (floating over the page as it is, no scrim under it: a soft shadow under it)
+        t.shadow(Is(recent_floating_shadow)).shadow_outside(Is(true)) |> ignore
         t.box(fn(o) {
           o.over(Is(true)).radius(Is(corner)) |> ignore
           @sf.style_node(o, fn() { recent_floating_edge })
@@ -447,9 +450,14 @@ fn recent_floating_strip_node(v : @view.View, tapped : (Int) -> Unit, off : () -
 }
 
 ///|
-/// The floating strip's row: 12 under what is over it, its tiles 8 apart.
+/// The floating strip's row: 12 under what is over it and 12 over what is under it (its tiles' shadows' room), its
+/// tiles 8 apart.
 // kept across runs: a value (no field of it changes)
-let recent_floating_row : @ui.Style = @ui.css("row pt=S3 gap=S2")
+let recent_floating_row : @ui.Style = @ui.css("row pt=S3 pb=S3 gap=S2")
+
+///|
+/// A floating tile's shadow (blur, down, ink): soft, a little under it.
+let recent_floating_shadow : (Double, Double, Int64) = (3.5, 1.0, 0x00000024L)
 
 ///|
 let recent_floating_w : Double = 104.0

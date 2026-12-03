@@ -602,14 +602,14 @@ fn sheet_node(
       layer.reacts(fn() { layer.leaving() }, fn(going) {
         if going {
           gate.stop()
-          // (bare: its scrim gone as what it holds goes, nothing of it sinking: floating_sheet_leave_ms)
-          dim.go_ms(layer, 0.0, if bare { floating_sheet_leave_ms } else { @motion.sheet_scrim_ms }, ease=Out)
           floating.risen.set(false)
-          // (closed on its way from as tall as it stood: it sinks away from where it is seen then, as fast as it went)
+          // (closed on its way from as tall as it stood: it sinks away from where it is seen then, as fast as it went;
+          // bare, it has no scrim and nothing of it sinks: what it holds goes back by itself, floating_sheet_leave_ms)
           let carried_off = carried()
           let inset = if had_ime.val { @signals.untracked(fn() { layer.keyboard_inset() }) } else { 0.0 }
           let off = (carried_off.0 - inset, carried_off.1)
           if !bare {
+            dim.go_ms(layer, 0.0, @motion.sheet_scrim_ms, ease=Out)
             below.go(sheet_box, layer, 1.0, reach.untracked(), speed?=let_go_speed.val, off~)
           }
           let_go_speed.val = None
@@ -621,8 +621,9 @@ fn sheet_node(
             }
             // (how tall it rises, for a sheet under it to step back out of its way: covered_by's there)
             rises(own_now())
-            dim.go_ms(layer, 1.0, @motion.sheet_scrim_ms, ease=Out)
+            // (bare: no scrim, nothing of it rising; what it holds comes in by itself, floating.risen)
             if !bare {
+              dim.go_ms(layer, 1.0, @motion.sheet_scrim_ms, ease=Out)
               below.go(sheet_box, layer, 0.0, reach.untracked(), late=false)
             }
             floating.risen.set(true)
@@ -832,11 +833,11 @@ fn sheet_node(
       // the sheet)
       .scrim_under()
       .margin(By(fn() { (0.0, 0.0, 0.0, -ime_under()) }))
-      .ground(By(fn() {
-        let dimmed = if vanished() || !dims() { 0.0 } else { live_dim() }
-        @ui.alpha(sheet_scrim, if bare { floating_sheet_scrim * dimmed } else { dimmed })
-      }))
       |> ignore
+      // (bare: none, the page under what it holds as it is)
+      if !bare {
+        layer.ground(By(fn() { @ui.alpha(sheet_scrim, if vanished() || !dims() { 0.0 } else { live_dim() }) })) |> ignore
+      }
       // (the room over it: what a press closes it on)
       layer.box(fn(s) { s.grow(Is(1.0)) |> ignore }) |> ignore
       gate.collect(fn() {

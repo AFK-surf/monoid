@@ -266,8 +266,8 @@ priv struct Presented {
   /// presented as a sheet closed whose going was not yet seen: how tall that one stood. As a sheet too, this one comes
   /// in its place (sheet_node: there at once that tall, on to its own height, the scrim as it was), not from below as
   /// that one sinks across it
-  /// (or a bare sheet (floating_sheet_nodes) closed so, or this one bare with any closed so: from none tall at the
-  /// window's foot, its scrim as that one's was, that one going as it goes: no glass to stand in the place of)
+  /// (never a bare sheet (floating_sheet_nodes) nor one in a bare sheet's place: no glass to stand in the place of, nor
+  /// scrim to hand on; each comes and goes as it would alone, the scrim fading in or out with the one with glass)
   in_place : Double?
   /// the serial of the one presented in its place (`in_place`'s; 0 none): drawn no more once that one is a sheet in it
   mut taken_by : Int
@@ -638,15 +638,7 @@ fn present(shows : Shows, from : Anchor, line? : String = "", gone? : () -> Unit
     stands_now: None,
     closed_now: false,
     held,
-    in_place: match closed_sheet {
-      Some(old) => Some(old.stands)
-      None =>
-        if presented_now.val.iter().any(fn(q) { q.closed_now && q.taken_by == 0 && (presented_bare(q) || bare_new) }) {
-          Some(0.0)
-        } else {
-          None
-        }
-    },
+    in_place: closed_sheet.map(fn(old) { old.stands }),
     taken_by: 0,
     chosen: false,
     confirm_said: false,
@@ -1658,15 +1650,17 @@ fn back_under(p : Presented) -> Bool {
 
 ///|
 /// Which one presented dims what is under it (its serial; 0 none): one scrim however many are over one another (the
-/// person's 2026-11-02: no darker for each). The lowest of those that dim (a sheet; a dialog in the middle, not a
-/// stage, whose night is its own) open now, so what is over it is no darker and, it closed under one still open, the
-/// one over it dims at once as it goes; none open, the lowest still drawn as it goes, its scrim fading with it. Read
-/// as one is presented, closed or let go (`sheet`: whether they are drawn as sheets, the window Small).
+/// person's 2026-11-02: no darker for each). The lowest of those that dim (a sheet, not a bare one; a dialog in the
+/// middle, not a stage, whose night is its own) open now, so what is over it is no darker and, it closed under one
+/// still open, the one over it dims at once as it goes; none open, the lowest still drawn as it goes, its scrim fading
+/// with it. Read as one is presented, closed or let go (`sheet`: whether they are drawn as sheets, the window Small).
 fn scrim_owner(sheet : Bool) -> Int {
   presented_said.val.get() |> ignore
   let dims = fn(p : Presented) {
     match p.shows {
-      Panel(x) if x.stage => false
+      // (a stage's night its own; a bare sheet's parts float over the page as it is: neither holds the scrim, so the
+      // sheet presented as a bare one closes, or closing as one comes back, fades its own in or out whole)
+      Panel(x) if x.stage || x.nodes.bare => false
       _ => presented_how_of(p, sheet) != AsPopover
     }
   }
@@ -2327,12 +2321,6 @@ fn panel_foot_room(footed : Bool, ruled : Bool) -> Double {
 ///|
 // kept across runs: a value (no field of it changes)
 let panel_grows : @ui.Style = @ui.style(w=Full, h=grow)
-
-///|
-/// Whether `p` is a bare sheet's (floating_sheet_nodes).
-fn presented_bare(p : Presented) -> Bool {
-  shows_bare(p.shows)
-}
 
 ///|
 /// Whether `shows` is a bare sheet (floating_sheet_nodes).

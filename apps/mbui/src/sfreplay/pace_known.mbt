@@ -185,7 +185,7 @@ let strict_known : Map[String, (String, String)] = Map([
     "station-files",
     (
       "its motion at rest at 2608.158935546875 ms, 22.152099609375 ms after the run's next step (2586.0068359375 ms; its timeline 9.5 ms later from its first step); said since the last step that acted: ",
-      "traced: ＋'s sheet on 小屏 has no glass of its own since its parts float (sfpages/attach.mbt, controls' floating_sheet_nodes), so the station picker Station 文件 opens comes in from the window's foot (sheet_node's in_place from none tall, presenters' present) where the run's app put it in place of ＋'s glass sheet at that sheet's height: its way to its own height (@ui.move_ms, 400 ms) is 22 ms longer than the person took before pressing in it; the trace was recorded with the glass sheet",
+      "traced: ＋'s sheet on 小屏 has no glass of its own since its parts float (sfpages/attach.mbt, controls' floating_sheet_nodes), so the station picker Station 文件 opens rises from the window's foot as a sheet alone does (nothing comes in a bare sheet's place, presenters' present) where the run's app put it in place of ＋'s glass sheet at that sheet's height: its way to its own height (@ui.move_ms, 400 ms) is 22 ms longer than the person took before pressing in it; the trace was recorded with the glass sheet",
     ),
   ),
   (
