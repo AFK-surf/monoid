@@ -3,7 +3,7 @@
 // (draft-miller-ssh-agent): list identities, sign; anything else fails. Keys are OpenSSH's own format
 // (`openssh-key-v1`, unencrypted) or PEM, Ed25519 or RSA.
 import { type KeyObject, createPrivateKey, createPublicKey, sign } from "node:crypto";
-import { type Server, type Socket, createServer } from "node:net";
+import { platform } from "../platform/index.ts";
 
 const REQUEST_IDENTITIES = 11;
 const IDENTITIES_ANSWER = 12;
@@ -152,28 +152,14 @@ export function answer(k: SshKey, message: Buffer, allowed: () => boolean): Buff
   return Buffer.from([FAILURE]);
 }
 
-/// Serves the agent on `path` (a Unix socket) until closed.
-export function serveAgent(path: string, k: SshKey, allowed: () => boolean): Promise<Server> {
-  const server = createServer((socket: Socket) => {
-    let held = Buffer.alloc(0);
-    socket.on("data", (chunk: Buffer) => {
-      held = Buffer.concat([held, chunk]);
-      while (held.length >= 4) {
-        const n = held.readUInt32BE(0);
-        if (n > 256 * 1024) return void socket.destroy();
-        if (held.length < 4 + n) break;
-        const reply = answer(k, held.subarray(4, 4 + n), allowed);
-        held = held.subarray(4 + n);
-        socket.write(Buffer.concat([u32(reply.length), reply]));
-      }
-    });
-    socket.on("error", () => socket.destroy());
-  });
-  return new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(path, () => {
-      server.off("error", reject);
-      resolve(server);
-    });
-  });
+/// Serves the agent on `path` until closed. Closing immediately revokes signing and destroys accepted sockets.
+export async function serveAgent(path: string, k: SshKey, allowed: () => boolean): Promise<{ close(): void }> {
+  let active = true;
+  const handle = await platform.listenSshAgent(path, (msg) => answer(k, msg, () => active && allowed()));
+  return {
+    close() {
+      active = false;
+      handle.close();
+    },
+  };
 }

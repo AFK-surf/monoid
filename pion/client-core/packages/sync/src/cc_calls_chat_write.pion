@@ -7,6 +7,7 @@ import "base_codec"
 import "i18n"
 import "protocol"
 import "sql"
+import "views"
 
 fn invalid_params(message : String) -> protocol::CoreError {
   protocol::CoreError::{ code: "invalid_params", message }
@@ -150,6 +151,10 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     None => base_codec::json_arr([])
   }
   let client = base_codec::json_get(params, "client")
+  let uploads = match views::uploads_param(params) {
+    Ok(u) => self.uploads_now(u)
+    Err(e) => return Some(protocol::CoreEvent::Err(id, invalid_params(e)))
+  }
   let no_chat = Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.no_chat"))))
   let thread = match self.local_outbox.pending_thread(station, session) {
     Some(Some(th)) => th
@@ -168,7 +173,7 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
         None => ()
       }
       // (to a chat asked for here as an Antigravity one its words go as a file, `#asFile`)
-      let as_file = self.agy_as_file(text, None, self.agy_target(station, None, Some(session)))
+      let as_file = with_uploads(self.agy_as_file(text, None, self.agy_target(station, None, Some(session))), uploads)
       for i in 0..<as_file.length() {
         fields.push(as_file[i])
       }
@@ -196,7 +201,7 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
       }
     }
   }
-  let as_file = self.agy_as_file(text, None, self.agy_target(station, Some(thread), Some(session)))
+  let as_file = with_uploads(self.agy_as_file(text, None, self.agy_target(station, Some(thread), Some(session))), uploads)
   match self.local_outbox.send_message(
     self.rt,
     thread,
@@ -324,7 +329,11 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
     Some(base_codec::Json::Arr(xs)) => xs
     _ => []
   }
-  if text.length() == 0 && attachments.length() == 0 && quotes.length() == 0 {
+  let uploads = match views::uploads_param(params) {
+    Ok(u) => self.uploads_now(u)
+    Err(e) => return Some(protocol::CoreEvent::Err(id, invalid_params(e)))
+  }
+  if text.length() == 0 && attachments.length() == 0 && uploads.length() == 0 && quotes.length() == 0 {
     return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_reply"))))
   }
   match self.write_refused(station) {
@@ -355,7 +364,7 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
   }
   let ck = "reply-" + th.to_string() + "-" + seq.to_string() + "-" + base_codec::hex_encode(self.db.shell.random(6))
   let author = if self.viewer_marks.me.length() > 0 { self.viewer_marks.me } else { "me" }
-  let as_file = self.agy_as_file(text, None, self.agy_target(station, Some(th), None))
+  let as_file = with_uploads(self.agy_as_file(text, None, self.agy_target(station, Some(th), None)), uploads)
   match self.local_outbox.send_message(
     self.rt,
     th,

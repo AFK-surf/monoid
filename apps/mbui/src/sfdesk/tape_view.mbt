@@ -1068,6 +1068,7 @@ pub fn tape_view(v : @view.View, src : Source, ready~ : (Page) -> Bool, most~ : 
       }))
       |> ignore
       tape_in_use(side, Side)
+      tape_quiet_cycles(side, Side)
       tape_swipes(side, Side)
       let side_geom_c = @signals.computed(fn(_) { tape_side_geom(side) }, same=fn(a, b) { a == b })
       let side_ground_c = @signals.computed(fn(_) { tape_side_ground(side) }, same=fn(a, b) { a == b })
@@ -1238,11 +1239,22 @@ fn tape_in_use(n : @view.View, p : TapePane) -> Unit {
 }
 
 ///|
+/// Silences ambient cycles (`View::cycle`, `View::cycle_resident`) inside a peeking tape panel covered at rest behind
+/// the active panel so its visible edge strip does not wake the display link while idle.
+fn tape_quiet_cycles(n : @view.View, p : TapePane) -> Unit {
+  n.quiet_cycles(By(fn() { wide.tape_at.get() != p && wide.tape_pull.get() != Some(p) && tape_goes.rest.get() }))
+  |> ignore
+}
+
+///|
 /// The panel `p` in column `n`, its room round it (tape_panel_room) and `before` it (the side panel's 8 from the
 /// page's), what `held` puts in it; in use as the keyboard has it while it is the one in use (tape_in_use).
 fn tape_panel_box(n : @view.View, p : TapePane, before : Double, held : (@view.View) -> Unit) -> Unit {
   n.box(fn(room) {
     tape_in_use(room, p)
+    if p != Page {
+      tape_quiet_cycles(room, p)
+    }
     room
     .over(Is(true))
     .padding(By(fn() {

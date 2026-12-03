@@ -56,8 +56,8 @@ fn Sharing::serve(self : Sharing, w : World, req : host_mesh::PeerRequest) -> Un
     }
     // (the plane asked again first: nothing is lent on its word from before)
     "share.lend" => self.ask_fresh(Asked(req,id,jstr(request,"rejected")))
-    // What the host knows of the account's state (its check and allowance) is the sessions' and not kept here yet.
-    "share.status" => answer_json(req,base_codec::json_obj([("check",base_codec::json_null()),("quota",base_codec::json_null())]))
+    // What the host knows of the account (its check and allowance), as its sessions actor keeps it (share_status.pion).
+    "share.status" => answer_json(req,self.status_answer(p))
     _ => req.answer(Err("unknown share request " + method))
   }
 }

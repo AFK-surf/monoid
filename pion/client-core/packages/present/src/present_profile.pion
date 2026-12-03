@@ -8,7 +8,7 @@ import "base_codec"
 import "i18n"
 
 /// `profiles.ts` `GROUPS`: the kinds of account a station's list has a section each for, in their order.
-let PP_GROUPS : Array[String] = ["claude", "chatgpt", "grok", "kimi", "opencode", "cursor", "devin", "copilot", "kiro", "agy", "colab", "key", "service"]
+let PP_GROUPS : Array[String] = ["claude", "chatgpt", "grok", "kimi", "opencode", "cursor", "devin", "copilot", "kiro", "agy", "colab", "key", "local", "service"]
 
 /// `profiles.ts` `group`: the kind of account a profile is listed under.
 pub fn profile_group(p : base_codec::Json) -> String {
@@ -22,6 +22,9 @@ pub fn profile_group(p : base_codec::Json) -> String {
   }
   if cj_true(access, "login") {
     return if cj_string(access, "provider") == Some("kimi-code") { "kimi" } else { "opencode" }
+  }
+  if cj_string(access, "kind") == Some("api-provider") && fm_served(cj_string(access, "provider").unwrap_or("")) {
+    return "local"
   }
   if cj_string(access, "kind") != Some("subscription") {
     return "key"
@@ -68,7 +71,27 @@ pub fn profile_group_title(g : String, lang : String) -> String {
     "agy" => i18n::tr(lang, "core-views.profiles.group.agy")
     "colab" => i18n::tr(lang, "core-views.profiles.group.colab")
     "key" => i18n::tr(lang, "core-views.profiles.group.key")
+    "local" => i18n::tr(lang, "core-views.profiles.group.local")
     _ => i18n::tr(lang, "core-views.profiles.group.service")
+  }
+}
+
+/// `present.ts` `servingText`: a profile on a model server its station starts itself (Portato) says the server's
+/// state, in place of its check's. None while nothing of it runs, or for any other profile.
+fn pp_serving_text(serving : base_codec::Json, lang : String) -> Option[(String, String)] {
+  match cj_string(serving, "state") {
+    Some("starting") => Some((i18n::tr(lang, "core-views.present.profile.serving.starting"), "neutral"))
+    Some("using") => Some((i18n::tr(lang, "core-views.present.profile.serving.using"), "neutral"))
+    Some("warm") => Some((i18n::tr(lang, "core-views.present.profile.serving.warm"), "neutral"))
+    Some("failed") => match cj_string(serving, "error") {
+      Some(error) => if error.length() > 0 {
+        Some((i18n::tr(lang, "core-views.present.profile.serving.failed_why", [("error", error)]), "red"))
+      } else {
+        Some((i18n::tr(lang, "core-views.present.profile.serving.failed"), "red"))
+      }
+      None => Some((i18n::tr(lang, "core-views.present.profile.serving.failed"), "red"))
+    }
+    _ => None
   }
 }
 
@@ -101,6 +124,17 @@ fn pp_issue(title : String, detail : String, next : String, action : String, lab
   ])
 }
 
+/// The name of the provider a profile is on, as `SOURCES` says it ("" where it names none known).
+fn pp_served_name(p : base_codec::Json) -> String {
+  match cj_string(cj_at(p, "access"), "provider") {
+    Some(id) => match fm_find(id) {
+      Some(source) => source.name
+      None => ""
+    }
+    None => ""
+  }
+}
+
 /// `profileTrouble`: a provider's or a check's state, with a safe next step; none where all is well.
 pub fn profile_trouble(p : base_codec::Json, lang : String) -> base_codec::Json {
   let check = cj_at(p, "check")
@@ -113,6 +147,18 @@ pub fn profile_trouble(p : base_codec::Json, lang : String) -> base_codec::Json 
       tr("core-views.present.trouble.blocked_next"),
       "quota",
       tr("core-views.present.trouble.quota_again"),
+    )
+  }
+  // A model server its station starts itself (Portato) that did not start: why, and a check to start it again.
+  let serving = cj_at(p, "serving")
+  if cj_string(serving, "state") == Some("failed") {
+    let title = tr("core-views.present.profile.serving.failed")
+    return pp_issue(
+      title,
+      pp_detail(base_codec::json_obj([("detail", cj_at(serving, "error"))]), title),
+      i18n::tr(lang, "core-views.present.trouble.serving_next", [("name", pp_served_name(p))]),
+      "check",
+      tr("core-views.present.trouble.check_label"),
     )
   }
   let state = cj_string(check, "state")
@@ -375,7 +421,10 @@ pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json 
   } else if blocked {
     (i18n::tr(lang, "core-views.present.profile.blocked"), "red")
   } else {
-    pp_check_text(check, lang)
+    match pp_serving_text(cj_at(o, "serving"), lang) {
+      Some(serving) => serving
+      None => pp_check_text(check, lang)
+    }
   }
   o = cj_with(o, "checkText", base_codec::json_str(text))
   o = cj_with(o, "checkTone", base_codec::json_str(tone))

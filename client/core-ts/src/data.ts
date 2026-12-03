@@ -7,6 +7,7 @@
 // out; each database's writer says which topics a burst changed, and the store pushes what changed (keyed deltas).
 import { Deferred, Effect, Fiber, Queue, Semaphore } from "effect";
 import { OVERVIEW_CHAT, OVERVIEW_PROFILED, OVERVIEW_SETTINGS, ROOM_BACK_PAGES } from "./db/schema.ts";
+import { CLOSED_JOBS_KEPT } from "./db/jobs.ts";
 import { AccountDb, LIST_OF, MD_SHOWN_EVERY, foundOf, type ChatFound, type Changes, type Derive, type HeadRow, type ListKind, type LogTable, type MdPut, type MovedTo, type RowChange, frozen } from "./db/account.ts";
 import type { SharedMarkKind, SharedMarksSnapshot, SharedMeta } from "./db/chats.ts";
 import { KEPT as BESIDE, type AnyKept, type Kept, type Maker, type Owner } from "./db/kept.ts";
@@ -419,6 +420,8 @@ const KEPT_CHECK_MS = 10_000;
 const KEPT_FULL_BACKOFF_MS = 10 * 60_000;
 /// Minimum interval between runtime room-reclamation runs triggered by eviction (startup always runs once).
 const ROOM_BACK_EVERY_MS = 5 * 60_000;
+/// How many jobs over one step of letting them go looks at (`#pruneClosedJobs`): a transaction of a few hundred rows.
+export const CLOSED_JOBS_STEP = 500;
 
 /// What a database's state says through the `status` topic: a burst not written for want of room, a database a newer
 /// core wrote (read only), one another process holds.
@@ -628,6 +631,9 @@ export class Data {
   readonly #shown = new Map<string, number>();
   /// A room check already running for an account; writes during it do not start another one.
   readonly #keeping = new Set<AccountDb>();
+  /// Accounts letting go of jobs over past what is kept (`#pruneClosedJobs`).
+  readonly #pruningJobs = new Set<AccountDb>();
+  #pruneWaiters: Deferred.Deferred<void>[] = [];
   /// Accounts currently giving unused pages back to the device (`#giveBackRoom`).
   readonly #givingBack = new Set<AccountDb>();
   /// Per-db backoff timestamp when the transcripts that may not go alone exceed the room.
@@ -991,6 +997,7 @@ export class Data {
           this.onPublished(db);
           this.#keepWithin(db);
           this.#giveBackRoom(db);
+          this.#pruneClosedJobs(db);
           this.#tellAll();
           return db;
         }),
@@ -1154,6 +1161,7 @@ export class Data {
         this.onRoomAgain((station) => this.of(station) === db);
       }
     }
+    if (db.closedJobsWritten() >= CLOSED_JOBS_KEPT) this.#pruneClosedJobs(db);
     if (changes.logs.size > 0) {
       const now = this.#host.nowMs();
       if (now - this.#keptAt >= KEPT_CHECK_MS) {
@@ -2702,6 +2710,53 @@ export class Data {
     }));
   }
 
+  /// The jobs over past what a database keeps (db/jobs.ts CLOSED_JOBS_KEPT) let go of, CLOSED_JOBS_STEP at a time, each
+  /// step its own transaction and a turn of its own, after the first views have been answered (`mdTurn`): at open (a
+  /// database of before may hold hundreds of thousands), and once as many more were written as it keeps. Those shown are
+  /// spared (`jobShown`). The pages they took are given back to the device after (`#giveBackRoom`).
+  #pruneClosedJobs(db: AccountDb): void {
+    if (db.readOnly || this.#pruningJobs.has(db)) return;
+    this.#pruningJobs.add(db);
+    let gone = false;
+    this.#runner.fork(Effect.gen({ self: this }, function* () {
+      try {
+        yield* Effect.yieldNow;
+        yield* this.mdTurn();
+        db.closedJobsWritten(true);
+        let after = 0;
+        while (this.#dbs.get(db.sub) === db) {
+          const step = db.pruneClosedJobs(after, CLOSED_JOBS_STEP, (station, id) => this.jobShown(station, id));
+          if (step === null) return;
+          if (step === "busy") yield* db.committed;
+          else {
+            after = step;
+            gone = true;
+            yield* Effect.yieldNow;
+          }
+        }
+      } finally {
+        this.#pruningJobs.delete(db);
+        if (gone && this.#dbs.get(db.sub) === db && db.freelistPages() >= ROOM_BACK_PAGES) this.#giveBackRoom(db, ROOM_BACK_PAGES);
+        if (this.#pruningJobs.size === 0) {
+          const waiting = this.#pruneWaiters;
+          this.#pruneWaiters = [];
+          for (const d of waiting) Deferred.doneUnsafe(d, Effect.void);
+        }
+      }
+    }));
+  }
+
+  /// Resolves once the jobs over past what is kept are let go of (`#pruneClosedJobs`) in every open database.
+  get closedJobsLetGo(): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      if (this.#pruningJobs.size === 0) return Effect.void;
+      return Effect.flatMap(Deferred.make<void>(), (d) => {
+        this.#pruneWaiters.push(d);
+        return Deferred.await(d);
+      });
+    });
+  }
+
   /// Gives unused pages in `db` back to the device in bounded steps after the first views have been answered
   /// (`mdTurn`), yielding between steps so startup reads and writes are never blocked.
   #giveBackRoom(db: AccountDb, minFree = 1): void {
@@ -2874,9 +2929,14 @@ export class Data {
     return this.of(station)?.job(station, id);
   }
 
-  putJob(station: string, job: unknown, open: boolean): boolean {
-    return this.of(station)?.putJob(station, job, open) ?? false;
+  /// A job as it is now (`keepClosed`: one over is written though none was held: see db/jobs.ts `putJob`).
+  putJob(station: string, job: unknown, open: boolean, keepClosed = true): boolean {
+    return this.of(station)?.putJob(station, job, open, keepClosed) ?? false;
   }
+
+  /// Whether a job's own topic is shown now (station/sync.ts): what of it is held stays, and a job over that a station
+  /// tells of is written.
+  jobShown: (station: string, id: string) => boolean = () => false;
 
   dropJob(station: string, id: string): boolean {
     return this.of(station)?.dropJob(station, id) ?? false;

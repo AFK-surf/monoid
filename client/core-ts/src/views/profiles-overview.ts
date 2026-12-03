@@ -66,6 +66,9 @@ export type OverviewPool = {
   /// How many more accounts of its usual plan, full, it would take not to go without, the week foreseen and the weeks
   /// after it (`neededFor`); none where it does not go without.
   neededAccounts: number | null;
+  /// The subscription tier `neededAccounts` counts in (most common `planText` among active accounts of that tier's
+  /// weight); absent when `neededAccounts` is null or no single tier name is known.
+  neededPlan?: string;
   /// How fast its models wrote (tokens a second, to a tenth; -1 where none of their calls was timed then): Claude's, Fable's,
   /// Codex's and Gemini's alone, by the models their calls named (`speedPool`), none where nothing was timed at all.
   speed?: PoolSpeed;
@@ -236,6 +239,7 @@ type Hours = { snaps: Snap[]; spend: Map<string, Map<number, number>> };
 /// An account as a pool takes it.
 type Slot = {
   weight: number;
+  plan: string;
   broken: boolean;
   ready: boolean;
   long: Win | null;
@@ -457,7 +461,7 @@ function slot(item: J, hours: Hours, now: number, scope: string, long: Win | nul
   const lockedHours = o.lockedHours ?? 0;
   const gate = o.gate ?? null;
   const ready = !broken && usable && (long === null || long.used < 100) && (short === null || short.used < 100) && (gate === null || gate.used < 100) && lockedHours <= 0;
-  return { weight: o.weight ?? planWeight(item), broken, ready, long: exact(long, hours, now), short: exact(short, hours, now), lockedHours, gate: exact(gate, hours, now), scope, hours };
+  return { weight: o.weight ?? planWeight(item), plan: str(item?.profile?.planText).trim(), broken, ready, long: exact(long, hours, now), short: exact(short, hours, now), lockedHours, gate: exact(gate, hours, now), scope, hours };
 }
 
 /// Whether a gate resets with its window (Claude's week and its Fable week: the same moment, a millisecond apart):
@@ -1158,7 +1162,9 @@ function poolOf(spec: PoolSpec, now: number, offsetMin: number, exactOnly = fals
   // pace asks 3); where nothing is left now, the cycles' so far if faster: an hour it could not spend in is no pace
   // of its)
   const pace = Math.max(base, nowAvail <= 0.3 ? cycleAvg : 0);
-  const neededAccounts = overPace ? neededFor(active, shares, weight, tanks, demandArr, pace, exactOnly) : null;
+  const needed = overPace ? neededFor(active, shares, weight, tanks, demandArr, pace, exactOnly) : null;
+  const neededAccounts = needed?.count ?? null;
+  const neededPlan = needed?.plan;
   // (over it, or going without within the week: said against the faster of now's pace and the week's, never above
   // -0.1, so it falls as either rises)
   const net = sustainable - recent;
@@ -1176,6 +1182,7 @@ function poolOf(spec: PoolSpec, now: number, offsetMin: number, exactOnly = fals
     starveSpans,
     hourlyNet,
     neededAccounts,
+    ...(neededPlan !== undefined ? { neededPlan } : {}),
   };
 }
 
@@ -1189,13 +1196,36 @@ function mode(xs: number[]): number | null {
   return best;
 }
 
+/// The single most common non-empty `planText` among active accounts of `unitWeight`, or undefined when none is known
+/// or two distinct tier names tie.
+function planForWeight(active: Slot[], unitWeight: number): string | undefined {
+  const counts = new Map<string, number>();
+  for (const s of active) {
+    if (s.weight !== unitWeight || s.plan === "") continue;
+    counts.set(s.plan, (counts.get(s.plan) ?? 0) + 1);
+  }
+  let best: string | undefined;
+  let most = 0;
+  let tied = false;
+  for (const [plan, c] of counts) {
+    if (c > most) {
+      best = plan;
+      most = c;
+      tied = false;
+    } else if (c === most) {
+      tied = true;
+    }
+  }
+  return tied ? undefined : best;
+}
+
 /// The fewest accounts of the pool's usual plan (its accounts' most common weight, cycle and five hours, a five hours
 /// the share of its week its own are read to be), each full and its week begun now, that put beside its own keep it
 /// from going without: the week foreseen (`demand`) goes without by no more than `NEEDED_SLACK` in all, and their
 /// cycles give back what it asks an hour on the whole (`pace`), so the weeks after go on so. Each is reckoned at the
 /// pool's shares with them in (`scale`), as the pools made again of those accounts would be. None (null) where it
 /// goes without by no more than that as it is; most `NEEDED_MOST`.
-function neededFor(active: Slot[], shares: number[], weight: number, tanks: Tank[], demandArr: Float64Array, pace: number, exactOnly = false): number | null {
+function neededFor(active: Slot[], shares: number[], weight: number, tanks: Tank[], demandArr: Float64Array, pace: number, exactOnly = false): { count: number; plan?: string } | null {
   const unitWeight = mode(active.map((s) => s.weight))!;
   const unitShare = (unitWeight / weight) * 100;
   const unitCycle = mode(active.flatMap((s) => (s.long !== null ? [cycleOf(s.long)] : []))) ?? 168;
@@ -1218,6 +1248,10 @@ function neededFor(active: Slot[], shares: number[], weight: number, tanks: Tank
     return simulateTotalUnmet(tanks, k, unitShare, unitCycle, unitShort, demandArr, scale, NEEDED_SLACK, exactOnly);
   };
   if (canKeepUp(0)) return null;
+  const result = (count: number) => {
+    const plan = planForWeight(active, unitWeight);
+    return plan !== undefined ? { count, plan } : { count };
+  };
   // (lo: so few do not keep it from going without; hi: so many do)
   let lo = 0;
   const slope = unitShare * (1 / unitCycle - 0.005 / 100);
@@ -1225,14 +1259,14 @@ function neededFor(active: Slot[], shares: number[], weight: number, tanks: Tank
     const kExact = (pace + 0.005 - existingSteady) / slope;
     const kMin = Math.min(NEEDED_MOST, Math.max(0, Math.floor(kExact) - 1));
     if (kMin > 0 && !canKeepUp(kMin)) {
-      if (kMin >= NEEDED_MOST) return NEEDED_MOST;
+      if (kMin >= NEEDED_MOST) return result(NEEDED_MOST);
       lo = kMin;
     }
   }
   let step = 1;
   let hi = Math.min(NEEDED_MOST, lo + step);
   while (!canKeepUp(hi)) {
-    if (hi >= NEEDED_MOST) return NEEDED_MOST;
+    if (hi >= NEEDED_MOST) return result(NEEDED_MOST);
     lo = hi;
     step *= 2;
     hi = Math.min(NEEDED_MOST, lo + step);
@@ -1242,7 +1276,7 @@ function neededFor(active: Slot[], shares: number[], weight: number, tanks: Tank
     if (canKeepUp(mid)) hi = mid;
     else lo = mid;
   }
-  return hi;
+  return result(hi);
 }
 
 /// What a pool made of its rows reads of each (`poolSpecs`, `slot`, `windowsOf`, `needsFix`, `planWeight`: its kind,

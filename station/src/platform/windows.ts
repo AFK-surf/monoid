@@ -7,9 +7,10 @@ import { cpus as cpuList, freemem, release, totalmem, uptime as osUptime, versio
 import { delimiter, dirname, join, win32 } from "node:path";
 import { createConnection } from "node:net";
 import { access, copyFile, link as hardLink, lstat, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { holder, osCpuTicks, pidAlive, runnerBinary } from "./processes.ts";
+import { loadMesh } from "../mesh/native.ts";
 import type { Env, Found, Host, Platform } from "./index.ts";
 import { pressureOfAvailable, trim } from "./text.ts";
 import { PRODUCTS, STILLFAIL } from "../../../client/i18n/brand.ts";
@@ -60,6 +61,44 @@ const isFile = (p: string) => {
     return false;
   }
 };
+
+/// Converts a Windows drive path (`C:\Windows\System32\OpenSSH`) to MSYS2/Git Bash POSIX form
+/// (`/c/Windows/System32/OpenSSH`) for use in `export PATH=...` inside Git Bash `sh -c`.
+export function windowsPosixPath(winPath: string): string {
+  const slash = winPath.replaceAll("\\", "/");
+  return /^[A-Za-z]:\//.test(slash) ? `/${slash[0]!.toLowerCase()}${slash.slice(2)}` : slash;
+}
+
+/// Prepares a `mode: "ssh"` command and environment for Git Bash on Windows: Git Bash's `sh` prepends `/usr/bin`
+/// ahead of inherited `PATH`, so bare `ssh` resolves to MSYS2's OpenSSH which cannot open Windows named-pipe
+/// `SSH_AUTH_SOCK` (`\\.\pipe\…`). When Windows' built-in OpenSSH (`%SystemRoot%\System32\OpenSSH\ssh.exe`) is present,
+/// prepends its POSIX directory to `PATH` inside the command and points `GIT_SSH` at it unless the caller already set
+/// `GIT_SSH` or `GIT_SSH_COMMAND`.
+export async function windowsSshCommandSetup(
+  env: Record<string, string>,
+  command: string,
+  there: (path: string) => Promise<boolean> = async (p) => (await stat(p).catch(() => null))?.isFile() === true,
+): Promise<{ env: Record<string, string>; command: string }> {
+  const envVal = (name: string) => {
+    const upper = name.toUpperCase();
+    const k = Object.keys(env).find((e) => e.toUpperCase() === upper);
+    if (k !== undefined && env[k]) return env[k];
+    const pk = Object.keys(process.env).find((e) => e.toUpperCase() === upper);
+    return pk !== undefined ? process.env[pk] : undefined;
+  };
+  const systemRoot = envVal("SystemRoot") || envVal("WINDIR") || "C:\\Windows";
+  const openSshDir = win32.join(systemRoot, "System32", "OpenSSH");
+  const sshExe = win32.join(openSshDir, "ssh.exe");
+  if (!(await there(sshExe))) return { env, command };
+  const nextEnv: Record<string, string> = { ...env };
+  const hasGitSsh = Object.keys(nextEnv).some((k) => {
+    const u = k.toUpperCase();
+    return (u === "GIT_SSH" || u === "GIT_SSH_COMMAND") && nextEnv[k] !== "";
+  });
+  if (!hasGitSsh) nextEnv.GIT_SSH = sshExe;
+  const quotedDir = `'${windowsPosixPath(openSshDir).replaceAll("'", `'\\''`)}'`;
+  return { env: nextEnv, command: `export PATH=${quotedDir}:"$PATH"\n${command}` };
+}
 
 /// The winget package a command is of: its portable packages unpack into …\WinGet\Packages\<Id>_<Source>_<hash>
 /// (%LOCALAPPDATA%'s, or Program Files' for the machine), the command on PATH a link to it in WinGet\Links (or that
@@ -633,6 +672,15 @@ export const windows: Platform = {
     await beside(`${path}.cmd`, noop ? "@exit /b 0\r\n" : `@"${cmdPath(await posixShellSoon())}" "%~dp0${name}" %*\r\n`);
     return `${path}.cmd`;
   },
+  async sshAgentEndpoint() {
+    return { path: `\\\\.\\pipe\\sf-ssh-${randomBytes(16).toString("hex")}` };
+  },
+  async listenSshAgent(path, onMessage) {
+    const mesh = loadMesh();
+    if (!mesh.localPipeServe) throw new Error("native mesh addon does not support localPipeServe");
+    return mesh.localPipeServe(path, onMessage);
+  },
+  sshCommandSetup: (env, command) => windowsSshCommandSetup(env, command),
 
   signalGroup: (pgid) => signalGroup(pgid),
   signalChildGroup(child: ChildProcess) {

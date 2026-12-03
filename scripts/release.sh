@@ -7,17 +7,20 @@
 # MBUI_VARIANT=stable: its zip in desktop/, its feeds mac/latest.json and stillfail-mac.yml, below),
 # `desktop-win` (the Windows app: apps/mbui's in the Electron app's place, built on Windows, scripts/win.sh
 # MBUI_VARIANT=stable: its installer stillfail-<version>-x64-win.exe in desktop/, not code-signed yet, its feeds
-# win/latest.json and stillfail.yml, below) and
+# win/latest.json and stillfail.yml, below), `desktop-win-arm64` (the same app for Windows on ARM64, built on x64
+# Windows for it: MBUI_WIN_ARCH=arm64, its installer stillfail-<version>-arm64-win.exe, its feed win-arm64/latest.json
+# alone: no Electron app was made for that machine, so no .yml moves one over) and
 # `android` (the Android app: apps/mbui's in the Kotlin one's place, scripts/beta.sh build, MBUI_VARIANT=stable or
 # beta: its APK and latest.json, in android/; still.fail's with its native library's symbols, symbols/android/). Their
 # version is the commits in the history, so a release is made from a new commit; the latest is put last, once its files
 # are there.
-#   release.sh [--beta] [PLATFORM…]   (default: the station's four; desktop and android only when named)
+#   release.sh [--beta] [PLATFORM…]   (default: the station's four; desktop, desktop-win(-arm64) and android only when named)
 #   release.sh promote [station]
 # --beta: to the test channel instead (cloud/src/install.ts): the station's tarballs in beta/ and station-beta.json; the
 # beta apps, apps of their own beside the released ones (fail.still.desktop.beta: apps/mbui's MBUI_VARIANT=beta, its
 # stillfail-beta-<version> zip, its feeds mac/beta/latest.json and desktop/stillfail-beta-mac.yml, electron-updater's
-# channel stillfail-beta; the Windows one MBUI_VARIANT=beta, win/beta/latest.json and desktop/stillfail-beta.yml;
+# channel stillfail-beta; the Windows one MBUI_VARIANT=beta, win/beta/latest.json and desktop/stillfail-beta.yml (ARM64's
+# win-arm64/beta/latest.json);
 # fail.still.android.beta: apps/mbui's,
 # MBUI_VARIANT=beta, android/stillfail-beta-<n>.apk and android/beta/latest.json).
 # promote: the test channel's station release becomes the stable one: its tarballs and station.json copied to the
@@ -145,11 +148,11 @@ if [ "${1:-}" = --beta ]; then beta=yes; shift; fi
 platforms=${*:-darwin-arm64 linux-x64 linux-arm64 win32-x64}
 for platform in $platforms; do
   case "$product $platform" in
-    "monoid android" | "monoid desktop" | "monoid desktop-win") ;;
-    monoid\ *) echo "release.sh: monoid releases its apps alone (android, desktop, desktop-win), not $platform" >&2; exit 2 ;;
+    "monoid android" | "monoid desktop" | "monoid desktop-win" | "monoid desktop-win-arm64") ;;
+    monoid\ *) echo "release.sh: monoid releases its apps alone (android, desktop, desktop-win, desktop-win-arm64), not $platform" >&2; exit 2 ;;
   esac
-  # (the Windows app is mbui's, built on Windows: below)
-  if [ "$platform" = desktop-win ]; then
+  # (the Windows app is mbui's, built on Windows: below; ARM64's too, cross-built on x64 Windows)
+  if [ "$platform" = desktop-win ] || [ "$platform" = desktop-win-arm64 ]; then
     case "$(uname -s)" in MINGW* | MSYS*) continue ;; esac
     echo "the Windows app's release requires Windows (Git Bash, MSVC's environment: apps/mbui/scripts/win.sh)" >&2; exit 1
   fi
@@ -176,7 +179,7 @@ released() {
 # cache: one after another, a stable release's (a day old, its parts gone from the CI Mac's cache) took 8 minutes of its
 # job's 10 (43460534865, 2026-11-13). One not got here is got (or built) there as before.
 for platform in $platforms; do
-  case $platform in desktop | desktop-win | android | rescue) continue ;; esac
+  case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
   parts="launcher mesh runner rescue reader pion-reader station-pion"
   [ "$platform" = darwin-arm64 ] && parts="$parts helper"
   [ "$platform" = win32-x64 ] && parts="$parts screen agent-desktop"
@@ -187,7 +190,7 @@ wait
 # The station's own build, the same for every platform, once here (station-bundle.sh does it when not told
 # STILLFAIL_STATION_BUILT), so that the platforms below are bundled side by side, each its own directory.
 for platform in $platforms; do
-  case $platform in desktop | desktop-win | android | rescue) continue ;; esac
+  case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
   node "$root/scripts/posthog-key.ts" >&2
   (cd "$root/station" && rm -rf dist && pnpm run build:node >&2)
   export STILLFAIL_STATION_BUILT=1
@@ -264,7 +267,7 @@ for platform in $platforms; do
       # (electron-updater's, which moves an installed Electron app over: still.fail's alone had one)
       [ "$product" != stillfail ] || put "$out/mac.yml" "desktop/stillfail${beta:+-beta}-mac.yml" "text/yaml; charset=utf-8"
       ;;
-    desktop-win)
+    desktop-win | desktop-win-arm64)
       # The Windows app (fail.still.desktop; with --beta the beta app, fail.still.desktop.beta) is mbui's (apps/mbui) in
       # the Electron app's place, as the Mac one is, the beta's since 2026-10-26 (#2086), the stable one's after it:
       # scripts/win.sh's stable or beta variant (the Electron app's id, name, program and links, its data, sign-in and
@@ -284,14 +287,19 @@ for platform in $platforms; do
         variant=monoid${beta:+-beta} id=build.monoid.desktop${beta:+.beta} program=monoid
         [ -z "$beta" ] || program=monoid.zone
       fi
-      exe="$product${beta:+-beta}-0.1.$build-x64-win.exe"
+      # (Windows on ARM64's: the same app for that machine, MBUI_WIN_ARCH=arm64, on its own feed, win-arm64/; its
+      # installer named so, its build's own directory, apps/mbui/scripts/win.sh)
+      arch=x64 feed=win
+      [ "$platform" = desktop-win ] || arch=arm64 feed=win-arm64
+      exe="$product${beta:+-beta}-0.1.$build-$arch-win.exe"
       # (MBUI_WIN_BUILT, <variant>:<build>: the app built so already, the core's bytecode, the engine and the shell put
       # beside it (CI's desktop-win, its build begun in the background before this): not built again)
-      [ "${MBUI_WIN_BUILT:-}" = "$variant:$build" ] || MBUI_VARIANT=$variant MBUI_BUILD=$build bash "$root/apps/mbui/scripts/win.sh" build
+      [ "${MBUI_WIN_BUILT:-}" = "$variant:$build" ] || MBUI_WIN_ARCH=$arch MBUI_VARIANT=$variant MBUI_BUILD=$build bash "$root/apps/mbui/scripts/win.sh" build
       setup_out=$root/apps/mbui/out/setup
+      [ "$arch" = x64 ] || setup_out=$root/apps/mbui/out/setup-$arch
       # (its raw form written as it is packed, from the files as read: win.sh setup's MBUI_SETUP_RAW; setup takes
       # out/setup away first, so no raw form of before is left there)
-      MBUI_VARIANT=$variant MBUI_BUILD=$build MBUI_SETUP_NAME=$exe MBUI_SETUP_RAW="$setup_out/$exe.raw" bash "$root/apps/mbui/scripts/win.sh" setup
+      MBUI_WIN_ARCH=$arch MBUI_SETUP_OUT=$setup_out MBUI_VARIANT=$variant MBUI_BUILD=$build MBUI_SETUP_NAME=$exe MBUI_SETUP_RAW="$setup_out/$exe.raw" bash "$root/apps/mbui/scripts/win.sh" setup
       # what is in it checked before anything is uploaded: the app it replaces (its id, its program), its build
       grep -qx "APP_ID=$id" "$setup_out/setup.env" && grep -qx "EXE=$program" "$setup_out/setup.env" &&
         grep -qx "VERSION=0.1.$build" "$setup_out/setup.env" || { echo "release.sh: $exe is not $id 0.1.$build: not released" >&2; cat "$setup_out/setup.env" >&2; exit 1; }
@@ -301,7 +309,8 @@ for platform in $platforms; do
       # this job's: the deltas are made after, elsewhere). Made by setup above; by --raw, which unpacks the installer
       # again, where an older setup.c made none. Without it the release goes out all the same, with no deltas.
       raw=""
-      if [ -s "$setup_out/$exe.raw" ] || { "$setup_out/$exe" --raw "$setup_out/$exe.raw" && [ -s "$setup_out/$exe.raw" ]; }; then raw="$setup_out/$exe.raw"
+      # (an ARM64 installer is not run here, on x64: its raw form is setup's own, made as it packed)
+      if [ -s "$setup_out/$exe.raw" ] || { [ "$arch" = x64 ] && "$setup_out/$exe" --raw "$setup_out/$exe.raw" && [ -s "$setup_out/$exe.raw" ]; }; then raw="$setup_out/$exe.raw"
       else echo "release.sh: warning: $exe --raw made nothing: released without its raw form (no deltas to it)" >&2; fi
       node "$root/scripts/release-sign.ts" file "$setup_out/$exe" --kind stillfail-desktop-win --build "$build" ${raw:+--raw "$raw"} ${RELEASE_DIR:+--unsigned-ok}
       put "$setup_out/$exe" "desktop/$exe" application/vnd.microsoft.portable-executable
@@ -310,9 +319,10 @@ for platform in $platforms; do
         node "$root/scripts/release-deltas.ts" --zst "$raw" "$raw.zst" && rm -f "$raw"
         put "$raw.zst" "desktop/$exe.raw.zst" application/zstd
       fi
-      sh "$root/scripts/win-feeds.sh" "$setup_out/$exe" "desktop/$exe" "$build" "$setup_out/$exe.sig" "$out/win-latest.json" "$out/win.yml"
-      put_feed "$out/win-latest.json" "win/${beta:+beta/}latest.json" application/json "desktop/$exe=$setup_out/$exe" ${raw:+"desktop/$exe.raw.zst=$raw.zst"}
-      [ "$product" != stillfail ] || put "$out/win.yml" "desktop/stillfail${beta:+-beta}.yml" "text/yaml; charset=utf-8"
+      yml=; [ "$product" != stillfail ] || [ "$arch" != x64 ] || yml=$out/win.yml
+      sh "$root/scripts/win-feeds.sh" "$setup_out/$exe" "desktop/$exe" "$build" "$setup_out/$exe.sig" "$out/win-latest.json" $yml
+      put_feed "$out/win-latest.json" "$feed/${beta:+beta/}latest.json" application/json "desktop/$exe=$setup_out/$exe" ${raw:+"desktop/$exe.raw.zst=$raw.zst"}
+      [ -z "$yml" ] || put "$yml" "desktop/stillfail${beta:+-beta}.yml" "text/yaml; charset=utf-8"
       ;;
     android)
       # fail.still.android on android/latest.json; with --beta fail.still.android.beta on android/beta/latest.json. The

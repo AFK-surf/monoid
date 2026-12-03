@@ -544,7 +544,7 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
   if op == "l5real.initPionDb" {
     let rt = effect::Runtime::new()
     let sh = make_real_sqlite_shell(rt, world)
-    match store::open_account_db(sh, "real") {
+    match store::open_account_db(sh, "real", slack_read=Some(sync::slack_read_item)) {
       sql::SqlResult::Err(e) => return Some(err_resp("open_account_db failed: " + e.to_string()))
       sql::SqlResult::Ok(h) =>
       return Some(ok_resp(base_codec::json_obj([
@@ -637,6 +637,68 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
       return Some(ok_resp(base_codec::json_arr(out)))
     }
     return Some(err_resp("history: " + what))
+  }
+
+  // (jobs over kept few and where the device is in a station's events, on a real database: `store`'s `jobs_kept.pion`
+  // and `event_cursor.pion`)
+  if op == "l5real.jobsKept" {
+    let rt = effect::Runtime::new()
+    let sh = make_real_sqlite_shell(rt, world)
+    let db = match sql::Sql::open(sh, "real") {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
+    }
+    let what = j_s(args, "what")
+    let st = j_s(args, "station")
+    let count = store::ClosedJobsCount::new()
+    if what == "close" {
+      let burst = sql::Burst::new(db)
+      match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::job_close_in_burst(b, count, st, j_s(args, "id")) }) {
+        sql::SqlResult::Err(e) => return Some(err_resp(e.to_string()))
+        sql::SqlResult::Ok(_) => return Some(ok_resp(base_codec::json_int(count.count(false))))
+      }
+    }
+    if what == "putShown" {
+      let job = match base_codec::json_get(args, "job") { Some(j) => j; None => base_codec::json_null() }
+      match store::job_put_shown(db, count, st, job) {
+        sql::SqlResult::Err(e) => return Some(err_resp(e.to_string()))
+        sql::SqlResult::Ok(_) => return Some(ok_resp(base_codec::json_int(count.count(false))))
+      }
+    }
+    if what == "prune" {
+      let spared : Array[String] = []
+      for s in present::hw_arr(args, "spared") {
+        match s {
+          base_codec::Json::Str(v) => spared.push(v)
+          _ => ()
+        }
+      }
+      let after = match base_codec::json_get(args, "after") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+      match store::prune_closed_jobs(db, after, j_i(args, "most"), fn(s : String, id : String) -> Bool { spared.contains(s + "\n" + id) }) {
+        sql::SqlResult::Err(e) => return Some(err_resp(e.to_string()))
+        sql::SqlResult::Ok(store::PruneStep::Reached(at)) => return Some(ok_resp(base_codec::json_int64(at)))
+        sql::SqlResult::Ok(store::PruneStep::Over) => return Some(ok_resp(base_codec::json_null()))
+      }
+    }
+    if what == "heldJob" {
+      return Some(ok_resp(match store::job_held(db, st, j_s(args, "id")) { Some(j) => j; None => base_codec::json_null() }))
+    }
+    let ws = j_s(args, "workspace")
+    if what == "heardRead" {
+      return Some(ok_resp(match store::heard_read(db, ws, st) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }))
+    }
+    if what == "heardPut" {
+      let _ = store::heard_put(db, ws, st, j_s(args, "id"))
+      return Some(ok_resp(base_codec::json_null()))
+    }
+    if what == "heardForget" {
+      let _ = store::heard_forget(db, ws, st)
+      return Some(ok_resp(base_codec::json_null()))
+    }
+    if what == "giveBack" {
+      return Some(ok_resp(base_codec::json_bool(store::give_back_room_step(db, j_i(args, "pages"), 1L))))
+    }
+    return Some(err_resp("jobsKept: " + what))
   }
 
   // ── P0-2 Unregistered Station B guard: zero HTTP leak to default Station A, then flush on Station B register ──

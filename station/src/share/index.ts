@@ -43,6 +43,7 @@
 // Config: a shared profile has `share: {id, allow, allowAuto?}` on its host and `share: {id, borrowed: true, host}` where copied
 // (`paused`: this station does not use the copy, `hostOff`: its host disabled it; accounts/index.ts putProfile);
 // (made and removed only here). Shared skills are config.json `sharedSkills: {name: {id, allow}}`.
+import { find as findSource } from "../agents/providers.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, watch } from "node:fs";
 import { lstat, mkdir, readdir, readFile, readlink, rm, stat, unlink } from "node:fs/promises";
@@ -390,6 +391,8 @@ export function shareRefusal(p: Json, services: ServiceRegistry = DEFAULT_SERVIC
   if (p?.access?.kind === "subscription" && p.runtime === "kiro") return "a Kiro account cannot be shared with other stations yet";
   // Nor a Kimi sign-in (its token is renewed every few minutes here, accounts/kimi.ts).
   if (p?.access?.provider === "kimi-code" && p?.access?.login === true) return "a Kimi Code sign-in cannot be shared with other stations yet";
+  // Nor a model server this station starts itself (agents/model-servers.ts): it runs on this machine, for its sessions.
+  if (p?.access?.kind === "api-provider" && typeof p.access.provider === "string" && findSource(p.access.provider)?.served === true) return "a model server this station runs serves this station's sessions alone";
   return null;
 }
 

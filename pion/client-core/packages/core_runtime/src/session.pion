@@ -45,6 +45,10 @@ struct RuntimeSession {
   /// The stations linked because the cloud lists them (`station_autodial.pion`), by what they were dialled
   /// with; `station.connect`'s are in `desired_mesh_stations` instead.
   autodialed : Map[String, String]
+  /// The stations of workspaces not in view waiting `OTHER_WORKSPACE_DELAY_MS` to be dialed, by the turn they wait in
+  /// (`link.ts` `#waiting`): a wait whose turn moved on dials nothing.
+  autodial_waiting : Map[String, Int]
+  mut autodial_wait_turn : Int
   /// The workspaces whose `/v1/workspaces/<ws>` is being read after a `/v1/me`, as `<session_gen>|<ws>` (`station_autodial.pion`).
   ws_detail_inflight : Map[String, Bool]
   inflight_ws_confirm : Map[String, Bool]
@@ -149,6 +153,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   }
   sess.mesh_transports.clear()
   sess.autodialed.clear()
+  autodial_waits_let_go(sess)
   sess.ws_detail_inflight.clear()
   sess.inflight_ws_confirm.clear()
   clear_all_ws_confirm_401_state(sess)
@@ -170,6 +175,8 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
 fn bump_runtime_session_gen(sess : RuntimeSession) -> Int64 {
   sess.session_gen += 1L
   clear_all_ws_confirm_401_state(sess)
+  // (stations waiting to be dialed for the session that ended: none dialed for the next)
+  autodial_waits_let_go(sess)
   match sess.cloud {
     Some(cs) => { let _ = cs.bump_session_gen() }
     None => ()
@@ -249,6 +256,8 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.ws_detail_inflight.clear()
   sess.inflight_ws_confirm.clear()
   clear_all_ws_confirm_401_state(sess)
+  // (what the changelog said and could not write yet, written before the shell goes: `Device`'s `close`)
+  runtime_flush_changelog(sess, fn(done : () -> Bool, ms : Int64) -> Bool { shell_native::drain_until(sess.sh, done, timeout_ms=ms) })
   match sess.cloud {
     Some(cs) => cs.stop()
     None => ()
@@ -298,6 +307,8 @@ fn new_runtime_session(
     mesh_transports: Map::new(),
     desired_mesh_stations: Map::new(),
     autodialed: Map::new(),
+    autodial_waiting: Map::new(),
+    autodial_wait_turn: 0,
     ws_detail_inflight: Map::new(),
     inflight_ws_confirm: Map::new(),
     pending_live_ws_replay_seq: Map::new(),
@@ -348,3 +359,16 @@ fn persist_accounts_doc(db : sql::Sql, core : sync::ClientCore) -> Unit {
 fn emit_account_switch_refresh(sess : RuntimeSession) -> Unit {
   emit_refresh_for(sess, sync::RefreshCause::AccountSwitch)
 }
+
+/// The changelog's writes waited for before the session stops (`changelog_flush`, then `drain` run until none waits:
+/// a write on its way and the one after it), `CHANGELOG_STOP_MS` at most; what is left said and let go.
+fn runtime_flush_changelog(sess : RuntimeSession, drain : (() -> Bool, Int64) -> Bool) -> Unit {
+  sess.core.changelog_flush()
+  let _ = sess.core.rt.run_ready()
+  if !drain(fn() -> Bool { !sess.core.changelog_pending() }, CHANGELOG_STOP_MS) {
+    log_runtime_warn("changelog not written as the session stopped")
+  }
+}
+
+/// How long a stopping session waits for the changelog's writes.
+let CHANGELOG_STOP_MS : Int64 = 2000L

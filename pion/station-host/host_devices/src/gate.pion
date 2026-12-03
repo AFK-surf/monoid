@@ -129,10 +129,14 @@ pub fn gate_check(
   expected_workspace : String,
   holders : Array[Int],
   now_ms : Int64,
+  extra_allowed_pid : Int = 0,
 ) -> Result[Unit, String] {
   let grant = match store.get_phone_request(grant_id)? {
     Some(g) => g
     None => return Err("this phone is granted to another chat: unknown grant")
+  }
+  if store.is_phone_grant_revoked(grant.owner, grant_id, now_ms / 1000L)? {
+    return Err("this phone grant was revoked")
   }
   if !is_phone_grant_live(grant, now_ms) {
     return Err("this phone grant is expired or idle-expired")
@@ -150,6 +154,10 @@ pub fn gate_check(
   }
   if holders.length() == 0 {
     return Err("could not tell who asks: no process holds this connection")
+  }
+  if extra_allowed_pid > 0 && array_contains_int(holders, extra_allowed_pid) {
+    store.touch_phone_grant(grant_id, now_ms)?
+    return Ok(())
   }
   let jobs = store.load_running_jobs()?
   let runners = ctx.runners.get(grant.session).unwrap_or([])

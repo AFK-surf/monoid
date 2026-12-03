@@ -1,0 +1,25 @@
+test "machine_logins: darwin prefers keychain and falls back only on exit 44" {
+  let valid_kc = "{\"claudeAiOauth\":{\"accessToken\":\"tok-keychain\"}}"
+  let valid_file = "{\"claudeAiOauth\":{\"accessToken\":\"tok-file\"}}"
+  // Output parser: exit 0 -> Found, exit 44 -> Missing, exit 36/other -> Unreadable
+  match parse_keychain_output("0\n" + valid_kc) {
+    Found(text) => debug_assert(parse_claude_creds_json(text), "exit 0 parsed as valid keychain creds")
+    _ => panic("expected Found on exit 0")
+  }
+  match parse_keychain_output("44\n") {
+    Missing => ()
+    _ => panic("expected Missing on exit 44")
+  }
+  match parse_keychain_output("36\n") {
+    Unreadable => ()
+    _ => panic("expected Unreadable on exit 36")
+  }
+  // Darwin: an item read decides; locked or denied fails closed; only exit 44 goes on to the file
+  debug_assert(keychain_decides(Some(KeychainRead::Found(valid_kc))) == Some(true), "darwin keychain hit decides")
+  debug_assert(keychain_decides(Some(KeychainRead::Found("{}"))) == Some(false), "darwin keychain item without a token is unusable")
+  debug_assert(keychain_decides(Some(KeychainRead::Unreadable)) == Some(false), "darwin unreadable keychain fails closed")
+  debug_assert(keychain_decides(Some(KeychainRead::Missing)).is_none(), "darwin exit 44 falls back to credentials file")
+  // Not macOS: no Keychain, the file decides
+  debug_assert(keychain_decides(None).is_none(), "linux reads file directly without keychain")
+  debug_assert(parse_claude_creds_json(valid_file), "file credentials parsed")
+}

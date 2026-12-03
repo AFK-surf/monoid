@@ -1,0 +1,34 @@
+// The station's `beta` features (station/src/features.ts, station/src/updates/versions.ts `channelOf`): on where the
+// station is updated on the test channel, `config.json`'s `updateChannel` (trimmed), else the release's `CHANNEL`,
+// else stable; said in the overview's `features`. A member opens a new terminal only where `terminal` is on.
+
+fn beta_channel_value(raw : String) -> Option[Bool] {
+  let ch = raw.trim()
+  if ch == "beta" { return Some(true) }
+  if ch == "stable" { return Some(false) }
+  None
+}
+
+pub fn terminal_offered(w : World, data : String, app : String) -> Bool {
+  match disk_json(w,data + "/config.json") {
+    Ok(cfg) => match beta_channel_value(field(cfg,"updateChannel")) { Some(b) => return b; None => () }
+    Err(_) => ()
+  }
+  match fs_read(w,app + "/CHANNEL") { Ok(raw) => raw.trim() == "beta"; Err(_) => false }
+}
+
+// The release a station's assets (`<app>/station`) are of.
+fn app_of(assets : String) -> String {
+  let mut at = assets.length() - 1
+  while at > 0 && assets.code_unit_at(at) != 47 { at = at - 1 }
+  if at > 0 { assets.slice(0,at) } else { "." }
+}
+
+test "terminal_offered channel parsing trims whitespace and defaults closed" {
+  debug_assert(beta_channel_value("beta") == Some(true), "plain beta")
+  debug_assert(beta_channel_value("  beta \n") == Some(true), "trimmed beta")
+  debug_assert(beta_channel_value(" stable\t") == Some(false), "trimmed stable")
+  debug_assert(beta_channel_value("") == None, "empty falls back")
+  debug_assert(beta_channel_value("canary") == None, "unknown falls back")
+  debug_assert(app_of("/opt/stillfail/app/station") == "/opt/stillfail/app", "the release of its assets")
+}

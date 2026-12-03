@@ -2578,6 +2578,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     if a <= 0.002 {
+      ride_note_cycling(tree, cid)
       if c.image is Some(_) && c.bones == 0L {
         self.ride_spot(c, x, y, s, a, false)
       }
@@ -2592,6 +2593,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if turn != 0.0 {
       ride_spoil()
     }
+    ride_note_cycling(tree, cid)
     let ground_drawn = if (pflags & @view.PAINT_GROUND_DRAWN) != 0 {
       tree.ground_drawn_of(c.id)
     } else {
@@ -3554,6 +3556,7 @@ fn Ctx::view_drawn(
     }
     turn_insts_clip(self.inst, i0, self.ninst, r, px, py, clip_top())
   }
+  ride_note_cycling(tree, cid)
   view_paint_work.copied = view_paint_work.copied + 1
   if block.ring_at >= 0 {
     i0 + block.ring_at

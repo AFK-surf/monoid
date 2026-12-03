@@ -3062,6 +3062,7 @@ let zh : Map[String, String] = {
   "web-pages.profiles.share.switchNote": "允许其他 station 上的对话使用此账号",
   "web-pages.profiles.share.unsupported": "不支持",
   "web-pages.profiles.share.unsupportedNote": "这类账号的登录暂时不能分享给其他 station",
+  "web-pages.profiles.share.localNote": "它在这台 station 的机器上运行。同 workspace 的人新建对话时选这台 station 就能用",
   "web-pages.profiles.share.whereNote": "将此账号迁移到其他 station",
   "web-pages.profiles.sharing.clear": "清空",
   "web-pages.profiles.sharing.column": "共享",

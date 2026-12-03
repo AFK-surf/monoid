@@ -1,0 +1,172 @@
+// A picture's size as it is shown, read from the few bytes of it that say rather than by decoding it, 1:1 with
+// `client/core-ts/src/mediaFacts.ts` `headerSize`, `jpegSize` and `exifTurned` (through `imageSize.ts` `shownSize`): a
+// PNG, GIF or WebP says it in its first bytes; a JPEG in its frame's header, its sides swapped where the EXIF note
+// before it turns it a quarter (a phone's photo kept on its side, shown upright). Read of the bytes in hand (the
+// composer's file beside its call); nothing is decoded, and a film (an MP4's picture track) is not read here.
+
+/// How many of a JPEG's markers are looked through before giving up on one that never says (`STEPS`).
+let IMAGE_STEPS : Int = 256
+
+fn is_at(b : Bytes, at : Int, s : String) -> Bool {
+  let cs = s.to_bytes()
+  if at < 0 || b.length() < at + cs.length() {
+    return false
+  }
+  for i in 0..<cs.length() {
+    if b[at + i] != cs[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn u8_at(b : Bytes, i : Int) -> Int {
+  b[i].to_int()
+}
+
+fn be16(b : Bytes, i : Int) -> Int {
+  (u8_at(b, i) << 8) | u8_at(b, i + 1)
+}
+
+fn le16(b : Bytes, i : Int) -> Int {
+  u8_at(b, i) | (u8_at(b, i + 1) << 8)
+}
+
+fn be32(b : Bytes, i : Int) -> Int64 {
+  (u8_at(b, i).to_int64() << 24) | (u8_at(b, i + 1).to_int64() << 16) | (u8_at(b, i + 2).to_int64() << 8) | u8_at(b, i + 3).to_int64()
+}
+
+fn le32(b : Bytes, i : Int) -> Int64 {
+  u8_at(b, i).to_int64() | (u8_at(b, i + 1).to_int64() << 8) | (u8_at(b, i + 2).to_int64() << 16) | (u8_at(b, i + 3).to_int64() << 24)
+}
+
+fn size_ok(width : Int64, height : Int64) -> Option[(Int, Int)] {
+  if width > 0L && height > 0L && width <= 2147483647L && height <= 2147483647L {
+    Some((width.to_int(), height.to_int()))
+  } else {
+    None
+  }
+}
+
+/// `headerSize`: a PNG's, GIF's or WebP's size, from its first bytes; none for any other kind or a header not
+/// understood.
+pub fn image_header_size(b : Bytes) -> Option[(Int, Int)] {
+  if b.length() >= 24 && u8_at(b, 0) == 0x89 && is_at(b, 1, "PNG") && is_at(b, 12, "IHDR") {
+    return size_ok(be32(b, 16), be32(b, 20))
+  }
+  if b.length() >= 10 && (is_at(b, 0, "GIF87a") || is_at(b, 0, "GIF89a")) {
+    return size_ok(le16(b, 6).to_int64(), le16(b, 8).to_int64())
+  }
+  if b.length() >= 30 && is_at(b, 0, "RIFF") && is_at(b, 8, "WEBP") {
+    if is_at(b, 12, "VP8 ") && u8_at(b, 23) == 0x9d && u8_at(b, 24) == 0x01 && u8_at(b, 25) == 0x2a {
+      return size_ok((le16(b, 26) & 0x3fff).to_int64(), (le16(b, 28) & 0x3fff).to_int64())
+    }
+    if is_at(b, 12, "VP8L") && u8_at(b, 20) == 0x2f {
+      let bits = le32(b, 21)
+      return size_ok((bits & 0x3fffL) + 1L, ((bits >> 14) & 0x3fffL) + 1L)
+    }
+    if is_at(b, 12, "VP8X") {
+      let w = (u8_at(b, 24) | (u8_at(b, 25) << 8) | (u8_at(b, 26) << 16)).to_int64() + 1L
+      let h = (u8_at(b, 27) | (u8_at(b, 28) << 8) | (u8_at(b, 29) << 16)).to_int64() + 1L
+      return size_ok(w, h)
+    }
+  }
+  None
+}
+
+/// `exifTurned`: whether an APP1 note (`Exif\0\0`, then a TIFF) of `b` from `at`, `len` bytes, says the picture is
+/// shown turned a quarter (orientation 5–8); none for a note that is not EXIF or says no orientation.
+pub fn image_exif_turned(b : Bytes, at : Int, len : Int) -> Option[Bool] {
+  if len < 14 || at + len > b.length() || !is_at(b, at, "Exif") || u8_at(b, at + 4) != 0 || u8_at(b, at + 5) != 0 {
+    return None
+  }
+  let t = at + 6
+  let end = at + len
+  let le = is_at(b, t, "II")
+  if !le && !is_at(b, t, "MM") {
+    return None
+  }
+  let u16 = fn(i : Int) -> Int {
+    if i < 0 || t + i + 2 > end { -1 } else if le { le16(b, t + i) } else { be16(b, t + i) }
+  }
+  let u32 = fn(i : Int) -> Int64 {
+    if i < 0 || t + i + 4 > end { -1L } else if le { le32(b, t + i) } else { be32(b, t + i) }
+  }
+  if u16(2) != 42 {
+    return None
+  }
+  let ifd64 = u32(4)
+  if ifd64 < 0L || ifd64 > 2147483647L {
+    return None
+  }
+  let ifd = ifd64.to_int()
+  let count = u16(ifd)
+  if count < 0 {
+    return None
+  }
+  for i in 0..<count {
+    let e = ifd + 2 + i * 12
+    if u16(e) == 0x0112 {
+      let o = u16(e + 8)
+      return if o < 0 { None } else { Some(o >= 5 && o <= 8) }
+    }
+  }
+  None
+}
+
+/// `jpegSize`: a JPEG's frame size (its start of frame's), its sides swapped where its EXIF orientation turns it a
+/// quarter (5–8).
+fn image_jpeg_size(b : Bytes) -> Option[(Int, Int)] {
+  let mut at = 2
+  let mut turned = false
+  for _step in 0..<IMAGE_STEPS {
+    if at + 4 > b.length() || u8_at(b, at) != 0xff {
+      return None
+    }
+    let kind = u8_at(b, at + 1)
+    // fill, and the markers that stand alone
+    if kind == 0xff {
+      at += 1
+      continue
+    }
+    if kind == 0x01 || (kind >= 0xd0 && kind <= 0xd8) {
+      at += 2
+      continue
+    }
+    // the image's data begun, or ended, with no frame said: none to be had
+    if kind == 0xd9 || kind == 0xda {
+      return None
+    }
+    let len = be16(b, at + 2)
+    if len < 2 {
+      return None
+    }
+    if kind == 0xe1 {
+      if at + 4 + len - 2 <= b.length() {
+        match image_exif_turned(b, at + 4, len - 2) {
+          Some(x) => turned = x
+          None => ()
+        }
+      }
+    } else if kind >= 0xc0 && kind <= 0xcf && kind != 0xc4 && kind != 0xc8 && kind != 0xcc {
+      // a start of frame (not DHT C4, JPG C8, DAC CC): its precision, then its height and width
+      if at + 9 > b.length() {
+        return None
+      }
+      let height = be16(b, at + 5).to_int64()
+      let width = be16(b, at + 7).to_int64()
+      return if turned { size_ok(height, width) } else { size_ok(width, height) }
+    }
+    at += 2 + len
+  }
+  None
+}
+
+/// `shownSize` of a picture whose bytes are in hand: a JPEG's by its frame, else by its header; none for any other kind
+/// or bytes that do not say.
+pub fn image_shown_size(b : Bytes) -> Option[(Int, Int)] {
+  if b.length() >= 4 && u8_at(b, 0) == 0xff && u8_at(b, 1) == 0xd8 {
+    return image_jpeg_size(b)
+  }
+  image_header_size(b)
+}

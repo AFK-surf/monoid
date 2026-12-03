@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { holdLanguage, setCurrent } from "../src/i18n.ts";
 import { usageWorkloadView, workloadWindow } from "../src/views/usage-workload.ts";
+import { apply, subscribe, v } from "./helpers.ts";
+import { base, session, started, stationReplies } from "./station-fixture.ts";
 import { link, setup, ui, workspace } from "./views-rig.ts";
 
 holdLanguage();
@@ -438,4 +440,60 @@ test("workloadWindow rolls 7d/30d end to current local step boundary (zero futur
   const offsetFall = (ms: number) => (ms < fallTransition ? -240 : -300);
   const wFall = workloadWindow(7, "2026-11-01", fallTransition + 3_600_000, offsetFall);
   assert.equal((wFall.to - wFall.from) / wFall.stepMs, 100);
+});
+
+test("usageWorkload refreshes only on initial show, workload SSE, or window change (ignores session and job SSE)", async () => {
+  let workloadGets = 0;
+  const { host, core, push } = await started(base(), 0, undefined, (s) => {
+    stationReplies(s.host, (req) => {
+      if (!req.url.includes("/usage/workload?")) return undefined;
+      workloadGets++;
+      const url = new URL(req.url);
+      const from = Number(url.searchParams.get("from"));
+      const to = Number(url.searchParams.get("to"));
+      const stepMs = Number(url.searchParams.get("stepMs"));
+      return makeStationWorkload({ from, to, stepMs }, s.host.nowMs(), {
+        cpus: 8,
+        memGb: 32,
+        agentMilli: 1000,
+        jobMilli: 0,
+        taskMilli: 0,
+        peak: 1,
+        cpuMilli: 2000,
+        memGbUsed: 8,
+        complete: true,
+      });
+    });
+  });
+  try {
+    const conn = core.connect();
+    const values = new Map<number, unknown>();
+    subscribe(core, conn, 1, { topic: "usageWorkload", scope: "ws", days: 7 });
+    await host.time.pass(200);
+    apply(host, values);
+    assert.equal(workloadGets, 1, "initial show fetches workload once");
+    assert.equal((v(values, 1) as J).empty, false);
+
+    // Push repeated session/job SSE events across a full minute -> must not trigger any workload re-fetch.
+    for (let i = 0; i < 6; i++) {
+      push("session", { ...session("k1", i + 1), running: i % 2 === 0 });
+      push("job", { id: "j1", session: "k1", state: "running", startedAt: 1, endedAt: null, port: null, watch: false });
+      push("job-removed", { id: "j1", session: "k1" });
+      push("session-removed", { key: `k-other-${i}` });
+      await host.time.pass(10_000);
+    }
+    assert.equal(workloadGets, 1, "high-frequency session/job SSE events must not re-fetch workload");
+
+    // Station-coalesced workload SSE triggers a single refresh.
+    push("workload", {});
+    await host.time.pass(200);
+    assert.equal(workloadGets, 2, "workload SSE refreshes shown workload once");
+
+    // Switching window (7d -> 30d) fetches the new window once.
+    subscribe(core, conn, 2, { topic: "usageWorkload", scope: "ws", days: 30 });
+    await host.time.pass(200);
+    assert.equal(workloadGets, 3, "switching workload window fetches the new range once");
+  } finally {
+    core.close();
+  }
 });

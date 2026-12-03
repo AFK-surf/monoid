@@ -619,9 +619,25 @@ fn entry_views(
     }
     let kind = readops_core::js_text(readops_core::or_null(readops_chats::obj_get(v, "authorKind")))
     let author = readops_core::js_text(readops_core::field(r, "author"))
-    let author_name = match names.name(kind, author) {
+    let mut author_name = match names.name(kind, author) {
       Ok(nm) => nm
       Err(e) => return Err(e)
+    }
+    if kind == "person" {
+      match readops_chats::obj_get(v, "text") {
+        Some(base_codec::Json::Str(raw_text)) if raw_text.starts_with("<cmft-event ") => {
+          match readops_core::cmft_display_from_legacy(raw_text) {
+            Some((clean_text, legacy_sender)) => {
+              readops_chats::obj_set(v, "text", base_codec::json_str(clean_text))
+              if readops_core::cmft_is_generic_channel_author(author) {
+                author_name = base_codec::json_str(legacy_sender)
+              }
+            }
+            None => ()
+          }
+        }
+        _ => ()
+      }
     }
     readops_chats::obj_set(v, "authorName", author_name)
     match names.picture(kind, author) {

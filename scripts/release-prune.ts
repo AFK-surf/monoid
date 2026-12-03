@@ -31,6 +31,8 @@ export const FEEDS = [
   "desktop/stillfail-mac.yml", "desktop/stillfail.yml", "android/latest.json", "android/mbui/latest.json", "mac/mbui/latest.json",
   "mac/latest.json", "mac/beta/latest.json", "win/mbui/latest.json", "win/latest.json", "win/beta/latest.json",
   "linux/mbui/latest.json", "linux-arm64/mbui/latest.json", "station.json", "station-beta.json",
+  // (Windows on ARM64's: its installers beside x64's, desktop/…-arm64-win.exe and win/stillfail-mbui-…-arm64-win.exe)
+  "win-arm64/latest.json", "win-arm64/beta/latest.json", "win-arm64/mbui/latest.json",
 ];
 /** An installer: its name before and after the version, and the version; then what goes with it (.blockmap, .sig, its
  * raw form, a delta to it) when it is one. */

@@ -13,9 +13,11 @@ fn hub_read_until(w : World, fd : Int, needle : String, max_rounds : Int) -> Str
   }
   if !r.add(w, fd, 1, net::EV_READ) { r.close(w); return "" }
   let mut rx = ""
-  let mut rounds = 0
-  while rounds < max_rounds && !rx.contains(needle) {
-    rounds += 1
+  // (`max_rounds` of 100 ms each, by the clock: a flood of small reads, as a slow runner's shell redrawing its prompt
+  // on every resize gives, takes no rounds of its own and never cuts the wait short)
+  let deadline = clock_monotonic_us() / 1000L + max_rounds.to_int64() * 100L
+  let mut ended = false
+  while !ended && clock_monotonic_us() / 1000L < deadline && !rx.contains(needle) {
     match r.wait(w, 100) {
       Ok(xs) => {
         for ev in xs {
@@ -23,7 +25,7 @@ fn hub_read_until(w : World, fd : Int, needle : String, max_rounds : Int) -> Str
             host_runtime::Ready::Source(1, _) => {
               let sb = StringBuilder()
               let n = tcp_read_nb(w, fd, sb, 16384)
-              if n == 0 { rounds = max_rounds } else if n > 0 { rx = rx + sb.to_string() }
+              if n == 0 { ended = true } else if n > 0 { rx = rx + sb.to_string() }
             }
             _ => ()
           }

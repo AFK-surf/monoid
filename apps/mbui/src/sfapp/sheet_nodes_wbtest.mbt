@@ -547,19 +547,19 @@ test "小屏对话页底抽屉打开时，底部输入框与浮动玻璃胶囊�
   open_fixture_over("chat-jobs", src)
   t.run_for(sheet_way_ms(t))
   assert_true(@sf.presenting(), msg="sheet open")
-  let lower_open = t.drawn_glass().filter(fn(g) { g.1 + g.3 > 422.0 && g.4 == 6 })
-  let sheet_glasses = lower_open.filter(fn(g) { g.2 > 100.0 && g.3 > 100.0 })
-  assert_eq(sheet_glasses.length(), 1, msg="only sheet glass in lower half while open: \{Repr(lower_open)}")
+  let sheet_glasses = over_scrim_glass(t).filter(fn(g) { g.4 == 6 && g.2 > 100.0 && g.3 > 100.0 })
+  assert_eq(sheet_glasses.length(), 1, msg="only sheet glass in overlay while open: \{Repr(sheet_glasses)}")
   let sg = sheet_glasses[0]
+  let lower_open = t.drawn_glass().filter(fn(g) { g.1 >= sg.1 - 0.5 && g.4 == 6 })
   assert_true(
     lower_open.iter().all(fn(g) { g.0 >= sg.0 - 0.5 && g.1 >= sg.1 - 0.5 && g.0 + g.2 <= sg.0 + sg.2 + 0.5 && g.1 + g.3 <= sg.1 + sg.3 + 0.5 }),
-    msg="all lower-half glass must belong to sheet chrome while open: \{Repr(lower_open)}",
+    msg="all glass at or below sheet top must belong to sheet chrome while open: \{Repr(lower_open)}",
   )
   assert_eq(t.audit(), [], msg="open audit")
   t.key(@ui.key_escape)
   t.run_for(sheet_way_ms(t))
   assert_false(@sf.presenter_visible(), msg="sheet closed")
-  let lower_closed = t.drawn_glass().filter(fn(g) { g.1 + g.3 > 422.0 && g.4 == 6 })
+  let lower_closed = t.drawn_glass().filter(fn(g) { g.1 >= sg.1 - 0.5 && g.4 == 6 })
   assert_true(lower_closed.length() >= 2, msg="composer and floating chrome restored: \{Repr(lower_closed)}")
   assert_eq(t.audit(), [], msg="closed audit")
 }

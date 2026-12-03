@@ -1,13 +1,14 @@
 // A login's card (sfpages' login_card.mbt, the one card on every screen) over the fixture's chat, its login as each case has it, the calls kept.
 
 ///|
-/// The fixture's chat, its login `login` and the station's logins letting the viewer finish it.
+/// The fixture's chat, its login `login` and the station's logins letting the viewer finish it (`can_login`).
 fn login_core(
   calls : Array[Made],
   login : Json,
   read? : Topic,
   answer? : (String) -> Json = fn(_) { Json::object({}) },
   relay? : Bool = true,
+  can_login? : Bool = true,
   w? : Double = 390.0,
   pointing? : @ui.Pointing,
 ) -> @ui.Tester {
@@ -18,7 +19,7 @@ fn login_core(
     topic_read: fn(name, params) {
       match name {
         "machineLogin" => read.unwrap_or({ value: Some(login), error: None, version: 1 })
-        "machineLogins" => { value: Some({ "canLogin": true, "canRelay": Json::boolean(relay) }), error: None, version: 1 }
+        "machineLogins" => { value: Some({ "canLogin": Json::boolean(can_login), "canRelay": Json::boolean(relay) }), error: None, version: 1 }
         _ => base.topic(name, params).get().snapshot()
       }
     },
@@ -200,6 +201,62 @@ test "a device that cannot take a loopback's callback: the station's browser is 
   assert_true(t.find("这一步要在桌面或手机 app 里完成") is None)
   let none = with_logins(login_core(calls, login_of([("step", "loopback"), ("url", Json::string(page))]), relay=false))
   assert_true(none.find("这一步要在桌面或手机 app 里完成") is Some(_))
+}
+
+///|
+/// Whether the login card's line `words` has its spinner before it (what it waits on): its words set in from where its
+/// title starts.
+fn login_turning(t : @ui.Tester, words : String) -> Bool {
+  match (t.rect_of(words), t.rect_of("在 Willow 上登录 gh")) {
+    (Some((x, _, _, _)), Some((left, _, _, _))) => x > left + 1.0
+    _ => false
+  }
+}
+
+///|
+test "a page to open that is the station's own (stationOnly: no link for this device, rclone's start page): the station's browser is the step; a station with none, what to ask its agent for, nothing waited on; one whose page is not told, or a read-only viewer, as before" {
+  let calls : Array[Made] = []
+  let t = with_logins(
+    login_core(
+      calls,
+      login_of([
+        ("name", "rclone"),
+        ("step", "open"),
+        ("stationOnly", true),
+        ("domain", "127.0.0.1:53682"),
+        ("statusText", "这个登录的页面只能在 Willow 上打开"),
+        ("browser", true),
+        ("browserText", "在 Willow 的浏览器中打开"),
+      ]),
+      answer=fn(name) { if name == "machineLogin.browser" { { "screen": "browser:T1" } } else { Json::object({}) } },
+    ),
+  )
+  assert_true(t.find("这个登录的页面只能在 Willow 上打开") is Some(_))
+  assert_true(t.find("在浏览器里登录") is None, msg="no page of its own for this device")
+  t.tap_text("在 Willow 的浏览器中打开")
+  t.frame()
+  assert_eq(named(calls, "machineLogin.browser").length(), 1)
+  let ask = "这个登录的页面只能在 Willow 上打开：让 agent 换一种会给出登录链接或验证码的方式登录"
+  let none = with_logins(
+    login_core(calls, login_of([("name", "rclone"), ("step", "open"), ("stationOnly", true), ("domain", "127.0.0.1:53682"), ("statusText", Json::string(ask))])),
+  )
+  assert_true(none.find(ask) is Some(_))
+  assert_true(none.find("在 Willow 的浏览器中打开") is None)
+  assert_true(none.find("在浏览器里登录") is None)
+  assert_false(login_turning(none, ask), msg="nothing to wait on: what to ask for")
+  // one who may finish it, its page not told (no url, no stationOnly: nothing to open yet): how it stands, waited on,
+  // as before
+  let unsaid = with_logins(login_core(calls, login_of([("name", "rclone"), ("step", "open"), ("statusText", "在浏览器里完成登录")])))
+  assert_true(unsaid.find("在浏览器里完成登录") is Some(_))
+  assert_true(login_turning(unsaid, "在浏览器里完成登录"), msg="waited on, as before")
+  // a read-only viewer (canLogin false: the core tells it no page): how it stands, in one quiet line, nothing to press
+  let viewer = with_logins(
+    login_core(calls, login_of([("name", "rclone"), ("step", "open"), ("statusText", "在浏览器里完成登录")]), can_login=false),
+  )
+  assert_true(viewer.find("在浏览器里完成登录") is Some(_))
+  assert_false(login_turning(viewer, "在浏览器里完成登录"))
+  assert_true(viewer.find("在 Willow 的浏览器中打开") is None)
+  assert_true(viewer.find("在浏览器里登录") is None)
 }
 
 ///|

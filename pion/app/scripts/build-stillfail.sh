@@ -153,15 +153,24 @@ case "$PLATFORM" in
     ;;
 
   windows)
-    OUT="${OUT_ARG:-$OUT_ROOT/libstillfail${LIB_TAG}_win_x64.a}"
+    # MBUI_WIN_ARCH (as apps/mbui/scripts/win.sh): x64 (default, pionc's amd64_win) or arm64 (arm64_win)
+    case "${MBUI_WIN_ARCH:-x64}" in
+      x64) WIN_ARCH=x64 PION_TARGET=amd64_win ;;
+      arm64) WIN_ARCH=arm64 PION_TARGET=arm64_win ;;
+      *) echo "build-stillfail.sh: MBUI_WIN_ARCH is x64 or arm64, not $MBUI_WIN_ARCH" >&2; exit 2 ;;
+    esac
+    OUT="${OUT_ARG:-$OUT_ROOT/libstillfail${LIB_TAG}_win_$WIN_ARCH.a}"
     mkdir -p "$(dirname "$OUT")"
-    # invar's Windows host is MSVC-ABI C++ (WRL, WebView2): compile everything with clang for x86_64-pc-windows-msvc
-    # (MinGW gcc lacks those headers) after invar's packages/host/tools/fetch-webview2.sh.
+    # invar's Windows host is MSVC-ABI C++ (WRL, WebView2): compile everything with clang for
+    # x86_64-pc-windows-msvc, or aarch64-pc-windows-msvc for arm64 (MinGW gcc lacks those headers), after invar's
+    # packages/host/tools/fetch-webview2.sh. pionc runs CC and CXX as they are, with no target flag: for arm64 they
+    # are a clang that targets aarch64-pc-windows-msvc by itself (Visual Studio's ARM64 LLVM on ARM64 Windows, or
+    # a clang named aarch64-pc-windows-msvc-clang(++) beside x64's: clang takes its target from that prefix).
     CC="${CC:-clang}" CXX="${CXX:-clang++}" "$PIONC_BIN" build $BUILD_MODE \
-      --target amd64_win \
+      --target "$PION_TARGET" \
       --emit-staticlib "$OUT" \
       "$HOST_PKG"
-    echo "Built pure-Pion Windows staticlib: $OUT (link with ${CORE_LINK:-stillfail_shell.lib} + WebView2LoaderStatic.lib)"
+    echo "Built pure-Pion Windows $WIN_ARCH staticlib: $OUT (link with ${CORE_LINK:-stillfail_shell.lib} + WebView2LoaderStatic.lib)"
     ;;
 
   android)

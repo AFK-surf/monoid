@@ -42,9 +42,27 @@ fn ClientCore::chat_opened_source(self : ClientCore, station : String, thread : 
 
 /// `#opened(station, row)`: the chats `row`'s agent opened, each shaped as `OpenedChat`, in their order.
 pub fn ClientCore::chat_opened(self : ClientCore, station : String, row : base_codec::Json, lang : String) -> Array[base_codec::Json] {
+  let items : Array[base_codec::Json] = []
+  for e in self.chat_opened_entries(station, row, lang, false, places=true) {
+    items.push(e.0)
+  }
+  present::opened_ordered(items)
+}
+
+/// `#openedEntries(station, row, {archivedRecords, places})`: each chat `row`'s agent opened, as its item, where it is
+/// now, its row, its thread and its place among them; `places` false says no station's name nor mark.
+pub fn ClientCore::chat_opened_entries(
+  self : ClientCore,
+  station : String,
+  row : base_codec::Json,
+  lang : String,
+  archived_records : Bool,
+  places : Bool = false,
+) -> Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int)] {
+  let entries : Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int)] = []
   let raw = present::hw_arr(row, "opened")
   if raw.length() == 0 {
-    return []
+    return entries
   }
   // (each one's station where it is now (`#openedAt`) and session)
   let asked : Array[(base_codec::Json, String, String)] = []
@@ -70,7 +88,7 @@ pub fn ClientCore::chat_opened(self : ClientCore, station : String, row : base_c
       targets.push((a.1, a.2))
     }
   }
-  let found = match store::chat_named_many(self.db, targets, false) {
+  let found = match store::chat_named_many(self.db, targets, archived_records) {
     sql::SqlResult::Ok(m) => m
     sql::SqlResult::Err(_) => Map::new()
   }
@@ -93,9 +111,8 @@ pub fn ClientCore::chat_opened(self : ClientCore, station : String, row : base_c
     }
     None
   }
-  let items : Array[base_codec::Json] = []
-  for a in asked {
-    let (o, at, session) = a
+  for idx in 0..<asked.length() {
+    let (o, at, session) = asked[idx]
     let f = match found.get(at + "\u{1}" + session) {
       Some(n) =>
       Some(present::OpenedFound::{
@@ -113,9 +130,13 @@ pub fn ClientCore::chat_opened(self : ClientCore, station : String, row : base_c
       })
       None => None
     }
-    items.push(present::opened_item(o, at, session, f, place_of(at), lang))
+    let (row_of, thread_of) = match f {
+      Some(x) => (x.row, match x.row { Some(r) => match base_codec::json_get(r, "thread") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int()); _ => x.thread }; None => x.thread })
+      None => (None, None)
+    }
+    entries.push((present::opened_item(o, at, session, f, if places { place_of(at) } else { None }, lang), at, row_of, thread_of, idx))
   }
-  present::opened_ordered(items)
+  entries
 }
 
 /// A chat topic's value with its `opened` (and `openedText` where it opened any) put in place of the empty one its

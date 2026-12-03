@@ -8,9 +8,9 @@
 /// A card of options in `parent` (options_card's, as nodes): `options` each its label, its detail, whether recommended,
 /// as they are said; pressed while `enabled` and none is `busy` (the one being answered: a spinner at its row's end),
 /// `on_pick` told its place as it is; `chosen` a check in its disc where its number was (answered). `wide`: under a
-/// post, as wide as what it says (460 at least) and no wider than where it is, on the text at 5%; else as wide as where
-/// it is, on the chips' ground. `history`: the original choices read-only and whole, a check beside the one chosen,
-/// no ground or padding of its own (its presenter's). The node.
+/// post, as wide as what it says (460 at least) and no wider than where it is; else as wide as where it is. Unless
+/// `history`, sits on the unified iOS 27 Liquid Glass card surface (`ask_glass_surface_decorate`); `history`: the
+/// original choices read-only and whole, a check beside the one chosen, no ground or padding of its own (its presenter's). The node.
 #callsite(autofill(loc))
 pub fn options_card_node(
   parent : @view.View,
@@ -36,20 +36,13 @@ pub fn options_card_node(
         )
       })
       // (as wide as where it is, up to what it says: the old box's w=Full under a column that sets it at its start)
-      card
-      .width_share(Is(1.0))
-      .radius(Is(options_card_radius))
-      .ground(By(fn() {
-        let t = theme()
-        if history {
-          0L
-        } else if wide {
-          alpha(t.p.text, 0.05)
-        } else {
-          t.p.chip
-        }
-      }))
-      |> ignore
+      card.width_share(Is(1.0)) |> ignore
+      if history {
+        card.radius(Is(options_card_radius)).ground(Is(0L)) |> ignore
+      } else {
+        ask_glass_surface_decorate(card, radius=options_card_radius) |> ignore
+        corner_card_node(card, fn() { options_card_radius }, inset=fn() { options_card_pad })
+      }
       card.each(fn() { options().mapi(fn(i, o) { (i, o) }) }, fn(p) { p.0 }, fn(r, item) {
         // (its place and what it says read through its item, never kept: View::each's rows are their keys' readings)
         option_row_node(loc~, r, fn() { item.get().0 }, fn() { item.get().1 }, enabled, busy, chosen, free, history, on_pick)

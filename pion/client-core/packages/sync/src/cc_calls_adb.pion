@@ -232,7 +232,7 @@ fn ClientCore::adb_sign_k(
       finish(Err(signed_out_error(self.lang)))
       return
     }
-    self.personal_sign_again_k(fence, handle, fn() -> Unit {
+    self.personal_sign_again_k(fence, handle, fn() -> Unit { self.personal_add_approved_k(fence, handle, fn() -> Unit {
       if self.personal_fence_broken(fence).is_some() {
         finish(Err(signed_out_error(self.lang)))
         return
@@ -276,7 +276,7 @@ fn ClientCore::adb_sign_k(
         }
       }
       finish(Ok(out))
-    })
+    }) })
   })
 }
 

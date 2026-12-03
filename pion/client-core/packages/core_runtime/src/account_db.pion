@@ -260,7 +260,7 @@ fn write_storage_json_k(
 
 /// Open and run all required schema migrations / covering indexes on an account DB (`:memory:` or `account-<sub>`).
 fn open_and_migrate_account_db(sh : shell::Shell, db_name : String) -> Result[sql::Sql, String] {
-  let acct = match store::open_account_db(sh, db_name) {
+  let acct = match store::open_account_db(sh, db_name, slack_read=Some(sync::slack_read_item)) {
     sql::SqlResult::Ok(a) => a
     sql::SqlResult::Err(e) => return Err("open_account_db failed: " + e.to_string())
   }

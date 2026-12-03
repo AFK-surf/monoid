@@ -65,13 +65,14 @@ test "cloud_channel: session mapping, parsing, framing, and SQLite DDL" {
     CLOUD_CHANNEL_SCHEMA_SQL.contains("cloud_channel_outbox"),
     "sqlite schema ddl includes cloud_channel_sessions",
   )
-  cc_t_assert(CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS.length() == 6, "migration sqls + drop/create trigger")
+  cc_t_assert(CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS.length() == 7, "migration sqls + drop/create trigger")
   cc_t_assert(CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[0].contains("ADD COLUMN thread_key"), "thread_key migration")
-  cc_t_assert(CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[4].contains("DROP TRIGGER IF EXISTS cloud_channel_outbox_after_entry"), "drop old trigger")
+  cc_t_assert(CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[1].contains("ADD COLUMN prompt_text"), "prompt_text migration")
+  cc_t_assert(CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[5].contains("DROP TRIGGER IF EXISTS cloud_channel_outbox_after_entry"), "drop old trigger")
   cc_t_assert(
-    CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[5].contains("NEW.author_kind = 'agent'") &&
-    CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[5].contains("cloud_channel_sessions") &&
-    CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[5].contains("!= 'mcp_only'"),
+    CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[6].contains("NEW.author_kind = 'agent'") &&
+    CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[6].contains("cloud_channel_sessions") &&
+    CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[6].contains("!= 'mcp_only'"),
     "outbox trigger skips mcp_only sessions",
   )
   let built_meta = build_channel_mcp_meta("t-alpha", msg.metadata)
@@ -272,4 +273,26 @@ test "cloud_channel: CMFT v2 usage & draft frames + /v1/connect capabilities and
   let n1 = cc_t_json(sent[1])
   cc_t_assert(station_common::json_str_field(n0, "type") == Some("notification") && station_common::json_str_field(n0, "method") == Some("cmft.usage"), "cmft.usage wire")
   cc_t_assert(station_common::json_str_field(n1, "type") == Some("notification") && station_common::json_str_field(n1, "method") == Some("cmft.draft"), "cmft.draft wire")
+}
+
+test "cloud_channel: resolve_cloud_channel_sender and format_cloud_channel_display_text separate UI from <cmft-event>" {
+  let raw = cc_t_json(
+    "{\"id\":\"cft_disp_1\",\"thread_key\":\"cmft:router:p1\",\"channel\":\"slack\",\"sender\":\"user\"," +
+    "\"text\":\"<system-reminder>Context</system-reminder>\\nSlack message from Alice in #ops (C1):\\nShip staging build\"," +
+    "\"metadata\":{\"event_kind\":\"user_message\",\"trusted_origin\":{\"provider\":\"slack\",\"provider_context\":{\"sender_name\":\"Alice\"}}}}"
+  )
+  let msg = match parse_channel_inbound(raw) { Ok(m) => m, Err(e) => panic(e) }
+  cc_t_assert(resolve_cloud_channel_sender(msg) == "Alice", "sender from provider_context")
+  cc_t_assert(format_cloud_channel_display_text(msg) == "Ship staging build", "clean display text")
+  let prompt = format_cloud_channel_text(msg)
+  cc_t_assert(prompt.starts_with("<cmft-event id=\"cft_disp_1\""), "prompt keeps <cmft-event>")
+  cc_t_assert(prompt.contains("<system-reminder>Context</system-reminder>"), "prompt keeps system-reminder")
+
+  let worker_raw = cc_t_json(
+    "{\"id\":\"cft_disp_2\",\"thread_key\":\"cmft:worker:p1:a1:s1\",\"channel\":\"slack\",\"sender\":\"user\"," +
+    "\"text\":\"Check deploy logs\",\"metadata\":{\"event_kind\":\"user_message\",\"trusted_origin\":{\"source_actor_type\":\"agent\"}}}"
+  )
+  let wmsg = match parse_channel_inbound(worker_raw) { Ok(m) => m, Err(e) => panic(e) }
+  cc_t_assert(resolve_cloud_channel_sender(wmsg) == "Router", "agent worker sender falls back to Router")
+  cc_t_assert(format_cloud_channel_display_text(wmsg) == "Check deploy logs", "worker display text")
 }

@@ -106,11 +106,11 @@ test "handover: nothing before HAND_OVER_FROM; the stations waited for; then mov
   ho_must((match core.held_lock_state(LW_WS) { Some(x) => x.moved.is_some(); None => false }), "held as moved")
   ho_must(st.posts() == 1, "brought to the station")
   ho_must(ho_state(core) == "-", "nothing more to hand over")
-  // (a moved chain's root is not one this core swaps: refused as such, nothing asked)
+  // (a moved chain's root is one a reset and a lock turned on anew may replace: its stations probed, never `lock_moved`)
   let _ = lw_call(core, 7, "lock.adoptNewRoot", "{\"workspace\":\"" + LW_WS + "\",\"expectedGenesis\":\"" + "abababababababababababababababababababababababababababababababab" + "\"}")
   let _ = rt.run_ready()
-  ho_must(lw_err(lw_frame(lw_frames(core), 7)) == "lock_moved", "refused, moved: " + lw_err(lw_frame(lw_frames(core), 7)))
-  ho_must(core.adopt_was(LW_WS).is_none(), "no root of a moved chain to replace")
+  ho_must(lw_err(lw_frame(lw_frames(core), 7)) != "lock_moved", "not refused for its move: " + lw_err(lw_frame(lw_frames(core), 7)))
+  ho_must(core.adopt_was(LW_WS).is_some(), "the moved chain's root is one to replace")
 }
 
 test "handover: another owner only fourteen days past the first one's start; a member never" {

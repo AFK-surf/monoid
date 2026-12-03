@@ -15,15 +15,22 @@ import {
   CmftConnectRuntime,
   cmftConnectSessionKey,
   escapeCmftTags,
+  formatCmftDisplayText,
   formatCmftInboundText,
   parseCmftInbound,
+  readCmftInboundPromptText,
   resolveCmftConnectTarget,
+  resolveCmftSender,
   strictUrlOrigin,
   validateConnectSessionMcp,
 } from "../src/comma/cmft.ts";
 import { CommaSurface } from "../src/comma/surface.ts";
 import { CommaTasks } from "../src/comma/tasks.ts";
+import * as readStore from "../src/read/store.ts";
+import * as views from "../src/read/views.ts";
+import { formatDelivery } from "../src/sessions/actor.ts";
 import { Store } from "../src/store/store.ts";
+import * as refViews from "./reference/views.ts";
 import type { McpClient, UpstreamTool } from "../src/tools/managed-mcp-client.ts";
 import { McpEndpoint, type Tool } from "../src/tools/mcp.ts";
 
@@ -877,6 +884,184 @@ test("CmftConnectRuntime.dispatch inherits Comma connect.bind for new and existi
     assert.equal(rRow2.effort, null);
     assert.equal(rRow2.profiles, null);
     assert.equal(restarted.length, 5);
+  } finally {
+    await cmft.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CMFT display/sender separation stores clean entries, keeps <cmft-event> prompt_text, and cleans legacy rows", async () => {
+  // 1. Sender resolution & display formatting across Router IM, Worker task, and non-user events
+  const routerMsg = parseCmftInbound({
+    id: "cft_disp_1",
+    thread_key: "cmft:router:proj-1",
+    channel: "slack",
+    sender: "user",
+    text:
+      "<system-reminder>Context: CFT workspace.</system-reminder>\n" +
+      "<system-reminder>User identity: Alice.</system-reminder>\n" +
+      "Slack message from Alice in #release (C123):\nShip the staging build please",
+    metadata: {
+      event_kind: "user_message",
+      trusted_origin: {
+        provider: "slack",
+        source_actor_type: "user",
+        provider_context: { sender_name: "Alice" },
+      },
+    },
+  });
+  assert.equal(resolveCmftSender(routerMsg), "Alice");
+  assert.equal(formatCmftDisplayText(routerMsg), "Ship the staging build please");
+  const routerPrompt = formatCmftInboundText(routerMsg);
+  assert.ok(routerPrompt.startsWith('<cmft-event id="cft_disp_1"'));
+  assert.ok(routerPrompt.includes("<system-reminder>Context: CFT workspace.</system-reminder>"));
+  assert.ok(routerPrompt.includes("Ship the staging build please"));
+
+  // Mid-message <system-reminder> mentioned by user must NOT be stripped
+  const midTagMsg = parseCmftInbound({
+    id: "cft_disp_mid",
+    thread_key: "cmft:router:proj-1",
+    channel: "slack",
+    sender: "user",
+    text: "Slack message from Bob in DM:\nWhy did <system-reminder>foo</system-reminder> appear?",
+    metadata: { event_kind: "user_message" },
+  });
+  assert.equal(resolveCmftSender(midTagMsg), "Bob");
+  assert.equal(formatCmftDisplayText(midTagMsg), "Why did <system-reminder>foo</system-reminder> appear?");
+
+  // Worker task dispatched by Router (source_actor_type=agent, generic sender="user")
+  const workerMsg = parseCmftInbound({
+    id: "cft_disp_worker",
+    thread_key: "cmft:worker:proj-1:ag-1:s-1",
+    channel: "slack",
+    sender: "user",
+    text: "Check the failing staging deploy logs",
+    metadata: {
+      event_kind: "user_message",
+      trusted_origin: {
+        provider: "slack",
+        source_actor_type: "agent",
+      },
+    },
+  });
+  assert.equal(resolveCmftSender(workerMsg), "Router");
+  assert.equal(formatCmftDisplayText(workerMsg), "Check the failing staging deploy logs");
+
+  // Non-user event with empty text falls back to sender="Comma" and "[cron_tick]"
+  const cronMsg = parseCmftInbound({
+    id: "cft_disp_cron",
+    thread_key: "cmft:router:proj-1",
+    channel: "slack",
+    sender: "user",
+    text: "",
+    metadata: { event_kind: "cron_tick" },
+  });
+  assert.equal(resolveCmftSender(cronMsg), "Comma");
+  assert.equal(formatCmftDisplayText(cronMsg), "[cron_tick]");
+
+  // 2. End-to-end dispatch persistence: entries.text is clean, prompt_text has <cmft-event>, views strip channel:
+  const dir = mkdtempSync(join(tmpdir(), "sf-node-cmft-disp-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const delivered: { thread: number; n: number; text: string }[] = [];
+  const fakeHub = {
+    config: () => ({
+      dataDir: dir,
+      profiles: [{ id: "prof-claude", enabled: true, runtimes: ["claude"], models: [], named: [] }],
+    }),
+    workspaces: () => ["ws-1"],
+    projectsOn: () => false,
+    accounts: { pick: (fits: any[]) => fits[0]! },
+    deliver: (thread: number, n: number, _sessions: string[], text: string) => {
+      delivered.push({ thread, n, text });
+      store.db.prepare("UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3").run(store.now(), thread, n);
+    },
+    notifySessionChanged: async () => {},
+    unarchiveSession: () => {},
+    live: { addHeldListener: () => () => {}, flushUsage: async () => {} },
+  } as any;
+  const cmft = new CmftConnectRuntime({
+    hub: fakeHub,
+    store,
+    dataDir: dir,
+    sendNotification: () => true,
+    connectServerUrl: () => "https://salix-staging.comma.surf",
+  });
+  cmft.start();
+  try {
+    const chatKey = cmftConnectSessionKey("comma-2", "cmft:router:proj-disp");
+    await cmft.dispatch("comma-2", "https://salix-staging.comma.surf", "ws-1", {
+      id: "cft_disp_live_1",
+      thread_key: "cmft:router:proj-disp",
+      channel: "slack",
+      title: "Staging Bot · Router",
+      sender: "user",
+      text:
+        "<system-reminder>Internal prompt context</system-reminder>\n" +
+        "Slack message from Alice in #ops (C99):\nDeploy status?",
+      metadata: {
+        event_kind: "user_message",
+        trusted_origin: { provider: "slack", provider_context: { sender_name: "Alice" } },
+      },
+    });
+    const session = store.getSession(chatKey)!;
+    assert.equal(session.createdBy, "channel:Alice");
+    const threadRow = store.db.prepare("SELECT id FROM threads WHERE home = ?1").get(chatKey) as { id: number } | undefined;
+    assert.ok(threadRow !== undefined);
+    const threadId = threadRow.id;
+    const rows = store.db.prepare("SELECT author, text, ts FROM entries WHERE thread = ?1 ORDER BY n ASC").all(threadId) as any[];
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].author, "channel:Alice");
+    assert.equal(rows[0].text, "Deploy status?");
+    assert.equal(delivered[0]!.text, "Deploy status?");
+    const storedPrompt = readCmftInboundPromptText(store.db, chatKey, "cft_disp_live_1");
+    assert.ok(storedPrompt !== null && storedPrompt.startsWith('<cmft-event id="cft_disp_live_1"'));
+    assert.ok(storedPrompt.includes("<system-reminder>Internal prompt context</system-reminder>"));
+
+    // 2b. Verify formatDelivery delivers full <cmft-event> prompt_text to the agent while entries.text stays clean!
+    store.db.prepare("UPDATE deliveries SET delivered_at = NULL WHERE thread = ?1 AND session = ?2").run(threadId, chatKey);
+    const pending = store.pendingMessages(chatKey);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]!.message.text, "Deploy status?");
+    const [formattedToAgent] = await formatDelivery(
+      {
+        store,
+        chat: () => null,
+        deliveryCardState: async () => null,
+        channelPromptText: (k: string, id: string) => readCmftInboundPromptText(store.db, k, id),
+      } as any,
+      chatKey,
+      pending,
+      new AbortController().signal,
+    );
+    assert.ok(formattedToAgent.includes('<cmft-event id="cft_disp_live_1"'), "agent must receive full <cmft-event> envelope");
+    assert.ok(formattedToAgent.includes("<system-reminder>Internal prompt context</system-reminder>"));
+    assert.ok(formattedToAgent.includes("Deploy status?"));
+
+    // 3. Legacy raw <cmft-event> + channel:user row is cleaned on read by views.ts
+    const legacyRaw = formatCmftInboundText(routerMsg);
+    const [legN, legInserted] = store.insertMessage({
+      thread: threadId,
+      ts: "cft_legacy_1",
+      authorKind: "person",
+      author: "channel:user",
+      text: legacyRaw,
+      attachments: [],
+      quotes: [],
+    });
+    assert.ok(legN > 0 && legInserted);
+    const rstore = readStore.makeStore(store.db, dir);
+    const api = { store: rstore, connects: [], reviews: false, person: () => null };
+    const names = views.authorNames(api, threadId, null);
+    assert.equal(names("person", "channel:Alice"), "Alice");
+    assert.equal(names("person", "channel:user"), "Comma");
+    const evRes = refViews.entries(rstore, { kind: "admin" } as any, threadId, {});
+    const evs = evRes.entries as any[];
+    assert.equal(evs.length, 2);
+    assert.equal(evs[0]!.authorName, "Alice");
+    assert.equal(evs[0]!.text, "Deploy status?");
+    assert.equal(evs[1]!.authorName, "Alice");
+    assert.equal(evs[1]!.text, "Ship the staging build please");
   } finally {
     await cmft.close();
     store.close();

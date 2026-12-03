@@ -35,3 +35,31 @@ fn entries(db : sql_db::Db, thread : String) -> host_http::Reply {
   }
   reply(200,base_codec::json_stringify(base_codec::json_obj([("entries",base_codec::json_arr(items))])))
 }
+
+fn set_thread_title(db : sql_db::Db, remoting : Remoting, thread : String, body : String) -> host_http::Reply {
+  let id = match sql_db::parse_int64_strict(thread) { Some(n) if n > 0L => n; _ => return reply(400,"{\"error\":\"invalid thread\"}") }
+  let parsed = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return reply(400,"{\"error\":\"invalid JSON\"}") }
+  let title_val : base_codec::Json = match base_codec::json_get(parsed,"title") {
+    None | Some(Null) => base_codec::json_null()
+    Some(Str(s)) => {
+      let t = head_chars(s.trim(), 80)
+      if t == "" { base_codec::json_null() } else { base_codec::json_str(t) }
+    }
+    _ => return reply(400,"{\"error\":\"title must be a string\"}")
+  }
+  let row = match db.first("SELECT surface FROM threads WHERE id=?1 LIMIT 1",[sql_db::int64_to_json(id)]) {
+    Ok(Some(r)) => r
+    Ok(None) => return reply(404,"{\"error\":\"unknown thread\"}")
+    Err(e) => return reply(500,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e.message))])))
+  }
+  let surface = text_column(row,"surface")
+  if surface != "ember" && surface != "chat" {
+    return reply(400,"{\"error\":\"only still.fail chats can be renamed\"}")
+  }
+  match db.run("UPDATE threads SET title=?1 WHERE id=?2",[title_val,sql_db::int64_to_json(id)]) {
+    Ok(_) => ()
+    Err(e) => return reply(500,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e.message))])))
+  }
+  remoting.events.changed([base_codec::json_obj([("type",base_codec::json_str("thread")),("id",sql_db::int64_to_json(id))])])
+  reply(200,base_codec::json_stringify(base_codec::json_obj([("id",sql_db::int64_to_json(id)),("title",title_val)])))
+}

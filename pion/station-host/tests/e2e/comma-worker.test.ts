@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { arch, platform, tmpdir } from "node:os";
@@ -130,6 +130,8 @@ class FakeCommaServer {
       socket.on("end", () => {
         socket.end();
       });
+      // (the station closing a socket while an answer is on its way resets it: that answer is lost as Comma's would be)
+      socket.on("error", () => {});
       socket.on("close", () => {
         this.allSockets.delete(socket);
         if (this.socket === socket) this.socket = null;
@@ -145,9 +147,11 @@ class FakeCommaServer {
           this.frames.push(f);
           if (f.type === "request") {
             this.asked.push(f);
-            void Promise.resolve(this.answer(f)).then(
-              (result) => socket.write(encodeWsText(JSON.stringify({ id: f.id, type: "response", result }))),
-              (err) => socket.write(encodeWsText(JSON.stringify({ id: f.id, type: "error", error: (err as Error).message }))),
+            // (the indexes held as sent, as Comma holds them: stats.ts `heldFrom`)
+            const answered = f.method === "stats.index" || f.method === "task.index" ? { epoch: f.params?.epoch ?? null, through: f.params?.through ?? 0 } : this.answer(f);
+            void Promise.resolve(answered).then(
+              (result) => { if (!socket.destroyed) socket.write(encodeWsText(JSON.stringify({ id: f.id, type: "response", result }))); },
+              (err) => { if (!socket.destroyed) socket.write(encodeWsText(JSON.stringify({ id: f.id, type: "error", error: (err as Error).message }))); },
             );
           } else if (f.type === "response" || f.type === "error") {
             this.replies.set(String(f.id), f);
@@ -261,7 +265,8 @@ test("Comma WS Worker full Node parity on real Pion ELF (handshake, cursors, mem
     fakeClaude,
     `#!/usr/bin/env node
 const fs = require("node:fs");
-fs.writeFileSync(${JSON.stringify(capturedArgsFile)}, JSON.stringify(process.argv.slice(2)));
+// (a turn's argv alone: the station's own probes, \`claude auth status\`, run it too)
+if (process.argv.includes("-p")) fs.writeFileSync(${JSON.stringify(capturedArgsFile)}, JSON.stringify(process.argv.slice(2)));
 // Read one line from stdin and emit a minimal Claude stream-json result after calling chat_state all_done if MCP config exists.
 let cfgPath = "";
 for (let i = 0; i < process.argv.length - 1; i++) {
@@ -790,6 +795,18 @@ setTimeout(main, 120);
     await waitFor("first stale-test connect", () => fake.connectCount >= countBeforeStale + 1);
     await waitFor("stale half-open socket auto-reconnect", () => fake.connectCount >= countBeforeStale + 2, 5000);
   } finally {
-    await stopHost(host.child); await fake.close(); rmSync(dir, { recursive: true, force: true });
+    await stopHost(host.child); await fake.close();
+    // (a stopping host leaves its agents' runners for the next to take up: what it left ended by what their files say)
+    const runners = join(data, "run", "runners");
+    if (existsSync(runners)) {
+      for (const f of readdirSync(runners).filter((n) => n.endsWith(".json"))) {
+        try {
+          const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
+          if (typeof info.pgid === "number") try { process.kill(-info.pgid, "SIGKILL"); } catch {}
+          if (typeof info.runner === "number") try { process.kill(info.runner, "SIGKILL"); } catch {}
+        } catch {}
+      }
+    }
+    rmSync(dir, { recursive: true, force: true });
   }
 });

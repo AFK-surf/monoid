@@ -224,6 +224,8 @@ fn LwStation::reply(self : LwStation, status : Int, body : String) -> Unit {
 /// A core signed in as alice, owner of `LW_WS`, its lock held at the genesis, this device alice's first app device
 /// with its signer given by the host (`sign_seed`, which may be another key than the one the lock names).
 fn lw_core(rt : effect::Runtime, name : String, k : LwKeys, sign_seed : Option[Bytes], st : LwStation) -> ClientCore {
+  // (answers an earlier test left unread are none of this core's: a test reading its own `id` never finds another's)
+  LW_NOW.clear()
   let sim_db = SimAccountDb::new(rt)
   let db = match sql::Sql::open(sim_db.sh, name) {
     sql::SqlResult::Ok(d) => d
@@ -1325,6 +1327,8 @@ test "lock R5: a shorter branch the rules choose (a device.remove) is what is pi
   let rt = effect::Runtime::new()
   let k = lw_keys()
   let core = lw_core(rt, "lw-r5-fork", k, Some(k.a1_sign), LwStation::new(rt))
+  // (what the rules put off the chain is kept beside it, written before the chain)
+  core.set_personal_host(PlHost::new(lw_seed(9)).host())
   let cloud = LwCloud::new(rt)
   cloud.wire(core)
   let written : Array[Array[base_codec::Json]] = []

@@ -94,6 +94,13 @@ pub fn profile_share_refusal(p : base_codec::Json) -> Option[String] {
       && station_common::json_bool_field(acc, "login").unwrap_or(false) {
         return Some("a Kimi Code sign-in cannot be shared with other stations yet")
       }
+      // Nor a model server this station starts itself: it runs on this machine, for its sessions.
+      if kind == "api-provider" {
+        match station_drivers::find_source(station_common::json_str_field(acc, "provider").unwrap_or("")) {
+          Some(source) => if source.served { return Some("a model server this station runs serves this station's sessions alone") }
+          None => ()
+        }
+      }
     }
     None => ()
   }

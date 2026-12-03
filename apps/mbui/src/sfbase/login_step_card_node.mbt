@@ -66,10 +66,12 @@ pub fn login_step_card_node(
   title : () -> String,
   body : (@view.View) -> Unit,
   in_sheet? : Bool = false,
+  glass? : Bool = true,
   marked? : Bool = false,
   cancel? : (() -> Bool, () -> Unit),
   loc~ : SourceLoc,
 ) -> Unit {
+  let use_glass = glass && !in_sheet
   parent.box(made_for=loc, fn(room) {
     // (in a panel's body (its login sheet): all of its width, concentric with its sides and its foot)
     @sf.style_node(room, fn() {
@@ -81,15 +83,19 @@ pub fn login_step_card_node(
     })
     room.box(fn(card) {
       @sf.style_node(card, fn() {
-        match (in_sheet, marked) {
-          (true, true) => login_card_body_marked.then(lc_card_across)
-          (true, false) => login_card_body.then(lc_card_across)
-          (false, true) => login_card_body_marked
-          (false, false) => login_card_body
+        match (in_sheet, use_glass, marked) {
+          (true, _, true) => login_card_body_marked.then(lc_card_across)
+          (true, _, false) => login_card_body.then(lc_card_across)
+          (false, true, true) => login_card_body_glass_marked
+          (false, true, false) => login_card_body_glass
+          (false, false, true) => login_card_body_marked
+          (false, false, false) => login_card_body
         }
       })
       if in_sheet {
         card.radius(Is(@sf.quiet_card_corner)).lends(lc_in_sheet_lent, true) |> ignore
+      } else if use_glass {
+        @sf.ask_glass_surface_decorate(card) |> ignore
       }
       // (what is on it as wide as it, a step's button the card's width: its own lines up at the start)
       card.lines_up(Is(None)) |> ignore
@@ -381,7 +387,8 @@ pub fn step_card_node(
         None => ()
       }
     }, across=Start, fn(card, _) {
-      @sf.style_node(card, fn() { if goes() && @sf.lit_node(card) { lc_card_step_lit } else { login_card } })
+      @sf.style_node(card, fn() { if goes() && @sf.lit_node(card) { lc_card_step_glass_lit } else { login_card_glass } })
+      @sf.ask_glass_surface_decorate(card) |> ignore
       card.box(fn(h) {
         @sf.style_node(h, fn() { login_head })
         h.box(fn(t) {
@@ -407,18 +414,27 @@ pub fn step_card_node(
 // ── how a login's card looks (its old view's, the app's, as well) ───────────────
 
 ///|
-/// The card (card): under the agent's message as a decision's options are, as wide as what it holds and at least 360
-/// where there is the room (minWidth: min(100%, 360px)), 560 at most and never wider than where it is (min(100%,
-/// 560px), as a vault item's card: not drawn across a wide chat's column), 8 in all round, its parts 2
-/// apart, on the ink at 5%; its corner its padding and its × pill's; the accent at 10% when it is the one a link
-/// pointed to.
-// kept across runs: a value (no field of it changes)
-pub let login_card : @ui.Style = login_card_body.then(@ui.style(min_w=@sf.login_card_least, max_w=@sf.login_card_most))
-
-///|
 /// The card but how wide it is (its node's: that by where it is, as laid out).
 // kept across runs: a value (no field of it changes)
 pub let login_card_body : @ui.Style = @ui.style(w=Cut, p=@sf.inset_room, gap=S0_5, radius=@sf.login_card_corner, bg=A(Fg, O5), align=AStart)
+
+///|
+/// Liquid glass card body for standalone chat login cards (`glass && !in_sheet`): identical
+/// geometry without a flat grey ground so `@sf.ask_glass_surface_decorate` renders clean glass.
+// kept across runs: a value (no field of it changes)
+let login_card_body_glass : @ui.Style = @ui.style(w=Cut, p=@sf.inset_room, gap=S0_5, radius=@sf.login_card_corner, align=AStart)
+
+///|
+// kept across runs: a value (no field of it changes)
+let login_card_body_glass_marked : @ui.Style = login_card_body_glass.then(@ui.css("bg=A(Accent,O10)"))
+
+///|
+// kept across runs: a value (no field of it changes)
+let login_card_glass : @ui.Style = login_card_body_glass.then(@ui.style(min_w=@sf.login_card_least, max_w=@sf.login_card_most))
+
+///|
+// kept across runs: a value (no field of it changes)
+let lc_card_step_glass_lit : @ui.Style = login_card_glass.then(@ui.css("bg=Hover"))
 
 ///|
 /// What a login under way shows in its card (login_active_node's): its lines, code and step as far apart as the card's.
@@ -675,10 +691,5 @@ pub let login_inner_round : @ui.Style = @ui.style(radius=@sf.radius_between(lc_i
 ///|
 // kept across runs: a value (no field of it changes)
 pub let login_done_round : @ui.Style = @ui.style(radius=@sf.radius_between(lc_done_corner))
-
-///|
-/// A step's card (step_card_node) under the pointer: lit, as the old view's hovered.
-// kept across runs: a value (no field of it changes)
-let lc_card_step_lit : @ui.Style = login_card.then(@ui.css("bg=Hover"))
 
 // ── a request's card answered ─────────────────────────────────────────────────

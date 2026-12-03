@@ -682,3 +682,74 @@ test "R13 P1: TerminalEventsQueue coalesces latest per-workspace snapshot withou
   q.push("ws-a", "{\"seq\":999}")
   debug_assert(q.wait().is_none(), "wait returns None immediately after close")
 }
+
+test "P2-1: parse_osc_cwd handles OSC 7 BEL/ST, URL percent-decoding, OSC 9;9, and cross-chunk splits" {
+  // Normal OSC 7 with BEL and percent-encoded UTF-8 path (matches station/test/terminals.test.ts:322).
+  let (c1, t1) = parse_osc_cwd("\x1b]7;file://mac.local/Users/ann/%E6%96%87%E6%A1%A3\x07$ ")
+  debug_assert(c1 == Some("/Users/ann/文档") && t1 == "", "OSC 7 BEL UTF-8 percent-decode")
+
+  // OSC 7 with ST terminator and Windows drive-letter normalization.
+  let (c2, t2) = parse_osc_cwd("\x1b]7;file://winhost/C:/Users/ann/proj%201\x1b\\prompt ")
+  debug_assert(c2 == Some("C:/Users/ann/proj 1") && t2 == "", "OSC 7 ST + Windows drive strip")
+
+  // OSC 9;9 quoted path with ST terminator (matches station/test/terminals.test.ts:323).
+  let (c3, t3) = parse_osc_cwd("\x1b]9;9;\"C:\\Users\\ann\\proj\"\x1b\\PS> ")
+  debug_assert(c3 == Some("C:\\Users\\ann\\proj") && t3 == "", "OSC 9;9 quoted ST")
+
+  // Cross-chunk split mid-path (matches station/test/terminals.test.ts:324-327).
+  let (c4a, t4a) = parse_osc_cwd("out\x1b]7;file:///Users/ann/wo")
+  debug_assert(c4a.is_none() && t4a == "\x1b]7;file:///Users/ann/wo", "half chunk preserved in tail")
+  let (c4b, t4b) = parse_osc_cwd(t4a + "rk\x07$ ")
+  debug_assert(c4b == Some("/Users/ann/work") && t4b == "", "second chunk completes OSC 7")
+
+  // Cross-chunk split inside ESC / ST (`\x1b` at end of chunk 1, `\\` at start of chunk 2).
+  let (c5a, t5a) = parse_osc_cwd("\x1b]7;file://h/tmp/st-split\x1b")
+  debug_assert(c5a.is_none() && t5a == "\x1b]7;file://h/tmp/st-split\x1b", "trailing ESC kept for split ST")
+  let (c5b, t5b) = parse_osc_cwd(t5a + "\\$ ")
+  debug_assert(c5b == Some("/tmp/st-split") && t5b == "", "split ST completes OSC 7")
+
+  // Cross-chunk split right after ESC.
+  let (c6a, t6a) = parse_osc_cwd("hello\x1b")
+  debug_assert(c6a.is_none() && t6a == "\x1b", "single trailing ESC preserved")
+  let (c6b, t6b) = parse_osc_cwd(t6a + "]7;file:///var/log\x07")
+  debug_assert(c6b == Some("/var/log") && t6b == "", "split ESC + ]7 completes")
+
+  // Malformed percent encoding falls back to raw path without crashing.
+  let (c7, t7) = parse_osc_cwd("\x1b]7;file:///tmp/%ZZbad\x07")
+  debug_assert(c7 == Some("/tmp/%ZZbad") && t7 == "", "malformed percent falls back to raw")
+
+  // Oversized unclosed tail (> 2048 B) is dropped to keep memory bounded.
+  let sb = StringBuilder()
+  sb.write_string("\x1b]7;file:///")
+  for _ in 0..<2100 { sb.write_string("a") }
+  let (c8, t8) = parse_osc_cwd(sb.to_string())
+  debug_assert(c8.is_none() && t8 == "", "oversized unfinished tail dropped")
+}
+
+test "P2-2: TerminalEventsQueue clears notified in drain() so slow consumers avoid spurious empty wakeups" {
+  let q = TerminalEventsQueue::new()
+  q.push("ws-a", "{\"seq\":1}")
+  debug_assert(q.wait().is_some(), "initial wakeup")
+  // Consumer has woken up but has NOT called drain() yet; producer pushes 10 more updates.
+  for i in 2..<12 {
+    q.push("ws-a", "{\"seq\":" + i.to_string() + "}")
+  }
+  // Because `notified` stays 1 until drain(), no extra token was enqueued in `wake`.
+  debug_assert(q.wake.try_recv().is_err(), "no spurious wakeup enqueued before drain")
+  let d1 = q.drain()
+  debug_assert(d1.length() == 1 && d1[0].0 == "ws-a" && d1[0].1 == "{\"seq\":11}", "drain gets latest snapshot")
+  // After drain() clears `notified`, the very next push MUST enqueue a fresh wakeup (no lost notification).
+  q.push("ws-a", "{\"seq\":12}")
+  debug_assert(q.wait().is_some(), "next push after drain wakes consumer")
+  let d2 = q.drain()
+  debug_assert(d2.length() == 1 && d2[0].1 == "{\"seq\":12}", "drain gets post-drain snapshot")
+  // Direct drain() without wait() also consumes any pending wake token so subsequent push never blocks.
+  q.push("ws-a", "{\"seq\":13}")
+  let d3 = q.drain()
+  debug_assert(d3.length() == 1 && d3[0].1 == "{\"seq\":13}", "direct drain gets snapshot")
+  q.push("ws-a", "{\"seq\":14}")
+  debug_assert(q.wait().is_some(), "push after direct drain wakes cleanly")
+  let d4 = q.drain()
+  debug_assert(d4.length() == 1 && d4[0].1 == "{\"seq\":14}", "final snapshot delivered")
+  q.close()
+}

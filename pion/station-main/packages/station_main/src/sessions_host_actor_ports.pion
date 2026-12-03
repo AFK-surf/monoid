@@ -71,12 +71,21 @@ fn build_actor_dispatch_ports(
       if op == "setRunning" {
         let key = sh_arg_str(args, 0, actor_key)
         let running = sh_arg_bool(args, 1, false)
+        let prev_running : Option[Bool] = match sdb.get_session(key) {
+          Ok(Some(row)) => Some(row.running)
+          _ => None
+        }
         match sdb.set_session_running(key, running) {
           Ok(changed) => {
+            let now = host_shim::wall_ms()
             if running {
-              control_plane_on_cmft_turn_started(st, key, host_shim::wall_ms())
+              control_plane_on_cmft_turn_started(st, key, now)
             } else {
-              control_plane_on_cmft_turn_ended(ctx, st, key, host_shim::wall_ms())
+              control_plane_on_cmft_turn_ended(ctx, st, key, now)
+            }
+            match prev_running {
+              Some(was) => if changed && was != running { st.core.api.events.workload_changed(now) }
+              None => ()
             }
             reply(Ok(base_codec::json_bool(changed)))
           }
@@ -263,12 +272,26 @@ fn build_actor_dispatch_ports(
             Some(base_codec::Json::Str(s)) => s
             _ => ""
           }
+          let delivery_text = if actor_key.starts_with("channel:") && ak == "person" && mts.length() > 0 {
+            match sdb.db.first(
+              "SELECT prompt_text FROM cloud_channel_inbound WHERE id = ?1 AND chat_key = ?2 LIMIT 1",
+              [base_codec::json_str(mts), base_codec::json_str(actor_key)],
+            ) {
+              Ok(Some(pr)) => match pr.get("prompt_text") {
+                Some(base_codec::Json::Str(pt)) if pt.length() > 0 => pt
+                _ => text
+              }
+              _ => text
+            }
+          } else {
+            text
+          }
           let via = if surf == "stillfail" || surf == "ember" { "web" } else { surf }
           let taddr = if tts.length() > 0 { ch + "/" + tts } else { ch }
           if i > 0 {
             sb.write_string("\n\n")
           }
-          sb.write_string(format_message_envelope(via, taddr, author, mts, text))
+          sb.write_string(format_message_envelope(via, taddr, author, mts, delivery_text))
           let person_j = if ak == "person" && author.length() > 0 {
             base_codec::json_str(author)
           } else {

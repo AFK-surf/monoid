@@ -13,7 +13,8 @@ import "effect"
 enum PersonAsked {
   Answer(base_codec::Json, Int)
   Unconfirmed
-  Failed
+  // (`answered`: a status came with it, the station's own refusal, `answersOf`'s `answered`; else its link gave none)
+  Failed(Bool)
 }
 
 /// One request of a station's, and those waiting on it.
@@ -67,7 +68,7 @@ fn ClientCore::personal_ask_k(self : ClientCore, ws : String, id : String, join 
     Some(out) => if join && out.done.is_none() {
       out.waiters.push(fn(r : PersonAsked) -> Unit {
         match r {
-          PersonAsked::Failed => self.personal_ask_k(ws, id, false, k)
+          PersonAsked::Failed(_) => self.personal_ask_k(ws, id, false, k)
           _ => k(r)
         }
       })
@@ -138,7 +139,7 @@ fn ClientCore::personal_ask_send(self : ClientCore, ws : String, id : String, tu
   let tr = match self.lock_station_transport(ws, id) {
     Some(t) => t
     None => {
-      finish(PersonAsked::Failed)
+      finish(PersonAsked::Failed(false))
       return
     }
   }
@@ -150,17 +151,17 @@ fn ClientCore::personal_ask_send(self : ClientCore, ws : String, id : String, tu
     _ => ()
   }
   // timer: a deadline on a lock request to a station (`ASKED_MS`)
-  self.pair_after(LOCK_ASKED_MS, "person ask deadline", fn() -> Unit { person_ask_done(d, PersonAsked::Failed) })
+  self.pair_after(LOCK_ASKED_MS, "person ask deadline", fn() -> Unit { person_ask_done(d, PersonAsked::Failed(false)) })
   let _ = self.rt.fork_quiet_named("person-ask:" + id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if self.account_epoch != epoch {
-      finish(PersonAsked::Failed)
+      finish(PersonAsked::Failed(false))
       fk(effect::Exit::Succeeded(()))
       return
     }
     (tr.request_k)("GET", "/lock/person", headers, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
       fk(effect::Exit::Succeeded(()))
       if self.account_epoch != epoch {
-        finish(PersonAsked::Failed)
+        finish(PersonAsked::Failed(false))
         return
       }
       match ex {
@@ -173,7 +174,7 @@ fn ClientCore::personal_ask_send(self : ClientCore, ws : String, id : String, tu
                 return
               }
               _ => {
-                finish(PersonAsked::Failed)
+                finish(PersonAsked::Failed(true))
                 return
               }
             }
@@ -181,7 +182,7 @@ fn ClientCore::personal_ask_send(self : ClientCore, ws : String, id : String, tu
           let j = match base_codec::json_parse(bytes_to_str(reply.body)) {
             base_codec::JsonParseResult::Ok(x) => x
             base_codec::JsonParseResult::Err(_) => {
-              finish(PersonAsked::Failed)
+              finish(PersonAsked::Failed(reply.status < 200 || reply.status >= 300))
               return
             }
           }
@@ -199,16 +200,16 @@ fn ClientCore::personal_ask_send(self : ClientCore, ws : String, id : String, tu
           } else if proto_str(j, "code") == Some("lock_unconfirmed") {
             finish(PersonAsked::Unconfirmed)
           } else {
-            finish(PersonAsked::Failed)
+            finish(PersonAsked::Failed(true))
           }
         }
         effect::Exit::Failed(e) =>
         if effect_error_text(e).contains("lock_unconfirmed") {
           finish(PersonAsked::Unconfirmed)
         } else {
-          finish(PersonAsked::Failed)
+          finish(PersonAsked::Failed(station_mesh_refusal_json(e).is_some()))
         }
-        effect::Exit::Interrupted => finish(PersonAsked::Failed)
+        effect::Exit::Interrupted => finish(PersonAsked::Failed(false))
       }
     })
   })
