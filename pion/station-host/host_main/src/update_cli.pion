@@ -529,8 +529,8 @@ fn find_main_subcommand(cli_args : Array[String]) -> Option[String] {
   }
 }
 
-/// Normalize `--data-dir` / `--data-dir=` to `--data` / `--data=` before `--`, and hoist a
-/// non-worktree subcommand to index 0 so `host_main` and `station_cli` consume identical argv.
+/// Normalize `--data-dir` / `--data-dir=X` / `--data=X` to two-arg `["--data", "X"]` before `--`,
+/// and hoist a non-worktree subcommand to index 0 so `host_main` and `station_cli` consume identical argv.
 fn normalize_cli_args(raw : Array[String]) -> Array[String] {
   let rewritten : Array[String] = []
   let mut after_sep = false
@@ -541,7 +541,11 @@ fn normalize_cli_args(raw : Array[String]) -> Array[String] {
     } else if !after_sep && a == "--data-dir" {
       rewritten.push("--data")
     } else if !after_sep && a.starts_with("--data-dir=") {
-      rewritten.push("--data=" + a.slice(11, a.length()))
+      rewritten.push("--data")
+      rewritten.push(a.slice(11, a.length()))
+    } else if !after_sep && a.starts_with("--data=") {
+      rewritten.push("--data")
+      rewritten.push(a.slice(7, a.length()))
     } else {
       rewritten.push(a)
     }

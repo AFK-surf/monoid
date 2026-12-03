@@ -25,7 +25,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let schedule = JobSchedule::{adopted:Map::new(),stop_waiters:Map::new(),next_check:0L,through:-1L}
   let jobs = open_jobs(w,data,port,db,schedule)
   let comma_bridge = host_connects::CommaBridge::new()
-  let remoting = open_remoting(w,engine,data,assets,port,db,jobs,plane,box,admin,copies,comma_bridge)
+  let remoting = open_remoting(w,engine,data,assets,port,db,jobs,plane,box,admin,copies,comma_bridge,devices=match devices { Some(d) => Some(d.clone()); None => None })
   let store_watch = StoreWatch::new(db)
   // (what the process before handed over of its sessions: their runners are taken up as they are found running,
   // warm.pion `left_runner`; a snapshot left here would name agents gone since to the process after this one)
@@ -189,11 +189,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let data_j = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_obj([("terminals", base_codec::json_arr([]))]) }
         remoting.events.tell("terminals", data_j, base_codec::json_obj([("workspace", base_codec::json_str(ws))]), Some("terminals\u{0}" + ws))
       }
+      let mut had_dev_ev = false
       for ev in dev_ev.drain() {
+        had_dev_ev = true
         let data_j = match base_codec::json_parse(ev.data_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
         let to_j = base_codec::json_obj([("workspace", base_codec::json_str(ev.workspace)), ("email", base_codec::json_str(ev.email))])
         remoting.events.tell(ev.name, data_j, to_j, Some(ev.key))
       }
+      if had_dev_ev { remoting.reconcile_rig_revocations(w) }
       let warm = trim_warm(w,owner)
       let due = remoting.delay(remote_now())
       let login_due = profile_logins.delay(remote_now())

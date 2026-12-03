@@ -245,8 +245,9 @@ fn host_copy_dir_verbatim(ops_fs : station_ops::OpsFs, src : String, dst : Strin
       Err(e) => return Err(station_ops::fs_err_msg(e))
     }
     let dir_mode = meta.mode & 4095
-    if dir_mode > 0 && (dir_mode & 448) != 448 {
-      let _ = station_sys::chmod(dst, dir_mode | 448)
+    // Lock down to 0700 while populating children (eliminates any 0755 traversal window and allows populating 0500 dirs).
+    if !station_sys::chmod(dst, 448) {
+      return Err("chmod failed for staging directory: " + dst)
     }
     let names = match (ops_fs.readdir)(src) {
       Ok(ns) => ns

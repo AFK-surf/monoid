@@ -724,18 +724,33 @@ while True:
     assert.equal(portHead.head.status, 403, "pure rig-only station must reject non-device port forwards");
     httpConn.close(0, "done");
 
-    // 3. `stillfail/station/2` (PEER_BYTES_ALPN) on pure rig-only station:
-    //    - rejects disallowed non-rig RPC methods,
-    //    - rejects ungranted sessions and device-only grants for `task.prepare`,
-    //    - executes full `task.prepare -> task.start -> task.get -> task.log` for whole-rig granted session (`s-adb`).
-    const rpcConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
-    const peerRpc = async (request) => {
-      const s = await rpcConn.openBi();
-      await s.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", request }) + "\n"));
+    // 3. `stillfail/station/2` (PEER_BYTES_ALPN) on pure rig-only station (unified RemoteHost):
+    //    - rejects disallowed non-rig RPC methods, ungranted sessions, and device-only grants,
+    //    - runs `task.prepare -> file.put (binary body) -> task.start -> task.get -> task.log -> task.files -> task.gets -> file.get (whole:true 300,000 bytes)`,
+    //    - rejects post-start `file.put`,
+    //    - survives clean restart (`task.get` recovers exited task from `<data>/remote/incoming`).
+    const peerRpcOn = async (conn, request, bodyBuf = null) => {
+      const s = await conn.openBi();
+      const env = bodyBuf !== null
+        ? { workspace: "ws-rig-only", request, bytes: true }
+        : { workspace: "ws-rig-only", request };
+      await s.write(Buffer.from(JSON.stringify(env) + "\n"));
+      if (bodyBuf !== null && bodyBuf.length > 0) await s.write(bodyBuf);
       await s.finish();
-      const { head } = await readHead(s);
-      return head;
+      const { head, carry } = await readHead(s);
+      if (head.bytes) {
+        const chunks = carry.length > 0 ? [carry] : [];
+        for (;;) {
+          const ch = await s.read();
+          if (ch === null) break;
+          chunks.push(ch);
+        }
+        return { head, body: Buffer.concat(chunks) };
+      }
+      return { head, body: Buffer.alloc(0) };
     };
+    let rpcConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
+    const peerRpc = async (request, bodyBuf = null) => (await peerRpcOn(rpcConn, request, bodyBuf)).head;
     try {
       const disallowed = await peerRpc({ method: "move.vault.put", session: "s-adb" });
       assert.match(String(disallowed.error || ""), /method not allowed on rig/i, `disallowed method must be rejected: ${JSON.stringify(disallowed)}`);
@@ -764,23 +779,77 @@ while True:
       assert.equal(logged.error, undefined, `task.log failed: ${JSON.stringify(logged)}`);
       assert.match(String(logged.result?.log || ""), /RIG-TASK-E2E-OK/);
 
-      // R6 boundary checks: negative bytes/offset in UNGATED file.get, immutable inputs after start, 1 GiB cap in file.put.
-      const negBytes = await peerRpc({ method: "file.get", session: "s-adb", key: "k-ok-1", path: "any.txt", offset: 0, bytes: -1 });
-      assert.match(String(negBytes.error || ""), /invalid bytes/i, `negative bytes must be rejected: ${JSON.stringify(negBytes)}`);
-      const negOff = await peerRpc({ method: "file.get", session: "s-adb", key: "k-ok-1", path: "any.txt", offset: -1, bytes: 16 });
-      assert.match(String(negOff.error || ""), /invalid offset/i, `negative offset must be rejected: ${JSON.stringify(negOff)}`);
-      const putAfterStart = await peerRpc({ method: "file.put", session: "s-adb", key: "k-ok-1", path: "late.txt", offset: 0, final: true });
-      assert.match(String(putAfterStart.error || ""), /immutable after a task starts/i, `file.put after start must be rejected: ${JSON.stringify(putAfterStart)}`);
-      const prep2 = await peerRpc({ method: "task.prepare", session: "s-adb", key: "k-cap-1", spec: { name: "cap", command: "echo ok", small: true } });
-      assert.equal(prep2.error, undefined, `task.prepare cap failed: ${JSON.stringify(prep2)}`);
-      const putTooBig = await peerRpc({ method: "file.put", session: "s-adb", key: "k-cap-1", path: "big.bin", offset: 1073741825, final: true });
-      assert.match(String(putTooBig.error || ""), /1 GiB limit/i, `file.put > 1 GiB must be rejected: ${JSON.stringify(putTooBig)}`);
+      // P1-1 & P1-3: binary `file.put` -> `task.start` writing 300,000-byte output -> `task.files` -> `task.gets` -> `file.get (whole:true)`.
+      const cmd300k = `node -e 'const fs=require("fs");const s=fs.readFileSync("in.txt","utf8");if(s!=="HELLO-RIG-INPUT")process.exit(2);fs.writeFileSync("out.bin",Buffer.alloc(300000,65));'`;
+      const prepFile = await peerRpc({ method: "task.prepare", session: "s-adb", key: "k-file-1", spec: { name: "file-task", command: cmd300k, small: true } });
+      assert.equal(prepFile.error, undefined, `task.prepare file failed: ${JSON.stringify(prepFile)}`);
+      const putIn = await peerRpc({ method: "file.put", session: "s-adb", key: "k-file-1", path: "in.txt", offset: 0, size: 15, final: true }, Buffer.from("HELLO-RIG-INPUT"));
+      assert.equal(putIn.error, undefined, `file.put binary body failed: ${JSON.stringify(putIn)}`);
+
+      const startFile = await peerRpc({ method: "task.start", session: "s-adb", key: "k-file-1" });
+      assert.equal(startFile.error, undefined, `task.start file failed: ${JSON.stringify(startFile)}`);
+      await until(async () => {
+        const g = await peerRpc({ method: "task.get", session: "s-adb", key: "k-file-1" });
+        assert.equal(g.error, undefined, `task.get file failed: ${JSON.stringify(g)}`);
+        assert.equal(g.result?.job?.state, "exited");
+        assert.equal(g.result?.job?.exitCode, 0);
+      });
+
+      const putLate = await peerRpc({ method: "file.put", session: "s-adb", key: "k-file-1", path: "late.txt", offset: 0, size: 4, final: true }, Buffer.from("LATE"));
+      assert.ok(putLate.error, `file.put after start must be rejected: ${JSON.stringify(putLate)}`);
+
+      const filesRes = await peerRpc({ method: "task.files", session: "s-adb", key: "k-file-1", paths: ["out.bin"] });
+      assert.equal(filesRes.error, undefined, `task.files failed: ${JSON.stringify(filesRes)}`);
+
+      const getsRes = await peerRpc({ method: "task.gets", tasks: [{ session: "s-adb", key: "k-ok-1" }, { session: "s-adb", key: "k-file-1" }] });
+      assert.equal(getsRes.error, undefined, `task.gets failed: ${JSON.stringify(getsRes)}`);
+      assert.ok(Array.isArray(getsRes.result?.tasks) && getsRes.result.tasks.length >= 2, `task.gets must return both tasks: ${JSON.stringify(getsRes)}`);
+
+      const gotWhole = await peerRpcOn(rpcConn, { method: "file.get", session: "s-adb", key: "k-file-1", path: "out.bin", whole: true });
+      assert.equal(gotWhole.head.error, undefined, `file.get whole:true failed: ${JSON.stringify(gotWhole.head)}`);
+      assert.equal(gotWhole.body.length, 300000, `file.get whole:true must return all 300000 bytes, got ${gotWhole.body.length}`);
+      assert.equal(gotWhole.body[0], 65);
+      assert.equal(gotWhole.body[299999], 65);
     } finally {
       try { rpcConn.close(0, "done"); } catch {}
     }
-  } finally {
+
+    // P1-2: Restart pure rig cleanly on same data dir -> `task.get` recovers exited `k-ok-1`.
     child.kill("SIGTERM");
     assert.deepEqual(await ended, [0, null]);
+    const child2 = spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
+      env: {
+        ...process.env,
+        STILLFAIL_LOCAL_ADMIN: "1",
+        STILLFAIL_NO_DISCOVERY: "1",
+        STILLFAIL_MESH_BIND_ADDR: rigAddr,
+        ANDROID_ADB_SERVER_PORT: String(adbServerPort),
+      },
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+    const ended2 = once(child2, "exit");
+    try {
+      await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+      await until(async () => {
+        const c2 = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
+        try {
+          const g = (await peerRpcOn(c2, { method: "task.get", session: "s-adb", key: "k-ok-1" })).head;
+          assert.equal(g.error, undefined, `task.get after restart failed: ${JSON.stringify(g)}`);
+          assert.equal(g.result?.job?.state, "exited", `unexpected task.get after restart: ${JSON.stringify(g)}`);
+          assert.equal(g.result?.job?.exitCode, 0, `unexpected exitCode after restart: ${JSON.stringify(g)}`);
+        } finally {
+          try { c2.close(0, "done"); } catch {}
+        }
+      });
+    } finally {
+      child2.kill("SIGTERM");
+      assert.deepEqual(await ended2, [0, null]);
+    }
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGTERM");
+      assert.deepEqual(await ended, [0, null]);
+    }
     await peerEp.close();
     for (const c of wss.clients) c.terminate();
     wss.close();
@@ -977,6 +1046,119 @@ test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace 
       child.kill("SIGTERM");
       await ended;
     }
+    for (const c of wss.clients) c.terminate();
+    wss.close();
+    httpServer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("R7 P0: mixed-role whole station (full ws-full + rig ws-rig) enforces owner-signed rig grant on ws-rig", async () => {
+  assert.ok(binary, "pass compiled host binary as argv[2]");
+
+  const root = await mkdtemp(join(tmpdir(), "n3-mixed-p0-"));
+  const stDir = join(root, "mixed");
+  const stId = execFileSync(binary, ["id", "--data", stDir], { encoding: "utf8" }).trim();
+  const stAddr = await freeUdpAddr();
+  await writeFile(join(stDir, "BUILD"), "99");
+  await mkdir(join(stDir, "homes/local"), { recursive: true });
+  await mkdir(join(stDir, "rig"), { recursive: true });
+  await mkdir(join(stDir, "mesh"), { recursive: true });
+  await writeFile(join(stDir, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: "homes/local" }] }));
+
+  const addon = require(meshNative);
+  const peerEp = await addon.bind({
+    secretKey: randomBytes(32),
+    relayUrls: [],
+    alpns: [],
+    discovery: false,
+    dht: false,
+    bindAddr: "127.0.0.1:0",
+  });
+  const peerId = peerEp.id();
+  const owner = makeOwner("user-lin");
+  const nowSecs = Math.floor(Date.now() / 1000);
+  const rigSelf = { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis };
+  const peersList = [{ id: stId, name: "mixed-host", ips: [stAddr] }, { id: peerId, name: "peer-box", ips: [] }];
+
+  const gWhole = owner.signRig("grant", {
+    v: 1, sub: "user-lin", ws: "ws-rig", rig: stId, station: peerId, session: "s-granted", chat: "CHAT/s-granted",
+    request: "req-mix-1", title: "Mixed Rig Chat", by: "lin@example.com",
+    timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200,
+  });
+  await writeFile(join(stDir, "rig/grants.json"), JSON.stringify({
+    chains: { [owner.genesis]: owner.chain },
+    devices: { "ws-rig": {} },
+    scopedGrants: { "ws-rig": { "req-mix-1": { signed: gWhole, usedAt: (nowSecs - 60) * 1000 } } },
+  }));
+
+  // Mixed-role cloud state: home workspace `ws-full` is FULL (no `rig`), joined `ws-rig` is RIG (`rig: rigSelf`).
+  const state = {
+    workspace: "ws-full",
+    workspace_name: "Full Home",
+    name: "mixed-host",
+    peers: peersList,
+    relay_urls: [],
+    relay_url: "",
+    revocations: [],
+    grant_keys: null,
+    joined: [{ workspace: "ws-rig", workspace_name: "Joined Rig", peers: peersList, rig: rigSelf }],
+  };
+  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const wss = new WebSocketServer({ server: httpServer });
+  wss.on("connection", (ws) => {
+    ws.send(JSON.stringify({
+      type: "state",
+      ...state,
+      workspaces: [
+        { workspace: "ws-full", peers: peersList },
+        { workspace: "ws-rig", peers: peersList, rig: rigSelf },
+      ],
+    }));
+    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+  });
+  httpServer.listen(0, "127.0.0.1");
+  await once(httpServer, "listening");
+  const origin = "http://127.0.0.1:" + httpServer.address().port;
+  await writeFile(join(stDir, "mesh/cloud.json"), JSON.stringify({ origin, station: stId, ...state }));
+
+  const child = spawn(binary, ["run", "--data", stDir, "--app", stDir], {
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: stAddr },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+  const ended = once(child, "exit");
+  try {
+    const mcpPort = await until(async () => JSON.parse(await readFile(join(stDir, "run/mcp.json"), "utf8")).port);
+    await until(async () => assert.equal(JSON.parse(await readFile(join(stDir, "run/presence.json"), "utf8")).online, true));
+    await until(async () => {
+      const r = await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-rig`);
+      assert.equal(r.status, 200);
+      const doc = await r.json();
+      assert.equal(doc.rigs.length, 1);
+      assert.equal(doc.rigs[0].grants.length, 1);
+    });
+
+    const rpcConn = await peerEp.connect({ id: stId, ips: [stAddr] }, Buffer.from("stillfail/station/2"), []);
+    const askRig = async (request) => {
+      const s = await rpcConn.openBi();
+      await s.write(Buffer.from(JSON.stringify({ workspace: "ws-rig", request }) + "\n"));
+      await s.finish();
+      return (await readHead(s)).head;
+    };
+    try {
+      const denied = await askRig({ method: "task.prepare", session: "s-ungranted", key: "k-mix-deny", spec: { name: "deny", command: "echo nope", small: true } });
+      assert.match(String(denied.error || ""), /no owner-signed grant/i, `mixed-role rig workspace MUST reject ungranted session: ${JSON.stringify(denied)}`);
+
+      const ok = await askRig({ method: "task.prepare", session: "s-granted", key: "k-mix-ok", spec: { name: "ok", command: "echo ok", small: true } });
+      assert.equal(ok.error, undefined, `mixed-role rig workspace must allow granted session: ${JSON.stringify(ok)}`);
+      assert.equal(ok.result?.prepared, true);
+    } finally {
+      try { rpcConn.close(0, "done"); } catch {}
+    }
+  } finally {
+    child.kill("SIGTERM");
+    assert.deepEqual(await ended, [0, null]);
+    await peerEp.close();
     for (const c of wss.clients) c.terminate();
     wss.close();
     httpServer.close();

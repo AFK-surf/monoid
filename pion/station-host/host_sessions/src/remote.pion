@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_connects"
+import "host_devices"
 import "host_mesh"
 import "host_runtime"
 import "host_shim"
@@ -72,14 +73,18 @@ struct Remoting {
   events : MemberEvents
   // Other stations' reads of usage and chats the index keeper answers (comma_indexes.pion), answered as they come.
   outflow_reads : Array[(host_mesh::PeerRequest, Channel[Result[String,String]])]
+  // Authoritative rig-grant service for mixed-role & pure-rig peer RPC authorization.
+  devices : Option[host_devices::DevicesService]
+  // Active rig-workspace `(ws, peer, session)` tuples tracked for revocation/leave cancellation.
+  rig_active : Map[String, (String, String, String)]
 }
 
 fn remote_now() -> Int64 { host_shim::wall_ms() }
 
-fn open_remoting(w : World, engine : SessionEngine, data : String, assets : String, door : Int, db : sql_db::Db, jobs : station_jobs::JobManager, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication], copies : Option[host_upkeep::CopiesHandle], comma : host_connects::CommaBridge) -> Remoting {
+fn open_remoting(w : World, engine : SessionEngine, data : String, assets : String, door : Int, db : sql_db::Db, jobs : station_jobs::JobManager, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication], copies : Option[host_upkeep::CopiesHandle], comma : host_connects::CommaBridge, devices : Option[host_devices::DevicesService] = None) -> Remoting {
   let argv = world_args(w)
   let exe = if argv.length() > 0 { argv[0] } else { "" }
-  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:Channel::new(128),peer_out:Channel::new(128),members_in:Channel::new(64),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:false,hosts:None,vault:None,logins:open_logins(data),events:open_member_events(data,db,previous_pid(data)),outflow_reads:[]}
+  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:Channel::new(128),peer_out:Channel::new(128),members_in:Channel::new(64),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:false,hosts:None,vault:None,logins:open_logins(data),events:open_member_events(data,db,previous_pid(data)),outflow_reads:[],devices:devices,rig_active:Map::new()}
   hydrate_job_sandboxes(db, r.job_sandboxes)
   let transport = engine.tr.as_transport()
   let actors = station_sessions_host::ActorsHost::new(transport,remote_now)
@@ -248,6 +253,11 @@ fn Remoting::drain(self : Remoting, w : World, s : Scope, engine : SessionEngine
 fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine, owner : TurnOwner, req : host_mesh::PeerRequest) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => { req.answer(Err("station stopping")); return } }
   let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => { req.answer(Err("invalid request")); return } }
+  match check_rig_peer_gate(w, self.data, self.devices, req.workspace, req.peer, request) {
+    Err(e) => { req.answer(Err(e)); return }
+    Ok(true) => self.track_rig_session(req.workspace, req.peer, request)
+    Ok(false) => ()
+  }
   if req.method().starts_with("vault.") {
     let heard = match self.vault {
       None => Err("this station runs no commands for others")
@@ -338,9 +348,17 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     })
     return
   }
+  let data_dir = self.data
+  let devs = self.devices
+  let recheck = fn(ws : String, peer : String, _m : String, req_j : base_codec::Json) -> Result[Unit, String] {
+    match check_rig_peer_gate(w, data_dir, devs, ws, peer, req_j) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  }
   hosts.remote.handle_peer_request(req.workspace,req.peer,request,req.bytes(),fn(r : Result[station_sessions_host::HandleResult,station_sessions_host::RpcError]) -> Unit {
     req.answer(match r { Ok(h) => Ok(host_mesh::PeerAnswer::of(h.response,h.out_bytes)); Err(e) => Err(e.message) })
-  })
+  },recheck_peer_auth=Some(recheck))
 }
 
 // A tool of the remote tasks (station_task, station_file), answered on `done` once the program has.

@@ -571,7 +571,14 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
   q.workspace = env.workspace
   if !q.frame.wants_body() { return None }
   if eligible(self.client.store, env.workspace, q.peer, secs).is_none() {
-    return Some("peer not admitted")
+    if eligible_rig_peer(self.client.store, env.workspace, q.peer, secs).is_none() {
+      return Some("peer not admitted")
+    }
+    let m = station_common::json_str_field(env.request, "method").unwrap_or("")
+    if !is_rig_allowed_rpc_method(m) {
+      return Some("method not allowed on rig: " + m)
+    }
+    q.allow_rig = true
   }
   let method = station_common::json_str_field(env.request, "method").unwrap_or("")
   match select_sink(self.net.sinks, method) {
@@ -618,6 +625,9 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
     for m in store.full_memberships(secs.to_double()) {
       if eligible(store, m.workspace, peer, secs).is_some() { return true }
     }
+    for m in store.memberships(secs.to_double()) {
+      if eligible_rig_peer(store, m.workspace, peer, secs).is_some() { return true }
+    }
     match store.state {
       Some(st) => {
         if off_eligible(store, self.client.key.id, st.workspace, peer).is_some() { return true }
@@ -635,7 +645,7 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
         store.removed() || (store.peers_current && peer_exchange_eligible(store, self.client.key.id, q.workspace, q.peer, secs, true).is_none())
       } else {
         let ws_gone = store.removed() || store.membership(q.workspace, secs.to_double()).is_none()
-        let peer_gone = store.peers_current && eligible(store, q.workspace, q.peer, secs).is_none() && !(q.allow_rig && rig_peer(store, q.workspace, q.peer, secs).is_some())
+        let peer_gone = store.peers_current && eligible(store, q.workspace, q.peer, secs).is_none() && !(q.allow_rig && (rig_peer(store, q.workspace, q.peer, secs).is_some() || eligible_rig_peer(store, q.workspace, q.peer, secs).is_some()))
         ws_gone || peer_gone
       }
     } else {

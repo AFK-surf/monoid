@@ -48,6 +48,27 @@ test("P1-2 & P2-1: --data-dir overrides STILLFAIL_DATA and --json id --data work
     assert.match(out2, /^[0-9a-f]{64}$|\{/, `expected valid output for --json id --data, got: ${out2}`);
     assert.equal(existsSync(join(dirC, "mesh", "secret.key")), true, "secret.key must be written to dirC");
     assert.equal(existsSync(join(dirA, "mesh", "secret.key")), false, "dirA still untouched");
+
+    // R7: equals forms `--data-dir=D` and `--data=E` must also override STILLFAIL_DATA.
+    const dirD = join(root, "d");
+    const dirE = join(root, "e");
+    mkdirSync(dirD, { recursive: true });
+    mkdirSync(dirE, { recursive: true });
+    const out3 = execFileSync(binary, ["id", `--data-dir=${dirD}`], {
+      env: { ...process.env, STILLFAIL_DATA: dirA },
+      encoding: "utf8",
+    }).trim();
+    assert.match(out3, /^[0-9a-f]{64}$/, `expected 64-hex id for --data-dir=D, got: ${out3}`);
+    assert.equal(existsSync(join(dirD, "mesh", "secret.key")), true, "secret.key must be written to dirD");
+    assert.equal(existsSync(join(dirA, "mesh", "secret.key")), false, "dirA untouched by --data-dir=D");
+
+    const out4 = execFileSync(binary, ["id", `--data=${dirE}`], {
+      env: { ...process.env, STILLFAIL_DATA: dirA },
+      encoding: "utf8",
+    }).trim();
+    assert.match(out4, /^[0-9a-f]{64}$/, `expected 64-hex id for --data=E, got: ${out4}`);
+    assert.equal(existsSync(join(dirE, "mesh", "secret.key")), true, "secret.key must be written to dirE");
+    assert.equal(existsSync(join(dirA, "mesh", "secret.key")), false, "dirA untouched by --data=E");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
