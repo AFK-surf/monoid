@@ -2070,6 +2070,51 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
     assert.equal(existsSync(bBooted), true, "spaced STILLFAIL_DATA stopped A and booted B");
     assert.equal(readFileSync(join(spaceData, "app", "VERSION"), "utf8"), "space-B\n");
     spaceNewPid = Number(readFileSync(join(spaceData, "stillfail.pid"), "utf8").trim());
+
+    // 5. Symlinked STILLFAIL_DATA (e.g. after `stillfail move` leaves ~/.stillfail -> /mnt/disk/stillfail):
+    //    launcher argv carries resolved realpath (--app <real>/app --data <symlink>), and is_our_station_pid matches it.
+    const movedReal = join(ms.root, "moved-disk", "stillfail");
+    const movedLink = join(ms.home, ".stillfail-moved");
+    mkdirSync(join(movedReal, "mesh"), { recursive: true });
+    mkdirSync(join(movedReal, "run"), { recursive: true });
+    mkdirSync(join(movedReal, "app", "mesh", "target", "release"), { recursive: true });
+    mkdirSync(join(movedReal, "app", "bin"), { recursive: true });
+    symlinkSync(movedReal, movedLink);
+    writeFileSync(join(movedReal, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+    writeFileSync(join(movedReal, "app", "VERSION"), "moved-A\n");
+    const movedRealExe = join(movedReal, "app", "mesh", "target", "release", "stillfail-station");
+    writeFileSync(
+      movedRealExe,
+      `#!/bin/sh\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nflock -n 9 || exit 46\ntrap 'exit 0' TERM\nwhile :; do sleep 0.1; done\n`,
+      { mode: 0o755 },
+    );
+    const movedChild = spawn(movedRealExe, ["run", "--app", join(movedReal, "app"), "--data", movedLink], {
+      env: { ...process.env, STILLFAIL_DATA: movedLink },
+      stdio: "ignore",
+    });
+    const movedOldPid = movedChild.pid!;
+    let movedNewPid = 0;
+    try {
+      writeFileSync(join(movedReal, "stillfail.pid"), `${movedOldPid}\n`);
+      writeFileSync(join(movedReal, "run", "station.json"), `{"pid": ${movedOldPid}, "startedAt": 1700000000002}\n`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+      const movedBooted = join(ms.root, "moved-b-booted");
+      writeFileSync(join(ms.root, "release", "stillfail", "VERSION"), "moved-B\n");
+      writeFileSync(
+        join(ms.root, "release", "stillfail", "bin", "stillfail"),
+        `#!/bin/sh\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nflock -n 9 || exit 47\nprintf '{"pid": %s, "startedAt": 1700000099999}\\n' "$$" > "$STILLFAIL_DATA/run/station.json"\ntouch "${movedBooted}"\nsleep 15\n`,
+        { mode: 0o755 },
+      );
+      execFileSync("tar", ["-czf", join(ms.root, "release.tar.gz"), "-C", join(ms.root, "release"), "stillfail"]);
+      const mrMoved = ms.run([], { STILLFAIL_DATA: movedLink, STILLFAIL_START_WAIT: "5" }, installScript("https://app.still.fail", "stable", "en"));
+      assert.equal(mrMoved.status, 0, `symlinked STILLFAIL_DATA upgrade failed: ${mrMoved.out}`);
+      assert.equal(existsSync(movedBooted), true, "symlinked STILLFAIL_DATA stopped resolved-path A and booted B");
+      assert.equal(readFileSync(join(movedReal, "app", "VERSION"), "utf8"), "moved-B\n");
+      movedNewPid = Number(readFileSync(join(movedReal, "stillfail.pid"), "utf8").trim());
+    } finally {
+      try { process.kill(movedOldPid, "SIGKILL"); } catch {}
+      if (movedNewPid) { try { process.kill(movedNewPid, "SIGKILL"); } catch {} }
+    }
   } finally {
     if (spaceOldPid) { try { process.kill(spaceOldPid, "SIGKILL"); } catch {} }
     if (spaceNewPid) { try { process.kill(spaceNewPid, "SIGKILL"); } catch {} }

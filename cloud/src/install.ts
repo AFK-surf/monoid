@@ -564,27 +564,29 @@ trap 'rm -rf "$tmp"; [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ] && 
 is_our_station_pid() {
   sp_id="$1"
   [ -n "$sp_id" ] && kill -0 "$sp_id" 2>/dev/null || return 1
+  real_data=$(cd "$data" 2>/dev/null && pwd -P || printf '%s' "$data")
+  real_app=$(cd "$app" 2>/dev/null && pwd -P || printf '%s' "$real_data/app")
   if [ -r "/proc/$sp_id/cmdline" ]; then
     # Linux: /proc/<pid>/cmdline is NUL-delimited exact argv[], preserving spaces in STILLFAIL_DATA / app paths.
-    tr '\\0' '\\n' < "/proc/$sp_id/cmdline" 2>/dev/null | awk -v app="$app" -v data="$data" -v cur="$cur" '
+    tr '\\0' '\\n' < "/proc/$sp_id/cmdline" 2>/dev/null | awk -v app="$app" -v rapp="$real_app" -v data="$data" -v cur="$cur" -v rdata="$real_data" '
+      function is_data(v) { return (v == data || v == cur || v == rdata) }
+      function is_app(v) { return (v == app || v == data "/app" || v == rapp || v == rdata "/app") }
       { args[++n] = $0 }
       END {
         if (n < 1) exit 1
         has_our = 0
         for (i = 1; i <= n; i++) {
           if (args[i] == "--data" && i < n) {
-            if (args[i+1] != data && args[i+1] != cur) exit 1
+            if (!is_data(args[i+1])) exit 1
             has_our = 1
           } else if (args[i] == "--app" && i < n) {
-            if (args[i+1] != app && args[i+1] != data "/app") exit 1
+            if (!is_app(args[i+1])) exit 1
             has_our = 1
           } else if (index(args[i], "--data=") == 1) {
-            v = substr(args[i], 8)
-            if (v != data && v != cur) exit 1
+            if (!is_data(substr(args[i], 8))) exit 1
             has_our = 1
           } else if (index(args[i], "--app=") == 1) {
-            v = substr(args[i], 7)
-            if (v != app && v != data "/app") exit 1
+            if (!is_app(substr(args[i], 7))) exit 1
             has_our = 1
           }
         }
@@ -593,7 +595,7 @@ is_our_station_pid() {
         if ((base == "sh" || base == "dash" || base == "bash") && n >= 2) {
           exe = args[2]
         }
-        if (exe == app "/bin/stillfail" || exe == data "/app/bin/stillfail" || exe == app "/mesh/target/release/stillfail-station" || exe == data "/app/mesh/target/release/stillfail-station") exit 0
+        if (exe == app "/bin/stillfail" || exe == data "/app/bin/stillfail" || exe == rapp "/bin/stillfail" || exe == rdata "/app/bin/stillfail" || exe == app "/mesh/target/release/stillfail-station" || exe == data "/app/mesh/target/release/stillfail-station" || exe == rapp "/mesh/target/release/stillfail-station" || exe == rdata "/app/mesh/target/release/stillfail-station") exit 0
         ebase = exe; sub(/^.*\\//, "", ebase)
         if (ebase == "stillfail-station" && has_our == 1) exit 0
         exit 1
@@ -603,7 +605,7 @@ is_our_station_pid() {
   fi
   cmd_s=$(ps -ww -p "$sp_id" -o command= 2>/dev/null || true)
   [ -n "$cmd_s" ] || return 1
-  printf '%s\\n' "$cmd_s" | awk -v app="$app" -v data="$data" -v cur="$cur" '
+  printf '%s\\n' "$cmd_s" | awk -v app="$app" -v rapp="$real_app" -v data="$data" -v cur="$cur" -v rdata="$real_data" '
     function starts_exact(s, pfx) {
       if (index(s, pfx) != 1) return 0
       rest = substr(s, length(pfx) + 1)
@@ -624,18 +626,24 @@ is_our_station_pid() {
       }
       return 0
     }
+    function matches_data_flag(s) {
+      return (has_flag_val(s, "--data", data) || has_flag_val(s, "--data", cur) || has_flag_val(s, "--data", rdata))
+    }
+    function matches_app_flag(s) {
+      return (has_flag_val(s, "--app", app) || has_flag_val(s, "--app", data "/app") || has_flag_val(s, "--app", rapp) || has_flag_val(s, "--app", rdata "/app"))
+    }
     {
       s = $0
       if (index(s, " --data ") > 0 || index(s, " --data=") > 0) {
-        if (!has_flag_val(s, "--data", data) && !has_flag_val(s, "--data", cur)) exit 1
+        if (!matches_data_flag(s)) exit 1
       }
       if (index(s, " --app ") > 0 || index(s, " --app=") > 0) {
-        if (!has_flag_val(s, "--app", app) && !has_flag_val(s, "--app", data "/app")) exit 1
+        if (!matches_app_flag(s)) exit 1
       }
       t = s
       if (sub(/^(\\/bin\\/|\\/usr\\/bin\\/)?(sh|dash|bash) /, "", t) == 0) t = s
-      if (starts_exact(t, app "/bin/stillfail") || starts_exact(t, data "/app/bin/stillfail") || starts_exact(t, app "/mesh/target/release/stillfail-station") || starts_exact(t, data "/app/mesh/target/release/stillfail-station")) exit 0
-      has_our = (has_flag_val(s, "--data", data) || has_flag_val(s, "--data", cur) || has_flag_val(s, "--app", app) || has_flag_val(s, "--app", data "/app"))
+      if (starts_exact(t, app "/bin/stillfail") || starts_exact(t, data "/app/bin/stillfail") || starts_exact(t, rapp "/bin/stillfail") || starts_exact(t, rdata "/app/bin/stillfail") || starts_exact(t, app "/mesh/target/release/stillfail-station") || starts_exact(t, data "/app/mesh/target/release/stillfail-station") || starts_exact(t, rapp "/mesh/target/release/stillfail-station") || starts_exact(t, rdata "/app/mesh/target/release/stillfail-station")) exit 0
+      has_our = (matches_data_flag(s) || matches_app_flag(s))
       if (has_our && (t ~ /(^|\\/)stillfail-station($| )/)) exit 0
       exit 1
     }
