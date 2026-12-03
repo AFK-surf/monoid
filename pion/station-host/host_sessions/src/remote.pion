@@ -68,7 +68,7 @@ struct Remoting {
 
 fn remote_now() -> Int64 { host_shim::wall_ms() }
 
-fn open_remoting(engine : SessionEngine, data : String, db : sql_db::Db, jobs : station_jobs::JobManager, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication]) -> Remoting {
+fn open_remoting(engine : SessionEngine, data : String, db : sql_db::Db, jobs : station_jobs::JobManager, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication], copies : Option[host_upkeep::CopiesHandle]) -> Remoting {
   let r = Remoting::{data:data,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,peer_in:Channel::new(128),peer_out:Channel::new(128),members_in:Channel::new(64),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:false,hosts:None,vault:None,logins:open_logins(data),events:open_member_events(data,db,previous_pid(data))}
   let transport = engine.tr.as_transport()
   let actors = station_sessions_host::ActorsHost::new(transport,remote_now)
@@ -82,7 +82,15 @@ fn open_remoting(engine : SessionEngine, data : String, db : sql_db::Db, jobs : 
   // What the programs say: the station's own changes to its pages, else the hosts'.
   (transport.set_on_frame)(fn(frame : station_sessions_host::SaidFrame) -> Unit {
     match base_codec::json_get(frame.head,"changes") {
-      Some(Arr(rows)) => { if rows.length()>0 { let _ = admin.send(host_http::Publication::{name:"changes",data:base_codec::json_stringify(base_codec::json_arr(rows))}); r.events.changed(rows) }; return }
+      Some(Arr(rows)) => {
+        if rows.length()>0 {
+          let said = base_codec::json_stringify(base_codec::json_arr(rows))
+          let _ = admin.send(host_http::Publication::{name:"changes",data:said})
+          r.events.changed(rows)
+          match copies { Some(c) => c.told(said); None => () }
+        }
+        return
+      }
       _ => ()
     }
     match (base_codec::json_get(frame.head,"after"),base_codec::json_get(frame.head,"ms")) {
