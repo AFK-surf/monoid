@@ -5685,7 +5685,7 @@ export class Store {
       );
       changes.push({ type: "session", key: job.sessionKey });
       changes.push({ type: "job", id: job.id });
-      if (job.state === "running" || job.port !== null) changes.push({ type: "workload" });
+      if (job.state === "running") changes.push({ type: "workload" });
     });
   }
 
