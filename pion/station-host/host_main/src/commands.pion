@@ -1,7 +1,9 @@
 import "json"
 import "net"
+import "host_native"
 import "host_runtime"
 import "builders_replica"
+import "station_cloud"
 
 /// The station's reader program: STILLFAIL_PION_READER (STILLFAIL_MB_READER as tests and older runs name it), else the
 /// release's `<app>/station/stillfail-pion`.
@@ -65,7 +67,7 @@ fn cli(w : World, args : Array[String], data : String) -> Int {
   let mut i = 2
   while i < args.length() {
     let a = args[i]
-    if a == "--app" || a == "--data" || a == "--data-dir" { i = i + 2; continue }
+    if a == "--app" || a == "--data" || a == "--data-dir" || a == "--workspace" || a == "--person" { i = i + 2; continue }
     if a != "--json" { names.push(a) }
     i = i + 1
   }
@@ -81,6 +83,7 @@ fn cli(w : World, args : Array[String], data : String) -> Int {
       Err(e) => Err(e)
     }
     "enroll" => enroll(w,args,data)
+    "lock" => lock_cli(w,args,names,data)
     "channel" => channel(w,args,names,data)
     "heap" => file_request(w,dir,"heap.request","heap.answer",getpid().to_string(),120000)
     "status" => local_status(w,dir)
@@ -88,6 +91,55 @@ fn cli(w : World, args : Array[String], data : String) -> Int {
     _ => Err("unknown station command: " + args[1])
   }
   match result { Ok(s) => { io_println(w,s); 0 }; Err(e) => error(w,"Error: " + e) }
+}
+
+fn lock_cli(w : World, args : Array[String], names : Array[String], data : String) -> Result[String,String] {
+  let what = if names.length() >= 1 { names[0] } else { "" }
+  let ws_opt = opt(args, "--workspace")
+  let as_json = args.contains("--json")
+  if what != "status" && what != "reset" { return Err("Usage: stillfail lock <status|reset> [--workspace ID] --data DIR") }
+  let cfs = host_native::cloud_files(w)
+  let now_secs = clock_now_ms(w) / 1000L
+  if what == "reset" {
+    let key = station_cloud::StationKey::from_seed(seed(w, data + "/mesh")?)?
+    let home_ws = match station_cloud::read_state(data, cfs) { Ok(Some(s)) => s.workspace; _ => "" }
+    let (lp, pp_opt) = match ws_opt {
+      Some(ws) if ws != "" && ws != home_ws => (station_cloud::joined_lock_path(data, ws), Some(station_cloud::joined_pending_path(data, ws)))
+      _ => (station_cloud::lock_path(data), None)
+    }
+    let had_lock = (cfs.exists)(lp)
+    if had_lock {
+      station_cloud::write_lock_reset_receipt_with_key(lp, now_secs, cfs, key)?
+      (cfs.rename_file)(lp, lp + ".reset-" + now_secs.to_string())?
+    }
+    let mut had_pending = false
+    match pp_opt {
+      Some(pp) if (cfs.exists)(pp) => { had_pending = true; (cfs.remove_file)(pp)? }
+      _ => ()
+    }
+    let did = had_lock || had_pending
+    if as_json { return Ok(json::stringify(obj([json::field("reset", json::JsonValue::JBool(did))]))) }
+    return Ok(if did { "workspace lock reset" } else { "no workspace lock pinned" })
+  }
+  let kept = station_cloud::read_lock(data, cfs)
+  match kept {
+    None => Ok(if as_json { "{\"state\":\"none\"}" } else { "no workspace lock pinned" })
+    Some(kl) => match kl.state {
+      None => Ok(if as_json { "{\"state\":\"broken\"}" } else { "workspace lock is broken" })
+      Some(s) => {
+        if as_json {
+          Ok(json::stringify(obj([
+            json::field("state", json::JsonValue::JStr("pinned")),
+            json::field("seq", json::JsonValue::JInt(s.seq.to_int64())),
+            json::field("head", json::JsonValue::JStr(s.head)),
+            json::field("genesis", json::JsonValue::JStr(s.genesis)),
+          ])))
+        } else {
+          Ok("lock pinned at seq " + s.seq.to_int64().to_string() + " (" + s.head.slice(0, 16) + ")")
+        }
+      }
+    }
+  }
 }
 
 fn channel_name(s : String) -> Bool { s == "beta" || s == "stable" }

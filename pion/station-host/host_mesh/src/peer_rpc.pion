@@ -744,6 +744,13 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
     self.reply(q,station_mesh::encode_peer_answer_ok(self.described(),false,true),None)
     return
   }
+  if !env.has_bytes {
+    match self.handle_peer_lock_rpc(env.workspace, env.request, secs) {
+      Some(Ok(res)) => { self.reply(q, station_mesh::encode_peer_answer_ok(res, false, true), None); return }
+      Some(Err(why)) => { self.reply(q, station_mesh::encode_peer_answer_err(why, true), None); return }
+      None => ()
+    }
+  }
   let token = self.serial - 1L
   let (raw,spool) = match (env.has_bytes,q.frame.spool) {
     (false,_) => (None,None)

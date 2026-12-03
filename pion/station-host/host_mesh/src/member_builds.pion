@@ -1,0 +1,206 @@
+import "base_codec"
+import "form"
+import "station_cloud"
+import "station_common"
+import "station_rules_bridge"
+
+// Moved-workspace build floor (`shared/moved-from.ts`) and persisted per-device builds
+// (`station/src/mesh/device-builds.ts`), stored beside the lock in `<data>/mesh/device-builds.json`.
+
+let MOVED_FROM_BUILD : Int = 9144
+let ROOT_OUT_FROM_BUILD : Int = 9244
+let LOGS_ANY_FROM_BUILD : Int = 9275
+let LOGS_BEFORE : Int = 256
+let BUILD_COUNTED_FROM : Int = 1000
+let DEVICE_BUILDS_DAY_SECS : Int64 = 86400L
+
+struct DeviceBuilds {
+  mut loaded : Bool
+  mut since : Int64
+  rows : Map[String, (Int, Int64)]
+  floor_cache : Map[String, (String, Int)]
+}
+
+fn DeviceBuilds::new() -> DeviceBuilds {
+  DeviceBuilds::{ loaded: false, since: 0L, rows: Map::new(), floor_cache: Map::new() }
+}
+
+fn device_builds_path(store : station_cloud::CloudStore) -> String {
+  station_cloud::mesh_dir(store.data, sep=store.sep) + store.sep + "device-builds.json"
+}
+
+fn DeviceBuilds::ensure_loaded(self : DeviceBuilds, store : station_cloud::CloudStore, now_s : Int64) -> Unit {
+  if self.loaded { return }
+  self.loaded = true
+  self.since = now_s
+  let path = device_builds_path(store)
+  match (store.fs.read_text)(path) {
+    Ok(Some(raw)) => match base_codec::json_parse(raw) {
+      Ok(j) => {
+        match station_common::json_int64_field(j, "since") {
+          Some(s) if s > 0L => self.since = s
+          _ => ()
+        }
+        match base_codec::json_get(j, "devices") {
+          Some(Obj(entries)) => {
+            for kv in entries {
+              let (id, jv) = kv
+              if id.length() > 0 {
+                let b = station_common::json_int_field(jv, "build").unwrap_or(-1)
+                let at = station_common::json_int64_field(jv, "at").unwrap_or(0L)
+                self.rows.set(id, (b, at))
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      Err(_) => ()
+    }
+    _ => self.save(store)
+  }
+}
+
+fn DeviceBuilds::save(self : DeviceBuilds, store : station_cloud::CloudStore) -> Unit {
+  let devs : Array[(String, base_codec::Json)] = []
+  for id in self.rows.keys() {
+    match self.rows.get(id) {
+      Some((b, at)) => devs.push((id, base_codec::json_obj([("build", base_codec::json_int(b)), ("at", base_codec::json_int64(at))])))
+      None => ()
+    }
+  }
+  let doc = base_codec::json_obj([("since", base_codec::json_int64(self.since)), ("devices", base_codec::json_obj(devs))])
+  let _ = (store.fs.write_private_text)(device_builds_path(store), base_codec::json_stringify(doc))
+}
+
+fn DeviceBuilds::saw(self : DeviceBuilds, store : station_cloud::CloudStore, dev_id : String, build_opt : Option[Int], now_s : Int64) -> Unit {
+  self.ensure_loaded(store, now_s)
+  let b = build_opt.unwrap_or(-1)
+  let (next_b, next_at) = match self.rows.get(dev_id) {
+    Some((wb, wat)) => {
+      if b <= wb && (now_s / DEVICE_BUILDS_DAY_SECS) == (wat / DEVICE_BUILDS_DAY_SECS) { return }
+      (if b > wb { b } else { wb }, if now_s > wat { now_s } else { wat })
+    }
+    None => (b, now_s)
+  }
+  self.rows.set(dev_id, (next_b, next_at))
+  self.save(store)
+}
+
+fn parse_build_number(raw : String) -> Option[Int] {
+  let s = raw.trim()
+  if s.length() == 0 { return None }
+  let parts = s.split(".")
+  let last = parts[parts.length() - 1]
+  match base_codec::parse_int64_str(last) {
+    Some(n) if n >= 0L => Some(n.to_int())
+    _ => None
+  }
+}
+
+fn header_build_of(head : base_codec::Json) -> Option[Int] {
+  match base_codec::json_get(head, "headers") {
+    Some(Obj(entries)) => {
+      for kv in entries {
+        if station_common::ascii_lower(kv.0) == "stillfail-build" {
+          match kv.1 {
+            Str(v) => return parse_build_number(v)
+            _ => ()
+          }
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+fn moved_floor_cache_key(store : station_cloud::CloudStore, ws_opt : Option[String], chain_head : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(chain_head)
+  sb.write_string("|")
+  sb.write_string(store.bodies(ws=ws_opt).values().length().to_string())
+  for kv in store.person_chains {
+    sb.write_string("|")
+    sb.write_string(kv.0)
+    sb.write_string(":")
+    sb.write_string(kv.1.length().to_string())
+  }
+  sb.to_string()
+}
+
+fn moved_workspace_floor(store : station_cloud::CloudStore, ws : String, ws_opt : Option[String], now_d : Double, builds : DeviceBuilds) -> Int {
+  let ch = match store.chain(ws=ws_opt) { Some(c) => c; None => return 0 }
+  let st = match ch.state { Some(s) => s; None => return 0 }
+  if st.disabled || st.moved is None { return 0 }
+  let ck = moved_floor_cache_key(store, ws_opt, st.head)
+  match builds.floor_cache.get(ws) {
+    Some((prev_ck, cached)) if prev_ck == ck => return cached
+    _ => ()
+  }
+  let id = store.id_of(ws_opt)
+  let chains : Array[Array[form::Json]] = []
+  for kv in store.person_chains { chains.push(kv.1) }
+  let kept_bodies = store.bodies(ws=ws_opt).values()
+  let s4 = station_rules_bridge::state4_moved(id, ch.entries, chains, kept_bodies, now_d, verify_fn=store.verify_fn)
+  let root_out = (s4.on == "on" || s4.on == "off") && !s4.root_in
+  let mut floor = if root_out { ROOT_OUT_FROM_BUILD } else { MOVED_FROM_BUILD }
+  if store.needs(now_d, ws=ws_opt).length() > LOGS_BEFORE && LOGS_ANY_FROM_BUILD > floor {
+    floor = LOGS_ANY_FROM_BUILD
+  }
+  builds.floor_cache.set(ws, (ck, floor))
+  floor
+}
+
+fn DeviceBuilds::check_floor_and_record(
+  self : DeviceBuilds,
+  store : station_cloud::CloudStore,
+  viewer : Viewer,
+  head : base_codec::Json,
+  secs : Int64,
+) -> Option[(Int, String)] {
+  let build_opt = header_build_of(head)
+  match viewer.lock_base {
+    Some(dev_id) if dev_id.length() > 0 => self.saw(store, dev_id, build_opt, secs)
+    _ => ()
+  }
+  match build_opt {
+    Some(build_num) if build_num >= BUILD_COUNTED_FROM => {
+      let ws_opt = if viewer.home { None } else { Some(viewer.workspace) }
+      let floor = moved_workspace_floor(store, viewer.workspace, ws_opt, secs.to_double(), self)
+      if floor > 0 && build_num < floor {
+        let payload = base_codec::json_obj([
+          ("error", base_codec::json_str("Update the app to connect to this workspace.")),
+          ("update", base_codec::json_bool(true)),
+        ])
+        return Some((426, base_codec::json_stringify(payload)))
+      }
+    }
+    _ => ()
+  }
+  None
+}
+
+fn DeviceBuilds::of_lock_devices(
+  self : DeviceBuilds,
+  store : station_cloud::CloudStore,
+  ws_opt : Option[String],
+  now_d : Double,
+) -> Option[form::Json] {
+  let chain_state = match store.chain(ws=ws_opt) { Some(ch) => ch.state; None => None }
+  let eff_state = match store.locked(now_d, ws=ws_opt) { Some(eff) => eff.state; None => None }
+  if chain_state is None && eff_state is None { return None }
+  self.ensure_loaded(store, now_d.to_int64())
+  let devs : Array[(String, form::Json)] = []
+  for id in self.rows.keys() {
+    let in_chain = match chain_state { Some(s) => s.devices.contains(id); None => false }
+    let in_eff = match eff_state { Some(s) => s.devices.contains(id); None => false }
+    if in_chain || in_eff {
+      match self.rows.get(id) {
+        Some((b, at)) => devs.push((id, form::Json::Obj([("build", form::Json::Num(b.to_double())), ("at", form::Json::Num(at.to_double()))])))
+        None => ()
+      }
+    }
+  }
+  Some(form::Json::Obj([("since", form::Json::Num(self.since.to_double())), ("devices", form::Json::Obj(devs))]))
+}

@@ -1,0 +1,119 @@
+import "base_codec"
+import "form"
+import "station_cloud"
+import "station_common"
+import "station_mesh"
+import "station_rules_bridge"
+
+// Peer-to-peer workspace lock sync over `stillfail/station/2` (`lock.head`, `lock.kept`, `lock.get`,
+// `lock.put`, `lock.offer`), aligned with `station/src/mesh/lock-sync.ts`.
+
+fn Plane::handle_peer_lock_rpc(self : Plane, ws : String, req : base_codec::Json, secs : Int64) -> Option[Result[base_codec::Json, String]] {
+  let method = station_common::json_str_field(req, "method").unwrap_or("")
+  if method != "lock.head" && method != "lock.kept" && method != "lock.get" && method != "lock.put" && method != "lock.offer" {
+    return None
+  }
+  let store = self.client.store
+  let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
+  let now_d = secs.to_double()
+  let kept_items : Array[station_mesh::LockEntryItem] = []
+  let mut seq = -1
+  let mut head : Option[String] = None
+  let mut genesis : Option[String] = None
+  match store.chain(ws=ws_opt) {
+    Some(kl) => {
+      match kl.state {
+        Some(st) => {
+          seq = st.seq.to_int()
+          head = Some(st.head)
+          genesis = Some(st.genesis)
+        }
+        None => ()
+      }
+      for e in kl.entries {
+        kept_items.push(station_mesh::LockEntryItem::{
+          hash: station_cloud::hash_of_entry(e),
+          seq: station_cloud::entry_seq(e).to_int(),
+          raw: station_rules_bridge::form_to_base(e),
+        })
+      }
+      for e in kl.aside {
+        kept_items.push(station_mesh::LockEntryItem::{
+          hash: station_cloud::hash_of_entry(e),
+          seq: station_cloud::entry_seq(e).to_int(),
+          raw: station_rules_bridge::form_to_base(e),
+        })
+      }
+    }
+    None => ()
+  }
+  let apply_entries = fn(raw_entries : Array[base_codec::Json]) -> Result[station_mesh::LockWriteResult, String] {
+    let entries : Array[form::Json] = []
+    for r in raw_entries {
+      match station_rules_bridge::as_entry(station_rules_bridge::base_to_form(r)) {
+        Some(e) => entries.push(e)
+        None => return Err("entries: lock entries")
+      }
+    }
+    if entries.length() == 0 {
+      return Ok(station_mesh::LockWriteResult::{ taken: 0, seq: seq, hash: head })
+    }
+    match store.keep_lock(entries, Some(now_d), ws=ws_opt, fork=true) {
+      Err(e) => Err(e)
+      Ok(took) => {
+        if took.taken > 0 { self.members_changed(secs) }
+        let mut next_seq = -1
+        let mut next_hash : Option[String] = None
+        match store.chain(ws=ws_opt) {
+          Some(kl) => match kl.state {
+            Some(st) => { next_seq = st.seq.to_int(); next_hash = Some(st.head) }
+            None => ()
+          }
+          None => ()
+        }
+        Ok(station_mesh::LockWriteResult::{ taken: took.taken, seq: next_seq, hash: next_hash })
+      }
+    }
+  }
+  let chain_after = fn(after : Int64) -> Array[base_codec::Json] {
+    let out : Array[base_codec::Json] = []
+    for e in store.lock_after(after, ws=ws_opt) { out.push(station_rules_bridge::form_to_base(e)) }
+    out
+  }
+  Some(station_mesh::answer_lock(seq, head, genesis, kept_items, req, apply_entries, apply_entries, chain_after=Some(chain_after)))
+}
+
+fn Plane::push_lock_to_peers(self : Plane, ws : String, now : Int64, secs : Int64) -> Unit {
+  let store = self.client.store
+  let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
+  let entries = store.lock_after(-1L, ws=ws_opt)
+  if entries.length() == 0 { return }
+  let j_entries : Array[base_codec::Json] = []
+  for e in entries { j_entries.push(station_rules_bridge::form_to_base(e)) }
+  let req = base_codec::json_obj([("method", base_codec::json_str("lock.put")), ("entries", base_codec::json_arr(j_entries))])
+  let now_d = secs.to_double()
+  let allowed : Option[Map[String, Bool]] = match store.locked(now_d, ws=ws_opt) {
+    Some(eff) => match eff.state {
+      Some(ls) if !ls.disabled => {
+        let m : Map[String, Bool] = Map::new()
+        for sk in ls.stations.keys() { m.set(sk, true) }
+        Some(m)
+      }
+      _ => None
+    }
+    None => None
+  }
+  match store.membership(ws, now_d) {
+    Some(m) => {
+      for p in m.peers {
+        let pid = station_common::json_str_field(p, "id").unwrap_or("")
+        let in_lock = match allowed { Some(ap) => ap.contains(pid); None => true }
+        if pid.length() > 0 && pid != self.client.key.id && in_lock {
+          let sink : Channel[PeerReply] = Channel::new(1)
+          self.ask(Some(ws), pid, req, None, None, Reply::{ queue: sink, token: 0L, wake: 0L }, now, secs)
+        }
+      }
+    }
+    None => ()
+  }
+}

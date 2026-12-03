@@ -41,7 +41,7 @@ pub fn main(w : World) -> Int {
   }
   let _ = host_local_mode()
   if args.length()==2 && args[1]=="--version" {
-    io_println(w,"stillfail-station-pion "+version(w,args)+" roles:whole commands:admin,channel,enroll,heap,id,status")
+    io_println(w,"stillfail-station-pion "+version(w,args)+" roles:whole commands:admin,channel,enroll,heap,id,lock,status")
     return 0
   }
   if args.length() >= 2 && args[1] == "--builder" { return run_builder(w, args) }
