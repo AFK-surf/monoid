@@ -1101,30 +1101,26 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
       _snwprintf(prev_exe, MAX_PATH * 2, L"%ls\\%ls.exe", legacy_prev_slot, exe_name);
       _snwprintf(prev_marker, MAX_PATH * 2, L"%ls\\.updater-slot-verified", legacy_prev_slot);
       _snwprintf(prev_stage_marker, MAX_PATH * 2, L"%ls\\.updater-slot-verified", prev_stage);
-      // Only reuse an existing `legacy_prev_slot` if it has BOTH the executable AND `.updater-slot-verified`;
-      // an unverified partial leftover (e.g. exe present without `core.hbc` / DLLs / `resources\`) MUST be
-      // refreshed from the complete runnable flat install before removing flat files.
-      if (GetFileAttributesW(prev_exe) == INVALID_FILE_ATTRIBUTES ||
-          GetFileAttributesW(prev_marker) == INVALID_FILE_ATTRIBUTES) {
-        remove_tree(prev_stage);
-        char marker_text[128];
-        int mlen = snprintf(marker_text, sizeof marker_text, "build=%llu\nsource=legacy-flat\n", (unsigned long long)lb);
-        if (copy_legacy_flat_tree(install_dir, prev_stage, 1) &&
-            mlen > 0 && write_all(prev_stage_marker, (const uint8_t *)marker_text, (size_t)mlen)) {
-          // Clear any partial/unverified leftover directory at `legacy_prev_slot`.
-          if (GetFileAttributesW(legacy_prev_slot) != INVALID_FILE_ATTRIBUTES) {
-            remove_tree(legacy_prev_slot);
-          }
-          if (MoveFileExW(prev_stage, legacy_prev_slot, 0)) {
-            created_legacy_slot = 1;
-          } else {
-            say(L"failed to promote legacy rollback slot %llu (%lu); preserving existing install", (unsigned long long)lb, GetLastError());
-            remove_tree(prev_stage);
-          }
+      // Always refresh `legacy_prev_slot` from the complete runnable flat install before removing flat files,
+      // even if a leftover `releases\<lb>` already exists (with or without `.updater-slot-verified`, it may be
+      // missing sibling runtime files such as `core.hbc` / DLLs / `resources\`).
+      remove_tree(prev_stage);
+      char marker_text[128];
+      int mlen = snprintf(marker_text, sizeof marker_text, "build=%llu\nsource=legacy-flat\n", (unsigned long long)lb);
+      if (copy_legacy_flat_tree(install_dir, prev_stage, 1) &&
+          mlen > 0 && write_all(prev_stage_marker, (const uint8_t *)marker_text, (size_t)mlen)) {
+        if (GetFileAttributesW(legacy_prev_slot) != INVALID_FILE_ATTRIBUTES) {
+          remove_tree(legacy_prev_slot);
+        }
+        if (MoveFileExW(prev_stage, legacy_prev_slot, 0)) {
+          created_legacy_slot = 1;
         } else {
-          say(L"failed to copy legacy build %llu into rollback slot (%lu); preserving existing install", (unsigned long long)lb, GetLastError());
+          say(L"failed to promote legacy rollback slot %llu (%lu); preserving existing install", (unsigned long long)lb, GetLastError());
           remove_tree(prev_stage);
         }
+      } else {
+        say(L"failed to copy legacy build %llu into rollback slot (%lu); preserving existing install", (unsigned long long)lb, GetLastError());
+        remove_tree(prev_stage);
       }
       if (GetFileAttributesW(prev_exe) != INVALID_FILE_ATTRIBUTES &&
           GetFileAttributesW(prev_marker) != INVALID_FILE_ATTRIBUTES) legacy_prev_build = lb;

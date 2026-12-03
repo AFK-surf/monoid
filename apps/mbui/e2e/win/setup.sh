@@ -277,7 +277,7 @@ if [ $probe_rc = 0 ] && [ -n "$B" ]; then
     "$RUNNER_TEMP/mig-uninstall.exe" --uninstall-from "$(w "$MIG")" /S > "$OUT/mig-uninstall.log" 2>&1
   rm -rf "$MIG" "$MIG_STATE"
 fi
-rm -rf "$SLOTE2E"
+rm -rf "${SLOTE2E:-}"
 for f in install update held held-update uninstall; do echo "== $f.log"; tail -15 "$OUT/$f.log"; done
 echo "setup: $fails failed" | tee -a "$OUT/result.txt"
 [ $fails = 0 ]

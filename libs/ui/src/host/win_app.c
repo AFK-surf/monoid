@@ -278,6 +278,7 @@ static void update_tell(mb_outside_fn tell);  // win_update.h: how an update goe
 static void update_commit_health_once(void);
 static void update_mark_powering_off(void);
 static void update_on_quit(void);
+static int window_hidden = 0;
 
 // While the window is not shown (minimized, put away to the notification area: win_life.h), the app goes on as what
 // comes from outside asks (a message posted: the core's words, the system's say; an outside wait done: mb_app_wake),
@@ -1109,12 +1110,6 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       ws->want_frame = 1;
       return 0;
     }
-    case WM_QUERYENDSESSION:
-      update_mark_powering_off();
-      return TRUE;
-    case WM_ENDSESSION:
-      if (wp) update_mark_powering_off();
-      return 0;
     case WM_ERASEBKGND: return 1;
     case WM_APP: ws->want_frame = 1; outside_asked = 1; return 0;  // mb_app_wake
     case WM_MB_POSTED: told_between(MB_OUTSIDE_POSTED, 0); return 0;
@@ -2208,7 +2203,10 @@ int32_t mb_host_bench_mode(void) {
   return b ? atoi(b) : 0;
 }
 
-void mb_host_exit(int32_t code) { exit(code); }
+void mb_host_exit(int32_t code) {
+  if (code == 0) update_on_quit();
+  exit(code);
+}
 
 void mb_host_set_back(mb_back_fn f) { back_cb = f; }
 void mb_host_back_enabled(int32_t on) { back_on = on; }

@@ -805,9 +805,11 @@ if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/apps/mbui/linux/install.sh" ]; the
   chmod +x "$T19C/xdg/fail.still.mbui/app/stillfail"
   printf 'legacy-hbc-199\n' > "$T19C/xdg/fail.still.mbui/app/core.hbc"
   printf '0.1.199\n' > "$T19C/xdg/fail.still.mbui/app/VERSION"
-  # Seed a partial leftover `releases/199` containing an executable stub WITHOUT `core.hbc` and WITHOUT `.updater-slot-verified`.
+  # Seed a partial leftover `releases/199` containing an executable stub AND a real `.updater-slot-verified` marker
+  # WITHOUT `core.hbc` — migration MUST still refresh `releases/199` from the complete runnable flat `$app`.
   cp "$T19C/xdg/fail.still.mbui/app/stillfail" "$T19C/xdg/fail.still.mbui/releases/199/stillfail"
   chmod +x "$T19C/xdg/fail.still.mbui/releases/199/stillfail"
+  printf 'build=199\nsha256=deadbeef\n' > "$T19C/xdg/fail.still.mbui/releases/199/.updater-slot-verified"
   XDG_DATA_HOME="$T19C/xdg" sh "$T19/pkg202/install.sh" >/dev/null
   grep -q '"phase":"staged"' "$T19C/xdg/fail.still.mbui/updater/state.json"
   grep -q '"currentBuild":199' "$T19C/xdg/fail.still.mbui/updater/state.json"
