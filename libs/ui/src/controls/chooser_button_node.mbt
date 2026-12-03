@@ -46,6 +46,7 @@ pub fn chooser_button_node(
       .row(Is(true))
       .min_height(Is(Some(height)))
       .padding(Is((padx, 2.0, padx, 2.0)))
+      .lies_along(Is(Middle))
       .lines_up(Is(Some(Middle)))
       .radius(Is(1.0e6))
       .ground(By(fn() { alpha(theme().p.hover, hand.shown(v)) }))
@@ -54,27 +55,30 @@ pub fn chooser_button_node(
         by_key.val = true
         open.set(true)
       })
-      // (what it holds in its middle, as a button's: the old one's justify=JCenter)
-      v.box(fn(s) { s.grow(Is(1.0)) |> ignore }) |> ignore
-      let w = v.box(fn(w) {
-        let th = @signals.untracked(theme)
-        w
-        .words(By(words), look={ size: th.t.ui, weight: if th.touch { 600 } else { 500 }, line: th.t.ui_line, wrap: false, tracking: @view.letters_own, balance: false, max_lines: 0 })
-        .ink(By(ink))
+      // (what it holds in its middle, as a button's: words + gap + chevron in one lead box so the chevron moves
+      // together with words during reshape instead of teleporting, and centered=true locks the group to the pill center)
+      let lead = v.box(fn(lv) {
+        lv.row(Is(true)).lines_up(Is(Some(Middle))).keeps_held(Is(true)) |> ignore
+        lv.box(fn(w) {
+          let th = @signals.untracked(theme)
+          w
+          .words(By(words), look={ size: th.t.ui, weight: if th.touch { 600 } else { 500 }, line: th.t.ui_line, wrap: false, tracking: @view.letters_own, balance: false, max_lines: 0 })
+          .ink(By(ink))
+          |> ignore
+        })
         |> ignore
+        // (its chevron after its words, the gap a button's between them, laid out by its ink: button's end_icon)
+        lv.box(fn(g) { g.width(By(fn() { Some(if theme().touch { 8.0 } else { 6.0 }) })) |> ignore }) |> ignore
+        let (ink_l, ink_r) = match icon_numbers("chevron-down") {
+          Some(d) => @ui.shapes_ink_in(icon_shapes(d, button_icon / 24.0, 0x000000FFL), button_icon)
+          None => (0.0, 0.0)
+        }
+        icon_node(lv, "chevron-down", button_icon, By(ink)).margin(Is((-ink_l, 0.0, -ink_r, 0.0))) |> ignore
       })
-      // (its chevron after its words, the gap a button's between them, laid out by its ink: button's end_icon)
-      v.box(fn(g) { g.width(By(fn() { Some(if theme().touch { 8.0 } else { 6.0 }) })) |> ignore }) |> ignore
-      let (ink_l, ink_r) = match icon_numbers("chevron-down") {
-        Some(d) => @ui.shapes_ink_in(icon_shapes(d, button_icon / 24.0, 0x000000FFL), button_icon)
-        None => (0.0, 0.0)
-      }
-      icon_node(v, "chevron-down", button_icon, By(ink)).margin(Is((-ink_l, 0.0, -ink_r, 0.0))) |> ignore
-      v.box(fn(s) { s.grow(Is(1.0)) |> ignore }) |> ignore
-      // (its words changed: its ground from the shape it had, its words from where they were, together)
-      let m = @motion.moves_for(v, words, spec=button_reshape)
+      // (its words changed: its ground from the shape it had, its words and chevron from where they were, together)
+      let m = button_moves_for(v, words)
       m.reshapes(v)
-      m.moves_with(w)
+      m.moves_with(lead, centered=true)
     },
   )
   // (its menu made as it opens, in the layer, living as long as the choice does: ChooserMenu::menu)
