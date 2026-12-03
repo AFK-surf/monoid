@@ -547,29 +547,6 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
     self.member_reply(door,sid,status,"application/json",answer)
     return
   }
-  if api == "/overview" && method == "GET" {
-    let store = self.client.store
-    let ws_opt = if viewer.home { None } else { Some(viewer.workspace) }
-    let (st_name, ws_name) = match store.membership(viewer.workspace, secs.to_double()) {
-      Some(m) => (if m.name != "" { m.name } else { self.client.key.id }, m.workspace_name)
-      None => (match store.state { Some(s) => s.name; None => self.client.key.id }, "")
-    }
-    let locked = match store.locked(secs.to_double(), ws=ws_opt) {
-      Some(l) => match l.state { Some(st) => !st.disabled; None => true }
-      None => false
-    }
-    let body = base_codec::json_stringify(base_codec::json_obj([
-      ("station", base_codec::json_str(st_name)),
-      ("version", base_codec::json_str(self.version)),
-      ("workspace", base_codec::json_str(viewer.workspace)),
-      ("workspaceName", base_codec::json_str(ws_name)),
-      ("home", base_codec::json_bool(viewer.home)),
-      ("role", base_codec::json_str(viewer.role)),
-      ("locked", base_codec::json_bool(locked)),
-    ]))
-    self.member_reply(door,sid,200,"application/json",body)
-    return
-  }
   if api == "/workspaces" || api.starts_with("/workspaces/") {
     match self.workspaces_route(door,sid,viewer,method,api,frame.body().to_string(),secs) { Some((status,answer)) => self.member_reply(door,sid,status,"application/json",answer); None => () }
     return
