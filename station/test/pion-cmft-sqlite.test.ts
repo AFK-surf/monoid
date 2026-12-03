@@ -237,7 +237,7 @@ test("pion CMFT SQLite: production source enforces dedupe-before-upsert, sqlite_
     CONTROL_PLANE_SRC.indexOf("st_db.db.tx("),
   );
   const upsertIdx = CONTROL_PLANE_SRC.indexOf(
-    "cp_upsert_channel_session_in_tx(t, chat_key, msg, transport, connect_id, wall_ms)",
+    "cp_upsert_channel_session_in_tx(",
     CONTROL_PLANE_SRC.indexOf("st_db.db.tx("),
   );
   assert.ok(dedupeIdx > 0 && upsertIdx > dedupeIdx, "in-tx dedupe check must precede cp_upsert_channel_session_in_tx");

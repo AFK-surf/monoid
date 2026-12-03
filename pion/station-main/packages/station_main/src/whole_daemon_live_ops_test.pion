@@ -801,3 +801,15 @@ test "kiro quota live: live_read_kiro_auth_with distinguishes valid rows, empty/
     _ => panic("SQLITE_BUSY / I/O error must report Error, never SignedOut")
   }
 }
+
+test "profile login change restarts live sessions for agy and kiro runtimes" {
+  if !should_restart_sessions_on_login_change("kiro") {
+    panic("kiro must restart live sessions after re-login")
+  }
+  if !should_restart_sessions_on_login_change("agy") {
+    panic("agy must restart live sessions after re-login")
+  }
+  if should_restart_sessions_on_login_change("claude") || should_restart_sessions_on_login_change("codex") {
+    panic("claude and codex must not use profile_login_changed restart path")
+  }
+}

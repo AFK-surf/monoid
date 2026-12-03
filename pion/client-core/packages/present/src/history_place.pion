@@ -47,6 +47,11 @@ pub fn is_own_channel(channel : String) -> Bool {
   channel == "CHAT" || channel == "EMBER" || channel == "STILLFAIL"
 }
 
+/// `titles.ts` `isOwnSurface`: still.fail's own (`chat`, `ember`, `stillfail`).
+pub fn is_own_surface(surface : String) -> Bool {
+  hp_own_surface(Some(surface))
+}
+
 fn hp_own_surface(surface : Option[String]) -> Bool {
   match surface {
     Some("chat") | Some("ember") | Some("stillfail") => true

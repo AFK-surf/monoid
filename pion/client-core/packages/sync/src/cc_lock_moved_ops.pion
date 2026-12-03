@@ -171,7 +171,6 @@ fn ClientCore::station_moved_k(self : ClientCore, ws : String, station : String,
           entries: Some([]),
           parts: false,
           known: Some([]),
-          seen: [],
           bodies: [],
           lacking: [],
           logs: [],
@@ -441,7 +440,9 @@ fn ClientCore::personal_web_k(
     k(Err(self.gate_err()))
     return
   }
-  if self.personal_standing() != "member" {
+  // (on the lock, or with none of their own yet that this act begins, `#mayAct`)
+  let standing = self.personal_standing()
+  if standing != "member" && !(standing == "none" && self.personal_begins_for()) {
     k(Err(self.personal_outside_err()))
     return
   }
@@ -452,17 +453,22 @@ fn ClientCore::personal_web_k(
       return
     }
   }
-  (host.unseal)(reason, fn(u : Result[Int, String]) -> Unit {
+  // (the seed for this act: their lock begun on it where none is and one is to be, `seedFor`)
+  self.personal_seed_for_k(fence, reason, fn(u : Result[Int, protocol::CoreError]) -> Unit {
     let handle = match u {
       Ok(h) => h
       Err(e) => {
-        k(Err(self.personal_key_refused(e)))
+        k(Err(e))
         return
       }
     }
     let finish = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       (host.release)(handle)
       k(r)
+    }
+    if self.personal_standing() != "member" {
+      finish(Err(self.personal_outside_err()))
+      return
     }
     match self.personal_fence_broken(fence) {
       Some(e) => {
@@ -490,6 +496,14 @@ fn ClientCore::personal_web_k(
       self.in_personal_turn(fn(done : () -> Unit) -> Unit {
         self.personal_sign_here_k(fence, handle, kind, body, false, 0, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
           done()
+          // (taken: the devices approved in workspaces' locks put on after, the seed in hand, `#addApproved`)
+          match r {
+            Ok(_) => {
+              self.personal_add_approved_k(fence, handle, fn() -> Unit { finish(r) })
+              return
+            }
+            Err(_) => ()
+          }
           finish(r)
         }, stands=stands)
       })
@@ -668,12 +682,13 @@ fn ClientCore::note(self : ClientCore, ws : String, by : String, who : String, r
 }
 
 /// `unnote`: what was noted of `sub` (or the pending name their email gives) let go of as they are taken out.
-fn ClientCore::unnote(self : ClientCore, ws : String, sub : String) -> Unit {
+fn ClientCore::unnote(self : ClientCore, ws : String, sub : String, said : Option[String] = None) -> Unit {
   let notes = match self.notes_held(ws) {
     Some(n) => n
     None => return
   }
-  let email = match self.view_member_email(ws, sub) {
+  // (by the email the admission said where given, `unnote(…, admit.email)`; else as the view says it)
+  let email = match (match said { Some(e) => Some(e); None => self.view_member_email(ws, sub) }) {
     Some(e) => Some("pending:" + ascii_lower_trim(e))
     None => None
   }
