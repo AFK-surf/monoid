@@ -791,32 +791,42 @@ restart_and_finish() {
 prev_started=$(said startedAt)
 new_pid=""
 service_written=""
+stopped_prev=""
+stop_pid() {
+  sp="$1"
+  [ -n "$sp" ] && kill -0 "$sp" 2>/dev/null || return 0
+  kill "$sp" 2>/dev/null || true
+  for _ in $(seq 1 15); do kill -0 "$sp" 2>/dev/null || return 0; sleep 1; done
+  kill -9 "$sp" 2>/dev/null || true
+  for _ in 1 2 3; do kill -0 "$sp" 2>/dev/null || return 0; sleep 1; done
+}
 rollback_restart() {
   rb_why="$1"
-  if [ -d "$app.old" ]; then
-    if use_launchd; then
-      launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-      for _ in 1 2 3 4 5; do launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break; sleep 1; done
-    elif user_systemd; then
-      systemctl --user stop "$unit" 2>/dev/null || true
-    elif [ -n "\${new_pid:-}" ]; then
-      kill "$new_pid" 2>/dev/null || true
-    fi
-    rm -rf "$app.failed"
-    rb_restored=""
-    if mv "$app" "$app.failed"; then
-      if mv "$app.old" "$app"; then
-        rm -rf "$app.failed"
-        rb_restored=yes
-      else
-        mv "$app.failed" "$app" 2>/dev/null || true
+  if [ -d "$app.old" ] || [ -n "$stopped_prev" ]; then
+    if [ -d "$app.old" ]; then
+      if use_launchd; then
+        launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+        for _ in 1 2 3 4 5; do launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break; sleep 1; done
+      elif user_systemd; then
+        systemctl --user stop "$unit" 2>/dev/null || true
       fi
+      [ -n "\${new_pid:-}" ] && stop_pid "$new_pid"
+      rm -rf "$app.failed"
+      rb_restored=""
+      if mv "$app" "$app.failed"; then
+        if mv "$app.old" "$app"; then
+          rm -rf "$app.failed"
+          rb_restored=yes
+        else
+          mv "$app.failed" "$app" 2>/dev/null || true
+        fi
+      fi
+      if [ -z "$rb_restored" ]; then
+        echo "stillfail install: \${rb_why}; rollback could not restore previous release (kept at \${app}.old)" >&2
+        exit 1
+      fi
+      [ -e "$app/bin/stillfail" ] && ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" 2>/dev/null || true
     fi
-    if [ -z "$rb_restored" ]; then
-      echo "stillfail install: \${rb_why}; rollback could not restore previous release (kept at \${app}.old)" >&2
-      exit 1
-    fi
-    [ -e "$app/bin/stillfail" ] && ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" 2>/dev/null || true
     rb_start_ok=yes
     if use_launchd; then
       if [ -n "$had_prev_service" ] && [ -f "$tmp/service.old" ]; then
@@ -889,23 +899,28 @@ fi
 
 if [ -z "$handed" ]; then
 step restart
-# One running at a time: the old one stops before the new one takes its place.
+# One running at a time: the old one stops and releases run/station.lock before the new one takes its place.
+if [ -n "$had_prev_service" ] || [ -n "$had_prev_nohup" ] || [ -n "$pid" ]; then
+  stopped_prev=yes
+fi
 if use_launchd; then
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   # bootout returns before the service is gone; bootstrapping it again before then fails.
   for _ in 1 2 3 4 5 6 7 8 9 10; do launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break; sleep 1; done
+  if [ -f "$cur/stillfail.pid" ]; then
+    stop_pid "$(cat "$cur/stillfail.pid" 2>/dev/null || true)"
+    rm -f "$cur/stillfail.pid"
+  fi
+  [ -n "$pid" ] && stop_pid "$pid"
 else
   if user_systemd; then
     systemctl --user stop "$unit" 2>/dev/null || true
   fi
-  if [ -f "$cur/stillfail.pid" ]; then kill "$(cat "$cur/stillfail.pid")" 2>/dev/null || true; fi
-  rm -f "$cur/stillfail.pid"
-  # In still.fail's container: the station is its entrypoint's, which starts the new release once this install lets
-  # go of its lock. Ended here, and waited for: the release is not swapped under a station still running on it.
-  if [ -n "\${STILLFAIL_CONTAINER:-}" ] && [ -n "$pid" ]; then
-    kill "$pid" 2>/dev/null || true
-    for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+  if [ -f "$cur/stillfail.pid" ]; then
+    stop_pid "$(cat "$cur/stillfail.pid" 2>/dev/null || true)"
+    rm -f "$cur/stillfail.pid"
   fi
+  [ -n "$pid" ] && stop_pid "$pid"
 fi
 # Another product's service for this same data, and its command linked to this release: taken away for good.
 for dp_pair in $dup_products; do
@@ -921,7 +936,9 @@ for dp_pair in $dup_products; do
   fi
   if [ -L "$HOME/.local/bin/$dp" ]; then case "$(readlink "$HOME/.local/bin/$dp")" in "$data/app/"*) rm -f "$HOME/.local/bin/$dp" ;; esac; fi
 done
-[ -n "$swapped" ] || swap_app
+if [ -z "$swapped" ]; then
+  swap_app || rollback_restart "failed to stage new release"
+fi
 fi
 mkdir -p "$HOME/.local/bin" || rollback_restart "failed to create bin directory"
 ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" || rollback_restart "failed to link command"

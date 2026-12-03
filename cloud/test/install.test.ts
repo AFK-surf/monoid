@@ -1922,3 +1922,74 @@ test("migrating from nohup to systemd removes the new unit and restarts restored
   }
 });
 
+test("nohup rollback waits for slow-exiting candidate holding flock(run/station.lock), and macOS nohup->launchd stops old nohup before bootstrap", () => {
+  const m = machine("linux", false);
+  const data = join(m.home, ".stillfail");
+  let restoredPid = 0;
+  try {
+    // 1. Linux nohup: candidate B holds real flock on run/station.lock and takes ~1.2s to exit on TERM;
+    //    rollback must wait for B to exit so restored A acquires the lock and stays alive.
+    assert.equal(m.run(["tok"]).status, 0);
+    mkdirSync(join(data, "mesh"), { recursive: true });
+    mkdirSync(join(data, "run"), { recursive: true });
+    writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+    writeFileSync(join(data, "app", "VERSION"), "good-A\n");
+    const aAcquired = join(m.root, "a-locked");
+    const bPidFile = join(m.root, "b-slow.pid");
+    writeFileSync(
+      join(data, "app", "bin", "stillfail"),
+      `#!/bin/sh\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nif ! flock -n 9; then exit 42; fi\ntouch "${aAcquired}"\nsleep 15\n`,
+      { mode: 0o755 },
+    );
+    writeFileSync(join(m.root, "release", "stillfail", "VERSION"), "slow-B\n");
+    writeFileSync(
+      join(m.root, "release", "stillfail", "bin", "stillfail"),
+      `#!/bin/sh\necho $$ > "${bPidFile}"\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nflock -n 9 || exit 43\ntrap 'sleep 1.2; exit 0' TERM\nwhile :; do sleep 0.1; done\n`,
+      { mode: 0o755 },
+    );
+    execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", join(m.root, "release"), "stillfail"]);
+
+    const r = m.run([], { STILLFAIL_START_WAIT: "1" }, installScript("https://app.still.fail", "stable", "en"));
+    assert.notEqual(r.status, 0, "slow-B that never writes startedAt rolls back");
+    assert.match(r.out, /rolled back to the previous version|已回滚到原版本/, r.out);
+    assert.equal(existsSync(bPidFile), true);
+    const bPid = Number(readFileSync(bPidFile, "utf8").trim());
+    let bAlive = false;
+    try { process.kill(bPid, 0); bAlive = true; } catch {}
+    assert.equal(bAlive, false, "slow-B exited before rollback finished");
+    const end = Date.now() + 3000;
+    while (!existsSync(aAcquired) && Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    assert.equal(existsSync(aAcquired), true, "restored A acquired flock(run/station.lock) without colliding with slow-B");
+    restoredPid = Number(readFileSync(join(data, "stillfail.pid"), "utf8").trim());
+    let aAlive = false;
+    try { process.kill(restoredPid, 0); aAlive = true; } catch {}
+    assert.equal(aAlive, true, "restored A is alive");
+  } finally {
+    if (restoredPid) { try { process.kill(restoredPid, "SIGKILL"); } catch {} }
+    m.done();
+  }
+
+  // 2. macOS migrating from running nohup (stillfail.pid) to launchd: old nohup receives TERM and exits before bootstrap.
+  const mm = machine("mac");
+  const mData = join(mm.home, ".stillfail");
+  let oldMacPid = 0;
+  try {
+    mkdirSync(join(mData, "mesh"), { recursive: true });
+    mkdirSync(join(mData, "app", "bin"), { recursive: true });
+    writeFileSync(join(mData, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+    writeFileSync(join(mData, "app", "VERSION"), "mac-nohup-old\n");
+    const oldExited = join(mm.root, "mac-nohup-exited");
+    const stub = join(mm.root, "stillfail-station");
+    writeFileSync(stub, `#!/bin/sh\ntrap 'touch "${oldExited}"; exit 0' TERM\nwhile :; do sleep 0.1; done\n`, { mode: 0o755 });
+    oldMacPid = Number(execFileSync("sh", ["-c", `"${stub}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).trim());
+    writeFileSync(join(mData, "stillfail.pid"), `${oldMacPid}\n`);
+    const mr = mm.run([], { STILLFAIL_START_WAIT: "0" });
+    assert.equal(mr.status, 0, mr.out);
+    assert.equal(existsSync(oldExited), true, "macOS launchd migration stopped existing nohup process before bootstrap");
+    assert.equal(existsSync(join(mData, "stillfail.pid")), false, "stale stillfail.pid removed");
+  } finally {
+    if (oldMacPid) { try { process.kill(oldMacPid, "SIGKILL"); } catch {} }
+    mm.done();
+  }
+});
+
