@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [8a47af1be](https://github.com/AFK-surf/monoid/commit/8a47af1be367777bbdbe2ae9a6f500110100f3c1) feat(station): use LM Studio, llama.cpp and a loca | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.15 | 124.9 | 123.28 |
 | [8efcf9c0c](https://github.com/AFK-surf/monoid/commit/8efcf9c0c0108a86acbc4cfede385e7a91a9ebfe) fix(station): preserve trailing login failure erro | 0 | 0 | 0 | 31.96 |  | 36.11 | 73.15 | 124.6 | 124.57 |
 | [ae2bc0efc](https://github.com/AFK-surf/monoid/commit/ae2bc0efc2fb42754aeb908f83b4ee2a462ade6d) fix(ios): implement P0 memory fixes (Picked.held,  | 0 | 0 | 0 | 31.96 |  | 36.11 | 73.15 | 124.6 | 124.57 |
 | [57c9b5117](https://github.com/AFK-surf/monoid/commit/57c9b5117e0505c29353aece3aa31eb6d16d8180) perf(station): use covering index entries_said in  | 0 | 0 | 0 | 31.96 |  | 36.11 | 73.13 | 110.56 | 126.53 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [357cec9a9](https://github.com/AFK-surf/monoid/commit/357cec9a9c31f1bcc0066395549a82a261a7b1c1) chore(pion-ui): pin invar@a27921f6e3 + pion@a49383 | 0 | 0 | 0 | 31.93 |  | 36.03 | 72.75 | 122.19 | 118.63 |
 | [1ba9c3f96](https://github.com/AFK-surf/monoid/commit/1ba9c3f96acfaf49d1f49363ea10b9cac890818b) feat(station): station_task run prepares and start | 0 | 0 | 0 | 31.93 |  | 36.03 | 72.75 | 122.19 | 118.63 |
 | [699634ae1](https://github.com/AFK-surf/monoid/commit/699634ae1368f689236f9cc7d25113435fb78c25) feat(pion-core): bring a station's history in two  | 0 | 0 | 0 | 31.93 |  | 36.03 | 72.75 | 122.19 | 118.63 |
-| [7ed510c33](https://github.com/AFK-surf/monoid/commit/7ed510c33213e8ef71999ce6795e13776eee9032) feat(pion/station-host): add non-blocking full-dup | 0 | 0 | 0 | 31.93 |  | 36.03 | 72.75 | 122.19 | 118.63 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [8a47af1be](https://github.com/AFK-surf/monoid/commit/8a47af1be367777bbdbe2ae9a6f500110100f3c1) feat(station): use LM Studio, llama.cpp and a loca | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 58.95 |
 | [8efcf9c0c](https://github.com/AFK-surf/monoid/commit/8efcf9c0c0108a86acbc4cfede385e7a91a9ebfe) fix(station): preserve trailing login failure erro | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 58.98 |
 | [ae2bc0efc](https://github.com/AFK-surf/monoid/commit/ae2bc0efc2fb42754aeb908f83b4ee2a462ade6d) fix(ios): implement P0 memory fixes (Picked.held,  | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.15 |
 | [57c9b5117](https://github.com/AFK-surf/monoid/commit/57c9b5117e0505c29353aece3aa31eb6d16d8180) perf(station): use covering index entries_said in  | 0.62 | 0.82 | 3.16 | 4.16 | 7.72 | 2.34 | 6.53 | 59.39 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [357cec9a9](https://github.com/AFK-surf/monoid/commit/357cec9a9c31f1bcc0066395549a82a261a7b1c1) chore(pion-ui): pin invar@a27921f6e3 + pion@a49383 | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.1 |
 | [1ba9c3f96](https://github.com/AFK-surf/monoid/commit/1ba9c3f96acfaf49d1f49363ea10b9cac890818b) feat(station): station_task run prepares and start | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.33 |
 | [699634ae1](https://github.com/AFK-surf/monoid/commit/699634ae1368f689236f9cc7d25113435fb78c25) feat(pion-core): bring a station's history in two  | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.07 |
-| [7ed510c33](https://github.com/AFK-surf/monoid/commit/7ed510c33213e8ef71999ce6795e13776eee9032) feat(pion/station-host): add non-blocking full-dup | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 60.1 |
