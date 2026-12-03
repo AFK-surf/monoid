@@ -42,6 +42,13 @@ fn main() {
         std::fs::copy(dir.join("lib/ghostty-vt.lib"), out.join("ghostty_vt.lib")).expect("ghostty-vt.lib");
         println!("cargo:rustc-link-search=native={}", out.display());
         println!("cargo:rustc-link-lib=dylib=ghostty_vt");
+        // And the DLL found where cargo runs the runner from: beside its executable in the profile's directory
+        // (OUT_DIR's third parent, the one holding deps/), and for tests/windows.rs on the PATH it gives the runner.
+        let bin = dir.join("bin");
+        println!("cargo:rustc-env=GHOSTTY_VT_BIN_DIR={}", bin.display());
+        if let Some(profile) = out.ancestors().nth(3).filter(|p| p.join("deps").is_dir()) {
+            let _ = std::fs::copy(bin.join("ghostty-vt.dll"), profile.join("ghostty-vt.dll"));
+        }
     } else {
         std::fs::copy(dir.join("lib/libghostty-vt.a"), out.join("libghostty_vt.a")).expect("libghostty-vt.a");
         println!("cargo:rustc-link-search=native={}", out.display());

@@ -1146,6 +1146,33 @@ jobs:
           alone="$RUNNER_TEMP/runner-alone"
           mkdir -p "$alone" && cp "$app/station/stillfail-runner.exe" "$alone/"
           expect 3221225781 "$alone/stillfail-runner.exe"
+      - name: The release's station run by its launcher, as installed
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/bundle/stillfail"
+          data="$RUNNER_TEMP/station-run"
+          # Its Node where install.ps1 puts it (<app>\node\node.exe, the launcher's NODE_IN_APP): this machine's ARM64 one
+          mkdir -p "$app/node" "$data"
+          cp "$(command -v node)" "$app/node/node.exe"
+          port=47613
+          "$app/mesh/target/release/stillfail-station.exe" run --app "$(cygpath -w "$app")" --data "$(cygpath -w "$data")" --port "$port" > "$RUNNER_TEMP/station-run.log" 2>&1 &
+          # Up when its loopback port says so (/healthz: src/ops/loopback.ts), 90 s at most
+          for _ in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/healthz" || true)
+            [ "$code" = 200 ] && break
+            sleep 1
+          done
+          echo "healthz: $code"
+          cat "$data/run/station.json"
+          tail -20 "$RUNNER_TEMP/station-run.log" || true
+          test "$code" = 200
+          pid=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).pid' "$(cygpath -w "$data/run/station.json")")
+          "$app/mesh/target/release/stillfail-station.exe" status --data "$(cygpath -w "$data")"
+          tasklist //FI "PID eq $pid"
+          # Ended whole: the launcher and every process it started
+          taskkill //PID "$pid" //T //F
+          for _ in $(seq 1 20); do tasklist //FO CSV //NH | grep -qiE '"(stillfail-station|stillfail-runner)\.exe"' || break; sleep 1; done
+          if tasklist //FO CSV //NH | grep -iE '"(stillfail-station|stillfail-runner)\.exe"'; then echo "::error::the station left processes behind"; exit 1; fi
 
   # The same machine's tests beside it, each set a job of its own (each job its 5 minutes: a PowerShell takes 20-30 s to
   # start there, WMI as long): agents' runners and terminals on the runner as its copy runs it, ghostty-vt.dll beside it.
