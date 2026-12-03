@@ -512,7 +512,7 @@ fn ClientCore::personal_begin_here_k(
 /// replaced at the cloud.
 fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reason : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
   // (forgotten meanwhile, this begin goes no further: nothing kept, sent, pinned or left)
-  let fence = self.personal_begin_fence(fence)
+  let fence = if fence.forgets is None { self.personal_begin_fence(fence) } else { fence }
   let st = self.lock_writes.personal
   let host = match self.lock_writes.personal_host {
     Some(h) => h
@@ -589,7 +589,7 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
         match r {
           // (begun meanwhile by another ask of this device's, by the same key, where none was pinned: that lock is the
           // one asked for)
-          Err(e) => if e.code == "personal_begun" && over.is_none() && self.personal_key() == Some(key) && self.personal_standing() == "member" {
+          Err(e) => if e.code == "personal_begun" && self.personal_fence_broken(fence).is_none() && over.is_none() && self.personal_key() == Some(key) && self.personal_standing() == "member" {
             finish(Ok(()))
           } else {
             finish(Err(e))
@@ -603,6 +603,14 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
               None => ()
             }
             self.personal_leave_k(fence, leaving, fn(lr : Result[Unit, protocol::CoreError]) -> Unit {
+              // (forgotten meanwhile: what was seen since is not let go of)
+              match self.personal_fence_broken(fence) {
+                Some(e) => {
+                  finish(Err(e))
+                  return
+                }
+                None => ()
+              }
               st.seen = []
               self.pair_told(false, true)
               finish(lr)

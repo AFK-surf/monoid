@@ -1416,3 +1416,106 @@ test "personal lock R17: a restart whose root is pinned over before its write is
   let _ = rt.run_ready()
   lw_must(lw_err(lw_frame(lw_frames(core), 1751)) == "storage", "the restart told its root was not written")
 }
+
+test "personal lock R18: a begin of the person's own, its base key's signing out as the lock is forgotten, sends nothing" {
+  let rt = effect::Runtime::new()
+  let h = PlHost::new(lw_seed(1812))
+  let kept : Array[(String, Int)] = []
+  let st = LwStation::new(rt)
+  let core = pl_core(rt, "pl-r18-begin-with", h, st, kept)
+  core.set_lock_ask_person(fn(_r : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) })
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  h.hold_base = true
+  let got : Array[Result[Int, protocol::CoreError]] = []
+  core.personal_begin_with_k(core.personal_fence(), "begin", core.lock_writes.personal.read.read_no, fn(r : Result[Int, protocol::CoreError]) -> Unit { got.push(r) })
+  let _ = rt.run_ready()
+  lw_must(h.held.length() == 1, "the base key's signing out")
+  core.personal_forget_k(core.personal_fence(), "forget", fn(_ : Result[Unit, protocol::CoreError]) -> Unit { () })
+  let _ = rt.run_ready()
+  h.hold_base = false
+  (h.held[0])()
+  let _ = rt.run_ready()
+  lw_must(got.length() == 1 && (match got[0] { Err(e) => e.code == "personal_begun"; Ok(_) => false }), "the begin goes no further")
+  lw_must(cloud.asked.length() == 0 && !h.kv.contains(personal_genesis_key("u-alice")), "nothing kept, the cloud never asked")
+  lw_must(core.person_lock_entries.length() == 0, "nothing pinned")
+}
+
+test "personal lock R18: bringing the person's lock under a begin forgotten before its sending runs sends nothing" {
+  let rt = effect::Runtime::new()
+  let h = PlHost::new(lw_seed(1822))
+  let kept : Array[(String, Int)] = []
+  let st = LwStation::new(rt)
+  let (core, o0) = r13_forget_core(rt, "pl-r18-bring", h, st, kept)
+  let fence = core.personal_begin_fence(core.personal_fence())
+  let got : Array[Int] = []
+  core.personal_bring_k(fence, [o0], fn(b : PersonalBrought) -> Unit { got.push(b.took) })
+  // (forgotten before the sending's task runs)
+  core.personal_forget_k(core.personal_fence(), "forget", fn(_ : Result[Unit, protocol::CoreError]) -> Unit { () })
+  let _ = rt.run_ready()
+  rt.advance(LOCK_ASKED_MS + 1)
+  let _ = rt.run_ready()
+  let mut posts = 0
+  for i in 0..<st.seen.length() {
+    if st.seen[i].contains("POST /lock/person") {
+      posts += 1
+    }
+  }
+  lw_must(posts == 0, "nothing sent")
+  lw_must(got == [0], "brought ended, nothing taken")
+}
+
+test "personal lock R18: a restart whose left roots' write is out as the lock is forgotten leaves what is seen" {
+  let rt = effect::Runtime::new()
+  let h = PlHost::new(lw_seed(1832))
+  let kept : Array[(String, Int)] = []
+  let st = LwStation::new(rt)
+  let (core, _) = r13_forget_core(rt, "pl-r18-left", h, st, kept)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  h.hold.push(personal_left_key("u-alice"))
+  let _ = lw_call(core, 1831, "lock.restartOwn", "{\"workspace\":\"" + LW_WS + "\"}")
+  cloud.reply(200, base_codec::json_obj([]))
+  st.reply_any(200, "{}")
+  let _ = rt.run_ready()
+  lw_must(h.held.length() == 1, "the left roots' write out")
+  core.personal_forget_k(core.personal_fence(), "forget", fn(_ : Result[Unit, protocol::CoreError]) -> Unit { () })
+  let _ = rt.run_ready()
+  let x = form_to_codec(pl_genesis(lw_seed(1833), None))
+  core.lock_writes.personal.seen = [x]
+  h.hold.clear()
+  (h.held[0])()
+  let _ = rt.run_ready()
+  lw_must(core.lock_writes.personal.seen.length() == 1, "what was seen still seen")
+  lw_must(core.personal_standing() == "outside", "outside the lock seen")
+  lw_must(lw_err(lw_frame(lw_frames(core), 1831)) == "personal_begun", "the restart told it went no further")
+}
+
+test "personal lock R18: a restart forgotten, its own lock pinned again by a station, is never told it was begun" {
+  let rt = effect::Runtime::new()
+  let h = PlHost::new(lw_seed(1842))
+  let kept : Array[(String, Int)] = []
+  let st = LwStation::new(rt)
+  let core = pl_core(rt, "pl-r18-member", h, st, kept)
+  core.set_lock_ask_person(fn(_r : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) })
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  core.lock_writes.personal.seen = [form_to_codec(pl_genesis(lw_seed(1843), None))]
+  let _ = lw_call(core, 1841, "lock.restartOwn", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  let n = match core.lock_writes.personal.cloud_genesis {
+    Some((_, g)) => g
+    None => panic("its genesis not held")
+  }
+  lw_must(cloud.asked.length() == 1, "the cloud asked")
+  core.personal_forget_k(core.personal_fence(), "forget", fn(_ : Result[Unit, protocol::CoreError]) -> Unit { () })
+  let _ = rt.run_ready()
+  // (a station's read pins this device's own lock again meanwhile)
+  core.lock_writes.personal.seen = []
+  core.personal_pin_k(core.personal_fence(), [codec_to_form(n)], None, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { () })
+  let _ = rt.run_ready()
+  lw_must(core.personal_standing() == "member", "on it again: " + core.personal_standing() + " " + core.person_lock_entries.length().to_string())
+  cloud.reply(200, base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  lw_must(lw_err(lw_frame(lw_frames(core), 1841)) == "personal_begun", "the forgotten restart never told it was begun")
+}
