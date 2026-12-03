@@ -184,17 +184,22 @@ test "P1-2 & P1-3: moved pin is atomic on log/body failure and GET /lock/bodies 
   debug_assert(!fs.files.contains(b_path), "P1-1: bodies file rolled back after lock.json failure")
   let reopened = station_cloud::CloudStore::open("/d", fs.as_fs())
   debug_assert(reopened.chain(ws=None) is None && reopened.person_chains.length() == 0 && reopened.bodies(ws=None).values().length() == 0, "P1-1: restart sees zero dirty residue")
-  // 4) Clear fault -> retry succeeds cleanly, gives_device is true, and after reset gives_device is false (P1-3)!
+  // 4) Clear fault -> IN-PROCESS retry on the SAME `store` instance (without reopening) MUST succeed and write bodies to disk!
   fs.fail_suffix = ""
-  match pin_moved_lock_in_store(reopened, st_id, viewer, None, ws_entries, said, 1700000020.0) {
+  debug_assert(store.bodies(ws=None).values().length() == 0, "R4 P1-1: in-memory LockBodies cache restored on rollback")
+  match pin_moved_lock_in_store(store, st_id, viewer, None, ws_entries, said, 1700000020.0) {
     Ok(2) => ()
-    Err((_, e)) => debug_assert(false, "clean moved pin should succeed: " + e)
+    Err((_, e)) => debug_assert(false, "in-process retry moved pin should succeed: " + e)
     _ => debug_assert(false, "expected 2 entries taken")
   }
-  debug_assert(gives_device(reopened, None, 1700000020.0), "pinned moved lock serves bodies")
+  debug_assert(fs.files.contains(b_path), "R4 P1-1: in-process retry persisted bodies file to disk")
+  debug_assert(gives_device(store, None, 1700000020.0), "pinned moved lock serves bodies")
+  // Restart reload sees the exact same valid pinned state + bodies!
+  let after_restart = station_cloud::CloudStore::open("/d", fs.as_fs())
+  debug_assert(after_restart.chain(ws=None) is Some(_) && after_restart.bodies(ws=None).values().length() == 2, "R4 P1-1: restart reads identical pinned state and bodies")
   let _ = fs.files.remove("/d/mesh/lock.json")
-  let _ = reopened.reload_lock_if_changed(1700000025.0)
-  debug_assert(!gives_device(reopened, None, 1700000025.0), "P1-3: unpinned/reset station must NOT serve old bodies")
+  let _ = after_restart.reload_lock_if_changed(1700000025.0)
+  debug_assert(!gives_device(after_restart, None, 1700000025.0), "P1-3: unpinned/reset station must NOT serve old bodies")
 }
 
 test "P1-2: moved pin exempts essential logs but rejects extraneous logs past 8-chain quota before writing" {
@@ -517,4 +522,89 @@ test "P1-1: moved pin rejects brought log beaten by longer local person-chain fo
   debug_assert(store.chain(ws=None) is None, "P1-1: lock.json stays unpinned on fork-choice refusal")
   debug_assert(!fs.files.contains(station_cloud::bodies_path("/d", ws)), "P1-1: bodies file untouched on fork-choice refusal")
   debug_assert(fs.files.get(station_cloud::person_chains_path("/d")).unwrap_or("") == pc_before, "P1-1: person-chains.json untouched on fork-choice refusal")
+}
+
+test "R4 P1-2, P1-3, P2-1: joined lock_off full Plane admission (check+answer_head), OffGet I/O retry, and stale retry pruning" {
+  let fs = FaultFs::new()
+  let st_a = lp_pub_hex(lp_seed(180))
+  let st_b = lp_pub_hex(lp_seed(181))
+  let ws_home = "ws-r4-home"
+  let ws_joined = "ws-r4-joined"
+  fs.files.set(
+    "/d/mesh/cloud.json",
+    "{\"origin\":\"http://127.0.0.1\",\"station\":\"" + st_a + "\",\"workspace\":\"" + ws_home + "\",\"workspace_name\":\"H\",\"name\":\"alpha\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[],\"joined\":[{\"workspace\":\"" + ws_joined + "\",\"workspace_name\":\"J\",\"name\":\"alpha\",\"locked\":true,\"peers\":[{\"id\":\"" + st_b + "\",\"name\":\"beta\",\"ips\":[]}],\"revocations\":[]}]}",
+  )
+  let store = station_cloud::CloudStore::open("/d", fs.as_fs())
+  store.peers_current = true
+  let owner_seed = lp_seed(182)
+  let gen = match make_signed_genesis(ws_joined, "alice", "alice@x", [st_a, st_b], owner_seed) { Ok(g) => g; Err(_) => { debug_assert(false, "gen"); return } }
+  let gen_f = match form::parse_json(gen.raw_json) { Ok(j) => j; Err(_) => form::Json::Null }
+  let dis_raw = match sign_lock_entry_json(ws_joined, 1L, Some(gen.hash), "disable", "{}", owner_seed) { Ok((_, r)) => r; Err(_) => "{}" }
+  let dis_f = match form::parse_json(dis_raw) { Ok(j) => j; Err(_) => form::Json::Null }
+  debug_assert(store.keep_lock([gen_f], Some(1700000010.0), ws=Some(ws_joined), fork=false).is_ok(), "pin joined")
+  debug_assert(store.keep_lock([dis_f], Some(1700000011.0), ws=Some(ws_joined), fork=false).is_ok(), "disable joined")
+  debug_assert(store.chain(ws=Some(ws_joined)) is None && store.lock_off(ws=Some(ws_joined)) is Some(_), "joined is lock_off")
+  // P1-2: ordinary `eligible` rejects joined lock_off (locked=true, chain=None), while `peer_exchange_eligible(..., true)` admits it!
+  debug_assert(eligible(store, ws_joined, st_b, 1700000015L) is None, "ordinary eligible rejects joined lock_off")
+  debug_assert(peer_exchange_eligible(store, st_a, ws_joined, st_b, 1700000015L, true) is Some(_), "R4 P1-2: shared admission admits joined lock_off")
+  let plane = Plane::{
+    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(), own: [],
+    inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: lp_seed(180), id: st_a }),
+    version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
+    said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
+  }
+  let off = match store.lock_off(ws=Some(ws_joined)) { Some(o) => o; None => { debug_assert(false, "off"); return } }
+  let off_fp = lock_off_fingerprint(off).unwrap_or("")
+  let key = lock_sync_key(ws_joined, st_b)
+  // Simulate an active in-flight OffKept exchange: peer_exchanges_check MUST NOT cancel it, and answer_head MUST deliver it!
+  let reply_to = Reply::{ queue: plane.lock_sync.replies, token: 42L, wake: 0L }
+  let q = exchange_for(st_b, ws_joined, Bytes::new(0), None, None, Some(reply_to), 1L, Read, 100000L)
+  q.allow_lock_off = true
+  plane.net.active.set(99L, q)
+  plane.peer_exchanges_check(1700000015L)
+  debug_assert(!host_runtime::cancelled(q.cancel) && plane.net.active.contains(99L), "R4 P1-2: peer_exchanges_check keeps allow_lock_off exchange alive")
+  plane.lock_sync.inflight.set(key, true)
+  plane.lock_sync.pending.set(42L, LockSyncPending::{ ws: ws_joined, peer: st_b, kept_fp: off_fp, phase: LockSyncPhase::OffKept })
+  let kept_head = base_codec::json_obj([
+    ("ok", base_codec::json_bool(true)),
+    ("result", base_codec::json_obj([
+      ("seq", base_codec::json_int(0)),
+      ("hash", base_codec::json_str(gen.hash)),
+      ("genesis", base_codec::json_str(gen.hash)),
+      ("hashes", base_codec::json_arr([base_codec::json_str(gen.hash)])),
+    ])),
+  ])
+  plane.answer_head(q, kept_head, 1700000015L)
+  plane.drain_lock_sync_replies(3000L, 1700000015L)
+  // OffKept delivered via answer_head -> detected peer lacks disable -> transitioned to OffOffer (failed offline -> retry armed).
+  debug_assert(plane.lock_sync.retries.contains(key), "R4 P1-2: answer_head delivered OffKept and triggered OffOffer")
+  // R4 P1-3: OffGet with reviving entries + disk I/O failure MUST arm retry and NOT call lock_sync_done!
+  let st_c = lp_pub_hex(lp_seed(183))
+  let st_d = lp_pub_hex(lp_seed(184))
+  let r1 = match make_signed_station_add(ws_joined, 1L, gen.hash, st_c, "c", owner_seed) { Ok(e) => e; Err(_) => { debug_assert(false, "r1"); return } }
+  let r2 = match make_signed_station_add(ws_joined, 2L, r1.hash, st_d, "d", owner_seed) { Ok(e) => e; Err(_) => { debug_assert(false, "r2"); return } }
+  let r1_b = match base_codec::json_parse(r1.raw_json) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let r2_b = match base_codec::json_parse(r2.raw_json) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let off_get_ans = base_codec::json_obj([("entries", base_codec::json_arr([r1_b, r2_b]))])
+  fs.fail_suffix = ".off"
+  plane.lock_sync.inflight.set(key, true)
+  plane.lock_sync.pending.set(43L, LockSyncPending::{ ws: ws_joined, peer: st_b, kept_fp: off_fp, phase: LockSyncPhase::OffGet })
+  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 43L, result: Ok(PeerAnswer::of(off_get_ans, None)), unreached: false })
+  plane.drain_lock_sync_replies(10000L, 1700000022L)
+  debug_assert(plane.lock_sync.level.get(key) is None, "R4 P1-3: OffGet I/O failure must NOT mark lock_sync_done")
+  debug_assert(plane.lock_sync.retries.contains(key), "R4 P1-3: OffGet I/O failure keeps retry armed")
+  // Clear disk fault -> OffGet retry persists aside cleanly and marks level!
+  fs.fail_suffix = ""
+  plane.lock_sync.inflight.set(key, true)
+  plane.lock_sync.pending.set(44L, LockSyncPending::{ ws: ws_joined, peer: st_b, kept_fp: off_fp, phase: LockSyncPhase::OffGet })
+  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 44L, result: Ok(PeerAnswer::of(off_get_ans, None)), unreached: false })
+  plane.drain_lock_sync_replies(25000L, 1700000037L)
+  debug_assert(plane.lock_sync.level.get(key) == Some(off_fp) && !plane.lock_sync.retries.contains(key), "R4 P1-3: OffGet retry succeeds after disk recovery")
+  // R4 P2-1: stale retry for departed peer is pruned by sync_locks_look!
+  let stale_key = lock_sync_key(ws_joined, lp_pub_hex(lp_seed(199)))
+  plane.lock_sync.retries.set(stale_key, (5000L, 1L))
+  plane.mark_lock_sync_dirty()
+  plane.sync_locks_look(30000L, 1700000042L)
+  debug_assert(!plane.lock_sync.retries.contains(stale_key), "R4 P2-1: departed peer retry pruned")
 }

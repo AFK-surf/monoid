@@ -639,6 +639,7 @@ fn pin_moved_lock_in_store(
       }
       None => ()
     }
+    store.bodies(ws=ws_opt).restore_from_json(prev_b_text)
   }
   if any_pc_changed {
     for sub_k in spent_room.keys() {

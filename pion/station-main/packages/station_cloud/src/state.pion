@@ -3093,7 +3093,13 @@ pub fn CloudStore::keep_lock(
     }
   }
   let mut kept = match current {
-    Some(kl) => Kept::{ entries: kl.entries, aside: kl.aside }
+    Some(kl) => {
+      let ce : Array[form::Json] = []
+      for e in kl.entries { ce.push(e) }
+      let ca : Array[form::Json] = []
+      for e in kl.aside { ca.push(e) }
+      Kept::{ entries: ce, aside: ca }
+    }
     None => Kept::{ entries: [], aside: [] }
   }
   let mut state_opt : Option[lock::LockState] = match current {
