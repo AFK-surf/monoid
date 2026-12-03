@@ -121,6 +121,10 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
     for f in found {
       rows.push(base_codec::json_arr([base_codec::json_str(f.1)]))
     }
+  } else if stmt == "SELECT 1 FROM session WHERE station = ? AND key = ?" {
+    if self.sessions.get(k).is_some() || self.tr_details.get(k).is_some() {
+      rows.push(base_codec::json_arr([base_codec::json_int(1)]))
+    }
   } else if stmt == "SELECT detail FROM session WHERE station = ? AND key = ?" {
     match self.tr_details.get(k) {
       Some(d) => rows.push(base_codec::json_arr([base_codec::json_str(d)]))
@@ -309,6 +313,14 @@ fn tr_page(start : Int, count : Int, end : Int) -> String {
     parts.push(tr_entry(start + i))
   }
   "{\"start\":" + start.to_string() + ",\"end\":" + end.to_string() + ",\"entries\":[" + parts.join(",") + "]}"
+}
+
+fn tr_asked(station : TrStation) -> String {
+  let out : Array[String] = []
+  for a in station.asked {
+    out.push(a.1)
+  }
+  out.join(" | ")
 }
 
 let TR_LATEST : String = "/sessions/k1/timeline?before=1000000000000000&limit=200&brief=1"
@@ -512,4 +524,147 @@ test "transcript: fill and the paths a station takes" {
   tr_must(fill_behind([3, 5], 5) && !fill_behind([3, 4], 4) && !fill_behind([], 9), "behind")
   tr_must(transcript_path("a b", TRead::Range(1, 2, true)) == "/sessions/a%20b/timeline?from=1&to=2", "a stretch whole")
   tr_must(transcript_retry_after(0) == 2000 && transcript_retry_after(3) == 16000 && transcript_retry_after(20) == 60000, "retries")
+}
+
+test "transcript: a read someone waits on says nothing of the channel; a session taken away is not asked of again" {
+  let rt = effect::Runtime::new()
+  let station = TrStation::new()
+  let (core, sim) = tr_core(rt, station)
+  sim.sessions.set(tr_st() + ":k1", "{\"key\":\"k1\",\"turns\":1}")
+  let _ = tr_sub(core, 1, "live", "k1")
+  let _ = rt.run_ready()
+  station.answer(TR_LATEST, 200, tr_page(400, 200, 600))
+  let _ = rt.run_ready()
+  let _ = tr_value(core, "live", "k1")
+  let _ = tr_wire(core, "{\"id\":9,\"call\":\"history.older\",\"params\":{\"station\":\"" + tr_st() + "\",\"key\":\"k1\"}}")
+  let _ = rt.run_ready()
+  station.answer("/sessions/k1/timeline?before=400&limit=200&brief=1", 500, "{\"error\":\"boom\"}")
+  let _ = rt.run_ready()
+  match core.transcript_view(tr_st(), "k1") {
+    Some(v) => tr_must(v.failed.is_none() && v.loaded, "the history's own state untouched by a page asked for")
+    None => tr_must(false, "a view kept")
+  }
+  tr_must(core.transcripts.waiting_again.get(tr_st() + "\nk1").is_none(), "no read again set off by a page asked for")
+  // taken away: let go of, its detail said gone, nothing asked of it
+  let before = station.asked.length()
+  sim.sessions.remove(tr_st() + ":k1")
+  core.transcript_session_changed(tr_st(), "k1")
+  let _ = rt.run_ready()
+  tr_must(station.asked.length() == before, "nothing asked of a session taken away")
+  tr_must(core.transcript_view(tr_st(), "k1").is_none(), "its live view let go of")
+  match core.session_value(tr_st(), "k1") {
+    Some(Err(e)) => tr_must(e.code == "http_404", "gone: " + e.code)
+    _ => tr_must(false, "its detail said gone")
+  }
+}
+
+test "transcript: another station let go of leaves this one's reads to finish; a link's title only of a station readable and confirmed" {
+  let rt = effect::Runtime::new()
+  let station = TrStation::new()
+  let (core, sim) = tr_core(rt, station)
+  let _ = tr_sub(core, 1, "history", "k1")
+  let _ = rt.run_ready()
+  core.transcripts.drop_stations([TR_WS + "/other"])
+  station.answer(TR_LATEST, 200, tr_page(0, 2, 2))
+  let _ = rt.run_ready()
+  tr_must(tr_rows_of(sim, tr_st(), "k1").length() == 2, "its read taken")
+  tr_must(core.transcripts.running.get(tr_st() + "\nk1").is_none(), "not stuck running")
+  // this station's own let go of: what it had asked answers nothing, and it may be read anew
+  core.transcript_live_told(tr_st(), base_codec::json_obj([("key", base_codec::json_str("k1")), ("type", base_codec::json_str("timeline")), ("start", base_codec::json_int(5)), ("entries", base_codec::json_arr([base_codec::json_obj([])]))]))
+  let _ = rt.run_ready()
+  core.transcripts.drop_stations([tr_st()])
+  station.answer("/sessions/k1/timeline?from=2&to=4&brief=1", 200, tr_page(2, 3, 6))
+  let _ = rt.run_ready()
+  tr_must(tr_rows_of(sim, tr_st(), "k1").length() == 3, "an answer after its station was let go of writes nothing more")
+  // a chat a link names: its title where its station is readable, none of a workspace not the account's
+  sim.chats.set(tr_st() + ":0:c-01", SimChatRow::{ station: tr_st(), archived: 0, id: "c-01", ord: 1.0, thread: None, session: Some("c-01"), pinned_at: None, last_active: 1L, unread: 0, tone: None, asks: 0, json: "{\"id\":\"c-01\",\"title\":\"Fix\"}" })
+  tr_must(core.chat_title_of_link("https://app.still.fail/o/" + TR_WS + "/st1/c-01", tr_st()) == Some("Fix"), "its title")
+  tr_must(core.chat_title_of_link("https://app.still.fail/chats/c-01", tr_st()) == Some("Fix"), "a link of no station of its own: the history's")
+  // its workspace's permissions being confirmed again: none said till its station confirms them
+  let gen = core.auth.workspace_auth_gen(TR_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(TR_WS, gen, 2L)
+  tr_must(core.chat_title_of_link("https://app.still.fail/o/" + TR_WS + "/st1/c-01", tr_st()).is_none(), "none while confirmed again")
+}
+
+test "transcript: a stream opened again brings a history whole and reads again a detail and a list that failed meanwhile" {
+  let rt = effect::Runtime::new()
+  let station = TrStation::new()
+  let (core, _sim) = tr_core(rt, station)
+  let _ = tr_sub(core, 1, "history", "k1")
+  let _ = tr_sub(core, 2, "session", "k1")
+  let _ = tr_sub(core, 3, "sessions", "")
+  let _ = rt.run_ready()
+  station.answer(TR_LATEST, 200, tr_page(300, 200, 500))
+  let _ = rt.run_ready()
+  let before300 = "/sessions/k1/timeline?before=300&limit=200&brief=1"
+  station.answer(before300, 500, "{\"error\":\"boom\"}")
+  station.answer("/sessions/k1?turns=0&jobs=now", 503, "{\"error\":\"away\"}")
+  station.answer("/sessions", 503, "{\"error\":\"away\"}")
+  let _ = rt.run_ready()
+  tr_must(station.count(before300) == 1, "not asked again by itself: " + tr_asked(station))
+  core.transcript_stream_opened(tr_st())
+  let _ = rt.run_ready()
+  tr_must(station.count(before300) == 2, "the page that failed read again: " + station.waiting().join(" | "))
+  tr_must(station.count("/sessions/k1?turns=0&jobs=now") == 2, "its detail read again")
+  tr_must(station.count("/sessions") == 2, "its station's sessions read again")
+  station.answer(before300, 200, tr_page(100, 200, 500))
+  let _ = rt.run_ready()
+  tr_must(station.count("/sessions/k1/timeline?before=100&limit=200&brief=1") == 1, "a history brought whole, page by page: " + tr_asked(station))
+}
+
+test "transcript: a page asked for while the transcript moved on is asked again while shown, never said stale" {
+  let rt = effect::Runtime::new()
+  let station = TrStation::new()
+  let (core, sim) = tr_core(rt, station)
+  let _ = tr_sub(core, 1, "live", "k1")
+  let _ = rt.run_ready()
+  station.answer(TR_LATEST, 200, tr_page(400, 200, 600))
+  let _ = rt.run_ready()
+  let _ = tr_value(core, "live", "k1")
+  let _ = tr_wire(core, "{\"id\":9,\"call\":\"history.older\",\"params\":{\"station\":\"" + tr_st() + "\",\"key\":\"k1\"}}")
+  let _ = rt.run_ready()
+  let before = "/sessions/k1/timeline?before=400&limit=200&brief=1"
+  tr_must(station.count(before) == 1, "the page before asked")
+  // written anew while nothing showed it, then shown again: the page that comes is asked again, never said stale
+  let skip = fn() -> Unit {
+    core.transcript_live_told(tr_st(), base_codec::json_obj([("key", base_codec::json_str("k1")), ("type", base_codec::json_str("timeline")), ("start", base_codec::json_int(590)), ("entries", base_codec::json_arr([base_codec::json_obj([])]))]))
+  }
+  let _ = tr_wire(core, "{\"id\":1,\"unsubscribe\":true}")
+  skip()
+  let _ = tr_sub(core, 2, "live", "k1")
+  let _ = rt.run_ready()
+  station.answer(before, 200, tr_page(200, 200, 591))
+  let _ = rt.run_ready()
+  tr_must(station.count(before) == 2, "asked again while shown: " + tr_asked(station))
+  tr_must(tr_field(tr_value(core, "live", "k1"), "older") != "\"failed\"", "no failure said")
+  station.answer(before, 200, tr_page(200, 200, 591))
+  let _ = rt.run_ready()
+  tr_must(tr_rows_of(sim, tr_st(), "k1").length() >= 390, "the page taken: " + tr_rows_of(sim, tr_st(), "k1").length().to_string())
+  // the same with nothing showing it any more: answered with nothing, not asked again, no failure
+  let _ = tr_wire(core, "{\"id\":10,\"call\":\"history.older\",\"params\":{\"station\":\"" + tr_st() + "\",\"key\":\"k1\"}}")
+  let _ = rt.run_ready()
+  let before200 = "/sessions/k1/timeline?before=200&limit=200&brief=1"
+  tr_must(station.count(before200) == 1, "the page before that asked: " + tr_asked(station))
+  let _ = tr_wire(core, "{\"id\":2,\"unsubscribe\":true}")
+  skip()
+  station.answer(before200, 200, tr_page(0, 200, 591))
+  let _ = rt.run_ready()
+  tr_must(station.count(before200) == 1, "not asked again once not shown")
+  match core.transcripts.olders.get(tr_st() + "\nk1") {
+    Some(o) => tr_must(o.failed.is_none(), "no failure said of one not shown")
+    None => ()
+  }
+  // a workspace no longer the account's: a link to its chat names nothing
+  let other = "01BX5ZZKBKACTAV9WEVGEMMVRZ"
+  sim.chats.set(other + "/st9:0:c-02", SimChatRow::{ station: other + "/st9", archived: 0, id: "c-02", ord: 1.0, thread: None, session: Some("c-02"), pinned_at: None, last_active: 1L, unread: 0, tone: None, asks: 0, json: "{\"id\":\"c-02\",\"title\":\"Secret\"}" })
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(TR_WS, "Core", "owner"), (other, "Other", "member")]), req_seq=2L) {
+    Ok(_) => ()
+    Err(_) => tr_must(false, "me committed")
+  }
+  tr_must(core.chat_title_of_link("https://app.still.fail/o/" + other + "/st9/c-02", tr_st()) == Some("Secret"), "its title while the account's")
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(TR_WS, "Core", "owner")]), req_seq=3L) {
+    Ok(_) => ()
+    Err(_) => tr_must(false, "me committed")
+  }
+  tr_must(core.chat_title_of_link("https://app.still.fail/o/" + other + "/st9/c-02", tr_st()).is_none(), "none once taken away")
 }

@@ -152,13 +152,27 @@ fn ClientCore::evaluate_sessions_topic(self : ClientCore, id : Int64, topic : pr
   Some(protocol::CoreEvent::Value(id, base_codec::json_arr(out), None))
 }
 
-/// `views.ts` `chatTitleOfLink`: the title of a chat a link names, as the device's lists have it (where it is now).
-pub fn ClientCore::chat_title_of_link(self : ClientCore, link : String) -> Option[String] {
-  let (ws, st, id) = match present::chat_of_link(link) {
-    Some(x) => x
-    None => return None
+/// `views.ts` `chatTitleOfLink`: the title of a chat a link names (`here`: the history's station), as the device's
+/// lists have it (where it is now).
+pub fn ClientCore::chat_title_of_link(self : ClientCore, link : String, here : String) -> Option[String] {
+  // (a link naming no station of its own, `…/chats/<id>`, is one of the history's station's: `chatsLinked`'s `ownChat`)
+  let (station0, id) = match present::chat_of_link(link) {
+    Some((ws, st, id)) => (ws + "/" + st, id)
+    None =>
+    if views::is_chat_link(link) && !tl_has_space(link) {
+      match tl_own_chat(link) {
+        Some(raw) => match views::decode_uri_component(raw) { Some(d) => (here, d); None => return None }
+        None => return None
+      }
+    } else {
+      return None
+    }
   }
-  let station = views::resolve_station_now(self.db, ws + "/" + st)
+  let station = views::resolve_station_now(self.db, station0)
+  // (the database holds every workspace's chats: one read only of a station the account may read now, confirmed)
+  if !self.can_read_workspace(present::choose_scope_of(station)) || !self.can_read_station(station) || !self.can_read_station_key(station, "chats:" + station) {
+    return None
+  }
   let found = match store::get_chat_by_key(self.db, station, 0, id) {
     sql::SqlResult::Ok(Some(r)) => Some(r)
     _ => match store::get_chat_by_key(self.db, station, 1, id) { sql::SqlResult::Ok(Some(r)) => Some(r); _ => None }
@@ -175,6 +189,48 @@ pub fn ClientCore::chat_title_of_link(self : ClientCore, link : String) -> Optio
     }
     None => None
   }
+}
+
+/// Whether a link holds white space (a bare link never does).
+fn tl_has_space(s : String) -> Bool {
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c == 32 || (c >= 9 && c <= 13) {
+      return true
+    }
+  }
+  false
+}
+
+/// `refLinks.ts` `ownChat`'s key: what follows the first `/chats/` (`/\/chats\/([^/?#\s]+)\/?(?:[?#]|$)/`).
+fn tl_own_chat(href : String) -> Option[String] {
+  let mut from = 0
+  while true {
+    let rel = href.slice(from, href.length()).index_of("/chats/")
+    if rel < 0 {
+      return None
+    }
+    let start = from + rel + 7
+    let mut end = start
+    while end < href.length() {
+      let c = href.code_unit_at(end)
+      if c == 47 || c == 63 || c == 35 || c == 32 || (c >= 9 && c <= 13) {
+        break
+      }
+      end += 1
+    }
+    if end > start {
+      let mut at = end
+      if at < href.length() && href.code_unit_at(at) == 47 {
+        at += 1
+      }
+      if at == href.length() || href.code_unit_at(at) == 63 || href.code_unit_at(at) == 35 {
+        return Some(href.slice(start, end))
+      }
+    }
+    from = from + rel + 1
+  }
+  None
 }
 
 /// The workspace's members as its record lists them (`workspace` `members`).
@@ -212,7 +268,7 @@ pub fn ClientCore::history_value(self : ClientCore, st : String, key : String) -
     self.utc_offset_min,
     self.lang,
     self.host_brand(),
-    fn(link : String) -> Option[String] { self.chat_title_of_link(link) },
+    fn(link : String) -> Option[String] { self.chat_title_of_link(link, st) },
     fn(path : String) -> Option[String] { self.agy_text_of(st, path) },
     fn(text : String) -> (base_codec::Json, String) {
       let tree = views::parse_md_ast(text)

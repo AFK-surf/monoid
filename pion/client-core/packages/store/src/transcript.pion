@@ -434,3 +434,11 @@ pub fn sessions_put(db : sql::Sql, st : String, list : Array[base_codec::Json]) 
     sql::SqlResult::Err(_) => b.rollback()
   }
 }
+
+/// Whether a session's row is kept (one its station took away is not).
+pub fn session_known(db : sql::Sql, st : String, key : String) -> Bool {
+  match db.all("SELECT 1 FROM session WHERE station = ? AND key = ?", params=tr_params(st, key)) {
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Err(_) => true
+  }
+}

@@ -67,7 +67,9 @@ pub struct TranscriptState {
   // the sessions whose live, history, session or card changed since last asked
   touched : Map[String, (String, String)]
   mut stations_touched : Bool
+  // the account's turn (`clear`), and each station's (`drop_stations`): an answer is taken only under both as asked
   mut epoch : Int64
+  station_epochs : Map[String, Int64]
 }
 
 pub fn TranscriptState::new() -> TranscriptState {
@@ -89,6 +91,7 @@ pub fn TranscriptState::new() -> TranscriptState {
     touched: Map::new(),
     stations_touched: false,
     epoch: 0L,
+    station_epochs: Map::new(),
   }
 }
 
@@ -126,54 +129,62 @@ pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
   self.epoch += 1L
 }
 
-/// What is held of `stations` let go of (a workspace let go of, a station's transport detached: its link's memory).
+/// What is held of `stations` let go of (a workspace let go of, a station's transport detached: its link's memory),
+/// every map by its key; what was asked of them answers nothing (their turns move, the others' stay).
 pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[String]) -> Unit {
-  let drop = fn(m : Map[String, Bool]) -> Unit {
-    let ks = m.keys()
-    for k in ks {
-      if stations.contains(tk_station_of(k)) {
-        m.remove(k)
-      }
-    }
-  }
-  let ks = self.views.keys()
-  for k in ks {
-    if stations.contains(tk_station_of(k)) {
-      self.views.remove(k)
-      self.heads.remove(k)
-      self.skipped.remove(k)
-      self.firsts.remove(k)
-      self.olders.remove(k)
-      self.misses.remove(k)
-      self.detail_turns.remove(k)
-      self.detail_refused.remove(k)
-    }
-  }
-  for k in self.firsts.keys() {
-    if stations.contains(tk_station_of(k)) {
-      self.firsts.remove(k)
-      self.olders.remove(k)
-    }
-  }
-  for k in self.detail_turns.keys() {
-    if stations.contains(tk_station_of(k)) {
-      self.detail_turns.remove(k)
-    }
-  }
-  for k in self.detail_refused.keys() {
-    if stations.contains(tk_station_of(k)) {
-      self.detail_refused.remove(k)
-    }
-  }
-  drop(self.running)
-  drop(self.again)
-  drop(self.waiting_again)
-  drop(self.detail_reading)
+  let of = fn(k : String) -> Bool { stations.contains(tk_station_of(k)) }
+  for k in self.views.keys() { if of(k) { self.views.remove(k) } }
+  for k in self.heads.keys() { if of(k) { self.heads.remove(k) } }
+  for k in self.skipped.keys() { if of(k) { self.skipped.remove(k) } }
+  for k in self.firsts.keys() { if of(k) { self.firsts.remove(k) } }
+  for k in self.olders.keys() { if of(k) { self.olders.remove(k) } }
+  for k in self.running.keys() { if of(k) { self.running.remove(k) } }
+  for k in self.again.keys() { if of(k) { self.again.remove(k) } }
+  for k in self.misses.keys() { if of(k) { self.misses.remove(k) } }
+  for k in self.waiting_again.keys() { if of(k) { self.waiting_again.remove(k) } }
+  for k in self.detail_turns.keys() { if of(k) { self.detail_turns.remove(k) } }
+  for k in self.detail_reading.keys() { if of(k) { self.detail_reading.remove(k) } }
+  for k in self.detail_refused.keys() { if of(k) { self.detail_refused.remove(k) } }
+  for k in self.touched.keys() { if of(k) { self.touched.remove(k) } }
   for st in stations {
     self.sessions_listed.remove(st)
     self.sessions_reading.remove(st)
+    self.station_epochs.set(st, self.station_epoch(st) + 1L)
   }
-  self.epoch += 1L
+}
+
+/// A station's turn: moved as what is held of it is let go of.
+pub fn TranscriptState::station_epoch(self : TranscriptState, st : String) -> Int64 {
+  match self.station_epochs.get(st) { Some(e) => e; None => 0L }
+}
+
+/// What a read of `st` is asked under: the account's turn and the station's.
+fn ClientCore::tr_fence(self : ClientCore, st : String) -> (Int64, Int64) {
+  (self.transcripts.epoch, self.transcripts.station_epoch(st))
+}
+
+/// Whether what a read of `st` was asked under still stands.
+fn ClientCore::tr_stands(self : ClientCore, st : String, fence : (Int64, Int64)) -> Bool {
+  self.transcripts.epoch == fence.0 && self.transcripts.station_epoch(st) == fence.1
+}
+
+/// A session its station took away (`#onSessionRemoved`): what is held of it let go of, its `session` topic saying so.
+pub fn ClientCore::transcript_session_removed(self : ClientCore, st : String, key : String) -> Unit {
+  let k = tk(st, key)
+  self.transcripts.views.remove(k)
+  self.transcripts.heads.remove(k)
+  self.transcripts.skipped.remove(k)
+  self.transcripts.firsts.remove(k)
+  self.transcripts.olders.remove(k)
+  self.transcripts.running.remove(k)
+  self.transcripts.again.remove(k)
+  self.transcripts.misses.remove(k)
+  self.transcripts.waiting_again.remove(k)
+  self.transcripts.detail_turns.remove(k)
+  self.transcripts.detail_reading.remove(k)
+  self.transcripts.detail_refused.set(k, terr("http_404", i18n::tr(self.lang, "station.core.sessionDeleted")))
+  self.transcripts.stations_touched = true
+  self.transcript_touch(st, key)
 }
 
 /// What changed of a session: its `live`, `history`, `session` and card are said again.
@@ -421,20 +432,28 @@ pub fn transcript_last(answer : base_codec::Json) -> Option[Int] {
 
 // ── reading ──
 
-/// One read of a transcript, now (`channels.ts` `read` / `#tookResult`): what came put, the channel raised as far as it
-/// says, and what is known of it said (`#channelAnswered`). `k` takes how many items came, or why it was not read.
+/// One read of a transcript. In the background (`channels.ts` `#tookResult`, `filter` false): what came put, the channel
+/// raised as far as it says, what is known of it said (`#channelAnswered`). For someone who waits on it (`read`,
+/// `filter`: `history.older`, `history.detail`): only what was asked put, nothing said of the channel, and a read a
+/// rewrite overtook asked again (none while nothing shows it). `k` takes how many items came, or why it was not read.
 fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, read : TRead, filter : Bool, k : (Result[Int, protocol::CoreError]) -> Unit) -> Unit {
   let tkey = tk(st, key)
   let revision = match self.transcripts.skipped.get(tkey) { Some(n) => n; None => 0 }
-  let epoch = self.transcripts.epoch
+  let fence = self.tr_fence(st)
   let nothing = store::transcript_span(self.db, st, key).is_none()
   let sent = self.station_get_k(st, transcript_path(key, read), "transcript", fn(got : StationGot) -> Unit {
-    if self.transcripts.epoch != epoch {
+    if !self.tr_stands(st, fence) {
       k(Err(terr("auth_stale", "")))
       return
     }
     if revision != (match self.transcripts.skipped.get(tkey) { Some(n) => n; None => 0 }) {
-      k(Err(terr("stale", "")))
+      if !filter {
+        k(Err(terr("stale", "")))
+      } else if !self.transcript_watched(st, key) {
+        k(Ok(0))
+      } else {
+        self.transcript_read_k(st, key, read, filter, k)
+      }
       return
     }
     match got {
@@ -453,21 +472,27 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
           }
         }
         let _ = store::transcript_put(self.db, st, key, items, None)
-        match transcript_last(body) {
-          Some(last) => if last > self.transcript_head(st, key) { self.transcript_raise(st, key, last) }
-          None => ()
+        if !filter {
+          match transcript_last(body) {
+            Some(last) => if last > self.transcript_head(st, key) { self.transcript_raise(st, key, last) }
+            None => ()
+          }
+          self.transcript_known(st, key, tr_u64(base_codec::json_get(body, "end")))
         }
-        self.transcript_known(st, key, tr_u64(base_codec::json_get(body, "end")))
         self.transcript_touch(st, key)
         k(Ok(items.length()))
       } else {
         let e = self.station_refusal(status, body)
-        self.transcript_failed(st, key, e, nothing)
+        if !filter {
+          self.transcript_failed(st, key, e, nothing)
+        }
         k(Err(e))
       }
       StationGot::NotAnswered(why) => {
         let e = terr("offline", why)
-        self.transcript_failed(st, key, e, nothing)
+        if !filter {
+          self.transcript_failed(st, key, e, nothing)
+        }
         k(Err(e))
       }
     }
@@ -499,9 +524,9 @@ pub fn ClientCore::transcript_bring(self : ClientCore, st : String, key : String
   }
   self.transcripts.running.set(tkey, true)
   let before = store::transcript_numbers(self.db, st, key).length()
-  let epoch = self.transcripts.epoch
+  let fence = self.tr_fence(st)
   self.transcript_read_k(st, key, read, false, fn(r : Result[Int, protocol::CoreError]) -> Unit {
-    if self.transcripts.epoch != epoch {
+    if !self.tr_stands(st, fence) {
       return
     }
     self.transcripts.running.remove(tkey)
@@ -595,12 +620,12 @@ fn ClientCore::transcript_failed(self : ClientCore, st : String, key : String, e
   self.transcripts.waiting_again.set(tkey, true)
   let n = match self.transcripts.misses.get(tkey) { Some(m) => m; None => 0 }
   self.transcripts.misses.set(tkey, n + 1)
-  let epoch = self.transcripts.epoch
+  let fence = self.tr_fence(st)
   let wait = transcript_retry_after(n)
   let _ = self.rt.fork_quiet_named("transcript-again:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: retry after a failure, with a backoff (`retryAfter`)
     effect::sleep_k(wait, fn(_ex : effect::Exit[Unit]) -> Unit {
-      if self.transcripts.epoch == epoch {
+      if self.tr_stands(st, fence) {
         self.transcripts.waiting_again.remove(tkey)
         if self.transcript_live_in_use(st, key) {
           self.transcript_bring(st, key, false)
@@ -749,6 +774,11 @@ fn ClientCore::transcript_skip(self : ClientCore, st : String, key : String, sta
 /// `#onSession`'s `goesTo`: a session's summary changed: how far its transcript goes, and its detail read again where
 /// shown and its turns changed (`putSummary`'s answer).
 pub fn ClientCore::transcript_session_changed(self : ClientCore, st : String, key : String) -> Unit {
+  // (a session its station took away leaves no row: `session-removed`, never asked of again)
+  if !store::session_known(self.db, st, key) {
+    self.transcript_session_removed(st, key)
+    return
+  }
   let summary = store::session_summary(self.db, st, key)
   match summary {
     Some(s) =>
@@ -843,6 +873,8 @@ pub fn ClientCore::transcript_open_keys(self : ClientCore, st : String) -> Array
 
 /// The stream of `st` asks for the live events of the sessions shown now (`link.ts` `openEvents`).
 pub fn ClientCore::transcript_wants_again(self : ClientCore, st : String) -> Unit {
+  // (always `spare=1`: this core has no `stationRates` topic yet, while which a stream carries every session's live
+  // events, `wants_open` None, `topics.ts` `#wanted`'s `rates`)
   match self.station_events(st) {
     Some(ev) => ev.set_wants_open(self.rt, Some(self.transcript_open_keys(st)))
     None => ()
@@ -853,15 +885,22 @@ pub fn ClientCore::transcript_wants_again(self : ClientCore, st : String) -> Uni
 /// may have failed while it was away and a session at rest tells nothing.
 pub fn ClientCore::transcript_stream_opened(self : ClientCore, st : String) -> Unit {
   let seen : Array[String] = []
+  let mut listed = false
   for t in self.all_active_topics() {
-    if (t.name == "live" || t.name == "history" || t.name == "agentCard") && topic_text(t, "station") == st {
-      let key = topic_text(t, "key")
-      if !seen.contains(key) {
-        seen.push(key)
-        self.transcript_bring(st, key, t.name == "history")
-      }
+    if topic_text(t, "station") != st {
+      continue
     }
-    if t.name == "sessions" && topic_text(t, "station") == st {
+    let key = topic_text(t, "key")
+    if (t.name == "live" || t.name == "history" || t.name == "agentCard") && !seen.contains(key) {
+      seen.push(key)
+      self.transcript_bring(st, key, self.transcript_whole(st, key))
+    }
+    // (a detail or a list whose first read may have failed while it was away)
+    if (t.name == "session" || t.name == "history" || t.name == "agentCard") && store::session_detail(self.db, st, key).is_none() {
+      self.session_detail_read(st, key)
+    }
+    if (t.name == "sessions" || t.name == "agentCard") && !listed && self.transcripts.sessions_listed.get(st) != Some(true) {
+      listed = true
       self.sessions_read(st)
     }
   }
@@ -881,9 +920,9 @@ pub fn ClientCore::transcript_older_k(self : ClientCore, st : String, key : Stri
   }
   self.transcripts.olders.set(tkey, TOlder::{ reading: true, failed: None, misses: state.misses })
   self.transcript_touch(st, key)
-  let epoch = self.transcripts.epoch
+  let fence = self.tr_fence(st)
   let done = fn(r : Result[Bool, protocol::CoreError]) -> Unit {
-    if self.transcripts.epoch != epoch {
+    if !self.tr_stands(st, fence) {
       k(r)
       return
     }
@@ -898,7 +937,7 @@ pub fn ClientCore::transcript_older_k(self : ClientCore, st : String, key : Stri
         let _ = self.rt.fork_quiet_named("history-older:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
           // timer: retry after a failure, with a backoff (`retryAfter`)
           effect::sleep_k(wait, fn(_ex : effect::Exit[Unit]) -> Unit {
-            if self.transcripts.epoch == epoch {
+            if self.tr_stands(st, fence) {
               match self.transcripts.olders.get(tkey) {
                 Some(now) => if now.failed.is_some() {
                   self.transcripts.olders.set(tkey, TOlder::{ reading: false, failed: None, misses: now.misses })
@@ -1011,10 +1050,10 @@ pub fn ClientCore::session_detail_read(self : ClientCore, st : String, key : Str
   if self.transcripts.detail_reading.get(tkey) == Some(true) {
     return
   }
-  let epoch = self.transcripts.epoch
+  let fence = self.tr_fence(st)
   let path = "/sessions/" + encode_uri_component(key) + "?turns=0&jobs=now"
   let sent = self.station_get_k(st, path, "session", fn(got : StationGot) -> Unit {
-    if self.transcripts.epoch != epoch {
+    if !self.tr_stands(st, fence) {
       return
     }
     self.transcripts.detail_reading.remove(tkey)
@@ -1036,7 +1075,7 @@ pub fn ClientCore::session_detail_read(self : ClientCore, st : String, key : Str
       StationGot::NotAnswered(_) => ()
     }
   }, on_drop=fn() -> Unit {
-    if self.transcripts.epoch == epoch {
+    if self.tr_stands(st, fence) {
       self.transcripts.detail_reading.remove(tkey)
     }
   })
@@ -1051,9 +1090,9 @@ pub fn ClientCore::sessions_read(self : ClientCore, st : String) -> Unit {
   if self.transcripts.sessions_reading.get(st) == Some(true) {
     return
   }
-  let epoch = self.transcripts.epoch
+  let fence = self.tr_fence(st)
   let sent = self.station_get_k(st, "/sessions", "sessions", fn(got : StationGot) -> Unit {
-    if self.transcripts.epoch != epoch {
+    if !self.tr_stands(st, fence) {
       return
     }
     self.transcripts.sessions_reading.remove(st)
@@ -1071,7 +1110,7 @@ pub fn ClientCore::sessions_read(self : ClientCore, st : String) -> Unit {
       StationGot::NotAnswered(_) => ()
     }
   }, on_drop=fn() -> Unit {
-    if self.transcripts.epoch == epoch {
+    if self.tr_stands(st, fence) {
       self.transcripts.sessions_reading.remove(st)
     }
   })
