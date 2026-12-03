@@ -1,0 +1,204 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+// The resources' watch as the station runs it (station/src/resources/module.ts `ResourcesLive`), a thread of its own:
+// looked at only while a page asks (within WANTED_MS), every LOOK_MS; nothing read otherwise. Asked when no look is
+// going, it looks now and again FIRST_MS later, for what was used meanwhile, before it answers.
+
+extern "C" fn upkeep_net_bytes(rx : Ptr, tx : Ptr) -> Int
+extern "C" fn getpid() -> Int
+
+// Asks wait in a short-locked list, the thread woken by a channel of one: a page's ask never waits on the thread (a
+// look under way, the station stopping), and is refused at once when the list is full or the watch has stopped.
+pub struct ProcessWatchHandle {
+  queue : Mutex[Array[host_http::Pending]]
+  stopped : AtomicInt
+  woken : AtomicInt
+  wake : Channel[Bool]
+  most : Int
+}
+
+let ASKS_MOST : Int = 64
+
+pub fn ProcessWatchHandle::new(most : Int) -> ProcessWatchHandle {
+  ProcessWatchHandle::{queue:Mutex::new([]),stopped:AtomicInt::new(0),woken:AtomicInt::new(0),wake:Channel::new(1),most:most}
+}
+
+pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : host_runtime::CancelToken) -> ProcessWatchHandle {
+  let h = ProcessWatchHandle::new(ASKS_MOST)
+  spawn(s, fn() -> Unit {
+    let lp = WatchLoop::new()
+    drive_process_watch(h, lp, fn() -> Int64 { clock_now_ms(w) }, fn() -> Unit { look_once(w, data, token, lp.watch) })
+  })
+  h
+}
+
+fn watch_refused(done : host_http::Pending) -> Unit {
+  let _ = done.send(host_http::Reply::{status:503,body:"{\"error\":\"the station is stopping or busy: ask again\"}"})
+}
+
+// A page asks: answered with the snapshot once the looks it wakes have been made (at once if they are going).
+pub fn ProcessWatchHandle::want(self : ProcessWatchHandle, done : host_http::Pending) -> Unit {
+  let q = self.queue.lock()
+  if self.stopped.load() != 0 || q.length() >= self.most { self.queue.unlock(); watch_refused(done); return }
+  q.push(done)
+  self.queue.unlock()
+  // (only the sender that finds `woken` at nought sends, into a channel of one the thread empties before it clears
+  // `woken`: no send waits)
+  if self.woken.fetch_add(1) == 0 { let _ = self.wake.send(true) }
+}
+
+// What was asked since the thread last took it; with `stop`, the watch stopped too (nothing taken after).
+fn ProcessWatchHandle::take(self : ProcessWatchHandle, stop : Bool) -> Array[host_http::Pending] {
+  let q = self.queue.lock()
+  let out : Array[host_http::Pending] = []
+  // (once stopped, nothing more looked at for any ask: those left are refused at the end)
+  if !stop && self.stopped.load() != 0 { self.queue.unlock(); return out }
+  if stop { self.stopped.store(1) }
+  for d in q { out.push(d) }
+  q.clear()
+  self.queue.unlock()
+  out
+}
+
+pub fn ProcessWatchHandle::stop(self : ProcessWatchHandle) -> Unit {
+  let _ = self.queue.lock()
+  self.stopped.store(1)
+  self.queue.unlock()
+  self.wake.close()
+}
+
+// The looks' timing (watch.ts `want`): `due` the next look (-1: none going); those waiting are answered after it.
+struct WatchLoop { watch : ProcessWatch; waiting : Array[host_http::Pending]; mut wanted_at : Int64; mut due : Int64 }
+
+fn WatchLoop::new() -> WatchLoop { WatchLoop::{watch:ProcessWatch::new(),waiting:[],wanted_at:-1L,due:-1L} }
+
+// A look due by `now` made first, before any ask is taken: asks coming faster than LOOK_MS never keep it back.
+fn WatchLoop::due_now(self : WatchLoop, now : Int64, look : () -> Unit) -> Unit {
+  if self.due < 0L || now < self.due { return }
+  look()
+  answer(self.waiting, self.watch)
+  self.due = if now - self.wanted_at < WANTED_MS { now + LOOK_MS } else { -1L }
+}
+
+fn WatchLoop::asked(self : WatchLoop, done : host_http::Pending, now : Int64, look : () -> Unit) -> Unit {
+  self.wanted_at = now
+  if self.due >= 0L && self.waiting.length() == 0 { let _ = done.send(snapshot_reply(self.watch)); return }
+  self.waiting.push(done)
+  if self.due >= 0L { return }
+  // (woken: looked at now, then again FIRST_MS later; a recent last look counts from at once)
+  let fresh = self.watch.fresh(now)
+  look()
+  if fresh { answer(self.waiting, self.watch); self.due = now + LOOK_MS } else { self.due = now + FIRST_MS }
+}
+
+fn drive_process_watch(h : ProcessWatchHandle, lp : WatchLoop, now : () -> Int64, look : () -> Unit) -> Unit {
+  while true {
+    lp.due_now(now(), look)
+    let at = now()
+    // timer: local machine sampling, only while a page asks (WANTED_MS) or the second look of one asked
+    let got = if lp.due < 0L { match h.wake.recv() { Some(_) => Ok(Some(true)); None => Ok(None) } } else { h.wake.recv_timeout(if lp.due > at { lp.due - at } else { 0L }) }
+    match got { Ok(None) => break; Ok(Some(_)) => h.woken.store(0); Err(_) => () }
+    for done in h.take(false) { lp.asked(done, now(), look) }
+  }
+  for done in h.take(true) { watch_refused(done) }
+  for done in lp.waiting { watch_refused(done) }
+  lp.waiting.clear()
+}
+
+fn snapshot_reply(watch : ProcessWatch) -> host_http::Reply {
+  host_http::Reply::{status:200,body:base_codec::json_stringify(watch.snapshot())}
+}
+
+fn answer(waiting : Array[host_http::Pending], watch : ProcessWatch) -> Unit {
+  for done in waiting { let _ = done.send(snapshot_reply(watch)) }
+  waiting.clear()
+}
+
+fn net_bytes() -> Option[(Double, Double)] {
+  let rx = ptr_alloc(8L)
+  let tx = ptr_alloc(8L)
+  let ok = upkeep_net_bytes(rx, tx) == 0
+  let got = if ok { Some((ptr_read_f64(rx, 0L), ptr_read_f64(tx, 0L))) } else { None }
+  ptr_free(rx)
+  ptr_free(tx)
+  got
+}
+
+// The agents' runners alive (their files in <data>/run/runners), each with the chat it is of: a runner's id is its
+// runtime and its session's key (station_drivers `runner_id`), a profile's runner none's.
+fn runners_seen(w : World, data : String, sessions : Array[String]) -> Array[RunnerSeen] {
+  let ids : Map[String, String] = Map::new()
+  for key in sessions { for kind in station_drivers::runtime_kinds() { ids.set(station_drivers::runner_id(kind, key), key) } }
+  let out : Array[RunnerSeen] = []
+  let dir = data + "/run/runners"
+  for name in station_sys::read_dir(dir).unwrap_or([]) {
+    if !name.ends_with(".json") { continue }
+    let j = match fs_read(w, dir + "/" + name) { Ok(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => continue }; Err(_) => continue }
+    let num = fn(k : String) -> Int { match base_codec::json_get(j, k) { Some(Num(d, _)) => d.to_int(); _ => 0 } }
+    let runner = num("runner")
+    if runner <= 0 || station_sys::proc_kill(runner, 0, false) != 0 { continue }
+    let id = match base_codec::json_get(j, "id") { Some(Str(s)) => s; _ => "" }
+    out.push(RunnerSeen::{runner:runner,pid:num("pid"),session:ids.get(id)})
+  }
+  out
+}
+
+// One look: the machine's table, the store's running jobs and live chats, the runners, what each used.
+fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch) -> Unit {
+  let table = match command(w, token, ["/bin/ps", "-axo", "pid=,ppid=,pgid=,rss=,comm="], 5000) {
+    Ok(t) => parse_ps_table(t)
+    Err(_) => return
+  }
+  let at = clock_now_ms(w)
+  let jobs : Array[(String, Int)] = []
+  let keys : Array[String] = []
+  let places : Array[(String, String)] = []
+  let home = env_get(w, "HOME").unwrap_or("")
+  match sql_db::Db::attach(data + "/stillfail.db") {
+    Ok(db) => {
+      match db.all("SELECT session_key, pgid FROM jobs WHERE state = 'running' AND pgid IS NOT NULL", []) {
+        Ok(rows) => { for r in rows { match sql_db::row_val(r, "session_key") { Str(s) => jobs.push((s, sql_db::row_int(r, "pgid"))); _ => () } } }
+        Err(_) => ()
+      }
+      match db.all("SELECT key, workspace FROM sessions WHERE archived_at IS NULL", []) {
+        Ok(rows) => {
+          for r in rows {
+            let key = match sql_db::row_val(r, "key") { Str(s) => s; _ => continue }
+            keys.push(key)
+            // (a chat's own directory, not where it works: a repository people also work in)
+            match sql_db::row_val(r, "workspace") { Str(ws) if ws != "" && ws != "/" && ws != home => places.push((ws, key)); _ => () }
+          }
+        }
+        Err(_) => ()
+      }
+      db.close()
+    }
+    Err(_) => ()
+  }
+  let runners = runners_seen(w, data, keys)
+  // (this process, and its launcher where its parent is one: a shell's or launchd's all under it is not the station's)
+  let station = [getpid()]
+  let ppid = station_sys::proc_ppid()
+  for p in table { if p.pid == ppid && ppid > 1 && program_of(p.command).starts_with("stillfail") { station.push(ppid) } }
+  let none : Map[Int, String] = Map::new()
+  let args = if places.length() == 0 { none } else {
+    match command(w, token, ["/bin/ps", "-axo", "pid=,args="], 5000) { Ok(t) => parse_ps_args(t); Err(_) => none }
+  }
+  let whose = whose_of(table, jobs, runners, station, places, args)
+  let own : Map[Int, Bool] = Map::new()
+  for r in runners { own.set(r.runner, true); own.set(r.pid, true) }
+  let mine : Array[WatchedProc] = []
+  let pids : Array[Int] = []
+  for p in table { if whose.contains(p.pid) { mine.push(p); pids.push(p.pid) } }
+  let used : Array[Option[ProcUse]] = []
+  match base_codec::json_parse(station_sys::process_usage_json(pids)) {
+    Ok(Arr(xs)) => { for x in xs { used.push(proc_use_of(x)) } }
+    _ => ()
+  }
+  watch.look(at, table, whose, own, mine, used, net_bytes())
+}

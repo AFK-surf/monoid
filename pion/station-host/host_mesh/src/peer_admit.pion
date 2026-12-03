@@ -1,0 +1,52 @@
+import "base_codec"
+import "station_cloud"
+import "station_common"
+
+// Who a request between stations may go to and be answered by: a station of the workspace the request is made in
+// (`eligible`, as the control plane lists it, while its lock allows), and for `ways.*` alone a rig of it
+// (ways_relays.pion `rig_peer`).
+
+fn eligible(store : station_cloud::CloudStore,ws : String,id : String,secs : Int64) -> Option[base_codec::Json] {
+  if !store.peers_current || store.removed() { return None }
+  for m in store.full_memberships(secs.to_double()) {
+    if m.workspace!=ws || waiting_for_lock(store,ws,secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) { continue }
+    for peer in m.peers {
+      if station_common::json_str_field(peer,"id")==Some(id) { return Some(peer) }
+    }
+  }
+  None
+}
+
+// The workspace a request to `id` is made in: the one named, else the first this station shares with it.
+fn shared_workspace(store : station_cloud::CloudStore,wanted : Option[String],id : String,secs : Int64) -> Option[String] {
+  match wanted { Some(ws) if ws!="" => return Some(ws); _ => () }
+  match store.home() { Some(h) if eligible(store,h,id,secs).is_some() => return Some(h); _ => () }
+  for m in store.full_memberships(secs.to_double()) { if eligible(store,m.workspace,id,secs).is_some() { return Some(m.workspace) } }
+  None
+}
+
+/// Whether `q`'s station may still answer it: as it was admitted when asked, a rig only where it was let ask one.
+fn exchange_admitted(store : station_cloud::CloudStore, self_id : String, q : Exchange, secs : Int64) -> Bool {
+  peer_exchange_eligible(store, self_id, q.workspace, q.peer, secs, q.allow_lock_off).is_some() || (q.allow_rig && rig_peer(store, q.workspace, q.peer, secs).is_some())
+}
+
+/// The rigs of `ws` this station sends work to (cloud/state.ts `rigs`): none where it is a rig itself, and none in a
+/// workspace under a lock, where only those their person signed for are, which this host does not check yet.
+fn rigs_of(store : station_cloud::CloudStore, ws : String, secs : Int64) -> Array[String] {
+  let self_id = match store.state { Some(s) => s.station; None => return [] }
+  for m in store.memberships(secs.to_double()) {
+    if m.workspace != ws { continue }
+    // (as a station of it is not asked while its lock waits to be checked or is named but not here: `eligible`)
+    if m.rig.is_some() || waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) || store.locked(secs.to_double(), ws=if m.home { None } else { Some(ws) }).is_some() { return [] }
+    let out : Array[String] = []
+    match m.rigs { Some(rs) => { for r in rs { if r.id != "" && r.id != self_id { out.push(r.id) } } }; None => () }
+    return out
+  }
+  []
+}
+
+/// A rig of `ws` asked as a station is (peer.ts: `rigOf`), for what it answers a station alone (`ways.*`).
+fn rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Option[base_codec::Json] {
+  if !store.peers_current || store.removed() || !rigs_of(store, ws, secs).contains(id) { return None }
+  Some(base_codec::json_obj([("id", base_codec::json_str(id))]))
+}

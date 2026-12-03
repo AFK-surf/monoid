@@ -56,6 +56,9 @@ struct TakenDraft {
   quotes : Array[ComposerQuote]
   files : Array[ComposerFile]
   id : String
+  /// Taken with words of its own (#10051: a message said before, sent again from the composer's history), the draft's
+  /// own words left where they were: put back, only its quotes and files come back.
+  kept : Bool
 }
 
 struct ComposerState {
@@ -69,6 +72,9 @@ struct ComposerState {
   mut version : Int
   mut taken : Option[TakenDraft]
   mut id : String
+  /// What was said before in the chat, changed in the composer's history and not sent yet, by the message it was
+  /// changed from (`s:<seq>`, `o:<outbox id>`; `composer_recall.pion`): kept with the draft on the device.
+  mut recall : Array[(String, String)]
 }
 
 let COMPOSER_MAX_STATES : Int = 64
@@ -369,6 +375,7 @@ fn empty_composer_state() -> ComposerState {
     version: 0,
     taken: None,
     id: "",
+    recall: [],
   }
 }
 
@@ -593,6 +600,7 @@ fn ComposerManager::state_from_draft(self : ComposerManager, kept : base_codec::
     }
     _ => ()
   }
+  s.recall = recall_of(base_codec::json_get(kept, "recallEdits"))
   s
 }
 
@@ -653,6 +661,7 @@ fn ComposerManager::draft_json(self : ComposerManager, s : ComposerState) -> bas
   if links_j.length() > 0 { out.push(("links", base_codec::json_arr(links_j))) }
   if paths_j.length() > 0 { out.push(("paths", base_codec::json_arr(paths_j))) }
   if s.id.length() > 0 { out.push(("id", base_codec::json_str(s.id))) }
+  if s.recall.length() > 0 { out.push(("recallEdits", recall_json(s.recall))) }
   base_codec::json_obj(out)
 }
 
@@ -692,7 +701,8 @@ fn ComposerManager::save(self : ComposerManager, key : String, s : ComposerState
   match self.resolve_at(key) {
     None => ()
     Some((st, ch)) => {
-      let blank = trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && s.files.length() == 0
+      // (kept while a message of the history is changed and not sent, its words empty or not)
+      let blank = trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && s.files.length() == 0 && s.recall.length() == 0
       if blank {
         let _ = store::delete_draft(self.db, st, ch)
       } else {
@@ -778,7 +788,7 @@ pub fn ComposerManager::read_draft(self : ComposerManager, station : String, cha
   let s = self.state_for(key)
   let _ = self.ensure_id(s)
   let d = self.draft_json(s)
-  if trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && s.files.length() == 0 {
+  if trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && s.files.length() == 0 && s.recall.length() == 0 {
     return base_codec::json_obj([
       ("text", base_codec::json_str("")),
       ("quotes", base_codec::json_arr([])),
@@ -809,6 +819,11 @@ pub fn ComposerManager::put_draft(
   let _ = self.ensure_id(s)
   s.rev = was.rev + 1
   s.version = was.version
+  // (what the history has changed is the page's, not the draft API's: kept as it was where it says none)
+  match base_codec::json_get(value, "recallEdits") {
+    Some(base_codec::Json::Obj(_)) => ()
+    _ => { s.recall = was.recall }
+  }
   self.states.set(key, s)
   let _ = self.changed(key, s, count=true)
   base_codec::json_obj([("id", base_codec::json_str(s.id))])
@@ -1004,11 +1019,11 @@ pub fn ComposerManager::add(
   files_json : Array[base_codec::Json],
   bytes : Option[Bytes] = None,
   wait : Bool = false,
-  sources : Array[(String, Bytes)] = [],
+  sources : Array[(String, Bytes, String)] = [],
   lang : String = "zh",
 ) -> Result[Int, String] {
   let _ = station
-  let handed : Array[(String, Bytes)] = []
+  let handed : Array[(String, Bytes, String)] = []
   let fresh = is_fresh_key(key)
   let staged : Array[(ComposerFile, Option[String])] = []
   let mut temp_seq = self.seq
@@ -1116,7 +1131,12 @@ pub fn ComposerManager::add(
       match bytes {
         Some(b) => {
           let own = b.slice(start, start + len)
-          handed.push((fid, own))
+          // (its type as the host said it, `blob.type`: what it is kept as on the device, `#keepWhole`)
+          let type_ = match base_codec::json_get(fj, "blob") {
+            Some(bj) => match cm_opt_str(bj, "type") { Some(t) => t; None => "" }
+            None => ""
+          }
+          handed.push((fid, own, type_))
           if shown.0.is_none() || shown.1.is_none() {
             match composer_shown_size(fj, own) {
               Some((w, h)) => shown = (Some(w), Some(h))
@@ -1269,6 +1289,7 @@ pub fn ComposerManager::take(
   station : Option[String] = None,
   lang : String = "zh",
   station_down : Bool = false,
+  words : Option[String] = None,
 ) -> base_codec::Json {
   let s = self.state_for(key)
   let taken_files : Array[ComposerFile] = []
@@ -1295,16 +1316,20 @@ pub fn ComposerManager::take(
       taken_files.push(f)
     }
   }
+  // (`words`: a message of the history sent as shown, the draft's own words staying as they are)
   let taken = TakenDraft::{
-    text: s.text,
+    text: match words { Some(w) => w; None => s.text },
     quotes: s.quotes,
     files: taken_files,
     id: self.ensure_id(s),
+    kept: words.is_some(),
   }
   s.taken = Some(taken)
   s.id = ""
-  s.text = ""
-  s.rev += 1
+  if words.is_none() {
+    s.text = ""
+    s.rev += 1
+  }
   s.quotes = []
   s.files = []
   s.error = None
@@ -1382,6 +1407,10 @@ pub fn ComposerManager::restore(
     None => return base_codec::json_obj([("version", base_codec::json_int(s.version)), ("back", base_codec::json_bool(false))])
     Some(t) => t
   }
+  // (taken with words of its own: its quotes and files back after what is there now, the words as they are now)
+  if back.kept {
+    return self.restore_kept(key, s, back, err)
+  }
   if unless_written && (trim_ws_cm(s.text).length() > 0 || s.files.length() > 0 || s.quotes.length() > 0) {
     s.taken = None
     return base_codec::json_obj([("version", base_codec::json_int(s.version)), ("back", base_codec::json_bool(false))])
@@ -1419,6 +1448,7 @@ pub fn ComposerManager::carry(self : ComposerManager, from : String, to : String
     version: was.version,
     taken: next_taken,
     id: s.id,
+    recall: s.recall,
   }
   let next_from = ComposerState::{
     text: "",
@@ -1431,6 +1461,7 @@ pub fn ComposerManager::carry(self : ComposerManager, from : String, to : String
     version: s.version,
     taken: None,
     id: "",
+    recall: [],
   }
   self.states.set(to, next_to)
   self.states.set(from, next_from)

@@ -131,6 +131,9 @@ export type GrantsDeps = {
   cut?: (workspace: string, device: string, station: string | null, session: string | null) => void;
   /// Anything a station shows of this rig in `workspace` changed (grants, settings, devices).
   changed: (workspace: string) => void;
+  /// Optional workspace-lock check for promoting an unverified dual-signature outer `rig.added` proof once the
+  /// workspace lock is ready: `null` = lock still pending/waiting, `true` = valid, `false` = invalid/refused.
+  verifyAdd?: (workspace: string, signed: Signed<AddBody>) => boolean | null;
   /// The process before this one still runs (a launcher's handover) and may change the record yet: what is read now is
   /// only held, not acted on (no grant ends, nothing is written), until `reload` reads it again once that one is gone.
   held?: boolean;
@@ -139,12 +142,20 @@ export type GrantsDeps = {
 
 export class Refusal extends Error {}
 
+/// Explicit refusal returned by an unpinned rig on bootstrap when a pin-less `rig.added` is not signed by the
+/// owner's personal lock (proves the peer is upgraded and genuinely needs a fresh owner `pin` rather than being an
+/// old pre-fix rig during rolling upgrade or a transient handover refusal).
+export const RIG_ADD_NEEDS_PIN = "this rig has not pinned the workspace lock yet: its owner's personal lock signature (pin) is required";
+
 export class RigGrants {
   readonly #d: GrantsDeps;
   readonly #fibers: Fibers;
   #kept: Kept = emptyKept();
   #armed: (() => void) | null = null;
   readonly #file: PrivateFile;
+  /// Ephemeral dual-signature outer `rig.added` proofs held in memory until `verifyAdd` confirms them against the
+  /// workspace lock (never persisted or exposed by `proof()` unverified).
+  readonly #pendingAdds = new Map<string, Signed<AddBody>>();
   /// Read while the process before this one may still change the record (`GrantsDeps.held`), until `reload`.
   #held: boolean;
   #closed = false;
@@ -458,28 +469,94 @@ export class RigGrants {
     return null;
   }
 
+  /// Unified authorization gate for storing an outer `rig.added` proof (`adds[workspace]`):
+  /// only persists `s` when authorized by `self.person` (`personVerified`) OR by `verifyAdd` (`addRefusal` against the
+  /// ready workspace lock). When the workspace lock is not ready yet (`verifyAdd === null`), holds `s` ephemerally in
+  /// `#pendingAdds` (never persisted/exposed unverified) until `promotePendingAdd` verifies it. When the ready
+  /// workspace lock rejects `s` (`verifyAdd === false`), never overwrites any existing proof and throws if `rejectInvalid`.
+  #storeAdd(workspace: string, s: Signed<AddBody>, personVerified: boolean, requirePersonTrust: boolean, rejectInvalid: boolean): void {
+    if (personVerified) {
+      this.#pendingAdds.delete(workspace);
+      this.#kept.adds[workspace] = s;
+      this.#save();
+      return;
+    }
+    if (this.#d.verifyAdd === undefined) {
+      if (!requirePersonTrust) {
+        this.#pendingAdds.delete(workspace);
+        this.#kept.adds[workspace] = s;
+        this.#save();
+      }
+      return;
+    }
+    const verdict = this.#d.verifyAdd(workspace, s);
+    if (verdict === true) {
+      this.#pendingAdds.delete(workspace);
+      this.#kept.adds[workspace] = s;
+      this.#save();
+    } else if (verdict === false) {
+      if (rejectInvalid) throw new Refusal("signed by a key the workspace's lock does not know as that member's own");
+    } else {
+      this.#pendingAdds.set(workspace, s);
+    }
+  }
+
   /// What the person signed taking this rig into `workspace` in security mode (`AddBody`).
-  added(workspace: string, signed: unknown, pin?: unknown, chain?: unknown): { lock: string | null } {
+  /// Every persisted proof must pass either owner personal-lock verification or workspace-lock `verifyAdd`.
+  added(workspace: string, signed: unknown, pin?: unknown, chain?: unknown, requirePersonTrust = false): { lock: string | null } {
     const self = this.#selfFor(workspace);
     if (!wellFormed("add", signed)) throw new Refusal("not a rig's add");
     const s = signed as Signed<AddBody>;
     if (s.body.rig !== self.id || s.body.ws !== self.workspace || s.body.sub !== self.owner) throw new Refusal("signed for another rig, workspace or person");
     if (!signatureHolds("add", s)) throw new Refusal("the signature does not hold");
-    this.#kept.adds[workspace] = s;
-    this.#save();
     const given = pin !== undefined && pin !== null;
-    const candidate = (given ? pin : signed) as Signed<AddBody> | null;
-    if (typeof candidate?.body?.lock !== "string") {
-      if (given) throw new Refusal("the pin names no lock");
-      return { lock: null };
+    if (given) {
+      if (!wellFormed("add", pin) || typeof (pin as Signed<AddBody>).body.lock !== "string") throw new Refusal("the pin names no lock");
+      const p = pin as Signed<AddBody>;
+      if (s.body.lock !== undefined && p.body.lock !== s.body.lock) throw new Refusal("the pin names another lock");
+      if (chain !== undefined && chain !== null) this.takeChain(workspace, chain);
+      const checked = this.#checked<AddBody>(workspace, "add", p);
+      let outerPersonVerified = false;
+      try {
+        this.#checked<AddBody>(workspace, "add", s);
+        outerPersonVerified = true;
+      } catch {
+        outerPersonVerified = false;
+      }
+      this.#storeAdd(workspace, s, outerPersonVerified, requirePersonTrust, false);
+      return { lock: checked.body.lock ?? null };
     }
+    let lock: string | null = null;
+    let personVerified = false;
+    let chainOk = true;
+    let personError: unknown = null;
     try {
       if (chain !== undefined && chain !== null) this.takeChain(workspace, chain);
-      return { lock: this.#checked<AddBody>(workspace, "add", candidate).body.lock ?? null };
     } catch (error) {
-      if (given) throw error;
-      return { lock: null };
+      chainOk = false;
+      personError = error;
     }
+    if (chainOk) {
+      try {
+        const checked = this.#checked<AddBody>(workspace, "add", s);
+        personVerified = true;
+        lock = typeof checked.body.lock === "string" ? checked.body.lock : null;
+      } catch (error) {
+        personError = error;
+      }
+    }
+    if (!personVerified && requirePersonTrust) {
+      // Only return `RIG_ADD_NEEDS_PIN` when `takeChain` did not fail (no wrong-log mismatch) AND either the rig
+      // already has `self.person`'s chain and the signing key is not on it, or no chain was brought for a brand-new
+      // unpinned rig (a workspace-lock-signed legacy add where `chainForRigAdd` found no personal log).
+      const hasKeptChain = (this.#kept.chains[self.person]?.length ?? 0) > 0;
+      const keyNotOnLock = personError instanceof Refusal && personError.message.includes("not on this rig's person's own lock");
+      const missingChain = (chain === undefined || chain === null) && !hasKeptChain;
+      if (chainOk && ((hasKeptChain && keyNotOnLock) || missingChain)) throw new Refusal(RIG_ADD_NEEDS_PIN);
+      throw personError ?? new Refusal("signed by a key not on this rig's person's own lock");
+    }
+    this.#storeAdd(workspace, s, personVerified, requirePersonTrust, true);
+    return { lock };
   }
 
   /// Its person's word that this machine is to be a whole station again in `workspace` (`FullBody`).
@@ -528,6 +605,7 @@ export class RigGrants {
     if (ws in this.#kept.scopedGrants) { delete this.#kept.scopedGrants[ws]; changed = true; }
     if (ws in this.#kept.settings) { delete this.#kept.settings[ws]; changed = true; }
     if (ws in this.#kept.adds) { delete this.#kept.adds[ws]; changed = true; }
+    this.#pendingAdds.delete(ws);
     if (ws in this.#kept.devices) { delete this.#kept.devices[ws]; changed = true; }
     if (ws in this.#kept.deviceSettings) { delete this.#kept.deviceSettings[ws]; changed = true; }
     if (ws in this.#kept.wsPersons) { delete this.#kept.wsPersons[ws]; changed = true; }
@@ -537,7 +615,22 @@ export class RigGrants {
     }
   }
 
+  /// Promote a pending dual-signature outer `rig.added` proof once the workspace lock can verify it via `verifyAdd`.
+  /// Discards invalid/forged pending proofs without touching any existing stored proof.
+  promotePendingAdd(workspace: string): boolean {
+    const pending = this.#pendingAdds.get(workspace);
+    if (pending === undefined || this.#held) return false;
+    const verdict = this.#d.verifyAdd?.(workspace, pending) ?? null;
+    if (verdict === null) return false;
+    this.#pendingAdds.delete(workspace);
+    if (!verdict) return false;
+    this.#kept.adds[workspace] = pending;
+    this.#save();
+    return true;
+  }
+
   proof(workspace: string): Signed<AddBody> | null {
+    this.promotePendingAdd(workspace);
     return this.#kept.adds[workspace] ?? null;
   }
 

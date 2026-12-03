@@ -588,6 +588,43 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
     return Some(err_resp("room: " + what))
   }
 
+  // (what the account's database keeps of each chat and its forgetting on a real database: `store`'s `cache_usage.pion`)
+  if op == "l5real.cache" {
+    let rt = effect::Runtime::new()
+    let sh = make_real_sqlite_shell(rt, world)
+    let db = match sql::Sql::open(sh, "real") {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
+    }
+    if j_s(args, "what") == "usage" {
+      let out : Array[base_codec::Json] = []
+      for c in store::cache_usage(db) {
+        let sessions : Array[base_codec::Json] = []
+        for x in c.sessions {
+          sessions.push(base_codec::json_str(x))
+        }
+        out.push(base_codec::json_obj([
+          ("station", base_codec::json_str(c.station)),
+          ("thread", base_codec::json_int64(c.thread)),
+          ("view", match c.view { Some(v) => v; None => base_codec::Json::Null }),
+          ("sessions", base_codec::json_arr(sessions)),
+          ("bytes", base_codec::json_int64(c.bytes)),
+        ]))
+      }
+      return Some(ok_resp(base_codec::json_arr(out)))
+    }
+    return match store::forget_chat_kept(db, j_s(args, "station"), j_i(args, "thread").to_int64()) {
+      Ok(sessions) => {
+        let out : Array[base_codec::Json] = []
+        for x in sessions {
+          out.push(base_codec::json_str(x))
+        }
+        Some(ok_resp(base_codec::json_arr(out)))
+      }
+      Err(e) => Some(err_resp(e))
+    }
+  }
+
   // (what a station's history has yet to bring on a real database: `store`'s `history_reads.pion`)
   if op == "l5real.history" {
     let rt = effect::Runtime::new()

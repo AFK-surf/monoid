@@ -599,6 +599,27 @@ pub fn MeshStationTransport::live_link_identity(self : MeshStationTransport) -> 
   }
 }
 
+/// The UI came back or the network changed (`client.wake`): the station's mesh told (`Mesh::wake`; `checks`, back from a
+/// short while away: its links asked before any is raced). Whether a mesh was there to tell.
+pub fn MeshStationTransport::wake(
+  self : MeshStationTransport,
+  network : Bool,
+  retry : Bool,
+  away_ms : Int64,
+  checks : Bool,
+) -> Bool {
+  if self.closed {
+    return false
+  }
+  match self.mesh_inst {
+    Some(m) => {
+      m.wake(network=network, retry=retry, away_ms=away_ms, checks=checks)
+      true
+    }
+    None => false
+  }
+}
+
 /// How the current serving link reaches the station (`mesh.ts` `way` of the current link): its path and relay's host;
 /// none with no link usable.
 pub fn MeshStationTransport::way(self : MeshStationTransport) -> Option[(Option[String], Option[String])] {

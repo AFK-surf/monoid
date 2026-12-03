@@ -1136,6 +1136,8 @@ test "R3 P1-1: xshare_state_reaches 3 positive + 3 negative cases and pool keeps
     stillfail_relays: [],
     memberships: [],
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
   let has_xshare = Some(fn(p : String) -> Bool { xshare_state_has_peer(state, p) })
   rsec_assert(should_keep_pooled_peer(roster, "st-host-1", outside_has_peer=has_xshare), "keep xshare host conn")
@@ -2665,6 +2667,119 @@ test "R10 RED: generic ask_peer_rpc settles legacy {ok:{...}} and {ok:true} via 
     }
     None => rsec_assert(false, "R10-3: strict rig_outbox {ok:true} must settle")
   }
+}
+
+test "rig_outbox treats transient waiting/startup refusals as TransientError and permanent refusals as PermanentReject" {
+  let transient_msgs = [
+    station_mesh::NOT_GIVEN,
+    "workspace peer roster is not current; waiting for the control plane",
+    "station is starting",
+  ]
+  for i in 0..<transient_msgs.length() {
+    let msg = transient_msgs[i]
+    rsec_assert(is_transient_rig_refusal(msg), "transient refusal recognized: " + msg)
+    match peer_outcome_to_rig_outbox_result("added", PeerAskOutcome::Refused(msg)) {
+      RigOutboxSendResult::TransientError(_) => ()
+      _ => rsec_assert(false, "transient refusal must map to TransientError: " + msg)
+    }
+  }
+  let permanent_msg = "signed by a key that is not on this rig's person's own lock"
+  rsec_assert(!is_transient_rig_refusal(permanent_msg), "cryptographic refusal is not transient")
+  match peer_outcome_to_rig_outbox_result("added", PeerAskOutcome::Refused(permanent_msg)) {
+    RigOutboxSendResult::PermanentReject(_) => ()
+    _ => rsec_assert(false, "permanent refusal must map to PermanentReject")
+  }
+}
+
+test "build_cloud_roster populates rig_pinning_peers only for unpinned/pending joined rigs, never for left_out=home" {
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let now_s = 1700000100.0
+  let self_id = rsec_hex_repeat("51", 32)
+  let g1_id = rsec_hex_repeat("61", 32)
+  let unlocked_peer_id = rsec_hex_repeat("62", 32)
+  let lin_key = rsec_make_key(71)
+  let lin_base = rsec_make_key(72)
+  let alex_key = rsec_make_key(73)
+  let alex_base = rsec_make_key(74)
+  let ws_home = "ws-home-locked"
+  let ws_unpinned = "ws-rig-unpinned"
+  let ws_unlocked = "ws-rig-unlocked"
+
+  let mem_fs = MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/rig-pin-test"
+  let state = rsec_make_cloud_state(
+    self_id,
+    ws_home,
+    [rsec_peer_json(self_id, "box")],
+    [],
+    joined=[
+      station_cloud::Joined::{
+        workspace: ws_unpinned,
+        workspace_name: "Team",
+        workspace_emoji: None,
+        workspace_icon: None,
+        name: "rig-a",
+        peers: [rsec_peer_json(g1_id, "peer-a"), rsec_peer_json(self_id, "self")],
+        revocations: [],
+        locked: true,
+        rigs: None,
+        ways: None,
+        rig: Some(station_cloud::RigSelf::{
+          owner: "u-alex",
+          owner_email: "alex@example.com",
+          owner_name: "Alex",
+          person: rsec_hex_repeat("88", 32),
+        }),
+      },
+      station_cloud::Joined::{
+        workspace: ws_unlocked,
+        workspace_name: "Unlocked",
+        workspace_emoji: None,
+        workspace_icon: None,
+        name: "us-u",
+        peers: [rsec_peer_json(unlocked_peer_id, "u1")],
+        revocations: [],
+        locked: false,
+        rigs: None,
+        ways: None,
+        rig: Some(station_cloud::RigSelf::{
+          owner: "u-alex",
+          owner_email: "alex@example.com",
+          owner_name: "Alex",
+          person: rsec_hex_repeat("88", 32),
+        }),
+      },
+    ],
+  )
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  cloud.state = Some(state)
+  let gen = rsec_make_genesis_entry(
+    ws_home,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "box")],
+    lc,
+  )
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "home lock pinned")
+  rsec_assert(cloud.left_out(ws_unpinned, now_s) == Some("unpinned"), "ws_unpinned is unpinned")
+  rsec_assert(cloud.left_out(ws_unlocked, now_s) == Some("home"), "ws_unlocked is left_out=home")
+
+  let roster = build_cloud_roster(cloud, now_s, true)
+  rsec_assert(roster.rig_in(ws_unpinned), "rig_in true for unpinned joined rig")
+  rsec_assert(!roster.rig_in(ws_unlocked), "rig_in false for left_out=home")
+  match roster.rig_pinning_peers.get(ws_unpinned) {
+    Some(ps) => rsec_assert(ps.length() == 1 && ps[0] == g1_id, "rig_pinning_peers excludes self and lists g1")
+    None => rsec_assert(false, "expected rig_pinning_peers for ws_unpinned")
+  }
+  rsec_assert(roster.rig_pinning_peers.get(ws_unlocked) is None, "left_out=home must not be in rig_pinning_peers")
 }
 
 // Test-only wrapper moved out of `daemon_core_ctx.pion`.

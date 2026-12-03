@@ -523,3 +523,135 @@ int32_t sfc_file_fnv64(const char *path, uint64_t *out_hash) {
     memcpy(out_hash, le, sizeof(le));
     return 0;
 }
+
+int32_t sfc_lstat(const char *path, double *out) {
+#ifdef _WIN32
+    (void)path;
+    (void)out;
+    return -2;
+#else
+    if (path == NULL || out == NULL) return 0;
+    struct stat st;
+    if (lstat(path, &st) != 0) return 0;
+#ifdef __APPLE__
+    int64_t m_sec = (int64_t)st.st_mtimespec.tv_sec;
+    long m_nsec = st.st_mtimespec.tv_nsec;
+#else
+    int64_t m_sec = (int64_t)st.st_mtim.tv_sec;
+    long m_nsec = st.st_mtim.tv_nsec;
+#endif
+    out[0] = (double)st.st_size;
+    out[1] = (double)(uint32_t)st.st_mode;
+    out[2] = (double)m_sec * 1e3 + (double)m_nsec / 1e6;
+    if (S_ISLNK(st.st_mode)) return 3;
+    if (S_ISREG(st.st_mode)) return 1;
+    if (S_ISDIR(st.st_mode)) return 2;
+    return 4;
+#endif
+}
+
+void sfc_free(void *p) {
+    free(p);
+}
+
+#ifndef _WIN32
+// Whether `s` (`n` bytes) is UTF-8 as Rust's `str::from_utf8` takes it.
+static int sfc_utf8(const uint8_t *s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        uint8_t c = s[i];
+        if (c < 0x80) {
+            i++;
+            continue;
+        }
+        size_t len;
+        uint8_t lo = 0x80, hi = 0xBF;
+        if (c >= 0xC2 && c <= 0xDF) {
+            len = 2;
+        } else if (c >= 0xE0 && c <= 0xEF) {
+            len = 3;
+            if (c == 0xE0) lo = 0xA0;
+            if (c == 0xED) hi = 0x9F;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            len = 4;
+            if (c == 0xF0) lo = 0x90;
+            if (c == 0xF4) hi = 0x8F;
+        } else {
+            return 0;
+        }
+        if (i + len > n) return 0;
+        if (s[i + 1] < lo || s[i + 1] > hi) return 0;
+        for (size_t k = 2; k < len; k++) {
+            if ((s[i + k] & 0xC0) != 0x80) return 0;
+        }
+        i += len;
+    }
+    return 1;
+}
+#endif
+
+uint8_t *sfc_listing(const char *path, int64_t *out_len) {
+    if (out_len == NULL) return NULL;
+    *out_len = -2;
+#ifdef _WIN32
+    (void)path;
+    return NULL;
+#else
+    *out_len = -1;
+    if (path == NULL) return NULL;
+    DIR *d = opendir(path);
+    if (d == NULL) return NULL;
+    size_t cap = 4096, len = 0;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    if (buf == NULL) abort();
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(d);
+        if (e == NULL) {
+            if (errno != 0) {
+                free(buf);
+                closedir(d);
+                return NULL;
+            }
+            break;
+        }
+        const char *name = e->d_name;
+        if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) continue;
+        size_t nlen = strlen(name);
+        if (!sfc_utf8((const uint8_t *)name, nlen)) {
+            free(buf);
+            closedir(d);
+            *out_len = -2;
+            return NULL;
+        }
+        char kind = 'o';
+#ifdef DT_UNKNOWN
+        if (e->d_type == DT_LNK) kind = 'l';
+        else if (e->d_type == DT_DIR) kind = 'd';
+        else if (e->d_type == DT_REG) kind = 'f';
+        else if (e->d_type == DT_UNKNOWN)
+#endif
+        {
+            struct stat st;
+            if (fstatat(dirfd(d), name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+                if (S_ISLNK(st.st_mode)) kind = 'l';
+                else if (S_ISDIR(st.st_mode)) kind = 'd';
+                else if (S_ISREG(st.st_mode)) kind = 'f';
+            }
+        }
+        while (len + nlen + 2 > cap) {
+            cap *= 2;
+            uint8_t *next = (uint8_t *)realloc(buf, cap);
+            if (next == NULL) abort();
+            buf = next;
+        }
+        buf[len++] = (uint8_t)kind;
+        memcpy(buf + len, name, nlen);
+        len += nlen;
+        buf[len++] = 0;
+    }
+    closedir(d);
+    *out_len = (int64_t)len;
+    return buf;
+#endif
+}

@@ -205,7 +205,7 @@ fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : 
     lock_sync: LockSyncState::new(),
     ways: station_mesh::WaysStore::new("", []),
     ways_sync: WaysSyncState::new(),
-    tools: PresenceTools::new(""),
+    tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
   }
 }
 

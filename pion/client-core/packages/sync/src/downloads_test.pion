@@ -423,6 +423,25 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
     }
     return kj_rows(rows)
   }
+  if q == KEPT_NOT_CHATS || q == KEPT_CHAT_BETWEEN {
+    let rows : Array[Array[base_codec::Json]] = []
+    let ids = self.kept.keys()
+    for i in 0..<ids.length() {
+      let kind = match self.kept.get(ids[i]) {
+        Some(r) => if r.length() > 0 { sql::col_text(r, 0) } else { "" }
+        None => ""
+      }
+      let take = if q == KEPT_NOT_CHATS {
+        kind != "chat" && kind != "outbox"
+      } else {
+        ids[i] > p_str(p, 0) && ids[i] < p_str(p, 1) && kind == "chat"
+      }
+      if take {
+        rows.push([base_codec::json_str(ids[i])])
+      }
+    }
+    return kj_rows(rows)
+  }
   self.unknown.push(q)
   shell::AskResult::Err(shell::ShellError::{ message: "unknown statement: " + q })
 }

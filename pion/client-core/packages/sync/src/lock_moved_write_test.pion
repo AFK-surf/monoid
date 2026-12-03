@@ -38,13 +38,17 @@ fn mw_view(stations : Array[String]) -> String {
 
 /// Alice's core holding a moved lock whose root log is her own lock pinned here (this device's key the host's), its
 /// state in force said and naming `named`, the view listing `listed`.
-fn mw_world(name : String, named : Array[String], listed : Array[String], web : Option[String] = None, own : Option[form::Json] = None, bob_web : Option[String] = None) -> MwWorld {
+fn mw_world(name : String, named : Array[String], listed : Array[String], web : Option[String] = None, own : Option[form::Json] = None, bob_web : Option[String] = None, carried : Option[form::Json] = None) -> MwWorld {
   let rt = effect::Runtime::new()
   let k = lw_keys()
   let fx00 = mv_fixture(k, named)
   // (a chain whose genesis also names a web page of bob's, carried as it moved, where one is asked for)
-  let fx0 = match bob_web {
-    Some(id) => {
+  let added = match (bob_web, carried) {
+    (Some(id), _) => Some(form::Json::Obj([("id", lw_s(id)), ("sub", lw_s("u-bob")), ("kind", lw_s("web")), ("label", lw_s("Bob Web")), ("exp", form::Json::Num(2000000.0))]))
+    (None, c) => c
+  }
+  let fx0 = match added {
+    Some(dev) => {
       let g = match mv_genesis(k, named) {
         form::Json::Obj(fs) => {
           let out : Array[(String, form::Json)] = []
@@ -55,7 +59,7 @@ fn mw_world(name : String, named : Array[String], listed : Array[String], web : 
               for j in 0..<b.length() {
                 if b[j].0 == "devices" {
                   let ds = match b[j].1 { form::Json::Arr(xs) => xs.copy(); _ => [] }
-                  ds.push(form::Json::Obj([("id", lw_s(id)), ("sub", lw_s("u-bob")), ("kind", lw_s("web")), ("label", lw_s("Bob Web")), ("exp", form::Json::Num(2000000.0))]))
+                  ds.push(dev)
                   nb.push(("devices", form::Json::Arr(ds)))
                 } else {
                   nb.push(b[j])
@@ -228,13 +232,17 @@ test "moved write: a station out is said in the person's log, the chain held nev
   mw_must(w.force().stations.get(mv_st2()).is_none(), "out of the state in force")
   mw_must(w.core.lock_kept_entries().length() == chain_before, "the moved chain untouched")
   mw_must(w.bodies().contains("\"kind\":\"station.remove\"") && w.bodies().contains("\"cancels\""), "a removal with what it takes back")
-  // a member out waits for the vaults keyed anew: nothing said, nothing asked
+  // a member out: the vaults read first (none held here), then said in the person's log
   let asked = w.cloud.asked.length()
-  w.core.roster_moved_k(LW_WS, RosterAct::MemberOut("u-alice"), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  out[0] = None
+  w.core.roster_moved_k(LW_WS, RosterAct::MemberOut("u-bob"), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     out[0] = Some(match r { Ok(v) => Ok(v); Err(e) => Err(e.code) })
   })
-  mw_must(match out[0] { Some(Err(c)) => c == "unknown_call"; _ => false }, "a member out waits")
-  mw_must(w.cloud.asked.length() == asked, "nothing asked")
+  let _ = w.rt.run_ready()
+  mw_must(w.cloud.asked.length() == asked + 1, "said: " + (match out[0] { Some(Err(c)) => c; _ => "" }))
+  w.cloud.reply(200, base_codec::json_obj([]))
+  mw_must(match out[0] { Some(Ok(_)) => true; _ => false }, "a member out said")
+  mw_must(w.force().members.get("u-bob").is_none(), "out of the state in force")
 }
 
 test "moved write: switching to monoid says the origins anew from a legacy one; one already on monoid says nothing" {
@@ -294,9 +302,9 @@ test "moved write: a web page of the person's renewed and taken off on their own
   // taken off already: a retry answers done, nothing asked
   let _ = w.call(3, "lock.removeDevice", "\"device\":\"" + web_id + "\"")
   mw_must(lw_ok(w.frame(3)) && w.cloud.asked.length() == 2, "done already")
-  // this person's own app device: waits for the vaults keyed anew
-  let _ = w.call(4, "lock.removeDevice", "\"device\":\"" + lw_pub_hex(lw_seed(3)) + "\"")
-  mw_must(lw_err(w.frame(4)) == "unknown_call" && w.cloud.asked.length() == 2, "an app device waits: " + lw_err(w.frame(4)))
+  // a device the state in force does not name: no such device, nothing said
+  let _ = w.call(4, "lock.removeDevice", "\"device\":\"" + lw_pub_hex(lw_seed(59)) + "\"")
+  mw_must(lw_err(w.frame(4)) == "invalid_params" && w.cloud.asked.length() == 2, "no such device: " + lw_err(w.frame(4)))
 }
 
 test "moved write: a station the state names that keeps none is protected again by the owner's press, brought the chain as it moved" {
@@ -370,4 +378,159 @@ test "moved write: plan refuses a change the rules would not make, as the TypeSc
     Ok(_) => panic("planned a removal that does nothing")
     Err(_) => ()
   }
+}
+
+test "moved write (6C): an app device of the person's the chain as it moved carries is taken off their own log by a key put on and off at once, the person asked once" {
+  let phone = lw_pub_hex(lw_seed(29))
+  let w = mw_world("mw-carried", [mv_st()], [mv_st()], carried=Some(form::Json::Obj([
+    ("id", lw_s(phone)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(lw_keys().a2_sign))),
+  ])))
+  mw_must(w.force().devices.get(phone).is_some(), "carried by the chain as it moved")
+  let asked = w.host.asked.length()
+  let _ = w.call(1, "lock.removeDevice", "\"device\":\"" + phone + "\"")
+  mw_must(w.host.asked.length() == asked + 1, "the person asked once: " + w.host.asked.length().to_string())
+  // (each entry committed to the cloud first, in turn: what lost its place or binds them, then the key put on, then off)
+  let mut n = 0
+  while w.cloud.waiting() > 0 && n < 8 {
+    w.cloud.reply(200, base_codec::json_obj([]))
+    let _ = w.rt.run_ready()
+    n += 1
+  }
+  let all : Array[String] = []
+  for a in w.cloud.asked {
+    all.push(a.3)
+  }
+  let mut put_at = -1
+  let mut off_at = -1
+  for x in 0..<all.length() {
+    if all[x].contains("\"kind\":\"device\"") && all[x].contains(phone) {
+      put_at = x
+    }
+    if all[x].contains("device.remove") {
+      off_at = x
+    }
+  }
+  mw_must(put_at >= 0 && off_at > put_at, "a key put on under its id, then taken off: " + all.join(" || "))
+  w.rt.advance(LOCK_ASKED_MS * 4)
+  let _ = w.rt.run_ready()
+  w.core.refresh_moved_effective(LW_WS)
+  mw_must(w.force().devices.get(phone).is_none(), "let in no more")
+  mw_must(lw_ok(w.frame(1)), "answered: " + lw_err(w.frame(1)))
+  mw_must(w.host.asked.length() == asked + 1, "nobody asked again")
+}
+
+/// A world whose moved chain carries alice's phone, an app device of hers: `(world, phone)`.
+fn mw_carried(name : String) -> (MwWorld, String) {
+  let phone = lw_pub_hex(lw_seed(29))
+  let w = mw_world(name, [mv_st()], [mv_st()], carried=Some(form::Json::Obj([
+    ("id", lw_s(phone)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(lw_keys().a2_sign))),
+  ])))
+  mw_must(w.force().devices.get(phone).is_some(), "carried by the chain as it moved")
+  (w, phone)
+}
+
+/// Whether the cloud was asked to put a key on under `phone`'s id or to take one off.
+fn mw_put_or_off(w : MwWorld, phone : String) -> Bool {
+  for a in w.cloud.asked {
+    if (a.3.contains("\"kind\":\"device\"") && a.3.contains(phone)) || a.3.contains("device.remove") {
+      return true
+    }
+  }
+  false
+}
+
+fn mw_answer_cloud(w : MwWorld) -> Unit {
+  let mut n = 0
+  while w.cloud.waiting() > 0 && n < 8 {
+    w.cloud.reply(200, base_codec::json_obj([]))
+    let _ = w.rt.run_ready()
+    n += 1
+  }
+}
+
+test "moved write (6C R4): a carried device's removal whose workspace was let go of while the person answered signs nothing, its seed let go of" {
+  let (w, phone) = mw_carried("mw-carried-unseal")
+  w.host.hold_unseal = true
+  let _ = w.call(1, "lock.removeDevice", "\"device\":\"" + phone + "\"")
+  mw_must(w.host.unseal_held.length() == 1, "the person being asked")
+  let _ = w.core.membership.bump_workspace_purge_gen(LW_WS)
+  w.host.unseal_held[0]()
+  let _ = w.rt.run_ready()
+  mw_answer_cloud(w)
+  mw_must(!mw_put_or_off(w, phone), "no key put on or taken off")
+  mw_must(w.host.seeds.length() == 0, "its seed let go of: " + w.host.seeds.length().to_string())
+  mw_must(lw_err(w.frame(1)).length() > 0, "the call fails")
+}
+
+/// `personal_remove_carried_k` asked directly, what its workspace stands on going at the `gone_at`th look: whether
+/// anything was put on or taken off, the seeds left in hand and the answer.
+fn mw_carried_gone_at(name : String, gone_at : Int) -> (Bool, Int, Bool) {
+  let (w, phone) = mw_carried(name)
+  let looks = [0]
+  let got : Array[Bool] = []
+  w.core.personal_remove_carried_k(w.core.personal_fence(), phone, "Alice Phone", "remove", fn() -> Bool {
+    looks[0] += 1
+    looks[0] < gone_at
+  }, fn(r : Result[Unit, protocol::CoreError]) -> Unit { got.push(r.is_ok()) })
+  let _ = w.rt.run_ready()
+  mw_answer_cloud(w)
+  w.rt.advance(LOCK_ASKED_MS * 4)
+  let _ = w.rt.run_ready()
+  mw_answer_cloud(w)
+  (mw_put_or_off(w, phone), w.host.seeds.length(), got == [true])
+}
+
+test "moved write (6C R4): a carried device's key is put on only while its workspace stands: as the person answered, after what lost its place, in the person's turn" {
+  for at in [1, 2, 3] {
+    let (signed, seeds, ok) = mw_carried_gone_at("mw-carried-at-" + at.to_string(), at)
+    mw_must(!signed && seeds == 0 && !ok, "gone at look " + at.to_string() + ": nothing signed, its seed let go of, failed")
+  }
+  let (signed, seeds, ok) = mw_carried_gone_at("mw-carried-stands", 100)
+  mw_must(signed && seeds == 0 && ok, "standing throughout: put on and taken off")
+}
+
+test "moved write (6C R5): a carried device's key the cloud limited is not sent again once its workspace went; nothing put on, its seed let go of" {
+  let (w, phone) = mw_carried("mw-carried-limited")
+  let gone = [false]
+  let got : Array[Bool] = []
+  w.core.personal_remove_carried_k(w.core.personal_fence(), phone, "Alice Phone", "remove", fn() -> Bool { !gone[0] }, fn(r : Result[Unit, protocol::CoreError]) -> Unit { got.push(r.is_ok()) })
+  let _ = w.rt.run_ready()
+  let puts = fn() -> Int {
+    let mut n = 0
+    for a in w.cloud.asked {
+      if a.3.contains("\"kind\":\"device\"") && a.3.contains(phone) {
+        n += 1
+      }
+    }
+    n
+  }
+  let mut n = 0
+  while w.cloud.waiting() > 0 && puts() == 0 && n < 8 {
+    w.cloud.reply(200, base_codec::json_obj([]))
+    let _ = w.rt.run_ready()
+    n += 1
+  }
+  mw_must(puts() == 1 && w.cloud.waiting() > 0, "the key put on asked of the cloud")
+  w.cloud.reply(429, base_codec::json_obj([("error", base_codec::json_str("rate_limited"))]))
+  // (the workspace it was asked from let go of before it is sent again)
+  gone[0] = true
+  w.rt.advance(CLOUD_WRITE_MS)
+  let _ = w.rt.run_ready()
+  mw_answer_cloud(w)
+  mw_must(puts() == 1, "not sent again: " + puts().to_string())
+  let mut offs = 0
+  for a in w.cloud.asked {
+    if a.3.contains("device.remove") {
+      offs += 1
+    }
+  }
+  mw_must(offs == 0, "nothing to take off")
+  let mut on = false
+  for e in w.core.personal_pinned() {
+    if form::json_stringify(e).contains(phone) {
+      on = true
+    }
+  }
+  mw_must(!on, "not on her log")
+  mw_must(w.host.seeds.length() == 0 && got == [false], "its seed let go of, the call failed")
 }

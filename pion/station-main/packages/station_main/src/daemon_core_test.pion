@@ -219,6 +219,8 @@ test "daemon_core: authenticate_peer_rpc and parse_and_authenticate_peer_line fa
       },
     ],
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
   let line = "{\"workspace\":\"ws-1\",\"request\":{\"method\":\"ping\"}}"
   let env = station_mesh::PeerRequestEnvelope::{
@@ -303,6 +305,8 @@ test "daemon_core: authorize_peer_http_conn enforces role toggle and fail-closed
       },
     ],
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
   match authorize_peer_http_conn(roster, "known-peer", false, role_name="rig") {
     Err((code, _)) => assert_true(code == 1, "disabled accept_peer_http closes with code 1")

@@ -635,7 +635,7 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
         store.removed() || (store.peers_current && peer_exchange_eligible(store, self.client.key.id, q.workspace, q.peer, secs, true).is_none())
       } else {
         let ws_gone = store.removed() || store.membership(q.workspace, secs.to_double()).is_none()
-        let peer_gone = store.peers_current && eligible(store, q.workspace, q.peer, secs).is_none()
+        let peer_gone = store.peers_current && eligible(store, q.workspace, q.peer, secs).is_none() && !(q.allow_rig && rig_peer(store, q.workspace, q.peer, secs).is_some())
         ws_gone || peer_gone
       }
     } else {

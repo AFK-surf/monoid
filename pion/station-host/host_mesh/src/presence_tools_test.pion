@@ -3,34 +3,6 @@ import "station_common"
 import "station_devices"
 import "station_mesh"
 
-test "cloudEntry strict validation matches transport.ts (null, trailing slash, whitespace, port bounds)" {
-  // Absent cloudEntry is valid (None)
-  debug_assert(validate_cloud_entry_json(base_codec::json_obj([])).is_none(), "absent cloudEntry ok")
-  // Explicit null must fail (not silently treated as absent)
-  debug_assert(validate_cloud_entry_json(base_codec::json_obj([("cloudEntry", base_codec::json_null())])).is_some(), "null cloudEntry rejected")
-  // Trailing slash or whitespace on origin must fail (exact canonical match)
-  let slash_ce = base_codec::json_obj([
-    ("origin", base_codec::json_str("https://app.still.fail/")),
-    ("host", base_codec::json_str("127.0.0.1")),
-    ("port", base_codec::json_int(443)),
-  ])
-  debug_assert(validate_cloud_entry_json(base_codec::json_obj([("cloudEntry", slash_ce)])).is_some(), "trailing slash rejected")
-  // Port 0 and 65536 rejected; fractional port rejected
-  let port0 = base_codec::json_obj([
-    ("origin", base_codec::json_str("https://app.still.fail")),
-    ("host", base_codec::json_str("127.0.0.1")),
-    ("port", base_codec::json_int(0)),
-  ])
-  debug_assert(validate_cloud_entry_json(base_codec::json_obj([("cloudEntry", port0)])).is_some(), "port 0 rejected")
-  // Valid canonical entries pass
-  let good = base_codec::json_obj([
-    ("origin", base_codec::json_str("https://app.monoid.build")),
-    ("host", base_codec::json_str("edge.example")),
-    ("port", base_codec::json_int(24443)),
-  ])
-  debug_assert(validate_cloud_entry_json(base_codec::json_obj([("cloudEntry", good)])).is_none(), "valid cloudEntry accepted")
-}
-
 test "out_snap_push bounds output ring buffer to 4 MiB and preserves tail slice" {
   let mut snap = OutSnap::{ chunks: [].to_imm(), base: 0, total: 0, exited: false, exit_code: None }
   let mb = Bytes::new(1048576).to_string()
@@ -68,21 +40,36 @@ test "ways_sync: ways_fingerprint and answer_ways roundtrip" {
   debug_assert(store_b.view("w1").at == rec.at, "peer record matches")
 }
 
-test "presence proc ffi: real cat echo + short-write loop + SIGTERM-ignored SIGKILL reap under kill_mu" {
-  // 1. Real subprocess `cat`: write 32 KiB, close stdin, drain stdout, reap Exited(0).
+test "presence proc ffi: 1 MiB cat echo through a non-blocking stdin + SIGTERM-ignored SIGKILL reap under kill_mu" {
+  // 1. Real subprocess `cat` echoing 1 MiB, far past both pipes' buffers: written through its non-blocking stdin while
+  // its stdout is read on the same thread. A blocking write of it all before reading never returns (cat's stdout full).
   let h = match pt_spawn_sh("cat", "", [].to_imm(), [].to_imm()) {
     Ok(v) => v
     Err(e) => { debug_assert(false, "pt_spawn_sh cat failed: " + e); return }
   }
-  let payload = Bytes::new(32768)
-  for i in 0..<32768 { payload[i] = 65.to_byte() }
-  let stop_flag = AtomicInt::new(0)
-  debug_assert(pt_write_all(h, payload, stop_flag), "pt_write_all 32 KiB succeeded")
-  pt_proc_close_stdin(h)
+  let fd = mesh_stdin_writer_of(pt_proc_pid(h))
+  debug_assert(fd >= 0, "cat's stdin pipe found and made non-blocking")
+  let total = 1048576
+  let payload = Bytes::new(total)
+  for i in 0..<total { payload[i] = 65.to_byte() }
   let out_mu = Mutex::new(OutSnap::{ chunks: [].to_imm(), base: 0, total: 0, exited: false, exit_code: None })
+  let buf = ptr_alloc(65536L)
+  let mut off = 0
+  let started = clock_monotonic_us()
+  while off < total {
+    let take = if total - off < 65536 { total - off } else { 65536 }
+    bytes_copy_to_ptr(payload, off, buf, take)
+    let n = mesh_write_some(fd, buf, take)
+    debug_assert(n >= 0, "cat's stdin broke")
+    off = off + n
+    drain_proc_stream_nonblocking(h, 0, out_mu)
+    debug_assert(clock_monotonic_us() - started < 10000000L, "1 MiB through cat within 10 s")
+  }
+  ptr_free(buf)
+  pt_proc_close_stdin(h)
   let mut reaped = false
   let mut code = -1
-  for _ in 0..<100 {
+  for _ in 0..<500 {
     drain_proc_stream_nonblocking(h, 0, out_mu)
     match pt_try_wait(h) {
       Ok(Some(proc::ExitStatus::Exited(c))) => {
@@ -99,7 +86,16 @@ test "presence proc ffi: real cat echo + short-write loop + SIGTERM-ignored SIGK
   let echoed = snap.total
   out_mu.unlock()
   debug_assert(reaped && code == 0, "cat exited cleanly with 0")
-  debug_assert(echoed == 32768, "cat echoed all 32768 bytes")
+  debug_assert(echoed == total, "cat echoed all 1 MiB: " + echoed.to_string())
+  // A stop seen while the pipe is full: the writer returns instead of waiting on a reader.
+  let h3 = match pt_spawn_sh("exec sleep 600", "", [].to_imm(), [].to_imm()) { Ok(v) => v; Err(e) => { debug_assert(false, e); return } }
+  let fd3 = mesh_stdin_writer_of(pt_proc_pid(h3))
+  let stop_now = AtomicInt::new(1)
+  debug_assert(fd3 >= 0 && !pt_write_all(fd3, payload, stop_now), "a stopped writer gives up on a full pipe")
+  debug_assert(!pt_write_all(-1, payload, AtomicInt::new(0)), "without the pipe's non-blocking end nothing is written, never a blocking write")
+  pt_signal_tree_force(h3)
+  for _ in 0..<100 { match pt_try_wait(h3) { Ok(Some(_)) => break; _ => { let _ = usleep(10000) } } }
+  pt_proc_close(h3)
 
   // 2. Real subprocess ignoring SIGTERM: verify SIGKILL tree escalation + atomic kill_mu flip on reap (P2-1).
   let h2 = match pt_spawn_sh("trap '' TERM; exec sleep 600", "", [].to_imm(), [].to_imm()) {

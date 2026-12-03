@@ -1351,6 +1351,8 @@ fn Mesh::dial_all_k(
   fresh : Bool,
   k : (effect::Exit[Link]) -> Unit,
   traceparent : String = "",
+  wake : Bool = false,
+  suspect : Option[Suspect] = None,
 ) -> Unit {
   let ws = self.ways_at(place)
   let now = self.now_ms()
@@ -1362,6 +1364,14 @@ fn Mesh::dial_all_k(
     let lost = ws.lost_main
     ws.lost_main = false
     if !unanswered && !lost {
+      // (a dial right after a wake is hedged onto other pinned relays a little later, away from the suspect relay)
+      if self.wake_dial(wake) && self.since(ws.lan_at) >= lan_recall_ms.to_int64() {
+        let hedges = self.pick_hedge_relays(place, 2, suspect)
+        if hedges.length() > 0 {
+          self.dial_wake_hedged_k(place, credentials, fresh, hedges, k, traceparent=traceparent)
+          return
+        }
+      }
       self.open_k(place, credentials, fresh, k, traceparent=traceparent)
       return
     }

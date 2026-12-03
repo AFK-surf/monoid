@@ -88,6 +88,8 @@ fn make_test_roster(ws : String) -> station_mesh::CloudRoster {
       },
     ],
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
 }
 

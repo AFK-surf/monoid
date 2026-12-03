@@ -1696,7 +1696,7 @@ test "dirsync_r2_target_conflicts_removals_put_blobs_and_changes_cap" {
     })
   })
   drain_dirsync_vfs(host, gen, mem, vfs, cur, noop, tells)
-  assert(partial_err == "cannot write a_link/child.txt on the target: file path contains a symbolic link")
+  assert(partial_err == "cannot write a_link/child.txt on the target: file path contains a symbolic link: a_link. Transfers never follow links: name the file by a path without one")
   // Verify a_link was persisted to manifest v4 despite the mid-way error!
   let mut m_after : Option[base_codec::Json] = None
   fork_test(host, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {

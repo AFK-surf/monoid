@@ -74,6 +74,8 @@ pub fn MemberAsk::json(self : MemberAsk) -> base_codec::Json {
 pub enum MemberNote {
   Asked(MemberAsk)
   Gone(Int64)
+  // An event for the members' streams of a workspace the plane keeps (its name, data JSON, workspace, key).
+  Told(String, String, String, String)
 }
 
 // Members' requests go to `queue`, each followed by the system event `wake` (0: none). Give it room for 64.

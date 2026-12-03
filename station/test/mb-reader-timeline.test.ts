@@ -44,14 +44,34 @@ function claudeLines(n: number, tag: string): string[] {
   return lines;
 }
 
+/// What a code-mode script gave: words, a command's exit code, or code mode's items (a script failed, or one that printed
+/// a call's result whole: a command that exited 1 or 0, an MCP tool's error, a settled batch, words that only look like
+/// one, a script failing after its call went well).
+function scriptOutput(i: number): string | object[] {
+  const items = (head: string, printed: string) => [{ type: "input_text", text: head }, { type: "input_text", text: printed }];
+  const done = "Script completed\nWall time 0.1 seconds\nOutput:\n";
+  switch (i % 10) {
+    case 0: return "x\nProcess exited with code 2";
+    case 1: return items("Script failed\nWall time 0.1 seconds\nOutput:\n", `Script error:\nboom ${i}`);
+    case 2: return items(done, `{"status":"fulfilled","value":{"chunk_id":"c${i}","exit_code":1,"output":""}}`);
+    case 3: return items(done, `{"chunk_id":"c${i}","exit_code":0,"output":"ok"}`);
+    case 4: return items(done, `{"status":"fulfilled","value":{"content":[{"type":"text","text":"unknown task"}],"isError":true}}`);
+    case 5: return items(done, `a.ts:1: {"chunk_id":"c","exit_code":1} "isError":true`);
+    case 6: return items(done, `[{"status":"fulfilled","value":{"chunk_id":"a${i}","exit_code":0}},{"status":"rejected","reason":{}}]`);
+    case 7: return "tool call error: tool call failed";
+    case 8: return [{ type: "input_text", text: "Script failed\nWall time 0.1 seconds\nOutput:\n" }, { type: "input_text", text: `{"chunk_id":"a${i}","exit_code":0,"output":""}` }, { type: "input_text", text: "Script error:\nTypeError" }];
+    default: return "done";
+  }
+}
+
 /// Codex's code mode: scripts that are only calls, scripts that do more (their calls answered by the script's output,
 /// in the words of the language asked), plain calls and their output.
 function codexLines(n: number): string[] {
   const lines = [`${JSON.stringify({ type: "session_meta", timestamp: at, payload: { id: "x-new" } })}\n`];
   for (let i = 0; i < n; i++) {
     lines.push(item({ type: "message", role: "assistant", content: [{ type: "output_text", text: `codex ${i}` }] }));
-    lines.push(item({ type: "custom_tool_call", name: "exec", call_id: `s${i}`, input: `const a = await tools.exec_command({"cmd":"ls ${i}"}); const b = await tools.exec_command({"cmd":"pwd"}); console.log(a, b)` }));
-    if (i % 3 !== 2) lines.push(item({ type: "custom_tool_call_output", call_id: `s${i}`, output: i % 2 ? "done" : "x\nProcess exited with code 2" }));
+    lines.push(item({ type: "custom_tool_call", name: "exec", call_id: `s${i}`, input: i % 7 === 6 ? `text(await tools.exec_command({"cmd":"ls ${i}"})); text(await tools.exec_command({"cmd":"pwd"}))` : i % 5 === 4 ? `const a = await tools.exec_command({"cmd":"ls ${i}"}); console.log(a)` : `const a = await tools.exec_command({"cmd":"ls ${i}"}); const b = await tools.exec_command({"cmd":"pwd"}); console.log(a, b)` }));
+    if (i % 3 !== 2) lines.push(item({ type: "custom_tool_call_output", call_id: `s${i}`, output: scriptOutput(i) }));
     lines.push(item({ type: "function_call", name: "shell", call_id: `f${i}`, arguments: JSON.stringify({ command: ["ls", `${i}`] }) }));
     lines.push(item({ type: "function_call_output", call_id: `f${i}`, output: `a b ${i}` }));
   }

@@ -6,10 +6,9 @@
 // goes without a moved workspace's state in hand (`handOver` as the TypeScript core answers it before its time; on a
 // moved chain answered as done; else refused as a change not allowed), the person's own lock's `confirmSigner`,
 // `restartOwn` and `forgetOwn` (`cc_personal_begin.pion`). A moved workspace's changes are said in this person's own
-// log (`cc_lock_moved_ops.pion` `call_lock_moved`: `disable`, `open`, `switchToMonoid`, `joinStation`, `renew`, and
-// `removeDevice` of a web page). `removeDevice` otherwise falls through to the router's `unknown_call`, never a weaker
-// path: it waits for the vaults' keying anew of what the device held (`tookOut`), without which the device taken out
-// would still open them.
+// log (`cc_lock_moved_ops.pion` `call_lock_moved`: `disable`, `open`, `switchToMonoid`, `joinStation`, `renew`).
+// `removeDevice` is `cc_lock_remove.pion`'s: the vaults read first, the device taken out, and the vaults that held a
+// key for it keyed anew without it (`levelVaults`, `tookOut`).
 
 import "base_codec"
 import "crypto"
@@ -265,6 +264,8 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
     "lock.confirmSigner" | "lock.restartOwn" | "lock.forgetOwn" => return self.call_personal_lock(id, call_name, ws)
     // Approved face to face (`cc_lock_pair.pion`): asked, the code typed, given up.
     "lock.pair" | "lock.pairCode" | "lock.pairCancel" => return self.call_lock_pair(id, call_name, ws, params)
+    // Taken out, the vaults read first and keyed anew without it (`cc_lock_remove.pion`).
+    "lock.removeDevice" => return self.call_lock_remove_device(id, ws, params)
     _ => ()
   }
   // The changes signed on the chain: none where it moved, none here where it goes through a person's own lock.

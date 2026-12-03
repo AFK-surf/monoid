@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "protocol"
+import "views"
 
 /// Handle a `protocol::CoreRequest` across both Slice 1 read-only queries and Slice 2 sync/outbox commands.
 /// Enforces the single unified `MembershipAuthority` O(1) read gate on ALL direct-read and mutation RPCs.
@@ -111,7 +112,18 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "files.go" => return self.call_browse(id, call_name, params)
     "drive.place" => return self.call_drive_place(id, params)
     "shareIn.open" => return self.call_share_in_open(id, params)
+    "client.shown" => return self.call_client_shown(id, params)
+    "client.network" => return self.call_client_network(id, params)
+    "push.unregister" => return self.call_push_unregister(id)
+    "cache.usage" => return self.call_cache_usage(id)
+    "cache.clear" => return self.call_cache_clear(id, params)
+    "cache.file.clear" => return self.call_cache_file_clear(id, params)
+    "drive.kept.clear" => return self.call_drive_kept_clear(id)
+    "drive.transfer.cancel" | "drive.transfer.retry" => return self.call_drive_transfer_act(id, call_name, params)
     _ => ()
+  }
+  if views::is_words_call(call_name) {
+    return self.call_words(id, call_name, params)
   }
   if is_choose_call(call_name) {
     return self.call_choose(id, call_name, params)
@@ -145,6 +157,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "preset.copy" => self.call_preset_copy(req, id, params)
     "prefs.get" => self.call_prefs_get(req, id)
     "prefs.set" => self.call_prefs_set(req, id, params)
+    "keys.set" => self.call_keys_set(id, params)
     "client.device" => self.call_client_device(req, id, params)
     "notify.permission" => self.call_notify_permission(req, id, params)
     "notify.set" => self.call_notify_set(req, id, params)
@@ -169,6 +182,8 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "composer.restore" => self.call_composer_restore(req, id, params)
     "composer.carry" => self.call_composer_carry(req, id, params)
     "composer.starting" => self.call_composer_starting(req, id, params)
+    "composer.recall" => self.call_composer_recall(id, params)
+    "chat.said.mine" => self.call_chat_said_mine(id, params)
     "account.switch" => self.call_account_switch(req, id, params)
     "chat.create" => self.call_chat_create(id, params)
     "chat.retry" | "chat.discard" => self.call_chat_outbox(id, call_name, params)

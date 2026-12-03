@@ -4,6 +4,7 @@
 // answers 404, and has none), told as they change (`drive-transfers`). A read keeps what was told while it was out.
 
 import "base_codec"
+import "i18n"
 import "protocol"
 import "views"
 
@@ -241,4 +242,67 @@ fn ClientCore::evaluate_drive_transfers_topic(self : ClientCore, id : Int64, top
     rows.push((stations[i].0, stations[i].1, held))
   }
   Some(protocol::CoreEvent::Value(id, views::project_drive_transfers(ws, rows, lang=self.lang), None))
+}
+
+/// A transfer stopped or taken up again (`run`'s `cancel` / `retry`): `POST /drive/transfers/<id>/<action>` of the
+/// station it runs on, what it says of it put in place as it says it now, and answered as the list shows it; only of a
+/// station that may be read and written now, its answer taken only while what it was asked under stands.
+fn ClientCore::call_drive_transfer_act(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let action = if call_name == "drive.transfer.cancel" { "cancel" } else { "retry" }
+  let need = fn(field : String) -> Result[String, protocol::CoreError] {
+    match base_codec::json_get(params, field) {
+      Some(base_codec::Json::Str(v)) => if v.length() > 0 { return Ok(v) }
+      _ => ()
+    }
+    Err(protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.params.missing", args=[("field", field)]) })
+  }
+  let station = match need("station") {
+    Ok(v) => v
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let tid = match need("id") {
+    Ok(v) => v
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  match self.write_refused(station) {
+    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    None => ()
+  }
+  let path = "/drive/transfers/" + encode_uri_component(tid) + "/" + action
+  let offline = protocol::CoreError::{
+    code: "offline",
+    message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(station))]),
+  }
+  let sent = self.station_send_k(station, "POST", path, base_codec::json_obj([]), "drive-transfer-" + action, fn(got : StationGot) -> Unit {
+    match got {
+      StationGot::Answered(status, said) =>
+      if status >= 200 && status < 300 {
+        let transfer = match base_codec::json_get(said, "transfer") {
+          Some(t) => t
+          None => base_codec::json_null()
+        }
+        self.put_drive_transfer(station, transfer, false)
+        let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+        let names : Map[String, String] = Map::new()
+        for s in self.drive_transfer_stations(ws) {
+          names.set(s.0, s.1)
+        }
+        match transfer {
+          base_codec::Json::Obj(_) =>
+          self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("transfer", views::drive_transfer_shown(transfer, station, names, lang=self.lang))]), None))
+          _ => self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "io", message: i18n::tr(self.lang, "station.core.requestFailed", [("status", status.to_string())]) }))
+        }
+      } else {
+        self.reply_later(protocol::CoreEvent::Err(id, self.station_refusal(status, said)))
+      }
+      StationGot::NotAnswered(why) =>
+      self.reply_later(protocol::CoreEvent::Err(id, if why == "offline" { offline } else { protocol::CoreError::{ code: "mesh", message: why } }))
+    }
+  }, on_drop=fn() -> Unit {
+    self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
+  })
+  if !sent {
+    return Some(protocol::CoreEvent::Err(id, if self.station_read_open(station) { offline } else { self.gate_err() }))
+  }
+  None
 }
