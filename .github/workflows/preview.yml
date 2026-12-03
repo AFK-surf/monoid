@@ -1735,7 +1735,7 @@ jobs:
           raw="$PWD/apps/mbui/out/setup-arm64/stillfail-setup-0.1.$n.exe.raw"
           MBUI_SETUP_RAW="$raw" bash apps/mbui/scripts/win.sh setup
           # (its raw form's SHA-256 beside it, for windows-arm64-setup to hold the --raw the ARM64 installer makes there to it)
-          sha256sum "$raw" | cut -d' ' -f1 > "$raw.sha256"
+          sha256sum < "$raw" | awk '{ print $1 }' > "$raw.sha256"
           ls -la apps/mbui/out/setup-arm64
       - name: The ARM64 installer signed, put, checked, then its feed (win-arm64/mbui)
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -1823,6 +1823,7 @@ jobs:
           echo "Windows on $os"
           [ "$os" = ARM64 ] || { echo "::error::not an ARM64 Windows: $os"; exit 1; }
           exe=$(ls "$RUNNER_TEMP"/setup/stillfail-setup-*.exe)
+          [ -s "$exe.raw.sha256" ] || { echo "::error::no $(basename "$exe").raw.sha256 beside the installer"; exit 1; }
           bash apps/mbui/e2e/win/setup.sh "$exe"
       - if: always()
         uses: actions/upload-artifact@v4

@@ -40,8 +40,11 @@ elif [ -f "$SETUP.raw.sha256" ]; then
   # installer, packed on x64 by setup.c --pack --stub, preview.yml's windows-arm64; the same bytes, made here by itself)
   "$SETUP" --raw "$(w "$OUT/again.raw")" > "$OUT/raw.log" 2>&1
   raw_rc=$?
-  check "its raw form as packed (its SHA-256), the same bytes as --raw makes here" \
-    '[ $raw_rc = 0 ] && [ "$(sha256sum "$OUT/again.raw" | cut -d" " -f1)" = "$(cut -d" " -f1 < "$SETUP.raw.sha256" | tr -d "\r")" ]'
+  # (read through stdin: given a path with a backslash, sha256sum puts one before the sum it prints)
+  raw_want=$(awk '{ print $1 }' < "$SETUP.raw.sha256" | tr -d '\r')
+  raw_got=$([ $raw_rc != 0 ] || sha256sum < "$OUT/again.raw" | awk '{ print $1 }')
+  echo "raw form: packed ${raw_want:-none}, made here ${raw_got:-none} (--raw exited $raw_rc)"
+  check "its raw form as packed (its SHA-256), the same bytes as --raw makes here" '[ $raw_rc = 0 ] && [ -n "$raw_want" ] && [ "$raw_got" = "$raw_want" ]'
   rm -f "$OUT/again.raw"
 fi
 
