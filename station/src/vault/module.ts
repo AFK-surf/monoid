@@ -8,6 +8,7 @@ import { nameOf, peerNamed } from "../mesh/peer-http.ts";
 import { routes as vaultRoutes } from "../api/routes/vault.ts";
 import { routes as requestRoutes } from "../api/routes/vault-requests.ts";
 import { wall } from "../ops/fibers.ts";
+import { log } from "../ops/log.ts";
 import { Browser } from "../browser/service.ts";
 import { Agents } from "../sessions/agents.ts";
 import { sender, senderTitleIfReady } from "../sessions/messages.ts";
@@ -68,8 +69,12 @@ export const VaultLive = Layer.effectDiscard(
       browsers: {
         cookies: (session, sites, station) => browsers.cookies(session, sites, station), signIn: (session, d) => browsers.signIn(session, d), extendSignIn: (session, request, until) => browsers.extendSignIn(session, request, until),
         passkeysIn: (session, d) => browsers.passkeysIn(session, d),
+        revokeSignIn: (session, request) => browsers.revokeSignIn(session, request),
+        reconcileSignIns: (isActive) => browsers.reconcileSignIns(isActive),
       },
     });
+    const offCloud = cloud.listen(() => secrets.recheck());
+    yield* Effect.addFinalizer(() => Effect.sync(() => offCloud()));
     yield* Effect.addFinalizer(() => Effect.promise(() => secrets.close()));
     // (the use index's program let go with the readers' idle ones when the station is short of memory)
     (yield* Readers).onTrim(() => secrets.trimIdle());
@@ -141,12 +146,24 @@ export const VaultLive = Layer.effectDiscard(
       if (!coming) return;
       coming = false;
       secrets.reboxed();
-      // (the grants carried over or restored: their passkeys into the contexts taken up)
-      browsers.passkeysAgain();
+      // Reconcile persisted browser sign-ins against the live keeper (handover carry or crash-restart) before
+      // publishing resumed tabs and re-injecting passkeys for still-active grants.
+      void secrets.reconcileBrowsers()
+        .catch((e) => log.warn("vault", "browser sign-in reconciliation failed", { error: (e as Error).message }))
+        .finally(() => browsers.passkeysAgain());
     }
     void previous.gone.then(came, came);
     parts.routes([
-      ...vaultRoutes({ vaults, lock: (ws, viewer) => lock(ws, viewer), chains: (ws) => cloud.vaultChains(ws, held), events, beforeWrite: () => writes.wait(), boxed: (l, cert) => secrets.boxed(l, cert) }),
+      ...vaultRoutes({
+        vaults,
+        lock: (ws, viewer) => lock(ws, viewer),
+        chains: (ws) => cloud.vaultChains(ws, held),
+        ownChains: (ws, sub) => cloud.vaultOwnChains(ws, sub),
+        chainPaths: (ws) => cloud.vaultChainPaths(ws, held),
+        events,
+        beforeWrite: () => writes.wait(),
+        boxed: (l, cert) => secrets.boxed(l, cert),
+      }),
       ...requestRoutes({ secrets, plain: secrets.plain, lock: (ws, viewer) => lock(ws, viewer), events }),
       ...signInRoutes(signIns),
     ]);

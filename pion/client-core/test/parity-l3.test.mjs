@@ -1755,3 +1755,378 @@ test("Sub-suite 10: agentCard topic of a chat's row agent TS vs Pion ClientCore 
   setCurrent("zh");
   counts.suite10AgentCard = n;
 });
+
+// ---------------------------------------------------------------------------
+// Sub-suite 11: an agent's history (history.ts `presentHistoryUncached`: its items, groups, steps, turns, marks,
+// posts, prompts, notices and tasks; `usageOf`, `pushed`) and its `activity`, of transcripts made at random from what
+// stations write. Markdown is the TypeScript core's (`markdown`, `lineOf`): Pion asks for each text's tree and line.
+// ---------------------------------------------------------------------------
+const H_AT0 = Date.UTC(2026, 10, 30, 23, 50, 0);
+const H_PATHS = ["/Users/lin/work/monoid/src/a.ts", "/Users/lin/work/monoid/src/b.ts", "src/c.ts", "README.md", "/tmp/x/y/z.pion"];
+const H_TEXTS = ["", "Looking at the sync now.", "进度：已完成第一步\n\n- 读了代码\n- 跑了测试", "**Done.** See [the PR](https://github.com/x/y/pull/1).", "```\ncode\n```\nafter", "> quote\n\nline", "| a | b |\n|---|---|\n| 1 | 2 |", "<@U0123ABC> please look", "Hi <@UBOT1>, <@U999> and <@lower>", "ping <@A> and <@9>", "plain line\nsecond line", "  "];
+const H_THOUGHTS = ["", "I'm thinking.", "Thinking...\n\nThe bug is in fill.ts", "**Analysis:**\nchecking the cursor", "Let me read the file first.", "2026-11-30T23:50:00.000Z\nreal words", "Plan:\n1. read\n2. fix"];
+
+function hIso(ms) {
+  return new Date(ms).toISOString();
+}
+
+function hMessage(rng) {
+  const via = rng.pick(["slack", "feishu", "web", "station", "ember", "group", undefined]);
+  const from = rng.pick(["Lin (U0123ABC)", "lin@example.com", "Alice Example (alice@example.com)", "Bob (U0BOB1)", "ghost", "Odd (has space)", "a&amp;b (U77)", ""]);
+  const thread = rng.pick(["C0OPS/1727000000.000100", "CHAT/1796257343.887000", "oc_abc123/om_x1", "D0DM/1727000000.0002", "TASK/1727000000.0003", "C0GRP/1727000000.0004", "bad thread", undefined]);
+  const bot = rng.next() < 0.25 ? " bot" : "";
+  let text;
+  const r = rng.next();
+  if (via === "station" || via === "ember") {
+    text = rng.pick([
+      'Job "build" (j1) ended with exit code 1.\nIts last lines:\n```\nerror: x\nfailed\n```',
+      'Job "web" (j2, port 3000) ended with exit code 0; the station starts it again in 2.5 s.',
+      'Service "api" (j3) ended with a signal.',
+      'Job "deploy" (j4) says: shipped v2',
+      'The station restarted; Job "build" (j1) was started again.',
+      'The station restarted; Service "api" (j3) could not be started again: port in use',
+      "Job \"x\" (j5) was stopped by Lin from still.fail's page.",
+      'The chat you opened, "Fix sync" (c-01), ended its turn all_done: merged. Read it with chat_read; write to its agent with session_send to its link.',
+      'The chat you opened, "Review", needs a person: pick a plan. They are asked there; help if you can, or wait. Read it with chat_read; write to its agent with session_send to its link.',
+      'The chat you opened, "Long", stopped with an error. Read it with chat_read; write to its agent with session_send to its link.',
+      'Remote task k1 on st1: {"job":{"name":"nightly","state":"exited","exitCode":2},"log":"line1\\nline2\\n\\n"}',
+      'Remote task k2 on 0123456789abcdef0123: {"job":{"state":"running"},"notices":[{"x":1},{"text":"half done"}]}',
+      'Remote task k3 on ffffffffffffffff9999: {"job":{"name":"cut","state":"stopped"},"log":"a"',
+      'Remote task k4 on st1: {"job":{"name":"cut","state":"exited","exitCode":0},"log":"abc\n… (120 more characters)',
+      "Remote task k5 on st1: is no longer followed.",
+      "Something else the station said.",
+    ]);
+  } else if (bot && r < 0.4) {
+    text = rng.pick(["来自 [Fix the sync](https://app.still.fail/o/w/s/c-01)：\n\nPlease look at <@U0123ABC>'s note", "From <https://app.still.fail/o/w/s/c-02|A &amp; B>:\n\nhello", "由 [Child](https://app.still.fail/o/w/s/c-03) 开的 chat：\n\n**go**", "From [bad](notalink):\n\nx"]);
+  } else {
+    text = rng.pick([
+      "please fix <@UBOT1>",
+      "[Quote] From Lin:\n> a long quoted passage that goes on and on and on and on and on and on and on and on and on and on and on and on\n> second\nTheir comment on it: why?\n",
+      "look\n\nAttached files:\n- /Users/lin/up/a.png (a.png, 1200 bytes)\n- /Users/lin/up/pasted-1.txt (pasted-1.txt, 30 bytes)\n- relative/name.txt",
+      "The user pasted text into the composer; its full contents are in these text attachments. Read them as part of the user's message:\n- /x/pasted-2.txt\n\nthanks",
+      "",
+      "line one\n\n\n\nline two",
+    ]);
+  }
+  const attrs = [`from="${from.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}"`, `ts="17270000${rng.int(10, 99)}.00010${rng.int(0, 9)}"`];
+  if (thread !== undefined) attrs.push(`thread="${thread}"`);
+  if (via !== undefined) attrs.push(`via="${via}"`);
+  return `<message ${attrs.join(" ")}${bot}>\n${text}\n</message>`;
+}
+
+function hPrompt(rng) {
+  const parts = [];
+  if (rng.next() < 0.3) parts.push("[Delivered at 2026-12-03T00:22:23.951Z (UTC)]");
+  if (rng.next() < 0.2) parts.push("<stillfail-instructions>\n<message from=\"x\" ts=\"1\">not a message</message>\n</stillfail-instructions>");
+  const n = rng.int(0, 3);
+  for (let i = 0; i < n; i++) parts.push(hMessage(rng));
+  if (rng.next() < 0.2) parts.push(`<slack user="U0123ABC" ts="1727.1"${rng.next() < 0.3 ? " bot" : ""}>\nfrom slack <@UBOT1>\n</slack>`);
+  if (rng.next() < 0.3) parts.push(`<task-notification>\n<task-id>${rng.pick(["a1b2c3d4e5", "t-short"])}</task-id>\n<status>${rng.pick(["completed", "failed", "killed", "running"])}</status>\n<summary>${rng.pick(['Background command "pnpm test" failed with exit code 1', 'Agent "Reviewer" finished', 'Background command "ls" completed (exit code 0)', "something"])}</summary>\n${rng.next() < 0.5 ? "<result>The review found **two** issues.\n\nFirst</result>" : ""}\n</task-notification>`);
+  if (rng.next() < 0.2) parts.push("(Thread C0OPS/1 had messages before you were brought in; read them with chat_read)");
+  if (rng.next() < 0.2) parts.push('<card-state id="1">answered</card-state>');
+  if (rng.next() < 0.3 || parts.length === 0) parts.push(rng.pick(["Keep going.", "", "继续"]));
+  let text = parts.join("\n");
+  if (rng.next() < 0.05) text = `${text.slice(0, Math.max(1, text.length - 20))}\n… (40 more characters)`;
+  return text;
+}
+
+function hCall(rng, id) {
+  const r = rng.next();
+  const file = rng.pick(H_PATHS);
+  if (r < 0.14) return { tool: "Read", text: JSON.stringify({ file_path: file, ...(rng.next() < 0.5 ? { offset: rng.int(0, 300), limit: rng.pick([50, 100, 0]) } : {}) }) };
+  if (r < 0.2) return { tool: "view_file", text: JSON.stringify({ Path: file, StartLine: rng.int(1, 50), EndLine: rng.int(1, 200) }) };
+  if (r < 0.28) return { tool: "Edit", text: JSON.stringify({ file_path: file, old_string: "a", new_string: "b" }) };
+  if (r < 0.31) return { tool: "MultiEdit", text: JSON.stringify({ file_path: file, edits: [{ old_string: "x", new_string: "y" }, { Target: "t", Replacement: "r" }, 3] }) };
+  if (r < 0.4) return { tool: "Bash", text: JSON.stringify({ command: rng.pick(["ls -la", "git status", "pnpm test", "rg foo src", "node -e 'console.log(1)'", "python3 -c 'open(\"x\").write(1)'", "gh pr view 3", "cd /x && make"]), ...(rng.next() < 0.3 ? { description: rng.pick(["Run the tests", "  "]) } : {}) }) };
+  if (r < 0.45) return { tool: "Grep", text: JSON.stringify({ pattern: "fill", path: "src" }) };
+  if (r < 0.48) return { tool: "WebFetch", text: JSON.stringify({ url: "https://example.com/a" }) };
+  if (r < 0.52) return { tool: "Task", text: JSON.stringify({ description: rng.pick(["Review the diff", "c-0123abcd4567"]), subagent_type: "general", agent_id: `ag${id}` }) };
+  if (r < 0.55) return { tool: "mcp__stillfail__session_send", text: JSON.stringify({ to: rng.pick([`ag${id - 1}`, "https://app.still.fail/o/w/s/c-01", "c-0123abcd4567"]), message: "hello" }) };
+  if (r < 0.58) return { tool: "mcp__stillfail__station_task", text: JSON.stringify({ action: rng.pick(["prepare", "start", "log"]), station: "st1", key: "k1", name: "build", command: "make" }) };
+  if (r < 0.6) return { tool: "exec", text: rng.pick(["for (const f of files) { await read(f) }", "const r = await bash({cmd: \"ls -la\"})", "x"]) };
+  if (r < 0.62) return { tool: "write_stdin", text: JSON.stringify({ chars: rng.pick(["", "y\n"]) }) };
+  if (r < 0.64) return { tool: "\"cats\" on Web", text: JSON.stringify({ query: rng.pick(["cats", ""]) }) };
+  if (r < 0.66) return { tool: "File src/z.ts", text: JSON.stringify(rng.pick([{ Content: "x" }, { Target: "a", Replacement: "b" }, {}])) };
+  if (r < 0.68) return { tool: "unknown_tool", text: JSON.stringify({ zeta: "value here", _hidden: "x", toolSummary: "sum" }) };
+  return { tool: rng.pick(["ToolSearch", "TodoWrite", "mcp__stillfail__job_start", "mcp__stillfail__chat_read", "list_dir", "grep_search"]), text: JSON.stringify({ query: "select:Read", chat: "https://app.still.fail/o/w/s/c-01", path: "src" }) };
+}
+
+function hTranscript(rng) {
+  const timeline = [];
+  let t = H_AT0 - rng.int(0, 3) * 86_400_000;
+  const at = () => (rng.next() < 0.9 ? hIso((t += rng.pick([20, 40, 800, 30_000, 400_000, 7_200_000]))) : rng.pick([undefined, "garbage", "2026-11-30T23:50:00"]));
+  const n = rng.int(0, 40);
+  let ids = 0;
+  const open = [];
+  for (let i = 0; i < n; i++) {
+    const r = rng.next();
+    const brief = rng.next() < 0.08 ? { brief: true } : {};
+    const sub = rng.next() < 0.06 ? { subagent: true } : {};
+    if (r < 0.1) timeline.push({ kind: "user", text: hPrompt(rng), at: at(), ...sub });
+    else if (r < 0.2) timeline.push({ kind: "assistant", text: rng.pick(H_TEXTS), at: at(), ...sub });
+    else if (r < 0.28) timeline.push({ kind: "thinking", text: rng.pick(H_THOUGHTS), at: at(), ...brief });
+    else if (r < 0.62) {
+      const id = ++ids;
+      const c = hCall(rng, id);
+      const callId = rng.next() < 0.8 ? `toolu_${id}` : undefined;
+      timeline.push({ kind: "tool_call", tool: c.tool, text: c.text, at: at(), ...(callId ? { callId } : {}), ...brief, ...sub });
+      if (rng.next() < 0.85) {
+        const res = { kind: "tool_result", text: rng.pick(["ok", "", "Failed to call Bash: denied", "agentId: abcdef123 started", "opened https://app.still.fail/o/w/s/chats/c-0123abcd4567", "Created At: 2026-11-30T23:50:00Z\nCompleted At: 2026-11-30T23:51:30Z\nrest", "x".repeat(rng.int(0, 5))]), at: at(), ...(callId ? { callId } : {}), ...(rng.next() < 0.1 ? { ok: false } : {}), ...(rng.next() < 0.05 ? { inScript: true, text: "" } : {}), ...brief };
+        if (rng.next() < 0.15) open.push(res);
+        else timeline.push(res);
+      }
+      if (c.tool === "exec" && callId && rng.next() < 0.8) {
+        const inner = rng.int(1, 3);
+        for (let k = 1; k <= inner; k++) {
+          const ic = rng.next() < 0.3 ? { tool: "chat_post", text: JSON.stringify({ text: "from script" }) } : hCall(rng, ++ids);
+          timeline.push({ kind: "tool_call", tool: ic.tool, text: ic.text, callId: `${callId}#${k}`, at: at() });
+          if (rng.next() < 0.7) timeline.push({ kind: "tool_result", text: "inner ok", callId: `${callId}#${k}`, at: at() });
+        }
+      }
+    } else if (r < 0.7) {
+      const id = ++ids;
+      const callId = `toolu_${id}`;
+      const kind = rng.pick([undefined, "progress", "block", "need_help", "need_decision", "all_done", "final"]);
+      timeline.push({ kind: "tool_call", tool: rng.pick(["mcp__stillfail__chat_post", "chat_post"]), text: JSON.stringify({ text: rng.pick(H_TEXTS), ...(kind ? { kind } : {}), ...(rng.next() < 0.4 ? { to: rng.pick(["C0OPS/1727000000.000100", "CHAT/1796257343.887000", "oc_abc123/om_x1", "nope"]) } : {}), ...(rng.next() < 0.1 ? { send: "held-3" } : {}) }), callId, at: at(), ...sub });
+      if (rng.next() < 0.8) timeline.push({ kind: "tool_result", callId, at: at(), text: rng.pick(["Posted.", "Not posted: unread messages came first. Held as held-3.", "Failed to call chat_post: x"]) });
+    } else if (r < 0.78) {
+      const id = ++ids;
+      const kind = rng.pick(["waiting", "waiting", "all_done", "need_human", "block", "need_decision", "final", "weird"]);
+      timeline.push({ kind: "tool_call", tool: "mcp__stillfail__chat_state", text: JSON.stringify({ kind, ...(rng.next() < 0.5 ? { seconds: rng.pick([30, 90, 3600, 7260, -5, 12.7]) } : {}), ...(rng.next() < 0.5 ? { for: rng.pick(["CI 跑完", "  ", "the build"]) } : {}), ...(rng.next() < 0.4 ? { done: "merged #1" } : rng.next() < 0.3 ? { need: "pick one" } : {}) }), callId: `toolu_${id}`, at: at() });
+    } else if (r < 0.82) {
+      timeline.push({ kind: "tool_call", tool: "Read", text: JSON.stringify({ file_path: H_PATHS[0], offset: rng.int(1, 100), limit: 40 }), callId: `toolu_r${i}`, at: at() });
+      timeline.push({ kind: "tool_result", text: "lines", callId: `toolu_r${i}`, at: at() });
+    } else if (r < 0.86 && open.length > 0) timeline.push(open.shift());
+    else if (r < 0.9) {
+      // (a long run of work: reads then edits and commands, thoughts between, as groups are cut)
+      const len = rng.int(8, 60);
+      for (let k = 0; k < len; k++) {
+        const id = ++ids;
+        const phase = k < len / 2 ? rng.pick(["Read", "Grep", "Bash-read"]) : rng.pick(["Edit", "Bash", "Read"]);
+        const c = phase === "Bash-read" ? { tool: "Bash", text: JSON.stringify({ command: "rg x" }) } : phase === "Bash" ? { tool: "Bash", text: JSON.stringify({ command: "pnpm build" }) } : hCall(rng, id);
+        const tool = phase === "Read" || phase === "Edit" || phase === "Grep" ? phase : c.tool;
+        const text = tool === c.tool ? c.text : JSON.stringify({ file_path: rng.pick(H_PATHS), pattern: "p", old_string: "a", new_string: "b" });
+        timeline.push({ kind: "tool_call", tool, text, callId: `toolu_${id}`, at: at() });
+        if (rng.next() < 0.9) timeline.push({ kind: "tool_result", text: "ok", callId: `toolu_${id}`, at: at() });
+        if (rng.next() < 0.12) timeline.push({ kind: "thinking", text: rng.pick(H_THOUGHTS.slice(2)), at: at() });
+      }
+    }
+    else timeline.push({ kind: rng.pick(["system", "assistant"]), text: rng.pick(H_TEXTS), at: at() });
+  }
+  return timeline;
+}
+
+function hLive(rng) {
+  const live = { timeline: hTranscript(rng) };
+  if (rng.next() < 0.6) live.first = rng.pick([0, 0, 200, 1450]);
+  if (rng.next() < 0.85) live.loaded = true;
+  if (rng.next() < 0.1) live.failed = rng.pick(["offline", ""]);
+  if (rng.next() < 0.15) live.older = rng.pick(["reading", "failed", "x"]);
+  if (rng.next() < 0.1) live.olderFailed = rng.pick(["timeout", 3, undefined]);
+  if (rng.next() < 0.1) live.offline = true;
+  if (rng.next() < 0.5) live.steps = [{ id: "s1", step: "thinking" }, { id: "s2", step: "text" }, { id: "s3", step: "tool", tool: "chat_post" }, { id: "s4", step: "text", subagent: true }, { id: "s5", step: "tool", tool: "mcp__stillfail__chat_post", ended: true }].filter(() => rng.next() < 0.6);
+  if (rng.next() < 0.5) live.phase = rng.pick([{ phase: "starting", since: 1 }, { phase: "requesting" }, { phase: "working", since: 5 }, { phase: "thinking" }, { phase: "responding" }, null, "x"]);
+  if (rng.next() < 0.5) live.usage = { modelCalls: rng.int(0, 9), inputTokens: rng.int(0, 2_000_000), cachedTokens: rng.int(0, 1_000_000), outputTokens: rng.int(0, 90_000), ...(rng.next() < 0.7 ? { contextTokens: rng.int(0, 400_000), contextWindow: rng.pick([0, 200_000, 1_000_000]) } : {}), ...(rng.next() < 0.6 ? { cost: rng.pick([0, 0.004, 1.005, 99.995]), unpricedCalls: rng.int(0, 3) } : {}) };
+  if (rng.next() < 0.3) live.rate = rng.pick([0, 42, 3.5, -1]);
+  return live;
+}
+
+function hContext(rng, now) {
+  const threads = [
+    { channel: "C0OPS", threadTs: "1727000000.000100", surface: rng.pick(["slack:T0TEAM123", "slack:c-conn", undefined]), channelName: "ops", sessions: [{ session: "k-a" }] },
+    { channel: "CHAT", threadTs: "1796257343.887000", surface: "chat", title: rng.pick(["Core Wave", "", undefined]), autoTitle: "Auto title" },
+    { channel: "oc_abc123", threadTs: "om_x1", surface: rng.pick(["feishu:f1", undefined]), channelName: rng.pick(["飞书群", ""]) },
+    { channel: "TASK", threadTs: "1727000000.0003", surface: "comma:c1", links: rng.pick([{ web: "https://comma.example.com/t/1", app: "comma://task?id=1" }, { web: "http://bad" }, null]) },
+    { channel: "C0GRP", threadTs: "1727000000.0004", surface: "group:g1", channelName: rng.pick(["Team", ""]) },
+    { channel: "c-01", key: "c-01", title: "Fix the sync" },
+  ];
+  return {
+    threads,
+    members: [{ email: "Lin@Example.com", name: "Lin" }, { email: "alice@example.com", name: "" }, { email: "U0123ABC", name: "Member U" }],
+    slackUsers: rng.pick([["U0123ABC"], []]),
+    botUserId: rng.pick(["UBOT1", null]),
+    botName: rng.pick(["stillbot", "@stillbot", ""]),
+    slackNames: [["U999", "Nine"], ["UBOT1", ""]],
+    runtime: rng.pick(["claude", "codex", "agy", "nope"]),
+    started: rng.next() < 0.7,
+    offsetMin: rng.pick([480, 0, -300]),
+    now: rng.next() < 0.8 ? now : undefined,
+    workspaces: { T0TEAM123: { name: rng.pick(["Acme", ""]), url: rng.pick(["https://acme.slack.com/", null]) }, "feishu:f1": { name: "租户", url: "https://applink.larksuite.com" } },
+    stations: { st1: "studio" },
+    chatTitles: { "https://app.still.fail/o/w/s/c-01": "Fix the sync (list)" },
+    agyTexts: { "/Users/lin/up/pasted-1.txt": "the pasted words" },
+    turnOpen: rng.next() < 0.3,
+  };
+}
+
+test("Sub-suite 11: an agent's history and activity TS vs Pion (fuzz, all 5 languages)", async () => {
+  const historyTs = await import("../../../client/core-ts/src/history.ts");
+  const brandTs = await import("../../../client/core-ts/src/brand.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x415707));
+  const now = H_AT0 + 3_600_000;
+  const per = Number(process.env.L3_HISTORY_N ?? 120);
+  let n = 0;
+  let items = 0;
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const live = hLive(rng);
+      const c = hContext(rng, now);
+      const tsCx = {
+        ...c,
+        workspaces: new Map(Object.entries(c.workspaces)),
+        stations: new Map(Object.entries(c.stations)),
+        chatTitle: (link) => c.chatTitles[link],
+        agyText: (p) => c.agyTexts[p],
+      };
+      delete tsCx.chatTitles;
+      delete tsCx.agyTexts;
+      if (tsCx.now === undefined) delete tsCx.now;
+      const ts = historyTs.presentHistoryUncached(structuredClone(live), tsCx);
+      const cx = { ...c, brand: brandTs.name() };
+      const first = await rpc.call("history.present", { live, cx, lang, md: {} });
+      const md = {};
+      for (const text of first.asked) {
+        const tree = markdownTs.markdown(text);
+        md[text] = [tree, markdownTs.lineOf(tree, text)];
+      }
+      const got = first.asked.length > 0 ? await rpc.call("history.present", { live, cx, lang, md }) : first;
+      assert.deepEqual(got.asked, [], "every text's Markdown given");
+      assertExact(ts, got.history, `history ${lang} #${i} ${JSON.stringify(live).slice(0, 400)}`);
+      assertExact(historyTs.activity(structuredClone(live), tsCx.stations), got.activity, `activity ${lang} #${i}`);
+      items += ts.items.length;
+      n++;
+    }
+  }
+  setCurrent("zh");
+  assert.ok(items > n, "histories with items");
+  counts.suite11History = n;
+  counts.suite11Items = items;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 12: what reads an agent's transcript and detail beyond its history items: a live view's steps
+// (station/sync.ts `applyStep`, `stepShown`), the `history` topic as views.ts `#history` composes it (its context of
+// the detail, the overview and the workspace; through `HistoryView`), the `agentCard` topic with a detail's turns and
+// jobs and a live transcript (views.ts `agentCard` over `agent()`, brief.ts `card`, `decorate`, `AgentCardView`), and
+// the `session` topic (`decorate`'s `session`, `SessionDetail`): the TypeScript core's own functions composed as its
+// views compose them vs Pion's
+// ---------------------------------------------------------------------------
+function hSlackWorkspaces(overview) {
+  // (views.ts `slackWorkspaces`, private there: the same lines)
+  const out = new Map();
+  for (const c of Array.isArray(overview?.connects) ? overview.connects : []) {
+    if (c?.kind === "feishu") {
+      if (typeof c.id === "string") out.set(`feishu:${c.id}`, { name: typeof c.team === "string" ? c.team : "", url: c.feishu?.domain === "lark" ? "https://applink.larksuite.com" : "https://applink.feishu.cn" });
+      continue;
+    }
+    const s = c?.connection?.state;
+    const seen = s === "connected" || s === "reconnecting" ? c.connection.workspace : undefined;
+    const team = typeof seen?.teamId === "string" ? seen.teamId : null;
+    if (team === null) continue;
+    const name = typeof seen?.team === "string" ? seen.team : typeof c.team === "string" ? c.team : "";
+    const url = (typeof seen?.url === "string" ? seen.url : null) || null;
+    if (!out.has(team)) out.set(team, { name, url });
+  }
+  return out;
+}
+
+test("Sub-suite 12: live steps, the history topic, an agent card with its detail and live transcript, a session's detail TS vs Pion", async () => {
+  const historyTs = await import("../../../client/core-ts/src/history.ts");
+  const syncTs = await import("../../../client/core-ts/src/station/sync.ts");
+  const briefTs = await import("../../../client/core-ts/src/views/brief.ts");
+  const modelsTs = await import("../../../client/core-ts/src/views/models.ts");
+  const brandTs = await import("../../../client/core-ts/src/brand.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x12a7e));
+  const now = H_AT0 + 3_600_000;
+  let n = 0;
+  // live steps
+  for (let i = 0; i < 300; i++) {
+    const steps = rng.next() < 0.5 ? [] : [{ id: "s0", step: "thinking", input: "", startedAt: 5 }];
+    const events = [];
+    for (let k = rng.int(1, 8); k > 0; k--) {
+      const id = rng.pick(["s0", "s1", "s2", 3, null]);
+      const kind = rng.pick(["start", "end", "phase", "other"]);
+      const ev = { kind, id, ...(kind === "start" ? { step: rng.pick(["thinking", "text", "tool"]), input: rng.pick(["{}", "", 5]), ...(rng.next() < 0.5 ? { tool: rng.pick(["Bash", ""]) } : {}), ...(rng.next() < 0.3 ? { subagent: true } : {}), ...(rng.next() < 0.3 ? { parent: rng.pick(["p", ""]) } : {}) } : {}), ...(kind === "phase" ? { phase: rng.pick(["thinking", "responding", null]) } : {}) };
+      events.push([ev, now + rng.int(0, 99_999) + rng.pick([0, 0.4, 0.6]), rng.int(0, 9)]);
+    }
+    const view = { steps: structuredClone(steps), phase: null, rate: null, usage: null, loaded: false };
+    const ts = events.map(([ev, at, held]) => {
+      syncTs.applyStep(view, structuredClone(ev), at, held);
+      return { steps: structuredClone(view.steps), phase: view.phase, shown: view.steps.map((s) => syncTs.stepShown(s, held)) };
+    });
+    assertExact(ts, await rpc.call("live.steps", { steps, events }), `live steps #${i}`);
+    n++;
+  }
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < 40; i++) {
+      const c = hContext(rng, now);
+      const live = hLive(rng);
+      // (as a live view keeps it: a phase says since when, steps are a view's own)
+      if (live.phase !== null && typeof live.phase === "object") live.phase = { since: 7, ...live.phase };
+      else delete live.phase;
+      const ov = rng.next() < 0.15 ? null : overviewOf(now, rng.int(0, 2));
+      if (ov && rng.next() < 0.6) ov.connects = [...(ov.connects ?? []), { id: "c-slack", name: rng.pick(["stillbot", undefined]), kind: "slack", connection: { state: rng.pick(["connected", "off"]), botUserId: "UBOT1", workspace: { teamId: "T0TEAM123", team: "Acme", url: "https://acme.slack.com" } } }, { id: "f1", kind: "feishu", team: "租户", feishu: { domain: rng.pick(["lark", "feishu"]) } }];
+      if (ov && rng.next() < 0.5) ov.slackUsers = ["U0123ABC"];
+      const session = { key: "k1", runtime: rng.pick(["claude", "codex", undefined]), ...(rng.next() < 0.6 ? { connect: rng.pick(["c-slack", "nope"]) } : {}), ...(rng.next() < 0.6 ? { runtimeSessionId: "rs" } : {}), ...(rng.next() < 0.5 ? { lastTurn: { startedAt: 1, ...(rng.next() < 0.5 ? { endedAt: 2 } : {}) } } : {}), ...(rng.next() < 0.5 ? { usage: { modelCalls: 3, inputTokens: 1000, cachedTokens: 400, outputTokens: 50 } } : {}) };
+      const detail = rng.next() < 0.2 ? null : { session, turns: [], jobs: [], threads: c.threads };
+      const members = c.members;
+      const stationsObj = { st1: "studio" };
+      const cx = {
+        workspaces: hSlackWorkspaces(ov),
+        threads: Array.isArray(detail?.threads) ? detail.threads : [],
+        members,
+        slackUsers: (Array.isArray(ov?.slackUsers) ? ov.slackUsers : []).filter((u) => typeof u === "string"),
+        botUserId: null,
+        botName: "",
+        slackNames: [],
+        runtime: typeof detail?.session?.runtime === "string" ? detail.session.runtime : "claude",
+        started: typeof detail?.session?.runtimeSessionId === "string",
+        offsetMin: c.offsetMin,
+        now,
+        stations: new Map(Object.entries(stationsObj)),
+        chatTitle: (link) => c.chatTitles[link],
+        agyText: (p) => c.agyTexts[p],
+        turnOpen: detail?.session?.lastTurn !== null && typeof detail?.session?.lastTurn === "object" && typeof detail.session.lastTurn.endedAt !== "number",
+      };
+      const connect = modelsTs.find(ov?.connects, detail?.session?.connect);
+      const state = connect?.connection?.state;
+      cx.botUserId = state === "connected" || state === "reconnecting" ? (typeof connect.connection.botUserId === "string" ? connect.connection.botUserId : null) : null;
+      cx.botName = (typeof connect?.name === "string" ? connect.name : null) ?? (typeof detail?.session?.connect === "string" ? detail.session.connect : null) ?? "";
+      const made = historyTs.presentHistoryUncached({ ...structuredClone(live), usage: briefTs.usageNow(detail?.session ?? null, live) }, cx);
+      const shown = conform("HistoryView", made);
+      assert.ok("ok" in shown, `TS HistoryView ${shown.error}`);
+      const args = { live, detail, overview: ov, members, stations: stationsObj, now, offsetMin: c.offsetMin, lang, brand: brandTs.name(), chatTitles: c.chatTitles, agyTexts: c.agyTexts, md: {} };
+      let got = await rpc.call("history.topic", args);
+      if (got.asked.length > 0) {
+        const md = {};
+        for (const text of got.asked) {
+          const tree = markdownTs.markdown(text);
+          md[text] = [tree, markdownTs.lineOf(tree, text)];
+        }
+        got = await rpc.call("history.topic", { ...args, md });
+      }
+      assert.deepEqual(got.asked, []);
+      assertSame(shown.ok, got.value, `history topic ${lang} #${i}`);
+      // the card, of its detail and its live transcript
+      const agent = fuzzAgent(rng);
+      const raw = { ...agent.session, key: "k1", runtime: "claude", profile: ov?.profiles?.[0]?.id ?? "p0" };
+      const turns = agent.turns ?? [];
+      const jobs = agent.jobs ?? [];
+      const tsSession = presentTs.session(structuredClone(raw));
+      const card = briefTs.card({ status: presentTs.shownStatus(tsSession), session: tsSession, turns, jobs, attention: modelsTs.attention(ov, tsSession, now) }, structuredClone(live), new Map(Object.entries(stationsObj)));
+      const cardShown = conform("AgentCardView", presentTs.decorate({ topic: "agentCard", station: "ws/st", key: "k1" }, card, { now, offsetMin: c.offsetMin }));
+      assert.ok("ok" in cardShown, `TS AgentCardView ${cardShown.error}`);
+      assertSame(cardShown.ok, await rpc.call("card.live", { overview: ov, session: raw, turns, jobs, live, stations: stationsObj, now, offsetMin: c.offsetMin, lang }), `agentCard live ${lang} #${i}`);
+      // its detail as the session topic says it
+      const d = { session: { ...raw, title: rng.pick(["Fix", undefined]), model: rng.pick(["claude-opus-5-5", "gpt-6.2-sol", undefined]) }, turns: turns.map((t, k) => ({ id: `t${k}`, kind: rng.pick(["turn", "prompt"]), ...(rng.next() < 0.5 ? { ending: "all_done", detail: "merged" } : {}), startedAt: typeof t.startedAt === "number" ? t.startedAt : 1, ...(typeof t.endedAt === "number" ? { endedAt: t.endedAt } : {}) })), jobs: [], threads: [] };
+      const ds = conform("SessionDetail", presentTs.decorate({ topic: "session", station: "ws/st", key: "k1" }, structuredClone(d), { now, offsetMin: c.offsetMin }));
+      assert.ok("ok" in ds, `TS SessionDetail ${ds.error}`);
+      assertSame(ds.ok, await rpc.call("session.topic", { detail: d, now, offsetMin: c.offsetMin, lang }), `session topic ${lang} #${i}`);
+      n++;
+    }
+  }
+  setCurrent("zh");
+  counts.suite12Live = n;
+});

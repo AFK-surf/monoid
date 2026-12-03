@@ -423,7 +423,7 @@ fn person_json(p : @lock.Person) -> Json {
     }
     Json::object(m)
   }
-  Json::object(Map([
+  let out : Map[String, Json] = Map([
     ("sub", Json::string(p.sub)),
     ("genesis", Json::string(p.genesis)),
     ("head", Json::string(p.head)),
@@ -435,7 +435,24 @@ fn person_json(p : @lock.Person) -> Json {
         Json::object(Map([("id", Json::string(w.id)), ("label", Json::string(w.label)), ("at", Json::number(w.at)), ("exp", Json::number(w.exp))]))
       }).collect()),
     ),
-  ]))
+  ])
+  if p.recovery_pubs.length() > 0 {
+    let rps : Map[String, Json] = Map([])
+    for k, v in p.recovery_pubs {
+      rps[k] = Json::string(v)
+    }
+    out["recovery_pubs"] = Json::object(rps)
+  }
+  if p.recovery_succeeds.length() > 0 {
+    let rss : Map[String, Json] = Map([])
+    for k, xs in p.recovery_succeeds {
+      rss[k] = Json::array(xs.map(fn(s) {
+        Json::object(Map([("root", Json::string(s.root)), ("at", Json::number(s.at))]))
+      }))
+    }
+    out["recovery_succeeds"] = Json::object(rss)
+  }
+  Json::object(out)
 }
 
 ///|

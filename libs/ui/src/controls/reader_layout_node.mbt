@@ -68,6 +68,7 @@ fn reader_layout_nodes(root : @view.View, loc~ : SourceLoc) -> Unit {
       hugs_wide: false,
       steps: false,
       sheet_heads: false,
+      bare: false,
       heads: false,
       top: 0.0,
       most: None,

@@ -35,6 +35,22 @@ running on it here, a lend waiting 10 s at most). A share is lent only in the wo
 It writes credentials 0600 through `upkeep_write_private`. Every writer of `config.json` in this process goes through
 host_upkeep's `update_config`, one at a time.
 
+This station's copies (station/src/replica/copies.ts, peers.ts, places.ts) are host_upkeep's copies actor
+(`copies*.pion`). Nothing waits on it: what others tell it (the sessions program's changes, what the sessions actor
+wrote by its connection's `total_changes()`, a chat changed in place or deleted with its threads, a station's
+`replica.hello`) is kept under a lock and wakes it once. One thread hands that to the export (`builders_replica`'s
+`replica-export`, the main package's process: `ExportAsk`; given up two seconds after the station stops) a second
+after, then brings each workspace's copy to the stations `backup.stations` names, or else the ones it falls to by
+rendezvous (`ranked`, the next standing in while one does not answer), one level of a station at a time, each file it
+sends opened as Node's sender opens it (its directory as it really is, the file without following a link, its hash
+checked: what may go the export alone says, path_guard.pion `export_attachment_allowed`); each is
+`replica.hello`'d as this station starts and as rosters change, and brought level again when it says it is up. A second
+thread alone answers `replica.*` and writes `<data>/replicas` (`copies_serve.pion`, `copies_place.pion`: Node's
+`FolderPlace` layout through descriptors opened from the root without following a link, a head only over batches and
+chunks there and never older, files by hash, a fold only by the station a copy is of, a corrupt head or manifest keeping
+every batch and file, no copy taken while the disk is low). Copies are not handed over between keepers, read back for
+a handoff or sent to S3 here yet.
+
 Moving chats between stations (station/src/move/, station/src/replica/handover.ts) is host_sessions' mover
 (`move.pion`, three threads: the front pages `GET /move` and checks `POST /move`, `/move/back`; one turn at a time;
 the peers' `handover.*`, `move.*`, `session.read`, `session.message` over `PlaneInbox::serve`) on host_upkeep's
@@ -105,13 +121,16 @@ pionc build pion/station-host/host_main -o /tmp/stillfail-station-host-linux-x64
 The native stream contract uses small socket buffers, real OS threads and a
 child process group. Run it with assertions enabled. Set
 `STILLFAIL_MB_STATION_BIN` to the absolute path of the resulting host when
-running the station tests. The `run` tests need `STILLFAIL_MB_READER` (the
-reader or a `replica-export` protocol stub, as `pion-station-main.yml`'s
-`station-host` job provides); only the harness cases need the MoonBit harness.
+running the station tests. The host runs the `replica-*` builders itself unless
+a reader is there (the release's, or one `STILLFAIL_PION_READER` or
+`STILLFAIL_MB_READER` names, as the `replica-export` protocol stub of
+`pion-station-main.yml`'s `station-host` job); only the harness cases need the
+MoonBit harness.
 
 `tests/e2e/` holds the multi-station black-box suites restored from the deleted `station/test/mb-*` files with their
 assertions unchanged; `pion-station-main.yml`'s `station-host` job runs the cases the host passes, skipping by name
-those it does not do yet. The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
+those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
+directories named through links, a room outside the data directory, uploads linked to another disk). The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
 Node and this host, a chat moved between a Node station and this host) run in its `station-host-engines` job, as does
 `whole-move-workspaces.test.ts`, whose member's door takes the mesh addon (STILLFAIL_MESH_NATIVE); Node's reader is
 given in the release's `main.js`, never as STILLFAIL_PION_READER, which the launcher takes for a front's.

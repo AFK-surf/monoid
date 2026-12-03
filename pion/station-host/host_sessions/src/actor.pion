@@ -16,7 +16,7 @@ fn reply(status : Int, body : String) -> host_http::Reply {
   host_http::Reply::{status:status,body:body}
 }
 
-pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None) -> Result[Unit,String] {
+pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None) -> Result[Unit,String] {
   let engine = match attach(data,admin) {
     Ok(e) => e
     Err(e) => { let _ = ready.send(false); return Err(e) }
@@ -24,7 +24,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); let _ = ready.send(false); return Err("sessions database closed") } }
   let schedule = JobSchedule::{adopted:Map::new(),stop_waiters:Map::new(),next_check:0L,through:-1L}
   let jobs = open_jobs(w,data,port,db,schedule)
-  let remoting = open_remoting(engine,data,db,jobs,plane,box,admin)
+  let remoting = open_remoting(engine,data,db,jobs,plane,box,admin,copies)
+  let store_watch = StoreWatch::new(db)
   // (what the process before handed over of its sessions: their runners are taken up as they are found running,
   // warm.pion `left_runner`; a snapshot left here would name agents gone since to the process after this one)
   let _ = station_sys::unlink(data + "/run/handover.json")
@@ -35,7 +36,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let group_bridge = host_connects::GroupBridge::new()
   let group_shell = host_connects::GroupShellTransport::new()
   let group_router = GroupShellRouter::new()
-  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:Map::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop}
+  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:Map::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies}
   take_up_left(w,db,owner,grace)
   // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
   link_transcripts(data,fs_read(w,data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) })
@@ -125,6 +126,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       None => ()
     }
     while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
+      store_watch.look(copies)
       engine.tr.drain()
       remoting.fire(remote_now())
       if remoting.notified {
@@ -363,9 +365,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               DeletePreset(pid) => admin_delete_preset(w,data,pid)
               GetUsage => admin_get_usage(w,db,data)
               GetSessionDetail(skey) => admin_get_session_detail(w,db,data,skey)
-              DeleteSession(key) => match delete_session(w,db,jobs,owner,key) {
-                Ok(outcome) => reply(200,base_codec::json_stringify(base_codec::json_obj([("ok",base_codec::json_bool(true)),("workspace",base_codec::json_str(outcome))])))
-                Err(e) => reply(if e.starts_with("unknown session") { 404 } else { 409 },base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
+              DeleteSession(key) => match (removed_of(db,key), delete_session(w,db,jobs,owner,key)) {
+                (gone,Ok(outcome)) => { tell_removed(copies,db,key,gone); reply(200,base_codec::json_stringify(base_codec::json_obj([("ok",base_codec::json_bool(true)),("workspace",base_codec::json_str(outcome))]))) }
+                (_,Err(e)) => reply(if e.starts_with("unknown session") { 404 } else { 409 },base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
               }
               JobNotify(auth,text) => job_notice(w,db,jobs,auth,text)
               Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => reply(409,err) }
@@ -382,7 +384,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               CloseCard(id,body) => close_card(w,db,id,body,"local",owner=Some(owner))
               Settings(key,body) => match base_codec::json_parse(body) {
-                Ok(args) => match configure(w,db,key,None,args) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => reply(400,e.message) }
+                Ok(args) => match configure(w,db,key,None,args,owner) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => reply(400,e.message) }
                 _ => reply(400,"invalid settings")
               }
               Message(id,body) => message(w,db,data,id,body,"local")

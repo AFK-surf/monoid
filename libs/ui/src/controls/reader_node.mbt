@@ -1711,6 +1711,7 @@ fn reader_sheets(parent : @view.View, r : Reading, paper : () -> ReaderPaper, lo
         hugs_wide: false,
         steps: false,
         sheet_heads: false,
+        bare: false,
         heads: false,
         top: 0.0,
         most: None,

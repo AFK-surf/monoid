@@ -28,7 +28,7 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
     warm_count: 0, warm_grace: 0L, accounts: Map::new(), events: ev_box,
     active: Map::new(), box: req_box, data: dir, port: 0, archived: [], borrow: Borrowing::new(None),
     comma_bridge: host_connects::CommaBridge::new(), group_bridge: host_connects::GroupBridge::new(), owner_active: Map::new(), tar_waiters: Map::new(),
-    tar_lock_waiters: Map::new(), next_tar_id: usage_shell_id + 1L, stop: host_runtime::CancelToken::new(),
+    tar_lock_waiters: Map::new(), next_tar_id: usage_shell_id + 1L, stop: host_runtime::CancelToken::new(), copies: None
   }
 
   // Spawn a real live runner process for `s-handoff` with unreachable socket.

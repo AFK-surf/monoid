@@ -115,6 +115,7 @@ fn sheet_nodes_panel(title : String, tall : Double, body : (@view.View, () -> Un
       hugs_wide: false,
       steps: false,
       sheet_heads: false,
+      bare: false,
       heads: false,
       top: 0.0,
       most: None,
