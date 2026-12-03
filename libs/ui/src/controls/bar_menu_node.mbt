@@ -24,11 +24,31 @@ pub let bar_menu_label_x : Double = 50.0
 pub let bar_menu_icon : Double = 24.0
 
 ///|
-/// The chevron beside the last slot's icon (its box and what is drawn in it), and the gap between them.
+/// The double chevron beside the last slot's active icon (selected state) and standalone (unselected state), and the
+/// gap/shifts matching Comma iOS / iOS native `MBTabs`.
 pub let bar_more_chevron_w : Double = 10.0
 
 ///|
 pub let bar_more_chevron_gap : Double = 3.0
+
+///|
+/// Standalone unselected `chevrons-up-down` box size (`24.0` pt -> ~16 pt glyph height, matching iOS native 17 pt).
+pub let bar_more_chevron_idle : Double = 24.0
+
+///|
+/// Selected small `chevrons-up-down` box size (`14.0` pt -> ~9.3 pt glyph height, matching iOS native 10 pt bold).
+pub let bar_more_chevron_small : Double = 14.0
+
+///|
+/// Opacity multiplier for the small `chevrons-up-down` beside the active icon when selected (matching iOS native 0.42).
+pub let bar_more_chevron_muted : Double = 0.42
+
+///|
+/// Horizontal shift (pt) of the 28 pt active icon (left) and small chevron (right) from slot center when selected.
+pub let bar_more_icon_shift : Double = 4.5
+
+///|
+pub let bar_more_chevron_shift : Double = 13.5
 
 ///|
 /// The ground of a bar's selection and of its menu's indicator on the bar's glass: a grey over it by day, a well sunk
@@ -42,10 +62,11 @@ pub fn tab_selection() -> Int64 {
 }
 
 ///|
-/// The last slot of a bottom bar in `at` (a box its slot's size), standing for the place `icon` says now (the stations'
-/// glyph of `glance` where that gives one), a chevron after it, both together in the slot's middle; lit as far as
-/// `lit` says as a node is drawn. A disclosure called `said`, expanded while `open`: `press` done as a key or a screen
-/// reader presses it (no finger: that is its holder's).
+/// The last slot of a bottom bar in `at` (a box its slot's size): when unselected (`chosen == 0.0`), shows a standalone
+/// centered up/down double chevron (`chevrons-up-down`); when selected (`chosen == 1.0`, active place is in the overflow
+/// menu), morphs smoothly to `[active place icon] + small muted chevrons-up-down`, matching Comma iOS / iOS native
+/// `MBTabs`. Lit as far as `lit` says as a node is drawn. A disclosure called `said`, expanded while `open`: `press`
+/// done as a key or a screen reader presses it (no finger: that is its holder's).
 #callsite(autofill(loc))
 pub fn bar_more_node(
   at : @view.View,
@@ -55,41 +76,62 @@ pub fn bar_more_node(
   said : () -> String,
   open : () -> Bool,
   press : (@view.View) -> Unit,
+  chosen? : (@view.View) -> Double = fn(_) { 1.0 },
+  chosen_at? : (Double) -> Double = fn(_) { 1.0 },
+  chosen_move? : (@view.View, (Double) -> (Double, Double)) -> Unit = fn(_, _) {  },
   loc~ : SourceLoc,
 ) -> Unit {
   let idle_ink = fn() { if theme().dark { 0xD1D5DBFFL } else { 0x6B7280FFL } }
   let lit_ink = fn() { if theme().dark { 0xFFFFFFFFL } else { 0x111827FFL } }
+  let clamp01 = fn(v : Double) { if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
+  let small_scale = bar_more_chevron_small / bar_more_chevron_idle
   @headless.disclosure(at, said, open, press, made_for=loc, fn(b, _) {
     b.over(Is(true)).lines_up(Is(Some(Middle))).lies_along(Is(Middle)).takes(fn(_, _, _) { [] }) |> ignore
     focus_ring_node(b)
     let face = fn(parent : @view.View, color : () -> Int64) {
-      parent
-      .over(Is(true))
-      .gap(Is(bar_more_chevron_gap))
-      .lines_up(Is(Some(Middle)))
-      .lies_along(Is(Middle))
-      .row(Is(true))
-      |> ignore
-      parent.box(fn(p) {
-        p.width(Is(Some(28.0))).height(Is(Some(28.0))) |> ignore
-        p.show(at_once=true, fn() { glance() is None }, fn(i) {
-          i.over(Is(true)) |> ignore
-          icon_node(i, "", 28.0, By(color), name_now=icon) |> ignore
+      parent.over(Is(true)) |> ignore
+      parent.box(fn(iw) {
+        iw
+        .over(Is(true))
+        .lines_up(Is(Some(Middle)))
+        .lies_along(Is(Middle))
+        .alpha(By(fn() { clamp01(chosen(iw)) }))
+        .scale(By(fn() { 0.72 + 0.28 * clamp01(chosen(iw)) }))
+        |> ignore
+        chosen_move(iw, fn(t) { (-bar_more_icon_shift * clamp01(chosen_at(t)), 0.0) })
+        iw.box(fn(p) {
+          p.width(Is(Some(28.0))).height(Is(Some(28.0))) |> ignore
+          p.show(at_once=true, fn() { glance() is None }, fn(i) {
+            i.over(Is(true)) |> ignore
+            icon_node(i, "", 28.0, By(color), name_now=icon) |> ignore
+          })
+          p.show(at_once=true, fn() { glance() is Some(_) }, fn(g) {
+            g.over(Is(true)) |> ignore
+            station_glyph_node(
+              g,
+              fn() { glance().unwrap_or({ online: 0, dim: 0, failing: 0, working: 0, asleep: false, connecting: 0 }) },
+              28.0,
+              color,
+              fn() { theme().p.red },
+            )
+            |> ignore
+          })
         })
-        p.show(at_once=true, fn() { glance() is Some(_) }, fn(g) {
-          g.over(Is(true)) |> ignore
-          station_glyph_node(
-            g,
-            fn() { glance().unwrap_or({ online: 0, dim: 0, failing: 0, working: 0, asleep: false, connecting: 0 }) },
-            28.0,
-            color,
-            fn() { theme().p.red },
-          )
-          |> ignore
-        })
+        |> ignore
       })
       |> ignore
-      icon_node(parent, "chevron-up", bar_more_chevron_w, By(color)) |> ignore
+      parent.box(fn(cw) {
+        cw
+        .over(Is(true))
+        .lines_up(Is(Some(Middle)))
+        .lies_along(Is(Middle))
+        .alpha(By(fn() { 1.0 - (1.0 - bar_more_chevron_muted) * clamp01(chosen(cw)) }))
+        .scale(By(fn() { 1.0 + (small_scale - 1.0) * clamp01(chosen(cw)) }))
+        |> ignore
+        chosen_move(cw, fn(t) { (bar_more_chevron_shift * clamp01(chosen_at(t)), 0.0) })
+        icon_node(cw, "chevrons-up-down", bar_more_chevron_idle, By(color)) |> ignore
+      })
+      |> ignore
     }
     b.box(fn(idle) {
       idle.alpha(By(fn() { if lit(idle) < 0.999 { 1.0 } else { 0.0 } })) |> ignore

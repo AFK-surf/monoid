@@ -32,6 +32,8 @@ priv enum BarPart {
   Icon
   /// scroll-to-collapse progress alone (collapse): tab fades/scales and capsule clip
   Collapse
+  /// 4th (`More`) slot unselected/selected morph (more_chosen)
+  More
 }
 
 ///|
@@ -45,12 +47,13 @@ let bar_parts_said : Array[@signals.Signal[Int]] = [
   @signals.signal(0, same=fn(a, b) { a == b }),
   @signals.signal(0, same=fn(a, b) { a == b }),
   @signals.signal(0, same=fn(a, b) { a == b }),
+  @signals.signal(0, same=fn(a, b) { a == b }),
 ]
 
 ///|
 /// What each part's ways were last told, as text (bar_part_told), in BarPart's order.
 // kept across runs: said again each time the bar is told (bar_said_again), emptied by bar_reset's
-let bar_parts_told : Array[String] = ["", "", "", "", "", "", ""]
+let bar_parts_told : Array[String] = ["", "", "", "", "", "", "", ""]
 
 ///|
 fn BarPart::ord(self : BarPart) -> Int {
@@ -62,6 +65,7 @@ fn BarPart::ord(self : BarPart) -> Int {
     Icon => 4
     Menu => 5
     Collapse => 6
+    More => 7
   }
 }
 
@@ -130,11 +134,12 @@ fn bar_part_told(p : BarPart) -> String {
       way_told(menu.press_down)
     }
     Collapse => "\{m.collapse.target()} \{m.collapse.ends_at()}"
+    More => way_told(m.more_chosen)
   }
 }
 
 ///|
-let bar_parts_all : FixedArray[BarPart] = [Vis, Notch, Ball, Tints, Icon, Menu, Collapse]
+let bar_parts_all : FixedArray[BarPart] = [Vis, Notch, Ball, Tints, Icon, Menu, Collapse, More]
 
 ///|
 /// The bar told anew: each part whose ways changed said, and the bar as a whole.
@@ -1342,37 +1347,61 @@ fn bar_more_mirror_node(
   lit : Bool,
 ) -> Unit {
   let color = fn() { bar_mirror_ink(lit) }
+  let clamp01 = fn(v : Double) { dclamp(v, 0.0, 1.0) }
+  let chosen = fn(n : @view.View) { clamp01(bar.more_chosen.value_at(bar_moment(n, More, bar.more_chosen.ends_at()))) }
+  let small_scale = @sf.bar_more_chevron_small / @sf.bar_more_chevron_idle
   at.box(fn(parent) {
-    parent
-    .over(Is(true))
-    .gap(Is(@sf.bar_more_chevron_gap))
-    .lines_up(Is(Some(Middle)))
-    .lies_along(Is(Middle))
-    .row(Is(true))
-    .takes(fn(_, _, _) { [] })
-    |> ignore
-    parent.box(fn(p) {
-      p.width(Is(Some(28.0))).height(Is(Some(28.0))) |> ignore
-      p.show(at_once=true, fn() { glance() is None }, fn(i) {
-        i.over(Is(true)) |> ignore
-        @sf.icon_node(i, "", 28.0, By(color), name_now=icon) |> ignore
+    parent.over(Is(true)).takes(fn(_, _, _) { [] }) |> ignore
+    parent.box(fn(iw) {
+      iw
+      .over(Is(true))
+      .lines_up(Is(Some(Middle)))
+      .lies_along(Is(Middle))
+      .takes(fn(_, _, _) { [] })
+      .alpha(By(fn() { chosen(iw) }))
+      .scale(By(fn() { 0.72 + 0.28 * chosen(iw) }))
+      |> ignore
+      bar_moved(iw, More, fn() { bar.more_chosen.ends_at() }, fn(t) {
+        (-@sf.bar_more_icon_shift * clamp01(bar.more_chosen.value_at(t)), 0.0)
       })
-      p.show(at_once=true, fn() { glance() is Some(_) }, fn(g) {
-        g.over(Is(true)) |> ignore
-        @sf.station_glyph_node(
-          g,
-          fn() {
-            glance().unwrap_or({ online: 0, dim: 0, failing: 0, working: 0, asleep: false, connecting: 0 })
-          },
-          28.0,
-          color,
-          fn() { @sf.theme().p.red },
-        )
-        |> ignore
+      iw.box(fn(p) {
+        p.width(Is(Some(28.0))).height(Is(Some(28.0))) |> ignore
+        p.show(at_once=true, fn() { glance() is None }, fn(i) {
+          i.over(Is(true)) |> ignore
+          @sf.icon_node(i, "", 28.0, By(color), name_now=icon) |> ignore
+        })
+        p.show(at_once=true, fn() { glance() is Some(_) }, fn(g) {
+          g.over(Is(true)) |> ignore
+          @sf.station_glyph_node(
+            g,
+            fn() {
+              glance().unwrap_or({ online: 0, dim: 0, failing: 0, working: 0, asleep: false, connecting: 0 })
+            },
+            28.0,
+            color,
+            fn() { @sf.theme().p.red },
+          )
+          |> ignore
+        })
       })
+      |> ignore
     })
     |> ignore
-    @sf.icon_node(parent, "chevron-up", @sf.bar_more_chevron_w, By(color)) |> ignore
+    parent.box(fn(cw) {
+      cw
+      .over(Is(true))
+      .lines_up(Is(Some(Middle)))
+      .lies_along(Is(Middle))
+      .takes(fn(_, _, _) { [] })
+      .alpha(By(fn() { 1.0 - (1.0 - @sf.bar_more_chevron_muted) * chosen(cw) }))
+      .scale(By(fn() { 1.0 + (small_scale - 1.0) * chosen(cw) }))
+      |> ignore
+      bar_moved(cw, More, fn() { bar.more_chosen.ends_at() }, fn(t) {
+        (@sf.bar_more_chevron_shift * clamp01(bar.more_chosen.value_at(t)), 0.0)
+      })
+      @sf.icon_node(cw, "chevrons-up-down", @sf.bar_more_chevron_idle, By(color)) |> ignore
+    })
+    |> ignore
   })
   |> ignore
 }
@@ -1522,6 +1551,9 @@ fn bar_places_node(
             }
             bar_retell(t)
           },
+          chosen=fn(n) { bar.more_chosen.value_at(bar_moment(n, More, bar.more_chosen.ends_at())) },
+          chosen_at=fn(t) { bar.more_chosen.value_at(t) },
+          chosen_move=fn(n, f) { bar_moved(n, More, fn() { bar.more_chosen.ends_at() }, f) },
         )
       })
       |> ignore
@@ -1704,9 +1736,10 @@ fn bar_dots_node(holder : @view.View) -> Unit {
   // slot's center by half of `gap + chevron` so the dot stays on the icon's top-right corner rather than the chevron)
   let reach_x = 13.5
   let reach_y = 12.5
-  let dot_reach_x = fn(l : BarLaid, i : Int) -> Double {
+  let dot_reach_x = fn(l : BarLaid, i : Int, t : Double) -> Double {
     if i == l.more_slot() {
-      reach_x - (@sf.bar_more_chevron_gap + @sf.bar_more_chevron_w) / 2.0
+      let c = dclamp(bar.more_chosen.value_at(t), 0.0, 1.0)
+      8.5 + (reach_x - @sf.bar_more_icon_shift - 8.5) * c
     } else {
       reach_x
     }
@@ -1719,7 +1752,7 @@ fn bar_dots_node(holder : @view.View) -> Unit {
         let laid_x = fn() {
           bar_part_said(Notch) |> ignore
           let l = bar_laid_now()
-          bar_centres(l.w, bar.k_end(), l.items.length())[i] + dot_reach_x(l, i) - 3.5
+          bar_centres(l.w, bar.k_end(), l.items.length())[i] + dot_reach_x(l, i, @double.infinity) - 3.5
         }
         let laid_y = fn() {
           let l = bar_laid_now()
@@ -1738,16 +1771,31 @@ fn bar_dots_node(holder : @view.View) -> Unit {
           }))
           |> ignore
         })
-        bar_all_moved(dot, fn(t) {
-          let l = bar_laid_now()
-          if i >= l.items.length() {
-            return (0.0, 0.0)
-          }
-          let g = bar.grown_at(t)
-          let cx = bar_slot_cx_at(l, i, t) + dot_reach_x(l, i) * g * menu.major_at(t)
-          let cy = l.row_top + l.track / 2.0 - reach_y * g
-          (cx - 3.5 - laid_x(), cy - 3.5 - laid_y())
-        })
+        dot
+        .moved_by(
+          fn(_, _, t) {
+            bar_part_said(Notch)
+            bar_part_said(Ball)
+            bar_part_said(Menu)
+            bar_part_said(More)
+            let l = bar_laid_now()
+            if i >= l.items.length() {
+              return (0.0, 0.0)
+            }
+            let g = bar.grown_at(t)
+            let cx = bar_slot_cx_at(l, i, t) + dot_reach_x(l, i, t) * g * menu.major_at(t)
+            let cy = l.row_top + l.track / 2.0 - reach_y * g
+            (cx - 3.5 - laid_x(), cy - 3.5 - laid_y())
+          },
+          fn(_, _) {
+            bar_part_said(Notch)
+            bar_part_said(Ball)
+            bar_part_said(Menu)
+            bar_part_said(More)
+            dmax(bar_all_until(), bar.more_chosen.ends_at())
+          },
+        )
+        |> ignore
       })
     }
   })

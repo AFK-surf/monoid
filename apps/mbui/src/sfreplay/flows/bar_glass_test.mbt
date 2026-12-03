@@ -15,7 +15,7 @@ test "50-bar-glass" {
     f.tap("icon:chats")
     f.run_for(@sfapp.icon_swap_ms)
     f.see("端到端测试")
-    f.tap("icon:chevron-up")
+    f.tap("icon:chevrons-up-down")
     f.run_for(@ui.move_most_ms)
     f.tap("已归档")
     f.see("=已归档")
