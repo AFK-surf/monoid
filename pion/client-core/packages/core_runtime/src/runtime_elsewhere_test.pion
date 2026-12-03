@@ -205,3 +205,51 @@ test "runtime: what a chat's agent said in Slack and heard there, read of its tr
   let _ = drain_and_emit(sess)
   re_must(sess.core.slack_said_of(station, "k-sl").length() == 0 && sess.core.slack_names_of(station).length() == 0, "nothing read of a workspace no longer the account's")
 }
+
+test "runtime: an agent of the chat not known to have been in Slack as it opened: its detail coming says so, the chat read again" {
+  let h = Harness::new()
+  let _ = re_said(h)
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(station, true)
+  h.canned.set("SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?", [])
+  h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
+    base_codec::json_arr([
+      base_codec::json_int(42), base_codec::json_int(2), base_codec::json_int(2), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"T\",\"channel\":\"CHAT\",\"threadTs\":\"42.1\"}"),
+    ]),
+  ])
+  h.canned.set("SELECT station, archived, id, json FROM chat WHERE station = ? AND +archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1", [
+    base_codec::json_arr([
+      base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-42"),
+      base_codec::json_str("{\"id\":\"c-42\",\"thread\":42,\"title\":\"T\",\"agents\":[{\"key\":\"k-web\",\"runtime\":\"claude\"}]}"),
+    ]),
+  ])
+  // started on still.fail's own page: nothing yet says it was ever in Slack, and no detail of it is here
+  h.canned.set("SELECT summary FROM session WHERE station = ? AND key = ? AND listed = 1", [
+    base_codec::json_arr([base_codec::json_str("{\"key\":\"k-web\",\"connect\":\"chat\"}")]),
+  ])
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":61,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
+  let _ = drain_and_emit(sess)
+  re_must(emitted("\"id\":61,\"value\"") == 1, "the chat said: " + emitted_text())
+  re_must(!sess.core.transcript_watched(station, "k-web"), "an agent with no word of Slack: its transcript not read")
+  // its detail comes: one of its threads was a Slack one (its session's connect a Slack connect's)
+  h.canned.set("SELECT 1 FROM session WHERE station = ? AND key = ?", [base_codec::json_arr([base_codec::json_int(1)])])
+  h.canned.set("SELECT detail FROM session WHERE station = ? AND key = ?", [
+    base_codec::json_arr([base_codec::json_str("{\"session\":{\"key\":\"k-web\",\"connect\":\"c-slack-1\"},\"turns\":[]}")]),
+  ])
+  pion_rt_test_emitted_clear()
+  sess.core.transcript_session_changed(station, "k-web")
+  let _ = drain_and_emit(sess)
+  // (the chat read again as its agent's detail came: nothing it shows changed yet, what it reads did)
+  re_must(sess.core.transcript_watched(station, "k-web") && sess.core.transcript_whole(station, "k-web"), "its transcript read whole now")
+  re_must(sess.core.transcript_open_keys(station).contains("k-web"), "and its live events asked of the stream")
+  // let go of: nothing of the chat kept to be read again
+  send(h, sess, "{\"id\":61,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  re_must(!sess.core.chat_reads_any([(station, "k-web")]), "nothing kept of a chat let go of")
+}

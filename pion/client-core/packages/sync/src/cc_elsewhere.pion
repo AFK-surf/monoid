@@ -80,6 +80,7 @@ pub fn ClientCore::slack_said_read(self : ClientCore, st : String, key : String)
 /// A chat topic no longer shown: the transcripts it read let go of as shown, and the streams ask for the rest alone.
 pub fn ClientCore::chat_reads_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   let ident = chat_ident(topic)
+  self.transcripts.chat_agents.remove(ident)
   let was = match self.transcripts.chat_reads.get(ident) { Some(p) => p; None => return }
   self.transcripts.chat_reads.remove(ident)
   let stations : Array[String] = []
@@ -243,7 +244,9 @@ pub fn ClientCore::take_slack_touched(self : ClientCore) -> Bool {
 
 /// Whether a chat shown reads any of these sessions (their detail decides what it shows of them).
 pub fn ClientCore::chat_reads_any(self : ClientCore, sessions : Array[(String, String)]) -> Bool {
-  if sessions.length() == 0 || self.transcripts.chat_reads.keys().length() == 0 {
+  // (a chat whose agents were in no Slack thread as it was shown reads none of them yet: its agents' details coming
+  // decide whether it will)
+  if sessions.length() == 0 || (self.transcripts.chat_reads.keys().length() == 0 && self.transcripts.chat_agents.keys().length() == 0) {
     return false
   }
   for t in self.all_active_topics() {
@@ -290,6 +293,9 @@ pub fn ClientCore::sent_elsewhere_of(
   newer : Bool,
   lang : String,
 ) -> Array[base_codec::Json] {
+  if !self.can_read_station(st) {
+    return []
+  }
   let agents : Array[present::ElsewhereAgent] = []
   let reads : Array[(String, String)] = []
   let all : Array[(String, String)] = []

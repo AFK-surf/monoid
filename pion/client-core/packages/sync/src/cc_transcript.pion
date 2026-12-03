@@ -176,6 +176,15 @@ pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[S
     }
     self.chat_reads.set(k, kept)
   }
+  for k in self.chat_agents.keys() {
+    let kept : Array[(String, String)] = []
+    for p in self.chat_agents.get(k).unwrap_or([]) {
+      if !stations.contains(p.0) {
+        kept.push(p)
+      }
+    }
+    self.chat_agents.set(k, kept)
+  }
   for st in stations {
     self.sessions_listed.remove(st)
     self.sessions_reading.remove(st)
