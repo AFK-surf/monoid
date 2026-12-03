@@ -513,6 +513,7 @@ $ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.
 $prevStarted = if ($said) { $said.startedAt } else { $null }
 $hadPrevTask = $haveTask
 $registeredNewTask = $false
+$stoppedPrev = $false
 
 function CleanupOld {
   & $old
@@ -526,21 +527,23 @@ if ($nodeDir) {
 }
 
 function RollbackRestart([string]$why) {
-  if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) {
+  if (($swap.aside -and (Test-Path -LiteralPath $swap.aside)) -or $stoppedPrev) {
     if ($haveTask -or $registeredNewTask) { Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue }
     & $ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     if (-not $hadPrevTask -and $registeredNewTask) {
       Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
     }
-    $failed = $app + '.failed'
-    Remove-Item -LiteralPath $failed -Recurse -Force -ErrorAction SilentlyContinue
-    try {
-      Move-Item -LiteralPath $app -Destination $failed
-      Move-Item -LiteralPath $swap.aside -Destination $app
+    if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) {
+      $failed = $app + '.failed'
       Remove-Item -LiteralPath $failed -Recurse -Force -ErrorAction SilentlyContinue
-    } catch {
-      if (-not (Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath $failed)) { Move-Item -LiteralPath $failed -Destination $app -ErrorAction SilentlyContinue }
-      Fail ($why + '; rollback could not restore previous release at ' + $swap.aside + ': ' + $_.Exception.Message)
+      try {
+        Move-Item -LiteralPath $app -Destination $failed
+        Move-Item -LiteralPath $swap.aside -Destination $app
+        Remove-Item -LiteralPath $failed -Recurse -Force -ErrorAction SilentlyContinue
+      } catch {
+        if (-not (Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath $failed)) { Move-Item -LiteralPath $failed -Destination $app -ErrorAction SilentlyContinue }
+        Fail ($why + '; rollback could not restore previous release at ' + $swap.aside + ': ' + $_.Exception.Message)
+      }
     }
     $restartErr = $null
     $restarted = $false
@@ -590,6 +593,7 @@ if (-not $handed) {
   # stops by itself; whatever of it is left after 30 s is ended.
   Step 'restart'
   if ($station -or $haveTask) {
+    $stoppedPrev = $true
     Say (__SAY(cloud.install.win.stopping))
     if ($haveTask) { Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue }
     if ($station) { Stop-Process -Id $station.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -604,7 +608,14 @@ if (-not $handed) {
       [Console]::Error.WriteLine("stillfail install: processes still running from release dir: $pids")
     }
   }
-  if (-not $swap.done) { Swap }
+  if (-not $swap.done) {
+    try { Swap } catch {
+      if ($stoppedPrev -or ($swap.aside -and (Test-Path -LiteralPath $swap.aside))) {
+        RollbackRestart ('failed to stage new release: ' + $_.Exception.Message)
+      }
+      throw
+    }
+  }
 }
 
 # Where a .cmd names a path (station/src/platform/windows.ts cmdPath, the same rule): cmd reads the file in the

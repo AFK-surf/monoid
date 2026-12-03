@@ -617,6 +617,8 @@ test("the Windows non-handoff restart holds install.lock\\pid, backs up the Sche
   const writeCmdFn = /^function WriteCmd\([\s\S]*?^\}$/m.exec(script)?.[0] ?? "";
   assert.match(writeCmdFn, /throw\s*\(/, "WriteCmd throws on unencodable OEM path so RollbackRestart catches it");
   assert.doesNotMatch(writeCmdFn, /\bFail\b/, "WriteCmd must not bypass catch via Fail/exit 1");
+  // Swap failure after stopping the previous station must enter RollbackRestart instead of leaving the station stopped.
+  assert.match(script, /try \{ Swap \} catch \{[\s\S]*?RollbackRestart/, "Swap failure after stopping station triggers RollbackRestart");
   // CleanupOld must be called ONLY after the non-handoff start block (never right after Swap!).
   const startIdx = script.indexOf("Register-ScheduledTask -TaskName $task -Action $action");
   const cleanupCallIdx = script.indexOf("\nCleanupOld\n");
@@ -624,7 +626,7 @@ test("the Windows non-handoff restart holds install.lock\\pid, backs up the Sche
 });
 
 test("Windows RollbackRestart restores the previous app directory, Scheduled Task XML, and falls back or unregisters newly created tasks", { skip: !powershell && "no PowerShell" }, () => {
-  for (const mode of ["restore-task", "unregister-new-task-and-fallback"] as const) {
+  for (const mode of ["restore-task", "unregister-new-task-and-fallback", "swap-failed-after-stop"] as const) {
     const dir = mkdtempSync(join(tmpdir(), "win-rollback-"));
     try {
       const script = windowsInstallScript("https://ember.test", "stable", "en");
@@ -632,9 +634,9 @@ test("Windows RollbackRestart restores the previous app directory, Scheduled Tas
       assert.ok(fn);
       const appDir = join(dir, "app");
       const oldDir = join(dir, "app.old-1");
-      mkdirSync(appDir, { recursive: true });
+      mkdirSync(join(appDir, "mesh", "target", "release"), { recursive: true });
       mkdirSync(join(oldDir, "mesh", "target", "release"), { recursive: true });
-      writeFileSync(join(appDir, "VERSION"), "broken-new\n");
+      writeFileSync(join(appDir, "VERSION"), mode === "swap-failed-after-stop" ? "good-old\n" : "broken-new\n");
       writeFileSync(join(oldDir, "VERSION"), "good-old\n");
       writeFileSync(join(oldDir, "mesh", "target", "release", "stillfail-station-w.exe"), "stub-exe");
       const logFile = join(dir, "ops.log");
@@ -646,12 +648,13 @@ test("Windows RollbackRestart restores the previous app directory, Scheduled Tas
           [
             "$ErrorActionPreference = 'Stop'",
             `$app = '${q(appDir)}'`,
-            `$swap = @{ aside = '${q(oldDir)}'; done = $true }`,
-            mode === "restore-task" ? "$haveTask = $true" : "$haveTask = $false",
-            mode === "restore-task" ? "$hadPrevTask = $true" : "$hadPrevTask = $false",
-            "$registeredNewTask = $true",
+            mode === "swap-failed-after-stop" ? "$swap = @{ aside = $null; done = $false }" : `$swap = @{ aside = '${q(oldDir)}'; done = $true }`,
+            "$stoppedPrev = $true",
+            mode === "unregister-new-task-and-fallback" ? "$haveTask = $false" : "$haveTask = $true",
+            mode === "unregister-new-task-and-fallback" ? "$hadPrevTask = $false" : "$hadPrevTask = $true",
+            mode === "swap-failed-after-stop" ? "$registeredNewTask = $false" : "$registeredNewTask = $true",
             "$task = 'still.fail station'",
-            mode === "restore-task" ? "$prevTaskXml = '<Task>previous-xml</Task>'" : "$prevTaskXml = $null",
+            mode === "unregister-new-task-and-fallback" ? "$prevTaskXml = $null" : "$prevTaskXml = '<Task>previous-xml</Task>'",
             "$arguments = 'run'",
             "$ours = { @() }",
             `function Stop-ScheduledTask { param($TaskName, $ErrorAction) Add-Content -LiteralPath '${q(logFile)}' -Value ('stop:{0}' -f $TaskName) }`,
@@ -670,10 +673,12 @@ test("Windows RollbackRestart restores the previous app directory, Scheduled Tas
       assert.equal(ran.status, 1, `${mode}: ${ran.stdout}${ran.stderr}`);
       assert.match(ran.stderr, /rolled back to the previous version/, mode);
       assert.equal(readFileSync(join(appDir, "VERSION"), "utf8"), "good-old\n", `${mode}: previous app directory restored`);
-      assert.equal(existsSync(oldDir), false, `${mode}: old backup moved back into place`);
+      if (mode !== "swap-failed-after-stop") {
+        assert.equal(existsSync(oldDir), false, `${mode}: old backup moved back into place`);
+      }
       const ops = readFileSync(logFile, "utf8");
       assert.match(ops, /stop:still\.fail station/, mode);
-      if (mode === "restore-task") {
+      if (mode === "restore-task" || mode === "swap-failed-after-stop") {
         assert.match(ops, /register:still\.fail station:<Task>previous-xml<\/Task>/);
         assert.match(ops, /start:still\.fail station/);
         assert.doesNotMatch(ops, /unregister:/);

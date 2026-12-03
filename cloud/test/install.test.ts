@@ -1987,6 +1987,19 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
     assert.equal(mr.status, 0, mr.out);
     assert.equal(existsSync(oldExited), true, "macOS launchd migration stopped existing nohup process before bootstrap");
     assert.equal(existsSync(join(mData, "stillfail.pid")), false, "stale stillfail.pid removed");
+
+    // 3. Stale reused PID in stillfail.pid belonging to an unrelated process must NEVER receive TERM or KILL.
+    const bystander = spawn("sleep", ["30"], { stdio: "ignore" });
+    try {
+      writeFileSync(join(mData, "stillfail.pid"), `${bystander.pid}\n`);
+      const mr2 = mm.run([], { STILLFAIL_START_WAIT: "0" });
+      assert.equal(mr2.status, 0, mr2.out);
+      let alive = false;
+      try { process.kill(bystander.pid!, 0); alive = true; } catch {}
+      assert.equal(alive, true, "unrelated process whose PID collided with stale stillfail.pid was not signaled");
+    } finally {
+      try { bystander.kill("SIGKILL"); } catch {}
+    }
   } finally {
     if (oldMacPid) { try { process.kill(oldMacPid, "SIGKILL"); } catch {} }
     mm.done();

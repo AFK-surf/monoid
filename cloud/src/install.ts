@@ -792,11 +792,26 @@ prev_started=$(said startedAt)
 new_pid=""
 service_written=""
 stopped_prev=""
+is_our_station_pid() {
+  cmd_s=$(ps -p "$1" -o command= 2>/dev/null || true)
+  case "$cmd_s" in
+    *"$app/bin/stillfail"*|*"$data/app/bin/stillfail"*|*"$app/mesh/"*|*"$data/app/mesh/"*) return 0 ;;
+    *stillfail-station*)
+      case "$cmd_s" in
+        *"$data"*|*"$cur"*) return 0 ;;
+        *"--data "*|*"/app/"*) return 1 ;;
+        *) return 0 ;;
+      esac ;;
+    *) return 1 ;;
+  esac
+}
 stop_pid() {
   sp="$1"
   [ -n "$sp" ] && kill -0 "$sp" 2>/dev/null || return 0
+  is_our_station_pid "$sp" || return 0
   kill "$sp" 2>/dev/null || true
   for _ in $(seq 1 15); do kill -0 "$sp" 2>/dev/null || return 0; sleep 1; done
+  is_our_station_pid "$sp" || return 0
   kill -9 "$sp" 2>/dev/null || true
   for _ in 1 2 3; do kill -0 "$sp" 2>/dev/null || return 0; sleep 1; done
 }
