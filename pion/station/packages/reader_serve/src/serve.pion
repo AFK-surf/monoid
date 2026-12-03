@@ -1842,33 +1842,37 @@ fn ServeRunner::read_path(
   ])
   match self.reader.read_text_for_serve(op, ask) {
     Ok(text) => Ok(Done::Text(200, text))
-    Err(readops_core::ReadError::Refused(status, m)) => {
-      let pending = match builders_core::json_get_last(self.set, "pending") {
-        Some(base_codec::Json::Arr(all)) => {
-          let mut matched = false
-          for i in 0..<all.length() {
-            match all[i] {
-              base_codec::Json::Str(p) => {
-                if (m).starts_with(p) {
-                  matched = true
-                  break
-                }
-              }
-              _ => ()
-            }
-          }
-          matched
-        }
-        _ => true
-      }
-      if pending {
-        Ok(Done::Give)
-      } else {
-        Ok(Done::Text(status, generic_json(status, m)))
-      }
+    // (a refusal whose words a pending read gives, coded or not, is Node's to answer: `Done::Give`)
+    Err(readops_core::ReadError::Refused(status, m)) => if read_pending(self.set, m) {
+      Ok(Done::Give)
+    } else {
+      Ok(Done::Text(status, generic_json(status, m)))
     }
-    Err(readops_core::ReadError::RefusedCoded(status, m, code)) => Ok(Done::Text(status, error_coded_json(m, code)))
+    Err(readops_core::ReadError::RefusedCoded(status, m, code)) => if read_pending(self.set, m) {
+      Ok(Done::Give)
+    } else {
+      Ok(Done::Text(status, error_coded_json(m, code)))
+    }
     Err(e) => Err(readops_core::read_error_message(e))
+  }
+}
+
+/// Whether a read refused with `m` waits on something Node has yet to build (`set.pending`'s prefixes, Node
+/// `READS_PENDING`; none said: every refusal).
+fn read_pending(set : base_codec::Json, m : String) -> Bool {
+  match builders_core::json_get_last(set, "pending") {
+    Some(base_codec::Json::Arr(all)) => {
+      for i in 0..<all.length() {
+        match all[i] {
+          base_codec::Json::Str(p) => if m.starts_with(p) {
+            return true
+          }
+          _ => ()
+        }
+      }
+      false
+    }
+    _ => true
   }
 }
 

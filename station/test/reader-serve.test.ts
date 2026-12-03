@@ -493,7 +493,8 @@ test("`--serve` as its golden answers: framing, viewer gating, local reads, batc
       srv.tell({ viewer: { conn: 11, viewer: BASE_VIEWER, moved: true, floor: 9200 }, wall: 1750000001000 });
       const floor426 = (await waitFloor.response)!;
       assert.equal(floor426.head.status, 426);
-      assert.deepEqual(JSON.parse(floor426.text), { error: "Please update", update: true });
+      // (Node mesh/serve.ts's floor refusal: its words, then the code a newer client says them by)
+      assert.deepEqual(JSON.parse(floor426.text), { error: "Please update", errorCode: { key: "station.admin.updateApp" }, update: true });
 
       const floorOk = (await srv.request(11, {
         method: "GET",
