@@ -497,6 +497,33 @@ static void test_read_file_slice(void) {
     assert(b == NULL && n == -1);
 }
 
+static void test_sha256_hex(void) {
+    char hex[65];
+    sth_sha256_hex((const uint8_t *)"abc", 3, hex);
+    if (strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") != 0) { fprintf(stderr, "sha256(abc) = %s\n", hex); abort(); }
+    static const struct { int64_t n; const char *want; } cases[] = {
+        {0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+        {1, "084fed08b978af4d7d196a7446a86b58009e636b611db16211b65a9aadff29c5"},
+        {55, "e7313d333c272e639f790978283f9eb392e843d0f29b7016828bb1daa4aac70b"},
+        {56, "4324d65f3c103567f5589c710bc08f8523f929a9272e3af36fc968e52abc6c27"},
+        {63, "81c80242132f230c3bd41b3e63bbcff16107339549214a99614ff26664625055"},
+        {64, "39e3d7b6b5d075d37d053ad89b24b41bef4f3c29760c84447cab3f3be1882241"},
+        {65, "aacca6ff74fdbb296d165a45cecfa04e5127bc008770fbbdd48006f2d2fae95e"},
+        {119, "9ce7368e4daf32341631b492e80359dc9f594b48453cd0dd5bf0b19279cc177e"},
+        {120, "7836b787757e95e58b3ca5aec90b1b004e8deba1e50e9675af9cabf1a13a04b5"},
+        {128, "d2742f1f4ac6bb7ca2b239ee18402ba8b3f9f8e652d2a72973c2b9ba11c08cf6"},
+        {1000000, "1dc6622e2b0d38fe9e646130ff9014746cfa84d65e17c919e2834277d318c78a"},
+    };
+    uint8_t *buf = (uint8_t *)malloc(1000000);
+    if (buf == NULL) { abort(); }
+    for (int64_t i = 0; i < 1000000; i++) { buf[i] = (uint8_t)((i * 7 + 3) & 0xff); }
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        sth_sha256_hex(buf, cases[c].n, hex);
+        if (strcmp(hex, cases[c].want) != 0) { fprintf(stderr, "sha256 of %lld bytes = %s\n", (long long)cases[c].n, hex); abort(); }
+    }
+    free(buf);
+}
+
 int main(void) {
     test_stdin_backpressure_strict_cap();
     test_sth_stop_preserves_stdin_and_eof();
@@ -507,6 +534,7 @@ int main(void) {
     sth_disable_thp();
     sth_malloc_trim();
     test_read_file_slice();
+    test_sha256_hex();
     printf("host_shim_test: ALL PASSED\n");
     return 0;
 }

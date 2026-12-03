@@ -13,8 +13,10 @@ tables, Port/Effect/Whole/Daemon wrappers or a sessions subprocess protocol.
 
 Keep every listener local. Check the request authority and Origin before
 dispatch on TCP. Report readiness only after the advertised resource exists.
-An HTTP door is one actor: a handler that waits on another actor (`/mcp`)
-answers through `Handler::Later`, never by blocking it.
+An HTTP door is one actor: a handler that waits on another actor (`/mcp`,
+`POST /admin-api/updates/check` on an `AdminPool` thread) answers
+through `Handler::Later`, never by blocking it. Standalone `update` CLI
+(`host_main/src/update_cli.pion`) delegates to `station_cli::run_update_command`.
 
 Members' devices reach the station only through host_mesh's member door: a business package serves the
 `MemberAsk`s it is handed (host_sessions: chats, the vault's routes) for the `Viewer` they carry, within that
@@ -67,6 +69,10 @@ copies in `config.json` in Node's format, and lends a subscription's login for e
 running on it here, a lend waiting 10 s at most). A share is lent only in the workspace its request was admitted in.
 It writes credentials 0600 through `upkeep_write_private`. Every writer of `config.json` in this process goes through
 host_upkeep's `update_config`, one at a time.
+
+What of this machine the station uses (station/src/resources/watch.ts) is host_upkeep's process watch
+(`process_watch*.pion`, its own thread): looked at only while a page asks, each process put to a chat, the agents or
+the station; `GET /parts/route/resources` waits on it through `Handler::Later`.
 
 This station's copies (station/src/replica/copies.ts, peers.ts, places.ts) are host_upkeep's copies actor
 (`copies*.pion`). Nothing waits on it: what others tell it (the sessions program's changes, what the sessions actor
@@ -182,4 +188,8 @@ given in the release's `main.js`, never as STILLFAIL_PION_READER, which the laun
 with `STILLFAIL_MB_STATION_BIN` (a dev cloud, a real iroh relay, the owner's real core) runs in its own
 `station-host-token` job, as does `overview-workspaces.test.ts` (each member's overview of their own workspace alone,
 asked and told on a stream coming back, put through the real core's `Overview` shape; the member door's client is
-`member-door.ts`).
+`member-door.ts`). `ways-told.test.ts` (in `station-host-e2e`'s `faults` shard) has a member change a workspace's ways on one
+of two hosts: each tells the test's cloud `ways.put`, once a socket, and the other's devices are told `event: ways`. A cloud
+entry's race through curl (`host_upkeep/native/download.c` `upkeep_cloud_perform`: the release feed, rollbacks and the
+`update` command) is checked against mock TLS servers by `host_upkeep/tests/integration.mjs`; the presence device tools on
+real processes by `host_mesh/integration -- --presence-tools`.

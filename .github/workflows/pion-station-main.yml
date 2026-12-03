@@ -165,12 +165,14 @@ jobs:
           pionc run pion/station-host/tests/streams & p_st=$!
           pionc run pion/station-host/host_connects/tests & p_hc=$!
           pionc run pion/station-host/host_devices/tests/integration & p_hd=$!
+          pionc run pion/station-host/host_mesh/integration -- --presence-tools & p_pt=$!
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           rc=0
           wait "$p_rt" || rc=1
           wait "$p_st" || rc=1
           wait "$p_hc" || rc=1
           wait "$p_hd" || rc=1
+          wait "$p_pt" || rc=1
           wait "$p_bin" || rc=1
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           # Phase 3: host_main ELF smoke tests in parallel.
@@ -253,7 +255,7 @@ jobs:
   # and CLI cases, which with them ran up to its 3 minutes (a slow runner's setting up alone took 111 s). Split in two
   # shards of about 60 s each (fault-replica-retire-faults alone takes about 60 s), each building the host on its own CAS
   # slot (seeded from station-host-engines', which builds the same host, until main has saved it). What the host does
-  # not do yet is named and skipped: Comma's and Feishu's sockets, `stillfail update`.
+  # not do yet is named and skipped: Comma's and Feishu's sockets.
   station-host-e2e:
     needs: [wait-shell]
     if: ${{ !cancelled() && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
@@ -264,13 +266,13 @@ jobs:
       matrix:
         include:
           - shard: faults
-            pass: 10
+            pass: 14
             files: >-
               pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/fault-replica-retire.test.ts
-              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/comma-worker.test.ts
-              station/test/mb-fault-lock-and-mesh.test.ts
+              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/ways-told.test.ts
+              station/test/mb-fault-lock-and-mesh.test.ts station/test/mb-fault-net-and-backpressure.test.ts
           - shard: moves
-            pass: 25
+            pass: 26
             files: >-
               pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts
               pion/station-host/tests/e2e/group-worker.test.ts pion/station-host/tests/e2e/fault-replica-retire-move.test.ts
@@ -329,6 +331,7 @@ jobs:
           export PATH="$(dirname "$compiler"):$PATH"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
+          export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           at "natives ready"
           wait "$p_apt" || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
@@ -342,7 +345,7 @@ jobs:
             STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
             STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
-            --test-skip-pattern='Comma.s socket refused|the release feed' $FILES > "$RUNNER_TEMP/e2e.tap" 2>&1 || { cat "$RUNNER_TEMP/e2e.tap"; exit 1; }
+            --test-skip-pattern='Comma.s socket refused' $FILES > "$RUNNER_TEMP/e2e.tap" 2>&1 || { cat "$RUNNER_TEMP/e2e.tap"; exit 1; }
           at "suites ended"
           grep -Fx '# fail 0' "$RUNNER_TEMP/e2e.tap"
           grep -Fx "# pass $PASS" "$RUNNER_TEMP/e2e.tap"
@@ -417,6 +420,7 @@ jobs:
           export PATH="$(dirname "$compiler"):$PATH"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
+          export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 pion-reader:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           "$(node scripts/native.ts path iroh-relay linux-x64)/iroh-relay" --dev > "$RUNNER_TEMP/relay.log" 2>&1 &
           at "natives ready"

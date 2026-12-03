@@ -184,10 +184,10 @@ pub fn ClientCore::composer_waits_for(self : ClientCore, key : String, st : Stri
 
 /// The files `composer.add` took with their bytes (`add`): each kept whole on the device, and set going up to `st` now
 /// unless it waits (`wait`), when it waits here for its station or its message (`#wait`).
-fn ClientCore::composer_added(self : ClientCore, key : String, st : String, sources : Array[(String, Bytes)], wait : Bool) -> Unit {
+fn ClientCore::composer_added(self : ClientCore, key : String, st : String, sources : Array[(String, Bytes, String)], wait : Bool) -> Unit {
   let s = self.composers.state_for(key)
   for i in 0..<sources.length() {
-    let (id, bytes) = sources[i]
+    let (id, bytes, type_) = sources[i]
     let mut name = ""
     let mut size = bytes.length().to_int64()
     let mut too_big = false
@@ -204,12 +204,12 @@ fn ClientCore::composer_added(self : ClientCore, key : String, st : String, sour
     let goes_to = if is_fresh_key(key) { "" } else { st }
     if wait {
       self.composer_uploads.sources.set(id, ComposerSource::{ station: goes_to, name, size, bytes })
-      self.composer_keep_whole(id, goes_to, name, bytes)
+      self.composer_keep_whole(id, goes_to, name, bytes, type_)
     } else {
       // (set going first, so it is held here as its parts are kept; one refused at once keeps nothing)
       let u = self.composer_upload(st, id, name, bytes)
       if u.done.is_none() && (u.error.is_none() || self.composer_uploads.sources.get(id).is_some()) {
-        self.composer_keep_whole(id, goes_to, name, bytes)
+        self.composer_keep_whole(id, goes_to, name, bytes, type_)
       }
     }
   }
@@ -219,7 +219,7 @@ fn ClientCore::composer_added(self : ClientCore, key : String, st : String, sour
 
 /// A file kept whole on the device while it is in a draft or its message waits (`#keepWhole`), with what it is
 /// written down beside it: its message goes on from it should the app end first (`#fromKept`).
-fn ClientCore::composer_keep_whole(self : ClientCore, id : String, st : String, name : String, bytes : Bytes) -> Unit {
+fn ClientCore::composer_keep_whole(self : ClientCore, id : String, st : String, name : String, bytes : Bytes, type_ : String) -> Unit {
   let size = bytes.length().to_int64()
   if size <= 0L || size > views::KEEP_OUTBOX_MOST {
     return
@@ -228,7 +228,7 @@ fn ClientCore::composer_keep_whole(self : ClientCore, id : String, st : String, 
     ("station", base_codec::json_str(st)),
     ("name", base_codec::json_str(name)),
     ("size", base_codec::json_int64(size)),
-    ("type", base_codec::json_str("")),
+    ("type", base_codec::json_str(type_)),
   ]))
   let epoch = self.account_epoch
   // (each part only while the account it was kept for stands and the file is still held here: let go of, or another
@@ -242,7 +242,7 @@ fn ClientCore::composer_keep_whole(self : ClientCore, id : String, st : String, 
       return
     }
     let end = if at + views::UPLOAD_PART < bytes.length() { at + views::UPLOAD_PART } else { bytes.length() }
-    self.drive_kept.keep_k(outbox_kept_id(id), "outbox", 0L, size, "", at.to_int64(), bytes.slice(at, end), fn() -> Unit {
+    self.drive_kept.keep_k(outbox_kept_id(id), "outbox", 0L, size, type_, at.to_int64(), bytes.slice(at, end), fn() -> Unit {
       (parts[0])(end)
     })
   })

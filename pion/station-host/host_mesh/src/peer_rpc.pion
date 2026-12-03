@@ -218,6 +218,8 @@ struct Exchange {
   mut source : Option[station_sys::ReadOnlyFile]
   mut source_at : Int64
   mut allow_lock_off : Bool
+  // An ask a rig of its workspace may answer (`ways.*`, ways_relays.pion `rig_peer`).
+  mut allow_rig : Bool
 }
 
 struct PeerTransport {
@@ -255,7 +257,7 @@ fn exchange_for(peer : String, ws : String, head : Bytes, body : Option[Bytes], 
   Exchange::{
     deadline:deadline,peer:peer,workspace:ws,head:head,body:body,listed:listed,answer:answer,connection:connection,stream:-1L,stage:stage,call_id:0L,
     read_call_id:0L,write_call_id:0L,write_done:false,source_err:"",
-    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,allow_lock_off:false,
+    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,allow_lock_off:false,allow_rig:false,
   }
 }
 
@@ -302,7 +304,8 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
     net.retry=now+30000L
     match self.client.store.state {
       Some(state) if state.station==self.client.key.id && state.workspace!="" && state.removed_at.is_none() => {
-        let bind=mesh_door::direct_iroh_bind(self.client.key.seed,[station_mesh::PEER_BYTES_ALPN,station_mesh::PEER_HTTP_ALPN,station_mesh::ALPN],state.relay_urls,
+        self.bind_anew(clock_now_ms(w)/1000L)
+        let bind=mesh_door::direct_iroh_bind(self.client.key.seed,[station_mesh::PEER_BYTES_ALPN,station_mesh::PEER_HTTP_ALPN,station_mesh::ALPN],self.ways_sync.bound,
           env_get(w,"STILLFAIL_NO_DISCOVERY")!=Some("1"),false,"bbr",bind_addr=env_get(w,"STILLFAIL_MESH_BIND_ADDR"))
         net.binding=self.issue(bind)
       }
@@ -356,32 +359,13 @@ fn Plane::start_body_duplex(self : Plane, q : Exchange, now : Int64) -> Unit {
   }
 }
 
-fn eligible(store : station_cloud::CloudStore,ws : String,id : String,secs : Int64) -> Option[base_codec::Json] {
-  if !store.peers_current || store.removed() { return None }
-  for m in store.full_memberships(secs.to_double()) {
-    if m.workspace!=ws || waiting_for_lock(store,ws,secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) { continue }
-    for peer in m.peers {
-      if station_common::json_str_field(peer,"id")==Some(id) { return Some(peer) }
-    }
-  }
-  None
-}
-
-// The workspace a request to `id` is made in: the one named, else the first this station shares with it.
-fn shared_workspace(store : station_cloud::CloudStore,wanted : Option[String],id : String,secs : Int64) -> Option[String] {
-  match wanted { Some(ws) if ws!="" => return Some(ws); _ => () }
-  match store.home() { Some(h) if eligible(store,h,id,secs).is_some() => return Some(h); _ => () }
-  for m in store.full_memberships(secs.to_double()) { if eligible(store,m.workspace,id,secs).is_some() { return Some(m.workspace) } }
-  None
-}
-
 // Start dialing `id` with `request` without touching `answer` on synchronous pre-dial refusal.
-fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None,allow_lock_off : Bool=false) -> Result[Unit,(String,Bool)] {
+fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None,allow_lock_off : Bool=false,allow_rig : Bool=false) -> Result[Unit,(String,Bool)] {
   let store=self.client.store
   let ws=match shared_workspace(store,wanted,id,secs) { Some(ws) => ws; None => return Err(("that station is not another station of this chat's workspace",false)) }
   let peer=match peer_exchange_eligible(store,self.client.key.id,ws,id,secs,allow_lock_off) {
     Some(p) => p
-    None => return Err(("station has no current admitted peer",false))
+    None => match if allow_rig { rig_peer(store,ws,id,secs) } else { None } { Some(p) => p; None => return Err(("station has no current admitted peer",false)) }
   }
   if self.net.endpoint<0L { return Err(("peer transport unavailable: the station is not on the mesh yet",true)) }
   if self.net.busy()>=MAX_EXCHANGES { return Err(("peer transport busy",true)) }
@@ -389,11 +373,12 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   let head=match station_mesh::encode_peer_request(env,true) { Ok(b) => b; Err(e) => return Err((e,false)) }
   let ips : Array[String]=[]
   match base_codec::json_get(peer,"ips") { Some(Arr(values)) => { for v in values { match v { Str(s) => ips.push(s); _ => () } } }; _ => () }
-  let relays=match store.state { Some(st) => st.relay_urls; None => [] }
+  let addr=self.dial_addr(ws,id,secs)
   let q=exchange_for(id,ws,head,body,listed,Some(answer),-1L,Connect,now+(if listed.is_some() { LIST_MS } else { CONNECT_MS }))
   q.source=source
   q.allow_lock_off=allow_lock_off
-  self.exchange(q,Connect,mesh_door::direct_iroh_connect(self.net.endpoint,id,station_mesh::PEER_BYTES_ALPN,[],relays,ips=ips))
+  q.allow_rig=allow_rig
+  self.exchange(q,Connect,mesh_door::direct_iroh_connect(self.net.endpoint,id,station_mesh::PEER_BYTES_ALPN,[],addr.relays,ips=ips,disabled_relays=addr.disabled_relays))
   Ok(())
 }
 
@@ -535,7 +520,7 @@ fn hex_of(s : String) -> String {
 }
 
 fn Plane::mesh_completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Bool {
-  self.peer_completed(d,now,secs) || self.member_completed(w,d,now,secs) || self.gate_completed(d,now,secs) || self.forward_completed(d,now,secs)
+  self.peer_completed(d,now,secs) || self.relay_completed(d,now) || self.member_completed(w,d,now,secs) || self.gate_completed(d,now,secs) || self.forward_completed(d,now,secs)
 }
 
 fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Bool {
@@ -552,6 +537,8 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
         _ => base_codec::json_get(decoded(host_shim::shell_sync("iroh.sockets",base_codec::json_stringify(base_codec::json_obj([("id",base_codec::json_int64(handle))])))),"value").unwrap_or(base_codec::json_arr([]))
       }
       self.said.push("mesh listening station="+self.client.key.id+" sockets="+base_codec::json_stringify(sockets))
+      // (the ways changed while it was bound: the relays they want now kept, ways_relays.pion)
+      self.sync_bound_relays(secs)
     }
     n.retry=now+30000L
     return true
@@ -728,7 +715,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
 }
 
 fn Plane::answer_head(self : Plane,q : Exchange,head : base_codec::Json,secs : Int64) -> Unit {
-  if peer_exchange_eligible(self.client.store,self.client.key.id,q.workspace,q.peer,secs,q.allow_lock_off).is_none() { self.end_exchange(q,Err("peer membership changed")); return }
+  if !exchange_admitted(self.client.store,self.client.key.id,q,secs) { self.end_exchange(q,Err("peer membership changed")); return }
   match station_common::json_str_field(head,"error") {
     Some(e) => { self.end_exchange(q,Err(e)); return }
     None => ()
@@ -762,6 +749,11 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   }
   if !env.has_bytes {
     match self.handle_peer_lock_rpc(env.workspace, env.request, now, secs) {
+      Some(Ok(res)) => { self.reply(q, station_mesh::encode_peer_answer_ok(res, false, true), None); return }
+      Some(Err(why)) => { self.reply(q, station_mesh::encode_peer_answer_err(why, true), None); return }
+      None => ()
+    }
+    match self.handle_peer_ways_rpc(env.workspace, env.request, now, secs) {
       Some(Ok(res)) => { self.reply(q, station_mesh::encode_peer_answer_ok(res, false, true), None); return }
       Some(Err(why)) => { self.reply(q, station_mesh::encode_peer_answer_err(why, true), None); return }
       None => ()

@@ -197,6 +197,9 @@ test "member duplex: draining read-half reset/error via real front_link sock_giv
     synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(),
     lock_sync: LockSyncState::new(),
+    ways: station_mesh::WaysStore::new("", []),
+    ways_sync: WaysSyncState::new(),
+    tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
   }
   // Issue a real `istream.read` while draining (`end_flushed == true`).
   plane.front_issue(-10L, mesh_door::direct_istream_read(sid))
@@ -243,6 +246,9 @@ test "peer rig duplex: forbidden on member door, single-stream reclaim preserves
     synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(),
     lock_sync: LockSyncState::new(),
+    ways: station_mesh::WaysStore::new("", []),
+    ways_sync: WaysSyncState::new(),
+    tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
   }
   let q : DuplexQueue[MemberDuplexOpen] = DuplexQueue::new(4, 4)
   plane.members.duplex_sink = Some(q)
@@ -308,6 +314,9 @@ test "front_link subscribes conn.closed per accepted conn and cleans takers/Forw
     synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(),
     lock_sync: LockSyncState::new(),
+    ways: station_mesh::WaysStore::new("", []),
+    ways_sync: WaysSyncState::new(),
+    tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
   }
   // Simulate front responding to `accept` with conn=42.
   fl.asks.set(1L, Asked::{ serial: -1L, op: "accept" })

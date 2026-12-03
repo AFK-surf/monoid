@@ -86,6 +86,7 @@ pub fn fixture_reset() -> Unit {
   fix_core_for.val = 0.0
   fix_station_for.val = 0.0
   fix_named_kept.clear()
+  fix_named_refused.val = None
   fix_vault.val = ""
   fix_phone.val = ""
   fix_phone_scope.val = ""

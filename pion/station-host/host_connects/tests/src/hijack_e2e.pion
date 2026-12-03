@@ -285,33 +285,10 @@ fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, Strin
       if fd_max < 0 { err_msg = Some("connect max frame failed"); host_runtime::cancel(http_tok); return }
       let max_req = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_json + "\n"
       let _ = tcp_write(w, fd_max, max_req)
-      let payload_sb = StringBuilder()
-      // 1023 comment lines of 64 bytes each (65,472 B) + 40-byte comment + 24-byte trailing command = 65,536 B
-      // (stays under both canonical PTY line limits and 80-col readline horizontal-scroll redraw on macOS /bin/sh).
-      for _l in 0..<1023 {
-        payload_sb.write_string("# ")
-        for _i in 0..<61 { payload_sb.write_string("z") }
-        payload_sb.write_string("\n")
-      }
-      payload_sb.write_string("# ")
-      for _i in 0..<37 { payload_sb.write_string("z") }
-      payload_sb.write_string("\nprintf '%s%s\\n' MAX_ OK\n")
-      let big_payload = payload_sb.to_string()
-      if big_payload.length() != 65536 {
-        tcp_close(w, fd_max)
-        err_msg = Some("test bug: expected 65536-byte payload, got " + big_payload.length().to_string())
-        host_runtime::cancel(http_tok)
-        return
-      }
-      let big_frame = host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, big_payload)
-      // Send in 4 fragmented chunks to prove in_buf accumulates full 65,541 wire bytes without pausing EV_READ.
-      let q1 = big_frame.length() / 4
-      let q2 = big_frame.length() / 2
-      let q3 = (big_frame.length() * 3) / 4
-      let _ = tcp_write(w, fd_max, big_frame.slice(0, q1))
-      let _ = tcp_write(w, fd_max, big_frame.slice(q1, q2))
-      let _ = tcp_write(w, fd_max, big_frame.slice(q2, q3))
-      let _ = tcp_write(w, fd_max, big_frame.slice(q3, big_frame.length()))
+      // Disable PTY echo and drain the 64 KiB payload through awk instead of 1,024 interactive shell prompt/readline
+      // round-trips (which amplified to ~277 KiB of TTY redraw and timed out 5 s on virtualized macOS CI runners).
+      let setup_frame = host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "stty -echo; printf '%s%s\\n' RDY_ 1; awk '/^MAX_''OK$/{print; exit}'\n")
+      let _ = tcp_write(w, fd_max, setup_frame)
       let _ = tcp_set_nonblock(w, fd_max, true)
       let max_tok = host_runtime::CancelToken::new()
       let max_r_res : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, max_tok)
@@ -322,10 +299,33 @@ fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, Strin
       let _ = max_r.add(w, fd_max, 1, net::EV_READ)
       let mut max_rx = ""
       let mut max_200 = false
+      let mut saw_rdy = false
+      let mut sent_big = false
       let mut saw_max_ok = false
       let mut out_bytes = 0
+      let mut out_tail = ""
       let mut saw_eof = false
       let mut m_rounds = 0
+      let payload_sb = StringBuilder()
+      // 1023 lines of 64 bytes (65,472 B) + 57-byte line + 7-byte "MAX_OK\n" = 65,536 B (every line <= 64 B, under MAX_CANON).
+      for _l in 0..<1023 {
+        for _i in 0..<63 { payload_sb.write_string("z") }
+        payload_sb.write_string("\n")
+      }
+      for _i in 0..<56 { payload_sb.write_string("z") }
+      payload_sb.write_string("\nMAX_OK\n")
+      let big_payload = payload_sb.to_string()
+      if big_payload.length() != 65536 {
+        max_r.close(w)
+        tcp_close(w, fd_max)
+        err_msg = Some("test bug: expected 65536-byte payload, got " + big_payload.length().to_string())
+        host_runtime::cancel(http_tok)
+        return
+      }
+      let big_frame = host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, big_payload)
+      let q1 = big_frame.length() / 4
+      let q2 = big_frame.length() / 2
+      let q3 = (big_frame.length() * 3) / 4
       let deadline_us = clock_monotonic_us() + 5000000L
       while clock_monotonic_us() < deadline_us && !saw_max_ok && !saw_eof {
         m_rounds = m_rounds + 1
@@ -362,12 +362,26 @@ fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, Strin
                 max_rx = rest
                 if kind == host_connects::TERM_KIND_OUT {
                   out_bytes = out_bytes + payload.length()
-                  if payload.contains("MAX_OK") { saw_max_ok = true }
+                  let probe = out_tail + payload
+                  if !saw_rdy && probe.contains("RDY_1") { saw_rdy = true }
+                  if sent_big && probe.contains("MAX_OK") { saw_max_ok = true }
+                  out_tail = if probe.length() > 16 { probe.slice(probe.length() - 16, probe.length()) } else { probe }
                 }
               }
               _ => break
             }
           }
+        }
+        if saw_rdy && !sent_big {
+          // Send in 4 fragmented chunks to prove in_buf accumulates full 65,541 wire bytes without pausing EV_READ.
+          let _ = tcp_set_nonblock(w, fd_max, false)
+          let _ = tcp_write(w, fd_max, big_frame.slice(0, q1))
+          let _ = tcp_write(w, fd_max, big_frame.slice(q1, q2))
+          let _ = tcp_write(w, fd_max, big_frame.slice(q2, q3))
+          let _ = tcp_write(w, fd_max, big_frame.slice(q3, big_frame.length()))
+          let _ = tcp_set_nonblock(w, fd_max, true)
+          out_tail = ""
+          sent_big = true
         }
       }
       max_r.close(w)

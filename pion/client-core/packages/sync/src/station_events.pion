@@ -797,6 +797,9 @@ pub struct StationEvents {
   mut overview_unread : Bool
   // the stream (`stream_epoch`) whose `GET /overview` is out
   mut overview_fetch : Option[Int64]
+  /// Why its overview's read was refused (its status and what it said), while none came since: what the `connects`
+  /// list says of it (`views.ts` `connectsPartOf`'s `err`).
+  pub mut overview_refused : Option[(Int, Bytes)]
   mut stream_epoch : Int64
   mut stream_fiber : Option[effect::Fiber[Unit]]
   mut active_stream_fiber : Option[effect::Fiber[Unit]]
@@ -817,6 +820,10 @@ pub struct StationEvents {
   mut reopening : Bool
   // when the stream last brought anything, on the runtime's clock (none: never)
   mut heard_at : Int64
+  // the same on the wall clock (`station_events_wake.pion`: a freeze the runtime's clock may not show)
+  mut heard_wall_at : Int64
+  // the wakes heard and what they let the stream do (`station_events_wake.pion`, `link.ts` `#noteWake`)
+  woke : StreamWoke
   // where the device is in the station's log, written down with what its events changed (`station_events_heard.pion`)
   mut cursor : store::EventCursor
   // the readings afresh under way, by their epoch: the lists each has yet to read
@@ -884,6 +891,7 @@ pub fn StationEvents::new(
     paused_for_admission: false,
     overview_unread: false,
     overview_fetch: None,
+    overview_refused: None,
     stream_epoch: 1L,
     stream_fiber: None,
     active_stream_fiber: None,
@@ -895,6 +903,8 @@ pub fn StationEvents::new(
     handing_over: false,
     reopening: false,
     heard_at: -1L,
+    heard_wall_at: -1L,
+    woke: StreamWoke::new(),
     cursor: store::EventCursor::new(None),
     heard_readings: Map::new(),
     job_shown: fn(_st : String, _id : String) -> Bool { false },
@@ -1097,6 +1107,7 @@ pub fn StationEvents::is_paused_for_admission(self : StationEvents) -> Bool {
 pub fn StationEvents::pause_for_admission(self : StationEvents) -> Unit {
   self.paused_for_admission = true
   self.clear_handover()
+  self.drop_wait()
   self.stream_epoch += 1L
   self.cancel_active_stream()
   match self.stream_fiber {
@@ -1121,8 +1132,11 @@ pub fn StationEvents::resume_after_admission(self : StationEvents, rt : effect::
 /// and bump `stream_epoch` so late callbacks from prior streams are discarded.
 pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
   self.stream_epoch += 1L
+  self.overview_refused = None
   self.clear_handover()
   self.heard_at = -1L
+  self.heard_wall_at = -1L
+  self.drop_wait()
   self.last_event_id = None
   self.cursor = store::EventCursor::new(None)
   self.heard_readings.clear()
@@ -1208,6 +1222,7 @@ fn StationEvents::cancel_active_stream(self : StationEvents) -> Unit {
     }
     None => ()
   }
+  self.stop_idle_watch()
 }
 
 pub fn StationEvents::resync_count(self : StationEvents) -> Int {

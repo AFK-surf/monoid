@@ -223,6 +223,9 @@ priv struct SettingsFixture {
   /// Willow's own Codex login, not a profile yet, with its allowance as the core sends an offered login's
   /// (settings-profiles-offer: what is left of its week shown where it is listed, as a profile's is)
   mut offer_quota : Bool
+  /// Willow's own Codex, GitHub Copilot and Kiro logins, none a profile yet (settings-new-profile-offers: the add
+  /// page's list of them)
+  mut offers_three : Bool
   /// The same subscription independently signed in and borrowed on several stations.
   mut profile_hosts : Bool
   /// ChatGPT 团队 of a kind of login that cannot be shared (the station's `shareable` false:
@@ -354,6 +357,7 @@ let fx : SettingsFixture = {
   no_hours: false,
   several: false,
   offer_quota: false,
+  offers_three: false,
   profile_hosts: false,
   profile_unshareable: false,
   profile_one_owner: false,
@@ -866,6 +870,7 @@ fn fixture_reset() -> Unit {
   fx.no_hours = false
   fx.several = false
   fx.offer_quota = false
+  fx.offers_three = false
   fx.summary = false
   fx.many_profiles = false
   fx.profile_hosts = false
@@ -1457,6 +1462,7 @@ pub fn fixture_page(mode : String) -> String {
       up("", "settings/profile/ws1/st1/cc", 0)
     }
     "settings-new-profile-login" => fx.new_login = true
+    "settings-new-profile-offers" => fx.offers_three = true
     // the station takes a Claude token pasted for a sign-in: a subscription's page, signed in, or its sign-in failed; a new
     // subscription's
     "settings-claude-token" => fx.claude_token = true
@@ -1787,7 +1793,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-adb-second" => "adb:ws1/st2"
     "settings-profile-menu" | "settings-profile-lower" | "settings-profile-share" | "settings-profile-login" | "settings-profile-login-failed" | "settings-profile-login-station" | "settings-claude-token" | "settings-claude-token-seen" | "settings-claude-token-unread" | "settings-claude-token-login" =>
       "profile:ws1/st1#cc"
-    "settings-new-profile" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways"
+    "settings-new-profile" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-offers" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways"
     | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
     "settings-connect-menu" | "settings-connect-mode" => "connect:ws1/st1#k1"
     "settings-connect-run" | "settings-connect-switch" | "settings-slack-app" => "connect:ws1/st1#k1"
@@ -2453,6 +2459,23 @@ fn fx_many_profiles() -> Array[Json] {
     )
   }
   out
+}
+
+///|
+/// The machine's logins the station offers: Willow's own Codex login, with its allowance where the fixture says so
+/// (settings-profiles-offer), and with offers_three its GitHub Copilot and Kiro ones too (settings-new-profile-offers).
+fn fx_machine_logins() -> Array[Json] {
+  let logins = [
+    obj([("runtime", str("codex")), ("installed", Json::boolean(true)), ("loggedIn", Json::boolean(true)), ("email", str("lin@example.com")), ("plan", str("plus")), ("planText", str("Plus")), ("usable", Json::boolean(true)), ("text", str("")), ("offered", Json::boolean(true)),
+      // (null where the fixture says none: a field left as it is, as field_made has it)
+      ("quota", if fx.offer_quota { fx_offer_quota() } else { Json::null() }),
+    ]),
+  ]
+  if fx.offers_three {
+    logins.push(obj([("runtime", str("copilot")), ("installed", Json::boolean(true)), ("loggedIn", Json::boolean(true)), ("email", str("lin-dev")), ("plan", str("pro")), ("planText", str("Pro")), ("usable", Json::boolean(true)), ("text", str("")), ("offered", Json::boolean(true)), ("quota", Json::null())]))
+    logins.push(obj([("runtime", str("kiro")), ("installed", Json::boolean(true)), ("loggedIn", Json::boolean(true)), ("email", str("lin@example.com")), ("plan", str("pro")), ("planText", str("Pro")), ("usable", Json::boolean(true)), ("text", str("")), ("offered", Json::boolean(true)), ("quota", Json::null())]))
+  }
+  logins
 }
 
 ///|
@@ -3654,15 +3677,7 @@ fn fx_station(address : String) -> Json {
           ..if fx.profile_withheld { [("profileWithheld", Json::boolean(true))] } else { [] },
           // (absent from a station older than it)
           ..if fx.claude_token { [("claudeTokenSignIn", Json::boolean(true))] } else { [] },
-          (
-            "machineLogins",
-            [
-              obj([("runtime", str("codex")), ("installed", Json::boolean(true)), ("loggedIn", Json::boolean(true)), ("email", str("lin@example.com")), ("plan", str("plus")), ("planText", str("Plus")), ("usable", Json::boolean(true)), ("text", str("")), ("offered", Json::boolean(true)),
-                // (null where the fixture says none: a field left as it is, as field_made has it)
-                ("quota", if fx.offer_quota { fx_offer_quota() } else { Json::null() }),
-              ]),
-            ],
-          ),
+          ("machineLogins", Json::array(fx_machine_logins())),
           (
             "archiving",
             // (the core's words and choices)

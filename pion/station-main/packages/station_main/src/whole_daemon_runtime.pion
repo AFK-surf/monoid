@@ -984,7 +984,7 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
         st.core.api.auth_policy.allowed_workspaces.push(next_allowed[ai])
       }
       if st.core.store.require_open() is Ok(_) {
-        rig_meet_look(st.rig_meet_tracker, ctx, now_s)
+        rig_meet_look(st.rig_meet_tracker, ctx, now_s, core=Some(st.core), retries=Some(st.rig_retries))
         rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx, st.rig_retries)
       }
       let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))

@@ -67,6 +67,8 @@ pub(all) struct Fixture {
   /// how a machine's CPU dial says it on this device (the prefs' `cpuDial`; "" none kept: idle)
   hidden_workspaces : Map[String, Json]
   mut workspace_order : Json
+  /// each workspace's rail kept on this device (the prefs' `rails`), told back in railView's `by` (fixture_rails_into)
+  rails : Map[String, Array[String]]
   mut cpu_dial : String
   /// each chats' list's window as it was told (`chats.window`, by fixture_window_key), as the core's views.ts keeps it:
   /// only grows; long-paged's lists give that many of their rows, 50 where untold
@@ -2547,8 +2549,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : Map[String, Json
         // the rail as the core says it (rail.ts railView), none kept: its default
         "railView": match fixture_kept("railView", {}, None) {
           // (home-foot: no bell in the rail, what it would list in the sidebar's foot)
-          Some(Ok((v, _))) if f.mode.has_prefix("home-foot") => rail_unbelled(v)
-          Some(Ok((v, _))) => v
+          Some(Ok((v, _))) if f.mode.has_prefix("home-foot") => fixture_rails_into(rail_unbelled(v), f.rails)
+          Some(Ok((v, _))) => fixture_rails_into(v, f.rails)
           _ => Json::null()
         },
       }
@@ -3336,6 +3338,7 @@ fn made_fixture(mode : String) -> Fixture {
     windows: Map::from_array([(fixture_id_key, fixture_ids.next())]),
     hidden_workspaces: {},
     workspace_order: [],
+    rails: {},
     cpu_dial: "",
     share_look: if mode.has_prefix("share-card-") && mode != "share-card-dark" && mode != "share-card-motion" {
       // (share-card-<key>-coming, -failed: its files of the looks on their way, not had)
@@ -3801,6 +3804,26 @@ pub fn fixture(mode : String) -> Source {
           fx_projects_call(f, name, params, done) |> ignore
         "prefs.set" => {
           if field(Some(params), "workspaceOrder") is Some(Array(order)) { f.workspace_order = Json::array(order) }
+          // (a workspace's rail kept: rail.ts railOf's, told back in railView; null, none kept: prefs.ts's whole field
+          // let go)
+          match field(Some(params), "rails") {
+            Some(Null) => f.rails.clear()
+            _ => ()
+          }
+          if field(Some(params), "rails") is Some(Object(rails)) {
+            for ws, r in rails {
+              match r {
+                Array(xs) =>
+                  f.rails[ws] = xs.filter_map(fn(x) {
+                    match x {
+                      String(p) => Some(p)
+                      _ => None
+                    }
+                  })
+                _ => f.rails.remove(ws)
+              }
+            }
+          }
           match field(Some(params), "windowZoom") {
             Some(String(z)) => f.window_zoom = z
             Some(Null) => f.window_zoom = ""
@@ -4463,6 +4486,53 @@ fn fixture_station_updates(f : Fixture, wholes : Json?) -> Json {
 ///|
 /// How long after 重试 is pressed on chat-turn-failed-repeated its agent fails again alike, one more folded.
 pub let fix_failed_again_ms : Double = 1500.0
+
+///|
+/// The rail as the core says it (`railView`, `v`) with each workspace's kept on this device (`rails`) as its own in
+/// `by`, as rail.ts railOf makes it: the places it knows, each once, in their order; those left out; whether it is other
+/// than the default.
+fn fixture_rails_into(v : Json, rails : Map[String, Array[String]]) -> Json {
+  guard v is Object(m) && !rails.is_empty() else { return v }
+  let words = fn(j : Json?) -> Array[String] {
+    match j {
+      Some(Array(xs)) =>
+        xs.filter_map(fn(x) {
+          match x {
+            String(p) => Some(p)
+            Object(o) =>
+              match o.get("id") {
+                Some(String(p)) => Some(p)
+                _ => None
+              }
+            _ => None
+          }
+        })
+      _ => []
+    }
+  }
+  let places = words(m.get("places"))
+  let default = words(m.get("default"))
+  let by : Map[String, Json] = match m.get("by") {
+    Some(Object(b)) => b.copy()
+    _ => {}
+  }
+  for ws, kept in rails {
+    let items : Array[String] = []
+    for p in kept {
+      if places.contains(p) && !items.contains(p) {
+        items.push(p)
+      }
+    }
+    by[ws] = {
+      "items": Json::array(items.map(fn(p) { Json::string(p) })),
+      "hidden": Json::array(places.filter(fn(p) { !items.contains(p) }).map(fn(p) { Json::string(p) })),
+      "changed": Json::boolean(items != default),
+    }
+  }
+  let o = m.copy()
+  o["by"] = Json::object(by)
+  Json::object(o)
+}
 
 ///|
 /// The rail as the core says it (`railView`) with no bell in it (home-foot): 待处理 left out of every workspace's.

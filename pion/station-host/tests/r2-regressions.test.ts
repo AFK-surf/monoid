@@ -519,7 +519,8 @@ test("P1-5: what a sandbox's program made comes back with its executable bit and
   const spec = {
     ssh: ["/bin/sh", "-c"],
     program: "/bin/sh",
-    args: ["-c", "printf '#!/bin/sh\\necho hi\\n' > out.sh; chmod 755 out.sh; touch -d @1700000000 out.sh; printf 'plain\\n' > plain.txt"],
+    // (its time set by Node's fs.utimesSync, not GNU touch's `-d @seconds`, which macOS's touch does not take)
+    args: ["-c", `printf '#!/bin/sh\\necho hi\\n' > out.sh; chmod 755 out.sh; "${process.execPath}" -e 'require("node:fs").utimesSync("out.sh", 1700000000, 1700000000)'; printf 'plain\\n' > plain.txt`],
     cwd: there,
     ports: [],
     root: { path: root },

@@ -203,6 +203,9 @@ fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : 
     synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(),
     lock_sync: LockSyncState::new(),
+    ways: station_mesh::WaysStore::new("", []),
+    ways_sync: WaysSyncState::new(),
+    tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
   }
 }
 

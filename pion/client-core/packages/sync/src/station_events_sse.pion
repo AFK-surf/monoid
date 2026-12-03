@@ -779,6 +779,7 @@ fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
               ])
             }) {
               sql::SqlResult::Ok(_) => {
+                self.overview_refused = None
                 self.outbox.tell(overview_changed(self.station))
                 let cb = self.on_overview_written
                 cb(self.station)
@@ -788,6 +789,9 @@ fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
           }
           _ => ()
         }
+      } else if reply.status >= 400 {
+        self.overview_refused = Some((reply.status, reply.body))
+        self.outbox.tell(overview_changed(self.station))
       }
       _ => ()
     }

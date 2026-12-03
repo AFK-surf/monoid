@@ -11,7 +11,7 @@ fn affected_topic_for_call(call_name : String) -> Option[String] {
   if call_name == "settings.set" {
     return Some("settings")
   }
-  if call_name == "prefs.set" || call_name == "client.device" {
+  if call_name == "prefs.set" || call_name == "client.device" || call_name == "keys.set" {
     return Some("prefs")
   }
   if call_name == "notify.permission" || call_name == "notify.set" {
@@ -111,7 +111,7 @@ fn call_refresh_followers(tname : String) -> Array[String] {
     ["workspaceMarks", "chatRow"]
   } else if tname == "prefs" {
     // (the language: a new chat's page, a model control and the forms said again in it)
-    let out = ["chats", "workspaceMarks", "newChat", "pick", "adbShare", "adbCard", "station", "stationPart", "filesTabs"]
+    let out = ["chats", "workspaceMarks", "newChat", "pick", "adbShare", "adbCard", "station", "stationPart", "filesTabs", "driveBrowse", "connects"]
     let forms = sync::form_topic_names()
     for i in 0..<forms.length() {
       out.push(forms[i])
@@ -143,6 +143,11 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
       let _ = drain_and_emit(sess)
       return
     } else if call_name == "account.switch" && handle_account_switch_call(sess, id, params) {
+      let _ = drain_and_emit(sess)
+      return
+    } else if call_name == "client.wake" {
+      // (the runtime's: told to every station's mesh and stream, wake.pion)
+      handle_wake_call(sess, id, params)
       let _ = drain_and_emit(sess)
       return
     }

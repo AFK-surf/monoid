@@ -215,3 +215,33 @@ test "what scrolls round it asked of a node let go of: nothing, whatever is made
   tree.frame(390.0, 844.0) |> ignore
   assert_eq((before, v.scroll_holding() is Some(_)), (true, false))
 }
+
+///|
+test "told as the hand past its edge brings it to a place: once, at that moment, wherever the frames fall; called off, or away from it, never" {
+  let s = @view.Scroll::new()
+  let now = Ref(0.0)
+  let held : Ref[@view.View?] = Ref(None)
+  let tree = @view.Tree::new(
+    fn(root) {
+      root.box(fn(o) {
+        held.val = Some(o)
+        o.height(Is(Some(100.0))).scrolls(s, fn(h) { h.box(fn(b) { b.height(Is(Some(400.0))) |> ignore }) |> ignore }) |> ignore
+      })
+      |> ignore
+    },
+    time=fn() { now.val },
+  )
+  tree.frame(390.0, 844.0, now=0.0) |> ignore
+  let v = held.val.unwrap()
+  s.edge_toward(0.5)
+  let told : Array[Double] = []
+  s.edge_reaches(v, 100.0, fn() { told.push(s.at(tree)) }) |> ignore
+  let off = s.edge_reaches(v, 120.0, fn() { told.push(-1.0) })
+  off()
+  s.edge_reaches(v, -10.0, fn() { told.push(-2.0) }) |> ignore
+  for t in [70.0, 150.0, 199.0, 260.0, 330.0, 700.0] {
+    now.val = t
+    tree.frame(390.0, 844.0, now=t) |> ignore
+  }
+  assert_eq(told, [100.0])
+}

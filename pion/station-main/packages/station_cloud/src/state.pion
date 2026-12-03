@@ -1074,7 +1074,8 @@ fn parse_entry_array(v : Option[form::Json], strict : Bool) -> Result[Array[form
 }
 
 /// Read pinned lock from `lock.json` or `locks/<ws>.json`.
-/// Returns `None` if file absent; `Some(KeptLock { entries: [], aside: [], state: None })` if broken or unreadable!
+/// Returns `None` if file absent or turned off (`.off` names its genesis); `Some(KeptLock { entries: [], aside: [],
+/// state: None })` (a lock that admits nobody) if it, or the `.off` beside it, is broken or unreadable.
 pub fn read_lock(
   data : String,
   fs : CloudFs,
@@ -1107,8 +1108,15 @@ pub fn read_lock(
     Ok(s) => s
     Err(_) => return Some(KeptLock::{ entries: [], aside: [], state: None })
   }
-  if state.disabled || station_common::str_array_contains(read_off(path, fs).genesis, state.genesis) {
+  if state.disabled {
     return None
+  }
+  // `.off` is the truth of a `disable` committed here: a lock.json it names was turned off (its removal may have
+  // failed), and while `.off` cannot be read nobody is admitted rather than a lock maybe turned off taken as pinned.
+  match read_off(path, fs) {
+    Ok(Some(off)) => if station_common::str_array_contains(off.genesis, state.genesis) { return None }
+    Ok(None) => ()
+    Err(_) => return Some(KeptLock::{ entries: [], aside: [], state: None })
   }
   if aside.length() == 0 {
     return Some(KeptLock::{ entries: entries, aside: [], state: Some(state) })
@@ -1226,61 +1234,53 @@ pub fn write_person_chains_doc(
   (fs.write_private_text)(path, form::json_stringify(form::Json::Obj(root_fields)))
 }
 
-pub fn read_off_checked(path : String, fs : CloudFs) -> Result[Option[OffRecord], String] {
+/// The record of the locks turned off beside `path` (`<lock>.off`): `Ok(None)` when there is none, `Err` when it
+/// cannot be read now or does not hold such a record. Nothing reads an error as no record: a lock turned off here
+/// whose record is unreadable is neither pinned again nor taken from a peer until it reads again.
+pub fn read_off(path : String, fs : CloudFs) -> Result[Option[OffRecord], String] {
   let text = match (fs.read_text)(turned_off_path(path)) {
     Ok(Some(t)) => t
     Ok(None) => return Ok(None)
     Err(e) => return Err(e)
   }
+  let broken = turned_off_path(path) + " holds no record of locks turned off"
   let raw = match form::parse_json(text) {
     Ok(j) => j
-    Err(_) => return Ok(Some(OffRecord::{ genesis: [], logs: Map::new() }))
+    Err(_) => return Err(broken)
   }
   let genesis : Array[String] = []
   match form::json_field(Some(raw), "genesis") {
     Some(form::Json::Arr(xs)) => {
-      let mut i = 0
-      while i < xs.length() {
-        match xs[i] {
-          form::Json::Str(s) => genesis.push(s)
-          _ => ()
+      for x in xs {
+        match x {
+          form::Json::Str(s) if station_rules_bridge::is_hex32(s) => genesis.push(s)
+          _ => return Err(broken)
         }
-        i = i + 1
       }
     }
-    _ => ()
+    _ => return Err(broken)
   }
   let logs : Map[String, Kept] = Map::new()
   match form::json_field(Some(raw), "logs") {
+    None => ()
     Some(form::Json::Obj(entries)) => {
-      let mut i = 0
-      while i < entries.length() {
-        let (h, l) = entries[i]
-        match parse_entry_array(form::json_field(Some(l), "entries"), true) {
-          Ok(es) => {
-            if es.length() > 0 {
-              let aside = match parse_entry_array(form::json_field(Some(l), "aside"), false) {
-                Ok(a) => a
-                Err(_) => []
-              }
-              logs.set(h, Kept::{ entries: es, aside: aside })
-            }
-          }
-          Err(_) => ()
+      for kv in entries {
+        let (h, l) = kv
+        if !station_rules_bridge::is_hex32(h) { return Err(broken) }
+        let es = match parse_entry_array(form::json_field(Some(l), "entries"), true) {
+          Ok(es) if es.length() > 0 => es
+          _ => return Err(broken)
         }
-        i = i + 1
+        let aside = match parse_entry_array(form::json_field(Some(l), "aside"), false) {
+          Ok(a) => a
+          Err(_) => []
+        }
+        logs.set(h, Kept::{ entries: es, aside: aside })
       }
     }
-    _ => ()
+    Some(_) => return Err(broken)
   }
   Ok(Some(OffRecord::{ genesis: genesis, logs: logs }))
-}
-
-pub fn read_off(path : String, fs : CloudFs) -> OffRecord {
-  match read_off_checked(path, fs) {
-    Ok(Some(r)) => r
-    _ => OffRecord::{ genesis: [], logs: Map::new() }
-  }
 }
 
 pub fn write_off(path : String, off : OffRecord, fs : CloudFs) -> Result[Unit, String] {
@@ -1374,6 +1374,7 @@ pub struct CloudStore {
   pub mut person_chains_room : Option[form::Json]
   pub mut person_chains_granted : Option[form::Json]
   mut lock_bodies : Map[String, LockBodies]
+  pub bootstrap_staged_logs : Map[String, Map[String, Array[base_codec::Json]]]
   mut in_force_cache : Map[String, InForceCacheEntry]
   pub mut skipped_rig_ws : Array[String]
   pub mut skipped_rig_frame : Option[base_codec::Json]
@@ -1449,6 +1450,7 @@ pub fn CloudStore::open(
     person_chains_room: pdoc.room,
     person_chains_granted: pdoc.granted,
     lock_bodies: Map::new(),
+    bootstrap_staged_logs: Map::new(),
     in_force_cache: Map::new(),
     skipped_rig_ws: [],
     skipped_rig_frame: None,
@@ -1601,22 +1603,33 @@ pub fn CloudStore::is_home(self : CloudStore, ws : Option[String]) -> Bool {
   }
 }
 
-pub fn CloudStore::lock_of(self : CloudStore, ws : Option[String]) -> Option[KeptLock] {
-  if self.is_home(ws) {
-    return self.lock
+fn broken_lock(kl : Option[KeptLock]) -> Bool {
+  match kl {
+    Some(l) => l.state is None
+    None => false
   }
+}
+
+/// The file of the lock kept for `ws` (`lock.json` at home, `locks/<ws>.json` joined).
+fn CloudStore::lock_file(self : CloudStore, ws : Option[String]) -> String {
   match ws {
-    None => self.lock
-    Some(w) => {
-      if !self.joined_locks.contains(w) {
-        self.joined_locks.set(w, read_lock(self.data, self.fs, ws=Some(w), sep=self.sep, verify_fn=self.verify_fn))
-      }
-      match self.joined_locks.get(w) {
-        Some(v) => v
-        None => None
-      }
-    }
+    Some(w) if !self.is_home(ws) => joined_lock_path(self.data, w, sep=self.sep)
+    _ => lock_path(self.data, sep=self.sep)
   }
+}
+
+/// The lock kept for `ws`. One read as broken (its `.off` or itself unreadable or cut short now) is read again each
+/// time asked, so a disk that comes back is followed without anything else telling the store.
+pub fn CloudStore::lock_of(self : CloudStore, ws : Option[String]) -> Option[KeptLock] {
+  let home = self.is_home(ws) || ws is None
+  let cached = if home { self.lock } else { self.joined_locks.get(ws.unwrap_or("")).unwrap_or(None) }
+  let stale = if home { false } else { !self.joined_locks.contains(ws.unwrap_or("")) }
+  if !stale && !broken_lock(cached) {
+    return cached
+  }
+  let read = read_lock(self.data, self.fs, ws=if home { None } else { ws }, sep=self.sep, verify_fn=self.verify_fn)
+  if home { self.lock = read } else { self.joined_locks.set(ws.unwrap_or(""), read) }
+  read
 }
 
 pub fn CloudStore::chain(self : CloudStore, ws : Option[String] = None) -> Option[KeptLock] {
@@ -1631,19 +1644,19 @@ pub fn CloudStore::chain(self : CloudStore, ws : Option[String] = None) -> Optio
   }
 }
 
+/// The most recent turned-off workspace lock log kept on disk (`<lock>.off`), when no active lock is pinned for `ws`
+/// (1:1 with `Cloud.lockOff` in `station/src/cloud/state.ts`): `Err` while `.off` cannot be read or is broken.
 pub fn CloudStore::lock_off_checked(self : CloudStore, ws : Option[String] = None) -> Result[Option[Kept], String] {
-  if self.chain(ws=ws) is Some(_) {
+  let pinned = self.chain(ws=ws)
+  let path = self.lock_file(ws)
+  if pinned is Some(_) {
+    // A lock read as broken may be one turned off whose `.off` cannot be read now: say so, never none.
+    if broken_lock(pinned) {
+      let _ = read_off(path, self.fs)?
+    }
     return Ok(None)
   }
-  let path = if self.is_home(ws) {
-    lock_path(self.data, sep=self.sep)
-  } else {
-    match ws {
-      Some(w) => joined_lock_path(self.data, w, sep=self.sep)
-      None => lock_path(self.data, sep=self.sep)
-    }
-  }
-  let off = match read_off_checked(path, self.fs)? {
+  let off = match read_off(path, self.fs)? {
     Some(r) => r
     None => return Ok(None)
   }
@@ -1654,8 +1667,8 @@ pub fn CloudStore::lock_off_checked(self : CloudStore, ws : Option[String] = Non
   Ok(off.logs.get(last_g))
 }
 
-/// The most recent turned-off workspace lock log kept on disk (`<lock>.off`), when no active
-/// lock is pinned for `ws` (1:1 with `Cloud.lockOff` in `station/src/cloud/state.ts`).
+/// `lock_off_checked` with an unreadable `.off` answered as none: only where none refuses (tests, display). Every
+/// path that syncs, pins or admits reads `lock_off_checked`, so a read error is retried, never taken as no record.
 pub fn CloudStore::lock_off(self : CloudStore, ws : Option[String] = None) -> Option[Kept] {
   match self.lock_off_checked(ws=ws) {
     Ok(v) => v
@@ -2312,6 +2325,159 @@ pub fn CloudStore::needs(
   out
 }
 
+/// Whether `ws` has a pinned moved chain whose trusted logs (the root log and bound owner/admin logs) are still
+/// missing a log or a committed statement body (`Cloud.syncingMoved`).
+pub fn CloudStore::syncing_moved(
+  self : CloudStore,
+  now_secs : Double,
+  ws : Option[String] = None,
+) -> Bool {
+  let kl = match self.chain(ws=ws) {
+    Some(l) => l
+    None => return false
+  }
+  let root = match kl.state {
+    Some(s) => match s.moved {
+      Some(r) => r
+      None => return false
+    }
+    None => return false
+  }
+  let eff = match self.locked(now_secs, ws=ws) {
+    Some(e) => e
+    None => return false
+  }
+  if eff.waiting {
+    return true
+  }
+  let state = match eff.state {
+    Some(s) => s
+    None => return false
+  }
+  let trusted : Map[String, Bool] = Map::new()
+  trusted.set(root, true)
+  let pkeys = state.persons.keys()
+  for i in 0..<pkeys.length() {
+    let sub = pkeys[i]
+    let is_manager = match state.members.get(sub) {
+      Some(m) => m.role == "owner" || m.role == "admin"
+      None => false
+    }
+    if is_manager {
+      match state.persons.get(sub) {
+        Some(g) => if g.length() > 0 { trusted.set(g, true) }
+        None => ()
+      }
+    }
+  }
+  let id = self.id_of(ws)
+  let bodies = self.bodies(ws=ws)
+  let tkeys = trusted.keys()
+  for ti in 0..<tkeys.length() {
+    let g = tkeys[ti]
+    let mut found : Option[Array[form::Json]] = None
+    for ci in 0..<self.person_chains.length() {
+      if self.person_chains[ci].0 == g {
+        found = Some(self.person_chains[ci].1)
+        break
+      }
+    }
+    let es = match found {
+      Some(xs) => xs
+      None => return true
+    }
+    let tag = station_rules_bridge::ws_tag(id, g)
+    for ei in 0..<es.length() {
+      let e = es[ei]
+      let is_ws_kind = match form::json_field(Some(e), "kind") {
+        Some(form::Json::Str("ws")) => true
+        _ => false
+      }
+      if is_ws_kind {
+        let b = form::json_field(Some(e), "body")
+        match (form::json_field(b, "t"), form::json_field(b, "h")) {
+          (Some(form::Json::Str(t)), Some(form::Json::Str(h))) => {
+            if t == tag && !bodies.has(h) {
+              return true
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  false
+}
+
+/// Whether `peer` is excluded by an in-force `station.remove` statement in `ws` (1:1 with Node `Cloud.outOf`:
+/// checks `roster_moved`'s `in_force` removals and verifies leaving them out restores `peer` to `stations`, so
+/// cancelled, unauthorized, or historical non-in-force removals never block a legitimate station from bootstrapping).
+pub fn CloudStore::is_removed_station(
+  self : CloudStore,
+  now_secs : Double,
+  peer : String,
+  ws : Option[String] = None,
+) -> Bool {
+  if peer.length() == 0 {
+    return false
+  }
+  let kl = match self.chain(ws=ws) {
+    Some(l) => l
+    None => return false
+  }
+  match kl.state {
+    Some(s) if s.moved is Some(_) => ()
+    _ => return false
+  }
+  let eff = match self.locked(now_secs, ws=ws) {
+    Some(e) => e
+    None => return false
+  }
+  if eff.waiting {
+    return false
+  }
+  match eff.state {
+    Some(st) => if st.stations.contains(peer) { return false }
+    None => return false
+  }
+  let id = self.id_of(ws)
+  let chains : Array[Array[form::Json]] = []
+  for i in 0..<self.person_chains.length() {
+    chains.push(self.person_chains[i].1)
+  }
+  let bodies_store = self.bodies(ws=ws)
+  let kept_bodies = bodies_store.values()
+  let r0 = station_rules_bridge::roster_moved(id, kl.entries, chains, kept_bodies, [], verify_fn=self.verify_fn)
+  let removals : Array[String] = []
+  for i in 0..<r0.in_force.length() {
+    let (_, bh) = r0.in_force[i]
+    match bodies_store.get(bh) {
+      Some(b) => {
+        let is_rem = match form::json_field(Some(b), "kind") {
+          Some(form::Json::Str(k)) => k == "station.remove"
+          _ => false
+        }
+        if is_rem {
+          match form::json_field(Some(b), "key") {
+            Some(form::Json::Str(k)) if k == peer => {
+              if !station_common::str_array_contains(removals, bh) {
+                removals.push(bh)
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  if removals.length() == 0 {
+    return false
+  }
+  let r1 = station_rules_bridge::roster_moved(id, kl.entries, chains, kept_bodies, removals, verify_fn=self.verify_fn)
+  station_common::str_array_contains(r1.stations, peer)
+}
+
 /// Effective roster state for `ws`: while a moved workspace is `waiting`, falls back to the pinned
 /// pre-move chain's roster so stations can still sync logs and bodies (`Cloud.rosterOf`).
 pub fn CloudStore::roster_of(
@@ -2460,16 +2626,7 @@ pub fn CloudStore::filtered(
   st : CloudState,
   now_secs : Double,
 ) -> (Array[base_codec::Json], Option[Array[String]]) {
-  let (peers, gateways) = match self.home_plane {
-    Some(hp) => {
-      if hp.workspace == st.workspace && hp.workspace.length() > 0 {
-        (hp.peers, hp.gateways)
-      } else {
-        (st.peers, st.gateway_keys)
-      }
-    }
-    None => (st.peers, st.gateway_keys)
-  }
+  let (peers, gateways) = self.home_lists(st)
   match self.roster_of(now_secs, ws=None) {
     None => (peers, gateways)
     Some(eff) => {
@@ -3088,15 +3245,6 @@ pub fn CloudStore::keep_lock(
 ) -> Result[LockTook, String] {
   let home = self.is_home(ws)
   let current = self.lock_of(ws)
-  match current {
-    Some(kl) => {
-      match kl.state {
-        None => return Err("this station's lock.json is broken; run `stillfail lock reset` on it")
-        Some(_) => ()
-      }
-    }
-    None => ()
-  }
   let workspace : Option[String] = if home {
     match self.state {
       Some(s) => if s.workspace != "" { Some(s.workspace) } else { None }
@@ -3105,13 +3253,11 @@ pub fn CloudStore::keep_lock(
   } else {
     ws
   }
-  let path = if home {
-    lock_path(self.data, sep=self.sep)
-  } else {
-    match ws {
-      Some(w) => joined_lock_path(self.data, w, sep=self.sep)
-      None => lock_path(self.data, sep=self.sep)
-    }
+  let path = self.lock_file(ws)
+  if broken_lock(current) {
+    // Read as broken: its `.off` unreadable (tried again on the next call), or lock.json itself broken.
+    let _ = read_off(path, self.fs)?
+    return Err("this station's lock.json is broken; run `stillfail lock reset` on it")
   }
   let mut kept = match current {
     Some(kl) => {
@@ -3147,7 +3293,11 @@ pub fn CloudStore::keep_lock(
         None => ()
       }
       let first_hash = hash_of_entry(first)
-      let was_off = read_off(path, self.fs)
+      // The `.off` record decides whether this genesis was turned off here: an unreadable one refuses (retried).
+      let was_off = match read_off(path, self.fs)? {
+        Some(r) => r
+        None => OffRecord::{ genesis: [], logs: Map::new() }
+      }
       if station_common::str_array_contains(was_off.genesis, first_hash) {
         if fork {
           match on_again(was_off, first_hash, entries, now_secs, self.verify_fn) {
@@ -3322,7 +3472,7 @@ pub fn CloudStore::keep_lock(
   if changed {
     let _ = (self.fs.mkdir_p)(nodepath::dirname(self.sep, path))?
     if state.disabled {
-      let was_off = match read_off_checked(path, self.fs)? {
+      let was_off = match read_off(path, self.fs)? {
         Some(r) => r
         None => OffRecord::{ genesis: [], logs: Map::new() }
       }
@@ -3347,7 +3497,9 @@ pub fn CloudStore::keep_lock(
           None => self.lock = None
         }
       }
-      let _ = (self.fs.remove_file)(path)?
+      // The `disable` is committed once `.off` names it (read_lock goes by `.off`): a lock.json left behind is
+      // stale and removed as far as it can be, never a reason to answer the committed change as failed.
+      let _ = (self.fs.remove_file)(path)
     } else {
       let lock_body = serialize_kept_lock(kept)
       match (self.fs.write_private_text)(path, lock_body) {

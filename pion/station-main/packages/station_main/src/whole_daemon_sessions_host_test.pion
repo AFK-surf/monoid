@@ -2194,6 +2194,8 @@ test "sessions_host: remote_local_peers_json_for_roster and resolve_remote_ask_w
       },
     ],
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
 
   // Empty workspace resolves home membership with stations, unprotected, rigs, rigsWaiting, current

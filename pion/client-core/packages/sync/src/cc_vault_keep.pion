@@ -109,14 +109,30 @@ fn ClientCore::vault_keep_saved_chosen(
   }
   let no_key = vault_err("vault_no_key", i18n::tr(self.lang, "core-misc.vault.noKey", []))
   let keyed_here = fn(v : base_codec::Json) -> Bool { !vj_true(v, "deleted") && vault_trusted(lock, v) && vault_members(v).contains(sub) && vault_keyed_to(v, device, box_key) }
+  // (a secret is written into no vault waiting to be keyed anew: one this device owns and holds a key to is keyed anew
+  // first with the box key read below; any other is refused saying the station it waits for, never making a second
+  // personal vault)
+  let waits_here = fn(v : base_codec::Json) -> Bool { !vj_true(v, "deleted") && vault_members(v).contains(sub) && self.vault_waiting_as(ws, lock, v).is_some() }
+  let waiting_keyed_here = fn(v : base_codec::Json) -> Bool { !vault_is_ws(v) && vj_text(v, "owner") == sub && waits_here(v) && vault_keyed_to(v, device, box_key) }
+  let waiting_err = fn(v : base_codec::Json) -> protocol::CoreError {
+    vault_err("vault_waiting", i18n::tr(self.lang, "core-misc.vault.waiting", [("name", vj_text(v, "name")), ("station", self.vault_waits_on(ws, vj_text(v, "id")))]))
+  }
   let rv = vj_text(r, "vault")
   let mut chosen : Option[base_codec::Json] = None
+  let mut rekey_candidate : Option[base_codec::Json] = None
   match target {
     Some(t) => if t.length() > 0 {
       match h.get_in("vaults", t) {
         Some(v) => if vj_true(v, "deleted") {
           k(Err(vault_err("vault_unknown", i18n::tr(self.lang, "core-misc.vault.unknown", []))))
           return
+        } else if waits_here(v) {
+          if vault_can_manage(lock, v, sub) && vault_keyed_to(v, device, box_key) {
+            rekey_candidate = Some(v)
+          } else {
+            k(Err(waiting_err(v)))
+            return
+          }
         } else if !keyed_here(v) {
           k(Err(no_key))
           return
@@ -154,10 +170,41 @@ fn ClientCore::vault_keep_saved_chosen(
       }
     }
   }
-  if chosen.is_none() {
+  let target_said = match target { Some(t) => t.length() > 0; None => false }
+  let req_personal = match h.get_in("vaults", rv) {
+    Some(v) => if rv.length() > 0 && rv != VAULT_PLAIN && !vj_true(v, "deleted") && !vault_is_ws(v) { Some(v) } else { None }
+    None => None
+  }
+  if chosen.is_none() && !target_said {
+    match req_personal {
+      Some(v) => if waiting_keyed_here(v) { rekey_candidate = Some(v) }
+      None => ()
+    }
+    if rekey_candidate.is_none() {
+      for f in h.map("vaults") {
+        if rekey_candidate.is_none() && waiting_keyed_here(f.1) {
+          rekey_candidate = Some(f.1)
+        }
+      }
+    }
+  }
+  if chosen.is_none() && rekey_candidate.is_none() && !target_said {
+    match req_personal {
+      Some(v) => if waits_here(v) {
+        k(Err(waiting_err(v)))
+        return
+      }
+      None => ()
+    }
+    for f in h.map("vaults") {
+      if !vault_is_ws(f.1) && vj_text(f.1, "owner") == sub && waits_here(f.1) {
+        k(Err(waiting_err(f.1)))
+        return
+      }
+    }
     // (their own personal vault this device has no key to yet: given it by a device that has, never a second one made)
     for f in h.map("vaults") {
-      if !vj_true(f.1, "deleted") && !vault_is_ws(f.1) && vault_trusted(lock, f.1) && vj_text(f.1, "owner") == sub {
+      if !vj_true(f.1, "deleted") && !vault_is_ws(f.1) && (vault_trusted(lock, f.1) || self.vault_waiting_as(ws, lock, f.1).is_some()) && vj_text(f.1, "owner") == sub {
         k(Err(no_key))
         return
       }
@@ -168,7 +215,11 @@ fn ClientCore::vault_keep_saved_chosen(
     }
   }
   let chosen_cap = match chosen { Some(v) => Some(self.vault_start_cap(start, ws, vj_text(v, "id"))); None => None }
-  let pre_ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) && (match chosen_cap { Some(c) => self.vault_cap_ok(c, epoch); None => true }) }
+  let rekey_cap = match rekey_candidate { Some(v) => Some(self.vault_start_cap(start, ws, vj_text(v, "id"))); None => None }
+  let pre_ok = fn() -> Bool {
+    self.vault_ws_cap_ok(ws_cap, epoch) && (match chosen_cap { Some(c) => self.vault_cap_ok(c, epoch); None => true }) &&
+    (match rekey_cap { Some(c) => self.vault_cap_ok(c, epoch); None => true })
+  }
   if !pre_ok() {
     k(Err(self.vault_stale()))
     return
@@ -235,9 +286,52 @@ fn ClientCore::vault_keep_saved_chosen(
       }
     }
     let with_vault = fn(v : base_codec::Json) -> Unit { self.vault_keep_saved_in(ws, r, station, v, body.0, body.1, priv_key, device, start, epoch, k) }
-    match chosen {
-      Some(v) => with_vault(v)
-      None =>
+    match (chosen, rekey_candidate, rekey_cap) {
+      (Some(v), _, _) => with_vault(v)
+      (None, Some(rv_), Some(rcap)) => {
+        // (its key before opened with the box key just read and kept under the write's capability, then keyed anew
+        // first, `VAULT_REKEY_WAIT_MS` at most; written only where it is no longer waiting)
+        let rid = vj_text(rv_, "id")
+        let old_key = match vault_key_of_device(rv_, device) {
+          Some(mine) =>
+          if vj_field(vj_or_null(base_codec::json_get(mine, "cert")), "box") != Some(box_key) {
+            None
+          } else {
+            match vault_core::open_seal(priv_key, vj_text(mine, "wrapped"), vault_core::key_context(ws, rid, vj_num(rv_, "epoch"))) {
+              Ok(x) => Some(x)
+              Err(_) => None
+            }
+          }
+          None => None
+        }
+        match old_key {
+          Some(x) => if !self.vault_keep_key(ws, rv_, x, rcap) {
+            vault_core::zero_bytes(x)
+            vault_core::zero_bytes(priv_key)
+            k(Err(self.vault_stale()))
+            return
+          }
+          None => {
+            vault_core::zero_bytes(priv_key)
+            k(Err(no_key))
+            return
+          }
+        }
+        self.vault_writable_k(ws, rid, rcap, epoch, fn(w : Result[Unit, protocol::CoreError]) -> Unit {
+          let after = match w {
+            Ok(_) => match self.vault_lock_of(ws) { Ok(l) => self.vault_to_change(ws, l, rid); Err(e) => Err(e) }
+            Err(e) => Err(e)
+          }
+          match after {
+            Ok(v) => with_vault(v)
+            Err(e) => {
+              vault_core::zero_bytes(priv_key)
+              k(Err(e))
+            }
+          }
+        })
+      }
+      _ =>
       self.vault_create_k(ws, i18n::tr(self.lang, "core-misc.vault.personal", []), None, false, None, fn(c : Result[base_codec::Json, protocol::CoreError]) -> Unit {
         let made = match c {
           Ok(m) => vj_text(m, "id")

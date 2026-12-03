@@ -404,8 +404,12 @@ fn w17c2_person_genesis(sub : String, dev_pub : String) -> (String, Array[form::
 }
 
 test "wave17c2 R4: dual-workspace personal vault lock preserves owner/admin roles, isolates GET /vault/boxes chains, and never falls back on broken workspace lock" {
+  // Once `broken_disk` says so, the home lock.json on disk is cut short (read back as a broken lock).
+  let broken_disk : Map[String, Bool] = Map::new()
   let cloud_fs = station_cloud::CloudFs::{
-    read_text: fn(_p : String) -> Result[Option[String], String] { Ok(None) },
+    read_text: fn(p : String) -> Result[Option[String], String] {
+      if broken_disk.contains("lock") && p.ends_with("/lock.json") { Ok(Some("{")) } else { Ok(None) }
+    },
     write_private_text: fn(_p : String, _s : String) -> Result[Unit, String] { Ok(()) },
     remove_file: fn(_p : String) -> Result[Unit, String] { Ok(()) },
     rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
@@ -632,7 +636,9 @@ test "wave17c2 R4: dual-workspace personal vault lock preserves owner/admin role
     panic("unknown workspace must not get a vault lock")
   }
 
-  // 6. Broken workspace lock (security mode ON, state: None) MUST NOT fall back to personal lock!
+  // 6. Broken workspace lock (security mode ON, state: None) MUST NOT fall back to personal lock! A broken lock is
+  // read from disk again each time asked, so the disk holds it broken too.
+  broken_disk.set("lock", true)
   cloud.lock = Some(station_cloud::KeptLock::{
     entries: [],
     aside: [],

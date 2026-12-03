@@ -20,6 +20,8 @@ export class NoLink extends Error {}
 export const BYTES = Symbol("bytes");
 /// An optional check made immediately before a transport writes each piece.
 export const CHECK_BYTES = Symbol("check-bytes");
+/// Marks an inbound request admitted via unverified safe-mode bootstrap (mesh/peer.ts), never settable over JSON.
+export const BOOTSTRAP_PEER = Symbol("bootstrap-peer");
 export type Bytes = AsyncIterable<Buffer> & { [CHECK_BYTES]?: () => void };
 /// One connection's round trip now (its chosen path's), by the station it goes to.
 export type Rtt = { key: string; ms: number };

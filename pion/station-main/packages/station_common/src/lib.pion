@@ -367,3 +367,13 @@ pub fn is_valid_env_name(name : String, max_len : Int = 0) -> Bool {
   }
   true
 }
+
+/// remote.ts `filePath`'s refusal of a transfer path through a symbolic link, naming the part of it (`parts` up to
+/// `at`, joined by `sep`) that is one.
+pub fn link_in_path(sep : String, parts : Array[String], at : Int) -> String {
+  let upto : Array[String] = []
+  for i in 0..<(at + 1) {
+    upto.push(parts[i])
+  }
+  "file path contains a symbolic link: " + join_strings(upto, sep) + ". Transfers never follow links: name the file by a path without one"
+}

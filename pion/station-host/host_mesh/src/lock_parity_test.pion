@@ -310,6 +310,7 @@ test "P1-5: offline peer sync arms exponential backoff retry and catches up on r
     version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
+    ways: station_mesh::WaysStore::new("", []), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
   }
   let fp = lock_kept_fingerprint(store, None).unwrap_or("")
   let key = lock_sync_key(ws, st_b)
@@ -392,6 +393,7 @@ test "P1-3, P1-4, P1-5, P2-2: offerOff, Get persist-failure retry, 160-peer zero
     version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
+    ways: station_mesh::WaysStore::new("", []), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
   }
   let fp0 = lock_kept_fingerprint(store, None).unwrap_or("")
   let key = lock_sync_key(ws, st_b)
@@ -481,6 +483,7 @@ test "P1-3, P1-4, P1-5, P2-2: offerOff, Get persist-failure retry, 160-peer zero
     version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
+    ways: station_mesh::WaysStore::new("", []), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
   }
   // Must return immediately without blocking on 128-slot replies channel!
   bplane.sync_locks_look(1000L, 1700000010L)
@@ -566,6 +569,7 @@ test "R4 P1-2, P1-3, P2-1: joined lock_off full Plane admission (check+answer_he
     version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
+    ways: station_mesh::WaysStore::new("", []), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
   }
   let off = match store.lock_off(ws=Some(ws_joined)) { Some(o) => o; None => { debug_assert(false, "off"); return } }
   let off_fp = lock_off_fingerprint(off).unwrap_or("")
@@ -657,7 +661,7 @@ test "R5 P1-1 & P1-3: disable writes .off before removing lock.json, and moved-p
   debug_assert(reopen1.chain(ws=None) is Some(_), "R5 P1-1: restart recovers active lock after .off write failure")
   // 2) Inject lock.json remove failure -> .off written first, both memory and restart see disabled + lock_off (never both None)!
   fs.fail_remove_suffix = "lock.json"
-  debug_assert(reopen1.keep_lock([dis_f], Some(1700000012.0), ws=None, fork=false).is_err(), "R5 P1-1: remove_file failure reported")
+  debug_assert(reopen1.keep_lock([dis_f], Some(1700000012.0), ws=None, fork=false).is_ok(), "R5 P1-1: disable committed by .off even when lock.json removal fails")
   fs.fail_remove_suffix = ""
   debug_assert(reopen1.chain(ws=None) is None && reopen1.lock_off(ws=None) is Some(_), "R5 P1-1: memory is disabled with lock_off")
   let reopen2 = station_cloud::CloudStore::open("/d", fs.as_fs())

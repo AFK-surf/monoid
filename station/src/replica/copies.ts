@@ -311,6 +311,8 @@ export class Copies {
   readonly #manifestMemo = new Map<string, Promise<Record<string, number>>>();
   #retrying: (() => void) | null = null;
   #wantTranscripts = false;
+  /// What the last `configChanged` found of `#wantsTranscripts`.
+  #transcriptsWanted = false;
   #passing: Promise<void> | null = null;
   #again = false;
   #closed = false;
@@ -373,6 +375,7 @@ export class Copies {
 
   constructor(d: CopiesDeps) {
     this.#d = d;
+    this.#transcriptsWanted = this.#wantsTranscripts();
     this.#pace = new Pace({
       now: () => d.fibers.now(),
       sleep: (ms) => d.fibers.sleep(ms),
@@ -493,6 +496,7 @@ export class Copies {
     }
     const told = this.#told;
     this.#told = nothingTold();
+    told.noTranscripts = !this.#wantsTranscripts();
     this.#again = false;
     const reason = told.transcripts === true
       ? "transcripts"
@@ -640,6 +644,12 @@ export class Copies {
     return this.#d.backup?.() ?? DEFAULT_BACKUP;
   }
 
+  /// Whether any place wants this station's transcripts: only an S3 target with `includeTranscripts` (keepers hold the
+  /// chats alone, `#level`). None: the export packs none (`Told.noTranscripts`).
+  #wantsTranscripts(): boolean {
+    return this.#backup().s3.some((t) => t.includeTranscripts);
+  }
+
   #s3Sig(t: NormalizedS3Target): string {
     return JSON.stringify([t.endpoint, t.region, t.bucket, t.prefix, t.forcePathStyle, t.accessKeyId, t.secretAccessKey, t.encryptionKey, t.includeTranscripts]);
   }
@@ -659,6 +669,11 @@ export class Copies {
   configChanged(): void {
     this.#configSeq++;
     const cfg = this.#backup();
+    // (an export told whether the transcripts are wanted now: packed again, or let go of)
+    if (this.#wantsTranscripts() !== this.#transcriptsWanted) {
+      this.#transcriptsWanted = this.#wantsTranscripts();
+      this.#gatherTranscripts();
+    }
     const s3ById = new Map(cfg.s3.map((t) => [t.id, t]));
     for (const [id, entry] of [...this.#s3Places.entries()]) {
       const next = s3ById.get(id);
@@ -1068,7 +1083,7 @@ export class Copies {
           head,
           keeping.known,
           (cur) => this.#newestHead(ws, cur),
-          (h, known, onProgress) => level(place, ws, this.#own(h), known, { onPartial, onProgress }),
+          (h, known, onProgress) => level(place, ws, this.#own(h), known, { includeTranscripts: false, onPartial, onProgress }),
         );
         if (done.behind) {
           // This station's own copy is behind what that station keeps of it: its data was rolled back. A new
@@ -1091,7 +1106,7 @@ export class Copies {
             next,
             null,
             (cur) => this.#newestHead(ws, cur),
-            (h, known, onProgress) => level(place, ws, this.#own(h), known, { onPartial, onProgress }),
+            (h, known, onProgress) => level(place, ws, this.#own(h), known, { includeTranscripts: false, onPartial, onProgress }),
           ));
           if (done.behind) throw new Error("that station keeps more of this station's than it has");
         }

@@ -146,8 +146,11 @@ jobs:
           echo "iOS SDK $v ($(xcodebuild -version | head -1))"
           case "$v" in 2[0-6].*|27.0*) echo "::error::iOS SDK $v: an iPhone Duo letterboxes an app built before 27.1"; exit 1 ;; esac
       # (restored only: preview.yml's ios job, on main, saves them, keyed by iphoneos compiler + SDK fingerprint)
+      # (STILLFAIL_UI=pion builds no MoonBit: ios.sh's program is app_program's, link-stillfail-ts.sh's, so neither
+      # mbc's units, moon's build nor MoonBit itself are restored for it; core.hbc still is, below)
       - uses: actions/cache/restore@v4
         id: store
+        if: env.STILLFAIL_UI != 'pion'
         with:
           path: .ci/mbc-store
           key: mbui-ios-${{ env.IMG }}-${{ github.sha }}
@@ -156,7 +159,7 @@ jobs:
             mbui-ios-
       # (the units kept with core.hbc beside them, until main has saved a store of the units alone, as preview.yml's)
       - uses: actions/cache/restore@v4
-        if: steps.store.outputs.cache-matched-key == ''
+        if: env.STILLFAIL_UI != 'pion' && steps.store.outputs.cache-matched-key == ''
         with:
           path: |
             .ci/mbc-store
@@ -171,6 +174,7 @@ jobs:
           key: mbui-ios-hbc-${{ github.sha }}
           restore-keys: mbui-ios-hbc-
       - uses: actions/cache/restore@v4
+        if: env.STILLFAIL_UI != 'pion'
         with:
           path: |
             apps/mbui/out/ios-device/_build
@@ -190,7 +194,8 @@ jobs:
           path: apps/mbui/out/ios-assets-*
           key: mbui-ios-icon-${{ hashFiles('apps/mbui/scripts/mac-icon.swift', 'apps/mbui/scripts/ios.sh') }}
       - uses: ./.github/actions/setup
-      - uses: ./.github/actions/mbui-moonbit
+      - if: env.STILLFAIL_UI != 'pion'
+        uses: ./.github/actions/mbui-moonbit
         with: { tools: 'mbc chk' }
       - run: bash apps/mbui/scripts/ios-product-test.sh
       - run: bash apps/mbui/scripts/moon-mtimes.sh
@@ -266,7 +271,7 @@ jobs:
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: testflight-ios, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}" }
+        with: { mode: save, slot: testflight-ios, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
       # Each successful upload starts its distribution, even if the other app fails or is still building.
       # Apple's processing runs apart from this job, leaving the upload standing if distribution fails.
       - name: Distribute the uploaded app

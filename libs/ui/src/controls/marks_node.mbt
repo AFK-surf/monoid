@@ -298,6 +298,31 @@ pub fn icon_inks_node(
 }
 
 ///|
+fn provider_maker(runtime : String, kind : String, mark : String) -> String {
+  if kind == "api-provider" || kind == "service" {
+    match mark {
+      "copilot" => "github"
+      _ => mark
+    }
+  } else if runtime == "claude" || kind == "anthropic-api" {
+    "anthropic"
+  } else {
+    match runtime {
+      "codex" => "openai"
+      "grok" => "xai"
+      "cursor" => "cursor"
+      "devin" => "devin"
+      "hermes" => "hermes"
+      "agy" => "agy"
+      "pi" => "pi"
+      "copilot" => "github"
+      "kiro" => "kiro"
+      _ => ""
+    }
+  }
+}
+
+///|
 /// A provider's mark as a node, `size` across (provider_logo's): OpenCode's frame, the sliders of a profile of the
 /// environment's own keys, else the mark of the company that made it (`mark` an API provider's own), a plug where there
 /// is none. The node.
@@ -324,23 +349,7 @@ pub fn provider_logo_node(
   if kind == "env" {
     return icon_node(parent, "sliders", size, By(fn() { theme().p.text }))
   }
-  let maker = if kind == "api-provider" || kind == "service" {
-    mark
-  } else if runtime == "claude" || kind == "anthropic-api" {
-    "anthropic"
-  } else {
-    match runtime {
-      "codex" => "openai"
-      "grok" => "xai"
-      "cursor" => "cursor"
-      "devin" => "devin"
-      "hermes" => "hermes"
-      "agy" => "agy"
-      "pi" => "pi"
-      "kiro" => "kiro"
-      _ => ""
-    }
-  }
+  let maker = provider_maker(runtime, kind, mark)
   if maker == "" || !has_drawable("maker_" + maker.replace_all(old="-", new="_")) {
     icon_node(parent, "plug", size, By(fn() { theme().p.text }))
   } else {

@@ -2678,3 +2678,727 @@ test("Sub-suite 16: fonts, files' tabs, share-in and a preset whole TS vs Pion (
   setCurrent("zh");
   counts.suite16 = n;
 });
+
+// ---------------------------------------------------------------------------
+// Sub-suite 17 (4H-16a): a station's files as they are browsed (`drive-browse.ts` `Browsing`: the `driveBrowse` topic's
+// value and `drive.browse` / `drive.arrange` / `drive.name` / `drive.moves` / `files.go`, run step by step through
+// one Browsing on each side, with whom each call tells), the `connects` topic of a live TypeScript `Core` fed the same
+// station, a station's login as its card shows it (`machine-logins.ts` `loginShown`, #9987's `stationOnly`) and what a
+// UI says of itself (`calls.ts` `client.metric`'s attributes, `ui-faults.ts`' categories).
+// ---------------------------------------------------------------------------
+test("Sub-suite 17: driveBrowse, connects, loginShown and client reports TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const browseTs = await import("../../../client/core-ts/src/drive-browse.ts");
+  const driveTs = await import("../../../client/core-ts/src/drive.ts");
+  const loginsTs = await import("../../../client/core-ts/src/station/machine-logins.ts");
+  const faultsTs = await import("../../../client/core-ts/src/ui-faults.ts");
+  const callsTs = await import("../../../client/core-ts/src/core/calls.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x17a));
+  const per = Number(process.env.L3_BROWSE_N ?? 60);
+  const n = { runs: 0, steps: 0, connects: 0, logins: 0, reports: 0 };
+  const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
+  // ── driveBrowse ──
+  const NAMES = ["a.txt", "B.txt", "file10.md", "file2.md", "file02.md", "File1.MD", ".env", ".git", "src", "docs", "中文.pdf", "x", "img.png", "img.PNG", "a b", "zeta", "Alpha", "2020", "10", "readme", "v1.2.3.tar.gz", "..", "ä.txt"];
+  const ST = "ws/a";
+  const entriesOf = () => {
+    const out = [];
+    const used = new Set();
+    for (let k = rng.int(0, 9); k > 0; k--) {
+      const name = rng.pick(NAMES);
+      if (used.has(name)) continue;
+      used.add(name);
+      out.push({ name, dir: rng.next() < 0.35, size: rng.pick([0, 1, 10, 4096, rng.int(0, 1e6)]), mtime: rng.pick([0, 1, 1700000000000, rng.int(0, 1e12)]) });
+    }
+    return out;
+  };
+  const folderTree = (root) => {
+    const folders = {};
+    const fill = (path, depth) => {
+      if (rng.next() < 0.12) return;
+      const es = entriesOf();
+      folders[`${ST}\n${root}\n${path}`] = es;
+      if (depth < 2) for (const e of es) if (e.dir && rng.next() < 0.7) fill(path ? `${path}/${e.name}` : e.name, depth + 1);
+    };
+    fill("", 0);
+    return folders;
+  };
+  const pathsOf = (folders) => Object.keys(folders).map((k) => k.split("\n")[2]);
+  const KEYS = [...browseTs.KEYS, "mod+x", "Tab", "shift+Period"];
+  for (const lang of LANGS) {
+    for (let i = 0; i < per; i++) {
+      const root = rng.pick(["/", "/home/lin", "C:\\"]);
+      const folders = folderTree(root);
+      const paths = pathsOf(folders);
+      const pathPick = () => rng.pick([...paths, "nope", "src/zz", ""]);
+      const owner = rng.pick(["page", "tab"]);
+      const place = rng.pick(["left", "right"]);
+      const topic = () => ({ topic: "driveBrowse", owner, place, view: rng.pick(["columns", "tree", "list", "grid"]), station: ST, root, path: pathPick(), ...(rng.next() < 0.5 ? { write: true } : {}) });
+      const probes = [topic(), topic(), { ...topic(), owner: "other" }, { ...topic(), place: "elsewhere" }, { ...topic(), root: "/other" }];
+      const stations = { ws: [{ station: ST, name: "Mac", home: "/Users/lin" }, { station: "ws/b", name: "Linux box", home: null }, { station: "ws/c", name: "c", home: "C:\\Users\\lin" }] };
+      let views = rng.pick([{}, { sort: "time" }, { sort: "size-down", hidden: "shown" }, { sort: "kind" }, { sort: "bogus-down" }, { hidden: "no" }]);
+      const steps = [];
+      let now = 1_000_000;
+      const nameIn = (folder) => rng.pick([...(folders[`${ST}\n${root}\n${folder}`] ?? []).map((e) => e.name), "nope"]);
+      const add = (s) => steps.push({ now, ...s });
+      add({ op: "started", place });
+      for (let k = rng.int(4, 18); k > 0; k--) {
+        now += rng.pick([0, 50, 400, 999, 1001, 5000]);
+        const t = topic();
+        const roll = rng.next();
+        if (roll < 0.25) add({ op: "view", topic: t });
+        else if (roll < 0.75) {
+          const act = rng.pick(["at", "press", "press", "choose", "menu", "clear", "key", "key", "key", "type", "opened", "tree", "width", "widths", "bogus", ""]);
+          const folder = rng.pick([t.path, ...paths]);
+          const params = { ...t, act, folder, name: nameIn(folder), key: rng.pick(KEYS), letter: rng.pick(["a", "F", "z", "中", "1", "."]), mod: rng.next() < 0.3, shift: rng.next() < 0.3, open: rng.pick([true, false, undefined, "x"]), width: rng.pick([120, 0, -3, 240.5, "9", 99.4999]) };
+          if (rng.next() < 0.05) delete params.owner;
+          if (rng.next() < 0.05) delete params.station;
+          if (rng.next() < 0.05) params.root = 4;
+          if (rng.next() < 0.05) delete params.place;
+          if (rng.next() < 0.05) delete params.name;
+          add({ op: "call", name: "drive.browse", params });
+        } else if (roll < 0.82) add({ op: "call", name: "drive.arrange", params: { by: rng.pick(["name", "time", "size", "kind", "zzz", undefined]), down: rng.pick([true, false, undefined, 1]), hidden: rng.pick([true, false, undefined]) } });
+        else if (roll < 0.88) {
+          const folder = rng.pick(paths);
+          add({ op: "call", name: "drive.name", params: { name: rng.pick(["新建文件夹", "untitled folder", "a.txt", "file2.md", "src", "", 3]), ...(rng.next() < 0.7 ? { station: ST, root, path: folder } : {}), taken: rng.pick([undefined, ["untitled folder", "Untitled Folder 2", 4], ["a 2.txt"]]), beside: rng.next() < 0.5, dir: rng.next() < 0.3 } });
+        } else if (roll < 0.94) {
+          const win = root === "C:\\";
+          const abs = () => rng.pick(win ? ["C:\\a\\b.txt", "C:\\src", "D:\\x\\y", "c:\\SRC\\z", "C:\\"] : ["/home/lin/a.txt", "/home/lin/src", "/tmp/x", "/home/lin", "/home/lin/src/deep/q"]);
+          const items = Array.from({ length: rng.int(0, 4) }, () => ({ station: rng.pick([ST, ST, "ws/b"]), root: rng.pick([root, "/tmp", "C:\\src", "D:\\"]), abs: abs(), name: rng.pick(["b.txt", "src", "y", "z", "q"]) }));
+          add({ op: "call", name: "drive.moves", params: { items, into: rng.next() < 0.05 ? {} : { station: ST, root, path: pathPick() }, anywhere: rng.next() < 0.5 } });
+        } else if (roll < 0.98) {
+          const typed = rng.pick(["~", "", "~/Projects", "mac:~/x", "Linux box:/etc", "lin:", "c:", "C:", "C:\\Win", "C:/a", "sub/dir/", "/abs/path", "Mac: /x/y/", "nope:/a", "~\\w", "  ~/z  ", "x:abc"]);
+          add({ op: "call", name: "files.go", params: { workspace: rng.pick(["ws", "ws", "", "zz"]), station: rng.pick([ST, "ws/b", "ws/c", ""]), abs: rng.pick(["/home/lin/src", "C:\\Users", "", "/"]), typed } });
+        } else add({ op: rng.pick(["started", "stopped"]), place: rng.pick([place, "elsewhere"]) });
+      }
+      add({ op: "stopped", place });
+      add({ op: "view", topic: topic() });
+      // The TypeScript Browsing, step by step.
+      const ts = [];
+      let told = [];
+      let kept = false;
+      let clock = 0;
+      const b = new browseTs.Browsing({
+        prefs: () => ({ driveViews: views }),
+        setPrefs: (patch) => {
+          kept = true;
+          const next = { ...views };
+          for (const [k, v] of Object.entries(patch.driveViews)) {
+            if (v === null) delete next[k];
+            else next[k] = v;
+          }
+          views = next;
+        },
+        entries: (station, r, path) => folders[`${station}\n${r}\n${path}`]?.map((e) => ({ ...e, kind: e.dir ? "folder" : driveTs.kindOf(e.name) })) ?? null,
+        stations: (ws) => stations[ws] ?? [],
+        now: () => clock,
+        newId: () => "n",
+        invalid: (what) => new Error(what),
+        changed: (pick) => {
+          probes.forEach((p, i) => {
+            if (pick(p) && !told.includes(i)) told.push(i);
+          });
+        },
+        countText: (folders_, files, hiddenOnly) => driveTs.driveCount(folders_, files, hiddenOnly, lang),
+      });
+      const firstViews = views;
+      for (const s of steps) {
+        clock = s.now;
+        if (s.op === "view") ts.push(b.view(s.topic));
+        else if (s.op === "started") (b.started(s.place), ts.push(null));
+        else if (s.op === "stopped") (b.stopped(s.place), ts.push(null));
+        else {
+          told = [];
+          kept = false;
+          try {
+            const ok = b.call(s.name, s.params);
+            const out = { ok: ok === undefined ? null : ok, told: told.sort((x, y) => x - y) };
+            ts.push(kept ? { ...out, viewsChanged: true } : out);
+          } catch (e) {
+            ts.push({ error: e.message });
+          }
+        }
+      }
+      const pi = await rpc.call("browse.run", { lang, views: firstViews, folders, stations, probes, steps: steps.map((s) => JSON.parse(JSON.stringify(s))) });
+      // (whether the order was kept anew is said by both: Pion by the patch it gives, TS by the prefs it set)
+      for (let k = 0; k < steps.length; k++) {
+        const t = ts[k];
+        const p = pi[k];
+        const tsKept = !!(t && typeof t === "object" && "viewsChanged" in t);
+        const piKept = !!(p && typeof p === "object" && "views" in p);
+        assert.equal(piKept, tsKept, `step ${k} the order kept anew ${JSON.stringify(steps[k])}`);
+        if (tsKept) delete t.viewsChanged;
+        if (piKept) delete p.views;
+        assertExact(t, p, `browse ${lang} step ${k} ${JSON.stringify(steps[k])} of ${JSON.stringify({ root, folders: Object.keys(folders) })}`);
+        n.steps++;
+      }
+      n.runs++;
+    }
+  }
+  // ── connects, of a live TypeScript core ──
+  for (const lang of LANGS) {
+    for (let i = 0; i < 4; i++) {
+      const variant = { st: i % 3, mine: rng.next() < 0.5, none: i === 3 && lang === "en", offline: i === 2 && lang === "ja" };
+      setCurrent(lang);
+      const answers = stationBase();
+      const first = await stationStarted(stationBase());
+      const s0 = first.host.nowMs();
+      first.core.close();
+      const ov = variant.none ? null : overviewOf(s0, variant.st);
+      if (ov !== null) {
+        // (the ways a list reads one: a creator the viewer is, another's, none; Slack apps no connect took; no profiles)
+        ov.connects = ov.connects.map((c, k) => (k === 1 ? { ...c, createdBy: { id: "A@X.com", name: "Me" } } : k === 2 ? { ...c, createdBy: undefined } : k === 3 ? { ...c, createdBy: { id: "bo@example.com", name: "Bo" } } : c));
+        if (rng.next() < 0.3) ov.slackApps = [];
+        if (rng.next() < 0.3) ov.profiles = [];
+        answers["GET /overview"] = ov;
+      } else delete answers["GET /overview"];
+      const members = [{ sub: "s1", email: "a@x.com", name: "Lin", picture: "https://p/l.png" }, { sub: "s2", email: "Bo@Example.com", name: "" }];
+      const { host, core } = await stationStarted(answers, 0, undefined, (s) => {
+        s.cloud.also = { members };
+        if (variant.offline) {
+          s.gate.stream = "fail";
+          s.cloud.online = false;
+        }
+      });
+      try {
+        await host.settle();
+        await host.time.pass(60_000 - (host.nowMs() % 60_000) + 1);
+        host.takeEmitted();
+        const ui = core.connect();
+        core.receive(ui, { kind: "subscribe", id: 2, subscribe: { topic: "connects", scope: "ws", ...(variant.mine ? { mine: true } : {}) } });
+        await host.settle();
+        await host.settle();
+        let got;
+        for (const [, m] of host.takeEmitted()) {
+          if (m.id !== 2) continue;
+          if ("value" in m) got = m.value;
+          else if ("delta" in m) got = applyOps(got, m.delta);
+        }
+        const now = host.nowMs();
+        const pi = await rpc.call("connects.view", { lang, now, offsetMin: host.utcOffsetMin(now), me: got?.me?.email ?? null, members, mine: variant.mine, stations: [{ station: "ws/st", name: "studio", online: !variant.offline, overview: variant.offline ? null : ov, ...(variant.none ? { refused: { status: 404, body: JSON.stringify({ error: "no" }) } } : {}) }] });
+        assertSame(got, pi, `connects ${lang} ${JSON.stringify(variant)}`);
+        n.connects++;
+      } finally {
+        core.close();
+      }
+    }
+  }
+  setCurrent("zh");
+  // ── a station's login as its card shows it ──
+  const URLS = ["https://accounts.google.com/o/oauth2/auth?x=1", "http://127.0.0.1:53682/auth?state=S7aTe", "https://localhost:8443/start", "https://LOCALHOST/x", "https://user@127.0.0.1:9/", "https://[::1]:80", "https://[::1]x", "https://localhost.evil.com/", "https://127.0.0.1.nip.io/", "http://idp.lan/", "https://u:p@localhost", "https://x@y@localhost/", "https://localhost?q", "https://localhost#h", "https://localhost:abc/", "ftp://localhost", undefined, 3];
+  for (const lang of LANGS) {
+    for (let i = 0; i < per * 2; i++) {
+      const l = { id: rng.pick(["l1", 4]), name: rng.pick(["rclone", "gcloud", ""]), command: rng.pick([["rclone", "config"], "x y", undefined]), state: rng.pick(["browser", "starting", "code", "done", "failed", "cancelled", "verifying", "input"]), step: rng.pick(["open", "loopback", "device", "terminal", undefined]), url: rng.pick(URLS), codeUrl: rng.pick(URLS), domain: rng.pick(["127.0.0.1:53682", undefined]), code: rng.pick(["ABCD-1234", undefined]), waiting: rng.next() < 0.3, paste: rng.next() < 0.3, browser: rng.next() < 0.5, screen: rng.pick(["s1", undefined]), endedAt: rng.pick([undefined, null, 5]), timedOut: rng.next() < 0.2, by: { email: "a@x.com", name: rng.pick(["张三", ""]) }, startedAt: 3, expiresAt: 4, callback: rng.pick([undefined, { port: 8085 }]), byCode: rng.next() < 0.2, error: rng.pick([undefined, "boom"]) };
+      setCurrent(lang);
+      const ts = loginsTs.loginShown(l, "ws/st", "studio", 1_700_000_000_000, 480, false, null);
+      assertExact(ts, await rpc.call("machine.loginShown", { lang, login: l, station: "ws/st", stationName: "studio", now: 1_700_000_000_000, offsetMin: 480 }), `loginShown ${lang} ${JSON.stringify(l)}`);
+      n.logins++;
+    }
+  }
+  setCurrent("zh");
+  // ── what a UI says of itself ──
+  for (const cat of faultsTs.UI_FAULT_CATEGORIES) {
+    assert.deepEqual(await rpc.call("client.errorSaid", { source: "ui_fault", message: cat }), ["ui_fault", cat], `ui fault category ${cat}`);
+    n.reports++;
+  }
+  for (const message of ["chat sent unseen: listed=2 row=0 staged=0 held=0 sending=0", "chat sent unseen: listed=1 row=0 staged=0 held=0 sending=0 ", "Ctx::editor: one Field", "", "/Users/lin/secret.txt"]) {
+    assert.deepEqual(await rpc.call("client.errorSaid", { source: "ui_fault", message }), ["ui_fault", faultsTs.UI_FAULT_CATEGORIES.includes(message) ? message : faultsTs.UI_FAULT_OTHER], `ui fault ${message}`);
+    n.reports++;
+  }
+  for (let i = 0; i < per * 2; i++) {
+    const attrs = rng.next() < 0.1 ? rng.pick([null, "x", [1]]) : {};
+    if (attrs && typeof attrs === "object" && !Array.isArray(attrs)) for (let k = rng.int(0, 6); k > 0; k--) attrs[rng.pick(["from", "to", "cut", "hangs", "stalls", "path", "session", "bytes", "waited", "text"])] = rng.pick([true, false, 3, 2.5, -1, "short", "😀".repeat(70), "x".repeat(80), null, { a: 1 }, [1]]);
+    const call = callsTs.parseCall("client.metric", { kind: "bar_switch", attrs });
+    assertExact(call.attrs, await rpc.call("client.metricAttrs", { attrs }), `metric attrs ${JSON.stringify(attrs)}`);
+    n.reports++;
+  }
+  counts.suite17 = n;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 18 (4H-16b): the Profile overview's pools (`views/profiles-overview.ts` `profilesOverview`, made anew):
+// each pool's accounts and their hours as their stations kept them, the week on simulated, its pace, the hours it goes
+// without and #9994's `neededAccounts` / `neededPlan`, and the models' speed, before and after `ProfilesOverviewView`'s
+// shape, against the Pion core's `present::profiles_overview`.
+// ---------------------------------------------------------------------------
+test("Sub-suite 18: profilesOverview pools, neededFor and neededPlan TS vs Pion (fixed + fuzz)", async () => {
+  const ovTs = await import("../../../client/core-ts/src/views/profiles-overview.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x18b));
+  const per = Number(process.env.L3_OVERVIEW_N ?? 240);
+  const HOUR = 3_600_000;
+  const n = { cases: 0, pools: 0, overPace: 0, needed: 0, neededMost: 0, plans: 0, planTies: 0, speed: 0, empty: 0, exhaust: 0, starve: 0 };
+  const GROUPS = ["claude", "claude", "claude", "chatgpt", "chatgpt", "agy", "agy", "grok", "kimi", "opencode", "cursor", "devin", "copilot", "kiro", "key"];
+  const PLANS = { claude: ["Pro", "Max 5x", "Max 20x", "Max 20x", "Team", "", " Pro "], chatgpt: ["Plus", "Pro", "Team", "$200 Pro", ""], agy: ["Pro", "Ultra", "AI Ultra", ""] };
+  const STATIONS = ["ws/a", "ws/b", "ws/c", ""];
+  const MODELS = ["claude-opus-5-5", "anthropic/claude-sonnet-5[1m]", "opus-4", "Haiku@2", "claude-fable-5-2", "mythos", "gpt-6.2-sol", "o3-mini", "openai/codex-mini", "gemini-4-neon", "gemma-3", "kimi-k2", " GPT-5 ", "o", "oX"];
+  const one = (xs) => rng.pick(xs);
+  const maybe = (p, v) => (rng.next() < p ? v : undefined);
+  const strip = (o) => JSON.parse(JSON.stringify(o));
+  const longWin = (now, scope) => {
+    const used = rng.pick([0, 3, 12.5, 40, 77, 99.4, 100, 100, rng.int(0, 100), rng.next() * 100]);
+    const w = {
+      label: one(["每周", "Weekly", "7 天", "每月 · Fable", "Week · Gemini", "Monthly", "W", "本周 · Claude / GPT", ""]),
+      mark: one(["W", "M", "", "W"]),
+      resetsAt: one([now + rng.int(1, 170) * HOUR + rng.int(0, HOUR), now + rng.int(1, 30) * 60_000, now - rng.int(0, 5) * HOUR, null, undefined, now + 720 * HOUR]),
+      minutes: one([undefined, undefined, 10080, 43200, 1440, 2880]),
+      kind: one([undefined, "weekly", "monthly", ""]),
+      scope,
+    };
+    if (rng.next() < 0.5) w.usedPercent = used; else w.left = Math.round(100 - used);
+    return w;
+  };
+  const shortWin = (now, scope) => {
+    const used = rng.pick([0, 20, 60, 100, rng.int(0, 100)]);
+    const w = {
+      label: one(["5 小时", "5h", "5 hours", "Session", "2 小时"]), mark: one(["5H", "2H", "", "3D"]),
+      resetsAt: one([now + rng.int(0, 5) * HOUR + rng.int(0, HOUR), null, undefined]),
+      minutes: one([undefined, 300, 120, 0]), kind: one([undefined, "rolling", ""]), scope,
+    };
+    if (rng.next() < 0.5) w.usedPercent = used; else w.left = 100 - used;
+    return w;
+  };
+  const quotaOf = (now, group) => {
+    if (rng.next() < 0.06) return one([undefined, null, { state: "blocked", windows: [] }, { state: "error" }]);
+    const windows = [];
+    const scoped = [];
+    if (group === "agy") {
+      if (rng.next() < 0.8) scoped.push(longWin(now, one(["gemini", "Gemini", " gemini ", undefined])));
+      if (rng.next() < 0.7) scoped.push(shortWin(now, "gemini"));
+      if (rng.next() < 0.4) scoped.push(longWin(now, "3p"));
+    } else {
+      if (rng.next() < 0.92) windows.push(longWin(now, maybe(0.15, "")));
+      if (rng.next() < 0.75) windows.push(shortWin(now, undefined));
+      if (group === "claude" && rng.next() < 0.45) scoped.push({ ...longWin(now, "Fable"), label: "每周 · Fable" });
+    }
+    return { state: rng.next() < 0.95 ? "ok" : "blocked", windows, ...(scoped.length ? { scoped } : {}) };
+  };
+  const profileOf = (now, group) => ({
+    id: `p${rng.int(0, 9)}`, planText: one(PLANS[group] ?? ["", "Pro"]), checkTone: one(["green", "green", "red", "amber", undefined]),
+    access: { kind: group === "agy" && rng.next() < 0.1 ? "service" : "subscription" },
+    enabled: rng.next() < 0.92, serves: rng.next() < 0.95 ? undefined : false, quota: quotaOf(now, group),
+  });
+  const hoursOf = (now, long) => {
+    const quotas = [];
+    for (let j = rng.int(0, 40); j > 0; j--) {
+      const at = now - rng.int(0, 230) * HOUR - rng.int(0, HOUR);
+      const windows = [];
+      if (long) windows.push({ ...long, usedPercent: Math.max(0, (long.usedPercent ?? (100 - (long.left ?? 50))) - rng.int(0, 60)), resetsAt: rng.next() < 0.8 ? long.resetsAt : null });
+      if (rng.next() < 0.6) windows.push({ label: "5 小时", mark: "5H", usedPercent: rng.int(0, 100), resetsAt: one([now + HOUR, now + 2 * HOUR, null]), minutes: maybe(0.5, 300) });
+      quotas.push({ at, windows: rng.next() < 0.05 ? "x" : windows });
+    }
+    // (an hour read lately of the same window, the same left whole: what the row's window is made exact by, or one
+    // read too long ago to be)
+    if (long && rng.next() < 0.5) quotas.push({ at: now - rng.int(0, 5) * HOUR - rng.int(0, HOUR), windows: [{ ...long, minutes: rng.pick([10080, 43200, 300, undefined]), usedPercent: (long.usedPercent ?? 100 - (long.left ?? 50)) + rng.pick([0, 0.3, -0.4, 2]) }] });
+    if (rng.next() < 0.6) quotas.sort((a, b) => a.at - b.at);
+    const spend = [];
+    const nowHour = Math.floor(now / HOUR);
+    for (let j = rng.int(0, 60); j > 0; j--) spend.push({ hour: nowHour - rng.int(-1, 200) + (rng.next() < 0.05 ? 0.5 : 0), weight: rng.pick([0, -1, 0.2, 1, 3.5, rng.next() * 8]), scope: one(["", "", "Fable", "gemini", "Gemini", "3p", undefined]) });
+    return { quotas, spend };
+  };
+  const speedList = (now, step) => {
+    const out = [];
+    const last = Math.floor(now / step);
+    for (let j = rng.int(0, 30); j > 0; j--) out.push({ at: last - rng.int(0, step === HOUR ? 170 : 30), output: rng.int(0, 5000), ms: rng.pick([0, -5, rng.int(1, 90_000)]), model: one(MODELS) });
+    return out;
+  };
+  const caseOf = (now) => {
+    const items = [];
+    const pace = {};
+    const paceOf = (st) => (pace[st] ??= rng.next() < 0.85 ? { profiles: {}, ...(rng.next() < 0.6 ? { speedQuarters: speedList(now, 900_000), speedHours: speedList(now, HOUR) } : {}) } : undefined);
+    for (let k = rng.int(0, 9); k > 0; k--) {
+      const group = one(GROUPS);
+      const profile = profileOf(now, group);
+      const members = [];
+      for (let m = rng.int(0, 2); m > 0; m--) {
+        const station = one(STATIONS);
+        const profileId = `p${rng.int(0, 99)}`;
+        members.push({ station, profileId, enabled: rng.next() < 0.9, ...(rng.next() < 0.05 ? { serves: false } : {}) });
+        const said = paceOf(station);
+        if (said && rng.next() < 0.85) said.profiles[profileId] = hoursOf(now, profile.quota?.windows?.[0] ?? profile.quota?.scoped?.[0]);
+      }
+      const item = { key: `k${k}`, group, usable: rng.next() < 0.8, look: rng.next() < 0.12, ...(rng.next() < 0.1 ? { state: { tone: one(["red", "amber"]) } } : {}), profile, members };
+      if (item.look && rng.next() < 0.5) item.poolProfile = profileOf(now, group);
+      items.push(item);
+    }
+    return { items: strip(items), pace: strip(pace) };
+  };
+  const shaped = (v) => {
+    const r = conform(TOPIC_SHAPES.profilesOverview, v);
+    assert.ok("ok" in r, `TS conform refused: ${r.error}`);
+    return r.ok;
+  };
+  const check = async (items, pace, now, offsetMin, what) => {
+    const ts = strip(ovTs.profilesOverview(items, (st) => pace[st], now, offsetMin, true));
+    const pi = await rpc.call("profiles.overview", { items, pace, now, offsetMin });
+    assertExact(ts, pi, `${what} profilesOverview`);
+    assertExact(shaped(ts), await rpc.call("profiles.overview", { items, pace, now, offsetMin, shaped: true }), `${what} profilesOverview shaped`);
+    n.cases++;
+    for (const p of ts.pools) {
+      n.pools++;
+      if (p.overPace) n.overPace++;
+      if (p.neededAccounts !== null) n.needed++;
+      if (p.neededAccounts === 999) n.neededMost++;
+      if (p.neededPlan !== undefined) n.plans++;
+      if (p.speed !== undefined) n.speed++;
+      if (p.exhaustHours !== null) n.exhaust++;
+      if (p.starveSpans.length > 0) n.starve++;
+      if (p.total > 0 && p.traj.every((x) => x === 0) && p.overPace && p.sustainablePerHour === 0) n.empty++;
+    }
+    return ts;
+  };
+  const NOW = Date.UTC(2026, 11, 3, 9, 41, 17);
+  // ── fixed: none, all of a pool in trouble, a tie of plans, a pool that can never keep up ──
+  await check([], {}, NOW, 480, "none");
+  const acct = (group, planText, used, over = {}) => ({ key: `${group}-${planText}-${used}`, group, usable: true, look: false, profile: { planText, quota: { state: "ok", windows: [{ label: "每周", mark: "W", usedPercent: used, resetsAt: NOW + 30 * HOUR, minutes: 10080, kind: "weekly" }, { label: "5 小时", mark: "5H", usedPercent: 10, resetsAt: NOW + HOUR, minutes: 300 }] } }, members: [{ station: "ws/a", profileId: `${group}${planText}${used}`, enabled: true }], ...over });
+  const burning = (ids) => {
+    const profiles = {};
+    const nowHour = Math.floor(NOW / HOUR);
+    for (const id of ids) profiles[id] = { quotas: [], spend: Array.from({ length: 48 }, (_, j) => ({ hour: nowHour - j, weight: 40, scope: "" })) };
+    return { "ws/a": { profiles } };
+  };
+  await check([acct("claude", "Max 20x", 50, { look: true }), acct("claude", "Pro", 20, { state: { tone: "red" } })], {}, NOW, 0, "all in trouble");
+  const tie = [acct("claude", "Max 20x", 95), acct("claude", "Max 20x", 97), acct("claude", "Team Max 20x", 96), acct("claude", "Team Max 20x", 99)];
+  const tied = await check(tie, burning(tie.map((i) => i.members[0].profileId)), NOW, 480, "tied plans");
+  assert.ok(tied.pools[0].neededAccounts !== null && tied.pools[0].neededPlan === undefined, `a tie names no plan: ${JSON.stringify(tied.pools[0]).slice(0, 300)}`);
+  n.planTies++;
+  const named = [acct("claude", "Max 20x", 95), acct("claude", "Max 20x", 97), acct("claude", "Pro", 96)];
+  const one20x = await check(named, burning(named.map((i) => i.members[0].profileId)), NOW, -300, "a plan named");
+  assert.equal(one20x.pools[0].neededPlan, "Max 20x");
+  const starved = [acct("chatgpt", "Plus", 100)];
+  const p = burning(starved.map((i) => i.members[0].profileId));
+  for (const v of Object.values(p["ws/a"].profiles)) for (const s of v.spend) s.weight = 1e6;
+  await check(starved, p, NOW, 60, "never keeps up");
+  // ── fuzz ──
+  for (let i = 0; i < per; i++) {
+    const now = NOW + rng.int(-20, 20) * 7_919_123;
+    const { items, pace } = caseOf(now);
+    await check(items, pace, now, rng.pick([0, 480, -300, 330, 540, -720, 765]), `fuzz ${i}`);
+  }
+  assert.ok(n.needed >= 10 && n.plans >= 5 && n.speed >= 10 && n.overPace >= 10 && n.starve >= 5, `the cases reach every part: ${JSON.stringify(n)}`);
+  counts.suite18 = n;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 19 (4H-16b, #10051): the keymap (`keymap.ts` `view`, `binding`, `change`; its `composer.recall.older` /
+// `composer.recall.newer` among the actions), what the composer's history keeps of its changes (`composer.ts`
+// `recallOf`, as `composer.recall` parses it) and the page of a chat brought next for it (`fill.ts` `next`).
+// ---------------------------------------------------------------------------
+test("Sub-suite 19: keymap, composer.recall's edits and the next page brought TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const keymapTs = await import("../../../client/core-ts/src/keymap.ts");
+  const composerTs = await import("../../../client/core-ts/src/composer.ts");
+  const fillTs = await import("../../../client/core-ts/src/channels/fill.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x19c));
+  const per = Number(process.env.L3_KEYMAP_N ?? 120);
+  const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
+  const n = { views: 0, bindings: 0, changes: 0, recalls: 0, pages: 0 };
+  const ACTIONS = Object.keys(keymapTs.ACTIONS);
+  assert.ok(ACTIONS.includes("composer.recall.older") && ACTIONS.includes("composer.recall.newer"));
+  const SAID = ["Up", "Down", "Mod+K", "Shift+Mod+H", "Mod+Shift+H", "Alt+Alt+X", "Ctrl+Mod+Plus", "Mod++", "Mod+", "", "F1", "F12", "F123", "f1", "Hyper+A", "Mod+a", "Mod+Shift+[", "Space", "Escape", "Alt+Shift+Up", "Mod+Alt+N", "Mod+N", "Shift+Enter", "Ctrl+1", "Mod+\\", "Mod+,", "Mod+Shift+P", "Tab"];
+  const prefsOf = () => {
+    const keys = {};
+    for (let k = rng.int(0, 5); k > 0; k--) keys[rng.pick(ACTIONS)] = rng.next() < 0.1 ? "x" : Array.from({ length: rng.int(0, 3) }, () => rng.pick(SAID));
+    return { device: rng.pick([{}, { app: "desktop" }, { app: "desktop", mac: true }, { app: "web", mac: true }, { app: "ios" }, null]), ...(rng.next() < 0.7 ? { keys } : {}), ...(rng.next() < 0.5 ? { sendKey: rng.pick(["mod", "enter", "x"]) } : {}) };
+  };
+  for (const lang of LANGS) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const prefs = prefsOf();
+      assertExact(keymapTs.view(prefs), await rpc.call("keymap.view", { prefs, lang }), `keymap view ${lang} ${JSON.stringify(prefs)}`);
+      n.views++;
+      const action = rng.next() < 0.1 ? null : rng.pick(ACTIONS);
+      const keys = rng.next() < 0.3 ? null : [...new Set(Array.from({ length: rng.int(0, 3) }, () => keymapTs.binding(rng.pick(SAID))).filter((b) => b !== null))];
+      const ts = keymapTs.change(prefs, action, keys);
+      assertExact(ts, await rpc.call("keymap.change", { prefs, action, keys, lang }), `keymap change ${lang} ${action} ${JSON.stringify(keys)} ${JSON.stringify(prefs)}`);
+      n.changes++;
+    }
+  }
+  setCurrent("zh");
+  for (const said of [...SAID, 3, null]) {
+    assert.equal(await rpc.call("keymap.binding", { said }), keymapTs.binding(said), `binding ${said}`);
+    n.bindings++;
+  }
+  // ── what the composer's history keeps of its changes ──
+  const KEYS = ["s:1", "s:12", "o:x", "", "3", "10", "01", "4294967294", "4294967295", "x".repeat(64), "x".repeat(65), "中".repeat(64), "😀".repeat(32), "😀".repeat(33)];
+  for (let i = 0; i < per * 2; i++) {
+    const edits = {};
+    for (let k = rng.int(0, i % 9 === 0 ? 70 : 8); k > 0; k--) edits[rng.next() < 0.3 ? rng.pick(KEYS) : `s:${rng.int(0, 999)}`] = rng.pick(["改过的", "  ", "", " x ", "　", "\n", 3, null, "还没到的改了"]);
+    const act = composerTs.parseComposer("composer.recall", { key: "ws/st:k", edits }).act;
+    assertExact(act.recall, await rpc.call("composer.recallOf", { edits }), `recallOf ${JSON.stringify(edits)}`);
+    n.recalls++;
+  }
+  // ── the next page of a chat brought for it ──
+  for (let i = 0; i < per * 2; i++) {
+    const held = [...new Set(Array.from({ length: rng.int(0, 30) }, () => rng.int(1, 200)))].sort((a, b) => a - b);
+    const last = rng.pick([0, held.at(-1) ?? 0, (held.at(-1) ?? 0) + rng.int(1, 9), rng.int(0, 250)]);
+    const r = fillTs.next(held, last, 50);
+    const want = r === null ? null : "latest" in r ? "?limit=50" : "after" in r ? `?after=${r.after}&limit=50` : `?from=${r.from}&to=${r.to}`;
+    assert.equal(await rpc.call("said.nextPage", { held, last, page: 50 }), want, `next ${JSON.stringify(held)} ${last}`);
+    n.pages++;
+  }
+  counts.suite19 = n;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 20 (4H-18): what is written, read as every client reads it (`words.ts` `wordsAnswer`: `refLinks.ts` `refAt`,
+// `skillAt`, `markBefore`, `marksIn`, `draftWords`, `draftStyles`, `itemAfter`, `pastedRefs`; `pasted.ts`; `drive.ts`
+// `nameProblem`), every place and length in UTF-16 units, the caret kept within the text as `calls.ts` keeps it; and
+// what a chat is called (`format.ts` `chatTitle`, as `cache.usage` names a chat). A lone surrogate the TypeScript core's
+// slice leaves is U+FFFD on the Pion side (a UTF-8 string holds none): the TypeScript answer is read `toWellFormed`.
+// ---------------------------------------------------------------------------
+test("Sub-suite 20: words.ts (ref.*, skill.at, paste.info, drive.check) and chatTitle TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const { wordsAnswer } = await import("../../../client/core-ts/src/words.ts");
+  const formatTs = await import("../../../client/core-ts/src/format.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x20d5));
+  const per = Number(process.env.L3_WORDS_N ?? 600);
+  const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
+  const WHATS = ["ref.at", "skill.at", "ref.before", "ref.marks", "ref.words", "ref.styles", "ref.enter", "ref.pasted", "paste.info", "drive.check"];
+  const well = (v) => (typeof v === "string" ? v.toWellFormed() : Array.isArray(v) ? v.map(well) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, well(x)])) : v);
+  const BITS = [
+    "@", "@ab", "@中文", "@[标题]", "@[a b]", "@[", "]", "[", "(", ")", "/", "/skill", "/中", "a/b", "\\", "https://x.y/a",
+    "[看这个](https://app.still.fail/o/ws1/st1/sess%20a)", "[t](https://app.still.fail/o/ws1/st2/k?history=s1&entry=3)",
+    "[m](https://h.example/w/ws1/s/st3/chats/c%E4%B8%AD?message=12)", "[x](https://h/o/ws2/st/k)", "[bad](https://h/o/ws1/st/%E4)",
+    "[t](/chats/k1)", "[t](https://h/o/ws1/st1/c?service=job)", "[" + "长".repeat(121) + "](https://h/o/ws1/s/k)",
+    "**粗**", "*斜*", "_u_", "__b__", "~~删~~", "~单~", "`code`", "``a`b``", "` x `", "`", "```", "```js\nlet a = 1\n```", "```\n\n```",
+    "   ```\ncode\n    ```", "- 项", "* 星", "1. 一", "12) 二", "1234567890. x", "-x", "  - 缩", "a_b_c", "2*3*4", "***x***", "**x*", "(_x_)", "「_x_」",
+    "https://github.com/a/b/pull/12", "https://github.com/a/b/actions/runs/9", "http://", "https://…", "（https://x.com/a)", "https://x.com/a).",
+    "https://h/w/ws/s/st/screen/s1", "https://h/w/ws/s/st/adb", "ahttps://x.y", "HTTPS://X.Y/(a)", "😀", "👨‍👩‍👧", "中文", "日本語", "한국어",
+    "\n", "\n", "\n", " ", "  ", "\t", "\r\n", " ", " ", "…", ".", ",", "x", "abc", "名字",
+  ];
+  const textOf = (most) => {
+    let s = "";
+    for (let k = rng.int(0, most); k > 0; k--) s += rng.pick(BITS);
+    return s;
+  };
+  const caretOf = (text) => {
+    const r = rng.next();
+    const raw = r < 0.1 ? null : r < 0.15 ? -3 : r < 0.2 ? text.length + 5 : rng.int(0, text.length) + (rng.next() < 0.1 ? 0.6 : 0);
+    return raw === null ? text.length : Math.max(0, Math.min(text.length, Math.floor(raw)));
+  };
+  const n = { answers: 0, titles: 0 };
+  const ask = async (what, text, caret, here, lang) => {
+    setCurrent(lang);
+    const ts = well(wordsAnswer(what, text, caret, here));
+    const pi = await rpc.call("words.answer", { what, text, caret, here, lang });
+    assertExact(ts, pi, `${what} ${lang} caret=${caret} here=${here} ${JSON.stringify(text)}`);
+    n.answers++;
+  };
+  // fixed: each question on each bit alone, the caret at each end
+  for (const what of WHATS) for (const bit of BITS) for (const caret of [0, bit.length]) await ask(what, bit, caret, "ws1/st1", "zh");
+  // the bounds: a title of 120 letters and of 121, an @'s 40 and 41, a mark before the caret with a `]` inside
+  const EDGES = [
+    `@[${"a".repeat(120)}]`, `@[${"中".repeat(121)}]`, `x @${"b".repeat(40)}`, `x @${"b".repeat(41)}`, `/${"c".repeat(64)}`, `/${"c".repeat(65)}`,
+    `[${"t".repeat(120)}](https://h/o/ws1/s/k)`, "@[a]x]", "@[a\nb]", "@[@[a]", "q @[a] @[b]", `@[${"m".repeat(119)}]x]`, "@[]",
+  ];
+  for (const what of ["ref.at", "skill.at", "ref.before", "ref.marks", "ref.words", "ref.styles", "ref.pasted"]) for (const t of EDGES) for (const caret of [0, t.length, t.length - 1]) await ask(what, t, caret, "ws1/st1", "zh");
+  // a list's next item, its empty item, a line of numbers
+  for (const t of ["- a\n", "- \n", "1. x\n", "009) y\n", "  * z\n", "-\n", "\n", "1.x\n", "- a b\n", "a\n- b\n", "- a\r\n"]) await ask("ref.enter", t, t.length, "", "en");
+  // pasted words at the bound and past what is put back
+  for (const len of [0, 4999, 5000, 5001, 25000, 25001]) {
+    const t = ("  第一行\r\n" + "x".repeat(len)).slice(0, len);
+    await ask("paste.info", t, 0, "", "zh");
+  }
+  await ask("paste.info", "😀".repeat(3000), 0, "", "zh");
+  for (const name of ["", "  ", "a/b", "a\\b", ".", "..", " . ", "名字", "a.b", "　x　"]) for (const lang of LANGS) await ask("drive.check", name, 0, "", lang);
+  // fuzz
+  for (let i = 0; i < per; i++) {
+    const text = textOf(i % 50 === 0 ? 60 : 12);
+    const what = rng.pick(WHATS);
+    const here = rng.pick(["ws1/st1", "ws2/st9", "st1", ""]);
+    await ask(what, text, caretOf(text), here, rng.pick(LANGS));
+    // the words and the field's styles of every text
+    await ask("ref.words", text, 0, here, "zh");
+    await ask("ref.styles", text, 0, here, "zh");
+  }
+  // what a chat is called
+  const VIEWS = [
+    {}, { title: " 名 " }, { autoTitle: "自动" }, { title: "  ", autoTitle: "a" }, { surface: "chat" }, { surface: "ember", firstText: "x" },
+    { surface: "slack", firstText: "<@U12> hi  there\nnext" }, { firstText: "\n\n  a　b  " }, { firstText: "<@u1> x" }, { firstText: "<@>y" },
+    { channelName: "dev" }, { surface: "feishu:x", channelName: " 群 " }, { surface: "group:1", channelName: "g" }, { channel: "D123" },
+    { channel: " D9" }, { surface: "slack", channel: "C1" }, { firstText: "\u0085x" }, { firstText: "﻿y" },
+  ];
+  for (const lang of LANGS) {
+    setCurrent(lang);
+    for (const view of VIEWS) {
+      assert.equal(await rpc.call("words.chatTitle", { view, lang }), formatTs.chatTitle(view), `chatTitle ${lang} ${JSON.stringify(view)}`);
+      n.titles++;
+    }
+  }
+  setCurrent("zh");
+  counts.suite20 = n;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 21 (4H-19): what a page's pickers show of what it gives them (`chat-find.ts` `findGo`, `relay-pick.ts`
+// `relayView` / `mentionView` of what `readConnects` / `readPeople` take, `commands.ts` `find`), a chat's side panel
+// (`chat-tabs.ts` `tabsOf` / `changed`) and a book as the reader shows it (`reader.ts` `book`, `bookAnswer`,
+// `searchBook`, of a text: a Markdown book is refused by the Pion core). Names are of letters whose case
+// JavaScript folds as ASCII does (the Pion core folds ASCII alone: `pickers_view.pion`).
+// ---------------------------------------------------------------------------
+test("Sub-suite 21: findGo, relayView, mentionView, commands.find, chat tabs and the reader TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const { findGo } = await import("../../../client/core-ts/src/chat-find.ts");
+  const relay = await import("../../../client/core-ts/src/relay-pick.ts");
+  const commands = await import("../../../client/core-ts/src/commands.ts");
+  const tabs = await import("../../../client/core-ts/src/chat-tabs.ts");
+  const reader = await import("../../../client/core-ts/src/reader.ts");
+  const { t } = await import("../../../client/core-ts/src/i18n.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x21d5));
+  const per = Number(process.env.L3_PICKERS_N ?? 400);
+  const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
+  const n = { findGo: 0, relay: 0, mentions: 0, commands: 0, tabs: 0, books: 0, wrapped: 0, joined: 0, chapters: 0, searches: 0, found: 0 };
+  const maybe = (p, v) => (rng.next() < p ? v : undefined);
+
+  // ── findGo ──
+  for (let i = 0; i < per * 2; i++) {
+    const hits = [];
+    let seq = rng.int(0, 3);
+    for (let k = rng.int(0, 6); k > 0; k--) {
+      seq += rng.int(rng.next() < 0.1 ? 0 : 1, 9);
+      hits.push({ seq: rng.next() < 0.05 ? seq + 0.5 : seq, count: rng.int(0, 4) });
+    }
+    const at = rng.next() < 0.3 ? null : { seq: hits.length && rng.next() < 0.8 ? rng.pick(hits).seq : rng.int(0, 60), k: rng.int(-1, 5) };
+    const drawn = {};
+    for (let k = rng.int(0, 4); k > 0; k--) drawn[String(hits.length && rng.next() < 0.7 ? rng.pick(hits).seq : rng.int(0, 60))] = rng.int(0, 6);
+    const from = rng.next() < 0.3 ? null : rng.int(0, 60);
+    const to = from === null || rng.next() < 0.2 ? null : from + rng.int(0, 30);
+    const by = rng.pick([-1, 0, 1]);
+    const args = { hits, at, by, from, to, drawn };
+    assertExact(findGo(hits, at, by, from, to, drawn), await rpc.call("pickers.findGo", args), `findGo ${JSON.stringify(args)}`);
+    n.findGo++;
+  }
+
+  // ── relayView, mentionView ──
+  const NAMES = ["general", "dev", "dev-ops", "Dev", "DEVOPS", "alpha", "beta", "随机", "中文频道", "été", "zeta", "Zeta", "ops", "x", "a b", "日本語", "😀 fun"];
+  const placeOf = () => {
+    const p = { id: "C" + rng.int(1, 30), name: rng.pick(NAMES), kind: rng.pick(["channel", "channel", "topics", "group", "space", "weird"]) };
+    if (rng.next() < 0.2) p.private = true;
+    if (rng.next() < 0.4) p.used = rng.int(1, 50) * 1000;
+    return p;
+  };
+  const connectOf = (k) => {
+    const c = { id: "b" + k, kind: rng.pick(["slack", "slack", "feishu", "lark", "group", "other"]), name: rng.pick(["Bot", "Helper", "机器人", "bot"]), team: rng.pick([null, "T1", "Acme", "团队"]), places: [] };
+    if (rng.next() < 0.5) c.teamId = rng.pick(["", "T1", "T2"]);
+    for (let m = rng.int(0, 5); m > 0; m--) c.places.push(placeOf());
+    if (rng.next() < 0.3) { c.joins = true; c.open = []; for (let m = rng.int(0, 3); m > 0; m--) c.open.push({ id: "C" + rng.int(1, 30), name: rng.pick(NAMES), kind: "channel" }); }
+    if (rng.next() < 0.3) c.preferred = true;
+    if (rng.next() < 0.1) c.error = "cannot read " + k;
+    if (rng.next() < 0.1) c.botImage = "https://x/i.png";
+    return c;
+  };
+  const QUERIES = ["", " ", "d", "D", "dev", "OPS", "随", "中文", "zeta", "x y", "https://acme.slack.com/archives/C123ABC/p1700000000123456", " https://a.b/archives/C1/p12345678901234567890 ", "http://a/archives/c1/p1234567890123456", "été"];
+  for (let i = 0; i < per; i++) {
+    const connects = [];
+    for (let k = rng.int(0, 4); k > 0; k--) connects.push(connectOf(k));
+    if (rng.next() < 0.05) connects.push("junk", null, 3);
+    const read = relay.readConnects(connects);
+    const keys = [];
+    for (const c of read) for (const p of [...c.places, ...(c.open ?? [])]) keys.push(`${c.kind}:${c.teamId || c.team || c.id}/${p.id}`);
+    const query = rng.pick(QUERIES);
+    const all = rng.next() < 0.3;
+    const bot = rng.next() < 0.5 ? null : rng.pick(["b1", "b2", "b3", "none"]);
+    const place = rng.next() < 0.4 ? null : keys.length && rng.next() < 0.8 ? rng.pick(keys) : "slack:x/none";
+    const lang = rng.pick(LANGS);
+    setCurrent(lang);
+    const ts = relay.relayView(read, query, all, bot, t, place);
+    assertExact(ts, await rpc.call("pickers.relayView", { connects, query, all, bot, place, lang }), `relayView ${lang} ${JSON.stringify({ connects, query, all, bot, place })}`);
+    n.relay++;
+  }
+  const PEOPLE = ["Alice", "alice", "Bob", "bobby", "张三", "Zed", "zed", "Émile"].map((name, i) => ({ id: "U" + i, name: name === "Émile" ? "émile" : name, ...(i % 3 === 0 ? { aka: ["Al", "小张", "zz"][i % 3] } : {}), ...(i % 2 ? { picture: "p" + i } : {}) }));
+  const NOTES = ["", "@", "hi @", "hi @a", "hi@a", "@B", "x\n@b", "@bo\nb", "@" + "a".repeat(40), "@" + "a".repeat(41), "a @张", "\t@z", "@ ", "😀@a", "a　@al", "@émi"];
+  for (let i = 0; i < per; i++) {
+    const people = rng.next() < 0.05 ? [{ id: "", name: "x" }, "junk", { id: "u", name: "" }] : PEOPLE.filter(() => rng.next() < 0.7);
+    const note = rng.pick(NOTES) + (rng.next() < 0.3 ? rng.pick(["l", "B", "张"]) : "");
+    assertExact(relay.mentionView(relay.readPeople(people), note), await rpc.call("pickers.mentions", { people, note }), `mentionView ${JSON.stringify({ people, note })}`);
+    n.mentions++;
+  }
+
+  // ── commands.find ──
+  const { ACTIONS } = await import("../../../client/core-ts/src/keymap.ts");
+  const IDS = [...Object.keys(ACTIONS), "chat.relay", "update.page", "update.app", "update.check", "update.station", "settings.page", "custom", "files.preview"];
+  const CQ = ["", " ", "chat", "CHAT", "relay", "接力", "update", "设置", "archive", "x", "page", "check"];
+  for (let i = 0; i < per; i++) {
+    const offered = [];
+    for (let k = rng.int(0, 10); k > 0; k--) {
+      const id = rng.pick(IDS);
+      offered.push({ id, ...maybe(0.5, { label: rng.pick(["Open settings", "设置页", "", "Page"]) }), ...maybe(0.5, { group: rng.pick(["settings", "global", "nope"]) }), ...maybe(0.3, { words: "page settings" }), ...maybe(0.2, { typed: true }), ...maybe(0.3, { version: "1.2.3" }), ...maybe(0.3, { station: rng.pick(["", "Mac"]) }) });
+    }
+    if (rng.next() < 0.05) offered.push("x", { id: "" }, null);
+    const query = rng.pick(CQ);
+    const lang = rng.pick(LANGS);
+    setCurrent(lang);
+    assertExact(commands.find(query, offered, t), await rpc.call("pickers.commands", { query, offered, lang }), `commands.find ${lang} ${JSON.stringify({ query, offered })}`);
+    n.commands++;
+  }
+  setCurrent("zh");
+
+  // ── chat tabs ──
+  const TABS = ["s1", "s2", "s3", "jobs", "files", "letters", "things", "subchats", "service:j1", "service:j9", 'file:["s1","a/b","b"]', 'file:["s1"]',
+    'view:["chat","ws/st","s1","a.txt","a.txt",12]', 'view:["drive","ws/st","/","a","a",1,2]', 'view:["drive","ws/st","/","a","a",1]', 'screen:["ws/st","d1"]',
+    'terminal:["ws/st","t1"]', 'terminal:["ws/st","t1","/tmp"]', 'terminal:["","t1"]', 'drive:["ws/st"]', 'station:["ws/st"]', 'adb:[""]', "weird", "screen:x"];
+  const ACTIONS_T = ["open", "close", "closeOthers", "closeRight", "move", "reopen", "front", "clear", "replace"];
+  for (let i = 0; i < per * 2; i++) {
+    const agents = rng.next() < 0.2 ? [] : [{ session: { key: "s1" }, jobs: [{ id: "j1" }] }, ...(rng.next() < 0.5 ? [{ session: { key: "s2" }, jobs: [] }] : [])];
+    let kept;
+    const r = rng.next();
+    if (r < 0.15) kept = undefined;
+    else if (r < 0.2) kept = rng.pick([null, "x", [], { tabs: "no" }]);
+    else {
+      kept = { tabs: TABS.filter(() => rng.next() < 0.3) };
+      if (rng.next() < 0.6) kept.active = rng.pick([...TABS, ""]);
+      if (rng.next() < 0.5) {
+        kept.closed = [];
+        for (let k = rng.int(0, 10); k > 0; k--) kept.closed.push(rng.next() < 0.1 ? "junk" : { tabs: TABS.filter(() => rng.next() < 0.2), at: rng.pick([0, 1, 2.7, -3, 99, "x"]), ...maybe(0.5, { active: rng.pick([...TABS, ""]) }) });
+      }
+    }
+    const noChat = rng.next() < 0.3;
+    const session = rng.next() < 0.4 ? null : rng.pick(["s1", "s4"]);
+    const action = rng.pick(ACTIONS_T);
+    const change = { action, tab: action === "clear" || action === "reopen" ? null : rng.pick(TABS), auto: rng.next() < 0.7, ...(action === "replace" ? { was: rng.pick(TABS) } : {}), ...(action === "move" ? { to: rng.int(0, 8) } : {}) };
+    const args = { kept: kept ?? null, agents, noChat, session };
+    assertExact(tabs.tabsOf(kept, agents, noChat, session), await rpc.call("tabs.of", args), `tabsOf ${JSON.stringify(args)}`);
+    assertExact(tabs.changed(kept, agents, noChat, session, change) ?? null, await rpc.call("tabs.changed", { ...args, change }), `changed ${JSON.stringify({ ...args, change })}`);
+    n.tabs += 2;
+  }
+
+  // ── the reader ──
+  const LINES = ["第一章 开始", "第 12 回", "正文 第三十章：风起", "第一千零一章", "序章", "番外12 后来", "尾声", "Chapter 3", "CHAPTER  12 Done", "chapter 9999x", "Chapter 12345",
+    "她说：“走吧。”", "这是一段很长的正文内容，一直写下去，直到行宽，然后换行继续写下去。", "The quick brown fox jumps over the lazy dog and keeps on running far",
+    "  缩进的段落开头", "", "", "短标题", "A Title", "End.", "x".repeat(60), "— 完 —", "　　全角缩进", "Hello World", "hello world", "HELLO",
+    "第" + "一".repeat(12) + "章", "第" + "一".repeat(13) + "章", "第1章" + "x".repeat(36), "第1章" + "x".repeat(37), "第1章：" + "x".repeat(36), "番外123" + "y".repeat(36), "番外1234" + "y".repeat(36),
+    "Chapter 1234" + "z".repeat(30), "Chapter 12345" + "z".repeat(30), "Chapter   7"];
+  const novel = (lines, width) => {
+    let out = "";
+    for (let k = 0; k < lines; k++) {
+      const l = rng.pick(LINES);
+      if (width > 0 && l.length > 8 && rng.next() < 0.7) {
+        let s = l.repeat(1 + Math.floor(width / l.length) + 1);
+        while (s.length > width) { out += s.slice(0, width) + (rng.next() < 0.1 ? "\r\n" : "\n"); s = s.slice(width); }
+        out += s + "\n";
+      } else out += l + (rng.next() < 0.05 ? "\r" : "\n");
+    }
+    return out;
+  };
+  // hard-wrapped at 30 (a band of 24): lines right at the band, one under it, one over it, some ending a sentence
+  const BANDED = (k) => Array.from({ length: 30 }, (_, j) => "abcdefghijklmnopqrstuvwxyz0123".slice(0, [30, 30, 24, 23, 25, 29, 30, 30][(j + k) % 8]) + (j % 7 === 3 ? "。" : "")).join("\n");
+  for (let k = 0; k < 8; k++) {
+    const text = BANDED(k);
+    const b = reader.book(text, false);
+    const pi = await rpc.call("reader.book", { text, queries: ["xyz", "ABC"], limit: 500 });
+    assertExact(reader.bookAnswer(1, b, text, { withText: true }), pi.answer, `banded book ${k}`);
+    if (b.wrapped > 0) n.wrapped++;
+    n.books++;
+  }
+  for (let i = 0; i < Math.max(120, per / 2); i++) {
+    const text = novel(rng.int(0, i % 10 === 0 ? 400 : 60), rng.pick([0, 0, 24, 30, 40, 70]));
+    const b = reader.book(text, false);
+    const queries = ["", "第", "章", "hello", "HELLO", "Hello W", "dog", "zz", "标题", "two", "code", rng.pick(LINES).slice(0, 3)];
+    const limit = rng.pick([500, 3]);
+    const pi = await rpc.call("reader.book", { text, queries, limit });
+    assertExact(reader.bookAnswer(1, b, text, { withText: true }), pi.answer, `book ${JSON.stringify(text.slice(0, 300))}`);
+    assertExact(queries.map((q) => reader.searchBook(b, q, limit)), pi.found, `searchBook ${JSON.stringify(text.slice(0, 300))}`);
+    n.books++;
+    if (b.wrapped > 0) n.wrapped++;
+    if (b.text !== text) n.joined++;
+    n.chapters += b.chapters.length;
+    n.searches += queries.length;
+    n.found += pi.found.reduce((s, f) => s + f.length, 0);
+  }
+  counts.suite21 = n;
+});

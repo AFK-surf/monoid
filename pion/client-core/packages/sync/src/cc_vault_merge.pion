@@ -553,6 +553,11 @@ fn ClientCore::vault_come(self : ClientCore, ws : String) -> Unit {
     Err(_) => return
   }
   if now.length() == 0 {
+    // (what of the state took each version, as it is now; a vault keyed for one taken out since keyed anew)
+    self.vault_keep_took(ws)
+    // (a device confirmed in the lock whose certificate came first: given the keys unsealed here)
+    self.vault_give_kept_soon(ws)
+    self.vault_rekey_gone_soon(ws)
     self.vault_touched(ws)
     return
   }
@@ -562,6 +567,10 @@ fn ClientCore::vault_come(self : ClientCore, ws : String) -> Unit {
       vault_take(h, v, fit)
     }
   })
+  // (taken first, `takeLater`; then what of the state took each version, and the keying anew)
+  self.vault_keep_took(ws)
+  self.vault_give_kept_soon(ws)
+  self.vault_rekey_gone_soon(ws)
   if !took {
     return
   }
@@ -619,6 +628,10 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
         self.vault_forget_items(ws, id)
       } else if !known {
         self.vault_read_items(address, id)
+      }
+      match self.vault_held(ws) {
+        Ok(x) => match VaultHeldEdit::of(x).get_in("vaults", id) { Some(cur) => self.vault_flush_for(ws, cur); None => () }
+        Err(_) => ()
       }
       self.vault_spread_all(ws)
     }
@@ -711,6 +724,10 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
       if anew[0] {
         self.vault_spread_all(ws)
       }
+      // (a member's device set up, or asking again: given the keys unsealed here, no one asked; an older certificate
+      // of this device's come late: the one waiting to carry a recovery key past it)
+      self.vault_give_kept_soon(ws)
+      self.vault_flush_pending_cert_soon(ws, self.membership.effective_sub(), None, None)
     }
     "vault-ask" =>
     if vj_field(d, "vault").is_some() && vj_field(d, "device").is_some() {

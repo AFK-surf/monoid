@@ -127,6 +127,8 @@ struct Race {
   mut next : Option[Link]
   mut probing : Bool
   missed : Bool
+  // begun by a wake (`#race`'s `wakeTriggered`): its dial hedged as a wake-triggered one, away from the old link's relay
+  wake : Bool
   span : Span
 }
 
@@ -170,7 +172,7 @@ fn Mesh::suspect(self : Mesh, place : Place, opening : Opening, link : Link) -> 
   self.begin_race(place, opening, link, true)
 }
 
-fn Mesh::begin_race(self : Mesh, place : Place, opening : Opening, link : Link, missed : Bool) -> Unit {
+fn Mesh::begin_race(self : Mesh, place : Place, opening : Opening, link : Link, missed : Bool, wake : Bool = false) -> Unit {
   let race = Race::{
     old: link,
     fiber: None,
@@ -178,6 +180,7 @@ fn Mesh::begin_race(self : Mesh, place : Place, opening : Opening, link : Link, 
     next: None,
     probing: true,
     missed: missed,
+    wake: wake,
     span: self.span("mesh.race", place.peer),
   }
   self.racing.set(place.map_key(), race)
@@ -224,35 +227,16 @@ fn Mesh::race_k(
           }
         },
         traceparent=tp,
+        wake=race.wake,
+        suspect=suspect_of(old),
       )
     }),
   )
   let answered : effect::Deferred[Bool] = effect::Deferred::new()
   let _ = self.fibers.fork_named("mesh probe", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    old.lock.with_permit_k(
-      fn(pk : (effect::Exit[Bool]) -> Unit) -> Unit {
-        if !race.probing {
-          pk(effect::Exit::Succeeded(false))
-          return
-        }
-        old.control.send_k(old.credential, fn(sex : effect::Exit[Unit]) -> Unit {
-          match sex {
-            effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
-            effect::Exit::Failed(e) => pk(effect::Exit::Failed(e))
-            effect::Exit::Succeeded(_) =>
-            old.control.answer_k(fn(aex : effect::Exit[base_codec::Json]) -> Unit {
-              match aex {
-                effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
-                effect::Exit::Failed(e) => pk(effect::Exit::Failed(e))
-                effect::Exit::Succeeded(_) => {
-                  old.control.noted()
-                  pk(effect::Exit::Succeeded(true))
-                }
-              }
-            })
-          }
-        })
-      },
+    link_answers_k(
+      old,
+      fn() -> Bool { race.probing },
       fn(ex : effect::Exit[Bool]) -> Unit {
         match ex {
           effect::Exit::Interrupted => fk(effect::Exit::Interrupted)

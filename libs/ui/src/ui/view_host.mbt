@@ -734,6 +734,10 @@ fn view_forget() -> Unit {
   view_over_words.val = false
   view_point_owed.val = false
   cmd_hover_clear()
+  select_all_scopes.clear()
+  select_all_pressed.val = NotYet
+  select_all_owed.val.set(None)
+  select_all_failed.val.set(None)
   view_fingers[0] = -1
   view_fingers[1] = -1
   view_fingers[2] = 0
@@ -6176,10 +6180,14 @@ fn view_pointer_now(tree : @view.Tree, kind : Int, x : Double, y : Double, butto
   }
   // (a press anywhere, told before it goes to what takes it: what closes at the next press follows it)
   if kind == 0 {
+    view_touch_joined.val = false
     tree.went_down(at, x~, y~)
+  } else if kind == 4 || kind == 15 {
+    // (another finger with it: what goes up last no one finger's let go)
+    view_touch_joined.val = true
   } else if kind == 2 || kind == 3 || kind == 18 {
     // (let go or called off: nothing held anywhere)
-    tree.went_up(at)
+    tree.went_up(at, called_off=kind == 3 || view_touch_joined.val)
   }
   // (a hold waited for on a gesture answering a hold alone (hold_in.mbt): moved within its slop, still its; let go,
   // called off, or a second finger, not)
@@ -6323,6 +6331,14 @@ fn view_pointer_now(tree : @view.Tree, kind : Int, x : Double, y : Double, butto
   // (a tap of the tree's, as what took it says it was one: a node's press run, a gesture's tap, a press on nothing let go
   // where it went down; told the tree once that is done, after what it landed on: Tree::tapped)
   let tapped = Ref(false)
+  // (where a press goes down, in a document or not: what ⌘A picks whole, tree_select_all_target; a document picked
+  // whole kept through the secondary button's, its menu over it as over words dragged over, let go of by the
+  // primary's as they are: Ctx::select_press)
+  if kind == 0 {
+    select_all_owed.val.set(None)
+    select_all_failed.val.set(None)
+    select_all_press_at(tree, x, y)
+  }
   let took = match (kind, view_held.val) {
     (0, _) if over => {
       view_held.val = Some(ViewHeld::Old(-1, None))
@@ -10505,3 +10521,9 @@ fn view_hand_at(tree : @view.Tree, at : Double) -> Unit {
     _ => ()
   }
 }
+
+///|
+/// Whether another finger came down while the first of this press was down (what goes up last no one finger's let go:
+/// Tree::went_up's `called_off`).
+// kept across runs: a window's, put back with it (window_kept.mbt); begun anew by each press
+let view_touch_joined : Ref[Bool] = Ref(false)

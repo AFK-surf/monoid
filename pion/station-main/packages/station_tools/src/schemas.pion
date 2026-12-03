@@ -274,7 +274,7 @@ fn append_chat_tools(out : Array[ToolDecl]) -> Unit {
           ("need", s_str("For need_human (required): as chat_post's need.")),
           ("about", s_str("The ts of the message in your conversation the state is about (all_done: the result's; need_human: the one where you visibly ask what is still needed, required unless a card is pending; waiting: the one saying what you started).")),
           ("done", s_str("For all_done (required): as chat_post's done.")),
-          ("seconds", s_int_range(Some(10), Some(3600), "For waiting: how long until the work brings you back; if nothing has by then, you are asked again (not with watch). A fallback only: something must watch the work. Where it truly cannot be watched, the shortest it could take.")),
+          ("seconds", s_int_range(Some(10), None, "For waiting: how long until the work brings you back; if nothing has by then, you are asked again (not with watch). A fallback only: something must watch the work. Where it truly cannot be watched, the shortest it could take. More than 3600 is taken as 3600.")),
           ("for", s_str("For waiting (required): what you wait for, in a few words people read under your name, in their language (e.g. 安卓滑动测试在模拟器上跑完).")),
           ("watch", s_bool("For waiting: true when all you wait on is your watch keeping on (job_start with watch): people see the chat as watching, and the clock does not ask you again. Left out when you wait on anything else, even with a watch running.")),
         ],
@@ -890,7 +890,7 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "station_version",
-      "This station's release: list (version, latest, earlier, override/wait), update to latest, back to an earlier one, or wait until a PR/fix/commit/version ships.",
+      "This station's release: list (the default: version, latest, earlier, override/wait), update to latest, back to an earlier one, or wait until a PR/fix/commit/version ships.",
       s_obj(
         [
           ("action", s_str_enum(["list", "update", "back", "wait"], "")),
@@ -898,7 +898,7 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
           ("until", s_str_arr("wait: conditions (pr:N, fix:FB-N, commit:SHA, version:0.1.N, after:0.1.N).")),
           ("clear", s_bool("wait: clear wait conditions.")),
         ],
-        ["action"],
+        [],
       ),
     ),
   )

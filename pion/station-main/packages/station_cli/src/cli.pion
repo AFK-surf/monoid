@@ -36,6 +36,8 @@ pub struct CliHttpRequest {
   pub proxy : Option[String]
   pub ca_pem : Option[String]
   pub redirect : String
+  // The most of an answer's body taken (None: what the port takes at most).
+  pub max_bytes : Option[Int64]
 }
 
 pub struct CliHttpResponse {
