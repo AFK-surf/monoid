@@ -169,6 +169,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "draft.get" => self.call_draft_get(req, id, params)
     "draft.put" => self.call_draft_put(req, id, params)
     "markdown" => self.call_markdown(req, id, params)
+    "code.ink" => self.call_code_ink(id, params)
     "link.parse" => self.call_link_parse(req, id, params)
     "composer.text" => self.call_composer_text(req, id, params)
     "composer.append" => self.call_composer_append(req, id, params)
