@@ -727,7 +727,12 @@ setTimeout(main, 120);
       body: JSON.stringify({ group: { server: "1".repeat(64), relays: ["http://127.0.0.1:1"], code: server.code() } }),
     });
     assert.equal(badUnreachPut.status, 200);
-    await new Promise((r) => setTimeout(r, 150));
+    await waitFor("grp-single entered reconnect backoff", async () => {
+      const res = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/overview`);
+      const ov = await res.json();
+      const conn = ov.connects?.find((x: Json) => x.id === "grp-single")?.connection;
+      return Boolean(conn && conn.state !== "connected" && conn.error);
+    });
     const tBackoffDel = Date.now();
     const delBackoffRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp-single`, { method: "DELETE" });
     const backoffDelMs = Date.now() - tBackoffDel;

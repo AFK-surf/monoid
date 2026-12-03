@@ -58,9 +58,9 @@ pub fn panel_button_node(
         Plainly => panel_button_words
       }
     })
-    let m = @motion.moves_for(v, label, spec=button_reshape)
+    let m = button_moves_for(v, label)
     m.reshapes(v)
-    m.moves_with(words)
+    m.moves_with(words, centered=true)
   })
 }
 

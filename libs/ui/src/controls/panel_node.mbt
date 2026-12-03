@@ -427,10 +427,10 @@ fn panel_part_in(over : Double, under : Double) -> @ui.Style {
 
 ///|
 /// A panel whose parts float on their own (`body` making them, `close` shutting it, `risen` whether it stands risen):
-/// beside what opened it as panel_nodes' is; on 小屏 a sheet with no glass of its own, no grabber and a softer scrim
-/// (floating_sheet_scrim), laid out where it rises from the first, each of its parts coming in as `risen` turns true and
-/// going as it turns false (at its closing's first frame, its presses let go then as a sheet's are). Beside what opened
-/// it, `risen` is always true.
+/// beside what opened it as panel_nodes' is; on 小屏 a sheet with no glass of its own, no grabber and no scrim (the page
+/// under its parts stays as it is: scrim_owner passes it by), laid out where it rises from the first, each of its parts
+/// coming in as `risen` turns true and going as it turns false (at its closing's first frame, its presses let go then
+/// as a sheet's are). Beside what opened it, `risen` is always true.
 pub fn floating_sheet_nodes(
   body : (@view.View, () -> Unit, () -> Bool) -> Unit,
   from~ : Anchor,
@@ -515,10 +515,5 @@ pub fn floating_sheet_moves(v : @view.View, way : @motion.NodeWay) -> Unit {
 }
 
 ///|
-/// How long a bare sheet takes to go (its scrim, what it holds back to where it came from): nothing of it sinks.
+/// How long a bare sheet takes to go (what it holds back to where it came from): nothing of it sinks.
 pub let floating_sheet_leave_ms : Double = 200.0
-
-///|
-/// How much darker a bare sheet's scrim is than a sheet's (sheet_scrim's 28% to 35%): no glass of its own parting what
-/// it holds from the page under it.
-let floating_sheet_scrim : Double = 1.25
