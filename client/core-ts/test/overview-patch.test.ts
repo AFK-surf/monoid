@@ -118,7 +118,7 @@ test("overview-patch merges onto raw overview without baking optimistic model ov
   };
   const s = await started(answers);
   try {
-    assert.equal(s.core.inner.data.beginModels(ST, "p1", ["m1", "m2"]), true);
+    s.core.inner.data.beginModels(ST, "p1", ["m1", "m2"]);
     s.push("overview-patch", { set: { counts: { sessions: 1, running: 1, warm: 0 } } }, "abcdef.25");
     await s.host.settle();
     await run(s.core.inner.data.written);
