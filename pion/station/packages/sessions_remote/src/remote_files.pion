@@ -737,7 +737,7 @@ pub fn RemoteCtx::file_path_k(
                   effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
                   effect::Exit::Succeeded(Some(pst)) => {
                     if kind_of_stat(pst) == "link" {
-                      pk(effect::Exit::Failed(sessions_core::FsError::new("file path contains a symbolic link").to_effect_error()))
+                      pk(effect::Exit::Failed(sessions_core::FsError::new(link_in_path(self.sep, parts, i)).to_effect_error()))
                     } else {
                       pk(effect::Exit::Succeeded(()))
                     }
@@ -768,4 +768,14 @@ pub fn RemoteCtx::file_path_k(
       }
     }
   })
+}
+
+/// remote.ts `filePath`'s refusal of a transfer path through a symbolic link, naming the part of it (`parts` up to
+/// `at`) that is one.
+fn link_in_path(sep : String, parts : Array[String], at : Int) -> String {
+  let upto : Array[String] = []
+  for i in 0..<(at + 1) {
+    upto.push(parts[i])
+  }
+  "file path contains a symbolic link: " + nodepath::join(sep, upto) + ". Transfers never follow links: name the file by a path without one"
 }

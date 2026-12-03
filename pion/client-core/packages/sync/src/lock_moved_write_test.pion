@@ -534,3 +534,16 @@ test "moved write (6C R5): a carried device's key the cloud limited is not sent 
   mw_must(!on, "not on her log")
   mw_must(w.host.seeds.length() == 0 && got == [false], "its seed let go of, the call failed")
 }
+
+test "4H-19b station.join: a station joined into a workspace whose chain moved is taken in as stationMoved says it, and waited for" {
+  let w = mw_world("mw-join", [mv_st()], [mv_st(), mv_st2()])
+  w.st2.routes.set("POST /lock", (200, "{}"))
+  let done = [false]
+  w.core.join_take_in(LW_WS, "u-alice", mv_st2(), fn() -> Unit { done[0] = true })
+  let _ = w.rt.run_ready()
+  mw_must(w.cloud.asked.length() == 1 && !done[0], "said in the person's log, the join waiting on it: " + w.cloud.asked.length().to_string())
+  w.cloud.reply(200, base_codec::json_obj([]))
+  mw_must(w.force().stations.get(mv_st2()).is_some(), "named by the state in force")
+  mw_must(w.st2.count("POST /lock {\"entries\":") == 1, "the chain as it moved brought to it: " + w.st2.seen.join(" | "))
+  mw_must(done[0], "the join answered once it ended")
+}

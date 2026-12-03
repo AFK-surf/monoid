@@ -968,6 +968,10 @@ pub fn wire_whole_core_runtime_hooks(
     for i in 0..<ms.length() { out.push(ms[i].workspace) }
     out
   })
+  // (the store alone captured: the hooks are the core's, so capturing the core would be a cycle)
+  let status_store = core.store
+  core.api.hooks.profile_checks = Some(fn() -> Map[String, base_codec::Json] { station_whole::load_all_profile_checks_sql(status_store) })
+
   let share_auto_peers : Map[String, Bool] = Map::new()
   // Wave 17D-2 R6 + Wave 17E-4C: Live `accounts.profiles.createMachine` & `accounts.profiles.login*` executor.
   core.api.hooks.on_profile_live_op = Some(fn(

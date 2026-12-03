@@ -81,9 +81,9 @@ case "$UNAME_S:$UNAME_M" in
     AS_FLAGS="-Wa,-mbig-obj"
     EXE=".exe"
     # One compiler build instead of two on the slower Windows runner: the seed builds `--release` straight away.
-    # What pionc emits follows from its sources, not from which compiler built it. As SSA, lowered and linked here
-    # (pion's scripts/test-windows.sh Stage 3): the seed's own amd64_win objects, written directly and in parallel
-    # since pion#313, fail to write their CAS units on GitHub's runners ("failed to write CAS unit ssa").
+    # What pionc emits follows from its sources, not from which compiler built it. Its amd64_win objects written
+    # directly and in parallel: the seed is linked here against the pinned runtime, whose files are opened
+    # uninheritable since pion#318 (the "failed to write CAS unit ssa" of pion#313's parallel writes on GitHub's runners).
     SEED_RELEASE=1
     ;;
   *)
@@ -182,12 +182,9 @@ if [ ! -x "$PREFIX/bin/pionc$EXE" ]; then
     (
       cd "$PION_SRC"
       unset PION_TARGET PION_SRC PION_REGISTRY || true
-      PION_TARGET="$QBE_TARGET" PION_QBE="$QBE" PION_RT_LIB="$RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_rel" "$SEED_BIN" build --release \
-        --emit-ssa "$TMP_DIR/release.ssa" compiler/src/core compiler/src/cli/main.pion
+      PION_QBE="$QBE" PION_RT_LIB="$RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_rel" "$SEED_BIN" build --release \
+        -o "$RELEASE_BIN" compiler/src/core compiler/src/cli/main.pion
     )
-    "$QBE" --strict-jnz -t "$QBE_TARGET" --obj -o "$TMP_DIR/release.o" "$TMP_DIR/release.ssa"
-    # shellcheck disable=SC2086
-    "$CC" "$TMP_DIR/release.o" "$RT_CLI_LIB" $LINK_LIBS -o "$RELEASE_BIN"
   else
     S1_BIN="$TMP_DIR/pionc_s1$EXE"
     (

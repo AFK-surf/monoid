@@ -966,6 +966,8 @@ export function connect(c: J): J {
     runtimeText: format.runtimeLabel(runtime),
     runText: `${format.runtimeLabel(runtime)} · ${label}`,
     modelName: bm ? model.name(bm) : null,
+    // (a station that takes a Comma connect's `workerBind` says it, null while unset; one from before says nothing)
+    ...(kind === "comma" && "workerBind" in o ? { workerBindOn: isObject(o.workerBind) } : {}),
     ...(isObject(o.feishu) ? { feishu: feishuApp(o.feishu) } : {}),
   };
 }

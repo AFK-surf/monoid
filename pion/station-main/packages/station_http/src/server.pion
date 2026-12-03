@@ -62,6 +62,8 @@ struct HttpConn {
   mut ws_open : Bool
   mut close_after_flush : Bool
   mut closed : Bool
+  // What a deferred request's answer becomes before it is sent (`HttpServer::rewrite_deferred_reply`).
+  mut rewrite : Option[(HandlerAction) -> HandlerAction]
 }
 
 fn HttpConn::new(id : Int, gen : Int64, peer : String, now_ms : Int64) -> HttpConn {
@@ -78,6 +80,7 @@ fn HttpConn::new(id : Int, gen : Int64, peer : String, now_ms : Int64) -> HttpCo
     peer_eof: false,
     sse_open: false,
     ws_open: false,
+    rewrite: None,
     close_after_flush: false,
     closed: false,
   }
@@ -885,6 +888,22 @@ pub fn HttpServer::cancel_deferred(
 /// Complete a previously deferred request (`HandlerAction::Defer`) with `Respond`, `StartChunked`, or `UpgradeSse`,
 /// immediately resuming any buffered pipelined HTTP requests in `rx_buf`.
 /// Must be called after `on_request` has returned `HandlerAction::Defer` (not re-entrantly inside `on_request`).
+/// Rewrite the answer of the request on `conn_id` that its handler deferred, once, as it is given
+/// (`respond_with_callbacks`), wherever it is given from. False when the connection is gone.
+pub fn HttpServer::rewrite_deferred_reply(
+  self : HttpServer,
+  conn_id : Int,
+  f : (HandlerAction) -> HandlerAction,
+) -> Bool {
+  match self.conns.get(conn_id) {
+    Some(c) if !c.closed => {
+      c.rewrite = Some(f)
+      true
+    }
+    _ => false
+  }
+}
+
 pub fn HttpServer::respond_with_callbacks(
   self : HttpServer,
   conn_id : Int,
@@ -903,6 +922,13 @@ pub fn HttpServer::respond_with_callbacks(
       match action {
         HandlerAction::Defer | HandlerAction::UpgradeWs(_) => return false
         _ => ()
+      }
+      let action = match conn.rewrite {
+        Some(f) => {
+          conn.rewrite = None
+          f(action)
+        }
+        None => action
       }
       let req_method = if is_head { "HEAD" } else { "GET" }
       self.apply_handler_action(conn, req_method, req_ka, is_http10, None, action, callbacks)

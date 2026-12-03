@@ -1151,27 +1151,37 @@ test("model_selection_survives_old_events_and_finishes_without_reverting", async
   const topic = overview("w/s");
   // Named "a" and "b", and runs "c" its check found: "b" taken off.
   data.set(topic, { profiles: [{ id: "p", models: ["a", "b", "c"], named: ["a", "b"] }] });
-  assert.ok(data.beginModels("w/s", "p", ["a"]));
-  assert.ok(!data.beginModels("w/s", "p", []));
+  data.beginModels("w/s", "p", ["a"]);
   data.update(topic, (o) => ({ ...(o as J), name: "event while saving" }));
   assert.deepEqual((data.get(topic) as J).profiles[0].models, ["a", "b", "c"]);
   assert.deepEqual((data.shown(topic) as J).profiles[0].models, ["a", "c"]);
   assert.deepEqual((data.shown(topic) as J).profiles[0].named, ["a"]);
   assert.deepEqual((data.shown(topic) as J).profiles[0].modelsSaving, ["b"]);
+  // Overlapping model edits merge onto the active optimistic overlay instead of failing.
+  data.beginModels("w/s", "p", undefined, ["c"]);
+  assert.deepEqual((data.shown(topic) as J).profiles[0].models, ["a"]);
+  assert.deepEqual((data.shown(topic) as J).profiles[0].named, ["a"]);
+  assert.deepEqual((data.shown(topic) as J).profiles[0].disabledModels, ["c"]);
+  assert.deepEqual((data.shown(topic) as J).profiles[0].modelsSaving, ["b", "c"]);
   await run(data.written);
   const restart = await again();
   assert.deepEqual((restart.shown(topic) as J).profiles[0].models, ["a", "b", "c"]);
   data.set(topic, { profiles: [{ id: "p", models: ["a", "c"], named: ["a"] }] });
-  assert.deepEqual((data.shown(topic) as J).profiles[0].modelsSaving, ["b"]);
+  assert.deepEqual((data.shown(topic) as J).profiles[0].modelsSaving, ["b", "c"]);
   data.endModels("w/s", "p");
   assert.deepEqual((data.shown(topic) as J).profiles[0].models, ["a", "c"]);
   assert.equal((data.shown(topic) as J).profiles[0].modelsSaving, undefined);
 
   // Toggling disabledModels optimistically updates models, disabledModels, and modelsSaving.
-  assert.ok(data.beginModels("w/s", "p", undefined, ["c"]));
+  data.beginModels("w/s", "p", undefined, ["c"]);
   assert.deepEqual((data.shown(topic) as J).profiles[0].models, ["a"]);
   assert.deepEqual((data.shown(topic) as J).profiles[0].disabledModels, ["c"]);
   assert.deepEqual((data.shown(topic) as J).profiles[0].modelsSaving, ["c"]);
+  // Subsequent disabledModels update replaces disabledModels immediately without losing optimistic state.
+  data.beginModels("w/s", "p", undefined, ["a", "c"]);
+  assert.deepEqual((data.shown(topic) as J).profiles[0].models, []);
+  assert.deepEqual((data.shown(topic) as J).profiles[0].disabledModels, ["a", "c"]);
+  assert.deepEqual((data.shown(topic) as J).profiles[0].modelsSaving, ["a", "c"]);
   data.endModels("w/s", "p");
   runner.shutdown();
 });
@@ -2269,7 +2279,7 @@ test("multi_db_station_grouping_and_overlay_detection_work_across_accounts", asy
     assert.deepEqual(data.marked(stations).map(([st, r]) => `${st}:${r.id}`).sort(), ["w1/a:c0-1", "w2/a:c2-1"]);
     assert.deepEqual(data.findSaid(stations, ["needle"], 10).map((f) => f.station), ["w2/b", "w2/a", "w1/b", "w1/a"]);
 
-    assert.equal(data.beginModels("w1/a", "p1", ["m1"]), true);
+    data.beginModels("w1/a", "p1", ["m1"]);
     assert.deepEqual((data.shown(overview("w1/a")) as J).profiles[0].models, ["m1"]);
     assert.deepEqual((data.shown(overview("w1/b")) as J).profiles[0].models, ["m1", "m2"]);
     assert.deepEqual((data.shown(overview("w2/a")) as J).profiles[0].models, ["m1", "m2"]);

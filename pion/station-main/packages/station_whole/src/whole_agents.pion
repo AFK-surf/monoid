@@ -544,81 +544,14 @@ pub fn server_session_workspace_dir(
   nodepath::join(sep, [data_dir, "sessions", sb.to_string(), "workspace"])
 }
 
-/// Read discovered model lists per profile from SQLite `profile_status.check_json.models`
-/// (1:1 with Node `station/src/sessions/config.ts:135-139`). Safely returns an empty map when
-/// `profile_status` does not exist or cannot be queried.
+/// Each profile's models as its check listed them (`profile_status.check_json.models`, Node `config.ts:135-139`).
 pub fn read_profile_status_models_from_db(db : sql_db::Db) -> Map[String, Array[String]] {
-  let out : Map[String, Array[String]] = Map::new()
-  let rows = match db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
-    Ok(r) => r
-    Err(_) => return out
-  }
-  for i in 0..<rows.length() {
-    let row = rows[i]
-    let pid = match row.get("profile") {
-      Some(base_codec::Json::Str(s)) => s.trim()
-      _ => ""
-    }
-    let cj = sql_row_str(row, "check_json")
-    if pid.length() == 0 || cj.length() == 0 {
-      continue
-    }
-    let parsed = match base_codec::json_parse(cj) {
-      base_codec::JsonParseResult::Ok(j) => j
-      _ => continue
-    }
-    match base_codec::json_get(parsed, "models") {
-      Some(base_codec::Json::Arr(arr)) => {
-        let ms : Array[String] = []
-        for mi in 0..<arr.length() {
-          match arr[mi] {
-            base_codec::Json::Str(m) => {
-              let t = m.trim()
-              if t.length() > 0 {
-                ms.push(t)
-              }
-            }
-            _ => ()
-          }
-        }
-        if ms.length() > 0 {
-          out.set(pid, ms)
-        }
-      }
-      _ => ()
-    }
-  }
-  out
+  checked_models(profile_checks_of_db(db))
 }
 
-/// Each profile's `station_sessions::check_allowed_models` from `profile_status.check_json` (Node `accounts/index.ts`
-/// `allowedModels`), for those whose check listed any.
+/// Each profile's models its tier allows (`checked_allowed`), for those whose check listed any.
 pub fn read_profile_status_allowed_from_db(db : sql_db::Db) -> Map[String, Array[String]] {
-  let out : Map[String, Array[String]] = Map::new()
-  let rows = match db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
-    Ok(r) => r
-    Err(_) => return out
-  }
-  for i in 0..<rows.length() {
-    let pid = match rows[i].get("profile") {
-      Some(base_codec::Json::Str(s)) => s.trim()
-      _ => ""
-    }
-    let cj = sql_row_str(rows[i], "check_json")
-    if pid.length() == 0 || cj.length() == 0 {
-      continue
-    }
-    match base_codec::json_parse(cj) {
-      base_codec::JsonParseResult::Ok(j) => {
-        let ms = station_sessions::check_allowed_models(j)
-        if ms.length() > 0 {
-          out.set(pid, ms)
-        }
-      }
-      _ => ()
-    }
-  }
-  out
+  checked_allowed(profile_checks_of_db(db))
 }
 
 /// Whether profile `p` runs `model` in any spelling, for a session of `runtime` (`sessions/config.ts` `runs` /
@@ -786,7 +719,9 @@ pub fn parse_profiles_from_config(
 /// Resolve an effective profile ID for session creation:
 /// - If `config.json` has no `profiles`, keeps `"default"` fallback for minimal test configs.
 /// - If caller specified an explicit profile ID (or `"default"` when a `"default"` profile exists), keeps it.
-/// - Otherwise picks an enabled, workspace-authorized profile via `station_drivers::pick_profile_for_workspace_checked`.
+/// - Otherwise picks an enabled, workspace-authorized profile via `station_drivers::pick_profile_for_workspace_checked`,
+///   among the accounts `among` names first where any of them fits (a Comma connect's `profiles`; `cmft.ts`
+///   `pickRuntimeAndProfile`), else among all.
 pub fn pick_profile_id_from_config(
   cfg_raw : base_codec::Json,
   requested_profile : String,
@@ -801,6 +736,7 @@ pub fn pick_profile_id_from_config(
   discovered_models~ : Map[String, Array[String]] = Map::new(),
   allowed_models~ : Map[String, Array[String]] = Map::new(),
   strict~ : Bool = false,
+  among~ : Array[String] = [],
 ) -> Result[String, String] {
   let req = requested_profile.trim()
   let profiles = parse_profiles_from_config(
@@ -811,7 +747,8 @@ pub fn pick_profile_id_from_config(
     allowed_models=allowed_models,
   )
   if profiles.length() == 0 {
-    return Ok(if req.length() > 0 { req } else { "default" })
+    // (accounts a connect binds to that config.json does not have: the default one, never a name it lacks)
+    return Ok(if req.length() > 0 && among.length() == 0 { req } else { "default" })
   }
   let mut named_here = false
   for i in 0..<profiles.length() {
@@ -854,6 +791,14 @@ pub fn pick_profile_id_from_config(
     last_picked_fn: fn(_id : String) -> Int64 { 0L },
     max_sessions_fn: fn(_id : String) -> Option[Int] { None },
   }
+  if among.length() > 0 {
+    let bound : Array[station_drivers::Profile] = []
+    for i in 0..<profiles.length() { if station_common::str_array_contains(among, profiles[i].id) { bound.push(profiles[i]) } }
+    match station_drivers::pick_profile_for_workspace_checked(bound, rt_kind, eff_disabled, ws, home_ws, model, signals, strict) {
+      Ok(picked) => return Ok(picked.id)
+      Err(_) => ()
+    }
+  }
   match station_drivers::pick_profile_for_workspace_checked(profiles, rt_kind, eff_disabled, ws, home_ws, model, signals, strict) {
     Ok(picked) => Ok(picked.id)
     Err(e) => Err(e)
@@ -887,6 +832,7 @@ pub fn WholeAgents::resolve_profile_for_create(
   now_ms : Int64,
   discovered_models~ : Map[String, Array[String]] = Map::new(),
   allowed_models~ : Map[String, Array[String]] = Map::new(),
+  among~ : Array[String] = [],
 ) -> Result[String, String] {
   let sep = if self.config.data_dir.contains("\\") { "\\" } else { "/" }
   let home_opt = if self.config.home_ws.length() > 0 { Some(self.config.home_ws) } else { None }
@@ -911,6 +857,7 @@ pub fn WholeAgents::resolve_profile_for_create(
     // A model asked for runs only on a profile that runs it (`lifecycle.ts` `accounts.pick(..., true)`): never
     // a Free account picked for a Pro model because no other is left.
     strict=match model { Some(m) => m.length() > 0, None => false },
+    among=among,
   )
 }
 
@@ -933,6 +880,7 @@ pub fn WholeAgents::create_session(
   initial_msg : Option[(String, String)] = None,
   thread_ts : Option[String] = None,
   skip_profile_resolve : Bool = false,
+  among~ : Array[String] = [],
 ) -> Result[(String, Int64), String] {
   let st = match whole_store.require_open() {
     Ok(s) => s
@@ -959,6 +907,7 @@ pub fn WholeAgents::create_session(
       now_ms,
       discovered_models=discovered_models,
       allowed_models=allowed_models,
+      among=among,
     ) {
       Ok(p) => p
       Err(e) => return Err(e)
@@ -2417,33 +2366,71 @@ fn parse_turn_declared(
     if wt && !has_active_watch {
       return Err("watch: true is for waiting on a watch of yours that runs (job_start with watch); none does: leave it out, or start the watch first")
     }
-    let sc = if wt {
-      let raw_sc = jint_or(args, "seconds", 60)
-      if raw_sc < 10 { 10 } else if raw_sc > 3600 { 3600 } else { raw_sc }
-    } else {
-      let parsed_sc : Option[Int] = match base_codec::json_get(args, "seconds") {
-        Some(base_codec::Json::Num(n, _)) => {
-          if n != n || n < -1000000000.0 || n > 1000000000.0 {
-            None
-          } else {
-            Some(n.to_int())
-          }
-        }
-        Some(base_codec::Json::Str(s)) => match base_codec::parse_int64_str(s.trim()) {
-          Some(v) => Some(v.to_int())
-          None => None
-        }
-        _ => None
-      }
-      match parsed_sc {
-        Some(v) => if v < 10 { 10 } else if v > 3600 { 3600 } else { v }
-        None => return Err("seconds is required for waiting (unless watch is true): how long until the work brings you back")
+    let sc = match wait_seconds_given(args) {
+      Some(v) => v
+      None => if wt { 60 } else {
+        return Err("seconds is required for waiting (unless watch is true): how long until the work brings you back")
       }
     }
     Ok(station_sessions::TurnDeclared::Waiting(fw, sc, wt))
   } else {
     Err("kind must be \"all_done\", \"need_human\" or \"waiting\", got \"" + kind + "\"")
   }
+}
+
+/// A wait's `seconds` as given, held to 10..3600 before it is made a whole number (Node `conversations.ts` `waitingArg`:
+/// any number, however large, is clamped, never refused; NaN is 10); `None` where none is given.
+fn wait_seconds_given(args : base_codec::Json) -> Option[Int] {
+  let n = match base_codec::json_get(args, "seconds") {
+    Some(base_codec::Json::Num(n, _)) => n
+    Some(base_codec::Json::Str(s)) => match base_codec::parse_int64_str(s.trim()) {
+      Some(v) => v.to_double()
+      None => return None
+    }
+    _ => return None
+  }
+  if n != n || n < 10.0 {
+    Some(10)
+  } else if n > 3600.0 {
+    Some(3600)
+  } else {
+    Some(n.to_int())
+  }
+}
+
+/// Arguments agents often name otherwise, read as the declared name where that is left out (Node `tools/chat.ts`
+/// `aliased`; never declared, so the tool lists keep their weight): session_send's `chat` for `to` and `message` for
+/// `text`, session_history's `session` for `chat`.
+pub fn aliased_tool_args(tool : String, args : base_codec::Json) -> base_codec::Json {
+  let pairs : Array[(String, String)] = if tool == "session_send" {
+    [("to", "chat"), ("text", "message")]
+  } else if tool == "session_history" {
+    [("chat", "session")]
+  } else {
+    []
+  }
+  let fields = match args {
+    base_codec::Json::Obj(f) => f
+    _ => return args
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  for i in 0..<fields.length() {
+    out.push(fields[i])
+  }
+  let mut changed = false
+  for i in 0..<pairs.length() {
+    let (name, alias) = pairs[i]
+    if base_codec::json_obj_get(fields, name).is_none() {
+      match base_codec::json_obj_get(fields, alias) {
+        Some(base_codec::Json::Str(v)) => {
+          base_codec::json_obj_set(out, name, base_codec::json_str(v))
+          changed = true
+        }
+        _ => ()
+      }
+    }
+  }
+  if changed { base_codec::Json::Obj(out) } else { args }
 }
 
 /// Strictly resolve a thread ID:
@@ -3685,6 +3672,7 @@ pub fn WholeAgents::build_domain_handlers(
       return mcp_handle_chat_create(self, whole_store, st, session, caller_ws, home_ws, args, now_ms)
     }
     if tool == "session_send" {
+      let args = aliased_tool_args(tool, args)
       match mcp_handle_session_send_cross(self, st, session, caller_ws, args) {
         Some(r) => return r
         None => ()
@@ -3699,10 +3687,7 @@ pub fn WholeAgents::build_domain_handlers(
       }
       let raw_body_text = match station_common::json_str_field(args, "text") {
         Some(t) => t
-        None => match station_common::json_str_field(args, "message") {
-          Some(v) => v
-          None => return station_tools::error_reply("text is required")
-        }
+        None => return station_tools::error_reply("text is required")
       }
       let (from_title, from_link) = cs_sender_info(self, st, caller_ws, session)
       let body_text = cs_format_message_header(from_title, from_link, false, None) + "\n\n" + raw_body_text
@@ -4071,6 +4056,7 @@ pub fn WholeAgents::build_domain_handlers(
       }
     }
     if tool == "session_history" {
+      let args = aliased_tool_args(tool, args)
       match mcp_handle_session_history_cross(self, session, caller_ws, args) {
         Some(r) => return r
         None => ()
@@ -4248,12 +4234,6 @@ pub fn WholeAgents::build_domain_handlers(
         }
         None => "SKILL.md"
       }
-      if !is_safe_skill_component(name) {
-        return station_tools::error_reply("invalid skill name")
-      }
-      if !is_safe_skill_component(file) || !file.ends_with(".md") {
-        return station_tools::error_reply("file must be a listed Markdown filename")
-      }
       let eff_assets_dir = match self.assets_dir_override {
         Some(ad) if ad.length() > 0 => ad
         _ => self.config.assets_dir
@@ -4262,27 +4242,9 @@ pub fn WholeAgents::build_domain_handlers(
         Ok(r) => r
         Err(e) => return station_tools::error_reply(e)
       }
-      let found = match read_skill_from_root_nofollow(agent_home, ws_rel, name, file, sep) {
-        Some(res) => Some(res)
-        None => if eff_assets_dir.length() > 0 {
-          read_builtin_skill_from_assets_nofollow(eff_assets_dir, name, file, sep)
-        } else {
-          None
-        }
-      }
-      match found {
-        Some((content, avail)) => {
-          let sb = StringBuilder::new()
-          sb.write_string("Skill \"" + name + "\", file \"" + file + "\"\nAvailable files: ")
-          for i in 0..<avail.length() {
-            if i > 0 { sb.write_string(", ") }
-            sb.write_string("\"" + avail[i] + "\"")
-          }
-          sb.write_string("\n\n")
-          sb.write_string(content)
-          return station_tools::text_reply(sb.to_string())
-        }
-        None => return station_tools::error_reply("No skill \"" + name + "\" or file \"" + file + "\" in this workspace on this station")
+      match skill_read_nofollow(os_skill_fs(), agent_home, ws_rel, eff_assets_dir, name, file) {
+        Ok(text) => return station_tools::text_reply(text)
+        Err(e) => return station_tools::error_reply(e)
       }
     }
     if tool != "search" {

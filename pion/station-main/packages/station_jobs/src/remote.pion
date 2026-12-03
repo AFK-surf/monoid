@@ -92,7 +92,7 @@ pub fn safe_transfer_path(
     match (fs.lstat)(cur) {
       Some(st) => {
         if st.is_symlink() {
-          return Err("file path contains a symbolic link")
+          return Err(station_common::link_in_path(fs.sep, clean_parts, i))
         }
       }
       None => ()

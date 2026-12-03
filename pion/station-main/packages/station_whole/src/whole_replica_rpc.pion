@@ -851,6 +851,8 @@ pub fn replica_put_buffered(
 
 /// Fail-closed `replica.drop` / `replica.delete`: refuses if any `head.json` or `transcriptManifest`
 /// is corrupted, protects referenced batches/files, and unlinks batches under `<gen>/log/<b>`.
+/// `current_transcripts_go`: the transcripts generation `gen`'s own head names are not protected (a keeper keeps the
+/// chats alone, `station/src/replica/places.ts` `FolderPlace.drop`); its manifest's root and leaves still are.
 pub fn replica_drop_copy(
   state : ReplicaRpcState,
   ws : String,
@@ -859,6 +861,7 @@ pub fn replica_drop_copy(
   batches : Array[String],
   files : Array[String],
   now_ms : Int64,
+  current_transcripts_go~ : Bool = false,
 ) -> Result[Unit, String] {
   if !station_replica::is_workspace(ws) || !station_replica::is_station(origin) {
     return Err("not a copy's name")
@@ -899,8 +902,9 @@ pub fn replica_drop_copy(
               for fi in 0..<fks.length() {
                 protected_files.set(fks[fi], true)
               }
+              let transcripts_kept = !(current_transcripts_go && g.gen == gen)
               match h.transcript_files {
-                Some(tf) => {
+                Some(tf) => if transcripts_kept {
                   let tks = tf.keys()
                   for ti in 0..<tks.length() {
                     protected_files.set(tks[ti], true)
@@ -926,9 +930,11 @@ pub fn replica_drop_copy(
                       for li in 0..<loaded.leaf_hashes.length() {
                         protected_files.set(loaded.leaf_hashes[li], true)
                       }
-                      let cks = loaded.files.keys()
-                      for ci in 0..<cks.length() {
-                        protected_files.set(cks[ci], true)
+                      if transcripts_kept {
+                        let cks = loaded.files.keys()
+                        for ci in 0..<cks.length() {
+                          protected_files.set(cks[ci], true)
+                        }
                       }
                     }
                   }
@@ -1488,7 +1494,8 @@ pub fn handle_whole_replica_rpc(
     let gen = station_common::json_str_field(req, "gen").unwrap_or("")
     let batches = jstr_arr_field(req, "batches")
     let files = jstr_arr_field(req, "files")
-    match replica_drop_copy(state, ws, origin, gen, batches, files, now_ms) {
+    let current_transcripts_go = station_common::json_bool_field(req, "allowCurrentGenTranscripts").unwrap_or(false)
+    match replica_drop_copy(state, ws, origin, gen, batches, files, now_ms, current_transcripts_go=current_transcripts_go) {
       Ok(_) => return ReplicaRpcReply::JsonOk(jok_json())
       Err(e) => return ReplicaRpcReply::Refused(e)
     }

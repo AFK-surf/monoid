@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -213,4 +214,63 @@ int mesh_open_fds(void) {
   // Subtract 1 for the DIR fd opened by opendir itself.
   return count > 0 ? count - 1 : 0;
 #endif
+}
+
+// The write end of `pid`'s stdin pipe among this process' descriptors (presence_tools.pion), made non-blocking so a
+// child that stops reading (or a grandchild of another session holding the pipe) never holds its writer: -1 when not
+// found. Asked right after the spawn, while the child's fd 0 is still the pipe std/proc gave it.
+int mesh_stdin_writer_of(int pid) {
+  int found = -1;
+#ifdef __APPLE__
+  struct pipe_fdinfo theirs;
+  if (proc_pidfdinfo(pid, 0, PROC_PIDFDPIPEINFO, &theirs, sizeof theirs) != (int)sizeof theirs) return -1;
+  int alloc = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
+  if (alloc <= 0 || alloc > 64 * 1024 * 1024) return -1;
+  alloc += 16 * (int)sizeof(struct proc_fdinfo);
+  struct proc_fdinfo *fds = malloc((size_t)alloc);
+  if (!fds) return -1;
+  int got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, fds, alloc);
+  for (int i = 0; got > 0 && i < got / (int)sizeof(struct proc_fdinfo); ++i) {
+    struct pipe_fdinfo mine;
+    if (fds[i].proc_fdtype != PROX_FDTYPE_PIPE || fds[i].proc_fd < 3) continue;
+    if (proc_pidfdinfo(getpid(), fds[i].proc_fd, PROC_PIDFDPIPEINFO, &mine, sizeof mine) != (int)sizeof mine) continue;
+    if (mine.pipeinfo.pipe_handle == theirs.pipeinfo.pipe_peerhandle && (fcntl(fds[i].proc_fd, F_GETFL) & O_ACCMODE) == O_WRONLY) { found = fds[i].proc_fd; break; }
+  }
+  free(fds);
+#else
+  char path[64];
+  struct stat theirs;
+  snprintf(path, sizeof path, "/proc/%d/fd/0", pid);
+  if (stat(path, &theirs) != 0 || !S_ISFIFO(theirs.st_mode)) return -1;
+  DIR *d = opendir("/proc/self/fd");
+  if (!d) return -1;
+  struct dirent *ent;
+  while ((ent = readdir(d)) != NULL) {
+    int fd = atoi(ent->d_name);
+    struct stat mine;
+    if (fd < 3 || fd == dirfd(d) || fstat(fd, &mine) != 0) continue;
+    if (mine.st_dev == theirs.st_dev && mine.st_ino == theirs.st_ino && (fcntl(fd, F_GETFL) & O_ACCMODE) == O_WRONLY) { found = fd; break; }
+  }
+  closedir(d);
+#endif
+  if (found < 0) return -1;
+  int fl = fcntl(found, F_GETFL);
+  if (fl < 0 || fcntl(found, F_SETFL, fl | O_NONBLOCK) != 0) return -1;
+  return found;
+}
+
+// What of `len` bytes went into a non-blocking pipe: >0 written, 0 none for now (full), -1 broken.
+int mesh_write_some(int fd, const char *buf, int len) {
+  for (;;) {
+    ssize_t n = write(fd, buf, (size_t)len);
+    if (n >= 0) return (int)n;
+    if (errno == EINTR) continue;
+    return errno == EAGAIN || errno == EWOULDBLOCK ? 0 : -1;
+  }
+}
+
+// Waits until `fd` takes more or `ms` passed.
+void mesh_wait_writable(int fd, int ms) {
+  struct pollfd p = { .fd = fd, .events = POLLOUT };
+  (void)poll(&p, 1, ms);
 }

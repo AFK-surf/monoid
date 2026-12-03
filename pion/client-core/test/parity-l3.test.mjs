@@ -3224,3 +3224,584 @@ test("Sub-suite 20: words.ts (ref.*, skill.at, paste.info, drive.check) and chat
   setCurrent("zh");
   counts.suite20 = n;
 });
+
+// ---------------------------------------------------------------------------
+// Sub-suite 22 (4H-20): a code block's colours (`highlight.ts` `ink`, `views`' `highlight_view.pion` `code_ink`: every
+// language family, every place and length in UTF-16 units) and the Markdown tree (`markdown.ts` `parse`, `views`'
+// `parse_md_ast`): its formulas (`$$` fences, `\[ \]` and `$$…$$` blocks, `\( \)`, #10043's `$…$` where neither dollar
+// is money, a code span stopping one), a code block's `ink`, a table's `md` / `csv` and its bars within a formula or a
+// code span, bare addresses, code chips' paths, CJK emphasis and a line holding a link alone. The TypeScript tree's
+// runs are read as their words (`[start, end]` the text's slice, neighbouring words one), its formulas' `drawing`
+// (MathJax's, not this wave's) left out.
+// ---------------------------------------------------------------------------
+test("Sub-suite 22: highlight.ts ink and markdown.ts parse TS vs Pion (fixed + fuzz)", async () => {
+  const { ink } = await import("../../../client/core-ts/src/highlight.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x22a1));
+  const n = { ink: 0, md: 0 };
+  // a code block's colours
+  const SAMPLES = {
+    ts: "import { a } from \"b\";\nconst x: number = 0x1F + 1.5e3; // hi\n/* block */ function f<T>(y?: T): void { return this.y ?? null; }\nclass A extends B { k: 1, `t ${v}` }\nlet o = { key: 'v', n: undefined };\n",
+    python: "def f(x):\n    # comment\n    return print(len(x)) if x is not None else True\nclass A: pass\ns = '''multi\nline''' + \"x\"\n",
+    rust: "fn main() { let mut v: Vec<i32> = Vec::new(); println!(\"{}\", v.len()); Foo::bar(); }\n// c\nimpl Trait for S {}\n",
+    go: "package main\nfunc main() { var x int = 5; fmt.Println(x, nil) }\n",
+    kotlin: "fun main(args: Array<String>) { val x: Int? = null; println(x ?: 1) }\n",
+    java: "public class A { public static void main(String[] a) { System.out.println(\"x\"); } }",
+    c: "#include <stdio.h>\nint main(void) { return NULL; }",
+    cpp: "std::vector<int> v; auto x = nullptr;",
+    swift: "func f() -> Int { guard let x = y else { return 0 }; defer {} }",
+    sh: "#!/bin/bash\nexport FOO=bar\nif [ -f \"$HOME/x\" ]; then echo ${FOO} --flag 42 | grep -v x > out; fi\ncd /tmp && ./run.sh arg\n",
+    sql: "SELECT id, COUNT(*) FROM t WHERE x = 'a' AND y IS NULL -- c\nORDER BY id DESC LIMIT 10;",
+    json: "{\n  \"a\": 1, \"b\": [true, null, -2.5e3], \"c\": \"s\" // c\n}",
+    yaml: "key: value\nlist:\n  - 1\n  - \"two\" # c\n  - true\nblock: |\n  text\nemptykey:\n",
+    toml: "[sec]\nname = \"x\" # c\nn = 5\n",
+    html: "<!-- c --><div class=\"a\" id=b><br/><?xml v?></div>",
+    css: ".a > b:hover, #id { color: #fff; margin: 1.5em 0; --var: 2px } @media x { p { top: 1% } }",
+    diff: "--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@ ctx\n-old\n+new\n same",
+    pion: "fn f(x : Int) -> Int { let y = x + 1; y }",
+    moonbit: "fn main { let a = [1, 2]; println(a) }",
+    geisha: "def f x = printLn (intToChar 65) in Nil",
+    "": "x", text: "x", md: "# x", weird: "中文 😀 a = 'é' // 注释\n😀x",
+  };
+  const BITS = ["a", "Ab", "_x", "$y", "0x1f", "0x", "1_000", "1.5", "1e5", "2E-3", "9.", " ", "  ", "\t", "\n", "\r\n", "\"", "'", "`", "\"\"\"", "'''", "\\", "//", "/*", "*/", "#", "--", "-x", "--f", "=", "==", ":", "::", "->", "=>", "?", "?:", "<", ">", "<<", "|", "||", "&&", ";", ",", ".", "(", ")", "{", "}", "[", "]", "${", "$HOME", "@@", "+", "-", "+++", "---", "<!--", "-->", "</", "<a", "/>", "&", "~", "!", "println!", "this", "self", "Self", "null", "None", "True", "true", "fn", "def", "class", "new", "if", "SELECT", "select", "Int", "String", "中", "😀", "é", "\u212A", "key: ", "- ", "# c", "{}", "%", "px", "#fff", ".5"];
+  const LANGS = Object.keys(SAMPLES).concat(["js", "TS", " Python ", "yml", "htm", "xml", "svg", "scss", "patch", "zsh", "golang", "kts", "\u212Ats", "json5", "ini", "conf", "plaintext", "txt"]);
+  const askInk = async (code, lang) => {
+    assert.equal(await rpc.call("highlight.ink", { code, lang }), ink(code, lang), `ink ${JSON.stringify(lang)} ${JSON.stringify(code)}`);
+    n.ink++;
+  };
+  for (const [lang, code] of Object.entries(SAMPLES)) await askInk(code, lang);
+  await askInk("@@\n".repeat(20000), "diff");
+  await askInk("@@ x\n-a\n".repeat(5000), "diff");
+  for (let i = 0; i < Number(process.env.L3_INK_N ?? 4000); i++) {
+    let s = "";
+    for (let k = rng.int(0, 30); k > 0; k--) s += rng.pick(BITS);
+    await askInk(s, rng.pick(LANGS));
+  }
+  // the Markdown tree, read as its words
+  const words = (node, src) => {
+    if (typeof node === "string") return node;
+    if (typeof node[0] === "number") return src.slice(node[0], node[1]);
+    const [kind, first, second] = node;
+    const attrs = (a) => Object.fromEntries(Object.entries(a).filter(([k]) => k !== "drawing").map(([k, v]) => [k, Array.isArray(v) && typeof v[0] === "number" ? src.slice(v[0], v[1]) : v]));
+    const kids = (xs) => {
+      const out = [];
+      for (const x of xs.map((c) => words(c, src))) {
+        if (typeof x === "string" && typeof out[out.length - 1] === "string") out[out.length - 1] += x;
+        else if (x !== "") out.push(x);
+      }
+      return out;
+    };
+    if (first === undefined) return [kind];
+    if (Array.isArray(first)) return second !== undefined ? [kind, kids(first), attrs(second)] : [kind, kids(first)];
+    return [kind, attrs(first)];
+  };
+  const askMd = async (text) => {
+    const ts = markdownTs.parse(text).map((node) => words(node, text));
+    assertExact(ts, await rpc.call("md.ast", { text }), `parse ${JSON.stringify(text)}`);
+    n.md++;
+  };
+  const FIXED = [
+    // the marks' own characters written in the words (never read as marks), a picture's hard line end, and what read
+    // ahead or again would take a word's square: deep labels, open formulas line after line, marks by the thousand
+    "$\u{E000}0\u{E001}$",
+    "$x$ and $\u{E000}0\u{E001}$",
+    "```ts\n$\u{E000}0\u{E001}$\n```\n\n$x$",
+    "$x$\n\n```\u{E000}math\n0\n```",
+    "$\u{E000}m0\u{E000}$ `a` $\u{E002}c0\u{E003}$ \u{E000}",
+    "![a  \nb](https://e.com/i.png)",
+    "`a.ts:1234567890123456789` `b.ts:123456789012345` `c.ts#L99999999999`",
+    "[".repeat(5000),
+    "![".repeat(5000),
+    "\\[ a\n".repeat(2000),
+    "[*".repeat(5000),
+    "$$x\n".repeat(2000),
+    "https://a.b/" + ")".repeat(5000),
+    "![~a~ ~~b~~ c](u) and `/srv/aa/bb/cc/dd/eeeeeeeeeeeeeeeeeeeeeeeeeeee.ts` `/srv/aa/bb/cc/dd/eeeeeeeeeeeeeeeeeeeeeeeeeeeee.ts`",
+    "Hello **bold** and *italic* and ~~strike~~ text.",
+    "```ts\nconst x = 1\n```",
+    "```pion\nlet x = 1\n```\n\n```\nplain block\n```",
+    "```text\nplain\n```",
+    "$B$-bit 整数 $q$",
+    "costs $5 and $10",
+    "$HOME/$PATH",
+    "$100–$200",
+    "inline \\(x^2\\) here",
+    "$$\nx^2\n$$",
+    "\\[\na+b\n\\]",
+    "$$x = 1$$",
+    "| a | $x|y$ |\n| --- | --- |\n| `p|q` | \\(|z|\\) |",
+    "| **Name** | Score |\n| :--- | ---: |\n| a \\| b | 1 |",
+    "see https://x.com/a and `src/app.ts:12`",
+    "run `echo $x$` and $a$",
+    "- item $\\alpha$\n- $$y$$",
+    "> $$\n> z\n> $$",
+    "# Heading 1\n\n### Heading 3",
+    "Check `src/app.ts:42` and `/Users/alice/work/a/b/c/d/file.pion` and `plain_var`.",
+    "> Quoted paragraph\n>\n> Second quote",
+    "- apple\n- banana\n- cherry",
+    "1. first\n2. second",
+    "5. fifth\n6. sixth",
+    "- [x] completed task\n- [ ] pending task",
+    "| Name | Score | Align |\n| :--- | :---: | ---: |\n| Alice | 100 | right |\n| Bob | 95 | left |",
+    "![logo](https://still.fail/logo.png) and ![](https://still.fail/blank.png)",
+    "[docs](https://still.fail/docs \"Docs\") and [https://still.fail/bare](https://still.fail/bare)",
+    "Visit https://still.fail/guide and （https://still.fail/zh）继续",
+    "Above\n\n---\n\nBelow",
+    "打开 [监控面板](https://app.still.fail/o/ws1/st1/c-1?service=job_1) 或 https://app.still.fail/o/ws1/st1/c-1?service=job_1，见 [对话](https://app.still.fail/o/ws1/st1/c-1)",
+    "$\\mu_{\\text{lo}}$ 和 $B$-bit",
+    "价格 $5 和 $10，变量 $HOME/$PATH，区间 $100–$200",
+    "$a$2 and $a $ and $ a$ and foo$bar$",
+    "escaped \\$5$ and \\(x\\) here",
+    "$$5 和 $10",
+    "$$x$$ inline? no: text $$x$$ mid",
+    "text before\n$$\na \\\\ b\n$$\ntext after",
+    "para\n\\[\nE=mc^2\n\\]\nmore",
+    "目标：\\[J=\\sum_t r_t\\] 以及 a\\[0\\] 和 \\[1\\]",
+    "\\(a\n  b\\) multi-line",
+    "$a\nb$ across lines",
+    "code `$x$` then $y$",
+    "cost $5, run `echo x$` done",
+    "| x | y |\n|---|---|\n| $a|b$ | \\(c|d\\) |\n| `e|f` | g \\| h |",
+    "| 公式 | 值 |\n| --- | --- |\n| $\\alpha$ | 1 |\n| 金额 $5 | $10 |",
+    "- $$\n  x^2\n  $$\n- next",
+    "1. step $q$\n   $$y$$\n2. two",
+    "> a $x$\n> \\[\n> y_1\n> \\]",
+    "```js\nconst a = `t ${b}`; // c\n```",
+    "```python title=\"x\"\nprint(1)\n```",
+    "```Rust\nfn main() {}\n```",
+    "```diff\n-a\n+b\n```",
+    "```json\n{\"a\": 1}\n```",
+    "~~~yaml\nk: v\n~~~",
+    "    indented $x$ code",
+    "```\n$$\nnot math\n$$\n```",
+    "see https://github.com/a/b/pull/12. and https://x.y/(a)) and http://localhost:3000/x…",
+    "`~/notes.md#L3` `./a/b.ts` `C:\\Users\\a\\x.ts` `../x` `README.md` `v1.2/x` `a.js`",
+    "[file](src/a.ts#L10) [x](./notes.md) [y](https://e.com/a%20b)",
+    "emoji 😀 $x$ 中文 $y_2$。",
+    "$x$",
+    "$$\n$$",
+    "$$\nunclosed",
+    "\\[ unclosed",
+    "| a |\n| - |\n| `x` $y$ |",
+    "[$x$](https://e.com/$a$)",
+    "**$x$** and *$y$*",
+    "## Title $T$ ##",
+    "Setext $h$\n---",
+    "line one $a\n\nline two b$",
+    "see this\n[t](https://e.com/a)\nmore",
+    "![p](https://e.com/p.png)\nnext line",
+    "a\nhttps://e.com/bare\nb",
+    "x\n  [t](https://e.com/a)  \ny",
+    "- a\n\n  line\n  [t](https://e.com/a)",
+    "para [inline](https://e.com) words\nnext",
+    "[only](https://e.com)",
+    "这是**加粗**的文字",
+    "**「引用」**后面",
+    "中文*斜体*中文",
+    "**加粗：**内容",
+    "这个**`code`**很好",
+    "a**b**c",
+    "**粗体。**接着",
+    "（**括号**）",
+    "*(x)*中文",
+    "中**文**字",
+    "**测试**test",
+    "test**测试**",
+    "这是**测试，**好的",
+    "**$x$**中文",
+    "$x$*中文*",
+    "「**a**」",
+    "**a.**b",
+    "*a*.b",
+    "好*a.*文",
+  ];
+  for (const text of FIXED) await askMd(text);
+  // code chips and links naming files, bare addresses
+  const P = ["src", "a", "b.ts", ".env", "~", ".", "..", "/", "\\", "C:", "c:", "Users", "home", "alice", "x.md", "README", "1.2", "v1", "node.js", "Vue.js", "a.JS", "中文.ts", "😀", "…", "...", ":12", ":3:4", "#L5", "#L5-L9", "#L5-9", ":", "-", "@", "_", "lib", "a b", "x.gsa", "x.unknown", "tar.gz", "/Users/alice/work/a/b/c/d/e/f/file.pion", "C:\\Users\\a\\b\\c\\d\\e\\f.ts", "\\\\server\\share", "%20", "%E4%B8%AD", "%E4", "%zz", "%", "?q", "(", ")"];
+  for (let i = 0; i < Number(process.env.L3_PATHS_N ?? 600); i++) {
+    let s = "";
+    for (let k = rng.int(1, 6); k > 0; k--) s += rng.pick(P);
+    await askMd("`" + s + "` and [l](" + s.replace(/[ ()]/g, "") + ") and https://x.co/" + s.replace(/ /g, "") + " end");
+  }
+  for (const u of ["https://a.b", "http://x.y/(a)", "https://x.y/a).", "HTTPS://X.Y/(a)]", "xhttps://a.b/https://c.d", "1https://a.b", "https://…", "https://a.b/…x", "https://a.b…", "（https://x.com/a）继续", "http://", "https://_x", "https://a.b/~_*", "https://a.b/'q'", "see https://a.b/c, and https://d.e/f; ok", "a@https://x.y"]) await askMd(u);
+  // fuzz: formulas, code spans, tables, lists, quotes, links, emphasis and CJK words together
+  const MD_BITS = ["$", "$$", "$x$", "$B$-bit", "$5", " $10", "$HOME", "/$PATH", "\\(", "\\)", "\\(x^2\\)", "\\[", "\\]", "\\[a_1\\]", "\\$", "\\\\", "`", "``", "`$x$`", "`a|b`", "|", " | ", "\\|", "x", "abc", " ", "  ", "\n", "\n", "\n\n", "- ", "1. ", "> ", "# ", "**", "*", "_", "~~", "[", "]", "(", ")", "[t](https://e.com/a)", "https://e.com/x", "中文", "😀", "，", "。", "\\alpha", "^", "_1", "{", "}", "```\n", "```ts\n", "| a | b |\n| --- | --- |\n", "$$\n", "\n$$\n", "-", "e"];
+  for (let i = 0; i < Number(process.env.L3_MD_N ?? 3000); i++) {
+    let s = "";
+    for (let k = rng.int(1, 25); k > 0; k--) s += rng.pick(MD_BITS);
+    await askMd(s);
+  }
+  counts.suite22 = n;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 21 (4H-19): what a page's pickers show of what it gives them (`chat-find.ts` `findGo`, `relay-pick.ts`
+// `relayView` / `mentionView` of what `readConnects` / `readPeople` take, `commands.ts` `find`), a chat's side panel
+// (`chat-tabs.ts` `tabsOf` / `changed`) and a book as the reader shows it (`reader.ts` `book`, `bookAnswer`,
+// `searchBook`, of a text: a Markdown book is refused by the Pion core). Names are of letters whose case
+// JavaScript folds as ASCII does (the Pion core folds ASCII alone: `pickers_view.pion`).
+// ---------------------------------------------------------------------------
+test("Sub-suite 21: findGo, relayView, mentionView, commands.find, chat tabs and the reader TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const { findGo } = await import("../../../client/core-ts/src/chat-find.ts");
+  const relay = await import("../../../client/core-ts/src/relay-pick.ts");
+  const commands = await import("../../../client/core-ts/src/commands.ts");
+  const tabs = await import("../../../client/core-ts/src/chat-tabs.ts");
+  const reader = await import("../../../client/core-ts/src/reader.ts");
+  const { t } = await import("../../../client/core-ts/src/i18n.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x21d5));
+  const per = Number(process.env.L3_PICKERS_N ?? 400);
+  const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
+  const n = { findGo: 0, relay: 0, mentions: 0, commands: 0, tabs: 0, books: 0, wrapped: 0, joined: 0, chapters: 0, searches: 0, found: 0 };
+  const maybe = (p, v) => (rng.next() < p ? v : undefined);
+
+  // ── findGo ──
+  for (let i = 0; i < per * 2; i++) {
+    const hits = [];
+    let seq = rng.int(0, 3);
+    for (let k = rng.int(0, 6); k > 0; k--) {
+      seq += rng.int(rng.next() < 0.1 ? 0 : 1, 9);
+      hits.push({ seq: rng.next() < 0.05 ? seq + 0.5 : seq, count: rng.int(0, 4) });
+    }
+    const at = rng.next() < 0.3 ? null : { seq: hits.length && rng.next() < 0.8 ? rng.pick(hits).seq : rng.int(0, 60), k: rng.int(-1, 5) };
+    const drawn = {};
+    for (let k = rng.int(0, 4); k > 0; k--) drawn[String(hits.length && rng.next() < 0.7 ? rng.pick(hits).seq : rng.int(0, 60))] = rng.int(0, 6);
+    const from = rng.next() < 0.3 ? null : rng.int(0, 60);
+    const to = from === null || rng.next() < 0.2 ? null : from + rng.int(0, 30);
+    const by = rng.pick([-1, 0, 1]);
+    const args = { hits, at, by, from, to, drawn };
+    assertExact(findGo(hits, at, by, from, to, drawn), await rpc.call("pickers.findGo", args), `findGo ${JSON.stringify(args)}`);
+    n.findGo++;
+  }
+
+  // ── relayView, mentionView ──
+  const NAMES = ["general", "dev", "dev-ops", "Dev", "DEVOPS", "alpha", "beta", "随机", "中文频道", "été", "zeta", "Zeta", "ops", "x", "a b", "日本語", "😀 fun"];
+  const placeOf = () => {
+    const p = { id: "C" + rng.int(1, 30), name: rng.pick(NAMES), kind: rng.pick(["channel", "channel", "topics", "group", "space", "weird"]) };
+    if (rng.next() < 0.2) p.private = true;
+    if (rng.next() < 0.4) p.used = rng.int(1, 50) * 1000;
+    return p;
+  };
+  const connectOf = (k) => {
+    const c = { id: "b" + k, kind: rng.pick(["slack", "slack", "feishu", "lark", "group", "other"]), name: rng.pick(["Bot", "Helper", "机器人", "bot"]), team: rng.pick([null, "T1", "Acme", "团队"]), places: [] };
+    if (rng.next() < 0.5) c.teamId = rng.pick(["", "T1", "T2"]);
+    for (let m = rng.int(0, 5); m > 0; m--) c.places.push(placeOf());
+    if (rng.next() < 0.3) { c.joins = true; c.open = []; for (let m = rng.int(0, 3); m > 0; m--) c.open.push({ id: "C" + rng.int(1, 30), name: rng.pick(NAMES), kind: "channel" }); }
+    if (rng.next() < 0.3) c.preferred = true;
+    if (rng.next() < 0.1) c.error = "cannot read " + k;
+    if (rng.next() < 0.1) c.botImage = "https://x/i.png";
+    return c;
+  };
+  const QUERIES = ["", " ", "d", "D", "dev", "OPS", "随", "中文", "zeta", "x y", "https://acme.slack.com/archives/C123ABC/p1700000000123456", " https://a.b/archives/C1/p12345678901234567890 ", "http://a/archives/c1/p1234567890123456", "été"];
+  for (let i = 0; i < per; i++) {
+    const connects = [];
+    for (let k = rng.int(0, 4); k > 0; k--) connects.push(connectOf(k));
+    if (rng.next() < 0.05) connects.push("junk", null, 3);
+    const read = relay.readConnects(connects);
+    const keys = [];
+    for (const c of read) for (const p of [...c.places, ...(c.open ?? [])]) keys.push(`${c.kind}:${c.teamId || c.team || c.id}/${p.id}`);
+    const query = rng.pick(QUERIES);
+    const all = rng.next() < 0.3;
+    const bot = rng.next() < 0.5 ? null : rng.pick(["b1", "b2", "b3", "none"]);
+    const place = rng.next() < 0.4 ? null : keys.length && rng.next() < 0.8 ? rng.pick(keys) : "slack:x/none";
+    const lang = rng.pick(LANGS);
+    setCurrent(lang);
+    const ts = relay.relayView(read, query, all, bot, t, place);
+    assertExact(ts, await rpc.call("pickers.relayView", { connects, query, all, bot, place, lang }), `relayView ${lang} ${JSON.stringify({ connects, query, all, bot, place })}`);
+    n.relay++;
+  }
+  const PEOPLE = ["Alice", "alice", "Bob", "bobby", "张三", "Zed", "zed", "Émile"].map((name, i) => ({ id: "U" + i, name: name === "Émile" ? "émile" : name, ...(i % 3 === 0 ? { aka: ["Al", "小张", "zz"][i % 3] } : {}), ...(i % 2 ? { picture: "p" + i } : {}) }));
+  const NOTES = ["", "@", "hi @", "hi @a", "hi@a", "@B", "x\n@b", "@bo\nb", "@" + "a".repeat(40), "@" + "a".repeat(41), "a @张", "\t@z", "@ ", "😀@a", "a　@al", "@émi"];
+  for (let i = 0; i < per; i++) {
+    const people = rng.next() < 0.05 ? [{ id: "", name: "x" }, "junk", { id: "u", name: "" }] : PEOPLE.filter(() => rng.next() < 0.7);
+    const note = rng.pick(NOTES) + (rng.next() < 0.3 ? rng.pick(["l", "B", "张"]) : "");
+    assertExact(relay.mentionView(relay.readPeople(people), note), await rpc.call("pickers.mentions", { people, note }), `mentionView ${JSON.stringify({ people, note })}`);
+    n.mentions++;
+  }
+
+  // ── commands.find ──
+  const { ACTIONS } = await import("../../../client/core-ts/src/keymap.ts");
+  const IDS = [...Object.keys(ACTIONS), "chat.relay", "update.page", "update.app", "update.check", "update.station", "settings.page", "custom", "files.preview"];
+  const CQ = ["", " ", "chat", "CHAT", "relay", "接力", "update", "设置", "archive", "x", "page", "check"];
+  for (let i = 0; i < per; i++) {
+    const offered = [];
+    for (let k = rng.int(0, 10); k > 0; k--) {
+      const id = rng.pick(IDS);
+      offered.push({ id, ...maybe(0.5, { label: rng.pick(["Open settings", "设置页", "", "Page"]) }), ...maybe(0.5, { group: rng.pick(["settings", "global", "nope"]) }), ...maybe(0.3, { words: "page settings" }), ...maybe(0.2, { typed: true }), ...maybe(0.3, { version: "1.2.3" }), ...maybe(0.3, { station: rng.pick(["", "Mac"]) }) });
+    }
+    if (rng.next() < 0.05) offered.push("x", { id: "" }, null);
+    const query = rng.pick(CQ);
+    const lang = rng.pick(LANGS);
+    setCurrent(lang);
+    assertExact(commands.find(query, offered, t), await rpc.call("pickers.commands", { query, offered, lang }), `commands.find ${lang} ${JSON.stringify({ query, offered })}`);
+    n.commands++;
+  }
+  setCurrent("zh");
+
+  // ── chat tabs ──
+  const TABS = ["s1", "s2", "s3", "jobs", "files", "letters", "things", "subchats", "service:j1", "service:j9", 'file:["s1","a/b","b"]', 'file:["s1"]',
+    'view:["chat","ws/st","s1","a.txt","a.txt",12]', 'view:["drive","ws/st","/","a","a",1,2]', 'view:["drive","ws/st","/","a","a",1]', 'screen:["ws/st","d1"]',
+    'terminal:["ws/st","t1"]', 'terminal:["ws/st","t1","/tmp"]', 'terminal:["","t1"]', 'drive:["ws/st"]', 'station:["ws/st"]', 'adb:[""]', "weird", "screen:x"];
+  const ACTIONS_T = ["open", "close", "closeOthers", "closeRight", "move", "reopen", "front", "clear", "replace"];
+  for (let i = 0; i < per * 2; i++) {
+    const agents = rng.next() < 0.2 ? [] : [{ session: { key: "s1" }, jobs: [{ id: "j1" }] }, ...(rng.next() < 0.5 ? [{ session: { key: "s2" }, jobs: [] }] : [])];
+    let kept;
+    const r = rng.next();
+    if (r < 0.15) kept = undefined;
+    else if (r < 0.2) kept = rng.pick([null, "x", [], { tabs: "no" }]);
+    else {
+      kept = { tabs: TABS.filter(() => rng.next() < 0.3) };
+      if (rng.next() < 0.6) kept.active = rng.pick([...TABS, ""]);
+      if (rng.next() < 0.5) {
+        kept.closed = [];
+        for (let k = rng.int(0, 10); k > 0; k--) kept.closed.push(rng.next() < 0.1 ? "junk" : { tabs: TABS.filter(() => rng.next() < 0.2), at: rng.pick([0, 1, 2.7, -3, 99, "x"]), ...maybe(0.5, { active: rng.pick([...TABS, ""]) }) });
+      }
+    }
+    const noChat = rng.next() < 0.3;
+    const session = rng.next() < 0.4 ? null : rng.pick(["s1", "s4"]);
+    const action = rng.pick(ACTIONS_T);
+    const change = { action, tab: action === "clear" || action === "reopen" ? null : rng.pick(TABS), auto: rng.next() < 0.7, ...(action === "replace" ? { was: rng.pick(TABS) } : {}), ...(action === "move" ? { to: rng.int(0, 8) } : {}) };
+    const args = { kept: kept ?? null, agents, noChat, session };
+    assertExact(tabs.tabsOf(kept, agents, noChat, session), await rpc.call("tabs.of", args), `tabsOf ${JSON.stringify(args)}`);
+    assertExact(tabs.changed(kept, agents, noChat, session, change) ?? null, await rpc.call("tabs.changed", { ...args, change }), `changed ${JSON.stringify({ ...args, change })}`);
+    n.tabs += 2;
+  }
+
+  // ── the reader ──
+  const LINES = ["第一章 开始", "第 12 回", "正文 第三十章：风起", "第一千零一章", "序章", "番外12 后来", "尾声", "Chapter 3", "CHAPTER  12 Done", "chapter 9999x", "Chapter 12345",
+    "她说：“走吧。”", "这是一段很长的正文内容，一直写下去，直到行宽，然后换行继续写下去。", "The quick brown fox jumps over the lazy dog and keeps on running far",
+    "  缩进的段落开头", "", "", "短标题", "A Title", "End.", "x".repeat(60), "— 完 —", "　　全角缩进", "Hello World", "hello world", "HELLO",
+    "第" + "一".repeat(12) + "章", "第" + "一".repeat(13) + "章", "第1章" + "x".repeat(36), "第1章" + "x".repeat(37), "第1章：" + "x".repeat(36), "番外123" + "y".repeat(36), "番外1234" + "y".repeat(36),
+    "Chapter 1234" + "z".repeat(30), "Chapter 12345" + "z".repeat(30), "Chapter   7"];
+  const novel = (lines, width) => {
+    let out = "";
+    for (let k = 0; k < lines; k++) {
+      const l = rng.pick(LINES);
+      if (width > 0 && l.length > 8 && rng.next() < 0.7) {
+        let s = l.repeat(1 + Math.floor(width / l.length) + 1);
+        while (s.length > width) { out += s.slice(0, width) + (rng.next() < 0.1 ? "\r\n" : "\n"); s = s.slice(width); }
+        out += s + "\n";
+      } else out += l + (rng.next() < 0.05 ? "\r" : "\n");
+    }
+    return out;
+  };
+  // hard-wrapped at 30 (a band of 24): lines right at the band, one under it, one over it, some ending a sentence
+  const BANDED = (k) => Array.from({ length: 30 }, (_, j) => "abcdefghijklmnopqrstuvwxyz0123".slice(0, [30, 30, 24, 23, 25, 29, 30, 30][(j + k) % 8]) + (j % 7 === 3 ? "。" : "")).join("\n");
+  for (let k = 0; k < 8; k++) {
+    const text = BANDED(k);
+    const b = reader.book(text, false);
+    const pi = await rpc.call("reader.book", { text, queries: ["xyz", "ABC"], limit: 500 });
+    assertExact(reader.bookAnswer(1, b, text, { withText: true }), pi.answer, `banded book ${k}`);
+    if (b.wrapped > 0) n.wrapped++;
+    n.books++;
+  }
+  for (let i = 0; i < Math.max(120, per / 2); i++) {
+    const text = novel(rng.int(0, i % 10 === 0 ? 400 : 60), rng.pick([0, 0, 24, 30, 40, 70]));
+    const b = reader.book(text, false);
+    const queries = ["", "第", "章", "hello", "HELLO", "Hello W", "dog", "zz", "标题", "two", "code", rng.pick(LINES).slice(0, 3)];
+    const limit = rng.pick([500, 3]);
+    const pi = await rpc.call("reader.book", { text, queries, limit });
+    assertExact(reader.bookAnswer(1, b, text, { withText: true }), pi.answer, `book ${JSON.stringify(text.slice(0, 300))}`);
+    assertExact(queries.map((q) => reader.searchBook(b, q, limit)), pi.found, `searchBook ${JSON.stringify(text.slice(0, 300))}`);
+    n.books++;
+    if (b.wrapped > 0) n.wrapped++;
+    if (b.text !== text) n.joined++;
+    n.chapters += b.chapters.length;
+    n.searches += queries.length;
+    n.found += pi.found.reduce((s, f) => s + f.length, 0);
+  }
+  counts.suite21 = n;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 23 (4H-19b): a call in an agent's history read by what it is (`tool-step.ts` `toolCall` / `toolResult`, the
+// `history.tool` call's parts, `refLinks.ts` `copiedRef`) and what a picture of a chat holds (`views/publish.ts`
+// `heldPreview`'s hiding, `turnOf` / `turnShown`, `previewShown`; `redact.ts` `redact`), the live TypeScript core's
+// answers to the same calls in all five languages. Markdown trees are left out (the `history.tool` call puts them on).
+// ---------------------------------------------------------------------------
+test("Sub-suite 23: tool steps, copiedRef, redact and a chat's picture TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const step = await import("../../../client/core-ts/src/tool-step.ts");
+  const { copiedRef } = await import("../../../client/core-ts/src/refLinks.ts");
+  const { t } = await import("../../../client/core-ts/src/i18n.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x23b9));
+  const per = Number(process.env.L3_STEPS_N ?? 1500);
+  const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
+  const n = { calls: 0, results: 0, refs: 0, kinds: {} };
+  const NAMES = ["Bash", "exec_command", "exec", "Read", "Edit", "Write", "MultiEdit", "NotebookRead", "NotebookEdit", "read", "edit", "write", "read_file", "edit_file", "write_file", "search_replace", "File Read", "File Edit", "bash", "Agent", "Task", "SendMessage", "send_message", "session_send", "chat_create", "spawn_agent", "WebFetch", "web_fetch", "WebSearch", "web_search", "search_web", "ToolSearch", "search_tool", "TodoWrite", "update_plan", "Grep", "Glob", "chat_post", "mcp__x__y", "apply_patch"];
+  const WORDS = ["", " ", "ls -la", "hello", "世界", "😀x", "a\nb", "a\r\nb", "x".repeat(130), "中".repeat(50), "word ".repeat(12), "Tell bob to fix", "Ask the reviewer how", "Tell the bob", "让小王 去修", "告诉 张三继续", "通知运维发消息", "Ping Al worker done", "Message Zed-agent now", "Notify a1 subagent", "Update foo_bar中", "Tell bob中", "Ask about it", "abcdef0123456789", "c-0123abcd99", "agent_0123456789ab", "https://app.still.fail/o/ws1/st1/c-1234abcd", "/chats/c-abcdef0123", "general-purpose", "General-Purpose", "explorer", "y".repeat(84), "y".repeat(85), "中".repeat(44) + "y", "中".repeat(45), "Tell " + "a".repeat(30), "Tell " + "b".repeat(24) + "_x", "Notify the " + "c".repeat(26), "Ping al-ok", "Ask Zed_中"];
+  const PATHS = ["/Users/al/.stillfail/sessions/chat/c-1/workspace/src/a.ts", "~/.stillfail/repos/monoid/x.rs", "/home/u/proj/README.MD", "../../lib/b.mjs", "/var/folders/ab/cd/T/devin-overflows-1/x.txt", "src/app.Yml", "Makefile", "x.h", "a.b.hpp", "", "/tmp/file.zsh"];
+  const pick = (xs) => rng.pick(xs);
+  const word = () => pick(WORDS);
+  const valueOf = (d = 0) => {
+    const r = rng.next();
+    if (r < 0.4) return word();
+    if (r < 0.5) return rng.int(-5, 3000);
+    if (r < 0.55) return rng.next() * 100;
+    if (r < 0.62) return rng.next() < 0.5;
+    if (r < 0.67) return null;
+    if (r < 0.75 && d < 2) return [valueOf(d + 1), valueOf(d + 1)].slice(0, rng.int(0, 2));
+    if (r < 0.82 && d < 2) return { k: valueOf(d + 1), "2": valueOf(d + 1), "1": 1 };
+    return pick(PATHS);
+  };
+  const KEYS = ["command", "cmd", "CommandLine", "description", "toolSummary", "summary", "explanation", "timeout", "file_path", "notebook_path", "target_file", "path", "Path", "old_string", "new_string", "Target", "Replacement", "replace_all", "edits", "content", "Content", "todos", "plan", "url", "prompt", "Prompt", "message", "Message", "brief", "task", "text", "to", "recipient", "Recipient", "agent_id", "subagent_type", "TypeName", "task_name", "chat", "name", "Role", "role", "title", "_target", "_targetId", "recipient_name", "queries", "pattern", "Pattern", "query", "Query", "offset", "limit", "StartLine", "EndLine", "start_line", "end_line", "ByteOffset", "WaitMsBeforeAsync", "routing", "pin", "type", "agentId", "conversationId", "reason", "note", "body", "1", "0"];
+  const argsOf = () => {
+    const a = {};
+    const shape = rng.int(0, 11);
+    if (shape === 0) a.command = rng.next() < 0.7 ? pick(["ls", "cd /Users/al/.stillfail/sessions/a/b/workspace && make", "git status\nexit 1"]) : pick([["bash", "-lc", "echo hi"], ["/bin/zsh", "-lc", "x", "y"], ["python3", "a.py"], [], ["sh", "-c", "x"], [1, "a"]]);
+    if (shape === 1) { a.file_path = pick(PATHS); a.old_string = pick(["a\nb\nc", "x", ""]); a.new_string = pick(["a\nB\nc", "y\nz", ""]); }
+    if (shape === 2) { a.file_path = pick(PATHS); a.edits = [{ old_string: "a", new_string: "b" }, "junk", { Target: "x\ny", Replacement: "x" }].slice(0, rng.int(0, 3)); }
+    if (shape === 3) { a.target_file = pick(PATHS); a.content = pick(["int x;", "", "a\nb"]); }
+    if (shape === 4) { const items = [{ content: "do it", status: "completed" }, { step: "next", status: "in_progress" }, "junk", { content: 3 }]; if (rng.next() < 0.5) a.todos = items.slice(0, rng.int(0, 4)); else a.plan = items; }
+    if (shape === 5) { a.prompt = rng.next() < 0.5 ? "p".repeat(rng.int(10, 260)) : word(); }
+    if (shape === 6) { a.text = word(); }
+    if (shape === 7) { a.file_path = pick(PATHS); for (const k of ["offset", "limit", "StartLine", "EndLine", "start_line", "end_line"]) if (rng.next() < 0.3) a[k] = rng.int(0, 90); }
+    if (shape === 8) { a.queries = rng.next() < 0.8 ? [word(), word()] : [word(), 3]; }
+    if (shape === 9) { a[pick(["pattern", "Pattern", "query", "Query", "url"])] = word(); }
+    for (let k = rng.int(0, shape >= 10 ? 7 : 3); k > 0; k--) a[pick(KEYS)] = valueOf();
+    return a;
+  };
+  const callText = (a) => {
+    const r = rng.next();
+    const s = JSON.stringify(a, null, rng.next() < 0.5 ? 2 : undefined);
+    // (cut at a character: a lone surrogate's half is no text the Pion core is given)
+    if (r < 0.06) return Array.from(s).slice(0, Math.max(1, Math.floor(s.length * rng.next()))).join("") + `\n… (${rng.int(1, 999)} more characters)`;
+    if (r < 0.1) return pick(["", "  ", "*** Begin Patch\n*** Update File: a.ts\n@@ x\n-old\n+new\n same\n*** End Patch\n", "console.log(1)", "not json {", "[1, 2, {\"a\": 1}]", "{\"a\": 1, \"a\": 2, \"10\": 3, \"2\": 4}"]);
+    return s;
+  };
+  const RESULTS = [
+    "", "  \n", "ok", "Created At: 2026-01-01T00:00:00Z\nCompleted At: 2026-01-01T00:00:01Z\nCommand exited with code 0.\n\nCommand output:\nhello\n",
+    "The tool's output was truncated and more\n\nHere is a preview of it\nCreated At: x\r\nCompleted At: y\r\nCommand exited with code -2\n",
+    "Chunk ID: 1\nWall time: 1.2s\nProcess exited with code 1\nOriginal token count: 9\nOutput:\nboom\r\nline\rprogress 100%\n",
+    "Wall time: \nOutput:\nx", "Output:\nfoo", "out\nmore\n[exit code: 2]\n", "[exit code: 0]",
+    "     1→line one\n     2→line two\nnote to the model", "  12\tfoo\n  13\tbar", "1: a\n2: b\nrest",
+    "Created At: a\nCompleted At: b\nShowing lines 1-2 of 9\n1: x\n2: y\n", "Created At: a\nCompleted At: b\nPartial read here\nShowing lines 3-4 of 9\n3: z\n",
+    "Made 2 replacements in a.ts starting at line 3 (+1/-1 lines).", "Made 1 replacement in a.ts\nMade 3 replacements in b.ts", "The file /a/b.ts has been updated.", "The file是has been updated", "File written successfully", "file EDITED successfully.",
+    "<path>/a/b.ts</path>\n<type>file</type>\n<content>\n1: x\n2: y\n</content>\n", "<path>p</path>\n<type>t</type>\n<content>\nraw words", "[{\"type\":\"tool_reference\",\"tool_name\":\"x\"}]",
+    "[{\"type\":\"text\",\"text\":\"Hi **there**\"},{\"type\":\"text\",\"text\":\"agentId: abc123 (x)\"}]", "Async agent launched successfully. id 9", "Message sent", "Sent messages!", "Done\n\nagentId: a-b_c (note)\n", "body <usage>x\ny</usage>  ",
+    "{\"a\": 1, \"to\": \"c-0123abcd99\", \"nested\": {\"x\": [1, 2.5]}}", "[1, \"two\", null]", "{}", "Results\nLinks: [{\"title\":\"A\",\"url\":\"https://a\"},{\"title\":3,\"url\":\"x\"}] more", "Links: [ {broken} ]", "Shell cwd was reset to /x\n", "a\r\nb\rc\n\nShell cwd was reset to /Users/x  ", "# Title\n*x*", "plain words",
+  ];
+  // who a dispatch goes to, read of its summary where only an opaque id was given (`inferRecipientFromSummary`)
+  for (const summary of WORDS) {
+    for (const lang of ["zh", "en"]) {
+      setCurrent(lang);
+      for (const [name, a] of [["Agent", { to: "agent_0123456789ab", summary, prompt: "go" }], ["session_send", { chat: "c-0123abcd99", description: summary, message: "hi" }]]) {
+        const call = JSON.stringify(a);
+        assertExact(step.toolCall(name, call, false, t), await rpc.call("steps.toolCall", { name, call, said: false, lang }), `recipient ${JSON.stringify(summary)}`);
+        n.calls++;
+      }
+    }
+  }
+  for (let i = 0; i < per; i++) {
+    const lang = pick(LANGS);
+    setCurrent(lang);
+    const name = pick(NAMES);
+    const call = callText(argsOf());
+    const said = rng.next() < 0.4;
+    let ts;
+    try { ts = { ok: step.toolCall(name, call, said, t) }; } catch (e) { ts = { err: true }; }
+    let pi;
+    try { pi = { ok: await rpc.call("steps.toolCall", { name, call, said, lang }) }; } catch (e) { pi = { err: true }; }
+    assertExact(ts, pi, `toolCall ${lang} ${name} ${said} ${JSON.stringify(call)}`);
+    for (const p of ts.ok ?? []) n.kinds[p.kind] = (n.kinds[p.kind] ?? 0) + 1;
+    n.calls++;
+    const result = rng.next() < 0.7 ? pick(RESULTS) : rng.next() < 0.5 ? JSON.stringify(argsOf()) : word();
+    const failed = rng.next() < 0.25;
+    const tr = step.toolResult(name, call, result, failed, t);
+    assertExact(tr, await rpc.call("steps.toolResult", { name, call, result, failed, lang }), `toolResult ${lang} ${name} ${failed} ${JSON.stringify(call)} ${JSON.stringify(result)}`);
+    for (const p of tr) n.kinds["r:" + p.kind] = (n.kinds["r:" + p.kind] ?? 0) + 1;
+    n.results++;
+  }
+  for (const title of ["", "  ", "Fix [it]\nnow", "x".repeat(200), "😀".repeat(130), "标题"]) {
+    for (const link of ["https://app.still.fail/o/w/s/c-1", ""]) {
+      assertExact(copiedRef(title, link).plain, await rpc.call("steps.copiedRef", { title, link }), `copiedRef ${JSON.stringify(title)}`);
+      n.refs++;
+    }
+  }
+
+  // ── redact ──
+  const { redact } = await import("../../../client/core-ts/src/redact.ts");
+  const publish = await import("../../../client/core-ts/src/views/publish.ts");
+  const SECRETS = ["sk-ant-" + "a".repeat(20), "sk-proj-" + "B1".repeat(12), "ghp_" + "x".repeat(32), "github_pat_" + "a_1".repeat(15), "glpat-" + "z".repeat(22), "xoxb-123-456-abcdef", "xapp-" + "1".repeat(22), "AKIA" + "ABCDEFGHIJKLMNOP", "AKIA" + "ABCDEFGHIJKLMNOPQ", "AIza" + "x".repeat(35), "sk_live_" + "a".repeat(20), "npm_" + "a".repeat(36), "hf_" + "a".repeat(31), "hf_" + "a".repeat(31) + "_", "ya29." + "a".repeat(25), "eyJ" + "a".repeat(10) + ".eyJ" + "b".repeat(10) + "." + "c".repeat(10), "https://user:pa55word@host.com/x", "postgres+ssl://u:" + "p😀w" + "@h", "ftp://:abc@x", "1http://u:secret@x", "Bearer " + "A".repeat(20), "Bearer" + "A".repeat(20), "xBearer " + "A".repeat(20), "Bearer\n" + "t.o~k+e/n=".repeat(2), "API_KEY=abcd1234", "token: \"abcdefghijklmnopqr\"", "password = 'hunter22'", "\"api_key\": \"abcdefgh12\"", "'secret'='abcdefgh12'", "{\"token\" : 'abcdefghijklmnopqr'}", "tokens: 12000", "my.client-secret:  'zzzzzzzzzzzzzzzzzz'", "Authorization: Basic Zm9vOmJhcg==xyz", "x-api-key=" + "y".repeat(8), "notapikey=abcdefgh12", "secret=[hidden]", "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----\nopen ended", "中sk-ant-" + "q".repeat(17), "_sk-ant-" + "q".repeat(17), "pwd:" + "中文密码abc12345", "https://u:abc@h", "https://u:ab@h", "https://u:abcd @h"];
+  const FILL = [" ", "\n", "x", "中", "😀", ", ", "=", ":", "'", "\"", "(", ")", "]", "}", ";", "\t"];
+  for (let i = 0; i < per; i++) {
+    let text = "";
+    for (let k = rng.int(0, 6); k > 0; k--) text += rng.next() < 0.6 ? pick(SECRETS) : pick(FILL) + pick(WORDS);
+    const mark = pick(["[已隐藏]", "[hidden]", "[非表示]"]);
+    assertExact(redact(text, mark), await rpc.call("publish.redact", { text, mark }), `redact ${JSON.stringify(text)}`);
+    n.redacts = (n.redacts ?? 0) + 1;
+  }
+  // (long runs of white space and of a key's name before a separator: read once each, ms-fast as the TypeScript core is)
+  for (const text of [" ".repeat(50_000), "a".repeat(5_000) + ":" + " ".repeat(5_000), "Bearer" + " ".repeat(50_000), "Bearer ".repeat(10_000), "token".repeat(5_000) + "=" + "'".repeat(3) + "x".repeat(20_000), ":".repeat(20_000) + "=".repeat(20_000), "api_key: ".repeat(8_000) + "abcdefgh1"]) {
+    const began = performance.now();
+    const pi = await rpc.call("publish.redact", { text, mark: "[hidden]" });
+    const took = performance.now() - began;
+    assertExact(redact(text, "[hidden]"), pi, `redact long ${JSON.stringify(text.slice(0, 40))}… (${text.length})`);
+    assert.ok(took < 2_000, `redact long ${JSON.stringify(text.slice(0, 40))}… took ${took.toFixed(0)} ms`);
+    n.redacts = (n.redacts ?? 0) + 1;
+  }
+
+  // ── heldPreview, turnOf / turnShown, previewShown ──
+  const entryOf = (k) => {
+    const kind = rng.next() < 0.75 ? "message" : pick(["edit", "card_answer", "delete", "tool_call"]);
+    const e = { n: k, kind, at: 1795442000000 + k * 1000 };
+    const authorKind = pick(["person", "agent", "agent", "station"]);
+    if (kind === "message") {
+      Object.assign(e, { authorKind, author: authorKind === "person" ? pick(["al@x.com", "Al", "bo@x.com"]) : pick(["Claude", "codex"]), text: rng.next() < 0.4 ? pick(SECRETS) + " " + word() : word() + " see [x](a.png)" });
+      if (rng.next() < 0.5) e.authorName = pick(["Al", "Bo", ""]);
+      if (authorKind === "agent") { e.authorModel = pick(["claude-opus-5", "gpt-6", "", "deepseek-v4"]); e.authorRuntime = pick(["claude", "codex"]); }
+      if (rng.next() < 0.3) e.attachments = [{ name: "a.png", path: "/f/a.png", size: rng.int(0, 5e6), width: 10, height: 20, owner: "x" }, { name: "b.txt", size: 3, thumbhash: "zz" }, "junk"].slice(0, rng.int(0, 3));
+      if (rng.next() < 0.2) e.quotes = [{ text: pick(SECRETS) }];
+      if (rng.next() < 0.2) e.card = { kind: "options", text: pick(SECRETS), options: [{ label: "ok" }] };
+    } else {
+      e.target = rng.int(Math.max(1, k - 4), k);
+      if (rng.next() < 0.6) e.text = rng.next() < 0.5 ? pick(SECRETS) : word();
+      if (rng.next() < 0.3) e.card = { text: pick(SECRETS) };
+    }
+    return e;
+  };
+  for (let i = 0; i < Math.max(60, per / 5); i++) {
+    const lang = pick(LANGS);
+    setCurrent(lang);
+    const held = [];
+    for (let k = 1, m = rng.int(0, 14); k <= m; k++) held.push(entryOf(k));
+    // (one held twice under its number, said otherwise the second time: the order they were given kept)
+    if (held.length && rng.next() < 0.3) { const d = pick(held); held.push({ ...d, text: rng.next() < 0.5 ? pick(SECRETS) : word() }); }
+    for (let k = held.length - 1; k > 0; k--) { const j = rng.int(0, k); [held[k], held[j]] = [held[j], held[k]]; }
+    // (an edit or a card saying again the words of the message it is of: its words counted as they were)
+    for (const e of held) {
+      const of = held.find((m) => m.kind === "message" && m.n === e.target);
+      if (e.kind !== "message" && of !== undefined && rng.next() < 0.5) e.text = of.text;
+    }
+    if (rng.next() < 0.1) held.push("junk", null);
+    const thread = rng.next() < 0.5 ? { title: rng.next() < 0.5 ? "Fix " + pick(SECRETS) : "" , surface: pick(["chat", "slack"]) } : {};
+    const inner = { data: {
+      logSpan: () => held.length ? { min: 1, max: 99 } : null,
+      logRange: () => new Map(held.map((e, k) => [k, e])),
+      listedThread: () => thread,
+    } };
+    const mark = t("station.publish.hidden");
+    const answer = publish.heldPreview(inner, "ws1/st1", 7);
+    assertExact(answer, await rpc.call("publish.held", { held, thread, lang, mark }), `heldPreview ${lang} ${JSON.stringify(held)}`);
+    const turnN = rng.next() < 0.8 && answer.entries.length ? pick(answer.entries).n : rng.int(0, 30);
+    const shown = publish.turnShown(answer, turnN);
+    const pi = await rpc.call("publish.turn", { entries: answer.entries, answer, n: turnN });
+    assertExact(publish.turnOf(answer.entries, turnN), pi.turn, `turnOf ${turnN}`);
+    assertExact(shown, pi.shown, `turnShown ${turnN}`);
+    const members = [{ email: "AL@x.com", picture: "https://p/al.png" }, { email: "bo@x.com", picture: "" }, { name: "none" }];
+    const now = 1795442000000 + rng.int(0, 90) * 60_000;
+    const offsetMin = pick([0, 480, -300]);
+    // (a station's answer naming a number's hidden words twice, and two files by one key)
+    const twice = structuredClone(answer);
+    const hid = twice.views?.hidden ?? twice.redacted;
+    if (Array.isArray(hid) && hid.length) hid.push({ ...hid[0], count: 2 });
+    if (twice.files?.length) twice.files.push({ ...twice.files[0], name: "again.png", size: 7 });
+    for (const a of [answer, shown, twice]) {
+      const ts = publish.previewShown(a, { now, offsetMin }, members);
+      for (const m of ts.messages) delete m.md;
+      const pim = await rpc.call("publish.shown", { answer: a, members, now, offsetMin, lang });
+      for (const m of pim.messages) delete m.md;
+      assertExact(ts, pim, `previewShown ${lang} ${JSON.stringify(a)}`);
+      n.previews = (n.previews ?? 0) + 1;
+      n.hidden = (n.hidden ?? 0) + ts.hidden;
+    }
+  }
+  counts.suite23 = n;
+});

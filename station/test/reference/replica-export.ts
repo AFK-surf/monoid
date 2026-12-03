@@ -369,6 +369,8 @@ export class Exporter {
   #known = false;
   /// Whether a transcript scan was deferred or truncated by budget and must continue in the next pass.
   #transcriptsPending = false;
+  /// No place wants the transcripts (`Told.noTranscripts`, the last word said): none packed, what was packed let go of.
+  #noTranscripts = false;
   readonly #tfCache = new Map<string, Record<string, number>>();
   /// Where a transcript sweep cut short by the pass budget goes on, by workspace: the first path it did not get to.
   readonly #transcriptCursor = new Map<string, string>();
@@ -534,6 +536,7 @@ export class Exporter {
     // A pass that fails leaves what it was to do as it found it: it may have said the transcripts were done.
     const known = this.#known;
     const pending = this.#transcriptsPending;
+    const noTranscripts = this.#noTranscripts;
     const prevSeenHead = new Map(this.#seenHead);
     this.#state.exec("BEGIN IMMEDIATE");
     try {
@@ -550,6 +553,7 @@ export class Exporter {
       this.#seenHead = prevSeenHead;
       this.#known = known;
       this.#transcriptsPending = pending;
+      this.#noTranscripts = noTranscripts;
       throw e;
     }
   }
@@ -767,6 +771,12 @@ export class Exporter {
     };
     let more = false;
     const wantTranscripts = told.transcripts === true;
+    if (typeof told.noTranscripts === "boolean" && told.noTranscripts !== this.#noTranscripts) {
+      // (a sweep of their own: every transcript packed again, or every one let go of)
+      this.#noTranscripts = told.noTranscripts;
+      this.#forgetSweep();
+      this.#transcriptsPending = true;
+    }
     const scanTranscripts = !this.#known || wantTranscripts || this.#transcriptsPending;
     const sessRows: Row[] = [];
     const runRows = new Map<string, Row[]>();
@@ -927,8 +937,11 @@ export class Exporter {
         // The sessions the transcripts are found by, read only once the logs are caught up and outside the pass's row
         // budget: read before, on a station with more sessions than PASS_ROWS, they used up every pass's budget ahead
         // of the logs, so `more` never came false and nothing after them (logs, transcripts) was exported again.
-        if (!loadedTranscriptSessions) this.#transcriptSessions(sessRows, runRows);
-        const transcriptsMore = this.#exportTranscripts(outs, sessRows, runRows, wsOfSession, say);
+        if (!loadedTranscriptSessions && !this.#noTranscripts) this.#transcriptSessions(sessRows, runRows);
+        // (none wanted: a sweep that finds nothing, so every one packed is let go of, as many a pass as ever)
+        const transcriptsMore = this.#noTranscripts
+          ? this.#exportTranscripts(outs, [], new Map(), wsOfSession, say)
+          : this.#exportTranscripts(outs, sessRows, runRows, wsOfSession, say);
         if (transcriptsMore) {
           this.#transcriptsPending = true;
           more = true;

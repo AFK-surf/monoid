@@ -143,7 +143,9 @@ fn vault_trust_refusal(e : protocol::CoreError) -> Bool {
 
 /// Why none of the stations took it (`#publishJoin`'s and `#publishAsk`'s refusal): stale, from before, refused by
 /// the lock, forbidden, else none reached (`unsent`, said by `none_key`).
-fn ClientCore::vault_none_took(self : ClientCore, errs : Array[(Int, protocol::CoreError)], old_key : String, refused_key : String, none_key : String, join : Bool) -> protocol::CoreError {
+/// `ask` (a key ask's, `#publishAsk`): whether it names one approver, so that a station from before refuses its shape
+/// (`400 vault_invalid` naming the shape without `to`), its target refused and a different ask kept said as such.
+fn ClientCore::vault_none_took(self : ClientCore, errs : Array[(Int, protocol::CoreError)], old_key : String, refused_key : String, none_key : String, join : Bool, ask : Option[Bool] = None) -> protocol::CoreError {
   for e in errs {
     if e.1.code == "auth_stale" {
       return e.1
@@ -160,7 +162,10 @@ fn ClientCore::vault_none_took(self : ClientCore, errs : Array[(Int, protocol::C
     }
     true
   }
-  if all(fn(e : (Int, protocol::CoreError)) -> Bool { e.0 == 404 && e.1.code != "vault_unknown" }) {
+  let old_shape = fn(e : (Int, protocol::CoreError)) -> Bool {
+    ask == Some(true) && e.0 == 400 && e.1.code == "vault_invalid" && e.1.message.contains("{v: 1, ws, vault, device, box, at, sig}")
+  }
+  if all(fn(e : (Int, protocol::CoreError)) -> Bool { (e.0 == 404 && e.1.code != "vault_unknown") || old_shape(e) }) {
     return vault_err("vault_station_old", i18n::tr(self.lang, old_key, []))
   }
   if join && all(fn(e : (Int, protocol::CoreError)) -> Bool { e.1.code == "vault_box_missing" }) {
@@ -175,8 +180,18 @@ fn ClientCore::vault_none_took(self : ClientCore, errs : Array[(Int, protocol::C
     }
   }
   for e in errs {
+    if ask.is_some() && e.1.code == "vault_ask_target_invalid" {
+      return vault_err("vault_ask_target_invalid", i18n::tr(self.lang, "core-misc.vault.askTargetInvalid", []))
+    }
+  }
+  for e in errs {
     if e.0 == 403 {
       return e.1
+    }
+  }
+  for e in errs {
+    if ask.is_some() && e.1.code == "vault_ask_unconfirmed" {
+      return vault_err("vault_ask_unconfirmed", i18n::tr(self.lang, "core-misc.vault.askUnconfirmed", []))
     }
   }
   vault_err("vault_ask_unsent", i18n::tr(self.lang, none_key, []))

@@ -1,0 +1,183 @@
+// The station's accounts as everything that checks or picks one for a connect sees them (Node `hub.config()`'s
+// `profiles` with `accounts.modelEfforts`): config.json's and the control plane's (`managedProfiles`, merged by the
+// caller), with what the station's own checks found (`profile_status.check_json`): the models each runs and its tier
+// allows, and the effort levels each model offers. `PUT /connects/:id` and CMFT dispatch both go by it, so what one
+// lets a connect be bound to is what the other runs it on.
+
+import "base_codec"
+import "station_common"
+import "station_drivers"
+import "station_sessions"
+
+pub struct LiveAccounts {
+  pub profiles : Array[station_drivers::Profile]
+  /// Each account's models as its check listed them (`parse_profiles_from_config`'s `discovered_models`).
+  pub models : Map[String, Array[String]]
+  /// Each account's models its tier allows (`allowed_models`).
+  pub allowed : Map[String, Array[String]]
+  /// Each account's check (`check_json`), for its `modelEfforts`.
+  pub checks : Map[String, base_codec::Json]
+  /// Each account's name as config.json names it (`config.ts` `name ?? id`), where it names one.
+  pub names : Map[String, String]
+}
+
+/// The accounts of `cfg_raw` (managed ones merged in by the caller) with what `checks` (`check_json` by profile id)
+/// found of them.
+pub fn live_accounts(cfg_raw : base_codec::Json, checks : Map[String, base_codec::Json], data_dir : String, sep : String) -> LiveAccounts {
+  let models = checked_models(checks)
+  let allowed = checked_allowed(checks)
+  let names : Map[String, String] = Map::new()
+  match base_codec::json_get(cfg_raw, "profiles") {
+    Some(base_codec::Json::Arr(ps)) => {
+      for i in 0..<ps.length() {
+        match (station_common::json_str_field(ps[i], "id"), station_common::json_str_field(ps[i], "name")) {
+          (Some(id), Some(n)) if n.trim().length() > 0 => names.set(id.trim(), n.trim())
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  LiveAccounts::{
+    profiles: parse_profiles_from_config(cfg_raw, data_dir, sep, discovered_models=models, allowed_models=allowed),
+    models,
+    allowed,
+    checks,
+    names,
+  }
+}
+
+/// Account `id` as people know it.
+pub fn LiveAccounts::name_of(self : LiveAccounts, id : String) -> String {
+  match self.names.get(id) { Some(n) => n, None => id }
+}
+
+/// Each account's models as its check listed them (Node `config.ts` `hubConfig`'s found models).
+pub fn checked_models(checks : Map[String, base_codec::Json]) -> Map[String, Array[String]] {
+  let out : Map[String, Array[String]] = Map::new()
+  let ids = checks.keys()
+  for i in 0..<ids.length() {
+    let check = match checks.get(ids[i]) { Some(c) => c, None => continue }
+    let listed : Array[String] = []
+    let raw = station_common::json_str_list(check, "models")
+    for j in 0..<raw.length() { if raw[j].trim().length() > 0 { listed.push(raw[j].trim()) } }
+    if listed.length() > 0 { out.set(ids[i], listed) }
+  }
+  out
+}
+
+/// Each account's models its tier allows (`station_sessions::check_allowed_models`, Node `accounts/index.ts`
+/// `allowedModels`), for those whose check listed any.
+pub fn checked_allowed(checks : Map[String, base_codec::Json]) -> Map[String, Array[String]] {
+  let out : Map[String, Array[String]] = Map::new()
+  let ids = checks.keys()
+  for i in 0..<ids.length() {
+    match checks.get(ids[i]) {
+      Some(check) => {
+        let ok = station_sessions::check_allowed_models(check)
+        if ok.length() > 0 { out.set(ids[i], ok) }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+/// Whether account `p` can carry a session of runtime `rt` (as its access makes it run, `profile_runtimes`) on `model`.
+pub fn account_runs(p : station_drivers::Profile, rt : String, model : Option[String]) -> Bool {
+  match station_drivers::runtime_kind_from_str(rt) {
+    Some(rk) => station_drivers::profile_supports_runtime(p, rk) && station_drivers::profile_serves_model(p, model)
+    None => false
+  }
+}
+
+/// Whether any enabled account runs `rt` (none listed: the station's default one, which runs any).
+pub fn accounts_run_runtime(accounts : LiveAccounts, rt : String) -> Bool {
+  if accounts.profiles.length() == 0 { return true }
+  let rk = match station_drivers::runtime_kind_from_str(rt) { Some(k) => k, None => return false }
+  for i in 0..<accounts.profiles.length() {
+    if accounts.profiles[i].enabled && station_drivers::profile_supports_runtime(accounts.profiles[i], rk) { return true }
+  }
+  false
+}
+
+/// The levels runtime `rt` offers with no check of its own said (`pool.ts` `fallbackEfforts`).
+fn fallback_efforts(rt : String) -> Array[String] {
+  match rt {
+    "codex" => ["minimal", "low", "medium", "high", "xhigh"]
+    "dsh" => ["low", "medium", "high", "max"]
+    "grok" => ["low", "medium", "high", "xhigh"]
+    "cursor" | "hermes" | "agy" | "kiro" => []
+    _ => ["low", "medium", "high", "xhigh", "max"]
+  }
+}
+
+/// The levels `model` offers on `rt` as an account's check reported them (`pool.ts` `reportedEfforts`), None where it
+/// reported none.
+fn reported_efforts(rt : String, model : Option[String], check : Option[base_codec::Json]) -> Option[Array[String]] {
+  let m = match model { Some(m) if m.length() > 0 => m, _ => return None }
+  let by_model = match check {
+    Some(c) => match base_codec::json_get(c, "modelEfforts") {
+      Some(me) => match base_codec::json_get(me, rt) { Some(base_codec::Json::Obj(fs)) => fs, _ => return None }
+      None => return None
+    }
+    None => return None
+  }
+  let base = if rt == "agy" {
+    station_sessions::agy_base_model(m).0
+  } else if rt == "devin" {
+    match station_sessions::split_devin_fusion(m) { Some((lead, _)) => lead, None => m }
+  } else {
+    m
+  }
+  let levels = fn(v : base_codec::Json) -> Array[String] {
+    match v {
+      base_codec::Json::Arr(xs) => {
+        let out : Array[String] = []
+        for i in 0..<xs.length() { match xs[i] { base_codec::Json::Str(s) => out.push(s), _ => () } }
+        out
+      }
+      _ => []
+    }
+  }
+  for k in [m, base] {
+    for i in 0..<by_model.length() {
+      if by_model[i].0 == k { return Some(levels(by_model[i].1)) }
+    }
+  }
+  for i in 0..<by_model.length() {
+    let id = by_model[i].0
+    if station_sessions::same_model(id, m) || (base != m && station_sessions::same_model(id, base)) { return Some(levels(by_model[i].1)) }
+  }
+  None
+}
+
+/// The effort levels `model` on `rt` takes on the accounts it would run on (enabled, running both, among `kept` where
+/// it names any) (`accounts.ts` `modelEfforts`): what every one reporting levels offers, else what every one offers
+/// by its runtime's usual ones.
+pub fn model_efforts(accounts : LiveAccounts, rt : String, model : Option[String], kept : Array[String]) -> Array[String] {
+  let said : Array[Array[String]] = []
+  let usual : Array[Array[String]] = []
+  for i in 0..<accounts.profiles.length() {
+    let p = accounts.profiles[i]
+    if !p.enabled || !account_runs(p, rt, model) || (kept.length() > 0 && !station_common::str_array_contains(kept, p.id)) { continue }
+    let m = match model { Some(m) => Some(m), None => p.model }
+    match reported_efforts(rt, m, accounts.checks.get(p.id)) {
+      Some(levels) => {
+        said.push(levels)
+        usual.push(levels)
+      }
+      None => usual.push(fallback_efforts(rt))
+    }
+  }
+  let each = if said.length() > 0 { said } else { usual }
+  if each.length() == 0 { return fallback_efforts(rt) }
+  let out : Array[String] = []
+  for i in 0..<each[0].length() {
+    let level = each[0][i]
+    let mut everywhere = true
+    for j in 1..<each.length() { if !station_common::str_array_contains(each[j], level) { everywhere = false } }
+    if everywhere { out.push(level) }
+  }
+  out
+}

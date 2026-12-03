@@ -9,6 +9,7 @@ import "form"
 import "http1"
 import "jscase"
 import "station_api"
+import "station_common"
 import "station_http"
 import "station_jobs"
 import "station_ops"
@@ -1592,4 +1593,35 @@ fn is_builtin_skill(name : String) -> Bool {
     }
   }
   false
+}
+
+test "session_send and session_history read the names agents often give their arguments" {
+  let send = aliased_tool_args("session_send", base_codec::json_obj([("chat", base_codec::json_str("s:1")), ("message", base_codec::json_str("hi"))]))
+  wc_assert(station_common::json_str_field(send, "to") == Some("s:1"), "chat is to")
+  wc_assert(station_common::json_str_field(send, "text") == Some("hi"), "message is text")
+  let given = aliased_tool_args("session_send", base_codec::json_obj([("to", base_codec::json_str("s:2")), ("chat", base_codec::json_str("s:1")), ("text", base_codec::json_str("a"))]))
+  wc_assert(station_common::json_str_field(given, "to") == Some("s:2"), "a given to stands")
+  let history = aliased_tool_args("session_history", base_codec::json_obj([("session", base_codec::json_str("s:3"))]))
+  wc_assert(station_common::json_str_field(history, "chat") == Some("s:3"), "session is chat")
+  let other = aliased_tool_args("chat_post", base_codec::json_obj([("message", base_codec::json_str("x"))]))
+  wc_assert(station_common::json_str_field(other, "text").is_none(), "other tools are left as given")
+}
+
+test "a wait's seconds are held to 10..3600 however large, and are needed unless it waits on a watch" {
+  let waits = [(base_codec::json_num(1000000001.0), 3600), (base_codec::json_num(1.0e300), 3600), (base_codec::json_str("1000000001"), 3600), (base_codec::json_num(5.0), 10), (base_codec::json_num(600.0), 600)]
+  for i in 0..<waits.length() {
+    let (given, want) = waits[i]
+    match parse_turn_declared("waiting", base_codec::json_obj([("for", base_codec::json_str("CI")), ("seconds", given)])) {
+      Ok(station_sessions::TurnDeclared::Waiting(_, sc, false)) => wc_assert(sc == want, "seconds " + base_codec::json_stringify(given) + " -> " + sc.to_string())
+      _ => panic("seconds " + base_codec::json_stringify(given) + " is a wait")
+    }
+  }
+  match parse_turn_declared("waiting", base_codec::json_obj([("for", base_codec::json_str("CI"))])) {
+    Err(e) => wc_assert(e.contains("seconds is required"), e)
+    Ok(_) => panic("a wait on no watch needs seconds")
+  }
+  match parse_turn_declared("waiting", base_codec::json_obj([("for", base_codec::json_str("CI")), ("watch", base_codec::json_bool(true))]), has_active_watch=true) {
+    Ok(station_sessions::TurnDeclared::Waiting(_, sc, true)) => wc_assert(sc == 60, "a watch's wait is 60 without seconds")
+    _ => panic("a wait on a watch needs no seconds")
+  }
 }

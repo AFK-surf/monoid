@@ -1273,7 +1273,8 @@ test "W17C-1 R2: workspace profile/CWD isolation, message envelope, Codex/ACP wi
     }
   }
 
-  // P0-1 & P0-2: Profile authorization (`share.borrowed` / `share.workspaces` / `withheld` / `enabled` / `machine` / `access` / `disabledRuntimes`)
+  // P0-1 & P0-2: Profile authorization of a session kept to its account (`profile_pinned`: one left to the station goes
+  // on another instead, `resolve_authorized_profile`'s `elsewhere`) (`share.borrowed` / `share.workspaces` / `withheld` / `enabled` / `machine` / `access` / `disabledRuntimes`)
   let cfg = parse(
     "{\"disabledRuntimes\":[\"grok\"],\"profiles\":[{\"id\":\"p-home\",\"runtime\":\"claude\",\"withheld\":[\"ws-other\"]},{\"id\":\"p-borrowed\",\"runtime\":\"claude\",\"share\":{\"borrowed\":true,\"workspaces\":[\"ws-shared\"]}},{\"id\":\"p-off\",\"runtime\":\"claude\",\"enabled\":false},{\"id\":\"p-machine\",\"runtime\":\"claude\",\"machine\":true},{\"id\":\"p-api\",\"runtime\":\"claude\",\"access\":{\"kind\":\"api-provider\",\"key\":\"sk-test\",\"provider\":\"openrouter\",\"endpoint\":\"https://api.example/v1\",\"protocol\":\"anthropic\"},\"models\":[\"claude-sonnet-4\"],\"maxConcurrentSessions\":4},{\"id\":\"p-grok\",\"runtime\":\"grok\"}]}",
   )
@@ -1282,7 +1283,7 @@ test "W17C-1 R2: workspace profile/CWD isolation, message envelope, Codex/ACP wi
     "home ws allowed",
   )
   assert_true(
-    resolve_authorized_profile(cfg, "p-home", station_drivers::RuntimeKind::Claude, "ws-other", "ws-home", "/data", "/").is_err(),
+    resolve_authorized_profile(cfg, "p-home", station_drivers::RuntimeKind::Claude, "ws-other", "ws-home", "/data", "/", profile_pinned=true).is_err(),
     "withheld ws refused",
   )
   assert_true(
@@ -1290,15 +1291,15 @@ test "W17C-1 R2: workspace profile/CWD isolation, message envelope, Codex/ACP wi
     "share.borrowed profile allowed in share.workspaces",
   )
   assert_true(
-    resolve_authorized_profile(cfg, "p-borrowed", station_drivers::RuntimeKind::Claude, "ws-other", "ws-home", "/data", "/").is_err(),
+    resolve_authorized_profile(cfg, "p-borrowed", station_drivers::RuntimeKind::Claude, "ws-other", "ws-home", "/data", "/", profile_pinned=true).is_err(),
     "share.borrowed profile refused outside share.workspaces",
   )
   assert_true(
-    resolve_authorized_profile(cfg, "p-off", station_drivers::RuntimeKind::Claude, "ws-home", "ws-home", "/data", "/").is_err(),
+    resolve_authorized_profile(cfg, "p-off", station_drivers::RuntimeKind::Claude, "ws-home", "ws-home", "/data", "/", profile_pinned=true).is_err(),
     "disabled profile refused",
   )
   assert_true(
-    resolve_authorized_profile(cfg, "p-home", station_drivers::RuntimeKind::Codex, "ws-home", "ws-home", "/data", "/").is_err(),
+    resolve_authorized_profile(cfg, "p-home", station_drivers::RuntimeKind::Codex, "ws-home", "ws-home", "/data", "/", profile_pinned=true).is_err(),
     "runtime mismatch refused",
   )
   assert_true(
@@ -1327,9 +1328,14 @@ test "W17C-1 R2: workspace profile/CWD isolation, message envelope, Codex/ACP wi
   let ccx = encode_runtime_cancel(station_drivers::RuntimeKind::Codex, "th-42", 6, turn_id=Some("trn-9"))
   assert_true(ccx.contains("\"method\":\"turn/interrupt\"") && ccx.contains("\"turnId\":\"trn-9\""), "codex turn/interrupt with turnId")
   assert_true(
-    resolve_authorized_profile(cfg, "../evil", station_drivers::RuntimeKind::Claude, "ws-home", "ws-home", "/data", "/").is_err(),
+    resolve_authorized_profile(cfg, "../evil", station_drivers::RuntimeKind::Claude, "ws-home", "ws-home", "/data", "/", profile_pinned=true).is_err(),
     "unknown/traversal profile refused when profiles configured",
   )
+  // (left to the station, a session on an unknown one goes on a profile config.json has, never that name)
+  match resolve_authorized_profile(cfg, "../evil", station_drivers::RuntimeKind::Claude, "ws-home", "ws-home", "/data", "/") {
+    Ok(p) => assert_true(p.id != "../evil" && !p.home.contains(".."), "moved onto a known profile")
+    Err(_) => ()
+  }
   assert_str_eq(sanitize_path_segment("../bad/seg"), ".._bad_seg")
   assert_str_eq(sanitize_path_segment(".."), "default")
   assert_true(resolve_safe_session_cwd(Some("/tmp/../etc"), "/data/sessions/a", "/data", "/").is_err(), "traversal cwd rejected")

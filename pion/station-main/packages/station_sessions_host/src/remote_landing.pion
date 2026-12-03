@@ -495,7 +495,7 @@ pub fn validate_bring_back_path_with(
   for i in 0..<parts.length() {
     cur = nodepath::join(sep, [cur, parts[i]])
     if is_symlink(cur) {
-      return Err("file path contains a symbolic link")
+      return Err(station_common::link_in_path(sep, parts, i))
     }
   }
   Ok(cur)

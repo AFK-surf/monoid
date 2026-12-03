@@ -23,7 +23,8 @@ fn is_vault_call_known(name : String) -> Bool {
     "vault.state" | "vault.lock" | "vault.prompts" | "vault.browseCandidates" | "vault.create" | "vault.delete" | "vault.setLasts" |
     "vault.putItem" | "vault.deleteItem" | "vault.open" | "vault.migrate" | "vault.addDevice" | "vault.setMembers" | "vault.addMember" |
     "vault.removeMember" | "vault.requestJoin" | "vault.cancelJoin" | "vault.dismissJoin" | "vault.ask" | "vault.hidePrompt" |
-    "vault.approve" | "vault.deny" | "vault.oauthBegin" | "vault.oauthComplete" => true
+    "vault.approve" | "vault.deny" | "vault.oauthBegin" | "vault.oauthComplete" | "vault.setup" | "vault.revealPendingRecovery" |
+    "vault.confirmRecovery" | "vault.recover" => true
     _ => false
   }
 }
@@ -87,7 +88,8 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
   let waits = call_name != "vault.state" && call_name != "vault.prompts" && call_name != "vault.browseCandidates" && call_name != "vault.lock"
   // (a personal vault made waits too for what is kept beside the person's own lock, a first set-up's record among it,
   // in safe mode as well: `tofu_setup_pending` is decided of it read)
-  let unread_kept = call_name == "vault.create" && self.lock_writes.personal_host.is_some() && !self.lock_writes.personal.loaded
+  let unread_kept = (call_name == "vault.create" || call_name == "vault.setup" || call_name == "vault.confirmRecovery" || call_name == "vault.revealPendingRecovery") &&
+  self.lock_writes.personal_host.is_some() && !self.lock_writes.personal.loaded
   if waits && self.can_read_workspace(ws) && (self.vault_lock_unread(ws) || unread_kept) {
     let epoch = self.account_epoch
     // (what it was asked under taken before it waits, its vault's and the workspace's vaults' generations with it: a
@@ -99,12 +101,17 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
       None => None
     }
     let start = self.auth.capture()
-    self.personal_loaded_k(self.personal_fence(), fn() -> Unit {
+    let fence = self.personal_fence()
+    self.personal_loaded_k(fence, fn() -> Unit {
       let now_sub = Some(self.membership.effective_sub())
       let stands = ws_cap.is_valid(self.auth, current_sub=now_sub) &&
       (match v_cap { Some(c) => c.is_valid(self.auth, current_sub=now_sub); None => true })
+      // (what is kept beside the person's own lock not read, a record there that could not be: never taken as none)
+      let unread = if unread_kept { self.personal_unloaded(fence) } else { None }
       let ev = if self.account_epoch != epoch || !self.can_read_workspace(ws) || !stands {
         Some(protocol::CoreEvent::Err(id, self.vault_stale()))
+      } else if unread is Some(_) {
+        Some(protocol::CoreEvent::Err(id, match unread { Some(e) => e; None => self.vault_stale() }))
       } else {
         // (the call run now as it was asked then: what it acts under made of what was taken before the wait)
         self.vault.call_start = Some(start)
@@ -300,7 +307,12 @@ fn ClientCore::vault_run_more(
         Some(base_codec::Json::Str(v)) => if v.length() == 0 { return Some(protocol::CoreEvent::Err(id, vault_err("invalid_params", "vault"))) }
         Some(_) => return Some(protocol::CoreEvent::Err(id, vault_err("invalid_params", "vault")))
       }
-      self.vault_ask_k(ws, vp_str(params, "vault"), later)
+      match base_codec::json_get(params, "to") {
+        None => ()
+        Some(base_codec::Json::Str(t)) => if !vault_core::ask_to_ok(Some(t)) { return Some(protocol::CoreEvent::Err(id, vault_err("invalid_params", "to"))) }
+        Some(_) => return Some(protocol::CoreEvent::Err(id, vault_err("invalid_params", "to")))
+      }
+      self.vault_ask_k(ws, vp_str(params, "vault"), vp_str(params, "to"), later)
     }
     "vault.hidePrompt" => {
       let at = match base_codec::json_get(params, "at") {
@@ -332,6 +344,11 @@ fn ClientCore::vault_run_more(
     "vault.deny" => self.vault_deny_k(ws, vp_text(params, "request"), later)
     "vault.oauthBegin" => self.vault_oauth_begin_k(ws, vp_text(params, "vault"), vp_text(params, "provider"), vp_text(params, "back"), vp_text(params, "request"), later)
     "vault.oauthComplete" => self.vault_oauth_complete_k(ws, vp_text(params, "query"), later)
+    // (Core Wave 6D-1: set-up and recovery, `cc_vault_setup.pion`, `cc_vault_recover.pion`)
+    "vault.setup" => self.vault_setup_k(ws, params, later)
+    "vault.revealPendingRecovery" => self.vault_reveal_k(ws, later)
+    "vault.confirmRecovery" => self.vault_confirm_k(ws, vp_str(params, "recoveryId"), later)
+    "vault.recover" => self.vault_recover_k(ws, vp_text(params, "words"), later)
     // (not taken up by this core yet: refused as a call it does not know, never answered as if done)
     _ => return Some(protocol::CoreEvent::Err(id, vault_err("unknown_call", call_name)))
   }
@@ -473,6 +490,8 @@ fn ClientCore::vault_create_k(
   is_ws : Bool,
   members : Option[Array[String]],
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  recovery_over : Option[String] = None,
+  on_prepared : Option[(base_codec::Json, (Result[Unit, protocol::CoreError]) -> Unit) -> Unit] = None,
 ) -> Unit {
   let name = vault_core::js_trim(name)
   if name.length() == 0 {
@@ -575,7 +594,10 @@ fn ClientCore::vault_create_k(
     to
   }
   let mut recovery : Option[String] = None
-  if !is_ws {
+  if !is_ws && recovery_over.is_some() {
+    // (the recovery key a set-up made or found, `opts.recovery`)
+    recovery = recovery_over
+  } else if !is_ws {
     recovery = vj_field(here_cert, "recovery")
     if recovery.is_none() {
       for c in to_of(member_subs) {
@@ -702,7 +724,7 @@ fn ClientCore::vault_create_k(
         }
         let not_on = fn(e : protocol::CoreError) -> Bool { e.code == "vault_invalid" && e.message.contains("is not in the lock") }
         let member_not_on = vault_err("vault_invalid", i18n::tr(self.lang, "core-misc.vault.memberNotOnStation", []))
-        self.vault_put_vault_k(ws, next, on, cap, true, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        let put = fn() -> Unit { self.vault_put_vault_k(ws, next, on, cap, true, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
           match r {
             Ok(v) => made(next, v)
             Err(e) =>
@@ -760,7 +782,18 @@ fn ClientCore::vault_create_k(
               failed(e)
             }
           }
-        })
+        }) }
+        // (what a set-up keeps of it before it is written, `onPrepared`: nothing written where that fails)
+        match on_prepared {
+          Some(f) =>
+          f(next, fn(p : Result[Unit, protocol::CoreError]) -> Unit {
+            match p {
+              Err(e) => failed(e)
+              Ok(_) => if self.account_epoch != epoch || !self.vault_cap_ok(cap, epoch) { failed(self.vault_stale()) } else { put() }
+            }
+          })
+          None => put()
+        }
       }
     }
   })

@@ -1005,6 +1005,7 @@ fn redact_connect_json(c : base_codec::Json) -> base_codec::Json {
         k == "requireMention" ||
         k == "createdBy" ||
         k == "bind" ||
+        k == "workerBind" ||
         k == "station" ||
         k == "stations" ||
         k == "autoStation" ||
@@ -1215,6 +1216,197 @@ fn str_arr_equal(a : Array[String], b : Array[String]) -> Bool {
   true
 }
 
+/// What a connect's `bind` (or a Comma connect's `workerBind`) becomes (`connects.ts` `bindOf`).
+struct ConnectBindNext {
+  runtime : String
+  model : Option[String]
+  effort : Option[String]
+  profiles : Option[Array[String]]
+}
+
+/// A connect's `bind` (or `workerBind`) from what was given (`bind_in`) and what it had (`old_bind`; none: `was`, the
+/// runtime it is taken to have run on): a field not given kept as it was, unless its runtime moved (what went with the
+/// old runtime is not kept on another).
+fn connect_bind_next(
+  bind_in : Option[base_codec::Json],
+  old_bind : Option[base_codec::Json],
+  was : Option[String],
+  accounts : LiveAccounts,
+  lang : station_ops::Lang,
+) -> Result[ConnectBindNext, station_api::ApiError] {
+  let old_rt_opt = match old_bind {
+    Some(ob) => station_common::json_str_field(ob, "runtime")
+    None => was
+  }
+  let rt_str = match bind_in {
+    Some(b) => match base_codec::json_get(b, "runtime") {
+      Some(base_codec::Json::Str(rs)) => match station_drivers::runtime_kind_from_str(rs) {
+        Some(rk) => station_drivers::runtime_kind_to_str(rk)
+        None => return Err(api_bad("unknown runtime " + rs))
+      }
+      Some(_) => return Err(api_bad("unknown runtime"))
+      None => match old_rt_opt {
+        Some(r) => r
+        None => return Err(api_bad("runtime is required"))
+      }
+    }
+    None => match old_rt_opt {
+      Some(r) => r
+      None => return Err(api_bad("runtime is required"))
+    }
+  }
+  let moved = match old_rt_opt { Some(was_rt) => rt_str != was_rt, None => false }
+  let keep_bind_str = fn(key : String) -> Option[String] {
+    match bind_in {
+      Some(b) => match base_codec::json_get(b, key) {
+        Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { Some(s.trim()) } else { None }
+        Some(base_codec::Json::Null) => None
+        _ => if !moved {
+          match old_bind {
+            Some(ob) => station_common::json_str_field(ob, key)
+            None => None
+          }
+        } else {
+          None
+        }
+      }
+      None => if !moved {
+        match old_bind { Some(ob) => station_common::json_str_field(ob, key), None => None }
+      } else {
+        None
+      }
+    }
+  }
+  let old_profiles : Option[Array[String]] = match old_bind {
+    Some(ob) => match extract_station_list(base_codec::json_get(ob, "profiles")) {
+      Some(xs) => Some(xs)
+      None => match station_common::json_str_field(ob, "profile") {
+        Some(p) if p.length() > 0 => Some([p])
+        _ => None
+      }
+    }
+    None => None
+  }
+  let next_profiles : Option[Array[String]] = match bind_in {
+    Some(b) => match base_codec::json_get(b, "profiles") {
+      Some(base_codec::Json::Null) => None
+      Some(base_codec::Json::Arr(xs)) => {
+        let out : Array[String] = []
+        for pi in 0..<xs.length() {
+          match xs[pi] {
+            base_codec::Json::Str(s) => if s.trim().length() > 0 { out.push(s.trim()) }
+            _ => return Err(api_bad("profiles must be a list of profile ids or null"))
+          }
+        }
+        if out.length() > 0 { Some(out) } else { None }
+      }
+      Some(_) => return Err(api_bad("profiles must be a list of profile ids or null"))
+      None => match base_codec::json_get(b, "profile") {
+        Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { Some([s.trim()]) } else { None }
+        Some(base_codec::Json::Null) => None
+        _ => if !moved { old_profiles } else { None }
+      }
+    }
+    None => if !moved { old_profiles } else { None }
+  }
+  let model = keep_bind_str("model")
+  let effort = keep_bind_str("effort")
+  // Only a bind this edit gives is checked: one left as it was (a `workerBind: null` beside it, another field of the
+  // connect) stands as the station kept it, even where an account of it since stopped running it.
+  match bind_in {
+    Some(b) => {
+      let given = fn(k : String) -> Bool { base_codec::json_get(b, k).is_some() }
+      connect_bind_check(
+        rt_str, model, effort, next_profiles, moved,
+        moved || given("profiles") || given("profile"),
+        moved || given("model") || given("effort") || given("profile") || given("profiles"),
+        accounts, lang,
+      )?
+    }
+    None => ()
+  }
+  Ok(ConnectBindNext::{ runtime: rt_str, model: model, effort: effort, profiles: next_profiles })
+}
+
+/// A bind's runtime, model, effort and accounts checked against the station's accounts as CMFT dispatch runs on them
+/// (`LiveAccounts`; `connects.ts` `bindOf`): a runtime moved to has an enabled account running it and the model; each
+/// account named is there, runs both, and (named now, `explicit`) is enabled; an effort given with them
+/// (`effort_asked`) is one the model takes on those accounts (`model_efforts`).
+fn connect_bind_check(
+  runtime : String,
+  model : Option[String],
+  effort : Option[String],
+  profiles : Option[Array[String]],
+  moved : Bool,
+  explicit : Bool,
+  effort_asked : Bool,
+  accounts : LiveAccounts,
+  lang : station_ops::Lang,
+) -> Result[Unit, station_api::ApiError] {
+  let rk = match station_drivers::runtime_kind_from_str(runtime) { Some(k) => k, None => return Err(api_bad("unknown runtime " + runtime)) }
+  let title = station_drivers::runtime_label(rk)
+  // (a config.json naming no accounts runs any runtime on the station's default one; an account it names, none)
+  if moved && accounts.profiles.length() > 0 {
+    if !accounts_run_runtime(accounts, runtime) {
+      return Err(api_bad(station_ops::tr(lang, "station.session.noProfileHere", [("runtime", title)])))
+    }
+    let mut serves = false
+    for p in accounts.profiles { if p.enabled && account_runs(p, runtime, model) { serves = true } }
+    if !serves {
+      return Err(api_bad(match model {
+        Some(m) => station_ops::tr(lang, "station.session.noProfileForModel", [("model", m), ("runtime", title)])
+        None => "no profile has any model enabled for " + title
+      }))
+    }
+  }
+  let kept = match profiles { Some(ids) => ids, None => [] }
+  for id in kept {
+    let mut found : Option[station_drivers::Profile] = None
+    for p in accounts.profiles { if p.id == id { found = Some(p) } }
+    match found {
+      Some(p) if station_drivers::profile_supports_runtime(p, rk) => {
+        if !p.enabled && explicit {
+          return Err(api_bad(station_ops::tr(lang, "station.profile.disabled", [("profile", accounts.name_of(p.id))])))
+        }
+        if !account_runs(p, runtime, model) {
+          return Err(api_bad(match model {
+            Some(m) => station_ops::tr(lang, "station.profile.modelOff", [("profile", accounts.name_of(p.id)), ("model", m)])
+            None => "profile \u{201c}" + accounts.name_of(p.id) + "\u{201d} has all models disabled"
+          }))
+        }
+      }
+      _ => return Err(api_bad(station_ops::tr(lang, "station.profile.cannotRun", [("profile", id), ("runtime", runtime)])))
+    }
+  }
+  match effort {
+    Some(e) if effort_asked => {
+      let levels = model_efforts(accounts, runtime, model, kept)
+      if !station_common::str_array_contains(levels, e) {
+        return Err(api_bad(station_ops::tr(lang, "station.profile.efforts", [
+          ("runtime", runtime),
+          ("efforts", levels.join(station_ops::tr(lang, "station.list.separator"))),
+        ])))
+      }
+    }
+    _ => ()
+  }
+  Ok(())
+}
+
+/// A `ConnectBindNext` as config.json keeps it, with the station's own `cwd` (a `bind`'s only).
+fn connect_bind_json(b : ConnectBindNext, cwd : Option[String]) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [("runtime", base_codec::json_str(b.runtime))]
+  jpush_opt_str(fields, "model", b.model)
+  jpush_opt_str(fields, "effort", b.effort)
+  jpush_opt_str(fields, "cwd", cwd)
+  match b.profiles {
+    Some(ps) if ps.length() == 1 => fields.push(("profile", base_codec::json_str(ps[0])))
+    Some(ps) if ps.length() > 1 => fields.push(("profiles", jstr_arr(ps)))
+    _ => ()
+  }
+  base_codec::json_obj(fields)
+}
+
 fn upsert_connect_in_config(
   req : station_api::ApiRequest,
   id : String,
@@ -1224,6 +1416,7 @@ fn upsert_connect_in_config(
   cfg_opt : Option[station_ops::ConfigFile],
   cfg_open_err : Option[station_ops::ConfigError],
   hooks : WholeApiRuntimeHooks,
+  accounts_of~ : Option[(base_codec::Json) -> LiveAccounts] = None,
 ) -> Result[base_codec::Json, station_api::ApiError] {
   let ops_lang = api_lang_to_ops(req.lang)
   let mut saved_redacted = base_codec::json_obj([])
@@ -1259,52 +1452,8 @@ fn upsert_connect_in_config(
       Some(ex) => base_codec::json_get(ex, "bind")
       None => None
     }
-    let old_rt_opt = match old_bind {
-      Some(ob) => station_common::json_str_field(ob, "runtime")
-      None => None
-    }
-    let bind_in = base_codec::json_get(body, "bind")
-    let rt_str = match bind_in {
-      Some(b) => match base_codec::json_get(b, "runtime") {
-        Some(base_codec::Json::Str(rs)) => match station_drivers::runtime_kind_from_str(rs) {
-          Some(rk) => station_drivers::runtime_kind_to_str(rk)
-          None => return Err(api_bad("unknown runtime " + rs))
-        }
-        Some(_) => return Err(api_bad("unknown runtime"))
-        None => match old_rt_opt {
-          Some(r) => r
-          None => return Err(api_bad("runtime is required"))
-        }
-      }
-      None => match old_rt_opt {
-        Some(r) => r
-        None => return Err(api_bad("runtime is required"))
-      }
-    }
-    let moved = match old_rt_opt { Some(was) => rt_str != was, None => false }
-    let keep_bind_str = fn(key : String) -> Option[String] {
-      match bind_in {
-        Some(b) => match base_codec::json_get(b, key) {
-          Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { Some(s.trim()) } else { None }
-          Some(base_codec::Json::Null) => None
-          _ => if !moved {
-            match old_bind {
-              Some(ob) => station_common::json_str_field(ob, key)
-              None => None
-            }
-          } else {
-            None
-          }
-        }
-        None => if !moved {
-          match old_bind { Some(ob) => station_common::json_str_field(ob, key), None => None }
-        } else {
-          None
-        }
-      }
-    }
-    let model_opt = keep_bind_str("model")
-    let effort_opt = keep_bind_str("effort")
+    let accounts = match accounts_of { Some(f) => f(raw), None => live_accounts(raw, Map::new(), "", "/") }
+    let bind_next = connect_bind_next(base_codec::json_get(body, "bind"), old_bind, None, accounts, ops_lang)?
     // Security invariant (`connects.ts:271-276`): NEVER read `bind.cwd` from the HTTP request body;
     // only preserve an existing station-configured `cwd` verbatim from disk `old_bind`.
     let cwd_opt : Option[String] = match old_bind {
@@ -1314,37 +1463,27 @@ fn upsert_connect_in_config(
       }
       None => None
     }
-    let old_profiles : Option[Array[String]] = match old_bind {
-      Some(ob) => match extract_station_list(base_codec::json_get(ob, "profiles")) {
-        Some(xs) => Some(xs)
-        None => match station_common::json_str_field(ob, "profile") {
-          Some(p) if p.length() > 0 => Some([p])
-          _ => None
-        }
+    // A Comma connect's Workers' own run (`connects.ts` `workerBind`): kept unless given (gone once it is no Comma
+    // connect), cleared by null, else made as `bind` is from what they ran on before (none: from `bind`'s runtime).
+    // Never a `cwd`.
+    let old_worker = match existing {
+      Some(ex) => match base_codec::json_get(ex, "workerBind") {
+        Some(base_codec::Json::Obj(fs)) => Some(base_codec::json_obj(fs))
+        _ => None
       }
       None => None
     }
-    let next_profiles : Option[Array[String]] = match bind_in {
-      Some(b) => match base_codec::json_get(b, "profiles") {
-        Some(base_codec::Json::Null) => None
-        Some(base_codec::Json::Arr(xs)) => {
-          let out : Array[String] = []
-          for pi in 0..<xs.length() {
-            match xs[pi] {
-              base_codec::Json::Str(s) => if s.trim().length() > 0 { out.push(s.trim()) }
-              _ => return Err(api_bad("profiles must be a list of profile ids or null"))
-            }
-          }
-          if out.length() > 0 { Some(out) } else { None }
+    let worker_json : Option[base_codec::Json] = match base_codec::json_get(body, "workerBind") {
+      None => if kind == "comma" { old_worker } else { None }
+      Some(base_codec::Json::Null) => None
+      Some(base_codec::Json::Obj(wfs)) => {
+        if kind != "comma" {
+          return Err(api_bad("workerBind is for a Comma connect"))
         }
-        Some(_) => return Err(api_bad("profiles must be a list of profile ids or null"))
-        None => match base_codec::json_get(b, "profile") {
-          Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { Some([s.trim()]) } else { None }
-          Some(base_codec::Json::Null) => None
-          _ => if !moved { old_profiles } else { None }
-        }
+        let was = match old_worker { Some(_) => None, None => Some(bind_next.runtime) }
+        Some(connect_bind_json(connect_bind_next(Some(base_codec::json_obj(wfs)), old_worker, was, accounts, ops_lang)?, None))
       }
-      None => if !moved { old_profiles } else { None }
+      Some(_) => return Err(api_bad("workerBind must be an object or null"))
     }
     let enabled = match station_common::json_bool_field(body, "enabled") {
       Some(b) => b
@@ -1463,23 +1602,18 @@ fn upsert_connect_in_config(
         None => Some(base_codec::json_obj([("id", base_codec::json_str(req.viewer.email)), ("name", base_codec::json_str(req.viewer.name))]))
       }
     }
-    let bind_fields : Array[(String, base_codec::Json)] = [("runtime", base_codec::json_str(rt_str))]
-    jpush_opt_str(bind_fields, "model", model_opt)
-    jpush_opt_str(bind_fields, "effort", effort_opt)
-    jpush_opt_str(bind_fields, "cwd", cwd_opt)
-    match next_profiles {
-      Some(ps) if ps.length() == 1 => bind_fields.push(("profile", base_codec::json_str(ps[0])))
-      Some(ps) if ps.length() > 1 => bind_fields.push(("profiles", jstr_arr(ps)))
-      _ => ()
-    }
     let mut next_entry = base_codec::json_obj([
       ("id", base_codec::json_str(id)),
       ("enabled", base_codec::json_bool(enabled)),
       ("kind", base_codec::json_str(kind)),
       ("mode", base_codec::json_str(mode)),
       ("requireMention", base_codec::json_bool(require_mention)),
-      ("bind", base_codec::json_obj(bind_fields)),
+      ("bind", connect_bind_json(bind_next, cwd_opt)),
     ])
+    match worker_json {
+      Some(w) => next_entry = json_obj_set(next_entry, "workerBind", Some(w))
+      None => ()
+    }
     match created_by_opt {
       Some(cb) => next_entry = json_obj_set(next_entry, "createdBy", Some(cb))
       None => ()
@@ -1526,6 +1660,7 @@ fn upsert_connect_in_config(
           ek == "requireMention" ||
           ek == "createdBy" ||
           ek == "bind" ||
+          ek == "workerBind" ||
           ek == "station" ||
           ek == "stations" ||
           ek == "autoStation" ||
@@ -1591,9 +1726,10 @@ fn dispatch_connects_and_workspaces_op(
   cfg_opt : Option[station_ops::ConfigFile],
   cfg_open_err : Option[station_ops::ConfigError],
   hooks : WholeApiRuntimeHooks,
+  accounts_of~ : Option[(base_codec::Json) -> LiveAccounts] = None,
 ) -> Option[Result[base_codec::Json, station_api::ApiError]] {
   if op == "connects.put" && params.length() >= 1 {
-    return Some(upsert_connect_in_config(req, params[0], body, "slack", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks))
+    return Some(upsert_connect_in_config(req, params[0], body, "slack", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks, accounts_of~))
   }
   if op == "connects.delete" && params.length() >= 1 {
     if !req.viewer.manages_station() {
@@ -1648,7 +1784,7 @@ fn dispatch_connects_and_workspaces_op(
     }
     let id = unique_connect_id(admin_slug(base_name, "slack"), read_config_raw(cfg_opt))
     let body_with_kind = json_obj_set(body, "kind", Some(base_codec::json_str("slack")))
-    return Some(upsert_connect_in_config(req, id, body_with_kind, "slack", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks))
+    return Some(upsert_connect_in_config(req, id, body_with_kind, "slack", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks, accounts_of~))
   }
   if op == "feishu.connects.post" {
     if !req.viewer.manages_station() {
@@ -1669,7 +1805,7 @@ fn dispatch_connects_and_workspaces_op(
     }
     let id = unique_connect_id(admin_slug(base_name, "feishu"), read_config_raw(cfg_opt))
     let body_with_kind = json_obj_set(body, "kind", Some(base_codec::json_str("feishu")))
-    return Some(upsert_connect_in_config(req, id, body_with_kind, "feishu", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks))
+    return Some(upsert_connect_in_config(req, id, body_with_kind, "feishu", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks, accounts_of~))
   }
   if op == "comma.connects.create" {
     return Some(
@@ -1680,6 +1816,7 @@ fn dispatch_connects_and_workspaces_op(
         cfg_opt,
         cfg_open_err,
         hooks,
+        accounts_of~,
       ),
     )
   }
@@ -2916,7 +3053,16 @@ pub fn dispatch_admin_ops(
     Some(r) => return Some(r)
     None => ()
   }
-  match dispatch_connects_and_workspaces_op(op, req, params, body, auth_policy, cfg_opt, cfg_open_err, hooks) {
+  // A connect's bind is checked against the accounts CMFT dispatch runs it on: config.json's with the control plane's
+  // (`managedProfiles`), with what the station's checks found of them (`profile_status`).
+  let checks = match hooks.profile_checks {
+    Some(f) if op == "connects.put" || op == "slack.connects.create" || op == "feishu.connects.post" || op == "comma.connects.create" => f()
+    _ => Map::new()
+  }
+  let accounts_of = fn(raw : base_codec::Json) -> LiveAccounts {
+    live_accounts(agents.managed_profiles.merge_into_config(raw), checks, agents.config.data_dir, agents.managed_profiles.sep)
+  }
+  match dispatch_connects_and_workspaces_op(op, req, params, body, auth_policy, cfg_opt, cfg_open_err, hooks, accounts_of=Some(accounts_of)) {
     Some(r) => return Some(r)
     None => ()
   }

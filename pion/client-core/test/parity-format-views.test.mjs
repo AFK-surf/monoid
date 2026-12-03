@@ -1,6 +1,7 @@
 // Real TS-vs-Pion differential parity test + `TOPIC_SHAPES` wire contract verification for:
 //   - `format_view.pion` (`format_day_label`, `plain_text_preview` via `regex-v0.1.0`,
-//     `maker_of_model`, `present_listed_agent`, `parse_md_ast` via `markdown-v0.2.1`)
+//     `maker_of_model`, `present_listed_agent`, `parse_md_ast` via `markdown-v0.3.0` with its formulas, code spans and
+//     a code block's `ink` as `md_math.pion` / `highlight_view.pion` read them)
 //   - `marks_view.pion` (`project_workspace_marks` via `chat_marked` index + `prefs` + `outbox`)
 //   - `chats_view.pion` & `chat_view.pion` (`project_chats`, `project_chat` with `MdStore` cache hit)
 //
@@ -1051,7 +1052,7 @@ test("TS markdown.ts parse() vs compiled Pion parse_md_ast (16 structural vector
     const cleanAttrs = (a) => {
       const out = {};
       for (const [k, v] of Object.entries(a)) {
-        if (k === "ink" || k === "drawing") continue;
+        if (k === "drawing") continue;
         if (Array.isArray(v) && v.length === 2 && typeof v[0] === "number" && typeof v[1] === "number") {
           out[k] = source.slice(v[0], v[1]);
         } else {

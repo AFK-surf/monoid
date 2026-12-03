@@ -672,3 +672,33 @@ test "profile.check: a person's press says so (`byPerson`), which starts a model
     _ => ch_must(false, "not an operation")
   }
 }
+
+test "pick of a Comma connect's Workers (connect-worker:): saved as their own run, cleared when picked back to the connect's" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let ov = ch_ov1()
+  let with_worker = fn(worker : String) -> String {
+    ov.slice(0, ov.length() - 1) +
+    ",\"connectRuntimeChange\":true,\"connects\":[{\"id\":\"c1\",\"name\":\"c1\",\"kind\":\"comma\",\"mode\":\"multi-session\",\"requireMention\":true,\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"high\",\"profile\":null},\"workerBind\":" +
+    worker +
+    ",\"connection\":{\"state\":\"connected\"},\"slack\":{\"appToken\":\"\",\"botToken\":\"\"},\"sessions\":0}]}"
+  }
+  ch_overview(core, "st1", with_worker("null"))
+  let of_name = "connect-worker:c1"
+  let p = ch_pick(core, 1, ch_st("st1"), of_name)
+  ch_must(ch_text(p, ["value", "model"]) == "claude-opus-5-5" && ch_text(p, ["value", "runtime"]) == "claude", "unset: from bind: " + base_codec::json_stringify(p))
+  // another model: their own run, its runtime named
+  let _ = ch_call(core, 2, "pick.save", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"" + of_name + "\",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\"}")
+  let _ = rt.run_ready()
+  let own = st1.body_of("PUT", "/connects/c1")
+  ch_must(own.contains("\"workerBind\":{") && own.contains("\"model\":\"gpt-6-astra\"") && own.contains("\"runtime\":\"codex\""), "their own: " + own)
+  st1.answer("PUT", "/connects/c1", 200, "{}")
+  let _ = rt.run_ready()
+  ch_overview(core, "st1", with_worker("{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\",\"effort\":null,\"profile\":null}"))
+  // picked back to the connect's own run: they follow it again
+  let _ = ch_call(core, 3, "pick.save", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"" + of_name + "\",\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":\"high\"}")
+  let _ = rt.run_ready()
+  let back = st1.body_of("PUT", "/connects/c1")
+  ch_must(back.contains("\"workerBind\":null"), "followed again: " + back)
+}

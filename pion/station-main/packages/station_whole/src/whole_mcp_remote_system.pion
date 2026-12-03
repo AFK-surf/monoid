@@ -1004,7 +1004,7 @@ pub fn resolve_session_local_file(
   let relative = if nodepath::is_absolute(fs.sep, trimmed) {
     match strip_workspace_prefix(fs.sep, session_ws_root, trimmed) {
       Some(rel) => rel
-      None => return Err("local file must be inside this session workspace")
+      None => return Err(outside_workspace(session_ws_root))
     }
   } else {
     trimmed
@@ -1566,7 +1566,7 @@ pub fn handle_remote_domain_tool(
     }
     let local_rel = match strip_workspace_prefix(port.fs.sep, session_ws_dir, local_resolved) {
       Some(rel) => if rel.length() > 0 { rel } else { return station_tools::error_reply("local file path is required") }
-      None => return station_tools::error_reply("local file must be inside this session workspace")
+      None => return station_tools::error_reply(outside_workspace(session_ws_dir))
     }
     if try_capture_deferred_intent(
       port.defer_capture,
@@ -1988,7 +1988,9 @@ fn handle_station_version_tool(
   port : McpRemoteSystemPort,
   args : base_codec::Json,
 ) -> station_tools::ToolReply {
-  let action = jstr_trim(args, "action")
+  // Left out, it lists: what agents most often meant by calling it bare.
+  let given = jstr_trim(args, "action")
+  let action = if given.length() == 0 { "list" } else { given }
   if action == "list" {
     return mcp_json_reply(build_version_line(port))
   }
@@ -3616,4 +3618,9 @@ pub fn format_remote_task_changed_notice(
     msg = msg + "\n" + notices[i]
   }
   msg
+}
+
+/// remote_source.pion `file_advice`'s refusal of a local file outside the session's workspace, naming the workspace.
+fn outside_workspace(root : String) -> String {
+  "local file must be inside this session workspace (" + root + "): name the file by a path in it, or relative to it"
 }

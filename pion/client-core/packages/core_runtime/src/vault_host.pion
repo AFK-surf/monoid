@@ -40,6 +40,12 @@ fn runtime_vault_host(sess : RuntimeSession) -> sync::VaultHost {
         let _ = drain_and_emit(sess)
       })
     },
+    secure_delete: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      secure_delete_k(key, fn(r : Result[Unit, String]) -> Unit {
+        k(r)
+        let _ = drain_and_emit(sess)
+      })
+    },
     random: fn(n : Int) -> Bytes { sess.sh.random(n) },
     fetch: fn(method : String, url : String, headers : Array[(String, String)], body : Bytes, k : (Result[(Int, Bytes), String]) -> Unit) -> Unit {
       sess.sh.fetch_k(method, url, headers, Some(body), fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {

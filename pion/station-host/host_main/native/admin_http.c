@@ -1,5 +1,6 @@
 // libcurl handles CONNECT authentication, certificate verification and chunked
-// response framing. A CLI request never follows a redirect with its bearer.
+// response framing. The admin CLI and enrollment never follow a redirect; the update
+// command does where station_cli asks, and libcurl sends no Authorization to another host.
 #ifdef __APPLE__
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE
@@ -12,12 +13,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-struct response { char *data; size_t used, capacity; };
+struct response { char *data; size_t used, capacity, most; };
 
 static size_t append(char *p, size_t size, size_t count, void *opaque) {
   struct response *r = opaque;
   size_t n = size * count;
-  if (n > 16 * 1024 * 1024 - r->used) return 0;
+  if (n > r->most - r->used) return 0;
   if (r->used + n > r->capacity) {
     size_t cap = (r->used + n) * 2;
     char *grown = realloc(r->data, cap);
@@ -31,62 +32,108 @@ static size_t append(char *p, size_t size, size_t count, void *opaque) {
   return n;
 }
 
-void *host_cli_http(const char *url, const char *bearer, const char *body, int32_t *len, int32_t *code) {
-  struct response r = {0};
+// The answer's header lines as "name: value\n", only the last response's when a redirect was followed.
+static size_t header_line(char *p, size_t size, size_t count, void *opaque) {
+  struct response *r = opaque;
+  size_t n = size * count;
+  if (n >= 5 && memcmp(p, "HTTP/", 5) == 0) { r->used = 0; return n; }
+  return append(p, size, count, opaque);
+}
+
+// From host_upkeep's download.c: the cloud entry's hedge (CURLOPT_CONNECT_TO "" dials directly) and the CA trusted.
+int upkeep_cloud_perform(CURL *easy, const char *connect_to, int wake, long hedge_ms, long timeout_ms, long *status);
+void upkeep_curl_ca(CURL *c);
+
+// One request; `headers` are "name: value" lines; the body taken whole up to `most` bytes, its header lines into
+// `*head` (`*head_len`). NULL when it failed (`*code` 0) or `code` is NULL and the status is not 2xx.
+static void *request(const char *method, const char *url, const char *headers, const char *body, int64_t body_len,
+                     long timeout_ms, int follow, const char *proxy, const char *ca_pem, const char *connect_to,
+                     size_t most, int32_t *len, int32_t *code, char **head, int32_t *head_len) {
+  struct response r = { .most = most }, h = { .most = 1 << 20 };
   CURL *c = curl_easy_init();
   if (!c) return NULL;
-  struct curl_slist *h = NULL;
-  if (*bearer) {
-    const char *cur = bearer;
-    while (*cur) {
-      const char *nl = strchr(cur, '\n');
-      size_t seglen = nl ? (size_t)(nl - cur) : strlen(cur);
-      if (seglen > 0) {
-        char *line = malloc(seglen + 1);
-        if (!line) goto done;
-        memcpy(line, cur, seglen);
-        line[seglen] = '\0';
-        struct curl_slist *next = curl_slist_append(h, line);
-        free(line);
-        if (!next) goto done;
-        h = next;
-      }
-      if (!nl) break;
-      cur = nl + 1;
+  struct curl_slist *list = NULL;
+  for (const char *cur = headers; cur && *cur;) {
+    const char *nl = strchr(cur, '\n');
+    size_t seglen = nl ? (size_t)(nl - cur) : strlen(cur);
+    if (seglen > 0) {
+      char *line = malloc(seglen + 1);
+      if (!line) goto done;
+      memcpy(line, cur, seglen);
+      line[seglen] = '\0';
+      struct curl_slist *next = curl_slist_append(list, line);
+      free(line);
+      if (!next) goto done;
+      list = next;
     }
+    if (!nl) break;
+    cur = nl + 1;
   }
-  struct curl_slist *headers = curl_slist_append(h, "Content-Type: application/json");
-  if (!headers) goto done;
-  h = headers;
   curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https,http");
   curl_easy_setopt(c, CURLOPT_URL, url);
-  curl_easy_setopt(c, CURLOPT_HTTPHEADER, h);
-  curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, 30000L);
+  curl_easy_setopt(c, CURLOPT_HTTPHEADER, list);
+  curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, timeout_ms);
   curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, append);
   curl_easy_setopt(c, CURLOPT_WRITEDATA, &r);
-  const char *ca = getenv("SSL_CERT_FILE");
-  if (!ca || !*ca) ca = getenv("NODE_EXTRA_CA_CERTS");
-  if (ca && *ca) curl_easy_setopt(c, CURLOPT_CAINFO, ca);
-  if (*body) curl_easy_setopt(c, CURLOPT_POSTFIELDS, body);
-  CURLcode rc = curl_easy_perform(c);
+  curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, header_line);
+  curl_easy_setopt(c, CURLOPT_HEADERDATA, &h);
+  if (follow) {
+    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(c, CURLOPT_MAXREDIRS, 5L);
+    curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https,http");
+  }
+  if (proxy && *proxy) curl_easy_setopt(c, CURLOPT_PROXY, proxy);
+  struct curl_blob ca = { .data = (void *)ca_pem, .len = ca_pem ? strlen(ca_pem) : 0, .flags = CURL_BLOB_COPY };
+  if (ca.len) curl_easy_setopt(c, CURLOPT_CAINFO_BLOB, &ca);
+  else upkeep_curl_ca(c);
+  if (method && strcmp(method, "GET") != 0 && strcmp(method, "POST") != 0) curl_easy_setopt(c, CURLOPT_CUSTOMREQUEST, method);
+  if (body_len > 0 || (method && strcmp(method, "POST") == 0)) {
+    curl_easy_setopt(c, CURLOPT_POSTFIELDS, body);
+    curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)body_len);
+  }
   long status = 0;
-  curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+  int rc = upkeep_cloud_perform(c, connect_to, -1, 1000, timeout_ms, &status);
   if (code) *code = (int32_t)status;
   if (rc != CURLE_OK || (!code && (status < 200 || status >= 300))) {
     free(r.data); r.data = NULL;
   } else {
     if (!r.used && !r.data) r.data = malloc(1);
     *len = (int32_t)r.used;
+    if (head) { *head = h.data; *head_len = (int32_t)h.used; h.data = NULL; }
   }
 done:
-  curl_slist_free_all(h);
+  free(h.data);
+  curl_slist_free_all(list);
   curl_easy_cleanup(c);
   return r.data;
 }
 
+// The admin CLI's and enrollment's requests: JSON, posted where a body is given, 30 s, no redirect, 16 MiB.
+void *host_cli_http(const char *url, const char *bearer, const char *body, int32_t *len, int32_t *code) {
+  size_t n = strlen(bearer);
+  char *headers = malloc(n + sizeof "\nContent-Type: application/json");
+  if (!headers) return NULL;
+  memcpy(headers, bearer, n);
+  strcpy(headers + n, "\nContent-Type: application/json");
+  void *p = request(*body ? "POST" : "GET", url, headers, body, (int64_t)strlen(body), 30000L, 0, NULL, NULL, NULL,
+                    16 * 1024 * 1024, len, code, NULL, NULL);
+  free(headers);
+  return p;
+}
+
 void *host_admin_http(const char *url, const char *bearer, const char *body, int32_t *len) {
   return host_cli_http(url, bearer, body, len, NULL);
+}
+
+// station_cli's requests (the update command): its method, headers, body, timeout, redirects, proxy and CA as it asks;
+// a canonical cloud's through its entry (`connect_to`); a delta's body up to `most` bytes.
+void *host_cli_fetch(const char *method, const char *url, const char *headers, const char *body, int64_t body_len,
+                     int32_t timeout_ms, int32_t follow, const char *proxy, const char *ca_pem, const char *connect_to,
+                     int64_t most, int32_t *len, int32_t *code, char **head, int32_t *head_len) {
+  if (most <= 0 || most > INT32_MAX) return NULL;
+  return request(method, url, headers, body, body_len, timeout_ms, follow, proxy, ca_pem, connect_to, (size_t)most,
+                 len, code, head, head_len);
 }
 
 #include <arpa/inet.h>

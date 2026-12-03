@@ -125,21 +125,26 @@ pub fn save_profile_check_sql(
 }
 
 pub fn load_all_profile_checks_sql(store : WholeStore) -> Map[String, base_codec::Json] {
-  let out : Map[String, base_codec::Json] = Map::new()
   match store.require_open() {
-    Err(_) => out
-    Ok(st) => match st.db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
-      Ok(rows) => {
-        for i in 0..<rows.length() {
-          let pid = match rows[i].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let cstr = match rows[i].get("check_json") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          if pid.length() > 0 && cstr.length() > 0 {
-            match base_codec::json_parse(cstr) { base_codec::JsonParseResult::Ok(j) => out.set(pid, j), _ => () }
-          }
-        }
-        out
-      }
-      Err(_) => out
-    }
+    Err(_) => Map::new()
+    Ok(st) => profile_checks_of_db(st.db)
   }
+}
+
+/// Each profile's check (`profile_status.check_json`), by profile id; none where the table cannot be read.
+pub fn profile_checks_of_db(db : sql_db::Db) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  match db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
+    Ok(rows) => {
+      for i in 0..<rows.length() {
+        let pid = match rows[i].get("profile") { Some(base_codec::Json::Str(s)) => s.trim(), _ => "" }
+        let cstr = match rows[i].get("check_json") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+        if pid.length() > 0 && cstr.length() > 0 {
+          match base_codec::json_parse(cstr) { base_codec::JsonParseResult::Ok(j) => out.set(pid, j), _ => () }
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  out
 }
