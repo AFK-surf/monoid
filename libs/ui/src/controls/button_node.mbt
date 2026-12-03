@@ -259,7 +259,11 @@ fn button_by(
     }
     // (its words changed: its ground from the shape it had, its leading mark and its words from where they were,
     // together: reshape and layout by its words so the icon/spinner/tick never teleports across or detaches from words)
-    let m = @motion.moves_for(v, label, spec=button_reshape)
+    let m = @motion.moves_for(
+      v,
+      fn() { (language(), label()) },
+      spec_of=fn(was, now) { if was.0 != now.0 { @motion.Snap(0.0) } else { button_reshape } },
+    )
     m.reshapes(v)
     let lead = v.box(fn(lv) {
       lv.row(Is(true)).lines_up(Is(Some(Middle))).keeps_held(Is(true)) |> ignore

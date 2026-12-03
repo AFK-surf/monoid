@@ -35,7 +35,18 @@ priv struct Part {
   x : NodeWay
   y : NodeWay
   centered : Bool
+  shape : @signals.Signal[Shape?]
   ride : @signals.Signal[(Shape, Int)?]
+}
+
+///|
+/// Whether two tracked shapes (Part's `shape`) are the same shape or both none.
+fn same_shape(a : Shape?, b : Shape?) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(s), Some(t)) => physical_equal(s, t)
+    _ => false
+  }
 }
 
 ///|
@@ -152,15 +163,17 @@ pub fn Moves::reshapes(
 ///|
 /// Node `v` goes for the cause (an old view's layout with the same `by`): as it changes, from where it was drawn to
 /// where the change lays it out, what it holds with it (View::drawn_off). `centered`: track horizontal center
-/// (`placed_cx - laid_cx`) rather than left edge, so centered content whose own width changes (e.g. a button's label)
-/// stays centered inside its pill on every frame instead of jumping off-center by half its width delta. Nothing cuts
-/// it on its way: drawn whole.
+/// (`placed_cx - laid_cx`) rather than left edge, and while held inside a non-carrying reshaping shape of the same
+/// `Moves` derive the horizontal offset directly from that shape's drawn center (`shown_cx - to_cx`) so centered
+/// content stays centered inside its pill on every frame — including mid-flight reversals. (`centered` does not apply
+/// to newly created parts riding a `carry` shape via `carried_edges`.) Nothing cuts it on its way: drawn whole.
 pub fn Moves::moves_with(self : Moves, v : @view.View, centered? : Bool = false) -> Unit {
   let p : Part = {
     v,
     x: NodeWay::new(0.0),
     y: NodeWay::new(0.0),
     centered,
+    shape: @signals.signal_by(None, same=same_shape),
     ride: @signals.signal_by(None, same=same_ride),
   }
   self.parts.push(p)
@@ -287,7 +300,14 @@ fn Part::off(self : Part) -> (Double, Double) {
     Some((s, e)) => if s.goes() { return carried_on(s.shown(), s.to, e) }
     None => ()
   }
-  (self.x.shown(self.v), self.y.shown(self.v))
+  let sx = match self.shape.get() {
+    Some(s) if self.centered && !s.carrying && s.goes() => {
+      let (gx, _, gw, _) = s.shown()
+      gx + gw / 2.0 - (s.to.0 + s.to.2 / 2.0)
+    }
+    _ => 0.0
+  }
+  (sx + self.x.shown(self.v), self.y.shown(self.v))
 }
 
 ///|
@@ -316,6 +336,32 @@ fn held_in(v : @view.View, of : @view.View) -> Bool {
 /// it holds, if it is in one).
 fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
   let at = self.owner.cause_at()
+  match spec {
+    Snap(d) if d <= 0.0 => {
+      for s in self.shapes {
+        if s.goes_at(at) {
+          let to = [s.to.0, s.to.1, s.to.2, s.to.3]
+          for k in 0..<4 {
+            s.ways[k].put(to[k])
+          }
+          s.round.put(1.0)
+          s.carrying = false
+        }
+      }
+      for p in self.parts {
+        if p.x.goes_at(at) {
+          p.x.put(0.0)
+        }
+        if p.y.goes_at(at) {
+          p.y.put(0.0)
+        }
+        p.shape.set(None)
+        p.ride.set(None)
+      }
+      return
+    }
+    _ => ()
+  }
   let shapes = self.shapes.filter(fn(s) {
     s.v.alive() && !s.v.leaving_now() && s.v.was_placed()
   })
@@ -333,6 +379,7 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
   let mut most = 0.0
   // shapes first: what moved a foot for nothing it changes for, which the parts take at once (reshape's `foot`)
   let mut foot = 0.0
+  let was_carrying = self.shapes.map(fn(s) { (s, s.carrying) })
   let set : Array[(Shape, (Double, Double, Double, Double), (Double, Double, Double, Double))] = []
   for i, s in shapes {
     let (placed, laid) = shapes_at[i]
@@ -386,19 +433,61 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
         p.ride.set(None)
         let ox = p.x.value_at(at)
         let oy = p.y.value_at(at)
-        let dx = if p.centered {
-          placed.0 + placed.2 / 2.0 - (laid.0 + laid.2 / 2.0)
-        } else {
-          placed.0 - laid.0
-        }
         let dy = placed.1 - laid.1
-        let far = way_far(ox + dx, oy + dy + foot, laid.2 - placed.2, laid.3 - placed.3, 0.0)
-        if dx.abs() <= 0.5 && dy.abs() <= 0.5 {
-          // (not moved: its own way going on as it was)
-          continue
+        if p.centered {
+          let old_sx = match @signals.untracked(fn() { p.shape.get() }) {
+            Some(os) => {
+              let os_was_carrying = was_carrying.iter().any(fn(w) { physical_equal(w.0, os) && w.1 })
+              if !os_was_carrying && os.goes_at(at) {
+                let (ogx, _, ogw, _) = os.at(at)
+                ogx + ogw / 2.0 - (os.to.0 + os.to.2 / 2.0)
+              } else {
+                0.0
+              }
+            }
+            None => 0.0
+          }
+          let mut matched : (Shape, (Double, Double, Double, Double), (Double, Double, Double, Double))? = None
+          for e in set {
+            let (s, _, _) = e
+            if !s.carrying && held_in(p.v, s.v) {
+              matched = Some(e)
+              break
+            }
+          }
+          let new_sx = match matched {
+            Some((s, g, laid_s)) => {
+              p.shape.set(Some(s))
+              g.0 + g.2 / 2.0 - (laid_s.0 + laid_s.2 / 2.0)
+            }
+            None =>
+              match @signals.untracked(fn() { p.shape.get() }) {
+                Some(os) if os.v.alive() && !os.v.leaving_now() && !os.carrying && os.goes_at(at) => old_sx
+                _ => {
+                  p.shape.set(None)
+                  0.0
+                }
+              }
+          }
+          let dx = placed.0 + placed.2 / 2.0 - (laid.0 + laid.2 / 2.0)
+          let fx = old_sx + ox + dx - new_sx
+          let far = way_far(fx, oy + dy + foot, laid.2 - placed.2, laid.3 - placed.3, 0.0)
+          if fx.abs() <= 0.5 && dy.abs() <= 0.5 && (@signals.untracked(fn() { p.shape.get() }) is None || ox.abs() <= 0.5) {
+            continue
+          }
+          most = dmax(most, far)
+          moving.push((p, fx, oy + (dy + foot)))
+        } else {
+          p.shape.set(None)
+          let dx = placed.0 - laid.0
+          let far = way_far(ox + dx, oy + dy + foot, laid.2 - placed.2, laid.3 - placed.3, 0.0)
+          if dx.abs() <= 0.5 && dy.abs() <= 0.5 {
+            // (not moved: its own way going on as it was)
+            continue
+          }
+          most = dmax(most, far)
+          moving.push((p, ox + dx, oy + (dy + foot)))
         }
-        most = dmax(most, far)
-        moving.push((p, ox + dx, oy + (dy + foot)))
       }
     }
   }

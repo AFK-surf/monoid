@@ -242,7 +242,7 @@ fn gate_words_at(s : String) -> (Double, Bool) {
 }
 
 ///|
-test "signed out, its words told as the app's tree is made: its button's words in its middle from the first frame the page is drawn, nothing going; changed then (重新打开登录页), going to their new place" {
+test "signed out, its words told as the app's tree is made: its button's words in its middle from the first frame the page is drawn, nothing going; changed then (重新打开登录页), stays centered at 195 without drifting; busy (正在登录) animates to rest" {
   let (t, step) = gate_cold()
   let first = gate_words_at("登录或注册")
   step.set(InBrowser)
@@ -250,7 +250,13 @@ test "signed out, its words told as the app's tree is made: its button's words i
   let (on_way, going) = gate_words_at("重新打开登录页")
   t.run_for(@ui.move_most_ms)
   let (there, still_going) = gate_words_at("重新打开登录页")
-  assert_eq((first, going, on_way != there, still_going), ((195.0, false), true, true, false), msg="\{Repr(first)} \{on_way} \{there}")
+  assert_eq((first, on_way, there, going, still_going), ((195.0, false), 195.0, 195.0, true, false), msg="\{Repr(first)} \{on_way} \{there}")
+  step.set(Verifying)
+  t.frame_at(t.time() + 40.0)
+  let (v_on_way, v_going) = gate_words_at("正在登录")
+  t.run_for(@ui.move_most_ms)
+  let (v_there, v_still_going) = gate_words_at("正在登录")
+  assert_eq((v_going, (v_on_way - v_there).abs() > 0.5, v_still_going), (true, true, false), msg="verifying: \{v_on_way} \{v_there}")
 }
 
 ///|
