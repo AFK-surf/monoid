@@ -24,6 +24,14 @@ fn WholeDaemonRuntime::handle_proxy_role_done(self : WholeDaemonRuntime, ctx : D
   }
   match tok {
     builders_core::MuxToken::Tagged(owner_id, kind, sid) => {
+      if kind == ADMIN_ZSTD_TOK_COMPRESS {
+        self.on_admin_compress_done(ctx, st, sid, d)
+        return
+      }
+      if kind == ADMIN_ZSTD_TOK_STREAM || kind == ADMIN_ZSTD_TOK_PUSH {
+        self.on_admin_sse_zstd_done(ctx, st, kind, sid, d)
+        return
+      }
       if kind == SESSIONS_APP_TOK_SHELL {
         st.sessions_host.on_sessions_app_shell_done(sid, d)
         return
@@ -128,7 +136,6 @@ fn WholeDaemonRuntime::on_role_link_preview_open_done(self : WholeDaemonRuntime,
         match station_http::decode_stream_open_done(d) {
           Err(_) => {
             self.send_admin_resp_and_finish(ctx, sid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
-            astream.mode = AdminStreamMode::Done
           }
           Ok(head_info) => {
             lp.stream_id = head_info.id
@@ -146,7 +153,6 @@ fn WholeDaemonRuntime::on_role_link_preview_open_done(self : WholeDaemonRuntime,
             if rem_open <= 0L {
               close_lp()
               self.send_admin_resp_and_finish(ctx, sid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
-              astream.mode = AdminStreamMode::Done
               return
             }
             let mut ct = ""
@@ -162,7 +168,6 @@ fn WholeDaemonRuntime::on_role_link_preview_open_done(self : WholeDaemonRuntime,
             if enc.length() > 0 && enc != "identity" {
               close_lp()
               self.send_admin_resp_and_finish(ctx, sid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
-              astream.mode = AdminStreamMode::Done
               return
             }
             if head_info.status >= 300 && head_info.status < 400 {
@@ -170,7 +175,6 @@ fn WholeDaemonRuntime::on_role_link_preview_open_done(self : WholeDaemonRuntime,
               let next_hop = lp.hop + 1
               if next_hop >= station_whole::LINK_PREVIEW_MAX_HOPS {
                 self.send_admin_resp_and_finish(ctx, sid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
-                astream.mode = AdminStreamMode::Done
                 return
               }
               match loc {
@@ -191,22 +195,18 @@ fn WholeDaemonRuntime::on_role_link_preview_open_done(self : WholeDaemonRuntime,
                       if !station_sys::resolve_host_all_async(ev_id, parsed.host) {
                         st.dns_streams.remove(ev_id)
                         self.send_admin_resp_and_finish(ctx, sid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
-                        astream.mode = AdminStreamMode::Done
                       }
                     }
                     Err(_) => {
                       self.send_admin_resp_and_finish(ctx, sid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
-                      astream.mode = AdminStreamMode::Done
                     }
                   }
                   None => {
                     self.send_admin_resp_and_finish(ctx, sid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
-                    astream.mode = AdminStreamMode::Done
                   }
                 }
                 None => {
                   self.send_admin_resp_and_finish(ctx, sid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
-                  astream.mode = AdminStreamMode::Done
                 }
               }
               return
@@ -216,7 +216,6 @@ fn WholeDaemonRuntime::on_role_link_preview_open_done(self : WholeDaemonRuntime,
             if head_info.status < 200 || head_info.status >= 300 || (!ct_low.contains("text/html") && !ct_low.contains("application/xhtml")) {
               close_lp()
               self.send_admin_resp_and_finish(ctx, sid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
-              astream.mode = AdminStreamMode::Done
               return
             }
             lp.content_type = ct
@@ -264,7 +263,6 @@ fn WholeDaemonRuntime::on_role_link_preview_read_done(self : WholeDaemonRuntime,
           }
           let res_j = station_whole::parse_link_preview_html(lp.body_buf.to_string(), lp.url)
           self.send_admin_resp_and_finish(ctx, sid, station_http::HttpResponse::json(200, base_codec::json_stringify(res_j)))
-          astream.mode = AdminStreamMode::Done
         }
         match station_http::decode_stream_read_done(d) {
           Err(_) | Ok(station_http::StreamChunk::End) => finish_lp()
@@ -330,7 +328,6 @@ fn WholeDaemonRuntime::on_role_feedback_post_done(self : WholeDaemonRuntime, ctx
             }
           }
         }
-        astream.mode = AdminStreamMode::Done
       }
       _ => ()
     }
@@ -355,7 +352,6 @@ fn WholeDaemonRuntime::on_role_session_tar_file_done(self : WholeDaemonRuntime, 
         if !found_ok {
           let _ = (st.core.agents.jobs.fs.remove_file)(spec.out_path)
           self.send_admin_resp_and_finish(ctx, sid, station_api::json_error(404, "station.files.notFound"))
-          astream.mode = AdminStreamMode::Done
           return
         }
         match (st.core.agents.jobs.fs.stat)(spec.out_path) {
@@ -389,7 +385,6 @@ fn WholeDaemonRuntime::on_role_session_tar_file_done(self : WholeDaemonRuntime, 
           }
           None => {
             self.send_admin_resp_and_finish(ctx, sid, station_api::json_error(404, "station.files.notFound"))
-            astream.mode = AdminStreamMode::Done
           }
         }
       }

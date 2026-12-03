@@ -367,7 +367,6 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
                       }
                       if !all_public || verified_ip.length() == 0 {
                         self.send_admin_resp_and_finish(ctx, sid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
-                        astream.mode = AdminStreamMode::Done
                       } else {
                         let tmo = if rem < 6000L { rem.to_int() } else { 6000 }
                         let lp_hdrs : Array[(String, String)] = [
@@ -737,7 +736,6 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
                 lp.stream_id = 0
               }
               self.send_admin_resp_and_finish(ctx, asid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
-              astream.mode = AdminStreamMode::Done
             }
             _ => ()
           }
@@ -1097,6 +1095,7 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
         let sid = as_keys[ai]
         match st.admin_streams.get(sid) {
           Some(astream) => {
+            release_admin_zstd(ctx, astream)
             match astream.mode {
               AdminStreamMode::SseStreaming(cid) => {
                 let _ = st.core.api.events.disconnect(cid)
