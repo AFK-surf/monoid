@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cf8787787](https://github.com/AFK-surf/monoid/commit/cf87877877d7ccc4a20c006e674834633ebc150c) feat(pion-core): cut cold-start fan-out, send comp | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.83 | 118.15 |
 | [3da64fc31](https://github.com/AFK-surf/monoid/commit/3da64fc3109e7b28624f4d0526e6dfbfc8de9dab) feat(desktop): build, release and update the Windo | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.83 | 118.15 |
 | [05000e52a](https://github.com/AFK-surf/monoid/commit/05000e52af760cc836d955e35f8b7ba77728eec8) fix(mbui): slide back when a sub-chat crumb opens  | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.67 | 121.88 |
 | [00ce277f6](https://github.com/AFK-surf/monoid/commit/00ce277f68cb5b953c0dbee266c59b392f53b5ea) fix(station): restart Kiro sessions after re-login | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.63 | 128.09 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d1dc48e44](https://github.com/AFK-surf/monoid/commit/d1dc48e448d37a1709eca3b7bd17140a99d47ffd) feat(ui): unify touch menu drag-to-select across A | 0 | 0 | 0 | 31.88 |  | 35.95 | 72.67 | 124.6 | 128.62 |
 | [12bd135dd](https://github.com/AFK-surf/monoid/commit/12bd135dde1eaf9d968c63342fee6f112a5d5c59) feat(mbui/mac): integrate Pion stillfail-updater w | 0 | 0 | 0 | 31.88 |  | 35.95 | 72.67 | 124.6 | 128.11 |
 | [3b2bc68ec](https://github.com/AFK-surf/monoid/commit/3b2bc68ec96061fa5aa9ed32a0ef7b49758a2825) feat(station): add CMFT v2 /v1/connect parity to d | 0 | 0 | 0 | 31.88 |  | 35.81 | 72.65 | 123.98 | 129.53 |
-| [68840ad55](https://github.com/AFK-surf/monoid/commit/68840ad558702d287fa5f6d733de4d1b4439a883) refactor(pion-core): extract stateless packages/pr | 0 | 0 | 0 | 31.88 |  | 35.81 | 72.65 | 123.98 | 129.53 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cf8787787](https://github.com/AFK-surf/monoid/commit/cf87877877d7ccc4a20c006e674834633ebc150c) feat(pion-core): cut cold-start fan-out, send comp | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 58.87 |
 | [3da64fc31](https://github.com/AFK-surf/monoid/commit/3da64fc3109e7b28624f4d0526e6dfbfc8de9dab) feat(desktop): build, release and update the Windo | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.21 |
 | [05000e52a](https://github.com/AFK-surf/monoid/commit/05000e52af760cc836d955e35f8b7ba77728eec8) fix(mbui): slide back when a sub-chat crumb opens  | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.07 |
 | [00ce277f6](https://github.com/AFK-surf/monoid/commit/00ce277f68cb5b953c0dbee266c59b392f53b5ea) fix(station): restart Kiro sessions after re-login | 0.62 | 0.82 | 3.15 | 4.15 | 7.71 | 2.33 | 6.51 | 58.97 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d1dc48e44](https://github.com/AFK-surf/monoid/commit/d1dc48e448d37a1709eca3b7bd17140a99d47ffd) feat(ui): unify touch menu drag-to-select across A | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.15 |
 | [12bd135dd](https://github.com/AFK-surf/monoid/commit/12bd135dde1eaf9d968c63342fee6f112a5d5c59) feat(mbui/mac): integrate Pion stillfail-updater w | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.18 |
 | [3b2bc68ec](https://github.com/AFK-surf/monoid/commit/3b2bc68ec96061fa5aa9ed32a0ef7b49758a2825) feat(station): add CMFT v2 /v1/connect parity to d | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.03 |
-| [68840ad55](https://github.com/AFK-surf/monoid/commit/68840ad558702d287fa5f6d733de4d1b4439a883) refactor(pion-core): extract stateless packages/pr | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.03 |
