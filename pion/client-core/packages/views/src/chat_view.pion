@@ -529,6 +529,7 @@ pub fn project_chat(
   compact : Bool = false,
   notices : Option[NoticeContext] = None,
   reads : ChatReads = ChatReads::none(),
+  given : Option[Array[(Int, base_codec::Json)]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let notice_ctx = match notices {
     Some(c) => c
@@ -540,22 +541,30 @@ pub fn project_chat(
     None => []
   }
   // 1. Cold open entries + 1-statement md_kept preload (0 SQL writes!).
-  let opened = match store::open_chat(md_store, thread, now_ms, rows=rows, at=at) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(v) => v
+  // (`given`: the entries a picture of the chat is drawn of, `views.ts` `listed`: nothing of the page's own in them)
+  let raw_entries = match given {
+    Some(g) => g
+    None => match store::open_chat(md_store, thread, now_ms, rows=rows, at=at) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(v) => v.raw_entries
+    }
   }
   // 2. Read thread metadata, outbox, and changing overlays (all pure SELECTs, 0 writes).
   let thread_rec = match store::get_thread(db, station, thread) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
-  let outbox_row = match store::get_outbox(db, station, thread) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(v) => v
+  let outbox_row = if given.is_some() { None } else {
+    match store::get_outbox(db, station, thread) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(v) => v
+    }
   }
-  let changing_rows = match store::list_changing_for_station(db, station) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(v) => v
+  let changing_rows = if given.is_some() { [] } else {
+    match store::list_changing_for_station(db, station) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(v) => v
+    }
   }
 
   // Parse local optimistic overlays from `changing` for this thread.
@@ -617,8 +626,8 @@ pub fn project_chat(
   let mut oldest_opt : Option[Int] = None
   let mut newest_opt : Option[Int] = None
 
-  for i in 0..<opened.raw_entries.length() {
-    let (n, raw) = opened.raw_entries[i]
+  for i in 0..<raw_entries.length() {
+    let (n, raw) = raw_entries[i]
     match oldest_opt {
       None => {
         oldest_opt = Some(n)
@@ -752,8 +761,8 @@ pub fn project_chat(
   let asks : Array[base_codec::Json] = []
   // Track person replies after a card so card resolution is accurate even without explicit `card_answer`.
   let person_reply_after : Map[Int, (String, String)] = Map::new()
-  for i in 0..<opened.raw_entries.length() {
-    let (n, raw) = opened.raw_entries[i]
+  for i in 0..<raw_entries.length() {
+    let (n, raw) = raw_entries[i]
     let kind = j_str(raw, "kind")
     if kind == "message" && j_str(raw, "authorKind") == "person" && last_card_seq > 0 && n > last_card_seq {
       if person_reply_after.get(last_card_seq).is_none() {
@@ -770,8 +779,8 @@ pub fn project_chat(
   }
   let _ = last_card_idx
 
-  for i in 0..<opened.raw_entries.length() {
-    let (n, raw) = opened.raw_entries[i]
+  for i in 0..<raw_entries.length() {
+    let (n, raw) = raw_entries[i]
     let kind = j_str(raw, "kind")
 
     if kind == "tool_call" {

@@ -300,7 +300,7 @@ fn ClientCore::choose_overview(self : ClientCore, station : String) -> Option[ba
   match store::get_station_doc(self.db, station, kind="overview") {
     sql::SqlResult::Ok(Some(row)) =>
     match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => if present::cj_is_obj(j) { Some(j) } else { None }
+      base_codec::JsonParseResult::Ok(j) => if present::cj_is_obj(j) { Some(self.overview_shown(station, j)) } else { None }
       base_codec::JsonParseResult::Err(_) => None
     }
     _ => None
