@@ -744,7 +744,12 @@ fn ClientCore::vault_spread_run(self : ClientCore, address : String, only : Opti
         // nothing, so a plain row is never deleted on it)
         if vault_ok_status(st) && ok() {
           match base_codec::json_get(said, "item") {
-            Some(r) => if self.vault_item_receipt_ok(ws, id, i, r) { holds_item(id, r) }
+            // (what it holds put with the items held here as the rules choose first, a later tombstone among them, so
+            // what is held and what each station holds never part)
+            Some(r) => if self.vault_item_receipt_ok(ws, id, i, r) {
+              self.vault_take_items(ws, id, [r])
+              holds_item(id, r)
+            }
             None => ()
           }
         }

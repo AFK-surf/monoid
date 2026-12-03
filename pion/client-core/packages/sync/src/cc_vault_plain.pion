@@ -305,7 +305,7 @@ fn ClientCore::vault_unseal_own_k(self : ClientCore, ws : String, k : (Result[Ar
             if vault_item_trusted(lock, v, i) {
               match self.vault_open_with(ws, vid, i, key) {
                 // (which item it is beside it, for a move to know the copy it would delete over)
-                Some(p) => out.push(vault_merge(p, [("_item", base_codec::json_str(vj_text(i, "id")))]))
+                Some(p) => out.push(vault_merge(p, [("_item", base_codec::json_str(vj_text(i, "id"))), ("_listing", match base_codec::json_get(i, "listing") { Some(l) => l; None => base_codec::json_null() })]))
                 None => ()
               }
             }
@@ -318,8 +318,8 @@ fn ClientCore::vault_unseal_own_k(self : ClientCore, ws : String, k : (Result[Ar
   (step[0])(0)
 }
 
-/// Whether item `iid` of vault `vid` is held here alive (not deleted) and `station` holds that version or a later one
-/// (a move's proof that the copy is there before its plain row is deleted).
+/// Whether item `iid` of vault `vid` is held here alive (not deleted) and `station` holds that very version (a move's
+/// proof that the copy is there before its plain row is deleted; a later one, a tombstone perhaps, proves nothing).
 fn ClientCore::vault_live_on(self : ClientCore, ws : String, vid : String, iid : String, station : String) -> Bool {
   if iid.length() == 0 {
     return false
@@ -342,7 +342,7 @@ fn ClientCore::vault_live_on(self : ClientCore, ws : String, vid : String, iid :
       match base_codec::json_get(on, station) {
         Some(at) =>
         match base_codec::json_get(at, "items") {
-          Some(items) => vj_num(items, iid) >= vj_num(item, "version")
+          Some(items) => vj_num(items, iid) == vj_num(item, "version")
           None => false
         }
         None => false
@@ -351,6 +351,16 @@ fn ClientCore::vault_live_on(self : ClientCore, ws : String, vid : String, iid :
     }
     Err(_) => false
   }
+}
+
+/// What tells two items the same for a move: their kind, name and fields (`same`), their notes and their listing, so
+/// one whose words beside it changed is moved again rather than its plain row deleted on an older copy.
+fn vault_moved_key(p : base_codec::Json, listing : Option[base_codec::Json]) -> String {
+  base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_str(vault_same(p)),
+    match base_codec::json_get(p, "notes") { Some(n) => n; None => base_codec::json_str("") },
+    match listing { Some(l) => l; None => base_codec::json_null() },
+  ]))
 }
 
 /// What tells two plaintexts the same (`same`: their kind, name and fields).
@@ -416,7 +426,11 @@ fn ClientCore::vault_migrate_k(self : ClientCore, ws : String, k : (Result[base_
     match u {
       Ok(ps) => {
         for p in ps {
-          had.push(vault_same(p))
+          let kept_listing = match base_codec::json_get(p, "_listing") {
+            Some(base_codec::Json::Null) | None => None
+            Some(l) => Some(l)
+          }
+          had.push(vault_moved_key(p, kept_listing))
           had_items.push(vj_text(p, "_item"))
         }
       }
@@ -478,6 +492,12 @@ fn ClientCore::vault_migrate_k(self : ClientCore, ws : String, k : (Result[base_
             return
           }
         }
+        // (the station the plain item was read of, the one the move brings its copy to, checks and deletes on)
+        let station = vj_text(opened, "station")
+        if station.length() == 0 || unkept.contains(station) {
+          failed(vault_err("vault_no_station", i18n::tr(self.lang, "core-misc.vault.noPlainStation", [])))
+          return
+        }
         let plain = match base_codec::json_get(opened, "plain") {
           Some(p) => match vault_core::plain_of(self.lang, p) { Ok(x) => x; Err(e) => { failed(vault_err(e.code, e.message)); return } }
           None => {
@@ -520,7 +540,7 @@ fn ClientCore::vault_migrate_k(self : ClientCore, ws : String, k : (Result[base_
               failed(vault_err("vault_no_station", i18n::tr(self.lang, "core-misc.vault.noPlainStation", [])))
               return
             }
-            self.vault_delete_plain_k(ws, vj_text(row, "id"), Some(cap), read=Some((vj_text(opened, "station"), vj_num(opened, "version"))), fn(d : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+            self.vault_delete_plain_k(ws, vj_text(row, "id"), Some(cap), read=Some((station, vj_num(opened, "version"))), fn(d : Result[base_codec::Json, protocol::CoreError]) -> Unit {
               match d {
                 Ok(_) => {
                   counts[0] = counts[0] + 1
@@ -530,13 +550,6 @@ fn ClientCore::vault_migrate_k(self : ClientCore, ws : String, k : (Result[base_
               }
             })
           })
-        }
-        let sig = vault_same(plain)
-        for j in 0..<had.length() {
-          if had[j] == sig {
-            then_delete(had_items[j])
-            return
-          }
         }
         // (the listing of the very version read, never what was held of an earlier one; one that is not one leaves
         // the row where it is, counted as left: never moved without it)
@@ -550,6 +563,13 @@ fn ClientCore::vault_migrate_k(self : ClientCore, ws : String, k : (Result[base_
             }
           }
           None => None
+        }
+        let sig = vault_moved_key(plain, listing)
+        for j in 0..<had.length() {
+          if had[j] == sig {
+            then_delete(had_items[j])
+            return
+          }
         }
         self.vault_put_item_call_k(ws, vid, None, plain, listing, Some(cap), fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
           match p {
