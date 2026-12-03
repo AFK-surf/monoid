@@ -1,4 +1,5 @@
 import "base_codec"
+import "crypto"
 import "host_shim"
 import "mesh_door"
 import "station_common"
@@ -8,37 +9,90 @@ import "station_sys"
 // A request's bytes of any size, both ways, a piece in memory at a time (station/src/mesh/peer.ts `sendBytes`,
 // `Incoming`; replica/sending.ts `receiveFile`): a file asked with (`ask_file`) is read a piece at a time as the stream
 // takes it; the bytes after a request of a method its part takes as a file (`serve`'s `spooled`) are written as they
-// come into a file of their own under `<data>/run/peer-spool`, created there alone, which the part is handed by its
-// path and takes away; whatever is left there is removed once it is answered, and all of it as the station starts (a
-// station killed as bytes came leaves none for its next start).
+// come, hashed as they are written, into a file of their own in the part's spool directory under the data directory
+// as it really is, created there alone, which the part is handed by its path and takes away; whatever is left there is
+// removed once it is answered, and all of it as the part registers (a station killed as bytes came leaves none for its
+// next start). Only a request the part's gate admits is written at all: any other's bytes are read and let go.
 
 // What one write to a stream carries of a file (Node's 64 KiB `PIECE`, four of them: fewer calls through the plane).
 let FILE_PIECE : Int64 = 262144L
 // The most a spooled request may carry: past it, refused (the hand-over said its room before; this is its backstop).
 let SPOOL_MOST : Int64 = 68719476736L
-let SPOOL_DIR : String = "run/peer-spool"
 // How long an asker of a file waits for its answer at the most: the plane answers it within its own deadlines (each
-// piece taken within 30 s, the answer within 30 s after the last), so this only stands for a plane gone.
+// piece taken within 30 s, the answer within 30 s after the last; a stop answers what is queued), so this only stands
+// for a plane gone.
 let FILE_WAIT_MS : Int64 = 21600000L
 
-// The bytes after one request, written as they come.
+// The bytes after a spooled request as its part is handed them: the file they were written into and their SHA-256
+// (hex); or, `error` not empty, why they were not kept (not admitted, this station's disk failing them), nothing kept.
+pub struct Spooled {
+  pub path : String
+  pub sha256 : String
+  pub error : String
+}
+
+// Which requests a part's spool takes bytes of, as the part says (its own thread) and the plane asks (its): by the
+// station asking, the workspace it was admitted in and the request's `id`.
+pub struct SpoolGate {
+  open : Mutex[Array[String]]
+}
+
+pub fn SpoolGate::new() -> SpoolGate { SpoolGate::{open:Mutex::new([])} }
+
+fn gate_key(peer : String, ws : String, id : String) -> String { peer + "\n" + ws + "\n" + id }
+
+// The requests of `id` from station `peer` in workspace `ws` taken (`true`) or not any more.
+pub fn SpoolGate::set(self : SpoolGate, peer : String, ws : String, id : String, open : Bool) -> Unit {
+  let key = gate_key(peer,ws,id)
+  let was = self.open.lock()
+  let now : Array[String] = []
+  for k in was { if k != key { now.push(k) } }
+  if open { now.push(key) }
+  self.open.set(now)
+  self.open.unlock()
+}
+
+// Only these are taken, all others not.
+pub fn SpoolGate::reset(self : SpoolGate, open : Array[(String,String,String)]) -> Unit {
+  let now : Array[String] = []
+  for o in open { let (p,w,i) = o; now.push(gate_key(p,w,i)) }
+  let _ = self.open.lock()
+  self.open.set(now)
+  self.open.unlock()
+}
+
+pub fn SpoolGate::admits(self : SpoolGate, peer : String, ws : String, id : String) -> Bool {
+  let key = gate_key(peer,ws,id)
+  let open = self.open.lock()
+  let found = open.contains(key)
+  self.open.unlock()
+  found
+}
+
+// The bytes after one request, written and hashed as they come; `handle` 0 and `error` set: let go as they come.
 struct Spool {
   mut handle : Int64
   path : String
   rel : String
   root : String
   mut size : Int64
-  // Why it cannot be taken (its file not made or not written): said back once the request came whole.
+  hash : crypto::Sha256
+  // Why it is not taken (not admitted, its file not made or not written): said to its part once the request came whole.
   mut error : String
 }
 
-fn spool_open(root : String, serial : Int64, wall : Int64) -> Spool {
+fn spool_open(root : String, dir : String, serial : Int64, wall : Int64) -> Spool {
   let name = wall.to_string() + "-" + (if serial < 0L { -serial } else { serial }).to_string() + ".part"
-  let rel = SPOOL_DIR + "/" + name
+  let rel = dir + "/" + name
   match station_sys::create_excl_open_under_nofollow(root,rel) {
-    Ok(h) => Spool::{handle:h,path:root + "/" + rel,rel:rel,root:root,size:0L,error:""}
-    Err(rc) => Spool::{handle:0L,path:root + "/" + rel,rel:rel,root:root,size:0L,error:"this station cannot take a file now (" + rc.to_string() + ")"}
+    Ok(h) => Spool::{handle:h,path:root + "/" + rel,rel:rel,root:root,size:0L,hash:crypto::Sha256::new(),error:""}
+    Err(rc) => spool_refused(root,"this station cannot take a file now (" + rc.to_string() + ")")
   }
+}
+
+// Bytes nothing of which is written, `why` said once all came.
+fn spool_refused(root : String, why : String) -> Spool {
+  Spool::{handle:0L,path:"",rel:"",root:root,size:0L,hash:crypto::Sha256::new(),error:why}
 }
 
 fn Spool::put(self : Spool, chunk : Bytes) -> Unit {
@@ -48,7 +102,7 @@ fn Spool::put(self : Spool, chunk : Bytes) -> Unit {
     return
   }
   match station_sys::file_pwrite(self.handle,self.size,chunk) {
-    Ok(_) => self.size = self.size + chunk.length().to_int64()
+    Ok(_) => { self.size = self.size + chunk.length().to_int64(); self.hash.update(chunk) }
     Err(rc) => self.fail("this station could not write what came (" + rc.to_string() + ")")
   }
 }
@@ -58,28 +112,37 @@ fn Spool::fail(self : Spool, why : String) -> Unit {
   self.discard()
 }
 
-// All of it came: its file closed, to be handed on by its path; `Err` why not.
-fn Spool::finish(self : Spool) -> Result[String,String] {
-  if self.error != "" { return Err(self.error) }
-  let h = self.handle
-  self.handle = 0L
-  if !station_sys::file_rw_close(h) { self.fail("this station could not write what came"); return Err(self.error) }
-  Ok(self.path)
+// All of it came: its file closed, to be handed on by its path with its hash, or why it was not kept.
+fn Spool::finish(self : Spool) -> Spooled {
+  if self.error == "" {
+    let h = self.handle
+    self.handle = 0L
+    if !station_sys::file_rw_close(h) { self.fail("this station could not write what came") }
+  }
+  if self.error != "" { return Spooled::{path:"",sha256:"",error:self.error} }
+  Spooled::{path:self.path,sha256:self.hash.finalize_hex(),error:""}
 }
 
 // Its file closed and removed, if it is still there (the part may have taken it away).
 fn Spool::discard(self : Spool) -> Unit {
   if self.handle > 0L { let _ = station_sys::file_rw_close(self.handle); self.handle = 0L }
-  let _ = station_sys::unlink_under_nofollow(self.root,self.rel)
+  if self.rel != "" { let _ = station_sys::unlink_under_nofollow(self.root,self.rel) }
 }
 
-// What earlier runs of this station left in its spool, removed as it starts.
-fn spool_clear(root : String) -> Unit {
-  if root == "" { return }
-  for name in station_sys::read_dir(root + "/" + SPOOL_DIR).unwrap_or([]) {
+// What earlier runs of this station left in a spool directory, removed.
+fn spool_clear(root : String, dir : String) -> Unit {
+  if root == "" || dir == "" { return }
+  for name in station_sys::read_dir(root + "/" + dir).unwrap_or([]) {
     if name == "." || name == ".." { continue }
-    let _ = station_sys::unlink_under_nofollow(root,SPOOL_DIR + "/" + name)
+    let _ = station_sys::unlink_under_nofollow(root,dir + "/" + name)
   }
+}
+
+// The data directory as it really is: the spool is walked from it without following a link, and a data directory is
+// often named through one.
+fn spool_root(data : String) -> String {
+  if data == "" { return "" }
+  station_sys::realpath(data).unwrap_or(data)
 }
 
 // Asks station `peer` `request` with the bytes of `file` (opened by the asker, as it is now: `size` of them go) after
@@ -97,6 +160,23 @@ pub fn PlaneInbox::ask_file(self : PlaneInbox, ws : Option[String], peer : Strin
     Ok(Some(r)) => r
     Ok(None) => PeerReply::{token:0L,result:Err("station mesh stopped"),unreached:false}
     Err(_) => PeerReply::{token:0L,result:Err("peer request timed out"),unreached:true}
+  }
+}
+
+// A message left in the plane's inbox as it stopped: whoever waits on it told the mesh stopped, a file it carried
+// closed.
+fn refuse_left(message : PlaneMessage) -> Unit {
+  let gone : Result[PeerAnswer,String] = Err("station mesh stopped")
+  match message {
+    AskFile(_,_,_,handle,size,reply) => { let _ = station_sys::ReadOnlyFile::{handle:handle,size:size}.close(); reply.tell(gone) }
+    Ask(_,_,_,_,reply) => reply.tell(gone)
+    List(_,_,reply) => reply.tell(gone)
+    Forward(_,reply) => reply.tell(gone)
+    Roster(_,reply) => reply.tell(gone)
+    Rosters(reply) => reply.tell(gone)
+    Stop(done) => { let _ = done.send(true) }
+    CommitRigDue(_,_,reply) => { let _ = reply.send(Err("station mesh stopped")) }
+    _ => ()
   }
 }
 
@@ -127,6 +207,19 @@ fn Plane::send_piece(self : Plane, q : Exchange, now : Int64) -> Unit {
   self.end_exchange(q,Err(why))
 }
 
+// What a read of a stream gave (`None`: its end): taken in, and the read's deadline moved on by any bytes that came,
+// so a long transfer that keeps moving is never cut (peer.ts `IDLE_MS`), one that stops is.
+fn Exchange::came(self : Exchange, bytes : Option[Bytes], now : Int64) -> Result[Unit,String] {
+  match bytes {
+    Some(b) => {
+      self.frame.feed(b)?
+      if b.length() > 0 { self.deadline = now + ANSWER_MS }
+    }
+    None => self.frame.eof = true
+  }
+  Ok(())
+}
+
 // The file an ask was sending and the bytes a request was taking, let go as its exchange ends.
 fn Exchange::let_go(self : Exchange) -> Unit {
   match self.source { Some(f) => { let _ = f.close(); self.source = None }; None => () }
@@ -134,7 +227,8 @@ fn Exchange::let_go(self : Exchange) -> Unit {
 }
 
 // Once a request's head came: whether the bytes after it go into a file (its method one its part takes so, its station
-// admitted in its workspace), what came of them already written there first.
+// admitted in its workspace), what came of them already written there first. One the part's gate does not admit has
+// nothing written: its bytes are let go as they come and its part told so.
 fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Unit {
   q.frame.decided = true
   if !q.frame.wants_body() || self.net.data == "" { return }
@@ -144,7 +238,9 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Unit {
   let method = station_common::json_str_field(env.request,"method").unwrap_or("")
   match select_sink(self.net.sinks,method) {
     Some(s) if s.spooled.contains(method) => {
-      let spool = spool_open(self.net.data,self.serial,host_shim::wall_ms())
+      let id = station_common::json_str_field(env.request,"id").unwrap_or("")
+      let admitted = match s.gate { Some(g) => g.admits(q.peer,env.workspace,id); None => true }
+      let spool = if admitted { spool_open(self.net.data,s.spool_dir,self.serial,host_shim::wall_ms()) } else { spool_refused(self.net.data,"not taken here: not begun, or no longer coming") }
       for part in q.frame.body_parts { spool.put(part) }
       q.frame.body_parts.clear()
       q.frame.spool = Some(spool)

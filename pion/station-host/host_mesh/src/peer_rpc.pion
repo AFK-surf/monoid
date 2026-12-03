@@ -75,9 +75,9 @@ pub struct PeerRequest {
   pub request : String
   // The request's bytes as they came.
   pub raw : Option[String]
-  // Where they were written instead, for a method its part takes as a file (`serve`'s `spooled`): the part takes the
-  // file away (a rename), or it is removed once answered.
-  pub spool : Option[String]
+  // Where they were written instead, for a method its part takes as a file (`serve`'s `spooled`), with their hash:
+  // the part takes the file away (a rename), or it is removed once answered.
+  pub spool : Option[Spooled]
   token : Int64
   inbox : PlaneInbox
 }
@@ -96,8 +96,11 @@ pub fn PeerRequest::answer(self : PeerRequest, result : Result[PeerAnswer,String
 // Who serves which methods (an entry ending in `.` is a prefix), and what `describe` says of it.
 struct Sink {
   methods : Array[String]
-  // Those of them whose bytes are written into a file as they come (peer_stream.pion), never held in memory.
+  // Those of them whose bytes are written into a file as they come (peer_stream.pion), never held in memory: in
+  // `spool_dir` under the data directory, only for a request `gate` admits.
   spooled : Array[String]
+  spool_dir : String
+  gate : Option[SpoolGate]
   describe : base_codec::Json
   queue : Channel[PeerRequest]
   wake : Int64
@@ -396,8 +399,10 @@ fn Plane::rosters(self : Plane,secs : Int64) -> base_codec::Json {
   ])
 }
 
-fn Plane::serve(self : Plane,methods : Array[String],describe : base_codec::Json,queue : Channel[PeerRequest],wake : Int64,spooled : Array[String]) -> Unit {
-  self.net.sinks.push(Sink::{methods:methods,spooled:spooled,describe:describe,queue:queue,wake:wake})
+fn Plane::serve(self : Plane,methods : Array[String],describe : base_codec::Json,queue : Channel[PeerRequest],wake : Int64,spooled : Array[String],spool_dir : String,gate : Option[SpoolGate]) -> Unit {
+  // (what a run of this station before left in its spool, let go as its part registers: none of it is coming any more)
+  if spooled.length() > 0 { spool_clear(self.net.data,spool_dir) }
+  self.net.sinks.push(Sink::{methods:methods,spooled:spooled,spool_dir:spool_dir,gate:gate,describe:describe,queue:queue,wake:wake})
 }
 
 // What `describe` answers (jobs/remote.ts `describe`): this station's version and what its parts serve.
@@ -521,10 +526,7 @@ fn Plane::mesh_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     Finish => self.exchange(q,Read,mesh_door::direct_istream_read(q.stream))
     AcceptStream => { q.stream=handle; q.deadline=now+ANSWER_MS; self.exchange(q,Read,mesh_door::direct_istream_read(handle)) }
     Read => {
-      match d.bytes {
-        Some(bytes) => match q.frame.feed(bytes) { Err(e) => { self.end_exchange(q,Err(e)); return true }; Ok(_) => () }
-        None => q.frame.eof=true
-      }
+      match q.came(d.bytes,now) { Err(e) => { self.end_exchange(q,Err(e)); return true }; Ok(_) => () }
       if q.answer.is_none() && q.listed.is_none() && !q.frame.decided && q.frame.head.is_some() { self.spool_decide(q,secs) }
       let complete=q.frame.head.is_some() && (q.frame.eof || !q.frame.wants_body())
       if !complete {
@@ -584,7 +586,8 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   let token = self.serial - 1L
   let (raw,spool) = match (env.has_bytes,q.frame.spool) {
     (false,_) => (None,None)
-    (true,Some(s)) => match s.finish() { Ok(path) => (None,Some(path)); Err(e) => { self.reply(q,station_mesh::encode_peer_answer_err(e,true),None); return } }
+    // (taken or not, its part says: a disk that failed what came drops the hand-over there, as Node's `Incoming.held`)
+    (true,Some(s)) => (None,Some(s.finish()))
     (true,None) => (Some(q.frame.body().to_string()),None)
   }
   let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(env.request),raw:raw,spool:spool,token:token,inbox:self.inbox}

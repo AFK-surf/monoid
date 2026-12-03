@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_upkeep"
+import "station_sys"
 
 // What the mover keeps of its turns on disk, in Node's files (station/src/move/scheduler.ts): `<data>/move/turn.json`
 // the turn under way, written as it begins and taken out as it ends, so one found as the station starts was cut by a
@@ -53,60 +54,67 @@ fn last_items(last : base_codec::Json, f : (base_codec::Json) -> base_codec::Jso
   }
 }
 
+fn kept_text(path : String) -> Option[String] {
+  match station_sys::read_file_strict(path) { Ok(b) => Some(b.to_string()); Err(_) => None }
+}
+
 // Each workspace's last turn as kept (none read: none).
-fn kept_lasts(w : World, data : String) -> Array[(String,base_codec::Json)] {
-  match fs_read(w,last_file(data)) {
-    Ok(t) => match base_codec::json_parse(t) { Ok(Obj(fields)) => { let c : Array[(String,base_codec::Json)] = []; for kv in fields { c.push(kv) }; c }; _ => [] }
-    Err(_) => []
+fn kept_lasts(data : String) -> Array[(String,base_codec::Json)] {
+  match kept_text(last_file(data)) {
+    Some(t) => match base_codec::json_parse(t) { Ok(Obj(fields)) => { let c : Array[(String,base_codec::Json)] = []; for kv in fields { c.push(kv) }; c }; _ => [] }
+    None => []
   }
 }
 
 // A turn begins: what it is kept as under way.
-fn turn_begun(w : World, data : String, ws : String, how : String, station : String, by : String, item : String) -> Unit {
+fn turn_begun(data : String, ws : String, how : String, station : String, by : String, item : String) -> Result[Unit,String] {
   let fields : Array[(String,base_codec::Json)] = [("ws",base_codec::json_str(ws)),("how",base_codec::json_str(how)),("station",base_codec::json_str(station)),("by",base_codec::json_str(by))]
   if item != "" { fields.push(("asked",base_codec::json_obj([("module",base_codec::json_str("chats")),("id",base_codec::json_str(item))]))) }
-  let _ = fs_mkdir_p(w,data + "/move")
-  match host_upkeep::write_private(turn_file(data),base_codec::json_stringify(base_codec::json_obj(fields))) { Err(e) => io_eprintln(w,"move: " + e); Ok(_) => () }
+  let _ = station_sys::mkdir_p(data + "/move")
+  host_upkeep::write_private(turn_file(data),base_codec::json_stringify(base_codec::json_obj(fields)))
 }
 
 // A turn ended with `last` (as the page says it): kept as `ws`'s last, the turn no longer under way.
-fn turn_kept(w : World, data : String, ws : String, last : base_codec::Json) -> Unit {
-  let all = kept_lasts(w,data)
+fn turn_kept(data : String, ws : String, last : base_codec::Json) -> Result[Unit,String] {
+  let all = kept_lasts(data)
   base_codec::json_obj_set(all,ws,last_items(last,need_of))
-  let _ = fs_mkdir_p(w,data + "/move")
-  match host_upkeep::write_private(last_file(data),base_codec::json_stringify(base_codec::json_obj(all))) { Err(e) => io_eprintln(w,"move: " + e); Ok(_) => () }
-  let _ = fs_remove(w,turn_file(data))
+  let _ = station_sys::mkdir_p(data + "/move")
+  let r = host_upkeep::write_private(last_file(data),base_codec::json_stringify(base_codec::json_obj(all)))
+  let _ = station_sys::unlink(turn_file(data))
+  r
 }
 
-// As the station starts: a turn under way as it stopped kept as cut (`restarted`), then the newest of the workspaces'
-// last turns as the page says it (None: none kept).
-fn turns_at_start(w : World, data : String, restarted : String) -> Option[base_codec::Json] {
-  match fs_read(w,turn_file(data)) {
-    Ok(t) => {
+// As the station starts (`now`): a turn under way as it stopped kept as cut (`restarted`); a `turn.json` an earlier
+// host wrote as its last turn's end (it says what was `done`) kept as that, never as cut. Then each workspace's last
+// turn as the page says it.
+fn turns_at_start(data : String, now : Int64, restarted : String) -> Array[(String,base_codec::Json)] {
+  match kept_text(turn_file(data)) {
+    Some(t) => {
       let cut = match base_codec::json_parse(t) { Ok(j) => j; Err(_) => base_codec::json_null() }
       let field = fn(k : String) -> base_codec::Json { base_codec::json_get(cut,k).unwrap_or(base_codec::json_null()) }
-      let fields : Array[(String,base_codec::Json)] = [
-        ("at",base_codec::json_int64(clock_now_ms(w))),("by",field("by")),("how",field("how")),("station",field("station")),("ws",field("ws")),
-      ]
-      match base_codec::json_get(cut,"asked") { Some(a) => fields.push(("asked",named_of(a))); None => () }
-      for k in ["done","refused","stopped","resumed"] { fields.push((k,base_codec::json_arr([]))) }
-      fields.push(("failed",base_codec::json_obj([("item",base_codec::json_null()),("error",base_codec::json_str(restarted))])))
-      match field("ws") { Str(ws) => turn_kept(w,data,ws,base_codec::json_obj(fields)); _ => { let _ = fs_remove(w,turn_file(data)) } }
+      match (field("ws"),base_codec::json_get(cut,"done")) {
+        (Str(ws),Some(Arr(_))) => { let _ = turn_kept(data,ws,cut) }
+        (Str(ws),_) => {
+          let fields : Array[(String,base_codec::Json)] = [
+            ("at",base_codec::json_int64(now)),("by",field("by")),("how",field("how")),("station",field("station")),("ws",field("ws")),
+          ]
+          match base_codec::json_get(cut,"asked") { Some(a) => fields.push(("asked",named_of(a))); None => () }
+          for k in ["done","refused","stopped","resumed"] { fields.push((k,base_codec::json_arr([]))) }
+          fields.push(("failed",base_codec::json_obj([("item",base_codec::json_null()),("error",base_codec::json_str(restarted))])))
+          let _ = turn_kept(data,ws,base_codec::json_obj(fields))
+        }
+        _ => { let _ = station_sys::unlink(turn_file(data)) }
+      }
     }
-    Err(_) => ()
+    None => ()
   }
-  let mut newest : Option[base_codec::Json] = None
-  let mut at = -1.0
-  for kv in kept_lasts(w,data) {
+  let out : Array[(String,base_codec::Json)] = []
+  for kv in kept_lasts(data) {
     let (ws,last) = kv
-    let when = match base_codec::json_get(last,"at") { Some(Num(n,_)) => n; _ => 0.0 }
-    if when > at {
-      at = when
-      // (the page reads which workspace a turn was of from it, as the turn said it)
-      let fields : Array[(String,base_codec::Json)] = match last_items(last,named_of) { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; c }; _ => [] }
-      base_codec::json_obj_set(fields,"ws",base_codec::json_str(ws))
-      newest = Some(base_codec::json_obj(fields))
-    }
+    // (the page reads which workspace a turn was of from it, as the turn said it)
+    let fields : Array[(String,base_codec::Json)] = match last_items(last,named_of) { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; c }; _ => [] }
+    base_codec::json_obj_set(fields,"ws",base_codec::json_str(ws))
+    out.push((ws,base_codec::json_obj(fields)))
   }
-  newest
+  out
 }

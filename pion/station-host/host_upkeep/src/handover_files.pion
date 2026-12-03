@@ -34,7 +34,9 @@ let CHANGED : String = "a file changed as it was sent: gathered again"
 
 pub fn send_files(w : World, data : String, id : String, ws : String, keys : Array[String], begun : base_codec::Json, lang : Words, to_name : String, held : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,String]) -> Result[String,String] {
   let scratch = scratch_of(data,id)
-  let _ = upkeep_rm_rf_one_fs(handover_dir(data).as_cstr(),scratch.as_cstr(),-1,30000)
+  // (the second pass gathers over the first's lists: a file of the same path, size and time is not read again,
+  // carry.pion `read_before`, so the chat's pause does not grow with its room)
+  if !held { let _ = upkeep_rm_rf_one_fs(handover_dir(data).as_cstr(),scratch.as_cstr(),-1,30000) }
   if !fs_mkdir_p(w,scratch) { return Err("cannot write " + scratch) }
   with_files(data,fn(files : builders_replica::Files) -> Result[String,String] {
     let g = jv(builders_replica::carry_gather(files,data,data + "/stillfail.db",ws,false,scratch,None,Some(keys),[])?)
@@ -60,7 +62,7 @@ pub fn send_files(w : World, data : String, id : String, ws : String, keys : Arr
       }
       match ask_file(base_codec::json_obj([("method",base_codec::json_str("handover.put")),("name",base_codec::json_str(hash))]),f) {
         Ok(_) => Ok(())
-        Err(e) if e.contains("changed") || e.contains("got shorter") => if held { Err(CHANGED) } else { Ok(()) }
+        Err(e) if e.starts_with("changed:") || e.contains("got shorter") => if held { Err(CHANGED) } else { Ok(()) }
         Err(e) => Err(e)
       }
     }

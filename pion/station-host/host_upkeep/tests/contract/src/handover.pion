@@ -4,6 +4,7 @@ import "base_codec"
 import "station_store"
 import "crypto"
 import "station_sys"
+import "host_mesh"
 
 // One chat handed between two stations' data directories in process, each request through the receiving side's
 // production entry (`HandIns::answer_from`, as the mesh admitted it) and the sending side's `hand_over`.
@@ -48,21 +49,22 @@ fn said(j : base_codec::Json) -> String { base_codec::json_stringify(j) }
 
 fn jget(j : base_codec::Json, k : String) -> base_codec::Json { base_codec::json_get(j,k).unwrap_or(base_codec::json_null()) }
 
-// A file sent as the mesh takes it in (host_mesh peer_stream.pion): written as it is read into a file of its own under
-// `root`'s spool, handed on by its path; the file closed as the plane closes it.
-fn spooled(root : String, f : station_sys::ReadOnlyFile) -> Option[String] {
-  let rel = "run/peer-spool/" + f.handle.to_string() + ".part"
+// A file sent as the mesh takes it in (host_mesh peer_stream.pion): written and hashed as it is read into a file of its
+// own in the hand-overs' spool, handed on by its path and hash; the file closed as the plane closes it.
+fn spooled(root : String, f : station_sys::ReadOnlyFile) -> Option[host_mesh::Spooled] {
+  let rel = host_upkeep::HANDOVER_SPOOL + "/" + f.handle.to_string() + ".part"
   let out = match station_sys::create_excl_open_under_nofollow(root,rel) { Ok(h) => h; Err(_) => { let _ = f.close(); return None } }
+  let h = crypto::Sha256::new()
   let mut at = 0L
   while at < f.size {
     match f.pread(at,65536L) {
-      Ok(b) if b.length() > 0 => { let _ = station_sys::file_pwrite(out,at,b); at = at + b.length().to_int64() }
+      Ok(b) if b.length() > 0 => { let _ = station_sys::file_pwrite(out,at,b); h.update(b); at = at + b.length().to_int64() }
       _ => break
     }
   }
   let _ = f.close()
   let _ = station_sys::file_rw_close(out)
-  Some(root + "/" + rel)
+  Some(host_mesh::Spooled::{path:root + "/" + rel,sha256:h.finalize_hex(),error:""})
 }
 
 // `cut`: the request whose method it names fails as a connection lost in the middle would; `again`: each rows page
@@ -254,15 +256,21 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     match ins.answer_from(w,"A","w1",put,Some("not those bytes")) { Ok(_) => return Err("bytes that are not their hash taken"); Err(e) => debug_assert(e.starts_with("changed:"),e) }
     debug_assert(said(ins.answer_from(w,"A","w1",ask_held,None).unwrap_or(base_codec::json_null())) == "{\"held\":true,\"shown\":false}","a file refused as changed keeps the hand-over")
     // (a file the mesh wrote as it came: put in place by its hash, or removed; never a file in place that is not whole)
-    if !fs_mkdir_p(w,b + "/run/peer-spool") { return Err("cannot make the spool") }
+    let spool = b + "/" + host_upkeep::HANDOVER_SPOOL
+    if !fs_mkdir_p(w,spool) { return Err("cannot make the spool") }
     let files = b + "/replica/handover/in/h-x/files/"
-    fs_write(w,b + "/run/peer-spool/bad.part","not those bytes")?
-    match ins.answer_from(w,"A","w1",put,None,spool=Some(b + "/run/peer-spool/bad.part")) { Ok(_) => return Err("spooled bytes that are not their hash taken"); Err(e) => debug_assert(e.starts_with("changed:"),e) }
-    debug_assert(!fs_exists(w,b + "/run/peer-spool/bad.part") && !fs_exists(w,files + "0000000000000000000000000000000000000000000000000000000000000000"),"refused: neither kept nor put in place")
+    fs_write(w,spool + "/bad.part","not those bytes")?
+    let bad = host_mesh::Spooled::{path:spool + "/bad.part",sha256:crypto::sha256_hex("not those bytes".to_bytes()),error:""}
+    match ins.answer_from(w,"A","w1",put,None,spool=Some(bad)) { Ok(_) => return Err("spooled bytes that are not their hash taken"); Err(e) => debug_assert(e.starts_with("changed:"),e) }
+    debug_assert(!fs_exists(w,spool + "/bad.part") && !fs_exists(w,files + "0000000000000000000000000000000000000000000000000000000000000000"),"refused: neither kept nor put in place")
     let good = crypto::sha256_hex("whole\n".to_bytes())
-    fs_write(w,b + "/run/peer-spool/good.part","whole\n")?
-    debug_assert(ins.answer_from(w,"A","w1",put.replace("0000000000000000000000000000000000000000000000000000000000000000",good),None,spool=Some(b + "/run/peer-spool/good.part")).is_ok(),"spooled bytes that are their hash")
-    debug_assert(fs_read(w,files + good).unwrap_or("") == "whole\n" && !fs_exists(w,b + "/run/peer-spool/good.part"),"put in place by a rename")
+    fs_write(w,spool + "/good.part","whole\n")?
+    debug_assert(ins.answer_from(w,"A","w1",put.replace("0000000000000000000000000000000000000000000000000000000000000000",good),None,spool=Some(host_mesh::Spooled::{path:spool + "/good.part",sha256:good,error:""})).is_ok(),"spooled bytes that are their hash")
+    debug_assert(fs_read(w,files + good).unwrap_or("") == "whole\n" && !fs_exists(w,spool + "/good.part"),"put in place by a rename")
+    // (this station's disk failing what came: nothing kept, the hand-over dropped here by this station, as handover.ts
+    // `#written` drops it)
+    let failed = host_mesh::Spooled::{path:"",sha256:"",error:"this station could not write what came (-1)"}
+    match ins.answer_from(w,"A","w1",put,None,spool=Some(failed)) { Ok(_) => return Err("bytes the disk failed taken"); Err(e) => debug_assert(e.contains("could not write"),e) }
     debug_assert(ins.answer_from(w,"A","w1",put.replace("\"name\"","\"pack\":\"x\",\"name\""),Some("not those bytes")).is_err(),"a request it cannot take")
     let held = ins.answer_from(w,"A","w1",ask_held,None)
     debug_assert(said(held.unwrap_or(base_codec::json_null())) == "{\"held\":false}","a hand-over refused in the middle is dropped there")

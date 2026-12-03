@@ -29,8 +29,8 @@ test "R10 P1-1: MoveHandle and remote move.vault.* coexist on PlaneInbox::serve 
   // Register MoveHandle exact methods first, and remote `move.vault.` second.
   let move_methods = ["handover.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.unused", "session.message", "session.read"]
   let sinks = [
-    Sink::{ methods: move_methods, spooled: [], describe: base_codec::json_obj([("move", base_codec::json_int(1))]), queue: q_move, wake: 1L },
-    Sink::{ methods: ["task.", "file.", "move.vault."], spooled: [], describe: base_codec::json_obj([]), queue: q_vault, wake: 2L },
+    Sink::{ methods: move_methods, spooled: [], spool_dir: "", gate: None, describe: base_codec::json_obj([("move", base_codec::json_int(1))]), queue: q_move, wake: 1L },
+    Sink::{ methods: ["task.", "file.", "move.vault."], spooled: [], spool_dir: "", gate: None, describe: base_codec::json_obj([]), queue: q_vault, wake: 2L },
   ]
   match select_sink(sinks, "move.vault.put") {
     Some(s) => debug_assert(s.wake == 2L, "move.vault.put dispatches to remote vault sink")
@@ -48,8 +48,8 @@ test "R10 P1-1: MoveHandle and remote move.vault.* coexist on PlaneInbox::serve 
   }
   // Even if a broad prefix `"move."` is registered first, longest-prefix matching still routes `move.vault.put` to `"move.vault."`.
   let overlapping = [
-    Sink::{ methods: ["move."], spooled: [], describe: base_codec::json_obj([]), queue: q_move, wake: 1L },
-    Sink::{ methods: ["move.vault."], spooled: [], describe: base_codec::json_obj([]), queue: q_vault, wake: 2L },
+    Sink::{ methods: ["move."], spooled: [], spool_dir: "", gate: None, describe: base_codec::json_obj([]), queue: q_move, wake: 1L },
+    Sink::{ methods: ["move.vault."], spooled: [], spool_dir: "", gate: None, describe: base_codec::json_obj([]), queue: q_vault, wake: 2L },
   ]
   match select_sink(overlapping, "move.vault.put") {
     Some(s) => debug_assert(s.wake == 2L, "specific prefix move.vault. wins over broad move.")
@@ -62,11 +62,11 @@ test "R10 P1-1: MoveHandle and remote move.vault.* coexist on PlaneInbox::serve 
   let registered : Array[Sink] = []
   while true {
     match plane.input.try_recv() {
-      Ok(Some(Serve(methods_csv, desc_raw, queue, wake, _))) => {
+      Ok(Some(Serve(methods_csv, desc_raw, queue, wake, _, _, _))) => {
         let ms : Array[String] = []
         for m in methods_csv.split(",") { if m != "" { ms.push(m) } }
         let desc = match base_codec::json_parse(desc_raw) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-        registered.push(Sink::{ methods: ms, spooled: [], describe: desc, queue: queue, wake: wake })
+        registered.push(Sink::{ methods: ms, spooled: [], spool_dir: "", gate: None, describe: desc, queue: queue, wake: wake })
       }
       _ => break
     }

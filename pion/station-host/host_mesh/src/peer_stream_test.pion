@@ -1,9 +1,13 @@
 import "station_sys"
 import "host_shim"
+import "crypto"
+import "base_codec"
+
+let TEST_SPOOL : String = "spool"
 
 fn spool_scratch(name : String) -> String {
   let dir = station_sys::tmpdir() + "/host-mesh-spool-" + name + "-" + host_shim::pid().to_string()
-  for n in station_sys::read_dir(dir + "/" + SPOOL_DIR).unwrap_or([]) { let _ = station_sys::unlink(dir + "/" + SPOOL_DIR + "/" + n) }
+  for n in station_sys::read_dir(dir + "/" + TEST_SPOOL).unwrap_or([]) { let _ = station_sys::unlink(dir + "/" + TEST_SPOOL + "/" + n) }
   debug_assert(station_sys::mkdir_p(dir), "scratch made")
   dir
 }
@@ -19,42 +23,112 @@ fn read_all(path : String) -> Bytes {
   }
 }
 
-test "bytes after a spooled request are written as they come into a file of their own, handed on whole" {
+test "bytes after a spooled request are written and hashed as they come into a file of their own, handed on whole" {
   let root = spool_scratch("whole")
-  let s = spool_open(root,-7L,1000L)
+  let s = spool_open(root,TEST_SPOOL,-7L,1000L)
   debug_assert(s.error == "", s.error)
   s.put("hello ".to_bytes())
   s.put(Bytes::new(0))
   s.put("world".to_bytes())
-  let path = match s.finish() { Ok(p) => p; Err(e) => { debug_assert(false,e); "" } }
-  debug_assert(read_all(path).to_string() == "hello world", "every piece, in order")
+  let got = s.finish()
+  debug_assert(got.error == "", got.error)
+  debug_assert(read_all(got.path).to_string() == "hello world", "every piece, in order")
+  debug_assert(got.sha256 == crypto::sha256_hex("hello world".to_bytes()), "hashed as written, never read again")
   // (created there alone: another of the same name is refused, never written over)
-  let again = spool_open(root,-7L,1000L)
-  debug_assert(again.error != "", "a spool file is never opened twice")
+  let again = spool_open(root,TEST_SPOOL,-7L,1000L)
+  debug_assert(again.error != "" && again.rel == "", "a spool file is never opened twice")
   // (its part took it away, or it is removed once answered)
   s.discard()
-  debug_assert(station_sys::lstat_raw(path).is_none(), "removed once answered")
+  debug_assert(station_sys::lstat_raw(got.path).is_none(), "removed once answered")
 }
 
-test "a spool that cannot be written is refused whole, nothing of it left" {
+test "a spool that cannot be written is refused whole, nothing of it left; one not admitted writes nothing" {
   let root = spool_scratch("fail")
-  let s = spool_open(root,-8L,1000L)
+  let s = spool_open(root,TEST_SPOOL,-8L,1000L)
   s.put("part".to_bytes())
+  let path = s.path
   s.fail("this station could not write what came (-1)")
-  debug_assert(station_sys::lstat_raw(s.path).is_none(), "its file removed")
+  debug_assert(station_sys::lstat_raw(path).is_none(), "its file removed")
   s.put("more".to_bytes())
-  debug_assert(s.finish() == Err("this station could not write what came (-1)"), "said back once the request came")
+  let said = s.finish()
+  debug_assert(said.error == "this station could not write what came (-1)" && said.path == "", "said to its part once the request came")
+  let refused = spool_refused(root,"not taken here")
+  refused.put("bytes".to_bytes())
+  debug_assert(refused.finish().error == "not taken here", "let go as they come")
+  debug_assert(station_sys::read_dir(root + "/" + TEST_SPOOL).unwrap_or(["?"]).length() == 0, "nothing written of either")
 }
 
-test "what a station killed as bytes came left in its spool is removed as it starts" {
+test "what a station killed as bytes came left in a spool is removed as its part registers" {
   let root = spool_scratch("start")
-  let left = spool_open(root,-9L,1000L)
+  let left = spool_open(root,TEST_SPOOL,-9L,1000L)
   left.put("cut short".to_bytes())
   // (killed: its descriptor gone with the process, its file left)
   let _ = station_sys::file_rw_close(left.handle)
   debug_assert(station_sys::lstat_raw(left.path).is_some(), "left behind")
-  spool_clear(root)
-  debug_assert(station_sys::read_dir(root + "/" + SPOOL_DIR).unwrap_or(["?"]).length() == 0, "none left")
-  spool_clear(root + "/none")
-  spool_clear("")
+  spool_clear(root,TEST_SPOOL)
+  debug_assert(station_sys::read_dir(root + "/" + TEST_SPOOL).unwrap_or(["?"]).length() == 0, "none left")
+  spool_clear(root + "/none",TEST_SPOOL)
+  spool_clear("",TEST_SPOOL)
+}
+
+test "a data directory named through a link spools in the directory it names" {
+  let root = spool_scratch("named")
+  let real = root + "/real"
+  debug_assert(station_sys::mkdir_p(real), "real")
+  let alias = root + "/alias"
+  let _ = station_sys::unlink(alias)
+  debug_assert(station_sys::symlink(real,alias), "a link to it")
+  let s = spool_open(spool_root(alias),TEST_SPOOL,-10L,1000L)
+  debug_assert(s.error == "", "taken through the link: " + s.error)
+  s.put("x".to_bytes())
+  let got = s.finish()
+  debug_assert(got.error == "" && got.path.starts_with(spool_root(alias) + "/"), got.path)
+  s.discard()
+}
+
+test "a gate takes only what its part opened, by station, workspace and id" {
+  let g = SpoolGate::new()
+  debug_assert(!g.admits("st","w1","h-1"), "none at first")
+  g.set("st","w1","h-1",true)
+  debug_assert(g.admits("st","w1","h-1"), "opened")
+  debug_assert(!g.admits("other","w1","h-1") && !g.admits("st","w2","h-1") && !g.admits("st","w1","h-2"), "only that one")
+  g.set("st","w1","h-1",false)
+  debug_assert(!g.admits("st","w1","h-1"), "closed")
+  g.reset([("st","w1","h-3")])
+  debug_assert(g.admits("st","w1","h-3") && !g.admits("st","w1","h-1"), "reset")
+}
+
+test "a request's read keeps its deadline moving while bytes come, and not while none do" {
+  let q = exchange_for("st","w1",Bytes::new(0),None,None,None,1L,Read,30000L)
+  debug_assert(q.came(Some("{\"workspace\":\"w1\",\"request\":{},\"bytes\":true}\n".to_bytes()),20000L).is_ok(), "head")
+  debug_assert(q.deadline == 50000L, "moved by the head")
+  // (a transfer far past 30 s that keeps moving: never cut)
+  let mut now = 20000L
+  for _ in 0..<10 { now = now + 25000L; debug_assert(q.came(Some(Bytes::new(65536)),now).is_ok(), "a piece"); debug_assert(q.deadline == now + ANSWER_MS, "moved") }
+  // (nothing came: its deadline stays)
+  let before = q.deadline
+  debug_assert(q.came(Some(Bytes::new(0)),now + 29000L).is_ok() && q.deadline == before, "not moved by nothing")
+  debug_assert(q.came(None,now + 29500L).is_ok() && q.frame.eof && q.deadline == before, "its end")
+}
+
+test "an ask with a file still queued as the plane stops is told so, its file closed" {
+  let dir = spool_scratch("stop")
+  let path = dir + "/sent.bin"
+  debug_assert(station_sys::write_file_atomic(path,"bytes".to_bytes()), "a file")
+  let f = match station_sys::file_open_ro(path) { Ok(f) => f; Err(_) => { debug_assert(false,"opened"); return } }
+  let inbox = PlaneInbox::new()
+  let queue : Channel[PeerReply] = Channel::new(1)
+  let message = PlaneMessage::AskFile(None,"st","{}",f.handle,f.size,Reply::{queue:queue,token:0L,wake:0L})
+  debug_assert(inbox.input.send(move message), "queued")
+  // (no plane reads it: the stop waits its bound, then answers what is left)
+  inbox.stop(10L)
+  match queue.recv_timeout(1000L) {
+    Ok(Some(r)) => debug_assert(match r.result { Err(e) => e == "station mesh stopped"; Ok(_) => false }, "told the mesh stopped")
+    _ => debug_assert(false, "answered at once")
+  }
+  debug_assert(f.pread(0L,1L).is_err(), "its file closed")
+  // (and one asked after: refused at once, its file closed)
+  let g = match station_sys::file_open_ro(path) { Ok(f) => f; Err(_) => { debug_assert(false,"opened"); return } }
+  debug_assert(match inbox.ask_file(None,"st",base_codec::json_obj([]),g).result { Err(e) => e == "station mesh stopped"; Ok(_) => false }, "refused")
+  debug_assert(g.pread(0L,1L).is_err(), "closed")
 }

@@ -69,9 +69,10 @@ page's rows (`handover_in`), so a drop after a restart takes all of it out; show
 the pages that may still come, however late, and lets that go once its chat is gone from here or begun again here, as
 `recycled`, never `done`, which only its sender says (`handover_recycle.pion`): a Node sender never does. Files go by builders_replica's carry in
 process, twice as Node's go: a first pass while the chat works, a file that changed or went meanwhile left for the second, held one
-(`handover_out.pion`); each file a piece at a time both ways, whatever its size (host_mesh `peer_stream.pion`), the receiver
-hashing what the mesh wrote as it came and renaming it into place, one that changed refused (`changed:`) without dropping the
-hand-over. The mover keeps `<data>/move/turn.json` (the turn under way) and `<data>/move/last.json` (each workspace's last) in
+(`handover_out.pion`, the second gathering over the first's lists); each file a piece at a time both ways, whatever its size
+(host_mesh `peer_stream.pion`), written only for a hand-over begun here and still taking files (the mover's `SpoolGate`)
+into `<data>/replica/handover/spool`, beside where it is put by a rename once its hash, taken as it came, is its name; one
+that changed refused (`changed:`) without dropping the hand-over, one this station's disk failed dropping it. The mover keeps `<data>/move/turn.json` (the turn under way) and `<data>/move/last.json` (each workspace's last) in
 Node's format (`move_last.pion`); words come from the config's language and the plane's brand where they are said (`Words`), never
 station_ops' process-wide cells, which other threads cannot read.
 
