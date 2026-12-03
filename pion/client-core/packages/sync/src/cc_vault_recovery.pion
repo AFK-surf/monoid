@@ -227,6 +227,11 @@ fn ClientCore::vault_keeps_read_k(self : ClientCore, sub : String, k : (Result[A
           if self.vault_keeps_ver(sub) == ver {
             self.vault.keeps.set(sub, ks)
           }
+          // (the first read of the person signed in, whoever reads them: those marked let go of once)
+          if self.vault.keeps_swept.get(sub).is_none() && self.membership.effective_sub() == sub {
+            self.vault.keeps_swept.set(sub, true)
+            self.vault_sweep_keeps_soon(sub, ks)
+          }
           k(Ok(ks))
         }
         Err(e) => k(Err(vault_storage_err(e.to_string())))
@@ -270,6 +275,10 @@ fn ClientCore::vault_keeps_change_k(
           k(Err(e))
           return
         }
+      }
+      if !ok() || self.account_epoch != epoch {
+        k(Err(self.vault_stale()))
+        return
       }
       change(cur, fn(c : Result[Option[Array[vault_core::RecoveryKeep]], protocol::CoreError]) -> Unit {
         match c {
@@ -339,7 +348,6 @@ fn ClientCore::vault_setup_pending(self : ClientCore, ws : String, safe : Bool) 
         self.vault.keeps_loading.remove(sub)
         match r {
           Ok(ks) => {
-            self.vault_sweep_keeps_soon(sub, ks)
             if ks.length() > 0 {
               self.vault_touched_all()
             }
@@ -355,7 +363,7 @@ fn ClientCore::vault_setup_pending(self : ClientCore, ws : String, safe : Bool) 
   }
 }
 
-/// Keeps marked `cleanup_pending` as first read (once a run) let go of, nobody asked (`clearTofuRecovery`): under the
+/// Keeps marked `cleanup_pending` as first read (once an account's run, `keeps_swept`) let go of, nobody asked (`clearTofuRecovery`): under the
 /// account as read, a failure left for the next run or a confirmation.
 fn ClientCore::vault_sweep_keeps_soon(self : ClientCore, sub : String, ks : Array[vault_core::RecoveryKeep]) -> Unit {
   let mut marked = false
@@ -582,10 +590,6 @@ fn ClientCore::vault_clear_keeps_k(self : ClientCore, sub : String, pub_key : Op
           }
         })
       })
-    }
-    if !ok() {
-      then(Err(self.vault_stale()))
-      return
     }
     if changed {
       self.vault_keeps_write_k(sub, marked, epoch, fn(w : Result[Unit, protocol::CoreError]) -> Unit {

@@ -115,6 +115,8 @@ struct VaultMem {
   keeps_ver : Map[String, Int]
   /// The persons whose keeps a page's first read is on its way for (`vault_setup_pending`).
   keeps_loading : Map[String, Bool]
+  /// The persons whose keeps were read once this account's run: those marked `cleanup_pending` swept then.
+  keeps_swept : Map[String, Bool]
   /// The last of the numbers given to entropy written to a slot no keep held yet, and each such slot's own: a set-up
   /// that failed lets go of only the entropy it wrote. Never let go of with an account.
   mut slot_seq : Int64
@@ -122,7 +124,7 @@ struct VaultMem {
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), oauth_busy: false, oauth_waiting: [], ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), slot_seq: 0L, slot_owner: Map::new() }
+  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), oauth_busy: false, oauth_waiting: [], ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new() }
 }
 
 /// Give the core its host for the vault (once, as the session starts): this app keeps keys from then on.
@@ -589,6 +591,7 @@ fn ClientCore::vault_let_go_account(self : ClientCore) -> Unit {
   self.vault.ask_fallback.clear()
   self.vault.keeps.clear()
   self.vault.keeps_loading.clear()
+  self.vault.keeps_swept.clear()
   self.vault.read_ok.clear()
   // (spreads waiting let go of, each told it ran: what it was asked under went)
   let waiting : Array[() -> Unit] = []

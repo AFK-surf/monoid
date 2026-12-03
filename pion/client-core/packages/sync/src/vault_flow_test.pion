@@ -329,10 +329,12 @@ struct VtHost {
   mut fail_get : Option[String]
   // (the secure storage's deletions held in `held` while set)
   mut hold_delete : Bool
+  // (while set, `hold_get` holds the reads of this key alone)
+  mut hold_only : Option[String]
 }
 
 fn VtHost::new() -> VtHost {
-  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None, fetched: [], answers: Map::new(), hold_get: false, hold_fetch: false, hold_set: false, gets: [], fail_get: None, hold_delete: false }
+  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None, fetched: [], answers: Map::new(), hold_get: false, hold_fetch: false, hold_set: false, gets: [], fail_get: None, hold_delete: false, hold_only: None }
 }
 
 fn VtHost::host(self : VtHost) -> VaultHost {
@@ -346,7 +348,7 @@ fn VtHost::host(self : VtHost) -> VaultHost {
         }
         None => ()
       }
-      if self.hold_get {
+      if self.hold_get && (match self.hold_only { Some(o) => o == key; None => true }) {
         // (what is kept as it was asked: a write after it is not seen by it)
         let then = self.storage.get(key)
         self.held.push(fn() -> Unit { k(Ok(then)) })
