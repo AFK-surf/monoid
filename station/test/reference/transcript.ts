@@ -560,38 +560,54 @@ function codexTimeline(r: Json, state: ReadState, out: TimelineEntry[]) {
     const count = callId === undefined ? 0 : (state.inner.get(callId) ?? 0);
     // Done with: what is kept between lines (and at every mark, read/transcripts.ts) is the scripts still running.
     if (callId !== undefined) state.inner.delete(callId);
-    for (let i = 0; i < count; i++) out.push({ ...result(!failed, `${callId ?? ""}#${i}`, ""), inScript: true });
+    // A failure is its call's only when the script made one call: of several, which one failed is not said.
+    for (let i = 0; i < count; i++) out.push({ ...result(!(failed && count === 1), `${callId ?? ""}#${i}`, ""), inScript: true });
   }
 }
 
 /// Whether a Codex tool's output (`text`, its words) says it failed, by what Codex itself writes, never by words a command
-/// printed: a command's exit code (`Process exited with code 1`); code mode's script that failed or ran out of time
-/// (`Script failed`, `Script timed out` heading its output); a call Codex could not make (`tool call error: `); or, in a
-/// script's output, a call's result the script printed whole (an item that is nothing but its JSON): a command's (an
-/// `exit_code` beside its `chunk_id`) that did not exit 0, an MCP tool's (`isError` beside its `content`), each as is or
-/// as `Promise.allSettled` gives it (`{"status":"fulfilled","value":…}`), or a call `Promise.allSettled` says was rejected.
+/// printed: a call Codex could not make (`tool call error: `); outside code mode, a command's exit code (`Process exited
+/// with code 1`); in code mode's output (`Script …` heading it), a script that failed or ran out of time (`Script failed`,
+/// `Script timed out`), or a call's result the script printed whole (an item that is nothing but its JSON, `printedFailed`).
 function codexFailed(output: Json, text: string): boolean {
-  const said = text.indexOf("Process exited with code ");
-  if (said >= 0 && /^[1-9]/.test(text.slice(said + 25))) return true;
-  if (text.startsWith("Script failed\n") || text.startsWith("Script timed out\n") || text.startsWith("tool call error: ")) return true;
-  if (!Array.isArray(output) || output.length < 2) return false;
-  const head = get(output[0], "text");
-  if (!isStr(head) || !head.startsWith("Script ")) return false;
+  if (text.startsWith("tool call error: ")) return true;
+  if (!text.startsWith("Script ")) {
+    const said = text.indexOf("Process exited with code ");
+    return said >= 0 && /^[1-9]/.test(text.slice(said + 25));
+  }
+  if (text.startsWith("Script failed\n") || text.startsWith("Script timed out\n")) return true;
+  if (!Array.isArray(output)) return false;
   return output.slice(1).some((item) => {
     const printed = get(item, "text");
-    if (get(item, "type") !== "input_text" || !isStr(printed) || !printed.startsWith("{")) return false;
-    let v: Json;
+    if (get(item, "type") !== "input_text" || !isStr(printed) || !(printed.startsWith("{") || printed.startsWith("["))) return false;
     try {
-      v = JSON.parse(printed);
+      return printedFailed(JSON.parse(printed));
     } catch {
       return false;
     }
-    if (get(v, "status") === "rejected" && get(v, "reason") !== undefined) return true;
-    const value = get(v, "status") === "fulfilled" ? get(v, "value") : v;
-    const code = get(value, "exit_code");
-    if (isStr(get(value, "chunk_id")) && typeof code === "number" && code !== 0) return true;
-    return get(value, "isError") === true && Array.isArray(get(value, "content"));
   });
+}
+
+/// A call's result a script printed whole that says it failed: a command's (an `exit_code` beside its `chunk_id`) that did
+/// not exit 0, or an MCP tool's (`isError` beside its `content`); each as is or as `Promise.allSettled` gives it
+/// (`{"status":"fulfilled","value":…}`), one rejected (`{"status":"rejected","reason":…}`), or an array of nothing but such
+/// settled results with one of them failed.
+function printedFailed(v: Json): boolean {
+  if (Array.isArray(v)) return v.length > 0 && v.every(settled) && v.some((e) => get(e, "status") === "rejected" || resultFailed(get(e, "value")));
+  if (get(v, "status") === "rejected" && get(v, "reason") !== undefined) return true;
+  return resultFailed(get(v, "status") === "fulfilled" ? get(v, "value") : v);
+}
+
+/// One of what `Promise.allSettled` gives.
+const settled = (v: Json) =>
+  (get(v, "status") === "fulfilled" && get(v, "value") !== undefined) || (get(v, "status") === "rejected" && get(v, "reason") !== undefined);
+
+/// A command's result that did not exit 0, or an MCP tool's error.
+function resultFailed(value: Json | undefined): boolean {
+  if (value === undefined) return false;
+  const code = get(value, "exit_code");
+  if (isStr(get(value, "chunk_id")) && typeof code === "number" && code !== 0) return true;
+  return get(value, "isError") === true && Array.isArray(get(value, "content"));
 }
 
 // ---- code mode's scripts ----

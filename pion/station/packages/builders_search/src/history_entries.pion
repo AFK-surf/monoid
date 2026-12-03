@@ -886,13 +886,14 @@ fn codex_entry(r : js_json::JValue, state : ReadState, out : Array[Entry]) -> Un
       Some(id) => id
       None => ""
     }
+    let each_ok = in_script_ok(failed, count)
     for i in 0..<count {
       out.push(
         make_entry(
           at,
           "tool_result",
           "",
-          ok=Some(!failed),
+          ok=Some(each_ok),
           call_id=Some(cid_str + "#" + i.to_string()),
           in_script=true,
         ),
@@ -1356,54 +1357,51 @@ pub fn entry_json(e : Entry, briefed : Bool) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
-/// transcript.ts `codexFailed`: whether a Codex tool's output says it failed, by what Codex itself writes (an exit code,
-/// a script that failed or ran out of time, a call it could not make, a call's result a script printed whole), never by
-/// words a command printed.
+/// Whether a call taken out of a script is told done well (transcript.ts `timelineOf`): a script's failure is its call's
+/// only when the script made one call, since of several, which one failed is not said.
+fn in_script_ok(failed : Bool, count : Int) -> Bool {
+  !(failed && count == 1)
+}
+
+/// transcript.ts `codexFailed`: whether a Codex tool's output says it failed, by what Codex itself writes (a call it could
+/// not make, a command's exit code outside code mode, a script that failed or ran out of time, a call's result a script
+/// printed whole), never by words a command printed.
 fn codex_failed(output : js_json::JValue, text : String) -> Bool {
-  let mark = "Process exited with code "
-  match str_find_bytes(text, mark) {
-    Some(pos) => {
-      let raw = text.to_bytes()
-      let next = pos + mark.to_bytes().length()
-      if next < raw.length() {
-        let c = raw[next].to_int() & 0xFF
-        if c >= 49 && c <= 57 {
-          return true
-        }
-      }
-    }
-    None => ()
+  if text.starts_with("tool call error: ") {
+    return true
   }
-  if text.starts_with("Script failed\n") ||
-  text.starts_with("Script timed out\n") ||
-  text.starts_with("tool call error: ") {
+  if !text.starts_with("Script ") {
+    let mark = "Process exited with code "
+    match str_find_bytes(text, mark) {
+      Some(pos) => {
+        let raw = text.to_bytes()
+        let next = pos + mark.to_bytes().length()
+        if next < raw.length() {
+          let c = raw[next].to_int() & 0xFF
+          return c >= 49 && c <= 57
+        }
+        return false
+      }
+      None => return false
+    }
+  }
+  if text.starts_with("Script failed\n") || text.starts_with("Script timed out\n") {
     return true
   }
   let items = match output {
     js_json::JValue::Arr(xs) => xs
     _ => return false
   }
-  if items.length() < 2 {
-    return false
-  }
-  match last_field(items[0], "text") {
-    Some(js_json::JValue::Str(u)) => {
-      if !js_json::sanitize_str(u).starts_with("Script ") {
-        return false
-      }
-    }
-    _ => return false
-  }
   for i in 1..<items.length() {
-    if printed_failure(items[i]) {
+    if printed_item_failed(items[i]) {
       return true
     }
   }
   false
 }
 
-/// A script's output item that is nothing but a failed call's result, printed whole (transcript.ts `codexFailed`).
-fn printed_failure(item : js_json::JValue) -> Bool {
+/// A script's output item that is nothing but a call's result printed whole, one that failed (transcript.ts `codexFailed`).
+fn printed_item_failed(item : js_json::JValue) -> Bool {
   match last_field(item, "type") {
     Some(js_json::JValue::Str(t)) => {
       if js_json::sanitize_str(t) != "input_text" {
@@ -1416,28 +1414,72 @@ fn printed_failure(item : js_json::JValue) -> Bool {
     Some(js_json::JValue::Str(u)) => u
     _ => return false
   }
-  if units.length() == 0 || units[0] != 123 {
+  if units.length() == 0 || (units[0] != 123 && units[0] != 91) {
     return false
   }
-  let v = match js_json::parse_units(units) {
-    Ok(v) => v
-    Err(_) => return false
+  match js_json::parse_units(units) {
+    Ok(v) => printed_failed(v)
+    Err(_) => false
   }
-  let status = match last_field(v, "status") {
+}
+
+/// transcript.ts `printedFailed`: a call's result a script printed that says it failed, as is, as `Promise.allSettled`
+/// gives it, or an array of nothing but such settled results with one of them failed.
+fn printed_failed(v : js_json::JValue) -> Bool {
+  match v {
+    js_json::JValue::Arr(xs) => {
+      if xs.length() == 0 {
+        return false
+      }
+      let mut any = false
+      for i in 0..<xs.length() {
+        if !settled(xs[i]) {
+          return false
+        }
+        if status_of(xs[i]) == "rejected" {
+          any = true
+        } else {
+          match last_field(xs[i], "value") {
+            Some(x) => if result_failed(x) { any = true }
+            None => ()
+          }
+        }
+      }
+      any
+    }
+    _ => {
+      let status = status_of(v)
+      if status == "rejected" && last_field(v, "reason") is Some(_) {
+        return true
+      }
+      if status == "fulfilled" {
+        match last_field(v, "value") {
+          Some(x) => result_failed(x)
+          None => false
+        }
+      } else {
+        result_failed(v)
+      }
+    }
+  }
+}
+
+fn status_of(v : js_json::JValue) -> String {
+  match last_field(v, "status") {
     Some(js_json::JValue::Str(s)) => js_json::sanitize_str(s)
     _ => ""
   }
-  if status == "rejected" && last_field(v, "reason") is Some(_) {
-    return true
-  }
-  let value = if status == "fulfilled" {
-    match last_field(v, "value") {
-      Some(x) => x
-      None => return false
-    }
-  } else {
-    v
-  }
+}
+
+/// One of what `Promise.allSettled` gives.
+fn settled(v : js_json::JValue) -> Bool {
+  let status = status_of(v)
+  (status == "fulfilled" && last_field(v, "value") is Some(_)) ||
+  (status == "rejected" && last_field(v, "reason") is Some(_))
+}
+
+/// A command's result that did not exit 0, or an MCP tool's error.
+fn result_failed(value : js_json::JValue) -> Bool {
   let ran = match (last_field(value, "chunk_id"), last_field(value, "exit_code")) {
     (Some(js_json::JValue::Str(_)), Some(js_json::JValue::Num(code))) => code != 0.0
     _ => false

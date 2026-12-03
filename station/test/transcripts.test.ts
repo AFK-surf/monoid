@@ -595,6 +595,14 @@ export const CODEX_FAILED: [string, string, boolean][] = [
     ["items not a script's", "{\"type\":\"response_item\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":[{\"type\":\"input_text\",\"text\":\"hello\"},{\"type\":\"input_text\",\"text\":\"{\\\"chunk_id\\\":\\\"c\\\",\\\"exit_code\\\":1}\"}]}}", false],
     ["a name given twice", "{\"type\":\"response_item\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"x\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script completed\\nWall time 0.1 seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"{\\\"chunk_id\\\":\\\"c\\\",\\\"exit_code\\\":1,\\\"exit_code\\\":0}\"}]}}", false],
     ["exited 0", "{\"type\":\"response_item\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"Process exited with code 0\\nOutput:\\n\"}}", false],
+    ["a settled batch with a rejected call", "{\"type\":\"response_item\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"x\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script completed\\nWall time 0.1 seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"[{\\\"status\\\":\\\"fulfilled\\\",\\\"value\\\":{\\\"chunk_id\\\":\\\"a\\\",\\\"exit_code\\\":0,\\\"output\\\":\\\"\\\"}},{\\\"status\\\":\\\"rejected\\\",\\\"reason\\\":{}}]\"}]}}", true],
+    ["a settled batch with a command that exited 2", "{\"type\":\"response_item\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"x\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script completed\\nWall time 0.1 seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"[{\\\"status\\\":\\\"fulfilled\\\",\\\"value\\\":{\\\"chunk_id\\\":\\\"a\\\",\\\"exit_code\\\":0}},{\\\"status\\\":\\\"fulfilled\\\",\\\"value\\\":{\\\"chunk_id\\\":\\\"b\\\",\\\"exit_code\\\":2}}]\"}]}}", true],
+    ["a settled batch all well", "{\"type\":\"response_item\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"x\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script completed\\nWall time 0.1 seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"[{\\\"status\\\":\\\"fulfilled\\\",\\\"value\\\":{\\\"chunk_id\\\":\\\"a\\\",\\\"exit_code\\\":0}},{\\\"status\\\":\\\"fulfilled\\\",\\\"value\\\":{\\\"content\\\":[],\\\"isError\\\":false}}]\"}]}}", false],
+    ["a plain array", "{\"type\":\"response_item\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"x\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script completed\\nWall time 0.1 seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"[{\\\"chunk_id\\\":\\\"c\\\",\\\"exit_code\\\":1}]\"}]}}", false],
+    ["an array not all settled", "{\"type\":\"response_item\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"x\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script completed\\nWall time 0.1 seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"[{\\\"status\\\":\\\"rejected\\\",\\\"reason\\\":{}},{\\\"chunk_id\\\":\\\"c\\\",\\\"exit_code\\\":1}]\"}]}}", false],
+    ["an empty array", "{\"type\":\"response_item\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"x\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script completed\\nWall time 0.1 seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"[]\"}]}}", false],
+    ["a command that exited 0 printing an exit code", "{\"type\":\"response_item\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"x\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script completed\\nWall time 0.1 seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"{\\\"chunk_id\\\":\\\"c1\\\",\\\"exit_code\\\":0,\\\"output\\\":\\\"log: Process exited with code 2\\\"}\"}]}}", false],
+    ["a script's words with an exit code", "{\"type\":\"response_item\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"x\",\"output\":\"Script completed\\nWall time 1 seconds\\nOutput:\\nProcess exited with code 2\"}}", false],
 ];
 
 test("a Codex call failed by what Codex writes of it: a script failed or out of time, a call it could not make, a call's result printed whole", () => {
@@ -605,3 +613,19 @@ test("a Codex call failed by what Codex writes of it: a script failed or out of 
     assert.equal(out[0]?.ok, !failed, label);
   }
 });
+
+test("a Codex script's failure is its call's only when the script made one call", () => {
+  const item = (payload: object) => ({ type: "response_item", timestamp: "2026-10-24T00:00:00Z", payload });
+  const failedScript = [{ type: "input_text", text: "Script failed\nWall time 0.1 seconds\nOutput:\n" }];
+  const oks = (script: string) => {
+    const state = { inner: new Map<string, number>() };
+    const out: TimelineEntry[] = [];
+    timelineOf("codex", item({ type: "custom_tool_call", name: "exec", call_id: "x", input: script }), state, out);
+    const given: TimelineEntry[] = [];
+    timelineOf("codex", item({ type: "custom_tool_call_output", call_id: "x", output: failedScript }), state, given);
+    return given.map((e) => e.ok);
+  };
+  assert.deepEqual(oks('const a = await tools.exec_command({"cmd":"ls"}); const b = await tools.exec_command({"cmd":"false"}); text(a, b)'), [false, true, true]);
+  assert.deepEqual(oks('const a = await tools.exec_command({"cmd":"false"}); text(a)'), [false, false]);
+});
+

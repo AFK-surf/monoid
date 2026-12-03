@@ -1436,7 +1436,13 @@ pub fn RemoteCtx::tool_k(
                             base_codec::Json::Str(r) => r
                             _ => ""
                           }
-                          let said = file_advice(sessions_core::error_message(e), sessions_core::text_of(args, "station"), key, root_text)
+                          let said = file_advice(
+                            sessions_core::error_message(e),
+                            sessions_core::text_of(args, "station"),
+                            key,
+                            sessions_core::text_of(args, "direction"),
+                            root_text,
+                          )
                           match said {
                             Some(m) => k(effect::Exit::Failed(with_message(e, m)))
                             None => k(fex)
@@ -2405,14 +2411,21 @@ pub fn RemoteCtx::close_round_k(self : RemoteCtx, path : String, k : (effect::Ex
   })
 }
 
-/// What station_file's agent is told where the bare refusal leaves it guessing what to do next: a key not prepared there
-/// (a station before or a rig says it its own way), a local file outside the session's workspace (named, so the agent
-/// sees where it is).
-pub fn file_advice(message : String, station : String, key : String, root : String) -> Option[String] {
+/// What station_file's agent is told where the bare refusal leaves it guessing what to do next: a key not known there (a
+/// station before or a rig says it its own way): to upload, one to prepare first; to download, one to look for, since
+/// preparing it would only make an empty task. A local file outside the session's workspace: the workspace, named.
+pub fn file_advice(message : String, station : String, key : String, direction : String, root : String) -> Option[String] {
   if message == "unknown task" || message.starts_with("unknown remote task") {
+    let head = "unknown task \"" + key + "\" on " + station
+    if direction == "upload" {
+      return Some(
+        head +
+        ": call station_task action=\"prepare\" with this key first (not in parallel with station_file) and wait for prepared: true",
+      )
+    }
     return Some(
-      "unknown task \"" + key + "\" on " + station +
-      ": call station_task action=\"prepare\" with this key first (not in parallel with station_file) and wait for prepared: true",
+      head +
+      ": check that station, key, and session match the task whose output you want (station_task action=\"list\" shows this session's tasks on that station)",
     )
   }
   if message == "local file must be inside this session workspace" && root != "" {

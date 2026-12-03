@@ -1027,7 +1027,9 @@ describe("remote", { concurrency: true }, () => {
     await assert.rejects(use("station_file", { station: "B", key: "k1", direction: "download", path: "out.txt", local: "out.txt" }), /already exists/);
     // Refusals say what to do next: the workspace the local file must be in, a key to prepare first.
     await assert.rejects(use("station_file", { station: "B", key: "k1", direction: "download", path: "out.txt", local: "/elsewhere/out.txt" }), (e: Error) => e.message === `local file must be inside this session workspace (${home}): name the file by a path in it, or relative to it`);
-    await assert.rejects(use("station_file", { station: "B", key: "unprepared", direction: "download", path: "out.txt", local: "other.txt" }), (e: Error) => e.message === 'unknown task "unprepared" on B: call station_task action="prepare" with this key first (not in parallel with station_file) and wait for prepared: true');
+    await assert.rejects(use("station_file", { station: "B", key: "unprepared", direction: "download", path: "out.txt", local: "other.txt" }), (e: Error) => e.message === 'unknown task "unprepared" on B: check that station, key, and session match the task whose output you want (station_task action="list" shows this session\'s tasks on that station)');
+    writeFileSync(join(home, "upload.txt"), "in\n");
+    await assert.rejects(use("station_file", { station: "B", key: "unprepared", direction: "upload", path: "in.txt", local: "upload.txt" }), (e: Error) => e.message === 'unknown task "unprepared" on B: call station_task action="prepare" with this key first (not in parallel with station_file) and wait for prepared: true');
     // The chat closed: the target's directory for it goes.
     const room = b.remote.room("ws", "A", "s1");
     assert.ok(existsSync(room));
