@@ -1142,7 +1142,7 @@ jobs:
       - name: Agents' runners and terminals on Windows on ARM64
         run: cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts test/terminals.test.ts
       - name: The installer's architecture on Windows on ARM64
-        run: node --test --test-name-pattern='architecture' cloud/test/install-windows.test.ts
+        run: node --test --test-name-pattern='architecture|PeMachine|PeSubsystem|PowerShell parses' cloud/test/install-windows.test.ts
 
   # main: the prebuilt natives in the releases bucket's natives/ (what `prebuild --release` put in the release
   # native-artifacts, the prebuild workflow's or a Mac's, copied over: nothing is built here), once the API (which serves

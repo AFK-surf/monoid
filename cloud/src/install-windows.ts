@@ -141,6 +141,9 @@ if ($env:STILLFAIL_RELEASE_SHA256) {
 if ($arch -notin 'AMD64', 'ARM64') { $machine = "Windows $arch"; Fail (__SAY(cloud.install.unsupported, machine=$machine)) }
 $platform = if ($arch -eq 'ARM64') { 'win32-arm64' } else { 'win32-x64' }
 $nodeArch = if ($arch -eq 'ARM64') { 'arm64' } else { 'x64' }
+# The machine every program of the release is for (PeMachine's): a node.exe, launcher or rescue of the other one is
+# not this release's, though Windows on ARM64 runs x64's (an x64 node.exe cannot load ARM64's mesh.node).
+$wantMachine = if ($arch -eq 'ARM64') { 0xAA64 } else { 0x8664 }
 # STILLFAIL_TASK and STILLFAIL_BIN, as STILLFAIL_DATA, put a station apart (a test's): its task, where its command goes.
 # Kept in windows.json for its updates (the station's own update is not told them).
 $apart = $null
@@ -202,16 +205,17 @@ $nodeDir = $null
 if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
   $nodeVersion = (Get-Content (Join-Path $new 'NODE_VERSION') -Raw).Trim()
   $nodeDir = Join-Path $data "node\\v$nodeVersion"
-  if (-not (Test-Path (Join-Path $nodeDir 'node.exe'))) {
+  # (kept only when it is this machine's: an x64 station's Node of the same version, from before, is not)
+  if (-not (Test-Path (Join-Path $nodeDir 'node.exe')) -or (PeMachine (Join-Path $nodeDir 'node.exe')) -ne $wantMachine) {
     $part = "$nodeDir.part"
     if (Test-Path $part) { Remove-Item -Recurse -Force $part }
     New-Item -ItemType Directory -Force $part | Out-Null
     # The node.exe that node on PATH runs, when it is this version: what is on PATH can be a version manager's shim.
     $own = Get-Command node.exe -ErrorAction SilentlyContinue
-    $ownExe = if ($own) { try { & $own.Source -e "if (process.version === 'v$nodeVersion') console.log(process.execPath)" 2>$null } catch { $null } }
+    $ownExe = if ($own) { try { & $own.Source -e "if (process.version === 'v$nodeVersion' && process.arch === '$nodeArch') console.log(process.execPath)" 2>$null } catch { $null } }
     # With the signed hash of node.exe (STILLFAIL_NODE_SHA256), the machine's own only when it is that very one.
     $signedNode = $env:STILLFAIL_NODE_SHA256
-    if ($ownExe -and (Test-Path -LiteralPath $ownExe) -and (-not $signedNode -or (Get-FileHash -Algorithm SHA256 -LiteralPath $ownExe).Hash -eq $signedNode)) {
+    if ($ownExe -and (Test-Path -LiteralPath $ownExe) -and (PeMachine $ownExe) -eq $wantMachine -and (-not $signedNode -or (Get-FileHash -Algorithm SHA256 -LiteralPath $ownExe).Hash -eq $signedNode)) {
       Copy-Item -LiteralPath $ownExe (Join-Path $part 'node.exe')
     } else {
       $nodeFile = "node-v$nodeVersion-win-$nodeArch.zip"
@@ -229,7 +233,8 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
       # Signed: node.exe itself (nodejs.org's zip, as the release was signed with it).
       if ($signedNode -and (Get-FileHash -Algorithm SHA256 (Join-Path $part 'node.exe')).Hash -ne $signedNode) { Fail (__SAY(cloud.install.node.mismatch, version=$nodeVersion)) }
     }
-    if ((& (Join-Path $part 'node.exe') -v) -ne "v$nodeVersion") { Fail (__SAY(cloud.install.node.broken, version=$nodeVersion)) }
+    if ((PeMachine (Join-Path $part 'node.exe')) -ne $wantMachine -or (& (Join-Path $part 'node.exe') -v) -ne "v$nodeVersion") { Fail (__SAY(cloud.install.node.broken, version=$nodeVersion)) }
+    if (Test-Path $nodeDir) { Remove-Item -Recurse -Force $nodeDir }
     Move-Item $part $nodeDir
   }
   New-Item -ItemType Directory -Force (Join-Path $new 'node') | Out-Null
@@ -285,10 +290,12 @@ function EnsureRescue {
     } catch {}
   }
   if (-not (Test-Path -LiteralPath $rescueBin)) { return }
-  # The one replacement of an installed rescue: a console-subsystem binary (PE subsystem 3, before rescue was a GUI
-  # program) opens a console window on the desktop at every logon. When this release's is a GUI one (2), its task and
-  # the processes running that exact file stop, the file is replaced, and the task below starts it again.
-  if ($rSrc -and (PeSubsystem $rescueBin) -eq 3 -and (PeSubsystem $rSrc) -eq 2) {
+  # The two replacements of an installed rescue: a console-subsystem binary (PE subsystem 3, before rescue was a GUI
+  # program) opens a console window on the desktop at every logon; and one for the other machine (an x64 station's on
+  # ARM64, installed again as ARM64's) would ask for that machine's upgrades. When this release's is a GUI one (2), or
+  # for another machine, its task and the processes running that exact file stop, the file is replaced, and the task
+  # below starts it again.
+  if ($rSrc -and (((PeSubsystem $rescueBin) -eq 3 -and (PeSubsystem $rSrc) -eq 2) -or ((PeMachine $rSrc) -ne 0 -and (PeMachine $rescueBin) -ne (PeMachine $rSrc)))) {
     try {
       & $rSrc --self-check | Out-Null
       if ($LASTEXITCODE -eq 0) {
@@ -321,7 +328,8 @@ function EnsureRescue {
 $haveTask = [bool](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)
 # Already on this release, and running as its task runs it: nothing to do (unless locally replaced).
 $version = Join-Path $app 'VERSION'
-if (-not $Token -and $station -and $haveTask -and -not (Test-Path (Join-Path $app 'OVERRIDE')) -and (Test-Path $version) -and ((Get-Content $version -Raw).Trim() -eq (Get-Content (Join-Path $new 'VERSION') -Raw).Trim())) {
+# (and for this machine: an x64 station on ARM64 of the same release, installed again, becomes ARM64's)
+if (-not $Token -and $station -and $haveTask -and -not (Test-Path (Join-Path $app 'OVERRIDE')) -and (Test-Path $version) -and ((Get-Content $version -Raw).Trim() -eq (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()) -and (PeMachine (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe')) -eq $wantMachine) {
   EnsureRescue
   Copy-Item (Join-Path $new 'CHANNEL') (Join-Path $app 'CHANNEL') -ErrorAction SilentlyContinue
   $short = (Get-Content $version -Raw).Trim().Substring(0, 7)

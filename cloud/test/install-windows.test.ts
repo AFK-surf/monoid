@@ -363,7 +363,7 @@ test("the Windows installer's Node step, run on a release with no NODE_VERSION, 
 
 test("an installed console-subsystem stillfail-rescue (a window at every logon) is replaced once by the release's GUI one", () => {
   const script = windowsInstallScript("https://ember.test", "stable", "en");
-  assert.match(script, /if \(\$rSrc -and \(PeSubsystem \$rescueBin\) -eq 3 -and \(PeSubsystem \$rSrc\) -eq 2\)/);
+  assert.match(script, /if \(\$rSrc -and \(\(\(PeSubsystem \$rescueBin\) -eq 3 -and \(PeSubsystem \$rSrc\) -eq 2\) -or \(\(PeMachine \$rSrc\) -ne 0 -and \(PeMachine \$rescueBin\) -ne \(PeMachine \$rSrc\)\)\)\)/);
   // Only the processes running that exact file stop, never every stillfail-rescue by its name.
   assert.match(script, /Where-Object \{ \$_\.ExecutablePath -and \[IO\.Path\]::GetFullPath\(\$_\.ExecutablePath\) -eq \[IO\.Path\]::GetFullPath\(\$rescueBin\) \}/);
 });
@@ -431,21 +431,62 @@ test("the Windows installer's architecture: the machine's, STILLFAIL_ARCH's, or 
       return data;
     };
     const run = (data: string, env: Record<string, string>) => {
-      const done = spawnSync(powershell!, ["-NoProfile", "-Command", `function Fail([string]$m) { Write-Output "fail $m"; exit 0 }\n$data = '${data}'\n${block}\nWrite-Output "$platform $nodeArch"`], {
+      const done = spawnSync(powershell!, ["-NoProfile", "-Command", `function Fail([string]$m) { Write-Output "fail $m"; exit 0 }\n$data = '${data}'\n${block}\nWrite-Output "$platform $nodeArch $('{0:X}' -f $wantMachine)"`], {
         encoding: "utf8", env: { ...process.env, STILLFAIL_RELEASE_SHA256: "", ...env },
       });
       assert.equal(done.status, 0, done.stderr);
       return done.stdout.trim();
     };
     const fresh = station("fresh", null);
-    assert.equal(run(fresh, { STILLFAIL_ARCH: "ARM64" }), "win32-arm64 arm64");
-    assert.equal(run(fresh, { STILLFAIL_ARCH: "AMD64" }), "win32-x64 x64");
+    assert.equal(run(fresh, { STILLFAIL_ARCH: "ARM64" }), "win32-arm64 arm64 AA64");
+    assert.equal(run(fresh, { STILLFAIL_ARCH: "AMD64" }), "win32-x64 x64 8664");
     assert.match(run(fresh, { STILLFAIL_ARCH: "x86" }), /^fail /);
     // A station's own update keeps what it runs: an x64 one on ARM64 stays x64; ARM64's stays ARM64
-    assert.equal(run(station("x64", 0x8664), { STILLFAIL_ARCH: "ARM64", STILLFAIL_RELEASE_SHA256: "0".repeat(64) }), "win32-x64 x64");
-    assert.equal(run(station("arm64", 0xaa64), { STILLFAIL_ARCH: "AMD64", STILLFAIL_RELEASE_SHA256: "0".repeat(64) }), "win32-arm64 arm64");
+    assert.equal(run(station("x64", 0x8664), { STILLFAIL_ARCH: "ARM64", STILLFAIL_RELEASE_SHA256: "0".repeat(64) }), "win32-x64 x64 8664");
+    assert.equal(run(station("arm64", 0xaa64), { STILLFAIL_ARCH: "AMD64", STILLFAIL_RELEASE_SHA256: "0".repeat(64) }), "win32-arm64 arm64 AA64");
     // Run by hand (no signed hash), the machine's own, whatever is installed
-    assert.equal(run(station("byhand", 0x8664), { STILLFAIL_ARCH: "ARM64" }), "win32-arm64 arm64");
+    assert.equal(run(station("byhand", 0x8664), { STILLFAIL_ARCH: "ARM64" }), "win32-arm64 arm64 AA64");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the Windows installer keeps no program of the other machine: Node, the up-to-date check and rescue go by PeMachine", () => {
+  const script = windowsInstallScript("https://ember.test", "stable", "en");
+  assert.match(script, /\$wantMachine = if \(\$arch -eq 'ARM64'\) \{ 0xAA64 \} else \{ 0x8664 \}/);
+  // A kept node.exe of the other machine (an x64 station's on ARM64, same version) is fetched again, not copied beside ARM64's mesh.node
+  assert.match(script, /if \(-not \(Test-Path \(Join-Path \$nodeDir 'node\.exe'\)\) -or \(PeMachine \(Join-Path \$nodeDir 'node\.exe'\)\) -ne \$wantMachine\) \{/);
+  assert.match(script, /if \(Test-Path \$nodeDir\) \{ Remove-Item -Recurse -Force \$nodeDir \}\n\s*Move-Item \$part \$nodeDir/);
+  // The machine's own node.exe on PATH only when it is this machine's build
+  assert.match(script, /process\.arch === '\$nodeArch'/);
+  assert.match(script, /if \(\$ownExe -and \(Test-Path -LiteralPath \$ownExe\) -and \(PeMachine \$ownExe\) -eq \$wantMachine -and/);
+  assert.match(script, /if \(\(PeMachine \(Join-Path \$part 'node\.exe'\)\) -ne \$wantMachine -or/);
+  // "Up to date" only when the installed launcher is this machine's too
+  assert.match(script, /-eq \(Get-Content \(Join-Path \$new 'VERSION'\) -Raw\)\.Trim\(\)\) -and \(PeMachine \(Join-Path \$app 'mesh\\target\\release\\stillfail-station\.exe'\)\) -eq \$wantMachine\) \{/);
+  // PeMachine is defined before its first use
+  assert.ok(script.indexOf("function PeMachine") < script.indexOf("PeMachine (Join-Path"));
+});
+
+test("PeMachine reads a PE file's machine, and 0 from what is not one", { skip: !powershell && "no PowerShell" }, () => {
+  const script = windowsInstallScript("https://ember.test", "stable", "en");
+  const fn = /^function PeMachine[\s\S]*?^\}$/m.exec(script)?.[0];
+  assert.ok(fn);
+  const dir = mkdtempSync(join(tmpdir(), "pe-machine-"));
+  try {
+    const pe = (machine: number) => {
+      const b = Buffer.alloc(0x200);
+      b.write("MZ", 0, "latin1");
+      b.writeInt32LE(0x80, 0x3c);
+      b.write("PE\0\0", 0x80, "latin1");
+      b.writeUInt16LE(machine, 0x84);
+      return b;
+    };
+    writeFileSync(join(dir, "arm64.exe"), pe(0xaa64));
+    writeFileSync(join(dir, "x64.exe"), pe(0x8664));
+    writeFileSync(join(dir, "short.exe"), Buffer.from("MZ"));
+    const run = spawnSync(powershell!, ["-NoProfile", "-Command", `${fn}\n'arm64','x64','short','missing' | ForEach-Object { PeMachine (Join-Path '${dir}' "$_.exe") }`], { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(run.stdout.trim().split(/\r?\n/), [String(0xaa64), String(0x8664), "0", "0"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
