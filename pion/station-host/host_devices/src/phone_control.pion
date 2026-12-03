@@ -505,6 +505,24 @@ fn handle_phone_control_op(
         Some(v) => v
         None => { let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json("not a signature") }); return }
       }
+      let (chk_req_id, _chk_exp, chk_text) = match validate_signed_revoke(signed) {
+        Ok(t) => t
+        Err(why) => { let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json(why) }); return }
+      }
+      if store.station_id != "" {
+        let rev_st = signed_revoke_station(chk_text)
+        if rev_st == store.station_id || rev_st.ends_with("/" + store.station_id) {
+          match store.get_phone_request(chk_req_id) {
+            Ok(Some(g)) if ascii_lower(g.owner) == email_lc => {
+              if store.session_workspace(g.session) != Ok(Some(workspace)) {
+                let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json("cross-workspace revoke denied") })
+                return
+              }
+            }
+            _ => ()
+          }
+        }
+      }
       match store.keep_phone_revoke(email_lc, signed, now_secs) {
         Err(why) => { let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json(why) }) }
         Ok(Some((req_id, kept_json))) => {

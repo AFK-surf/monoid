@@ -251,7 +251,9 @@ fn spawn_real_wire_phone_worker(
                       let sb = StringBuilder()
                       let n = tcp_read_nb(w, h.bridge_fd, sb, 4096)
                       if n > 0 {
-                        let _ = tcp_write(w, h.bridge_fd, sb.to_string())
+                        if host_devices::write_all_nosig(w, h.bridge_fd, sb.to_string(), h.cancel, 5000).is_err() {
+                          stop = true
+                        }
                       } else if n == 0 {
                         saw_client_fin = true
                         stop = true
@@ -265,7 +267,7 @@ fn spawn_real_wire_phone_worker(
                 if stop { break }
               }
               if saw_client_fin && !host_runtime::cancelled(h.cancel) {
-                let _ = tcp_write(w, h.bridge_fd, "TAIL-FIN")
+                let _ = host_devices::write_all_nosig(w, h.bridge_fd, "TAIL-FIN", h.cancel, 5000)
                 let _ = host_runtime::shutdown_write(h.bridge_fd)
               }
               r.close(w)
@@ -593,7 +595,7 @@ fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> 
     let relay_wrong_owner = svc.handle_phone_control(w, phone_key, "other@example.com", "ws-1", "{\"adb\":{\"op\":\"revoke\",\"relay\":true,\"signed\":{\"body\":{\"v\":1,\"station\":\"ws-1/st1\",\"request\":\"" + gid + "\",\"exp\":" + rev_exp.to_string() + "},\"sig\":{\"key\":\"ed25519:bb\",\"sig\":\"rv3\"}}}}", req_tok)
     debug_assert(relay_wrong_owner.status == 200, "wrong-owner relay stored under other")
     let relay_wrong_ws = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-2", "{\"adb\":{\"op\":\"revoke\",\"relay\":true,\"signed\":{\"body\":{\"v\":1,\"station\":\"ws-1/st1\",\"request\":\"" + gid + "\",\"exp\":" + rev_exp.to_string() + "},\"sig\":{\"key\":\"ed25519:aa\",\"sig\":\"rv4\"}}}}", req_tok)
-    debug_assert(relay_wrong_ws.status == 200, "wrong-ws relay handled")
+    debug_assert(relay_wrong_ws.status == 422, "wrong-ws relay targeting local grant denied")
     debug_assert(tcp_write(w, live_fd, "STIL") == 4 && tcp_read(w, live_fd, 16) == "STIL", "cross-station/owner/ws relay revokes leave local grant stream alive")
 
     // Local revoke cuts the production ADB stream immediately AND edits/closes the card via production outbox replay!
