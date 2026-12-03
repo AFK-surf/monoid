@@ -332,9 +332,6 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => {
           applied += n
-          if n > 0 && (ev.name == "job" || ev.name == "job-removed" || ev.name == "session" || ev.name == "session-removed") {
-            workload_flag[0] = true
-          }
           if n > 0 {
             if ev.name == "session-removed" {
               match j_opt_str(payload, "key") {

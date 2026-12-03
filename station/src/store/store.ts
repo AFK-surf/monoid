@@ -2641,7 +2641,13 @@ export class Store {
   }
 
   setRunning(key: string, running: boolean): void {
-    this.#updateSession(key, "UPDATE sessions SET running = ?1, last_active_at = ?2 WHERE key = ?3", flag(running), this.now(), key);
+    const next = flag(running);
+    this.#with((changes) => {
+      const was = this.#one("SELECT running FROM sessions WHERE key = ?", key)?.running;
+      this.#run("UPDATE sessions SET running = ?1, last_active_at = ?2 WHERE key = ?3", next, this.now(), key);
+      changes.push({ type: "session", key });
+      if (was !== undefined && Number(was) !== next) changes.push({ type: "workload" });
+    });
   }
 
   #updateSession(key: string, sql: string, ...args: Arg[]): void {
@@ -5345,6 +5351,7 @@ export class Store {
         id, session, kind, this.now(), by.profile, by.person, by.thread,
       );
       changes.push({ type: "session", key: session });
+      if (kind !== "title") changes.push({ type: "workload" });
     });
   }
 
@@ -5384,6 +5391,7 @@ export class Store {
   /// a card closed while it ran (closeCard) needs nothing more: it ends final.
   endTurn(id: string, outcome: string, detail: string | null, declared: string | null, waitSeconds: number | null): void {
     this.#with((changes) => {
+      const prev = this.#one("SELECT session_key, kind, ended_at FROM turns WHERE id = ?", id);
       this.#run("UPDATE turns SET ended_at = ?, outcome = ?, detail = ?, declared = ?, wait_seconds = ? WHERE id = ?", this.now(), outcome, detail, declared, waitSeconds, id);
       this.#run(
         `UPDATE turns SET declared = 'final', wait_seconds = NULL
@@ -5391,8 +5399,10 @@ export class Store {
            AND EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = turns.about_thread AND c.n = turns.about_n)`,
         id,
       );
-      const r = this.#one("SELECT session_key FROM turns WHERE id = ?", id);
-      if (r !== undefined) changes.push({ type: "session", key: r.session_key });
+      if (prev !== undefined) {
+        changes.push({ type: "session", key: prev.session_key });
+        if (prev.ended_at === null && prev.kind !== "title") changes.push({ type: "workload" });
+      }
     });
   }
 
@@ -5402,6 +5412,7 @@ export class Store {
   endCutOff(session: string): number {
     return this.#with((changes) => {
       const now = this.now();
+      const hadWork = this.#one("SELECT EXISTS (SELECT 1 FROM turns WHERE session_key = ?1 AND ended_at IS NULL AND kind != 'title') AS e", session)?.e !== 0;
       const n = this.#run(
         `UPDATE turns SET ended_at = ?2, outcome = 'aborted', detail = 'other: cut off by restart',
            declared = CASE WHEN declared = 'waiting' THEN NULL ELSE declared END,
@@ -5418,6 +5429,7 @@ export class Store {
         session, now,
       );
       changes.push({ type: "session", key: session });
+      if (hadWork) changes.push({ type: "workload" });
       return n;
     });
   }
@@ -5673,18 +5685,35 @@ export class Store {
       );
       changes.push({ type: "session", key: job.sessionKey });
       changes.push({ type: "job", id: job.id });
+      if (job.state === "running") changes.push({ type: "workload" });
     });
   }
 
   /// A job started (again): running, in this process group. One that waited in the queue (`queued`) starts now: what it
   /// says of when it started was when it was queued. `ran_at` tracks the current run's physical spawn timestamp.
   jobStarted(id: string, pgid: number, restarted: boolean): void {
-    this.#jobUpdate(id, "UPDATE jobs SET state = 'running', pgid = ?1, exit_code = NULL, ended_at = NULL, restarts = restarts + ?2, started_at = CASE WHEN ?2 = 0 AND COALESCE(queued, 0) <> 0 THEN ?4 ELSE started_at END, ran_at = CASE WHEN ?2 = 0 THEN COALESCE(ran_at, ?4) ELSE ?4 END, queued = 0 WHERE id = ?3", pgid, flag(restarted), id, this.now());
+    this.#with((changes) => {
+      this.#run("UPDATE jobs SET state = 'running', pgid = ?1, exit_code = NULL, ended_at = NULL, restarts = restarts + ?2, started_at = CASE WHEN ?2 = 0 AND COALESCE(queued, 0) <> 0 THEN ?4 ELSE started_at END, ran_at = CASE WHEN ?2 = 0 THEN COALESCE(ran_at, ?4) ELSE ?4 END, queued = 0 WHERE id = ?3", pgid, flag(restarted), id, this.now());
+      const r = this.#one("SELECT session_key FROM jobs WHERE id = ?", id);
+      if (r !== undefined) {
+        changes.push({ type: "session", key: r.session_key });
+        changes.push({ type: "job", id });
+        changes.push({ type: "workload" });
+      }
+    });
   }
 
   /// A job ended: `state` exited, stopped or failed.
   jobEnded(id: string, state: string, exitCode: number | null): void {
-    this.#jobUpdate(id, "UPDATE jobs SET state = ?1, exit_code = ?2, ended_at = ?3, pgid = NULL, queued = 0 WHERE id = ?4", state, exitCode, this.now(), id);
+    this.#with((changes) => {
+      const prev = this.#one("SELECT session_key, state FROM jobs WHERE id = ?", id);
+      this.#run("UPDATE jobs SET state = ?1, exit_code = ?2, ended_at = ?3, pgid = NULL, queued = 0 WHERE id = ?4", state, exitCode, this.now(), id);
+      if (prev !== undefined) {
+        changes.push({ type: "session", key: prev.session_key });
+        changes.push({ type: "job", id });
+        if (prev.state === "running") changes.push({ type: "workload" });
+      }
+    });
   }
 
   #jobUpdate(id: string, sql: string, ...args: Arg[]): void {
@@ -5868,6 +5897,7 @@ export class Store {
       if (gone.length > 0) {
         changes.push({ type: "session", key: session });
         for (const [id] of gone) changes.push({ type: "jobRemoved", id, session });
+        changes.push({ type: "workload" });
       }
       return gone;
     });
