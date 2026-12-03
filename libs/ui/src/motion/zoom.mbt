@@ -818,3 +818,13 @@ pub fn Zoom::resize_keeping(
   self.keep_in(u, margin, t)
   self.moved()
 }
+
+///|
+/// When a glide has it where it goes (the frames' clock, ms; -1 none going).
+pub fn Zoom::glide_ends(self : Zoom) -> Double {
+  if self.gliding && self.glide.on {
+    self.glide.end()
+  } else {
+    -1.0
+  }
+}

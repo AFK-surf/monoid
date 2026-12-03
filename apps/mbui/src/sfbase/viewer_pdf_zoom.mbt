@@ -1,14 +1,14 @@
-// A PDF's pages zoomed (pdf_stage_node's): laid out as much larger than fitted as the viewer's zoom (Viewer's
-// `pdf_zoom`, mbui's @motion.Zoom over the stage) goes to, each row wider than the stage scrolled across with the others
-// (Scroll::across, as code's rows are), up and down by the page's list as ever: one finger is the list's or the row's at
-// every scale, by their own feel. What zooms is what zooms a picture: two fingers (View::on_pinch), a double tap of a
-// finger, the wheel with ⌃ or ⌘ or a trackpad's pinch (Viewer::wheeled), + − 0 (viewer_zoom_key). Each says the zoom from
-// its point on the stage: the rows laid out at once at the scale it goes to, the list and the rows scrolled so what was
-// under that point is under it there (pdf_zoom_from); a glide drawn on its way there as the zoom has it, the stage drawn
-// that much smaller or larger about the point it went from (pdf_zoom_drawn), so a glide lays nothing out as it goes.
+// A PDF's pages zoomed (pdf_stage_node's): the viewer's zoom (Viewer's `pdf_zoom`, mbui's @motion.Zoom, as a picture's)
+// over a picture as wide as a row of the page's list, so its scale is how much larger than fitted the pages are and its
+// x how far across they are moved; up and down is the list's as ever. What zooms is what zooms a picture: two fingers
+// (the list's hand: View::zooms), a finger's double tap, the wheel with ⌃ or ⌘ or a trackpad's pinch (Viewer::wheeled),
+// + − 0 (viewer_zoom_key); one finger zoomed moves them both ways, the list down and the zoom across, each flung on by
+// its own. Each command keeps what was under its point there: the list laid out at the scale it goes to and scrolled
+// to it (pdf_spot); a glide drawn on its way as the zoom has it, each page drawn larger than laid out round that point
+// (pdf_zoom_drawn), never smaller: going larger, laid out at its end.
 
 ///|
-/// A PDF's zoom: the stage its own picture (fitted at 1, edge to edge), up to pdf_zoom_most times as large.
+/// A PDF's zoom: its picture a row, fitted at 1, edge to edge, up to pdf_zoom_most times as large.
 fn pdf_zoom() -> @motion.Zoom {
   @motion.Zoom::new(margin=fn(_) { 0.0 }, enlarge=true, min_scale=fn(fit) { fit }, max_scale=fn(fit) {
     fit * pdf_zoom_most
@@ -20,19 +20,15 @@ fn pdf_zoom() -> @motion.Zoom {
 let pdf_zoom_most : Double = 5.0
 
 ///|
-/// The most pixels a PDF's page is decoded to on its longer side, zoomed: four pages of A4 so about 160 MB, within the
-/// pictures' budget (ui's image_budget, 192 MB) with what else shows.
-let pdf_page_px_most : Int = 3600
+/// The most pixels a PDF's page is asked at on its longer side, zoomed: what the pictures' cache rounds it up to anyway
+/// (a power of two: ui's image.mbt), 47.5 MB a page of A4, four of them within its budget (ui's image_budget, 192 MB).
+/// Past it, larger is drawn from the same pixels.
+let pdf_page_px_most : Int = 4096
 
 ///|
-/// How much larger than fitted zoom `z`'s pages are laid out (told as it changes): where a glide goes, else where it is.
-fn pdf_laid_scale(z : @motion.Zoom) -> Double {
-  z.told()
-  if z.gliding {
-    z.g_to[0]
-  } else {
-    z.scale
-  }
+/// How much larger than fitted zoom `z` has the pages where it goes (a glide's end, else where it is).
+fn pdf_zoom_goes(z : @motion.Zoom) -> Double {
+  (if z.gliding { z.g_to[0] } else { z.scale }) / z.fit()
 }
 
 ///|
@@ -84,9 +80,30 @@ fn pdf_spot_now(y : Double, was : Double, now : Double) -> Double {
 }
 
 ///|
-/// The zoom's glide drawn at `t` (a binding's moment: View::drawn_while): how much larger than laid out the stage is
-/// drawn, and how far it is moved, so it grows about `at` (the point its command went from, where it is laid out).
-fn pdf_zoom_drawn(z : @motion.Zoom, laid : Double, at : (Double, Double), t : Double) -> (Double, Double, Double) {
-  let r = if laid > 0.0 { z.scale_at(t) / laid } else { 1.0 }
-  (r, (1.0 - r) * at.0, (1.0 - r) * at.1)
+/// How much larger than laid out (`laid` times fitted) zoom `z` has the pages drawn at `t` (a binding's moment:
+/// View::drawn_while; an event's).
+fn pdf_zoom_drawn(z : @motion.Zoom, laid : Double, t : Double) -> Double {
+  if laid > 0.0 {
+    z.scale_at(t) / z.fit() / laid
+  } else {
+    1.0
+  }
+}
+
+///|
+/// How far zoom `z` has the pages moved across at `t` (its picture's middle from the row's), and how much larger than
+/// fitted: (0, 1) before it knows how big a row is.
+fn pdf_zoom_across(z : @motion.Zoom, t : Double) -> (Double, Double) {
+  match z.rect_at(t) {
+    Some((x, _, w, _)) if z.nw > 0.0 => (x + w / 2.0 - z.bw / 2.0, w / z.nw)
+    _ => (0.0, 1.0)
+  }
+}
+
+///|
+/// How far across a row `row_w` wide a page `page_w` wide fitted is drawn where zoom `z` has it at `t`: fitted, in the
+/// middle.
+fn pdf_page_left(z : @motion.Zoom, row_w : Double, page_w : Double, t : Double) -> Double {
+  let (x, k) = pdf_zoom_across(z, t)
+  row_w / 2.0 + x - page_w * k / 2.0
 }

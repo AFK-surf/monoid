@@ -244,21 +244,33 @@ test "touches: something due before a finger's down that calls the fingers off i
 }
 
 ///|
-test "two fingers on what a node that pinches holds: the gesture holding the first called off, the pinch told where the two are; one alone stays the gesture's" {
+test "a list that zooms: two fingers on a gesture over it hand it both and pinch it; one let go, the other scrolls on; another down pinches again; one alone stays the gesture's" {
   let seen : Array[String] = []
   let t = Tester::new(fn(_c) {  })
   t.check_looks(false)
+  let s = @view.Scroll::new()
   set_view_app(fn(root) {
     root.box(fn(b) {
-      b
-      .over(Is(true))
-      .on_pinch(fn(p) { seen.push("pinch \{p.kind} \{p.x},\{p.y} \{p.apart}") })
-      |> ignore
-      b.box(fn(h) {
-        h
-        .width(Is(Some(300.0)))
-        .height(Is(Some(300.0)))
-        .gesture(touch_slop(), tap=fn(_) { seen.push("tap") }, drag=fn(d) { seen.push("drag \{d.kind}") })
+      b.over(Is(true)) |> ignore
+      b.box(fn(l) {
+        l.height(Is(Some(400.0))) |> ignore
+        l.scrolls(s, fn(c) {
+          c.box(fn(h) {
+            h
+            .height(Is(Some(2000.0)))
+            .gesture(touch_slop(), tap=fn(_) { seen.push("tap") }, drag=fn(d) { seen.push("drag \{d.kind}") })
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+        l.zooms(s, fn() { false }, fn(h) {
+          match h {
+            HandPinch(k, x, y, apart, _) => seen.push("pinch \{k} \{x},\{y} \{apart}")
+            HandDown(_) => seen.push("down")
+            _ => ()
+          }
+        })
         |> ignore
       })
       |> ignore
@@ -268,23 +280,25 @@ test "two fingers on what a node that pinches holds: the gesture holding the fir
   t.draw()
   t.drawn_now()
   let t0 = t.time()
-  for i, e in [
-    (0, 7, 100.0, 100.0),
-    (0, 9, 200.0, 100.0),
-    (1, 9, 250.0, 100.0),
-    (1, 7, 90.0, 100.0),
-    (2, 9, 250.0, 100.0),
-    (1, 7, 80.0, 100.0),
-    (2, 7, 80.0, 100.0),
-  ] {
+  let step = fn(i : Int, e : (Int, Int, Double, Double)) {
     t.touch_raw(e.0, e.1, e.2, e.3, t0 + 10.0 * (i + 1).to_double())
   }
+  for i, e in [(0, 7, 100.0, 200.0), (0, 9, 200.0, 200.0), (1, 9, 250.0, 200.0), (2, 9, 250.0, 200.0)] {
+    step(i, e)
+  }
   t.drawn_now()
-  assert_eq(seen, [
-    "drag Off", "pinch Down 150,100 100", "pinch Moved 175,100 150", "pinch Moved 170,100 160", "pinch Up 170,100 160",
-  ])
+  assert_eq(seen, ["drag Off", "down", "pinch Down 150,200 100", "pinch Moved 175,200 150", "pinch Up 175,200 150"])
+  // (the one left scrolls the list on from where it is; another down pinches again)
+  seen.clear()
+  let before = s.at(view_tree().unwrap())
+  for i, e in [(1, 7, 100.0, 150.0), (1, 7, 100.0, 100.0), (0, 11, 200.0, 100.0), (1, 11, 300.0, 100.0), (2, 11, 300.0, 100.0), (2, 7, 100.0, 100.0)] {
+    step(i + 4, e)
+  }
+  t.drawn_now()
+  assert_true(s.at(view_tree().unwrap()) > before + 50.0, msg="scrolled by the one left: \{s.at(view_tree().unwrap())} from \{before}")
+  assert_eq(seen, ["pinch Down 150,100 100", "pinch Moved 200,100 200", "pinch Up 200,100 200"])
   // (one finger alone: the gesture's, as ever)
   seen.clear()
-  t.tap(100.0, 100.0)
+  t.tap(100.0, 200.0)
   assert_eq(seen, ["tap"])
 }

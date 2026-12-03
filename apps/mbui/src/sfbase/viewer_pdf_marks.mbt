@@ -45,11 +45,15 @@ pub(all) struct PdfMarks {
   mut area_from : (Int, Double, Double)?
   /// a finger's hold picked the word it began on
   mut held : Bool
-  /// brings page `page` into sight, `v` (a fraction of it) down it near the stage's top: the stage's, said as it is made
-  mut locate : (Int, Double) -> Unit
+  /// brings page `page` into sight, `v` (a fraction of it) down it near the stage's top and, zoomed, `u` across it in
+  /// the middle: the stage's, said as it is made
+  mut locate : (Int, Double, Double) -> Unit
   /// a finger's second tap of two on a page, at a point of the window at its moment: the stage's (its zoom), said as it
   /// is made
   mut twice : (Double, Double, Double) -> Unit
+  /// a pick dragged at a point across the window at its moment (or let go: -1): the stage's, moving the pages across
+  /// near its sides where they are zoomed
+  mut across_edge : (Double, Double) -> Unit
 }
 
 ///|
@@ -65,8 +69,9 @@ fn PdfMarks::new() -> PdfMarks {
     words_from: None,
     area_from: None,
     held: false,
-    locate: fn(_, _) {  },
+    locate: fn(_, _, _) {  },
     twice: fn(_, _, _) {  },
+    across_edge: fn(_, _) {  },
   }
 }
 
@@ -505,15 +510,15 @@ fn Viewer::pdf_note_open(self : Viewer, id : String) -> Unit {
   guard found is Some(x) else { return }
   self.pdf_note_done()
   m.let_go()
-  let (page, v) = match x.what {
+  let (page, v, u) = match x.what {
     Words(pa, _, _, _) =>
       match pdf_rects_of(m.doc, x.what, pa).get(0) {
-        Some((_, y0, _, _)) => (pa, y0)
-        None => (pa, 0.0)
+        Some((x0, y0, _, _)) => (pa, y0, x0)
+        None => (pa, 0.0, 0.5)
       }
-    Area(j, _, y0, _, _) => (j, y0)
+    Area(j, x0, y0, _, _) => (j, y0, x0)
   }
-  (m.locate)(page, v)
+  (m.locate)(page, v, u)
   m.note.set(x.comment)
   m.writing.set(id)
   m.note.focus()
@@ -705,29 +710,9 @@ fn pdf_page_marks_node(
         _ => ()
       }
     }
-    let edge = fn(wx : Double, wy : Double) {
-      // (zoomed, the rows scrolled across as it nears their sides too)
-      match o.scroll_holding(across=true) {
-        Some(s) if s.most() > 0.0 => {
-          let (left, wide) = match s.shown_by() {
-            Some(v) => {
-              let (x, _, w, _) = v.rect()
-              (x, w)
-            }
-            None => (0.0, o.window_w())
-          }
-          s.edge_toward(
-            if wx < left + pdf_edge_room {
-              -pdf_edge_speed * dmin(1.0, (left + pdf_edge_room - wx) / pdf_edge_room)
-            } else if wx > left + wide - pdf_edge_room {
-              pdf_edge_speed * dmin(1.0, (wx - (left + wide - pdf_edge_room)) / pdf_edge_room)
-            } else {
-              0.0
-            },
-          )
-        }
-        _ => ()
-      }
+    let edge = fn(wx : Double, wy : Double, at : Double) {
+      // (zoomed, the pages moved across as it nears the stage's sides too)
+      (m.across_edge)(wx, at)
       match o.scroll_holding() {
         Some(s) => {
           let (top, high) = match s.shown_by() {
@@ -754,10 +739,7 @@ fn pdf_page_marks_node(
         Some(s) => s.edge_toward(0.0)
         None => ()
       }
-      match o.scroll_holding(across=true) {
-        Some(s) => s.edge_toward(0.0)
-        None => ()
-      }
+      (m.across_edge)(-1.0, -1.0)
     }
     let finish = fn() {
       edge_off()
@@ -820,11 +802,11 @@ fn pdf_page_marks_node(
               begin(d.ox, d.oy)
             }
             pick_to(d.x, d.y)
-            edge(d.wx, d.wy)
+            edge(d.wx, d.wy, d.at)
           }
           Moved => {
             pick_to(d.x, d.y)
-            edge(d.wx, d.wy)
+            edge(d.wx, d.wy, d.at)
           }
           Up => finish()
           Off => {
