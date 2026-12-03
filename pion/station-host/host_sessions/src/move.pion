@@ -6,6 +6,7 @@ import "host_upkeep"
 import "sql_db"
 import "station_common"
 import "station_ops"
+import "station_sys"
 
 // Moving chats to another station of the workspace and back (station/src/move/: routes.ts, scheduler.ts, chats.ts),
 // one turn at a time: a person's `POST /move` or `/move/back` is checked and answered 202 by the front thread, which
@@ -74,6 +75,13 @@ fn ask_station(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : St
     Ok(None) => Err(move_words(lang,"station.move.why.stopping",[]))
     Err(_) => Err(move_words(lang,"station.move.why.unanswered",[]))
   }
+}
+
+// `ask_station` with the bytes of `file` after the request, read as they go (a hand-over's files): not answered, said
+// as a sending of files that did not go (handover.ts `carryUnanswered`).
+fn ask_station_file(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
+  let r = plane.ask_file(Some(ws),peer,request,file)
+  match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(if r.unreached { move_words(lang,"station.move.why.carryUnanswered",[]) } else { e }) }
 }
 
 fn plane_answer(plane : host_mesh::PlaneInbox, roster : Bool, ws : String) -> base_codec::Json {
@@ -154,7 +162,7 @@ let MOVE_SERVED : Array[String] = ["handover.", "move.open", "move.arrived", "mo
 
 pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None) -> MoveHandle {
   let h = MoveHandle::{asks:Channel::new(64),peers:Channel::new(64),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s)}
-  match fs_read(w,data + "/move/turn.json") { Ok(t) => { let m = h.state.lock(); m.set("last",t); h.state.unlock() }; Err(_) => () }
+  match turns_at_start(w,data,move_words(host_upkeep::config_lang(w,data),"station.move.restarted",[])) { Some(l) => { let m = h.state.lock(); m.set("last",base_codec::json_stringify(l)); h.state.unlock() }; None => () }
   spawn(s,fn() -> Unit { h.front(w,data,plane) })
   spawn(s,fn() -> Unit { h.turn_loop(w,data,plane,box) })
   spawn(s,fn() -> Unit {
@@ -204,7 +212,8 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
       }
     }
   })
-  let _ = plane.serve(MOVE_SERVED,base_codec::json_obj([("move",base_codec::json_int(1))]),h.peers,0L)
+  // (a hand-over's files written as they come, never held in memory whole: host_mesh peer_stream.pion)
+  let _ = plane.serve(MOVE_SERVED,base_codec::json_obj([("move",base_codec::json_int(1))]),h.peers,0L,spooled=["handover.put"])
   h
 }
 
@@ -316,8 +325,7 @@ fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, h
   // (the logins lent for what went, as routes.ts says them: by their names)
   if lent.length() > 0 { fields.push(("lent",station_common::json_str_arr(lent))) }
   let last = base_codec::json_obj(fields)
-  let _ = fs_mkdir_p(w,data + "/move")
-  match host_upkeep::write_private(data + "/move/turn.json",base_codec::json_stringify(last)) { Err(e) => io_eprintln(w,"move: " + e); Ok(_) => () }
+  turn_kept(w,data,ws,last)
   // (its end, nothing under way and the turn free, in one step: a page that says it ended finds a turn to take)
   let m = self.state.lock()
   m.set("last",base_codec::json_stringify(last))
@@ -362,7 +370,7 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
     Err(e) => return Err(e.message)
   }
   let o = host_upkeep::HandOut::{data:data,here:here,home:home,id:"h-" + host_upkeep::random_hex(8),to:to,to_name:name,ws:ws,keys:[key],lang:lang}
-  host_upkeep::hand_over(w,o,hooks_for(data,box),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ask_station(lang,plane,ws,to,req,bytes) })
+  host_upkeep::hand_over(w,o,hooks_for(data,box),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ask_station(lang,plane,ws,to,req,bytes) },fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] { ask_station_file(lang,plane,ws,to,req,file) })
 }
 
 // What hand-overs from here still owe the other stations (host_upkeep `settle_outs`), at start and before each turn.
@@ -409,6 +417,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
     match next {
       None => break
       Some(Go(to,name,ws,item,by,with_needs)) => {
+        turn_begun(w,data,ws,"move",to,by,item)
         let (_,home) = here_of(plane)
         // (a whole move: what its chats need lent first, the logins' hosts moved after them)
         let whole = item == ""
@@ -459,6 +468,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         self.ended(w,data,ws,"move",to,by,done,failed,lent)
       }
       Some(Back(from,_,ws,key,by)) => {
+        turn_begun(w,data,ws,"back",from,by,key)
         self.set("moving",base_codec::json_obj([("module",base_codec::json_str("chats")),("id",base_codec::json_str(key)),("label",base_codec::json_str(key)),("progress",base_codec::json_null()),("waits",base_codec::json_str("station")),("ws",base_codec::json_str(ws))]))
         let (here,_) = here_of(plane)
         // (a told step, as station.ts asks it: a chat that takes long to hand back is waited on, not timed out)

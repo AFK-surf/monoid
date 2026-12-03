@@ -18,6 +18,11 @@ test "upload and attachment names are cut at whole characters, never inside one"
   debug_assert(safe_upload_name("dir/") == "file", "no name left")
   debug_assert(head_chars(times("文", 201), 200) == times("文", 200), "a shown name at 200 characters")
   debug_assert(head_chars("ab", 200) == "ab", "a short name kept whole")
+  // (answered and shown at 120 characters, as hub.ts names it: a long name in a wide script keeps its end)
+  debug_assert(shown_upload_name(times("文", 47) + ".pdf") == times("文", 47) + ".pdf", "141 bytes shown whole, .pdf kept")
+  debug_assert(safe_upload_name(times("文", 47) + ".pdf") == times("文", 40), "its file on disk at 120 bytes")
+  debug_assert(shown_upload_name(times("文", 130)) == times("文", 120), "shown at 120 characters")
+  debug_assert(shown_upload_name("a/..b.txt") == "b.txt" && shown_upload_name("dir/") == "file", "cleaned as on disk")
 }
 
 test "a chat's uploads are never the station's own uploads, where files wait and are swept" {

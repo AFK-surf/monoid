@@ -3,6 +3,7 @@ import "station_cloud"
 import "station_http"
 import "host_shim"
 import "mesh_door"
+import "station_sys"
 
 // The station shell has one completion consumer. Sessions forwards negative
 // request ids here. A fresh id per operation keeps a closed socket's pending
@@ -88,7 +89,10 @@ pub enum PlaneMessage {
   Completion(Int64,String,String,Option[String])
   List(Option[String],String,Reply)
   Ask(Option[String],String,String,Option[String],Reply)
-  Serve(String,String,Channel[PeerRequest],Int64)
+  // An ask with a file's bytes after its head (peer_stream.pion `ask_file`): its read-only handle and size.
+  AskFile(Option[String],String,String,Int64,Int64,Reply)
+  // Methods, `describe`, the queue and its wake, and those of the methods whose bytes are written into a file.
+  Serve(String,String,Channel[PeerRequest],Int64,String)
   Answered(Int64,Result[PeerAnswer,String])
   Roster(Option[String],Reply)
   Rosters(Reply)
@@ -300,9 +304,10 @@ pub fn PlaneInbox::forward_to(self : PlaneInbox, request : base_codec::Json, to 
 // Requests of the workspace's other stations whose method is one of `methods` (an entry ending in `.` names a
 // prefix) go to `queue` once the roster admitted the asking station, each followed by the system event `wake`
 // (0: none). Give `queue` room for 64: no more are ever waiting for an answer. `describe` (a JSON object) is merged into this station's `describe`
-// answer: what the part serves.
-pub fn PlaneInbox::serve(self : PlaneInbox, methods : Array[String], describe : base_codec::Json, queue : Channel[PeerRequest], wake : Int64) -> Bool {
-  let message=PlaneMessage::Serve(methods.join(","),base_codec::json_stringify(describe),queue,wake)
+// answer: what the part serves. The bytes after a request of one of `spooled` are written into a file as they come
+// and handed on by its path (`PeerRequest.spool`), never held in memory (peer_stream.pion).
+pub fn PlaneInbox::serve(self : PlaneInbox, methods : Array[String], describe : base_codec::Json, queue : Channel[PeerRequest], wake : Int64, spooled : Array[String]=[]) -> Bool {
+  let message=PlaneMessage::Serve(methods.join(","),base_codec::json_stringify(describe),queue,wake,spooled.join(","))
   self.input.send(move message)
 }
 
@@ -453,6 +458,8 @@ fn Plane::completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int
 pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
   let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),own:[],inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],said_watchers:[]}
+  p.net.data=data
+  spool_clear(data)
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)
   p.front_start()
@@ -494,7 +501,8 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
       }
       Ok(Some(List(ws,name,reply))) => p.lookup(ws,name,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
       Ok(Some(Ask(ws,peer,request,bytes,reply))) => p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
-      Ok(Some(Serve(methods,describe,queue,wake))) => p.serve(methods.split(","),decoded(describe),queue,wake)
+      Ok(Some(AskFile(ws,peer,request,handle,size,reply))) => p.ask(ws,peer,decoded(request),None,None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,source=Some(station_sys::ReadOnlyFile::{handle:handle,size:size}))
+      Ok(Some(Serve(methods,describe,queue,wake,spooled))) => p.serve(methods.split(","),decoded(describe),queue,wake,if spooled=="" { [] } else { spooled.split(",") })
       Ok(Some(Answered(token,result))) => p.answered(token,result)
       Ok(Some(Forward(request,to))) => p.forward(request,to,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
       Ok(Some(Roster(ws,to))) => to.tell(Ok(PeerAnswer::of(p.roster(ws,clock_now_ms(w)/1000L),None)))

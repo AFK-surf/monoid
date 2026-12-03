@@ -13,9 +13,3 @@ upkeep_routes_wire = { path = "../../routes_wire" }
 station_sys = { path = "../../../../station-main/packages/station_sys" }
 station_replica = { path = "../../../../station-main/packages/station_replica" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.4.1", subdir = "packages/crypto" }
-
-[link.linux]
-c_sources = ["../../../../station-main/packages/station_sys/native/station_sys.c"]
-
-[link.macos]
-c_sources = ["../../../../station-main/packages/station_sys/native/station_sys.c"]
