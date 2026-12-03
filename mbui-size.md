@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [77f0d93d3](https://github.com/AFK-surf/monoid/commit/77f0d93d307a40c9a9c6078335bc531bc59d9076) feat(pion/station-host): add Group iroh im/2 real- | 0 | 0 | 0 | 31.87 |  | 35.95 | 72.67 | 124.6 | 115.16 |
 | [c4aa97550](https://github.com/AFK-surf/monoid/commit/c4aa975505b0fb390cbba61666939cea0d166796) test(replica): await handover.settle() instead of  | 0 | 0 | 0 | 31.87 |  | 35.95 | 72.67 | 124.6 | 115.16 |
 | [3933ac5b6](https://github.com/AFK-surf/monoid/commit/3933ac5b6a1ccf5d98f69de932ccce1ac891404b) fix(station): forward valid peer ips from shared r | 0 | 0 | 0 | 31.87 |  | 35.95 | 72.67 | 124.6 | 115.16 |
 | [178d230a9](https://github.com/AFK-surf/monoid/commit/178d230a9ff974c085100bab3119489c944e109e) feat(pion-core): add host, way, silence and the ag | 0 | 0 | 0 | 31.87 |  | 35.95 | 72.67 | 124.6 | 115.16 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f35bee683](https://github.com/AFK-surf/monoid/commit/f35bee683e1e2266e887b774756bd3962681540b) perf(ui): memoize pill_morph_eval, bound glass mer | 3.08 | 4.21 | 17.94 | 31.79 |  | 35.73 | 72.54 | 124.21 | 129.46 |
 | [712eb87d6](https://github.com/AFK-surf/monoid/commit/712eb87d6ec6de3b8c2e4c81e9ccca75a8e27414) feat(pion/client-core): answer a station's presets | 3.07 | 4.21 | 17.94 | 31.79 |  | 35.71 | 72.54 | 123.96 | 113.26 |
 | [851fed047](https://github.com/AFK-surf/monoid/commit/851fed047200c34c730c26a6006866cb93a0900a) fix(ci): catch slow native downloads via rolling r | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 123.96 | 120.5 |
-| [cc2bfec69](https://github.com/AFK-surf/monoid/commit/cc2bfec69435a718dc3b48dbc89c2a546cfc744c) fix(helper): count home folders as granted when AM | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [77f0d93d3](https://github.com/AFK-surf/monoid/commit/77f0d93d307a40c9a9c6078335bc531bc59d9076) feat(pion/station-host): add Group iroh im/2 real- | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 68.06 |
 | [c4aa97550](https://github.com/AFK-surf/monoid/commit/c4aa975505b0fb390cbba61666939cea0d166796) test(replica): await handover.settle() instead of  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.89 |
 | [3933ac5b6](https://github.com/AFK-surf/monoid/commit/3933ac5b6a1ccf5d98f69de932ccce1ac891404b) fix(station): forward valid peer ips from shared r | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.92 |
 | [178d230a9](https://github.com/AFK-surf/monoid/commit/178d230a9ff974c085100bab3119489c944e109e) feat(pion-core): add host, way, silence and the ag | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.97 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f35bee683](https://github.com/AFK-surf/monoid/commit/f35bee683e1e2266e887b774756bd3962681540b) perf(ui): memoize pill_morph_eval, bound glass mer | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.03 |
 | [712eb87d6](https://github.com/AFK-surf/monoid/commit/712eb87d6ec6de3b8c2e4c81e9ccca75a8e27414) feat(pion/client-core): answer a station's presets | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.31 |
 | [851fed047](https://github.com/AFK-surf/monoid/commit/851fed047200c34c730c26a6006866cb93a0900a) fix(ci): catch slow native downloads via rolling r | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.1 |
-| [cc2bfec69](https://github.com/AFK-surf/monoid/commit/cc2bfec69435a718dc3b48dbc89c2a546cfc744c) fix(helper): count home folders as granted when AM | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.34 |
