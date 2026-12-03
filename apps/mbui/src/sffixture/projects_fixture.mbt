@@ -413,6 +413,9 @@ fn fx_decorate_chat_item(raw : Json, idx : Int) -> Json {
 ///|
 fn fx_item_matches_filters(item : Json, params : Map[String, Json]) -> Bool {
   let s = Some(item)
+  if params.get("unread") is Some(True) && !flag(s, "unread") {
+    return false
+  }
   if params.get("unclassified") is Some(True) || params.get("project") is Some(String("")) {
     match field(s, "project") {
       Some(String(p)) if p != "" => return false

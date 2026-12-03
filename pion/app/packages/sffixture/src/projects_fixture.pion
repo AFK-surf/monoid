@@ -323,6 +323,9 @@ fn fx_decorate_chat_item(raw : mbt_compat::MbtJson, idx : Int) -> mbt_compat::Mb
 ///|
 fn fx_item_matches_filters(item : mbt_compat::MbtJson, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
   let s = Some(item)
+  if mbt_compat::ordered_map_get_mapkey(params, "unread") is Some(mbt_compat::MbtJson::True) && !settings::flag(s, "unread") {
+    return false
+  }
   if mbt_compat::ordered_map_get_mapkey(params, "unclassified") is Some(mbt_compat::MbtJson::True) || mbt_compat::ordered_map_get_mapkey(params, "project") is Some(mbt_compat::MbtJson::String("")) {
     match settings::field(s, "project") {
       Some(mbt_compat::MbtJson::String(p)) if p != "" => return false
@@ -390,7 +393,7 @@ fn fx_build_groups(new_days : Array[mbt_compat::MbtJson]) -> Array[mbt_compat::M
     for i, entry in ordered {
       sorted_rows.push(entry.1)
       if entry.0 != "" && entry.0 != last_day {
-        day_breaks.push(mbt_compat::MbtJson::Object(({ let __mbt_pairs_483_38 : Array[(String, mbt_compat::MbtJson)] = [("at", mbt_compat::MbtJson::Number(i.to_double(), Option::None)), ("label", mbt_compat::MbtJson::String(entry.0))]; mbt_compat::ordered_map_from_array(__mbt_pairs_483_38) })))
+        day_breaks.push(mbt_compat::MbtJson::Object(({ let __mbt_pairs_486_38 : Array[(String, mbt_compat::MbtJson)] = [("at", mbt_compat::MbtJson::Number(i.to_double(), Option::None)), ("label", mbt_compat::MbtJson::String(entry.0))]; mbt_compat::ordered_map_from_array(__mbt_pairs_486_38) })))
         last_day = entry.0
       }
     }
@@ -570,7 +573,7 @@ fn fx_projects_call(f : Fixture, name : String, params : mbt_compat::MbtJson, do
         _ => ()
       }
       f.changed()
-      done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_757_28 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_757_28) }))))
+      done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_760_28 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_760_28) }))))
       true
     }
     "proposal.resolve" => {
@@ -605,7 +608,7 @@ fn fx_projects_call(f : Fixture, name : String, params : mbt_compat::MbtJson, do
         _ => fx_preset_projects.remove(preset_id)
       }
       f.changed()
-      done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_796_28 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True), ("synced", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_796_28) }))))
+      done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_799_28 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True), ("synced", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_799_28) }))))
       true
     }
     "project.updateInfo" => {
@@ -627,7 +630,7 @@ fn fx_projects_call(f : Fixture, name : String, params : mbt_compat::MbtJson, do
       }
       fx_project_notes.set(pname, (note, refs, "rev0000000000002"))
       f.changed()
-      done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_822_28 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_822_28) }))))
+      done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_825_28 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_825_28) }))))
       true
     }
     "project.rename" | "project.merge" => {
@@ -643,7 +646,7 @@ fn fx_projects_call(f : Fixture, name : String, params : mbt_compat::MbtJson, do
         Option::None => ()
       }
       f.changed()
-      done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_838_28 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True), ("peers", mbt_compat::MbtJson::Array([]))]; mbt_compat::ordered_map_from_array(__mbt_pairs_838_28) }))))
+      done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_841_28 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True), ("peers", mbt_compat::MbtJson::Array([]))]; mbt_compat::ordered_map_from_array(__mbt_pairs_841_28) }))))
       true
     }
     _ => false

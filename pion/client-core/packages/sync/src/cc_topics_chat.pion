@@ -111,6 +111,10 @@ pub fn ClientCore::answer_chats_topic(
     Some(base_codec::Json::Bool(true)) => 1
     _ => 0
   }
+  let unread_only = match topic.param("unread") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
   let briefs = self.confirmed_station_briefs(ws_scope, is_online=host.is_online, lang=Some(host.lang))
   if ws_scope.length() > 0 && self.membership.has_pending_auth_confirm(ws_scope) {
     self.ensure_confirmed_workspace_stations_refresh(ws_scope, key_prefix="chats:")
@@ -129,6 +133,7 @@ pub fn ClientCore::answer_chats_topic(
     mine_only=mine_only,
     watching_only=watching_only,
     hidden_mode=hidden_mode,
+    unread_only=unread_only,
     tz_offset_ms=host.utc_offset_min.to_int64() * 60000L,
     changed_keys=changed_keys,
     lang=host.lang,
