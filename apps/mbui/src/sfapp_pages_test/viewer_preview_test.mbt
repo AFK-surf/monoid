@@ -253,3 +253,69 @@ test "viewer preview: copy and mark on previewed image wait for whole image befo
   let audit2 = t2.audit().filter(fn(f) { !f.contains("edge_node.mbt:37") })
   assert_eq(audit2, [], msg="audit after mark upgrade: \{Repr(audit2)}")
 }
+
+///|
+test "viewer preview: copying a Mermaid SVG puts rasterized PNG on the clipboard and refuses unrasterizable SVG" {
+  new_run()
+  let asked_px : Array[Int] = []
+  @ui.set_vector_pictures_parsed(fn(_) {
+    Some(fn(px) {
+      asked_px.push(px)
+      let w = 4
+      let h = 2
+      let rgba = FixedArray::make(w * h * 4, b'\xff')
+      rgba[0] = b'\x20'
+      rgba[1] = b'\x60'
+      rgba[2] = b'\xc0'
+      Some((w, h, rgba))
+    })
+  })
+  let src = fixture("chat")
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0)
+  t.draw()
+  let svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 400'><rect width='600' height='400' fill='#ffffff'/></svg>"
+  let path = "draft:mermaid/test-copy-svg"
+  @sfbase.keep_read("ws1/st1//" + path, svg)
+  open_preview("ws1/st1", "", {
+    name: "Mermaid.svg",
+    path,
+    size: svg.length().to_double(),
+    width: 600.0,
+    height: 400.0,
+    thumbhash: "",
+    owner: "",
+    upload: "",
+    duration: 0.0,
+    frames: 0,
+    held: false,
+  })
+  t.draw()
+  t.run_for(@ui.move_most_ms)
+  let v = viewer.get().unwrap()
+  let host = @hostapi.host()
+  let prev_clip = host.clipboard_set_image
+  let copied : Array[Bytes] = []
+  host.clipboard_set_image = fn(b) {
+    copied.push(b)
+    prev_clip(b)
+  }
+  assert_true(v.ask_copy(), msg="copying Mermaid SVG should succeed")
+  assert_eq(v.copied, 1)
+  assert_eq(copied.length(), 1)
+  assert_true(@pixels.is_png(copied[0]), msg="clipboard must receive PNG bytes, not raw SVG")
+  assert_true(asked_px.contains(1200), msg="expected 2x natural long side (1200), got \{Repr(asked_px)}")
+  match @pixels.decode_png(copied[0]) {
+    Some((w, h_px, rgba)) => {
+      assert_eq((w, h_px), (4, 2))
+      assert_eq((rgba[0], rgba[1], rgba[2], rgba[3]), (b'\x20', b'\x60', b'\xc0', b'\xff'))
+    }
+    None => fail("copied Mermaid PNG failed to decode")
+  }
+  // When vector rasterization fails, ask_copy must not falsely report copied or touch the clipboard.
+  @ui.set_vector_pictures(fn(_, _) { None })
+  assert_false(v.ask_copy(), msg="unrasterizable SVG must not report copied")
+  assert_eq(v.copied, 1)
+  assert_eq(copied.length(), 1)
+  host.clipboard_set_image = prev_clip
+  t.draw()
+}
