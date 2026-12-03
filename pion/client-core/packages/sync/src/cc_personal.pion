@@ -868,7 +868,7 @@ fn ClientCore::personal_pin_k(
   self.person_lock_aside = off
   self.refresh_all_moved_effective()
   st.pins += 1
-  let pin_no = st.pins
+
   st.cloud_seen = []
   // (failed rows of what is on the chain now: taken, no more told as failed)
   let left_rows : Array[base_codec::Json] = []
@@ -900,16 +900,6 @@ fn ClientCore::personal_pin_k(
   }
   // (taken back only while what is pinned is still this pin's: never what moved on from it since, `#pinned.get(sub) === entries`)
   let pinned_fp = person_lock_entries_fingerprint(self.person_lock_entries)
-  let take_back = fn() -> Unit {
-    if rollback && st.pins == pin_no && person_lock_entries_fingerprint(self.person_lock_entries) == pinned_fp {
-      self.person_lock_entries = was
-      self.person_lock_aside = had
-      self.refresh_all_moved_effective()
-      // (the standing it made told again, as it was before)
-      self.wake_paused_stations_on_lock_change("")
-      self.pair_told(false, true)
-    }
-  }
   let write_chain = fn() -> Unit {
     // (the chain written is the one pinned for this account: never another account's, mounted since)
     match self.personal_fence_broken(fence) {
@@ -919,10 +909,10 @@ fn ClientCore::personal_pin_k(
       }
       None => ()
     }
-    // (a pin taken back where its write fails is let go of by the write itself as it fails, and adopted by no mount
-    // before it is written, by the root it goes in place of, `pending_genesis`, `rollbackPendingGenesis`)
-    let pending_genesis = if rollback { Some(was_root) } else { None }
-    self.keep_person_lock_pinned_k(sub, pending_genesis=pending_genesis, fn(ok : Bool) -> Unit {
+    // (a pin taken back where its write fails is taken back by that write itself, what it went in place of the word
+    // again for whichever mount is up, `rollbackPendingGenesis`)
+    let rollback_to = if rollback { Some((was, had)) } else { None }
+    self.keep_person_lock_pinned_k(sub, rollback_to=rollback_to, fn(ok : Bool) -> Unit {
       match self.personal_fence_broken(fence) {
         Some(e) => {
           k(Err(e))
@@ -931,7 +921,6 @@ fn ClientCore::personal_pin_k(
         None => ()
       }
       if !ok {
-        take_back()
         k(Err(personal_err("storage", "the person's own lock was not kept on this device")))
         return
       }
@@ -963,7 +952,14 @@ fn ClientCore::personal_pin_k(
     match r {
       Ok(_) => write_chain()
       Err(e) => {
-        take_back()
+        // (the aside not written, the chain never asked: the pin taken back here, while it is still the one pinned)
+        if rollback && person_lock_entries_fingerprint(self.person_lock_entries) == pinned_fp {
+          self.person_lock_entries = was
+          self.person_lock_aside = had
+          self.refresh_all_moved_effective()
+          self.wake_paused_stations_on_lock_change("")
+          self.pair_told(false, true)
+        }
         k(Err(personal_err("storage", e)))
       }
     }

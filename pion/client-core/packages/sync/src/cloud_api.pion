@@ -421,7 +421,16 @@ pub fn try_list_workspace_stations(db : sql::Sql, ws_id : String) -> Option[Arra
       _ => return None
     }
     match base_codec::json_get(xs[i], "id") {
-      Some(base_codec::Json::Str(id)) => if id.length() == 0 { return None }
+      Some(base_codec::Json::Str(id)) => {
+        if id.length() == 0 {
+          return None
+        }
+        // (one named as another workspace's says nothing of this one's)
+        match resolve_station_for_workspace(ws_id, id) {
+          Err(_) => return None
+          Ok(_) => ()
+        }
+      }
       _ => return None
     }
   }
