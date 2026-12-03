@@ -1262,7 +1262,7 @@ pub fn coming_mark_node(
   color : () -> Int64,
   loc~ : SourceLoc,
 ) -> Unit {
-  let stroke = size * icon_stroke / 24.0
+  let stroke = icon_stroke * stroke_k(size / 24.0)
   let side = size * coming_ring / 24.0 + stroke
   let pi = 3.141592653589793
   let mid = side / 2.0
@@ -1316,11 +1316,11 @@ fn coming_mark_box(size : Double) -> @ui.Style {
 }
 
 ///|
-/// The icons' line (design/icons: stroke-width 1.75 of 24), and the width of the circles they draw (3.5 to 20.5).
-let icon_stroke : Double = 1.75
+/// The icons' line (design/icons: stroke-width 2 of 24), and the width of the circles they draw (3 to 21).
+let icon_stroke : Double = 2.0
 
 ///|
-let coming_ring : Double = 17.0
+let coming_ring : Double = 18.0
 
 ///|
 /// Its dot: 3 in from the key's top right, 9 across on a ring of the page's ground 2 wide.
