@@ -308,6 +308,10 @@ fn ClientCore::way_sample(self : ClientCore, st : String) -> Unit {
     Some((path, relay)) => base_codec::json_obj([("path", present::cj_opt_str(path)), ("relay", present::cj_opt_str(relay))])
     None => base_codec::Json::Null
   }
+  // (every figure where they are shown: `#sampleNet`'s `net`)
+  if self.net_wanted(st) {
+    self.net_sample(st)
+  }
   match self.station_host.ways.get(st) {
     Some(was) => if present::cj_eq(was, reached) { return }
     None => ()

@@ -2336,3 +2336,175 @@ test("Sub-suite 14: Slack elsewhere (markdownOf, heardFiles, readItem, elsewhere
   counts.suite14Said = said;
   counts.suite14Words = words;
 });
+
+// Sub-suite 15: a chat's pages (`things.ts`, `placed.ts`, `refs.ts` `terms` / `excerpt`, `entries.ts` `merge`,
+// `views.ts` `isLetter` / `letterWay` / `cleanLetterTitle` / `shownMessage`), a job's log (`terminal.ts`,
+// `log-lines.ts`, `jobs.ts` `log`), a connection's figures (`present.ts` `net`) and a chat's bug reports
+// (`feedback-replies.ts`): `present`'s `things.pion`, `chat_pages.pion`, `net_logs.pion` and `chat_feedback.pion`,
+// exactly, in all 5 languages.
+test("Sub-suite 15: chat pages, job logs, connection figures and feedback TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const thingsTs = await import("../../../client/core-ts/src/things.ts");
+  const placedTs = await import("../../../client/core-ts/src/placed.ts");
+  const refsTs = await import("../../../client/core-ts/src/refs.ts");
+  const entriesTs = await import("../../../client/core-ts/src/entries.ts");
+  const viewsTs = await import("../../../client/core-ts/src/views/views.ts");
+  const terminalTs = await import("../../../client/core-ts/src/terminal.ts");
+  const logLinesTs = await import("../../../client/core-ts/src/log-lines.ts");
+  const jobsTs = await import("../../../client/core-ts/src/jobs.ts");
+  const formatTs = await import("../../../client/core-ts/src/format.ts");
+  const feedbackTs = await import("../../../client/core-ts/src/feedback-replies.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x15f));
+  const per = Number(process.env.L3_PAGES_N ?? 300);
+  const n = { things: 0, near: 0, excerpt: 0, logs: 0, net: 0, feedback: 0, letters: 0, shown: 0 };
+  const URLS = ["https://github.com/AFK-surf/monoid/pull/12", "https://github.com/a/B/pull/7/files", "https://x.example/p?q=1#h", "https://x.example/p/", "http://y.example", "https://github.com/a/b/issues/3", "https://app.still.fail/w/ws/s/st/terminal/t1", "file:///w/shot.png"];
+  const NAMES = ["shot.png", "a.JPG", "clip.mp4", "doc.pdf", "notes.txt", "pic.webp", "x.svg", "中文.png", "v.MOV"];
+  const WORDS = ["hello", "Shot", "中文", "pdf", "pull", "#12", "", "x", "😀", "Example"];
+  const text = () => {
+    let t = "";
+    for (let k = rng.int(0, 6); k > 0; k--) t += rng.pick([rng.pick(URLS), " ", "\n", "see ", rng.pick(WORDS), "`code` ", "```\n![](shot.png)\n```\n", `![](${rng.pick(NAMES)})`, `[the](${rng.pick(NAMES)}) `, "**b** ", "# h\n", "- li\n", "…", "\n\n"]);
+    return t;
+  };
+  const file = (seq) => ({ name: rng.pick(NAMES), path: rng.pick(["ws1/", "ws2/", "/tmp/"]) + rng.pick(NAMES), size: rng.int(0, 9999), ...(rng.next() < 0.7 ? { owner: rng.pick(["k1", "k2"]) } : {}) });
+  const message = (seq) => {
+    const kind = rng.pick(["agent", "person", "person", "agent"]);
+    const t = text();
+    const m = { seq, ts: String(seq * 10), authorKind: kind, author: kind === "agent" ? rng.pick(["k1", "k9"]) : rng.pick(["lin@example.com", "bo@example.com"]), text: t, createdAt: rng.next() < 0.9 ? 1_790_000_000_000 + rng.int(0, 9) * 86_400_000 + rng.int(0, 86_399_999) : null, by: { name: rng.pick(["Lin", "Bo", "Claude"]) }, attachments: [], quotes: [] };
+    for (let k = rng.int(0, 3); k > 0; k--) m.attachments.push(file(seq));
+    if (kind === "agent" && rng.next() < 0.8) m.md = markdownTs.parse(t);
+    if (rng.next() < 0.3 && m.attachments.length > 0) m.placed = [m.attachments[rng.int(0, m.attachments.length - 1)].name];
+    if (rng.next() < 0.2) m.quotes.push({ file: rng.pick(NAMES), text: "q" });
+    if (rng.next() < 0.1) m.outgoing = "ck" + seq;
+    return m;
+  };
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const messages = [];
+      for (let s = 1; s <= rng.int(0, 8); s++) messages.push(message(s));
+      const things = thingsTs.thingsOf(messages);
+      assertExact(things, await rpc.call("pages.thingsOf", { messages }), `thingsOf ${lang} #${i}`);
+      const words = refsTs.terms(rng.pick(WORDS) + " " + rng.pick(WORDS));
+      for (const k of thingsTs.KINDS) assertExact(thingsTs.thingsHaving(things[k], words), await rpc.call("pages.thingsHaving", { things: things[k], words }), `thingsHaving ${k}`);
+      const now = 1_790_500_000_000;
+      const offset = rng.pick([0, 480, -300]);
+      assertExact(thingsTs.mediaDays(things.media, (ms) => formatTs.dayLabel(ms, now, offset), (ms) => formatTs.clock(ms, offset)), await rpc.call("pages.mediaDays", { media: things.media, now, offset, lang }), `mediaDays ${lang}`);
+      for (const m of messages) assert.equal(await rpc.call("pages.wordsOf", { message: m }), thingsTs.wordsOf(m), `wordsOf ${JSON.stringify(m.text)}`);
+      n.things++;
+      const outbox = rng.next() < 0.3 ? [{ id: "o1", attachments: [file(0)], quotes: [] }] : [];
+      const chat = { messages, outbox };
+      const all = [...messages, ...outbox].flatMap((m) => m.attachments);
+      const path = all.length > 0 ? rng.pick(all).path : "none";
+      for (const at of [undefined, `m:${rng.int(1, 8) * 10}/f`, "o:o1/f"]) {
+        assertExact(placedTs.near(chat, path, at), await rpc.call("pages.near", { chat, path, ...(at === undefined ? {} : { at }) }), `near ${path} ${at}`);
+        n.near++;
+      }
+      const t = text();
+      const files = [{ name: rng.pick(NAMES) }, { name: rng.pick(NAMES) }];
+      assertExact([...placedTs.placeFiles(t, files).placed.keys()], await rpc.call("pages.placed", { text: t, files }), `placed ${JSON.stringify(t)}`);
+      const q = rng.pick(WORDS) + rng.pick([" ", "\t", "  "]) + rng.pick(WORDS);
+      assertExact(refsTs.terms(q), await rpc.call("pages.terms", { q }), `terms ${JSON.stringify(q)}`);
+      const lead = rng.pick(["", "aaaa bbbb cccc ", "x".repeat(300), "长长的一句话 "]);
+      const ex = lead + t + rng.pick(WORDS);
+      assertExact(refsTs.excerpt(ex, words), await rpc.call("pages.excerpt", { text: ex, words }), `excerpt ${JSON.stringify(ex)} ${JSON.stringify(words)}`);
+      n.excerpt++;
+    }
+  }
+  setCurrent("zh");
+  for (const u of ["shot.png", "/w/a/shot.png", "file:///w/%E4%B8%AD.png", " x/%zz.png ", "a/b/"]) assert.equal(await rpc.call("pages.nameOf", { url: u }), placedTs.nameOf(u), `nameOf ${u}`);
+  // A job's log: SGR colours, \r and \b, erasing, strings and control characters.
+  const BITS = ["a", "b", " ", "\n", "\r", "\b", "\t", "\u001b[31m", "\u001b[1;38;5;196m", "\u001b[38;2;1;2;3m", "\u001b[38:2::9:8:7m", "\u001b[0m", "\u001b[K", "\u001b[1K", "\u001b[2K", "\u001b]0;t\u0007", "\u001b(B", "\u0007", "\u007f", "中", "😀", "\u001b[22;23;24m", "\u001b[97;104m", "\u001b[5;5m", "\u001b["];
+  let prev = null;
+  for (let i = 0; i < per * 5; i++) {
+    let s = "";
+    for (let k = rng.int(0, 20); k > 0; k--) s += rng.pick(BITS);
+    assertExact(terminalTs.terminalLines(s), await rpc.call("pages.terminalLines", { text: s }), `terminalLines ${JSON.stringify(s)}`);
+    // (cut where a station's read begins, a character whole: the station's text is UTF-8)
+    const was = prev === null ? [] : Array.from(prev.text);
+    const grown = rng.next() < 0.5 && prev !== null ? was.slice(rng.int(0, was.length)).join("") + s : s;
+    const outputAt = rng.next() < 0.7 ? 1_790_000_000_000 + rng.int(0, 99999) : null;
+    const tsLogged = logLinesTs.logged(prev, grown, outputAt);
+    assertExact(tsLogged, await rpc.call("pages.logged", { was: prev, text: grown, outputAt }), `logged ${JSON.stringify(grown)}`);
+    const nowMs = 1_790_000_100_000 + rng.int(0, 9_000_000);
+    for (const lang of ["zh", "en", "ko"]) {
+      setCurrent(lang);
+      const asked = rng.pick([1, 20, 200]);
+      assertExact(jobsTs.log({ ...tsLogged, state: "live" }, { now: nowMs, offsetMin: 0 }, asked), await rpc.call("pages.jobLog", { value: { ...tsLogged, state: "live" }, now: nowMs, asked, lang }), `jobLog ${lang}`);
+    }
+    setCurrent("zh");
+    prev = tsLogged;
+    n.logs++;
+  }
+  // A connection's figures.
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const samples = [];
+      for (let k = rng.int(0, 5); k > 0; k--) samples.push({ at: k, ...(rng.next() < 0.9 ? { rttMs: rng.int(0, 3000) + rng.next() } : {}), rxBps: rng.int(0, 5_000_000), txBps: rng.int(0, 900), sent: rng.int(0, 80), lost: rng.int(0, 9) });
+      const raw = rng.next() < 0.05 ? null : { path: rng.pick(["direct", "relay", "tailnet", null]), relay: rng.pick([null, "r1.example", "r2.example"]), ...(rng.next() < 0.8 ? { rttMs: rng.int(0, 2000) + 0.25 } : {}), rxBytes: rng.int(0, 2e9), txBytes: rng.int(0, 2e6), samples, measured: rng.next() < 0.5 ? null : { measuring: rng.next() < 0.5, relays: [{ relay: "direct", rttMs: 5 }, { relay: "tailnet" }, { relay: "r1.example", rttMs: 1200 }, { relay: 3 }], moved: rng.pick([null, "r2.example"]) }, ...(rng.next() < 0.5 ? { todayRxBytes: rng.int(0, 1e10), todayTxBytes: rng.int(0, 1e3) } : {}), lan: ["10.0.0.2", 3] };
+      const names = { "r1.example": "Tokyo" };
+      assertExact(presentTs.net(raw, (h) => names[h] ?? null), await rpc.call("pages.net", { raw, names, lang }), `net ${lang} ${JSON.stringify(raw)}`);
+      n.net++;
+    }
+  }
+  // A chat's bug reports, and what dismissing one keeps.
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const feedback = [];
+      for (let k = rng.int(0, 4); k > 0; k--) {
+        const replies = [];
+        for (let r = rng.int(0, 3); r > 0; r--) replies.push({ id: "r" + rng.int(1, 9), from: rng.pick(["team", "agent", "person", "x"]), name: rng.pick([undefined, "", "Lin"]), text: rng.pick(["\n  first line\nmore", "x".repeat(rng.int(130, 150)), "中".repeat(150), 3]), created_at: rng.pick([1_790_000_000, undefined]) });
+        feedback.push({ id: "f" + k, number: rng.pick([12, 7, "x"]), station: rng.pick(["st1", "st2"]), session: rng.pick(["s1", "s2"]), title: rng.pick(["t", 4]), replies });
+      }
+      const kept = rng.next() < 0.1 ? null : { feedback };
+      const dismissed = rng.pick([undefined, { f1: "r1" }, { f2: "r3", f1: 3 }]);
+      const nowS = 1_790_000_000_000 + rng.int(0, 2) * 86_400_000;
+      assertExact(feedbackTs.chatFeedback(kept, "ws1/st1", "s1", nowS, 480, "sub1", dismissed), await rpc.call("pages.feedback", { kept, station: "ws1/st1", session: "s1", now: nowS, offset: 480, account: "sub1", dismissed: dismissed ?? null, lang }), `feedback ${lang}`);
+      n.feedback++;
+    }
+  }
+  setCurrent("zh");
+  // (`dismiss`: the latest 200 kept, this one last)
+  const big = Object.fromEntries(Array.from({ length: 205 }, (_, i) => [`f${i}`, `r${i}`]));
+  for (const [cur, id, reply] of [[undefined, "f1", "r1"], [{ f1: "r1" }, "f1", "r1"], [{ f1: "r0", f2: 3 }, "f1", "r1"], [big, "f9", "r9"], [big, "f9", "rx"]]) {
+    let put = "same";
+    const fake = { record: () => cur, put: (_t, _k, v) => { put = v; } };
+    new feedbackTs.FeedbackReplies(null, fake, () => null).dismiss("ws1", id, reply);
+    assertExact(put, await rpc.call("pages.dismissed", { cur: cur ?? null, id, reply }), `dismiss ${id} ${reply}`);
+  }
+  // A chat's messages of its entries and those that are letters, shown as its page shows them.
+  const members = [{ email: "lin@example.com", name: "Lin", picture: "p.png" }, { email: "BO@example.com", name: "" }];
+  const bots = [["U0BOT1", "stillbot"]];
+  const agents = [{ session: { key: "k1", runtime: "claude", agentText: "Claude Opus", maker: { id: "anthropic", name: "Anthropic" }, workspace: "ws1" } }];
+  for (const lang of ["zh", "en", "ja"]) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const entries = [];
+      for (let s = 1; s <= rng.int(0, 10); s++) {
+        const kind = rng.pick(["message", "message", "edit", "card_answer"]);
+        if (kind === "edit") entries.push({ n: s, kind, target: rng.int(1, s), text: rng.pick(["edited", undefined, "same"]), at: 5, ...(rng.next() < 0.2 ? { card: { type: "text" } } : {}) });
+        else entries.push({ n: s, kind, ts: String(s), authorKind: rng.pick(["agent", "person", "station"]), author: rng.pick(["k1", "k2", "lin@example.com", "local", "bo@example.com"]), text: rng.pick(["来自 某个对话（https://x/chats/1）：\n\nhi <@U0BOT1>", "From Other (https://x/c/2):\n\nyo", "plain", "由 X 开的 chat：\n\nopened", "由 [Other](https://x/c/9) 开的 chat：\n\nopened", "来自 [Other](https://x/c/9)：\n\nhi", "Opened by [O](https://x/c/8):\n\nopened"]), at: 1_790_000_000_000 + s, ...(rng.next() < 0.3 ? { letter: { way: rng.pick(["in", "out"]), title: "@x  Other  chat", link: rng.pick([null, "https://x/c/3"]) } } : {}), ...(rng.next() < 0.2 ? { authorName: "Named" } : {}), ...(rng.next() < 0.2 ? { agentIdentity: { model: "claude-opus-4-5", effort: "high" } } : {}), ...(rng.next() < 0.2 ? { authorModel: "gpt-5", authorRuntime: "codex" } : {}), ...(rng.next() < 0.2 ? { authorPicture: "own.png" } : {}) });
+      }
+      const merged = entriesTs.merge(entries);
+      assertExact(merged, await rpc.call("pages.merge", { entries, lang }), `merge ${lang} ${JSON.stringify(entries)}`);
+      for (const m of merged) {
+        const keys = rng.pick([[], ["k1"], ["k2"]]);
+        assert.equal(await rpc.call("pages.isLetter", { message: m, keys }), viewsTs.isLetter(m, new Set(keys)), `isLetter ${JSON.stringify(m)}`);
+        if (viewsTs.isLetter(m, new Set(keys))) {
+          assertExact(viewsTs.letterWay(m), await rpc.call("pages.letterWay", { message: m }), "letterWay");
+          n.letters++;
+        }
+        if (m.authorKind === "person" || m.authorKind === "agent") {
+          const viewer = { id: "lin@example.com", email: "lin@example.com" };
+          const slackUsers = rng.pick([[], ["bo@example.com"]]);
+          assertExact(viewsTs.shownMessage(m, agents, viewer, slackUsers, members, bots, null), await rpc.call("pages.shown", { message: m, agents, viewer, slackUsers, members, bots, creator: null, lang }), `shown ${lang} ${JSON.stringify(m)}`);
+          n.shown++;
+        }
+      }
+    }
+  }
+  setCurrent("zh");
+  for (const raw of ["@bot   Fix it", "<@U0BOT1>", "  ", "<@U0ZZZ> <@U0BOT1>"]) assert.equal(await rpc.call("pages.cleanTitle", { raw, bots, members }), viewsTs.cleanLetterTitle(raw, bots, members), `cleanTitle ${raw}`);
+  assert.ok(n.letters > 10 && n.shown > 100, `letters and shown met: ${JSON.stringify(n)}`);
+  counts.suite15 = n;
+});

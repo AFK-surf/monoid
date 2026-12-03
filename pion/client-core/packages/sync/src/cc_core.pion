@@ -94,6 +94,12 @@ pub struct ClientCore {
   ways : WaysRun
   // the stations' machines and how each is reached (cc_station_host.pion): the account's
   station_host : StationHostState
+  // what a chat's pages that show all of it asked for (cc_chat_pages.pion): the account's
+  chat_page_reads : ChatPagesState
+  // the chats' bug reports' replies kept or dismissed changed (cc_chat_subchats.pion)
+  mut feedback_touched : Bool
+  // links' cards of screens and terminals, jobs' logs, connections' figures, previews (cc_station_cards.pion)
+  station_cards : StationCardsState
   // the transcripts read as shown, the sessions' live views, details and lists (cc_transcript.pion): the account's
   transcripts : TranscriptState
   // jobs over kept few and the cards of those not held read (cc_jobs_kept.pion): the account's
@@ -316,6 +322,9 @@ pub fn ClientCore::new(
     ws_settings_seq: 1,
     ways: WaysRun::new(),
     station_host: StationHostState::new(),
+    chat_page_reads: ChatPagesState::new(),
+    feedback_touched: false,
+    station_cards: StationCardsState::new(),
     transcripts: TranscriptState::new(),
     jobs_kept: JobsKeptState::new(),
     history: HistoryState::new(),

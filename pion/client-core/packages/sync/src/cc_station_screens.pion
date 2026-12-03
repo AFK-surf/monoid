@@ -100,7 +100,9 @@ fn ClientCore::station_gen(self : ClientCore, st : String) -> Int {
 }
 
 fn ClientCore::push_station_memory(self : ClientCore, kind : String, st : String) -> Unit {
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == kind && topic_text(t, "station") == st })
+  // (and the cards of them in messages: `SHOWN_BY`)
+  let card = if kind == "screens" { "screenCard" } else { "terminalCard" }
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { (t.name == kind || t.name == card) && topic_text(t, "station") == st })
 }
 
 /// What a station said of its screens or terminals, held as said in this authorization (`#heldScreens`).

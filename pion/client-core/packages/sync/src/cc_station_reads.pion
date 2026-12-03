@@ -152,7 +152,8 @@ fn ClientCore::topic_held_now(self : ClientCore, key : String) -> Bool {
       return true
     }
   }
-  false
+  // (a search a chat's sub-chats shown read for their words: `views.ts` `sources`' `stationSearch`)
+  key.contains("\"stationSearch\"") && self.search_held_by_subchats(key)
 }
 
 /// The topics a station answers itself, read here as they are shown (not kept in the database).
@@ -176,6 +177,10 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.transcript_topic_shown(topic)
   if topic.name == "stationSearch" {
     self.search_shown(topic, false)
+  } else if topic.name == "chatSubchats" {
+    self.subchats_shown(topic)
+  } else if topic.name == "jobLog" {
+    self.job_log_shown(topic)
   } else if topic.name == "driveTransfers" {
     self.drive_transfers_shown(topic)
   } else if topic.name == "rigs" || topic.name == "devices" {
@@ -242,6 +247,8 @@ fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
   self.ws_settings_opened(st)
   self.ways_opened(st)
   self.memberships_station_back(st)
+  // (the logs shown read again as its stream opens: `sync.ts`' reconnect `readLog`)
+  self.job_logs_opened(st)
   // (the transcripts shown read up to date: a first read may have failed while it was away, `#catchUpShown`)
   self.transcript_stream_opened(st)
   // (its threads and sessions listed, then its history brought in the background: `snapshot`, `#historyStart`)
@@ -270,6 +277,12 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     self.rigs_devices_heard(name, st, data)
   } else if name == "machine-logins" || name == "login-screen" {
     self.machine_logins_told(st, name, data)
+  } else if name == "job-log" {
+    // (a job's log as it grew: `#event`'s `job-log`)
+    self.job_log_told(st, data)
+  } else if name == "letters" {
+    // (a thread's letters kept in their own log: `#event`'s `letters`)
+    self.letters_told(st, data)
   } else if name == "presets" {
     // (the presets, or the folders offered for one, changed: read again where shown or held)
     self.station_presets_again(st)
@@ -316,5 +329,8 @@ fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit 
   } else if topic.name == "machineLoginScreen" {
     // (its terminal no longer asked of the stream)
     self.machine_logins_wants_again(topic_text(topic, "station"))
+  } else if topic.name == "jobLog" {
+    // (its log no longer asked of the stream)
+    self.job_logs_wanted(topic_text(topic, "station"))
   }
 }

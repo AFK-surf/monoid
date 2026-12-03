@@ -473,5 +473,5 @@ fn ClientCore::station_memory_read_kept(self : ClientCore, kind : String, st : S
 /// Every page showing screens or terminals told again (what is kept may show now: `device/auth` read, a workspace's
 /// authorization known; `onWorkspaceDigestSeeded`).
 fn ClientCore::push_station_memory_all(self : ClientCore) -> Unit {
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "screens" || t.name == "terminals" })
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "screens" || t.name == "terminals" || t.name == "screenCard" || t.name == "terminalCard" })
 }
