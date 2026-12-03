@@ -1,0 +1,289 @@
+import "base_codec"
+import "host_http"
+import "station_cli"
+import "station_cloud"
+import "station_common"
+import "station_sys"
+
+extern "C" fn usleep(us : Int) -> Int
+
+fn sleep_ms_posix(ms : Int64) -> Unit {
+  let mut left = ms
+  while left > 0L {
+    let step = if left > 100L { 100L } else { left }
+    let _ = usleep((step * 1000L).to_int())
+    left = left - step
+  }
+}
+
+fn update_trusted_keys(w : World) -> Map[String, String] {
+  let env : Map[String, String] = Map::new()
+  match env_get(w, "STILLFAIL_RELEASE_KEYS") {
+    Some(v) if v.length() > 0 => env.set("STILLFAIL_RELEASE_KEYS", v)
+    _ => ()
+  }
+  station_cli::trusted_release_keys(env)
+}
+
+fn update_config_path(w : World, data : String) -> String {
+  match env_get(w, "STILLFAIL_CONFIG") {
+    Some(p) if p.length() > 0 => p
+    _ => data + "/config.json"
+  }
+}
+
+fn update_read_json(w : World, path : String) -> Option[base_codec::Json] {
+  match fs_read(w, path) {
+    Ok(t) => match base_codec::json_parse(t) {
+      Ok(j) => Some(j)
+      Err(_) => None
+    }
+    Err(_) => None
+  }
+}
+
+fn update_release_base(w : World, data : String) -> Result[Option[String], String] {
+  let path = data + "/mesh/cloud.json"
+  if !fs_exists(w, path) { return Ok(None) }
+  let raw = match fs_read(w, path) {
+    Ok(t) => t
+    Err(e) => return Err(e)
+  }
+  let j = match base_codec::json_parse(raw) {
+    Ok(v) => v
+    Err(e) => return Err("invalid cloud.json: " + e)
+  }
+  let mut origin = station_common::trim_ascii(station_common::json_str_field(j, "origin").unwrap_or(""))
+  while origin.ends_with("/") { origin = origin.slice(0, origin.length() - 1) }
+  if origin == "" { return Ok(None) }
+  let prov = station_cloud::provider_of(station_common::json_str_field(j, "provider").unwrap_or("stillfail"))
+  let spec = station_cloud::spec_of(prov)
+  Ok(Some(station_cloud::release_base_for(spec, origin)))
+}
+
+fn update_channel_of(w : World, data : String, app : String) -> (String, String, String) {
+  let cfg = update_read_json(w, update_config_path(w, data))
+  let cfg_ch = match cfg {
+    Some(j) => station_common::json_str_field(j, "updateChannel").unwrap_or("")
+    None => ""
+  }
+  let app_ch = match fs_read(w, app + "/CHANNEL") {
+    Ok(t) => station_common::trim_ascii(t)
+    Err(_) => ""
+  }
+  let channel = if cfg_ch == "beta" || cfg_ch == "stable" {
+    cfg_ch
+  } else if app_ch == "beta" || app_ch == "stable" {
+    app_ch
+  } else {
+    "stable"
+  }
+  let installed = if app_ch == "beta" || app_ch == "stable" { app_ch } else { channel }
+  let lang_raw = match cfg {
+    Some(j) => station_common::json_str_field(j, "language").unwrap_or("")
+    None => ""
+  }
+  let lang = if lang_raw.starts_with("zh") { "zh" } else { "en" }
+  (channel, installed, lang)
+}
+
+fn update_app_version(w : World, app : String) -> Option[String] {
+  match fs_read(w, app + "/BUILD") {
+    Ok(t) => {
+      let b = station_common::trim_ascii(t)
+      if b == "" { return None }
+      for i in 0..<b.length() {
+        let c = b.code_unit_at(i)
+        if c < 48 || c > 57 { return None }
+      }
+      Some("0.1." + b)
+    }
+    Err(_) => None
+  }
+}
+
+fn update_http_get(url : String) -> Result[(Int, String), String] {
+  let len = ptr_alloc(4L)
+  let code = ptr_alloc(4L)
+  ptr_write_i32(len, 0L, 0)
+  ptr_write_i32(code, 0L, 0)
+  let p = host_cli_http(url.as_cstr(), "User-Agent: stillfail-station".as_cstr(), "".as_cstr(), len, code)
+  let status = ptr_read_i32(code, 0L)
+  let n = ptr_read_i32(len, 0L)
+  ptr_free(len)
+  ptr_free(code)
+  if ptr_is_null(p) {
+    return Err(url + ": network error")
+  }
+  let text = bytes_from_ptr(p, n).to_string()
+  ptr_free(p)
+  Ok((status, text))
+}
+
+fn fetch_release_feed_with_retry(w : World, channel : String, base : String) -> Result[base_codec::Json, String] {
+  let url = station_cli::feed_url(channel, base)
+  let mut attempt = 0
+  while true {
+    let retry_err : Option[String] = match update_http_get(url) {
+      Ok((status, body)) => {
+        if status == 502 || status == 503 || status == 504 {
+          Some(url + ": " + status.to_string())
+        } else if status < 200 || status >= 300 {
+          return Err(url + ": " + status.to_string())
+        } else {
+          return match base_codec::json_parse(body) {
+            Ok(j) => Ok(j)
+            Err(e) => Err("invalid feed JSON: " + e)
+          }
+        }
+      }
+      Err(e) => Some(e)
+    }
+    match retry_err {
+      Some(msg) => {
+        if attempt >= station_cli::FEED_AGAIN_MS.length() {
+          return Err(msg)
+        }
+        // timer: retry release feed after transient 502/503/504 or cut connection (1s/2s/4s)
+        sleep_ms_posix(station_cli::FEED_AGAIN_MS[attempt])
+        attempt = attempt + 1
+      }
+      None => return Err(url + ": failed")
+    }
+  }
+  Err(url + ": failed")
+}
+
+fn update_platform_id() -> Option[String] {
+  let os = station_sys::os_name()
+  let arch = station_sys::arch_name()
+  if (os == "darwin" || os == "linux" || os == "win32") && (arch == "arm64" || arch == "x64") {
+    Some(os + "-" + arch)
+  } else {
+    None
+  }
+}
+
+fn run_update_cli(w : World, args : Array[String], names : Array[String], data : String) -> Int {
+  let app = match opt(args, "--app") {
+    Some(a) if a.length() > 0 => a
+    _ => return 2
+  }
+  let mut named_ch = ""
+  for a in names {
+    if a == "--beta" || a == "--stable" {
+      if named_ch != "" { return 2 }
+      named_ch = if a == "--beta" { "beta" } else { "stable" }
+    } else {
+      return 2
+    }
+  }
+  let res : Result[String, String] = match update_release_base(w, data) {
+    Err(e) => Err(e)
+    Ok(None) => Err("this station is in no workspace")
+    Ok(Some(base)) => {
+      if named_ch != "" {
+        match channel(w, args, [named_ch], data) {
+          Ok(_) => ()
+          Err(e) => return error(w, "Error: " + e)
+        }
+      }
+      let (ch, installed, lang) = update_channel_of(w, data, app)
+      match fetch_release_feed_with_retry(w, ch, base) {
+        Err(e) => Err(e)
+        Ok(feed) => match station_cli::verify_feed(feed, update_trusted_keys(w)) {
+          Err(why) => Err(why)
+          Ok(rel) => {
+            let cur_ver = update_app_version(w, app)
+            let cur_build = station_cli::version_build(cur_ver)
+            if !station_cli::release_allowed(rel, cur_build, ch, Some(installed)) {
+              Err("release " + rel.version + " is older than " + cur_ver.unwrap_or(""))
+            } else {
+              match station_cli::expected_build(rel, update_platform_id()) {
+                Err(e) => Err(e)
+                Ok(build) => {
+                  let script = app + "/bin/install." + lang + ".sh"
+                  if !fs_exists(w, script) {
+                    Err("this release lacks the bundled installer")
+                  } else {
+                    let lines = [
+                      "script=" + script,
+                      "STILLFAIL_ORIGIN=" + base,
+                      "STILLFAIL_CHANNEL=" + ch,
+                      "STILLFAIL_RELEASE_SHA256=" + build.sha256,
+                      "STILLFAIL_NODE_SHA256=" + build.node_sha256,
+                      "STILLFAIL_INSTALL_LANG=" + lang,
+                    ]
+                    Ok(lines.join("\n"))
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  match res {
+    Ok(out) => { io_println(w, out); 0 }
+    Err(e) => error(w, "Error: " + e)
+  }
+}
+
+fn check_station_update_row(w : World, data : String, app : String) -> base_codec::Json {
+  let cur_ver = update_app_version(w, app)
+  let cur_build = station_cli::version_build(cur_ver)
+  let (ch, _, _) = update_channel_of(w, data, app)
+  let mut latest_opt : Option[String] = None
+  let mut newer = false
+  match update_release_base(w, data) {
+    Ok(Some(base)) => {
+      let url = station_cli::feed_url(ch, base)
+      match update_http_get(url) {
+        Ok((200, body)) => match base_codec::json_parse(body) {
+          Ok(doc) => match station_cli::verify_feed(doc, update_trusted_keys(w)) {
+            Ok(rel) => {
+              latest_opt = Some(rel.version)
+              newer = cur_build.is_some() && rel.build > cur_build.unwrap_or(0L)
+            }
+            Err(why) => {
+              io_eprintln(w, "station release feed does not verify: not offered (" + why + ")")
+            }
+          }
+          Err(_) => {
+            io_eprintln(w, "station release feed does not verify: not offered (invalid JSON)")
+          }
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str("station")),
+    ("name", base_codec::json_str("Station")),
+    ("installed", base_codec::json_bool(cur_ver.is_some())),
+    ("newer", base_codec::json_bool(newer)),
+    ("channel", base_codec::json_str(ch)),
+    ("checkedAt", base_codec::json_int64(clock_now_ms(w))),
+  ]
+  match cur_ver {
+    Some(v) => fields.push(("version", base_codec::json_str(v)))
+    None => ()
+  }
+  match latest_opt {
+    Some(lv) => fields.push(("latest", base_codec::json_str(lv)))
+    None => ()
+  }
+  base_codec::json_obj(fields)
+}
+
+fn register_updates_check(w : World, routes : host_http::Routes, data : String, app : String, local_admin : Bool) -> Unit {
+  if !local_admin { return }
+  routes.add("POST", "/admin-api/updates/check", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
+      let row = check_station_update_row(w, data, app)
+      host_http::Reply::{ status: 200, body: base_codec::json_stringify(base_codec::json_arr([row])) }
+    })
+  }))
+}

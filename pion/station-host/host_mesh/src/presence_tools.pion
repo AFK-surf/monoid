@@ -1,0 +1,468 @@
+import "base_codec"
+import "proc"
+import "station_cloud"
+import "station_common"
+import "station_devices"
+import "station_sys"
+
+// Presence-socket device tools (`process.list`, `process.start`, `process.write`, `process.tail`, `process.stop`)
+// with non-blocking bounded stdin queue (`STDIN_MOST` = 64 MiB) and fast backpressure kill (#7777).
+// Each kept process runs a single scoped worker thread owning `proc::Child`, communicating with `Plane`
+// strictly via Send primitives (`Channel`, `AtomicInt`), so `Plane` and `status.sock` never block and
+// `host_shim::wait` (owned exclusively by `host_sessions`) is never touched.
+
+extern "C" fn usleep(us : Int) -> Int
+
+let PRESENCE_STDIN_MOST : Int = 67108864
+
+enum StdinMsg {
+  Chunk(String)
+  Eof
+  Stop
+}
+
+struct KeptPresenceProc {
+  id : String
+  command : String
+  pid : Int
+  started_at_ms : Int64
+  stdin_ch : Channel[StdinMsg]
+  out_ch : Channel[String]
+  queued_bytes : AtomicInt
+  closed : AtomicInt
+  exited : AtomicInt
+  exit_code : AtomicInt
+  has_exit_code : AtomicInt
+  buf : station_devices::DeviceProcBuf
+}
+
+struct PresenceTools {
+  data_dir : String
+  proc_scope : Option[Scope]
+  procs : Map[String, KeptPresenceProc]
+  mut next_id : Int64
+}
+
+fn PresenceTools::new(data_dir : String, proc_scope : Option[Scope] = None) -> PresenceTools {
+  PresenceTools::{
+    data_dir: data_dir,
+    proc_scope: proc_scope,
+    procs: Map::new(),
+    next_id: 1L,
+  }
+}
+
+fn read_tools_config_json(w : World, data_dir : String) -> base_codec::Json {
+  let path = match env_get(w, "STILLFAIL_CONFIG") {
+    Some(p) if p.length() > 0 => p
+    _ => data_dir + "/config.json"
+  }
+  match fs_read(w, path) {
+    Ok(text) => match base_codec::json_parse(text) {
+      Ok(j) => j
+      Err(_) => base_codec::json_obj([])
+    }
+    Err(_) => base_codec::json_obj([])
+  }
+}
+
+/// Validate `config.json` `cloudEntry` strictly per `station/src/cloud/transport.ts:31-35`.
+/// Returns `Some(err)` when `cloudEntry` is present and invalid; `None` when absent or valid.
+fn validate_cloud_entry_config(w : World, data_dir : String) -> Option[String] {
+  let path = match env_get(w, "STILLFAIL_CONFIG") {
+    Some(p) if p.length() > 0 => p
+    _ => data_dir + "/config.json"
+  }
+  let text = match fs_read(w, path) {
+    Ok(t) => t
+    Err(_) => return None
+  }
+  let doc = match base_codec::json_parse(text) {
+    Ok(j) => j
+    Err(_) => return None
+  }
+  let ce = match base_codec::json_get(doc, "cloudEntry") {
+    Some(Null) | None => return None
+    Some(v) => v
+  }
+  let ce_err = "cloudEntry needs origin https://app.still.fail or https://app.monoid.build, a host and a TCP port (1\u{2013}65535); correct config.json"
+  match ce {
+    Obj(_) => {
+      let mut origin = station_common::trim_ascii(station_common::json_str_field(ce, "origin").unwrap_or(""))
+      while origin.ends_with("/") { origin = origin.slice(0, origin.length() - 1) }
+      let host = station_common::trim_ascii(station_common::json_str_field(ce, "host").unwrap_or(""))
+      let port_ok = match base_codec::json_get(ce, "port") {
+        Some(Num(d, _)) => d >= 1.0 && d <= 65535.0 && d.to_int().to_double() == d
+        _ => false
+      }
+      if (origin != "https://app.still.fail" && origin != "https://app.monoid.build") || host.length() == 0 || !port_ok {
+        return Some(ce_err)
+      }
+      None
+    }
+    _ => Some(ce_err)
+  }
+}
+
+fn run_presence_proc_worker(
+  w : World,
+  cmd : String,
+  cwd : String,
+  env_keys : ImmArray[String],
+  env_vals : ImmArray[String],
+  started : Channel[Result[Int, String]],
+  stdin_ch : Channel[StdinMsg],
+  out_ch : Channel[String],
+  queued_bytes : AtomicInt,
+  closed : AtomicInt,
+  exited : AtomicInt,
+  exit_code : AtomicInt,
+  has_exit_code : AtomicInt,
+) -> Unit {
+  let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd }
+  for i in 0..<env_keys.length() {
+    opts.env_set.set(env_keys[i], env_vals[i])
+  }
+  let child = match proc::child_spawn(w, ["/bin/sh", "-c", cmd], move opts) {
+    Ok(c) => c
+    Err(e) => {
+      let _ = started.send(Err(e))
+      return
+    }
+  }
+  let pid = proc::child_pid(child)
+  let _ = started.send(Ok(pid))
+  let mut stdout_eof = false
+  let mut stderr_eof = false
+  let mut stdin_closed = false
+  while true {
+    // 1. Drain one pending stdin message without blocking
+    if !stdin_closed {
+      match stdin_ch.recv_timeout(0L) {
+        Ok(Some(StdinMsg::Chunk(s))) => {
+          let raw = s.to_bytes()
+          let n = raw.length()
+          let ok = if closed.load() != 0 {
+            false
+          } else {
+            match proc::child_write_stdin(w, child, raw) {
+              Ok(written) => written == n
+              Err(_) => false
+            }
+          }
+          let prev = queued_bytes.fetch_add(0 - n)
+          if prev - n < 0 { queued_bytes.store(0) }
+          if !ok {
+            stdin_closed = true
+            closed.store(1)
+            proc::child_close_stdin(w, child)
+          }
+        }
+        Ok(Some(StdinMsg::Eof)) => {
+          stdin_closed = true
+          closed.store(1)
+          proc::child_close_stdin(w, child)
+        }
+        Ok(Some(StdinMsg::Stop)) | Ok(None) => {
+          stdin_closed = true
+          closed.store(1)
+          let _ = proc::child_kill_tree(w, child)
+          proc::child_close_stdin(w, child)
+        }
+        Err(_) => ()
+      }
+    }
+    // 2. Read available stdout / stderr chunks
+    if !stdout_eof {
+      match proc::child_read_stdout_timeout(w, child, 16384, 20) {
+        Ok(Data(chunk)) if chunk.length() > 0 => { let _ = out_ch.send(chunk.to_string()) }
+        Ok(Data(_)) | Ok(Timeout) => ()
+        Ok(Eof) | Err(_) => { stdout_eof = true }
+      }
+    }
+    if !stderr_eof {
+      match proc::child_read_stderr_timeout(w, child, 16384, if stdout_eof { 20 } else { 0 }) {
+        Ok(Data(chunk)) if chunk.length() > 0 => { let _ = out_ch.send(chunk.to_string()) }
+        Ok(Data(_)) | Ok(Timeout) => ()
+        Ok(Eof) | Err(_) => { stderr_eof = true }
+      }
+    }
+    // 3. Check process exit
+    match proc::child_try_wait(w, child) {
+      Ok(Some(status)) => {
+        for _ in 0..<8 {
+          match proc::child_read_stdout_timeout(w, child, 16384, 0) {
+            Ok(Data(chunk)) if chunk.length() > 0 => { let _ = out_ch.send(chunk.to_string()) }
+            _ => break
+          }
+        }
+        for _ in 0..<8 {
+          match proc::child_read_stderr_timeout(w, child, 16384, 0) {
+            Ok(Data(chunk)) if chunk.length() > 0 => { let _ = out_ch.send(chunk.to_string()) }
+            _ => break
+          }
+        }
+        let code = match status {
+          proc::ExitStatus::Exited(c) => c
+          proc::ExitStatus::Signaled(sig) => 128 + sig
+        }
+        exit_code.store(code)
+        has_exit_code.store(1)
+        exited.store(1)
+        closed.store(1)
+        break
+      }
+      Ok(None) => {
+        if stdout_eof && stderr_eof {
+          // timer: wait briefly before re-polling child_try_wait after both pipes reached EOF
+          let _ = usleep(20000)
+        }
+      }
+      Err(_) => {
+        exited.store(1)
+        closed.store(1)
+        break
+      }
+    }
+  }
+  let _ = proc::child_kill_tree(w, child)
+  proc::child_close_stdin(w, child)
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+  out_ch.close()
+}
+
+fn drain_proc_output(p : KeptPresenceProc) -> Unit {
+  while true {
+    match p.out_ch.recv_timeout(0L) {
+      Ok(Some(chunk)) => p.buf.take_chunk(chunk.to_bytes())
+      _ => break
+    }
+  }
+}
+
+fn PresenceTools::stop_all(self : PresenceTools, _w : World) -> Unit {
+  let keys = self.procs.keys()
+  for k in keys {
+    match self.procs.get(k) {
+      Some(p) => {
+        p.closed.store(1)
+        let _ = station_sys::proc_kill(p.pid, station_sys::SIG_KILL, false)
+        p.stdin_ch.close()
+      }
+      None => ()
+    }
+  }
+  self.procs.clear()
+}
+
+fn PresenceTools::dispatch_process_op(
+  self : PresenceTools,
+  w : World,
+  op : String,
+  args : base_codec::Json,
+) -> Option[base_codec::Json] {
+  if op == "process.list" {
+    let items : Array[base_codec::Json] = []
+    let keys = self.procs.keys()
+    for k in keys {
+      match self.procs.get(k) {
+        Some(p) => {
+          let ex = p.exited.load() != 0
+          let ec = if p.has_exit_code.load() != 0 { Some(p.exit_code.load()) } else { None }
+          items.push(station_devices::dt_process_list_item(p.id, p.command, p.pid, p.started_at_ms, ex, ec))
+        }
+        None => ()
+      }
+    }
+    return Some(station_devices::dt_ok(base_codec::json_obj([("processes", base_codec::json_arr(items))])))
+  }
+  if op == "process.start" {
+    let cmd = match station_common::json_str_field(args, "command") {
+      Some(s) if s.length() > 0 => s
+      _ => return Some(station_devices::dt_err("invalid_args", "command is required"))
+    }
+    let cwd = match station_common::json_str_field(args, "cwd") {
+      Some(s) if s.length() > 0 => s
+      _ => ""
+    }
+    if self.procs.length() >= station_devices::DEVICE_TOOL_MAX_PROCESSES {
+      return Some(station_devices::dt_err("resource_limit", "too many running processes"))
+    }
+    let env_entries = match station_devices::dt_parse_env_entries(args) {
+      Ok(v) => v
+      Err(err_j) => return Some(err_j)
+    }
+    let ek : Array[String] = []
+    let ev : Array[String] = []
+    match env_entries {
+      Some(pairs) => {
+        for kv in pairs { ek.push(kv.0); ev.push(kv.1) }
+      }
+      None => ()
+    }
+    let env_keys = ek.to_imm()
+    let env_vals = ev.to_imm()
+    let started : Channel[Result[Int, String]] = Channel::new(1)
+    let stdin_ch : Channel[StdinMsg] = Channel::new(256)
+    let out_ch : Channel[String] = Channel::new(256)
+    let queued_bytes = AtomicInt::new(0)
+    let closed = AtomicInt::new(0)
+    let exited = AtomicInt::new(0)
+    let exit_code = AtomicInt::new(0)
+    let has_exit_code = AtomicInt::new(0)
+    let sc = match self.proc_scope {
+      Some(s) => s
+      None => return Some(station_devices::dt_err("unavailable", "process scope unavailable"))
+    }
+    spawn(sc, fn() -> Unit {
+      run_presence_proc_worker(
+        w,
+        cmd,
+        cwd,
+        env_keys,
+        env_vals,
+        started,
+        stdin_ch,
+        out_ch,
+        queued_bytes,
+        closed,
+        exited,
+        exit_code,
+        has_exit_code,
+      )
+    })
+    let pid = match started.recv() {
+      Some(Ok(id)) => id
+      Some(Err(e)) => return Some(station_devices::dt_err("failed", e))
+      None => return Some(station_devices::dt_err("failed", "process failed to start"))
+    }
+    let pid_str = "p" + self.next_id.to_string()
+    self.next_id = self.next_id + 1L
+    let kept = KeptPresenceProc::{
+      id: pid_str,
+      command: cmd,
+      pid: pid,
+      started_at_ms: clock_now_ms(w),
+      stdin_ch: stdin_ch,
+      out_ch: out_ch,
+      queued_bytes: queued_bytes,
+      closed: closed,
+      exited: exited,
+      exit_code: exit_code,
+      has_exit_code: has_exit_code,
+      buf: station_devices::DeviceProcBuf::new(),
+    }
+    self.procs.set(pid_str, kept)
+    return Some(station_devices::dt_ok(base_codec::json_obj([("process_id", base_codec::json_str(pid_str))])))
+  }
+  if op == "process.write" {
+    let pid_str = match station_common::json_str_field(args, "process_id") {
+      Some(s) if s.length() > 0 => s
+      _ => return Some(station_devices::dt_err("invalid_args", "process_id is required"))
+    }
+    let p = match self.procs.get(pid_str) {
+      Some(v) => v
+      None => return Some(station_devices::dt_err("not_found", "unknown process " + pid_str))
+    }
+    if p.exited.load() != 0 {
+      return Some(station_devices::dt_err("failed", "process " + pid_str + " has exited"))
+    }
+    if p.closed.load() != 0 {
+      return Some(station_devices::dt_err("failed", "process input is closed"))
+    }
+    let data = match station_common::json_str_field(args, "data_base64") {
+      Some(b64) => match base_codec::base64_decode(b64) {
+        Some(b) => b
+        None => return Some(station_devices::dt_err("invalid_args", "invalid data_base64"))
+      }
+      None => match station_common::json_str_field(args, "data") {
+        Some(s) => s.to_bytes()
+        None => Bytes::new(0)
+      }
+    }
+    let close_after = station_common::json_bool_field(args, "eof").unwrap_or(false)
+    let data_len = data.length()
+    if p.queued_bytes.load() + data_len > PRESENCE_STDIN_MOST {
+      p.closed.store(1)
+      let _ = station_sys::proc_kill(p.pid, station_sys::SIG_KILL, false)
+      p.stdin_ch.close()
+      return Some(station_devices::dt_err("failed", "process input is closed"))
+    }
+    if data_len > 0 {
+      let _ = p.queued_bytes.fetch_add(data_len)
+      if !p.stdin_ch.send(StdinMsg::Chunk(data.to_string())) {
+        let _ = p.queued_bytes.fetch_add(0 - data_len)
+        return Some(station_devices::dt_err("failed", "process input is closed"))
+      }
+    }
+    if close_after {
+      let _ = p.stdin_ch.send(StdinMsg::Eof)
+    }
+    return Some(station_devices::dt_ok(base_codec::json_obj([("written", base_codec::json_int(data_len))])))
+  }
+  if op == "process.stop" {
+    let pid_str = match station_common::json_str_field(args, "process_id") {
+      Some(s) if s.length() > 0 => s
+      _ => return Some(station_devices::dt_err("invalid_args", "process_id is required"))
+    }
+    let p = match self.procs.get(pid_str) {
+      Some(v) => v
+      None => return Some(station_devices::dt_err("not_found", "unknown process " + pid_str))
+    }
+    p.closed.store(1)
+    let _ = station_sys::proc_kill(p.pid, station_sys::SIG_KILL, false)
+    p.stdin_ch.close()
+    return Some(station_devices::dt_ok(base_codec::json_obj([("stopped", base_codec::json_bool(true))])))
+  }
+  if op == "process.tail" {
+    let pid_str = match station_common::json_str_field(args, "process_id") {
+      Some(s) if s.length() > 0 => s
+      _ => return Some(station_devices::dt_err("invalid_args", "process_id is required"))
+    }
+    let p = match self.procs.get(pid_str) {
+      Some(v) => v
+      None => return Some(station_devices::dt_err("not_found", "unknown process " + pid_str))
+    }
+    drain_proc_output(p)
+    let since_raw = match station_common::json_int_field(args, "since") {
+      Some(n) if n >= 0 => n
+      _ => 0
+    }
+    let slice = p.buf.tail_slice(since_raw)
+    let data_b64 = base_codec::base64_encode(slice)
+    let ex = p.exited.load() != 0
+    let ec = if p.has_exit_code.load() != 0 { Some(p.exit_code.load()) } else { None }
+    return Some(station_devices::dt_tail_result(data_b64, p.buf.total, ex, ec))
+  }
+  None
+}
+
+fn PresenceTools::handle(
+  self : PresenceTools,
+  w : World,
+  cloud : station_cloud::CloudStore,
+  req_j : base_codec::Json,
+) -> base_codec::Json {
+  let cfg_raw = read_tools_config_json(w, self.data_dir)
+  let (has_cloud, home_ws, gws) = match cloud.state {
+    Some(cs) => (true, cs.workspace, cs.gateway_keys.unwrap_or([]))
+    None => (false, "", [])
+  }
+  let (op, _req_ws, args) = match station_devices::validate_device_tools_admission_raw(
+    has_cloud,
+    cloud.removed(),
+    home_ws,
+    gws,
+    cfg_raw,
+    req_j,
+    None,
+  ) {
+    Ok(v) => v
+    Err(err_j) => return err_j
+  }
+  match self.dispatch_process_op(w, op, args) {
+    Some(resp) => resp
+    None => station_devices::dt_err("unavailable", "device tool " + op + " is not yet wired on Pion station")
+  }
+}

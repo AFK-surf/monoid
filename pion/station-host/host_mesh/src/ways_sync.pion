@@ -1,0 +1,396 @@
+import "base_codec"
+import "station_cloud"
+import "station_common"
+import "station_mesh"
+
+// Workspace ways (`GET/POST /admin/api/ways`), `<data>/mesh/ways.json` persistence,
+// inbound peer RPC (`ways.get`, `ways.put`), and bidirectional peer reconciliation (`followWays`),
+// aligned 1:1 with `station/src/mesh/ways.ts` and `station/src/mesh/serve.ts`.
+
+let WAYS_SYNC_RETRY_MS : Int64 = 5000L
+let WAYS_SYNC_RETRY_MOST_MS : Int64 = 600000L
+let WAYS_SYNC_MAX_INFLIGHT : Int = 32
+
+enum WaysSyncPhase {
+  Get
+  Put
+}
+
+struct WaysSyncPending {
+  ws : String
+  peer : String
+  fp : String
+  phase : WaysSyncPhase
+}
+
+struct WaysSyncState {
+  replies : Channel[PeerReply]
+  mut serial : Int64
+  mut dirty : Bool
+  mut draining : Bool
+  level : Map[String, String]
+  inflight : Map[String, Bool]
+  retries : Map[String, (Int64, Int64)]
+  pending : Map[Int64, WaysSyncPending]
+}
+
+fn WaysSyncState::new() -> WaysSyncState {
+  WaysSyncState::{
+    replies: Channel::new(128),
+    serial: 0L,
+    dirty: true,
+    draining: false,
+    level: Map::new(),
+    inflight: Map::new(),
+    retries: Map::new(),
+    pending: Map::new(),
+  }
+}
+
+fn ways_file_path(data : String) -> String { data + "/mesh/ways.json" }
+
+fn ways_sync_key(ws : String, peer : String) -> String { ws + "|" + peer }
+
+fn cloud_state_relays_and_insecure(state : Option[station_cloud::CloudState]) -> (Array[String], Bool) {
+  match state {
+    Some(s) => {
+      let relays : Array[String] = []
+      for u in s.relay_urls {
+        if u.length() > 0 && !station_common::str_array_contains(relays, u) { relays.push(u) }
+      }
+      if s.relay_url.length() > 0 && !station_common::str_array_contains(relays, s.relay_url) {
+        relays.push(s.relay_url)
+      }
+      (relays, s.origin.starts_with("http:"))
+    }
+    None => ([], false)
+  }
+}
+
+fn load_ways_store(
+  data : String,
+  station_id : String,
+  state : Option[station_cloud::CloudState],
+  fs : station_cloud::CloudFs,
+) -> station_mesh::WaysStore {
+  let (relays, insecure) = cloud_state_relays_and_insecure(state)
+  let store = station_mesh::WaysStore::new(station_id, relays, insecure=insecure)
+  match (fs.read_text)(ways_file_path(data)) {
+    Ok(Some(text)) => match base_codec::json_parse(text) {
+      Ok(Obj(kvs)) => {
+        for kv in kvs {
+          match station_mesh::ways_record_from_json(kv.1) {
+            Some(rec) => { let _ = store.take(kv.0, rec) }
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    _ => ()
+  }
+  store
+}
+
+fn ways_fingerprint(ways : station_mesh::WaysStore, ws : String) -> String {
+  match ways.record(ws) {
+    Some(r) => r.at.to_string() + ":" + r.station
+    None => "0:"
+  }
+}
+
+fn ways_err_json(msg : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(msg))]))
+}
+
+fn Plane::save_ways(self : Plane) -> Result[Unit, String] {
+  (self.client.store.fs.write_private_text)(
+    ways_file_path(self.tools.data_dir),
+    base_codec::json_stringify(self.ways.to_json()),
+  )
+}
+
+fn Plane::sync_ways_cloud_relays(self : Plane) -> Unit {
+  let (relays, _) = cloud_state_relays_and_insecure(self.client.store.state)
+  self.ways.stillfail_relays = relays
+}
+
+fn Plane::mark_ways_sync_dirty(self : Plane) -> Unit {
+  self.ways_sync.dirty = true
+}
+
+fn Plane::ways_route(
+  self : Plane,
+  viewer : Viewer,
+  method : String,
+  body : String,
+  now : Int64,
+  secs : Int64,
+  now_ms : Int64,
+) -> (Int, String) {
+  let ws = viewer.workspace
+  if method == "GET" {
+    return (200, base_codec::json_stringify(station_mesh::ways_record_to_json(self.ways.view(ws))))
+  }
+  if method != "POST" {
+    return (405, ways_err_json("method not allowed"))
+  }
+  if viewer.read_only() {
+    return (403, ways_err_json("a viewer reads, and changes nothing here"))
+  }
+  let j = match base_codec::json_parse(body) {
+    Ok(Obj(fs)) => base_codec::json_obj(fs)
+    _ => return (400, ways_err_json("invalid ways request"))
+  }
+  let prev = self.ways.record(ws)
+  let who : Option[String] = if viewer.name.length() > 0 {
+    Some(viewer.name)
+  } else if viewer.email.length() > 0 {
+    Some(viewer.email)
+  } else {
+    None
+  }
+  let res : Result[station_mesh::WaysRecord, String] = match base_codec::json_get(j, "relays") {
+    Some(Arr(xs)) => {
+      let urls : Array[String] = []
+      for item in xs {
+        match item {
+          Str(s) => urls.push(s)
+          _ => return (400, ways_err_json("relays must be an array of URLs"))
+        }
+      }
+      self.ways.set_relays(ws, urls, who, now_ms)
+    }
+    Some(_) => return (400, ways_err_json("relays must be an array of URLs"))
+    None => match (base_codec::json_get(j, "way"), base_codec::json_get(j, "on")) {
+      (Some(Str(way)), Some(Bool(on))) => self.ways.set_way(ws, way, on, now_ms)
+      _ => return (400, ways_err_json("expected relays or way and on"))
+    }
+  }
+  match res {
+    Err(msg) => {
+      let status = if msg.contains("the last relay stays on") { 409 } else { 400 }
+      (status, ways_err_json(msg))
+    }
+    Ok(rec) => {
+      match self.save_ways() {
+        Ok(_) => {
+          self.mark_ways_sync_dirty()
+          self.sync_ways_look(now, secs)
+          (200, base_codec::json_stringify(station_mesh::ways_record_to_json(rec)))
+        }
+        Err(e) => {
+          self.ways.restore_record(ws, prev)
+          (500, ways_err_json(e))
+        }
+      }
+    }
+  }
+}
+
+fn Plane::handle_peer_ways_rpc(
+  self : Plane,
+  ws : String,
+  req : base_codec::Json,
+  now : Int64,
+  secs : Int64,
+) -> Option[Result[base_codec::Json, String]] {
+  let method = station_common::json_str_field(req, "method").unwrap_or("")
+  if method != "ways.get" && method != "ways.put" {
+    return None
+  }
+  let prev = self.ways.record(ws)
+  match station_mesh::answer_ways(self.ways, req, ws) {
+    Err(why) => Some(Err(why))
+    Ok(ans) => {
+      if method == "ways.put" && station_common::json_bool_field(ans, "taken") == Some(true) {
+        match self.save_ways() {
+          Ok(_) => {
+            self.mark_ways_sync_dirty()
+            self.sync_ways_look(now, secs)
+          }
+          Err(e) => {
+            self.ways.restore_record(ws, prev)
+            return Some(Err(e))
+          }
+        }
+      }
+      Some(Ok(ans))
+    }
+  }
+}
+
+fn Plane::ways_sync_issue(
+  self : Plane,
+  ws : String,
+  peer : String,
+  fp : String,
+  phase : WaysSyncPhase,
+  req : base_codec::Json,
+  now : Int64,
+  secs : Int64,
+) -> Unit {
+  self.ways_sync.serial += 1L
+  let token = self.ways_sync.serial
+  match self.ask_start(Some(ws), peer, req, None, None, Reply::{ queue: self.ways_sync.replies, token: token, wake: 0L }, now, secs) {
+    Ok(_) => self.ways_sync.pending.set(token, WaysSyncPending::{ ws: ws, peer: peer, fp: fp, phase: phase })
+    Err(_) => self.ways_sync_fail(ws, peer, now)
+  }
+}
+
+fn Plane::ways_sync_fail(self : Plane, ws : String, peer : String, now : Int64) -> Unit {
+  let k = ways_sync_key(ws, peer)
+  let _ = self.ways_sync.inflight.remove(k)
+  let wait = match self.ways_sync.retries.get(k) {
+    Some((prev_w, _)) => {
+      let doubled = prev_w * 2L
+      if doubled > WAYS_SYNC_RETRY_MOST_MS { WAYS_SYNC_RETRY_MOST_MS } else { doubled }
+    }
+    None => WAYS_SYNC_RETRY_MS
+  }
+  self.ways_sync.retries.set(k, (wait, now + wait))
+}
+
+fn Plane::ways_sync_done(self : Plane, ws : String, peer : String, fp : String) -> Unit {
+  let k = ways_sync_key(ws, peer)
+  let _ = self.ways_sync.inflight.remove(k)
+  let _ = self.ways_sync.retries.remove(k)
+  self.ways_sync.level.set(k, fp)
+}
+
+fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
+  if !self.ways_sync.draining { self.drain_ways_sync_replies(now, secs) }
+  let store = self.client.store
+  if !store.peers_current || store.removed() {
+    self.ways_sync.dirty = false
+    return
+  }
+  let listed = store.memberships(secs.to_double())
+  let active_keys : Map[String, Bool] = Map::new()
+  let mut capped = false
+  for m in listed {
+    let ws = m.workspace
+    let fp = ways_fingerprint(self.ways, ws)
+    for p in m.peers {
+      let pid = match station_common::json_str_field(p, "id") { Some(s) if s.length() > 0 => s; _ => continue }
+      if pid == self.client.key.id { continue }
+      if eligible(store, ws, pid, secs).is_none() { continue }
+      let k = ways_sync_key(ws, pid)
+      active_keys.set(k, true)
+      if self.ways_sync.inflight.contains(k) { continue }
+      if self.ways_sync.level.get(k) == Some(fp) { continue }
+      match self.ways_sync.retries.get(k) {
+        Some((_, due)) if now < due => continue
+        _ => ()
+      }
+      if self.ways_sync.inflight.length() >= WAYS_SYNC_MAX_INFLIGHT {
+        capped = true
+        break
+      }
+      self.ways_sync.inflight.set(k, true)
+      let req = base_codec::json_obj([("method", base_codec::json_str("ways.get"))])
+      self.ways_sync_issue(ws, pid, fp, WaysSyncPhase::Get, req, now, secs)
+    }
+    if capped { break }
+  }
+  let drop_level : Array[String] = []
+  for k in self.ways_sync.level.keys() { if !active_keys.contains(k) { drop_level.push(k) } }
+  for k in drop_level { let _ = self.ways_sync.level.remove(k) }
+  let drop_retries : Array[String] = []
+  for k in self.ways_sync.retries.keys() { if !active_keys.contains(k) { drop_retries.push(k) } }
+  for k in drop_retries { let _ = self.ways_sync.retries.remove(k) }
+  self.ways_sync.dirty = capped
+}
+
+fn Plane::sync_ways_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
+  if self.ways_sync.dirty {
+    self.sync_ways_look(now, secs)
+    return
+  }
+  let mut due_any = false
+  for k in self.ways_sync.retries.keys() {
+    match self.ways_sync.retries.get(k) {
+      Some((_, due)) if now >= due => { due_any = true; break }
+      _ => ()
+    }
+  }
+  if due_any { self.sync_ways_look(now, secs) }
+}
+
+fn Plane::drain_ways_sync_replies(self : Plane, now : Int64, secs : Int64) -> Unit {
+  if self.ways_sync.draining { return }
+  self.ways_sync.draining = true
+  let mut any_freed = false
+  while true {
+    let rep = match self.ways_sync.replies.recv_timeout(0L) {
+      Ok(Some(r)) => r
+      _ => break
+    }
+    let pend = match self.ways_sync.pending.get(rep.token) {
+      Some(p) => { let _ = self.ways_sync.pending.remove(rep.token); p }
+      None => continue
+    }
+    let ws = pend.ws
+    let peer = pend.peer
+    match rep.result {
+      Err(_) => {
+        self.ways_sync_fail(ws, peer, now)
+        any_freed = true
+      }
+      Ok(ans) => match pend.phase {
+        WaysSyncPhase::Get => {
+          let theirs : Option[station_mesh::WaysRecord] = match base_codec::json_get(ans.json(), "record") {
+            Some(Null) | None => None
+            Some(raw) => station_mesh::ways_record_from_json(raw)
+          }
+          let prev = self.ways.record(ws)
+          let mut persist_ok = true
+          match theirs {
+            Some(rec) => {
+              if self.ways.take(ws, rec) {
+                match self.save_ways() {
+                  Ok(_) => self.mark_ways_sync_dirty()
+                  Err(_) => {
+                    self.ways.restore_record(ws, prev)
+                    persist_ok = false
+                  }
+                }
+              }
+            }
+            None => ()
+          }
+          if !persist_ok {
+            self.ways_sync_fail(ws, peer, now)
+            any_freed = true
+            continue
+          }
+          let mine = self.ways.record(ws)
+          let need_put = match (mine, theirs) {
+            (Some(m), None) => Some(m)
+            (Some(m), Some(t)) => if station_mesh::ways_newer(m, t) { Some(m) } else { None }
+            _ => None
+          }
+          match need_put {
+            Some(m) => {
+              let req = base_codec::json_obj([
+                ("method", base_codec::json_str("ways.put")),
+                ("record", station_mesh::ways_record_to_json(m)),
+              ])
+              self.ways_sync_issue(ws, peer, ways_fingerprint(self.ways, ws), WaysSyncPhase::Put, req, now, secs)
+            }
+            None => {
+              self.ways_sync_done(ws, peer, ways_fingerprint(self.ways, ws))
+              any_freed = true
+            }
+          }
+        }
+        WaysSyncPhase::Put => {
+          self.ways_sync_done(ws, peer, ways_fingerprint(self.ways, ws))
+          any_freed = true
+        }
+      }
+    }
+  }
+  self.ways_sync.draining = false
+  if any_freed && self.ways_sync.dirty { self.sync_ways_look(now, secs) }
+}
