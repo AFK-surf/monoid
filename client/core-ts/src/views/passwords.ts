@@ -1322,10 +1322,16 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         if (itemId === "" || p.confirmed !== true || expect !== station) return manual ? listedManual(logins) : listed(logins);
         const picked = logins.find((it) => it.id === itemId);
         if (!picked) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
-        if (capUtf8Bytes(picked.username ?? "", MAX_CHOICE_FIELD_BYTES) !== account) return manual ? listedManual(logins) : listed(logins);
+        const pickedUsername = picked.username ?? "";
+        if (capUtf8Bytes(pickedUsername, MAX_CHOICE_FIELD_BYTES) !== account) return manual ? listedManual(logins) : listed(logins);
         yield* askPerson(
           inner,
-          t("core-views.passwords.signinReason", { name: capUtf8Bytes(picked.name, MAX_CHOICE_FIELD_BYTES), account: capUtf8Bytes(picked.username || "—", MAX_CHOICE_FIELD_BYTES), host: site, station: stationName }),
+          t(manual ? "core-views.passwords.signinReasonManual" : "core-views.passwords.signinReason", {
+            name: capUtf8Bytes(picked.name, MAX_CHOICE_FIELD_BYTES),
+            account: capUtf8Bytes(pickedUsername || "—", MAX_CHOICE_FIELD_BYTES),
+            host: site,
+            station: stationName,
+          }),
           "password_refused",
         );
         // (read again as the person answered: the plugin locked, turned off or its folder changed meanwhile, nothing goes;
@@ -1336,7 +1342,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         const now = manual ? allLogins(visibleItems(m1)) : siteLogins(visibleItems(m1), site, fallback1);
         const item = now.find((it) => it.id === itemId);
         if (!item) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
-        if (capUtf8Bytes(item.username ?? "", MAX_CHOICE_FIELD_BYTES) !== account) return manual ? listedManual(now) : listed(now);
+        if ((item.username ?? "") !== pickedUsername) return manual ? listedManual(now) : listed(now);
         const matchedRule = matchRuleOf(item, site, fallback1) ?? (manual ? { uri: site, match: 1 } : null);
         if (matchedRule === null) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
         const code = item.totp ? totpCode(item.totp, nowS(inner)) : null;

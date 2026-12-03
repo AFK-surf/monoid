@@ -906,13 +906,7 @@ test "1Password manual pick enforces exact origin with TOTP and --otp, and abort
   assert_eq(calls3.filter(fn(c) { c.0 == "signin.fill" }).length(), 0)
   // Now op finishes, but the card is processed for a different station -> must abort without sending
   @ui.fake_op_pending.val = false
-  let core3 : @settings.Core = {
-    topic: fn(name, params) { @signals.signal((src3.topic_read)(name, params)) },
-    call: src3.call,
-    say: fn(_) { () },
-    read_only: "",
-    open_screen: fn(_, _) { () },
-  }
+  let core3 = @sfbase.settings_core(src3, card_ws)
   let ask3 = match exact_post().card {
     Some({ signin: Some(a), .. }) => a
     _ => signin_ask_none

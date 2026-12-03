@@ -4257,40 +4257,43 @@ let signin_ask_none : sfbase::SignInAsk = sfbase::SignInAsk::{
   kept: "",
 }
 
-// origin: message_signin_node.mbt:515:1:31:31
+// origin: message_signin_node.mbt:709:1:33:33
+let signin_manual_limit : Int = 4
+
+// origin: message_signin_node.mbt:714:1:31:31
 let signin_head : ui::Style = ui::css("row w=Full gap=S2 align=AStart")
 
-// origin: message_signin_node.mbt:520:1:37:37
+// origin: message_signin_node.mbt:719:1:37:37
 let signin_head_words : ui::Style = ui::style(w=sf::grow)
 
-// origin: message_signin_node.mbt:525:1:35:35
+// origin: message_signin_node.mbt:724:1:35:35
 let signin_cancel_side : Double = 28.0
 
-// origin: message_signin_node.mbt:528:1:34:34
+// origin: message_signin_node.mbt:727:1:34:34
 let signin_cancel_off : Double = paint::capsule_in(sf::card_corner, signin_cancel_side) - sf::card_pad
 
-// origin: message_signin_node.mbt:532:1:32:32
+// origin: message_signin_node.mbt:731:1:32:32
 let signin_head_top : Double = 18.0
 
-// origin: message_signin_node.mbt:535:1:35:35
+// origin: message_signin_node.mbt:734:1:35:35
 let signin_head_bottom : Double = 12.0
 
-// origin: message_signin_node.mbt:538:1:34:34
+// origin: message_signin_node.mbt:737:1:34:34
 let signin_cancel_top : Double = paint::capsule_in(sf::card_corner, signin_cancel_side) - signin_head_top
 
-// origin: message_signin_node.mbt:542:1:39:39
+// origin: message_signin_node.mbt:741:1:39:39
 let signin_cancel_style : ui::Style = ui::css("w=S7 h=S7 radius=Full align=ACenter justify=JCenter hovered{bg=Hover}").then(ui::style(mt=sf::room_of(signin_cancel_top), mr=sf::room_of(signin_cancel_off)))
 
-// origin: message_signin_node.mbt:548:1:37:37
+// origin: message_signin_node.mbt:747:1:37:37
 let signin_cancel_lit : ui::Style = signin_cancel_style.then(ui::css("bg=Hover"))
 
-// origin: message_signin_node.mbt:576:1:37:37
+// origin: message_signin_node.mbt:775:1:37:37
 let signin_over_keep_off : Double = -8.0
 
-// origin: message_signin_node.mbt:580:1:42:42
+// origin: message_signin_node.mbt:779:1:42:42
 let signin_over_keep_plain : ui::Style = ui::css("row mb=S2").then(ui::style(ml=sf::room_of(signin_over_keep_off)))
 
-// origin: message_signin_node.mbt:585:1:36:36
+// origin: message_signin_node.mbt:784:1:36:36
 let signin_foot_room : ui::Style = ui::css("w=Full gap=S3_5")
 
 // origin: message_viz_node.mbt:263:1:34:34
@@ -13441,37 +13444,46 @@ let group_chevron : Double = 12.0
 // origin: sidebar_node.mbt:2248:1:34:46
 let rows_rest_at : mbt_compat::Ref[Double] = mbt_compat::ref_new(-1.0)
 
-// origin: signin_card.mbt:34:1:52:52
+// origin: signin_card.mbt:46:1:52:52
 let signin_runs : sf::LiveMap[String, SignInRun] = sf::LiveMap::new()
 
-// origin: signin_card.mbt:41:1:50:50
+// origin: signin_card.mbt:53:1:50:50
 let signin_steps : sf::LiveMap[String, String] = sf::LiveMap::new()
 
-// origin: signin_card.mbt:44:1:50:50
+// origin: signin_card.mbt:56:1:50:50
 let signin_notes : sf::LiveMap[String, String] = sf::LiveMap::new()
 
-// origin: signin_card.mbt:48:1:57:57
+// origin: signin_card.mbt:60:1:57:57
 let signin_bitwarden_to : sf::LiveMap[String, String] = sf::LiveMap::new()
 
-// origin: signin_card.mbt:52:1:57:57
+// origin: signin_card.mbt:64:1:57:57
 let signin_bitwarden_used : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
-// origin: signin_card.mbt:56:1:47:47
+// origin: signin_card.mbt:68:1:47:47
 let signin_keep : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
-// origin: signin_card.mbt:60:1:33:45
+// origin: signin_card.mbt:72:1:33:45
 let signin_menu : mbt_compat::Ref[String] = mbt_compat::ref_new("")
 
-// origin: signin_card.mbt:64:1:51:51
+// origin: signin_card.mbt:76:1:51:51
 let signin_saving : sf::LiveMap[String, String] = sf::LiveMap::new()
 
-// origin: signin_card.mbt:68:1:44:63
+// origin: signin_card.mbt:80:1:44:63
 let signin_code : mbt_compat::OrderedMap[String, ui::Field] = mbt_compat::ordered_map_new()
 
-// origin: signin_card.mbt:514:1:32:32
+// origin: signin_card.mbt:189:1:46:58
+let signin_op_all_cache_json : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+
+// origin: signin_card.mbt:191:1:44:56
+let signin_op_all_cache_at : mbt_compat::Ref[Double] = mbt_compat::ref_new(-1.0)
+
+// origin: signin_card.mbt:193:1:37:37
+let signin_op_all_ttl_ms : Double = 60000.0
+
+// origin: signin_card.mbt:810:1:32:32
 let signin_typed : ui::Style = ui::css("w=Full gap=S2")
 
-// origin: signin_card.mbt:520:1:38:38
+// origin: signin_card.mbt:816:1:38:38
 let signin_choice_base : ui::Style = ui::css("row w=Full radius=Full gap=S2 align=ACenter justify=JBetween")
 
 // origin: slack.mbt:22:1:52:71

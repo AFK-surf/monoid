@@ -20,9 +20,6 @@ const REDACTED_DOING_KEYS = new Set([
   "refreshToken",
   "accessToken",
   "secret",
-  "query",
-  "itemId",
-  "account",
 ]);
 
 export class Doing {

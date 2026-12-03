@@ -295,7 +295,7 @@ export const PARAMS: Record<string, string> = {
 };
 
 /// Writes that are not shown as under way (`doing`): quick and quiet.
-export const QUIET_WRITES = ["session.warm", "widget.setState", "login.drop"];
+export const QUIET_WRITES = ["session.warm", "widget.setState", "login.drop", "signin.fill"];
 
 
 /// The request of the operation `name`, with its params; null when there is no such operation. It throws (a

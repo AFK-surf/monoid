@@ -15,15 +15,6 @@ test "op's answers: a site's logins from its list, a login's account, password a
   assert_eq(@hostapi.logins_for(listed, "github.com"), [{ id: "a", title: "GitHub", username: "demo-user", vault: "v1" }])
   assert_eq(@hostapi.logins_for(listed, "gitlab.com"), [{ id: "b", title: "GitLab", username: "", vault: "" }])
   assert_eq(@hostapi.logins_for("not json", "github.com"), [])
-  assert_eq(
-    @hostapi.all_logins(listed),
-    [
-      { id: "a", title: "GitHub", username: "demo-user", vault: "v1" },
-      { id: "b", title: "GitLab", username: "", vault: "" },
-      { id: "c", title: "No site", username: "", vault: "" },
-    ],
-  )
-  assert_eq(@hostapi.all_logins("not json"), [])
   let got = "[{\"id\":\"username\",\"label\":\"username\",\"value\":\"demo-user\"},{\"id\":\"password\",\"label\":\"password\",\"purpose\":\"PASSWORD\",\"value\":\"s3cret\"}]"
   assert_eq(@hostapi.login_fields(got), ("demo-user", "s3cret"))
   assert_eq(@hostapi.login_fields("{\"label\":\"password\",\"value\":\"only\"}"), ("", "only"))

@@ -12,8 +12,6 @@ pub fn a11y_on() -> Bool
 
 pub fn a11y_tree(String) -> Unit
 
-pub fn all_logins(String) -> Array[PasswordLogin]
-
 pub fn answers_by_frame(Int32) -> Bool
 
 pub fn app_said(String) -> String
@@ -351,8 +349,6 @@ pub fn now() -> Double
 pub fn op_list_cache_keep(String) -> Unit
 
 pub fn op_list_cache_reset() -> Unit
-
-pub fn op_list_cached_all() -> Array[PasswordLogin]
 
 pub fn op_list_cached_for(String) -> Array[PasswordLogin]
 
@@ -1201,7 +1197,7 @@ pub(all) struct NavItem {
   icon : String
   dot : Bool
   prominent : Bool
-  menu : Array[(String, String, Bool, String, Bool)]
+  menu : Array[(String, String, Bool, String)]
 }
 
 #derive(Eq)

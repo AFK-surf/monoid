@@ -178,12 +178,72 @@ fn signin_start(core : @settings.Core, station : String, ask : SignInAsk) -> Uni
     signin_steps[ask.id] = "choosing"
     return
   }
-  let cached_all = @hostapi.op_list_cached_all()
+  let cached_all = signin_op_cached_all()
   if !cached_all.is_empty() && signin_op_can_manual(ask) {
     signin_op_no_match(ask, cached_all)
     return
   }
   signin_op(core, station, ask, ["item", "list", "--categories", "Login", "--format", "json"], "listing")
+}
+
+let signin_op_all_cache_json : Ref[String] = Ref("")
+
+let signin_op_all_cache_at : Ref[Double] = Ref(-1.0)
+
+let signin_op_all_ttl_ms : Double = 60000.0
+
+fn signin_op_all_cache_keep(listed : String) -> Unit {
+  signin_op_all_cache_json.val = listed
+  signin_op_all_cache_at.val = @hostapi.now()
+}
+
+fn signin_op_all_cache_reset() -> Unit {
+  signin_op_all_cache_json.val = ""
+  signin_op_all_cache_at.val = -1.0
+}
+
+fn signin_op_all_logins(listed : String) -> Array[@hostapi.PasswordLogin] {
+  let out : Array[@hostapi.PasswordLogin] = []
+  let v = @json.parse(listed) catch { _ => return out }
+  guard v is Array(items) else { return out }
+  for it in items {
+    guard it is Object(o) else { continue }
+    let str = fn(k : String) {
+      match o.get(k) {
+        Some(String(s)) => s
+        _ => ""
+      }
+    }
+    let id = str("id")
+    if id == "" {
+      continue
+    }
+    let username = match o.get("additional_information") {
+      Some(String(s)) => s
+      _ => ""
+    }
+    let vault = match o.get("vault") {
+      Some(Object(vo)) =>
+        match vo.get("id") {
+          Some(String(s)) => s
+          _ => ""
+        }
+      _ => ""
+    }
+    out.push({ id, title: str("title"), username, vault })
+  }
+  out
+}
+
+fn signin_op_cached_all() -> Array[@hostapi.PasswordLogin] {
+  if signin_op_all_cache_at.val < 0.0 || signin_op_all_cache_json.val == "" {
+    return []
+  }
+  if @hostapi.now() - signin_op_all_cache_at.val >= signin_op_all_ttl_ms {
+    signin_op_all_cache_reset()
+    return []
+  }
+  signin_op_all_logins(signin_op_all_cache_json.val)
 }
 
 ///|
@@ -571,6 +631,7 @@ fn signin_took(core : @settings.Core, station : String, ask : SignInAsk) -> Unit
     Some(t) => {
       if step == "getting" {
         @hostapi.op_list_cache_reset()
+        signin_op_all_cache_reset()
       }
       signin_said(ask.id, op_trouble_words(t))
       return
@@ -580,9 +641,10 @@ fn signin_took(core : @settings.Core, station : String, ask : SignInAsk) -> Unit
   match step {
     "listing" => {
       @hostapi.op_list_cache_keep(d.out)
+      signin_op_all_cache_keep(d.out)
       let found = @hostapi.logins_for(d.out, ask.site)
       if found.is_empty() {
-        let all = @hostapi.all_logins(d.out)
+        let all = signin_op_all_logins(d.out)
         if all.is_empty() || !signin_op_can_manual(ask) {
           signin_said(ask.id, @sf.t("android-misc.screen.fill.none", args=[("host", ask.site)]))
         } else {

@@ -1312,6 +1312,7 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   const enc = (s: string) => encryptEncString(utf8(s), userKey, new Uint8Array(16).fill(0x02));
   const totpSeed = "JBSWY3DPEHPK3PXP";
   let syncPolicies: Record<string, unknown>[] = [];
+  let extraCiphers: Record<string, unknown>[] = [];
   const makeSync = () => ({
     profile: { email, key: protectedKey },
     policies: syncPolicies,
@@ -1341,6 +1342,7 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
       { id: "exact", type: 1, organizationId: null, deletedDate: null, name: enc("Example exact"), login: { username: enc("x"), password: enc("pw-exact"), uris: [{ uri: enc("https://example.com/login"), match: 3 }] } },
       { id: "regex", type: 1, organizationId: null, deletedDate: null, name: enc("Example regex"), login: { username: enc("r"), password: enc("pw-regex"), uris: [{ uri: enc(String.raw`^https://example\.com/`), match: 4 }] } },
       { id: "never", type: 1, organizationId: null, deletedDate: null, name: enc("Example never"), login: { username: enc("n"), password: enc("pw-never"), uris: [{ uri: enc("https://example.com"), match: 5 }] } },
+      ...extraCiphers,
     ],
   });
   const secureStore = new Map<string, Uint8Array>();
@@ -1524,6 +1526,49 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   assert.deepEqual(fills[5]!.body.rule, { uri: "https://nothing.test", match: 1 });
   const nextNormal = await ask(34, { site: "https://nothing.test" });
   assert.equal(nextNormal.error?.code, "password_no_match");
+  assert.equal(fills.length, 6);
+
+  // Username changing after byte 256 during approval is rejected (full identity compared, not display prefix)
+  const prefix256 = "u".repeat(256);
+  extraCiphers = [
+    {
+      id: "long-u",
+      type: 1,
+      organizationId: null,
+      deletedDate: null,
+      name: enc("Long User"),
+      login: { username: enc(prefix256 + "-before"), password: enc("pw-long"), uris: [] },
+    },
+  ];
+  await askCall(host, core, ui, 341, "password.sync", { workspace: "ws" });
+  const prevAsk = host.secureAsk;
+  host.secureAsk = () => Effect.promise(async () => {
+    biometricAsks += 1;
+    extraCiphers = [
+      {
+        id: "long-u",
+        type: 1,
+        organizationId: null,
+        deletedDate: null,
+        name: enc("Long User"),
+        login: { username: enc(prefix256 + "-after"), password: enc("pw-long"), uris: [] },
+      },
+    ];
+    await askCall(host, core, ui, 343, "password.sync", { workspace: "ws" });
+  });
+  const changedDuringApproval = await ask(342, {
+    site: "https://nothing.test",
+    itemId: "long-u",
+    account: prefix256,
+    confirmed: true,
+    expect: "ws/st",
+    manual: true,
+  });
+  host.secureAsk = prevAsk;
+  extraCiphers = [];
+  await askCall(host, core, ui, 344, "password.sync", { workspace: "ws" });
+  assert.equal(changedDuringApproval.ok?.filled, undefined);
+  assert.ok(Array.isArray(changedDuringApproval.ok?.choices));
   assert.equal(fills.length, 6);
 
   // Locked with a PIN: says to unlock where the plugin is (a PIN is not typed on the card)
