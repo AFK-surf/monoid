@@ -662,7 +662,7 @@ fn WholeDaemonRuntime::on_peer_http_close(self : WholeDaemonRuntime, ctx : Daemo
                 st.dns_streams.remove(lp.dns_ev_id)
               }
               if lp.call_id > 0L {
-                ctx.mux_role.cancel(lp.call_id)
+                let _ = ctx.mux_role.cancel(lp.call_id)
               }
               if lp.stream_id > 0 {
                 let _ = ctx.edge_hub.call_async_discard(
@@ -675,7 +675,7 @@ fn WholeDaemonRuntime::on_peer_http_close(self : WholeDaemonRuntime, ctx : Daemo
             }
             AdminStreamMode::WaitingFeedbackReport(fb_cid) => {
               if fb_cid > 0L {
-                ctx.mux_role.cancel(fb_cid)
+                let _ = ctx.mux_role.cancel(fb_cid)
               }
               false
             }
