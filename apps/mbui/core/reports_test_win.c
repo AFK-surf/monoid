@@ -189,7 +189,7 @@ static void test_exception_names_and_crash_json(void) {
   snprintf(rec.kind, sizeof rec.kind, "crash");
   snprintf(rec.uuid, sizeof rec.uuid, "11111111-2222-4333-8444-555555555555");
   snprintf(rec.at, sizeof rec.at, "2026-11-22T10:00:00.123Z");
-  rec.exception_code = 0xC0000005u;
+  rec.exc_code = 0xC0000005u;
   snprintf(rec.exception_name, sizeof rec.exception_name, "EXCEPTION_ACCESS_VIOLATION");
   snprintf(rec.fault_module, sizeof rec.fault_module, "stillfail.exe");
   rec.fault_offset = 0x1234;
@@ -208,7 +208,7 @@ static void test_exception_names_and_crash_json(void) {
   check_eq("parsed kind", parsed.kind, "crash");
   check_eq("parsed uuid", parsed.uuid, "11111111-2222-4333-8444-555555555555");
   check_eq("parsed at", parsed.at, "2026-11-22T10:00:00.123Z");
-  check("parsed exception_code", parsed.exception_code == 0xC0000005u);
+  check("parsed exception_code", parsed.exc_code == 0xC0000005u);
   check_eq("parsed exception_name", parsed.exception_name, "EXCEPTION_ACCESS_VIOLATION");
   check_eq("parsed fault_module", parsed.fault_module, "stillfail.exe");
   check("parsed fault_offset", parsed.fault_offset == 0x1234);
@@ -256,7 +256,7 @@ static void test_exception_names_and_crash_json(void) {
   check("wd batch frameless omits trace", wbatch && strstr(wbatch, "\"trace\":") == NULL);
   free(wbatch);
 
-  // watchdog_hang record with captured frames: roundtrip, top-6 fingerprint, frames & trace in batch
+  // watchdog_hang record with captured frames: roundtrip, top-4 function-level fingerprint, frames & trace in batch
   sf_win_crash_rec wdf;
   memset(&wdf, 0, sizeof wdf);
   snprintf(wdf.kind, sizeof wdf.kind, "watchdog_hang");
@@ -266,7 +266,8 @@ static void test_exception_names_and_crash_json(void) {
   wdf.frame_count = 8;
   for (size_t i = 0; i < 8; i++) {
     snprintf(wdf.frames[i].module, sizeof wdf.frames[i].module, i == 0 ? "ntdll.dll" : "stillfail.exe");
-    wdf.frames[i].offset = 0x1000u + (uint64_t)(i * 0x10u);
+    wdf.frames[i].offset = 0x1008u + (uint64_t)(i * 0x10u);
+    wdf.frames[i].func_offset = 0x1000u + (uint64_t)(i * 0x10u);
   }
   size_t wfn = sf_win_write_crash_json_buf(&wdf, json_buf, sizeof json_buf);
   check("watchdog frames json written", wfn > 0);
@@ -274,15 +275,22 @@ static void test_exception_names_and_crash_json(void) {
   check("watchdog frames json parse ok", sf_win_parse_crash_json(json_buf, &wfp) == 1);
   check("wfp frame_count", wfp.frame_count == 8);
   check_eq("wfp frame 0 mod", wfp.frames[0].module, "ntdll.dll");
-  check("wfp frame 7 off", wfp.frames[7].offset == 0x1070u);
+  check("wfp frame 7 off", wfp.frames[7].offset == 0x1078u);
+  check("wfp frame 0 func_offset", wfp.frames[0].func_offset == 0x1000u);
   sf_win_build_crash_fingerprint(&wfp, fp, sizeof fp);
-  check_eq("wfp top-6 fingerprint", fp,
-           "windows:MainThreadHang:ntdll.dll + 0x1000|stillfail.exe + 0x1010|stillfail.exe + 0x1020|stillfail.exe + 0x1030|stillfail.exe + 0x1040|stillfail.exe + 0x1050");
+  check_eq("wfp top-4 function fingerprint", fp,
+           "windows:MainThreadHang:ntdll.dll + 0x1000|stillfail.exe + 0x1010|stillfail.exe + 0x1020|stillfail.exe + 0x1030");
+  // Different PC offset inside the same function (same func_offset) produces identical fingerprint
+  wfp.frames[0].offset = 0x100cu;
+  char fp2[512];
+  sf_win_build_crash_fingerprint(&wfp, fp2, sizeof fp2);
+  check_eq("wfp same-func stable fingerprint", fp2, fp);
+  wfp.frames[0].offset = 0x1008u;
   char *wfbatch = sf_win_build_batch_crash("phc_key", "acct-1", &wfp, here);
   check("wfp batch non-null", wfbatch != NULL);
-  check("wfp batch frames", wfbatch && strstr(wfbatch, "\"frames\":[{\"binary\":\"ntdll.dll\",\"offset\":4096}") != NULL);
-  check("wfp batch trace header", wfbatch && strstr(wfbatch, "\"trace\":\"the main thread did not respond for 2.5 s\\nMain thread:\\n0   ntdll.dll + 0x1000\\n") != NULL);
-  check("wfp batch fp", wfbatch && strstr(wfbatch, "\"$exception_fingerprint\":\"windows:MainThreadHang:ntdll.dll + 0x1000|stillfail.exe + 0x1010|stillfail.exe + 0x1020|stillfail.exe + 0x1030|stillfail.exe + 0x1040|stillfail.exe + 0x1050\"") != NULL);
+  check("wfp batch frames", wfbatch && strstr(wfbatch, "\"frames\":[{\"binary\":\"ntdll.dll\",\"offset\":4104}") != NULL);
+  check("wfp batch trace header", wfbatch && strstr(wfbatch, "\"trace\":\"the main thread did not respond for 2.5 s\\nMain thread:\\n0   ntdll.dll + 0x1008\\n") != NULL);
+  check("wfp batch fp", wfbatch && strstr(wfbatch, "\"$exception_fingerprint\":\"windows:MainThreadHang:ntdll.dll + 0x1000|stillfail.exe + 0x1010|stillfail.exe + 0x1020|stillfail.exe + 0x1030\"") != NULL);
   check("wfp batch error level", wfbatch && strstr(wfbatch, "\"$exception_level\":\"error\"") != NULL);
   free(wfbatch);
 
@@ -365,7 +373,7 @@ static void test_watchdog_live_capture(void) {
   check("live capture worker created", th != NULL && worker_tid != 0);
   if (th) {
     check("live capture worker ready", WaitForSingleObject(w.ready_ev, 5000) == WAIT_OBJECT_0);
-    Sleep(20);
+    sf_win_wd_preload();
     sf_win_frame captured[SF_WIN_MAX_FRAMES];
     memset(captured, 0, sizeof captured);
     size_t depth = sf_win_capture_thread_frames(worker_tid, captured, SF_WIN_MAX_FRAMES);
@@ -376,13 +384,15 @@ static void test_watchdog_live_capture(void) {
     check("live capture depth >= 2", depth >= 2);
     check("live capture frame 0 module", depth > 0 && captured[0].module[0] != '\0');
     int saw_exe = 0;
+    int saw_func_off = 0;
     for (size_t i = 0; i < depth; i++) {
+      if (captured[i].func_offset > 0) saw_func_off = 1;
       if (strstr(captured[i].module, ".exe") != NULL || strstr(captured[i].module, ".EXE") != NULL) {
         saw_exe = 1;
-        break;
       }
     }
     check("live capture includes test exe caller", saw_exe);
+    check("live capture resolves func_offset", saw_func_off);
   }
   CloseHandle(w.ready_ev);
   CloseHandle(w.release_ev);

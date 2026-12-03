@@ -446,13 +446,14 @@ static char *sf_win_format_reports_json(int reporting, const char *account) {
 typedef struct {
   char module[64];
   uint64_t offset;
+  uint64_t func_offset;
 } sf_win_frame;
 
 typedef struct {
   char kind[24];
   char uuid[37];
   char at[25];
-  uint32_t exception_code;
+  uint32_t exc_code;
   char exception_name[64];
   char fault_module[64];
   uint64_t fault_offset;
@@ -577,13 +578,17 @@ static size_t sf_win_write_crash_json_buf(const sf_win_crash_rec *rec, char *buf
         sf_fbuf_put_json_str(&b, rec->frames[i].module);
         sf_fbuf_put_str(&b, ",\"offset\":");
         sf_fbuf_put_u64(&b, rec->frames[i].offset);
+        if (rec->frames[i].func_offset > 0) {
+          sf_fbuf_put_str(&b, ",\"func_offset\":");
+          sf_fbuf_put_u64(&b, rec->frames[i].func_offset);
+        }
         sf_fbuf_put_char(&b, '}');
       }
       sf_fbuf_put_char(&b, ']');
     }
   } else {
     sf_fbuf_put_str(&b, ",\"exception_code\":");
-    sf_fbuf_put_u64(&b, (uint64_t)rec->exception_code);
+    sf_fbuf_put_u64(&b, (uint64_t)rec->exc_code);
     sf_fbuf_put_str(&b, ",\"exception_name\":");
     sf_fbuf_put_json_str(&b, rec->exception_name);
     if (rec->fault_module[0]) {
@@ -649,7 +654,7 @@ static int sf_win_parse_crash_json(const char *text, sf_win_crash_rec *out) {
     } else if (strcmp(key, "exception_code") == 0) {
       uint64_t v = 0;
       p = sf_rjson_read_u64(p, &v);
-      out->exception_code = (uint32_t)v;
+      out->exc_code = (uint32_t)v;
     } else if (strcmp(key, "fault_offset") == 0) {
       p = sf_rjson_read_u64(p, &out->fault_offset);
     } else if (strcmp(key, "hang_ms") == 0) {
@@ -673,6 +678,8 @@ static int sf_win_parse_crash_json(const char *text, sf_win_crash_rec *out) {
             p = sf_rjson_read_str(p, fr.module, sizeof fr.module);
           } else if (strcmp(fk, "offset") == 0) {
             p = sf_rjson_read_u64(p, &fr.offset);
+          } else if (strcmp(fk, "func_offset") == 0) {
+            p = sf_rjson_read_u64(p, &fr.func_offset);
           } else {
             p = sf_rjson_skip_val(p);
           }
@@ -717,11 +724,14 @@ static void sf_win_build_crash_fingerprint(const sf_win_crash_rec *rec, char *ou
       b.len = 0;
       b.overflow = 0;
       sf_fbuf_put_str(&b, "windows:MainThreadHang:");
-      size_t lim = rec->frame_count < 6 ? rec->frame_count : 6;
+      // Use function-entry RVAs (from .pdata RUNTIME_FUNCTION::BeginAddress) over top 4 frames so CPU-bound
+      // hangs inside a loop group into one issue instead of fragmenting by instruction offset.
+      size_t lim = rec->frame_count < 4 ? rec->frame_count : 4;
       for (size_t i = 0; i < lim; i++) {
         if (i > 0) sf_fbuf_put_char(&b, '|');
+        uint64_t fo = rec->frames[i].func_offset ? rec->frames[i].func_offset : rec->frames[i].offset;
         char seg[96];
-        snprintf(seg, sizeof seg, "%s + 0x%llx", rec->frames[i].module, (unsigned long long)rec->frames[i].offset);
+        snprintf(seg, sizeof seg, "%s + 0x%llx", rec->frames[i].module, (unsigned long long)fo);
         sf_fbuf_put_str(&b, seg);
       }
       return;
@@ -821,12 +831,12 @@ static char *sf_win_build_batch_crash(const char *api_key, const char *distinct_
   } else {
     const char *type = rec->exception_name[0] ? rec->exception_name : "Crash";
     char num[32], val[192];
-    snprintf(num, sizeof num, "%u", (unsigned)rec->exception_code);
+    snprintf(num, sizeof num, "%u", (unsigned)rec->exc_code);
     if (rec->fault_module[0]) {
-      snprintf(val, sizeof val, "%s (0x%08X) at %s + 0x%llx", type, (unsigned)rec->exception_code, rec->fault_module,
+      snprintf(val, sizeof val, "%s (0x%08X) at %s + 0x%llx", type, (unsigned)rec->exc_code, rec->fault_module,
                (unsigned long long)rec->fault_offset);
     } else {
-      snprintf(val, sizeof val, "%s (0x%08X)", type, (unsigned)rec->exception_code);
+      snprintf(val, sizeof val, "%s (0x%08X)", type, (unsigned)rec->exc_code);
     }
     sf_buf_put_str(&b, "\"reason\":\"crash\",\"exception_code\":");
     sf_buf_put_str(&b, num);
@@ -978,12 +988,20 @@ static sf_win_stack_walk64_fn sf_wd_stack_walk64 = NULL;
 static sf_win_stack_walk64_fn sf_win_wd_get_stack_walk(void) {
   if (!sf_wd_dbg_tried) {
     sf_wd_dbg_tried = 1;
-    HMODULE mod = LoadLibraryW(L"dbghelp.dll");
+    // Load strictly from System32 to avoid DLL search-order hijacking; preloaded at watchdog thread start so a hang
+    // inside DllMain/LoadLibrary cannot deadlock the watchdog on the loader lock.
+    HMODULE mod = LoadLibraryExW(L"dbghelp.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (mod) {
       sf_wd_stack_walk64 = (sf_win_stack_walk64_fn)(void *)GetProcAddress(mod, "StackWalk64");
     }
   }
   return sf_wd_stack_walk64;
+}
+
+static void sf_win_wd_preload(void) {
+  AcquireSRWLockExclusive(&sf_wd_stack_lock);
+  (void)sf_win_wd_get_stack_walk();
+  ReleaseSRWLockExclusive(&sf_wd_stack_lock);
 }
 
 static BOOL CALLBACK sf_win_wd_read_mem(HANDLE hproc, DWORD64 addr, PVOID buf, DWORD size, LPDWORD got) {
@@ -1046,7 +1064,9 @@ static DWORD64 CALLBACK sf_win_wd_mod_base(HANDLE hproc, DWORD64 addr) {
 
 /// Captures up to `max_frames` frames of another thread without calling heap, loader, or DbgHelp locks while suspended.
 /// Copies stack bytes while suspended, resumes immediately, then unwinds offline against the frozen snapshot via
-/// StackWalk64 + RtlLookupFunctionEntry (never calling SymInitializeW so it cannot collide with win_stack.h).
+/// StackWalk64 + RtlLookupFunctionEntry (never calling SymInitializeW so it cannot collide with win_stack.h's symbol
+/// engine; note dbghelp is not formally thread-safe, so this relies on firing at 2.5 s while win_life.h's
+/// IsHungAppWindow sampler triggers at >= 5.0 s, and on avoiding all Sym* global state).
 static size_t sf_win_capture_thread_frames(DWORD tid, sf_win_frame *out, size_t max_frames) {
 #if defined(_M_X64) || defined(__x86_64__) || defined(_M_ARM64) || defined(__aarch64__)
   if (tid == 0 || tid == GetCurrentThreadId() || !out || max_frames == 0) return 0;
@@ -1130,11 +1150,60 @@ static size_t sf_win_capture_thread_frames(DWORD tid, sf_win_frame *out, size_t 
       pcs[0] = pc0;
       depth = 1;
     }
+#if defined(_M_ARM64) || defined(__aarch64__)
+    // Fallback ARM64 frame-pointer walk inside the frozen stack snapshot if StackWalk64 stopped at <= 1 frame.
+    if (depth <= 1 && sf_wd_snap.len >= 16) {
+      depth = 0;
+      if (pc0 && depth < max_frames) pcs[depth++] = pc0;
+      DWORD64 lr0 = ctx.Lr;
+      DWORD64 fp = fp0;
+      DWORD64 first_rec[2] = {0, 0};
+      int have_first = 0;
+      if (fp && (fp & 7) == 0 && fp >= sf_wd_snap.sp && fp <= sf_wd_snap.sp + sf_wd_snap.len &&
+          16ULL <= (sf_wd_snap.sp + sf_wd_snap.len) - fp) {
+        memcpy(first_rec, sf_wd_snap.data + (size_t)(fp - sf_wd_snap.sp), sizeof first_rec);
+        have_first = 1;
+      }
+      if (lr0 && lr0 != pc0 && (!have_first || lr0 != first_rec[1]) && depth < max_frames) {
+        pcs[depth++] = lr0;
+      }
+      while (fp && (fp & 7) == 0 && depth < max_frames) {
+        DWORD64 rec[2];
+        if (have_first) {
+          rec[0] = first_rec[0];
+          rec[1] = first_rec[1];
+          have_first = 0;
+        } else {
+          if (fp < sf_wd_snap.sp || fp > sf_wd_snap.sp + sf_wd_snap.len ||
+              16ULL > (sf_wd_snap.sp + sf_wd_snap.len) - fp) {
+            break;
+          }
+          memcpy(rec, sf_wd_snap.data + (size_t)(fp - sf_wd_snap.sp), sizeof rec);
+        }
+        if (!rec[1]) break;
+        pcs[depth++] = rec[1];
+        if (rec[0] <= fp || (rec[0] - fp) > (4ULL * 1024ULL * 1024ULL)) break;
+        fp = rec[0];
+      }
+    }
+#endif
   }
   ReleaseSRWLockExclusive(&sf_wd_stack_lock);
 
   for (size_t i = 0; i < depth; i++) {
     sf_win_addr_to_mod((void *)(uintptr_t)pcs[i], out[i].module, sizeof out[i].module, &out[i].offset);
+    DWORD64 lookup = (i > 0 && pcs[i] > 0) ? (pcs[i] - 1) : pcs[i];
+    uint64_t fn_off = out[i].offset;
+#if defined(_M_X64) || defined(__x86_64__)
+    DWORD64 img_base = 0;
+    PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(lookup, &img_base, NULL);
+    if (rf && rf->BeginAddress) fn_off = (uint64_t)rf->BeginAddress;
+#elif defined(_M_ARM64) || defined(__aarch64__)
+    ULONG_PTR img_base = 0;
+    PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry((ULONG_PTR)lookup, &img_base, NULL);
+    if (rf && rf->BeginAddress) fn_off = (uint64_t)rf->BeginAddress;
+#endif
+    out[i].func_offset = fn_off;
   }
   return depth;
 #else
@@ -1687,7 +1756,7 @@ static LONG WINAPI sf_win_unhandled_exception_filter(EXCEPTION_POINTERS *ep) {
     sf_win_make_uuid(sf_crash_rec_static.uuid);
     sf_win_now_iso(sf_crash_rec_static.at);
     uint32_t code = (ep && ep->ExceptionRecord) ? (uint32_t)ep->ExceptionRecord->ExceptionCode : 0u;
-    sf_crash_rec_static.exception_code = code;
+    sf_crash_rec_static.exc_code = code;
     sf_win_format_exception_name(code, sf_crash_rec_static.exception_name, sizeof sf_crash_rec_static.exception_name);
     void *fault_addr = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionAddress : NULL;
     if (fault_addr) {
@@ -1724,6 +1793,7 @@ static BOOL CALLBACK sf_win_find_hwnd_cb(HWND w, LPARAM lp) {
 
 static DWORD WINAPI sf_win_watchdog_thread(LPVOID param) {
   (void)param;
+  sf_win_wd_preload();
   sf_win_wd_state wd;
   memset(&wd, 0, sizeof wd);
   while (!InterlockedCompareExchange(&sf_sender_stop, 0, 0)) {
@@ -1758,11 +1828,12 @@ static DWORD WINAPI sf_win_watchdog_thread(LPVOID param) {
       sf_win_make_uuid(rec.uuid);
       sf_win_now_iso(rec.at);
       rec.hang_ms = hang_ms;
-      rec.frame_count = sf_win_capture_thread_frames(tid, rec.frames, SF_WIN_MAX_FRAMES);
+      // Fail-open: persist the frameless record first so even if stack capture later blocks on a loader lock or fails,
+      // the hang event is already safely on disk under the same deterministic UUID.
       int saved = sf_win_persist_crash_buf(&rec, sf_wd_json_static, sizeof sf_wd_json_static);
-      if (!saved && rec.frame_count > 0) {
-        rec.frame_count = 0;
-        saved = sf_win_persist_crash_buf(&rec, sf_wd_json_static, sizeof sf_wd_json_static);
+      rec.frame_count = sf_win_capture_thread_frames(tid, rec.frames, SF_WIN_MAX_FRAMES);
+      if (rec.frame_count > 0) {
+        if (sf_win_persist_crash_buf(&rec, sf_wd_json_static, sizeof sf_wd_json_static)) saved = 1;
       }
       if (saved) {
         sf_win_trigger_flush_crashes();

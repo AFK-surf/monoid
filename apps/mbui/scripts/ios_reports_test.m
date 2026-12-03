@@ -193,17 +193,21 @@ int main(void) {
     CHECK(wd_ios[@"properties"][@"trace"] == nil);
     CHECK(sf_report_event(@{@"kind" : @"watchdog_hang", @"at" : @0, @"hang_ms" : @0}, wd_rid, @"108123", mac_here) == nil);
 
-    // watchdog_hang with captured frames: emits frames, trace (with optional symbol), and top-6 fingerprint
+    // watchdog_hang with captured frames: emits frames, trace (with symbol + offset), and top-4 function-level fingerprint
     {
       NSMutableArray *many = [NSMutableArray array];
       for (int i = 0; i < 8; i++) {
         NSMutableDictionary *f = [@{
           @"binary" : i == 0 ? @"libsystem_kernel.dylib" : @"mbui",
-          @"offset" : @(0x1000 + i * 0x10),
-          @"address" : @(0x100001000ULL + (unsigned long long)(i * 0x10)),
+          @"offset" : @(0x1008 + i * 0x10),
+          @"func_offset" : @(0x1000 + i * 0x10),
+          @"address" : @(0x100001008ULL + (unsigned long long)(i * 0x10)),
           @"uuid" : i == 0 ? KERNEL_UUID : APP_UUID,
         } mutableCopy];
-        if (i == 0) f[@"symbol"] = @"__psynch_mutexwait";
+        if (i == 0) {
+          f[@"symbol"] = @"__psynch_mutexwait";
+          f[@"symbol_offset"] = @0x8;
+        }
         [many addObject:f];
       }
       // Malformed entries (missing binary / wrong type) are silently ignored
@@ -219,22 +223,47 @@ int main(void) {
       SAME(@(wf.count), @8);
       SAME(wf[0][@"binary"], @"libsystem_kernel.dylib");
       SAME(wf[0][@"symbol"], @"__psynch_mutexwait");
+      SAME(wf[0][@"symbol_offset"], @0x8);
       CHECK(wf[1][@"symbol"] == nil);
       SAME(wp[@"$exception_fingerprint"],
-           @"ios:MainThreadHang:libsystem_kernel.dylib + 0x1000|mbui + 0x1010|mbui + 0x1020|mbui + 0x1030|mbui + 0x1040|mbui + 0x1050");
+           @"ios:MainThreadHang:libsystem_kernel.dylib + 0x1000|mbui + 0x1010|mbui + 0x1020|mbui + 0x1030");
       NSString *wt = wp[@"trace"];
       CHECK([wt hasPrefix:@"the main thread did not respond for 2.4 s\nMain thread:\n0   libsystem_kernel.dylib"]);
-      CHECK([wt containsString:@"__psynch_mutexwait"]);
+      CHECK([wt containsString:@"__psynch_mutexwait + 0x8"]);
       CHECK([wt containsString:@"7   mbui"]);
+
+      // Different PC offset inside the same function (same func_offset) produces identical fingerprint
+      NSMutableArray *shifted = [NSMutableArray array];
+      for (int i = 0; i < 4; i++) {
+        [shifted addObject:@{
+          @"binary" : i == 0 ? @"libsystem_kernel.dylib" : @"mbui",
+          @"offset" : @(0x100c + i * 0x10),
+          @"func_offset" : @(0x1000 + i * 0x10),
+          @"address" : @(0x10000100cULL + (unsigned long long)(i * 0x10)),
+        }];
+      }
+      NSDictionary *wd_st2 = sf_report_event(
+          @{@"kind" : @"watchdog_hang", @"at" : @1794030000500.0, @"hang_ms" : @2350, @"frames" : shifted},
+          wd_rid, @"108123", const_here());
+      SAME(wd_st2[@"properties"][@"$exception_fingerprint"], wp[@"$exception_fingerprint"]);
     }
 
     // Live Mach stack capture + symbolication on a blocked worker thread (verifies zero-deadlock capture & resume)
     {
       // Capturing current thread is refused (returns 0, never self-suspends)
       uintptr_t self_addrs[4];
+      int self_leaf = 0;
       mach_port_t self_thr = mach_thread_self();
-      CHECK(sf_wd_capture_addrs(self_thr, self_addrs, 4) == 0);
+      CHECK(sf_wd_capture_addrs(self_thr, self_addrs, 4, &self_leaf) == 0);
       mach_port_deallocate(mach_task_self(), self_thr);
+
+      // Synthetic leaf-slot dedup: same-function frame 1 (stale LR) and unmapped x86_64 [rsp] are discarded
+      uintptr_t same_fn[2] = {(uintptr_t)&main, (uintptr_t)&main + 4};
+      NSArray<NSDictionary *> *deduped = sf_wd_symbolize_addrs(same_fn, 2, 1);
+      SAME(@(deduped.count), @1);
+      uintptr_t bogus_rsp[2] = {(uintptr_t)&main, (uintptr_t)0xdeadbeefULL};
+      NSArray<NSDictionary *> *dropped = sf_wd_symbolize_addrs(bogus_rsp, 2, 2);
+      SAME(@(dropped.count), @1);
 
       dispatch_semaphore_t ready = dispatch_semaphore_create(0);
       dispatch_semaphore_t release = dispatch_semaphore_create(0);
@@ -249,25 +278,26 @@ int main(void) {
       CHECK(worker_port != MACH_PORT_NULL);
 
       uintptr_t addrs[64];
-      size_t depth = sf_wd_capture_addrs(worker_port, addrs, 64);
+      int leaf_slot = 0;
+      size_t depth = sf_wd_capture_addrs(worker_port, addrs, 64, &leaf_slot);
       dispatch_semaphore_signal(release);
       // Drain worker before deallocating port
       dispatch_sync(q, ^{});
       mach_port_deallocate(mach_task_self(), worker_port);
 
       CHECK(depth >= 2);
-      NSArray<NSDictionary *> *sym_frames = sf_wd_symbolize_addrs(addrs, depth);
-      SAME(@(sym_frames.count), @(depth));
+      NSArray<NSDictionary *> *sym_frames = sf_wd_symbolize_addrs(addrs, depth, leaf_slot);
+      CHECK(sym_frames.count >= 2);
       CHECK([sf_string(sym_frames[0][@"binary"]) length] > 0);
       CHECK([sym_frames[0][@"address"] unsignedLongLongValue] != 0);
       BOOL saw_uuid = NO;
+      BOOL saw_func_off = NO;
       for (NSDictionary *f in sym_frames) {
-        if ([sf_string(f[@"uuid"]) length] == 36) {
-          saw_uuid = YES;
-          break;
-        }
+        if ([sf_string(f[@"uuid"]) length] == 36) saw_uuid = YES;
+        if ([f[@"func_offset"] isKindOfClass:NSNumber.class]) saw_func_off = YES;
       }
       CHECK(saw_uuid);
+      CHECK(saw_func_off);
       NSDictionary *live_ev = sf_report_event(
           @{@"kind" : @"watchdog_hang", @"at" : @1794030000500.0, @"hang_ms" : @2150, @"frames" : sym_frames},
           wd_rid, @"108123", mac_here);
