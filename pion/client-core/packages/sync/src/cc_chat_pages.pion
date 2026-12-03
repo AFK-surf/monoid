@@ -153,7 +153,8 @@ fn ClientCore::page_letters_held(self : ClientCore, st : String, th : Int) -> Op
     self.read_entries_page_k(st, th, "/threads/" + th.to_string() + "/entries?from=1&to=" + latest.to_string(), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       match r {
         Ok(_) => self.chat_page_reads.touched = true
-        Err(_) => ()
+        // (not read: asked again as it is shown again or goes further)
+        Err(_) => self.page_whole_failed(tk, latest)
       }
     })
   }
@@ -165,7 +166,7 @@ fn ClientCore::page_letters_held(self : ClientCore, st : String, th : Int) -> Op
   let lk = tk + "\u{1}letters"
   if letters.length() < letters_last && (match self.chat_page_reads.wholes.get(lk) { Some(w) => w; None => 0 }) < letters_last {
     self.chat_page_reads.wholes.set(lk, letters_last)
-    self.read_letters_k(st, th, letters_last)
+    self.read_letters_k(st, th, letters_last, lk)
   }
   Some((summary, entries, letters, entries.length() >= latest && letters.length() >= letters_last))
 }
@@ -179,14 +180,17 @@ fn cj_num_opt(v : base_codec::Json, k : String) -> Option[Int] {
 
 /// A chat's letters `1..to` read of its station (`GET /threads/:id/letters?from=&to=`) into their log, each answer
 /// taken only under what it was asked under.
-fn ClientCore::read_letters_k(self : ClientCore, st : String, th : Int, to : Int) -> Unit {
+fn ClientCore::read_letters_k(self : ClientCore, st : String, th : Int, to : Int, key : String) -> Unit {
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
   let tr = match self.local_outbox.transport_for(canon) {
     Some(t) => t
     None => match self.local_outbox.transport_for(st) {
       Some(t) => t
-      None => return
+      None => {
+        self.page_whole_failed(key, to)
+        return
+      }
     }
   }
   let gen = self.auth.workspace_auth_gen(ws)
@@ -195,14 +199,22 @@ fn ClientCore::read_letters_k(self : ClientCore, st : String, th : Int, to : Int
   let _ = self.rt.fork_quiet_named("letters:" + st + ":" + th.to_string(), fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     (tr.request_k)("GET", path, [("accept", "application/json")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
       if self.account_epoch == epoch && self.can_read_station(st) && self.auth.workspace_auth_gen(ws) == gen {
-        match ex {
+        let took = match ex {
           effect::Exit::Succeeded(reply) => if reply.status >= 200 && reply.status < 300 {
             match base_codec::json_parse(bytes_to_str(reply.body)) {
-              base_codec::JsonParseResult::Ok(j) => self.letters_put(st, th, j)
-              _ => ()
+              base_codec::JsonParseResult::Ok(j) => {
+                self.letters_put(st, th, j)
+                true
+              }
+              _ => false
             }
+          } else {
+            false
           }
-          _ => ()
+          _ => false
+        }
+        if !took {
+          self.page_whole_failed(key, to)
         }
       }
       fk(effect::Exit::Succeeded(()))
@@ -235,10 +247,65 @@ fn ClientCore::letters_put(self : ClientCore, st : String, th : Int, data : base
 
 /// A station's `letters` event (`#event`'s `letters`): what it tells of a thread's letters put into their log.
 pub fn ClientCore::letters_told(self : ClientCore, st : String, data : base_codec::Json) -> Unit {
-  match base_codec::json_get(data, "id") {
-    Some(base_codec::Json::Num(n, _)) => self.letters_put(st, n.to_int(), data)
-    _ => ()
+  let id = match base_codec::json_get(data, "id") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => return
   }
+  self.letters_put(st, id, data)
+  // (how many it has and how far its log goes, in its summary; read again where that cannot be said)
+  let held = match self.page_summary(st, id) {
+    Some((s, _)) => s
+    None => return
+  }
+  match thread_after_letters(held, present::cj_arr(data, "letters")) {
+    Some(next) => if !present::cj_eq(next, held) {
+      match store::put_thread_json(self.db, st, id, base_codec::json_stringify(next)) {
+        sql::SqlResult::Ok(_) => self.chat_page_reads.touched = true
+        sql::SqlResult::Err(_) => ()
+      }
+    }
+    None => match self.station_events(st) {
+      Some(ev) => ev.dirty_threads.set(id, true)
+      None => ()
+    }
+  }
+}
+
+/// A thread's summary after letters told of it (`thread-after.ts` `threadAfterLetters`): how many it has and how far
+/// its log goes; itself where none is told, none where a letter has no number or one is missing before them.
+fn thread_after_letters(held : base_codec::Json, letters : Array[base_codec::Json]) -> Option[base_codec::Json] {
+  if !present::cj_is_obj(held) {
+    return None
+  }
+  let ns : Array[Int] = []
+  for l in letters {
+    if !present::cj_is_obj(l) {
+      continue
+    }
+    match base_codec::json_get(l, "n") {
+      Some(base_codec::Json::Num(n, _)) => if n >= 0.0 && n == n.floor() { ns.push(n.to_int()) } else { return None }
+      _ => return None
+    }
+  }
+  if ns.length() == 0 {
+    return Some(held)
+  }
+  let was = match cj_num_opt(held, "lettersLast") { Some(n) => if n >= 0 { n } else { 0 }; None => 0 }
+  let mut top = was
+  let mut least_fresh = -1
+  for n in ns {
+    if n > top {
+      top = n
+    }
+    if n > was && (least_fresh < 0 || n < least_fresh) {
+      least_fresh = n
+    }
+  }
+  if least_fresh > was + 1 {
+    return None
+  }
+  let before = (match cj_num_opt(held, "letters") { Some(n) => if n >= 0 { n } else { 0 }; None => 0 }) - was
+  Some(present::cj_with(present::cj_with(held, "letters", base_codec::json_int(before + top)), "lettersLast", base_codec::json_int(top)))
 }
 
 /// Who a chat's page shows its messages for and by (`#peopleOf`).
@@ -439,4 +506,38 @@ fn ClientCore::evaluate_image_near_topic(self : ClientCore, id : Int64, topic : 
       }
     }
   }
+}
+
+/// A read of all of a chat that did not land (`#wholes`): asked again as the page is shown again or the chat goes
+/// further; one asked further since kept.
+fn ClientCore::page_whole_failed(self : ClientCore, key : String, to : Int) -> Unit {
+  if self.chat_page_reads.wholes.get(key) == Some(to) {
+    self.chat_page_reads.wholes.remove(key)
+  }
+}
+
+/// A chat page's topic no longer shown (`topics.ts` `stop`'s `#wholes.delete`): what its chat was asked to let go of
+/// once no page of it is shown.
+pub fn ClientCore::page_topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
+  if !chat_page_topic_names().contains(topic.name) {
+    return
+  }
+  let th = match topic.param("thread") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => return
+  }
+  let st = topic_text(topic, "station")
+  for t in self.all_active_topics() {
+    if chat_page_topic_names().contains(t.name) && topic_text(t, "station") == st {
+      match t.param("thread") {
+        Some(base_codec::Json::Num(n, _)) => if n.to_int() == th {
+          return
+        }
+        _ => ()
+      }
+    }
+  }
+  let tk = st + "\u{1}" + th.to_string()
+  self.chat_page_reads.wholes.remove(tk)
+  self.chat_page_reads.wholes.remove(tk + "\u{1}letters")
 }

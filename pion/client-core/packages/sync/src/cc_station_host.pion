@@ -308,9 +308,12 @@ fn ClientCore::way_sample(self : ClientCore, st : String) -> Unit {
     Some((path, relay)) => base_codec::json_obj([("path", present::cj_opt_str(path)), ("relay", present::cj_opt_str(relay))])
     None => base_codec::Json::Null
   }
-  // (every figure where they are shown: `#sampleNet`'s `net`)
+  // (every figure where they are shown: `#sampleNet`'s `net`; the way alone, none kept to measure from)
   if self.net_wanted(st) {
     self.net_sample(st)
+  } else {
+    self.station_cards.net_last.remove(st)
+    self.station_cards.net_samples.remove(st)
   }
   match self.station_host.ways.get(st) {
     Some(was) => if present::cj_eq(was, reached) { return }
@@ -328,7 +331,12 @@ fn ClientCore::way_samplers_again(self : ClientCore) -> Unit {
     let st = sts[i]
     let wanted = self.way_wanted(st)
     match self.station_host.samplers.get(st) {
-      Some(_) => if !wanted { self.station_host.samplers.remove(st) }
+      Some(_) => if !wanted {
+        self.station_host.samplers.remove(st)
+      } else if self.net_wanted(st) && self.station_cards.net_shown.get(st).is_none() {
+        // (its figures shown on a sampler already running: sampled at once, `#sampleNet`'s `joiningNet`)
+        self.net_sample(st)
+      }
       None =>
       if wanted {
         self.station_host.turn += 1L
@@ -337,6 +345,11 @@ fn ClientCore::way_samplers_again(self : ClientCore) -> Unit {
         self.way_sample(st)
         self.way_sample_later(st, turn)
       }
+    }
+    if self.net_wanted(st) {
+      self.station_cards.net_shown.set(st, true)
+    } else {
+      self.station_cards.net_shown.remove(st)
     }
   }
 }

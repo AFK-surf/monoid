@@ -41,6 +41,8 @@ pub struct StationCardsState {
   // each's last reading and when (`last`), and its samples (`samples`), while sampled
   net_last : Map[String, (Int64, base_codec::Json)]
   net_samples : Map[String, Array[base_codec::Json]]
+  // the stations whose figures are shown now, as the samplers last looked (`#sampling`'s `by` holding `net`)
+  net_shown : Map[String, Bool]
   // each preview's page by `station \u{1} port`, in the order begun (`#pages`), and the last resource's number
   pages : Map[String, PreviewPage]
   page_order : Array[String]
@@ -58,6 +60,7 @@ pub fn StationCardsState::new() -> StationCardsState {
     net_readers: Map::new(),
     net_last: Map::new(),
     net_samples: Map::new(),
+    net_shown: Map::new(),
     pages: Map::new(),
     page_order: [],
     next_load: 0,
@@ -98,6 +101,7 @@ fn StationCardsState::drop_stations(self : StationCardsState, stations : Array[S
     self.nets.remove(st)
     self.net_last.remove(st)
     self.net_samples.remove(st)
+    self.net_shown.remove(st)
   }
   let gone = sc_keys_of(self.page_order, stations, "\u{1}")
   for k in gone {
@@ -123,6 +127,7 @@ fn StationCardsState::clear(self : StationCardsState) -> Unit {
   self.nets.clear()
   self.net_last.clear()
   self.net_samples.clear()
+  self.net_shown.clear()
   self.pages.clear()
   self.page_order.clear()
 }
@@ -678,12 +683,15 @@ fn ClientCore::call_station_preview(self : ClientCore, id : Int64, params : base
       headers,
       body,
       fn(s : Int, h : Array[(String, String)]) -> Unit {
+        if c.over || !self.open_call_stands(c) {
+          return
+        }
         status[0] = s
         head_said[0] = h
         self.preview_load_head(load, s)
         let mut event_stream = false
         for x in h {
-          if present::mn_lower(x.0) == "content-type" && x.1.starts_with("text/event-stream") {
+          if present::mn_lower(x.0) == "content-type" && present::mn_lower(present::js_trim(x.1)).starts_with("text/event-stream") {
             event_stream = true
           }
         }
@@ -695,6 +703,9 @@ fn ClientCore::call_station_preview(self : ClientCore, id : Int64, params : base
         }
       },
       fn(piece : Bytes) -> Unit {
+        if c.over || !self.open_call_stands(c) {
+          return
+        }
         if stream {
           let _ = self.open_call_progress(c, base_codec::json_obj([("chunk", base_codec::json_bool(true))]), bytes=Some(piece))
         } else {

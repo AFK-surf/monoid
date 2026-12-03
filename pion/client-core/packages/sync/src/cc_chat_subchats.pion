@@ -14,22 +14,59 @@ import "protocol"
 import "sql"
 import "store"
 
+/// The chat a `chatSubchats` topic names, where it is now (`routing.ts` `OF_A_CHAT` `#movedTo`), a `new:` chat by the
+/// session its station made it under (`SESSION_FOLLOWS_KEY`, `views.ts` `pendingThread`): its station, thread and
+/// session, none while it is not made, does not resolve or either station may not be read.
+fn ClientCore::subchats_parent(self : ClientCore, topic : protocol::Topic) -> Option[(String, Option[Int], Option[String])] {
+  let st = topic_text(topic, "station")
+  let mut th : Option[Int] = match topic.param("thread") {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+    _ => None
+  }
+  let mut sess : Option[String] = match topic.param("session") {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+    _ => None
+  }
+  match sess {
+    Some(key) => if key.starts_with("new:") {
+      match self.local_outbox.pending_of(key) {
+        Some(op) => match op.made {
+          Some((made, made_th)) => if op.station == st {
+            sess = Some(made)
+            if th.is_none() {
+              th = Some(made_th)
+            }
+          } else {
+            return None
+          }
+          None => return None
+        }
+        None => return None
+      }
+    }
+    None => ()
+  }
+  let (fst, fth, fsess) = match self.resolve_consistent_chat_target(st, th, sess) {
+    Ok(t) => t
+    Err(_) => return None
+  }
+  if !self.can_read_station(st) || !self.can_read_station(fst) {
+    return None
+  }
+  Some((fst, fth, fsess))
+}
+
 /// Each sub-chat's station's search for a `chatSubchats` topic's words (`views.ts` `sources`' `stationSearch`): none
 /// without words; one a station, as each sub-chat is where it is now.
-fn ClientCore::subchats_searches(self : ClientCore, topic : protocol::Topic) -> Array[protocol::Topic] {
+pub fn ClientCore::subchats_searches(self : ClientCore, topic : protocol::Topic) -> Array[protocol::Topic] {
   let out : Array[protocol::Topic] = []
   let q = present::js_trim(topic_text(topic, "q"))
   if q.length() == 0 {
     return out
   }
-  let st = topic_text(topic, "station")
-  let th : Option[Int] = match topic.param("thread") {
-    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-    _ => None
-  }
-  let sess : Option[String] = match topic.param("session") {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
-    _ => None
+  let (st, th, sess) = match self.subchats_parent(topic) {
+    Some(p) => p
+    None => return out
   }
   let row = match self.chat_opened_source(st, th, sess) {
     Some(r) => r
@@ -38,7 +75,8 @@ fn ClientCore::subchats_searches(self : ClientCore, topic : protocol::Topic) -> 
   let seen : Array[String] = []
   for e in self.chat_opened_entries(st, row, self.lang, false) {
     let (_, at, _, _, _) = e
-    if seen.contains(at) {
+    // (of a station this account may read alone)
+    if seen.contains(at) || !self.can_read_station(at) {
       continue
     }
     seen.push(at)
@@ -93,14 +131,6 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
   }
   let q = topic_text(topic, "q")
   let words = present::search_terms(q)
-  let th : Option[Int] = match topic.param("thread") {
-    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-    _ => None
-  }
-  let sess : Option[String] = match topic.param("session") {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
-    _ => None
-  }
   let words_json : Array[base_codec::Json] = []
   for w in words {
     words_json.push(base_codec::json_str(w))
@@ -112,11 +142,15 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
       ("reading", base_codec::json_bool(reading)),
     ])), None))
   }
-  let parent = match self.chat_opened_source(st, th, sess) {
+  let (pst, th, sess) = match self.subchats_parent(topic) {
+    Some(p) => p
+    None => return value([], words_json, false)
+  }
+  let parent = match self.chat_opened_source(pst, th, sess) {
     Some(r) => r
     None => return value([], words_json, false)
   }
-  let entries = self.chat_opened_entries(st, parent, self.lang, words.length() > 0)
+  let entries = self.chat_opened_entries(pst, parent, self.lang, words.length() > 0)
   if words.length() == 0 {
     let items : Array[base_codec::Json] = []
     for e in entries {
@@ -128,6 +162,9 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
   let stations : Array[String] = []
   for e in entries {
     let (_, at, _, thread, _) = e
+    if !self.can_read_station(at) {
+      continue
+    }
     if !stations.contains(at) {
       stations.push(at)
     }
@@ -142,7 +179,7 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
   let by_session : Map[String, (String, Bool)] = Map::new()
   let mut reading = false
   for at in stations {
-    if !self.link_up(at) {
+    if !self.link_up(at) || !self.can_read_station(at) {
       continue
     }
     let t = protocol::Topic::{
@@ -150,8 +187,20 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
       params: [("station", base_codec::json_str(at)), ("q", base_codec::json_str(trimmed)), ("kind", base_codec::json_str("chat,message")), ("limit", base_codec::json_int(200))],
     }
     let found = match self.station_searches.held.get(protocol::topic_key(t)) {
-      Some(h) => if h.gen != self.station_gen(at) { None } else if h.refused.is_some() { continue } else { h.found }
-      None => None
+      Some(h) => if h.gen != self.station_gen(at) {
+        // (asked in an authorization before this one: asked anew)
+        self.search_shown(t, false)
+        None
+      } else if h.refused.is_some() {
+        continue
+      } else {
+        h.found
+      }
+      // (a station reached since it was shown: asked now)
+      None => {
+        self.search_shown(t, false)
+        None
+      }
     }
     let answer = match found {
       Some(a) => a
@@ -416,4 +465,9 @@ pub fn ClientCore::take_feedback_touched(self : ClientCore) -> Bool {
   let t = self.feedback_touched
   self.feedback_touched = false
   t
+}
+
+/// A station's link opened: the sub-chats of chats shown read again, their searches of it asked (`LINKED`'s `link`).
+pub fn ClientCore::subchats_link_moved(self : ClientCore) -> Unit {
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chatSubchats" })
 }

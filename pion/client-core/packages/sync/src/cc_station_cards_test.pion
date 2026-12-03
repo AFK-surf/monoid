@@ -170,3 +170,77 @@ test "chatFeedback: the team's replies of a chat kept by its workspace; a new: c
   let bad_txt = match bad { Some((t, _)) => t; None => base_codec::json_stringify(base_codec::json_arr(ops_frames(core))) }
   scd_must(bad_txt.contains("reply"), "a missing field said: " + bad_txt)
 }
+
+test "stationNet R2: a sampler already running for the way samples the figures at once; the way alone keeps none to measure from" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let station = OPS_WS + "/st1"
+  let reading = scd_json("{\"path\":\"direct\",\"rttMs\":10.0,\"rxBytes\":100,\"txBytes\":1,\"packets\":null,\"today\":[1,1]}")
+  core.set_station_net_reader(station, fn() -> Option[base_codec::Json] { Some(reading) })
+  core.set_station_way_reader(station, fn() -> Option[(Option[String], Option[String])] { Some((Some("direct"), None)) })
+  // the way alone shown (its sampler runs), then the figures: sampled as they are shown, not a turn later
+  let _ = scd_sub(core, 1, "way", "")
+  scd_must(core.station_cards.nets.get(station).is_none(), "the way alone samples no figures")
+  let _ = scd_sub(core, 2, "stationNet", "")
+  scd_must(core.station_cards.nets.get(station).is_some() && core.station_cards.net_last.get(station).is_some(), "sampled at once as shown")
+  // the figures let go of, the way still shown: what they were measured from let go of with the next sample
+  let _ = core.handle_wire("{\"id\":2,\"unsubscribe\":true}")
+  rt.advance(2000)
+  scd_must(core.station_cards.net_last.get(station).is_none() && core.station_cards.net_samples.get(station).is_none(), "nothing kept to measure from")
+}
+
+test "chat pages R2: a read of all of a chat that failed is asked again; a page let go of lets its reads go" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let station = OPS_WS + "/st1"
+  let tk = station + "\u{1}7"
+  core.chat_page_reads.wholes.set(tk, 5)
+  core.page_whole_failed(tk, 4)
+  scd_must(core.chat_page_reads.wholes.get(tk) == Some(5), "one asked further since kept")
+  core.page_whole_failed(tk, 5)
+  scd_must(core.chat_page_reads.wholes.get(tk).is_none(), "the one that failed let go of")
+  // a letters' read with no transport for its station lets its mark go at once
+  core.chat_page_reads.wholes.set(tk + "\u{1}letters", 3)
+  core.read_letters_k("ws/none", 7, 3, tk + "\u{1}letters")
+  scd_must(core.chat_page_reads.wholes.get(tk + "\u{1}letters").is_none(), "no transport: let go of")
+  // shown and let go of: its marks go once no page of the chat is shown
+  core.chat_page_reads.wholes.set(tk, 5)
+  core.chat_page_reads.wholes.set(tk + "\u{1}letters", 3)
+  let t = protocol::Topic::{ name: "chatLetters", params: [("station", base_codec::json_str(station)), ("thread", base_codec::json_int(7))] }
+  core.page_topic_hidden(t)
+  scd_must(core.chat_page_reads.wholes.length() == 0, "let go of with its last page")
+}
+
+test "station.preview R2: a call cancelled says nothing more and counts nothing of what lands after; its stop let go of" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let station = OPS_WS + "/st1"
+  let _ = core.handle_wire("{\"id\":8,\"call\":\"station.preview\",\"params\":{\"station\":\"" + station + "\",\"port\":80,\"method\":\"GET\",\"path\":\"/\",\"stream\":true}}")
+  let _ = rt.run_ready()
+  let c = match core.open_calls.calls.get(8L) { Some(c) => c; None => panic("not open") }
+  core.call_cancel(8L)
+  scd_must(c.over, "ended")
+  rdc_answer(st, "GET /preview/80/", 0, 200, "late")
+  let _ = rt.run_ready()
+  let frames = base_codec::json_stringify(base_codec::json_arr(ops_frames(core)))
+  scd_must(!frames.contains("\"head\""), "nothing said after: " + frames)
+  let v = scd_sub(core, 9, "previewLoad", ",\"port\":80")
+  scd_must(v.contains("\"status\":null") && v.contains("\"failed\":1"), "counted failed as cancelled, its late head not taken: " + v)
+}
+
+test "letters R2: a thread's summary told of its letters goes on, one missing before them read again" {
+  scd_must(scd_text(thread_after_letters(scd_json("{\"letters\":3,\"lettersLast\":2}"), [scd_json("{\"n\":3}")])) == "{\"letters\":4,\"lettersLast\":3}", "on by one")
+  scd_must(thread_after_letters(scd_json("{\"lettersLast\":2}"), [scd_json("{\"n\":5}")]).is_none(), "a gap: read again")
+  scd_must(thread_after_letters(scd_json("{\"lettersLast\":2}"), [scd_json("{}")]).is_none(), "no number: read again")
+  scd_must(scd_text(thread_after_letters(scd_json("{\"lettersLast\":2}"), [])) == "{\"lettersLast\":2}", "none told: as it was")
+}
+
+fn scd_text(v : Option[base_codec::Json]) -> String {
+  match v {
+    Some(j) => base_codec::json_stringify(j)
+    None => "none"
+  }
+}

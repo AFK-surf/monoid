@@ -134,3 +134,8 @@ pub fn find_said_in_threads(db : sql::Sql, targets : Array[(String, Int)], terms
   }
   out
 }
+
+/// A thread's summary written anew as it is (its other columns as they were).
+pub fn put_thread_json(db : sql::Sql, station : String, thread : Int, json : String) -> sql::SqlResult[Int] {
+  db.run("UPDATE thread SET json = ? WHERE station = ? AND id = ?", params=[base_codec::json_str(json), base_codec::json_str(station), base_codec::json_int(thread)])
+}
