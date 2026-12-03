@@ -22,11 +22,11 @@ fn js_space(cp : Int) -> Bool {
 }
 
 /// `toUpperCase()` of one code point as far as base32 reads it, written to `sb`: ASCII as JavaScript cases it, and the
-/// code points whose upper case is made only of base32's letters (`ß`, `ı`, `ſ`, the Latin ligatures, U+1DF95); every
+/// code points whose upper case is made only of base32's letters (`ß`, `ı`, `ſ`, the Latin ligatures, as V8 of Unicode 17 cases them); every
 /// other code point past ASCII as a NUL, which the alphabet refuses.
 fn upper_for_base32(sb : StringBuilder, cp : Int) -> Unit {
   let s = match cp {
-    0xDF | 0x1DF95 => "SS"
+    0xDF => "SS"
     0x131 => "I"
     0x17F => "S"
     0xFB00 => "FF"
@@ -286,7 +286,7 @@ fn parse_totp(field : String) -> Option[Totp] {
     Some(s) => s
     None => return None
   }
-  let algorithm = ascii_upper(params.get("algorithm").unwrap_or("SHA1"))
+  let algorithm = js_upper_for_ascii(params.get("algorithm").unwrap_or("SHA1"))
   let hash = if algorithm == "SHA1" { 1 } else if algorithm == "SHA256" { 256 } else if algorithm == "SHA512" { 512 } else { 0 }
   let digits = js_whole_number(params.get("digits").unwrap_or("6"), 6, 8)
   let period = js_whole_number(params.get("period").unwrap_or("30"), 1, 3600)
@@ -307,18 +307,22 @@ fn stops(c : Int) -> Bool {
   c == 47 || c == 63 || c == 35
 }
 
-fn ascii_upper(s : String) -> String {
-  let b = s.to_bytes()
-  let out = Bytes::new(b.length())
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    out[i] = (if c >= 97 && c <= 122 { c - 32 } else { c }).to_byte()
+/// `s.toUpperCase()` as far as an ASCII answer goes (`algorithm`'s `SHA1`, `SHA256`, `SHA512`): each code point whose
+/// upper case is ASCII as `upper_for_base32` says, every other past ASCII a NUL.
+fn js_upper_for_ascii(s : String) -> String {
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < s.length() {
+    let (cp, len) = cp_at(s, i)
+    upper_for_base32(sb, cp)
+    i += len
   }
-  out.to_string()
+  sb.to_string()
 }
 
 fn hmac_sha1(key : Bytes, msg : Bytes) -> Bytes {
-  let k = if key.length() > 64 { crypto::sha1(key) } else { key }
+  let long = key.length() > 64
+  let k = if long { crypto::sha1(key) } else { key }
   let ipad = Bytes::new(64)
   let opad = Bytes::new(64)
   for i in 0..<64 {
@@ -326,11 +330,16 @@ fn hmac_sha1(key : Bytes, msg : Bytes) -> Bytes {
     ipad[i] = ((b ^ 0x36) & 0xFF).to_byte()
     opad[i] = ((b ^ 0x5C) & 0xFF).to_byte()
   }
-  let inner = crypto::sha1(vault_core::concat_all([ipad, msg]))
-  let out = crypto::sha1(vault_core::concat_all([opad, inner]))
-  vault_core::zero_bytes(ipad)
-  vault_core::zero_bytes(opad)
-  vault_core::zero_bytes(inner)
+  let inner_in = vault_core::concat_all([ipad, msg])
+  let inner = crypto::sha1(inner_in)
+  let outer_in = vault_core::concat_all([opad, inner])
+  let out = crypto::sha1(outer_in)
+  for b in [ipad, opad, inner, inner_in, outer_in] {
+    vault_core::zero_bytes(b)
+  }
+  if long {
+    vault_core::zero_bytes(k)
+  }
   out
 }
 

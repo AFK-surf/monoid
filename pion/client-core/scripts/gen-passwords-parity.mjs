@@ -182,7 +182,9 @@ const es = (text, key = userKey) => bwc.encryptEncString(typeof text === "string
     "http://localhost.evil.com", "http://127.0.0.1.evil.com", "https://h//", "https://h/./x",
     "http://localhost@evil.example", "http://localhost:80@evil.example", "http://127.0.0.1@evil.example", "http://user:pw@localhost",
     "http://localhost:8080/bw", "http://[::1]:8080", "http://[::1]", "http://[::1]x", "http://localhost:", "http://localhost:123456",
-    "http://localhost:80a", "http://localhost12", "http://127.0.0.123", "http://127.0.0.1:", "https://localhost@evil.example", "http://LOCALHOST:8080/", "https://BÜCHER.de/BW",
+    "http://localhost:80a", "http://localhost12", "http://127.0.0.123", "http://127.0.0.1:",
+    "http://localhost:000080/vault", "http://localhost:0", "http://localhost:65535", "http://localhost:65536", "http://localhost:99999",
+    "http://[::1]:0000000000065535", "http://127.0.0.1:00000000000065536", "https://localhost@evil.example", "http://LOCALHOST:8080/", "https://BÜCHER.de/BW",
   ]) {
     rows.push([raw, errOf(() => {
       const u = bw.normalizeBitwardenUrls(raw);
@@ -403,7 +405,8 @@ let synced;
   const secrets = [];
   for (const [kind, name, provider, fields] of [
     ["login", "GitHub \"main\" ✓", "bitwarden", [["username", "alice"], ["password", "p\\w\n\u0001\u2028end"]]],
-    ["token", "", "typed", [["value", "tok/+=🔑"]]],
+    ["token", "api-key", "typed", [["value", "tok/+=🔑"]]],
+    ["token", "", "typed", [["value", "a name is wanted"]]],
     ["ssh_key", "deploy", "1password", [["private_key", "-----BEGIN-----\r\nabc\u007f"]]],
   ]) {
     const secret = { kind, name, provider, fields: Object.fromEntries(fields) };
@@ -502,6 +505,7 @@ let synced;
     "steam://ABCDEFGH", "otpauth://totp/x?period=30&digits=6", "otpauth://totp/x?secret=jbswy3dpehpk3pxp&period=1e1",
     "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=+6", "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=6.5",
     "otpauth://totp/x?&&secret=JBSWY3DPEHPK3PXP&&", "otpauth://totp/x?secret", "MZXW6YTBOI ", "ſ", "ﬀ",
+    "MZXW6YTB\u{1DF95}", "MZXW6Y\u{1DF95}", "MZXW6YSS", "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&algorithm=\u017fha256", "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&algorithm=s\u0131a1",
   ];
   for (const f of fields) {
     for (const now of [0, 59, 1111111109, 1234567890, 2000000000, 20000000000, -1, -31, -30]) {

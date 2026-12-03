@@ -164,8 +164,8 @@ pub fn normalize_bitwarden_urls(raw : String) -> Result[BitwardenUrls, Bitwarden
   Ok(BitwardenUrls::{ base: base, identity: base + "/identity", api: base + "/api" })
 }
 
-/// `/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/`: a loopback host alone, a port of up to five digits or none;
-/// never a user before an `@`.
+/// `/^(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?$/` with a port of 0 to 65535 (any digits, leading zeros among them,
+/// as `URL` reads one) or none: a loopback host alone, never a user before an `@`.
 fn loopback_host_port(hp : String) -> Bool {
   let host = if hp.starts_with("localhost") {
     9
@@ -179,8 +179,15 @@ fn loopback_host_port(hp : String) -> Bool {
   if host == hp.length() {
     return true
   }
-  let port = hp.length() - host - 1
-  hp.code_unit_at(host) == 58 && port >= 1 && port <= 5 && all_ascii_digits(hp.slice(host + 1, hp.length()))
+  if hp.code_unit_at(host) != 58 {
+    return false
+  }
+  let digits = hp.slice(host + 1, hp.length())
+  if !all_ascii_digits(digits) {
+    return false
+  }
+  // (its value: an empty port or one past `Int`'s reads as none, refused)
+  digits.to_int().unwrap_or(65536) <= 65535
 }
 
 fn all_ascii_digits(s : String) -> Bool {

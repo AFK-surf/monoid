@@ -191,3 +191,34 @@ test "json stringify: object keys and nested values escape the same way" {
     JsonParseResult::Err(_) => debug_assert(false, "parse back")
   }
 }
+
+test "json parse: an object of many keys keeps each key's first place and its last value, in linear time" {
+  let sb = StringBuilder::new()
+  sb.write_string("{")
+  for i in 0..<20000 {
+    sb.write_string("\"k" + i.to_string() + "\":" + i.to_string() + ",")
+  }
+  sb.write_string("\"k3\":\"again\",\"k19999\":\"last\",\"z\":1}")
+  match json_parse(sb.to_string()) {
+    JsonParseResult::Ok(Json::Obj(fs)) => {
+      if fs.length() != 20001 {
+        panic("count " + fs.length().to_string())
+      }
+      if fs[3].0 != "k3" || json_stringify(fs[3].1) != "\"again\"" {
+        panic("a key again keeps its place and takes the last value")
+      }
+      if fs[19999].0 != "k19999" || json_stringify(fs[19999].1) != "\"last\"" || fs[20000].0 != "z" {
+        panic("order and last values")
+      }
+    }
+    _ => panic("not an object")
+  }
+  // (below the scan's limit too)
+  match json_parse("{\"a\":1,\"b\":2,\"a\":3}") {
+    JsonParseResult::Ok(Json::Obj(fs)) =>
+    if fs.length() != 2 || fs[0].0 != "a" || json_stringify(fs[0].1) != "3" || fs[1].0 != "b" {
+      panic("small object")
+    }
+    _ => panic("not an object")
+  }
+}

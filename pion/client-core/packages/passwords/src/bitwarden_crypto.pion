@@ -60,7 +60,8 @@ fn pbkdf2_sha256(password : Bytes, salt : Bytes, iterations : Int, native : Opti
   match native {
     Some(run) =>
     match run(password, salt, iterations, 32) {
-      Some(out) => if out.length() == 32 { return Ok(out) }
+      // (a copy: a host that wrote into what it was handed must not have it wiped by the caller as the password)
+      Some(out) => if out.length() == 32 { return Ok(vault_core::concat_all([out])) }
       None => ()
     }
     None => ()
@@ -111,7 +112,7 @@ fn derive_from(
       match argon2 {
         Some(run) =>
         match run(pw, salt, n, kib, p, 32) {
-          Some(out) => if out.length() == 32 { return Ok(out) }
+          Some(out) => if out.length() == 32 { return Ok(vault_core::concat_all([out])) }
           None => ()
         }
         None => ()

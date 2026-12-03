@@ -7,8 +7,8 @@ sits between a `*_request` and its `*_answer`.
 
 - Every refusal is the TypeScript core's (its `CoreError` code and words, or its thrown message), so a page shows the
   same either way. `pion/client-core/scripts/gen-passwords-parity.mjs` writes `src/passwords_parity_data_test.pion` from the live
-  TypeScript core (it needs `client/core-ts`'s `node_modules`); rerun it after either side changes (`--check` says
-  whether it is current). Never edit that file.
+  TypeScript core (it needs `client/core-ts`'s `node_modules` and the Node of `.node-version`, whose ICU's case tables
+  it writes down); rerun it after either side changes (`--check` says whether it is current). Never edit that file.
 - An EncString's MAC is checked in constant time before anything of it is decrypted; its padding after, in constant
   time over the last block, one refusal for every way it is wrong. AES is `crypto-v0.4.1`'s bitsliced one (no table
   indexed by a secret), copied into `aes_cbc.pion` because that package keeps it private; take it from there once a
