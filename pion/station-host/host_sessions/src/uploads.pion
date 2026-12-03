@@ -17,22 +17,31 @@ let PART_PREFIX : String = ".part-"
 
 fn staged_dir(data : String) -> String { data + "/uploads" }
 
-// An upload's name made safe (hub.ts `uploadPath`): its last part, no control characters, no leading dots.
+// `s` cut to its first `max` characters (hub.ts `chars`), never inside one: a character's later bytes go with it.
+fn head_chars(s : String, max : Int) -> String {
+  let mut n = 0
+  for i in 0..<s.length() {
+    if (s.code_unit_at(i) & 0xC0) == 0x80 { continue }
+    if n == max { return s.slice(0, i) }
+    n += 1
+  }
+  s
+}
+
+// An upload's name made safe (hub.ts `uploadPath`): its last part, no control characters, no leading dots, its first
+// 120 characters.
 fn safe_upload_name(name : String) -> String {
   let parts = name.replace("\\", "/").split("/")
   let base = parts[parts.length() - 1]
   let out = StringBuilder()
   let mut lead = true
-  let mut n = 0
   for i in 0..<base.length() {
     let c = base.code_unit_at(i)
     if lead && c == 46 { continue }
     lead = false
-    if n >= 120 { break }
     if c < 0x20 { out.write_string("_") } else { out.write_string(base.slice(i, i + 1)) }
-    n += 1
   }
-  let s = out.to_string()
+  let s = head_chars(out.to_string(), 120)
   if s == "" { "file" } else { s }
 }
 
@@ -106,14 +115,17 @@ fn in_own_room(data : String, ws : String, real : String) -> Bool {
 // What is under it is opened from it a part at a time, no link followed (`file_in`).
 fn uploads_of(data : String, ws : String) -> Option[String] {
   let up = ws + "/uploads"
+  let staged = real_dir(staged_dir(data))
   let real = match station_sys::lstat_raw(up) {
     // (not made yet: where it would be, its workspace as it really is)
-    None => return if in_own_room(data, ws, real_dir(ws)) { Some(up) } else { None }
+    None => return if real_dir(ws) + "/uploads" != staged && in_own_room(data, ws, real_dir(ws)) { Some(up) } else { None }
     Some(st) if st.starts_with("dir|") || st.starts_with("link|") => station_sys::realpath(up)?
     Some(_) => return None
   }
   match station_sys::lstat_raw(real) { Some(t) if t.starts_with("dir|") => (); _ => return None }
-  if in_own_room(data, ws, real) { Some(real) } else { None }
+  // (never the station's own uploads, where files wait for a message and are swept after a day: a file taken "into"
+  // them would be let go of as it is taken)
+  if real != staged && in_own_room(data, ws, real) { Some(real) } else { None }
 }
 
 // `path` under `dir` (as said, or as `real`, `dir` as it really is), as a path relative to it; None where it is not a
@@ -253,7 +265,7 @@ fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : b
     let (up, rel) = match owned { Some(x) => x; None => return Err("the file was not uploaded") }
     let name = match base_codec::json_get(o, "name") { Some(Str(n)) if n != "" => n; _ => rel }
     let size = match base_codec::json_get(o, "size") { Some(Num(n, _)) if n > 0.0 => n.to_int64(); _ => 0L }
-    let fields = [("name",base_codec::json_str(if name.length() > 200 { name.slice(0, 200) } else { name })),("path",base_codec::json_str(up + "/" + rel)),("size",base_codec::json_int64(size))]
+    let fields = [("name",base_codec::json_str(head_chars(name, 200))),("path",base_codec::json_str(up + "/" + rel)),("size",base_codec::json_int64(size))]
     match (base_codec::json_get(o, "width"), base_codec::json_get(o, "height")) {
       (Some(Num(wd, _)), Some(Num(ht, _))) if wd > 0.0 && ht > 0.0 => { fields.push(("width",base_codec::json_int64(wd.to_int64()))); fields.push(("height",base_codec::json_int64(ht.to_int64()))) }
       _ => ()

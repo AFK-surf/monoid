@@ -1,21 +1,25 @@
 // A file sent as the app sends one (POST /admin-api/uploads, hub.ts `saveUpload`): taken whole past the 1 MiB of a
-// JSON body, kept in the uploads under its name made safe, refused past 50 MiB.
+// JSON body, kept in the uploads under its name made safe (cut at whole characters), refused past 50 MiB; named in a
+// message, moved into its chat's uploads, never into the station's own uploads where a chat's workspace is the data
+// directory.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createInterface } from "node:readline";
 
 const binary = process.argv[2];
 const data = await mkdtemp(join(tmpdir(), "host-up-"));
 
-const post = (port, path, body) => new Promise((resolve, reject) => {
-  const req = request({ host: "127.0.0.1", port, path, method: "POST", headers: { "content-length": body.length } }, (res) => {
+const post = (port, path, body, type) => new Promise((resolve, reject) => {
+  const req = request({ host: "127.0.0.1", port, path, method: "POST", headers: { "content-length": body.length, ...(type ? { "content-type": type } : {}) } }, (res) => {
     const parts = [];
     res.on("data", (d) => parts.push(d));
     res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(parts).toString("utf8") }));
@@ -32,9 +36,12 @@ for (let i = 0; i < 2; i++) {
   await once(s, "listening");
 }
 await writeFile(join(data, "BUILD"), "");
+const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-uploads-test" }, models: ["claude-opus-5-5"] }];
+await writeFile(join(data, "config.json"), JSON.stringify({ language: "en", profiles, maxNudges: 0 }));
 const child = spawn(binary, ["run", "--app", data, "--data", data, "--launcher-fds", "3,4,5"], {
   stdio: ["ignore", "ignore", "inherit", ...listeners.map((s) => s._handle.fd), "pipe"],
-  env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1" },
+  // (no agent's runtime on its PATH: a message's turn ends at once)
+  env: { ...process.env, PATH: "/usr/bin:/bin", STILLFAIL_LOCAL_ADMIN: "1" },
 });
 for (const s of listeners) s.close();
 const ended = once(child, "exit");
@@ -63,6 +70,37 @@ try {
     req.flushHeaders();
   });
   assert.equal(big, 413);
+
+  const json = (path, body) => post(port, path, Buffer.from(JSON.stringify(body)), "application/json");
+  const made = await json("/admin-api/sessions", { runtime: "claude", profile: "cc" });
+  assert.equal(made.status, 200, made.text);
+  const session = JSON.parse(made.text);
+  const thread = session.thread?.id ?? session.thread?.thread?.id;
+  assert.ok(Number.isInteger(thread), made.text);
+  // (a name of 45 characters, 125 bytes: kept whole, its last character too, and sent as it was answered)
+  const wide = "a" + "文".repeat(40) + ".txt";
+  const upWide = await post(port, `/admin-api/uploads?name=${encodeURIComponent(wide)}`, Buffer.from("wide\n"));
+  assert.equal(upWide.status, 200, upWide.text);
+  const saidWide = JSON.parse(upWide.text);
+  assert.equal(saidWide.name, wide);
+  assert.ok(saidWide.path.endsWith("-" + wide) && !saidWide.path.includes("\uFFFD"), saidWide.path);
+  assert.ok(existsSync(saidWide.path), saidWide.path);
+  const sentWide = await json(`/admin-api/threads/${thread}/messages`, { text: "a wide name", attachments: [{ path: saidWide.path, name: saidWide.name }] });
+  assert.ok(sentWide.status < 300, sentWide.text);
+  const db = new DatabaseSync(join(data, "stillfail.db"));
+  const ws = db.prepare("SELECT workspace FROM sessions WHERE key = ?").get(session.key).workspace;
+  const kept = join(ws, "uploads", basename(saidWide.path));
+  assert.deepEqual(await readFile(kept), Buffer.from("wide\n"));
+  assert.equal(existsSync(saidWide.path), false, "moved out of the station's uploads");
+  // (a chat whose workspace is the data directory: its uploads would be the station's own, refused, the file kept)
+  db.prepare("UPDATE sessions SET workspace = ? WHERE key = ?").run(data, session.key);
+  db.close();
+  const upSame = await post(port, "/admin-api/uploads?name=same.txt", Buffer.from("same\n"));
+  assert.equal(upSame.status, 200, upSame.text);
+  const saidSame = JSON.parse(upSame.text);
+  const sentSame = await json(`/admin-api/threads/${thread}/messages`, { text: "into the station's uploads", attachments: [{ path: saidSame.path, name: "same.txt" }] });
+  assert.equal(sentSame.status, 400, sentSame.text);
+  assert.deepEqual(await readFile(saidSame.path), Buffer.from("same\n"));
   control.write(JSON.stringify({ op: "stop" }) + "\n");
   assert.deepEqual(await ended, [0, null]);
 } finally {

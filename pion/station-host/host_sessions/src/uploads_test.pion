@@ -1,0 +1,29 @@
+import "station_sys"
+import "station_jobs"
+
+fn times(s : String, n : Int) -> String {
+  let out = StringBuilder()
+  for _ in 0..<n { out.write_string(s) }
+  out.to_string()
+}
+
+test "upload and attachment names are cut at whole characters, never inside one" {
+  // (45 characters, 125 bytes: kept whole)
+  let name = "a" + times("文", 40) + ".txt"
+  debug_assert(safe_upload_name(name) == name, "125 bytes kept whole: " + safe_upload_name(name))
+  debug_assert(safe_upload_name(times("文", 121)) == times("文", 120), "cut at 120 characters")
+  debug_assert(safe_upload_name("a/..b.txt") == "b.txt", "its last part, no leading dots")
+  debug_assert(safe_upload_name("dir/") == "file", "no name left")
+  debug_assert(head_chars(times("文", 201), 200) == times("文", 200), "a shown name at 200 characters")
+  debug_assert(head_chars("ab", 200) == "ab", "a short name kept whole")
+}
+
+test "a chat's uploads are never the station's own uploads, where files wait and are swept" {
+  let data = scratch("uploads-staged")
+  debug_assert(station_sys::mkdir_p(data + "/uploads") && station_sys::mkdir_p(data + "/elsewhere/uploads"), "dirs")
+  debug_assert(station_sys::symlink(data, data + "/named"), "a link to the data directory")
+  debug_assert(uploads_of(data, data).is_none(), "a workspace at the data directory")
+  debug_assert(uploads_of(data, data + "/named").is_none(), "a workspace named through a link to it")
+  debug_assert(uploads_of(data, data + "/elsewhere").is_some(), "a workspace of its own")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
