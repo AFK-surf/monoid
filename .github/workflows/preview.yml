@@ -1732,7 +1732,10 @@ jobs:
           [ "$(cat "$B/status")" = 0 ] || exit 1
           bash apps/mbui/scripts/win.sh put
           n=$(git rev-list --count HEAD)
-          MBUI_SETUP_RAW="$PWD/apps/mbui/out/setup-arm64/stillfail-setup-0.1.$n.exe.raw" bash apps/mbui/scripts/win.sh setup
+          raw="$PWD/apps/mbui/out/setup-arm64/stillfail-setup-0.1.$n.exe.raw"
+          MBUI_SETUP_RAW="$raw" bash apps/mbui/scripts/win.sh setup
+          # (its raw form's SHA-256 beside it, for windows-arm64-setup to hold the --raw the ARM64 installer makes there to it)
+          sha256sum "$raw" | cut -d' ' -f1 > "$raw.sha256"
           ls -la apps/mbui/out/setup-arm64
       - name: The ARM64 installer signed, put, checked, then its feed (win-arm64/mbui)
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -1758,7 +1761,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mbui-windows-arm64-${{ github.sha }}
-          path: apps/mbui/out/setup-arm64/*.exe
+          path: |
+            apps/mbui/out/setup-arm64/*.exe
+            apps/mbui/out/setup-arm64/*.exe.raw.sha256
           retention-days: 7
       - if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -1799,6 +1804,9 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      # (Defender's scan kept off what it writes and runs, as the windows job's: a new program's scan holds it open)
+      - shell: pwsh
+        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:LOCALAPPDATA
       - uses: actions/checkout@v5
         with:
           sparse-checkout: |
@@ -1821,5 +1829,7 @@ jobs:
         continue-on-error: true
         with:
           name: mbui-windows-arm64-setup-${{ github.sha }}
-          path: ${{ runner.temp }}/setup/*.log
+          path: |
+            ${{ runner.temp }}/setup/*.log
+            ${{ runner.temp }}/setup/result.txt
           if-no-files-found: warn

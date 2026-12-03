@@ -2401,7 +2401,9 @@ async function main(argv: string[]) {
       const toRelease = args.includes("--release");
       const wanted: [string, Target][] = [];
       for (const a of args.filter((a) => a !== "--release")) { const [p, t] = a.split(":"); wanted.push(pair(t ? [p!, t] : [p!])); }
-      if (wanted.length === 0) for (const [p, t] of ours()) if (onWindows(p, t)) wanted.push([p, t]);
+      // (none named: Windows' parts this machine builds, a Windows one's own machine's alone (x64 Windows builds no
+      // ARM64 shell or engine), a Mac's all of them, cross)
+      if (wanted.length === 0) for (const [p, t] of ours()) if (onWindows(p, t) && (osPlatform() !== "win32" || t === host())) wanted.push([p, t]);
       const work = join(tmpdir(), `stillfail-prebuild-${process.pid}`);
       mkdirSync(join(work, "natives"), { recursive: true });
       let any = false;
@@ -2412,6 +2414,8 @@ async function main(argv: string[]) {
         if ((await inStore(name)) || (await exists(name))) { console.log(`${p} ${t} ${k}: there already`); continue; }
         const started = Date.now();
         const dir = await get(p, t, "prebuild");
+        // (a Windows part's programs checked before anything of it is put: one put is never built again)
+        if (WIN(t)) for (const line of checkWinPrograms(dir, t)) console.log(`${p} ${t}: ${line}`);
         pack(dir, name, join(work, "natives"));
         console.log(`${p} ${t} ${k}: ready (${((Date.now() - started) / 1000).toFixed(0)} s), putting it in the ${toRelease ? "release" : "store"}`);
         any = true;
@@ -2468,6 +2472,59 @@ async function main(argv: string[]) {
       process.stderr.write(readFileSync(new URL(import.meta.url), "utf8").split("\n").filter((l) => l.startsWith("//")).map((l) => l.slice(3)).join("\n") + "\n");
       process.exit(cmd ? 2 : 0);
   }
+}
+
+/// A Windows part's programs and libraries (.exe, .dll, anywhere in `dir`), each for its target's machine (PE's
+/// IMAGE_FILE_MACHINE: x64's 0x8664, ARM64's 0xAA64) and naming no Visual C++ redistributable's DLL (MSVCP*, VCRUNTIME*)
+/// among its imports: a clean Windows has the UCRT, not those. Throws naming each that is not; else says each.
+export function checkWinPrograms(dir: string, t: Target): string[] {
+  const want = t === "win32-arm64" ? 0xaa64 : t === "win32-x64" ? 0x8664 : fail(`no Windows machine for ${t}`);
+  const said: string[] = [], bad: string[] = [];
+  const walk = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? walk(join(d, e.name)) : /\.(exe|dll)$/i.test(e.name) ? [join(d, e.name)] : []);
+  for (const f of walk(dir).sort()) {
+    const rel = f.slice(dir.length + 1).replaceAll("\\", "/");
+    const pe = peOf(readFileSync(f));
+    if (!pe) { bad.push(`${rel}: not a PE program`); continue; }
+    const redist = pe.imports.filter((i) => /^(msvcp|vcruntime)\d*(_\w+)?\.dll$/i.test(i));
+    said.push(`${rel}: machine 0x${pe.machine.toString(16).toUpperCase()}, ${pe.imports.length} DLLs imported`);
+    if (pe.machine !== want) bad.push(`${rel}: machine 0x${pe.machine.toString(16)}, not ${t}'s 0x${want.toString(16)}`);
+    if (redist.length) bad.push(`${rel}: needs the Visual C++ redistributable (${redist.join(", ")})`);
+  }
+  if (said.length === 0) bad.push("no .exe or .dll in it");
+  if (bad.length) throw new Error(`${t}'s programs: ${bad.join("; ")}`);
+  return said;
+}
+/// A PE file's machine and the DLLs its import table names (null when it is no PE file).
+export function peOf(b: Buffer): { machine: number; imports: string[] } | null {
+  if (b.length < 64 || b.readUInt16LE(0) !== 0x5a4d) return null;
+  const pe = b.readUInt32LE(0x3c);
+  if (pe + 24 > b.length || b.readUInt32LE(pe) !== 0x4550) return null;
+  const machine = b.readUInt16LE(pe + 4), sections = b.readUInt16LE(pe + 6), optSize = b.readUInt16LE(pe + 20);
+  const opt = pe + 24, magic = b.readUInt16LE(opt);
+  // (the data directories after the optional header's fixed part: PE32+'s at 112, PE32's at 96; the import table second)
+  const dirs = opt + (magic === 0x20b ? 112 : 96);
+  const sectionAt = opt + optSize;
+  const toOffset = (rva: number): number | null => {
+    for (let i = 0; i < sections; i++) {
+      const sh = sectionAt + i * 40;
+      const va = b.readUInt32LE(sh + 12), size = Math.max(b.readUInt32LE(sh + 8), b.readUInt32LE(sh + 16)), raw = b.readUInt32LE(sh + 20);
+      if (rva >= va && rva < va + size) return rva - va + raw;
+    }
+    return null;
+  };
+  const imports: string[] = [];
+  const importRva = dirs + 16 <= sectionAt ? b.readUInt32LE(dirs + 8) : 0;
+  let at = importRva ? toOffset(importRva) : null;
+  for (; at !== null && at + 20 <= b.length; at += 20) {
+    const nameRva = b.readUInt32LE(at + 12);
+    if (nameRva === 0) break;
+    const o = toOffset(nameRva);
+    if (o === null) break;
+    const end = b.indexOf(0, o);
+    imports.push(b.toString("latin1", o, end < 0 ? b.length : end));
+  }
+  return { machine, imports };
 }
 
 /// What `missing` asks of the release: each flag's defaults (--windows, --mac, --linux) and each part named, in that

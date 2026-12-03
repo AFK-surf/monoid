@@ -163,9 +163,15 @@ export class Asks {
         win ||
         (desktopKind !== null &&
           (releaseBuild >= SIGNED_DESKTOP_FROM_BUILD || (isObject(raw) && raw.signed !== undefined)));
-      const verified = release !== null && desktopKind !== null && mustVerify
+      const signed = release !== null && desktopKind !== null && mustVerify
         ? desktopReleaseWords(raw, desktopKind, [...RELEASE_KEYS, ...keys], Math.floor(time / 1000))
         : null;
+      // (one kind signs both Windows machines' installers: a feed of one taking the other's, signed and whole, is
+      // refused by the machine its signed file names, x64's `-x64-win.exe`, ARM64's `-arm64-win.exe`)
+      const machine = platHead === "win-arm64" ? "-arm64-win.exe" : "-x64-win.exe";
+      const verified = signed !== null && win && "words" in signed && !String(signed.words.file ?? "").endsWith(machine)
+        ? { why: `the signed installer ${String(signed.words.file ?? "")} is not this machine's (${machine})` }
+        : signed;
       if (verified !== null && "why" in verified) {
         console.warn(`app.update: ${feed}: ${verified.why}`);
         if (now) return yield* Effect.fail(new CoreError("app_update", t("core-misc.ask.update_unsigned")));

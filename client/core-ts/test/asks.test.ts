@@ -323,6 +323,28 @@ test("windows_on_arm64_asks_its_own_feed_and_takes_only_what_is_signed_as_a_wind
   assert.ok(asked.every((u) => u === "https://stillfail.test/releases/win-arm64/beta/latest.json"));
 });
 
+test("a_windows_feed_refuses_the_other_machine_s_installer_signed_whole", async () => {
+  // (x64's and ARM64's installers signed with the same kind: what binds one to its feed is its signed file's name)
+  const secret = ed25519.utils.randomSecretKey();
+  const key = base64(ed25519.getPublicKey(secret));
+  const sha = "a".repeat(64);
+  const signedFor = (file: string) => {
+    const words = utf8(JSON.stringify({ kind: "stillfail-desktop-win", version: "0.1.1200", build: 1200, file, sha256: sha, size: 9 }));
+    return { versionCode: 1200, versionName: "0.1.1200", file: `desktop/${file}`, sha256: sha, size: 9, signed: { release: base64(words), signature: base64(ed25519.sign(words, secret)), key: keyIdOf(ed25519.getPublicKey(secret)) } };
+  };
+  const x64 = "stillfail-0.1.1200-x64-win.exe", arm = "stillfail-0.1.1200-arm64-win.exe";
+  for (const [feed, wrong, right] of [["win", arm, x64], ["win-arm64", x64, arm]] as const) {
+    let served = wrong;
+    const host = new FakeHost();
+    host.onFetch((req) => (req.url === `https://stillfail.test/releases/${feed}/latest.json` ? jsonResponse(200, signedFor(served)) : jsonResponse(404, {})));
+    const asks = new Asks(host, nothing);
+    assert.equal(await run(asks.update(feed, 1100, false, false, [key])), null, `${feed} takes no ${wrong}`);
+    await assert.rejects(run(asks.update(feed, 1100, true, false, [key])), /签名校验/);
+    served = right;
+    assert.equal((await run(asks.update(feed, 1100, true, false, [key]))).file, `desktop/${right}`);
+  }
+});
+
 test("a_newer_build_comes_with_the_delta_from_the_build_asking_and_none_for_another", async () => {
   const sha = (c: string) => c.repeat(64);
   const host = new FakeHost();

@@ -98,21 +98,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/native.ts prebuild --release ${{ matrix.parts }}
-      # Every ARM64 program it built is one (dumpbin's machine, AA64), needing no Visual C++ redistributable. (Its tests
-      # run in the pipeline's windows-natives, on windows-11-arm, as x64's on windows-2025.)
-      - if: runner.arch == 'ARM64'
-        run: |
-          set -o pipefail
-          p=${{ matrix.parts }}; d=$(node scripts/native.ts fetch "${p%%:*}" win32-arm64)
-          for f in "$d"/*.dll "$d"/*.exe "$d"/tests/*.exe; do
-            [ -f "$f" ] || continue
-            h=$(dumpbin.exe -nologo -headers "$(cygpath -w "$f")" | grep -m1 ' machine ')
-            echo "$(basename "$f"): $h"
-            echo "$h" | grep -q 'AA64 machine (ARM64)' || { echo "::error::$(basename "$f") is not ARM64: $h"; exit 1; }
-            if dumpbin.exe -nologo -dependents "$(cygpath -w "$f")" | grep -Eiq '(^|[[:space:]])(MSVCP|VCRUNTIME)[0-9_]*\.dll'; then
-              echo "::error::$(basename "$f") needs the Visual C++ redistributable"; exit 1
-            fi
-          done
 
   # The commit's runs whose jobs fetched what was missing: their failed jobs again, once each has ended (a run is run
   # again only then). Not on main, whose runs publish the beta: a run again there may be an older commit's.
