@@ -1105,7 +1105,8 @@ pub fn writing_take(
     w.state.files.set([])
     w.state.focus.set("")
     w.state.error.set("")
-    w.state.ready.set(false)
+    // (taken with words of its own: the draft's left, ready as they are)
+    w.state.ready.set(kept_words && w.state.text.untracked().trim(chars=" \n\t").to_owned() != "")
   }
   let fail_take = fn(msg : String, next_sync : CoreSync, keep_attachments : Bool) {
     if kept_words {

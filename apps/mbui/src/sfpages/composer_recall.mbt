@@ -57,6 +57,8 @@ priv struct Recall {
   mut ceiling : Int
   mut older_than : Int
   mut round : Int
+  /// the draft whose field shows it, while one does (recall_let_go_others)
+  mut writing : Writing?
   mut first : Bool
   mut asking : Bool
   mut gen : Int
@@ -102,6 +104,7 @@ fn recall_of(draft : String) -> Recall {
         ceiling: -1,
         older_than: -1,
         round: 0,
+        writing: None,
         first: false,
         asking: false,
         gen: 0,
@@ -193,6 +196,7 @@ fn recall_may(w : Writing) -> Bool {
 fn recall_put(w : Writing, r : Recall, i : Int, dir : Int) -> Unit {
   let item = r.items[i]
   if r.at < 0 {
+    r.writing = Some(w)
     r.kept = Some(w.field.kept())
     r.kept_words = @signals.untracked(fn() { w.text.get() })
     @sfbase.writing_recalled.insert(w.key)
@@ -230,6 +234,7 @@ fn recall_back(w : Writing, r : Recall) -> Unit {
   @sfbase.writing_recalled.remove(w.key)
   r.at = -1
   r.kept = None
+  r.writing = None
   r.items = []
   r.read = false
   r.first = false
@@ -470,6 +475,22 @@ fn recall_let_go(w : Writing) -> Unit {
       r.want = 0
     }
     None => ()
+  }
+}
+
+///|
+/// Every draft but `draft` whose field shows a message of its history let go as recall_let_go does (a chat's page come
+/// to show: one left showing its history elsewhere comes back to its own words).
+fn recall_let_go_others(draft : String) -> Unit {
+  let others : Array[Writing] = []
+  for k, r in recalls {
+    match r.writing {
+      Some(w) if k != draft && r.at >= 0 => others.push(w)
+      _ => ()
+    }
+  }
+  for w in others {
+    recall_let_go(w)
   }
 }
 

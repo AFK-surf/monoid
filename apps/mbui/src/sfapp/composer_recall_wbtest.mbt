@@ -272,3 +272,42 @@ test "composer history: older ones read while the station is not reached say to 
   assert_true(t.find("连接后再按 ↑ 继续") is Some(_), msg="\{Repr(t.words().map(fn(x) { x.0 }))}")
   assert_true(t.find("最早一条") is None)
 }
+
+///|
+test "composer history: another chat in its pane lets it go, the draft back whole and the change kept; a resize keeps it" {
+  let calls : Array[Made] = []
+  let (t, src) = recall_tester(calls)
+  let f = recall_field(src)
+  t.type_text("草稿 D")
+  t.type_text("，还没写完")
+  let d = f.text()
+  recall_up(t)
+  t.type_text("！")
+  let b2 = f.text()
+  // (another width: its page laid out anew, the same chat showing all along: still the message shown)
+  t.resize(900.0, 800.0)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(f.text(), b2, msg="the same chat showing keeps its history")
+  t.resize(1280.0, 800.0)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(f.text(), b2)
+  // another chat in its pane, then back: the draft, its caret and its own edits to undo; the change kept
+  open_chat({ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" })
+  t.run_for(@ui.move_most_ms)
+  open_chat({ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.run_for(@ui.move_most_ms)
+  assert_eq(f.text(), d, msg="back to the draft as the chat comes again")
+  assert_eq(f.selection(), (d.length(), d.length()))
+  assert_true(t.find("Esc 回草稿") is None, msg="nothing said of the history")
+  if !f.focused() {
+    t.tap_text("草稿 D")
+    t.run_for(@ui.move_most_ms)
+  }
+  t.key(@ui.key_of_char('z'), mods=@ui.mod_cmd)
+  assert_true(f.text() != d && d.has_prefix(f.text()), msg="the draft's own edit undone: \{f.text()}")
+  t.key(@ui.key_of_char('z'), mods=@ui.mod_cmd | @ui.mod_shift_key)
+  assert_eq(f.text(), d)
+  f.pick(d.length(), d.length())
+  recall_up(t)
+  assert_eq(f.text(), b2, msg="the change still there")
+}

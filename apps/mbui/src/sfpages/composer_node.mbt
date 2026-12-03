@@ -298,6 +298,16 @@ fn composer_node_of(
   // switched to another chat (its page come to show from another's): the cursor in it with keyboard and mouse, before
   // it is first drawn; not taken from a field in use (the switcher's, a dialog's)
   v.reacts(shows, fn(on) {
+    // (a chat's history shown in its composer: let go as its page stops showing (another chat in its pane, its node
+    // kept to come back to), its draft's own words back; showing, any other chat's left so let go too
+    // (composer_recall.mbt); a node made again for the same chat (another width) keeps it)
+    if made is None {
+      if on {
+        recall_let_go_others(draft)
+      } else {
+        recall_let_go(w)
+      }
+    }
     guard on && !@signals.untracked(locked) else { return }
     let come = composing_node.shown != draft
     composing_node.shown = draft
@@ -2158,11 +2168,6 @@ fn composer_field_node(
   on_focus_wait_done? : () -> Unit = fn() {  },
   recall? : () -> Double?,
 ) -> Unit {
-  // (a draft come back to as its field is made again (another chat between, its page made anew): its own words in it,
-  // never a message of its history it was left showing)
-  if recall is Some(_) {
-    @signals.untracked(fn() { recall_let_go(w) })
-  }
   let prefs = fn() { src.topic("prefs", {}).get().value }
   let by_command = fn() { @settings.sends_by_command(prefs()) }
   // (what it says while empty: with keyboard and mouse and nothing blocking the focus shortcut, the key that brings the
