@@ -196,6 +196,32 @@ fn test_rig_cloud_json_persistence_isolation_probe_and_leave(w : World) -> Unit 
       Ok(_) => debug_assert(false, "released grant must not be re-admitted")
     }
 
+    // 5b. P1-3: Mixed-version snapshot (`scopedRevoked` + legacy `revoked`):
+    // `req-shared` covered in `scopedRevoked["ws-other"]` stays isolated from `ws-home`, while uncovered `req-legacy`
+    // in legacy `revoked` is merged into the global revocation set for `ws-home` (1:1 Node `grants.ts:753-778`).
+    let g_shared_home = signed_grant_entry_json(seed, key_id, "ws-home", rig_id, station_id, "req-shared", "sess-shared", dev_home, now_secs, initial_used_ms)
+    let g_legacy_home = signed_grant_entry_json(seed, key_id, "ws-home", rig_id, station_id, "req-legacy", "sess-legacy", dev_home, now_secs, initial_used_ms)
+    let grants_mixed = base_codec::json_obj([
+      ("chains", base_codec::json_obj([(genesis_hash, chain_val)])),
+      ("devices", base_codec::json_obj([("ws-home", base_codec::json_obj([(dev_home, d_home)]))])),
+      ("scopedRevoked", base_codec::json_obj([("ws-other", base_codec::json_obj([("req-shared", base_codec::json_int64(now_secs + 7200L))]))])),
+      ("revoked", base_codec::json_obj([
+        ("req-shared", base_codec::json_int64(now_secs + 7200L)),
+        ("req-legacy", base_codec::json_int64(now_secs + 7200L)),
+      ])),
+      ("scopedGrants", base_codec::json_obj([("ws-home", base_codec::json_obj([
+        ("req-shared", g_shared_home),
+        ("req-legacy", g_legacy_home),
+      ]))])),
+    ])
+    debug_assert(fs_write(w, data_dir + "/rig/grants.json", base_codec::json_stringify(grants_mixed)).is_ok(), "write mixed grants.json")
+    debug_assert(svc.reload_rig_grants_ws("ws-home", rig_id).is_ok(), "reload mixed grants.json succeeds")
+    debug_assert(svc.probe_rig_tunnel("ws-home", rig_id, station_id, "sess-shared", dev_home).is_ok(), "covered scopedRevoked[ws-other] must NOT leak to ws-home")
+    match svc.probe_rig_tunnel("ws-home", rig_id, station_id, "sess-legacy", dev_home) {
+      Err(e) => debug_assert(e.status == 403, "uncovered legacy revoked entry must be merged globally and block ws-home")
+      Ok(_) => debug_assert(false, "uncovered legacy revoked entry must block ws-home")
+    }
+
     // 6. Removing `rig/grants.json` (empty snapshot) MUST NOT copy stale snapshot devices or `open` forward!
     let _ = fs_remove(w, data_dir + "/rig/grants.json")
     debug_assert(svc.reload_rig_grants_ws("ws-home", rig_id).is_ok(), "reload with missing grants.json succeeds")

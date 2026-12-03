@@ -492,6 +492,7 @@ fn handle_revoke_station_use(
 
 fn handle_prepare_rig_tunnel(
   w : World,
+  cfg : DevicesConfig,
   store : DevicesStore,
   rigs : Map[String, RigState],
   now_secs : Int64,
@@ -520,7 +521,7 @@ fn handle_prepare_rig_tunnel(
               let _ = reply.send(Err(RigTunnelError::{ status: 500, message: e }))
               return
             }
-            Ok(_) => ()
+            Ok(_) => persist_rig_grant_used_at_json(w, parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, rid, now_secs * 1000L)
           }
         }
         None => ()
@@ -654,6 +655,7 @@ fn handle_set_rig_held(
 fn handle_attach_rig_tunnel(
   w : World,
   s : Scope,
+  cfg : DevicesConfig,
   store : DevicesStore,
   rigs : Map[String, RigState],
   rig_tunnels : Map[Int64, ActiveRigTunnel],
@@ -712,7 +714,7 @@ fn handle_attach_rig_tunnel(
           let _ = reply.send(Err(RigTunnelError::{ status: 500, message: e }))
           return
         }
-        Ok(_) => ()
+        Ok(_) => persist_rig_grant_used_at_json(w, parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, rid, now_secs * 1000L)
       }
     }
     None => ()

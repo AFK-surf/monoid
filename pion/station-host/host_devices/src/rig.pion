@@ -210,18 +210,22 @@ fn parse_host_port_target(target : String) -> Result[(String, Int), String] {
   Ok((host, port))
 }
 
-// Parses `spec.target` for RigDialer without hardcoding loopback:
-// - `tcp`/`android_tv`/`airplay`: `host:port` or `[ipv6]:port`
-// - `adb`: `host:port` if explicit, else standard ADB serial (e.g. `emulator-5554`) -> `127.0.0.1:<adb_port>`.
+// Parses `spec.target` strictly by `device.kind` (matching Node `station/src/devices/connect.ts:222`):
+// - `adb`: ALWAYS connects to local ADB server (`127.0.0.1:<adb_port>`), even if serial looks like `host:port` (network ADB).
+// - `serial`: returns `(path, 0)` (port 0 signals a POSIX serial/PTY device path).
+// - `tcp`/`android_tv`/`airplay`: `host:port` or `[ipv6]:port`.
 pub fn parse_rig_target(kind : String, target : String, adb_port : Int = 5037) -> Result[(String, Int), String] {
   if kind == "adb" {
     if target.length() == 0 {
       return Err("empty adb device target")
     }
-    match parse_host_port_target(target) {
-      Ok(pair) => return Ok(pair)
-      Err(_) => return Ok(("127.0.0.1", adb_port))
+    return Ok(("127.0.0.1", adb_port))
+  }
+  if kind == "serial" {
+    if target.length() == 0 {
+      return Err("empty serial device target")
     }
+    return Ok((target, 0))
   }
   if kind != "tcp" && kind != "android_tv" && kind != "airplay" {
     return Err("unsupported dialable device kind: " + kind)

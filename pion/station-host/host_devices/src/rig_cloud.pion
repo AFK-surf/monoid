@@ -192,15 +192,44 @@ fn apply_rig_grants_json_for_rig(
     Ok(_) => return Err("rig/grants.json root must be a JSON object")
     Err(e) => return Err("rig/grants.json parse failed: " + e)
   }
-  // 1. Revocations & releases (scopedRevoked[ws] + globalRevoked + scopedReleased[ws] + legacy revoked)
+  // 1. Revocations & releases (matches Node `station/src/rig/grants.ts:753-778`):
+  // Even when `scopedRevoked` is present, legacy `revoked` entries NOT covered by any workspace bucket in `scopedRevoked`
+  // are merged into the global revocation set while preserving per-workspace isolation for covered request IDs.
   match form::json_obj_get(root, "scopedRevoked") {
     Some(form::Json::Obj(sr)) => {
+      let covered : Map[String, Bool] = Map::new()
+      for i in 0..<sr.length() {
+        match sr[i].1 {
+          form::Json::Obj(bucket) => {
+            for j in 0..<bucket.length() {
+              let (req_id, v) = bucket[j]
+              if form_safe_int64(Some(v)).is_some() {
+                covered.set(req_id, true)
+              }
+            }
+          }
+          _ => ()
+        }
+      }
       match form::json_obj_get(sr, rebuilt.workspace) {
         Some(form::Json::Obj(bucket)) => record_revoked_map(rebuilt, bucket, now_secs)
         _ => ()
       }
       match form::json_obj_get(root, "globalRevoked") {
         Some(form::Json::Obj(gr)) => record_revoked_map(rebuilt, gr, now_secs)
+        _ => ()
+      }
+      match form::json_obj_get(root, "revoked") {
+        Some(form::Json::Obj(rr)) => {
+          let uncovered : Array[(String, form::Json)] = []
+          for i in 0..<rr.length() {
+            let (req_id, v) = rr[i]
+            if !covered.contains(req_id) {
+              uncovered.push((req_id, v))
+            }
+          }
+          record_revoked_map(rebuilt, uncovered, now_secs)
+        }
         _ => ()
       }
     }
@@ -504,6 +533,122 @@ fn handle_sync_rigs_from_cloud(
     let _ = reply.send(Err(first_err))
   } else {
     let _ = reply.send(Ok(entries.length()))
+  }
+}
+
+fn update_grant_entry_used_at(entry : form::Json, workspace : String, used_at_ms : Int64) -> Option[form::Json] {
+  let fields = match entry {
+    form::Json::Obj(fs) => fs
+    _ => return None
+  }
+  let ws_match = match form::json_field(form::json_obj_get(fields, "signed"), "body") {
+    Some(body) => match form::json_field(Some(body), "ws") {
+      Some(form::Json::Str(w)) => w == workspace
+      _ => false
+    }
+    None => false
+  }
+  if !ws_match { return None }
+  let prev = form_safe_int64(form::json_obj_get(fields, "usedAt")).unwrap_or(0L)
+  if used_at_ms <= prev { return None }
+  let out : Array[(String, form::Json)] = []
+  let mut replaced = false
+  for i in 0..<fields.length() {
+    let (k, v) = fields[i]
+    if k == "usedAt" {
+      out.push((k, form::Json::Num(used_at_ms.to_double())))
+      replaced = true
+    } else {
+      out.push((k, v))
+    }
+  }
+  if !replaced { out.push(("usedAt", form::Json::Num(used_at_ms.to_double()))) }
+  Some(form::Json::Obj(out))
+}
+
+fn update_json_obj_field(fields : Array[(String, form::Json)], key : String, new_v : form::Json) -> Array[(String, form::Json)] {
+  let out : Array[(String, form::Json)] = []
+  let mut done = false
+  for i in 0..<fields.length() {
+    let (k, v) = fields[i]
+    if k == key {
+      out.push((k, new_v))
+      done = true
+    } else {
+      out.push((k, v))
+    }
+  }
+  if !done { out.push((key, new_v)) }
+  out
+}
+
+// Atomically writes renewed `usedAt` (ms) back to `<data>/rig/grants.json` so Node `RigGrants`
+// observes the same renewal on handover (preserving all other signed fields untouched).
+fn persist_rig_grant_used_at_json(
+  w : World,
+  path : String,
+  workspace : String,
+  request_id : String,
+  used_at_ms : Int64,
+) -> Unit {
+  if path.length() == 0 { return }
+  let raw = match read_optional_file_strict(path) {
+    Ok(Some(s)) => s
+    _ => return
+  }
+  let mut root = match form::parse_json(raw) {
+    Ok(form::Json::Obj(m)) => m
+    _ => return
+  }
+  let mut changed = false
+  match form::json_obj_get(root, "scopedGrants") {
+    Some(form::Json::Obj(sgm)) => {
+      match form::json_obj_get(sgm, workspace) {
+        Some(form::Json::Obj(bucket)) => {
+          match form::json_obj_get(bucket, request_id) {
+            Some(entry) => {
+              match update_grant_entry_used_at(entry, workspace, used_at_ms) {
+                Some(updated_entry) => {
+                  let new_bucket = update_json_obj_field(bucket, request_id, updated_entry)
+                  let new_sgm = update_json_obj_field(sgm, workspace, form::Json::Obj(new_bucket))
+                  root = update_json_obj_field(root, "scopedGrants", form::Json::Obj(new_sgm))
+                  changed = true
+                }
+                None => ()
+              }
+            }
+            None => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  match form::json_obj_get(root, "grants") {
+    Some(form::Json::Obj(gm)) => {
+      match form::json_obj_get(gm, request_id) {
+        Some(entry) => {
+          match update_grant_entry_used_at(entry, workspace, used_at_ms) {
+            Some(updated_entry) => {
+              let new_gm = update_json_obj_field(gm, request_id, updated_entry)
+              root = update_json_obj_field(root, "grants", form::Json::Obj(new_gm))
+              changed = true
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+    }
+    _ => ()
+  }
+  if !changed { return }
+  let tmp = path + ".tmp." + os_self_pid().to_string()
+  if fs_write(w, tmp, form::json_stringify(form::Json::Obj(root))).is_ok() {
+    if !fs_rename(w, tmp, path) {
+      let _ = fs_remove(w, tmp)
+    }
   }
 }
 

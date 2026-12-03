@@ -20,6 +20,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const require = createRequire(import.meta.url);
 const { WebSocketServer } = createRequire(new URL("../../../station/package.json", import.meta.url))("ws");
+const { RigGrants } = await import("../../../station/src/rig/grants.ts");
 const binary = process.argv[2];
 const meshNative = process.env.STILLFAIL_MESH_NATIVE;
 
@@ -315,10 +316,29 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
     const gotB1 = await streamB.read();
     assert.equal(gotB1.toString("utf8"), "PING-JOINED-1");
 
-    // 4b. P1-1: Verify Stream A renewed `until` > `expectedUntil` (stored in SQLite `rig_grant_usage`).
+    // 4b. P1-1 + R2 P1-2: Verify Stream A renewed `until` > `expectedUntil` in SQLite AND wrote `usedAt` back to `rig/grants.json`
+    // so production Node `RigGrants` immediately observes the renewed `until` on handover!
     const rigsAfterOpen = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-home`)).json();
     const renewedUntil = rigsAfterOpen.rigs[0].grants[0].until;
     assert.ok(renewedUntil > expectedUntil, `expected renewed until (${renewedUntil}) > initial (${expectedUntil})`);
+    const wsSelf = { id: rigId, workspace: "ws-home", owner: "user-lin", person: owner.genesis };
+    const nodeGrants = new RigGrants({
+      path: join(rigDir, "rig/grants.json"),
+      selfFor: (ws) => (ws === "ws-home" ? wsSelf : null),
+      workspaces: () => [wsSelf],
+      busy: () => false,
+      stop: () => {},
+      running: () => [],
+      ended: () => {},
+      changed: () => {},
+    });
+    const nodeView = nodeGrants.view("ws-home");
+    assert.ok(nodeView !== null && nodeView.grants.length === 1, "Node RigGrants must load ws-home grant from Pion-updated grants.json");
+    assert.ok(
+      nodeView.grants[0].until >= renewedUntil,
+      `R2 P1-2: Node RigGrants until (${nodeView.grants[0].until}) must observe Pion renewal >= ${renewedUntil} (old ${expectedUntil})`,
+    );
+    nodeGrants.close();
 
     // 5. P1-2: Atomic hot-reload of `rig/grants.json` WITHOUT any roster change:
     // rename signed device in `ws-home` AND revoke `req-joined-1` -> `/rigs` updates AND Stream B is cut immediately!
@@ -412,9 +432,53 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
     s.on("end", () => s.end());
     s.on("error", () => {});
   });
+  let adbServerAccepted = 0;
+  const adbServer = createNetServer((s) => {
+    adbServerAccepted += 1;
+    s.on("data", (d) => s.write(Buffer.concat([Buffer.from("ADB:"), d])));
+    s.on("end", () => s.end());
+    s.on("error", () => {});
+  });
+  let decoyAccepted = 0;
+  const decoyTcp = createNetServer((s) => {
+    decoyAccepted += 1;
+    s.on("data", () => s.write("WRONG-DIRECT-TCP"));
+    s.on("end", () => s.end());
+    s.on("error", () => {});
+  });
   echo.listen(0, "127.0.0.1");
-  await once(echo, "listening");
+  adbServer.listen(0, "127.0.0.1");
+  decoyTcp.listen(0, "127.0.0.1");
+  await Promise.all([once(echo, "listening"), once(adbServer, "listening"), once(decoyTcp, "listening")]);
   const echoPort = echo.address().port;
+  const adbServerPort = adbServer.address().port;
+  const decoyPort = decoyTcp.address().port;
+
+  // R2 P1-1: Real POSIX PTY echo helper for `kind: "serial"` E2E verification.
+  const ptyChild = spawn("python3", ["-u", "-c", `
+import os, pty, select, sys
+m, s = pty.openpty()
+print(os.ttyname(s), flush=True)
+while True:
+    r, _, _ = select.select([m], [], [], 0.2)
+    if r:
+        try:
+            d = os.read(m, 4096)
+            if not d:
+                break
+            os.write(m, b"PTY:" + d)
+        except OSError:
+            break
+`], { stdio: ["ignore", "pipe", "inherit"] });
+  const ptyPath = await new Promise((resolve, reject) => {
+    let buf = "";
+    ptyChild.stdout.on("data", (c) => {
+      buf += c.toString("utf8");
+      const nl = buf.indexOf("\n");
+      if (nl >= 0) resolve(buf.slice(0, nl).trim());
+    });
+    ptyChild.once("exit", (code) => reject(new Error(`pty helper exited early: ${code}`)));
+  });
 
   const addon = require(meshNative);
   const peerEp = await addon.bind({
@@ -431,6 +495,8 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
   const nowSecs = Math.floor(Date.now() / 1000);
   const devId = "3333333333333333";
   const adbDevId = "4444444444444444";
+  const adbNetDevId = "5555555555555555";
+  const serialDevId = "6666666666666666";
   const dSigned = owner.signRig("device", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
     device: { id: devId, name: "Pure Rig Box", kind: "tcp", target: `127.0.0.1:${echoPort}` },
@@ -438,6 +504,14 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
   const dAdbSigned = owner.signRig("device", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
     device: { id: adbDevId, name: "Emulator ADB", kind: "adb", target: "emulator-5554" },
+  });
+  const dAdbNetSigned = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: adbNetDevId, name: "Network ADB", kind: "adb", target: `127.0.0.1:${decoyPort}` },
+  });
+  const dSerialSigned = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: serialDevId, name: "Serial PTY", kind: "serial", target: ptyPath },
   });
   const gSigned = owner.signRig("grant", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-only", chat: "CHAT/s-only",
@@ -453,11 +527,18 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
   const gAdb = owner.signRig("grant", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-adb", chat: "CHAT/s-adb",
     request: "req-adb-1", title: "ADB Chat", by: "lin@example.com",
-    timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200, device: adbDevId,
+    timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200,
   });
   await writeFile(join(rigDir, "rig/grants.json"), JSON.stringify({
     chains: { [owner.genesis]: owner.chain },
-    devices: { "ws-rig-only": { [devId]: dSigned, [adbDevId]: dAdbSigned } },
+    devices: {
+      "ws-rig-only": {
+        [devId]: dSigned,
+        [adbDevId]: dAdbSigned,
+        [adbNetDevId]: dAdbNetSigned,
+        [serialDevId]: dSerialSigned,
+      },
+    },
     scopedGrants: {
       "ws-rig-only": {
         "req-only-1": { signed: gSigned, usedAt: (nowSecs - 60) * 1000 },
@@ -495,7 +576,13 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
 
   await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...state }));
   const child = spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
-    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: rigAddr },
+    env: {
+      ...process.env,
+      STILLFAIL_LOCAL_ADMIN: "1",
+      STILLFAIL_NO_DISCOVERY: "1",
+      STILLFAIL_MESH_BIND_ADDR: rigAddr,
+      ANDROID_ADB_SERVER_PORT: String(adbServerPort),
+    },
     stdio: ["ignore", "ignore", "inherit"],
   });
   const ended = once(child, "exit");
@@ -508,7 +595,7 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
       assert.equal(r.status, 200);
       const doc = await r.json();
       assert.equal(doc.rigs.length, 1);
-      assert.equal(doc.rigs[0].devices.length, 2);
+      assert.equal(doc.rigs[0].devices.length, 4);
     });
 
     // 1. `stillfail/http/1` device tunnel MUST succeed on a pure rig-only station.
@@ -521,13 +608,44 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
     const devGot = await devStream.read();
     assert.equal(devGot.toString("utf8"), "PURE-RIG-OK");
 
-    // 1b. P1-5: Standard ADB serial device (`emulator-5554`) probe MUST return 200 (not 400)!
+    // 1b. R2 P1-1: Standard ADB serial (`emulator-5554`), network ADB (`127.0.0.1:decoyPort`), AND serial PTY (`ptyPath`)
+    // MUST all dispatch strictly by `device.kind` (ADB -> local ADB server, serial -> POSIX PTY)!
     const adbProbe = await httpConn.openBi();
     await adbProbe.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: adbDevId, session: "s-adb", tcp: true, probe: true }) + "\n"));
     await adbProbe.finish();
     const adbHead = await readHead(adbProbe);
     await readAll(adbProbe, adbHead.carry);
     assert.equal(adbHead.head.status, 200, "signed & granted ADB serial device (emulator-5554) probe must return 200");
+
+    // USB ADB serial data exchange -> hits local ADB server.
+    const adbUsbStream = await httpConn.openBi();
+    await adbUsbStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: adbDevId, session: "s-adb", tcp: true }) + "\n"));
+    const adbUsbHead = await readHead(adbUsbStream);
+    assert.equal(adbUsbHead.head.status, 200);
+    await adbUsbStream.write(Buffer.from("USB-ADB"));
+    await adbUsbStream.finish();
+    assert.equal(await readAll(adbUsbStream, adbUsbHead.carry), "ADB:USB-ADB");
+
+    // Network ADB serial (`127.0.0.1:decoyPort`) -> MUST still hit local ADB server, NEVER dial decoyPort!
+    const adbNetStream = await httpConn.openBi();
+    await adbNetStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: adbNetDevId, session: "s-adb", tcp: true }) + "\n"));
+    const adbNetHead = await readHead(adbNetStream);
+    assert.equal(adbNetHead.head.status, 200);
+    await adbNetStream.write(Buffer.from("NET-ADB"));
+    await adbNetStream.finish();
+    assert.equal(await readAll(adbNetStream, adbNetHead.carry), "ADB:NET-ADB");
+    assert.equal(decoyAccepted, 0, "network ADB serial must NEVER bypass local ADB server to dial host:port directly");
+    assert.equal(adbServerAccepted, 2, "both USB and network ADB devices must dial local ADB server");
+
+    // Serial PTY device (`kind: "serial"`) -> real bidirectional byte exchange over POSIX PTY!
+    const serialStream = await httpConn.openBi();
+    await serialStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: serialDevId, session: "s-adb", tcp: true }) + "\n"));
+    const serialHead = await readHead(serialStream);
+    assert.equal(serialHead.head.status, 200, "serial PTY device must open cleanly");
+    await serialStream.write(Buffer.from("SERIAL-OK"));
+    const serialGot = await serialStream.read();
+    assert.equal(serialGot.toString("utf8"), "PTY:SERIAL-OK");
+    await serialStream.finish();
 
     // 1c. P1-4: Short-TTL fixed grant opens cleanly, then is AUTOMATICALLY cut on expiry while `devStream` (long grant) stays alive!
     const shortStream = await httpConn.openBi();
@@ -582,6 +700,9 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
     wss.close();
     httpServer.close();
     echo.close();
+    adbServer.close();
+    decoyTcp.close();
+    ptyChild.kill("SIGTERM");
     await rm(root, { recursive: true, force: true });
   }
 });

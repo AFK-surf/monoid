@@ -242,10 +242,10 @@ fn handle_command(
       handle_probe_rig_tunnel(rigs, now_secs, workspace, rig_id, station, session, device_id, reply)
     }
     DeviceCommand::PrepareRigTunnel(workspace, rig_id, station, session, device_id, reply) => {
-      handle_prepare_rig_tunnel(w, store, rigs, now_secs, workspace, rig_id, station, session, device_id, reply)
+      handle_prepare_rig_tunnel(w, cfg, store, rigs, now_secs, workspace, rig_id, station, session, device_id, reply)
     }
     DeviceCommand::AttachRigTunnel(workspace, rig_id, station, session, device_id, exp_host, exp_port, exp_ver, client_fd, target_fd, timeout_ms, ext_tok, reply) => {
-      handle_attach_rig_tunnel(w, s, store, rigs, rig_tunnels, seq, now_secs, workspace, rig_id, station, session, device_id, exp_host, exp_port, exp_ver, client_fd, target_fd, timeout_ms, ext_tok, reply)
+      handle_attach_rig_tunnel(w, s, cfg, store, rigs, rig_tunnels, seq, now_secs, workspace, rig_id, station, session, device_id, exp_host, exp_port, exp_ver, client_fd, target_fd, timeout_ms, ext_tok, reply)
     }
     DeviceCommand::PostMode(req, reply) => {
       handle_post_mode(rigs, rig_tunnels, req, reply)

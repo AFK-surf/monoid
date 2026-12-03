@@ -316,9 +316,16 @@ test "front_link subscribes conn.closed per accepted conn and cleans takers/Forw
   }
   debug_assert(woke_accept, "AcceptingPeer waiter was woken")
   debug_assert(!plane.forwards.conns.contains(42L), "Forwards.conns removed on conn.closed")
-  // RosterLatch coalesces multiple notify() calls without blocking!
+  // RosterLatch coalesces multiple notify() calls without blocking, even across timeout-wait / notify interleavings!
   let latch = RosterLatch::new()
+  debug_assert(!latch.wait_timeout(0L), "idle latch times out false")
   for _ in 0..<20 { latch.notify() }
   debug_assert(latch.wait_timeout(0L), "first wait observes coalesced notification")
   debug_assert(!latch.wait_timeout(0L), "second wait returns false after drain")
+  // Simulate timeout-wait returning false followed by notify() interleaved before next wait.
+  debug_assert(!latch.wait_timeout(1L), "short timeout returns false")
+  latch.notify()
+  latch.notify()
+  debug_assert(latch.wait_timeout(0L), "interleaved notify after timeout wakes without blocking")
+  debug_assert(!latch.wait_timeout(0L), "drained cleanly after interleaved wakeup")
 }
