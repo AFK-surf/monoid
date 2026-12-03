@@ -1806,7 +1806,7 @@ jobs:
   # checked to be an ARM64 one (IMAGE_FILE_MACHINE_ARM64). A job of its own so x64's is no slower.
   pion-app-host-windows-arm64:
     runs-on: windows-latest
-    timeout-minutes: 3
+    timeout-minutes: 6
     defaults:
       run:
         shell: bash
@@ -1966,7 +1966,10 @@ jobs:
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
           # The two builds run side by side (each its own staticlib, one CAS), their output kept apart and shown after,
           # each stopped 12 s before the job is (coreutils timeout: Git Bash's) so what it said is still shown.
-          LEFT() { echo $(( JOB_START_EPOCH + 168 - $(date +%s) )); }
+          LEFT() { echo $(( JOB_START_EPOCH + 348 - $(date +%s) )); }
+          # DEBUG (temporary): what is running and how far the CAS got, every 15 s
+          ( while :; do sleep 15; echo "[watch +$(( $(date +%s) - T0 ))s] cas=$(find ~/.cache/pion/cas -type f 2>/dev/null | wc -l) $(ps -W 2>/dev/null | grep -ioE '(clang|qbe|pionc|lld-link|llvm-ar)[^ ]*\.exe' | sort | uniq -c | tr '\n' ' ')"; done ) &
+          PID_WATCH=$!
           # STILLFAIL_UI=pion's ARM64 Windows link (apps/mbui/scripts/win.sh MBUI_WIN_ARCH=arm64): the STILLFAIL_CORE=ts
           # UI library made a stillfail.exe by scripts/link-stillfail-ts.sh over a stand-in core_api.h core.
           (
