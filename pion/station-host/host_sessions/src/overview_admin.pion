@@ -111,9 +111,10 @@ fn build_overview_json(
     // a station updated on the test channel; moving to another station graduated, said for apps from before)
     ("features", base_codec::json_arr(if terminal_offered(w, data, app_of(owner.assets)) { [base_codec::json_str("terminal"), base_codec::json_str("stationMove")] } else { [base_codec::json_str("stationMove")] })),
     ("archiving", base_codec::json_obj(arch_fields)),
+    // (whether it takes chats assigned automatically, config.json `acceptAutoChats`; its managers change it)
     ("autoChats", base_codec::json_obj([
-      ("enabled", base_codec::json_bool(false)),
-      ("canEdit", base_codec::json_bool(true)),
+      ("enabled", base_codec::json_bool(prop(cfg, "acceptAutoChats") is Bool(true))),
+      ("canEdit", base_codec::json_bool(manages)),
     ])),
     // (the archive policy and what its checks of the last days came to, in the shape the core takes: this host keeps no
     // checks of its own yet, so none counted; its station's managers change it: api/overview.ts `decisionsView`)

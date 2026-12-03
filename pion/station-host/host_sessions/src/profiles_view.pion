@@ -22,7 +22,10 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   let seen = match share { Some(sh) => sh.seen(); None => host_upkeep::ShareSeen::none() }
   let state = match disk_json(w,data + "/share/state.json") { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
   let statuses = statuses_kept(db)
-  let connects = match prop(cfg,"connects") { Arr(cs) => cs; _ => [] }
+  // (the connects the viewer is shown, as the overview's own list: overview_scope.pion)
+  let sight = scope_of(viewer)
+  let connects : Array[base_codec::Json] = []
+  match prop(cfg,"connects") { Arr(cs) => { for c in cs { if scope_sees(sight,field(c,"workspace")) { connects.push(c) } } }; _ => () }
   for p in ps {
     let id = field(p,"id")
     if id == "" { continue }
@@ -65,11 +68,17 @@ fn profile_view(w : World, data : String, p : base_codec::Json, check : base_cod
   let enabled = !(prop(p,"enabled") is Bool(false))
   let machine = prop(p,"machine") is Bool(true)
   let subscription = kind == "subscription"
+  // (connects whose sessions can run on it, of those shown: its runtime, and allowed in the connect's workspace,
+  // accounts/index.ts `usedBy`)
   let used_by : Array[base_codec::Json] = []
   if enabled {
     for c in connects {
       let bind = prop(c,"bind")
-      if string_items(runtimes).contains(field(bind,"runtime")) && (joined.is_none() || field(c,"workspace") == joined.unwrap_or("")) { used_by.push(base_codec::json_str(field(c,"id"))) }
+      let at = match field(c,"workspace") { "" => home; ws => Some(ws) }
+      let allowed = if is_borrowed(p) { borrowed_serves(w,data,id,at,home) } else {
+        match prop(p,"withheld") { Arr(ws) => !string_items(base_codec::json_arr(ws)).contains(at.unwrap_or("")); _ => true }
+      }
+      if allowed && string_items(runtimes).contains(field(bind,"runtime")) { used_by.push(base_codec::json_str(field(c,"id"))) }
     }
   }
   let login_command = if !subscription { "" } else if machine {

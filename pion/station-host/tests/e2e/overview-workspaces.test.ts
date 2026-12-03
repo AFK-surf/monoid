@@ -70,6 +70,7 @@ test("each member's overview, asked and told on a stream coming back, is of thei
   const feishu = { id: "f2", workspace: "w2", kind: "feishu", enabled: false, bind: { runtime: "claude", profile: "p" }, feishu: { appId: "cli_fixture", appSecret: "fixture" } };
   const a = stationDir({
     language: "en",
+    acceptAutoChats: true,
     profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"], share: { id: "sh-0123456789", allow: null } }],
     connects: [slack, feishu],
   });
@@ -91,7 +92,7 @@ test("each member's overview, asked and told on a stream coming back, is of thei
     const port = await given("mesh listening", () => station.meshPort(), station.err);
     await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
     const home = await openAdminConn(homeEp, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", homeEp.id()));
-    const joined = await openAdminConn(joinedEp, a.id, `127.0.0.1:${port}`, signMemberJwt("w2", joinedEp.id()));
+    const joined = await openAdminConn(joinedEp, a.id, `127.0.0.1:${port}`, signMemberJwt("w2", joinedEp.id(), "member"));
     assert.ok(home.helloReply.ok && joined.helloReply.ok, JSON.stringify([home.helloReply, joined.helloReply]));
     // A chat of the joined workspace: counted for its members alone.
     const made = await adminCall(joined.conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ runtime: "claude", profile: "p" })));
@@ -123,6 +124,9 @@ test("each member's overview, asked and told on a stream coming back, is of thei
       assert.equal(o.counts.running + o.counts.warm, 0, `${who}: nothing at work`);
       const share = o.profiles[0].share;
       assert.equal(share.users.includes(ELSEWHERE), name === "Home", `${who}: a station of the home workspace alone shown to its members`);
+      assert.deepEqual(o.profiles[0].usedBy, [mine], `${who}: the connects a profile runs, of its own workspace alone`);
+      assert.equal(o.autoChats.enabled, true, `${who}: takes chats assigned automatically, as config.json says`);
+      assert.equal(o.autoChats.canEdit, name === "Home", `${who}: only the station's managers change it (the joined member is no manager)`);
       const { shaped, dropped } = throughCore(o);
       assert.equal(dropped, 0, `${who}: the core keeps every connect`);
       assert.equal(shaped.connects[0].id, mine, `${who}: as it was sent`);

@@ -43,18 +43,35 @@ fn TokenQuotas::new() -> TokenQuotas { TokenQuotas::{probing:Map::new(),probed_a
 
 fn TokenQuotas::ticket(self : TokenQuotas) -> Int64 { self.tickets = self.tickets + 1L; self.tickets }
 
-// A check of profile `id` begun: its ticket, the latest.
-fn TokenQuotas::begin_check(self : TokenQuotas, id : String) -> Int64 { let t = self.ticket(); self.checks.set(id,t); t }
+// A check of profile `id` begun: its ticket, the latest, and the one it went in place of (to put back when the pool
+// does not take it, so the check taken before still counts).
+fn TokenQuotas::begin_check(self : TokenQuotas, id : String) -> (Int64,Option[Int64]) {
+  let before = self.checks.get(id)
+  let t = self.ticket()
+  self.checks.set(id,t)
+  (t,before)
+}
+
+fn TokenQuotas::undo_check(self : TokenQuotas, id : String, before : Option[Int64]) -> Unit {
+  match before { Some(t) => self.checks.set(id,t); None => { let _ = self.checks.remove(id) } }
+}
 
 // Whether check `ticket` of profile `id` is its latest.
 fn TokenQuotas::check_current(self : TokenQuotas, id : String, ticket : Int64) -> Bool { self.checks.get(id) == Some(ticket) }
 
-// A probe of profile `id`'s login `generation` begun at `now`: its ticket.
-fn TokenQuotas::begin_probe(self : TokenQuotas, id : String, generation : String, now : Int64) -> Int64 {
+// A probe of profile `id`'s login `generation` begun at `now`: its ticket, and when it was probed before (to put back
+// when the pool does not take it: a probe that never ran holds no wait).
+fn TokenQuotas::begin_probe(self : TokenQuotas, id : String, generation : String, now : Int64) -> (Int64,Option[(String,Int64)]) {
+  let before = self.probed_at.get(id)
   let t = self.ticket()
   self.probing.set(id,(generation,self.count(id),t))
   self.probed_at.set(id,(generation,now))
-  t
+  (t,before)
+}
+
+fn TokenQuotas::undo_probe(self : TokenQuotas, id : String, ticket : Int64, before : Option[(String,Int64)]) -> Unit {
+  if self.end_probe(id,ticket).is_none() { return }
+  match before { Some(b) => self.probed_at.set(id,b); None => { let _ = self.probed_at.remove(id) } }
 }
 
 // Probe `ticket` of profile `id` ended: the generation and count it began at, its record let go; None where it is not
@@ -256,9 +273,9 @@ fn ProfileDoor::token_quota(self : ProfileDoor, w : World, db : sql_db::Db, owne
   if !self.tokens.due(id,generation,manual,now,reading,stored,match check { Some(c) => field(c,"state"); None => "" },active) {
     return Some(reply(200,base_codec::json_stringify(match reading { Some(q) => q; None => self.not_told(w,db,id,stored) })))
   }
-  let ticket = self.tokens.begin_probe(id,generation,now)
+  let (ticket,before) = self.tokens.begin_probe(id,generation,now)
   if self.submit(Probe(id,home,token,generation,ticket),ask) { return None }
-  let _ = self.tokens.end_probe(id,ticket)
+  self.tokens.undo_probe(id,ticket,before)
   Some(said_json(503,"the station is busy; try again shortly"))
 }
 
@@ -322,7 +339,10 @@ fn login_generation(w : World, home : String) -> String {
 
 // Profile `id`'s login (in `home`) checked, its allowance asked after where `then`: whether the pool took it.
 fn ProfileDoor::check(self : ProfileDoor, w : World, id : String, home : String, then : Bool, ask : Option[host_mesh::MemberAsk]) -> Bool {
-  self.submit(Check(id,home,then,self.tokens.begin_check(id),login_generation(w,home)),ask)
+  let (ticket,before) = self.tokens.begin_check(id)
+  if self.submit(Check(id,home,then,ticket,login_generation(w,home)),ask) { return true }
+  self.tokens.undo_check(id,before)
+  false
 }
 
 // What a job came to, kept and answered: whether the overview changed.

@@ -42,15 +42,15 @@ test "a token login's allowance is probed as accounts/index.ts #probeDue says" {
 
 test "a probe or a check begun before another is older news, never taken over the newer one" {
   let t = TokenQuotas::new()
-  let old = t.begin_probe("p","g1",1000L)
+  let (old,_) = t.begin_probe("p","g1",1000L)
   // (signed in anew: what the login before was asked goes, and the new login is probed)
   t.probing.clear()
-  let fresh = t.begin_probe("p","g2",2000L)
+  let (fresh,_) = t.begin_probe("p","g2",2000L)
   debug_assert(t.end_probe("p",old).is_none() && t.probing.contains("p"), "the old probe's end leaves the new one on its way")
   debug_assert(t.end_probe("p",fresh) == Some(("g2",0)) && !t.probing.contains("p"), "the new one's end settles it")
   debug_assert(t.end_probe("p",fresh).is_none(), "settled once")
-  let c1 = t.begin_check("p")
-  let c2 = t.begin_check("p")
+  let (c1,_) = t.begin_check("p")
+  let (c2,_) = t.begin_check("p")
   debug_assert(!t.check_current("p",c1) && t.check_current("p",c2), "only the latest check of a profile is kept")
   debug_assert(!t.check_current("q",c2), "another profile's ticket is not this one's")
 }
@@ -119,4 +119,24 @@ test "what was kept of a token login's allowance before this run stands for it, 
   debug_assert(gens.get("q").is_none(), "a profile signed in anew or told this run: nothing from before")
   t.adopt(gens,"r","g1",Some(jparse("{\"state\":\"unsupported\",\"windows\":[]}")))
   debug_assert(gens.get("r").is_none(), "only an allowance that was told")
+}
+
+test "a check or probe the pool refused takes nothing from the one taken before it, nor starts a wait" {
+  let t = TokenQuotas::new()
+  let (taken,_) = t.begin_check("p")
+  let (refused,before) = t.begin_check("p")
+  t.undo_check("p",before)
+  debug_assert(t.check_current("p",taken) && !t.check_current("p",refused), "the check taken before still counts")
+  let (lone,none) = t.begin_check("q")
+  t.undo_check("q",none)
+  debug_assert(!t.check_current("q",lone) && !t.checks.contains("q"), "none before: none kept")
+  let (p1,_) = t.begin_probe("p","g1",1000L)
+  let _ = t.end_probe("p",p1)
+  let (p2,prior) = t.begin_probe("p","g1",5000L)
+  t.undo_probe("p",p2,prior)
+  debug_assert(!t.probing.contains("p") && t.probed_at.get("p") == Some(("g1",1000L)), "a probe that never ran: the last probe's time stands")
+  debug_assert(t.due("p","g1",true,61000L,None,None,"",false), "asked again by hand a minute after the probe that ran")
+  let (p3,empty) = t.begin_probe("r","g1",5000L)
+  t.undo_probe("r",p3,empty)
+  debug_assert(!t.probed_at.contains("r") && t.due("r","g1",true,5001L,None,None,"",false), "never probed: probed at once when asked again")
 }
