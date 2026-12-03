@@ -229,7 +229,7 @@ jobs:
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
           wait "$p_live" || { cat "$RUNNER_TEMP/live.tap"; exit 1; }
           grep -Fx '# fail 0' "$RUNNER_TEMP/live.tap"
-          grep -Fx '# pass 21' "$RUNNER_TEMP/live.tap"
+          grep -Fx '# pass 23' "$RUNNER_TEMP/live.tap"
           grep -Fx '# skipped 1' "$RUNNER_TEMP/live.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas

@@ -298,7 +298,8 @@ test "r2 p1-5: a file copied back keeps the other side's executable bit and time
   match station_sys::stat_raw(root + "/sub/run.sh") {
     Some(raw) => match station_jobs::parse_lstat_str(raw) {
       Some(st) => {
-        debug_assert((st.mode & 511) == 493, "0644 written, executable bits added: 0755")
+        // (0666 less the umask, each read bit's execute bit added: 0755 under the usual 022)
+        debug_assert((st.mode & 73) != 0 && (st.mode & 438) != 0, "executable bits added to what the umask gave")
         debug_assert(st.mtime_ms == 1700000000000L, "the other side's time kept")
       }
       None => panic("no stat")
@@ -320,5 +321,40 @@ test "r2 p1-5: a file copied back keeps the other side's executable bit and time
     Ok(_) => panic("a write under a file must fail")
     Err(_) => ()
   }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "r3: a stream that comes to follow a session at work is told its steps in flight first, and only a session it sees" {
+  let root = "/tmp/sf-r3-live-" + station_sys::random_hex(6).unwrap_or("t")
+  let _ = station_sys::mkdir_p(root + "/mesh")
+  let _ = station_sys::write_file_atomic(root + "/mesh/cloud.json", "{\"workspace\":\"w1\"}".to_bytes())
+  let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = db.run("INSERT INTO sessions (key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES ('here','ember','','claude','cc','/w','t1',1,1,'w1')", [])
+  let _ = db.run("INSERT INTO sessions (key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES ('there','ember','','claude','cc','/w','t2',1,1,'w2')", [])
+  let ev = open_member_events(root, db, None)
+  let step = fn(key : String, event : String) -> String { "{\"type\":\"step\",\"event\":" + event + ",\"key\":\"" + key + "\"}" }
+  ev.tell_live("here", step("here", "{\"kind\":\"phase\",\"phase\":\"responding\"}"))
+  ev.tell_live("here", step("here", "{\"kind\":\"start\",\"id\":\"a\",\"step\":\"tool\",\"tool\":\"Bash\",\"input\":\"ls\"}"))
+  ev.tell_live("here", step("here", "{\"kind\":\"start\",\"id\":\"b\",\"step\":\"text\"}"))
+  ev.tell_live("here", step("here", "{\"kind\":\"end\",\"id\":\"b\"}"))
+  ev.tell_live("there", step("there", "{\"kind\":\"start\",\"id\":\"c\",\"step\":\"text\"}"))
+  let m_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let m = match m_r { Ok(x) => x; Err(e) => panic(e) }
+  let t = ev.open_local("live=here&live=there", None, m)
+  let first = match m.try_recv() { Ok(Some(c)) => c; _ => panic("no first chunk") }
+  debug_assert(first.contains("event: live\ndata: {\"type\":\"steps\",\"steps\":[{\"id\":\"a\",\"step\":\"tool\",\"tool\":\"Bash\",\"input\":\"ls\",\"startedAt\":"), "the step in flight told first: " + first)
+  debug_assert(first.contains("\"phase\":{\"phase\":\"responding\",\"elapsedMs\":") && first.contains(",\"key\":\"here\"}"), "with its phase and key")
+  debug_assert(!first.contains("\"id\":\"b\""), "an ended step is not in flight")
+  debug_assert(!first.contains("\"key\":\"there\""), "a session of another workspace is not followed")
+  ev.tell_live("there", step("there", "{\"kind\":\"end\",\"id\":\"c\"}"))
+  match m.try_recv() { Ok(Some(c)) => panic("told a session it does not see: " + c); _ => () }
+  ev.tell_live("here", step("here", "{\"kind\":\"end\",\"id\":\"a\"}"))
+  match m.try_recv() { Ok(Some(c)) => debug_assert(c.contains("\"kind\":\"end\""), "its own told"); _ => panic("missed its own step") }
+  // The turn over: nothing in flight is kept for it.
+  ev.tell_live("here", step("here", "{\"kind\":\"completed\"}"))
+  debug_assert(!ev.live_now.contains("here"), "forgotten once its turn is over")
+  ev.gone_local(t)
+  db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }

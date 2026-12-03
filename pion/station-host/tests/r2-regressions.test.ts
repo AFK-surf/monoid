@@ -526,15 +526,122 @@ test("P1-5: what a sandbox's program made comes back with its executable bit and
     dirs: [],
     sync: [{ path: here, to: there, dir: true }],
   };
-  const bridge = spawn(binary!, [bridgeScript, "host", JSON.stringify(spec)], { stdio: ["ignore", "pipe", "pipe"] });
-  children.push(bridge);
-  let stderr = "";
-  bridge.stderr!.on("data", (d) => (stderr += d));
-  const status = await new Promise<number | null>((resolve) => bridge.on("exit", (code) => resolve(code)));
-  assert.equal(status, 0, stderr);
+  // (under the umask it is given: what it writes is 0666 less it, as Node's writeFileSync writes)
+  const run = async (umask: string) => {
+    const bridge = spawn("/bin/sh", ["-c", `umask ${umask}; exec "$0" "$@"`, binary!, bridgeScript, "host", JSON.stringify(spec)], { stdio: ["ignore", "pipe", "pipe"] });
+    children.push(bridge);
+    let stderr = "";
+    bridge.stderr!.on("data", (d) => (stderr += d));
+    const status = await new Promise<number | null>((resolve) => bridge.on("exit", (code) => resolve(code)));
+    assert.equal(status, 0, stderr);
+  };
+  await run("022");
   const made = statSync(join(here, "out.sh"));
   assert.equal(made.mode & 0o777, 0o755, `mode ${(made.mode & 0o777).toString(8)}`);
   assert.equal(Math.round(made.mtimeMs / 1000), 1700000000);
   assert.equal(statSync(join(here, "plain.txt")).mode & 0o777, 0o644);
   assert.equal(lstatSync(join(here, "out.sh")).isFile(), true);
+  // A private umask keeps them private: nothing widened past what it allows.
+  rmSync(join(here, "out.sh"));
+  rmSync(join(here, "plain.txt"));
+  rmSync(there, { recursive: true, force: true });
+  mkdirSync(there);
+  await run("077");
+  assert.equal(statSync(join(here, "out.sh")).mode & 0o777, 0o700);
+  assert.equal(statSync(join(here, "plain.txt")).mode & 0o777, 0o600);
+});
+
+test("R3: a stream that comes to follow a session mid-step is told the steps in flight first, never a bare end", { skip }, async () => {
+  const data = fresh("late-data");
+  const app = fresh("late-app");
+  const home = fresh("late-home");
+  const ws = fresh("late-ws");
+  const gate = join(fresh("late-gate"), "go");
+  const path = toolsPath({
+    // A fake Claude Code whose step stays open until the test lets it end (a file it waits on).
+    claude: `#!/bin/sh
+sid=""
+while [ $# -gt 0 ]; do
+  case "$1" in --session-id|--resume) sid="$2"; shift ;; esac
+  shift
+done
+while IFS= read -r line; do
+  case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
+  printf '%s\\n' '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"default","tools":[],"mcp_servers":[]}'
+  printf '%s\\n' '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}'
+  printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'
+  printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"working"}}}'
+  while [ ! -e "${gate}" ]; do sleep 0.05; done
+  printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
+  printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"done"}'
+done
+`,
+  });
+  writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "k" }, home: "homes/cc", env: {} }] }));
+  mkdirSync(join(data, "homes/cc"), { recursive: true });
+  inWorkspace(data);
+  const s = await launch(data, app, { HOME: home, PATH: path });
+  try {
+    await s.next("ready", (m) => m.ready === true);
+    const port = (await s.next("mcp", (m) => m.serving === "mcp")).port as number;
+    const opened = await ask(port, "/admin-api/sessions", { body: JSON.stringify({ runtime: "claude", profile: "cc", workspace: ws }) });
+    assert.equal(opened.status, 200, opened.body);
+    const { key, thread: { id: thread } } = JSON.parse(opened.body);
+    const early = eventStream(port, `/admin-api/events?live=${encodeURIComponent(key)}`);
+    await early.next("the early stream's start", (f) => f.id !== null);
+    assert.equal((await ask(port, `/admin-api/threads/${thread}/messages`, { body: JSON.stringify({ text: "hello" }) })).status, 200);
+    await early.next("the step begun", (f) => f.event === "live" && JSON.parse(f.data).event?.kind === "start");
+    // Come to follow it mid-step.
+    const late = eventStream(port, `/admin-api/events?live=${encodeURIComponent(key)}`);
+    try {
+      const now = await late.next("what it is doing now", (f) => f.event === "live");
+      const told = JSON.parse(now.data);
+      assert.equal(told.type, "steps", now.data);
+      assert.equal(told.key, key, now.data);
+      assert.equal(told.steps.length, 1, now.data);
+      assert.equal(told.steps[0].step, "text", now.data);
+      writeFileSync(gate, "");
+      const ended = await late.next("the step's end", (f) => f.event === "live" && JSON.parse(f.data).event?.kind === "end");
+      assert.equal(JSON.parse(ended.data).event.id, told.steps[0].id, "the end of the step it was told of");
+    } finally {
+      late.close();
+      early.close();
+    }
+  } finally {
+    writeFileSync(gate, "");
+    s.tell({ op: "stop" });
+    await s.ended;
+  }
+});
+
+test("R3: what goes to a sandbox carries the directory's links as links and an executable bit changed alone", { skip }, async () => {
+  const root = fresh("sbx-push");
+  const here = join(root, "here");
+  const there = join(root, "there");
+  mkdirSync(here);
+  mkdirSync(there);
+  writeFileSync(join(here, "a.txt"), "a\n");
+  writeFileSync(join(here, "run.sh"), "#!/bin/sh\necho ran\n");
+  chmodSync(join(here, "run.sh"), 0o644);
+  symlinkSync("a.txt", join(here, "ln"));
+  const run = async (script: string) => {
+    const spec = { ssh: ["/bin/sh", "-c"], program: "/bin/sh", args: ["-c", script], cwd: there, ports: [], root: { path: root }, dirs: [], sync: [{ path: here, to: there, dir: true }] };
+    const bridge = spawn(binary!, [bridgeScript, "host", JSON.stringify(spec)], { stdio: ["ignore", "pipe", "pipe"] });
+    children.push(bridge);
+    let out = "";
+    bridge.stdout!.on("data", (d) => (out += d));
+    bridge.stderr!.on("data", (d) => (out += d));
+    const status = await new Promise<number | null>((resolve) => bridge.on("exit", (code) => resolve(code)));
+    return { status, out };
+  };
+  const first = await run("readlink ln; test -x run.sh && echo exec || echo plain");
+  assert.equal(first.status, 0, first.out);
+  assert.match(first.out, /^a\.txt$/m, "the link went as a link");
+  assert.match(first.out, /^plain$/m, first.out);
+  assert.equal(lstatSync(join(there, "ln")).isSymbolicLink(), true);
+  // Its mode alone changed here (chmod keeps the time): that goes too.
+  chmodSync(join(here, "run.sh"), 0o755);
+  const second = await run("test -x run.sh && echo exec || echo plain");
+  assert.equal(second.status, 0, second.out);
+  assert.match(second.out, /^exec$/m, second.out);
 });
