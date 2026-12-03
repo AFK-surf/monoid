@@ -42,7 +42,7 @@ Pure-Pion application workspace connecting `pion/client-core` (`sync::ClientCore
 
 ## Pinned Baselines
 
-- `AFK-surf/invar`: `main` rev `86238cb2783e532eea264bda226e7f7d8d97f56e` (`signals`, `view`, `ui`, `figure`, `host`, `film`, ... — single repo-wide pin shared with `pion/ui/pion.toml`, zero package conflict with `effect-v0.1.0`).
+- `AFK-surf/invar`: `main` rev `9a2dcd6e75105e22efd533c0cd9d34763d3cfae2` (`signals`, `view`, `ui`, `figure`, `host`, `film`, ... — single repo-wide pin shared with `pion/ui/pion.toml`, zero package conflict with `effect-v0.1.0`).
 - `AFK-surf/pion-packages`: official release tags (`crypto-v0.4.1`, `markdown-v0.3.0`, `regex-v0.1.0`, and `v0.1.0` for `base64`, `effect`, `flate`, `url`, `time`, `http1`, `json5`).
 - `packages/app_state` stays aligned with `pion/client-core` (`sync::ClientCore` / `store::MdStore`) compile and test contracts across `60 / 120 / 24 / 7` FPS (`Tester::set_frame_period`).
 

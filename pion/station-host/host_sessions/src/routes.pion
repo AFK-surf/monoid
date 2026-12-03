@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_http"
 import "host_runtime"
+import "host_shim"
 import "host_upkeep"
 import "http"
 import "json"
@@ -104,7 +105,7 @@ fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done 
   if box.send(Request::Http(command, done)) { wake() } else { let _ = done.send(host_http::Reply::{ status: 503, body: "station is stopping" }) }
 }
 
-pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None) -> Unit {
+pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, data : String = "") -> Unit {
   routes.add("POST","/mcp",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
@@ -130,6 +131,12 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
         serve_local_events_fd(hw, box, query, last_id, fd, tok)
       })
     }))
+    if data != "" {
+      routes.add("POST","/admin-api/uploads",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let name = query_param(req.raw_path,"name").unwrap_or("file")
+        host_http::Handler::Upload(MAX_UPLOAD,fn(body : String) -> host_http::Reply { save_upload(data,name,body,host_shim::wall_ms()) })
+      }))
+    }
     routes.pattern("POST","/admin-api/sessions/:key/compact",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { call(box,Command::Compact(key)) })

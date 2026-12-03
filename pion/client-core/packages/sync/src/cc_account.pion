@@ -113,6 +113,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.ws_settings_read.clear()
   self.ways_let_go()
   self.station_host.clear()
+  self.transcripts.clear()
   self.agy_texts.clear()
   self.memory_docs.clear()
   self.projects_info.clear()

@@ -21,7 +21,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     }
     Ok(pair)
   })
-  match opened { Ok(pair) => { let (key,tid) = pair; reply(200,OpenedSession::{key:key,thread:ThreadId::{id:tid}}.to_json()) }; Err(e) => reply(500,e.message) }
+  match opened { Ok(pair) => { let (key,tid) = pair; told_session(owner,key); reply(200,OpenedSession::{key:key,thread:ThreadId::{id:tid}}.to_json()) }; Err(e) => reply(500,e.message) }
 }
 
 fn entries(db : sql_db::Db, thread : String) -> host_http::Reply {

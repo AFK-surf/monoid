@@ -231,6 +231,7 @@ function handle(msg) {
   if (method === "mcpServerStatus/list") {
     if (params.threadId === undefined) {
       const data = process.env.FAKE_MCP_CONFIGURED === "1" || process.env.FAKE_MCP_UNAVOIDABLE === "1" ? [{ name: "configured" }] : [];
+      if (process.env.FAKE_MCP_PLUGIN) data.push({ name: "example-tool", pluginId: "example@marketplace", runtimeStatus: null });
       if (process.env.FAKE_CODEX_APPS) data.push({ name: "codex_apps", runtimeStatus: process.env.FAKE_CODEX_APPS === "synthetic" ? null : "connected" });
       return reply({ data, nextCursor: null });
     }

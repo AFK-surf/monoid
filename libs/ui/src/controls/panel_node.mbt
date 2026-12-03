@@ -424,3 +424,101 @@ let panel_step_up : Double = r_menu - step_back_side / 2.0 - panel_pad - @ui.Spa
 fn panel_part_in(over : Double, under : Double) -> @ui.Style {
   @ui.style(w=Full, pl=room(panel_pad), pt=room(over), pr=room(panel_pad), pb=room(under))
 }
+
+///|
+/// A panel whose parts float on their own (`body` making them, `close` shutting it, `risen` whether it stands risen):
+/// beside what opened it as panel_nodes' is; on 小屏 a sheet with no glass of its own, no grabber and a softer scrim
+/// (floating_sheet_scrim), laid out where it rises from the first, each of its parts coming in as `risen` turns true and
+/// going as it turns false (at its closing's first frame, its presses let go then as a sheet's are). Beside what opened
+/// it, `risen` is always true.
+pub fn floating_sheet_nodes(
+  body : (@view.View, () -> Unit, () -> Bool) -> Unit,
+  from~ : Anchor,
+  w? : Double = panel_w,
+) -> Unit {
+  let held = fn(v : @view.View, close : () -> Unit) {
+    let risen = match v.lent(floating_sheet_lent) {
+      Some(f) => fn() { f.risen.get() }
+      None => fn() { true }
+    }
+    body(v, close, risen)
+  }
+  present(
+    Panel({
+      title: "",
+      description: "",
+      w,
+      fits: false,
+      wide: false,
+      live: None,
+      tall: 0.0,
+      grows: false,
+      dock_first: false,
+      focus: true,
+      ruled: false,
+      fade_out_together: false,
+      form: false,
+      popover: false,
+      stage: false,
+      stage_scroll: None,
+      stage_bg: None,
+      above: None,
+      heads_itself: false,
+      side: Bottom,
+      along: Start,
+      offset: panel_offset,
+      match_panel: 0,
+      scrolls_under: false,
+      solid_panel: false,
+      on_back: None,
+      nodes: {
+        body: held,
+        foot: None,
+        hugs: false,
+        hugs_centred: false,
+        hugs_wide: false,
+        steps: false,
+        sheet_heads: false,
+        bare: true,
+        heads: false,
+        top: 0.0,
+        most: None,
+        flush: false,
+        head_end: None,
+      },
+    }),
+    from,
+  )
+}
+
+///|
+/// A bare sheet (floating_sheet_nodes) as what it holds knows it: whether it stands risen, and the ways its parts come
+/// in and go out on (floating_sheet_moves), whose ends, as it closes, are its motions' too (presented_rest).
+priv struct FloatingSheet {
+  risen : @signals.Signal[Bool]
+  ways : Array[@motion.NodeWay]
+}
+
+///|
+// kept across runs: what each bare sheet lends, let go with it
+let floating_sheet_lent : @view.Lent[FloatingSheet] = @view.Lent::new()
+
+///|
+/// `way`, a part's of what a bare sheet holds in `v` (floating_sheet_nodes: its way in as the sheet rises, out as it
+/// closes): closed, the sheet is at rest once that is over too (presented_rest); risen, it is in use from its rise,
+/// what it holds pressed as it comes. Nothing beside what opened it, where no bare sheet holds `v`.
+pub fn floating_sheet_moves(v : @view.View, way : @motion.NodeWay) -> Unit {
+  match v.lent(floating_sheet_lent) {
+    Some(f) => f.ways.push(way)
+    None => ()
+  }
+}
+
+///|
+/// How long a bare sheet takes to go (its scrim, what it holds back to where it came from): nothing of it sinks.
+pub let floating_sheet_leave_ms : Double = 200.0
+
+///|
+/// How much darker a bare sheet's scrim is than a sheet's (sheet_scrim's 28% to 35%): no glass of its own parting what
+/// it holds from the page under it.
+let floating_sheet_scrim : Double = 1.25

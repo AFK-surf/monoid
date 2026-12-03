@@ -76,6 +76,8 @@ priv struct SettingsFixture {
   mut vault_off : Bool
   /// lin's vault on on another device of theirs, this one not set up yet (settings-vault-elsewhere): its row not keyed here
   mut vault_elsewhere : Bool
+  /// an untrusted personal vault from before a personal-lock replace awaits 24-word recovery (settings-vault-recover-replaced)
+  mut vault_recover_replaced : Bool
   /// secrets of lin's still in plain text from before security mode (settings-vault-plain), until encrypted
   mut plain_left : Int
   /// lin's own vault waiting to be keyed anew on Willow, a device holding its key taken out of the lock
@@ -285,6 +287,7 @@ let fx : SettingsFixture = {
   trouble: "",
   vault_off: false,
   vault_elsewhere: false,
+  vault_recover_replaced: false,
   plain_left: 0,
   vault_waits: false,
   vault_own: "",
@@ -781,6 +784,7 @@ fn fixture_reset() -> Unit {
   fx.trouble = ""
   fx.vault_off = false
   fx.vault_elsewhere = false
+  fx.vault_recover_replaced = false
   fx.plain_left = 0
   fx.vault_waits = false
   fx.vault_own = ""
@@ -1503,6 +1507,11 @@ pub fn fixture_page(mode : String) -> String {
       fx.vault_off = true
       fx.vault_elsewhere = true
     }
+    "settings-vault-recover-replaced" => {
+      fx.vault_own = "off"
+      fx.vault_off = true
+      fx.vault_recover_replaced = true
+    }
     "settings-vault-plain" => fx.plain_left = 2
     "settings-vault-waits" => fx.vault_waits = true
     // 密钥 with no safe mode: the vault its person's own (not turned on yet, turned on with secrets from before still in
@@ -1758,7 +1767,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" => "connect:ws1/st1#k1"
     "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma"
     | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
-    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits"
+    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits"
     | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog"
     | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo"
     | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced"
@@ -5455,6 +5464,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
             []
           }),
           ("canCreateWorkspace", Json::boolean(fx.vault_workspace == "create")),
+          ..(if fx.vault_recover_replaced { [("canRecoverReplaced", Json::boolean(true))] } else { [] }),
           ("plainLeft", Json::number(fx.plain_left.to_double())),
           (
             "vaults",

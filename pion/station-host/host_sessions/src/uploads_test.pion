@@ -1,0 +1,34 @@
+import "station_sys"
+import "station_jobs"
+
+fn times(s : String, n : Int) -> String {
+  let out = StringBuilder()
+  for _ in 0..<n { out.write_string(s) }
+  out.to_string()
+}
+
+test "upload and attachment names are cut at whole characters, never inside one" {
+  // (at most 120 bytes, at a character's start: with the stamp and a part's prefix, well within a file name's 255)
+  debug_assert(safe_upload_name("a" + times("文", 40) + ".txt") == "a" + times("文", 39), "125 bytes cut at 118")
+  debug_assert(safe_upload_name(times("文", 80) + ".txt") == times("文", 40), "244 bytes cut at 120")
+  debug_assert(safe_upload_name(times("文", 39) + ".txt") == times("文", 39) + ".tx", "121 bytes cut at 120")
+  debug_assert(safe_upload_name(times("文", 38) + ".txt") == times("文", 38) + ".txt", "118 bytes kept whole")
+  debug_assert(safe_upload_name("ab" + times("文", 40)) == "ab" + times("文", 39), "never inside a character")
+  debug_assert(safe_upload_name("a/..b.txt") == "b.txt", "its last part, no leading dots")
+  debug_assert(safe_upload_name("dir/") == "file", "no name left")
+  debug_assert(head_chars(times("文", 201), 200) == times("文", 200), "a shown name at 200 characters")
+  debug_assert(head_chars("ab", 200) == "ab", "a short name kept whole")
+}
+
+test "a chat's uploads are never the station's own uploads, where files wait and are swept" {
+  let data = scratch("uploads-staged")
+  debug_assert(station_sys::mkdir_p(data + "/uploads") && station_sys::mkdir_p(data + "/elsewhere/uploads"), "dirs")
+  debug_assert(station_sys::symlink(data, data + "/named"), "a link to the data directory")
+  debug_assert(uploads_of(data, data).is_none(), "a workspace at the data directory")
+  debug_assert(uploads_of(data, data + "/named").is_none(), "a workspace named through a link to it")
+  debug_assert(uploads_of(data, data + "/elsewhere").is_some(), "a workspace of its own")
+  // (one directory by its device and inode, however it is named)
+  debug_assert(same_dir(data + "/uploads", data + "/named/uploads"), "one directory under two names")
+  debug_assert(!same_dir(data + "/uploads", data + "/elsewhere/uploads"), "two directories")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

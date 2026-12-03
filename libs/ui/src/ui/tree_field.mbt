@@ -910,7 +910,7 @@ fn tree_field_held(id : @view.NodeId) -> Unit {
         tf.word_drag = true
         c.word_drag = tree_said_id(id)
         if pointing() is Finger {
-          tree_finger_read.val.set(Some((x, y)))
+          tree_finger_read.val.set(Some(caret_read(Some(st), 0, x, y)))
         }
       }
     None => ()
@@ -949,7 +949,7 @@ fn tree_field_handle_down(x : Double, y : Double, at : Double) -> Bool {
   c.handle_drag = c.focus
   c.handle_dy = dy
   if pointing() is Finger {
-    tree_finger_read.val.set(Some(handle_read(Some(st), x, y, dy)))
+    tree_finger_read.val.set(Some(caret_read(Some(st), which, x, y)))
   }
   if which != 1 {
     st.menu = false
@@ -998,7 +998,7 @@ fn tree_field_moved(id : @view.NodeId, x : Double, y : Double, at : Double) -> B
   } else if tf.handle != 0 {
     handle_move(g(), x, y, at)
     if pointing() is Finger {
-      tree_finger_read.val.set(Some(handle_read(Some(st), x, y, g().handle_dy)))
+      tree_finger_read.val.set(Some(caret_read(Some(st), tf.handle, x, y)))
     }
   } else if tf.word_drag {
     match st.local_point(x, y) {
@@ -1006,7 +1006,7 @@ fn tree_field_moved(id : @view.NodeId, x : Double, y : Double, at : Double) -> B
       None => ()
     }
     if pointing() is Finger {
-      tree_finger_read.val.set(Some((x, y)))
+      tree_finger_read.val.set(Some(caret_read(Some(st), 0, x, y)))
     }
     st.menu = false
   } else {

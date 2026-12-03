@@ -338,7 +338,7 @@ setTimeout(main, 120);
     server.say(spaceId, ada, "just chatting without mention");
     server.say(spaceAuthId, ada, "hello @AuthBot ping");
     await new Promise((r) => setTimeout(r, 250));
-    const dbCheck0 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const dbCheck0 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     const preRows = dbCheck0.prepare("SELECT key FROM sessions WHERE connect='grp'").all();
     dbCheck0.close();
     assert.equal(preRows.length, 0, "non-mention before session must not open a session");
@@ -351,7 +351,7 @@ setTimeout(main, 120);
     const mentionStamped = server.say(spaceId, ada, "Hey @Claude please review this", { files: [inboundFile.sha256, inboundFile2.sha256] });
 
     const sessInfo = await waitFor("grp session created from @Claude mention", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       const row = db
         .prepare("SELECT key, token, workspace, ws, scope FROM sessions WHERE connect='grp' AND key=? LIMIT 1")
         .get(`grp:${spaceId}:${spaceId}`) as { key: string; token: string; workspace: string; ws: string; scope: string } | undefined;
@@ -362,7 +362,7 @@ setTimeout(main, 120);
     assert.equal(sessInfo.scope, "thread", "normal thread session must persist scope='thread' (P2-1)");
 
     // Verify P1-1 (`surface = 'group:grp'`) and P1-4 (`deferred_files` populated with distinct upload_name).
-    const dbCheck1 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const dbCheck1 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     const threadRow = dbCheck1
       .prepare("SELECT id, surface FROM threads WHERE channel=? AND thread_ts=? LIMIT 1")
       .get(spaceId, spaceId) as { id: number; surface: string } | undefined;
@@ -388,7 +388,7 @@ setTimeout(main, 120);
     // Follow-up in same thread without @mention routes to the same session.
     server.say(spaceId, ada, "follow-up detail without mention");
     await waitFor("follow-up message recorded in same thread", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       const rows = db
         .prepare("SELECT text FROM entries e JOIN threads t ON t.id=e.thread WHERE t.channel=? AND t.thread_ts=? ORDER BY e.n ASC")
         .all(spaceId, spaceId) as { text: string }[];
@@ -418,7 +418,7 @@ setTimeout(main, 120);
     await waitFor("edited text on ImServer", () =>
       server.messages(spaceId).find((m) => m.id === postedMsg.id && m.text === "Edited reply from Pion"),
     );
-    const dbEdit = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const dbEdit = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     const editRows = dbEdit
       .prepare("SELECT kind, text, target FROM entries WHERE thread=? AND kind='edit'")
       .all(threadRow!.id) as { kind: string; text: string; target: number }[];
@@ -438,7 +438,7 @@ setTimeout(main, 120);
     const resolved = server.resolve(spaceId, ada, askMsg.id, "Ship");
     assert.ok(typeof resolved.aseq === "number", "decision.resolve accepted");
     await waitFor("decision choice delivered to session", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       const rows = db
         .prepare("SELECT text FROM entries e JOIN threads t ON t.id=e.thread WHERE t.channel=? AND t.thread_ts=?")
         .all(spaceId, spaceId) as { text: string }[];
@@ -458,7 +458,7 @@ setTimeout(main, 120);
     const spSingleA = server.group("SingleA", ada, [ada, singleMemberId]);
     server.say(spSingleA, ada, "first non-mention in SingleA");
     await waitFor("grp-single binds first session on SingleA", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       const b = db.prepare("SELECT session_key FROM bindings WHERE connect='grp-single'").get() as { session_key: string } | undefined;
       db.close();
       return Boolean(b?.session_key);
@@ -467,7 +467,7 @@ setTimeout(main, 120);
     await new Promise((r) => setTimeout(r, 150));
     server.say(spSingleB, ada, "first non-mention in SingleB");
     await waitFor("grp-single binds one session across both spaces", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       const b = db.prepare("SELECT session_key FROM bindings WHERE connect='grp-single'").get() as { session_key: string } | undefined;
       if (!b) { db.close(); return false; }
       const ts = db
@@ -479,12 +479,15 @@ setTimeout(main, 120);
     });
 
     // Verify P1-2: manually hidden thread records non-mention history and restores visibility on @mention.
-    const dbHide = new DatabaseSync(join(data, "stillfail.db"));
-    dbHide.prepare("UPDATE threads SET hidden_at=1, hidden_by='manual' WHERE id=?").run(threadRow!.id);
-    dbHide.close();
+    const dbHide = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
+    try {
+      dbHide.prepare("UPDATE threads SET hidden_at=1, hidden_by='manual' WHERE id=?").run(threadRow!.id);
+    } finally {
+      dbHide.close();
+    }
     server.say(spaceId, ada, "chatter while hidden");
     await waitFor("hidden thread still records non-mention message", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       const r = db.prepare("SELECT text FROM entries WHERE thread=? AND text='chatter while hidden'").get(threadRow!.id);
       const h = db.prepare("SELECT hidden_at FROM threads WHERE id=?").get(threadRow!.id) as { hidden_at: number | null };
       db.close();
@@ -492,7 +495,7 @@ setTimeout(main, 120);
     });
     server.say(spaceId, ada, "Hey @Claude please wake up");
     await waitFor("mention restores manually hidden thread", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       const h = db.prepare("SELECT hidden_at FROM threads WHERE id=?").get(threadRow!.id) as { hidden_at: number | null };
       db.close();
       return h.hidden_at === null;
@@ -570,7 +573,7 @@ setTimeout(main, 120);
     assert.ok(existsSync(fetchedPath1) && existsSync(fetchedPath2), "both distinct ID-prefixed files exist in uploads/");
     assert.equal(readFileSync(fetchedPath1, "utf8"), "hello-from-group-file-1");
     assert.equal(readFileSync(fetchedPath2, "utf8"), "hello-from-group-file-2");
-    const dbResolved = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const dbResolved = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     const resolvedCount = dbResolved
       .prepare("SELECT COUNT(*) AS c FROM deferred_files WHERE thread=? AND resolved_at IS NOT NULL")
       .get(threadRow!.id) as { c: number };
@@ -592,7 +595,7 @@ setTimeout(main, 120);
     // P1-3: text-only edit after attachment resolution MUST preserve both resolved attachments in `merged` view.
     server.edit(spaceId, ada, mentionStamped.id, "Hey @Claude edited caption");
     await waitFor("edited caption preserves resolved attachments in merged view", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       const row = db
         .prepare("SELECT text, attachments FROM merged WHERE thread=? AND text='Hey @Claude edited caption' LIMIT 1")
         .get(threadRow!.id) as { text: string; attachments: string | null } | undefined;
@@ -633,7 +636,7 @@ setTimeout(main, 120);
     });
     server.say(spSingleWs2, ada, "hello after workspace switch");
     await waitFor("grp-single created new bound session in ws_second and recorded message", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       const b = db
         .prepare("SELECT b.session_key, s.ws FROM bindings b JOIN sessions s ON s.key=b.session_key WHERE b.connect='grp-single'")
         .get() as { session_key: string; ws: string } | undefined;
@@ -664,7 +667,7 @@ setTimeout(main, 120);
     const branchTopic = server.topic(spaceId, ada, "Branch review", parentMsg.id);
     server.say(spaceId, ada, "Hey @Claude inspect branch", { topic: branchTopic });
     const branchSess = await waitFor("branched topic session created with parent text & 2 deferred files", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       const srow = db
         .prepare("SELECT key, token, workspace FROM sessions WHERE connect='grp' AND key=? LIMIT 1")
         .get(`grp:${spaceId}:${branchTopic}`) as { key: string; token: string; workspace: string } | undefined;
@@ -705,7 +708,7 @@ setTimeout(main, 120);
     });
     server.say(spaceId, ada, "Hey @Claude now in ws_second");
     await waitFor("normal thread connect grp opened new isolated session in ws_second", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       const s2 = db
         .prepare("SELECT key, ws FROM sessions WHERE connect='grp' AND ws='ws_second' LIMIT 1")
         .get() as { key: string; ws: string } | undefined;
@@ -740,7 +743,7 @@ setTimeout(main, 120);
     const preMsg = server.say(spacePre, ada, "Initial agenda before bot", { files: [agendaRef.sha256] });
     server.say(spacePre, ada, "@Claude please open this space");
     const preSession = await waitFor("pre-session space opened on mention", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       const row = db
         .prepare("SELECT s.key, s.token, s.workspace, t.id AS tid FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.channel=? AND t.surface='group:grp' LIMIT 1")
         .get(spacePre) as { key: string; token: string; workspace: string; tid: number } | undefined;
@@ -749,7 +752,7 @@ setTimeout(main, 120);
     });
     server.say(spacePre, ada, "Look at this earlier note", { replyTo: preMsg.id });
     const preReplyEntry = await waitFor("same-topic reply includes pre-session parent text & deferred file", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       const e = db
         .prepare("SELECT text FROM entries WHERE thread=? AND text LIKE '%Look at this earlier note%' LIMIT 1")
         .get(preSession.tid) as { text: string } | undefined;
@@ -770,12 +773,12 @@ setTimeout(main, 120);
     // P2 (R6): quoting the same pre-session parent a second time must NOT insert a duplicate deferred_files row.
     server.say(spacePre, ada, "Quoting that same note again", { replyTo: preMsg.id });
     await waitFor("second quote landed in entries", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       const e2 = db.prepare("SELECT 1 FROM entries WHERE thread=? AND text LIKE '%Quoting that same note again%' LIMIT 1").get(preSession.tid);
       db.close();
       return Boolean(e2);
     });
-    const dfCountDb = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const dfCountDb = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     const dfCountRow = dfCountDb
       .prepare("SELECT COUNT(*) AS c FROM deferred_files WHERE thread=? AND file_id=?")
       .get(preSession.tid, agendaRef.sha256) as { c: number };
@@ -788,7 +791,7 @@ setTimeout(main, 120);
     const sharedRef = server.upload(spacePre, ada, "shared.txt", "text/plain", sharedBuf);
     server.say(spacePre, ada, "Explicit attach two", { files: [sharedRef.sha256] });
     await waitFor("both explicit messages registered in deferred_files", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       const r = db
         .prepare("SELECT COUNT(*) AS c FROM deferred_files WHERE thread=? AND file_id=?")
         .get(preSession.tid, sharedRef.sha256) as { c: number };
@@ -800,7 +803,7 @@ setTimeout(main, 120);
       fetch: [sharedRef.sha256],
     });
     assert.equal(sharedFetchRes.result?.isError, undefined, `shared file fetch ok: ${JSON.stringify(sharedFetchRes)}`);
-    const sharedMergedDb = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const sharedMergedDb = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     const sharedEditRows = sharedMergedDb
       .prepare("SELECT target, attachments FROM entries WHERE thread=? AND kind='edit' AND attachments LIKE '%shared.txt%'")
       .all(preSession.tid) as Array<{ target: number; attachments: string }>;
@@ -973,12 +976,16 @@ setTimeout(main, 120);
       const r5Ws = join(r5Data, "sessions", "grp-r5", "s_r5", "workspace");
       mkdirSync(r5Ws, { recursive: true });
       const r5Token = randomBytes(16).toString("hex");
-      const r5Db = new DatabaseSync(join(r5Data, "stillfail.db"));
-      const nowMs = Date.now();
-      r5Db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES('s_r5','grp-r5','thread','sp_r5','ada','claude','cc',NULL,NULL,?,?,?,?,'ws_home')").run(r5Ws, r5Token, nowMs, nowMs);
-      const tRow = r5Db.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('group:grp-r5','sp_r5','sp_r5','sp_r5','ada',?,'s_r5') RETURNING id").get(nowMs) as { id: number };
-      r5Db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,'s_r5','grp-r5',?)").run(tRow.id, nowMs);
-      r5Db.close();
+      const r5Db = new DatabaseSync(join(r5Data, "stillfail.db"), { timeout: 5000 });
+      let tRow!: { id: number };
+      try {
+        const nowMs = Date.now();
+        r5Db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES('s_r5','grp-r5','thread','sp_r5','ada','claude','cc',NULL,NULL,?,?,?,?,'ws_home')").run(r5Ws, r5Token, nowMs, nowMs);
+        tRow = r5Db.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('group:grp-r5','sp_r5','sp_r5','sp_r5','ada',?,'s_r5') RETURNING id").get(nowMs) as { id: number };
+        r5Db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,'s_r5','grp-r5',?)").run(tRow.id, nowMs);
+      } finally {
+        r5Db.close();
+      }
 
       // (a) Cut connection -> reconnect's first POST /sync returns 503 -> worker must NOT hang, must auto-reconnect to sync #3 (200) -> connected!
       r5ActiveConn.close(0, "cut-for-503");
@@ -1035,7 +1042,7 @@ setTimeout(main, 120);
       });
       assert.equal(longTimeoutRes.result?.isError, true, "delayed multi-part post must time out for caller");
       await waitFor("late-accepted part 0 persisted in SQLite with author=s_r5", () => {
-        const db = new DatabaseSync(join(r5Data, "stillfail.db"), { readOnly: true });
+        const db = new DatabaseSync(join(r5Data, "stillfail.db"), { readOnly: true, timeout: 5000 });
         const row = db
           .prepare("SELECT author, agent_identity, length(text) AS len FROM entries WHERE thread=? AND author='s_r5' AND length(text)=10000 LIMIT 1")
           .get(tRow.id) as { author: string; agent_identity: string | null; len: number } | undefined;
@@ -1052,7 +1059,7 @@ setTimeout(main, 120);
       });
       assert.equal(lateCardRes.result?.isError, true, "delayed decision.ask accept must time out for caller");
       const lateCardRow = await waitFor("late-accepted decision.ask persisted with card + author + agent_identity", () => {
-        const db = new DatabaseSync(join(r5Data, "stillfail.db"), { readOnly: true });
+        const db = new DatabaseSync(join(r5Data, "stillfail.db"), { readOnly: true, timeout: 5000 });
         const row = db
           .prepare("SELECT author, agent_identity, card FROM entries WHERE thread=? AND text='Late accepted card?' LIMIT 1")
           .get(tRow.id) as { author: string; agent_identity: string | null; card: string | null } | undefined;
