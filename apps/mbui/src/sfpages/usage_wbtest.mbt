@@ -1057,6 +1057,10 @@ test "usage: non-phone window warms usageWorkload before scroll while phone keep
   t_med.click(Radio, label="模型")
   t_med.run_for(@ui.move_most_ms)
   assert_eq(medium_asks.val, asks_before, msg="switching breakdown to 模型 must not issue a new usageWorkload fetch")
+  assert_true(
+    t_med.semantics().iter().any(fn(s) { s.label.contains("只看 Willow") }),
+    msg="switching breakdown to 模型 must reveal workload station rows immediately",
+  )
   let phone_asks = Ref(0)
   let t_phone = setting_tester(Usage, 390.0, platform=2, h=844.0, over=fn(base) {
     {
