@@ -1011,6 +1011,13 @@ export class Store {
     return (this.#topics.get(topicKey(topic))?.subscribers.length ?? 0) > 0;
   }
 
+  /// Whether a UI subscribes to the topic or a view shown watches it: not a value only read as one kept is made
+  /// (`inUse` counts those too, till they are let go of).
+  watched(topic: Topic): boolean {
+    const entry = this.#topics.get(topicKey(topic));
+    return entry !== undefined && (entry.subscribers.length > 0 || entry.watchers.length > 0);
+  }
+
   /// Whether anything shows the topic now: a UI subscribes to it, or a view built from it is watched (a page open).
   inUse(topic: Topic): boolean {
     const entry = this.#topics.get(topicKey(topic));

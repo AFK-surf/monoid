@@ -393,7 +393,9 @@ export type PersonalEnv = {
   /// device keeps what it said); `bodyOf`, the body of a statement kept here, and its workspace; `wsNames`, the names of
   /// a workspace's stations, what a statement pending waits for.
   stations?: {
-    read: (sub: string, at?: string) => Effect.Effect<Entry[][] | null>;
+    /// (`join`: an answer to a read already out of a station does: a read as the stations are first reached, of no
+    /// change that it has to hear)
+    read: (sub: string, at?: string, join?: boolean) => Effect.Effect<Entry[][] | null>;
     bring: (sub: string, chain: Entry[], within?: Asked, bodies?: Stated) => Effect.Effect<number | null | { later: Effect.Effect<number | null, CoreError> }, CoreError>;
     /// Bring a freshly signed batch chain (`seq=0..N`) to the person's stations, returning the station IDs that
     /// accepted it (for targeting subsequent vault creation) and any 409 conflict refusal.
@@ -658,7 +660,9 @@ export class PersonalLock {
   /// callers begin one where they find none.
   /// What it heard of them all, where it read them all (`heardNone`'s `read`): null for a read of one station, or one
   /// past `within`.
-  refresh(sub: string, at?: string, within?: Asked): Effect.Effect<LockRead | null, CoreError> {
+  /// `join`: a read as the stations are first reached (an account known, a link opened), which an answer to a read
+  /// already out does; never a read of what changed (a `person` event) or one a call decides on.
+  refresh(sub: string, at?: string, within?: Asked, join = false): Effect.Effect<LockRead | null, CoreError> {
     const env = this.#env;
     return Effect.gen({ self: this }, function* () {
       if (!this.#loaded.has(sub)) {
@@ -848,7 +852,7 @@ export class PersonalLock {
       const n = this.#nextHeard(sub);
       let made: LockRead | null = null;
       const kept = stations === undefined ? false : yield* step(Effect.gen({ self: this }, function* () {
-        const chains = yield* stations.read(sub, at);
+        const chains = yield* stations.read(sub, at, join);
         if (chains !== null) {
           this.#freshAnswered.set(sub, stations.freshAnswered?.(sub) ?? stations.answered?.(sub) ?? false);
           this.#recordCandidates(sub, chains, at === undefined);

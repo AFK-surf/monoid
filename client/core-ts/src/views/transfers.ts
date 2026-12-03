@@ -2,7 +2,7 @@
 // transfers a person asked, on every station of a workspace, and what they do about them. Each runs on the station the
 // files go to (station/src/drive/transfers.ts), whatever becomes of this device: the core only asks for it, and shows it
 // as its station says it. Held in each station's link's memory (kept, station/memory.ts: there as the app opens again),
-// as the stations say them: read when a station's stream opens (GET
+// as the stations say them: read as the list is shown, and when a station's stream opens while it is (GET
 // /drive/transfers; a station from before answers 404, and has none), told as they change (`drive-transfers`).
 //
 // Topic:
@@ -171,16 +171,21 @@ export function transfersView(inner: Inner, ws: string): J {
   return { supported: held.some(([, h]) => h?.supported === true), loaded: held.some(([, h]) => h !== undefined && h.supported !== null), transfers };
 }
 
+/// A station's transfers read, under one key whoever asks (the list shown, a stream opening while it is): one at a time.
+function readSoon(inner: Inner, address: string, priority: number): void {
+  inner.scheduler.enqueue(address, `${address} driveTransfers`, priority, read(inner, address));
+}
+
 function owner(inner: Inner): Owner {
+  // (shown again, too: what changed while it was not is not known)
+  const shown = (topic: Topic) => {
+    const ws = topic.workspace as string;
+    for (const s of stationsOf(inner, ws)) readSoon(inner, `${ws}/${s.id}`, Priority.shown);
+  };
   return {
     owns: (topic: Topic) => topic.topic === "driveTransfers",
-    start: (topic: Topic) => {
-      const ws = topic.workspace as string;
-      for (const s of stationsOf(inner, ws)) {
-        const address = `${ws}/${s.id}`;
-        inner.scheduler.enqueue(address, `${address} driveTransfers`, Priority.shown, read(inner, address));
-      }
-    },
+    start: shown,
+    resume: shown,
     compute: (topic: Topic) => ({ ok: transfersView(inner, typeof topic.workspace === "string" ? topic.workspace : "") }),
   };
 }
@@ -227,7 +232,9 @@ function run(inner: Inner, c: Of): Effect.Effect<unknown, CoreError> {
 export function install(inner: Inner): void {
   handlers.driveTransfer = (core, call) => run(core, call as Of);
   inner.stations.also.push({
-    read: (address) => read(inner, address),
+    // (as its stream opens only while its workspace's list is shown, which reads every station of it as it starts: the
+    // stream tells each change meanwhile)
+    read: (address) => Effect.sync(() => inner.store.inUse({ topic: "driveTransfers", workspace: ofAddress(address) }) && readSoon(inner, address, Priority.background)),
     event: (address, name, data) => {
       if (name === "drive-transfers" && isObject(get(data, "transfer"))) put(inner, address, get(data, "transfer"), true);
     },

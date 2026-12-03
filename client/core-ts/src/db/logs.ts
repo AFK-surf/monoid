@@ -266,12 +266,6 @@ export class LogsStore {
     });
   }
 
-  /// When a log was last opened here (`opened`), null when it never was.
-  lastOpened(kind: LogTable, station: string, id: string): number | null {
-    const v = this.#env.sql.all("SELECT opened FROM log_use WHERE kind = ? AND station = ? AND id = ?", [kind, station, id])[0]?.[0];
-    return typeof v === "number" ? v : null;
-  }
-
   /// The agents' transcripts held, least recently used first: by when their history was last opened here or their agent
   /// last active, whichever is later. (A chat's messages are never let go: they are the chat, and small.)
   transcriptsByUse(limit: number): { station: string; id: string }[] {
@@ -304,7 +298,8 @@ export class LogsStore {
   evict(station: string, session: string): void {
     this.#evicted.add(K("transcript", station, session));
     this.#env.write(() => {
-      this.#logCache.clear();
+      // (its items alone: every chat's messages read lately stay)
+      this.#logCache.deletePrefix(`${K("transcript", station, session)}\u0001`);
       if (this.#env.sql.run("DELETE FROM transcript WHERE station = ? AND session = ?", [station, session]) > 0) this.tellLog("transcript", station, session);
       this.#env.sql.run("INSERT INTO log_use (kind, station, id, evicted) VALUES ('transcript', ?, ?, 1) ON CONFLICT (kind, station, id) DO UPDATE SET evicted = 1", [station, session]);
     });

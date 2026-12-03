@@ -4,6 +4,10 @@
 // here and their station has not confirmed yet (local.ts) is laid over what the stations hold.
 import { Effect } from "effect";
 import { work } from "../work.ts";
+import { AGY_FILE_INPUT_NAME, findAgyFileInputAttachment } from "../agy-file-input.ts";
+import { chatKeptId, sentKeptId } from "../drive-kept.ts";
+import { asCoreError } from "../error.ts";
+import { wholeFile } from "../station/whole-file.ts";
 import type { Inner } from "../core.ts";
 import { inWords, type Data } from "../data.ts";
 import type { ChatFound, Derive, HeadRow } from "../db/account.ts";
@@ -32,7 +36,7 @@ import { Moments } from "../clock.ts";
 import { chatOfLink, chatsLinked, personWords } from "../refLinks.ts";
 import { timed } from "../spent.ts";
 import type { Value, Watch } from "../store.ts";
-import { arr as arrU, deepFreeze, equal, get as getU, isObject, shaped, shapedAs, sharedValue } from "../util.ts";
+import { arr as arrU, deepFreeze, equal, fromUtf8, get as getU, isObject, shaped, shapedAs, sharedValue } from "../util.ts";
 import { keptOs, osIcon } from "../station-os.ts";
 import { ofAddress } from "../workspace.ts";
 import { presentHistory } from "../history.ts";
@@ -50,6 +54,7 @@ import { Local, PENDING_PREFIX } from "./local.ts";
 import { askAnswers } from "./vault.ts";
 import { passwordCardAnswer } from "./passwords.ts";
 import * as logins from "../station/machine-logins.ts";
+import { Priority } from "../sync/scheduler.ts";
 import { StationAddr } from "../station/addr.ts";
 import type { LinkDiag } from "../station/link.ts";
 import { relayHost, type PeerDiag } from "../mesh.ts";
@@ -1163,6 +1168,17 @@ export type ViewsEnv = {
   idle?: (topic: Topic) => void;
   /// How much of a chat is on the device (station/topics.ts `held`); none where not given.
   held?: (station: string, thread: number) => { held: number; of: number; whole: boolean };
+  /// A chat's file's bytes as this device keeps them (sent from here, or read before), else read whole of its station
+  /// (`key`: the session it is of; null where none is known); null where neither has it. The words of a message sent as
+  /// a file (agy-file-input.ts).
+  agyRead?: (station: string, key: string | null, name: string) => Effect.Effect<Uint8Array | null, CoreError>;
+  /// An agent's history page shown: its transcript to be brought whole (station/topics.ts `historyShown`).
+  historyShown?: (station: string, key: string) => void;
+  /// A page let go of its agents' histories (`idle`): its station's stream follows their live events no more.
+  historiesLetGo?: (station: string) => void;
+  /// A page shown again watches an agent's history again (`resume`): brought up to date and followed, as a `live` topic
+  /// shown again is (station/topics.ts `resume`), though a value kept read of it kept it from going idle.
+  historyBack?: (topic: Topic) => void;
   /// A login of a station's as its station last told it (station/machine-logins.ts): the program it is to (gh, gcloud)
   /// and, under way, when it runs out of time; null where it has not been told. What 待处理 says of a login's card.
   loginOf?: (station: string, id: string) => { name: string; ends: number | null } | null;
@@ -1176,6 +1192,8 @@ export type ViewsEnv = {
   ways?: (workspace: string) => WaysView | undefined;
   /// The signed-in person's own Git commit identity for `workspace` (views/git-identity.ts).
   gitIdentityOf?: (workspace: string) => { gitName: string; gitEmail: string; outdated: string[]; error: string; seq: number };
+  /// Workspace-wide shared settings for `workspace` (views/workspace-settings.ts).
+  workspaceSettingsOf?: (workspace: string) => { agyFileInput: boolean; seq: number };
   /// Whether a station's topic with no value yet waits on the station for what it shows (station/topics.ts `waits`);
   /// none does where not given.
   waits?: (topic: Topic) => boolean;
@@ -1217,6 +1235,7 @@ export function envOf(core: Inner): ViewsEnv {
     data: core.data,
     progressOf: (workspace) => core.progress.shown(workspace),
     gitIdentityOf: (workspace) => core.gitIdentity.shown(workspace),
+    workspaceSettingsOf: (workspace) => core.workspaceSettings.shown(workspace),
     waits: (topic) => core.stationTopics.waits(topic),
     lastSeen: (station) => core.stations.lastSeen(station),
     linkDiag: (station) => core.stations.link(station)?.diag ?? null,
@@ -1229,12 +1248,31 @@ export function envOf(core: Inner): ViewsEnv {
     },
     cloudDown: () => core.status.cloudDown(),
     held: (station, thread) => core.stationTopics.held(station, thread),
+    historyShown: (station, key) => core.stationTopics.historyShown(station, key),
+    historiesLetGo: (station) => core.stations.openEvents(station, false),
+    historyBack: (topic) => core.stationTopics.resume(topic),
     loginOf: (station, id) => {
+      // (made again as the station's logins change; a list its stream's opening left unread, nothing showing it, is
+      // read now: sync.ts `owedShown`)
+      core.stations.seen.read(station, "logins");
       const l = logins.held(core.stations.link(station)).logins.find((x) => x.id === id);
+      if (!l) core.runner.fork(Effect.andThen(Effect.yieldNow, Effect.sync(() => core.stations.owedShown(station, "machineLogins", Priority.background))));
       if (!l || typeof l.name !== "string" || l.name === "") return null;
       const active = l.endedAt === undefined || l.endedAt === null;
       return { name: l.name, ends: active && typeof l.expiresAt === "number" && l.expiresAt > 0 ? l.expiresAt : null };
     },
+    agyRead: (station, key, name) => Effect.gen(function* () {
+      const sent = yield* core.driveKept.held(sentKeptId(station, name));
+      if (sent !== null) return sent.bytes;
+      if (key === null) return null;
+      const id = chatKeptId(station, key, name);
+      const kept = yield* core.driveKept.held(id);
+      if (kept !== null) return kept.bytes;
+      const addr = yield* Effect.try({ try: () => StationAddr.parse(station), catch: asCoreError });
+      const got = yield* wholeFile(core, addr, key, name, false, () => {}, null);
+      yield* Effect.ignore(core.driveKept.keep(id, "chat", 0, got.bytes.length, String(get(got.value, "type") ?? ""), 0, got.bytes));
+      return got.bytes;
+    }),
     emailOf: (workspace) => {
       const sub = owner(workspace);
       return sub === null ? null : (core.accounts.list().find((a) => a.sub === sub)?.email ?? null);
@@ -1357,6 +1395,8 @@ export class Views implements Owner {
   readonly #wholeGiven = new WeakMap<object, { whole: J; out: J }>();
   /// A chat's messages as shown (`#shown`), by the message each was made of, and what else it was made with.
   readonly #shownMade = new WeakMap<object, { by: unknown; waiting: boolean; out: J }>();
+  /// A message sent as a file (agy-file-input.ts) with its words in place of that file, by the message, while they are.
+  readonly #agyMade = new WeakMap<object, { text: string; out: J }>();
   /// Each list's rows as its stations' records made them last time, by the list (`#chats`).
   readonly #chatsKept = new Map<string, Map<string, { listed: J[]; made: (J | null)[]; sig: string; failedKey: string }>>();
   /// Each list's rows and days as #chatsMade makes them, by the list and its window: a computed that reads no link.
@@ -1475,9 +1515,17 @@ export class Views implements Owner {
     // before: a chat asked by its session, or one whose thread the device has not got yet, learns its thread and its
     // agents after it started, and has no value to go out till they are watched.
     const opening = view.topic === "chat";
+    this.#idle.delete(topicKey(view));
     this.#views.set(topicKey(view), { topic: view, watches: new Map(), opening });
     this.#sync(view);
+    this.#historyShown(view);
     this.#core.store.invalidate(view);
+  }
+
+  /// An agent's history page shown: its transcript brought whole, though its `live` topic was watched already (by its
+  /// card, by a chat) and is not started again for it.
+  #historyShown(view: Topic): void {
+    if (view.topic === "history" && typeof view.station === "string" && typeof view.key === "string") this.#core.historyShown?.(view.station, view.key);
   }
 
   /// A view's first value went out: what it keeps watched from now on (`start`).
@@ -1493,6 +1541,15 @@ export class Views implements Owner {
   resume(view: Topic): void {
     // (one let go before its messages were looked for: looked for now, its value kept sent without them meanwhile)
     if (this.#saidSkipped.delete(topicKey(view))) this.#core.store.invalidate(view);
+    // (its agents' histories, let go of as it was: `idle`)
+    if (this.#idle.delete(topicKey(view)) && this.#views.has(topicKey(view))) {
+      untracked(() => this.#sync(view));
+      for (const key of this.#views.get(topicKey(view))?.watches.keys() ?? []) {
+        const topic = JSON.parse(key) as Topic;
+        if (topic.topic === "live") this.#core.historyBack?.(topic);
+      }
+    }
+    this.#historyShown(view);
     if (view.topic !== "search" && view.topic !== "archive" && view.topic !== "chatSubchats") return;
     const live = this.#views.get(topicKey(view));
     for (const key of live?.watches.keys() ?? []) {
@@ -1502,6 +1559,19 @@ export class Views implements Owner {
   }
 
   idle(view: Topic): void {
+    // Its agents' histories (`live`) let go of at once, not as the page is (EVICT_AFTER_MS): no transcript is kept
+    // current for a page not shown (station/sync.ts `#transcriptSpared`); shown again, they are read up to date (`resume`).
+    this.#idle.add(topicKey(view));
+    const shown = this.#views.get(topicKey(view));
+    const stations = new Set<string>();
+    for (const [key, w] of [...(shown?.watches ?? [])]) {
+      const topic = JSON.parse(key) as Topic;
+      if (topic.topic !== "live") continue;
+      shown!.watches.delete(key);
+      w.drop();
+      stations.add(String(topic.station));
+    }
+    for (const station of stations) this.#core.historiesLetGo?.(station);
     if (view.topic !== "search" && view.topic !== "archive" && view.topic !== "chatSubchats") return;
     const live = this.#views.get(topicKey(view));
     for (const key of live?.watches.keys() ?? []) {
@@ -1524,6 +1594,7 @@ export class Views implements Owner {
   stop(view: Topic): void {
     const key = topicKey(view);
     this.#saidSkipped.delete(key);
+    this.#idle.delete(key);
     const live = this.#views.get(key);
     this.#views.delete(key);
     // (nothing holds the list any more: told again as it is asked again)
@@ -1648,11 +1719,16 @@ export class Views implements Owner {
     this.#seen.touch(`notice ${station}`);
   }
 
+  /// The views kept while nothing shows them (`idle`, till `resume` or they are let go of).
+  readonly #idle = new Set<string>();
+
   /// Watches what the view needs now and lets go of the rest.
   #sync(view: Topic): void {
     const live = this.#views.get(topicKey(view));
     if (!live) return;
-    const wanted = new Map(this.#sources(view, live.opening).map((t) => [topicKey(t), t] as [string, Topic]));
+    // (a page not shown keeps no agent's history current: `idle`)
+    const idle = this.#idle.has(topicKey(view));
+    const wanted = new Map(this.#sources(view, live.opening).filter((t) => !idle || t.topic !== "live").map((t) => [topicKey(t), t] as [string, Topic]));
     for (const [key, w] of [...live.watches]) {
       if (!wanted.has(key)) {
         live.watches.delete(key);
@@ -1910,7 +1986,12 @@ export class Views implements Owner {
           const t0 = get(this.ok({ topic: "thread", station, thread }), "thread");
           return isObject(t0) ? t0 : null;
         };
-        for (const key of members(this.threadOf(station, thread) ?? kept())) topics.push({ topic: "session", station, key });
+        // (and the history of each agent that was in Slack, Feishu, Comma or a group: what it said and heard there shows
+        // among the chat's messages, read from it, `#sentElsewhere`; another's history is read only as it is opened)
+        for (const key of members(this.threadOf(station, thread) ?? kept())) {
+          topics.push({ topic: "session", station, key });
+          if (this.#heardElsewhere(station, key)) topics.push({ topic: "live", station, key });
+        }
         topics.push(
           { topic: "threads", station },
           { topic: "sessions", station },
@@ -2571,7 +2652,14 @@ export class Views implements Owner {
         const ways = this.#core.ways?.(ws);
         if (ways === undefined) return undefined;
         const gitIdentity = this.#core.gitIdentityOf?.(ws);
-        return { ok: gitIdentity ? { ...ways, gitIdentity } : ways };
+        const settings = this.#core.workspaceSettingsOf?.(ws);
+        return {
+          ok: {
+            ...ways,
+            ...(gitIdentity ? { gitIdentity } : {}),
+            ...(settings ? { agyFileInput: settings.agyFileInput } : {}),
+          },
+        };
       }
       case "adminList":
       case "adminItem":
@@ -3948,7 +4036,9 @@ export class Views implements Owner {
 
   /// Each chat a chat's agent opened, as #opened lists it. `archivedRecords` false: an archived one is titled and threaded
   /// of its columns, its record not read (Data.chatNamedMany): what is shown of it is its title and that it is archived.
-  #openedEntries(station: string, raw: J, opts?: { archivedRecords?: boolean }): { item: J; at: string; row: J | undefined; thread: number | null; idx: number }[] {
+  /// `places` false: no station's name nor mark (#chatSubchats': the workspace's record read for them alone weighed more
+  /// than a search's few hits; the app takes them of the chat's own `opened`).
+  #openedEntries(station: string, raw: J, opts?: { archivedRecords?: boolean; places?: boolean }): { item: J; at: string; row: J | undefined; thread: number | null; idx: number }[] {
     const items: { item: J; at: string; row: J | undefined; thread: number | null; idx: number }[] = [];
     const rawOpened = arr(get(raw, "opened"));
     if (rawOpened.length === 0) return items;
@@ -3958,6 +4048,20 @@ export class Views implements Owner {
       return where === null ? null : { o, ...where };
     });
     const named = this.#core.data.chatNamedMany(asked.flatMap((a) => (a === null ? [] : [[a.at, a.session] as const])), { archivedRecords: opts?.archivedRecords });
+    // (each one's station by name and, its workspace having several, by its mark, as a list's row has it (#placeOf):
+    // the stations each workspace has, asked once)
+    const stationsIn = new Map<string, StationInfo[] | null>();
+    const stationOf = (at: string): { s: StationInfo; several: boolean } | null => {
+      const scope = ofAddress(at);
+      let list = stationsIn.get(scope);
+      if (list === undefined) {
+        const got = this.#stationsOr(scope);
+        list = Array.isArray(got) ? got : null;
+        stationsIn.set(scope, list);
+      }
+      const s = list?.find((x) => x.address === at);
+      return s === undefined || list === null ? null : { s, several: list.length > 1 };
+    };
     for (let idx = 0; idx < asked.length; idx++) {
       const a = asked[idx];
       if (a === null) continue;
@@ -3966,13 +4070,27 @@ export class Views implements Owner {
       const row = found?.row as J | undefined;
       const title = str(get(row, "title")) || (found?.title ? found.title : null) || str(get(o, "title")) || t("core-views.new_chat");
       const out: J = { station: at, session, title };
+      const place = opts?.places === false ? null : stationOf(at);
+      if (place !== null) {
+        out.stationName = place.s.name;
+        if (place.several && place.s.emoji) out.stationEmoji = place.s.emoji;
+        if (place.several && place.s.icon) out.stationIcon = place.s.icon;
+      }
       if (isObject(row)) {
+        // (its row's mark, tone, line, last words and agents, as the chats' list's row says them)
         const state = this.#openedState(row);
         if (state.mark !== null) out.mark = state.mark;
+        if (state.tone !== null) out.tone = state.tone;
         if (state.text !== null) {
           out.stateText = state.text;
-          if (state.lead !== null) out.stateLead = state.lead;
+          if (state.lead !== null) {
+            out.stateLead = state.lead;
+            if (state.leadText !== null) out.stateLeadText = state.leadText;
+            if (state.rest !== null) out.stateRest = state.rest;
+          }
         }
+        if (state.last !== null) out.last = state.last;
+        if (state.agents.length > 0) out.agents = state.agents;
       }
       if (found?.archived === true) {
         out.archived = true;
@@ -4003,7 +4121,7 @@ export class Views implements Owner {
     const parent = this.#parentRow(station, thread, session);
     if (!isObject(parent)) return { ok: { items: [], words, reading: false } };
     // (searched, what an archived one's agent needs and its last words are found: their records read; else none is)
-    const entries = this.#openedEntries(station, parent, { archivedRecords: words.length > 0 });
+    const entries = this.#openedEntries(station, parent, { archivedRecords: words.length > 0, places: false });
     if (words.length === 0) {
       const items = entries
         .sort((a, b) => this.#openedRank(a.item) - this.#openedRank(b.item) || b.idx - a.idx)
@@ -4087,8 +4205,8 @@ export class Views implements Owner {
   /// (and the words of the language they are said in), so kept by the record, the same object while it does not change.
   /// A chat that leads many is made again on each change while its agent is working: each of them was copied whole and
   /// presented again every time (present.openedState: its agents as the line reads them alone).
-  readonly #openedStates = new WeakMap<object, { lang: string; mark: string | null; text: string | null; lead: string | null }>();
-  #openedState(row: J): { mark: string | null; text: string | null; lead: string | null } {
+  readonly #openedStates = new WeakMap<object, present.OpenedState & { lang: string }>();
+  #openedState(row: J): present.OpenedState {
     const said = lang();
     const was = this.#openedStates.get(row);
     if (was !== undefined && was.lang === said) return was;
@@ -5206,7 +5324,8 @@ export class Views implements Owner {
     // (the names of the profiles its notices are about, each read alone (data.ts overviewProfile), as they say them)
     const named = this.#profileNames(station, said);
     const by = this.#steady(`shown\u0001${station}\u0001${String(thread.id)}`, [who, viewer, slackUsers, members_, bots, thread.creator, updates, manages, reports, named]);
-    const messages = said.map((raw) => {
+    const messages = said.map((sent) => {
+      const raw = this.#agyWords(station, agents, sent);
       const waiting = u64(raw.seq) !== null && waits.includes(raw.seq as number);
       const was = this.#shownMade.get(raw);
       if (was !== undefined && was.by === by && was.waiting === waiting) return was.out;
@@ -5231,6 +5350,40 @@ export class Views implements Owner {
       return out;
     });
     return blockedUnder(messages);
+  }
+
+  /// A person's message sent as a file of its words (agy-file-input.ts): shown with those words, not that file, once
+  /// they are here (read of the device or the station as it is first shown; shown as the file it is meanwhile).
+  /// Triggers a single lazy background read via `runner.fork` guarded by `agyTexts.begin` (idempotent per key).
+  #agyWords(station: string, agents: J[], raw: J): J {
+    if (raw.authorKind !== "person" || (typeof raw.text === "string" && raw.text !== "")) return raw;
+    const file = findAgyFileInputAttachment(raw.attachments);
+    if (file === null) return raw;
+    const path = file.path as string;
+    const texts = this.local.agyTexts;
+    const text = texts.get(station, path);
+    if (text === undefined) {
+      const read = this.#core.agyRead;
+      if (read !== undefined && texts.begin(station, path)) {
+        const owner = agents.find((a) => path.startsWith(`${str(get(a.session, "workspace")) ?? "\0"}/`)) ?? agents[0];
+        const key = str(get(owner?.session, "key"));
+        this.#core.runner.fork(Effect.match(read(station, key, path.split("/").at(-1)!), {
+          // (none here and no session yet to read it of: read again once the chat's agents are known)
+          onSuccess: (bytes) => {
+            if (bytes !== null) texts.put(station, path, fromUtf8(bytes), this.#core.data.of(station));
+            else if (key === null) texts.again(station, path);
+          },
+          // (not again this run where its station has no such file; else as it is shown again)
+          onFailure: (e) => { if (e.status !== 404) texts.again(station, path); },
+        }));
+      }
+      return raw;
+    }
+    const was = this.#agyMade.get(raw);
+    if (was !== undefined && was.text === text) return was.out;
+    const out = sharedValue({ ...raw, text, attachments: arr(raw.attachments).filter((a) => a !== file) });
+    this.#agyMade.set(raw, { text, out });
+    return out;
   }
 
   /// The names of the station's profiles still.fail's notices among `said` are about (their `profile`), by id: each
@@ -5638,6 +5791,19 @@ export class Views implements Owner {
     return { words: f.words, days, total: all.length, more: all.length - listed.length, held: f.held, of: f.of, whole: f.whole };
   }
 
+  /// Whether an agent was ever in a Slack, Feishu, Comma or group thread (its session's threads, or the connect that
+  /// started it, are not still.fail's own): what it said and heard there is read from its history (`#sentElsewhere`).
+  #heardElsewhere(station: string, key: string): boolean {
+    const v = this.value({ topic: "session", station, key });
+    const detail = v !== undefined && "ok" in v ? v.ok : null;
+    const connect = get(get(detail, "session") ?? this.#core.data.listedSummary(station, key), "connect");
+    if (typeof connect === "string" && connect !== "" && !isOwnSurface(connect)) return true;
+    return arr(get(detail, "threads")).some((t) => {
+      const surface = get(t, "surface");
+      return typeof surface === "string" && !isOwnSurface(surface);
+    });
+  }
+
   /// What a chat's agents said in Slack and were given from it (not this chat's own thread), each after the message it
   /// followed. Only what falls in the window of messages shown (`more`/`newer`: the chat goes on before/after it): the
   /// rest comes with its page. A Slack message given to several of its agents shows once. With no chat (`thread`
@@ -5667,7 +5833,8 @@ export class Views implements Owner {
     };
     for (const a of agents) {
       const key = str(get(a.session, "key"));
-      if (key === null) continue;
+      // (of a chat's own agent never elsewhere, nothing: its history is not read for it, `#sources`)
+      if (key === null || (thread !== null && !this.#heardElsewhere(station, key))) continue;
       const said = this.#core.data.slackSaid(station, key).filter((s) => s.to !== own && !(more && s.at < first!) && !(newer && s.at >= last!));
       if (said.length === 0) continue;
       const threads = arr(get(this.ok({ topic: "session", station, key }), "threads"));
@@ -5999,6 +6166,7 @@ export class Views implements Owner {
         now,
         stations: this.stationNames(ofAddress(station)),
         chatTitle: (link) => this.chatTitleOfLink(link, station),
+        agyText: (path) => this.local.agyTexts.get(station, path),
         turnOpen: isObject(get(session, "lastTurn")) && typeof get(get(session, "lastTurn"), "endedAt") !== "number",
         ...(md !== undefined ? { md } : {}),
       }),
@@ -6174,7 +6342,7 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
     return out;
   });
   view.messages = messages;
-  if (Array.isArray(view.outbox)) view.outbox = view.outbox.map((o: J) => (isObject(o) ? goingUp({ ...o, attachments: own(o.attachments), ...(typeof o.text === "string" && o.text !== "" ? { words: personWords(o.text) } : {}) }) : o));
+  if (Array.isArray(view.outbox)) view.outbox = view.outbox.map((o: J) => (isObject(o) ? goingUp(wordsAsFile({ ...o, attachments: own(o.attachments), ...(typeof o.text === "string" && o.text !== "" ? { words: personWords(o.text) } : {}) })) : o));
   const elsewhere = arr(view.elsewhere);
   if (elsewhere.length > 0) {
     // (a folded notice's last seq too: what was sent after its last is after it)
@@ -6221,6 +6389,16 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
     if (outbox.length > 0) view.outbox = marked.slice(messages.length);
   }
   return { ...out, ok: view } as V;
+}
+
+/// An outgoing message whose words go as a file (`inlineUpload`, agy-file-input.ts): drawn with its words, as its
+/// station's message is, without that file (neither going up nor up).
+function wordsAsFile(o: J): J {
+  if (typeof o.inlineUpload !== "string") return o;
+  const { inlineUpload, ...rest } = o as Record<string, unknown>;
+  if (Array.isArray(rest.uploads)) rest.uploads = rest.uploads.filter((u) => get(u, "id") !== inlineUpload);
+  if (Array.isArray(rest.attachments)) rest.attachments = rest.attachments.filter((a) => !AGY_FILE_INPUT_NAME.test(String(get(a, "name") ?? "")));
+  return rest;
 }
 
 /// An outgoing message's files still going up (`uploads`) as its row draws them: an image or a video among its files at

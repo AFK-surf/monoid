@@ -1436,7 +1436,7 @@ test "W27a-P0: ClientCore constructed with offline_transport routes SSE chat-sha
           "id: ev-1\nevent: chat-shared\ndata: {\"id\":\"c-mesh-1\",\"station\":\"st-prod-1\",\"thread\":11,\"title\":\"From Mesh SSE\",\"lastActive\":1700000001000}\n\n" +
           "id: ev-2\nevent: chat-mark\ndata: {\"session\":\"c-mesh-1\",\"thread\":11,\"read\":3}\n\n"
           stream_resp.set(sid, sse_body)
-        } else if full.contains("\"/admin/api/lock\"") {
+        } else if full.contains("\"/admin/api/lock\"") || full.contains("\"/admin/api/lock?after=") {
           mesh_get_lock_count += 1
           stream_resp.set(sid, "{\"status\":404,\"headers\":{}}\n{\"error\":\"no_lock\"}")
         } else if full.contains("/chats?marks=1&own=1") {

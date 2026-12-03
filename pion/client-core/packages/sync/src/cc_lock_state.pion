@@ -121,6 +121,7 @@ fn ClientCore::persist_lock_state_for_workspace(
   kept_aside : Array[form::Json],
   seen : Option[base_codec::Json],
   cloud_only : Bool = false,
+  drop_safe : Bool = false,
 ) -> Result[Unit, String] {
   let raw0 = match serialize_lock_pref_json(state, root, kept_entries, kept_aside, seen) {
     Some(s) => s
@@ -136,7 +137,21 @@ fn ClientCore::persist_lock_state_for_workspace(
   } else {
     raw0
   }
-  match store::put_workspace_pref(self.db, target_ws, "lock", raw) {
+  let wrote = if drop_safe {
+    sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match b.run(store::sql_pref_put(), params=[base_codec::json_str(target_ws), base_codec::json_str("lock"), base_codec::json_str(raw)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      match b.run(store::sql_pref_delete(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockSafe")]) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        _ => sql::SqlResult::Ok(())
+      }
+    })
+  } else {
+    store::put_workspace_pref(self.db, target_ws, "lock", raw)
+  }
+  match wrote {
     sql::SqlResult::Ok(_) => {
       self.lock_writes.cloud_only.set(target_ws, keep_mark)
       Ok(())
@@ -180,6 +195,11 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
   let root : String = match base_codec::json_get(doc, "head") {
     Some(base_codec::Json::Null) => {
       // Valid TS unlocked workspace record: `{"head": null, "entries": [], "seen": [...]}` (`views/lock.ts:1249`).
+      // (none held, as written: the next lock held is a move of the authorization, never a first read of one)
+      if self.lock_digest_by_ws.get(target_ws).is_none() {
+        self.lock_digest_by_ws.set(target_ws, LOCK_NONE_DIGEST)
+        self.lock_sec_digest_by_ws.set(target_ws, LOCK_NONE_DIGEST)
+      }
       match base_codec::json_get(doc, "entries") {
         None => {
           slot.lock_seen = base_codec::json_get(doc, "seen")

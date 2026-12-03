@@ -240,6 +240,18 @@ pub fn DriveKept::size_of(self : DriveKept, id : String) -> Option[Int64] {
   }
 }
 
+/// The version of the file `id` kept (its mtime, size and type), whatever of it is kept; None where none is.
+pub fn DriveKept::version(self : DriveKept, id : String) -> Option[(Int64, Int64, String)] {
+  match self.sql {
+    None => None
+    Some(db) =>
+    match self.row(db, id) {
+      Some(r) => Some((r.mtime, r.size, r.type_))
+      None => None
+    }
+  }
+}
+
 /// Bytes `offset` to `offset + length` of the file `id` as it was (`mtime`, `size`), with its type, if they are all
 /// kept (and it is written down as read now); else None.
 pub fn DriveKept::read_k(

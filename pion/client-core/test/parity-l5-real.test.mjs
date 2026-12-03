@@ -26,6 +26,7 @@ import { ensureSharedSidecar } from "../../../client/core-ts/src/db/schema.ts";
 import { Runner } from "../../../client/core-ts/src/runtime.ts";
 import { TestTime } from "../../../client/core-ts/src/testing.ts";
 import { sentAs as tsSentAs } from "../../../client/core-ts/src/views/local.ts";
+import { bodiesOf as tsBodiesOf, byHash as tsByHash, plan as tsPlan } from "../../../client/core-ts/src/lock-statements.ts";
 
 holdLanguage();
 
@@ -1200,6 +1201,77 @@ test("Moved lock records: a real SQLite file's lockLogs/lockBodies/lockSafe writ
       const acct3 = new AccountDb("sub-1", "moved-ts-odd-read", sql3, new Runner(time.clock), makeDummyDerive());
       assert.deepEqual(acct3.workspacePref(ws, "lockLogs"), { logs: "corrupt" }, "left as it was");
       acct3.close();
+    }
+  } finally {
+    for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(dbPath + suffix, { force: true });
+  }
+});
+
+test("Moved writes: a statement planned and made by Pion is the TypeScript core's, its bodies kept on a real SQLite file read back by TS, and a lock ended there read by TS as it ends one", async () => {
+  const ws = "ws-moved-write";
+  const dbPath = path.join(os.tmpdir(), `pion-moved-write-${process.pid}.db`);
+  try {
+    const time = new TestTime();
+    const fx = await rpc.call("l5real.movedFixture", { ws });
+    const own = { genesis: fx.rootGenesis, sub: "u-a", key: fx.rootKey };
+    const bodies = [fx.open, fx.station];
+    const now = 1_000;
+    const salts = ["73616c7430303030303030303030303030", "73616c7431313131313131313131313131"].map((x) => x.slice(0, 32));
+    const cases = [
+      [{ kind: "off" }],
+      [{ kind: "station.remove", key: fx.station.key }],
+      [{ kind: "open", origins: ["https://app.monoid.build"], rp_id: "app.monoid.build", cloud_keys: {}, email: "a@example.com" }],
+    ];
+    for (const meant of cases) {
+      const pion = await rpc.call("l5real.movedSay", { ws, root: fx.rootGenesis, chains: [fx.rootLog], bodies, own, meant, now, moved: fx.chain, rootOut: false, salts });
+      const chains = new Map([[fx.rootLog.genesis, fx.rootLog.entries]]);
+      const p = tsPlan(ws, fx.rootGenesis, chains, bodies, own, meant, now, fx.chain, false);
+      assert.ok("says" in p, `TS plans ${meant[0].kind}: ${p.why}`);
+      assert.deepEqual(pion.says, p.says, `the same statements said for ${meant[0].kind}`);
+      let at = 0;
+      const ts = tsBodiesOf(ws, p.says, fx.rootLog.entries, tsByHash(bodies), () => salts[at++] ?? "", undefined);
+      assert.deepEqual(pion.bodies, ts, `the same bodies, field for field, for ${meant[0].kind}`);
+    }
+    // a change that would do nothing, or that the rules would not make, is refused by both (or said by both)
+    for (const odd of [[{ kind: "station", key: fx.station.key }], [{ kind: "member.remove", sub: "u-a" }]]) {
+      const tsOdd = tsPlan(ws, fx.rootGenesis, new Map([[fx.rootLog.genesis, fx.rootLog.entries]]), bodies, own, odd, now, fx.chain, false);
+      const pionOdd = await rpc.call("l5real.movedSay", { ws, root: fx.rootGenesis, chains: [fx.rootLog], bodies, own, meant: odd, now, moved: fx.chain, rootOut: false, salts }).then(() => "said", (e) => String(e));
+      assert.equal("why" in tsOdd, pionOdd !== "said", `both refuse or both say ${odd[0].kind}: TS ${JSON.stringify(tsOdd)}, Pion ${pionOdd}`);
+    }
+    // Pion keeps a said body before the cloud is asked; TS reads it back, field for field, beside what TS wrote
+    const said = await rpc.call("l5real.movedSay", { ws, root: fx.rootGenesis, chains: [fx.rootLog], bodies, own, meant: [{ kind: "off" }], now, moved: fx.chain, rootOut: false, salts });
+    {
+      const sql = makeNodeSql(dbPath);
+      const acct = new AccountDb("sub-1", "moved-write-ts", sql, new Runner(time.clock), makeDummyDerive());
+      acct.putWorkspacePref(ws, "lockLogs", { logs: [fx.rootLog] });
+      acct.putWorkspacePref(ws, "lockBodies", { bodies });
+      acct.commitNow();
+      acct.close();
+    }
+    {
+      const sql = makeNodeSql(dbPath);
+      const res = await rpc.call("l5real.movedSayKeep", { ws, chain: fx.chain, bodies: said.bodies }, { sql });
+      sql.close();
+      assert.equal(res.added.length, 1, "the new body kept");
+    }
+    {
+      const sql = makeNodeSql(dbPath);
+      const acct = new AccountDb("sub-1", "moved-write-ts-read", sql, new Runner(time.clock), makeDummyDerive());
+      assert.deepEqual(acct.workspacePref(ws, "lockBodies"), { bodies: [...bodies, ...said.bodies] }, "TS reads what TS wrote and the body Pion kept");
+      acct.close();
+    }
+    // Pion ends the lock (as the cloud confirmed it): TS reads the record as TS writes an ended one
+    {
+      const sql = makeNodeSql(dbPath);
+      const res = await rpc.call("l5real.movedEnd", { ws, chain: fx.chain }, { sql });
+      sql.close();
+      assert.equal(res.ended, true, "ended");
+      const sql2 = makeNodeSql(dbPath);
+      const acct = new AccountDb("sub-1", "moved-end-ts-read", sql2, new Runner(time.clock), makeDummyDerive());
+      assert.deepEqual(acct.workspacePref(ws, "lock"), { head: null, entries: [] }, "no lock held, as TS writes it");
+      assert.deepEqual(acct.workspacePref(ws, "lockServes")?.resetGenesis, { genesis: res.genesis, head: res.head }, "the cleanup TS would finish");
+      assert.equal(acct.workspacePref(ws, "lockSafe") ?? null, null, "lockSafe let go of");
+      acct.close();
     }
   } finally {
     for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(dbPath + suffix, { force: true });

@@ -37,7 +37,7 @@ fn ClientCore::evaluate_lock_topic(self : ClientCore, id : Int64, topic : protoc
   }
   let sm = self.safe_mode_view_for(req_ws)
   // (with this device's try to be approved face to face, where it waits there: `cc_lock_pair.pion`)
-  return Some(protocol::CoreEvent::Value(id, self.pair_in_lock_view(req_ws, sm.to_json()), None))
+  return Some(protocol::CoreEvent::Value(id, self.adopt_in_lock_view(req_ws, self.pair_in_lock_view(req_ws, sm.to_json())), None))
   None
 }
 

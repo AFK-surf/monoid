@@ -266,6 +266,8 @@ fn shares_of(
           ("write", base_codec::json_bool(readops_chats::mb_json_eq(readops_core::field(r, "write"), base_codec::json_num(1.0)))),
           ("by", readops_core::field(r, "by")),
           ("at", readops_core::field(r, "at")),
+          // (the one chat it gives, kept with it: share_of_thread shows it on that chat's page alone)
+          ("thread", readops_core::field(r, "thread")),
         ]),
       )
     }
@@ -274,6 +276,26 @@ fn shares_of(
 }
 
 /// The session a thread's link names: its home, else its first session's.
+/// The share a thread's page shows: its key's, only where that share gives this very chat (the thread kept with it,
+/// `station/src/store/store.ts` `shareThread`); another chat of the same agent shows none, so its page never carries
+/// that chat's workspaces into a share of its own.
+fn share_of_thread(share : Option[base_codec::Json], t : ThreadSummary) -> base_codec::Json {
+  let x = match share {
+    Some(v) => v
+    None => return base_codec::json_null()
+  }
+  let get = fn(k : String) -> base_codec::Json { base_codec::json_get(x, k).unwrap_or(base_codec::json_null()) }
+  match get("thread") {
+    base_codec::Json::Num(n, _) =>
+    if n == readops_core::num(readops_core::field(t.thread, "id")) {
+      base_codec::json_obj([("to", get("to")), ("write", get("write")), ("by", get("by")), ("at", get("at"))])
+    } else {
+      base_codec::json_null()
+    }
+    _ => base_codec::json_null()
+  }
+}
+
 fn share_key(t : ThreadSummary) -> String {
   match readops_core::field(t.thread, "home") {
     base_codec::Json::Str(h) => h
@@ -527,7 +549,7 @@ fn thread_view(
       v.push(("cc", base_codec::json_arr(cc)))
     }
   }
-  v.push(("xshare", readops_core::or_null(shares.get(share_key(t)))))
+  v.push(("xshare", share_of_thread(shares.get(share_key(t)), t)))
   let keys = thread_keys(t)
   for i in 0..<keys.length() {
     match openers.get(keys[i]) {

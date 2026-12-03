@@ -639,6 +639,16 @@ fn md_hex_val(c : Int) -> Int {
   else { -1 }
 }
 
+/// A link's attributes with what it is to last, where it is to something the clients draw (`markdown.ts` `to`:
+/// `refLinks.ts` `linkTo`).
+fn md_link_attrs(af : Array[(String, base_codec::Json)], href : String) -> base_codec::Json {
+  match link_to(href) {
+    Some(to) => af.push(("to", to))
+    None => ()
+  }
+  base_codec::json_obj(af)
+}
+
 fn md_decode_uri_component(s : String) -> String {
   if !s.contains("%") {
     return s
@@ -872,10 +882,7 @@ fn md_push_text_with_bare_links(stack : Array[MdFrame], root : Array[base_codec:
       base_codec::json_arr([
         base_codec::json_str("a"),
         base_codec::json_arr([base_codec::json_str(url)]),
-        base_codec::json_obj([
-          ("href", base_codec::json_str(url)),
-          ("bare", base_codec::json_bool(true)),
-        ]),
+        md_link_attrs([("href", base_codec::json_str(url)), ("bare", base_codec::json_bool(true))], url),
       ]),
     )
     at = end_pos
@@ -1037,7 +1044,7 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
                 if plain_trimmed == frame.link_href || plain_trimmed == dec_href {
                   af.push(("bare", base_codec::json_bool(true)))
                 }
-                base_codec::json_arr([base_codec::json_str("a"), base_codec::json_arr(frame.children), base_codec::json_obj(af)])
+                base_codec::json_arr([base_codec::json_str("a"), base_codec::json_arr(frame.children), md_link_attrs(af, frame.link_href)])
               } else if frame.tag == "li" {
                 match frame.task_checked {
                   Some(chk) => base_codec::json_arr([

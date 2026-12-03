@@ -66,8 +66,13 @@ test "小屏 NewChat -> Chat: 顶栏取消平滑淡出、胶囊平滑淡出、�
   t.type_text(words)
   t.draw()
 
-  // Before send: 取消, Willow capsule, and scene title are fully visible.
-  assert_true(trans_word_alpha(t, "取消") > 0.95)
+  // Before send: 取消 dismiss button, centered 新对话 bar title, Willow capsule, and scene title are fully visible.
+  assert_true(t.query(Link, label="取消") is Some(_))
+  assert_true(!t.locate("icon:close").is_empty())
+  let title_x0 = match t.words().iter().find_first(fn(w) { w.0 == "新对话" && w.5 > 0.95 }) {
+    Some(w) => w.1
+    None => fail("新对话 bar title not found before send")
+  }
   assert_true(trans_word_alpha(t, "Willow") > 0.95)
   assert_true(trans_word_alpha(t, "想让 agent 做什么？") > 0.95)
   let willow_x0 = match t.words().iter().find_first(fn(w) { w.0 == "Willow" && w.5 > 0.95 }) {
@@ -81,7 +86,7 @@ test "小屏 NewChat -> Chat: 顶栏取消平滑淡出、胶囊平滑淡出、�
 
   let samples = t.sample_frames(220.0, step=16.0, fn(tt, _) {
     (
-      trans_word_alpha(tt, "取消"),
+      trans_word_alpha_near_x(tt, "新对话", title_x0),
       trans_word_alpha_near_x(tt, "Willow", willow_x0),
       trans_word_alpha(tt, "想让 agent 做什么？"),
       trans_word_pos(tt, words).unwrap_or((0.0, 0.0)),
@@ -99,8 +104,9 @@ test "小屏 NewChat -> Chat: 顶栏取消平滑淡出、胶囊平滑淡出、�
 
   match @ui.check_smooth_fade(cancel_alpha, from=1.0, to=0.0) {
     Ok(_) => ()
-    Err(e) => fail("取消 bar_out: \{e}")
+    Err(e) => fail("新对话顶栏 bar_out: \{e}")
   }
+  assert_true(t.locate("icon:close").is_empty())
   match @ui.check_smooth_fade(capsule_alpha, from=1.0, to=0.0) {
     Ok(_) => ()
     Err(e) => fail("Willow choices_out: \{e}")

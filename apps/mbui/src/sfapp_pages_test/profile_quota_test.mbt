@@ -604,15 +604,20 @@ test "profiles list and sidebar show non-window quota explanations and uninspect
   app.nav.replace(Setting(Profiles("")))
   t_phone.run_for(@ui.move_most_ms)
   let runs = t_phone.text_runs()
-  let x_of = fn(prefix : String) -> Double {
-    runs.iter().find_first(fn(r) { r.text.has_prefix(prefix) }).unwrap().x0
+  let run_of = fn(prefix : String) {
+    runs.iter().find_first(fn(r) { r.text.has_prefix(prefix) }).unwrap()
   }
-  // (the second line starts with the row's station, under the mark; each row's state follows it at one place)
-  let mark_x = x_of("Devin 团队") - 20.0 - 8.0
-  let state_x = x_of("Devin 不向 station 提供套餐用量")
-  assert_true(state_x > mark_x, msg="state after the station: \{state_x} vs \{mark_x}")
-  assert_eq(x_of("尚未查询额度"), state_x)
-  assert_eq(x_of("尚未检查"), state_x)
-  let station_x = runs.filter(fn(r) { r.text == "Willow" }).map(fn(r) { r.x0 })
-  assert_true(station_x.length() >= 3 && station_x.iter().all(fn(x) { x > mark_x && x < state_x }), msg="\{Repr(station_x)}")
+  // Line 2 shows the row's station (with inline abnormal/status text like `尚未检查`), while Line 3 holds non-window
+  // quota explanations flush left under the mark (matching the wide sidebar).
+  let mark_x = run_of("Devin 团队").x0 - 20.0 - 8.0
+  let devin_q = run_of("Devin 不向 station 提供套餐用量")
+  let cursor_q = run_of("尚未查询额度")
+  let grok_s = run_of("尚未检查")
+  assert_eq(devin_q.x0, mark_x, msg="Devin quota explanation sits flush left on its own line: \{devin_q.x0} vs \{mark_x}")
+  assert_eq(cursor_q.x0, mark_x, msg="Cursor quota explanation sits flush left on its own line: \{cursor_q.x0} vs \{mark_x}")
+  let willows = runs.filter(fn(r) { r.text == "Willow" })
+  assert_true(willows.length() >= 3 && willows.iter().all(fn(r) { r.x0 > mark_x }), msg="\{Repr(willows)}")
+  assert_true(devin_q.top > willows[0].top, msg="Devin explanation below station line")
+  assert_true(cursor_q.top > willows[1].top, msg="Cursor explanation below station line")
+  assert_true(grok_s.x0 > willows[2].x0 && (grok_s.top - willows[2].top).abs() <= 2.0, msg="Grok state inline after station: \{Repr(grok_s)} vs \{Repr(willows[2])}")
 }

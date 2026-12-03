@@ -163,6 +163,7 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
 
 /// A topic subscribed to (`topics.ts` `resume`): what its station is asked as it is shown.
 fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
+  self.host_topics_moved(topic)
   if topic.name == "stationSearch" {
     self.search_shown(topic, false)
   } else if topic.name == "driveTransfers" {
@@ -178,6 +179,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     if st.length() > 0 {
       self.read_memory_doc(st)
     }
+  } else if topic.name == "memberships" {
+    self.memberships_shown(topic)
   } else if topic.name == "presets" {
     // (read each time shown: the folders offered move as chats work)
     let st = topic_text(topic, "station")
@@ -198,14 +201,19 @@ fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
   self.read_station_memory("screens", st)
   self.read_station_memory("terminals", st)
   self.station_choices_opened(st)
+  self.ws_settings_opened(st)
+  self.ways_opened(st)
+  self.memberships_station_back(st)
   // (this person's chats' grants of their phone, read whole as the station is reached: `adb.ts` `readGrants`)
   if self.adb_owner_at(st).is_some() {
+    // (the person's own lock read of that station alone as it is reached: `readGrants`' `#readPersonal`)
+    self.personal_read_soon(Some(st))
     self.adb_read_grants_k(st, fn() -> Unit { () })
   }
 }
 
-/// What a station told of what it holds in memory alone (`station/sync.ts` `#event`).
-fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String, data : base_codec::Json) -> Unit {
+/// What a station told of what it holds in memory alone (`station/sync.ts` `#event`), as its stream's drain hands it.
+pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String, data : base_codec::Json) -> Unit {
   if name == "drive-transfers" {
     match base_codec::json_get(data, "transfer") {
       Some(t) => self.put_drive_transfer(st, t, true)
@@ -222,6 +230,19 @@ fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String
     self.adb_heard(st, data, None)
   } else if name == "adb-revoke" {
     self.adb_heard_revoke(st, data)
+  } else if name == "workspaceSettings" {
+    // (its workspace's shared settings changed: `views/workspace-settings.ts` takes it only where it names the workspace)
+    self.ws_settings_told(st, data)
+  } else if name == "ways" {
+    // (its workspace's ways changed: `views/ways-stations.ts` reads them again only where it names the workspace)
+    self.ways_told(st, data)
+  } else if name == "person" {
+    // (the person's own lock changed on that station: read of it alone, an answer sent after it, views/lock.ts
+    // `event` `person`)
+    self.personal_read_soon(Some(st), join=false)
+  } else if name == "host" {
+    // (its machine's reading: kept in its link's memory, `sync.ts` `#event`)
+    self.host_told(st, data)
   } else if name == "stars" {
     // (its person's stars of this workspace changed: `views/presets.ts` takes it only where it names the workspace)
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
@@ -232,9 +253,12 @@ fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String
 
 /// A topic no longer subscribed to (`topics.ts` `stop`): what was read for it let go.
 fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
+  self.host_topics_moved(topic)
   if topic.name == "stationSearch" {
     self.search_hidden(topic)
   } else if topic.name == "drive" {
     self.drive_watch_hidden(topic)
+  } else if topic.name == "memberships" {
+    self.memberships_hidden(topic)
   }
 }

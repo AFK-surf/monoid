@@ -186,8 +186,6 @@ fn narrow_folder_node(
       fn() { folder_name(st(), here) },
       on_back,
       top=fn() { frame().top },
-      // (back's word no wider than the bar has beside the title, 80 at least: whole or not at all)
-      back_most=fn() { dmax(room() / 2.0 - narrow_back_room, narrow_back_least) },
       trailing_pad=4.0,
       trailing=fn(t) {
         t.box(fn(held) {
@@ -904,13 +902,6 @@ let missing_box : @ui.Style = @ui.css("w=Full px=S10 pt=S3 pb=S3")
 ///|
 // kept across runs: a value (no field of it changes)
 let missing_words : @ui.TextStyle = @ui.text_style(size=Meta, color=Muted, wrap=false)
-
-///|
-/// Back's words at least 80 wide, at most what the bar has beside the title (half less 120).
-let narrow_back_least : Double = 80.0
-
-///|
-let narrow_back_room : Double = 120.0
 
 ///|
 /// Where the files' page last told the core it arrived (its workspace and folder): told again only where it moves.

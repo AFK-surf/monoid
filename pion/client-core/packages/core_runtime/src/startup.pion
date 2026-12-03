@@ -121,6 +121,7 @@ fn start_runtime(dir : String, origin : String) -> Int {
   wire_core_storage(core, sh, prefs_map)
   wire_drive_kept(core, sh)
   wire_adb_kept(core, sh)
+  wire_cap_revs(core, sh)
   if origin.length() > 0 {
     core.set_cloud_origin(origin)
   }
@@ -151,7 +152,7 @@ fn start_runtime(dir : String, origin : String) -> Int {
     Some(cs) => {
       wire_live_cloud_sync(sess, cs, active_sub, active_session)
       if !is_unauth && active_access.length() > 0 {
-        cs.start_events_ws(fn(ev : sync::CloudEvent) -> Unit { runtime_cloud_event(sess, active_sub, ev) })
+        cs.start_events_ws(fn(ev : sync::CloudEvent) -> Unit { runtime_cloud_event(sess, active_sub, ev) }, on_reconnect=Some(fn() -> Unit { runtime_cloud_opened(sess) }))
       }
     }
     None => ()
@@ -173,6 +174,8 @@ fn start_runtime(dir : String, origin : String) -> Int {
   }
   // The stations the cached lists name are linked at once, as the cloud's next lists will keep them.
   let _ = reconcile_station_autodial(sess)
+  // (the person's own lock read as the account is known, `adb.ts` `accountsKnown`)
+  sess.core.personal_read_soon(None)
   1
 }
 

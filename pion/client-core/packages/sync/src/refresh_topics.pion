@@ -7,18 +7,27 @@ pub enum RefreshCause {
   /// A workspace's view committed as its permissions were confirmed again (`/v1/workspaces/<ws>` after a boundary):
   /// what reads that workspace's view.
   WorkspaceView
-  /// `/v1/me` or `/v1/workspaces/<ws>` committed: the list of workspaces besides, and the chats they hold.
+  /// `/v1/me` or `/v1/workspaces/<ws>` committed: the list of workspaces besides, the chats they hold, and the screens
+  /// and terminals kept of their stations (shown as the authorization they were said under is known again:
+  /// `station/sync.ts` `onWorkspaceDigestSeeded`).
   CloudCommit
   /// `/v1/me` read again after a cloud operation: the accounts signed in here besides.
   MeReread
   /// An account mounted, switched to or signed out: everything shown of it.
   AccountSwitch
+  /// still.fail cloud said a release is out, or an events socket opened again (`cc_releases.pion`).
+  ReleaseOut
+  /// A workspace's ways kept here moved, or its shared settings did (`cc_ways.pion`, `cc_workspace_settings.pion`).
+  WaysChanged
 }
 
-/// The topics a workspace's view is read in: its page, its stations, a new chat's page and a model control (`choose.ts`),
-/// the add-profile pages and the connect wizard (its role, its stations).
+/// The topics a workspace's view is read in: its page, its stations and each one's page and parts, a new chat's page and a
+/// model control (`choose.ts`),
+/// the add-profile pages and the connect wizard (its role, its stations), its ways (`/v1/me`'s relays and those it
+/// turned off, said only while the workspace is readable), an agent's card (its stations' names), and its stations'
+/// machines and ways (said while its stations are confirmed).
 fn workspace_view_topics() -> Array[String] {
-  ["workspace", "stations", "newChat", "pick", "profileFlow", "connectFlow"]
+  ["workspace", "stations", "station", "stationPart", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag", "workspaceWays", "agentCard", "host", "way"]
 }
 
 /// The topics read again as `cause` comes.
@@ -29,6 +38,8 @@ pub fn topics_for_refresh(cause : RefreshCause) -> Array[String] {
       let out = ["workspaces"]
       push_new(out, workspace_view_topics())
       out.push("chats")
+      out.push("screens")
+      out.push("terminals")
       out
     }
     MeReread => {
@@ -44,6 +55,8 @@ pub fn topics_for_refresh(cause : RefreshCause) -> Array[String] {
       out.push("adbShare")
       out
     }
+    ReleaseOut => ["releases"]
+    WaysChanged => ["workspaceWays"]
   }
 }
 
@@ -54,7 +67,7 @@ pub fn form_topic_names() -> Array[String] {
 
 /// What a station answers itself, read as it is shown (`cc_station_reads.pion`).
 fn station_read_topic_names() -> Array[String] {
-  ["stationSearch", "screens", "terminals", "drive", "driveTransfers", "presets", "memory"]
+  ["stationSearch", "screens", "terminals", "drive", "driveTransfers", "presets", "memory", "memberships"]
 }
 
 /// The topics a `PendingAuthConfirm` resource key confirmed lets be read again (`workspace:<ws>`, `stations:<ws>`,
@@ -71,7 +84,7 @@ pub fn topics_for_confirmed_key(key : String) -> Array[String] {
     [
       "chats", "chatRow", "chatPeek", "chat", "chatJobs", "longJobs", "archive", "search", "chatSearch", "workspaceMarks",
       "profiles", "profilesOverview", "stationUpdates", "fleet", "usage", "usageWorkload", "agentRates", "settings",
-      "projects", "project", "tags",
+      "projects", "project", "tags", "station", "stationPart", "agentCard",
     ]
   } else if key.starts_with("chat:") {
     ["chat", "chatOutline"]

@@ -122,6 +122,8 @@ pub fn run_vault_decisions_sqlite_selftest() -> Result[Unit, String] {
     put_stars: port.put_stars,
     get_progress: port.get_progress,
     put_progress: port.put_progress,
+    get_workspace_settings: port.get_workspace_settings,
+    put_workspace_settings: port.put_workspace_settings,
     get_preset_projects: port.get_preset_projects,
     put_preset_projects: port.put_preset_projects,
     get_board_drafts: port.get_board_drafts,

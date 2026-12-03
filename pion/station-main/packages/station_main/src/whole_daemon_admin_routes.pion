@@ -393,7 +393,13 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
           let (_, online) = ctx.current_front_and_online()
           self.on_cloud_changed(ctx, now_w / 1000L, now_w, online)
         }
-        match try_dispatch_whole_lock_ways_marks(ctx, st, head.method, norm_path, raw_q, body, v, now_w, on_lock_changed=Some(lock_changed_cb)) {
+        let mut if_none_match : Option[String] = None
+        for hi in 0..<head.headers.length() {
+          if station_http::ascii_eq_ci(head.headers[hi].name, "if-none-match") {
+            if_none_match = Some(head.headers[hi].value)
+          }
+        }
+        match try_dispatch_whole_lock_ways_marks(ctx, st, head.method, norm_path, raw_q, body, v, now_w, on_lock_changed=Some(lock_changed_cb), if_none_match=if_none_match) {
           Some(resp) => {
             astream.mode = AdminStreamMode::Done
             self.send_admin_resp_and_finish(ctx, astream.sid, resp)

@@ -255,13 +255,15 @@ export function times(value: unknown, c: Clock): unknown {
       const text =
         credits.unlimited === true
           ? t("core-views.present.credits.unlimited")
-          : cuMatch !== null
-            ? `${format.decimal(cuMatch[1]!)} CU`
-            : typeof credits.balance === "string"
-              ? t("core-views.present.credits.balance", { balance: format.decimal(credits.balance) })
-              : credits.hasCredits === false
-                ? t("core-views.present.credits.none")
-                : t("core-views.present.credits.unknown");
+          : credits.overage === true
+            ? t("core-views.present.credits.overage")
+            : cuMatch !== null
+              ? `${format.decimal(cuMatch[1]!)} CU`
+              : typeof credits.balance === "string"
+                ? t("core-views.present.credits.balance", { balance: format.decimal(credits.balance) })
+                : credits.hasCredits === false
+                  ? t("core-views.present.credits.none")
+                  : t("core-views.present.credits.unknown");
       (map ??= { ...from }).creditsText = text;
     }
     const count = u64((map ?? from).resetCount);
@@ -549,17 +551,56 @@ export function rowStateLine(row: J, cards = true, alreadySaid: (agent: J) => bo
   return [text, about, text, doneLead];
 }
 
-/// Where a chat a chat's agent opened stands (views.ts #openedState): its mark and its row's second line and what leads
-/// it, made of its record alone. Its agents as the line reads them (agentStated, not all session() says of them), and its
-/// card, if any, as a list shows it (decisions.presentRow, which copies it); with neither card nor decision, presentRow
-/// would change nothing the line reads (only `state`, `tone`), so the row is read as it is. `unread` cleared: a led chat
-/// read by its leader still says it is done.
-export function openedState(row: J): { mark: string | null; text: string | null; lead: string | null } {
+/// How many characters of an opened chat's last message its row is given (openedState), past them cut short with `…`: as
+/// many as a sub-chat's row shows on its one line in the side panel (the chat's topic, held to its bar, carries them all).
+const OPENED_LAST_MOST = 40;
+
+export type OpenedState = {
+  mark: string | null;
+  tone: string | null;
+  text: string | null;
+  lead: string | null;
+  leadText: string | null;
+  rest: string | null;
+  last: J | null;
+  agents: J[];
+};
+
+/// Where a chat a chat's agent opened stands (views.ts #openedState), as a chat list's row says it (#listRow): its mark,
+/// its tone, its row's second line and what leads it (its card's lead word, what follows the lead), its last line and its
+/// agents (listedAgent), made of its record alone. Its agents as the line reads them (agentStated, not all session() says
+/// of them), and its card, if any, as a list shows it (decisions.presentRow, which copies it); with neither card nor
+/// decision, presentRow would change nothing the line reads (only `state`, `tone`), so the row is read as it is and its
+/// tone worked out as presentRow would. `unread` cleared: a led chat read by its leader still says it is done, and is
+/// not marked unread. No viewer: a card waiting waits for whoever looks (decisions.tone).
+export function openedState(row: J): OpenedState {
   const agents: J[] = arr(get(row, "agents")) ?? [];
-  const stated = { ...row, unread: false, agents: agents.map((a: J) => agentStated(a)) };
-  const shown = get(row, "card") !== undefined || get(row, "decision") !== undefined ? decisions.presentRow(stated) : stated;
+  const state = rowState(agents);
+  const stated = { ...row, unread: false, state, agents: agents.map((a: J) => agentStated(a)) };
+  const carded = get(row, "card") !== undefined || get(row, "decision") !== undefined;
+  const shown = carded ? decisions.presentRow(stated) : stated;
   const line = rowStateLine(shown);
-  return { mark: rowState(agents), text: line === null ? null : line[0], lead: line === null || line[3] === null ? null : line[3].kind };
+  const lead = line === null ? null : line[3];
+  const tone = carded ? (str(get(shown, "tone")) ?? null) : decisions.tone(shown);
+  const raw = get(row, "last");
+  let last: J | null = null;
+  if (isObject(raw)) {
+    const text = format.cleanText(format.plainText(str(raw.text) ?? ""));
+    // (no more than its row's one line shows, cut short so: the chat's topic carries each chat it opened)
+    const chars = text.length > OPENED_LAST_MOST ? Array.from(text) : null;
+    const line = chars !== null && chars.length > OPENED_LAST_MOST ? `${chars.slice(0, OPENED_LAST_MOST).join("")}…` : text;
+    last = { ...(raw.seq !== undefined ? { seq: raw.seq } : {}), preview: line === "" ? t("core-views.file") : line };
+  }
+  return {
+    mark: state,
+    tone,
+    text: line === null ? null : line[0],
+    lead: lead === null ? null : lead.kind,
+    leadText: lead?.text ?? null,
+    rest: lead === null ? null : lead.rest,
+    last,
+    agents: agents.map((a: J) => listedAgent(a)),
+  };
 }
 
 /// What a chat's agent needs a person for, let go by the viewer (忽略): its words, kept at the end of its messages,

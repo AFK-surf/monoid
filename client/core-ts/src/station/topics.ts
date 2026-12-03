@@ -149,7 +149,7 @@ export class StationTopics implements Owner {
       host: liveHost || needInitialHost,
       logs: topics.filter((t) => t.topic === "jobLog").map((t) => [t.job as string, t.lines as number] as [string, number]),
       logins: [...new Set(topics.filter((t) => t.topic === "machineLoginScreen").map((t) => t.id as string))],
-      open: [...new Set(topics.filter((t) => t.topic === "live" && this.#core.store.inUse(t)).map((t) => t.key as string))].sort(),
+      open: [...new Set(topics.filter((t) => t.topic === "live" && this.#core.store.watched(t)).map((t) => t.key as string))].sort(),
       rates: this.#core.store.inUse({ topic: "stationRates", station: address }),
     };
   }
@@ -214,6 +214,8 @@ export class StationTopics implements Owner {
       // Its latest not on the device yet: that page alone, at once. What is before it comes with the station's history,
       // in batches behind (sync.ts #history), or as it is scrolled back to.
       // Not where it opens to be read itself (#opening's `bring`, read at once by #thread): that read goes alone.
+      // One the sync has not brought yet (sync.ts PRIORITY_THREADS): what it opens to the same way, what is before as it
+      // is scrolled back to, the rest of it while the lane is idle.
       else if (this.#sync.channels.latestMissing(entries) && openingBring === null) this.#sync.channels.bring(entries, Priority.shown, "latest");
       // No summary held: the chat waits on it (views.ts `#chat`), read with its entries.
       if (!known) this.#sync.summaryOf(station, id);
@@ -221,19 +223,12 @@ export class StationTopics implements Owner {
       // lane (deduplicated per catching epoch and thread) without altering the opening window or unread line.
       else this.#sync.prioritizeOpenedThread(station, id, !evicted && openingBring === null);
       this.#moveOldPlace(station, id);
-      // Used now: its agents' histories are brought whole, behind the rest (channel-kinds.ts `whole`).
-      for (const key of membersOf(this.summary(station, id))) this.#wholeHistory(station, key);
     }
     // An agent's session its station's list has not: read now, what it is or that the station has none (sync.ts
     // `unlisted`).
     if (topic.topic === "session") this.#sync.unlisted(station, topic.key as string);
-    // Shown: what the sync would bring of it next (its latest page, what came after what is held, a hole) comes first,
-    // nothing it would not read anyway; let go for room before, it is the sync's again from now on.
-    if (topic.topic === "live") {
-      this.#core.data.opened("transcript", station, topic.key as string, true);
-      const shown = this.#sync.channels.bring(transcriptOf(station, topic.key as string), Priority.shown, "latest");
-      this.#wholeHistory(station, topic.key as string, shown);
-    }
+    // Shown: read from now on (`resume`); let go for room before, it is the sync's again from now on.
+    if (topic.topic === "live") this.#core.data.opened("transcript", station, topic.key as string, true);
     if (topic.topic === "net" || topic.topic === "way") this.#sampleNet(station, topic.topic);
     // A folder of the drive: kept as it is on the station's disk while shown.
     if (topic.topic === "drive") this.#samplers.set(topicKey(topic), this.#core.runner.fork(this.#sync.driveWatch(station, topic.root as string, topic.path as string)));
@@ -257,6 +252,11 @@ export class StationTopics implements Owner {
     // A folder of the drive: read again each time it is shown (what is held is shown meanwhile); while shown, the station
     // says when something in it changes (sync.ts `driveWatch`).
     if (topic.topic === "drive") this.#sync.driveShown(station, topic.root as string, topic.path as string);
+    // Its screens, terminals and logins: read as its stream opens only where shown then, else once shown (sync.ts
+    // `SHOWN_BY`).
+    if (topic.topic === "screens" || topic.topic === "screenCard") this.#sync.owedShown(station, "screens");
+    if (topic.topic === "terminals" || topic.topic === "terminalCard") this.#sync.owedShown(station, "terminals");
+    if (topic.topic === "machineLogins" || topic.topic === "machineLogin" || topic.topic === "machineLoginScreen") this.#sync.owedShown(station, "machineLogins");
     // What a search finds there: asked once its words settle, while shown (sync.ts `searchShown`).
     if (topic.topic === "stationSearch") this.#sync.searchShown(topic);
     // The agents' memory: read each time it is shown (agents write it as they work), what was read last shown meanwhile.
@@ -290,8 +290,12 @@ export class StationTopics implements Owner {
         this.#sync.chatPeekShown(station, session);
       }
     }
+    // A history shown, or shown again: what the sync would bring of it next (its latest page, what came after what is
+    // held, a hole: nothing tells of a transcript not shown, sync.ts `spare`) comes first, then what is before it while
+    // that is to be brought whole (its history page, not its agent's card: `#wholeHistory`).
     if (topic.topic === "live") {
-      if (this.#sync.isSparing(station)) this.#sync.channels.bring(transcriptOf(station, topic.key as string), Priority.shown, "latest");
+      const shown = this.#sync.channels.bring(transcriptOf(station, topic.key as string), Priority.shown, "latest");
+      this.#wholeHistory(station, topic.key as string, shown);
       this.#sync.openEvents(station, false);
     }
     if (topic.topic === "stationRates" || topic.topic === "hostLive" || topic.topic === "host" || topic.topic === "net") this.#sync.openEvents(station, false);
@@ -740,13 +744,18 @@ export class StationTopics implements Owner {
   // ── threads ──
 
   /// The thread's summary as the station's lists say.
-  /// A session used now: its history brought whole in the background, down to its first entry, as the sync keeps it so
-  /// while it is used lately (the station says how far each goes).
-  /// `after`: what is shown of it is brought first (one task a channel: asked for while that one waits, this would be it).
-  #wholeHistory(station: string, key: string, after: Deferred.Deferred<void, CoreError> | null = null): void {
+  /// A history shown: brought whole in the background, down to its first entry, while it is to be (channel-kinds.ts
+  /// `whole`: its history page, not its agent's card). `after`: what is shown of it is brought first (one task a channel:
+  /// asked for while that one waits, this would be it).
+  #wholeHistory(station: string, key: string, after: Deferred.Deferred<void, CoreError> | null): void {
     const whole = () => void this.#sync.channels.bring(transcriptOf(station, key), Priority.background, "whole");
     if (after === null) whole();
     else this.#core.runner.fork(Effect.ignore(Deferred.await(after)).pipe(Effect.andThen(Effect.sync(whole))));
+  }
+
+  /// A history page shown (views.ts `#historyShown`): its latest first, then all before it (`#wholeHistory`).
+  historyShown(station: string, key: string): void {
+    this.#wholeHistory(station, key, this.#sync.channels.bring(transcriptOf(station, key), Priority.shown, "latest"));
   }
 
   summary(station: string, id: number): unknown {

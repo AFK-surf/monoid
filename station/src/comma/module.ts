@@ -11,7 +11,8 @@ import { member } from "../mesh/peer.ts";
 import { stationLang } from "../ops/i18n.ts";
 import { Agents } from "../sessions/agents.ts";
 import { ControlPlane, Parts, Paths, Peers, Previous, Readers, StationConfig, Store } from "../services.ts";
-import { makeComma } from "./index.ts";
+import { commaConnects, makeComma } from "./index.ts";
+import { CmftConnectRuntime } from "./cmft.ts";
 import { type CommaChats, OwnerActivity, workspaceMetaOf } from "./surface.ts";
 import { CHANGED, READ, READ_FILE, SAY, type WorkspaceReads, answerText, peerChangeNotifier, peerRead, workspaceRead } from "./peer.ts";
 import { routerReadFile, routerReads, routerSaysAfter } from "./chats.ts";
@@ -241,6 +242,28 @@ export const CommaLive = Layer.effectDiscard(
       let seen = scopeVersion;
       return cloud.listen(() => { if (seen !== scopeVersion) { seen = scopeVersion; changed(); } });
     };
+    let sendCommaNotification: (connectId: string, method: string, params: Record<string, unknown>) => boolean = () => false;
+    const cmft = yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const rt = new CmftConnectRuntime({
+          hub: agents.hub,
+          store,
+          dataDir: data,
+          sendNotification: (connectId, method, params) => sendCommaNotification(connectId, method, params),
+          connectServerUrl: (connectId) => commaConnects(config.raw()).find((c) => c.id === connectId && c.enabled)?.server ?? null,
+        });
+        rt.start();
+        agents.hub.setExtraInstructions((key) => rt.extraInstructions(key));
+        agents.mcp.setSessionTools((session) => rt.sessionToolsFor(session));
+        return rt;
+      }),
+      (rt) =>
+        Effect.promise(async () => {
+          agents.hub.setExtraInstructions(null);
+          agents.mcp.setSessionTools(undefined);
+          await rt.close();
+        }),
+    );
     const comma = yield* connectsPart((options) => makeComma({ ...options, scope, empty, home: () => cloud.home(), within,
       scopeVersion: () => scopeVersion, onScopeChange, previousExited: previous.exited,
       name: (ws) => {
@@ -263,7 +286,9 @@ export const CommaLive = Layer.effectDiscard(
       ownerActiveAt: (_ws, owner) => activity.get(owner),
       onOwnerActiveChange,
       modelsVersion: () => agents.hub.config().profiles,
-      stationId: () => cloud.state?.station ?? null }), { kind: "comma", shown: (c, raw) => c.shown(raw), entry: commaEntry });
+      stationId: () => cloud.state?.station ?? null,
+      cmft }), { kind: "comma", shown: (c, raw) => c.shown(raw), entry: commaEntry });
+    sendCommaNotification = (connectId, method, params) => comma.sendNotification(connectId, method, params);
     yield* Effect.acquireRelease(
       Effect.sync(() => agents.hub.setTaskMemory((key) => comma.tasks.memoryBySession(key))),
       () => Effect.sync(() => agents.hub.setTaskMemory(null)),

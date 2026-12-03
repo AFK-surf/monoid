@@ -4,10 +4,10 @@
 // Startup sequence (as `stillfail_host`'s, without `core_runtime`):
 //   1. `host::install()` installs `invar/packages/host` (Metal / GTK4 / D3D11 / Android).
 //   2. `sf_assets_native` + `sfapp_assets_native` register embedded icons & fonts.
-//   3. `pion_stillfail_host_attach()` (`stillfail_host_glue.c` with `-DSTILLFAIL_CORE_TS`) enters Pion MT mode on
-//      the main thread, binds `pion/app/packages/core` to the app's `core_api.h` core (`pion_mbc_attach_core_api`),
-//      marks `stillfail`'s `core_linked() == 1`, and wires reports, the local station and routed remote-screen
-//      media/acks.
+//   3. `pion_stillfail_host_attach()` (`stillfail_host_glue.c` with `-DSTILLFAIL_CORE_TS`) keeps single-threaded
+//      Pion RC/slab fast paths (the Hermes core never executes Pion code), binds `pion/app/packages/core` to the
+//      app's `core_api.h` core (`pion_mbc_attach_core_api`), marks `stillfail`'s `core_linked() == 1`, and wires
+//      reports, the local station and routed remote-screen media/acks.
 //   4. `stillfail::run_app()` opens the real native window and starts the core.
 
 import "host"

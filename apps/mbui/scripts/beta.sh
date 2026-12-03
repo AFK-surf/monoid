@@ -76,8 +76,9 @@ build_number() {
 # alone is no new package, and goes out with the next, its core made anew.
 APP_SRC=(apps/mbui/src apps/mbui/core apps/mbui/android apps/mbui/ios apps/mbui/windows apps/mbui/engine
   libs/ui/src libs/ui/android libs/ui/moon.mod apps/mbui/moon.mod apps/mbui/moon.work client media vendor
+  pion/updater/packages pion/updater/scripts/build.sh pion/updater/pion.toml pion/updater/pion.lock pion/base/packages/base_codec pion/station/TOOLCHAIN
   rules/js shared/release-keys.ts shared/moved-from.ts shared/station-busy.ts shared/tofu-form.ts web/public/avatars/index.json
-  ':(exclude,glob)**/test/**' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/*_test.mbt' ':(exclude,glob)**/*_wbtest.mbt' ':(exclude,glob)**/*.test.*'
+  ':(exclude,glob)**/test/**' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/*_test.mbt' ':(exclude,glob)**/*_wbtest.mbt' ':(exclude,glob)**/*_test.pion' ':(exclude,glob)**/*_test.c' ':(exclude,glob)**/*.test.*'
   ':(exclude,glob)**/*.md')
 # the commit PART's feed names now (versionCode n is main's nth commit); nothing when it has none
 released() {
@@ -360,7 +361,16 @@ linux() {
   name=linux/stillfail-mbui-$n-$arch-linux.tar.gz
   tgz=$RELEASE_DIR/$part/$name
   tar -C "$C/linux-stage" -czf "$tgz" still.fail-mbui
-  feed "$part" "$n" "$name" "$tgz"
+  local linux_sig=""
+  # Fail closed on main (production publish) so Linux releases never ship unsigned; bind the gunzipped tar hash
+  # (--raw-archive) and 90-day expiry into the Ed25519 signature so delta reconstruction cannot be tampered with.
+  if [ -n "${RELEASE_SIGNING_KEY:-}" ] || [ "${GITHUB_REF:-}" = refs/heads/main ]; then
+    local linux_expires=$(( $(date +%s) + 7776000 ))
+    node "$REPO/scripts/release-sign.ts" file "$tgz" --kind stillfail-desktop-linux --build "$n" \
+      --expires "$linux_expires" --raw-archive
+    linux_sig="$tgz.sig"
+  fi
+  feed "$part" "$n" "$name" "$tgz" "$linux_sig"
   summary "- Linux app 0.1.$n ($arch): $(wc -c < "$tgz" | tr -d ' ') bytes, tarred in $(secs $t0) s"
 }
 

@@ -1258,7 +1258,7 @@ test("devin_fusion_pairings_factor_by_lead_and_sidekick_stay_removable_when_tick
       { id: "claude-opus-5-5", name: "Opus 5.5", maker: { id: "anthropic", name: "Anthropic" }, sides: [0] },
       { id: "gpt-6-sol", name: "GPT-6 Sol", maker: { id: "openai", name: "OpenAI" }, sides: [0] },
     ],
-    sides: [{ id: "swe-2-medium", name: "SWE-2 · 中", maker: { id: "devin", name: "Cognition" } }],
+    sides: [{ id: "swe-2-medium", name: "SWE-2 · Medium", maker: { id: "devin", name: "Cognition" } }],
   });
   assert.equal(p.buildFusion(null), null);
 });
@@ -1271,6 +1271,18 @@ test("colab CU credits balance keeps CU suffix with formatted decimal", () => {
   assert.equal(frac.creditsText, "2,489.95 CU");
   const dollar = p.times({ state: "ok", windows: [], credits: { balance: "12.5" } }, c) as Record<string, unknown>;
   assert.equal(dollar.creditsText, t("core-views.present.credits.balance", { balance: "12.5" }));
+});
+
+test("an additional budget is said as on, ahead of the included requests' counter but behind unlimited", () => {
+  const c = { now: 1_900_000_000_000, offsetMin: 480 };
+  const on = p.times({ state: "ok", windows: [], credits: { hasCredits: true, unlimited: false, balance: "0 / 300", overage: true } }, c) as Record<string, unknown>;
+  assert.equal(on.creditsText, t("core-views.present.credits.overage"));
+  const within = p.times({ state: "ok", windows: [], credits: { hasCredits: true, unlimited: false, balance: "216 / 300", overage: true } }, c) as Record<string, unknown>;
+  assert.equal(within.creditsText, t("core-views.present.credits.overage"));
+  const unlimited = p.times({ state: "ok", windows: [], credits: { hasCredits: true, unlimited: true, balance: null, overage: true } }, c) as Record<string, unknown>;
+  assert.notEqual(unlimited.creditsText, t("core-views.present.credits.overage"));
+  const off = p.times({ state: "ok", windows: [], credits: { hasCredits: false, unlimited: false, balance: "0 / 300" } }, c) as Record<string, unknown>;
+  assert.notEqual(off.creditsText, t("core-views.present.credits.overage"));
 });
 
 test("present.connect distinguishes Comma for Teams and personal Comma in both zh and en", () => {

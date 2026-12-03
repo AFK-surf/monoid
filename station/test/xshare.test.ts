@@ -60,9 +60,13 @@ class Shares {
   chatShares() {
     return new Map(this.rows);
   }
-  setChatShare(k: string, to: any[], write: boolean, by: string) {
+  setChatShare(k: string, to: any[], write: boolean, by: string, thread: number | null = null) {
     if (to.length === 0) this.rows.delete(k);
-    else this.rows.set(k, { to, write, by, at: 1 });
+    else this.rows.set(k, { to, write, by, at: 1, thread });
+  }
+  // Each chat here goes by its own key alone: the one chat its share gives.
+  shareCandidates(k: string) {
+    return [{ id: k.length, home: k }];
   }
   // Shares lapse in the real store (xshare-hub.test.ts): here none does.
   chatShareLapsed() {
@@ -131,6 +135,24 @@ const settle = async (...stations: Station[]) => {
 /// Asks `to` as `from` would over the transport (as another workspace's station), for `from`'s workspace (`as`)
 /// unless the request names one.
 const outside = (from: Station, to: Station, request: any) => to.xshare.outside(from.id, "as" in request ? request : { ...request, as: from.roster.workspace });
+
+test("one workspace more is added to the share kept with that very chat, never to what a page took from another chat", async () => {
+  all.clear();
+  down.clear();
+  const w1 = new Roster(W1, "Team", [{ id: X, name: "studio" }]);
+  const w2 = new Roster(W2, "Home", [{ id: P, name: "laptop" }]);
+  const w3 = new Roster("01W3", "Third", [{ id: Q, name: "desk" }]);
+  const x = station(X, w1);
+  // Chat A (thread 2) of key c1 is shared with W2 to write in.
+  await x.xshare.share("c1", [{ workspace: W2, name: "Home", stations: w2.stations }], true, "a@x", 2);
+  // W3 added for another chat of the same key (thread 9): it gets W3 alone, to read; W2 and its writing stay A's.
+  const other = await x.xshare.add("c1", { workspace: "01W3", name: "Third", stations: w3.stations }, "a@x", 9);
+  assert.deepEqual([other?.to.map((t) => t.workspace), other?.write], [["01W3"], false]);
+  // Added for A itself: W2 and its writing kept, W3 with them.
+  await x.xshare.share("c1", [{ workspace: W2, name: "Home", stations: w2.stations }], true, "a@x", 2);
+  const same = await x.xshare.add("c1", { workspace: "01W3", name: "Third", stations: w3.stations }, "a@x", 2);
+  assert.deepEqual([same?.to.map((t) => t.workspace), same?.write], [[W2, "01W3"], true]);
+});
 
 test("a chat shared with another workspace reaches its stations once a member said to take it, and is read-only unless written to", async () => {
   all.clear();
@@ -697,7 +719,7 @@ test("legacy hosted.told[station] upgrade delivers removal to W2 even after deli
     }),
   );
   const store = new Shares();
-  store.setChatShare("c1", [{ workspace: W4, name: "Four" }], false, "a@x");
+  store.setChatShare("c1", [{ workspace: W4, name: "Four" }], false, "a@x", 2);
   const sent: { to: string; workspace: string; gone: boolean; from?: string }[] = [];
   let failW2 = true;
   const x = new ChatShares({
@@ -1296,7 +1318,7 @@ test("round-6 P2-2: pre-PR hosted record without `from` still sends W3 removal w
   );
 
   const xShares = new Shares();
-  xShares.setChatShare("c_move", [{ workspace: W2, name: "Target" }], true, "a@x");
+  xShares.setChatShare("c_move", [{ workspace: W2, name: "Target" }], true, "a@x", 6);
   const offline = new Set<string>([Q]);
   const nodes = new Map<string, ChatShares>();
 

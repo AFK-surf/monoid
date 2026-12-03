@@ -252,7 +252,7 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone history": (678, 484, 66),
   "phone history-details": (614, 435, 88),
   "phone drive": (713, 573, 74),
-  "phone drive-roots": (461, 376, 60),
+  "phone drive-roots": (461, 358, 53),
   "phone drive-download": (725, 585, 76),
   "phone drive-empty": (453, 365, 58),
   "phone drive-failed": (443, 324, 57),
@@ -262,7 +262,7 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone files": (1013, 682, 101),
   "phone files-add-folder": (774, 621, 86),
   "phone files-clash": (773, 623, 86),
-  "phone files-columns": (533, 440, 70),
+  "phone files-columns": (533, 422, 59),
   "phone files-list": (713, 573, 74),
   "phone files-preview": (713, 573, 74),
   "phone files-split": (713, 573, 74),
@@ -375,7 +375,8 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone screen-trackpad-command": (804, 532, 62),
   "phone settings-home": (984, 635, 78),
   "phone settings-appearance": (579, 395, 51),
-  "phone settings-experimental": (444, 314, 41),
+  // Budget-raise: Experimental features now displays a fourth row (agyFileInput) summarizing per-workspace Antigravity file input status and opening its workspace picker dialog.
+  "phone settings-experimental": (496, 350, 44),
   // Budget-raise: Account now displays a workspace visibility switch for each membership and explains which notifications still arrive.
   "phone settings-me": (572, 388, 55),
   "phone settings-me-reading": (554, 385, 53),
@@ -803,7 +804,8 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "wide screen-trackpad-command": (1286, 884, 80),
   "wide settings-home": (668, 503, 81),
   "wide settings-appearance": (709, 549, 107),
-  "wide settings-experimental": (526, 419, 64),
+  // Budget-raise: Experimental features now displays a fourth row (agyFileInput) summarizing per-workspace Antigravity file input status and opening its workspace picker dialog.
+  "wide settings-experimental": (571, 453, 72),
   "wide settings-me": (668, 503, 81),
   "wide settings-me-reading": (693, 520, 87),
   "wide settings-workspace": (764, 572, 110),

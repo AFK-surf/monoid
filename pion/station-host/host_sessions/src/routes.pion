@@ -22,6 +22,7 @@ pub enum Command {
   PutDecisionPolicy(Option[String], String)
   GetOverview(Option[String])
   PutConnect(String, String)
+  DeleteConnect(String)
   ListPresets
   CreatePreset(String)
   UpdatePreset(String, String)
@@ -49,8 +50,12 @@ pub enum Request {
   Serving
   Http(Command, host_http::Pending)
   ConnectInbound(host_connects::ConnectInboundEvent)
+  CommaRpc(host_connects::CommaInboundRpc)
+  GroupRpc(host_connects::GroupInboundRpc)
+  TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
   PostProgress(String, Bool)
   PublishOverview
+  DeleteConnectFinish(host_http::Pending)
   // Real actor-side rig downgrade stop: (due_workspaces_csv, home_ws, rig_only, persons_by_ws_json, reply)
   RigDowngrade(String, String, Bool, String, Channel[Result[Unit, String]])
   RuntimeId(String,String,String)
@@ -70,6 +75,13 @@ pub enum Request {
   Hold(String,Channel[Bool])
   // Chats handed away, shown here or back (\n-joined keys): their turns and devices told.
   Moved(String)
+  // config.json's connects changed (one moved here or away): run as it says now.
+  ConnectsChanged
+  // These connects (\n-joined ids) to stop taking what their platforms say, told true once they did and what they
+  // took before is in the store (a whole move's, before its chats go).
+  ConnectsPause(String,Channel[Bool])
+  // Those paused to run again as config.json says.
+  ConnectsResume
 }
 
 fn call(box : host_runtime::Mailbox[Request], command : Command) -> host_http::Reply {
@@ -182,6 +194,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PutConnect(id, text), done) })
     }))
+    routes.pattern("DELETE","/admin-api/connects/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::DeleteConnect(id), done) })
+    }))
     routes.get("/admin-api/presets",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::ListPresets, done) })
     }))
@@ -214,6 +230,12 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
         }))
         routes.add("POST","/admin-api/move/back",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
           host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { m.start_later("",true,text,"local",done) })
+        }))
+        routes.get("/admin-api/retire/preview",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+          host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { m.retire_later("",false,done) })
+        }))
+        routes.add("POST","/admin-api/retire",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+          host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { m.retire_later("",true,done) })
         }))
         routes.get("/admin-api/moved",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
           let q = req.query

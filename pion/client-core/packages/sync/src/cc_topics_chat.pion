@@ -6,6 +6,7 @@ import "protocol"
 import "sql"
 import "store"
 import "views"
+import "present"
 
 /// What only the host the core runs in knows as it answers `chats`, `chat` and `stations`: its clock and zone, the
 /// viewer's language and email, and which stations it is linked to now. These topics are answered by
@@ -214,10 +215,49 @@ pub fn ClientCore::answer_chat_topic(self : ClientCore, id : Int64, topic : prot
     lang=host.lang,
     online=online,
     station_name=if online { "" } else { self.station_name_of(final_st, host) },
+    notices=Some(self.notice_context(final_st)),
+    reads=self.chat_reads(final_st, host),
   ) {
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.with_xshare(j, final_st, host.viewer_email, host.lang), None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
+/// What a chat's notices are said with (`views.ts` `#shown`): the station's overview as kept, whether the viewer is an
+/// owner or an admin of its workspace, and the product's name as this core's cloud says it.
+fn ClientCore::notice_context(self : ClientCore, station : String) -> views::NoticeContext {
+  let overview = self.choose_overview_or_null(station)
+  let role = self.choose_role(choose_scope_of(station))
+  views::NoticeContext::new(overview, role == "owner" || role == "admin", i18n::product_of(self.cloud_origin).name)
+}
+
+/// What a chat's agents are said with beyond their records (`views::ChatReads`): their models' short names as the
+/// model controls say them (`model.ts` `shortIfShorter`), and what the station's `overview` says of each
+/// (`chat_agent_overview_parts`: its connect, profile, account, attention and speed mark); no message's words read of
+/// a file.
+pub fn chat_agent_reads(overview : base_codec::Json, c : present::PresentClock) -> views::ChatReads {
+  let lang = c.lang
+  views::ChatReads::{
+    model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, lang) },
+    overview_parts: fn(raw : base_codec::Json, connect : Option[String]) -> Array[(String, base_codec::Json)] {
+      present::chat_agent_overview_parts(overview, raw, connect, c)
+    },
+    agy_text: fn(_ : String) -> Option[String] { None },
+    agy_wanted: fn(_ : String, _ : Option[String]) -> Unit { () },
+  }
+}
+
+/// What a chat's page of `station` is said with beyond its own records: its agents' (`chat_agent_reads`, of the
+/// station's overview as kept) and the words of messages sent as files (`cc_agy_texts.pion`).
+fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost) -> views::ChatReads {
+  let c = present::PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
+  let agents = chat_agent_reads(self.choose_overview_or_null(station), c)
+  views::ChatReads::{
+    model_short: agents.model_short,
+    overview_parts: agents.overview_parts,
+    agy_text: fn(path : String) -> Option[String] { self.agy_text_of(station, path) },
+    agy_wanted: fn(path : String, key : Option[String]) -> Unit { self.agy_text_wanted(station, path, key) },
   }
 }
 

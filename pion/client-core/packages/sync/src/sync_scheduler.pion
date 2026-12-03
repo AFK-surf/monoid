@@ -35,6 +35,9 @@ pub struct SyncScheduler {
   mut required_cred_epoch_getter : Option[() -> Option[Int64]]
   mut account_epoch_getter : Option[() -> Int64]
   mut on_resource_confirmed : Option[(String, Int64, Int64) -> Unit]
+  // the one read of the workspace's lock (`ClientCore::read_lock_of_k`), which asks this station among the others: the
+  // sync's lock fetch is that read, never a `GET /lock` of its own
+  mut lock_reader : Option[((LockFetchOutcome) -> Unit) -> Unit]
 }
 
 pub fn SyncScheduler::new(
@@ -73,7 +76,13 @@ pub fn SyncScheduler::new(
     required_cred_epoch_getter: None,
     account_epoch_getter: None,
     on_resource_confirmed: None,
+    lock_reader: None,
   }
+}
+
+/// The read the sync's lock fetch is (`ClientCore::read_lock_of_k` of this station's workspace).
+pub fn SyncScheduler::set_lock_reader(self : SyncScheduler, reader : ((LockFetchOutcome) -> Unit) -> Unit) -> Unit {
+  self.lock_reader = Some(reader)
 }
 
 /// Bind an `AuthGenTracker` so non-lock station reads run through fail-open `guarded_read_k`.
@@ -426,19 +435,23 @@ fn SyncScheduler::run_lock_refresh_loop_k(
         }
         self.pending_lock_refresh = true
         let delay = lock_retry_backoff_ms(attempt)
-        // timer: bounded exponential backoff retry on typed transient GET /lock or SQLite persist failure.
-        effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
-          if self.transport_epoch != enqueue_epoch {
-            k(effect::Exit::Succeeded(()))
-            return
-          }
-          match sex {
-            effect::Exit::Interrupted => {
-              self.lock_refresh_running = false
-              k(effect::Exit::Interrupted)
+        // (waited on a task of its own: the read answers on the task of whichever station answered last)
+        let _ = rt.fork_quiet_named("lock-retry:" + self.station, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          // timer: bounded exponential backoff retry on typed transient GET /lock or SQLite persist failure.
+          effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
+            dk(effect::Exit::Succeeded(()))
+            if self.transport_epoch != enqueue_epoch {
+              k(effect::Exit::Succeeded(()))
+              return
             }
-            _ => self.run_lock_refresh_loop_k(rt, enqueue_epoch, attempt + 1, k)
-          }
+            match sex {
+              effect::Exit::Interrupted => {
+                self.lock_refresh_running = false
+                k(effect::Exit::Interrupted)
+              }
+              _ => self.run_lock_refresh_loop_k(rt, enqueue_epoch, attempt + 1, k)
+            }
+          })
         })
       }
     }
@@ -491,83 +504,25 @@ fn SyncScheduler::fetch_lock_inner_k(
         tk(effect::Exit::Succeeded(LockFetchOutcome::PermanentFail(effect::EffectError::Custom("transport_epoch_changed"))))
         return
       }
-      let req_fn = self.transport.request_k
-      req_fn("GET", "/lock", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
-        if self.transport_epoch != enqueue_epoch {
-          tk(effect::Exit::Succeeded(LockFetchOutcome::PermanentFail(effect::EffectError::Custom("transport_epoch_changed"))))
-          return
+      // (the workspace's one read of its lock, this station among those it asks; nothing read where none is wired)
+      match self.lock_reader {
+        None => {
+          self.completed_order.push("lock")
+          tk(effect::Exit::Succeeded(LockFetchOutcome::Done(false)))
         }
-        match ex {
-          effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
-          effect::Exit::Failed(e) => {
-            if is_transient_lock_transport_error(e) {
-              tk(effect::Exit::Succeeded(LockFetchOutcome::TransientFail(e)))
-            } else {
-              tk(effect::Exit::Succeeded(LockFetchOutcome::PermanentFail(e)))
-            }
+        Some(read) =>
+        read(fn(out : LockFetchOutcome) -> Unit {
+          if self.transport_epoch != enqueue_epoch {
+            tk(effect::Exit::Succeeded(LockFetchOutcome::PermanentFail(effect::EffectError::Custom("transport_epoch_changed"))))
+            return
           }
-          effect::Exit::Succeeded(reply) => {
-            if reply.status == 404 {
-              self.completed_order.push("lock")
-              tk(effect::Exit::Succeeded(LockFetchOutcome::Done(false)))
-              return
-            }
-            if reply.status < 200 || reply.status >= 300 {
-              let err = effect::EffectError::Custom("lock fetch status " + reply.status.to_string())
-              if reply.status >= 500 || reply.status == 429 {
-                tk(effect::Exit::Succeeded(LockFetchOutcome::TransientFail(err)))
-              } else {
-                tk(effect::Exit::Succeeded(LockFetchOutcome::PermanentFail(err)))
-              }
-              return
-            }
-            match base_codec::json_parse(bytes_to_str(reply.body)) {
-              base_codec::JsonParseResult::Err(e) =>
-              tk(effect::Exit::Succeeded(LockFetchOutcome::PermanentFail(effect::EffectError::Custom(e))))
-              base_codec::JsonParseResult::Ok(j) => {
-                if self.transport_epoch != enqueue_epoch {
-                  tk(effect::Exit::Succeeded(LockFetchOutcome::PermanentFail(effect::EffectError::Custom("transport_epoch_changed"))))
-                  return
-                }
-                let has_entries = match base_codec::json_get(j, "entries") {
-                  Some(base_codec::Json::Arr(xs)) => xs.length() > 0
-                  _ => false
-                }
-                // (one keeping a head with no entry after it, saying what it serves: a moved chain's making read of it)
-                let says_serves = match base_codec::json_get(j, "head") {
-                  Some(base_codec::Json::Obj(_)) =>
-                  match base_codec::json_get(j, "serves") {
-                    Some(base_codec::Json::Arr(xs)) => xs.length() > 0
-                    _ => false
-                  }
-                  _ => false
-                }
-                // (a station's answer that says no head at all is no answer, `classifyLockHead`'s unknown: nothing of it
-                // held or taken as its word on the lock)
-                let says_head = base_codec::json_get(j, "head").is_some()
-                if says_head && (has_entries || says_serves) {
-                  match self.events.notify_lock_payload_result(j) {
-                    Ok(_) => ()
-                    Err(msg) => {
-                      let err = effect::EffectError::Custom("lock apply failed: " + msg)
-                      if msg.contains("failed to persist lock state") ||
-                      msg.contains("persisted lock state unreadable") {
-                        tk(effect::Exit::Succeeded(LockFetchOutcome::TransientFail(err)))
-                      } else {
-                        tk(effect::Exit::Succeeded(LockFetchOutcome::PermanentFail(err)))
-                      }
-                      return
-                    }
-                  }
-                }
-                self.completed_order.push("lock")
-                // (a chain taken only where its answer said its head: one that said none brought nothing)
-                tk(effect::Exit::Succeeded(LockFetchOutcome::Done(has_entries && says_head)))
-              }
-            }
+          match out {
+            LockFetchOutcome::Done(_) => self.completed_order.push("lock")
+            _ => ()
           }
-        }
-      })
+          tk(effect::Exit::Succeeded(out))
+        })
+      }
     },
     fn(ex : effect::Exit[LockFetchOutcome]) -> Unit {
       match ex {
@@ -579,11 +534,9 @@ fn SyncScheduler::fetch_lock_inner_k(
   )
 }
 
-/// Schedule a workspace lock fetch (`GET /lock`) at the given priority.
-/// Parses `{ head, entries, aside? }` and forwards it to `StationEvents::notify_lock_payload`
-/// (`ClientCore::handle_lock_event` -> `ClientCore::apply_lock_chain`), preserving Gate #2
-/// genesis pinning, anti-rollback, and SQLite `workspace_pref(ws, "lock")` persistence.
-/// Never blocked by `authGen` (lock itself updates `authGen`), guarded by `transport_epoch`.
+/// Schedule the workspace's one read of its lock (`ClientCore::read_lock_of_k`, this station among those it asks) at
+/// the given priority: `true` where a station answered. Never blocked by `authGen` (the lock itself moves it), guarded
+/// by `transport_epoch`.
 pub fn SyncScheduler::fetch_lock_k(
   self : SyncScheduler,
   priority : Int,

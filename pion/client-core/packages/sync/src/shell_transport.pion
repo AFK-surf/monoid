@@ -301,24 +301,55 @@ pub fn build_lock_claim(
   base_codec::json_obj(fields)
 }
 
-/// Parse station lock-refusal control answers identically to `client/core-ts/src/station/mesh-wire.ts:518-525`.
+/// Parse station lock-refusal control answers identically to `client/core-ts/src/station/mesh-wire.ts:518-525`. The
+/// refusal as the station said it goes with the error of the request it failed, on a line of its own after the words
+/// (`LockUnconfirmed`'s `lock`, `failure.data`): read by `station_mesh_refusal_json`, never shown
+/// (`effect_error_text` says the first line alone).
 pub fn station_mesh_refusal(answer : base_codec::Json, reason : String) -> Option[effect::EffectError] {
+  let said = "\n" + base_codec::json_stringify(answer)
   match j_opt_str(answer, "code") {
     Some(code) => {
       if code == "lock_unconfirmed" {
-        return Some(effect::EffectError::Custom("lock_unconfirmed:" + reason))
+        return Some(effect::EffectError::Custom("lock_unconfirmed:" + station_mesh_refusal_text(reason) + said))
       }
       if code == "lock_station" {
         let why = match j_opt_str(answer, "why") {
           Some(w) => if w.length() > 0 { w } else { reason }
           None => reason
         }
-        return Some(effect::EffectError::Custom("lock_station:" + why))
+        return Some(effect::EffectError::Custom("lock_station:" + station_mesh_refusal_text(why) + said))
       }
       None
     }
     None => None
   }
+}
+
+/// What a station's refusal of a link said, as the error of the request it failed carries it (`station_mesh_refusal`);
+/// None for any other error.
+pub fn station_mesh_refusal_json(e : effect::EffectError) -> Option[base_codec::Json] {
+  let msg = match e {
+    effect::EffectError::Custom(s) => s
+    effect::EffectError::BothFailed(a, _) => return station_mesh_refusal_json(a)
+    _ => return None
+  }
+  if !msg.starts_with("lock_unconfirmed:") && !msg.starts_with("lock_station:") {
+    return None
+  }
+  let cut = msg.index_of("\n")
+  if cut < 0 {
+    return None
+  }
+  match base_codec::json_parse(msg.slice(cut + 1, msg.length())) {
+    base_codec::JsonParseResult::Ok(j) => Some(j)
+    base_codec::JsonParseResult::Err(_) => None
+  }
+}
+
+/// The words of an error, without what a refusal carries after them (`station_mesh_refusal`).
+fn station_mesh_refusal_text(msg : String) -> String {
+  let cut = msg.index_of("\n")
+  if cut < 0 { msg } else { msg.slice(0, cut) }
 }
 
 /// Structured admission state parsed from `Link::admitted_k` or `Link::exchange_k`.
@@ -355,7 +386,7 @@ pub fn parse_mesh_admission(ans : base_codec::Json) -> MeshAdmission {
 
 fn effect_error_text(e : effect::EffectError) -> String {
   match e {
-    effect::EffectError::Custom(s) => s
+    effect::EffectError::Custom(s) => station_mesh_refusal_text(s)
     effect::EffectError::IoError(s) => s
     effect::EffectError::Interrupt => "interrupted"
     effect::EffectError::QueueShutdown => "queue_shutdown"
@@ -545,6 +576,18 @@ pub fn MeshStationTransport::live_link_identity(self : MeshStationTransport) -> 
       self.live_link_admitted_epoch = ep
       (link.uid, ep)
     }
+  }
+}
+
+/// How the current serving link reaches the station (`mesh.ts` `way` of the current link): its path and relay's host;
+/// none with no link usable.
+pub fn MeshStationTransport::way(self : MeshStationTransport) -> Option[(Option[String], Option[String])] {
+  if self.closed {
+    return None
+  }
+  match self.active_link {
+    Some(link) => if link.usable() { Some(link.way()) } else { None }
+    None => None
   }
 }
 

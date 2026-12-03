@@ -3,6 +3,7 @@ import "builders_requested"
 import "host_connects"
 import "host_http"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
 import "station_sys"
 
@@ -211,12 +212,85 @@ fn admin_put_connect(
     Ok(Obj(fs)) => base_codec::json_obj(fs)
     _ => return reply(400, "{\"error\":\"invalid JSON\"}")
   }
-  match host_connects::update_connect_config(w, data, connect_id, patch) {
+  let (prev_is_group, prev_group_enabled, prev_group_sig) = {
+    let mut is_g = false
+    let mut en = false
+    let mut s = ""
+    for c in host_connects::read_connects_config_path(data) {
+      if c.id == connect_id && c.kind == "group" {
+        is_g = true
+        en = c.enabled
+        s = host_connects::group_scope_signature(data, c)
+        break
+      }
+    }
+    (is_g, en, s)
+  }
+  match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    host_connects::apply_connect_config_patch(fields, connect_id, patch)
+  }) {
     Err(e) => return reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
     Ok(_) => ()
   }
+  // P2-1: synchronously clear 401/403 latch on disable or credential/workspace change (no 100 ms supervisor race).
+  let clear_auth = match base_codec::json_get(patch, "enabled") { Some(Bool(false)) => true; _ => false }
+  || match base_codec::json_get(patch, "comma") {
+    Some(Obj(cfs)) => {
+      let co = base_codec::json_obj(cfs)
+      let has_s = match base_codec::json_get(co, "server") { Some(Str(s)) if s.trim() != "" => true; _ => false }
+      let has_t = match base_codec::json_get(co, "token") { Some(Str(s)) if s.trim() != "" => true; _ => false }
+      has_s || has_t
+    }
+    _ => false
+  }
+  || base_codec::json_get(patch, "workspace").is_some()
+  if clear_auth { owner.comma_bridge.clear_auth_failed(connect_id) }
+  let next_group_opt : Option[host_connects::LiveConnectConfig] = {
+    let mut found : Option[host_connects::LiveConnectConfig] = None
+    for c in host_connects::read_connects_config_path(data) {
+      if c.id == connect_id && c.kind == "group" { found = Some(c); break }
+    }
+    found
+  }
+  match next_group_opt {
+    Some(ng) => {
+      let next_group_sig = host_connects::group_scope_signature(data, ng)
+      let disabled_now = prev_is_group && prev_group_enabled && !ng.enabled
+      let enabled_now = prev_is_group && !prev_group_enabled && ng.enabled
+      let sig_changed = next_group_sig != prev_group_sig
+      if disabled_now || sig_changed {
+        owner.group_bridge.clear_auth_failed(connect_id)
+        let _ = owner.group_bridge.begin_disconnect(connect_id)
+      }
+      if disabled_now || enabled_now || sig_changed {
+        match connects { Some(h) => h.register_group_status(ng); None => () }
+      }
+    }
+    None => ()
+  }
   publish_overview(w, db, data, connects, owner, admin, events)
   admin_get_overview_full(w, db, data, None, connects, owner)
+}
+
+fn admin_delete_connect_begin(
+  w : World,
+  data : String,
+  connect_id : String,
+  connects : Option[host_connects::ConnectsHandle],
+  owner : TurnOwner,
+) -> Result[Option[Channel[Bool]], host_http::Reply] {
+  match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    host_connects::delete_connect_config_fields(fields, connect_id)
+  }) {
+    Err(e) => return Err(reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
+    Ok(_) => ()
+  }
+  owner.comma_bridge.clear_auth_failed(connect_id)
+  owner.group_bridge.clear_auth_failed(connect_id)
+  owner.group_bridge.mark_pending_delete(connect_id)
+  let grp_ended = owner.group_bridge.begin_disconnect(connect_id)
+  match connects { Some(h) => h.unregister_channel(connect_id); None => () }
+  Ok(grp_ended)
 }
 
 // ── Presets CRUD ──

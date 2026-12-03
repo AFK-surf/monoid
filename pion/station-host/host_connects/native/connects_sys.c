@@ -156,6 +156,13 @@ int hc_fs_mkdir(int root_fd, const char *rel) {
   return e;
 }
 
+int hc_fs_open_dir_under(int root_fd, const char *rel) {
+  int dirfd = -1;
+  int rc = hc_open_dir_chain_fd(root_fd, rel, 1, &dirfd, NULL, 0);
+  if (rc < 0) return rc;
+  return dirfd;
+}
+
 int hc_fs_unlink(int root_fd, const char *rel, int is_dir) {
   int dirfd = -1;
   char leaf[NAME_MAX + 1];

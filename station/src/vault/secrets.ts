@@ -650,11 +650,46 @@ export class Secrets {
     }) };
   }
 
+  /// Recover approver attribution for a legacy encrypted grant carried from a pre-Wave-6C-1 station process.
+  /// Succeeds only when `grant` matches `request`, verifies cryptographically under `TAG.grant`, and resolves to a
+  /// single active authorized `(sub, device)` in the current lock/vault; revoked, forged, or ambiguous signers fail closed.
+  #recoverLegacySigner(h: Held): Held["signer"] | null {
+    const g = h.grant as Grant | null | undefined;
+    if (g === null || g === undefined || typeof g !== "object" || g.v !== 1) return null;
+    if (g.ws !== h.request.ws || g.request !== h.request.id || g.vault !== h.request.vault || g.item !== h.request.item || g.mode !== h.request.mode) return null;
+    if (h.request.cross !== undefined ? g.sourceWs !== h.request.cross.workspace : g.sourceWs !== undefined) return null;
+    const signKey = typeof g.sig?.key === "string" ? g.sig.key : "";
+    if (signKey === "" || !signedOk(g, TAG.grant)) return null;
+    const lock = this.#d.lock(h.request.ws);
+    if (lock === null) return null;
+    let matches = signersOf(lock, signKey).filter((s) => lock.members.has(s.sub));
+    if (h.request.cross === undefined) {
+      const v = this.#d.vaults.vault(h.request.ws, h.request.vault);
+      if (v === null || v.deleted) return null;
+      matches = matches.filter((s) => v.members.includes(s.sub));
+    } else {
+      const owner = typeof h.request.owner === "string" ? h.request.owner.toLowerCase() : "";
+      if (owner === "") return null;
+      matches = matches.filter((s) => lock.members.get(s.sub)?.email?.toLowerCase() === owner);
+    }
+    if (matches.length !== 1) return null;
+    return { sub: matches[0]!.sub, device: matches[0]!.device, signKey };
+  }
+
   /// What the process before this one held (`carried`), held here too.
-  /// Rolling upgrade: encrypted leases carried from pre-Wave-6C-1 processes without `signer` attribution are dropped
-  /// fail-closed so approver revocation is enforced unconditionally.
+  /// Rolling upgrade: legacy encrypted leases carried without `signer` attribution recover their signer when `grant.sig`
+  /// verifies cryptographically to a single active authorized `(sub, device)` in the live lock/vault; unverified,
+  /// revoked, or ambiguous colliding-key leases still drop fail-closed.
   carry(c: SecretsCarried) {
-    const held = (c.keeper?.held ?? []).filter((h) => h.request.vault === PLAIN || hasValidSigner(h));
+    const held: Held[] = [];
+    for (const h of c.keeper?.held ?? []) {
+      if (h.request.vault === PLAIN || hasValidSigner(h)) {
+        held.push(h);
+      } else {
+        const signer = this.#recoverLegacySigner(h);
+        if (signer !== null) held.push({ ...h, signer });
+      }
+    }
     this.keeper.carry({ boxes: c.keeper?.boxes ?? [], held });
     for (const [id, fields, scopes] of c.unsaved ?? []) {
       if (this.#unsaved.has(id)) continue;

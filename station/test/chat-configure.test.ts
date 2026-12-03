@@ -134,7 +134,7 @@ test("chat_configure inspects and updates a chat on another station and refuses 
 
     // Cross-workspace writable shared chat cannot be configured locally or via peer.
     const [foreign] = await newSession(near.hub, web({ ws: "other", model: "claude-sonnet-4-6" }));
-    near.store.setChatShare(foreign, [{ workspace: "w", name: "W" }], true, "ada@example.com");
+    near.store.setChatShare(foreign, [{ workspace: "w", name: "W" }], true, "ada@example.com", near.store.shareCandidates(foreign)[0]?.id ?? null);
     const foreignLink = near.hub.link(foreign)!;
     assert.match(await near.refused(caller, "chat_configure", { chat: foreignLink, model: "claude-opus-4-6" }), /another workspace/);
     await assert.rejects(configureForPeer(near.hub, { chat: foreignLink, change: { model: "claude-opus-4-6" } }, "w"), /another workspace/);

@@ -24,7 +24,7 @@ struct ClassifyChange {
 
 fn ClientCore::classify_push(self : ClientCore) -> Unit {
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    t.name == "chats" || t.name == "chatRow" || t.name == "projects" || t.name == "project" || t.name == "tags"
+    t.name == "chats" || t.name == "chat" || t.name == "chatRow" || t.name == "projects" || t.name == "project" || t.name == "tags"
   })
 }
 

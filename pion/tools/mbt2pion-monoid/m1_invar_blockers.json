@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "monoid_source_commit": "c8854607cb9aefe77fec5b06e9b52f6bff8b9e01",
-  "invar_target_commit": "44baa89c0d2712e014d3b756fc5b54b1c2e4b77e",
+  "monoid_source_commit": "178d230a9ff974c085100bab3119489c944e109e",
+  "invar_target_commit": "86238cb2783e532eea264bda226e7f7d8d97f56e",
   "summary": {
     "strict_invar_blockers": 13,
     "pure_logic_escape_hatch_candidates": 35,
@@ -108,8 +108,8 @@
       "call_count": 7,
       "locations": [
         "libs/ui/src/controls/chooser_node.mbt:196",
-        "libs/ui/src/controls/hover_card_node.mbt:399",
-        "libs/ui/src/controls/hover_card_node.mbt:680",
+        "libs/ui/src/controls/hover_card_node.mbt:416",
+        "libs/ui/src/controls/hover_card_node.mbt:697",
         "libs/ui/src/controls/player_node.mbt:1415",
         "libs/ui/src/controls/player_node.mbt:2394",
         "libs/ui/src/controls/presented_node.mbt:138",
@@ -323,7 +323,7 @@
         "libs/ui/src/controls/menu_node.mbt:36",
         "libs/ui/src/controls/menu_node.mbt:83",
         "libs/ui/src/controls/menu_node.mbt:131",
-        "libs/ui/src/controls/menu_node.mbt:1557",
+        "libs/ui/src/controls/menu_node.mbt:1594",
         "libs/ui/src/controls/pick_node.mbt:26",
         "libs/ui/src/controls/popover_shell_node.mbt:21"
       ],
@@ -336,7 +336,7 @@
       "source_sig": null,
       "call_count": 1,
       "locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1707"
+        "libs/ui/src/controls/sheet_node.mbt:1728"
       ],
       "note": "Pure-logic builder/helper; upstream to invar preferred, temporary 100%-real-logic overlay allowed if upstream PR is in flight"
     },
@@ -432,9 +432,10 @@
       "source": "@ui.Ground",
       "expected_invar": "ui::Ground",
       "source_sig": null,
-      "call_count": 2,
+      "call_count": 3,
       "locations": [
         "libs/ui/src/controls/change_node.mbt:152",
+        "libs/ui/src/controls/inline_marks.mbt:8",
         "libs/ui/src/controls/markdown.mbt:315"
       ],
       "note": "Pure-logic builder/helper; upstream to invar preferred, temporary 100%-real-logic overlay allowed if upstream PR is in flight"
@@ -478,7 +479,7 @@
       "source": "@ui.Run",
       "expected_invar": "ui::Run",
       "source_sig": null,
-      "call_count": 27,
+      "call_count": 31,
       "locations": [
         "libs/ui/src/controls/ask_line_node.mbt:108",
         "libs/ui/src/controls/ask_outcome_node.mbt:10",
@@ -522,7 +523,7 @@
         "libs/ui/src/controls/chooser_node.mbt:65",
         "libs/ui/src/controls/chooser_node.mbt:188",
         "libs/ui/src/controls/edge_node.mbt:27",
-        "libs/ui/src/controls/menu_drag_node.mbt:20",
+        "libs/ui/src/controls/menu_drag_node.mbt:32",
         "libs/ui/src/controls/menu_node.mbt:47"
       ],
       "note": "Pure-logic builder/helper; upstream to invar preferred, temporary 100%-real-logic overlay allowed if upstream PR is in flight"
@@ -595,7 +596,7 @@
       "source": "@ui.span",
       "expected_invar": "ui::span",
       "source_sig": "pub fn span(String, weight? : Int32, bold? : Bool, italic? : Bool, emph? : Bool, code? : Bool, mono? : Bool, serif? : Bool, face? : Int32?, scale? : Double, color? : Int64, bg? : Int64, ground? : @text.Ground?, strike? : Bool, underline? : Bool, link? : String, drawing? : @text.InlineDrawing?) -> @text.Run",
-      "call_count": 47,
+      "call_count": 53,
       "locations": [
         "libs/ui/src/controls/ask_card_node.mbt:68",
         "libs/ui/src/controls/change_node.mbt:154",

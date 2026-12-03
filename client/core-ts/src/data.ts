@@ -396,20 +396,26 @@ export type DataOptions = {
   /// Whether `workspace`'s current owner is verified against sign-in order (no earlier deferred account remaining).
   ownerVerified?: (workspace: string) => boolean;
   derive?: Derive;
-  /// The most an account's database may take on the device (KEPT by default).
+  /// The most the agents' transcripts of an account's database may take on the device (by default TRANSCRIPTS_KEPT_PHONE
+  /// on a phone, TRANSCRIPTS_KEPT_DESKTOP elsewhere).
   kept?: number;
+  /// Whether the device is a phone (prefs.ts `devicePhone`), asked as room is looked at.
+  phone?: () => boolean;
 };
 
-/// How much room an account's database may take on the device: past it, the agents' transcripts least recently used go,
-/// down to KEPT_TO of it. A chat's messages, rows, threads, sessions, read positions and what was done here are small
-/// and always kept (messages let go to make room for what could not go left 33 of 1388 chats on a Mac, each opened
-/// waiting for the station); a transcript let go is read again once its history is opened. The room it left in the
-/// database's file is given back to the device at the next open (schema.ts giveBackRoom).
-export const KEPT = 256 * 1024 * 1024;
+/// How much room the agents' transcripts of an account's database may take on the device: past it, those least recently
+/// used go, down to KEPT_TO of it. Counted of the transcripts alone (`log_bytes`, db/kept-cache.ts `transcriptsUsed`):
+/// measured of the whole file, a chat's messages (always kept: messages let go to make room for what could not go left
+/// 33 of 1388 chats on a Mac, each opened waiting for the station), the files and Markdown trees kept beside them took
+/// the room, and every transcript went. A transcript let go is read again once its history is opened. The room it left
+/// in the database's file is given back to the device at the next open (schema.ts giveBackRoom).
+export const TRANSCRIPTS_KEPT_PHONE = 256 * 1024 * 1024;
+export const TRANSCRIPTS_KEPT_DESKTOP = 1024 * 1024 * 1024;
 const KEPT_TO = 0.8;
 /// How often, at most, the room taken is looked at as logs are written.
 const KEPT_CHECK_MS = 10_000;
-/// When non-evictable tables alone already exceed KEPT, back off before re-scanning for newly arrived transcripts.
+/// When the transcripts that may not go (shown, read) alone take the room, back off before re-scanning for newly
+/// arrived transcripts.
 const KEPT_FULL_BACKOFF_MS = 10 * 60_000;
 /// Minimum interval between runtime room-reclamation runs triggered by eviction (startup always runs once).
 const ROOM_BACK_EVERY_MS = 5 * 60_000;
@@ -525,9 +531,6 @@ function namedBefore(a: ChatFound, aOrd: number, b: ChatFound, bOrd: number, ask
   return a.id < b.id;
 }
 
-/// How long a session counts as used lately once its chat or history was opened (`usedLately`).
-export const RECENT_MS = 3 * 86_400_000;
-
 export type OpenTiming = { openMs: number; ensureMs: number; importMs: number };
 
 export class Data {
@@ -572,8 +575,6 @@ export class Data {
   #mdFlushing = false;
   /// What showing a page notes besides (a log opened: `opened`), by what it notes: written with the trees (`flushMd`).
   readonly #shownWrites = new Map<string, () => void>();
-  /// When each log was opened this run (`opened`), by `kind station id`: read as it is, its write maybe still to come.
-  readonly #openedAt = new Map<string, number>();
   /// When what is pending of the trees is written (`flushMd`): after what pages wait for (core.ts: store.ts `turn`).
   mdTurn: () => Effect.Effect<void> = () => Effect.yieldNow;
   /// Indexed reads can follow changes without loading a whole topic or keeping a network watch open.
@@ -620,14 +621,16 @@ export class Data {
   /// The marks of databases found damaged as the core ran, as they are written (damageKept).
   readonly #damaged = new Map<string, Promise<void>>();
 
-  /// The most a database may take (KEPT); the logs a UI shows now, with how many show each; when room was last looked at.
-  readonly #kept: number;
+  /// The most a database's transcripts may take (`options.kept`, else by the device: `#cap`); the logs a UI shows now,
+  /// with how many show each; when room was last looked at.
+  readonly #kept: number | undefined;
+  readonly #phone: () => boolean;
   readonly #shown = new Map<string, number>();
   /// A room check already running for an account; writes during it do not start another one.
   readonly #keeping = new Set<AccountDb>();
   /// Accounts currently giving unused pages back to the device (`#giveBackRoom`).
   readonly #givingBack = new Set<AccountDb>();
-  /// Per-db backoff timestamp when non-evictable tables alone exceed KEPT.
+  /// Per-db backoff timestamp when the transcripts that may not go alone exceed the room.
   readonly #keptUntil = new WeakMap<AccountDb, number>();
   /// Last time runtime eviction ran `#giveBackRoom` for each db.
   readonly #gaveBackAt = new WeakMap<AccountDb, number>();
@@ -640,7 +643,8 @@ export class Data {
   constructor(host: Host, runner: Runner, options: DataOptions) {
     this.#host = host;
     this.#runner = runner;
-    this.#kept = options.kept ?? KEPT;
+    this.#kept = options.kept;
+    this.#phone = options.phone ?? (() => false);
     this.#owner = options.owner;
     this.#ownerVerified = options.ownerVerified ?? ((ws) => this.#owner(ws) !== null);
     this.#derive = options.derive ?? NO_DERIVE;
@@ -1145,7 +1149,7 @@ export class Data {
     // may be the last for long; never as another database commits, its own burst maybe still to be rolled back)
     if (this.#roomOwed.has(db)) {
       if (this.#dbs.get(db.sub) !== db) this.#roomOwed.delete(db);
-      else if (db.used() <= this.#kept) {
+      else if (!this.#transcriptsPast(db, this.#cap())) {
         this.#roomOwed.delete(db);
         this.onRoomAgain((station) => this.of(station) === db);
       }
@@ -1908,6 +1912,8 @@ export class Data {
     if (table === "progressPrefs") return [this.#ofWorkspace(key) ?? null, [key, "progressPrefs"]];
     // Its person's Git commit identity (user.name / user.email) as the device carries it across their stations (views/git-identity.ts): in the workspace's, by its id.
     if (table === "gitIdentityPrefs") return [this.#ofWorkspace(key) ?? null, [key, "gitIdentityPrefs"]];
+    // Workspace-wide settings as its stations keep them (views/workspace-settings.ts): in the workspace's, by its id.
+    if (table === "workspaceSettings") return [this.#ofWorkspace(key) ?? null, [key, "workspaceSettings"]];
     // A workspace's vaults as its stations hold them (views/vault.ts): the vaults, box certificates and requests by the
     // workspace's id; each vault's items by `<workspace>/<vault>`.
     if (table === "vault") return [this.#ofWorkspace(key) ?? null, [key, "vault"]];
@@ -2573,6 +2579,12 @@ export class Data {
     return this.#transcriptRead(station, id);
   }
 
+  /// Whether a query reads what a session said in Slack now (a chat's page, views.ts `#sentElsewhere`): its transcript
+  /// is then brought whole, down to its first entry (channel-kinds.ts `whole`).
+  slackSaidRead(station: string, id: string): boolean {
+    return this.#queryReads.has(topicKey({ topic: "$slack-said", station, session: id }));
+  }
+
   #transcriptRead(station: string, id: string): boolean {
     return this.#shown.has(`transcript\u0001${station}\u0001${id}`) ||
       this.#queryReads.has(topicKey({ topic: "$log", table: "transcript", station, id })) ||
@@ -2585,7 +2597,7 @@ export class Data {
   transcriptOverBudget(station: string, id: string): boolean {
     if (this.#transcriptRead(station, id)) return false;
     const db = this.of(station);
-    if (db === undefined || !this.#keptUntil.has(db) || db.used() <= this.#kept) return false;
+    if (db === undefined || !this.#keptUntil.has(db) || !this.#transcriptsPast(db, this.#cap())) return false;
     // (owed a reading again once there is room, whatever becomes of the wait before the next try to make some)
     this.#roomOwed.add(db);
     return true;
@@ -2605,9 +2617,20 @@ export class Data {
     // (when it was opened written after what pages wait for, as what showing it reads of Markdown is: `flushMd`)
     const was = db.openedHere(kind, station, id);
     const at = this.#host.nowMs();
-    this.#openedAt.set(key, at);
     this.#afterShown(`opened\u0001${kind}\u0001${station}\u0001${id}`, () => db.noteOpened(kind, station, id, at));
     return was && open;
+  }
+
+  /// The most a database's transcripts may take on this device.
+  #cap(): number {
+    return this.#kept ?? (this.#phone() ? TRANSCRIPTS_KEPT_PHONE : TRANSCRIPTS_KEPT_DESKTOP);
+  }
+
+  /// Whether a database's transcripts take more than `bound`: of their counts, or, where they cannot be counted (no
+  /// room to keep the counts), of what the whole database takes. A database within `bound` whole needs no count.
+  #transcriptsPast(db: AccountDb, bound: number): boolean {
+    const whole = db.used();
+    return whole > bound && (db.transcriptsUsed() ?? whole) > bound;
   }
 
   /// Past its room: the agents' transcripts not shown, least recently used first, let go down to KEPT_TO. Each
@@ -2621,10 +2644,18 @@ export class Data {
       try {
         // Do not make the account's first values or a committed change wait for maintenance.
         yield* Effect.yieldNow;
-        if (this.#dbs.get(db.sub) !== db || db.used() <= this.#kept) return;
+        // (a database within the room whole has its transcripts within it: nothing counted. Past it, the transcripts'
+        // counts made where they are not yet, a step at a time, once a database)
+        if (this.#dbs.get(db.sub) !== db || db.used() <= this.#cap()) return;
+        while (this.#dbs.get(db.sub) === db && !db.transcriptsCounted() && db.countLogs()) yield* Effect.yieldNow;
+        if (this.#dbs.get(db.sub) !== db || !this.#transcriptsPast(db, this.#cap())) return;
         // (the logs opened lately written first: they go last, by when they were opened)
         this.flushMd();
-        const to = this.#kept * KEPT_TO;
+        const to = this.#cap() * KEPT_TO;
+        // What the transcripts take, counted once and less each one let go by its own count (`log_bytes` by its key):
+        // summed again after each, a few thousand transcripts were a sum of all of them each (null: not counted here,
+        // what the whole database takes asked again).
+        let left = db.transcriptsUsed();
         const gone = new Set<string>();
         // (how many are asked for at once: more where all of those are shown or read, until none is left to ask for)
         let most = 50;
@@ -2648,9 +2679,10 @@ export class Data {
             // A chat may have opened since this list was read.
             if (this.#transcriptRead(l.station, l.id)) continue;
             gone.add(key);
+            if (left !== null) left -= db.transcriptBytes(l.station, l.id);
             db.evict(l.station, l.id);
             evicted = true;
-            if (db.used() <= to) return;
+            if (left !== null ? left <= to : !this.#transcriptsPast(db, to)) return;
             yield* Effect.yieldNow;
           }
         }
@@ -2658,7 +2690,7 @@ export class Data {
         this.#keeping.delete(db);
         if (this.#dbs.get(db.sub) === db) {
           const now = this.#host.nowMs();
-          if (exhausted && db.used() > this.#kept) this.#keptUntil.set(db, now + KEPT_FULL_BACKOFF_MS);
+          if (exhausted && this.#transcriptsPast(db, this.#cap())) this.#keptUntil.set(db, now + KEPT_FULL_BACKOFF_MS);
           else this.#keptUntil.delete(db);
           if (evicted && db.freelistPages() >= ROOM_BACK_PAGES && now - (this.#gaveBackAt.get(db) ?? -Infinity) >= ROOM_BACK_EVERY_MS) {
             this.#gaveBackAt.set(db, now);
@@ -2727,21 +2759,6 @@ export class Data {
     return Math.max(said, this.#transcriptHeads.get(`${station}\n${key}`)?.last ?? 0);
   }
 
-  /// Whether a session was used here lately (its chat or its history opened within RECENT_MS): its transcript is then
-  /// kept whole, down to its first entry (channel-kinds.ts `whole`).
-  usedLately(station: string, key: string): boolean {
-    const db = this.of(station);
-    if (db === undefined) return false;
-    const since = this.#host.nowMs() - RECENT_MS;
-    const thread = db.threadOf(station, key);
-    return this.#lastOpened(db, "transcript", station, key) >= since || (thread !== null && this.#lastOpened(db, "entry", station, String(thread)) >= since);
-  }
-
-  /// When a log was last opened: as noted this run, its write maybe still to come (`opened`), else as kept.
-  #lastOpened(db: AccountDb, kind: LogTable, station: string, id: string): number {
-    return this.#openedAt.get(`${kind}\u0001${station}\u0001${id}`) ?? db.lastOpened(kind, station, id) ?? 0;
-  }
-
   raiseTranscript(station: string, key: string, n: number): void {
     const k = `${station}\n${key}`;
     const head = this.#transcriptHeads.get(k);
@@ -2774,8 +2791,9 @@ export class Data {
     this.of(station)?.patchDetail(station, key, change);
   }
 
-  sessionKeys(station: string): string[] {
-    return this.of(station)?.sessionKeys(station) ?? [];
+  /// The station's `first` listed sessions at work last (`older`: every other; station/sync.ts PRIORITY_SESSIONS).
+  sessionKeys(station: string, first: number, older = false): string[] {
+    return this.of(station)?.sessionKeys(station, first, older) ?? [];
   }
 
   sessionsToRead(station: string, keys?: readonly string[]): [string, boolean][] {
@@ -2807,13 +2825,20 @@ export class Data {
     return this.of(station)?.threadOf(station, session) ?? null;
   }
 
-  threadIds(station: string): number[] {
-    return this.of(station)?.threadIds(station) ?? [];
+  /// The station's listed threads the sync brings first (its `first` latest, and those with something unread; `older`:
+  /// every other), latest first (db/sessions-threads.ts `threadIds`).
+  threadIds(station: string, first: number, older = false): number[] {
+    return this.of(station)?.threadIds(station, first, older) ?? [];
   }
 
-  /// The station's listed threads the device has yet to bring the latest of (db/account.ts `threadsBehind`).
-  threadsBehind(station: string): number[] {
-    return this.of(station)?.threadsBehind(station) ?? [];
+  /// Of those, the ones the device has yet to bring the latest of (db/sessions-threads.ts `threadsBehind`).
+  threadsBehind(station: string, first: number): number[] {
+    return this.of(station)?.threadsBehind(station, first) ?? [];
+  }
+
+  /// Whether a listed thread is one the sync brings first (`threadIds`).
+  threadFirst(station: string, id: number, first: number): boolean {
+    return this.of(station)?.threadFirst(station, id, first) ?? false;
   }
 
   threadLast(station: string, id: number): number {

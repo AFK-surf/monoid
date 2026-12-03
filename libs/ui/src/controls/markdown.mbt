@@ -391,6 +391,21 @@ fn bare_screens(xs : Array[MdInline], out : Array[(String, LinkTo)]) -> Unit {
 }
 
 ///|
+/// The inline web service links among these words (bare or labeled), so their live status can be read once per render.
+fn inline_services(xs : Array[MdInline], out : Array[(String, LinkTo)]) -> Unit {
+  for x in xs {
+    match x {
+      Link(href, _, to) =>
+        if to.card == "service" && !out.iter().any(fn(o) { o.0 == href }) {
+          out.push((href, to))
+        }
+      Emph(c) | Strong(c) | Strike(c) => inline_services(c, out)
+      _ => ()
+    }
+  }
+}
+
+///|
 /// The links to chats written bare among these words, as bare_screens finds those to screens.
 fn bare_chats(xs : Array[MdInline], out : Array[String]) -> Unit {
   for x in xs {
@@ -508,6 +523,7 @@ fn runs_of(
   accent : Int64,
   emph_ink : Int64,
   titles : Map[String, String],
+  services : Map[String, ServiceInline],
   paths : Bool,
 ) -> Unit {
   let emph_color = if emph && link == "" { emph_ink } else { 0L }
@@ -544,9 +560,23 @@ fn runs_of(
       // over it (the message's on_link_shown); else its words as code
       FileRef(_, path, line, shown) if paths && link == "" => out.push(file_chip_run(path, line, shown, emph~))
       FileRef(s, _, _, _) => out.push(@ui.span(s, code=true, bold~, emph~, strike~, link~))
-      Emph(c) => runs_of(c, out, bold, true, strike, link, accent, emph_ink, titles, paths)
-      Strong(c) => runs_of(c, out, true, emph, strike, link, accent, emph_ink, titles, paths)
-      Strike(c) => runs_of(c, out, bold, emph, true, link, accent, emph_ink, titles, paths)
+      Emph(c) => runs_of(c, out, bold, true, strike, link, accent, emph_ink, titles, services, paths)
+      Strong(c) => runs_of(c, out, true, emph, strike, link, accent, emph_ink, titles, services, paths)
+      Strike(c) => runs_of(c, out, bold, emph, true, link, accent, emph_ink, titles, services, paths)
+      Link(href, c, to) if link == "" && to.card == "service" => {
+        let words = md_plain(c)
+        let info = services.get(href)
+        let shown = match (info, titles.get(href)) {
+          (Some(s), _) if to.bare && s.title != "" => s.title
+          (_, Some(title)) if to.bare => title
+          _ => words
+        }
+        let (status, stopped) = match info {
+          Some(s) => (s.status, s.stopped)
+          None => ("", false)
+        }
+        service_chip_runs(out, href, shown, status, stopped, bold~, emph~, strike~)
+      }
       Link(href, c, to) if link == "" && to.chat => {
         // a reference to another chat: `@` and its title (a bare link's as the message says it), in the accent's
         // ink (the `@` not lighter: at 70% it was 2.5 to 1)
@@ -561,7 +591,12 @@ fn runs_of(
       // a bare link to a screen or a station's 共享调试: its title, leading where it does
       Link(href, _, to) if link == "" && titles.get(href) is Some(title) && to.bare =>
         out.push(@ui.span(title, bold~, emph~, strike~, link=href))
-      Link(href, c, _) => runs_of(c, out, bold, emph, strike, href, accent, emph_ink, titles, paths)
+      Link(href, c, to) => {
+        runs_of(c, out, bold, emph, strike, href, accent, emph_ink, titles, services, paths)
+        if link == "" && is_external_web_link(href, to) {
+          out.push(external_arrow_run(href, bold~, emph~, strike~))
+        }
+      }
       Image(src, alt) => {
         // its file's name, as read
         let words = if alt != "" { alt } else { file_name_of(src) }

@@ -756,31 +756,26 @@ fn memory_row_node(
 ) -> Unit {
   match (changed, diff) {
     (Some(ch), Some(df)) =>
-      @sf.link_row_node(
-        parent,
-        title,
-        press,
-        value~,
-        note=sub,
-        note_cut=true,
-        title_after=fn(a) { @sf.row_tag_node(a, ch) },
-        title_after_shown=fn() { ch() != "" },
-        below=fn(b) { memory_diff_below_node(b, df) },
-        below_open=fn() { if df().length() > 0 { 1.0 } else { 0.0 } },
-        folds?,
-      )
+      @sf.row_box_node(parent, title, press~, fn(r) {
+        r.title(after=fn(a) { @sf.row_tag_node(a, ch) }, after_shown=fn() { ch() != "" }, after_baseline=true)
+        r.value(value)
+        r.note(sub, cut=true)
+        r.below(fn(b) { memory_diff_below_node(b, df) }, open=fn() { if df().length() > 0 { 1.0 } else { 0.0 } })
+        match folds {
+          Some(open) => r.chevron(kind=ChevronFold(open))
+          None => r.chevron()
+        }
+      })
     (Some(ch), None) =>
-      @sf.link_row_node(
-        parent,
-        title,
-        press,
-        value~,
-        note=sub,
-        note_cut=true,
-        title_after=fn(a) { @sf.row_tag_node(a, ch) },
-        title_after_shown=fn() { ch() != "" },
-        folds?,
-      )
+      @sf.row_box_node(parent, title, press~, fn(r) {
+        r.title(after=fn(a) { @sf.row_tag_node(a, ch) }, after_shown=fn() { ch() != "" }, after_baseline=true)
+        r.value(value)
+        r.note(sub, cut=true)
+        match folds {
+          Some(open) => r.chevron(kind=ChevronFold(open))
+          None => r.chevron()
+        }
+      })
     _ =>
       @sf.link_row_node(
         parent,

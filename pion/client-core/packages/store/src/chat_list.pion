@@ -150,6 +150,18 @@ pub fn sql_station_doc_put() -> String {
   "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, ?, ?, ?)"
 }
 
+pub fn sql_station_doc_delete() -> String {
+  "DELETE FROM station WHERE address = ? AND kind = ?"
+}
+
+pub fn sql_station_doc_delete_ws_kind() -> String {
+  "DELETE FROM station WHERE substr(address, 1, length(?)) = ? AND kind = ?"
+}
+
+pub fn sql_station_doc_delete_kind() -> String {
+  "DELETE FROM station WHERE kind = ?"
+}
+
 pub fn sql_station_doc_by_kind() -> String {
   "SELECT address, kind, json, confirmed FROM station WHERE kind = ? ORDER BY address"
 }
@@ -783,6 +795,34 @@ pub fn list_stations(db : sql::Sql, kind : String = "overview") -> sql::SqlResul
       }
       sql::SqlResult::Ok(out)
     }
+  }
+}
+
+/// One station document let go of (`docs.ts` `dropStationDoc`).
+pub fn delete_station_doc(db : sql::Sql, address : String, kind : String) -> sql::SqlResult[Unit] {
+  match db.run(sql_station_doc_delete(), params=[base_codec::json_str(address), base_codec::json_str(kind)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+/// The station documents of `kind` of workspace `ws`'s stations (every station's where none is named) let go of
+/// (`docs.ts` `dropWorkspaceStationDocs` of a whole kind).
+pub fn delete_workspace_station_docs(db : sql::Sql, ws : Option[String], kind : String) -> sql::SqlResult[Unit] {
+  let r = match ws {
+    Some(w) => {
+      let prefix = w + "/"
+      db.run(sql_station_doc_delete_ws_kind(), params=[
+        base_codec::json_str(prefix),
+        base_codec::json_str(prefix),
+        base_codec::json_str(kind),
+      ])
+    }
+    None => db.run(sql_station_doc_delete_kind(), params=[base_codec::json_str(kind)])
+  }
+  match r {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }
 }
 

@@ -778,6 +778,7 @@ let en : Map[String, String] = {
   "common.link.copied": "Link copied",
   "common.link.copy": "Copy link",
   "common.link.open": "Open link",
+  "common.link.openService": "Open service",
   "common.login.confirmClaudeAction": "Sign in",
   "common.login.confirmClaudeBody": "You are about to open the sign-in page for an Anthropic subscription. Make sure the device, browser and network are appropriate for this account.",
   "common.login.confirmClaudeTitle": "Check your sign-in environment",
