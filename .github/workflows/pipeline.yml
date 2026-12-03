@@ -3211,7 +3211,10 @@ jobs:
           }
           Add-MpPreference -ExclusionPath $paths
           $rt = "exclusions-only"
-          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop; $rt = "disabled" } catch {}
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - uses: actions/checkout@v5
       # Node alone first, the image's (or the Actions cache's) as preview.yml's windows job takes it: the setup's pnpm and
@@ -3595,7 +3598,10 @@ jobs:
           }
           Add-MpPreference -ExclusionPath $paths
           $rt = "exclusions-only"
-          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop; $rt = "disabled" } catch {}
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
@@ -3776,7 +3782,7 @@ jobs:
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: desktop-win-arm64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
+        with: { mode: save, slot: desktop-win-arm64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", max-mb: '352' }
       - name: The units, by what they hold
         if: always() && env.WIN_UI != 'pion' && steps.started.outcome == 'success'
         run: |
