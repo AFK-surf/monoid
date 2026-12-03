@@ -523,9 +523,41 @@ fn row_lifted(t : @ui.Tester, ry : Double) -> Bool {
 }
 
 ///|
-/// The sheets drawn in the last frame (not the tab bar's glass): each its top.
+/// Index of the full-window translucent modal scrim in `order` (`Tester::drawn_order`), or -1 if none is drawn.
+fn scrim_order_index(order : Array[(Int, Double, Double, Double, Double, Double)]) -> Int {
+  let mut scrim = -1
+  for i, inst in order {
+    let (k, x, y, w, h, a) = inst
+    if k == 0 && x <= 0.0 && y <= 0.0 && w >= 390.0 && h >= 700.0 && a > 0.0 && a < 1.0 {
+      scrim = i
+    }
+  }
+  scrim
+}
+
+///|
+/// Glass instances (`kind == 5 || kind == 6`) painted above the full-window modal scrim in the last frame:
+/// `(x, y, w, h, kind)`. Separates overlay sheets/dialogs from content-stream liquid glass cards behind the scrim.
+fn over_scrim_glass(t : @ui.Tester) -> Array[(Double, Double, Double, Double, Int)] {
+  let order = t.drawn_order()
+  let scrim = scrim_order_index(order)
+  let out : Array[(Double, Double, Double, Double, Int)] = []
+  if scrim < 0 {
+    return out
+  }
+  for i in (scrim + 1)..<order.length() {
+    let (k, x, y, w, h, _) = order[i]
+    if k == 5 || k == 6 {
+      out.push((x, y, w, h, k))
+    }
+  }
+  out
+}
+
+///|
+/// The sheets drawn in the last frame above the modal scrim (not the tab bar's or chat cards' glass): each its top.
 fn sheet_tops(t : @ui.Tester) -> Array[Double] {
-  t.drawn_glass().filter(fn(g) { g.3 > 100.0 }).map(fn(g) { g.1 })
+  over_scrim_glass(t).filter(fn(g) { g.3 > 100.0 }).map(fn(g) { g.1 })
 }
 
 ///|
