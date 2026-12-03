@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [23ba9c2af](https://github.com/AFK-surf/monoid/commit/23ba9c2af0916f5e041ecf24ec9087ab5a692045) fix(ui,mbui,pion): add View::clip_out rounded excl | 0 | 0 | 0 | 32.08 |  | 30.9 | 59.35 | 124.98 | 122.49 |
 | [6d49c8b99](https://github.com/AFK-surf/monoid/commit/6d49c8b99f0584cf737ef335e21d289a46f8af4e) fix(updater): write E2E marker files atomically an | 0 | 0 | 0 | 32.08 |  | 30.9 | 59.33 | 124.95 | 135.44 |
 | [416a65b25](https://github.com/AFK-surf/monoid/commit/416a65b25ed410132c7eb85e1520f4d8061e019e) feat(mbui/win,linux): integrate Pion immutable ver | 0 | 0 | 0 | 32.08 |  | 30.9 | 59.33 | 124.91 | 129.94 |
 | [c0e7b0f34](https://github.com/AFK-surf/monoid/commit/c0e7b0f3416ba1aad6cb530945783ff053964fb0) refactor(station): remove the station-wide turn qu | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 125.96 | 125.95 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [739dda84d](https://github.com/AFK-surf/monoid/commit/739dda84d3ae445d2d384f9d1af093e3c98c5045) feat(composer): recall sent messages with up and d | 0 | 0 | 0 | 31.97 |  | 36.16 | 73.23 | 124.88 | 134.3 |
 | [2049e0b48](https://github.com/AFK-surf/monoid/commit/2049e0b48d05357a9730a493f1565ab46c077c53) feat(pion-core): vault sharing, members, joins, ap | 0 | 0 | 0 | 31.97 |  | 36.16 | 73.23 | 124.88 | 134.3 |
 | [e18783aff](https://github.com/AFK-surf/monoid/commit/e18783afff52e67918452f15714b336081f25990) fix(ci): cache mbc shim and WebView2 for windows-a | 0 | 0 | 0 | 31.97 |  | 36.16 | 73.23 | 124.88 | 134.3 |
-| [6208b0323](https://github.com/AFK-surf/monoid/commit/6208b032382043b3c988af65cb141fcf15988be6) fix(ui): fit download-ring arrow inside progress r | 0 | 0 | 0 | 31.97 |  | 36.16 | 73.23 | 124.88 | 134.3 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [23ba9c2af](https://github.com/AFK-surf/monoid/commit/23ba9c2af0916f5e041ecf24ec9087ab5a692045) fix(ui,mbui,pion): add View::clip_out rounded excl | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.82 |
 | [6d49c8b99](https://github.com/AFK-surf/monoid/commit/6d49c8b99f0584cf737ef335e21d289a46f8af4e) fix(updater): write E2E marker files atomically an | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.15 |
 | [416a65b25](https://github.com/AFK-surf/monoid/commit/416a65b25ed410132c7eb85e1520f4d8061e019e) feat(mbui/win,linux): integrate Pion immutable ver | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.87 |
 | [c0e7b0f34](https://github.com/AFK-surf/monoid/commit/c0e7b0f3416ba1aad6cb530945783ff053964fb0) refactor(station): remove the station-wide turn qu | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.02 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [739dda84d](https://github.com/AFK-surf/monoid/commit/739dda84d3ae445d2d384f9d1af093e3c98c5045) feat(composer): recall sent messages with up and d | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59 |
 | [2049e0b48](https://github.com/AFK-surf/monoid/commit/2049e0b48d05357a9730a493f1565ab46c077c53) feat(pion-core): vault sharing, members, joins, ap | 0.62 | 0.82 | 3.17 | 4.17 | 7.74 | 2.34 | 6.54 | 58.77 |
 | [e18783aff](https://github.com/AFK-surf/monoid/commit/e18783afff52e67918452f15714b336081f25990) fix(ci): cache mbc shim and WebView2 for windows-a | 0.62 | 0.82 | 3.17 | 4.17 | 7.74 | 2.34 | 6.54 | 59.46 |
-| [6208b0323](https://github.com/AFK-surf/monoid/commit/6208b032382043b3c988af65cb141fcf15988be6) fix(ui): fit download-ring arrow inside progress r | 0.62 | 0.82 | 3.17 | 4.17 | 7.74 | 2.34 | 6.54 | 58.84 |
