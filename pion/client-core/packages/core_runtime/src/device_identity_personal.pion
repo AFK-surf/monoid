@@ -327,6 +327,8 @@ pub fn DeviceIdentity::forget_fresh_personal_k(self : DeviceIdentity, id : Strin
         return
       }
     }
+    // (its seed kept beside it wiped first, whatever the id's removal comes to)
+    self.clear_fresh_seed_personal()
     keep.delete_plain(PERSONAL_KEY_ID, fn(r : Result[Unit, String]) -> Unit {
       match r {
         Ok(_) => {
@@ -344,10 +346,14 @@ pub fn DeviceIdentity::forget_fresh_personal_k(self : DeviceIdentity, id : Strin
 
 /// The key made with nobody asked taken up (`beginQuietly` began its lock): no longer one to forget, its seed kept
 /// beside it given out once under a handle of its own for what it approves (`#addApproved`), None where it is no longer
-/// that key's (given out, unsealed, forgotten or closed meanwhile). `id` "" or any other lets the seed go and says None
-/// (`forget`, the account gone).
+/// that key's (given out, unsealed, forgotten or closed meanwhile; any other id lets both go). `id` "" lets the seed go
+/// alone (`forget`, the account gone), the key still one to forget by a begin on its way.
 pub fn DeviceIdentity::keep_fresh_personal(self : DeviceIdentity, id : String) -> Option[Int] {
-  if self.closed || id.length() == 0 || self.personal_fresh != Some(id) {
+  if id.length() == 0 {
+    self.clear_fresh_seed_personal()
+    return None
+  }
+  if self.closed || self.personal_fresh != Some(id) {
     self.clear_fresh_personal()
     return None
   }
@@ -364,12 +370,17 @@ pub fn DeviceIdentity::keep_fresh_personal(self : DeviceIdentity, id : String) -
 
 /// The quiet key's mark and the seed kept beside it let go of together, the seed wiped.
 fn DeviceIdentity::clear_fresh_personal(self : DeviceIdentity) -> Unit {
+  self.clear_fresh_seed_personal()
+  self.personal_fresh = None
+}
+
+/// The seed kept beside the quiet key wiped and let go of, its mark left (`#clearFreshSeed`).
+fn DeviceIdentity::clear_fresh_seed_personal(self : DeviceIdentity) -> Unit {
   match self.personal_fresh_seed {
     Some((_, seed)) => wipe(seed)
     None => ()
   }
   self.personal_fresh_seed = None
-  self.personal_fresh = None
 }
 
 fn copy_seed(b : Bytes) -> Bytes {

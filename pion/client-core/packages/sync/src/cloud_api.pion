@@ -381,16 +381,25 @@ fn parse_cloud_workspace(ws_id : String, j : base_codec::Json) -> CloudWorkspace
 
 /// Read the persisted Cloud workspace JSON from SQLite `workspace` table and return its stations.
 pub fn list_workspace_stations(db : sql::Sql, ws_id : String) -> Array[CloudStation] {
+  match try_list_workspace_stations(db, ws_id) {
+    Some(xs) => xs
+    None => []
+  }
+}
+
+/// The stations of a workspace's view kept here, None where they are not known: no view kept, or one that could not
+/// be read (never taken as a workspace with none).
+pub fn try_list_workspace_stations(db : sql::Sql, ws_id : String) -> Option[Array[CloudStation]] {
   if ws_id.length() == 0 {
-    return []
+    return None
   }
   match store::get_workspace(db, ws_id) {
     sql::SqlResult::Ok(Some(row)) =>
     match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => parse_cloud_workspace(ws_id, j).stations
-      base_codec::JsonParseResult::Err(_) => []
+      base_codec::JsonParseResult::Ok(j) => Some(parse_cloud_workspace(ws_id, j).stations)
+      base_codec::JsonParseResult::Err(_) => None
     }
-    _ => []
+    _ => None
   }
 }
 

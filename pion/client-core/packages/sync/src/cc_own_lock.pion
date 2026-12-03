@@ -54,8 +54,12 @@ fn ClientCore::lock_head_unheld(self : ClientCore, ws : String) -> Bool {
   }
   match self.lock_writes.reads.get(ws) {
     Some(part) => {
-      // (only of the workspace's stations now: one taken out of it since says nothing of it)
-      let ks = self.lock_stations(ws)
+      // (only of the workspace's stations now: one taken out of it since says nothing of it; who they are not known,
+      // every one that said one)
+      let ks = match self.try_lock_stations(ws) {
+        Some(xs) => xs
+        None => part.heads.keys()
+      }
       for i in 0..<ks.length() {
         match part.heads.get(ks[i]) {
           Some(Some(_)) => return true
@@ -672,18 +676,34 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
   }
   // (what landed: the seed kept beside the quiet key taken only now, of `DeviceIdentity` where it is still that key's;
   // one given out, unsealed or forgotten meanwhile is none there, never brought back)
-  let landed = fn(key : String, r : Result[Unit, protocol::CoreError]) -> Unit {
+  // (`local`: the seed this begin made and holds alone, which approves first (`seed ?? #freshSeed`); the kept one only
+  // for a retry, which holds none)
+  let landed = fn(key : String, local : Option[Int], r : Result[Unit, protocol::CoreError]) -> Unit {
     match r {
-      Ok(_) =>
-      match (host.keep_fresh)(key) {
-        Some(h) =>
-        self.personal_add_approved_k(fence, h, fn() -> Unit {
-          (host.release)(h)
-          k(Ok(true))
-        })
-        None => k(Ok(true))
+      Ok(_) => {
+        let kept = (host.keep_fresh)(key)
+        let approve = match (local, kept) {
+          (Some(lh), Some(kh)) => {
+            (host.release)(kh)
+            Some(lh)
+          }
+          (Some(lh), None) => Some(lh)
+          (None, x) => x
+        }
+        match approve {
+          Some(h) =>
+          self.personal_add_approved_k(fence, h, fn() -> Unit {
+            (host.release)(h)
+            k(Ok(true))
+          })
+          None => k(Ok(true))
+        }
       }
       Err(e) => {
+        match local {
+          Some(lh) => (host.release)(lh)
+          None => ()
+        }
         let end = fn() -> Unit {
           if e.code == "personal_begun" {
             k(Ok(false))
@@ -710,7 +730,7 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
         Some(b) => codec_to_form(b)
         None => form::Json::Null
       }
-      self.personal_begin_here_k(fence, -1, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { landed(m, r) }, decided_on=Some(decided))
+      self.personal_begin_here_k(fence, -1, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { landed(m, None, r) }, decided_on=Some(decided))
       return
     }
     _ => ()
@@ -732,7 +752,8 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
       (host.forget_fresh)(key, fn(_ : Bool) -> Unit { k(Ok(false)) })
       return
     }
-    // (the seed made in hand is this begin's alone: it signs the genesis and is let go of as the begin ends)
+    // (the seed made in hand is this begin's alone: it signs the genesis, approves as it lands, and is let go of as the
+    // begin ends)
     let with_signer = fn() -> Unit {
       if self.personal_fence_broken(fence).is_some() {
         (host.release)(handle)
@@ -749,10 +770,7 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
         None => ()
       }
       let body = form::Json::Obj([("sub", form::Json::Str(fence.sub)), ("device", form::Json::Obj(device))])
-      self.personal_begin_here_k(fence, handle, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-        (host.release)(handle)
-        landed(key, r)
-      }, decided_on=Some(decided))
+      self.personal_begin_here_k(fence, handle, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { landed(key, Some(handle), r) }, decided_on=Some(decided))
     }
     match self.personal_sign_key() {
       Some(_) => with_signer()

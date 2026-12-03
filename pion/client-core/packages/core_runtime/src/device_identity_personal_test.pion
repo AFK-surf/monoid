@@ -18,10 +18,11 @@ struct DpKeep {
   // (the id's write held until let go of)
   mut hold_plain : Bool
   held : Array[() -> Unit]
+  mut delete_err : Option[String]
 }
 
 fn DpKeep::new() -> DpKeep {
-  DpKeep::{ sealed: Map::new(), plain: Map::new(), ask: Ok(()), asks: 0, sets: 0, plain_err: None, hold_plain: false, held: [] }
+  DpKeep::{ sealed: Map::new(), plain: Map::new(), ask: Ok(()), asks: 0, sets: 0, plain_err: None, hold_plain: false, held: [], delete_err: None }
 }
 
 fn DpKeep::keep(self : DpKeep) -> PersonalKeep {
@@ -52,6 +53,13 @@ fn DpKeep::keep(self : DpKeep) -> PersonalKeep {
       k(Ok(()))
     },
     delete_plain: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      match self.delete_err {
+        Some(e) => {
+          k(Err(e))
+          return
+        }
+        None => ()
+      }
       self.plain.remove(key)
       k(Ok(()))
     },
@@ -310,4 +318,51 @@ test "personal key r5: the quiet key's kept seed given once to what it approves,
   let key4 = mk(id4)
   id4.forget()
   dp_must(id4.personal_fresh_seed.is_none() && id4.keep_fresh_personal(key4).is_none(), "closed: gone")
+}
+
+test "personal key r6: forgetting the quiet key wipes its kept seed first, even where its id's removal fails" {
+  let d = DpKeep::new()
+  let id = dp_identity(FakeKeep::new(), d)
+  let made : Array[String] = []
+  id.make_personal_k(None, fn(r : Result[(String, Option[Int]), String]) -> Unit {
+    match r {
+      Ok((k, Some(h))) => {
+        id.release_personal(h)
+        made.push(k)
+      }
+      _ => panic("not made")
+    }
+  }, quietly=true)
+  let seed = match id.personal_fresh_seed {
+    Some((_, s)) => s
+    None => panic("no seed kept")
+  }
+  d.delete_err = Some("io")
+  let gone : Array[Bool] = []
+  id.forget_fresh_personal_k(made[0], fn(g : Bool) -> Unit { gone.push(g) })
+  dp_must(gone == [false], "its id not removed")
+  dp_must(id.personal_fresh_seed.is_none(), "the kept seed let go of")
+  let mut zero = true
+  for i in 0..<seed.length() {
+    if seed[i] != (0 as Byte) {
+      zero = false
+    }
+  }
+  dp_must(zero, "and wiped")
+  // ("" lets the seed alone go: the key still one to forget)
+  let id2 = dp_identity(FakeKeep::new(), DpKeep::new())
+  let made2 : Array[String] = []
+  id2.make_personal_k(None, fn(r : Result[(String, Option[Int]), String]) -> Unit {
+    match r {
+      Ok((k, Some(h))) => {
+        id2.release_personal(h)
+        made2.push(k)
+      }
+      _ => panic("not made")
+    }
+  }, quietly=true)
+  dp_must(id2.keep_fresh_personal("").is_none() && id2.personal_fresh_seed.is_none(), "the seed let go of")
+  let gone2 : Array[Bool] = []
+  id2.forget_fresh_personal_k(made2[0], fn(g : Bool) -> Unit { gone2.push(g) })
+  dp_must(gone2 == [true], "the key still forgotten")
 }

@@ -192,6 +192,18 @@ fn ClientCore::lock_slot_state(self : ClientCore, ws : String) -> Option[lock::L
 
 /// The stations a lock is read of (`lockStations`): those the lock held names, then the workspace's others.
 fn ClientCore::lock_stations(self : ClientCore, ws : String) -> Array[String] {
+  self.lock_stations_of(ws, list_workspace_stations(self.db, ws))
+}
+
+/// The same, None where the workspace's view kept here could not be read: who its stations are is not known.
+fn ClientCore::try_lock_stations(self : ClientCore, ws : String) -> Option[Array[String]] {
+  match try_list_workspace_stations(self.db, ws) {
+    Some(all) => Some(self.lock_stations_of(ws, all))
+    None => None
+  }
+}
+
+fn ClientCore::lock_stations_of(self : ClientCore, ws : String, all : Array[CloudStation]) -> Array[String] {
   let out : Array[String] = []
   let named = self.lock_named_stations(ws, self.lock_was(ws))
   for i in 0..<named.length() {
@@ -199,7 +211,6 @@ fn ClientCore::lock_stations(self : ClientCore, ws : String) -> Array[String] {
       out.push(named[i])
     }
   }
-  let all = list_workspace_stations(self.db, ws)
   for i in 0..<all.length() {
     if all[i].id.length() > 0 && !out.contains(all[i].id) {
       out.push(all[i].id)
@@ -669,13 +680,17 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
   let was = self.lock_was(ws)
   let p = self.lock_read_part(ws)
   let ends = p.ends
-  // (what a station no longer the workspace's said of it let go of)
-  let now_of = self.lock_stations(ws)
-  let said = p.heads.keys()
-  for i in 0..<said.length() {
-    if !now_of.contains(said[i]) {
-      p.heads.remove(said[i])
+  // (what a station no longer the workspace's said of it let go of; nothing where who they are is not known)
+  match self.try_lock_stations(ws) {
+    Some(now_of) => {
+      let said = p.heads.keys()
+      for i in 0..<said.length() {
+        if !now_of.contains(said[i]) {
+          p.heads.remove(said[i])
+        }
+      }
     }
+    None => ()
   }
   let got : Array[Option[LockServed]] = []
   for _ in 0..<stations.length() {

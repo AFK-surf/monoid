@@ -918,8 +918,9 @@ fn ClientCore::personal_pin_k(
       None => ()
     }
     // (a pin taken back where its write fails is let go of by the write itself as it fails, and adopted by no mount
-    // before it is written, `drop_on_fail`, `rollbackPendingGenesis`)
-    self.keep_person_lock_pinned_k(sub, drop_on_fail=rollback, fn(ok : Bool) -> Unit {
+    // before it is written, by the root it goes in place of, `pending_genesis`, `rollbackPendingGenesis`)
+    let pending_genesis = if rollback { Some(was_root) } else { None }
+    self.keep_person_lock_pinned_k(sub, pending_genesis=pending_genesis, fn(ok : Bool) -> Unit {
       match self.personal_fence_broken(fence) {
         Some(e) => {
           k(Err(e))

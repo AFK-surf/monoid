@@ -46,6 +46,8 @@ struct PlHost {
   mut hold_fails : Bool
   // (the key made with nobody asked, not taken up yet)
   mut fresh : Option[String]
+  // (its seed kept beside it, `#freshSeed`)
+  mut kept_seed : Bool
 }
 
 fn PlHost::new(seed : Bytes) -> PlHost {
@@ -71,6 +73,7 @@ fn PlHost::new(seed : Bytes) -> PlHost {
     hold_base: false,
     hold_fails: false,
     fresh: None,
+    kept_seed: false,
   }
 }
 
@@ -91,6 +94,7 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
       }
       // (given out: the quiet key's mark and its seed let go of, as `DeviceIdentity` does in this make's turn)
       self.fresh = None
+      self.kept_seed = false
       match self.id {
         Some(id) => k(Ok((id, None)))
         None => {
@@ -120,6 +124,7 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
         return
       }
       self.fresh = None
+      self.kept_seed = false
       self.next += 1
       self.seeds.set(self.next, self.seed)
       k(Ok(self.next))
@@ -141,6 +146,7 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
           let id = ed25519_key_id(self.seed)
           self.id = Some(id)
           self.fresh = Some(id)
+          self.kept_seed = true
           self.next += 1
           self.seeds.set(self.next, self.seed)
           k(Ok((id, Some(self.next))))
@@ -148,8 +154,13 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
       }
     },
     keep_fresh: fn(id : String) -> Option[Int] {
-      let mine = id.length() > 0 && self.fresh == Some(id)
+      if id.length() == 0 {
+        self.kept_seed = false
+        return None
+      }
+      let mine = self.fresh == Some(id) && self.kept_seed
       self.fresh = None
+      self.kept_seed = false
       if mine {
         self.next += 1
         self.seeds.set(self.next, self.seed)
@@ -161,6 +172,7 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
     forget_fresh: fn(id : String, k : (Bool) -> Unit) -> Unit {
       if self.id == Some(id) && self.fresh == Some(id) {
         self.fresh = None
+        self.kept_seed = false
         self.id = None
         self.writes.push("forget " + id)
         k(true)

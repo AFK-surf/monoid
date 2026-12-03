@@ -124,7 +124,7 @@ fn ClientCore::keep_person_lock_pinned(self : ClientCore, sub : String) -> Unit 
 
 /// The same, `k` told whether what is pinned now (or one pinned after it) was written: the one way the chain pinned
 /// reaches the disk, a chain let go of (`forget`, none pinned) written as none.
-fn ClientCore::keep_person_lock_pinned_k(self : ClientCore, sub : String, k : (Bool) -> Unit, drop_on_fail : Bool = false) -> Unit {
+fn ClientCore::keep_person_lock_pinned_k(self : ClientCore, sub : String, k : (Bool) -> Unit, pending_genesis : Option[String] = None) -> Unit {
   if sub.length() == 0 || self.lock_writes.on_person_lock_pinned.is_none() {
     k(false)
     return
@@ -132,7 +132,7 @@ fn ClientCore::keep_person_lock_pinned_k(self : ClientCore, sub : String, k : (B
   let w = match self.lock_writes.person_writes.get(sub) {
     Some(x) => x
     None => {
-      let x = PersonWrite::{ latest: [], writing: false, again: false, kept: true, waiting: [], deleting: false, drop_on_fail: false }
+      let x = PersonWrite::{ latest: [], writing: false, again: false, kept: true, waiting: [], deleting: false, pending_genesis: None }
       self.lock_writes.person_writes.set(sub, x)
       x
     }
@@ -145,7 +145,7 @@ fn ClientCore::keep_person_lock_pinned_k(self : ClientCore, sub : String, k : (B
   w.latest = snap
   // (none pinned: the lock let go of, `forget`, is the latest word, written as none and never taken back by the disk)
   w.deleting = snap.length() == 0
-  w.drop_on_fail = drop_on_fail
+  w.pending_genesis = pending_genesis
   w.kept = false
   w.waiting.push(k)
   if w.writing {
@@ -176,11 +176,11 @@ fn ClientCore::write_person_lock(self : ClientCore, sub : String, w : PersonWrit
     }
     w.kept = ok
     // (asked of this write alone: none after it lets go of what it writes)
-    let dropped = w.drop_on_fail
-    w.drop_on_fail = false
+    let pg = w.pending_genesis
+    w.pending_genesis = None
     // (a pin taken back whose write failed: let go of here, its own, so neither a word of the cloud's nor a mount
     // writes or pins it again)
-    if !ok && dropped {
+    if !ok && pg.is_some() {
       w.latest = []
       w.deleting = false
       w.kept = true
@@ -188,12 +188,18 @@ fn ClientCore::write_person_lock(self : ClientCore, sub : String, w : PersonWrit
     for i in 0..<told.length() {
       (told[i])(ok)
     }
-    // (one written now that a mount meanwhile did not adopt: adopted as the account is the one mounted)
-    if ok && dropped && w.latest.length() > 0 && sub == self.membership.effective_sub() && person_lock_entries_fingerprint(self.person_lock_entries) != person_lock_entries_fingerprint(w.latest) {
-      self.merge_person_writes(sub)
-      self.refresh_all_moved_effective()
-      self.wake_paused_stations_on_lock_change("")
-      self.pair_told(false, true)
+    // (one written now that a mount meanwhile did not adopt, the account mounted still on the root it goes in place
+    // of: taken from that root to this one, never merged with it, so that root is never written back over it)
+    match pg {
+      Some(from) => if ok && !w.writing && w.latest.length() > 0 && sub == self.membership.effective_sub() && self.person_lock_root() == from {
+        self.person_lock_entries = []
+        self.person_lock_aside = []
+        let _ = self.load_person_lock_json_inner(base_codec::json_arr(w.latest), sub, true)
+        self.refresh_all_moved_effective()
+        self.wake_paused_stations_on_lock_change("")
+        self.pair_told(false, true)
+      }
+      None => ()
     }
   })
 }
@@ -218,7 +224,7 @@ pub fn ClientCore::merge_person_writes(self : ClientCore, sub : String) -> Unit 
     None => return
   }
   // (a pin taken back should its write fail, not written yet: never adopted before its write says it holds)
-  if w.drop_on_fail {
+  if w.pending_genesis.is_some() {
     return
   }
   if w.deleting {
