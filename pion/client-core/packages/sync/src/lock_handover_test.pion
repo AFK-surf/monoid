@@ -175,7 +175,7 @@ test "handover: a hand over by itself set going for an account let go of in the 
 }
 
 test "remove (6C R2): her phone taken off her own lock, the bound workspace's lock refusing to take it out too: the call fails, never said done" {
-  let (rt, core, _st, cloud) = ho_world("ho-takeoff", 10.0)
+  let (rt, core, st, cloud) = ho_world("ho-takeoff", 10.0)
   let k = lw_keys()
   let pseed = lw_seed(401)
   let pg = ho_person(k, pseed)
@@ -203,6 +203,35 @@ test "remove (6C R2): her phone taken off her own lock, the bound workspace's lo
   let _ = rt.run_ready()
   let f = lw_frame(lw_frames(core), 7)
   ho_must(lw_err(f).length() > 0, "the call fails: " + match f { Some(x) => base_codec::json_stringify(x); None => "none" })
+  // (asked again with the same key, off her own lock already: the workspace's lock still letting it in is taken out)
+  let asked = cloud.asked.length()
+  let _ = lw_call(core, 9, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(phone_key) + "\"}")
+  let _ = rt.run_ready()
+  ho_must(cloud.asked.length() == asked + 1 && cloud.asked[asked].3.contains("device.remove") && cloud.asked[asked].3.contains(phone), "taken out of the bound workspace's lock: " + cloud.asked.length().to_string())
+  ho_must(!cloud.asked[asked].2.contains("personal-lock"), "nothing more signed on her own lock")
+  cloud.reply(200, base_codec::json_obj([]))
+  let posted = lw_posted_entries(cloud.asked[asked].3)
+  let _ = rt.run_ready()
+  if st.posts() > 0 {
+    st.reply(200, "{\"head\":{\"seq\":2,\"hash\":\"" + lw_hash(posted[0]) + "\"}}")
+  }
+  let mut n2 = 0
+  while cloud.waiting() > 0 && n2 < 6 {
+    cloud.reply(200, base_codec::json_obj([]))
+    n2 += 1
+  }
+  rt.advance(LOCK_ASKED_MS * 4)
+  let _ = rt.run_ready()
+  let fr = lw_frames(core)
+  let all : Array[String] = []
+  for x in fr {
+    all.push(base_codec::json_stringify(x))
+  }
+  ho_must(lw_ok(lw_frame(fr, 9)), "done: " + all.join(" | "))
+  match core.current_lock() {
+    Some(s) => ho_must(s.devices.get(phone).is_none(), "out of the workspace's lock")
+    None => panic("lock gone")
+  }
 }
 
 test "remove (6C R2): a cold start's lock.removeDevice of a bound device waits for what is kept beside her own lock, then takes it off there" {

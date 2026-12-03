@@ -564,7 +564,7 @@ fn ClientCore::roster_moved_k(self : ClientCore, ws : String, act : RosterAct, k
           return
         }
       }
-      self.vault_level_k(ws, Some(("", m)), fn() -> Unit {
+      self.vault_level_k(ws, Some(("", m)), fn() -> Bool { self.moved_read_stands(mf) }, fn() -> Unit {
         // (the account, the workspace being theirs or the root held gone while the vaults were read: nothing said)
         if !self.moved_read_stands(mf) {
           k(Err(self.moved_not_trusted_err()))

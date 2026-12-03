@@ -233,7 +233,7 @@ fn ClientCore::call_cloud_op_signed(
       }
       match form::json_field(Some(body), "sub") {
         Some(form::Json::Str(m)) => if kind == "member.remove" && !m.starts_with("pending:") {
-          self.vault_level_k(ws, None, fn() -> Unit {
+          self.vault_level_k(ws, None, fn() -> Bool { self.fence_broken(fence).is_none() }, fn() -> Unit {
             // (the account or the workspace's access gone while the vaults were read: nothing taken out, nothing signed)
             match self.fence_broken(fence) {
               Some(e) => {
@@ -242,7 +242,7 @@ fn ClientCore::call_cloud_op_signed(
               }
               None => ()
             }
-            self.vault_took_out(ws, m)
+            self.vault_took_out(ws, ("", m))
             append()
           })
         } else {

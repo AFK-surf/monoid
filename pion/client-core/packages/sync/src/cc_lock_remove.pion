@@ -140,15 +140,25 @@ fn ClientCore::lock_remove_routed(self : ClientCore, id : Int64, ws : String, de
     match self.lock_carried_own(ws, device) {
       Some(label) => {
         let fence = self.personal_fence()
+        // (the workspace's moved root it was decided on too: a root swapped meanwhile takes nothing off)
+        let mf = match self.held_lock_of(ws) {
+          Some((g, _, _, _)) => self.moved_read_fence(ws, g)
+          None => return Some(protocol::CoreEvent::Err(id, self.moved_not_trusted_err()))
+        }
         let name = self.lock_device_text("app", label, false)
-        self.vault_level_of_k(device, fn() -> Unit {
-          // (the account gone while the vaults were read: nothing asked, nothing signed)
+        let stands = fn() -> Bool { self.personal_fence_broken(fence).is_none() && self.moved_read_stands(mf) }
+        self.vault_level_of_k(device, stands, fn() -> Unit {
+          // (the account, or the root it was decided on, gone while the vaults were read: nothing asked, nothing signed)
           match self.personal_fence_broken(fence) {
             Some(e) => {
               answer(Err(e))
               return
             }
             None => ()
+          }
+          if !self.moved_read_stands(mf) {
+            answer(Err(self.moved_not_trusted_err()))
+            return
           }
           self.personal_remove_carried_k(fence, device, label, self.moved_act_text("removeDevice", name, ""), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
             match r {
@@ -174,7 +184,7 @@ fn ClientCore::lock_remove_routed(self : ClientCore, id : Int64, ws : String, de
   // (on the chain: the vaults read first while the device is still in, then `device.remove`, the vaults that held a
   // key for it keyed anew as part of it)
   let fence = self.lock_fence(ws, self.membership.effective_sub())
-  self.vault_level_k(ws, None, fn() -> Unit {
+  self.vault_level_k(ws, None, fn() -> Bool { self.fence_broken(fence).is_none() }, fn() -> Unit {
     // (the account or the workspace's access gone while the vaults were read: nothing taken out, nothing signed)
     match self.fence_broken(fence) {
       Some(e) => {
@@ -183,7 +193,7 @@ fn ClientCore::lock_remove_routed(self : ClientCore, id : Int64, ws : String, de
       }
       None => ()
     }
-    self.vault_took_out(ws, device)
+    self.vault_took_out(ws, (device, self.membership.effective_sub()))
     self.lock_append_k(fence, "device.remove", fn(_s : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(form::Json::Obj([("id", form::Json::Str(device))])) }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       self.lock_call_done(id, fence, r)
     })
@@ -196,7 +206,7 @@ fn ClientCore::lock_remove_routed(self : ClientCore, id : Int64, ws : String, de
 fn ClientCore::lock_took_out_moved_all(self : ClientCore, id : String) -> Unit {
   for ws in self.personal_owned_workspaces() {
     if self.vault_moved_here(ws) || !self.vault_safe(ws) {
-      self.vault_took_out_moved(ws, id)
+      self.vault_took_out_moved(ws, (id, self.membership.effective_sub()))
     }
   }
 }
@@ -205,6 +215,7 @@ fn ClientCore::lock_took_out_moved_all(self : ClientCore, id : String) -> Unit {
 /// (`levelVaultsOf`), then is taken off their own lock and out of the workspaces' locks that bind them; this device
 /// itself is taken off alone.
 fn ClientCore::personal_remove_leveled_k(self : ClientCore, fence : PersonalFence, key : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  let stands = fn() -> Bool { self.personal_fence_broken(fence).is_none() }
   let target = match personal_check(self.personal_pinned(), fence.sub) {
     Some(devs) => match devs.get(key) {
       Some(d) => Some(d.id)
@@ -214,7 +225,7 @@ fn ClientCore::personal_remove_leveled_k(self : ClientCore, fence : PersonalFenc
   }
   match target {
     Some(id) => if self.personal_key() != Some(key) {
-      self.vault_level_of_k(id, fn() -> Unit {
+      self.vault_level_of_k(id, stands, fn() -> Unit {
         // (the account gone while the vaults were read: nobody asked, nothing signed)
         match self.personal_fence_broken(fence) {
           Some(e) => k(Err(e))
@@ -223,9 +234,49 @@ fn ClientCore::personal_remove_leveled_k(self : ClientCore, fence : PersonalFenc
       })
       return
     }
-    None => ()
+    None =>
+    // Taken off their own lock already (a try before whose workspaces' half failed): what the key stood for there,
+    // as its entries said it, taken out of the workspaces' locks that bind them still, nothing more signed on their own
+    // (`takeOffBound` as asked again).
+    match personal_key_id_said(self.personal_pinned(), key) {
+      Some(id) => if self.personal_key() != Some(key) && id != self.device_id {
+        self.vault_level_of_k(id, stands, fn() -> Unit {
+          match self.personal_fence_broken(fence) {
+            Some(e) => k(Err(e))
+            None =>
+            self.personal_take_off_bound_k(fence, id, fn(failed : Option[protocol::CoreError]) -> Unit {
+              k(match failed {
+                Some(e) => Err(e)
+                None => Ok(())
+              })
+            })
+          }
+        })
+        return
+      }
+      None => ()
+    }
   }
   self.personal_remove_device_k(fence, key, k)
+}
+
+/// The device id the person's own chain said for `key` as it was put on (its `genesis` or `device` entry), none where
+/// it never named it.
+fn personal_key_id_said(entries : Array[form::Json], key : String) -> Option[String] {
+  let mut out : Option[String] = None
+  for e in entries {
+    let kind = match form::json_field(Some(e), "kind") {
+      Some(form::Json::Str(x)) => x
+      _ => ""
+    }
+    let body = form::json_field(Some(e), "body")
+    let dev = if kind == "genesis" { form::json_field(body, "device") } else if kind == "device" { body } else { None }
+    match (form::json_field(dev, "key"), form::json_field(dev, "id")) {
+      (Some(form::Json::Str(kk)), Some(form::Json::Str(id))) => if kk == key { out = Some(id) }
+      _ => ()
+    }
+  }
+  out
 }
 
 /// A device this one just took off its person's own lock taken out of each workspace's lock where the person bound it
@@ -259,7 +310,7 @@ fn ClientCore::personal_take_off_each(
   }
   let ws = wss[i]
   if self.vault_moved_here(ws) || !self.vault_safe(ws) {
-    self.vault_took_out_moved(ws, id)
+    self.vault_took_out_moved(ws, (id, fence.sub))
     self.personal_take_off_each(fence, id, wss, i + 1, failed, k)
     return
   }
@@ -275,7 +326,7 @@ fn ClientCore::personal_take_off_each(
     return
   }
   let lf = self.lock_fence(ws, fence.sub)
-  self.vault_took_out(ws, id)
+  self.vault_took_out(ws, (id, fence.sub))
   self.lock_append_k(lf, "device.remove", fn(_st : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(form::Json::Obj([("id", form::Json::Str(id))])) }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     let next = match (failed, r) {
       (None, Err(e)) => Some(e)

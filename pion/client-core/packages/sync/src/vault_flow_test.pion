@@ -311,15 +311,18 @@ struct VtHost {
   mut hold_fetch : Bool
   // (the storage's writes held in `held` while set, written as let go of)
   mut hold_set : Bool
+  // (every key the storage was read of, in order)
+  gets : Array[String]
 }
 
 fn VtHost::new() -> VtHost {
-  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None, fetched: [], answers: Map::new(), hold_get: false, hold_fetch: false, hold_set: false }
+  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None, fetched: [], answers: Map::new(), hold_get: false, hold_fetch: false, hold_set: false, gets: [] }
 }
 
 fn VtHost::host(self : VtHost) -> VaultHost {
   VaultHost::{
     storage_get: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit {
+      self.gets.push(key)
       if self.hold_get {
         // (what is kept as it was asked: a write after it is not seen by it)
         let then = self.storage.get(key)

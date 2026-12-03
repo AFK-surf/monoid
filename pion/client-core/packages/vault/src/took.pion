@@ -429,24 +429,57 @@ fn tk_key_gone(lock : vault::LockView, vmembers : Array[String], k : form::Json)
 }
 
 /// The devices taken out since that `v` holds a key for and the members it names who are out of `lock` (`goneOf`):
-/// a device by its key's certificate, so one whose id another member's device shares is gone all the same.
-pub fn gone_of(lock : vault::LockView, v : form::Json) -> Array[String] {
-  let out : Array[String] = []
+/// a device by its key's certificate, as `(its id, whose it was in `was`, the lock that took `v`)`, so one whose id
+/// another member's device shares is gone all the same and never stands for that other's (#9868); a member as
+/// `("", their sub)`.
+pub fn gone_of(lock : vault::LockView, was : Option[vault::LockView], v : form::Json) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
   let vmembers = tk_strings(form::json_field(Some(v), "members"))
   for k in tk_arr(Some(v), "keys") {
     if tk_key_gone(lock, vmembers, k) {
-      match tk_text(form::json_field(Some(k), "cert"), "device") {
-        Some(d) => out.push(d)
+      let cert = form::json_field(Some(k), "cert")
+      match tk_text(cert, "device") {
+        Some(d) => {
+          let mut whose = ""
+          match (was, cert) {
+            (Some(w), Some(c)) => {
+              let owners = cert_owners(w, c, true)
+              for o in owners {
+                if whose.length() == 0 && vmembers.contains(o) {
+                  whose = o
+                }
+              }
+              if whose.length() == 0 && owners.length() > 0 {
+                whose = owners[0]
+              }
+            }
+            _ => ()
+          }
+          out.push((d, whose))
+        }
         None => ()
       }
     }
   }
   for m in vmembers {
     if !lock.members.contains(m) {
-      out.push(m)
+      out.push(("", m))
     }
   }
   out
+}
+
+/// Whether any of `gone` (`gone_of`) is one of those this device took out (`out`): a device by its id and its
+/// person both, never by an id another member's device shares (#9868); a member by their sub.
+pub fn taken_out_by(out : Array[(String, String)], gone : Array[(String, String)]) -> Bool {
+  for x in gone {
+    for o in out {
+      if o.0 == x.0 && o.1 == x.1 && o.1.length() > 0 {
+        return true
+      }
+    }
+  }
+  false
 }
 
 /// Whether `v` keys a device no member of it owns, or names a member out of `lock` (`waitingAs`'s `gone`).

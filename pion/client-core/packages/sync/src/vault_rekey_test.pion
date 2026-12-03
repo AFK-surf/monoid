@@ -222,7 +222,7 @@ test "vault 6C (#9868): a device id two members share: alice's key under it take
     let order = if alice_first { "alice first" } else { "bob first" }
     // (alice's device under the id still in: nothing gone)
     let kept = vk_shared_lock(alice_first, ed25519_key_id(alice_old), ed25519_key_id(bob))
-    vt_must(!vault_core::keys_gone(kept, sv) && vault_core::gone_of(kept, sv).length() == 0, order + ": nothing gone while hers is in")
+    vt_must(!vault_core::keys_gone(kept, sv) && vault_core::gone_of(kept, Some(kept), sv).length() == 0, order + ": nothing gone while hers is in")
     vt_must(vault_core::cert_owners(kept, signed_x, true) == ["u-alice"], order + ": the certificate is hers alone")
     // (alice's device under it taken out, bob's still listed by the same id: hers is gone all the same)
     let members : form::OrderedMap[Bool] = form::OrderedMap::new()
@@ -240,7 +240,10 @@ test "vault 6C (#9868): a device id two members share: alice's key under it take
     let out = vault::LockView::{ ws: LW_WS, members, roles, devices, sign_keys, extra_devices: [] }
     vt_must(vault_core::cert_owners(out, signed_x, true).length() == 0, order + ": bob's device never owns her certificate")
     vt_must(vault_core::keys_gone(out, sv), order + ": her key under the shared id is gone")
-    vt_must(vault_core::gone_of(out, sv) == [vk_shared_id()], order + ": the shared id is what waits: " + vault_core::gone_of(out, sv).join(","))
+    let gone = vault_core::gone_of(out, Some(kept), sv)
+    vt_must(gone.length() == 1 && gone[0].0 == vk_shared_id() && gone[0].1 == "u-alice", order + ": alice's device under the shared id is what waits, as hers")
+    vt_must(vault_core::taken_out_by([(vk_shared_id(), "u-alice")], gone), order + ": alice's device taken out: this one asks")
+    vt_must(!vault_core::taken_out_by([(vk_shared_id(), "u-bob")], gone), order + ": bob's device of the same id taken out: never this one")
     // (the version as the lock that had her device took it, kept and read back: hers again, under its own signer)
     let slice = vault_core::took_slice(kept, sv, None)
     match vault_core::took_lock(LW_WS, slice) {
@@ -721,4 +724,94 @@ test "vault 6C R2: an old personal vault's recovery key the record shows not is 
   vt_must(vault_core::resolve_vault_recovery(v, [], [v], lock, []).is_none(), "nothing shows it: none")
   vt_must(vault_core::resolve_vault_recovery(v, [], [v], lock, [("v_old", pub_)]) == Some(pub_), "this device's own map: kept")
   vt_must(vault_core::resolve_vault_recovery(v, [], [v], lock, [("v_old", pub_), ("v_other", vs_box_of(71))]).is_none() == false, "its own entry wins at epoch 0")
+}
+
+test "vault 6C R3: a removal given up while the vaults were read keeps nothing of the lock before it for its taking out" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let ph = PlHost::new(lw_seed(211))
+  let (core, _cloud, _id, _chain, phone_key) = vk_personal(rt, "vk-before-stands", st, h, ph)
+  st.hold = true
+  let _ = vt_call(core, 92, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(phone_key) + "\"}")
+  let _ = rt.run_ready()
+  vt_must(st.held.length() > 0, "the vaults being read")
+  // (signed out in the same run: the account's epoch as it was)
+  core.membership.set_unauthenticated(true)
+  st.hold = false
+  vr_release(rt, st.held)
+  vt_must(core.vault.before_out.get(LW_WS).is_none(), "nothing kept for a removal given up")
+}
+
+test "vault 6C R3: another version of the same number taken while the recovery map was read: keyed anew from it, never from the one before" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let ph = PlHost::new(lw_seed(211))
+  let k = lw_keys()
+  let (core, _cloud, id, chain, phone_key) = vk_personal(rt, "vk-rekey-same-seq", st, h, ph)
+  h.hold_get = true
+  let rm = lw_entry(ph.seed, "person:u-alice", 2, Some(lw_hash(chain[1])), 2.0, "device.remove", form::Json::Obj([("key", lw_s(ed25519_key_id(phone_key)))]))
+  vt_must(core.load_person_lock_json(lw_codec([chain[0], chain[1], rm]), "u-alice"), "her lock moved on")
+  let _ = rt.run_ready()
+  vt_must(h.held.length() > 0 && h.gets[h.gets.length() - 1] == vault_core::pending_recovery_cert_key("u-alice", LW_WS), "the recovery map being read: " + h.gets.join(","))
+  // (the same number signed again by her Mac with another name, held here meanwhile)
+  let had = vk_station_vault(st, id)
+  let fs : Array[(String, form::Json)] = []
+  for f in vj_fields(Some(had)) {
+    if f.0 != "sig" {
+      fs.push((f.0, codec_to_form(f.1)))
+    }
+  }
+  form::json_obj_set(fs, "name", lw_s("Again"))
+  let again = match vault_core::sign_record(k.a1_sign, vault_core::tag_vault, form::Json::Obj(fs)) {
+    Ok(r) => form_to_codec(r)
+    Err(e) => panic("sign: " + e)
+  }
+  let _ = core.vault_change(LW_WS, fn(e : VaultHeldEdit) -> Unit { e.set_in("vaults", id, Some(again)) })
+  h.hold_get = false
+  vr_release(rt, h.held)
+  let _ = rt.run_ready()
+  let after = vk_station_vault(st, id)
+  vt_must(vj_text(after, "name") == "Again" && vj_num(after, "epoch") == 1L, "keyed anew from the one held now: " + base_codec::json_stringify(after))
+  // (never a version keyed anew from the one read before)
+  for i in 0..<st.seen.length() {
+    if st.seen[i].starts_with("PUT /vault/vaults") && st.bodies[i].contains("\"epoch\":1") {
+      vt_must(st.bodies[i].contains("\"name\":\"Again\""), "keyed anew from the one before: " + st.bodies[i])
+    }
+  }
+}
+
+test "vault 6C R3: an item written in a vault waiting to be keyed anew, its key in hand: keyed anew first, then written" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let (core, _cloud, id) = vk_world(rt, "vk-writable", st, h)
+  let k = lw_keys()
+  let g = lw_genesis(k, LW_WS)
+  let rm = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "device.remove", form::Json::Obj([("id", lw_s(vs_phone_device()))]))
+  let _ = vt_call(core, 89, "vault.lock", "{" + vt_ws() + "}")
+  match core.apply_lock_chain([g, rm], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("held: " + e)
+  }
+  let _ = rt.run_ready()
+  // (its key unsealed here, the keying anew it sets going not run yet)
+  let v = vk_station_vault(st, id)
+  let got : Array[Bool] = []
+  core.vault_key_k(LW_WS, v, lw_pub_hex(k.a1_base), "open", core.vault_cap(LW_WS, id), fn(r : Result[Bytes, protocol::CoreError]) -> Unit { got.push(r.is_ok()) })
+  vt_must(got == [true], "unsealed")
+  match core.handle_wire("{\"id\":95,\"call\":\"vault.putItem\",\"params\":{" + vt_ws() + ",\"vault\":\"" + id + "\",\"plain\":{\"kind\":\"token\",\"name\":\"X\",\"fields\":{\"value\":\"v\"}}}}") {
+    Some((t, _)) => vt_must(!t.contains("vault_waiting"), "not refused at once: " + t)
+    None => ()
+  }
+  let _ = rt.run_ready()
+  let mut answer = ""
+  for e in core.drain_pending_wire_events() {
+    if e.0.contains("\"id\":95,") {
+      answer = e.0
+    }
+  }
+  vt_must(answer.contains("\"ok\""), "written: " + answer)
+  vt_must(vj_num(vk_station_vault(st, id), "epoch") == 1L, "after its keying anew")
 }

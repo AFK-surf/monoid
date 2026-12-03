@@ -927,7 +927,22 @@ fn ClientCore::vault_set_lasts_k(self : ClientCore, ws : String, id : String, la
 
 /// `vault.putItem` of a vault (`putItem`): its plaintext encrypted under the vault's key (unsealed, the person asked,
 /// where it is not), bound to its workspace, vault, id, version and epoch, its next version signed.
+/// A vault waiting to be keyed anew whose key is in hand here and that this person manages is keyed anew first
+/// (`#writable`), waited for `VAULT_REKEY_WAIT_MS` at most, then the write goes on as `#vault` says.
 fn ClientCore::vault_put_item_call_k(
+  self : ClientCore,
+  ws : String,
+  vault_id : String,
+  item : Option[String],
+  plain : base_codec::Json,
+  listing : Option[base_codec::Json],
+  given_cap : Option[VaultCapability],
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  self.vault_writable_k(ws, vault_id, fn() -> Unit { self.vault_put_item_call_now_k(ws, vault_id, item, plain, listing, given_cap, k) })
+}
+
+fn ClientCore::vault_put_item_call_now_k(
   self : ClientCore,
   ws : String,
   vault_id : String,
@@ -1031,6 +1046,10 @@ fn ClientCore::vault_put_item_call_k(
 
 /// `vault.deleteItem` of a vault: its next version deleted.
 fn ClientCore::vault_delete_item_k(self : ClientCore, ws : String, vault_id : String, item : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  self.vault_writable_k(ws, vault_id, fn() -> Unit { self.vault_delete_item_now_k(ws, vault_id, item, k) })
+}
+
+fn ClientCore::vault_delete_item_now_k(self : ClientCore, ws : String, vault_id : String, item : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let cap = self.vault_cap(ws, vault_id)
   let (lock, _, _) = match self.vault_ready(ws) {
     Ok(x) => x

@@ -87,7 +87,7 @@ struct VaultMem {
   decided : Array[(String, base_codec::Json)]
   /// Who this device took out of each workspace's lock at the person's asking (`out`, `tookOut`): the vaults waiting
   /// for them may read the box key to be keyed anew (`rekeyGone`).
-  out : Map[String, Array[String]]
+  out : Map[String, Array[(String, String)]]
   /// The lock just before a removal this device made, with whom it took out (`beforeOut`, `keepBefore`).
   before_out : Map[String, (vault::LockView, Array[(String, String)])]
   /// What a prefix of a chain took (`prefixTook`'s `took`), by the chain and the version.
