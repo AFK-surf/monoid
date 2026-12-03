@@ -325,16 +325,45 @@ fn LoginRun::re_read(self : LoginRun) -> Unit {
   } else {
     None
   }
-  let back : Option[Loopback] = match page {
-    Some(p) => loopback_of(p)
+  // A page it opens on this machine's loopback (rclone's start page, sending the browser on to Google's) is its own,
+  // not the person's: the provider's page that comes back to that start page (its port, its state), opened or printed,
+  // newest first, is; none, its start page is what there is to open (in the station's browser).
+  let start : Option[String] = match page {
+    Some(p) => if loopback_page(p) { Some(p) } else { None }
     None => None
   }
+  let back : Option[Loopback] = match (page, start) {
+    (Some(p), None) => loopback_of(p)
+    _ => None
+  }
   let mut printed_back : Option[String] = None
-  if page is None {
-    for i in 0..<printed.length() {
-      if loopback_of(printed[i]) is Some(_) {
-        printed_back = Some(printed[i])
-        break
+  match start {
+    Some(st) => {
+      let ways : Array[String] = []
+      let mut k = self.opened.length()
+      while k > 0 {
+        k = k - 1
+        ways.push(self.opened[k])
+      }
+      let mut j = printed.length()
+      while j > 0 {
+        j = j - 1
+        ways.push(printed[j])
+      }
+      for i in 0..<ways.length() {
+        if back_to(ways[i], st) is Some(_) {
+          printed_back = Some(ways[i])
+          break
+        }
+      }
+    }
+    None =>
+    if page is None {
+      for i in 0..<printed.length() {
+        if loopback_of(printed[i]) is Some(_) {
+          printed_back = Some(printed[i])
+          break
+        }
       }
     }
   }
@@ -359,6 +388,7 @@ fn LoginRun::re_read(self : LoginRun) -> Unit {
     self.step = Some(LoginStep::Loopback)
     self.state = LoginState::Browser
     self.code = None
+    self.code_url = None
   } else if !self.paste && code is Some(_) {
     let c = code.unwrap_or("")
     let combined : Array[String] = []
@@ -372,6 +402,7 @@ fn LoginRun::re_read(self : LoginRun) -> Unit {
     self.code = Some(c)
     self.url = urls.url
     self.code_url = urls.code_url
+    self.loopback = None
     self.step = Some(LoginStep::Device)
     self.state = LoginState::Code
   } else {
@@ -381,22 +412,21 @@ fn LoginRun::re_read(self : LoginRun) -> Unit {
         last_https = Some(printed[i])
       }
     }
-    match page {
-      Some(p) => {
-        self.url = Some(p)
+    let open_url = match page {
+      Some(p) => Some(p)
+      None => last_https
+    }
+    match open_url {
+      Some(u) => {
+        // (what a step before it came back to, or gave as a code, is not this page's: a command run after another)
+        self.url = Some(u)
+        self.loopback = None
+        self.code = None
+        self.code_url = None
         self.step = Some(LoginStep::Open)
         self.state = LoginState::Browser
       }
-      None => {
-        match last_https {
-          Some(u) => {
-            self.url = Some(u)
-            self.step = Some(LoginStep::Open)
-            self.state = LoginState::Browser
-          }
-          None => ()
-        }
-      }
+      None => ()
     }
   }
   match self.step {
@@ -471,7 +501,8 @@ pub fn LoginRun::ask_paste(self : LoginRun, on : Bool) -> Bool {
       Some(LoginStep::Open) => true
       _ => false
     }
-    if !is_open || self.url is None || self.secret() {
+    // (a page the person's device opens only: never one on the station's loopback, nor http)
+    if !is_open || !device_page(self.url) || self.secret() {
       return false
     }
     if self.state == LoginState::Verifying {
@@ -982,7 +1013,7 @@ pub fn LoginsManager::paste_for(
         let msg = if e.run.secret() {
           "it waits on a prompt read without echo (a password or token): nobody enters a secret here"
         } else {
-          "paste: only once it has given a page to open, with no device code or loopback (step open)"
+          "paste: only once it has given a page to open (https, one a person's device opens), with no device code or loopback (step open)"
         }
         return Err(LoginRefused::{ status: 409, message: msg })
       }
@@ -1235,41 +1266,10 @@ pub fn login_limited(v : LoginView) -> LoginView {
 
 // ── MCP `login` tool (`station/src/logins/tool.ts`) ──
 
-/// Mask all http(s) URLs as `<link>` and the login's device code as `<code>`.
+/// Mask each http(s) URL as `<link>` (up to the next space, its trailing quotes and punctuation kept: `urls_marked`)
+/// and the login's device code as `<code>`.
 pub fn hide_login_secrets(text : String, code : Option[String]) -> String {
-  let raw = text.to_bytes()
-  let len = raw.length()
-  let out = StringBuilder::new()
-  let mut i = 0
-  while i < len {
-    let is_http = i + 7 <= len &&
-    (raw[i].to_int() & 0xFF) == 0x68 &&
-    (raw[i + 1].to_int() & 0xFF) == 0x74 &&
-    (raw[i + 2].to_int() & 0xFF) == 0x74 &&
-    (raw[i + 3].to_int() & 0xFF) == 0x70 &&
-    (raw[i + 4].to_int() & 0xFF) == 0x3A &&
-    (raw[i + 5].to_int() & 0xFF) == 0x2F &&
-    (raw[i + 6].to_int() & 0xFF) == 0x2F
-    let is_https = i + 8 <= len &&
-    (raw[i].to_int() & 0xFF) == 0x68 &&
-    (raw[i + 1].to_int() & 0xFF) == 0x74 &&
-    (raw[i + 2].to_int() & 0xFF) == 0x74 &&
-    (raw[i + 3].to_int() & 0xFF) == 0x70 &&
-    (raw[i + 4].to_int() & 0xFF) == 0x73 &&
-    (raw[i + 5].to_int() & 0xFF) == 0x3A &&
-    (raw[i + 6].to_int() & 0xFF) == 0x2F &&
-    (raw[i + 7].to_int() & 0xFF) == 0x2F
-    if is_http || is_https {
-      out.write_string("<link>")
-      while i < len && !is_ascii_space(raw[i].to_int() & 0xFF) {
-        i = i + 1
-      }
-      continue
-    }
-    out.write_byte(raw[i])
-    i = i + 1
-  }
-  let masked = out.to_string()
+  let masked = urls_marked(text, "<link>")
   match code {
     Some(c) => {
       if c == "" {
