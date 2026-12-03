@@ -307,9 +307,12 @@ fn ClientCore::vault_keeps_write_k(self : ClientCore, sub : String, next : Array
   let done = fn(w : Result[Unit, String]) -> Unit {
     match w {
       Ok(_) => {
+        // (written whoever is mounted now: no read begun before it held over it; held and told only under its account)
         self.vault.keeps_ver.set(sub, self.vault_keeps_ver(sub) + 1)
-        self.vault.keeps.set(sub, next)
-        self.vault_touched_all()
+        if self.account_epoch == epoch {
+          self.vault.keeps.set(sub, next)
+          self.vault_touched_all()
+        }
         k(Ok(()))
       }
       Err(e) => k(Err(vault_storage_err(e)))

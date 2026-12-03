@@ -443,3 +443,26 @@ test "vault W6D-1 R4: words marked to be let go of are swept by whichever reads 
   vt_must(said.contains("vault_not_found"), "none waiting: " + said)
   vt_must(h.storage.get(vault_core::recovery_keep_key("u-alice")).is_none() && h.secure.get(slot).is_none(), "swept")
 }
+
+test "vault W6D-1 R5: keeps an account let go of wrote as it went are never held for the one signed in again, so they are swept" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let (core, rpub, slot) = r3_committed(rt, "r5-write-epoch", st, h)
+  core.vault.keeps_swept.set("u-alice", true)
+  // (the mark's write held as the account goes and the same person signs in again)
+  h.hold_set = true
+  let out : Array[Result[Unit, protocol::CoreError]] = []
+  core.vault_clear_keeps_k("u-alice", Some(rpub), None, fn() { true }, core.account_epoch, fn(r) { out.push(r) })
+  let _ = rt.run_ready()
+  vt_must(h.held.length() == 1, "writing the mark")
+  core.vault_let_go_account()
+  core.account_epoch += 1L
+  h.hold_set = false
+  vr_release(rt, h.held)
+  vt_must(out.length() == 1 && r3_keeps(h)[0].status == "cleanup_pending", "marked on the disk, the rest taken back")
+  vt_must(core.vault.keeps.get("u-alice").is_none(), "not held for the account signed in again")
+  let _ = vt_topic(core, 2, "vaults", "")
+  let _ = rt.run_ready()
+  vt_must(h.storage.get(vault_core::recovery_keep_key("u-alice")).is_none() && h.secure.get(slot).is_none(), "swept as first read")
+}
