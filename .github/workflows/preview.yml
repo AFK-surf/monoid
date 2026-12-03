@@ -524,7 +524,7 @@ jobs:
 
   # DEBUG (to revert before merge): WIN_UI=pion's packaging on a branch, as desktop-win(-arm64) runs it on main
   # (win.sh build, core, setup-bare, put, setup), signing and putting left out.
-  # (run 2: the Windows pionc bootstrapped through its SSA)
+  # (run 3: the core's log whole, the build's log said whatever the core did)
   windows-pion-smoke:
     if: github.repository_owner == 'AFK-surf' && github.ref != 'refs/heads/main' && github.event_name == 'push'
     strategy:
@@ -581,9 +581,10 @@ jobs:
           nohup bash -c 'MBUI_WIN_CORE=0 MBUI_VARIANT=beta bash apps/mbui/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" > /dev/null 2>&1 &
           bash apps/mbui/scripts/win.sh setup-bare
           (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pkg.log" 2>&1) || { tail -20 "$RUNNER_TEMP/pkg.log"; exit 1; }
-          bash apps/mbui/scripts/win.sh core | tail -3
+          core_rc=0; bash apps/mbui/scripts/win.sh core > "$RUNNER_TEMP/core.log" 2>&1 || core_rc=$?
+          grep -v 'warning: the variable' "$RUNNER_TEMP/core.log" | tail -40
           while [ ! -s "$B/status" ]; do sleep 1; done
-          cat "$B/log"; [ "$(cat "$B/status")" = 0 ]
+          cat "$B/log"; [ "$(cat "$B/status")" = 0 ] && [ "$core_rc" = 0 ]
           echo "build+core+setup-bare: $(( $(date +%s) - T0 ))s since the job began"
       - name: Put and pack (setup), as release.sh's MBUI_WIN_BUILT
         run: |
