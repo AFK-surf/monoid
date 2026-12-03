@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5a6534115](https://github.com/AFK-surf/monoid/commit/5a653411543202a255a168afebb2122c99806167) feat(station): ask before station_move carries ove | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 125.91 | 125.83 |
 | [a82d6a489](https://github.com/AFK-surf/monoid/commit/a82d6a48983b28964fc2ee4ff9a41a7c9124e278) perf(pion-station): keep unreadable chunks in the  | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 125.91 | 125.83 |
 | [5520d1906](https://github.com/AFK-surf/monoid/commit/5520d19061efc0ebccaa1cc34dccf2f033c96d91) feat(pion/client-core): answer history.tool, chat. | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 125.91 | 125.83 |
 | [83a64bec5](https://github.com/AFK-surf/monoid/commit/83a64bec5f7329b45a7f1198df3a65a0e6bcadd7) feat(pion/client-core): colour code and read Markd | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 125.91 | 125.83 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [6decdfa6d](https://github.com/AFK-surf/monoid/commit/6decdfa6db375da093cc7926e3b029ab8cb7b4cd) feat(ui,mbui): float the touch attach parts with n | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [61d192168](https://github.com/AFK-surf/monoid/commit/61d1921680b1b00ccf200121598c2ff0c2efb915) fix(pion/station-host): prevent Group dial watchdo | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [7f152a8e5](https://github.com/AFK-surf/monoid/commit/7f152a8e5eb557c3fcc972f315b7e49e9d3ddd47) fix(mbui): support zooming and 2D panning in PDF p | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
-| [9ede66d87](https://github.com/AFK-surf/monoid/commit/9ede66d87f1250e5237ec7a9e0187ac40cf0312e) fix(ui): fix the info and received icons converted | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5a6534115](https://github.com/AFK-surf/monoid/commit/5a653411543202a255a168afebb2122c99806167) feat(station): ask before station_move carries ove | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.98 |
 | [a82d6a489](https://github.com/AFK-surf/monoid/commit/a82d6a48983b28964fc2ee4ff9a41a7c9124e278) perf(pion-station): keep unreadable chunks in the  | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.2 |
 | [5520d1906](https://github.com/AFK-surf/monoid/commit/5520d19061efc0ebccaa1cc34dccf2f033c96d91) feat(pion/client-core): answer history.tool, chat. | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.97 |
 | [83a64bec5](https://github.com/AFK-surf/monoid/commit/83a64bec5f7329b45a7f1198df3a65a0e6bcadd7) feat(pion/client-core): colour code and read Markd | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.38 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [6decdfa6d](https://github.com/AFK-surf/monoid/commit/6decdfa6db375da093cc7926e3b029ab8cb7b4cd) feat(ui,mbui): float the touch attach parts with n | 0.62 | 0.82 | 3.17 | 4.17 | 7.74 | 2.34 | 6.54 | 59.08 |
 | [61d192168](https://github.com/AFK-surf/monoid/commit/61d1921680b1b00ccf200121598c2ff0c2efb915) fix(pion/station-host): prevent Group dial watchdo | 0.62 | 0.82 | 3.17 | 4.17 | 7.74 | 2.34 | 6.54 | 60.25 |
 | [7f152a8e5](https://github.com/AFK-surf/monoid/commit/7f152a8e5eb557c3fcc972f315b7e49e9d3ddd47) fix(mbui): support zooming and 2D panning in PDF p | 0.62 | 0.82 | 3.17 | 4.17 | 7.74 | 2.34 | 6.54 | 59.15 |
-| [9ede66d87](https://github.com/AFK-surf/monoid/commit/9ede66d87f1250e5237ec7a9e0187ac40cf0312e) fix(ui): fix the info and received icons converted | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.7 |
