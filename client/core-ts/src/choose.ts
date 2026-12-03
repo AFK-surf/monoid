@@ -93,7 +93,9 @@ const contextOf = (v: J): number | null => {
 /// What a pick's save does: done here, or a request to the station.
 export type Saved = { done: J } | { op: ops.Request; notice?: string };
 
-type Of = { kind: "new" } | { kind: "board"; id: string } | { kind: "session"; key: string } | { kind: "connect"; id: string } | { kind: "connectNew"; form: string };
+/// (`connect:<id>`: what a connect runs on; `connect-worker:<id>`: what a Comma connect's Workers run on, theirs or else
+/// the connect's)
+type Of = { kind: "new" } | { kind: "board"; id: string } | { kind: "session"; key: string } | { kind: "connect"; id: string; worker: boolean } | { kind: "connectNew"; form: string };
 
 function of(o: string): Of {
   const at = o.indexOf(":");
@@ -105,7 +107,8 @@ function of(o: string): Of {
     if (head === "connect-new" && rest !== "") return { kind: "connectNew", form: rest };
     if (head === "session" && rest !== "") return { kind: "session", key: rest };
     if (head === "board" && rest !== "") return { kind: "board", id: rest };
-    if (head === "connect" && rest !== "") return { kind: "connect", id: rest };
+    if (head === "connect" && rest !== "") return { kind: "connect", id: rest, worker: false };
+    if (head === "connect-worker" && rest !== "") return { kind: "connect", id: rest, worker: true };
   }
   throw CoreError.invalid(t("core-logic.choose.error.no_such", { of: o }));
 }
@@ -1544,7 +1547,7 @@ export class Choose implements Owner {
         if (ov === undefined) return undefined;
         const connect = arr(get(ov, "connects")).find((c) => c.id === o.id);
         if (connect === undefined) throw new CoreError("http_404", t("core-logic.choose.error.no_connect"), 404);
-        const bind = connect.bind;
+        const bind = (o.worker ? connect.workerBind : null) ?? connect.bind;
         // (a station from before keeps a connect on the runtime it was made with)
         const switchable = get(ov, "connectRuntimeChange") === true;
         const options = models(ov, now).filter((m) => switchable || runsOn(m, get(bind, "runtime")));
@@ -2498,8 +2501,9 @@ export class Choose implements Owner {
       case "connect": {
         const bind: J = { model: next.model, effort: textOf("effort"), profile: next.profile };
         if (Array.isArray(next.profiles) && next.profiles.length > 1) bind.profiles = next.profiles;
-        if (next.runtime !== v.value.runtime) bind.runtime = next.runtime;
-        const op = ops.request("connect.put", { station, id: o.id, input: { bind } });
+        // (Workers' own run always names its runtime: none may be kept yet)
+        if (o.worker || next.runtime !== v.value.runtime) bind.runtime = next.runtime;
+        const op = ops.request("connect.put", { station, id: o.id, input: o.worker ? { workerBind: bind } : { bind } });
         if (op === null) throw CoreError.invalid("connect.put");
         saved = { op };
         break;

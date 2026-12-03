@@ -842,6 +842,37 @@ test "Comma: a connect's page says Comma's words, no way of making sessions and 
 }
 
 ///|
+test "Comma: a connect's Workers on a model of their own, switched under its model and back; none for a Slack or Feishu connect" {
+  for w in [390.0, 1280.0] {
+    let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect-comma", w~)
+    let said = fn() { t.words().map(fn(x) { x.0 }).join("|") }
+    // off: the switch under the model, the Workers' own model not shown
+    assert_true(t.query(Switch, label="Worker 单独设置模型") is Some(_), msg="its switch at \{w}: " + said())
+    assert_true(t.find("Worker 模型") is None, msg="no Worker model while off at \{w}")
+    assert_true(t.find("GPT-6.2 Sol") is None)
+    assert_true(t.find("模型").unwrap().1 < t.find("Worker 单独设置模型").unwrap().1, msg="under its model at \{w}")
+    // on: the connect's run asked for its Workers, their own model (a control of its own) under the switch
+    t.click(Switch, label="Worker 单独设置模型")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("Worker 模型") is Some(_), msg="its Worker model at \{w}: " + said())
+    assert_true(t.find("GPT-6.2 Sol") is Some(_), msg="the Workers' own model at \{w}: " + said())
+    assert_true(t.find("Worker 单独设置模型").unwrap().1 < t.find("Worker 模型").unwrap().1)
+    assert_true(t.find("已开启 Worker 单独设置模型") is Some(_), msg="told at \{w}: " + said())
+    // off again: back to the connect's model
+    t.click(Switch, label="Worker 单独设置模型")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("Worker 模型") is None, msg="its Worker model gone at \{w}: " + said())
+    assert_true(t.find("GPT-6.2 Sol") is None)
+  }
+  for mode in ["settings-connect", "settings-connect-feishu", "settings-connect-group"] {
+    let t = settings_tester("connect:ws1/st1#k1", mode~, w=1280.0)
+    assert_true(t.find("运行方式") is Some(_), msg=mode)
+    assert_true(t.query(Switch, label="Worker 单独设置模型") is None, msg=mode)
+    assert_true(t.find("Worker 模型") is None, msg=mode)
+  }
+}
+
+///|
 test "飞书: a connect's page with no sessions yet, and its delete, say nothing of Slack" {
   let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect-feishu", w=1280.0)
   for w in ["飞书助手", "飞书 · Willow", "每个群一个会话", "暂无会话，在群里 @飞书助手 或私聊它即可开始"] {

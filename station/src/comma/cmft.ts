@@ -809,6 +809,13 @@ export type CmftSessionTarget = {
   fromConnectBind: boolean;
 };
 
+/// Whether a `/v1/connect` dispatch is to a Worker (its own run, `workerBind`) rather than a Router: as its
+/// `metadata.role` says, else by its thread key (`cmft:worker:…`; a Router's `cmft:router:…`).
+export function isCmftWorker(msg: Pick<CmftInbound, "metadata" | "threadKey">): boolean {
+  const role = strField(msg.metadata, "role").trim().toLowerCase();
+  return role !== "" ? role === "worker" : msg.threadKey.startsWith("cmft:worker:");
+}
+
 /// Resolves the effective `{runtime, model, effort, profileIds}` for a `/v1/connect` `cmft.dispatch`
 /// turn by combining explicit Cue frame overrides with the owning Comma connect's `bind` settings.
 /// Explicit frame fields always take precedence; when Cue omits `runtime`/`model`/`effort`, the
@@ -1311,11 +1318,14 @@ export class CmftConnectRuntime {
     this.instructionsCache.delete(chatKey);
   }
 
-  private connectBindFor(connectId: string): CmftConnectBind | null {
+  /// What a dispatch to connect `connectId` runs on when Cue does not say: a Worker's its own (`workerBind`), where it
+  /// has one, else the connect's `bind` (a Router's always).
+  private connectBindFor(connectId: string, worker: boolean): CmftConnectBind | null {
     const connects = this.deps.hub.config().connects;
     const found = Array.isArray(connects) ? connects.find((c) => c.id === connectId) : undefined;
-    if (!found?.bind) return null;
-    const { runtime, model, effort, profile, profiles } = found.bind;
+    const bind = (worker ? found?.workerBind : undefined) ?? found?.bind;
+    if (!bind) return null;
+    const { runtime, model, effort, profile, profiles } = bind;
     const profileIds =
       profiles && profiles.length > 0 ? profiles : profile ? [profile] : null;
     return {
@@ -1522,7 +1532,7 @@ export class CmftConnectRuntime {
       throw new Error("channel_inbound: duplicate id belongs to another session");
     }
 
-    const connectBind = this.connectBindFor(cid);
+    const connectBind = this.connectBindFor(cid, isCmftWorker(msg));
     const target = resolveCmftConnectTarget(msg, connectBind, (model, preferredRuntime) =>
       this.inferRuntimeForModel(targetWs || null, model, preferredRuntime),
     );

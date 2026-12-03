@@ -1191,6 +1191,30 @@ pub fn fix_pick() -> Json {
 }
 
 ///|
+/// A Comma connect's Workers' model control (`connect-worker:<id>`): the new chat's, on Codex's GPT-6.2 Sol at medium,
+/// apart from the connect's own above it.
+fn fix_worker_pick() -> Json {
+  match fix_pick() {
+    Object(o) => {
+      let m = o.copy()
+      let value : Json = { "model": "gpt-6.2-sol", "runtime": "codex", "effort": "medium" }
+      m["value"] = value
+      m["draft"] = value
+      m["option"] = "gpt-6.2-sol"
+      m["valueOption"] = fix_model("gpt-6.2-sol")
+      m["modelText"] = "GPT-6.2 Sol"
+      m["runtimes"] = ["codex"]
+      m["efforts"] = ["low", "medium", "high"]
+      m["contexts"] = []
+      m["claudeModeAvailable"] = false
+      m["changed"] = false
+      Json::object(m)
+    }
+    other => other
+  }
+}
+
+///|
 /// The models as the model control has them: each as it last ran here (`usual`, `usualText`; the one drafted as it is
 /// drafted): those new chats here started on, the rest never used.
 fn fix_pick_options(all : Array[Json]) -> Json {

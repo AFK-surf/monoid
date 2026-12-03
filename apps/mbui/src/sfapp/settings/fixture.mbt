@@ -676,6 +676,11 @@ let fx_connect_stations : Map[String, Array[String]] = Map([])
 let fx_connect_auto : Map[String, Bool] = Map([])
 
 ///|
+// kept across runs: whether the Comma connect's Workers run on a model of their own (`workerBindOn`, the switch under
+// its model: settings-connect-comma); fixture_reset clears it
+let fx_worker_bind : Ref[Bool] = Ref(false)
+
+///|
 // kept across runs: fixture per-workspace Git commit identity (`workspaceWays.gitIdentity`); fixture_reset resets it
 let fx_git_identities : Map[String, (String, String)] = {
   "ws1": ("Lin", "lin@spark.example.com"),
@@ -719,6 +724,7 @@ fn fixture_reset() -> Unit {
   fx.names.clear()
   fx_connect_stations.clear()
   fx_connect_auto.clear()
+  fx_worker_bind.val = false
   rigs_fixture_reset()
   move_fixture_reset()
   devices_fixture_reset()
@@ -2924,6 +2930,9 @@ fn fx_connect_as(kind : String) -> Json {
       o.remove("slack")
       o["sessions"] = Json::number(0.0)
       o["placeText"] = str(if feishu { tr("web-pages.connect.feishu.name") } else if group { "Group" } else { "Comma" })
+      if kind == "comma" {
+        o["workerBindOn"] = Json::boolean(fx_worker_bind.val)
+      }
       if group {
         o["group"] = obj([
           ("server", str("3f9a1c0e7b2d4a6f8e1c3b5d7a9f0e2c4b6d8a0f1e3c5b7d9a2f4e6c8b0d1a3f")),
@@ -6586,6 +6595,12 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
       fx_connect_step.val = "groupDone"
       fx_changed()
       Some(Ok(obj([("id", str("k1"))])))
+    }
+    // the Comma connect's Workers on a model of their own, or on the connect's again (null)
+    "connect.put" if field(field(p, "input"), "workerBind") is Some(_) => {
+      fx_worker_bind.val = field(field(p, "input"), "workerBind") is Some(Object(_))
+      fx_changed()
+      Some(Ok(obj([])))
     }
     "connect.put" if has(field(p, "input"), "autoStation") || has(field(p, "input"), "stations") => {
       let id = text(p, "id")

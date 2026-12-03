@@ -1675,6 +1675,44 @@ test("a connect can switch runtime through its model control when its station su
   core.close();
 });
 
+test("a Comma connect's Workers get a model control of their own (connect-worker:), from bind until set, saved as workerBind", async () => {
+  const comma = (id: string, workerBind: J) => ({ id, name: id, kind: "comma", mode: "multi-session", requireMention: true, enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", effort: "high" }, workerBind, connection: { state: "connected" }, slack: { appToken: "", botToken: "" }, sessions: 0 });
+  const { host, core } = await started({
+    ...base(),
+    "GET /overview": {
+      ...overview,
+      connectRuntimeChange: true,
+      connects: [
+        comma("c1", { runtime: "codex", model: "gpt-6-astra", effort: "medium", profile: null }),
+        comma("c2", null),
+        { id: "c3", name: "c3", kind: "slack", mode: "multi-session", requireMention: true, enabled: true, bind: { runtime: "claude" }, connection: { state: "connected" }, slack: { appToken: "", botToken: "" }, sessions: 0 },
+      ],
+      profiles: [profile("p2", "claude", ["claude-opus-5-5"], true, 80), profile("p3", "codex", ["gpt-6-astra"], true, 0)],
+    },
+    "PUT /connects/c2": { ok: true },
+  });
+  const ui = core.connect();
+  subscribe(core, ui, 1, { topic: "pick", station: "ws/st", of: "connect-worker:c1" });
+  subscribe(core, ui, 2, { topic: "pick", station: "ws/st", of: "connect-worker:c2" });
+  subscribe(core, ui, 3, { topic: "connect", scope: "ws", station: "ws/st", id: "c1" });
+  subscribe(core, ui, 4, { topic: "connect", scope: "ws", station: "ws/st", id: "c3" });
+  subscribe(core, ui, 7, { topic: "connect", scope: "ws", station: "ws/st", id: "c2" });
+  await host.settle();
+  const values = new Map();
+  apply(host, values);
+  assert.deepEqual([v(values, 1).value.runtime, v(values, 1).value.model, v(values, 1).value.effort], ["codex", "gpt-6-astra", "medium"]);
+  assert.deepEqual([v(values, 2).value.runtime, v(values, 2).value.model, v(values, 2).value.effort], ["claude", "claude-opus-5-5", "high"], "unset: from bind");
+  assert.equal(v(values, 3).connect.workerBindOn, true);
+  assert.equal(v(values, 4).connect.workerBindOn, undefined, "a Slack connect has no Workers");
+  assert.equal(v(values, 7).connect.workerBindOn, false, "unset: its Workers follow bind");
+  // Saved on the same runtime it shows (bind's): the runtime is named all the same, as none is kept yet.
+  await ask(host, core, ui, 5, "pick.set", { station: "ws/st", of: "connect-worker:c2", effort: "low" });
+  await ask(host, core, ui, 6, "pick.save", { station: "ws/st", of: "connect-worker:c2" });
+  const put = host.requests.filter((r) => r.method === "PUT" && r.url.endsWith("/admin/api/connects/c2")).map((r) => JSON.parse(new TextDecoder().decode(r.body!)));
+  assert.deepEqual(put, [{ workerBind: { model: "claude-opus-5-5", effort: "low", profile: null, runtime: "claude" } }]);
+  core.close();
+});
+
 test("a connect stays on its runtime on a station from before", async () => {
   const { host, core } = await choosing();
   const ui = core.connect();

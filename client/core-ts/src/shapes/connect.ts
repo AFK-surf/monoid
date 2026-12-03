@@ -43,6 +43,7 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["mode", "ConnectMode", { doc: "multi-session | single-session" }],
     ["requireMention", "bool"],
     ["bind", "Bind"],
+    ["workerBindOn", opt("bool"), { doc: "A Comma connect's Workers on a run of their own (`workerBind`, picked as `connect-worker:<id>`), or as\n`bind` says (false, as its Routers always are); absent where its station takes none (core)." }],
     ["slack", "SlackTokens", { doc: "A Slack connect's tokens, masked (empty for another kind: a station sends them for clients from before)." }],
     ["feishu", opt("FeishuApp"), { doc: "A Feishu (Lark) connect's app; absent for another kind." }],
     ["group", opt("GroupConnect"), { doc: "A group connect's server and who it is there; absent for another kind." }],

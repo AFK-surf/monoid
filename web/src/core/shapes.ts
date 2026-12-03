@@ -666,6 +666,11 @@ export interface Connect {
 	mode: ConnectMode;
 	requireMention: boolean;
 	bind: Bind;
+	/**
+	 * A Comma connect's Workers on a run of their own (`workerBind`, picked as `connect-worker:<id>`), or as
+	 * `bind` says (false, as its Routers always are); absent where its station takes none (core).
+	 */
+	workerBindOn?: boolean;
 	/** A Slack connect's tokens, masked (empty for another kind: a station sends them for clients from before). */
 	slack: SlackTokens;
 	/** A Feishu (Lark) connect's app; absent for another kind. */

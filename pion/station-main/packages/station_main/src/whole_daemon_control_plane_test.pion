@@ -374,3 +374,37 @@ test "cmft_v2: /v1/connect inherits connect.bind runtime/model/effort/profile an
   )
   cp_t_assert(cp_opt_str_eq(cp_read_applied_target_sig(merged_meta), Some(sig1)), "applied_target_sig ignores untrusted metadata")
 }
+
+test "cmft_v2: /v1/connect Workers run on a Comma connect's workerBind, Routers on its bind" {
+  cp_t_assert(cp_cmft_is_worker(cp_t_json("{}"), "cmft:worker:p1:a1:s1"), "worker thread key")
+  cp_t_assert(!cp_cmft_is_worker(cp_t_json("{}"), "cmft:router:p1"), "router thread key")
+  cp_t_assert(cp_cmft_is_worker(cp_t_json("{\"role\":\" Worker \"}"), "t-1"), "metadata.role worker")
+  cp_t_assert(!cp_cmft_is_worker(cp_t_json("{\"role\":\"router\"}"), "cmft:worker:p1"), "metadata.role wins")
+  let cfg = cp_t_json(
+    "{\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"high\"},\"workerBind\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"medium\",\"profile\":\"prof-codex\"}},{\"id\":\"slack-1\",\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\"},\"workerBind\":{\"runtime\":\"codex\"}}]}",
+  )
+  let worker = match cp_connect_bind_from_config(cfg, "comma-2", worker=true) {
+    Some(b) => b
+    None => panic("expected worker bind")
+  }
+  cp_t_assert(worker.runtime == "codex" && cp_opt_str_eq(worker.model, Some("gpt-6.2-sol")) && cp_opt_str_eq(worker.effort, Some("medium")) && worker.profile == "prof-codex", "worker bind")
+  let router = match cp_connect_bind_from_config(cfg, "comma-2") {
+    Some(b) => b
+    None => panic("expected router bind")
+  }
+  cp_t_assert(router.runtime == "claude" && cp_opt_str_eq(router.model, Some("claude-opus-5-5")), "router follows bind")
+  let other = match cp_connect_bind_from_config(cfg, "slack-1", worker=true) {
+    Some(b) => b
+    None => panic("expected slack bind")
+  }
+  cp_t_assert(other.runtime == "claude", "workerBind is a Comma connect's alone")
+  let plain = cp_t_json("{\"connects\":[{\"id\":\"comma-3\",\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}}]}")
+  let follows = match cp_connect_bind_from_config(plain, "comma-3", worker=true) {
+    Some(b) => b
+    None => panic("expected bind")
+  }
+  cp_t_assert(follows.runtime == "claude" && cp_opt_str_eq(follows.model, Some("claude-opus-5-5")), "no workerBind: a Worker follows bind")
+  let t = cp_resolve_cmft_connect_target("", "", "", Some(worker))
+  cp_t_assert(cp_opt_str_eq(t.runtime, Some("codex")) && cp_opt_str_eq(t.model, Some("gpt-6.2-sol")) && t.from_connect_bind, "worker inherits workerBind")
+  cp_t_assert(cp_cmft_target_signature(t) != cp_cmft_target_signature(cp_resolve_cmft_connect_target("", "", "", Some(router))), "workerBind changes the target signature")
+}

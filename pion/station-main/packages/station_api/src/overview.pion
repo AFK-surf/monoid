@@ -413,6 +413,8 @@ pub struct ConnectOverviewInput {
   pub runtime : String
   pub model : Option[String]
   pub profile : Option[String]
+  /// A Comma connect's Workers' own run as shown (`Json::Null`: they follow `bind`); said of Comma connects alone.
+  pub worker_bind : base_codec::Json
   pub slack_app_token : String
   pub slack_bot_token : String
   pub feishu_app_secret : String
@@ -454,6 +456,9 @@ pub fn sanitize_connect(c : ConnectOverviewInput) -> base_codec::Json {
     ("sessions", base_codec::json_int(c.sessions)),
     ("moves", base_codec::json_bool(true)),
   ]
+  if c.kind == "comma" {
+    fields.push(("workerBind", c.worker_bind))
+  }
   if c.feishu_app_secret.length() > 0 {
     fields.push(("feishu", base_codec::json_obj([("appSecret", base_codec::json_str(mask_secret(c.feishu_app_secret)))])))
   }

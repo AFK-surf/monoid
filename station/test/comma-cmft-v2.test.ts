@@ -17,6 +17,7 @@ import {
   escapeCmftTags,
   formatCmftDisplayText,
   formatCmftInboundText,
+  isCmftWorker,
   parseCmftInbound,
   readCmftInboundPromptText,
   resolveCmftConnectTarget,
@@ -884,6 +885,99 @@ test("CmftConnectRuntime.dispatch inherits Comma connect.bind for new and existi
     assert.equal(rRow2.effort, null);
     assert.equal(rRow2.profiles, null);
     assert.equal(restarted.length, 5);
+  } finally {
+    await cmft.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("isCmftWorker tells a Worker by metadata.role first, else by its cmft:worker: thread key", () => {
+  assert.equal(isCmftWorker({ metadata: {}, threadKey: "cmft:worker:p1:a1:s1" }), true);
+  assert.equal(isCmftWorker({ metadata: {}, threadKey: "cmft:router:p1" }), false);
+  assert.equal(isCmftWorker({ metadata: { role: " Worker " }, threadKey: "t-1" }), true);
+  assert.equal(isCmftWorker({ metadata: { role: "router" }, threadKey: "cmft:worker:p1:a1:s1" }), false);
+  assert.equal(isCmftWorker({ metadata: { role: 1 as any }, threadKey: "cmft:worker:x" }), true);
+});
+
+test("CmftConnectRuntime.dispatch runs Workers on the Comma connect's workerBind, Routers on its bind, and converges as it changes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-node-cmft-worker-bind-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const restarted: string[] = [];
+  let workerBind: { runtime: string; model?: string; effort?: string; profiles?: string[] } | undefined = {
+    runtime: "codex",
+    model: "gpt-6.2-sol",
+    effort: "medium",
+    profiles: ["prof-codex"],
+  };
+  const fakeHub = {
+    config: () => ({
+      dataDir: dir,
+      connects: [
+        {
+          id: "comma-2",
+          kind: "comma",
+          enabled: true,
+          bind: { runtime: "claude", model: "claude-opus-5-5", effort: "high", profiles: ["prof-opus"] },
+          ...(workerBind !== undefined ? { workerBind } : {}),
+        },
+      ],
+      profiles: [
+        { id: "prof-opus", enabled: true, runtimes: ["claude"], models: ["claude-opus-5-5"], named: [] },
+        { id: "prof-codex", enabled: true, runtimes: ["codex"], models: ["gpt-6.2-sol"], named: [] },
+      ],
+    }),
+    workspaces: () => ["ws-1"],
+    projectsOn: () => false,
+    accounts: { pick: (fits: any[]) => fits[0]! },
+    deliver: (thread: number, n: number) => {
+      store.db.prepare("UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3").run(store.now(), thread, n);
+    },
+    notifySessionChanged: async (key: string) => {
+      restarted.push(key);
+    },
+    unarchiveSession: () => {},
+    live: { addHeldListener: () => () => {}, flushUsage: async () => {} },
+  } as any;
+  const cmft = new CmftConnectRuntime({
+    hub: fakeHub,
+    store,
+    dataDir: dir,
+    sendNotification: () => true,
+    connectServerUrl: () => "https://salix-staging.comma.surf",
+  });
+  cmft.start();
+  const server = "https://salix-staging.comma.surf";
+  const run = (key: string) => {
+    const s = store.getSession(key)!;
+    return [s.runtime, s.model, s.effort, s.profile];
+  };
+  try {
+    const workerKey = cmftConnectSessionKey("comma-2", "cmft:worker:p1:a1:s1");
+    const routerKey = cmftConnectSessionKey("comma-2", "cmft:router:p1");
+    const roleKey = cmftConnectSessionKey("comma-2", "t-role");
+    await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-w1", thread_key: "cmft:worker:p1:a1:s1", text: "Work" });
+    await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-r1", thread_key: "cmft:router:p1", text: "Route" });
+    await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-m1", thread_key: "t-role", text: "Work", metadata: { role: "worker" } });
+    assert.deepEqual(run(workerKey), ["codex", "gpt-6.2-sol", "medium", "prof-codex"], "a Worker runs on workerBind");
+    assert.deepEqual(run(routerKey), ["claude", "claude-opus-5-5", "high", "prof-opus"], "a Router runs on bind");
+    assert.deepEqual(run(roleKey), ["codex", "gpt-6.2-sol", "medium", "prof-codex"], "metadata.role names a Worker");
+
+    // An explicit Cue override still wins over workerBind.
+    await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-w2", thread_key: "cmft:worker:p1:a1:s1", text: "Work", runtime: "claude", model: "claude-opus-5-5" });
+    assert.deepEqual(run(workerKey).slice(0, 2), ["claude", "claude-opus-5-5"]);
+    await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-w3", thread_key: "cmft:worker:p1:a1:s1", text: "Work" });
+    assert.deepEqual(run(workerKey), ["codex", "gpt-6.2-sol", "medium", "prof-codex"]);
+
+    // workerBind cleared: Workers go back to bind on their next dispatch, the Router is left alone.
+    const routerRestarts = () => restarted.filter((k) => k === routerKey).length;
+    const beforeRouter = routerRestarts();
+    workerBind = undefined;
+    await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-w4", thread_key: "cmft:worker:p1:a1:s1", text: "Work" });
+    await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-r2", thread_key: "cmft:router:p1", text: "Route" });
+    assert.deepEqual(run(workerKey), ["claude", "claude-opus-5-5", "high", "prof-opus"], "a Worker follows bind once workerBind is cleared");
+    assert.deepEqual(run(routerKey), ["claude", "claude-opus-5-5", "high", "prof-opus"]);
+    assert.equal(routerRestarts(), beforeRouter, "the Router is not restarted by a workerBind change");
   } finally {
     await cmft.close();
     store.close();

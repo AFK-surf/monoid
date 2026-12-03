@@ -893,8 +893,16 @@ pub struct CmftSessionTarget {
   from_connect_bind : Bool
 }
 
-/// Extract a Comma connect's `bind` (`runtime`, `model`, `effort`, `profile`) from live `config.json`.
-pub fn cp_connect_bind_from_config(cfg_raw : base_codec::Json, connect_id : String) -> Option[CmftConnectBind] {
+/// Whether a `/v1/connect` dispatch is to a Worker rather than a Router (Node `isCmftWorker`): as its `metadata.role`
+/// says, else by its thread key (`cmft:worker:…`; a Router's `cmft:router:…`).
+pub fn cp_cmft_is_worker(metadata : base_codec::Json, thread_key : String) -> Bool {
+  let role = station_common::ascii_lower(station_common::json_str_field(metadata, "role").unwrap_or("").trim())
+  if role.length() > 0 { role == "worker" } else { thread_key.starts_with("cmft:worker:") }
+}
+
+/// Extract a Comma connect's `bind` (`runtime`, `model`, `effort`, `profile`) from live `config.json`: a Worker's
+/// own `workerBind` where it has one (`worker`), else `bind`.
+pub fn cp_connect_bind_from_config(cfg_raw : base_codec::Json, connect_id : String, worker~ : Bool = false) -> Option[CmftConnectBind] {
   let cid = connect_id.trim()
   if cid.length() == 0 { return None }
   match base_codec::json_get(cfg_raw, "connects") {
@@ -903,7 +911,12 @@ pub fn cp_connect_bind_from_config(cfg_raw : base_codec::Json, connect_id : Stri
         let item = items[i]
         let id = station_common::json_str_field(item, "id").unwrap_or("").trim()
         if id != cid { continue }
-        match base_codec::json_get(item, "bind") {
+        let chosen = match base_codec::json_get(item, "workerBind") {
+          Some(base_codec::Json::Obj(fs)) if worker && station_common::json_str_field(item, "kind") == Some("comma") =>
+          Some(base_codec::json_obj(fs))
+          _ => base_codec::json_get(item, "bind")
+        }
+        match chosen {
           Some(bind) => {
             let rt = station_common::json_str_field(bind, "runtime").unwrap_or("").trim()
             let mdl = match station_common::json_str_field(bind, "model") {
@@ -1095,7 +1108,7 @@ fn cp_handle_cmft_inbound_unified(
     control_plane_effective_config(st.core, ctx.cfg_raw, st.control_plane)
   }
   let connect_bind = if transport == "connect" {
-    cp_connect_bind_from_config(eff_cfg, connect_id)
+    cp_connect_bind_from_config(eff_cfg, connect_id, worker=cp_cmft_is_worker(msg.metadata, msg.thread_key))
   } else {
     None
   }

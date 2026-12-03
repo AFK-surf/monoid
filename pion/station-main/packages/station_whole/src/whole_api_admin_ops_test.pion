@@ -995,3 +995,80 @@ test "accounts.profiles.put parses legacy workspaces into withheld and collapses
     Ok(_) => panic("invalid legacy workspaces must fail")
   }
 }
+
+test "connects.put keeps, sets and clears a Comma connect's workerBind and never takes a cwd for it" {
+  let (_, _, api, _, mem_fs, _, _) = make_mem_whole_api_fixture_full()
+  let owner = w3b_owner("ws-main")
+  let seed = "{\"connects\":[{\"id\":\"cm\",\"enabled\":true,\"kind\":\"comma\",\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}},{\"id\":\"sl\",\"enabled\":true,\"kind\":\"slack\",\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\"}}]}"
+  let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", seed, 384)
+  let put = fn(id : String, body : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+    (api.admin.host.call)("connects.put", make_test_api_req_as("PUT", "/connects/" + id, owner), [id], body)
+  }
+  let saved_worker = fn() -> String {
+    match (mem_fs.ops().read_bytes)("/tmp/w17c2-api-test/config.json") {
+      Ok(b) => {
+        let cfg = match base_codec::json_parse(b.to_string()) {
+          base_codec::JsonParseResult::Ok(j) => j
+          base_codec::JsonParseResult::Err(_) => panic("config.json does not parse")
+        }
+        match base_codec::json_get(cfg, "connects") {
+          Some(base_codec::Json::Arr(cs)) => {
+            for i in 0..<cs.length() {
+              if station_common::json_str_field(cs[i], "id") == Some("cm") {
+                return match base_codec::json_get(cs[i], "workerBind") {
+                  Some(w) => base_codec::json_stringify(w)
+                  None => ""
+                }
+              }
+            }
+            panic("cm missing")
+          }
+          _ => panic("connects missing")
+        }
+      }
+      Err(_) => panic("read config failed")
+    }
+  }
+  // Switched on with no runtime named: from bind's runtime; a cwd over the pages is never taken.
+  let on = base_codec::json_obj([
+    ("workerBind", base_codec::json_obj([
+      ("model", base_codec::json_str("claude-sonnet-5-5")),
+      ("effort", base_codec::json_str("high")),
+      ("cwd", base_codec::json_str("/")),
+    ])),
+  ])
+  match put("cm", on) {
+    Ok(res) => if !base_codec::json_stringify(res).contains("workerBind") { panic("response hides workerBind") }
+    Err(e) => panic("workerBind put failed: " + e.message)
+  }
+  if saved_worker() != "{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\",\"effort\":\"high\"}" {
+    panic("workerBind saved as " + saved_worker())
+  }
+  // Another runtime leaves what went with the old one.
+  match put("cm", base_codec::json_obj([("workerBind", base_codec::json_obj([("runtime", base_codec::json_str("codex"))]))])) {
+    Ok(_) => ()
+    Err(e) => panic("workerBind runtime put failed: " + e.message)
+  }
+  if saved_worker() != "{\"runtime\":\"codex\"}" { panic("moved workerBind kept old fields: " + saved_worker()) }
+  // An edit of anything else keeps it.
+  match put("cm", base_codec::json_obj([("enabled", base_codec::json_bool(false))])) {
+    Ok(_) => ()
+    Err(e) => panic("enabled put failed: " + e.message)
+  }
+  if saved_worker() != "{\"runtime\":\"codex\"}" { panic("workerBind lost on another edit: " + saved_worker()) }
+  // Refused: not an object, or of a connect not Comma's.
+  match put("cm", base_codec::json_obj([("workerBind", base_codec::json_str("codex"))])) {
+    Err(e) => if e.status != 400 { panic("bad workerBind must be 400") }
+    Ok(_) => panic("bad workerBind must fail")
+  }
+  match put("sl", base_codec::json_obj([("workerBind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))]))])) {
+    Err(e) => if e.status != 400 { panic("workerBind of a Slack connect must be 400") }
+    Ok(_) => panic("workerBind of a Slack connect must fail")
+  }
+  // Cleared by null.
+  match put("cm", base_codec::json_obj([("workerBind", base_codec::Json::Null)])) {
+    Ok(_) => ()
+    Err(e) => panic("workerBind clear failed: " + e.message)
+  }
+  if saved_worker() != "" { panic("workerBind not cleared: " + saved_worker()) }
+}

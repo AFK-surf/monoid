@@ -800,6 +800,52 @@ test("connect move preserves stations allowlist; PUT /connects/:id and overview 
   await close();
 });
 
+test("PUT /connects/:id keeps, sets, checks and clears a Comma connect's workerBind, and the overview says it of Comma connects alone", async () => {
+  const { s, close } = workspace();
+  const viewer = { sub: "u1", email: "a@example.com", name: "Ada", role: "owner" as const, workspace: "ws", home: true, device: "d1" };
+  const edits = connectEdits({
+    config: { raw: () => s.rig.raw, updateSoon: async (f: (r: Json) => void) => f(s.rig.raw) } as never,
+    data: s.rig.dir,
+    hub: () => s.rig.hub,
+    overview: (v, lang) => overview({ store: s.rig.store, hub: s.rig.hub, cloud: { state: null, membership: () => null, reached: true } as never, config: () => s.rig.raw }, v, lang),
+    entry: () => undefined,
+  });
+  const req = { viewer, lang: "en" as const, path: "/connects/cm" } as never;
+  const saved = () => s.rig.raw.connects.find((c: Json) => c.id === "cm");
+  const shown = (ov: any) => ov.connects.find((c: Json) => c.id === "cm");
+
+  // A Comma connect says `workerBind: null` while its Workers follow `bind`; a Slack one says nothing of it.
+  await edits.putConnect(req, "sl", { bind: { runtime: "claude" } });
+  const ov0: any = await edits.putConnect(req, "cm", { kind: "comma", bind: { runtime: "claude", model: "opus" } });
+  assert.equal(shown(ov0).workerBind, null);
+  assert.equal("workerBind" in ov0.connects.find((c: Json) => c.id === "sl"), false);
+
+  // Switched on with no runtime named: from bind's runtime; a model of another runtime runs on it.
+  const ov1: any = await edits.putConnect(req, "cm", { workerBind: { model: "sonnet", effort: "high" } });
+  assert.deepEqual(saved().workerBind, { runtime: "claude", model: "sonnet", effort: "high" });
+  assert.deepEqual(shown(ov1).workerBind, { runtime: "claude", model: "sonnet", effort: "high", profile: null });
+  await edits.putConnect(req, "cm", { workerBind: { runtime: "codex" } });
+  assert.deepEqual(saved().workerBind, { runtime: "codex" }, "what went with the old runtime is not kept on another");
+
+  // Edits of anything else keep it; a cwd over the pages is never taken; an unknown runtime or profile is refused.
+  await edits.putConnect(req, "cm", { enabled: false, bind: { model: "haiku" } });
+  assert.deepEqual(saved().workerBind, { runtime: "codex" });
+  assert.equal(saved().bind.model, "haiku");
+  await edits.putConnect(req, "cm", { workerBind: { cwd: "/etc", model: "gpt-6.2-sol" } });
+  assert.equal(saved().workerBind.cwd, undefined);
+  await assert.rejects(() => edits.putConnect(req, "cm", { workerBind: { runtime: "nope" } }));
+  await assert.rejects(() => edits.putConnect(req, "cm", { workerBind: { profile: "cc" } }));
+  await assert.rejects(() => edits.putConnect(req, "cm", { workerBind: "codex" }), (e: any) => e?.status === 400);
+  await assert.rejects(() => edits.putConnect(req, "sl", { workerBind: { runtime: "claude" } }), (e: any) => e?.status === 400);
+
+  // Cleared by null: its Workers follow bind again.
+  const ov2: any = await edits.putConnect(req, "cm", { workerBind: null });
+  assert.equal(saved().workerBind, undefined);
+  assert.equal(shown(ov2).workerBind, null);
+  assert.equal(hubConfig(s.rig.raw, s.rig.dir).connects.find((c) => c.id === "cm")!.workerBind, undefined);
+  await close();
+});
+
 test("multi-station allowlist: workspace-prefixed station addresses in config are normalized to bare ids before dispatch", async () => {
   const { h, s1, s2, close } = multiWorkspace({
     [S]: () => ({ sessions: true, load: { running: { turns: 1 }, memory: { totalBytes: 100, availableBytes: 50 } } }),
