@@ -876,8 +876,8 @@ static int32_t sf_set_last_list_query(NSUserDefaults *d, NSString *q) {
 #include <ptrauth.h>
 #endif
 
-static inline uintptr_t sf_wd_strip_ptr(uintptr_t p) {
 #if defined(__arm64__) || defined(__aarch64__)
+static inline uintptr_t sf_wd_strip_ptr(uintptr_t p) {
 #if defined(__has_feature)
 #if __has_feature(ptrauth_calls)
   return (uintptr_t)ptrauth_strip((void *)p, ptrauth_key_return_address);
@@ -887,10 +887,8 @@ static inline uintptr_t sf_wd_strip_ptr(uintptr_t p) {
 #else
   return p & 0x00007FFFFFFFFFFFULL;
 #endif
-#else
-  return p;
-#endif
 }
+#endif
 
 /// Captures up to `max_frames` return addresses from another thread's live stack without taking any user-mode locks
 /// (no malloc, no ObjC, no dyld) while the target thread is suspended, then resumes it immediately.
@@ -1029,24 +1027,91 @@ static NSString *sf_macho_uuid(const void *fbase) {
   return nil;
 }
 
+/// Resolves the exact function start offset (relative to `fbase`) for `rel_off` from Mach-O `LC_FUNCTION_STARTS`.
+/// Survives `strip -S -x` on release builds (unlike `dladdr`'s `dli_saddr`, which collapses static functions to the
+/// nearest exported symbol). Works for both standalone binaries and dyld shared cache images; returns 0 if unavailable.
+static uint64_t sf_macho_func_start(const void *fbase, uint64_t rel_off) {
+  if (!fbase || rel_off == 0) return 0;
+  const struct mach_header_64 *mh = (const struct mach_header_64 *)fbase;
+  if (mh->magic != MH_MAGIC_64 || mh->ncmds > 2048 || mh->sizeofcmds > (1024u * 1024u)) return 0;
+  const uint8_t *cmd = (const uint8_t *)(mh + 1);
+  const uint8_t *end = cmd + mh->sizeofcmds;
+  if (end < cmd) return 0;
+  const struct segment_command_64 *text_seg = NULL;
+  const struct segment_command_64 *linkedit_seg = NULL;
+  const struct linkedit_data_command *fn_cmd = NULL;
+  for (uint32_t i = 0; i < mh->ncmds; i++) {
+    if (cmd + sizeof(struct load_command) > end) break;
+    const struct load_command *lc = (const struct load_command *)cmd;
+    if (lc->cmdsize < sizeof(struct load_command) || cmd + lc->cmdsize > end) break;
+    if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64)) {
+      const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+      if (strncmp(seg->segname, "__TEXT", 16) == 0) text_seg = seg;
+      else if (strncmp(seg->segname, "__LINKEDIT", 16) == 0) linkedit_seg = seg;
+    } else if (lc->cmd == LC_FUNCTION_STARTS && lc->cmdsize >= sizeof(struct linkedit_data_command)) {
+      fn_cmd = (const struct linkedit_data_command *)lc;
+    }
+    cmd += lc->cmdsize;
+  }
+  if (!text_seg || !linkedit_seg || !fn_cmd || fn_cmd->datasize == 0) return 0;
+  if (linkedit_seg->vmaddr < text_seg->vmaddr) return 0;
+  if ((uint64_t)fn_cmd->dataoff < linkedit_seg->fileoff) return 0;
+  uint64_t off_in_le = (uint64_t)fn_cmd->dataoff - linkedit_seg->fileoff;
+  if (off_in_le > linkedit_seg->vmsize || (uint64_t)fn_cmd->datasize > linkedit_seg->vmsize - off_in_le) return 0;
+  uintptr_t le_addr = (uintptr_t)fbase + (uintptr_t)(linkedit_seg->vmaddr - text_seg->vmaddr) + (uintptr_t)off_in_le;
+  const uint8_t *p = (const uint8_t *)le_addr;
+  const uint8_t *p_end = p + fn_cmd->datasize;
+  if (p_end < p) return 0;
+  uint64_t cur = 0;
+  uint64_t best = 0;
+  while (p < p_end) {
+    uint64_t delta = 0;
+    unsigned shift = 0;
+    uint8_t byte = 0;
+    while (p < p_end) {
+      byte = *p++;
+      if (shift < 64) delta |= (uint64_t)(byte & 0x7fu) << shift;
+      if ((byte & 0x80u) == 0) break;
+      shift += 7;
+    }
+    if ((byte & 0x80u) != 0 || delta == 0 || delta > UINT64_MAX - cur) break;
+    cur += delta;
+    if (cur > rel_off) break;
+    best = cur;
+  }
+  return best;
+}
+
 /// Resolves captured addresses after the target thread has resumed (dladdr takes dyld's lock).
-/// Caller return addresses (`i >= 1`) subtract 1 before `dladdr` so tail/noreturn calls resolve inside the caller.
-/// Discards a synthesized leaf candidate (`leaf_slot != 0` at `i == 1`) when it resolves to the same function as
-/// frame 0 (stale non-leaf LR) or, on x86_64 `[rsp]`, does not resolve to any loaded image.
+/// Caller return addresses (`i >= 1`) subtract 1 before symbol/function lookup so tail/noreturn calls resolve inside
+/// the caller. Function start offsets come from Mach-O `LC_FUNCTION_STARTS` (falling back to `dli_saddr`) so stripped
+/// release builds still distinguish static functions accurately for both fingerprinting and leaf-slot deduplication.
 static NSArray<NSDictionary *> *sf_wd_symbolize_addrs(const uintptr_t *addrs, size_t count, int leaf_slot) {
   if (!addrs || count == 0) return @[];
   NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:count];
-  const void *frame0_saddr = NULL;
+  const void *frame0_fbase = NULL;
+  uint64_t frame0_fn = 0;
   for (size_t i = 0; i < count; i++) {
     uintptr_t pc = addrs[i];
     uintptr_t lookup = (i > 0 && pc > 0) ? (pc - 1) : pc;
     Dl_info info;
     memset(&info, 0, sizeof info);
     int matched = (dladdr((const void *)lookup, &info) != 0 && info.dli_fbase != NULL);
-    if (i == 0 && matched) frame0_saddr = info.dli_saddr;
+    uint64_t fn_off = 0;
+    if (matched) {
+      uint64_t lookup_off = lookup >= (uintptr_t)info.dli_fbase ? (uint64_t)(lookup - (uintptr_t)info.dli_fbase) : 0ULL;
+      fn_off = sf_macho_func_start(info.dli_fbase, lookup_off);
+      if (fn_off == 0 && info.dli_saddr != NULL && (uintptr_t)info.dli_saddr >= (uintptr_t)info.dli_fbase) {
+        fn_off = (uint64_t)((uintptr_t)info.dli_saddr - (uintptr_t)info.dli_fbase);
+      }
+    }
+    if (i == 0 && matched) {
+      frame0_fbase = info.dli_fbase;
+      frame0_fn = fn_off;
+    }
     if (i == 1 && leaf_slot != 0) {
       if (leaf_slot == 2 && !matched) continue;
-      if (matched && frame0_saddr != NULL && info.dli_saddr == frame0_saddr) continue;
+      if (matched && frame0_fbase == info.dli_fbase && frame0_fn != 0 && fn_off == frame0_fn) continue;
     }
     NSMutableDictionary *f = [NSMutableDictionary dictionary];
     f[@"address"] = @((unsigned long long)pc);
@@ -1057,9 +1122,7 @@ static NSArray<NSDictionary *> *sf_wd_symbolize_addrs(const uintptr_t *addrs, si
       f[@"binary"] = [NSString stringWithUTF8String:base] ?: @"???";
       uint64_t off = pc >= (uintptr_t)info.dli_fbase ? (uint64_t)(pc - (uintptr_t)info.dli_fbase) : 0ULL;
       f[@"offset"] = @(off);
-      if (info.dli_saddr != NULL && (uintptr_t)info.dli_saddr >= (uintptr_t)info.dli_fbase) {
-        f[@"func_offset"] = @((uint64_t)((uintptr_t)info.dli_saddr - (uintptr_t)info.dli_fbase));
-      }
+      if (fn_off > 0) f[@"func_offset"] = @(fn_off);
       NSString *uuid = sf_macho_uuid(info.dli_fbase);
       if (uuid) f[@"uuid"] = uuid;
       if (info.dli_sname && info.dli_sname[0]) {

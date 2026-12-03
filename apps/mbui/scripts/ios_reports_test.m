@@ -65,6 +65,9 @@ static NSDictionary *segv(void) {
   };
 }
 
+static __attribute__((noinline)) int sf_test_static_a(volatile int *x) { return *x + 11; }
+static __attribute__((noinline)) int sf_test_static_b(volatile int *x) { return *x + 29; }
+
 static NSDictionary *const_here(void) {
   return @{@"app" : @"ios", @"$lib" : @"stillfail-ios", @"release" : @"0.1.0 (38)", @"$os" : @"iOS", @"$device_manufacturer" : @"Apple"};
 }
@@ -257,10 +260,18 @@ int main(void) {
       CHECK(sf_wd_capture_addrs(self_thr, self_addrs, 4, &self_leaf) == 0);
       mach_port_deallocate(mach_task_self(), self_thr);
 
-      // Synthetic leaf-slot dedup: same-function frame 1 (stale LR) and unmapped x86_64 [rsp] are discarded
-      uintptr_t same_fn[2] = {(uintptr_t)&main, (uintptr_t)&main + 4};
+      // Synthetic leaf-slot dedup: same-function frame 1 (stale LR) and unmapped x86_64 [rsp] are discarded;
+      // two distinct static functions must NOT be collapsed even when stripped (verified via LC_FUNCTION_STARTS).
+      volatile int sink = 1;
+      (void)sf_test_static_a(&sink);
+      (void)sf_test_static_b(&sink);
+      uintptr_t same_fn[2] = {(uintptr_t)&sf_test_static_a, (uintptr_t)&sf_test_static_a + 4};
       NSArray<NSDictionary *> *deduped = sf_wd_symbolize_addrs(same_fn, 2, 1);
       SAME(@(deduped.count), @1);
+      uintptr_t diff_static[2] = {(uintptr_t)&sf_test_static_a, (uintptr_t)&sf_test_static_b + 4};
+      NSArray<NSDictionary *> *distinct = sf_wd_symbolize_addrs(diff_static, 2, 1);
+      SAME(@(distinct.count), @2);
+      CHECK(![distinct[0][@"func_offset"] isEqual:distinct[1][@"func_offset"]]);
       uintptr_t bogus_rsp[2] = {(uintptr_t)&main, (uintptr_t)0xdeadbeefULL};
       NSArray<NSDictionary *> *dropped = sf_wd_symbolize_addrs(bogus_rsp, 2, 2);
       SAME(@(dropped.count), @1);

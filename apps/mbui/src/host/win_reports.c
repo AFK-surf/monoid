@@ -1793,7 +1793,6 @@ static BOOL CALLBACK sf_win_find_hwnd_cb(HWND w, LPARAM lp) {
 
 static DWORD WINAPI sf_win_watchdog_thread(LPVOID param) {
   (void)param;
-  sf_win_wd_preload();
   sf_win_wd_state wd;
   memset(&wd, 0, sizeof wd);
   while (!InterlockedCompareExchange(&sf_sender_stop, 0, 0)) {
@@ -1829,7 +1828,8 @@ static DWORD WINAPI sf_win_watchdog_thread(LPVOID param) {
       sf_win_now_iso(rec.at);
       rec.hang_ms = hang_ms;
       // Fail-open: persist the frameless record first so even if stack capture later blocks on a loader lock or fails,
-      // the hang event is already safely on disk under the same deterministic UUID.
+      // the hang event is already safely on disk under the same deterministic UUID. A concurrent flush between the two
+      // writes is benign (PostHog deduplicates by UUID; at worst the frameless copy is delivered).
       int saved = sf_win_persist_crash_buf(&rec, sf_wd_json_static, sizeof sf_wd_json_static);
       rec.frame_count = sf_win_capture_thread_frames(tid, rec.frames, SF_WIN_MAX_FRAMES);
       if (rec.frame_count > 0) {
@@ -1855,6 +1855,9 @@ static void sf_win_install_monitoring(void) {
     }
     free(dir);
   }
+  // Preload dbghelp.dll on the main thread before starting the watchdog thread so a startup DllMain hang cannot
+  // deadlock the watchdog on the loader lock.
+  sf_win_wd_preload();
   sf_prev_exception_filter = SetUnhandledExceptionFilter(sf_win_unhandled_exception_filter);
   HANDLE wd = CreateThread(NULL, 0, sf_win_watchdog_thread, NULL, 0, NULL);
   if (wd) CloseHandle(wd);
