@@ -38,6 +38,7 @@ fn ExporterHandle::new(enabled : Bool) -> ExporterHandle {
 fn exporter_ask(w : World, worker : proc::Child, message : json::JsonValue, id : Int64, stopping : Option[AtomicInt] = None, until_us : Int64 = 0L) -> Result[String,String] {
   let kind = string_field(message,"type")
   let line = json::stringify(replace_field(replace_field(message,"id",json::JsonValue::JInt(id)),"now",json::JsonValue::JInt(clock_now_ms(w)))) + "\n"
+  match stopping { Some(s) if s.load() != 0 => return Err("replica exporter stopping"); _ => () }
   if proc::child_write_stdin_str(w,worker,line)? != line.length() { return Err("replica exporter input closed") }
   let buf = StringBuilder()
   let end = if until_us > 0L { until_us } else { clock_monotonic_us() + (if kind == "pass" || kind == "newGenerations" { 3600000000L } else { 30000000L }) }
@@ -91,7 +92,9 @@ fn close_exporter_child(w : World, worker : proc::Child, pid : AtomicInt) -> Res
 }
 
 // The export started, told where the station is (the last `places` asked: none before the copies say so).
+// None started once the station stops.
 fn spawn_exporter_child(w : World, argv : Array[String], pid : AtomicInt, places : String, stopping : AtomicInt) -> Result[proc::Child, String] {
+  if stopping.load() != 0 { return Err("replica exporter stopping") }
   let worker = proc::child_spawn(w, argv, proc::spawn_options())?
   pid.store(proc::child_pid(worker))
   let message = match json::parse(places) { Ok(m) => m; Err(_) => obj([json::field("type", json::JsonValue::JStr("places")), json::field("places", obj([json::field("home", json::JsonValue::JNull), json::field("workspaces", json::JsonValue::JArr([]))]))]) }
@@ -199,9 +202,18 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping
       Ok(x) => x
       Err(_) => { if stopping.load() != 0 { break }; continue }
     }
+    // (nothing asked of it, nor any program started, once the station stops: what came is refused, its program closed)
+    if stopping.load() != 0 {
+      match got {
+        Some(Ask(_, reply)) => { let _ = reply.send(Err("replica exporter stopping")) }
+        Some(Ensure(reply)) => { let _ = reply.send(Err("replica exporter stopping")) }
+        Some(Trim(reply)) => { let _ = reply.send(0) }
+        Some(Stop(reply)) => { let _ = reply.send(Ok(())) }
+        None => ()
+      }
+      break
+    }
     match got {
-      // (none asked of it, or started again, once the station stops)
-      Some(Ask(_, reply)) if stopping.load() != 0 => { let _ = reply.send(Err("replica exporter stopping")) }
       // (one that ended, or was let go idle, started again first, told where the station is)
       Some(Ask(line, reply)) => {
         let message = match json::parse(line) { Ok(m) => m; Err(e) => { let _ = reply.send(Err(e)); continue } }
@@ -279,10 +291,18 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
     stop_res = match ended.recv_timeout(2000L) {
       Ok(Some(r)) => r
       Ok(None) => Ok(())
+      // (its program, whichever it is now, ended with all it started every fifth of a second until the actor is done:
+      // none is started once the station stops)
       Err(_) => {
-        let p = exporter.pid.load()
-        if p > 0 { let _ = station_sys::proc_kill(p, 9, true); let _ = station_sys::proc_kill(p, 9, false) }
-        match ended.recv_timeout(3000L) { Ok(Some(r)) => r; _ => Err("replica exporter did not end") }
+        while true {
+          let p = exporter.pid.load()
+          if p > 0 { let _ = station_sys::proc_kill(p, 9, true); let _ = station_sys::proc_kill(p, 9, false) }
+          match ended.recv_timeout(200L) {
+            Ok(Some(_)) | Ok(None) => break
+            Err(_) => ()
+          }
+        }
+        Err("replica exporter did not end in time")
       }
     }
   })

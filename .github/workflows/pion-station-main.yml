@@ -382,12 +382,18 @@ jobs:
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
+          at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
+          at "compiler ready"
           wait "$p_apt" || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
+          at "headers installed"
           wait "$p_nat" || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          at "natives ready"
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           pionc build pion/station-host/host_main -o "$host_bin"
+          at "host built"
           wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
+          at "packages installed"
           export STILLFAIL_MB_STATION_BIN="$host_bin"
           export STILLFAIL_LAUNCHER="$(node scripts/native.ts file launcher linux-x64)"
           export STILLFAIL_MESH_NATIVE="$(node scripts/native.ts file mesh linux-x64)"
@@ -403,6 +409,7 @@ jobs:
           wait "$p_ret" || { cat "$RUNNER_TEMP/retired.tap"; rc=1; }
           wait "$p_mov" || { cat "$RUNNER_TEMP/moves.tap"; rc=1; }
           wait "$p_ws" || { cat "$RUNNER_TEMP/workspaces.tap"; rc=1; }
+          at "engines ended"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           grep -Fx '# pass 2' "$RUNNER_TEMP/hops.tap"
           grep -Fx '# pass 2' "$RUNNER_TEMP/retired.tap"
