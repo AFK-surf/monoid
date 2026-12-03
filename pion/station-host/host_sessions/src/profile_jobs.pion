@@ -16,9 +16,9 @@ enum ProfileWork {
   // A token pasted over profile `id`'s login (its home).
   GiveToken(String,String,String)
   // Profile `id`'s login checked (its home), its allowance asked after (a sign-in's).
-  Check(String,String,Bool)
+  Check(String,String,Bool,Int64,String)
   // Profile `id`'s allowance probed: its home, its token and that token's generation.
-  Probe(String,String,String,String)
+  Probe(String,String,String,String,Int64)
   // Copy `id`'s check and allowance asked of its host; whether a person asked its check (else its allowance).
   AskHost(String,Bool)
   // Profile `id` shared or not: the request's body, who asked.
@@ -42,11 +42,12 @@ pub enum ProfileDone {
   Made(Int64,String,String)
   // A token kept as profile `id`'s login.
   Given(Int64,String)
-  // Profile `id`'s check (its JSON text); whether its allowance is asked after (a sign-in's).
-  Checked(Int64,String,String,Bool)
+  // Profile `id`'s check (its JSON text); whether its allowance is asked after (a sign-in's); the check's ticket and the
+  // login's generation it was asked of.
+  Checked(Int64,String,String,Bool,Int64,String)
   // Profile `id`'s probe of its login's generation: what it told (its `rate_limit_info` JSON text, "" none) and how
   // it ended ("told", "silent", "timeout", "failed").
-  Probed(Int64,String,String,String,String)
+  Probed(Int64,String,String,String,String,Int64)
   // Copy `id`'s host's word on its account (`share.status` JSON text), as a check or allowance was asked; else why
   // it did not answer ("" with it).
   HostSaid(Int64,String,Bool,String,String)
@@ -82,15 +83,15 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
         Err(e) => self.refused(500,e)
       }
     }
-    Check(id,home,then) => self.told(Checked(self.ask,id,base_codec::json_stringify(claude_subscription_check(w,self.stop,self.data,home)),then))
-    Probe(id,home,token,generation) => {
+    Check(id,home,then,ticket,generation) => self.told(Checked(self.ask,id,base_codec::json_stringify(claude_subscription_check(w,self.stop,self.data,home)),then,ticket,generation))
+    Probe(id,home,token,generation,ticket) => {
       let (kind,info) = match claude_probe(w,self.stop,home,token) {
         ProbeTold(i) => ("told",base_codec::json_stringify(i))
         ProbeSilent => ("silent","")
         ProbeTimeout => ("timeout","")
         ProbeFailed => ("failed","")
       }
-      self.told(Probed(self.ask,id,generation,info,kind))
+      self.told(Probed(self.ask,id,generation,info,kind,ticket))
     }
     AskHost(id,as_check) => {
       let got : Result[String,String] = match self.share {

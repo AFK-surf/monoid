@@ -19,31 +19,70 @@ import "station_sys"
 let PROBE_AGAIN_MS : Int64 = 60000L
 let PROBE_EVERY_MS : Int64 = 3600000L
 
+// How often the allowances are asked again while someone follows the station (accounts/index.ts QUOTA_EVERY_MS).
+let QUOTA_EVERY_MS : Int64 = 300000L
+
 // A new Claude subscription's cap of chats at once (accounts/index.ts DEFAULT_NEW_SUBSCRIPTION_MAX_CONCURRENT_SESSIONS).
 let NEW_SUBSCRIPTION_MOST : Int = 8
 
 // What is known of each `claude setup-token` login's allowance besides what is kept of it (accounts/index.ts
 // `#probing`, `#probedAt`, `#toldCount`; the generation it was told of is TurnOwner's `quota_generation`, a token's
-// SHA-256): the probe on its way (of which generation, at which count), when it was last probed, how often it was told
-// (a probe begun before its turns told it is not kept over them).
+// SHA-256): the probe on its way (of which generation, at which count, by its ticket), when it was last probed, how
+// often it was told (a probe begun before its turns told it is not kept over them), the ticket of each profile's latest
+// check (one asked before it is older news), and the profiles looked at this run.
 struct TokenQuotas {
-  probing : Map[String,(String,Int)]
+  probing : Map[String,(String,Int,Int64)]
   probed_at : Map[String,(String,Int64)]
   told : Map[String,Int]
+  checks : Map[String,Int64]
+  seen : Map[String,Bool]
+  mut tickets : Int64
 }
 
-fn TokenQuotas::new() -> TokenQuotas { TokenQuotas::{probing:Map::new(),probed_at:Map::new(),told:Map::new()} }
+fn TokenQuotas::new() -> TokenQuotas { TokenQuotas::{probing:Map::new(),probed_at:Map::new(),told:Map::new(),checks:Map::new(),seen:Map::new(),tickets:0L} }
+
+fn TokenQuotas::ticket(self : TokenQuotas) -> Int64 { self.tickets = self.tickets + 1L; self.tickets }
+
+// A check of profile `id` begun: its ticket, the latest.
+fn TokenQuotas::begin_check(self : TokenQuotas, id : String) -> Int64 { let t = self.ticket(); self.checks.set(id,t); t }
+
+// Whether check `ticket` of profile `id` is its latest.
+fn TokenQuotas::check_current(self : TokenQuotas, id : String, ticket : Int64) -> Bool { self.checks.get(id) == Some(ticket) }
+
+// A probe of profile `id`'s login `generation` begun at `now`: its ticket.
+fn TokenQuotas::begin_probe(self : TokenQuotas, id : String, generation : String, now : Int64) -> Int64 {
+  let t = self.ticket()
+  self.probing.set(id,(generation,self.count(id),t))
+  self.probed_at.set(id,(generation,now))
+  t
+}
+
+// Probe `ticket` of profile `id` ended: the generation and count it began at, its record let go; None where it is not
+// the one on its way (one begun since stays on its way).
+fn TokenQuotas::end_probe(self : TokenQuotas, id : String, ticket : Int64) -> Option[(String,Int)] {
+  match self.probing.get(id) { Some((g,c,t)) if t == ticket => { let _ = self.probing.remove(id); Some((g,c)) }; _ => None }
+}
+
+// What was kept of profile `id`'s allowance before this run is taken for its login now, once (accounts/index.ts: the
+// generation counted from 0 each run), unless signed in anew or told this run already.
+fn TokenQuotas::adopt(self : TokenQuotas, generations : Map[String,String], id : String, generation : String, stored : Option[base_codec::Json]) -> Unit {
+  if self.seen.contains(id) { return }
+  self.seen.set(id,true)
+  match stored { Some(q) if field(q,"state") == "ok" && !generations.contains(id) => generations.set(id,generation); _ => () }
+}
 
 fn TokenQuotas::count(self : TokenQuotas, id : String) -> Int { self.told.get(id).unwrap_or(0) }
 
 // Profile `id`'s allowance told of its login `generation` now, and kept.
 fn TokenQuotas::told_now(self : TokenQuotas, owner : TurnOwner, id : String, generation : String) -> Unit {
+  self.seen.set(id,true)
   owner.quota_generation.set(id,generation)
   self.told.set(id,self.count(id) + 1)
 }
 
 // A profile signed in anew: nothing asked of the login before stands for it.
 fn TokenQuotas::forget(self : TokenQuotas, owner : TurnOwner, id : String) -> Unit {
+  self.seen.set(id,true)
   let _ = owner.quota_generation.remove(id)
   let _ = self.probing.remove(id)
   let _ = self.probed_at.remove(id)
@@ -84,6 +123,8 @@ struct ProfileDoor {
   // The members whose requests wait on a job, by the token the job names them by.
   asks : Map[Int64,host_mesh::MemberAsk]
   mut next : Int64
+  // When the allowances are next asked again (0: at the first look).
+  mut next_round : Int64
 }
 
 fn said_json(status : Int, words : String) -> host_http::Reply { reply(status,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(words))]))) }
@@ -179,7 +220,7 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
     }
     "check" => {
       if is_borrowed(p) && field(prop(p,"access"),"kind") == "subscription" { return Some(self.later(AskHost(id,true),ask)) }
-      if claude_subscription(p) && !(prop(p,"machine") is Bool(true)) { return Some(self.later(Check(id,home_of_profile(self.data,p),false),ask)) }
+      if claude_subscription(p) && !(prop(p,"machine") is Bool(true)) { return Some(if self.check(w,id,home_of_profile(self.data,p),false,Some(ask)) { None } else { Some(said_json(503,"the station is busy; try again shortly")) }) }
       Some(Some(said_json(501,"this station does not check such a profile yet")))
     }
     "quota" => {
@@ -207,6 +248,7 @@ fn ProfileDoor::token_quota(self : ProfileDoor, w : World, db : sql_db::Db, owne
   let token = match setup_token(w,home) { Ok(Some(t)) => t; _ => return Some(reply(200,"null")) }
   let generation = crypto::sha256_hex(token.to_bytes())
   let (check,stored) = status_of(db,id)
+  self.tokens.adopt(owner.quota_generation,id,generation,stored)
   let reading = self.reading(owner,id,generation,stored)
   let mut active = false
   for key in owner.active.keys() { if owner.active[key].profile == id { active = true } }
@@ -214,16 +256,37 @@ fn ProfileDoor::token_quota(self : ProfileDoor, w : World, db : sql_db::Db, owne
   if !self.tokens.due(id,generation,manual,now,reading,stored,match check { Some(c) => field(c,"state"); None => "" },active) {
     return Some(reply(200,base_codec::json_stringify(match reading { Some(q) => q; None => self.not_told(w,db,id,stored) })))
   }
-  self.tokens.probing.set(id,(generation,self.tokens.count(id)))
-  self.tokens.probed_at.set(id,(generation,now))
-  if self.submit(Probe(id,home,token,generation),ask) { return None }
-  let _ = self.tokens.probing.remove(id)
+  let ticket = self.tokens.begin_probe(id,generation,now)
+  if self.submit(Probe(id,home,token,generation,ticket),ask) { return None }
+  let _ = self.tokens.end_probe(id,ticket)
   Some(said_json(503,"the station is busy; try again shortly"))
 }
 
 fn ProfileDoor::reading(self : ProfileDoor, owner : TurnOwner, id : String, generation : String, stored : Option[base_codec::Json]) -> Option[base_codec::Json] {
   let _ = self
   match stored { Some(q) if field(q,"state") == "ok" && owner.quota_generation.get(id) == Some(generation) => Some(q); _ => None }
+}
+
+// How long until the allowances are asked again.
+fn ProfileDoor::round_delay(self : ProfileDoor, now : Int64) -> Int64 { if self.next_round <= now { 0L } else { self.next_round - now } }
+
+// Every QUOTA_EVERY_MS, while someone follows the station (accounts/index.ts `refreshQuotas`; timer: provider quotas
+// have no push): each local token login's allowance asked as it is due (probed hourly, a login kept from before this
+// run included), each copy's check and allowance asked of its host. Whether any was looked at.
+fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, now : Int64, followed : Bool) -> Bool {
+  if now < self.next_round { return false }
+  self.next_round = now + QUOTA_EVERY_MS
+  if !followed { return false }
+  let ps = match disk_json(w,self.data + "/config.json") { Ok(cfg) => match prop(cfg,"profiles") { Arr(ps) => ps; _ => [] }; Err(_) => [] }
+  let mut any = false
+  for p in ps {
+    if prop(p,"enabled") is Bool(false) || field(prop(p,"access"),"kind") != "subscription" { continue }
+    let id = field(p,"id")
+    if is_borrowed(p) { let _ = self.submit(AskHost(id,false),None); continue }
+    if !claude_subscription(p) || prop(p,"machine") is Bool(true) { continue }
+    match setup_token(w,home_of_profile(self.data,p)) { Ok(Some(_)) => { any = true; let _ = self.token_quota(w,db,owner,id,false,None) }; _ => () }
+  }
+  any
 }
 
 // A token login's allowance where none was told of it (accounts/index.ts `#notTold`): not told, kept so once; a
@@ -246,7 +309,20 @@ fn answer_json(ask : Option[host_mesh::MemberAsk], v : base_codec::Json) -> Unit
 
 // A Claude subscription signed in (made, or given a token): checked, then its allowance asked (accounts `afterSignIn`).
 fn ProfileDoor::after_sign_in(self : ProfileDoor, w : World, id : String) -> Unit {
-  match config_profile(w,self.data,id) { Some(p) => { let _ = self.submit(Check(id,home_of_profile(self.data,p),true),None) }; None => () }
+  match config_profile(w,self.data,id) { Some(p) => { let _ = self.check(w,id,home_of_profile(self.data,p),true,None) }; None => () }
+}
+
+// The generation of the login kept in config directory `home` (its access token's SHA-256; "": none).
+fn login_generation(w : World, home : String) -> String {
+  match disk_json(w,home + "/.credentials.json") {
+    Ok(c) => { let t = field(prop(c,"claudeAiOauth"),"accessToken"); if t == "" { "" } else { crypto::sha256_hex(t.to_bytes()) } }
+    Err(_) => ""
+  }
+}
+
+// Profile `id`'s login (in `home`) checked, its allowance asked after where `then`: whether the pool took it.
+fn ProfileDoor::check(self : ProfileDoor, w : World, id : String, home : String, then : Bool, ask : Option[host_mesh::MemberAsk]) -> Bool {
+  self.submit(Check(id,home,then,self.tokens.begin_check(id),login_generation(w,home)),ask)
 }
 
 // What a job came to, kept and answered: whether the overview changed.
@@ -277,15 +353,22 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       self.after_sign_in(w,id)
       true
     }
-    Checked(token,id,text,then) => {
+    Checked(token,id,text,then,ticket,generation) => {
       let ask = self.asker(token)
+      // (a check asked before another, or of the login before the one kept now, is older news: what stands answers)
+      let home = match config_profile(w,self.data,id) { Some(p) => home_of_profile(self.data,p); None => "" }
+      if !self.tokens.check_current(id,ticket) || home == "" || login_generation(w,home) != generation {
+        let (kept,_) = status_of(db,id)
+        answer_json(ask,kept.unwrap_or(base_codec::json_null()))
+        return false
+      }
       let check = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
       keep_check(w,db,id,check)
       answer_json(ask,check)
       if then && field(check,"state") == "ok" { let _ = self.token_quota(w,db,owner,id,false,None) }
       true
     }
-    Probed(token,id,generation,info,kind) => self.probed(w,db,owner,self.asker(token),id,generation,info,kind)
+    Probed(token,id,generation,info,kind,ticket) => self.probed(w,db,owner,self.asker(token),id,generation,info,kind,ticket)
     HostSaid(token,id,as_check,text,why) => {
       let ask = self.asker(token)
       match if why == "" { Ok(text) } else { Err(why) } {
@@ -304,10 +387,10 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
 }
 
 // A probe ended (accounts/index.ts `#tokenQuota` after its probe): what it told kept where nothing newer came meanwhile.
-fn ProfileDoor::probed(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : Option[host_mesh::MemberAsk], id : String, generation : String, info : String, kind : String) -> Bool {
+fn ProfileDoor::probed(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : Option[host_mesh::MemberAsk], id : String, generation : String, info : String, kind : String, ticket : Int64) -> Bool {
   let (_,stored) = status_of(db,id)
-  let (of,count) = match self.tokens.probing.get(id) { Some(p) => p; None => { answer_json(ask,stored.unwrap_or(base_codec::json_null())); return false } }
-  let _ = self.tokens.probing.remove(id)
+  // (only the probe on its way is settled: one begun since, for a login signed in anew, stays on its way)
+  let (of,count) = match self.tokens.end_probe(id,ticket) { Some(p) => p; None => { answer_json(ask,stored.unwrap_or(base_codec::json_null())); return false } }
   let p = match config_profile(w,self.data,id) { Some(p) => p; None => { answer_json(ask,base_codec::json_null()); return false } }
   let now_generation = match setup_token(w,home_of_profile(self.data,p)) { Ok(Some(t)) => crypto::sha256_hex(t.to_bytes()); _ => "" }
   // (signed in anew meanwhile, or told since by its turns, newer than the probe)
@@ -331,7 +414,7 @@ fn ProfileDoor::probed(self : ProfileDoor, w : World, db : sql_db::Db, owner : T
   }
   // (one that failed has its login checked: a token revoked says so there)
   let (check,_) = status_of(db,id)
-  if kind == "failed" && (match check { Some(c) => field(c,"state") == "ok"; None => false }) { let _ = self.submit(Check(id,home_of_profile(self.data,p),false),None) }
+  if kind == "failed" && (match check { Some(c) => field(c,"state") == "ok"; None => false }) { let _ = self.check(w,id,home_of_profile(self.data,p),false,None) }
   let q = match reading { Some(q) => q; None => self.not_told(w,db,id,stored) }
   answer_json(ask,q)
   true

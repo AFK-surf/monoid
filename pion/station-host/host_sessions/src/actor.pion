@@ -52,7 +52,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let awake = AwakeHolder::new()
   let profile_logins = open_profile_logins(data)
   let machine_logins : Option[host_upkeep::MachineLogins] = match moves { Some(m) => Some(m.logins); None => None }
-  let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,tokens:TokenQuotas::new(),asks:Map::new(),next:0L}
+  let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,tokens:TokenQuotas::new(),asks:Map::new(),next:0L,next_round:0L}
   // The overview as the station's own door, or a member, sees it.
   let overview_for = fn(viewer : Option[host_mesh::Viewer]) -> base_codec::Json {
     build_overview_json(w, db, data, match viewer { Some(v) => Some(v.workspace); None => None }, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins, viewer=viewer)
@@ -175,6 +175,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
       }
       let now_tick = clock_now_ms(w)
+      if profiles.round(w,db,owner,now_tick,remoting.events.followed()) { publish() }
       awake.sync(w, data, jobs, owner)
       let auto_iv = autoarchive_interval_ms(w, data)
       if auto_iv > 0L && now_tick - last_auto >= auto_iv {
@@ -197,6 +198,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let base_due = if due>=0L && (warm<0L || due<warm) { due } else { warm }
       let mut wait_ms = schedule.delay(jobs,now_tick,if login_due>=0L && (base_due<0L || login_due<base_due) { login_due } else { base_due })
       if auto_iv > 0L && (wait_ms < 0L || auto_iv < wait_ms) { wait_ms = auto_iv }
+      let round_ms = profiles.round_delay(clock_now_ms(w))
+      if wait_ms < 0L || round_ms < wait_ms { wait_ms = round_ms }
       match engine.wait(wait_ms) {
         None => ()
         Some(Sys(id, _)) if id == MESH_WAKE => {
@@ -214,7 +217,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Ok(Some(Gone(token))) => { remoting.events.gone(token); continue }
               _ => break
             }
-            if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) { remoting.events.open(ask); continue }
+            if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) { remoting.events.open(ask,fn(v : host_mesh::Viewer) -> String { base_codec::json_stringify(overview_for(Some(v))) }); continue }
             match profiles.route(w,db,owner,ask,fn() -> base_codec::Json { overview_for(Some(ask.viewer)) }) {
               Some(Some(r)) => { ask.answer(r.status,"application/json",r.body); continue }
               Some(None) => continue

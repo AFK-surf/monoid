@@ -45,17 +45,20 @@ fn read_presence_online(w : World, data : String) -> Bool {
   }
 }
 
-fn connect_session_counts(db : sql_db::Db) -> Map[String, Int] {
-  let out : Map[String, Int] = Map::new()
-  match db.all("SELECT connect, COUNT(*) AS n FROM sessions WHERE archived_at IS NULL GROUP BY connect", []) {
-    Ok(rows) => {
-      for r in rows {
-        let c = text_column(r, "connect")
-        let n = match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => 0 }
-        if c != "" { out.set(c, n) }
+// A policy's options, each with what the checks of the last days put under it: none counted here.
+fn counted_options(options : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for o in options {
+    match o {
+      Obj(fs) => {
+        let f : Array[(String, base_codec::Json)] = []
+        for kv in fs { if kv.0 != "count" && kv.0 != "chats" { f.push(kv) } }
+        f.push(("count", base_codec::json_int(0)))
+        f.push(("chats", base_codec::json_arr([])))
+        out.push(base_codec::json_obj(f))
       }
+      _ => ()
     }
-    Err(_) => ()
   }
   out
 }
@@ -74,20 +77,20 @@ fn build_overview_json(
   let (ptext, popts) = read_decision_policy(w, db, data, ws)
   let arch_base = read_archiving_json(w, data)
   let arch_fields = match arch_base { Obj(fs) => fs; _ => [] }
-  base_codec::json_obj_set(arch_fields, "canEdit", base_codec::json_bool(true))
-  let counts_map = connect_session_counts(db)
-  let connects_arr = match connects {
-    Some(h) => host_connects::build_connects_overview(w, data, h, counts_map)
-    None => []
-  }
-  let total_sessions = match db.first("SELECT COUNT(*) AS n FROM sessions WHERE archived_at IS NULL", []) {
-    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => 0 }
-    _ => 0
+  base_codec::json_obj_set(arch_fields, "canEdit", base_codec::json_bool(match viewer { Some(v) => v.role == "owner" || v.role == "admin"; None => true }))
+  // (what is of the viewer's workspace alone: overview_scope.pion)
+  let sight = scope_of(viewer)
+  let manages = match viewer { Some(v) => v.role == "owner" || v.role == "admin"; None => true }
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  let (total_sessions, counts_map) = scoped_session_counts(db, sight)
+  let seen_connects = scoped_connect_ids(cfg, sight)
+  let connects_arr : Array[base_codec::Json] = []
+  match connects {
+    Some(h) => { for c in host_connects::build_connects_overview(w, data, h, counts_map) { if seen_connects.contains(field(c, "id")) { connects_arr.push(c) } } }
+    None => ()
   }
   let cloud = read_cloud_doc(w, data)
-  let cfg = base_codec::json_obj(read_config_obj(w, data))
-  let ws_id = field(cloud, "workspace")
-  let ws_name = field(cloud, "workspace_name")
+  let (ws_id, ws_name) = scoped_mesh(cloud, sight)
   let reached = read_presence_online(w, data)
   let updates_arr : Array[base_codec::Json] = []
   match read_cached_release(w, data) {
@@ -98,11 +101,11 @@ fn build_overview_json(
   let machine_arr = match machine_logins { Some(ml) => ml.overview_json(w); None => [] }
   base_codec::json_obj([
     ("connects", base_codec::json_arr(connects_arr)),
-    ("profiles", base_codec::json_arr(profiles_view(w, db, data, owner.borrow.share, match viewer { Some(v) => Some(v.workspace); None => None }))),
+    ("profiles", base_codec::json_arr(profiles_view(w, db, data, owner.borrow.share, viewer))),
     ("counts", base_codec::json_obj([
       ("sessions", base_codec::json_int(total_sessions)),
-      ("running", base_codec::json_int(owner.active.length())),
-      ("warm", base_codec::json_int(owner.warm.length())),
+      ("running", base_codec::json_int(scoped_sessions(db, sight, owner.active.keys()))),
+      ("warm", base_codec::json_int(scoped_sessions(db, sight, owner.warm.keys()))),
     ])),
     // (the station's `beta` features on here, as station/src/features.ts says them: a terminal opened by a member only on
     // a station updated on the test channel; moving to another station graduated, said for apps from before)
@@ -112,12 +115,22 @@ fn build_overview_json(
       ("enabled", base_codec::json_bool(false)),
       ("canEdit", base_codec::json_bool(true)),
     ])),
+    // (the archive policy and what its checks of the last days came to, in the shape the core takes: this host keeps no
+    // checks of its own yet, so none counted; its station's managers change it: api/overview.ts `decisionsView`)
     ("automaticDecisions", base_codec::json_obj([
+      ("canEdit", base_codec::json_bool(manages)),
+      ("canReview", base_codec::json_bool(false)),
+      ("settings", base_codec::json_obj([("completion", base_codec::json_null())])),
+      ("models", base_codec::json_arr([])),
+      ("recent", base_codec::json_arr([])),
       ("policy", base_codec::json_obj([
         ("text", base_codec::json_str(ptext)),
-        ("options", base_codec::json_arr(popts)),
+        ("options", base_codec::json_arr(counted_options(popts))),
+        ("days", base_codec::json_int(7)),
+        ("failed", base_codec::json_int(0)),
+        ("checked", base_codec::json_int(0)),
       ])),
-      ("canEditPolicy", base_codec::json_bool(true)),
+      ("canEditPolicy", base_codec::json_bool(manages)),
     ])),
     ("mesh", base_codec::json_obj([
       ("state", base_codec::json_str("running")),

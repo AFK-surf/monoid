@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_mesh"
 import "host_upkeep"
 import "sql_db"
 import "station_common"
@@ -9,12 +10,15 @@ import "station_tools"
 // share actor keeps it (share/index.ts `profileView`). A member of a workspace the station joined sees the copies that
 // serve it alone, and of the stations a share names only this one and those of their workspace.
 
-fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], ws : Option[String]) -> Array[base_codec::Json] {
+fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let cfg = base_codec::json_obj(read_config_obj(w,data))
   let ps = match prop(cfg,"profiles") { Arr(ps) => ps; _ => return out }
   let home = home_workspace(w,data)
-  let joined = match ws { Some(v) if Some(v) != home => Some(v); _ => None }
+  // (a member of a workspace the station joined; of the home workspace, none: accounts/index.ts `profilesView`)
+  let joined = match viewer { Some(v) if !v.home => Some(v.workspace); _ => None }
+  // (the stations a share names, shown to a member only of their own workspace, home or joined: share/index.ts)
+  let shown_ws = match viewer { Some(v) => Some(v.workspace); None => None }
   let seen = match share { Some(sh) => sh.seen(); None => host_upkeep::ShareSeen::none() }
   let state = match disk_json(w,data + "/share/state.json") { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
   let statuses = statuses_kept(db)
@@ -22,9 +26,10 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   for p in ps {
     let id = field(p,"id")
     if id == "" { continue }
-    if joined.is_some() && is_borrowed(p) && !borrowed_serves(w,data,id,joined,home) { continue }
+    // (a member sees the copies that serve their workspace alone; the station's own door, every one)
+    match viewer { Some(v) if is_borrowed(p) && !borrowed_serves(w,data,id,joined,match home { Some(h) => Some(h); None => Some(v.workspace) }) => continue; _ => () }
     let (check,quota) = statuses.get(id).unwrap_or((base_codec::json_null(),base_codec::json_null()))
-    out.push(profile_view(w,data,p,check,quota,share_view(p,state,seen,joined),connects,joined,home))
+    out.push(profile_view(w,data,p,check,quota,share_view(p,state,seen,shown_ws),connects,joined,home))
   }
   out
 }

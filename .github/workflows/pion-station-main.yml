@@ -357,8 +357,9 @@ jobs:
 
   # A Claude subscription signed in by a `claude setup-token` token on two hosts (station/side/claude-token-e2e.ts with
   # STILLFAIL_MB_STATION_BIN, its checks unchanged): a dev cloud, a real iroh relay, the owner's real core, a fake
-  # Anthropic and the fake Claude Code. About 30 s once the host is built; apart from station-host-e2e's shards, which
-  # take their 3 minutes.
+  # Anthropic and the fake Claude Code; then each member's overview of a host in two workspaces through the real core's
+  # shape (tests/e2e/overview-workspaces.test.ts). About 30 s once the host is built; apart from station-host-e2e's
+  # shards, which take their 3 minutes.
   station-host-token:
     needs: [wait-shell]
     if: ${{ !cancelled() && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
@@ -402,7 +403,7 @@ jobs:
               sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends $missing
             fi
           ) > "$RUNNER_TEMP/apt.log" 2>&1 & p_apt=$!
-          ( pnpm --dir cloud install --frozen-lockfile --prefer-offline && pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline ) > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
+          ( pnpm --dir cloud install --frozen-lockfile --prefer-offline && pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline && pnpm --dir station install --frozen-lockfile --prefer-offline ) > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
@@ -429,6 +430,14 @@ jobs:
           at "checks ended"
           grep -c '^PASS ' "$RUNNER_TEMP/token.log" | grep -Fx 24
           ! grep -q '^FAIL ' "$RUNNER_TEMP/token.log"
+          # (each member's overview of their own workspace alone, through the real core's shape: the same host)
+          STILLFAIL_MB_STATION_BIN="$host_bin" \
+            STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
+            STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
+            node --import ./station/test/setup-env.mjs --test --test-reporter=tap pion/station-host/tests/e2e/overview-workspaces.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 || { cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
+          at "workspaces ended"
+          grep -Fx '# pass 1' "$RUNNER_TEMP/workspaces.tap"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/workspaces.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1

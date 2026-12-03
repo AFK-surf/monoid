@@ -36,8 +36,23 @@ test "a token login's allowance is probed as accounts/index.ts #probeDue says" {
   debug_assert(!t.due("p","g1",false,now + 3600000L,Some(ok),Some(ok),"ok",true), "not while a turn of its own runs, which tells it")
   let full = jparse("{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":100,\"resetsAt\":" + (now + 7200000L).to_string() + "}],\"checkedAt\":" + now.to_string() + "}")
   debug_assert(!t.due("p","g1",false,now + 3600000L,Some(full),Some(full),"ok",false), "a window used up until later: not asked before it resets")
-  t.probing.set("p",("g1",0))
-  debug_assert(!t.due("p","g1",true,now + 7200000L,None,None,"",false), "one on its way: none more")
+  let _ = t.begin_probe("p","g1",now + 7200000L)
+  debug_assert(!t.due("p","g1",true,now + 7300000L,None,None,"",false), "one on its way: none more")
+}
+
+test "a probe or a check begun before another is older news, never taken over the newer one" {
+  let t = TokenQuotas::new()
+  let old = t.begin_probe("p","g1",1000L)
+  // (signed in anew: what the login before was asked goes, and the new login is probed)
+  t.probing.clear()
+  let fresh = t.begin_probe("p","g2",2000L)
+  debug_assert(t.end_probe("p",old).is_none() && t.probing.contains("p"), "the old probe's end leaves the new one on its way")
+  debug_assert(t.end_probe("p",fresh) == Some(("g2",0)) && !t.probing.contains("p"), "the new one's end settles it")
+  debug_assert(t.end_probe("p",fresh).is_none(), "settled once")
+  let c1 = t.begin_check("p")
+  let c2 = t.begin_check("p")
+  debug_assert(!t.check_current("p",c1) && t.check_current("p",c2), "only the latest check of a profile is kept")
+  debug_assert(!t.check_current("q",c2), "another profile's ticket is not this one's")
 }
 
 test "an allowance its copies go by otherwise: usable no longer, or again" {
@@ -66,4 +81,42 @@ test "a profile's sharing as the overview says it: of the stations it names only
   let off = share_view(jparse("{\"id\":\"c\",\"enabled\":false,\"share\":{\"id\":\"sh-2\",\"borrowed\":true,\"host\":\"peer-w2\"}}"),state,seen,None)
   debug_assert(!(prop(off,"pausable") is Bool(true)), "turned off by its host: not pausable here")
   debug_assert(share_view(jparse("{\"id\":\"q\"}"),state,seen,None) is Null, "not shared")
+}
+
+test "an overview's connects, chats and mesh are of its viewer's workspace alone, the station's own door seeing all" {
+  let dir = scratch("overview-scope")
+  let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.run("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, connect TEXT, archived_at INTEGER)", [])
+  let _ = db.run("INSERT INTO sessions(key,ws,connect,archived_at) VALUES('old',NULL,'s1',NULL),('home','w1','',NULL),('there','w2','f2',NULL),('gone','w2','f2',5)", [])
+  let home = scope_of(Some(viewer_of("w1", true, "member")))
+  let joined = scope_of(Some(viewer_of("w2", false, "member")))
+  let (all, by_all) = scoped_session_counts(db, None)
+  let (mine, by_mine) = scoped_session_counts(db, home)
+  let (theirs, by_theirs) = scoped_session_counts(db, joined)
+  debug_assert(all == 3 && by_all.get("f2") == Some(1), "the station's own door: every chat not archived")
+  debug_assert(mine == 2 && by_mine.get("s1") == Some(1) && by_mine.get("f2").is_none(), "the home's: those of none and its own")
+  debug_assert(theirs == 1 && by_theirs.get("f2") == Some(1) && by_theirs.get("s1").is_none(), "the joined one's alone")
+  debug_assert(scoped_sessions(db, joined, ["old", "there", "missing"]) == 1 && scoped_sessions(db, home, ["old", "there"]) == 1 && scoped_sessions(db, None, ["old", "there"]) == 2, "at work, of what each sees")
+  let cfg = jparse("{\"connects\":[{\"id\":\"s1\"},{\"id\":\"f2\",\"workspace\":\"w2\"},{\"id\":\"h1\",\"workspace\":\"w1\"}]}")
+  debug_assert(scoped_connect_ids(cfg, home).contains("s1") && scoped_connect_ids(cfg, home).contains("h1") && !scoped_connect_ids(cfg, home).contains("f2"), "the home's connects")
+  debug_assert(scoped_connect_ids(cfg, joined).keys().length() == 1 && scoped_connect_ids(cfg, joined).contains("f2"), "the joined one's alone")
+  let cloud = jparse("{\"workspace\":\"w1\",\"workspace_name\":\"Home\",\"joined\":[{\"workspace\":\"w2\",\"workspace_name\":\"Joined\"}]}")
+  debug_assert(scoped_mesh(cloud, home) == ("w1", "Home") && scoped_mesh(cloud, joined) == ("w2", "Joined") && scoped_mesh(cloud, None) == ("w1", "Home"), "its workspace as the mesh names it")
+  db.close()
+}
+
+test "what was kept of a token login's allowance before this run stands for it, once, never over a sign-in anew" {
+  let t = TokenQuotas::new()
+  let gens : Map[String,String] = Map::new()
+  let ok = Some(jparse("{\"state\":\"ok\",\"windows\":[]}"))
+  t.adopt(gens,"p","g1",ok)
+  debug_assert(gens.get("p") == Some("g1"), "kept from before: taken for the login now")
+  let _ = gens.remove("p")
+  t.adopt(gens,"p","g1",ok)
+  debug_assert(gens.get("p").is_none(), "once a run")
+  t.seen.set("q",true)
+  t.adopt(gens,"q","g1",ok)
+  debug_assert(gens.get("q").is_none(), "a profile signed in anew or told this run: nothing from before")
+  t.adopt(gens,"r","g1",Some(jparse("{\"state\":\"unsupported\",\"windows\":[]}")))
+  debug_assert(gens.get("r").is_none(), "only an allowance that was told")
 }
