@@ -1341,6 +1341,10 @@ type OutlineIndex = { kept: PeopleSaid; changed: number; mine: unknown; offset: 
 /// a few bytes a column at most as UTF-8 (a line of Chinese 99), and a hundred rows of long ones stay under 32 KB as JSON.
 const OUTLINE_WORDS = 64;
 
+/// How many of what the viewer said a chat's composer history is given at once (`chat.said.mine`): more than are
+/// stepped through in a breath, few enough that long messages stay well under a topic's bound.
+const SAID_MOST = 20;
+
 /// A local day as a chat's outline knows it (`OutlineDay` `date`): 2026-11-09.
 function outlineDate(ms: number, offsetMin: number): string {
   const [y, m, d] = format.local(ms, offsetMin);
@@ -5746,6 +5750,58 @@ export class Views implements Owner {
       return [item];
     });
     return { rows };
+  }
+
+  /// What the viewer said in a chat, for its composer's history (↑, `chat.said.mine`): their own messages (a person's,
+  /// the viewer's as `present.isViewer` says, Slack's names of them too), merged with their edits, words as written
+  /// (never as shown: a mention stays its mark) and not empty, then what of theirs waits in the outbox not refused,
+  /// oldest first, a run of the same words one (the latest of them). Up to `ceiling` (the chat's latest entry as the
+  /// history began: what comes after is not of it) and before `before` (the oldest the page has; null, from the end),
+  /// the newest `SAID_MOST` of those. Only as far back as the log is held without a gap up to `ceiling` (so an edit
+  /// of one is held too): `first` once that reaches its first entry and nothing older is left; else what is older
+  /// is read onto the device first (station/calls.ts). Asks nothing itself.
+  saidMine(station: string, id: number, before: number | null, ceiling: number | null): { items: J[]; first: boolean; ceiling: number; low: number } {
+    const data = this.#core.data;
+    const held = this.#core.held?.(station, id);
+    const top = ceiling ?? held?.of ?? data.logSpan("entry", station, String(id))?.max ?? 0;
+    // (the oldest entry from which the log is held whole up to `top`: what is older is not known yet)
+    const whole = (from: number) => from > top || data.logCount("entry", station, String(id), from, top) === top - from + 1;
+    // (all of it on the device, nothing left to read of it: whole whatever numbers its station never gave)
+    let lo = 1;
+    let hi = held?.whole === true ? 1 : top + 1;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (whole(mid)) hi = mid;
+      else lo = mid + 1;
+    }
+    const low = lo;
+    const { viewer, slackUsers } = this.#peopleOf(station, []);
+    const clock = this.#clock();
+    const when = (ms: number | null) => (ms === null ? "" : format.dayClock(ms, clock.now, clock.offsetMin));
+    const all: J[] = [];
+    const kept = top > 0 ? this.#peopleSaid(station, id, held?.of ?? top) : null;
+    for (const seq of kept?.order ?? []) {
+      if (seq < low || seq > top || (before !== null && seq >= before)) continue;
+      const raw = kept!.messages.get(seq) as J;
+      const text = str(raw?.text) ?? "";
+      if (text.trim() === "" || !present.isViewer(viewer, str(raw.author) ?? "", slackUsers)) continue;
+      all.push({ key: `s:${seq}`, seq, text, when: when(u64(raw.createdAt)) });
+    }
+    if (before === null) {
+      for (const m of this.local.outbox(station, id)) {
+        const text = str(get(m, "text")) ?? "";
+        if (text.trim() === "" || (get(m, "state") === "failed" && get(m, "final") === true)) continue;
+        all.push({ key: `o:${String(get(m, "id"))}`, text, when: when(u64(get(m, "createdAt"))) });
+      }
+    }
+    // (a run of the same words, one: the latest of them)
+    const items: J[] = [];
+    for (const m of all) {
+      if (items.length > 0 && items[items.length - 1].text === m.text) items[items.length - 1] = m;
+      else items.push(m);
+    }
+    const shown = items.slice(Math.max(0, items.length - SAID_MOST));
+    return { items: shown, first: low <= 1 && shown.length === items.length, ceiling: top, low };
   }
 
   /// What a chat's outline lists for what was looked for (`chat.outline.find`): the messages `found` (station/topics.ts

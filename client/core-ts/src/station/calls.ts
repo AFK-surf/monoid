@@ -298,6 +298,22 @@ export function install(): void {
     const c = call as Extract<Call, { kind: "chatOutlineRows" }>;
     return Effect.andThen(parse(c.station), Effect.sync(() => inner.views.outlineRows(c.station, c.thread, c.seqs)));
   };
+  handlers.chatSaidMine = (inner, call) => {
+    const c = call as Extract<Call, { kind: "chatSaidMine" }>;
+    // (what is older than the log holds whole read onto the device a page at a time, till some of the viewer's is found
+    // or its first entry is reached; the station not reached, what is held said with `waiting`, never as the first)
+    const said = Effect.gen(function* () {
+      let ceiling = c.ceiling;
+      for (;;) {
+        const got = inner.views.saidMine(c.station, c.thread, c.before, ceiling);
+        ceiling = got.ceiling;
+        if (got.items.length > 0 || got.first) return { items: got.items, first: got.first, ceiling: got.ceiling };
+        const more = yield* Effect.orElseSucceed(inner.stationTopics.bringPage(c.station, c.thread), () => false);
+        if (!more) return { items: got.items, first: false, ceiling: got.ceiling, waiting: true };
+      }
+    });
+    return Effect.andThen(parse(c.station), said);
+  };
   handlers.historyOlder = (inner, call) => {
     const c = call as Extract<Call, { kind: "historyOlder" }>;
     return Effect.andThen(parse(c.station), Effect.map(inner.stationTopics.historyOlder(c.station, c.key), (more) => ({ more })));

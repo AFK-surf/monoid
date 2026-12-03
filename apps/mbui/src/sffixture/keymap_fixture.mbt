@@ -28,6 +28,8 @@ pub let fx_key_actions : Array[(String, String, Array[String], Array[String], St
   ("chat.outline", "chat", ["Mod+G"], [], "yes"),
   ("chat.said.prev", "chat", ["Alt+Shift+Up"], [], "empty"),
   ("chat.said.next", "chat", ["Alt+Shift+Down"], [], "empty"),
+  ("composer.recall.older", "chat", ["Up"], [], "yes"),
+  ("composer.recall.newer", "chat", ["Down"], [], "yes"),
   ("chat.archive", "chat", ["Shift+Mod+E"], [], "yes"),
   ("panel.close", "chat", ["Escape"], [], "yes"),
   ("panel.tab.close", "chat", [], ["Shift+Mod+W"], "yes"),
@@ -39,9 +41,9 @@ pub let fx_key_actions : Array[(String, String, Array[String], Array[String], St
 
 ///|
 /// The actions not in the list of shortcuts, only worth a key (keymap.ts UNLISTED): of those listed here, the steps
-/// between what people said in a chat.
+/// between what people said in a chat, and the composer's history.
 // kept across runs: a table, never written
-pub let fx_key_unlisted : Array[String] = ["chat.said.prev", "chat.said.next"]
+pub let fx_key_unlisted : Array[String] = ["chat.said.prev", "chat.said.next", "composer.recall.older", "composer.recall.newer"]
 
 ///|
 /// A binding as a key cap shows it (keymap.ts label): ⌘⇧H on a Mac, Ctrl+Shift+H elsewhere.
