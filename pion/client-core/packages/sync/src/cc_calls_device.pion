@@ -22,129 +22,54 @@ fn ClientCore::call_prefs_get(self : ClientCore, req : protocol::CoreRequest, id
   }
 }
 
-/// `prefs.set`: answered now, or, where the host writes it as it comes (`on_prefs_saved_k`), once it wrote it
-/// (`None` now, the answer after through `reply_later`).
+/// `prefs.set`.
 fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let _ = req
-  let now : Array[Option[protocol::CoreEvent]] = [None]
-  let waiting = [true]
-  self.prefs_set_k(id, params, fn(ev : protocol::CoreEvent) -> Unit {
-    if waiting[0] {
-      now[0] = Some(ev)
-    } else {
-      self.prefs_touched = true
-      self.reply_later(ev)
-    }
-  })
-  waiting[0] = false
-  now[0]
-}
-
-fn ClientCore::prefs_set_k(self : ClientCore, id : Int64, params : base_codec::Json, k : (protocol::CoreEvent) -> Unit) -> Unit {
   let mut fill_flag = false
   let patch_pairs : Array[(String, base_codec::Json)] = []
   match params {
     base_codec::Json::Obj(pairs) => {
       for i in 0..<pairs.length() {
-        let (key, v) = pairs[i]
-        if key == "fill" {
+        let (k, v) = pairs[i]
+        if k == "fill" {
           match v {
             base_codec::Json::Bool(b) => { fill_flag = b }
             _ => ()
           }
         } else {
-          patch_pairs.push((key, v))
+          patch_pairs.push((k, v))
         }
       }
     }
     _ => ()
   }
-  let fail = fn(code : String, msg : String) -> Unit { k(protocol::CoreEvent::Err(id, protocol::CoreError::{ code, message: msg })) }
-  // (what it comes to, written here only once the host wrote it, and its workspace and language taken after)
-  let done = fn(next_prefs : base_codec::Json) -> Unit {
-    // (what is brought after everything else goes by these two: looked at again only as they change)
-    match (base_codec::json_get(params, "fillOff"), base_codec::json_get(params, "fillMax")) {
-      (None, None) => ()
-      _ => self.fill_poke()
-    }
-    match base_codec::json_get(next_prefs, "lang") {
-      Some(base_codec::Json::Str(s)) => { self.lang = i18n::normalize_lang(s) }
-      _ => ()
-    }
-    match base_codec::json_get(next_prefs, "workspace") {
-      Some(base_codec::Json::Str(ws)) => if ws.length() > 0 { self.switch_workspace(ws) }
-      _ => ()
-    }
-    // (the workspace last open, which says the one in view while no page does: the histories follow it)
-    if base_codec::json_get(params, "workspace").is_some() {
-      self.history_focus_moved()
-    }
-    // (the workspaces followed or the one in view moved: their stations linked as they now say, the runtime's)
-    if base_codec::json_get(params, "otherWorkspaces").is_some() || base_codec::json_get(params, "workspace").is_some() {
-      self.prefs_relink = true
-    }
-    k(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
-  }
-  match self.on_prefs_saved_k {
-    Some(hook) => {
-      let epoch = self.account_epoch
-      let stale = fn() -> protocol::CoreError { protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale", []) } }
-      // (made as its turn comes, of the account's prefs as they are then, never of what was read before it waited)
-      let make = fn() -> Result[base_codec::Json, protocol::CoreError] {
-        if self.account_epoch != epoch {
-          return Err(stale())
+  match store::set_device_prefs(self.db, base_codec::json_obj(patch_pairs), fill_flag, self.rt.now()) {
+    Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: msg }))
+    Ok(next_prefs) => {
+      match self.on_prefs_saved {
+        Some(hook) => match hook(next_prefs) {
+          Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
+          Ok(_) => ()
         }
-        let cur = match store::get_device_prefs(self.db) {
-          sql::SqlResult::Ok(j) => j
-          sql::SqlResult::Err(e) => return Err(protocol::CoreError::{ code: "storage_error", message: "sql_error:" + e.to_string() })
-        }
-        match store::apply_prefs_patch(cur, base_codec::json_obj(patch_pairs), fill_flag, self.rt.now()) {
-          Ok(j) => Ok(j)
-          Err(msg) => Err(protocol::CoreError::{ code: "bad_params", message: msg })
-        }
+        None => ()
       }
-      hook(make, fn() -> Bool { self.account_epoch == epoch }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Bool {
-        match r {
-          Err(e) => {
-            k(protocol::CoreEvent::Err(id, e))
-            false
-          }
-          Ok(next_prefs) =>
-          // (another account mounted meanwhile: its database is not this one's to write)
-          if self.account_epoch != epoch {
-            k(protocol::CoreEvent::Err(id, stale()))
-            false
-          } else {
-            match store::put_account_doc(self.db, "prefs", base_codec::json_stringify(next_prefs)) {
-              sql::SqlResult::Err(e) => {
-                fail("storage_error", "sql_error:" + e.to_string())
-                false
-              }
-              sql::SqlResult::Ok(_) => {
-                done(next_prefs)
-                true
-              }
-            }
-          }
-        }
-      })
-    }
-    None =>
-    match store::set_device_prefs(self.db, base_codec::json_obj(patch_pairs), fill_flag, self.rt.now()) {
-      Err(msg) => fail("bad_params", msg)
-      Ok(next_prefs) => {
-        match self.on_prefs_saved {
-          Some(hook) => match hook(next_prefs) {
-            Err(msg) => {
-              fail("storage_error", msg)
-              return
-            }
-            Ok(_) => ()
-          }
-          None => ()
-        }
-        done(next_prefs)
+      // (what is brought after everything else goes by these two: looked at again only as they change)
+      match (base_codec::json_get(params, "fillOff"), base_codec::json_get(params, "fillMax")) {
+        (None, None) => ()
+        _ => self.fill_poke()
       }
+      match base_codec::json_get(next_prefs, "lang") {
+        Some(base_codec::Json::Str(s)) => { self.lang = i18n::normalize_lang(s) }
+        _ => ()
+      }
+      match base_codec::json_get(next_prefs, "workspace") {
+        Some(base_codec::Json::Str(ws)) => if ws.length() > 0 { self.switch_workspace(ws) }
+        _ => ()
+      }
+      // (the workspace last open, which says the one in view while no page does: the histories follow it)
+      if base_codec::json_get(params, "workspace").is_some() {
+        self.history_focus_moved()
+      }
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
     }
   }
 }
@@ -222,17 +147,14 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
     sql::SqlResult::Ok(j) => j
     sql::SqlResult::Err(_) => base_codec::json_obj([])
   }
-  let lang_of = fn(prefs : base_codec::Json) -> String {
-    match proto_str(prefs, "language") {
-      Some(l) => store::from_locale_lang(l)
-      None => if locale.length() > 0 {
-        store::from_locale_lang(locale)
-      } else {
-        self.lang
-      }
+  let eff_lang = match proto_str(cur_prefs, "language") {
+    Some(l) => store::from_locale_lang(l)
+    None => if locale.length() > 0 {
+      store::from_locale_lang(locale)
+    } else {
+      self.lang
     }
   }
-  let eff_lang = lang_of(cur_prefs)
   self.lang = eff_lang
   let brand = if client_name.length() > 0 { client_name } else { "still.fail" }
   let more_str = fn(s : String) -> String { if s.length() == 0 { "" } else { " · " + s } }
@@ -264,42 +186,15 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   if client_name.length() > 0 {
     told_fields.push(("client", base_codec::json_str(client_name)))
   }
-  let with_device = fn(prefs : base_codec::Json) -> base_codec::Json {
-    j_set_field(j_set_field(prefs, "device", base_codec::json_obj(told_fields)), "lang", base_codec::json_str(lang_of(prefs)))
-  }
-  match (self.on_prefs_saved_k, self.on_prefs_saved) {
-    // (in the table's turn: this device's words put on the account's prefs as they are as it comes, written to the
-    // host's table, then held in the account's database)
-    (Some(hook), _) => {
-      let epoch = self.account_epoch
-      hook(fn() -> Result[base_codec::Json, protocol::CoreError] {
-        if self.account_epoch != epoch {
-          return Err(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale", []) })
-        }
-        match store::get_device_prefs(self.db) {
-          sql::SqlResult::Ok(j) => Ok(with_device(j))
-          sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "storage_error", message: "sql_error:" + e.to_string() })
-        }
-      }, fn() -> Bool { self.account_epoch == epoch }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Bool {
-        match r {
-          Ok(next_prefs) =>
-          self.account_epoch == epoch &&
-          (match store::put_account_doc(self.db, "prefs", base_codec::json_stringify(next_prefs)) {
-            sql::SqlResult::Ok(_) => true
-            sql::SqlResult::Err(_) => false
-          })
-          Err(_) => false
-        }
-      })
-    }
-    (None, Some(hook)) => {
-      let next_prefs = with_device(cur_prefs)
-      let _ = store::put_account_doc(self.db, "prefs", base_codec::json_stringify(next_prefs))
-      let _ = hook(next_prefs)
-    }
-    _ => {
-      let _ = store::put_account_doc(self.db, "prefs", base_codec::json_stringify(with_device(cur_prefs)))
-    }
+  let next_prefs = j_set_field(
+    j_set_field(cur_prefs, "device", base_codec::json_obj(told_fields)),
+    "lang",
+    base_codec::json_str(eff_lang),
+  )
+  let _ = store::put_account_doc(self.db, "prefs", base_codec::json_stringify(next_prefs))
+  match self.on_prefs_saved {
+    Some(hook) => { let _ = hook(next_prefs) }
+    None => ()
   }
   // (an app of its own names itself: its builds are not the product's beta feed, `brand.setOwnApp`; and the changelog
   // takes what the device is, `hooks.device`)

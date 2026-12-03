@@ -230,12 +230,6 @@ pub struct ClientCore {
   station_workloads_pending : Map[String, Bool]
   station_workloads_seq : Map[String, Int]
   mut on_prefs_saved : Option[(base_codec::Json) -> Result[Unit, String]]
-  // the host's own write of `prefs.set` that answers as it is written (`set_on_prefs_saved_k`), and whether one
-  // answered since the runtime last asked (`take_prefs_touched`)
-  mut on_prefs_saved_k : Option[(() -> Result[base_codec::Json, protocol::CoreError], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Bool) -> Unit]
-  mut prefs_touched : Bool
-  // and whether one of them moved the workspaces followed or the one in view (`take_prefs_relink`)
-  mut prefs_relink : Bool
   mut auth_seq : Int
   mut lock_state : Option[lock::LockState]
   mut lock_root : Option[String]
@@ -428,9 +422,6 @@ pub fn ClientCore::new(
     station_workloads_pending: Map::new(),
     station_workloads_seq: Map::new(),
     on_prefs_saved: None,
-    on_prefs_saved_k: None,
-    prefs_touched: false,
-    prefs_relink: false,
     auth_seq: 0,
     lock_state: None,
     lock_root: None,

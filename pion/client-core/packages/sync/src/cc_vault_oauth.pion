@@ -1,8 +1,8 @@
 // A service's sign-in as its person kept in their vault, the IO half of `client/core-ts/src/vault/oauth.ts` `begin`
 // and `complete` (`vault.oauthBegin`, `vault.oauthComplete`), on `vault_core`'s pure half (`oauth.pion`). What began
-// is kept on the device beside the device's own preferences (host storage `device/prefs`, its `vaultOauth`, every other
-// key of it written back as read), read fail-closed: one that cannot be read refuses the call and is never written
-// over. The code is changed for the token on this device alone (PKCE, no secret), the request sent by the host
+// (an hour's PKCE state) is kept on the device under a host storage key of its own (`device/vault-oauth`, apart from
+// `device/prefs`, so nothing else writes it), read fail-closed: one that cannot be read refuses the call and is never
+// written over. The code is changed for the token on this device alone (PKCE, no secret), the request sent by the host
 // (`VaultHost.fetch`), never through still.fail cloud or a station.
 
 import "base_codec"
@@ -10,10 +10,8 @@ import "i18n"
 import "protocol"
 import "vault_core"
 
-/// Where the device's tables keep its preferences (`Device`'s `device/prefs`) and what began a sign-in in them.
-let VAULT_DEVICE_PREFS : String = "device/prefs"
-
-let VAULT_OAUTH_KEY : String = "vaultOauth"
+/// Where what began a sign-in is kept on the device (the TypeScript core's is the `Device` table's `prefs.vaultOauth`).
+let VAULT_OAUTH_STORE : String = "device/vault-oauth"
 
 /// What began, as kept (`pendingAll`); Err where it cannot be read.
 fn ClientCore::vault_oauth_read_k(self : ClientCore, k : (Result[Array[(String, vault_core::OauthPending)], protocol::CoreError]) -> Unit) -> Unit {
@@ -24,7 +22,7 @@ fn ClientCore::vault_oauth_read_k(self : ClientCore, k : (Result[Array[(String, 
       return
     }
   }
-  host.storage_get(VAULT_DEVICE_PREFS, fn(r : Result[Option[Bytes], String]) -> Unit {
+  host.storage_get(VAULT_OAUTH_STORE, fn(r : Result[Option[Bytes], String]) -> Unit {
     let unread = fn(why : String) -> protocol::CoreError { vault_err("storage", "what began a sign-in could not be read: " + why) }
     let kept = match r {
       Err(e) => {
@@ -32,18 +30,7 @@ fn ClientCore::vault_oauth_read_k(self : ClientCore, k : (Result[Array[(String, 
         return
       }
       Ok(None) => None
-      Ok(Some(b)) =>
-      match base_codec::json_parse(bytes_to_str(b)) {
-        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) =>
-        match base_codec::json_obj_get(fs, VAULT_OAUTH_KEY) {
-          Some(j) => Some(base_codec::json_stringify(j))
-          None => None
-        }
-        _ => {
-          k(Err(unread("device/prefs is not an object")))
-          return
-        }
-      }
+      Ok(Some(b)) => Some(bytes_to_str(b))
     }
     match vault_core::oauth_pending_of(kept) {
       Ok(all) => k(Ok(all))
@@ -52,7 +39,7 @@ fn ClientCore::vault_oauth_read_k(self : ClientCore, k : (Result[Array[(String, 
   })
 }
 
-/// What began written back (`keepPending`), its key alone, the table's others as the host keeps them then.
+/// What began written back whole (`keepPending`), those past their time let go of.
 fn ClientCore::vault_oauth_keep_k(self : ClientCore, all : Array[(String, vault_core::OauthPending)], k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
   let host = match self.vault.host {
     Some(h) => h
@@ -62,11 +49,7 @@ fn ClientCore::vault_oauth_keep_k(self : ClientCore, all : Array[(String, vault_
     }
   }
   let kept = vault_core::oauth_keep_pending(all, self.rt.now())
-  let pending = match base_codec::json_parse(vault_core::oauth_pending_json(kept)) {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
-  }
-  (host.prefs_merge)(VAULT_OAUTH_KEY, pending, fn(w : Result[Unit, String]) -> Unit {
+  host.storage_set(VAULT_OAUTH_STORE, vault_core::oauth_pending_json(kept).to_bytes(), fn(w : Result[Unit, String]) -> Unit {
     match w {
       Ok(_) => k(Ok(()))
       Err(e) => k(Err(vault_err("storage", e)))
@@ -74,14 +57,14 @@ fn ClientCore::vault_oauth_keep_k(self : ClientCore, all : Array[(String, vault_
   })
 }
 
-/// What began, read, changed by `f` and written back in one turn of its own (`device/prefs`'s), so two sign-ins
+/// What began, read, changed by `f` and written back in one turn of its own (`device/vault-oauth`'s), so two sign-ins
 /// begun or ended at once never lose nor bring back a nonce: `k` with what `f` decided once it is kept.
 fn ClientCore::vault_oauth_change_k[T](
   self : ClientCore,
   f : (Array[(String, vault_core::OauthPending)]) -> (Option[Array[(String, vault_core::OauthPending)]], T),
   k : (Result[T, protocol::CoreError]) -> Unit,
 ) -> Unit {
-  self.vault_turn_k("prefs\n" + VAULT_OAUTH_KEY, fn(end : () -> Unit) -> Unit {
+  self.vault_turn_k("oauth", fn(end : () -> Unit) -> Unit {
     let k = fn(r : Result[T, protocol::CoreError]) -> Unit {
       end()
       k(r)

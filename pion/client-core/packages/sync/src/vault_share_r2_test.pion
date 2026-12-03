@@ -182,12 +182,12 @@ test "vault 6B-2 R2: two sign-ins begun at once both kept; one begun or complete
   h.hold_get = false
   vr_release(rt, h.held)
   let _ = vr_answer(core, 100)
-  let kept = match h.storage.get("device/prefs") {
+  let kept = match h.storage.get("device/vault-oauth") {
     Some(b) => bytes_to_str(b)
     None => ""
   }
   let pending = match base_codec::json_parse(kept) {
-    base_codec::JsonParseResult::Ok(j) => vj_fields(base_codec::json_get(j, "vaultOauth"))
+    base_codec::JsonParseResult::Ok(j) => vj_fields(Some(j))
     base_codec::JsonParseResult::Err(_) => []
   }
   vt_must(pending.length() == 2, "both kept, neither lost: " + kept)
@@ -198,7 +198,7 @@ test "vault 6B-2 R2: two sign-ins begun at once both kept; one begun or complete
   h.hold_get = false
   vr_release(rt, h.held)
   vt_must(vr_answer(core, 102).contains("auth_stale"), "taken back")
-  vt_must(match h.storage.get("device/prefs") { Some(b) => bytes_to_str(b) == kept; None => false }, "nothing more kept")
+  vt_must(match h.storage.get("device/vault-oauth") { Some(b) => bytes_to_str(b) == kept; None => false }, "nothing more kept")
   // (completed, its workspace moving while the service answers: nothing written into the vault)
   let url = vj_text(vt_ok(vt_call(core, 103, "vault.oauthBegin", "{" + vt_ws() + ",\"vault\":\"" + id + "\",\"provider\":\"slack\",\"back\":\"web\"}")), "url")
   let state = match url.index_of("state=") {

@@ -393,8 +393,9 @@ test "vault 6B-2: a service's sign-in begun and completed into the vault; its st
   let begun = vt_ok(vt_call(core, 100, "vault.oauthBegin", "{" + vt_ws() + ",\"vault\":\"" + id + "\",\"provider\":\"slack\",\"back\":\"web\"}"))
   let url = vj_text(begun, "url")
   vt_must(url.starts_with("https://slack.com/oauth/v2/authorize?") && url.contains("code_challenge_method=S256"), "the sign-in page: " + url)
-  let kept = match h.storage.get("device/prefs") { Some(b) => bytes_to_str(b); None => "" }
-  vt_must(kept.contains("vaultOauth") && kept.contains("\"theme\":\"dark\""), "kept beside the device's own: " + kept)
+  let kept = match h.storage.get("device/vault-oauth") { Some(b) => bytes_to_str(b); None => "" }
+  vt_must(kept.contains("\"provider\":\"slack\""), "kept under its own key: " + kept)
+  vt_must(match h.storage.get("device/prefs") { Some(b) => bytes_to_str(b) == "{\"device\":{\"theme\":\"dark\"}}"; None => false }, "the device's own preferences untouched")
   let state = match url.index_of("state=") {
     i if i >= 0 => {
       let rest = url.slice(i + 6, url.length())
@@ -426,10 +427,10 @@ test "vault 6B-2: a service's sign-in begun and completed into the vault; its st
   let twice = vt_call(core, 103, "vault.oauthComplete", "{" + vt_ws() + ",\"query\":\"code=c1&state=" + state + "\"}")
   vt_must(vt_code(twice) == "vault_oauth_stale", "used once: " + base_codec::json_stringify(twice))
   // (what began that cannot be read refuses, never written over)
-  h.storage.set("device/prefs", "{\"vaultOauth\":null}".to_bytes())
+  h.storage.set("device/vault-oauth", "null".to_bytes())
   let unread = vt_call(core, 104, "vault.oauthBegin", "{" + vt_ws() + ",\"vault\":\"" + id + "\",\"provider\":\"slack\",\"back\":\"web\"}")
   vt_must(vt_code(unread) == "storage", "refused: " + base_codec::json_stringify(unread))
-  vt_must(match h.storage.get("device/prefs") { Some(b) => bytes_to_str(b) == "{\"vaultOauth\":null}"; None => false }, "not written over")
+  vt_must(match h.storage.get("device/vault-oauth") { Some(b) => bytes_to_str(b) == "null"; None => false }, "not written over")
 }
 
 test "vault 6B-2: a new device approved face to face handed the vaults its person's device manages, as the stations would take them" {

@@ -35,9 +35,6 @@ pub struct VaultHost {
   secure_get : (String, String, (Result[Option[Bytes], String]) -> Unit) -> Unit
   secure_set : (String, Bytes, (Result[Unit, String]) -> Unit) -> Unit
   random : (Int) -> Bytes
-  /// One key of the device's preferences table (`device/prefs`) written with its other keys as kept, read and
-  /// written in one step (`Device.put("prefs", key, value)`): a table that cannot be read is never written over.
-  prefs_merge : (String, base_codec::Json, (Result[Unit, String]) -> Unit) -> Unit
   /// A request to a service out on the net (`host.fetch`: a sign-in's code changed for its token): its status and
   /// body, or why it went nowhere.
   fetch : (String, String, Array[(String, String)], Bytes, (Result[(Int, Bytes), String]) -> Unit) -> Unit

@@ -382,22 +382,6 @@ fn VtHost::host(self : VtHost) -> VaultHost {
       }
       b
     },
-    prefs_merge: fn(key : String, value : base_codec::Json, k : (Result[Unit, String]) -> Unit) -> Unit {
-      let fs : Array[(String, base_codec::Json)] = match self.storage.get("device/prefs") {
-        None => []
-        Some(b) =>
-        match base_codec::json_parse(bytes_to_str(b)) {
-          base_codec::JsonParseResult::Ok(base_codec::Json::Obj(xs)) => xs.copy()
-          _ => {
-            k(Err("device/prefs could not be read"))
-            return
-          }
-        }
-      }
-      base_codec::json_obj_set(fs, key, value)
-      self.storage.set("device/prefs", base_codec::json_stringify(base_codec::json_obj(fs)).to_bytes())
-      k(Ok(()))
-    },
     fetch: fn(_m : String, url : String, _h : Array[(String, String)], body : Bytes, k : (Result[(Int, Bytes), String]) -> Unit) -> Unit {
       self.fetched.push((url, bytes_to_str(body)))
       let answer = fn() -> Unit {
