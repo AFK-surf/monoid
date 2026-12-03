@@ -1998,6 +1998,7 @@ jobs:
           RC_HOST=0
           wait "$PID_HOST" || RC_HOST=$?
           echo "::group::check-native-host ARM64"; cat "$RUNNER_TEMP/host.log"; echo "::endgroup::"
+          kill "$PID_WATCH" 2>/dev/null || true
           if [ "$RC_HOST" -ne 0 ] || [ "$RC_TS" -ne 0 ]; then
             echo "::error::Windows ARM64 host gate failed (check-native-host=$RC_HOST, STILLFAIL_UI=pion link=$RC_TS)"
             exit 1
