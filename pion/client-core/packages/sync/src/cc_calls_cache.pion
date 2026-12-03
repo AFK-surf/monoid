@@ -141,15 +141,30 @@ fn ClientCore::call_cache_clear(self : ClientCore, id : Int64, params : base_cod
     Ok(s) => s
     Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e }))
   }
-  self.chat_pages.remove(chat_page_key(station, thread.to_int()))
+  // (what the pages showing all of it read of the station is gone with it: read again as they are shown, and told now)
+  let th = thread.to_int()
+  let tk = station + "\u{1}" + th.to_string()
+  self.chat_page_reads.wholes.remove(tk)
+  self.chat_page_reads.wholes.remove(tk + "\u{1}letters")
+  self.chat_page_reads.touched = true
+  self.chat_pages.remove(chat_page_key(station, th))
+  self.outbox.tell(CoreEvent::OverlayApplied(station, "thread:" + th.to_string(), "chat_window"))
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { topic_text(t, "station") == station })
   let epoch = self.account_epoch
   self.drive_kept.forget_chat_k(station, sessions, fn() -> Unit {
-    if self.account_epoch == epoch {
-      self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
-    }
+    self.cache_answer(id, epoch)
   })
   None
+}
+
+/// A call of what is kept answered once its files are let go: `null`, or `auth_stale` where the account it was asked
+/// under went meanwhile (never left without an answer).
+fn ClientCore::cache_answer(self : ClientCore, id : Int64, epoch : Int64) -> Unit {
+  if self.account_epoch == epoch {
+    self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+  } else {
+    self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
+  }
 }
 
 /// `cache.file.clear {station, key, name}` (`cacheFileClear`): a chat's file kept let go, unless it is being written.
@@ -168,9 +183,7 @@ fn ClientCore::call_cache_file_clear(self : ClientCore, id : Int64, params : bas
   }
   let epoch = self.account_epoch
   self.drive_kept.forget_k(chat_kept_id(station, param_str(p, "key"), param_str(p, "name")), fn() -> Unit {
-    if self.account_epoch == epoch {
-      self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
-    }
+    self.cache_answer(id, epoch)
   })
   None
 }
@@ -183,9 +196,7 @@ fn ClientCore::call_drive_kept_clear(self : ClientCore, id : Int64) -> Option[pr
   }
   let epoch = self.account_epoch
   self.drive_kept.clear_k(fn() -> Unit {
-    if self.account_epoch == epoch {
-      self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
-    }
+    self.cache_answer(id, epoch)
   })
   None
 }

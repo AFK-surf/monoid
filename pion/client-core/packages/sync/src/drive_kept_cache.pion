@@ -16,6 +16,12 @@ pub struct ChatKept {
   pub used : Int64
 }
 
+/// The files kept that `clear` lets go of: the drives' and those sent from here.
+pub let KEPT_NOT_CHATS : String = "SELECT id FROM kept WHERE kind != 'chat' AND kind != 'outbox'"
+
+/// A chat's files kept of one session, by their names' common start (`forgetChat`).
+pub let KEPT_CHAT_BETWEEN : String = "SELECT id FROM kept WHERE id > ? AND id < ? AND kind = 'chat'"
+
 /// The bytes kept of the drives' files and of those sent from here, not the chats' (`usage`).
 pub fn DriveKept::usage(self : DriveKept) -> Int64 {
   match self.sql {
@@ -38,7 +44,7 @@ pub fn DriveKept::clear_k(self : DriveKept, k : () -> Unit) -> Unit {
     }
   }
   let ids : Array[String] = []
-  for r in kept_rows(db, "SELECT id FROM kept WHERE kind != 'chat' AND kind != 'outbox'", []) {
+  for r in kept_rows(db, KEPT_NOT_CHATS, []) {
     let id = sql::col_text(r, 0)
     if !self.is_writing(id) {
       ids.push(id)
@@ -103,7 +109,7 @@ pub fn DriveKept::forget_chat_k(self : DriveKept, st : String, keys : Array[Stri
     let from = chat_kept_id(st, key, "")
     // (every name that starts so: up to the start with its last character, "\n", one more)
     let to = from.slice(0, from.length() - 1) + "\u{0b}"
-    for r in kept_rows(db, "SELECT id FROM kept WHERE id > ? AND id < ? AND kind = 'chat'", [kj_str(from), kj_str(to)]) {
+    for r in kept_rows(db, KEPT_CHAT_BETWEEN, [kj_str(from), kj_str(to)]) {
       let id = sql::col_text(r, 0)
       if !self.is_writing(id) {
         ids.push(id)

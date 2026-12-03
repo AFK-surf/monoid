@@ -167,7 +167,6 @@ test "4H-18 cache.*, drive.kept.clear: refused signed out or of a station not re
     None => panic("no usage")
   }
   ww_must(st.seen.length() == 0, "no station asked")
-  ww_must(ww_code(ww_now(core, "{\"id\":5,\"call\":\"cache.clear\",\"params\":{\"station\":\"other/stx\",\"thread\":1}}")) != "", "not readable refused")
   ww_must(ww_code(ww_now(core, "{\"id\":6,\"call\":\"cache.clear\",\"params\":{\"station\":\"" + station + "\"}}")) == "invalid_params", "thread required")
   // an account let go of before the count is done: stale
   ww_later(core, "{\"id\":7,\"call\":\"cache.usage\",\"params\":{}}")
@@ -181,6 +180,7 @@ test "4H-18 cache.*, drive.kept.clear: refused signed out or of a station not re
   for c in ["cache.usage", "drive.kept.clear"] {
     ww_must(ww_code(ww_now(core, "{\"id\":8,\"call\":\"" + c + "\",\"params\":{}}")) == "unauthenticated", c + " signed out")
   }
+  ww_must(ww_code(ww_now(core, "{\"id\":10,\"call\":\"cache.clear\",\"params\":{\"station\":\"" + station + "\",\"thread\":1}}")) == "unauthenticated", "clear signed out")
   ww_must(ww_code(ww_now(core, "{\"id\":9,\"call\":\"cache.file.clear\",\"params\":{\"station\":\"" + station + "\",\"key\":\"k\",\"name\":\"n\"}}")) == "unauthenticated", "file signed out")
 }
 
@@ -237,5 +237,134 @@ test "4H-18 push.unregister: the registration kept let go, then said gone to the
   match frame_of(ops_frames(core), 2) {
     Some(x) => ww_must(ww_ok(x) == "null", "null again")
     None => panic("no answer 2")
+  }
+}
+
+/// What is kept of the device's files over `kept`'s database, its storage's deletions held until let go.
+fn ww_kept(kept : KeptSim, held : Array[() -> Unit]) -> DriveKept {
+  let db = match sql::Sql::open(kept.sh, "drive-kept") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("drive-kept open")
+  }
+  DriveKept::new(Some(db), KeptHost::{
+    get_k: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { k(Ok(kept.storage.get(key))) },
+    set_k: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
+      kept.storage.set(key, v)
+      k(Ok(()))
+    },
+    delete_k: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      held.push(fn() -> Unit {
+        kept.storage.remove(key)
+        k(Ok(()))
+      })
+    },
+    saved_read_k: None,
+    random: fn(n : Int) -> Bytes { Bytes::new(n) },
+  }, fn() -> Int64 { 0L })
+}
+
+fn ww_plant(kept : KeptSim, id : String, kind : String, key : String) -> Unit {
+  kept.kept.set(id, [base_codec::json_str(kind), base_codec::json_int(0), base_codec::json_int64(4L), base_codec::json_str("image/png"), base_codec::json_int(1)])
+  kept.parts.push(KeptPartRow::{ id: id, at: 0L, length: 4L, key: key })
+  kept.storage.set(key, Bytes::new(4))
+}
+
+fn ww_release(held : Array[() -> Unit]) -> Unit {
+  let now : Array[() -> Unit] = []
+  for f in held {
+    now.push(f)
+  }
+  held.clear()
+  for f in now {
+    f()
+  }
+}
+
+test "4H-18 cache.clear, cache.file.clear, drive.kept.clear: an account gone before the files are let go answers auth_stale, never nothing" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), st)
+  dt_put_workspace(core)
+  let station = OPS_WS + "/st1"
+  let kept = KeptSim::new(rt)
+  let held : Array[() -> Unit] = []
+  core.drive_kept = ww_kept(kept, held)
+  let cases = [
+    ("cache.file.clear", "{\"station\":\"" + station + "\",\"key\":\"s1\",\"name\":\"a.png\"}", chat_kept_id(station, "s1", "a.png"), "chat"),
+    ("drive.kept.clear", "{}", kept_id(station, "/r", "x.bin"), "file"),
+  ]
+  let mut id = 1
+  for c in cases {
+    let (call, params, kid, kind) = c
+    // as asked: answered null once its files are let go
+    ww_plant(kept, kid, kind, "p-" + id.to_string())
+    ww_later(core, "{\"id\":" + id.to_string() + ",\"call\":\"" + call + "\",\"params\":" + params + "}")
+    ww_must(held.length() == 1, call + ": its part's bytes let go after")
+    ww_release(held)
+    match frame_of(ops_frames(core), id) {
+      Some(x) => ww_must(ww_ok(x) == "null", call + " null: " + base_codec::json_stringify(x))
+      None => panic(call + ": no answer")
+    }
+    // another account mounted meanwhile: auth_stale
+    id += 1
+    ww_plant(kept, kid, kind, "p-" + id.to_string())
+    ww_later(core, "{\"id\":" + id.to_string() + ",\"call\":\"" + call + "\",\"params\":" + params + "}")
+    ww_must(held.length() == 1, call + ": held again")
+    core.account_epoch = core.account_epoch + 1L
+    ww_release(held)
+    match frame_of(ops_frames(core), id) {
+      Some(x) => ww_must(ww_code(x) == "auth_stale", call + " stale: " + base_codec::json_stringify(x))
+      None => panic(call + ": left without an answer")
+    }
+    id += 1
+  }
+}
+
+test "4H-18 cache.clear: what the pages showing all of the chat read is let go, they and the chat told; its sessions' files after, stale answered so" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let sim = SimAccountDb::new(rt)
+  let core = ops_core(rt, sim, st)
+  dt_put_workspace(core)
+  let station = OPS_WS + "/st1"
+  let kept = KeptSim::new(rt)
+  let held : Array[() -> Unit] = []
+  core.drive_kept = ww_kept(kept, held)
+  sim.thread_members.set(station + " 7", ["s1"])
+  let tk = station + "\u{1}7"
+  for round in [0, 1] {
+    core.chat_page_reads.wholes.set(tk, 40)
+    core.chat_page_reads.wholes.set(tk + "\u{1}letters", 3)
+    core.chat_page_reads.wholes.set(station + "\u{1}8", 9)
+    core.chat_page_reads.touched = false
+    let _ = core.outbox.take()
+    ww_plant(kept, chat_kept_id(station, "s1", "a.png"), "chat", "p-" + round.to_string())
+    let id = 20 + round
+    ww_later(core, "{\"id\":" + id.to_string() + ",\"call\":\"cache.clear\",\"params\":{\"station\":\"" + station + "\",\"thread\":7}}")
+    ww_must(core.chat_page_reads.wholes.get(tk).is_none() && core.chat_page_reads.wholes.get(tk + "\u{1}letters").is_none(), "its whole reads let go")
+    ww_must(core.chat_page_reads.wholes.get(station + "\u{1}8") == Some(9), "another chat's kept")
+    ww_must(core.chat_page_reads.touched, "the pages showing all of it told")
+    let mut told = false
+    for ev in core.outbox.take() {
+      match ev {
+        CoreEvent::OverlayApplied(s, at, kind) => if s == station && at == "thread:7" && kind == "chat_window" { told = true }
+        _ => ()
+      }
+    }
+    ww_must(told, "the chat told (chat_window)")
+    ww_must(held.length() == 1, "its session's file let go after")
+    if round == 1 {
+      core.account_epoch = core.account_epoch + 1L
+    }
+    ww_release(held)
+    match frame_of(ops_frames(core), id) {
+      Some(x) =>
+      if round == 0 {
+        ww_must(ww_ok(x) == "null", "null: " + base_codec::json_stringify(x))
+      } else {
+        ww_must(ww_code(x) == "auth_stale", "stale: " + base_codec::json_stringify(x))
+      }
+      None => panic("cache.clear left without an answer")
+    }
   }
 }
