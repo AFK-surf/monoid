@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [bfe651187](https://github.com/AFK-surf/monoid/commit/bfe6511870444dfd9d4348754ca9f42897495ceb) fix(ci): stop mbui native fps jobs from pruning ui | 0 | 0 | 0 | 31.94 |  | 36.04 | 72.78 | 124.83 | 118.63 |
 | [0fced3b90](https://github.com/AFK-surf/monoid/commit/0fced3b9014e89653cc21613472054804808a9db) perf(ui): eliminate GIF list full-window redraws,  | 0 | 0 | 0 | 31.94 |  | 36.04 | 72.78 | 124.83 | 118.63 |
 | [54f7d9c6f](https://github.com/AFK-surf/monoid/commit/54f7d9c6fe4aefc2b70fc26ccd8b2ac84e086bd3) fix(ui,mbui): rasterize SVG images to PNG before c | 0 | 0 | 0 | 31.94 |  | 36.03 | 72.77 | 124.75 | 140.43 |
 | [c2e029fa8](https://github.com/AFK-surf/monoid/commit/c2e029fa89d3f467ccdf286d3c3c12f53e175b4d) feat(mbui): unify remaining chat request cards to  | 0 | 0 | 0 | 31.94 |  | 36.03 | 72.77 | 124.98 | 122.17 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [0a73b4d1e](https://github.com/AFK-surf/monoid/commit/0a73b4d1eace1fdb2ad154550a8ab77e5055b359) feat(updater): add Pion auto-updater core, native  | 3.08 | 4.22 | 17.99 | 31.82 |  | 35.8 | 72.64 | 124.08 | 115.18 |
 | [8b7f77194](https://github.com/AFK-surf/monoid/commit/8b7f77194a6cce88b00efc2bf04ee23d237ee473) fix(mbui): remove fixed 120pt cap on profile stati | 3.08 | 4.22 | 17.99 | 31.81 |  | 35.8 | 72.64 | 124.27 | 114.87 |
 | [5dbd2dbf6](https://github.com/AFK-surf/monoid/commit/5dbd2dbf6051ef07da37b03a06c3295790f70b00) feat(pion/client-core): workspace settings, agy fi | 3.08 | 4.22 | 17.99 | 31.81 |  | 35.8 | 72.64 | 124.27 | 114.87 |
-| [a4a3dbc92](https://github.com/AFK-surf/monoid/commit/a4a3dbc92171747d5429b8ba649fce78ea7180e4) feat(sync): read transcripts only while shown and  | 3.08 | 4.22 | 17.99 | 31.81 |  | 35.8 | 72.64 | 124.27 | 114.87 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [bfe651187](https://github.com/AFK-surf/monoid/commit/bfe6511870444dfd9d4348754ca9f42897495ceb) fix(ci): stop mbui native fps jobs from pruning ui | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.1 |
 | [0fced3b90](https://github.com/AFK-surf/monoid/commit/0fced3b9014e89653cc21613472054804808a9db) perf(ui): eliminate GIF list full-window redraws,  | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.23 |
 | [54f7d9c6f](https://github.com/AFK-surf/monoid/commit/54f7d9c6fe4aefc2b70fc26ccd8b2ac84e086bd3) fix(ui,mbui): rasterize SVG images to PNG before c | 0.62 | 0.82 | 3.15 | 4.15 | 7.71 | 2.33 | 6.51 | 59.48 |
 | [c2e029fa8](https://github.com/AFK-surf/monoid/commit/c2e029fa89d3f467ccdf286d3c3c12f53e175b4d) feat(mbui): unify remaining chat request cards to  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.95 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [0a73b4d1e](https://github.com/AFK-surf/monoid/commit/0a73b4d1eace1fdb2ad154550a8ab77e5055b359) feat(updater): add Pion auto-updater core, native  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 58.87 |
 | [8b7f77194](https://github.com/AFK-surf/monoid/commit/8b7f77194a6cce88b00efc2bf04ee23d237ee473) fix(mbui): remove fixed 120pt cap on profile stati | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 58.85 |
 | [5dbd2dbf6](https://github.com/AFK-surf/monoid/commit/5dbd2dbf6051ef07da37b03a06c3295790f70b00) feat(pion/client-core): workspace settings, agy fi | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.21 |
-| [a4a3dbc92](https://github.com/AFK-surf/monoid/commit/a4a3dbc92171747d5429b8ba649fce78ea7180e4) feat(sync): read transcripts only while shown and  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.08 |
