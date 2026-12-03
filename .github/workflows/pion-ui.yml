@@ -1969,7 +1969,7 @@ jobs:
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-          LEFT() { echo $(( JOB_START_EPOCH + 168 - $(date +%s) )); }
+          LEFT() { l=$(( JOB_START_EPOCH + 168 - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
           RC=0
           timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows-arm64" || RC=$?
           [ "$RC" -eq 0 ] || { echo "::error::Windows ARM64 host gate failed ($RC)"; exit 1; }
@@ -2154,7 +2154,7 @@ jobs:
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-          LEFT() { echo $(( JOB_START_EPOCH + 168 - $(date +%s) )); }
+          LEFT() { l=$(( JOB_START_EPOCH + 168 - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
           RC=0
           (
             set -euo pipefail
