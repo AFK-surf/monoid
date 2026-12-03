@@ -661,7 +661,7 @@ test("Windows RollbackRestart restores the previous app directory, Scheduled Tas
             `function Unregister-ScheduledTask { param($TaskName, [switch]$Confirm, $ErrorAction) Add-Content -LiteralPath '${q(logFile)}' -Value ('unregister:{0}' -f $TaskName) }`,
             `function Register-ScheduledTask { param($TaskName, $Xml, [switch]$Force) Add-Content -LiteralPath '${q(logFile)}' -Value ('register:{0}:{1}' -f $TaskName, $Xml) }`,
             `function Start-ScheduledTask { param($TaskName) Add-Content -LiteralPath '${q(logFile)}' -Value ('start:{0}' -f $TaskName) }`,
-            `function Start-Process { param($FilePath, $ArgumentList, $WindowStyle) Add-Content -LiteralPath '${q(logFile)}' -Value ('spawn:{0}' -f $FilePath) }`,
+            `function Start-Process { param($FilePath, $ArgumentList, $WindowStyle, [switch]$PassThru) Add-Content -LiteralPath '${q(logFile)}' -Value ('spawn:{0}' -f $FilePath) }`,
             "function Fail([string]$t) { [Console]::Error.WriteLine($t); exit 1 }",
             fn,
             "RollbackRestart 'task start failed'",

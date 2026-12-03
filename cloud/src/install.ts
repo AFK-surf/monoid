@@ -884,10 +884,11 @@ service_written=""
 stopped_prev=""
 stop_pid() {
   sp="$1"
+  sp_wait="\${2:-15}"
   [ -n "$sp" ] && kill -0 "$sp" 2>/dev/null || return 0
   is_our_station_pid "$sp" || return 0
   kill "$sp" 2>/dev/null || true
-  for _ in $(seq 1 15); do kill -0 "$sp" 2>/dev/null || return 0; sleep 1; done
+  for _ in $(seq 1 "$sp_wait"); do kill -0 "$sp" 2>/dev/null || return 0; sleep 1; done
   is_our_station_pid "$sp" || return 0
   kill -9 "$sp" 2>/dev/null || true
   for _ in 1 2 3; do kill -0 "$sp" 2>/dev/null || return 0; sleep 1; done
@@ -932,7 +933,10 @@ rollback_restart() {
         if [ -n "$had_prev_nohup" ]; then
           if [ -x "$app/bin/stillfail" ]; then
             nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
-            echo $! > "$data/stillfail.pid"
+            rb_pid=$!
+            echo "$rb_pid" > "$data/stillfail.pid"
+            sleep 0.2 2>/dev/null || sleep 1
+            kill -0 "$rb_pid" 2>/dev/null || rb_start_ok=""
           else
             rb_start_ok=""
           fi
@@ -952,7 +956,10 @@ rollback_restart() {
         if [ -n "$had_prev_nohup" ]; then
           if [ -x "$app/bin/stillfail" ]; then
             nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
-            echo $! > "$data/stillfail.pid"
+            rb_pid=$!
+            echo "$rb_pid" > "$data/stillfail.pid"
+            sleep 0.2 2>/dev/null || sleep 1
+            kill -0 "$rb_pid" 2>/dev/null || rb_start_ok=""
           else
             rb_start_ok=""
           fi
@@ -961,7 +968,10 @@ rollback_restart() {
     elif [ -z "\${STILLFAIL_CONTAINER:-}" ]; then
       if [ -x "$app/bin/stillfail" ]; then
         nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
-        echo $! > "$data/stillfail.pid"
+        rb_pid=$!
+        echo "$rb_pid" > "$data/stillfail.pid"
+        sleep 0.2 2>/dev/null || sleep 1
+        kill -0 "$rb_pid" 2>/dev/null || rb_start_ok=""
       else
         rb_start_ok=""
       fi
@@ -1003,7 +1013,9 @@ if use_launchd; then
     stop_pid "$(cat "$cur/stillfail.pid" 2>/dev/null || true)"
     rm -f "$cur/stillfail.pid"
   fi
-  [ -n "$pid" ] && stop_pid "$pid"
+  if [ -n "$pid" ]; then
+    if [ -n "\${STILLFAIL_CONTAINER:-}" ]; then stop_pid "$pid" 30; else stop_pid "$pid"; fi
+  fi
 else
   if user_systemd; then
     systemctl --user stop "$unit" 2>/dev/null || true
@@ -1012,7 +1024,9 @@ else
     stop_pid "$(cat "$cur/stillfail.pid" 2>/dev/null || true)"
     rm -f "$cur/stillfail.pid"
   fi
-  [ -n "$pid" ] && stop_pid "$pid"
+  if [ -n "$pid" ]; then
+    if [ -n "\${STILLFAIL_CONTAINER:-}" ]; then stop_pid "$pid" 30; else stop_pid "$pid"; fi
+  fi
 fi
 # Another product's service for this same data, and its command linked to this release: taken away for good.
 for dp_pair in $dup_products; do

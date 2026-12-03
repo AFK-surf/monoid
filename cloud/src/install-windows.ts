@@ -209,6 +209,31 @@ if ($env:STILLFAIL_RELEASE_SHA256 -and -not $env:STILLFAIL_INSTALLER_HANDED -and
 }
 Set-Content -Path (Join-Path $new 'CHANNEL') -Value $channel
 
+# Cross-installer mutual exclusion on this data directory: acquired BEFORE writing shared node cache (\`nodeDir.part\`)
+# or reading station/task snapshots so queued installers never collide or act on stale state, using \`run\\install.lock\\pid\`
+# (a directory matching Unix and \`stillfail-rescue\`, with an exclusive write handle on \`pid\` sharing read access).
+New-Item -ItemType Directory -Force $data | Out-Null
+New-Item -ItemType Directory -Force $run | Out-Null
+$installLock = $null
+$lockDir = Join-Path $run 'install.lock'
+$lockPidPath = Join-Path $lockDir 'pid'
+$lockDeadline = (Get-Date).AddSeconds(900)
+while (-not $installLock) {
+  try {
+    if (Test-Path -LiteralPath $lockDir -PathType Leaf) { Remove-Item -LiteralPath $lockDir -Force -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory -Force $lockDir | Out-Null
+    $installLock = [IO.File]::Open($lockPidPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Read)
+    $pidBytes = [Text.Encoding]::ASCII.GetBytes($PID.ToString() + [char]10)
+    $installLock.SetLength(0)
+    $installLock.Write($pidBytes, 0, $pidBytes.Length)
+    $installLock.Flush()
+  } catch [IO.IOException] {
+    if ($installLock) { try { $installLock.Dispose() } catch {}; $installLock = $null }
+    if ((Get-Date) -ge $lockDeadline) { Fail 'another stillfail installer is still running for this data directory after 900 s' }
+    Start-Sleep 1
+  }
+}
+
 # The Node a release from before runs on (its NODE_VERSION): kept in node\\v<version> beside the data, once per version,
 # and copied to <app>\\node. A release with none (the MoonBit station: scripts/station-bundle.sh) needs no Node, as
 # install.sh does.
@@ -250,31 +275,6 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
   }
   New-Item -ItemType Directory -Force (Join-Path $new 'node') | Out-Null
   Copy-Item (Join-Path $nodeDir 'node.exe') (Join-Path $new 'node\\node.exe')
-}
-
-# Cross-installer mutual exclusion on this data directory: acquired BEFORE reading station/task snapshots
-# so queued installers never act on stale state, using \`run\\install.lock\\pid\` (a directory matching Unix and
-# \`stillfail-rescue\`, with an exclusive write handle on \`pid\` sharing read access so rescue reads the live PID).
-New-Item -ItemType Directory -Force $data | Out-Null
-New-Item -ItemType Directory -Force $run | Out-Null
-$installLock = $null
-$lockDir = Join-Path $run 'install.lock'
-$lockPidPath = Join-Path $lockDir 'pid'
-$lockDeadline = (Get-Date).AddSeconds(900)
-while (-not $installLock) {
-  try {
-    if (Test-Path -LiteralPath $lockDir -PathType Leaf) { Remove-Item -LiteralPath $lockDir -Force -ErrorAction SilentlyContinue }
-    New-Item -ItemType Directory -Force $lockDir | Out-Null
-    $installLock = [IO.File]::Open($lockPidPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Read)
-    $pidBytes = [Text.Encoding]::ASCII.GetBytes($PID.ToString() + [char]10)
-    $installLock.SetLength(0)
-    $installLock.Write($pidBytes, 0, $pidBytes.Length)
-    $installLock.Flush()
-  } catch [IO.IOException] {
-    if ($installLock) { try { $installLock.Dispose() } catch {}; $installLock = $null }
-    if ((Get-Date) -ge $lockDeadline) { Fail 'another stillfail installer is still running for this data directory after 900 s' }
-    Start-Sleep 1
-  }
 }
 
 # Refresh persisted task/bin/admin settings under the lock so a queued installer never overwrites a preceding
@@ -508,8 +508,10 @@ if (-not $Token -and $station -and $sameTask -and $said.handoff -eq 1) {
   }
 }
 
-# By <app> in their command lines: the release's, and one moved aside (app.old-…) on a handover or rollback.
-$ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe', 'stillfail-station-pion.exe' } }
+# Only programs executing from inside <app>\\ (trailing separator prevents matching sibling prefixes like <app>-other
+# or unrelated node processes referencing <app> in an argument).
+$appPrefix = $app.TrimEnd('\\', '/') + '\\'
+$ours = { Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe', 'stillfail-station-pion.exe' -and (($_.ExecutablePath -and $_.ExecutablePath.StartsWith($appPrefix, [StringComparison]::OrdinalIgnoreCase)) -or ($_.CommandLine -and $_.CommandLine.Contains($appPrefix))) } }
 $prevStarted = if ($said) { $said.startedAt } else { $null }
 $hadPrevTask = $haveTask
 $registeredNewTask = $false
@@ -561,8 +563,13 @@ function RollbackRestart([string]$why) {
       if (-not (Test-Path -LiteralPath $prevLaunch)) { $prevLaunch = Join-Path $app 'mesh\\target\\release\\stillfail-station.exe' }
       if (Test-Path -LiteralPath $prevLaunch) {
         try {
-          Start-Process -FilePath $prevLaunch -ArgumentList $arguments -WindowStyle Hidden
-          $restarted = $true
+          $rbProc = Start-Process -FilePath $prevLaunch -ArgumentList $arguments -WindowStyle Hidden -PassThru
+          Start-Sleep -Milliseconds 300
+          if ($rbProc -and $rbProc.HasExited) {
+            $restartErr = 'restored launcher exited (' + $rbProc.ExitCode + ')'
+          } else {
+            $restarted = $true
+          }
         } catch {
           $restartErr = $_.Exception.Message
         }

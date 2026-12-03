@@ -798,7 +798,7 @@ test("a Node release updated to the MoonBit station keeps its Node while that ha
     assert.equal(realpathSync(join(app, "node")), realpathSync(join(data, "node", "v24.21.0")), "and still linked");
     assert.equal(readFileSync(join(app, "NODE_VERSION"), "utf8"), "24.21.0\n");
     assert.doesNotMatch(failed.said, /releases\/node\//, "no Node asked for");
-    process.kill(pids.pop()!, "SIGKILL");
+    try { process.kill(pids.pop()!, "SIGKILL"); } catch {}
 
     // the same release taken over: no Node left once the station runs on none
     pids.push(running(m, data, true));
@@ -822,7 +822,7 @@ test("a Node release updated to the MoonBit station keeps its Node while that ha
     assert.equal(execFileSync(join(app, "node", "bin", "node"), { encoding: "utf8" }), "v24.21.0\n");
     assert.deepEqual(readdirSync(join(data, "node")), ["v24.21.0"], "nothing half-made beside it");
   } finally {
-    for (const pid of pids) process.kill(pid, "SIGKILL");
+    for (const pid of pids) { try { process.kill(pid, "SIGKILL"); } catch {} }
     m.done();
   }
 });
@@ -1309,7 +1309,7 @@ test("a data directory of its own moved to monoid's cloud keeps its still.fail s
       assert.doesNotMatch(handed.said, /launchctl (bootout|bootstrap)|systemctl --user (stop|restart|disable)/, `${os}: not restarted`);
       assert.ok(!existsSync(svc.monoid), os);
     } finally {
-      if (pid) process.kill(pid, "SIGKILL");
+      if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} }
       m.done();
     }
   }
@@ -1345,7 +1345,7 @@ test("a data directory run by both products' services is given back its still.fa
         assert.doesNotMatch(update.said, /(restart|enable) monoid-station/);
       }
     } finally {
-      if (pid) process.kill(pid, "SIGKILL");
+      if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} }
       m.done();
     }
   }
@@ -1877,7 +1877,7 @@ test("non-handoff Linux nohup restart rolls back on both non-zero crash and prem
       mkdirSync(join(data, "mesh"), { recursive: true });
       writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
       writeFileSync(join(data, "app", "VERSION"), "old-nohup\n");
-      writeFileSync(join(data, "app", "bin", "stillfail"), '#!/bin/sh\necho "old-bin $*" >> "$HOME/said"\n', { mode: 0o755 });
+      writeFileSync(join(data, "app", "bin", "stillfail"), '#!/bin/sh\necho "old-bin $*" >> "$HOME/said"\n/bin/sleep 5\n', { mode: 0o755 });
       mkdirSync(join(data, "node", "v22.0.0"), { recursive: true });
       writeFileSync(join(data, "node", "v22.0.0", "marker"), "keep-me");
       writeFileSync(join(m.root, "stub", "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -1892,6 +1892,9 @@ test("non-handoff Linux nohup restart rolls back on both non-zero crash and prem
       assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old-nohup\n", `exit=${exitCode}: previous app restored`);
       assert.equal(existsSync(join(data, "node", "v22.0.0", "marker")), true, `exit=${exitCode}: old Node preserved`);
     } finally {
+      if (existsSync(join(data, "stillfail.pid"))) {
+        try { process.kill(Number(readFileSync(join(data, "stillfail.pid"), "utf8").trim()), "SIGKILL"); } catch {}
+      }
       m.done();
     }
   }
@@ -1906,7 +1909,7 @@ test("migrating from nohup to systemd removes the new unit and restarts restored
     mkdirSync(join(data, "app", "bin"), { recursive: true });
     writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
     writeFileSync(join(data, "app", "VERSION"), "old-nohup-mig\n");
-    writeFileSync(join(data, "app", "bin", "stillfail"), `#!/bin/sh\necho "old-nohup-restarted" >> "${m.root}/restarted"\n`, { mode: 0o755 });
+    writeFileSync(join(data, "app", "bin", "stillfail"), `#!/bin/sh\necho "old-nohup-restarted" >> "${m.root}/restarted"\n/bin/sleep 5\n`, { mode: 0o755 });
     writeFileSync(join(data, "stillfail.pid"), "999999\n");
     writeFileSync(join(m.root, "stub", "systemctl"), `#!/bin/sh\necho "systemctl $*" >> "$HOME/said"\n[ "$2" = restart ] && exit 1\nexit 0\n`, { mode: 0o755 });
     writeFileSync(join(m.root, "stub", "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -1918,6 +1921,9 @@ test("migrating from nohup to systemd removes the new unit and restarts restored
     assert.equal(existsSync(unit), false, "newly created systemd unit removed on rollback");
     assert.ok(existsSync(join(data, "stillfail.pid")), "restored old station relaunched via nohup");
   } finally {
+    if (existsSync(join(data, "stillfail.pid"))) {
+      try { process.kill(Number(readFileSync(join(data, "stillfail.pid"), "utf8").trim()), "SIGKILL"); } catch {}
+    }
     m.done();
   }
 });
