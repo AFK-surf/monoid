@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cebcc1adc](https://github.com/AFK-surf/monoid/commit/cebcc1adc270b8d187681a67b955a43da63c611a) test(station): report grandchild PID over loopback | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.75 | 122.19 | 122.8 |
 | [81157af77](https://github.com/AFK-surf/monoid/commit/81157af77c513219131f098101706768fa0ff8dd) feat(pion/station-host): stream a hand-over's file | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.75 | 122.19 | 122.8 |
 | [3607f51c1](https://github.com/AFK-surf/monoid/commit/3607f51c1c8adcc8d028492d93857282c6d87cb7) feat(telemetry): capture lock-free main-thread sta | 0 | 0 | 0 | 31.93 |  | 36.03 | 72.75 | 122.19 | 118.63 |
 | [357cec9a9](https://github.com/AFK-surf/monoid/commit/357cec9a9c31f1bcc0066395549a82a261a7b1c1) chore(pion-ui): pin invar@a27921f6e3 + pion@a49383 | 0 | 0 | 0 | 31.93 |  | 36.03 | 72.75 | 122.19 | 118.63 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [5dd430211](https://github.com/AFK-surf/monoid/commit/5dd4302113686994b707f58ee313e5273f3a2ca9) fix(ui): align inline bare-text row tags on shared | 3.09 | 4.23 | 17.99 | 31.88 |  | 35.81 | 72.65 | 124.44 | 118.78 |
 | [37d8b7936](https://github.com/AFK-surf/monoid/commit/37d8b7936e7d8dcdafd9e562054ab66b257882a2) refactor(i18n): unify effort level labels to Engli | 3.09 | 4.22 | 17.99 | 31.87 |  | 35.8 | 72.64 | 124.4 | 118.65 |
 | [611557781](https://github.com/AFK-surf/monoid/commit/611557781987d30d7eba5d97df63eb4ac9a5e3fb) feat(app): show sub-chats as the chat list's rows  | 3.08 | 4.23 | 17.99 | 31.87 |  | 35.8 | 72.64 | 124.49 | 122.86 |
-| [8a37d1e26](https://github.com/AFK-surf/monoid/commit/8a37d1e2638701a6a6b36d692828dec8f75b918b) chore(pion-ui): Wave 8C — pin invar@9af3cd2e52 + p | 3.08 | 4.23 | 17.99 | 31.87 |  | 35.8 | 72.64 | 124.49 | 122.86 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cebcc1adc](https://github.com/AFK-surf/monoid/commit/cebcc1adc270b8d187681a67b955a43da63c611a) test(station): report grandchild PID over loopback | 0.62 | 0.82 | 3.15 | 4.15 | 7.71 | 2.33 | 6.51 | 59.08 |
 | [81157af77](https://github.com/AFK-surf/monoid/commit/81157af77c513219131f098101706768fa0ff8dd) feat(pion/station-host): stream a hand-over's file | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 58.92 |
 | [3607f51c1](https://github.com/AFK-surf/monoid/commit/3607f51c1c8adcc8d028492d93857282c6d87cb7) feat(telemetry): capture lock-free main-thread sta | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.08 |
 | [357cec9a9](https://github.com/AFK-surf/monoid/commit/357cec9a9c31f1bcc0066395549a82a261a7b1c1) chore(pion-ui): pin invar@a27921f6e3 + pion@a49383 | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.05 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [5dd430211](https://github.com/AFK-surf/monoid/commit/5dd4302113686994b707f58ee313e5273f3a2ca9) fix(ui): align inline bare-text row tags on shared | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.13 |
 | [37d8b7936](https://github.com/AFK-surf/monoid/commit/37d8b7936e7d8dcdafd9e562054ab66b257882a2) refactor(i18n): unify effort level labels to Engli | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.03 |
 | [611557781](https://github.com/AFK-surf/monoid/commit/611557781987d30d7eba5d97df63eb4ac9a5e3fb) feat(app): show sub-chats as the chat list's rows  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.16 |
-| [8a37d1e26](https://github.com/AFK-surf/monoid/commit/8a37d1e2638701a6a6b36d692828dec8f75b918b) chore(pion-ui): Wave 8C — pin invar@9af3cd2e52 + p | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.02 |
