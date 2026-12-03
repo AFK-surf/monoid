@@ -2054,6 +2054,26 @@ pub fn usage_node(
     None => ()
   }
   let tail_open : @signals.Signal[Bool] = @signals.signal(false)
+  let page_alive = Ref(true)
+  v.owns(fn() { page_alive.val = false }) |> ignore
+  let workload_mounted : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
+  // On non-phone windows (>= 600pt), keep `usageWorkload` warm while the workload block is still
+  // virtualized off-screen so shrinking the breakdown card (e.g. switching to `模型` on medium
+  // screens) reveals workload rows immediately instead of triggering a late fetch. Once mounted,
+  // stop reading here so `usage_workload_node` alone owns the subscription.
+  v.reacts(
+    fn() {
+      if page_alive.val &&
+        v.window_w() >= 600.0 &&
+        !workload_mounted.get() &&
+        (@sfbase.usage_workload_enabled.val)() &&
+        chart() is Some(_) &&
+        !usage_pick.summary.get() {
+        ignore(workload())
+      }
+    },
+    fn(_) {  },
+  )
   let blocks = fn() {
     let out = ["body"]
     if chart() is Some(_) {
@@ -2079,6 +2099,8 @@ pub fn usage_node(
     ),
     fn(b, key) {
       if key == "workload" {
+        workload_mounted.set(true)
+        b.owns(fn() { if page_alive.val { workload_mounted.set(false) } }) |> ignore
         usage_workload_node(
           b,
           workload,
