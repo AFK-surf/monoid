@@ -63,6 +63,8 @@ pub struct TranscriptState {
   // the stations whose sessions were listed this run (`data.listed(station, "sessions")`)
   sessions_listed : Map[String, Bool]
   sessions_reading : Map[String, Bool]
+  // what waits on the read of each station's sessions out now, told as it lands (cc_history.pion's lists)
+  sessions_waiters : Map[String, Array[(Bool) -> Unit]]
   // the sessions whose live, history, session or card changed since last asked
   touched : Map[String, (String, String)]
   mut stations_touched : Bool
@@ -89,6 +91,7 @@ pub fn TranscriptState::new() -> TranscriptState {
     detail_refused: Map::new(),
     sessions_listed: Map::new(),
     sessions_reading: Map::new(),
+    sessions_waiters: Map::new(),
     touched: Map::new(),
     stations_touched: false,
     epoch: 0L,
@@ -126,6 +129,7 @@ pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
   self.detail_refused.clear()
   self.sessions_listed.clear()
   self.sessions_reading.clear()
+  self.sessions_waiters.clear()
   self.touched.clear()
   self.stations_touched = false
   self.room.clear()
@@ -154,6 +158,7 @@ pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[S
   for st in stations {
     self.sessions_listed.remove(st)
     self.sessions_reading.remove(st)
+    self.sessions_waiters.remove(st)
     self.station_epochs.set(st, self.station_epoch(st) + 1L)
   }
 }
@@ -1102,12 +1107,33 @@ pub fn ClientCore::session_detail_read(self : ClientCore, st : String, key : Str
 
 /// A station's sessions listed (`GET /sessions`): each summary in its place among the listed, those it lists no more
 /// out of the list (`setSessions`).
-pub fn ClientCore::sessions_read(self : ClientCore, st : String) -> Unit {
+pub fn ClientCore::sessions_read(self : ClientCore, st : String, done : Option[(Bool) -> Unit] = None) -> Unit {
+  match done {
+    Some(f) => {
+      let ws = self.transcripts.sessions_waiters.get(st).unwrap_or([])
+      ws.push(f)
+      self.transcripts.sessions_waiters.set(st, ws)
+    }
+    None => ()
+  }
   if self.transcripts.sessions_reading.get(st) == Some(true) {
     return
   }
+  // (each waiting on this read told how it went, once)
+  let said = fn(ok : Bool) -> Unit {
+    match self.transcripts.sessions_waiters.get(st) {
+      Some(ws) => {
+        self.transcripts.sessions_waiters.remove(st)
+        for f in ws {
+          f(ok)
+        }
+      }
+      None => ()
+    }
+  }
   let fence = self.tr_fence(st)
   let sent = self.station_get_k(st, "/sessions", "sessions", fn(got : StationGot) -> Unit {
+    // (a read asked before the station's turn ended tells nobody: who waits now waits on a read of its own)
     if !self.tr_stands(st, fence) {
       return
     }
@@ -1122,15 +1148,21 @@ pub fn ClientCore::sessions_read(self : ClientCore, st : String) -> Unit {
         store::sessions_put(self.db, st, list)
         self.transcripts.sessions_listed.set(st, true)
         self.transcripts.stations_touched = true
+        said(true)
+      } else {
+        said(false)
       }
-      StationGot::NotAnswered(_) => ()
+      StationGot::NotAnswered(_) => said(false)
     }
   }, on_drop=fn() -> Unit {
     if self.tr_stands(st, fence) {
       self.transcripts.sessions_reading.remove(st)
+      said(false)
     }
   })
   if sent {
     self.transcripts.sessions_reading.set(st, true)
+  } else {
+    said(false)
   }
 }
