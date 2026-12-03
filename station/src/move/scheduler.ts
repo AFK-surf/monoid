@@ -23,7 +23,10 @@ export type Held = { byModule: ReadonlyMap<string, readonly Planned[]>; at: Read
 /// Which items: one (`module` and `item`), a module's (`module`), or all (`all`); `withNeeds`: what they need first;
 /// `follow`: the items of these modules that need only what moved go with it (a chat's jobs).
 /// `arriveStopped`: an item whose need is not there goes all the same, arriving there stopped, waiting for it.
-export type Selection = { module?: string; item?: string; all?: boolean; withNeeds?: boolean; follow?: string[]; arriveStopped?: boolean };
+/// `history`: whether a chat goes with what its runtimes ran by (`with`) or alone (`without`), as the person chose;
+/// `askHistory`: one of more than a gigabyte of it is refused until they chose (move/chats.ts `HISTORY_ASK_BYTES`,
+/// station_move's). Neither said (the app's press): it goes with it, as ever.
+export type Selection = { module?: string; item?: string; all?: boolean; withNeeds?: boolean; follow?: string[]; arriveStopped?: boolean; history?: "with" | "without"; askHistory?: boolean };
 /// What came of a move or a move back: moved in order; refused (not tried: why); stopped as their need went; the
 /// failure it stopped at.
 /// `failures`: each item whose move failed, with its words: the turn goes on past it, only what needs it not started
@@ -687,7 +690,8 @@ export class Scheduler {
       }
       if (stops.length > 0 || unsaved) (await this.#saveStopped(), (unsaved = false));
       try {
-        await m.move(p, to, (progress) => this.#d.progress?.(p, progress), waits === undefined ? undefined : { stoppedFor: { module: waits.module, id: waits.id, label: find(waits)?.label } });
+        const history = { ...(sel.history !== undefined ? { history: sel.history } : {}), ...(sel.askHistory === true ? { askHistory: true } : {}) };
+        await m.move(p, to, (progress) => this.#d.progress?.(p, progress), waits === undefined ? history : { stoppedFor: { module: waits.module, id: waits.id, label: find(waits)?.label }, ...history });
       } catch (e) {
         fail(p, sayOf(e, named(p)));
         await this.#letGo(stops.flatMap((x) => this.#stopped.get(x) ?? []).filter((s) => sameItem(s.waitsFor, p)), true);
@@ -817,7 +821,8 @@ export class Scheduler {
       // (what it needs that is still there and cannot be had here: it comes back stopped, waiting for it)
       const waits = p.needs.map(find).find((n): n is Planned => n !== undefined && stillThere.has(named(n)) && this.#modules.get(n.module)!.usableHere?.(n) !== true);
       try {
-        await this.#modules.get(p.module)!.back(p, from, waits === undefined ? undefined : { stoppedFor: { module: waits.module, id: waits.id, label: waits.label } });
+        const history = { ...(sel.history !== undefined ? { history: sel.history } : {}), ...(sel.askHistory === true ? { askHistory: true } : {}) };
+        await this.#modules.get(p.module)!.back(p, from, waits === undefined ? history : { stoppedFor: { module: waits.module, id: waits.id, label: waits.label }, ...history });
       } catch (e) {
         const error = sayOf(e, named(p));
         out.failures = [...(out.failures ?? []), { item: { module: p.module, id: p.id }, error }];

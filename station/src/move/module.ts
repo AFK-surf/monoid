@@ -76,7 +76,8 @@ export type Progress = { done: number; total: number; unit: string };
 /// station its host).
 export type ItemState = { state: State; error?: string; progress?: Progress; waitsFor?: Waits; at?: string; waits?: "turn" | "station"; from?: string; lentTo?: string };
 /// How an item arrives: stopped, waiting for `stoppedFor` (the station it arrives at keeps it stopped).
-export type Arrive = { stoppedFor?: Waits };
+/// `history`, `askHistory`: as the move's `Selection` says them (scheduler.ts), for the chats module alone.
+export type Arrive = { stoppedFor?: Waits; history?: "with" | "without"; askHistory?: boolean };
 
 /// What one plan reads once for all the modules that need it (move/station.ts makes it for each plan): the
 /// workspace's chats here a page at a time, each page read once whichever module asks first, and the canonical clones

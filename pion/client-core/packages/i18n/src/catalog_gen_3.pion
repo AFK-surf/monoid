@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "web-pages.security.viewer" => Some(LangEntries::{ zh: CatalogEntry::Plain("只读"), zh_tw: CatalogEntry::Plain("唯讀"), en: CatalogEntry::Plain("Viewer"), ja: CatalogEntry::Plain("閲覧のみ"), ko: CatalogEntry::Plain("읽기 전용") })
     "web-pages.security.web" => Some(LangEntries::{ zh: CatalogEntry::Plain("网页版"), zh_tw: CatalogEntry::Plain("網頁版"), en: CatalogEntry::Plain("web"), ja: CatalogEntry::Plain("Web"), ko: CatalogEntry::Plain("웹") })
     "web-pages.security.webDevice" => Some(LangEntries::{ zh: CatalogEntry::Plain("网页版"), zh_tw: CatalogEntry::Plain("網頁版"), en: CatalogEntry::Plain("Web"), ja: CatalogEntry::Plain("Web"), ko: CatalogEntry::Plain("웹") })
     "web-pages.settings.nav.connects" => Some(LangEntries::{ zh: CatalogEntry::Plain("连接"), zh_tw: CatalogEntry::Plain("連線"), en: CatalogEntry::Plain("Connects"), ja: CatalogEntry::Plain("接続"), ko: CatalogEntry::Plain("연결") })

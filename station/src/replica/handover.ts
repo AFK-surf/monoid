@@ -150,6 +150,9 @@ export type Out = {
   batched?: boolean;
   /// The station it goes to supports project classification columns and `proposal_outcomes` (`handover.begin`'s `projects`).
   projects?: boolean;
+  /// It goes without what its runtimes ran by (move/chats.ts `history`): its transcripts and an Antigravity CLI's own
+  /// store stay here, and it goes on afresh there (`resumeLost`).
+  noHistory?: boolean;
   /// The station it goes to carries `deferred_files` (`handover.begin`'s `deferredFiles`).
   deferredFiles?: boolean;
   /// Other names of this station's data directory its sessions' rooms go by (`linkedRooms`: the data directory reached
@@ -427,8 +430,8 @@ export class Handover {
   constructor(d: HandoverDeps) {
     this.#d = d;
     this.#work = d.work ?? {
-      gather: (dataDir, db, ws, home, scratch, signal, agent = null, keys = null) =>
-        gatherSoon(dataDir, db, ws, home, scratch, signal, agent, keys),
+      gather: (dataDir, db, ws, home, scratch, signal, agent = null, keys = null, noHistory = false) =>
+        gatherSoon(dataDir, db, ws, home, scratch, signal, agent, keys, noHistory),
       place: (dataDir, index, from, made = null, aside = null, placed = null, projects = false, auth = undefined) =>
         placeSoon(dataDir, index, from, made, aside, placed, projects, auth),
     };
@@ -951,7 +954,7 @@ export class Handover {
   /// `wait`: a busy chat's turn is waited for (TURN_WAIT_MS at most), else refused. `progress`: how far its files went.
   /// `stoppedFor`: what it needs is not usable there yet (the scheduler says so): it arrives there stopped, waiting for
   /// that, its accounts there or not.
-  async handOver(key: string, to: string, opts: { wait?: boolean; ignoreFiles?: boolean; progress?: (p: { done: number; total: number; unit: string }) => void; stoppedFor?: Need } = {}): Promise<Out> {
+  async handOver(key: string, to: string, opts: { wait?: boolean; ignoreFiles?: boolean; progress?: (p: { done: number; total: number; unit: string }) => void; stoppedFor?: Need; noHistory?: boolean } = {}): Promise<Out> {
     // (begun only once the process before is gone: never two processes of this station on one chat's hand-over)
     await this.loadedWithin();
     const linked = await this.linkedRooms(this.together(key));
@@ -965,6 +968,7 @@ export class Handover {
       id: handoverId(keys, to, this.#d.fibers.now()), keys, to, toName: name, ws, at: this.#d.fibers.now(), step: "files", error: null, jobs: [], dropOwed: false,
       sent: {}, counts: null, there: {}, routes: [], routed: 0, shown: false, done: 0, total: 0, held: false, v: 2,
       ...(linked.size > 0 ? { aliases: [...new Set(linked.values())] } : {}),
+      ...(opts.noHistory === true ? { noHistory: true } : {}),
     };
     this.#keepOut(o);
     // (said as moving from here on, its page's composer shut, till it went or stayed: `moving`)
@@ -1111,7 +1115,7 @@ export class Handover {
     o.stage = "gather";
     await this.#save(o);
     const db = join(d.data, "stillfail.db");
-    const g: Gathered = await this.#work.gather(d.data, db, o.ws, false, scratch(d.data, o.id), undefined, null, o.keys).catch((e) => Promise.reject(carryWords(e)));
+    const g: Gathered = await this.#work.gather(d.data, db, o.ws, false, scratch(d.data, o.id), undefined, null, o.keys, o.noHistory === true).catch((e) => Promise.reject(carryWords(e)));
     // (a file of its room this station cannot read: the chat does not go, rather than go without it)
     if ((g.unreadableCount ?? 0) > 0) throw new Said(whyCode("cannotRead", { path: { list: g.unreadable ?? [] }, count: g.unreadableCount ?? 0 }));
     const floor = floorOf(typeof begun?.total === "number" ? begun.total : null);

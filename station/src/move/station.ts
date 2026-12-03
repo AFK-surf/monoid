@@ -15,7 +15,7 @@ import type { Ask } from "../replica/peers.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionPage } from "../store/store.ts";
 import { type ShareMoves, accountItemId, accountsModule } from "./accounts.ts";
-import { PLAN_PAGE, chatsModule, giveBack } from "./chats.ts";
+import { HISTORY_ASK_BYTES, PLAN_PAGE, chatsModule, giveBack, historyAsked } from "./chats.ts";
 import { connectsModule } from "./connects.ts";
 import { JobsModule } from "./jobs.ts";
 import { AskAgain, Gone, type Module, type PlanReads, Said } from "./module.ts";
@@ -145,6 +145,9 @@ export class Moves {
   readonly #d: MovesDeps;
   /// Whether a busy chat's turn is waited for as it moves (station_move `wait`, for the request under way).
   wait = true;
+  /// What a chat's history may weigh before station_move asks the person (move/chats.ts `HISTORY_ASK_BYTES`; a test's
+  /// less).
+  historyAskBytes = HISTORY_ASK_BYTES;
   /// What each profile here was known by, kept as it moves away (`move/accounts-known.json`, with the accounts
   /// module's state): a chat stopped for one names it so after a start too.
   readonly #known: Map<string, AccountOf>;
@@ -348,7 +351,7 @@ export class Moves {
       this.#accounts,
       chatsModule({
         store: d.store, handover: this.handover, hub: d.hub, ask: this.#ask, told: this.told, here, reads: (ws) => this.reads(ws),
-        kindOf: (id) => d.connects?.kindOf(id) ?? null, wait: () => this.wait, sizes: this.sizes,
+        kindOf: (id) => d.connects?.kindOf(id) ?? null, wait: () => this.wait, sizes: this.sizes, historyAskBytes: () => this.historyAskBytes,
         name: (id) => d.roster(d.home() ?? "")?.find((r) => r.id === id)?.name || id.slice(0, 12),
         vaultsOf: (keys, ws) => new Map([...v.grantOwners(keys)].map(([k, owners]) => [k, owners.map((o) => `${vaultItemId(o)}@${ws}`)])),
         jobs: { keep: async (keys, why) => void (await this.jobs.keep(keys, why)), startKept: (keys) => this.jobs.startKept(keys) },
@@ -905,7 +908,10 @@ export class Moves {
               // (asked again after this station's process was replaced as it went: one that went already went)
               const o = this.handover.outOf(id);
               if (o !== null && o.to === peer && o.ended !== true && (o.step === "gone" || o.step === "done")) return { ok: true };
-              await this.handover.handOver(id, peer, { wait: true, stoppedFor });
+              const history = request.history === "with" || request.history === "without" ? request.history : undefined;
+              const asked = await historyAsked(this.sizes, this.handover.together(id), this.#d.store.getSession(id)?.title ?? id.replace(/^chat:/, ""), this.historyAskBytes, { history, askHistory: request.askHistory === true }, true);
+              if (asked !== null) throw new Refused(render(asked));
+              await this.handover.handOver(id, peer, { wait: true, stoppedFor, ...(history === "without" ? { noHistory: true } : {}) });
               return { ok: true };
             };
             // (a told step: the hand-over back is the whole chat's, told back as it goes and as it ends; an asker from

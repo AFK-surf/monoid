@@ -2699,6 +2699,11 @@ fn handle_station_move_tool(
     with_needs: with_needs,
     follow: if mod_raw == "chats" { ["jobs"] } else { [] },
     arrive_stopped: arrive_stopped,
+    history: match station_common::json_str_field(args, "history") {
+      Some(h) => if h == "with" || h == "without" { Some(h) } else { None }
+      None => None
+    },
+    ask_history: true,
   }
   if action == "move" {
     match sched.move_forward(caller_ws, to_id, sel) {

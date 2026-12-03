@@ -272,6 +272,8 @@ pub fn ReplicaOsRuntime::take_back_soon(
     with_needs: false,
     follow: [],
     arrive_stopped: false,
+    history: None,
+    ask_history: false,
   }
   match sched.move_back(ws, from_station, sel) {
     Err(e) => Err("take_back_soon failed: " + e)
