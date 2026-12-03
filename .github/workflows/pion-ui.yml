@@ -1570,13 +1570,13 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Record job start time
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-
-      - name: Disable Defender real-time scan (or exclude build, cache, VS and Windows Kits paths)
+      - name: Disable Defender real-time scan (or exclude build, cache, VS and Windows Kits paths) and record job start time
         shell: pwsh
         run: |
+          # Record JOB_START_EPOCH inside PowerShell before launching Git Bash: running a separate bash step before
+          # Defender is disabled stalled up to 83 s on cold Windows runners (#47179365170).
           $t = Get-Date
+          Add-Content -Path $env:GITHUB_ENV -Value "JOB_START_EPOCH=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", $env:LOCALAPPDATA)
           if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
           $kits = "${env:ProgramFiles(x86)}\Windows Kits"
@@ -1595,7 +1595,10 @@ jobs:
           }
           Add-MpPreference -ExclusionPath $paths
           $rt = "exclusions-only"
-          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop; $rt = "disabled" } catch {}
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
 
       - uses: actions/checkout@v5
@@ -1910,13 +1913,13 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Record job start time
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-
-      - name: Disable Defender real-time scan (or exclude build, cache, VS and Windows Kits paths)
+      - name: Disable Defender real-time scan (or exclude build, cache, VS and Windows Kits paths) and record job start time
         shell: pwsh
         run: |
+          # Record JOB_START_EPOCH inside PowerShell before launching Git Bash: running a separate bash step before
+          # Defender is disabled stalled up to 83 s on cold Windows runners (#47179365170).
           $t = Get-Date
+          Add-Content -Path $env:GITHUB_ENV -Value "JOB_START_EPOCH=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", $env:LOCALAPPDATA)
           if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
           $kits = "${env:ProgramFiles(x86)}\Windows Kits"
@@ -1935,7 +1938,10 @@ jobs:
           }
           Add-MpPreference -ExclusionPath $paths
           $rt = "exclusions-only"
-          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop; $rt = "disabled" } catch {}
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
 
       - uses: actions/checkout@v5
@@ -2185,13 +2191,13 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Record job start time
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-
-      - name: Disable Defender real-time scan (or exclude build, cache, VS and Windows Kits paths)
+      - name: Disable Defender real-time scan (or exclude build, cache, VS and Windows Kits paths) and record job start time
         shell: pwsh
         run: |
+          # Record JOB_START_EPOCH inside PowerShell before launching Git Bash: running a separate bash step before
+          # Defender is disabled stalled up to 83 s on cold Windows runners (#47179365170).
           $t = Get-Date
+          Add-Content -Path $env:GITHUB_ENV -Value "JOB_START_EPOCH=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", $env:LOCALAPPDATA)
           if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
           $kits = "${env:ProgramFiles(x86)}\Windows Kits"
@@ -2210,7 +2216,10 @@ jobs:
           }
           Add-MpPreference -ExclusionPath $paths
           $rt = "exclusions-only"
-          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop; $rt = "disabled" } catch {}
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
 
       - uses: actions/checkout@v5
