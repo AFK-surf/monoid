@@ -412,6 +412,20 @@ jobs:
       # (what a cut build left running stopped on main and a branch alike; a branch's store saved only of a build that
       # went through: a job that needs longer is made faster, never finished over several pushes, .github/AGENTS.md;
       # main's cut keeps what it compiled)
+      # (LINUX_UI=pion: what a cut build left running (pionc, qbe, clang), carrying the build's mark, stopped before its
+      # CAS is tarred below, as mbui's are before its store is, in the step after)
+      - name: What a cut build left running, stopped
+        if: always() && env.LINUX_UI == 'pion' && steps.start.outcome == 'success' && steps.build.outcome != 'success'
+        run: |
+          t=$(cat "$RUNNER_TEMP/build-tree" 2>/dev/null || true)
+          for i in 1 2 3 4 5; do
+            p=$( [ -z "$t" ] || grep -lsz "^MBUI_BUILD_TREE=$t\$" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3 || true)
+            [ -n "$p" ] || p=$(pgrep -x 'pionc|qbe|clang|clang\+\+|clang-[0-9]+' || true)
+            [ -n "$p" ] || break
+            echo "stopping $(echo $p | wc -w) left running: $(for x in $p; do cat /proc/$x/comm 2>/dev/null; done | sort | uniq -c | tr -s ' \n' ' ')"
+            kill -KILL $p 2>/dev/null || true
+            sleep 1
+          done
       # (LINUX_UI=pion's CAS, main's, where it changed; no units of its own, its core.hbc kept below as mbui's is)
       - if: always() && !cancelled() && env.LINUX_UI == 'pion' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/pion-ui

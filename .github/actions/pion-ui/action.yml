@@ -117,9 +117,12 @@ runs:
       run: |
         set -euo pipefail
         t0=$(date +%s)
+        # (the token for this step's git alone, as pipeline.yml's macOS host step gives it: never in ~/.gitconfig, which
+        # a self-hosted runner keeps after the job and every later git of the job would send)
         if [ -n "${PION_TOKEN:-}" ]; then
-          auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
-          git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+          export GIT_CONFIG_VALUE_0
         fi
         PREFIX="$HOME/.cache/${{ steps.pin.outputs.dir }}"
         exe=""
