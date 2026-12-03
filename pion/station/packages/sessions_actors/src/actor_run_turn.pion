@@ -925,11 +925,6 @@ pub fn ActorsGen::give_notices_k(
                         k(effect::Exit::Succeeded(()))
                         return
                       }
-                      if self.turn_slots_full(a) {
-                        self.enqueue_turn_wait(a)
-                        k(effect::Exit::Succeeded(()))
-                        return
-                      }
                       let reserved = !a.starting_turn
                       if reserved {
                         a.starting_turn = true
@@ -938,7 +933,9 @@ pub fn ActorsGen::give_notices_k(
                         if reserved {
                           a.starting_turn = false
                           if !self.gen.counters.sealed && !is_some(a.turn) {
-                            self.drain_turn_queue(!a.paused_cap)
+                            if !a.paused_cap {
+                              self.drain_cap_queue()
+                            }
                           }
                         }
                         k(ex)
@@ -1199,16 +1196,6 @@ fn ActorsGen::pump_after_guards_k(
 ) -> Unit {
   let mut reserved = false
   if !is_some(a.turn) && !a.starting_turn {
-    if self.turn_slots_full(a) {
-      self.enqueue_turn_wait(a)
-      if a.failed_handed != "" {
-        self.mirror(a)
-        self.notify_store_k(a, k)
-      } else {
-        k(effect::Exit::Succeeded(()))
-      }
-      return
-    }
     a.starting_turn = true
     reserved = true
   }
@@ -1216,7 +1203,9 @@ fn ActorsGen::pump_after_guards_k(
     if reserved {
       a.starting_turn = false
       if !self.gen.counters.sealed && !is_some(a.turn) {
-        self.drain_turn_queue(!a.paused_cap)
+        if !a.paused_cap {
+          self.drain_cap_queue()
+        }
       }
     }
     k(ex)
@@ -1285,11 +1274,6 @@ fn ActorsGen::pump_after_guards_k(
                                     }
                                     None => ()
                                   }
-                                }
-                                if self.turn_slots_full(a) {
-                                  self.enqueue_turn_wait(a)
-                                  finish(effect::Exit::Succeeded(()))
-                                  return
                                 }
                                 if !a.starting_turn {
                                   a.starting_turn = true
@@ -2220,7 +2204,9 @@ pub fn ActorsGen::start_turn_k(
     if own_slot {
       a.starting_turn = false
       if !self.gen.counters.sealed && !is_some(a.turn) {
-        self.drain_turn_queue(!paused_by_cap)
+        if !paused_by_cap {
+          self.drain_cap_queue()
+        }
       }
     }
     k(ex)
@@ -3402,7 +3388,9 @@ pub fn ActorsGen::wake_queued_k(
         if owned {
           a.starting_turn = false
           if !self.gen.counters.sealed && !is_some(a.turn) {
-            self.drain_turn_queue(!a.paused_cap)
+            if !a.paused_cap {
+              self.drain_cap_queue()
+            }
           }
         }
         tk(ex)
@@ -3685,12 +3673,6 @@ pub fn ActorsGen::fire_wait_k(
                 k(effect::Exit::Succeeded(()))
                 return
               }
-              if self.turn_slots_full(a) {
-                a.waiting_until = self.gen.counters.now
-                self.enqueue_turn_wait(a)
-                k(effect::Exit::Succeeded(()))
-                return
-              }
               let reserved = !a.starting_turn
               if reserved {
                 a.starting_turn = true
@@ -3699,7 +3681,9 @@ pub fn ActorsGen::fire_wait_k(
                 if reserved {
                   a.starting_turn = false
                   if !self.gen.counters.sealed && !is_some(a.turn) {
-                    self.drain_turn_queue(!a.paused_cap)
+                    if !a.paused_cap {
+                      self.drain_cap_queue()
+                    }
                   }
                 }
                 k(ex)
@@ -4074,12 +4058,6 @@ pub fn ActorsGen::fire_refill_k(
                   k(effect::Exit::Succeeded(()))
                   return
                 }
-                if self.turn_slots_full(a) {
-                  a.refill_at = self.gen.counters.now
-                  self.enqueue_turn_wait(a)
-                  k(effect::Exit::Succeeded(()))
-                  return
-                }
                 let reserved = !a.starting_turn
                 if reserved {
                   a.starting_turn = true
@@ -4088,7 +4066,9 @@ pub fn ActorsGen::fire_refill_k(
                   if reserved {
                     a.starting_turn = false
                     if !self.gen.counters.sealed && !is_some(a.turn) {
-                      self.drain_turn_queue(!a.paused_cap)
+                      if !a.paused_cap {
+                        self.drain_cap_queue()
+                      }
                     }
                   }
                   k(ex)
@@ -4185,27 +4165,6 @@ pub fn ActorsGen::fire_tools_retry_k(
                   effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
                   effect::Exit::Succeeded(true) => k(effect::Exit::Succeeded(()))
                   effect::Exit::Succeeded(false) => {
-                    if self.turn_slots_full(a) {
-                      self.words_k(a, "TOOLS_LOST", [], fn(ex_w : effect::Exit[String]) -> Unit {
-                        match ex_w {
-                          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                          effect::Exit::Succeeded(words) => {
-                            a.queued_retry = Some(QueuedRetry::{
-                              kind: "resume",
-                              text: words,
-                              by: turn_for_nobody(),
-                              codex_retried: false,
-                              passive: false,
-                              fresh: false,
-                            })
-                            self.enqueue_turn_wait(a)
-                            k(effect::Exit::Succeeded(()))
-                          }
-                        }
-                      })
-                      return
-                    }
                     let reserved = !a.starting_turn
                     if reserved {
                       a.starting_turn = true
@@ -4214,7 +4173,9 @@ pub fn ActorsGen::fire_tools_retry_k(
                       if reserved {
                         a.starting_turn = false
                         if !self.gen.counters.sealed && !is_some(a.turn) {
-                          self.drain_turn_queue(!a.paused_cap)
+                          if !a.paused_cap {
+                            self.drain_cap_queue()
+                          }
                         }
                       }
                       k(ex)
@@ -4787,7 +4748,7 @@ fn ActorsGen::on_turn_ended_body_k(
     if had_turn {
       a.starting_turn = false
       if !self.gen.counters.sealed && !is_some(a.turn) {
-        self.drain_turn_queue(true)
+        self.drain_cap_queue()
       }
     }
     k(ex)
@@ -5629,20 +5590,6 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                                                   ],
                                                 )
                                                 let launch_retry = fn(retry_kind : String, retry_text : String) -> Unit {
-                                                  if self.gen.counters.max_concurrent_turns > 0 &&
-                                                  self.active_turn_slots() > self.gen.counters.max_concurrent_turns {
-                                                    a.queued_retry = Some(QueuedRetry::{
-                                                      kind: retry_kind,
-                                                      text: retry_text,
-                                                      by: t.by,
-                                                      codex_retried: t.codex_retried,
-                                                      passive: t.passive,
-                                                      fresh: false,
-                                                    })
-                                                    self.enqueue_turn_wait(a)
-                                                    finish(effect::Exit::Succeeded(()))
-                                                    return
-                                                  }
                                                   self.start_turn_k(
                                                     a,
                                                     retry_kind,
@@ -5765,13 +5712,6 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                                                 effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                                                 effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
                                                 effect::Exit::Succeeded(words) => {
-                                                  if self.gen.counters.max_concurrent_turns > 0 &&
-                                                  self.active_turn_slots() > self.gen.counters.max_concurrent_turns {
-                                                    a.queued_retry = Some(QueuedRetry::{ kind: "auth_retry", text: words, by: t.by, codex_retried: t.codex_retried, passive: false, fresh: false })
-                                                    self.enqueue_turn_wait(a)
-                                                    finish(effect::Exit::Succeeded(()))
-                                                    return
-                                                  }
                                                   self.start_turn_k(a, "auth_retry", words, t.by, None, false, 0, false, fn(ex_st : effect::Exit[Unit]) -> Unit {
                                                     match ex_st {
                                                       effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -6186,43 +6126,6 @@ fn ActorsGen::on_turn_ended_notices_k(
                                         ("to", to_v),
                                       ])
                                       a.refill = None
-                                      if self.gen.counters.max_concurrent_turns > 0 &&
-                                      self.active_turn_slots() > self.gen.counters.max_concurrent_turns {
-                                        self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
-                                          match ex_hp {
-                                            effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                            effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                            effect::Exit::Succeeded(has_p) => {
-                                              if !has_p {
-                                                self.words_k(a, "GO_ON_AFTER_SPENT", [], fn(
-                                                  ex_w : effect::Exit[String],
-                                                ) -> Unit {
-                                                  match ex_w {
-                                                    effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                                    effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                                    effect::Exit::Succeeded(words) => {
-                                                      a.queued_retry = Some(QueuedRetry::{
-                                                        kind: "resume",
-                                                        text: words,
-                                                        by: turn_for_nobody(),
-                                                        codex_retried: false,
-                                                        passive: false,
-                                                        fresh: false,
-                                                      })
-                                                      self.enqueue_turn_wait(a)
-                                                      finish(effect::Exit::Succeeded(()))
-                                                    }
-                                                  }
-                                                })
-                                              } else {
-                                                self.enqueue_turn_wait(a)
-                                                finish(effect::Exit::Succeeded(()))
-                                              }
-                                            }
-                                          }
-                                        })
-                                        return
-                                      }
                                       self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                                         match ex_hp {
                                           effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -6823,22 +6726,6 @@ fn ActorsGen::on_turn_ended_notices_k(
                                         ("to", to_v),
                                       ])
                                       a.refill = None
-                                      if self.gen.counters.max_concurrent_turns > 0 &&
-                                      self.active_turn_slots() > self.gen.counters.max_concurrent_turns {
-                                        with_retry_text(fn(retry_text : String) -> Unit {
-                                          a.queued_retry = Some(QueuedRetry::{
-                                            kind: "model_retry",
-                                            text: retry_text,
-                                            by: t.by,
-                                            codex_retried: t.codex_retried,
-                                            passive: false,
-                                            fresh: false,
-                                          })
-                                          self.enqueue_turn_wait(a)
-                                          finish(effect::Exit::Succeeded(()))
-                                        })
-                                        return
-                                      }
                                       with_retry_text(fn(retry_text : String) -> Unit {
                                         self.start_turn_k(
                                           a,

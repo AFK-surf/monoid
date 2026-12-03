@@ -47,11 +47,9 @@ test("a config is filled in from what it says", () => {
   assert.equal(config.warmMs, 300_000);
 });
 
-test("maxConcurrentTurns defaults to 0 (unlimited) and honors explicit positive override", () => {
-  assert.equal(hubConfig({}, "/data").maxConcurrentTurns, 0);
-  assert.equal(hubConfig({ maxConcurrentTurns: 0 }, "/data").maxConcurrentTurns, 0);
-  assert.equal(hubConfig({ maxConcurrentTurns: -3 }, "/data").maxConcurrentTurns, 0);
-  assert.equal(hubConfig({ maxConcurrentTurns: 7.9 }, "/data").maxConcurrentTurns, 7);
+test("a maxConcurrentTurns left in config.json is ignored", () => {
+  const config = hubConfig({ maxConcurrentTurns: 1 }, "/data");
+  assert.equal("maxConcurrentTurns" in config, false);
 });
 
 test("what cannot run is refused in words", () => {
