@@ -277,28 +277,30 @@ test "clip_out single outer slot replaces ancestor rounded outer clip on overlap
         |> ignore
         outer_rounded.box(fn(mid_clip) {
           mid_clip
-          .width(Is(Some(300.0)))
+          .over(Is(true))
+          .offset(Is((8.0, 0.0)))
+          .width(Is(Some(284.0)))
           .height(Is(Some(80.0)))
           .radius(Is(10.0))
           .clips(Is(true))
           .clip_out(Is(Some((100.0, 10.0, 80.0, 60.0, 30.0))))
           |> ignore
-          // Disjoint sibling on the left: retains outer_rounded's positive radius 24 in outer slot.
+          // Disjoint sibling on the left (screen x=10..60): retains outer_rounded's positive radius 24 in outer slot.
           mid_clip.box(fn(left_box) {
             left_box
             .over(Is(true))
-            .offset(Is((10.0, 16.0)))
+            .offset(Is((2.0, 16.0)))
             .width(Is(Some(50.0)))
             .height(Is(Some(48.0)))
             .ground(Is(0x0044AAFFL))
             |> ignore
           })
           |> ignore
-          // Overlapping sibling: outer slot becomes negative-radius clip_out (-30), inner clip stays mid_clip (r=10).
+          // Overlapping sibling (screen x=90..150 vs hole [108..188]): outer slot becomes -30, inner stays mid_clip r=10.
           mid_clip.box(fn(hit_box) {
             hit_box
             .over(Is(true))
-            .offset(Is((90.0, 16.0)))
+            .offset(Is((82.0, 16.0)))
             .width(Is(Some(60.0)))
             .height(Is(Some(48.0)))
             .ground(Is(0xAA0044FFL))
@@ -326,20 +328,22 @@ test "clip_out single outer slot replaces ancestor rounded outer clip on overlap
     }
   }
   assert_true(left_b >= 0, msg="expected blue disjoint sibling")
+  assert_eq(c.inst[left_b + 16], 8.0)
+  assert_eq(c.inst[left_b + 18], 292.0)
   assert_eq(c.inst[left_b + 24], 10.0)
   assert_eq(c.inst[left_b + 44], 24.0)
   assert_eq(c.inst[left_b + 47], 24.0)
   assert_true(hit_b >= 0, msg="expected magenta overlapping sibling")
   // Inner rounded clip from mid_clip is preserved intact.
-  assert_eq(c.inst[hit_b + 16], 0.0)
-  assert_eq(c.inst[hit_b + 18], 300.0)
+  assert_eq(c.inst[hit_b + 16], 8.0)
+  assert_eq(c.inst[hit_b + 18], 292.0)
   assert_eq(c.inst[hit_b + 24], 10.0)
   assert_eq(c.inst[hit_b + 27], 10.0)
   // Outer slot carries the exclusion cutout (mutually exclusive with ancestor outer_rounded).
-  assert_eq(c.inst[hit_b + 40], 100.0)
+  assert_eq(c.inst[hit_b + 40], 108.0)
   assert_eq(c.inst[hit_b + 41], 10.0)
-  assert_eq(c.inst[hit_b + 42], 180.0)
-  assert_eq(c.inst[hit_b + 43], 60.0)
+  assert_eq(c.inst[hit_b + 42], 188.0)
+  assert_eq(c.inst[hit_b + 43], 70.0)
   assert_eq(c.inst[hit_b + 44], -30.0)
   assert_eq(c.inst[hit_b + 47], -30.0)
 }

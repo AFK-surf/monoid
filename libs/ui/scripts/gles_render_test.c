@@ -1824,24 +1824,26 @@ int main(void) {
     free(px_k8);
 
     // Rounded exclusion clip (`View::clip_out`, negative `orc` slots 44..47):
-    // white background + red rect (40,60,200,60) with capsule cutout [90..190, 60..120], r=-30
+    // white background + red rect (10,15,80,40) with capsule cutout [25..75, 15..55], r=-20 on W=100, H=75, S=2
     double co[2 * MB_INST];
-    rect_at(co, 0, 0, 400, 300, 0, 1.0, 1.0, 1.0, 0);
-    rect_at(co + MB_INST, 40, 60, 200, 60, 0, 1.0, 0.0, 0.0, 0);
-    co[MB_INST + 40] = 90.0;  co[MB_INST + 41] = 60.0;
-    co[MB_INST + 42] = 190.0; co[MB_INST + 43] = 120.0;
-    co[MB_INST + 44] = -30.0; co[MB_INST + 45] = -30.0;
-    co[MB_INST + 46] = -30.0; co[MB_INST + 47] = -30.0;
+    rect_at(co, 0, 0, W, H, 0, 1.0, 1.0, 1.0, 0);
+    rect_at(co + MB_INST, 10, 15, 80, 40, 0, 1.0, 0.0, 0.0, 0);
+    co[MB_INST + 40] = 25.0; co[MB_INST + 41] = 15.0;
+    co[MB_INST + 42] = 75.0; co[MB_INST + 43] = 55.0;
+    co[MB_INST + 44] = -20.0; co[MB_INST + 45] = -20.0;
+    co[MB_INST + 46] = -20.0; co[MB_INST + 47] = -20.0;
     gl_present(co, 2, 1.0, 1.0, 1.0);
-    uint8_t *px_co = (uint8_t *)malloc((size_t)fb_w * (size_t)fb_h * 4);
-    glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
-    glReadPixels(0, 0, fb_w, fb_h, GL_RGBA, GL_UNSIGNED_BYTE, px_co);
+    unsigned char *px_co = pixels_of_fb(surface);
     // GL bottom-up RGBA at 2x: y_gl = fb_h - 1 - y_px
-    uint8_t *co_ctr = px_co + ((fb_h - 1 - 180) * fb_w + 280) * 4;
-    uint8_t *co_in  = px_co + ((fb_h - 1 - 180) * fb_w + 190) * 4;
-    uint8_t *co_bl  = px_co + ((fb_h - 1 - 228) * fb_w + 188) * 4;
-    uint8_t *co_br  = px_co + ((fb_h - 1 - 228) * fb_w + 372) * 4;
-    uint8_t *co_out = px_co + ((fb_h - 1 - 180) * fb_w + 120) * 4;
+    unsigned char *co_ctr = px_co + ((fb_h - 1 - 70) * fb_w + 100) * 4;
+    unsigned char *co_in  = px_co + ((fb_h - 1 - 70) * fb_w + 60) * 4;
+    unsigned char *co_bl  = px_co + ((fb_h - 1 - 104) * fb_w + 56) * 4;
+    unsigned char *co_br  = px_co + ((fb_h - 1 - 104) * fb_w + 144) * 4;
+    unsigned char *co_out = px_co + ((fb_h - 1 - 70) * fb_w + 32) * 4;
+    printf("gles_render: clip_out ctr=%d,%d,%d in=%d,%d,%d bl=%d,%d,%d br=%d,%d,%d out=%d,%d,%d\n",
+           co_ctr[0], co_ctr[1], co_ctr[2], co_in[0], co_in[1], co_in[2],
+           co_bl[0], co_bl[1], co_bl[2], co_br[0], co_br[1], co_br[2],
+           co_out[0], co_out[1], co_out[2]);
     CHECK(co_ctr[0] >= 250 && co_ctr[1] >= 250 && co_ctr[2] >= 250);
     CHECK(co_in[0] >= 250 && co_in[1] >= 250 && co_in[2] >= 250);
     CHECK(co_bl[0] >= 250 && co_bl[1] <= 5 && co_bl[2] <= 5);
