@@ -243,5 +243,5 @@ test "choose_same_run: a Workers' pick picked back to the connect's own run foll
   if choose_same_run(j("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"low\"}"), bind) { panic("another effort") }
   if choose_same_run(j("{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"high\"}"), bind) { panic("another model") }
   if choose_same_run(j("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"high\",\"profile\":\"p1\"}"), bind) { panic("another account") }
-  if !choose_same_run(j("{\"runtime\":\"claude\",\"profiles\":[\"p1\",\"p2\"]}"), j("{\"runtime\":\"claude\",\"profiles\":[\"p1\",\"p2\"]}")) { panic("same accounts") }
+  if !choose_same_run(j("{\"runtime\":\"claude\",\"profiles\":[\"p1\",\"p2\"]}"), j("{\"runtime\":\"claude\",\"profiles\":[\"p2\",\"p1\"]}")) { panic("same accounts in another order") }
 }

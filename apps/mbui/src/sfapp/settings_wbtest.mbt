@@ -842,39 +842,41 @@ test "Comma: a connect's page says Comma's words, no way of making sessions and 
 }
 
 ///|
-test "Comma: a connect's Workers' model under its own, picked in one step and back; none for a Slack, Feishu or group connect" {
+test "Comma: a connect's Workers on the Router's model, said so; their own picked in one step beside its ×, which puts them back; none for a Slack, Feishu or group connect" {
   for w in [390.0, 1280.0] {
     let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect-comma", w~)
     let said = fn() { t.words().map(fn(x) { x.0 }).join("|") }
-    // the Workers' model under the connect's, the same till picked: no switch, no words of its own
     let worker_y = t.find("Worker 模型").unwrap().1
-    assert_true(t.words().iter().find_first(fn(x) { x.0 == "模型" }).unwrap().2 < worker_y, msg="under its model at \{w}: " + said())
-    assert_true(t.query(Switch) is None, msg="no switch at \{w}")
+    let model_y = t.words().iter().find_first(fn(x) { x.0 == "模型" }).unwrap().2
+    assert_true(model_y < worker_y, msg="under its model at \{w}: " + said())
     let worker_value = fn(name : String) {
       t.words().iter().find_first(fn(x) { x.0 == name && (x.2 - worker_y).abs() < 30.0 })
     }
-    assert_true(worker_value("Opus 5.5") is Some(_), msg="the connect's model at \{w}: " + said())
-    // picked in one step: its control's panel, another model
-    let (_, x, y, ww, hh, _) = worker_value("Opus 5.5").unwrap()
+    let cross = fn() { t.query(Button, label="恢复使用 Router 模型") }
+    // (the page's own rules for what this row draws: none broken; another part's aside)
+    let row_faults = fn() {
+      t.audit().filter(fn(f) { f.contains("Worker") || f.contains("Router") || f.contains("GPT-6.2") || f.contains("sfpages/connect.mbt") || f.contains("sfpages/model_triple.mbt") })
+    }
+    // by default: the Router's, said so, no ×
+    assert_true(worker_value("使用 Router 模型") is Some(_), msg="the Router's at \{w}: " + said())
+    assert_true(cross() is None, msg="no × at \{w}")
+    assert_eq(row_faults(), [], msg="by default at \{w}")
+    // picked in one step: its control's panel, another model; the × beside it
+    let (_, x, y, ww, hh, _) = worker_value("使用 Router 模型").unwrap()
     t.tap(x + ww / 2.0, y + hh / 2.0)
     t.run_for(@ui.move_most_ms)
     t.tap_text("GPT-6.2 Sol")
     t.run_for(@ui.move_most_ms)
     assert_true(worker_value("GPT-6.2 Sol") is Some(_), msg="the Workers' own at \{w}: " + said())
-    // and back to the connect's: they follow it again
-    let (_, x2, y2, w2, h2, _) = worker_value("GPT-6.2 Sol").unwrap()
-    t.tap(x2 + w2 / 2.0, y2 + h2 / 2.0)
+    assert_true(worker_value("使用 Router 模型") is None)
+    let (cx, cy, cw, ch) = cross().unwrap().rect
+    assert_true(cw >= 28.0 && ch >= 28.0, msg="its × at \{w}: \{cw}x\{ch}")
+    assert_eq(row_faults(), [], msg="with its own at \{w}")
+    // its ×: back on the Router's, the × gone
+    t.tap(cx + cw / 2.0, cy + ch / 2.0)
     t.run_for(@ui.move_most_ms)
-    let model_y = t.words().iter().find_first(fn(x) { x.0 == "模型" }).unwrap().2
-    // (the panel's models' list: its Opus 5.5 is the row over its Sonnet 5)
-    let sonnet_y = t.words().iter().find_first(fn(x) { x.0 == "Sonnet 5" }).unwrap().2
-    let (_, ox, oy, ow, oh, _) = t.words()
-      .filter(fn(x) { x.0 == "Opus 5.5" && x.2 < sonnet_y && (x.2 - worker_y).abs() > 30.0 && (x.2 - model_y).abs() > 30.0 })
-      .last()
-      .unwrap()
-    t.tap(ox + ow / 2.0, oy + oh / 2.0)
-    t.run_for(@ui.move_most_ms)
-    assert_true(worker_value("Opus 5.5") is Some(_) && worker_value("GPT-6.2 Sol") is None, msg="followed again at \{w}: " + said())
+    assert_true(worker_value("使用 Router 模型") is Some(_) && worker_value("GPT-6.2 Sol") is None, msg="the Router's again at \{w}: " + said())
+    assert_true(cross() is None, msg="its × gone at \{w}")
   }
   for mode in ["settings-connect", "settings-connect-feishu", "settings-connect-group"] {
     let t = settings_tester("connect:ws1/st1#k1", mode~, w=1280.0)

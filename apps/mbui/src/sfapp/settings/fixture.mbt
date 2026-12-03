@@ -6615,6 +6615,12 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
       Some(Ok(obj([("saved", Json::boolean(true))])))
     }
     "pick.set" if text(p, "of").has_prefix("connect-worker:") => Some(Ok(obj([])))
+    // its × (`workerBind: null`): back on the Router's
+    "connect.put" if field(field(p, "input"), "workerBind") is Some(Null) => {
+      fx_worker_model.val = ""
+      fx_changed()
+      Some(Ok(obj([])))
+    }
     "connect.put" if has(field(p, "input"), "autoStation") || has(field(p, "input"), "stations") => {
       let id = text(p, "id")
       let inp = field(p, "input")

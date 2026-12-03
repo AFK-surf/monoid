@@ -117,7 +117,7 @@ function of(o: string): Of {
 const sameRun = (a: J, b: J): boolean => {
   const accounts = (v: J): string => {
     const ps = normProfiles(get(v, "profiles"));
-    return JSON.stringify(ps !== null && ps.length > 0 ? ps : text(get(v, "profile")) !== null ? [get(v, "profile")] : []);
+    return JSON.stringify(ps !== null && ps.length > 0 ? [...ps].sort() : text(get(v, "profile")) !== null ? [get(v, "profile")] : []);
   };
   return (get(a, "runtime") ?? null) === (get(b, "runtime") ?? null) && text(get(a, "model")) === text(get(b, "model")) &&
     text(get(a, "effort")) === text(get(b, "effort")) && accounts(a) === accounts(b);

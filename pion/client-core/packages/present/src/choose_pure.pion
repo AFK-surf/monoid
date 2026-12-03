@@ -138,7 +138,7 @@ pub fn context_of(v : Option[base_codec::Json]) -> Option[Double] {
   }
 }
 
-/// `sameRun`: whether two values of a model control run the same (runtime, model, effort and account(s)).
+/// `sameRun`: whether two values of a model control run the same (runtime, model, effort and account(s), in any order).
 pub fn choose_same_run(a : base_codec::Json, b : base_codec::Json) -> Bool {
   let accounts = fn(v : base_codec::Json) -> Array[String] {
     match norm_profiles(cj_get(v, "profiles")) {
@@ -154,8 +154,9 @@ pub fn choose_same_run(a : base_codec::Json, b : base_codec::Json) -> Bool {
   if xa.length() != xb.length() {
     return false
   }
+  // (the same accounts in any order: each is said once)
   for i in 0..<xa.length() {
-    if xa[i] != xb[i] {
+    if !xb.contains(xa[i]) {
       return false
     }
   }

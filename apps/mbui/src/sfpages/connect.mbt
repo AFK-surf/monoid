@@ -409,12 +409,35 @@ fn cd_run_node(b : @view.View, src : Source, core : Core, here : () -> Here, sta
           })
         }
       })
-      // a Comma connect's Workers' model, picked in one step: the one above till another is (`connect-worker:<id>` falls
-      // back to its bind; picked back to it, they follow it again); only where its station takes it (`workerBindOn`,
-      // false too) and runs a model for it
+      // a Comma connect's Workers' model, picked in one step: the Router's (the one above) till another is, said so; one
+      // of their own beside its ×, which puts them back on the Router's (picked back to it, they follow it too); only
+      // where its station takes it (`workerBindOn`, false too) and runs a model for it
       g.show(fn() { field(cv(), "workerBindOn") is Some(True | False) && !runs_none() }, fn(w) {
+        let own = fn() { flag(cv(), "workerBindOn") }
         @sf.said_row_node(w, fn() { @sf.t("web-pages.connect.workerModel") }, fn(e) {
-          model_triple_node(e, src, station, "connect-worker:" + id, saved=@sf.t("web-pages.connect.workerBindSaved"))
+          e.gap(Is(4.0)) |> ignore
+          model_triple_node(e, src, station, "connect-worker:" + id, saved=@sf.t("web-pages.connect.workerBindSaved"), instead=fn() {
+            if own() {
+              ""
+            } else {
+              @sf.t("web-pages.connect.workerBindRouter")
+            }
+          })
+          e.show(own, fn(x) {
+            @sf.icon_button_node(
+              x,
+              "close",
+              fn() { @sf.t("web-pages.connect.workerBindClear") },
+              fn() {
+                cd_put(core, station, id, obj([("workerBind", Json::null())]), done=@sf.t("web-pages.connect.workerBindCleared"))
+              },
+              // (as tall as the model control beside it: its capsule's h=S7)
+              size=28.0,
+              icon_size=14.0,
+              disabled=fn() { is_doing(core, ["connect.put"], [("station", station), ("id", id)]) },
+            )
+            |> ignore
+          })
         })
       })
       // how its conversations become sessions, switched in a dialog (a Comma connect's are one a Task, nothing to
