@@ -28,7 +28,7 @@ inputs:
     description: The job's CAS slot (its own name)
     required: true
   seed:
-    description: "restore: another CAS key prefix to take when this slot has none (pion-ui.yml's job building the same library)"
+    description: "restore: another CAS key prefix (ending in '-') whose same-pion_sha entry is preferred over an older pin's slot CAS (pion-ui.yml's job building the same library)"
     required: false
     default: ''
   token:
@@ -69,6 +69,8 @@ runs:
   steps:
     - id: pin
       shell: bash
+      env:
+        SEED: ${{ inputs.seed }}
       run: |
         set -eu
         sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
@@ -89,6 +91,8 @@ runs:
         # the first push after a pin/lock bump or writing a new ~250 MB multi-slot set on every Pion commit.
         hour="$(date -u +%H)"
         bucket="$(date -u +%Y%m%d)-$(( 10#$hour / 4 ))"
+        seed_sha=""
+        [ -z "$SEED" ] || seed_sha="${SEED}${sha}-"
         {
           echo "pion_sha=$sha"
           echo "use_seed=$([ "$sha" = "$seed" ] && echo true || echo false)"
@@ -97,6 +101,7 @@ runs:
           echo "os=$os"
           echo "locks=$locks"
           echo "cas_key=pion-ui-cas-${{ inputs.slot }}-$os-v2-$sha-$locks-$bucket"
+          echo "seed_sha=$seed_sha"
         } >> "$GITHUB_OUTPUT"
     - id: toolchain
       if: inputs.mode == 'restore'
@@ -124,8 +129,8 @@ runs:
         key: pion-ui-git-${{ steps.pin.outputs.os }}-v1-${{ steps.pin.outputs.locks }}
         restore-keys: |
           pion-ui-git-${{ steps.pin.outputs.os }}-v1-
-    # (a new pin restores an earlier pin's CAS: the C and C++ stubs' keys hold no pionc version, so only Pion's code is
-    # compiled again)
+    # Prefer the same-toolchain seed (pion-ui.yml's warm CAS for this exact pion_sha) before falling back to an older
+    # toolchain's slot CAS (whose C/C++ stubs still help when no same-toolchain seed exists yet).
     - id: cas
       if: inputs.mode == 'restore'
       uses: actions/cache/restore@v4
@@ -135,6 +140,7 @@ runs:
         restore-keys: |
           pion-ui-cas-${{ inputs.slot }}-${{ steps.pin.outputs.os }}-v2-${{ steps.pin.outputs.pion_sha }}-${{ steps.pin.outputs.locks }}-
           pion-ui-cas-${{ inputs.slot }}-${{ steps.pin.outputs.os }}-v2-${{ steps.pin.outputs.pion_sha }}-
+          ${{ steps.pin.outputs.seed_sha }}
           pion-ui-cas-${{ inputs.slot }}-${{ steps.pin.outputs.os }}-v2-
           ${{ inputs.seed }}
           pion-ui-cas-${{ inputs.slot }}-${{ steps.pin.outputs.os }}-v1-${{ steps.pin.outputs.pion_sha }}-

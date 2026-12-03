@@ -150,6 +150,7 @@ export const TOPICS = {
     mine: ["bool", "def"],
     watching: ["bool", "skipFalse"],
     hidden: ["bool", "skipFalse"],
+    unread: ["bool", "skipFalse"],
     project: ["string", "skip"],
     unclassified: ["bool", "skipFalse"],
     tag: ["string", "skip"],

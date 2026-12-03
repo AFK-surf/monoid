@@ -548,7 +548,7 @@ test "personal read: a station refusing again with no chains says it keeps none 
   pr_must(n() == 0, "a list of none said over it: " + n().to_string())
 }
 
-test "personal read: a vault set-up's batch an app from before signed is pinned once the stations prove it all, its record left as it is" {
+test "personal read: a vault set-up's batch an app from before signed is pinned once the stations prove it all, its record written down as taken" {
   let pseed = lw_seed(701)
   let w = pr_world("pr-wal", pseed, true)
   let g = pl_genesis(pseed, None)
@@ -570,14 +570,12 @@ test "personal read: a vault set-up's batch an app from before signed is pinned 
   w.s2.routes.set("GET /lock/person", (200, pr_chains([[g, e1]])))
   let _ = w.read()
   pr_must(w.core.person_lock_kept_entries().length() == 2, "pinned: " + w.core.person_lock_kept_entries().length().to_string())
-  pr_must(w.h.kv.get(personal_tofu_wal_key("u-alice")) == Some(wal), "its record left as it is")
-  let mut wrote = false
-  for i in 0..<w.h.writes.length() {
-    if w.h.writes[i].contains(personal_tofu_wal_key("u-alice")) {
-      wrote = true
-    }
+  let taken = match w.h.kv.get(personal_tofu_wal_key("u-alice")) {
+    Some(t) => match base_codec::json_parse(t) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("no JSON") }
+    None => panic("let go of")
   }
-  pr_must(!wrote, "nothing written of it")
+  pr_must(vj_field(taken, "stage") == Some("chain_taken") && vj_field(taken, "root") == Some(lw_hash(g)), "written down as taken, `#heard`'s: " + base_codec::json_stringify(taken))
+
   pr_must(w.core.personal_blocked_err().is_some(), "acts still held back")
 }
 
@@ -631,7 +629,7 @@ fn pr_wal(g : form::Json, chain : Array[form::Json], v : Int, sub : String, stag
   ]))
 }
 
-test "personal read r2: a set-up record of another shape, person or stage is never one to pin by, and is left as it is" {
+test "personal read r2: a set-up record of another shape, person or stage is never one to pin by; one of another shape is left as it is, one done let go of" {
   let cases = [(2, "u-alice", "publishing"), (1, "u-bob", "publishing"), (1, "u-alice", "cleanup_pending"), (1, "u-alice", "vault_committed")]
   for i in 0..<cases.length() {
     let (v, sub, stage) = cases[i]
@@ -644,7 +642,11 @@ test "personal read r2: a set-up record of another shape, person or stage is nev
     w.s2.routes.set("GET /lock/person", (200, pr_chains([[g]])))
     let _ = w.read()
     pr_must(w.core.person_lock_kept_entries().length() == 0, "not pinned by a record that is not a set-up under way: " + stage)
-    pr_must(w.h.kv.get(personal_tofu_wal_key("u-alice")) == Some(wal), "left as it is")
+    if i < 2 {
+      pr_must(w.h.kv.get(personal_tofu_wal_key("u-alice")) == Some(wal), "left as it is")
+    } else {
+      pr_must(w.h.kv.get(personal_tofu_wal_key("u-alice")).is_none(), "one being let go of, or done, let go of: " + stage)
+    }
   }
 }
 

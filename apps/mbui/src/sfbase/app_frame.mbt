@@ -177,7 +177,7 @@ pub fn cached_list_query_for(ws : String) -> ListQuery? {
   if !valid_filter || !valid_group || (filter == "all" && group_by != "project") {
     return None
   }
-  Some({ filter, group_by, project: All, tag: None })
+  Some({ filter, group_by, project: All, tag: None, unread: false })
 }
 
 ///|

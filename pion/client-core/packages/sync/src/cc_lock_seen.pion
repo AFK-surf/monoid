@@ -1,7 +1,7 @@
 // The devices that came to a workspace's stations lately, 1:1 with `client/core-ts/src/views/lock.ts` `readSeen`:
 // `GET /lock/devices` of each station of the lock, read only where they are shown or decide something (the `lock` topic
 // shown, `topic_shown`; before this device would begin its person's lock, `firstToBegin` in `cc_own_lock.pion`; the
-// vault's first setup, not here yet), never with the lock's read as a link opens (`readLockOnce`, `cc_lock_read.pion`:
+// vault's first setup's preview, `cc_vault_tofu.pion`), never with the lock's read as a link opens (`readLockOnce`, `cc_lock_read.pion`:
 // the list grows with every device of the workspace). Asked as one account in one standing (its `authGen`): an answer
 // landing after the workspace's account or authorization moved is let go, as is one of a lock held of another root
 // than as it began. Kept beside the lock held only (`seen`, `keep_lock_seen`: no lock record is made for it), with what

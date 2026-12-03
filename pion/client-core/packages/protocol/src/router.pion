@@ -954,6 +954,10 @@ fn Slice1Router::handle_chats_window(self : Slice1Router, id : Int64, params : b
     Some(b) => b
     None => false
   }
+  let unread = match opt_bool_field(params, "unread") {
+    Some(b) => b
+    None => false
+  }
   let limit = match opt_nonneg_int64(params, "limit") {
     Some(l) => l.to_int()
     None => 50
@@ -967,7 +971,7 @@ fn Slice1Router::handle_chats_window(self : Slice1Router, id : Int64, params : b
     apart_sessions: [],
     limit: limit,
   }
-  match store::query_chat_window(self.db, q) {
+  match store::query_chat_window(self.db, q, unread_only=unread) {
     sql::SqlResult::Err(e) => CoreEvent::Err(id, CoreError::{ code: "sql_error", message: e.to_string() })
     sql::SqlResult::Ok(rows) => {
       let payload = encode_window_rows(rows)

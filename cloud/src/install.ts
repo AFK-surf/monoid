@@ -484,32 +484,6 @@ else
   service_file=""
 fi
 
-# What the running station says of itself (run/station.json): its pid, when it started, what it can do.
-station_json="$cur/run/station.json"
-said() { sed -n "s/.*\\"$1\\": *\\([0-9]*\\).*/\\1/p" "$station_json" 2>/dev/null | head -1; }
-pid=""
-if [ -z "$token" ] && [ -f "$station_json" ]; then
-  pid=$(said pid)
-  # Still that station (a pid is reused once its process is gone): signals go to nothing else.
-  case "$(ps -p "\${pid:-0}" -o command= 2>/dev/null)" in
-    *stillfail-station*) ;;
-    *) pid="" ;;
-  esac
-fi
-# The service's definition, less its PATH: what makes a service "changed".
-without_path() { sed -e 's#<key>PATH</key><string>[^<]*</string>##' -e '/^Environment=PATH=/d' "$1"; }
-# (another product's service beside it for the same data is a change too: taken away by a restart)
-same_service() { [ -z "$dup_products" ] && { [ -z "$service_file" ] || { [ -f "$service_file" ] && [ "$(without_path "$tmp/service")" = "$(without_path "$service_file")" ]; }; }; }
-# Whether this runs inside the station: the station among the processes it comes from (an agent's turn, a job).
-inside_station() {
-  p=$$
-  while [ -n "$p" ] && [ "$p" -gt 1 ]; do
-    [ "$p" = "$pid" ] && return 0
-    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
-  done
-  return 1
-}
-
 # One install at a time: two at once (the station updating itself as CI's \`stillfail update\` ran, both to a release
 # that could not start, 2026-11-04) each put aside the app the other had just put in, and the one whose handover failed
 # put back the release that could not start. Never steal the lock while its holder PID is still alive (a legitimate
@@ -530,47 +504,176 @@ lock_mtime() {
   stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || true
 }
 cur_boot=$(lock_boot_id)
-waited=0
-until mkdir "$lock_dir" 2>/dev/null; do
-  holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
-  if [ -n "$holder" ]; then
-    stale=""
-    if ! kill -0 "$holder" 2>/dev/null; then
-      stale=1
-    elif [ -f "$lock_dir/meta" ]; then
-      h_boot=$(sed -n '1p' "$lock_dir/meta" 2>/dev/null || true)
-      h_sig=$(sed -n '2p' "$lock_dir/meta" 2>/dev/null || true)
-      if [ -n "$h_boot" ] && [ -n "$cur_boot" ] && [ "$h_boot" != "$cur_boot" ]; then
+acquire_install_lock() {
+  waited=0
+  until mkdir "$lock_dir" 2>/dev/null; do
+    holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
+    if [ -n "$holder" ]; then
+      stale=""
+      if ! kill -0 "$holder" 2>/dev/null; then
         stale=1
-      elif [ -n "$h_sig" ]; then
-        cur_sig=$(lock_proc_sig "$holder")
-        if [ -n "$cur_sig" ] && [ "$cur_sig" != "$h_sig" ]; then
+      elif [ -f "$lock_dir/meta" ]; then
+        h_boot=$(sed -n '1p' "$lock_dir/meta" 2>/dev/null || true)
+        h_sig=$(sed -n '2p' "$lock_dir/meta" 2>/dev/null || true)
+        if [ -n "$h_boot" ] && [ -n "$cur_boot" ] && [ "$h_boot" != "$cur_boot" ]; then
           stale=1
+        elif [ -n "$h_sig" ]; then
+          cur_sig=$(lock_proc_sig "$holder")
+          if [ -n "$cur_sig" ] && [ "$cur_sig" != "$h_sig" ]; then
+            stale=1
+          fi
         fi
       fi
+      if [ -n "$stale" ]; then
+        next_h=$(cat "$lock_dir/next_pid" 2>/dev/null || true)
+        cur_h=$(cat "$lock_dir/pid" 2>/dev/null || true)
+        if [ -n "$next_h" ] && [ "$next_h" != "$holder" ] && { [ -z "\${h_boot:-}" ] || [ -z "$cur_boot" ] || [ "$h_boot" = "$cur_boot" ]; } && kill -0 "$next_h" 2>/dev/null; then
+          stale=""
+        elif [ -n "$cur_h" ] && [ "$cur_h" != "$holder" ]; then
+          stale=""
+        fi
+      fi
+      if [ -n "$stale" ]; then
+        rm -rf "$lock_dir"
+        continue
+      fi
+      if [ "$waited" -ge 900 ]; then
+        echo "stillfail install: another installer (pid $holder) is still running after 900 s" >&2
+        return 1
+      fi
+    else
+      lmt=$(lock_mtime "$lock_dir")
+      now_s=$(date +%s 2>/dev/null || true)
+      if [ -n "$lmt" ] && [ -n "$now_s" ] && [ $((now_s - lmt)) -ge 30 ]; then
+        rm -rf "$lock_dir"
+        continue
+      fi
     fi
-    if [ -n "$stale" ]; then
-      rm -rf "$lock_dir"
-      continue
-    fi
-    if [ "$waited" -ge 900 ]; then
-      echo "stillfail install: another installer (pid $holder) is still running after 900 s" >&2
-      exit 1
-    fi
-  else
-    lmt=$(lock_mtime "$lock_dir")
-    now_s=$(date +%s 2>/dev/null || true)
-    if [ -n "$lmt" ] && [ -n "$now_s" ] && [ $((now_s - lmt)) -ge 30 ]; then
-      rm -rf "$lock_dir"
-      continue
-    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  lock_self="$1"
+  printf '%s\\n%s\\n' "$cur_boot" "$(lock_proc_sig "$lock_self")" > "$lock_dir/meta.tmp" && mv "$lock_dir/meta.tmp" "$lock_dir/meta"
+  printf '%s\\n' "$lock_self" > "$lock_dir/pid.tmp" && mv "$lock_dir/pid.tmp" "$lock_dir/pid"
+}
+acquire_install_lock "$$" || exit 1
+trap 'rm -rf "$tmp"; [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$app.new" "$lock_dir"' EXIT
+
+# Verify a PID actually belongs to this station's data/app directory (using kernel NUL-delimited argv on Linux
+# or exact boundary matching on macOS) before sending any lifecycle signal (USR1, USR2, TERM, KILL).
+is_our_station_pid() {
+  sp_id="$1"
+  [ -n "$sp_id" ] && kill -0 "$sp_id" 2>/dev/null || return 1
+  real_data=$(cd "$data" 2>/dev/null && pwd -P || printf '%s' "$data")
+  real_app=$(cd "$app" 2>/dev/null && pwd -P || printf '%s' "$real_data/app")
+  if [ -r "/proc/$sp_id/cmdline" ]; then
+    # Linux: /proc/<pid>/cmdline is NUL-delimited exact argv[], preserving spaces in STILLFAIL_DATA / app paths.
+    tr '\\0' '\\n' < "/proc/$sp_id/cmdline" 2>/dev/null | awk -v app="$app" -v rapp="$real_app" -v data="$data" -v cur="$cur" -v rdata="$real_data" '
+      function is_data(v) { return (v == data || v == cur || v == rdata) }
+      function is_app(v) { return (v == app || v == data "/app" || v == rapp || v == rdata "/app") }
+      { args[++n] = $0 }
+      END {
+        if (n < 1) exit 1
+        has_our = 0
+        for (i = 1; i <= n; i++) {
+          if (args[i] == "--data" && i < n) {
+            if (!is_data(args[i+1])) exit 1
+            has_our = 1
+          } else if (args[i] == "--app" && i < n) {
+            if (!is_app(args[i+1])) exit 1
+            has_our = 1
+          } else if (index(args[i], "--data=") == 1) {
+            if (!is_data(substr(args[i], 8))) exit 1
+            has_our = 1
+          } else if (index(args[i], "--app=") == 1) {
+            if (!is_app(substr(args[i], 7))) exit 1
+            has_our = 1
+          }
+        }
+        exe = args[1]
+        base = exe; sub(/^.*\\//, "", base)
+        if ((base == "sh" || base == "dash" || base == "bash") && n >= 2) {
+          exe = args[2]
+        }
+        if (exe == app "/bin/stillfail" || exe == data "/app/bin/stillfail" || exe == rapp "/bin/stillfail" || exe == rdata "/app/bin/stillfail" || exe == app "/mesh/target/release/stillfail-station" || exe == data "/app/mesh/target/release/stillfail-station" || exe == rapp "/mesh/target/release/stillfail-station" || exe == rdata "/app/mesh/target/release/stillfail-station") exit 0
+        ebase = exe; sub(/^.*\\//, "", ebase)
+        if (ebase == "stillfail-station" && has_our == 1) exit 0
+        exit 1
+      }
+    '
+    return $?
   fi
-  sleep 1
-  waited=$((waited + 1))
-done
-printf '%s\\n%s\\n' "$cur_boot" "$(lock_proc_sig "$$")" > "$lock_dir/meta.tmp" && mv "$lock_dir/meta.tmp" "$lock_dir/meta"
-printf '%s\\n' "$$" > "$lock_dir/pid.tmp" && mv "$lock_dir/pid.tmp" "$lock_dir/pid"
-trap 'rm -rf "$tmp" "$app.new"; [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$lock_dir"' EXIT
+  cmd_s=$(ps -ww -p "$sp_id" -o command= 2>/dev/null || true)
+  [ -n "$cmd_s" ] || return 1
+  printf '%s\\n' "$cmd_s" | awk -v app="$app" -v rapp="$real_app" -v data="$data" -v cur="$cur" -v rdata="$real_data" '
+    function starts_exact(s, pfx) {
+      if (index(s, pfx) != 1) return 0
+      rest = substr(s, length(pfx) + 1)
+      return (rest == "" || substr(rest, 1, 1) == " ")
+    }
+    function has_flag_val(s, flag, val) {
+      pat = " " flag " " val
+      pos = index(s, pat)
+      if (pos > 0) {
+        after = substr(s, pos + length(pat))
+        if (after == "" || substr(after, 1, 2) == " -") return 1
+      }
+      pat2 = " " flag "=" val
+      pos2 = index(s, pat2)
+      if (pos2 > 0) {
+        after2 = substr(s, pos2 + length(pat2))
+        if (after2 == "" || substr(after2, 1, 2) == " -") return 1
+      }
+      return 0
+    }
+    function matches_data_flag(s) {
+      return (has_flag_val(s, "--data", data) || has_flag_val(s, "--data", cur) || has_flag_val(s, "--data", rdata))
+    }
+    function matches_app_flag(s) {
+      return (has_flag_val(s, "--app", app) || has_flag_val(s, "--app", data "/app") || has_flag_val(s, "--app", rapp) || has_flag_val(s, "--app", rdata "/app"))
+    }
+    {
+      s = $0
+      if (index(s, " --data ") > 0 || index(s, " --data=") > 0) {
+        if (!matches_data_flag(s)) exit 1
+      }
+      if (index(s, " --app ") > 0 || index(s, " --app=") > 0) {
+        if (!matches_app_flag(s)) exit 1
+      }
+      t = s
+      if (sub(/^(\\/bin\\/|\\/usr\\/bin\\/)?(sh|dash|bash) /, "", t) == 0) t = s
+      if (starts_exact(t, app "/bin/stillfail") || starts_exact(t, data "/app/bin/stillfail") || starts_exact(t, rapp "/bin/stillfail") || starts_exact(t, rdata "/app/bin/stillfail") || starts_exact(t, app "/mesh/target/release/stillfail-station") || starts_exact(t, data "/app/mesh/target/release/stillfail-station") || starts_exact(t, rapp "/mesh/target/release/stillfail-station") || starts_exact(t, rdata "/app/mesh/target/release/stillfail-station")) exit 0
+      has_our = (matches_data_flag(s) || matches_app_flag(s))
+      if (has_our && (t ~ /(^|\\/)stillfail-station($| )/)) exit 0
+      exit 1
+    }
+  '
+}
+
+# Read running station state AFTER acquiring install.lock so a queued installer never acts on a stale pre-lock PID.
+station_json="$cur/run/station.json"
+said() { sed -n "s/.*\\"$1\\": *\\([0-9]*\\).*/\\1/p" "$station_json" 2>/dev/null | head -1; }
+pid=""
+if [ -z "$token" ] && [ -f "$station_json" ]; then
+  pid=$(said pid)
+  # Still this station (a pid is reused once its process is gone): signals go to nothing else.
+  if [ -n "$pid" ] && ! is_our_station_pid "$pid"; then
+    pid=""
+  fi
+fi
+# The service's definition, less its PATH: what makes a service "changed".
+without_path() { sed -e 's#<key>PATH</key><string>[^<]*</string>##' -e '/^Environment=PATH=/d' "$1"; }
+# (another product's service beside it for the same data is a change too: taken away by a restart)
+same_service() { [ -z "$dup_products" ] && { [ -z "$service_file" ] || { [ -f "$service_file" ] && [ "$(without_path "$tmp/service")" = "$(without_path "$service_file")" ]; }; }; }
+# Whether this runs inside the station: the station among the processes it comes from (an agent's turn, a job).
+inside_station() {
+  p=$$
+  while [ -n "$p" ] && [ "$p" -gt 1 ]; do
+    [ "$p" = "$pid" ] && return 0
+    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+  done
+  return 1
+}
 
 # Independent out-of-band rescue daemon (station/native/rescue): installed outside $app under $data/rescue/bin/current/.
 # Seeds the initial binary ONLY when missing (passing --self-check) and idempotently registers its separate OS service.
@@ -681,6 +784,26 @@ if [ -n "$pid" ] && [ ! -f "$app/OVERRIDE" ] && [ -f "$app/VERSION" ] && cmp -s 
   exit 0
 fi
 
+# Back up the existing service definition BEFORE any \`swap_app\` (including a handoff attempt that may later
+# fall back to non-handoff restart), so an unreadable plist/unit fails closed while the previous station is untouched.
+had_prev_service=""
+had_prev_nohup=""
+if use_launchd && [ -f "$plist" ]; then
+  if ! cp "$plist" "$tmp/service.old"; then
+    echo "stillfail install: failed to back up \${plist}; aborting before stopping station" >&2
+    exit 1
+  fi
+  had_prev_service=yes
+elif user_systemd && [ -f "$unit_dir/$unit" ]; then
+  if ! cp "$unit_dir/$unit" "$tmp/service.old"; then
+    echo "stillfail install: failed to back up \${unit_dir}/\${unit}; aborting before stopping station" >&2
+    exit 1
+  fi
+  had_prev_service=yes
+elif [ -z "\${STILLFAIL_CONTAINER:-}" ] && { [ -f "$cur/stillfail.pid" ] || [ -n "$pid" ]; }; then
+  had_prev_nohup=yes
+fi
+
 swapped=""
 swap_app() {
   mkdir -p "$data"
@@ -716,7 +839,7 @@ if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_s
   rm -f "$data/run/handoff-failed"
   step handoff
   echo "${say("cloud.install.handoff.start")}"
-  kill -USR2 "$pid"
+  is_our_station_pid "$pid" && kill -USR2 "$pid" || true
   # The new one's 60 s to be ready and 90 s to take over (launcher/src/lifecycle.rs Times), and some.
   for _ in $(seq 1 180); do
     sleep 1
@@ -755,11 +878,120 @@ fi
 
 # Stopped and started again (when not handed over), and said how it went.
 restart_and_finish() {
-if [ -z "$handed" ] && [ -n "$pid" ] && [ -n "$(said drain)" ] && [ -z "\${STILLFAIL_NO_DRAIN:-}" ]; then
+prev_started=$(said startedAt)
+new_pid=""
+service_written=""
+stopped_prev=""
+stop_pid() {
+  sp="$1"
+  sp_wait="\${2:-15}"
+  [ -n "$sp" ] && kill -0 "$sp" 2>/dev/null || return 0
+  is_our_station_pid "$sp" || return 0
+  kill "$sp" 2>/dev/null || true
+  for _ in $(seq 1 "$sp_wait"); do kill -0 "$sp" 2>/dev/null || return 0; sleep 1; done
+  is_our_station_pid "$sp" || return 0
+  kill -9 "$sp" 2>/dev/null || true
+  for _ in 1 2 3; do kill -0 "$sp" 2>/dev/null || return 0; sleep 1; done
+}
+rollback_restart() {
+  rb_why="$1"
+  if [ -d "$app.old" ] || [ -n "$stopped_prev" ]; then
+    if [ -d "$app.old" ]; then
+      if use_launchd; then
+        launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+        for _ in 1 2 3 4 5; do launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break; sleep 1; done
+      elif user_systemd; then
+        systemctl --user stop "$unit" 2>/dev/null || true
+      fi
+      [ -n "\${new_pid:-}" ] && stop_pid "$new_pid"
+      rm -rf "$app.failed"
+      rb_restored=""
+      if mv "$app" "$app.failed"; then
+        if mv "$app.old" "$app"; then
+          rm -rf "$app.failed"
+          rb_restored=yes
+        else
+          mv "$app.failed" "$app" 2>/dev/null || true
+        fi
+      fi
+      if [ -z "$rb_restored" ]; then
+        echo "stillfail install: \${rb_why}; rollback could not restore previous release (kept at \${app}.old)" >&2
+        exit 1
+      fi
+      [ -e "$app/bin/stillfail" ] && ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" 2>/dev/null || true
+    fi
+    rb_start_ok=yes
+    if use_launchd; then
+      if [ -n "$had_prev_service" ] && [ -f "$tmp/service.old" ]; then
+        cp "$tmp/service.old" "$plist" || rb_start_ok=""
+        launchctl enable "gui/$(id -u)/$label" 2>/dev/null || true
+        rb_boot=""
+        for _ in 1 2 3 4 5; do launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null && { rb_boot=yes; break; }; sleep 1; done
+        [ -n "$rb_boot" ] || rb_start_ok=""
+      else
+        [ -n "$service_written" ] && rm -f "$plist" 2>/dev/null || true
+        if [ -n "$had_prev_nohup" ]; then
+          if [ -x "$app/bin/stillfail" ]; then
+            nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
+            rb_pid=$!
+            echo "$rb_pid" > "$data/stillfail.pid"
+            sleep 0.2 2>/dev/null || sleep 1
+            kill -0 "$rb_pid" 2>/dev/null || rb_start_ok=""
+          else
+            rb_start_ok=""
+          fi
+        fi
+      fi
+    elif user_systemd; then
+      if [ -n "$had_prev_service" ] && [ -f "$tmp/service.old" ]; then
+        cp "$tmp/service.old" "$unit_dir/$unit" || rb_start_ok=""
+        systemctl --user daemon-reload 2>/dev/null || rb_start_ok=""
+        systemctl --user restart "$unit" 2>/dev/null || rb_start_ok=""
+      else
+        if [ -n "$service_written" ]; then
+          systemctl --user disable --now "$unit" 2>/dev/null || true
+          rm -f "$unit_dir/$unit" 2>/dev/null || true
+          systemctl --user daemon-reload 2>/dev/null || true
+        fi
+        if [ -n "$had_prev_nohup" ]; then
+          if [ -x "$app/bin/stillfail" ]; then
+            nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
+            rb_pid=$!
+            echo "$rb_pid" > "$data/stillfail.pid"
+            sleep 0.2 2>/dev/null || sleep 1
+            kill -0 "$rb_pid" 2>/dev/null || rb_start_ok=""
+          else
+            rb_start_ok=""
+          fi
+        fi
+      fi
+    elif [ -z "\${STILLFAIL_CONTAINER:-}" ]; then
+      if [ -x "$app/bin/stillfail" ]; then
+        nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
+        rb_pid=$!
+        echo "$rb_pid" > "$data/stillfail.pid"
+        sleep 0.2 2>/dev/null || sleep 1
+        kill -0 "$rb_pid" 2>/dev/null || rb_start_ok=""
+      else
+        rb_start_ok=""
+      fi
+    fi
+    if [ -n "$rb_start_ok" ]; then
+      echo "${say("cloud.install.restart.rolledBack", { why: "\${rb_why}" })}" >&2
+    else
+      echo "stillfail install: \${rb_why}; restored previous release at \${app} but restarting it failed" >&2
+    fi
+  else
+    echo "stillfail install: \${rb_why}" >&2
+  fi
+  exit 1
+}
+
+if [ -z "$handed" ] && [ -n "$pid" ] && [ -n "$(said drain)" ] && [ -z "\${STILLFAIL_NO_DRAIN:-}" ] && is_our_station_pid "$pid"; then
   # Restarted: once no turn runs, so none is cut off (at most 10 minutes; it takes no new ones meanwhile).
   rm -f "$cur/run/drained"
   step drain
-  kill -USR1 "$pid"
+  kill -USR1 "$pid" 2>/dev/null || true
   echo "${say("cloud.install.drain")}"
   for _ in $(seq 1 630); do
     { [ -f "$cur/run/drained" ] || ! kill -0 "$pid" 2>/dev/null; } && break
@@ -769,22 +1001,31 @@ fi
 
 if [ -z "$handed" ]; then
 step restart
-# One running at a time: the old one stops before the new one takes its place.
+# One running at a time: the old one stops and releases run/station.lock before the new one takes its place.
+if [ -n "$had_prev_service" ] || [ -n "$had_prev_nohup" ] || [ -n "$pid" ]; then
+  stopped_prev=yes
+fi
 if use_launchd; then
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   # bootout returns before the service is gone; bootstrapping it again before then fails.
   for _ in 1 2 3 4 5 6 7 8 9 10; do launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break; sleep 1; done
+  if [ -f "$cur/stillfail.pid" ]; then
+    stop_pid "$(cat "$cur/stillfail.pid" 2>/dev/null || true)"
+    rm -f "$cur/stillfail.pid"
+  fi
+  if [ -n "$pid" ]; then
+    if [ -n "\${STILLFAIL_CONTAINER:-}" ]; then stop_pid "$pid" 30; else stop_pid "$pid"; fi
+  fi
 else
   if user_systemd; then
     systemctl --user stop "$unit" 2>/dev/null || true
   fi
-  if [ -f "$cur/stillfail.pid" ]; then kill "$(cat "$cur/stillfail.pid")" 2>/dev/null || true; fi
-  rm -f "$cur/stillfail.pid"
-  # In still.fail's container: the station is its entrypoint's, which starts the new release once this install lets
-  # go of its lock. Ended here, and waited for: the release is not swapped under a station still running on it.
-  if [ -n "\${STILLFAIL_CONTAINER:-}" ] && [ -n "$pid" ]; then
-    kill "$pid" 2>/dev/null || true
-    for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+  if [ -f "$cur/stillfail.pid" ]; then
+    stop_pid "$(cat "$cur/stillfail.pid" 2>/dev/null || true)"
+    rm -f "$cur/stillfail.pid"
+  fi
+  if [ -n "$pid" ]; then
+    if [ -n "\${STILLFAIL_CONTAINER:-}" ]; then stop_pid "$pid" 30; else stop_pid "$pid"; fi
   fi
 fi
 # Another product's service for this same data, and its command linked to this release: taken away for good.
@@ -801,26 +1042,69 @@ for dp_pair in $dup_products; do
   fi
   if [ -L "$HOME/.local/bin/$dp" ]; then case "$(readlink "$HOME/.local/bin/$dp")" in "$data/app/"*) rm -f "$HOME/.local/bin/$dp" ;; esac; fi
 done
-[ -n "$swapped" ] || swap_app
-rm -rf "$app.old" "$data/app.before-replace"
-prune_node
+if [ -z "$swapped" ]; then
+  swap_app || rollback_restart "failed to stage new release"
 fi
-mkdir -p "$HOME/.local/bin"
-ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product"
+fi
+mkdir -p "$HOME/.local/bin" || rollback_restart "failed to create bin directory"
+ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" || rollback_restart "failed to link command"
 # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
 rm -f "$data/uninstalled"
 
 if [ -n "$token" ]; then
   echo "${say("cloud.install.join")}"
   # (its data named: called as \`stillfail\`, the command takes ~/.stillfail, not another product's ~/.monoid)
-  STILLFAIL_DATA="$data" "$app/bin/stillfail" station enroll "$origin" "$token" --stay \${lock:+--lock "$lock"} \${rig:+--rig "\${rig#rig:}"}
+  if ! STILLFAIL_DATA="$data" "$app/bin/stillfail" station enroll "$origin" "$token" --stay \${lock:+--lock "$lock"} \${rig:+--rig "\${rig#rig:}"}; then
+    rollback_restart "enroll failed"
+  fi
 fi
+
+# Wait for the new launcher+station to publish a fresh \`startedAt\` receipt (written only after Node/station takes over)
+# with a live PID. Returns 0 on verified takeover, 1 on premature crash/timeout.
+wait_station_ready() {
+  ws_mode="$1"
+  ws_wait="\${STILLFAIL_START_WAIT:-150}"
+  [ "$ws_wait" = "0" ] && return 0
+  for _ in $(seq 1 "$ws_wait"); do
+    cur_started=$(said startedAt)
+    cur_pid=$(said pid)
+    if [ -n "$cur_started" ] && [ "$cur_started" != "$prev_started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
+      return 0
+    fi
+    case "$ws_mode" in
+      launchd)
+        lp=$(launchctl print "gui/$(id -u)/$label" 2>/dev/null || true)
+        case "$lp" in
+          *"last exit code = (never exited)"*) ;;
+          *"last exit code = 0"*) ;;
+          *"last exit code = "*) return 1 ;;
+        esac
+        ;;
+      systemd)
+        unit_state=$(systemctl --user show -p ActiveState --value "$unit" 2>/dev/null || true)
+        if [ "$unit_state" = failed ] || [ "$unit_state" = inactive ]; then
+          return 1
+        fi
+        ;;
+      nohup)
+        if [ -n "\${new_pid:-}" ] && ! kill -0 "$new_pid" 2>/dev/null; then
+          return 1
+        fi
+        ;;
+    esac
+    sleep 1
+  done
+  return 1
+}
 
 if [ -n "$handed" ]; then
   ensure_rescue
 elif use_launchd; then
-  mkdir -p "$(dirname "$plist")"
-  cp "$tmp/service" "$plist"
+  mkdir -p "$(dirname "$plist")" || rollback_restart "failed to create LaunchAgents directory"
+  if ! cp "$tmp/service" "$plist"; then
+    rollback_restart "failed to write LaunchAgent plist"
+  fi
+  service_written=yes
   started=""
   # (stopped from the app, the service is disabled: enabled, or bootstrap would load it and never start it)
   launchctl enable "gui/$(id -u)/$label" 2>/dev/null || true
@@ -828,24 +1112,51 @@ elif use_launchd; then
     launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null && { started=yes; break; }
     sleep 2
   done
-  [ -n "$started" ] || { echo "${say("cloud.install.launchdFailed", { command: "launchctl bootstrap gui/$(id -u) ${plist}" })}" >&2; exit 1; }
+  if [ -z "$started" ]; then
+    echo "${say("cloud.install.launchdFailed", { command: "launchctl bootstrap gui/$(id -u) ${plist}" })}" >&2
+    rollback_restart "launchctl bootstrap"
+  fi
+  if [ -d "$app.old" ]; then
+    if ! wait_station_ready launchd; then
+      rollback_restart "launchd station did not become ready"
+    fi
+  fi
 else
   if user_systemd; then
-    mkdir -p "$unit_dir"
-    cp "$tmp/service" "$unit_dir/$unit"
-    systemctl --user daemon-reload
-    systemctl --user enable "$unit" >/dev/null 2>&1
-    systemctl --user restart "$unit"
+    mkdir -p "$unit_dir" || rollback_restart "failed to create systemd user directory"
+    if ! cp "$tmp/service" "$unit_dir/$unit"; then
+      rollback_restart "failed to write systemd unit"
+    fi
+    service_written=yes
+    if ! { systemctl --user daemon-reload && systemctl --user enable "$unit" >/dev/null 2>&1 && systemctl --user restart "$unit"; }; then
+      rollback_restart "systemctl restart"
+    fi
+    if [ -d "$app.old" ]; then
+      if ! wait_station_ready systemd; then
+        unit_state=$(systemctl --user show -p ActiveState --value "$unit" 2>/dev/null || true)
+        rollback_restart "systemd station did not become ready (\${unit_state:-unknown})"
+      fi
+    fi
     # Also with no one logged in (a server): the user's services start with the machine.
     loginctl enable-linger "$(id -un)" 2>/dev/null || lingering="no"
   elif [ -n "\${STILLFAIL_CONTAINER:-}" ]; then
-    # (the container's entrypoint starts it, and again whenever it ends)
+    # (the container's entrypoint starts it once install.lock is released; container trial rollback is out of scope here)
     in_container="yes"
   else
     nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
-    echo $! > "$data/stillfail.pid"
+    new_pid=$!
+    echo "$new_pid" > "$data/stillfail.pid"
+    if [ -d "$app.old" ]; then
+      if ! wait_station_ready nohup; then
+        rollback_restart "station failed to start"
+      fi
+    fi
     no_service="yes"
   fi
+fi
+if [ -z "$handed" ]; then
+  rm -rf "$app.old" "$data/app.before-replace"
+  prune_node
 fi
 [ -n "$handed" ] || ensure_rescue
 
@@ -891,9 +1202,21 @@ if [ -z "$handed" ] && [ -n "$pid" ] && inside_station; then
   echo "  ${say("cloud.install.insideLog", { log: "$data/run/update.log" })}"
   trap - EXIT
   set -m
-  # (the lock held on by what goes on, its pid in it)
-  ( trap '' HUP; restart_and_finish; rm -rf "$tmp" "$lock_dir" ) > "$cur/run/update.log" 2>&1 < /dev/null &
-  echo $! > "$lock_dir/pid"
+  # (the lock held on by what goes on: publish next_pid while parent is still alive so a concurrent reaper
+  # observing parent exit sees next_pid alive and never deletes the handed-off lock)
+  ( trap '' HUP
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -f "$lock_dir/bg" ] && break; sleep 0.1 2>/dev/null || sleep 1; done
+    my_lock_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
+    trap 'rm -rf "$tmp"; [ -n "\${my_lock_pid:-}" ] && [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$my_lock_pid" ] && rm -rf "$app.new" "$lock_dir"' EXIT
+    restart_and_finish
+  ) > "$cur/run/update.log" 2>&1 < /dev/null &
+  bg_pid=$!
+  printf '%s\\n' "$bg_pid" > "$lock_dir/next_pid.tmp" && mv "$lock_dir/next_pid.tmp" "$lock_dir/next_pid"
+  rm -f "$lock_dir/meta"
+  printf '%s\\n' "$bg_pid" > "$lock_dir/pid.tmp" && mv "$lock_dir/pid.tmp" "$lock_dir/pid"
+  printf '%s\\n%s\\n' "$cur_boot" "$(lock_proc_sig "$bg_pid")" > "$lock_dir/meta.tmp" && mv "$lock_dir/meta.tmp" "$lock_dir/meta"
+  rm -f "$lock_dir/next_pid"
+  : > "$lock_dir/bg"
   exit 0
 fi
 restart_and_finish

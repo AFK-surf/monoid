@@ -1001,6 +1001,8 @@ let PERSONAL_OTHERS_MS : Int = 2000
 /// (its station named) and the first `409` refusal of one, each apart.
 struct PersonalBrought {
   took : Int
+  /// The stations (`<ws>/<id>`) that took it.
+  took_at : Array[String]
   full : Option[protocol::CoreError]
   refused : Option[protocol::CoreError]
 }
@@ -1012,7 +1014,7 @@ struct PersonalBrought {
 fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain : Array[form::Json], k : (PersonalBrought) -> Unit) -> Unit {
   let stations = self.personal_stations()
   if stations.length() == 0 || self.personal_fence_broken(fence).is_some() {
-    k(PersonalBrought::{ took: 0, full: None, refused: None })
+    k(PersonalBrought::{ took: 0, took_at: [], full: None, refused: None })
     return
   }
   let arr : Array[base_codec::Json] = []
@@ -1027,6 +1029,7 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
   }
   let wait = self.lock_wait_of(keys)
   let took = [0]
+  let took_at : Array[String] = []
   let full : Array[Option[protocol::CoreError]] = [None]
   let refused : Array[Option[protocol::CoreError]] = [None]
   let done = [false]
@@ -1042,7 +1045,7 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
       Some(f) => f.interrupt()
       None => ()
     }
-    k(PersonalBrought::{ took: took[0], full: full[0], refused: refused[0] })
+    k(PersonalBrought::{ took: took[0], took_at: took_at.copy(), full: full[0], refused: refused[0] })
   }
   // (`answersOf` with `tookOrRefused`: one taking it ends the wait at once; one refusing it, the others OTHERS_MS more)
   let waiting_others = [false]
@@ -1114,6 +1117,7 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
               once(true, fn() -> Unit {
                 if reply.status >= 200 && reply.status < 300 {
                   took[0] += 1
+                  took_at.push(ws + "/" + id)
                   finish()
                 } else {
                   let e = station_http_error(self.lang, reply.status, reply.body)
