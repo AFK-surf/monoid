@@ -137,6 +137,82 @@ pub fn AccountRefreshCoordinator::upsert_account_cas_k(
   )
 }
 
+/// An account taken in as `client/core-ts/src/accounts.ts` `migrate` takes one, under `self.lock`: one not signed in
+/// here goes after the others with `session_id`; one that is takes its new tokens only where they last longer, its
+/// session kept; the others, and which account is first, as they were. `pre_write_check` as `upsert_account_cas_k`'s.
+pub fn AccountRefreshCoordinator::migrate_account_cas_k(
+  self : AccountRefreshCoordinator,
+  read_accounts_k : ((HostStorageRead) -> Unit) -> Unit,
+  write_accounts_k : (base_codec::Json, (Result[Unit, String]) -> Unit) -> Unit,
+  account : views::StoredAccount,
+  session_id : String,
+  k : (Result[(Array[views::StoredAccount], Map[String, String]), String]) -> Unit,
+  pre_write_check : Option[() -> Result[Unit, String]] = None,
+) -> Unit {
+  let checked = fn() -> Result[Unit, String] {
+    match pre_write_check {
+      Some(chk) => chk()
+      None => Ok(())
+    }
+  }
+  self.lock.with_permit_k(
+    fn(lk : (effect::Exit[Result[(Array[views::StoredAccount], Map[String, String]), String]]) -> Unit) -> Unit {
+      read_accounts_k(fn(rd : HostStorageRead) -> Unit {
+        match checked() {
+          Err(msg) => {
+            lk(effect::Exit::Succeeded(Err(msg)))
+            return
+          }
+          Ok(_) => ()
+        }
+        let (disk_list, disk_sessions) : (Array[views::StoredAccount], Map[String, String]) = match rd {
+          HostStorageRead::ReadError(reason) => {
+            lk(effect::Exit::Succeeded(Err("accounts disk read failed: " + reason)))
+            return
+          }
+          HostStorageRead::Absent => ([], Map::new())
+          HostStorageRead::Found(doc) => match parse_stored_accounts_strict(doc) {
+            None => {
+              lk(effect::Exit::Succeeded(Err("accounts disk invalid json")))
+              return
+            }
+            Some(list) => (list, parse_stored_account_sessions(doc))
+          }
+        }
+        let next_list : Array[views::StoredAccount] = []
+        let mut found = false
+        for a in disk_list {
+          if a.sub == account.sub {
+            found = true
+            next_list.push(if a.access_expires < account.access_expires { account } else { a })
+          } else {
+            next_list.push(a)
+          }
+        }
+        if !found {
+          next_list.push(account)
+          if session_id.length() > 0 {
+            disk_sessions.set(account.sub, session_id)
+          }
+        }
+        write_accounts_k(serialize_stored_accounts(next_list, sessions=Some(disk_sessions)), fn(wres : Result[Unit, String]) -> Unit {
+          match wres {
+            Ok(_) => lk(effect::Exit::Succeeded(Ok((next_list, disk_sessions))))
+            Err(e) => lk(effect::Exit::Succeeded(Err(e)))
+          }
+        })
+      })
+    },
+    fn(ex : effect::Exit[Result[(Array[views::StoredAccount], Map[String, String]), String]]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(r) => k(r)
+        effect::Exit::Failed(e) => k(Err(ma_effect_err_msg(e)))
+        effect::Exit::Interrupted => k(Err("interrupted"))
+      }
+    },
+  )
+}
+
 /// CAS rollback of a just-persisted `(sub, expected_session, expected_refresh)` entry:
 /// mutates `sub` ONLY if BOTH `disk_sessions[sub] == expected_session` AND
 /// `disk_list[idx].refresh == expected_refresh`, preserving all sibling accounts verbatim.

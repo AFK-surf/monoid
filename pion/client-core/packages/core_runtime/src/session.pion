@@ -256,6 +256,8 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.ws_detail_inflight.clear()
   sess.inflight_ws_confirm.clear()
   clear_all_ws_confirm_401_state(sess)
+  // (what the changelog said and could not write yet, written before the shell goes: `Device`'s `close`)
+  runtime_flush_changelog(sess, fn(done : () -> Bool, ms : Int64) -> Bool { shell_native::drain_until(sess.sh, done, timeout_ms=ms) })
   match sess.cloud {
     Some(cs) => cs.stop()
     None => ()
@@ -357,3 +359,16 @@ fn persist_accounts_doc(db : sql::Sql, core : sync::ClientCore) -> Unit {
 fn emit_account_switch_refresh(sess : RuntimeSession) -> Unit {
   emit_refresh_for(sess, sync::RefreshCause::AccountSwitch)
 }
+
+/// The changelog's writes waited for before the session stops (`changelog_flush`, then `drain` run until none waits:
+/// a write on its way and the one after it), `CHANGELOG_STOP_MS` at most; what is left said and let go.
+fn runtime_flush_changelog(sess : RuntimeSession, drain : (() -> Bool, Int64) -> Bool) -> Unit {
+  sess.core.changelog_flush()
+  let _ = sess.core.rt.run_ready()
+  if !drain(fn() -> Bool { !sess.core.changelog_pending() }, CHANGELOG_STOP_MS) {
+    log_runtime_warn("changelog not written as the session stopped")
+  }
+}
+
+/// How long a stopping session waits for the changelog's writes.
+let CHANGELOG_STOP_MS : Int64 = 2000L
