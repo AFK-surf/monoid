@@ -48,6 +48,34 @@ fn handle_command(
     }
     DeviceCommand::SetStationId(sid) => { store.station_id = sid }
     DeviceCommand::TouchPhoneGrant(gid) => { let _ = store.touch_phone_grant(gid, now_ms) }
+    DeviceCommand::ReleaseDoorTunnel(gid, tok) => {
+      host_runtime::cancel(tok)
+      match doors.get(gid) {
+        Some(d) => {
+          let kept : Array[host_runtime::CancelToken] = []
+          for ct in d.tunnel_tokens {
+            if !host_runtime::cancelled(ct) { kept.push(ct) }
+          }
+          d.tunnel_tokens.clear()
+          for ct in kept { d.tunnel_tokens.push(ct) }
+        }
+        None => ()
+      }
+    }
+    DeviceCommand::ClearGrantAdbServer(gid, cpid) => {
+      let spm = grant_server_pids.lock()
+      if spm.get(gid) == Some(cpid) { let _ = spm.remove(gid) }
+      grant_server_pids.unlock()
+      match doors.get(gid) {
+        Some(d) if d.adb_server_pid == cpid => {
+          match d.adb_door_token { Some(t) => host_runtime::cancel(t); None => () }
+          d.adb_door_token = None
+          d.adb_server_port = 0
+          d.adb_server_pid = 0
+        }
+        _ => ()
+      }
+    }
     DeviceCommand::SubscribeDeviceEvents(q) => event_subs.push(q)
     DeviceCommand::PushPhoneState(phone_key, adb_state, message, reply) => {
       match phones.get(phone_key) {
@@ -536,7 +564,7 @@ fn handle_open_grant_door(
   }
   let port = tcp_local_port(w, listen_fd)
   let door_token = host_runtime::CancelToken::new()
-  doors.set(grant_id, ActiveDoor::{ grant_id: grant_id, port: port, adb_server_port: 0, adb_door_token: None, token: door_token, tunnel_tokens: [] })
+  doors.set(grant_id, ActiveDoor::{ grant_id: grant_id, port: port, adb_server_port: 0, adb_server_pid: 0, adb_door_token: None, token: door_token, tunnel_tokens: [] })
   let spawn_grant_id = own_str(grant_id)
   let spawn_ws = own_str(expected_workspace)
   let spawn_runners = own_str(runners_csv)
@@ -677,7 +705,7 @@ fn handle_revoke_phone_grant(
     Err(e) => { let _ = reply.send(Err(e)) }
     Ok(_) => {
       let _ = store.replay_card_outcomes(now_ms)
-      cut_phone_grant_tunnels(doors, phones, id, ascii_lower(email))
+      cut_phone_grant_tunnels(doors, phones, id, ascii_lower(email), workspace)
       let _ = reply.send(Ok(()))
     }
   }

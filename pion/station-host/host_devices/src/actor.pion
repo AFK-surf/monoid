@@ -45,6 +45,7 @@ struct ActiveDoor {
   grant_id : String
   port : Int
   mut adb_server_port : Int
+  mut adb_server_pid : Int
   mut adb_door_token : Option[host_runtime::CancelToken]
   token : host_runtime::CancelToken
   tunnel_tokens : Array[host_runtime::CancelToken]
@@ -65,6 +66,8 @@ enum DeviceCommand {
   QueryPhoneControlMeta(String, String, Channel[Result[(Bool, String), String]])
   SetStationId(String)
   TouchPhoneGrant(String)
+  ReleaseDoorTunnel(String, host_runtime::CancelToken)
+  ClearGrantAdbServer(String, Int)
   SubscribeDeviceEvents(DeviceEventsQueue)
   PushPhoneState(String, String, String, Channel[Result[Unit, String]])
   UnsharePhone(String, Channel[Result[Unit, String]])
@@ -632,6 +635,8 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::QueryPhoneControlMeta(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::SetStationId(_) => ()
     DeviceCommand::TouchPhoneGrant(_) => ()
+    DeviceCommand::ReleaseDoorTunnel(_, _) => ()
+    DeviceCommand::ClearGrantAdbServer(_, _) => ()
     DeviceCommand::SubscribeDeviceEvents(_) => ()
     DeviceCommand::PushPhoneState(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::UnsharePhone(_, reply) => { let _ = reply.send(Err(reason)) }

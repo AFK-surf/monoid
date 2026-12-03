@@ -511,7 +511,14 @@ fn handle_phone_control_op(
           if store.station_id != "" {
             let rev_st = signed_revoke_station(kept_json)
             if rev_st == store.station_id || rev_st.ends_with("/" + store.station_id) {
-              cut_phone_grant_tunnels(doors, phones, req_id, email_lc)
+              match store.get_phone_request(req_id) {
+                Ok(Some(g)) => {
+                  if ascii_lower(g.owner) == email_lc && store.session_workspace(g.session) == Ok(Some(workspace)) {
+                    cut_phone_grant_tunnels(doors, phones, req_id, email_lc, workspace)
+                  }
+                }
+                _ => ()
+              }
             }
           }
           emit_device_event(event_subs, DeviceEvent::{
@@ -579,7 +586,7 @@ fn handle_phone_control_op(
       Err(e) => { let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json(e) }) }
       Ok(_) => {
         let _ = store.replay_card_outcomes(now_ms)
-        cut_phone_grant_tunnels(doors, phones, id, email_lc)
+        cut_phone_grant_tunnels(doors, phones, id, email_lc, workspace)
         let shown = phone_request_shown_json(store, ended)
         emit_device_event(event_subs, DeviceEvent::{
           name: "adb-grant",

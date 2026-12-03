@@ -48,13 +48,16 @@ fn write_fake_adb_pair_script(w : World, path : String) -> Unit {
   "  print(\"Failed: Wrong password or connection was dropped.\")\n" +
   "' \"$2\" \"$3\"\n" +
   "fi\n" +
-  "if [ \"$1\" = \"-P\" ] && [ \"$3\" = \"server\" ]; then\n" +
+  "if [ \"$1\" = \"server\" ] && [ \"$2\" = \"nodaemon\" ]; then\n" +
   "  exec python3 -c '\n" +
-  "import socket, sys\n" +
-  "port = int(sys.argv[1])\n" +
-  "srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n" +
-  "srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n" +
-  "srv.bind((\"127.0.0.1\", port))\n" +
+  "import os, socket, sys\n" +
+  "spec = os.environ.get(\"ADB_SERVER_SOCKET\", \"\")\n" +
+  "if not spec.startswith(\"localfilesystem:\"):\n" +
+  "  sys.exit(2)\n" +
+  "path = spec[len(\"localfilesystem:\"):]\n" +
+  "if os.path.exists(path): os.unlink(path)\n" +
+  "srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n" +
+  "srv.bind(path)\n" +
   "srv.listen(16)\n" +
   "while True:\n" +
   "  c, _ = srv.accept()\n" +
@@ -67,10 +70,10 @@ fn write_fake_adb_pair_script(w : World, path : String) -> Unit {
   "    pass\n" +
   "  finally:\n" +
   "    c.close()\n" +
-  "' \"$2\"\n" +
+  "'\n" +
   "fi\n" +
-  "if [ \"$1\" = \"-P\" ] && [ \"$3\" = \"connect\" ]; then\n" +
-  "  echo \"connected to $4\"\n" +
+  "if [ \"$1\" = \"connect\" ]; then\n" +
+  "  echo \"connected to $2\"\n" +
   "  exit 0\n" +
   "fi\n" +
   "echo \"unsupported fake adb arg: $*\" >&2\n" +
@@ -512,20 +515,50 @@ fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> 
     debug_assert(srv_ok == "OKAY00040029", "authorized caller reaches dedicated adb -P server: " + srv_ok)
     tcp_close(w, auth_srv)
 
-    // Authorized caller on `door_port`: real bidirectional ADB data + activity renewal (`lastUsedAt` T2 > T1) + clean dual-FIN!
+    // Authorized caller on `door_port`: real bidirectional data + clean dual-FIN; opaque traffic must NOT blindly renew lastUsedAt!
     let door_fd = tcp_connect(w, "127.0.0.1", door_port)
     debug_assert(door_fd >= 0, "connect auth to device_use serial")
+    debug_assert(tcp_write(w, door_fd, "PROD") == 4, "write via device_use serial")
+    debug_assert(tcp_read(w, door_fd, 4) == "PROD", "echo first opaque chunk (tunnel ready)")
     sleep_ms(w, 25)
-    debug_assert(tcp_write(w, door_fd, "PROD-ADB") == 8, "write via device_use serial")
+    let t_after_open = {
+      let st_o = match host_devices::DevicesStore::open(db, "ws-1") { Ok(st) => st; Err(e) => { debug_assert(false, e); return } }
+      let v = match st_o.get_phone_request(gid) { Ok(Some(r)) => r.last_used_at.unwrap_or(0L); _ => 0L }
+      st_o.close()
+      v
+    }
+    let opaque_blk = "OPAQUE-NON-ADB-BYTES-0123456789!"
+    debug_assert(tcp_write(w, door_fd, opaque_blk) == opaque_blk.length(), "write 32-byte opaque block")
     debug_assert(host_runtime::shutdown_write(door_fd) == 0, "FIN via device_use serial")
     let got_door = read_all_until_eof(w, door_fd)
-    debug_assert(got_door == "PROD-ADBTAIL-FIN", "device_use serial bidirectional data: " + got_door)
+    debug_assert(got_door == opaque_blk + "TAIL-FIN", "device_use serial bidirectional data: " + got_door)
     tcp_close(w, door_fd)
+    sleep_ms(w, 25)
+    let t_after_opaque = {
+      let st_op = match host_devices::DevicesStore::open(db, "ws-1") { Ok(st) => st; Err(e) => { debug_assert(false, e); return } }
+      let v = match st_op.get_phone_request(gid) { Ok(Some(r)) => r.last_used_at.unwrap_or(0L); _ => 0L }
+      st_op.close()
+      v
+    }
+    debug_assert(t_after_opaque == t_after_open, "P1-3 opaque non-ADB traffic must NOT blindly renew lastUsedAt")
+
+    // Real ADB CNXN + OPEN("shell:id") on `door_port` MUST renew `lastUsedAt` (t2 > t1)!
+    let adb_door_fd = tcp_connect(w, "127.0.0.1", door_port)
+    debug_assert(adb_door_fd >= 0, "connect for real ADB OPEN activity check")
+    sleep_ms(w, 25)
+    let t_before_cmd = {
+      let st_b = match host_devices::DevicesStore::open(db, "ws-1") { Ok(st) => st; Err(e) => { debug_assert(false, e); return } }
+      let v = match st_b.get_phone_request(gid) { Ok(Some(r)) => r.last_used_at.unwrap_or(0L); _ => 0L }
+      st_b.close()
+      v
+    }
+    let _ = host_devices::adb_wire_shell_command(w, adb_door_fd, "id", req_tok, 5000)
+    tcp_close(w, adb_door_fd)
     sleep_ms(w, 30)
     let chk_used = match host_devices::DevicesStore::open(db, "ws-1") { Ok(st) => st; Err(e) => { debug_assert(false, e); return } }
     let t2_used = match chk_used.get_phone_request(gid) { Ok(Some(r)) => r.last_used_at.unwrap_or(0L); _ => 0L }
     chk_used.close()
-    debug_assert(t2_used > t1_used, "P1-4a ADB traffic renewed lastUsedAt: t1=" + t1_used.to_string() + " t2=" + t2_used.to_string())
+    debug_assert(t2_used > t_before_cmd && t2_used > t1_used, "P1-4a real ADB OPEN renewed lastUsedAt: before=" + t_before_cmd.to_string() + " after=" + t2_used.to_string())
 
     // P0: Public `phone_send` on reverse-shared phone (transport_port == 0) works over reverse `fetch` stream!
     let send_req = host_devices::PhoneSendRequest::{
@@ -554,10 +587,14 @@ fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> 
     debug_assert(tcp_write(w, live_fd, "PING") == 4 && tcp_read(w, live_fd, 16) == "PING", "production ADB stream alive")
 
     let rev_exp = now_secs + 3600L
-    // Cross-station relay revoke must NOT cut our local grant!
+    // Cross-station relay revoke, cross-owner relay revoke, and cross-workspace relay revoke MUST NOT cut our local grant!
     let relay_ok = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", "{\"adb\":{\"op\":\"revoke\",\"relay\":true,\"signed\":{\"body\":{\"v\":1,\"station\":\"ws-1/st2\",\"request\":\"g-remote\",\"exp\":" + rev_exp.to_string() + "},\"sig\":{\"key\":\"ed25519:aa\",\"sig\":\"rv2\"}}}}", req_tok)
     debug_assert(relay_ok.status == 200, "relay revoke 200")
-    debug_assert(tcp_write(w, live_fd, "STIL") == 4 && tcp_read(w, live_fd, 16) == "STIL", "relay revoke leaves local grant stream alive")
+    let relay_wrong_owner = svc.handle_phone_control(w, phone_key, "other@example.com", "ws-1", "{\"adb\":{\"op\":\"revoke\",\"relay\":true,\"signed\":{\"body\":{\"v\":1,\"station\":\"ws-1/st1\",\"request\":\"" + gid + "\",\"exp\":" + rev_exp.to_string() + "},\"sig\":{\"key\":\"ed25519:bb\",\"sig\":\"rv3\"}}}}", req_tok)
+    debug_assert(relay_wrong_owner.status == 200, "wrong-owner relay stored under other")
+    let relay_wrong_ws = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-2", "{\"adb\":{\"op\":\"revoke\",\"relay\":true,\"signed\":{\"body\":{\"v\":1,\"station\":\"ws-1/st1\",\"request\":\"" + gid + "\",\"exp\":" + rev_exp.to_string() + "},\"sig\":{\"key\":\"ed25519:aa\",\"sig\":\"rv4\"}}}}", req_tok)
+    debug_assert(relay_wrong_ws.status == 200, "wrong-ws relay handled")
+    debug_assert(tcp_write(w, live_fd, "STIL") == 4 && tcp_read(w, live_fd, 16) == "STIL", "cross-station/owner/ws relay revokes leave local grant stream alive")
 
     // Local revoke cuts the production ADB stream immediately AND edits/closes the card via production outbox replay!
     let rev_head = "{\"adb\":{\"op\":\"revoke\",\"request\":\"" + gid + "\",\"signed\":{\"body\":{\"v\":1,\"station\":\"ws-1/st1\",\"request\":\"" + gid + "\",\"exp\":" + rev_exp.to_string() + "},\"sig\":{\"key\":\"ed25519:aa\",\"sig\":\"rv1\"}}}}"

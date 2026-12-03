@@ -216,8 +216,10 @@ pub fn adb_wire_authenticate(
   Err("unauthorized: allow debugging prompt on the phone")
 }
 
-// Runs a host `adb` CLI command against a temporary loopback bridge over `tunnel: "connect"`,
-// used when raw `adbd` negotiates `STLS` (TLS 1.3 wireless debugging) matching Node `link.ts:705,848`.
+// P0-1: Runs host `adb` CLI for raw `adbd` `STLS` TLS 1.3 negotiation using a private `0700`
+// `AF_UNIX` ephemeral `adb server nodaemon` (NEVER the default public port 5037 adb server),
+// and strictly gates every accept on the single-shot loopback bridge to that ephemeral server PID
+// via `os_tcp_fd_pids(cfd)` 4-tuple verification.
 fn run_adb_stls_fallback(
   w : World,
   mailbox : host_runtime::Mailbox[DeviceCommand],
@@ -228,8 +230,52 @@ fn run_adb_stls_fallback(
   cancel : host_runtime::CancelToken,
   timeout_ms : Int64,
 ) -> Result[String, String] {
+  let priv_dir = match make_private_adb_dir("stls") {
+    Some(d) => d
+    None => return Err("cannot create private stls adb directory")
+  }
+  let sock_path = priv_dir + "/s"
+  let srv_argv : Array[String] = [adb_bin, "server", "nodaemon"]
+  let env_set : Map[String, String] = Map::new()
+  env_set.set("ADB_SERVER_SOCKET", "localfilesystem:" + sock_path)
+  let opts = proc::SpawnOptions::{ ..proc::spawn_options(), env_set: env_set, clear_env: false }
+  let srv_child = match proc::child_spawn(w, move srv_argv, opts) {
+    Ok(c) => c
+    Err(e) => { cleanup_private_adb_dir(priv_dir, sock_path); return Err(e) }
+  }
+  proc::child_close_stdin(w, srv_child)
+  let srv_pid = srv_child.pid
+  let up_dl = clock_monotonic_us() + 600000L
+  let mut srv_up = false
+  while clock_monotonic_us() < up_dl && !host_runtime::cancelled(cancel) {
+    match proc::child_try_wait(w, srv_child) {
+      Ok(Some(_)) => break
+      _ => ()
+    }
+    let pfd = unix_connect_path(sock_path)
+    if pfd >= 0 {
+      tcp_close(w, pfd)
+      srv_up = true
+      break
+    }
+    let _ = sleep_ms(w, 15)
+  }
+  if !srv_up {
+    let _ = proc::child_kill_tree(w, srv_child)
+    let _ = proc::child_wait(w, srv_child)
+    proc::child_close(w, srv_child)
+    cleanup_private_adb_dir(priv_dir, sock_path)
+    return Err("private stls adb server failed to start")
+  }
+
   let listen_fd = tcp_listen(w, "127.0.0.1", 0)
-  if listen_fd < 0 { return Err("cannot bind stls fallback loopback socket") }
+  if listen_fd < 0 {
+    let _ = proc::child_kill_tree(w, srv_child)
+    let _ = proc::child_wait(w, srv_child)
+    proc::child_close(w, srv_child)
+    cleanup_private_adb_dir(priv_dir, sock_path)
+    return Err("cannot bind stls fallback loopback socket")
+  }
   let port = tcp_local_port(w, listen_fd)
   let _ = tcp_set_nonblock(w, listen_fd, true)
   let serial = "127.0.0.1:" + port.to_string()
@@ -254,6 +300,15 @@ fn run_adb_stls_fallback(
                           while !host_runtime::cancelled(bridge_stop) {
                             let cfd = tcp_accept(w, listen_fd)
                             if cfd < 0 { break }
+                            // Strictly admit ONLY our own ephemeral private STLS adb server PID!
+                            let admitted = match os_tcp_fd_pids(cfd) {
+                              Ok(holders) => array_contains_int(holders, srv_pid)
+                              Err(_) => false
+                            }
+                            if !admitted {
+                              tcp_close(w, cfd)
+                              continue
+                            }
                             let pk_i = own_str(pk)
                             let ws_i = own_str(ws)
                             spawn(inner, fn() -> Unit {
@@ -287,12 +342,16 @@ fn run_adb_stls_fallback(
       }
       tcp_close(w, listen_fd)
     })
-    let _ = run_adb_cli(w, adb_bin, ["connect", serial], cancel, timeout_ms)
+    let _ = run_adb_cli_with_socket(w, adb_bin, ["connect", serial], sock_path, cancel, timeout_ms)
     let full_args : Array[String] = ["-s", serial]
     for a in sub_args { full_args.push(a) }
-    out_res = run_adb_cli(w, adb_bin, full_args, cancel, timeout_ms)
-    let _ = run_adb_cli(w, adb_bin, ["disconnect", serial], cancel, 3000L)
+    out_res = run_adb_cli_with_socket(w, adb_bin, full_args, sock_path, cancel, timeout_ms)
+    let _ = run_adb_cli_with_socket(w, adb_bin, ["disconnect", serial], sock_path, cancel, 3000L)
     host_runtime::cancel(bridge_stop)
   })
+  let _ = proc::child_kill_tree(w, srv_child)
+  let _ = proc::child_wait(w, srv_child)
+  proc::child_close(w, srv_child)
+  cleanup_private_adb_dir(priv_dir, sock_path)
   out_res
 }

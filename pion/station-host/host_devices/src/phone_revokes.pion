@@ -438,6 +438,7 @@ fn cut_phone_grant_tunnels(
   phones : Map[String, ActivePhone],
   id : String,
   email_lc : String,
+  workspace : String,
 ) -> Unit {
   match doors.get(id) {
     Some(door) => {
@@ -451,7 +452,7 @@ fn cut_phone_grant_tunnels(
   for pk in phones.keys() {
     match phones.get(pk) {
       Some(ph) => {
-        if ascii_lower(ph.owner_email) == email_lc {
+        if ascii_lower(ph.owner_email) == email_lc && (workspace == "" || ph.workspace == workspace) {
           let tlist = ph.tunnel_tokens.lock()
           let kept : Array[(String, String, host_runtime::CancelToken)] = []
           for item in tlist {

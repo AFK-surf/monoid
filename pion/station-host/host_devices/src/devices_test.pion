@@ -515,5 +515,18 @@ test "8. P1-1 workspace-isolated link notify + P1-2 grant_chat_title fallback + 
   ])
   debug_assert(store.keep_phone_revoke("lin@example.com", rev_local, now_secs).is_ok(), "keep local revoke")
   debug_assert(store.is_phone_grant_revoked("lin@example.com", "g-ws-a", now_secs) == Ok(true), "local station revoke invalidates local grant")
+
+  // P1-1: Thread selection orders by last delivery rowid DESC, then joined_at DESC (NOT max thread ID!)
+  debug_assert(store.db.exec("DROP TABLE IF EXISTS deliveries; CREATE TABLE deliveries (session TEXT, thread INTEGER);").is_ok(), "deliveries")
+  debug_assert(store.db.exec("DROP TABLE IF EXISTS thread_sessions; CREATE TABLE thread_sessions (thread INTEGER, session TEXT, joined_at INTEGER, left_at INTEGER);").is_ok(), "thread_sessions with joined_at")
+  debug_assert(store.db.exec("INSERT INTO threads VALUES(20, 'chat', 'CHAT', '20.0', 'Higher ID Older Delivery', NULL);").is_ok(), "thread 20")
+  debug_assert(store.db.exec("INSERT INTO thread_sessions VALUES(10, 'sess-a', 100, NULL);").is_ok(), "join 10")
+  debug_assert(store.db.exec("INSERT INTO thread_sessions VALUES(20, 'sess-a', 200, NULL);").is_ok(), "join 20")
+  debug_assert(store.db.exec("INSERT INTO deliveries VALUES('sess-a', 20);").is_ok(), "deliv 20 first")
+  debug_assert(store.db.exec("INSERT INTO deliveries VALUES('sess-a', 10);").is_ok(), "deliv 10 last")
+  match select_latest_session_thread(store.db, "sess-a") {
+    Some((tid, _, _, _, _, _)) => debug_assert(tid == 10L, "must pick last-delivered thread 10 over higher-id thread 20, got: " + tid.to_string())
+    None => debug_assert(false, "expected latest thread")
+  }
   store.close()
 }

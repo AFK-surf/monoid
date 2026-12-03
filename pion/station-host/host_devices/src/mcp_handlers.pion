@@ -173,17 +173,24 @@ fn handle_ask_phone_grant_for_mcp(
       _ => ()
     }
   }
-  let ph = match matched_phone {
-    Some(p) => p
+  // P0-2: Cold-start borrow (0 grants, 0 online phone offers): resolve owner from explicit email
+  // or chat starter so a pending request + approval card is created and Android `wanted()` can auto-share!
+  let resolved_owner = match matched_phone {
+    Some(p) => ascii_lower(p.owner_email)
     None => {
-      let _ = reply.send(Err("no matching online phone in workspace"))
-      return
+      if target_lc.contains("@") {
+        target_lc
+      } else if target == "" && req_lc != "" {
+        req_lc
+      } else {
+        let _ = reply.send(Err("no matching online phone in workspace"))
+        return
+      }
     }
   }
-  let resolved_owner = ascii_lower(ph.owner_email)
   let now_secs = at_ms / 1000L
-  // P0: If this session ALREADY holds a live, non-revoked grant for this phone,
-  // expose a real authorized ADB transport endpoint backed by `open_phone_reverse_tunnel(..., "connect")`!
+  // P0: If this session ALREADY holds a live, non-revoked grant for this owner,
+  // expose a real gated ADB transport + dedicated private-IPC `adb -P` server port (or report `adb: "gone"` if phone not yet offered).
   match store.load_live_phone_grants_for_session(session, at_ms) {
     Ok(gs) => {
       for g in gs {
@@ -192,58 +199,67 @@ fn handle_ask_phone_grant_for_mcp(
             Ok(true) => continue
             _ => ()
           }
-          if ph.reverse_handoff.is_some() {
-            let (port, init_server_port, door_ref) = match doors.get(g.id) {
-              Some(existing) if !host_runtime::cancelled(existing.token) => (existing.port, existing.adb_server_port, existing)
-              _ => {
-                let lfd = tcp_listen(w, "127.0.0.1", 0)
-                if lfd < 0 {
-                  let _ = reply.send(Err("cannot bind authorized phone adb proxy"))
-                  return
-                }
-                let p = tcp_local_port(w, lfd)
-                let dtok = host_runtime::CancelToken::new()
-                let new_door = ActiveDoor::{
-                  grant_id: own_str(g.id),
-                  port: p,
-                  adb_server_port: 0,
-                  adb_door_token: None,
-                  token: dtok,
-                  tunnel_tokens: [],
-                }
-                doors.set(g.id, new_door)
-                let pk = own_str(ph.key)
-                let ws_s = own_str(workspace)
-                let sk = own_str(session)
-                let gid = own_str(g.id)
-                spawn(s, fn() -> Unit {
-                  run_reverse_grant_door_loop(w, lfd, pk, ws_s, sk, gid, "", actor_mailbox, dtok)
-                })
-                (p, 0, new_door)
-              }
-            }
-            let serial = "127.0.0.1:" + port.to_string()
-            let mut server_port = init_server_port
-            if server_port == 0 {
-              match find_adb_bin(w) {
-                Some(adb_bin) => {
-                  match start_dedicated_grant_adb_server(w, s, adb_bin, g.id, workspace, serial, "", actor_mailbox, grant_server_pids, door_ref.token) {
-                    Some((sport, _cpid, adb_tok)) => {
-                      door_ref.adb_server_port = sport
-                      door_ref.adb_door_token = Some(adb_tok)
-                      server_port = sport
-                    }
-                    None => ()
+          match matched_phone {
+            Some(ph) if ph.reverse_handoff.is_some() => {
+              let (port, init_server_port, door_ref) = match doors.get(g.id) {
+                Some(existing) if !host_runtime::cancelled(existing.token) => (existing.port, existing.adb_server_port, existing)
+                _ => {
+                  let lfd = tcp_listen(w, "127.0.0.1", 0)
+                  if lfd < 0 {
+                    let _ = reply.send(Err("cannot bind authorized phone adb proxy"))
+                    return
                   }
+                  let p = tcp_local_port(w, lfd)
+                  let dtok = host_runtime::CancelToken::new()
+                  let new_door = ActiveDoor::{
+                    grant_id: own_str(g.id),
+                    port: p,
+                    adb_server_port: 0,
+                    adb_server_pid: 0,
+                    adb_door_token: None,
+                    token: dtok,
+                    tunnel_tokens: [],
+                  }
+                  doors.set(g.id, new_door)
+                  let pk = own_str(ph.key)
+                  let ws_s = own_str(workspace)
+                  let sk = own_str(session)
+                  let gid = own_str(g.id)
+                  spawn(s, fn() -> Unit {
+                    run_reverse_grant_door_loop(w, lfd, pk, ws_s, sk, gid, "", actor_mailbox, dtok)
+                  })
+                  (p, 0, new_door)
                 }
-                None => ()
               }
+              let serial = "127.0.0.1:" + port.to_string()
+              let mut server_port = init_server_port
+              if server_port == 0 {
+                match find_adb_bin(w) {
+                  Some(adb_bin) => {
+                    match start_dedicated_grant_adb_server(w, s, adb_bin, g.id, workspace, serial, "", actor_mailbox, grant_server_pids, door_ref.token) {
+                      Some((sport, cpid, adb_tok)) => {
+                        door_ref.adb_server_port = sport
+                        door_ref.adb_server_pid = cpid
+                        door_ref.adb_door_token = Some(adb_tok)
+                        server_port = sport
+                      }
+                      None => ()
+                    }
+                  }
+                  None => ()
+                }
+              }
+              let _ = reply.send(Ok(enrich_granted_phone_json(store, g, serial, ph.state.adb, server_port)))
+              return
             }
-            let _ = reply.send(Ok(enrich_granted_phone_json(store, g, serial, ph.state.adb, server_port)))
-            return
-          } else {
-            let _ = reply.send(Ok(enrich_granted_phone_json(store, g, ph.serial, ph.state.adb, 0)))
-            return
+            Some(ph) => {
+              let _ = reply.send(Ok(enrich_granted_phone_json(store, g, ph.serial, ph.state.adb, 0)))
+              return
+            }
+            None => {
+              let _ = reply.send(Ok(enrich_granted_phone_json(store, g, "", "gone", 0)))
+              return
+            }
           }
         }
       }
@@ -253,6 +269,18 @@ fn handle_ask_phone_grant_for_mcp(
   if reason.trim() == "" {
     let _ = reply.send(Err("workspace and reason are required"))
     return
+  }
+  // P1-1: Reuse existing pending request for `(session, resolved_owner)` instead of duplicating.
+  match store.find_pending_phone_request(session, resolved_owner) {
+    Ok(Some(existing_pending)) => {
+      let _ = reply.send(Ok(phone_request_shown_json(store, existing_pending)))
+      return
+    }
+    Err(e) => {
+      let _ = reply.send(Err(e))
+      return
+    }
+    Ok(None) => ()
   }
   let id = random_id("adb_", seq)
   let pending_req = grant_proto::PhoneRequestRecord::{
