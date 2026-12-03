@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.station.offline_short" => Some(LangEntries::{ zh: CatalogEntry::Plain("离线"), zh_tw: CatalogEntry::Plain("離線"), en: CatalogEntry::Plain("Offline"), ja: CatalogEntry::Plain("オフライン"), ko: CatalogEntry::Plain("오프라인") })
     "core-views.station.offline_since" => Some(LangEntries::{ zh: CatalogEntry::Plain("离线 · {ago}"), zh_tw: CatalogEntry::Plain("離線 · {ago}"), en: CatalogEntry::Plain("Offline · {ago}"), ja: CatalogEntry::Plain("オフライン · {ago}"), ko: CatalogEntry::Plain("오프라인 · {ago}") })
     "core-views.station.running" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 个 agent 正在运行"), zh_tw: CatalogEntry::Plain("{n} 個 agent 正在執行"), en: CatalogEntry::Plural(Some("1 agent running"), "{n} agents running"), ja: CatalogEntry::Plain("{n} 個の agent が実行中"), ko: CatalogEntry::Plain("agent {n}개 실행 중") })
     "core-views.station.running_agents" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 个 agent 正在运行"), zh_tw: CatalogEntry::Plain("{n} 個 agent 正在執行"), en: CatalogEntry::Plural(Some("1 agent running"), "{n} agents running"), ja: CatalogEntry::Plain("{n} 件の agent が実行中"), ko: CatalogEntry::Plain("agent {n}개 실행 중") })

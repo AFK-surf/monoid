@@ -766,6 +766,13 @@ fn ClientCore::personal_wal_heard_k(self : ClientCore, fence : PersonalFence, en
         Ok(_) => {
           self.personal_put_seen([], None)
           rd_clear_candidates(self)
+          // (its batch taken: the set-up written down so, never published again over what is pinned)
+          match st.tofu_wal_rec {
+            Some(w) => if vj_field(w, "stage") == Some("prepared") || vj_field(w, "stage") == Some("publishing") {
+              self.tofu_wal_stage_k(fence.sub, "chain_taken", Some(root), [], [], fn() { self.personal_fence_broken(fence).is_none() }, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { () })
+            }
+            None => ()
+          }
         }
         Err(_) => ()
       }

@@ -240,6 +240,16 @@ fn ClientCore::vault_keeps_read_k(self : ClientCore, sub : String, k : (Result[A
   })
 }
 
+/// The keeps read in their own turn, after any write of them under way (a first read by a call, `keeps_swept`).
+fn ClientCore::vault_keeps_read_turned_k(self : ClientCore, sub : String, k : (Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit) -> Unit {
+  self.vault_disk_turn_k(vault_core::recovery_keep_key(sub), fn(end : () -> Unit) -> Unit {
+    self.vault_keeps_read_k(sub, fn(r : Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit {
+      end()
+      k(r)
+    })
+  })
+}
+
 /// How many times the keeps of `sub` were written this run.
 fn ClientCore::vault_keeps_ver(self : ClientCore, sub : String) -> Int {
   match self.vault.keeps_ver.get(sub) {
@@ -344,24 +354,41 @@ fn ClientCore::vault_setup_pending(self : ClientCore, ws : String, safe : Bool) 
       // (read once at a time; one that failed held as nothing, the next showing asks again, the pages not told)
       self.vault.keeps_loading.set(sub, true)
       let epoch = self.account_epoch
-      self.vault_keeps_read_k(sub, fn(r : Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit {
+      // (in the keeps' own turn, after any write of them under way: never read before a mark an account let go of is
+      // still writing, so what is swept as first read is what is on the disk)
+      self.vault_disk_turn_k(vault_core::recovery_keep_key(sub), fn(end : () -> Unit) -> Unit {
         if self.account_epoch != epoch {
+          end()
           return
         }
-        self.vault.keeps_loading.remove(sub)
-        match r {
-          Ok(ks) => {
-            if ks.length() > 0 {
-              self.vault_touched_all()
-            }
+        self.vault_keeps_read_k(sub, fn(r : Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit {
+          end()
+          if self.account_epoch != epoch {
+            return
           }
-          Err(_) => ()
-        }
+          self.vault.keeps_loading.remove(sub)
+          match r {
+            Ok(ks) => {
+              if ks.length() > 0 {
+                self.vault_touched_all()
+              }
+            }
+            Err(_) => ()
+          }
+        })
       })
     }
   }
-  match self.lock_writes.personal.tofu_wal_ws {
-    Some(w) => Some(if w == ws { "resume" } else { "other_workspace" })
+  match self.tofu_wal_ws_now() {
+    Some(w) =>
+    if w == ws {
+      Some("resume")
+    } else if (match self.tofu_wal_now() { Some(x) => self.tofu_wal_orphan(x); None => false }) {
+      // (of a workspace gone from the account: retired as a set-up here begins, nothing held back by it)
+      None
+    } else {
+      Some("other_workspace")
+    }
     None => None
   }
 }
@@ -389,7 +416,14 @@ fn ClientCore::vault_save_entropy_k(self : ClientCore, sub : String, entropy : B
   let slot = [""]
   let gen = [0L]
   self.vault_keeps_change_k(sub, ok, epoch, fn(cur, then) {
-    let s = vault_core::recovery_slot_free(cur, sub, pub_key)
+    // (never the slot a set-up's record keeps other words in, whatever its stage, until it is let go of: one being let
+    // go of lets its slot go as it goes, an app from before's done one moves it to a keep)
+    let wal_slot = match self.lock_writes.personal.tofu_wal_rec {
+      Some(w) => if vj_field(w, "localRecoveryPub") == Some(pub_key) { None } else { Some(match tofu_wal_slot_of(w, sub) { Ok(Some(x)) => x; _ => vault_core::recovery_slot(sub) }) }
+      None => None
+    }
+    let free = vault_core::recovery_slot_free(cur, sub, pub_key)
+    let s = if Some(free) == wal_slot { vault_core::recovery_slot_for(sub, pub_key) } else { free }
     match self.vault.host {
       None => then(Err(vault_err("vault_unavailable", self.vault_unavailable_word())))
       Some(host) =>
@@ -623,7 +657,11 @@ fn ClientCore::vault_wal_slot_k(self : ClientCore, sub : String, k : (Result[Opt
           if vj_field(w, "stage") == Some("cleanup_pending") {
             k(Ok(None))
           } else {
-            k(Ok(Some(match vj_field(w, "recoverySlot") { Some(s) => if s.length() > 0 { s } else { vault_core::recovery_slot(sub) }; None => vault_core::recovery_slot(sub) })))
+            // (read as its record is read: one naming a slot not of its words refused, never taken as the first)
+            match tofu_wal_slot_held(w, sub) {
+              Ok(x) => k(Ok(Some(x)))
+              Err(e) => k(Err(vault_storage_err(e)))
+            }
           }
           base_codec::JsonParseResult::Err(_) => k(Err(vault_storage_err("personal-tofu-wal: not JSON")))
         }
