@@ -351,6 +351,11 @@ pub fn open_account_db(sh : shell::Shell, name : String) -> sql::SqlResult[Accou
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
+    // (what the logs take, counted as they change: `transcript_room.pion`)
+    match ensure_log_bytes(db) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
   }
   sql::SqlResult::Ok(AccountDbHandle::{
     db: db,

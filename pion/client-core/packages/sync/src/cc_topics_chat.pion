@@ -219,7 +219,11 @@ pub fn ClientCore::answer_chat_topic(self : ClientCore, id : Int64, topic : prot
     reads=self.chat_reads(final_st, host),
   ) {
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.with_xshare(j, final_st, host.viewer_email, host.lang), None))
+    sql::SqlResult::Ok(j) => {
+      // (the chats its agent opened, each where it stands: `views.ts` `#opened`)
+      let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang)
+      return Some(protocol::CoreEvent::Value(id, self.with_xshare(shown, final_st, host.viewer_email, host.lang), None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }

@@ -70,6 +70,8 @@ pub struct TranscriptState {
   // the account's turn (`clear`), and each station's (`drop_stations`): an answer is taken only under both as asked
   mut epoch : Int64
   station_epochs : Map[String, Int64]
+  // the room they take (`cc_transcript_room.pion`)
+  room : TranscriptRoom
 }
 
 pub fn TranscriptState::new() -> TranscriptState {
@@ -92,6 +94,7 @@ pub fn TranscriptState::new() -> TranscriptState {
     stations_touched: false,
     epoch: 0L,
     station_epochs: Map::new(),
+    room: TranscriptRoom::new(),
   }
 }
 
@@ -126,6 +129,7 @@ pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
   self.sessions_reading.clear()
   self.touched.clear()
   self.stations_touched = false
+  self.room.clear()
   self.epoch += 1L
 }
 
@@ -472,6 +476,7 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
           }
         }
         let _ = store::transcript_put(self.db, st, key, items, None)
+        self.transcript_room_written()
         if !filter {
           match transcript_last(body) {
             Some(last) => if last > self.transcript_head(st, key) { self.transcript_raise(st, key, last) }
@@ -685,7 +690,7 @@ pub fn ClientCore::transcript_live_told(self : ClientCore, st : String, data : b
     let entries = present::hw_arr(data, "entries")
     view.told = Some(start + entries.length())
     let told = start + entries.length()
-    if !self.transcript_watched(st, key) {
+    if self.transcript_let_go(st, key) {
       // (written anew from `start` while nothing showed it: what is held past it goes, and is read as it is shown)
       self.transcript_skip(st, key, start, told)
     } else {
@@ -719,7 +724,7 @@ pub fn ClientCore::transcript_live_told(self : ClientCore, st : String, data : b
         let held = match store::transcript_span(self.db, st, key) { Some((_, max, _)) => max + 1; None => 0 }
         let told = view.told.unwrap_or(0)
         present::apply_step(view, event, now, if held > told { held } else { told })
-        let let_go = !self.transcript_watched(st, key)
+        let let_go = self.transcript_let_go(st, key)
         let kept : Array[base_codec::Json] = []
         for s in view.steps {
           let shown = if let_go { !present::hw_is(s, "ended", true) } else { present::step_shown(s, held) }
@@ -751,6 +756,7 @@ fn ClientCore::transcript_told(self : ClientCore, st : String, key : String, ite
   }
   if items.length() > 0 || cut_after.is_some() {
     let _ = store::transcript_put(self.db, st, key, items, cut_after)
+    self.transcript_room_written()
   }
   if self.transcript_behind(st, key) {
     self.transcript_bring(st, key, false)
@@ -815,6 +821,10 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
     return
   }
   let key = topic_text(topic, "key")
+  if topic.name == "live" {
+    // (shown: last opened here, kept from now on: `topics.ts` `data.opened("transcript", …)`)
+    self.transcript_room_opened(st, key, true)
+  }
   if topic.name == "live" || topic.name == "history" || topic.name == "agentCard" {
     self.transcript_bring(st, key, topic.name == "history")
     // (a stream asks for the live events of the sessions shown alone: `spare`)
@@ -838,6 +848,9 @@ pub fn ClientCore::transcript_topic_hidden(self : ClientCore, topic : protocol::
   if topic.name == "live" || topic.name == "history" || topic.name == "agentCard" {
     let st = topic_text(topic, "station")
     let key = topic_text(topic, "key")
+    if topic.name == "live" && st.length() > 0 {
+      self.transcript_room_opened(st, key, false)
+    }
     if !self.transcript_watched(st, key) {
       self.transcripts.firsts.remove(tk(st, key))
       self.transcripts.olders.remove(tk(st, key))
