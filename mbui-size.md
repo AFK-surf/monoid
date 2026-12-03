@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e20967550](https://github.com/AFK-surf/monoid/commit/e2096755014583027217b241698cba04b728d05c) fix(mbui): make rail reorder drags follow the hand | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.75 | 125.9 |
 | [58bf934d7](https://github.com/AFK-surf/monoid/commit/58bf934d7cbda680d63623fe0c76e074ef575f4a) fix(ui): map copilot provider logo to github maker | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.75 | 125.9 |
 | [581a07e24](https://github.com/AFK-surf/monoid/commit/581a07e24eee5046cc2d928fa0d9911e3d7ae780) feat(pion/station-host): cloudEntry validation, wa | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 112.22 | 121.82 |
 | [f41d84814](https://github.com/AFK-surf/monoid/commit/f41d848149242864629424c437a88fc5a440b118) feat(pion-core): fonts, files' tabs, drive places, | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 122.06 | 121.82 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [2e4320d1f](https://github.com/AFK-surf/monoid/commit/2e4320d1fc77fcabb20df47d250d1e374361846d) feat(pion/station-host): align host_mesh peer full | 0 | 0 | 0 | 31.94 |  | 36.11 | 73.13 | 124.65 | 118.88 |
 | [f4e9f33d7](https://github.com/AFK-surf/monoid/commit/f4e9f33d7d08a0be3eac0f1cb641727129f7869c) feat(ui): replace UI icons with Central Icons and  | 0 | 0 | 0 | 31.94 |  | 36.11 | 73.13 | 124.65 | 118.88 |
 | [35bc8a02f](https://github.com/AFK-surf/monoid/commit/35bc8a02faf34d9db65012edadfd27850c978915) fix(pion/station-host): clear pre-C2 P2 backlog (O | 0 | 0 | 0 | 31.9 |  | 36.03 | 72.78 | 124.81 | 125.63 |
-| [3e30a1508](https://github.com/AFK-surf/monoid/commit/3e30a150840df5d57dfe3f073546ad041ee89afb) feat(pion-core): off-focus first history layer, 20 | 0 | 0 | 0 | 31.9 |  | 36.03 | 72.78 | 124.81 | 125.63 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e20967550](https://github.com/AFK-surf/monoid/commit/e2096755014583027217b241698cba04b728d05c) fix(mbui): make rail reorder drags follow the hand | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 58.97 |
 | [58bf934d7](https://github.com/AFK-surf/monoid/commit/58bf934d7cbda680d63623fe0c76e074ef575f4a) fix(ui): map copilot provider logo to github maker | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 58.84 |
 | [581a07e24](https://github.com/AFK-surf/monoid/commit/581a07e24eee5046cc2d928fa0d9911e3d7ae780) feat(pion/station-host): cloudEntry validation, wa | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 67.96 |
 | [f41d84814](https://github.com/AFK-surf/monoid/commit/f41d848149242864629424c437a88fc5a440b118) feat(pion-core): fonts, files' tabs, drive places, | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59.82 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [2e4320d1f](https://github.com/AFK-surf/monoid/commit/2e4320d1fc77fcabb20df47d250d1e374361846d) feat(pion/station-host): align host_mesh peer full | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.23 |
 | [f4e9f33d7](https://github.com/AFK-surf/monoid/commit/f4e9f33d7d08a0be3eac0f1cb641727129f7869c) feat(ui): replace UI icons with Central Icons and  | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.03 |
 | [35bc8a02f](https://github.com/AFK-surf/monoid/commit/35bc8a02faf34d9db65012edadfd27850c978915) fix(pion/station-host): clear pre-C2 P2 backlog (O | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.16 |
-| [3e30a1508](https://github.com/AFK-surf/monoid/commit/3e30a150840df5d57dfe3f073546ad041ee89afb) feat(pion-core): off-focus first history layer, 20 | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.16 |
