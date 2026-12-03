@@ -34,6 +34,7 @@ priv struct Part {
   v : @view.View
   x : NodeWay
   y : NodeWay
+  centered : Bool
   ride : @signals.Signal[(Shape, Int)?]
 }
 
@@ -150,9 +151,18 @@ pub fn Moves::reshapes(
 
 ///|
 /// Node `v` goes for the cause (an old view's layout with the same `by`): as it changes, from where it was drawn to
-/// where the change lays it out, what it holds with it (View::drawn_off). Nothing cuts it on its way: drawn whole.
-pub fn Moves::moves_with(self : Moves, v : @view.View) -> Unit {
-  let p : Part = { v, x: NodeWay::new(0.0), y: NodeWay::new(0.0), ride: @signals.signal_by(None, same=same_ride) }
+/// where the change lays it out, what it holds with it (View::drawn_off). `centered`: track horizontal center
+/// (`placed_cx - laid_cx`) rather than left edge, so centered content whose own width changes (e.g. a button's label)
+/// stays centered inside its pill on every frame instead of jumping off-center by half its width delta. Nothing cuts
+/// it on its way: drawn whole.
+pub fn Moves::moves_with(self : Moves, v : @view.View, centered? : Bool = false) -> Unit {
+  let p : Part = {
+    v,
+    x: NodeWay::new(0.0),
+    y: NodeWay::new(0.0),
+    centered,
+    ride: @signals.signal_by(None, same=same_ride),
+  }
   self.parts.push(p)
   // (made for a change while a shape it is in goes with what it holds, after that set off: carried on its ground, by
   // the edges of it it is nearer as the change lays it out, worked out at that change's moment once it is laid out)
@@ -376,7 +386,11 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
         p.ride.set(None)
         let ox = p.x.value_at(at)
         let oy = p.y.value_at(at)
-        let dx = placed.0 - laid.0
+        let dx = if p.centered {
+          placed.0 + placed.2 / 2.0 - (laid.0 + laid.2 / 2.0)
+        } else {
+          placed.0 - laid.0
+        }
         let dy = placed.1 - laid.1
         let far = way_far(ox + dx, oy + dy + foot, laid.2 - placed.2, laid.3 - placed.3, 0.0)
         if dx.abs() <= 0.5 && dy.abs() <= 0.5 {

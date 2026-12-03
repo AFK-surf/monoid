@@ -319,7 +319,7 @@ fn button_by(
     if ends_give {
       v.box(side) |> ignore
     }
-    m.moves_with(lead)
+    m.moves_with(lead, centered=true)
   })
 }
 

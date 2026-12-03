@@ -135,7 +135,7 @@ pub fn hold_button_node(
     // (turned into its undo and back: its ground and its words together, in place)
     let m = @motion.moves_for(v, words, spec=button_reshape)
     m.reshapes(v)
-    m.moves_with(said)
+    m.moves_with(said, centered=true)
     match moves {
       Some(f) => f(m)
       None => ()
