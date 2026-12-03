@@ -154,10 +154,11 @@ struct Frame {
   mut eof : Bool
   // Whether the bytes after a request's head go into a file (`spool`), decided once the head came.
   mut decided : Bool
+  mut floor_checked : Bool
   mut spool : Option[Spool]
 }
 
-fn Frame::new() -> Frame { Frame::{head_parts:[],body_parts:[],head:None,size:0,eof:false,decided:false,spool:None} }
+fn Frame::new() -> Frame { Frame::{head_parts:[],body_parts:[],head:None,size:0,eof:false,decided:false,floor_checked:false,spool:None} }
 
 fn Frame::feed(self : Frame, chunk : Bytes) -> Result[Unit,String] {
   match self.spool { Some(s) => { s.put(chunk); return Ok(()) }; None => () }
@@ -745,7 +746,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
     return
   }
   if !env.has_bytes {
-    match self.handle_peer_lock_rpc(env.workspace, env.request, secs) {
+    match self.handle_peer_lock_rpc(env.workspace, env.request, now, secs) {
       Some(Ok(res)) => { self.reply(q, station_mesh::encode_peer_answer_ok(res, false, true), None); return }
       Some(Err(why)) => { self.reply(q, station_mesh::encode_peer_answer_err(why, true), None); return }
       None => ()

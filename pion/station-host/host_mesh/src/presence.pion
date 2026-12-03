@@ -398,6 +398,8 @@ struct Plane {
   // Personal-lock geneses already asked on the current open presence socket (person_sync.pion).
   mut synced_person_roots : Map[String, Bool]
   person_lock_retries : station_cloud::PersonLockRetries
+  // Peer workspace-lock bilateral reconciliation & backoff retry state (peer_lock_sync.pion).
+  lock_sync : LockSyncState
 }
 
 fn Plane::ask_new_kept_person_locks(self : Plane, secs : Int64) -> Unit {
@@ -550,7 +552,7 @@ fn Plane::completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int
           None => ()
         }
         // (a revocation, a role or a membership the frame changed: members' doors as they are now)
-        if frame!="pong" { self.members_changed(secs); self.rosters_changed() }
+        if frame!="pong" { self.members_changed(secs); self.rosters_changed(); self.sync_locks_look(now, secs) }
         for f in applied.outbound { self.queued.push(base_codec::json_stringify(f)) }
         if self.queued.length()>256 { self.disconnect(None,"presence send queue full",now,secs); return }
         self.send_next(id)
@@ -563,7 +565,7 @@ fn Plane::completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int
 
 pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
-  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),own:[],inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new()}
+  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),own:[],inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new()}
   p.net.data=spool_root(data)
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)
@@ -583,7 +585,9 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
       p.next=now
     }
     let relocked=store.reload_lock_if_changed(secs.to_double())
-    if relocked { p.members_changed(secs) }
+    if relocked { p.members_changed(secs); p.sync_locks_look(now,secs) }
+    p.drain_lock_sync_replies(now,secs)
+    p.sync_locks_look(now,secs)
     p.mesh_tick(w,now)
     p.tick(now,secs)
     let status=p.client.last_presence_json

@@ -442,6 +442,16 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
           }
           match frame.head {
             Some(head) => {
+              if !frame.floor_checked {
+                frame.floor_checked = true
+                match door.viewer {
+                  Some(v) => match self.members.builds.check_floor_and_record(self.client.store,v,head,secs) {
+                    Some((status,answer)) => { self.drop_frame(sid); self.member_reply(door,sid,status,"application/json",answer); return true }
+                    None => ()
+                  }
+                  None => ()
+                }
+              }
               match classify_member_duplex(head) {
                 Some(kind) => {
                   self.member_duplex_open(w,door,sid,kind,head,frame,false,secs)
@@ -457,6 +467,16 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
         None => {
           match frame.head {
             Some(head) => {
+              if !frame.floor_checked {
+                frame.floor_checked = true
+                match door.viewer {
+                  Some(v) => match self.members.builds.check_floor_and_record(self.client.store,v,head,secs) {
+                    Some((status,answer)) => { self.drop_frame(sid); self.member_reply(door,sid,status,"application/json",answer); return true }
+                    None => ()
+                  }
+                  None => ()
+                }
+              }
               match classify_member_duplex(head) {
                 Some(kind) => {
                   self.member_duplex_open(w,door,sid,kind,head,frame,true,secs)
@@ -499,9 +519,12 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   }
   let secs = clock_now_ms_host()/1000L
   let viewer = match door.viewer { Some(v) => v; None => { self.member_reply(door,sid,401,"application/json","{\"error\":\"no credential\"}"); return } }
-  match self.members.builds.check_floor_and_record(self.client.store,viewer,head,secs) {
-    Some((status,answer)) => { self.member_reply(door,sid,status,"application/json",answer); return }
-    None => ()
+  if !frame.floor_checked {
+    frame.floor_checked = true
+    match self.members.builds.check_floor_and_record(self.client.store,viewer,head,secs) {
+      Some((status,answer)) => { self.member_reply(door,sid,status,"application/json",answer); return }
+      None => ()
+    }
   }
   let api = path.slice(10,path.length())
   if api == "/lock" || api.starts_with("/lock?") || api == "/lock/entries" {

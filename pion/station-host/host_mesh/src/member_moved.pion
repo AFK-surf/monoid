@@ -4,12 +4,14 @@ import "lock"
 import "station_cloud"
 import "station_rules_bridge"
 
-// Moved-workspace lock pinning (`pinBrought`), personal lock route (`/lock/person`),
-// statement bodies (`/lock/bodies`), logs (`/lock/logs`), and heads (`/lock/heads`).
-// 1:1 with `station/src/mesh/moved-pin.ts` and `station/src/mesh/serve.ts`.
+// Moved-workspace lock pinning (`pinBrought`), personal lock route (`/lock/person`) with per-person
+// chain quota (`PERSON_CHAINS_A_PERSON = 8`), and statement bodies (`/lock/bodies`).
+// 1:1 with `station/src/mesh/moved-pin.ts`, `person-chains.ts`, and `serve.ts`.
 
 let LOCK_BODIES_MOST : Int = 1024
 let PERSON_CHAIN_MAX_LEN : Int = 1024
+let PERSON_CHAINS_A_PERSON : Int = 8
+let PERSON_FULL : String = "this station keeps as many locks of this person's as it keeps; its owner can grant room for one more with `stillfail lock reset --person`"
 let PERSON_AT_ODDS : String = "this device brought a lock at odds with the one its person has here"
 
 fn find_person_chain(store : station_cloud::CloudStore, genesis : String) -> Option[Array[form::Json]] {
@@ -28,10 +30,85 @@ fn person_aside_for(aside_opt : Option[form::Json], genesis : String) -> Array[f
   out
 }
 
+fn person_heard_for(heard_opt : Option[form::Json], genesis : String) -> Array[String] {
+  let out : Array[String] = []
+  match form::json_field(heard_opt, genesis) {
+    Some(form::Json::Arr(items)) => {
+      for it in items {
+        match it { form::Json::Str(w) if !out.contains(w) => out.push(w); _ => () }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
 fn person_sub_of(entries : Array[form::Json]) -> Option[String] {
   if entries.length() == 0 { return None }
   let ws_str = station_cloud::entry_ws(entries[0])
   if ws_str.starts_with("person:") && ws_str.length() > 7 { Some(ws_str.slice(7, ws_str.length())) } else { None }
+}
+
+fn person_bound_in(store : station_cloud::CloudStore, ws_opt : Option[String], genesis : String, sub : String, now_d : Double) -> Bool {
+  match store.locked(now_d, ws=ws_opt) {
+    Some(eff) => match eff.state {
+      Some(s) => s.persons.get(sub) == Some(genesis)
+      None => false
+    }
+    None => false
+  }
+}
+
+fn person_needed_anywhere(store : station_cloud::CloudStore, genesis : String, now_d : Double) -> Bool {
+  for w in person_heard_for(store.person_chains_heard, genesis) {
+    let ws_opt : Option[String] = if store.is_home(Some(w)) { None } else { Some(w) }
+    if store.needs(now_d, ws=ws_opt).contains(genesis) { return true }
+  }
+  false
+}
+
+fn person_bound_anywhere(store : station_cloud::CloudStore, genesis : String, sub : String, now_d : Double) -> Bool {
+  if person_bound_in(store, None, genesis, sub, now_d) { return true }
+  for w in person_heard_for(store.person_chains_heard, genesis) {
+    let ws_opt : Option[String] = if store.is_home(Some(w)) { None } else { Some(w) }
+    if person_bound_in(store, ws_opt, genesis, sub, now_d) { return true }
+  }
+  false
+}
+
+fn person_needed_here(store : station_cloud::CloudStore, genesis : String, sub : String, ws : String, now_d : Double) -> Bool {
+  if person_needed_anywhere(store, genesis, now_d) { return true }
+  if ws.length() == 0 { return false }
+  let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
+  if store.needs(now_d, ws=ws_opt).contains(genesis) { return true }
+  person_bound_in(store, ws_opt, genesis, sub, now_d)
+}
+
+fn person_countable(store : station_cloud::CloudStore, sub : String, now_d : Double) -> Int {
+  let mut n = 0
+  for kv in store.person_chains {
+    let (g, es) = kv
+    if person_sub_of(es) == Some(sub) && !person_needed_anywhere(store, g, now_d) && !person_bound_anywhere(store, g, sub, now_d) {
+      n = n + 1
+    }
+  }
+  n
+}
+
+fn gives_device(store : station_cloud::CloudStore, ws_opt : Option[String], now_d : Double) -> Bool {
+  match store.locked(now_d, ws=ws_opt) {
+    Some(eff) => return !eff.waiting
+    None => ()
+  }
+  let moved_chain = match store.chain(ws=ws_opt) {
+    Some(kl) => match kl.state { Some(s) => s.moved is Some(_); None => false }
+    None => false
+  }
+  if !moved_chain { return false }
+  match store.list(now_d, ws=ws_opt) {
+    Some(li) => if li.waiting { false } else { match li.state { Some(s) => s.moved is None && s.disabled; None => false } }
+    None => false
+  }
 }
 
 fn commits_to_body(
@@ -97,19 +174,31 @@ fn store_save_person_chain(
   kept : station_cloud::Kept,
   ws : String,
   changed : Bool,
-) -> Result[Unit, String] {
+  now_d : Double,
+  uncapped : Bool = false,
+  spend_room : Bool = true,
+) -> Result[Unit, (Int, String)] {
+  let _ = store.apply_person_resets()
   let prev_chains = store.person_chains
   let prev_aside = store.person_chains_aside
   let prev_heard = store.person_chains_heard
+  let prev_room = store.person_chains_room
+  let mut already_kept = false
+  for kv in prev_chains { if kv.0 == genesis { already_kept = true; break } }
+  if !already_kept && !uncapped {
+    match person_sub_of(kept.entries) {
+      Some(sub) => if !person_needed_here(store, genesis, sub, ws, now_d) && person_countable(store, sub, now_d) >= PERSON_CHAINS_A_PERSON {
+        let room = store.person_room_of(sub)
+        if room == 0 || !spend_room { return Err((409, PERSON_FULL)) }
+        store.set_person_room(sub, room - 1)
+      }
+      None => ()
+    }
+  }
   let next_chains : Array[(String, Array[form::Json])] = []
   let mut replaced = false
   for kv in prev_chains {
-    if kv.0 == genesis {
-      next_chains.push((genesis, kept.entries))
-      replaced = true
-    } else {
-      next_chains.push(kv)
-    }
+    if kv.0 == genesis { next_chains.push((genesis, kept.entries)); replaced = true } else { next_chains.push(kv) }
   }
   if !replaced { next_chains.push((genesis, kept.entries)) }
   let next_aside_fields : Array[(String, form::Json)] = []
@@ -156,7 +245,8 @@ fn store_save_person_chain(
       store.set_person_chains(prev_chains)
       store.person_chains_aside = prev_aside
       store.person_chains_heard = prev_heard
-      Err(e)
+      store.person_chains_room = prev_room
+      Err((500, e))
     }
   }
 }
@@ -197,6 +287,9 @@ fn take_person_chain(
   ws : String,
   incoming : Array[form::Json],
   keep : Bool,
+  now_d : Double,
+  uncapped : Bool = false,
+  spend_room : Bool = true,
 ) -> Result[(String, Array[form::Json], Bool, Array[station_cloud::OffChain]), (Int, String)] {
   if incoming.length() == 0 { return Err((409, "chain: expected non-empty entry array")) }
   if incoming.length() > PERSON_CHAIN_MAX_LEN { return Err((409, "personal chain exceeds maximum length")) }
@@ -233,9 +326,15 @@ fn take_person_chain(
   if chosen.length() == 0 { return Ok((genesis, had_active, false, off_all)) }
   if chosen.length() > PERSON_CHAIN_MAX_LEN { return Err((409, "personal chain exceeds maximum length")) }
   let on_chosen = entries_all_on(chosen, valid)
-  match store_save_person_chain(store, genesis, took.kept, ws, took.changed) {
-    Ok(_) => Ok((genesis, chosen, on_chosen, off_all))
-    Err(e) => Err((500, e))
+  store_save_person_chain(store, genesis, took.kept, ws, took.changed, now_d, uncapped=uncapped, spend_room=spend_room)?
+  Ok((genesis, chosen, on_chosen, off_all))
+}
+
+fn lock_person_refused(status : Int, msg : String) -> (Int, String) {
+  if msg == PERSON_FULL {
+    lock_said(status, [("error", form::Json::Str(msg)), ("code", form::Json::Str("person_full"))])
+  } else {
+    lock_said(status, [("error", form::Json::Str(msg))])
   }
 }
 
@@ -309,16 +408,17 @@ fn validate_pin_brought(
   Ok((logs_arr, bodies_raw))
 }
 
-fn Plane::pin_moved_lock(
-  self : Plane,
+// Atomic commit order: persist ALL logs and ALL bodies first (never swallowing errors),
+// then publish the workspace lock head last so a mid-flight failure leaves `lock.json` unpinned and retryable.
+fn pin_moved_lock_in_store(
+  store : station_cloud::CloudStore,
+  self_station_id : String,
   viewer : Viewer,
   ws_opt : Option[String],
   entries : Array[form::Json],
   said : form::Json,
-  secs : Int64,
-) -> (Int, String) {
-  let store = self.client.store
-  let now_d = secs.to_double()
+  now_d : Double,
+) -> Result[Int, (Int, String)] {
   let eff_ws = if viewer.workspace.length() > 0 { viewer.workspace } else { store.home().unwrap_or("") }
   let (logs_arr, bodies_arr) = match validate_pin_brought(
     store,
@@ -327,29 +427,54 @@ fn Plane::pin_moved_lock(
     form::json_field(Some(said), "logs"),
     form::json_field(Some(said), "bodies"),
     viewer,
-    self.client.key.id,
+    self_station_id,
     now_d,
   ) {
     Ok(pair) => pair
-    Err(msg) => return lock_said(403, [("error", form::Json::Str(msg))])
-  }
-  match store.keep_lock(entries, Some(now_d), ws=ws_opt, fork=false) {
-    Ok(_) => ()
-    Err(e) => return lock_said(403, [("error", form::Json::Str(e))])
+    Err(msg) => return Err((403, msg))
   }
   for log_entries in logs_arr {
     match person_sub_of(log_entries) {
-      Some(psub) => { let _ = take_person_chain(store, psub, eff_ws, log_entries, true) }
-      None => ()
+      Some(psub) => { let _ = take_person_chain(store, psub, eff_ws, log_entries, true, now_d, uncapped=true)? }
+      None => return Err((400, "a moved lock's log must name its person"))
     }
   }
-  self.ask_new_kept_person_locks(secs)
-  match take_lock_bodies(store, ws_opt, bodies_arr, now_d) {
-    Ok(_) => ()
-    Err(e) => return lock_said(500, [("error", form::Json::Str("not kept on this station, try again: " + e))])
+  if bodies_arr.length() > LOCK_BODIES_MOST {
+    return Err((400, "bodies: too many statements"))
   }
-  self.members_changed(secs)
-  lock_said(200, [("taken", form::Json::Num(entries.length().to_double())), ("head", head_of(store, ws_opt))])
+  match store.bodies(ws=ws_opt).take(eff_ws, bodies_arr, fn(h : String) -> Array[lock::Commit] { commits_to_body(store.person_chains, store.person_chains_aside, h) }, fs=Some(store.fs), verify_fn=store.verify_fn, sep=store.sep) {
+    Err(e) => return Err((500, "not kept on this station, try again: " + e))
+    Ok(res) => if res.refused.length() > 0 {
+      return Err((403, "required moved-lock statement body refused: " + res.refused[0].why))
+    }
+  }
+  match store.keep_lock(entries, Some(now_d), ws=ws_opt, fork=false) {
+    Ok(_) => ()
+    Err(e) => return Err((403, e))
+  }
+  store.refilter(now_d)
+  Ok(entries.length())
+}
+
+fn Plane::pin_moved_lock(
+  self : Plane,
+  viewer : Viewer,
+  ws_opt : Option[String],
+  entries : Array[form::Json],
+  said : form::Json,
+  now : Int64,
+  secs : Int64,
+) -> (Int, String) {
+  let store = self.client.store
+  match pin_moved_lock_in_store(store, self.client.key.id, viewer, ws_opt, entries, said, secs.to_double()) {
+    Err((status, msg)) => lock_said(status, [("error", form::Json::Str(msg))])
+    Ok(taken) => {
+      self.ask_new_kept_person_locks(secs)
+      self.members_changed(secs)
+      self.sync_locks_look(now, secs)
+      lock_said(200, [("taken", form::Json::Num(taken.to_double())), ("head", head_of(store, ws_opt))])
+    }
+  }
 }
 
 fn Plane::lock_person_route(self : Plane, viewer : Viewer, method : String, body : String, secs : Int64) -> (Int, String) {
@@ -362,7 +487,8 @@ fn Plane::lock_person_route(self : Plane, viewer : Viewer, method : String, body
     for mc in mine {
       chains_arr.push(form::Json::Obj([("genesis", form::Json::Str(mc.0)), ("entries", form::Json::Arr(mc.1))]))
     }
-    return lock_said(200, [("chains", form::Json::Arr(chains_arr)), ("serves", form::Json::Arr([]))])
+    let builds_j = self.members.builds.of_person_devices(store, viewer.sub, now_d)
+    return lock_said(200, [("chains", form::Json::Arr(chains_arr)), ("serves", form::Json::Arr([form::Json::Str("builds")])), ("builds", builds_j)])
   }
   if method != "POST" { return lock_said(405, [("error", form::Json::Str("GET or POST"))]) }
   if viewer.read_only() { return lock_said(403, [("error", form::Json::Str("a viewer reads, and changes nothing here"))]) }
@@ -375,9 +501,9 @@ fn Plane::lock_person_route(self : Plane, viewer : Viewer, method : String, body
     Some(form::Json::Arr(arr)) if arr.length() > 0 => arr
     _ => return lock_said(409, [("error", form::Json::Str("chain: expected non-empty entry array"))])
   }
-  let (genesis, chosen, on_chosen, off_arr) = match take_person_chain(store, viewer.sub, viewer.workspace, incoming, keep) {
+  let (genesis, chosen, on_chosen, off_arr) = match take_person_chain(store, viewer.sub, viewer.workspace, incoming, keep, now_d) {
     Ok(res) => res
-    Err((status, msg)) => return lock_said(status, [("error", form::Json::Str(msg))])
+    Err((status, msg)) => return lock_person_refused(status, msg)
   }
   self.ask_new_kept_person_locks(secs)
   let mut bodies_opt : Option[(Int, Array[station_cloud::BodyRefused])] = None
@@ -411,6 +537,10 @@ fn Plane::lock_bodies_route(self : Plane, viewer : Viewer, method : String, body
   let ws_opt = if viewer.home { None } else { Some(viewer.workspace) }
   let now_d = secs.to_double()
   if method == "GET" {
+    let _ = store.reload_lock_if_changed(now_d)
+    if !gives_device(store, ws_opt, now_d) {
+      return lock_said(200, [("bodies", form::Json::Arr([])), ("lacking", form::Json::Arr([]))])
+    }
     let vals = store.bodies(ws=ws_opt).values()
     return lock_said(200, [("bodies", form::Json::Arr(vals)), ("lacking", form::Json::Arr([]))])
   }
