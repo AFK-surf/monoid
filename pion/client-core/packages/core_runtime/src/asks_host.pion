@@ -131,14 +131,17 @@ fn handle_dev_sign_in_call(sess : RuntimeSession, id : Int64, params : base_code
 /// runtime's accounts taken from what was written, the `accounts` topic told, answered `null`.
 fn dev_migrate_k(sess : RuntimeSession, id : Int64, req_login_gen : Int64, stored : views::StoredAccount) -> Unit {
   let lang = sess_lang(sess)
-  let written : Array[Option[base_codec::Json]] = [None]
   sess.refresh_coord.migrate_account_cas_k(
-    fn(rk : (sync::HostStorageRead) -> Unit) -> Unit { rk(read_accounts_file_state(sess.dir)) },
+    // (what a 401 refused, of any account, left out before the new tokens are held against what is kept, so it is
+    // neither written back nor held in memory, and an old refused one of the same account never stands over them)
+    fn(rk : (sync::HostStorageRead) -> Unit) -> Unit {
+      match read_accounts_file_state(sess.dir) {
+        sync::HostStorageRead::Found(j) => rk(sync::HostStorageRead::Found(filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, j)))
+        other => rk(other)
+      }
+    },
     fn(doc : base_codec::Json, wk : (Result[Unit, String]) -> Unit) -> Unit {
-      // (what a 401 refused stays out, on the disk and in memory alike)
-      let filtered = filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, doc, exempt_sub=stored.sub)
-      written[0] = Some(filtered)
-      let rc = write_accounts_file_raw(sess.dir, filtered)
+      let rc = write_accounts_file_raw(sess.dir, doc)
       if rc == 0 || (rc == -2 && sync_accounts_dir(sess.dir) == 0) {
         wk(Ok(()))
       } else {
@@ -151,14 +154,7 @@ fn dev_migrate_k(sess : RuntimeSession, id : Int64, req_login_gen : Int64, store
     fn(r : Result[(Array[views::StoredAccount], Map[String, String]), String]) -> Unit {
       match r {
         Err(msg) => emit_call_err(id, if msg == "login_expired" { "login_expired" } else { "storage_error" }, if msg == "login_expired" { i18n::tr(lang, "core-logic.accounts.login.expired") } else { msg })
-        Ok((all_list, all_sessions)) => {
-          let (list, sessions) = match written[0] {
-            Some(doc) => match sync::parse_stored_accounts_strict(doc) {
-              Some(l) => (l, sync::parse_stored_account_sessions(doc))
-              None => (all_list, all_sessions)
-            }
-            None => (all_list, all_sessions)
-          }
+        Ok((list, sessions)) => {
           sync_mem_accounts_from_list(sess, list, sessions)
           persist_accounts_doc(sess.db, sess.core)
           // (the account mounted given newer tokens: the cloud asked with them, as `on_adopt_or_update` does)

@@ -266,3 +266,102 @@ test "runtime: still.fail's own app or one of its own as the device last said, i
   own.set("device", base_codec::json_obj([("app", base_codec::json_str("desktop"))]))
   rat_must(startup_own_app(own, sess.db), "the device's own word first")
 }
+
+test "runtime: dev.signIn of an account whose tokens a 401 refused takes the new ones, never the refused ones back" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.origin = "http://127.0.0.1:8787"
+  wire_asks_host(sess.core, h.sh, false)
+  let a = views::StoredAccount::{ sub: "u-a", email: "alice@example.com", name: "Alice", picture: "", access: "acc-a", refresh: "ref-a", access_expires: 0L }
+  let x = views::StoredAccount::{ sub: "u-x", email: "x@example.com", name: "X", picture: "", access: "acc-x", refresh: "ref-x", access_expires: 999L }
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  sids.set("u-x", "s-x")
+  set_accounts_file(base_codec::json_stringify(sync::serialize_stored_accounts([a, x], sessions=Some(sids))))
+  sess.rejected_tuples_in_memory.set("u-x", ("s-x", "ref-x"))
+  pion_rt_test_emitted_clear()
+  rat_send_bare(sess, "{\"id\":101,\"call\":\"dev.signIn\",\"params\":{\"user\":\"x\"}}")
+  // (the new tokens last less than the refused ones: those are left out before they are held against them)
+  h.reply(match h.take_fetch("http://127.0.0.1:8787/__dev/account?user=x") { Some(c) => c; None => panic("held") }, 200, "{\"sub\":\"u-x\",\"email\":\"x@example.com\",\"access\":\"acc-x2\",\"refresh\":\"ref-x2\",\"accessExpires\":100}")
+  rat_must(emitted("\"id\":101,\"ok\":null") == 1, "answered: " + emitted_text())
+  let disk = rat_accounts(sess)
+  rat_must(disk.contains("acc-x2") && !disk.contains("ref-x\"") && !disk.contains("acc-x\""), "the new tokens: " + disk)
+  let mut held = ""
+  for acct in sess.accounts {
+    if acct.sub == "u-x" {
+      held = acct.access
+    }
+  }
+  rat_must(held == "acc-x2", "in memory too: " + held)
+}
+
+test "runtime: a stopping session waits for the changelog's write on its way and the one after it, read back as it starts again" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let kept : Map[String, Bytes] = Map::new()
+  wire_asks_host(sess.core, h.sh, false)
+  send(h, sess, "{\"id\":102,\"call\":\"client.device\",\"params\":{\"app\":\"web\",\"build\":\"0.1.1\"}}")
+  // (its first read answered: nothing kept; then the first write held, A on its way)
+  match h.take_storage_get(sync::CHANGELOG_KEY) {
+    Some(c) => {
+      h.sh.answer(c.id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+      let _ = h.rt.run_ready()
+    }
+    None => panic("no first read")
+  }
+  rat_must(sess.core.changelog_pending(), "A on its way")
+  // B said while A is on its way
+  send(h, sess, "{\"id\":103,\"call\":\"client.device\",\"params\":{\"app\":\"web\",\"build\":\"0.1.2\"}}")
+  send(h, sess, "{\"id\":104,\"call\":\"changelog.seen\",\"params\":{}}")
+  let mut pumped = 0
+  runtime_flush_changelog(sess, fn(done : () -> Bool, _ms : Int64) -> Bool {
+    // (one answer at a time, looked at between: B's write on its way still waited for)
+    while !done() && pumped < 20 {
+      rat_storage_one(h, kept)
+      let _ = h.rt.run_ready()
+      pumped += 1
+    }
+    done()
+  })
+  rat_must(!sess.core.changelog_pending(), "nothing left waiting")
+  let written = match kept.get(sync::CHANGELOG_KEY) { Some(b) => sync::ask_text_of(b); None => "" }
+  rat_must(written.contains("\"build\":2") && written.contains("\"seen\":2"), "B written: " + written)
+  // started again: read of the device
+  let h2 = Harness::new()
+  let next = signed_in_session(h2)
+  wire_asks_host(next.core, h2.sh, false)
+  next.core.changelog_start()
+  let _ = h2.rt.run_ready()
+  rat_storage(h2, kept)
+  pion_rt_test_emitted_clear()
+  send(h2, next, "{\"id\":105,\"subscribe\":{\"topic\":\"changelog\",\"news\":true}}")
+  rat_must(emitted("\"build\":2") >= 1, "read back: " + emitted_text())
+}
+
+/// The first `storage.*` call held, answered from `kept`.
+fn rat_storage_one(h : Harness, kept : Map[String, Bytes]) -> Unit {
+  for i in 0..<h.held.length() {
+    let c = h.held[i]
+    if c.taken || !c.op.starts_with("storage.") {
+      continue
+    }
+    c.taken = true
+    let key = match base_codec::json_get(c.args, "key") {
+      Some(base_codec::Json::Str(k)) => k
+      _ => ""
+    }
+    if c.op == "storage.get" {
+      match kept.get(key) {
+        Some(b) => h.sh.answer(c.id, base_codec::json_obj([]), bytes=Some(b))
+        None => h.sh.answer(c.id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+      }
+    } else {
+      match c.bytes {
+        Some(b) => if c.op == "storage.set" { kept.set(key, b) }
+        None => ()
+      }
+      h.sh.answer(c.id, base_codec::json_obj([]))
+    }
+    return
+  }
+}
