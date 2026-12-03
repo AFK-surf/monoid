@@ -330,6 +330,9 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     if (!source) return check("failed", t("station.profile.unknownProvider"), null);
     const at = endpoints(source, o.via.endpoint, o.via.protocol);
     if (!at) return check("failed", t("station.profile.addressNeeded"), null);
+    // A server the station starts for its sessions, not running now (no address given): nothing is asked of it, which
+    // would start it and load its model for a check, and it is fine as it is.
+    if (source.served && o.via.endpoint === undefined) return check("ok", t("station.profile.servedCold", { provider: source.name }), null);
     // Signed in to Kimi: a sign-in no longer renewed, or a token refused, is one to sign in again.
     if (o.login === true && o.key === "") return check("login", t("station.profile.kimiSignedOut"), null);
     if (source.id === "google-vertex") {

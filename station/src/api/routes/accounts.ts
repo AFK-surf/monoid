@@ -170,7 +170,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     // Each account's last hours, as the Profile overview draws them (accounts/pace.ts): read off the main thread when
     // the station's readers are wired, else synchronously from the store.
     route("GET", /^\/*profiles\/+pace\/*$/, (r) => answer(async (a) => ok(await a.paceResponseAsync(r.viewer, { v: param(r, "v"), sinceRev: param(r, "sinceRev") })))),
-    route("POST", /^\/*profiles\/+([^/]+)\/+check(?:\/.*)?$/, (r, [id]) => answer(async (a) => ok(await a.askedCheck(segment(id!), r.lang)))),
+    route("POST", /^\/*profiles\/+([^/]+)\/+check(?:\/.*)?$/, (r, [id]) => answer(async (a) => ok(await a.askedCheck(segment(id!), r.lang, input(r).byPerson === true)))),
     route("GET", /^\/*profiles\/+([^/]+)\/+fusion(?:\/.*)?$/, (_r, [id]) => answer((a) => ok({ fusion: a.fusionView(segment(id!)) }))),
     route("POST", /^\/*profiles\/+([^/]+)\/+reset-quota(?:\/.*)?$/, (r, [id]) =>
       answer(async (a) => {

@@ -20,6 +20,8 @@ struct FmSource {
   protocols : Array[String]
   key_optional : Bool
   legacy : Option[String]
+  /// A model server its station starts and ends itself (Portato): no address or key is asked for it.
+  served : Bool
 }
 
 fn fm_src(
@@ -35,9 +37,13 @@ fn fm_src(
   protocols : Array[String] = [],
   key_optional : Bool = false,
   legacy : Option[String] = None,
+  served : Bool = false,
 ) -> FmSource {
-  FmSource::{ id, name, group, mark, chat, responses, anthropic, decision, endpoint_required, protocols, key_optional, legacy }
+  FmSource::{ id, name, group, mark, chat, responses, anthropic, decision, endpoint_required, protocols, key_optional, legacy, served }
 }
+
+/// `UNSERVED`: where a served source speaks before its station has started it (nothing listens there).
+let FM_UNSERVED : String = "http://127.0.0.1:0"
 
 /// `GROUPS`.
 let FM_GROUPS : Array[String] = ["labs", "gateways", "hosted", "local"]
@@ -80,8 +86,9 @@ fn fm_sources() -> Array[FmSource] {
     fm_src("nvidia", "NVIDIA", "hosted", Some("nvidia"), chat=Some("https://integrate.api.nvidia.com/v1")),
     fm_src("baseten", "Baseten", "hosted", Some("baseten"), chat=Some("https://inference.baseten.co/v1")),
     fm_src("cloudflare-workers-ai", "Cloudflare Workers AI", "hosted", Some("cloudflare"), endpoint_required=true, protocols=["chat_completions"]),
-    fm_src("ollama", "Ollama", "local", None, endpoint_required=true, protocols=["chat_completions"], key_optional=true),
+    fm_src("ollama", "Ollama", "local", Some("ollama"), endpoint_required=true, protocols=["chat_completions"], key_optional=true),
     fm_src("custom", "Custom", "local", None, endpoint_required=true, protocols=["chat_completions", "responses", "anthropic"], key_optional=true),
+    fm_src("portato", "Portato", "local", Some("portato"), protocols=["anthropic"], key_optional=true, served=true),
   ]
 }
 
@@ -262,6 +269,9 @@ struct FmEndpoints {
 
 /// `endpoints`: a source's endpoints; for one at the person's own address, derived from it and the protocol chosen.
 fn fm_endpoints(source : FmSource, endpoint : Option[String], protocol : Option[String]) -> Option[FmEndpoints] {
+  if source.served {
+    return Some(FmEndpoints::{ chat: None, responses: None, anthropic: Some(FM_UNSERVED), decision: None })
+  }
   if !source.endpoint_required {
     return Some(FmEndpoints::{ chat: source.chat, responses: source.responses, anthropic: source.anthropic, decision: source.decision })
   }
@@ -317,9 +327,21 @@ fn fm_endpoints(source : FmSource, endpoint : Option[String], protocol : Option[
   Some(at)
 }
 
+/// Whether provider `id` is a model server its station starts itself (Portato).
+pub fn fm_served(id : String) -> Bool {
+  match fm_find(id) {
+    Some(found) => found.served
+    None => false
+  }
+}
+
 /// `usesNames(uses(e, source))`: what an endpoint set runs, by id, in `uses`' order (`claude`, `codex`, `dsh`, `grok`,
 /// `agy`, `pi`, `decision`).
 fn fm_uses_names(e : FmEndpoints, source : String) -> Array[String] {
+  // (a server the station starts itself runs Claude Code alone)
+  if fm_served(source) {
+    return if e.anthropic.is_some() { ["claude"] } else { [] }
+  }
   let dsh = e.chat.is_some() || e.responses.is_some() || e.anthropic.is_some()
   let grok = source == "xai" && e.responses.is_some()
   let agy = (source == "google" && e.chat.is_some()) || source == "google-vertex"

@@ -387,6 +387,31 @@ test("an_account_its_provider_refuses_says_so_whatever_its_check_found", () => {
   assert.equal(ok.checkText, "可用");
 });
 
+test("a_profile_on_a_server_its_station_starts_says_the_servers_state_and_nothing_while_it_is_cold", () => {
+  const on = (serving: J | undefined): [string, string] => {
+    const q = p.profile({ check: { state: "ok" }, access: { kind: "api-provider", provider: "portato" }, ...(serving === undefined ? {} : { serving }) });
+    return [q.checkText, q.checkTone];
+  };
+  // Cold (and any other profile): its check's words, green, which its row leaves out.
+  assert.deepEqual(on(undefined), ["可用", "green"]);
+  assert.deepEqual(on({ state: "cold" }), ["可用", "green"]);
+  const served = p.profile({ check: { state: "ok" }, access: { kind: "api-provider", provider: "portato" } });
+  assert.deepEqual([served.group, served.groupTitle], ["local", "本地"], "it has no key: not listed under API Key");
+  assert.equal(p.profile({ access: { kind: "api-provider", provider: "ollama", key: "" } }).group, "key");
+  assert.deepEqual(on({ state: "starting" }), ["启动中", "neutral"]);
+  assert.deepEqual(on({ state: "using" }), ["使用中", "neutral"]);
+  assert.deepEqual(on({ state: "warm" }), ["待命", "neutral"]);
+  assert.deepEqual(on({ state: "failed", error: "这台机器没装 Portato" }), ["启动失败：这台机器没装 Portato", "red"]);
+  assert.deepEqual(on({ state: "failed" }), ["启动失败", "red"]);
+  // A start that failed is trouble: said with why, counted for attention, and its next step a check (which starts it).
+  const failed = p.profile({ check: { state: "ok" }, access: { kind: "api-provider", provider: "portato" }, serving: { state: "failed", error: "Portato 反复退出" } });
+  assert.deepEqual([failed.trouble.title, failed.trouble.detail, failed.trouble.action], ["启动失败", "Portato 反复退出", "check"]);
+  assert.ok(typeof failed.trouble.next === "string" && failed.trouble.next !== "");
+  assert.equal(p.profile({ check: { state: "ok" }, serving: { state: "using" } }).trouble, null, "none while it runs");
+  // One turned off says that, whatever its server does.
+  assert.equal(p.profile({ enabled: false, serving: { state: "using" } }).checkText, "已停用");
+});
+
 test("a_profiles_check_line_leaves_out_the_address_that_is_its_name", () => {
   let q: J = { name: "claude5@example.com", check: { state: "ok", detail: "已登录，claude5@example.com，max" } };
   q = p.profile(q);

@@ -2271,6 +2271,11 @@ pub fn try_intercept_async_admin_op(
         }
         None => return Some(Err(station_api::json_error(400, station_ops::tr(ops_lang, "station.profile.unknownProvider"))))
       }
+      // A model server the station starts itself (Portato): this engine does not start one yet, so no profile is made
+      // on it here (and its tile is not offered: `overview_providers`).
+      if src.served {
+        return Some(Err(station_api::json_error(400, station_ops::tr(ops_lang, "station.modelServer.none"))))
+      }
       let chosen_proto = if src.endpoint_required {
         match proto_opt {
           Some(p) => Some(p)

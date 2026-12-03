@@ -37,6 +37,10 @@ pub struct WholeApiRuntimeHooks {
   pub mut resolved_update_channel : Option[() -> String]
   pub mut on_copies_restore : Option[(String, String, String, String, String) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut machine_logins : Option[(station_api::Lang) -> base_codec::Json]
+  /// A model server the station starts itself (`station/src/agents/model-servers.ts`), by its source's id: its state
+  /// for its profiles' rows (`{state, error?}`) where this station can run it, none where it cannot (its tile is not
+  /// offered then). No hook: this station runs none.
+  pub mut model_server : Option[(String, station_api::Lang) -> Option[base_codec::Json]]
   pub mut rigs_for : Option[(String) -> base_codec::Json]
   pub mut copies_restoring_json : Option[(String) -> Option[base_codec::Json]]
   pub mut on_xshare_reconcile : Option[(String, String, String) -> Unit]
@@ -98,6 +102,7 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     resolved_update_channel: None,
     on_copies_restore: None,
     machine_logins: None,
+    model_server: None,
     rigs_for: None,
     copies_restoring_json: None,
     on_xshare_reconcile: None,

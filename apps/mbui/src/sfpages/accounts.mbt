@@ -448,7 +448,7 @@ fn profile_head_node(
   let facts = fn() {
     let pv = p()
     let ak = text(field(pv, "access"), "kind")
-    let kind_word = if ak == "api-provider" && text(pv, "providerName") != "" {
+    let kind_word = if ak == "api-provider" && text(pv, "group") != "local" && text(pv, "providerName") != "" {
       "API key · " + text(pv, "providerName")
     } else if ak == "anthropic-api" {
       "API key · Anthropic"
@@ -1113,7 +1113,7 @@ fn open_profile_disable_modal(
             let list = if affected.length() > 0 { affected } else { @signals.untracked(rows) }
             let ws_names = list.map(fn(w) { text(Some(w), "name") }).join(@sf.t("core-views.list_separator"))
             let access = field(pv, "access")
-            let keyed = ["api-provider", "anthropic-api", "opencode-go"].contains(text(access, "kind")) && !flag(access, "login")
+            let keyed = ["api-provider", "anthropic-api", "opencode-go"].contains(text(access, "kind")) && !flag(access, "login") && text(pv, "group") != "local"
             let words = @sf.t(
               if keyed { "web-pages.profiles.disableAllWorkspacesKeyBody" } else { "web-pages.profiles.disableAllWorkspacesBody" },
               args=[("workspaces", ws_names)],
@@ -1173,7 +1173,7 @@ fn profile_menu(
   let machine = flag(p, "machine")
   let copy = profile_copy(p)
   let access = field(p, "access")
-  let keyed = ["api-provider", "anthropic-api", "opencode-go"].contains(text(access, "kind")) && !flag(access, "login")
+  let keyed = ["api-provider", "anthropic-api", "opencode-go"].contains(text(access, "kind")) && !flag(access, "login") && text(p, "group") != "local"
   let manages = @signals.untracked(fn() { profile_manages(core, here, address) })
   let can_disable = manages && ((!machine && !copy && has(p, "enabled")) || profile_pausable(p))
   let item = if machine { @sf.t("web-pages.profiles.disable") } else { @sf.t("web-pages.profiles.delete") }
@@ -2615,7 +2615,7 @@ fn profile_settings_node(
   let access = fn() { field(p(), "access") }
   let kind = fn() { text(access(), "kind") }
   let machine = fn() { flag(p(), "machine") }
-  let keyed = fn() { ["opencode-go", "anthropic-api", "api-provider"].contains(kind()) && !flag(access(), "login") }
+  let keyed = fn() { ["opencode-go", "anthropic-api", "api-provider"].contains(kind()) && !flag(access(), "login") && text(p(), "group") != "local" }
   let busy = fn() { is_doing(core, ["profile.put"], on) }
   let put = fn(what : String, key : String, value : Bool, done : String) {
     @settings.act(core, what, "profile.put", obj([("station", str(address)), ("id", str(id)), ("input", obj([(key, Json::boolean(value))]))]), done~)
