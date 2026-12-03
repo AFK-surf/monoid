@@ -72,7 +72,7 @@ test("each member's overview, asked and told on a stream coming back, is of thei
     language: "en",
     acceptAutoChats: true,
     profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"], share: { id: "sh-0123456789", allow: null } }],
-    connects: [slack, feishu],
+    connects: [slack, feishu, { id: "g3", ws: "w2", kind: "feishu", enabled: false, bind: { runtime: "claude", profile: "p" }, feishu: { appId: "cli_other", appSecret: "fixture" } }],
   });
   mkdirSync(join(a.data, "share"), { recursive: true });
   writeFileSync(join(a.data, "share", "state.json"), JSON.stringify({ hosted: { "sh-0123456789": { version: 1, hash: "", kind: "profile", name: "p", allow: null, told: { [ELSEWHERE]: 1 } } }, borrowed: {}, moved: {}, autoPeers: {} }));
@@ -111,25 +111,25 @@ test("each member's overview, asked and told on a stream coming back, is of thei
     const since = [await logAt(home.conn), await logAt(joined.conn)];
     const told = [await resumedOverview(home.conn, since[0]!), await resumedOverview(joined.conn, since[1]!)];
     for (const [who, o, mine, theirs, name, chats] of [
-      ["home, asked", homeView, "s1", "f2", "Home", 0],
-      ["joined, asked", joinedView, "f2", "s1", "Joined", 1],
-      ["home, told", told[0], "s1", "f2", "Home", 0],
-      ["joined, told", told[1], "f2", "s1", "Joined", 1],
+      ["home, asked", homeView, ["s1"], "f2, g3", "Home", 0],
+      ["joined, asked", joinedView, ["f2", "g3"], "s1", "Joined", 1],
+      ["home, told", told[0], ["s1"], "f2, g3", "Home", 0],
+      ["joined, told", told[1], ["f2", "g3"], "s1", "Joined", 1],
     ] as const) {
       const ids = o.connects.map((c: any) => c.id);
-      assert.deepEqual(ids, [mine], `${who}: its own workspace's connects alone, never ${theirs}`);
+      assert.deepEqual(ids, mine, `${who}: its own workspace's connects alone (one named by \`ws\` too), never ${theirs}`);
       assert.equal(o.mesh.workspaceId, name === "Home" ? "w1" : "w2", `${who}: its workspace's mesh`);
       assert.equal(o.mesh.workspaceName, name, `${who}: its workspace's name`);
       assert.equal(o.counts.sessions, chats, `${who}: the chats of its workspace counted`);
       assert.equal(o.counts.running + o.counts.warm, 0, `${who}: nothing at work`);
       const share = o.profiles[0].share;
       assert.equal(share.users.includes(ELSEWHERE), name === "Home", `${who}: a station of the home workspace alone shown to its members`);
-      assert.deepEqual(o.profiles[0].usedBy, [mine], `${who}: the connects a profile runs, of its own workspace alone`);
+      assert.deepEqual(o.profiles[0].usedBy, mine, `${who}: the connects a profile runs, of its own workspace alone`);
       assert.equal(o.autoChats.enabled, true, `${who}: takes chats assigned automatically, as config.json says`);
       assert.equal(o.autoChats.canEdit, name === "Home", `${who}: only the station's managers change it (the joined member is no manager)`);
       const { shaped, dropped } = throughCore(o);
       assert.equal(dropped, 0, `${who}: the core keeps every connect`);
-      assert.equal(shaped.connects[0].id, mine, `${who}: as it was sent`);
+      assert.deepEqual(shaped.connects.map((c: any) => c.id), mine, `${who}: as it was sent`);
     }
     const f2 = joinedView.connects[0];
     assert.equal(f2.mode, "multi-session", "a connect naming no way is multi-session, as Node says it");

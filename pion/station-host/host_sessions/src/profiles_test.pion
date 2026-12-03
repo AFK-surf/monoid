@@ -155,7 +155,10 @@ test "a profile's workspaces and the connects it runs are judged on the one read
     jparse("{\"id\":\"c\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-4-1\"}}"),
     jparse("{\"id\":\"d\",\"bind\":{\"runtime\":\"codex\"}}"),
     jparse("{\"id\":\"e\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}}"),
+    jparse("{\"id\":\"f\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"}}"),
+    jparse("{\"id\":\"g\",\"ws\":\"w2\",\"bind\":{\"runtime\":\"claude\"}}"),
   ]
-  debug_assert(base_codec::json_stringify(base_codec::json_arr(connects_used_by(own,connects,home))) == "[\"a\",\"e\"]", "of its runtime, allowed where the connect is, not bound to a model it disabled")
-  debug_assert(base_codec::json_stringify(base_codec::json_arr(connects_used_by(copy,connects,home))) == "[\"b\"]", "a copy: the connects of the workspaces it serves")
+  let runs = [base_codec::json_str("claude-opus-5-5"), base_codec::json_str("claude-opus-4-1")]
+  debug_assert(base_codec::json_stringify(base_codec::json_arr(connects_used_by(own,runs,connects,home))) == "[\"a\",\"e\"]", "of its runtime, allowed where the connect is, serving the model it is bound to: not one it disabled (c), nor one it does not run (f), nor where it is withheld, by `ws` too (b, g)")
+  debug_assert(base_codec::json_stringify(base_codec::json_arr(connects_used_by(copy,[],connects,home))) == "[\"b\",\"g\"]", "a copy: the connects of the workspaces it serves, named by `workspace` or `ws`")
 }

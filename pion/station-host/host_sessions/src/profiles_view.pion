@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "host_mesh"
 import "host_upkeep"
 import "sql_db"
@@ -26,7 +27,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   // (the connects the viewer is shown, as the overview's own list: overview_scope.pion)
   let sight = scope_of(viewer)
   let connects : Array[base_codec::Json] = []
-  match prop(cfg,"connects") { Arr(cs) => { for c in cs { if scope_sees(sight,field(c,"workspace")) { connects.push(c) } } }; _ => () }
+  match prop(cfg,"connects") { Arr(cs) => { for c in cs { if scope_sees(sight,host_connects::connect_workspace(c)) { connects.push(c) } } }; _ => () }
   for p in ps {
     let id = field(p,"id")
     if id == "" { continue }
@@ -48,18 +49,20 @@ fn profile_serves_ws(p : base_codec::Json, ws : Option[String], home : Option[St
 }
 
 // The connects of those shown whose sessions can run on profile `p` (accounts/index.ts `usedBy`): of a runtime it runs,
-// allowed in the connect's workspace, and not bound to a model it has disabled (profile_models.pion).
-fn connects_used_by(p : base_codec::Json, connects : Array[base_codec::Json], home : Option[String]) -> Array[base_codec::Json] {
+// allowed in the connect's workspace, and serving the model it is bound to (`models`: those the profile runs; disabled
+// ones refused: sessions/pool.ts `serves`, profile_models.pion `profile_serves_model`).
+fn connects_used_by(p : base_codec::Json, models : Array[base_codec::Json], connects : Array[base_codec::Json], home : Option[String]) -> Array[base_codec::Json] {
   let runtime = field(p,"runtime")
   let runtimes = match prop(p,"runtimes") { Arr(rs) if rs.length() > 0 => string_items(base_codec::json_arr(rs)); _ => if runtime != "" { [runtime] } else { [] } }
-  let models = station_drivers::Profile::{..station_drivers::Profile::default(field(p,"id"),station_drivers::runtime_kind_from_str(runtime),""),disabled_models:string_items(prop(p,"disabledModels"))}
+  let named = field(p,"model")
+  let prof = station_drivers::Profile::{..station_drivers::Profile::default(field(p,"id"),station_drivers::runtime_kind_from_str(runtime),""),models:string_items(base_codec::json_arr(models)),disabled_models:string_items(prop(p,"disabledModels")),model:if named == "" { None } else { Some(named) }}
   let out : Array[base_codec::Json] = []
   for c in connects {
     let bind = prop(c,"bind")
-    let at = match field(c,"workspace") { "" => home; ws => Some(ws) }
+    let at = match host_connects::connect_workspace(c) { "" => home; ws => Some(ws) }
     let model = field(bind,"model")
     if !runtimes.contains(field(bind,"runtime")) || !profile_serves_ws(p,at,home) { continue }
-    if model != "" && station_drivers::profile_refuses_model_for(models,field(bind,"runtime"),Some(model)) { continue }
+    if !station_drivers::profile_serves_model(prof,if model == "" { None } else { Some(model) }) { continue }
     out.push(base_codec::json_str(field(c,"id")))
   }
   out
@@ -96,7 +99,7 @@ fn profile_view(w : World, data : String, p : base_codec::Json, check : base_cod
   let enabled = !(prop(p,"enabled") is Bool(false))
   let machine = prop(p,"machine") is Bool(true)
   let subscription = kind == "subscription"
-  let used_by = if enabled { connects_used_by(p,connects,home) } else { [] }
+  let used_by = if enabled { connects_used_by(p,models,connects,home) } else { [] }
   let login_command = if !subscription { "" } else if machine {
     match runtime { "claude" => "claude auth login"; "codex" => "codex login"; _ => "" }
   } else {

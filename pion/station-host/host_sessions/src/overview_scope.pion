@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "host_mesh"
 import "sql_db"
 
@@ -56,7 +57,7 @@ fn scoped_sessions(db : sql_db::Db, sight : Option[OverviewScope], keys : Array[
 // The connects config.json names that the viewer sees, by id.
 fn scoped_connect_ids(cfg : base_codec::Json, sight : Option[OverviewScope]) -> Map[String,Bool] {
   let out : Map[String,Bool] = Map::new()
-  match prop(cfg, "connects") { Arr(cs) => { for c in cs { if scope_sees(sight, field(c, "workspace")) { out.set(field(c, "id"), true) } } }; _ => () }
+  match prop(cfg, "connects") { Arr(cs) => { for c in cs { if scope_sees(sight, host_connects::connect_workspace(c)) { out.set(field(c, "id"), true) } } }; _ => () }
   out
 }
 

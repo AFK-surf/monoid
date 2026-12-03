@@ -60,6 +60,13 @@ fn normalize_station_list(raw : Array[String]) -> Array[String] {
   out
 }
 
+// The workspace a connect of config.json is of ("": the home one): its `workspace`, else its `ws`. The one rule the
+// connects run by and every page that shows them goes by.
+pub fn connect_workspace(item : base_codec::Json) -> String {
+  let raw_ws = j_str(item, "workspace").trim()
+  if raw_ws != "" { raw_ws } else { j_str(item, "ws").trim() }
+}
+
 pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
   let out : Array[LiveConnectConfig] = []
   let text = match read_file_bytes(data + "/config.json") { Ok(b) => b.to_string(); Err(_) => return out }
@@ -70,8 +77,7 @@ pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
     let kind = http::ascii_lower(j_str(item, "kind").trim())
     if id == "" || kind == "" { continue }
     let name = j_str(item, "name").trim()
-    let raw_ws = j_str(item, "workspace").trim()
-    let connect_ws = if raw_ws != "" { raw_ws } else { j_str(item, "ws").trim() }
+    let connect_ws = connect_workspace(item)
     let enabled = j_bool(item, "enabled", true)
     let mode = j_str(item, "mode").trim()
     let require_mention = j_bool(item, "requireMention", true)
