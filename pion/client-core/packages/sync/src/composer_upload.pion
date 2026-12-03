@@ -45,15 +45,21 @@ struct ComposerUploads {
   uploads : Map[String, ComposerUpload]
   sources : Map[String, ComposerSource]
   mut turn : Int
+  // how far each has gone, by upload id (`#sent`: a message sent part way through starts from there)
+  sent : Map[String, Int64]
+  // the drive files being staged at their station, by upload id (composer_stage.pion)
+  staging : Map[String, Bool]
 }
 
 fn ComposerUploads::new() -> ComposerUploads {
-  ComposerUploads::{ uploads: Map::new(), sources: Map::new(), turn: 0 }
+  ComposerUploads::{ uploads: Map::new(), sources: Map::new(), turn: 0, sent: Map::new(), staging: Map::new() }
 }
 
 fn ComposerUploads::clear(self : ComposerUploads) -> Unit {
   self.uploads.clear()
   self.sources.clear()
+  self.sent.clear()
+  self.staging.clear()
 }
 
 /// A station let go of: its files going up and waiting for it go with it.
@@ -204,6 +210,10 @@ fn ClientCore::composer_added(self : ClientCore, key : String, st : String, sour
       }
     }
   }
+  // (a station's drive files sent as files: staged there, composer_stage.pion)
+  if !wait {
+    self.composer_stage_due(key, st)
+  }
 }
 
 /// A file kept whole on the device while it is in a draft or its message waits (`#keepWhole`), with what it is
@@ -272,6 +282,10 @@ fn ClientCore::composer_upload(self : ClientCore, st : String, id : String, name
     }
     said[0] = sent
     change(fn(f : ComposerFile) -> ComposerFile { file_with(f, Some(sent), f.done, f.error, f.waits) })
+    // (and on the rows of the messages that wait for it: `uploadChanged`)
+    if stands() {
+      self.composer_went(id, sent)
+    }
   }
   let finish = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     let waiting = upload.waiters.copy()

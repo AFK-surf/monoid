@@ -167,8 +167,9 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           refresh_chats = true
           all_chats_dirty = true
           refresh_chat = true
-        } else if kind == "pending_queue" {
-          // (a message sent to a chat asked for here, or taken back: its page's outbox)
+        } else if kind == "pending_queue" || kind == "upload" {
+          // (a message sent to a chat asked for here, or taken back: its page's outbox; how far a file of a message
+          // went, `uploadChanged`)
           refresh_chat = true
         }
         sync::CoreEvent::OverlayRolledBack(_, _, kind, _, _) =>
@@ -248,6 +249,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     if refresh_jobs {
       emit_topic_refresh(sess, "chatJobs")
       emit_topic_refresh(sess, "longJobs")
+      // (a job's card: what is held of it as it was told, `job`)
+      emit_topic_refresh(sess, "job")
       emit_topic_refresh(sess, "fleet")
     }
     flush_session_md_stores(sess)

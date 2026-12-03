@@ -815,6 +815,16 @@ pub struct StationEvents {
   mut reopening : Bool
   // when the stream last brought anything, on the runtime's clock (none: never)
   mut heard_at : Int64
+  // where the device is in the station's log, written down with what its events changed (`station_events_heard.pion`)
+  mut cursor : store::EventCursor
+  // the readings afresh under way, by their epoch: the lists each has yet to read
+  heard_readings : Map[Int, Map[String, Bool]]
+  // whether a job's card is shown (`Data.jobShown`): one over that was never held is written only then
+  mut job_shown : (String, String) -> Bool
+  // the account database's count of jobs over written since they were last let go of (`db/jobs.ts` `closedWritten`)
+  mut closed_jobs : store::ClosedJobsCount
+  // its jobs' list answered on this link (`sync.ts` `#read` of `jobs`' `jobUnheld`)
+  mut on_jobs_listed : () -> Unit
 }
 
 pub fn StationEvents::new(
@@ -882,6 +892,11 @@ pub fn StationEvents::new(
     handing_over: false,
     reopening: false,
     heard_at: -1L,
+    cursor: store::EventCursor::new(None),
+    heard_readings: Map::new(),
+    job_shown: fn(_st : String, _id : String) -> Bool { false },
+    closed_jobs: store::ClosedJobsCount::new(),
+    on_jobs_listed: fn() -> Unit { () },
   }
 }
 
@@ -1103,6 +1118,8 @@ pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
   self.clear_handover()
   self.heard_at = -1L
   self.last_event_id = None
+  self.cursor = store::EventCursor::new(None)
+  self.heard_readings.clear()
   self.attempts = 0
   self.paused_for_admission = false
   self.sessions.clear()

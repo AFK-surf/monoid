@@ -288,6 +288,8 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   let changed_peek_sessions : Array[String] = []
   let changed_peek_threads : Array[Int] = []
   let mut pending_last_event_id : Option[String] = None
+  // (where the device is, as it was before this burst: put back where its writes are rolled back)
+  let cursor_was = self.cursor.copy()
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut applied = 0
@@ -297,6 +299,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         Some(eid) => {
           if eid.length() > 0 {
             pending_last_event_id = Some(eid)
+            self.cursor.heard(eid)
           }
         }
         None => ()
@@ -371,10 +374,24 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         }
       }
     }
+    // Written down in the same write as what the events changed (`link.ts` `toKeep`): a core after this one takes up
+    // from it. Not where the station said it missed some (read afresh now, `snapshot`'s `reading`).
+    if !missed_flag[0] {
+      match self.cursor.to_keep() {
+        Some(id) => match store::heard_put_in_burst(b, self.workspace, self.heard_address(), id) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+        None => ()
+      }
+    }
     sql::SqlResult::Ok(applied)
   })
   match res {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Err(e) => {
+      self.cursor.put_back(cursor_was)
+      sql::SqlResult::Err(e)
+    }
     sql::SqlResult::Ok(applied) => {
       match pending_last_event_id {
         Some(eid) => self.last_event_id = Some(eid)

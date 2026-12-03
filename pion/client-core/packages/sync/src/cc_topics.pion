@@ -22,6 +22,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     "live" => self.evaluate_live_topic(id, topic)
     "history" => self.evaluate_history_topic(id, topic)
     "session" => self.evaluate_session_topic(id, topic)
+    "job" => self.evaluate_job_topic(id, topic)
     "sessions" => self.evaluate_sessions_topic(id, topic)
     "stationPart" => self.evaluate_station_part_topic(id, topic)
     "memberships" => self.evaluate_memberships_topic(id, topic)

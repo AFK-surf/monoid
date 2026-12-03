@@ -1,0 +1,323 @@
+// What the composer's files say as they go, 1:1 with `client/core-ts/src/composer.ts`: a file of a station's drive sent
+// as a file (`mode: "file"`, `#upload`'s `driveStage`: `POST /drive/stage {root, path, zip?}`, that station copying it
+// among its uploads, `sent` its size and `done` its answer once it has), a picture's size read of its bytes as it is
+// added (`#measure` through `imageSize.ts` `shownSize`: `present`'s `image_shown_size`) and how far each has gone said
+// on the outbox's rows of the messages that wait for it (`views/local.ts` `uploadChanged`) and given to a message sent
+// before it was up (`views/calls.ts` `outgoing`'s `sizeOf` / `sentOf`). Not here: another station's drive file sent as
+// a file (read a part at a time from there, `remoteSource`), and a film's size (its picture track's header).
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "protocol"
+import "sql"
+
+/// Where a file is in a station's drive (`FileIn.drive`): its station (none: the one it was dragged from), its root
+/// and its path.
+pub struct ComposerDrive {
+  pub station : Option[String]
+  pub root : String
+  pub path : String
+}
+
+/// A file entry's `drive` (`composer.add`'s, a draft's kept `paths`), its station `fallback` where it names none.
+fn composer_drive_of(fj : base_codec::Json, fallback : String) -> Option[ComposerDrive] {
+  match base_codec::json_get(fj, "drive") {
+    Some(d) => match (base_codec::json_get(d, "root"), base_codec::json_get(d, "path")) {
+      (Some(base_codec::Json::Str(root)), Some(base_codec::Json::Str(path))) => {
+        let station = match base_codec::json_get(d, "station") {
+          Some(base_codec::Json::Str(s)) => Some(s)
+          _ => Some(fallback)
+        }
+        Some(ComposerDrive::{ station, root, path })
+      }
+      _ => None
+    }
+    None => None
+  }
+}
+
+fn composer_drive_json(d : ComposerDrive) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = []
+  match d.station { Some(s) => fs.push(("station", base_codec::json_str(s))); None => () }
+  fs.push(("root", base_codec::json_str(d.root)))
+  fs.push(("path", base_codec::json_str(d.path)))
+  base_codec::json_obj(fs)
+}
+
+/// `#measure`: a picture's or a film's size of the bytes in hand, read only of one whose type says it is one (or that
+/// says no type); none where its bytes do not say.
+fn composer_shown_size(fj : base_codec::Json, bytes : Bytes) -> Option[(Int, Int)] {
+  match base_codec::json_get(fj, "type") {
+    Some(base_codec::Json::Str(ty)) => if ty.length() > 0 && !ty.starts_with("image/") && !ty.starts_with("video/") {
+      return None
+    }
+    _ => ()
+  }
+  present::image_shown_size(bytes)
+}
+
+fn file_with_ref(f : ComposerFile, r : ComposerRef, sent : Option[Int64], done : Option[base_codec::Json], error : Option[String]) -> ComposerFile {
+  ComposerFile::{
+    id: f.id,
+    name: f.name,
+    size: f.size,
+    sent,
+    width: f.width,
+    height: f.height,
+    done,
+    error,
+    waits: false,
+    pasted: f.pasted,
+    ref_: Some(r),
+    link: f.link,
+    quote: f.quote,
+  }
+}
+
+fn ref_moded(r : ComposerRef, mode : String) -> ComposerRef {
+  ComposerRef::{ station: r.station, station_name: r.station_name, path: r.path, dir: r.dir, mode, drive: r.drive }
+}
+
+/// `composer.mode` to a file: a file dragged in from a station's drive goes up (its station copies it); one with no
+/// drive location said (its bytes would come of the page) is refused as before.
+fn ComposerManager::mode_file(self : ComposerManager, key : String, id : String) -> Result[Int, String] {
+  let s = self.state_for(key)
+  let mut updated = false
+  for i in 0..<s.files.length() {
+    let f = s.files[i]
+    if f.id != id {
+      continue
+    }
+    match f.ref_ {
+      Some(r) => {
+        if r.mode == "file" {
+          return Ok(s.version)
+        }
+        if r.drive.is_none() {
+          return Err("station file upload (mode=file) is not yet wired in Pion core")
+        }
+        s.files[i] = file_with_ref(f, ref_moded(r, "file"), None, f.done, None)
+        updated = true
+      }
+      None => ()
+    }
+  }
+  if !updated {
+    return Ok(s.version)
+  }
+  Ok(self.changed(key, s, count=true))
+}
+
+/// The size read of a file of any composer (`sizeOf`).
+fn ComposerManager::size_of(self : ComposerManager, id : String) -> Option[(Int, Int)] {
+  for k in self.state_order {
+    match self.states.get(k) {
+      Some(s) => {
+        let all = s.files.copy()
+        match s.taken {
+          Some(t) => {
+            for f in t.files {
+              all.push(f)
+            }
+          }
+          None => ()
+        }
+        for f in all {
+          if f.id == id {
+            match (f.width, f.height) {
+              (Some(w), Some(h)) => return Some((w, h))
+              _ => ()
+            }
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  None
+}
+
+/// The files of composer `key` sent as files from their station's drive and not up yet: each set going to `st`
+/// (`#upload`'s `driveStage`), once.
+fn ClientCore::composer_stage_due(self : ClientCore, key : String, st : String) -> Unit {
+  let s = self.composers.state_for(key)
+  for f in s.files.copy() {
+    match f.ref_ {
+      // (once: one going up, up, or failed is not staged again here, `#uploads.has(id)`)
+      Some(r) => if r.mode == "file" && f.done.is_none() && f.error.is_none() && !f.waits && self.composer_uploads.uploads.get(f.id).is_none() && self.composer_uploads.staging.get(f.id).is_none() {
+        match r.drive {
+          Some(d) => self.composer_stage(st, f.id, r, d)
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+/// `#upload` of a drive's file: one of station `st`'s drive staged among its uploads (`POST /drive/stage`), its card
+/// `sent` its size and `done` the station's answer once it is; one of another station's drive refused here (it would be
+/// read a part at a time from there), a station from before staging (`no route`) said so, a refusal said as it is.
+fn ClientCore::composer_stage(self : ClientCore, st : String, id : String, r : ComposerRef, d : ComposerDrive) -> Unit {
+  let change = fn(f : (ComposerFile) -> ComposerFile) -> Unit { self.composer_told(self.composers.patch_file(id, f)) }
+  let failed = fn(words : String) -> Unit {
+    change(fn(f : ComposerFile) -> ComposerFile { file_with_ref(f, ref_moded(r, "file"), f.sent, f.done, Some(words)) })
+  }
+  match d.station {
+    Some(from) => if from != st {
+      failed(i18n::tr(self.lang, "core-misc.composer.upload_failed"))
+      return
+    }
+    None => ()
+  }
+  match self.write_refused(st) {
+    Some(e) => {
+      failed(e.message)
+      return
+    }
+    None => ()
+  }
+  let tr = match self.station_transport_of(st) {
+    Some(t) => t
+    None => {
+      failed(i18n::tr(self.lang, "core-misc.composer.upload_failed"))
+      return
+    }
+  }
+  let epoch = self.account_epoch
+  let fs : Array[(String, base_codec::Json)] = [("root", base_codec::json_str(d.root)), ("path", base_codec::json_str(d.path))]
+  if r.dir {
+    fs.push(("zip", base_codec::json_bool(true)))
+  }
+  let body = base_codec::json_stringify(base_codec::json_obj(fs)).to_bytes()
+  self.composer_uploads.staging.set(id, true)
+  let _ = self.rt.fork_quiet_named("drive-stage:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("POST", "/drive/stage", [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+      fk(effect::Exit::Succeeded(()))
+      let mine = self.composer_uploads.staging.get(id).is_some()
+      self.composer_uploads.staging.remove(id)
+      if self.account_epoch != epoch || !mine || self.write_refused(st).is_some() {
+        return
+      }
+      match ex {
+        effect::Exit::Succeeded(reply) => {
+          let said = match base_codec::json_parse(bytes_to_str(reply.body)) {
+            base_codec::JsonParseResult::Ok(j) => j
+            _ => base_codec::json_obj([])
+          }
+          if reply.status >= 200 && reply.status < 300 {
+            change(fn(f : ComposerFile) -> ComposerFile { file_with_ref(f, ref_moded(r, "file"), Some(f.size), Some(said), None) })
+          } else if reply.status == 404 && bytes_to_str(reply.body).contains("no route") {
+            failed(i18n::tr(self.lang, "station.core.driveOldStation"))
+          } else {
+            failed(self.station_refusal(reply.status, said).message)
+          }
+        }
+        _ => failed(i18n::tr(self.lang, "core-misc.composer.upload_failed"))
+      }
+    })
+  })
+}
+
+/// How far a file has gone (`went`): said on the outbox's rows of the messages that wait for it, and kept for one sent
+/// later (`sentOf`).
+fn ClientCore::composer_went(self : ClientCore, id : String, sent : Int64) -> Unit {
+  self.composer_uploads.sent.set(id, sent)
+  self.local_outbox.upload_changed(id, [("sent", base_codec::json_int64(sent))])
+}
+
+/// `outgoing`'s uploads: each picture's size the page had not heard of yet, as read here since (`sizeOf`), and how far
+/// each has gone already (`sentOf`): its card goes on from there.
+fn ClientCore::uploads_now(self : ClientCore, uploads : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for u in uploads {
+    let id = match base_codec::json_get(u, "id") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => {
+        out.push(u)
+        continue
+      }
+    }
+    let mut next = u
+    let has = fn(k : String) -> Bool {
+      match base_codec::json_get(u, k) {
+        Some(base_codec::Json::Num(n, _)) => n > 0.0
+        _ => false
+      }
+    }
+    if !has("width") || !has("height") {
+      match self.composers.size_of(id) {
+        Some((w, h)) => next = ol_with(ol_with(next, "width", base_codec::json_int(w)), "height", base_codec::json_int(h))
+        None => ()
+      }
+    }
+    match self.composer_uploads.sent.get(id) {
+      Some(n) => next = ol_with(next, "sent", base_codec::json_int64(n))
+      None => ()
+    }
+    out.push(next)
+  }
+  out
+}
+
+/// `uploadChanged`: what is said of upload `upload` (its size, how far it went) put on each queued message of this
+/// account that waits for it, where it says otherwise, and its thread's rows written again.
+pub fn LocalOutbox::upload_changed(self : LocalOutbox, upload : String, patch : Array[(String, base_codec::Json)]) -> Unit {
+  let touched : Array[(String, Int)] = []
+  for i in 0..<self.queued_messages.length() {
+    let m = self.queued_messages[i]
+    let ups = match base_codec::json_get(m.raw_json, "uploads") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => continue
+    }
+    let mut changes = false
+    let next : Array[base_codec::Json] = []
+    for u in ups {
+      match base_codec::json_get(u, "id") {
+        Some(base_codec::Json::Str(x)) => if x == upload {
+          let mut v = u
+          for pi in 0..<patch.length() {
+            let (k, pv) = patch[pi]
+            let was = match base_codec::json_get(u, k) { Some(x) => base_codec::json_stringify(x); None => "" }
+            if was != base_codec::json_stringify(pv) {
+              changes = true
+              v = ol_with(v, k, pv)
+            }
+          }
+          next.push(v)
+        } else {
+          next.push(u)
+        }
+        _ => next.push(u)
+      }
+    }
+    if !changes {
+      continue
+    }
+    self.queued_messages[i] = OutboxMessage::{
+      station: m.station,
+      id: m.id,
+      client_key: m.client_key,
+      thread: m.thread,
+      author: m.author,
+      text: m.text,
+      created_at: m.created_at,
+      state: m.state,
+      seq: m.seq,
+      final_failed: m.final_failed,
+      unreached: m.unreached,
+      error: m.error,
+      raw_json: ol_with(m.raw_json, "uploads", base_codec::json_arr(next)),
+    }
+    if !touched.contains((m.station, m.thread)) {
+      touched.push((m.station, m.thread))
+    }
+  }
+  for ti in 0..<touched.length() {
+    let (st, th) = touched[ti]
+    let burst = sql::Burst::new(self.db)
+    let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, st, th) })
+    self.outbox.tell(CoreEvent::OverlayApplied(st, "outbox", "upload"))
+  }
+}
