@@ -83,6 +83,12 @@ pub struct CloudRoster {
   /// Joined workspaces whose moved chain the control plane offered this station (not yet pinned),
   /// mapped to the control-plane listed peer IDs in that joined workspace (`peer.ts:448-449`).
   pub moved_offered : Map[String, Array[String]]
+  /// Joined rig workspaces awaiting their workspace lock (`left_out` is `"unpinned"` or `"pending"`),
+  /// mapped to the control-plane listed peer IDs in that joined workspace (`cloud/state.ts` `bootstrapPeer`).
+  pub rig_pinning_peers : Map[String, Array[String]]
+  /// Workspaces whose pinned moved chain is still missing a trusted log or committed statement body
+  /// (`Cloud.syncingMoved`), mapped to non-removed unprotected peer IDs eligible for moved-lock bootstrap.
+  pub syncing_moved_ws : Map[String, Array[String]]
 }
 
 pub fn CloudRoster::empty() -> CloudRoster {
@@ -93,6 +99,8 @@ pub fn CloudRoster::empty() -> CloudRoster {
     stillfail_relays: [],
     memberships: [],
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
 }
 
@@ -127,7 +135,7 @@ pub fn CloudRoster::full_memberships(self : CloudRoster) -> Array[WorkspaceMembe
 pub fn CloudRoster::rig_in(self : CloudRoster, ws : String) -> Bool {
   match self.membership(ws) {
     Some(m) => m.is_rig_here
-    None => false
+    None => self.rig_pinning_peers.contains(ws)
   }
 }
 

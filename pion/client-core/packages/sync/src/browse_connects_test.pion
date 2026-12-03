@@ -268,7 +268,7 @@ test "4H-16a composer.picture: its key and id said; a picture kept here answered
   core.note_station_link(st, ConnectionState::Reconnecting(1000))
   let _ = cs_add(core, 1, key, st, "f1", "PNGBYTES")
   let _ = rt.run_ready()
-  // (kept as a picture: this core is handed no file's type, so one is put here as a host would say it)
+  // (added with no type said: kept again as a picture, as a host saying its type keeps it)
   core.drive_kept.forget_k(outbox_kept_id("f1"), fn() -> Unit {
     core.drive_kept.keep_k(outbox_kept_id("f1"), "outbox", 0L, 8L, "image/png", 0L, "PNGBYTES".to_bytes(), fn() -> Unit { () })
   })

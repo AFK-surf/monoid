@@ -117,6 +117,16 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       match rt.state_opt { Some(st) => st.remote_dedup.preempt_for_rpc_line(line); None => () }
       rt.on_peer_rpc(ctx, sid, line, bin_opt, auth, v2_bytes, is_front)
     },
+    on_unvouched_rig: Some(fn(ctx : DaemonCtx, ws : String, rig_id : String) -> Unit {
+      match rt.state_opt {
+        Some(st) => {
+          st.rig_meet_tracker.forget(ws, rig_id)
+          let now_s = (host_shim::wall_ms() / 1000L).to_double()
+          rig_meet_look(st.rig_meet_tracker, ctx, now_s, core=Some(st.core), retries=Some(st.rig_retries))
+        }
+        None => ()
+      }
+    }),
     on_stream_start: fn(ctx : DaemonCtx, sid : Int64, _line : String, auth : PeerAuthInfo, _v2_bytes : Bool) -> StreamStartAction { rt.on_stream_start(ctx, sid, _line, auth, _v2_bytes) },
     on_stream_chunk: fn(_ctx : DaemonCtx, sid : Int64, chunk : Bytes) -> Result[Unit, String] { rt.on_stream_chunk(_ctx, sid, chunk) },
     on_stream_end: fn(ctx : DaemonCtx, sid : Int64, _remote_id : String, v2_bytes : Bool, is_front : Bool) -> Unit { rt.on_stream_end(ctx, sid, _remote_id, v2_bytes, is_front) },

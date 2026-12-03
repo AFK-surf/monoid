@@ -155,11 +155,31 @@ fn conform_access_mpv(raw : base_codec::Json) -> base_codec::Json {
   }
 }
 
-fn conform_quota_mpv(raw : base_codec::Json, lang : String) -> base_codec::Json {
+fn conform_quota_mpv(raw : base_codec::Json, lang : String, times : Bool) -> base_codec::Json {
   match raw {
     base_codec::Json::Obj(_) => {
       let state_s = match j_opt_str(raw, "state") { Some(s) => s; None => "ok" }
-      let wins = j_arr(raw, "windows")
+      // (what its models have to themselves, `scoped`, drawn after the account's own where they are a station's
+      // windows as it said them: `present.ts` `times`)
+      let own = j_arr(raw, "windows")
+      let scoped = j_arr(raw, "scoped")
+      let said = fn(xs : Array[base_codec::Json]) -> Bool {
+        for x in xs {
+          if base_codec::json_get(x, "usedPercent").is_some() {
+            return true
+          }
+        }
+        false
+      }
+      let wins : Array[base_codec::Json] = []
+      for w in own {
+        wins.push(w)
+      }
+      if base_codec::json_get(raw, "windows").is_some() && (said(own) || said(scoped)) {
+        for w in scoped {
+          wins.push(w)
+        }
+      }
       let w_out : Array[base_codec::Json] = []
       for i in 0..<wins.length() {
         let w = wins[i]
@@ -199,6 +219,21 @@ fn conform_quota_mpv(raw : base_codec::Json, lang : String) -> base_codec::Json 
         push_opt_str(wf, "scope", j_opt_str(w, "scope"))
         push_opt_str(wf, "refills", j_opt_str(w, "refills"))
         push_opt_str(wf, "refillShort", j_opt_str(w, "refillShort"))
+        // (its refill's moment, its length and what its station says it is, as the list's rows keep them for the
+        // overview's pools alone: `views.ts` `ROW_WINDOW_FIELDS`, `windowTold`)
+        if times {
+          for k in ["resetsAt", "minutes"] {
+            match base_codec::json_get(w, k) {
+              Some(base_codec::Json::Num(n, r)) => wf.push((k, base_codec::Json::Num(n, r)))
+              Some(base_codec::Json::Null) => if k == "resetsAt" { wf.push((k, base_codec::Json::Null)) }
+              _ => ()
+            }
+          }
+          match j_opt_str(w, "kind") {
+            Some(kd) => if kd.length() > 0 { wf.push(("kind", base_codec::json_str(kd))) }
+            None => ()
+          }
+        }
         w_out.push(base_codec::json_obj(wf))
       }
       let out : Array[(String, base_codec::Json)] = [
@@ -224,7 +259,7 @@ fn conform_quota_mpv(raw : base_codec::Json, lang : String) -> base_codec::Json 
 }
 
 /// Project one profile object strictly conforming to `shapes/profiles.ts RowProfile`, stripping ALL secrets/keys/tokens.
-pub fn conform_profile_row(raw : base_codec::Json, lang : String = "zh") -> base_codec::Json {
+pub fn conform_profile_row(raw : base_codec::Json, lang : String = "zh", times : Bool = false) -> base_codec::Json {
   let check_tone_raw = j_str(raw, "checkTone")
   let check_tone = if check_tone_raw == "accent" || check_tone_raw == "green" || check_tone_raw == "blue" || check_tone_raw == "red" || check_tone_raw == "amber" || check_tone_raw == "neutral" {
     check_tone_raw
@@ -251,7 +286,7 @@ pub fn conform_profile_row(raw : base_codec::Json, lang : String = "zh") -> base
   match base_codec::json_get(raw, "quota") {
     Some(q) =>
     match q {
-      base_codec::Json::Obj(_) => out.push(("quota", conform_quota_mpv(q, lang)))
+      base_codec::Json::Obj(_) => out.push(("quota", conform_quota_mpv(q, lang, times)))
       _ => ()
     }
     None => ()
@@ -553,6 +588,9 @@ struct ProfileGroupBucketMpv {
   mut rep_shareable : Bool
   members : Array[base_codec::Json]
   mut used_count : Int
+  /// With `whole`: its row's profile with its windows' times, and the profiles of its members that work.
+  mut profile_whole : base_codec::Json
+  working : Array[base_codec::Json]
 }
 
 /// Project `profiles` topic strictly by `PROFILE_ROW_FIELDS`, stripping ALL secrets/tokens/keys.
@@ -562,6 +600,8 @@ pub fn project_profiles(
   served : (String) -> Bool,
   allow_station : Option[(String) -> Bool] = None,
   lang : String = "zh",
+  whole : Bool = false,
+  decorate : Option[(base_codec::Json) -> base_codec::Json] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let rows = match store::list_workspace_stations_merged(db, ws_scope) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -620,7 +660,9 @@ pub fn project_profiles(
     }
     let profs = extract_overview_profiles_mpv(doc)
     for pi in 0..<profs.length() {
-      let raw_p = profs[pi]
+      // (as the station's overview is decorated before its rows are made of it, `present.ts` `profile`: its plan and
+      // its check's tone among it)
+      let raw_p = match decorate { Some(d) => d(profs[pi]); None => profs[pi] }
       let conformed = conform_profile_row(raw_p, lang=lang)
       let p_id = j_str(conformed, "id")
       let p_name = j_str(conformed, "name")
@@ -684,6 +726,9 @@ pub fn project_profiles(
         0
       }
       let p_look = !p_usable || has_trouble || check_tone == "red"
+      let p_whole = if whole { conform_profile_row(raw_p, lang=lang, times=true) } else { conformed }
+      let quota_state = match base_codec::json_get(raw_p, "quota") { Some(q) => j_str(q, "state"); None => "" }
+      let p_works = p_usable && !has_trouble && check_tone != "red" && quota_state != "blocked"
       let used_n = j_arr(raw_p, "usedBy").length()
       let grp = profile_group_of_mpv(raw_p, served)
       let acct_key = profile_account_key_mpv(r.address, raw_p)
@@ -706,9 +751,21 @@ pub fn project_profiles(
         ("checkTone", base_codec::json_str(check_tone)),
         ("usedBy", base_codec::json_int(used_n)),
       ])
+      let mem_whole = match j_opt_bool(raw_p, "serves") {
+        Some(sv) => base_codec::json_obj([
+          ("station", base_codec::json_str(r.address)),
+          ("profileId", base_codec::json_str(p_id)),
+          ("enabled", base_codec::json_bool(enabled)),
+          ("serves", base_codec::json_bool(sv)),
+        ])
+        None => mem_obj
+      }
       match buckets.get(acct_key) {
         Some(b) => {
-          b.members.push(mem_obj)
+          b.members.push(if whole { mem_whole } else { mem_obj })
+          if p_works {
+            b.working.push(p_whole)
+          }
           if is_owned {
             b.owned_count += 1
           }
@@ -717,6 +774,7 @@ pub fn project_profiles(
             b.station_id = st_id
             b.station_name = st_name
             b.profile = conformed
+            b.profile_whole = p_whole
             b.rep_owned = is_owned
             b.rep_rank = copy_rank
             b.rep_host_online = host_online
@@ -751,8 +809,10 @@ pub fn project_profiles(
             rep_can_share: st_sharing,
             rep_share_is_null: share_is_null,
             rep_shareable: is_shareable,
-            members: [mem_obj],
+            members: [if whole { mem_whole } else { mem_obj }],
             used_count: used_n,
+            profile_whole: p_whole,
+            working: if p_works { [p_whole] } else { [] },
           })
         }
       }
@@ -800,6 +860,24 @@ pub fn project_profiles(
     }
     let several = b.owned_count > 1
     let can_batch_share = b.rep_owned && !several && b.rep_host_online && b.rep_can_share && !(b.rep_share_is_null && !b.rep_shareable)
+    if whole {
+      // (what the overview's pools read of an account, `profiles.ts` `workspaceProfiles`' item: one in trouble pooled
+      // by a member that works, `poolProfile`)
+      let fs : Array[(String, base_codec::Json)] = [
+        ("key", base_codec::json_str(b.key)),
+        ("group", base_codec::json_str(b.group)),
+        ("station", base_codec::json_str(b.station)),
+        ("profile", b.profile_whole),
+        ("usable", base_codec::json_bool(b.usable)),
+        ("look", base_codec::json_bool(b.look)),
+        ("members", base_codec::json_arr(b.members)),
+      ]
+      if b.look && b.working.length() > 0 {
+        fs.push(("poolProfile", b.working[0]))
+      }
+      items_out.push(base_codec::json_obj(fs))
+      continue
+    }
     items_out.push(base_codec::json_obj([
       ("key", base_codec::json_str(b.key)),
       ("group", base_codec::json_str(b.group)),
@@ -841,146 +919,18 @@ pub fn project_profiles(
   ]))
 }
 
-fn pool_title_for_group_mpv(g : String) -> Option[String] {
-  if g == "claude" {
-    Some("Claude")
-  } else if g == "chatgpt" {
-    Some("Codex")
-  } else if g == "agy" {
-    Some("Gemini")
-  } else if g == "grok" {
-    Some("SuperGrok")
-  } else if g == "kimi" {
-    Some("Kimi Code")
-  } else if g == "opencode" {
-    Some("OpenCode Go")
-  } else if g == "cursor" {
-    Some("Cursor")
-  } else if g == "devin" {
-    Some("Devin")
-  } else if g == "kiro" {
-    Some("Kiro")
-  } else {
-    None
-  }
-}
-
-struct PoolAggMpv {
-  title : String
-  mut total : Int
-  mut ready : Int
-  mut pct_sum : Double
-  mut pct_count : Int
-}
-
-/// Project `profilesOverview` topic: pool-level capacity & readiness summary built strictly
-/// from conformed `project_profiles` rows (zero secret/token leakage).
-pub fn project_profiles_overview(
+/// The workspace's accounts whole, as the `profilesOverview` topic's pools read them (`views.ts` `profilesWhole`'s
+/// items: each with its members and its windows' times; `present`'s `profiles_overview` reckons the pools).
+pub fn profiles_overview_items(
   db : sql::Sql,
   ws_scope : String,
-  now_ms : Int64,
   served : (String) -> Bool,
   allow_station : Option[(String) -> Bool] = None,
   lang : String = "zh",
-) -> sql::SqlResult[base_codec::Json] {
-  let prof_res = match project_profiles(db, ws_scope, served, allow_station=allow_station, lang=lang) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(v) => v
+  decorate : Option[(base_codec::Json) -> base_codec::Json] = None,
+) -> sql::SqlResult[Array[base_codec::Json]] {
+  match project_profiles(db, ws_scope, served, allow_station=allow_station, lang=lang, whole=true, decorate=decorate) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(v) => sql::SqlResult::Ok(j_arr(v, "items"))
   }
-  let items = j_arr(prof_res, "items")
-  let pool_map : Map[String, PoolAggMpv] = Map::new()
-  let pool_order : Array[String] = []
-  let mut total_accounts = 0
-  let mut ready_accounts = 0
-
-  for i in 0..<items.length() {
-    let it = items[i]
-    let grp = j_str(it, "group")
-    let usable = j_bool(it, "usable")
-    let look = j_bool(it, "look")
-    total_accounts += 1
-    let is_ready = usable && !look
-    if is_ready {
-      ready_accounts += 1
-    }
-    let ptitle = match pool_title_for_group_mpv(grp) {
-      Some(t) => t
-      None => continue
-    }
-    let agg = match pool_map.get(ptitle) {
-      Some(a) => a
-      None => {
-        let created = PoolAggMpv::{
-          title: ptitle,
-          total: 0,
-          ready: 0,
-          pct_sum: 0.0,
-          pct_count: 0,
-        }
-        pool_order.push(ptitle)
-        pool_map.set(ptitle, created)
-        created
-      }
-    }
-    agg.total += 1
-    if is_ready {
-      agg.ready += 1
-    }
-    let prof = match base_codec::json_get(it, "profile") {
-      Some(p) => p
-      None => base_codec::json_null()
-    }
-    let quota = match base_codec::json_get(prof, "quota") {
-      Some(q) => q
-      None => base_codec::json_null()
-    }
-    let wins = j_arr(quota, "windows")
-    if wins.length() > 0 {
-      match j_opt_num_mpv(wins[0], "left") {
-        Some(left) => {
-          agg.pct_sum += left
-          agg.pct_count += 1
-        }
-        None => ()
-      }
-    } else if is_ready {
-      agg.pct_sum += 100.0
-      agg.pct_count += 1
-    }
-  }
-
-  let pools_out : Array[base_codec::Json] = []
-  for i in 0..<pool_order.length() {
-    match pool_map.get(pool_order[i]) {
-      None => ()
-      Some(agg) => {
-        let now_pct = if agg.pct_count > 0 {
-          (agg.pct_sum / agg.pct_count.to_double()).to_int()
-        } else if agg.ready > 0 {
-          100
-        } else {
-          0
-        }
-        let sustain = 100.0 / 168.0
-        pools_out.push(base_codec::json_obj([
-          ("title", base_codec::json_str(agg.title)),
-          ("ready", base_codec::json_int(agg.ready)),
-          ("total", base_codec::json_int(agg.total)),
-          ("nowPct", base_codec::json_int(now_pct)),
-          ("netPerHour", base_codec::json_num(sustain)),
-          ("overPace", base_codec::json_bool(false)),
-          ("traj", base_codec::json_arr([base_codec::json_int(now_pct)])),
-          ("starveSpans", base_codec::json_arr([])),
-          ("hourlyNet", base_codec::json_arr([])),
-        ]))
-      }
-    }
-  }
-
-  let _ = now_ms
-  let _ = total_accounts
-  let _ = ready_accounts
-  sql::SqlResult::Ok(base_codec::json_obj([
-    ("pools", base_codec::json_arr(pools_out)),
-  ]))
 }

@@ -298,6 +298,7 @@ pub fn build_cloud_roster(
   }
   let ms = cloud.memberships(now_secs)
   let out_ms : Array[station_mesh::WorkspaceMembership] = []
+  let syncing_moved_ws : Map[String, Array[String]] = Map::new()
   for i in 0..<ms.length() {
     let m = ms[i]
     let peers : Array[station_mesh::PeerInfo] = []
@@ -319,6 +320,20 @@ pub fn build_cloud_roster(
       let uid = json_str_field(raw_unp[ui], "id")
       if uid.length() > 0 {
         unprotected.push(station_mesh::PeerInfo::{ id: uid, name: json_str_field(raw_unp[ui], "name") })
+      }
+    }
+    // Only evaluate `syncing_moved` when non-waiting workspace has unprotected peers (zero hot-path cost when all
+    // peers are admitted), and exclude peers already explicitly removed by a committed `station.remove` body.
+    if !waiting && unprotected.length() > 0 && cloud.syncing_moved(now_secs, ws=ws_opt) {
+      let eligible : Array[String] = []
+      for ui in 0..<unprotected.length() {
+        let uid = unprotected[ui].id
+        if !cloud.is_removed_station(now_secs, uid, ws=ws_opt) {
+          eligible.push(uid)
+        }
+      }
+      if eligible.length() > 0 {
+        syncing_moved_ws.set(m.workspace, eligible)
       }
     }
     let is_rig_here = m.rig is Some(_)
@@ -392,6 +407,28 @@ pub fn build_cloud_roster(
     }
     moved_offered.set(mws, allowed)
   }
+  let rig_pinning_peers : Map[String, Array[String]] = Map::new()
+  for ji in 0..<st.joined.length() {
+    let j = st.joined[ji]
+    if j.workspace == st.workspace || j.rig is None {
+      continue
+    }
+    let is_pinning = match cloud.left_out(j.workspace, now_secs) {
+      Some(reason) => reason == "unpinned" || reason == "pending"
+      None => false
+    }
+    if !is_pinning {
+      continue
+    }
+    let allowed : Array[String] = []
+    for pi in 0..<j.peers.length() {
+      let pid = json_str_field(j.peers[pi], "id")
+      if pid.length() > 0 && pid != st.station {
+        allowed.push(pid)
+      }
+    }
+    rig_pinning_peers.set(j.workspace, allowed)
+  }
   station_mesh::CloudRoster::{
     origin: st.origin,
     station_id: st.station,
@@ -399,6 +436,8 @@ pub fn build_cloud_roster(
     stillfail_relays: relays,
     memberships: out_ms,
     moved_offered: moved_offered,
+    rig_pinning_peers: rig_pinning_peers,
+    syncing_moved_ws: syncing_moved_ws,
   }
 }
 
@@ -680,7 +719,7 @@ fn reply_json(j : base_codec::Json) -> PeerDispatchReply {
 }
 
 pub struct RigDispatchHooks {
-  pub on_lock_sync : (String, base_codec::Json) -> Result[base_codec::Json, String]
+  pub on_lock_sync : (String, String, base_codec::Json, Bool) -> Result[base_codec::Json, String]
   pub on_ways_sync : (String, base_codec::Json) -> Result[base_codec::Json, String]
   pub on_vault_exec : (VaultExecRequest) -> Result[Unit, String]
   pub on_vault_revoke : (String, String) -> Unit
@@ -921,10 +960,17 @@ pub fn dispatch_rig_peer_rpc_ext(
   now_ms : Int64,
   disk_low~ : Bool = false,
 ) -> Result[PeerDispatchReply, String] {
-  let ws = match station_mesh::route_incoming_peer(roster, peer, env, false, false) {
-    Ok(station_mesh::PeerRouteTarget::BusLocal(w)) => w
+  let (ws, require_person_trust) = match station_mesh::route_incoming_peer(roster, peer, env, false, false) {
+    Ok(station_mesh::PeerRouteTarget::BusLocal(w)) => (w, false)
+    Ok(station_mesh::PeerRouteTarget::BusBootstrap(w)) => (w, true)
     Ok(station_mesh::PeerRouteTarget::LockSync(w)) => {
-      match (hooks.on_lock_sync)(w, env.request) {
+      match (hooks.on_lock_sync)(w, peer, env.request, false) {
+        Ok(res) => return Ok(reply_json(res))
+        Err(e) => return Err(e)
+      }
+    }
+    Ok(station_mesh::PeerRouteTarget::LockSyncBootstrap(w)) => {
+      match (hooks.on_lock_sync)(w, peer, env.request, true) {
         Ok(res) => return Ok(reply_json(res))
         Err(e) => return Err(e)
       }
@@ -946,7 +992,7 @@ pub fn dispatch_rig_peer_rpc_ext(
   let method = json_str_field(env.request, "method")
   if method.starts_with("rig.") {
     let _ = (hooks.take_grants_write_err)()
-    match rig.heard(peer, form_req, ws) {
+    match rig.heard(peer, form_req, ws, require_person_trust=require_person_trust) {
       Ok(res_form) => {
         match (hooks.take_grants_write_err)() {
           Some(werr) => return Err("failed to persist rig grants: " + werr)

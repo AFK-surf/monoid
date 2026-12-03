@@ -239,7 +239,7 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
             }),
           )
           if resp.status == 200 {
-            rig_meet_look(st.rig_meet_tracker, ctx, now_s)
+            rig_meet_look(st.rig_meet_tracker, ctx, now_s, core=Some(st.core), retries=Some(st.rig_retries))
           }
           self.send_admin_resp_and_finish(ctx, astream.sid, resp)
           return

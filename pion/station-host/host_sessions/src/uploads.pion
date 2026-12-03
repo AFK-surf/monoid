@@ -162,11 +162,19 @@ fn same_dir(a : String, b : String) -> Bool {
 }
 
 // `path` under `dir` (as said, or as `real`, `dir` as it really is), as a path relative to it; None where it is not a
-// plain path inside it.
+// plain path inside it. A path named through a link to `real` (macOS's /tmp and /var are links to /private's) is taken
+// by where its directory really is: its last part is never followed, and what is under `real` is opened from there a
+// part at a time (`file_in`), so a link out of it stays refused.
 fn rel_in(path : String, dir : String, real : String) -> Option[String] {
   if inside_dir(path, dir) { return Some(path.slice(dir.length() + 1, path.length())) }
   if inside_dir(path, real) { return Some(path.slice(real.length() + 1, path.length())) }
-  None
+  if !inside_dir(path, "") { return None }
+  let mut cut = path.length() - 1
+  while cut > 0 && path.code_unit_at(cut) != 47 { cut -= 1 }
+  if cut == 0 { return None }
+  let parent = match station_sys::realpath(path.slice(0, cut)) { Some(p) => p; None => return None }
+  let named = parent + path.slice(cut, path.length())
+  if inside_dir(named, real) { Some(named.slice(real.length() + 1, named.length())) } else { None }
 }
 
 // Whether `rel` in `real` (a directory as it really is) is a regular file reached from there a part at a time, no

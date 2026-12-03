@@ -587,6 +587,12 @@ export class Cloud {
   lock: KeptLock | null;
   /// The locks of the workspaces it joined, pinned there, by workspace (read from their files on first use).
   private joinedLocks = new Map<string, KeptLock | null>();
+  /// Ephemeral per-workspace staging for pre-binding personal logs offered during unverified moved-lock bootstrap
+  /// (mesh/lock-sync.ts); never persisted or shared with `PersonChains` until bound by workspace bodies.
+  readonly bootstrapStaged = new Map<string, Map<string, Entry[]>>();
+  /// Optional hook invoked when an unvouched control-plane-listed rig tries to connect to this full station
+  /// (connection is still refused fail-closed, while the station immediately re-probes `rig.proof`).
+  onUnvouchedRig?: (ws: string, peer: string) => void;
   /// What joining each workspace named to pin (`pendingLock`), as its file has it, by workspace: kept only while the
   /// locks directory is watched, which tells when another process changes one (`reloadJoined`). `memberships` asks it
   /// of every joined workspace on each call, hundreds a second on a busy station.
@@ -1542,6 +1548,105 @@ export class Cloud {
     if (j.locked === true && this.chain(ws) === null) return "unpinned";
     const anyLocked = this.locked() !== null || (s.joined ?? []).some((x) => x.workspace !== ws && this.locked(x.workspace) !== null);
     return anyLocked ? "home" : null;
+  }
+
+  /// Whether the control plane's last roster lists `peer` as another full station of `ws` (before the workspace's lock
+  /// filters it): what a station or rig waiting for a moved chain's state, or a joined rig awaiting its lock, accepts
+  /// bootstrap messages from (mesh/peer.ts).
+  planePeerIn(ws: string, peer: string): boolean {
+    const s = this.state;
+    if (s === null || !s.workspace || this.removed() || !ws || peer === "" || peer === s.station) return false;
+    const list = ws === s.workspace ? (this.planePeers ?? s.peers) : ((s.joined ?? []).find((j) => j.workspace === ws)?.peers ?? []);
+    return list.some((p) => p?.id === peer);
+  }
+
+  /// Cached result of `syncingMoved` per workspace, keyed on lock head, waiting flag, person-chain version, and bodies version.
+  private syncingMovedCache = new Map<string, { key: string; syncing: boolean }>();
+
+  /// Whether `ws` has a pinned moved chain whose trusted logs (the root log and bound owner/admin logs) are still
+  /// missing a log or a committed statement body: until those arrive, a station added after the move cannot yet appear
+  /// in `state4Moved.stations` and must be allowed to finish `personSyncWith` / `bodiesSyncWith`.
+  private syncingMoved(ws: string | null): boolean {
+    const l = this.chain(ws);
+    const root = l?.state?.moved;
+    if (l === null || root === undefined) return false;
+    const locked = this.locked(ws);
+    if (locked === null) return false;
+    if (locked.waiting === true) return true;
+    const state = locked.state;
+    if (state === null) return false;
+    const id = this.idOf(ws);
+    const bodies = this.bodies(ws);
+    const cacheKey = `${l.state?.head ?? ""}:${this.forceWord(ws)}:${this.personsVer ?? 0}:${bodies.version}`;
+    const cache = (this.syncingMovedCache ??= new Map());
+    const hit = cache.get(id);
+    if (hit !== undefined && hit.key === cacheKey) return hit.syncing;
+    const trusted = new Set<string>([root]);
+    for (const [sub, genesis] of state.persons) {
+      const role = state.members.get(sub)?.role;
+      if (role === "owner" || role === "admin") trusted.add(genesis);
+    }
+    const chains = personChainsOf(this);
+    let syncing = false;
+    for (const g of trusted) {
+      const es = chains.kept(g);
+      if (es === null) {
+        syncing = true;
+        break;
+      }
+      const t = wsTag(id, g);
+      for (const e of es as Entry[]) {
+        const b = e.body as { t?: unknown; h?: unknown } | null;
+        if (e.kind === "ws" && b?.t === t && typeof b.h === "string" && !bodies.has(b.h)) {
+          syncing = true;
+          break;
+        }
+      }
+      if (syncing) break;
+    }
+    cache.set(id, { key: cacheKey, syncing });
+    return syncing;
+  }
+
+  /// Whether `peer` (listed by the control plane, not yet in the lock-filtered roster) may reach this station in
+  /// `workspace` (or any workspace when omitted) solely to bootstrap safe-mode state:
+  /// - `"waiting"`: this station or rig pinned a moved chain and is still missing its root log, a bound owner/admin
+  ///   log, or a committed statement body (`syncingMoved`), excluding peers already explicitly removed by an in-force
+  ///   removal (`outOf`), so stations added after the move can bring head-only personal logs and statement bodies (and
+  ///   owner-verified `rig.added`/`rig.proof` on a rig);
+  /// - `"rig-pinning"`: this machine is a rig of joined workspace `ws` whose lock is not pinned yet (`leftOut` is
+  ///   `"unpinned"` or `"pending"`, never `"home"`), so workspace stations can bring owner-verified `rig.added` (FB-45)
+  ///   and read `rig.proof`.
+  bootstrapPeer(peer: string, workspace?: string | null): "waiting" | "rig-pinning" | null {
+    const s = this.state;
+    if (s === null || !s.workspace || this.removed() || !this.peersCurrent || peer === "" || peer === s.station) return null;
+    const check = (ws: string): "waiting" | "rig-pinning" | null => {
+      if (!this.planePeerIn(ws, peer)) return null;
+      const w = ws === s.workspace ? null : ws;
+      if (this.syncingMoved(w)) {
+        const l = this.lockOf(w);
+        const root = l?.state?.moved;
+        const locked = this.locked(w);
+        if (l !== null && root !== undefined && locked !== null && locked.waiting !== true && this.outOf(w, l, root).has(peer)) {
+          return null;
+        }
+        return "waiting";
+      }
+      if (w !== null && this.rigIn(ws) !== null) {
+        const left = this.leftOut(ws);
+        if (left === "unpinned" || left === "pending") return "rig-pinning";
+      }
+      return null;
+    };
+    if (workspace !== undefined && workspace !== null) return check(workspace);
+    const homeHit = check(s.workspace);
+    if (homeHit !== null) return homeHit;
+    for (const j of s.joined ?? []) {
+      if (j.workspace === s.workspace) continue;
+      const hit = check(j.workspace);
+      if (hit !== null) return hit;
+    }
+    return null;
   }
 
   /// The rigs of `workspace` this station sends work to: those the control plane names, in security mode only those

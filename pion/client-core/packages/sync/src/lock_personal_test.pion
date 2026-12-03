@@ -48,6 +48,9 @@ struct PlHost {
   mut fresh : Option[String]
   // (its seed kept beside it, `#freshSeed`)
   mut kept_seed : Bool
+  // (an unsealing held in `unseal_held` until let go of, the person still answering)
+  mut hold_unseal : Bool
+  unseal_held : Array[() -> Unit]
 }
 
 fn PlHost::new(seed : Bytes) -> PlHost {
@@ -74,6 +77,8 @@ fn PlHost::new(seed : Bytes) -> PlHost {
     hold_fails: false,
     fresh: None,
     kept_seed: false,
+    hold_unseal: false,
+    unseal_held: [],
   }
 }
 
@@ -112,6 +117,15 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
     },
     unseal: fn(reason : String, k : (Result[Int, String]) -> Unit) -> Unit {
       self.asked.push(reason)
+      if self.hold_unseal {
+        self.hold_unseal = false
+        self.unseal_held.push(fn() -> Unit {
+          self.next += 1
+          self.seeds.set(self.next, self.seed)
+          k(Ok(self.next))
+        })
+        return
+      }
       match self.refuse {
         Some(w) => {
           k(Err(w))
