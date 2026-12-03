@@ -155,7 +155,11 @@ fn ClientCore::vault_run(
     "vault.browseCandidates" =>
     match self.vault_disk_refusal(Some(ws)) {
       Some(e) => Some(protocol::CoreEvent::Err(id, e))
-      None => ok(vault_browse_json(self.vault_browse(ws)))
+      None =>
+      match self.vault_browse_of(ws, true) {
+        Ok(b) => ok(vault_browse_json(b))
+        Err(e) => Some(protocol::CoreEvent::Err(id, e))
+      }
     }
     "vault.create" => {
       let scope_said = vp_str(params, "scope")
@@ -250,25 +254,7 @@ fn ClientCore::vault_disk_refusal(self : ClientCore, browse : Option[String]) ->
     }
     match self.vault_held(w) {
       Err(e) => return Some(e)
-      Ok(x) =>
-      // (a browse reads the other workspaces' items too, those of the person's own vaults its lock trusts
-      // (`vault_browse`): one of theirs that cannot be read is its error)
-      if browse.is_some() {
-        let lock = match self.vault_lock_of(w) {
-          Ok(l) => l
-          Err(_) => continue
-        }
-        let sub = self.membership.effective_sub()
-        for f in VaultHeldEdit::of(x).map("vaults") {
-          if vj_true(f.1, "deleted") || vault_is_ws(f.1) || vj_text(f.1, "owner") != sub || !vault_trusted(lock, f.1) {
-            continue
-          }
-          match self.vault_items(w, f.0) {
-            Err(e) => return Some(e)
-            Ok(_) => ()
-          }
-        }
-      }
+      Ok(_) => ()
     }
   }
   None

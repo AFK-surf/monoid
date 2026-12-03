@@ -220,8 +220,8 @@ test "vault r5: a station said to hold a later version than the one held here pr
   let vid = vt_made(core, st)
   let put = vt_ok(vt_call(core, 2, "vault.putItem", "{" + vt_ws() + ",\"vault\":\"" + vid + "\",\"plain\":{\"kind\":\"token\",\"name\":\"Tok\",\"fields\":{\"value\":\"v\"}}}"))
   let iid = vj_text(put, "id")
-  let held_v = match core.vault_items(LW_WS, vid) {
-    Ok(all) => match base_codec::json_obj_get(all, iid) { Some(i) => vj_num(i, "version"); None => panic("no item") }
+  let (held_v, held_sig) = match core.vault_items(LW_WS, vid) {
+    Ok(all) => match base_codec::json_obj_get(all, iid) { Some(i) => (vj_num(i, "version"), vj_sig(i)); None => panic("no item") }
     Err(e) => panic(e.message)
   }
   let said = fn(v : Int64) -> Unit {
@@ -234,8 +234,8 @@ test "vault r5: a station said to hold a later version than the one held here pr
     })
   }
   said(held_v)
-  vt_must(core.vault_live_on(LW_WS, vid, iid, LW_ST), "the station holds the version held here")
+  vt_must(core.vault_live_on(LW_WS, vid, iid, held_v, held_sig, LW_ST), "the station holds the version held here")
   // the station now said to hold a later version (one this device did not take, a tombstone perhaps)
   said(held_v + 1L)
-  vt_must(!core.vault_live_on(LW_WS, vid, iid, LW_ST), "a later version is no live copy of the one held here")
+  vt_must(!core.vault_live_on(LW_WS, vid, iid, held_v, held_sig, LW_ST), "a later version is no live copy of the one held here")
 }

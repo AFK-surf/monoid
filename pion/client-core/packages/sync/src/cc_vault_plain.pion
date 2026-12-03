@@ -304,8 +304,15 @@ fn ClientCore::vault_unseal_own_k(self : ClientCore, ws : String, k : (Result[Ar
           for i in items {
             if vault_item_trusted(lock, v, i) {
               match self.vault_open_with(ws, vid, i, key) {
-                // (which item it is beside it, for a move to know the copy it would delete over)
-                Some(p) => out.push(vault_merge(p, [("_item", base_codec::json_str(vj_text(i, "id"))), ("_listing", match base_codec::json_get(i, "listing") { Some(l) => l; None => base_codec::json_null() })]))
+                // (which item it is, of which vault, at which version and signature, for a move to know the very
+                // copy it would delete over)
+                Some(p) => out.push(vault_merge(p, [
+                  ("_vault", base_codec::json_str(vid)),
+                  ("_item", base_codec::json_str(vj_text(i, "id"))),
+                  ("_version", base_codec::json_int64(vj_num(i, "version"))),
+                  ("_sig", base_codec::json_str(vj_sig(i))),
+                  ("_listing", match base_codec::json_get(i, "listing") { Some(l) => l; None => base_codec::json_null() }),
+                ]))
                 None => ()
               }
             }
@@ -318,9 +325,10 @@ fn ClientCore::vault_unseal_own_k(self : ClientCore, ws : String, k : (Result[Ar
   (step[0])(0)
 }
 
-/// Whether item `iid` of vault `vid` is held here alive (not deleted) and `station` holds that very version (a move's
-/// proof that the copy is there before its plain row is deleted; a later one, a tombstone perhaps, proves nothing).
-fn ClientCore::vault_live_on(self : ClientCore, ws : String, vid : String, iid : String, station : String) -> Bool {
+/// Whether item `iid` of vault `vid` is held here alive (not deleted) as the very record a move wrote or found
+/// (`want_version`, `want_sig`) and `station` holds that record (a move's proof that the copy is there before its plain
+/// row is deleted; another version, a tombstone or a rewrite of it, proves nothing).
+fn ClientCore::vault_live_on(self : ClientCore, ws : String, vid : String, iid : String, want_version : Int64, want_sig : String, station : String) -> Bool {
   if iid.length() == 0 {
     return false
   }
@@ -332,7 +340,7 @@ fn ClientCore::vault_live_on(self : ClientCore, ws : String, vid : String, iid :
     }
     Err(_) => return false
   }
-  if vj_true(item, "deleted") {
+  if vj_true(item, "deleted") || vj_num(item, "version") != want_version || vj_sig(item) != want_sig {
     return false
   }
   match self.vault_held(ws) {
@@ -340,10 +348,17 @@ fn ClientCore::vault_live_on(self : ClientCore, ws : String, vid : String, iid :
     match VaultHeldEdit::of(x).get_in("on", vid) {
       Some(on) =>
       match base_codec::json_get(on, station) {
-        Some(at) =>
-        match base_codec::json_get(at, "items") {
-          Some(items) => vj_num(items, iid) == vj_num(item, "version")
-          None => false
+        Some(at) => {
+          let version_held = match base_codec::json_get(at, "items") {
+            Some(items) => base_codec::json_get(items, iid).is_some() && vj_num(items, iid) == want_version
+            None => false
+          }
+          // (the signature it holds where it says one, `vault_holding_with`'s `sigs`)
+          let sig_held = match base_codec::json_get(at, "sigs") {
+            Some(sigs) => match vj_field(sigs, iid) { Some(g) => g == want_sig; None => true }
+            None => true
+          }
+          version_held && sig_held
         }
         None => false
       }
@@ -421,8 +436,9 @@ fn ClientCore::vault_migrate_k(self : ClientCore, ws : String, k : (Result[base_
   let vid = vj_text(v, "id")
   let cap = self.vault_cap(ws, vid)
   self.vault_unseal_own_k(ws, fn(u : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+    // (each item held already: what tells it the same, and the very record it is)
     let had : Array[String] = []
-    let had_items : Array[String] = []
+    let had_at : Array[(String, String, Int64, String)] = []
     match u {
       Ok(ps) => {
         for p in ps {
@@ -431,7 +447,7 @@ fn ClientCore::vault_migrate_k(self : ClientCore, ws : String, k : (Result[base_
             Some(l) => Some(l)
           }
           had.push(vault_moved_key(p, kept_listing))
-          had_items.push(vj_text(p, "_item"))
+          had_at.push((vj_text(p, "_vault"), vj_text(p, "_item"), vj_num(p, "_version"), vj_text(p, "_sig")))
         }
       }
       Err(e) => {
@@ -470,7 +486,11 @@ fn ClientCore::vault_migrate_k(self : ClientCore, ws : String, k : (Result[base_
         return
       }
       let row = rows[n]
-      let station = vj_text(row, "station")
+      // (where the row is now, not where it was as the move began: one moved off a station that keeps nothing goes on)
+      let station = match self.vault_held(ws) {
+        Ok(x) => match VaultHeldEdit::of(x).get_in("plain", vj_text(row, "id")) { Some(r) => vj_text(r, "station"); None => vj_text(row, "station") }
+        Err(_) => vj_text(row, "station")
+      }
       if unkept.contains(station) {
         counts[1] = counts[1] + 1
         (step[0])(n + 1)
@@ -505,9 +525,10 @@ fn ClientCore::vault_migrate_k(self : ClientCore, ws : String, k : (Result[base_
             return
           }
         }
-        let then_delete = fn(iid : String) -> Unit {
+        let then_delete = fn(at : (String, String, Int64, String)) -> Unit {
+          let (tvid, iid, want_version, want_sig) = at
           // (deleted where it was only once that station holds the vault's copy whole)
-          self.vault_spread_k(ws + "/" + station, Some(vid), fn() -> Unit {
+          self.vault_spread_k(ws + "/" + station, Some(tvid), fn() -> Unit {
             let lacking = match self.vault_held(ws) {
               Ok(x) => {
                 // (items that cannot be read here count as lacking: the row is never deleted on them)
@@ -522,7 +543,7 @@ fn ClientCore::vault_migrate_k(self : ClientCore, ws : String, k : (Result[base_
                     }
                   }
                 }, station) {
-                  if w.0 == vid {
+                  if w.0 == tvid {
                     l = true
                   }
                 }
@@ -535,8 +556,9 @@ fn ClientCore::vault_migrate_k(self : ClientCore, ws : String, k : (Result[base_
               failed(vault_err("vault_no_station", i18n::tr(self.lang, "core-misc.vault.noPlainStation", [])))
               return
             }
-            // (the copy that station holds is the item alive, never a tombstone of it, however newer)
-            if !self.vault_live_on(ws, vid, iid, station) {
+            // (the copy that station holds is the very record written or found, alive: never a tombstone of it nor
+            // another version, however newer)
+            if !self.vault_live_on(ws, tvid, iid, want_version, want_sig, station) {
               failed(vault_err("vault_no_station", i18n::tr(self.lang, "core-misc.vault.noPlainStation", [])))
               return
             }
@@ -567,16 +589,28 @@ fn ClientCore::vault_migrate_k(self : ClientCore, ws : String, k : (Result[base_
         let sig = vault_moved_key(plain, listing)
         for j in 0..<had.length() {
           if had[j] == sig {
-            then_delete(had_items[j])
+            then_delete(had_at[j])
             return
           }
         }
         self.vault_put_item_call_k(ws, vid, None, plain, listing, Some(cap), fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
           match p {
             Ok(put) => {
-              had.push(sig)
-              had_items.push(vj_text(put, "id"))
-              then_delete(vj_text(put, "id"))
+              // (the very record written, as held here once its receipt was taken)
+              let iid = vj_text(put, "id")
+              let written = match self.vault_items(ws, vid) {
+                Ok(all) => base_codec::json_obj_get(all, iid)
+                Err(_) => None
+              }
+              match written {
+                Some(i) => {
+                  let at = (vid, iid, vj_num(i, "version"), vj_sig(i))
+                  had.push(sig)
+                  had_at.push(at)
+                  then_delete(at)
+                }
+                None => failed(vault_err("vault_no_station", i18n::tr(self.lang, "core-misc.vault.noPlainStation", [])))
+              }
             }
             Err(e) => failed(e)
           }

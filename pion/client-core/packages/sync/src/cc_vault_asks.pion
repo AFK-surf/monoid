@@ -32,14 +32,23 @@ fn VaultBrowse::items_count(self : VaultBrowse) -> Int {
 }
 
 /// `browseCandidates`: of each other workspace of this account's, the personal vaults keyed to this device and their
-/// items listed to agents under the vault's key.
+/// items listed to agents under the vault's key; what a page shows leaves out a vault whose items cannot be read.
 fn ClientCore::vault_browse(self : ClientCore, ws : String) -> VaultBrowse {
+  match self.vault_browse_of(ws, false) {
+    Ok(b) => b
+    Err(_) => VaultBrowse::{ workspaces: [], unkeyed: 0, unread: 0 }
+  }
+}
+
+/// The same, `strict` (`vault.browseCandidates` asked for itself): the items of a vault it reads that cannot be read
+/// are its error, the one place what it reads is decided.
+fn ClientCore::vault_browse_of(self : ClientCore, ws : String, strict : Bool) -> Result[VaultBrowse, protocol::CoreError] {
   let sub = self.membership.effective_sub()
   let out : Array[(String, String, Array[base_codec::Json])] = []
   let mut unkeyed = 0
   let mut unread = 0
   if sub.length() == 0 || self.device_sign_key.is_none() || !self.vault_able() {
-    return VaultBrowse::{ workspaces: out, unkeyed, unread }
+    return Ok(VaultBrowse::{ workspaces: out, unkeyed, unread })
   }
   for other in self.membership.known_workspaces() {
     if other == ws || !self.vault_ws_shown(other) {
@@ -95,7 +104,11 @@ fn ClientCore::vault_browse(self : ClientCore, ws : String) -> VaultBrowse {
         has_unkeyed = true
         continue
       }
-      for it in self.vault_items_or_none(other, f.0) {
+      let listed = match self.vault_items(other, f.0) {
+        Ok(xs) => xs
+        Err(e) => if strict { return Err(e) } else { [] }
+      }
+      for it in listed {
         let i = it.1
         let listing = match base_codec::json_get(i, "listing") {
           Some(l) => l
@@ -152,7 +165,7 @@ fn ClientCore::vault_browse(self : ClientCore, ws : String) -> VaultBrowse {
     }
     out[j + 1] = cur
   }
-  VaultBrowse::{ workspaces: out, unkeyed, unread }
+  Ok(VaultBrowse::{ workspaces: out, unkeyed, unread })
 }
 
 fn vault_browse_json(c : VaultBrowse) -> base_codec::Json {
