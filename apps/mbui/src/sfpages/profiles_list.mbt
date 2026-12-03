@@ -494,7 +494,16 @@ pub fn profiles_list_node(
               offers.get(station).map(fn(o) { Json::array(o.1) })
             }
           }
-          pl_machine_offers_node(b, core, station, fn() { sv.get() }, logins, fn(_) { (core.push)(NewProfile(station)) }, tips)
+          machine_offers_list_node(
+            b,
+            core,
+            station,
+            fn() { @sf.t("web-mobile.profiles.machineLogins", args=[("station", text(sv.get(), "name"))]) },
+            logins,
+            fn(id) { (core.push)(Profile(station, id)) },
+            fn(_) { (core.push)(NewProfile(station)) },
+            Some(tips),
+          )
         }
         _ => ()
       }
@@ -1252,20 +1261,25 @@ fn pl_menu(
 
 ///|
 /// The accounts a station machine's own Claude Code and Codex are signed in with that no profile uses yet
-/// (machine_login_offers' MachineLoginOffers), `s` the station, `logins` those it has: a section titled by the station
-/// they are on, a list card's row each. Its vendor's mark, what it is, its plan and what is done with it on its first
-/// line (the mark and the action on that line, never across the row's lines: the user, 2026-11-14); how it is signed in,
-/// what is wrong and its allowance under them, from the mark. One the station reads used as it is
-/// (`profile.useMachineLogin`, its page opened over the list), one it cannot signed in again for still.fail (`go_new`),
-/// a refused one only said so.
-fn pl_machine_offers_node(
+/// (machine_login_offers' MachineLoginOffers) in node `b`, `logins` those station `station` has: a section titled
+/// `heading` (its heading and what is round it as `frame` makes them, made in node `x` round what `body` makes: a
+/// list's section heading where not said), a list card's row each, none where none is offered. Its vendor's
+/// mark, what it is, its plan and what is done with it on its first line (the mark and the action on that line, never
+/// across the row's lines: the user, 2026-11-14); how it is signed in, what is wrong and its allowance under them, from
+/// the mark. One the station reads used as it is (`profile.useMachineLogin`, the profile made of it then `opened` by
+/// its id), one it cannot signed in again for still.fail (`sign_in`, by its runtime), a refused one only said so. The
+/// profiles' list and the add page's choice of a provider show them so alike (one row a login, as dense as an
+/// account's).
+fn machine_offers_list_node(
   b : @view.View,
   core : Core,
   station : String,
-  s : () -> Json?,
+  heading : () -> String,
   logins : () -> Json?,
-  go_new : (String) -> Unit,
-  tips : @sf.TipLayer,
+  opened : (String) -> Unit,
+  sign_in : (String) -> Unit,
+  tips : @sf.TipLayer?,
+  frame? : (@view.View, () -> String, (@view.View) -> Unit) -> Unit = pl_offers_frame,
 ) -> Unit {
   let offers = fn() {
     match logins() {
@@ -1274,111 +1288,124 @@ fn pl_machine_offers_node(
     }
   }
   b.show(fn() { offers().length() > 0 }, fn(x) {
-    @sf.style_node(x, fn() { pl_offers })
-    @sf.section_heading_node(x, fn() { @sf.t("web-mobile.profiles.machineLogins", args=[("station", text(s(), "name"))]) })
-    @sf.group_node(x, fn(g) {
-      g.each(offers, fn(l) { text(Some(l), "runtime") }, fn(row, l) {
-        let lv = fn() { Some(l.get()) }
-        let rt = @signals.untracked(fn() { text(lv(), "runtime") })
-        let quota = fn() { field(lv(), "quota") }
-        let blocked = fn() { text(quota(), "state") == "blocked" }
-        let trouble = fn() {
-          match text(quota(), "state") {
-            "blocked" | "unavailable" | "unsupported" => text(quota(), "detail")
-            _ => ""
+    frame(x, heading, fn(y) {
+      @sf.group_node(y, fn(g) {
+        g.each(offers, fn(l) { text(Some(l), "runtime") }, fn(row, l) {
+          let lv = fn() { Some(l.get()) }
+          let rt = @signals.untracked(fn() { text(lv(), "runtime") })
+          let quota = fn() { field(lv(), "quota") }
+          let blocked = fn() { text(quota(), "state") == "blocked" }
+          let trouble = fn() {
+            match text(quota(), "state") {
+              "blocked" | "unavailable" | "unsupported" => text(quota(), "detail")
+              _ => ""
+            }
           }
-        }
-        @sf.row_box_node(row, fn() { @settings.runtime_label(rt) }, fn(r) {
-          r.lead(fn(m) { @sf.provider_logo_node(m, rt, "subscription", pl_logo, "") |> ignore }, lines_from_lead=true)
-          r.title(
-            cut=true,
-            after=fn(a) {
-              a.drops(Is(pl_drop_plan)) |> ignore
-              @sf.row_tag_node(a, fn() { text(lv(), "planText") })
-            },
-            after_shown=fn() { text(lv(), "planText") != "" },
-            after_baseline=true,
-          )
-          // (a refused one has nothing to do with it here)
-          r.control(fn(e) {
-            e.show(fn() { !blocked() }, fn(y) {
-              // (the card's first row's in its top end corner, concentric with it; another's at its row's end)
-              let first = fn() { offers().get(0).map(fn(o) { text(Some(o), "runtime") }) == Some(rt) }
-              y.pick(fn() { (flag(lv(), "usable"), first()) }, fn(z, k) {
-                let (usable, first) = k
-                let end = fn(label : () -> String, press : () -> Unit, busy : () -> Bool) {
-                  if first {
-                    @sf.row_corner_button_node(z, label, press, busy~)
-                  } else {
-                    @sf.row_end_button_node(z, label, press, busy~)
+          @sf.row_box_node(row, fn() { @settings.runtime_label(rt) }, fn(r) {
+            r.lead(fn(m) { @sf.provider_logo_node(m, rt, "subscription", pl_logo, "") |> ignore }, lines_from_lead=true)
+            r.title(
+              cut=true,
+              after=fn(a) {
+                a.drops(Is(pl_drop_plan)) |> ignore
+                @sf.row_tag_node(a, fn() { text(lv(), "planText") })
+              },
+              after_shown=fn() { text(lv(), "planText") != "" },
+              after_baseline=true,
+            )
+            // (a refused one has nothing to do with it here)
+            r.control(fn(e) {
+              e.show(fn() { !blocked() }, fn(y) {
+                // (the card's first row's in its top end corner, concentric with it; another's at its row's end)
+                let first = fn() { offers().get(0).map(fn(o) { text(Some(o), "runtime") }) == Some(rt) }
+                y.pick(fn() { (flag(lv(), "usable"), first()) }, fn(z, k) {
+                  let (usable, first) = k
+                  let end = fn(label : () -> String, press : () -> Unit, busy : () -> Bool) {
+                    if first {
+                      @sf.row_corner_button_node(z, label, press, busy~)
+                    } else {
+                      @sf.row_end_button_node(z, label, press, busy~)
+                    }
                   }
-                }
-                let button = if usable {
-                  end(
-                    fn() { @sf.t("android-settings.machine.use") },
-                    fn() {
-                      (core.call)("profile.useMachineLogin", obj([("station", str(station)), ("runtime", str(rt))]), fn(r) {
-                        match r {
-                          Ok(v) => {
-                            (core.say)(@sf.t("android-settings.machine.added"))
-                            (core.push)(Profile(station, text(Some(v), "id")))
+                  let button = if usable {
+                    end(
+                      fn() { @sf.t("android-settings.machine.use") },
+                      fn() {
+                        (core.call)("profile.useMachineLogin", obj([("station", str(station)), ("runtime", str(rt))]), fn(r) {
+                          match r {
+                            Ok(v) => {
+                              (core.say)(@sf.t("android-settings.machine.added"))
+                              opened(text(Some(v), "id"))
+                            }
+                            Err(e) => (core.say)(@settings.error_text(e))
                           }
-                          Err(e) => (core.say)(@settings.error_text(e))
+                        })
+                      },
+                      fn() { is_doing(core, ["profile.useMachineLogin"], [("station", station), ("runtime", rt)]) },
+                    )
+                  } else {
+                    end(fn() { @sf.t("android-settings.login.signIn") }, fn() { sign_in(rt) }, fn() { false })
+                  }
+                  match tips {
+                    Some(t) =>
+                      @sf.tip_node(t, button, fn() {
+                        if usable {
+                          @sf.t("web-pages.profiles.useMachineTip")
+                        } else {
+                          @sf.t("web-pages.profiles.keychainTip", args=[("name", @sf.product())])
                         }
                       })
-                    },
-                    fn() { is_doing(core, ["profile.useMachineLogin"], [("station", station), ("runtime", rt)]) },
-                  )
-                } else {
-                  end(fn() { @sf.t("android-settings.login.signIn") }, fn() { go_new(rt) }, fn() { false })
-                }
-                @sf.tip_node(tips, button, fn() {
-                  if usable {
-                    @sf.t("web-pages.profiles.useMachineTip")
-                  } else {
-                    @sf.t("web-pages.profiles.keychainTip", args=[("name", @sf.product())])
+                      |> ignore
+                    None => ()
                   }
                 })
-                |> ignore
               })
             })
-          })
-          r.below(fn(q) {
-            q.box(fn(c) {
-              @sf.style_node(c, fn() { pl_offer_under })
-              c.grow(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
-              // (how it is signed in: a dot in its tone, then status and email as separate nodes, no `·`)
-              c.box(fn(line) {
-                @sf.style_node(line, fn() { pl_offer_signed })
-                @sf.state_dot_node(line, fn() { if blocked() { "error" } else { "online" } }, size=pl_offer_dot)
-                @sf.words_node(line, fn() {
-                  @sf.t(if blocked() { "android-settings.quota.blocked" } else { "android-settings.machine.signedIn" })
-                }, fn() { if blocked() { pl_offer_bad_status } else { pl_offer_status } })
-                .shrink(Is(0.0))
+            r.below(fn(q) {
+              q.box(fn(c) {
+                @sf.style_node(c, fn() { pl_offer_under })
+                c.grow(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+                // (how it is signed in: a dot in its tone, then status and email as separate nodes, no `·`)
+                c.box(fn(line) {
+                  @sf.style_node(line, fn() { pl_offer_signed })
+                  @sf.state_dot_node(line, fn() { if blocked() { "error" } else { "online" } }, size=pl_offer_dot)
+                  @sf.words_node(line, fn() {
+                    @sf.t(if blocked() { "android-settings.quota.blocked" } else { "android-settings.machine.signedIn" })
+                  }, fn() { if blocked() { pl_offer_bad_status } else { pl_offer_status } })
+                  .shrink(Is(0.0))
+                  |> ignore
+                  @sf.words_node(line, fn() {
+                    match text(lv(), "email") {
+                      "" => @sf.t("android-settings.machine.someone")
+                      e => e
+                    }
+                  }, fn() { if blocked() { pl_offer_bad_line } else { pl_offer_line } })
+                  .grow(Is(1.0))
+                  .shrink(Is(1.0))
+                  .min_width(Is(Some(0.0)))
+                  |> ignore
+                })
                 |> ignore
-                @sf.words_node(line, fn() {
-                  match text(lv(), "email") {
-                    "" => @sf.t("android-settings.machine.someone")
-                    e => e
-                  }
-                }, fn() { if blocked() { pl_offer_bad_line } else { pl_offer_line } })
-                .grow(Is(1.0))
-                .shrink(Is(1.0))
-                .min_width(Is(Some(0.0)))
-                |> ignore
+                c.show(fn() { trouble() != "" }, fn(y) {
+                  @sf.words_node(y, trouble, fn() { if blocked() { pl_offer_bad_note } else { pl_offer_note } }) |> ignore
+                })
+                @sfbase.quota_chips_node(c, quota, tips?)
               })
               |> ignore
-              c.show(fn() { trouble() != "" }, fn(y) {
-                @sf.words_node(y, trouble, fn() { if blocked() { pl_offer_bad_note } else { pl_offer_note } }) |> ignore
-              })
-              @sfbase.quota_chips_node(c, quota, tips~)
             })
-            |> ignore
           })
         })
       })
     })
   })
+}
+
+///|
+/// The machine's own logins' section on the profiles' list, in node `x`: a list's section heading (`heading`) over
+/// what `body` makes.
+fn pl_offers_frame(x : @view.View, heading : () -> String, body : (@view.View) -> Unit) -> Unit {
+  @sf.style_node(x, fn() { pl_offers })
+  @sf.section_heading_node(x, heading)
+  body(x)
 }
 
 ///|

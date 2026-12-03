@@ -20,9 +20,7 @@ pub fn pick_tiles_node(
 ) -> Unit {
   match look_node(parent) {
     Wide =>
-      parent.box(made_for=loc, fn(g) {
-        style_node(g, fn() { tile_group })
-        words_node(g, title, fn() { tile_group_head }) |> ignore
+      pick_group_node(loc~, parent, title, fn(g) {
         g.box(fn(rows) {
           style_node(rows, fn() { tile_rows })
           rows.each(
@@ -47,15 +45,8 @@ pub fn pick_tiles_node(
         })
         |> ignore
       })
-      |> ignore
     Narrow =>
-      parent.box(fn(g) {
-        style_node(g, fn() { tile_group_narrow })
-        g.box(fn(h) {
-          style_node(h, fn() { tile_group_head_narrow })
-          words_node(h, title, fn() { tile_group_head_words }) |> ignore
-        })
-        |> ignore
+      pick_group_node(loc~, parent, title, fn(g) {
         group_node(g, fn(card) {
           card.each(items, fn(it) { it.0 }, fn(r, it) {
             let id = @signals.untracked(fn() { it.get().0 })
@@ -66,8 +57,35 @@ pub fn pick_tiles_node(
           })
         })
       })
-      |> ignore
   }
+}
+
+///|
+/// A group of a page of things to pick from (pick_tiles_node's) under its small heading (`title`), what `body` makes
+/// under that heading, so a group of another kind on such a page (a list card of rows) stands as its tiles' groups do.
+/// Wide (group, groupHead): its heading muted and medium, 8 over what follows (in it as in a section, with no room of
+/// its own under it), 28 under the group. Narrow: its heading muted, 6 in and over, 12 over what follows, the group 8
+/// under what is over it.
+#callsite(autofill(loc))
+pub fn pick_group_node(parent : @view.View, title : () -> String, body : (@view.View) -> Unit, loc~ : SourceLoc) -> Unit {
+  let wide = look_node(parent) is Wide
+  parent.box(made_for=loc, fn(g) {
+    if wide {
+      style_node(g, fn() { tile_group })
+      words_node(g, title, fn() { tile_group_head }) |> ignore
+      // (its own room under it the group's: what is in it a section's, with none under it of its own)
+      g.lends(part_at, { ..part_of(g), section: true }) |> ignore
+    } else {
+      style_node(g, fn() { tile_group_narrow })
+      g.box(fn(h) {
+        style_node(h, fn() { tile_group_head_narrow })
+        words_node(h, title, fn() { tile_group_head_words }) |> ignore
+      })
+      |> ignore
+    }
+    body(g)
+  })
+  |> ignore
 }
 
 ///|
