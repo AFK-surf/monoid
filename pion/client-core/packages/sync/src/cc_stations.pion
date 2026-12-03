@@ -536,6 +536,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.station_host.drop_stations([station])
   self.station_host.way_readers.remove(station)
   self.transcripts.drop_stations([station])
+  self.history.drop_stations([station])
   if station == self.station {
     self.events.stop()
     self.events.reset_state()

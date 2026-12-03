@@ -207,6 +207,8 @@ fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
   self.memberships_station_back(st)
   // (the transcripts shown read up to date: a first read may have failed while it was away, `#catchUpShown`)
   self.transcript_stream_opened(st)
+  // (its threads and sessions listed, then its history brought in the background: `snapshot`, `#historyStart`)
+  self.history_stream_opened(st)
   // (this person's chats' grants of their phone, read whole as the station is reached: `adb.ts` `readGrants`)
   if self.adb_owner_at(st).is_some() {
     // (the person's own lock read of that station alone as it is reached: `readGrants`' `#readPersonal`)
