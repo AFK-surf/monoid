@@ -30,7 +30,9 @@
 #   PION_RT_CFLAGS     more flags for that pion_rt.c (android-pion.sh's: its allocator, PION_RT_MALLOC and the rest,
 #                      whose object then goes among the core link args)
 #   MACOSX_DEPLOYMENT_TARGET  macOS: the oldest macOS the program runs on (the UI and the runtime are built for it too)
-#   CC / CXX           linux: the C compiler (default cc); windows: clang++ for x86_64-pc-windows-msvc (lld-link)
+#   MBUI_WIN_ARCH      windows: x64 (default) or arm64
+#   CC / CXX           linux: the C compiler (default cc); windows: clang / clang++ for x86_64-pc-windows-msvc, or
+#                      aarch64-pc-windows-msvc for arm64 (lld-link)
 #   ANDROID_NDK_HOME   android: the NDK (else ANDROID_NDK_LATEST_HOME, ANDROID_NDK_ROOT, or the newest under the SDK);
 #   ANDROID_API        android: the API level linked against (default 30, the app's minSdk)
 set -eu
@@ -79,13 +81,19 @@ case "$PLATFORM" in
     NM=nm
     ;;
   windows)
-    # (x86_64-pc-windows-msvc alone: pionc's only Windows target is amd64_win, so an ARM64 app has no UI library)
+    # MBUI_WIN_ARCH: x64 (default) or arm64, each with a clang that targets that machine's MSVC ABI by itself (the
+    # library's own C is compiled by pionc with CC and CXX as they are: build-stillfail.sh)
     case "${MBUI_WIN_ARCH:-x64}" in
-      x64) ;;
-      *) echo "link-stillfail-ts.sh: windows links x64 alone (pionc has no ARM64 Windows target), not MBUI_WIN_ARCH=$MBUI_WIN_ARCH" >&2; exit 2 ;;
+      x64) WIN_ARCH=x64 WIN_TRIPLE=x86_64 ;;
+      arm64) WIN_ARCH=arm64 WIN_TRIPLE=aarch64 ;;
+      *) echo "link-stillfail-ts.sh: MBUI_WIN_ARCH is x64 or arm64, not $MBUI_WIN_ARCH" >&2; exit 2 ;;
     esac
     OS=windows
     export CC="${CC:-clang}" CXX="${CXX:-clang++}"
+    case "$("$CC" -dumpmachine | tr -d '\r')" in
+      "$WIN_TRIPLE"-*-windows-msvc) ;;
+      *) echo "link-stillfail-ts.sh: MBUI_WIN_ARCH=$WIN_ARCH links with a clang for $WIN_TRIPLE-pc-windows-msvc, not CC=$CC ($("$CC" -dumpmachine | tr -d '\r'))" >&2; exit 2 ;;
+    esac
     CC_CMD="$CC"
     NM=llvm-nm
     ;;
@@ -110,7 +118,7 @@ esac
 LIB="${STILLFAIL_UI_LIB:-}"
 if [ -z "$LIB" ]; then
   case "$PLATFORM" in
-    windows) LIB="$WORK/libstillfail_ui_ts_win_x64.a" ;;
+    windows) LIB="$WORK/libstillfail_ui_ts_win_$WIN_ARCH.a" ;;
     *) LIB="$WORK/libstillfail_ui_ts_$(echo "$PLATFORM" | tr - _).a" ;;
   esac
   STILLFAIL_CORE=ts sh "$SCRIPT_DIR/build-stillfail.sh" "$PLATFORM" "$LIB"
