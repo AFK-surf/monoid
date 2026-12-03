@@ -122,10 +122,11 @@ export class Sizes {
   }
 
   /// What sessions `keys` ran by, in bytes (move/chats.ts asks before taking more than a gigabyte of it): of their
-  /// lines, one measured now where a session has none or one from before it was measured apart. Null where a session's
+  /// lines, one measured now where a session's is stale or has none measured apart. Null where a session's
   /// could not be measured.
   async historyOf(keys: string[]): Promise<number | null> {
-    const lacking = keys.filter((k) => this.#log.get(k)?.transcriptBytes === undefined);
+    // (a session seen changed since its line, or with none measured apart: measured now, a move waiting on no pass)
+    const lacking = keys.filter((k) => this.#stale.has(k) || this.#log.get(k)?.transcriptBytes === undefined);
     const now = new Map<string, number>();
     if (lacking.length > 0) {
       let got: Sized[] = [];
@@ -139,7 +140,7 @@ export class Sizes {
     }
     let bytes = 0;
     for (const k of keys) {
-      const b = this.#log.get(k)?.transcriptBytes ?? now.get(k);
+      const b = now.get(k) ?? this.#log.get(k)?.transcriptBytes;
       if (b === undefined) return null;
       bytes += b;
     }

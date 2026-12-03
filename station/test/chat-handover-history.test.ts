@@ -56,3 +56,49 @@ test("told with its history, or moved by the app's press (nothing said), the tra
     assert.ok(existsSync(transcriptOf(b, key)), `its history went (${JSON.stringify(sel)})`);
   }
 });
+
+test("a chat whose history grew since it was last measured is asked about, not moved on the old size", async () => {
+  const w = world();
+  const a = w.get(A);
+  const { key } = await stillfailChat(a);
+  const at = transcriptOf(a, key);
+  mkdirSync(join(at, ".."), { recursive: true });
+  writeFileSync(at, '{"type":"user"}\n');
+  a.moves.historyAskBytes = 100;
+  // (measured small by a plan)
+  await a.moves.scheduler.plan(WS, B);
+  await a.moves.sizes.settled();
+  assert.ok((a.moves.sizes.line(key)?.transcriptBytes ?? 0) < 100);
+  // (then it grows, and its session moves on)
+  writeFileSync(at, `${'{"type":"user","text":"a long run"}\n'.repeat(200)}`);
+  a.rig.store.db.prepare("UPDATE sessions SET last_active_at = last_active_at + 1000 WHERE key = ?").run(key);
+  const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: key, askHistory: true });
+  await w.quiet();
+  assert.notEqual(out.failed, null, JSON.stringify(out));
+  assert.match(out.failed!.error, /history/);
+});
+
+test("moving back a chat whose history grew large there is asked about there; told without, its history stays there", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const { key } = await stillfailChat(a);
+  const there = await a.moves.scheduler.move(WS, B, { module: "chats", item: key });
+  await w.quiet();
+  assert.equal(there.failed, null, JSON.stringify(there));
+  const at = transcriptOf(b, key);
+  mkdirSync(join(at, ".."), { recursive: true });
+  writeFileSync(at, `${'{"type":"user","text":"a long run there"}\n'.repeat(200)}`);
+  b.moves.historyAskBytes = 100;
+  const asked = await a.moves.scheduler.back(WS, B, { module: "chats", item: key, askHistory: true });
+  await w.quiet();
+  assert.notEqual(asked.failed, null, JSON.stringify(asked));
+  assert.match(asked.failed!.error, /history/);
+  assert.equal(b.rig.store.handedTo(key), null, "still there");
+  const back = await a.moves.scheduler.back(WS, B, { module: "chats", item: key, askHistory: true, history: "without" });
+  await w.quiet();
+  assert.equal(back.failed, null, JSON.stringify(back));
+  assert.equal(b.rig.store.handedTo(key)?.station, A, "back here");
+  assert.ok(existsSync(at), "its history stays there");
+  assert.ok(!existsSync(transcriptOf(a, key)), "none of it came back");
+});

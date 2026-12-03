@@ -403,7 +403,7 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
       const tally = new Tally();
       list = tally;
       let complete = true;
-      let trBytes = 0;
+      let trBytes: number | null = null;
       try {
         for (const t of p.transcripts.slice(0, SIZED_TRANSCRIPTS)) {
           let st;
@@ -422,7 +422,8 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
         complete = false;
       }
       list = null;
-      sized.push({ ...p, bytes: tally.bytes, transcriptBytes: trBytes, files: tally.files, complete });
+      // (cut among the transcripts: what was walked of them, as the program says it)
+      sized.push({ ...p, bytes: tally.bytes, transcriptBytes: trBytes ?? tally.bytes, files: tally.files, complete });
     }
     return sized;
   }
@@ -451,7 +452,7 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
       /// (a sizing's: where its transcripts are, which the other station is asked to size of its own)
       const tplaces: string[] = [];
       /// (a sizing's: the bytes of what the runtimes ran by, its transcripts and an Antigravity CLI's own store)
-      let trBytes = 0;
+      let trBytes: number | null = null;
       try {
         // Its transcripts: each runtime session's, where the station keeps them (its shared place), and a Claude one's
         // subagents beside it.
@@ -491,7 +492,7 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
       const done = list!;
       if (sizing !== null) {
         list = null;
-        sized.push({ key: s.key, room: roomFor(dataDir, realData, s.workspace), transcripts: tplaces, bytes: done.bytes, transcriptBytes: trBytes, files: done.files, complete });
+        sized.push({ key: s.key, room: roomFor(dataDir, realData, s.workspace), transcripts: tplaces, bytes: done.bytes, transcriptBytes: trBytes ?? done.bytes, files: done.files, complete });
         continue;
       }
       list = null;

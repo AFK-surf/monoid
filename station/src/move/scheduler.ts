@@ -820,7 +820,8 @@ export class Scheduler {
       // (what it needs that is still there and cannot be had here: it comes back stopped, waiting for it)
       const waits = p.needs.map(find).find((n): n is Planned => n !== undefined && stillThere.has(named(n)) && this.#modules.get(n.module)!.usableHere?.(n) !== true);
       try {
-        await this.#modules.get(p.module)!.back(p, from, waits === undefined ? undefined : { stoppedFor: { module: waits.module, id: waits.id, label: waits.label } });
+        const history = { ...(sel.history !== undefined ? { history: sel.history } : {}), ...(sel.askHistory === true ? { askHistory: true } : {}) };
+        await this.#modules.get(p.module)!.back(p, from, waits === undefined ? history : { stoppedFor: { module: waits.module, id: waits.id, label: waits.label }, ...history });
       } catch (e) {
         const error = sayOf(e, named(p));
         out.failures = [...(out.failures ?? []), { item: { module: p.module, id: p.id }, error }];

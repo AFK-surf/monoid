@@ -343,7 +343,7 @@ test("the program gathers what the worker thread gathered: the same lists, index
 test("the program sizes what the worker thread's walk would gather (move/sizes.ts): each session's bytes, files, places and whether all of it was walked, bounded or not; the other side's by places", { skip }, async () => {
   const { data, db } = world();
   const keys = ["chat:a", "chat:out", "chat:none"];
-  for (const most of [500_000, 7]) {
+  for (const most of [500_000, 7, 1]) {
     const ref = sizes(data, db, keys, { most });
     const mb = await sizesSoon(data, db, keys, { most });
     assert.deepEqual(mb, ref, `the same sizes at most ${most} entries a session`);
