@@ -674,9 +674,12 @@ export async function servePeer(
   };
   /// Whether it is a rig of one of this station's workspaces now (a station that only runs tasks): heard for what it tells of itself alone.
   const rig = () => cloud.peersCurrent && cloud.rigOf(peer) !== null;
+  /// Whether `peer` is a control-plane peer allowed to bootstrap safe-mode state (moved-chain `waiting` or joined-rig
+  /// `unpinned`/`pending`), so pure rigs and waiting stations do not drop its connection before the first stream.
+  const bootstrapAny = () => cloud.peersCurrent && (cloud.bootstrapPeer?.(peer) ?? null) !== null;
   // Not to be heard at all: the connection ends. A roster not current yet ends nothing: its requests are refused meanwhile.
   try {
-    if (!rig()) inside();
+    if (!rig() && !bootstrapAny()) inside();
   } catch (error) {
     if (cloud.peersCurrent) throw error;
   }
@@ -741,14 +744,29 @@ export async function servePeer(
       const localIsRig = cloud.rigIn(envelope.workspace) !== null;
       const inPeers = cloud.peersCurrent && cloud.membership(envelope.workspace)?.peers.some((p) => p?.id === peer) === true;
       const asRig = !inPeers && cloud.peersCurrent ? cloud.rigOf(peer, envelope.workspace) : null;
-      if (!inPeers && asRig === null && rig() && !remote.hearsOutside?.()) throw new Error("a rig asks nothing of a station");
-      const ours = asRig === null && inside();
+      const bootstrap = !inPeers && asRig === null && cloud.peersCurrent ? (cloud.bootstrapPeer?.(peer, envelope.workspace) ?? null) : null;
+      if (!inPeers && asRig === null && bootstrap === null && rig() && !remote.hearsOutside?.()) throw new Error("a rig asks nothing of a station");
+      const ours = asRig === null && bootstrap === null && inside();
       const there = ours && inPeers;
       let result: unknown;
       if (asRig !== null) {
         const method = envelope.request?.method;
         if (method !== "task.changed" && !(typeof method === "string" && RIG_TELLS.has(method))) throw new Error("a rig asks nothing of a station");
         result = await remote.handle(envelope.workspace, peer, envelope.request ?? null);
+      } else if (bootstrap !== null) {
+        const method = envelope.request?.method;
+        if (bootstrap === "waiting") {
+          if (!heardWaiting(cloud, method, envelope.workspace)) throw new Error(NOT_GIVEN);
+          result = typeof method === "string" && method.startsWith("lock.")
+            ? answerLock(cloud, envelope.request, envelope.workspace, peer)
+            : await remote.handle(envelope.workspace, peer, envelope.request ?? null);
+          if (method === "lock.person.put" || method === "lock.person.offer") await personChainsOf(cloud).written();
+        } else {
+          // Joined rig awaiting its workspace lock (`unpinned`/`pending`): only owner-signed `rig.added` and `rig.proof`
+          // are heard until the lock is pinned.
+          if (method !== "rig.added" && method !== "rig.proof") throw new Error(NOT_GIVEN);
+          result = await remote.handle(envelope.workspace, peer, envelope.request ?? null);
+        }
       } else if (there || (ours && !remote.hearsOutside?.())) {
         member(cloud, peer, envelope.workspace);
         const method = envelope.request?.method;

@@ -41,11 +41,20 @@ pub fn rig_outbox_kind_from_req(req : base_codec::Json) -> String {
   if m.starts_with("rig.") { m.slice(4, m.length()) } else { "" }
 }
 
+/// Peer refusals that reflect a rig still starting up or waiting for its workspace roster / moved-lock state rather
+/// than rejecting what its person signed (1:1 with Node `station/src/rigs/carry.ts` `isTransientRigRefusal`).
+pub fn is_transient_rig_refusal(msg : String) -> Bool {
+  msg == station_mesh::NOT_GIVEN ||
+  msg == "workspace peer roster is not current; waiting for the control plane" ||
+  msg == "station is starting"
+}
+
 /// Map structured transport `PeerAskOutcome` into `RigOutboxSendResult` without string guessing,
 /// keyed by `row.kind` (all 5 Node `station/src/rigs/module.ts` `rig_outbox` kinds):
 /// - `"added"`, `"revoke"`, `"settings"`, `"device"`: ONLY an explicit JSON object with `"ok": true` counts as `Ack`;
 /// - `"release"`: ONLY an explicit JSON object with boolean `"released"` (`true` or `false`) counts as `Ack`;
 /// - unknown `kind`: `Refused` or `Ok(_)` maps to `PermanentReject` (logged as warn and dropped so bad rows never wedge FIFO);
+/// - transient startup/waiting `Refused` (`NOT_GIVEN`, roster not current, starting) stays `TransientError`;
 /// - any other unconfirmed/malformed shape or `Transport` stays `TransientError`.
 pub fn peer_outcome_to_rig_outbox_result(kind : String, outcome : PeerAskOutcome) -> RigOutboxSendResult {
   match outcome {
@@ -70,7 +79,13 @@ pub fn peer_outcome_to_rig_outbox_result(kind : String, outcome : PeerAskOutcome
         RigOutboxSendResult::PermanentReject("unknown rig_outbox kind: " + kind)
       }
     }
-    PeerAskOutcome::Refused(e) => RigOutboxSendResult::PermanentReject(e)
+    PeerAskOutcome::Refused(e) => {
+      if is_transient_rig_refusal(e) {
+        RigOutboxSendResult::TransientError(e)
+      } else {
+        RigOutboxSendResult::PermanentReject(e)
+      }
+    }
     PeerAskOutcome::Transport(e) => RigOutboxSendResult::TransientError(e)
   }
 }

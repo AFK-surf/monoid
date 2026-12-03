@@ -298,6 +298,7 @@ pub fn build_cloud_roster(
   }
   let ms = cloud.memberships(now_secs)
   let out_ms : Array[station_mesh::WorkspaceMembership] = []
+  let syncing_moved_ws : Map[String, Bool] = Map::new()
   for i in 0..<ms.length() {
     let m = ms[i]
     let peers : Array[station_mesh::PeerInfo] = []
@@ -312,6 +313,9 @@ pub fn build_cloud_roster(
     let waiting = match eff_lock {
       Some(eff) => eff.waiting
       None => false
+    }
+    if waiting || cloud.syncing_moved(now_secs, ws=ws_opt) {
+      syncing_moved_ws.set(m.workspace, true)
     }
     let unprotected : Array[station_mesh::PeerInfo] = []
     let raw_unp = cloud.unprotected(now_secs, ws=ws_opt)
@@ -392,6 +396,28 @@ pub fn build_cloud_roster(
     }
     moved_offered.set(mws, allowed)
   }
+  let rig_pinning_peers : Map[String, Array[String]] = Map::new()
+  for ji in 0..<st.joined.length() {
+    let j = st.joined[ji]
+    if j.workspace == st.workspace || j.rig is None {
+      continue
+    }
+    let is_pinning = match cloud.left_out(j.workspace, now_secs) {
+      Some(reason) => reason == "unpinned" || reason == "pending"
+      None => false
+    }
+    if !is_pinning {
+      continue
+    }
+    let allowed : Array[String] = []
+    for pi in 0..<j.peers.length() {
+      let pid = json_str_field(j.peers[pi], "id")
+      if pid.length() > 0 && pid != st.station {
+        allowed.push(pid)
+      }
+    }
+    rig_pinning_peers.set(j.workspace, allowed)
+  }
   station_mesh::CloudRoster::{
     origin: st.origin,
     station_id: st.station,
@@ -399,6 +425,8 @@ pub fn build_cloud_roster(
     stillfail_relays: relays,
     memberships: out_ms,
     moved_offered: moved_offered,
+    rig_pinning_peers: rig_pinning_peers,
+    syncing_moved_ws: syncing_moved_ws,
   }
 }
 

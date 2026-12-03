@@ -2312,6 +2312,90 @@ pub fn CloudStore::needs(
   out
 }
 
+/// Whether `ws` has a pinned moved chain whose trusted logs (the root log and bound owner/admin logs) are still
+/// missing a log or a committed statement body (`Cloud.syncingMoved`).
+pub fn CloudStore::syncing_moved(
+  self : CloudStore,
+  now_secs : Double,
+  ws : Option[String] = None,
+) -> Bool {
+  let kl = match self.chain(ws=ws) {
+    Some(l) => l
+    None => return false
+  }
+  let root = match kl.state {
+    Some(s) => match s.moved {
+      Some(r) => r
+      None => return false
+    }
+    None => return false
+  }
+  let eff = match self.locked(now_secs, ws=ws) {
+    Some(e) => e
+    None => return false
+  }
+  if eff.waiting {
+    return true
+  }
+  let state = match eff.state {
+    Some(s) => s
+    None => return false
+  }
+  let trusted : Map[String, Bool] = Map::new()
+  trusted.set(root, true)
+  let pkeys = state.persons.keys()
+  for i in 0..<pkeys.length() {
+    let sub = pkeys[i]
+    let is_manager = match state.members.get(sub) {
+      Some(m) => m.role == "owner" || m.role == "admin"
+      None => false
+    }
+    if is_manager {
+      match state.persons.get(sub) {
+        Some(g) => if g.length() > 0 { trusted.set(g, true) }
+        None => ()
+      }
+    }
+  }
+  let id = self.id_of(ws)
+  let bodies = self.bodies(ws=ws)
+  let tkeys = trusted.keys()
+  for ti in 0..<tkeys.length() {
+    let g = tkeys[ti]
+    let mut found : Option[Array[form::Json]] = None
+    for ci in 0..<self.person_chains.length() {
+      if self.person_chains[ci].0 == g {
+        found = Some(self.person_chains[ci].1)
+        break
+      }
+    }
+    let es = match found {
+      Some(xs) => xs
+      None => return true
+    }
+    let tag = station_rules_bridge::ws_tag(id, g)
+    for ei in 0..<es.length() {
+      let e = es[ei]
+      let is_ws_kind = match form::json_field(Some(e), "kind") {
+        Some(form::Json::Str("ws")) => true
+        _ => false
+      }
+      if is_ws_kind {
+        let b = form::json_field(Some(e), "body")
+        match (form::json_field(b, "t"), form::json_field(b, "h")) {
+          (Some(form::Json::Str(t)), Some(form::Json::Str(h))) => {
+            if t == tag && !bodies.has(h) {
+              return true
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  false
+}
+
 /// Effective roster state for `ws`: while a moved workspace is `waiting`, falls back to the pinned
 /// pre-move chain's roster so stations can still sync logs and bodies (`Cloud.rosterOf`).
 pub fn CloudStore::roster_of(

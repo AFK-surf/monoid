@@ -27,7 +27,7 @@ import { ControlPlane, type DeviceEntry, DeviceSources, Events, Parts, Store } f
 import { Agents } from "../sessions/agents.ts";
 import type { Json } from "../store/store.ts";
 import { RigAdds } from "./adds.ts";
-import { type RigCarry, RigOutbox, carrying } from "./carry.ts";
+import { type RigCarry, RigOutbox, carrying, isTransientRigRefusal } from "./carry.ts";
 import { Refused, type RigRequest, RigRequests, endedWhy, lasting, said } from "./requests.ts";
 import { rigTools } from "./tool.ts";
 
@@ -171,7 +171,7 @@ export const RigsLive = Layer.effectDiscard(
           order.accept(key(r.ws, r.rig), got?.boot, got?.rev);
           return { until: Number.isSafeInteger(got?.until) ? got.until : (r.signed?.body.exp ?? 0) };
         } catch (error) {
-          if (error instanceof PeerRefused) throw new Refused(error.message);
+          if (error instanceof PeerRefused && !isTransientRigRefusal(error.message)) throw new Refused(error.message);
           throw error;
         }
       },

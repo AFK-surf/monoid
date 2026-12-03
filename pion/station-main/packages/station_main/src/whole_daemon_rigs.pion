@@ -491,11 +491,15 @@ fn deliver_rig_grant(ctx : DaemonCtx, st : WholeRuntimeState, r : station_rig::R
         }
       }
       PeerAskOutcome::Refused(msg) => {
-        r.status = station_rig::RequestStatus::Denied
-        r.why = Some(station_ops::tr(station_ops::station_lang(), "station.rig.refused", [("said", msg)]))
-        r.signed = None
-        r.signed_json = None
-        r.chain = None
+        if is_transient_rig_refusal(msg) {
+          st.rig_retries.later(r.ws, r.rig, host_shim::now_ms())
+        } else {
+          r.status = station_rig::RequestStatus::Denied
+          r.why = Some(station_ops::tr(station_ops::station_lang(), "station.rig.refused", [("said", msg)]))
+          r.signed = None
+          r.signed_json = None
+          r.chain = None
+        }
       }
       PeerAskOutcome::Transport(_) => st.rig_retries.later(r.ws, r.rig, host_shim::now_ms())
     }

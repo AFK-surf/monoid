@@ -5,6 +5,7 @@
 // `CARRY_FOR_MS`; and a sign that the rig is there (it told, it answered station_list, a chat asked again) brings at
 // once. Nothing waiting, no timer runs.
 import type { DatabaseSync } from "node:sqlite";
+import { NOT_GIVEN } from "../cloud/state.ts";
 import { Refused as PeerRefused } from "../mesh/bus.ts";
 import type { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
@@ -145,6 +146,14 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS rig_outbox (
 );
 CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);`;
 
+/// Peer refusals that mean the rig is still starting or waiting for its workspace roster / moved-lock state rather
+/// than rejecting what its person signed: kept in `rig_outbox` / `rig_requests` and retried instead of dropped.
+export function isTransientRigRefusal(message: string): boolean {
+  return message === NOT_GIVEN
+    || message === "workspace peer roster is not current; waiting for the control plane"
+    || message === "station is starting";
+}
+
 /// What a rig's person signed for it, kept until the rig took or refused it: brought in order, each gone once there.
 export class RigOutbox {
   readonly #db: DatabaseSync;
@@ -182,8 +191,8 @@ export class RigOutbox {
           try {
             await this.#ask(rig, { method: `rig.${row.kind}`, workspace: ws, ...JSON.parse(row.body) });
           } catch (error) {
-            // Refused: it heard, and will not take it however often it is brought.
-            if (!(error instanceof PeerRefused)) return false;
+            // Refused: it heard, and will not take it however often it is brought — except transient startup/waiting states.
+            if (!(error instanceof PeerRefused) || isTransientRigRefusal(error.message)) return false;
             log.warn("rigs", "a rig refused what its person signed", { rig: rig.slice(0, 12), kind: row.kind, error: (error as Error).message });
           }
           this.#db.prepare("DELETE FROM rig_outbox WHERE n = ?").run(row.n);

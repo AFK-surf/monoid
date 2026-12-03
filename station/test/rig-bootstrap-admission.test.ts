@@ -1,0 +1,399 @@
+// A rig (mixed-mode or pure) or station joining a locked workspace whose chain moved, or a joined rig awaiting its
+// workspace lock (`unpinned`/`pending`), must accept bootstrap messages from control-plane-listed workspace peers so
+// post-move stations can deliver `lock.person.*`/`lock.bodies.*` and owner-signed `rig.added`/`rig.proof` without
+// deadlocking on `a rig does not serve outside workspaces` or dropping the connection before the first stream.
+// Meanwhile outsiders, unlocked-under-locked-home workspaces (`home`), broken locks, and post-bootstrap unprotected or
+// removed stations remain fail-closed.
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mock, test } from "node:test";
+import { type AddBody, type Kind, type SettingsBody, signedBytes } from "../../client/core-ts/src/rig-form.ts";
+import { entryHash } from "../../shared/lock.ts";
+import { applyState } from "../src/cloud/presence.ts";
+import { Cloud, NOT_GIVEN, pendingLockPath, writeState } from "../src/cloud/state.ts";
+import { PeerBus, Refused } from "../src/mesh/bus.ts";
+import { PEER_ALPN, PEER_BYTES_ALPN, peerCall, servePeer } from "../src/mesh/peer.ts";
+import { bodiesSyncWith, personSyncWith } from "../src/mesh/person-sync.ts";
+import { personChainsOf } from "../src/mesh/serve.ts";
+import { wall } from "../src/ops/fibers.ts";
+import { Rig } from "../src/rig/module.ts";
+import { WS, WS2, type Key, bring, ed, handover, station, world } from "./lock-moved-world.ts";
+import { memoryMesh } from "./memory-mesh.ts";
+
+const NOW = 2_000_000;
+mock.method(wall, "now", () => NOW * 1000);
+const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest();
+const says = <B>(kind: Kind, body: B, by: Key) => ({ body, sig: { key: by.id, sig: by.sign(Buffer.from(signedBytes(kind, body, sha256))) } });
+
+async function serveOn(endpoint: Awaited<ReturnType<ReturnType<typeof memoryMesh>["bind"]>>, cloud: Cloud, bus: PeerBus) {
+  void (async () => {
+    for (;;) {
+      const conn = await endpoint.accept();
+      if (!conn) break;
+      void servePeer(conn, cloud, bus).catch(() => {}).finally(() => conn.close(0, ""));
+    }
+  })();
+}
+
+test("mixed-mode rig joining a moved workspace accepts rig.proof, rig.added, and lock sync from post-move stations, then unlocks normal RPCs", async () => {
+  const w = world();
+  handover(w);
+  // Add a new station `g1` AFTER the workspace chain moved (by admin `bob`, not present in pre-move chain `w.first`/`w.moved`).
+  const mesh = memoryMesh();
+  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  const [g1Ep, rigEp, outsiderEp, removedEp] = await Promise.all([bind(), bind(), bind(), bind()]);
+  const g1Key = g1Ep.id();
+  const rigKey = rigEp.id();
+  const outsiderKey = outsiderEp.id();
+  const removedKey = removedEp.id();
+  w.bob.say("station", { key: g1Key });
+
+  // Full station g1 holds the full moved state and vouches for `rigKey`.
+  const g1Dir = mkdtempSync(join(tmpdir(), "rig-boot-g1-"));
+  const rigDir = mkdtempSync(join(tmpdir(), "rig-boot-rig-"));
+  try {
+    writeState(g1Dir, {
+      origin: "https://app.still.fail",
+      station: g1Key,
+      workspace: WS,
+      workspace_name: "Team",
+      name: "peer-a",
+      relay_url: "",
+      relay_urls: [],
+      grant_keys: { keys: [] },
+      peers: [{ id: g1Key, name: "peer-a" }],
+      revocations: [],
+      rigs: [{ id: rigKey, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" }],
+    });
+    const g1Cloud = new Cloud(g1Dir, false);
+    g1Cloud.takeLock([w.first]);
+    g1Cloud.takeLock([w.first, w.moved], null, true);
+    for (const l of [w.alice, w.bob, w.carol]) bring(g1Cloud, l);
+    g1Cloud.peersCurrent = true;
+    g1Cloud.rigVouched = (_ws, r) => r.id === rigKey;
+    assert.equal(g1Cloud.waiting(null), false);
+    assert.ok(g1Cloud.locked()?.state?.stations.has(g1Key), "g1 is in post-move state");
+    assert.equal(g1Cloud.chain(null)?.state?.stations.has(g1Key), false, "g1 is NOT in pre-move chain");
+
+    // Mixed-mode station: full in home workspace `WS2`, tasks-only rig in joined workspace `WS`.
+    // Control plane lists `peer-a` and `removedKey` as peers of `WS`, and the rig has pinned `WS`'s moved chain.
+    writeState(rigDir, {
+      origin: "https://app.still.fail",
+      station: rigKey,
+      workspace: WS2,
+      workspace_name: "Personal",
+      name: "box-home",
+      relay_url: "",
+      relay_urls: [],
+      grant_keys: { keys: [] },
+      peers: [],
+      revocations: [],
+      joined: [
+        {
+          workspace: WS,
+          workspace_name: "Team",
+          name: "rig-a",
+          peers: [{ id: g1Key, name: "peer-a" }, { id: removedKey, name: "old" }],
+          revocations: [],
+          locked: true,
+          rig: { owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: w.alice.genesis },
+        },
+      ],
+    });
+    const rigCloud = new Cloud(rigDir, false);
+    rigCloud.takeLock([w.first, w.moved], WS);
+    rigCloud.peersCurrent = true;
+    assert.equal(rigCloud.waiting(WS), true, "rig waits for moved workspace logs/bodies");
+    assert.deepEqual(rigCloud.membership(WS)?.peers, [], "post-move peers are absent from pre-move chain");
+
+    const sleep = () => new Promise<void>(() => {});
+    const rigBus = new PeerBus({ sleep });
+    // Mixed-mode `StationLive` registers an outside handler (`hearsOutside() === true`).
+    rigBus.outside(async () => ({ outside: true }));
+    rigBus.on("describe", async (_peer, _req, ws) => ({ protocol: 1, tasks: true, ...made.described(ws) }));
+    const made = new Rig({ data: rigDir, cloud: rigCloud, bus: rigBus, busy: () => false, stop: () => {}, running: () => [] });
+    await serveOn(rigEp, rigCloud, rigBus);
+
+    const g1Call = peerCall(g1Ep, g1Cloud, (id) => ({ id, relays: [], addrs: [] }));
+    // Outsider station not listed in `WS` at all.
+    const outsiderCloud = Object.assign(Object.create(Cloud.prototype), {
+      state: { workspace: WS, workspace_name: "Team", name: "x", station: outsiderKey, peers: [{ id: rigKey }], revocations: [] },
+      lock: null,
+      peersCurrent: true,
+      listeners: new Set(),
+      relays: () => [],
+    });
+    const outsiderCall = peerCall(outsiderEp, outsiderCloud, (id) => ({ id, relays: [], addrs: [] }));
+    const removedCloud = Object.assign(Object.create(Cloud.prototype), {
+      state: { workspace: WS, workspace_name: "Team", name: "old", station: removedKey, peers: [{ id: rigKey }], revocations: [] },
+      lock: null,
+      peersCurrent: true,
+      listeners: new Set(),
+      relays: () => [],
+    });
+    const removedCall = peerCall(removedEp, removedCloud, (id) => ({ id, relays: [], addrs: [] }));
+
+    try {
+      // 1. While waiting: g1 gets rig.proof and delivers owner-signed rig.added (no "outside workspaces" error!).
+      assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.proof" }), { add: null });
+      const addBody: AddBody = { v: 1, sub: "alice", ws: WS, rig: rigKey, at: NOW, lock: entryHash(w.first) };
+      const signedAdd = says("add", addBody, w.alice.app.key);
+      assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.added", signed: signedAdd, chain: w.alice.entries }), { ok: true });
+      assert.deepEqual((await g1Call(rigKey, WS, { method: "rig.proof" })).add?.body.rig, rigKey);
+
+      // 2. While waiting: non-bootstrap RPCs from g1 get NOT_GIVEN (NOT "outside workspaces") and do NOT run.
+      const settingsBody: SettingsBody = { v: 1, sub: "alice", ws: WS, rig: rigKey, seq: 1, open: true, at: NOW };
+      for (const req of [
+        { method: "rig.describe" },
+        { method: "describe" },
+        { method: "ways.get" },
+        { method: "rig.settings", signed: says("settings", settingsBody, w.alice.app.key), chain: w.alice.entries },
+      ]) {
+        await assert.rejects(g1Call(rigKey, WS, req), (e: unknown) => e instanceof Refused && e.message === NOT_GIVEN, `waiting refuses ${req.method} with NOT_GIVEN`);
+      }
+
+      // 3. While waiting: outsider (not in control plane's WS peers) is ALWAYS refused as outside workspace.
+      for (const req of [{ method: "rig.proof" }, { method: "lock.person.kept" }, { method: "rig.added", signed: signedAdd, chain: w.alice.entries }]) {
+        await assert.rejects(outsiderCall(rigKey, WS, req), (e: unknown) => e instanceof Refused && /a rig does not serve outside workspaces/.test(e.message), `outsider refused for ${req.method}`);
+      }
+
+      // 4. g1 brings personal logs and statement bodies -> rig exits `waiting` and recognizes g1!
+      await personSyncWith(personChainsOf(g1Cloud), g1Call, rigKey, WS);
+      await bodiesSyncWith(g1Cloud, g1Call, rigKey, WS);
+      assert.equal(rigCloud.waiting(WS), false, "rig exited waiting after receiving logs and bodies");
+      assert.ok(rigCloud.membership(WS)?.peers.some((p) => p?.id === g1Key), "g1 is now in rig's admitted peers");
+      assert.equal(rigCloud.membership(WS)?.peers.some((p) => p?.id === removedKey), false, "removedKey is NOT in state4Moved");
+
+      // 5. Normal RPCs from g1 now succeed.
+      assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.settings", signed: says("settings", settingsBody, w.alice.app.key), chain: w.alice.entries }), { ok: true });
+      const desc = await g1Call(rigKey, WS, { method: "rig.describe" });
+      assert.equal(desc.rig?.open, true);
+
+      // 6. Once waiting is over, an unprotected/removed station listed by cloud is strictly refused (no bootstrap bypass!).
+      for (const req of [{ method: "lock.person.kept" }, { method: "rig.proof" }, { method: "rig.added", signed: signedAdd, chain: w.alice.entries }]) {
+        await assert.rejects(removedCall(rigKey, WS, req), (e: unknown) => e instanceof Refused && /a rig does not serve outside workspaces/.test(e.message), `post-waiting removed peer refused for ${req.method}`);
+      }
+    } finally {
+      g1Call.close?.();
+      outsiderCall.close?.();
+      removedCall.close?.();
+      await made.close();
+      await Promise.all([g1Ep.close(), rigEp.close(), outsiderEp.close(), removedEp.close()]);
+    }
+  } finally {
+    rmSync(g1Dir, { recursive: true, force: true });
+    rmSync(rigDir, { recursive: true, force: true });
+  }
+});
+
+test("pure rig (hearsOutside=false) in a moved home workspace does not drop post-move station connection before lock sync", async () => {
+  const w = world();
+  handover(w);
+  const mesh = memoryMesh();
+  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  const [g1Ep, rigEp, strangerEp] = await Promise.all([bind(), bind(), bind()]);
+  const g1Key = g1Ep.id();
+  const rigKey = rigEp.id();
+  w.alice.say("station", { key: g1Key });
+
+  const g1Dir = mkdtempSync(join(tmpdir(), "rig-pure-g1-"));
+  const rigDir = mkdtempSync(join(tmpdir(), "rig-pure-rig-"));
+  try {
+    writeState(g1Dir, {
+      origin: "https://app.still.fail",
+      station: g1Key,
+      workspace: WS,
+      workspace_name: "Team",
+      name: "peer-a",
+      relay_url: "",
+      relay_urls: [],
+      grant_keys: { keys: [] },
+      peers: [{ id: g1Key, name: "peer-a" }],
+      revocations: [],
+      rigs: [{ id: rigKey, name: "pure-rig", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" }],
+    });
+    const g1Cloud = new Cloud(g1Dir, false);
+    g1Cloud.takeLock([w.first]);
+    g1Cloud.takeLock([w.first, w.moved], null, true);
+    for (const l of [w.alice, w.bob, w.carol]) bring(g1Cloud, l);
+    g1Cloud.peersCurrent = true;
+    g1Cloud.rigVouched = (_ws, r) => r.id === rigKey;
+
+    writeState(rigDir, {
+      origin: "https://app.still.fail",
+      station: rigKey,
+      workspace: WS,
+      workspace_name: "Team",
+      name: "pure-rig",
+      relay_url: "",
+      relay_urls: [],
+      grant_keys: { keys: [] },
+      peers: [],
+      revocations: [],
+      rig: { owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: w.alice.genesis },
+    });
+    writeFileSync(pendingLockPath(rigDir), JSON.stringify({ hash: entryHash(w.first) }));
+    const rigCloud = new Cloud(rigDir, false);
+    // Plane state frame lists post-move `g1`, then brings the moved chain -> `planePeers` has `g1`, filtered `st.peers` is `[]`.
+    applyState(rigCloud, JSON.stringify({
+      type: "state",
+      workspace: WS,
+      workspace_name: "Team",
+      name: "pure-rig",
+      peers: [{ id: g1Key, name: "peer-a" }],
+      grant_keys: { keys: [] },
+      revocations: [],
+      rig: { owner: "alice" },
+    }));
+    applyState(rigCloud, JSON.stringify({ type: "lock", entries: [w.first, w.moved] }));
+    assert.equal(rigCloud.waiting(null), true);
+    assert.deepEqual(rigCloud.membership(WS)?.peers, []);
+
+    const sleep = () => new Promise<void>(() => {});
+    const rigBus = new PeerBus({ sleep }); // Pure rig: NO `.outside()` registered -> hearsOutside() === false!
+    const made = new Rig({ data: rigDir, cloud: rigCloud, bus: rigBus, busy: () => false, stop: () => {}, running: () => [] });
+    await serveOn(rigEp, rigCloud, rigBus);
+
+    const g1Call = peerCall(g1Ep, g1Cloud, (id) => ({ id, relays: [], addrs: [] }));
+    const strangerCloud = Object.assign(Object.create(Cloud.prototype), {
+      state: { workspace: WS, workspace_name: "Team", name: "stranger", station: strangerEp.id(), peers: [{ id: rigKey }], revocations: [] },
+      lock: null,
+      peersCurrent: true,
+      listeners: new Set(),
+      relays: () => [],
+    });
+    const strangerCall = peerCall(strangerEp, strangerCloud, (id) => ({ id, relays: [], addrs: [] }));
+
+    try {
+      // Stranger not in control plane roster is rejected immediately.
+      await assert.rejects(strangerCall(rigKey, WS, { method: "lock.person.kept" }));
+      // Post-move g1 connects, syncs logs/bodies, and breaks the deadlock.
+      assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.proof" }), { add: null });
+      await personSyncWith(personChainsOf(g1Cloud), g1Call, rigKey, WS);
+      await bodiesSyncWith(g1Cloud, g1Call, rigKey, WS);
+      assert.equal(rigCloud.waiting(null), false);
+      assert.ok(rigCloud.membership(WS)?.peers.some((p) => p?.id === g1Key));
+      assert.equal((await g1Call(rigKey, WS, { method: "rig.describe" })).rig?.owner, "alice");
+    } finally {
+      g1Call.close?.();
+      strangerCall.close?.();
+      await made.close();
+      await Promise.all([g1Ep.close(), rigEp.close(), strangerEp.close()]);
+    }
+  } finally {
+    rmSync(g1Dir, { recursive: true, force: true });
+    rmSync(rigDir, { recursive: true, force: true });
+  }
+});
+
+test("joined rig in unpinned/pending state accepts only rig.added and rig.proof from workspace peers, never lock.* or unlocked-under-locked-home", async () => {
+  const w = world();
+  const h = world(WS2);
+  const mesh = memoryMesh();
+  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  const [g1Ep, rigEp, unlockedEp] = await Promise.all([bind(), bind(), bind()]);
+  const g1Key = g1Ep.id();
+  const rigKey = rigEp.id();
+  const unlockedKey = unlockedEp.id();
+  const WS_UNLOCKED = "ws-unlocked-3";
+
+  const rigDir = mkdtempSync(join(tmpdir(), "rig-unpinned-"));
+  try {
+    // Mixed-mode station: locked home WS2, joined rig in locked WS (unpinned!), and joined rig in unlocked WS_UNLOCKED (`leftOut === "home"`).
+    writeState(rigDir, {
+      origin: "https://app.still.fail",
+      station: rigKey,
+      workspace: WS2,
+      workspace_name: "Home",
+      name: "box",
+      relay_url: "",
+      relay_urls: [],
+      grant_keys: { keys: [] },
+      peers: [],
+      revocations: [],
+      joined: [
+        {
+          workspace: WS,
+          workspace_name: "Team",
+          name: "rig-a",
+          peers: [{ id: g1Key, name: "peer-a" }],
+          revocations: [],
+          locked: true,
+          rig: { owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: w.alice.genesis },
+        },
+        {
+          workspace: WS_UNLOCKED,
+          workspace_name: "Unlocked",
+          name: "us-u",
+          peers: [{ id: unlockedKey, name: "u1" }],
+          revocations: [],
+          rig: { owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: w.alice.genesis },
+        },
+      ],
+    });
+    const rigCloud = new Cloud(rigDir, false);
+    rigCloud.takeLock([h.first]);
+    rigCloud.peersCurrent = true;
+    assert.equal(rigCloud.leftOut(WS), "unpinned");
+    assert.equal(rigCloud.leftOut(WS_UNLOCKED), "home");
+    assert.equal(rigCloud.membership(WS), null);
+    assert.equal(rigCloud.membership(WS_UNLOCKED), null);
+
+    const sleep = () => new Promise<void>(() => {});
+    const rigBus = new PeerBus({ sleep });
+    rigBus.outside(async () => ({ outside: true }));
+    const made = new Rig({ data: rigDir, cloud: rigCloud, bus: rigBus, busy: () => false, stop: () => {}, running: () => [] });
+    await serveOn(rigEp, rigCloud, rigBus);
+
+    const g1Cloud = Object.assign(Object.create(Cloud.prototype), {
+      state: { workspace: WS, workspace_name: "Team", name: "peer-a", station: g1Key, peers: [], revocations: [], rigs: [{ id: rigKey, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" }] },
+      lock: null,
+      peersCurrent: true,
+      listeners: new Set(),
+      relays: () => [],
+    });
+    const g1Call = peerCall(g1Ep, g1Cloud, (id) => ({ id, relays: [], addrs: [] }));
+    const uCloud = Object.assign(Object.create(Cloud.prototype), {
+      state: { workspace: WS_UNLOCKED, workspace_name: "Unlocked", name: "u1", station: unlockedKey, peers: [], revocations: [], rigs: [{ id: rigKey, name: "us-u", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" }] },
+      lock: null,
+      peersCurrent: true,
+      listeners: new Set(),
+      relays: () => [],
+    });
+    const uCall = peerCall(unlockedEp, uCloud, (id) => ({ id, relays: [], addrs: [] }));
+
+    try {
+      // Unpinned joined rig: rig.proof works, lock.* and rig.settings return NOT_GIVEN.
+      assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.proof" }), { add: null });
+      for (const req of [{ method: "lock.person.kept" }, { method: "rig.describe" }, { method: "ways.get" }]) {
+        await assert.rejects(g1Call(rigKey, WS, req), (e: unknown) => e instanceof Refused && e.message === NOT_GIVEN, `unpinned refuses ${req.method} with NOT_GIVEN`);
+      }
+
+      // Owner-signed rig.added writes joinedPendingPath -> transitions leftOut from "unpinned" to "pending".
+      const addBody: AddBody = { v: 1, sub: "alice", ws: WS, rig: rigKey, at: NOW, lock: entryHash(w.first) };
+      const signedAdd = says("add", addBody, w.alice.app.key);
+      assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.added", signed: signedAdd, chain: w.alice.entries }), { ok: true });
+      assert.equal(rigCloud.leftOut(WS), "pending");
+      assert.equal(rigCloud.pendingLock(WS), entryHash(w.first));
+
+      // Pending joined rig: rig.proof returns the saved proof, non-bootstrap methods still return NOT_GIVEN.
+      assert.equal((await g1Call(rigKey, WS, { method: "rig.proof" })).add?.body.lock, entryHash(w.first));
+      await assert.rejects(g1Call(rigKey, WS, { method: "rig.describe" }), (e: unknown) => e instanceof Refused && e.message === NOT_GIVEN);
+
+      // Unlocked joined workspace under a locked home (`leftOut === "home"`): NEVER bootstrapped!
+      for (const req of [{ method: "rig.proof" }, { method: "rig.added", signed: signedAdd, chain: w.alice.entries }]) {
+        await assert.rejects(uCall(rigKey, WS_UNLOCKED, req), (e: unknown) => e instanceof Refused && /a rig does not serve outside workspaces/.test(e.message), `leftOut=home refuses ${req.method}`);
+      }
+    } finally {
+      g1Call.close?.();
+      uCall.close?.();
+      await made.close();
+      await Promise.all([g1Ep.close(), rigEp.close(), unlockedEp.close()]);
+    }
+  } finally {
+    rmSync(rigDir, { recursive: true, force: true });
+  }
+});

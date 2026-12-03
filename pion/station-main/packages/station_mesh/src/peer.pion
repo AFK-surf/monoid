@@ -308,6 +308,71 @@ pub enum PeerRouteTarget {
   BusOutside(String)
 }
 
+/// Whether `peer` (listed by the control plane, not yet in the lock-filtered roster) may reach this station in
+/// `workspace` (or any workspace when `None`) solely to bootstrap safe-mode state (1:1 with Node `Cloud.bootstrapPeer`):
+/// - `Some("waiting")`: moved chain pinned, waiting for root log + bodies (`m.waiting`), so post-move peers can send
+///   `heard_waiting` (`lock.*`, plus `rig.added`/`rig.proof` on a rig);
+/// - `Some("rig-pinning")`: joined rig workspace awaiting its workspace lock (`unpinned`/`pending`), so workspace peers
+///   can deliver owner-signed `rig.added` and read `rig.proof`.
+pub fn bootstrap_peer(
+  cloud : CloudRoster,
+  peer : String,
+  workspace : Option[String],
+) -> Option[String] {
+  if !cloud.peers_current || peer.length() == 0 || peer == cloud.station_id {
+    return None
+  }
+  match workspace {
+    Some(ws) => {
+      match cloud.membership(ws) {
+        Some(m) => {
+          if (m.waiting || cloud.syncing_moved_ws.contains(m.workspace)) &&
+          (CloudRoster::has_peer(m, peer) || CloudRoster::has_unprotected(m, peer)) {
+            return Some("waiting")
+          }
+          None
+        }
+        None => {
+          match cloud.rig_pinning_peers.get(ws) {
+            Some(peers) => {
+              for i in 0..<peers.length() {
+                if peers[i] == peer {
+                  return Some("rig-pinning")
+                }
+              }
+              None
+            }
+            None => None
+          }
+        }
+      }
+    }
+    None => {
+      for i in 0..<cloud.memberships.length() {
+        let m = cloud.memberships[i]
+        if (m.waiting || cloud.syncing_moved_ws.contains(m.workspace)) &&
+        (CloudRoster::has_peer(m, peer) || CloudRoster::has_unprotected(m, peer)) {
+          return Some("waiting")
+        }
+      }
+      let keys = cloud.rig_pinning_peers.keys()
+      for ki in 0..<keys.length() {
+        match cloud.rig_pinning_peers.get(keys[ki]) {
+          Some(peers) => {
+            for pi in 0..<peers.length() {
+              if peers[pi] == peer {
+                return Some("rig-pinning")
+              }
+            }
+          }
+          None => ()
+        }
+      }
+      None
+    }
+  }
+}
+
 /// Authorize and classify an incoming peer RPC envelope on `stillfail/station/1|2`.
 pub fn route_incoming_peer(
   cloud : CloudRoster,
@@ -337,6 +402,30 @@ pub fn route_incoming_peer(
         return Err("a rig asks nothing of a station")
       }
       return Ok(PeerRouteTarget::BusLocal(env.workspace))
+    }
+    None => ()
+  }
+  let bootstrap = if !in_peers && cloud.peers_current {
+    bootstrap_peer(cloud, peer, Some(env.workspace))
+  } else {
+    None
+  }
+  match bootstrap {
+    Some(kind) => {
+      if kind == "waiting" {
+        if !heard_waiting(cloud, method, Some(env.workspace)) {
+          return Err(NOT_GIVEN)
+        }
+        if station_common::str_has_prefix(method, "lock.") {
+          return Ok(PeerRouteTarget::LockSync(env.workspace))
+        }
+        return Ok(PeerRouteTarget::BusLocal(env.workspace))
+      } else {
+        if method != "rig.added" && method != "rig.proof" {
+          return Err(NOT_GIVEN)
+        }
+        return Ok(PeerRouteTarget::BusLocal(env.workspace))
+      }
     }
     None => ()
   }

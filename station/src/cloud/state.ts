@@ -1544,6 +1544,80 @@ export class Cloud {
     return anyLocked ? "home" : null;
   }
 
+  /// Whether the control plane's last roster lists `peer` as another full station of `ws` (before the workspace's lock
+  /// filters it): what a station or rig waiting for a moved chain's state, or a joined rig awaiting its lock, accepts
+  /// bootstrap messages from (mesh/peer.ts).
+  planePeerIn(ws: string, peer: string): boolean {
+    const s = this.state;
+    if (s === null || !s.workspace || this.removed() || !ws || peer === "" || peer === s.station) return false;
+    const list = ws === s.workspace ? (this.planePeers ?? s.peers) : ((s.joined ?? []).find((j) => j.workspace === ws)?.peers ?? []);
+    return list.some((p) => p?.id === peer);
+  }
+
+  /// Whether `ws` has a pinned moved chain whose trusted logs (the root log and bound owner/admin logs) are still
+  /// missing a log or a committed statement body: until those arrive, a station added after the move cannot yet appear
+  /// in `state4Moved.stations` and must be allowed to finish `personSyncWith` / `bodiesSyncWith`.
+  private syncingMoved(ws: string | null): boolean {
+    const l = this.chain(ws);
+    const root = l?.state?.moved;
+    if (l === null || root === undefined) return false;
+    const locked = this.locked(ws);
+    if (locked === null) return false;
+    if (locked.waiting === true) return true;
+    const state = locked.state;
+    if (state === null) return false;
+    const trusted = new Set<string>([root]);
+    for (const [sub, genesis] of state.persons) {
+      const role = state.members.get(sub)?.role;
+      if (role === "owner" || role === "admin") trusted.add(genesis);
+    }
+    const id = this.idOf(ws);
+    const chains = personChainsOf(this);
+    const bodies = this.bodies(ws);
+    for (const g of trusted) {
+      const es = chains.kept(g);
+      if (es === null) return true;
+      const t = wsTag(id, g);
+      for (const e of es as Entry[]) {
+        const b = e.body as { t?: unknown; h?: unknown } | null;
+        if (e.kind === "ws" && b?.t === t && typeof b.h === "string" && !bodies.has(b.h)) return true;
+      }
+    }
+    return false;
+  }
+
+  /// Whether `peer` (listed by the control plane, not yet in the lock-filtered roster) may reach this station in
+  /// `workspace` (or any workspace when omitted) solely to bootstrap safe-mode state:
+  /// - `"waiting"`: this station or rig pinned a moved chain and is still missing its root log, a bound owner/admin
+  ///   log, or a committed statement body (`syncingMoved`), so stations added after the move can bring `lock.*` (and
+  ///   `rig.added`/`rig.proof` on a rig);
+  /// - `"rig-pinning"`: this machine is a rig of joined workspace `ws` whose lock is not pinned yet (`leftOut` is
+  ///   `"unpinned"` or `"pending"`, never `"home"`), so workspace stations can bring owner-signed `rig.added` (FB-45)
+  ///   and read `rig.proof`.
+  bootstrapPeer(peer: string, workspace?: string | null): "waiting" | "rig-pinning" | null {
+    const s = this.state;
+    if (s === null || !s.workspace || this.removed() || !this.peersCurrent || peer === "" || peer === s.station) return null;
+    const check = (ws: string): "waiting" | "rig-pinning" | null => {
+      if (!this.planePeerIn(ws, peer)) return null;
+      const w = ws === s.workspace ? null : ws;
+      if (this.syncingMoved(w)) return "waiting";
+      if (w !== null && this.rigIn(ws) !== null) {
+        const left = this.leftOut(ws);
+        if (left === "unpinned" || left === "pending") return "rig-pinning";
+      }
+      return null;
+    };
+    if (workspace !== undefined && workspace !== null) return check(workspace);
+    const homeHit = check(s.workspace);
+    if (homeHit !== null) return homeHit;
+    for (const j of s.joined ?? []) {
+      if (j.workspace === s.workspace) continue;
+      const hit = check(j.workspace);
+      if (hit !== null) return hit;
+    }
+    return null;
+  }
+
   /// The rigs of `workspace` this station sends work to: those the control plane names, in security mode only those
   /// their person signed for (`rigVouched`). None while the roster is not current, none where this station is a rig in
   /// `workspace`, none outside the workspace.
