@@ -128,7 +128,7 @@ fn Plane::ways_route(
   secs : Int64,
   now_ms : Int64,
 ) -> (Int, String) {
-  let ws = viewer.workspace
+  let ws = if viewer.workspace.length() > 0 { viewer.workspace } else { self.client.store.home().unwrap_or("") }
   if method == "GET" {
     return (200, base_codec::json_stringify(station_mesh::ways_record_to_json(self.ways.view(ws))))
   }

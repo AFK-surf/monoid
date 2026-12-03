@@ -6,19 +6,40 @@ import "station_devices"
 import "station_sys"
 
 // Presence-socket device tools (`process.list`, `process.start`, `process.write`, `process.tail`, `process.stop`)
-// with non-blocking bounded stdin queue (`STDIN_MOST` = 64 MiB) and fast backpressure kill (#7777).
-// Each kept process runs a single scoped worker thread owning `proc::Child`, communicating with `Plane`
-// strictly via Send primitives (`Channel`, `AtomicInt`), so `Plane` and `status.sock` never block and
-// `host_shim::wait` (owned exclusively by `host_sessions`) is never touched.
+// with strictly non-blocking bounded stdin (`STDIN_MOST` = 64 MiB), bounded 4 MiB output ring buffer,
+// exited-process slot eviction (32 max), and process-group teardown without PID-reuse races (#7777).
+// Never blocks `Plane` or `status.sock`, and never touches `host_shim::wait` (owned by `host_sessions`).
 
 extern "C" fn usleep(us : Int) -> Int
 
 let PRESENCE_STDIN_MOST : Int = 67108864
+let CLOUD_ENTRY_ERR : String = "cloudEntry needs origin https://app.still.fail or https://app.monoid.build, a host and a TCP port (1\u{2013}65535); correct config.json"
 
-enum StdinMsg {
-  Chunk(String)
-  Eof
-  Stop
+struct StdinBox {
+  chunks : ImmArray[String]
+  queued_bytes : Int
+  eof : Bool
+  stop : Bool
+  killed : Bool
+  closed : Bool
+}
+
+struct OutSnap {
+  chunks : ImmArray[String]
+  base : Int
+  total : Int
+  exited : Bool
+  exit_code : Option[Int]
+}
+
+struct CloudEntryCache {
+  mut has_stat : Bool
+  mut stat_sig : String
+  mut cached_err : Option[String]
+}
+
+fn CloudEntryCache::new() -> CloudEntryCache {
+  CloudEntryCache::{ has_stat: false, stat_sig: "", cached_err: None }
 }
 
 struct KeptPresenceProc {
@@ -26,14 +47,11 @@ struct KeptPresenceProc {
   command : String
   pid : Int
   started_at_ms : Int64
-  stdin_ch : Channel[StdinMsg]
-  out_ch : Channel[String]
-  queued_bytes : AtomicInt
-  closed : AtomicInt
-  exited : AtomicInt
-  exit_code : AtomicInt
-  has_exit_code : AtomicInt
-  buf : station_devices::DeviceProcBuf
+  stdin_mu : Mutex[StdinBox]
+  stdin_wake : RosterLatch
+  out_mu : Mutex[OutSnap]
+  // Protects `reaped` so signals are only delivered before `child_wait` (zero PID-reuse window).
+  kill_mu : Mutex[Bool]
 }
 
 struct PresenceTools {
@@ -41,6 +59,7 @@ struct PresenceTools {
   proc_scope : Option[Scope]
   procs : Map[String, KeptPresenceProc]
   mut next_id : Int64
+  ce_cache : CloudEntryCache
 }
 
 fn PresenceTools::new(data_dir : String, proc_scope : Option[Scope] = None) -> PresenceTools {
@@ -49,7 +68,75 @@ fn PresenceTools::new(data_dir : String, proc_scope : Option[Scope] = None) -> P
     proc_scope: proc_scope,
     procs: Map::new(),
     next_id: 1L,
+    ce_cache: CloudEntryCache::new(),
   }
+}
+
+fn imm_push(xs : ImmArray[String], v : String) -> ImmArray[String] {
+  let out : Array[String] = []
+  for i in 0..<xs.length() { out.push(xs[i]) }
+  out.push(v)
+  out.to_imm()
+}
+
+fn imm_pop(xs : ImmArray[String]) -> (Option[String], ImmArray[String]) {
+  if xs.length() == 0 { return (None, xs) }
+  let head = xs[0]
+  let rest : Array[String] = []
+  for i in 1..<xs.length() { rest.push(xs[i]) }
+  (Some(head), rest.to_imm())
+}
+
+fn out_snap_push(snap : OutSnap, chunk : String) -> OutSnap {
+  if chunk.length() == 0 { return snap }
+  let chunks : Array[String] = []
+  for i in 0..<snap.chunks.length() { chunks.push(snap.chunks[i]) }
+  chunks.push(chunk)
+  let total = snap.total + chunk.length()
+  let mut base = snap.base
+  let mut head = 0
+  while total - base > station_devices::DEVICE_TOOL_PROCESS_KEEP && chunks.length() - head > 1 {
+    base = base + chunks[head].length()
+    head = head + 1
+  }
+  let kept : Array[String] = []
+  for i in head..<chunks.length() { kept.push(chunks[i]) }
+  OutSnap::{ chunks: kept.to_imm(), base: base, total: total, exited: snap.exited, exit_code: snap.exit_code }
+}
+
+fn out_snap_slice(snap : OutSnap, since_raw : Int) -> Bytes {
+  let since = if since_raw > snap.base { since_raw } else { snap.base }
+  let mut total_len = 0
+  for i in 0..<snap.chunks.length() { total_len = total_len + snap.chunks[i].length() }
+  let offset = since - snap.base
+  if offset >= total_len { return Bytes::new(0) }
+  let out = Bytes::new(total_len - offset)
+  let mut pos = 0
+  let mut out_pos = 0
+  for i in 0..<snap.chunks.length() {
+    let cb = snap.chunks[i].to_bytes()
+    let clen = cb.length()
+    if pos + clen <= offset {
+      pos = pos + clen
+      continue
+    }
+    let start_in = if offset > pos { offset - pos } else { 0 }
+    for j in start_in..<clen {
+      out[out_pos] = cb[j]
+      out_pos = out_pos + 1
+    }
+    pos = pos + clen
+  }
+  out
+}
+
+fn signal_proc_group_guarded(pid : Int, kill_mu : Mutex[Bool], sig : Int) -> Unit {
+  let reaped = kill_mu.lock()
+  if !reaped {
+    let _ = station_sys::proc_kill(pid, sig, true)
+    let _ = station_sys::proc_kill(pid, sig, false)
+  }
+  kill_mu.unlock()
 }
 
 fn read_tools_config_json(w : World, data_dir : String) -> base_codec::Json {
@@ -66,41 +153,65 @@ fn read_tools_config_json(w : World, data_dir : String) -> base_codec::Json {
   }
 }
 
-/// Validate `config.json` `cloudEntry` strictly per `station/src/cloud/transport.ts:31-35`.
-/// Returns `Some(err)` when `cloudEntry` is present and invalid; `None` when absent or valid.
-fn validate_cloud_entry_config(w : World, data_dir : String) -> Option[String] {
-  let path = match env_get(w, "STILLFAIL_CONFIG") {
-    Some(p) if p.length() > 0 => p
-    _ => data_dir + "/config.json"
-  }
-  let text = match fs_read(w, path) {
-    Ok(t) => t
-    Err(_) => return None
-  }
-  let doc = match base_codec::json_parse(text) {
-    Ok(j) => j
-    Err(_) => return None
-  }
+/// Pure `cloudEntry` validator matching `station/src/cloud/transport.ts:31-38` verbatim:
+/// absent -> None; `null` or malformed -> Some(error); exact canonical origin, non-empty host, int port 1..65535.
+fn validate_cloud_entry_json(doc : base_codec::Json) -> Option[String] {
   let ce = match base_codec::json_get(doc, "cloudEntry") {
-    Some(Null) | None => return None
+    None => return None
     Some(v) => v
   }
-  let ce_err = "cloudEntry needs origin https://app.still.fail or https://app.monoid.build, a host and a TCP port (1\u{2013}65535); correct config.json"
   match ce {
     Obj(_) => {
-      let mut origin = station_common::trim_ascii(station_common::json_str_field(ce, "origin").unwrap_or(""))
-      while origin.ends_with("/") { origin = origin.slice(0, origin.length() - 1) }
-      let host = station_common::trim_ascii(station_common::json_str_field(ce, "host").unwrap_or(""))
+      let origin = match base_codec::json_get(ce, "origin") {
+        Some(Str(s)) => s
+        _ => ""
+      }
+      let host = match base_codec::json_get(ce, "host") {
+        Some(Str(s)) => s
+        _ => ""
+      }
       let port_ok = match base_codec::json_get(ce, "port") {
         Some(Num(d, _)) => d >= 1.0 && d <= 65535.0 && d.to_int().to_double() == d
         _ => false
       }
       if (origin != "https://app.still.fail" && origin != "https://app.monoid.build") || host.length() == 0 || !port_ok {
-        return Some(ce_err)
+        return Some(CLOUD_ENTRY_ERR)
       }
       None
     }
-    _ => Some(ce_err)
+    _ => Some(CLOUD_ENTRY_ERR)
+  }
+}
+
+/// Cached `config.json` `cloudEntry` check: only re-reads and re-parses when file stat changes.
+fn validate_cloud_entry_config(w : World, data_dir : String, cache : CloudEntryCache) -> Option[String] {
+  let path = match env_get(w, "STILLFAIL_CONFIG") {
+    Some(p) if p.length() > 0 => p
+    _ => data_dir + "/config.json"
+  }
+  match station_sys::stat_raw_err(path) {
+    Err(_) => {
+      cache.has_stat = false
+      cache.stat_sig = ""
+      cache.cached_err = None
+      return None
+    }
+    Ok(sig) => {
+      if cache.has_stat && cache.stat_sig == sig {
+        return cache.cached_err
+      }
+      let res = match fs_read(w, path) {
+        Ok(text) => match base_codec::json_parse(text) {
+          Ok(doc) => validate_cloud_entry_json(doc)
+          Err(_) => None
+        }
+        Err(_) => None
+      }
+      cache.has_stat = true
+      cache.stat_sig = sig
+      cache.cached_err = res
+      res
+    }
   }
 }
 
@@ -111,13 +222,10 @@ fn run_presence_proc_worker(
   env_keys : ImmArray[String],
   env_vals : ImmArray[String],
   started : Channel[Result[Int, String]],
-  stdin_ch : Channel[StdinMsg],
-  out_ch : Channel[String],
-  queued_bytes : AtomicInt,
-  closed : AtomicInt,
-  exited : AtomicInt,
-  exit_code : AtomicInt,
-  has_exit_code : AtomicInt,
+  stdin_mu : Mutex[StdinBox],
+  stdin_wake : RosterLatch,
+  out_mu : Mutex[OutSnap],
+  kill_mu : Mutex[Bool],
 ) -> Unit {
   let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd }
   for i in 0..<env_keys.length() {
@@ -135,54 +243,98 @@ fn run_presence_proc_worker(
   let mut stdout_eof = false
   let mut stderr_eof = false
   let mut stdin_closed = false
+  let mut stop_sent_at = 0L
   while true {
-    // 1. Drain one pending stdin message without blocking
-    if !stdin_closed {
-      match stdin_ch.recv_timeout(0L) {
-        Ok(Some(StdinMsg::Chunk(s))) => {
+    // 1. Check stop / drain one queued stdin chunk
+    let mut chunk_to_write : Option[String] = None
+    let mut close_stdin_now = false
+    let mut stop_now = false
+    let mut killed_now = false
+    {
+      let box = stdin_mu.lock()
+      if box.stop {
+        stop_now = true
+        killed_now = box.killed
+        if !box.closed {
+          stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: true, killed: box.killed, closed: true })
+        }
+      } else if !stdin_closed {
+        let (head_opt, tail) = imm_pop(box.chunks)
+        match head_opt {
+          Some(c) => {
+            chunk_to_write = Some(c)
+            stdin_mu.set(StdinBox::{ ..box, chunks: tail })
+          }
+          None => if box.eof {
+            close_stdin_now = true
+            stdin_mu.set(StdinBox::{ ..box, closed: true })
+          }
+        }
+      }
+      stdin_mu.unlock()
+    }
+    if stop_now {
+      if !stdin_closed {
+        stdin_closed = true
+        proc::child_close_stdin(w, child)
+      }
+      let now_ms = clock_monotonic_us() / 1000L
+      if killed_now {
+        signal_proc_group_guarded(pid, kill_mu, station_sys::SIG_KILL)
+        let _ = proc::child_kill_tree(w, child)
+      } else if stop_sent_at == 0L {
+        stop_sent_at = now_ms
+        signal_proc_group_guarded(pid, kill_mu, station_sys::SIG_TERM)
+      } else if now_ms - stop_sent_at >= 200L {
+        signal_proc_group_guarded(pid, kill_mu, station_sys::SIG_KILL)
+        let _ = proc::child_kill_tree(w, child)
+      }
+    } else if close_stdin_now {
+      stdin_closed = true
+      proc::child_close_stdin(w, child)
+    } else {
+      match chunk_to_write {
+        Some(s) => {
           let raw = s.to_bytes()
           let n = raw.length()
-          let ok = if closed.load() != 0 {
-            false
-          } else {
-            match proc::child_write_stdin(w, child, raw) {
-              Ok(written) => written == n
-              Err(_) => false
-            }
+          let ok = match proc::child_write_stdin(w, child, raw) {
+            Ok(written) => written == n
+            Err(_) => false
           }
-          let prev = queued_bytes.fetch_add(0 - n)
-          if prev - n < 0 { queued_bytes.store(0) }
+          let box = stdin_mu.lock()
+          let next_q = if box.queued_bytes > n { box.queued_bytes - n } else { 0 }
           if !ok {
             stdin_closed = true
-            closed.store(1)
+            stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: box.stop, killed: box.killed, closed: true })
+            stdin_mu.unlock()
             proc::child_close_stdin(w, child)
+          } else {
+            stdin_mu.set(StdinBox::{ ..box, queued_bytes: next_q })
+            stdin_mu.unlock()
           }
         }
-        Ok(Some(StdinMsg::Eof)) => {
-          stdin_closed = true
-          closed.store(1)
-          proc::child_close_stdin(w, child)
-        }
-        Ok(Some(StdinMsg::Stop)) | Ok(None) => {
-          stdin_closed = true
-          closed.store(1)
-          let _ = proc::child_kill_tree(w, child)
-          proc::child_close_stdin(w, child)
-        }
-        Err(_) => ()
+        None => ()
       }
     }
-    // 2. Read available stdout / stderr chunks
+    // 2. Continuously drain stdout / stderr into bounded 4 MiB ring buffer (never blocks!)
     if !stdout_eof {
-      match proc::child_read_stdout_timeout(w, child, 16384, 20) {
-        Ok(Data(chunk)) if chunk.length() > 0 => { let _ = out_ch.send(chunk.to_string()) }
+      match proc::child_read_stdout_timeout(w, child, 16384, 15) {
+        Ok(Data(chunk)) if chunk.length() > 0 => {
+          let snap = out_mu.lock()
+          out_mu.set(out_snap_push(snap, chunk.to_string()))
+          out_mu.unlock()
+        }
         Ok(Data(_)) | Ok(Timeout) => ()
         Ok(Eof) | Err(_) => { stdout_eof = true }
       }
     }
     if !stderr_eof {
-      match proc::child_read_stderr_timeout(w, child, 16384, if stdout_eof { 20 } else { 0 }) {
-        Ok(Data(chunk)) if chunk.length() > 0 => { let _ = out_ch.send(chunk.to_string()) }
+      match proc::child_read_stderr_timeout(w, child, 16384, if stdout_eof { 15 } else { 0 }) {
+        Ok(Data(chunk)) if chunk.length() > 0 => {
+          let snap = out_mu.lock()
+          out_mu.set(out_snap_push(snap, chunk.to_string()))
+          out_mu.unlock()
+        }
         Ok(Data(_)) | Ok(Timeout) => ()
         Ok(Eof) | Err(_) => { stderr_eof = true }
       }
@@ -192,13 +344,21 @@ fn run_presence_proc_worker(
       Ok(Some(status)) => {
         for _ in 0..<8 {
           match proc::child_read_stdout_timeout(w, child, 16384, 0) {
-            Ok(Data(chunk)) if chunk.length() > 0 => { let _ = out_ch.send(chunk.to_string()) }
+            Ok(Data(chunk)) if chunk.length() > 0 => {
+              let snap = out_mu.lock()
+              out_mu.set(out_snap_push(snap, chunk.to_string()))
+              out_mu.unlock()
+            }
             _ => break
           }
         }
         for _ in 0..<8 {
           match proc::child_read_stderr_timeout(w, child, 16384, 0) {
-            Ok(Data(chunk)) if chunk.length() > 0 => { let _ = out_ch.send(chunk.to_string()) }
+            Ok(Data(chunk)) if chunk.length() > 0 => {
+              let snap = out_mu.lock()
+              out_mu.set(out_snap_push(snap, chunk.to_string()))
+              out_mu.unlock()
+            }
             _ => break
           }
         }
@@ -206,49 +366,68 @@ fn run_presence_proc_worker(
           proc::ExitStatus::Exited(c) => c
           proc::ExitStatus::Signaled(sig) => 128 + sig
         }
-        exit_code.store(code)
-        has_exit_code.store(1)
-        exited.store(1)
-        closed.store(1)
+        let snap = out_mu.lock()
+        out_mu.set(OutSnap::{ ..snap, exited: true, exit_code: Some(code) })
+        out_mu.unlock()
+        let box = stdin_mu.lock()
+        stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: box.stop, killed: box.killed, closed: true })
+        stdin_mu.unlock()
         break
       }
       Ok(None) => {
         if stdout_eof && stderr_eof {
-          // timer: wait briefly before re-polling child_try_wait after both pipes reached EOF
-          let _ = usleep(20000)
+          // timer: wait briefly on stdin wake or exit poll after both pipes reached EOF
+          let _ = stdin_wake.wait_timeout(20L)
         }
       }
       Err(_) => {
-        exited.store(1)
-        closed.store(1)
+        let snap = out_mu.lock()
+        out_mu.set(OutSnap::{ ..snap, exited: true })
+        out_mu.unlock()
         break
       }
     }
   }
+  // Mark reaped under `kill_mu` BEFORE `child_wait` so no external caller can signal a reused PID.
+  let _ = kill_mu.lock()
+  kill_mu.set(true)
+  kill_mu.unlock()
   let _ = proc::child_kill_tree(w, child)
   proc::child_close_stdin(w, child)
   let _ = proc::child_wait(w, child)
   proc::child_close(w, child)
-  out_ch.close()
 }
 
-fn drain_proc_output(p : KeptPresenceProc) -> Unit {
-  while true {
-    match p.out_ch.recv_timeout(0L) {
-      Ok(Some(chunk)) => p.buf.take_chunk(chunk.to_bytes())
-      _ => break
+fn proc_out_status(p : KeptPresenceProc) -> (Bool, Option[Int]) {
+  let snap = p.out_mu.lock()
+  let res = (snap.exited, snap.exit_code)
+  p.out_mu.unlock()
+  res
+}
+
+fn PresenceTools::evict_exited(self : PresenceTools) -> Unit {
+  let drop : Array[String] = []
+  for k in self.procs.keys() {
+    match self.procs.get(k) {
+      Some(p) => {
+        let (ex, _) = proc_out_status(p)
+        if ex { drop.push(k) }
+      }
+      None => ()
     }
   }
+  for k in drop { let _ = self.procs.remove(k) }
 }
 
 fn PresenceTools::stop_all(self : PresenceTools, _w : World) -> Unit {
-  let keys = self.procs.keys()
-  for k in keys {
+  for k in self.procs.keys() {
     match self.procs.get(k) {
       Some(p) => {
-        p.closed.store(1)
-        let _ = station_sys::proc_kill(p.pid, station_sys::SIG_KILL, false)
-        p.stdin_ch.close()
+        let box = p.stdin_mu.lock()
+        p.stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: true, killed: true, closed: true })
+        p.stdin_mu.unlock()
+        signal_proc_group_guarded(p.pid, p.kill_mu, station_sys::SIG_KILL)
+        p.stdin_wake.notify()
       }
       None => ()
     }
@@ -264,12 +443,10 @@ fn PresenceTools::dispatch_process_op(
 ) -> Option[base_codec::Json] {
   if op == "process.list" {
     let items : Array[base_codec::Json] = []
-    let keys = self.procs.keys()
-    for k in keys {
+    for k in self.procs.keys() {
       match self.procs.get(k) {
         Some(p) => {
-          let ex = p.exited.load() != 0
-          let ec = if p.has_exit_code.load() != 0 { Some(p.exit_code.load()) } else { None }
+          let (ex, ec) = proc_out_status(p)
           items.push(station_devices::dt_process_list_item(p.id, p.command, p.pid, p.started_at_ms, ex, ec))
         }
         None => ()
@@ -287,7 +464,10 @@ fn PresenceTools::dispatch_process_op(
       _ => ""
     }
     if self.procs.length() >= station_devices::DEVICE_TOOL_MAX_PROCESSES {
-      return Some(station_devices::dt_err("resource_limit", "too many running processes"))
+      self.evict_exited()
+    }
+    if self.procs.length() >= station_devices::DEVICE_TOOL_MAX_PROCESSES {
+      return Some(station_devices::dt_err("too_many_processes", "too many running processes"))
     }
     let env_entries = match station_devices::dt_parse_env_entries(args) {
       Ok(v) => v
@@ -296,41 +476,22 @@ fn PresenceTools::dispatch_process_op(
     let ek : Array[String] = []
     let ev : Array[String] = []
     match env_entries {
-      Some(pairs) => {
-        for kv in pairs { ek.push(kv.0); ev.push(kv.1) }
-      }
+      Some(pairs) => { for kv in pairs { ek.push(kv.0); ev.push(kv.1) } }
       None => ()
     }
     let env_keys = ek.to_imm()
     let env_vals = ev.to_imm()
-    let started : Channel[Result[Int, String]] = Channel::new(1)
-    let stdin_ch : Channel[StdinMsg] = Channel::new(256)
-    let out_ch : Channel[String] = Channel::new(256)
-    let queued_bytes = AtomicInt::new(0)
-    let closed = AtomicInt::new(0)
-    let exited = AtomicInt::new(0)
-    let exit_code = AtomicInt::new(0)
-    let has_exit_code = AtomicInt::new(0)
     let sc = match self.proc_scope {
       Some(s) => s
       None => return Some(station_devices::dt_err("unavailable", "process scope unavailable"))
     }
+    let started : Channel[Result[Int, String]] = Channel::new(1)
+    let stdin_mu = Mutex::new(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: false, killed: false, closed: false })
+    let stdin_wake = RosterLatch::new()
+    let out_mu = Mutex::new(OutSnap::{ chunks: [].to_imm(), base: 0, total: 0, exited: false, exit_code: None })
+    let kill_mu = Mutex::new(false)
     spawn(sc, fn() -> Unit {
-      run_presence_proc_worker(
-        w,
-        cmd,
-        cwd,
-        env_keys,
-        env_vals,
-        started,
-        stdin_ch,
-        out_ch,
-        queued_bytes,
-        closed,
-        exited,
-        exit_code,
-        has_exit_code,
-      )
+      run_presence_proc_worker(w, cmd, cwd, env_keys, env_vals, started, stdin_mu, stdin_wake, out_mu, kill_mu)
     })
     let pid = match started.recv() {
       Some(Ok(id)) => id
@@ -344,14 +505,10 @@ fn PresenceTools::dispatch_process_op(
       command: cmd,
       pid: pid,
       started_at_ms: clock_now_ms(w),
-      stdin_ch: stdin_ch,
-      out_ch: out_ch,
-      queued_bytes: queued_bytes,
-      closed: closed,
-      exited: exited,
-      exit_code: exit_code,
-      has_exit_code: has_exit_code,
-      buf: station_devices::DeviceProcBuf::new(),
+      stdin_mu: stdin_mu,
+      stdin_wake: stdin_wake,
+      out_mu: out_mu,
+      kill_mu: kill_mu,
     }
     self.procs.set(pid_str, kept)
     return Some(station_devices::dt_ok(base_codec::json_obj([("process_id", base_codec::json_str(pid_str))])))
@@ -365,11 +522,9 @@ fn PresenceTools::dispatch_process_op(
       Some(v) => v
       None => return Some(station_devices::dt_err("not_found", "unknown process " + pid_str))
     }
-    if p.exited.load() != 0 {
+    let (ex, _) = proc_out_status(p)
+    if ex {
       return Some(station_devices::dt_err("failed", "process " + pid_str + " has exited"))
-    }
-    if p.closed.load() != 0 {
-      return Some(station_devices::dt_err("failed", "process input is closed"))
     }
     let data = match station_common::json_str_field(args, "data_base64") {
       Some(b64) => match base_codec::base64_decode(b64) {
@@ -383,22 +538,37 @@ fn PresenceTools::dispatch_process_op(
     }
     let close_after = station_common::json_bool_field(args, "eof").unwrap_or(false)
     let data_len = data.length()
-    if p.queued_bytes.load() + data_len > PRESENCE_STDIN_MOST {
-      p.closed.store(1)
-      let _ = station_sys::proc_kill(p.pid, station_sys::SIG_KILL, false)
-      p.stdin_ch.close()
+    let mut overflow = false
+    let mut already_closed = false
+    {
+      let box = p.stdin_mu.lock()
+      if box.killed || box.closed || box.stop {
+        already_closed = true
+      } else if box.queued_bytes + data_len > PRESENCE_STDIN_MOST {
+        overflow = true
+        p.stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: true, killed: true, closed: true })
+      } else {
+        let next_chunks = if data_len > 0 { imm_push(box.chunks, data.to_string()) } else { box.chunks }
+        p.stdin_mu.set(StdinBox::{
+          chunks: next_chunks,
+          queued_bytes: box.queued_bytes + data_len,
+          eof: box.eof || close_after,
+          stop: false,
+          killed: false,
+          closed: false,
+        })
+      }
+      p.stdin_mu.unlock()
+    }
+    if already_closed {
       return Some(station_devices::dt_err("failed", "process input is closed"))
     }
-    if data_len > 0 {
-      let _ = p.queued_bytes.fetch_add(data_len)
-      if !p.stdin_ch.send(StdinMsg::Chunk(data.to_string())) {
-        let _ = p.queued_bytes.fetch_add(0 - data_len)
-        return Some(station_devices::dt_err("failed", "process input is closed"))
-      }
+    if overflow {
+      signal_proc_group_guarded(p.pid, p.kill_mu, station_sys::SIG_KILL)
+      p.stdin_wake.notify()
+      return Some(station_devices::dt_err("failed", "process input is closed"))
     }
-    if close_after {
-      let _ = p.stdin_ch.send(StdinMsg::Eof)
-    }
+    p.stdin_wake.notify()
     return Some(station_devices::dt_ok(base_codec::json_obj([("written", base_codec::json_int(data_len))])))
   }
   if op == "process.stop" {
@@ -410,9 +580,14 @@ fn PresenceTools::dispatch_process_op(
       Some(v) => v
       None => return Some(station_devices::dt_err("not_found", "unknown process " + pid_str))
     }
-    p.closed.store(1)
-    let _ = station_sys::proc_kill(p.pid, station_sys::SIG_KILL, false)
-    p.stdin_ch.close()
+    {
+      let _ = p.stdin_mu.lock()
+      p.stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: true, killed: false, closed: true })
+      p.stdin_mu.unlock()
+    }
+    // Immediate SIGTERM to process group unblocks any stalled stdin write; worker escalates to SIGKILL after 200 ms.
+    signal_proc_group_guarded(p.pid, p.kill_mu, station_sys::SIG_TERM)
+    p.stdin_wake.notify()
     return Some(station_devices::dt_ok(base_codec::json_obj([("stopped", base_codec::json_bool(true))])))
   }
   if op == "process.tail" {
@@ -424,16 +599,18 @@ fn PresenceTools::dispatch_process_op(
       Some(v) => v
       None => return Some(station_devices::dt_err("not_found", "unknown process " + pid_str))
     }
-    drain_proc_output(p)
     let since_raw = match station_common::json_int_field(args, "since") {
       Some(n) if n >= 0 => n
       _ => 0
     }
-    let slice = p.buf.tail_slice(since_raw)
+    let snap = p.out_mu.lock()
+    let slice = out_snap_slice(snap, since_raw)
+    let total = snap.total
+    let ex = snap.exited
+    let ec = snap.exit_code
+    p.out_mu.unlock()
     let data_b64 = base_codec::base64_encode(slice)
-    let ex = p.exited.load() != 0
-    let ec = if p.has_exit_code.load() != 0 { Some(p.exit_code.load()) } else { None }
-    return Some(station_devices::dt_tail_result(data_b64, p.buf.total, ex, ec))
+    return Some(station_devices::dt_tail_result(data_b64, total, ex, ec))
   }
   None
 }

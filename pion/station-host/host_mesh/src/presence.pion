@@ -466,7 +466,7 @@ fn Plane::tick(self : Plane,w : World,now : Int64,secs : Int64) -> Unit {
         Some(state) if state.station==self.client.key.id => ()
         _ => { self.next=now+station_cloud::BACKOFF_MAX_MS; return }
       }
-      match validate_cloud_entry_config(w, self.tools.data_dir) {
+      match validate_cloud_entry_config(w, self.tools.data_dir, self.tools.ce_cache) {
         Some(ce_err) => {
           self.client.last_presence_json = station_cloud::format_presence_json(false, secs, Some(ce_err), false)
           self.next = now + 5000L

@@ -13,8 +13,10 @@ tables, Port/Effect/Whole/Daemon wrappers or a sessions subprocess protocol.
 
 Keep every listener local. Check the request authority and Origin before
 dispatch on TCP. Report readiness only after the advertised resource exists.
-An HTTP door is one actor: a handler that waits on another actor (`/mcp`)
-answers through `Handler::Later`, never by blocking it.
+An HTTP door is one actor: a handler that waits on another actor (`/mcp`,
+`POST /admin-api/updates/check` via `AdminPool` -> `UpkeepHandle`) answers
+through `Handler::Later`, never by blocking it. Standalone `update` CLI
+(`host_main/src/update_cli.pion`) delegates to `station_cli::run_update_command`.
 
 Members' devices reach the station only through host_mesh's member door: a business package serves the
 `MemberAsk`s it is handed (host_sessions: chats, the vault's routes) for the `Viewer` they carry, within that

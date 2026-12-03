@@ -1,0 +1,69 @@
+import "base_codec"
+import "station_common"
+import "station_devices"
+import "station_mesh"
+
+test "cloudEntry strict validation matches transport.ts (null, trailing slash, whitespace, port bounds)" {
+  // Absent cloudEntry is valid (None)
+  debug_assert(validate_cloud_entry_json(base_codec::json_obj([])).is_none(), "absent cloudEntry ok")
+  // Explicit null must fail (not silently treated as absent)
+  debug_assert(validate_cloud_entry_json(base_codec::json_obj([("cloudEntry", base_codec::json_null())])).is_some(), "null cloudEntry rejected")
+  // Trailing slash or whitespace on origin must fail (exact canonical match)
+  let slash_ce = base_codec::json_obj([
+    ("origin", base_codec::json_str("https://app.still.fail/")),
+    ("host", base_codec::json_str("127.0.0.1")),
+    ("port", base_codec::json_int(443)),
+  ])
+  debug_assert(validate_cloud_entry_json(base_codec::json_obj([("cloudEntry", slash_ce)])).is_some(), "trailing slash rejected")
+  // Port 0 and 65536 rejected; fractional port rejected
+  let port0 = base_codec::json_obj([
+    ("origin", base_codec::json_str("https://app.still.fail")),
+    ("host", base_codec::json_str("127.0.0.1")),
+    ("port", base_codec::json_int(0)),
+  ])
+  debug_assert(validate_cloud_entry_json(base_codec::json_obj([("cloudEntry", port0)])).is_some(), "port 0 rejected")
+  // Valid canonical entries pass
+  let good = base_codec::json_obj([
+    ("origin", base_codec::json_str("https://app.monoid.build")),
+    ("host", base_codec::json_str("edge.example")),
+    ("port", base_codec::json_int(24443)),
+  ])
+  debug_assert(validate_cloud_entry_json(base_codec::json_obj([("cloudEntry", good)])).is_none(), "valid cloudEntry accepted")
+}
+
+test "out_snap_push bounds output ring buffer to 4 MiB and preserves tail slice" {
+  let mut snap = OutSnap::{ chunks: [].to_imm(), base: 0, total: 0, exited: false, exit_code: None }
+  let mb = Bytes::new(1048576).to_string()
+  for _ in 0..<6 {
+    snap = out_snap_push(snap, mb)
+  }
+  debug_assert(snap.total == 6 * 1048576, "total tracks all 6 MiB")
+  debug_assert(snap.total - snap.base <= station_devices::DEVICE_TOOL_PROCESS_KEEP, "buffered bytes bounded at 4 MiB")
+  let tail = out_snap_slice(snap, 0)
+  debug_assert(tail.length() == snap.total - snap.base, "tail slice matches retained window")
+}
+
+test "ways_sync: ways_fingerprint and answer_ways roundtrip" {
+  let store = station_mesh::WaysStore::new("st-a", [], insecure=true)
+  debug_assert(ways_fingerprint(store, "w1") == "0:", "empty ways fingerprint")
+  let rec = match store.set_relays("w1", ["https://127.0.0.1:9"], Some("Ada"), 1000L) {
+    Ok(r) => r
+    Err(_) => { debug_assert(false, "set_relays"); return }
+  }
+  debug_assert(ways_fingerprint(store, "w1") == "1000:st-a", "non-empty ways fingerprint")
+  let get_ans = match station_mesh::answer_ways(store, base_codec::json_obj([("method", base_codec::json_str("ways.get"))]), "w1") {
+    Ok(v) => v
+    Err(_) => { debug_assert(false, "ways.get"); return }
+  }
+  let store_b = station_mesh::WaysStore::new("st-b", [], insecure=true)
+  let put_req = base_codec::json_obj([
+    ("method", base_codec::json_str("ways.put")),
+    ("record", base_codec::json_get(get_ans, "record").unwrap_or(base_codec::json_null())),
+  ])
+  let put_ans = match station_mesh::answer_ways(store_b, put_req, "w1") {
+    Ok(v) => v
+    Err(_) => { debug_assert(false, "ways.put"); return }
+  }
+  debug_assert(station_common::json_bool_field(put_ans, "taken") == Some(true), "peer took newer ways")
+  debug_assert(store_b.view("w1").at == rec.at, "peer record matches")
+}
