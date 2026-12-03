@@ -387,14 +387,19 @@ fn ClientCore::vault_ask_k(self : ClientCore, ws : String, vault_id : Option[Str
 
 /// `<ws>/<vault>` let go of from `askFallback`; whether it was there.
 fn ClientCore::vault_ask_fallback_drop(self : ClientCore, key : String) -> Bool {
-  if !self.vault.ask_fallback.contains(key) {
-    return false
-  }
+  self.vault_ask_fallback_drop_where(fn(x) { x == key })
+}
+
+/// Those of `askFallback` `gone` says let go of; whether any was.
+fn ClientCore::vault_ask_fallback_drop_where(self : ClientCore, gone : (String) -> Bool) -> Bool {
   let kept : Array[String] = []
   for x in self.vault.ask_fallback {
-    if x != key {
+    if !gone(x) {
       kept.push(x)
     }
+  }
+  if kept.length() == self.vault.ask_fallback.length() {
+    return false
   }
   self.vault.ask_fallback.clear()
   for x in kept {

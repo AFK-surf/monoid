@@ -47,6 +47,45 @@ fn ClientCore::vault_rec_gen(self : ClientCore, sub : String, ws : String) -> In
   }
 }
 
+/// What is to run one at a time on the disk record `slot` (`recoveryStateLock`, `#recoveryLock`): by the record, not
+/// the account, so a run of an account let go of and one of the same person signed in again never overlap on it.
+fn ClientCore::vault_disk_turn_k(self : ClientCore, slot : String, run : (() -> Unit) -> Unit) -> Unit {
+  match self.vault.disk_turns.get(slot) {
+    Some(q) => {
+      q.push(run)
+      return
+    }
+    None => ()
+  }
+  self.vault.disk_turns.set(slot, [])
+  self.vault_disk_turn_run(slot, run)
+}
+
+fn ClientCore::vault_disk_turn_run(self : ClientCore, slot : String, run : (() -> Unit) -> Unit) -> Unit {
+  let ended = [false]
+  run(fn() -> Unit {
+    if ended[0] {
+      return
+    }
+    ended[0] = true
+    match self.vault.disk_turns.get(slot) {
+      Some(q) =>
+      if q.length() == 0 {
+        self.vault.disk_turns.remove(slot)
+      } else {
+        let next = q[0]
+        let rest = q.copy()
+        q.clear()
+        for i in 1..<rest.length() {
+          q.push(rest[i])
+        }
+        self.vault_disk_turn_run(slot, next)
+      }
+      None => ()
+    }
+  })
+}
+
 /// `change` run in the recovery state's turn of `(sub, ws)` (`recoveryStateLock`), read again in it: what it gives
 /// written (none let go of), the generation moved on; nothing written where it gives back what was there.
 fn ClientCore::vault_rec_state_change_k(
@@ -56,7 +95,8 @@ fn ClientCore::vault_rec_state_change_k(
   change : (Option[vault_core::VaultRecoveryState]) -> Option[Option[vault_core::VaultRecoveryState]],
   k : (Result[Unit, protocol::CoreError]) -> Unit,
 ) -> Unit {
-  self.vault_turn_k("rec\n" + sub + "\n" + ws, fn(end : () -> Unit) -> Unit {
+  let epoch = self.account_epoch
+  self.vault_disk_turn_k(vault_core::pending_recovery_cert_key(sub, ws), fn(end : () -> Unit) -> Unit {
     let k = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       end()
       k(r)
@@ -92,13 +132,33 @@ fn ClientCore::vault_rec_state_change_k(
           Err(e) => k(Err(vault_storage_err(e)))
         }
       }
+      // (the account it was asked under gone while it was read: nothing written)
+      if self.account_epoch != epoch {
+        k(Err(self.vault_stale()))
+        return
+      }
       let key = vault_core::pending_recovery_cert_key(sub, ws)
       match next {
         Some(s) => (host.storage_set)(key, vault_core::recovery_state_text(s).to_bytes(), done)
         None => (host.storage_delete)(key, done)
       }
     })
-  }, fn() -> Unit { k(Err(self.vault_stale())) })
+  })
+}
+
+/// The recovery state of `(sub, ws)` read in its turn with its generation as read (`stillPending`, `genAtSign`): a
+/// write after it moves the generation, so what is signed of it is never of an older read.
+fn ClientCore::vault_rec_state_peek_k(self : ClientCore, sub : String, ws : String, k : (Result[(Option[vault_core::VaultRecoveryState], Int), protocol::CoreError]) -> Unit) -> Unit {
+  self.vault_disk_turn_k(vault_core::pending_recovery_cert_key(sub, ws), fn(end : () -> Unit) -> Unit {
+    self.vault_rec_state_read_k(sub, ws, fn(r : Result[Option[vault_core::VaultRecoveryState], protocol::CoreError]) -> Unit {
+      let gen = self.vault_rec_gen(sub, ws)
+      end()
+      match r {
+        Ok(st) => k(Ok((st, gen)))
+        Err(e) => k(Err(e))
+      }
+    })
+  })
 }
 
 /// `vault_id`'s recovery key `pub_key` kept, its certificate waiting to carry it (`pending`) or not (`recordVaultRecovery`).
@@ -179,7 +239,8 @@ fn ClientCore::vault_keeps_change_k(
   change : (Array[vault_core::RecoveryKeep], (Result[Option[Array[vault_core::RecoveryKeep]], protocol::CoreError]) -> Unit) -> Unit,
   k : (Result[Unit, protocol::CoreError]) -> Unit,
 ) -> Unit {
-  self.vault_turn_k("keep\n" + sub, fn(end : () -> Unit) -> Unit {
+  let epoch = self.account_epoch
+  self.vault_disk_turn_k(vault_core::recovery_keep_key(sub), fn(end : () -> Unit) -> Unit {
     let k = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       end()
       k(r)
@@ -196,14 +257,19 @@ fn ClientCore::vault_keeps_change_k(
         match c {
           Err(e) => k(Err(e))
           Ok(None) => k(Ok(()))
-          Ok(Some(next)) => self.vault_keeps_write_k(sub, next, k)
+          Ok(Some(next)) => self.vault_keeps_write_k(sub, next, epoch, k)
         }
       })
     })
-  }, fn() -> Unit { k(Err(self.vault_stale())) })
+  })
 }
 
-fn ClientCore::vault_keeps_write_k(self : ClientCore, sub : String, next : Array[vault_core::RecoveryKeep], k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+/// The keeps written whole, only while the account they were asked under is the one mounted.
+fn ClientCore::vault_keeps_write_k(self : ClientCore, sub : String, next : Array[vault_core::RecoveryKeep], epoch : Int64, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  if self.account_epoch != epoch {
+    k(Err(self.vault_stale()))
+    return
+  }
   let host = match self.vault.host {
     Some(h) => h
     None => {
@@ -227,10 +293,46 @@ fn ClientCore::vault_keeps_write_k(self : ClientCore, sub : String, next : Array
   }
 }
 
+/// What of a first set-up or its words waits for the person (`vaultsView`'s `setupPending`): words of `ws` to be saved
+/// (`confirm_recovery`, `_unverified` where their vault may not have landed), else an app from before's set-up under
+/// way here (`resume`) or in another workspace (`other_workspace`); never in safe mode. The keeps read once as first
+/// shown, the pages told as they come.
+fn ClientCore::vault_setup_pending(self : ClientCore, ws : String, safe : Bool) -> Option[String] {
+  let sub = self.membership.effective_sub()
+  if safe || sub.length() == 0 || !self.vault_able() {
+    return None
+  }
+  match self.vault.keeps.get(sub) {
+    Some(ks) =>
+    match vault_core::recovery_keep_waiting(ks, ws) {
+      Some(kp) => return Some(if kp.status == "unverified" { "confirm_recovery_unverified" } else { "confirm_recovery" })
+      None => ()
+    }
+    None => {
+      self.vault.keeps.set(sub, [])
+      self.vault_keeps_read_k(sub, fn(r : Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit {
+        match r {
+          Ok(ks) => if ks.length() > 0 { self.vault_touched_all() }
+          Err(_) => ()
+        }
+      })
+    }
+  }
+  match self.lock_writes.personal.tofu_wal_ws {
+    Some(w) => Some(if w == ws { "resume" } else { "other_workspace" })
+    None => None
+  }
+}
+
 /// Recovery entropy sealed for the person (`saveTofuWalRecovery`, `user: true`), in the keeps' turn: the slot it went to.
 fn ClientCore::vault_save_entropy_k(self : ClientCore, sub : String, entropy : Bytes, pub_key : String, k : (Result[String, protocol::CoreError]) -> Unit) -> Unit {
   let slot = [""]
+  let epoch = self.account_epoch
   self.vault_keeps_change_k(sub, fn(cur, then) {
+    if self.account_epoch != epoch {
+      then(Err(self.vault_stale()))
+      return
+    }
     let s = vault_core::recovery_slot_free(cur, sub, pub_key)
     match self.vault.host {
       None => then(Err(vault_err("vault_unavailable", self.vault_unavailable_word())))
@@ -352,28 +454,38 @@ fn ClientCore::vault_clear_keeps_k(self : ClientCore, sub : String, pub_key : Op
         rest.push(x)
       }
     }
-    // (a slot another keep holds, or an app from before's set-up under way, is left)
-    let wal_slot = match self.lock_writes.personal.tofu_wal { Some(_) => Some(vault_core::recovery_slot(sub)); None => None }
-    let to_delete : Array[String] = []
-    for s in slots {
-      let mut owned = wal_slot == Some(s)
-      for x in rest {
-        if x.slot == s {
-          owned = true
+    // (a slot another keep holds, or an app from before's set-up under way, is left: its own slot, read of its record)
+    let after_mark = fn() -> Unit {
+      self.vault_wal_slot_k(sub, fn(w : Result[Option[String], protocol::CoreError]) -> Unit {
+        let wal_slot = match w {
+          Ok(x) => x
+          Err(e) => {
+            then(Err(e))
+            return
+          }
         }
-      }
-      if !owned {
-        to_delete.push(s)
-      }
+        let to_delete : Array[String] = []
+        for s in slots {
+          let mut owned = wal_slot == Some(s)
+          for x in rest {
+            if x.slot == s {
+              owned = true
+            }
+          }
+          if !owned {
+            to_delete.push(s)
+          }
+        }
+        self.vault_delete_slots_k(to_delete, 0, fn(d : Result[Unit, protocol::CoreError]) -> Unit {
+          match d {
+            Ok(_) => then(Ok(Some(rest)))
+            Err(e) => then(Err(e))
+          }
+        })
+      })
     }
-    let after_mark = fn() -> Unit { self.vault_delete_slots_k(to_delete, 0, fn(d : Result[Unit, protocol::CoreError]) -> Unit {
-      match d {
-        Ok(_) => then(Ok(Some(rest)))
-        Err(e) => then(Err(e))
-      }
-    }) }
     if changed {
-      self.vault_keeps_write_k(sub, marked, fn(w : Result[Unit, protocol::CoreError]) -> Unit {
+      self.vault_keeps_write_k(sub, marked, self.account_epoch, fn(w : Result[Unit, protocol::CoreError]) -> Unit {
         match w {
           Ok(_) => after_mark()
           Err(e) => then(Err(e))
@@ -383,6 +495,31 @@ fn ClientCore::vault_clear_keeps_k(self : ClientCore, sub : String, pub_key : Op
       after_mark()
     }
   }, k)
+}
+
+/// The slot an app from before's set-up under way keeps its words in (`activeWal.recoverySlot ?? tofuRecoveryAs(sub)`):
+/// none where none is under way; one whose record cannot be read refused.
+fn ClientCore::vault_wal_slot_k(self : ClientCore, sub : String, k : (Result[Option[String], protocol::CoreError]) -> Unit) -> Unit {
+  match self.vault.host {
+    None => k(Ok(None))
+    Some(host) =>
+    (host.storage_get)(personal_tofu_wal_key(sub), fn(r : Result[Option[Bytes], String]) -> Unit {
+      match r {
+        Err(e) => k(Err(vault_storage_err(e)))
+        Ok(None) => k(Ok(None))
+        Ok(Some(b)) =>
+        match base_codec::json_parse(vault_core::utf8_text(b)) {
+          base_codec::JsonParseResult::Ok(w) =>
+          if vj_field(w, "stage") == Some("cleanup_pending") {
+            k(Ok(None))
+          } else {
+            k(Ok(Some(match vj_field(w, "recoverySlot") { Some(s) => if s.length() > 0 { s } else { vault_core::recovery_slot(sub) }; None => vault_core::recovery_slot(sub) })))
+          }
+          base_codec::JsonParseResult::Err(_) => k(Err(vault_storage_err("personal-tofu-wal: not JSON")))
+        }
+      }
+    })
+  }
 }
 
 /// Each of `slots` from `i` on let go of from the secure storage, one at a time; the first failure ends it.
@@ -503,6 +640,10 @@ fn ClientCore::vault_record_person_recovery_k(self : ClientCore, sub : String, w
 /// outside safe mode, on the root pinned now, signed by the words' own key `seed` where the lock says none; what is
 /// queued flushed either way.
 fn ClientCore::vault_pin_words_k(self : ClientCore, ws : String, sub : String, spub : String, seed : Bytes, ok : () -> Bool, k : () -> Unit) -> Unit {
+  if !ok() {
+    k()
+    return
+  }
   match self.vault_person_root(ws, sub) {
     Some(root) => if vault_core::is_lower_hex(root, 64) {
       let tag = vault_core::recovery_ws_tag(sub, ws)
@@ -760,12 +901,11 @@ fn ClientCore::vault_flush_pending_cert_k(self : ClientCore, ws : String, sub : 
             return
           }
         }
-        self.vault_rec_state_read_k(sub, ws, fn(r2 : Result[Option[vault_core::VaultRecoveryState], protocol::CoreError]) -> Unit {
-          let still = match r2 {
-            Ok(Some(s)) => s.pending.contains((vid, rpub))
-            _ => false
+        self.vault_rec_state_peek_k(sub, ws, fn(r2 : Result[(Option[vault_core::VaultRecoveryState], Int), protocol::CoreError]) -> Unit {
+          let (still, gen) = match r2 {
+            Ok((Some(s), g)) => (s.pending.contains((vid, rpub)), g)
+            _ => (false, -1)
           }
-          let gen = self.vault_rec_gen(sub, ws)
           if !still || !current() {
             k()
             return
@@ -827,6 +967,15 @@ fn ClientCore::vault_flush_pending_cert_k(self : ClientCore, ws : String, sub : 
       })
     })
   }, fn() -> Unit { k() })
+}
+
+/// A personal vault held that carries its recovery key at its own epoch and takes by the lock: the certificate waiting
+/// for it sent, nobody asked (`flushPendingRecovery`, as stations say it).
+fn ClientCore::vault_flush_for(self : ClientCore, ws : String, v : base_codec::Json) -> Unit {
+  if !vj_true(v, "deleted") && !vault_is_ws(v) && vj_field(v, "recoveryPub").is_some() && vj_has_num(v, "recoveryEpoch") &&
+  vj_num(v, "recoveryEpoch") == vj_num(v, "epoch") && self.vault_fits(ws).vault(v) {
+    self.vault_flush_pending_cert_soon(ws, vj_text(v, "owner"), None, Some(vj_text(v, "id")))
+  }
 }
 
 /// A box certificate's body (`{v: 1, ws, device, box, recovery?, at}`), to be signed.

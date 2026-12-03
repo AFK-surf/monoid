@@ -629,6 +629,10 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
       } else if !known {
         self.vault_read_items(address, id)
       }
+      match self.vault_held(ws) {
+        Ok(x) => match VaultHeldEdit::of(x).get_in("vaults", id) { Some(cur) => self.vault_flush_for(ws, cur); None => () }
+        Err(_) => ()
+      }
       self.vault_spread_all(ws)
     }
     "vault-gone" => {
@@ -720,8 +724,10 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
       if anew[0] {
         self.vault_spread_all(ws)
       }
-      // (a member's device set up, or asking again: given the keys unsealed here, no one asked)
+      // (a member's device set up, or asking again: given the keys unsealed here, no one asked; an older certificate
+      // of this device's come late: the one waiting to carry a recovery key past it)
       self.vault_give_kept_soon(ws)
+      self.vault_flush_pending_cert_soon(ws, self.membership.effective_sub(), None, None)
     }
     "vault-ask" =>
     if vj_field(d, "vault").is_some() && vj_field(d, "device").is_some() {

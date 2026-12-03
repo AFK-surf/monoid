@@ -130,6 +130,15 @@ fn ClientCore::vault_reveal_k(self : ClientCore, ws : String, k : (Result[base_c
         }
         // (words of a vault that may not have landed: the stations read; one of theirs it opens makes them committed)
         self.vault_read_all_k(ws, fn(_ : Array[String]) -> Unit {
+          // (locked, or the account gone, while the stations were read: nothing promoted, nothing said)
+          match self.vault_reveal_stands(ws, sub, ok) {
+            Some(e) => {
+              vault_core::zero_bytes(rpriv)
+              k(Err(e))
+              return
+            }
+            None => ()
+          }
           match self.vault_reveal_match(ws, sub, keep, rpriv) {
             None => say(true)
             Some(vid) =>
@@ -213,6 +222,14 @@ fn ClientCore::vault_reveal_said(
         k(Err(self.vault_not_found()))
         return
       }
+      // (what it was asked under looked at once more, right before the words are made)
+      match self.vault_reveal_stands(ws, sub, ok) {
+        Some(e) => {
+          k(Err(e))
+          return
+        }
+        None => ()
+      }
       match vault_core::to_words(entropy) {
         Ok(w) => {
           let fs = [("words", base_codec::json_str(w)), ("recoveryId", base_codec::json_str(keep.pub_key))]
@@ -260,6 +277,11 @@ fn ClientCore::vault_confirm_k(self : ClientCore, ws : String, recovery_id : Opt
   let id = match recovery_id { Some(r) => if r.length() > 0 { Some(r) } else { None }; None => None }
   self.vault_flush_pending_cert_k(ws, sub, id, None, fn() -> Unit {
     self.vault_person_recovery_flush_k(ws, sub, None, ok, fn() -> Unit {
+      // (the account or the workspace gone while the certificate and the key went out: nothing let go of)
+      if !ok() {
+        k(Err(self.vault_stale()))
+        return
+      }
       let cleared = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
         self.vault_touched(ws)
         match r {
@@ -313,6 +335,9 @@ struct VaultRecovering {
   tag : String
   ids : Array[String]
   mut recovered : Int
+  mut others : Int
+  /// The root of the person's own lock pinned as the recovery began: nothing attested on it once another is pinned.
+  root : Option[String]
   mut waited : Option[base_codec::Json]
 }
 
@@ -389,7 +414,7 @@ fn ClientCore::vault_recover_k(self : ClientCore, ws : String, words : String, k
       }
       let r = VaultRecovering::{
         ws, sub, device, lock, here, start, epoch, rpub, rpriv, spub, sseed,
-        tag: vault_core::recovery_ws_tag(sub, ws), ids, recovered: 0, waited: None,
+        tag: vault_core::recovery_ws_tag(sub, ws), ids, recovered: 0, others: 0, waited: None, root: self.vault_person_root(ws, sub),
       }
       self.vault_recover_step(r, 0, k)
     }
@@ -415,7 +440,7 @@ fn ClientCore::vault_recover_step(self : ClientCore, r : VaultRecovering, i : In
   if i >= r.ids.length() {
     match r.waited {
       Some(v) => k(Err(vault_err("vault_waiting", i18n::tr(self.lang, "core-misc.vault.waiting", [("name", vj_text(v, "name")), ("station", self.vault_waits_on(r.ws, vj_text(v, "id")))]))))
-      None => k(Ok(base_codec::json_obj([("recovered", base_codec::json_int(r.recovered)), ("others", base_codec::json_int(0))])))
+      None => k(Ok(base_codec::json_obj([("recovered", base_codec::json_int(r.recovered)), ("others", base_codec::json_int(r.others))])))
     }
     return
   }
@@ -438,7 +463,16 @@ fn ClientCore::vault_recover_step(self : ClientCore, r : VaultRecovering, i : In
   let ctx = vault_core::key_context(r.ws, id, vj_num(v, "epoch"))
   let here_box = vj_text(r.here, "box")
   let v_cap = self.vault_start_cap(r.start, r.ws, id)
-  let with_key = fn(key : Bytes, rewrap : Bool) -> Unit { self.vault_recover_one(r, v, key, rewrap, v_cap, next, k) }
+  let with_key = fn(key : Bytes, rewrap : Bool) -> Unit {
+    // (another's vault the words open: counted, its key let go of, nothing kept, written or attested)
+    if vj_text(v, "owner") != r.sub {
+      vault_core::zero_bytes(key)
+      r.others += 1
+      next()
+      return
+    }
+    self.vault_recover_one(r, v, key, rewrap, v_cap, next, k)
+  }
   // (sealed to these words; else, of a vault keyed here whose words were another's while these are the ones pinned
   // on the person's own lock, its key read here and its recovery brought onto these words)
   let opened = match base_codec::json_get(v, "recovery") {
@@ -488,7 +522,8 @@ fn ClientCore::vault_recover_one(
   let keyed = vault_keyed_to(v, r.device, here_box)
   let ok = fn() -> Bool { self.vault_cap_ok(v_cap, r.epoch) }
   let done = fn() -> Unit {
-    self.vault_pin_words_k(r.ws, r.sub, r.spub, r.sseed, ok, fn() -> Unit {
+    let stands = fn() -> Bool { ok() && self.vault_person_root(r.ws, r.sub) == r.root }
+    self.vault_pin_words_k(r.ws, r.sub, r.spub, r.sseed, stands, fn() -> Unit {
       r.recovered += 1
       next()
     })
@@ -500,7 +535,7 @@ fn ClientCore::vault_recover_one(
         match w {
           Err(e) => k(Err(e))
           Ok(_) => {
-            self.vault_flush_pending_cert_soon(r.ws, r.sub, r.rpub, id)
+            self.vault_flush_pending_cert_soon(r.ws, r.sub, Some(r.rpub), Some(id))
             done()
           }
         }
@@ -532,20 +567,28 @@ fn ClientCore::vault_recover_one(
     }
     if !keyed {
       let eph = self.vault_random(32)
-      match vault_core::try_seal_with(here_box, key, ctx, eph) {
-        Some(w) => keys.push(base_codec::json_obj([("cert", r.here), ("wrapped", base_codec::json_str(w))]))
-        None => ()
-      }
+      let sealed = vault_core::try_seal_with(here_box, key, ctx, eph)
       vault_core::zero_bytes(eph)
+      match sealed {
+        Some(w) => keys.push(base_codec::json_obj([("cert", r.here), ("wrapped", base_codec::json_str(w))]))
+        None => {
+          k(Err(vault_err("vault_invalid", "this device's box key seals nothing")))
+          return
+        }
+      }
     }
     let set : Array[(String, base_codec::Json)] = [("keys", base_codec::json_arr(keys))]
     if rewrap {
       let eph = self.vault_random(32)
-      match vault_core::try_seal_with(r.rpub, key, ctx, eph) {
-        Some(w) => set.push(("recovery", base_codec::json_str(w)))
-        None => ()
-      }
+      let sealed = vault_core::try_seal_with(r.rpub, key, ctx, eph)
       vault_core::zero_bytes(eph)
+      match sealed {
+        Some(w) => set.push(("recovery", base_codec::json_str(w)))
+        None => {
+          k(Err(vault_err("vault_invalid", "the recovery key seals nothing")))
+          return
+        }
+      }
     }
     if heal {
       set.push(("recoveryPub", base_codec::json_str(r.rpub)))
@@ -563,7 +606,7 @@ fn ClientCore::vault_recover_one(
         Err(e) => k(Err(e))
         Ok(_) => {
           if heal {
-            self.vault_flush_pending_cert_soon(r.ws, r.sub, r.rpub, id)
+            self.vault_flush_pending_cert_soon(r.ws, r.sub, Some(r.rpub), Some(id))
           }
           done()
         }
@@ -584,9 +627,12 @@ fn ClientCore::vault_recover_one(
 }
 
 /// `#flushPendingRecoveryCert` forked, nobody asked.
-fn ClientCore::vault_flush_pending_cert_soon(self : ClientCore, ws : String, sub : String, pub_key : String, vid : String) -> Unit {
+fn ClientCore::vault_flush_pending_cert_soon(self : ClientCore, ws : String, sub : String, pub_key : Option[String], vid : Option[String]) -> Unit {
+  if !self.vault_able() || sub.length() == 0 || sub != self.membership.effective_sub() {
+    return
+  }
   let _ = self.rt.fork_quiet_named("vault:flush-cert:" + ws, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    self.vault_flush_pending_cert_k(ws, sub, Some(pub_key), Some(vid), fn() -> Unit { () })
+    self.vault_flush_pending_cert_k(ws, sub, pub_key, vid, fn() -> Unit { () })
     fk(effect::Exit::Succeeded(()))
   })
 }

@@ -578,6 +578,8 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
           })
         }
         Ok(nv) => {
+          // (a certificate waiting to carry this vault's recovery key sent past what a station may hold)
+          self.vault_flush_pending_cert_soon(ws, me, None, Some(id))
           // (the key before kept a while too: an item not written again yet is carried on with it, nobody asked)
           let _ = self.vault_keep_key(ws, v, old, cap)
           if vj_num(nv, "epoch") != next_epoch || !self.vault_keep_key(ws, nv, key, cap) {

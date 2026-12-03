@@ -70,8 +70,16 @@ pub fn recovery_keeps_of(sub : String, raw : Option[Bytes]) -> Result[Array[Reco
       Some(base_codec::Json::Str(v)) => Some(v)
       Some(_) => return disk_err(key, "a keep's vault is not text")
     }
+    // (a slot of its own words alone: the first, or the one its key names; never another secret's)
     let slot = match bj_get(k, "recoverySlot") {
-      Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { recovery_slot(sub) }
+      Some(base_codec::Json::Str(s)) =>
+      if s.length() == 0 || s == recovery_slot(sub) {
+        recovery_slot(sub)
+      } else if s == recovery_slot_for(sub, pub_key) {
+        s
+      } else {
+        return disk_err(key, "a keep's slot is not of its words")
+      }
       None => recovery_slot(sub)
       Some(_) => return disk_err(key, "a keep's slot is not text")
     }

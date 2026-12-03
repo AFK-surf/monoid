@@ -88,7 +88,8 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
   let waits = call_name != "vault.state" && call_name != "vault.prompts" && call_name != "vault.browseCandidates" && call_name != "vault.lock"
   // (a personal vault made waits too for what is kept beside the person's own lock, a first set-up's record among it,
   // in safe mode as well: `tofu_setup_pending` is decided of it read)
-  let unread_kept = call_name == "vault.create" && self.lock_writes.personal_host.is_some() && !self.lock_writes.personal.loaded
+  let unread_kept = (call_name == "vault.create" || call_name == "vault.setup" || call_name == "vault.confirmRecovery" || call_name == "vault.revealPendingRecovery") &&
+  self.lock_writes.personal_host.is_some() && !self.lock_writes.personal.loaded
   if waits && self.can_read_workspace(ws) && (self.vault_lock_unread(ws) || unread_kept) {
     let epoch = self.account_epoch
     // (what it was asked under taken before it waits, its vault's and the workspace's vaults' generations with it: a

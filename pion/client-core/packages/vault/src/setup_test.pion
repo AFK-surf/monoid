@@ -73,3 +73,14 @@ test "setup: a key ask's to is a member's subject, not empty, at most 200 UTF-16
   su_must(ask_to_ok(Some("u-bob")) && ask_to_ok(Some(su_rep("x", 200))), "one")
   su_must(!ask_to_ok(Some("")) && !ask_to_ok(Some(su_rep("x", 201))) && !ask_to_ok(None), "none")
 }
+
+test "setup: a keep's slot is of its own words alone" {
+  let pk = "x25519:" + su_rep("e", 64)
+  let keep = fn(slot : String) -> String {
+    "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"w\",\"localRecoveryPub\":\"" + pk + "\",\"status\":\"committed\",\"recoverySlot\":\"" + slot + "\"}"
+  }
+  su_must(recovery_keeps_of("u-alice", Some(keep("vault-box").to_bytes())).is_err(), "another secret's slot refused")
+  su_must(recovery_keeps_of("u-alice", Some(keep(recovery_slot("u-bob")).to_bytes())).is_err(), "another person's slot refused")
+  su_must(recovery_keeps_of("u-alice", Some(keep(recovery_slot_for("u-alice", pk)).to_bytes())).is_ok(), "its own")
+  su_must(recovery_keeps_of("u-alice", Some(keep(recovery_slot("u-alice")).to_bytes())).is_ok(), "the first")
+}

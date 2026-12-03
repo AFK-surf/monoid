@@ -412,6 +412,9 @@ fn ClientCore::vault_took_station(
   if boxes.length() > 0 {
     self.vault_give_kept_soon(ws)
   }
+  for v in list {
+    self.vault_flush_for(ws, v)
+  }
   self.vault_carry_kept_soon(ws)
 }
 
@@ -864,6 +867,7 @@ fn ClientCore::vault_spread_run(self : ClientCore, address : String, only : Opti
             Some(raw) => {
               let fit = self.vault_fits(ws)
               let _ = self.vault_change(ws, fn(hh : VaultHeldEdit) -> Unit { vault_holds(hh, raw, station, None, fit) })
+              self.vault_flush_for(ws, raw)
               (next_item[0])(0)
             }
             None => (next_vault[0])(n + 1)

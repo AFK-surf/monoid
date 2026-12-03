@@ -172,7 +172,14 @@ fn ClientCore::vault_setup_k(self : ClientCore, ws : String, params : base_codec
     if self.vault_able() && self.vault_personal_none(ws) {
       // (no safe mode and the person's own lock begun nowhere: begun here, this device on it with its signer, the
       // person asked once; begun on another device after all, nothing is begun and the page offers to be approved)
-      self.lock_signer_made_k(fn(_ : Result[String, protocol::CoreError]) -> Unit {
+      self.lock_signer_made_k(fn(m : Result[String, protocol::CoreError]) -> Unit {
+        match m {
+          Err(e) => {
+            k(Err(e))
+            return
+          }
+          Ok(_) => ()
+        }
         if !ok() {
           k(Err(self.vault_stale()))
           return
@@ -227,14 +234,20 @@ fn ClientCore::vault_setup_ready(self : ClientCore, ws : String, sub : String, o
       words: None, recovery: None, generated: None, sign_pub: None, sign_seed: None, slot: None, staged: false,
       made: None, own: false, stations: [], cert: base_codec::json_null(), box_at: 0L, recovery_id: None,
     }
-    // (the words in hand wiped however it ends)
+    // (the words in hand wiped however it ends; entropy sealed for words no keep took let go of where it fails)
     let k = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match s.sign_seed {
         Some(seed) => vault_core::zero_bytes(seed)
         None => ()
       }
       s.sign_seed = None
-      k(r)
+      match (r, s.slot, s.staged, self.vault.host) {
+        (Err(_), Some(slot), false, Some(host)) => {
+          s.slot = None
+          (host.secure_delete)(slot, fn(_ : Result[Unit, String]) -> Unit { k(r) })
+        }
+        _ => k(r)
+      }
     }
     // (another device's recovery key borrowed only where a vault of the person's is on a station: never one not
     // committed yet)
