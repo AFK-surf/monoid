@@ -4278,9 +4278,18 @@ test "two models named by hand taken off by their × before the first is saved: 
   scrolled_to(t, 1280.0, "可用模型")
   t.tap_text("可用模型")
   t.run_for(@motion.presence_in_ms)
+  // (an object's field read by its key, not a nested object pattern: the Pion port's transpiler drops that arm)
   let models_of = fn(i : Int) -> Array[String] {
-    match calls[i].1 {
-      { "input": { "models": Array(a), .. }, .. } => a.map(fn(x) { if x is String(m) { m } else { "" } })
+    let input = match calls[i].1 {
+      Object(o) => o.get("input")
+      _ => None
+    }
+    let models = match input {
+      Some(Object(o)) => o.get("models")
+      _ => None
+    }
+    match models {
+      Some(Array(a)) => a.map(fn(x) { if x is String(m) { m } else { "" } })
       _ => ["(no models in \{calls[i].1.stringify()})"]
     }
   }
