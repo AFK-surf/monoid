@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [8b4c398c1](https://github.com/AFK-surf/monoid/commit/8b4c398c13bb7a298c649134b2555031b057b753) perf(ci): recalibrate scripts/core-slice.sh weight | 0 | 0 | 0 | 31.89 |  | 35.95 | 72.67 | 124.6 | 121.29 |
 | [070bc2d2f](https://github.com/AFK-surf/monoid/commit/070bc2d2fdb04f9dffc27554a4fb0cc9356a4269) fix(station): renew reply grants only for taken an | 0 | 0 | 0 | 31.89 |  | 35.95 | 72.67 | 124.6 | 121.29 |
 | [4c1b69ef7](https://github.com/AFK-surf/monoid/commit/4c1b69ef79f593b63e01467a1f059719b7d7be16) feat(pion-core): read agents' transcripts as shown | 0 | 0 | 0 | 31.89 |  | 35.95 | 72.67 | 124.6 | 121.29 |
 | [d9415c3b4](https://github.com/AFK-surf/monoid/commit/d9415c3b4e50458aea39c4de7319a0afbab9f987) fix(web): anchor hidden IME textarea during compos | 0 | 0 | 0 | 31.89 |  | 35.95 | 72.67 | 124.6 | 121.29 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b920fa85b](https://github.com/AFK-surf/monoid/commit/b920fa85b6d4bb3ec1789cd99ac2a67674e7fb5b) fix(vault): recover legacy grant signer on rolling | 3.08 | 4.23 | 17.99 | 31.8 |  | 35.79 | 72.64 | 124.57 | 121.9 |
 | [311ebdf90](https://github.com/AFK-surf/monoid/commit/311ebdf902de4547b722bd85bec56d4450cfc4f7) perf(lock): send less lock data at each reconnect  | 3.08 | 4.22 | 17.97 | 31.79 |  | 35.75 | 72.59 | 124.09 | 118.14 |
 | [3b4f6483c](https://github.com/AFK-surf/monoid/commit/3b4f6483c75c2419cbb93721ee696c9985e109f9) feat(pion/client-core): one read of a workspace's  | 3.08 | 4.22 | 17.97 | 31.79 |  | 35.75 | 72.59 | 124.09 | 118.14 |
-| [6114b2719](https://github.com/AFK-surf/monoid/commit/6114b271984b564c1e334fc591edccba8cb565aa) feat(pion/client-core): answer memberships and sta | 3.08 | 4.22 | 17.97 | 31.79 |  | 35.75 | 72.59 | 124.09 | 118.14 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [8b4c398c1](https://github.com/AFK-surf/monoid/commit/8b4c398c13bb7a298c649134b2555031b057b753) perf(ci): recalibrate scripts/core-slice.sh weight | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.15 |
 | [070bc2d2f](https://github.com/AFK-surf/monoid/commit/070bc2d2fdb04f9dffc27554a4fb0cc9356a4269) fix(station): renew reply grants only for taken an | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.18 |
 | [4c1b69ef7](https://github.com/AFK-surf/monoid/commit/4c1b69ef79f593b63e01467a1f059719b7d7be16) feat(pion-core): read agents' transcripts as shown | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.07 |
 | [d9415c3b4](https://github.com/AFK-surf/monoid/commit/d9415c3b4e50458aea39c4de7319a0afbab9f987) fix(web): anchor hidden IME textarea during compos | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.05 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b920fa85b](https://github.com/AFK-surf/monoid/commit/b920fa85b6d4bb3ec1789cd99ac2a67674e7fb5b) fix(vault): recover legacy grant signer on rolling | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59 |
 | [311ebdf90](https://github.com/AFK-surf/monoid/commit/311ebdf902de4547b722bd85bec56d4450cfc4f7) perf(lock): send less lock data at each reconnect  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.26 |
 | [3b4f6483c](https://github.com/AFK-surf/monoid/commit/3b4f6483c75c2419cbb93721ee696c9985e109f9) feat(pion/client-core): one read of a workspace's  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 58.98 |
-| [6114b2719](https://github.com/AFK-surf/monoid/commit/6114b271984b564c1e334fc591edccba8cb565aa) feat(pion/client-core): answer memberships and sta | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.08 |
