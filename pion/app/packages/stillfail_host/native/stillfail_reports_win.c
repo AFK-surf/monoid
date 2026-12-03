@@ -1204,8 +1204,9 @@ static size_t sf_win_wd_run_walk_locked(DWORD machine, const CONTEXT *orig_ctx, 
       }
       // If win_stack.h already ran SymInitializeW(GetCurrentProcess(), ...), StackWalk2 can emit inline virtual frames
       // that share PC and SP with their physical parent; skip them instead of tripping the duplicate-frame guard.
+      // INLINE_FRAME_CONTEXT layout is { BYTE FrameId; BYTE FrameType; WORD FrameSignature; }.
       if (sf.InlineFrameContext != 0 && sf.InlineFrameContext != SF_WIN_INLINE_FRAME_CONTEXT_IGNORE &&
-          (sf.InlineFrameContext & 0xFFu) == SF_WIN_STACK_FRAME_TYPE_INLINE) {
+          ((((sf.InlineFrameContext >> 8) & 0xFFu) & SF_WIN_STACK_FRAME_TYPE_INLINE) != 0)) {
         continue;
       }
       DWORD64 pc = sf_win_strip_ptr(sf.AddrPC.Offset);
