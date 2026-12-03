@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [2e4320d1f](https://github.com/AFK-surf/monoid/commit/2e4320d1fc77fcabb20df47d250d1e374361846d) feat(pion/station-host): align host_mesh peer full | 0 | 0 | 0 | 31.94 |  | 36.11 | 73.13 | 124.65 | 118.88 |
 | [f4e9f33d7](https://github.com/AFK-surf/monoid/commit/f4e9f33d7d08a0be3eac0f1cb641727129f7869c) feat(ui): replace UI icons with Central Icons and  | 0 | 0 | 0 | 31.94 |  | 36.11 | 73.13 | 124.65 | 118.88 |
 | [35bc8a02f](https://github.com/AFK-surf/monoid/commit/35bc8a02faf34d9db65012edadfd27850c978915) fix(pion/station-host): clear pre-C2 P2 backlog (O | 0 | 0 | 0 | 31.9 |  | 36.03 | 72.78 | 124.81 | 125.63 |
 | [3e30a1508](https://github.com/AFK-surf/monoid/commit/3e30a150840df5d57dfe3f073546ad041ee89afb) feat(pion-core): off-focus first history layer, 20 | 0 | 0 | 0 | 31.9 |  | 36.03 | 72.78 | 124.81 | 125.63 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [54f7d9c6f](https://github.com/AFK-surf/monoid/commit/54f7d9c6fe4aefc2b70fc26ccd8b2ac84e086bd3) fix(ui,mbui): rasterize SVG images to PNG before c | 0 | 0 | 0 | 31.94 |  | 36.03 | 72.77 | 124.75 | 140.43 |
 | [c2e029fa8](https://github.com/AFK-surf/monoid/commit/c2e029fa89d3f467ccdf286d3c3c12f53e175b4d) feat(mbui): unify remaining chat request cards to  | 0 | 0 | 0 | 31.94 |  | 36.03 | 72.77 | 124.98 | 122.17 |
 | [784b68334](https://github.com/AFK-surf/monoid/commit/784b68334bfa51d13147c9cf2d8d6b65f18ee7b0) feat(pion-core): a chat's opened chats and the tra | 0 | 0 | 0 | 31.94 |  | 36.02 | 72.75 | 124.67 | 124.62 |
-| [f4ba00cf8](https://github.com/AFK-surf/monoid/commit/f4ba00cf858b3c117b88d42365de5e2d28eb1331) fix(ui): lay out a sheet's confirm buttons at the  | 0 | 0 | 0 | 31.94 |  | 36.02 | 72.75 | 124.67 | 124.62 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [2e4320d1f](https://github.com/AFK-surf/monoid/commit/2e4320d1fc77fcabb20df47d250d1e374361846d) feat(pion/station-host): align host_mesh peer full | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.23 |
 | [f4e9f33d7](https://github.com/AFK-surf/monoid/commit/f4e9f33d7d08a0be3eac0f1cb641727129f7869c) feat(ui): replace UI icons with Central Icons and  | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.03 |
 | [35bc8a02f](https://github.com/AFK-surf/monoid/commit/35bc8a02faf34d9db65012edadfd27850c978915) fix(pion/station-host): clear pre-C2 P2 backlog (O | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.16 |
 | [3e30a1508](https://github.com/AFK-surf/monoid/commit/3e30a150840df5d57dfe3f073546ad041ee89afb) feat(pion-core): off-focus first history layer, 20 | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.16 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [54f7d9c6f](https://github.com/AFK-surf/monoid/commit/54f7d9c6fe4aefc2b70fc26ccd8b2ac84e086bd3) fix(ui,mbui): rasterize SVG images to PNG before c | 0.62 | 0.82 | 3.15 | 4.15 | 7.71 | 2.33 | 6.51 | 59.48 |
 | [c2e029fa8](https://github.com/AFK-surf/monoid/commit/c2e029fa89d3f467ccdf286d3c3c12f53e175b4d) feat(mbui): unify remaining chat request cards to  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.95 |
 | [784b68334](https://github.com/AFK-surf/monoid/commit/784b68334bfa51d13147c9cf2d8d6b65f18ee7b0) feat(pion-core): a chat's opened chats and the tra | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.31 |
-| [f4ba00cf8](https://github.com/AFK-surf/monoid/commit/f4ba00cf858b3c117b88d42365de5e2d28eb1331) fix(ui): lay out a sheet's confirm buttons at the  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.02 |
