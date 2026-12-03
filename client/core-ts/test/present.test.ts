@@ -395,6 +395,9 @@ test("a_profile_on_a_server_its_station_starts_says_the_servers_state_and_nothin
   // Cold (and any other profile): its check's words, green, which its row leaves out.
   assert.deepEqual(on(undefined), ["可用", "green"]);
   assert.deepEqual(on({ state: "cold" }), ["可用", "green"]);
+  const served = p.profile({ check: { state: "ok" }, access: { kind: "api-provider", provider: "portato" } });
+  assert.deepEqual([served.group, served.groupTitle], ["local", "本地"], "it has no key: not listed under API Key");
+  assert.equal(p.profile({ access: { kind: "api-provider", provider: "ollama", key: "" } }).group, "key");
   assert.deepEqual(on({ state: "starting" }), ["启动中", "neutral"]);
   assert.deepEqual(on({ state: "using" }), ["使用中", "neutral"]);
   assert.deepEqual(on({ state: "warm" }), ["待命", "neutral"]);

@@ -25,7 +25,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 1482
+pub let CATALOG_COUNT : Int = 1483
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -1135,6 +1135,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.profiles.group.key" => Some(LangEntries::{ zh: CatalogEntry::Plain("API Key"), zh_tw: CatalogEntry::Plain("API Key"), en: CatalogEntry::Plain("API keys"), ja: CatalogEntry::Plain("API キー"), ko: CatalogEntry::Plain("API 키") })
     "core-views.profiles.group.kimi" => Some(LangEntries::{ zh: CatalogEntry::Plain("Kimi Code 订阅"), zh_tw: CatalogEntry::Plain("Kimi Code 訂閱"), en: CatalogEntry::Plain("Kimi Code subscriptions"), ja: CatalogEntry::Plain("Kimi Code サブスクリプション"), ko: CatalogEntry::Plain("Kimi Code 구독") })
     "core-views.profiles.group.kiro" => Some(LangEntries::{ zh: CatalogEntry::Plain("Kiro 订阅"), zh_tw: CatalogEntry::Plain("Kiro 訂閱"), en: CatalogEntry::Plain("Kiro subscriptions"), ja: CatalogEntry::Plain("Kiro サブスクリプション"), ko: CatalogEntry::Plain("Kiro 구독") })
+    "core-views.profiles.group.local" => Some(LangEntries::{ zh: CatalogEntry::Plain("本地"), zh_tw: CatalogEntry::Plain("本機"), en: CatalogEntry::Plain("On this machine"), ja: CatalogEntry::Plain("ローカル"), ko: CatalogEntry::Plain("로컬") })
     "core-views.profiles.group.opencode" => Some(LangEntries::{ zh: CatalogEntry::Plain("OpenCode Go 订阅"), zh_tw: CatalogEntry::Plain("OpenCode Go 訂閱"), en: CatalogEntry::Plain("OpenCode Go subscriptions"), ja: CatalogEntry::Plain("OpenCode Go サブスクリプション"), ko: CatalogEntry::Plain("OpenCode Go 구독") })
     "core-views.profiles.group.service" => Some(LangEntries::{ zh: CatalogEntry::Plain("服务账号"), zh_tw: CatalogEntry::Plain("服務帳號"), en: CatalogEntry::Plain("Service accounts"), ja: CatalogEntry::Plain("サービスアカウント"), ko: CatalogEntry::Plain("서비스 계정") })
     "core-views.rates.active" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 个会话正在输出"), zh_tw: CatalogEntry::Plain("{n} 個工作階段正在輸出"), en: CatalogEntry::Plain("{n} sessions generating"), ja: CatalogEntry::Plain("{n} 件のセッションが出力中"), ko: CatalogEntry::Plain("{n}개 세션 출력 중") })
@@ -1428,7 +1429,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "web-main.rail.remote" => Some(LangEntries::{ zh: CatalogEntry::Plain("远程"), zh_tw: CatalogEntry::Plain("遠端"), en: CatalogEntry::Plain("Remote"), ja: CatalogEntry::Plain("リモート"), ko: CatalogEntry::Plain("원격") })
     "web-pages.archiving.days" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 天"), zh_tw: CatalogEntry::Plain("{n} 天"), en: CatalogEntry::Plain("{n} days"), ja: CatalogEntry::Plain("{n} 日"), ko: CatalogEntry::Plain("{n}일") })
     "web-pages.archiving.hintNoReview" => Some(LangEntries::{ zh: CatalogEntry::Plain("现在没有 station 开启归档建议，所以「按模型判断」不会有任何提示；要用它，先在自动决策里开启。"), zh_tw: CatalogEntry::Plain("現在沒有 station 開啟封存建議，所以「按模型判斷」不會有任何提示；要用它，先在自動決策裡開啟。"), en: CatalogEntry::Plain("No station has archive suggestions on, so After review suggests nothing; turn them on in Automatic decisions to use it."), ja: CatalogEntry::Plain("現在アーカイブ提案を有効にしている station がないため、「モデルで判断」を選んでも提案されません。利用するには先に「自動判断」で有効にしてください。"), ko: CatalogEntry::Plain("현재 보관 제안이 켜진 station이 없어 ‘모델 검토 후’를 선택해도 제안되지 않습니다. 사용하려면 먼저 자동 결정에서 켜세요.") })
-    "web-pages.archiving.hintSomeReview" => Some(LangEntries::{ zh: CatalogEntry::Plain("只有 {on} 开启了归档建议；{off} 上的 chat 不会提示。"), zh_tw: CatalogEntry::Plain("只有 {on} 開啟了封存建議；{off} 上的 chat 不會提示。"), en: CatalogEntry::Plain("Only {on} has archive suggestions on; chats on {off} are not suggested."), ja: CatalogEntry::Plain("アーカイブ提案が有効なのは {on} のみです。{off} 上のチャットは提案されません。"), ko: CatalogEntry::Plain("{on}에만 보관 제안이 켜져 있으며, {off}의 대화는 제안되지 않습니다.") })
     _ => catalog_entries_2(key)
   }
 }

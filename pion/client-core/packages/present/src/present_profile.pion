@@ -8,7 +8,7 @@ import "base_codec"
 import "i18n"
 
 /// `profiles.ts` `GROUPS`: the kinds of account a station's list has a section each for, in their order.
-let PP_GROUPS : Array[String] = ["claude", "chatgpt", "grok", "kimi", "opencode", "cursor", "devin", "copilot", "kiro", "agy", "colab", "key", "service"]
+let PP_GROUPS : Array[String] = ["claude", "chatgpt", "grok", "kimi", "opencode", "cursor", "devin", "copilot", "kiro", "agy", "colab", "key", "local", "service"]
 
 /// `profiles.ts` `group`: the kind of account a profile is listed under.
 pub fn profile_group(p : base_codec::Json) -> String {
@@ -22,6 +22,9 @@ pub fn profile_group(p : base_codec::Json) -> String {
   }
   if cj_true(access, "login") {
     return if cj_string(access, "provider") == Some("kimi-code") { "kimi" } else { "opencode" }
+  }
+  if cj_string(access, "kind") == Some("api-provider") && fm_served(cj_string(access, "provider").unwrap_or("")) {
+    return "local"
   }
   if cj_string(access, "kind") != Some("subscription") {
     return "key"
@@ -68,6 +71,7 @@ pub fn profile_group_title(g : String, lang : String) -> String {
     "agy" => i18n::tr(lang, "core-views.profiles.group.agy")
     "colab" => i18n::tr(lang, "core-views.profiles.group.colab")
     "key" => i18n::tr(lang, "core-views.profiles.group.key")
+    "local" => i18n::tr(lang, "core-views.profiles.group.local")
     _ => i18n::tr(lang, "core-views.profiles.group.service")
   }
 }
