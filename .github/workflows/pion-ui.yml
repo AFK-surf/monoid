@@ -1707,9 +1707,20 @@ jobs:
                       END { flush(); if (!full) for (k in subs) print k }
                     ' pion/app/pion.lock pion/ui/pion.lock | sort)"
                     if [ -n "$subdirs" ]; then
-                      git -C "$tmp" sparse-checkout init --cone
-                      # shellcheck disable=SC2086
-                      git -C "$tmp" sparse-checkout set -- $subdirs
+                      # Keep full checkout when any locked subdir uses local path or workspace deps (e.g. invar),
+                      # so pionc's workspace manifest resolution always sees every member and sibling package.
+                      need_full=0
+                      for s in $subdirs; do
+                        if git -C "$tmp" show "$rev:$s/pion.toml" 2>/dev/null | grep -Eq 'path *=|workspace *= *true'; then
+                          need_full=1
+                          break
+                        fi
+                      done
+                      if [ "$need_full" -eq 0 ]; then
+                        git -C "$tmp" sparse-checkout init --cone
+                        # shellcheck disable=SC2086
+                        git -C "$tmp" sparse-checkout set -- $subdirs
+                      fi
                     fi
                     git -C "$tmp" -c advice.detachedHead=false checkout -q --detach "$rev"
                     rm -rf "$tmp/.git"
@@ -2037,9 +2048,20 @@ jobs:
                       END { flush(); if (!full) for (k in subs) print k }
                     ' pion/app/pion.lock pion/ui/pion.lock | sort)"
                     if [ -n "$subdirs" ]; then
-                      git -C "$tmp" sparse-checkout init --cone
-                      # shellcheck disable=SC2086
-                      git -C "$tmp" sparse-checkout set -- $subdirs
+                      # Keep full checkout when any locked subdir uses local path or workspace deps (e.g. invar),
+                      # so pionc's workspace manifest resolution always sees every member and sibling package.
+                      need_full=0
+                      for s in $subdirs; do
+                        if git -C "$tmp" show "$rev:$s/pion.toml" 2>/dev/null | grep -Eq 'path *=|workspace *= *true'; then
+                          need_full=1
+                          break
+                        fi
+                      done
+                      if [ "$need_full" -eq 0 ]; then
+                        git -C "$tmp" sparse-checkout init --cone
+                        # shellcheck disable=SC2086
+                        git -C "$tmp" sparse-checkout set -- $subdirs
+                      fi
                     fi
                     git -C "$tmp" -c advice.detachedHead=false checkout -q --detach "$rev"
                     rm -rf "$tmp/.git"
@@ -2304,9 +2326,20 @@ jobs:
                       END { flush(); if (!full) for (k in subs) print k }
                     ' pion/app/pion.lock pion/ui/pion.lock | sort)"
                     if [ -n "$subdirs" ]; then
-                      git -C "$tmp" sparse-checkout init --cone
-                      # shellcheck disable=SC2086
-                      git -C "$tmp" sparse-checkout set -- $subdirs
+                      # Keep full checkout when any locked subdir uses local path or workspace deps (e.g. invar),
+                      # so pionc's workspace manifest resolution always sees every member and sibling package.
+                      need_full=0
+                      for s in $subdirs; do
+                        if git -C "$tmp" show "$rev:$s/pion.toml" 2>/dev/null | grep -Eq 'path *=|workspace *= *true'; then
+                          need_full=1
+                          break
+                        fi
+                      done
+                      if [ "$need_full" -eq 0 ]; then
+                        git -C "$tmp" sparse-checkout init --cone
+                        # shellcheck disable=SC2086
+                        git -C "$tmp" sparse-checkout set -- $subdirs
+                      fi
                     fi
                     git -C "$tmp" -c advice.detachedHead=false checkout -q --detach "$rev"
                     rm -rf "$tmp/.git"
