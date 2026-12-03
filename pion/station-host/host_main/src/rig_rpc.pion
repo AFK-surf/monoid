@@ -287,13 +287,21 @@ fn handle_rig_peer_rpc(
     let rel = rig_req_str(doc, "path")
     let offset = rig_req_int64(doc, "offset", 0L)
     let is_final = rig_req_bool(doc, "final")
+    if offset < 0L { return Err("invalid offset") }
     let rec = match remote.get_scoped(req.workspace, req.peer, session, key) {
       Some(r) => r
       None => return Err("unknown remote task: " + key)
     }
+    match rec.state {
+      station_jobs::RemoteTaskState::Prepared => ()
+      _ => return Err("inputs are immutable after a task starts")
+    }
+    let chunk = match req.bytes() { Some(b) => b; None => Bytes::new(0) }
+    if offset > 1073741824L - chunk.length().to_int64() {
+      return Err("file upload exceeds 1 GiB limit")
+    }
     let work = remote.task_base_dir(rec)
     let _ = station_jobs::safe_transfer_path(remote.fs, work, rel, create_parent=true)?
-    let chunk = match req.bytes() { Some(b) => b; None => Bytes::new(0) }
     let rc = station_sys::write_under_nofollow(work, rel, chunk, offset, mode=384, truncate_end=is_final || offset == 0L)
     if rc == -2 { return Err("offset mismatch") }
     if rc != 1 { return Err("failed to write file safely: " + rel) }
@@ -307,7 +315,10 @@ fn handle_rig_peer_rpc(
     let key = rig_req_str(doc, "key")
     let rel = rig_req_str(doc, "path")
     let offset = rig_req_int64(doc, "offset", 0L)
-    let limit = rig_req_int(doc, "bytes", 262144)
+    let raw_limit = rig_req_int(doc, "bytes", 262144)
+    if offset < 0L { return Err("invalid offset") }
+    if raw_limit < 0 { return Err("invalid bytes") }
+    let limit = if raw_limit > 262144 { 262144 } else { raw_limit }
     let rec = match remote.get_scoped(req.workspace, req.peer, session, key) {
       Some(r) => r
       None => return Err("unknown remote task: " + key)
@@ -319,8 +330,10 @@ fn handle_rig_peer_rpc(
       None => return Err("file not found: " + rel)
     }
     let total = data_b.length().to_int64()
-    let start = if offset < 0L { 0 } else if offset > total { data_b.length() } else { offset.to_int() }
-    let end = if start + limit > data_b.length() { data_b.length() } else { start + limit }
+    let start = if offset > total { data_b.length() } else { offset.to_int() }
+    let avail = data_b.length() - start
+    let take = if limit > avail { avail } else { limit }
+    let end = start + take
     let slice = data_b.slice(start, end)
     let eof = end >= data_b.length()
     return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([

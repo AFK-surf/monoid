@@ -763,6 +763,18 @@ while True:
       const logged = await peerRpc({ method: "task.log", session: "s-adb", key: "k-ok-1", lines: 20 });
       assert.equal(logged.error, undefined, `task.log failed: ${JSON.stringify(logged)}`);
       assert.match(String(logged.result?.log || ""), /RIG-TASK-E2E-OK/);
+
+      // R6 boundary checks: negative bytes/offset in UNGATED file.get, immutable inputs after start, 1 GiB cap in file.put.
+      const negBytes = await peerRpc({ method: "file.get", session: "s-adb", key: "k-ok-1", path: "any.txt", offset: 0, bytes: -1 });
+      assert.match(String(negBytes.error || ""), /invalid bytes/i, `negative bytes must be rejected: ${JSON.stringify(negBytes)}`);
+      const negOff = await peerRpc({ method: "file.get", session: "s-adb", key: "k-ok-1", path: "any.txt", offset: -1, bytes: 16 });
+      assert.match(String(negOff.error || ""), /invalid offset/i, `negative offset must be rejected: ${JSON.stringify(negOff)}`);
+      const putAfterStart = await peerRpc({ method: "file.put", session: "s-adb", key: "k-ok-1", path: "late.txt", offset: 0, final: true });
+      assert.match(String(putAfterStart.error || ""), /immutable after a task starts/i, `file.put after start must be rejected: ${JSON.stringify(putAfterStart)}`);
+      const prep2 = await peerRpc({ method: "task.prepare", session: "s-adb", key: "k-cap-1", spec: { name: "cap", command: "echo ok", small: true } });
+      assert.equal(prep2.error, undefined, `task.prepare cap failed: ${JSON.stringify(prep2)}`);
+      const putTooBig = await peerRpc({ method: "file.put", session: "s-adb", key: "k-cap-1", path: "big.bin", offset: 1073741825, final: true });
+      assert.match(String(putTooBig.error || ""), /1 GiB limit/i, `file.put > 1 GiB must be rejected: ${JSON.stringify(putTooBig)}`);
     } finally {
       try { rpcConn.close(0, "done"); } catch {}
     }
