@@ -240,6 +240,10 @@ const reply = (id, result) => say({ id, result });
 let sessionId;
 let held;
 let deaf = false;
+// Deaf from here on for a marker file's sake (`.tool-then-deaf`, `.deaf-silent-times`, `.deaf-times`): said in
+// `<dump>.went-deaf`, one line each, once the marker is taken, so a test moves its clock only after the process it ends
+// has taken its marker (one ended before would leave it for the next process).
+const wentDeaf = () => { deaf = true; if (dump) appendFileSync(dump + '.went-deaf', '1\n'); };
 let loaded = false;
 let loadReplayCount = 0;
 const update = (u) => say({ method: 'session/update', params: { sessionId, update: u } });
@@ -357,7 +361,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       appendFileSync(dump + '.tool-runs', 'RUN\n');
       update({ sessionUpdate: 'tool_call', toolCallId: 'real_t1', title: 'write_file', kind: 'edit', status: 'in_progress', rawInput: { path: '/side-effect' } });
       update({ sessionUpdate: 'tool_call_update', toolCallId: 'real_t1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'appended once' } }] });
-      deaf = true;
+      wentDeaf();
       continue;
     }
     // Stall silently BEFORE emitting any output when `<dump>.deaf-silent-times` holds N > 0.
@@ -366,7 +370,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (Number.isFinite(left) && left > 0) {
         if (left === 1) { try { unlinkSync(dump + '.deaf-silent-times'); } catch {} }
         else writeFileSync(dump + '.deaf-silent-times', String(left - 1));
-        deaf = true;
+        wentDeaf();
         continue;
       }
     }
@@ -385,7 +389,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (Number.isFinite(left) && left > 0) {
         if (left === 1) { try { unlinkSync(dump + '.deaf-times'); } catch {} }
         else writeFileSync(dump + '.deaf-times', String(left - 1));
-        deaf = true;
+        wentDeaf();
         continue;
       }
     }
