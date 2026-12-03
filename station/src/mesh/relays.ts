@@ -46,7 +46,8 @@ function validPort(portStr: string): boolean {
 
 /// Whether `raw` is a literal, dialable `IPv4:port` or `[IPv6]:port` socket address (matching Rust's
 /// `std::net::SocketAddr::from_str` in `station/native/mesh/src/lib.rs`, so invalid hints in a roster are ignored
-/// instead of failing `endpoint_addr`).
+/// instead of failing `endpoint_addr`). Kept separate from `rescue/trust.ts` `validateDirectDialCandidates`, which
+/// caps at 4 entries and rejects loopback, link-local, and v4-mapped addresses by default.
 function validSocketAddr(raw: unknown): raw is string {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > 64) return false;
   if (raw.startsWith("[")) {
@@ -70,37 +71,33 @@ function validSocketAddr(raw: unknown): raw is string {
 /// none is said (or it is another workspace's, sharing chats), of every workspace of this station's it is in too; and
 /// not through those all of them turn off (`disabledRelays`: iroh drops them where Address Lookup names them, the
 /// other station kept on them for a workspace of its own that keeps them on). Any valid direct `ip:port` hints carried
-/// on matching peer or rig entries in those shared workspaces are forwarded as `ips` (parity with Pion's peer dialer).
-/// One of none of them: as this station is kept (`wantedRelays`).
+/// on matching peer entries in those shared workspaces are forwarded as `ips` (parity with Pion's peer dialers; dial
+/// hints only, peer identity is still authenticated by Ed25519 EndpointId). One of none of them: as this station is
+/// kept (`wantedRelays`).
 export function stationAddr(cloud: Cloud, id: string, workspace: string | null = null): Addr & { disabledRelays: string[] } {
   const ways = waysOf(cloud);
   const memberships = cloud.memberships();
-  const shared = workspace !== null && cloud.membership(workspace) !== null
-    ? [workspace]
+  const scoped = workspace !== null ? cloud.membership(workspace) : null;
+  const shared = scoped !== null
+    ? [workspace!]
     : memberships.filter((m) => m.peers.some((p) => p?.id === id) || cloud.rigs(m.workspace).some((r) => r.id === id)).map((m) => m.workspace);
   if (shared.length === 0) return { id, relays: wantedRelays(cloud), disabledRelays: [] };
   const relays: string[] = [];
   for (const ws of shared) for (const u of workspaceRelays(ways, ws)) if (!relays.some((r) => sameUrl(r) === sameUrl(u))) relays.push(u);
   const offs = shared.map((ws) => offRelays(ways, ws));
   const disabledRelays = offs[0]!.filter((u) => offs.every((o) => o.some((x) => sameUrl(x) === sameUrl(u))) && !relays.some((r) => sameUrl(r) === sameUrl(u)));
-  const byWs = new Map(memberships.map((m) => [m.workspace, m]));
   const ips: string[] = [];
-  const pushIps = (raw: unknown) => {
-    if (!Array.isArray(raw)) return;
-    for (const ip of raw) {
-      if (ips.length >= MAX_PEER_IPS) return;
-      if (validSocketAddr(ip) && !ips.includes(ip)) ips.push(ip);
+  for (const m of memberships) {
+    if (!shared.includes(m.workspace)) continue;
+    for (const p of m.peers) {
+      if (p?.id !== id || !Array.isArray(p.ips)) continue;
+      for (const ip of p.ips) {
+        if (ips.length >= MAX_PEER_IPS) break;
+        if (validSocketAddr(ip) && !ips.includes(ip)) ips.push(ip);
+      }
+      if (ips.length >= MAX_PEER_IPS) break;
     }
-  };
-  for (const ws of shared) {
-    const m = byWs.get(ws) ?? cloud.membership(ws);
-    if (Array.isArray(m?.peers)) {
-      for (const p of m.peers) if (p?.id === id) pushIps(p.ips);
-    }
-    const rigs = cloud.rigs?.(ws);
-    if (Array.isArray(rigs)) {
-      for (const r of rigs) if (r?.id === id) pushIps((r as { ips?: unknown }).ips);
-    }
+    if (ips.length >= MAX_PEER_IPS) break;
   }
   return { id, relays, disabledRelays, ...(ips.length > 0 ? { ips } : {}) };
 }

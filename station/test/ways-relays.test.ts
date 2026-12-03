@@ -247,7 +247,7 @@ test("so are web requests' connections to another station", async () => {
   http.close();
 });
 
-test("stationAddr forwards valid direct peer and rig ips from shared workspaces and ignores malformed hints", () => {
+test("stationAddr forwards valid direct peer ips from shared workspaces and ignores malformed hints", () => {
   const cloud: any = {
     data: mkdtempSync(join(tmpdir(), "ways-relays-")),
     state: { station: "me", stillfail_relays: [] },
@@ -283,13 +283,12 @@ test("stationAddr forwards valid direct peer and rig ips from shared workspaces 
       },
     ],
     membership: (ws: string) => (ws === "a" || ws === "b" ? {} : null),
-    rigs: (ws: string) => (ws === "a" ? [{ id: "r1", ips: ["127.0.0.1:24001", "bad"] }] : []),
+    rigs: () => [],
     waysSaid: () => ({ relays: [], off: [] }),
   };
 
   assert.deepEqual(stationAddr(cloud, "p1", "a").ips, ["127.0.0.1:23191", "[::1]:23192"], "workspace-scoped valid ips");
   assert.deepEqual(stationAddr(cloud, "p1", null).ips, ["127.0.0.1:23191", "[::1]:23192", "127.0.0.1:23193"], "deduped across shared workspaces");
-  assert.deepEqual(stationAddr(cloud, "r1", "a").ips, ["127.0.0.1:24001"], "rig direct ips forwarded");
   assert.equal("ips" in stationAddr(cloud, "p2", "a"), false, "invalid-only hints omit ips");
   assert.equal("ips" in stationAddr(cloud, "unknown", null), false, "unknown peer omits ips");
 
