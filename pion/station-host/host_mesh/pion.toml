@@ -28,10 +28,10 @@ http = { git = "https://github.com/AFK-surf/pion.git", rev = "1e29d9e1f0b61af338
 # station_sys.c is compiled here once, the lowest of this workspace's packages that uses station_sys: a package above
 # that lists it again links it twice.
 [link.linux]
-c_sources = ["native/mesh_sock.c", "../../station-main/packages/station_sys/native/station_sys.c"]
-libs = ["pthread"]
+c_sources = ["native/mesh_sock.c", "../../station-main/packages/station_sys/native/station_sys.c", "../../station-main/packages/station_sys/native/station_sqlite_ext.c"]
+libs = ["pthread", "sqlite3"]
 
 [link.macos]
-c_sources = ["native/mesh_sock.c", "../../station-main/packages/station_sys/native/station_sys.c"]
+c_sources = ["native/mesh_sock.c", "../../station-main/packages/station_sys/native/station_sys.c", "../../station-main/packages/station_sys/native/station_sqlite_ext.c"]
 frameworks = ["CoreServices", "CoreFoundation", "Foundation"]
-libs = ["pthread"]
+libs = ["pthread", "sqlite3"]

@@ -517,7 +517,7 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   let head = match frame.head { Some(h) => h; None => { self.member_reply(door,sid,400,"application/json","{\"error\":\"no request head\"}"); return } }
   let method = station_common::json_str_field(head,"method").unwrap_or("GET")
   let path = station_common::json_str_field(head,"path").unwrap_or("")
-  if !path.starts_with("/admin/api/") || path.contains("..") { self.member_reply(door,sid,404,"application/json","{\"error\":\"not found\"}"); return }
+  if !path.starts_with("/") || path.contains("..") { self.member_reply(door,sid,404,"application/json","{\"error\":\"not found\"}"); return }
   // (who asks as they are now: revoked, expired, taken off the lock or their role lowered since the stream opened)
   match self.member_gone(door,clock_now_ms_host()/1000L) {
     mesh_door::StreamGuardVerdict::Close(code,reason) => { self.member_reply(door,sid,403,"application/json","{\"error\":\"" + reason + "\"}"); self.member_close(door,code,reason); return }
@@ -532,7 +532,7 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
       None => ()
     }
   }
-  let api = path.slice(10,path.length())
+  let api = if path.starts_with("/admin/api/") { path.slice(10,path.length()) } else if path == "/admin/api" { "/" } else { path }
   if api == "/lock" || api.starts_with("/lock?") || api == "/lock/entries" {
     let at = api.index_of("?")
     let (status,answer) = self.lock_route(viewer,method,if at >= 0 { api.slice(at+1,api.length()) } else { "" },frame.body().to_string(),now,secs)

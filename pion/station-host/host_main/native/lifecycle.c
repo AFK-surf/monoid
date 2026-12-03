@@ -14,6 +14,7 @@
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -341,4 +342,14 @@ int host_exec_builder(const char *bin, const char *nul_args, int count) {
   argv[count] = NULL;
   execv(bin, argv);
   return -1;
+}
+
+int host_touch_file(const char *path, int64_t mtime_ms) {
+  if (!path || !*path) return -1;
+  struct timeval tv[2];
+  tv[0].tv_sec = (time_t)(mtime_ms / 1000);
+  tv[0].tv_usec = (suseconds_t)((mtime_ms % 1000) * 1000);
+  if (tv[0].tv_usec < 0) { tv[0].tv_sec -= 1; tv[0].tv_usec += 1000000; }
+  tv[1] = tv[0];
+  return utimes(path, tv) == 0 ? 0 : -1;
 }

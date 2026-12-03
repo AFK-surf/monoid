@@ -1,0 +1,50 @@
+// Unit tests for Track N3-C2: `is_rig_raw_cloud_json`, CLI subcommand routing,
+// hooks/tui command classification, and clean git env filtering.
+
+test "is_rig_raw_cloud_json aligns 1:1 with launcher data.rs::is_rig" {
+  let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let valid_rig = "{\"workspace\":\"ws1\",\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"}}"
+  debug_assert(is_rig_raw_cloud_json(valid_rig), "valid home rig")
+  let removed_null = "{\"workspace\":\"ws1\",\"removed_at\":null,\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"}}"
+  debug_assert(!is_rig_raw_cloud_json(removed_null), "removed_at: null disqualifies rig")
+  let removed_num = "{\"workspace\":\"ws1\",\"removed_at\":1700000000,\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"}}"
+  debug_assert(!is_rig_raw_cloud_json(removed_num), "removed_at number disqualifies rig")
+  let whole = "{\"workspace\":\"ws1\"}"
+  debug_assert(!is_rig_raw_cloud_json(whole), "whole station without rig")
+  let bad_person = "{\"workspace\":\"ws1\",\"rig\":{\"owner\":\"u1\",\"person\":\"ABCD\"}}"
+  debug_assert(!is_rig_raw_cloud_json(bad_person), "invalid person hex")
+  let joined_ok = "{\"workspace\":\"ws1\",\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"},\"joined\":[{\"workspace\":\"ws2\",\"rig\":{\"owner\":\"u2\",\"person\":\"" + hex + "\"}}]}"
+  debug_assert(is_rig_raw_cloud_json(joined_ok), "all joined workspaces are rigs")
+  let joined_mixed = "{\"workspace\":\"ws1\",\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"},\"joined\":[{\"workspace\":\"ws2\"}]}"
+  debug_assert(!is_rig_raw_cloud_json(joined_mixed), "joined whole workspace disqualifies rig-only")
+  debug_assert(!is_rig_raw_cloud_json("not json"), "malformed json is not rig")
+}
+
+test "find_main_subcommand handles -C worktree, flags, and unknown commands" {
+  debug_assert(find_main_subcommand(["-C", "/repo", "worktree", "add", "/tmp/w"]) == Some("worktree"), "-C repo worktree")
+  debug_assert(find_main_subcommand(["-C/repo", "worktree", "list"]) == Some("worktree"), "-Crepo worktree")
+  debug_assert(find_main_subcommand(["--data", "/d", "status"]) == Some("status"), "flag before command")
+  debug_assert(find_main_subcommand(["bogus-cmd"]) == Some("bogus-cmd"), "unknown command returned for exit 2")
+  debug_assert(!is_cli_command("bogus-cmd"), "unknown command not in cli set")
+  debug_assert(is_cli_command("worktree") && is_cli_command("update") && is_cli_command("admin"), "known commands in cli set")
+}
+
+test "classify_hooks_tui_command matches subcommand names and .mjs script paths" {
+  debug_assert(classify_hooks_tui_command("repo-rules-hook") is Some(HooksTuiCommand::RepoRulesHook), "repo-rules-hook")
+  debug_assert(classify_hooks_tui_command("/app/agents/repo-rules-hook.mjs") is Some(HooksTuiCommand::RepoRulesHook), "repo-rules-hook.mjs")
+  debug_assert(classify_hooks_tui_command("subagent-hook") is Some(HooksTuiCommand::SubagentHook), "subagent-hook")
+  debug_assert(classify_hooks_tui_command("/app/agents/subagent-hook.mjs") is Some(HooksTuiCommand::SubagentHook), "subagent-hook.mjs")
+  debug_assert(classify_hooks_tui_command("claude-tui") is Some(HooksTuiCommand::ClaudeTui), "claude-tui")
+  debug_assert(classify_hooks_tui_command("/app/agents/claude-tui.mjs") is Some(HooksTuiCommand::ClaudeTui), "claude-tui.mjs")
+  debug_assert(classify_hooks_tui_command("status") is None, "ordinary command not hooks/tui")
+}
+
+test "host_build_clean_git_env strips repo-pinning GIT_* keys and applies overrides" {
+  let extra : Map[String, String] = Map::new()
+  extra.set("GIT_AUTHOR_NAME", "tester")
+  let cleaned = host_build_clean_git_env(Some(extra))
+  debug_assert(cleaned.get("GIT_DIR") is None, "GIT_DIR stripped")
+  debug_assert(cleaned.get("GIT_WORK_TREE") is None, "GIT_WORK_TREE stripped")
+  debug_assert(cleaned.get("GIT_INDEX_FILE") is None, "GIT_INDEX_FILE stripped")
+  debug_assert(cleaned.get("GIT_AUTHOR_NAME") == Some("tester"), "extra_env preserved")
+}

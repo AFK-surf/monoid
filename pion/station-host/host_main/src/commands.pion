@@ -74,7 +74,7 @@ fn cli(w : World, args : Array[String], data : String) -> Int {
     if a != "--json" { names.push(a) }
     i = i + 1
   }
-  if args[1] == "update" { return run_update_cli(w, args, data) }
+  if args[1] == "update" { return run_station_cli(w, args) }
   if args[1] == "channel" && names.length() > 1 { return 2 }
   let dir = data + "/run"
   let result = match args[1] {
