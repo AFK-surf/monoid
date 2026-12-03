@@ -1,0 +1,559 @@
+// Core Wave 4H-22a through the wire (`handle_wire`): `device.add`, `device.pairStart`, `device.pairFinish`,
+// `rig.decide`, `rig.log` and `station.join` from a rig, against `client/core-ts/src/devices.ts`, `rigs.ts` and
+// `views/memberships.ts`: what the person's device signs is the TypeScript core's bytes, signed only on their own lock,
+// the person asked once, and sent only while what the call was asked under stands.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "mesh"
+import "present"
+import "protocol"
+
+let RG_RIG : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+let RG_THEIRS : String = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+
+let RG_WS2 : String = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+
+fn rg_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn rg_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("not JSON: " + e + ": " + text)
+  }
+}
+
+fn rg_s(j : base_codec::Json) -> String {
+  base_codec::json_stringify(j)
+}
+
+fn rg_at(j : base_codec::Json, k : String) -> base_codec::Json {
+  match base_codec::json_get(j, k) {
+    Some(v) => v
+    None => base_codec::Json::Null
+  }
+}
+
+fn rg_str(j : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+/// Alice's workspace's view: its station, her rig `Pi` and Bob's rig.
+fn rg_view(rigs : Bool) -> String {
+  let r = if rigs {
+    ",\"rigs\":[{\"id\":\"" + RG_RIG + "\",\"name\":\"Pi\",\"owner\":\"u-alice\"},{\"id\":\"" + RG_THEIRS + "\",\"name\":\"Theirs\",\"owner\":\"u-bob\"}]"
+  } else {
+    ""
+  }
+  "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\"}]" + r + "}"
+}
+
+/// A core of Alice's with her own lock pinned, this device on it (`pseed` its key), and her rigs listed.
+fn rg_core(rt : effect::Runtime, name : String, pseed : Bytes, st : LwStation) -> (ClientCore, PlHost, form::Json) {
+  let (core, h, g) = rg_core_on(rt, name, pseed, st, pseed)
+  rg_must(core.personal_standing() == "member", "on her own lock")
+  (core, h, g)
+}
+
+/// `rg_core` with her own lock begun by the device of `gseed` (this one on it only where it is `pseed`).
+fn rg_core_on(rt : effect::Runtime, name : String, pseed : Bytes, st : LwStation, gseed : Bytes) -> (ClientCore, PlHost, form::Json) {
+  let h = PlHost::new(pseed)
+  h.id = Some(ed25519_key_id(pseed))
+  let kept : Array[(String, Int)] = []
+  let core = pl_core(rt, name, h, st, kept)
+  let g = pl_genesis(gseed, None)
+  pl_pin(core, [g])
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rg_view(true)), base_codec::json_int64(1000L)])
+  (core, h, g)
+}
+
+/// The requests held of `st` not answered yet whose line starts with `prefix`.
+fn rg_held(st : LwStation, prefix : String) -> Int {
+  let mut n = 0
+  for i in 0..<st.seen.length() {
+    if st.seen[i].starts_with(prefix) {
+      n += 1
+    }
+  }
+  n
+}
+
+/// Answer the earliest request of `st` held for `prefix` (its line: method, path, body); its line given back.
+fn rg_answer(st : LwStation, prefix : String, status : Int, body : String) -> String {
+  for i in 0..<st.seen.length() {
+    if st.seen[i].starts_with(prefix) {
+      let line = st.seen[i]
+      let k = st.held[i]
+      st.seen[i] = "answered " + line
+      k(effect::Exit::Succeeded(HttpReply::{ status: status, headers: [], body: body.to_bytes() }))
+      let _ = st.rt.run_ready()
+      return line
+    }
+  }
+  panic("nothing held for " + prefix + ": " + st.seen.join(" | "))
+}
+
+/// Answer the earliest request held for `prefix` as a station not reached.
+fn rg_unreached(st : LwStation, prefix : String) -> Unit {
+  for i in 0..<st.seen.length() {
+    if st.seen[i].starts_with(prefix) {
+      let k = st.held[i]
+      st.seen[i] = "answered " + st.seen[i]
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+      let _ = st.rt.run_ready()
+      return
+    }
+  }
+  panic("nothing held for " + prefix)
+}
+
+/// Every read of the person's own lock answered with `chain` as the station keeps it.
+fn rg_person_reads(st : LwStation, chain : Array[form::Json]) -> Int {
+  let mut n = 0
+  while rg_held(st, "GET /lock/person") > 0 {
+    let _ = rg_answer(st, "GET /lock/person", 200, pr_chains([chain]))
+    n += 1
+  }
+  n
+}
+
+/// The body of a line held or answered (`<method> <path> <body>`).
+fn rg_body(line : String, prefix : String) -> base_codec::Json {
+  let at = line.index_of(prefix)
+  rg_must(at >= 0, "the line is of " + prefix + ": " + line)
+  rg_json(line.slice(at + prefix.length() + 1, line.length()))
+}
+
+/// What `seed` signs of a statement of `kind` (`rig-form.ts` `signedBytes` and `ed25519.sign`).
+fn rg_sig(seed : Bytes, kind : String, body : base_codec::Json) -> String {
+  let tag = match present::rig_tag(kind) { Some(t) => t; None => panic("no tag") }
+  let bytes = match adb_signed_bytes(tag, body) { Some(b) => b; None => panic("no bytes") }
+  let (_, sig) = mesh::ed25519_sign(seed, bytes)
+  base_codec::hex_encode(sig)
+}
+
+fn rg_frame(core : ClientCore, id : Int) -> base_codec::Json {
+  match lw_frame(lw_frames(core), id) {
+    Some(f) => f
+    None => base_codec::Json::Null
+  }
+}
+
+fn rg_err(f : base_codec::Json) -> (String, String) {
+  let e = rg_at(f, "error")
+  (rg_str(e, "code"), rg_str(e, "message"))
+}
+
+test "4H-22a rig form: what is signed for a grant, a join and a device is the TypeScript core's bytes" {
+  let seed = Bytes::new(32)
+  for i in 0..<32 {
+    seed[i] = 7 as Byte
+  }
+  let a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let c = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  // (each signed by `node --experimental-strip-types` with `rig-form.ts` `signedBytes` and node:crypto's Ed25519)
+  let grant = rg_json(
+    "{\"v\":1,\"sub\":\"u-lin\",\"ws\":\"W1\",\"rig\":\"" + a + "\",\"station\":\"" + b + "\",\"session\":\"s1\",\"chat\":\"W1/st1/c1\",\"request\":\"r1\",\"title\":\"标题 ✓\",\"by\":\"Lin\",\"timeout\":{\"kind\":\"fixed\",\"seconds\":3600},\"at\":1800000000,\"exp\":1800003600,\"device\":\"0123456789abcdef\"}",
+  )
+  rg_must(
+    rg_sig(seed, "grant", grant) == "d066be984be688657cbfcc973f9375ae597554ba28d0164784e5212247ce799a300eef444e87eaa3a4bfe5d28907343b0e150b3456f8cb9d31bcf1acfd2ffe0d",
+    "a grant",
+  )
+  let join = rg_json("{\"v\":1,\"sub\":\"u-lin\",\"ws\":\"W2\",\"rig\":\"" + a + "\",\"token\":\"tok-1\",\"lock\":\"" + c + "\",\"at\":1800000000}")
+  rg_must(
+    rg_sig(seed, "join", join) == "d3265b090d25d73ad4711e8f69d45c149403a393dc1220868baf17c06ecf455abc31d04e7e16f8d9382973ebe96b0e8fad5f842a77b9494b03abe5847839d30a",
+    "a join",
+  )
+  let device = rg_json(
+    "{\"v\":1,\"sub\":\"u-lin\",\"ws\":\"W1\",\"rig\":\"" + a + "\",\"device\":{\"id\":\"0123456789abcdef\",\"name\":\"Pixel\",\"kind\":\"tcp\",\"target\":\"10.0.0.2:5555\",\"baud\":9600,\"protocols\":[]},\"removed\":false,\"at\":1800000000}",
+  )
+  rg_must(
+    rg_sig(seed, "device", device) == "ddac8365a323b2844ba52e003845d2e5a69c2e57873bdd1e9dc8fac5abfdbee403fa187405334882e92ad361390a0bd653442779c2ae413afb6bfab69e92b60e",
+    "a device",
+  )
+  // (one kind's signature is none for another: the tag is in what is signed)
+  rg_must(rg_sig(seed, "join", grant) != rg_sig(seed, "grant", grant), "tagged by kind")
+}
+
+test "4H-22a rig.decide: the chat's station read for the lock, the person asked once, the grant signed as the TypeScript core signs it and sent with the lock" {
+  let rt = effect::Runtime::new()
+  let pseed = lw_seed(201)
+  let st = LwStation::new(rt)
+  let (core, h, g) = rg_core(rt, "rg-decide", pseed, st)
+  let station = LW_WS + "/" + LW_ST
+  let ask = "{\"rig\":\"" + RG_RIG + "\",\"session\":\"s1\",\"chat\":\"c1\",\"title\":\"标题\",\"by\":\"Lin\",\"device\":\"0123456789abcdef\",\"extra\":1}"
+  let call = "{\"station\":\"" + station + "\",\"request\":\"r/1\",\"allow\":true,\"timeoutKind\":\"fixed\",\"timeoutSeconds\":3600,\"ask\":" + ask + "}"
+  rg_must(lw_call(core, 1, "rig.decide", call).is_none(), "answered later")
+  let _ = rt.run_ready()
+  rg_must(rg_person_reads(st, [g]) >= 1, "her own lock read of the chat's station first")
+  rg_must(h.asked.length() == 1 && h.asked[0] == i18n::tr("zh", "core-misc.rig.reason.grant", [("name", "Pi")]), "asked once, in the grant's words")
+  let line = rg_answer(st, "POST /rigs/requests/r%2F1/decide", 200, "{\"ok\":true,\"request\":{\"id\":\"r/1\"}}")
+  let sent = rg_body(line, "/rigs/requests/r%2F1/decide")
+  rg_must(rg_s(rg_at(sent, "allow")) == "true", "allowed")
+  let signed = rg_at(sent, "signed")
+  let body = rg_at(signed, "body")
+  let now = rt.now() / 1000L
+  let want = "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"station\":\"" + LW_ST + "\",\"session\":\"s1\",\"chat\":\"c1\",\"request\":\"r/1\",\"title\":\"标题\",\"by\":\"Lin\",\"timeout\":{\"kind\":\"fixed\",\"seconds\":3600},\"at\":" + now.to_string() + ",\"exp\":" + (now + 3600L).to_string() + ",\"device\":\"0123456789abcdef\"}"
+  rg_must(rg_s(body) == want, "the grant as rigs.ts makes it: " + rg_s(body))
+  rg_must(rg_str(rg_at(signed, "sig"), "key") == ed25519_key_id(pseed), "by her key on her lock")
+  rg_must(rg_str(rg_at(signed, "sig"), "sig") == rg_sig(pseed, "grant", body), "its signature over the TypeScript core's bytes")
+  rg_must(rg_s(rg_at(sent, "chain")) == rg_s(lw_codec([g])), "her lock beside it")
+  let f = rg_frame(core, 1)
+  rg_must(rg_s(rg_at(f, "ok")) == "{\"ok\":true,\"request\":{\"id\":\"r/1\"}}", "the station's answer: " + rg_s(f))
+  // an idle grant lasts 30 days at most; the default is an hour's idle
+  let _ = lw_call(core, 2, "rig.decide", "{\"station\":\"" + station + "\",\"request\":\"r2\",\"allow\":true,\"ask\":" + ask + "}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  let b2 = rg_at(rg_at(rg_body(rg_answer(st, "POST /rigs/requests/r2/decide", 200, "{}"), "/rigs/requests/r2/decide"), "signed"), "body")
+  rg_must(rg_s(rg_at(b2, "timeout")) == "{\"kind\":\"idle\",\"seconds\":3600}", "the default timeout")
+  match (base_codec::json_get(b2, "at"), base_codec::json_get(b2, "exp")) {
+    (Some(base_codec::Json::Num(at, _)), Some(base_codec::Json::Num(exp, _))) => rg_must(exp - at == 2592000.0, "an idle grant's latest end")
+    _ => rg_must(false, "at and exp")
+  }
+}
+
+test "4H-22a rig.decide: a request refused is sent with no signature; a station's refusal said as it is" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, h, _) = rg_core(rt, "rg-deny", lw_seed(202), st)
+  let station = LW_WS + "/" + LW_ST
+  rg_must(lw_call(core, 1, "rig.decide", "{\"station\":\"" + station + "\",\"request\":\"r1\",\"allow\":false,\"timeoutKind\":\"fixed\",\"timeoutSeconds\":1}").is_none(), "later")
+  let _ = rt.run_ready()
+  let line = rg_answer(st, "POST /rigs/requests/r1/decide", 404, "{\"error\":\"request_gone\"}")
+  rg_must(rg_s(rg_body(line, "/rigs/requests/r1/decide")) == "{\"allow\":false}", "refused, nothing signed")
+  rg_must(h.asked.length() == 0 && rg_held(st, "GET /lock/person") == 0, "nobody asked, no lock read")
+  let (code, _) = rg_err(rg_frame(core, 1))
+  rg_must(code.length() > 0, "the station's refusal")
+}
+
+test "4H-22a rig.decide: params refused as parseRig refuses them; a rig not hers, not listed, or a workspace confirmed again refused before anything is asked" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, h, _) = rg_core(rt, "rg-refuse", lw_seed(203), st)
+  let station = LW_WS + "/" + LW_ST
+  let refused = fn(id : Int, params : String) -> (String, String) {
+    match lw_call(core, id, "rig.decide", params) {
+      Some(txt) => rg_err(rg_json(txt))
+      None => {
+        let _ = rt.run_ready()
+        rg_err(rg_frame(core, id))
+      }
+    }
+  }
+  let missing = fn(f : String) -> String { i18n::tr("zh", "core-misc.params.missing", [("field", f)]) }
+  rg_must(refused(1, "{\"request\":\"r\"}") == ("invalid_params", missing("station")), "no station")
+  rg_must(refused(2, "{\"station\":\"nope\",\"request\":\"r\"}") == ("invalid_params", missing("station")), "no address")
+  rg_must(refused(3, "{\"station\":\"a/b/c\",\"request\":\"r\"}") == ("invalid_params", missing("station")), "an address of three parts")
+  rg_must(refused(4, "{\"station\":\"" + station + "\",\"request\":\"r\",\"allow\":true,\"timeoutKind\":\"fixed\",\"timeoutSeconds\":59}") == ("invalid_params", "timeout must be idle or fixed, in whole minutes from 1 minute to 30 days"), "a timeout under a minute")
+  rg_must(refused(5, "{\"station\":\"" + station + "\",\"allow\":true}").0 == "invalid_params", "no request")
+  rg_must(refused(6, "{\"station\":\"" + station + "\",\"request\":\"r\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_THEIRS + "\"}}").0 == "rig_not_owner", "Bob's rig")
+  rg_must(refused(7, "{\"station\":\"" + station + "\",\"request\":\"r\",\"allow\":true,\"ask\":{\"rig\":\"eeee\"}}").0 == "rig_unknown", "a rig not listed")
+  rg_must(refused(8, "{\"station\":\"" + station + "\",\"request\":\"r\",\"allow\":true}").0 == "rig_unknown", "no rig asked")
+  let gen = core.auth.workspace_auth_gen(LW_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(LW_WS, gen, 2L)
+  rg_must(refused(9, "{\"station\":\"" + station + "\",\"request\":\"r\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}").0 == ClientCore::pending_confirm_err().code, "confirmed again")
+  rg_must(h.asked.length() == 0 && st.seen.length() == 0, "nobody asked, nothing sent: " + st.seen.join(" | "))
+}
+
+test "4H-22a rig.decide: off her own lock in a workspace in safe mode, the refusal says where to join it; nothing signed" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let pseed = lw_seed(204)
+  // (her lock begun by another device of hers, this one not on it)
+  let (core, h, other) = rg_core_on(rt, "rg-outside", pseed, st, lw_seed(99))
+  rg_must(core.personal_standing() == "outside", "off it")
+  let _ = lw_call(core, 1, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}")
+  let _ = rt.run_ready()
+  rg_must(rg_person_reads(st, [other]) >= 2, "the chat's station read, then all of them")
+  rt.advance(20000)
+  let _ = rt.run_ready()
+  let (code, words) = rg_err(rg_frame(core, 1))
+  rg_must(code == "personal_outside", "off her lock: " + code)
+  rg_must(core.rigs_viewer(LW_WS).locked && words == i18n::tr("zh", "core-misc.personal.outsideSafe"), "where to join it, in safe mode: " + words)
+  rg_must(h.asked.length() == 0 && rg_held(st, "POST /rigs/") == 0, "nobody asked, nothing sent")
+}
+
+test "4H-22a rig.decide: the account let go of or the workspace's authorization moved while the person is asked: nothing sent" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let pseed = lw_seed(205)
+  let (core, h, g) = rg_core(rt, "rg-fence", pseed, st)
+  let call = "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}"
+  // the account let go of
+  h.hold_unseal = true
+  let _ = lw_call(core, 1, "rig.decide", call)
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  rg_must(h.unseal_held.length() == 1, "the person being asked")
+  core.account_epoch = core.account_epoch + 1L
+  (h.unseal_held[0])()
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 1)).0 == "signed_out" && rg_held(st, "POST /rigs/") == 0, "signed out, nothing sent")
+  // the workspace's authorization moved
+  let st2 = LwStation::new(rt)
+  let (core2, h2, g2) = rg_core(rt, "rg-fence-2", lw_seed(206), st2)
+  h2.hold_unseal = true
+  let _ = lw_call(core2, 2, "rig.decide", call)
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st2, [g2])
+  rg_must(h2.unseal_held.length() == 1, "asked")
+  core2.auth.bump_workspace(LW_WS)
+  (h2.unseal_held[0])()
+  let _ = rt.run_ready()
+  let code = rg_err(rg_frame(core2, 2)).0
+  rg_must((code == "auth_stale" || code == "access_revoked") && rg_held(st2, "POST /rigs/") == 0, "stale, nothing sent: " + code)
+}
+
+test "4H-22a rig.log: asked of the workspace's stations, the first answer taken; a refusal said; none reached said so" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "rg-log", lw_seed(207), st)
+  let params = "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\"}"
+  rg_must(lw_call(core, 1, "rig.log", params).is_none(), "later")
+  let _ = rt.run_ready()
+  let _ = rg_answer(st, "GET /rigs/" + RG_RIG + "/log?limit=100", 200, "{\"entries\":[{\"at\":1}]}")
+  rg_must(rg_s(rg_at(rg_frame(core, 1), "ok")) == "{\"entries\":[{\"at\":1}]}", "its log")
+  let _ = lw_call(core, 2, "rig.log", params)
+  let _ = rt.run_ready()
+  let _ = rg_answer(st, "GET /rigs/", 403, "{\"error\":\"not yours\"}")
+  rt.advance(2500)
+  let _ = rt.run_ready()
+  let (c2, w2) = rg_err(rg_frame(core, 2))
+  rg_must(c2.length() > 0 && c2 != "rig_no_station" && w2.contains("not yours"), "its refusal: " + c2 + " " + w2)
+  let _ = lw_call(core, 3, "rig.log", params)
+  let _ = rt.run_ready()
+  rg_unreached(st, "GET /rigs/")
+  rt.advance(2500)
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 3)).0 == "rig_no_station", "none reached")
+  // a station silent past the wait: none reached, said once
+  let _ = lw_call(core, 4, "rig.log", params)
+  let _ = rt.run_ready()
+  rt.advance(16000)
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 4)).0 == "rig_no_station", "silent: none reached")
+  let _ = rg_answer(st, "GET /rigs/", 200, "{}")
+  rg_must(lw_frame(lw_frames(core), 4).is_none(), "answered once")
+  // the account let go of while a station is asked: signed out, not that none reached it
+  let _ = lw_call(core, 7, "rig.log", params)
+  let _ = rt.run_ready()
+  core.account_epoch = core.account_epoch + 1L
+  let _ = rg_answer(st, "GET /rigs/", 200, "{}")
+  rg_must(rg_err(rg_frame(core, 7)).0 == "signed_out", "signed out")
+  core.account_epoch = core.account_epoch - 1L
+  // a workspace with no station; params as parseRig reads them
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str("{\"id\":\"" + LW_WS + "\",\"stations\":[],\"rigs\":[]}"), base_codec::json_int64(1001L)])
+  let _ = lw_call(core, 5, "rig.log", params)
+  rg_must(rg_err(rg_frame(core, 5)).0 == "rig_no_station", "no station")
+  rg_must(rg_err(rg_json(match lw_call(core, 6, "rig.log", "{\"workspace\":\"" + LW_WS + "\"}") { Some(t) => t; None => "{}" })) == ("invalid_params", i18n::tr("zh", "core-misc.params.missing", [("field", "rig")])), "no rig")
+}
+
+test "4H-22a device.add: a whole station's own given what devices.ts gives it; params and devices refused as it refuses them" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, h, _) = rg_core(rt, "rg-dev", lw_seed(208), st)
+  let p = "{\"workspace\":\" " + LW_WS + " \",\"station\":\"" + LW_ST + "\",\"name\":\" Pixel \",\"kind\":\"tcp\",\"target\":\"10.0.0.2:5555\",\"baud\":\" 9600 \",\"model\":\"\",\"protocols\":[\"x\",\"x\"],\"paired\":true,\"pairId\":\"p1\"}"
+  rg_must(lw_call(core, 1, "device.add", p).is_none(), "later")
+  let _ = rt.run_ready()
+  let line = rg_answer(st, "POST /devices ", 200, "{\"device\":{\"id\":\"x\"}}")
+  rg_must(rg_s(rg_body(line, "/devices")) == "{\"name\":\"Pixel\",\"kind\":\"tcp\",\"target\":\"10.0.0.2:5555\",\"baud\":9600,\"protocols\":[],\"paired\":true,\"pairId\":\"p1\"}", "as devices.ts gives it: " + line)
+  rg_must(rg_s(rg_at(rg_frame(core, 1), "ok")) == "{\"device\":{\"id\":\"x\"}}" && h.asked.length() == 0, "the station's answer, nobody asked")
+  let refused = fn(id : Int, params : String) -> (String, String) {
+    match lw_call(core, id, "device.add", params) {
+      Some(t) => rg_err(rg_json(t))
+      None => ("", "")
+    }
+  }
+  let missing = fn(f : String) -> String { i18n::tr("zh", "core-misc.params.missing", [("field", f)]) }
+  rg_must(refused(2, "{\"workspace\":\"w\",\"station\":\"s\",\"name\":\"n\",\"target\":\"t\",\"kind\":\"usb\"}") == ("invalid_params", missing("kind")), "a kind")
+  rg_must(refused(3, "{\"kind\":\"adb\",\"station\":\"s\",\"name\":\"n\",\"target\":\"t\"}") == ("invalid_params", missing("workspace")), "a workspace")
+  rg_must(refused(4, "{\"kind\":\"adb\",\"workspace\":\"w\",\"station\":\"s\",\"name\":\"  \",\"target\":\"t\"}") == ("invalid_params", missing("name")), "a name")
+  rg_must(refused(5, "{\"kind\":\"adb\",\"workspace\":\"w\",\"station\":\"s\",\"name\":\"n\"}") == ("invalid_params", missing("target")), "a target")
+  rg_must(refused(6, "{\"kind\":\"tcp\",\"workspace\":\"w\",\"station\":\"s\",\"name\":\"n\",\"target\":\"host\"}") == ("invalid_params", "a tcp device's target is host:port"), "a target of its kind")
+  rg_must(refused(7, "{\"kind\":\"serial\",\"workspace\":\"w\",\"station\":\"s\",\"name\":\"n\",\"target\":\"/dev/x\",\"baud\":\"fast\"}") == ("invalid_params", "baud: 50 to 4000000"), "a baud that is no number")
+  rg_must(st.seen.length() == 1, "nothing more sent")
+}
+
+test "4H-22a device.add: a device of her rig signed as she signs it, carried by a station, answered with its station" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let pseed = lw_seed(209)
+  let (core, h, g) = rg_core(rt, "rg-dev-rig", pseed, st)
+  let p = "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + RG_RIG + "\",\"name\":\"Board\",\"kind\":\"serial\",\"target\":\"/dev/ttyUSB0\",\"baud\":115200}"
+  rg_must(lw_call(core, 1, "device.add", p).is_none(), "later")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  rg_must(h.asked.length() == 1 && h.asked[0] == i18n::tr("zh", "core-misc.device.reason.add", [("name", "Board"), ("station", "Pi")]), "asked once, in its words")
+  let line = rg_answer(st, "POST /rigs/" + RG_RIG + "/devices", 200, "{\"ok\":true}")
+  let sent = rg_body(line, "/rigs/" + RG_RIG + "/devices")
+  let body = rg_at(rg_at(sent, "signed"), "body")
+  let dev = rg_at(body, "device")
+  let id = rg_str(dev, "id")
+  rg_must(id.length() == 16, "an id of 16 hex digits: " + id)
+  let now = rt.now() / 1000L
+  rg_must(rg_s(body) == "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"device\":{\"id\":\"" + id + "\",\"name\":\"Board\",\"kind\":\"serial\",\"target\":\"/dev/ttyUSB0\",\"baud\":115200},\"removed\":false,\"at\":" + now.to_string() + "}", "DeviceBody: " + rg_s(body))
+  rg_must(rg_str(rg_at(rg_at(sent, "signed"), "sig"), "sig") == rg_sig(pseed, "device", body), "signed over the TypeScript core's bytes")
+  rg_must(rg_s(rg_at(sent, "chain")) == rg_s(lw_codec([g])), "her lock beside it")
+  let ok = rg_at(rg_frame(core, 1), "ok")
+  rg_must(rg_s(ok) == "{\"device\":{\"id\":\"" + id + "\",\"name\":\"Board\",\"kind\":\"serial\",\"target\":\"/dev/ttyUSB0\",\"baud\":115200,\"station\":\"" + RG_RIG + "\"}}", "with its station: " + rg_s(ok))
+  // Bob's rig: refused before anything is asked
+  let _ = lw_call(core, 2, "device.add", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + RG_THEIRS + "\",\"name\":\"B\",\"kind\":\"adb\",\"target\":\"x\"}")
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 2)).0 == "rig_not_owner" && h.asked.length() == 1, "not hers")
+}
+
+test "4H-22a device.pairStart and device.pairFinish: what devices.ts sends the station" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "rg-pair", lw_seed(210), st)
+  let start = "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST + "\",\"kind\":\"android_tv\",\"identifier\":\" tv1 \",\"address\":\"10.0.0.9\",\"protocols\":[\"adb\",\"atv_remote\",\"adb\"],\"adbPort\":\"5555\",\"pairPort\":70000,\"adbMode\":\"weird\"}"
+  rg_must(lw_call(core, 1, "device.pairStart", start).is_none(), "later")
+  let _ = rt.run_ready()
+  let l1 = rg_answer(st, "POST /devices/pair/start", 200, "{\"pairId\":\"p1\",\"step\":\"pin\"}")
+  rg_must(rg_s(rg_body(l1, "/devices/pair/start")) == "{\"kind\":\"android_tv\",\"identifier\":\"tv1\",\"address\":\"10.0.0.9\",\"protocols\":[\"adb\",\"atv_remote\"],\"adbPort\":5555}", "start: " + l1)
+  rg_must(rg_s(rg_at(rg_frame(core, 1), "ok")) == "{\"pairId\":\"p1\",\"step\":\"pin\"}", "its answer")
+  let _ = lw_call(core, 2, "device.pairStart", "{\"workspace\":\"w\",\"station\":\"s\",\"identifier\":\"i\",\"kind\":\"usb\"}")
+  rg_must(rg_err(rg_frame(core, 2)) == ("invalid_params", i18n::tr("zh", "core-misc.params.missing", [("field", "kind")])), "a kind")
+  let _ = lw_call(core, 3, "device.pairFinish", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST + "\",\"pairId\":\"p1\",\"pin\":\"1234\",\"skip\":false,\"adbPort\":5555}")
+  let _ = rt.run_ready()
+  let l3 = rg_answer(st, "POST /devices/pair/finish", 200, "{\"done\":true}")
+  rg_must(rg_s(rg_body(l3, "/devices/pair/finish")) == "{\"pairId\":\"p1\",\"pin\":\"1234\",\"skip\":false,\"adbPort\":5555}", "finish: " + l3)
+  let _ = lw_call(core, 4, "device.pairFinish", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST + "\"}")
+  rg_must(rg_err(rg_frame(core, 4)) == ("invalid_params", i18n::tr("zh", "core-misc.params.missing", [("field", "pairId")])), "a pairing")
+  // a station not to be written now: refused, nothing sent
+  let gen = core.auth.workspace_auth_gen(LW_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(LW_WS, gen, 2L)
+  let n = st.seen.length()
+  let _ = lw_call(core, 5, "device.pairFinish", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST + "\",\"pairId\":\"p1\"}")
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 5)).0 == ClientCore::pending_confirm_err().code && st.seen.length() == n, "confirmed again: nothing sent")
+}
+
+/// Alice's core, also an owner of `RG_WS2`, which her rig joins.
+fn rg_join_core(rt : effect::Runtime, name : String, pseed : Bytes, st : LwStation) -> (ClientCore, PlHost, form::Json) {
+  let (core, h, g) = rg_core(rt, name, pseed, st)
+  match core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(LW_WS, "W", "owner"), (RG_WS2, "Two", "owner")]), req_seq=2L) {
+    Ok(_) => ()
+    _ => rg_must(false, "me committed")
+  }
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rg_view(true)), base_codec::json_int64(1002L)])
+  let two = "{\"id\":\"" + RG_WS2 + "\",\"name\":\"Two\",\"role\":\"owner\",\"stations\":[{\"id\":\"c1\",\"name\":\"Cedar\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(RG_WS2), base_codec::json_str(two), base_codec::json_int64(1000L)])
+  (core, h, g)
+}
+
+test "4H-22a station.join from a rig: enrolled as a rig, the join signed on her own lock and carried by a station of its home, refusals in words" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let pseed = lw_seed(211)
+  let (core, h, g) = rg_join_core(rt, "rg-join", pseed, st)
+  let asked : Array[(String, String)] = []
+  let token = ["t-1"]
+  core.set_cloud_op_executor(fn(_sub : String, m : String, path : String, body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    asked.push((m + " " + path, match body { Some(b) => rg_s(b); None => "" }))
+    k(Ok(base_codec::json_obj([("token", base_codec::json_str(token[0]))])))
+  })
+  let join = "{\"workspace\":\"" + RG_WS2 + "\",\"station\":\"" + LW_WS + "/" + RG_RIG + "\",\"mode\":\"full\"}"
+  rg_must(lw_call(core, 1, "station.join", join).is_none(), "later")
+  let _ = rt.run_ready()
+  rg_must(asked.length() == 1 && asked[0].0 == "POST /v1/workspaces/" + RG_WS2 + "/rigs/enrollments" && asked[0].1 == "{\"name\":\"Pi\"}", "enrolled as a rig, by its name")
+  let _ = rg_person_reads(st, [g])
+  rg_must(h.asked.length() == 1 && h.asked[0] == i18n::tr("zh", "core-misc.rig.reason.join", [("name", "Pi")]), "asked once")
+  let line = rg_answer(st, "POST /rigs/" + RG_RIG + "/join", 200, "{\"workspace\":\"" + RG_WS2 + "\",\"workspace_name\":\"Two\"}")
+  let sent = rg_body(line, "/rigs/" + RG_RIG + "/join")
+  let body = rg_at(rg_at(sent, "signed"), "body")
+  let now = rt.now() / 1000L
+  rg_must(rg_s(body) == "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + RG_WS2 + "\",\"rig\":\"" + RG_RIG + "\",\"token\":\"t-1\",\"at\":" + now.to_string() + "}", "JoinBody: " + rg_s(body))
+  rg_must(rg_str(rg_at(rg_at(sent, "signed"), "sig"), "sig") == rg_sig(pseed, "join", body), "signed over the TypeScript core's bytes")
+  rg_must(rg_s(rg_at(sent, "chain")) == rg_s(lw_codec([g])), "her lock beside it")
+  let ok = rg_at(rg_frame(core, 1), "ok")
+  rg_must(rg_s(ok) == "{\"joined\":{\"workspace\":\"" + RG_WS2 + "\",\"workspaceName\":\"Two\",\"name\":\"Pi\"}}", "joined: " + rg_s(ok))
+  // the rig's refusals in words
+  let refused = fn(id : Int, status : Int, said : String) -> String {
+    let _ = lw_call(core, id, "station.join", join)
+    let _ = rt.run_ready()
+    let _ = rg_person_reads(st, [g])
+    let _ = rg_answer(st, "POST /rigs/" + RG_RIG + "/join", status, said)
+    rt.advance(2500)
+    let _ = rt.run_ready()
+    rg_err(rg_frame(core, id)).1
+  }
+  rg_must(refused(2, 403, "{\"error\":\"forbidden\"}") == i18n::tr("zh", "core-misc.join.notManager"), "not a manager")
+  rg_must(refused(3, 409, "{\"error\":\"too_many_rigs\"}") == i18n::tr("zh", "core-misc.join.tooManyRigs"), "too many rigs")
+  rg_must(refused(4, 410, "{\"error\":\"enrollment_not_found\"}") == i18n::tr("zh", "core-misc.join.expired"), "expired")
+  // its answer's own `joined` taken as it is
+  let _ = lw_call(core, 5, "station.join", join)
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  let _ = rg_answer(st, "POST /rigs/" + RG_RIG + "/join", 200, "{\"joined\":{\"workspace\":\"x\"},\"workspace\":\"y\"}")
+  rg_must(rg_s(rg_at(rg_frame(core, 5), "ok")) == "{\"joined\":{\"workspace\":\"x\"}}", "its joined")
+}
+
+test "4H-22a station.join from a rig: Bob's rig, the workspace joined confirmed again or the account let go of as it is signed: refused, nothing sent" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, h, g) = rg_join_core(rt, "rg-join-fence", lw_seed(212), st)
+  let asked : Array[String] = []
+  core.set_cloud_op_executor(fn(_sub : String, m : String, path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    asked.push(m + " " + path)
+    k(Ok(base_codec::json_obj([("token", base_codec::json_str("t"))])))
+  })
+  let _ = lw_call(core, 1, "station.join", "{\"workspace\":\"" + RG_WS2 + "\",\"station\":\"" + LW_WS + "/" + RG_THEIRS + "\"}")
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 1)).0 == "rig_not_owner" && h.asked.length() == 0 && rg_held(st, "POST /rigs/") == 0, "Bob's rig")
+  // the account let go of while the person is asked
+  h.hold_unseal = true
+  let _ = lw_call(core, 2, "station.join", "{\"workspace\":\"" + RG_WS2 + "\",\"station\":\"" + LW_WS + "/" + RG_RIG + "\"}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  rg_must(h.unseal_held.length() == 1, "being asked")
+  core.account_epoch = core.account_epoch + 1L
+  (h.unseal_held[0])()
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 2)).0 == "signed_out" && rg_held(st, "POST /rigs/") == 0, "signed out, nothing sent")
+  // the workspace joined confirmed again while the person is asked
+  let st2 = LwStation::new(rt)
+  let (core2, h2, g2) = rg_join_core(rt, "rg-join-fence-2", lw_seed(213), st2)
+  core2.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    k(Ok(base_codec::json_obj([("token", base_codec::json_str("t"))])))
+  })
+  h2.hold_unseal = true
+  let _ = lw_call(core2, 3, "station.join", "{\"workspace\":\"" + RG_WS2 + "\",\"station\":\"" + LW_WS + "/" + RG_RIG + "\"}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st2, [g2])
+  rg_must(h2.unseal_held.length() == 1, "asked")
+  let gen = core2.auth.workspace_auth_gen(RG_WS2).to_int64()
+  let _ = core2.membership.install_pending_auth_confirm(RG_WS2, gen, 2L)
+  (h2.unseal_held[0])()
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core2, 3)).0 == ClientCore::pending_confirm_err().code && rg_held(st2, "POST /rigs/") == 0, "confirmed again: nothing sent")
+}
+
+test "4H-22a rig.decide: her own lock read as another root than it was asked under: nothing signed" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let pseed = lw_seed(214)
+  let (core, h, g) = rg_core(rt, "rg-root", pseed, st)
+  let _ = lw_call(core, 1, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}")
+  let _ = rt.run_ready()
+  // (a lock of hers begun anew, this device on it too, put in place while the read is on its way)
+  let dev : Array[(String, form::Json)] = [("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac again"))]
+  let g2 = lw_entry(pseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj(dev))]))
+  core.person_lock_entries = [form_to_codec(g2)]
+  rg_must(core.personal_standing() == "member" && personal_root_of([g2]) != personal_root_of([g]), "on another root of hers")
+  let _ = rg_person_reads(st, [g2])
+  rt.advance(20000)
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 1)).0 == "personal_replaced", "replaced: " + rg_s(rg_frame(core, 1)))
+  rg_must(h.asked.length() == 0 && rg_held(st, "POST /rigs/") == 0, "nobody asked, nothing sent")
+}
