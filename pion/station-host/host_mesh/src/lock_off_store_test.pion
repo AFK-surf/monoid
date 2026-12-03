@@ -451,3 +451,50 @@ test "a disk that reads again in the middle of a round never drops a held retry:
   debug_assert(!a.lock_sync.retries.contains(key) && a.lock_sync.level.get(key) is Some(_), "A done with B")
   debug_assert(reopened.chain(ws=None) is None && store_b.chain(ws=None) is None, "both turned off by the same disable")
 }
+
+test "a pinned moved chain whose root's log turned it off still exchanges lock.kept with its roster" {
+  let st_a = lp_pub_hex(lp_seed(320))
+  let st_b = lp_pub_hex(lp_seed(321))
+  let ws = "ws-lo-moved-off"
+  let (fs_a, fs_b) = lo_pair_files(ws, st_a, st_b)
+  let owner = lp_seed(322)
+  let ep = lp_pub_hex(lp_seed(323))
+  let p_gen = lp_person_genesis("alice", owner, "alice-app")
+  let (e_open, b_open) = lp_person_say("alice", owner, p_gen, p_gen, 1L, ws, "open", [
+    ("origins", form::Json::Arr([form::Json::Str("https://still.fail")])), ("rp_id", form::Json::Str("still.fail")),
+    ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])), ("email", form::Json::Str("alice@x")),
+  ], None, "0123456789abcdef0123456789abcdef")
+  let open_h = station_rules_bridge::body_hash(b_open).unwrap_or("")
+  let (e_st, b_st) = lp_person_say("alice", owner, p_gen, e_open, 2L, ws, "station", [("key", form::Json::Str(st_a))], Some(open_h), "fedcba9876543210fedcba9876543210")
+  let st_h = station_rules_bridge::body_hash(b_st).unwrap_or("")
+  let (e_off, b_off) = lp_person_say("alice", owner, p_gen, e_st, 3L, ws, "off", [], Some(st_h), "00112233445566778899aabbccddeeff")
+  let gen_ws = match make_signed_genesis(ws, "alice", "alice@x", [st_a, st_b], owner) { Ok(g) => g; Err(_) => { debug_assert(false, "ws gen"); return } }
+  let moved = match make_signed_moved(ws, 1L, gen_ws.hash, station_cloud::hash_of_entry(p_gen), owner) { Ok(m) => m; Err(_) => { debug_assert(false, "moved"); return } }
+  let entries = [lo_entry(gen_ws.raw_json), lo_entry(moved.raw_json)]
+  let said = form::Json::Obj([
+    ("entries", form::Json::Arr(entries)),
+    ("logs", form::Json::Arr([form::Json::Arr([p_gen, e_open, e_st, e_off])])),
+    ("bodies", form::Json::Arr([b_open, b_st, b_off])),
+  ])
+  let viewer = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
+  let store_a = station_cloud::CloudStore::open("/a", fs_a.as_fs())
+  let store_b = station_cloud::CloudStore::open("/b", fs_b.as_fs())
+  store_a.peers_current = true
+  store_b.peers_current = true
+  for pair in [(store_a, st_a), (store_b, st_b)] {
+    let (st, id) = pair
+    match pin_moved_lock_in_store(st, id, viewer, None, entries, said, 1700001000.0) {
+      Ok(_) => ()
+      Err((_, e)) => { debug_assert(false, "moved pin: " + e); return }
+    }
+  }
+  match store_a.chain(ws=None) { Some(kl) => debug_assert(kl.state is Some(_), "the moved chain is pinned"); None => debug_assert(false, "pinned") }
+  debug_assert(store_a.locked(1700001010.0, ws=None) is None, "its root's log turned it off: no lock in force")
+  let a = lo_plane(store_a, 320, st_a, true)
+  let b = lo_plane(store_b, 321, st_b, true)
+  let key = lock_sync_key(ws, st_b)
+  a.sync_locks_look(1000L, 1700001010L)
+  debug_assert(a.lock_sync.inflight.contains(key) && a.net.active.length() > 0, "lock.kept asked of B, not held")
+  lo_settle(a, b, 1000L, 1700001010L)
+  debug_assert(!a.lock_sync.retries.contains(key) && a.lock_sync.level.get(key) is Some(_), "A done with B")
+}

@@ -64,7 +64,8 @@ void upkeep_search_close(void) {
 // station_cloud's files are read and removed strictly: only a file that is not there is none. Any other failure (no
 // permission, a directory, a path through a file, I/O) is told, never taken for a file that is absent.
 
-#define HOST_READ_MOST (16 * 1024 * 1024)
+// The longest a Pion String (an Int) can hold: whatever write_private_text wrote reads back whole.
+#define HOST_READ_MOST ((size_t)INT32_MAX)
 
 // The whole of a regular file of at most HOST_READ_MOST bytes (malloc'd, its size in *len), or NULL with *len 0 when
 // it is not there and -1 else. O_NONBLOCK keeps a FIFO from holding the open; fstat then refuses it.
@@ -79,16 +80,17 @@ char *host_read_regular(const char *path, int64_t *len) {
     struct stat st;
     size_t cap = 0, n = 0;
     char *buf = NULL;
-    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size <= HOST_READ_MOST) {
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 && (uint64_t)st.st_size <= HOST_READ_MOST) {
         cap = (size_t)st.st_size + 1;
         buf = malloc(cap);
         while (buf) {
             if (n == cap) {
                 if (cap > HOST_READ_MOST) { free(buf); buf = NULL; break; }
-                char *more = realloc(buf, cap * 2);
+                size_t grown = cap > (HOST_READ_MOST + 1) / 2 ? HOST_READ_MOST + 1 : cap * 2;
+                char *more = realloc(buf, grown);
                 if (!more) { free(buf); buf = NULL; break; }
                 buf = more;
-                cap *= 2;
+                cap = grown;
             }
             ssize_t got = read(fd, buf + n, cap - n);
             if (got < 0 && errno == EINTR) continue;

@@ -399,6 +399,8 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
     match kept {
       Some(kl) => {
         let kept_fp = match lock_kept_fingerprint(store, ws_opt) { Some(fp) => fp; None => continue }
+        // A lock in force filters whom to reach by its stations; one read as broken holds; none in force (a moved
+        // chain its root's log turned off) or one disabled leaves the roster as it is.
         let allowed : Option[Map[String, Bool]] = match store.locked(now_d, ws=ws_opt) {
           Some(eff) => match eff.state {
             Some(ls) if !ls.disabled => {
@@ -407,17 +409,16 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
               for sk in ls.stations.keys() { map.set(sk, true) }
               Some(map)
             }
-            _ => None
+            Some(_) => None
+            None => { self.lock_sync_hold(ws, roster, active_keys, now); continue }
           }
           None => None
         }
-        // A lock in force that names no stations here (none to filter by) admits nobody: hold, never dial all.
-        let allowed = match allowed { Some(a) => a; None => { self.lock_sync_hold(ws, roster, active_keys, now); continue } }
         let _ = kl
         for p in roster {
           let pid = station_common::json_str_field(p, "id").unwrap_or("")
           if pid.length() == 0 || pid == self.client.key.id { continue }
-          if !allowed.contains(pid) { continue }
+          match allowed { Some(ap) if !ap.contains(pid) => continue; _ => () }
           let k = lock_sync_key(ws, pid)
           active_keys.set(k, true)
           if self.lock_sync.inflight.length() >= LOCK_SYNC_MAX_INFLIGHT { capped = true; continue }
