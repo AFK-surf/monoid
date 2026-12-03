@@ -150,7 +150,7 @@ export function Disk(props: IconProps) {
 }
 
 export function DownloadRing(props: IconProps) {
-  return <Svg {...props}><path d="M18 14L12 20L6 14" /><path d="M12 19V4" /></Svg>;
+  return <Svg {...props}><path d="M12 8V16" /><path d="M9 13L12 16L15 13" /></Svg>;
 }
 
 export function Download(props: IconProps) {

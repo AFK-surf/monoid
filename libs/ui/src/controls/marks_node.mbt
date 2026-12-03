@@ -207,7 +207,7 @@ pub fn origin_mark_node(parent : @view.View, kind : () -> String, size : Double,
 pub fn updating_mark_node(parent : @view.View, size : Double, color : () -> Int64, loc~ : SourceLoc) -> Unit {
   let pi = 3.141592653589793
   let k = size / 24.0
-  let stroke = 1.75 * k
+  let stroke = icon_stroke * stroke_k(k)
   let mid = size / 2.0
   let window = 13.0 * k
   let wmid = window / 2.0
@@ -224,7 +224,7 @@ pub fn updating_mark_node(parent : @view.View, size : Double, color : () -> Int6
     b
     .width(Is(Some(size)))
     .height(Is(Some(size)))
-    .lines(By(fn() { [@ui.line(@ui.arc(mid, mid, 8.5 * k, from=0.0, sweep=2.0 * pi), width=stroke, color=color())] }))
+    .lines(By(fn() { [@ui.line(@ui.arc(mid, mid, coming_ring / 2.0 * k, from=0.0, sweep=2.0 * pi), width=stroke, color=color())] }))
     |> ignore
     b.box(fn(w) {
       w
