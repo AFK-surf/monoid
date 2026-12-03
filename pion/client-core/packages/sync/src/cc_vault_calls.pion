@@ -1136,7 +1136,48 @@ fn ClientCore::vault_open_k(self : ClientCore, ws : String, item : String, decla
     Some(l) => match vj_field(l, "name") { Some(n) => n; None => vj_text(v, "name") }
     None => vj_text(v, "name")
   }
-  self.vault_key_k(ws, v, device, i18n::tr(self.lang, "core-misc.vault.reason.open", [("name", name)]), cap, fn(r : Result[Bytes, protocol::CoreError]) -> Unit {
+  let reason = i18n::tr(self.lang, "core-misc.vault.reason.open", [("name", name)])
+  if vj_num(i, "epoch") < vj_num(v, "epoch") {
+    // (left under an earlier key, as a rekey whose writes did not all land leaves it: carried on first, then found
+    // again, `open`'s `carryOn`)
+    self.vault_carry_on_k(ws, vid, device, reason, cap, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+      match r {
+        Err(e) => {
+          k(Err(e))
+          return
+        }
+        Ok(_) => ()
+      }
+      if !self.vault_cap_ok(cap, epoch) {
+        k(Err(self.vault_stale()))
+        return
+      }
+      let (lock2, _, _) = match self.vault_ready(ws) {
+        Ok(x) => x
+        Err(e) => {
+          k(Err(e))
+          return
+        }
+      }
+      match self.vault_find(ws, lock2, item, declared) {
+        Ok((v2, i2)) =>
+        if vj_text(v2, "id") != vid {
+          k(Err(self.vault_stale()))
+        } else {
+          self.vault_open_found_k(ws, lock2, v2, i2, device, reason, cap, epoch, k)
+        }
+        Err(e) => k(Err(e))
+      }
+    })
+    return
+  }
+  self.vault_open_found_k(ws, lock, v, i, device, reason, cap, epoch, k)
+}
+
+/// `open` of item `i` of vault `v` once found where it is to be opened: its key, then its plain words.
+fn ClientCore::vault_open_found_k(self : ClientCore, ws : String, lock : vault::LockView, v : base_codec::Json, i : base_codec::Json, device : String, reason : String, cap : VaultCapability, epoch : Int64, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let vid = vj_text(v, "id")
+  self.vault_key_k(ws, v, device, reason, cap, fn(r : Result[Bytes, protocol::CoreError]) -> Unit {
     let key = match r {
       Ok(x) => x
       Err(e) => {

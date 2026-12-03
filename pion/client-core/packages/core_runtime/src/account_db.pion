@@ -167,6 +167,94 @@ fn read_storage_json(sh : shell::Shell, key : String) -> Option[base_codec::Json
   }
 }
 
+/// One key of the device's preferences table (`device/prefs`, the TypeScript core's `Device` table `prefs`) written
+/// with the table's other keys as they are kept, read and written in one step so no other writer's key is lost;
+/// a table that is there and cannot be read, or is not an object, is never written over (what began a vault's sign-in,
+/// `vaultOauth`, among what it keeps).
+fn merge_device_prefs(sh : shell::Shell, key : String, value : base_codec::Json) -> Result[Unit, String] {
+  let table : Array[(String, base_codec::Json)] = match read_storage_json_state(sh, "device/prefs") {
+    StorageRead::Absent => []
+    StorageRead::Found(base_codec::Json::Obj(fs)) => fs.copy()
+    StorageRead::Found(_) => return Err("device/prefs is not an object: not written over")
+    StorageRead::ReadError(e) => return Err("device/prefs could not be read: " + e)
+  }
+  base_codec::json_obj_set(table, key, value)
+  write_storage_json(sh, "device/prefs", base_codec::json_obj(table))
+}
+
+/// What keeps the device's preferences table (`device/prefs`) whole between its two writers: `prefs.set`'s own key
+/// (`device`, written at once, its last kept here) and the others' keys (a vault's sign-in's `vaultOauth`), each of
+/// those read, changed and written one at a time, the `device` written meanwhile put back over what they read.
+struct DevicePrefsKeep {
+  mut busy : Bool
+  queue : Array[(String, base_codec::Json, (Result[Unit, String]) -> Unit)]
+  mut device : Option[base_codec::Json]
+}
+
+fn DevicePrefsKeep::new() -> DevicePrefsKeep {
+  DevicePrefsKeep::{ busy: false, queue: [], device: None }
+}
+
+/// The device's `prefs.set` written into `device/prefs` at once, the table's other keys as they are kept (a table that
+/// is there and cannot be read, or is not an object, never written over); what it wrote kept for the other writers.
+fn merge_device_prefs_now(sh : shell::Shell, keep : DevicePrefsKeep, value : base_codec::Json) -> Result[Unit, String] {
+  match merge_device_prefs(sh, "device", value) {
+    Ok(_) => {
+      keep.device = Some(value)
+      Ok(())
+    }
+    Err(e) => Err(e)
+  }
+}
+
+/// One key of `device/prefs` other than the device's own written, after any before it (`keep`'s turn), never pumping
+/// the shell: read, `key` set, the `device` written meanwhile put back, written whole; refused, nothing written, where
+/// the table is there and cannot be read or is not an object.
+fn merge_device_prefs_k(sh : shell::Shell, keep : DevicePrefsKeep, key : String, value : base_codec::Json, k : (Result[Unit, String]) -> Unit) -> Unit {
+  keep.queue.push((key, value, k))
+  if !keep.busy {
+    device_prefs_next(sh, keep)
+  }
+}
+
+fn device_prefs_next(sh : shell::Shell, keep : DevicePrefsKeep) -> Unit {
+  if keep.queue.length() == 0 {
+    keep.busy = false
+    return
+  }
+  keep.busy = true
+  let (key, value, k) = keep.queue[0]
+  let rest = keep.queue.copy()
+  keep.queue.clear()
+  for i in 1..<rest.length() {
+    keep.queue.push(rest[i])
+  }
+  let done = fn(r : Result[Unit, String]) -> Unit {
+    k(r)
+    device_prefs_next(sh, keep)
+  }
+  read_storage_json_state_k(sh, "device/prefs", fn(r : sync::HostStorageRead) -> Unit {
+    let table : Array[(String, base_codec::Json)] = match r {
+      sync::HostStorageRead::Absent => []
+      sync::HostStorageRead::Found(base_codec::Json::Obj(fs)) => fs.copy()
+      sync::HostStorageRead::Found(_) => {
+        done(Err("device/prefs is not an object: not written over"))
+        return
+      }
+      sync::HostStorageRead::ReadError(e) => {
+        done(Err("device/prefs could not be read: " + e))
+        return
+      }
+    }
+    base_codec::json_obj_set(table, key, value)
+    match keep.device {
+      Some(d) => base_codec::json_obj_set(table, "device", d)
+      None => ()
+    }
+    write_storage_json_k(sh, "device/prefs", base_codec::json_obj(table), done)
+  })
+}
+
 /// Write one JSON document to host storage (`storage.set`) synchronously, propagating errors.
 fn write_storage_json(sh : shell::Shell, key : String, doc : base_codec::Json) -> Result[Unit, String] {
   let done_flag : Array[Bool] = [false]

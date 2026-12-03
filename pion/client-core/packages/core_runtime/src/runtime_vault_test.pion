@@ -211,3 +211,42 @@ test "runtime vault: approve, deny and a service's sign-in answered through the 
   call(65, "vault.withdraw", ",\"request\":\"r2\"", gen)
   rv_must(emitted("\"id\":65,\"error\":{\"code\":\"unknown_call\"") == 1, "no withdraw: " + emitted_text())
 }
+
+test "runtime vault: a sign-in begun keeps what began beside the device's preferences as they are kept, and never writes over a table that cannot be read" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  sess.core.set_vault_host(runtime_vault_host(sess))
+  let _ = drain_and_emit(sess)
+  reply_storage(h, "vault-box-pub", None)
+  let begin = fn(id : Int) -> Unit {
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"vault.oauthBegin\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"vault\":\"v_1\",\"provider\":\"slack\",\"back\":\"web\"}}")
+    let _ = drain_and_emit(sess)
+  }
+  // (a table there that is no object: refused, nothing written)
+  let answer = fn(b : Bytes) -> Int {
+    let mut n = 0
+    while true {
+      match h.take_storage_get("device/prefs") {
+        Some(c) => {
+          n += 1
+          h.sh.answer(c.id, base_codec::json_obj([]), bytes=Some(b))
+          let _ = h.rt.run_ready()
+          let _ = drain_and_emit(sess)
+        }
+        None => break
+      }
+    }
+    n
+  }
+  begin(70)
+  rv_must(answer("[1]".to_bytes()) >= 1, "read")
+  rv_must(emitted("\"id\":70,\"error\"") == 1, "refused: " + emitted_text())
+  rv_must(h.storage_set_text("device/prefs").is_none(), "never written over")
+  // (a table kept: its other keys and the device's own kept as they are, what began put beside them)
+  begin(71)
+  let kept = "{\"device\":{\"lang\":\"zh\"},\"other\":2}".to_bytes()
+  rv_must(answer(kept) == 2, "read for what began, then again as it is written")
+  let written = h.storage_set_text("device/prefs").unwrap_or("")
+  rv_must(written.contains("\"device\":{\"lang\":\"zh\"}") && written.contains("\"other\":2") && written.contains("\"vaultOauth\":{"), "merged: " + written)
+}

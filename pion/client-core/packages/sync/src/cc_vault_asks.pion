@@ -114,7 +114,8 @@ fn ClientCore::vault_browse_of(self : ClientCore, ws : String, strict : Bool) ->
           Some(l) => l
           None => continue
         }
-        if vj_true(i, "deleted") || vj_num(i, "epoch") != vj_num(v, "epoch") {
+        // (under the vault's key, or an earlier key's last version this device may read: `crossItemReadable`)
+        if vault_cross_readable(lock, h, v, device, Some(box_key), i).is_none() {
           continue
         }
         let hows : Array[String] = []

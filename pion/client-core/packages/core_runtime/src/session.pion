@@ -34,6 +34,8 @@ struct RuntimeSession {
   refresh_coord : sync::AccountRefreshCoordinator
   accounts : Array[AccountInfo]
   prefs : Map[String, base_codec::Json]
+  /// `device/prefs` kept whole between `prefs.set` and the other keys written into it (`account_db.pion`)
+  mut prefs_keep : DevicePrefsKeep
   station_online : Map[String, Bool]
   runtime_subs : Array[RuntimeSub]
   kept_vals : Map[String, base_codec::Json]
@@ -298,6 +300,7 @@ fn new_runtime_session(
     refresh_coord: refresh_coord,
     accounts: accounts,
     prefs: prefs_map,
+    prefs_keep: DevicePrefsKeep::new(),
     station_online: Map::new(),
     runtime_subs: [],
     kept_vals: Map::new(),

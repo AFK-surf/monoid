@@ -838,16 +838,17 @@ fn vault_verified_ask_at(lock : vault::LockView, h : VaultHeldEdit, vid : String
 // ── the calls ──
 
 /// One certifying at a time a workspace (`#certifying`): `run` given its end.
-fn ClientCore::vault_certifying_k(self : ClientCore, ws : String, run : (() -> Unit) -> Unit) -> Unit {
-  self.vault_turn_k("cert\n" + ws, run)
+fn ClientCore::vault_certifying_k(self : ClientCore, ws : String, run : (() -> Unit) -> Unit, stale : () -> Unit) -> Unit {
+  self.vault_turn_k("cert\n" + ws, run, stale)
 }
 
 /// What is to run one at a time under `slot` (`Semaphore.withPermits(1)`): `run` now where none is under way, else
 /// after those before it, each given its end.
-fn ClientCore::vault_turn_k(self : ClientCore, slot : String, run : (() -> Unit) -> Unit) -> Unit {
+fn ClientCore::vault_turn_k(self : ClientCore, slot : String, run : (() -> Unit) -> Unit, stale : () -> Unit) -> Unit {
+  let slot = self.account_epoch.to_string() + "\n" + slot
   match self.vault.turns.get(slot) {
     Some(q) => {
-      q.push(run)
+      q.push((run, stale))
       return
     }
     None => ()
@@ -868,8 +869,8 @@ fn ClientCore::vault_turn_run(self : ClientCore, slot : String, run : (() -> Uni
       if q.length() == 0 {
         self.vault.turns.remove(slot)
       } else {
-        let next = q[0]
-        let rest : Array[(() -> Unit) -> Unit] = []
+        let next = q[0].0
+        let rest : Array[((() -> Unit) -> Unit, () -> Unit)] = []
         for i in 1..<q.length() {
           rest.push(q[i])
         }
@@ -882,6 +883,26 @@ fn ClientCore::vault_turn_run(self : ClientCore, slot : String, run : (() -> Uni
       None => ()
     }
   })
+}
+
+/// The account's turns let go of as it goes (its runs on going end on nothing): what waited in them told it is
+/// stale, never run under the next account.
+fn ClientCore::vault_turns_let_go(self : ClientCore) -> Unit {
+  let waiting : Array[() -> Unit] = []
+  for slot in self.vault.turns.keys() {
+    match self.vault.turns.get(slot) {
+      Some(q) => {
+        for w in q {
+          waiting.push(w.1)
+        }
+      }
+      None => ()
+    }
+  }
+  self.vault.turns.clear()
+  for w in waiting {
+    w()
+  }
 }
 
 /// What `#publishJoin` says of the stations that took an ask to join.
@@ -1097,7 +1118,7 @@ fn ClientCore::vault_request_join_k(self : ClientCore, ws : String, vid : String
     } else {
       go()
     }
-  })
+  }, fn() -> Unit { k(Err(self.vault_stale())) })
 }
 
 fn ClientCore::vault_request_join_ready(self : ClientCore, ws : String, vid : String, cap : WorkspaceCapability, epoch : Int64, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
@@ -1296,7 +1317,7 @@ fn ClientCore::vault_cancel_join_k(self : ClientCore, ws : String, vid : String,
         })
       }
     })
-  })
+  }, fn() -> Unit { k(Err(self.vault_stale())) })
 }
 
 /// `vault.dismissJoin`: a managing admin putting away `sub`'s asks to join up to `up_to` (else their latest held).

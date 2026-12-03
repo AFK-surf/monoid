@@ -14,7 +14,7 @@ import "views"
 /// it to the person's set-up devices) or what they typed, written under the request's item id into a vault of theirs
 /// this device holds a key to (the one asked for, else their own personal one, a new one only where they have none),
 /// its copy brought to the station that asked, then told, with a grant to the asking chat.
-fn ClientCore::vault_keep_saved_k(self : ClientCore, ws : String, r : base_codec::Json, station : String, typed : Option[base_codec::Json], target : Option[String], ws_cap : WorkspaceCapability, epoch : Int64, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::vault_keep_saved_k(self : ClientCore, ws : String, r : base_codec::Json, station : String, typed : Option[base_codec::Json], target : Option[String], start : AuthCapability, ws_cap : WorkspaceCapability, epoch : Int64, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let s = vj_or_null(base_codec::json_get(r, "save"))
   let given = if vj_true(s, "typed") {
     match vault_core::typed_fields(self.lang, s, typed) {
@@ -43,7 +43,7 @@ fn ClientCore::vault_keep_saved_k(self : ClientCore, ws : String, r : base_codec
     }
   }
   let rv = vj_text(r, "vault")
-  let after_read = fn() -> Unit { self.vault_keep_saved_chosen(ws, r, station, given, target, device, sub, lock0, ws_cap, epoch, k) }
+  let after_read = fn() -> Unit { self.vault_keep_saved_chosen(ws, r, station, given, target, device, sub, lock0, start, ws_cap, epoch, k) }
   let no_target = match target { Some(t) => t.length() == 0; None => true }
   if no_target && station.length() > 0 {
     let (has_req, has_own) = match self.vault_held(ws) {
@@ -77,6 +77,7 @@ fn ClientCore::vault_keep_saved_chosen(
   device : String,
   sub : String,
   lock0 : vault::LockView,
+  start : AuthCapability,
   ws_cap : WorkspaceCapability,
   epoch : Int64,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
@@ -166,7 +167,7 @@ fn ClientCore::vault_keep_saved_chosen(
       return
     }
   }
-  let chosen_cap = match chosen { Some(v) => Some(self.vault_cap(ws, vj_text(v, "id"))); None => None }
+  let chosen_cap = match chosen { Some(v) => Some(self.vault_start_cap(start, ws, vj_text(v, "id"))); None => None }
   let pre_ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) && (match chosen_cap { Some(c) => self.vault_cap_ok(c, epoch); None => true }) }
   if !pre_ok() {
     k(Err(self.vault_stale()))
@@ -233,7 +234,7 @@ fn ClientCore::vault_keep_saved_chosen(
         return
       }
     }
-    let with_vault = fn(v : base_codec::Json) -> Unit { self.vault_keep_saved_in(ws, r, station, v, body.0, body.1, priv_key, device, epoch, k) }
+    let with_vault = fn(v : base_codec::Json) -> Unit { self.vault_keep_saved_in(ws, r, station, v, body.0, body.1, priv_key, device, start, epoch, k) }
     match chosen {
       Some(v) => with_vault(v)
       None =>
@@ -275,12 +276,13 @@ fn ClientCore::vault_keep_saved_in(
   listing : Option[base_codec::Json],
   priv_key : Bytes,
   device : String,
+  start : AuthCapability,
   epoch : Int64,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
 ) -> Unit {
   let vid = vj_text(v, "id")
   let iid = vj_text(r, "item")
-  let cap = self.vault_cap(ws, vid)
+  let cap = self.vault_start_cap(start, ws, vid)
   let key = match self.vault_kept_key(ws, v) {
     Some(x) => Some(x)
     None =>
@@ -310,6 +312,11 @@ fn ClientCore::vault_keep_saved_in(
   }
   let ok = fn() -> Bool { self.vault_cap_ok(cap, epoch) }
   let text = base_codec::json_stringify(plain).to_bytes()
+  // (the words in hand wiped however it ends)
+  let k = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    vault_core::zero_bytes(text)
+    k(r)
+  }
   let told = fn() -> Unit {
     if !ok() {
       k(Err(self.vault_stale()))
@@ -376,7 +383,7 @@ fn ClientCore::vault_keep_saved_in(
 
 /// `approve` of a request to rename an item or change its about (`#describe`): written as its next version saying so,
 /// its copy brought to the station that asked, then told; grants nothing.
-fn ClientCore::vault_describe_k(self : ClientCore, ws : String, r : base_codec::Json, station : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::vault_describe_k(self : ClientCore, ws : String, r : base_codec::Json, station : String, start : AuthCapability, epoch : Int64, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let d = vj_or_null(base_codec::json_get(r, "describe"))
   let name = match vj_field(d, "name") { Some(n) => n; None => "" }
   let about = match vj_field(d, "about") {
@@ -396,9 +403,12 @@ fn ClientCore::vault_describe_k(self : ClientCore, ws : String, r : base_codec::
   }
   let vid = vj_text(r, "vault")
   let iid = vj_text(r, "item")
-  let cap = self.vault_cap(ws, vid)
-  let epoch = self.account_epoch
+  let cap = self.vault_start_cap(start, ws, vid)
   let ok = fn() -> Bool { self.vault_cap_ok(cap, epoch) }
+  if !ok() {
+    k(Err(self.vault_stale()))
+    return
+  }
   self.vault_open_k(ws, iid, Some(vid), fn(o : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     let opened = match o {
       Ok(x) => x
@@ -487,14 +497,17 @@ fn ClientCore::vault_told_k(self : ClientCore, ws : String, r : base_codec::Json
 
 /// `approve` of a request to delete an item (`#remove`): deleted here unless gone already, its copy brought to the
 /// station that asked, then told; grants nothing.
-fn ClientCore::vault_remove_asked_k(self : ClientCore, ws : String, r : base_codec::Json, station : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::vault_remove_asked_k(self : ClientCore, ws : String, r : base_codec::Json, station : String, start : AuthCapability, epoch : Int64, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let vid = vj_text(r, "vault")
   if vid == VAULT_PLAIN {
     k(Err(vault_err("vault_locked", i18n::tr(self.lang, "core-misc.vault.plainLocked", []))))
     return
   }
-  let cap = self.vault_cap(ws, vid)
-  let epoch = self.account_epoch
+  let cap = self.vault_start_cap(start, ws, vid)
+  if !self.vault_cap_ok(cap, epoch) {
+    k(Err(self.vault_stale()))
+    return
+  }
   let iid = vj_text(r, "item")
   let alive = match self.vault_items(ws, vid) {
     Ok(all) => match base_codec::json_obj_get(all, iid) { Some(i) => !vj_true(i, "deleted"); None => false }

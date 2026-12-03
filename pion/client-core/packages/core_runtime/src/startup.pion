@@ -120,7 +120,8 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   seed_core_prefs(db, prefs_map, core)
   // (the brand as the device last said what app it is, till it says so again: `prefs.followApp`)
   core.asks_follow_app(startup_own_app(prefs_map, db))
-  wire_core_storage(core, sh, prefs_map)
+  let prefs_keep = DevicePrefsKeep::new()
+  wire_core_storage(core, sh, prefs_map, prefs_keep)
   wire_drive_kept(core, sh)
   wire_adb_kept(core, sh)
   wire_cap_revs(core, sh)
@@ -148,6 +149,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
     device_conn_seq,
     !startup_dir_sync_ok,
   )
+  sess.prefs_keep = prefs_keep
   wire_core_session_hooks(sess)
   // Wire production CloudSync commit hooks, monotonic seq provider, cred_epoch guard, and
   // dynamic-token `/v1/events` WebSocket consumption when signed in with an access token.
@@ -374,7 +376,7 @@ fn seed_core_prefs(db : sql::Sql, prefs_map : Map[String, base_codec::Json], cor
 }
 
 /// Keep device prefs and the host purge mirror in host storage.
-fn wire_core_storage(core : sync::ClientCore, sh : shell::Shell, prefs_map : Map[String, base_codec::Json]) -> Unit {
+fn wire_core_storage(core : sync::ClientCore, sh : shell::Shell, prefs_map : Map[String, base_codec::Json], prefs_keep : DevicePrefsKeep) -> Unit {
   // The device's `choice` record (`device/choice`, whole, as the TypeScript core keeps it): read once, written as a
   // model's choice changes it.
   match read_storage_json(sh, "device/choice") {
@@ -395,13 +397,7 @@ fn wire_core_storage(core : sync::ClientCore, sh : shell::Shell, prefs_map : Map
       }
       _ => ()
     }
-    // (the table's other keys, what began a vault's sign-in among them (`vaultOauth`), written back as they are kept)
-    let table : Array[(String, base_codec::Json)] = match read_storage_json(sh, "device/prefs") {
-      Some(base_codec::Json::Obj(fs)) => fs.copy()
-      _ => []
-    }
-    base_codec::json_obj_set(table, "device", next_prefs)
-    write_storage_json(sh, "device/prefs", base_codec::json_obj(table))
+    merge_device_prefs_now(sh, prefs_keep, next_prefs)
   })
   // Non-blocking single-in-flight async host purge mirror (Invariant 2: ZERO sync host reader or `drain_until` in commits!).
   core.membership.set_host_pending_purges_async_writer(fn(

@@ -46,6 +46,10 @@ struct VtStation {
   dismisses : Array[base_codec::Json]
   asks : Array[base_codec::Json]
   mut gone : Bool
+  // (an item's write refused as a station failing would)
+  mut refuse_items : Bool
+  // (a certificate's and a key ask's receipt given back with its fields in another order)
+  mut reorder : Bool
 }
 
 fn VtStation::new() -> VtStation {
@@ -70,6 +74,8 @@ fn VtStation::new() -> VtStation {
     dismisses: [],
     asks: [],
     gone: false,
+    refuse_items: false,
+    reorder: false,
   }
 }
 
@@ -89,6 +95,18 @@ fn vt_query(p : String, k : String) -> Option[String] {
     }
     _ => None
   }
+}
+
+/// `j`'s fields in the reverse order (the same record, written otherwise).
+fn vt_reordered(j : base_codec::Json) -> base_codec::Json {
+  let fs = vj_fields(Some(j))
+  let out : Array[(String, base_codec::Json)] = []
+  let mut i = fs.length() - 1
+  while i >= 0 {
+    out.push(fs[i])
+    i -= 1
+  }
+  base_codec::json_obj(out)
 }
 
 fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec::Json) -> effect::Exit[HttpReply] {
@@ -159,12 +177,12 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
     ("GET", "/vault/boxes") => vt_reply(200, base_codec::json_obj([("boxes", base_codec::json_arr(self.boxes))]))
     ("PUT", "/vault/boxes") => {
       self.boxes.push(body)
-      vt_reply(200, base_codec::json_obj([("box", body)]))
+      vt_reply(200, base_codec::json_obj([("box", if self.reorder { vt_reordered(body) } else { body })]))
     }
     ("GET", "/vault/asks") => vt_reply(200, base_codec::json_obj([("asks", base_codec::json_arr(self.asks))]))
     ("PUT", "/vault/asks") => {
       self.asks.push(body)
-      vt_reply(200, base_codec::json_obj([("ask", body)]))
+      vt_reply(200, base_codec::json_obj([("ask", if self.reorder { vt_reordered(body) } else { body })]))
     }
     ("GET", "/vault/joins") => vt_reply(200, base_codec::json_obj([("joins", base_codec::json_arr(self.joins)), ("dismisses", base_codec::json_arr(self.dismisses))]))
     ("PUT", "/vault/joins") => {
@@ -198,6 +216,9 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
       vt_reply(200, base_codec::json_obj([("vault", body)]))
     }
     ("PUT", "/vault/items") => {
+      if self.refuse_items {
+        return vt_reply(500, base_codec::json_obj([("error", base_codec::json_str("disk full"))]))
+      }
       let key = vj_text(body, "vault") + "/" + vj_text(body, "id")
       let next_ok = match self.items.get(key) {
         None => copy || vj_num(body, "version") == 0L
@@ -285,15 +306,26 @@ struct VtHost {
   // (what went out on the net, and what each URL answers)
   fetched : Array[(String, String)]
   answers : Map[String, String]
+  // (the storage's reads and the net's answers held in `held` while set)
+  mut hold_get : Bool
+  mut hold_fetch : Bool
 }
 
 fn VtHost::new() -> VtHost {
-  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None, fetched: [], answers: Map::new() }
+  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None, fetched: [], answers: Map::new(), hold_get: false, hold_fetch: false }
 }
 
 fn VtHost::host(self : VtHost) -> VaultHost {
   VaultHost::{
-    storage_get: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { k(Ok(self.storage.get(key))) },
+    storage_get: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit {
+      if self.hold_get {
+        // (what is kept as it was asked: a write after it is not seen by it)
+        let then = self.storage.get(key)
+        self.held.push(fn() -> Unit { k(Ok(then)) })
+      } else {
+        k(Ok(self.storage.get(key)))
+      }
+    },
     storage_set: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
       match self.fail_set {
         Some(w) => {
@@ -350,11 +382,34 @@ fn VtHost::host(self : VtHost) -> VaultHost {
       }
       b
     },
+    prefs_merge: fn(key : String, value : base_codec::Json, k : (Result[Unit, String]) -> Unit) -> Unit {
+      let fs : Array[(String, base_codec::Json)] = match self.storage.get("device/prefs") {
+        None => []
+        Some(b) =>
+        match base_codec::json_parse(bytes_to_str(b)) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Obj(xs)) => xs.copy()
+          _ => {
+            k(Err("device/prefs could not be read"))
+            return
+          }
+        }
+      }
+      base_codec::json_obj_set(fs, key, value)
+      self.storage.set("device/prefs", base_codec::json_stringify(base_codec::json_obj(fs)).to_bytes())
+      k(Ok(()))
+    },
     fetch: fn(_m : String, url : String, _h : Array[(String, String)], body : Bytes, k : (Result[(Int, Bytes), String]) -> Unit) -> Unit {
       self.fetched.push((url, bytes_to_str(body)))
-      match self.answers.get(url) {
-        Some(a) => k(Ok((200, a.to_bytes())))
-        None => k(Err("offline"))
+      let answer = fn() -> Unit {
+        match self.answers.get(url) {
+          Some(a) => k(Ok((200, a.to_bytes())))
+          None => k(Err("offline"))
+        }
+      }
+      if self.hold_fetch {
+        self.held.push(answer)
+      } else {
+        answer()
       }
     },
   }

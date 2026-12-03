@@ -13,8 +13,8 @@ import "vault"
 import "vault_core"
 
 /// One giving of vault `id` at a time (`#giving`): a giving, a keying anew, its items carried on.
-fn ClientCore::vault_giving_k(self : ClientCore, ws : String, id : String, run : (() -> Unit) -> Unit) -> Unit {
-  self.vault_turn_k("give\n" + ws + "/" + id, run)
+fn ClientCore::vault_giving_k(self : ClientCore, ws : String, id : String, run : (() -> Unit) -> Unit, stale : () -> Unit) -> Unit {
+  self.vault_turn_k("give\n" + ws + "/" + id, run, stale)
 }
 
 /// The members' set-up devices `v` has no key for (`#missing`), or `device` alone, narrowed to `sub` / `box_key`: a
@@ -243,7 +243,7 @@ fn ClientCore::vault_give_k(
         }
       })
     }
-  })
+  }, fn() -> Unit { k(Err(self.vault_stale())) })
 }
 
 /// `vault.addDevice`: the vault's key sealed for the members' devices set up since (or `device` alone, narrowed to
@@ -386,7 +386,7 @@ fn ClientCore::vault_add_member_k(self : ClientCore, a : VaultMemberAsk, k : (Re
       end()
       k(r)
     })
-  })
+  }, fn() -> Unit { k(Err(self.vault_stale())) })
 }
 
 /// The ask to join held that is the one said (`resolveExactAsk`): its device, box and signature taken where not said.
@@ -664,7 +664,7 @@ fn ClientCore::vault_remove_member_k(self : ClientCore, ws : String, vid : Strin
       end()
       k(r)
     })
-  })
+  }, fn() -> Unit { k(Err(self.vault_stale())) })
 }
 
 fn ClientCore::vault_remove_member_try(self : ClientCore, ws : String, vid : String, sub : String, cap : VaultCapability, epoch : Int64, attempt : Int, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
@@ -798,8 +798,12 @@ fn ClientCore::vault_rekey_members_k(self : ClientCore, ws : String, v : base_co
         Ok(nv) => {
           // (the key before kept a while too: an item not written again yet is carried on with it, nobody asked)
           let _ = self.vault_keep_key(ws, v, old, cap)
-          if !self.vault_keep_key(ws, nv, key, cap) {
+          // (kept only as the key of the very epoch it was made for: a version of another the station holds is not
+          // this key's, and nothing is carried with a key not kept)
+          if vj_num(nv, "epoch") != next_epoch || !self.vault_keep_key(ws, nv, key, cap) {
             vault_core::zero_bytes(key)
+            k(Ok(nv))
+            return
           }
           self.vault_carry_now_k(ws, vid, [(vj_num(v, "epoch"), old), (next_epoch, key)], cap, epoch, fn(_n : Int) -> Unit { k(Ok(nv)) })
         }
@@ -935,7 +939,7 @@ fn ClientCore::vault_set_members_k(self : ClientCore, ws : String, vid : String,
         })
       }
     })
-  })
+  }, fn() -> Unit { k(Err(self.vault_stale())) })
 }
 
 // ── items carried on to the vault's key ──
@@ -1075,4 +1079,111 @@ fn ClientCore::vault_carry_step(self : ClientCore, c : VaultCarry, n : Int, k : 
       self.vault_carry_step(c, n + 1, k)
     })
   }
+}
+
+/// Vault `vid`'s items left under an earlier key carried on to its key, in its giving's turn (`carryOn`): the keys
+/// kept unsealed here, else opened with this device's box key read once, the person asked saying `reason` (as opening
+/// the item would); each key opened kept a while as `#key` keeps it. `k` once it is done, whatever it wrote.
+fn ClientCore::vault_carry_on_k(self : ClientCore, ws : String, vid : String, device : String, reason : String, cap : VaultCapability, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  let epoch = self.account_epoch
+  let h = match self.vault_held(ws) {
+    Ok(x) => VaultHeldEdit::of(x)
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let v = match h.get_in("vaults", vid) {
+    Some(x) => x
+    None => {
+      k(Ok(()))
+      return
+    }
+  }
+  // (the versions whose keys it needs: the vault's, and the last kept of each earlier key an item sits under)
+  let needs : Array[base_codec::Json] = [v]
+  for it in self.vault_items_or_none(ws, vid) {
+    let e = vj_num(it.1, "epoch")
+    if vj_true(it.1, "deleted") || e >= vj_num(v, "epoch") {
+      continue
+    }
+    match h.get_in("before", vid) {
+      Some(m) =>
+      match base_codec::json_get(m, e.to_string()) {
+        Some(b) => {
+          let mut had = false
+          for x in needs {
+            if vj_num(x, "epoch") == e {
+              had = true
+            }
+          }
+          if !had {
+            needs.push(b)
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  if needs.length() < 2 {
+    k(Ok(()))
+    return
+  }
+  let carry = fn(known : Array[(Int64, Bytes)]) -> Unit {
+    if !self.vault_cap_ok(cap, epoch) {
+      k(Err(self.vault_stale()))
+      return
+    }
+    self.vault_giving_k(ws, vid, fn(end : () -> Unit) -> Unit {
+      self.vault_carry_now_k(ws, vid, known, cap, epoch, fn(_n : Int) -> Unit {
+        end()
+        k(Ok(()))
+      })
+    }, fn() -> Unit { k(Err(self.vault_stale())) })
+  }
+  let known : Array[(Int64, Bytes)] = []
+  let mut lacking = false
+  for x in needs {
+    match self.vault_kept_key(ws, x) {
+      Some(key) => known.push((vj_num(x, "epoch"), key))
+      None => lacking = true
+    }
+  }
+  if !lacking {
+    carry(known)
+    return
+  }
+  self.vault_box_key_k(reason, fn(b : Result[Bytes, protocol::CoreError]) -> Unit {
+    let priv_key = match b {
+      Ok(p) => p
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+    }
+    let pub_key = match vault_core::box_public(priv_key) { Ok(p) => p; Err(_) => "" }
+    for x in needs {
+      if self.vault_kept_key(ws, x).is_some() {
+        continue
+      }
+      match vault_key_of_device(x, device) {
+        Some(mine) =>
+        if match base_codec::json_get(mine, "cert") { Some(c) => vj_text(c, "box") == pub_key; None => false } {
+          match vault_core::open_seal(priv_key, vj_text(mine, "wrapped"), vault_core::key_context(ws, vid, vj_num(x, "epoch"))) {
+            Ok(key) =>
+            if self.vault_keep_key(ws, x, key, cap) {
+              known.push((vj_num(x, "epoch"), key))
+            } else {
+              vault_core::zero_bytes(key)
+            }
+            Err(_) => ()
+          }
+        }
+        None => ()
+      }
+    }
+    vault_core::zero_bytes(priv_key)
+    carry(known)
+  })
 }

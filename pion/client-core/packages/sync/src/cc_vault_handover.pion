@@ -228,16 +228,27 @@ fn ClientCore::vault_preview_handover(self : ClientCore, device : String, subs :
   out
 }
 
-/// What a handover runs on: the places, the box key read for it (none: kept keys alone), what was handed.
+/// What a handover runs on: the places, the box key read for it (none: kept keys alone), what was handed, and what
+/// it was asked under (the account, the pairing still going, the key the new device said in its hello).
 struct VaultHandover {
   places : Array[(String, vault::LockView, (String, String), base_codec::Json)]
-  priv_key : Option[Bytes]
+  mut priv_key : Option[Bytes]
   handed : Array[base_codec::Json]
+  epoch : Int64
+  alive : () -> Bool
+  key : String
+}
+
+/// Whether a handover still stands: the account it was asked under mounted, the pairing still going.
+fn ClientCore::vault_handover_stands(self : ClientCore, h : VaultHandover) -> Bool {
+  self.account_epoch == h.epoch && (h.alive)()
 }
 
 /// After `device` was approved (`handoverForApproved`): each vault this device manages sealed to its certificate (its
 /// signer the device's key said in its hello), held here and handed; the box key read once for those not unsealed
-/// here (`read_box`, said by the caller as `needsBoxForHandover` says), wiped as it is done. `k` with what was handed.
+/// here (`read_box`, said by the caller as `needsBoxForHandover` says), wiped as it is done, on every way out. After
+/// the person is asked and before each vault, the account, the pairing (`alive`) and the lock as it is now are looked
+/// at again: who manages each vault, and whose the certificate is, of the live lock alone.
 fn ClientCore::vault_handover_for_approved_k(
   self : ClientCore,
   device : String,
@@ -246,6 +257,7 @@ fn ClientCore::vault_handover_for_approved_k(
   workspaces : Array[String],
   certs : Option[base_codec::Json],
   read_box : Option[String],
+  alive : () -> Bool,
   k : (Array[base_codec::Json]) -> Unit,
 ) -> Unit {
   let key = match sign_key {
@@ -255,10 +267,11 @@ fn ClientCore::vault_handover_for_approved_k(
       return
     }
   }
+  let epoch = self.account_epoch
   let places : Array[(String, vault::LockView, (String, String), base_codec::Json)] = []
   for p in self.vault_handover_places(device, subs, workspaces, certs) {
-    // (a certificate of the device's own key, of a person this device is: none another put in its name)
     let (_, lock, who, cert) = p
+    // (a certificate of the device's own key, of a person this device is: none another put in its name)
     if vj_sig_key(cert) == key && vault_cert_owners(lock, cert, false).contains(who.1) {
       places.push(p)
     }
@@ -268,14 +281,12 @@ fn ClientCore::vault_handover_for_approved_k(
     return
   }
   let go = fn(priv_key : Option[Bytes]) -> Unit {
-    let h = VaultHandover::{ places, priv_key, handed: [] }
-    self.vault_handover_place(h, 0, fn() -> Unit {
-      match h.priv_key {
-        Some(p) => vault_core::zero_bytes(p)
-        None => ()
-      }
-      k(h.handed)
-    })
+    let h = VaultHandover::{ places, priv_key, handed: [], epoch, alive, key }
+    if !self.vault_handover_stands(h) {
+      self.vault_handover_end(h, k)
+      return
+    }
+    self.vault_handover_place(h, 0, fn() -> Unit { self.vault_handover_end(h, k) })
   }
   match read_box {
     Some(reason) =>
@@ -289,12 +300,49 @@ fn ClientCore::vault_handover_for_approved_k(
   }
 }
 
+/// A handover ended, however: the box key read for it wiped, what was handed told only while it still stands.
+fn ClientCore::vault_handover_end(self : ClientCore, h : VaultHandover, k : (Array[base_codec::Json]) -> Unit) -> Unit {
+  match h.priv_key {
+    Some(p) => vault_core::zero_bytes(p)
+    None => ()
+  }
+  h.priv_key = None
+  k(if self.vault_handover_stands(h) { h.handed } else { [] })
+}
+
+/// The place's lock as it is now and this device on it as its person (`ready` again after the person was asked):
+/// none where it is no longer, or the certificate is no longer of that person's device by the device's own key.
+fn ClientCore::vault_handover_live(self : ClientCore, h : VaultHandover, ws : String, who : (String, String), cert : base_codec::Json) -> Option[vault::LockView] {
+  if !self.vault_handover_stands(h) {
+    return None
+  }
+  let lock = match self.vault_lock_of(ws) {
+    Ok(l) => l
+    Err(_) => return None
+  }
+  match self.vault_me(ws, lock) {
+    Some(now) => if now != who { return None }
+    None => return None
+  }
+  if vj_sig_key(cert) != h.key || !vault_cert_owners(lock, cert, false).contains(who.1) {
+    return None
+  }
+  Some(lock)
+}
+
 fn ClientCore::vault_handover_place(self : ClientCore, h : VaultHandover, n : Int, done : () -> Unit) -> Unit {
-  if n >= h.places.length() {
+  if n >= h.places.length() || !self.vault_handover_stands(h) {
     done()
     return
   }
-  let (ws, lock, who, cert) = h.places[n]
+  let (ws, _, who, cert) = h.places[n]
+  let lock = match self.vault_handover_live(h, ws, who, cert) {
+    Some(l) => l
+    None => {
+      self.vault_handover_place(h, n + 1, done)
+      return
+    }
+  }
   let fit = self.vault_fits(ws)
   let _ = self.vault_change(ws, fn(e : VaultHeldEdit) -> Unit { vault_merge_box(e, cert, fit) })
   for s in self.vault_station_ids(ws) {
@@ -305,36 +353,43 @@ fn ClientCore::vault_handover_place(self : ClientCore, h : VaultHandover, n : In
     ids.push(vj_text(v, "id"))
   }
   let before = h.handed.length()
-  self.vault_handover_vault(h, ws, lock, who, cert, ids, 0, fn() -> Unit {
-    if h.handed.length() == before {
+  self.vault_handover_vault(h, ws, who, cert, ids, 0, fn() -> Unit {
+    if h.handed.length() == before && self.vault_handover_stands(h) {
       h.handed.push(base_codec::json_obj([("ws", base_codec::json_str(ws)), ("cert", cert)]))
     }
     self.vault_handover_place(h, n + 1, done)
   })
 }
 
-/// One vault handed over (`Vaults.handover`'s loop), in its giving's turn, read anew in it.
+/// One vault handed over (`Vaults.handover`'s loop), in its giving's turn, read anew in it by the lock as it is then;
+/// handed only where the version sealed to the device is what is held now.
 fn ClientCore::vault_handover_vault(
   self : ClientCore,
   h : VaultHandover,
   ws : String,
-  lock : vault::LockView,
   who : (String, String),
   cert : base_codec::Json,
   ids : Array[String],
   n : Int,
   done : () -> Unit,
 ) -> Unit {
-  if n >= ids.length() {
+  if n >= ids.length() || !self.vault_handover_stands(h) {
     done()
     return
   }
   let id = ids[n]
-  let next_one = fn() -> Unit { self.vault_handover_vault(h, ws, lock, who, cert, ids, n + 1, done) }
+  let next_one = fn() -> Unit { self.vault_handover_vault(h, ws, who, cert, ids, n + 1, done) }
   self.vault_giving_k(ws, id, fn(end : () -> Unit) -> Unit {
     let finish = fn() -> Unit {
       end()
       next_one()
+    }
+    let lock = match self.vault_handover_live(h, ws, who, cert) {
+      Some(l) => l
+      None => {
+        finish()
+        return
+      }
     }
     let v = match self.vault_held(ws) {
       Ok(x) => match VaultHeldEdit::of(x).get_in("vaults", id) { Some(v) => v; None => { finish(); return } }
@@ -404,17 +459,26 @@ fn ClientCore::vault_handover_vault(
       }
     }
     // (checked as the stations check it: one they would refuse is not handed, never diverging from them)
-    if vault::vault_ok(lock, Some(codec_to_form(v)), codec_to_form(next), true, native_vault_crypto()).is_some() {
+    if vault::vault_ok(lock, Some(codec_to_form(v)), codec_to_form(next), true, native_vault_crypto()).is_some() || !self.vault_handover_stands(h) {
       finish()
       return
     }
     let fit = self.vault_fits(ws)
-    if self.vault_change(ws, fn(e : VaultHeldEdit) -> Unit { vault_take(e, next, fit) }) {
-      self.vault_spread_all(ws)
-      h.handed.push(base_codec::json_obj([("ws", base_codec::json_str(ws)), ("vault", next), ("cert", cert)]))
+    let _ = self.vault_change(ws, fn(e : VaultHeldEdit) -> Unit { vault_take(e, next, fit) })
+    // (handed only where what is held now is the very version sealed to it)
+    let now = match self.vault_held(ws) {
+      Ok(x) => VaultHeldEdit::of(x).get_in("vaults", id)
+      Err(_) => None
+    }
+    match now {
+      Some(x) => if vj_sig(x) == vj_sig(next) {
+        self.vault_spread_all(ws)
+        h.handed.push(base_codec::json_obj([("ws", base_codec::json_str(ws)), ("vault", next), ("cert", cert)]))
+      }
+      None => ()
     }
     finish()
-  })
+  }, fn() -> Unit { done() })
 }
 
 /// On the new device (`takeHanded`): the certificates and vaults handed over held as the rules take them, the
