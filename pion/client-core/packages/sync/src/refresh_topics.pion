@@ -32,7 +32,7 @@ fn workspace_view_topics() -> Array[String] {
   [
     "workspace", "stations", "station", "stationPart", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag",
     "workspaceWays", "agentCard", "host", "way", "history", "live", "session", "sessions", "chat", "rigs", "devices",
-    "machineLogins", "machineLogin", "chatFeedback", "screenCard", "terminalCard",
+    "machineLogins", "machineLogin", "chatFeedback", "screenCard", "terminalCard", "preset", "shareIn",
   ]
 }
 
@@ -68,6 +68,9 @@ pub fn topics_for_refresh(cause : RefreshCause) -> Array[String] {
       out.push("jobLog")
       out.push("stationNet")
       out.push("previewLoad")
+      // (the files' tabs are the prefs', kept with the account; a place is kept under its account: `cc_files_place.pion`)
+      out.push("filesTabs")
+      out.push("drivePlace")
       out
     }
     ReleaseOut => ["releases"]
@@ -114,7 +117,7 @@ pub fn topics_for_confirmed_key(key : String) -> Array[String] {
       "chats", "chatRow", "chatPeek", "chat", "chatJobs", "longJobs", "archive", "search", "chatSearch", "workspaceMarks",
       "profiles", "profilesOverview", "stationUpdates", "fleet", "usage", "usageWorkload", "agentRates", "settings",
       "projects", "project", "tags", "station", "stationPart", "agentCard", "live", "history", "session", "sessions",
-      "chatSubchats", "imageNear",
+      "chatSubchats", "imageNear", "shareIn",
     ]
   } else if key.starts_with("chat:") {
     let xs = ["chat"]
