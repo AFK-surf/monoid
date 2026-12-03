@@ -24,7 +24,7 @@ fn is_vault_call_known(name : String) -> Bool {
     "vault.putItem" | "vault.deleteItem" | "vault.open" | "vault.migrate" | "vault.addDevice" | "vault.setMembers" | "vault.addMember" |
     "vault.removeMember" | "vault.requestJoin" | "vault.cancelJoin" | "vault.dismissJoin" | "vault.ask" | "vault.hidePrompt" |
     "vault.approve" | "vault.deny" | "vault.oauthBegin" | "vault.oauthComplete" | "vault.setup" | "vault.revealPendingRecovery" |
-    "vault.confirmRecovery" | "vault.recover" => true
+    "vault.confirmRecovery" | "vault.recover" | "vault.setupPreview" | "vault.rejectTofu" => true
     _ => false
   }
 }
@@ -88,7 +88,8 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
   let waits = call_name != "vault.state" && call_name != "vault.prompts" && call_name != "vault.browseCandidates" && call_name != "vault.lock"
   // (a personal vault made waits too for what is kept beside the person's own lock, a first set-up's record among it,
   // in safe mode as well: `tofu_setup_pending` is decided of it read)
-  let unread_kept = (call_name == "vault.create" || call_name == "vault.setup" || call_name == "vault.confirmRecovery" || call_name == "vault.revealPendingRecovery") &&
+  let unread_kept = (call_name == "vault.create" || call_name == "vault.setup" || call_name == "vault.confirmRecovery" || call_name == "vault.revealPendingRecovery" ||
+    call_name == "vault.setupPreview" || call_name == "vault.rejectTofu") &&
   self.lock_writes.personal_host.is_some() && !self.lock_writes.personal.loaded
   if waits && self.can_read_workspace(ws) && (self.vault_lock_unread(ws) || unread_kept) {
     let epoch = self.account_epoch
@@ -349,6 +350,9 @@ fn ClientCore::vault_run_more(
     "vault.revealPendingRecovery" => self.vault_reveal_k(ws, later)
     "vault.confirmRecovery" => self.vault_confirm_k(ws, vp_str(params, "recoveryId"), later)
     "vault.recover" => self.vault_recover_k(ws, vp_text(params, "words"), later)
+    // (Core Wave 6D-1b: a first set-up trusting the person's other devices at once, `cc_vault_tofu.pion`)
+    "vault.setupPreview" => self.vault_setup_preview_k(ws, later)
+    "vault.rejectTofu" => self.vault_reject_tofu_k(ws, vp_text(params, "genesis"), later)
     // (not taken up by this core yet: refused as a call it does not know, never answered as if done)
     _ => return Some(protocol::CoreEvent::Err(id, vault_err("unknown_call", call_name)))
   }
@@ -492,6 +496,9 @@ fn ClientCore::vault_create_k(
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   recovery_over : Option[String] = None,
   on_prepared : Option[(base_codec::Json, (Result[Unit, protocol::CoreError]) -> Unit) -> Unit] = None,
+  exact : Option[Array[base_codec::Json]] = None,
+  fixed_id : Option[String] = None,
+  planned : Option[base_codec::Json] = None,
 ) -> Unit {
   let name = vault_core::js_trim(name)
   if name.length() == 0 {
@@ -574,14 +581,47 @@ fn ClientCore::vault_create_k(
     }
   } else {
     member_subs.push(sub)
-    // (an app from before's vault set-up under way here is never gone round by another vault: `tofu_setup_pending`)
-    if self.lock_writes.personal.tofu_wal_ws == Some(ws) {
+    // (a set-up under way here is never gone round by another vault: `tofu_setup_pending`)
+    if exact.is_none() && self.lock_writes.personal.tofu_wal_ws == Some(ws) {
       k(Err(vault_err("tofu_setup_pending", i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", self.pair_ws_name(ws))]))))
       return
     }
   }
+  // (a first set-up's: sealed to exactly those it trusts, each the person's own as the lock takes it now, this device
+  // among them, never one left out)
+  match exact {
+    Some(xs) => {
+      let devs : Array[String] = []
+      for c in xs {
+        if !vault_cert_owners(lock, c, false).contains(sub) {
+          k(Err(vault_err("vault_invalid", i18n::tr(self.lang, "core-misc.vault.notTrusted", []))))
+          return
+        }
+        devs.push(vj_text(c, "device"))
+      }
+      if !devs.contains(device) {
+        k(Err(vault_err("vault_invalid", i18n::tr(self.lang, "core-misc.vault.notTrusted", []))))
+        return
+      }
+    }
+    None => ()
+  }
   // (sealed to each member's set-up device, one a device)
   let to_of = fn(subs : Array[String]) -> Array[base_codec::Json] {
+    match exact {
+      Some(xs) => {
+        let to : Array[base_codec::Json] = []
+        let devices : Array[String] = []
+        for c in xs {
+          if !devices.contains(vj_text(c, "device")) {
+            devices.push(vj_text(c, "device"))
+            to.push(c)
+          }
+        }
+        return to
+      }
+      None => ()
+    }
     let to : Array[base_codec::Json] = []
     let devices : Array[String] = []
     for c in all {
@@ -653,7 +693,16 @@ fn ClientCore::vault_create_k(
           }
         }
         // (narrowed to the vault made, taken while the workspace's still stands)
-        let id = self.vault_new_id("v_")
+        // (a set-up's vault signed before and written down is written again as it is: never a second key for its id)
+        let replaying = match planned {
+          Some(p) => if vj_text(p, "ws") == ws && vj_text(p, "owner") == sub && vj_num(p, "seq") == 0L && vj_num(p, "epoch") == 0L && !is_ws { Some(p) } else { None }
+          None => None
+        }
+        let id = match (replaying, fixed_id) {
+          (Some(p), _) => vj_text(p, "id")
+          (None, Some(f)) => f
+          (None, None) => self.vault_new_id("v_")
+        }
         let cap = self.vault_cap(ws, id)
         if self.account_epoch != epoch || !self.vault_cap_ok(cap, epoch) {
           k(Err(self.vault_stale()))
@@ -667,8 +716,11 @@ fn ClientCore::vault_create_k(
           for c in to_of(subs) {
             let eph = self.vault_random(32)
             match vault_core::try_seal_with(vj_text(c, "box"), key, context, eph) {
-              Some(w) => keys.push(base_codec::json_obj([("cert", c), ("wrapped", base_codec::json_str(w))]))
-              None => ()
+              Some(w) => keys.push(base_codec::json_obj([("cert", vault_bare_cert(c)), ("wrapped", base_codec::json_str(w))]))
+              None => if exact.is_some() {
+                vault_core::zero_bytes(eph)
+                return Err(vault_err("vault_invalid", i18n::tr(self.lang, "core-misc.vault.notTrusted", [])))
+              }
             }
             vault_core::zero_bytes(eph)
           }
@@ -705,8 +757,8 @@ fn ClientCore::vault_create_k(
           self.vault_sign(base_codec::json_obj(fields), vault_core::tag_vault)
         }
         let made = fn(next : base_codec::Json, v : base_codec::Json) -> Unit {
-          // (kept unsealed only where what is held is the very version made here)
-          if vj_sig(v) != vj_sig(next) || !self.vault_keep_key(ws, v, key, cap) {
+          // (kept unsealed only where what is held is the very version made here, with the key made now)
+          if replaying.is_some() || vj_sig(v) != vj_sig(next) || !self.vault_keep_key(ws, v, key, cap) {
             vault_core::zero_bytes(key)
           }
           k(Ok(base_codec::json_obj([("id", base_codec::json_str(id)), ("station", base_codec::json_str(on))])))
@@ -715,7 +767,8 @@ fn ClientCore::vault_create_k(
           vault_core::zero_bytes(key)
           k(Err(e))
         }
-        let next = match build(member_subs) {
+        let next = match replaying { Some(p) => Ok(p); None => build(member_subs) }
+        let next = match next {
           Ok(n) => n
           Err(e) => {
             failed(e)
@@ -724,7 +777,7 @@ fn ClientCore::vault_create_k(
         }
         let not_on = fn(e : protocol::CoreError) -> Bool { e.code == "vault_invalid" && e.message.contains("is not in the lock") }
         let member_not_on = vault_err("vault_invalid", i18n::tr(self.lang, "core-misc.vault.memberNotOnStation", []))
-        let put = fn() -> Unit { self.vault_put_vault_k(ws, next, on, cap, true, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        let put = fn() -> Unit { self.vault_put_vault_k(ws, next, on, cap, exact.is_none(), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
           match r {
             Ok(v) => made(next, v)
             Err(e) =>
@@ -784,15 +837,15 @@ fn ClientCore::vault_create_k(
           }
         }) }
         // (what a set-up keeps of it before it is written, `onPrepared`: nothing written where that fails)
-        match on_prepared {
-          Some(f) =>
+        match (on_prepared, replaying) {
+          (Some(f), None) =>
           f(next, fn(p : Result[Unit, protocol::CoreError]) -> Unit {
             match p {
               Err(e) => failed(e)
               Ok(_) => if self.account_epoch != epoch || !self.vault_cap_ok(cap, epoch) { failed(self.vault_stale()) } else { put() }
             }
           })
-          None => put()
+          _ => put()
         }
       }
     }

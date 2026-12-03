@@ -13,34 +13,11 @@ import "form"
 import "i18n"
 import "lock"
 import "protocol"
+import "vault_core"
 
-/// The tag a genesis's `base_sig` is signed under (`shared/tofu-form.ts` `TAG_TOFU_GENESIS_BASE`).
-let TOFU_GENESIS_BASE_TAG : String = "stillfail-tofu-genesis-base/1"
-
-/// What this device's base key signs in a genesis it begins (`tofuGenesisBaseBytes`): the tag, a NUL, then the SHA-256
-/// of `{v: 1, sub, base, key, sign_key}`'s canonical text.
+/// What this device's base key signs in a genesis it begins (`tofuGenesisBaseBytes`, `vault_core`'s).
 fn personal_genesis_base_bytes(sub : String, base : String, key : String, sign_key : String) -> Option[Bytes] {
-  let form_text = match form::canonical(form::Json::Obj([
-    ("v", form::Json::Num(1.0)),
-    ("sub", form::Json::Str(sub)),
-    ("base", form::Json::Str(base)),
-    ("key", form::Json::Str(key)),
-    ("sign_key", form::Json::Str(sign_key)),
-  ])) {
-    Ok(t) => t
-    Err(_) => return None
-  }
-  let tag = TOFU_GENESIS_BASE_TAG.to_bytes()
-  let digest = crypto::sha256(form_text.to_bytes())
-  // (the tag, a NUL, the digest: `Bytes::new` is zeroed, so the byte after the tag is the NUL)
-  let out = Bytes::new(tag.length() + 1 + digest.length())
-  for i in 0..<tag.length() {
-    out[i] = tag[i]
-  }
-  for i in 0..<digest.length() {
-    out[tag.length() + 1 + i] = digest[i]
-  }
-  Some(out)
+  Some(vault_core::tofu_genesis_base_bytes(sub, base, key, sign_key))
 }
 
 /// The refusal of a genesis whose lock was begun or pinned meanwhile (`#begunMeanwhile`).

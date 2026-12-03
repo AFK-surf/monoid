@@ -91,6 +91,8 @@ struct PersonalState {
   /// The workspace a set-up kept that way is of (its `ws`), where one of this person's is kept: an ordinary
   /// `vault.create` there waits for it (`tofu_setup_pending`).
   mut tofu_wal_ws : Option[String]
+  /// The set-up's record as written (`#tofuWal`), whatever its stage: what `cc_vault_tofu_wal.pion` changes.
+  mut tofu_wal_rec : Option[base_codec::Json]
   /// A pre-registration of an app from before claimed for a root (`#prereg`'s `claimedRoot` with its code's digest):
   /// a chain of that root is only seen here, its check the vault's.
   mut prereg_claimed : Option[String]
@@ -135,6 +137,7 @@ fn PersonalState::new() -> PersonalState {
     blocked: None,
     tofu_wal: None,
     tofu_wal_ws: None,
+    tofu_wal_rec: None,
     prereg_claimed: None,
     shown_read: false,
     stated: Map::new(),
@@ -411,6 +414,31 @@ fn personal_tofu_wal_key(sub : String) -> String {
   "personal-tofu-wal-" + base_codec::hex_encode(sub.to_bytes())
 }
 
+/// What a set-up's record is (`#load`): `active` (`personal_tofu_wal_of` takes it), `sweep` (being let go of, or its
+/// words' keep took it over), `retire` (of a root pinned no more), else `bad` (not of the shape written: never taken).
+fn personal_wal_kind(w : base_codec::Json, sub : String, keep : Option[base_codec::Json], pinned : Array[form::Json]) -> String {
+  if personal_tofu_wal_of(w, sub, keep, pinned).is_some() {
+    return "active"
+  }
+  match (base_codec::json_get(w, "v"), base_codec::json_get(w, "sub"), base_codec::json_get(w, "ws"), base_codec::json_get(w, "root"), base_codec::json_get(w, "stage")) {
+    (Some(base_codec::Json::Num(n, _)), Some(base_codec::Json::Str(s)), Some(base_codec::Json::Str(_)), Some(base_codec::Json::Str(r)), Some(base_codec::Json::Str(stage))) =>
+    if n != 1.0 || s != sub || !is_hex64(r) {
+      "bad"
+    } else if stage == "cleanup_pending" {
+      "sweep"
+    } else if personal_tofu_wal_of(w, sub, None, []).is_none() {
+      // (not whole: never let go of, whatever is pinned)
+      "bad"
+    } else if pinned.length() > 0 && personal_root_of(pinned) != r {
+      "retire"
+    } else {
+      // (whole, its words' keep holding them now)
+      "sweep"
+    }
+    _ => "bad"
+  }
+}
+
 /// A set-up's record as an app from before keeps it (`TofuWal`): its root, the batch it signed, its stage (`signed`, an
 /// older one's, read as `publishing`); None where it is not of that shape (it holds the acts back all the same).
 fn personal_tofu_wal_of(w : base_codec::Json, sub : String, keep : Option[base_codec::Json], pinned : Array[form::Json]) -> Option[(String, Array[form::Json], String)] {
@@ -597,23 +625,32 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                         // disk stays as it is)
                         // (recovery words kept to be saved are the vault's, written and let go of by this core too,
                         // `cc_vault_recovery.pion`: they hold no act back, as they hold none in the TypeScript core)
-                        let foreign = present(prereg) || present(wal)
+                        // (a set-up's record of the shape written is taken up here, one under way resumed by
+                        // `vault.setup`; one let go of or taken over by its words' keep swept, one of a root pinned no
+                        // more retired, as `#load` does; another holds the acts back)
+                        let wal_kind = match wal {
+                          Ok(Some(w)) => personal_wal_kind(w, sub, match keep { Ok(x) => x; Err(_) => None }, self.personal_pinned())
+                          _ => "none"
+                        }
+                        let foreign = present(prereg) || wal_kind == "bad"
                         if foreign {
                           st.blocked = Some("kept by an app from before: a pre-registration or a vault set-up of this lock's")
                         }
-                        // (what `#heard` coordinates with, read as kept: a set-up's batch, a claimed pre-registration's
-                        // root; the disk as it is, nothing of them written or let go of here)
-                        st.tofu_wal = match wal {
-                          Ok(Some(w)) => personal_tofu_wal_of(w, sub, match keep { Ok(x) => x; Err(_) => None }, self.personal_pinned())
-                          _ => None
-                        }
-                        st.tofu_wal_ws = match wal {
-                          Ok(Some(w)) =>
-                          match (base_codec::json_get(w, "sub"), base_codec::json_get(w, "ws")) {
-                            (Some(base_codec::Json::Str(s)), Some(base_codec::Json::Str(x))) => if s == sub { Some(x) } else { None }
-                            _ => None
+                        match wal {
+                          Ok(Some(w)) => if wal_kind == "active" {
+                            self.tofu_wal_take(Some(w))
+                          } else if wal_kind == "sweep" || wal_kind == "retire" {
+                            self.tofu_wal_take(None)
+                            st.tofu_wal_rec = Some(w)
+                          } else {
+                            // (one not taken up: its workspace's vaults wait for it, `tofu_setup_pending`)
+                            self.tofu_wal_take(None)
+                            st.tofu_wal_ws = match (base_codec::json_get(w, "sub"), base_codec::json_get(w, "ws")) {
+                              (Some(base_codec::Json::Str(x)), Some(base_codec::Json::Str(y))) => if x == sub { Some(y) } else { None }
+                              _ => None
+                            }
                           }
-                          _ => None
+                          _ => self.tofu_wal_take(None)
                         }
                         st.prereg_claimed = match prereg {
                           Ok(Some(m)) => personal_prereg_claimed_of(m)
@@ -626,9 +663,13 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                         personal_take_not_mine(st.read, not_mine)
                         // (those an app from before turned down: one not of its shape holds the acts back, as above)
                         if !personal_take_rejected(st.read, rejected) {
+                          st.read.rejected_bad = true
                           st.blocked = Some("kept by an app from before: geneses turned down, not of the shape written")
                         }
                         self.personal_loaded_now(st)
+                        if wal_kind == "sweep" || wal_kind == "retire" {
+                          self.tofu_wal_sweep(fence, wal_kind == "retire")
+                        }
                       })
                     })
                   })
@@ -1094,10 +1135,13 @@ fn ClientCore::personal_leave_k(self : ClientCore, fence : PersonalFence, roots 
 }
 
 /// Whether what is kept here holds this lock's acts back (`blocked`): why, in the words of a lock not known.
+/// A first set-up under way holds them back too, as no app may begin, restart or let go of the lock its batch begins
+/// (`mayBeginQuietly`, `forget`'s retiring) until it is resumed and done.
 fn ClientCore::personal_blocked_err(self : ClientCore) -> Option[protocol::CoreError] {
-  match self.lock_writes.personal.blocked {
-    Some(_) => Some(personal_err("personal_unknown", i18n::tr(self.lang, "core-misc.personal.unknown")))
-    None => None
+  if self.lock_writes.personal.blocked.is_some() || self.tofu_wal_now().is_some() {
+    Some(personal_err("personal_unknown", i18n::tr(self.lang, "core-misc.personal.unknown")))
+  } else {
+    None
   }
 }
 

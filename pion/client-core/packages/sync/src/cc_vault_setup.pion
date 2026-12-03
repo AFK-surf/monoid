@@ -1,9 +1,9 @@
-// 开启 (`vault.setup`), 1:1 with `client/core-ts/src/views/vault.ts` `setup` but for a first set-up trusting other
-// devices at once (`trustDevices`: no snapshot is held here, `tofu_snapshot_stale`) and an app from before's set-up
-// under way (`tofu_setup_pending`). New recovery words reach nobody before the vault they open is kept by a station:
-// their entropy sealed for the person and their vault kept `unverified` first, the certificate carrying them and
-// their key on the person's own lock only after. Every step under the workspace's standing and vaults' generation
-// taken as it was asked, checked again right before the words are said; one set-up of a person at a time.
+// 开启 (`vault.setup`), 1:1 with `client/core-ts/src/views/vault.ts` `setup`; a first set-up trusting other devices
+// at once, or one under way resumed, is `cc_vault_setup_tofu.pion`'s first. New recovery words reach nobody before the
+// vault they open is kept by a station: their entropy sealed for the person and their vault kept `unverified` first,
+// the certificate carrying them and their key on the person's own lock only after. Every step under the workspace's
+// standing and vaults' generation taken as it was asked, checked again right before the words are said; one set-up of
+// a person at a time.
 
 import "base_codec"
 import "i18n"
@@ -37,6 +37,8 @@ struct VaultSetup {
   mut cert : base_codec::Json
   mut box_at : Int64
   mut recovery_id : Option[String]
+  /// A first set-up's batch of this workspace (`sameWsWal`), where it runs one (`cc_vault_setup_tofu.pion`).
+  tofu : Option[VaultSetupTofu]
 }
 
 fn ClientCore::vault_turn_on_err(self : ClientCore) -> protocol::CoreError {
@@ -140,18 +142,15 @@ fn ClientCore::vault_setup_k(self : ClientCore, ws : String, params : base_codec
   // (the workspace's standing and its vaults' generation taken as it is asked: every step only while they stand)
   let ws_cap = self.auth.capture_workspace(ws, track_vault_global=true, track_ws_vault=true, sub=Some(sub))
   let ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) && self.membership.effective_sub() == sub }
-  let trust = match base_codec::json_get(params, "trustDevices") {
-    Some(base_codec::Json::Arr(xs)) => {
-      let n = [0]
-      for x in xs {
-        if vj_field(x, "base").is_some() && vj_field(x, "digest").is_some() {
-          n[0] += 1
-        }
-      }
-      n[0]
+  // (the devices to trust at once, as `run` reads them: each a base and the digest its preview row said)
+  let trust : Array[(String, String)] = []
+  for x in vj_arr(base_codec::json_get(params, "trustDevices")) {
+    match (vj_field(x, "base"), vj_field(x, "digest")) {
+      (Some(b), Some(d)) => trust.push((b, d))
+      _ => ()
     }
-    _ => 0
   }
+  let snap_id = match vj_field(params, "snapshotId") { Some(x) => x; None => "" }
   self.vault_turn_k("setup\n" + sub, fn(end : () -> Unit) -> Unit {
     let k = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       end()
@@ -161,54 +160,54 @@ fn ClientCore::vault_setup_k(self : ClientCore, ws : String, params : base_codec
       k(Err(self.vault_stale()))
       return
     }
-    // (an app from before's set-up under way is resumed by that app alone: never gone round, nor a second vault made)
-    if self.lock_writes.personal.tofu_wal_ws.is_some() {
-      k(Err(self.vault_changed_meanwhile("tofu_setup_pending", ws)))
-      return
-    }
-    // (other devices trusted at once are of a snapshot `vault.setupPreview` made, and none is held here)
-    if trust > 0 {
-      k(Err(self.vault_changed_meanwhile(if self.vault_personal_none(ws) { "tofu_snapshot_stale" } else { "tofu_already_pinned" }, ws)))
-      return
-    }
-    let begin = fn() -> Unit { self.vault_setup_ready(ws, sub, ok, epoch, k) }
-    if self.vault_able() && self.vault_personal_none(ws) {
-      // (no safe mode and the person's own lock begun nowhere: begun here, this device on it with its signer, the
-      // person asked once; begun on another device after all, nothing is begun and the page offers to be approved)
-      self.lock_signer_made_k(fn(m : Result[String, protocol::CoreError]) -> Unit {
-        match m {
-          Err(e) => {
-            k(Err(e))
+    let begin = fn() -> Unit { self.vault_setup_ready(ws, sub, ok, epoch, None, k) }
+    let ordinary = fn() -> Unit {
+      if self.vault_able() && self.vault_personal_none(ws) {
+        // (no safe mode and the person's own lock begun nowhere: begun here, this device on it with its signer, the
+        // person asked once; begun on another device after all, nothing is begun and the page offers to be approved)
+        self.lock_signer_made_k(fn(m : Result[String, protocol::CoreError]) -> Unit {
+          match m {
+            Err(e) => {
+              k(Err(e))
+              return
+            }
+            Ok(_) => ()
+          }
+          if !ok() {
+            k(Err(self.vault_stale()))
             return
           }
-          Ok(_) => ()
-        }
-        if !ok() {
-          k(Err(self.vault_stale()))
-          return
-        }
-        self.personal_open_k(self.personal_fence(), i18n::tr(self.lang, "core-misc.vault.reason.turnOn", []), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-          match r {
-            Err(e) => k(Err(e))
-            Ok(_) =>
-            if !ok() {
-              k(Err(self.vault_stale()))
-            } else if self.personal_standing() != "member" {
-              k(Err(self.vault_turn_on_err()))
-            } else {
-              begin()
+          self.personal_open_k(self.personal_fence(), i18n::tr(self.lang, "core-misc.vault.reason.turnOn", []), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+            match r {
+              Err(e) => k(Err(e))
+              Ok(_) =>
+              if !ok() {
+                k(Err(self.vault_stale()))
+              } else if self.personal_standing() != "member" {
+                k(Err(self.vault_turn_on_err()))
+              } else {
+                begin()
+              }
             }
-          }
+          })
         })
-      })
-    } else {
-      begin()
+      } else {
+        begin()
+      }
     }
+    // (other devices trusted at once, or a set-up under way resumed: its batch first)
+    self.vault_setup_tofu_k(ws, sub, snap_id, trust, ok, fn(r : Result[Option[VaultSetupTofu], protocol::CoreError]) -> Unit {
+      match r {
+        Err(e) => k(Err(e))
+        Ok(Some(t)) => self.vault_setup_ready(ws, sub, ok, epoch, Some(t), k)
+        Ok(None) => ordinary()
+      }
+    })
   }, fn() -> Unit { k(Err(self.vault_stale())) })
 }
 
 /// The set-up once the lock it goes by is there (`#ready`): the box key made once, the recovery key found or made.
-fn ClientCore::vault_setup_ready(self : ClientCore, ws : String, sub : String, ok : () -> Bool, epoch : Int64, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::vault_setup_ready(self : ClientCore, ws : String, sub : String, ok : () -> Bool, epoch : Int64, tofu : Option[VaultSetupTofu], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let (lock, device, me) = match self.vault_ready(ws) {
     Ok(x) => x
     Err(e) => {
@@ -235,7 +234,7 @@ fn ClientCore::vault_setup_ready(self : ClientCore, ws : String, sub : String, o
     let s = VaultSetup::{
       ws, sub, device, lock, pub_box, ok, epoch,
       words: None, recovery: None, generated: None, sign_pub: None, sign_seed: None, slot: None, slot_gen: 0L, staged: false,
-      made: None, own: false, stations: [], cert: base_codec::json_null(), box_at: 0L, recovery_id: None,
+      made: None, own: false, stations: [], cert: base_codec::json_null(), box_at: 0L, recovery_id: None, tofu,
     }
     // (the words in hand wiped however it ends; entropy sealed for words no keep took let go of where it fails)
     let k = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
@@ -257,6 +256,19 @@ fn ClientCore::vault_setup_ready(self : ClientCore, ws : String, sub : String, o
     let committed = fn() -> Bool { self.vault_own_personal(ws, lock, sub, true).length() > 0 }
     let found = fn() -> Unit {
       s.recovery = if committed() { self.vault_their_recovery(ws, lock, sub, None) } else { None }
+      match s.tofu {
+        Some(t) => {
+          self.vault_setup_wal_recovery_k(s, t, fn(r : Result[Option[base_codec::Json], protocol::CoreError]) -> Unit {
+            match r {
+              Err(e) => k(Err(e))
+              Ok(Some(early)) => k(Ok(early))
+              Ok(None) => self.vault_setup_cert(s, k)
+            }
+          })
+          return
+        }
+        None => ()
+      }
       if s.recovery.is_some() {
         self.vault_setup_cert(s, k)
         return
@@ -352,23 +364,57 @@ fn ClientCore::vault_setup_cert(self : ClientCore, s : VaultSetup, k : (Result[b
         return
       }
       // (every station read again before the person's vault is made: one already on a slower station is found)
-      self.vault_read_all_k(s.ws, fn(checked : Array[String]) -> Unit {
-        if !(s.ok)() {
-          k(Err(self.vault_stale()))
-          return
-        }
-        let mut read_failed = false
-        for st in s.stations {
-          if !checked.contains(st) {
-            read_failed = true
+      // (a first set-up's batch: its certificate written down as published, while it is that very set-up)
+      let staged = fn(then : () -> Unit) -> Unit {
+        match s.tofu {
+          None => then()
+          Some(t) => {
+            let same = match self.tofu_wal_now() { Some(w) => vj_text(w, "root") == t.root; None => false }
+            if !same {
+              k(Err(self.tofu_pinned_err()))
+              return
+            }
+            let fs : Array[(String, base_codec::Json)] = []
+            match t.local_pub { Some(p) => fs.push(("localRecoveryPub", base_codec::json_str(p))); None => () }
+            match s.slot { Some(x) => fs.push(("recoverySlot", base_codec::json_str(x))); None => () }
+            match t.planned_id { Some(i) => fs.push(("plannedVaultId", base_codec::json_str(i))); None => () }
+            self.tofu_wal_stage_k(s.sub, "cert_published", Some(t.root), fs, [], s.ok, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+              match r {
+                Ok(_) => then()
+                Err(e) => k(Err(e))
+              }
+            })
           }
         }
-        s.own = self.vault_own_personal(s.ws, s.lock, s.sub, false).length() > 0
-        if s.own || read_failed {
-          self.vault_setup_after(s, k)
-          return
-        }
-        self.vault_setup_make(s, k)
+      }
+      staged(fn() -> Unit {
+        self.vault_read_all_k(s.ws, fn(checked : Array[String]) -> Unit {
+          if !(s.ok)() {
+            k(Err(self.vault_stale()))
+            return
+          }
+          let mut read_failed = false
+          for st in s.stations {
+            if !checked.contains(st) {
+              read_failed = true
+            }
+          }
+          s.own = self.vault_own_personal(s.ws, s.lock, s.sub, false).length() > 0
+          if s.own || read_failed {
+            self.vault_setup_after(s, k)
+            return
+          }
+          match s.tofu {
+            Some(t) =>
+            self.vault_setup_wal_make(s, t, checked.length() < self.vault_station_ids(s.ws).length(), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+              match r {
+                Ok(_) => self.vault_setup_after(s, k)
+                Err(e) => k(Err(e))
+              }
+            })
+            None => self.vault_setup_make(s, k)
+          }
+        })
       })
     })
   })
@@ -415,6 +461,13 @@ fn ClientCore::vault_setup_make(self : ClientCore, s : VaultSetup, k : (Result[b
 /// After the vault is made or found: new words made good only where their vault is kept, the certificate carrying
 /// them published once a station keeps it, their key pinned on the person's own lock; else let go of.
 fn ClientCore::vault_setup_after(self : ClientCore, s : VaultSetup, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  match s.tofu {
+    Some(t) => {
+      self.vault_setup_wal_after(s, t, k)
+      return
+    }
+    None => ()
+  }
   let finish = fn() -> Unit { self.vault_setup_finish(s, k) }
   let gpub = match s.generated {
     Some(g) => g
@@ -538,6 +591,11 @@ fn ClientCore::vault_setup_finish(self : ClientCore, s : VaultSetup, k : (Result
     if s.words.is_some() {
       if !(s.ok)() {
         k(Err(self.vault_stale()))
+        return
+      }
+      // (a first set-up's words: only while no safe mode came meanwhile, `sameWsWal`)
+      if s.tofu.is_some() && (!self.vault_able() || self.vault_safe(s.ws)) {
+        k(Err(self.vault_turn_on_err()))
         return
       }
       if !self.vault_safe(s.ws) && self.vault_able() && self.personal_standing() != "member" {

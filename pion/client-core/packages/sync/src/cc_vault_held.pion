@@ -121,10 +121,12 @@ struct VaultMem {
   /// that failed lets go of only the entropy it wrote. Never let go of with an account.
   mut slot_seq : Int64
   slot_owner : Map[String, Int64]
+  /// The snapshots `vault.setupPreview` made (`setupSnapshots`), the latest `SETUP_SNAPSHOT_MAX`: the account's.
+  mut tofu_snaps : Array[VaultTofuSnap]
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), oauth_busy: false, oauth_waiting: [], ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new() }
+  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), oauth_busy: false, oauth_waiting: [], ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [] }
 }
 
 /// Give the core its host for the vault (once, as the session starts): this app keeps keys from then on.
@@ -593,6 +595,7 @@ fn ClientCore::vault_let_go_account(self : ClientCore) -> Unit {
   self.vault.keeps_loading.clear()
   self.vault.keeps_swept.clear()
   self.vault.read_ok.clear()
+  self.vault.tofu_snaps = []
   // (spreads waiting let go of, each told it ran: what it was asked under went)
   let waiting : Array[() -> Unit] = []
   let ks = self.vault.spreads.keys()
@@ -622,6 +625,13 @@ fn ClientCore::vault_let_go_workspace(self : ClientCore, ws : String) -> Unit {
     }
   }
   self.vault.came_read.remove(ws)
+  let snaps : Array[VaultTofuSnap] = []
+  for sn in self.vault.tofu_snaps {
+    if sn.ws != ws {
+      snaps.push(sn)
+    }
+  }
+  self.vault.tofu_snaps = snaps
   self.vault.out.remove(ws)
   self.vault.before_out.remove(ws)
   self.vault.took_cache.clear()

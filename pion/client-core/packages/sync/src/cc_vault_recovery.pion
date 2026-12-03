@@ -344,19 +344,28 @@ fn ClientCore::vault_setup_pending(self : ClientCore, ws : String, safe : Bool) 
       // (read once at a time; one that failed held as nothing, the next showing asks again, the pages not told)
       self.vault.keeps_loading.set(sub, true)
       let epoch = self.account_epoch
-      self.vault_keeps_read_k(sub, fn(r : Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit {
+      // (in the keeps' own turn, after any write of them under way: never read before a mark an account let go of is
+      // still writing, so what is swept as first read is what is on the disk)
+      self.vault_disk_turn_k(vault_core::recovery_keep_key(sub), fn(end : () -> Unit) -> Unit {
         if self.account_epoch != epoch {
+          end()
           return
         }
-        self.vault.keeps_loading.remove(sub)
-        match r {
-          Ok(ks) => {
-            if ks.length() > 0 {
-              self.vault_touched_all()
-            }
+        self.vault_keeps_read_k(sub, fn(r : Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit {
+          end()
+          if self.account_epoch != epoch {
+            return
           }
-          Err(_) => ()
-        }
+          self.vault.keeps_loading.remove(sub)
+          match r {
+            Ok(ks) => {
+              if ks.length() > 0 {
+                self.vault_touched_all()
+              }
+            }
+            Err(_) => ()
+          }
+        })
       })
     }
   }
