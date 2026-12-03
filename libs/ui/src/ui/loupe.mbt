@@ -47,40 +47,10 @@ fn caret_read(st : EditorState?, which : Int, x : Double, y : Double) -> (Double
   let mut ox = st.ox
   let mut oy = st.oy
   if st.tree_node is Some(nid) && view_app.val is Some(tree) && tree_fields.get(nid) is Some(tf) {
-    if tree.drawn_one(nid) is Some((c, _, _, _, _, _, _, _)) {
-      let iw = dmax(c.w, 0.0)
-      let ih = dmax(c.h, 0.0)
-      let wrap = (tf.max_lines)() > 1
-      let caret = st.display_caret()
-      let (ccx, ccl) = st.place_of(tl, caret)
-      if !wrap {
-        let room = dmax(0.0, iw - caret_w)
-        let mut sx = st.scroll_x
-        if ccx < sx {
-          sx = ccx
-        } else if ccx > sx + room {
-          sx = ccx - room
-        }
-        sx = dmax(0.0, dmin(sx, dmax(0.0, tl.w - room)))
-        ox = ox + (st.scroll_x - sx)
-      }
-      let top = ccl.to_double() * tl.line_h
-      let most = dmax(0.0, tl.h - ih)
-      let sw = sideways.get(tree_said_id(nid))
-      let was = match sw {
-        Some(s) => s.x
-        None => st.scroll
-      }
-      let mut sy = was
-      let now = (caret, st.anchor, st.text.length() + st.marked.length())
-      if sw is None || now != st.followed {
-        if top - sy < 0.0 || tl.line_h > ih {
-          sy = top
-        } else if top + tl.line_h - sy > ih {
-          sy = top + tl.line_h - ih
-        }
-      }
-      sy = dmax(0.0, dmin(sy, most))
+    if tree.drawn_one(nid) is Some((c, _, _, _, _, ux, uy, _)) {
+      let fb = g().tree_field_box(nid, tf, ux, uy, c.w, c.h)
+      let (sx, sy, _, _, _, _) = field_scroll_for(st, tl, fb, sideways.get(fb.id))
+      ox = ox + (st.scroll_x - sx)
       oy = oy + (st.scroll - sy)
     }
   }

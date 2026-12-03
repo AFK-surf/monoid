@@ -1102,3 +1102,63 @@ test "liquid_segmented_node(glass_track=false): held lens matches iOS 27 45pt he
   }
   set_dark(None)
 }
+
+///|
+test "liquid_loupe_node: iOS 27 115x85 droplet_role=4 lens with dispersion, elevation shadow, and frosted fallback" {
+  for dark in [false, true] {
+    let on = @signals.signal(false)
+    let pt : @signals.Signal[(Double, Double)?] = @signals.signal(None)
+    let t = glass_case(dark, false, fn(page) {
+      page.box(fn(b) {
+        b.width(Is(Some(320.0))).height(Is(Some(320.0))).words(Is("Hello loupe")) |> ignore
+      })
+      |> ignore
+      liquid_loupe_node(page, fn() { on.get() }, fn() { pt.get() })
+    })
+    t.run_for(glass_springs_out)
+    assert_eq(t.drawn_glass().length(), 0, msg="dark=\{dark}: idle loupe must draw 0 glass")
+    assert_eq(t.audit(), [], msg="dark=\{dark}: idle loupe audit must be empty")
+
+    on.set(true)
+    pt.set(Some((180.0, 260.0)))
+    t.run_for(glass_springs_out)
+    let mut found_glass = false
+    for inst in t.drawn_instances() {
+      if inst[5] == 6.0 {
+        found_glass = true
+        assert_true((inst[2] - 115.0).abs() < 0.5, msg="dark=\{dark}: loupe width \{inst[2]} want 115")
+        assert_true((inst[3] - 85.0).abs() < 0.5, msg="dark=\{dark}: loupe height \{inst[3]} want 85")
+        assert_true((inst[4] - 42.5).abs() < 0.5, msg="dark=\{dark}: loupe radius \{inst[4]} want 42.5")
+        let cx = inst[0] + inst[2] / 2.0
+        let cy = inst[1] + inst[3] / 2.0
+        assert_true((cx - 180.0).abs() < 0.5, msg="dark=\{dark}: loupe cx \{cx} want 180")
+        assert_true((cy - 185.0).abs() < 0.5, msg="dark=\{dark}: loupe cy \{cy} want 185 (260 - 75)")
+        assert_true((inst[7] - -64.0).abs() < 0.01, msg="dark=\{dark}: loupe slot7 \{inst[7]} want -64 (role 4, zoom 1.0)")
+        assert_true(inst[11] < 0.001, msg="dark=\{dark}: loupe clear droplet tint alpha \{inst[11]} want 0")
+        assert_true((inst[22] - 0.025).abs() < 0.005, msg="dark=\{dark}: loupe chroma \{inst[22]} want 0.025")
+      }
+    }
+    let expected_shadow_col = if dark { 0x00000040L } else { 0x0000001AL }
+    let found_shadow = t.drawn_shadows().iter().any(fn(s) {
+      (s.2 - 115.0).abs() < 1.0 &&
+      (s.3 - 85.0).abs() < 1.0 &&
+      (s.5 - 9.0).abs() < 0.1 &&
+      s.6 == expected_shadow_col
+    })
+    assert_true(found_glass, msg="dark=\{dark}: active loupe must draw role-4 liquid glass")
+    assert_true(found_shadow, msg="dark=\{dark}: active loupe must draw outer elevation shadow")
+    assert_eq(t.audit(), [], msg="dark=\{dark}: active loupe audit must be empty")
+
+    @ui.set_glass_material(Frosted)
+    t.draw()
+    assert_eq(t.drawn_glass().length(), 0, msg="dark=\{dark}: frosted loupe must draw 0 liquid glass")
+    @ui.set_glass_material(Liquid)
+
+    on.set(false)
+    pt.set(None)
+    t.run_for(glass_springs_out)
+    assert_eq(t.drawn_glass().length(), 0, msg="dark=\{dark}: released loupe must settle to 0 glass")
+    assert_eq(t.audit(), [], msg="dark=\{dark}: released loupe audit must be empty")
+  }
+  set_dark(None)
+}
