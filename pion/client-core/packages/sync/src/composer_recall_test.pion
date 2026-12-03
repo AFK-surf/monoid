@@ -329,3 +329,23 @@ test "4H-16b composer.picture: a picture going up said as its host said it, one 
   let none = cr_s(ch_later(core, 4))
   ch_must(none.contains("\"ok\":null"), "not a picture: " + none)
 }
+
+test "#10051 chat.said.mine: its workspace's permissions confirmed again as a page that brought nothing lands, refused so" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let held : Array[String] = []
+  for n in 71..=120 {
+    held.push(cr_agent(n))
+  }
+  cr_thread(core, 120, held)
+  let st = ch_st("st1")
+  ch_must(ch_call(core, 1, "chat.said.mine", "{\"station\":\"" + st + "\",\"thread\":7}").is_none(), "read later")
+  let _ = rt.run_ready()
+  let gen = core.auth.workspace_auth_gen(CH_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(CH_WS, gen, 2L)
+  st1.answer("GET", "/threads/7/entries?from=21&to=70", 500, "{}")
+  let _ = rt.run_ready()
+  let late = cr_s(ch_later(core, 1))
+  ch_must(late.contains("\"error\"") && late.contains(ClientCore::pending_confirm_err().code) && !late.contains("\"waiting\":true"), "refused while confirmed again: " + late)
+}

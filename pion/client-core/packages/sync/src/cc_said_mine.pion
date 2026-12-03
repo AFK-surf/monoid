@@ -136,6 +136,8 @@ fn ClientCore::said_mine_step(self : ClientCore, id : Int64, st : String, th : I
       self.said_mine_step(id, st, th, before, Some(top), epoch, ws, gen)
     } else if self.account_epoch != epoch || !self.can_read_station(st) || self.auth.workspace_auth_gen(ws) != gen {
       Some(protocol::CoreEvent::Err(id, self.gate_err()))
+    } else if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+      Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
     } else {
       Some(answer(true))
     }

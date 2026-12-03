@@ -159,7 +159,27 @@ fn conform_quota_mpv(raw : base_codec::Json, lang : String, times : Bool) -> bas
   match raw {
     base_codec::Json::Obj(_) => {
       let state_s = match j_opt_str(raw, "state") { Some(s) => s; None => "ok" }
-      let wins = j_arr(raw, "windows")
+      // (what its models have to themselves, `scoped`, drawn after the account's own where they are a station's
+      // windows as it said them: `present.ts` `times`)
+      let own = j_arr(raw, "windows")
+      let scoped = j_arr(raw, "scoped")
+      let said = fn(xs : Array[base_codec::Json]) -> Bool {
+        for x in xs {
+          if base_codec::json_get(x, "usedPercent").is_some() {
+            return true
+          }
+        }
+        false
+      }
+      let wins : Array[base_codec::Json] = []
+      for w in own {
+        wins.push(w)
+      }
+      if base_codec::json_get(raw, "windows").is_some() && (said(own) || said(scoped)) {
+        for w in scoped {
+          wins.push(w)
+        }
+      }
       let w_out : Array[base_codec::Json] = []
       for i in 0..<wins.length() {
         let w = wins[i]
@@ -581,6 +601,7 @@ pub fn project_profiles(
   allow_station : Option[(String) -> Bool] = None,
   lang : String = "zh",
   whole : Bool = false,
+  decorate : Option[(base_codec::Json) -> base_codec::Json] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let rows = match store::list_workspace_stations_merged(db, ws_scope) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -639,7 +660,9 @@ pub fn project_profiles(
     }
     let profs = extract_overview_profiles_mpv(doc)
     for pi in 0..<profs.length() {
-      let raw_p = profs[pi]
+      // (as the station's overview is decorated before its rows are made of it, `present.ts` `profile`: its plan and
+      // its check's tone among it)
+      let raw_p = match decorate { Some(d) => d(profs[pi]); None => profs[pi] }
       let conformed = conform_profile_row(raw_p, lang=lang)
       let p_id = j_str(conformed, "id")
       let p_name = j_str(conformed, "name")
@@ -904,8 +927,9 @@ pub fn profiles_overview_items(
   served : (String) -> Bool,
   allow_station : Option[(String) -> Bool] = None,
   lang : String = "zh",
+  decorate : Option[(base_codec::Json) -> base_codec::Json] = None,
 ) -> sql::SqlResult[Array[base_codec::Json]] {
-  match project_profiles(db, ws_scope, served, allow_station=allow_station, lang=lang, whole=true) {
+  match project_profiles(db, ws_scope, served, allow_station=allow_station, lang=lang, whole=true, decorate=decorate) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => sql::SqlResult::Ok(j_arr(v, "items"))
   }

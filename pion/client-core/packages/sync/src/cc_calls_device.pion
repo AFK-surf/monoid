@@ -105,7 +105,8 @@ fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec:
     Some(xs) => {
       let out : Array[String] = []
       for x in xs {
-        match store::key_binding(x) { Some(b) => out.push(b); None => return invalid("keys: " + x) }
+        // (each once, as `keys.set` reads them: `new Set(keys)`)
+        match store::key_binding(x) { Some(b) => if !out.contains(b) { out.push(b) }; None => return invalid("keys: " + x) }
       }
       Some(out)
     }

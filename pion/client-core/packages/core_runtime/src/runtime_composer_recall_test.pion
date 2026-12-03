@@ -68,3 +68,20 @@ test "runtime: #10051 chat.said.mine of what the device holds, composer.take wit
   let kept = emitted_text()
   rcr_must(kept.contains("\"id\":73,\"ok\":{\"version\":") && kept.contains("\"id\":74,\"ok\":{\"version\":") && kept.contains("\"edits\":{\"s:3\":\"新的说法，再改\"}}"), "kept, its empty one not: " + kept)
 }
+
+test "runtime: #10051 keys.set tells the prefs topic its keymap anew" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  send(h, sess, "{\"id\":80,\"call\":\"client.device\",\"params\":{\"app\":\"desktop\"}}")
+  send(h, sess, "{\"id\":81,\"subscribe\":{\"topic\":\"prefs\"}}")
+  let first = emitted_text()
+  rcr_must(first.contains("\"id\":81,\"value\":") && first.contains("\"action\":\"composer.recall.older\""), "the keymap said: " + first)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":82,\"call\":\"keys.set\",\"params\":{\"action\":\"composer.recall.older\",\"keys\":[\"Alt+Up\",\"Alt+Up\"]}}")
+  let _ = drain_and_emit(sess)
+  let told = emitted_text()
+  rcr_must(told.contains("\"id\":82,\"ok\":{\"moved\":[\"chat.prev\"]"), "answered: " + told)
+  rcr_must(told.contains("\"id\":81,") && told.contains("Alt+Up"), "the prefs told anew: " + told)
+}
