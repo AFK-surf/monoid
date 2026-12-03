@@ -70,6 +70,10 @@ running on it here, a lend waiting 10 s at most). A share is lent only in the wo
 It writes credentials 0600 through `upkeep_write_private`. Every writer of `config.json` in this process goes through
 host_upkeep's `update_config`, one at a time.
 
+What of this machine the station uses (station/src/resources/watch.ts) is host_upkeep's process watch
+(`process_watch*.pion`, its own thread): looked at only while a page asks, each process put to a chat, the agents or
+the station; `GET /parts/route/resources` waits on it through `Handler::Later`.
+
 This station's copies (station/src/replica/copies.ts, peers.ts, places.ts) are host_upkeep's copies actor
 (`copies*.pion`). Nothing waits on it: what others tell it (the sessions program's changes, what the sessions actor
 wrote by its connection's `total_changes()`, a chat changed in place or deleted with its threads, a station's

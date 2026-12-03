@@ -84,7 +84,14 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
     if (posix_spawn_file_actions_init(&fa)) goto pipes_done;
     if (posix_spawnattr_init(&attr)) goto fa_done;
     pid_t pid;
+    // A session of its own, as Node's `detached: true`: an interactive shell (`zsh -i`) under a station started
+    // from a terminal would otherwise take that terminal's foreground and stop on SIGTTOU/SIGTTIN until killed.
+    // Its process group is its pid either way, so kill(-pid) still ends all it started.
+#ifdef POSIX_SPAWN_SETSID
+    short spawn_flags = POSIX_SPAWN_SETSID;
+#else
     short spawn_flags = POSIX_SPAWN_SETPGROUP;
+#endif
 #ifdef __APPLE__
     spawn_flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
 #endif
@@ -92,7 +99,9 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
         posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0) ||
         posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0) ||
         posix_spawnattr_setflags(&attr, spawn_flags) ||
+#ifndef POSIX_SPAWN_SETSID
         posix_spawnattr_setpgroup(&attr, 0) ||
+#endif
         posix_spawnp(&pid, argv[0], &fa, &attr, argv, environ)) goto attr_done;
     close(pipes[1]); pipes[1] = -1;
     int exitfd = open_exit_watch(pid);

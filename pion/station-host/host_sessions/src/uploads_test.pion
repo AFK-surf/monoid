@@ -37,3 +37,26 @@ test "a chat's uploads are never the station's own uploads, where files wait and
   debug_assert(!same_dir(data + "/uploads", data + "/elsewhere/uploads"), "two directories")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+test "a file named through a link to its chat's uploads is taken where it really is, never one out of them" {
+  let made = scratch("uploads-named")
+  let root = station_sys::realpath(made).unwrap_or(made)
+  debug_assert(station_sys::mkdir_p(root + "/real/uploads") && station_sys::mkdir_p(root + "/outside"), "dirs")
+  debug_assert(station_sys::write_file_atomic(root + "/real/uploads/f.txt", "kept".to_bytes()), "a chat's file")
+  debug_assert(station_sys::write_file_atomic(root + "/outside/secret.txt", "secret".to_bytes()), "a file out of them")
+  debug_assert(station_sys::symlink(root + "/real", root + "/named"), "the uploads' disk named through a link")
+  debug_assert(station_sys::symlink(root + "/outside", root + "/real/uploads/esc", is_dir=true), "a link out of them")
+  debug_assert(station_sys::symlink(root + "/outside/secret.txt", root + "/real/uploads/leak.txt"), "a file linked out")
+  let up = root + "/room/uploads"
+  let real = root + "/real/uploads"
+  // (named through the link: its directory as it really is, its file opened from there)
+  debug_assert(rel_in(root + "/named/uploads/f.txt", up, real) == Some("f.txt") && file_in(real, "f.txt"), "named through a link")
+  // (out of them by `..`, by a link to a directory out of them, or by the file itself a link: refused)
+  debug_assert(rel_in(root + "/named/uploads/../../outside/secret.txt", up, real).is_none(), "`..` out of them")
+  debug_assert(rel_in(root + "/named/uploads/esc/secret.txt", up, real).is_none(), "a link to a directory out of them")
+  debug_assert(!file_in(real, "esc/secret.txt"), "never followed from them either")
+  debug_assert(rel_in(root + "/named/uploads/leak.txt", up, real) == Some("leak.txt") && !file_in(real, "leak.txt"), "a file that is a link out")
+  debug_assert(rel_in(root + "/outside/secret.txt", up, real).is_none(), "a file out of them")
+  debug_assert(rel_in("relative/uploads/f.txt", up, real).is_none() && rel_in(root + "/named/uploads/", up, real).is_none(), "not a file's plain path")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(made)
+}
