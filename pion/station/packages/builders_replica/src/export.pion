@@ -261,6 +261,8 @@ pub struct Exporter {
   mut places : Places
   mut known : Bool
   mut transcripts_pending : Bool
+  /// No place wants the transcripts (the told `noTranscripts`, the last word said): none packed, what was packed let go of.
+  mut no_transcripts : Bool
   // Each workspace's head `transcriptFiles`, made of `refs` at its version (`Exporter::transcript_files`).
   mut tf_cache : Map[String, (Int, js_json::JValue)]
   // The chunks the rows of `transcript_files` name, kept as rows change (`Exporter::chunk_refs`); None until read.
@@ -371,6 +373,7 @@ pub fn Exporter::new(
     places: Places::{ home: None, workspaces: [] },
     known: false,
     transcripts_pending: false,
+    no_transcripts: false,
     tf_cache: Map::new(),
     refs: None,
     gc_gone: [],
@@ -1698,6 +1701,15 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     Some(js_json::JValue::Bool(true)) => true
     _ => false
   }
+  match jval_get(told, "noTranscripts") {
+    Some(js_json::JValue::Bool(b)) => if b != self.no_transcripts {
+      // (a sweep of their own: every transcript packed again, or every one let go of)
+      self.no_transcripts = b
+      self.forget_sweep()
+      self.transcripts_pending = true
+    }
+    _ => ()
+  }
   let scan_transcripts = !self.known || want_transcripts || self.transcripts_pending
   let sess_rows : Array[js_json::JValue] = []
   let run_rows : Map[String, Array[js_json::JValue]] = Map::new()
@@ -2183,13 +2195,16 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     if more {
       self.transcripts_pending = true
     } else {
-      if !loaded_transcript_sessions {
+      if !loaded_transcript_sessions && !self.no_transcripts {
         match self.transcript_sessions(sess_rows, run_rows) {
           Ok(()) => ()
           Err(e) => return Err(e)
         }
       }
-      let tr_more = match self.export_transcripts(out_keys, sess_rows, run_rows, ws_of_session, say) {
+      // (none wanted: a sweep that finds nothing, so every one packed is let go of, as many a pass as ever)
+      let tr_sess : Array[js_json::JValue] = if self.no_transcripts { [] } else { sess_rows }
+      let tr_runs : Map[String, Array[js_json::JValue]] = if self.no_transcripts { Map::new() } else { run_rows }
+      let tr_more = match self.export_transcripts(out_keys, tr_sess, tr_runs, ws_of_session, say) {
         Ok(b) => b
         Err(e) => return Err(e)
       }

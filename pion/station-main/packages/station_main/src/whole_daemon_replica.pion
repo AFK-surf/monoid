@@ -1782,6 +1782,34 @@ pub fn ReplicaDaemonRunner::record_mark(
   self.notify_change(false, now_ms)
 }
 
+/// Whether any place wants this station's transcripts: only an S3 target with `includeTranscripts` (keepers hold the
+/// chats alone).
+pub fn replica_wants_transcripts(cfg : station_replica::NormalizedBackupConfig) -> Bool {
+  for i in 0..<cfg.s3.length() {
+    if cfg.s3[i].include_transcripts {
+      return true
+    }
+  }
+  false
+}
+
+/// A pass's told with `noTranscripts` said.
+pub fn replica_told_with_no_transcripts(told : base_codec::Json, no_transcripts : Bool) -> base_codec::Json {
+  match told {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        if fields[i].0 != "noTranscripts" {
+          out.push(fields[i])
+        }
+      }
+      out.push(("noTranscripts", base_codec::json_bool(no_transcripts)))
+      base_codec::json_obj(out)
+    }
+    other => other
+  }
+}
+
 /// Whether backup targets are configured/enabled in `NormalizedBackupConfig`.
 pub fn replica_backup_has_targets(cfg : station_replica::NormalizedBackupConfig) -> Bool {
   if cfg.s3.length() > 0 {
@@ -2658,10 +2686,12 @@ fn start_replica_export_pass(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : I
   st.replica_runner.export_req_seq = st.replica_runner.export_req_seq + 1
   let req_id = st.replica_runner.export_req_seq
   st.replica_runner.export_in_flight_id = req_id
-  let told_j = match st.replica_runner.in_flight_told {
+  let told_base = match st.replica_runner.in_flight_told {
     Some(t) => t.to_json()
     None => ReplicaTold::empty().to_json()
   }
+  // (no place wants the transcripts: the export packs none and lets go of them, `station/src/replica/copies.ts`)
+  let told_j = replica_told_with_no_transcripts(told_base, !replica_wants_transcripts(replica_current_backup_cfg(ctx, st)))
   let msg = base_codec::json_obj([
     ("type", base_codec::json_str("pass")),
     ("id", base_codec::json_int(req_id)),
