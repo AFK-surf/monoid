@@ -207,30 +207,28 @@ pub fn GroupBridge::register_worker(
   stop : host_runtime::CancelToken,
   ended : Channel[Bool],
 ) -> Unit {
-  let m = self.workers.lock(); m.set(connect_id, ch); self.workers.unlock()
   let ms = self.worker_stops.lock(); ms.set(connect_id, stop); self.worker_stops.unlock()
   let me = self.worker_ended.lock(); me.set(connect_id, ended); self.worker_ended.unlock()
+  let m = self.workers.lock(); m.set(connect_id, ch); self.workers.unlock()
 }
 
-// P1-6: atomically remove worker from registry and close its outbound channel under the same lock
-// so no caller can enqueue onto a closing worker before drain_fail_group_out runs.
+// P1-6: clear stop/ended maps first while `has_worker` is still true, then atomically remove
+// the worker and close its outbound channel under the same lock so no caller can enqueue late
+// and a respawned worker's `ended` channel can never be clobbered.
 pub fn GroupBridge::close_and_unregister_worker(self : GroupBridge, connect_id : String) -> Unit {
+  let ms = self.worker_stops.lock(); let _ = ms.remove(connect_id); self.worker_stops.unlock()
+  let me = self.worker_ended.lock(); let _ = me.remove(connect_id); self.worker_ended.unlock()
   let m = self.workers.lock()
   let ch_opt = m.get(connect_id)
   let _ = m.remove(connect_id)
   match ch_opt { Some(ch) => ch.close(); None => () }
   self.workers.unlock()
-  let ms = self.worker_stops.lock(); let _ = ms.remove(connect_id); self.worker_stops.unlock()
 }
 
-pub fn GroupBridge::signal_worker_ended(self : GroupBridge, connect_id : String) -> Unit {
-  let me = self.worker_ended.lock()
-  let ended_opt = me.get(connect_id)
-  let _ = me.remove(connect_id)
-  self.worker_ended.unlock()
-  match ended_opt {
-    Some(ch) => { let _ = ch.send(true) }
-    None => ()
+fn group_cfg_matches(data : String, id : String, sig : String) -> Bool {
+  match find_live_group_cfg(data, id) {
+    Some(latest) => latest.enabled && group_scope_signature(data, latest) == sig
+    None => false
   }
 }
 

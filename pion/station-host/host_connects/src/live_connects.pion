@@ -458,7 +458,8 @@ pub fn start_live_connects(
                 }
                 if changed {
                   sup_gb.clear_auth_failed(c.id)
-                  sup_h.register_channel(c.id, connects_proto::ConnectKind::Group, true, c.group_key, c.group_server)
+                  let _ = sup_gb.begin_disconnect(c.id)
+                  sup_h.register_group_status(c)
                   seen_state.set(c.id, state_key)
                 }
                 if !sup_gb.has_worker(c.id) {
