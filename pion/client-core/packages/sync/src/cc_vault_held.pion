@@ -35,6 +35,9 @@ pub struct VaultHost {
   secure_get : (String, String, (Result[Option[Bytes], String]) -> Unit) -> Unit
   secure_set : (String, Bytes, (Result[Unit, String]) -> Unit) -> Unit
   random : (Int) -> Bytes
+  /// A request to a service out on the net (`host.fetch`: a sign-in's code changed for its token): its status and
+  /// body, or why it went nowhere.
+  fetch : (String, String, Array[(String, String)], Bytes, (Result[(Int, Bytes), String]) -> Unit) -> Unit
 }
 
 /// A vault's key unsealed here (`mem.keys`): until when, and the capability it was unsealed under.
@@ -70,10 +73,17 @@ struct VaultMem {
   spreads : Map[String, Array[(Option[String], () -> Unit, Bool)]]
   /// What was held changed since the runtime last asked (`take_vault_touched`): its own chats told again.
   mut chats_touched : Bool
+  /// What runs one at a time under a slot (`#giving` of a vault, `#certifying` of a workspace) and waits its turn.
+  turns : Map[String, Array[(() -> Unit) -> Unit]]
+  /// Where each station's pages of dismissals and of asks taken back go on from (`dismissCursors`, `cancelledCursors`).
+  dismiss_cursors : Map[String, (String, String)]
+  cancelled_cursors : Map[String, (String, Int64, String)]
+  /// The requests decided here and how (`vaultDecided`), shown on their cards before their stations say so.
+  decided : Array[(String, base_codec::Json)]
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false }
+  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [] }
 }
 
 /// Give the core its host for the vault (once, as the session starts): this app keeps keys from then on.
@@ -235,6 +245,15 @@ fn VaultHeldEdit::map(self : VaultHeldEdit, field : String) -> Array[(String, ba
 
 fn VaultHeldEdit::put(self : VaultHeldEdit, field : String, v : base_codec::Json) -> Unit {
   self.held = self.held.with(field, v)
+  self.dirty = true
+}
+
+/// A field taken out of the record (`delete h[field]`).
+fn VaultHeldEdit::drop(self : VaultHeldEdit, field : String) -> Unit {
+  if self.held.get(field).is_none() {
+    return
+  }
+  self.held = self.held.without(field)
   self.dirty = true
 }
 
@@ -518,6 +537,9 @@ fn ClientCore::vault_let_go_account(self : ClientCore) -> Unit {
   self.vault.refused.clear()
   self.vault.settled.clear()
   self.vault.came_read.clear()
+  self.vault.dismiss_cursors.clear()
+  self.vault.cancelled_cursors.clear()
+  self.vault.decided.clear()
   // (spreads waiting let go of, each told it ran: what it was asked under went)
   let waiting : Array[() -> Unit] = []
   let ks = self.vault.spreads.keys()

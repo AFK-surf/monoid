@@ -1,0 +1,284 @@
+// A service's sign-in as its person kept in their vault, the IO half of `client/core-ts/src/vault/oauth.ts` `begin`
+// and `complete` (`vault.oauthBegin`, `vault.oauthComplete`), on `vault_core`'s pure half (`oauth.pion`). What began
+// is kept on the device beside the device's own preferences (host storage `device/prefs`, its `vaultOauth`, every other
+// key of it written back as read), read fail-closed: one that cannot be read refuses the call and is never written
+// over. The code is changed for the token on this device alone (PKCE, no secret), the request sent by the host
+// (`VaultHost.fetch`), never through still.fail cloud or a station.
+
+import "base_codec"
+import "i18n"
+import "protocol"
+import "vault_core"
+
+/// Where the device's tables keep its preferences (`Device`'s `device/prefs`) and what began a sign-in in them.
+let VAULT_DEVICE_PREFS : String = "device/prefs"
+
+let VAULT_OAUTH_KEY : String = "vaultOauth"
+
+/// What began, as kept, with the rest of the device's preferences beside it; Err where it cannot be read.
+fn ClientCore::vault_oauth_read_k(self : ClientCore, k : (Result[(Array[(String, base_codec::Json)], Array[(String, vault_core::OauthPending)]), protocol::CoreError]) -> Unit) -> Unit {
+  let host = match self.vault.host {
+    Some(h) => h
+    None => {
+      k(Err(vault_err("vault_unavailable", self.vault_unavailable_word())))
+      return
+    }
+  }
+  host.storage_get(VAULT_DEVICE_PREFS, fn(r : Result[Option[Bytes], String]) -> Unit {
+    let unread = fn(why : String) -> protocol::CoreError { vault_err("storage", "what began a sign-in could not be read: " + why) }
+    let table = match r {
+      Err(e) => {
+        k(Err(unread(e)))
+        return
+      }
+      Ok(None) => []
+      Ok(Some(b)) =>
+      match base_codec::json_parse(bytes_to_str(b)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs.copy()
+        _ => {
+          k(Err(unread("device/prefs is not an object")))
+          return
+        }
+      }
+    }
+    let kept = match base_codec::json_obj_get(table, VAULT_OAUTH_KEY) {
+      Some(j) => Some(base_codec::json_stringify(j))
+      None => None
+    }
+    match vault_core::oauth_pending_of(kept) {
+      Ok(all) => k(Ok((table, all)))
+      Err(e) => k(Err(unread(e)))
+    }
+  })
+}
+
+/// What began written back (`keepPending`), the table's other keys as they were read.
+fn ClientCore::vault_oauth_keep_k(self : ClientCore, table : Array[(String, base_codec::Json)], all : Array[(String, vault_core::OauthPending)], k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  let host = match self.vault.host {
+    Some(h) => h
+    None => {
+      k(Err(vault_err("vault_unavailable", self.vault_unavailable_word())))
+      return
+    }
+  }
+  let kept = vault_core::oauth_keep_pending(all, self.rt.now())
+  let pending = match base_codec::json_parse(vault_core::oauth_pending_json(kept)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+  }
+  let next = table.copy()
+  base_codec::json_obj_set(next, VAULT_OAUTH_KEY, pending)
+  host.storage_set(VAULT_DEVICE_PREFS, base_codec::json_stringify(base_codec::json_obj(next)).to_bytes(), fn(w : Result[Unit, String]) -> Unit {
+    match w {
+      Ok(_) => k(Ok(()))
+      Err(e) => k(Err(vault_err("storage", e)))
+    }
+  })
+}
+
+/// `vault.oauthBegin`: the service's sign-in page for the person, into `vault` (or for an agent's request to keep one,
+/// `request`), coming back to `back`; what began kept first.
+fn ClientCore::vault_oauth_begin_k(self : ClientCore, ws : String, vault_id : String, provider : String, back : String, request : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let p = match vault_core::oauth_provider_of(provider) {
+    Some(x) => x
+    None => {
+      k(Err(vault_err("vault_oauth_unknown", i18n::tr(self.lang, "core-misc.vault.oauth.unknown", []))))
+      return
+    }
+  }
+  if !vault_core::oauth_back_ok(back) {
+    k(Err(vault_err("invalid_params", "back: web, an app's scheme or a loopback address")))
+    return
+  }
+  let nonce_bytes = self.vault_random(16)
+  let verifier_bytes = self.vault_random(32)
+  let nonce = vault_core::b64url(nonce_bytes)
+  let verifier = vault_core::b64url(verifier_bytes)
+  vault_core::zero_bytes(verifier_bytes)
+  let state = vault_core::oauth_state_text(nonce, ws, back)
+  let url = vault_core::oauth_authorize_url(p, self.cloud_origin, state, verifier)
+  self.vault_oauth_read_k(fn(r : Result[(Array[(String, base_codec::Json)], Array[(String, vault_core::OauthPending)]), protocol::CoreError]) -> Unit {
+    let (table, all) = match r {
+      Ok(x) => x
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+    }
+    let next = all.copy()
+    next.push((nonce, vault_core::OauthPending::{
+      ws,
+      vault: vault_id,
+      request: if request.length() > 0 { Some(request) } else { None },
+      provider: p.id,
+      verifier,
+      state,
+      at: self.rt.now(),
+      extra: [],
+    }))
+    self.vault_oauth_keep_k(table, next, fn(w : Result[Unit, protocol::CoreError]) -> Unit {
+      match w {
+        Ok(_) => k(Ok(base_codec::json_obj([("url", base_codec::json_str(url))])))
+        Err(e) => k(Err(e))
+      }
+    })
+  })
+}
+
+/// One form's `POST` to a service through the host (`host.fetch`): its status and body, or why it went nowhere.
+fn ClientCore::vault_oauth_post_k(self : ClientCore, url : String, body : String, k : (Result[(Int, Bytes), String]) -> Unit) -> Unit {
+  match self.vault.host {
+    Some(h) => (h.fetch)("POST", url, [("content-type", "application/x-www-form-urlencoded")], body.to_bytes(), k)
+    None => k(Err("no host"))
+  }
+}
+
+/// `vault.oauthComplete`: what the browser came back with (`query`): the code changed for the person's token here,
+/// kept as the vault's editor keeps a token (given to agents through the proxy to the service's hosts alone), or, begun
+/// for an agent's request, its card approved with it as typed in. What began is let go of whatever comes of it.
+fn ClientCore::vault_oauth_complete_k(self : ClientCore, ws : String, query : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let failed = fn(why : String) -> protocol::CoreError { vault_err("vault_oauth_failed", i18n::tr(self.lang, "core-misc.vault.oauth.failed", [("why", why)])) }
+  self.vault_oauth_read_k(fn(r : Result[(Array[(String, base_codec::Json)], Array[(String, vault_core::OauthPending)]), protocol::CoreError]) -> Unit {
+    let (table, all) = match r {
+      Ok(x) => x
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+    }
+    let after = fn(left : Option[Array[(String, vault_core::OauthPending)]], then : () -> Unit) -> Unit {
+      match left {
+        Some(l) =>
+        self.vault_oauth_keep_k(table, l, fn(w : Result[Unit, protocol::CoreError]) -> Unit {
+          match w {
+            Ok(_) => then()
+            Err(e) => k(Err(e))
+          }
+        })
+        None => then()
+      }
+    }
+    match vault_core::oauth_came(query, ws, all, self.rt.now()) {
+      vault_core::OauthCame::Refused(code, left) =>
+      after(left, fn() -> Unit {
+        let mut why = ""
+        for x in vault_core::oauth_parse_query(query) {
+          if x.0 == "error" && why.length() == 0 {
+            why = x.1
+          }
+        }
+        k(Err(match code {
+          "cancelled" => vault_err("cancelled", i18n::tr(self.lang, "core-misc.vault.oauth.denied", []))
+          "vault_oauth_stale" => vault_err("vault_oauth_stale", i18n::tr(self.lang, "core-misc.vault.oauth.stale", []))
+          _ => failed(why)
+        }))
+      })
+      vault_core::OauthCame::Exchange(began, code, left) =>
+      after(Some(left), fn() -> Unit {
+        let p = match vault_core::oauth_provider_of(began.provider) {
+          Some(x) => x
+          None => {
+            k(Err(failed("")))
+            return
+          }
+        }
+        self.vault_oauth_post_k(p.token, vault_core::oauth_token_body(p, self.cloud_origin, code, began.verifier), fn(res : Result[(Int, Bytes), String]) -> Unit {
+          let (status, body) = match res {
+            Ok(x) => x
+            Err(e) => {
+              k(Err(failed(e)))
+              return
+            }
+          }
+          let answer = match base_codec::json_parse(bytes_to_str(body)) {
+            base_codec::JsonParseResult::Ok(j) => j
+            base_codec::JsonParseResult::Err(_) => {
+              k(Err(failed("HTTP " + status.to_string())))
+              return
+            }
+          }
+          let (token, user, team, expires) = match vault_core::oauth_slack_answer(codec_to_form(answer)) {
+            Ok(x) => x
+            Err(why) => {
+              k(Err(failed(why)))
+              return
+            }
+          }
+          self.vault_oauth_who_k(token, fn(who : Option[String]) -> Unit {
+            let name = p.name + " · " + team + (match who { Some(w) => " · " + w; None => "" }) // non-ui: the item's name as `oauth.ts` writes it
+            match began.request {
+              Some(req) =>
+              self.vault_approve_k(ws, req, "once", Some(base_codec::json_obj([("secret", base_codec::json_str(token))])), None, None, None, fn(a : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+                match a {
+                  Ok(_) => k(Ok(base_codec::json_obj([("name", base_codec::json_str(name))])))
+                  Err(e) => k(Err(e))
+                }
+              })
+              None => {
+                let lasts = if expires > 0.0 {
+                  let hours = (expires / 3600.0 + 0.5).floor()
+                  i18n::tr(self.lang, "core-misc.vault.oauth.expires", [("hours", (if hours < 1.0 { 1.0 } else { hours }).to_int64().to_string()), ("service", p.name)])
+                } else {
+                  ""
+                }
+                let about = i18n::tr(self.lang, "core-misc.vault.oauth.about", [
+                  ("service", p.name),
+                  ("team", team),
+                  ("who", match who { Some(w) => w; None => user }),
+                  ("hosts", p.hosts.join(", ")),
+                ]) +
+                lasts
+                let plain = base_codec::json_obj([
+                  ("kind", base_codec::json_str("token")),
+                  ("name", base_codec::json_str(name)),
+                  ("fields", base_codec::json_obj([("value", base_codec::json_str(token))])),
+                  ("notes", base_codec::json_str(about)),
+                ])
+                let listing = base_codec::json_obj([
+                  ("name", base_codec::json_str(name)),
+                  ("about", base_codec::json_str(about)),
+                  ("kind", base_codec::json_str("token")),
+                  ("modes", base_codec::json_arr([base_codec::json_str("proxy")])),
+                  ("hosts", vj_json_strings(p.hosts)),
+                ])
+                if began.vault == VAULT_PLAIN {
+                  k(Err(vault_err("vault_locked", i18n::tr(self.lang, "core-misc.vault.plainLocked", []))))
+                  return
+                }
+                match (vault_core::plain_of(self.lang, plain), vault_core::listing_of(self.lang, Some(listing))) {
+                  (Ok(pl), Ok(li)) =>
+                  self.vault_put_item_call_k(ws, began.vault, None, pl, li, None, fn(w : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+                    match w {
+                      Ok(_) => k(Ok(base_codec::json_obj([("name", base_codec::json_str(name))])))
+                      Err(e) => k(Err(e))
+                    }
+                  })
+                  (Err(e), _) | (_, Err(e)) => k(Err(vault_err(e.code, e.message)))
+                }
+              }
+            }
+          })
+        })
+      })
+    }
+  })
+}
+
+/// Who the token is of, as Slack names them (`slackWho`: `auth.test`'s `user`, the token as a form's field); none where
+/// it does not say.
+fn ClientCore::vault_oauth_who_k(self : ClientCore, token : String, k : (Option[String]) -> Unit) -> Unit {
+  self.vault_oauth_post_k("https://slack.com/api/auth.test", vault_core::oauth_form([("token", token)]), fn(r : Result[(Int, Bytes), String]) -> Unit {
+    match r {
+      Ok((_, body)) =>
+      match base_codec::json_parse(bytes_to_str(body)) {
+        base_codec::JsonParseResult::Ok(j) =>
+        match (base_codec::json_get(j, "ok"), vj_field(j, "user")) {
+          (Some(base_codec::Json::Bool(true)), Some(u)) => k(Some(u))
+          _ => k(None)
+        }
+        base_codec::JsonParseResult::Err(_) => k(None)
+      }
+      Err(_) => k(None)
+    }
+  })
+}

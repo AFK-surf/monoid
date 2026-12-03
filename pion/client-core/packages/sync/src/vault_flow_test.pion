@@ -41,6 +41,11 @@ struct VtStation {
   // (an item's write answered with a later tombstone of it, signed by what this hands back; an older one it holds)
   tomb : Array[(base_codec::Json) -> base_codec::Json]
   mut stale_receipt : Bool
+  // (asks to join, their dismissals and key asks it keeps; a decision told of a request it no longer has refused)
+  joins : Array[base_codec::Json]
+  dismisses : Array[base_codec::Json]
+  asks : Array[base_codec::Json]
+  mut gone : Bool
 }
 
 fn VtStation::new() -> VtStation {
@@ -61,6 +66,10 @@ fn VtStation::new() -> VtStation {
     broken_receipt: false,
     tomb: [],
     stale_receipt: false,
+    joins: [],
+    dismisses: [],
+    asks: [],
+    gone: false,
   }
 }
 
@@ -152,7 +161,27 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
       self.boxes.push(body)
       vt_reply(200, base_codec::json_obj([("box", body)]))
     }
-    ("GET", "/vault/asks") => vt_reply(200, base_codec::json_obj([("asks", base_codec::json_arr([]))]))
+    ("GET", "/vault/asks") => vt_reply(200, base_codec::json_obj([("asks", base_codec::json_arr(self.asks))]))
+    ("PUT", "/vault/asks") => {
+      self.asks.push(body)
+      vt_reply(200, base_codec::json_obj([("ask", body)]))
+    }
+    ("GET", "/vault/joins") => vt_reply(200, base_codec::json_obj([("joins", base_codec::json_arr(self.joins)), ("dismisses", base_codec::json_arr(self.dismisses))]))
+    ("PUT", "/vault/joins") => {
+      self.joins.push(body)
+      vt_reply(200, base_codec::json_obj([("join", body)]))
+    }
+    ("PUT", "/vault/joins/dismiss") => {
+      self.dismisses.push(body)
+      vt_reply(200, base_codec::json_obj([("dismiss", body)]))
+    }
+    ("POST", "/vault/grants") | ("POST", "/vault/denials") | ("POST", "/vault/saves") | ("POST", "/vault/described") | ("POST", "/vault/removed") |
+    ("POST", "/vault/browses") =>
+    if self.gone {
+      vt_reply(409, base_codec::json_obj([("error", base_codec::json_str("no such request")), ("code", base_codec::json_str("vault_refused"))]))
+    } else {
+      vt_reply(200, base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    }
     ("GET", "/vault/uses") => vt_reply(200, base_codec::json_obj([("uses", base_codec::json_arr([]))]))
     ("GET", "/vault/cross-uses") => vt_reply(200, base_codec::json_obj([("uses", base_codec::json_arr([]))]))
     ("POST", "/vault/vaults/latest") => vt_reply(200, base_codec::json_obj([("vaults", base_codec::json_arr([]))]))
@@ -253,10 +282,13 @@ struct VtHost {
   mut drawn : Int
   // (the storage's writes refused with these words while set)
   mut fail_set : Option[String]
+  // (what went out on the net, and what each URL answers)
+  fetched : Array[(String, String)]
+  answers : Map[String, String]
 }
 
 fn VtHost::new() -> VtHost {
-  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None }
+  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None, fetched: [], answers: Map::new() }
 }
 
 fn VtHost::host(self : VtHost) -> VaultHost {
@@ -317,6 +349,13 @@ fn VtHost::host(self : VtHost) -> VaultHost {
         b[i] = ((self.drawn * 31 + i * 7 + 1) & 0xFF) as Byte
       }
       b
+    },
+    fetch: fn(_m : String, url : String, _h : Array[(String, String)], body : Bytes, k : (Result[(Int, Bytes), String]) -> Unit) -> Unit {
+      self.fetched.push((url, bytes_to_str(body)))
+      match self.answers.get(url) {
+        Some(a) => k(Ok((200, a.to_bytes())))
+        None => k(Err("offline"))
+      }
     },
   }
 }
@@ -751,7 +790,7 @@ test "vault: calls of later waves refused as unknown; a vault's prompts and brow
   let st = VtStation::new()
   let h = VtHost::new()
   let core = vt_core(rt, "vt-misc", st, h)
-  for name in ["vault.addDevice", "vault.setMembers", "vault.ask", "vault.setup", "vault.recover", "vault.oauthBegin", "vault.requestJoin"] {
+  for name in ["vault.setup", "vault.recover", "vault.setupPreview", "vault.acceptTofu", "vault.withdraw"] {
     let a = vt_call(core, 1, name, "{" + vt_ws() + "}")
     vt_must(vt_code(a) == "unknown_call", name + ": " + base_codec::json_stringify(a))
   }

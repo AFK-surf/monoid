@@ -91,14 +91,28 @@ fn ClientCore::vault_station_opened(self : ClientCore, address : String) -> Unit
 /// lock as held here as it is put with what is held. `force`: a station just answered a call, read though its link is
 /// not said up.
 fn ClientCore::vault_read_station(self : ClientCore, address : String, force : Bool) -> Unit {
+  self.vault_read_station_k(address, force, fn() -> Unit { () })
+}
+
+/// `readStation`, `done` told once as it ends, whatever came of it (what was asked under gone among it).
+fn ClientCore::vault_read_station_k(self : ClientCore, address : String, force : Bool, done : () -> Unit) -> Unit {
+  let ended = [false]
+  let done = fn() -> Unit {
+    if !ended[0] {
+      ended[0] = true
+      done()
+    }
+  }
   if !force && !self.stars_reached(address) {
+    done()
     return
   }
   let (ws, station) = self.vault_station_of(address)
   if !self.can_read_workspace(ws) {
+    done()
     return
   }
-  let _ = self.vault_get(address, "/vault/plain", fn(pst : Int, plain : base_codec::Json) -> Unit {
+  let sent = self.vault_get(address, "/vault/plain", fn(pst : Int, plain : base_codec::Json) -> Unit {
     let plain_items = if vault_ok_status(pst) { Some(vj_arr(base_codec::json_get(plain, "items"))) } else { None }
     if plain_items.is_some() || pst == 404 {
       let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
@@ -146,11 +160,17 @@ fn ClientCore::vault_read_station(self : ClientCore, address : String, force : B
         }
       })
     }
-    let _ = self.vault_get(address, "/vault/requests", fn(rst : Int, rq : base_codec::Json) -> Unit {
+    let asked = self.vault_get(address, "/vault/requests", fn(rst : Int, rq : base_codec::Json) -> Unit {
       let requests = if vault_ok_status(rst) { vj_arr(base_codec::json_get(rq, "requests")) } else { [] }
-      self.vault_read_vaults(address, ws, station, requests, force)
-    })
-  })
+      self.vault_read_vaults(address, ws, station, requests, force, done)
+    }, on_drop=done)
+    if !asked {
+      done()
+    }
+  }, on_drop=done)
+  if !sent {
+    done()
+  }
 }
 
 fn vault_core_scope(s : String) -> Bool {
@@ -158,12 +178,16 @@ fn vault_core_scope(s : String) -> Bool {
 }
 
 /// `readStation`'s vaults: what was held as they were asked (a listing says nothing of a vault written there after).
-fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : String, station : String, requests : Array[base_codec::Json], force : Bool) -> Unit {
+fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : String, station : String, requests : Array[base_codec::Json], force : Bool, done : () -> Unit) -> Unit {
   let then = match self.vault_held(ws) {
     Ok(x) => VaultHeldEdit::of(x)
-    Err(_) => return
+    Err(_) => {
+      done()
+      return
+    }
   }
-  let _ = self.vault_get(address, "/vault/vaults", fn(vst : Int, vs : base_codec::Json) -> Unit {
+  let ok = fn() -> Bool { self.can_read_workspace(ws) }
+  let read = self.vault_get(address, "/vault/vaults", fn(vst : Int, vs : base_codec::Json) -> Unit {
     if !vault_ok_status(vst) {
       if vst >= 400 && vst < 500 {
         let code = self.station_refusal(vst, vs).code
@@ -179,25 +203,45 @@ fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : Strin
         })
       }
       self.vault_take_requests(ws, station, requests)
+      done()
       return
     }
     let list = vj_arr(base_codec::json_get(vs, "vaults"))
-    let _ = self.vault_get(address, "/vault/items", fn(ist : Int, its : base_codec::Json) -> Unit {
+    let discoverable = vj_arr(base_codec::json_get(vs, "discoverable"))
+    let a = self.vault_get(address, "/vault/items", fn(ist : Int, its : base_codec::Json) -> Unit {
       if !vault_ok_status(ist) {
+        done()
         return
       }
       let all = vj_arr(base_codec::json_get(its, "items"))
-      let _ = self.vault_get(address, "/vault/boxes", fn(bst : Int, bx : base_codec::Json) -> Unit {
+      let b = self.vault_get(address, "/vault/boxes", fn(bst : Int, bx : base_codec::Json) -> Unit {
         if !vault_ok_status(bst) {
+          done()
           return
         }
-        let _ = self.vault_get(address, "/vault/asks", fn(ast : Int, ak : base_codec::Json) -> Unit {
+        let c = self.vault_get(address, "/vault/asks", fn(ast : Int, ak : base_codec::Json) -> Unit {
           let asks = if vault_ok_status(ast) { vj_arr(base_codec::json_get(ak, "asks")) } else { [] }
-          self.vault_took_station(address, ws, station, then, list, all, bx, asks, requests, force)
-        })
-      })
-    })
-  })
+          // (a station from before joins answers none: no joins read)
+          self.vault_read_joins_pages(address, ok, fn(joins : Option[VaultJoinsRead]) -> Unit {
+            self.vault_took_station(address, ws, station, then, list, all, bx, asks, requests, force, discoverable, joins)
+            done()
+          })
+        }, on_drop=done)
+        if !c {
+          done()
+        }
+      }, on_drop=done)
+      if !b {
+        done()
+      }
+    }, on_drop=done)
+    if !a {
+      done()
+    }
+  }, on_drop=done)
+  if !read {
+    done()
+  }
 }
 
 /// What a station's read brought, put with what is held (`readStation`'s second half).
@@ -213,8 +257,11 @@ fn ClientCore::vault_took_station(
   asks : Array[base_codec::Json],
   requests : Array[base_codec::Json],
   force : Bool,
+  discoverable : Array[base_codec::Json],
+  joins : Option[VaultJoinsRead],
 ) -> Unit {
   let boxes = vj_arr(base_codec::json_get(bx, "boxes"))
+  let lock = match self.vault_lock_of(ws) { Ok(l) => Some(l); Err(_) => None }
   let sub = self.membership.effective_sub()
   // (the members' chains and roles first, so their certificates and workspace vaults check out on this very read)
   self.vault_take_chains(ws, sub, bx)
@@ -282,6 +329,18 @@ fn ClientCore::vault_took_station(
     for a in asks {
       vault_merge_ask(h, a, fit)
     }
+    vault_merge_discoverable(h, ws, station, discoverable, sub)
+    match joins {
+      Some(r) => {
+        for j in r.joins {
+          vault_merge_join(h, j, lock)
+        }
+        for d in r.dismisses {
+          vault_merge_join_dismiss(h, d, lock)
+        }
+      }
+      None => ()
+    }
     vault_requests_in(h, station, requests, settled)
   })
   // Each item as the latest version any station holds.
@@ -302,6 +361,7 @@ fn ClientCore::vault_took_station(
   }
   // (this device's certificate brought to a station that lacks it, so what its agents ask to keep is sealed to it too)
   let mut publish : Option[base_codec::Json] = None
+  let mut mine_here = false
   match self.vault_lock_of(ws) {
     Ok(lock) =>
     match self.vault_me(ws, lock) {
@@ -310,6 +370,7 @@ fn ClientCore::vault_took_station(
         Ok(x) =>
         match vault_box_for(VaultHeldEdit::of(x), lock, device, me_sub) {
           Some(mine) => if self.vault.box == Some(vj_field(mine, "box")) {
+            mine_here = true
             let mut there = false
             for c in boxes {
               if vj_field(c, "device") == Some(device) && vj_sig_key(c) == vj_sig_key(mine) && vj_num(c, "at") >= vj_num(mine, "at") {
@@ -329,6 +390,11 @@ fn ClientCore::vault_took_station(
     Err(_) => ()
   }
   let _ = force
+  // (this device's own asks and asks to join, and the dismissals it signed, brought where the station lacks them)
+  if mine_here {
+    self.vault_backfill_asks(address, asks)
+    self.vault_backfill_joins(address, joins)
+  }
   // (what it lacks brought once the certificate is there: a copy sealed to this device is taken by it then)
   match publish {
     Some(mine) => {

@@ -395,7 +395,13 @@ fn wire_core_storage(core : sync::ClientCore, sh : shell::Shell, prefs_map : Map
       }
       _ => ()
     }
-    write_storage_json(sh, "device/prefs", base_codec::json_obj([("device", next_prefs)]))
+    // (the table's other keys, what began a vault's sign-in among them (`vaultOauth`), written back as they are kept)
+    let table : Array[(String, base_codec::Json)] = match read_storage_json(sh, "device/prefs") {
+      Some(base_codec::Json::Obj(fs)) => fs.copy()
+      _ => []
+    }
+    base_codec::json_obj_set(table, "device", next_prefs)
+    write_storage_json(sh, "device/prefs", base_codec::json_obj(table))
   })
   // Non-blocking single-in-flight async host purge mirror (Invariant 2: ZERO sync host reader or `drain_until` in commits!).
   core.membership.set_host_pending_purges_async_writer(fn(

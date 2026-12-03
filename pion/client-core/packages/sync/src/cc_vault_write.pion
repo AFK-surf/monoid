@@ -84,8 +84,13 @@ fn ClientCore::vault_put_vault_k(
   cap : VaultCapability,
   local_ok : Bool,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  query : Option[String] = None,
 ) -> Unit {
   let id = vj_text(next, "id")
+  let path = match query {
+    Some(q) => "/vault/vaults?" + q
+    None => "/vault/vaults"
+  }
   let sub = self.membership.effective_sub()
   let stale = fn() -> protocol::CoreError { vault_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale", [])) }
   if cap.workspace != ws || cap.vault_id != id || !cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) {
@@ -125,7 +130,7 @@ fn ClientCore::vault_put_vault_k(
       return
     }
     let s = targets[n]
-    self.vault_try_k(ws + "/" + s, "/vault/vaults", next, targets.length() > 1, cap, fn(t : VaultTry) -> Unit {
+    self.vault_try_k(ws + "/" + s, path, next, targets.length() > 1, cap, fn(t : VaultTry) -> Unit {
       if !cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) {
         k(Err(stale()))
         return
@@ -164,6 +169,20 @@ fn ClientCore::vault_put_vault_k(
     })
   })
   (step[0])(0)
+}
+
+/// `vault_put_vault_k` with a query beside it (`#putVault`'s `query`).
+fn ClientCore::vault_put_vault_q(
+  self : ClientCore,
+  ws : String,
+  next : base_codec::Json,
+  station : String,
+  cap : VaultCapability,
+  local_ok : Bool,
+  query : Option[String],
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  self.vault_put_vault_k(ws, next, station, cap, local_ok, k, query~)
 }
 
 /// Whether a station's receipt of an item holds it as sent or after (`#putItem`'s `rawOk`): this workspace's, vault's

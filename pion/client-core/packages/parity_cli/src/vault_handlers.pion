@@ -398,6 +398,21 @@ fn handle_vault_op(op : String, args : base_codec::Json) -> Option[String] {
         Err(e) => err_resp(lock::error_msg(e))
       }
     }
+    "vc.grantSecs" => ok_resp(base_codec::json_int64(vault_core::grant_secs(get_str(args, "scope"))))
+    "vc.grantTimeout" =>
+    match vault_core::grant_timeout_of(get_str(args, "scope"), base_codec::json_get(args, "timeout")) {
+      Ok(Some(t)) => ok_resp(t)
+      Ok(None) => ok_resp(base_codec::json_null())
+      Err(_) => err_resp("invalid timeout")
+    }
+    "vc.requestGone" => pv_bool(vault_core::request_gone(get_str(args, "code"), get_str(args, "message")))
+    "vc.typedFields" =>
+    match vault_core::typed_fields("zh", match base_codec::json_get(args, "save") { Some(x) => x; None => base_codec::json_null() }, base_codec::json_get(args, "typed")) {
+      Ok(Some(f)) => ok_resp(f)
+      Ok(None) => ok_resp(base_codec::json_null())
+      Err(e) => err_resp(e.code)
+    }
+    "vc.discoverableOk" => pv_bool(vault_core::discoverable_ok(get_str(args, "ws"), match base_codec::json_get(args, "d") { Some(x) => x; None => base_codec::json_null() }))
     _ => return None
   }
   Some(out)
