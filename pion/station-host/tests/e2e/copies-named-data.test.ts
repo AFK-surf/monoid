@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSy
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { setupRetireHarness, skip, fresh, given, readJson, pair, chat, attach } from "./fault-replica-retire-harness.ts";
+import { setupRetireHarness, skip, fresh, given, readJson, pair, chat, attach, http, sha, rows } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
 
@@ -67,6 +67,14 @@ test("a chat's files kept by the other station where its room is outside the dat
   const oneHash = await attach(alpha.door, outside.thread, "elsewhere.txt", one, "its file");
   const twoHash = await attach(alpha.door, mounted.thread, "mounted.txt", two, "its file");
   assert.equal(readdirSync(disk).length, 1, "the file is on the other disk");
+  // (the file named again by where it really is, on the other disk: kept as the chat names it, its own name shown)
+  const real = join(disk, readdirSync(disk)[0]);
+  const again = await http(alpha.door, `/admin-api/threads/${mounted.thread}/messages`, { body: { text: "it again", attachments: [{ path: real, name: "mounted.txt" }] } });
+  assert.ok(again.status < 300, again.text);
+  const said = rows<{ attachments: string }>(a.data, "SELECT attachments FROM entries WHERE thread = ? AND kind = 'message' AND text = 'it again'", mounted.thread);
+  const named = said.flatMap((r) => JSON.parse(r.attachments));
+  assert.deepEqual(named.map((x: any) => [x.name, x.path]), [["mounted.txt", join(ws, "uploads", readdirSync(disk)[0])]]);
+  assert.equal(sha(readFileSync(real)), twoHash);
   const head = await given("alpha's copy kept on beta with both files", () => keptWith(b.data, a.id, [oneHash, twoHash]), both, 60_000);
   const kept = join(b.data, "replicas", "w1", a.id, "files");
   assert.equal(head.origin, a.id);

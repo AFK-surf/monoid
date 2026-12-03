@@ -82,6 +82,8 @@ fn read_under(root : String, rel : String, most : Int) -> Result[Option[Bytes], 
     Ok(b) => Ok(Some(b))
     Err(-2) => Ok(None)
     Err(-6) => Err("too large")
+    // (a directory or other no-file in its place)
+    Err(-4) => Err("not a file: " + rel)
     // (a directory on the way not there yet is nothing there; a link is refused)
     Err(-5) => if no_link_along(root, rel) && !is_file_under(root, rel) { Ok(None) } else { Err("a link in a copy's path") }
     Err(_) => Err("unreadable: " + rel)

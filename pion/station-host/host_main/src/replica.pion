@@ -182,7 +182,9 @@ fn step_exporter_cmd[T](
   }
 }
 
-fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping : AtomicInt, cmds : Channel[ExporterCmd]) -> Unit {
+// The export's actor: one ask at a time, until the station stops (`stopping`, looked at every tenth of a second, no
+// message needed), then its program closed and its end told on `ended`.
+fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping : AtomicInt, cmds : Channel[ExporterCmd], ended : Channel[Result[Unit, String]]) -> Unit {
   let mut places = ""
   // (one that does not start is started again at the next ask, as one that ended is; the station serves meanwhile,
   // the copies told why at each ask)
@@ -191,8 +193,15 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping
     Err(e) => { io_eprintln(w, "replica exporter not started: " + e); None }
   }
   let mut next = 2L
+  let mut closed : Result[Unit, String] = Ok(())
   while true {
-    match cmds.recv() {
+    let got = match cmds.recv_timeout(100L) {
+      Ok(x) => x
+      Err(_) => { if stopping.load() != 0 { break }; continue }
+    }
+    match got {
+      // (none asked of it, or started again, once the station stops)
+      Some(Ask(_, reply)) if stopping.load() != 0 => { let _ = reply.send(Err("replica exporter stopping")) }
       // (one that ended, or was let go idle, started again first, told where the station is)
       Some(Ask(line, reply)) => {
         let message = match json::parse(line) { Ok(m) => m; Err(e) => { let _ = reply.send(Err(e)); continue } }
@@ -223,15 +232,11 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping
         alive = next_alive
         if !keep { break }
       }
-      None => {
-        match alive {
-          Some(ch) => { alive = None; let _ = close_exporter_child(w, ch, pid) }
-          None => ()
-        }
-        break
-      }
+      None => break
     }
   }
+  match alive { Some(ch) => closed = close_exporter_child(w, ch, pid); None => () }
+  let _ = ended.send(closed)
   // (asks after it stopped are told so: nothing waits on an export that is gone)
   cmds.close()
   while true {
@@ -264,22 +269,20 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
   scope(w, fn(s : Scope) -> Unit {
     let stopping = exporter.stopping
     // (the export starts beside the station, never before it: a stop while it is told where the station is ends it)
-    spawn(s, fn() -> Unit { run_exporter_actor(w, move argv, pid, stopping, cmds) })
+    let ended : Channel[Result[Unit,String]] = Channel::new(1)
+    spawn(s, fn() -> Unit { run_exporter_actor(w, move argv, pid, stopping, cmds, ended) })
     result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events)
     host_runtime::cancel(token)
-    // (an ask under way given up: its program closed within its two seconds, else ended)
+    // (two seconds at most from here, nothing sent that could wait: an ask under way given up, its program closed;
+    // one still held past them, even in a write to a program that reads nothing, has that program ended under it)
     exporter.stopping.store(1)
-    let done : Channel[Result[Unit,String]] = Channel::new(1)
-    let _ = cmds.send(ExporterCmd::Stop(done))
-    // (two seconds at most: an actor held past them, even in a write to a program that reads nothing, has that program
-    // ended under it, which ends the write)
-    stop_res = match done.recv_timeout(2000L) {
+    stop_res = match ended.recv_timeout(2000L) {
       Ok(Some(r)) => r
       Ok(None) => Ok(())
       Err(_) => {
         let p = exporter.pid.load()
         if p > 0 { let _ = station_sys::proc_kill(p, 9, true); let _ = station_sys::proc_kill(p, 9, false) }
-        match done.recv() { Some(r) => r; None => Ok(()) }
+        match ended.recv_timeout(3000L) { Ok(Some(r)) => r; _ => Err("replica exporter did not end") }
       }
     }
   })
