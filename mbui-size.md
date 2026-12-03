@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [17dcd09a6](https://github.com/AFK-surf/monoid/commit/17dcd09a60021807890827a794ef32b0ba28cd20) fix(pion/station-host): fix ways_relays CloudRoste | 0 | 0 | 0 | 31.99 |  | 30.84 | 59.21 | 125.93 | 123.06 |
 | [7e71c6e8e](https://github.com/AFK-surf/monoid/commit/7e71c6e8e05a89299c7822fb1d1ed2112262badd) fix(station): mark failed Codex code-mode calls an | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.78 | 123.06 |
 | [d892f9cd2](https://github.com/AFK-surf/monoid/commit/d892f9cd206f34e3c102aaa36bfd8482bd6baca5) feat(pion/station-host): ways take effect, cloudEn | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.78 | 123.06 |
 | [ce47ea68a](https://github.com/AFK-surf/monoid/commit/ce47ea68a7cc5891d834bf67d3e6f9b93237efda) perf(core): use O(1) UTF-8 byte length in weights( | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.78 | 123.06 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c27248cf9](https://github.com/AFK-surf/monoid/commit/c27248cf9abf738cd9cb88b06a43ec67be395c17) feat(pion-core): chat pages, station cards, job lo | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [0ad2e2677](https://github.com/AFK-surf/monoid/commit/0ad2e26772fcad82255b525786a2e8e5df3132b5) feat(core,mbui): name the subscription tier in ove | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [11c502aee](https://github.com/AFK-surf/monoid/commit/11c502aee6949dccc98886b01280ce83e78efd49) feat(ui,mbui): unify chat options, login, and phon | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.17 | 124.63 | 124.82 |
-| [fd92f58d6](https://github.com/AFK-surf/monoid/commit/fd92f58d671720eb494dbe5028c7ba82718c785f) fix(ui): move button and way_in leading icon/spinn | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.17 | 124.55 | 120.97 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [17dcd09a6](https://github.com/AFK-surf/monoid/commit/17dcd09a60021807890827a794ef32b0ba28cd20) fix(pion/station-host): fix ways_relays CloudRoste | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.13 |
 | [7e71c6e8e](https://github.com/AFK-surf/monoid/commit/7e71c6e8e05a89299c7822fb1d1ed2112262badd) fix(station): mark failed Codex code-mode calls an | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.18 |
 | [d892f9cd2](https://github.com/AFK-surf/monoid/commit/d892f9cd206f34e3c102aaa36bfd8482bd6baca5) feat(pion/station-host): ways take effect, cloudEn | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.72 |
 | [ce47ea68a](https://github.com/AFK-surf/monoid/commit/ce47ea68a7cc5891d834bf67d3e6f9b93237efda) perf(core): use O(1) UTF-8 byte length in weights( | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.16 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c27248cf9](https://github.com/AFK-surf/monoid/commit/c27248cf9abf738cd9cb88b06a43ec67be395c17) feat(pion-core): chat pages, station cards, job lo | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.13 |
 | [0ad2e2677](https://github.com/AFK-surf/monoid/commit/0ad2e26772fcad82255b525786a2e8e5df3132b5) feat(core,mbui): name the subscription tier in ove | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.03 |
 | [11c502aee](https://github.com/AFK-surf/monoid/commit/11c502aee6949dccc98886b01280ce83e78efd49) feat(ui,mbui): unify chat options, login, and phon | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.2 |
-| [fd92f58d6](https://github.com/AFK-surf/monoid/commit/fd92f58d671720eb494dbe5028c7ba82718c785f) fix(ui): move button and way_in leading icon/spinn | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.08 |
