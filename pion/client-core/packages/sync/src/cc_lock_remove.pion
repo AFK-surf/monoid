@@ -307,6 +307,9 @@ fn personal_key_id_said(entries : Array[form::Json], key : String) -> Option[Str
 /// that held a key for it keyed anew there now (`tookOutMoved`); never this device. `k` with the first workspace's
 /// refusal where one did not take it out (it still lets the device in there: said, never answered as done; taken out
 /// there by `lock.removeDevice`), none where all did.
+/// A bound workspace's `device.remove` not signed as its turn came: nothing of it to take out there (not failed).
+let REMOVE_SKIPPED : String = "lock_remove_skipped"
+
 fn ClientCore::personal_take_off_bound_k(self : ClientCore, fence : PersonalFence, id : String, k : (Option[protocol::CoreError]) -> Unit) -> Unit {
   self.personal_take_off_each(fence, id, self.personal_owned_workspaces(), 0, None, k)
 }
@@ -354,10 +357,22 @@ fn ClientCore::personal_take_off_each(
     return
   }
   let lf = self.lock_fence(ws, fence.sub)
-  self.vault_took_out(ws, (id, fence.sub))
-  self.lock_append_k(lf, "device.remove", fn(_st : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(form::Json::Obj([("id", form::Json::Str(id))])) }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  // (looked at again as it is signed, its turn come, and as it is signed again after a conflict: one their own lock
+  // lets in again meanwhile, or no longer theirs here, skipped as above)
+  let body_of = fn(st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
+    let still = match st.devices.get(id) {
+      Some(d) => pair_live(d, self.pair_now_secs()) && d.sub == fence.sub && d.kind == "app" && id != self.device_id
+      None => false
+    }
+    if !still || self.personal_id_on_own(fence.sub, id) {
+      return Err(lock_err(REMOVE_SKIPPED, "the device is not to be taken out here"))
+    }
+    self.vault_took_out(ws, (id, fence.sub))
+    Ok(form::Json::Obj([("id", form::Json::Str(id))]))
+  }
+  self.lock_append_k(lf, "device.remove", body_of, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     let next = match (failed, r) {
-      (None, Err(e)) => Some(e)
+      (None, Err(e)) => if e.code == REMOVE_SKIPPED { None } else { Some(e) }
       _ => failed
     }
     self.personal_take_off_each(fence, id, wss, i + 1, next, k)
@@ -482,7 +497,9 @@ fn ClientCore::personal_remove_carried_k(
                 finish(r2)
               })
             }
-          })
+            // (sent again or signed again after a conflict only while the workspace it was asked from stands; the
+            // `device.remove` after it goes whatever, so a key once put on is taken off)
+          }, stands=Some(moved))
         })
       })
     })

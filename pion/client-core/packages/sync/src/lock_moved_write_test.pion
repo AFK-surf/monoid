@@ -488,3 +488,49 @@ test "moved write (6C R4): a carried device's key is put on only while its works
   let (signed, seeds, ok) = mw_carried_gone_at("mw-carried-stands", 100)
   mw_must(signed && seeds == 0 && ok, "standing throughout: put on and taken off")
 }
+
+test "moved write (6C R5): a carried device's key the cloud limited is not sent again once its workspace went; nothing put on, its seed let go of" {
+  let (w, phone) = mw_carried("mw-carried-limited")
+  let gone = [false]
+  let got : Array[Bool] = []
+  w.core.personal_remove_carried_k(w.core.personal_fence(), phone, "Alice Phone", "remove", fn() -> Bool { !gone[0] }, fn(r : Result[Unit, protocol::CoreError]) -> Unit { got.push(r.is_ok()) })
+  let _ = w.rt.run_ready()
+  let puts = fn() -> Int {
+    let mut n = 0
+    for a in w.cloud.asked {
+      if a.3.contains("\"kind\":\"device\"") && a.3.contains(phone) {
+        n += 1
+      }
+    }
+    n
+  }
+  let mut n = 0
+  while w.cloud.waiting() > 0 && puts() == 0 && n < 8 {
+    w.cloud.reply(200, base_codec::json_obj([]))
+    let _ = w.rt.run_ready()
+    n += 1
+  }
+  mw_must(puts() == 1 && w.cloud.waiting() > 0, "the key put on asked of the cloud")
+  w.cloud.reply(429, base_codec::json_obj([("error", base_codec::json_str("rate_limited"))]))
+  // (the workspace it was asked from let go of before it is sent again)
+  gone[0] = true
+  w.rt.advance(CLOUD_WRITE_MS)
+  let _ = w.rt.run_ready()
+  mw_answer_cloud(w)
+  mw_must(puts() == 1, "not sent again: " + puts().to_string())
+  let mut offs = 0
+  for a in w.cloud.asked {
+    if a.3.contains("device.remove") {
+      offs += 1
+    }
+  }
+  mw_must(offs == 0, "nothing to take off")
+  let mut on = false
+  for e in w.core.personal_pinned() {
+    if form::json_stringify(e).contains(phone) {
+      on = true
+    }
+  }
+  mw_must(!on, "not on her log")
+  mw_must(w.host.seeds.length() == 0 && got == [false], "its seed let go of, the call failed")
+}
