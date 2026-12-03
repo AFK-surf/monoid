@@ -1710,3 +1710,34 @@ test "returning to a streaming GIF mid-loop does not fast-forward through interm
   assert_eq(flashed_intermediate, 0, msg="fast-forwarded through \{flashed_intermediate} intermediate frames on return: \{seen_s}")
   assert_eq(uploaded_intermediate, 0, msg="uploaded \{uploaded_intermediate} throwaway intermediate catch-up frames to host")
 }
+
+///|
+test "steady playback hitch on a streaming GIF holds previous ready frame without snapping back to frame 0 or tripping check_looks" {
+  let data = full_rect_frames_gif(8, 8, 20)
+  let t = Tester::new(
+    fn(c) { c.image("mem:hitch-gif", w=Px(16.0), h=Px(16.0), fade=false) |> ignore },
+    w=100.0,
+    h=100.0,
+  )
+  gif_moving_budget.val = 50
+  add_image("mem:hitch-gif", data)
+  t.draw()
+  let m = moving_images.get("mem:hitch-gif").unwrap()
+  assert_true(m.streaming)
+  let frame_ms = m.ends[0]
+  // Play steadily into mid-loop (frame 6 -> 7, with next frame 8 ready in cache).
+  run_to_frame(t, m, 6, a_moment_short)
+  t.run_for(frame_ms)
+  let before = frames_drawn(t, "mem:hitch-gif", m.keys.length())
+  assert_true(!before.is_empty() && !before.contains(0), msg="expected mid-loop frame before hitch")
+  // Constrain budget to 1 frame/paint and jump 3 GIF frame intervals in one vsync with default check_looks(true):
+  // must keep showing the most recent ready mid-loop frame instead of snapping back to frame 0 or mismatching looks.
+  gif_frame_pixel_budget.val = 64
+  t.advance(frame_ms * 3.0)
+  t.frame()
+  let after = frames_drawn(t, "mem:hitch-gif", m.keys.length())
+  let after_s = after.map(fn(x) { x.to_string() }).join(",")
+  forget_image("mem:hitch-gif")
+  assert_true(!after.is_empty(), msg="expected a frame drawn after hitch")
+  assert_false(after.contains(0), msg="snapped back to frame 0 mid-loop after a steady-playback hitch: \{after_s}")
+}
