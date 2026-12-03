@@ -99,11 +99,11 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
 - **Host-handled cases (6)**: `busy`, `holding`, `background`, `mcpUrl`, `canCompact`, `dispose` (unregisters handle, unroutes, awaits `session.dispose()`).
 - **Runtime `AgentSession` methods (7)**: `abort`, `backgroundTools`, `compact`, `lentExpired`, `prompt`, `signInExpired`, `steer`.
 
-#### Channel 4: `node.*` + `"t"` (24 ops) & `node.words` (27 sub-keys)
+#### Channel 4: `node.*` + `"t"` (24 ops) & `node.words` (28 sub-keys)
 - **Actor `node.*` + `"t"` (24)**:
   `node.canUpdateCodex`, `node.cardAsks`, `node.codexBefore`, `node.keepAsk`, `node.limitAfter`, `node.notice`, `node.open`, `node.outlived`, `node.pendingAndFormat`, `node.profileId`, `node.prompt`, `node.read`, `node.retune`, `node.saidLast`, `node.stateWrite`, `node.timed`, `node.told`, `node.toolsHeard`, `node.toolsUnheard`, `node.updateCodex`, `node.uuid`, `node.withChoices`, `node.words`, `t`
-- **Frozen `node.words` keys (27)**:
-  `BACKGROUND_STOPPED_WAITING`, `GO_ON_AFTER_AUTH`, `GO_ON_AFTER_CODEX_UPDATE`, `GO_ON_AFTER_CONTINUE`, `GO_ON_AFTER_FAILED`, `GO_ON_AFTER_OVERLOADED`, `GO_ON_AFTER_REFILL`, `GO_ON_AFTER_SPENT`, `GO_ON_AFTER_UNANSWERED`, `NUDGE`, `RESUME_AFTER_RESTART`, `TOOLS_LOST`, `cannotStartWords`, `codexStillOld`, `codexTooOld`, `compactFailed`, `compactFailedNotice`, `failureNotice`, `limitShownNotice`, `modelLimitOf`, `nameUntitled`, `quoted`, `runtimeLabel`, `shownLimitOf`, `silentProgress`, `spentBefore`, `waitOver`
+- **Frozen `node.words` keys (28)**:
+  `BACKGROUND_STOPPED_WAITING`, `GO_ON_AFTER_AUTH`, `GO_ON_AFTER_CODEX_UPDATE`, `GO_ON_AFTER_CONTINUE`, `GO_ON_AFTER_FAILED`, `GO_ON_AFTER_OVERLOADED`, `GO_ON_AFTER_REFILL`, `GO_ON_AFTER_SPENT`, `GO_ON_AFTER_STALL`, `GO_ON_AFTER_UNANSWERED`, `NUDGE`, `RESUME_AFTER_RESTART`, `TOOLS_LOST`, `cannotStartWords`, `codexStillOld`, `codexTooOld`, `compactFailed`, `compactFailedNotice`, `failureNotice`, `limitShownNotice`, `modelLimitOf`, `nameUntitled`, `quoted`, `runtimeLabel`, `shownLimitOf`, `silentProgress`, `spentBefore`, `waitOver`
 - **Actor `tell` (7)**:
   `chat.standsAt`, `log`, `node.cancelOpen`, `node.tasks`, `node.working`, `store.deliverySettled`, `trace`
 - **Post-forget cleanup allowlist (`CLEANUP_AFTER_FORGET_RPCS`)**:
