@@ -186,6 +186,13 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     }
   } else if topic.name == "memberships" {
     self.memberships_shown(topic)
+  } else if topic.name == "vaults" || topic.name == "vaultItems" || topic.name == "vaultUses" {
+    // (shown: the workspace's stations read again, what is held showing meanwhile, `vault.ts` `owner().start`)
+    let w = topic_text(topic, "workspace")
+    let ws = if w.length() > 0 { w } else { self.workspace }
+    for s in list_workspace_stations(self.db, ws) {
+      self.vault_read_station(ws + "/" + s.id, false)
+    }
   } else if topic.name == "lock" {
     // (the devices that came to its stations, each one's last use shown there: `readSeen`)
     let ws = topic_text(topic, "workspace")
@@ -221,6 +228,8 @@ fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
   self.machine_logins_stream_opened(st)
   self.rigs_devices_stream_opened(st)
   self.station_choices_opened(st)
+  // (what it holds of the vault read again: `vault.ts` `install`'s `read`)
+  self.vault_station_opened(st)
   self.ws_settings_opened(st)
   self.ways_opened(st)
   self.memberships_station_back(st)
@@ -238,7 +247,10 @@ fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
 
 /// What a station told of what it holds in memory alone (`station/sync.ts` `#event`), as its stream's drain hands it.
 pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String, data : base_codec::Json) -> Unit {
-  if name == "drive-transfers" {
+  if is_vault_event(name) {
+    // (what it holds of the vault as it is now: `vault.ts` `heard`)
+    self.vault_heard(st, name, data)
+  } else if name == "drive-transfers" {
     match base_codec::json_get(data, "transfer") {
       Some(t) => self.put_drive_transfer(st, t, true)
       None => ()

@@ -42,56 +42,33 @@ fn ClientCore::evaluate_lock_topic(self : ClientCore, id : Int64, topic : protoc
   None
 }
 
-/// The `vaults` topic.
+/// The `vaults` topic (`vaultsView`), through `VaultsView`'s shape: what does not fit it is refused, never sent as it is.
 fn ClientCore::evaluate_vaults_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws = match topic.param("workspace") {
-    Some(base_codec::Json::Str(s)) => s
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.workspace }
     _ => self.workspace
   }
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  let sm = if ws.length() > 0 && ws != self.workspace {
-    let empty_inp = views::SafeModeInput::{
-      available: self.lock_available,
-      viewer_sub: "",
-      viewer_role: "viewer",
-      device_id: "",
-      device_kind: "app",
-      device_sign_key: None,
-      personal_standing: "",
-      personal_unbound: false,
-      signer_unsaid: false,
-      no_device_answered: false,
-      rebound_admins: [],
-      station_names: Map::new(),
-      online_stations: Map::new(),
-      pending: views::LockPendingQueue::new(),
-    }
-    views::project_safe_mode(None, empty_inp, lang=self.lang)
-  } else {
-    self.current_safe_mode_view()
+  // (no value while the person's own lock it goes by is not read from the device yet: `lockUnread`)
+  if self.vault_lock_unread(ws) {
+    return Some(protocol::CoreEvent::Waiting(id))
   }
-  match views::project_vaults(self.db, ws, sm, self.lock_available, self.vaults_set_up, lang=self.lang) {
-    // (through `VaultsView`'s shape as the TypeScript core's output conforms it: nothing it does not name goes out, and
-    // what does not fit it is refused, never sent as it is)
-    sql::SqlResult::Ok(j) =>
-    match present::as_shaped("VaultsView", j) {
-      base_codec::Json::Null =>
-      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "shape", message: "the vaults do not fit VaultsView" }))
-      shaped => return Some(protocol::CoreEvent::Value(id, shaped, None))
-    }
-    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
-  }
+  self.vault_shaped(id, "VaultsView", self.vaults_view(ws))
 }
 
-/// The `vaultItems` and `vaultUses` topics.
+/// The `vaultItems` and `vaultUses` topics (`itemsView`, `usesView`). The vault is always encrypted: its items are
+/// read only through the vault's key, never a plain account document.
 fn ClientCore::evaluate_vault_items_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws = match topic.param("workspace") {
-    Some(base_codec::Json::Str(s)) => s
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.workspace }
     _ => self.workspace
   }
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  if self.vault_lock_unread(ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
   let vault_id = match topic.param("vault") {
@@ -103,22 +80,16 @@ fn ClientCore::evaluate_vault_items_topic(self : ClientCore, id : Int64, topic :
       Some(base_codec::Json::Str(s)) => s
       _ => ""
     }
-    return Some(protocol::CoreEvent::Value(id, base_codec::json_obj([
-      ("workspace", base_codec::json_str(ws)),
-      ("vault", base_codec::json_str(vault_id)),
-      ("item", base_codec::json_str(item_id)),
-      ("uses", base_codec::json_arr([])),
-    ]), None))
+    return self.vault_shaped(id, "VaultUsesView", self.vault_uses_view(ws, vault_id, item_id))
   }
-  // `vaultItems`. Red line: the vault is always encrypted. Its items are read only through the encrypted
-  // vault (not wired into this core yet), never from a plain `account_doc`, so none are listed here.
-  let locked = self.auth.is_vault_locked(ws, vault_id=vault_id)
-  Some(protocol::CoreEvent::Value(id, base_codec::json_obj([
-    ("workspace", base_codec::json_str(ws)),
-    ("vault", base_codec::json_str(vault_id)),
-    ("locked", base_codec::json_bool(locked)),
-    ("items", base_codec::json_arr([])),
-  ]), None))
+  self.vault_shaped(id, "VaultItemsView", self.vault_items_view(ws, vault_id))
+}
+
+fn ClientCore::vault_shaped(self : ClientCore, id : Int64, shape : String, j : base_codec::Json) -> Option[protocol::CoreEvent] {
+  match present::as_shaped(shape, j) {
+    base_codec::Json::Null => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "shape", message: "the value does not fit " + shape }))
+    shaped => Some(protocol::CoreEvent::Value(id, shaped, None))
+  }
 }
 
 /// The `status` topic.
@@ -163,14 +134,14 @@ fn ClientCore::evaluate_lock_prompts_topic(self : ClientCore, id : Int64, topic 
       filt_prompts.push(pr)
     }
   }
-  let filt_asks : Array[views::VaultKeyAskInput] = []
-  for i in 0..<self.vault_key_asks.length() {
-    if self.can_read_workspace(self.vault_key_asks[i].workspace) {
-      filt_asks.push(self.vault_key_asks[i])
-    }
+  // (the asks: the members' devices that asked for a vault's key this device manages and holds, `vaultAsks`)
+  let j = views::project_lock_prompts(filt_prompts, [], self.rt.now())
+  let fs = match j {
+    base_codec::Json::Obj(xs) => xs.copy()
+    _ => []
   }
-  let j = views::project_lock_prompts(filt_prompts, filt_asks, self.rt.now())
-  return Some(protocol::CoreEvent::Value(id, j, None))
+  base_codec::json_obj_set(fs, "asks", base_codec::json_arr(self.vault_asks_rows()))
+  return Some(protocol::CoreEvent::Value(id, base_codec::json_obj(fs), None))
   None
 }
 

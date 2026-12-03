@@ -225,7 +225,9 @@ pub fn ClientCore::answer_chat_topic(self : ClientCore, id : Int64, topic : prot
       let j = present::chat_drawn(j0)
       // (the chats its agent opened, each where it stands: `views.ts` `#opened`)
       let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang)
-      return Some(protocol::CoreEvent::Value(id, self.with_xshare(shown, final_st, host.viewer_email, host.lang), None))
+      // (its messages' vault cards answered as this device can: `views.ts` `#vaultCards`)
+      let carded = self.with_vault_cards(shown, final_st)
+      return Some(protocol::CoreEvent::Value(id, self.with_xshare(carded, final_st, host.viewer_email, host.lang), None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }

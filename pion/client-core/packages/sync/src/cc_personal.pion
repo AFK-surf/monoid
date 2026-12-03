@@ -713,6 +713,8 @@ fn ClientCore::personal_loaded_now(self : ClientCore, st : PersonalState) -> Uni
   if st.shown_read {
     self.pair_told(false, true)
   }
+  // (the vaults go by it outside safe mode: their pages, waiting on it, told: `lockUnread`)
+  self.vault_touched_all()
   let ws = st.waiters.copy()
   st.waiters.clear()
   for i in 0..<ws.length() {

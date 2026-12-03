@@ -187,6 +187,8 @@ pub struct ClientCore {
   // approving a new device face to face, both ends (`cc_lock_pair.pion`)
   pair : PairState
   pub vault_key_asks : Array[views::VaultKeyAskInput]
+  /// What the core holds of the vaults in memory (`cc_vault_held.pion`).
+  vault : VaultMem
   pub mut notify_on : Bool
   pub mut notify_asked : Bool
   pub mut notify_push : Bool
@@ -373,6 +375,7 @@ pub fn ClientCore::new(
     lock_pairing_prompts: [],
     pair: PairState::new(),
     vault_key_asks: [],
+    vault: VaultMem::new(),
     notify_on: true,
     notify_asked: false,
     notify_push: true,

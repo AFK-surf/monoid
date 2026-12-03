@@ -1,0 +1,1248 @@
+// What a person does with the vault, 1:1 with `client/core-ts/src/views/vault.ts` `run` and `Vaults`' `create`,
+// `delete`, `setLasts`, `putItem`, `deleteItem`, `open`, `putPlain`, `deletePlain`, `openPlain`, `unsealOwn`, `migrate`,
+// `#key`, `#plain` and `#find`, with `vault.state`, `vault.lock`, `vault.prompts` and `vault.browseCandidates`. Every
+// write is signed with this app's key through the host and taken only while the vault's capability stands, checked
+// again after anything the person is asked or a station answers; a vault's key unsealed here is kept only so, and a
+// box key read is wiped as soon as it opened what it was read for. What later waves take up is refused, never faked.
+
+import "base_codec"
+import "form"
+import "i18n"
+import "protocol"
+import "vault"
+import "vault_core"
+
+/// Whether `name` is a `vault.*` call this core answers here.
+fn is_vault_call_here(name : String) -> Bool {
+  name.starts_with("vault.") && name != "vault.approve" && name != "vault.deny" && name != "vault.withdraw" && name != "vault.status"
+}
+
+/// The `vault.*` calls this core answers itself (`run`'s cases taken up so far).
+fn is_vault_call_known(name : String) -> Bool {
+  match name {
+    "vault.state" | "vault.lock" | "vault.prompts" | "vault.browseCandidates" | "vault.create" | "vault.delete" | "vault.setLasts" |
+    "vault.putItem" | "vault.deleteItem" | "vault.open" | "vault.migrate" => true
+    _ => false
+  }
+}
+
+fn vp_str(params : base_codec::Json, k : String) -> Option[String] {
+  match base_codec::json_get(params, k) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn vp_text(params : base_codec::Json, k : String) -> String {
+  match vp_str(params, k) {
+    Some(s) => s
+    None => ""
+  }
+}
+
+/// A `vault.*` call (`run`): answered at once where nothing is waited on, else later (`reply_later`).
+fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  if !is_vault_call_known(call_name) {
+    // (not taken up by this core yet: refused as a call it does not know, never answered as if done)
+    return Some(protocol::CoreEvent::Err(id, vault_err("unknown_call", call_name)))
+  }
+  let ws = match vp_str(params, "workspace") {
+    Some(w) => if w.length() > 0 { w } else { self.workspace }
+    None => self.workspace
+  }
+  if !self.can_read_workspace(ws) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  let ok = fn(v : base_codec::Json) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Ok(id, v, None)) }
+  let later = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r {
+      Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
+      Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+    }
+  }
+  match call_name {
+    "vault.state" => ok(self.vaults_view(ws))
+    "vault.lock" => {
+      self.vault_lock_all(ws)
+      ok(base_codec::json_null())
+    }
+    "vault.prompts" => ok(base_codec::json_obj([("asks", base_codec::json_arr(self.vault_asks_rows()))]))
+    "vault.browseCandidates" => ok(vault_browse_json(self.vault_browse(ws)))
+    "vault.create" => {
+      let scope_said = vp_str(params, "scope")
+      match scope_said {
+        Some(s) => if s != "personal" && s != "workspace" {
+          return Some(protocol::CoreEvent::Err(id, vault_err("invalid_params", "scope: personal or workspace")))
+        }
+        None => ()
+      }
+      let members = match base_codec::json_get(params, "members") {
+        Some(base_codec::Json::Arr(_)) => Some(vj_strings(base_codec::json_get(params, "members")))
+        _ => None
+      }
+      self.vault_create_k(ws, vp_text(params, "name"), vp_str(params, "station"), scope_said == Some("workspace"), members, later)
+      None
+    }
+    "vault.delete" => {
+      self.vault_delete_k(ws, vp_text(params, "vault"), later)
+      None
+    }
+    "vault.setLasts" => {
+      self.vault_set_lasts_k(ws, vp_text(params, "vault"), vp_text(params, "lasts"), later)
+      None
+    }
+    "vault.putItem" => {
+      let plain = match base_codec::json_get(params, "plain") { Some(p) => p; None => base_codec::json_null() }
+      let given = match vault_core::plain_of(self.lang, plain) {
+        Ok(p) => p
+        Err(e) => return Some(protocol::CoreEvent::Err(id, vault_err(e.code, e.message)))
+      }
+      let listing = match vault_core::listing_of(self.lang, base_codec::json_get(params, "listing")) {
+        Ok(l) => l
+        Err(e) => return Some(protocol::CoreEvent::Err(id, vault_err(e.code, e.message)))
+      }
+      if vp_text(params, "vault") == VAULT_PLAIN {
+        // (nothing is written to the plain library again: `plainMode` is always false)
+        return Some(protocol::CoreEvent::Err(id, vault_err("vault_locked", i18n::tr(self.lang, "core-misc.vault.plainLocked", []))))
+      }
+      self.vault_put_item_call_k(ws, vp_text(params, "vault"), vp_str(params, "id"), given, listing, None, later)
+      None
+    }
+    "vault.deleteItem" => {
+      if vp_text(params, "vault") == VAULT_PLAIN {
+        self.vault_delete_plain_k(ws, vp_text(params, "item"), None, later)
+      } else {
+        self.vault_delete_item_k(ws, vp_text(params, "vault"), vp_text(params, "item"), later)
+      }
+      None
+    }
+    "vault.open" => {
+      let declared = match vp_str(params, "vault") {
+        Some(v) => if v.length() > 0 { Some(v) } else { None }
+        None => None
+      }
+      let item = vp_text(params, "item")
+      let plain_row = match self.vault_held(ws) {
+        Ok(x) => VaultHeldEdit::of(x).get_in("plain", item).is_some()
+        Err(_) => false
+      }
+      let shown = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        match r {
+          Ok(o) => {
+            let plain = match base_codec::json_get(o, "plain") { Some(p) => p; None => base_codec::json_obj([]) }
+            let (fields, kind_text) = vault_core::vault_opened_words(self.lang, plain)
+            later(Ok(vault_merge(o, [("shown", fields), ("kindText", base_codec::json_str(kind_text))])))
+          }
+          Err(e) => later(Err(e))
+        }
+      }
+      if plain_row {
+        self.vault_open_plain_k(ws, item, declared, None, shown)
+      } else {
+        self.vault_open_k(ws, item, declared, shown)
+      }
+      None
+    }
+    "vault.migrate" => {
+      self.vault_migrate_k(ws, later)
+      None
+    }
+    // (not taken up by this core yet: refused as a call it does not know, never answered as if done)
+    _ => Some(protocol::CoreEvent::Err(id, vault_err("unknown_call", call_name)))
+  }
+}
+
+fn ClientCore::vault_stale(self : ClientCore) -> protocol::CoreError {
+  vault_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale", []))
+}
+
+/// A vault's capability for this account (`#vaultCap`), and whether it stands with the account it was taken under.
+fn ClientCore::vault_cap(self : ClientCore, ws : String, id : String) -> VaultCapability {
+  self.auth.capture_vault(ws, id, sub=Some(self.membership.effective_sub()))
+}
+
+fn ClientCore::vault_cap_ok(self : ClientCore, cap : VaultCapability, epoch : Int64) -> Bool {
+  self.account_epoch == epoch && cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub()))
+}
+
+fn ClientCore::vault_now_s(self : ClientCore) -> Int64 {
+  self.rt.now() / 1000L
+}
+
+fn ClientCore::vault_random(self : ClientCore, n : Int) -> Bytes {
+  match self.vault.host {
+    Some(h) => h.random(n)
+    None => Bytes::new(n)
+  }
+}
+
+fn ClientCore::vault_new_id(self : ClientCore, prefix : String) -> String {
+  prefix + generate_ulid(self.rt.now(), self.vault_random(16))
+}
+
+/// A vault's key: kept unsealed a while, else unsealed with this device's box key, the person asked (`#key`); its box
+/// key wiped once read, the vault's key kept only while `cap` stands after the person answered.
+fn ClientCore::vault_key_k(
+  self : ClientCore,
+  ws : String,
+  v : base_codec::Json,
+  device : String,
+  reason : String,
+  cap : VaultCapability,
+  k : (Result[Bytes, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let epoch = self.account_epoch
+  if cap.vault_id != vj_text(v, "id") || !self.vault_cap_ok(cap, epoch) {
+    k(Err(self.vault_stale()))
+    return
+  }
+  match self.vault_kept_key(ws, v) {
+    Some(key) => {
+      k(Ok(key))
+      return
+    }
+    None => ()
+  }
+  let no_key = vault_err("vault_no_key", i18n::tr(self.lang, "core-misc.vault.noKey", []))
+  let mut mine : Option[base_codec::Json] = None
+  for key in vault_keys(v) {
+    match base_codec::json_get(key, "cert") {
+      Some(c) => if vj_field(c, "device") == Some(device) && mine.is_none() { mine = Some(key) }
+      None => ()
+    }
+  }
+  let mine_key = match mine {
+    Some(m) => m
+    None => {
+      k(Err(no_key))
+      return
+    }
+  }
+  self.vault_box_key_k(reason, fn(r : Result[Bytes, protocol::CoreError]) -> Unit {
+    let priv_key = match r {
+      Ok(p) => p
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+    }
+    let cert_box = match base_codec::json_get(mine_key, "cert") {
+      Some(c) => vj_text(c, "box")
+      None => ""
+    }
+    let opened = match vault_core::box_public(priv_key) {
+      Ok(p) =>
+      if p != cert_box {
+        Err(no_key)
+      } else {
+        match vault_core::open_seal(priv_key, vj_text(mine_key, "wrapped"), vault_core::key_context(ws, vj_text(v, "id"), vj_num(v, "epoch"))) {
+          Ok(key) => Ok(key)
+          Err(e) => Err(vault_err("vault_invalid", e))
+        }
+      }
+      Err(_) => Err(no_key)
+    }
+    vault_core::zero_bytes(priv_key)
+    match opened {
+      Err(e) => k(Err(e))
+      Ok(key) =>
+      // (the vault locked, the account switched or the workspace's authorization moved while the person was asked:
+      // nothing kept, nothing answered with it)
+      if !self.vault_cap_ok(cap, epoch) || !self.vault_keep_key(ws, v, key, cap) {
+        vault_core::zero_bytes(key)
+        k(Err(self.vault_stale()))
+      } else {
+        k(Ok(key))
+      }
+    }
+  })
+}
+
+/// `vault.create`: a personal vault (its key sealed to each of the person's own set-up devices and their recovery key)
+/// or the workspace's one (owners and admins alone, one at most, its key sealed to the members' set-up devices), on
+/// `station` (the first of the workspace's that does not refuse vaults where none is said; none: kept here, brought to
+/// the stations as they can take it).
+fn ClientCore::vault_create_k(
+  self : ClientCore,
+  ws : String,
+  name : String,
+  station : Option[String],
+  is_ws : Bool,
+  members : Option[Array[String]],
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let name = vault_core::js_trim(name)
+  if name.length() == 0 {
+    k(Err(vault_err("invalid_params", "name")))
+    return
+  }
+  let (lock, device, sub) = match self.vault_ready(ws) {
+    Ok(x) => x
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let h = match self.vault_held(ws) {
+    Ok(x) => VaultHeldEdit::of(x)
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let all = self.vault_certs(h, lock)
+  let mut here : Option[base_codec::Json] = None
+  for c in all {
+    if vj_field(c.0, "device") == Some(device) && c.1 == sub && here.is_none() {
+      here = Some(c.0)
+    }
+  }
+  let not_set_up = vault_err("vault_not_set_up", i18n::tr(self.lang, "core-misc.vault.notSetUp", []))
+  let here_cert = match here {
+    Some(c) => c
+    None => {
+      k(Err(not_set_up))
+      return
+    }
+  }
+  let member_subs : Array[String] = []
+  if is_ws {
+    if !vault_is_admin(lock, sub) {
+      k(Err(vault_err("vault_not_admin", i18n::tr(self.lang, "core-misc.vault.notOwner", []))))
+      return
+    }
+    for f in h.map("vaults") {
+      if !vj_true(f.1, "deleted") && vault_is_ws(f.1) && vault_trusted(lock, f.1) {
+        k(Err(vault_err("vault_exists", "a workspace vault already exists")))
+        return
+      }
+    }
+    match members {
+      Some(ms) => {
+        for m in ms {
+          if member_subs.contains(m) {
+            continue
+          }
+          if !lock.members.contains(m) {
+            k(Err(vault_err("invalid_params", "member " + m + " is not in workspace")))
+            return
+          }
+          member_subs.push(m)
+        }
+        if !member_subs.contains(sub) {
+          vault_put_first(member_subs, sub)
+        }
+      }
+      None => {
+        let cloud = if self.vault_safe(ws) { None } else { vault_cloud_subs(self.vault_ws_view(ws)) }
+        for e in lock.members.entries() {
+          let m = e.0
+          let keep = match cloud {
+            Some(xs) => xs.contains(m)
+            None => true
+          }
+          if m.length() > 0 && keep {
+            member_subs.push(m)
+          }
+        }
+        if !member_subs.contains(sub) {
+          vault_put_first(member_subs, sub)
+        }
+      }
+    }
+  } else {
+    member_subs.push(sub)
+  }
+  // (sealed to each member's set-up device, one a device)
+  let to : Array[base_codec::Json] = []
+  let devices : Array[String] = []
+  for c in all {
+    let d = vj_text(c.0, "device")
+    if member_subs.contains(c.1) && (is_ws || c.1 == sub) && !devices.contains(d) {
+      devices.push(d)
+      to.push(c.0)
+    }
+  }
+  let mut recovery : Option[String] = None
+  if !is_ws {
+    recovery = vj_field(here_cert, "recovery")
+    if recovery.is_none() {
+      for c in to {
+        if recovery.is_none() {
+          recovery = vj_field(c, "recovery")
+        }
+      }
+    }
+  }
+  let mut on = match station {
+    Some(s) => s
+    None => ""
+  }
+  if station.is_none() {
+    for s in list_workspace_stations(self.db, ws) {
+      if on.length() == 0 && h.get_in("refused", s.id).is_none() {
+        on = s.id
+      }
+    }
+  }
+  let epoch = self.account_epoch
+  // (this device's certificate names the box key kept here: else none is sealed to a key it no longer has)
+  self.vault_ensure_box_k(fn(b : Result[String, protocol::CoreError]) -> Unit {
+    match b {
+      Err(e) => k(Err(e))
+      Ok(pub_key) => {
+        if vj_field(here_cert, "box") != Some(pub_key) {
+          k(Err(not_set_up))
+          return
+        }
+        let id = self.vault_new_id("v_")
+        let cap = self.vault_cap(ws, id)
+        if self.account_epoch != epoch || !self.vault_cap_ok(cap, epoch) {
+          k(Err(self.vault_stale()))
+          return
+        }
+        let key = self.vault_random(32)
+        let context = vault_core::key_context(ws, id, 0L)
+        let keys : Array[base_codec::Json] = []
+        for c in to {
+          let eph = self.vault_random(32)
+          match vault_core::try_seal_with(vj_text(c, "box"), key, context, eph) {
+            Some(w) => keys.push(base_codec::json_obj([("cert", c), ("wrapped", base_codec::json_str(w))]))
+            None => ()
+          }
+          vault_core::zero_bytes(eph)
+        }
+        let fields : Array[(String, base_codec::Json)] = [
+          ("v", base_codec::json_int(1)),
+          ("ws", base_codec::json_str(ws)),
+          ("id", base_codec::json_str(id)),
+          ("seq", base_codec::json_int(0)),
+          ("owner", base_codec::json_str(sub)),
+          ("name", base_codec::json_str(name)),
+          ("members", vj_json_strings(member_subs)),
+          ("epoch", base_codec::json_int(0)),
+        ]
+        if is_ws {
+          fields.push(("scope", base_codec::json_str("workspace")))
+        }
+        fields.push(("keys", base_codec::json_arr(keys)))
+        match recovery {
+          Some(r) => {
+            let eph = self.vault_random(32)
+            match vault_core::try_seal_with(r, key, context, eph) {
+              Some(w) => {
+                fields.push(("recovery", base_codec::json_str(w)))
+                fields.push(("recoveryPub", base_codec::json_str(r)))
+                fields.push(("recoveryEpoch", base_codec::json_int(0)))
+              }
+              None => ()
+            }
+            vault_core::zero_bytes(eph)
+          }
+          None => ()
+        }
+        fields.push(("at", base_codec::json_int64(self.vault_now_s())))
+        let next = match self.vault_sign(base_codec::json_obj(fields), vault_core::tag_vault) {
+          Ok(n) => n
+          Err(e) => {
+            vault_core::zero_bytes(key)
+            k(Err(e))
+            return
+          }
+        }
+        self.vault_put_vault_k(ws, next, on, cap, true, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+          match r {
+            Err(e) => {
+              vault_core::zero_bytes(key)
+              k(Err(e))
+            }
+            Ok(v) => {
+              // (kept unsealed only where what is held is the very version made here)
+              if vj_sig(v) != vj_sig(next) || !self.vault_keep_key(ws, v, key, cap) {
+                vault_core::zero_bytes(key)
+              }
+              k(Ok(base_codec::json_obj([("id", base_codec::json_str(id)), ("station", base_codec::json_str(on))])))
+            }
+          }
+        })
+      }
+    }
+  })
+}
+
+fn vault_put_first(xs : Array[String], x : String) -> Unit {
+  let rest = xs.copy()
+  xs.clear()
+  xs.push(x)
+  for r in rest {
+    xs.push(r)
+  }
+}
+
+fn vj_json_strings(xs : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in xs {
+    out.push(base_codec::json_str(x))
+  }
+  base_codec::json_arr(out)
+}
+
+/// A vault's next version (`{...rest, seq: seq + 1, at: nextVaultAt}`), `drop` taken out and `set` put on.
+fn ClientCore::vault_next_of(self : ClientCore, v : base_codec::Json, drop : Array[String], set : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = []
+  for f in vj_fields(Some(v)) {
+    if f.0 != "sig" && !drop.contains(f.0) {
+      fs.push(f)
+    }
+  }
+  base_codec::json_obj_set(fs, "seq", base_codec::json_int64(vj_num(v, "seq") + 1L))
+  for s in set {
+    base_codec::json_obj_set(fs, s.0, s.1)
+  }
+  let at = vj_num(v, "at")
+  let now = self.vault_now_s()
+  base_codec::json_obj_set(fs, "at", base_codec::json_int64(if now > at { now } else { at }))
+  base_codec::json_obj(fs)
+}
+
+/// `vault.delete`: its next version deleted (no keys, a new epoch), its owner's (or, for the workspace's, a managing
+/// member's); the person asked first where it holds items.
+fn ClientCore::vault_delete_k(self : ClientCore, ws : String, id : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let cap = self.vault_cap(ws, id)
+  let epoch = self.account_epoch
+  let (lock, _, sub) = match self.vault_ready(ws) {
+    Ok(x) => x
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let v = match self.vault_to_change(ws, lock, id) {
+    Ok(v) => v
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  if !vault_can_manage(lock, v, sub) {
+    k(Err(vault_err("vault_not_owner", i18n::tr(self.lang, "core-misc.vault.notOwnerDelete", []))))
+    return
+  }
+  let mut n = 0
+  for it in self.vault_items_or_none(ws, id) {
+    if !vj_true(it.1, "deleted") {
+      n += 1
+    }
+  }
+  let go = fn() -> Unit {
+    if !self.vault_cap_ok(cap, epoch) {
+      k(Err(self.vault_stale()))
+      return
+    }
+    let unsigned = self.vault_next_of(v, ["recovery", "recoveryPub", "recoveryEpoch"], [
+      ("epoch", base_codec::json_int64(vj_num(v, "epoch") + 1L)),
+      ("keys", base_codec::json_arr([])),
+      ("deleted", base_codec::json_bool(true)),
+    ])
+    match self.vault_sign(unsigned, vault_core::tag_vault) {
+      Err(e) => k(Err(e))
+      Ok(next) =>
+      self.vault_put_vault_k(ws, next, self.vault_host_of(ws, id), cap, true, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        match r {
+          Err(e) => k(Err(e))
+          Ok(_) => {
+            let slot = vault_key_slot(ws, id, vj_num(v, "epoch"))
+            match self.vault.keys.get(slot) {
+              Some(kh) => {
+                vault_core::zero_bytes(kh.key)
+                self.vault.keys.remove(slot)
+              }
+              None => ()
+            }
+            if self.vault_cap_ok(cap, epoch) {
+              self.vault_forget_items(ws, id)
+            }
+            k(Ok(base_codec::json_obj([("deleted", base_codec::json_str(id))])))
+          }
+        }
+      })
+    }
+  }
+  if n > 0 {
+    self.ask_person_k(i18n::tr(self.lang, "core-misc.vault.reason.delete", [("name", vj_text(v, "name"))]), fn(a : Result[Unit, protocol::CoreError]) -> Unit {
+      match a {
+        Ok(_) => go()
+        Err(e) => k(Err(vault_err("vault_refused", e.message)))
+      }
+    })
+  } else {
+    go()
+  }
+}
+
+/// `vault.setLasts`: the longest grant of a vault's items that say none, its next version; the plain library's no
+/// longer (`plainMode` is always false).
+fn ClientCore::vault_set_lasts_k(self : ClientCore, ws : String, id : String, lasts : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  if !vault_core::is_scope(lasts) {
+    k(Err(vault_err("invalid_params", "lasts: once, hour or chat")))
+    return
+  }
+  if id == VAULT_PLAIN {
+    k(Err(vault_err("vault_locked", i18n::tr(self.lang, "core-misc.vault.plainLocked", []))))
+    return
+  }
+  let cap = self.vault_cap(ws, id)
+  let (lock, _, sub) = match self.vault_ready(ws) {
+    Ok(x) => x
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let v = match self.vault_to_change(ws, lock, id) {
+    Ok(v) => v
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  if !vault_can_manage(lock, v, sub) {
+    k(Err(vault_err("vault_not_owner", i18n::tr(self.lang, "core-misc.vault.notOwnerLasts", []))))
+    return
+  }
+  match self.vault_sign(self.vault_next_of(v, [], [("lasts", base_codec::json_str(lasts))]), vault_core::tag_vault) {
+    Err(e) => k(Err(e))
+    Ok(next) =>
+    self.vault_put_vault_k(ws, next, self.vault_host_of(ws, id), cap, true, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      match r {
+        Ok(_) => k(Ok(base_codec::json_obj([("lasts", base_codec::json_str(lasts))])))
+        Err(e) => k(Err(e))
+      }
+    })
+  }
+}
+
+/// `vault.putItem` of a vault (`putItem`): its plaintext encrypted under the vault's key (unsealed, the person asked,
+/// where it is not), bound to its workspace, vault, id, version and epoch, its next version signed.
+fn ClientCore::vault_put_item_call_k(
+  self : ClientCore,
+  ws : String,
+  vault_id : String,
+  item : Option[String],
+  plain : base_codec::Json,
+  listing : Option[base_codec::Json],
+  given_cap : Option[VaultCapability],
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let cap = match given_cap {
+    Some(c) => c
+    None => self.vault_cap(ws, vault_id)
+  }
+  let epoch = self.account_epoch
+  let (lock, device, sub) = match self.vault_ready(ws) {
+    Ok(x) => x
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let v = match self.vault_to_change(ws, lock, vault_id) {
+    Ok(v) => v
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  if !vault_members(v).contains(sub) {
+    k(Err(vault_err("vault_unknown", i18n::tr(self.lang, "core-misc.vault.unknown", []))))
+    return
+  }
+  self.vault_key_k(ws, v, device, i18n::tr(self.lang, "core-misc.vault.reason.unlock", [("name", vj_text(v, "name"))]), cap, fn(r : Result[Bytes, protocol::CoreError]) -> Unit {
+    let key = match r {
+      Ok(x) => x
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+    }
+    if !self.vault_cap_ok(cap, epoch) {
+      k(Err(self.vault_stale()))
+      return
+    }
+    let iid = match item {
+      Some(i) => if i.length() > 0 { i } else { self.vault_new_id("i_") }
+      None => self.vault_new_id("i_")
+    }
+    let prev = base_codec::json_obj_get(self.vault_items_or_none(ws, vault_id), iid)
+    let version = match prev {
+      Some(p) => vj_num(p, "version") + 1L
+      None => 0L
+    }
+    let nonce = self.vault_random(12)
+    let ctx = vault_core::item_context(ws, vault_id, iid, version, vj_num(v, "epoch"))
+    let ct = match vault_core::encrypt_with(key, base_codec::json_stringify(plain).to_bytes(), ctx, nonce) {
+      Ok(c) => c
+      Err(e) => {
+        k(Err(vault_err("vault_invalid", e)))
+        return
+      }
+    }
+    let fs : Array[(String, base_codec::Json)] = [
+      ("v", base_codec::json_int(1)),
+      ("ws", base_codec::json_str(ws)),
+      ("vault", base_codec::json_str(vault_id)),
+      ("id", base_codec::json_str(iid)),
+      ("version", base_codec::json_int64(version)),
+      ("epoch", base_codec::json_int64(vj_num(v, "epoch"))),
+      ("ct", base_codec::json_str(ct)),
+    ]
+    match listing {
+      Some(l) => fs.push(("listing", l))
+      None => ()
+    }
+    fs.push(("at", base_codec::json_int64(self.vault_now_s())))
+    match self.vault_sign(base_codec::json_obj(fs), vault_core::tag_item) {
+      Err(e) => k(Err(e))
+      Ok(next) => self.vault_put_item_k(ws, next, v, cap, k)
+    }
+  })
+}
+
+/// `vault.deleteItem` of a vault: its next version deleted.
+fn ClientCore::vault_delete_item_k(self : ClientCore, ws : String, vault_id : String, item : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let cap = self.vault_cap(ws, vault_id)
+  let (lock, _, _) = match self.vault_ready(ws) {
+    Ok(x) => x
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let v = match self.vault_to_change(ws, lock, vault_id) {
+    Ok(v) => v
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let prev = match base_codec::json_obj_get(self.vault_items_or_none(ws, vault_id), item) {
+    Some(p) => if vj_true(p, "deleted") { None } else { Some(p) }
+    None => None
+  }
+  let p = match prev {
+    Some(p) => p
+    None => {
+      k(Err(vault_err("vault_unknown", i18n::tr(self.lang, "core-misc.vault.unknownItem", []))))
+      return
+    }
+  }
+  let unsigned = base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("ws", base_codec::json_str(ws)),
+    ("vault", base_codec::json_str(vault_id)),
+    ("id", base_codec::json_str(item)),
+    ("version", base_codec::json_int64(vj_num(p, "version") + 1L)),
+    ("epoch", base_codec::json_int64(vj_num(v, "epoch"))),
+    ("deleted", base_codec::json_bool(true)),
+    ("ct", base_codec::json_str("")),
+    ("at", base_codec::json_int64(self.vault_now_s())),
+  ])
+  match self.vault_sign(unsigned, vault_core::tag_item) {
+    Err(e) => k(Err(e))
+    Ok(next) => self.vault_put_item_k(ws, next, v, cap, k)
+  }
+}
+
+/// The item, found in its vault (`declared` alone where said), that vault taken by the lock (`#find`).
+fn ClientCore::vault_find(self : ClientCore, ws : String, lock : vault::LockView, item : String, declared : Option[String]) -> Result[(base_codec::Json, base_codec::Json), protocol::CoreError] {
+  let unknown = vault_err("vault_unknown", i18n::tr(self.lang, "core-misc.vault.unknownItem", []))
+  let h = match self.vault_held(ws) {
+    Ok(x) => VaultHeldEdit::of(x)
+    Err(e) => return Err(e)
+  }
+  for f in h.map("vaults") {
+    match declared {
+      Some(d) => if d != f.0 { continue }
+      None => ()
+    }
+    if !vault_trusted(lock, f.1) {
+      continue
+    }
+    match base_codec::json_obj_get(self.vault_items_or_none(ws, f.0), item) {
+      Some(i) => if !vj_true(i, "deleted") { return Ok((f.1, i)) }
+      None => ()
+    }
+  }
+  Err(unknown)
+}
+
+/// `vault.open` of a vault's item (`open`): opened with its vault's key, the person asked where it is not unsealed,
+/// only where the rules take it as written by a member's own device under the key it is opened with (`#plain`).
+fn ClientCore::vault_open_k(self : ClientCore, ws : String, item : String, declared : Option[String], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let epoch = self.account_epoch
+  let (lock, device, _) = match self.vault_ready(ws) {
+    Ok(x) => x
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let (v, i) = match self.vault_find(ws, lock, item, declared) {
+    Ok(x) => x
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let vid = vj_text(v, "id")
+  match declared {
+    Some(d) => if d != vid {
+      k(Err(self.vault_stale()))
+      return
+    }
+    None => ()
+  }
+  let cap = self.vault_cap(ws, vid)
+  let name = match base_codec::json_get(i, "listing") {
+    Some(l) => match vj_field(l, "name") { Some(n) => n; None => vj_text(v, "name") }
+    None => vj_text(v, "name")
+  }
+  self.vault_key_k(ws, v, device, i18n::tr(self.lang, "core-misc.vault.reason.open", [("name", name)]), cap, fn(r : Result[Bytes, protocol::CoreError]) -> Unit {
+    let key = match r {
+      Ok(x) => x
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+    }
+    if !self.vault_cap_ok(cap, epoch) {
+      k(Err(self.vault_stale()))
+      return
+    }
+    if !vault_item_trusted(lock, v, i) || vj_num(i, "epoch") != vj_num(v, "epoch") {
+      k(Err(vault_err("vault_untrusted", i18n::tr(self.lang, "core-misc.vault.untrusted", []))))
+      return
+    }
+    match self.vault_open_with(ws, vid, i, key) {
+      Some(plain) =>
+      k(Ok(base_codec::json_obj([
+        ("vault", base_codec::json_str(vid)),
+        ("id", base_codec::json_str(vj_text(i, "id"))),
+        ("version", base_codec::json_int64(vj_num(i, "version"))),
+        ("plain", plain),
+      ])))
+      None => k(Err(vault_err("vault_invalid", "the item does not open with its vault's key")))
+    }
+  })
+}
+
+/// `vault.open` of a plain library's item (`openPlain`): as its station keeps it (nothing is sealed).
+fn ClientCore::vault_open_plain_k(
+  self : ClientCore,
+  ws : String,
+  item : String,
+  declared : Option[String],
+  cap : Option[VaultCapability],
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  match declared {
+    Some(d) => if d != VAULT_PLAIN {
+      k(Err(self.vault_stale()))
+      return
+    }
+    None => ()
+  }
+  let epoch = self.account_epoch
+  let gen = self.auth.workspace_auth_gen(ws)
+  let stands = fn() -> Bool {
+    self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && (match cap { Some(c) => self.vault_cap_ok(c, epoch); None => true })
+  }
+  let row = match self.vault_held(ws) {
+    Ok(x) => VaultHeldEdit::of(x).get_in("plain", item)
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let r = match row {
+    Some(r) => if vj_true(r, "deleted") { None } else { Some(r) }
+    None => None
+  }
+  let row = match r {
+    Some(x) => x
+    None => {
+      k(Err(vault_err("vault_unknown", i18n::tr(self.lang, "core-misc.vault.unknownItem", []))))
+      return
+    }
+  }
+  let sent = self.vault_get(ws + "/" + vj_text(row, "station"), "/vault/plain/item?id=" + encode_uri_component(item), fn(st : Int, said : base_codec::Json) -> Unit {
+    if !stands() {
+      k(Err(self.vault_stale()))
+      return
+    }
+    if !vault_ok_status(st) {
+      k(Err(if st == 0 { vault_err("vault_no_station", i18n::tr(self.lang, "core-misc.vault.noStation", [])) } else { self.station_refusal(st, said) }))
+      return
+    }
+    let i = match base_codec::json_get(said, "item") { Some(x) => x; None => base_codec::json_obj([]) }
+    let fields : Array[(String, base_codec::Json)] = []
+    for f in vj_fields(base_codec::json_get(i, "fields")) {
+      match f.1 {
+        base_codec::Json::Str(_) => fields.push(f)
+        _ => ()
+      }
+    }
+    let version = match base_codec::json_get(i, "version") { Some(v) => v; None => base_codec::json_int64(vj_num(row, "version")) }
+    let kind = match base_codec::json_get(i, "kind") { Some(x) => x; None => base_codec::json_str(vj_text(row, "kind")) }
+    let name = match base_codec::json_get(i, "name") { Some(x) => x; None => base_codec::json_str(vj_text(row, "name")) }
+    k(Ok(base_codec::json_obj([
+      ("vault", base_codec::json_str(VAULT_PLAIN)),
+      ("id", base_codec::json_str(item)),
+      ("version", version),
+      ("plain", base_codec::json_obj([("kind", kind), ("name", name), ("fields", base_codec::json_obj(fields)), ("domains", base_codec::json_arr([])), ("notes", base_codec::json_str(vj_text(i, "notes")))])),
+    ])))
+  })
+  if !sent {
+    k(Err(vault_err("vault_no_station", i18n::tr(self.lang, "core-misc.vault.noStation", []))))
+  }
+}
+
+/// `vault.deleteItem` of the plain library (`deletePlain`): its next version deleted on its station, held as it said
+/// it; not the next (written elsewhere meanwhile), the station read again before it fails.
+fn ClientCore::vault_delete_plain_k(
+  self : ClientCore,
+  ws : String,
+  item : String,
+  cap : Option[VaultCapability],
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let epoch = self.account_epoch
+  match cap {
+    Some(c) => if !self.vault_cap_ok(c, epoch) {
+      k(Err(self.vault_stale()))
+      return
+    }
+    None => ()
+  }
+  let row = match self.vault_held(ws) {
+    Ok(x) => VaultHeldEdit::of(x).get_in("plain", item)
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let prev = match row {
+    Some(r) => if vj_true(r, "deleted") { None } else { Some(r) }
+    None => None
+  }
+  let p = match prev {
+    Some(x) => x
+    None => {
+      k(Err(vault_err("vault_unknown", i18n::tr(self.lang, "core-misc.vault.unknownItem", []))))
+      return
+    }
+  }
+  let station = vj_text(p, "station")
+  let next = base_codec::json_obj([
+    ("id", base_codec::json_str(item)),
+    ("version", base_codec::json_int64(vj_num(p, "version") + 1L)),
+    ("kind", base_codec::json_str(vj_text(p, "kind"))),
+    ("name", base_codec::json_str("")),
+    ("fields", base_codec::json_obj([])),
+    ("notes", base_codec::json_str("")),
+    ("at", base_codec::json_int64(self.vault_now_s())),
+    ("deleted", base_codec::json_bool(true)),
+  ])
+  let sent = self.vault_send(ws + "/" + station, "PUT", "/vault/plain", next, fn(st : Int, said : base_codec::Json) -> Unit {
+    match cap {
+      Some(c) => if !self.vault_cap_ok(c, epoch) {
+        k(Err(self.vault_stale()))
+        return
+      }
+      None => ()
+    }
+    if !vault_ok_status(st) {
+      let e = if st == 0 { vault_err("vault_no_station", i18n::tr(self.lang, "core-misc.vault.noStation", [])) } else { self.station_refusal(st, said) }
+      if e.code == "vault_conflict" {
+        self.vault_read_station(ws + "/" + station, true)
+      }
+      k(Err(e))
+      return
+    }
+    let kept = match base_codec::json_get(said, "item") {
+      Some(i) => i
+      None => vault_merge(next, [])
+    }
+    let fs : Array[(String, base_codec::Json)] = []
+    for f in vj_fields(Some(kept)) {
+      if f.0 != "fields" {
+        fs.push(f)
+      }
+    }
+    base_codec::json_obj_set(fs, "station", base_codec::json_str(station))
+    let kid = vj_text(kept, "id")
+    let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit { h.set_in("plain", kid, Some(base_codec::json_obj(fs))) })
+    k(Ok(base_codec::json_obj([("id", base_codec::json_str(kid)), ("version", base_codec::json_int64(vj_num(kept, "version")))])))
+  })
+  if !sent {
+    k(Err(vault_err("vault_no_station", i18n::tr(self.lang, "core-misc.vault.noStation", []))))
+  }
+}
+
+/// The person's own personal vaults' items opened, their plaintexts (`unsealOwn`): each vault keyed to this device,
+/// its key unsealed once (the person asked where it is not).
+fn ClientCore::vault_unseal_own_k(self : ClientCore, ws : String, k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit {
+  let (lock, device, sub) = match self.vault_ready(ws) {
+    Ok(x) => x
+    Err(_) => {
+      k(Ok([]))
+      return
+    }
+  }
+  let h = match self.vault_held(ws) {
+    Ok(x) => VaultHeldEdit::of(x)
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let todo : Array[base_codec::Json] = []
+  for f in h.map("vaults") {
+    let v = f.1
+    if vj_true(v, "deleted") || vault_is_ws(v) || vj_text(v, "owner") != sub || !vault_trusted(lock, v) {
+      continue
+    }
+    let mut keyed = false
+    for key in vault_keys(v) {
+      match base_codec::json_get(key, "cert") {
+        Some(c) => if vj_field(c, "device") == Some(device) { keyed = true }
+        None => ()
+      }
+    }
+    if keyed {
+      todo.push(v)
+    }
+  }
+  let out : Array[base_codec::Json] = []
+  let step : Array[(Int) -> Unit] = []
+  step.push(fn(n : Int) -> Unit {
+    if n >= todo.length() {
+      k(Ok(out))
+      return
+    }
+    let v = todo[n]
+    let vid = vj_text(v, "id")
+    let items : Array[base_codec::Json] = []
+    for it in self.vault_items_or_none(ws, vid) {
+      if !vj_true(it.1, "deleted") && vj_num(it.1, "epoch") == vj_num(v, "epoch") {
+        items.push(it.1)
+      }
+    }
+    if items.length() == 0 {
+      (step[0])(n + 1)
+      return
+    }
+    self.vault_key_k(ws, v, device, i18n::tr(self.lang, "core-misc.vault.reason.unlock", [("name", vj_text(v, "name"))]), self.vault_cap(ws, vid), fn(r : Result[Bytes, protocol::CoreError]) -> Unit {
+      match r {
+        Err(e) => k(Err(e))
+        Ok(key) => {
+          for i in items {
+            if vault_item_trusted(lock, v, i) {
+              match self.vault_open_with(ws, vid, i, key) {
+                Some(p) => out.push(p)
+                None => ()
+              }
+            }
+          }
+          (step[0])(n + 1)
+        }
+      }
+    })
+  })
+  (step[0])(0)
+}
+
+/// What tells two plaintexts the same (`same`: their kind, name and fields).
+fn vault_same(p : base_codec::Json) -> String {
+  let pick = fn(k : String) -> base_codec::Json {
+    match base_codec::json_get(p, k) {
+      Some(x) => x
+      None => base_codec::json_null()
+    }
+  }
+  base_codec::json_stringify(base_codec::json_arr([pick("kind"), pick("name"), pick("fields")]))
+}
+
+/// `vault.migrate`: each item left in the plain library written into the person's own vault (encrypted, its listing
+/// kept) and then deleted where it was, once that station holds the vault's copy whole; one the vault holds already only
+/// deleted; one that fails stays, said in the count. A station that keeps no copy has its other items left as they are.
+fn ClientCore::vault_migrate_k(self : ClientCore, ws : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let epoch = self.account_epoch
+  let (lock, device, sub) = match self.vault_ready(ws) {
+    Ok(x) => x
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let h = match self.vault_held(ws) {
+    Ok(x) => VaultHeldEdit::of(x)
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let owns : Array[base_codec::Json] = []
+  let mut own : Option[base_codec::Json] = None
+  for f in h.map("vaults") {
+    let v = f.1
+    if vj_true(v, "deleted") || vault_is_ws(v) || !vault_trusted(lock, v) || vj_text(v, "owner") != sub {
+      continue
+    }
+    owns.push(v)
+    for key in vault_keys(v) {
+      match base_codec::json_get(key, "cert") {
+        Some(c) => if vj_field(c, "device") == Some(device) && own.is_none() { own = Some(v) }
+        None => ()
+      }
+    }
+  }
+  if own.is_none() && owns.length() > 0 {
+    own = Some(owns[0])
+  }
+  let v = match own {
+    Some(x) => x
+    None => {
+      k(Err(vault_err("vault_not_set_up", i18n::tr(self.lang, "core-misc.vault.notSetUp", []))))
+      return
+    }
+  }
+  let vid = vj_text(v, "id")
+  let cap = self.vault_cap(ws, vid)
+  self.vault_unseal_own_k(ws, fn(u : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+    let had : Array[String] = []
+    match u {
+      Ok(ps) => {
+        for p in ps {
+          had.push(vault_same(p))
+        }
+      }
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+    }
+    if !self.vault_cap_ok(cap, epoch) {
+      k(Err(self.vault_stale()))
+      return
+    }
+    let rows : Array[base_codec::Json] = []
+    match self.vault_held(ws) {
+      Ok(x) => {
+        for f in VaultHeldEdit::of(x).map("plain") {
+          if !vj_true(f.1, "deleted") {
+            rows.push(f.1)
+          }
+        }
+      }
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+    }
+    let unkept : Array[String] = []
+    let counts = [0, 0]
+    let step : Array[(Int) -> Unit] = []
+    step.push(fn(n : Int) -> Unit {
+      if n >= rows.length() {
+        if unkept.length() > 0 {
+          k(Err(vault_err("vault_no_station", i18n::tr(self.lang, "core-misc.vault.noPlainStation", []))))
+        } else {
+          k(Ok(base_codec::json_obj([("moved", base_codec::json_int(counts[0])), ("left", base_codec::json_int(counts[1]))])))
+        }
+        return
+      }
+      let row = rows[n]
+      let station = vj_text(row, "station")
+      if unkept.contains(station) {
+        counts[1] = counts[1] + 1
+        (step[0])(n + 1)
+        return
+      }
+      let failed = fn(e : protocol::CoreError) -> Unit {
+        if e.code == "auth_stale" {
+          k(Err(e))
+          return
+        }
+        counts[1] = counts[1] + 1
+        (step[0])(n + 1)
+      }
+      self.vault_open_plain_k(ws, vj_text(row, "id"), Some(VAULT_PLAIN), Some(cap), fn(o : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        let opened = match o {
+          Ok(x) => x
+          Err(e) => {
+            failed(e)
+            return
+          }
+        }
+        let plain = match base_codec::json_get(opened, "plain") {
+          Some(p) => match vault_core::plain_of(self.lang, p) { Ok(x) => x; Err(e) => { failed(vault_err(e.code, e.message)); return } }
+          None => {
+            failed(vault_err("vault_invalid", "no plain"))
+            return
+          }
+        }
+        let then_delete = fn() -> Unit {
+          // (deleted where it was only once that station holds the vault's copy whole)
+          self.vault_spread_k(ws + "/" + station, Some(vid), fn() -> Unit {
+            let lacking = match self.vault_held(ws) {
+              Ok(x) => {
+                let mut l = false
+                for w in vault_lacks(VaultHeldEdit::of(x), fn(id : String) -> Array[(String, base_codec::Json)] { self.vault_items_or_none(ws, id) }, station) {
+                  if w.0 == vid {
+                    l = true
+                  }
+                }
+                l
+              }
+              Err(_) => true
+            }
+            if lacking {
+              unkept.push(station)
+              failed(vault_err("vault_no_station", i18n::tr(self.lang, "core-misc.vault.noPlainStation", [])))
+              return
+            }
+            self.vault_delete_plain_k(ws, vj_text(row, "id"), Some(cap), fn(d : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+              match d {
+                Ok(_) => {
+                  counts[0] = counts[0] + 1
+                  (step[0])(n + 1)
+                }
+                Err(e) => failed(e)
+              }
+            })
+          })
+        }
+        let sig = vault_same(plain)
+        if had.contains(sig) {
+          then_delete()
+          return
+        }
+        let listing = match base_codec::json_get(row, "listing") {
+          Some(l) => match vault_core::listing_of(self.lang, Some(l)) { Ok(x) => x; Err(_) => None }
+          None => None
+        }
+        self.vault_put_item_call_k(ws, vid, None, plain, listing, Some(cap), fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+          match p {
+            Ok(_) => {
+              had.push(sig)
+              then_delete()
+            }
+            Err(e) => failed(e)
+          }
+        })
+      })
+    })
+    (step[0])(0)
+  })
+}
