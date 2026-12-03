@@ -657,7 +657,11 @@ fn ClientCore::vault_wal_slot_k(self : ClientCore, sub : String, k : (Result[Opt
           if vj_field(w, "stage") == Some("cleanup_pending") {
             k(Ok(None))
           } else {
-            k(Ok(Some(match vj_field(w, "recoverySlot") { Some(s) => if s.length() > 0 { s } else { vault_core::recovery_slot(sub) }; None => vault_core::recovery_slot(sub) })))
+            // (read as its record is read: one naming a slot not of its words refused, never taken as the first)
+            match tofu_wal_slot_held(w, sub) {
+              Ok(x) => k(Ok(Some(x)))
+              Err(e) => k(Err(vault_storage_err(e)))
+            }
           }
           base_codec::JsonParseResult::Err(_) => k(Err(vault_storage_err("personal-tofu-wal: not JSON")))
         }

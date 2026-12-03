@@ -123,6 +123,17 @@ fn tofu_wal_slot_of(w : base_codec::Json, sub : String) -> Result[Option[String]
   }
 }
 
+/// The slot a set-up's record keeps from others (`activeWal.recoverySlot ?? tofuRecoveryAs(sub)`): of its words as
+/// `tofu_wal_slot_of` reads it; with none said, its `recoverySlot` as written, a slot not of a string refused.
+fn tofu_wal_slot_held(w : base_codec::Json, sub : String) -> Result[String, String] {
+  match (vj_field(w, "localRecoveryPub"), base_codec::json_get(w, "recoverySlot")) {
+    (Some(_), _) => match tofu_wal_slot_of(w, sub) { Ok(x) => Ok(match x { Some(y) => y; None => vault_core::recovery_slot(sub) }); Err(e) => Err(e) }
+    (None, Some(base_codec::Json::Str(x))) => Ok(if x.length() > 0 { x } else { vault_core::recovery_slot(sub) })
+    (None, None) | (None, Some(base_codec::Json::Null)) => Ok(vault_core::recovery_slot(sub))
+    _ => Err("personal-tofu-wal: a slot not of its words")
+  }
+}
+
 /// The workspace of the set-up under way (`tofuWal(sub).ws`); of one kept that is not of the shape written, its own
 /// (it holds that workspace's vaults back all the same).
 fn ClientCore::tofu_wal_ws_now(self : ClientCore) -> Option[String] {
@@ -204,7 +215,10 @@ fn ClientCore::tofu_wal_stage_k(self : ClientCore, sub : String, stage : String,
 
 /// The set-up let go of (`confirmAndClearTofuWal`): marked `cleanup_pending` first, its words' entropy deleted where no
 /// keep holds its slot, then the record. A step that fails is the call's failure, the mark left for the next.
-fn ClientCore::tofu_wal_clear_k(self : ClientCore, sub : String, ok : () -> Bool, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+/// `retire` (`retireTofuWalDurable`'s): of a record that, as read in its turn, signed a vault whose words are not kept
+/// `unverified` yet (none as `retire` says, or other words), nothing is marked: `k` is told `tofu_keep_first` and that
+/// record left in `planned`.
+fn ClientCore::tofu_wal_clear_k(self : ClientCore, sub : String, ok : () -> Bool, k : (Result[Unit, protocol::CoreError]) -> Unit, retire~ : Option[Option[String]] = None, planned~ : Array[base_codec::Json] = []) -> Unit {
   // (an app from before's done one: its words moved to a keep, never let go of)
   match self.lock_writes.personal.tofu_wal_rec {
     Some(w) => if tofu_wal_legacy(w) {
@@ -223,6 +237,9 @@ fn ClientCore::tofu_wal_clear_k(self : ClientCore, sub : String, ok : () -> Bool
       // (one become an app from before's done one in its turn: let be, its words never let go of)
       if tofu_wal_legacy(w) {
         Err(self.vault_stale())
+      } else if (match retire { Some(staged) => tofu_wal_signed(w) && vj_field(w, "localRecoveryPub") != staged; None => false }) {
+        planned.push(w)
+        Err(vault_err("tofu_keep_first", ""))
       } else {
         match tofu_wal_slot_of(w, sub) {
           Err(e) => Err(vault_storage_err(e))
@@ -281,37 +298,43 @@ fn ClientCore::tofu_wal_clear_k(self : ClientCore, sub : String, ok : () -> Bool
   })
 }
 
-/// The set-up let go of where its root went (`retireTofuWalDurable`): a vault it signed and words made for it kept
-/// `unverified` first, so words that may open a vault a station took are never lost.
-fn ClientCore::tofu_wal_retire_k(self : ClientCore, sub : String, ok : () -> Bool, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  let w = match self.lock_writes.personal.tofu_wal_rec {
-    Some(x) => x
-    None => {
-      k(Ok(()))
-      return
-    }
-  }
-  let clear = fn() -> Unit { self.tofu_wal_clear_k(sub, ok, k) }
-  match (vj_field(w, "localRecoveryPub"), base_codec::json_get(w, "plannedVault"), vj_field(w, "stage")) {
-    (Some(rpub), Some(planned), Some(_)) => if !tofu_wal_over(w) && vj_is_obj(Some(planned)) {
-      let slot = match tofu_wal_slot_of(w, sub) {
-        Ok(Some(x)) => x
-        _ => {
-          k(Err(vault_storage_err("personal-tofu-wal: a slot not of its words")))
-          return
-        }
+/// Whether a set-up's record signed a vault its words may open (`plannedVault`) and is not done with.
+fn tofu_wal_signed(w : base_codec::Json) -> Bool {
+  !tofu_wal_over(w) && vj_field(w, "localRecoveryPub").is_some() && vj_is_obj(base_codec::json_get(w, "plannedVault"))
+}
+
+/// The set-up let go of where its root went (`retireTofuWalDurable`): decided of the record as read in its turn, a vault
+/// it signed and words made for it kept `unverified` first (`staged`: those words kept so already), so words that may
+/// open a vault a station took are never lost, whatever was written of it meanwhile.
+fn ClientCore::tofu_wal_retire_k(self : ClientCore, sub : String, ok : () -> Bool, k : (Result[Unit, protocol::CoreError]) -> Unit, staged~ : Option[String] = None) -> Unit {
+  let planned : Array[base_codec::Json] = []
+  self.tofu_wal_clear_k(sub, ok, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    let w = match r {
+      Err(e) => if e.code == "tofu_keep_first" && planned.length() == 1 { planned[0] } else {
+        k(r)
+        return
       }
-      self.vault_stage_keep_k(sub, vj_text(w, "ws"), rpub, match vj_field(w, "plannedVaultId") { Some(i) => i; None => vj_text(planned, "id") }, planned, slot, ok, self.account_epoch, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-        match r {
-          Ok(_) => clear()
-          Err(e) => k(Err(e))
-        }
-      })
-    } else {
-      clear()
+      Ok(_) => {
+        k(r)
+        return
+      }
     }
-    _ => clear()
-  }
+    let rpub = vj_text(w, "localRecoveryPub")
+    let pv = match base_codec::json_get(w, "plannedVault") { Some(p) => p; None => base_codec::json_null() }
+    let slot = match tofu_wal_slot_of(w, sub) {
+      Ok(Some(x)) => x
+      _ => {
+        k(Err(vault_storage_err("personal-tofu-wal: a slot not of its words")))
+        return
+      }
+    }
+    self.vault_stage_keep_k(sub, vj_text(w, "ws"), rpub, match vj_field(w, "plannedVaultId") { Some(i) => i; None => vj_text(pv, "id") }, pv, slot, ok, self.account_epoch, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+      match r {
+        Ok(_) => self.tofu_wal_retire_k(sub, ok, k, staged=Some(rpub))
+        Err(e) => k(Err(e))
+      }
+    })
+  }, retire=Some(staged), planned~)
 }
 
 /// The set-up done (`commitTofuRecovery`): its words kept `committed` for `vault_id` first, then its record let go of
@@ -565,11 +588,21 @@ fn ClientCore::tofu_begin_batch_k(
         }
         before_resume(sel, fn(e : Option[protocol::CoreError]) -> Unit {
           match e {
-            Some(err) =>
-            if err.code == "tofu_snapshot_stale" {
-              self.tofu_wal_clear_k(sub, stands, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { k(Err(err)) })
-            } else {
-              k(Err(err))
+            Some(err) => {
+              // (its root pinned while the devices were read again: taken as it is, never let go of; one moved on
+              // meanwhile kept as it is)
+              let now_pinned = self.personal_pinned()
+              if err.code == "tofu_snapshot_stale" && stands() && now_pinned.length() > 0 && personal_root_of(now_pinned) == root {
+                // (gone over once more, nothing read again: never a loop)
+                self.tofu_begin_batch_k(ws, devices, certs, selected, reason, ok, before_sign, fn(_s, then) { then(Some(self.tofu_pinned_err())) }, k)
+                return
+              }
+              let same = match self.tofu_wal_now() { Some(x) => vj_text(x, "root") == root && (vj_text(x, "stage") == "prepared" || vj_text(x, "stage") == "publishing"); None => false }
+              if same && err.code == "tofu_snapshot_stale" {
+                self.tofu_wal_clear_k(sub, stands, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { k(Err(err)) })
+              } else {
+                k(Err(err))
+              }
             }
             None => publish()
           }

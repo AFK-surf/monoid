@@ -290,58 +290,62 @@ fn ClientCore::vault_confirm_k(self : ClientCore, ws : String, recovery_id : Opt
         return
       }
       let cleared = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-        // (a set-up's record left being let go of swept with them, `confirmAndClearTofuWal`; an app from before's done
-        // one moved to its keep, never let go of before)
-        match (r, self.lock_writes.personal.tofu_wal_rec) {
-          (Ok(_), Some(w)) => if id.is_none() && tofu_wal_over(w) {
-            self.tofu_wal_settle_k(sub, false, ok, fn(c : Result[Unit, protocol::CoreError]) -> Unit {
-              self.vault_touched(ws)
-              match c {
-                Ok(_) => k(Ok(done))
-                Err(e) => k(Err(e))
-              }
-            })
-            return
-          }
-          _ => ()
-        }
         self.vault_touched(ws)
         match r {
           Ok(_) => k(Ok(done))
           Err(e) => k(Err(e))
         }
       }
-      match id {
-        Some(p) => self.vault_clear_keeps_k(sub, Some(p), None, ok, epoch, cleared)
-        None =>
-        self.vault_keeps_read_turned_k(sub, fn(r : Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit {
-          if !ok() {
-            k(Err(self.vault_stale()))
+      // (with none named, a set-up's record left being let go of swept first, `confirmAndClearTofuWal`, and an app from
+      // before's done one moved to its keep, so the keeps let go of are those it left, never one it makes after)
+      let settled = fn(then : () -> Unit) -> Unit {
+        match self.lock_writes.personal.tofu_wal_rec {
+          Some(w) => if id.is_none() && tofu_wal_over(w) {
+            self.tofu_wal_settle_k(sub, false, ok, fn(c : Result[Unit, protocol::CoreError]) -> Unit {
+              match c {
+                Ok(_) => if ok() { then() } else { k(Err(self.vault_stale())) }
+                Err(e) => cleared(Err(e))
+              }
+            })
             return
           }
-          match r {
-            Err(e) => k(Err(e))
-            Ok(ks) =>
-            match vault_core::recovery_keep_waiting(ks, ws) {
-              Some(kp) => self.vault_clear_keeps_k(sub, Some(kp.pub_key), None, ok, epoch, cleared)
-              None => {
-                let mut pending = false
-                for x in ks {
-                  if x.status == "cleanup_pending" && x.ws == ws {
-                    pending = true
+          None => ()
+        }
+        then()
+      }
+      settled(fn() -> Unit {
+        match id {
+          Some(p) => self.vault_clear_keeps_k(sub, Some(p), None, ok, epoch, cleared)
+          None =>
+          self.vault_keeps_read_turned_k(sub, fn(r : Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit {
+            if !ok() {
+              k(Err(self.vault_stale()))
+              return
+            }
+            match r {
+              Err(e) => k(Err(e))
+              Ok(ks) =>
+              match vault_core::recovery_keep_waiting(ks, ws) {
+                Some(kp) => self.vault_clear_keeps_k(sub, Some(kp.pub_key), None, ok, epoch, cleared)
+                None => {
+                  let mut pending = false
+                  for x in ks {
+                    if x.status == "cleanup_pending" && x.ws == ws {
+                      pending = true
+                    }
                   }
-                }
-                if pending {
-                  // (those marked alone: a keep of `ws` a set-up stages meanwhile is never let go of with them)
-                  self.vault_clear_keeps_k(sub, None, None, ok, epoch, cleared)
-                } else {
-                  cleared(Ok(()))
+                  if pending {
+                    // (those marked alone: a keep of `ws` a set-up stages meanwhile is never let go of with them)
+                    self.vault_clear_keeps_k(sub, None, None, ok, epoch, cleared)
+                  } else {
+                    cleared(Ok(()))
+                  }
                 }
               }
             }
-          }
-        })
-      }
+          })
+        }
+      })
     })
   })
 }
