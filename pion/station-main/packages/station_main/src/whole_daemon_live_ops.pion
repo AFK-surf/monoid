@@ -1388,6 +1388,15 @@ pub fn live_after_sign_in(
       Err(_) => ()
     }
   }
+  match live_find_profile_by_id(ctx.config_file.raw(), pid) {
+    Some(entry) => {
+      let rt = match live_json_str_f(entry, "runtime") { Some(r) => r, None => "" }
+      if should_restart_sessions_on_login_change(rt) {
+        let _ = st.sessions_host.profile_login_changed(st, pid)
+      }
+    }
+    None => ()
+  }
   st.core.api.events.overview_changed("profiles")
   trigger_post_login_profile_quota(ctx, st, pid)
 }
