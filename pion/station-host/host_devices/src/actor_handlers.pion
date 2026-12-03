@@ -18,6 +18,7 @@ fn handle_command(
   sends : Map[String, ActiveSend],
   rigs : Map[String, RigState],
   rig_tunnels : Map[Int64, ActiveRigTunnel],
+  event_subs : Array[DeviceEventsQueue],
   seq : Int64,
   cmd : DeviceCommand,
 ) -> Unit {
@@ -27,6 +28,22 @@ fn handle_command(
     DeviceCommand::SharePhone(conn_fd, phone_key, owner_email, owner_name, workspace, transport_host, transport_port, reply) => {
       handle_share_phone(w, s, actor_mailbox, actor_token, phones, retired_phones, seq, conn_fd, phone_key, owner_email, owner_name, workspace, transport_host, transport_port, reply)
     }
+    DeviceCommand::SharePhoneReverse(conn_fd, phone_key, owner_email, owner_name, workspace, handoff_ch, reply) => {
+      handle_share_phone_reverse(w, s, actor_mailbox, actor_token, phones, retired_phones, seq, conn_fd, phone_key, owner_email, owner_name, workspace, handoff_ch, reply)
+    }
+    DeviceCommand::OpenPhoneReverseTunnel(phone_key, workspace, session_key, grant_id, kind, caller_cancel, timeout_ms, reply) => {
+      handle_open_phone_reverse_tunnel(w, s, store, phones, now_ms, now_secs, phone_key, workspace, session_key, grant_id, kind, caller_cancel, timeout_ms, reply)
+    }
+    DeviceCommand::PhoneControlOp(_phone_key, owner_email, workspace, head_json, reply) => {
+      handle_phone_control_op(store, doors, phones, event_subs, now_ms, now_secs, owner_email, workspace, head_json, reply)
+    }
+    DeviceCommand::QueryPhoneControlMeta(phone_key, workspace, reply) => {
+      match phones.get(phone_key) {
+        Some(ph) if ph.alive.load() != 0 && ph.workspace == workspace => { let _ = reply.send(Ok((ph.pair_open, own_str(ph.package_name)))) }
+        _ => { let _ = reply.send(Err("phone is not sharing")) }
+      }
+    }
+    DeviceCommand::SubscribeDeviceEvents(q) => event_subs.push(q)
     DeviceCommand::PushPhoneState(phone_key, adb_state, message, reply) => {
       match phones.get(phone_key) {
         None => { let _ = reply.send(Err("phone not online: " + phone_key)) }
@@ -120,28 +137,17 @@ fn handle_command(
       let _ = reply.send(sb.to_string())
     }
     DeviceCommand::ListPhoneGrantsJson(owner_email, workspace, reply) => {
-      let sb = StringBuilder()
-      sb.write_string("{\"grants\":[")
-      let mut idx = 0
-      match store.load_live_phone_grants(owner_email, now_ms) {
-        Ok(gs) => {
-          for g in gs {
-            if store.session_workspace(g.session) == Ok(Some(workspace)) {
-              if idx > 0 { sb.write_string(",") }
-              sb.write_string(g.to_json())
-              idx = idx + 1
-            }
-          }
-        }
-        Err(_) => ()
-      }
-      sb.write_string("],\"revokes\":[],\"lasts\":\"chat\",\"signs\":true}")
-      let _ = reply.send(sb.to_string())
+      let body = store.list_owner_grants_and_revokes_json(owner_email, workspace, now_ms).unwrap_or("{\"grants\":[],\"revokes\":[],\"lasts\":\"chat\",\"signs\":true}")
+      let _ = reply.send(body)
     }
     DeviceCommand::AskPhoneGrantForMcp(session, workspace, requester, device, reason, at_ms, reply) => {
       handle_ask_phone_grant_for_mcp(store, phones, seq, session, workspace, requester, device, reason, at_ms, reply)
     }
-    DeviceCommand::AskPhoneGrant(req, reply) => {
+    DeviceCommand::AskPhoneGrant(raw_req, reply) => {
+      let req = match grant_proto::PhoneRequestRecord::from_json(raw_req) {
+        Ok(r) => r
+        Err(e) => { let _ = reply.send(Err(e)); return }
+      }
       let pending_req = grant_proto::PhoneRequestRecord::{
         id: req.id,
         session: req.session,
@@ -156,11 +162,12 @@ fn handle_command(
         card_ts: req.card_ts,
         why: None,
         last_used_at: None,
+        signed: req.signed,
         link: req.link,
         told_link: req.told_link,
       }
       match store.create_phone_request(pending_req) {
-        Ok(_) => { let _ = reply.send(Ok(pending_req)) }
+        Ok(_) => { let _ = reply.send(Ok(pending_req.to_json())) }
         Err(e) => { let _ = reply.send(Err(e)) }
       }
     }
@@ -335,10 +342,13 @@ fn handle_share_phone(
     owner_name: owner_name,
     device_name: ask.device.unwrap_or("android"),
     android: ask.android.unwrap_or(""),
+    package_name: ask.package_name.unwrap_or(""),
+    pair_open: ask.pair.unwrap_or(false),
     serial: serial,
     listen_port: listen_port,
     transport_host: transport_host,
     transport_port: transport_port,
+    reverse_handoff: None,
     state: initial_state,
     state_wake: state_wake,
     state_queue: state_queue,
@@ -392,6 +402,7 @@ fn retire_phone_entry(
       ph.alive.store(0)
       host_runtime::cancel(ph.token)
       ph.state_wake.stop()
+      match ph.reverse_handoff { Some(ch) => ch.close(); None => () }
       retired_phones.set(ph.offer_id, ph)
       let _ = phones.remove(phone_key)
       let _ = reply.send(Ok(()))
@@ -643,7 +654,7 @@ fn handle_decide_phone_grant(
   now_ms : Int64,
   now_secs : Int64,
   dec : grant_proto::PhoneDecideRequest,
-  reply : Channel[Result[grant_proto::PhoneRequestRecord, String]],
+  reply : Channel[Result[String, String]],
 ) -> Unit {
   let existing = match store.get_phone_request(dec.request_id) {
     Ok(Some(r)) => r
@@ -682,6 +693,7 @@ fn handle_decide_phone_grant(
       card_ts: existing.card_ts,
       why: Some("denied"),
       last_used_at: None,
+      signed: None,
       link: existing.link,
       told_link: existing.told_link,
     }
@@ -699,6 +711,7 @@ fn handle_decide_phone_grant(
       card_ts: existing.card_ts,
       why: None,
       last_used_at: Some(now_ms),
+      signed: existing.signed,
       link: existing.link,
       told_link: existing.told_link,
     }
@@ -708,7 +721,7 @@ fn handle_decide_phone_grant(
     _ => None
   }
   match store.decide_phone_request_atomic(updated, card) {
-    Ok(_) => { let _ = reply.send(Ok(updated)) }
+    Ok(_) => { let _ = reply.send(Ok(updated.to_json())) }
     Err(e) => { let _ = reply.send(Err(e)) }
   }
 }
@@ -755,35 +768,14 @@ fn handle_revoke_phone_grant(
     card_ts: existing.card_ts,
     why: Some("revoked"),
     last_used_at: None,
+    signed: existing.signed,
     link: existing.link,
     told_link: existing.told_link,
   }
   match store.revoke_phone_request_atomic(ended, existing.exp.unwrap_or(now_secs), None) {
     Err(e) => { let _ = reply.send(Err(e)) }
     Ok(_) => {
-      match doors.get(id) {
-        Some(door) => {
-          host_runtime::cancel(door.token)
-          for ct in door.tunnel_tokens { host_runtime::cancel(ct) }
-          let _ = doors.remove(id)
-        }
-        None => ()
-      }
-      for pk in phones.keys() {
-        match phones.get(pk) {
-          Some(ph) => {
-            if ph.owner_email == email {
-              let tlist = ph.tunnel_tokens.lock()
-              for pair in tlist {
-                let (gid, tok) = pair
-                if gid == id { host_runtime::cancel(tok) }
-              }
-              ph.tunnel_tokens.unlock()
-            }
-          }
-          None => ()
-        }
-      }
+      cut_phone_grant_tunnels(doors, phones, id, ascii_lower(email))
       let _ = reply.send(Ok(()))
     }
   }

@@ -55,6 +55,7 @@ test "2. jobs(session_key, pgid) gating, idle lastUsedAt refresh >1h vs silence 
     card_ts: None,
     why: None,
     last_used_at: None,
+    signed: None,
     link: None,
     told_link: None,
   }
@@ -73,6 +74,7 @@ test "2. jobs(session_key, pgid) gating, idle lastUsedAt refresh >1h vs silence 
     card_ts: None,
     why: None,
     last_used_at: Some(t0_ms),
+    signed: None,
     link: None,
     told_link: None,
   }
@@ -113,6 +115,7 @@ test "3. irreversible INSERT OR IGNORE ask creation & WHERE status='pending' app
     card_ts: None,
     why: None,
     last_used_at: None,
+    signed: None,
     link: None,
     told_link: None,
   }
@@ -139,6 +142,7 @@ test "3. irreversible INSERT OR IGNORE ask creation & WHERE status='pending' app
     card_ts: None,
     why: Some("revoked"),
     last_used_at: None,
+    signed: None,
     link: None,
     told_link: None,
   }
@@ -160,6 +164,7 @@ test "3. irreversible INSERT OR IGNORE ask creation & WHERE status='pending' app
     card_ts: None,
     why: None,
     last_used_at: Some(2000L),
+    signed: None,
     link: None,
     told_link: None,
   }
@@ -266,4 +271,53 @@ test "5. Node rig_requests DB JSON with chain, RigDialer target parsing, and adb
   debug_assert(parse_rig_target("serial", "/dev/ttyUSB0").is_err(), "non-dialable rejected")
   let open_json = adb_wire_proto::AdbTunnelOpen::{ tunnel: "connect" }.to_json()
   debug_assert(open_json.contains("\"tunnel\":\"connect\""), "tunnel open json")
+}
+
+test "6. adb_revokes 1:1 Node format, 256-cap eviction, read-only revokes_of_owner, and restart persistence" {
+  let db = test_db_path("adb_revokes")
+  let store = match DevicesStore::open(db, "ws-a") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(store.db.exec("DELETE FROM adb_revokes;").is_ok(), "clean")
+  let now = 1800000000L
+  let mk = fn(req : String, exp : Int64) -> base_codec::Json {
+    base_codec::json_obj([
+      ("body", base_codec::json_obj([
+        ("v", base_codec::json_int(1)),
+        ("station", base_codec::json_str("ws-a/st1")),
+        ("request", base_codec::json_str(req)),
+        ("exp", base_codec::json_int64(exp)),
+      ])),
+      ("sig", base_codec::json_obj([("key", base_codec::json_str("ed25519:aa")), ("sig", base_codec::json_str("bb"))])),
+    ])
+  }
+  // Invalid signatures rejected
+  debug_assert(store.keep_phone_revoke("pat@example.com", base_codec::json_str("bad"), now).is_err(), "non-object rejected")
+  debug_assert(store.keep_phone_revoke("pat@example.com", mk("", now + 60L), now).is_err(), "empty request rejected")
+  // Already expired returns Ok(None) and keeps nothing
+  debug_assert(store.keep_phone_revoke("pat@example.com", mk("old", now), now) == Ok(None), "expired noop")
+  // Persist & read-only under PRAGMA query_only = ON
+  debug_assert(store.keep_phone_revoke("PAT@example.com", mk("p9", now + 3600L), now).is_ok(), "keep p9")
+  debug_assert(store.keep_phone_revoke("other@example.com", mk("p9", now + 60L), now).is_ok(), "other owner keeps own row")
+  debug_assert(store.db.exec("PRAGMA query_only = ON;").is_ok(), "query_only on")
+  match store.revokes_of_owner("pat@example.com", now) {
+    Ok(xs) => debug_assert(xs.length() == 1 && xs[0].contains("\"p9\""), "read-only revokes_of_owner")
+    Err(e) => debug_assert(false, e)
+  }
+  debug_assert(store.is_phone_grant_revoked("pat@example.com", "p9", now) == Ok(true), "is_phone_grant_revoked true")
+  debug_assert(store.db.exec("PRAGMA query_only = OFF;").is_ok(), "query_only off")
+  // Cap at 256 per owner, evicting earliest exp first
+  for i in 0..<270 {
+    debug_assert(store.keep_phone_revoke("pat@example.com", mk("m" + i.to_string(), now + 7200L + i.to_int64()), now).is_ok(), "keep m")
+  }
+  match store.revokes_of_owner("pat@example.com", now) {
+    Ok(xs) => {
+      debug_assert(xs.length() == 256, "capped at 256, got " + xs.length().to_string())
+      debug_assert(!xs[0].contains("\"p9\"") && !xs[0].contains("\"m0\""), "earliest exp evicted")
+      debug_assert(xs[255].contains("\"m269\""), "latest exp kept")
+    }
+    Err(e) => debug_assert(false, e)
+  }
+  store.close()
 }

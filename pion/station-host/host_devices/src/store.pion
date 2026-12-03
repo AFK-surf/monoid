@@ -287,6 +287,7 @@ fn insert_pending_phone_in_tx(db : sqlite_ffi::Db, req : grant_proto::PhoneReque
     card_ts: req.card_ts,
     why: None,
     last_used_at: None,
+    signed: req.signed,
     link: req.link,
     told_link: req.told_link,
   }
@@ -402,6 +403,7 @@ pub fn DevicesStore::touch_phone_grant(self : DevicesStore, id : String, now_ms 
       card_ts: rec.card_ts,
       why: rec.why,
       last_used_at: Some(now_ms),
+      signed: rec.signed,
       link: rec.link,
       told_link: rec.told_link,
     }

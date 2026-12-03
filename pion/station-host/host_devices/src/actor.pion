@@ -26,10 +26,13 @@ struct ActivePhone {
   owner_name : String
   device_name : String
   android : String
+  package_name : String
+  pair_open : Bool
   serial : String
   listen_port : Int
   transport_host : String
   transport_port : Int
+  reverse_handoff : Option[Channel[ReverseTunnelHandoff]]
   mut state : adb_proto::AdbStateEvent
   state_wake : host_runtime::Mailbox[Int]
   state_queue : Mutex[Array[String]]
@@ -53,6 +56,11 @@ struct ActiveSend {
 enum DeviceCommand {
   // ADB / Phone
   SharePhone(Int, String, String, String, String, String, Int, Channel[Result[SharePhoneResult, String]])
+  SharePhoneReverse(Int, String, String, String, String, Channel[ReverseTunnelHandoff], Channel[Result[SharePhoneResult, String]])
+  OpenPhoneReverseTunnel(String, String, String, String, String, Option[host_runtime::CancelToken], Int64, Channel[Result[(Int, host_runtime::CancelToken, Channel[Result[Unit, String]]), String]])
+  PhoneControlOp(String, String, String, String, Channel[PhoneControlReply])
+  QueryPhoneControlMeta(String, String, Channel[Result[(Bool, String), String]])
+  SubscribeDeviceEvents(DeviceEventsQueue)
   PushPhoneState(String, String, String, Channel[Result[Unit, String]])
   UnsharePhone(String, Channel[Result[Unit, String]])
   NotifyPhoneTransportClosed(String, Int64, Int, Channel[Result[Unit, String]])
@@ -62,9 +70,9 @@ enum DeviceCommand {
   ListPhoneGrantsJson(String, String, Channel[String])
 
   // Phone grants, grant server PIDs & doors
-  AskPhoneGrant(grant_proto::PhoneRequestRecord, Channel[Result[grant_proto::PhoneRequestRecord, String]])
+  AskPhoneGrant(String, Channel[Result[String, String]])
   AskPhoneGrantForMcp(String, String, String, String, String, Int64, Channel[Result[String, String]])
-  DecidePhoneGrant(grant_proto::PhoneDecideRequest, Channel[Result[grant_proto::PhoneRequestRecord, String]])
+  DecidePhoneGrant(grant_proto::PhoneDecideRequest, Channel[Result[String, String]])
   RevokePhoneGrant(String, String, String, Channel[Result[Unit, String]])
   RegisterGrantServerPid(String, Int, Channel[Result[Unit, String]])
   OpenGrantDoor(String, String, Int, String, Channel[Result[Int, String]])
@@ -214,9 +222,10 @@ pub fn DevicesService::list_phone_grants_json(self : DevicesService, owner_email
 }
 
 pub fn DevicesService::ask_phone_grant(self : DevicesService, req : grant_proto::PhoneRequestRecord) -> Result[grant_proto::PhoneRequestRecord, String] {
-  let reply : Channel[Result[grant_proto::PhoneRequestRecord, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::AskPhoneGrant(req, reply)) { return Err("devices actor stopped") }
-  reply.recv().unwrap_or(Err("devices actor stopped"))
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::AskPhoneGrant(req.to_json(), reply)) { return Err("devices actor stopped") }
+  let raw = reply.recv().unwrap_or(Err("devices actor stopped"))?
+  grant_proto::PhoneRequestRecord::from_json(raw)
 }
 
 pub fn DevicesService::ask_phone_grant_json(self : DevicesService, raw : String) -> Result[String, String] {
@@ -225,9 +234,10 @@ pub fn DevicesService::ask_phone_grant_json(self : DevicesService, raw : String)
 }
 
 pub fn DevicesService::decide_phone_grant(self : DevicesService, req : grant_proto::PhoneDecideRequest) -> Result[grant_proto::PhoneRequestRecord, String] {
-  let reply : Channel[Result[grant_proto::PhoneRequestRecord, String]] = Channel::new(1)
+  let reply : Channel[Result[String, String]] = Channel::new(1)
   if !self.mailbox.send(DeviceCommand::DecidePhoneGrant(req, reply)) { return Err("devices actor stopped") }
-  reply.recv().unwrap_or(Err("devices actor stopped"))
+  let raw = reply.recv().unwrap_or(Err("devices actor stopped"))?
+  grant_proto::PhoneRequestRecord::from_json(raw)
 }
 
 pub fn DevicesService::decide_phone_grant_json(self : DevicesService, raw : String) -> Result[String, String] {
@@ -609,10 +619,12 @@ pub fn DevicesService::post_mode(self : DevicesService, req : rig_proto::ModeSwi
 
 fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
   match cmd {
-    DeviceCommand::SharePhone(conn_fd, _, _, _, _, _, _, reply) => {
-      tcp_close(w, conn_fd)
-      let _ = reply.send(Err(reason))
-    }
+    DeviceCommand::SharePhone(conn_fd, _, _, _, _, _, _, reply) => { tcp_close(w, conn_fd); let _ = reply.send(Err(reason)) }
+    DeviceCommand::SharePhoneReverse(conn_fd, _, _, _, _, ch, reply) => { tcp_close(w, conn_fd); ch.close(); let _ = reply.send(Err(reason)) }
+    DeviceCommand::OpenPhoneReverseTunnel(_, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::PhoneControlOp(_, _, _, _, reply) => { let _ = reply.send(PhoneControlReply::{ status: 503, body: phone_msg_json(reason) }) }
+    DeviceCommand::QueryPhoneControlMeta(_, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::SubscribeDeviceEvents(_) => ()
     DeviceCommand::PushPhoneState(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::UnsharePhone(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::NotifyPhoneTransportClosed(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
@@ -688,6 +700,7 @@ fn run_devices_actor(
   let sends : Map[String, ActiveSend] = Map::new()
   let rigs : Map[String, RigState] = Map::new()
   let rig_tunnels : Map[Int64, ActiveRigTunnel] = Map::new()
+  let event_subs : Array[DeviceEventsQueue] = []
   let mut next_id : Int64 = 1L
 
   let _ = ready.send(Ok(()))
@@ -709,7 +722,7 @@ fn run_devices_actor(
                 None => break
                 Some(cmd) => {
                   next_id = next_id + 1L
-                  handle_command(w, s, cfg, store, mailbox, token, phones, retired_phones, doors, grant_server_pids, sends, rigs, rig_tunnels, next_id, cmd)
+                  handle_command(w, s, cfg, store, mailbox, token, phones, retired_phones, doors, grant_server_pids, sends, rigs, rig_tunnels, event_subs, next_id, cmd)
                 }
               }
             }
@@ -734,6 +747,7 @@ fn run_devices_actor(
         Some(ph) => {
           host_runtime::cancel(ph.token)
           ph.state_wake.stop()
+          match ph.reverse_handoff { Some(ch) => ch.close(); None => () }
         }
         None => ()
       }

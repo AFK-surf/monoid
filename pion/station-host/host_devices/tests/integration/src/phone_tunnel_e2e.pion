@@ -1,0 +1,353 @@
+import "adb_proto"
+import "base_codec"
+import "grant_proto"
+import "host_devices"
+import "host_runtime"
+
+fn read_all_until_eof(w : World, fd : Int) -> String {
+  let sb = StringBuilder()
+  while true {
+    let chunk = tcp_read(w, fd, 4096)
+    if chunk.length() == 0 { break }
+    sb.write_string(chunk)
+  }
+  sb.to_string()
+}
+
+// Mock phone reverse-QUIC responder running directly over private AF_UNIX handoff endpoints (zero TCP listeners):
+// - kind == "connect": echoes payload until client FIN, then writes "TAIL-FIN" and half-closes (dual-FIN);
+//   if `stall_connect != 0`, never replies on `ready` to exercise timeout & CancelToken reclamation.
+// - kind == "pair": reads `{"pair":"123456"}\n` and replies `{"message":"Successfully paired"}\n`.
+// - kind == "grant": replies `GRANT_RUNTIME_PERMISSIONS` when `refuse_grant != 0`, else `{"message":"granted"}\n`.
+fn spawn_mock_phone_reverse_worker(
+  w : World,
+  s : Scope,
+  handoff_ch : Channel[host_devices::ReverseTunnelHandoff],
+  stall_connect : AtomicInt,
+  refuse_grant : AtomicInt,
+) -> Unit {
+  spawn(s, fn() -> Unit {
+    scope(w, fn(inner : Scope) -> Unit {
+      while true {
+        match handoff_ch.recv() {
+          None => break
+          Some(h) => {
+            spawn(inner, fn() -> Unit {
+              if h.kind == "connect" && stall_connect.load() != 0 {
+                // Hold until cancelled by timeout, then close bridge_fd cleanly (0 fd leak).
+                let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, h.cancel)
+                match opened {
+                  Ok(r) => {
+                    let _ = r.wait(w, 5000)
+                    r.close(w)
+                  }
+                  Err(_) => ()
+                }
+                tcp_close(w, h.bridge_fd)
+                return
+              }
+              if !h.ready.send(Ok(())) {
+                tcp_close(w, h.bridge_fd)
+                return
+              }
+              if h.kind == "pair" {
+                let line = read_line_blocking(w, h.bridge_fd)
+                if line.contains("\"123456\"") {
+                  let _ = tcp_write(w, h.bridge_fd, "{\"message\":\"Successfully paired\"}\n")
+                } else {
+                  let _ = tcp_write(w, h.bridge_fd, "{\"error\":\"wrong pairing code\"}\n")
+                }
+                let _ = host_runtime::shutdown_write(h.bridge_fd)
+                tcp_close(w, h.bridge_fd)
+                return
+              }
+              if h.kind == "grant" {
+                let _ = read_line_blocking(w, h.bridge_fd)
+                if refuse_grant.load() != 0 {
+                  let _ = tcp_write(w, h.bridge_fd, "SecurityException: GRANT_RUNTIME_PERMISSIONS\n")
+                } else {
+                  let _ = tcp_write(w, h.bridge_fd, "{\"message\":\"granted\"}\n")
+                }
+                let _ = host_runtime::shutdown_write(h.bridge_fd)
+                tcp_close(w, h.bridge_fd)
+                return
+              }
+              // kind == "connect": non-blocking reactor echo + dual-FIN + instant CancelToken cut!
+              let _ = tcp_set_nonblock(w, h.bridge_fd, true)
+              let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, h.cancel)
+              let r = match opened {
+                Ok(v) => v
+                Err(_) => { tcp_close(w, h.bridge_fd); return }
+              }
+              let _ = r.add(w, h.bridge_fd, 1, 1)
+              let mut saw_client_fin = false
+              while !host_runtime::cancelled(h.cancel) {
+                let batch = match r.wait(w, 200) {
+                  Ok(b) => b
+                  Err(_) => break
+                }
+                let mut stop = false
+                for ev in batch {
+                  match ev {
+                    host_runtime::Ready::Cancelled => stop = true
+                    host_runtime::Ready::Timeout => ()
+                    host_runtime::Ready::Source(_, _) => {
+                      let sb = StringBuilder()
+                      let n = tcp_read_nb(w, h.bridge_fd, sb, 4096)
+                      if n > 0 {
+                        let _ = tcp_write(w, h.bridge_fd, sb.to_string())
+                      } else if n == 0 {
+                        saw_client_fin = true
+                        stop = true
+                      } else if n != -2 {
+                        stop = true
+                      }
+                    }
+                  }
+                  if stop { break }
+                }
+                if stop { break }
+              }
+              if saw_client_fin && !host_runtime::cancelled(h.cancel) {
+                let _ = tcp_write(w, h.bridge_fd, "TAIL-FIN")
+                let _ = host_runtime::shutdown_write(h.bridge_fd)
+              }
+              r.close(w)
+              tcp_close(w, h.bridge_fd)
+            })
+          }
+        }
+      }
+    })
+  })
+}
+
+fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> Unit {
+  let db = temp_db_path(w, "phone_rev_e2e")
+  let now_ms = clock_now_ms(w)
+  let now_secs = now_ms / 1000L
+
+  let init_store = match host_devices::DevicesStore::open(db, "ws-1") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(init_store.upsert_session("sess-1", "/tmp", Some("ws-1"), None).is_ok(), "upsert sess-1")
+  debug_assert(init_store.upsert_session("sess-2", "/tmp", Some("ws-2"), None).is_ok(), "upsert sess-2")
+  init_store.close()
+
+  let phone_key = "sub-lin/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let share_env = adb_proto::AdbHeadEnvelope::{
+    adb: adb_proto::AdbShareAsk::{
+      op: adb_proto::AdbOp::Share,
+      phone: Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+      device: Some("Pixel 9 Pro"),
+      android: Some("15"),
+      package_name: Some("fail.still.app"),
+      adbd: Some(true),
+      pair: Some(true),
+      connect: Some(37123),
+      code: None,
+    },
+  }
+  let share_line = share_env.to_json() + "\n"
+
+  // Phase 1: Full control plane (pair/grant/sign/decide/grants/lasts), authorized reverse ADB tunnel + dual-FIN,
+  // instant in-flight cut on revoke + persisted adb_revokes + SSE DeviceEventsQueue.
+  let token1 = host_runtime::CancelToken::new()
+  let stall_connect = AtomicInt::new(0)
+  let refuse_grant = AtomicInt::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db, home_workspace: "ws-1", self_pid: host_devices::os_self_pid() },
+      token1,
+    ) {
+      Ok(v) => v
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let dev_ev = host_devices::DeviceEventsQueue::new()
+    svc.subscribe_device_events(dev_ev)
+
+    let (share_client_fd, share_app_fd) = match host_runtime::socketpair() {
+      Ok(p) => p
+      Err(e) => { debug_assert(false, e); return }
+    }
+    debug_assert(tcp_write(w, share_client_fd, share_line) == share_line.length(), "write share head")
+    debug_assert(host_runtime::shutdown_write(share_client_fd) == 0, "share client SHUT_WR")
+
+    let handoff_ch : Channel[host_devices::ReverseTunnelHandoff] = Channel::new(32)
+    spawn_mock_phone_reverse_worker(w, s, handoff_ch, stall_connect, refuse_grant)
+
+    let shared = match svc.share_phone_reverse(share_app_fd, phone_key, "lin@example.com", "Lin", "ws-1", handoff_ch) {
+      Ok(r) => r
+      Err(e) => { debug_assert(false, "share_phone_reverse failed: " + e); return }
+    }
+    debug_assert(shared.serial == "reverse:" + phone_key, "zero bare TCP listener serial: " + shared.serial)
+    debug_assert(read_line_blocking(w, share_client_fd).contains("\"status\":200"), "200 ndjson head")
+    debug_assert(read_line_blocking(w, share_client_fd).contains("\"adb\":\"connected\""), "initial connected state")
+
+    let req_tok = host_runtime::CancelToken::new()
+    // 1. lasts & unknown op
+    let r_lasts = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", "{\"adb\":{\"op\":\"lasts\"}}", req_tok)
+    debug_assert(r_lasts.status == 200 && r_lasts.body == "{\"lasts\":\"chat\"}", "lasts 200")
+    let r_bad = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", "{\"adb\":{\"op\":\"bogus\"}}", req_tok)
+    debug_assert(r_bad.status == 400, "unknown op 400")
+
+    // 2. Ask grant -> decide (with signed) -> sign -> grants
+    let preq = grant_proto::PhoneRequestRecord::{
+      id: "g-rev-e2e",
+      session: "sess-1",
+      chat: "CHAT/1",
+      owner: "lin@example.com",
+      reason: "reverse adb e2e",
+      at: now_secs,
+      status: grant_proto::GrantStatus::Pending,
+      grant_scope: None,
+      exp: None,
+      thread: Some(1L),
+      card_ts: Some("1.0"),
+      why: None,
+      last_used_at: None,
+      signed: None,
+      link: None,
+      told_link: None,
+    }
+    debug_assert(svc.ask_phone_grant(preq).is_ok(), "ask grant")
+
+    // Wrong owner & wrong workspace decide rejected 422
+    let r_wrong_owner = svc.handle_phone_control(w, phone_key, "other@example.com", "ws-1", "{\"adb\":{\"op\":\"decide\",\"request\":\"g-rev-e2e\",\"scope\":\"hour\"}}", req_tok)
+    debug_assert(r_wrong_owner.status == 422, "wrong owner decide 422")
+    let r_wrong_ws = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-2", "{\"adb\":{\"op\":\"decide\",\"request\":\"g-rev-e2e\",\"scope\":\"hour\"}}", req_tok)
+    debug_assert(r_wrong_ws.status == 422, "wrong ws decide 422")
+
+    // Owner decide with signed payload
+    let decide_head = "{\"adb\":{\"op\":\"decide\",\"request\":\"g-rev-e2e\",\"scope\":\"hour\",\"signed\":{\"body\":{\"v\":1,\"request\":\"g-rev-e2e\"},\"sig\":{\"key\":\"ed25519:aa\",\"sig\":\"bb\"}}}}"
+    let r_dec = svc.handle_phone_control(w, phone_key, "LIN@EXAMPLE.COM", "ws-1", decide_head, req_tok)
+    debug_assert(r_dec.status == 200 && r_dec.body.contains("\"status\":\"granted\"") && r_dec.body.contains("\"sig\":\"bb\""), "decide 200 with signed: " + r_dec.body)
+    let evs_dec = dev_ev.drain()
+    debug_assert(evs_dec.length() == 1 && evs_dec[0].name == "adb-grant", "decide emits adb-grant event")
+
+    // Sign op updates signed payload on granted request
+    let sign_head = "{\"adb\":{\"op\":\"sign\",\"request\":\"g-rev-e2e\",\"signed\":{\"body\":{\"v\":1,\"request\":\"g-rev-e2e\",\"k\":2},\"sig\":{\"key\":\"ed25519:cc\",\"sig\":\"dd\"}}}}"
+    let r_sign = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", sign_head, req_tok)
+    debug_assert(r_sign.status == 200 && r_sign.body.contains("\"sig\":\"dd\""), "sign 200: " + r_sign.body)
+    let evs_sign = dev_ev.drain()
+    debug_assert(evs_sign.length() == 1 && evs_sign[0].name == "adb-grant", "sign emits adb-grant event")
+
+    // 3. pair & grant control ops over reverse tunnel
+    let r_pair_bad = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", "{\"adb\":{\"op\":\"pair\",\"code\":\"12345\"}}", req_tok)
+    debug_assert(r_pair_bad.status == 422, "5-digit pair code rejected 422")
+    let r_pair_ok = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", "{\"adb\":{\"op\":\"pair\",\"code\":\"123-456\"}}", req_tok)
+    debug_assert(r_pair_ok.status == 200 && r_pair_ok.body.contains("Successfully paired"), "pair 200: " + r_pair_ok.body)
+
+    let r_grant_refused = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", "{\"adb\":{\"op\":\"grant\"}}", req_tok)
+    debug_assert(r_grant_refused.status == 422 && r_grant_refused.body.contains("adb_grant_refused"), "grant refused returns adb_grant_refused: " + r_grant_refused.body)
+    refuse_grant.store(0)
+    let r_grant_ok = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", "{\"adb\":{\"op\":\"grant\"}}", req_tok)
+    debug_assert(r_grant_ok.status == 200, "grant 200: " + r_grant_ok.body)
+
+    // 4. Unauthorized reverse ADB tunnel rejected fail-closed (cross-ws, wrong session, missing grant)
+    debug_assert(svc.open_phone_reverse_tunnel(w, phone_key, "ws-2", "sess-1", "g-rev-e2e", "connect", None, 2000L).is_err(), "cross-ws tunnel denied")
+    debug_assert(svc.open_phone_reverse_tunnel(w, phone_key, "ws-1", "sess-other", "g-rev-e2e", "connect", None, 2000L).is_err(), "wrong session tunnel denied")
+    debug_assert(svc.open_phone_reverse_tunnel(w, phone_key, "ws-1", "sess-1", "", "connect", None, 2000L).is_err(), "missing grant denied when live grants exist")
+
+    // 5. Authorized reverse ADB tunnel: bidirectional data + clean dual-FIN
+    let (tun_fd, tun_tok) = match svc.open_phone_reverse_tunnel(w, phone_key, "ws-1", "sess-1", "g-rev-e2e", "connect", None, 2000L) {
+      Ok(p) => p
+      Err(e) => { debug_assert(false, "authorized reverse tunnel failed: " + e); return }
+    }
+    debug_assert(tcp_write(w, tun_fd, "ADB-CNXN") == 8, "write ADB payload")
+    debug_assert(host_runtime::shutdown_write(tun_fd) == 0, "half-close client write side (FIN)")
+    let got_all = read_all_until_eof(w, tun_fd)
+    debug_assert(got_all == "ADB-CNXNTAIL-FIN", "dual-FIN preserves echoed + trailing phone data, got: " + got_all)
+    tcp_close(w, tun_fd)
+    host_runtime::cancel(tun_tok)
+
+    // 6. Timeout reclamation & 0 fd leak across 10 stalled handshakes
+    let fds_before = host_devices::os_count_open_fds()
+    stall_connect.store(1)
+    for _ in 0..<10 {
+      let res = svc.open_phone_reverse_tunnel(w, phone_key, "ws-1", "sess-1", "g-rev-e2e", "connect", None, 60L)
+      debug_assert(res.is_err(), "stalled reverse tunnel must time out")
+    }
+    stall_connect.store(0)
+    let mut fds_after = host_devices::os_count_open_fds()
+    for _ in 0..<25 {
+      fds_after = host_devices::os_count_open_fds()
+      if fds_before < 0 || fds_after <= fds_before + 2 { break }
+      sleep_ms(w, 20)
+    }
+    if fds_before >= 0 && fds_after >= 0 {
+      debug_assert(fds_after - fds_before <= 2, "0 fd leak after 10 reverse timeouts: before=" + fds_before.to_string() + " after=" + fds_after.to_string())
+    }
+
+    // 7. In-flight reverse ADB tunnel cut IMMEDIATELY on signed revoke + persisted adb_revokes + relay revoke
+    let (live_fd, _live_tok) = match svc.open_phone_reverse_tunnel(w, phone_key, "ws-1", "sess-1", "g-rev-e2e", "connect", None, 2000L) {
+      Ok(p) => p
+      Err(e) => { debug_assert(false, "open in-flight tunnel failed: " + e); return }
+    }
+    debug_assert(tcp_write(w, live_fd, "PING") == 4 && tcp_read(w, live_fd, 16) == "PING", "in-flight tunnel alive")
+
+    let rev_exp = now_secs + 3600L
+    let rev_head = "{\"adb\":{\"op\":\"revoke\",\"request\":\"g-rev-e2e\",\"signed\":{\"body\":{\"v\":1,\"station\":\"ws-1/st1\",\"request\":\"g-rev-e2e\",\"exp\":" + rev_exp.to_string() + "},\"sig\":{\"key\":\"ed25519:aa\",\"sig\":\"rv1\"}}}}"
+    let r_rev = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", rev_head, req_tok)
+    debug_assert(r_rev.status == 200 && r_rev.body.contains("\"status\":\"ended\""), "revoke 200: " + r_rev.body)
+    debug_assert(tcp_read(w, live_fd, 16) == "", "in-flight reverse tunnel cut IMMEDIATELY on revoke")
+    tcp_close(w, live_fd)
+
+    let evs_rev = dev_ev.drain()
+    debug_assert(evs_rev.length() == 2 && evs_rev[0].name == "adb-revoke" && evs_rev[1].name == "adb-grant", "revoke emits adb-revoke + adb-grant")
+
+    // Relay revoke for another station's grant + invalid signature rejection
+    let relay_bad = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", "{\"adb\":{\"op\":\"revoke\",\"relay\":true,\"signed\":{\"body\":{\"request\":\"\"},\"sig\":{}}}}", req_tok)
+    debug_assert(relay_bad.status == 422 && relay_bad.body.contains("not a signature"), "invalid relay revoke 422")
+    let relay_ok = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", "{\"adb\":{\"op\":\"revoke\",\"relay\":true,\"signed\":{\"body\":{\"v\":1,\"station\":\"ws-1/st2\",\"request\":\"g-remote\",\"exp\":" + rev_exp.to_string() + "},\"sig\":{\"key\":\"ed25519:aa\",\"sig\":\"rv2\"}}}}", req_tok)
+    debug_assert(relay_ok.status == 200 && relay_ok.body == "{\"ok\":true}", "relay revoke 200")
+    let evs_relay = dev_ev.drain()
+    debug_assert(evs_relay.length() == 1 && evs_relay[0].name == "adb-revoke", "relay revoke emits adb-revoke")
+
+    dev_ev.close()
+    handoff_ch.close()
+    tcp_close(w, share_client_fd)
+    svc.stop()
+  })
+
+  // Phase 2: Restart DevicesService on the SAME SQLite DB -> verify adb_revokes persisted across restart
+  // and blocks even a stale-restored grant row!
+  let token2 = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let svc2 = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db, home_workspace: "ws-1", self_pid: host_devices::os_self_pid() },
+      token2,
+    ) {
+      Ok(v) => v
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let req_tok = host_runtime::CancelToken::new()
+    let r_grants = svc2.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", "{\"adb\":{\"op\":\"grants\"}}", req_tok)
+    debug_assert(r_grants.status == 200 && r_grants.body.contains("\"g-rev-e2e\"") && r_grants.body.contains("\"g-remote\""), "persisted adb_revokes survive restart: " + r_grants.body)
+
+    // Re-share phone after restart and verify persisted adb_revokes still blocks a revoked grant ID
+    let (sc2, sa2) = match host_runtime::socketpair() {
+      Ok(p) => p
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let _ = tcp_write(w, sc2, share_line)
+    let _ = host_runtime::shutdown_write(sc2)
+    let hch2 : Channel[host_devices::ReverseTunnelHandoff] = Channel::new(8)
+    spawn_mock_phone_reverse_worker(w, s, hch2, stall_connect, refuse_grant)
+    debug_assert(svc2.share_phone_reverse(sa2, phone_key, "lin@example.com", "Lin", "ws-1", hch2).is_ok(), "re-share after restart")
+    let _ = read_line_blocking(w, sc2)
+    let _ = read_line_blocking(w, sc2)
+    debug_assert(svc2.open_phone_reverse_tunnel(w, phone_key, "ws-1", "sess-1", "g-rev-e2e", "connect", None, 1000L).is_err(), "revoked grant blocked after restart")
+    hch2.close()
+    tcp_close(w, sc2)
+    svc2.stop()
+  })
+
+  cleanup_db(w, db)
+  io_println(w, "PASS 7: phone reverse ADB tunnel + pair/grant/sign/decide + adb_revokes persistence + instant cut + 0 fd leak")
+}

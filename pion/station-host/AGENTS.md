@@ -18,7 +18,12 @@ answers through `Handler::Later`, never by blocking it.
 
 Members' devices reach the station only through host_mesh's member door: a business package serves the
 `MemberAsk`s it is handed (host_sessions: chats, the vault's routes) for the `Viewer` they carry, within that
-viewer's workspace. MCP calls that block (a grant's command, a station looked up, an answer another actor gives)
+viewer's workspace. Full-duplex member streams (`head.terminal`, `head.adb`) are classified on the first head line
+and dispatched via `DuplexQueue[MemberDuplexOpen]`; Phone `op: "share"` hands private `AF_UNIX` `socketpair(2)`
+endpoints directly from the authorized `host_devices` actor to reverse QUIC bi-streams (`ReverseBiOpener::open` on
+`door.conn`, zero bare TCP listener), persists signed `adb_revokes` in SQLite (256/owner cap, surviving restart),
+cuts in-flight tunnels immediately on revoke, and publishes `adb-grant`/`adb-revoke` events to `host_sessions` via
+non-blocking `DeviceEventsQueue`. MCP calls that block (a grant's command, a station looked up, an answer another actor gives)
 run on host_sessions' fixed pools (`WaitPool`), refused once full, never a thread a call.
 
 host_sessions serves members' event streams (`member_events.pion`, the log in host_http's `event_log.pion`) and keeps

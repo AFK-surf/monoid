@@ -406,6 +406,97 @@ fn test_member_duplex_app_fin_trailing_peer_data(w : World) -> Unit {
   debug_assert(saw_closed.load() == 1, "app must notify Plane via DuplexClosed")
 }
 
+fn test_member_duplex_phone_reverse_handshake_and_fin(w : World) -> Unit {
+  let viewer = duplex_it_viewer("member", "w1")
+  let mock_ch : Channel[(host_runtime::CancelToken, Channel[Result[(Int64, host_runtime::Mailbox[host_mesh::DuplexIn], Channel[Bool], host_mesh::PlaneInbox), String]])] = Channel::new(4)
+  let opener = host_mesh::ReverseBiOpener::from_mock(viewer, mock_ch)
+  let cancel = host_runtime::CancelToken::new()
+  let phone_got : Channel[(String, Bool, Bool)] = Channel::new(1)
+  let app_got : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let (_tok, reply) = match mock_ch.recv() {
+        Some(p) => p
+        None => return
+      }
+      let opened_box : Result[host_runtime::Mailbox[host_mesh::DuplexIn], String] = host_runtime::Mailbox::new(32)
+      let in_box = match opened_box {
+        Ok(b) => b
+        Err(e) => { let _ = reply.send(Err(e)); return }
+      }
+      let plane_done : Channel[Bool] = Channel::new(1)
+      let inbox = host_mesh::PlaneInbox::new()
+      let _ = reply.send(Ok((-201L, in_box, plane_done, inbox)))
+      let mut out = ""
+      let mut saw_finish = false
+      let mut saw_reset = false
+      let mut answered = false
+      while true {
+        match inbox.input.recv_timeout(5000L) {
+          Ok(Some(host_mesh::PlaneMessage::DuplexWrite(_, chunk))) => {
+            out = out + chunk
+            let _ = in_box.send(host_mesh::DuplexIn::OutAck(true))
+            if !answered && out.contains("\"tunnel\":\"connect\"") {
+              answered = true
+              let _ = in_box.send(host_mesh::DuplexIn::Data("{\"ok\":true}\nCARRY:"))
+            }
+          }
+          Ok(Some(host_mesh::PlaneMessage::DuplexFinish(_))) => {
+            saw_finish = true
+            let _ = in_box.send(host_mesh::DuplexIn::OutAck(true))
+            let _ = in_box.send(host_mesh::DuplexIn::Data("PHONE-DONE"))
+            let _ = in_box.send(host_mesh::DuplexIn::Fin)
+          }
+          Ok(Some(host_mesh::PlaneMessage::DuplexReset(_, _))) => { saw_reset = true }
+          Ok(Some(host_mesh::PlaneMessage::DuplexReadAck(_))) => ()
+          Ok(Some(host_mesh::PlaneMessage::DuplexClosed(_))) => {
+            in_box.stop()
+            let _ = plane_done.send(true)
+            break
+          }
+          _ => break
+        }
+      }
+      let _ = phone_got.send((out, saw_finish, saw_reset))
+    })
+    let rev = match opener.open(cancel, 2000L) {
+      Ok(v) => v
+      Err(e) => panic("reverse open failed: " + e)
+    }
+    let (ans, carry) = match rev.exchange_ndjson_line(w, "{\"tunnel\":\"connect\"}\n", 2000L) {
+      Ok(p) => p
+      Err(e) => panic("exchange_ndjson_line failed: " + e)
+    }
+    debug_assert(ans == "{\"ok\":true}", "phone ok answer: " + ans)
+    debug_assert(carry == "CARRY:", "carry preserved: " + carry)
+    let (mesh_fd, local_fd) = match host_mesh::open_duplex_socketpair() {
+      Ok(p) => p
+      Err(e) => panic(e)
+    }
+    spawn(s, fn() -> Unit {
+      let _ = tcp_write(w, local_fd, "ADB-REQ")
+      let _ = host_runtime::shutdown_write(local_fd)
+      let mut got = ""
+      while true {
+        let ch = tcp_read(w, local_fd, 4096)
+        if ch == "" { break }
+        got = got + ch
+      }
+      tcp_close(w, local_fd)
+      let _ = app_got.send(got)
+    })
+    let _ = rev.pump_socket(w, mesh_fd, prefix_to_app=carry, close_on_app_eof=false)
+  })
+  debug_assert(app_got.recv() == Some("CARRY:PHONE-DONE"), "reverse tunnel carry + dual-FIN data intact")
+  match phone_got.recv() {
+    Some((out, fin, rst)) => {
+      debug_assert(out == "{\"tunnel\":\"connect\"}\nADB-REQ", "phone got handshake + ADB-REQ: " + out)
+      debug_assert(fin && !rst, "clean dual-FIN without reset")
+    }
+    None => panic("missing phone_got")
+  }
+}
+
 fn test_member_duplex_all(w : World) -> Unit {
   test_member_duplex_bidir_and_fin_half_close(w)
   io_println(w, "    [ok] bidir + FIN half-close")
@@ -417,4 +508,6 @@ fn test_member_duplex_all(w : World) -> Unit {
   io_println(w, "    [ok] 4 concurrent streams")
   test_member_duplex_app_fin_trailing_peer_data(w)
   io_println(w, "    [ok] close_on_app_eof trailing payload + no reset")
+  test_member_duplex_phone_reverse_handshake_and_fin(w)
+  io_println(w, "    [ok] phone reverse openBi handshake + carry + dual-FIN")
 }
