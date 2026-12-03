@@ -968,9 +968,6 @@ static void sf_win_addr_to_mod(void *addr, char *mod_out, size_t mod_cap, uint64
 
 #define SF_WIN_WD_STACK_SNAP (128u * 1024u)
 
-#ifndef SF_WIN_MACHINE_ARM64EC
-#define SF_WIN_MACHINE_ARM64EC 0xA641u
-#endif
 #ifndef SF_WIN_MACHINE_ARM64
 #define SF_WIN_MACHINE_ARM64 0xAA64u
 #endif
@@ -1075,9 +1072,9 @@ static void sf_win_wd_preload(void) {
 }
 
 static DWORD64 sf_win_strip_ptr(DWORD64 p) {
-  // Windows 64-bit user-mode virtual addresses stay within 48 bits (< 0x0001000000000000); strip upper PAC signature
-  // bits when present (ARM64 / ARM64EC) so RtlLookupFunctionEntry and GetModuleHandleExW resolve signed return pointers.
-  return (p >> 48) != 0 ? (p & 0x0000FFFFFFFFFFFFULL) : p;
+  // Windows 64-bit user-mode virtual addresses stay within 47 bits (<= 0x00007FFFFFFFFFFF); ARM64/ARM64EC PAC
+  // signatures occupy bits 63..47 (including bit 47, e.g. 0xc713ffffaecc41f4 -> 0x00007fffaecc41f4).
+  return (p >> 47) != 0 ? (p & 0x00007FFFFFFFFFFFULL) : p;
 }
 
 #ifdef SYM_STKWALK_DEFAULT
@@ -1188,7 +1185,7 @@ static size_t sf_win_wd_run_walk_locked(DWORD machine, const CONTEXT *orig_ctx, 
       }
       DWORD64 pc = sf_win_strip_ptr(sf.AddrPC.Offset);
       if (!pc) break;
-      if (depth > 0 && pc == prev_pc && sf.AddrStack.Offset == prev_sp) break;
+      if (depth > 0 && pc == prev_pc && sf.AddrStack.Offset <= prev_sp) break;
       out_pcs[depth++] = pc;
       prev_pc = pc;
       prev_sp = sf.AddrStack.Offset;
@@ -1213,7 +1210,7 @@ static size_t sf_win_wd_run_walk_locked(DWORD machine, const CONTEXT *orig_ctx, 
       }
       DWORD64 pc = sf_win_strip_ptr(sf.AddrPC.Offset);
       if (!pc) break;
-      if (depth > 0 && pc == prev_pc && sf.AddrStack.Offset == prev_sp) break;
+      if (depth > 0 && pc == prev_pc && sf.AddrStack.Offset <= prev_sp) break;
       out_pcs[depth++] = pc;
       prev_pc = pc;
       prev_sp = sf.AddrStack.Offset;
@@ -1312,43 +1309,21 @@ static size_t sf_win_capture_thread_frames(DWORD tid, sf_win_frame *out, size_t 
 #ifdef SF_WIN_CAPTURE_TEST
     sf_wd_last_pc0_ec = pc0_is_ec;
 #endif
-    if (pc0_is_ec) {
-      // x64 process on Windows 11 ARM64 (Prism): system DLLs (ntdll/KERNELBASE/user32) are ARM64X executing ARM64EC
-      // code on the shared x64 CONTEXT/stack, so unwind with IMAGE_FILE_MACHINE_ARM64EC first.
-      depth = sf_win_wd_run_walk_locked(SF_WIN_MACHINE_ARM64EC, &ctx, pc0, sp0, fp0, pcs, max_frames, &used_walk2);
-#ifdef SF_WIN_CAPTURE_TEST
-      if (depth >= 2) sf_wd_last_path = used_walk2 ? "stackwalk2_ec" : "stackwalk64_ec";
-#endif
-      if (depth <= 1) {
-        size_t d_amd = sf_win_wd_run_walk_locked(IMAGE_FILE_MACHINE_AMD64, &ctx, pc0, sp0, fp0, pcs, max_frames, &used_walk2);
-        if (d_amd > depth) {
-          depth = d_amd;
-#ifdef SF_WIN_CAPTURE_TEST
-          if (depth >= 2) sf_wd_last_path = used_walk2 ? "stackwalk2" : "stackwalk64";
-#endif
-        }
-      }
-    } else {
+    if (!pc0_is_ec) {
       depth = sf_win_wd_run_walk_locked(IMAGE_FILE_MACHINE_AMD64, &ctx, pc0, sp0, fp0, pcs, max_frames, &used_walk2);
 #ifdef SF_WIN_CAPTURE_TEST
       if (depth >= 2) sf_wd_last_path = used_walk2 ? "stackwalk2" : "stackwalk64";
 #endif
-      if (depth <= 1 && on_arm64_host) {
-        size_t d_ec = sf_win_wd_run_walk_locked(SF_WIN_MACHINE_ARM64EC, &ctx, pc0, sp0, fp0, pcs, max_frames, &used_walk2);
-        if (d_ec > depth) {
-          depth = d_ec;
-#ifdef SF_WIN_CAPTURE_TEST
-          if (depth >= 2) sf_wd_last_path = used_walk2 ? "stackwalk2_ec" : "stackwalk64_ec";
-#endif
-        }
-      }
     }
     if (depth == 0 && pc0) {
       pcs[0] = pc0;
       depth = 1;
     }
-    // Fallback for ARM64EC frames when StackWalk2(ARM64EC) stopped at <= 1 frame: walk the ARM64EC x29/Rbp frame-pointer
-    // chain inside the frozen snapshot until crossing back into non-EC x64 code, then hand off to AMD64 StackWalk.
+    // x64 process on Windows 11 ARM64 (Prism): system DLLs (ntdll/KERNELBASE/user32) are ARM64X executing ARM64EC
+    // code on the shared x64 CONTEXT/stack, where x29 maps to ctx.Rbp and return addresses carry 17-bit PAC signatures
+    // (bits 63..47). StackWalk2(IMAGE_FILE_MACHINE_AMD64) cannot parse ARM64EC .pdata, and passing an x64 CONTEXT to
+    // IMAGE_FILE_MACHINE_ARM64EC misreads x64 Rip (offset 0xF8) as ARM64 Lr. Walk the ARM64EC FP chain inside the
+    // frozen snapshot until crossing back into non-EC x64 code, then hand off to AMD64 StackWalk.
     if (depth <= 1 && (pc0_is_ec || on_arm64_host) && sf_wd_snap.len >= 16) {
       DWORD64 ec_pcs[SF_WIN_MAX_FRAMES];
       size_t ec_depth = 0;
@@ -1377,12 +1352,15 @@ static size_t sf_win_capture_thread_frames(DWORD tid, sf_win_frame *out, size_t 
           seed_ctx.Rbp = rec[0];
           size_t rest = sf_win_wd_run_walk_locked(IMAGE_FILE_MACHINE_AMD64, &seed_ctx, ret_pc, fp + 16ULL, rec[0],
                                                   ec_pcs + ec_depth, max_frames - ec_depth, &used_walk2);
-          if (rest > 0) {
+          if (rest >= 2) {
             ec_depth += rest;
-          } else if (ec_depth < max_frames) {
-            ec_pcs[ec_depth++] = ret_pc;
+            break;
           }
-          break;
+          // If AMD64 walk did not step past a Prism transition stub, record this frame and keep following the FP chain.
+          if (ec_depth < max_frames) ec_pcs[ec_depth++] = ret_pc;
+          if (rec[0] <= fp || (rec[0] - fp) > (4ULL * 1024ULL * 1024ULL)) break;
+          fp = rec[0];
+          continue;
         }
         ec_pcs[ec_depth++] = ret_pc;
         if (rec[0] <= fp || (rec[0] - fp) > (4ULL * 1024ULL * 1024ULL)) break;
