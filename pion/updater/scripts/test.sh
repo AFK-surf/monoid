@@ -61,6 +61,37 @@ echo "$VER" | grep -q "stillfail-updater 0.1.0"
 
 echo "=== [4/4] E2E fault-injection tests against real stillfail-updater binary ==="
 
+wait_file_eq() {
+  local path="$1" expected="$2" tries="${3:-20}" step="${4:-0.05}"
+  local _i actual=""
+  for _i in $(seq 1 "$tries"); do
+    if [ -s "$path" ]; then
+      actual="$(cat "$path" 2>/dev/null || true)"
+      if [ "$actual" = "$expected" ]; then
+        return 0
+      fi
+      echo "FAIL: $path expected '$expected', got '$actual'" >&2
+      return 1
+    fi
+    sleep "$step"
+  done
+  echo "FAIL: $path expected '$expected', got '<missing/empty>'" >&2
+  return 1
+}
+
+wait_file_grep() {
+  local path="$1" pattern="$2" tries="${3:-20}" step="${4:-0.05}"
+  local _i
+  for _i in $(seq 1 "$tries"); do
+    if [ -s "$path" ] && grep -Fq -- "$pattern" "$path" 2>/dev/null; then
+      return 0
+    fi
+    sleep "$step"
+  done
+  echo "FAIL: $path did not match '$pattern' (contents: $(cat "$path" 2>/dev/null || echo '<missing>'))" >&2
+  return 1
+}
+
 # 4a. Atomic swap happy path: env STILLFAIL_UPDATER_NONCE + default ppid (no --pid / --nonce flags!)
 T1="$work/e2e-swap-ok"
 mkdir -p "$T1/target" "$T1/staged" "$T1/state"
@@ -184,8 +215,8 @@ exit 139
 EOF
 cat > "$T4/releases/402/app" <<EOF
 #!/bin/sh
-echo \$\$ > "$T4/hung.pid"
-sleep 30
+printf '%s\n' \$\$ > "$T4/hung.pid.tmp" && mv "$T4/hung.pid.tmp" "$T4/hung.pid"
+exec sleep 30
 EOF
 chmod +x "$T4/releases/400/app" "$T4/releases/401/app" "$T4/releases/402/app"
 printf 'build=401\nsha256=test\n' > "$T4/releases/401/.updater-slot-verified"
@@ -331,18 +362,17 @@ T11="$work/e2e-corrupt-state"
 mkdir -p "$T11/releases/900" "$T11/releases/901" "$T11/state"
 cat > "$T11/releases/900/app" <<EOF
 #!/bin/sh
-echo "booted-lkg-900" > "$T11/booted.txt"
+echo "booted-lkg-900" > "$T11/booted.txt.tmp" && mv "$T11/booted.txt.tmp" "$T11/booted.txt"
 EOF
 cat > "$T11/releases/901/app" <<EOF
 #!/bin/sh
-echo "booted-bad-901" > "$T11/booted.txt"
+echo "booted-bad-901" > "$T11/booted.txt.tmp" && mv "$T11/booted.txt.tmp" "$T11/booted.txt"
 EOF
 chmod +x "$T11/releases/900/app" "$T11/releases/901/app"
 printf '{"build":900,"updatedAt":1}\n' > "$T11/state/lkg.json"
 printf '{CORRUPT JSON' > "$T11/state/state.json"
 "$BIN" launch-slot --root "$T11" --state-dir "$T11/state" --exe app
-for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T11/booted.txt" ] && break; sleep 0.05; done
-[ "$(cat "$T11/booted.txt")" = "booted-lkg-900" ]
+wait_file_eq "$T11/booted.txt" "booted-lkg-900" 10 0.05
 echo "E2E 4k PASS: corrupt state.json booted lkg.json build 900 instead of unverified highest slot 901"
 
 # 4l. (R7 + Astra #6/#7) Quit-time update preserved by recover, ambiguous missing-target rejected, missing state.json consults lkg.json
@@ -381,24 +411,22 @@ T14="$work/e2e-missing-state-lkg"
 mkdir -p "$T14/releases/1100" "$T14/releases/1101" "$T14/state"
 cat > "$T14/releases/1100/app" <<EOF
 #!/bin/sh
-echo "booted-lkg-1100" > "$T14/booted.txt"
+echo "booted-lkg-1100" > "$T14/booted.txt.tmp" && mv "$T14/booted.txt.tmp" "$T14/booted.txt"
 EOF
 cat > "$T14/releases/1101/app" <<EOF
 #!/bin/sh
-echo "booted-unverified-1101" > "$T14/booted.txt"
+echo "booted-unverified-1101" > "$T14/booted.txt.tmp" && mv "$T14/booted.txt.tmp" "$T14/booted.txt"
 EOF
 chmod +x "$T14/releases/1100/app" "$T14/releases/1101/app"
 printf '{"build":1100,"updatedAt":1}\n' > "$T14/state/lkg.json"
 "$BIN" launch-slot --root "$T14" --state-dir "$T14/state" --exe app
-for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T14/booted.txt" ] && break; sleep 0.05; done
-[ "$(cat "$T14/booted.txt")" = "booted-lkg-1100" ]
+wait_file_eq "$T14/booted.txt" "booted-lkg-1100" 10 0.05
 # Unverified staged slot (missing .updater-slot-verified) MUST be cleared instead of launched!
 printf '{"schemaVersion":1,"phase":"staged","currentBuild":1100,"previousBuild":0,"pendingBuild":1101,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":2}\n' \
   "$T14/releases/1101" > "$T14/state/state.json"
 rm -f "$T14/booted.txt"
 "$BIN" launch-slot --root "$T14" --state-dir "$T14/state" --exe app
-for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T14/booted.txt" ] && break; sleep 0.05; done
-[ "$(cat "$T14/booted.txt")" = "booted-lkg-1100" ]
+wait_file_eq "$T14/booted.txt" "booted-lkg-1100" 10 0.05
 grep -q '"phase":"idle"' "$T14/state/state.json"
 # Cold-launch quit-time update watchdog: process exits before commit-health -> rolls back & relaunches old!
 T12B="$work/e2e-cold-watch"
@@ -409,7 +437,7 @@ printf 'BAD-1021' > "$T12B/staged/version.txt"
   --build 1021 --prev-build 1020 --reopen 0 --skip-mac-bundle-check 1
 cat > "$T12B/relaunch.sh" <<EOF
 #!/bin/sh
-cat "$T12B/target/version.txt" > "$T12B/relaunched.txt"
+cat "$T12B/target/version.txt" > "$T12B/relaunched.txt.tmp" && mv "$T12B/relaunched.txt.tmp" "$T12B/relaunched.txt"
 EOF
 chmod +x "$T12B/relaunch.sh"
 sh -c 'exit 1' &
@@ -419,8 +447,7 @@ wait "$COLD_PID" || true
 [ "$(cat "$T12B/target/version.txt")" = "OLD-1020" ]
 grep -q '"currentBuild":1020' "$T12B/state/state.json"
 grep -q '"badBuilds":\[1021\]' "$T12B/state/state.json"
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -f "$T12B/relaunched.txt" ] && break; sleep 0.05; done
-[ "$(cat "$T12B/relaunched.txt")" = "OLD-1020" ]
+wait_file_eq "$T12B/relaunched.txt" "OLD-1020" 20 0.05
 
 echo "E2E 4l PASS: quit-time recover guard, cold-launch watchdog, ambiguous missing-target refusal, missing-state LKG fallback, and unverified slot rejection verified"
 
@@ -467,7 +494,7 @@ printf '{"schemaVersion":1,"phase":"swapping","currentBuild":1400,"previousBuild
   "$T16R/staged" "$T16R/state/backup/1400/backup.app" "$T16R/target" > "$T16R/state/state.json"
 cat > "$T16R/reopen.sh" <<EOF
 #!/bin/sh
-cat "$T16R/target/version.txt" > "$T16R/reopened.txt"
+cat "$T16R/target/version.txt" > "$T16R/reopened.txt.tmp" && mv "$T16R/reopened.txt.tmp" "$T16R/reopened.txt"
 EOF
 chmod +x "$T16R/reopen.sh"
 sh -c 'while [ ! -f "'"$T16R"'/rec-accept" ]; do sleep 0.02; done; exit 0' &
@@ -477,8 +504,7 @@ CALLER_PID=$!
 wait "$CALLER_PID" || true
 [ -f "$T16R/rec-accept" ]
 [ "$(cat "$T16R/target/version.txt")" = "GOOD-1400" ]
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -f "$T16R/reopened.txt" ] && break; sleep 0.05; done
-[ "$(cat "$T16R/reopened.txt")" = "GOOD-1400" ]
+wait_file_eq "$T16R/reopened.txt" "GOOD-1400" 20 0.05
 echo "E2E 4n PASS: accept-file preflight handshake, bundle-path binding, and recover caller handoff + reopen verified"
 
 # 4m. macOS real NSWorkspace production path (no --launch-cmd): pre-check-in commit AND pre-check-in hang termination + rollback
@@ -509,7 +535,14 @@ PLIST
 #include <unistd.h>
 int main(void) {
   const char *f = getenv("TEST_OLD_MARKER");
-  if (f) { FILE *fp = fopen(f, "w"); if (fp) { fprintf(fp, "old-1200\n"); fclose(fp); } }
+  if (f) {
+    char tmp[1024];
+    int n = snprintf(tmp, sizeof tmp, "%s.tmp", f);
+    if (n > 0 && (size_t)n < sizeof tmp) {
+      FILE *fp = fopen(tmp, "w");
+      if (fp) { fprintf(fp, "old-1200\n"); fclose(fp); rename(tmp, f); }
+    }
+  }
   return 0;
 }
 EOF
@@ -535,8 +568,8 @@ EOF
 #include <stdio.h>
 #include <unistd.h>
 int main(void) {
-  FILE *fp = fopen("$T15/hang.pid", "w");
-  if (fp) { fprintf(fp, "%d\n", (int)getpid()); fclose(fp); }
+  FILE *fp = fopen("$T15/hang.pid.tmp", "w");
+  if (fp) { fprintf(fp, "%d\n", (int)getpid()); fclose(fp); rename("$T15/hang.pid.tmp", "$T15/hang.pid"); }
   sleep(30);
   return 0;
 }
@@ -569,11 +602,7 @@ EOF
     kill -9 "$HPID" 2>/dev/null || true
     exit 1
   fi
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-    [ -f "$T15/old_ran.txt" ] && break
-    sleep 0.1
-  done
-  grep -q 'old-1200' "$T15/old_ran.txt"
+  wait_file_grep "$T15/old_ran.txt" 'old-1200' 20 0.1
   echo "E2E 4m PASS: macOS NSWorkspace pre-check-in commit & pre-check-in hang termination + rollback + old relaunch verified"
 
   echo "=== [4p] macOS E2E: post-accept running-bundle grace window (transient child vs persistent Dock reopen) ==="
@@ -626,7 +655,7 @@ echo "1400" > "$T16/Target.app/.updater-build"
 echo "1401" > "$T16/Staged.app/.updater-build"
 cat > "$T16/launch1400.sh" <<EOF
 #!/bin/sh
-echo "relaunched-\$(cat "$T16/Target.app/.updater-build")" > "$T16/relaunched.txt"
+echo "relaunched-\$(cat "$T16/Target.app/.updater-build")" > "$T16/relaunched.txt.tmp" && mv "$T16/relaunched.txt.tmp" "$T16/relaunched.txt"
 EOF
 chmod +x "$T16/launch1400.sh"
 if STILLFAIL_UPDATER_TEST_FAIL_TRIAL_SAVE=1 "$BIN" apply-mac \
@@ -637,8 +666,7 @@ if STILLFAIL_UPDATER_TEST_FAIL_TRIAL_SAVE=1 "$BIN" apply-mac \
   exit 1
 fi
 [ "$(cat "$T16/Target.app/.updater-build")" = "1400" ]
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -f "$T16/relaunched.txt" ] && break; sleep 0.05; done
-grep -q 'relaunched-1400' "$T16/relaunched.txt"
+wait_file_grep "$T16/relaunched.txt" 'relaunched-1400' 20 0.05
 grep -q '"currentBuild":1400' "$T16/state/state.json"
 echo "E2E 4o PASS: post-swap Trial WAL failure rolled back to 1400 and relaunched previous build"
 
