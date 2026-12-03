@@ -724,9 +724,21 @@ fn build_listed_chat(
   let last_out : Option[base_codec::Json] = match base_codec::json_get(raw, "last") {
     Some(last_obj) => match last_obj {
       base_codec::Json::Obj(_) => {
-        let raw_text = match j_opt_str_any(last_obj, "text") {
+        let raw_text0 = match j_opt_str_any(last_obj, "text") {
           Some(t) => t
           None => j_str(last_obj, "preview")
+        }
+        let ak_pre = match j_opt_str(last_obj, "authorKind") {
+          Some(k) => k
+          None => "person"
+        }
+        let raw_text = if ak_pre == "person" && raw_text0.starts_with("<cmft-event ") {
+          match cmft_view_extract_preview(raw_text0) {
+            Some((clean_t, _)) => clean_t
+            None => raw_text0
+          }
+        } else {
+          raw_text0
         }
         let cleaned = plain_text_preview(raw_text, lang=lang)
         let preview = if cleaned.length() == 0 {
