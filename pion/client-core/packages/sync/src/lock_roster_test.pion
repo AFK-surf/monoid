@@ -86,7 +86,7 @@ fn lr_entry_kind(cloud : LwCloud, i : Int) -> String {
   }
 }
 
-test "roster: a station taken out is signed and committed before the cloud is asked; a member on the lock is refused until the vaults are keyed anew" {
+test "roster: a station or a member taken out is signed and committed before the cloud is asked" {
   LW_NOW.clear()
   let rt = effect::Runtime::new()
   let k = lw_keys()
@@ -112,17 +112,20 @@ test "roster: a station taken out is signed and committed before the cloud is as
   lw_must(ops.asked == ["u-alice DELETE /v1/workspaces/" + LW_WS + "/stations/" + LW_ST], "then the cloud: " + ops.asked.length().to_string())
   ops.reply(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
   lw_must(lw_ok(lw_frame(lw_frames(core), 1)), "answered")
-  // a member on the lock may hold the vaults' keys: refused, nothing signed, the cloud not asked
+  // a member on the lock: the vaults read first (this app keeps none), `member.remove` signed before the cloud is asked
   let _ = lr_op(core, 2, "workspace.removeMember", ",\"member\":\"u-bob\"")
-  lw_must(lw_err(lw_frame(lw_frames(core), 2)) == "unknown_call", "refused until the vaults are keyed anew")
-  lw_must(cloud.asked.length() == 1 && ops.asked.length() == 1, "nothing more asked")
+  lw_must(cloud.asked.length() == 2 && lr_entry_kind(cloud, 1) == "member.remove" && ops.asked.length() == 1, "member.remove signed first")
+  cloud.reply(200, base_codec::json_obj([]))
   match core.current_lock() {
-    Some(s) => lw_must(s.members.get("u-bob").is_some(), "bob still on the lock")
+    Some(s) => lw_must(s.members.get("u-bob").is_none(), "bob out of the lock")
     None => panic("lock gone")
   }
+  rt.advance(LOCK_ASKED_MS)
+  lw_must(ops.asked.length() == 2 && ops.asked[1].contains("/members/u-bob"), "then the cloud: " + ops.asked.join(" | "))
+  ops.reply(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
   // one the lock does not have: the cloud's word alone
   let _ = lr_op(core, 3, "workspace.removeMember", ",\"member\":\"u-carol\"")
-  lw_must(cloud.asked.length() == 1 && ops.asked.length() == 2, "carol, not on the lock: the cloud alone")
+  lw_must(cloud.asked.length() == 2 && ops.asked.length() == 3, "carol, not on the lock: the cloud alone")
   LW_NOW.clear()
 }
 

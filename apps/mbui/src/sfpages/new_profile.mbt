@@ -768,10 +768,11 @@ fn new_profile_form_node(
 
 ///|
 /// The accounts this machine's own Claude Code and Codex are signed in with, not used yet (MachineLoginOffers), in node
-/// `b`: one kept in a file used as it is (a profile on the machine's login, `profile.useMachineLogin`), one kept only in
-/// the keychain offered as a sign-in with the same account (`sign_in`, by its runtime). A refused one is said so. Each a
-/// card: its mark, words and allowance in a row 20 in, its button across its foot corners. `logins`: those of station
-/// `s`'s overview (as its page has it, or that part alone where a list shows every station's).
+/// `b`: one kept in a file used as it is (a profile on the machine's login, `profile.useMachineLogin`, its page in this
+/// one's place), one kept only in the keychain offered as a sign-in with the same account (`sign_in`, by its runtime). A
+/// refused one is said so. A list card's row each, as the profiles' list has them (machine_offers_list_node), titled by
+/// the station as the providers' groups under it are (pick_group_node). `logins`: those of station `s`'s overview (as its page has it, or that part alone where a list shows
+/// every station's).
 fn machine_offers_node(
   b : @view.View,
   core : Core,
@@ -781,108 +782,22 @@ fn machine_offers_node(
   sign_in : (String) -> Unit,
   tips : @sf.TipLayer?,
 ) -> Unit {
-  let offers = fn() {
-    match logins() {
-      Some(Array(a)) => a.filter(fn(l) { flag(Some(l), "offered") })
-      _ => []
-    }
-  }
-  b.show(fn() { offers().length() > 0 }, fn(x) {
-    @sf.style_node(x, fn() { ap_offers })
-    @sf.words_node(x, fn() {
+  machine_offers_list_node(
+    b,
+    core,
+    station,
+    fn() {
       @sf.t("web-pages.profiles.machineSignedIn", args=[("station", if text(s(), "name") != "" { text(s(), "name") } else { @sf.t("web-main.machine.this") })])
-    }, fn() { ap_group_head })
-    |> ignore
-    x.each(offers, fn(l) { text(Some(l), "runtime") }, fn(card, l) {
-      let lv = fn() { Some(l.get()) }
-      let rt = @signals.untracked(fn() { text(lv(), "runtime") })
-      let quota = fn() { field(lv(), "quota") }
-      card.pick(fn() { text(quota(), "state") == "blocked" }, fn(c, blocked) {
-        @sf.style_node(c, fn() { if blocked { ap_offer } else { ap_offer_footed_style() } })
-        c.box(fn(h) {
-          @sf.style_node(h, fn() { ap_offer_head })
-          @sfbase.provider_badge_node(h, rt, "subscription", ap_offer_glyph)
-          // (short of room, its name kept: whether it is signed in leaves its line first, then its plan)
-          h.box(fn(w) {
-            @sf.style_node(w, fn() { ap_offer_text }, in_row=true)
-            w.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
-            w.box(fn(line) {
-              @sf.style_node(line, fn() { pf_name_line })
-              line.fits(Is(true)) |> ignore
-              @sf.words_node(line, fn() { @settings.runtime_label(rt) }, fn() { ap_offer_title }) |> ignore
-              line.show(fn() { text(lv(), "planText") != "" }, fn(t) {
-                @sf.tag_node(t, fn() { text(lv(), "planText") })
-                t.drops(Is(ap_drop_plan)) |> ignore
-              })
-              line.box(fn(p) {
-                p.row(Is(true)).drops(Is(ap_drop_state)) |> ignore
-                @sf.pill_node(
-                  p,
-                  fn() { if blocked { @sf.t("web-main.profile.blocked") } else { @sf.t("web-main.profile.machineSignedIn") } },
-                  tone=if blocked { Red } else { Green },
-                )
-                |> ignore
-              })
-              |> ignore
-            })
-            |> ignore
-            @sf.words_node(w, fn() { if text(lv(), "email") != "" { text(lv(), "email") } else { @sf.t("web-main.profile.signedIn") } }, fn() {
-              ap_offer_line
-            })
-            |> ignore
-            // why it cannot be used (what the provider said)
-            w.show(fn() { blocked || text(quota(), "state") == "unavailable" }, fn(y) {
-              @sf.words_node(y, fn() { text(quota(), "detail") }, fn() { if blocked { ap_note_bad } else { ap_note } }) |> ignore
-            })
-          })
-          |> ignore
-          @sfbase.quota_chips_node(h, quota, small=true, tips?)
-        })
-        |> ignore
-        if !blocked {
-          c.box(fn(f) {
-            @sf.style_node(f, fn() { @sf.foot_across(@sf.button_height()) })
-            f.pick(fn() { flag(lv(), "usable") }, fn(y, usable) {
-              let button = if usable {
-                @sf.button_node(
-                  y,
-                  fn() { @sf.t("web-pages.profiles.useThis") },
-                  fn() {
-                    (core.call)("profile.useMachineLogin", obj([("station", str(station)), ("runtime", str(rt))]), fn(r) {
-                      match r {
-                        Ok(v) => {
-                          (core.say)(@sf.t("web-pages.profiles.machineAdded"))
-                          (core.in_place)(Profile(station, text(Some(v), "id")))
-                        }
-                        Err(e) => (core.say)(@settings.error_text(e))
-                      }
-                    })
-                  },
-                  busy=fn() { is_doing(core, ["profile.useMachineLogin"], [("station", station), ("runtime", rt)]) },
-                  across=true,
-                )
-              } else {
-                @sf.button_node(y, fn() { @sf.t("web-pages.profiles.signIn") }, fn() { sign_in(rt) }, across=true)
-              }
-              match tips {
-                Some(t) =>
-                  @sf.tip_node(t, button, fn() {
-                    if usable {
-                      @sf.t("web-pages.profiles.useMachineTip")
-                    } else {
-                      @sf.t("web-pages.profiles.keychainTip", args=[("name", @sf.product())])
-                    }
-                  })
-                  |> ignore
-                None => ()
-              }
-            })
-          })
-          |> ignore
-        }
-      })
-    })
-  })
+    },
+    logins,
+    fn(id) { (core.in_place)(Profile(station, id)) },
+    sign_in,
+    tips,
+    frame=fn(x, heading, body) {
+      @sf.style_node(x, fn() { ap_offers })
+      @sf.pick_group_node(x, heading, body)
+    },
+  )
 }
 
 ///|
@@ -967,38 +882,14 @@ let ap_tile_glyph : Double = 16.0
 let ap_way_glyph : Double = 18.0
 
 ///|
-let ap_offer_glyph : Double = 18.0
-
-///|
 /// The station it is added on (stations: 24 over what follows).
 // kept across runs: a value (no field of it changes)
 let ap_stations : @ui.Style = @ui.css("w=Full pb=S6")
 
 ///|
-// kept across runs: a value (no field of it changes)
-let ap_group_head : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, weight=Medium, color=Muted, w=Full)
-
-///|
-/// A note under what it tells of (the card's, the form's: the meta's muted), in red where it says what is wrong.
-// kept across runs: a value (no field of it changes)
-let ap_note : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, color=Muted, w=Full)
-
-///|
+/// A note under what it tells of where it says what is wrong (the meta's, in red).
 // kept across runs: a value (no field of it changes)
 let ap_note_bad : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, color=Danger, w=Full)
-
-///|
-/// An offer's words beside its mark (2 apart): its name strong on its line, its account under it on one line, cut.
-// kept across runs: a value (no field of it changes)
-let ap_offer_text : @ui.Style = @ui.style(w=@sf.grow, gap=S0_5)
-
-///|
-// kept across runs: a value (no field of it changes)
-let ap_offer_title : @ui.TextStyle = @ui.text_style(size=Ui, leading=L6, weight=Medium, color=Fg, wrap=false)
-
-///|
-// kept across runs: a value (no field of it changes)
-let ap_offer_line : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, color=Muted, wrap=false, w=Cut)
 
 ///|
 /// The form (form: 18 apart).
@@ -1020,32 +911,9 @@ let ap_uses_below : @ui.Style = @ui.css("w=Full pt=S3_5")
 let ap_bar : @ui.Style = @ui.css("w=Full py=S1")
 
 ///|
-/// The machine's own logins (machineLogins: 4 apart, its heading over them; 28 under them).
+/// The machine's own logins (machineLogins: their section, a group of the providers' page's, pick_group_node).
 // kept across runs: a value (no field of it changes)
-let ap_offers : @ui.Style = @ui.css("w=Full pb=S7 gap=S1")
-
-///|
-/// A login of the machine's own (machineLogin): a card of the ladder's, its words 20 in, its mark in its top corner
-/// (round by the ladder's there: mbui works it out), its button across its foot corners (@sf.card_foot_in).
-// kept across runs: a value (no field of it changes)
-let ap_offer : @ui.Style = @ui.css("w=Full gap=S3 radius=Xl3 bg=Card").then(@ui.style(p=@sf.room_of(@sf.card_pad)))
-
-///|
-/// With its button: its foot as far in as makes the button concentric with its corner (the theme's button height).
-fn ap_offer_footed_style() -> @ui.Style {
-  ap_offer.then(@sf.foot_pad(@sf.button_height()))
-}
-
-///|
-// kept across runs: a value (no field of it changes)
-let ap_offer_head : @ui.Style = @ui.css("row w=Full gap=S3 align=AStart")
-
-///|
-/// What leaves a machine's login's line first, short of room: whether it is signed in, then its plan.
-let ap_drop_state : Int = 1
-
-///|
-let ap_drop_plan : Int = 2
+let ap_offers : @ui.Style = @ui.css("w=Full")
 
 ///|
 /// The art over the first profile to add.

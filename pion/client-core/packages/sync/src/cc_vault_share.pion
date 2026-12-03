@@ -1010,8 +1010,13 @@ fn ClientCore::vault_carry_now_k(self : ClientCore, ws : String, vid : String, k
       Some(m) => base_codec::json_get(m, vj_num(i, "epoch").to_string())
       None => None
     }
+    // (the items the lock took then under the last version held of that key, `tookAs`)
     match (b, key_of(vj_num(i, "epoch"))) {
-      (Some(bv), Some(old)) => if vault_trusted(lock, bv) && vault_item_trusted(lock, bv, i) { todo.push((i, old)) }
+      (Some(bv), Some(old)) =>
+      match self.vault_took_as(ws, bv) {
+        Some(was) => if vault_item_trusted(was, bv, i) { todo.push((i, old)) }
+        None => ()
+      }
       _ => ()
     }
   }
