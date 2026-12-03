@@ -266,8 +266,8 @@ priv struct Presented {
   /// presented as a sheet closed whose going was not yet seen: how tall that one stood. As a sheet too, this one comes
   /// in its place (sheet_node: there at once that tall, on to its own height, the scrim as it was), not from below as
   /// that one sinks across it
-  /// (or a bare sheet (floating_sheet_nodes) closed so: from none tall at the window's foot, its scrim as that one's
-  /// was, that one going as it goes, its parts back where they came from: no glass of its own to stand in the place of)
+  /// (or a bare sheet (floating_sheet_nodes) closed so, or this one bare with any closed so: from none tall at the
+  /// window's foot, its scrim as that one's was, that one going as it goes: no glass to stand in the place of)
   in_place : Double?
   /// the serial of the one presented in its place (`in_place`'s; 0 none): drawn no more once that one is a sheet in it
   mut taken_by : Int
@@ -517,7 +517,14 @@ fn present(shows : Shows, from : Anchor, line? : String = "", gone? : () -> Unit
   // (presented as a sheet closed, none drawn of that going yet (what was chosen or pressed in it presents this): in
   // that one's place, the topmost of them's; a menu, short pick, or confirm by what was chosen in a menu: a page of
   // that one's sheet. Resolved before `transient_dismiss_for_present` so in-place push keeps its anchor host alive.)
-  let closed_sheet = presented_now.val.iter().filter(fn(q) { q.closed_now && q.stands > 0.0 && q.taken_by == 0 }).last()
+  // (a bare sheet (floating_sheet_nodes) in that place: none, it has no glass to come in at that one's height in, its
+  // parts coming out where they stand; back from a step further in too)
+  let bare_new = shows_bare(shows)
+  let closed_sheet = if bare_new {
+    None
+  } else {
+    presented_now.val.iter().filter(fn(q) { q.closed_now && q.stands > 0.0 && q.taken_by == 0 }).last()
+  }
   match (closed_sheet, shows) {
     (Some(old), Shows::Menu(items, title, _, _)) if menu_can_push_sheet(old) => {
       // (a page of that sheet, as a panel's step further in is)
@@ -634,7 +641,7 @@ fn present(shows : Shows, from : Anchor, line? : String = "", gone? : () -> Unit
     in_place: match closed_sheet {
       Some(old) => Some(old.stands)
       None =>
-        if presented_now.val.iter().any(fn(q) { q.closed_now && q.taken_by == 0 && presented_bare(q) }) {
+        if presented_now.val.iter().any(fn(q) { q.closed_now && q.taken_by == 0 && (presented_bare(q) || bare_new) }) {
           Some(0.0)
         } else {
           None
@@ -2324,7 +2331,13 @@ let panel_grows : @ui.Style = @ui.style(w=Full, h=grow)
 ///|
 /// Whether `p` is a bare sheet's (floating_sheet_nodes).
 fn presented_bare(p : Presented) -> Bool {
-  match p.shows {
+  shows_bare(p.shows)
+}
+
+///|
+/// Whether `shows` is a bare sheet (floating_sheet_nodes).
+fn shows_bare(shows : Shows) -> Bool {
+  match shows {
     Panel(x) => x.nodes.bare
     _ => false
   }

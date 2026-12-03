@@ -272,7 +272,7 @@ test "recent photos: the floating strip decodes a tall screenshot whole (image_p
   let clip : @hostapi.GalleryPhoto = { ..photo(3, recent_now - 3, -1, -1), src: "clip.png", video: true }
   let t = @ui.Tester::new(
     fn(c) { c.with_theme(@sf.ui_theme(), fn() { @ui.old_views_here(c) }) },
-    tree=fn(root) { root.box(fn(v) { recent_floating_strip_node(v, fn(_) {  }) }) |> ignore },
+    tree=fn(root) { root.box(fn(v) { recent_floating_strip_node(v, fn(_) {  }, fn() { 0.0 }) }) |> ignore },
     w=390.0,
     platform=2,
   )

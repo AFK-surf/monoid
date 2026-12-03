@@ -404,15 +404,22 @@ fn recent_photo_node(
 /// The floating strip in node `v` (＋'s sheet on 小屏, attach_floating_node: across the panel to its sides, scrolled under
 /// them), 12 under what is over it: the recent photos, newest first, recent_floating_w × recent_floating_h each and 8
 /// apart, then 选择更多照片 on the glass while only the photos chosen for the app are read; `tapped` as
-/// recent_strip_node's (no camera in it: the camera is the foot's).
-fn recent_floating_strip_node(v : @view.View, tapped : (Int) -> Unit) -> Unit {
+/// recent_strip_node's (no camera in it: the camera is the foot's). `off`: how far what holds it stands off its place
+/// across (attach_floating_node's): the strip still out to the window's sides, its first photo as far off with the rest.
+fn recent_floating_strip_node(v : @view.View, tapped : (Int) -> Unit, off : () -> Double) -> Unit {
   let (side, _) = recent_in(false)
   let corner = attach_block_corner(false)
   v.box(fn(bleed) {
-    @sf.style_node(bleed, fn() { @sf.panel_bleed_node(v) })
+    @sf.style_node(bleed, fn() {
+      let sides = @sf.panel_sides_at_node(v)
+      let dx = off()
+      @ui.style(ml=@sf.room_of(-sides - dx), mr=@sf.room_of(-sides + dx))
+    })
     bleed.box(fn(strip) {
       strip.scrolls(@view.Scroll::across(), slop=@ui.touch_slop(), fn(held) {
-        @sf.style_node(held, fn() { recent_floating_row.then(@ui.style(pl=@sf.room_of(side), pr=@sf.room_of(side))) })
+        @sf.style_node(held, fn() {
+          recent_floating_row.then(@ui.style(pl=@sf.room_of(side + off()), pr=@sf.room_of(side)))
+        })
         held.each(
           fn() { recent.photos.map(fn(p) { (p.src, p.video) }) },
           fn(p) { p.0 },

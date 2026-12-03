@@ -257,7 +257,7 @@ fn attach_sheet_tester(
   platform? : Int = 2,
   dark? : Bool = false,
   scale? : Double = 1.0,
-  en? : Bool = false,
+  lang? : String = "",
 ) -> (@ui.Tester, (Double, Double, Double, Double)) {
   new_run()
   let calls : Array[Made] = []
@@ -284,9 +284,9 @@ fn attach_sheet_tester(
     t.gallery(shots, limited~)
   }
   t.run_for(@ui.move_most_ms)
-  // (in English as 设置 › 语言 makes it)
-  if en {
-    (src.call)("prefs.set", { "language": "en" }, fn(_) {  })
+  // (in another language as 设置 › 语言 makes it)
+  if lang != "" {
+    (src.call)("prefs.set", { "language": Json::string(lang) }, fn(_) {  })
     t.run_for(@ui.move_most_ms)
   }
   t.picks_by_hand()
@@ -317,20 +317,29 @@ fn read_out(t : @ui.Tester, label : String) -> Bool {
 ///|
 test "small touch ＋: its floating parts stand with × where ＋ was, whole and unfaulted, light and dark, 390 and 320, Chinese and English, 1.3x words, every leave to the gallery" {
   let looks = [
-    (390.0, false, false, 1.0, 2),
-    (390.0, true, false, 1.0, 1),
-    (320.0, false, true, 1.0, 2),
-    (320.0, true, true, 1.3, 1),
-    (390.0, false, true, 1.3, 2),
-    (320.0, true, false, 1.3, 2),
+    (390.0, false, "", 1.0, 2),
+    (390.0, true, "", 1.0, 1),
+    (320.0, false, "en", 1.0, 2),
+    (320.0, true, "en", 1.3, 1),
+    (390.0, false, "en", 1.3, 2),
+    (320.0, true, "", 1.3, 2),
+    (320.0, false, "ja", 1.3, 2),
+    (390.0, true, "ja", 1.3, 1),
   ]
   for look in looks {
-    let (w, dark, en, scale, platform) = look
+    let (w, dark, lang, scale, platform) = look
     for gallery in [(0, false), (4, true), (4, false)] {
       let (photos, limited) = gallery
-      let (t, plus) = attach_sheet_tester(w, photos, limited~, platform~, dark~, scale~, en~)
-      let at = "\{w} dark=\{dark} en=\{en} \{scale}x photos=\{photos} limited=\{limited}"
-      assert_true(read_out(t, if en { "Station files" } else { "Station 文件" }), msg="words (\{at})")
+      let (t, plus) = attach_sheet_tester(w, photos, limited~, platform~, dark~, scale~, lang~)
+      let at = "\{w} dark=\{dark} lang=\{lang} \{scale}x photos=\{photos} limited=\{limited}"
+      let station_words = match lang {
+        "en" => "Station files"
+        "ja" => "Station ファイル"
+        _ => "Station 文件"
+      }
+      assert_true(read_out(t, station_words), msg="words (\{at})")
+      assert_true(t.find(station_words) is Some(_), msg="\{station_words} cut (\{at})")
+      assert_eq(t.squeeze_faults(), [], msg="squeezed (\{at})")
       let x = t.get(Button, label=@sf.t("common.close")).rect
       let (px, py) = rect_mid(plus)
       let (xx, xy) = rect_mid(x)
@@ -453,4 +462,66 @@ test "small touch ＋ with reduced motion: its parts stand where they rest from 
   let now = t.get(Button, label=@sf.t("android-chat.attach.files")).rect
   assert_true(near(now, rested), msg="\{Repr(now)} rests at \{Repr(rested)}")
   t.set_reduce_motion(false)
+}
+
+///|
+test "small touch ＋: a finger on the scrim beside its parts closes it, nothing of the sheet there to drag" {
+  let (t, _) = attach_sheet_tester(390.0, 4)
+  let files = @sf.t("android-chat.attach.files")
+  let before = t.get(Button, label=files).rect
+  let (_, fy) = rect_mid(before)
+  // (文件 as wide as attach_menu_w: what is beside it the scrim)
+  assert_true((before.2 - 216.0).abs() <= 0.5, msg="文件 \{Repr(before)}")
+  // a finger down there: closing at once, as a press on a sheet's scrim (the sheet's own ground and top no more there
+  // to hold it and drag what floats down)
+  t.touch(0, 350.0, fy)
+  t.run_for(attach_moment_ms)
+  assert_true(!read_out(t, files) && !read_out(t, @sf.t("common.close")))
+  t.touch(1, 350.0, fy + 120.0)
+  t.touch(2, 350.0, fy + 120.0)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.rect_of(files) is None, msg="\{Repr(t.rect_of(files))}")
+}
+
+///|
+test "small touch ＋: back from Station 文件, × stands where ＋ is again" {
+  let (t, plus) = attach_sheet_tester(390.0, 4)
+  let (sx, sy) = rect_mid(t.get(Button, label=@sf.t("web-pages.chat.files")).rect)
+  t.tap(sx, sy)
+  t.run_for(@ui.move_most_ms)
+  assert_true(!read_out(t, @sf.t("android-chat.attach.files")))
+  t.back()
+  // (from the first: × laid out where ＋ is, nothing of the sheet it comes back from standing in its way)
+  t.run_for(attach_moment_ms)
+  let first = t.get(Button, label=@sf.t("common.close")).rect
+  t.run_for(@ui.move_most_ms)
+  let x = t.get(Button, label=@sf.t("common.close")).rect
+  let (fx, fy) = rect_mid(first)
+  let (lx, ly) = rect_mid(x)
+  assert_true((fx - lx).abs() <= 0.5 && (fy - ly).abs() <= 0.5, msg="× came back at \{Repr(first)}, rests at \{Repr(x)}")
+  let (px, py) = rect_mid(plus)
+  let (xx, xy) = rect_mid(x)
+  assert_true((px - xx).abs() <= 0.5 && (py - xy).abs() <= 0.5, msg="× at \{Repr(x)}, ＋ at \{Repr(plus)}")
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "small touch ＋: the strip of photos goes out to both sides of the window" {
+  let w = 390.0
+  let (t, _) = attach_sheet_tester(w, 6)
+  // (what each photo is cut by as it is drawn, its clip's start and end: the photos' pictures, drawn instances' 16, 18)
+  let clips = fn() {
+    t.drawn_instances().filter(fn(a) { a[5] == 4.0 && a[1] > 400.0 }).map(fn(a) { (a[16], a[18]) })
+  }
+  let ends = clips().map(fn(c) { c.1 })
+  let most = ends.fold(init=0.0, fn(m, e) { if e > m { e } else { m } })
+  assert_true(most >= w - 0.5, msg="the strip cut at \{most}: \{Repr(clips())}")
+  // scrolled on, its first photos cut at the window's start, no sooner
+  let tiles = t.all(Button, label=@sf.t("web-main.preview.kind.image"))
+  let (x0, y0) = rect_mid(tiles[1].rect)
+  t.drag(x0, y0, x0 - 200.0, y0, steps=20)
+  t.run_for(@ui.move_most_ms)
+  let starts = clips().map(fn(c) { c.0 })
+  let least = starts.fold(init=w, fn(m, e) { if e < m { e } else { m } })
+  assert_true(least <= 0.5, msg="the strip cut at \{least}: \{Repr(clips())}")
 }

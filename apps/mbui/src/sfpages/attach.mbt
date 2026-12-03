@@ -159,23 +159,13 @@ fn attach_floating_node(
     (dx, dy, -dx, -dy)
   }))
   |> ignore
-  all.reacts(risen, fn(on) {
-    guard on && plus.alive() && key_room.val is Some(k) && k.alive() else { return }
-    let (px, py, pw, ph) = plus.rect()
-    let (kx, ky, kw, kh) = k.laid_window_now()
-    let (dx, dy) = shift.untracked()
-    let to = (dx + (px + pw / 2.0) - (kx + kw / 2.0), dy + (py + ph / 2.0) - (ky + kh / 2.0))
-    // (＋ elsewhere than by the sheet's foot corner (a composer whose ＋ stands at its other end): where it is laid out)
-    shift.set(if to.0.abs() <= attach_shift_most && to.1.abs() <= attach_shift_most { to } else { (0.0, 0.0) })
-  })
-  |> ignore
   let v = all
   // the files' two, as far down as the strip's top would be in a sheet; Station 文件, nearer ＋, first
   attach_band(v, attach_files_col.then(@ui.style(pt=@sf.room_of(top + attach_files_over))), fn(col) {
-    attach_wave(col, risen, attach_wave_files, attach_wave_files_up, fn(m) {
+    attach_wave(col, risen, attach_wave_files, attach_wave_files_up, look=attach_wave_start, fn(m) {
       attach_menu_pill_node(m, "android-chat.attach.files", "file", fn() { "" }, false, fn() { ask(Files) })
     })
-    attach_wave(col, risen, attach_wave_station, attach_wave_files_up, fn(m) {
+    attach_wave(col, risen, attach_wave_station, attach_wave_files_up, look=attach_wave_start, fn(m) {
       attach_menu_pill_node(m, "web-pages.chat.files", "server", st_name, true, station)
     })
   })
@@ -183,7 +173,7 @@ fn attach_floating_node(
   attach_wave(v, risen, attach_wave_strip, attach_wave_strip_up, fn(m) {
     m.pick(fn() { recent.access.get() is (Whole | Chosen) }, at_once=true, fn(p, reads) {
       if reads {
-        recent_floating_strip_node(p, tapped)
+        recent_floating_strip_node(p, tapped, fn() { shift.get().0 })
       } else {
         attach_band(p, attach_ask_band, fn(b) { attach_ask_pill_node(b, fn() { tapped(-1) }) })
       }
@@ -206,6 +196,17 @@ fn attach_floating_node(
     })
     |> ignore
   })
+  // (worked out once × is made, as the sheet stands risen: at once where it stood risen as it was made)
+  all.reacts(risen, fn(on) {
+    guard on && plus.alive() && key_room.val is Some(k) && k.alive() else { return }
+    let (px, py, pw, ph) = plus.rect()
+    let (kx, ky, kw, kh) = k.laid_window_now()
+    let (dx, dy) = shift.untracked()
+    let to = (dx + (px + pw / 2.0) - (kx + kw / 2.0), dy + (py + ph / 2.0) - (ky + kh / 2.0))
+    // (＋ elsewhere than by the sheet's foot corner (a composer whose ＋ stands at its other end): where it is laid out)
+    shift.set(if to.0.abs() <= attach_shift_most && to.1.abs() <= attach_shift_most { to } else { (0.0, 0.0) })
+  })
+  |> ignore
   })
   |> ignore
 }
@@ -338,7 +339,8 @@ let attach_chevron_end : Double = 9.0
 // are trimmed by that air rather than doubled by it)
 
 ///|
-/// A capsule of the files' two, `attach_menu_w` wide: its icon concentric with its start, its name 8 after it, what is
+/// A capsule of the files' two, `attach_menu_w` wide (wider where its words need it: a language's longer name in large
+/// words): its icon concentric with its start, its name 8 after it, what is
 /// said `beside` it (a station's name) and, where it opens more (`further`), › at its end.
 fn attach_menu_pill_node(
   parent : @view.View,
@@ -381,7 +383,7 @@ let attach_menu_words_in : Double = 8.0
 
 ///|
 // kept across runs: a value (no field of it changes)
-let attach_menu_pill : @ui.Style = @ui.style(w=Fixed(attach_menu_w), pl=S3, pr=@sf.room_of(attach_chevron_end))
+let attach_menu_pill : @ui.Style = @ui.style(min_w=Fixed(attach_menu_w), pl=S3, pr=@sf.room_of(attach_chevron_end))
 
 ///|
 /// What is said beside a menu capsule's name: the room its name and › leave, at its end, 8 after the name at least.
@@ -550,9 +552,9 @@ fn attach_paired_pill_node(parent : @view.View, camera : () -> Unit, photos : ()
 let attach_pair_half : @ui.Style = @ui.css("row h=Full pl=S3 pr=S3 align=ACenter justify=JCenter")
 
 ///|
-/// The line between the photos' two: 18 high, faint.
+/// The line between the photos' two: a segment's hairline (rule_down), 18 high.
 // kept across runs: a value (no field of it changes)
-let attach_pair_rule : @ui.Style = @ui.style(w=Fixed(@sf.rule_w), h=Fixed(attach_pair_rule_h), bg=A(Fg, O10))
+let attach_pair_rule : @ui.Style = @sf.rule_down.then(@ui.style(h=Fixed(attach_pair_rule_h)))
 
 ///|
 let attach_pair_rule_h : Double = 18.0
@@ -656,9 +658,10 @@ fn attach_wave(
   delay : Double,
   wave : AttachWave,
   body : (@view.View) -> Unit,
+  look? : @ui.Style = attach_wave_box,
 ) -> Unit {
   v.box(fn(m) {
-    @sf.style_node(m, fn() { attach_wave_box })
+    @sf.style_node(m, fn() { look })
     let way = @motion.NodeWay::new(0.0)
     @sf.floating_sheet_moves(m, way)
     m.reacts(risen, fn(on) {
@@ -687,3 +690,8 @@ fn attach_wave(
 ///|
 // kept across runs: a value (no field of it changes)
 let attach_wave_box : @ui.Style = @ui.css("w=Full")
+
+///|
+/// A part's way in that holds a capsule as wide as it says (at least), at its start.
+// kept across runs: a value (no field of it changes)
+let attach_wave_start : @ui.Style = @ui.css("w=Full align=AStart")
