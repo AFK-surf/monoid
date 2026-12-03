@@ -536,14 +536,14 @@ setTimeout(main, 120);
       fake.posts().some((p) => p.task === "cnv_1" && p.declared === "all_done"),
       4000,
     ).catch((e) => {
-      const dbgDb = new DatabaseSync(join(data, "stillfail.db"));
-      const tsRows = dbgDb.prepare("SELECT * FROM turns").all();
-      dbgDb.close();
+      const dbgDb = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+      let tsRows;
+      try { tsRows = dbgDb.prepare("SELECT * FROM turns").all(); } finally { dbgDb.close(); }
       throw new Error(`${e.message}\nposts=${JSON.stringify(fake.posts())}\nturns=${JSON.stringify(tsRows)}\nstderr=${host.stderr()}`);
     });
 
     // Verify SQLite state: codex bind respected, links saved on threads, session token fetched
-    const db = new DatabaseSync(join(data, "stillfail.db"));
+    const db = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
     const bindRow = db.prepare("SELECT runtime, profile FROM sessions WHERE key=?").get(keyBind) as any;
     assert.equal(bindRow.runtime, "codex");
     assert.equal(bindRow.profile, "cx");
