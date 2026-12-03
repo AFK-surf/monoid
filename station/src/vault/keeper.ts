@@ -24,9 +24,10 @@ export type Held = { request: Request; grant: Grant; secret: Secret; uses: numbe
 /// waiting (their private halves, base64) and the grants held.
 export type Carried = { boxes: [string, string][]; held: Held[] };
 
-/// What a keeper is told of: whether a session's chat is over (archived or gone), and where its grants are kept
-/// across restarts (`save` each grant taken or used, `forget` each one gone).
-export type KeeperDeps = { ended?(session: string): boolean; kept?: {
+/// What a keeper is told of: whether a session's chat is over (archived or gone), where its grants are kept
+/// across restarts (`save` each grant taken or used, `forget` each one gone), and when a held grant is actively
+/// revoked (failed `current` check or session ended on recheck, distinct from normal expiry).
+export type KeeperDeps = { ended?(session: string): boolean; revoked?(h: Held): void; kept?: {
   save(h: Held): void; forget(h: Held): void; spendOnce?(h: Held): boolean | null;
   spendAgain?(h: Held): boolean | null; renew?(h: Held, until: number): number | false | null;
   current?(h: Held): { uses: number; until?: number } | false | null;
@@ -166,8 +167,10 @@ export class Keeper {
   #refresh(h: Held): boolean {
     const current = this.#d.kept?.current?.(h);
     if (current === false) {
-      // Another connection removed or replaced the durable grant. Do not delete its newer record.
+      // Another connection removed or replaced the durable grant, or its lock/vault/item was revoked.
+      // Do not delete a newer durable record; notify listeners of revocation so active browser sign-ins evict at once.
       this.#forget(h.request.id, false);
+      this.#d.revoked?.(h);
       return false;
     }
     if (current !== null && current !== undefined) {
@@ -439,6 +442,28 @@ export class Keeper {
       if (typeof h !== "string") result.push(h);
     }
     return result;
+  }
+
+  /// Proactively re-checks held grants (in `ws`, or across all workspaces when omitted) against live lock/vault/item
+  /// state, immediately evicting any revoked or ended grant (firing `revoked`) and expiring any due grant.
+  recheck(ws?: string): Held[] {
+    const evicted: Held[] = [];
+    for (const h of [...this.#held.values()]) {
+      if (ws !== undefined && h.request.ws !== ws) continue;
+      if (this.#held.get(h.request.id) !== h) continue;
+      if (!this.#refresh(h)) {
+        evicted.push(h);
+        continue;
+      }
+      if (this.#d.ended?.(h.request.session)) {
+        this.#forget(h.request.id);
+        this.#d.revoked?.(h);
+        evicted.push(h);
+        continue;
+      }
+      if ((h.until ?? h.grant.exp) <= this.#now()) this.#expire(h);
+    }
+    return evicted;
   }
 
   /// Whether request `id` still has its box here.

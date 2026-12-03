@@ -16,12 +16,24 @@ import { Fibers } from "../ops/fibers.ts";
 import { PrivateFile } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 import { type BrowserOptions, type BrowserStatus, StationBrowser } from "./browser.ts";
+import type { Cdp } from "./cdp.ts";
 import type { GateParts } from "./gate.ts";
-import { sitePasskeys } from "./passkeys.ts";
+import { type Authenticators, sitePasskeys } from "./passkeys.ts";
 import { type SignedIn, expired, keptOf, siteCookies, stateOf } from "./signins.ts";
 import type { FarviewTabs } from "./farview.ts";
 import { type SignInForm, TabForm } from "./signin-form.ts";
 import type { TabInfo } from "./tabs.ts";
+
+const RETRY_FIRST_MS = 250;
+const RETRY_MAX_MS = 30_000;
+const CHROME_DISPOSE_AFTER = 3;
+const REVOKED_PENDING_MAX = 1024;
+
+export type BrowsersOptions = BrowserOptions & {
+  /// When true, persisted `contexts.json` sign-ins wait for `reconcileSignIns` (Keeper reconciliation after startup or
+  /// handover) before publishing resumed browser tabs or handing out contexts.
+  awaitReconcile?: boolean;
+};
 
 /// A sign-in taken out of a chat's context as its grant ended: its cookies (and passkeys) as they were then (the site may
 /// have given new ones since), as the vault keeps them (signins.ts `keptOf`), for it to keep (secrets.ts `renewed`).
@@ -58,12 +70,44 @@ export class Browsers {
   #crashed: (session: string, tab: { url: string; status: string }) => void = () => {};
   /// The chats' Farview, where the config makes it their browser.
   #farview: FarviewTabs | null = null;
+  /// Startup reconciliation gate (Keeper vs persisted `contexts.json`).
+  readonly #reconciled: Promise<void>;
+  #resolveReconcile: () => void = () => {};
+  #reconcileDone = false;
+  /// In-flight pre-publication cleanup during `StationBrowser.#take`.
+  #chromeTaking: Promise<void> | null = null;
+  /// Per-session serialization queue for sign-in, expiry, revocation, and pre-publication cleanup.
+  readonly #queues = new Map<string, Promise<void>>();
+  /// Requests revoked before/during an async `signIn` call (keyed by `${session}\0${request}`).
+  readonly #revokedPending = new Set<string>();
+  /// Bounded exponential backoff retry state for sessions with transient cleanup errors.
+  readonly #retryTimers = new Map<string, () => void>();
+  readonly #retryAttempts = new Map<string, number>();
+  readonly #isolated = new Set<string>();
+  readonly #isolateListeners = new Set<(session: string) => void>();
+  #closed = false;
 
-  constructor(o: BrowserOptions) {
+  constructor(o: BrowsersOptions) {
     this.#dir = o.dir;
     this.#fibers = new Fibers("browsers", o.clock);
-    this.station = new StationBrowser({ ...o, contextOwner: (ctx) => this.#ownerOf(ctx), usedTab: (session, target) => this.used(session, target),
-      crashedTab: (session, tab) => this.#crashed(session, tab) });
+    if (o.awaitReconcile) {
+      this.#reconciled = new Promise<void>((resolve) => {
+        this.#resolveReconcile = () => {
+          this.#reconcileDone = true;
+          resolve();
+        };
+      });
+    } else {
+      this.#reconcileDone = true;
+      this.#reconciled = Promise.resolve();
+    }
+    this.station = new StationBrowser({
+      ...o,
+      contextOwner: (ctx) => this.#ownerOf(ctx),
+      usedTab: (session, target) => this.used(session, target),
+      crashedTab: (session, tab) => this.#crashed(session, tab),
+      beforePublish: (up) => this.#beforeChromePublish(up),
+    });
     const kept = this.#read();
     if (kept !== null) {
       this.#ws = kept.ws;
@@ -78,6 +122,10 @@ export class Browsers {
   /// A timer for sign-in `x` of `session`, at its end.
   #arm(session: string, x: SignedIn) {
     this.#timers.get(x.request)?.();
+    if (x.revoked) {
+      this.#timers.delete(x.request);
+      return;
+    }
     this.#timers.set(x.request, this.#fibers.after(Math.max(0, x.until * 1000 - this.#fibers.now()), () => {
       this.#timers.delete(x.request);
       void this.#due(session).catch((e) => log.warn("browser", "a sign-in could not be taken out", { session, error: (e as Error).message }));
@@ -87,6 +135,202 @@ export class Browsers {
   /// The chats' Farview (browser/module.ts): while its config is active, the chats' tabs and sign-ins are there.
   useFarview(f: FarviewTabs) {
     this.#farview = f;
+    f.setBeforePublish((session, host) => this.#beforeFarviewPublish(session, host.agent));
+  }
+
+  /// Registers a listener called immediately whenever `session` must be isolated fail-closed (e.g. closing active
+  /// DevTools proxy WebSockets when a revoked sign-in could not be cleared from its running context).
+  onIsolate(f: (session: string) => void): () => void {
+    this.#isolateListeners.add(f);
+    return () => this.#isolateListeners.delete(f);
+  }
+
+  #isolate(session: string) {
+    this.#isolated.add(session);
+    for (const f of [...this.#isolateListeners]) {
+      try { f(session); } catch {}
+    }
+  }
+
+  #engineOf(session: string, x: SignedIn): "chrome" | "farview" {
+    if (x.engine === "chrome" || x.engine === "farview") return x.engine;
+    if (this.#contexts.has(session)) return "chrome";
+    return this.#fv(session) !== null ? "farview" : "chrome";
+  }
+
+  #isDirty(x: SignedIn, now: number): boolean {
+    return x.revoked === true || x.until <= now;
+  }
+
+  #hasSignedIn(session: string, engine?: "chrome" | "farview"): boolean {
+    const list = this.#signedIn.get(session);
+    if (!list || list.length === 0) return false;
+    return engine === undefined ? true : list.some((x) => this.#engineOf(session, x) === engine);
+  }
+
+  #anySignedIn(engine: "chrome" | "farview"): boolean {
+    for (const session of this.#signedIn.keys()) if (this.#hasSignedIn(session, engine)) return true;
+    return false;
+  }
+
+  #hasDirty(session: string, engine?: "chrome" | "farview"): boolean {
+    const now = this.#fibers.now() / 1000;
+    const list = this.#signedIn.get(session);
+    if (!list || list.length === 0) return false;
+    return list.some((x) => this.#isDirty(x, now) && (engine === undefined || this.#engineOf(session, x) === engine));
+  }
+
+  #serialize<T>(session: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.#queues.get(session) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    const tail = run.then(() => {}, () => {});
+    this.#queues.set(session, tail);
+    void tail.finally(() => {
+      if (this.#queues.get(session) === tail) this.#queues.delete(session);
+    });
+    return run;
+  }
+
+  #removeSignedIn(session: string, request: string) {
+    const cur = this.#signedIn.get(session);
+    if (cur === undefined) return;
+    const next = cur.filter((y) => y.request !== request);
+    if (next.length === 0) this.#signedIn.delete(session);
+    else this.#signedIn.set(session, next);
+    this.#timers.get(request)?.();
+    this.#timers.delete(request);
+  }
+
+  #clearChromeSignedIn() {
+    for (const [session, list] of [...this.#signedIn]) {
+      const keep: SignedIn[] = [];
+      for (const x of list) {
+        if (this.#engineOf(session, x) === "chrome") {
+          this.#timers.get(x.request)?.();
+          this.#timers.delete(x.request);
+        } else {
+          keep.push(x);
+        }
+      }
+      if (keep.length === 0) this.#signedIn.delete(session);
+      else this.#signedIn.set(session, keep);
+      if (!this.#hasDirty(session)) {
+        this.#clearRetry(session);
+        this.#isolated.delete(session);
+      }
+    }
+  }
+
+  #clearRetry(session: string) {
+    this.#retryTimers.get(session)?.();
+    this.#retryTimers.delete(session);
+    this.#retryAttempts.delete(session);
+  }
+
+  #scheduleRetry(session: string) {
+    if (this.#closed || this.#retryTimers.has(session)) return;
+    const attempts = Math.max(1, this.#retryAttempts.get(session) ?? 1);
+    const delay = Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** (attempts - 1));
+    this.#retryTimers.set(session, this.#fibers.after(delay, () => {
+      this.#retryTimers.delete(session);
+      if (this.#closed) return;
+      void this.#clean(session).catch((e) => log.warn("browser", "retrying sign-in removal failed", { session, error: (e as Error).message }));
+    }));
+  }
+
+  /// Immediately revokes an active sign-in (removes cookies/passkeys without returning renewals).
+  async revokeSignIn(session: string, request: string): Promise<void> {
+    const key = `${session}\0${request}`;
+    this.#revokedPending.add(key);
+    if (this.#revokedPending.size > REVOKED_PENDING_MAX) {
+      const oldest = this.#revokedPending.values().next().value;
+      if (oldest !== undefined) this.#revokedPending.delete(oldest);
+    }
+    this.#timers.get(request)?.();
+    this.#timers.delete(request);
+    await this.#serialize(session, async () => {
+      const x = this.#signedIn.get(session)?.find((y) => y.request === request);
+      if (x === undefined) return;
+      this.#revokedPending.delete(key);
+      x.revoked = true;
+      await this.#writeDurable();
+      await this.#cleanSessionLocked(session);
+    });
+  }
+
+  /// Reconciles all persisted `contexts.json` sign-ins against the live `Keeper` after startup or handover.
+  /// Entries without an active grant are marked revoked and stripped without returning cookie renewals.
+  async reconcileSignIns(isActive: (session: string, request: string) => boolean): Promise<void> {
+    let changed = false;
+    for (const [session, list] of this.#signedIn) {
+      for (const x of list) {
+        if (!x.revoked && !isActive(session, x.request)) {
+          x.revoked = true;
+          this.#timers.get(x.request)?.();
+          this.#timers.delete(x.request);
+          changed = true;
+        }
+      }
+    }
+    if (changed) await this.#writeDurable();
+    // Unblock any `beforePublish` wait BEFORE running cleanup so Chrome/Farview resume never deadlocks.
+    this.#resolveReconcile();
+    if (this.#chromeTaking !== null) await this.#chromeTaking.catch(() => {});
+    for (const session of [...this.#signedIn.keys()]) {
+      if (!this.#hasDirty(session)) continue;
+      await this.#clean(session).catch((e) =>
+        log.warn("browser", "reconciled sign-in could not be removed immediately; retrying", { session, error: (e as Error).message }),
+      );
+    }
+  }
+
+  async #beforeChromePublish(up: { ws: string; cdp: Cdp; keys: Authenticators }): Promise<void> {
+    const work = (async () => {
+      if (up.ws !== this.#ws) {
+        // Another Chrome than the one the contexts were made in: Chrome contexts and Chrome sign-ins went with it,
+        // while any Farview sign-ins stay tracked independently.
+        this.#ws = up.ws;
+        this.#contexts.clear();
+        this.#clearChromeSignedIn();
+        this.#write();
+        return;
+      }
+      if (!this.#reconcileDone && this.#anySignedIn("chrome")) await this.#reconciled;
+      if (this.#closed) return;
+      for (const session of [...this.#signedIn.keys()]) {
+        if (!this.#hasDirty(session, "chrome")) continue;
+        await this.#serialize(session, () =>
+          this.#cleanSessionLocked(session, { engine: "chrome", chrome: { cdp: up.cdp, keys: up.keys }, disposeOnFail: true }),
+        );
+      }
+    })();
+    this.#chromeTaking = work;
+    try {
+      await work;
+    } finally {
+      if (this.#chromeTaking === work) this.#chromeTaking = null;
+    }
+  }
+
+  async #beforeFarviewPublish(session: string, agent: number): Promise<void> {
+    if (!this.#reconcileDone && this.#hasSignedIn(session, "farview")) await this.#reconciled;
+    if (this.#closed) throw new Error("The station is stopping.");
+    if (!this.#hasDirty(session, "farview")) return;
+    await this.#serialize(session, () => this.#cleanSessionLocked(session, { engine: "farview", farviewAgent: agent }));
+    if (this.#hasDirty(session, "farview")) {
+      throw new Error("a revoked or ended sign-in could not be removed from this chat's Farview profile");
+    }
+  }
+
+  async #ensureClean(session: string, engine: "chrome" | "farview"): Promise<void> {
+    if (!this.#reconcileDone && this.#hasSignedIn(session, engine)) await this.#reconciled;
+    if (this.#closed) throw new Error("The station is stopping.");
+    if (this.#hasDirty(session, engine) || this.#isolated.has(session)) {
+      await this.#serialize(session, () => this.#cleanSessionLocked(session, { engine, escalate: false }));
+    }
+    if (this.#hasDirty(session, engine)) {
+      throw new Error("a revoked or ended sign-in could not be removed from this chat's browser yet");
+    }
   }
 
   /// macOS still.fail Helper for hardware H.264 browser encoding (`frames.encode`).
@@ -141,7 +385,7 @@ export class Browsers {
   /// Extend the browser's removal timer without putting old cookies back over the current ones.
   extendSignIn(session: string, request: string, until: number) {
     const x = this.#signedIn.get(session)?.find((y) => y.request === request);
-    if (!x || x.until <= this.#fibers.now() / 1000) return;
+    if (!x || x.revoked || x.until <= this.#fibers.now() / 1000) return;
     x.until = until;
     this.#write();
     this.#arm(session, x);
@@ -150,12 +394,12 @@ export class Browsers {
   /// Takes up the Chrome an earlier station process left running, with the chats' contexts in it.
   async resume(): Promise<void> {
     await this.station.resume();
-    if (this.station.status().running) this.passkeysAgain();
+    if (this.station.status().running && this.#reconcileDone) this.passkeysAgain();
   }
 
   /// Each chat with sign-ins in its context: their passkeys asked to be put in again (`onResumed`).
   passkeysAgain() {
-    for (const session of this.#signedIn.keys()) if (this.#contexts.has(session)) this.#resumed(session);
+    for (const session of this.#signedIn.keys()) if (this.#contexts.has(session) && !this.#isolated.has(session)) this.#resumed(session);
   }
 
   /// The passkeys of a sign-in still granted put into `session`'s chat's context again (its cookies are there still), if
@@ -185,13 +429,11 @@ export class Browsers {
     const status = await this.station.endpoint();
     const ws = status.ws ?? "";
     if (ws !== this.#ws) {
-      // Another Chrome than the one the contexts were made in: theirs went with it, the sign-ins in them too (those
-      // still granted are put in again as each chat's context is made anew).
+      // Another Chrome than the one the contexts were made in: theirs went with it, the Chrome sign-ins in them too
+      // (those still granted are put in again as each chat's context is made anew; Farview sign-ins stay intact).
       this.#ws = ws;
       this.#contexts.clear();
-      for (const stop of this.#timers.values()) stop();
-      this.#timers.clear();
-      this.#signedIn.clear();
+      this.#clearChromeSignedIn();
       this.#write();
     }
     const had = this.#contexts.get(session);
@@ -213,8 +455,9 @@ export class Browsers {
 
   /// The door's way in for `session` (proxy.ts): the browser's DevTools and the gate's parts for its chat's context.
   async open(session: string): Promise<{ ws: string; gate: GateParts }> {
+    if (!this.#reconcileDone && this.#hasSignedIn(session, "chrome")) await this.#reconciled;
     const context = await this.context(session);
-    await this.#due(session);
+    await this.#ensureClean(session, "chrome");
     const ws = this.station.status().ws;
     if (ws === undefined) throw new Error("the browser has no DevTools address");
     return {
@@ -231,8 +474,9 @@ export class Browsers {
 
   /// What `session`'s agent is told of the browser (its tool): it runs, its chat's context made.
   async endpoint(session: string): Promise<BrowserStatus> {
+    if (!this.#reconcileDone && this.#hasSignedIn(session, "chrome")) await this.#reconciled;
     await this.context(session);
-    await this.#due(session);
+    await this.#ensureClean(session, "chrome");
     return this.status(session);
   }
 
@@ -248,6 +492,7 @@ export class Browsers {
   async form(session: string, targetId: string): Promise<SignInForm> {
     if (!this.tabs(session).some((t) => t.id === targetId)) throw new Error("no such tab in this chat's browser");
     const fv = this.#fv(session);
+    await this.#ensureClean(session, fv !== null ? "farview" : "chrome");
     if (fv !== null) return fv.form(session, targetId);
     const { cdp, session: tab } = await this.station.attach(targetId);
     return new TabForm(cdp, tab, targetId);
@@ -269,12 +514,16 @@ export class Browsers {
   /// station's own context (before chats had their own) are closed.
   async closeOf(session: string): Promise<void> {
     this.#stopped(session);
+    this.#isolate(session);
+    this.#clearRetry(session);
+    this.#isolated.delete(session);
     await this.#dispose(session);
     for (const x of this.#signedIn.get(session) ?? []) {
       this.#timers.get(x.request)?.();
       this.#timers.delete(x.request);
     }
     this.#signedIn.delete(session);
+    for (const k of [...this.#revokedPending]) if (k.startsWith(`${session}\0`)) this.#revokedPending.delete(k);
     this.#write();
     await this.station.closeOf(session);
   }
@@ -295,7 +544,15 @@ export class Browsers {
   /// only: the station's has no authenticator); the browser started if it is not running.
   async cookies(session: string, sites: string[], station: boolean): Promise<string> {
     const fv = this.#fv(session);
-    if (fv !== null && !station) return keptOf({ cookies: siteCookies(await fv.cookies(session), sites), passkeys: sitePasskeys(await fv.passkeys(session), sites) });
+    if (fv !== null && !station) {
+      await this.#ensureClean(session, "farview");
+      return keptOf({ cookies: siteCookies(await fv.cookies(session), sites), passkeys: sitePasskeys(await fv.passkeys(session), sites) });
+    }
+    if (!station) {
+      if (!this.#reconcileDone && this.#hasSignedIn(session, "chrome")) await this.#reconciled;
+      await this.context(session);
+      await this.#ensureClean(session, "chrome");
+    }
     const ctx = station ? undefined : await this.context(session);
     const { cookies } = await this.station.send("Storage.getCookies", ctx ? { browserContextId: ctx } : {});
     const passkeys = ctx === undefined ? [] : await (await this.station.passkeys()).read(ctx, sites);
@@ -308,66 +565,208 @@ export class Browsers {
     const state = stateOf(d.cookies);
     const cookies = siteCookies(state.cookies, d.sites);
     const passkeys = sitePasskeys(state.passkeys, d.sites);
-    const fv = this.#fv(session);
-    if (fv !== null) {
-      const x: SignedIn = { request: d.request, ...(d.workspace === undefined ? {} : { workspace: d.workspace }), sites: d.sites, until: d.until };
-      this.#signedIn.set(session, [...(this.#signedIn.get(session) ?? []).filter((y) => y.request !== d.request), x]);
-      this.#write();
-      await fv.putCookies(session, cookies);
-      await fv.putPasskeys(session, passkeys);
-      log.info("browser", "a sign-in put into a chat's Farview", { session, request: d.request, sites: d.sites, cookies: cookies.length, passkeys: passkeys.length });
-      this.#arm(session, x);
+    const key = `${session}\0${d.request}`;
+    if (this.#revokedPending.has(key)) {
+      this.#revokedPending.delete(key);
       return;
     }
-    const ctx = await this.context(session);
-    const x: SignedIn = { request: d.request, ...(d.workspace === undefined ? {} : { workspace: d.workspace }), sites: d.sites, until: d.until };
-    this.#signedIn.set(session, [...(this.#signedIn.get(session) ?? []).filter((y) => y.request !== d.request), x]);
-    this.#write();
-    if (cookies.length > 0) await this.station.send("Storage.setCookies", { browserContextId: ctx, cookies });
-    await (await this.station.passkeys()).put(ctx, passkeys);
-    log.info("browser", "a sign-in put into a chat's context", { session, request: d.request, sites: d.sites, cookies: cookies.length, passkeys: passkeys.length });
-    this.#arm(session, x);
+    const fvStart = this.#fv(session);
+    if (fvStart !== null) await fvStart.endpoint(session);
+    else await this.context(session);
+    await this.#serialize(session, async () => {
+      if (this.#revokedPending.has(key)) {
+        this.#revokedPending.delete(key);
+        return;
+      }
+      const fv = this.#fv(session);
+      if (fv !== null) {
+        const x: SignedIn = { request: d.request, ...(d.workspace === undefined ? {} : { workspace: d.workspace }), sites: d.sites, until: d.until, engine: "farview" };
+        this.#signedIn.set(session, [...(this.#signedIn.get(session) ?? []).filter((y) => y.request !== d.request), x]);
+        await this.#writeDurable();
+        await fv.putCookies(session, cookies);
+        if (this.#revokedPending.has(key)) {
+          this.#revokedPending.delete(key);
+          x.revoked = true;
+          this.#write();
+          await this.#cleanSessionLocked(session, { engine: "farview" });
+          return;
+        }
+        await fv.putPasskeys(session, passkeys);
+        if (this.#revokedPending.has(key)) {
+          this.#revokedPending.delete(key);
+          x.revoked = true;
+          this.#write();
+          await this.#cleanSessionLocked(session, { engine: "farview" });
+          return;
+        }
+        log.info("browser", "a sign-in put into a chat's Farview", { session, request: d.request, sites: d.sites, cookies: cookies.length, passkeys: passkeys.length });
+        this.#arm(session, x);
+        return;
+      }
+      const ctx = await this.context(session);
+      if (this.#revokedPending.has(key)) {
+        this.#revokedPending.delete(key);
+        return;
+      }
+      const x: SignedIn = { request: d.request, ...(d.workspace === undefined ? {} : { workspace: d.workspace }), sites: d.sites, until: d.until, engine: "chrome" };
+      this.#signedIn.set(session, [...(this.#signedIn.get(session) ?? []).filter((y) => y.request !== d.request), x]);
+      await this.#writeDurable();
+      if (cookies.length > 0) await this.station.send("Storage.setCookies", { browserContextId: ctx, cookies });
+      if (this.#revokedPending.has(key)) {
+        this.#revokedPending.delete(key);
+        x.revoked = true;
+        this.#write();
+        await this.#cleanSessionLocked(session, { engine: "chrome" });
+        return;
+      }
+      await (await this.station.passkeys()).put(ctx, passkeys);
+      if (this.#revokedPending.has(key)) {
+        this.#revokedPending.delete(key);
+        x.revoked = true;
+        this.#write();
+        await this.#cleanSessionLocked(session, { engine: "chrome" });
+        return;
+      }
+      log.info("browser", "a sign-in put into a chat's context", { session, request: d.request, sites: d.sites, cookies: cookies.length, passkeys: passkeys.length });
+      this.#arm(session, x);
+    });
   }
 
-  /// Takes out of `session`'s chat's context the sign-ins whose grant ended, their cookies given back as they were.
+  /// Takes out of `session`'s chat's browser any sign-ins whose grant ended or was revoked.
   async #due(session: string) {
+    if (!this.#reconcileDone && this.#hasSignedIn(session)) await this.#reconciled;
+    if (this.#closed) return;
+    await this.#clean(session);
+  }
+
+  async #clean(session: string): Promise<void> {
+    if (!this.#hasDirty(session) && !this.#isolated.has(session)) return;
+    await this.#serialize(session, () => this.#cleanSessionLocked(session));
+  }
+
+  async #cleanSessionLocked(
+    session: string,
+    opts?: { engine?: "chrome" | "farview"; chrome?: { cdp: Cdp; keys: Authenticators }; farviewAgent?: number; disposeOnFail?: boolean; escalate?: boolean },
+  ): Promise<void> {
+    const escalate = opts?.escalate !== false;
     const now = this.#fibers.now() / 1000;
-    const ended = (this.#signedIn.get(session) ?? []).filter((x) => x.until <= now);
-    if (ended.length === 0) return;
-    const fv = this.#fv(session);
-    if (fv !== null) {
-      this.#signedIn.set(session, (this.#signedIn.get(session) ?? []).filter((x) => x.until > now));
-      this.#write();
-      for (const x of ended) {
-        const { cookies, passkeys } = await fv.takeOut(session, x.sites);
-        log.info("browser", "a sign-in taken out of a chat's Farview as its grant ended", { session, request: x.request, sites: x.sites });
-        if (cookies.length > 0 || passkeys.length > 0) this.#takenOut(session, x.request, keptOf({ cookies, passkeys }), x.workspace);
+    const all = this.#signedIn.get(session) ?? [];
+    const dirty = all.filter((x) => this.#isDirty(x, now) && (opts?.engine === undefined || this.#engineOf(session, x) === opts.engine));
+    if (dirty.length === 0) {
+      if (!this.#hasDirty(session)) {
+        this.#clearRetry(session);
+        this.#isolated.delete(session);
       }
       return;
     }
-    // Its context is not there (the browser is closed, or not taken up yet): taken out when it next is. One gone with
-    // its Chrome took its cookies with it: nothing to take out, nothing new to give back.
-    const ctx = this.#contexts.get(session);
-    if (!this.station.status().running) return;
-    this.#signedIn.set(session, (this.#signedIn.get(session) ?? []).filter((x) => x.until > now));
-    this.#write();
-    if (ctx === undefined) return;
-    const { cookies: read } = await this.station.send("Storage.getCookies", { browserContextId: ctx });
-    const keys = await this.station.passkeys();
-    for (const x of ended) {
-      const cookies = siteCookies(read, x.sites);
-      if (cookies.length > 0) await this.station.send("Storage.setCookies", { browserContextId: ctx, cookies: expired(cookies) });
-      const passkeys = await keys.takeOut(ctx, x.sites);
-      log.info("browser", "a sign-in taken out of a chat's context as its grant ended", { session, request: x.request, sites: x.sites });
-      if (cookies.length > 0 || passkeys.length > 0) this.#takenOut(session, x.request, keptOf({ cookies, passkeys }), x.workspace);
+    const chromeDirty = dirty.filter((x) => this.#engineOf(session, x) === "chrome");
+    const farviewDirty = dirty.filter((x) => this.#engineOf(session, x) === "farview");
+    let failed: unknown = null;
+
+    if (chromeDirty.length > 0) {
+      if (opts?.chrome !== undefined || this.station.status().running) {
+        const ctx = this.#contexts.get(session);
+        if (ctx === undefined) {
+          for (const x of chromeDirty) this.#removeSignedIn(session, x.request);
+          this.#write();
+        } else {
+          const send = opts?.chrome
+            ? (method: string, params: object) => opts.chrome!.cdp.send(method, params)
+            : (method: string, params: object) => this.station.send(method, params);
+          try {
+            const keys = opts?.chrome ? opts.chrome.keys : await this.station.passkeys();
+            const { cookies: read } = await send("Storage.getCookies", { browserContextId: ctx });
+            for (const x of chromeDirty) {
+              const cookies = siteCookies(read, x.sites);
+              if (cookies.length > 0) await send("Storage.setCookies", { browserContextId: ctx, cookies: expired(cookies) });
+              const passkeys = await keys.takeOut(ctx, x.sites);
+              this.#removeSignedIn(session, x.request);
+              this.#write();
+              log.info(
+                "browser",
+                x.revoked ? "a revoked sign-in taken out of a chat's context" : "a sign-in taken out of a chat's context as its grant ended",
+                { session, request: x.request, sites: x.sites },
+              );
+              if (!x.revoked && (cookies.length > 0 || passkeys.length > 0)) {
+                this.#takenOut(session, x.request, keptOf({ cookies, passkeys }), x.workspace);
+              }
+            }
+          } catch (err) {
+            this.#isolate(session);
+            const attempts = escalate ? (this.#retryAttempts.get(session) ?? 0) + 1 : Math.max(1, this.#retryAttempts.get(session) ?? 1);
+            this.#retryAttempts.set(session, attempts);
+            let disposed = false;
+            if (opts?.disposeOnFail || (escalate && attempts >= CHROME_DISPOSE_AFTER)) {
+              try {
+                const keys = opts?.chrome ? opts.chrome.keys : await this.station.passkeys();
+                await send("Target.disposeBrowserContext", { browserContextId: ctx });
+                keys.forget(ctx);
+                this.#contexts.delete(session);
+                for (const x of [...(this.#signedIn.get(session) ?? [])]) {
+                  if (this.#engineOf(session, x) === "chrome") this.#removeSignedIn(session, x.request);
+                }
+                this.#write();
+                disposed = true;
+                log.warn("browser", "disposed chat Chrome context after sign-in cleanup failure", { session, error: (err as Error).message });
+              } catch {}
+            }
+            if (!disposed) {
+              this.#scheduleRetry(session);
+              failed = err;
+            }
+          }
+        }
+      }
     }
+
+    if (farviewDirty.length > 0 && this.#farview !== null) {
+      const fv = this.#farview;
+      for (const x of farviewDirty) {
+        try {
+          const res = await fv.takeOut(session, x.sites, {
+            ...(opts?.farviewAgent === undefined ? { ephemeral: true } : { agent: opts.farviewAgent }),
+          });
+          if (!res.cleaned) continue;
+          this.#removeSignedIn(session, x.request);
+          this.#write();
+          log.info(
+            "browser",
+            x.revoked ? "a revoked sign-in taken out of a chat's Farview" : "a sign-in taken out of a chat's Farview as its grant ended",
+            { session, request: x.request, sites: x.sites },
+          );
+          if (!x.revoked && (res.cookies.length > 0 || res.passkeys.length > 0)) {
+            this.#takenOut(session, x.request, keptOf({ cookies: res.cookies, passkeys: res.passkeys }), x.workspace);
+          }
+        } catch (err) {
+          this.#isolate(session);
+          if (opts?.farviewAgent === undefined) await fv.isolate(session).catch(() => {});
+          const attempts = escalate ? (this.#retryAttempts.get(session) ?? 0) + 1 : Math.max(1, this.#retryAttempts.get(session) ?? 1);
+          this.#retryAttempts.set(session, attempts);
+          this.#scheduleRetry(session);
+          failed ??= err;
+          break;
+        }
+      }
+    }
+
+    if (!this.#hasDirty(session)) {
+      this.#clearRetry(session);
+      this.#isolated.delete(session);
+    }
+    if (failed !== null) throw failed;
   }
 
   /// This station process ends: lets go of the browser, which goes on running with the chats' contexts for the next
   /// one to take up.
   async close(): Promise<void> {
+    this.#closed = true;
+    this.#resolveReconcile();
     for (const stop of this.#timers.values()) stop();
     this.#timers.clear();
+    for (const stop of this.#retryTimers.values()) stop();
+    this.#retryTimers.clear();
+    this.#retryAttempts.clear();
+    this.#farview?.setBeforePublish(null);
     await this.station.close();
     await this.#fibers.close();
     // What the next station process takes up: written down before this one lets go.
@@ -388,5 +787,11 @@ export class Browsers {
     this.#file ??= new PrivateFile(join(this.#dir, "contexts.json"));
     void this.#file.write(JSON.stringify({ ws: this.#ws ?? "", contexts: Object.fromEntries(this.#contexts), signedIn: Object.fromEntries(this.#signedIn) } satisfies Kept, null, 2) + "\n")
       .catch((e) => log.warn("browser", "the chats' contexts could not be written down", { error: (e as Error).message }));
+  }
+
+  /// Writes `contexts.json` and waits for the atomic rename to finish (used on revocation/reconciliation boundaries).
+  async #writeDurable(): Promise<void> {
+    this.#write();
+    await this.#file?.written();
   }
 }

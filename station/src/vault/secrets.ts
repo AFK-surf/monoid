@@ -192,6 +192,10 @@ export type SignIns = {
   /// set now, taken out again then.
   signIn(session: string, d: { request: string; workspace?: string; sites: string[]; cookies: string; until: number }): Promise<void>;
   extendSignIn?(session: string, request: string, until: number): void;
+  /// Immediately revokes an active sign-in (strips its cookies and passkeys without returning renewals).
+  revokeSignIn?(session: string, request: string): Promise<void>;
+  /// Reconciles persisted browser sign-ins against live grants after startup or handover.
+  reconcileSignIns?(isActive: (session: string, request: string) => boolean): Promise<void>;
 };
 
 /// What goes over to the next station process at a handover, from memory to memory (never written down): the keeper's
@@ -293,6 +297,7 @@ export class Secrets {
   readonly #away = new Map<string, Away>();
   /// The commands other stations send to run here (vault/incoming.ts).
   readonly #runs: Incoming;
+  readonly #unsubStores: (() => void)[] = [];
 
   constructor(d: SecretsDeps) {
     this.#d = d;
@@ -325,6 +330,12 @@ export class Secrets {
     };
     this.keeper = new Keeper(() => Math.floor(d.now() / 1000), {
       ended,
+      revoked: (h) => {
+        if (h.grant.mode === "browser") {
+          void d.browsers?.revokeSignIn?.(h.request.session, h.request.id).catch((e) =>
+            log.warn("vault", "a revoked sign-in could not be taken out of its chat's browser", { request: h.request.id, error: (e as Error).message }));
+        }
+      },
       kept: {
         // The plain library's only: a vault's secret is never written down, and its grant is gone with the process.
         save: (h) => {
@@ -343,6 +354,15 @@ export class Secrets {
             if (h.request.cross === undefined) {
               const v = d.vaults.vault(h.request.ws, h.request.vault);
               if (v === null || v.deleted || !v.members.includes(h.signer!.sub)) return false;
+              const item = d.vaults.item(h.request.ws, h.request.vault, h.request.item);
+              const l = item?.listing;
+              if (item === null || item.deleted || l === undefined
+                || !l.modes.includes(h.grant.mode)
+                || !allows(l.lasts ?? v.lasts, h.grant.scope)
+                || !h.grant.hosts.every((host) => l.hosts.includes(host) || (!host.startsWith("*.") && hostAllowed(host, l.hosts)))) return false;
+            } else {
+              const owner = typeof h.request.owner === "string" ? h.request.owner.toLowerCase() : "";
+              if (owner !== "" && lock.members.get(h.signer!.sub)?.email?.toLowerCase() !== owner) return false;
             }
             return null;
           }
@@ -353,6 +373,20 @@ export class Secrets {
           if (!Number.isSafeInteger(stored.uses) || stored.uses < 0
             || (stored.until !== undefined && !Number.isSafeInteger(stored.until))
             || JSON.stringify(stored.request) !== JSON.stringify(h.request) || JSON.stringify(stored.grant) !== JSON.stringify(grant)) return false;
+          if (!this.#plainHeld(h.request.ws)) {
+            d.db.prepare("DELETE FROM vault_grants WHERE ws = ? AND id = ? AND body = ?").run(h.request.ws, h.request.id, row.body);
+            return false;
+          }
+          const item = d.plain.item(h.request.ws, h.request.item);
+          const l = item?.listing;
+          const limit = item && l?.lasts === undefined ? d.plain.lasts(h.request.ws, item.owner) : undefined;
+          if (item === null || item.deleted || l === undefined
+            || !l.modes.includes(h.grant.mode)
+            || !allows(l.lasts ?? limit?.lasts, h.grant.scope)
+            || !h.grant.hosts.every((host) => l.hosts.includes(host) || (!host.startsWith("*.") && hostAllowed(host, l.hosts)))) {
+            d.db.prepare("DELETE FROM vault_grants WHERE ws = ? AND id = ? AND body = ?").run(h.request.ws, h.request.id, row.body);
+            return false;
+          }
           return { uses: stored.uses, ...(stored.until === undefined ? {} : { until: stored.until }) };
         },
         // Claim a persisted one-use grant with one conditional write: the previous station may still be running.
@@ -401,6 +435,8 @@ export class Secrets {
     this.plain = d.plain;
     this.proxy = d.proxy ?? new Proxy(`${d.data}/vault`, d.now);
     this.#runs = new Incoming({ proxy: this.proxy, now: d.now, ...(d.workOf ? { workOf: d.workOf } : {}), ...(d.ask ? { ask: d.ask } : {}) });
+    if (typeof d.vaults.onChange === "function") this.#unsubStores.push(d.vaults.onChange((ws) => this.recheck(ws)));
+    if (typeof d.plain.onChange === "function") this.#unsubStores.push(d.plain.onChange((ws) => this.recheck(ws)));
     this.#restore(ended);
     d.hub.store.subscribe((c) => {
       if ((c.type === "sessionRemoved" || c.type === "session") && ended(c.key)) {
@@ -571,10 +607,24 @@ export class Secrets {
   /// The use index's reader let go if nothing is asked of it (read/pool.ts `trimIdle`): how many went.
   trimIdle(): number { return this.#uses.trimIdle(); }
 
+  /// Proactively re-checks held grants against live lock/vault/item state (in `ws`, or across all workspaces),
+  /// immediately revoking any invalidated grant and stripping its active browser sign-ins.
+  recheck(ws?: string): void {
+    this.keeper.recheck(ws);
+  }
+
+  /// Reconciles persisted browser sign-ins against the live keeper after startup/handover, stripping any sign-in
+  /// whose grant was lost in a crash or revoked before/during handover.
+  async reconcileBrowsers(): Promise<void> {
+    this.recheck();
+    await this.#d.browsers?.reconcileSignIns?.((session, request) => this.keeper.active(session, request));
+  }
+
   async close(): Promise<void> {
     this.#restoreClosed = true;
     this.#restorePending.clear();
     this.#reboxPending.clear();
+    for (const off of this.#unsubStores.splice(0)) off();
     await Promise.all([this.#uses.close(), this.#restoreFibers?.close(), this.#reboxFibers?.close()]);
   }
 
@@ -691,6 +741,7 @@ export class Secrets {
       }
     }
     this.keeper.carry({ boxes: c.keeper?.boxes ?? [], held });
+    this.recheck();
     for (const [id, fields, scopes] of c.unsaved ?? []) {
       if (this.#unsaved.has(id)) continue;
       this.#unsaved.set(id, fields);

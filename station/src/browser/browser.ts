@@ -60,6 +60,8 @@ export type BrowserOptions = {
   usedTab?: (session: string, targetId: string) => void;
   /// A tab of `session`'s crashed (tabs.ts `crashed`): where it was, and Chrome's word for how it ended.
   crashedTab?: (session: string, tab: { url: string; status: string }) => void;
+  /// Runs after connecting CDP and attaching authenticators, BEFORE publishing tabs to screens or exposing `#up`.
+  beforePublish?: (up: { ws: string; cdp: Cdp; keys: Authenticators }) => Promise<void>;
   /// macOS still.fail Helper for hardware H.264 browser encoding (`frames.encode`).
   helper?: HelperApp | null;
 };
@@ -500,6 +502,7 @@ export class StationBrowser implements ScreenBrowser {
     const unlisten = cdp.on((e) => this.#heardLogin(current, e));
     try {
       await keys.start();
+      await this.#o.beforePublish?.({ ws: running.ws, cdp, keys });
       await tabs.start();
       this.#userTabs.attached(tabs);
     } catch (e) {

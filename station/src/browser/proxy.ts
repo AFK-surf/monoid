@@ -37,11 +37,17 @@ export function sessionOfPath(url: string): string | null {
 /// not running) and its chat's context there.
 export type DoorBrowsers = {
   open(session: string): Promise<{ ws: string; gate: GateParts }>;
+  /// Called when `session`'s browser context must be isolated fail-closed (e.g., revoked sign-in cleanup failed).
+  onIsolate?(f: (session: string) => void): () => void;
 };
 
 /// The browser's route on the agents' door.
 export function browserDoor(browser: DoorBrowsers, opts?: { hasSession?: (session: string) => boolean }): DoorRoute {
   const server = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: MAX });
+  const active = new Map<string, Set<() => void>>();
+  browser.onIsolate?.((session) => {
+    for (const end of [...(active.get(session) ?? [])]) end();
+  });
   return {
     prefix: PREFIX,
     async request(_req: IncomingMessage, res: ServerResponse) {
@@ -67,13 +73,27 @@ export function browserDoor(browser: DoorBrowsers, opts?: { hasSession?: (sessio
         upstream.terminate();
         return refuseUpgrade(socket, 502, (e as Error).message);
       }
-      server.handleUpgrade(req, socket, head, (client) => pass(client, upstream, new Gate(opened.gate)));
+      server.handleUpgrade(req, socket, head, (client) => {
+        const end = pass(client, upstream, new Gate(opened.gate));
+        let set = active.get(session);
+        if (set === undefined) {
+          set = new Set();
+          active.set(session, set);
+        }
+        set.add(end);
+        const drop = () => {
+          set?.delete(end);
+          if (set?.size === 0) active.delete(session);
+        };
+        client.once("close", drop);
+        upstream.once("close", drop);
+      });
     },
   };
 }
 
-/// Both ways through `gate`, until either side ends.
-export function pass(client: WebSocket, upstream: WebSocket, gate: Gate) {
+/// Both ways through `gate`, until either side ends. Returns a function to immediately sever the proxy connection.
+export function pass(client: WebSocket, upstream: WebSocket, gate: Gate): () => void {
   const up = (texts: string[]) => {
     if (upstream.readyState === WebSocket.OPEN) for (const t of texts) upstream.send(t);
   };
@@ -109,4 +129,5 @@ export function pass(client: WebSocket, upstream: WebSocket, gate: Gate) {
     ws.on("close", end);
     ws.on("error", end);
   }
+  return end;
 }
