@@ -39,13 +39,38 @@ pub fn DeviceEventsQueue::push(self : DeviceEventsQueue, ev : DeviceEvent) -> Un
     self.items.unlock()
     return
   }
-  if arr.length() >= 256 {
-    let kept : Array[DeviceEvent] = []
-    for i in 1..<arr.length() { kept.push(arr[i]) }
-    arr.clear()
-    for x in kept { arr.push(x) }
+  // P2-3: coalesce by key first so repeated updates for the same grant/revoke never overflow.
+  let mut replaced = false
+  for i in 0..<arr.length() {
+    if arr[i].key == ev.key {
+      arr[i] = ev
+      replaced = true
+      break
+    }
   }
-  arr.push(ev)
+  if !replaced {
+    if arr.length() >= 256 {
+      let resync_key = "adb-resync\u{0}" + ev.workspace + "\u{0}" + ev.email
+      let kept : Array[DeviceEvent] = []
+      let mut has_resync = false
+      for i in 1..<arr.length() {
+        if arr[i].key == resync_key { has_resync = true }
+        kept.push(arr[i])
+      }
+      arr.clear()
+      for x in kept { arr.push(x) }
+      if !has_resync {
+        arr.push(DeviceEvent::{
+          name: "adb-resync",
+          data_json: "{\"resync\":true}",
+          workspace: ev.workspace,
+          email: ev.email,
+          key: resync_key,
+        })
+      }
+    }
+    arr.push(ev)
+  }
   let need_wake = self.wake_pending.load() == 0
   if need_wake { self.wake_pending.store(1) }
   self.items.unlock()
@@ -261,6 +286,7 @@ pub fn DevicesStore::sign_phone_request(
   id : String,
   workspace : String,
   signed : base_codec::Json,
+  now_ms : Int64 = 0L,
 ) -> Result[grant_proto::PhoneRequestRecord, String] {
   let existing = match self.get_phone_request(id)? {
     Some(r) => r
@@ -299,14 +325,13 @@ pub fn DevicesStore::sign_phone_request(
     link: existing.link,
     told_link: existing.told_link,
   }
-  self.with_immediate_tx(fn() -> Result[Unit, String] {
-    save_phone_request_in_tx(self.db, updated)
-  })?
+  self.settle_phone_request_atomic(updated, false, true, ascii_lower(email), now_ms, None)?
   Ok(updated)
 }
 
 // Lists pending + live granted requests for `owner` in `workspace` plus persisted `adb_revokes`,
 // matching Node `station/src/adb/module.ts:150` (`{grants, revokes, lasts: "chat", signs: true}`).
+// Uses normalized `owner = ?1` so SQLite hits `adb_requests_by_owner(owner, status)` without full-table scan.
 pub fn DevicesStore::list_owner_grants_and_revokes_json(
   self : DevicesStore,
   owner : String,
@@ -316,7 +341,7 @@ pub fn DevicesStore::list_owner_grants_and_revokes_json(
   let owner_lc = ascii_lower(owner)
   let now_secs = now_ms / 1000L
   let stmt = match self.db.prepare(
-    "SELECT id, body FROM adb_requests WHERE LOWER(owner) = ?1 AND status IN ('pending', 'granted')",
+    "SELECT id, body FROM adb_requests WHERE owner = ?1 AND status IN ('pending', 'granted')",
   ) {
     Ok(s) => s
     Err(e) => return Err(sql_err(e))
@@ -353,7 +378,7 @@ pub fn DevicesStore::list_owner_grants_and_revokes_json(
       _ => false
     }
     if keep {
-      grants_out.push(rec.to_json())
+      grants_out.push(phone_request_shown_json(self, rec))
     }
   }
   let _ = stmt.finalize()
@@ -371,6 +396,28 @@ pub fn DevicesStore::list_owner_grants_and_revokes_json(
   }
   sb.write_string("],\"lasts\":\"chat\",\"signs\":true}")
   Ok(sb.to_string())
+}
+
+fn prune_cancelled_tunnel_tokens(tlist_mu : Mutex[Array[(String, String, host_runtime::CancelToken)]]) -> Unit {
+  let tlist = tlist_mu.lock()
+  let mut has_dead = false
+  for item in tlist {
+    if host_runtime::cancelled(item.2) {
+      has_dead = true
+      break
+    }
+  }
+  if has_dead {
+    let kept : Array[(String, String, host_runtime::CancelToken)] = []
+    for item in tlist {
+      if !host_runtime::cancelled(item.2) {
+        kept.push(item)
+      }
+    }
+    tlist.clear()
+    for item in kept { tlist.push(item) }
+  }
+  tlist_mu.unlock()
 }
 
 fn cut_phone_grant_tunnels(
@@ -392,14 +439,171 @@ fn cut_phone_grant_tunnels(
       Some(ph) => {
         if ascii_lower(ph.owner_email) == email_lc {
           let tlist = ph.tunnel_tokens.lock()
-          for pair in tlist {
-            let (gid, tok) = pair
-            if gid == id { host_runtime::cancel(tok) }
+          let kept : Array[(String, String, host_runtime::CancelToken)] = []
+          for item in tlist {
+            let (gid, _sess, tok) = item
+            if gid == id {
+              host_runtime::cancel(tok)
+            } else if !host_runtime::cancelled(tok) {
+              kept.push(item)
+            }
           }
+          tlist.clear()
+          for item in kept { tlist.push(item) }
           ph.tunnel_tokens.unlock()
         }
       }
       None => ()
     }
   }
+}
+
+fn grant_invalidation_reason(
+  store : DevicesStore,
+  gid : String,
+  session_key : String,
+  owner_email : String,
+  now_ms : Int64,
+  now_secs : Int64,
+) -> Option[(String, Option[grant_proto::PhoneRequestRecord])] {
+  match store.is_phone_grant_revoked(owner_email, gid, now_secs) {
+    Ok(true) => return Some(("revoked", None))
+    _ => ()
+  }
+  let rec = match store.get_phone_request(gid) {
+    Ok(Some(r)) => r
+    _ => return Some(("ended", None))
+  }
+  match rec.status {
+    grant_proto::GrantStatus::Granted => ()
+    _ => return Some(("ended", None))
+  }
+  let target_sess = if session_key != "" { session_key } else { rec.session }
+  match store.get_session_info(target_sess) {
+    Ok(Some(si)) if si.archived_at == None => ()
+    _ => return Some(("archived", Some(rec)))
+  }
+  if !is_phone_grant_live(rec, now_ms) {
+    let why = if rec.exp.unwrap_or(0L) <= now_secs { "expired" } else { "idle" }
+    return Some((why, Some(rec)))
+  }
+  None
+}
+
+// Sweeps active grant-bound reverse tunnels & doors: immediately cuts any stream whose
+// grant expired, idle-expired, was revoked, or whose session was archived, and prunes ended tokens.
+fn sweep_expired_phone_tunnels(
+  store : DevicesStore,
+  doors : Map[String, ActiveDoor],
+  phones : Map[String, ActivePhone],
+  event_subs : Array[DeviceEventsQueue],
+  now_ms : Int64,
+  now_secs : Int64,
+) -> Bool {
+  let mut has_active = false
+  let dead_doors : Array[(String, String, Option[grant_proto::PhoneRequestRecord])] = []
+  for gid in doors.keys() {
+    match doors.get(gid) {
+      Some(d) => {
+        if host_runtime::cancelled(d.token) {
+          dead_doors.push((gid, "", None))
+        } else {
+          has_active = true
+          match store.get_phone_request(gid) {
+            Ok(Some(r)) => {
+              match grant_invalidation_reason(store, gid, r.session, r.owner, now_ms, now_secs) {
+                Some((why, opt_rec)) => dead_doors.push((gid, why, opt_rec))
+                None => ()
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  for item in dead_doors {
+    let (gid, why, opt_rec) = item
+    match opt_rec {
+      Some(rec) if why != "" => {
+        let ended = grant_proto::PhoneRequestRecord::{
+          ..rec,
+          status: grant_proto::GrantStatus::Ended,
+          why: Some(why),
+          last_used_at: None,
+        }
+        let owner_lc = ascii_lower(rec.owner)
+        let _ = store.settle_phone_request_atomic(ended, false, true, owner_lc, now_ms, None)
+        let ws = store.session_workspace(rec.session).unwrap_or(None).unwrap_or(store.home_workspace)
+        emit_device_event(event_subs, DeviceEvent::{
+          name: "adb-grant",
+          data_json: phone_request_shown_json(store, ended),
+          workspace: ws,
+          email: owner_lc,
+          key: "adb-grant\u{0}" + ended.id,
+        })
+      }
+      _ => ()
+    }
+    match doors.get(gid) {
+      Some(door) => {
+        host_runtime::cancel(door.token)
+        for ct in door.tunnel_tokens { host_runtime::cancel(ct) }
+        let _ = doors.remove(gid)
+      }
+      None => ()
+    }
+  }
+  for pk in phones.keys() {
+    match phones.get(pk) {
+      Some(ph) => {
+        let tlist = ph.tunnel_tokens.lock()
+        let kept : Array[(String, String, host_runtime::CancelToken)] = []
+        let to_end : Array[(String, grant_proto::PhoneRequestRecord)] = []
+        for item in tlist {
+          let (gid, sess, tok) = item
+          if host_runtime::cancelled(tok) { continue }
+          if gid != "" {
+            match grant_invalidation_reason(store, gid, sess, ph.owner_email, now_ms, now_secs) {
+              Some((why, opt_rec)) => {
+                host_runtime::cancel(tok)
+                match opt_rec {
+                  Some(r) => to_end.push((why, r))
+                  None => ()
+                }
+                continue
+              }
+              None => ()
+            }
+          }
+          has_active = true
+          kept.push(item)
+        }
+        tlist.clear()
+        for item in kept { tlist.push(item) }
+        ph.tunnel_tokens.unlock()
+        for pair in to_end {
+          let (why, rec) = pair
+          let ended = grant_proto::PhoneRequestRecord::{
+            ..rec,
+            status: grant_proto::GrantStatus::Ended,
+            why: Some(why),
+            last_used_at: None,
+          }
+          let owner_lc = ascii_lower(rec.owner)
+          let _ = store.settle_phone_request_atomic(ended, false, true, owner_lc, now_ms, None)
+          emit_device_event(event_subs, DeviceEvent::{
+            name: "adb-grant",
+            data_json: phone_request_shown_json(store, ended),
+            workspace: ph.workspace,
+            email: owner_lc,
+            key: "adb-grant\u{0}" + ended.id,
+          })
+        }
+      }
+      None => ()
+    }
+  }
+  has_active
 }

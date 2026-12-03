@@ -1,5 +1,7 @@
 import "base_codec"
 import "grant_proto"
+import "host_runtime"
+import "net"
 import "rig_use_proto"
 
 fn ascii_lower(s : String) -> String {
@@ -52,8 +54,142 @@ fn parse_mcp_use_timeout(args : base_codec::Json) -> Result[(String, Int64), Str
   }
 }
 
-fn handle_ask_phone_grant_for_mcp(
+fn run_reverse_grant_door_loop(
+  w : World,
+  listen_fd : Int,
+  phone_key : String,
+  workspace : String,
+  session_key : String,
+  grant_id : String,
+  actor_mailbox : host_runtime::Mailbox[DeviceCommand],
+  door_token : host_runtime::CancelToken,
+) -> Unit {
+  let _ = tcp_set_nonblock(w, listen_fd, true)
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, door_token)
+  let reactor = match opened {
+    Ok(r) => r
+    Err(_) => { tcp_close(w, listen_fd); return }
+  }
+  if !reactor.add(w, listen_fd, 1, net::EV_READ) {
+    reactor.close(w)
+    tcp_close(w, listen_fd)
+    return
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    while !host_runtime::cancelled(door_token) {
+      let batch = match reactor.wait(w, 250) {
+        Ok(b) => b
+        Err(_) => break
+      }
+      let mut stop = false
+      for ev in batch {
+        match ev {
+          host_runtime::Ready::Cancelled => stop = true
+          host_runtime::Ready::Timeout => ()
+          host_runtime::Ready::Source(_, _) => {
+            while !host_runtime::cancelled(door_token) {
+              let client_fd = tcp_accept(w, listen_fd)
+              if client_fd < 0 { break }
+              let pk = own_str(phone_key)
+              let ws = own_str(workspace)
+              let sk = own_str(session_key)
+              let gid = own_str(grant_id)
+              spawn(s, fn() -> Unit {
+                let rep : Channel[Result[(Int, host_runtime::CancelToken, Channel[Result[Unit, String]]), String]] = Channel::new(1)
+                let cmd = DeviceCommand::OpenPhoneReverseTunnel(pk, ws, sk, gid, "connect", false, Some(door_token), 10000L, rep)
+                if !actor_mailbox.send(cmd) {
+                  tcp_close(w, client_fd)
+                  return
+                }
+                let (local_fd, child_tok, ready) = match rep.recv().unwrap_or(Err("devices actor stopped")) {
+                  Ok(v) => v
+                  Err(_) => { tcp_close(w, client_fd); return }
+                }
+                match await_reverse_tunnel_ready(w, local_fd, child_tok, ready, 10000L) {
+                  Ok((rfd, rtok)) => {
+                    let _ = tcp_set_nonblock(w, client_fd, true)
+                    let _ = tcp_set_nonblock(w, rfd, true)
+                    let _ = host_runtime::io_copy_duplex(w, rtok, host_runtime::Stream::new(client_fd), host_runtime::Stream::new(rfd), 300000)
+                    host_runtime::cancel(rtok)
+                    tcp_close(w, rfd)
+                    tcp_close(w, client_fd)
+                  }
+                  Err(_) => tcp_close(w, client_fd)
+                }
+              })
+            }
+          }
+        }
+        if stop { break }
+      }
+      if stop { break }
+    }
+  })
+  reactor.close(w)
+  tcp_close(w, listen_fd)
+}
+
+fn enrich_granted_phone_json(store : DevicesStore, rec : grant_proto::PhoneRequestRecord, serial : String, adb_state : String) -> String {
+  let shown = phone_request_shown_json(store, rec)
+  match base_codec::json_parse(shown) {
+    Ok(Obj(fs)) => {
+      let next : Array[(String, base_codec::Json)] = []
+      for p in fs {
+        if p.0 != "serial" && p.0 != "adb" { next.push(p) }
+      }
+      next.push(("serial", base_codec::json_str(serial)))
+      next.push(("adb", base_codec::json_str(adb_state)))
+      base_codec::json_stringify(base_codec::json_obj(next))
+    }
+    _ => shown
+  }
+}
+
+fn handle_resolve_authorized_phone(
   store : DevicesStore,
+  phones : Map[String, ActivePhone],
+  now_ms : Int64,
+  now_secs : Int64,
+  session : String,
+  workspace : String,
+  device : String,
+  reply : Channel[Result[(String, String), String]],
+) -> Unit {
+  let live = match store.load_live_phone_grants_for_session(session, now_ms) {
+    Ok(gs) => gs
+    Err(e) => { let _ = reply.send(Err("grant check failed: " + e)); return }
+  }
+  let target = device.trim()
+  let target_lc = ascii_lower(target)
+  for g in live {
+    if store.session_workspace(g.session) != Ok(Some(workspace)) { continue }
+    match store.is_phone_grant_revoked(g.owner, g.id, now_secs) {
+      Ok(true) => continue
+      _ => ()
+    }
+    let owner_lc = ascii_lower(g.owner)
+    for k in phones.keys() {
+      match phones.get(k) {
+        Some(ph) if ph.alive.load() != 0 && ph.workspace == workspace && ascii_lower(ph.owner_email) == owner_lc => {
+          let matched = target == "" || owner_lc == target_lc || ph.serial == target || ph.device_name == target || ph.key == target
+          if matched {
+            let _ = reply.send(Ok((own_str(ph.key), own_str(g.id))))
+            return
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  let _ = reply.send(Err("this chat holds no live grant for an online phone in workspace"))
+}
+
+fn handle_ask_phone_grant_for_mcp(
+  w : World,
+  s : Scope,
+  actor_mailbox : host_runtime::Mailbox[DeviceCommand],
+  store : DevicesStore,
+  doors : Map[String, ActiveDoor],
   phones : Map[String, ActivePhone],
   seq : Int64,
   session : String,
@@ -64,8 +200,8 @@ fn handle_ask_phone_grant_for_mcp(
   at_ms : Int64,
   reply : Channel[Result[String, String]],
 ) -> Unit {
-  if workspace == "" || reason.trim() == "" {
-    let _ = reply.send(Err("workspace and reason are required"))
+  if workspace == "" {
+    let _ = reply.send(Err("workspace is required"))
     return
   }
   let target = device.trim()
@@ -75,7 +211,7 @@ fn handle_ask_phone_grant_for_mcp(
     let _ = reply.send(Err("device or session requester email is required"))
     return
   }
-  let mut resolved_owner = ""
+  let mut matched_phone : Option[ActivePhone] = None
   for k in phones.keys() {
     match phones.get(k) {
       Some(ph) if ph.alive.load() != 0 && ph.workspace == workspace => {
@@ -86,15 +222,68 @@ fn handle_ask_phone_grant_for_mcp(
           owner_lc == target_lc || ph.serial == target || ph.device_name == target || ph.key == target
         }
         if matched {
-          resolved_owner = ph.owner_email
+          matched_phone = Some(ph)
           break
         }
       }
       _ => ()
     }
   }
-  if resolved_owner == "" {
-    let _ = reply.send(Err("no matching online phone in workspace"))
+  let ph = match matched_phone {
+    Some(p) => p
+    None => {
+      let _ = reply.send(Err("no matching online phone in workspace"))
+      return
+    }
+  }
+  let resolved_owner = ascii_lower(ph.owner_email)
+  let now_secs = at_ms / 1000L
+  // P0: If this session ALREADY holds a live, non-revoked grant for this phone,
+  // expose a real authorized ADB transport endpoint backed by `open_phone_reverse_tunnel(..., "connect")`!
+  match store.load_live_phone_grants_for_session(session, at_ms) {
+    Ok(gs) => {
+      for g in gs {
+        if ascii_lower(g.owner) == resolved_owner {
+          match store.is_phone_grant_revoked(resolved_owner, g.id, now_secs) {
+            Ok(true) => continue
+            _ => ()
+          }
+          if ph.reverse_handoff.is_some() {
+            let port = match doors.get(g.id) {
+              Some(existing) if !host_runtime::cancelled(existing.token) => existing.port
+              _ => {
+                let lfd = tcp_listen(w, "127.0.0.1", 0)
+                if lfd < 0 {
+                  let _ = reply.send(Err("cannot bind authorized phone adb proxy"))
+                  return
+                }
+                let p = tcp_local_port(w, lfd)
+                let dtok = host_runtime::CancelToken::new()
+                doors.set(g.id, ActiveDoor::{ grant_id: own_str(g.id), port: p, token: dtok, tunnel_tokens: [] })
+                let pk = own_str(ph.key)
+                let ws_s = own_str(workspace)
+                let sk = own_str(session)
+                let gid = own_str(g.id)
+                spawn(s, fn() -> Unit {
+                  run_reverse_grant_door_loop(w, lfd, pk, ws_s, sk, gid, actor_mailbox, dtok)
+                })
+                p
+              }
+            }
+            let serial = "127.0.0.1:" + port.to_string()
+            let _ = reply.send(Ok(enrich_granted_phone_json(store, g, serial, ph.state.adb)))
+            return
+          } else {
+            let _ = reply.send(Ok(enrich_granted_phone_json(store, g, ph.serial, ph.state.adb)))
+            return
+          }
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  if reason.trim() == "" {
+    let _ = reply.send(Err("workspace and reason are required"))
     return
   }
   let id = random_id("adb_", seq)
@@ -117,7 +306,7 @@ fn handle_ask_phone_grant_for_mcp(
     told_link: None,
   }
   match store.create_phone_request(pending_req) {
-    Ok(_) => { let _ = reply.send(Ok(pending_req.to_json())) }
+    Ok(_) => { let _ = reply.send(Ok(phone_request_shown_json(store, pending_req))) }
     Err(e) => { let _ = reply.send(Err(e)) }
   }
 }

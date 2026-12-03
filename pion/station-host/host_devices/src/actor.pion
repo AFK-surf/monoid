@@ -38,7 +38,7 @@ struct ActivePhone {
   state_queue : Mutex[Array[String]]
   token : host_runtime::CancelToken
   alive : AtomicInt
-  tunnel_tokens : Mutex[Array[(String, host_runtime::CancelToken)]]
+  tunnel_tokens : Mutex[Array[(String, String, host_runtime::CancelToken)]]
 }
 
 struct ActiveDoor {
@@ -57,7 +57,8 @@ enum DeviceCommand {
   // ADB / Phone
   SharePhone(Int, String, String, String, String, String, Int, Channel[Result[SharePhoneResult, String]])
   SharePhoneReverse(Int, String, String, String, String, Channel[ReverseTunnelHandoff], Channel[Result[SharePhoneResult, String]])
-  OpenPhoneReverseTunnel(String, String, String, String, String, Option[host_runtime::CancelToken], Int64, Channel[Result[(Int, host_runtime::CancelToken, Channel[Result[Unit, String]]), String]])
+  OpenPhoneReverseTunnel(String, String, String, String, String, Bool, Option[host_runtime::CancelToken], Int64, Channel[Result[(Int, host_runtime::CancelToken, Channel[Result[Unit, String]]), String]])
+  ResolveAuthorizedPhone(String, String, String, Channel[Result[(String, String), String]])
   PhoneControlOp(String, String, String, String, Channel[PhoneControlReply])
   QueryPhoneControlMeta(String, String, Channel[Result[(Bool, String), String]])
   SubscribeDeviceEvents(DeviceEventsQueue)
@@ -621,7 +622,8 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
   match cmd {
     DeviceCommand::SharePhone(conn_fd, _, _, _, _, _, _, reply) => { tcp_close(w, conn_fd); let _ = reply.send(Err(reason)) }
     DeviceCommand::SharePhoneReverse(conn_fd, _, _, _, _, ch, reply) => { tcp_close(w, conn_fd); ch.close(); let _ = reply.send(Err(reason)) }
-    DeviceCommand::OpenPhoneReverseTunnel(_, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::OpenPhoneReverseTunnel(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ResolveAuthorizedPhone(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::PhoneControlOp(_, _, _, _, reply) => { let _ = reply.send(PhoneControlReply::{ status: 503, body: phone_msg_json(reason) }) }
     DeviceCommand::QueryPhoneControlMeta(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::SubscribeDeviceEvents(_) => ()
@@ -706,8 +708,9 @@ fn run_devices_actor(
   let _ = ready.send(Ok(()))
 
   scope(w, fn(s : Scope) -> Unit {
+    let mut has_active_tunnels = false
     while !host_runtime::cancelled(token) {
-      let batch = match reactor.wait(w, 1000) {
+      let batch = match reactor.wait(w, if has_active_tunnels { 250 } else { 1000 }) {
         Ok(b) => b
         Err(_) => break
       }
@@ -731,6 +734,8 @@ fn run_devices_actor(
         if stop { break }
       }
       if stop { break }
+      let t_ms = clock_now_ms(w)
+      has_active_tunnels = sweep_expired_phone_tunnels(store, doors, phones, event_subs, t_ms, t_ms / 1000L)
     }
     // Close mailbox & drain EVERY remaining command directly from the underlying channel via `try_recv()`
     // BEFORE joining workers, preventing listener/door workers from deadlocking on `reply.recv()`.

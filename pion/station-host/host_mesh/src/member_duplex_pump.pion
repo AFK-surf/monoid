@@ -209,13 +209,13 @@ pub fn MemberDuplexOpen::reverse_opener(self : MemberDuplexOpen) -> ReverseBiOpe
 }
 
 // Writes one NDJSON line on a duplex stream and reads one `\n`-terminated NDJSON answer line,
-// returning `(line_without_lf, carry_bytes)` with `CancelToken` and monotonic deadline.
+// returning `(line_without_lf, carry_bytes, peer_fin_seen)` with `CancelToken` and monotonic deadline.
 pub fn MemberDuplexOpen::exchange_ndjson_line(
   self : MemberDuplexOpen,
   w : World,
   out_line : String,
   timeout_ms : Int64,
-) -> Result[(String, String), String] {
+) -> Result[(String, String, Bool), String] {
   if host_runtime::cancelled(self.cancel) {
     return Err("cancelled")
   }
@@ -231,6 +231,7 @@ pub fn MemberDuplexOpen::exchange_ndjson_line(
   let deadline = clock_monotonic_us() + timeout_ms * 1000L
   let mut buf = self.carry
   let mut wrote_ok = false
+  let mut saw_fin = self.client_fin
   let mut err_msg = ""
   while !host_runtime::cancelled(self.cancel) {
     let nl = buf.index_of("\n")
@@ -238,7 +239,7 @@ pub fn MemberDuplexOpen::exchange_ndjson_line(
       reactor.close(w)
       let line = buf.slice(0, nl).trim()
       let carry = buf.slice(nl + 1, buf.length())
-      return Ok((line, carry))
+      return Ok((line, carry, saw_fin))
     }
     let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
     if rem_ms <= 0L {
@@ -286,6 +287,7 @@ pub fn MemberDuplexOpen::exchange_ndjson_line(
                 }
               }
               Some(DuplexIn::Fin) => {
+                saw_fin = true
                 if buf.index_of("\n") < 0 {
                   err_msg = "the phone closed the tunnel"
                   stop = true
@@ -442,6 +444,7 @@ pub fn MemberDuplexOpen::pump_socket(
   prefix_to_app : String = "",
   prefix_to_client : String = "",
   close_on_app_eof : Bool = false,
+  initial_peer_fin : Bool = false,
 ) -> Result[Unit, String] {
   if !tcp_set_nonblock(w, mesh_fd, true) {
     tcp_close(w, mesh_fd)
@@ -469,7 +472,7 @@ pub fn MemberDuplexOpen::pump_socket(
   if prefix_to_app.length() > 0 {
     in_pending.push((prefix_to_app, 0, false))
   }
-  let mut peer_in_eof = self.client_fin
+  let mut peer_in_eof = self.client_fin || initial_peer_fin
   let mut mesh_in_finished = false
   let mut mesh_out_eof = false
   let mut out_inflight = 0

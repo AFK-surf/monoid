@@ -153,7 +153,8 @@ fn is_hex64(s : String) -> Bool {
   true
 }
 
-// Matches Node `station/src/adb/link.ts:312` (`key(viewer, conn, ask)`).
+// Offer index key includes `workspace` (`(ws, sub, phone)`) so same person + same phone
+// across different workspaces never overwrite each other.
 fn phone_key_of(viewer : host_mesh::Viewer, head_json : String) -> (String, String) {
   let mut op = ""
   let mut phone_id = viewer.device
@@ -174,7 +175,7 @@ fn phone_key_of(viewer : host_mesh::Viewer, head_json : String) -> (String, Stri
     }
     Err(_) => ()
   }
-  (viewer.sub + "/" + phone_id, op)
+  (viewer.workspace + "/" + viewer.sub + "/" + phone_id, op)
 }
 
 fn bridge_phone_reverse_tunnel(
@@ -186,16 +187,30 @@ fn bridge_phone_reverse_tunnel(
     Ok(v) => v
     Err(e) => {
       let _ = h.ready.send(Err(e))
+      host_runtime::cancel(h.cancel)
       tcp_close(w, h.bridge_fd)
       return
     }
   }
+  // `fetch` streams (`phone_send`) write `{"fetch":{"key","name","size"}}\n` directly from the worker.
+  if h.kind == "fetch" {
+    if !h.ready.send(Ok(())) {
+      rev.release_aborted(w)
+      host_runtime::cancel(h.cancel)
+      tcp_close(w, h.bridge_fd)
+      return
+    }
+    let _ = rev.pump_socket(w, h.bridge_fd, close_on_app_eof=false)
+    host_runtime::cancel(h.cancel)
+    return
+  }
   let open_line = base_codec::json_stringify(base_codec::json_obj([("tunnel", base_codec::json_str(h.kind))])) + "\n"
-  let (ans_line, carry) = match rev.exchange_ndjson_line(w, open_line, h.timeout_ms) {
-    Ok(pair) => pair
+  let (ans_line, carry, peer_fin) = match rev.exchange_ndjson_line(w, open_line, h.timeout_ms) {
+    Ok(triple) => triple
     Err(e) => {
       let _ = h.ready.send(Err(e))
       rev.release_aborted(w)
+      host_runtime::cancel(h.cancel)
       tcp_close(w, h.bridge_fd)
       return
     }
@@ -204,8 +219,11 @@ fn bridge_phone_reverse_tunnel(
     Ok(j) => {
       match base_codec::json_get(j, "error") {
         Some(Str(e)) => {
-          let _ = h.ready.send(Err(e))
+          let is_unpaired = match base_codec::json_get(j, "unpaired") { Some(Bool(true)) => true; _ => false }
+          let msg = if is_unpaired { "unpaired:" + e } else { e }
+          let _ = h.ready.send(Err(msg))
           rev.release_aborted(w)
+          host_runtime::cancel(h.cancel)
           tcp_close(w, h.bridge_fd)
           return
         }
@@ -215,16 +233,19 @@ fn bridge_phone_reverse_tunnel(
     Err(_) => {
       let _ = h.ready.send(Err("invalid tunnel answer from phone"))
       rev.release_aborted(w)
+      host_runtime::cancel(h.cancel)
       tcp_close(w, h.bridge_fd)
       return
     }
   }
   if !h.ready.send(Ok(())) {
     rev.release_aborted(w)
+    host_runtime::cancel(h.cancel)
     tcp_close(w, h.bridge_fd)
     return
   }
-  let _ = rev.pump_socket(w, h.bridge_fd, prefix_to_app=carry, close_on_app_eof=false)
+  let _ = rev.pump_socket(w, h.bridge_fd, prefix_to_app=carry, close_on_app_eof=false, initial_peer_fin=peer_fin)
+  host_runtime::cancel(h.cancel)
 }
 
 fn run_phone_reverse_handoff_worker(

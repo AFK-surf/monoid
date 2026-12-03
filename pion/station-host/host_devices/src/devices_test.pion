@@ -321,3 +321,114 @@ test "6. adb_revokes 1:1 Node format, 256-cap eviction, read-only revokes_of_own
   }
   store.close()
 }
+
+test "7. P1-2 atomic closed_cards + card_outbox rollback/replay + shown chatTitle + P2-3/P2-4" {
+  let db = test_db_path("card_outbox_r2")
+  let store = match DevicesStore::open(db, "ws-a") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  // Prepare sessions (with title) and entries table matching Node phone-outcome-outbox.test.ts
+  let _ = store.db.exec("DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS entries; DELETE FROM adb_requests; DELETE FROM closed_cards; DELETE FROM card_outbox; DELETE FROM card_outbox_head; UPDATE card_outbox_meta SET next_id=0 WHERE id=1;")
+  debug_assert(store.db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, workspace TEXT NOT NULL, ws TEXT, archived_at INTEGER, title TEXT);").is_ok(), "create sessions")
+  debug_assert(store.db.exec("INSERT INTO sessions(key, workspace, ws, archived_at, title) VALUES('sess-c1', '/tmp', 'ws-a', NULL, 'Phone Debug Chat');").is_ok(), "insert sess-c1")
+  debug_assert(store.db.exec("CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT, author TEXT, text TEXT, at INTEGER, card TEXT, PRIMARY KEY(thread, n));").is_ok(), "create entries")
+  debug_assert(store.db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(7, 201, 'message', 'card-ts-1', 'agent', 'sess-c1', 'question', 1000, '{\"type\":\"options\",\"adb\":{\"request\":\"p-outbox-1\",\"reason\":\"debug\"}}');").is_ok(), "insert card entry")
+
+  let preq = grant_proto::PhoneRequestRecord::{
+    id: "p-outbox-1",
+    session: "sess-c1",
+    chat: "CHAT/7",
+    owner: "Lin@Example.com",
+    reason: "debug",
+    at: 1800000000L,
+    status: grant_proto::GrantStatus::Pending,
+    grant_scope: None,
+    exp: None,
+    thread: Some(7L),
+    card_ts: Some("card-ts-1"),
+    why: None,
+    last_used_at: None,
+    signed: None,
+    link: None,
+    told_link: None,
+  }
+  debug_assert(store.create_phone_request(preq).is_ok(), "create pending request")
+
+  // P2-4: EXPLAIN QUERY PLAN must use adb_requests_by_owner index (no LOWER(owner) scan)
+  let plan_stmt = match store.db.prepare("EXPLAIN QUERY PLAN SELECT id, body FROM adb_requests WHERE owner = ?1 AND status IN ('pending', 'granted')") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, sql_err(e)); return }
+  }
+  let _ = plan_stmt.bind_text(1, "lin@example.com")
+  let mut used_idx = false
+  while plan_stmt.step() == sqlite_ffi::SQLITE_ROW {
+    let detail = plan_stmt.column_text(3)
+    if detail.contains("adb_requests_by_owner") { used_idx = true }
+  }
+  let _ = plan_stmt.finalize()
+  debug_assert(used_idx, "adb_requests query must use index adb_requests_by_owner")
+
+  // Verify shown() chatTitle in list_owner_grants_and_revokes_json
+  match store.list_owner_grants_and_revokes_json("LIN@example.com", "ws-a", 1800000000000L) {
+    Ok(body) => debug_assert(body.contains("\"chatTitle\":\"Phone Debug Chat\""), "grants includes chatTitle: " + body)
+    Err(e) => debug_assert(false, e)
+  }
+
+  // Trigger abort on card_outbox must roll back adb_requests + closed_cards atomically!
+  debug_assert(store.db.exec("CREATE TRIGGER fail_outbox BEFORE INSERT ON card_outbox BEGIN SELECT RAISE(ABORT, 'queue failed'); END;").is_ok(), "create fail trigger")
+  let granted = grant_proto::PhoneRequestRecord::{
+    ..preq,
+    owner: "lin@example.com",
+    status: grant_proto::GrantStatus::Granted,
+    grant_scope: Some(grant_proto::GrantScope::Hour),
+    exp: Some(1800003600L),
+    last_used_at: Some(1800000000000L),
+  }
+  debug_assert(store.settle_phone_request_atomic(granted, true, true, "lin@example.com", 1800000000000L, None).is_err(), "trigger aborts atomic tx")
+  match store.get_phone_request("p-outbox-1") {
+    Ok(Some(r)) => debug_assert(status_to_sql(r.status) == "pending", "status rolled back to pending")
+    _ => debug_assert(false, "missing request after rollback")
+  }
+  debug_assert(store.is_card_closed(7L, 201L) == Ok(false), "closed_cards rolled back")
+  debug_assert(store.card_outcome_heads_count() == Ok(0), "card_outbox_head empty after rollback")
+
+  // Drop trigger -> decide + link + revoke -> replay ordered outcomes onto entries!
+  debug_assert(store.db.exec("DROP TRIGGER fail_outbox;").is_ok(), "drop fail trigger")
+  debug_assert(store.settle_phone_request_atomic(granted, true, true, "lin@example.com", 1800000001000L, None).is_ok(), "decide atomic")
+  debug_assert(store.is_card_closed(7L, 201L) == Ok(true), "card closed immediately in same tx")
+  let linked = grant_proto::PhoneRequestRecord::{ ..granted, link: Some("connected") }
+  debug_assert(store.settle_phone_request_atomic(linked, false, false, "lin@example.com", 1800000002000L, None).is_ok(), "link atomic")
+  let revoked = grant_proto::PhoneRequestRecord::{ ..linked, status: grant_proto::GrantStatus::Ended, why: Some("revoked"), last_used_at: None }
+  debug_assert(store.settle_phone_request_atomic(revoked, false, true, "lin@example.com", 1800000003000L, None).is_ok(), "revoke atomic")
+  debug_assert(store.card_outcome_heads_count() == Ok(1), "one head per card before replay")
+  match store.replay_card_outcomes(1800000004000L) {
+    Ok(n) => debug_assert(n == 3, "replayed all 3 ordered outcomes, got " + n.to_string())
+    Err(e) => debug_assert(false, e)
+  }
+  debug_assert(store.card_outcome_heads_count() == Ok(0), "outbox drained after replay")
+  let check_stmt = match store.db.prepare("SELECT card FROM entries WHERE thread=7 AND kind='edit' ORDER BY n DESC LIMIT 1") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, sql_err(e)); return }
+  }
+  debug_assert(check_stmt.step() == sqlite_ffi::SQLITE_ROW, "edit entry written")
+  let last_card = check_stmt.column_text(0)
+  let _ = check_stmt.finalize()
+  debug_assert(last_card.contains("\"status\":\"ended\"") && last_card.contains("\"why\":\"revoked\""), "final replayed outcome: " + last_card)
+  store.close()
+
+  // P2-3: DeviceEventsQueue coalesces by key and emits adb-resync on overflow
+  let q = DeviceEventsQueue::new()
+  q.push(DeviceEvent::{ name: "adb-grant", data_json: "{\"v\":1}", workspace: "ws-a", email: "lin@example.com", key: "k1" })
+  q.push(DeviceEvent::{ name: "adb-grant", data_json: "{\"v\":2}", workspace: "ws-a", email: "lin@example.com", key: "k1" })
+  let d1 = q.drain()
+  debug_assert(d1.length() == 1 && d1[0].data_json == "{\"v\":2}", "coalesced duplicate key")
+  for i in 0..<260 {
+    q.push(DeviceEvent::{ name: "adb-grant", data_json: "{}", workspace: "ws-a", email: "lin@example.com", key: "u-" + i.to_string() })
+  }
+  let d2 = q.drain()
+  let mut saw_resync = false
+  for ev in d2 { if ev.name == "adb-resync" { saw_resync = true } }
+  debug_assert(saw_resync, "overflow emits adb-resync signal")
+  q.close()
+}
