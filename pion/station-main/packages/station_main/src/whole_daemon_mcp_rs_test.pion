@@ -220,6 +220,21 @@ test "w17e2a_r2 McpServer indirect station_tool routing, UNBOUND_REFUSAL, and un
     None => panic("expected deferred intent for remote station_task prepare")
   }
 
+  // 1c. Remote `station_task run` captures one intent carrying the run and its spec (prepare is not overwritten by start).
+  let body_run = "{\"jsonrpc\":\"2.0\",\"id\":45,\"method\":\"tools/call\",\"params\":{\"name\":\"station_task\",\"arguments\":{\"station\":\"build-ok\",\"action\":\"run\",\"key\":\"k-run\",\"command\":\"make\",\"name\":\"build\"}}}"
+  cap.reset_for_request(103, extract_mcp_rpc_id(body_run))
+  let _ = test_mcp_handle(mcp, "POST", Some("Bearer tok-1"), body_run, make_host(true))
+  match cap.take_pending() {
+    Some(intent) => {
+      r2_assert(intent.conn_id == 103 && intent.action == "run" && intent.task_key == "k-run", "remote run must defer one run intent")
+      match intent.prepared_spec {
+        Some(sp) => r2_assert(sp.command == "make" && sp.name == "build", "remote run intent must carry prepared_spec")
+        None => panic("expected prepared_spec on remote run intent")
+      }
+    }
+    None => panic("expected deferred intent for remote station_task run")
+  }
+
   // 2. When unbound (`bound = false`), `UNBOUND_REFUSAL` blocks BEFORE capturing any deferred intent!
   cap.reset_for_request(100, extract_mcp_rpc_id(body_indirect))
   let unbound_rep = test_mcp_handle(mcp, "POST", Some("Bearer tok-1"), body_indirect, make_host(false))

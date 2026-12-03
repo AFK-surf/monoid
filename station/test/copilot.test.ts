@@ -163,9 +163,6 @@ describe("the Copilot driver's rules", () => {
     assert.equal(sub("stillfail-slack_api", { method: "conversations.history" }), null);
     assert.match(sub("stillfail-slack_api", { method: " chat.postMessage" }) ?? "", /writing to Slack \(chat\.postMessage\)/);
     assert.ok(SLACK_SPOKEN.every((m) => sub("stillfail-slack_api", { method: m }) !== null));
-    // station_task is a subagent's too; only its wait, which ends the parent's turn, is refused.
-    assert.equal(sub("stillfail-station_task", { action: "run", key: "k", command: "make" }), null);
-    assert.match(sub("stillfail-station_task", { action: "run", key: "k", command: "make", wait: { for: "CI", seconds: 60 } }) ?? "", /station_task's wait ends the turn/);
   });
 
   test("a profile's own MCP servers and skills, from its Copilot directory; the station's server name stays the station's", () => {

@@ -1057,7 +1057,7 @@ test "rescue_r2b station_rescue gating and deferred intent capture" {
   }
 }
 
-test "station_task run prepares then starts, never starts after a refused prepare, and checks wait first" {
+test "station_task run prepares then starts, never starts after a refused prepare, and checks key and command first" {
   let (fs, _, _) = rs_test_fs_with_symlink(fn() -> Int64 { 30000L })
   let (st, _) = rs_test_mem_store_port()
   let dispatched : Array[String] = []
@@ -1090,19 +1090,6 @@ test "station_task run prepares then starts, never starts after a refused prepar
   rs_assert(dispatched.length() == 1 && dispatched[0] == "prepare", "no start after a refused prepare")
 
   dispatched.clear()
-  let waited = call([
-    ("action", base_codec::json_str("run")),
-    ("key", base_codec::json_str("k2")),
-    ("command", base_codec::json_str("echo hi")),
-    ("wait", base_codec::json_obj([("for", base_codec::json_str("build")), ("seconds", base_codec::json_int(600))])),
-  ])
-  rs_assert(waited.is_error && rs_reply_text(waited).contains("wait is not supported on this station yet"), "wait refused")
-  let wrong = call([
-    ("action", base_codec::json_str("get")),
-    ("key", base_codec::json_str("k2")),
-    ("wait", base_codec::json_obj([("for", base_codec::json_str("build")), ("seconds", base_codec::json_int(600))])),
-  ])
-  rs_assert(wrong.is_error && rs_reply_text(wrong) == "wait goes with action run alone: end the turn with chat_state", "wait with get refused")
   let no_key = call([("action", base_codec::json_str("run")), ("command", base_codec::json_str("echo hi"))])
   rs_assert(no_key.is_error && rs_reply_text(no_key) == "key is required for run", "run needs key")
   let no_cmd = call([("action", base_codec::json_str("run")), ("key", base_codec::json_str("k3")), ("command", base_codec::json_str("  "))])

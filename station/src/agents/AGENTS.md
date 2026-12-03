@@ -24,7 +24,7 @@
 
 ## Subagents never speak in a chat
 
-- Tools that speak (`station/src/tools/mcp.ts` `SPEAKS`, plus writing `slack_api` methods and `station_task` with `wait`) belong to the main session agent only.
+- Tools that speak (`station/src/tools/mcp.ts` `SPEAKS`, plus writing `slack_api` methods) belong to the main session agent only.
 - Because the MCP endpoint sees one bearer token per session, each runtime driver blocks subagents from speaking tools. Claude Code enforces this via `station/assets/agents/subagent-hook.mjs` (gaps documented at `SILENT_SUBAGENTS` in `station/src/agents/claude.ts`); GitHub Copilot via the SDK's pre-tool hook on the runtime's `agentId` (`station/assets/agents/copilot-bridge.mjs` `refusal`). Other runtimes do not enforce it yet.
 - Classify every new tool in `station/test/speaks.test.ts`. Tools that only show a card or report to the still.fail team remain open to subagents until the owner decides otherwise.
 

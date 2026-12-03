@@ -1145,6 +1145,24 @@ fn prepared_task_map_key(ws : String, session : String, peer_id : String, key : 
 }
 
 /// Pure DI session/policy store adapter so `handle_remote_domain_tool` and `handle_system_domain_tool`
+/// One `station_task` action dispatched; run is prepare, then start under the same key and inputs once prepare took.
+fn dispatch_station_task(
+  port : McpRemoteSystemPort,
+  caller_ws : String,
+  session : String,
+  target : String,
+  action : String,
+  args : base_codec::Json,
+) -> Result[base_codec::Json, String] {
+  if action != "run" {
+    return (port.dispatch_remote_task)(caller_ws, session, target, action, args)
+  }
+  match (port.dispatch_remote_task)(caller_ws, session, target, "prepare", station_tools::station_task_step(args, "prepare")) {
+    Err(e) => Err(e)
+    Ok(_) => (port.dispatch_remote_task)(caller_ws, session, target, "start", station_tools::station_task_step(args, "start"))
+  }
+}
+
 /// work identically against live SQLite (`McpSessionStorePort::from_sqlite`) and in-memory unit tests.
 pub struct McpSessionStorePort {
   pub session_exists : (String) -> Bool
@@ -1377,33 +1395,6 @@ pub fn handle_remote_domain_tool(
       Some(why) => return station_tools::error_reply(why)
       None => ()
     }
-    // run: prepare, then start under the same key, each through its own path below; start only once prepare took.
-    // Where the call is deferred, start's intent (carrying the spec prepare recorded) takes the place of prepare's.
-    if action == "run" {
-      let prepared = handle_remote_domain_tool(
-        port,
-        data_dir,
-        store_port,
-        caller_ws,
-        session,
-        tool,
-        station_tools::station_task_step(args, "prepare"),
-        now_ms,
-      )
-      if prepared.is_error {
-        return prepared
-      }
-      return handle_remote_domain_tool(
-        port,
-        data_dir,
-        store_port,
-        caller_ws,
-        session,
-        tool,
-        station_tools::station_task_step(args, "start"),
-        now_ms,
-      )
-    }
     let key = jstr_trim(args, "key")
     if (action == "prepare" || action == "start" || action == "get" || action == "log" ||
       action == "stop" || action == "release") && key.length() == 0 {
@@ -1421,14 +1412,14 @@ pub fn handle_remote_domain_tool(
           Some(why) => return station_tools::error_reply("cannot call " + peer.name + ": " + why)
           None => ()
         }
-        if action == "prepare" || action == "start" || action == "release" || action == "clean" {
+        if action == "run" || action == "prepare" || action == "start" || action == "release" || action == "clean" {
           match check_rig_access(port, peer, session, caller_ws) {
             Ok(()) => ()
             Err(e) => return station_tools::error_reply(e)
           }
         }
         // Validate and record `prepare` spec (including `dir` mirror source and `back` relative paths).
-        if !peer.is_self && action == "prepare" {
+        if !peer.is_self && (action == "prepare" || action == "run") {
           let cmd = jstr_trim(args, "command")
           let name = jstr_trim(args, "name")
           let screen = station_common::json_bool_field(args, "screen").unwrap_or(false)
@@ -1479,7 +1470,8 @@ pub fn handle_remote_domain_tool(
         if !peer.is_self {
           match port.defer_capture {
             Some(cap) if cap.cur_rpc_id.is_some() => {
-              let spec_opt : Option[PreparedTaskSpec] = if action == "prepare" || action == "start" {
+              // run is captured as one intent carrying its spec: its consumer prepares then starts.
+              let spec_opt : Option[PreparedTaskSpec] = if action == "run" || action == "prepare" || action == "start" {
                 match port.prepared_tasks.get(prepared_task_map_key(caller_ws, session, peer.id, key)) {
                   Some(sp) => Some(sp)
                   None => {
@@ -1513,7 +1505,7 @@ pub fn handle_remote_domain_tool(
             _ => ()
           }
         }
-        return mcp_result_reply((port.dispatch_remote_task)(caller_ws, session, peer.id, action, args))
+        return mcp_result_reply(dispatch_station_task(port, caller_ws, session, peer.id, action, args))
       }
       None => {
         let sbs = (port.list_sandboxes)()
@@ -1523,7 +1515,7 @@ pub fn handle_remote_domain_tool(
             if !sbs[i].available {
               return station_tools::error_reply("sandbox " + sbs[i].name + " is not available: " + sbs[i].detail)
             }
-            return mcp_result_reply((port.dispatch_remote_task)(caller_ws, session, "sandbox:" + sbs[i].name, action, args))
+            return mcp_result_reply(dispatch_station_task(port, caller_ws, session, "sandbox:" + sbs[i].name, action, args))
           }
         }
         return station_tools::error_reply("no station or sandbox " + target_name + " in this chat's workspace")
