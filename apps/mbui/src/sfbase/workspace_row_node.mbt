@@ -23,7 +23,9 @@ pub fn workspace_label_node(parent : @view.View, label : () -> String, loc~ : So
 /// mark: workspace_mark_node) or an icon; after its words what `after` makes (what a workspace has waiting: as tall as their first line), each on the first line of its
 /// words, never across both. `press` done as it is pressed, rippling (clip(Smooth(
 /// LIST_ROW_CORNER)).clickable); read out a button named `label`. Its mark and words on a panel's words' line, every
-/// row's on one.
+/// row's on one. Its menu, where `menu` is given, asked by a right click on it or a finger held on it (where in the
+/// window, and whether held: `menu`'s); beside the row, not in it, what `end` makes (a button of its own, pressed apart
+/// from the row).
 #callsite(autofill(loc))
 pub fn workspace_row_node(
   parent : @view.View,
@@ -35,20 +37,32 @@ pub fn workspace_row_node(
   lead? : (@view.View) -> Unit,
   icon? : String = "",
   after? : (@view.View) -> Unit,
+  menu? : (Double, Double, Bool) -> Unit,
+  end? : (@view.View) -> Unit,
   loc~ : SourceLoc,
 ) -> Unit {
   // (a row of the panel's own `panel_card_in` from its sides: its mark and words on the panel's words' line, every
   // row's on one)
   parent.box(made_for=loc, fn(o) {
     @sf.style_node(o, fn() { ws_row_in.then(@sf.panel_card_out_node(o)) })
+    if end is Some(_) {
+      o.row(Is(true)).lines_up(Is(Some(Middle))) |> ignore
+    }
     o.box(fn(r) {
       @sf.style_node(r, fn() { ws_row })
+      if end is Some(_) {
+        r.grow(Is(1.0)).shrink(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))) |> ignore
+      }
       // (what stands beside its words on their first line, under a line under it as well: from its top, each on that
       // line (first_line_node); a row of one line in its middle, its least height's)
       r.lines_up(By(fn() { Some(if sub() != "" { Start } else { Middle }) })) |> ignore
       // (its ripple a card's corner in a panel)
       let corner = r.concentric_radius(fn() { @sf.card_corner })
-      @sf.pressed_box_node(r, press, corner, Button, label, selected=fn() { Some(checked()) })
+      let held = menu.map(fn(m) { fn(d : @view.Drag) { m(d.wx, d.wy, true) } })
+      @sf.pressed_box_node(r, press, corner, Button, label, selected=fn() { Some(checked()) }, held?)
+      if menu is Some(m) {
+        r.on_menu(fn(e) { m(e.wx, e.wy, false) }) |> ignore
+      }
       // (under a finger that opened the list and slid onto it: lit as a pointer's press lights it, to its corners)
       r.show(lit, at_once=true, fn(k) {
         k.over(Is(true)).radius(corner).ground(By(fn() { @motion.pointer_veil(@motion.ripple_ink) })) |> ignore
@@ -95,6 +109,15 @@ pub fn workspace_row_node(
       })
     })
     |> ignore
+    match end {
+      Some(make) =>
+        o.box(fn(e) {
+          @sf.style_node(e, fn() { ws_row_end })
+          make(e)
+        })
+        |> ignore
+      None => ()
+    }
   })
   |> ignore
 }
@@ -243,6 +266,11 @@ let ws_row : @ui.Style = @ui.css("row w=Full min_h=S12 py=S3 gap=S3").then(@ui.s
 /// the same square (an action's: 登录其他账号, 新建 workspace), the check 14.
 // kept across runs: a value (no field of it changes)
 let ws_row_lead : @ui.Style = @ui.css("w=S6 h=S6 align=ACenter justify=JCenter")
+
+///|
+/// What stands beside a row, at its end: as far in from the panel's side as the row's words are.
+// kept across runs: a value (no field of it changes)
+let ws_row_end : @ui.Style = @ui.css("row align=ACenter").then(@ui.style(pr=@sf.room_of(@sf.panel_words - @sf.panel_card_in)))
 
 ///|
 let ws_row_mark : Double = 22.0

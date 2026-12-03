@@ -139,6 +139,7 @@ fn rippled_look(
   press : () -> Unit,
   ink? : () -> Int64 = fn() { @motion.ripple_ink },
   pointer? : Bool = false,
+  held? : (@view.Drag) -> Unit,
   loc~ : SourceLoc,
 ) -> Unit {
   // (a pointer's press lights its ground: press_ripple's)
@@ -146,6 +147,8 @@ fn rippled_look(
   let on_it = fn(d : @view.Drag) { v.finger_target(d.wx, d.wy) }
   v.gesture(
     @ui.touch_slop(),
+    // (held long without leaving it: `held` told, its press not done as it is let go: presses_held_node's)
+    hold?=held.map(fn(h) { (@ui.long_press_ms, h) }),
     press=rippled.down,
     tap=fn(d) {
       (rippled.tapped)(d)

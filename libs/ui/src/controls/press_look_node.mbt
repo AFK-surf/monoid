@@ -33,7 +33,9 @@ priv struct PressLook {
 }
 
 ///|
-/// Make node `v` pressable with ripple look around `corner`, focus ring, and accessibility `role`/`label`/`selected`.
+/// Make node `v` pressable with ripple look around `corner`, focus ring, and accessibility `role`/`label`/`selected`;
+/// `held` told once a finger or the pointer has stayed down on it @ui.long_press_ms without leaving it (a row's menu),
+/// its press not done then.
 #callsite(autofill(loc))
 pub fn pressed_box_node(
   v : @view.View,
@@ -42,6 +44,7 @@ pub fn pressed_box_node(
   role : @view.Role,
   label : () -> String,
   selected? : () -> Bool? = fn() { None },
+  held? : (@view.Drag) -> Unit,
   loc~ : SourceLoc,
 ) -> Unit {
   v
@@ -51,7 +54,7 @@ pub fn pressed_box_node(
   .says(By(fn() { Some(@view.said(role, label=label(), selected?=selected())) }))
   .on_press(press)
   |> ignore
-  rippled_look(loc~, v, corner, press)
+  rippled_look(loc~, v, corner, press, held?)
 }
 
 ///|

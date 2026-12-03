@@ -251,18 +251,12 @@ test "账号's 退出登录 in its first row's end keeps the corner rule at each
 }
 
 ///|
-test "the account page shows workspaces and can hide or restore another one" {
+test "the account page has no workspaces to show on this device: they are hidden and shown where they are switched" {
   for (width, platform) in [(390.0, 2), (1200.0, 0)] {
     let t = setting_tester(Me, width, platform~, h=1500.0)
-    assert_true(t.get(Switch, label="星火工作室").disabled)
-    assert_eq(t.get(Switch, label="星火工作室").check, Some(On))
-    assert_eq(t.get(Switch, label="个人").check, Some(On))
-    t.click(Switch, label="个人")
-    t.frame()
-    assert_eq(t.get(Switch, label="个人").check, Some(Off))
-    t.click(Switch, label="个人")
-    t.frame()
-    assert_eq(t.get(Switch, label="个人").check, Some(On))
-    assert_true(t.find("隐藏的 workspace 仍会发送通知") is Some(_))
+    assert_true(t.query(Switch, label="星火工作室") is None)
+    assert_true(t.query(Switch, label="个人") is None)
+    assert_true(t.find("在此设备上显示") is None)
+    assert_true(t.find("隐藏的 workspace 仍会发送通知") is None)
   }
 }

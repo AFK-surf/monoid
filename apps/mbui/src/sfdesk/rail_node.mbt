@@ -937,8 +937,9 @@ fn rail_workspaces_node(
               },
             )
             workspace_drag(row, key, src, id, rows, cap, list, dragging)
-            // A workspace has no place to remove, but the rail's menu still opens beside the workspace asked on.
-            key.on_menu(fn(_) { wide.rail_menu.set(Some(("", Some(key.placed_window_now())))) }) |> ignore
+            // (right clicked, the rail's menu beside it, asked on this workspace: hidden from there on this device)
+            key.on_menu(fn(_) { wide.rail_menu.set(Some((rail_workspace_place(id), Some(key.placed_window_now())))) })
+            |> ignore
           },
         )
       })

@@ -173,16 +173,16 @@ fn workspaces_list(v : @view.View, src : Source, close : () -> Unit, compact~ : 
   // in use, the workspaces in their order and what they have waiting, however the switch changes them meanwhile: what
   // the press put up is part of the screen as it was, sfbase's switch_workspace_to. Opened again, made anew: as it is
   // then)
-  let held : @signals.Signal[(Workspace?, Array[Workspace], Json?)?] = @signals.signal(None)
+  let held : @signals.Signal[(Workspace?, Array[Workspace], Json?, Array[Workspace])?] = @signals.signal(None)
   let hold = fn() {
     if held.untracked() is None {
       let (now, all, _, _) = @signals.untracked(fn() { @sfbase.workspace_in_view(src) })
-      held.set(Some((now, all, @signals.untracked(marks_now))))
+      held.set(Some((now, all, @signals.untracked(marks_now), @signals.untracked(fn() { @sfbase.workspaces_hidden(src) }))))
     }
   }
   let in_view = fn() -> (Workspace?, Array[Workspace]) {
     match held.get() {
-      Some((now, all, _)) => (now, all)
+      Some((now, all, _, _)) => (now, all)
       None => {
         let (now, all, _, _) = @sfbase.workspace_in_view(src)
         (now, all)
@@ -197,8 +197,15 @@ fn workspaces_list(v : @view.View, src : Source, close : () -> Unit, compact~ : 
   }
   let marks = fn() {
     match held.get() {
-      Some((_, _, m)) => m
+      Some((_, _, m, _)) => m
       None => marks_now()
+    }
+  }
+  // (those hidden on this device: under 已隐藏的 workspace at the foot, each shown again by its end's button)
+  let hidden = fn() -> Array[Workspace] {
+    match held.get() {
+      Some((_, _, _, h)) => h
+      None => @sfbase.workspaces_hidden(src)
     }
   }
   let blocks = fn() -> Array[String] {
@@ -254,6 +261,7 @@ fn workspaces_list(v : @view.View, src : Source, close : () -> Unit, compact~ : 
       // (what the one in use has waiting is on its own screen: the others' alone)
       after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { Json::null() } else { field(marks(), id).unwrap_or(Json::null()) } }) },
       lit~,
+      menu=fn(x, y, by_hold) { ws_row_menu(b, src, id, @signals.untracked(w).name, in_use, x, y, by_hold) },
       pick,
     )
   }
@@ -294,6 +302,28 @@ fn workspaces_list(v : @view.View, src : Source, close : () -> Unit, compact~ : 
   // (down the panel's column: making its way in as a workspace comes into view, closing it as none is)
   v.show(fn() { in_view().0 is Some(_) }, fn(foot) {
     @sf.style_node(foot, fn() { ws_foot })
+    // (those hidden on this device, over the line: pressed, switched to as any row is; its end shows it again here)
+    foot.show(fn() { hidden().length() > 0 }, fn(h) {
+      @sfbase.workspace_label_node(h, fn() { @sf.t("android-misc.workspace.hidden") })
+      h.each(hidden, fn(x) { x.id }, fn(row, x) {
+        let id = x.untracked().id
+        let w = fn() { x.get() }
+        @sfbase.workspace_row_node(
+          row,
+          fn() { w().name },
+          fn() { w().email },
+          lead=fn(l) { ws_mark_node(l, w) },
+          end=fn(e) {
+            @sf.button_node(e, fn() { @sf.t("android-misc.workspace.show") }, fn() { @sfbase.workspace_hide(src, id, false) })
+            |> ignore
+          },
+          fn() {
+            hold()
+            switch_workspace(src, id, closes=close)
+          },
+        )
+      })
+    })
     // (a line between the list and what follows it, where the list's rows' grounds reach: there is always the one in
     // use over it and these under it, so it is never one of two side by side nor at an end)
     foot.box(fn(r) {
@@ -317,6 +347,37 @@ fn workspaces_list(v : @view.View, src : Source, close : () -> Unit, compact~ : 
       open_new_workspace(src)
     })
   })
+}
+
+///|
+/// The menu of workspace `id`'s row `row`, titled its `name` (asked at `x`, `y` in the window; `by_hold`: by a finger
+/// held on it, the menu then from the row, felt as it opens): 在此设备上隐藏, it gone from the list then; none for the
+/// one in use, which navigation always shows.
+fn ws_row_menu(
+  row : @view.View,
+  src : Source,
+  id : String,
+  name : String,
+  in_use : () -> Bool,
+  x : Double,
+  y : Double,
+  by_hold : Bool,
+) -> Unit {
+  guard !@signals.untracked(in_use) else { return }
+  let from = if by_hold {
+    let (rx, ry, rw, rh) = row.placed_window_now()
+    @sf.Beside::At(rx, ry, rw, rh)
+  } else {
+    @sf.at_point(x, y)
+  }
+  if by_hold {
+    @sf.menu_held_node()
+  }
+  @sf.menu(
+    [Some(@sf.menu_item_of(@sf.t("android-misc.workspace.hide"), fn() { @sfbase.workspace_hide(src, id, true) }, icon="eye-off"))],
+    from~,
+    title=name,
+  )
 }
 
 ///|

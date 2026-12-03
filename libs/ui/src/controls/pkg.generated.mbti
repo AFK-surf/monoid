@@ -2252,7 +2252,7 @@ pub fn press_chip_node(@view.View, () -> String, () -> Unit, icon? : String, dis
 pub fn press_late(@view.View) -> (() -> Bool, () -> Unit, () -> Unit)
 
 #callsite(autofill(loc))
-pub fn pressed_box_node(@view.View, () -> Unit, @view.Live[Double], @view.Role, () -> String, selected? : () -> Bool?, loc~ : SourceLoc) -> Unit
+pub fn pressed_box_node(@view.View, () -> Unit, @view.Live[Double], @view.Role, () -> String, selected? : () -> Bool?, held? : (@view.Drag) -> Unit, loc~ : SourceLoc) -> Unit
 
 pub fn presses_held_node(@view.View, () -> Unit, Double, (@view.Drag) -> Unit, down? : (@view.Drag) -> Unit, up? : () -> Unit) -> Unit
 

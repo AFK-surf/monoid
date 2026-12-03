@@ -620,6 +620,28 @@ pub fn workspace_in_view(src : Source) -> (Workspace?, Array[Workspace], Bool, B
 }
 
 ///|
+/// The workspaces hidden from navigation on this device (the prefs' `hiddenWorkspaces`), in the order the others go:
+/// what workspace_in_view leaves out of its list (none before the prefs are read; never the one in view).
+pub fn workspaces_hidden(src : Source) -> Array[Workspace] {
+  let (_, shown, _, _) = workspace_in_view(src)
+  let ws = src.topic("workspaces", {}).get().snapshot()
+  let prefs = src.topic("prefs", {}).get().snapshot()
+  guard prefs.value is Some(_) else { return [] }
+  ordered_workspaces(workspaces_of(ws.value).0, prefs.value).filter(fn(w) { !shown.iter().any(fn(x) { x.id == w.id }) })
+}
+
+///|
+/// Workspace `id` hidden from navigation on this device (`hide`), else shown there again (prefs.set's
+/// `hiddenWorkspaces`, null taking it out): the one in view is never hidden; why not, said.
+pub fn workspace_hide(src : Source, id : String, hide : Bool) -> Unit {
+  if hide && @signals.untracked(fn() { workspace_in_view(src).0 }) is Some(w) && w.id == id { return }
+  let entries = Map::from_array([(id, if hide { Json::boolean(true) } else { Json::null() })])
+  (src.call)("prefs.set", { "hiddenWorkspaces": Json::object(entries) }, fn(result) {
+    if result is Err(e) { toast_later(@sf.t("android-chat.save.failed", args=[("error", error_words(e))])) }
+  })
+}
+
+///|
 /// The number last put on the app's icon (-1 none yet), as a signal: what said to put it there, from what it read, is
 /// built again as it is put (else what is kept of it says it again, the number put already).
 // kept across runs: put back as a run begins (app_frame_reset)

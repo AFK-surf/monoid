@@ -19,6 +19,23 @@ pub fn open_rail_menu(place : String) -> Unit {
 }
 
 ///|
+/// What the rail's menu is asked on as a right click on workspace `id` at the rail's foot asks it (no place of the
+/// rail's is named so).
+fn rail_workspace_place(id : String) -> String {
+  "workspace:" + id
+}
+
+///|
+/// The workspace the rail's menu was asked on (rail_workspace_place), if it was one.
+fn rail_workspace_of(place : String) -> String? {
+  if place.has_prefix("workspace:") {
+    Some(place["workspace:".length():].to_owned())
+  } else {
+    None
+  }
+}
+
+///|
 /// One opening of the rail's menu (wide.rail_menu set): its number, the place right clicked ("" the rail itself), where
 /// that was as it was right clicked.
 #derive(Eq)
@@ -159,8 +176,10 @@ fn rail_menu_node(v : @view.View, src : Source) -> Unit {
 ///|
 /// What the rail's menu holds, of workspace `w`, right clicked on `place` ("" the rail itself), as the rail is now,
 /// each with what stands at its row's end: the places not in it (提醒 no page, nor the one in view at the rail's foot:
-/// put in from 自定义侧边条) under 未固定的, each with its ＋, a line under them; 从侧边条移除 `place`, where it is in
-/// the rail and not its last; 自定义侧边条; 侧边条恢复默认 where the rail was changed. Chosen, `close`d first, then each
+/// put in from 自定义侧边条) under 未固定的, each with its ＋, a line under them; the workspaces hidden on this device
+/// under 已隐藏的 workspace (pressed, switched to; their end shows them again), a line under them; 从侧边条移除 `place`,
+/// where it is in the rail and not its last, or, right clicked on another workspace at the rail's foot, 在此设备上隐藏
+/// it (never the one in view); 自定义侧边条; 侧边条恢复默认 where the rail was changed. Chosen, `close`d first, then each
 /// does its own; 自定义侧边条, and a place's ＋, put the adder in the menu's place (`replaced`).
 fn rail_menu_items(
   src : Source,
@@ -192,6 +211,38 @@ fn rail_menu_items(
       items.push((Some(@sf.menu_item_of(label, fn() { rail_go_told(src, w, i, fn(_, f) { f() }) }, icon=rail_icon(i))), Some(end)))
     }
     items.push((None, None))
+  }
+  let hidden = @sfbase.workspaces_hidden(src)
+  if hidden.length() > 0 {
+    item(@sf.menu_item_of(@sf.t("android-misc.workspace.hidden"), fn() {  }, heading=true))
+    for h in hidden {
+      let id = h.id
+      let end : @sf.MenuEnd = {
+        label: @sf.t("android-misc.workspace.show"),
+        icon: "eye",
+        press: fn() {
+          close()
+          @sfbase.workspace_hide(src, id, false)
+        },
+      }
+      items.push((Some(@sf.menu_item_of(h.name, fn() { @sfpages.switch_workspace(src, id) }, icon="eye-off")), Some(end)))
+    }
+    items.push((None, None))
+  }
+  match rail_workspace_of(place) {
+    Some(id) if id != w.id =>
+      match @sfbase.workspace_in_view(src).1.search_by(fn(x) { x.id == id }) {
+        Some(i) => {
+          let name = @sfbase.workspace_in_view(src).1[i].name
+          item(
+            @sf.menu_item_of(@sf.t("web-main.rail.hideWorkspace", args=[("name", name)]), fn() {
+              @sfbase.workspace_hide(src, id, true)
+            }, icon="eye-off"),
+          )
+        }
+        None => ()
+      }
+    _ => ()
   }
   if place != "" && kept.contains(place) && kept.length() > 1 {
     item(
