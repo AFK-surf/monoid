@@ -1580,7 +1580,7 @@ export class Data {
     for (const [key, step] of [...this.#loginSteps]) if (key.startsWith(station + SEP) && loginAt(overview, step.id) !== step.from) this.#loginSteps.delete(key);
   }
 
-  beginModels(station: string, id: string, models?: unknown, disabledModels?: unknown): boolean {
+  beginModels(station: string, id: string, models?: unknown, disabledModels?: unknown): void {
     const key = join([station, id]);
     const overview = this.#rawOverview({ topic: "overview", station });
     const profile = isObject(overview) && Array.isArray(overview.profiles) ? overview.profiles.find((p) => isObject(p) && p.id === id) : undefined;
@@ -1607,7 +1607,6 @@ export class Data {
     this.#tellQuery({ topic: "$overview-profiled", station });
     this.#tellQuery({ topic: "$overview-connects", station });
     this.#tellQuery({ topic: "$overview-settings", station });
-    return true;
   }
 
   endModels(station: string, id: string): void {

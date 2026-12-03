@@ -78,11 +78,21 @@ fn profile_legacy_ws_sync() -> ProfileLegacyWsSync {
 }
 
 ///|
-/// Per-profile optimistic state and serialized coalescing queue for `disabledModels` toggles.
-/// Keeps every model checkbox and bulk select/deselect action immediately interactive during rapid toggling
-/// while ensuring at most one `profile.put` is on the wire at a time and no toggle is lost or overwritten.
+/// What a profile's model panel wants of it while that is saved: its disabled models and those named by hand, each
+/// `None` where it changes nothing the profile has.
+#derive(Eq)
+priv struct ModelsWant {
+  disabled : Array[String]?
+  named : Array[String]?
+}
+
+///|
+/// Per-profile optimistic state and serialized coalescing queue for its models (the boxes, select/deselect all, and
+/// the × of one named by hand). Keeps every one of them immediately interactive during rapid changes while ensuring at
+/// most one `profile.put` is on the wire at a time, each change starting from the last one made here rather than from
+/// what the core has pushed back so far, so no change is lost or brought back.
 priv struct ProfileModelsSync {
-  desired : @signals.Signal[Array[String]?]
+  desired : @signals.Signal[ModelsWant?]
   mut in_flight : Bool
   mut dirty : Bool
   mut awaiting : (Int, Json?)?
@@ -1026,47 +1036,89 @@ fn disabled_models_same(a : Array[String], b : Array[String]) -> Bool {
 }
 
 ///|
+/// Whether lists `disabled` and `named` are what `w` wants (each part it leaves `None` is).
+fn models_want_reached(w : ModelsWant, disabled : Array[String], named : Array[String]) -> Bool {
+  (match w.disabled {
+    Some(d) => disabled_models_same(d, disabled)
+    None => true
+  }) &&
+  (match w.named {
+    Some(n) => disabled_models_same(n, named)
+    None => true
+  })
+}
+
+///|
+fn models_want_same(a : ModelsWant, b : ModelsWant) -> Bool {
+  let same = fn(x : Array[String]?, y : Array[String]?) {
+    match (x, y) {
+      (Some(x), Some(y)) => disabled_models_same(x, y)
+      (None, None) => true
+      _ => false
+    }
+  }
+  same(a.disabled, b.disabled) && same(a.named, b.named)
+}
+
+///|
+/// What is wanted here over the profile `p` the core pushed, or `None` where `p` already says all of it.
+fn ProfileModelsSync::wanted(self : ProfileModelsSync, p : Json?, ov_ver : () -> Int, d : ModelsWant?) -> ModelsWant? {
+  match d {
+    Some(want) =>
+      if self.in_flight {
+        Some(want)
+      } else if self.awaiting is Some((settled_ver, settled_p)) {
+        if ov_ver() != settled_ver || !json_opt_same(p, settled_p) {
+          self.awaiting = None
+          None
+        } else {
+          Some(want)
+        }
+      } else {
+        None
+      }
+    None => None
+  }
+}
+
+///|
+/// The disabled models and those named by hand as shown: what is wanted here, else what `p` says.
 fn ProfileModelsSync::resolve(
   self : ProfileModelsSync,
   p : Json?,
   ov_ver : () -> Int,
-  d : Array[String]?,
-) -> Array[String] {
-  let srv = strings(p, "disabledModels")
-  match d {
-    Some(want) =>
-      if self.in_flight {
-        want
-      } else if self.awaiting is Some((settled_ver, settled_p)) {
-        if ov_ver() != settled_ver || !json_opt_same(p, settled_p) {
-          self.awaiting = None
-          srv
-        } else {
-          want
-        }
-      } else {
-        srv
-      }
-    None => srv
+  d : ModelsWant?,
+) -> (Array[String], Array[String]) {
+  let disabled = strings(p, "disabledModels")
+  let named = strings(p, "named")
+  match self.wanted(p, ov_ver, d) {
+    Some(w) =>
+      (
+        match w.disabled {
+          Some(x) => x
+          None => disabled
+        },
+        match w.named {
+          Some(x) => x
+          None => named
+        },
+      )
+    None => (disabled, named)
   }
 }
 
 ///|
 fn ProfileModelsSync::state(self : ProfileModelsSync, p : Json?, ov_ver : () -> Int) -> Array[String] {
-  self.resolve(p, ov_ver, self.desired.get())
+  self.resolve(p, ov_ver, self.desired.get()).0
 }
 
 ///|
-fn ProfileModelsSync::current_untracked(self : ProfileModelsSync, p : Json?, ov_ver : () -> Int) -> Array[String] {
+fn ProfileModelsSync::current_untracked(
+  self : ProfileModelsSync,
+  p : Json?,
+  ov_ver : () -> Int,
+) -> (Array[String], Array[String]) {
   self.resolve(p, fn() { @signals.untracked(ov_ver) }, @signals.untracked(fn() { self.desired.get() }))
-}
-
-///|
-fn ProfileModelsSync::drop_model(self : ProfileModelsSync, m : String) -> Unit {
-  match @signals.untracked(fn() { self.desired.get() }) {
-    Some(list) if list.contains(m) => self.desired.set(Some(list.filter(fn(y) { y != m })))
-    _ => ()
-  }
 }
 
 ///|
@@ -1077,21 +1129,30 @@ fn ProfileModelsSync::dispatch(
   id : String,
   now : () -> Json?,
   ov_ver : () -> Int,
-  target : Array[String],
+  target : ModelsWant,
 ) -> Unit {
   let sent = target
   let what = self.pending_what
+  let input : Array[(String, Json)] = []
+  match sent.named {
+    Some(n) => input.push(("models", Json::array(n.map(str))))
+    None => ()
+  }
+  match sent.disabled {
+    Some(d) => input.push(("disabledModels", Json::array(d.map(str))))
+    None => ()
+  }
   @settings.act(
     core,
     what,
     "profile.put",
-    obj([("station", str(address)), ("id", str(id)), ("input", obj([("disabledModels", Json::array(sent.map(str)))]))]),
+    obj([("station", str(address)), ("id", str(id)), ("input", obj(input))]),
     then=fn(_) {
       let latest = @signals.untracked(fn() { self.desired.get() })
       if self.dirty {
         self.dirty = false
         match latest {
-          Some(next_target) if !disabled_models_same(sent, next_target) => {
+          Some(next_target) if !models_want_same(sent, next_target) => {
             self.dispatch(core, address, id, now, ov_ver, next_target)
             return
           }
@@ -1101,7 +1162,7 @@ fn ProfileModelsSync::dispatch(
       self.in_flight = false
       self.dirty = false
       let cur_p = @signals.untracked(now)
-      if disabled_models_same(strings(cur_p, "disabledModels"), sent) {
+      if models_want_reached(sent, strings(cur_p, "disabledModels"), strings(cur_p, "named")) {
         self.awaiting = None
         self.desired.set(None)
       } else {
@@ -1119,6 +1180,8 @@ fn ProfileModelsSync::dispatch(
 }
 
 ///|
+/// Wants `disabled` and `named` of the profile (each `None`: as it is wanted now), at once here and written after the
+/// write on the wire, if any, ends.
 fn ProfileModelsSync::submit(
   self : ProfileModelsSync,
   core : Core,
@@ -1127,18 +1190,34 @@ fn ProfileModelsSync::submit(
   now : () -> Json?,
   ov_ver : () -> Int,
   server_p : Json?,
-  target : Array[String],
+  disabled~ : Array[String]? = None,
+  named~ : Array[String]? = None,
   what : String,
 ) -> Unit {
   self.pending_what = what
+  let base = self.wanted(
+    server_p,
+    fn() { @signals.untracked(ov_ver) },
+    @signals.untracked(fn() { self.desired.get() }),
+  )
+  let target : ModelsWant = {
+    disabled: match disabled {
+      Some(_) => disabled
+      None => base.bind(fn(b) { b.disabled })
+    },
+    named: match named {
+      Some(_) => named
+      None => base.bind(fn(b) { b.named })
+    },
+  }
   if self.in_flight {
     self.desired.set(Some(target))
     self.dirty = true
     return
   }
-  let cur = self.current_untracked(server_p, ov_ver)
-  if disabled_models_same(cur, target) {
-    if disabled_models_same(strings(server_p, "disabledModels"), target) {
+  let (cur_disabled, cur_named) = self.current_untracked(server_p, ov_ver)
+  if models_want_reached(target, cur_disabled, cur_named) {
+    if models_want_reached(target, strings(server_p, "disabledModels"), strings(server_p, "named")) {
       self.awaiting = None
       self.desired.set(None)
     }
@@ -3351,7 +3430,7 @@ fn profile_models_node(
   let set_all_enabled = fn(want_on : Bool) {
     let pv = @signals.untracked(p)
     let all = @signals.untracked(visible_models)
-    let cur = models_sync.current_untracked(pv, ov_ver)
+    let cur = models_sync.current_untracked(pv, ov_ver).0
     let next = if want_on {
       cur.filter(fn(y) { !all.contains(y) })
     } else {
@@ -3363,8 +3442,8 @@ fn profile_models_node(
       }
       out
     }
-    let what = @sf.t(if want_on { "web-pages.settings.members.all" } else { "web-pages.settings.members.none" })
-    models_sync.submit(core, address, id, p, ov_ver, pv, next, what)
+    let what = @sf.t(if want_on { "web-pages.profiles.enableAllModels" } else { "web-pages.profiles.disableAllModels" })
+    models_sync.submit(core, address, id, p, ov_ver, pv, disabled=Some(next), what)
   }
   // (one more named by hand over them, where it can be: under them it stood in the panel's corner)
   // (what is named by hand and the models as far apart as the panel's body's parts are, on its words' line; giving
@@ -3387,7 +3466,7 @@ fn profile_models_node(
         @sf.style_node(actions, fn() { pf_models_bar_actions })
         @sf.button_node(
           actions,
-          fn() { @sf.t("web-pages.settings.members.all") },
+          fn() { @sf.t("web-pages.profiles.selectAllModels") },
           fn() { set_all_enabled(true) },
           tone=Ghost,
           disabled=all_enabled,
@@ -3395,7 +3474,7 @@ fn profile_models_node(
         |> ignore
         @sf.button_node(
           actions,
-          fn() { @sf.t("web-pages.settings.members.none") },
+          fn() { @sf.t("web-pages.profiles.deselectAllModels") },
           fn() { set_all_enabled(false) },
           tone=Ghost,
           disabled=none_enabled,
@@ -3415,7 +3494,7 @@ fn profile_models_node(
         })
         sb.each(fn() { s.get().1 }, fn(m) { m }, fn(row, m) {
           let m = m.untracked()
-          profile_model_row_node(row, core, address, id, p, ov_ver, models_sync, m, name, disabled_models, named, copy, can_filter)
+          profile_model_row_node(row, core, address, id, p, ov_ver, models_sync, m, name, disabled_models, copy, can_filter)
         })
       })
       col.show(at_once=true, fn() { fusion() is Some(Object(_)) }, fn(f) {
@@ -3442,7 +3521,6 @@ fn profile_model_row_node(
   m : String,
   name : (String) -> String,
   disabled_models : () -> Array[String],
-  named : () -> Array[String],
   copy : () -> Bool,
   can_filter : () -> Bool,
 ) -> Unit {
@@ -3456,7 +3534,7 @@ fn profile_model_row_node(
       fn(on) {
         let label = @signals.untracked(fn() { @sf.t("web-pages.profiles.enableModel", args=[("model", name(m))]) })
         let pv = @signals.untracked(p)
-        let now = models_sync.current_untracked(pv, ov_ver)
+        let now = models_sync.current_untracked(pv, ov_ver).0
         let next = if on {
           now.filter(fn(y) { y != m })
         } else if now.contains(m) {
@@ -3464,7 +3542,7 @@ fn profile_model_row_node(
         } else {
           now + [m]
         }
-        models_sync.submit(core, address, id, p, ov_ver, pv, next, label)
+        models_sync.submit(core, address, id, p, ov_ver, pv, disabled=Some(next), label)
       },
       fn() { @sf.t("web-pages.profiles.enableModel", args=[("model", name(m))]) },
       disabled=locked,
@@ -3480,20 +3558,12 @@ fn profile_model_row_node(
         fn() { @sf.t("web-pages.profiles.removeModel", args=[("model", name(m))]) },
         fn() {
           let label = @signals.untracked(fn() { @sf.t("web-pages.profiles.removeModel", args=[("model", name(m))]) })
-          let rest = @signals.untracked(named).filter(fn(y) { y != m })
-          let cur_dis = models_sync.current_untracked(@signals.untracked(p), ov_ver)
-          models_sync.drop_model(m)
-          let input = if cur_dis.contains(m) {
-            obj([("models", Json::array(rest.map(str))), ("disabledModels", Json::array(cur_dis.filter(fn(y) { y != m }).map(str)))])
-          } else {
-            obj([("models", Json::array(rest.map(str)))])
-          }
-          @settings.act(
-            core,
-            label,
-            "profile.put",
-            obj([("station", str(address)), ("id", str(id)), ("input", input)]),
-          )
+          // (from the models as last changed here, not as the core has pushed them back so far: a second × pressed before
+          // that would bring the first back)
+          let pv = @signals.untracked(p)
+          let (cur_dis, cur_named) = models_sync.current_untracked(pv, ov_ver)
+          let disabled = if cur_dis.contains(m) { Some(cur_dis.filter(fn(y) { y != m })) } else { None }
+          models_sync.submit(core, address, id, p, ov_ver, pv, disabled~, named=Some(cur_named.filter(fn(y) { y != m })), label)
         },
         tips?,
         size=pf_chip_off,

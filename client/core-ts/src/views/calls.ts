@@ -2,7 +2,7 @@
 // pinning, archiving. Each takes effect here at once (local.ts: the outbox, a chat asked for, a change laid over its
 // row) and answers once its station has it; nothing a person does waits on the network to show (rule 4). What was on
 // its way when the core stopped goes on as it starts again, under the same idempotency key.
-import { Deferred, Effect } from "effect";
+import { Deferred, Effect, Exit } from "effect";
 import type { Inner } from "../core.ts";
 import { handlers, hooks } from "../core/execute.ts";
 import type { Call } from "../core/calls.ts";
@@ -59,6 +59,19 @@ function outgoing(inner: Inner, station: string, text: string, attachments: unkn
   return message;
 }
 
+/// One profile's `profileModels` writes: the one on the wire (`tail`) and those coalesced behind it (`pending`).
+type ProfileModelsSlot = {
+  tail: Deferred.Deferred<unknown, CoreError>;
+  tailDone: boolean;
+  pending: {
+    op: ops.Request;
+    body: Record<string, unknown>;
+    // What the writes waiting in it change, later ones over earlier: all the overlay keeps where the write before fails.
+    edit: { models?: unknown; disabledModels?: unknown };
+    done: Deferred.Deferred<unknown, CoreError>;
+  } | null;
+};
+
 export class ViewCalls {
   readonly #inner: Inner;
   readonly #resumed = new WeakSet<AccountDb>();
@@ -66,11 +79,7 @@ export class ViewCalls {
   readonly #deliveries = new Map<string, Deferred.Deferred<unknown, CoreError>>();
   readonly #tails = new Map<string, Deferred.Deferred<unknown, CoreError>>();
   readonly #writes = new Map<string, Deferred.Deferred<unknown, CoreError>>();
-  readonly #profileModels = new Map<string, {
-    tail: Deferred.Deferred<unknown, CoreError>;
-    tailDone: boolean;
-    pending: { op: ops.Request; body: Record<string, unknown>; done: Deferred.Deferred<unknown, CoreError> } | null;
-  }>();
+  readonly #profileModels = new Map<string, ProfileModelsSlot>();
   readonly #pendingTraces = new Map<string, { trace: SendTraceHandle; queueKey: string }>();
 
   #sessionFor(station: string, thread: number): string | null {
@@ -734,17 +743,26 @@ export class ViewCalls {
         const key = JSON.stringify([station, c.id]);
         inner.data.beginModels(station, c.id, c.models, c.disabledModels);
         const slot = self.#profileModels.get(key);
+        // A write that failed with later ones waiting: the overlay shows only what those still change, not what failed.
+        const failedBefore = (s: ProfileModelsSlot) => {
+          if (s.pending === null) return;
+          inner.data.endModels(station, c.id);
+          inner.data.beginModels(station, c.id, s.pending.edit.models, s.pending.edit.disabledModels);
+        };
         if (slot !== undefined) {
           const patch = isObject(c.op.body) ? c.op.body : {};
           if (slot.pending !== null) {
             slot.pending.body = { ...slot.pending.body, ...patch };
             slot.pending.op = { ...c.op, body: slot.pending.body };
+            if (c.models !== undefined) slot.pending.edit.models = c.models;
+            if (c.disabledModels !== undefined) slot.pending.edit.disabledModels = c.disabledModels;
             return Deferred.await(slot.pending.done);
           }
           const body = { ...patch };
           const batch = {
             op: { ...c.op, body },
             body,
+            edit: { models: c.models, disabledModels: c.disabledModels },
             done: Deferred.makeUnsafe<unknown, CoreError>(),
           };
           slot.pending = batch;
@@ -771,6 +789,7 @@ export class ViewCalls {
                 return;
               }
               slot.tailDone = true;
+              if (Exit.isFailure(exit)) failedBefore(slot);
               Deferred.doneUnsafe(batch.done, exit);
               if (slot.tail === batch.done && slot.pending === null && self.#profileModels.get(key) === slot) {
                 self.#profileModels.delete(key);
@@ -780,11 +799,12 @@ export class ViewCalls {
           );
         }
         const done = Deferred.makeUnsafe<unknown, CoreError>();
-        const own = { tail: done, tailDone: false, pending: null };
+        const own: ProfileModelsSlot = { tail: done, tailDone: false, pending: null };
         self.#profileModels.set(key, own);
         return handlers.op!(inner, { kind: "op", op: c.op }, progress, at, ctx).pipe(
           Effect.onExit((exit) => Effect.sync(() => {
             own.tailDone = true;
+            if (Exit.isFailure(exit)) failedBefore(own);
             Deferred.doneUnsafe(done, exit);
             if (own.tail === done && own.pending === null && self.#profileModels.get(key) === own) {
               self.#profileModels.delete(key);

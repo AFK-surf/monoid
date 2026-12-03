@@ -4213,6 +4213,95 @@ test "rapid model checkbox toggles do not block each other and coalesce in-fligh
 }
 
 ///|
+test "two models named by hand taken off by their × before the first is saved: the second starts from the first taken off, never bringing it back" {
+  let calls : Array[(String, Json)] = []
+  let pending : Array[(Result[Json, Json]) -> Unit] = []
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, over=fn(s) {
+    fn named_two(v : Json) -> Json {
+      match v {
+        Object(o) if o.get("id") == Some(Json::string("cc")) && o.contains("available") => {
+          let p = o.copy()
+          let models = match o.get("models") {
+            Some(Array(a)) => a.copy()
+            _ => []
+          }
+          models.push("my-a")
+          models.push("my-b")
+          p["models"] = Json::array(models)
+          p["named"] = ["my-a", "my-b"]
+          p["added"] = ["my-a", "my-b"]
+          let names = match o.get("names") {
+            Some(Object(n)) => n.copy()
+            _ => Map([])
+          }
+          names["my-a"] = "My A"
+          names["my-b"] = "My B"
+          p["names"] = Json::object(names)
+          let series = match o.get("series") {
+            Some(Array(a)) => a.copy()
+            _ => []
+          }
+          series.push({ "name": "Mine", "models": ["my-a", "my-b"] })
+          p["series"] = Json::array(series)
+          Json::object(p)
+        }
+        Object(o) => {
+          let p = o.copy()
+          for k, x in o {
+            p[k] = named_two(x)
+          }
+          Json::object(p)
+        }
+        Array(a) => Json::array(a.map(named_two))
+        _ => v
+      }
+    }
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let v = s.topic(name, params).get().snapshot()
+        match v.value {
+          Some(x) => { ..v, value: Some(named_two(x)) }
+          None => v
+        }
+      },
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        if name == "profile.put" {
+          pending.push(done)
+        } else {
+          done(Ok(obj([])))
+        }
+      },
+    }
+  })
+  scrolled_to(t, 1280.0, "可用模型")
+  t.tap_text("可用模型")
+  t.run_for(@motion.presence_in_ms)
+  let models_of = fn(i : Int) -> Array[String] {
+    match calls[i].1 {
+      { "input": { "models": Array(a), .. }, .. } => a.map(fn(x) { if x is String(m) { m } else { "" } })
+      _ => ["(no models in \{calls[i].1.stringify()})"]
+    }
+  }
+  t.click(Button, label="移除 My A")
+  t.frame()
+  assert_eq(calls.length(), 1, msg="the first × writes at once")
+  assert_eq(models_of(0), ["my-b"])
+  // (the core has not pushed the first back yet: the profile still names both)
+  t.click(Button, label="移除 My B")
+  t.frame()
+  assert_eq(calls.length(), 1, msg="the second waits behind the first")
+  pending.remove(0)(Ok(obj([])))
+  t.frame()
+  assert_eq(calls.length(), 2, msg="then follows it")
+  assert_eq(models_of(1), [], msg="from the first taken off: \{calls[1].1.stringify()}")
+  pending.remove(0)(Ok(obj([])))
+  t.frame()
+  assert_eq(t.audit(), [])
+}
+
+///|
 test "available models panel supports select-all, deselect-all, cherry-pick while saving, and error rollback" {
   for (w, platform) in [(390.0, 2), (1280.0, 0)] {
     let calls : Array[(String, Json)] = []
