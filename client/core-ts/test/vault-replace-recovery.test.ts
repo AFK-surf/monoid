@@ -30,7 +30,7 @@ import type { StationAddr } from "../src/station/addr.ts";
 import type { FakeHost } from "../src/testing.ts";
 import { hex, utf8 } from "../src/util.ts";
 import {
-  type Item, type Vault, TAG, decrypt, fromWords, itemContext, keyContext, openSeal, recoveryPair, recoverySignPair, recoveryWsTag, sealWith, sign, signPersonRecoveryPub, toWords,
+  type Item, type Vault, TAG, boxPublic, decrypt, fromWords, itemContext, keyContext, openSeal, recoveryPair, recoverySignPair, recoveryWsTag, sealWith, sign, signPersonRecoveryPub, toWords,
 } from "../src/vault/crypto.ts";
 import { vaultCome, vaultsView } from "../src/views/vault.ts";
 import { signerKnown } from "../src/views/lock.ts";
@@ -41,7 +41,7 @@ import {
   personalOwnVaultChains, personalVaultChainPaths, personalVaultChains, personalVaultLock, type PersonalSources, type VaultsHeld,
 } from "../../../station/src/cloud/vault-lock.ts";
 import { routes as vaultRoutes } from "../../../station/src/api/routes/vault.ts";
-import { certOk } from "../../../station/src/vault/crypto.ts";
+import { certOk, vaultOk } from "../../../station/src/vault/crypto.ts";
 import { VaultStore } from "../../../station/src/vault/store.ts";
 import type { Request as StationRequest } from "../../../station/src/api/request.ts";
 import type { Viewer } from "../../../station/src/mesh/credential.ts";
@@ -227,6 +227,10 @@ function makeRealNodeStation(ws: string, sub: string, extraMembers: [string, str
     getChain: (gen: string) => chainsByGen.get(gen),
     addChain(gen: string, entries: Entry[]) {
       chainsByGen.set(gen, [...entries]);
+      chainsVer++;
+    },
+    dropChain(gen: string) {
+      chainsByGen.delete(gen);
       chainsVer++;
     },
     callRoute,
@@ -1926,5 +1930,161 @@ test("Wave 6C-2 E2E (Astra R13 P1 #2): verified old-root envelope sealed under l
     assert.equal(st2.vaults.items("ws", vaultId).find((i) => i.id === itemIdSt2)!.epoch, 0);
   } finally {
     peer.s.core.close();
+  }
+});
+
+/// A personal vault of Alice's (root A) shared with Bob, recovered by Alice's new device on root B with 24 words while
+/// `during` runs inside the durable write that recovery awaits after sealing the new epoch key and before its `PUT`.
+async function recoverSharedWhile(seed: number, during: (ctx: {
+  st: ReturnType<typeof makeRealNodeStation>;
+  alice: Awaited<ReturnType<typeof bootDevice>>;
+  bobDevId: string;
+  bobSigner: Uint8Array;
+  bobRoot: { genesis: string; entries: Entry[] };
+}) => void) {
+  const aliceSub = "alice";
+  const bobSub = "bob";
+  const aOldDevId = edKey(fill(seed)).hex;
+  const aOldSigner = fill(seed + 1);
+  const aOldPersonal = fill(seed + 2);
+  const rootA = makePersonalChain(aliceSub, aOldDevId, aOldPersonal, edKey(aOldSigner).id, 1000);
+  const aNewDevId = edKey(fill(seed + 3)).hex;
+  const aNewSigner = fill(seed + 4);
+  const aNewPersonal = fill(seed + 5);
+  const rootB = makePersonalChain(aliceSub, aNewDevId, aNewPersonal, edKey(aNewSigner).id, 2000);
+  const bobDevId = edKey(fill(seed + 6)).hex;
+  const bobSigner = fill(seed + 7);
+  const bobPersonal = fill(seed + 8);
+  const bobRoot = makePersonalChain(bobSub, bobDevId, bobPersonal, edKey(bobSigner).id, 1005);
+  const members = [
+    { sub: aliceSub, email: "alice@example.com", name: "Alice", role: "owner" },
+    { sub: bobSub, email: "bob@example.com", name: "Bob", role: "member" },
+  ];
+  const st = makeRealNodeStation("ws", aliceSub);
+  st.addChain(rootA.genesis, rootA.entries);
+  st.addChain(bobRoot.genesis, bobRoot.entries);
+
+  const dBob = await bootDevice({
+    sub: bobSub, email: "bob@example.com", role: "member", devId: bobDevId, signerSeed: bobSigner, personalSeed: bobPersonal, chain: bobRoot.entries, st, members,
+  });
+  try {
+    await dBob.sync();
+    await dBob.ask("vault.setup");
+  } finally {
+    dBob.s.core.close();
+  }
+  const bobCert = st.vaults.boxes("ws").find((c) => c.device === bobDevId);
+  assert.ok(bobCert, "Bob's box certificate is on the station");
+
+  const dOld = await bootDevice({
+    sub: aliceSub, email: "alice@example.com", devId: aOldDevId, signerSeed: aOldSigner, personalSeed: aOldPersonal, chain: rootA.entries, st, members,
+  });
+  let vaultId = "";
+  let words = "";
+  try {
+    await dOld.sync();
+    const setupRes = await dOld.ask("vault.setup");
+    vaultId = setupRes.made;
+    words = setupRes.words;
+  } finally {
+    dOld.s.core.close();
+  }
+  // Alice's root-A device shares the personal vault with Bob: the next version, Bob a member with a key of his own.
+  const v0 = st.vaults.vault("ws", vaultId)!;
+  const dek = openSeal(recoveryPair(fromWords(words)).priv, v0.recovery!, keyContext("ws", vaultId, v0.epoch));
+  const { sig: _s, ...rest0 } = v0;
+  const shared = sign(
+    {
+      ...rest0,
+      seq: v0.seq + 1,
+      members: [aliceSub, bobSub],
+      keys: [...v0.keys, { cert: bobCert!, wrapped: sealWith(bobCert!.box, dek, keyContext("ws", vaultId, v0.epoch), fill(seed + 9)) }],
+      at: v0.at + 1,
+    },
+    TAG.vault,
+    edKey(aOldSigner),
+  );
+  const sharedPut = await st.callRoute("PUT", "/vault/vaults", utf8(JSON.stringify(shared)), aOldDevId);
+  assert.equal(sharedPut.status, 200, sharedPut.body);
+  const prev = st.vaults.vault("ws", vaultId)!;
+  assert.equal(prev.seq, shared.seq);
+
+  const alice = await bootDevice({
+    sub: aliceSub, email: "alice@example.com", devId: aNewDevId, signerSeed: aNewSigner, personalSeed: aNewPersonal, chain: rootB.entries, st, members,
+  });
+  try {
+    await alice.sync();
+    const data = alice.s.core.inner.data;
+    const durable = data.writtenDurableForWorkspace.bind(data);
+    let ran = 0;
+    data.writtenDurableForWorkspace = (ws: string) =>
+      Effect.tap(durable(ws), () =>
+        Effect.sync(() => {
+          if (ran++ === 0) during({ st, alice, bobDevId, bobSigner, bobRoot });
+        }),
+      );
+    const rec = await alice.askRaw("vault.recover", { words });
+    data.writtenDurableForWorkspace = durable;
+    assert.equal(ran > 0, true, "the recovery awaited its durable write");
+    return { rec, st, alice, prev, vaultId, words, aNewDevId, bobDevId };
+  } catch (e) {
+    alice.s.core.close();
+    throw e;
+  }
+}
+
+test("vault write freshens wraps: a recipient's box replaced while 24-word recovery awaits its durable write is sealed to anew", async () => {
+  const bobNewPriv = fill(201);
+  const bobNewBox = boxPublic(bobNewPriv);
+  const { rec, st, alice, prev, vaultId, words, aNewDevId, bobDevId } = await recoverSharedWhile(170, ({ alice, bobDevId, bobSigner }) => {
+    // Bob's device made its box key anew (`renewBoxKey`) and its certificate reached Alice's device meanwhile.
+    const h = alice.s.core.inner.data.record("vault", "ws") as { boxes: Record<string, any> };
+    const had = h.boxes[bobDevId];
+    const renewed = sign({ v: 1 as const, ws: "ws", device: bobDevId, box: bobNewBox, at: had.at + 10 }, TAG.box, edKey(bobSigner));
+    alice.s.core.inner.data.put("vault", "ws", { ...h, boxes: { ...h.boxes, [bobDevId]: renewed } });
+  });
+  try {
+    assert.equal(rec.error, undefined, JSON.stringify(rec.error));
+    assert.equal(rec.ok.recovered, 1, "Alice's recovery is not failed by Bob's box moving");
+    const committed = st.vaults.vault("ws", vaultId)!;
+    assert.equal(committed.seq, prev.seq + 1, "the recovery's own PUT carries the fresh wrap (no later healing version)");
+    assert.equal(committed.epoch, prev.epoch + 1);
+    assert.equal(vaultOk(st.getLock(), prev, committed), null, "production vault_ok takes the version sent");
+    const bobKey = committed.keys.find((k) => k.cert.device === bobDevId);
+    assert.ok(bobKey, "Bob keeps a key");
+    assert.equal(bobKey!.cert.box, bobNewBox, "Bob's key is sealed to his current box, not the replaced one");
+    const ctx = keyContext("ws", vaultId, committed.epoch);
+    const byRecovery = openSeal(recoveryPair(fromWords(words)).priv, committed.recovery!, ctx);
+    assert.deepEqual(openSeal(bobNewPriv, bobKey!.wrapped, ctx), byRecovery, "Bob opens the new epoch key with his current box key");
+    assert.ok(committed.keys.some((k) => k.cert.device === aNewDevId), "Alice's own device keeps its key");
+  } finally {
+    alice.s.core.close();
+  }
+});
+
+test("vault write freshens wraps: a recipient device gone from the lock while 24-word recovery awaits its durable write is dropped, not failing the owner's recovery", async () => {
+  const bobDev2 = edKey(fill(230)).hex;
+  const { rec, st, alice, prev, vaultId, aNewDevId, bobDevId } = await recoverSharedWhile(210, ({ st, alice, bobRoot }) => {
+    // Bob began his lock anew on another device: his old device is in no lock either side now holds.
+    const bobNew = makePersonalChain("bob", bobDev2, fill(231), edKey(fill(232)).id, 3000);
+    st.dropChain(bobRoot.genesis);
+    st.addChain(bobNew.genesis, bobNew.entries);
+    const h = alice.s.core.inner.data.record("vault", "ws") as { memberChains?: Record<string, Entry[]> };
+    alice.s.core.inner.data.put("vault", "ws", { ...h, memberChains: { ...h.memberChains, bob: bobNew.entries } });
+  });
+  try {
+    assert.equal(rec.error, undefined, JSON.stringify(rec.error));
+    assert.equal(rec.ok.recovered, 1, "Alice's recovery is not failed by Bob's device leaving");
+    const committed = st.vaults.vault("ws", vaultId)!;
+    assert.equal(committed.seq, prev.seq + 1);
+    assert.equal(committed.epoch, prev.epoch + 1, "the dropped key goes with a new epoch, as vault_ok asks");
+    assert.equal(vaultOk(st.getLock(), prev, committed), null, "production vault_ok takes the version sent");
+    assert.equal(committed.keys.some((k) => k.cert.device === bobDevId), false, "no key for the device gone from the lock");
+    assert.ok(committed.keys.some((k) => k.cert.device === aNewDevId), "Alice's own device keeps its key");
+    // As built before the durable write, the version would have been refused by the same rules.
+    const stale = { ...committed, keys: [...committed.keys, prev.keys.find((k) => k.cert.device === bobDevId)!] };
+    assert.match(vaultOk(st.getLock(), prev, stale) ?? "", /not an app device in the lock/, "a key for the gone device is refused by vault_ok");
+  } finally {
+    alice.s.core.close();
   }
 });

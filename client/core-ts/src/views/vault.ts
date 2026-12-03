@@ -2072,6 +2072,70 @@ function uniqueByDevice(cs: Vouched[]): Vouched[] {
 }
 const bare = ({ sub: _s, ...c }: Vouched): BoxCert => c;
 
+/// What a vault write's wraps are sealed to, checked again right before it is sent (`#putVault`): a version built
+/// before an await (the durable write of 24-word recovery, a slow station tried first) can carry a key sealed to a box
+/// its device has replaced since. Each wrap is set against the latest certificate held for its `(device, signer)`
+/// that the lock vouches for now (`ever` false) and that is the same member's: one newer with another box is sealed to
+/// anew with `key`. A wrap whose certificate the lock no longer takes (`cert_ok` with `ever`, as `vault_ok` checks
+/// keys) is dropped where `vault_ok` lets it go: a new epoch, or a device the version before had no key for. This
+/// device's own wrap is left as built, so the owner's write never fails because a recipient moved. `next` itself when
+/// nothing changed, else the same version signed again.
+function freshWraps(
+  inner: Inner,
+  ws: string,
+  lock: Checked,
+  prev: Vault | undefined,
+  next: Vault,
+  key: Uint8Array,
+  signer: Signer,
+  ownDevice: string,
+): Vault {
+  if (next.deleted === true || next.keys.length === 0) return next;
+  const h = held(inner, ws);
+  const context = keyContext(ws, next.id, next.epoch);
+  const mayDrop = (device: string) =>
+    prev === undefined || prev.epoch < next.epoch || !prev.keys.some((k) => k.cert.device === device);
+  let moved = false;
+  const keys: Vault["keys"] = [];
+  for (const k of next.keys) {
+    if (k.cert.device === ownDevice && k.cert.sig.key === signer.id) {
+      keys.push(k);
+      continue;
+    }
+    const owners = certOwners(lock, k.cert, true).filter((sub) => next.members.includes(sub));
+    if (owners.length === 0) {
+      if (mayDrop(k.cert.device)) {
+        moved = true;
+        continue;
+      }
+      keys.push(k);
+      continue;
+    }
+    let current: BoxCert | undefined;
+    for (const c of boxesForDevice(h, k.cert.device)) {
+      if (c.sig?.key !== k.cert.sig.key || c.box === k.cert.box || c.at <= k.cert.at) continue;
+      if (!certOwners(lock, c, false).some((sub) => owners.includes(sub))) continue;
+      if (current === undefined || c.at > current.at) current = c;
+    }
+    if (current === undefined) {
+      keys.push(k);
+      continue;
+    }
+    const eph = new Uint8Array(32);
+    inner.host.randomBytes(eph);
+    const wrapped = trySealWith(current.box, key, context, eph);
+    if (wrapped === null) {
+      keys.push(k);
+      continue;
+    }
+    moved = true;
+    keys.push({ cert: current, wrapped });
+  }
+  if (!moved) return next;
+  const { sig: _, ...rest } = next;
+  return sign({ ...rest, keys }, TAG.vault, signer);
+}
+
 /// The box key's public half this app keeps (BOX_PUB), as `install` reads it at the app's start: given so by a core put
 /// together without that start (test/real-size-asked.ts).
 export function boxKeyKnown(inner: Inner, pub: string | null): void {
@@ -5317,7 +5381,7 @@ export class Vaults {
         if (!cap.isValid()) return 0;
         // (refused as not a vault, by a station from before this device's checks: not tried again for this version,
         // as the next certificate or read comes, but as the vault moves on)
-        yield* Effect.tapError(self.#putVault(sign({ ...rest, seq: v.seq + 1, keys, at: nextVaultAt(inner, v) }, TAG.vault, signer), hostOf(inner, self.ws, v.id), cap), (e) =>
+        yield* Effect.tapError(self.#putVault(sign({ ...rest, seq: v.seq + 1, keys, at: nextVaultAt(inner, v) }, TAG.vault, signer), hostOf(inner, self.ws, v.id), cap, { wraps: { key, signer, device: who.device } }), (e) =>
           Effect.sync(() => void (e.code === "vault_invalid" && mem(inner).refused.set(vaultSlot(self.ws, v.id), v.seq))));
         return wrappedAdd.length;
       }),
@@ -5560,7 +5624,7 @@ export class Vaults {
         yield* cap.assertValid();
         // Send the revoking vault version FIRST without blocking on `PUT /vault/boxes` (keeps the 1.5s foreground
         // rekey wait budget exclusively for revocation). Any pending `/vault/boxes` sync flushes asynchronously after.
-        const first = yield* Effect.result(self.#putVault(made(v.seq, v.epoch + 1), host, cap));
+        const first = yield* Effect.result(self.#putVault(made(v.seq, v.epoch + 1), host, cap, { wraps: { key, signer, device: who.device } }));
         let nv: Vault;
         if (first._tag === "Success") {
           nv = first.success;
@@ -5756,7 +5820,7 @@ export class Vaults {
     next: Vault,
     station: string,
     cap: VaultCapability,
-    opts?: { query?: string; allowLocalFallback?: boolean },
+    opts?: { query?: string; allowLocalFallback?: boolean; wraps?: { key: Uint8Array; signer: Signer; device: string } },
   ): Effect.Effect<Vault, CoreError> {
     const self = this;
     return Effect.gen(function* () {
@@ -5766,6 +5830,14 @@ export class Vaults {
       const targets = station === ""
         ? []
         : [station, ...writeHosts(inner, self.ws, next.id).filter((s) => s !== station)];
+      // Its wraps set against the box certificates held as it is sent, not as it was built (`freshWraps`): once, before
+      // the first station is tried, so every station is brought the same signed version (one that timed out may hold
+      // it already).
+      const w = opts?.wraps;
+      const lockNow = w === undefined ? null : lockOf(inner, self.ws);
+      if (w !== undefined && lockNow !== null && !(lockNow instanceof CoreError)) {
+        next = freshWraps(inner, self.ws, lockNow, held(inner, self.ws).vaults[next.id], next, w.key, w.signer, w.device);
+      }
       for (const s of targets) {
         const put = self.#stationGuarded(cap, s, "PUT", path, next);
         const res = targets.length > 1
@@ -8041,7 +8113,7 @@ export class Vaults {
           ? `approveJoinSub=${encodeURIComponent(memberSub)}&approveJoinAt=${opts.askAt}&approveJoinDevice=${encodeURIComponent(askDevice!)}&approveJoinBox=${encodeURIComponent(askBox!)}&approveJoinSig=${encodeURIComponent(askSig!)}`
           : undefined;
         const put = yield* Effect.result(
-          self.#putVault(next, host, cap, query ? { query, allowLocalFallback: false } : undefined),
+          self.#putVault(next, host, cap, query ? { query, allowLocalFallback: false } : { wraps: { key: oldKey, signer, device: who.device } }),
         );
         if (put._tag === "Failure") {
           if (put.failure.code === "join_cancelled") {
@@ -8116,7 +8188,7 @@ export class Vaults {
           signer,
         );
         const host = hostOf(inner, self.ws, v.id);
-        const put = yield* Effect.result(self.#putVault(next, host, cap, { allowLocalFallback: false }));
+        const put = yield* Effect.result(self.#putVault(next, host, cap, { allowLocalFallback: false, wraps: { key: newKey, signer, device: who.device } }));
         if (put._tag === "Failure") {
           if (put.failure.code === "vault_conflict" && attempt < 2 && host !== "") {
             yield* Effect.ignore(readStation(inner, `${self.ws}/${host}`, { force: true }), { log: "Unhandled", message: "vault station read" });
@@ -8197,7 +8269,7 @@ export class Vaults {
             const keys = [...kept.filter((k) => !addDevices.has(k.cert.device)), ...wrappedAdd];
             const { sig: _, ...rest } = v;
             const next = sign({ ...rest, seq: v.seq + 1, members: nextMembers, keys, at: nextVaultAt(inner, v) }, TAG.vault, signer);
-            const put = yield* Effect.result(self.#putVault(next, hostOf(inner, self.ws, v.id), cap));
+            const put = yield* Effect.result(self.#putVault(next, hostOf(inner, self.ws, v.id), cap, { wraps: { key: oldKey, signer, device: who.device } }));
             if (put._tag === "Failure") {
               if (!safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && put.failure.message.includes("is not in the lock")) {
                 return yield* fail("vault_invalid", t("core-misc.vault.memberNotOnStation"));
@@ -8230,7 +8302,7 @@ export class Vaults {
             TAG.vault,
             signer,
           );
-          const put = yield* Effect.result(self.#putVault(next, hostOf(inner, self.ws, v.id), cap, { allowLocalFallback: false }));
+          const put = yield* Effect.result(self.#putVault(next, hostOf(inner, self.ws, v.id), cap, { allowLocalFallback: false, wraps: { key: newKey, signer, device: who.device } }));
           if (put._tag === "Failure") {
             if (!safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && put.failure.message.includes("is not in the lock")) {
               return yield* fail("vault_invalid", t("core-misc.vault.memberNotOnStation"));
@@ -9047,7 +9119,11 @@ export class Vaults {
                 signedNext,
                 host,
                 vCap,
-                stationsOf(inner, self.ws).length > 0 ? { allowLocalFallback: false } : undefined,
+                // (sealed before the durable write above: a recipient's box replaced meanwhile is sealed to anew)
+                {
+                  ...(stationsOf(inner, self.ws).length > 0 ? { allowLocalFallback: false } : {}),
+                  wraps: { key: newKey, signer, device: who.device },
+                },
               ),
             );
             let committed: Vault;
@@ -9195,6 +9271,7 @@ export class Vaults {
             ),
             hostOf(inner, self.ws, v.id),
             vCap,
+            { wraps: { key, signer, device: who.device } },
           );
           if (needsRecoveryHeal) {
             // Schedule `#flushPendingRecoveryCert` (serialized via `#certifying()`) so even an already-landed
