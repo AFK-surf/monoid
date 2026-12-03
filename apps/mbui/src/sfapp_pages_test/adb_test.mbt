@@ -98,7 +98,8 @@ test "an agent's request for this phone while it lacks something, or its switch 
   assert_true(t.find("需要先打开开发者选项") is None)
   assert_true(t.find("查看步骤") is None)
   assert_eq(only("允许"), 1)
-  assert_eq(only("拒绝"), 1)
+  assert_true(t.query(Button, label="拒绝") is Some(_), msg="top-right concentric deny button")
+  assert_eq(only("拒绝"), 0)
   // all it takes, but its 共享调试 switch off (2026-10-30: off at first): 允许 turns it on with it
   let (t, calls) = phone_chat_calls("chat-phone-off")
   assert_true(t.find("需要先打开共享调试") is None)
@@ -125,6 +126,43 @@ test "an agent's request for this phone while it lacks something, or its switch 
   t.draw()
   assert_eq(calls.filter(fn(c) { c.0 == "adb.on" }).length(), 0)
   assert_eq(calls.filter(fn(c) { c.0 == "adb.decide" }).length(), 1)
+}
+
+///|
+test "an agent's request for this phone refused via the top-right ×: adb.decide without scope, no 共享调试 toggle, and buttons disabled while pending" {
+  new_run()
+  let base = fixture("chat-phone-off")
+  let calls : Array[(String, Json)] = []
+  let src : Source = {
+    ..base,
+    call: fn(name, params, done) {
+      calls.push((name, params))
+      if name != "adb.decide" {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  open_chat({ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  t.run_for(@ui.move_most_ms)
+  for c in t.native_calls() {
+    if c.1 == "adb.phone" {
+      t.answer_native(c.0, adb_phone_of(wireless=true))
+    }
+  }
+  t.draw()
+  t.click(Button, label="拒绝")
+  t.draw()
+  let made = calls.filter(fn(c) { c.0 == "adb.decide" })
+  assert_eq(made.length(), 1)
+  match made[0].1 {
+    Object(m) => assert_true(m.get("scope") is None, msg="refuse must omit scope")
+    _ => fail("expected object params")
+  }
+  assert_eq(calls.filter(fn(c) { c.0 == "adb.on" }).length(), 0)
+  assert_eq(asked_native(t, "adb.switch").length(), 0)
+  assert_true(t.get(Button, label="允许").disabled)
+  assert_true(t.get(Button, label="拒绝").disabled)
 }
 
 ///|
