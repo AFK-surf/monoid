@@ -76,12 +76,17 @@ test "normalize_cli_args rewrites --data-dir and hoists subcommand past leading 
 
 test "rig RPC allowlist and UNGATED invariants match station/src/rig/module.ts" {
   debug_assert(host_sessions::is_rig_allowed_method("task.prepare"), "task.prepare allowed")
+  debug_assert(host_sessions::is_rig_allowed_method("task.files"), "task.files allowed")
   debug_assert(host_sessions::is_rig_allowed_method("file.put"), "file.put allowed")
+  debug_assert(host_sessions::is_rig_allowed_method("sync.put"), "sync.put allowed")
   debug_assert(host_sessions::is_rig_allowed_method("describe"), "describe allowed")
+  debug_assert(host_sessions::is_rig_allowed_method("rig.describe"), "rig.describe allowed")
   debug_assert(!host_sessions::is_rig_allowed_method("move.vault.put"), "move.vault.put refused")
   debug_assert(!host_sessions::is_rig_allowed_method("chat.create"), "chat.create refused")
   debug_assert(host_sessions::is_rig_ungated_method("task.get"), "task.get ungated")
   debug_assert(host_sessions::is_rig_ungated_method("task.log"), "task.log ungated")
+  debug_assert(host_sessions::is_rig_ungated_method("file.get"), "file.get ungated")
+  debug_assert(host_sessions::is_rig_ungated_method("describe"), "describe ungated")
   debug_assert(!host_sessions::is_rig_ungated_method("task.prepare"), "task.prepare gated")
   debug_assert(!host_sessions::is_rig_ungated_method("task.start"), "task.start gated")
   debug_assert(!host_sessions::is_rig_ungated_method("file.put"), "file.put gated")
