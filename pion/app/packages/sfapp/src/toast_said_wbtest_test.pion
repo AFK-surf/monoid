@@ -55,7 +55,7 @@ test "the same words said twice with their 撤销, no frame between: one toast, 
   t.run_for(motion::presence_out_ms)
   let again = press_undo(t)
   t.run_for(sf::toast_action_ms)
-  { let __mbt_aa_30265 = (shown, pressed, again, first.v, second.v); let __mbt_aa_30266 = (1, true, false, 0, 1); if !(__mbt_aa_30265 == __mbt_aa_30266) { panic("assert_eq failed at toast_said_wbtest.mbt:41") } }
+  { let __mbt_aa_30300 = (shown, pressed, again, first.v, second.v); let __mbt_aa_30301 = (1, true, false, 0, 1); if !(__mbt_aa_30300 == __mbt_aa_30301) { panic("assert_eq failed at toast_said_wbtest.mbt:41") } }
 }
 
 ///|
@@ -78,7 +78,7 @@ test "a toast said as the one before it would time out: the one before goes, the
   )
   let pressed = press_undo(t)
   t.run_for(motion::presence_out_ms)
-  { let __mbt_aa_30267 = (stays, pressed, first.v, second.v); let __mbt_aa_30268 = ((true, true, "已归档「收集视频」"), true, 0, 1); if !(__mbt_aa_30267 == __mbt_aa_30268) { panic("assert_eq failed at toast_said_wbtest.mbt:64") } }
+  { let __mbt_aa_30302 = (stays, pressed, first.v, second.v); let __mbt_aa_30303 = ((true, true, "已归档「收集视频」"), true, 0, 1); if !(__mbt_aa_30302 == __mbt_aa_30303) { panic("assert_eq failed at toast_said_wbtest.mbt:64") } }
 }
 
 ///|
@@ -110,7 +110,7 @@ test "a toast held and moved across slowly: its 撤销 where it is drawn, presse
   }
   t.release(x + 10.0 + toast_held_by, y + h / 2.0)
   let back = mbt_compat::opt_unwrap(t.query(.Button, label="撤销")).rect
-  { let __mbt_aa_30269 = (held.0 - at_rest.0, pressed, back == at_rest, t.query(.Status, label="已归档「夜里的构建又失败了」") is Some(_)); let __mbt_aa_30270 = (toast_held_by, true, true, true); let __mbt_aa_30271 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at_rest; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = held; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = back; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_30269 == __mbt_aa_30270) { panic("assert_eq failed at toast_said_wbtest.mbt:96" + ": " + __mbt_aa_30271) } }
+  { let __mbt_aa_30304 = (held.0 - at_rest.0, pressed, back == at_rest, t.query(.Status, label="已归档「夜里的构建又失败了」") is Some(_)); let __mbt_aa_30305 = (toast_held_by, true, true, true); let __mbt_aa_30306 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at_rest; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = held; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = back; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_30304 == __mbt_aa_30305) { panic("assert_eq failed at toast_said_wbtest.mbt:96" + ": " + __mbt_aa_30306) } }
 }
 
 ///|
@@ -152,5 +152,5 @@ test "a toast with its 撤销 coming in: its 撤销's ground faded as the toast'
     (Some(g), Some(u)) => (u.to_double() - g.to_double() * 0.09).abs() <= 1.0
     _ => false
   }
-  { let __mbt_aa_30272 = as_faded; let __mbt_aa_30273 : String = "\{mbt_compat::mbt_debug_render(match (toast) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf((__mbt_dbg_o_0).to_string())), None => mbt_compat::mbt_debug_none() })} \{mbt_compat::mbt_debug_render(match (undo) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf((__mbt_dbg_o_0).to_string())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_30272) { panic("assertion failed at toast_said_wbtest.mbt:138: " + __mbt_aa_30273) } }
+  { let __mbt_aa_30307 = as_faded; let __mbt_aa_30308 : String = "\{mbt_compat::mbt_debug_render(match (toast) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf((__mbt_dbg_o_0).to_string())), None => mbt_compat::mbt_debug_none() })} \{mbt_compat::mbt_debug_render(match (undo) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf((__mbt_dbg_o_0).to_string())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_30307) { panic("assertion failed at toast_said_wbtest.mbt:138: " + __mbt_aa_30308) } }
 }

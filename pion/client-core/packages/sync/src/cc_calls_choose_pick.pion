@@ -412,16 +412,33 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
         ChooseSaved::Op("session.settings", base_codec::json_obj(p), None)
       }
     }
-    present::ChooseOf::Connect(cid) => {
+    present::ChooseOf::Connect(cid, worker) => {
       let bind : Array[(String, base_codec::Json)] = [("model", present::cj_at(next, "model")), ("effort", text_of("effort")), ("profile", present::cj_at(next, "profile"))]
       match present::cj_get(next, "profiles") {
         Some(base_codec::Json::Arr(xs)) => if xs.length() > 1 { bind.push(("profiles", base_codec::json_arr(xs))) }
         _ => ()
       }
-      if !present::cj_eq(present::cj_at(next, "runtime"), present::cj_at(value, "runtime")) {
+      // (Workers' own run always names its runtime: none may be kept yet; picked back to the connect's own, they follow
+      // it again)
+      if worker || !present::cj_eq(present::cj_at(next, "runtime"), present::cj_at(value, "runtime")) {
         bind.push(("runtime", present::cj_at(next, "runtime")))
       }
-      ChooseSaved::Op("connect.put", base_codec::json_obj([("station", base_codec::json_str(station)), ("id", base_codec::json_str(cid)), ("input", base_codec::json_obj([("bind", base_codec::json_obj(bind))]))]), None)
+      let follows = if worker {
+        match self.choose_now_of(station, present::ChooseOf::Connect(cid, false)) {
+          Ok(Some(n)) => present::choose_same_run(next, n.value)
+          _ => false
+        }
+      } else {
+        false
+      }
+      let input = if !worker {
+        base_codec::json_obj([("bind", base_codec::json_obj(bind))])
+      } else if follows {
+        base_codec::json_obj([("workerBind", base_codec::Json::Null)])
+      } else {
+        base_codec::json_obj([("workerBind", base_codec::json_obj(bind))])
+      }
+      ChooseSaved::Op("connect.put", base_codec::json_obj([("station", base_codec::json_str(station)), ("id", base_codec::json_str(cid)), ("input", input)]), None)
     }
   }
   // (one asked of the station: what was picked shown until it is answered; dropped if it fails, `unsaved`)

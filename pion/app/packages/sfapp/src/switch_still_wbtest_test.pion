@@ -93,14 +93,14 @@ fn still_open(s : StillScreen) -> (ui::Tester, sfbase::Source, signals::Signal[I
   let base = sffixture::fixture("chat")
   // (read as the core's topic is worked out: a change of it told as the core tells one, to what holds the list)
   let bump = signals::signal(0)
-  let made : sfbase::Source = { let __mbt_su_b_28750 = base; let __mbt_su_f_28751 : () -> Bool = fn() { true }; let __mbt_su_f_28752 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let made : sfbase::Source = { let __mbt_su_b_28785 = base; let __mbt_su_f_28786 : () -> Bool = fn() { true }; let __mbt_su_f_28787 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let t = (base.topic_read)(name, params)
     if name == "chats" {
-      { let __mbt_su_b_28753 : sfbase::Topic = t; sfbase::Topic::{ value: still_chats(t.value, bump.get(), params), error: __mbt_su_b_28753.error, version: __mbt_su_b_28753.version } }
+      { let __mbt_su_b_28788 : sfbase::Topic = t; sfbase::Topic::{ value: still_chats(t.value, bump.get(), params), error: __mbt_su_b_28788.error, version: __mbt_su_b_28788.version } }
     } else {
       t
     }
-  }; sfbase::Source::{ ..__mbt_su_b_28750, reads_ahead: __mbt_su_f_28751, topic_read: __mbt_su_f_28752 } }
+  }; sfbase::Source::{ ..__mbt_su_b_28785, reads_ahead: __mbt_su_f_28786, topic_read: __mbt_su_f_28787 } }
   let src = sffixture::round_trip_again(sffixture::round_trip(made, still_late), 0.0, late=fn(_, _) { still_late })
   sfbase::open_chat(still_chat("s-c1", "整理发布清单"))
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=s.w, h=s.h, platform=0, loc="src/sfapp/switch_still_wbtest.mbt:94:11-94:96@stillfail")
@@ -177,7 +177,7 @@ fn still_each(walk : (StillScreen) -> Array[String]) -> Unit {
     }
   }
   if found.length() > 0 {
-    { let __mbt_aa_28754 = found.join("\n"); panic("abort: fail at switch_still_wbtest.mbt:166: " + __mbt_aa_28754) }
+    { let __mbt_aa_28789 = found.join("\n"); panic("abort: fail at switch_still_wbtest.mbt:166: " + __mbt_aa_28789) }
   }
 }
 

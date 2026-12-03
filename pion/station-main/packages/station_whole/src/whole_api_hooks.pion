@@ -72,6 +72,9 @@ pub struct WholeApiRuntimeHooks {
   pub mut on_replica_mark : Option[(String, base_codec::Json) -> Unit]
   pub mut connect_status_of : Option[(String) -> Option[(String, Option[String])]]
   pub mut full_workspaces : Option[() -> Array[String]]
+  /// Each account's check (`profile_status.check_json`, `profile_checks_of_db`): what a connect's bind is checked
+  /// against (`live_accounts`), as Node's `hub.config()` has it.
+  pub mut profile_checks : Option[() -> Map[String, base_codec::Json]]
   pub mut read_only_handover_cell : Array[Bool]
 }
 
@@ -133,6 +136,7 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     on_replica_mark: None,
     connect_status_of: None,
     full_workspaces: None,
+    profile_checks: None,
     read_only_handover_cell: [true],
   }
 }

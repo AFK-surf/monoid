@@ -143,7 +143,7 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
       let r = present::resolve_choice(options, asked, lang, subsets=present::cj_true(ov, "accountSubsets"))
       Ok(Some(ChooseNow::{ options, value: present::picked_value(r), current: base_codec::Json::Null, fixed: false, quiet: false, runnable: 0 }))
     }
-    present::ChooseOf::Connect(id) => {
+    present::ChooseOf::Connect(id, worker) => {
       let ov = match self.choose_overview(station) {
         Some(x) => x
         None => return Ok(None)
@@ -159,7 +159,8 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
       if present::cj_none(connect) {
         return Err(protocol::CoreError::{ code: "http_404", message: i18n::tr(lang, "core-logic.choose.error.no_connect") })
       }
-      let bind = present::cj_at(connect, "bind")
+      let worker_bind = if worker { present::cj_at(connect, "workerBind") } else { base_codec::Json::Null }
+      let bind = if present::cj_none(worker_bind) { present::cj_at(connect, "bind") } else { worker_bind }
       // (a station from before keeps a connect on the runtime it was made with)
       let switchable = present::cj_true(ov, "connectRuntimeChange")
       let all = present::station_models(ov, now, lang)

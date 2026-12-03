@@ -803,42 +803,107 @@ test "Comma: a connect's page says Comma's words, no way of making sessions and 
     { let __mbt_aa_26700 = t.find(w) is Some(_); let __mbt_aa_26701 : String = w + ": " + mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_26700) { panic("assertion failed at settings_wbtest.mbt:826: " + __mbt_aa_26701) } }
   }
   { let __mbt_aa_26702 = t.query(.Link, label="会话") is Option::None; let __mbt_aa_26703 : String = "its way of making sessions is one: no row to change it"; if !(__mbt_aa_26702) { panic("assertion failed at settings_wbtest.mbt:828: " + __mbt_aa_26703) } }
-  // (its note under the model: no single session to switch)
-  { let __mbt_aa_26704 = t.find("运行于 Claude Code，创建后无法更改；如需使用其他运行时，请新建连接。") is Some(_); if !(__mbt_aa_26704) { panic("assertion failed at settings_wbtest.mbt:830: expected true") } }
-  { let __mbt_aa_26705 = t.find("单会话的当前会话下一条起用新模型") is Option::None; if !(__mbt_aa_26705) { panic("assertion failed at settings_wbtest.mbt:831: expected true") } }
-  { let __mbt_aa_26706 = t.find("Slack") is Option::None; let __mbt_aa_26707 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_26706) { panic("assertion failed at settings_wbtest.mbt:832: " + __mbt_aa_26707) } }
+  // (its note under the model, of a station that lets its runtime change: no single session to switch)
+  { let __mbt_aa_26704 = t.find("运行于 Claude Code。新会话用新设置。") is Some(_); let __mbt_aa_26705 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_26704) { panic("assertion failed at settings_wbtest.mbt:830: " + __mbt_aa_26705) } }
+  { let __mbt_aa_26706 = t.find("单会话") is Option::None; if !(__mbt_aa_26706) { panic("assertion failed at settings_wbtest.mbt:831: expected true") } }
+  { let __mbt_aa_26707 = t.find("Slack") is Option::None; let __mbt_aa_26708 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_26707) { panic("assertion failed at settings_wbtest.mbt:832: " + __mbt_aa_26708) } }
   t.click(.Button, label="更多")
   t.frame()
   t.tap_text("删除连接")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_26708 = t.find("断开 Comma 连接；如需移除设备，请在 Comma 的 still.fail 页面操作。") is Some(_); let __mbt_aa_26709 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_26708) { panic("assertion failed at settings_wbtest.mbt:837: " + __mbt_aa_26709) } }
-  { let __mbt_aa_26710 = t.find("Slack") is Option::None; if !(__mbt_aa_26710) { panic("assertion failed at settings_wbtest.mbt:841: expected true") } }
+  { let __mbt_aa_26709 = t.find("断开 Comma 连接；如需移除设备，请在 Comma 的 still.fail 页面操作。") is Some(_); let __mbt_aa_26710 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_26709) { panic("assertion failed at settings_wbtest.mbt:837: " + __mbt_aa_26710) } }
+  { let __mbt_aa_26711 = t.find("Slack") is Option::None; if !(__mbt_aa_26711) { panic("assertion failed at settings_wbtest.mbt:841: expected true") } }
+}
+
+///|
+test "Comma: a connect's Workers on the Router's model, said so; their own picked in one step beside its ×, which puts them back; none for a Slack, Feishu or group connect" {
+  for w in [390.0, 1280.0] {
+    let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect-comma", w=w)
+    let said = fn() { mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|") }
+    let worker_y = mbt_compat::opt_unwrap(t.find("Worker 模型")).1
+    let model_y = mbt_compat::opt_unwrap(mbt_compat::arr_iter(t.words()).find_first(fn(x) { x.0 == "模型" })).2
+    { let __mbt_aa_26712 = model_y < worker_y; let __mbt_aa_26713 : String = "under its model at \{mbt_compat::double_to_string(w)}: " + said(); if !(__mbt_aa_26712) { panic("assertion failed at settings_wbtest.mbt:851: " + __mbt_aa_26713) } }
+    let worker_value = fn(name : String) {
+      mbt_compat::arr_iter(t.words()).find_first(fn(x) { x.0 == name && (x.2 - worker_y).abs() < 30.0 })
+    }
+    let cross = fn() { t.query(.Button, label="恢复使用 Router 模型") }
+    // (the page's own rules for what this row draws: none broken; another part's aside)
+    let row_faults = fn() {
+      mbt_compat::arr_filter(t.audit(), fn(f) { f.contains("Worker") || f.contains("Router") || f.contains("GPT-6.2") || f.contains("sfpages/connect.mbt") || f.contains("sfpages/model_triple.mbt") })
+    }
+    // by default: the Router's, said so, no ×
+    { let __mbt_aa_26714 = worker_value("使用 Router 模型") is Some(_); let __mbt_aa_26715 : String = "the Router's at \{mbt_compat::double_to_string(w)}: " + said(); if !(__mbt_aa_26714) { panic("assertion failed at settings_wbtest.mbt:861: " + __mbt_aa_26715) } }
+    { let __mbt_aa_26716 = cross() is Option::None; let __mbt_aa_26717 : String = "no × at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_26716) { panic("assertion failed at settings_wbtest.mbt:862: " + __mbt_aa_26717) } }
+    { let __mbt_aa_26718 = row_faults(); let __mbt_aa_26719 : String = "by default at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_26718 == []) { panic("assert_eq failed at settings_wbtest.mbt:863" + ": " + __mbt_aa_26719) } }
+    // picked in one step: its control's panel, another model; the × beside it
+    let (_, x, y, ww, hh, _) = mbt_compat::opt_unwrap(worker_value("使用 Router 模型"))
+    t.tap(x + ww / 2.0, y + hh / 2.0)
+    t.run_for(ui::move_most_ms)
+    t.tap_text("GPT-6.2 Sol")
+    t.run_for(ui::move_most_ms)
+    { let __mbt_aa_26720 = worker_value("GPT-6.2 Sol") is Some(_); let __mbt_aa_26721 : String = "the Workers' own at \{mbt_compat::double_to_string(w)}: " + said(); if !(__mbt_aa_26720) { panic("assertion failed at settings_wbtest.mbt:870: " + __mbt_aa_26721) } }
+    { let __mbt_aa_26722 = worker_value("使用 Router 模型") is None; if !(__mbt_aa_26722) { panic("assertion failed at settings_wbtest.mbt:871: expected true") } }
+    let (cx, cy, cw, ch) = mbt_compat::opt_unwrap(cross()).rect
+    { let __mbt_aa_26723 = cw >= 28.0 && ch >= 28.0; let __mbt_aa_26724 : String = "its × at \{mbt_compat::double_to_string(w)}: \{mbt_compat::double_to_string(cw)}x\{mbt_compat::double_to_string(ch)}"; if !(__mbt_aa_26723) { panic("assertion failed at settings_wbtest.mbt:873: " + __mbt_aa_26724) } }
+    { let __mbt_aa_26725 = row_faults(); let __mbt_aa_26726 : String = "with its own at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_26725 == []) { panic("assert_eq failed at settings_wbtest.mbt:874" + ": " + __mbt_aa_26726) } }
+    // its ×: back on the Router's, the × gone
+    t.tap(cx + cw / 2.0, cy + ch / 2.0)
+    t.run_for(ui::move_most_ms)
+    { let __mbt_aa_26727 = worker_value("使用 Router 模型") is Some(_) && worker_value("GPT-6.2 Sol") is None; let __mbt_aa_26728 : String = "the Router's again at \{mbt_compat::double_to_string(w)}: " + said(); if !(__mbt_aa_26727) { panic("assertion failed at settings_wbtest.mbt:878: " + __mbt_aa_26728) } }
+    { let __mbt_aa_26729 = cross() is Option::None; let __mbt_aa_26730 : String = "its × gone at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_26729) { panic("assertion failed at settings_wbtest.mbt:879: " + __mbt_aa_26730) } }
+  }
+  for mode in ["settings-connect", "settings-connect-feishu", "settings-connect-group"] {
+    let t = settings_tester("connect:ws1/st1#k1", mode=mode, w=1280.0)
+    { let __mbt_aa_26731 = t.find("运行方式") is Some(_); let __mbt_aa_26732 : String = mode; if !(__mbt_aa_26731) { panic("assertion failed at settings_wbtest.mbt:883: " + __mbt_aa_26732) } }
+    { let __mbt_aa_26733 = t.find("Worker 模型") is Option::None; let __mbt_aa_26734 : String = mode; if !(__mbt_aa_26733) { panic("assertion failed at settings_wbtest.mbt:884: " + __mbt_aa_26734) } }
+  }
+}
+
+///|
+test "Comma: with nothing to run on its station, the Workers' own model still shows with its ×, which puts them back" {
+  for w in [390.0, 1280.0] {
+    let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect-comma", w=w)
+    let said = fn() { mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|") }
+    // none of their own: no row while nothing runs here
+    settings::fixture_runs_none("")
+    t.run_for(ui::move_most_ms)
+    { let __mbt_aa_26735 = t.find("Worker 模型") is Option::None; let __mbt_aa_26736 : String = "no row without one of their own at \{mbt_compat::double_to_string(w)}: " + said(); if !(__mbt_aa_26735) { panic("assertion failed at settings_wbtest.mbt:896: " + __mbt_aa_26736) } }
+    settings::fixture_runs_none("gpt-6.2-sol")
+    t.run_for(ui::move_most_ms)
+    { let __mbt_aa_26737 = t.find("Worker 模型") is Some(_); let __mbt_aa_26738 : String = "their own still shown at \{mbt_compat::double_to_string(w)}: " + said(); if !(__mbt_aa_26737) { panic("assertion failed at settings_wbtest.mbt:899: " + __mbt_aa_26738) } }
+    let (cx, cy, cw, ch) = mbt_compat::opt_unwrap(t.query(.Button, label="恢复使用 Router 模型")).rect
+    { let __mbt_aa_26739 = cw >= 28.0 && ch >= 28.0; let __mbt_aa_26740 : String = "its × at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_26739) { panic("assertion failed at settings_wbtest.mbt:901: " + __mbt_aa_26740) } }
+    t.tap(cx + cw / 2.0, cy + ch / 2.0)
+    t.run_for(ui::move_most_ms)
+    { let __mbt_aa_26741 = settings::fixture_worker_model(); let __mbt_aa_26742 = ""; let __mbt_aa_26743 : String = "× put them back at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_26741 == __mbt_aa_26742) { panic("assert_eq failed at settings_wbtest.mbt:904" + ": " + __mbt_aa_26743) } }
+    { let __mbt_aa_26744 = t.find("Worker 模型") is Option::None; let __mbt_aa_26745 : String = "back on the Router's, nothing runs here: no row at \{mbt_compat::double_to_string(w)}: " + said(); if !(__mbt_aa_26744) { panic("assertion failed at settings_wbtest.mbt:905: " + __mbt_aa_26745) } }
+  }
 }
 
 ///|
 test "飞书: a connect's page with no sessions yet, and its delete, say nothing of Slack" {
   let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect-feishu", w=1280.0)
   for w in ["飞书助手", "飞书 · Willow", "每个群一个会话", "暂无会话，在群里 @飞书助手 或私聊它即可开始"] {
-    { let __mbt_aa_26711 = t.find(w) is Some(_); let __mbt_aa_26712 : String = w + ": " + mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_26711) { panic("assertion failed at settings_wbtest.mbt:848: " + __mbt_aa_26712) } }
+    { let __mbt_aa_26746 = t.find(w) is Some(_); let __mbt_aa_26747 : String = w + ": " + mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_26746) { panic("assertion failed at settings_wbtest.mbt:913: " + __mbt_aa_26747) } }
   }
-  { let __mbt_aa_26713 = t.find("Slack") is Option::None; let __mbt_aa_26714 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_26713) { panic("assertion failed at settings_wbtest.mbt:850: " + __mbt_aa_26714) } }
+  { let __mbt_aa_26748 = t.find("Slack") is Option::None; let __mbt_aa_26749 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_26748) { panic("assertion failed at settings_wbtest.mbt:915: " + __mbt_aa_26749) } }
   t.click(.Button, label="更多")
   t.frame()
   t.tap_text("删除连接")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_26715 = t.find("连接将断开。开放平台中的应用需要你手动删除。") is Some(_); let __mbt_aa_26716 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_26715) { panic("assertion failed at settings_wbtest.mbt:855: " + __mbt_aa_26716) } }
-  { let __mbt_aa_26717 = t.find("Slack") is Option::None; if !(__mbt_aa_26717) { panic("assertion failed at settings_wbtest.mbt:856: expected true") } }
+  { let __mbt_aa_26750 = t.find("连接将断开。开放平台中的应用需要你手动删除。") is Some(_); let __mbt_aa_26751 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_26750) { panic("assertion failed at settings_wbtest.mbt:920: " + __mbt_aa_26751) } }
+  { let __mbt_aa_26752 = t.find("Slack") is Option::None; if !(__mbt_aa_26752) { panic("assertion failed at settings_wbtest.mbt:921: expected true") } }
 }
 
 ///|
 test "settings: the account's page has the accounts on this device on its one card (Me.kt): 退出登录 beside who it is" {
   let t = settings_tester("me")
-  { let __mbt_aa_26718 = t.find("此设备上的账号") is Option::None; if !(__mbt_aa_26718) { panic("assertion failed at settings_wbtest.mbt:862: expected true") } }
+  { let __mbt_aa_26753 = t.find("此设备上的账号") is Option::None; if !(__mbt_aa_26753) { panic("assertion failed at settings_wbtest.mbt:927: expected true") } }
   let (_, name_y) = mbt_compat::opt_unwrap(t.find("lin@example.com · Google 账号"))
   let (_, out_y) = mbt_compat::opt_unwrap(t.find("退出登录"))
   // on the account's own row, not on one of its own below it
-  { let __mbt_aa_26719 = (out_y - name_y).abs() < row_h; if !(__mbt_aa_26719) { panic("assertion failed at settings_wbtest.mbt:866: expected true") } }
-  { let __mbt_aa_26720 = t.find("登录另一个账号") is Some(_); if !(__mbt_aa_26720) { panic("assertion failed at settings_wbtest.mbt:867: expected true") } }
+  { let __mbt_aa_26754 = (out_y - name_y).abs() < row_h; if !(__mbt_aa_26754) { panic("assertion failed at settings_wbtest.mbt:931: expected true") } }
+  { let __mbt_aa_26755 = t.find("登录另一个账号") is Some(_); if !(__mbt_aa_26755) { panic("assertion failed at settings_wbtest.mbt:932: expected true") } }
 }
 
 ///|
@@ -869,15 +934,15 @@ test "settings: where the account is signed in, read the first time, is its card
   let (read_x, read_y, read_w, read_h) = mbt_compat::opt_unwrap(card_under(read, mbt_compat::opt_unwrap(read.rect_of("Pixel 9 · still.fail"))))
   let t = settings_tester("me", mode="settings-me-reading")
   t.run_for(sf::later_ms)
-  { let __mbt_aa_26721 = t.find("正在读取") is Option::None; if !(__mbt_aa_26721) { panic("assertion failed at settings_wbtest.mbt:898: expected true") } }
+  { let __mbt_aa_26756 = t.find("正在读取") is Option::None; if !(__mbt_aa_26756) { panic("assertion failed at settings_wbtest.mbt:963: expected true") } }
   let (x, y, w, _) = t.get(.Status, label="正在读取").rect
   // its card where the card will be, no glyph in it
   let (card_x, card_y, card_w, card_h) = mbt_compat::opt_unwrap(card_under(t, (x, y, w, 1.0)))
-  { let __mbt_aa_26722 = (card_x, card_y, card_w); let __mbt_aa_26723 = (read_x, read_y, read_w); if !(__mbt_aa_26722 == __mbt_aa_26723) { panic("assert_eq failed at settings_wbtest.mbt:902") } }
-  { let __mbt_aa_26724 = mbt_compat::arr_iter(t.drawn_glyphs()).all(fn(g) { g.1 < card_y || g.1 > card_y + card_h }); if !(__mbt_aa_26724) { panic("assertion failed at settings_wbtest.mbt:903: expected true") } }
+  { let __mbt_aa_26757 = (card_x, card_y, card_w); let __mbt_aa_26758 = (read_x, read_y, read_w); if !(__mbt_aa_26757 == __mbt_aa_26758) { panic("assert_eq failed at settings_wbtest.mbt:967") } }
+  { let __mbt_aa_26759 = mbt_compat::arr_iter(t.drawn_glyphs()).all(fn(g) { g.1 < card_y || g.1 > card_y + card_h }); if !(__mbt_aa_26759) { panic("assertion failed at settings_wbtest.mbt:968: expected true") } }
   // 注销账号's card as far under it as under the card once read
   let (_, delete, _, _) = mbt_compat::opt_unwrap(t.rect_of("注销账号"))
-  { let __mbt_aa_26725 = delete - (card_y + card_h); let __mbt_aa_26726 = read_delete - (read_y + read_h); if !(__mbt_aa_26725 == __mbt_aa_26726) { panic("assert_eq failed at settings_wbtest.mbt:906") } }
+  { let __mbt_aa_26760 = delete - (card_y + card_h); let __mbt_aa_26761 = read_delete - (read_y + read_h); if !(__mbt_aa_26760 == __mbt_aa_26761) { panic("assert_eq failed at settings_wbtest.mbt:971") } }
 }
 
 ///|
@@ -890,14 +955,14 @@ test "settings: where the account is signed in, read the first time, is its card
 fn stations_unread_net() -> ui::Tester {
   new_run()
   let base = sffixture::fixture("settings")
-  let src : sfbase::Source = { let __mbt_su_b_26727 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_26762 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "stationNet" {
       sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Null), error: Option::None, version: 1 }
     } else {
       base.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_26727.topic_key, topic_keyed: __mbt_su_b_26727.topic_keyed, topic_scope: __mbt_su_b_26727.topic_scope, topic_alive: __mbt_su_b_26727.topic_alive, topic_lease_own: __mbt_su_b_26727.topic_lease_own, waits: __mbt_su_b_26727.waits, generation: __mbt_su_b_26727.generation, call: __mbt_su_b_26727.call, call_bytes: __mbt_su_b_26727.call_bytes, read_bytes: __mbt_su_b_26727.read_bytes, read_going: __mbt_su_b_26727.read_going, stream: __mbt_su_b_26727.stream, cancel: __mbt_su_b_26727.cancel, sign_in: __mbt_su_b_26727.sign_in, signing_in: __mbt_su_b_26727.signing_in, sign_in_step: __mbt_su_b_26727.sign_in_step, picture: __mbt_su_b_26727.picture, picture_waits: __mbt_su_b_26727.picture_waits, fatal: __mbt_su_b_26727.fatal, file: __mbt_su_b_26727.file, poster: __mbt_su_b_26727.poster, draft_picture: __mbt_su_b_26727.draft_picture, images: __mbt_su_b_26727.images, now: __mbt_su_b_26727.now, leave: __mbt_su_b_26727.leave, release: __mbt_su_b_26727.release, refresh: __mbt_su_b_26727.refresh, read_only: __mbt_su_b_26727.read_only, reads_ahead: __mbt_su_b_26727.reads_ahead, asks_devices: __mbt_su_b_26727.asks_devices, asks_outline: __mbt_su_b_26727.asks_outline, switches_ahead: __mbt_su_b_26727.switches_ahead, asks_station_updates: __mbt_su_b_26727.asks_station_updates, asks_station_move: __mbt_su_b_26727.asks_station_move, asks_station_workspaces: __mbt_su_b_26727.asks_station_workspaces, asks_terminals: __mbt_su_b_26727.asks_terminals, asks_agent_rates: __mbt_su_b_26727.asks_agent_rates, swr_views: __mbt_su_b_26727.swr_views, gates_opens: __mbt_su_b_26727.gates_opens } }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, loc="src/sfapp/settings_wbtest.mbt:929:11-929:88@stillfail")
+  }, topic_key: __mbt_su_b_26762.topic_key, topic_keyed: __mbt_su_b_26762.topic_keyed, topic_scope: __mbt_su_b_26762.topic_scope, topic_alive: __mbt_su_b_26762.topic_alive, topic_lease_own: __mbt_su_b_26762.topic_lease_own, waits: __mbt_su_b_26762.waits, generation: __mbt_su_b_26762.generation, call: __mbt_su_b_26762.call, call_bytes: __mbt_su_b_26762.call_bytes, read_bytes: __mbt_su_b_26762.read_bytes, read_going: __mbt_su_b_26762.read_going, stream: __mbt_su_b_26762.stream, cancel: __mbt_su_b_26762.cancel, sign_in: __mbt_su_b_26762.sign_in, signing_in: __mbt_su_b_26762.signing_in, sign_in_step: __mbt_su_b_26762.sign_in_step, picture: __mbt_su_b_26762.picture, picture_waits: __mbt_su_b_26762.picture_waits, fatal: __mbt_su_b_26762.fatal, file: __mbt_su_b_26762.file, poster: __mbt_su_b_26762.poster, draft_picture: __mbt_su_b_26762.draft_picture, images: __mbt_su_b_26762.images, now: __mbt_su_b_26762.now, leave: __mbt_su_b_26762.leave, release: __mbt_su_b_26762.release, refresh: __mbt_su_b_26762.refresh, read_only: __mbt_su_b_26762.read_only, reads_ahead: __mbt_su_b_26762.reads_ahead, asks_devices: __mbt_su_b_26762.asks_devices, asks_outline: __mbt_su_b_26762.asks_outline, switches_ahead: __mbt_su_b_26762.switches_ahead, asks_station_updates: __mbt_su_b_26762.asks_station_updates, asks_station_move: __mbt_su_b_26762.asks_station_move, asks_station_workspaces: __mbt_su_b_26762.asks_station_workspaces, asks_terminals: __mbt_su_b_26762.asks_terminals, asks_agent_rates: __mbt_su_b_26762.asks_agent_rates, swr_views: __mbt_su_b_26762.swr_views, gates_opens: __mbt_su_b_26762.gates_opens } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, loc="src/sfapp/settings_wbtest.mbt:994:11-994:88@stillfail")
   sfbase::open_setting("stations")
   t.draw()
   t.run_for(ui::move_most_ms)
@@ -928,11 +993,11 @@ fn chip_fill(t : ui::Tester, words : String) -> (Double, Double) {
 ///|
 test "settings: a station's network not open yet (stationNet's null) waits as its line's bones, no arrows over nothing" {
   let t = stations_unread_net()
-  { let __mbt_aa_26728 = t.find("Willow") is Some(_); if !(__mbt_aa_26728) { panic("assertion failed at settings_wbtest.mbt:960: expected true") } }
+  { let __mbt_aa_26763 = t.find("Willow") is Some(_); if !(__mbt_aa_26763) { panic("assertion failed at settings_wbtest.mbt:1025: expected true") } }
   // (the line it would be is there, unseen, keeping its room; its bones over it draw no words)
   let shown = fn(s : String) { mbt_compat::arr_filter(t.words(), fn(w) { w.0 == s && w.5 > 0.0 }).length() > 0 }
-  { let __mbt_aa_26729 = shown("↑"); if __mbt_aa_26729 { panic("assertion failed at settings_wbtest.mbt:963: expected false") } }
-  { let __mbt_aa_26730 = shown("↓"); if __mbt_aa_26730 { panic("assertion failed at settings_wbtest.mbt:964: expected false") } }
+  { let __mbt_aa_26764 = shown("↑"); if __mbt_aa_26764 { panic("assertion failed at settings_wbtest.mbt:1028: expected false") } }
+  { let __mbt_aa_26765 = shown("↓"); if __mbt_aa_26765 { panic("assertion failed at settings_wbtest.mbt:1029: expected false") } }
 }
 
 ///|
@@ -944,10 +1009,10 @@ test "settings: a station's network not open yet waits at the end of its metric 
   let bars = mbt_compat::arr_filter(t.drawn_rects(), fn(r) {
     r.4 >> 8 == line && r.0 > mem_x + mem_w && r.1 >= mem_y - 2.0 && r.1 + r.3 <= mem_y + mem_h + 4.0
   })
-  { let __mbt_aa_26731 = bars.length(); let __mbt_aa_26732 = 1; let __mbt_aa_26733 : String = "expected the latency's one bone bar on line 2, got \{bars.length()}"; if !(__mbt_aa_26731 == __mbt_aa_26732) { panic("assert_eq failed at settings_wbtest.mbt:976" + ": " + __mbt_aa_26733) } }
+  { let __mbt_aa_26766 = bars.length(); let __mbt_aa_26767 = 1; let __mbt_aa_26768 : String = "expected the latency's one bone bar on line 2, got \{bars.length()}"; if !(__mbt_aa_26766 == __mbt_aa_26767) { panic("assert_eq failed at settings_wbtest.mbt:1041" + ": " + __mbt_aa_26768) } }
   // Bars stay strictly to the right of the meters and inside the 390pt viewport
   for r in bars {
-    { let __mbt_aa_26734 = r.0 > mem_x + mem_w && r.0 + r.2 < 390.0; let __mbt_aa_26735 : String = "bar out of place: \{mbt_compat::double_to_string(r.0)}, \{mbt_compat::double_to_string(r.2)}"; if !(__mbt_aa_26734) { panic("assertion failed at settings_wbtest.mbt:979: " + __mbt_aa_26735) } }
+    { let __mbt_aa_26769 = r.0 > mem_x + mem_w && r.0 + r.2 < 390.0; let __mbt_aa_26770 : String = "bar out of place: \{mbt_compat::double_to_string(r.0)}, \{mbt_compat::double_to_string(r.2)}"; if !(__mbt_aa_26769) { panic("assertion failed at settings_wbtest.mbt:1044: " + __mbt_aa_26770) } }
   }
 }
 
@@ -960,8 +1025,8 @@ test "settings: an offline station keeps the same 2-line structure and summary l
   let (_, y_off, _, _) = mbt_compat::opt_unwrap(t.rect_of("离线 · 2 天前"))
   let online_gap = y_mem - y_willow
   let offline_gap = y_off - y_maple
-  { let __mbt_aa_26736 = y_maple > y_mem; let __mbt_aa_26737 : String = "Maple should sit below Willow's line 2"; if !(__mbt_aa_26736) { panic("assertion failed at settings_wbtest.mbt:992: " + __mbt_aa_26737) } }
-  { let __mbt_aa_26738 = (online_gap - offline_gap).abs() < 1.0; let __mbt_aa_26739 : String = "online line gap \{mbt_compat::double_to_string(online_gap)} vs offline line gap \{mbt_compat::double_to_string(offline_gap)}"; if !(__mbt_aa_26738) { panic("assertion failed at settings_wbtest.mbt:993: " + __mbt_aa_26739) } }
+  { let __mbt_aa_26771 = y_maple > y_mem; let __mbt_aa_26772 : String = "Maple should sit below Willow's line 2"; if !(__mbt_aa_26771) { panic("assertion failed at settings_wbtest.mbt:1057: " + __mbt_aa_26772) } }
+  { let __mbt_aa_26773 = (online_gap - offline_gap).abs() < 1.0; let __mbt_aa_26774 : String = "online line gap \{mbt_compat::double_to_string(online_gap)} vs offline line gap \{mbt_compat::double_to_string(offline_gap)}"; if !(__mbt_aa_26773) { panic("assertion failed at settings_wbtest.mbt:1058: " + __mbt_aa_26774) } }
 }
 
 ///|
@@ -974,11 +1039,11 @@ test "settings: a station's row with its CPU, memory and disk all low keeps ever
     let shown = mbt_compat::arr_map(mbt_compat::arr_filter(t.words(), fn(x) { x.5 > 0.5 }), fn(x) { x.0 })
     // Each in its own place on 390pt and 320pt alike, whole beside the latency: the CPU's an icon alone (its words read
     // out), memory's and disk's what is left.
-    { let __mbt_aa_26740 = shown.contains("5.8G"); let __mbt_aa_26741 : String = "\{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_26740) { panic("assertion failed at settings_wbtest.mbt:1009: " + __mbt_aa_26741) } }
-    { let __mbt_aa_26742 = shown.contains("19.4G"); let __mbt_aa_26743 : String = "\{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_26742) { panic("assertion failed at settings_wbtest.mbt:1010: " + __mbt_aa_26743) } }
-    { let __mbt_aa_26744 = !mbt_compat::arr_iter(shown).any(fn(x) { x.contains("…") }); let __mbt_aa_26745 : String = "\{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_26744) { panic("assertion failed at settings_wbtest.mbt:1011: " + __mbt_aa_26745) } }
+    { let __mbt_aa_26775 = shown.contains("5.8G"); let __mbt_aa_26776 : String = "\{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_26775) { panic("assertion failed at settings_wbtest.mbt:1074: " + __mbt_aa_26776) } }
+    { let __mbt_aa_26777 = shown.contains("19.4G"); let __mbt_aa_26778 : String = "\{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_26777) { panic("assertion failed at settings_wbtest.mbt:1075: " + __mbt_aa_26778) } }
+    { let __mbt_aa_26779 = !mbt_compat::arr_iter(shown).any(fn(x) { x.contains("…") }); let __mbt_aa_26780 : String = "\{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_26779) { panic("assertion failed at settings_wbtest.mbt:1076: " + __mbt_aa_26780) } }
     let chips = mbt_compat::arr_filter(t.squeeze_faults(), fn(f) { mbt_compat::arr_iter(["空闲", "剩", "%", "G」"]).any(fn(x) { f.contains(x) }) })
-    { let __mbt_aa_26746 = chips; let __mbt_aa_26747 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_26746 == []) { panic("assert_eq failed at settings_wbtest.mbt:1013" + ": " + __mbt_aa_26747) } }
+    { let __mbt_aa_26781 = chips; let __mbt_aa_26782 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_26781 == []) { panic("assert_eq failed at settings_wbtest.mbt:1078" + ": " + __mbt_aa_26782) } }
   }
 }
 
@@ -991,8 +1056,8 @@ test "settings: a station's low box filled as far as is used (FillChip): 内存 
   t.draw()
   t.run_for(ui::move_most_ms)
   let (fill, chip) = chip_fill(t, "剩 5.8 G")
-  { let __mbt_aa_26748 = chip > 0.0; if !(__mbt_aa_26748) { panic("assertion failed at settings_wbtest.mbt:1026: expected true") } }
-  { let __mbt_aa_26749 = (fill - chip * 0.82).abs() < 0.5; let __mbt_aa_26750 : String = "the fill \{mbt_compat::double_to_string(fill)} of \{mbt_compat::double_to_string(chip)}"; if !(__mbt_aa_26749) { panic("assertion failed at settings_wbtest.mbt:1027: " + __mbt_aa_26750) } }
+  { let __mbt_aa_26783 = chip > 0.0; if !(__mbt_aa_26783) { panic("assertion failed at settings_wbtest.mbt:1091: expected true") } }
+  { let __mbt_aa_26784 = (fill - chip * 0.82).abs() < 0.5; let __mbt_aa_26785 : String = "the fill \{mbt_compat::double_to_string(fill)} of \{mbt_compat::double_to_string(chip)}"; if !(__mbt_aa_26784) { panic("assertion failed at settings_wbtest.mbt:1092: " + __mbt_aa_26785) } }
 }
 
 ///|
@@ -1002,8 +1067,8 @@ test "an agent's allowance in its sheet filled as far as is left (QuotaChips): 5
   for each in [("62%", 0.62), ("18%", 0.18)] {
     let (words, part) = each
     let (fill, chip) = chip_fill(t, words)
-    { let __mbt_aa_26751 = chip > 0.0; let __mbt_aa_26752 : String = words; if !(__mbt_aa_26751) { panic("assertion failed at settings_wbtest.mbt:1037: " + __mbt_aa_26752) } }
-    { let __mbt_aa_26753 = (fill - chip * part).abs() < 0.5; let __mbt_aa_26754 : String = "\{words}: the fill \{mbt_compat::double_to_string(fill)} of \{mbt_compat::double_to_string(chip)}"; if !(__mbt_aa_26753) { panic("assertion failed at settings_wbtest.mbt:1038: " + __mbt_aa_26754) } }
+    { let __mbt_aa_26786 = chip > 0.0; let __mbt_aa_26787 : String = words; if !(__mbt_aa_26786) { panic("assertion failed at settings_wbtest.mbt:1102: " + __mbt_aa_26787) } }
+    { let __mbt_aa_26788 = (fill - chip * part).abs() < 0.5; let __mbt_aa_26789 : String = "\{words}: the fill \{mbt_compat::double_to_string(fill)} of \{mbt_compat::double_to_string(chip)}"; if !(__mbt_aa_26788) { panic("assertion failed at settings_wbtest.mbt:1103: " + __mbt_aa_26789) } }
   }
 }
 
@@ -1015,13 +1080,13 @@ test "a chat's info on a phone: each agent's name whole and its allowance under 
   // 2026-10-26)
   let name_y = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "Claude · Opus 5.5" && w.5 > 0.5 && w.2 < 680.0 })[0].2
   let (_, chip_y) = mbt_compat::opt_unwrap(t.find("62%"))
-  { let __mbt_aa_26755 = t.find("18%") is Some(_); if !(__mbt_aa_26755) { panic("assertion failed at settings_wbtest.mbt:1050: expected true") } }
-  { let __mbt_aa_26756 = chip_y > name_y; let __mbt_aa_26757 : String = "its allowance \{mbt_compat::double_to_string(chip_y)} under its name \{mbt_compat::double_to_string(name_y)}"; if !(__mbt_aa_26756) { panic("assertion failed at settings_wbtest.mbt:1051: " + __mbt_aa_26757) } }
+  { let __mbt_aa_26790 = t.find("18%") is Some(_); if !(__mbt_aa_26790) { panic("assertion failed at settings_wbtest.mbt:1115: expected true") } }
+  { let __mbt_aa_26791 = chip_y > name_y; let __mbt_aa_26792 : String = "its allowance \{mbt_compat::double_to_string(chip_y)} under its name \{mbt_compat::double_to_string(name_y)}"; if !(__mbt_aa_26791) { panic("assertion failed at settings_wbtest.mbt:1116: " + __mbt_aa_26792) } }
   // and in its sheet, its account's allowance under the account
   let t = decide_core(calls, "chat-agent")
   let (_, account_y) = mbt_compat::opt_unwrap(t.find("林的 Max · 自动"))
   let (_, chip_y) = mbt_compat::opt_unwrap(t.find("62%"))
-  { let __mbt_aa_26758 = chip_y > account_y; let __mbt_aa_26759 : String = "its allowance \{mbt_compat::double_to_string(chip_y)} under its account \{mbt_compat::double_to_string(account_y)}"; if !(__mbt_aa_26758) { panic("assertion failed at settings_wbtest.mbt:1056: " + __mbt_aa_26759) } }
+  { let __mbt_aa_26793 = chip_y > account_y; let __mbt_aa_26794 : String = "its allowance \{mbt_compat::double_to_string(chip_y)} under its account \{mbt_compat::double_to_string(account_y)}"; if !(__mbt_aa_26793) { panic("assertion failed at settings_wbtest.mbt:1121: " + __mbt_aa_26794) } }
 }
 
 ///|
@@ -1029,16 +1094,16 @@ test "a subscription signing in: what to do in the browser, then the code typed 
   let t = settings_tester("profile:ws1/st1#cc", shows="settings-profile-login")
   let y = fn(words : String) { mbt_compat::opt_unwrap(t.find(words)).1 }
   // first on its page, under its head: what is under way, the browser's step, the code's field
-  { let __mbt_aa_26760 = y("正在登录 Claude") > y("订阅有效") && y("额度") > y("正在登录 Claude"); if !(__mbt_aa_26760) { panic("assertion failed at settings_wbtest.mbt:1064: expected true") } }
-  { let __mbt_aa_26761 = t.find("打开授权页面，用 still.fail 要使用的 Claude 账号登录并同意授权") is Some(_); if !(__mbt_aa_26761) { panic("assertion failed at settings_wbtest.mbt:1065: expected true") } }
-  { let __mbt_aa_26762 = y("粘贴授权码") > y("打开授权页面"); if !(__mbt_aa_26762) { panic("assertion failed at settings_wbtest.mbt:1066: expected true") } }
+  { let __mbt_aa_26795 = y("正在登录 Claude") > y("订阅有效") && y("额度") > y("正在登录 Claude"); if !(__mbt_aa_26795) { panic("assertion failed at settings_wbtest.mbt:1129: expected true") } }
+  { let __mbt_aa_26796 = t.find("打开授权页面，用 still.fail 要使用的 Claude 账号登录并同意授权") is Some(_); if !(__mbt_aa_26796) { panic("assertion failed at settings_wbtest.mbt:1130: expected true") } }
+  { let __mbt_aa_26797 = y("粘贴授权码") > y("打开授权页面"); if !(__mbt_aa_26797) { panic("assertion failed at settings_wbtest.mbt:1131: expected true") } }
   // nothing typed: 完成登录 there, but not to be pressed
-  { let __mbt_aa_26763 = t.find("完成登录") is Some(_); if !(__mbt_aa_26763) { panic("assertion failed at settings_wbtest.mbt:1068: expected true") } }
+  { let __mbt_aa_26798 = t.find("完成登录") is Some(_); if !(__mbt_aa_26798) { panic("assertion failed at settings_wbtest.mbt:1133: expected true") } }
   t.tap_text("粘贴授权码")
   t.type_text("abc-123#st8")
   t.tap_text("完成登录")
   t.draw()
-  { let __mbt_aa_26764 = mbt_compat::arr_iter(t.semantics()).all(fn(s) { s.value != "abc-123#st8" }); let __mbt_aa_26765 : String = "sent, its field emptied"; if !(__mbt_aa_26764) { panic("assertion failed at settings_wbtest.mbt:1073: " + __mbt_aa_26765) } }
+  { let __mbt_aa_26799 = mbt_compat::arr_iter(t.semantics()).all(fn(s) { s.value != "abc-123#st8" }); let __mbt_aa_26800 : String = "sent, its field emptied"; if !(__mbt_aa_26799) { panic("assertion failed at settings_wbtest.mbt:1138: " + __mbt_aa_26800) } }
 }
 
 ///|
@@ -1050,7 +1115,7 @@ test "a subscription's code the station refuses (no # and what follows) is said 
     for c in [(phone, 1.0), (wide, 1.0), (phone, words_large_scale)] {
       let (win, scale) = c
       let at = "\{mode} \{win.0} at \{mbt_compat::double_to_string(scale)}"
-      let t = screen_in(mode, win, "zh", font_scale=scale, loc="src/sfapp/settings_wbtest.mbt:1085:15-1085:59@stillfail")
+      let t = screen_in(mode, win, "zh", font_scale=scale, loc="src/sfapp/settings_wbtest.mbt:1150:15-1150:59@stillfail")
       // (the code's field, by what is in it)
       let field = fn(value : String) { mbt_compat::arr_iter(t.semantics()).find_first(fn(s) { s.role == .TextField && s.value == value }) }
       let before = t.audit()
@@ -1059,35 +1124,35 @@ test "a subscription's code the station refuses (no # and what follows) is said 
       t.tap_text("完成登录")
       t.run_for(ui::move_most_ms)
       // refused: still at the code's step, the code kept in its field, why said right under it
-      { let __mbt_aa_26766 = t.find("正在完成登录") is Option::None; let __mbt_aa_26767 : String = "\{at}: not waiting on the station"; if !(__mbt_aa_26766) { panic("assertion failed at settings_wbtest.mbt:1094: " + __mbt_aa_26767) } }
+      { let __mbt_aa_26801 = t.find("正在完成登录") is Option::None; let __mbt_aa_26802 : String = "\{at}: not waiting on the station"; if !(__mbt_aa_26801) { panic("assertion failed at settings_wbtest.mbt:1159: " + __mbt_aa_26802) } }
       match field("abc123") {
         Some(code) => {
 
           match t.find(incomplete) {
             Some((_, bad_y)) => {
 
-              { let __mbt_aa_26770 = bad_y > code.rect.1 + code.rect.3 / 2.0; let __mbt_aa_26771 : String = "\{at}: why \{mbt_compat::double_to_string(bad_y)} under the field \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = code.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_26770) { panic("assertion failed at settings_wbtest.mbt:1097: " + __mbt_aa_26771) } }
-              { let __mbt_aa_26772 = mbt_compat::arr_filter(t.audit(), fn(f) { !mbt_compat::arr_map(before, aw_plain).contains(aw_plain(f)) }); let __mbt_aa_26773 : String = at; if !(__mbt_aa_26772 == []) { panic("assert_eq failed at settings_wbtest.mbt:1098" + ": " + __mbt_aa_26773) } }
-              { let __mbt_aa_26774 = mbt_compat::arr_concat(mbt_compat::arr_concat(t.squeeze_faults(), t.words_over_now()), t.fixed_outgrown()); let __mbt_aa_26775 : String = at; if !(__mbt_aa_26774 == []) { panic("assert_eq failed at settings_wbtest.mbt:1099" + ": " + __mbt_aa_26775) } }
+              { let __mbt_aa_26805 = bad_y > code.rect.1 + code.rect.3 / 2.0; let __mbt_aa_26806 : String = "\{at}: why \{mbt_compat::double_to_string(bad_y)} under the field \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = code.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_26805) { panic("assertion failed at settings_wbtest.mbt:1162: " + __mbt_aa_26806) } }
+              { let __mbt_aa_26807 = mbt_compat::arr_filter(t.audit(), fn(f) { !mbt_compat::arr_map(before, aw_plain).contains(aw_plain(f)) }); let __mbt_aa_26808 : String = at; if !(__mbt_aa_26807 == []) { panic("assert_eq failed at settings_wbtest.mbt:1163" + ": " + __mbt_aa_26808) } }
+              { let __mbt_aa_26809 = mbt_compat::arr_concat(mbt_compat::arr_concat(t.squeeze_faults(), t.words_over_now()), t.fixed_outgrown()); let __mbt_aa_26810 : String = at; if !(__mbt_aa_26809 == []) { panic("assert_eq failed at settings_wbtest.mbt:1164" + ": " + __mbt_aa_26810) } }
               // edited: the reason gone
               t.tap(code.rect.0 + code.rect.2 - 8.0, code.rect.1 + code.rect.3 / 2.0)
               t.type_text("#st8")
               t.run_for(ui::move_most_ms)
-              { let __mbt_aa_26776 = field("abc123#st8") is Some(_); let __mbt_aa_26777 : String = "\{at}: the code mended"; if !(__mbt_aa_26776) { panic("assertion failed at settings_wbtest.mbt:1104: " + __mbt_aa_26777) } }
-              { let __mbt_aa_26778 = t.find(incomplete) is Option::None; let __mbt_aa_26779 : String = "\{at}: gone as it is edited"; if !(__mbt_aa_26778) { panic("assertion failed at settings_wbtest.mbt:1105: " + __mbt_aa_26779) } }
+              { let __mbt_aa_26811 = field("abc123#st8") is Some(_); let __mbt_aa_26812 : String = "\{at}: the code mended"; if !(__mbt_aa_26811) { panic("assertion failed at settings_wbtest.mbt:1169: " + __mbt_aa_26812) } }
+              { let __mbt_aa_26813 = t.find(incomplete) is Option::None; let __mbt_aa_26814 : String = "\{at}: gone as it is edited"; if !(__mbt_aa_26813) { panic("assertion failed at settings_wbtest.mbt:1170: " + __mbt_aa_26814) } }
               // the whole code: signed in
               t.tap_text("完成登录")
               t.run_for(ui::move_most_ms)
               t.draw()
               t.run_for(ui::move_most_ms)
-              { let __mbt_aa_26780 = field("abc123#st8") is None; let __mbt_aa_26781 : String = "\{at}: taken"; if !(__mbt_aa_26780) { panic("assertion failed at settings_wbtest.mbt:1111: " + __mbt_aa_26781) } }
-              { let __mbt_aa_26782 = t.find("完成登录") is Option::None; let __mbt_aa_26783 : String = "\{at}: no code asked any more"; if !(__mbt_aa_26782) { panic("assertion failed at settings_wbtest.mbt:1112: " + __mbt_aa_26783) } }
-              { let __mbt_aa_26784 = t.find(incomplete) is Option::None; let __mbt_aa_26785 : String = at; if !(__mbt_aa_26784) { panic("assertion failed at settings_wbtest.mbt:1113: " + __mbt_aa_26785) } }
+              { let __mbt_aa_26815 = field("abc123#st8") is None; let __mbt_aa_26816 : String = "\{at}: taken"; if !(__mbt_aa_26815) { panic("assertion failed at settings_wbtest.mbt:1176: " + __mbt_aa_26816) } }
+              { let __mbt_aa_26817 = t.find("完成登录") is Option::None; let __mbt_aa_26818 : String = "\{at}: no code asked any more"; if !(__mbt_aa_26817) { panic("assertion failed at settings_wbtest.mbt:1177: " + __mbt_aa_26818) } }
+              { let __mbt_aa_26819 = t.find(incomplete) is Option::None; let __mbt_aa_26820 : String = at; if !(__mbt_aa_26819) { panic("assertion failed at settings_wbtest.mbt:1178: " + __mbt_aa_26820) } }
             }
-            _ => { { let __mbt_aa_26769 = "\{at}: no reason under the field"; panic("abort: fail at settings_wbtest.mbt:1096: " + __mbt_aa_26769) } }
+            _ => { { let __mbt_aa_26804 = "\{at}: no reason under the field"; panic("abort: fail at settings_wbtest.mbt:1161: " + __mbt_aa_26804) } }
           }
         }
-        _ => { { let __mbt_aa_26768 = "\{at}: the code not kept in its field"; panic("abort: fail at settings_wbtest.mbt:1095: " + __mbt_aa_26768) } }
+        _ => { { let __mbt_aa_26803 = "\{at}: the code not kept in its field"; panic("abort: fail at settings_wbtest.mbt:1160: " + __mbt_aa_26803) } }
       }
     }
   }
@@ -1099,36 +1164,36 @@ test "a subscription signing in: its page's address copied from the ⋯ beside �
   t.click(.Button, label="其他方式")
   t.run_for(ui::move_most_ms)
   t.tap_text("复制链接")
-  { let __mbt_aa_26786 = t.clipboard().starts_with("https://"); let __mbt_aa_26787 : String = t.clipboard(); if !(__mbt_aa_26786) { panic("assertion failed at settings_wbtest.mbt:1124: " + __mbt_aa_26787) } }
-  { let __mbt_aa_26788 = t.opened().is_empty(); let __mbt_aa_26789 : String = "copied, nothing opened"; if !(__mbt_aa_26788) { panic("assertion failed at settings_wbtest.mbt:1125: " + __mbt_aa_26789) } }
+  { let __mbt_aa_26821 = t.clipboard().starts_with("https://"); let __mbt_aa_26822 : String = t.clipboard(); if !(__mbt_aa_26821) { panic("assertion failed at settings_wbtest.mbt:1189: " + __mbt_aa_26822) } }
+  { let __mbt_aa_26823 = t.opened().is_empty(); let __mbt_aa_26824 : String = "copied, nothing opened"; if !(__mbt_aa_26823) { panic("assertion failed at settings_wbtest.mbt:1190: " + __mbt_aa_26824) } }
 }
 
 ///|
 test "adding a company's Google account: Google's three ways, its sign-in's code, then the Google Cloud project it asks for, sent as a code is" {
   let t = settings_tester("new-profile:ws1/st1", shows="settings-new-profile-google-ways", platform=2)
   let y = fn(words : String) { mbt_compat::opt_unwrap(t.find(words)).1 }
-  { let __mbt_aa_26790 = y("订阅 · Google AI") < y("企业版 · Gemini Enterprise") && y("企业版 · Gemini Enterprise") < y("API key"); if !(__mbt_aa_26790) { panic("assertion failed at settings_wbtest.mbt:1132: expected true") } }
+  { let __mbt_aa_26825 = y("订阅 · Google AI") < y("企业版 · Gemini Enterprise") && y("企业版 · Gemini Enterprise") < y("API key"); if !(__mbt_aa_26825) { panic("assertion failed at settings_wbtest.mbt:1197: expected true") } }
   t.tap_text("企业版 · Gemini Enterprise")
   t.run_for(ui::move_most_ms)
   // the person's Google account, not Claude's, in its step
-  { let __mbt_aa_26791 = t.find("打开授权页面，用 still.fail 要使用的 Google 账号登录并同意授权") is Some(_); if !(__mbt_aa_26791) { panic("assertion failed at settings_wbtest.mbt:1136: expected true") } }
+  { let __mbt_aa_26826 = t.find("打开授权页面，用 still.fail 要使用的 Google 账号登录并同意授权") is Some(_); if !(__mbt_aa_26826) { panic("assertion failed at settings_wbtest.mbt:1201: expected true") } }
   t.tap_text("粘贴授权码")
   t.type_text("4/0Ab-code")
   t.tap_text("完成登录")
   t.run_for(ui::move_most_ms)
   // no licence: its project asked, under what it is for
-  { let __mbt_aa_26792 = y("项目 ID，例如 my-project") > y("这个账号没有分到 Gemini Enterprise 许可证。填写要使用的 Google Cloud 项目 ID："); if !(__mbt_aa_26792) { panic("assertion failed at settings_wbtest.mbt:1142: expected true") } }
-  { let __mbt_aa_26793 = t.find("粘贴授权码") is Option::None; if !(__mbt_aa_26793) { panic("assertion failed at settings_wbtest.mbt:1143: expected true") } }
+  { let __mbt_aa_26827 = y("项目 ID，例如 my-project") > y("这个账号没有分到 Gemini Enterprise 许可证。填写要使用的 Google Cloud 项目 ID："); if !(__mbt_aa_26827) { panic("assertion failed at settings_wbtest.mbt:1207: expected true") } }
+  { let __mbt_aa_26828 = t.find("粘贴授权码") is Option::None; if !(__mbt_aa_26828) { panic("assertion failed at settings_wbtest.mbt:1208: expected true") } }
   t.tap_text("项目 ID，例如 my-project")
   t.type_text("my-project")
   t.tap_text("完成登录")
   t.run_for(ui::move_most_ms)
   // its project taken: signed in, on to the profile it made, its plan beside it
-  { let __mbt_aa_26794 = t.find("my-project") is Option::None; if !(__mbt_aa_26794) { panic("assertion failed at settings_wbtest.mbt:1149: expected true") } }
+  { let __mbt_aa_26829 = t.find("my-project") is Option::None; if !(__mbt_aa_26829) { panic("assertion failed at settings_wbtest.mbt:1214: expected true") } }
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_26795 = t.find("订阅账号 · Enterprise Ultra") is Some(_); if !(__mbt_aa_26795) { panic("assertion failed at settings_wbtest.mbt:1152: expected true") } }
-  { let __mbt_aa_26796 = t.find("已登录，已添加 Profile") is Some(_); if !(__mbt_aa_26796) { panic("assertion failed at settings_wbtest.mbt:1153: expected true") } }
+  { let __mbt_aa_26830 = t.find("订阅账号 · Enterprise Ultra") is Some(_); if !(__mbt_aa_26830) { panic("assertion failed at settings_wbtest.mbt:1217: expected true") } }
+  { let __mbt_aa_26831 = t.find("已登录，已添加 Profile") is Some(_); if !(__mbt_aa_26831) { panic("assertion failed at settings_wbtest.mbt:1218: expected true") } }
 }
 
 ///|
@@ -1136,16 +1201,16 @@ test "adding an Anthropic subscription asks before opening its authorization pag
   let t = settings_tester("new-profile:ws1/st1", shows="settings-new-profile-login", platform=2)
   t.click(.Button, label="打开授权页面")
   sheet_rested(t, "sf-present")
-  { let __mbt_aa_26797 = t.find("请确认登录环境") is Some(_); if !(__mbt_aa_26797) { panic("assertion failed at settings_wbtest.mbt:1161: expected true") } }
-  { let __mbt_aa_26798 = t.find(sf::t("common.login.confirmClaudeWarning")) is Some(_); if !(__mbt_aa_26798) { panic("assertion failed at settings_wbtest.mbt:1162: expected true") } }
-  { let __mbt_aa_26799 = t.opened().is_empty(); let __mbt_aa_26800 : String = "nothing opened before confirmation"; if !(__mbt_aa_26799) { panic("assertion failed at settings_wbtest.mbt:1163: " + __mbt_aa_26800) } }
+  { let __mbt_aa_26832 = t.find("请确认登录环境") is Some(_); if !(__mbt_aa_26832) { panic("assertion failed at settings_wbtest.mbt:1226: expected true") } }
+  { let __mbt_aa_26833 = t.find(sf::t("common.login.confirmClaudeWarning")) is Some(_); if !(__mbt_aa_26833) { panic("assertion failed at settings_wbtest.mbt:1227: expected true") } }
+  { let __mbt_aa_26834 = t.opened().is_empty(); let __mbt_aa_26835 : String = "nothing opened before confirmation"; if !(__mbt_aa_26834) { panic("assertion failed at settings_wbtest.mbt:1228: " + __mbt_aa_26835) } }
   t.back()
   sheet_rested(t, "sf-present")
-  { let __mbt_aa_26801 = t.opened().is_empty(); let __mbt_aa_26802 : String = "cancelling leaves the page closed"; if !(__mbt_aa_26801) { panic("assertion failed at settings_wbtest.mbt:1166: " + __mbt_aa_26802) } }
+  { let __mbt_aa_26836 = t.opened().is_empty(); let __mbt_aa_26837 : String = "cancelling leaves the page closed"; if !(__mbt_aa_26836) { panic("assertion failed at settings_wbtest.mbt:1231: " + __mbt_aa_26837) } }
   t.click(.Button, label="打开授权页面")
   sheet_rested(t, "sf-present")
   t.tap_text("确认并登录")
-  { let __mbt_aa_26803 = t.opened().length(); let __mbt_aa_26804 = 1; if !(__mbt_aa_26803 == __mbt_aa_26804) { panic("assert_eq failed at settings_wbtest.mbt:1170") } }
+  { let __mbt_aa_26838 = t.opened().length(); let __mbt_aa_26839 = 1; if !(__mbt_aa_26838 == __mbt_aa_26839) { panic("assert_eq failed at settings_wbtest.mbt:1235") } }
 }
 
 ///|
@@ -1154,23 +1219,23 @@ test "本机缓存: the drives' files kept, counted with the chats', let go when
   // (what is kept asked of the core as the page is first built: drawn with its answer)
   t.draw()
   // all of it first: 文件浏览, 38.5 MB of them; with the chats' 18.3 MB and the 900 KB of no chat known, 57.7 MB
-  { let __mbt_aa_26805 = t.find("文件浏览") is Some(_); if !(__mbt_aa_26805) { panic("assertion failed at settings_wbtest.mbt:1179: expected true") } }
-  { let __mbt_aa_26806 = t.find("38.5 MB") is Some(_); if !(__mbt_aa_26806) { panic("assertion failed at settings_wbtest.mbt:1180: expected true") } }
-  { let __mbt_aa_26807 = t.find("57.7 MB") is Some(_); if !(__mbt_aa_26807) { panic("assertion failed at settings_wbtest.mbt:1181: expected true") } }
+  { let __mbt_aa_26840 = t.find("文件浏览") is Some(_); if !(__mbt_aa_26840) { panic("assertion failed at settings_wbtest.mbt:1244: expected true") } }
+  { let __mbt_aa_26841 = t.find("38.5 MB") is Some(_); if !(__mbt_aa_26841) { panic("assertion failed at settings_wbtest.mbt:1245: expected true") } }
+  { let __mbt_aa_26842 = t.find("57.7 MB") is Some(_); if !(__mbt_aa_26842) { panic("assertion failed at settings_wbtest.mbt:1246: expected true") } }
   // tapped, asked first; 删除: let go, read again
   t.tap_text("文件浏览")
   sheet_rested(t, "sf-present")
   // (its button: the words 删除 alone, not those that tell what it does)
   match mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.0 == "删除" }) {
     Some((_, x, y, w, h, _)) => t.tap(x + w / 2.0, y + h / 2.0)
-    None => { let __mbt_aa_26808 = "no 删除"; panic("abort: fail at settings_wbtest.mbt:1188: " + __mbt_aa_26808) }
+    None => { let __mbt_aa_26843 = "no 删除"; panic("abort: fail at settings_wbtest.mbt:1253: " + __mbt_aa_26843) }
   }
   // (asked again once it is let go, drawn with the answer: nothing of it left, its row gone on its way)
   t.draw()
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_26809 = t.find("38.5 MB") is Option::None; if !(__mbt_aa_26809) { panic("assertion failed at settings_wbtest.mbt:1194: expected true") } }
-  { let __mbt_aa_26810 = t.find("19.2 MB") is Some(_); if !(__mbt_aa_26810) { panic("assertion failed at settings_wbtest.mbt:1195: expected true") } }
+  { let __mbt_aa_26844 = t.find("38.5 MB") is Option::None; if !(__mbt_aa_26844) { panic("assertion failed at settings_wbtest.mbt:1259: expected true") } }
+  { let __mbt_aa_26845 = t.find("19.2 MB") is Some(_); if !(__mbt_aa_26845) { panic("assertion failed at settings_wbtest.mbt:1260: expected true") } }
 }
 
 ///|
@@ -1180,10 +1245,10 @@ test "本机缓存 with many chats: the ones keeping most first, all when asked,
   // the first few, the one keeping most first: of the 200 made up the biggest, not the smallest
   let built = fn() { mbt_compat::arr_filter(t.words(), fn(w) { w.0.starts_with("测试会话 ") }).length() }
   let shows = fn(words : String) { mbt_compat::arr_iter(t.words()).any(fn(w) { w.0 == words }) }
-  { let __mbt_aa_26811 = shows("整理发布清单"); if !(__mbt_aa_26811) { panic("assertion failed at settings_wbtest.mbt:1205: expected true") } }
-  { let __mbt_aa_26812 = shows("测试会话 200"); if !(__mbt_aa_26812) { panic("assertion failed at settings_wbtest.mbt:1206: expected true") } }
-  { let __mbt_aa_26813 = !shows("测试会话 1"); if !(__mbt_aa_26813) { panic("assertion failed at settings_wbtest.mbt:1207: expected true") } }
-  { let __mbt_aa_26814 = t.corner_faults(); if !(__mbt_aa_26814 == []) { panic("assert_eq failed at settings_wbtest.mbt:1208") } }
+  { let __mbt_aa_26846 = shows("整理发布清单"); if !(__mbt_aa_26846) { panic("assertion failed at settings_wbtest.mbt:1270: expected true") } }
+  { let __mbt_aa_26847 = shows("测试会话 200"); if !(__mbt_aa_26847) { panic("assertion failed at settings_wbtest.mbt:1271: expected true") } }
+  { let __mbt_aa_26848 = !shows("测试会话 1"); if !(__mbt_aa_26848) { panic("assertion failed at settings_wbtest.mbt:1272: expected true") } }
+  { let __mbt_aa_26849 = t.corner_faults(); if !(__mbt_aa_26849 == []) { panic("assert_eq failed at settings_wbtest.mbt:1273") } }
   t.scroll_to_end()
   t.draw()
   t.tap_text("显示全部 203 个")
@@ -1192,19 +1257,19 @@ test "本机缓存 with many chats: the ones keeping most first, all when asked,
   // a block each: of 203 rows a screen's (one block of them all was built whole each frame, every row's words with it)
   t.scroll_to_end()
   t.draw()
-  { let __mbt_aa_26815 = shows("测试会话 1"); if !(__mbt_aa_26815) { panic("assertion failed at settings_wbtest.mbt:1217: expected true") } }
-  { let __mbt_aa_26816 = built() > 0 && built() < 20; if !(__mbt_aa_26816) { panic("assertion failed at settings_wbtest.mbt:1218: expected true") } }
-  { let __mbt_aa_26817 = t.corner_faults(); if !(__mbt_aa_26817 == []) { panic("assert_eq failed at settings_wbtest.mbt:1219") } }
+  { let __mbt_aa_26850 = shows("测试会话 1"); if !(__mbt_aa_26850) { panic("assertion failed at settings_wbtest.mbt:1282: expected true") } }
+  { let __mbt_aa_26851 = built() > 0 && built() < 20; if !(__mbt_aa_26851) { panic("assertion failed at settings_wbtest.mbt:1283: expected true") } }
+  { let __mbt_aa_26852 = t.corner_faults(); if !(__mbt_aa_26852 == []) { panic("assert_eq failed at settings_wbtest.mbt:1284") } }
   // the last row taps as any (by its own words: tap_text's find takes 测试会话 12 above the screen, laid out in the
   // list's margin, for 测试会话 1)
   match mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "测试会话 1" }) {
-    __mbt_ap_26818 if __mbt_ap_26818.length() >= 1 && (match __mbt_ap_26818[0] { w => true, _ => false }) => match __mbt_ap_26818[0] { w => t.tap(w.1 + w.3 / 2.0, w.2 + w.4 / 2.0), _ => panic("unreachable") }
-    __mbt_ap_26820 if __mbt_ap_26820.length() == 0 => { let __mbt_aa_26819 = "no 测试会话 1 on screen"; panic("abort: fail at settings_wbtest.mbt:1224: " + __mbt_aa_26819) }
+    __mbt_ap_26853 if __mbt_ap_26853.length() >= 1 && (match __mbt_ap_26853[0] { w => true, _ => false }) => match __mbt_ap_26853[0] { w => t.tap(w.1 + w.3 / 2.0, w.2 + w.4 / 2.0), _ => panic("unreachable") }
+    __mbt_ap_26855 if __mbt_ap_26855.length() == 0 => { let __mbt_aa_26854 = "no 测试会话 1 on screen"; panic("abort: fail at settings_wbtest.mbt:1289: " + __mbt_aa_26854) }
     _ => panic("unreachable")
   }
   nav_rested(t)
-  { let __mbt_aa_26821 = t.find("测试会话 1") is Some(_); if !(__mbt_aa_26821) { panic("assertion failed at settings_wbtest.mbt:1227: expected true") } }
-  { let __mbt_aa_26822 = t.find("消息记录") is Some(_); if !(__mbt_aa_26822) { panic("assertion failed at settings_wbtest.mbt:1228: expected true") } }
+  { let __mbt_aa_26856 = t.find("测试会话 1") is Some(_); if !(__mbt_aa_26856) { panic("assertion failed at settings_wbtest.mbt:1292: expected true") } }
+  { let __mbt_aa_26857 = t.find("消息记录") is Some(_); if !(__mbt_aa_26857) { panic("assertion failed at settings_wbtest.mbt:1293: expected true") } }
 }
 
 ///|
@@ -1212,32 +1277,32 @@ test "本机缓存: a chat's files opened, each let go by its bin; those of no c
   let t = settings_tester("kept")
   t.draw()
   // the chat: its messages and its 2 files, what is kept of it all
-  { let __mbt_aa_26823 = t.find("消息 2.3 MB · 2 个文件 15.2 MB") is Some(_); if !(__mbt_aa_26823) { panic("assertion failed at settings_wbtest.mbt:1236: expected true") } }
-  { let __mbt_aa_26824 = t.find("17.5 MB") is Some(_); if !(__mbt_aa_26824) { panic("assertion failed at settings_wbtest.mbt:1237: expected true") } }
+  { let __mbt_aa_26858 = t.find("消息 2.3 MB · 2 个文件 15.2 MB") is Some(_); if !(__mbt_aa_26858) { panic("assertion failed at settings_wbtest.mbt:1301: expected true") } }
+  { let __mbt_aa_26859 = t.find("17.5 MB") is Some(_); if !(__mbt_aa_26859) { panic("assertion failed at settings_wbtest.mbt:1302: expected true") } }
   // a chat of its messages alone: its size once, at its end
-  { let __mbt_aa_26825 = t.find("夜里的构建又失败了") is Some(_); if !(__mbt_aa_26825) { panic("assertion failed at settings_wbtest.mbt:1239: expected true") } }
-  { let __mbt_aa_26826 = t.find("消息 40 KB") is Option::None; if !(__mbt_aa_26826) { panic("assertion failed at settings_wbtest.mbt:1240: expected true") } }
+  { let __mbt_aa_26860 = t.find("夜里的构建又失败了") is Some(_); if !(__mbt_aa_26860) { panic("assertion failed at settings_wbtest.mbt:1304: expected true") } }
+  { let __mbt_aa_26861 = t.find("消息 40 KB") is Option::None; if !(__mbt_aa_26861) { panic("assertion failed at settings_wbtest.mbt:1305: expected true") } }
   // of no chat known: a part of all that is kept, of its own, its page named in full
   t.tap_text("其他文件")
   nav_rested(t)
-  { let __mbt_aa_26827 = t.find("无法确定所属对话的文件") is Some(_); if !(__mbt_aa_26827) { panic("assertion failed at settings_wbtest.mbt:1244: expected true") } }
+  { let __mbt_aa_26862 = t.find("无法确定所属对话的文件") is Some(_); if !(__mbt_aa_26862) { panic("assertion failed at settings_wbtest.mbt:1309: expected true") } }
   t.back()
   nav_rested(t)
   t.tap_text("整理发布清单")
   t.run_for(ui::move_most_ms)
   // its files: how much, when opened, or only a part of it come
-  { let __mbt_aa_26828 = t.find("已打开的文件") is Some(_); if !(__mbt_aa_26828) { panic("assertion failed at settings_wbtest.mbt:1250: expected true") } }
-  { let __mbt_aa_26829 = t.find("2 个 · 15.2 MB") is Some(_); if !(__mbt_aa_26829) { panic("assertion failed at settings_wbtest.mbt:1251: expected true") } }
-  { let __mbt_aa_26830 = t.find("季度报告.pdf") is Some(_); if !(__mbt_aa_26830) { panic("assertion failed at settings_wbtest.mbt:1252: expected true") } }
-  { let __mbt_aa_26831 = t.find("3.2 MB · 5 分钟前打开") is Some(_); if !(__mbt_aa_26831) { panic("assertion failed at settings_wbtest.mbt:1253: expected true") } }
-  { let __mbt_aa_26832 = t.find("12 MB · 未下载完成") is Some(_); if !(__mbt_aa_26832) { panic("assertion failed at settings_wbtest.mbt:1254: expected true") } }
+  { let __mbt_aa_26863 = t.find("已打开的文件") is Some(_); if !(__mbt_aa_26863) { panic("assertion failed at settings_wbtest.mbt:1315: expected true") } }
+  { let __mbt_aa_26864 = t.find("2 个 · 15.2 MB") is Some(_); if !(__mbt_aa_26864) { panic("assertion failed at settings_wbtest.mbt:1316: expected true") } }
+  { let __mbt_aa_26865 = t.find("季度报告.pdf") is Some(_); if !(__mbt_aa_26865) { panic("assertion failed at settings_wbtest.mbt:1317: expected true") } }
+  { let __mbt_aa_26866 = t.find("3.2 MB · 5 分钟前打开") is Some(_); if !(__mbt_aa_26866) { panic("assertion failed at settings_wbtest.mbt:1318: expected true") } }
+  { let __mbt_aa_26867 = t.find("12 MB · 未下载完成") is Some(_); if !(__mbt_aa_26867) { panic("assertion failed at settings_wbtest.mbt:1319: expected true") } }
   // its bin: let go, read again
   let (x, y, w, h) = mbt_compat::opt_unwrap(t.query(.Button, label="删除「季度报告.pdf」")).rect
   t.tap(x + w / 2.0, y + h / 2.0)
   // (its row closing its way, the list's: gone once that is over)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_26833 = t.find("季度报告.pdf") is Option::None; if !(__mbt_aa_26833) { panic("assertion failed at settings_wbtest.mbt:1260: expected true") } }
-  { let __mbt_aa_26834 = t.find("1 个 · 12 MB") is Some(_); if !(__mbt_aa_26834) { panic("assertion failed at settings_wbtest.mbt:1261: expected true") } }
+  { let __mbt_aa_26868 = t.find("季度报告.pdf") is Option::None; if !(__mbt_aa_26868) { panic("assertion failed at settings_wbtest.mbt:1325: expected true") } }
+  { let __mbt_aa_26869 = t.find("1 个 · 12 MB") is Some(_); if !(__mbt_aa_26869) { panic("assertion failed at settings_wbtest.mbt:1326: expected true") } }
 }
 
 ///|
@@ -1245,19 +1310,19 @@ test "a secret's longest grant: on its page its own or its vault's, in its edito
   // its page: none of its own, its vault's
   let t = settings_tester("vault-item:v1#it1")
   t.draw()
-  { let __mbt_aa_26835 = t.find("最长授权") is Some(_); if !(__mbt_aa_26835) { panic("assertion failed at settings_wbtest.mbt:1269: expected true") } }
-  { let __mbt_aa_26836 = t.find("跟随默认 · 直到对话归档") is Some(_); if !(__mbt_aa_26836) { panic("assertion failed at settings_wbtest.mbt:1270: expected true") } }
+  { let __mbt_aa_26870 = t.find("最长授权") is Some(_); if !(__mbt_aa_26870) { panic("assertion failed at settings_wbtest.mbt:1334: expected true") } }
+  { let __mbt_aa_26871 = t.find("跟随默认 · 直到对话归档") is Some(_); if !(__mbt_aa_26871) { panic("assertion failed at settings_wbtest.mbt:1335: expected true") } }
   // its editor, agents let ask for it: 跟随默认 first, what it means under it; each of its own offered from it (Small:
   // the editor a sheet the window's width, its four side by side; seg_wbtest.mbt has them in a pick where they do not
   // fit)
   let e = settings_tester("vault-items", shows="settings-vault-editor")
   sheet_rested(e, "sf-present")
-  { let __mbt_aa_26837 = e.find("跟随默认") is Option::None; if !(__mbt_aa_26837) { panic("assertion failed at settings_wbtest.mbt:1276: expected true") } }
+  { let __mbt_aa_26872 = e.find("跟随默认") is Option::None; if !(__mbt_aa_26872) { panic("assertion failed at settings_wbtest.mbt:1341: expected true") } }
   e.click(.Switch, label="允许 agent 申请")
   e.draw()
-  { let __mbt_aa_26838 = e.find("跟随默认") is Some(_); if !(__mbt_aa_26838) { panic("assertion failed at settings_wbtest.mbt:1279: expected true") } }
-  { let __mbt_aa_26839 = e.find("批准这个密钥的申请时") is Some(_); if !(__mbt_aa_26839) { panic("assertion failed at settings_wbtest.mbt:1280: expected true") } }
-  { let __mbt_aa_26840 = e.find("仅一次") is Some(_); if !(__mbt_aa_26840) { panic("assertion failed at settings_wbtest.mbt:1281: expected true") } }
+  { let __mbt_aa_26873 = e.find("跟随默认") is Some(_); if !(__mbt_aa_26873) { panic("assertion failed at settings_wbtest.mbt:1344: expected true") } }
+  { let __mbt_aa_26874 = e.find("批准这个密钥的申请时") is Some(_); if !(__mbt_aa_26874) { panic("assertion failed at settings_wbtest.mbt:1345: expected true") } }
+  { let __mbt_aa_26875 = e.find("仅一次") is Some(_); if !(__mbt_aa_26875) { panic("assertion failed at settings_wbtest.mbt:1346: expected true") } }
 }
 
 ///|
@@ -1265,7 +1330,7 @@ test "a secret's longest grant: on its page its own or its vault's, in its edito
 fn profile_whole(page : String) -> ui::Tester {
   new_run()
   let src = sffixture::fixture("settings")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=2400.0, loc="src/sfapp/settings_wbtest.mbt:1289:11-1289:89@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=2400.0, loc="src/sfapp/settings_wbtest.mbt:1354:11-1354:89@stillfail")
   sfbase::open_setting(page)
   t.draw()
   t.run_for(ui::move_most_ms)
@@ -1277,23 +1342,23 @@ test "a profile's page: who it is and whether it works, then its allowance and w
   let t = profile_whole("profile:ws1/st1#cc")
   let y = fn(words : String) { mbt_compat::opt_unwrap(t.find(words)).1 }
   // its head is its title: its name, what it is, its last check and when (no title over it)
-  { let __mbt_aa_26841 = y("订阅账号 · Ultra") > y("Claude 主账号"); if !(__mbt_aa_26841) { panic("assertion failed at settings_wbtest.mbt:1301: expected true") } }
-  { let __mbt_aa_26842 = y("订阅有效 · 5 分钟前检查") > y("订阅账号 · Ultra"); if !(__mbt_aa_26842) { panic("assertion failed at settings_wbtest.mbt:1302: expected true") } }
+  { let __mbt_aa_26876 = y("订阅账号 · Ultra") > y("Claude 主账号"); if !(__mbt_aa_26876) { panic("assertion failed at settings_wbtest.mbt:1366: expected true") } }
+  { let __mbt_aa_26877 = y("订阅有效 · 5 分钟前检查") > y("订阅账号 · Ultra"); if !(__mbt_aa_26877) { panic("assertion failed at settings_wbtest.mbt:1367: expected true") } }
   // then its parts by what it is come to for: how much is left and who uses it, whom it is shared with, and its settings
-  { let __mbt_aa_26843 = y("额度") > y("订阅有效 · 5 分钟前检查"); if !(__mbt_aa_26843) { panic("assertion failed at settings_wbtest.mbt:1304: expected true") } }
-  { let __mbt_aa_26844 = y("5 小时") > y("额度") && t.find("本周") is Some(_); if !(__mbt_aa_26844) { panic("assertion failed at settings_wbtest.mbt:1305: expected true") } }
-  { let __mbt_aa_26845 = y("星火助手") > y("5 小时"); if !(__mbt_aa_26845) { panic("assertion failed at settings_wbtest.mbt:1306: expected true") } }
-  { let __mbt_aa_26846 = t.find("近 7 天") is Option::None; if !(__mbt_aa_26846) { panic("assertion failed at settings_wbtest.mbt:1307: expected true") } }
-  { let __mbt_aa_26847 = y("分享给其他 station") > y("星火助手"); if !(__mbt_aa_26847) { panic("assertion failed at settings_wbtest.mbt:1308: expected true") } }
+  { let __mbt_aa_26878 = y("额度") > y("订阅有效 · 5 分钟前检查"); if !(__mbt_aa_26878) { panic("assertion failed at settings_wbtest.mbt:1369: expected true") } }
+  { let __mbt_aa_26879 = y("5 小时") > y("额度") && t.find("本周") is Some(_); if !(__mbt_aa_26879) { panic("assertion failed at settings_wbtest.mbt:1370: expected true") } }
+  { let __mbt_aa_26880 = y("星火助手") > y("5 小时"); if !(__mbt_aa_26880) { panic("assertion failed at settings_wbtest.mbt:1371: expected true") } }
+  { let __mbt_aa_26881 = t.find("近 7 天") is Option::None; if !(__mbt_aa_26881) { panic("assertion failed at settings_wbtest.mbt:1372: expected true") } }
+  { let __mbt_aa_26882 = y("分享给其他 station") > y("星火助手"); if !(__mbt_aa_26882) { panic("assertion failed at settings_wbtest.mbt:1373: expected true") } }
   // The other workspaces of its station a section of their own after its settings, why they are there said once over
   // them; a workspace without its own mark is named once, without a repeated initial beside it.
   let lead = "这台 station 也加入了下面的 workspace。打开后，那里的对话也能使用这个账号。"
-  { let __mbt_aa_26848 = y("可用模型") > y("分享给其他 station"); if !(__mbt_aa_26848) { panic("assertion failed at settings_wbtest.mbt:1312: expected true") } }
-  { let __mbt_aa_26849 = y("默认 Fast") > y("可用模型"); if !(__mbt_aa_26849) { panic("assertion failed at settings_wbtest.mbt:1313: expected true") } }
-  { let __mbt_aa_26850 = y("其他 workspace") > y("默认 Fast") && y(lead) > y("其他 workspace") && y("个人") > y(lead); if !(__mbt_aa_26850) { panic("assertion failed at settings_wbtest.mbt:1314: expected true") } }
-  { let __mbt_aa_26851 = mbt_compat::arr_filter(t.boxes(), fn(b) { b.text == "个" }).is_empty(); if !(__mbt_aa_26851) { panic("assertion failed at settings_wbtest.mbt:1315: expected true") } }
+  { let __mbt_aa_26883 = y("可用模型") > y("分享给其他 station"); if !(__mbt_aa_26883) { panic("assertion failed at settings_wbtest.mbt:1377: expected true") } }
+  { let __mbt_aa_26884 = y("默认 Fast") > y("可用模型"); if !(__mbt_aa_26884) { panic("assertion failed at settings_wbtest.mbt:1378: expected true") } }
+  { let __mbt_aa_26885 = y("其他 workspace") > y("默认 Fast") && y(lead) > y("其他 workspace") && y("个人") > y(lead); if !(__mbt_aa_26885) { panic("assertion failed at settings_wbtest.mbt:1379: expected true") } }
+  { let __mbt_aa_26886 = mbt_compat::arr_filter(t.boxes(), fn(b) { b.text == "个" }).is_empty(); if !(__mbt_aa_26886) { panic("assertion failed at settings_wbtest.mbt:1380: expected true") } }
   // its models one row, how many; all of them a press away
-  { let __mbt_aa_26852 = t.find("3 个模型") is Some(_) && t.find("Sonnet 5") is Option::None; if !(__mbt_aa_26852) { panic("assertion failed at settings_wbtest.mbt:1317: expected true") } }
+  { let __mbt_aa_26887 = t.find("3 个模型") is Some(_) && t.find("Sonnet 5") is Option::None; if !(__mbt_aa_26887) { panic("assertion failed at settings_wbtest.mbt:1382: expected true") } }
 }
 
 ///|
@@ -1301,10 +1366,10 @@ test "a profile in trouble: what is wrong a pill in its head before when it was 
   let t = profile_whole("profile:ws1/st1#k2")
   let (px, py) = mbt_compat::opt_unwrap(t.find("没能使用"))
   let (cx, cy) = mbt_compat::opt_unwrap(t.find("5 分钟前检查"))
-  { let __mbt_aa_26853 = t.find("订阅有效") is Option::None; if !(__mbt_aa_26853) { panic("assertion failed at settings_wbtest.mbt:1325: expected true") } }
-  { let __mbt_aa_26854 = t.find("额度") is Option::None; if !(__mbt_aa_26854) { panic("assertion failed at settings_wbtest.mbt:1326: expected true") } }
-  { let __mbt_aa_26855 = (py - cy).abs() < 2.0 && cx > px; if !(__mbt_aa_26855) { panic("assertion failed at settings_wbtest.mbt:1327: expected true") } }
-  { let __mbt_aa_26856 = mbt_compat::opt_unwrap(t.find("sk-…a41f")).1 > mbt_compat::opt_unwrap(t.find("API key")).1; if !(__mbt_aa_26856) { panic("assertion failed at settings_wbtest.mbt:1328: expected true") } }
+  { let __mbt_aa_26888 = t.find("订阅有效") is Option::None; if !(__mbt_aa_26888) { panic("assertion failed at settings_wbtest.mbt:1390: expected true") } }
+  { let __mbt_aa_26889 = t.find("额度") is Option::None; if !(__mbt_aa_26889) { panic("assertion failed at settings_wbtest.mbt:1391: expected true") } }
+  { let __mbt_aa_26890 = (py - cy).abs() < 2.0 && cx > px; if !(__mbt_aa_26890) { panic("assertion failed at settings_wbtest.mbt:1392: expected true") } }
+  { let __mbt_aa_26891 = mbt_compat::opt_unwrap(t.find("sk-…a41f")).1 > mbt_compat::opt_unwrap(t.find("API key")).1; if !(__mbt_aa_26891) { panic("assertion failed at settings_wbtest.mbt:1393: expected true") } }
 }
 
 ///|
@@ -1312,22 +1377,22 @@ test "an API key can be disabled and enabled again from its page" {
   new_run()
   let calls : Array[Made] = []
   let base = sffixture::fixture("settings")
-  let src : sfbase::Source = { let __mbt_su_b_26857 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_26857.topic_read, topic_key: __mbt_su_b_26857.topic_key, topic_keyed: __mbt_su_b_26857.topic_keyed, topic_scope: __mbt_su_b_26857.topic_scope, topic_alive: __mbt_su_b_26857.topic_alive, topic_lease_own: __mbt_su_b_26857.topic_lease_own, waits: __mbt_su_b_26857.waits, generation: __mbt_su_b_26857.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_26892 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_26892.topic_read, topic_key: __mbt_su_b_26892.topic_key, topic_keyed: __mbt_su_b_26892.topic_keyed, topic_scope: __mbt_su_b_26892.topic_scope, topic_alive: __mbt_su_b_26892.topic_alive, topic_lease_own: __mbt_su_b_26892.topic_lease_own, waits: __mbt_su_b_26892.waits, generation: __mbt_su_b_26892.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_26857.call_bytes, read_bytes: __mbt_su_b_26857.read_bytes, read_going: __mbt_su_b_26857.read_going, stream: __mbt_su_b_26857.stream, cancel: __mbt_su_b_26857.cancel, sign_in: __mbt_su_b_26857.sign_in, signing_in: __mbt_su_b_26857.signing_in, sign_in_step: __mbt_su_b_26857.sign_in_step, picture: __mbt_su_b_26857.picture, picture_waits: __mbt_su_b_26857.picture_waits, fatal: __mbt_su_b_26857.fatal, file: __mbt_su_b_26857.file, poster: __mbt_su_b_26857.poster, draft_picture: __mbt_su_b_26857.draft_picture, images: __mbt_su_b_26857.images, now: __mbt_su_b_26857.now, leave: __mbt_su_b_26857.leave, release: __mbt_su_b_26857.release, refresh: __mbt_su_b_26857.refresh, read_only: __mbt_su_b_26857.read_only, reads_ahead: __mbt_su_b_26857.reads_ahead, asks_devices: __mbt_su_b_26857.asks_devices, asks_outline: __mbt_su_b_26857.asks_outline, switches_ahead: __mbt_su_b_26857.switches_ahead, asks_station_updates: __mbt_su_b_26857.asks_station_updates, asks_station_move: __mbt_su_b_26857.asks_station_move, asks_station_workspaces: __mbt_su_b_26857.asks_station_workspaces, asks_terminals: __mbt_su_b_26857.asks_terminals, asks_agent_rates: __mbt_su_b_26857.asks_agent_rates, swr_views: __mbt_su_b_26857.swr_views, gates_opens: __mbt_su_b_26857.gates_opens } }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/settings_wbtest.mbt:1343:11-1343:100@stillfail")
+  }, call_bytes: __mbt_su_b_26892.call_bytes, read_bytes: __mbt_su_b_26892.read_bytes, read_going: __mbt_su_b_26892.read_going, stream: __mbt_su_b_26892.stream, cancel: __mbt_su_b_26892.cancel, sign_in: __mbt_su_b_26892.sign_in, signing_in: __mbt_su_b_26892.signing_in, sign_in_step: __mbt_su_b_26892.sign_in_step, picture: __mbt_su_b_26892.picture, picture_waits: __mbt_su_b_26892.picture_waits, fatal: __mbt_su_b_26892.fatal, file: __mbt_su_b_26892.file, poster: __mbt_su_b_26892.poster, draft_picture: __mbt_su_b_26892.draft_picture, images: __mbt_su_b_26892.images, now: __mbt_su_b_26892.now, leave: __mbt_su_b_26892.leave, release: __mbt_su_b_26892.release, refresh: __mbt_su_b_26892.refresh, read_only: __mbt_su_b_26892.read_only, reads_ahead: __mbt_su_b_26892.reads_ahead, asks_devices: __mbt_su_b_26892.asks_devices, asks_outline: __mbt_su_b_26892.asks_outline, switches_ahead: __mbt_su_b_26892.switches_ahead, asks_station_updates: __mbt_su_b_26892.asks_station_updates, asks_station_move: __mbt_su_b_26892.asks_station_move, asks_station_workspaces: __mbt_su_b_26892.asks_station_workspaces, asks_terminals: __mbt_su_b_26892.asks_terminals, asks_agent_rates: __mbt_su_b_26892.asks_agent_rates, swr_views: __mbt_su_b_26892.swr_views, gates_opens: __mbt_su_b_26892.gates_opens } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/settings_wbtest.mbt:1408:11-1408:100@stillfail")
   sfbase::open_setting("profile:ws1/st1#k2")
   t.draw()
   t.run_for(ui::move_most_ms)
   let log = t.drive("tap icon:more\nuntil 停用\ntap =停用\nuntil 停用账号\nuntil 备用 key\ntap =停用\n")
-  { let __mbt_aa_26858 = log.contains("EXIT 0"); let __mbt_aa_26859 : String = log.join("\n"); if !(__mbt_aa_26858) { panic("assertion failed at settings_wbtest.mbt:1348: " + __mbt_aa_26859) } }
+  { let __mbt_aa_26893 = log.contains("EXIT 0"); let __mbt_aa_26894 : String = log.join("\n"); if !(__mbt_aa_26893) { panic("assertion failed at settings_wbtest.mbt:1413: " + __mbt_aa_26894) } }
   t.draw()
-  { let __mbt_aa_26860 = mbt_compat::arr_iter(named(calls, "profile.put")).any(fn(c) { !settings::flag(settings::field(Some(c.params), "input"), "enabled") }); if !(__mbt_aa_26860) { panic("assertion failed at settings_wbtest.mbt:1350: expected true") } }
-  { let __mbt_aa_26861 = t.find("已停用") is Some(_); if !(__mbt_aa_26861) { panic("assertion failed at settings_wbtest.mbt:1351: expected true") } }
+  { let __mbt_aa_26895 = mbt_compat::arr_iter(named(calls, "profile.put")).any(fn(c) { !settings::flag(settings::field(Some(c.params), "input"), "enabled") }); if !(__mbt_aa_26895) { panic("assertion failed at settings_wbtest.mbt:1415: expected true") } }
+  { let __mbt_aa_26896 = t.find("已停用") is Some(_); if !(__mbt_aa_26896) { panic("assertion failed at settings_wbtest.mbt:1416: expected true") } }
   let again = t.drive("tap icon:more\nuntil 启用\ntap =启用\n")
-  { let __mbt_aa_26862 = again.contains("EXIT 0"); let __mbt_aa_26863 : String = again.join("\n"); if !(__mbt_aa_26862) { panic("assertion failed at settings_wbtest.mbt:1353: " + __mbt_aa_26863) } }
-  { let __mbt_aa_26864 = mbt_compat::arr_iter(named(calls, "profile.put")).any(fn(c) { settings::flag(settings::field(Some(c.params), "input"), "enabled") }); if !(__mbt_aa_26864) { panic("assertion failed at settings_wbtest.mbt:1354: expected true") } }
+  { let __mbt_aa_26897 = again.contains("EXIT 0"); let __mbt_aa_26898 : String = again.join("\n"); if !(__mbt_aa_26897) { panic("assertion failed at settings_wbtest.mbt:1418: " + __mbt_aa_26898) } }
+  { let __mbt_aa_26899 = mbt_compat::arr_iter(named(calls, "profile.put")).any(fn(c) { settings::flag(settings::field(Some(c.params), "input"), "enabled") }); if !(__mbt_aa_26899) { panic("assertion failed at settings_wbtest.mbt:1419: expected true") } }
 }
 
 ///|
@@ -1335,22 +1400,22 @@ test "a subscription profile can be disabled and enabled again from its page" {
   new_run()
   let calls : Array[Made] = []
   let base = sffixture::fixture("settings")
-  let src : sfbase::Source = { let __mbt_su_b_26865 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_26865.topic_read, topic_key: __mbt_su_b_26865.topic_key, topic_keyed: __mbt_su_b_26865.topic_keyed, topic_scope: __mbt_su_b_26865.topic_scope, topic_alive: __mbt_su_b_26865.topic_alive, topic_lease_own: __mbt_su_b_26865.topic_lease_own, waits: __mbt_su_b_26865.waits, generation: __mbt_su_b_26865.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_26900 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_26900.topic_read, topic_key: __mbt_su_b_26900.topic_key, topic_keyed: __mbt_su_b_26900.topic_keyed, topic_scope: __mbt_su_b_26900.topic_scope, topic_alive: __mbt_su_b_26900.topic_alive, topic_lease_own: __mbt_su_b_26900.topic_lease_own, waits: __mbt_su_b_26900.waits, generation: __mbt_su_b_26900.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_26865.call_bytes, read_bytes: __mbt_su_b_26865.read_bytes, read_going: __mbt_su_b_26865.read_going, stream: __mbt_su_b_26865.stream, cancel: __mbt_su_b_26865.cancel, sign_in: __mbt_su_b_26865.sign_in, signing_in: __mbt_su_b_26865.signing_in, sign_in_step: __mbt_su_b_26865.sign_in_step, picture: __mbt_su_b_26865.picture, picture_waits: __mbt_su_b_26865.picture_waits, fatal: __mbt_su_b_26865.fatal, file: __mbt_su_b_26865.file, poster: __mbt_su_b_26865.poster, draft_picture: __mbt_su_b_26865.draft_picture, images: __mbt_su_b_26865.images, now: __mbt_su_b_26865.now, leave: __mbt_su_b_26865.leave, release: __mbt_su_b_26865.release, refresh: __mbt_su_b_26865.refresh, read_only: __mbt_su_b_26865.read_only, reads_ahead: __mbt_su_b_26865.reads_ahead, asks_devices: __mbt_su_b_26865.asks_devices, asks_outline: __mbt_su_b_26865.asks_outline, switches_ahead: __mbt_su_b_26865.switches_ahead, asks_station_updates: __mbt_su_b_26865.asks_station_updates, asks_station_move: __mbt_su_b_26865.asks_station_move, asks_station_workspaces: __mbt_su_b_26865.asks_station_workspaces, asks_terminals: __mbt_su_b_26865.asks_terminals, asks_agent_rates: __mbt_su_b_26865.asks_agent_rates, swr_views: __mbt_su_b_26865.swr_views, gates_opens: __mbt_su_b_26865.gates_opens } }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/settings_wbtest.mbt:1369:11-1369:100@stillfail")
+  }, call_bytes: __mbt_su_b_26900.call_bytes, read_bytes: __mbt_su_b_26900.read_bytes, read_going: __mbt_su_b_26900.read_going, stream: __mbt_su_b_26900.stream, cancel: __mbt_su_b_26900.cancel, sign_in: __mbt_su_b_26900.sign_in, signing_in: __mbt_su_b_26900.signing_in, sign_in_step: __mbt_su_b_26900.sign_in_step, picture: __mbt_su_b_26900.picture, picture_waits: __mbt_su_b_26900.picture_waits, fatal: __mbt_su_b_26900.fatal, file: __mbt_su_b_26900.file, poster: __mbt_su_b_26900.poster, draft_picture: __mbt_su_b_26900.draft_picture, images: __mbt_su_b_26900.images, now: __mbt_su_b_26900.now, leave: __mbt_su_b_26900.leave, release: __mbt_su_b_26900.release, refresh: __mbt_su_b_26900.refresh, read_only: __mbt_su_b_26900.read_only, reads_ahead: __mbt_su_b_26900.reads_ahead, asks_devices: __mbt_su_b_26900.asks_devices, asks_outline: __mbt_su_b_26900.asks_outline, switches_ahead: __mbt_su_b_26900.switches_ahead, asks_station_updates: __mbt_su_b_26900.asks_station_updates, asks_station_move: __mbt_su_b_26900.asks_station_move, asks_station_workspaces: __mbt_su_b_26900.asks_station_workspaces, asks_terminals: __mbt_su_b_26900.asks_terminals, asks_agent_rates: __mbt_su_b_26900.asks_agent_rates, swr_views: __mbt_su_b_26900.swr_views, gates_opens: __mbt_su_b_26900.gates_opens } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/settings_wbtest.mbt:1434:11-1434:100@stillfail")
   sfbase::open_setting("profile:ws1/st1#cc")
   t.draw()
   t.run_for(ui::move_most_ms)
   let log = t.drive("tap icon:more\nuntil 停用\ntap =停用\nuntil 停用账号\nuntil Claude 主账号\nuntil 账号和配置会保留\ntap =停用\n")
-  { let __mbt_aa_26866 = log.contains("EXIT 0"); let __mbt_aa_26867 : String = log.join("\n"); if !(__mbt_aa_26866) { panic("assertion failed at settings_wbtest.mbt:1374: " + __mbt_aa_26867) } }
+  { let __mbt_aa_26901 = log.contains("EXIT 0"); let __mbt_aa_26902 : String = log.join("\n"); if !(__mbt_aa_26901) { panic("assertion failed at settings_wbtest.mbt:1439: " + __mbt_aa_26902) } }
   t.draw()
-  { let __mbt_aa_26868 = mbt_compat::arr_iter(named(calls, "profile.put")).any(fn(c) { settings::text(Some(c.params), "id") == "cc" && !settings::flag(settings::field(Some(c.params), "input"), "enabled") }); if !(__mbt_aa_26868) { panic("assertion failed at settings_wbtest.mbt:1376: expected true") } }
-  { let __mbt_aa_26869 = t.find("已停用") is Some(_); if !(__mbt_aa_26869) { panic("assertion failed at settings_wbtest.mbt:1377: expected true") } }
+  { let __mbt_aa_26903 = mbt_compat::arr_iter(named(calls, "profile.put")).any(fn(c) { settings::text(Some(c.params), "id") == "cc" && !settings::flag(settings::field(Some(c.params), "input"), "enabled") }); if !(__mbt_aa_26903) { panic("assertion failed at settings_wbtest.mbt:1441: expected true") } }
+  { let __mbt_aa_26904 = t.find("已停用") is Some(_); if !(__mbt_aa_26904) { panic("assertion failed at settings_wbtest.mbt:1442: expected true") } }
   let again = t.drive("tap icon:more\nuntil 启用\ntap =启用\n")
-  { let __mbt_aa_26870 = again.contains("EXIT 0"); let __mbt_aa_26871 : String = again.join("\n"); if !(__mbt_aa_26870) { panic("assertion failed at settings_wbtest.mbt:1379: " + __mbt_aa_26871) } }
-  { let __mbt_aa_26872 = mbt_compat::arr_iter(named(calls, "profile.put")).any(fn(c) { settings::text(Some(c.params), "id") == "cc" && settings::flag(settings::field(Some(c.params), "input"), "enabled") }); if !(__mbt_aa_26872) { panic("assertion failed at settings_wbtest.mbt:1380: expected true") } }
+  { let __mbt_aa_26905 = again.contains("EXIT 0"); let __mbt_aa_26906 : String = again.join("\n"); if !(__mbt_aa_26905) { panic("assertion failed at settings_wbtest.mbt:1444: " + __mbt_aa_26906) } }
+  { let __mbt_aa_26907 = mbt_compat::arr_iter(named(calls, "profile.put")).any(fn(c) { settings::text(Some(c.params), "id") == "cc" && settings::flag(settings::field(Some(c.params), "input"), "enabled") }); if !(__mbt_aa_26907) { panic("assertion failed at settings_wbtest.mbt:1445: expected true") } }
 }
 
 ///|
@@ -1359,50 +1424,50 @@ test "a copy of another station's profile is paused here from its page and used 
   settings::fixture_page("settings-profile-copy") |> ignore
   let calls : Array[Made] = []
   let base = sffixture::fixture("settings")
-  let src : sfbase::Source = { let __mbt_su_b_26873 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_26873.topic_read, topic_key: __mbt_su_b_26873.topic_key, topic_keyed: __mbt_su_b_26873.topic_keyed, topic_scope: __mbt_su_b_26873.topic_scope, topic_alive: __mbt_su_b_26873.topic_alive, topic_lease_own: __mbt_su_b_26873.topic_lease_own, waits: __mbt_su_b_26873.waits, generation: __mbt_su_b_26873.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_26908 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_26908.topic_read, topic_key: __mbt_su_b_26908.topic_key, topic_keyed: __mbt_su_b_26908.topic_keyed, topic_scope: __mbt_su_b_26908.topic_scope, topic_alive: __mbt_su_b_26908.topic_alive, topic_lease_own: __mbt_su_b_26908.topic_lease_own, waits: __mbt_su_b_26908.waits, generation: __mbt_su_b_26908.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_26873.call_bytes, read_bytes: __mbt_su_b_26873.read_bytes, read_going: __mbt_su_b_26873.read_going, stream: __mbt_su_b_26873.stream, cancel: __mbt_su_b_26873.cancel, sign_in: __mbt_su_b_26873.sign_in, signing_in: __mbt_su_b_26873.signing_in, sign_in_step: __mbt_su_b_26873.sign_in_step, picture: __mbt_su_b_26873.picture, picture_waits: __mbt_su_b_26873.picture_waits, fatal: __mbt_su_b_26873.fatal, file: __mbt_su_b_26873.file, poster: __mbt_su_b_26873.poster, draft_picture: __mbt_su_b_26873.draft_picture, images: __mbt_su_b_26873.images, now: __mbt_su_b_26873.now, leave: __mbt_su_b_26873.leave, release: __mbt_su_b_26873.release, refresh: __mbt_su_b_26873.refresh, read_only: __mbt_su_b_26873.read_only, reads_ahead: __mbt_su_b_26873.reads_ahead, asks_devices: __mbt_su_b_26873.asks_devices, asks_outline: __mbt_su_b_26873.asks_outline, switches_ahead: __mbt_su_b_26873.switches_ahead, asks_station_updates: __mbt_su_b_26873.asks_station_updates, asks_station_move: __mbt_su_b_26873.asks_station_move, asks_station_workspaces: __mbt_su_b_26873.asks_station_workspaces, asks_terminals: __mbt_su_b_26873.asks_terminals, asks_agent_rates: __mbt_su_b_26873.asks_agent_rates, swr_views: __mbt_su_b_26873.swr_views, gates_opens: __mbt_su_b_26873.gates_opens } }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/settings_wbtest.mbt:1396:11-1396:100@stillfail")
+  }, call_bytes: __mbt_su_b_26908.call_bytes, read_bytes: __mbt_su_b_26908.read_bytes, read_going: __mbt_su_b_26908.read_going, stream: __mbt_su_b_26908.stream, cancel: __mbt_su_b_26908.cancel, sign_in: __mbt_su_b_26908.sign_in, signing_in: __mbt_su_b_26908.signing_in, sign_in_step: __mbt_su_b_26908.sign_in_step, picture: __mbt_su_b_26908.picture, picture_waits: __mbt_su_b_26908.picture_waits, fatal: __mbt_su_b_26908.fatal, file: __mbt_su_b_26908.file, poster: __mbt_su_b_26908.poster, draft_picture: __mbt_su_b_26908.draft_picture, images: __mbt_su_b_26908.images, now: __mbt_su_b_26908.now, leave: __mbt_su_b_26908.leave, release: __mbt_su_b_26908.release, refresh: __mbt_su_b_26908.refresh, read_only: __mbt_su_b_26908.read_only, reads_ahead: __mbt_su_b_26908.reads_ahead, asks_devices: __mbt_su_b_26908.asks_devices, asks_outline: __mbt_su_b_26908.asks_outline, switches_ahead: __mbt_su_b_26908.switches_ahead, asks_station_updates: __mbt_su_b_26908.asks_station_updates, asks_station_move: __mbt_su_b_26908.asks_station_move, asks_station_workspaces: __mbt_su_b_26908.asks_station_workspaces, asks_terminals: __mbt_su_b_26908.asks_terminals, asks_agent_rates: __mbt_su_b_26908.asks_agent_rates, swr_views: __mbt_su_b_26908.swr_views, gates_opens: __mbt_su_b_26908.gates_opens } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/settings_wbtest.mbt:1461:11-1461:100@stillfail")
   sfbase::open_setting("profile:ws1/st1#bx")
   t.draw()
   t.run_for(ui::move_most_ms)
   let log = t.drive("tap icon:more\nuntil 停用\n")
-  { let __mbt_aa_26874 = log.contains("EXIT 0"); let __mbt_aa_26875 : String = log.join("\n"); if !(__mbt_aa_26874) { panic("assertion failed at settings_wbtest.mbt:1401: " + __mbt_aa_26875) } }
-  { let __mbt_aa_26876 = t.find("重命名") is Option::None; let __mbt_aa_26877 : String = "a copy is renamed on its host"; if !(__mbt_aa_26876) { panic("assertion failed at settings_wbtest.mbt:1402: " + __mbt_aa_26877) } }
-  { let __mbt_aa_26878 = t.find("删除") is Option::None; let __mbt_aa_26879 : String = "a copy is taken away by its host, not deleted here"; if !(__mbt_aa_26878) { panic("assertion failed at settings_wbtest.mbt:1403: " + __mbt_aa_26879) } }
+  { let __mbt_aa_26909 = log.contains("EXIT 0"); let __mbt_aa_26910 : String = log.join("\n"); if !(__mbt_aa_26909) { panic("assertion failed at settings_wbtest.mbt:1466: " + __mbt_aa_26910) } }
+  { let __mbt_aa_26911 = t.find("重命名") is Option::None; let __mbt_aa_26912 : String = "a copy is renamed on its host"; if !(__mbt_aa_26911) { panic("assertion failed at settings_wbtest.mbt:1467: " + __mbt_aa_26912) } }
+  { let __mbt_aa_26913 = t.find("删除") is Option::None; let __mbt_aa_26914 : String = "a copy is taken away by its host, not deleted here"; if !(__mbt_aa_26913) { panic("assertion failed at settings_wbtest.mbt:1468: " + __mbt_aa_26914) } }
   let on = t.drive("tap =停用\nuntil 停用账号\nuntil maple@example.com\nuntil 分享它的 station 不受影响\ntap =停用\n")
-  { let __mbt_aa_26880 = on.contains("EXIT 0"); let __mbt_aa_26881 : String = on.join("\n"); if !(__mbt_aa_26880) { panic("assertion failed at settings_wbtest.mbt:1405: " + __mbt_aa_26881) } }
+  { let __mbt_aa_26915 = on.contains("EXIT 0"); let __mbt_aa_26916 : String = on.join("\n"); if !(__mbt_aa_26915) { panic("assertion failed at settings_wbtest.mbt:1470: " + __mbt_aa_26916) } }
   t.draw()
-  { let __mbt_aa_26882 = mbt_compat::arr_iter(named(calls, "profile.put")).any(fn(c) { settings::text(Some(c.params), "id") == "bx" && !settings::flag(settings::field(Some(c.params), "input"), "enabled") }); if !(__mbt_aa_26882) { panic("assertion failed at settings_wbtest.mbt:1407: expected true") } }
-  { let __mbt_aa_26883 = t.find("已停用") is Some(_); if !(__mbt_aa_26883) { panic("assertion failed at settings_wbtest.mbt:1408: expected true") } }
+  { let __mbt_aa_26917 = mbt_compat::arr_iter(named(calls, "profile.put")).any(fn(c) { settings::text(Some(c.params), "id") == "bx" && !settings::flag(settings::field(Some(c.params), "input"), "enabled") }); if !(__mbt_aa_26917) { panic("assertion failed at settings_wbtest.mbt:1472: expected true") } }
+  { let __mbt_aa_26918 = t.find("已停用") is Some(_); if !(__mbt_aa_26918) { panic("assertion failed at settings_wbtest.mbt:1473: expected true") } }
   let again = t.drive("tap icon:more\nuntil 启用\ntap =启用\n")
-  { let __mbt_aa_26884 = again.contains("EXIT 0"); let __mbt_aa_26885 : String = again.join("\n"); if !(__mbt_aa_26884) { panic("assertion failed at settings_wbtest.mbt:1410: " + __mbt_aa_26885) } }
-  { let __mbt_aa_26886 = mbt_compat::arr_iter(named(calls, "profile.put")).any(fn(c) { settings::text(Some(c.params), "id") == "bx" && settings::flag(settings::field(Some(c.params), "input"), "enabled") }); if !(__mbt_aa_26886) { panic("assertion failed at settings_wbtest.mbt:1411: expected true") } }
+  { let __mbt_aa_26919 = again.contains("EXIT 0"); let __mbt_aa_26920 : String = again.join("\n"); if !(__mbt_aa_26919) { panic("assertion failed at settings_wbtest.mbt:1475: " + __mbt_aa_26920) } }
+  { let __mbt_aa_26921 = mbt_compat::arr_iter(named(calls, "profile.put")).any(fn(c) { settings::text(Some(c.params), "id") == "bx" && settings::flag(settings::field(Some(c.params), "input"), "enabled") }); if !(__mbt_aa_26921) { panic("assertion failed at settings_wbtest.mbt:1476: expected true") } }
 }
 
 ///|
 test "a subscription's page signed in: 重新登录 and the way by hand in its ⋯ menu" {
   let t = profile_whole("profile:ws1/st1#cc")
   let log = t.drive("tap icon:more\nuntil 重新登录\n")
-  { let __mbt_aa_26887 = log.contains("EXIT 0"); let __mbt_aa_26888 : String = log.join("\n"); if !(__mbt_aa_26887) { panic("assertion failed at settings_wbtest.mbt:1418: " + __mbt_aa_26888) } }
+  { let __mbt_aa_26922 = log.contains("EXIT 0"); let __mbt_aa_26923 : String = log.join("\n"); if !(__mbt_aa_26922) { panic("assertion failed at settings_wbtest.mbt:1483: " + __mbt_aa_26923) } }
   let (_, by) = mbt_compat::opt_unwrap(t.find("重新登录"))
   let (_, my) = mbt_compat::opt_unwrap(t.find("也可以在服务器上手动登录"))
-  { let __mbt_aa_26889 = my > by; if !(__mbt_aa_26889) { panic("assertion failed at settings_wbtest.mbt:1421: expected true") } }
+  { let __mbt_aa_26924 = my > by; if !(__mbt_aa_26924) { panic("assertion failed at settings_wbtest.mbt:1486: expected true") } }
   // the command to run by hand, shown once asked
-  { let __mbt_aa_26890 = t.find("claude setup-token") is Option::None; if !(__mbt_aa_26890) { panic("assertion failed at settings_wbtest.mbt:1423: expected true") } }
+  { let __mbt_aa_26925 = t.find("claude setup-token") is Option::None; if !(__mbt_aa_26925) { panic("assertion failed at settings_wbtest.mbt:1488: expected true") } }
   let manual = t.drive("tap =也可以在服务器上手动登录\nuntil claude setup-token\n")
-  { let __mbt_aa_26891 = manual.contains("EXIT 0"); let __mbt_aa_26892 : String = manual.join("\n"); if !(__mbt_aa_26891) { panic("assertion failed at settings_wbtest.mbt:1425: " + __mbt_aa_26892) } }
-  { let __mbt_aa_26893 = t.find("claude setup-token") is Some(_); if !(__mbt_aa_26893) { panic("assertion failed at settings_wbtest.mbt:1426: expected true") } }
+  { let __mbt_aa_26926 = manual.contains("EXIT 0"); let __mbt_aa_26927 : String = manual.join("\n"); if !(__mbt_aa_26926) { panic("assertion failed at settings_wbtest.mbt:1490: " + __mbt_aa_26927) } }
+  { let __mbt_aa_26928 = t.find("claude setup-token") is Some(_); if !(__mbt_aa_26928) { panic("assertion failed at settings_wbtest.mbt:1491: expected true") } }
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
   // 重新登录: begun on the station, its steps on the page
   let again = t.drive("tap icon:more\nuntil 重新登录\ntap =重新登录\n")
-  { let __mbt_aa_26894 = again.contains("EXIT 0"); let __mbt_aa_26895 : String = again.join("\n"); if !(__mbt_aa_26894) { panic("assertion failed at settings_wbtest.mbt:1431: " + __mbt_aa_26895) } }
+  { let __mbt_aa_26929 = again.contains("EXIT 0"); let __mbt_aa_26930 : String = again.join("\n"); if !(__mbt_aa_26929) { panic("assertion failed at settings_wbtest.mbt:1496: " + __mbt_aa_26930) } }
   t.draw()
   t.draw()
   t.draw()
-  { let __mbt_aa_26896 = t.find("打开授权页面") is Some(_); if !(__mbt_aa_26896) { panic("assertion failed at settings_wbtest.mbt:1435: expected true") } }
+  { let __mbt_aa_26931 = t.find("打开授权页面") is Some(_); if !(__mbt_aa_26931) { panic("assertion failed at settings_wbtest.mbt:1500: expected true") } }
 }
 
 ///|
@@ -1412,17 +1477,17 @@ test "a subscription's sign-in that failed: why, then 重新登录 with the way 
   let (_, why_y) = mbt_compat::opt_unwrap(t.find("上次登录失败：授权码已过期"))
   let (bx, by) = mbt_compat::opt_unwrap(t.find("重新登录"))
   let (mx, my) = mbt_compat::opt_unwrap(t.find("在机器上手动登录"))
-  { let __mbt_aa_26897 = by > why_y; if !(__mbt_aa_26897) { panic("assertion failed at settings_wbtest.mbt:1445: expected true") } }
-  { let __mbt_aa_26898 = (my - by).abs() < 2.0 && mx > bx; if !(__mbt_aa_26898) { panic("assertion failed at settings_wbtest.mbt:1446: expected true") } }
+  { let __mbt_aa_26932 = by > why_y; if !(__mbt_aa_26932) { panic("assertion failed at settings_wbtest.mbt:1510: expected true") } }
+  { let __mbt_aa_26933 = (my - by).abs() < 2.0 && mx > bx; if !(__mbt_aa_26933) { panic("assertion failed at settings_wbtest.mbt:1511: expected true") } }
 }
 
 ///|
 test "a connect's page: its model the one its station's profiles turned on, at its effort and account" {
   let t = settings_tester("connect:ws1/st1#k1")
-  { let __mbt_aa_26899 = t.find("星火助手") is Some(_); if !(__mbt_aa_26899) { panic("assertion failed at settings_wbtest.mbt:1452: expected true") } }
-  { let __mbt_aa_26900 = t.find("Opus 5.5") is Some(_); if !(__mbt_aa_26900) { panic("assertion failed at settings_wbtest.mbt:1453: expected true") } }
-  { let __mbt_aa_26901 = t.find("自动分配") is Some(_); if !(__mbt_aa_26901) { panic("assertion failed at settings_wbtest.mbt:1454: expected true") } }
-  { let __mbt_aa_26902 = t.find("尚未启用模型") is Option::None; if !(__mbt_aa_26902) { panic("assertion failed at settings_wbtest.mbt:1455: expected true") } }
+  { let __mbt_aa_26934 = t.find("星火助手") is Some(_); if !(__mbt_aa_26934) { panic("assertion failed at settings_wbtest.mbt:1517: expected true") } }
+  { let __mbt_aa_26935 = t.find("Opus 5.5") is Some(_); if !(__mbt_aa_26935) { panic("assertion failed at settings_wbtest.mbt:1518: expected true") } }
+  { let __mbt_aa_26936 = t.find("自动分配") is Some(_); if !(__mbt_aa_26936) { panic("assertion failed at settings_wbtest.mbt:1519: expected true") } }
+  { let __mbt_aa_26937 = t.find("尚未启用模型") is Option::None; if !(__mbt_aa_26937) { panic("assertion failed at settings_wbtest.mbt:1520: expected true") } }
 }
 
 ///|
@@ -1430,14 +1495,14 @@ test "a connect's page says what another runtime reaches where its station lets 
   new_run()
   settings::fixture_page("settings-connect-switch") |> ignore
   let src = sffixture::fixture("settings-connect-switch")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=844.0, platform=0, loc="src/sfapp/settings_wbtest.mbt:1463:11-1463:101@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=844.0, platform=0, loc="src/sfapp/settings_wbtest.mbt:1528:11-1528:101@stillfail")
   sfbase::open_setting("connect:ws1/st1#k1")
   t.draw()
   // (a multi-session connect: nothing of a single session's)
-  { let __mbt_aa_26903 = t.find("运行于 Claude Code。新会话用新设置。") is Some(_); if !(__mbt_aa_26903) { panic("assertion failed at settings_wbtest.mbt:1467: expected true") } }
-  { let __mbt_aa_26904 = t.find("单会话") is Option::None; if !(__mbt_aa_26904) { panic("assertion failed at settings_wbtest.mbt:1468: expected true") } }
+  { let __mbt_aa_26938 = t.find("运行于 Claude Code。新会话用新设置。") is Some(_); if !(__mbt_aa_26938) { panic("assertion failed at settings_wbtest.mbt:1532: expected true") } }
+  { let __mbt_aa_26939 = t.find("单会话") is Option::None; if !(__mbt_aa_26939) { panic("assertion failed at settings_wbtest.mbt:1533: expected true") } }
   let before = settings_tester("connect:ws1/st1#k1")
-  { let __mbt_aa_26905 = before.find("运行于 Claude Code。新会话用新设置。") is Option::None; if !(__mbt_aa_26905) { panic("assertion failed at settings_wbtest.mbt:1470: expected true") } }
+  { let __mbt_aa_26940 = before.find("运行于 Claude Code。新会话用新设置。") is Option::None; if !(__mbt_aa_26940) { panic("assertion failed at settings_wbtest.mbt:1535: expected true") } }
 }
 
 ///|
@@ -1445,7 +1510,7 @@ test "a station's permissions: each grant's mark across the middle of its title'
   for w in [390.0, 1280.0] {
     new_run()
     let src = sffixture::fixture("settings")
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=4000.0, platform=0, loc="src/sfapp/settings_wbtest.mbt:1478:13-1478:98@stillfail")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=4000.0, platform=0, loc="src/sfapp/settings_wbtest.mbt:1543:13-1543:98@stillfail")
     sfbase::open_page(.Setting(settings::Route::Station("ws1/st1")))
     t.draw()
     t.run_for(ui::move_most_ms)
@@ -1458,15 +1523,15 @@ test "a station's permissions: each grant's mark across the middle of its title'
           let x = t.words()[i]
           (x.1, x.2, x.3, x.4)
         }
-        None => { let __mbt_aa_26906 = "no \{g.1} at \{mbt_compat::double_to_string(w)}"; panic("abort: fail at settings_wbtest.mbt:1491: " + __mbt_aa_26906) }
+        None => { let __mbt_aa_26941 = "no \{g.1} at \{mbt_compat::double_to_string(w)}"; panic("abort: fail at settings_wbtest.mbt:1556: " + __mbt_aa_26941) }
       }
       // (its mark: the one just before its title, not the settings' side's of the same name; by what it is drawn as,
       // its middle, as the page's nodes draw it)
       let marks = mbt_compat::arr_filter(t.locate("icon:" + g.0), fn(p) { p.0 < title.0 && p.0 > title.0 - 48.0 })
-      { let __mbt_aa_26907 = marks.length() == 1; let __mbt_aa_26908 : String = "\{g.1}'s mark at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_26907) { panic("assertion failed at settings_wbtest.mbt:1496: " + __mbt_aa_26908) } }
+      { let __mbt_aa_26942 = marks.length() == 1; let __mbt_aa_26943 : String = "\{g.1}'s mark at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_26942) { panic("assertion failed at settings_wbtest.mbt:1561: " + __mbt_aa_26943) } }
       let mark = marks[0]
       let off = (mark.1 - (title.1 + title.3 / 2.0)).abs()
-      { let __mbt_aa_26909 = off < 1.0; let __mbt_aa_26910 : String = "\{g.1}'s mark \{mbt_compat::double_to_string(off)} off its title's middle at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_26909) { panic("assertion failed at settings_wbtest.mbt:1499: " + __mbt_aa_26910) } }
+      { let __mbt_aa_26944 = off < 1.0; let __mbt_aa_26945 : String = "\{g.1}'s mark \{mbt_compat::double_to_string(off)} off its title's middle at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_26944) { panic("assertion failed at settings_wbtest.mbt:1564: " + __mbt_aa_26945) } }
     }
   }
 }
@@ -1498,10 +1563,10 @@ fn station_words_placed(t : ui::Tester) -> Array[String] {
 ///|
 /// A frame's words not as in `want`, a short line each (usage_words_told's, said as the station's).
 fn station_words_told(at : String, ms : Double, want : Array[String], now : Array[String]) -> Unit {
-  { let __mbt_it_1486 = mbt_compat::arr_iter(mbt_compat::arr_filter(want, fn(w) { !now.contains(w) })).take(8); while true { match (__mbt_it_1486.next)() { Some(w) => {
+  { let __mbt_it_1551 = mbt_compat::arr_iter(mbt_compat::arr_filter(want, fn(w) { !now.contains(w) })).take(8); while true { match (__mbt_it_1551.next)() { Some(w) => {
     mbt_compat::mbt_println(("STATION_WORD \{at} +\{mbt_compat::double_to_string(mbt_compat::double_round(ms))} was \{w}").to_string())
   }, None => break } } }
-  { let __mbt_it_1489 = mbt_compat::arr_iter(mbt_compat::arr_filter(now, fn(w) { !want.contains(w) })).take(8); while true { match (__mbt_it_1489.next)() { Some(w) => {
+  { let __mbt_it_1554 = mbt_compat::arr_iter(mbt_compat::arr_filter(now, fn(w) { !want.contains(w) })).take(8); while true { match (__mbt_it_1554.next)() { Some(w) => {
     mbt_compat::mbt_println(("STATION_WORD \{at} +\{mbt_compat::double_to_string(mbt_compat::double_round(ms))} now \{w}").to_string())
   }, None => break } } }
 }
@@ -1544,7 +1609,7 @@ test "the station's page's parts pressed: the page as it was till the part press
         let pace = mbt_compat::ref_new(0.0)
         new_run()
         let src = sffixture::round_trip_again(fixture_app(mode.0), 0.0, heard=fn(h) { heard.push(h) }, late=fn(_, _) { pace.v })
-        let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=s.w, h=s.h, platform=s.platform, loc="src/sfapp/settings_wbtest.mbt:1581:17-1581:111@stillfail")
+        let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=s.w, h=s.h, platform=s.platform, loc="src/sfapp/settings_wbtest.mbt:1646:17-1646:111@stillfail")
         t.check_looks(false)
         t.draw()
         t.run_for(ui::move_most_ms + 1000.0)
@@ -1637,7 +1702,7 @@ test "the station's page's parts pressed: the page as it was till the part press
       }
     }
   }
-  { let __mbt_aa_26911 = failed; let __mbt_aa_26912 : String = "presses not as at the press till the part came, then whole"; if !(__mbt_aa_26911 == []) { panic("assert_eq failed at settings_wbtest.mbt:1674" + ": " + __mbt_aa_26912) } }
+  { let __mbt_aa_26946 = failed; let __mbt_aa_26947 : String = "presses not as at the press till the part came, then whole"; if !(__mbt_aa_26946 == []) { panic("assert_eq failed at settings_wbtest.mbt:1739" + ": " + __mbt_aa_26947) } }
 }
 
 ///|
@@ -1646,55 +1711,55 @@ test "关闭安全模式: its dialog has the keys in the field the workspace's n
     let (at, w, h) = way
     let t = settings_tester("security", shows="settings-security-off", w=w, h=h)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26913 = t.focus_said().starts_with("TextField"); let __mbt_aa_26914 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_26913) { panic("assertion failed at settings_wbtest.mbt:1683: " + __mbt_aa_26914) } }
+    { let __mbt_aa_26948 = t.focus_said().starts_with("TextField"); let __mbt_aa_26949 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_26948) { panic("assertion failed at settings_wbtest.mbt:1748: " + __mbt_aa_26949) } }
   }
 }
 
 ///|
 test "profile: new-account protection card, one-click disable, and maxConcurrentSessions row" {
   let t = settings_tester("profile:ws1/st1#cc", w=1280.0, h=1300.0)
-  { let __mbt_aa_26915 = t.find("新号保护期已开启（并发上限 8）") is Some(_); if !(__mbt_aa_26915) { panic("assertion failed at settings_wbtest.mbt:1690: expected true") } }
-  { let __mbt_aa_26916 = t.find("关闭新号保护") is Some(_); if !(__mbt_aa_26916) { panic("assertion failed at settings_wbtest.mbt:1691: expected true") } }
-  { let __mbt_aa_26917 = t.find("调整上限") is Some(_); if !(__mbt_aa_26917) { panic("assertion failed at settings_wbtest.mbt:1692: expected true") } }
-  { let __mbt_aa_26918 = t.find("并发上限") is Some(_); if !(__mbt_aa_26918) { panic("assertion failed at settings_wbtest.mbt:1693: expected true") } }
-  { let __mbt_aa_26919 = t.find("8") is Some(_); if !(__mbt_aa_26919) { panic("assertion failed at settings_wbtest.mbt:1694: expected true") } }
-  { let __mbt_aa_26920 = t.squeeze_faults(); if !(__mbt_aa_26920 == []) { panic("assert_eq failed at settings_wbtest.mbt:1695") } }
+  { let __mbt_aa_26950 = t.find("新号保护期已开启（并发上限 8）") is Some(_); if !(__mbt_aa_26950) { panic("assertion failed at settings_wbtest.mbt:1755: expected true") } }
+  { let __mbt_aa_26951 = t.find("关闭新号保护") is Some(_); if !(__mbt_aa_26951) { panic("assertion failed at settings_wbtest.mbt:1756: expected true") } }
+  { let __mbt_aa_26952 = t.find("调整上限") is Some(_); if !(__mbt_aa_26952) { panic("assertion failed at settings_wbtest.mbt:1757: expected true") } }
+  { let __mbt_aa_26953 = t.find("并发上限") is Some(_); if !(__mbt_aa_26953) { panic("assertion failed at settings_wbtest.mbt:1758: expected true") } }
+  { let __mbt_aa_26954 = t.find("8") is Some(_); if !(__mbt_aa_26954) { panic("assertion failed at settings_wbtest.mbt:1759: expected true") } }
+  { let __mbt_aa_26955 = t.squeeze_faults(); if !(__mbt_aa_26955 == []) { panic("assert_eq failed at settings_wbtest.mbt:1760") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find("调整上限"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_26921 = t.find("输入正整数（留空或填 0 表示不限）") is Some(_); if !(__mbt_aa_26921) { panic("assertion failed at settings_wbtest.mbt:1699: expected true") } }
-  { let __mbt_aa_26922 = t.find("保存") is Some(_); if !(__mbt_aa_26922) { panic("assertion failed at settings_wbtest.mbt:1700: expected true") } }
+  { let __mbt_aa_26956 = t.find("输入正整数（留空或填 0 表示不限）") is Some(_); if !(__mbt_aa_26956) { panic("assertion failed at settings_wbtest.mbt:1764: expected true") } }
+  { let __mbt_aa_26957 = t.find("保存") is Some(_); if !(__mbt_aa_26957) { panic("assertion failed at settings_wbtest.mbt:1765: expected true") } }
   let t_off = settings_tester("profile:ws1/st1#cc", w=1280.0, h=1300.0)
   let (ox, oy) = mbt_compat::opt_unwrap(t_off.find("关闭新号保护"))
   t_off.tap(ox, oy)
   t_off.run_for(ui::move_most_ms)
-  { let __mbt_aa_26923 = t_off.find("新号保护期已开启（并发上限 8）") is Option::None; if !(__mbt_aa_26923) { panic("assertion failed at settings_wbtest.mbt:1705: expected true") } }
-  { let __mbt_aa_26924 = t_off.find("调整上限") is Option::None; if !(__mbt_aa_26924) { panic("assertion failed at settings_wbtest.mbt:1706: expected true") } }
-  { let __mbt_aa_26925 = t_off.find("已关闭新号保护，恢复不限并发") is Some(_); if !(__mbt_aa_26925) { panic("assertion failed at settings_wbtest.mbt:1707: expected true") } }
-  { let __mbt_aa_26926 = t_off.find("并发上限") is Some(_); if !(__mbt_aa_26926) { panic("assertion failed at settings_wbtest.mbt:1708: expected true") } }
-  { let __mbt_aa_26927 = t_off.find("8") is Option::None; if !(__mbt_aa_26927) { panic("assertion failed at settings_wbtest.mbt:1709: expected true") } }
-  { let __mbt_aa_26928 = t_off.find("不限") is Some(_); if !(__mbt_aa_26928) { panic("assertion failed at settings_wbtest.mbt:1710: expected true") } }
-  { let __mbt_aa_26929 = t_off.squeeze_faults(); if !(__mbt_aa_26929 == []) { panic("assert_eq failed at settings_wbtest.mbt:1711") } }
+  { let __mbt_aa_26958 = t_off.find("新号保护期已开启（并发上限 8）") is Option::None; if !(__mbt_aa_26958) { panic("assertion failed at settings_wbtest.mbt:1770: expected true") } }
+  { let __mbt_aa_26959 = t_off.find("调整上限") is Option::None; if !(__mbt_aa_26959) { panic("assertion failed at settings_wbtest.mbt:1771: expected true") } }
+  { let __mbt_aa_26960 = t_off.find("已关闭新号保护，恢复不限并发") is Some(_); if !(__mbt_aa_26960) { panic("assertion failed at settings_wbtest.mbt:1772: expected true") } }
+  { let __mbt_aa_26961 = t_off.find("并发上限") is Some(_); if !(__mbt_aa_26961) { panic("assertion failed at settings_wbtest.mbt:1773: expected true") } }
+  { let __mbt_aa_26962 = t_off.find("8") is Option::None; if !(__mbt_aa_26962) { panic("assertion failed at settings_wbtest.mbt:1774: expected true") } }
+  { let __mbt_aa_26963 = t_off.find("不限") is Some(_); if !(__mbt_aa_26963) { panic("assertion failed at settings_wbtest.mbt:1775: expected true") } }
+  { let __mbt_aa_26964 = t_off.squeeze_faults(); if !(__mbt_aa_26964 == []) { panic("assert_eq failed at settings_wbtest.mbt:1776") } }
   let (rx, ry) = mbt_compat::opt_unwrap(t_off.find("并发上限"))
   t_off.tap(rx, ry)
   t_off.run_for(ui::move_most_ms)
-  { let __mbt_aa_26930 = t_off.find("输入正整数（留空或填 0 表示不限）") is Some(_); if !(__mbt_aa_26930) { panic("assertion failed at settings_wbtest.mbt:1715: expected true") } }
-  { let __mbt_aa_26931 = t_off.find("保存") is Some(_); if !(__mbt_aa_26931) { panic("assertion failed at settings_wbtest.mbt:1716: expected true") } }
+  { let __mbt_aa_26965 = t_off.find("输入正整数（留空或填 0 表示不限）") is Some(_); if !(__mbt_aa_26965) { panic("assertion failed at settings_wbtest.mbt:1780: expected true") } }
+  { let __mbt_aa_26966 = t_off.find("保存") is Some(_); if !(__mbt_aa_26966) { panic("assertion failed at settings_wbtest.mbt:1781: expected true") } }
   let t_narrow = settings_tester("profile:ws1/st1#cc", w=390.0, h=1350.0)
-  { let __mbt_aa_26932 = t_narrow.find("新号保护期已开启（并发上限 8）") is Some(_); if !(__mbt_aa_26932) { panic("assertion failed at settings_wbtest.mbt:1718: expected true") } }
-  { let __mbt_aa_26933 = t_narrow.find("关闭新号保护") is Some(_); if !(__mbt_aa_26933) { panic("assertion failed at settings_wbtest.mbt:1719: expected true") } }
-  { let __mbt_aa_26934 = t_narrow.find("并发上限") is Some(_); if !(__mbt_aa_26934) { panic("assertion failed at settings_wbtest.mbt:1720: expected true") } }
-  { let __mbt_aa_26935 = t_narrow.find("8") is Some(_); if !(__mbt_aa_26935) { panic("assertion failed at settings_wbtest.mbt:1721: expected true") } }
-  { let __mbt_aa_26936 = t_narrow.squeeze_faults(); if !(__mbt_aa_26936 == []) { panic("assert_eq failed at settings_wbtest.mbt:1722") } }
+  { let __mbt_aa_26967 = t_narrow.find("新号保护期已开启（并发上限 8）") is Some(_); if !(__mbt_aa_26967) { panic("assertion failed at settings_wbtest.mbt:1783: expected true") } }
+  { let __mbt_aa_26968 = t_narrow.find("关闭新号保护") is Some(_); if !(__mbt_aa_26968) { panic("assertion failed at settings_wbtest.mbt:1784: expected true") } }
+  { let __mbt_aa_26969 = t_narrow.find("并发上限") is Some(_); if !(__mbt_aa_26969) { panic("assertion failed at settings_wbtest.mbt:1785: expected true") } }
+  { let __mbt_aa_26970 = t_narrow.find("8") is Some(_); if !(__mbt_aa_26970) { panic("assertion failed at settings_wbtest.mbt:1786: expected true") } }
+  { let __mbt_aa_26971 = t_narrow.squeeze_faults(); if !(__mbt_aa_26971 == []) { panic("assert_eq failed at settings_wbtest.mbt:1787") } }
   let t_cx = settings_tester("profile:ws1/st1#cx", w=1280.0, h=1400.0)
-  { let __mbt_aa_26937 = t_cx.find("新号保护期已开启") is Option::None; if !(__mbt_aa_26937) { panic("assertion failed at settings_wbtest.mbt:1724: expected true") } }
-  { let __mbt_aa_26938 = t_cx.find("并发上限") is Some(_); if !(__mbt_aa_26938) { panic("assertion failed at settings_wbtest.mbt:1725: expected true") } }
-  { let __mbt_aa_26939 = t_cx.find("不限") is Some(_); if !(__mbt_aa_26939) { panic("assertion failed at settings_wbtest.mbt:1726: expected true") } }
-  { let __mbt_aa_26940 = t_cx.squeeze_faults(); if !(__mbt_aa_26940 == []) { panic("assert_eq failed at settings_wbtest.mbt:1727") } }
+  { let __mbt_aa_26972 = t_cx.find("新号保护期已开启") is Option::None; if !(__mbt_aa_26972) { panic("assertion failed at settings_wbtest.mbt:1789: expected true") } }
+  { let __mbt_aa_26973 = t_cx.find("并发上限") is Some(_); if !(__mbt_aa_26973) { panic("assertion failed at settings_wbtest.mbt:1790: expected true") } }
+  { let __mbt_aa_26974 = t_cx.find("不限") is Some(_); if !(__mbt_aa_26974) { panic("assertion failed at settings_wbtest.mbt:1791: expected true") } }
+  { let __mbt_aa_26975 = t_cx.squeeze_faults(); if !(__mbt_aa_26975 == []) { panic("assert_eq failed at settings_wbtest.mbt:1792") } }
   let t_k2 = settings_tester("profile:ws1/st1#k2", w=1280.0, h=1400.0)
-  { let __mbt_aa_26941 = t_k2.find("新号保护期已开启") is Option::None; if !(__mbt_aa_26941) { panic("assertion failed at settings_wbtest.mbt:1729: expected true") } }
-  { let __mbt_aa_26942 = t_k2.find("并发上限") is Option::None; if !(__mbt_aa_26942) { panic("assertion failed at settings_wbtest.mbt:1730: expected true") } }
+  { let __mbt_aa_26976 = t_k2.find("新号保护期已开启") is Option::None; if !(__mbt_aa_26976) { panic("assertion failed at settings_wbtest.mbt:1794: expected true") } }
+  { let __mbt_aa_26977 = t_k2.find("并发上限") is Option::None; if !(__mbt_aa_26977) { panic("assertion failed at settings_wbtest.mbt:1795: expected true") } }
   let t_bx = settings_tester("profile:ws1/st1#bx", shows="settings-profile-copy", w=1280.0, h=1100.0)
-  { let __mbt_aa_26943 = t_bx.find("新号保护期已开启") is Option::None; if !(__mbt_aa_26943) { panic("assertion failed at settings_wbtest.mbt:1732: expected true") } }
-  { let __mbt_aa_26944 = t_bx.find("并发上限") is Option::None; if !(__mbt_aa_26944) { panic("assertion failed at settings_wbtest.mbt:1733: expected true") } }
+  { let __mbt_aa_26978 = t_bx.find("新号保护期已开启") is Option::None; if !(__mbt_aa_26978) { panic("assertion failed at settings_wbtest.mbt:1797: expected true") } }
+  { let __mbt_aa_26979 = t_bx.find("并发上限") is Option::None; if !(__mbt_aa_26979) { panic("assertion failed at settings_wbtest.mbt:1798: expected true") } }
 }

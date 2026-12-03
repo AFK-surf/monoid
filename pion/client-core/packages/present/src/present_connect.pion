@@ -190,6 +190,10 @@ pub fn present_connect(c : base_codec::Json, lang : String) -> base_codec::Json 
   out = cj_with(out, "runtimeText", base_codec::json_str(runtime_label(runtime)))
   out = cj_with(out, "runText", base_codec::json_str(runtime_label(runtime) + " · " + label))
   out = cj_with(out, "modelName", match bm { Some(m) => if m.length() > 0 { base_codec::json_str(model_name(m, lang)) } else { base_codec::Json::Null }; None => base_codec::Json::Null })
+  // (a station that takes a Comma connect's `workerBind` says it, null while unset; one from before says nothing)
+  if kind == Some("comma") && cj_get(o, "workerBind").is_some() {
+    out = cj_with(out, "workerBindOn", base_codec::json_bool(cj_is_obj(cj_at(o, "workerBind"))))
+  }
   if cj_is_obj(cj_at(o, "feishu")) {
     out = cj_with(out, "feishu", pc_feishu_app(cj_at(o, "feishu")))
   }

@@ -138,12 +138,39 @@ pub fn context_of(v : Option[base_codec::Json]) -> Option[Double] {
   }
 }
 
+/// `sameRun`: whether two values of a model control run the same (runtime, model, effort and account(s), in any order).
+pub fn choose_same_run(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  let accounts = fn(v : base_codec::Json) -> Array[String] {
+    match norm_profiles(cj_get(v, "profiles")) {
+      Some(ps) => if ps.length() > 0 { return ps }
+      None => ()
+    }
+    match cj_text(v, "profile") {
+      Some(p) => [p]
+      None => []
+    }
+  }
+  let (xa, xb) = (accounts(a), accounts(b))
+  if xa.length() != xb.length() {
+    return false
+  }
+  // (the same accounts in any order: each is said once)
+  for i in 0..<xa.length() {
+    if !xb.contains(xa[i]) {
+      return false
+    }
+  }
+  cj_eq(cj_at(a, "runtime"), cj_at(b, "runtime")) && cj_text(a, "model") == cj_text(b, "model") && cj_text(a, "effort") == cj_text(b, "effort")
+}
+
 /// Which control a `pick` is of (`Of`).
 pub enum ChooseOf {
   New
   Board(String)
   Session(String)
-  Connect(String)
+  /// (`connect:<id>`: what a connect runs on; `connect-worker:<id>`, `true`: what a Comma connect's Workers run on,
+  /// theirs or else the connect's)
+  Connect(String, Bool)
   ConnectNew(String)
 }
 
@@ -170,7 +197,10 @@ pub fn choose_of(o : String, lang : String) -> Result[ChooseOf, String] {
       return Ok(ChooseOf::Board(rest))
     }
     if head == "connect" && rest.length() > 0 {
-      return Ok(ChooseOf::Connect(rest))
+      return Ok(ChooseOf::Connect(rest, false))
+    }
+    if head == "connect-worker" && rest.length() > 0 {
+      return Ok(ChooseOf::Connect(rest, true))
     }
   }
   Err(i18n::tr(lang, "core-logic.choose.error.no_such", args=[("of", o)]))

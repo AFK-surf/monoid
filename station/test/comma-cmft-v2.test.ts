@@ -17,6 +17,7 @@ import {
   escapeCmftTags,
   formatCmftDisplayText,
   formatCmftInboundText,
+  isCmftWorker,
   parseCmftInbound,
   readCmftInboundPromptText,
   resolveCmftConnectTarget,
@@ -888,6 +889,293 @@ test("CmftConnectRuntime.dispatch inherits Comma connect.bind for new and existi
     await cmft.close();
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("isCmftWorker tells a Worker by metadata.role first, else by its cmft:worker: thread key", () => {
+  assert.equal(isCmftWorker({ metadata: {}, threadKey: "cmft:worker:p1:a1:s1" }), true);
+  assert.equal(isCmftWorker({ metadata: {}, threadKey: "cmft:router:p1" }), false);
+  assert.equal(isCmftWorker({ metadata: { role: " Worker " }, threadKey: "t-1" }), true);
+  assert.equal(isCmftWorker({ metadata: { role: "router" }, threadKey: "cmft:worker:p1:a1:s1" }), false);
+  assert.equal(isCmftWorker({ metadata: { role: 1 as any }, threadKey: "cmft:worker:x" }), true);
+});
+
+test("CmftConnectRuntime.dispatch runs Workers on the Comma connect's workerBind, Routers on its bind, and converges as it changes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-node-cmft-worker-bind-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const restarted: string[] = [];
+  let workerBind: { runtime: string; model?: string; effort?: string; profiles?: string[] } | undefined = {
+    runtime: "codex",
+    model: "gpt-6.2-sol",
+    effort: "medium",
+    profiles: ["prof-codex"],
+  };
+  const fakeHub = {
+    config: () => ({
+      dataDir: dir,
+      connects: [
+        {
+          id: "comma-2",
+          kind: "comma",
+          enabled: true,
+          bind: { runtime: "claude", model: "claude-opus-5-5", effort: "high", profiles: ["prof-opus"] },
+          ...(workerBind !== undefined ? { workerBind } : {}),
+        },
+      ],
+      profiles: [
+        { id: "prof-opus", enabled: true, runtimes: ["claude"], models: ["claude-opus-5-5"], named: [] },
+        { id: "prof-codex", enabled: true, runtimes: ["codex"], models: ["gpt-6.2-sol"], named: [] },
+      ],
+    }),
+    workspaces: () => ["ws-1"],
+    projectsOn: () => false,
+    accounts: { pick: (fits: any[]) => fits[0]! },
+    deliver: (thread: number, n: number) => {
+      store.db.prepare("UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3").run(store.now(), thread, n);
+    },
+    notifySessionChanged: async (key: string) => {
+      restarted.push(key);
+    },
+    unarchiveSession: () => {},
+    live: { addHeldListener: () => () => {}, flushUsage: async () => {} },
+  } as any;
+  const cmft = new CmftConnectRuntime({
+    hub: fakeHub,
+    store,
+    dataDir: dir,
+    sendNotification: () => true,
+    connectServerUrl: () => "https://salix-staging.comma.surf",
+  });
+  cmft.start();
+  const server = "https://salix-staging.comma.surf";
+  const run = (key: string) => {
+    const s = store.getSession(key)!;
+    return [s.runtime, s.model, s.effort, s.profile];
+  };
+  try {
+    const workerKey = cmftConnectSessionKey("comma-2", "cmft:worker:p1:a1:s1");
+    const routerKey = cmftConnectSessionKey("comma-2", "cmft:router:p1");
+    const roleKey = cmftConnectSessionKey("comma-2", "t-role");
+    await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-w1", thread_key: "cmft:worker:p1:a1:s1", text: "Work" });
+    await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-r1", thread_key: "cmft:router:p1", text: "Route" });
+    await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-m1", thread_key: "t-role", text: "Work", metadata: { role: "worker" } });
+    assert.deepEqual(run(workerKey), ["codex", "gpt-6.2-sol", "medium", "prof-codex"], "a Worker runs on workerBind");
+    assert.deepEqual(run(routerKey), ["claude", "claude-opus-5-5", "high", "prof-opus"], "a Router runs on bind");
+    assert.deepEqual(run(roleKey), ["codex", "gpt-6.2-sol", "medium", "prof-codex"], "metadata.role names a Worker");
+
+    // A model Cue names alone runs on the runtime whose accounts run it, not workerBind's (Pion
+    // `cp_infer_runtime_for_model`, its test "a model Cue names alone…" the same input).
+    await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-w1m", thread_key: "cmft:worker:p1:a1:s1", text: "Work", model: "claude-opus-5-5" });
+    assert.deepEqual(run(workerKey), ["claude", "claude-opus-5-5", null, "prof-opus"], "claude / claude-opus-5-5");
+
+    // An explicit Cue override still wins over workerBind.
+    await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-w2", thread_key: "cmft:worker:p1:a1:s1", text: "Work", runtime: "claude", model: "claude-opus-5-5" });
+    assert.deepEqual(run(workerKey).slice(0, 2), ["claude", "claude-opus-5-5"]);
+    await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-w3", thread_key: "cmft:worker:p1:a1:s1", text: "Work" });
+    assert.deepEqual(run(workerKey), ["codex", "gpt-6.2-sol", "medium", "prof-codex"]);
+
+    // workerBind cleared: Workers go back to bind on their next dispatch, the Router is left alone.
+    const routerRestarts = () => restarted.filter((k) => k === routerKey).length;
+    const beforeRouter = routerRestarts();
+    workerBind = undefined;
+    await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-w4", thread_key: "cmft:worker:p1:a1:s1", text: "Work" });
+    await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-r2", thread_key: "cmft:router:p1", text: "Route" });
+    assert.deepEqual(run(workerKey), ["claude", "claude-opus-5-5", "high", "prof-opus"], "a Worker follows bind once workerBind is cleared");
+    assert.deepEqual(run(routerKey), ["claude", "claude-opus-5-5", "high", "prof-opus"]);
+    assert.equal(routerRestarts(), beforeRouter, "the Router is not restarted by a workerBind change");
+  } finally {
+    await cmft.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CmftConnectRuntime.dispatch moves a session that borrowed an account outside its pool back onto the pool once it runs again (Pion cp_on_target_accounts)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-node-cmft-pool-back-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const restarted: string[] = [];
+  let poolOn = false;
+  const fakeHub = {
+    config: () => ({
+      dataDir: dir,
+      connects: [{ id: "comma-9", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["A", "B"] } }],
+      profiles: [
+        { id: "C", enabled: true, runtimes: ["claude"], models: ["claude-opus-5-5"], named: [] },
+        { id: "A", enabled: poolOn, runtimes: ["claude"], models: ["claude-opus-5-5"], named: [] },
+        { id: "B", enabled: poolOn, runtimes: ["claude"], models: ["claude-opus-5-5"], named: [] },
+      ],
+    }),
+    workspaces: () => ["ws-1"],
+    projectsOn: () => false,
+    accounts: { pick: (fits: any[]) => fits[0]! },
+    deliver: (thread: number, n: number) => {
+      store.db.prepare("UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3").run(store.now(), thread, n);
+    },
+    notifySessionChanged: async (key: string) => {
+      restarted.push(key);
+    },
+    unarchiveSession: () => {},
+    live: { addHeldListener: () => () => {}, flushUsage: async () => {} },
+  } as any;
+  const cmft = new CmftConnectRuntime({
+    hub: fakeHub,
+    store,
+    dataDir: dir,
+    sendNotification: () => true,
+    connectServerUrl: () => "https://salix-staging.comma.surf",
+  });
+  cmft.start();
+  const server = "https://salix-staging.comma.surf";
+  try {
+    const key = cmftConnectSessionKey("comma-9", "cmft:worker:p1:a1:s1");
+    // A and B off: borrowed C
+    await cmft.dispatch("comma-9", server, "ws-1", { id: "pb-1", thread_key: "cmft:worker:p1:a1:s1", text: "Work" });
+    assert.equal(store.getSession(key)!.profile, "C");
+    // still off: stays on C, not restarted for nothing
+    await cmft.dispatch("comma-9", server, "ws-1", { id: "pb-2", thread_key: "cmft:worker:p1:a1:s1", text: "Work" });
+    assert.equal(store.getSession(key)!.profile, "C");
+    assert.equal(restarted.filter((k) => k === key).length, 0, "no restart while nothing changed");
+    // A and B back: the next dispatch moves it onto the pool
+    poolOn = true;
+    await cmft.dispatch("comma-9", server, "ws-1", { id: "pb-3", thread_key: "cmft:worker:p1:a1:s1", text: "Work" });
+    assert.ok(["A", "B"].includes(store.getSession(key)!.profile), `back on the pool: ${store.getSession(key)!.profile}`);
+  } finally {
+    await cmft.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/// A CMFT runtime over a made-up hub whose config `config()` gives anew each read (accounts turned on and off between
+/// dispatches), with `efforts(profile)` the levels an account offers.
+function cmftOver(config: () => { connects: any[]; profiles: any[] }, efforts?: (profile: string | null) => string[]) {
+  const dir = mkdtempSync(join(tmpdir(), "sf-node-cmft-landed-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const restarted: string[] = [];
+  const hub = {
+    config: () => ({ dataDir: dir, ...config() }),
+    workspaces: () => ["ws-1"],
+    projectsOn: () => false,
+    accounts: {
+      pick: (fits: any[]) => fits[0]!,
+      ...(efforts !== undefined ? { modelEfforts: (_rt: string, _model: string | null, pinned: any) => efforts(typeof pinned === "string" ? pinned : null) } : {}),
+    },
+    deliver: (thread: number, n: number) => {
+      store.db.prepare("UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3").run(store.now(), thread, n);
+    },
+    notifySessionChanged: async (key: string) => {
+      restarted.push(key);
+    },
+    unarchiveSession: () => {},
+    live: { addHeldListener: () => () => {}, flushUsage: async () => {} },
+  } as any;
+  const cmft = new CmftConnectRuntime({ hub, store, dataDir: dir, sendNotification: () => true, connectServerUrl: () => "https://salix-staging.comma.surf" });
+  cmft.start();
+  let n = 0;
+  return {
+    store,
+    restarted,
+    send: (threadKey: string) => cmft.dispatch("comma-9", "https://salix-staging.comma.surf", "ws-1", { id: `l-${++n}`, thread_key: threadKey, text: "Work" }),
+    close: async () => {
+      await cmft.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+const acct = (id: string, enabled: boolean, models: string[]) => ({ id, enabled, runtimes: ["claude"], models, named: [] });
+
+test("CmftConnectRuntime.dispatch: a Worker that borrowed C for its unavailable pool goes straight back to the Router's D once cleared (Pion cp_matches_target)", async () => {
+  let workerBind: any = undefined;
+  const r = cmftOver(() => ({
+    connects: [{ id: "comma-9", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["D"] }, ...(workerBind ? { workerBind } : {}) }],
+    profiles: [acct("A", false, ["claude-opus-5-5"]), acct("B", false, ["claude-opus-5-5"]), acct("C", true, ["claude-opus-5-5"]), acct("D", true, ["claude-opus-5-5"])],
+  }));
+  try {
+    const key = cmftConnectSessionKey("comma-9", "cmft:worker:p1:a1:s1");
+    await r.send("cmft:worker:p1:a1:s1");
+    assert.equal(r.store.getSession(key)!.profile, "D");
+    workerBind = { runtime: "claude", model: "claude-opus-5-5", profiles: ["A", "B"] };
+    await r.send("cmft:worker:p1:a1:s1");
+    assert.equal(r.store.getSession(key)!.profile, "C", "borrowed C");
+    workerBind = undefined;
+    await r.send("cmft:worker:p1:a1:s1");
+    const back = r.store.getSession(key)!;
+    assert.equal(back.profile, "D", "back on the Router's D");
+    assert.deepEqual(back.profiles, ["D"], "its pool [A,B] gone");
+  } finally {
+    await r.close();
+  }
+});
+
+test("CmftConnectRuntime.dispatch: a model its account did not run yet, dropped for now, is put back once it runs it", async () => {
+  let models = ["claude-opus-5-5"];
+  const r = cmftOver(() => ({
+    connects: [{ id: "comma-9", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-sonnet-5-5", profiles: ["A"] } }],
+    profiles: [acct("A", true, models)],
+  }));
+  try {
+    const key = cmftConnectSessionKey("comma-9", "cmft:router:p1");
+    await r.send("cmft:router:p1");
+    assert.equal(r.store.getSession(key)!.model, null, "dropped while A does not run it");
+    models = ["claude-opus-5-5", "claude-sonnet-5-5"];
+    await r.send("cmft:router:p1");
+    assert.equal(r.store.getSession(key)!.model, "claude-sonnet-5-5", "put back");
+  } finally {
+    await r.close();
+  }
+});
+
+test("CmftConnectRuntime.dispatch keeps a session's whole pool, unpinned, when one of it was off as it was made", async () => {
+  const r = cmftOver(() => ({
+    connects: [{ id: "comma-9", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["A", "B"] } }],
+    profiles: [acct("A", true, ["claude-opus-5-5"]), acct("B", false, ["claude-opus-5-5"])],
+  }));
+  try {
+    const key = cmftConnectSessionKey("comma-9", "cmft:router:p1");
+    await r.send("cmft:router:p1");
+    const row = r.store.getSession(key)!;
+    assert.equal(row.profile, "A");
+    assert.deepEqual(row.profiles, ["A", "B"]);
+    assert.equal(row.profilePinned, false);
+  } finally {
+    await r.close();
+  }
+});
+
+test("CmftConnectRuntime.dispatch keeps an effort the account it runs on offers, though others do not", async () => {
+  const r = cmftOver(
+    () => ({
+      connects: [{ id: "comma-9", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", effort: "high", profile: "A" } }],
+      profiles: [acct("A", true, ["claude-opus-5-5"]), acct("B", true, ["claude-opus-5-5"])],
+    }),
+    (profile) => (profile === "A" ? ["low", "high"] : ["low"]),
+  );
+  try {
+    const key = cmftConnectSessionKey("comma-9", "cmft:router:p1");
+    await r.send("cmft:router:p1");
+    assert.equal(r.store.getSession(key)!.effort, "high");
+  } finally {
+    await r.close();
+  }
+});
+
+test("CmftConnectRuntime.dispatch: a session bound to one account that is off borrows another unpinned, free to move on", async () => {
+  const r = cmftOver(() => ({
+    connects: [{ id: "comma-9", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["A"] } }],
+    profiles: [acct("C", true, ["claude-opus-5-5"]), acct("A", false, ["claude-opus-5-5"]), acct("B", true, ["claude-opus-5-5"])],
+  }));
+  try {
+    const key = cmftConnectSessionKey("comma-9", "cmft:router:p1");
+    await r.send("cmft:router:p1");
+    const row = r.store.getSession(key)!;
+    assert.equal(row.profile, "C");
+    assert.deepEqual(row.profiles, ["A"]);
+    // not pinned to C: `Accounts.spend` moves it on (to B) once C is spent
+    assert.equal(row.profilePinned, false);
+  } finally {
+    await r.close();
   }
 });
 

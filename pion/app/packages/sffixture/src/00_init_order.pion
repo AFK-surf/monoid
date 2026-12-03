@@ -726,37 +726,37 @@ let paged_days : mbt_compat::Ref[Option[Array[mbt_compat::MbtJson]]] = mbt_compa
 // origin: fixture.mbt:2000:1:56:83
 let fixture_answers : mbt_compat::OrderedMap[String, (Int, Int, sfbase::Topic)] = mbt_compat::ordered_map_new()
 
-// origin: fixture.mbt:3065:1:9:39
+// origin: fixture.mbt:3067:1:9:39
 let __mbt_init_fixture_mbt_1 : Unit = {
   // (a made-up core's place given back as every run begins: the engine's, or what the run sets)
   ui::on_reset(fn() { core::serve_end() })
 }
 
-// origin: fixture.mbt:3158:1:61:61
+// origin: fixture.mbt:3160:1:61:61
 let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("selectionIntent", false), ("cmdQuote", false)]
 
-// origin: fixture.mbt:3167:1:45:45
+// origin: fixture.mbt:3169:1:45:45
 let fixture_beta_features : Array[String] = []
 
-// origin: fixture.mbt:3222:1:22:31
+// origin: fixture.mbt:3224:1:22:31
 let fixture_id_key : String = "\u{0}fixture_id"
 
-// origin: fixture.mbt:3237:1:32:32
+// origin: fixture.mbt:3239:1:32:32
 let fixture_ids : FixtureIds = FixtureIds::{ last: 0 }
 
-// origin: fixture.mbt:3241:1:57:110
+// origin: fixture.mbt:3243:1:57:110
 let fixture_remote_tabs : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]] = mbt_compat::ordered_map_new()
 
-// origin: fixture.mbt:3245:1:49:68
+// origin: fixture.mbt:3247:1:49:68
 let fixture_terminal_zooms : mbt_compat::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
 
-// origin: fixture.mbt:3249:1:44:63
+// origin: fixture.mbt:3251:1:44:63
 let fixture_languages : mbt_compat::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
 
-// origin: fixture.mbt:3254:1:58:111
+// origin: fixture.mbt:3256:1:58:111
 let fixture_screen_prefs : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]] = mbt_compat::ordered_map_new()
 
-// origin: fixture.mbt:4486:5:40:40
+// origin: fixture.mbt:4488:5:40:40
 pub let fix_failed_again_ms : Double = 1500.0
 
 // origin: fixture_said.mbt:10:5:30:30
@@ -857,10 +857,10 @@ pub let fix_providers : Array[(String, String, String, String)] = [("gemini-3-pr
 // origin: newchat_fixture.mbt:926:1:37:37
 let fix_forgotten : Array[String] = []
 
-// origin: newchat_fixture.mbt:1491:5:37:37
+// origin: newchat_fixture.mbt:1531:5:37:37
 pub let stations_slow_ms : Double = 1200.0
 
-// origin: newchat_fixture.mbt:1869:1:28:28
+// origin: newchat_fixture.mbt:1909:1:28:28
 let fix_sf_icon : String = "data:image/png;base64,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"
 
 // origin: outline_fixture.mbt:17:1:46:46

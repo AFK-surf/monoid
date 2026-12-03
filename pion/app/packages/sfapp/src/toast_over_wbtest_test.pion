@@ -130,7 +130,7 @@ test "a toast with its action said while the old frame's modal sheet is up: draw
     }
     None => ((-1, false), -1)
   }
-  { let __mbt_aa_30261 = (sheet, over, beside, acted); let __mbt_aa_30262 = (true, 0, (true, 0, true), ((1, true), 1)); if !(__mbt_aa_30261 == __mbt_aa_30262) { panic("assert_eq failed at toast_over_wbtest.mbt:114") } }
+  { let __mbt_aa_30296 = (sheet, over, beside, acted); let __mbt_aa_30297 = (true, 0, (true, 0, true), ((1, true), 1)); if !(__mbt_aa_30296 == __mbt_aa_30297) { panic("assert_eq failed at toast_over_wbtest.mbt:114") } }
 }
 
 ///|
@@ -142,5 +142,5 @@ test "a toast said while the old frame's modal sheet is up: read out, it and its
       Option::None => (false, true, false)
     }
   })
-  { let __mbt_aa_30263 = read; let __mbt_aa_30264 = [(true, false, true), (true, false, true)]; if !(__mbt_aa_30263 == __mbt_aa_30264) { panic("assert_eq failed at toast_over_wbtest.mbt:126") } }
+  { let __mbt_aa_30298 = read; let __mbt_aa_30299 = [(true, false, true), (true, false, true)]; if !(__mbt_aa_30298 == __mbt_aa_30299) { panic("assert_eq failed at toast_over_wbtest.mbt:126") } }
 }

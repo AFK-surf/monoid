@@ -2250,6 +2250,7 @@ pub fn resolve_authorized_profile(
   profile_pinned~ : Bool = false,
   host_workspaces~ : Option[Map[String, Array[String]]] = None,
   revoked_borrowed~ : Option[Map[String, Bool]] = None,
+  among~ : Array[String] = [],
 ) -> Result[station_drivers::Profile, String] {
   let rt_str = station_drivers::runtime_kind_to_str(runtime_kind)
   let disabled_rts = station_whole::disabled_runtimes_from_json(cfg_raw)
@@ -2259,6 +2260,27 @@ pub fn resolve_authorized_profile(
     }
   }
   let req_id = profile_id.trim()
+  // A session left to the station (not pinned) whose account is off, gone, runs neither its runtime nor its model, or
+  // is not allowed in its workspace goes on another (Node `Accounts.runOn`): one of its pool where it has one (`among`),
+  // else any, checked the same way. A pinned one, or one with none to go to, is refused with why.
+  let ws_o = if session_ws.length() > 0 { Some(session_ws) } else { None }
+  let home_o = if home_ws.length() > 0 { Some(home_ws) } else { None }
+  let elsewhere = fn(why : String) -> Result[station_drivers::Profile, String] {
+    if profile_pinned { return Err(why) }
+    match station_whole::pick_profile_id_from_config(
+      cfg_raw, "", rt_str, disabled_rts, ws_o, home_o, model,
+      data_dir, sep, now_ms, discovered_models=discovered_models, allowed_models=allowed_models, among=among,
+    ) {
+      Ok(picked_id) if picked_id.length() > 0 && picked_id != "default" && picked_id != req_id =>
+      resolve_authorized_profile(
+        cfg_raw, picked_id, runtime_kind, session_ws, home_ws, data_dir, sep,
+        model=model, now_ms=now_ms, discovered_models=discovered_models,
+        allowed_models=allowed_models, profile_pinned=true, host_workspaces=host_workspaces,
+        revoked_borrowed=revoked_borrowed,
+      )
+      _ => Err(why)
+    }
+  }
   let safe_id = sanitize_path_segment(if req_id.length() > 0 { req_id } else { "default" })
   let fallback_home = nodepath::join(sep, [data_dir, "homes", safe_id])
   let mut has_profiles_cfg = false
@@ -2292,7 +2314,7 @@ pub fn resolve_authorized_profile(
             None => ()
           }
           if !enabled {
-            return Err("profile is disabled: " + pid)
+            return elsewhere("profile is disabled: " + pid)
           }
           let withheld = station_common::json_str_list(p, "withheld")
           let prof_rt : Option[station_drivers::RuntimeKind] = match station_common::json_str_field(p, "runtime") {
@@ -2384,33 +2406,42 @@ pub fn resolve_authorized_profile(
             }
           }
           if !rt_offered {
-            return Err("profile " + pid + " does not support runtime " + rt_str)
+            return elsewhere("profile " + pid + " does not support runtime " + rt_str)
           }
-          let ws_opt = if session_ws.length() > 0 { Some(session_ws) } else { None }
-          let home_opt = if home_ws.length() > 0 { Some(home_ws) } else { None }
-          if !station_drivers::allowed_in(prof, ws_opt, home_opt) {
-            return Err("profile " + pid + " is not allowed in workspace " + session_ws)
+          if !station_drivers::allowed_in(prof, ws_o, home_o) {
+            return elsewhere("profile " + pid + " is not allowed in workspace " + session_ws)
           }
           if station_drivers::profile_refuses_model_for(prof, rt_str, model) {
-            if !profile_pinned {
-              match station_whole::pick_profile_id_from_config(
-                cfg_raw, "", rt_str, disabled_rts, ws_opt, home_opt, model,
-                data_dir, sep, now_ms, discovered_models=discovered_models, allowed_models=allowed_models,
-              ) {
-                Ok(picked_id) if picked_id.length() > 0 && picked_id != "default" && picked_id != pid =>
-                return resolve_authorized_profile(
-                  cfg_raw, picked_id, runtime_kind, session_ws, home_ws, data_dir, sep,
-                  model=model, now_ms=now_ms, discovered_models=discovered_models,
-                  allowed_models=allowed_models, profile_pinned=true, host_workspaces=host_workspaces,
-                  revoked_borrowed=revoked_borrowed,
-                )
-                _ => ()
-              }
-            }
-            return Err(match model {
+            return elsewhere(match model {
               Some(m) if m.length() > 0 => "profile " + pid + " has disabled model " + m
               _ => "profile " + pid + " has all models disabled"
             })
+          }
+          // On one outside its pool (borrowed while none of it ran): back onto the pool once one of it runs its runtime
+          // and model here (Node `Accounts.runOn` by `poolFor`), its runtime, model and effort as they are.
+          if !profile_pinned && among.length() > 0 && !station_common::str_array_contains(among, pid) {
+            // the pool's pick first, then the rest of it: the first its workspace allows (not withheld, nor a share
+            // taken back); none: it stays where it runs
+            let order : Array[String] = []
+            match station_whole::pick_profile_id_from_config(
+              cfg_raw, "", rt_str, disabled_rts, ws_o, home_o, model,
+              data_dir, sep, now_ms, discovered_models=discovered_models, allowed_models=allowed_models, among=among,
+            ) {
+              Ok(back) if station_common::str_array_contains(among, back) => order.push(back)
+              _ => ()
+            }
+            for id in among { if !station_common::str_array_contains(order, id) { order.push(id) } }
+            for id in order {
+              match resolve_authorized_profile(
+                cfg_raw, id, runtime_kind, session_ws, home_ws, data_dir, sep,
+                model=model, now_ms=now_ms, discovered_models=discovered_models,
+                allowed_models=allowed_models, profile_pinned=true, host_workspaces=host_workspaces,
+                revoked_borrowed=revoked_borrowed,
+              ) {
+                Ok(back) => return Ok(back)
+                Err(_) => ()
+              }
+            }
           }
           return Ok(prof)
         }
@@ -2420,7 +2451,7 @@ pub fn resolve_authorized_profile(
   }
   if has_profiles_cfg {
     if req_id.length() > 0 && req_id != "default" {
-      return Err("unknown profile: " + req_id)
+      return elsewhere("unknown profile: " + req_id)
     }
     // Session row has empty or legacy `"default"` profile while `config.json` defines real profiles:
     // automatically pick an enabled, workspace-authorized profile for `(runtime_kind, session_ws, model)`.
@@ -2439,6 +2470,7 @@ pub fn resolve_authorized_profile(
       now_ms,
       discovered_models=discovered_models,
       allowed_models=allowed_models,
+      among=among,
     ) {
       Ok(picked_id) => if picked_id.length() > 0 && picked_id != "default" {
         return resolve_authorized_profile(
@@ -2491,6 +2523,7 @@ pub fn resolve_session_launch_policy(
   profile_pinned~ : Bool = false,
   host_workspaces~ : Option[Map[String, Array[String]]] = None,
   revoked_borrowed~ : Option[Map[String, Bool]] = None,
+  among~ : Array[String] = [],
 ) -> Result[SessionLaunchPolicy, String] {
   let sess_ws = match row.ws {
     Some(w) => if w.length() > 0 { w } else { home_ws }
@@ -2500,7 +2533,7 @@ pub fn resolve_session_launch_policy(
     cfg_raw, row.profile, runtime_kind, sess_ws, home_ws, data_dir, sep,
     model=row.model, discovered_models=discovered_models,
     allowed_models=allowed_models, profile_pinned=profile_pinned,
-    host_workspaces=host_workspaces, revoked_borrowed=revoked_borrowed,
+    host_workspaces=host_workspaces, revoked_borrowed=revoked_borrowed, among=among,
   ) {
     Ok(p) => p
     Err(e) => return Err(e)
