@@ -267,3 +267,45 @@ test "ways: a rig is asked nothing while its workspace's lock waits to be checke
   store.peers_current = true
   debug_assert(rigs_of(store, "w1", WR_SECS).length() == 0 && rig_peer(store, "w1", WR_RIG, WR_SECS).is_none(), "a lock waiting to be checked: none")
 }
+
+test "ways: a local change arriving while ways.put is in flight is not stamped synced and syncs as soon as the put answers" {
+  let p = wr_plane(wr_cloud(""), front=Some(FrontLink::new("/nonexistent/front-inflight.sock", 8)))
+  p.net.endpoint = 1L
+  let k = ways_sync_key("w1", "st-b")
+  let rec1 = match p.ways.set_relays("w1", [WR_OWN], Some("Ada"), 1000L) {
+    Ok(r) => r
+    Err(e) => { debug_assert(false, e); return }
+  }
+  p.ways_sync.serial = 1L
+  p.ways_sync.inflight.set(k, true)
+  p.ways_sync.pending.set(1L, WaysSyncPending::{ ws: "w1", peer: "st-b", fp: "1000:st-a", phase: WaysSyncPhase::Put })
+  // Re-scanning while put(T1) is in flight with no new change must keep dirty false (no main-loop spin).
+  p.sync_ways_look(1500L, WR_SECS)
+  debug_assert(!p.ways_sync.dirty, "no main-loop spin while in flight")
+  // A newer local change arrives while ways.put(1000:st-a) is still waiting on the peer's reply:
+  // sync_ways_look keeps dirty false (no tick spin) and arms rescan_on_free so completion re-syncs T2.
+  match p.ways.set_way("w1", WR_R1, false, 2000L) {
+    Ok(_) => ()
+    Err(e) => { debug_assert(false, e); return }
+  }
+  p.ways_changed("w1", 2000L, WR_SECS)
+  debug_assert(p.ways_sync.inflight.contains(k) && !p.ways_sync.dirty && p.ways_sync.rescan_on_free && p.ways_sync.pending.length() == 1, "waiting on put(T1) with rescan_on_free armed and dirty false")
+  // When put(T1) answers, level must be stamped with T1 (not T2) and a follow-up sync for T2 must start immediately.
+  let _ = p.ways_sync.replies.send(PeerReply::{ token: 1L, result: Ok(PeerAnswer::of(base_codec::json_obj([("taken", base_codec::json_bool(true))]), None)), unreached: false })
+  p.drain_ways_sync_replies(2001L, WR_SECS)
+  debug_assert(p.ways_sync.level.get(k) == Some("1000:st-a"), "put(T1) stamps T1, never T2")
+  debug_assert(p.ways_sync.inflight.contains(k) && p.ways_sync.pending.length() == 1, "follow-up sync started immediately")
+  let tok2 = p.ways_sync.pending.keys()[0]
+  let pend2 = match p.ways_sync.pending.get(tok2) { Some(v) => v; None => { debug_assert(false, "pend2"); return } }
+  debug_assert(pend2.fp == "2000:st-a" && (pend2.phase is WaysSyncPhase::Get), "follow-up ways.get carries T2 fingerprint")
+  // Peer answers ways.get with T1 -> station issues ways.put(T2) -> put(T2) finishes and stamps T2.
+  let _ = p.ways_sync.replies.send(PeerReply::{ token: tok2, result: Ok(PeerAnswer::of(base_codec::json_obj([("record", station_mesh::ways_record_to_json(rec1))]), None)), unreached: false })
+  p.drain_ways_sync_replies(2002L, WR_SECS)
+  debug_assert(p.ways_sync.pending.length() == 1, "ways.put(T2) issued")
+  let tok3 = p.ways_sync.pending.keys()[0]
+  let pend3 = match p.ways_sync.pending.get(tok3) { Some(v) => v; None => { debug_assert(false, "pend3"); return } }
+  debug_assert(pend3.fp == "2000:st-a" && (pend3.phase is WaysSyncPhase::Put), "ways.put carries T2 fingerprint")
+  let _ = p.ways_sync.replies.send(PeerReply::{ token: tok3, result: Ok(PeerAnswer::of(base_codec::json_obj([("taken", base_codec::json_bool(true))]), None)), unreached: false })
+  p.drain_ways_sync_replies(2003L, WR_SECS)
+  debug_assert(p.ways_sync.level.get(k) == Some("2000:st-a") && !p.ways_sync.inflight.contains(k) && p.ways_sync.pending.length() == 0, "converged at T2")
+}
