@@ -555,6 +555,11 @@ while True:
     request: "req-adb-1", title: "ADB Chat", by: "lin@example.com",
     timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200,
   });
+  const gShortTask = owner.signRig("grant", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-short-task", chat: "CHAT/s-short-task",
+    request: "req-short-task-1", title: "Short Task Chat", by: "lin@example.com",
+    timeout: { kind: "fixed", seconds: 60 }, at: nowSecs - 53, exp: nowSecs + 7,
+  });
   await writeFile(join(rigDir, "rig/grants.json"), JSON.stringify({
     chains: { [owner.genesis]: owner.chain },
     devices: {
@@ -571,6 +576,7 @@ while True:
         "req-only-1": { signed: gSigned, usedAt: (nowSecs - 60) * 1000 },
         "req-short-1": { signed: gShort, usedAt: nowSecs * 1000 },
         "req-adb-1": { signed: gAdb, usedAt: (nowSecs - 60) * 1000 },
+        "req-short-task-1": { signed: gShortTask, usedAt: nowSecs * 1000 },
       },
     },
   }));
@@ -810,6 +816,38 @@ while True:
       assert.equal(gotWhole.body.length, 300000, `file.get whole:true must return all 300000 bytes, got ${gotWhole.body.length}`);
       assert.equal(gotWhole.body[0], 65);
       assert.equal(gotWhole.body[299999], 65);
+
+      // R8: `rig.*` methods must NOT be blocked by `missing session` in check_rig_peer_gate.
+      const rigDesc = await peerRpc({ method: "rig.describe" });
+      assert.doesNotMatch(String(rigDesc.error || ""), /missing session/i, `rig.* must bypass session gate: ${JSON.stringify(rigDesc)}`);
+
+      // R8: SIGTERM-ignoring task stopped via `task.stop` escalates to SIGKILL via schedule.delay -> jobs.tick_stops.
+      const prepSig = await peerRpc({ method: "task.prepare", session: "s-adb", key: "k-sig-1", spec: { name: "sig", command: "trap '' TERM; sleep 30", small: true } });
+      assert.equal(prepSig.error, undefined, `task.prepare sig failed: ${JSON.stringify(prepSig)}`);
+      const startSig = await peerRpc({ method: "task.start", session: "s-adb", key: "k-sig-1" });
+      assert.equal(startSig.error, undefined, `task.start sig failed: ${JSON.stringify(startSig)}`);
+      await delay(150);
+      const stopSig = await peerRpc({ method: "task.stop", session: "s-adb", key: "k-sig-1" });
+      assert.equal(stopSig.error, undefined, `task.stop sig failed: ${JSON.stringify(stopSig)}`);
+      await until(async () => {
+        const g = await peerRpc({ method: "task.get", session: "s-adb", key: "k-sig-1" });
+        assert.equal(g.error, undefined);
+        assert.equal(g.result?.job?.state, "stopped", `SIGTERM-ignoring task must reach stopped: ${JSON.stringify(g)}`);
+      }, 10000);
+
+      // R8: Grant expiry stops in-flight task WITHOUT deleting work dir (UNGATED file.get still reads output).
+      const prepExp = await peerRpc({ method: "task.prepare", session: "s-short-task", key: "k-exp-1", spec: { name: "exp", command: "printf KEPT-OUTPUT > kept.txt; sleep 30", small: true } });
+      assert.equal(prepExp.error, undefined, `task.prepare exp failed: ${JSON.stringify(prepExp)}`);
+      const startExp = await peerRpc({ method: "task.start", session: "s-short-task", key: "k-exp-1" });
+      assert.equal(startExp.error, undefined, `task.start exp failed: ${JSON.stringify(startExp)}`);
+      await until(async () => {
+        const g = await peerRpc({ method: "task.get", session: "s-short-task", key: "k-exp-1" });
+        assert.equal(g.error, undefined);
+        assert.equal(g.result?.job?.state, "stopped", `expired grant must stop in-flight task: ${JSON.stringify(g)}`);
+      }, 12000);
+      const keptFile = await peerRpcOn(rpcConn, { method: "file.get", session: "s-short-task", key: "k-exp-1", path: "kept.txt", whole: true });
+      assert.equal(keptFile.head.error, undefined, `output file must remain readable after grant expiry: ${JSON.stringify(keptFile.head)}`);
+      assert.equal(keptFile.body.toString("utf8"), "KEPT-OUTPUT");
     } finally {
       try { rpcConn.close(0, "done"); } catch {}
     }

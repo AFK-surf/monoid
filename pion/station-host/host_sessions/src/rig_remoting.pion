@@ -161,7 +161,7 @@ fn check_rig_peer_gate(
   if !is_rig_allowed_method(method) {
     return Err("method not allowed on rig: " + method)
   }
-  if !is_rig_ungated_method(method) {
+  if !is_rig_ungated_method(method) && !method.starts_with("rig.") {
     let session = station_common::json_str_field(request, "session").unwrap_or("")
     check_rig_session_grant_auth(devices, station_id, ws, peer, session)?
   }
@@ -192,11 +192,14 @@ fn Remoting::reconcile_rig_revocations(self : Remoting, w : World) -> Unit {
         }
         if !still_ok {
           stale.push(k)
-          let close_req = base_codec::json_obj([
-            ("method", base_codec::json_str("session.close")),
-            ("session", base_codec::json_str(session)),
-          ])
-          hosts.remote.handle_peer_request(ws, peer, close_req, None, fn(_ : Result[station_sessions_host::HandleResult, station_sessions_host::RpcError]) -> Unit { () })
+          // 1:1 with `station/src/rig/main.ts:120-124`: stop only running/queued jobs for this session;
+          // preserve the work directory and output files so UNGATED `task.get`/`task.log`/`file.get` remain readable.
+          let owner_key = "remote:" + ws + ":" + peer + ":" + session
+          for j in self.jobs.list(Some(owner_key)) {
+            if j.state is Running || j.state is Queued {
+              let _ = hosts.jobs.stop(j.id, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
+            }
+          }
         }
       }
       None => ()
@@ -319,10 +322,20 @@ pub fn run_rig_remoting(
         remoting.reconcile_rig_revocations(w)
       }
       let due = remoting.delay(now)
-      let wait_ms = if due >= 0L && due < 250L { due } else { 250L }
+      let base_wait = if due >= 0L && due < 250L { due } else { 250L }
+      let wait_ms = schedule.delay(jobs, clock_now_ms(w), base_wait)
       match engine.wait(wait_ms) {
         None => ()
         Some(Sys(id, _)) if id == MESH_WAKE => {
+          while true {
+            match remoting.peer_out.try_recv() {
+              Ok(Some(r)) => match remoting.asks.get(r.token) {
+                Some(done) => { let _ = remoting.asks.remove(r.token); done(r.result) }
+                None => ()
+              }
+              _ => break
+            }
+          }
           while true {
             match remoting.peer_in.try_recv() {
               Ok(Some(req)) => remoting.serve_rig_only(w, req)
