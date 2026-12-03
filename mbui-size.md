@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e2a9700c2](https://github.com/AFK-surf/monoid/commit/e2a9700c2ca96e5a6c45fea6cd3b662c2daff4d4) fix(pion/station-host): drain self-written run/ wa | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
 | [f2d6da53a](https://github.com/AFK-surf/monoid/commit/f2d6da53a1b74d8024b0cc6e91943ae113b4aaa2) feat(station): start and stop a local Portato mode | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
 | [1d67c1d47](https://github.com/AFK-surf/monoid/commit/1d67c1d47fe12550e27a08504463ebefec292071) feat(pion-core): rigs, devices and machine logins  | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
 | [40892188f](https://github.com/AFK-surf/monoid/commit/40892188f4b2aa00b40ce1a7de0e3e448ec81f56) feat(pion/station-host): add admin event handover, | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [070bc2d2f](https://github.com/AFK-surf/monoid/commit/070bc2d2fdb04f9dffc27554a4fb0cc9356a4269) fix(station): renew reply grants only for taken an | 0 | 0 | 0 | 31.89 |  | 35.95 | 72.67 | 124.6 | 121.29 |
 | [4c1b69ef7](https://github.com/AFK-surf/monoid/commit/4c1b69ef79f593b63e01467a1f059719b7d7be16) feat(pion-core): read agents' transcripts as shown | 0 | 0 | 0 | 31.89 |  | 35.95 | 72.67 | 124.6 | 121.29 |
 | [d9415c3b4](https://github.com/AFK-surf/monoid/commit/d9415c3b4e50458aea39c4de7319a0afbab9f987) fix(web): anchor hidden IME textarea during compos | 0 | 0 | 0 | 31.89 |  | 35.95 | 72.67 | 124.6 | 121.29 |
-| [fd000e72d](https://github.com/AFK-surf/monoid/commit/fd000e72d330be5caf06fbb6e801ca16677e7ff8) fix(pion/station-host): reset Group connect status | 0 | 0 | 0 | 31.88 |  | 35.95 | 72.67 | 124.6 | 126.51 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e2a9700c2](https://github.com/AFK-surf/monoid/commit/e2a9700c2ca96e5a6c45fea6cd3b662c2daff4d4) fix(pion/station-host): drain self-written run/ wa | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.11 |
 | [f2d6da53a](https://github.com/AFK-surf/monoid/commit/f2d6da53a1b74d8024b0cc6e91943ae113b4aaa2) feat(station): start and stop a local Portato mode | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 58.87 |
 | [1d67c1d47](https://github.com/AFK-surf/monoid/commit/1d67c1d47fe12550e27a08504463ebefec292071) feat(pion-core): rigs, devices and machine logins  | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.13 |
 | [40892188f](https://github.com/AFK-surf/monoid/commit/40892188f4b2aa00b40ce1a7de0e3e448ec81f56) feat(pion/station-host): add admin event handover, | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.16 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [070bc2d2f](https://github.com/AFK-surf/monoid/commit/070bc2d2fdb04f9dffc27554a4fb0cc9356a4269) fix(station): renew reply grants only for taken an | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.18 |
 | [4c1b69ef7](https://github.com/AFK-surf/monoid/commit/4c1b69ef79f593b63e01467a1f059719b7d7be16) feat(pion-core): read agents' transcripts as shown | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.07 |
 | [d9415c3b4](https://github.com/AFK-surf/monoid/commit/d9415c3b4e50458aea39c4de7319a0afbab9f987) fix(web): anchor hidden IME textarea during compos | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.05 |
-| [fd000e72d](https://github.com/AFK-surf/monoid/commit/fd000e72d330be5caf06fbb6e801ca16677e7ff8) fix(pion/station-host): reset Group connect status | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.85 |
