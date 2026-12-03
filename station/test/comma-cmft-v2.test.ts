@@ -990,6 +990,62 @@ test("CmftConnectRuntime.dispatch runs Workers on the Comma connect's workerBind
   }
 });
 
+test("CmftConnectRuntime.dispatch moves a session that borrowed an account outside its pool back onto the pool once it runs again (Pion cp_on_target_accounts)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-node-cmft-pool-back-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const restarted: string[] = [];
+  let poolOn = false;
+  const fakeHub = {
+    config: () => ({
+      dataDir: dir,
+      connects: [{ id: "comma-9", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["A", "B"] } }],
+      profiles: [
+        { id: "C", enabled: true, runtimes: ["claude"], models: ["claude-opus-5-5"], named: [] },
+        { id: "A", enabled: poolOn, runtimes: ["claude"], models: ["claude-opus-5-5"], named: [] },
+        { id: "B", enabled: poolOn, runtimes: ["claude"], models: ["claude-opus-5-5"], named: [] },
+      ],
+    }),
+    workspaces: () => ["ws-1"],
+    projectsOn: () => false,
+    accounts: { pick: (fits: any[]) => fits[0]! },
+    deliver: (thread: number, n: number) => {
+      store.db.prepare("UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3").run(store.now(), thread, n);
+    },
+    notifySessionChanged: async (key: string) => {
+      restarted.push(key);
+    },
+    unarchiveSession: () => {},
+    live: { addHeldListener: () => () => {}, flushUsage: async () => {} },
+  } as any;
+  const cmft = new CmftConnectRuntime({
+    hub: fakeHub,
+    store,
+    dataDir: dir,
+    sendNotification: () => true,
+    connectServerUrl: () => "https://salix-staging.comma.surf",
+  });
+  cmft.start();
+  const server = "https://salix-staging.comma.surf";
+  try {
+    const key = cmftConnectSessionKey("comma-9", "cmft:worker:p1:a1:s1");
+    // A and B off: borrowed C
+    await cmft.dispatch("comma-9", server, "ws-1", { id: "pb-1", thread_key: "cmft:worker:p1:a1:s1", text: "Work" });
+    assert.equal(store.getSession(key)!.profile, "C");
+    // still off: stays on C, not restarted for nothing
+    await cmft.dispatch("comma-9", server, "ws-1", { id: "pb-2", thread_key: "cmft:worker:p1:a1:s1", text: "Work" });
+    assert.equal(store.getSession(key)!.profile, "C");
+    assert.equal(restarted.filter((k) => k === key).length, 0, "no restart while nothing changed");
+    // A and B back: the next dispatch moves it onto the pool
+    poolOn = true;
+    await cmft.dispatch("comma-9", server, "ws-1", { id: "pb-3", thread_key: "cmft:worker:p1:a1:s1", text: "Work" });
+    assert.ok(["A", "B"].includes(store.getSession(key)!.profile), `back on the pool: ${store.getSession(key)!.profile}`);
+  } finally {
+    await cmft.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("CMFT display/sender separation stores clean entries, keeps <cmft-event> prompt_text, and cleans legacy rows", async () => {
   // 1. Sender resolution & display formatting across Router IM, Worker task, and non-user events
   const routerMsg = parseCmftInbound({

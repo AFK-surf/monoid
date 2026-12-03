@@ -1138,57 +1138,101 @@ test "connects.put checks a workerBind's accounts as Node does: there, enabled, 
   }
 }
 
-test "connects.put checks a workerBind against the models its accounts were found to run (profile_status), not config.json's alone" {
-  let (_, _, api, _, mem_fs, hooks, _) = make_mem_whole_api_fixture_full()
+fn cfg_reads(mem_fs : MemFs) -> base_codec::Json {
+  match (mem_fs.ops().read_bytes)("/tmp/w17c2-api-test/config.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => panic("config.json does not parse")
+    }
+    Err(_) => panic("read config failed")
+  }
+}
+
+fn worker_put(model : String, profile : String, effort~ : String = "") -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("runtime", base_codec::json_str("codex")),
+    ("model", base_codec::json_str(model)),
+    ("profiles", base_codec::json_arr([base_codec::json_str(profile)])),
+  ]
+  if effort.length() > 0 { fields.push(("effort", base_codec::json_str(effort))) }
+  base_codec::json_obj([("workerBind", base_codec::json_obj(fields))])
+}
+
+test "connects.put checks a workerBind against the accounts dispatch runs on: found models, managed accounts, effort levels" {
+  let (_, agents, api, _, mem_fs, hooks, _) = make_mem_whole_api_fixture_full()
   let owner = w3b_owner("ws-main")
-  // `cx` names no models in config.json: what it runs the station found (`profile_status.check_json`, read by
-  // `dispatch_admin_ops` as `read_profile_status_models_from_db`).
+  // `cx` names no models in config.json: what it runs the station found (`profile_status.check_json`).
   let seed = "{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\"},{\"id\":\"cl\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\"]}]," +
   "\"connects\":[{\"id\":\"cm\",\"enabled\":true,\"kind\":\"comma\",\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}}]}"
   let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", seed, 384)
-  let cfg = match station_ops::ConfigFile::open(mem_fs.ops(), "/tmp/w17c2-api-test", sep="/") {
-    Ok(c) => c
-    Err(e) => panic("ConfigFile::open failed: " + station_ops::config_err_msg(e))
+  let checks : Map[String, base_codec::Json] = Map::new()
+  let put = fn(body : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+    (api.admin.host.call)("connects.put", make_test_api_req_as("PUT", "/connects/cm", owner), ["cm"], body)
   }
-  let found : Map[String, Array[String]] = Map::new()
-  found.set("cx", ["gpt-6.2-sol"])
-  let put = fn(model : String, discovered : Map[String, Array[String]]) -> Result[base_codec::Json, station_api::ApiError] {
-    let body = base_codec::json_obj([
-      ("workerBind", base_codec::json_obj([
-        ("runtime", base_codec::json_str("codex")),
-        ("model", base_codec::json_str(model)),
-        ("profiles", base_codec::json_arr([base_codec::json_str("cx")])),
-      ])),
-    ])
-    upsert_connect_in_config(
-      make_test_api_req_as("PUT", "/connects/cm", owner), "cm", body, "slack", "ws-main", Some(cfg), None, hooks,
-      discovered_models=discovered,
-    )
+  let refused = fn(body : base_codec::Json, says : String) {
+    match put(body) {
+      Err(e) => if e.status != 400 || !e.message.contains(says) { panic("refused with " + e.status.to_string() + " " + e.message) }
+      Ok(_) => panic(base_codec::json_stringify(body) + " must be refused")
+    }
   }
-  match put("gpt-6.2-sol", found) {
+  hooks.profile_checks = Some(fn() -> Map[String, base_codec::Json] { checks })
+  // config.json alone names nothing cx runs
+  refused(worker_put("gpt-6.2-sol", "cx"), "gpt-6.2-sol")
+  checks.set("cx", base_codec::json_obj([("models", base_codec::json_arr([base_codec::json_str("gpt-6.2-sol")]))]))
+  match put(worker_put("gpt-6.2-sol", "cx")) {
     Ok(_) => ()
     Err(e) => panic("a model the station found cx runs refused: " + e.message)
   }
-  match put("gpt-6.2-astra", found) {
-    Err(e) => if e.status != 400 || !e.message.contains("gpt-6.2-astra") { panic("unfound model refused with " + e.message) }
-    Ok(_) => panic("a model cx was not found to run must be refused")
-  }
-  // (without what the station found, config.json alone names nothing cx runs)
-  match put("gpt-6.2-sol", Map::new()) {
-    Err(e) => if e.status != 400 { panic("config.json alone: " + e.message) }
-    Ok(_) => panic("config.json alone names no model of cx")
-  }
-  // Through the route: the station's own word of what cx runs (`hooks.profile_status_models`, read of `profile_status`).
-  hooks.profile_status_models = Some(fn() -> (Map[String, Array[String]], Map[String, Array[String]]) { (found, Map::new()) })
-  let routed = base_codec::json_obj([
-    ("workerBind", base_codec::json_obj([
-      ("runtime", base_codec::json_str("codex")),
-      ("model", base_codec::json_str("gpt-6.2-sol")),
-      ("profiles", base_codec::json_arr([base_codec::json_str("cx")])),
-    ])),
-  ])
-  match (api.admin.host.call)("connects.put", make_test_api_req_as("PUT", "/connects/cm", owner), ["cm"], routed) {
+  refused(worker_put("gpt-6.2-astra", "cx"), "gpt-6.2-astra")
+  // effort: one of the runtime's usual levels, else refused; a check's own levels narrow them
+  refused(worker_put("gpt-6.2-sol", "cx", effort="not-a-level"), "minimal")
+  match put(worker_put("gpt-6.2-sol", "cx", effort="high")) {
     Ok(_) => ()
-    Err(e) => panic("routed put refused a model the station found cx runs: " + e.message)
+    Err(e) => panic("high refused: " + e.message)
+  }
+  checks.set("cx", base_codec::json_obj([
+    ("models", base_codec::json_arr([base_codec::json_str("gpt-6.2-sol")])),
+    ("modelEfforts", base_codec::json_obj([("codex", base_codec::json_obj([("gpt-6.2-sol", base_codec::json_arr([base_codec::json_str("low"), base_codec::json_str("medium")]))]))])),
+  ]))
+  refused(worker_put("gpt-6.2-sol", "cx", effort="high"), "low")
+  // an account the control plane manages (`managedProfiles`), beside config.json's: as the overview shows it
+  agents.managed_profiles.config_managed_profiles = true
+  agents.managed_profiles.raw_profiles = [
+    base_codec::json_obj([
+      ("id", base_codec::json_str("mg")),
+      ("runtime", base_codec::json_str("codex")),
+      ("managed", base_codec::json_bool(true)),
+      ("models", base_codec::json_arr([base_codec::json_str("gpt-6.2-sol")])),
+    ]),
+  ]
+  match put(worker_put("gpt-6.2-sol", "mg")) {
+    Ok(_) => ()
+    Err(e) => panic("a managed account refused: " + e.message)
+  }
+}
+
+test "connects.put clears a workerBind (null) though the Router's own account stopped running its model" {
+  let (_, _, api, _, mem_fs, _, _) = make_mem_whole_api_fixture_full()
+  let owner = w3b_owner("ws-main")
+  // D, the Router's, has since turned its one model off
+  let seed = "{\"profiles\":[{\"id\":\"D\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\"],\"disabledModels\":[\"claude-opus-5-5\"]},{\"id\":\"cx\",\"runtime\":\"codex\",\"models\":[\"gpt-6.2-sol\"]}]," +
+  "\"connects\":[{\"id\":\"cm\",\"enabled\":true,\"kind\":\"comma\",\"mode\":\"multi-session\",\"requireMention\":true," +
+  "\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profile\":\"D\"},\"workerBind\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"profile\":\"cx\"}}]}"
+  let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", seed, 384)
+  let put = fn(body : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+    (api.admin.host.call)("connects.put", make_test_api_req_as("PUT", "/connects/cm", owner), ["cm"], body)
+  }
+  match put(base_codec::json_obj([("workerBind", base_codec::Json::Null)])) {
+    Ok(_) => ()
+    Err(e) => panic("clearing workerBind refused: " + e.message)
+  }
+  match base_codec::json_get(cfg_reads(mem_fs), "connects") {
+    Some(base_codec::Json::Arr(cs)) => if base_codec::json_get(cs[0], "workerBind") is Some(_) { panic("workerBind not cleared") }
+    _ => panic("connects missing")
+  }
+  // the bind given again is still checked
+  match put(base_codec::json_obj([("bind", base_codec::json_obj([("model", base_codec::json_str("claude-opus-5-5"))]))])) {
+    Err(e) => if e.status != 400 { panic("a bind given is checked: " + e.message) }
+    Ok(_) => panic("a bind on a model D turned off must be refused")
   }
 }

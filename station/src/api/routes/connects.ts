@@ -150,8 +150,10 @@ export function connectEdits(deps: ConnectEditDeps) {
         throw new Error(model !== null ? tr(lang, "station.session.noProfileForModel", { model, runtime: runtimeTitle(runtime) }) : `no profile has any model enabled for ${runtimeTitle(runtime)}`);
       }
     }
-    // The profile(s) its sessions keep to (null: the pool's pick), each running its runtime and model.
-    if (profiles !== null) {
+    // The profile(s) its sessions keep to (null: the pool's pick), each running its runtime and model. Only a bind this
+    // edit gives is checked: one left as it was (a `workerBind: null` beside it) stands as kept, even where an account
+    // of it since stopped running it.
+    if (profiles !== null && bind !== undefined && bind !== null) {
       const allProfiles = (deps.hub()?.config() ?? hubConfig(raw, deps.data)).profiles;
       const explicit = moved || rawBindProfiles !== undefined || get(bind, "profile") !== undefined;
       for (const id of profiles) {

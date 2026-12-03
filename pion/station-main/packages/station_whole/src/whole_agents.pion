@@ -544,81 +544,14 @@ pub fn server_session_workspace_dir(
   nodepath::join(sep, [data_dir, "sessions", sb.to_string(), "workspace"])
 }
 
-/// Read discovered model lists per profile from SQLite `profile_status.check_json.models`
-/// (1:1 with Node `station/src/sessions/config.ts:135-139`). Safely returns an empty map when
-/// `profile_status` does not exist or cannot be queried.
+/// Each profile's models as its check listed them (`profile_status.check_json.models`, Node `config.ts:135-139`).
 pub fn read_profile_status_models_from_db(db : sql_db::Db) -> Map[String, Array[String]] {
-  let out : Map[String, Array[String]] = Map::new()
-  let rows = match db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
-    Ok(r) => r
-    Err(_) => return out
-  }
-  for i in 0..<rows.length() {
-    let row = rows[i]
-    let pid = match row.get("profile") {
-      Some(base_codec::Json::Str(s)) => s.trim()
-      _ => ""
-    }
-    let cj = sql_row_str(row, "check_json")
-    if pid.length() == 0 || cj.length() == 0 {
-      continue
-    }
-    let parsed = match base_codec::json_parse(cj) {
-      base_codec::JsonParseResult::Ok(j) => j
-      _ => continue
-    }
-    match base_codec::json_get(parsed, "models") {
-      Some(base_codec::Json::Arr(arr)) => {
-        let ms : Array[String] = []
-        for mi in 0..<arr.length() {
-          match arr[mi] {
-            base_codec::Json::Str(m) => {
-              let t = m.trim()
-              if t.length() > 0 {
-                ms.push(t)
-              }
-            }
-            _ => ()
-          }
-        }
-        if ms.length() > 0 {
-          out.set(pid, ms)
-        }
-      }
-      _ => ()
-    }
-  }
-  out
+  checked_models(profile_checks_of_db(db))
 }
 
-/// Each profile's `station_sessions::check_allowed_models` from `profile_status.check_json` (Node `accounts/index.ts`
-/// `allowedModels`), for those whose check listed any.
+/// Each profile's models its tier allows (`checked_allowed`), for those whose check listed any.
 pub fn read_profile_status_allowed_from_db(db : sql_db::Db) -> Map[String, Array[String]] {
-  let out : Map[String, Array[String]] = Map::new()
-  let rows = match db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
-    Ok(r) => r
-    Err(_) => return out
-  }
-  for i in 0..<rows.length() {
-    let pid = match rows[i].get("profile") {
-      Some(base_codec::Json::Str(s)) => s.trim()
-      _ => ""
-    }
-    let cj = sql_row_str(rows[i], "check_json")
-    if pid.length() == 0 || cj.length() == 0 {
-      continue
-    }
-    match base_codec::json_parse(cj) {
-      base_codec::JsonParseResult::Ok(j) => {
-        let ms = station_sessions::check_allowed_models(j)
-        if ms.length() > 0 {
-          out.set(pid, ms)
-        }
-      }
-      _ => ()
-    }
-  }
-  out
+  checked_allowed(profile_checks_of_db(db))
 }
 
 /// Whether profile `p` runs `model` in any spelling, for a session of `runtime` (`sessions/config.ts` `runs` /

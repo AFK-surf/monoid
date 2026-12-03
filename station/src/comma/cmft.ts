@@ -1678,7 +1678,12 @@ export class CmftConnectRuntime {
               if (picked.runtime !== existingSrow.runtime) {
                 this.deps.store.setSessionContextBefore(chatKey, null);
               }
-              sessionCfgChanged = true;
+              // (picked again onto the account it is on, while its target's run nothing: nothing to restart for)
+              sessionCfgChanged ||=
+                picked.runtime !== existingSrow.runtime ||
+                picked.profileId !== existingSrow.profile ||
+                picked.model !== existingSrow.model ||
+                pickedEffort !== existingSrow.effort;
             } catch {
               // Keep existing profile when no replacement profile is available.
             }
@@ -1735,6 +1740,14 @@ export class CmftConnectRuntime {
       const homeThread = this.deps.store.openThreadOf(STILLFAIL_SURFACE, "CHAT", chatKey, title, author, chatKey);
       this.deps.store.joinThread(homeThread.id, chatKey, "channel");
       threadId = homeThread.id;
+    }
+
+    // A session the target binds to accounts that ran nothing borrowed another (`pickRuntimeAndProfile` falls back to
+    // the whole pool): not on its target yet, so the target is not taken as applied and the next dispatch moves it back
+    // once one of them runs again (Pion `cp_on_target_accounts`).
+    if ((targetSigChanged || !existedBefore) && target.profileIds !== null && target.profileIds.length > 0) {
+      const landed = this.deps.store.getSession(chatKey)?.profile;
+      if (landed !== undefined && !target.profileIds.includes(landed)) targetApplied = false;
     }
 
     const metaJson = JSON.stringify(msg.metadata);

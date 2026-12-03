@@ -848,6 +848,15 @@ test("PUT /connects/:id keeps, sets, checks and clears a Comma connect's workerB
   await edits.putConnect(req, "cm", { workerBind: { model: "sonnet" } });
   await edits.putConnect(req, "cm", { kind: "slack" });
   assert.equal(saved().workerBind, undefined);
+
+  // Cleared though the Router's own account has since stopped running its model: only a bind given is checked.
+  const cc = () => s.rig.raw.profiles.find((p: Json) => p.id === "cc");
+  cc().models = ["opus", "sonnet"];
+  await edits.putConnect(req, "cm", { kind: "comma", bind: { runtime: "claude", model: "opus", profile: "cc" }, workerBind: { model: "sonnet" } });
+  cc().disabledModels = ["opus"];
+  await edits.putConnect(req, "cm", { workerBind: null });
+  assert.equal(saved().workerBind, undefined);
+  await assert.rejects(() => edits.putConnect(req, "cm", { bind: { model: "opus" } }), "a bind given is still checked");
   await close();
 });
 

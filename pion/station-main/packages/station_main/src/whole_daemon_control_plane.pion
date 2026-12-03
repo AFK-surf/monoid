@@ -768,36 +768,25 @@ fn cp_handle_managed_mcp_servers(ctx : DaemonCtx, st : WholeRuntimeState, frame 
   st.core.api.events.overview_changed("mcpServers")
 }
 
-fn cp_runtime_supported(core : station_whole::WholeCore, cfg_raw : base_codec::Json, want_rt : String) -> Bool {
+/// Whether an enabled account here runs `want_rt` as its access makes it run (`station_whole::accounts_run_runtime`,
+/// as `PUT /connects/:id` checks it); a station naming no account, or none enabled, runs any.
+fn cp_runtime_supported(accounts : station_whole::LiveAccounts, disabled_runtimes : Array[String], want_rt : String) -> Bool {
   let rt = want_rt.trim()
   if rt.length() == 0 { return false }
   if station_drivers::runtime_kind_from_str(rt).is_none() { return false }
-  if station_common::str_array_contains(core.agents.disabled_runtimes, rt) { return false }
-  let profiles = station_whole::parse_profiles_from_config(cfg_raw, core.agents.config.data_dir, core.agents.managed_profiles.sep)
-  if profiles.length() == 0 { return true }
+  if station_common::str_array_contains(disabled_runtimes, rt) { return false }
   let mut has_enabled = false
-  for i in 0..<profiles.length() {
-    if !profiles[i].enabled { continue }
-    has_enabled = true
-    match profiles[i].runtime {
-      Some(rk) if station_drivers::runtime_kind_to_str(rk) == rt => return true
-      None => return true
-      _ => ()
-    }
-  }
-  !has_enabled
+  for p in accounts.profiles { if p.enabled { has_enabled = true } }
+  !has_enabled || station_whole::accounts_run_runtime(accounts, rt)
 }
 
-fn cp_pick_channel_runtime(core : station_whole::WholeCore, cfg_raw : base_codec::Json) -> String {
-  let profiles = station_whole::parse_profiles_from_config(cfg_raw, core.agents.config.data_dir, core.agents.managed_profiles.sep)
-  for i in 0..<profiles.length() {
-    if !profiles[i].enabled { continue }
-    match profiles[i].runtime {
-      Some(rk) => {
-        let name = station_drivers::runtime_kind_to_str(rk)
-        if !station_common::str_array_contains(core.agents.disabled_runtimes, name) { return name }
-      }
-      None => ()
+/// The runtime a channel session runs on where nothing names one: the first an enabled account runs, not turned off.
+fn cp_pick_channel_runtime(accounts : station_whole::LiveAccounts, disabled_runtimes : Array[String]) -> String {
+  for p in accounts.profiles {
+    if !p.enabled { continue }
+    for rk in station_drivers::profile_runtimes(p) {
+      let name = station_drivers::runtime_kind_to_str(rk)
+      if !station_common::str_array_contains(disabled_runtimes, name) { return name }
     }
   }
   "claude"
@@ -984,7 +973,7 @@ pub fn cp_cmft_target_signature(target : CmftSessionTarget) -> String {
 /// `preferred` where an enabled account of this workspace runs that model on it, else the first runtime of the first
 /// such account, else `preferred`.
 pub fn cp_infer_runtime_for_model(
-  profiles : Array[station_drivers::Profile],
+  accounts : station_whole::LiveAccounts,
   ws : Option[String],
   home : Option[String],
   model : String,
@@ -994,17 +983,12 @@ pub fn cp_infer_runtime_for_model(
   let fits = fn(p : station_drivers::Profile) -> Bool {
     p.enabled && station_drivers::allowed_in(p, ws, home) && station_drivers::profile_serves_model(p, m)
   }
-  match station_drivers::runtime_kind_from_str(preferred) {
-    Some(rk) => {
-      for i in 0..<profiles.length() {
-        if fits(profiles[i]) && station_drivers::profile_supports_runtime(profiles[i], rk) { return preferred }
-      }
-    }
-    None => ()
+  if station_drivers::runtime_kind_from_str(preferred) is Some(_) {
+    for p in accounts.profiles { if fits(p) && station_whole::account_runs(p, preferred, m) { return preferred } }
   }
-  for i in 0..<profiles.length() {
-    if !fits(profiles[i]) { continue }
-    let rts = station_drivers::profile_runtimes(profiles[i])
+  for p in accounts.profiles {
+    if !fits(p) { continue }
+    let rts = station_drivers::profile_runtimes(p)
     if rts.length() > 0 { return station_drivers::runtime_kind_to_str(rts[0]) }
   }
   preferred
@@ -1104,19 +1088,15 @@ pub struct CmftSessionRun {
 
 /// Whether account `id` can carry a session on `rt` with `model` here (enabled, allowed in this workspace, runs both).
 fn cp_profile_fits(
-  profiles : Array[station_drivers::Profile],
+  accounts : station_whole::LiveAccounts,
   id : String,
   rt : String,
   model : Option[String],
   ws : Option[String],
   home : Option[String],
 ) -> Bool {
-  let rk = match station_drivers::runtime_kind_from_str(rt) { Some(k) => k, None => return false }
-  for i in 0..<profiles.length() {
-    let p = profiles[i]
-    if p.id != id { continue }
-    return p.enabled && station_drivers::allowed_in(p, ws, home) && station_drivers::profile_supports_runtime(p, rk) &&
-    station_drivers::profile_serves_model(p, model)
+  for p in accounts.profiles {
+    if p.id == id { return p.enabled && station_drivers::allowed_in(p, ws, home) && station_whole::account_runs(p, rt, model) }
   }
   false
 }
@@ -1129,23 +1109,21 @@ pub fn cp_converge_cmft_session(
   cur : CmftSessionRun,
   target : CmftSessionTarget,
   cfg_raw : base_codec::Json,
+  accounts : station_whole::LiveAccounts,
   disabled_runtimes : Array[String],
   ws : Option[String],
   home : Option[String],
   data_dir : String,
   sep : String,
   now_ms : Int64,
-  discovered_models~ : Map[String, Array[String]] = Map::new(),
-  allowed_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Option[CmftSessionRun] {
   let rt = match target.runtime { Some(r) => r, None => cur.runtime }
   let carry = target.from_connect_bind || rt != cur.runtime
   let model = if carry { target.model } else { match target.model { Some(m) => Some(m), None => cur.model } }
   let effort = if carry { target.effort } else { match target.effort { Some(e) => Some(e), None => cur.effort } }
-  let profiles = station_whole::parse_profiles_from_config(cfg_raw, data_dir, sep, discovered_models=discovered_models, allowed_models=allowed_models)
   let bound = if carry { target.profiles } else { cur.profiles }
-  let keeps = profiles.length() == 0 || (
-    cp_profile_fits(profiles, cur.profile, rt, model, ws, home) &&
+  let keeps = accounts.profiles.length() == 0 || (
+    cp_profile_fits(accounts, cur.profile, rt, model, ws, home) &&
     (bound.length() == 0 || station_common::str_array_contains(bound, cur.profile))
   )
   let profile = if keeps {
@@ -1153,7 +1131,7 @@ pub fn cp_converge_cmft_session(
   } else {
     match station_whole::pick_profile_id_from_config(
       cfg_raw, "", rt, disabled_runtimes, ws, home, model, data_dir, sep, now_ms,
-      discovered_models=discovered_models, allowed_models=allowed_models,
+      discovered_models=accounts.models, allowed_models=accounts.allowed,
       strict=match model { Some(m) => m.length() > 0, None => false }, among=bound,
     ) {
       Ok(p) => p
@@ -1161,6 +1139,13 @@ pub fn cp_converge_cmft_session(
     }
   }
   Some(CmftSessionRun::{ runtime: rt, profile: profile, profiles: bound, model: model, effort: effort })
+}
+
+/// Whether a session on account `profile` is on the target's accounts (any, where it binds none). One that had to
+/// borrow another while the target's ran nothing is not: its target is not taken as applied, so the next dispatch
+/// moves it back once one of them runs again.
+pub fn cp_on_target_accounts(target : CmftSessionTarget, profile : String) -> Bool {
+  target.profiles.length() == 0 || station_common::str_array_contains(target.profiles, profile)
 }
 
 /// A session's bound accounts (`sessions.profiles`, a JSON array of ids), `[]` for none.
@@ -1263,9 +1248,8 @@ fn cp_handle_cmft_inbound_unified(
   let cp_sep = st.core.agents.managed_profiles.sep
   let ws_opt = if target_ws.length() > 0 { Some(target_ws) } else { None }
   let home_opt = if home_ws.length() > 0 { Some(home_ws) } else { None }
-  let discovered = station_whole::read_profile_status_models_from_db(st_db.db)
-  let allowed = station_whole::read_profile_status_allowed_from_db(st_db.db)
-  let accounts = station_whole::parse_profiles_from_config(eff_cfg, cp_data_dir, cp_sep, discovered_models=discovered, allowed_models=allowed)
+  // The accounts as `PUT /connects/:id` checked the bind against (`station_whole::live_accounts`).
+  let accounts = station_whole::live_accounts(eff_cfg, station_whole::profile_checks_of_db(st_db.db), cp_data_dir, cp_sep)
   let target = cp_resolve_cmft_connect_target(
     msg.runtime, msg.model, msg.effort, connect_bind,
     infer_runtime=Some(fn(model : String, preferred : String) -> String {
@@ -1279,7 +1263,7 @@ fn cp_handle_cmft_inbound_unified(
   }
   let target_sig_changed = !cp_opt_str_eq(prev_target_sig, Some(next_target_sig))
   let target_rt_supported = match target.runtime {
-    Some(r) => cp_runtime_supported(st.core, eff_cfg, r)
+    Some(r) => cp_runtime_supported(accounts, st.core.agents.disabled_runtimes, r)
     None => true
   }
   let want_rt = match target.runtime {
@@ -1309,10 +1293,10 @@ fn cp_handle_cmft_inbound_unified(
           effort: srow.effort,
         }
         match cp_converge_cmft_session(
-          cur, target, eff_cfg, st.core.agents.disabled_runtimes, ws_opt, home_opt, cp_data_dir, cp_sep, wall_ms,
-          discovered_models=discovered, allowed_models=allowed,
+          cur, target, eff_cfg, accounts, st.core.agents.disabled_runtimes, ws_opt, home_opt, cp_data_dir, cp_sep, wall_ms,
         ) {
           Some(next) => {
+            if !cp_on_target_accounts(target, next.profile) { target_applied = false }
             let key_j = base_codec::json_str(chat_key)
             if next.runtime != cur.runtime {
               let _ = st_db.db.run("UPDATE sessions SET runtime = ?1, context_before = NULL WHERE key = ?2", [base_codec::json_str(next.runtime), key_j])
@@ -1349,7 +1333,7 @@ fn cp_handle_cmft_inbound_unified(
     None => {
       let rt = match want_rt {
         Some(r) => r
-        None => cp_pick_channel_runtime(st.core, eff_cfg)
+        None => cp_pick_channel_runtime(accounts, st.core.agents.disabled_runtimes)
       }
       let title_opt = Some(if msg.title.length() > 0 { msg.title } else { msg.thread_key })
       let namespaced_sender = Some("channel:" + station_connects::resolve_cloud_channel_sender(msg))
@@ -1360,7 +1344,7 @@ fn cp_handle_cmft_inbound_unified(
           if target.profiles.length() > 0 || want_model.is_some() || want_rt.is_some() {
             used_fallback = true
             target_applied = false
-            let fallback_rt = cp_pick_channel_runtime(st.core, eff_cfg)
+            let fallback_rt = cp_pick_channel_runtime(accounts, st.core.agents.disabled_runtimes)
             st.core.agents.create_session(st.core.store, chat_key, "channel", title_opt, namespaced_sender, fallback_rt, "", None, "", Some(target_ws), wall_ms)
           } else {
             Err(first_err)
@@ -1371,6 +1355,10 @@ fn cp_handle_cmft_inbound_unified(
         Ok((_, created_tid)) => {
           tid = created_tid
           if !used_fallback {
+            match st_db.get_session(chat_key) {
+              Ok(Some(made)) => if !cp_on_target_accounts(target, made.profile) { target_applied = false }
+              _ => ()
+            }
             if target.profiles.length() > 0 {
               let _ = st_db.db.run("UPDATE sessions SET profiles = ?1 WHERE key = ?2", [cp_session_profiles_json(target.profiles), base_codec::json_str(chat_key)])
             }

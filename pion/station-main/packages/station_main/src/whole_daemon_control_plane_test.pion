@@ -410,6 +410,10 @@ test "cmft_v2: /v1/connect Workers run on a Comma connect's workerBind, Routers 
   cp_t_assert(cp_cmft_target_signature(t) != cp_cmft_target_signature(cp_resolve_cmft_connect_target("", "", "", Some(router))), "workerBind changes the target signature")
 }
 
+fn cp_t_accounts(cfg : base_codec::Json) -> station_whole::LiveAccounts {
+  station_whole::live_accounts(cfg, Map::new(), "/data", "/")
+}
+
 fn cp_t_accounts_cfg(connect : String) -> base_codec::Json {
   // Three equally available accounts per runtime, C listed first so a pick over all of them lands on C.
   cp_t_json(
@@ -425,7 +429,7 @@ fn cp_t_accounts_cfg(connect : String) -> base_codec::Json {
 
 fn cp_t_dispatch(cfg : base_codec::Json, cur : CmftSessionRun, worker : Bool, model~ : String = "") -> CmftSessionRun {
   let target = cp_resolve_cmft_connect_target("", model, "", cp_connect_bind_from_config(cfg, "comma-9", worker=worker))
-  match cp_converge_cmft_session(cur, target, cfg, [], None, None, "/data", "/", 1000L) {
+  match cp_converge_cmft_session(cur, target, cfg, cp_t_accounts(cfg), [], None, None, "/data", "/", 1000L) {
     Some(next) => next
     None => panic("expected the target applied")
   }
@@ -449,7 +453,7 @@ test "cmft_v2: an existing Worker session follows its account through custom, an
   // An account nobody can run the target on leaves the session as it is (so its signature is not written).
   let gone = cp_t_json("{\"profiles\":[{\"id\":\"D\",\"runtime\":\"codex\",\"enabled\":false,\"models\":[\"gpt-6.2-sol\"]},{\"id\":\"A\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\"]}],\"connects\":[{\"id\":\"comma-9\",\"kind\":\"comma\"," + router + ",\"workerBind\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"profiles\":[\"D\"]}}]}")
   let t = cp_resolve_cmft_connect_target("", "", "", cp_connect_bind_from_config(gone, "comma-9", worker=true))
-  cp_t_assert(cp_converge_cmft_session(on_router, t, gone, [], None, None, "/data", "/", 1000L).is_none(), "no account runs it: not applied")
+  cp_t_assert(cp_converge_cmft_session(on_router, t, gone, cp_t_accounts(gone), [], None, None, "/data", "/", 1000L).is_none(), "no account runs it: not applied")
 }
 
 test "cmft_v2: a connect's account pool stays its own through signature, creation and moves" {
@@ -473,12 +477,12 @@ test "cmft_v2: a connect's account pool stays its own through signature, creatio
   }
   // A session on C (left from before) moves into the pool; one on B stays.
   let on_c = CmftSessionRun::{ runtime: "claude", profile: "C", profiles: [], model: Some("claude-opus-5-5"), effort: None }
-  match cp_converge_cmft_session(on_c, t_ab, ab, [], None, None, "/data", "/", 1000L) {
+  match cp_converge_cmft_session(on_c, t_ab, ab, cp_t_accounts(ab), [], None, None, "/data", "/", 1000L) {
     Some(n) => cp_t_assert((n.profile == "A" || n.profile == "B") && n.profiles == ["A", "B"], "moved into the pool: " + n.profile)
     None => panic("expected applied")
   }
   let on_b = CmftSessionRun::{ ..on_c, profile: "B" }
-  match cp_converge_cmft_session(on_b, t_ab, ab, [], None, None, "/data", "/", 1000L) {
+  match cp_converge_cmft_session(on_b, t_ab, ab, cp_t_accounts(ab), [], None, None, "/data", "/", 1000L) {
     Some(n) => cp_t_assert(n.profile == "B" && n.profiles == ["A", "B"], "stays on B")
     None => panic("expected applied")
   }
@@ -486,7 +490,7 @@ test "cmft_v2: a connect's account pool stays its own through signature, creatio
 
 test "cmft_v2: a model Cue names alone runs on the runtime whose accounts run it (Node inferRuntimeForModel)" {
   let cfg = cp_t_accounts_cfg("{\"id\":\"comma-9\",\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"},\"workerBind\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"profiles\":[\"D\"]}}")
-  let accounts = station_whole::parse_profiles_from_config(cfg, "/data", "/")
+  let accounts = cp_t_accounts(cfg)
   let infer = Some(fn(m : String, pref : String) -> String { cp_infer_runtime_for_model(accounts, None, None, m, pref) })
   let w = cp_connect_bind_from_config(cfg, "comma-9", worker=true)
   let t = cp_resolve_cmft_connect_target("", "claude-opus-5-5", "", w, infer_runtime=infer)
@@ -497,4 +501,59 @@ test "cmft_v2: a model Cue names alone runs on the runtime whose accounts run it
   cp_t_assert(cp_opt_str_eq(none.runtime, Some("codex")), "no bind: inferred too")
   let unknown = cp_resolve_cmft_connect_target("", "mystery-1", "", w, infer_runtime=infer)
   cp_t_assert(cp_opt_str_eq(unknown.runtime, Some("codex")), "a model no account runs keeps the bind's runtime")
+}
+
+test "cmft_v2: an account whose access runs more runtimes than its own (opencode-go) carries a Worker on the one saved" {
+  let cfg = cp_t_json(
+    "{\"profiles\":[{\"id\":\"multi\",\"runtime\":\"claude\",\"access\":{\"kind\":\"opencode-go\",\"key\":\"k\"},\"models\":[\"gpt-6.2-sol\",\"claude-opus-5-5\"]}]," +
+    "\"connects\":[{\"id\":\"comma-9\",\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profiles\":[\"multi\"]},\"workerBind\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"profiles\":[\"multi\"]}}]}",
+  )
+  let accounts = cp_t_accounts(cfg)
+  cp_t_assert(cp_runtime_supported(accounts, [], "codex"), "codex runs on multi's access")
+  cp_t_assert(!cp_runtime_supported(accounts, [], "grok"), "grok does not")
+  let t = cp_resolve_cmft_connect_target("", "", "", cp_connect_bind_from_config(cfg, "comma-9", worker=true))
+  // a new Worker: its runtime kept (not dropped for the account's own), created on multi
+  match station_whole::pick_profile_id_from_config(cfg, "", "codex", [], None, None, Some("gpt-6.2-sol"), "/data", "/", 1000L, strict=true, among=t.profiles) {
+    Ok(p) => cp_t_assert(p == "multi", "created on " + p)
+    Err(e) => panic("no account for codex: " + e)
+  }
+  // an existing one on claude moves to codex on multi
+  let on_claude = CmftSessionRun::{ runtime: "claude", profile: "multi", profiles: ["multi"], model: Some("claude-opus-5-5"), effort: None }
+  match cp_converge_cmft_session(on_claude, t, cfg, accounts, [], None, None, "/data", "/", 1000L) {
+    Some(n) => cp_t_assert(n.runtime == "codex" && cp_opt_str_eq(n.model, Some("gpt-6.2-sol")) && n.profile == "multi" && cp_on_target_accounts(t, n.profile), "moved: " + n.runtime + " " + n.profile)
+    None => panic("expected applied")
+  }
+}
+
+test "cmft_v2: a session that borrows an account outside its pool while the pool runs nothing is moved back once it does" {
+  let cfg = fn(on : Bool) -> base_codec::Json {
+    let flag = if on { "true" } else { "false" }
+    cp_t_json(
+      "{\"profiles\":[" +
+      "{\"id\":\"A\",\"runtime\":\"claude\",\"enabled\":" + flag + ",\"models\":[\"claude-opus-5-5\"]}," +
+      "{\"id\":\"B\",\"runtime\":\"claude\",\"enabled\":" + flag + ",\"models\":[\"claude-opus-5-5\"]}," +
+      "{\"id\":\"C\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\"]}]," +
+      "\"connects\":[{\"id\":\"comma-9\",\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profiles\":[\"A\",\"B\"]}}]}",
+    )
+  }
+  let off = cfg(false)
+  let t = cp_resolve_cmft_connect_target("", "", "", cp_connect_bind_from_config(off, "comma-9"))
+  // made while A and B are off: on C, borrowed, so its target is not taken as applied
+  let made = match station_whole::pick_profile_id_from_config(off, "", "claude", [], None, None, Some("claude-opus-5-5"), "/data", "/", 1000L, strict=true, among=t.profiles) {
+    Ok(p) => p
+    Err(e) => panic("no account: " + e)
+  }
+  cp_t_assert(made == "C" && !cp_on_target_accounts(t, made), "borrowed C: " + made)
+  // dispatched again while still off: stays on C, still not applied (so no signature is written)
+  let on_c = CmftSessionRun::{ runtime: "claude", profile: "C", profiles: ["A", "B"], model: Some("claude-opus-5-5"), effort: None }
+  match cp_converge_cmft_session(on_c, t, off, cp_t_accounts(off), [], None, None, "/data", "/", 1000L) {
+    Some(n) => cp_t_assert(n.profile == "C" && !cp_on_target_accounts(t, n.profile), "still borrowing: " + n.profile)
+    None => panic("expected a run")
+  }
+  // A and B back: the next dispatch moves it onto them, and only then is the target applied
+  let on = cfg(true)
+  match cp_converge_cmft_session(on_c, t, on, cp_t_accounts(on), [], None, None, "/data", "/", 1000L) {
+    Some(n) => cp_t_assert((n.profile == "A" || n.profile == "B") && cp_on_target_accounts(t, n.profile), "back on the pool: " + n.profile)
+    None => panic("expected applied")
+  }
 }
