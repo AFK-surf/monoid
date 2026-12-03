@@ -7,6 +7,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | [357cec9a9](https://github.com/AFK-surf/monoid/commit/357cec9a9c31f1bcc0066395549a82a261a7b1c1) chore(pion-ui): pin invar@a27921f6e3 + pion@a49383 | 0 | 0 | 0 | 31.93 |  | 36.03 | 72.75 | 122.19 | 118.63 |
+| [357cec9a9](https://github.com/AFK-surf/monoid/commit/357cec9a9c31f1bcc0066395549a82a261a7b1c1) chore(pion-ui): pin invar@a27921f6e3 + pion@a49383 | 0 | 0 | 0 | 31.93 |  | 36.03 | 72.75 | 122.19 | 118.63 |
 | [1ba9c3f96](https://github.com/AFK-surf/monoid/commit/1ba9c3f96acfaf49d1f49363ea10b9cac890818b) feat(station): station_task run prepares and start | 0 | 0 | 0 | 31.93 |  | 36.03 | 72.75 | 122.19 | 118.63 |
 | [699634ae1](https://github.com/AFK-surf/monoid/commit/699634ae1368f689236f9cc7d25113435fb78c25) feat(pion-core): bring a station's history in two  | 0 | 0 | 0 | 31.93 |  | 36.03 | 72.75 | 122.19 | 118.63 |
 | [7ed510c33](https://github.com/AFK-surf/monoid/commit/7ed510c33213e8ef71999ce6795e13776eee9032) feat(pion/station-host): add non-blocking full-dup | 0 | 0 | 0 | 31.93 |  | 36.03 | 72.75 | 122.19 | 118.63 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [8a37d1e26](https://github.com/AFK-surf/monoid/commit/8a37d1e2638701a6a6b36d692828dec8f75b918b) chore(pion-ui): Wave 8C — pin invar@9af3cd2e52 + p | 3.08 | 4.23 | 17.99 | 31.87 |  | 35.8 | 72.64 | 124.49 | 122.86 |
 | [5086983c3](https://github.com/AFK-surf/monoid/commit/5086983c30d238352eb92223561e96dafa9e8799) perf(core): cut cold-start station fan-out and kee | 3.08 | 4.23 | 17.99 | 31.82 |  | 35.8 | 72.64 | 124.03 | 125.21 |
 | [d9a11c089](https://github.com/AFK-surf/monoid/commit/d9a11c089e6932ee9333f51cf8d21660fef65cc0) ci(mbui): chunk pkgs_run tests and move rate pkgs  | 3.08 | 4.23 | 17.99 | 31.82 |  | 35.8 | 72.64 | 124.03 | 125.21 |
-| [138a93fde](https://github.com/AFK-surf/monoid/commit/138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5) fix(ui): lay out a morphing sheet's page at the in | 3.08 | 4.23 | 17.99 | 31.82 |  | 35.8 | 72.64 | 124.03 | 125.21 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [357cec9a9](https://github.com/AFK-surf/monoid/commit/357cec9a9c31f1bcc0066395549a82a261a7b1c1) chore(pion-ui): pin invar@a27921f6e3 + pion@a49383 | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.05 |
 | [357cec9a9](https://github.com/AFK-surf/monoid/commit/357cec9a9c31f1bcc0066395549a82a261a7b1c1) chore(pion-ui): pin invar@a27921f6e3 + pion@a49383 | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.1 |
 | [1ba9c3f96](https://github.com/AFK-surf/monoid/commit/1ba9c3f96acfaf49d1f49363ea10b9cac890818b) feat(station): station_task run prepares and start | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.33 |
 | [699634ae1](https://github.com/AFK-surf/monoid/commit/699634ae1368f689236f9cc7d25113435fb78c25) feat(pion-core): bring a station's history in two  | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.07 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [8a37d1e26](https://github.com/AFK-surf/monoid/commit/8a37d1e2638701a6a6b36d692828dec8f75b918b) chore(pion-ui): Wave 8C — pin invar@9af3cd2e52 + p | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.02 |
 | [5086983c3](https://github.com/AFK-surf/monoid/commit/5086983c30d238352eb92223561e96dafa9e8799) perf(core): cut cold-start station fan-out and kee | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.1 |
 | [d9a11c089](https://github.com/AFK-surf/monoid/commit/d9a11c089e6932ee9333f51cf8d21660fef65cc0) ci(mbui): chunk pkgs_run tests and move rate pkgs  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.2 |
-| [138a93fde](https://github.com/AFK-surf/monoid/commit/138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5) fix(ui): lay out a morphing sheet's page at the in | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.28 |
