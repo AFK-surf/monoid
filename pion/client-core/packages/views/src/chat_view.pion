@@ -496,7 +496,7 @@ struct ToolCallItem {
 }
 
 /// `text` read as Markdown, kept by its words (`md_kept`) and read from there again.
-fn md_of(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64) -> base_codec::Json {
+pub fn md_of(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64) -> base_codec::Json {
   let md_k = store::md_key(text)
   match md_store.get(md_k, now_ms) {
     Some(cached_json) => match base_codec::json_parse(cached_json) {
@@ -1345,81 +1345,6 @@ pub fn project_chat_by_params(
       sql::SqlResult::Ok(if compact { compact_chat_json(built) } else { built })
     }
   }
-}
-
-/// Project `chatOutline` topic (`ChatOutlineView`) for a thread from local SQLite entries.
-pub fn project_chat_outline(
-  db : sql::Sql,
-  station : String,
-  thread : Int,
-  viewer_email : String,
-  now_ms : Int64,
-  utc_offset_min : Int = 0,
-  lang : String = "zh",
-) -> sql::SqlResult[base_codec::Json] {
-  let md = store::MdStore::new(db, station)
-  let opened = match store::open_chat(md, thread, now_ms, rows=200, at=None) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(v) => v
-  }
-  let day_keys : Array[String] = []
-  let day_labels : Map[String, String] = Map::new()
-  let day_seqs : Map[String, Array[base_codec::Json]] = Map::new()
-  let mut count = 0
-  let mut others = false
-  for i in 0..<opened.raw_entries.length() {
-    let (n, raw) = opened.raw_entries[i]
-    if j_str(raw, "kind") != "message" || j_str(raw, "authorKind") != "person" {
-      continue
-    }
-    count += 1
-    let author = j_str(raw, "author")
-    if viewer_email.length() > 0 && author != viewer_email {
-      others = true
-    }
-    let at_ms = match j_opt_int64(raw, "at") {
-      Some(v) => v
-      None => match j_opt_int64(raw, "createdAt") {
-        Some(v) => v
-        None => 0.to_int64()
-      }
-    }
-    let (dk, dl) = if at_ms > 0.to_int64() {
-      let (y, m, d, _, _, _) = local_parts(at_ms, utc_offset_min)
-      let date_s = y.to_string() + "-" + pad2(m) + "-" + pad2(d)
-      (date_s, format_day_label(at_ms, now_ms, utc_offset_min, lang))
-    } else {
-      ("", "")
-    }
-    match day_seqs.get(dk) {
-      Some(xs) => xs.push(base_codec::json_int(n))
-      None => {
-        day_keys.push(dk)
-        day_labels.set(dk, dl)
-        day_seqs.set(dk, [base_codec::json_int(n)])
-      }
-    }
-  }
-  let days_out : Array[base_codec::Json] = []
-  for i in 0..<day_keys.length() {
-    let dk = day_keys[i]
-    let dl = match day_labels.get(dk) { Some(s) => s; None => "" }
-    let seqs = match day_seqs.get(dk) { Some(xs) => xs; None => [] }
-    days_out.push(base_codec::json_obj([
-      ("date", base_codec::json_str(dk)),
-      ("day", base_codec::json_str(dl)),
-      ("seqs", base_codec::json_arr(seqs)),
-    ]))
-  }
-  let held = opened.raw_entries.length()
-  sql::SqlResult::Ok(base_codec::json_obj([
-    ("days", base_codec::json_arr(days_out)),
-    ("count", base_codec::json_int(count)),
-    ("others", base_codec::json_bool(others)),
-    ("held", base_codec::json_int(held)),
-    ("of", base_codec::json_int(held)),
-    ("whole", base_codec::json_bool(true)),
-  ]))
 }
 
 /// A message not gone yet as a chat's page draws it (`Outgoing`): its id (`ck` where it has none), words, files without

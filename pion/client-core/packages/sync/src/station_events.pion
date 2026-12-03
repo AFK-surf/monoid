@@ -808,6 +808,8 @@ pub struct StationEvents {
   mut wants_open : Option[Array[String]]
   // the logins whose terminals the stream asks for (`login=…`: `station/topics.ts` `#wanted`'s `logins`)
   mut wants_logins : Array[String]
+  // the jobs' logs the stream asks for (`job=…&lines=…`: `#wanted`'s `logs`)
+  mut wants_logs : Array[(String, Int)]
   // the stream being opened takes over from one open and heard (`link.ts` `openEvents`' `handover`): it reads nothing
   // again and says no new link state
   mut handing_over : Bool
@@ -889,6 +891,7 @@ pub fn StationEvents::new(
     wants_host: false,
     wants_open: Some([]),
     wants_logins: [],
+    wants_logs: [],
     handing_over: false,
     reopening: false,
     heard_at: -1L,
@@ -925,6 +928,8 @@ fn is_memory_event(name : String) -> Bool {
   name == "devices" ||
   name == "machine-logins" ||
   name == "login-screen" ||
+  name == "letters" ||
+  name == "job-log" ||
   is_vault_event(name)
 }
 

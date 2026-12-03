@@ -90,6 +90,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     let mut refresh_lock = false
     let mut refresh_jobs = false
     let mut refresh_live = false
+    let mut refresh_cards = false
+    let mut refresh_feedback = false
     let changed_chat_keys : Array[(String, String)] = []
     let mut all_chats_dirty = false
     for i in 0..<evs.length() {
@@ -118,6 +120,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           refresh_chat = true
           refresh_stations = true
           refresh_marks = true
+          // (the cards of a station's screens and terminals say whether it is reached: `topics.ts` `LINKED`)
+          refresh_cards = true
         }
         sync::CoreEvent::EntryAdded(st, th, _, _) | sync::CoreEvent::OutboxResolved(st, th, _, _) => {
           // (a thread caught up on whose latest came, by a page shown or its stream: one less left to bring)
@@ -167,6 +171,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           refresh_chats = true
           all_chats_dirty = true
           refresh_chat = true
+          // (a `new:` chat's bug reports are its made session's: `routing.ts` `#madeTo`)
+          refresh_feedback = true
         } else if kind == "pending_queue" || kind == "upload" {
           // (a message sent to a chat asked for here, or taken back: its page's outbox; how far a file of a message
           // went, `uploadChanged`)
@@ -194,7 +200,14 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     }
     if refresh_chat {
       emit_topic_refresh(sess, "chat")
-      emit_topic_refresh(sess, "chatOutline")
+      emit_page_topics_refresh(sess)
+    }
+    if refresh_cards {
+      emit_topic_refresh(sess, "screenCard")
+      emit_topic_refresh(sess, "terminalCard")
+    }
+    if refresh_feedback {
+      emit_topic_refresh(sess, "chatFeedback")
     }
     if refresh_chats {
       let ck_opt : Option[Array[(String, String)]] = if all_chats_dirty || changed_chat_keys.length() == 0 {
@@ -203,6 +216,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         Some(changed_chat_keys)
       }
       emit_topic_refresh(sess, "chats", changed_keys=ck_opt)
+      // (a chat's sub-chats are of its rows: `views.ts` `#chatSubchats`' sources)
+      emit_topic_refresh(sess, "chatSubchats")
       // (what the chats are filed under and tagged with, counted from them)
       emit_topic_refresh(sess, "projects")
       emit_topic_refresh(sess, "project")
@@ -321,6 +336,18 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   if stations_listed {
     emit_topic_refresh(sess, "sessions")
     emit_topic_refresh(sess, "agentCard")
+  }
+  // all of a chat read or told (its entries, its letters: `cc_chat_pages.pion`)
+  if sess.core.take_chat_pages_touched() {
+    emit_page_topics_refresh(sess)
+  }
+  // the team's replies on the chats' bug reports read or dismissed (`cc_chat_subchats.pion`)
+  if sess.core.take_feedback_touched() {
+    emit_topic_refresh(sess, "chatFeedback")
+  }
+  // a job's log, a connection's figures, a preview's progress (`cc_station_cards.pion`)
+  for name in sess.core.take_station_cards_touched() {
+    emit_topic_refresh(sess, name)
   }
   if sess.core.take_adb_touched() {
     emit_topic_refresh(sess, "adbShare")
