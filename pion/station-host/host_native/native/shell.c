@@ -60,3 +60,44 @@ void upkeep_search_close(void) {
     notices = -1;
     host_release_shell();
 }
+
+// station_cloud's files are read and removed strictly: only a file that is not there is none. Any other failure (no
+// permission, a directory, a path through a file, I/O) is told, never taken for a file that is absent.
+
+// The whole of a regular file (malloc'd, its size in *len), or NULL with *len 0 when it is not there and -1 else.
+char *host_read_regular(const char *path, int64_t *len) {
+    *len = -1;
+    int fd;
+    do fd = open(path, O_RDONLY | O_CLOEXEC); while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        if (errno == ENOENT) *len = 0;
+        return NULL;
+    }
+    struct stat st;
+    size_t cap = 0, n = 0;
+    char *buf = NULL;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        cap = (size_t)st.st_size + 1;
+        buf = malloc(cap);
+        while (buf) {
+            if (n == cap) {
+                char *more = realloc(buf, cap * 2);
+                if (!more) { free(buf); buf = NULL; break; }
+                buf = more;
+                cap *= 2;
+            }
+            ssize_t got = read(fd, buf + n, cap - n);
+            if (got < 0 && errno == EINTR) continue;
+            if (got < 0) { free(buf); buf = NULL; break; }
+            if (got == 0) { *len = (int64_t)n; break; }
+            n += (size_t)got;
+        }
+    }
+    close(fd);
+    return buf;
+}
+
+// 1 when `path` is gone (removed now or not there), 0 when it could not be removed.
+int host_remove_file(const char *path) {
+    return unlink(path) == 0 || errno == ENOENT;
+}

@@ -340,14 +340,9 @@ fn Plane::lock_sync_done(self : Plane, ws : String, peer : String, kept_fp : Str
   self.lock_sync.level.set(k, kept_fp)
 }
 
-// Whether what this station kept of `ws`'s lock cannot be read now: its `.off` unreadable or broken (a lock read
-// as broken while it is answers `Err` there too).
-fn lock_unreadable(store : station_cloud::CloudStore, ws_opt : Option[String]) -> Bool {
-  store.lock_off_checked(ws=ws_opt).is_err()
-}
-
-// A workspace whose lock cannot be read now: nothing is asked of its peers, but each one on its roster keeps a
-// retry, due again with backoff, so the exchange runs by itself once the disk reads again (no other event needed).
+// A workspace whose lock cannot be read now: nothing is asked of its peers, but each one on its roster (as the plane
+// told it, not as the unreadable lock filters it to none) keeps a retry, due again with backoff, so the exchange runs
+// by itself once the disk reads again (no other event needed).
 fn Plane::lock_sync_hold(self : Plane, ws : String, peers : Array[base_codec::Json], active_keys : Map[String, Bool], now : Int64) -> Unit {
   for p in peers {
     let pid = station_common::json_str_field(p, "id").unwrap_or("")
@@ -371,21 +366,20 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   if !self.lock_sync.draining { self.drain_lock_sync_replies(now, secs) }
   let store = self.client.store
   let now_d = secs.to_double()
-  let listed = store.memberships(now_d)
-  let targets : Array[(String, Option[String], Array[base_codec::Json])] = []
+  // Each target: the workspace, its lock's key, the peers to reach (filtered by its lock) and its whole roster.
+  let targets : Array[(String, Option[String], Array[base_codec::Json], Array[base_codec::Json])] = []
   let seen_ws : Map[String, Bool] = Map::new()
-  for m in listed {
+  for m in store.memberships(now_d) {
     let ws_opt : Option[String] = if store.is_home(Some(m.workspace)) { None } else { Some(m.workspace) }
-    targets.push((m.workspace, ws_opt, m.peers))
+    targets.push((m.workspace, ws_opt, m.peers, store.roster_peers(ws_opt)))
     seen_ws.set(m.workspace, true)
   }
   match store.state {
     Some(st) => {
+      // Joined workspaces left out of `memberships()` (a lock turned off, or one unreadable now) are looked at too.
       for j in st.joined {
-        // A joined workspace whose `.off` cannot be read now stays a target: its peers' retries are kept.
-        let off_or_unread = match store.lock_off_checked(ws=Some(j.workspace)) { Ok(None) => false; _ => true }
-        if j.workspace != st.workspace && !seen_ws.contains(j.workspace) && off_or_unread {
-          targets.push((j.workspace, Some(j.workspace), j.peers))
+        if j.workspace != st.workspace && !seen_ws.contains(j.workspace) {
+          targets.push((j.workspace, Some(j.workspace), j.peers, j.peers))
           seen_ws.set(j.workspace, true)
         }
       }
@@ -395,12 +389,19 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   let active_keys : Map[String, Bool] = Map::new()
   let mut capped = false
   for tgt in targets {
-    let (ws, ws_opt, peers) = tgt
-    if lock_unreadable(store, ws_opt) {
-      self.lock_sync_hold(ws, peers, active_keys, now)
-      continue
+    let (ws, ws_opt, peers, roster) = tgt
+    // One read of what is kept a round: a lock read as broken (it or its `.off` unreadable now) or a `.off` that
+    // cannot be read holds every roster peer's retry; nothing below reads the disk again.
+    let kept = store.chain(ws=ws_opt)
+    let off = match kept {
+      Some(kl) if kl.state is None => { self.lock_sync_hold(ws, roster, active_keys, now); continue }
+      Some(_) => None
+      None => match store.lock_off_checked(ws=ws_opt) {
+        Ok(o) => o
+        Err(_) => { self.lock_sync_hold(ws, roster, active_keys, now); continue }
+      }
     }
-    match store.chain(ws=ws_opt) {
+    match kept {
       Some(kl) => {
         let kept_fp = match lock_kept_fingerprint(store, ws_opt) { Some(fp) => fp; None => continue }
         let allowed : Option[Map[String, Bool]] = match store.locked(now_d, ws=ws_opt) {
@@ -435,7 +436,7 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
       }
       None => {
         // P1-3: `offerOff` outbound path for a lock turned off here (`lock-sync.ts:105, 205-211`).
-        let off = match store.lock_off_checked(ws=ws_opt) { Ok(Some(o)) if o.entries.length() > 0 => o; _ => continue }
+        let off = match off { Some(o) if o.entries.length() > 0 => o; _ => continue }
         let named = stations_of_off(off)
         if !named.contains(self.client.key.id) { continue }
         let word = match lock_off_fingerprint(off) { Some(w) => w; None => continue }

@@ -1253,7 +1253,7 @@ pub fn read_off(path : String, fs : CloudFs) -> Result[Option[OffRecord], String
     Some(form::Json::Arr(xs)) => {
       for x in xs {
         match x {
-          form::Json::Str(s) => genesis.push(s)
+          form::Json::Str(s) if station_rules_bridge::is_hex32(s) => genesis.push(s)
           _ => return Err(broken)
         }
       }
@@ -1266,6 +1266,7 @@ pub fn read_off(path : String, fs : CloudFs) -> Result[Option[OffRecord], String
     Some(form::Json::Obj(entries)) => {
       for kv in entries {
         let (h, l) = kv
+        if !station_rules_bridge::is_hex32(h) { return Err(broken) }
         let es = match parse_entry_array(form::json_field(Some(l), "entries"), true) {
           Ok(es) if es.length() > 0 => es
           _ => return Err(broken)
@@ -1615,13 +1616,13 @@ fn CloudStore::lock_file(self : CloudStore, ws : Option[String]) -> String {
   }
 }
 
-/// The lock kept for `ws`. One read as broken beside a `.off` (that record unreadable or cut short now) is read again
-/// each time asked, so a disk that comes back is followed without anything else telling the store.
+/// The lock kept for `ws`. One read as broken (its `.off` or itself unreadable or cut short now) is read again each
+/// time asked, so a disk that comes back is followed without anything else telling the store.
 pub fn CloudStore::lock_of(self : CloudStore, ws : Option[String]) -> Option[KeptLock] {
   let home = self.is_home(ws) || ws is None
   let cached = if home { self.lock } else { self.joined_locks.get(ws.unwrap_or("")).unwrap_or(None) }
   let stale = if home { false } else { !self.joined_locks.contains(ws.unwrap_or("")) }
-  if !stale && !(broken_lock(cached) && (self.fs.exists)(turned_off_path(self.lock_file(ws)))) {
+  if !stale && !broken_lock(cached) {
     return cached
   }
   let read = read_lock(self.data, self.fs, ws=if home { None } else { ws }, sep=self.sep, verify_fn=self.verify_fn)
@@ -2470,16 +2471,7 @@ pub fn CloudStore::filtered(
   st : CloudState,
   now_secs : Double,
 ) -> (Array[base_codec::Json], Option[Array[String]]) {
-  let (peers, gateways) = match self.home_plane {
-    Some(hp) => {
-      if hp.workspace == st.workspace && hp.workspace.length() > 0 {
-        (hp.peers, hp.gateways)
-      } else {
-        (st.peers, st.gateway_keys)
-      }
-    }
-    None => (st.peers, st.gateway_keys)
-  }
+  let (peers, gateways) = self.home_lists(st)
   match self.roster_of(now_secs, ws=None) {
     None => (peers, gateways)
     Some(eff) => {

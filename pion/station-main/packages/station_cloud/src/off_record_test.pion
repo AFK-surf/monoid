@@ -27,3 +27,21 @@ test "read_off: kept, none, and unreadable or broken apart" {
   fs.files.set(turned_off_path(lock), "{\"genesis\":[]}")
   match read_off(lock, fs.as_fs()) { Ok(Some(r)) => assert_true(r.genesis.length() == 0); _ => assert_true(false) }
 }
+
+test "read_off: a genesis or log key that is no lock hash is a broken record, an older genesis-only one kept" {
+  let fs = MemCloudFs::new()
+  let lock = lock_path("/o")
+  let h = hash_of_entry(make_genesis_entry("ws_off_hash"))
+  let log = "{\"entries\":[" + form::json_stringify(make_genesis_entry("ws_off_hash")) + "]}"
+  // Not hex, one short, empty, upper case; then a log keyed by no hash beside a good genesis.
+  let bad = ["zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
+  for g in bad {
+    fs.files.set(turned_off_path(lock), "{\"genesis\":[\"" + h + "\",\"" + g + "\"]}")
+    match read_off(lock, fs.as_fs()) { Err(_) => (); _ => assert_true(false) }
+    fs.files.set(turned_off_path(lock), "{\"genesis\":[\"" + h + "\"],\"logs\":{\"" + g + "\":" + log + "}}")
+    match read_off(lock, fs.as_fs()) { Err(_) => (); _ => assert_true(false) }
+  }
+  // The format before logs were kept: genesis hashes alone.
+  fs.files.set(turned_off_path(lock), "{\"genesis\":[\"" + h + "\"]}")
+  match read_off(lock, fs.as_fs()) { Ok(Some(r)) => assert_true(r.genesis == [h] && r.logs.length() == 0); _ => assert_true(false) }
+}

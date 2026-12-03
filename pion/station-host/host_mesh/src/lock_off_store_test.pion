@@ -272,3 +272,138 @@ test "a disable committed by .off answers 200 and tells the stations even when t
   let reopened = station_cloud::CloudStore::open("/m", fs.as_fs())
   debug_assert(reopened.chain(ws=None) is None && reopened.lock_off(ws=None) is Some(_), "restart: turned off by .off")
 }
+
+// Two stations with `ws` at home, each with the other on its roster.
+fn lo_pair_files(ws : String, st_a : String, st_b : String) -> (FaultFs, FaultFs) {
+  let cloud = fn(me : String, name : String, peer : String, peer_name : String) -> String {
+    "{\"origin\":\"http://127.0.0.1\",\"station\":\"" + me + "\",\"workspace\":\"" + ws + "\",\"workspace_name\":\"T\",\"name\":\"" + name + "\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"" + peer + "\",\"name\":\"" + peer_name + "\",\"ips\":[]}],\"revocations\":[]}"
+  }
+  let fs_a = FaultFs::new()
+  fs_a.files.set("/a/mesh/cloud.json", cloud(st_a, "alpha", st_b, "beta"))
+  let fs_b = FaultFs::new()
+  fs_b.files.set("/b/mesh/cloud.json", cloud(st_b, "beta", st_a, "alpha"))
+  (fs_a, fs_b)
+}
+
+// A store whose `.off` reads fail while `on`, after `ok_left` more of them succeed.
+struct FlakyOff {
+  mut on : Bool
+  mut ok_left : Int
+}
+
+fn FlakyOff::wrap(self : FlakyOff, fs : station_cloud::CloudFs) -> station_cloud::CloudFs {
+  station_cloud::CloudFs::{ ..fs, read_text: fn(p : String) -> Result[Option[String], String] {
+    if self.on && p.ends_with(".off") {
+      if self.ok_left == 0 { return Err("flaky .off read") }
+      self.ok_left = self.ok_left - 1
+    }
+    (fs.read_text)(p)
+  } }
+}
+
+test "a stale home lock.json beside an unreadable .off keeps every roster peer's retry past each backoff, then converges" {
+  let st_a = lp_pub_hex(lp_seed(270))
+  let st_b = lp_pub_hex(lp_seed(271))
+  let ws = "ws-lo-stale"
+  let (fs_a, fs_b) = lo_pair_files(ws, st_a, st_b)
+  let store_a = station_cloud::CloudStore::open("/a", fs_a.as_fs())
+  let store_b = station_cloud::CloudStore::open("/b", fs_b.as_fs())
+  store_b.peers_current = true
+  let owner = lp_seed(272)
+  let gen = match make_signed_genesis(ws, "alice", "alice@x", [st_a, st_b], owner) { Ok(g) => g; Err(_) => { debug_assert(false, "gen"); return } }
+  let dis_raw = match sign_lock_entry_json(ws, 1L, Some(gen.hash), "disable", "{}", owner) { Ok((_, r)) => r; Err(_) => "{}" }
+  debug_assert(store_a.keep_lock([lo_entry(gen.raw_json)], Some(1700000500.0), ws=None, fork=false).is_ok(), "A pins")
+  fs_a.fail_remove_suffix = "lock.json"
+  debug_assert(store_a.keep_lock([lo_entry(dis_raw)], Some(1700000501.0), ws=None, fork=false).is_ok(), "A turns it off")
+  fs_a.fail_remove_suffix = ""
+  debug_assert(store_b.keep_lock([lo_entry(gen.raw_json)], Some(1700000501.0), ws=None, fork=false).is_ok(), "B pins")
+  // A restarts with its `.off` unreadable: the stale lock.json admits nobody, so no peer is there to reach.
+  fs_a.fail_read_suffix = ".off"
+  let reopened = station_cloud::CloudStore::open("/a", fs_a.as_fs())
+  reopened.peers_current = true
+  let ms = reopened.memberships(1700000510.0)
+  debug_assert(ms.length() == 1 && ms[0].peers.length() == 0, "the broken lock filters every peer out")
+  debug_assert(reopened.roster_peers(None).length() == 1, "the roster still names B")
+  let a = lo_plane(reopened, 270, st_a, true)
+  let b = lo_plane(store_b, 271, st_b, true)
+  let key = lock_sync_key(ws, st_b)
+  a.sync_locks_look(1000L, 1700000510L)
+  let mut due = match a.lock_sync.retries.get(key) {
+    Some((w, d)) => { debug_assert(w == LOCK_SYNC_RETRY_MS, "first backoff"); d }
+    None => { debug_assert(false, "B's retry is held from the roster"); return }
+  }
+  // Past each deadline, still unreadable: kept, nothing asked, the backoff doubling.
+  for n in [2L, 4L] {
+    a.sync_locks_tick(due + 1L, 1700000520L)
+    debug_assert(a.net.active.length() == 0, "nothing asked while .off cannot be read")
+    due = match a.lock_sync.retries.get(key) {
+      Some((w, d)) => { debug_assert(w == LOCK_SYNC_RETRY_MS * n, "backoff grows"); d }
+      None => { debug_assert(false, "retry kept past its deadline"); return }
+    }
+  }
+  // `.off` reads again: the due retry alone offers the disable, and B turns its lock off too.
+  fs_a.fail_read_suffix = ""
+  a.sync_locks_tick(due + 1L, 1700000540L)
+  debug_assert(a.net.active.length() > 0, "the due retry asks B by itself")
+  lo_settle(a, b, due + 1L, 1700000540L)
+  debug_assert(!a.lock_sync.retries.contains(key) && a.lock_sync.level.get(key) is Some(_), "A done with B")
+  debug_assert(reopened.chain(ws=None) is None && store_b.chain(ws=None) is None, "both turned off")
+}
+
+test "an .off read failing right after one that succeeded keeps the retry, which backs off and converges" {
+  let st_a = lp_pub_hex(lp_seed(280))
+  let st_b = lp_pub_hex(lp_seed(281))
+  let ws = "ws-lo-flaky"
+  let (fs_a, fs_b) = lo_pair_files(ws, st_a, st_b)
+  let flaky = FlakyOff::{ on: false, ok_left: 0 }
+  let store_a = station_cloud::CloudStore::open("/a", flaky.wrap(fs_a.as_fs()))
+  let store_b = station_cloud::CloudStore::open("/b", fs_b.as_fs())
+  store_a.peers_current = true
+  store_b.peers_current = true
+  let owner = lp_seed(282)
+  let gen = match make_signed_genesis(ws, "alice", "alice@x", [st_a, st_b], owner) { Ok(g) => g; Err(_) => { debug_assert(false, "gen"); return } }
+  let dis_raw = match sign_lock_entry_json(ws, 1L, Some(gen.hash), "disable", "{}", owner) { Ok((_, r)) => r; Err(_) => "{}" }
+  debug_assert(store_a.keep_lock([lo_entry(gen.raw_json)], Some(1700000600.0), ws=None, fork=false).is_ok(), "A pins")
+  debug_assert(store_a.keep_lock([lo_entry(dis_raw)], Some(1700000601.0), ws=None, fork=false).is_ok(), "A turns it off")
+  debug_assert(store_b.keep_lock([lo_entry(gen.raw_json)], Some(1700000601.0), ws=None, fork=false).is_ok(), "B pins")
+  let a = lo_plane(store_a, 280, st_a, true)
+  let b = lo_plane(store_b, 281, st_b, true)
+  let key = lock_sync_key(ws, st_b)
+  flaky.on = true
+  a.sync_locks_look(1000L, 1700000610L)
+  let due1 = match a.lock_sync.retries.get(key) { Some((_, d)) => d; None => { debug_assert(false, "retry held"); return } }
+  // Past it, one `.off` read succeeds and every one after fails: the round reads it once, the retry stays.
+  flaky.ok_left = 1
+  a.sync_locks_tick(due1 + 1L, 1700000620L)
+  debug_assert(a.lock_sync.retries.contains(key), "the retry is not dropped by a second read failing")
+  let _ = lo_carry(a, b, due1 + 1L, 1700000620L)
+  a.drain_lock_sync_replies(due1 + 1L, 1700000620L)
+  let due2 = match a.lock_sync.retries.get(key) {
+    Some((w, d)) => { debug_assert(w == LOCK_SYNC_RETRY_MS * 2L && !a.lock_sync.inflight.contains(key), "backs off"); d }
+    None => { debug_assert(false, "retry kept while .off fails"); return }
+  }
+  flaky.on = false
+  a.sync_locks_tick(due2 + 1L, 1700000640L)
+  lo_settle(a, b, due2 + 1L, 1700000640L)
+  debug_assert(!a.lock_sync.retries.contains(key) && a.lock_sync.level.get(key) is Some(_), "A done with B")
+  debug_assert(store_b.chain(ws=None) is None, "B turned off by A's disable")
+}
+
+test "a lock read as broken over an .off read error is pinned again once the disk says there is no .off" {
+  let st_a = lp_pub_hex(lp_seed(290))
+  let ws = "ws-lo-back"
+  let (fs, _) = lo_pair_files(ws, st_a, lp_pub_hex(lp_seed(291)))
+  let store = station_cloud::CloudStore::open("/a", fs.as_fs())
+  let owner = lp_seed(292)
+  let gen = match make_signed_genesis(ws, "alice", "alice@x", [st_a], owner) { Ok(g) => g; Err(_) => { debug_assert(false, "gen"); return } }
+  debug_assert(store.keep_lock([lo_entry(gen.raw_json)], Some(1700000700.0), ws=None, fork=false).is_ok(), "pin")
+  fs.fail_read_suffix = ".off"
+  let r = station_cloud::CloudStore::open("/a", fs.as_fs())
+  match r.chain(ws=None) { Some(kl) => debug_assert(kl.state is None, "broken while .off cannot be read"); None => debug_assert(false, "not unpinned") }
+  fs.fail_read_suffix = ""
+  debug_assert(!fs.files.contains(station_cloud::turned_off_path(station_cloud::lock_path("/a"))), "there is no .off")
+  match r.chain(ws=None) {
+    Some(kl) => debug_assert(kl.state is Some(_) && kl.entries.length() == 1, "the same store pins its lock again")
+    None => debug_assert(false, "still pinned")
+  }
+}
