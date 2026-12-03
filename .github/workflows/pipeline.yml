@@ -948,11 +948,19 @@ jobs:
   # The mbui app's Windows shell and engine (scripts/native.ts `msvc`) are prebuilt, by the prebuild workflow when asked
   # (.github/workflows/prebuild.yml) or on a Mac, and fetched by their keys; nothing else builds them. Here, on GitHub's
   # Windows (no runner of ours is), for a change to what they are made of: both fetched (a key not there fails, saying
-  # to run the prebuild workflow), and the shell's tests, built with it, run where it runs.
+  # to run the prebuild workflow), and the shell's tests, built with it, run where it runs: x64's on windows-2025,
+  # ARM64's on windows-11-arm.
   windows-natives:
     needs: plan
     if: needs.plan.outputs.windows_natives == 'true'
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: win32-x64, os: windows-2025 }
+          - { target: win32-arm64, os: windows-11-arm }
+    name: windows-natives (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     defaults:
       run:
@@ -968,15 +976,15 @@ jobs:
       # to break off, 39431384793)
       - name: The Windows natives' keys
         id: native-keys
-        run: echo "key=natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key engine win32-x64)" >> "$GITHUB_OUTPUT"
+        run: echo "key=natives-${{ matrix.target }}-$(node scripts/native.ts key shell ${{ matrix.target }})-$(node scripts/native.ts key engine ${{ matrix.target }})" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
       - name: The Windows engine and shell, prebuilt; the shell's tests
         run: |
-          node scripts/native.ts fetch engine win32-x64
-          shell=$(node scripts/native.ts fetch shell win32-x64)
+          node scripts/native.ts fetch engine ${{ matrix.target }}
+          shell=$(node scripts/native.ts fetch shell ${{ matrix.target }})
           for t in "$shell"/tests/*.exe; do echo "== $(basename "$t")"; "$t" --test-threads=2 || exit 1; done
 
   # The launcher's tests on Windows (station/native/launcher: its unit tests, and tests/windows.rs: an update whose
@@ -3258,6 +3266,208 @@ jobs:
     outputs:
       monoid: ${{ steps.monoid.outputs.packed == '1' && steps.monoid-upload.outcome == 'success' && '1' || '' }}
 
+  # The beta Windows app for Windows on ARM64 (fail.still.desktop.beta's, MBUI_WIN_ARCH=arm64: apps/mbui/scripts/win.sh),
+  # on win-arm64/beta/latest.json alone (no Electron app was made for that machine: no .yml): cross-built on GitHub's
+  # x64 Windows as preview.yml's windows-arm64 builds it, from main's ARM64 build and units that job keeps
+  # (mbui-win-arm64-*), packed in its installer (setup.c's ARM64 program, packed by x64's), every file of it checked to
+  # be ARM64's and to need no Visual C++ redistributable, and signed: its .sig, --kind stillfail-desktop-win as x64's.
+  # Never holds another part's beta back (put takes what it finished); monoid's from the same build, as desktop-win's.
+  desktop-win-arm64:
+    needs: [plan]
+    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' }}
+    runs-on: windows-2025
+    environment: production
+    timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
+      MSYS: winsymlinks:nativestrict
+      HBC_CACHE: ${{ github.workspace }}/.ci/hbc
+      HBC_CACHE_KEEP: '3'
+      MBC_STORE: ${{ github.workspace }}/.ci/mbc-store
+      MBUI_WIN_ARCH: arm64
+    steps:
+      - run: |
+          git config --global core.autocrlf false
+          git config --global http.lowSpeedLimit 1024
+          git config --global http.lowSpeedTime 20
+          echo "JOB_BEGAN=$(date +%s)" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
+      - shell: pwsh
+        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/node
+      - uses: ./.github/actions/msvc
+      - uses: ./.github/actions/mbui-moonbit
+        with: { tools: 'mbc chk pack' }
+      - name: The Windows natives' keys
+        id: native-keys
+        run: echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key engine win32-arm64)-$(node scripts/native.ts key ghostty-vt win32-arm64)-$(node scripts/native.ts key engine win32-x64)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/stillfail-native
+          key: ${{ steps.native-keys.outputs.key }}
+      - name: The ARM64 engine, shell and ghostty-vt, prebuilt, and x64's hermesc
+        run: |
+          node scripts/native.ts fetch shell win32-arm64
+          node scripts/native.ts fetch engine win32-arm64
+          node scripts/native.ts fetch ghostty-vt win32-arm64
+          node scripts/native.ts fetch engine win32-x64
+      # (main's ARM64 build and units, preview.yml's windows-arm64's or this job's)
+      - uses: actions/cache/restore@v4
+        id: build-cache
+        with:
+          path: libs/ui/out/win-arm64
+          key: mbui-win-arm64-build-${{ github.sha }}
+          restore-keys: mbui-win-arm64-build-
+      - uses: actions/cache/restore@v4
+        id: store
+        with:
+          path: .ci/mbc-store
+          key: mbui-win-arm64-store-m-${{ github.sha }}
+          restore-keys: mbui-win-arm64-store-m-
+      - run: bash apps/mbui/scripts/moon-mtimes.sh
+      - run: touch "$RUNNER_TEMP/start"
+      - name: Build (the beta Windows app for ARM64), started
+        id: started
+        env:
+          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
+        run: |
+          PH=""
+          if [ -n "${POSTHOG_JSON:-}" ]; then
+            (umask 077 && printf '%s' "$POSTHOG_JSON" > "$RUNNER_TEMP/posthog.json")
+            echo "POSTHOG_FILE=$RUNNER_TEMP/posthog.json" >> "$GITHUB_ENV"
+            PH="$RUNNER_TEMP/posthog.json"
+          fi
+          unset POSTHOG_JSON
+          case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::desktop-win-arm64: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
+          B=$RUNNER_TEMP/build; mkdir -p "$B"
+          printf '%s' "$STILLFAIL_BUILD" > "$B/build"
+          nohup bash -c 'STILLFAIL_POSTHOG="$2" MBUI_WIN_CORE=0 MBUI_VARIANT=beta MBUI_BUILD="$1" bash apps/mbui/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$STILLFAIL_BUILD" "$PH" > /dev/null 2>&1 &
+          cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
+      # core.hbc by its inputs: desktop-win's (PostHog's in it), made by the same x64 hermesc
+      - uses: actions/cache/restore@v4
+        id: hbc-cache
+        with:
+          path: .ci/hbc
+          key: mbui-win-posthog-hbc-${{ github.sha }}
+          restore-keys: |
+            mbui-win-posthog-hbc-
+            mbui-win-hbc-
+      - name: The core's bytecode, kept?
+        id: hbc
+        run: |
+          export MBUI_BUILD="$STILLFAIL_BUILD"
+          export HERMESC=$(cygpath -m "$(node scripts/native.ts path engine win32-x64)/hermesc.exe")
+          STILLFAIL_POSTHOG=$([ ! -s "$RUNNER_TEMP/posthog.json" ] || echo "$RUNNER_TEMP/posthog.json") bash apps/mbui/scripts/core.sh hermes-kept || exit 0
+          [ "${{ vars.MONOID_CI }}" != on ] || bash apps/mbui/scripts/core.sh hermes-kept || exit 0
+          echo "kept=true" >> "$GITHUB_OUTPUT"
+      - if: steps.hbc.outputs.kept != 'true'
+        uses: ./.github/actions/setup
+        with: { node: 'false', pnpm-save: 'false' }
+      - name: The core's packages
+        if: steps.hbc.outputs.kept != 'true'
+        run: (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline --reporter=append-only > "$RUNNER_TEMP/packages.log" 2>&1) || { cat "$RUNNER_TEMP/packages.log"; exit 1; }
+      - name: The core's bytecode (Hermes) and the installer's two programs
+        run: |
+          export MBUI_BUILD="$STILLFAIL_BUILD"
+          bash apps/mbui/scripts/win.sh setup-bare
+          STILLFAIL_POSTHOG=${POSTHOG_FILE:-} bash apps/mbui/scripts/win.sh core | awk 'length($0) <= 500'
+      - name: Build, pack and sign the beta Windows app for ARM64
+        id: build
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_DIR: ${{ runner.temp }}/release
+        run: |
+          B=$RUNNER_TEMP/build
+          wait=$(( JOB_END - $(date +%s) - 35 )); [ "$wait" -ge 20 ] || wait=20
+          t0=$SECONDS
+          while [ ! -s "$B/status" ]; do
+            [ $((SECONDS - t0)) -lt $wait ] || { echo "::error::the build not done after $wait s"; tail -60 "$B/log"; exit 1; }
+            sleep 1
+          done
+          echo "(waited $((SECONDS - t0)) s for it)"
+          cat "$B/log"
+          [ "$(cat "$B/status")" = 0 ] || exit 1
+          bash apps/mbui/scripts/win.sh put
+          export STILLFAIL_POSTHOG=${POSTHOG_FILE:-}
+          MBUI_WIN_BUILT="beta:$(cat "$B/build")" bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --beta desktop-win-arm64
+      - name: Put its files, and pack and sign monoid's beta Windows app for ARM64 from the same build
+        id: monoid
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          MONOID_CI: ${{ vars.MONOID_CI }}
+        run: |
+          monoid=""
+          if [ "$MONOID_CI" = on ] && [ $(( $(date +%s) - JOB_BEGAN )) -le 220 ]; then
+            (unset CLOUDFLARE_API_TOKEN; RELEASE_DIR="$RUNNER_TEMP/monoid" sh scripts/release.sh --product monoid --beta desktop-win-arm64) > "$RUNNER_TEMP/monoid.log" 2>&1 &
+            monoid=$!
+          elif [ "$MONOID_CI" = on ]; then echo "::warning::monoid's beta Windows app for ARM64 left for the next release"; fi
+          put_rc=0
+          (unset RELEASE_SIGNING_KEY; sh scripts/release-put.sh --files "$RUNNER_TEMP/release") || put_rc=$?
+          [ "$put_rc" = 0 ] || echo "::error::still.fail's beta Windows app for ARM64's files were not put"
+          failed=""
+          if [ -n "$monoid" ]; then
+            if wait "$monoid"; then cat "$RUNNER_TEMP/monoid.log"; echo "packed=1" >> "$GITHUB_OUTPUT"
+            else cat "$RUNNER_TEMP/monoid.log"; echo "::error::monoid's beta Windows app for ARM64 was not packed"; failed=1; fi
+          fi
+          [ "$put_rc" = 0 ] && [ -z "$failed" ]
+      - uses: actions/upload-artifact@v4
+        with: { name: "release-desktop-win-arm64-${{ github.sha }}", path: "${{ runner.temp }}/release", retention-days: 7 }
+      - if: steps.monoid.outputs.packed == '1'
+        id: monoid-upload
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with: { name: "monoid-desktop-win-arm64-${{ github.sha }}", path: "${{ runner.temp }}/monoid", retention-days: 1 }
+      # (main's units however the build ended, as desktop-win's: one cut short keeps what it compiled)
+      - name: The units, by what they hold
+        if: always() && steps.started.outcome == 'success'
+        run: |
+          B=$RUNNER_TEMP/build
+          if [ "${{ steps.build.outcome }}" = success ]; then
+            sh apps/mbui/scripts/used.sh "$RUNNER_TEMP/start" .ci/mbc-store
+          else
+            [ ! -s "$B/winpid" ] || taskkill //F //T //PID "$(cat "$B/winpid")" > /dev/null 2>&1 || true
+            taskkill //F //IM moon.exe //IM moonc.exe //IM mbc.exe //IM clang-cl.exe //IM cl.exe //IM link.exe > /dev/null 2>&1 || true
+            sleep 1
+            find .ci/mbc-store -name '*.lock' -delete 2>/dev/null || true
+          fi
+          echo "STORE_KEY=mbui-win-arm64-store-m-$(sh apps/mbui/scripts/held.sh .ci/mbc-store)" >> "$GITHUB_ENV"
+      - if: always() && env.STORE_KEY != '' && env.STORE_KEY != steps.store.outputs.cache-matched-key
+        uses: actions/cache/save@v4
+        with:
+          path: .ci/mbc-store
+          key: ${{ env.STORE_KEY }}
+    outputs:
+      monoid: ${{ steps.monoid.outputs.packed == '1' && steps.monoid-upload.outcome == 'success' && '1' || '' }}
+
+  # monoid's beta Windows app for ARM64, packed by desktop-win-arm64 from its own build, put whole in monoid's bucket once
+  # the check passed (as monoid-desktop-win).
+  monoid-desktop-win-arm64:
+    needs: [plan, check, check-mac, check-linux, check-station, check-core, desktop-win-arm64]
+    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && needs.desktop-win-arm64.result == 'success' && needs.desktop-win-arm64.outputs.monoid == '1' }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v4
+        with: { name: "monoid-desktop-win-arm64-${{ github.sha }}", path: "${{ runner.temp }}/monoid" }
+      - name: Put it in monoid's bucket (its files and deltas, then its feed)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+        run: |
+          (cd cloud && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
+          node scripts/release-deltas.ts "$RUNNER_TEMP/monoid" --releases https://app.monoid.build/releases --deadline 150
+          sh scripts/release-put.sh "$RUNNER_TEMP/monoid"
+
   # monoid's beta Windows app (build.monoid.desktop.beta), packed by desktop-win from its own build, put whole in monoid's
   # bucket once the check passed.
   monoid-desktop-win:
@@ -3323,11 +3533,11 @@ jobs:
             /libs/ui/android/jzlib/
           sparse-checkout-cone-mode: false
       - uses: ./.github/actions/node
-      - if: env.PART == 'desktop-win'
+      - if: startsWith(env.PART, 'desktop-win')
         uses: actions/download-artifact@v4
-        with: { name: "release-desktop-win-${{ github.sha }}", path: "${{ runner.temp }}/release" }
+        with: { name: "release-${{ env.PART }}-${{ github.sha }}", path: "${{ runner.temp }}/release" }
       - name: Its release, as put will have it
-        if: env.PART != 'desktop-win'
+        if: ${{ !startsWith(env.PART, 'desktop-win') }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
@@ -3376,6 +3586,16 @@ jobs:
     env:
       PART: desktop-win
     steps: *deltas-steps
+  deltas-desktop-win-arm64:
+    needs: [plan, desktop-win-arm64]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.desktop-win-arm64.result == 'success' }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    continue-on-error: true
+    env:
+      PART: desktop-win-arm64
+    steps: *deltas-steps
 
   # (the Mac's beta holds no other part's back: its job waits on Apple's notary service, which took the whole of its five
   # minutes four runs in a row from 12:29 UTC on 2026-11-12 (41 s before), and put skipped every part's release with it,
@@ -3389,8 +3609,8 @@ jobs:
   # Wait for monoid-api: release-told.sh forwards /v1/releases/out to monoid-cloud, so waiting shortens the Cloudflare
   # DO RPC rollout skew window when release broadcasts wake stations.
   put:
-    needs: [plan, check, check-mac, check-linux, check-station, check-core, api, static, monoid-api, station, android, desktop-build, desktop, desktop-win, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win]
-    if: always() && github.ref == 'refs/heads/main' && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && !cancelled() && (needs.station.result == 'success' || needs.android.result == 'success' || needs.desktop.result == 'success' || needs.desktop-win.result == 'success')
+    needs: [plan, check, check-mac, check-linux, check-station, check-core, api, static, monoid-api, station, android, desktop-build, desktop, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64]
+    if: always() && github.ref == 'refs/heads/main' && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && !cancelled() && (needs.station.result == 'success' || needs.android.result == 'success' || needs.desktop.result == 'success' || needs.desktop-win.result == 'success' || needs.desktop-win-arm64.result == 'success')
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -3458,7 +3678,7 @@ jobs:
       # 46115801267, 2026-11-28; as .github/AGENTS.md notes, never rerun an already-superseded main run). Unrerun
       # staged objects are still pruned after 2 days by scripts/release-prune.ts.
       - name: Drop staged handovers
-        if: ${{ success() && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) }}
+        if: ${{ success() && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           HANDED: ${{ needs.station.outputs.hand }} ${{ needs.android.outputs.hand }} ${{ needs.desktop.outputs.hand }}
@@ -3539,8 +3759,8 @@ jobs:
 
   # main, once all of it is out: the tag the next run's range starts from, and what is left to do by hand.
   done:
-    needs: [plan, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check, check-mac, check-linux, check-station, check-core, api, static, monoid-api, monoid-static, monoid-kit, monoid-ui, station, android, desktop-updater-mac, desktop-build, desktop, desktop-win, put]
-    if: always() && github.ref == 'refs/heads/main' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-kit.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-ui.result) && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && contains(fromJSON('["success","skipped"]'), needs.put.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result)
+    needs: [plan, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check, check-mac, check-linux, check-station, check-core, api, static, monoid-api, monoid-static, monoid-kit, monoid-ui, station, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put]
+    if: always() && github.ref == 'refs/heads/main' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-kit.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-ui.result) && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && contains(fromJSON('["success","skipped"]'), needs.put.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result)
     runs-on: [self-hosted, quick]
     timeout-minutes: 5
     permissions:
@@ -3565,7 +3785,7 @@ jobs:
   # How long this run took against its budget (scripts/ci-time.ts): in the run's summary, and a warning when over. A
   # station's watch reads the same of every run and has an agent find why one went over.
   timing:
-    needs: [plan, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check, check-mac, check-linux, check-station, check-core, check-cold-start, check-side-core, bundle, mac-build, api, static, monoid-api, monoid-static, station, station-update, android, desktop-updater-mac, desktop-build, desktop, desktop-win, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, put, release-prune, changelog, done]
+    needs: [plan, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check, check-mac, check-linux, check-station, check-core, check-cold-start, check-side-core, bundle, mac-build, api, static, monoid-api, monoid-static, station, station-update, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64, put, release-prune, changelog, done]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -3598,5 +3818,6 @@ jobs:
           planned '${{ needs.plan.outputs.android_beta }}' '${{ needs.android.result }}' android
           planned '${{ needs.plan.outputs.mac_beta }}' '${{ needs.desktop.result }}' desktop
           planned '${{ needs.plan.outputs.win_beta }}' '${{ needs.desktop-win.result }}' desktop-win
+          planned '${{ needs.plan.outputs.win_beta }}' '${{ needs.desktop-win-arm64.result }}' desktop-win-arm64
           if [ -n "$missed" ]; then echo "::error::changed, planned, and not released:$missed"; exit 1; fi
           echo "every planned part went out"

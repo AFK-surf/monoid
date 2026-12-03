@@ -151,14 +151,16 @@ export class Asks {
       // - macOS / Linux: required for all builds >= SIGNED_DESKTOP_FROM_BUILD (prevents signature-stripping
       //   attacks on all new releases) AND whenever a feed carries a `signed` manifest.
       const platHead = platform.split("/")[0];
+      // (a machine's own feed is its platform's: Windows on ARM64's win-arm64, as linux-arm64's is Linux's)
+      const win = platHead === "win" || platHead === "win-arm64";
       const desktopKind: DesktopReleaseKind | null =
-        platHead === "win" ? "stillfail-desktop-win"
+        win ? "stillfail-desktop-win"
         : platHead === "mac" ? "stillfail-desktop-mac"
         : platHead === "linux" || platHead === "linux-arm64" ? "stillfail-desktop-linux"
         : null;
       const releaseBuild = isObject(release) && typeof release.versionCode === "number" ? release.versionCode : 0;
       const mustVerify =
-        platHead === "win" ||
+        win ||
         (desktopKind !== null &&
           (releaseBuild >= SIGNED_DESKTOP_FROM_BUILD || (isObject(raw) && raw.signed !== undefined)));
       const verified = release !== null && desktopKind !== null && mustVerify

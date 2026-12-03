@@ -291,6 +291,38 @@ test("a_windows_build_signed_by_a_key_the_app_adds_is_offered_and_parsed_from_th
   assert.deepEqual(parseAsk("app.update", { platform: "win", versionCode: 1100 }), { kind: "appUpdate", platform: "win", version: 1100, now: false, keys: [] });
 });
 
+test("windows_on_arm64_asks_its_own_feed_and_takes_only_what_is_signed_as_a_windows_build", async () => {
+  // (win-arm64: the ARM64 app's feed, beside x64's win; its installers signed --kind stillfail-desktop-win as x64's)
+  const secret = ed25519.utils.randomSecretKey();
+  const key = base64(ed25519.getPublicKey(secret));
+  const sha = "a".repeat(64);
+  const sign = (kind: string) => {
+    const words = utf8(JSON.stringify({ kind, version: "0.1.1200", build: 1200, file: "stillfail-beta-0.1.1200-arm64-win.exe", sha256: sha, size: 9 }));
+    return { release: base64(words), signature: base64(ed25519.sign(words, secret)), key: keyIdOf(ed25519.getPublicKey(secret)) };
+  };
+  let signed: J = undefined;
+  const asked: string[] = [];
+  const host = new FakeHost();
+  host.onFetch((req) => {
+    asked.push(req.url);
+    return req.url === "https://stillfail.test/releases/win-arm64/beta/latest.json"
+      ? jsonResponse(200, { versionCode: 1200, versionName: "0.1.1200", file: "desktop/stillfail-beta-0.1.1200-arm64-win.exe", sha256: sha, size: 9, signed })
+      : jsonResponse(404, {});
+  });
+  const asks = new Asks(host, nothing);
+  // unsigned: never offered, as x64's
+  assert.equal(await run(asks.update("win-arm64", 1100, false, true, [key])), null);
+  await assert.rejects(run(asks.update("win-arm64", 1100, true, true, [key])), /签名校验/);
+  // signed as another platform's: not a Windows build
+  signed = sign("stillfail-desktop-linux");
+  await assert.rejects(run(asks.update("win-arm64", 1100, true, true, [key])), /签名校验/);
+  signed = sign("stillfail-desktop-win");
+  const got = await run(asks.update("win-arm64", 1100, true, true, [key]));
+  assert.equal(got.versionCode, 1200);
+  assert.equal(got.file, "desktop/stillfail-beta-0.1.1200-arm64-win.exe");
+  assert.ok(asked.every((u) => u === "https://stillfail.test/releases/win-arm64/beta/latest.json"));
+});
+
 test("a_newer_build_comes_with_the_delta_from_the_build_asking_and_none_for_another", async () => {
   const sha = (c: string) => c.repeat(64);
   const host = new FakeHost();
