@@ -256,11 +256,16 @@ fn button_by(
       .lines(By(fn() { [@paint.line(button_tick_points, width=button_tick_w, color=mark_ink(), upto=dmax(0.0, tick.shown(v)))] }))
       |> ignore
     }
+    // (its words changed: its ground from the shape it had, its leading mark and its words from where they were,
+    // together: reshape and layout by its words so the icon/spinner/tick never teleports across or detaches from words)
+    let m = @motion.moves_for(v, label, spec=button_reshape)
+    m.reshapes(v)
     if icon == "" {
       // (the spinner's room before its words, while it is at work or done and till its room has closed after: as wide
       // as it is open, the spinner growing from its start as it opens, the tick drawn where it turned; none of it, and
       // nothing turning, at rest)
       v.show(fn() { marked() || open.shown(v) > 0.0 }, fn(room) {
+        m.moves_with(room)
         spin_room_node(room, gap, fn() { open.shown(v) })
         room.show(fn() { busy() || turning.shown(v) > 0.0 }, at_once=true, fn(o) {
           o.over(Is(true)) |> ignore
@@ -282,7 +287,7 @@ fn button_by(
         None => (0.0, 0.0)
       }
       let rest = fn() { dmin(1.0, dmax(1.0 - open.shown(v), 0.0)) }
-      v.box(fn(room) {
+      let room = v.box(fn(room) {
         room.row(Is(true)).lines_up(Is(Some(Middle))) |> ignore
         icon_node(room, icon, button_icon, By(fn() { looks().2 }))
         .margin(Is((-ink_l, 0.0, -ink_r, 0.0)))
@@ -300,7 +305,7 @@ fn button_by(
           tick_in(o)
         })
       })
-      |> ignore
+      m.moves_with(room)
     }
     let words = v.box(fn(w) {
       let th = @signals.untracked(theme)
@@ -310,10 +315,6 @@ fn button_by(
       |> ignore
     })
     v.box(side) |> ignore
-    // (its words changed: its ground from the shape it had, its words from where they were, together: reshape and
-    // layout by its words)
-    let m = @motion.moves_for(v, label, spec=button_reshape)
-    m.reshapes(v)
     m.moves_with(words)
   })
 }
