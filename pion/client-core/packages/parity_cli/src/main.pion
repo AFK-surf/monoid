@@ -579,6 +579,10 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, wor
     Some(r) => return r
     None => ()
   }
+  match handle_asks_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
   err_resp("unknown op: " + op)
 }
 

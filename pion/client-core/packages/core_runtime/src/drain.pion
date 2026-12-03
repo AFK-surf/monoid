@@ -267,6 +267,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   if sess.core.take_forms_touched() || choose_touched {
     emit_form_topics_refresh(sess)
   }
+  // what changed in still.fail read, or what the device said or saw of it (`cc_changelog.pion`)
+  if sess.core.take_changelog_touched() {
+    emit_refresh_for(sess, sync::RefreshCause::ChangelogChanged)
+  }
   // a workspace's ways kept here moved, or its shared settings did (`workspaceWays`)
   if sess.core.take_ways_touched() {
     emit_refresh_for(sess, sync::RefreshCause::WaysChanged)

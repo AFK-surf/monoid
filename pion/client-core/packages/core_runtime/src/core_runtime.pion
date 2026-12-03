@@ -119,8 +119,7 @@ pub extern "C" fn pion_core_runtime_start(
 ) -> Int {
   let dir = ptr_to_string(data_dir, data_dir_len)
   let origin = ptr_to_string(cloud_origin, cloud_origin_len)
-  let _beta_flag = beta != 0
-  start_runtime(dir, origin)
+  start_runtime(dir, origin, beta=beta != 0)
 }
 
 /// Dispatch one JSON + optional binary message from `mb_core_send` on the core thread: the
@@ -192,6 +191,12 @@ pub extern "C" fn pion_core_runtime_send(
       }
       if call_name == "station.connect" {
         handle_station_connect_call(sess, id, params)
+        return
+      }
+      if call_name == "dev.signIn" {
+        handle_dev_sign_in_call(sess, id, params)
+        // (its fetch is a task of its own: run now, so it goes as it is asked, not at the next wake)
+        let _ = drain_and_emit(sess)
         return
       }
       if call_name == "station.disconnect" {

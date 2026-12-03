@@ -1,6 +1,7 @@
 // Workspace, account, preset and settings view topics.
 
 import "base_codec"
+import "present"
 import "protocol"
 import "sql"
 import "views"
@@ -116,6 +117,7 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
   match views::project_profiles(
     self.db,
     ws_scope,
+    present::fm_served,
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     lang=self.lang,
   ) {
@@ -135,6 +137,7 @@ fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, t
     self.db,
     ws_scope,
     self.rt.now(),
+    present::fm_served,
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     lang=self.lang,
   ) {

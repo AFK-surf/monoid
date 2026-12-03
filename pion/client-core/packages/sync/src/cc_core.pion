@@ -102,6 +102,9 @@ pub struct ClientCore {
   history : HistoryState
   // how many times this run a newer build of the app may have come out (the `releases` topic, cc_releases.pion)
   mut releases_told : Int64
+  /// What the UI asks the core to find out (`cc_asks.pion`) and what changed in still.fail (`cc_changelog.pion`).
+  asks : AsksState
+  changelog : ChangelogState
   ws_settings_read : Map[String, Bool]
   // the words of messages sent as files (`agyFileInput`, cc_agy_texts.pion): the account's
   agy_texts : AgyTexts
@@ -317,6 +320,8 @@ pub fn ClientCore::new(
     jobs_kept: JobsKeptState::new(),
     history: HistoryState::new(),
     releases_told: 0L,
+    asks: AsksState::new(),
+    changelog: ChangelogState::new(),
     ws_settings_read: Map::new(),
     agy_texts: AgyTexts::new(),
     memory_docs: MemoryDocs::new(),

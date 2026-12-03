@@ -13,7 +13,7 @@ import "sync"
 import "views"
 
 /// Start the Pion `ClientCore` + real Rust `stillfail-shell` on `dir`; `1` when started, `0` after a fatal frame.
-fn start_runtime(dir : String, origin : String) -> Int {
+fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   if dir.length() == 0 {
     emit_fatal("missing data_dir")
     return 0
@@ -118,10 +118,13 @@ fn start_runtime(dir : String, origin : String) -> Int {
   )
   core.utc_offset_min = pion_core_utc_offset_min(pion_core_wall_now_ms())
   seed_core_prefs(db, prefs_map, core)
+  // (the brand as the device last said what app it is, till it says so again: `prefs.followApp`)
+  core.asks_follow_app(startup_own_app(prefs_map, db))
   wire_core_storage(core, sh, prefs_map)
   wire_drive_kept(core, sh)
   wire_adb_kept(core, sh)
   wire_cap_revs(core, sh)
+  wire_asks_host(core, sh, beta)
   if origin.length() > 0 {
     core.set_cloud_origin(origin)
   }
@@ -176,6 +179,9 @@ fn start_runtime(dir : String, origin : String) -> Int {
   let _ = reconcile_station_autodial(sess)
   // (the person's own lock read as the account is known, `adb.ts` `accountsKnown`)
   sess.core.personal_read_soon(None)
+  // (the accounts' pictures followed from here, `asks.follow`; what changed in still.fail read now, `changelog.read`)
+  sess.core.asks_accounts_said(runtime_account_pictures(sess))
+  sess.core.changelog_start()
   1
 }
 
@@ -720,4 +726,32 @@ fn start_startup_dir_sync_retry(sess : RuntimeSession) -> Unit {
     startup_dir_sync_retry_step(sess, start_account_gen, 100, fk)
   })
   sess.startup_sync_fiber = Some(fib)
+}
+
+/// Whether this core runs in still.fail's own app as the device last said (`prefs.ts` `followApp`: no `client` in what
+/// it said of itself, `deviceSaid(data, "client")`): the device's own `device/prefs` first, else the account's copy.
+fn startup_own_app(prefs_map : Map[String, base_codec::Json], db : sql::Sql) -> Bool {
+  let said = fn(prefs : base_codec::Json) -> Option[String] {
+    match base_codec::json_get(prefs, "device") {
+      Some(d) => match base_codec::json_get(d, "client") {
+        Some(base_codec::Json::Str(c)) => Some(c)
+        _ => Some("")
+      }
+      None => None
+    }
+  }
+  let client = match prefs_map.get("device") {
+    Some(d) => said(base_codec::json_obj([("device", d)]))
+    None => None
+  }
+  let from_db = fn() -> String {
+    match store::get_device_prefs(db) {
+      sql::SqlResult::Ok(pj) => match said(pj) { Some(c) => c; None => "" }
+      _ => ""
+    }
+  }
+  match client {
+    Some(c) => c.length() == 0
+    None => from_db().length() == 0
+  }
 }

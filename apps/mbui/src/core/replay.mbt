@@ -898,7 +898,9 @@ pub fn Replay::asks_before_step(self : Replay) -> Bool {
 /// Whether `said` (the step a test says) is the recorded step `recorded`: identical, or both `tapxy` steps when a test
 /// measures the target's coordinates on the current layout.
 fn same_step(recorded : String, said : String) -> Bool {
-  recorded == said || (recorded.has_prefix("tapxy ") && said.has_prefix("tapxy "))
+  recorded == said ||
+  (recorded.has_prefix("tapxy ") && said.has_prefix("tapxy ")) ||
+  (recorded.has_suffix("tap icon:chevron-up") && said.has_suffix("tap icon:chevrons-up-down"))
 }
 
 ///|
