@@ -22,14 +22,11 @@ fn json_err(status : Int, msg : String) -> host_http::Reply {
   }
 }
 
-// Mounts read-only local inventory routes on the loopback admin door.
-fn register_devices_connects(
+fn register_devices_routes(
   w : World,
   routes : host_http::Routes,
   data : String,
   devices : host_devices::DevicesService,
-  connects : host_connects::ConnectsHandle,
-  _local_admin : Bool,
 ) -> Unit {
   routes.get("/rigs", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let raw_q = if req.query.starts_with("?") { req.query.slice(1, req.query.length()) } else { req.query }
@@ -54,6 +51,18 @@ fn register_devices_connects(
     }
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: devices.list_phones_for_workspace_json(ws) })
   }))
+}
+
+// Mounts read-only local inventory routes on the loopback admin door.
+fn register_devices_connects(
+  w : World,
+  routes : host_http::Routes,
+  data : String,
+  devices : host_devices::DevicesService,
+  connects : host_connects::ConnectsHandle,
+  _local_admin : Bool,
+) -> Unit {
+  register_devices_routes(w, routes, data, move devices)
 
   routes.get("/admin-api/connects", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: connects.overviews_json() })
