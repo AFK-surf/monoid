@@ -290,10 +290,11 @@ fn ClientCore::vault_confirm_k(self : ClientCore, ws : String, recovery_id : Opt
         return
       }
       let cleared = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-        // (a set-up's record left being let go of swept with them, `confirmAndClearTofuWal`)
+        // (a set-up's record left being let go of swept with them, `confirmAndClearTofuWal`; an app from before's done
+        // one moved to its keep, never let go of before)
         match (r, self.lock_writes.personal.tofu_wal_rec) {
-          (Ok(_), Some(w)) => if id.is_none() && vj_field(w, "stage") == Some("cleanup_pending") {
-            self.tofu_wal_clear_k(sub, ok, fn(c : Result[Unit, protocol::CoreError]) -> Unit {
+          (Ok(_), Some(w)) => if id.is_none() && tofu_wal_over(w) {
+            self.tofu_wal_settle_k(sub, false, ok, fn(c : Result[Unit, protocol::CoreError]) -> Unit {
               self.vault_touched(ws)
               match c {
                 Ok(_) => k(Ok(done))

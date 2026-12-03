@@ -38,15 +38,17 @@ fn ClientCore::vault_setup_tofu_k(
   k : (Result[Option[VaultSetupTofu], protocol::CoreError]) -> Unit,
 ) -> Unit {
   let st = self.lock_writes.personal
-  // (a set-up of a root pinned no more retired first: its words, where a vault may hold them, kept `unverified`)
-  let stale_wal = match st.tofu_wal_rec {
-    Some(w) => self.tofu_wal_now().is_none() && vj_field(w, "stage") != Some("cleanup_pending")
+  // (what a set-up's record left settled first: one being let go of let go of, an app from before's done one moved to
+  // its keep, one of a root pinned no more or of a workspace gone retired, its words, where a vault may hold them,
+  // kept `unverified`)
+  let unsettled = match st.tofu_wal_rec {
+    Some(w) => tofu_wal_over(w) || self.tofu_wal_now().is_none() || self.tofu_wal_orphan(w)
     None => false
   }
-  if stale_wal {
-    self.tofu_wal_retire_k(sub, ok, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+  if unsettled {
+    self.tofu_wal_settle_k(sub, true, ok, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       match r {
-        // (one that cannot be retired kept as it is, the set-up refused: never tried again in a loop)
+        // (one that cannot be settled kept as it is, the set-up refused: never tried again in a loop)
         Err(e) => k(Err(e))
         Ok(_) => if ok() && self.lock_writes.personal.tofu_wal_rec.is_none() { self.vault_setup_tofu_k(ws, sub, snap_id, trust, ok, k) } else { k(Err(self.vault_stale())) }
       }

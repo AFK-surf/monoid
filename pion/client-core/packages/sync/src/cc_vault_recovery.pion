@@ -380,7 +380,15 @@ fn ClientCore::vault_setup_pending(self : ClientCore, ws : String, safe : Bool) 
     }
   }
   match self.tofu_wal_ws_now() {
-    Some(w) => Some(if w == ws { "resume" } else { "other_workspace" })
+    Some(w) =>
+    if w == ws {
+      Some("resume")
+    } else if (match self.tofu_wal_now() { Some(x) => self.tofu_wal_orphan(x); None => false }) {
+      // (of a workspace gone from the account: retired as a set-up here begins, nothing held back by it)
+      None
+    } else {
+      Some("other_workspace")
+    }
     None => None
   }
 }
@@ -408,9 +416,10 @@ fn ClientCore::vault_save_entropy_k(self : ClientCore, sub : String, entropy : B
   let slot = [""]
   let gen = [0L]
   self.vault_keeps_change_k(sub, ok, epoch, fn(cur, then) {
-    // (never the slot a set-up under way keeps other words in)
+    // (never the slot a set-up's record keeps other words in, whatever its stage, until it is let go of: one being let
+    // go of lets its slot go as it goes, an app from before's done one moves it to a keep)
     let wal_slot = match self.lock_writes.personal.tofu_wal_rec {
-      Some(w) => if vj_field(w, "stage") == Some("cleanup_pending") || vj_field(w, "localRecoveryPub") == Some(pub_key) { None } else { Some(match tofu_wal_slot_of(w, sub) { Ok(Some(x)) => x; _ => vault_core::recovery_slot(sub) }) }
+      Some(w) => if vj_field(w, "localRecoveryPub") == Some(pub_key) { None } else { Some(match tofu_wal_slot_of(w, sub) { Ok(Some(x)) => x; _ => vault_core::recovery_slot(sub) }) }
       None => None
     }
     let free = vault_core::recovery_slot_free(cur, sub, pub_key)

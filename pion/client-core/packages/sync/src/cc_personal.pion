@@ -656,7 +656,10 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                         match wal {
                           Ok(Some(w)) => if wal_kind == "active" {
                             self.tofu_wal_take(Some(w))
-                          } else if wal_kind == "sweep" || wal_kind == "migrate" {
+                          } else if wal_kind == "migrate" {
+                            // (an app from before's done one: held as written, let go of only once its words are kept)
+                            self.tofu_wal_take(Some(w))
+                          } else if wal_kind == "sweep" {
                             // (let go of, or taken over by its words' keep: held as being let go of, `#load`'s)
                             self.tofu_wal_take(Some(tofu_wal_with(w, [("stage", base_codec::json_str("cleanup_pending"))], [])))
                           } else if wal_kind == "retire" {
@@ -687,12 +690,7 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                           st.blocked = Some("kept by an app from before: geneses turned down, not of the shape written")
                         }
                         self.personal_loaded_now(st)
-                        if wal_kind == "migrate" {
-                          match wal {
-                            Ok(Some(w)) => self.tofu_wal_migrate(fence, w)
-                            _ => ()
-                          }
-                        } else if wal_kind == "sweep" || wal_kind == "retire" {
+                        if wal_kind == "sweep" || wal_kind == "migrate" || wal_kind == "retire" {
                           self.tofu_wal_sweep(fence, wal_kind == "retire")
                         }
                       })

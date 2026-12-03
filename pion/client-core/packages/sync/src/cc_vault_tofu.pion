@@ -182,36 +182,50 @@ fn ClientCore::vault_setup_preview_k(self : ClientCore, ws : String, k : (Result
       k(Err(self.vault_stale()))
       return
     }
-    match self.tofu_wal_now() {
-      Some(w) => {
-        k(Ok(empty(Some(if vj_text(w, "ws") == ws { "resume" } else { "other_workspace" }))))
+    // (what a set-up's record left settled first, as `setup` settles it: a failure the preview's)
+    self.tofu_wal_settle_k(sub, true, ok, fn(settled : Result[Unit, protocol::CoreError]) -> Unit {
+      match settled {
+        Err(e) => {
+          k(Err(e))
+          return
+        }
+        Ok(_) => ()
+      }
+      if !ok() {
+        k(Err(self.vault_stale()))
         return
       }
-      None => ()
-    }
-    if self.personal_standing() != "none" {
-      k(Ok(empty(None)))
-      return
-    }
-    // (beside them, the devices that came to the stations lately, read as the preview is asked)
-    let got : Array[VaultDeviceKeys] = []
-    let seen_now : Array[Option[Array[base_codec::Json]]] = []
-    let both = fn() -> Unit {
-      if got.length() == 1 && seen_now.length() == 1 {
-        if !ok() {
-          k(Err(self.vault_stale()))
-        } else {
-          k(self.vault_preview_of(ws, sub, gen, got[0], seen_now[0]))
+      match self.tofu_wal_now() {
+        Some(w) => {
+          k(Ok(empty(Some(if vj_text(w, "ws") == ws { "resume" } else { "other_workspace" }))))
+          return
+        }
+        None => ()
+      }
+      if self.personal_standing() != "none" {
+        k(Ok(empty(None)))
+        return
+      }
+      // (beside them, the devices that came to the stations lately, read as the preview is asked)
+      let got : Array[VaultDeviceKeys] = []
+      let seen_now : Array[Option[Array[base_codec::Json]]] = []
+      let both = fn() -> Unit {
+        if got.length() == 1 && seen_now.length() == 1 {
+          if !ok() {
+            k(Err(self.vault_stale()))
+          } else {
+            k(self.vault_preview_of(ws, sub, gen, got[0], seen_now[0]))
+          }
         }
       }
-    }
-    self.vault_device_keys_k(ws, sub, ok, fn(d : VaultDeviceKeys) -> Unit {
-      got.push(d)
-      both()
-    })
-    self.read_seen_k(ws, fn(s : Option[Array[base_codec::Json]]) -> Unit {
-      seen_now.push(s)
-      both()
+      self.vault_device_keys_k(ws, sub, ok, fn(d : VaultDeviceKeys) -> Unit {
+        got.push(d)
+        both()
+      })
+      self.read_seen_k(ws, fn(s : Option[Array[base_codec::Json]]) -> Unit {
+        seen_now.push(s)
+        both()
+      })
     })
   })
 }
