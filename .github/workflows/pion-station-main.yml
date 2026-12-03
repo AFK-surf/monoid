@@ -183,11 +183,12 @@ jobs:
           set -euo pipefail
           # Two stations moving chats between them (pion/station-host/tests/e2e), beside the CLI tests. What the host
           # does not do yet is named and skipped: Comma's and Feishu's sockets, `stillfail update`.
-          node scripts/native.ts ensure runner:linux-x64
+          node scripts/native.ts ensure runner:linux-x64 mesh:linux-x64
           STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
+            STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
             --test-skip-pattern='Comma.s socket refused|the release feed' \
-            pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts pion/station-host/tests/e2e/comma-worker.test.ts \
+            pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/group-worker.test.ts \
             pion/station-host/tests/e2e/fault-replica-retire-move.test.ts pion/station-host/tests/e2e/whole-move.test.ts \
             > "$RUNNER_TEMP/e2e.tap" 2>&1 & p_e2e=$!
           # Provide a self-contained replica-export protocol stub instead of downloading the
@@ -226,7 +227,7 @@ jobs:
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
           wait "$p_e2e" || { cat "$RUNNER_TEMP/e2e.tap"; exit 1; }
           grep -Fx '# fail 0' "$RUNNER_TEMP/e2e.tap"
-          grep -Fx '# pass 24' "$RUNNER_TEMP/e2e.tap"
+          grep -Fx '# pass 25' "$RUNNER_TEMP/e2e.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1

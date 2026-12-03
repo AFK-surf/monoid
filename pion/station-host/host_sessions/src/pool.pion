@@ -155,14 +155,17 @@ struct ConnectPostJob {
   data : String
   box : host_runtime::Mailbox[Request]
   comma_bridge : host_connects::CommaBridge
+  group_bridge : host_connects::GroupBridge
   session : String
   connect_id : String
   want_ws : String
   home_ws : String
   is_slack : Bool
   is_comma : Bool
+  is_group : Bool
   channel : String
   reply_ts_opt : Option[String]
+  edit_ts_opt : Option[String]
   existing_tid : Int64
   to : String
   text : String
@@ -183,6 +186,8 @@ struct ConnectFetchJob {
   stop : host_runtime::CancelToken
   data : String
   comma_bridge : host_connects::CommaBridge
+  group_bridge : host_connects::GroupBridge
+  is_group : Bool
   session : String
   to_thread : String
   file_ids : ImmArray[String]
