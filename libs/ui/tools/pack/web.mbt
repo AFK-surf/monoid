@@ -67,7 +67,7 @@ pub fn render_web_html(m : Manifest, has_icons : Bool) -> String {
     "  #c { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }\n",
   )
   sb.write_string(
-    "  #ime { position: fixed; left: 0; top: 0; width: 2px; height: 20px; opacity: 0; padding: 0; border: 0; resize: none; overflow: hidden; font-size: 16px; caret-color: transparent; color: transparent; background: transparent; outline: none; }\n",
+    "  #ime { position: fixed; left: 0; top: 0; width: 2px; height: 20px; opacity: 0; padding: 0; border: 0; resize: none; white-space: pre; overflow-wrap: normal; overflow: hidden; font-size: 16px; tab-size: 8; pointer-events: none; caret-color: transparent; color: transparent; background: transparent; outline: none; }\n",
   )
   sb.write_string(
     "  #nogl { --ground: #F5F3EF; --card: #FFFFFF; --ink: #24272B; --muted: #565B62; --line: #322D2424; --primary: #24272B; --on-primary: #FFFFFF; position: fixed; inset: 0; z-index: 1; overflow: auto; display: flex; box-sizing: border-box; padding: 24px 16px; background: var(--ground); color: var(--ink); font: 400 14px/20px system-ui, -apple-system, sans-serif; }\n",
