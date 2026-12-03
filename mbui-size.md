@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [57c9b5117](https://github.com/AFK-surf/monoid/commit/57c9b5117e0505c29353aece3aa31eb6d16d8180) perf(station): use covering index entries_said in  | 0 | 0 | 0 | 31.96 |  | 36.11 | 73.13 | 110.56 | 126.53 |
 | [5f4b3c2ad](https://github.com/AFK-surf/monoid/commit/5f4b3c2ad9d870c5691bf3601f650073ee1cd82a) feat(pion-ui): pin invar@c111c59ae1 + pion@f8da5c5 | 0 | 0 | 0 | 31.96 |  | 36.11 | 73.13 | 124.65 | 114.97 |
 | [a0f1f04a3](https://github.com/AFK-surf/monoid/commit/a0f1f04a3873f69a42a3ed1c9f55f19ca0e05b29) perf(ui,mbui): eliminate idle UI wakeups on Duo (L | 0 | 0 | 0 | 31.94 |  | 36.11 | 73.13 | 124.65 | 118.88 |
 | [2e4320d1f](https://github.com/AFK-surf/monoid/commit/2e4320d1fc77fcabb20df47d250d1e374361846d) feat(pion/station-host): align host_mesh peer full | 0 | 0 | 0 | 31.94 |  | 36.11 | 73.13 | 124.65 | 118.88 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [7ed510c33](https://github.com/AFK-surf/monoid/commit/7ed510c33213e8ef71999ce6795e13776eee9032) feat(pion/station-host): add non-blocking full-dup | 0 | 0 | 0 | 31.93 |  | 36.03 | 72.75 | 122.19 | 118.63 |
 | [bfe651187](https://github.com/AFK-surf/monoid/commit/bfe6511870444dfd9d4348754ca9f42897495ceb) fix(ci): stop mbui native fps jobs from pruning ui | 0 | 0 | 0 | 31.94 |  | 36.04 | 72.78 | 124.83 | 118.63 |
 | [0fced3b90](https://github.com/AFK-surf/monoid/commit/0fced3b9014e89653cc21613472054804808a9db) perf(ui): eliminate GIF list full-window redraws,  | 0 | 0 | 0 | 31.94 |  | 36.04 | 72.78 | 124.83 | 118.63 |
-| [54f7d9c6f](https://github.com/AFK-surf/monoid/commit/54f7d9c6fe4aefc2b70fc26ccd8b2ac84e086bd3) fix(ui,mbui): rasterize SVG images to PNG before c | 0 | 0 | 0 | 31.94 |  | 36.03 | 72.77 | 124.75 | 140.43 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [57c9b5117](https://github.com/AFK-surf/monoid/commit/57c9b5117e0505c29353aece3aa31eb6d16d8180) perf(station): use covering index entries_said in  | 0.62 | 0.82 | 3.16 | 4.16 | 7.72 | 2.34 | 6.53 | 59.39 |
 | [5f4b3c2ad](https://github.com/AFK-surf/monoid/commit/5f4b3c2ad9d870c5691bf3601f650073ee1cd82a) feat(pion-ui): pin invar@c111c59ae1 + pion@f8da5c5 | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.34 |
 | [a0f1f04a3](https://github.com/AFK-surf/monoid/commit/a0f1f04a3873f69a42a3ed1c9f55f19ca0e05b29) perf(ui,mbui): eliminate idle UI wakeups on Duo (L | 0.62 | 0.82 | 3.16 | 4.16 | 7.72 | 2.34 | 6.53 | 59.02 |
 | [2e4320d1f](https://github.com/AFK-surf/monoid/commit/2e4320d1fc77fcabb20df47d250d1e374361846d) feat(pion/station-host): align host_mesh peer full | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.23 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [7ed510c33](https://github.com/AFK-surf/monoid/commit/7ed510c33213e8ef71999ce6795e13776eee9032) feat(pion/station-host): add non-blocking full-dup | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 60.1 |
 | [bfe651187](https://github.com/AFK-surf/monoid/commit/bfe6511870444dfd9d4348754ca9f42897495ceb) fix(ci): stop mbui native fps jobs from pruning ui | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.1 |
 | [0fced3b90](https://github.com/AFK-surf/monoid/commit/0fced3b9014e89653cc21613472054804808a9db) perf(ui): eliminate GIF list full-window redraws,  | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.23 |
-| [54f7d9c6f](https://github.com/AFK-surf/monoid/commit/54f7d9c6fe4aefc2b70fc26ccd8b2ac84e086bd3) fix(ui,mbui): rasterize SVG images to PNG before c | 0.62 | 0.82 | 3.15 | 4.15 | 7.71 | 2.33 | 6.51 | 59.48 |
