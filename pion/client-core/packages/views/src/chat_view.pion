@@ -352,7 +352,12 @@ fn project_card(
   let out : Array[(String, base_codec::Json)] = [("type", base_codec::json_str(ctype))]
   push_opt_str(out, "assignee", j_opt_str(card, "assignee"))
   push_opt_str(out, "assigneeText", j_opt_str(card, "assigneeText"))
-  push_opt_str(out, "vault", j_opt_str(card, "vault"))
+  let (vault_request, vault_ask) = card_vault_shown(card, lang)
+  push_opt_str(out, "vault", vault_request)
+  match vault_ask {
+    Some(ask) => out.push(("vaultAsk", ask))
+    None => ()
+  }
   let opts = if ctype == "options" {
     Some(project_card_options(card, lang=lang).unwrap_or([]))
   } else {
@@ -371,10 +376,28 @@ fn project_card(
   (base_codec::json_obj(out), opts)
 }
 
-fn build_message_by(raw : base_codec::Json, author_kind : String, author : String, lang : String = "zh") -> base_codec::Json {
-  let name = match j_opt_str(raw, "authorName") {
+fn build_message_by(
+  raw : base_codec::Json,
+  author_kind : String,
+  author : String,
+  lang : String = "zh",
+  legacy_sender : Option[String] = None,
+) -> base_codec::Json {
+  let mut name = match j_opt_str(raw, "authorName") {
     Some(n) => n
     None => if author.length() > 0 { author } else { author_kind }
+  }
+  if author_kind == "person" {
+    match legacy_sender {
+      Some(ls) if cmft_view_is_generic_channel_author(author) || name.starts_with("channel:") => {
+        name = ls
+      }
+      _ => {
+        if name.starts_with("channel:") {
+          name = cmft_view_channel_author_name(name)
+        }
+      }
+    }
   }
   let out : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name))]
   if author_kind == "agent" {
@@ -473,7 +496,7 @@ struct ToolCallItem {
 }
 
 /// `text` read as Markdown, kept by its words (`md_kept`) and read from there again.
-fn md_of(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64) -> base_codec::Json {
+pub fn md_of(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64) -> base_codec::Json {
   let md_k = store::md_key(text)
   match md_store.get(md_k, now_ms) {
     Some(cached_json) => match base_codec::json_parse(cached_json) {
@@ -820,6 +843,7 @@ pub fn project_chat(
     let system_flag = is_system_author(author_kind)
     let mine = !system_flag && author_kind == "person" && viewer_email.length() > 0 && author == viewer_email
     let mut text = j_str(raw, "text")
+    let mut legacy_sender : Option[String] = None
     match entry_edits.get(n) {
       Some(t) => {
         text = t
@@ -836,6 +860,16 @@ pub fn project_chat(
         }
       }
       None => ()
+    }
+
+    if author_kind == "person" && text.starts_with("<cmft-event ") {
+      match cmft_view_extract_legacy(text) {
+        Some((clean_text, sender)) => {
+          text = clean_text
+          legacy_sender = Some(sender)
+        }
+        None => ()
+      }
     }
 
     // Track confirmed outbox reconciliation by exact `clientKey`.
@@ -885,7 +919,7 @@ pub fn project_chat(
       ("createdAt", base_codec::json_int64(created_at)),
       ("mine", base_codec::json_bool(mine)),
       ("system", base_codec::json_bool(system_flag)),
-      ("by", build_message_by(raw, author_kind, author, lang=lang)),
+      ("by", build_message_by(raw, author_kind, author, lang=lang, legacy_sender=legacy_sender)),
       ("waiting", base_codec::json_bool(j_bool(raw, "waiting"))),
     ]
     if author_kind == "agent" && text.length() > 0 {
@@ -998,7 +1032,17 @@ pub fn project_chat(
   // `foldNotices`, `drawn`'s `notice.md`).
   let under = blocked_under(messages)
   mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"))
-  let shown_messages = notice_md(fold_notices(under), md_store, thread, now_ms)
+  // What its agents said in Slack and were given from it, each after the message it followed (`#sentElsewhere`); a
+  // run of notices is not folded across one.
+  let own_thread = match thread_rec {
+    Some(tr) => {
+      let tj = parse_json_or_null(tr.json)
+      Some(j_str(tj, "channel") + "/" + j_str(tj, "threadTs"))
+    }
+    None => Some("/")
+  }
+  let elsewhere = elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, own_thread, under, has_more, false), now_ms, utc_offset_min, lang)
+  let shown_messages = notice_md(fold_notices(under, after=elsewhere_after_seqs(elsewhere)), md_store, thread, now_ms)
   let chat_people_out = j_arr(chat_doc, "people")
   let title = match j_opt_str(chat_doc, "title") {
     Some(t) => t
@@ -1023,7 +1067,7 @@ pub fn project_chat(
     ("people", base_codec::json_arr(chat_people_out)),
     ("agents", base_codec::json_arr(chat_agents_out)),
     ("messages", base_codec::json_arr(shown_messages)),
-    ("elsewhere", base_codec::json_arr([])),
+    ("elsewhere", base_codec::json_arr(elsewhere)),
     ("outbox", base_codec::json_arr(outbox_out)),
     ("screens", base_codec::json_arr([])),
     ("asks", base_codec::json_arr(asks)),
@@ -1285,7 +1329,7 @@ pub fn project_chat_by_params(
         ("people", base_codec::json_arr(j_arr(chat_doc, "people"))),
         ("agents", base_codec::json_arr(chat_agents_out)),
         ("messages", base_codec::json_arr([])),
-        ("elsewhere", base_codec::json_arr([])),
+        ("elsewhere", base_codec::json_arr(elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, None, [], false, false), now_ms, utc_offset_min, lang))),
         ("outbox", base_codec::json_arr([])),
         ("screens", base_codec::json_arr([])),
         ("asks", base_codec::json_arr([])),
@@ -1301,81 +1345,6 @@ pub fn project_chat_by_params(
       sql::SqlResult::Ok(if compact { compact_chat_json(built) } else { built })
     }
   }
-}
-
-/// Project `chatOutline` topic (`ChatOutlineView`) for a thread from local SQLite entries.
-pub fn project_chat_outline(
-  db : sql::Sql,
-  station : String,
-  thread : Int,
-  viewer_email : String,
-  now_ms : Int64,
-  utc_offset_min : Int = 0,
-  lang : String = "zh",
-) -> sql::SqlResult[base_codec::Json] {
-  let md = store::MdStore::new(db, station)
-  let opened = match store::open_chat(md, thread, now_ms, rows=200, at=None) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(v) => v
-  }
-  let day_keys : Array[String] = []
-  let day_labels : Map[String, String] = Map::new()
-  let day_seqs : Map[String, Array[base_codec::Json]] = Map::new()
-  let mut count = 0
-  let mut others = false
-  for i in 0..<opened.raw_entries.length() {
-    let (n, raw) = opened.raw_entries[i]
-    if j_str(raw, "kind") != "message" || j_str(raw, "authorKind") != "person" {
-      continue
-    }
-    count += 1
-    let author = j_str(raw, "author")
-    if viewer_email.length() > 0 && author != viewer_email {
-      others = true
-    }
-    let at_ms = match j_opt_int64(raw, "at") {
-      Some(v) => v
-      None => match j_opt_int64(raw, "createdAt") {
-        Some(v) => v
-        None => 0.to_int64()
-      }
-    }
-    let (dk, dl) = if at_ms > 0.to_int64() {
-      let (y, m, d, _, _, _) = local_parts(at_ms, utc_offset_min)
-      let date_s = y.to_string() + "-" + pad2(m) + "-" + pad2(d)
-      (date_s, format_day_label(at_ms, now_ms, utc_offset_min, lang))
-    } else {
-      ("", "")
-    }
-    match day_seqs.get(dk) {
-      Some(xs) => xs.push(base_codec::json_int(n))
-      None => {
-        day_keys.push(dk)
-        day_labels.set(dk, dl)
-        day_seqs.set(dk, [base_codec::json_int(n)])
-      }
-    }
-  }
-  let days_out : Array[base_codec::Json] = []
-  for i in 0..<day_keys.length() {
-    let dk = day_keys[i]
-    let dl = match day_labels.get(dk) { Some(s) => s; None => "" }
-    let seqs = match day_seqs.get(dk) { Some(xs) => xs; None => [] }
-    days_out.push(base_codec::json_obj([
-      ("date", base_codec::json_str(dk)),
-      ("day", base_codec::json_str(dl)),
-      ("seqs", base_codec::json_arr(seqs)),
-    ]))
-  }
-  let held = opened.raw_entries.length()
-  sql::SqlResult::Ok(base_codec::json_obj([
-    ("days", base_codec::json_arr(days_out)),
-    ("count", base_codec::json_int(count)),
-    ("others", base_codec::json_bool(others)),
-    ("held", base_codec::json_int(held)),
-    ("of", base_codec::json_int(held)),
-    ("whole", base_codec::json_bool(true)),
-  ]))
 }
 
 /// A message not gone yet as a chat's page draws it (`Outgoing`): its id (`ck` where it has none), words, files without

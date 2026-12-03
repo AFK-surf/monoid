@@ -1622,6 +1622,43 @@ test "back-to-back overview-patches merge set/del into one patch and pop_outbox_
   }
 }
 
+test "EventsHub workload_changed coalesces bursts to 60s" {
+  let hub = EventsHub::new("run-wl", EventKeeps::default())
+  let opened = hub.open_stream(
+    Viewer::member("a@x", "ws-1"),
+    Lang::Zh,
+    EventsOpenOptions::{ host: false, since: None, brief: false, running: false, spare: None, held_keys: [], supports_live_rates: false, overview_patch: false },
+  )
+  // Drain initial stream frames.
+  let _ = match hub.get_client(opened.client_id) { Some(c) => c.drain_outbox(), None => [] }
+
+  // First transition emits immediately.
+  hub.workload_changed(100_000L)
+  let f1 = match hub.get_client(opened.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(f1.length() == 1)
+  assert(f1[0].index_of("event: workload\n") >= 0)
+
+  // Burst within 60s coalesces: no emission before +60_000ms.
+  hub.workload_changed(110_000L)
+  hub.workload_changed(140_000L)
+  assert(!hub.flush_workload(159_999L))
+  let f_mid = match hub.get_client(opened.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(f_mid.length() == 0)
+
+  // Trailing coalesced emission fires at +60_000ms.
+  assert(hub.flush_workload(160_000L))
+  let f2 = match hub.get_client(opened.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(f2.length() == 1)
+  assert(f2[0].index_of("event: workload\n") >= 0)
+
+  // Quiet flush emits nothing; new change after 60s quiet emits immediately.
+  assert(!hub.flush_workload(180_000L))
+  hub.workload_changed(220_000L)
+  let f3 = match hub.get_client(opened.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(f3.length() == 1)
+  assert(f3[0].index_of("event: workload\n") >= 0)
+}
+
 // Test-only constructors moved out of `routes.pion`, `request.pion`, and `seen.pion`.
 
 fn ApiHost::stub() -> ApiHost {

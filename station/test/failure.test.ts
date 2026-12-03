@@ -7,6 +7,13 @@ import { accountRestricted, failureOf } from "../src/agents/runtime.ts";
 
 test("a failure is told apart by what it means to people", () => {
   assert.equal(failureOf("401 Unauthorized"), "auth");
+  assert.equal(
+    failureOf("Internal error: Encountered an error in the response stream: The bearer token included in the request is invalid. (request_id: req-1)"),
+    "auth",
+  );
+  assert.equal(failureOf("ExpiredTokenException: The security token included in the request is expired"), "auth");
+  assert.equal(failureOf("invalid_token: access token revoked"), "auth");
+  assert.equal(failureOf("SyntaxError: Invalid token"), "model");
   const restricted = "API Error: Your account can't receive replies from Claude right now. You can find the next step in the Anthropic Verification Portal";
   assert.equal(failureOf(restricted), "auth");
   assert.equal(accountRestricted(restricted), true);

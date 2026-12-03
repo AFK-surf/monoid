@@ -143,7 +143,7 @@ fn Env::words(self : Env) -> String {
 
 ///|
 /// The 环境 panel's body: each setting a row, its name at its start (as far in as the panel's title) and a segmented
-/// choice of it at its end, then what puts them all back, in the panel's corner.
+/// choice of it at its end.
 fn env_body(body : @view.View, env : Env) -> Unit {
   body.box(fn(rows) {
     // (their words as far in as the panel's title, a row's padding: the library's text_in, less the panel's own)
@@ -168,20 +168,21 @@ fn env_body(body : @view.View, env : Env) -> Unit {
     one("语言", env_langs.map(fn(l) { l.1 }), fn() { env.lang.get() }, fn(i) { env.choose_lang(i) })
   })
   |> ignore
-  // (in the panel's corner, concentric with it: as far in from its side as from its foot, the panel's own padding)
-  body.box(fn(r) {
-    r.row(Is(true)).lines_up(Is(Some(Middle))).padding(Is((0.0, 12.0, 0.0, 0.0))).min_width(Is(Some(0.0))) |> ignore
-    r.box(fn(gap) { gap.grow(Is(1.0)) |> ignore }) |> ignore
-    @sf.button_node(r, fn() { "恢复默认" }, fn() { env.reset() }, disabled=fn() { env.brief() == "" }) |> ignore
-  })
-  |> ignore
 }
 
 ///|
 /// The 环境 panel beside `opener`.
 fn env_open(opener : @view.View, env : Env) -> Unit {
   // (as wide as its three choices side by side beside their names at 1.3× words)
-  @sf.panel_nodes("环境", fn(body, _) { env_body(body, env) }, from=@sf.Anchor::Node(opener), w=400.0)
+  @sf.panel_nodes(
+    "环境",
+    fn(body, _) { env_body(body, env) },
+    foot=fn(f, _) {
+      @sf.button_node(f, fn() { "恢复默认" }, fn() { env.reset() }, disabled=fn() { env.brief() == "" }) |> ignore
+    },
+    from=@sf.Anchor::Node(opener),
+    w=400.0,
+  )
 }
 
 ///|

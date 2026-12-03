@@ -18,16 +18,19 @@
 #   apps/mbui/scripts/beta.sh win        the Windows app's installer (scripts/win.sh setup: the build, its engine, shell
 #                                        and core.hbc packed in it), signed, into $RELEASE_DIR as
 #                                        win/stillfail-mbui-<n>-x64-win.exe and win/mbui/latest.json (carrying its .sig),
-#                                        its raw form beside it (.raw.zst: what its deltas make, scripts/release.sh's)
+#                                        its raw form beside it (.raw.zst: what its deltas make, scripts/release.sh's);
+#                                        MBUI_WIN_ARCH=arm64: Windows on ARM64's (win.sh's out/setup-arm64), as
+#                                        win/stillfail-mbui-<n>-arm64-win.exe on its own feed, win-arm64/mbui/latest.json
+#                                        (its part, win-arm64: changed and publish below)
 #   apps/mbui/scripts/beta.sh linux      the Linux app (scripts/linux.sh's build, its engine, shell and core.hbc beside it),
 #                                        with its icon and linux/install.sh, in still.fail-mbui/, into $RELEASE_DIR as
 #                                        linux/stillfail-mbui-<n>-<x64|arm64>-linux.tar.gz and its machine's feed: x64's
 #                                        linux/mbui/latest.json, arm64's linux-arm64/mbui/latest.json (its part, below)
-#   apps/mbui/scripts/beta.sh changed win|linux|linux-arm64
+#   apps/mbui/scripts/beta.sh changed win|win-arm64|linux|linux-arm64
 #                                        yes when what the app is made of (APP_SRC: its code, not its tests, docs,
 #                                        scripts or CI) changed since the build that feed names now (or it has none),
 #                                        else no: main's push makes and puts a package only then
-#   apps/mbui/scripts/beta.sh publish win|linux|linux-arm64
+#   apps/mbui/scripts/beta.sh publish win|win-arm64|linux|linux-arm64
 #                                        what `win` or `linux` made put (scripts/release-put.sh) with the deltas to it
 #                                        from the builds before (scripts/release-deltas.ts, STILLFAIL_DELTAS_SECONDS: 60 s
 #                                        at most, and no later than 35 s before the job's end, JOB_END, when it is
@@ -87,9 +90,13 @@ released() {
   [ -z "$n" ] || git -C "$REPO" rev-list --reverse HEAD | sed -n "${n}p"
 }
 changed() {
-  local prev
+  local prev src=("${APP_SRC[@]}")
   prev=$(released "$1")
-  if [ -n "$prev" ] && git -C "$REPO" diff --quiet --no-renames "$prev" HEAD -- "${APP_SRC[@]}"; then echo no; else echo yes; fi
+  # (an app whose UI is the pure-Pion one, STILLFAIL_UI=pion, is made of pion/app and pion/ui too, their invar pin and
+  # the pionc they are built with)
+  [ "${STILLFAIL_UI:-mbui}" != pion ] || src+=(pion/app/packages pion/app/scripts pion/app/pion.toml pion/app/pion.lock
+    pion/ui/packages pion/ui/pion.toml pion/ui/pion.lock pion/tools/mbt2pion-monoid/manifest.toml)
+  if [ -n "$prev" ] && git -C "$REPO" diff --quiet --no-renames "$prev" HEAD -- "${src[@]}"; then echo no; else echo yes; fi
 }
 
 # The latest MoonBit, in $C/moon/<its ETag's hash>, MBUI_TOOLS=$C/tools (tools/moon: that one) for mbui's env.sh: the
@@ -315,23 +322,28 @@ mac() {
 # and core.hbc packed after it, put into %LOCALAPPDATA%\Programs\stillfail-mbui), signed (RELEASE_SIGNING_KEY: its
 # .sig, which the feed carries; the app updates itself to it as still.fail's desktop app did)
 win() {
-  local t0=$(now) n setup exe name
+  local t0=$(now) n setup exe name arch=${MBUI_WIN_ARCH:-x64} part=win out=$A/out/setup
+  case $arch in x64) ;; arm64) part=win-arm64 out=$A/out/setup-arm64 ;; *) echo "beta: win: MBUI_WIN_ARCH is x64 or arm64, not $arch" >&2; exit 1 ;; esac
   n=$(build_number)
-  setup=$A/out/setup/stillfail-setup-0.1.$n.exe
+  setup=$out/stillfail-setup-0.1.$n.exe
   [ -f "$setup" ] || { echo "beta: no $setup (win.sh setup)" >&2; exit 1; }
-  rm -rf "$RELEASE_DIR/win" "$C/win-sig" && mkdir -p "$RELEASE_DIR/win/win" "$C/win-sig"
-  name=win/stillfail-mbui-$n-x64-win.exe
-  exe=$C/win-sig/$(basename "$name")
+  rm -rf "$RELEASE_DIR/$part" "$C/$part-sig" && mkdir -p "$RELEASE_DIR/$part/win" "$C/$part-sig"
+  name=win/stillfail-mbui-$n-$arch-win.exe
+  exe=$C/$part-sig/$(basename "$name")
   cp "$setup" "$exe"
   # its raw form (setup.c --raw), its hash in the signed words, beside it zstd'd, as scripts/release.sh desktop-win's;
-  # without it, put all the same, with no deltas
+  # without it, put all the same, with no deltas. (ARM64's, which this x64 machine cannot run: the one win.sh setup
+  # wrote as it packed, MBUI_SETUP_RAW, beside it)
   local raw=
-  if "$exe" --raw "$exe.raw" && [ -s "$exe.raw" ]; then raw=$exe.raw; else echo "beta: warning: $name --raw made nothing: no deltas to it" >&2; fi
+  if [ "$arch" != x64 ]; then
+    [ ! -s "$setup.raw" ] || { cp "$setup.raw" "$exe.raw" && raw=$exe.raw; }
+  elif "$exe" --raw "$exe.raw" && [ -s "$exe.raw" ]; then raw=$exe.raw; fi
+  [ -n "$raw" ] || echo "beta: warning: $name: no raw form: no deltas to it" >&2
   node "$REPO/scripts/release-sign.ts" file "$exe" --kind stillfail-desktop-win --build "$n" ${raw:+--raw "$raw"}
-  cp "$exe" "$RELEASE_DIR/win/$name"
-  [ -z "$raw" ] || { node "$REPO/scripts/release-deltas.ts" --zst "$raw" "$RELEASE_DIR/win/$name.raw.zst" && rm -f "$raw"; }
-  feed win "$n" "$name" "$exe" "$exe.sig"
-  summary "- Windows app 0.1.$n: its installer $(wc -c < "$exe" | tr -d ' ') bytes, signed in $(secs $t0) s"
+  cp "$exe" "$RELEASE_DIR/$part/$name"
+  [ -z "$raw" ] || { node "$REPO/scripts/release-deltas.ts" --zst "$raw" "$RELEASE_DIR/$part/$name.raw.zst" && rm -f "$raw"; }
+  feed "$part" "$n" "$name" "$exe" "$exe.sig"
+  summary "- Windows app ($arch) 0.1.$n: its installer $(wc -c < "$exe" | tr -d ' ') bytes, signed in $(secs $t0) s"
 }
 
 # The Linux app as linux.sh built and put it (the program, the engine's and the shell's libraries, core.hbc), with its
@@ -343,8 +355,14 @@ linux() {
   local MBUI_DIR
   MBUI_DIR=$(sh "$A/scripts/mbui.sh")
   . "$MBUI_DIR/scripts/env.sh"
-  dir=$MBUI_DIR/out/linux/app/$(cd "$MBUI_DIR/out/linux/app" && pkg_build stillfail native release)
-  [ -f "$dir/stillfail.exe" ] || { echo "beta: no stillfail.exe in $dir (linux.sh build, put)" >&2; exit 1; }
+  # (STILLFAIL_UI=pion: the pure-Pion UI's program, linux.sh's out/pion-ui/linux/stillfail, as mbui's is tarred)
+  local exe
+  if [ "${STILLFAIL_UI:-mbui}" = pion ]; then
+    dir=$A/out/pion-ui/linux exe=$A/out/pion-ui/linux/stillfail
+  else
+    dir=$MBUI_DIR/out/linux/app/$(cd "$MBUI_DIR/out/linux/app" && pkg_build stillfail native release) exe=$dir/stillfail.exe
+  fi
+  [ -f "$exe" ] || { echo "beta: no $exe (linux.sh build, put)" >&2; exit 1; }
   icon=$A/linux/AppIcon-$(sha256sum "$A/scripts/mac-icon.swift" | cut -c1-12).png
   [ -f "$icon" ] || { echo "beta: no $icon (scripts/mac-icon.swift changed: swift scripts/mac-icon.swift --png $icon, on a Mac)" >&2; exit 1; }
   arch=$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')
@@ -353,7 +371,7 @@ linux() {
   [ "$arch" = x64 ] || part=linux-$arch
   stage=$C/linux-stage/still.fail-mbui
   rm -rf "$C/linux-stage" && mkdir -p "$stage"
-  cp "$dir/stillfail.exe" "$stage/stillfail"
+  cp "$exe" "$stage/stillfail"
   cp "$dir"/lib*.so* "$dir/core.hbc" "$A/linux/install.sh" "$stage/"
   # Bundle `stillfail-updater` (linux-x64 / linux-arm64): prefer CI-prebuilt `MBUI_UPDATER_BIN`, else build via Pion.
   local updater_bin="${MBUI_UPDATER_BIN:-}"

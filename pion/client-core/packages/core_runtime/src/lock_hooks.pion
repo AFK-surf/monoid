@@ -32,6 +32,10 @@ fn runtime_release_out(sess : RuntimeSession) -> Unit {
 
 /// The account's `/v1/events` socket opened (`cloudSync.onOpen`).
 fn runtime_cloud_opened(sess : RuntimeSession) -> Unit {
+  // (what changed in still.fail read again, a release missed while it was closed too: `cloudSync.onOpen`)
+  sess.core.changelog_cloud_opened()
+  // (the team's replies on the workspaces' bug reports: what changed while it was closed, `cloudSync.onOpen`)
+  sess.core.feedback_cloud_opened()
   runtime_release_out(sess)
   let _ = drain_and_emit(sess)
 }
@@ -126,6 +130,19 @@ fn runtime_personal_host(sess : RuntimeSession, identity : DeviceIdentity) -> sy
     },
     sign: fn(h : Int, bytes : Bytes) -> Option[Bytes] { identity.sign_personal(h, bytes) },
     release: fn(h : Int) -> Unit { identity.release_personal(h) },
+    make_quiet: fn(k : (Result[(String, Option[Int]), String]) -> Unit) -> Unit {
+      identity.make_personal_k(None, fn(r : Result[(String, Option[Int]), String]) -> Unit {
+        k(r)
+        let _ = drain_and_emit(sess)
+      }, quietly=true)
+    },
+    keep_fresh: fn(id : String) -> Option[Int] { identity.keep_fresh_personal(id) },
+    forget_fresh: fn(id : String, k : (Bool) -> Unit) -> Unit {
+      identity.forget_fresh_personal_k(id, fn(gone : Bool) -> Unit {
+        k(gone)
+        let _ = drain_and_emit(sess)
+      })
+    },
     // (the mesh's base key, read in a task of its own as every mesh of the session reads it, `device_seed_k`; its id
     // the one this device is known by, else nothing signed)
     sign_base: fn(bytes : Bytes, k : (Option[Bytes]) -> Unit) -> Unit {

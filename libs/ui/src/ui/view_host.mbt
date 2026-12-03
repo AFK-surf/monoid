@@ -734,6 +734,10 @@ fn view_forget() -> Unit {
   view_over_words.val = false
   view_point_owed.val = false
   cmd_hover_clear()
+  select_all_scopes.clear()
+  select_all_pressed.val = NotYet
+  select_all_owed.val.set(None)
+  select_all_failed.val.set(None)
   view_fingers[0] = -1
   view_fingers[1] = -1
   view_fingers[2] = 0
@@ -2578,6 +2582,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     if a <= 0.002 {
+      ride_note_cycling(tree, cid)
       if c.image is Some(_) && c.bones == 0L {
         self.ride_spot(c, x, y, s, a, false)
       }
@@ -2592,6 +2597,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if turn != 0.0 {
       ride_spoil()
     }
+    ride_note_cycling(tree, cid)
     let ground_drawn = if (pflags & @view.PAINT_GROUND_DRAWN) != 0 {
       tree.ground_drawn_of(c.id)
     } else {
@@ -3554,6 +3560,7 @@ fn Ctx::view_drawn(
     }
     turn_insts_clip(self.inst, i0, self.ninst, r, px, py, clip_top())
   }
+  ride_note_cycling(tree, cid)
   view_paint_work.copied = view_paint_work.copied + 1
   if block.ring_at >= 0 {
     i0 + block.ring_at
@@ -3635,7 +3642,7 @@ fn Ctx::view_picture(self : Ctx, c : @view.Content, x : Double, y : Double, s : 
     // View::image_contains; fading in where it says so,
     // View::image_fades; a GIF that moves going through its frames, each woken for, as an old view's: moving_key)
     None => {
-      let frame = self.moving_key(shown, w, h, fit)
+      let frame = self.moving_key_for(shown, w, h, fit, most, decode_size)
       let fade = c.image_fade && moving_fades(shown)
       self.draw_image(frame, x, y, w, h, fit, c.radius * s, a, fade~, max_px=most, decode_size~)
     }
@@ -6173,10 +6180,14 @@ fn view_pointer_now(tree : @view.Tree, kind : Int, x : Double, y : Double, butto
   }
   // (a press anywhere, told before it goes to what takes it: what closes at the next press follows it)
   if kind == 0 {
+    view_touch_joined.val = false
     tree.went_down(at, x~, y~)
+  } else if kind == 4 || kind == 15 {
+    // (another finger with it: what goes up last no one finger's let go)
+    view_touch_joined.val = true
   } else if kind == 2 || kind == 3 || kind == 18 {
     // (let go or called off: nothing held anywhere)
-    tree.went_up(at)
+    tree.went_up(at, called_off=kind == 3 || view_touch_joined.val)
   }
   // (a hold waited for on a gesture answering a hold alone (hold_in.mbt): moved within its slop, still its; let go,
   // called off, or a second finger, not)
@@ -6320,6 +6331,14 @@ fn view_pointer_now(tree : @view.Tree, kind : Int, x : Double, y : Double, butto
   // (a tap of the tree's, as what took it says it was one: a node's press run, a gesture's tap, a press on nothing let go
   // where it went down; told the tree once that is done, after what it landed on: Tree::tapped)
   let tapped = Ref(false)
+  // (where a press goes down, in a document or not: what ⌘A picks whole, tree_select_all_target; a document picked
+  // whole kept through the secondary button's, its menu over it as over words dragged over, let go of by the
+  // primary's as they are: Ctx::select_press)
+  if kind == 0 {
+    select_all_owed.val.set(None)
+    select_all_failed.val.set(None)
+    select_all_press_at(tree, x, y)
+  }
   let took = match (kind, view_held.val) {
     (0, _) if over => {
       view_held.val = Some(ViewHeld::Old(-1, None))
@@ -10502,3 +10521,9 @@ fn view_hand_at(tree : @view.Tree, at : Double) -> Unit {
     _ => ()
   }
 }
+
+///|
+/// Whether another finger came down while the first of this press was down (what goes up last no one finger's let go:
+/// Tree::went_up's `called_off`).
+// kept across runs: a window's, put back with it (window_kept.mbt); begun anew by each press
+let view_touch_joined : Ref[Bool] = Ref(false)

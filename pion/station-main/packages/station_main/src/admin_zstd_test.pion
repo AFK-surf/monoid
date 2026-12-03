@@ -1,0 +1,235 @@
+// `admin_zstd.pion`: which requests and answers go compressed, the headers they go with, and an event stream's encoder
+// (open, pushes one at a time, plain when it cannot open, ended when a push fails, let go of exactly once) over a fake
+// shell. The real `client/shell` round trip is `pion/station-test-harness` `--admin-zstd`.
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "http1"
+import "sql_db"
+
+fn expect_az(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("admin zstd: " + msg)
+  }
+}
+
+fn az_h(pairs : Array[(String, String)]) -> Array[http1::Header] {
+  let out : Array[http1::Header] = []
+  for i in 0..<pairs.length() {
+    let (k, v) = pairs[i]
+    out.push(http1::Header::new(k, v))
+  }
+  out
+}
+
+fn az_value(headers : Array[http1::Header], name : String) -> Option[String] {
+  for i in 0..<headers.length() {
+    if headers[i].name == name {
+      return Some(headers[i].value)
+    }
+  }
+  None
+}
+
+test "admin zstd: accept-encoding asks, by token, any header case, never for a preview" {
+  expect_az(admin_asks_zstd(az_h([("accept-encoding", "zstd")]), "/chats", "/chats"), "plain zstd")
+  expect_az(admin_asks_zstd(az_h([("Accept-Encoding", "gzip, zstd")]), "/chats", "/chats"), "list, header case")
+  expect_az(admin_asks_zstd(az_h([("ACCEPT-ENCODING", " br ,zstd ")]), "/events", "/events"), "spaces")
+  expect_az(!admin_asks_zstd(az_h([("accept-encoding", "gzip, br")]), "/chats", "/chats"), "no zstd")
+  expect_az(!admin_asks_zstd(az_h([("accept-encoding", "zstdx")]), "/chats", "/chats"), "not the token")
+  expect_az(!admin_asks_zstd(az_h([]), "/chats", "/chats"), "none asked")
+  expect_az(!admin_asks_zstd(az_h([("accept-encoding", "zstd")]), "/preview/3000/app.js", "/preview/3000/app.js"), "preview")
+  expect_az(!admin_asks_zstd(az_h([("accept-encoding", "zstd")]), "/admin/api/preview/3000/", "/preview/3000/"), "preview by its normalized path")
+}
+
+test "admin zstd: JSON, NDJSON, batch lines and text go compressed; binaries and encoded answers do not" {
+  expect_az(admin_zstd_compressible(az_h([("content-type", "application/json")])), "json")
+  expect_az(admin_zstd_compressible(az_h([("Content-Type", "Application/JSON; charset=utf-8")])), "json with params")
+  expect_az(admin_zstd_compressible(az_h([("content-type", "application/x-ndjson")])), "ndjson")
+  expect_az(admin_zstd_compressible(az_h([("content-type", "application/vnd.stillfail.batch-lines+json")])), "batch lines")
+  expect_az(admin_zstd_compressible(az_h([("content-type", "text/event-stream")])), "event stream")
+  expect_az(admin_zstd_compressible(az_h([("content-type", "text/plain")])), "text")
+  expect_az(!admin_zstd_compressible(az_h([("content-type", "application/octet-stream")])), "binary")
+  expect_az(!admin_zstd_compressible(az_h([("content-type", "image/png")])), "picture")
+  expect_az(!admin_zstd_compressible(az_h([])), "no type")
+  expect_az(!admin_zstd_compressible(az_h([("content-type", "application/json"), ("Content-Encoding", "gzip")])), "already encoded")
+}
+
+test "admin zstd: compressed headers drop the length and say zstd" {
+  let out = admin_zstd_headers(az_h([("content-type", "application/json"), ("Content-Length", "900"), ("etag", "\"a\"")]))
+  expect_az(out.length() == 3, "kept two, added one")
+  expect_az(az_value(out, "content-type") == Some("application/json"), "type kept")
+  expect_az(az_value(out, "etag") == Some("\"a\""), "etag kept")
+  expect_az(az_value(out, "Content-Length") is None, "length dropped")
+  expect_az(az_value(out, "content-encoding") == Some("zstd"), "encoding said")
+  // The head line says no length for a compressed answer.
+  let line = encode_admin_head_line(200, out, None)
+  match base_codec::json_parse(az_str(line).trim()) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "headers") {
+      Some(hj) => {
+        expect_az(base_codec::json_get(hj, "content-length") is None, "no content-length on the wire")
+        match base_codec::json_get(hj, "content-encoding") {
+          Some(base_codec::Json::Str(v)) => expect_az(v == "zstd", "content-encoding on the wire")
+          _ => panic("no content-encoding on the wire")
+        }
+      }
+      None => panic("head line without headers")
+    }
+    base_codec::JsonParseResult::Err(e) => panic("head line: " + e)
+  }
+  expect_az(ADMIN_ZSTD_SMALL == 512, "small is compress.ts's")
+}
+
+/// A fake shell for the encoder: calls recorded, answers given by the test.
+struct AzShell {
+  calls : Array[(Int64, String, String, Option[Bytes])]
+  writes : Array[Bytes]
+  closed : Array[Int64]
+}
+
+fn AzShell::new() -> AzShell {
+  AzShell::{ calls: [], writes: [], closed: [] }
+}
+
+fn AzShell::io(self : AzShell) -> AdminZstdIo {
+  let transport = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, args : String, bytes : Option[Bytes]) -> Unit { self.calls.push((id, op, args, bytes)) },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_h : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 0L },
+    wall_ms: fn() -> Int64 { 0L },
+    wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] { None },
+  }
+  AdminZstdIo::new(
+    builders_core::ShellMux::new(transport, start_stdin=false),
+    77L,
+    fn(b : Bytes) -> Unit { self.writes.push(b) },
+    fn(id : Int64) -> Unit { self.closed.push(id) },
+  )
+}
+
+fn az_done(id : Int64, json : String, error : String, bytes : Option[Bytes]) -> host_shim::ShellDone {
+  host_shim::ShellDone::{ id: id, error: error, json: json, bytes: bytes }
+}
+
+fn az_str(b : Bytes) -> String {
+  sql_db::decode_utf8_lossy_bytes(b)
+}
+
+test "admin zstd: an event stream's head waits for its encoder, then one push at a time, each written as it comes" {
+  let sh = AzShell::new()
+  let io = sh.io()
+  let hdrs = az_h([("content-type", "text/event-stream")])
+  let z = AdminSseZstd::open(io, hdrs, ["a: 1\n\n".to_bytes(), "b: 2\n\n".to_bytes()])
+  expect_az(sh.calls.length() == 1, "one call to open")
+  let (open_id, op, args, _) = sh.calls[0]
+  expect_az(op == "zstd.stream" && args == ADMIN_ZSTD_ARGS, "zstd.stream at level 3, window 20")
+  expect_az(sh.writes.length() == 0, "nothing written before the encoder is open")
+  expect_az(z.busy(), "busy while it opens")
+  // An answer that is not this stream's is left alone.
+  match z.on_open_done(io, az_done(open_id + 100L, "{\"id\":9}", "", None)) {
+    AdminSseZstdStep::Stale => ()
+    _ => panic("other call taken as the open")
+  }
+  match z.on_open_done(io, az_done(open_id, "{\"id\":9}", "", None)) {
+    AdminSseZstdStep::Opened => ()
+    _ => panic("not opened")
+  }
+  expect_az(z.handle_id() == 9L, "handle kept")
+  expect_az(sh.writes.length() == 1, "head written")
+  expect_az(az_str(sh.writes[0]).contains("\"content-encoding\":\"zstd\""), "head says zstd: " + az_str(sh.writes[0]))
+  expect_az(!az_str(sh.writes[0]).contains("content-length"), "head says no length")
+  expect_az(sh.calls.length() == 2, "first frames pushed")
+  let (push1, op1, args1, body1) = sh.calls[1]
+  expect_az(op1 == "zstd.push" && args1 == "{\"id\":9}", "push to the handle: " + args1)
+  expect_az(az_str(body1.unwrap_or(Bytes::new(0))) == "a: 1\n\nb: 2\n\n", "first frames as one push, in order")
+  // While the push is under way, more frames wait.
+  expect_az(z.busy(), "busy while a push is under way")
+  z.offer("c: 3\n\n".to_bytes())
+  z.kick(io)
+  expect_az(sh.calls.length() == 2, "never two pushes at once")
+  match z.on_push_done(io, az_done(push1, "{}", "", Some("PACKED1".to_bytes()))) {
+    AdminSseZstdStep::Pushed => ()
+    _ => panic("push not taken")
+  }
+  expect_az(sh.writes.length() == 2 && az_str(sh.writes[1]) == "PACKED1", "packed bytes written")
+  expect_az(sh.calls.length() == 3, "next push starts as the last ends")
+  let (push2, _, _, body2) = sh.calls[2]
+  expect_az(az_str(body2.unwrap_or(Bytes::new(0))) == "c: 3\n\n", "waiting frame pushed")
+  // A late answer of an earlier push is dropped.
+  match z.on_push_done(io, az_done(push1, "{}", "", Some("LATE".to_bytes()))) {
+    AdminSseZstdStep::Stale => ()
+    _ => panic("late push taken")
+  }
+  match z.on_push_done(io, az_done(push2, "{}", "", Some("PACKED2".to_bytes()))) {
+    AdminSseZstdStep::Pushed => ()
+    _ => panic("second push not taken")
+  }
+  expect_az(!z.busy(), "idle once drained")
+  z.release(io)
+  z.release(io)
+  expect_az(sh.closed.length() == 1 && sh.closed[0] == 9L, "encoder let go of exactly once")
+  expect_az(z.handle_id() == 0L, "handle cleared")
+}
+
+test "admin zstd: an encoder that cannot open sends the stream plain, whole" {
+  let sh = AzShell::new()
+  let io = sh.io()
+  let z = AdminSseZstd::open(io, az_h([("content-type", "text/event-stream")]), ["a: 1\n\n".to_bytes()])
+  let (open_id, _, _, _) = sh.calls[0]
+  match z.on_open_done(io, az_done(open_id, "", "no encoder", None)) {
+    AdminSseZstdStep::Plain(head, first) => {
+      expect_az(!az_str(head).contains("content-encoding"), "plain head says no encoding: " + az_str(head))
+      expect_az(az_str(head).contains("text/event-stream"), "plain head keeps its type")
+      expect_az(first.length() == 1 && az_str(first[0]) == "a: 1\n\n", "first frames handed back")
+    }
+    _ => panic("not plain")
+  }
+  expect_az(sh.writes.length() == 0, "nothing written compressed")
+  z.release(io)
+  expect_az(sh.closed.length() == 0, "no encoder to let go of")
+}
+
+test "admin zstd: a failed push ends the stream; an encoder that opens after its stream ended is closed" {
+  let sh = AzShell::new()
+  let io = sh.io()
+  let z = AdminSseZstd::open(io, az_h([("content-type", "text/event-stream")]), ["a: 1\n\n".to_bytes()])
+  let (open_id, _, _, _) = sh.calls[0]
+  let _ = z.on_open_done(io, az_done(open_id, "{\"id\":4}", "", None))
+  let (push_id, _, _, _) = sh.calls[1]
+  match z.on_push_done(io, az_done(push_id, "", "zstd failed", None)) {
+    AdminSseZstdStep::Failed => ()
+    _ => panic("failed push not reported")
+  }
+  expect_az(sh.writes.length() == 1, "only the head went out, nothing plain after it")
+  z.release(io)
+  expect_az(sh.closed == [4L], "encoder let go of after the failure")
+
+  // The stream ends while its encoder opens: the door closes what the late answer opened.
+  let sh2 = AzShell::new()
+  let io2 = sh2.io()
+  let z2 = AdminSseZstd::open(io2, az_h([("content-type", "text/event-stream")]), [])
+  let (late_id, _, _, _) = sh2.calls[0]
+  z2.release(io2)
+  expect_az(sh2.closed.length() == 0, "nothing to close yet")
+  admin_zstd_close_orphan(io2, az_done(late_id, "{\"id\":12}", "", None))
+  expect_az(sh2.closed == [12L], "late encoder closed")
+  admin_zstd_close_orphan(io2, az_done(late_id, "", "failed", None))
+  expect_az(sh2.closed == [12L], "a failed open leaves nothing to close")
+}
+
+test "admin zstd: a push takes at most a push's worth of frames" {
+  let sh = AzShell::new()
+  let io = sh.io()
+  let z = AdminSseZstd::open(io, az_h([("content-type", "text/event-stream")]), [])
+  let (open_id, _, _, _) = sh.calls[0]
+  let _ = z.on_open_done(io, az_done(open_id, "{\"id\":5}", "", None))
+  expect_az(sh.calls.length() == 1, "no push with nothing pending")
+  expect_az(!z.busy(), "open and idle")
+  z.offer(Bytes::new(ADMIN_ZSTD_PUSH_MOST))
+  expect_az(z.busy(), "full at a push's worth")
+  z.kick(io)
+  expect_az(sh.calls.length() == 2, "pushed")
+}

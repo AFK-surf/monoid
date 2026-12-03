@@ -13,7 +13,7 @@ export { type Sig, boxBytes, boxPublic, newBoxPair, openSeal, seal, sealWith, si
 export type BoxCert = { v: 1; ws: string; device: string; box: string; recovery?: string; at: number; sig: Sig };
 /// A device's explicit per-vault key authorization request (`vault.ask`), signed separately from `BoxCert` so
 /// automatic box-certificate publishing never triggers prompts and asks never bloat `Vault.keys`.
-export type KeyAsk = { v: 1; ws: string; vault: string; device: string; box: string; at: number; sig: Sig };
+export type KeyAsk = { v: 1; ws: string; vault: string; device: string; box: string; to?: string; at: number; sig: Sig };
 /// A non-member workspace user's explicit request to join (or withdraw from requesting) a shared workspace vault,
 /// structurally isolated from `KeyAsk` so join requests never trigger global `lockPrompts` popups.
 export type JoinAsk = {
@@ -206,23 +206,28 @@ export const VAULT_ID = new RegExp(`^v_${ULID}$`);
 export const ITEM_ID = new RegExp(`^i_${ULID}$`);
 const HEX32 = /^[0-9a-f]{64}$/;
 const ASK_KEYS = new Set(["v", "ws", "vault", "device", "box", "at", "sig"]);
+const ASK_KEYS_WITH_TO = new Set(["v", "ws", "vault", "device", "box", "to", "at", "sig"]);
 const JOIN_KEYS = new Set(["v", "ws", "vault", "sub", "device", "box", "state", "at", "sig"]);
 const JOIN_DISMISS_KEYS = new Set(["v", "ws", "vault", "sub", "upTo", "at", "sig"]);
 
 /// Why a standalone per-vault key ask record is invalid for `lock`, or null when valid: exact fixed shape
-/// `{v: 1, ws, vault, device, box, at, sig}` with no extra fields, canonical signature encoding matching core-ts,
+/// `{v: 1, ws, vault, device, box, to?, at, sig}` with no extra fields, canonical signature encoding matching core-ts,
 /// signed under `TAG.ask` by the device's own lock signing key (`ever`: also accepting historical signing keys).
 export function askOk(lock: LockState, raw: unknown, ever = false): string | null {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return "a key ask is an object";
   const keys = Object.keys(raw);
-  if (keys.length !== ASK_KEYS.size || !keys.every((k) => ASK_KEYS.has(k))) {
-    return "a key ask is {v: 1, ws, vault, device, box, at, sig}";
+  const shapeOk =
+    (keys.length === ASK_KEYS.size && keys.every((k) => ASK_KEYS.has(k)))
+    || (keys.length === ASK_KEYS_WITH_TO.size && keys.every((k) => ASK_KEYS_WITH_TO.has(k)));
+  if (!shapeOk) {
+    return "a key ask is {v: 1, ws, vault, device, box, to?, at, sig}";
   }
   const a = raw as Partial<KeyAsk>;
-  if (a.v !== 1 || a.ws !== lock.ws) return "a key ask is {v: 1, ws, vault, device, box, at, sig} of this workspace";
+  if (a.v !== 1 || a.ws !== lock.ws) return "a key ask is {v: 1, ws, vault, device, box, to?, at, sig} of this workspace";
   if (typeof a.vault !== "string" || !VAULT_ID.test(a.vault)) return "a key ask's vault is v_<ULID>";
   if (typeof a.device !== "string" || !HEX32.test(a.device)) return "a key ask's device is a 32-byte hex id";
   if (typeof a.box !== "string" || !BOX.test(a.box)) return "a key ask's box is an x25519 key";
+  if (a.to !== undefined && (typeof a.to !== "string" || a.to === "" || a.to.length > 200)) return "a key ask's to is invalid";
   if (typeof a.at !== "number" || !Number.isSafeInteger(a.at) || a.at < 0) return "a key ask's at is a whole number";
   if (!sigShapeOk(a.sig)) return "a key ask's sig is invalid";
   const entries = deviceEntriesFor(lock, a.device);

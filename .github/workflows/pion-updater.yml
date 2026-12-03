@@ -101,9 +101,17 @@ jobs:
           bash pion/updater/scripts/build.sh linux-x64 "$out/stillfail-updater-linux-x64"
           bash pion/updater/scripts/build.sh linux-arm64 "$out/stillfail-updater-linux-arm64"
           bash pion/updater/scripts/build.sh win32-x64 "$out/stillfail-updater-win32-x64.exe"
+          bash pion/updater/scripts/build.sh win32-arm64 "$out/stillfail-updater-win32-arm64.exe"
           ls -lh "$out"/stillfail-updater-*
           file "$out"/stillfail-updater-*
+          # Each Windows build for its machine (PE's IMAGE_FILE_MACHINE: x64's 0x8664, ARM64's 0xAA64)
+          machine() { od -An -tx2 -j "$(( $(od -An -tu4 -j60 -N4 "$1") + 4 ))" -N2 "$1" | tr -d ' '; }
+          test "$(machine "$out/stillfail-updater-win32-x64.exe")" = 8664
+          test "$(machine "$out/stillfail-updater-win32-arm64.exe")" = aa64
           "$out/stillfail-updater-linux-x64" --version
+
+      - uses: actions/upload-artifact@v4
+        with: { name: "stillfail-updater-win32-arm64-${{ github.sha }}", path: "${{ runner.temp }}/updater-bins/stillfail-updater-win32-arm64.exe", if-no-files-found: error, retention-days: 3 }
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -112,6 +120,37 @@ jobs:
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::pion-updater linux-and-cross took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  # The Windows on ARM64 build (cross-built above) run on Windows on ARM64.
+  windows-arm64:
+    needs: linux-and-cross
+    runs-on: windows-11-arm
+    timeout-minutes: 3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with: { name: "stillfail-updater-win32-arm64-${{ github.sha }}", path: updater }
+
+      - name: Run stillfail-updater-win32-arm64.exe
+        run: |
+          set -euo pipefail
+          # (the machine's own, as the registry keeps it: Git's bash is x64's, which emulation tells AMD64)
+          reg query 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' //v PROCESSOR_ARCHITECTURE | grep -q ARM64
+          ./updater/stillfail-updater-win32-arm64.exe --version
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-updater windows-arm64 took ${ELAPSED}s (> 60s budget)"
           fi
 
   macos:

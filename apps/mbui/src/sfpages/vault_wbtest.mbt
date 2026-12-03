@@ -318,6 +318,61 @@ test "not set up here: 密钥库未开启 only while no vault of theirs is on an
 }
 
 ///|
+test "after personal-lock replace on a fresh device (canRecoverReplaced): offers 24-word recovery entry without leaking unverified vault names" {
+  let replaced = Json::object(
+    Map::from_array([
+      ("available", Json::boolean(true)),
+      ("canSign", Json::boolean(true)),
+      ("setUp", Json::boolean(false)),
+      ("canRecoverReplaced", Json::boolean(true)),
+      ("vaults", Json::array([])),
+    ]),
+  )
+  assert_true(vault_first_keys("ws1", Some(replaced)) == Some(["off"]))
+  let with_ws_vault = Json::object(
+    Map::from_array([
+      ("available", Json::boolean(true)),
+      ("canSign", Json::boolean(true)),
+      ("setUp", Json::boolean(true)),
+      ("canRecoverReplaced", Json::boolean(true)),
+      ("vaults", Json::array([Json::object(Map::from_array([("id", Json::string("vw")), ("name", Json::string("团队")), ("scope", Json::string("workspace")), ("keyed", Json::boolean(true))]))])),
+    ]),
+  )
+  assert_true(vault_first_keys("ws1", Some(with_ws_vault)) is None)
+  assert_true(vault_library_keys(Some(with_ws_vault)).contains("recover-replaced"))
+  // Post-restart unfinished re-anchor state: personal vault is already keyed on new root, yet `canRecoverReplaced: true`
+  // keeps a quiet `recover-replaced` entry row at the bottom of the library view so the user can finish migration.
+  let post_restart_resume = Json::object(
+    Map::from_array([
+      ("available", Json::boolean(true)),
+      ("canSign", Json::boolean(true)),
+      ("setUp", Json::boolean(true)),
+      ("canRecoverReplaced", Json::boolean(true)),
+      ("vaults", Json::array([Json::object(Map::from_array([("id", Json::string("vp")), ("name", Json::string("个人密钥库")), ("keyed", Json::boolean(true))]))])),
+    ]),
+  )
+  assert_true(vault_first_keys("ws1", Some(post_restart_resume)) is None)
+  assert_true(vault_library_keys(Some(post_restart_resume)).contains("recover-replaced"))
+  for case in page_cases {
+    let (w, platform) = case
+    let t = setting_tester(Vault, w, platform~, mode="settings-vault-recover-replaced")
+    t.run_for(@ui.move_most_ms)
+    let at = "\{w} platform \{platform}"
+    for words in ["密钥库未开启", "开启密钥库", "用恢复词找回"] {
+      assert_true(t.find(words) is Some(_), msg="\{at}: \{words}")
+    }
+    for drawn in t.words() {
+      assert_true(!drawn.0.contains("个人锁") && !drawn.0.contains("共享调试"), msg="\{at}: \{drawn.0}")
+    }
+    let faults = t.audit()
+    assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+    t.click(Button, label="用恢复词找回")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("输入 24 个词，以空格分隔") is Some(_), msg="\{at}: opens 24-word recover dialog")
+  }
+}
+
+///|
 test "workspace vault create card asks for confirmation before emitting vault.create with scope workspace" {
   let calls : Array[(String, Json)] = []
   let t = setting_tester(Vault, 1100.0, platform=0, mode="settings-vault-workspace-create", over=fn(base) {
@@ -666,12 +721,195 @@ test "vault no-key card displays thisDeviceCode and passes audit across widths a
     }
   })
   t_ws.run_for(@ui.move_most_ms)
-  t_ws.click(Button, label="申请授权")
+  t_ws.click(Button, label="通知所有管理员")
   t_ws.run_for(@ui.move_most_ms)
   let ws_asked = ws_calls.filter(fn(c) { c.0 == "vault.ask" })
   assert_eq(ws_asked.length(), 1)
   assert_eq(ws_asked[0].1, { "workspace": "ws1", "vault": "v-ws" })
   assert_eq(@sfbase.toast_words(), "已提交授权申请；管理员也可在「密钥库 › 设备」中手动授权")
+}
+
+///|
+test "workspace vault no-key card supports 1-click single target and multi-target approver picker without audit faults" {
+  let make_ws_vaults_ex = fn(members : Array[Json], asked_to : String, ask_fallback : Bool) -> Json {
+    let v_fields : Array[(String, Json)] = [
+      ("id", str("v-ws")),
+      ("name", str("Workspace 密钥库")),
+      ("scope", str("workspace")),
+      ("mine", Json::boolean(false)),
+      ("manages", Json::boolean(true)),
+      ("keyed", Json::boolean(false)),
+      ("recoverable", Json::boolean(false)),
+      ("items", Json::number(3.0)),
+      ("devices", Json::number(2.0)),
+      ("members", Json::array(members)),
+    ]
+    if asked_to != "" {
+      v_fields.push(("askedTo", str(asked_to)))
+    }
+    if ask_fallback {
+      v_fields.push(("askFallback", Json::boolean(true)))
+    }
+    obj([
+      ("available", Json::boolean(true)),
+      ("locked", Json::boolean(false)),
+      ("canSign", Json::boolean(true)),
+      ("setUp", Json::boolean(true)),
+      ("thisDeviceCode", str("M5J-TK5")),
+      ("vaults", Json::array([obj(v_fields)])),
+      ("requests", Json::array([])),
+      ("refused", Json::array([])),
+    ])
+  }
+  let make_ws_vaults = fn(members : Array[Json], asked_to : String) -> Json {
+    make_ws_vaults_ex(members, asked_to, false)
+  }
+  let run_with = fn(w : Double, h : Double, platform : Int, scale : Double, vaults_json : Json, calls : Array[(String, Json)]) {
+    let t = setting_tester(Vault, w, platform~, mode="settings-vault-no-key-code", h~, over=fn(base) {
+      {
+        ..base,
+        topic_read: fn(name, params) {
+          if name == "vaults" {
+            { value: Some(vaults_json), error: None, version: 1 }
+          } else {
+            (base.topic_read)(name, params)
+          }
+        },
+        call: fn(name, params, done) {
+          calls.push((name, params))
+          (base.call)(name, params, done)
+        },
+      }
+    })
+    t.set_font_scale(scale)
+    t.frame()
+    t.run_for(@ui.move_most_ms)
+    t
+  }
+
+  // 1. Single keyed target (viewer's own other device): 1-tap button sends signed targeted `to: u-self` with personalized toast.
+  let self_calls : Array[(String, Json)] = []
+  let t_self = run_with(1100.0, 760.0, 0, 1.0, make_ws_vaults([
+    obj([("sub", str("u-self")), ("name", str("我自己")), ("keyed", Json::boolean(true)), ("approves", Json::boolean(true)), ("self", Json::boolean(true))]),
+    obj([("sub", str("u-member")), ("name", str("周宁")), ("keyed", Json::boolean(true))]),
+  ], ""), self_calls)
+  t_self.click(Button, label="向我的其它设备申请")
+  t_self.run_for(@ui.move_most_ms)
+  let asked_self = self_calls.filter(fn(c) { c.0 == "vault.ask" })
+  assert_eq(asked_self.length(), 1)
+  assert_eq(asked_self[0].1, { "workspace": "ws1", "vault": "v-ws", "to": "u-self" })
+  assert_eq(@sfbase.toast_words(), "已向我的其它设备发送授权申请")
+
+  // 2. Single keyed target (one other admin): 1-tap button sends signed targeted `to: u-alice`; no broadcast button before asking.
+  let one_calls : Array[(String, Json)] = []
+  let t_one = run_with(1100.0, 760.0, 0, 1.0, make_ws_vaults([
+    obj([("sub", str("u-alice")), ("name", str("林远")), ("keyed", Json::boolean(true)), ("approves", Json::boolean(true))]),
+    obj([("sub", str("u-unkeyed-adm")), ("name", str("吴明")), ("keyed", Json::boolean(false))]),
+  ], ""), one_calls)
+  assert_true(t_one.find("通知所有管理员") is None, msg="single-target resting card hides fallback before ask/failure")
+  t_one.click(Button, label="向 林远 申请授权")
+  t_one.run_for(@ui.move_most_ms)
+  let asked_one = one_calls.filter(fn(c) { c.0 == "vault.ask" })
+  assert_eq(asked_one.length(), 1)
+  assert_eq(asked_one[0].1, { "workspace": "ws1", "vault": "v-ws", "to": "u-alice" })
+  assert_eq(@sfbase.toast_words(), "已向 林远 发送授权申请")
+
+  // 2b. Single keyed target after targeted ask (`askedTo` set): rolling-upgrade Ghost fallback `通知所有管理员` appears and sends untargeted ask cleanly.
+  let one_fb_calls : Array[(String, Json)] = []
+  let t_one_fb = run_with(1100.0, 760.0, 0, 1.0, make_ws_vaults([
+    obj([("sub", str("u-alice")), ("name", str("林远")), ("keyed", Json::boolean(true)), ("approves", Json::boolean(true))]),
+  ], "u-alice"), one_fb_calls)
+  assert_true(t_one_fb.audit().is_empty(), msg="single-target fallback card must audit cleanly")
+  t_one_fb.click(Button, label="通知所有管理员")
+  t_one_fb.run_for(@ui.move_most_ms)
+  let asked_one_fb = one_fb_calls.filter(fn(c) { c.0 == "vault.ask" })
+  assert_eq(asked_one_fb.length(), 1)
+  assert_eq(asked_one_fb[0].1, { "workspace": "ws1", "vault": "v-ws" })
+
+  // 2b-2. Single keyed target after targeted failure (`askFallback: true`, `askedTo` empty): Ghost fallback is
+  //       driven by persistent core state (surviving past `FAILED_SHOWN_MS` & navigation, verified in core-ts),
+  //       audits cleanly, and sends untargeted broadcast.
+  let one_err_fb_calls : Array[(String, Json)] = []
+  let t_one_err_fb = run_with(1100.0, 760.0, 0, 1.0, make_ws_vaults_ex([
+    obj([("sub", str("u-alice")), ("name", str("林远")), ("keyed", Json::boolean(true)), ("approves", Json::boolean(true))]),
+  ], "", true), one_err_fb_calls)
+  assert_true(t_one_err_fb.find("通知所有管理员") is Some(_), msg="askFallback button must be shown when core latches askFallback")
+  assert_true(t_one_err_fb.audit().is_empty(), msg="single-target askFallback card must audit cleanly")
+  t_one_err_fb.click(Button, label="通知所有管理员")
+  t_one_err_fb.run_for(@ui.move_most_ms)
+  let asked_one_err_fb = one_err_fb_calls.filter(fn(c) { c.0 == "vault.ask" })
+  assert_eq(asked_one_err_fb.length(), 1)
+  assert_eq(asked_one_err_fb[0].1, { "workspace": "ws1", "vault": "v-ws" })
+
+  // 2c. Zero keyed targets on workspace vault: button explicitly reads `通知所有管理员` and sends untargeted broadcast.
+  let zero_calls : Array[(String, Json)] = []
+  let t_zero = run_with(1100.0, 760.0, 0, 1.0, make_ws_vaults([
+    obj([("sub", str("u-unkeyed")), ("name", str("吴明")), ("keyed", Json::boolean(false))]),
+  ], ""), zero_calls)
+  t_zero.click(Button, label="通知所有管理员")
+  t_zero.run_for(@ui.move_most_ms)
+  let asked_zero = zero_calls.filter(fn(c) { c.0 == "vault.ask" })
+  assert_eq(asked_zero.length(), 1)
+  assert_eq(asked_zero[0].1, { "workspace": "ws1", "vault": "v-ws" })
+
+  // 3. Multiple keyed targets (own other device + 2 admins; excludes non-manager and unkeyed admin):
+  //    opens approver picker (`选择授权人`), shows `我的其它设备` first + `通知所有管理员` fallback, sends targeted `to` on pick, and audits cleanly.
+  let multi_members : Array[Json] = [
+    obj([("sub", str("u-alice")), ("name", str("林远")), ("email", str("lin@example.com")), ("keyed", Json::boolean(true)), ("approves", Json::boolean(true))]),
+    obj([("sub", str("u-self")), ("name", str("我自己")), ("email", str("me@example.com")), ("keyed", Json::boolean(true)), ("approves", Json::boolean(true)), ("self", Json::boolean(true))]),
+    obj([("sub", str("u-bob")), ("name", str("陈宇")), ("email", str("chen@example.com")), ("keyed", Json::boolean(true)), ("approves", Json::boolean(true))]),
+    obj([("sub", str("u-unkeyed")), ("name", str("吴明")), ("keyed", Json::boolean(false))]),
+    obj([("sub", str("u-member")), ("name", str("周宁")), ("keyed", Json::boolean(true))]),
+  ]
+  for size in [(1100.0, 760.0, 0, 1.0), (390.0, 844.0, 2, 1.0), (390.0, 844.0, 2, 1.3)] {
+    let (w, h, platform, scale) = size
+    let at = "\{w}×\{h} @\{scale}"
+    let calls : Array[(String, Json)] = []
+    let t = run_with(w, h, platform, scale, make_ws_vaults(multi_members, "u-alice"), calls)
+    assert_true(t.find("已向 林远 发送授权申请") is Some(_), msg="\{at}: missing askedTo status")
+    let rest_faults = t.audit()
+    assert_true(rest_faults.is_empty(), msg="\{at} resting: " + rest_faults.join(" | "))
+    t.click(Button, label="申请授权")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("我的其它设备") is Some(_), msg="\{at}: missing self target")
+    assert_true(t.find("林远") is Some(_), msg="\{at}: missing alice target")
+    assert_true(t.find("陈宇") is Some(_), msg="\{at}: missing bob target")
+    assert_true(t.find("通知所有管理员") is Some(_), msg="\{at}: missing notify-all fallback")
+    assert_true(t.find("吴明") is None, msg="\{at}: unkeyed admin must not be offered")
+    assert_true(t.find("周宁") is None, msg="\{at}: non-manager member must not be offered")
+    let open_faults = t.audit()
+    assert_true(open_faults.is_empty(), msg="\{at} picker: " + open_faults.join(" | "))
+    t.click(MenuItemRadio, label="陈宇")
+    t.run_for(@ui.move_most_ms)
+    let picked = calls.filter(fn(c) { c.0 == "vault.ask" })
+    assert_eq(picked.length(), 1, msg=at)
+    assert_eq(picked[0].1, { "workspace": "ws1", "vault": "v-ws", "to": "u-bob" }, msg=at)
+    assert_eq(@sfbase.toast_words(), "已向 陈宇 发送授权申请", msg=at)
+  }
+
+  // 4. Choosing `通知所有管理员` sends untargeted `vault.ask` (fallback for old stations/cores).
+  let all_calls : Array[(String, Json)] = []
+  let t_all = run_with(1100.0, 760.0, 0, 1.0, make_ws_vaults(multi_members, ""), all_calls)
+  t_all.click(Button, label="申请授权")
+  t_all.run_for(@ui.move_most_ms)
+  t_all.click(MenuItem, label="通知所有管理员")
+  t_all.run_for(@ui.move_most_ms)
+  let asked_all = all_calls.filter(fn(c) { c.0 == "vault.ask" })
+  assert_eq(asked_all.length(), 1)
+  assert_eq(asked_all[0].1, { "workspace": "ws1", "vault": "v-ws" })
+
+  // 5. Duplicate admin display names disambiguate with email (preserving `已发送申请` when already asked).
+  let dup_calls : Array[(String, Json)] = []
+  let t_dup = run_with(1100.0, 760.0, 0, 1.0, make_ws_vaults([
+    obj([("sub", str("u-lin1")), ("name", str("林远")), ("email", str("lin1@example.com")), ("keyed", Json::boolean(true)), ("approves", Json::boolean(true))]),
+    obj([("sub", str("u-lin2")), ("name", str("林远")), ("email", str("lin2@example.com")), ("keyed", Json::boolean(true)), ("approves", Json::boolean(true))]),
+  ], "u-lin1"), dup_calls)
+  t_dup.click(Button, label="申请授权")
+  t_dup.run_for(@ui.move_most_ms)
+  assert_true(t_dup.find("lin1@example.com · 已发送申请") is Some(_), msg="duplicate admin #1 email + asked note must be shown")
+  assert_true(t_dup.find("lin2@example.com") is Some(_), msg="duplicate admin #2 email must be shown")
+  let dup_faults = t_dup.audit()
+  assert_true(dup_faults.is_empty(), msg="duplicate-name picker audit: " + dup_faults.join(" | "))
 }
 
 ///|

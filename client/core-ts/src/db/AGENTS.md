@@ -27,3 +27,8 @@
 
 - A write that need not be committed by itself (a station's event cursor, a transcript nothing reads) still runs in SQLite at once, in the burst's transaction, and only its commit waits. Never hold such a value in memory beside the database to write it later: every read, delete, account change and rollback would have to know of the copy, and the cursor must be in the transaction of what its events changed (`client/core-ts/test/data.test.ts`).
 - If a write fails, roll back the burst and hold the cursors of its stations. A write outside a station event can affect any station in that account. After SQLite accepts a write transaction again, reopen the affected streams from their last committed cursors. Back off between attempts. The device's own writes (`PRECIOUS`) are retried separately.
+
+## Jobs over are kept few (`client/core-ts/src/db/jobs.ts` `CLOSED_JOBS_KEPT`)
+
+- Keep at most `CLOSED_JOBS_KEPT` jobs with `open = 0` per account database, the latest by `rowid` (a row going over is written anew for a new one, `jobs.ts` `#close`), never one whose `job` topic is shown (`Data.jobShown`). A job over that was never held is written only while shown (`putJob` `keepClosed`); a card of one not held reads `GET /jobs/:id` (`client/core-ts/src/station/sync.ts` `jobUnheld`). Hundreds of stations' short background jobs, each kept and written, made one device's `job` table 297,000 rows and 848 MB.
+- Let them go in steps of `CLOSED_JOBS_STEP` rows (`data.ts` `#pruneClosedJobs`), each its own transaction after the first views (`mdTurn`), walking the table by `rowid` (no index scan, no new index, no schema version): at open and once as many more were written. Give the pages back after (`#giveBackRoom`). Never tell `jobs`: only rows of no open list go.

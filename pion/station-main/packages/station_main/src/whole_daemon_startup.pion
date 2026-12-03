@@ -252,7 +252,9 @@ fn build_whole_core_config(ctx : DaemonCtx, now_secs : Double) -> station_whole:
   let mut rig_person = ""
   let rig_ms = ctx.cloud.rig_memberships(now_secs)
   for i in 0..<rig_ms.length() {
-    rig_ws.push(rig_ms[i].workspace)
+    if !station_common::str_array_contains(rig_ws, rig_ms[i].workspace) {
+      rig_ws.push(rig_ms[i].workspace)
+    }
     match rig_ms[i].rig {
       Some(r) => {
         if rig_person.length() == 0 {
@@ -263,6 +265,34 @@ fn build_whole_core_config(ctx : DaemonCtx, now_secs : Double) -> station_whole:
       }
       None => ()
     }
+  }
+  // Also include rig workspaces currently excluded by `left_out` (e.g. joined unpinned/pending safe-mode rigs)
+  // so startup config mirrors live `cloud.rig_in(ws)`.
+  match ctx.cloud.state {
+    Some(st) => {
+      if st.workspace.length() > 0 && st.rig is Some(_) && !station_common::str_array_contains(rig_ws, st.workspace) {
+        rig_ws.push(st.workspace)
+      }
+      for ji in 0..<st.joined.length() {
+        let j = st.joined[ji]
+        if j.workspace.length() > 0 && j.rig is Some(_) {
+          if !station_common::str_array_contains(rig_ws, j.workspace) {
+            rig_ws.push(j.workspace)
+          }
+          match j.rig {
+            Some(r) => {
+              if rig_person.length() == 0 {
+                rig_owner_email = r.owner_email
+                rig_owner_name = r.owner_name
+                rig_person = r.person
+              }
+            }
+            None => ()
+          }
+        }
+      }
+    }
+    None => ()
   }
 
   let home_drive_roots = parse_drive_roots_for_workspace(ctx.cfg_raw, home_ws, true)

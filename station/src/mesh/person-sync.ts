@@ -10,7 +10,7 @@
 // `logs`). Each station checks every entry itself.
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
-import type { Cloud } from "../cloud/state.ts";
+import { type Cloud, NOT_GIVEN } from "../cloud/state.ts";
 import { asEntry, type Entry, LockRefusal, personFold } from "../../../shared/lock.ts";
 import { ASIDE_MOST, hashOf } from "../../../shared/log-keep.ts";
 import type { PeerCall } from "./bus.ts";
@@ -43,12 +43,22 @@ export function takeChain(chains: PersonChains, chain: unknown, sub: string | nu
 /// What a person's own lock is told of: its genesis and how far its chain gone by goes.
 const headOf = (chain: unknown[]) => ({ seq: chain.length - 1, hash: chain.length === 0 ? null : hashOf(chain.at(-1) as Entry) });
 
-/// A person's lock request of another station of workspace `ws` (the transport checked it is one of its stations).
-export function answerPerson(chains: PersonChains, request: any, ws: string): unknown {
+/// A person's lock request of another station of workspace `ws` (the transport checked it is one of its stations, or
+/// admitted it for bootstrap with `{ fork: false, reveal: false }` so unverified peers can neither read heard logs nor
+/// switch branches).
+export function answerPerson(
+  chains: PersonChains,
+  request: any,
+  ws: string,
+  opts: { fork?: boolean; reveal?: boolean } = {},
+): unknown {
+  const fork = opts.fork ?? true;
+  const reveal = opts.reveal ?? true;
   switch (request?.method) {
     case "lock.person.heads":
-      return { heads: Object.fromEntries(chains.heardIn(ws).map(([genesis, chain]) => [genesis, chain.length])) };
+      return { heads: reveal ? Object.fromEntries(chains.heardIn(ws).map(([genesis, chain]) => [genesis, chain.length])) : {} };
     case "lock.person.get": {
+      if (!reveal) throw new Error(NOT_GIVEN);
       const found = chains.heardIn(ws).find(([genesis]) => genesis === request.genesis);
       if (Array.isArray(request.hashes)) {
         const want = new Set(request.hashes.filter((h: unknown) => typeof h === "string"));
@@ -57,12 +67,12 @@ export function answerPerson(chains: PersonChains, request: any, ws: string): un
       return { chain: found?.[1] ?? null };
     }
     case "lock.person.put": {
-      const t = takeChain(chains, request.chain, null, ws, true);
+      const t = takeChain(chains, request.chain, null, ws, fork);
       if (!t.on) throw new LockRefusal(AT_ODDS);
       return { length: t.chain.length };
     }
     case "lock.person.kept":
-      return { logs: Object.fromEntries(chains.heardIn(ws).map(([genesis]) => [genesis, chains.all(genesis).map(hashOf)])) };
+      return { logs: reveal ? Object.fromEntries(chains.heardIn(ws).map(([genesis]) => [genesis, chains.all(genesis).map(hashOf)])) : {} };
     case "lock.person.offer": {
       const genesis = typeof request.genesis === "string" ? request.genesis : "";
       const entries = Array.isArray(request.entries) ? request.entries.map(asEntry) : [];
@@ -70,7 +80,7 @@ export function answerPerson(chains: PersonChains, request: any, ws: string): un
       const sub = subOf(entries);
       if (sub === null || entries.length > CHAIN_MOST + ASIDE_MOST) throw new Error("a person's lock: its entries");
       // A log not kept here yet comes with its genesis, as a chain does.
-      const t = chains.take(genesis, sub, entries, ws, true);
+      const t = chains.take(genesis, sub, entries, ws, fork);
       return { taken: t.taken, head: headOf(t.chain) };
     }
   }
@@ -90,15 +100,24 @@ export function bodiesGiven(cloud: Cloud, ws: string, peer: string): Map<string,
   return out;
 }
 
-/// A bodies request of station `peer` of workspace `ws` (the transport checked it is one of its stations):
+/// A bodies request of station `peer` of workspace `ws` (the transport checked it is one of its stations, or admitted
+/// it for bootstrap with `{ reveal: false }` so unverified peers can only push bodies matching existing commitments):
 /// `lock.bodies.kept` the hashes of those this station gives it, `lock.bodies.get {hashes}` those, `lock.bodies.offer
 /// {bodies}` some, kept as the rules take them (Cloud `takeBodies`). Nothing of another workspace is said or given.
-export function answerBodies(cloud: Cloud, request: any, ws: string, peer: string | null): unknown {
+export function answerBodies(
+  cloud: Cloud,
+  request: any,
+  ws: string,
+  peer: string | null,
+  opts: { reveal?: boolean } = {},
+): unknown {
+  const reveal = opts.reveal ?? true;
   const w = ws === cloud.home() ? null : ws;
   switch (request?.method) {
     case "lock.bodies.kept":
-      return { hashes: peer === null ? [] : [...bodiesGiven(cloud, ws, peer).keys()] };
+      return { hashes: !reveal || peer === null ? [] : [...bodiesGiven(cloud, ws, peer).keys()] };
     case "lock.bodies.get": {
+      if (!reveal) throw new Error(NOT_GIVEN);
       const given = peer === null ? new Map() : bodiesGiven(cloud, ws, peer);
       const want = Array.isArray(request.hashes) ? request.hashes.filter((h: unknown): h is string => typeof h === "string") : [];
       return { bodies: want.flatMap((h: string) => (given.has(h) ? [given.get(h)] : [])) };
@@ -114,6 +133,30 @@ export function answerBodies(cloud: Cloud, request: any, ws: string, peer: strin
 
 /// How many bodies one offer brings at most.
 const BODIES_OFFERED = 4096;
+/// Byte budget for a single `lock.bodies.offer` peer envelope (well under mesh `MAX_MESSAGE` = 1 MiB).
+export const BODIES_OFFER_MAX_BYTES = 512 * 1024;
+
+/// Split `bodies` into chunks that respect BOTH `maxCount` and `maxBytes` for the serialized
+/// `{ workspace, request: { method: "lock.bodies.offer", bodies } }\n` wire envelope.
+export function chunkBodiesForOffer(ws: string, bodies: unknown[], maxCount = BODIES_OFFERED, maxBytes = BODIES_OFFER_MAX_BYTES): unknown[][] {
+  if (bodies.length === 0) return [];
+  const overhead = Buffer.byteLength(JSON.stringify({ workspace: ws, request: { method: "lock.bodies.offer", bodies: [] } }), "utf8") + 16;
+  const chunks: unknown[][] = [];
+  let cur: unknown[] = [];
+  let curBytes = overhead;
+  for (const body of bodies) {
+    const bodyBytes = Buffer.byteLength(JSON.stringify(body), "utf8") + 1;
+    if (cur.length > 0 && (cur.length >= maxCount || curBytes + bodyBytes > maxBytes)) {
+      chunks.push(cur);
+      cur = [];
+      curBytes = overhead;
+    }
+    cur.push(body);
+    curBytes += bodyBytes;
+  }
+  if (cur.length > 0) chunks.push(cur);
+  return chunks;
+}
 
 /// Brings one peer and this station level in workspace `ws`'s bodies: gives it those it lacks of what this station
 /// gives it, and asks for those it says it has that this station lacks. A station from before answers none.
@@ -130,7 +173,22 @@ export async function bodiesSyncWith(cloud: Cloud, call: PeerCall, peer: string,
   const theirs = new Set((Array.isArray(said?.hashes) ? said.hashes : []).filter((h: unknown): h is string => typeof h === "string"));
   const given = bodiesGiven(cloud, ws, peer);
   const lacks = [...given].filter(([h]) => !theirs.has(h)).map(([, b]) => b);
-  if (lacks.length > 0) await call(peer, ws, { method: "lock.bodies.offer", bodies: lacks.slice(0, BODIES_OFFERED) });
+  let pending = chunkBodiesForOffer(ws, lacks);
+  // If `lacks` spans multiple chunks and a later chunk binds an admin whose bodies were in an earlier chunk,
+  // re-offer incomplete earlier chunks until a full pass makes zero new progress (bounded by initial chunk count).
+  const maxPasses = pending.length;
+  for (let pass = 0; pass < maxPasses && pending.length > 0; pass++) {
+    const incomplete: unknown[][] = [];
+    let progress = 0;
+    for (const batch of pending) {
+      const res: any = await call(peer, ws, { method: "lock.bodies.offer", bodies: batch });
+      const taken = Number.isSafeInteger(res?.taken) ? res.taken : batch.length;
+      progress += taken;
+      if (taken < batch.length) incomplete.push(batch);
+    }
+    if (incomplete.length === 0 || progress === 0 || (pass === 0 && pending.length === 1)) break;
+    pending = incomplete;
+  }
   const have = cloud.bodies(w);
   const want = [...theirs].filter((h) => !have.has(h as string));
   if (want.length === 0) return;

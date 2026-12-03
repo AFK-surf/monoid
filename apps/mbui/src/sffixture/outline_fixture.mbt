@@ -197,6 +197,49 @@ fn outline_messages(f : Fixture) -> Array[(Int, Json)] {
 }
 
 ///|
+/// What the viewer said in the chat a mode shows, as the core's `chat.said.mine` says it (views.ts saidMine): their
+/// own messages with words, oldest first, a run of the same words one, the newest twenty before `before`; `first` once
+/// that is all of them (every message of the made-up chat is on its device).
+fn fixture_said_mine(f : Fixture, params : Json) -> Result[Json, Json] {
+  guard outline_asked(params) is Some(_) else {
+    return Err({ "code": "bad_request", "message": "缺少 station 或 thread" })
+  }
+  let before = match field(Some(params), "before") {
+    Some(Number(n, ..)) => n
+    _ => 1.0e300
+  }
+  let all = outline_messages(f)
+  let items : Array[Json] = []
+  for dm in all {
+    let v = Some(dm.1)
+    let words = text(v, "text")
+    let seq = number(v, "seq")
+    guard flag(v, "mine") && text(v, "authorKind") == "person" && words.trim(chars=" \n\t").to_owned() != "" && seq < before else {
+      continue
+    }
+    let item = Json::object({
+      "key": Json::string("s:\{seq.to_int()}"),
+      "seq": Json::number(seq),
+      "text": Json::string(words),
+      "when": Json::string(outline_clock(text(field(v, "time").bind(fn(t) { field(Some(t), "createdAt") }), "ago"))),
+    })
+    match items.last() {
+      Some(last) if text(Some(last), "text") == words => items[items.length() - 1] = item
+      _ => items.push(item)
+    }
+  }
+  let from = if items.length() > 20 { items.length() - 20 } else { 0 }
+  let shown = items[from:].to_owned()
+  let mut ceiling = 0.0
+  for dm in all {
+    if number(Some(dm.1), "seq") > ceiling {
+      ceiling = number(Some(dm.1), "seq")
+    }
+  }
+  Ok({ "items": Json::array(shown), "first": Json::boolean(shown.length() == items.length()), "ceiling": Json::number(ceiling) })
+}
+
+///|
 /// The days of the chat a mode shows (key, heading): the long chat's, else today alone.
 fn outline_days_of_mode(f : Fixture) -> Array[(String, String)] {
   if outline_mode(f.mode) {
@@ -349,6 +392,9 @@ fn outline_cut(words : String) -> String {
 /// The fixture's `chat.bring`, `chat.outline.rows` and `chat.outline.find`, as the core answers them (None: another
 /// call).
 pub fn fixture_outline_call(f : Fixture, name : String, params : Json) -> Result[Json, Json]? {
+  if name == "chat.said.mine" {
+    return Some(fixture_said_mine(f, params))
+  }
   match name {
     "chat.bring" | "chat.outline.rows" | "chat.outline.find" => ()
     // (the longer chat's window round a message it does not hold: all of it, as the core reads the page it is in)

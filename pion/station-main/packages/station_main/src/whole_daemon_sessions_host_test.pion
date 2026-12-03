@@ -1000,11 +1000,11 @@ test "sessions_host W3-A2 R3: ShutdownReason zero-kill guard, PID/birth-time ver
   }
 }
 
-test "sessions_host W3-A2 R3: eval_node_words 27-key parity and Codex/ACP cold-open handshake frames" {
+test "sessions_host W3-A2 R3: eval_node_words 28-key parity and Codex/ACP cold-open handshake frames" {
   let lang = station_ops::Lang::En
   let const_keys = [
     "GO_ON_AFTER_AUTH", "GO_ON_AFTER_CODEX_UPDATE", "GO_ON_AFTER_FAILED", "GO_ON_AFTER_CONTINUE",
-    "GO_ON_AFTER_OVERLOADED", "GO_ON_AFTER_UNANSWERED", "GO_ON_AFTER_REFILL", "GO_ON_AFTER_SPENT",
+    "GO_ON_AFTER_OVERLOADED", "GO_ON_AFTER_UNANSWERED", "GO_ON_AFTER_REFILL", "GO_ON_AFTER_SPENT", "GO_ON_AFTER_STALL",
     "NUDGE", "RESUME_AFTER_RESTART", "TOOLS_LOST", "BACKGROUND_STOPPED_WAITING",
   ]
   for i in 0..<const_keys.length() {
@@ -2194,6 +2194,8 @@ test "sessions_host: remote_local_peers_json_for_roster and resolve_remote_ask_w
       },
     ],
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
 
   // Empty workspace resolves home membership with stations, unprotected, rigs, rigsWaiting, current

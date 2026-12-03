@@ -62,7 +62,7 @@ export const LINUX_INSTALLED = /^(stillfail|stillfail-updater|lib[^/]*\.so[^/]*|
 export const baseFile = (file: string, build: number, from: number) => file.replace(new RegExp(`(?<![0-9])${build}(?![0-9])(?=[^/]*$)`), String(from));
 /** A delta is kept only when it is less than this much of its package. */
 const KEPT_BELOW = 0.8;
-const STATION_PLATFORMS = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
+const STATION_PLATFORMS = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64", "win32-arm64"];
 const GB = 1024 ** 3;
 
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");

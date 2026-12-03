@@ -7,11 +7,9 @@
 fn init {
   // (a folder opened from the files' pages as the wide frames have it: files_side_node.mbt)
   @sfpages.files_go_said.val = files_go
-  // what the pages ask of the frame: what a row dragged carries, the chats either side of the one open. Said once, as
-  // the app starts (reset runs only as a Tester starts: a wire set there is never set in the app)
+  // what the pages ask of the frame: what a row dragged carries. Said once, as the app starts (reset runs only as a
+  // Tester starts: a wire set there is never set in the app)
   @sfbase.drag_carried.val = dragged
-  @sfbase.neighbour_go.val = neighbour
-  @sfbase.neighbour_held.val = switcher_open
 }
 
 ///|

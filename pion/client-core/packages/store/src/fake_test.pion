@@ -47,6 +47,9 @@ struct FakeDb {
   chat_cols : Array[String]
   chat_tag_cols : Array[String]
   triggers : Map[String, String]
+  // `log_bytes` and `log_bytes_done` made, and the triggers counting the logs by name (`transcript_room.pion`).
+  mut room_tables : Bool
+  room_triggers : Map[String, String]
 }
 
 // The columns migration 0 makes `chat` of.
@@ -92,6 +95,8 @@ fn FakeDb::new() -> FakeDb {
     chat_cols: fake_chat_base_cols(),
     chat_tag_cols: [],
     triggers: Map::new(),
+    room_tables: false,
+    room_triggers: Map::new(),
   }
   holder.push(fake)
   fake
@@ -214,7 +219,22 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     }
     if stmt.starts_with("DROP TRIGGER ") {
       self.triggers.remove(stmt.slice(13, stmt.length()))
+      self.room_triggers.remove(stmt.slice(13, stmt.length()))
       return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if stmt.starts_with("CREATE TABLE IF NOT EXISTS log_bytes (") {
+      self.room_tables = true
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if stmt == "DELETE FROM log_bytes; DELETE FROM log_bytes_done;" {
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    let room = log_triggers()
+    for i in 0..<room.length() {
+      if stmt == room[i].1 {
+        self.room_triggers.set(room[i].0, stmt)
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
     }
     let made = chat_tag_triggers()
     for i in 0..<made.length() {
@@ -222,6 +242,10 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
         self.triggers.set(made[i].0, stmt)
         return shell::AskResult::Ok(base_codec::json_null())
       }
+    }
+    // (the letters' own log: `chat_held.pion`)
+    if stmt == sql_ensure_letters() {
+      return shell::AskResult::Ok(base_codec::json_null())
     }
     if stmt == "DELETE FROM chat_tag" || stmt == sql_chat_tag_refill() || stmt == "DELETE FROM chat_agent" || stmt == sql_chat_agent_refill() {
       return shell::AskResult::Ok(base_codec::json_null())
@@ -261,6 +285,15 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
         Some(text) => rows.push(base_codec::json_arr([base_codec::json_str(names[i]), base_codec::json_str(text)]))
         None => ()
       }
+    }
+  } else if stmt == "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('log_bytes', 'log_bytes_done')" {
+    if self.room_tables {
+      rows.push(base_codec::json_arr([base_codec::json_str("log_bytes")]))
+      rows.push(base_codec::json_arr([base_codec::json_str("log_bytes_done")]))
+    }
+  } else if stmt == "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN ('entry', 'transcript')" {
+    for name in self.room_triggers.keys() {
+      rows.push(base_codec::json_arr([base_codec::json_str(name), base_codec::json_str(self.room_triggers.get(name).unwrap_or(""))]))
     }
   } else if stmt == sql_chat_columns_derive() {
     changed = self.chats.length()

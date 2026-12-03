@@ -55,17 +55,17 @@ export const bundledInstallScript = (lang: Lang) => installScript("$STILLFAIL_OR
 /**
  * A release's file, as the bucket keeps it: stillfail-station-<platform>.tar.gz. Windows' is a zip (install-windows.ts).
  */
-export const RELEASE_FILE = /^(stillfail-station-(darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|stillfail-station-win32-x64\.zip)$/;
+export const RELEASE_FILE = /^(stillfail-station-(darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|stillfail-station-win32-(x64|arm64)\.zip)$/;
 
 /** The test channel's release (scripts/release.sh --beta), until promoted to the stable name. */
-export const BETA_RELEASE_FILE = /^beta\/stillfail-station-((darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|win32-x64\.zip)$/;
+export const BETA_RELEASE_FILE = /^beta\/stillfail-station-((darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|win32-(x64|arm64)\.zip)$/;
 
 /**
  * The station's releases kept each under a name of its own (scripts/release-deltas.ts: the release before is what a
  * delta is made from, and the names above are put over each release), by channel, build and sha256; and the deltas to
  * each from the builds before it, which station.json and station-beta.json offer (station/src/updates/release.ts).
  */
-export const STATION_ARCHIVE = /^station\/archive\/(stable|beta)\/[0-9]+-[0-9a-f]{64}-((darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|win32-x64\.zip|(darwin-arm64|linux-x64|linux-arm64|win32-x64)\.from-[0-9]+-[0-9a-f]{16}\.delta)$/;
+export const STATION_ARCHIVE = /^station\/archive\/(stable|beta)\/[0-9]+-[0-9a-f]{64}-((darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|win32-(x64|arm64)\.zip|(darwin-arm64|linux-x64|linux-arm64|win32-x64|win32-arm64)\.from-[0-9]+-[0-9a-f]{16}\.delta)$/;
 
 /** The station's signed included-changes manifests (scripts/release-included.ts). */
 export const STATION_INCLUDED = /^station\/included\/[0-9]+-[0-9a-f]{16}\.json$/;
@@ -74,7 +74,7 @@ export const STATION_INCLUDED = /^station\/included\/[0-9]+-[0-9a-f]{16}\.json$/
  * The Node a release runs on (its NODE_VERSION file says the version), kept apart from it, once per version (scripts/node-dist.sh):
  * the installer gets it when the machine has none of that version yet, with its sha256 to check it by.
  */
-export const NODE_FILE = /^node\/node-v[0-9]+\.[0-9]+\.[0-9]+-((darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|win-x64\.zip)(\.sha256)?$/;
+export const NODE_FILE = /^node\/node-v[0-9]+\.[0-9]+\.[0-9]+-((darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|win-(x64|arm64)\.zip)(\.sha256)?$/;
 
 /**
  * The apps' builds, as scripts/release.sh puts them beside the station's: what each app's updater reads for the
@@ -88,7 +88,7 @@ const APP_FILES: [RegExp, string][] = [
   // Independent slow release channel for `stillfail-rescue` (scripts/release.sh rescue, scripts/release-sign.ts rescue).
   [/^rescue\.json$/, "application/json"],
   [/^rescue\/stillfail-rescue-[0-9.]+-(darwin-arm64|linux-x64|linux-arm64)$/, "application/octet-stream"],
-  [/^rescue\/stillfail-rescue-[0-9.]+-win32-x64\.exe$/, "application/vnd.microsoft.portable-executable"],
+  [/^rescue\/stillfail-rescue-[0-9.]+-win32-(x64|arm64)\.exe$/, "application/vnd.microsoft.portable-executable"],
   // The test channel's (scripts/release.sh --beta): the station's latest, and the beta apps' (fail.still.desktop.beta,
   // fail.still.android.beta, apps of their own beside the released ones): the desktop one's feed (electron-updater's
   // channel stillfail-beta) and the Android one's, with the builds they name (stillfail-beta-…).
@@ -106,17 +106,20 @@ const APP_FILES: [RegExp, string][] = [
   // The Windows app's: its feed for an installed Electron app's updater (electron-updater's, named by the channel
   // alone), its installer and, of the Electron app's own installers, their blockmaps.
   [/^desktop\/stillfail\.yml$/, "text/yaml; charset=utf-8"],
-  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-x64-win\.exe$/, "application/vnd.microsoft.portable-executable"],
+  // (x64's, and Windows on ARM64's: scripts/release.sh desktop-win-arm64, an app of the same name and id for that
+  // machine, on feeds of its own; no Electron app was ever made for it, so no .yml or blockmap of its own)
+  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-(x64|arm64)-win\.exe$/, "application/vnd.microsoft.portable-executable"],
   [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-x64-win\.exe\.blockmap$/, "application/octet-stream"],
   // Its signature (scripts/release-sign.ts), which the app checks before installing it (scripts/release-sign.ts).
-  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-x64-win\.exe\.sig$/, "application/json"],
+  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-(x64|arm64)-win\.exe\.sig$/, "application/json"],
   // Their deltas from the builds before (scripts/release-deltas.ts; the feeds below offer them), and the Windows
   // installer's raw form, what later releases' deltas are made from.
-  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-(arm64-mac\.zip|x64-win\.exe)\.from-[0-9]+\.delta$/, "application/octet-stream"],
-  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-x64-win\.exe\.raw\.zst$/, "application/zstd"],
+  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-(arm64-mac\.zip|(x64|arm64)-win\.exe)\.from-[0-9]+\.delta$/, "application/octet-stream"],
+  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-(x64|arm64)-win\.exe\.raw\.zst$/, "application/zstd"],
   // It is mbui's (apps/mbui) in the Electron app's place (scripts/release.sh desktop-win): its own updater's feeds,
-  // stable and beta (an AppRelease naming the installer above, its signed words in it), as the Mac's.
-  [/^win\/(beta\/)?latest\.json$/, "application/json"],
+  // stable and beta (an AppRelease naming the installer above, its signed words in it), as the Mac's; ARM64's on
+  // win-arm64/ (desktop-win-arm64).
+  [/^win(-arm64)?\/(beta\/)?latest\.json$/, "application/json"],
   // The web app the beta Electron app took without a new app, until it was moved to mbui's (2026-10-26): its signed
   // feed and the archives it names.
   [/^desktop\/web\/stillfail-beta-web\.json$/, "application/json"],
@@ -134,10 +137,11 @@ const APP_FILES: [RegExp, string][] = [
   [/^mac\/stillfail-mbui-[0-9]+-arm64-mac\.zip$/, "application/zip"],
   // and its Windows app (apps/mbui/scripts/beta.sh win: its installer, signed; before 2026-10-26 the .exe with its DLLs
   // and core.hbc, zipped)
-  [/^win\/mbui\/latest\.json$/, "application/json"],
-  [/^win\/stillfail-mbui-[0-9]+-x64-win\.exe$/, "application/vnd.microsoft.portable-executable"],
-  [/^win\/stillfail-mbui-[0-9]+-x64-win\.exe\.from-[0-9]+\.delta$/, "application/octet-stream"],
-  [/^win\/stillfail-mbui-[0-9]+-x64-win\.exe\.raw\.zst$/, "application/zstd"],
+  // (and for ARM64: its own feed, win-arm64/mbui, its installers beside x64's)
+  [/^win(-arm64)?\/mbui\/latest\.json$/, "application/json"],
+  [/^win\/stillfail-mbui-[0-9]+-(x64|arm64)-win\.exe$/, "application/vnd.microsoft.portable-executable"],
+  [/^win\/stillfail-mbui-[0-9]+-(x64|arm64)-win\.exe\.from-[0-9]+\.delta$/, "application/octet-stream"],
+  [/^win\/stillfail-mbui-[0-9]+-(x64|arm64)-win\.exe\.raw\.zst$/, "application/zstd"],
   [/^win\/stillfail-mbui-[0-9]+-x64-win\.zip$/, "application/zip"],
   // and its Linux app (apps/mbui/scripts/beta.sh linux: the program with its engine, shell and core.hbc, and its installer),
   // each machine's builds a feed of their own (x64's linux/mbui, arm64's linux-arm64/mbui)
@@ -158,7 +162,7 @@ const APP_FILES: [RegExp, string][] = [
   [/^relay\/dht-node-[0-9a-f]{40}-linux-x64$/, "application/octet-stream"],
   // The native parts published to the releases bucket's natives/ store (scripts/native.ts prebuild and main's
   // --publish-store: Windows/Linux/Android/Apple/iOS parts), each named by the hash of what it is made of.
-  [/^natives\/[a-z][a-z0-9-]{0,31}-(darwin-arm64|linux-x64|linux-arm64|win32-x64|wasm32|android-arm64|ios-arm64|ios-sim-arm64)-[0-9a-f]{24}\.tar\.gz$/, "application/gzip"],
+  [/^natives\/[a-z][a-z0-9-]{0,31}-(darwin-arm64|linux-x64|linux-arm64|win32-x64|win32-arm64|wasm32|android-arm64|ios-arm64|ios-sim-arm64)-[0-9a-f]{24}\.tar\.gz$/, "application/gzip"],
 ];
 
 /**
@@ -229,8 +233,11 @@ wsl=""
 [ "$os" = Linux ] && grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null && wsl=yes
 app="$data/app"
 unit_dir="\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-# Whether this Linux has a systemd for the user to run services in (not a container's, not another init).
-user_systemd() { command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; }
+# Whether this install manages an OS service (launchd on macOS, user systemd on Linux).
+# In still.fail's container (STILLFAIL_CONTAINER set), the container's entrypoint supervises both the station and
+# rescue, so neither service manager is queried or touched even when launchctl or systemctl is on PATH.
+use_launchd() { [ -z "\${STILLFAIL_CONTAINER:-}" ] && [ "$os" = Darwin ]; }
+user_systemd() { [ -z "\${STILLFAIL_CONTAINER:-}" ] && [ "$os" != Darwin ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; }
 # Paths and PATH are XML text in a plist: an ampersand or angle bracket in either must survive launchd's parser.
 xml() { printf '%s' "$1" | sed -e 's/&/\\&amp;/g' -e 's/</\\&lt;/g' -e 's/>/\\&gt;/g'; }
 # One service runs a data directory, whichever cloud updates it. A data directory of its own (Monoid Machine's
@@ -239,9 +246,9 @@ xml() { printf '%s' "$1" | sed -e 's/&/\\&amp;/g' -e 's/</\\&lt;/g' -e 's/>/\\&g
 # its lock in turn. The products' own homes (~/.stillfail, ~/.monoid) are each their product's. Any other product's
 # service found running this data is a duplicate, taken away below.
 svc_dup=""
-[ "$os" != Darwin ] && user_systemd && svc_dup=yes
+user_systemd && svc_dup=yes
 owns() {
-  if [ "$os" = Darwin ]; then
+  if use_launchd; then
     grep -qF "<key>STILLFAIL_DATA</key><string>$(xml "$data")</string>" "$HOME/Library/LaunchAgents/$2.station.plist" 2>/dev/null
   else
     [ -n "$svc_dup" ] && grep -qxF "Environment=STILLFAIL_DATA=$data" "$unit_dir/$1-station.service" 2>/dev/null
@@ -282,7 +289,7 @@ writable() {
 }
 writable "$data"
 writable "$HOME/.local/bin"
-if [ "$os" = Darwin ]; then writable "$(dirname "$plist")"; elif user_systemd; then writable "$unit_dir"; fi
+if use_launchd; then writable "$(dirname "$plist")"; elif user_systemd; then writable "$unit_dir"; fi
 if [ -n "$unwritable" ]; then
   owner=$(ls -ld "$unwritable" | awk '{print $3}')
   me=$(id -un)
@@ -432,7 +439,7 @@ prune_node() {
 # In WSL, none of Windows' (a Windows npm's \`claude\` there would run Windows' Node).
 agent_path=$(printf '%s' "$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH:/usr/bin:/bin" | tr ':' '\n' | awk -v wsl="$wsl" 'NF && !(wsl && index($0, "/mnt/") == 1) && !seen[$0]++' | paste -sd: -)
 # The service's definition, as this release has it: written below, and compared with the one running now.
-if [ "$os" = Darwin ]; then
+if use_launchd; then
   service_file="$plist"
   cat > "$tmp/service" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -589,7 +596,7 @@ ensure_rescue() {
     fi
   fi
   [ -x "$rescue_bin" ] || return 0
-  if [ "$os" = Darwin ]; then
+  if use_launchd; then
     mkdir -p "$(dirname "$rescue_plist")"
     cat > "$tmp/rescue.plist" <<RPLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -763,7 +770,7 @@ fi
 if [ -z "$handed" ]; then
 step restart
 # One running at a time: the old one stops before the new one takes its place.
-if [ "$os" = Darwin ]; then
+if use_launchd; then
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   # bootout returns before the service is gone; bootstrapping it again before then fails.
   for _ in 1 2 3 4 5 6 7 8 9 10; do launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break; sleep 1; done
@@ -783,7 +790,7 @@ fi
 # Another product's service for this same data, and its command linked to this release: taken away for good.
 for dp_pair in $dup_products; do
   dp=\${dp_pair%%:*} dr=\${dp_pair#*:}
-  if [ "$os" = Darwin ]; then
+  if use_launchd; then
     launchctl bootout "gui/$(id -u)/$dr.station" 2>/dev/null || true
     for _ in 1 2 3 4 5 6 7 8 9 10; do launchctl print "gui/$(id -u)/$dr.station" >/dev/null 2>&1 || break; sleep 1; done
     launchctl enable "gui/$(id -u)/$dr.station" 2>/dev/null || true
@@ -811,7 +818,7 @@ fi
 
 if [ -n "$handed" ]; then
   ensure_rescue
-elif [ "$os" = Darwin ]; then
+elif use_launchd; then
   mkdir -p "$(dirname "$plist")"
   cp "$tmp/service" "$plist"
   started=""

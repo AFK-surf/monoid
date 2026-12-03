@@ -212,6 +212,8 @@ export type SessionDeps = {
   siteInstructions?(): string;
   /// Per-session extra instructions (e.g. CMFT v2 `cloud_channel_sessions.system_instructions`); empty by default.
   extraInstructions?(key: string): string;
+  /// Full `<cmft-event>` prompt text for a `channel:*` inbound message stored separately from display `entries.text`.
+  channelPromptText?(key: string, msgId: string): string | null;
   /// This station's name (what its agents are told they run on); "" where it has none.
   ownName?(): string;
   /// Whether moving to another station is on here (every station's; a test's may say not): its skill named in the instructions.
@@ -294,7 +296,9 @@ export type Snapshot = {
   agent: unknown | null;
   turn: { id: string; authRetried: boolean; codexRetried?: boolean; by: TurnFor; declared: string | null; wait: number | null;
     /// Tool calls begun and not ended (once steered to check its wait: since then; optional: a station from before does not say).
-    openTools?: string[] } | null;
+    openTools?: string[];
+    /// Tool calls started in this turn (optional: a station from before does not say).
+    toolsCount?: number } | null;
   /// Undeclared turn end deferred while the session was held (optional: a station from before does not say).
   deferredEnd?: { lost: boolean; unheard?: boolean; recorded: string | null } | null;
   workingFor: Working[];
@@ -310,6 +314,16 @@ export type Snapshot = {
   silentWaitingMs?: number | null;
   progressRemindedMs?: number | null;
   nudges: number;
+  /// Consecutive silent-stall reopens without tool progress (optional: a station from before does not say).
+  stallRetries?: number;
+  /// Total silent-stall reopens across the current prompt chain (optional: a station from before does not say).
+  stallReopens?: number;
+  /// `stallRetries` at the start of the current turn for confirmed `loadReplay` rollback (optional: a station from before does not say).
+  turnStallRetriesStart?: number;
+  /// Original prompt text of the current turn for zero-output stall resends (optional: a station from before does not say).
+  turnText?: string;
+  /// Whether the current turn had produced real output before handover (optional: a station from before does not say).
+  turnHadOutput?: boolean;
   stopRequested: boolean;
   /// Its allowance ran out with no account to move to: how long until it goes on (optional: a station from before
   /// it does not say).
@@ -695,7 +709,18 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
       for (const [n, files] of store.deferredFiles(tid, ns)) deferred.set(`${tid}:${n}`, files);
     }
   }
-  let text = formatInbound(said, newThreads, names, selves, posts, cards, key, deferred);
+  const inboundSaid = key.startsWith("channel:") && deps.channelPromptText
+    ? said.map((m) => {
+        if (m.message?.authorKind !== "person" || typeof m.message?.ts !== "string") return m;
+        const prompt = deps.channelPromptText!(key, m.message.ts);
+        if (prompt === null || prompt === "") return m;
+        const next = { ...m, message: { ...m.message, text: prompt } };
+        if (posts.has(m)) posts.set(next, posts.get(m)!);
+        if (cards.has(m)) cards.set(next, cards.get(m)!);
+        return next;
+      })
+    : said;
+  let text = formatInbound(inboundSaid, newThreads, names, selves, posts, cards, key, deferred);
   if (deps.sessionSkills) {
     const humanTexts = said
       .filter((m) => m.message?.authorKind === "person" && typeof m.message?.text === "string")

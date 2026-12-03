@@ -179,6 +179,7 @@ test("how many more accounts of its plan a pool needs to keep up: none where it 
   const steady = claude([account("a", [week(10, 100)])], paceOf({ a: { spend: spend(() => 1) } }));
   assert.equal(steady.overPace, false);
   assert.equal(steady.neededAccounts, null, "keeping up: none more");
+  assert.equal(steady.neededPlan, undefined, "keeping up: no plan needed");
   for (const [name, items, pace, short] of cases) {
     const pool = claude(items, pace);
     assert.ok(pool.overPace, `${name}: over its pace`);
@@ -395,6 +396,7 @@ test("normScope preserves Fable suffix fallback and merged simulateTotalUnmet ma
     assert.equal(opt.length, ref.length);
     for (let i = 0; i < opt.length; i++) {
       assert.equal(opt[i]!.neededAccounts, ref[i]!.neededAccounts, `scenario ${s} pool ${opt[i]!.title} neededAccounts`);
+      assert.equal(opt[i]!.neededPlan, ref[i]!.neededPlan, `scenario ${s} pool ${opt[i]!.title} neededPlan`);
       assert.deepEqual(opt[i]!.traj, ref[i]!.traj, `scenario ${s} pool ${opt[i]!.title} traj`);
     }
   }
@@ -515,4 +517,52 @@ test("rows in any language: what the station says a window is tells a week or a 
   const keptThreeD = { ...row(threeD, "3 days", "rolling"), mark: "3D", minutes: 4320 };
   assert.deepEqual(numbers(claude([account("a", [keptThreeD])], pace)), wantThreeD);
   assert.notDeepEqual(numbers(claude([account("a", [{ ...row(threeD, "3 days", "rolling"), mark: "3D" }])], pace)), wantThreeD);
+});
+
+test("neededPlan names the tier neededAccounts counts in, ignoring disabled/broken accounts and omitting ties or unknown plans", () => {
+  const spentWeek = (scope = "") => [{ label: "每周", usedPercent: 100, resetsAt: NOW + 100 * H, minutes: WEEK, ...(scope ? { scope } : {}) }];
+  const gem = (id: string, planText: string, extra: J = {}) => ({
+    ...account(id, spentWeek("gemini")),
+    group: "agy",
+    profile: { id, planText, checkTone: "green", quota: { state: "ok", windows: spentWeek("gemini"), checkedAt: NOW } },
+    ...extra,
+  });
+  const gemPool = (items: J[]) => {
+    const pool = profilesOverview(items, () => undefined, NOW, 0, true).pools.find((p) => p.title === "Gemini");
+    assert.ok(pool !== undefined);
+    assert.ok((pool.neededAccounts ?? 0) >= 1, `expected shortage: ${pool.neededAccounts}`);
+    return pool;
+  };
+  // Majority weight wins: 2 Pro (weight 1) + 1 Ultra (weight 5) -> Pro.
+  assert.equal(gemPool([gem("a", "Pro"), gem("b", "Pro"), gem("c", "Ultra")]).neededPlan, "Pro");
+  // Majority Ultra -> Ultra.
+  assert.equal(gemPool([gem("a", "Ultra"), gem("b", "Ultra"), gem("c", "Pro")]).neededPlan, "Ultra");
+  // Weight tie (1 Pro + 1 Ultra) goes to the larger weight -> Ultra.
+  assert.equal(gemPool([gem("a", "Pro"), gem("b", "Ultra")]).neededPlan, "Ultra");
+  // Unknown planText alongside known plan of the same weight picks the known plan.
+  assert.equal(gemPool([gem("a", "Pro"), gem("b", "")]).neededPlan, "Pro");
+  // All unknown -> omitted.
+  assert.equal(gemPool([gem("a", ""), gem("b", "")]).neededPlan, undefined);
+  // Tie between distinct plan names of the same weight (1 Pro + 1 Free) -> omitted.
+  assert.equal(gemPool([gem("a", "Pro"), gem("b", "Free")]).neededPlan, undefined);
+  // Strict majority among same-weight plans (2 Pro + 1 Free) -> Pro.
+  assert.equal(gemPool([gem("a", "Pro"), gem("b", "Pro"), gem("c", "Free")]).neededPlan, "Pro");
+  // Disabled and broken accounts do not decide the tier.
+  const disabledUltra = (id: string) => gem(id, "Ultra", {
+    usable: false,
+    members: [{ station: "ws/st", profileId: id, enabled: false }],
+    profile: { id, enabled: false, planText: "Ultra", checkTone: "neutral", quota: { state: "ok", windows: spentWeek("gemini"), checkedAt: NOW } },
+  });
+  const brokenUltra = (id: string) => gem(id, "Ultra", {
+    look: true,
+    state: { tone: "red", text: "需要登录" },
+    profile: { id, planText: "Ultra", checkTone: "red", quota: { state: "unavailable", windows: [] } },
+  });
+  assert.equal(gemPool([gem("a", "Pro"), disabledUltra("u1"), disabledUltra("u2"), brokenUltra("u3")]).neededPlan, "Pro");
+  // Claude tiers: 2 Max 5x + 1 Max 20x -> Max 5x; 1 Max 5x + 1 Max 20x -> Max 20x.
+  const mkClaude = (id: string, planText: string) => account(id, spentWeek(), {
+    profile: { id, planText, checkTone: "green", quota: { state: "ok", windows: spentWeek(), checkedAt: NOW } },
+  });
+  assert.equal(profilesOverview([mkClaude("a", "Max 5x"), mkClaude("b", "Max 5x"), mkClaude("c", "Max 20x")], () => undefined, NOW, 0, true).pools[0]!.neededPlan, "Max 5x");
+  assert.equal(profilesOverview([mkClaude("a", "Max 5x"), mkClaude("b", "Max 20x")], () => undefined, NOW, 0, true).pools[0]!.neededPlan, "Max 20x");
 });

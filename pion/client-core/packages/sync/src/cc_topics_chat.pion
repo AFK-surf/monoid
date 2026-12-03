@@ -132,6 +132,7 @@ pub fn ClientCore::answer_chats_topic(
     tz_offset_ms=host.utc_offset_min.to_int64() * 60000L,
     changed_keys=changed_keys,
     lang=host.lang,
+    syncing=self.history_syncing(brief_addresses(briefs)),
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -147,6 +148,14 @@ fn ClientCore::evaluate_chat_topic(self : ClientCore, id : Int64, topic : protoc
 /// for and the one it moved to may be read and the chat's key is confirmed there; a `new:` chat by
 /// `answer_pending_chat_topic`.
 pub fn ClientCore::answer_chat_topic(self : ClientCore, id : Int64, topic : protocol::Topic, host : TopicHost) -> Option[protocol::CoreEvent] {
+  // (its side panel's tabs, as kept on this device for it by its page's key: `views.ts` `compute`)
+  match self.answer_chat_view(id, topic, host) {
+    Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, self.with_chat_tabs(v, topic), extra))
+    other => other
+  }
+}
+
+fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol::Topic, host : TopicHost) -> Option[protocol::CoreEvent] {
   let st = match topic.param("station") {
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
     _ => self.station
@@ -216,10 +225,18 @@ pub fn ClientCore::answer_chat_topic(self : ClientCore, id : Int64, topic : prot
     online=online,
     station_name=if online { "" } else { self.station_name_of(final_st, host) },
     notices=Some(self.notice_context(final_st)),
-    reads=self.chat_reads(final_st, host),
+    reads=with_elsewhere(self.chat_reads(final_st, host), self.elsewhere_reads(final_st, chat_ident(topic), host.lang)),
   ) {
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.with_xshare(j, final_st, host.viewer_email, host.lang), None))
+    sql::SqlResult::Ok(j0) => {
+      // (what its agents said elsewhere put under the messages they followed, the viewer's close together: `drawn`)
+      let j = present::chat_drawn(j0)
+      // (the chats its agent opened, each where it stands: `views.ts` `#opened`)
+      let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang)
+      // (its messages' vault cards answered as this device can: `views.ts` `#vaultCards`)
+      let carded = self.with_vault_cards(shown, final_st)
+      return Some(protocol::CoreEvent::Value(id, self.with_xshare(carded, final_st, host.viewer_email, host.lang), None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
@@ -245,6 +262,7 @@ pub fn chat_agent_reads(overview : base_codec::Json, c : present::PresentClock) 
     },
     agy_text: fn(_ : String) -> Option[String] { None },
     agy_wanted: fn(_ : String, _ : Option[String]) -> Unit { () },
+    elsewhere: views::no_elsewhere,
   }
 }
 
@@ -258,6 +276,7 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost)
     overview_parts: agents.overview_parts,
     agy_text: fn(path : String) -> Option[String] { self.agy_text_of(station, path) },
     agy_wanted: fn(path : String, key : Option[String]) -> Unit { self.agy_text_wanted(station, path, key) },
+    elsewhere: views::no_elsewhere,
   }
 }
 
@@ -610,4 +629,12 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
     }
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
   }
+}
+
+fn brief_addresses(briefs : Array[views::StationBrief]) -> Array[String] {
+  let out : Array[String] = []
+  for b in briefs {
+    out.push(b.address)
+  }
+  out
 }

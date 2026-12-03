@@ -146,18 +146,20 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
                 }
                 if fetch_ids.length() > 0 {
                   let to_str = field(coerced, "to").trim()
-                  let is_comma_th = match db.first(
-                    "SELECT 1 FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE m.session=?1 AND t.channel||'/'||t.thread_ts=?2 AND t.surface LIKE 'comma:%' LIMIT 1",
+                  let fetch_surf = match db.first(
+                    "SELECT t.surface FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE m.session=?1 AND t.channel||'/'||t.thread_ts=?2 AND (t.surface LIKE 'comma:%' OR t.surface LIKE 'group:%') LIMIT 1",
                     [base_codec::json_str(session), base_codec::json_str(to_str)],
                   ) {
-                    Ok(Some(_)) => true
-                    _ => false
+                    Ok(Some(r)) => text_column(r, "surface")
+                    _ => ""
                   }
-                  if is_comma_th {
+                  if fetch_surf != "" {
                     let fjob = ConnectFetchJob::{
                       stop: stop,
                       data: owner.data,
                       comma_bridge: owner.comma_bridge.clone(),
+                      group_bridge: owner.group_bridge.clone(),
+                      is_group: fetch_surf.starts_with("group:"),
                       session: session,
                       to_thread: to_str,
                       file_ids: fetch_ids.to_imm(),
@@ -247,7 +249,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               return None
             }
             "chat_configure" => {
-              match configure(w,db,optional(field(coerced,"chat")).unwrap_or(session),Some(session),coerced) {
+              match configure(w,db,optional(field(coerced,"chat")).unwrap_or(session),Some(session),coerced,owner) {
                 Ok(j) => text_result(base_codec::json_stringify(j),false)
                 Err(e) => text_result(e.message,true)
               }

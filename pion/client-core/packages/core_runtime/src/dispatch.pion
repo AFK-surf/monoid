@@ -11,7 +11,7 @@ fn affected_topic_for_call(call_name : String) -> Option[String] {
   if call_name == "settings.set" {
     return Some("settings")
   }
-  if call_name == "prefs.set" || call_name == "client.device" {
+  if call_name == "prefs.set" || call_name == "client.device" || call_name == "keys.set" {
     return Some("prefs")
   }
   if call_name == "notify.permission" || call_name == "notify.set" {
@@ -26,11 +26,11 @@ fn affected_topic_for_call(call_name : String) -> Option[String] {
   if call_name == "account.switch" || call_name == "auth.complete" {
     return Some("accounts")
   }
-  if call_name == "vault.approve" || call_name == "vault.deny" || call_name == "vault.withdraw" {
-    return Some("vaultApprovals")
-  }
   if call_name == "preset.copy" {
     return Some("presets")
+  }
+  if call_name == "files.tabs" {
+    return Some("prefs")
   }
   if call_name == "chat.send" || call_name == "decision.answer" || call_name == "decision.reply" ||
   call_name == "chat.retry" || call_name == "chat.discard" {
@@ -111,12 +111,15 @@ fn call_refresh_followers(tname : String) -> Array[String] {
     ["workspaceMarks", "chatRow"]
   } else if tname == "prefs" {
     // (the language: a new chat's page, a model control and the forms said again in it)
-    let out = ["chats", "workspaceMarks", "newChat", "pick", "adbShare", "adbCard", "station", "stationPart"]
+    let out = ["chats", "workspaceMarks", "newChat", "pick", "adbShare", "adbCard", "station", "stationPart", "filesTabs", "driveBrowse", "connects"]
     let forms = sync::form_topic_names()
     for i in 0..<forms.length() {
       out.push(forms[i])
     }
     out
+  } else if tname == "presets" {
+    // (a preset's page reads the person's records: `views/presets.ts` `#one`)
+    ["preset"]
   } else if tname == "composer" {
     ["draft"]
   } else if tname == "draft" {
@@ -140,6 +143,11 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
       let _ = drain_and_emit(sess)
       return
     } else if call_name == "account.switch" && handle_account_switch_call(sess, id, params) {
+      let _ = drain_and_emit(sess)
+      return
+    } else if call_name == "client.wake" {
+      // (the runtime's: told to every station's mesh and stream, wake.pion)
+      handle_wake_call(sess, id, params)
       let _ = drain_and_emit(sess)
       return
     }

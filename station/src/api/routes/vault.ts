@@ -25,6 +25,10 @@ export type VaultDeps = {
   lock(workspace: string, viewer?: Viewer): LockState | null;
   /// The personal chains selected for each member outside security mode (cloud/vault-lock.ts `personalVaultChains`).
   chains?(workspace: string): Record<string, unknown[]>;
+  /// All kept personal-lock chains of `sub` on this station outside security mode (for `GET /vault/boxes` `ownChains`).
+  ownChains?(workspace: string, sub: string): unknown[][];
+  /// Non-chosen chains in each member's connected succession component outside security mode (`GET /vault/boxes` `chainPaths`).
+  chainPaths?(workspace: string): Record<string, unknown[][]>;
   events?: Events;
   /// Wait for an older station's writes to stop; undefined means the handover is already complete.
   beforeWrite?(): false | Promise<boolean> | undefined;
@@ -117,7 +121,7 @@ function workspaceCheckLock(l: LockState, prev: Vault | null, next: Vault): Lock
   return members === null ? l : { ...l, members };
 }
 
-export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: VaultDeps): Route[] => {
+export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, boxed, beforeWrite }: VaultDeps): Route[] => {
   /// The lock of the viewer's workspace, or the refusal.
   const locked = (r: Request): LockState | Answer => lock(r.viewer.workspace, r.viewer) ?? NEEDS_LOCK();
   const isAnswer = (v: LockState | Answer): v is Answer => "status" in v;
@@ -385,7 +389,17 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
           const rawChains = chains?.(l.ws) ?? {};
           const memberChains: Record<string, unknown[]> = {};
           for (const [sub, ch] of Object.entries(rawChains)) if (l.members.has(sub)) memberChains[sub] = ch;
-          return json(200, JSON.stringify({ boxes: kept, chains: memberChains, roles }));
+          const viewerOwnChains = r.viewer.sub ? (ownChains?.(l.ws, r.viewer.sub) ?? []) : [];
+          const rawPaths = chainPaths?.(l.ws) ?? {};
+          const memberPaths: Record<string, unknown[][]> = {};
+          for (const [sub, ps] of Object.entries(rawPaths)) if (l.members.has(sub) && ps.length > 0) memberPaths[sub] = ps;
+          return json(200, JSON.stringify({
+            boxes: kept,
+            chains: memberChains,
+            roles,
+            ...(viewerOwnChains.length > 0 ? { ownChains: viewerOwnChains } : {}),
+            ...(Object.keys(memberPaths).length > 0 ? { chainPaths: memberPaths } : {}),
+          }));
         }
         return json(200, JSON.stringify({ boxes: kept }));
       },
@@ -485,6 +499,12 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
         for (let attempt = 0; attempt < 3; attempt++) {
           const heldVault = vaults.vaultSnapshot(l.ws, next.vault), vault = heldVault?.value ?? null;
           if (vault === null || !sees(vault, r.viewer) || vault.deleted) return refuse(404, "vault_unknown", "no such vault here, or not one of yours");
+          if (next.to !== undefined) {
+            const canTarget = vault.scope === "workspace"
+              ? vault.members.includes(next.to) && isAdminRole(l.members.get(next.to)?.role)
+              : next.to === vault.owner;
+            if (!canTarget) return refuse(400, "vault_ask_target_invalid", "the key ask's target cannot manage this vault");
+          }
           if (vault.keys.some((k) => k.cert.device === next.device && k.cert.box === next.box)) {
             return json(200, JSON.stringify({ ask: next }));
           }

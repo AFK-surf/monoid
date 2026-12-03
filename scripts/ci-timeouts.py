@@ -29,7 +29,8 @@ PION_WORKFLOWS = frozenset({
 # on a shared Mac (2026-11-13: cut at 5 twice on mini1-2, 3m48s on mini1-3); the stable Mac app's, its build and notary with no warm build
 # (2026-11-12: 4m59s; 2026-11-13: cut at 5); the side run's station part, its simulators one at a time; the iOS app's of
 # a run by hand or the day's, the Linux packages' too, and the Mac and Windows apps' builds of a run by hand, compiling
-# what main's store has none of whole (2026-11-13: cut at 5 after mbui moved)
+# what main's store has none of whole (2026-11-13: cut at 5 after mbui moved), and Windows on ARM64's app as the x64
+# one's (its builds of a run by hand, its beta's and stable's: a store of its own, with none of its units at first)
 LONGER = {
     ("mbui-ci.yml", "android-devices"): 10,
     ("mbui-ci.yml", "android-oldest"): 10,
@@ -39,9 +40,11 @@ LONGER = {
     ("mbui-host-android.yml", "contracts"): 10,
     ("mbui-android-sdk.yml", "put"): 10,
     ("preview.yml", "windows"): 10,
+    ("preview.yml", "windows-arm64"): 10,
     ("preview.yml", "ios"): 10,
     ("pipeline.yml", "desktop-build"): 10,
     ("pipeline.yml", "desktop-win"): 10,
+    ("pipeline.yml", "desktop-win-arm64"): 10,
     ("preview.yml", "linux"): 10,
     ("mbui-check.yml", "native"): 10,
     ("mbui-check.yml", "app"): 10,
@@ -55,6 +58,7 @@ LONGER = {
     ("side.yml", "side"): 10,
     ("side.yml", "side-mac"): 10,
     ("stable.yml", "desktop-win"): 10,
+    ("stable.yml", "desktop-win-arm64"): 10,
     ("stable.yml", "android"): 10,
     ("stable.yml", "desktop-build"): 10,
     ("stable.yml", "desktop"): 10,

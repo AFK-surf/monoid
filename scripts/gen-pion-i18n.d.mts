@@ -37,7 +37,12 @@ export const LANGS: string[];
 export const STATION_OUT: string;
 export const CLIENT_CORE_OUT: string;
 export const CLIENT_CORE_PACKAGES: string;
-export const TARGETS: Record<Target, { out: string; generate: (root?: string) => string }>;
+export const CLIENT_CORE_KEYS_PER_FILE: number;
+export function isClientCoreCatalog(name: string): boolean;
+export const TARGETS: Record<
+  Target,
+  { out: string; generate: (root?: string) => string; files?: (root?: string) => { out: string; text: string }[] }
+>;
 
 export function pionStr(s: string): string;
 export function parseBrand(src: string): Brand;
@@ -52,5 +57,6 @@ export function clientCoreSources(root?: string): Source[];
 export function clientCoreKeys(catalog: Catalog, sources: Source[]): string[];
 export function generateStation(root?: string): string;
 export function generateClientCore(root?: string, sources?: Source[]): string;
+export function generateClientCoreFiles(root?: string, sources?: Source[]): { out: string; text: string }[];
 export function run(options: { targets: Target[]; check: boolean; root?: string }): string[];
 export function main(argv: string[]): number;

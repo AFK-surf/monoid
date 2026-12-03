@@ -110,8 +110,14 @@ type State = {
   error: string | null;
   /// Every change, counted: a page waits for the one it made before taking the topic's value again.
   version: number;
-  /// What was taken to send, until it is sent or put back.
-  taken: { text: string; quotes: ComposerQuote[]; files: ComposerFile[]; id: string } | null;
+  /// What was taken to send, until it is sent or put back. `kept`: taken with words of their own (a message said
+  /// before, sent again from the composer's history: `take`'s `text`), the draft's own words left where they were;
+  /// put back, only its quotes and files come back.
+  taken: { text: string; quotes: ComposerQuote[]; files: ComposerFile[]; id: string; kept?: true } | null;
+  /// What was said before in the chat, changed in the composer's history (↑, the page's) and not sent yet, by the
+  /// message it was changed from (the page's key for it: `s:<seq>`, or `o:<outbox id>`): kept with the draft on the
+  /// device, never sent anywhere, so the change is there again after a restart.
+  recall: Record<string, string>;
   /// The draft's own name ("" until asked for: `#id`), kept with it on the device: what is written to a chat between
   /// two sends is one draft, and the next is another (taken to send, or put back empty). What goes up from it is named
   /// by it (the station gives back an upload it finished within the hour by its id), so the same file in the next
@@ -147,7 +153,25 @@ function keepSent(inner: Inner, station: string, path: string, blob: Blob | File
 }
 
 const topicOf = (key: string): Topic => ({ topic: "composer", key });
-const empty = (db?: AccountDb): State => ({ db, edited: 0, joined: null, text: "", rev: 0, quotes: [], focus: null, files: [], starting: false, error: null, version: 0, taken: null, id: "" });
+const empty = (db?: AccountDb): State => ({ db, edited: 0, joined: null, text: "", rev: 0, quotes: [], focus: null, files: [], starting: false, error: null, version: 0, taken: null, id: "", recall: {} });
+
+/// The most messages of the history changed and kept with a draft (`recall`), and the longest key: more are not kept.
+const RECALL_MOST = 50;
+const RECALL_KEY_MOST = 64;
+
+/// What the page says was changed in the composer's history, as kept: each a key and the words, none empty.
+function recallOf(v: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!isObject(v)) return out;
+  let n = 0;
+  for (const [k, w] of Object.entries(v)) {
+    if (n >= RECALL_MOST) break;
+    if (k === "" || k.length > RECALL_KEY_MOST || typeof w !== "string" || w.trim() === "") continue;
+    out[k] = w;
+    n++;
+  }
+  return out;
+}
 const draftKey = (station: string, chat: string) => chat === "new" ? `new:${station}` : `${station}:${chat}`;
 
 export class Composers {
@@ -308,6 +332,7 @@ export class Composers {
       return quote;
     });
     if (typeof kept.id === "string") s.id = kept.id;
+    s.recall = recallOf(kept.recallEdits);
     for (const l of Array.isArray(kept.links) ? kept.links : []) {
       if (isObject(l) && typeof l.url === "string") s.files.push(linkFile(localId("kept"), l as ComposerLink));
     }
@@ -343,7 +368,7 @@ export class Composers {
       const drive = (held?.file ?? this.#sources.get(id) ?? upload?.file)?.drive;
       return { name, size, ref, station: upload?.station ?? held?.station ?? ref!.station, ...(done ? { done } : {}), ...(drive ? { drive } : {}) };
     });
-    return { text: s.text, quotes: s.quotes.map((q) => sentQuote(q, s.files)), files: upOnce(s.files.filter((f) => f.ref?.mode !== "path")), ...(waiting.length ? { waiting } : {}), ...(links.length ? { links } : {}), ...(paths.length ? { paths } : {}), ...(s.id ? { id: s.id } : {}) };
+    return { text: s.text, quotes: s.quotes.map((q) => sentQuote(q, s.files)), files: upOnce(s.files.filter((f) => f.ref?.mode !== "path")), ...(waiting.length ? { waiting } : {}), ...(links.length ? { links } : {}), ...(paths.length ? { paths } : {}), ...(s.id ? { id: s.id } : {}), ...(Object.keys(s.recall).length ? { recallEdits: s.recall } : {}) };
   }
 
   /// The draft's name, given the first time it is asked for (`State.id`): the core's, as its other names are (random:
@@ -368,7 +393,8 @@ export class Composers {
     if (s.db !== curDb) return;
     const topic = { topic: "draft", station: at[0], chat: at[1] };
     const draft = this.#draft(s);
-    if (!draft.text.trim() && draft.quotes.length === 0 && draft.files.length === 0 && !draft.waiting && !draft.links && !draft.paths) this.#inner.data.forgetTopic(topic);
+    // (kept while a message of the history is changed and not sent, its words empty or not)
+    if (!draft.text.trim() && draft.quotes.length === 0 && draft.files.length === 0 && !draft.waiting && !draft.links && !draft.paths && !draft.recallEdits) this.#inner.data.forgetTopic(topic);
     else if (immediate) this.#inner.data.set(topic, draft, false);
     else this.#inner.data.setSoon(topic, draft);
   }
@@ -400,6 +426,8 @@ export class Composers {
     s.rev = was.rev + 1;
     s.version = was.version;
     s.joined = was.joined;
+    // (what the history has changed is the page's, not the draft API's: kept as it was where it says none)
+    if (!isObject(value) || !isObject((value as J).recallEdits)) s.recall = was.recall;
     this.release(was.files);
     this.#all.set(key, s);
     this.#changed(key, s);
@@ -436,6 +464,21 @@ export class Composers {
     s.text = text;
     // Not counted: the page has the words already (and waits for no answer to them).
     return this.#changed(key, s, false);
+  }
+
+  /// What was said before and changed in the composer's history (`recall`), as the page has it now: kept with the
+  /// draft (`edits`: the whole of it; none: only read). Answers it, as kept.
+  recall(key: string, edits: Record<string, string> | null): { version: number; edits: Record<string, string> } {
+    const s = this.#state(key);
+    if (edits !== null) {
+      const next = recallOf(edits);
+      if (JSON.stringify(next) !== JSON.stringify(s.recall)) {
+        s.recall = next;
+        // Not counted: the page has it (and the topic says nothing of it).
+        this.#changed(key, s, false);
+      }
+    }
+    return { version: s.version, edits: s.recall };
   }
 
   /// Words added after what is written (a visualization's, a pasted text put back), on a line of their own.
@@ -945,7 +988,9 @@ export class Composers {
   /// (`uploads`: its message waits for it). The page sends them as said here, not as it last drew them: one up in
   /// between went as both, and twice. `station`, the one the message goes to: a new chat's files go up there now, each a
   /// file still going up.
-  take(key: string, station: string | null = null): { text: string; attachments: J[]; quotes: J[]; uploads: { id: string; name: string; size: number }[]; version: number } {
+  /// `text`: words of their own sent in place of the draft's (a message said before, sent again from the composer's
+  /// history, as it shows): the draft's words stay as they are, and only its quotes and files are taken with them.
+  take(key: string, station: string | null = null, text: string | null = null): { text: string; attachments: J[]; quotes: J[]; uploads: { id: string; name: string; size: number }[]; version: number } {
     const s = this.#state(key);
     // A board draft's files this device has none of (written on another of the person's): sent as its station keeps
     // them, each still to go up.
@@ -958,11 +1003,11 @@ export class Composers {
       }
     }
     if (station !== null) s.files = s.files.map((f) => this.#toward(f, station));
-    const taken = { text: s.text, quotes: s.quotes, files: s.files, id: this.#id(s) };
+    const taken = { text: text ?? s.text, quotes: s.quotes, files: s.files, id: this.#id(s), ...(text !== null ? { kept: true as const } : {}) };
     s.taken = taken;
     // what is written next is another draft
     s.id = "";
-    this.#say(s, "");
+    if (text === null) this.#say(s, "");
     s.quotes = [];
     s.files = [];
     s.error = null;
@@ -1008,6 +1053,18 @@ export class Composers {
     const s = this.#state(key);
     const back = s.taken;
     if (!back) return { version: s.version, back: false };
+    // Taken with words of their own (`take`'s `text`): its quotes and files come back after what is there now, the
+    // words written there left as they are, whatever was written since.
+    if (back.kept) {
+      s.taken = null;
+      const quotes = new Set(s.quotes.map((q) => q.id));
+      const files = new Set(s.files.map((f) => f.id));
+      s.quotes = [...s.quotes, ...back.quotes.filter((q) => !quotes.has(q.id))];
+      s.files = [...s.files, ...back.files.filter((f) => !files.has(f.id))];
+      if (s.id === "") s.id = back.id;
+      s.error = error;
+      return { version: this.#changed(key, s), back: true };
+    }
     // Something new written there: it stays, and what was taken is let go (the page says why it did not go).
     if (unlessWritten && (s.text.trim() || s.files.length || s.quotes.length)) {
       s.taken = null;
@@ -1033,7 +1090,7 @@ export class Composers {
     if (from === to) return s.version;
     // Counted on from where `to` was: what was shown of it before is older than this.
     const was = this.#state(to);
-    const next = { ...empty(was.db), joined: was.joined, text: s.text, rev: was.rev + 1, quotes: s.quotes, files: s.files, version: was.version, id: s.id, taken: s.taken ?? was.taken };
+    const next = { ...empty(was.db), joined: was.joined, text: s.text, rev: was.rev + 1, quotes: s.quotes, files: s.files, version: was.version, id: s.id, taken: s.taken ?? was.taken, recall: s.recall };
     this.#all.set(to, next);
     this.#all.set(from, { ...empty(s.db), joined: s.joined, rev: s.rev + 1, version: s.version });
     this.#changed(from, this.#all.get(from)!);
@@ -1133,7 +1190,9 @@ export function parseComposer(name: string, params: unknown): Call | null {
     case "mode":
       return { kind: "composer", key, act: { mode: str(p, "mode") === "file" ? "file" : "path", file: str(p, "id") } };
     case "take":
-      return { kind: "composer", key, act: { take: true, station: strOr(p, "station") || null } };
+      return { kind: "composer", key, act: { take: true, station: strOr(p, "station") || null, words: strOr(p, "text") } };
+    case "recall":
+      return { kind: "composer", key, act: { recall: isObject(p.edits) ? recallOf(p.edits) : null } };
     case "restore":
       return { kind: "composer", key, act: { restore: true, error: strOr(p, "error"), unlessWritten: p.unlessWritten === true } };
     case "carry":
@@ -1148,7 +1207,7 @@ export function parseComposer(name: string, params: unknown): Call | null {
 export type ComposerAct =
   | { text: string } | { append: string } | { quote: ComposerQuote; focus: boolean; attachment?: J; fileId?: string } | { comment: string; words: string }
   | { unquote: string } | { focused: true } | { error: string | null } | { starting: boolean } | { add: FileIn[]; station: string }
-  | { remove: string } | { retry: string } | { mode: "path" | "file"; file: string } | { take: true; station: string | null } | { restore: true; error: string | null; unlessWritten: boolean } | { carry: string }
+  | { remove: string } | { retry: string } | { mode: "path" | "file"; file: string } | { take: true; station: string | null; words: string | null } | { recall: Record<string, string> | null } | { restore: true; error: string | null; unlessWritten: boolean } | { carry: string }
   | { picture: string };
 
 export function install(): void {
@@ -1171,7 +1230,8 @@ export function install(): void {
       if ("remove" in a) return { version: all.remove(c.key, a.remove) };
       if ("retry" in a) return { version: all.retry(c.key, a.retry) };
       if ("mode" in a) return { version: all.mode(c.key, a.file, a.mode) };
-      if ("take" in a) return all.take(c.key, a.station);
+      if ("take" in a) return all.take(c.key, a.station, a.words);
+      if ("recall" in a) return all.recall(c.key, a.recall);
       if ("restore" in a) return all.restore(c.key, a.error, a.unlessWritten);
       if ("carry" in a) return { version: all.carry(c.key, a.carry) };
       return null;

@@ -240,6 +240,10 @@ const reply = (id, result) => say({ id, result });
 let sessionId;
 let held;
 let deaf = false;
+// Deaf from here on for a marker file's sake (`.tool-then-deaf`, `.deaf-silent-times`, `.deaf-times`): said in
+// `<dump>.went-deaf`, one line each, once the marker is taken, so a test moves its clock only after the process it ends
+// has taken its marker (one ended before would leave it for the next process).
+const wentDeaf = () => { deaf = true; if (dump) appendFileSync(dump + '.went-deaf', '1\n'); };
 let loaded = false;
 let loadReplayCount = 0;
 const update = (u) => say({ method: 'session/update', params: { sessionId, update: u } });
@@ -351,6 +355,25 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (text === 'bg-hold') { runStopHooks(sessionId, false); update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'waiting on subagent' } }); reply(m.id, { stopReason: 'end_turn', usage: { totalTokens: 100, inputTokens: 80, outputTokens: 20 } }); held = null; continue; }
     if (text === 'bg-subagent-stop') { runStopHooks(randomUUID(), true); update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'subagent done' } }); reply(m.id, { stopReason: 'end_turn', usage: { totalTokens: 100, inputTokens: 80, outputTokens: 20 } }); held = null; continue; }
     if (text === 'bg-clear') { runStopHooks(sessionId, true); update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'all background done' } }); reply(m.id, { stopReason: 'end_turn', usage: { totalTokens: 100, inputTokens: 80, outputTokens: 20 } }); held = null; continue; }
+    // Execute one real side-effect tool immediately after session/load (inside 5s window), then stall silently.
+    if (loaded && dump && existsSync(dump + '.tool-then-deaf')) {
+      try { unlinkSync(dump + '.tool-then-deaf'); } catch {}
+      appendFileSync(dump + '.tool-runs', 'RUN\n');
+      update({ sessionUpdate: 'tool_call', toolCallId: 'real_t1', title: 'write_file', kind: 'edit', status: 'in_progress', rawInput: { path: '/side-effect' } });
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'real_t1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'appended once' } }] });
+      wentDeaf();
+      continue;
+    }
+    // Stall silently BEFORE emitting any output when `<dump>.deaf-silent-times` holds N > 0.
+    if (dump && existsSync(dump + '.deaf-silent-times')) {
+      const left = Number.parseInt(readFileSync(dump + '.deaf-silent-times', 'utf8').trim(), 10);
+      if (Number.isFinite(left) && left > 0) {
+        if (left === 1) { try { unlinkSync(dump + '.deaf-silent-times'); } catch {} }
+        else writeFileSync(dump + '.deaf-silent-times', String(left - 1));
+        wentDeaf();
+        continue;
+      }
+    }
     update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } });
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'first ' } });
     if (text === 'hold' || text === 'hold-steer' || text.includes('hold-turn')) continue;
@@ -359,6 +382,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       deaf = true;
       if (text.includes('deaf-call')) update({ sessionUpdate: 'tool_call', toolCallId: 'd1', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'sleep 3600' } });
       continue;
+    }
+    // Stall silently for the first N prompts across process restarts when `<dump>.deaf-times` holds N > 0.
+    if (dump && existsSync(dump + '.deaf-times')) {
+      const left = Number.parseInt(readFileSync(dump + '.deaf-times', 'utf8').trim(), 10);
+      if (Number.isFinite(left) && left > 0) {
+        if (left === 1) { try { unlinkSync(dump + '.deaf-times'); } catch {} }
+        else writeFileSync(dump + '.deaf-times', String(left - 1));
+        wentDeaf();
+        continue;
+      }
     }
     // Held once: the marker is consumed here, so the test sees the hold only after this process read the prompt.
     if (dump && existsSync(dump + '.hold-auth-retry') && text.includes('authentication error')) { try { unlinkSync(dump + '.hold-auth-retry'); } catch {} continue; }

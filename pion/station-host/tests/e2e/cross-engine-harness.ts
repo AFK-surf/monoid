@@ -72,7 +72,7 @@ export const alive = (pid: number) => {
 export function endAll(data: string) {
   if (existsSync(join(data, "stillfail.db"))) {
     try {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       for (const { pgid } of db.prepare("SELECT pgid FROM jobs WHERE pgid IS NOT NULL").all() as { pgid: number }[]) {
         try { process.kill(-pgid, "SIGKILL"); } catch {}
       }
@@ -327,7 +327,7 @@ export class Station {
   }
 
   db() {
-    return new DatabaseSync(join(this.data, "stillfail.db"), { readOnly: true });
+    return new DatabaseSync(join(this.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
   }
 }
 

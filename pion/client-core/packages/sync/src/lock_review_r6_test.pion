@@ -95,15 +95,14 @@ test "review r6: what a read queued to bring a station goes nowhere once a lock 
     Ok(_) => ()
     Err(e) => panic(e)
   }
-  // (the first station behind: the tail is brought to it; the second's devices held, the read waiting on them)
+  // (the first station behind: the tail is brought to it; the second's answer held, the read waiting on it)
   w.st1.routes.set("GET /lock?after=1", (200, rd_chain_answer([g])))
-  w.st2.routes.set("GET /lock?after=1", (200, rd_chain_answer([g, e1])))
-  w.st2.holds.set("GET /lock/devices", true)
+  w.st2.holds.set("GET /lock?after=1", true)
   let _ = w.read([mv_st(), mv_st2()])
-  r6_must(w.st2.parked.length() == 1, "the second station's devices held")
+  r6_must(w.st2.parked.length() == 1, "the second station's answer held")
   let (_, k2) = w.st2.parked[0]
   // (the read decided, what it brings queued; a lock ended here before that ran)
-  k2(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"devices\":[]}".to_bytes() }))
+  k2(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: rd_chain_answer([g, e1]).to_bytes() }))
   w.core.lock_read_part(LW_WS).ends += 1
   let _ = w.rt.run_ready()
   r6_must(w.st1.count("POST /lock ") == 0, "nothing brought: " + w.st1.seen.join(" | "))

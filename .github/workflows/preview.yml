@@ -50,6 +50,16 @@ on:
       - ".github/actions/setup/**"
       - ".github/actions/msvc/**"
       - ".github/actions/apt/**"
+      # (the Linux app's UI, the pure-Pion one: LINUX_UI below)
+      - "pion/app/packages/**"
+      - "pion/app/scripts/**"
+      - "pion/app/pion.toml"
+      - "pion/app/pion.lock"
+      - "pion/ui/packages/**"
+      - "pion/ui/pion.toml"
+      - "pion/ui/pion.lock"
+      - "pion/tools/mbt2pion-monoid/manifest.toml"
+      - ".github/actions/pion-ui/**"
   # (the Windows app run end to end, once a day: below, the windows job's E2E)
   schedule:
     - cron: "23 4 * * *"
@@ -60,6 +70,12 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions:
   contents: read
+env:
+  # The Linux app's UI (linux.sh, x64 and arm64: Linux's only channel, a test app): pion, the pure-Pion one
+  # (STILLFAIL_UI=pion, on the same Hermes core, identity and feeds), or mbui to go back to mbui's, this line alone. The
+  # Windows and iOS apps here stay mbui's: their builds are what stable.yml's Windows apps restore (mbui-win-build-mono-,
+  # mbui-win-store-m-, mbui-win-arm64-*), the beta's Windows apps being the pure-Pion UI's (pipeline.yml's WIN_UI).
+  LINUX_UI: pion
 jobs:
   # Which packages main's push makes: those whose app changed since the build their feed names (beta.sh changed: its
   # code, not its tests, docs, scripts or CI; a push of those alone is no new package, 2026-10-21). iOS has no
@@ -71,8 +87,15 @@ jobs:
     if: github.repository_owner == 'AFK-surf' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # (actions: main's caches listed, for the ARM64 app's units below)
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
     outputs:
       win: ${{ steps.what.outputs.win }}
+      win_arm64: ${{ steps.what.outputs.win_arm64 }}
       linux: ${{ steps.what.outputs.linux }}
       ios: ${{ steps.what.outputs.ios }}
       handoff: ${{ steps.what.outputs.handoff }}
@@ -88,17 +111,45 @@ jobs:
       - id: what
         run: |
           branch=; [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" != push ] || branch=1
+          # (a push of the pure-Pion UI alone, pion/app and pion/ui, changes the Linux app alone (LINUX_UI): the Windows
+          # and iOS apps here are mbui's)
+          only_pion=no
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            base=${{ github.event.before }}
+            [ -z "$branch" ] || base=$(git merge-base origin/main HEAD)
+            if git cat-file -e "$base^{commit}" 2>/dev/null && [ -n "$(git diff --name-only "$base" HEAD)" ] &&
+              ! git diff --name-only "$base" HEAD | grep -qvE '^(pion/(app|ui|tools/mbt2pion-monoid)/|\.github/actions/pion-ui/)'; then only_pion=yes; fi
+          fi
+          echo "only_pion: $only_pion"
           for p in win linux ios; do
             # (the day's run: the Windows app alone, built and run end to end, nothing put)
             if [ "$GITHUB_EVENT_NAME" = schedule ]; then v=no; [ $p = win ] && v=yes; echo "$p=$v" >> "$GITHUB_OUTPUT"; echo "$p: $v"; continue; fi
             # iOS has no feed: build every matching main push.
-            if [ "$p" != ios ] && [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" = push ]; then v=$(bash apps/mbui/scripts/beta.sh changed "$p"); else v=yes; fi
+            ui=mbui; [ "$p" != linux ] || ui=$LINUX_UI
+            if [ "$p" != ios ] && [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" = push ]; then v=$(STILLFAIL_UI=$ui bash apps/mbui/scripts/beta.sh changed "$p"); else v=yes; fi
             # (Linux's two machines each have a feed: a package for both when either's is behind, as arm64's before its first)
-            if [ "$p" = linux ] && [ "$v" = no ]; then v=$(bash apps/mbui/scripts/beta.sh changed linux-arm64); fi
+            if [ "$p" = linux ] && [ "$v" = no ]; then v=$(STILLFAIL_UI=$ui bash apps/mbui/scripts/beta.sh changed linux-arm64); fi
+            [ "$only_pion" = no ] || [ "$p" = linux ] || v=no
             case "$branch$p" in 1ios) v=no ;; esac
             echo "$p=$v" >> "$GITHUB_OUTPUT"
             echo "$p: $v"
           done
+          # (Windows on ARM64's: its own feed, win-arm64/mbui, behind or not; never the day's end-to-end run, which
+          # runs the app, and this x64 machine cannot run ARM64's. A branch's push only once main keeps its units
+          # (mbui-win-arm64-store-m-, which a branch reads): with none, it compiles all of the app's, ~4 minutes past its
+          # setup, more than a push's 5, as main's first run did before it kept them; a run by hand has 10)
+          v=yes
+          if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$only_pion" = yes ]; then v=no
+          elif [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" = push ]; then v=$(bash apps/mbui/scripts/beta.sh changed win-arm64)
+          elif [ -n "$branch" ]; then
+            kept=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=mbui-win-arm64-store-m-&ref=refs/heads/main&per_page=1" --jq '.total_count' 2>/dev/null || echo 0)
+            if [ "${kept:-0}" = 0 ]; then
+              v=no
+              echo "::notice title=windows-arm64::main keeps no ARM64 units yet: not built on this push (gh workflow run preview.yml --ref <branch> builds it in its 10 minutes)"
+            fi
+          fi
+          echo "win_arm64=$v" >> "$GITHUB_OUTPUT"
+          echo "win_arm64: $v"
           # The desktop app (Electron's) moved over to the Windows app by its own updater (the windows job's last step,
           # e2e/win/handoff.sh): asked for by hand, or for a change to what that goes by (the installer, the app's
           # identity and its data's place, how it is built as the desktop app, the release's feeds), since main (a
@@ -126,11 +177,11 @@ jobs:
           echo "win_build=$v" >> "$GITHUB_OUTPUT"
           echo "win_build: $v"
 
-  # Cross-build `stillfail-updater` for Linux x64, Linux arm64, and Windows x64 in parallel (~10-40s on Linux)
-  # so `linux` and `windows` jobs stay well inside their 5-minute budgets.
+  # Cross-build `stillfail-updater` for Linux x64, Linux arm64, Windows x64, and Windows arm64 in parallel (~10-40s)
+  # so `linux`, `windows`, and `windows-arm64` jobs stay well inside their 5-minute budgets.
   updater-cross:
     needs: what
-    if: github.repository_owner == 'AFK-surf' && (needs.what.outputs.linux == 'yes' || needs.what.outputs.win == 'yes')
+    if: github.repository_owner == 'AFK-surf' && (needs.what.outputs.linux == 'yes' || needs.what.outputs.win == 'yes' || needs.what.outputs.win_arm64 == 'yes')
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -147,8 +198,8 @@ jobs:
           path: |
             out/preview-updater
             ~/.cache/pion-station-toolchain
-          key: mbui-preview-updater-v1-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
-          restore-keys: mbui-preview-updater-v1-
+          key: mbui-preview-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          restore-keys: mbui-preview-updater-v2-
       - if: steps.updater-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
@@ -162,7 +213,7 @@ jobs:
           restore-keys: |
             pion-updater-git-v1-
             pion-station-git-v1-
-      - name: Build stillfail-updater (linux-x64, linux-arm64, win32-x64)
+      - name: Build stillfail-updater (linux-x64, linux-arm64, win32-x64, win32-arm64)
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
@@ -171,7 +222,8 @@ jobs:
           if [ "${{ steps.updater-cache.outputs.cache-hit }}" != "true" ] || \
              [ ! -x out/preview-updater/stillfail-updater-linux-x64 ] || \
              [ ! -x out/preview-updater/stillfail-updater-linux-arm64 ] || \
-             [ ! -s out/preview-updater/stillfail-updater-win32-x64.exe ]; then
+             [ ! -s out/preview-updater/stillfail-updater-win32-x64.exe ] || \
+             [ ! -s out/preview-updater/stillfail-updater-win32-arm64.exe ]; then
             if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
               mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
               rm -rf "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
@@ -184,6 +236,7 @@ jobs:
             bash pion/updater/scripts/build.sh linux-x64 out/preview-updater/stillfail-updater-linux-x64
             bash pion/updater/scripts/build.sh linux-arm64 out/preview-updater/stillfail-updater-linux-arm64
             bash pion/updater/scripts/build.sh win32-x64 out/preview-updater/stillfail-updater-win32-x64.exe
+            bash pion/updater/scripts/build.sh win32-arm64 out/preview-updater/stillfail-updater-win32-arm64.exe
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -231,6 +284,8 @@ jobs:
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
           [ "$GITHUB_REF" = refs/heads/main ] || echo "MBC_LIGHT_TESTS=stillfail/stillfail" >> "$GITHUB_ENV"
+          # (the UI linux.sh and beta.sh build and tar: LINUX_UI's)
+          echo "STILLFAIL_UI=$LINUX_UI" >> "$GITHUB_ENV"
           # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again: 44991143294)
           sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
@@ -285,6 +340,7 @@ jobs:
       # newest, saved below; mbc's units are the store's below, left out here)
       - uses: actions/cache/restore@v4
         id: moon
+        if: env.LINUX_UI != 'pion'
         with:
           path: |
             libs/ui/out/linux/mod
@@ -297,7 +353,14 @@ jobs:
       # (each file of the app, mbui and the library given its content's mtime, so moon builds over the
       # build restored only what changed: without it every checkout's new mtimes had moon build sf-ui's
       # packages and all over them again, 75-90 s of moonc, Linux cut at its 5 minutes, 44365395131, 2026-11-18)
-      - run: bash apps/mbui/scripts/moon-mtimes.sh
+      - if: env.LINUX_UI != 'pion'
+        run: bash apps/mbui/scripts/moon-mtimes.sh
+      # LINUX_UI=pion: the pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui; x64's main
+      # falls back to pion-ui.yml's pion-app-host-build's), for linux.sh's link (link-stillfail-ts.sh linux)
+      - id: pion-ui
+        if: env.LINUX_UI == 'pion'
+        uses: ./.github/actions/pion-ui
+        with: { slot: "preview-linux-${{ matrix.arch }}", seed: "${{ matrix.arch == 'x64' && 'pion-ui-cas-host-linux-x64-v2-' || '' }}", token: "${{ secrets.PION_TOKEN }}" }
       # The app built in the background from here on (MBUI_LINUX_CORE=0: the core's bytecode is the steps' below, put
       # beside it once built), as mbui-check.yml's app build and the windows job's: moonc's 50-80 s needs nothing of
       # git's history, the units' store, core.hbc or pnpm, which were 68 s before it one after another, the build left
@@ -337,6 +400,7 @@ jobs:
       # its own cache alone: hbc below)
       - uses: actions/cache/restore@v4
         id: store
+        if: env.LINUX_UI != 'pion'
         with:
           path: |
             .ci/mbc-store
@@ -348,11 +412,11 @@ jobs:
           restore-keys: |
             mbui-linux-${{ matrix.arch }}-m-${{ env.IMG }}-
             mbui-linux-${{ matrix.arch }}-m-
-      - if: github.ref != 'refs/heads/main'
+      - if: env.LINUX_UI != 'pion' && github.ref != 'refs/heads/main'
         run: mkdir -p .ci/mbc-store && mv .ci/mbc-store "$RUNNER_TEMP/store-main"
       - uses: actions/cache/restore@v4
         id: own
-        if: github.ref != 'refs/heads/main'
+        if: env.LINUX_UI != 'pion' && github.ref != 'refs/heads/main'
         with:
           path: |
             .ci/mbc-store
@@ -419,8 +483,14 @@ jobs:
       # (what a cut build left running stopped on main and a branch alike; a branch's store saved only of a build that
       # went through: a job that needs longer is made faster, never finished over several pushes, .github/AGENTS.md;
       # main's cut keeps what it compiled)
+      # (LINUX_UI=pion's CAS, main's, where it changed; no units of its own, its core.hbc kept below as mbui's is)
+      - if: always() && !cancelled() && env.LINUX_UI == 'pion' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/pion-ui
+        timeout-minutes: 1
+        continue-on-error: true
+        with: { mode: save, slot: "preview-linux-${{ matrix.arch }}", key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
       - name: The caches' keys, by what they hold
-        if: always() && steps.start.outcome == 'success'
+        if: always() && env.LINUX_UI != 'pion' && steps.start.outcome == 'success'
         run: |
           ok=${{ steps.build.outcome == 'success' && '1' || '' }}
           if [ -z "$ok" ]; then
@@ -502,7 +572,7 @@ jobs:
       # 44310664729, 44312202811). Keyed by that C, as pipeline.yml's "Moon's build, once moonc made the app's C": one
       # the same is not saved again; mbc's units are not moon's.)
       - id: moon-room
-        if: always() && github.ref == 'refs/heads/main' && steps.start.outcome == 'success'
+        if: always() && env.LINUX_UI != 'pion' && github.ref == 'refs/heads/main' && steps.start.outcome == 'success'
         run: |
           c=libs/ui/out/linux/app/_build/native/release/build/stillfail/stillfail/stillfail.c
           left=$(( JOB_END - $(date +%s) ))
@@ -1157,6 +1227,11 @@ jobs:
           echo "units: $(find .ci/mbc-store -mindepth 2 -maxdepth 2 -type d | wc -l)"
       # (each file of the app, mbui and the library given its content's mtime, as the other jobs do
       # before moon builds over a build restored: apps/mbui/scripts/moon-mtimes.sh)
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview-updater-${{ github.sha }}
+          path: ${{ runner.temp }}/updater
+      - run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe" >> "$GITHUB_ENV"
       - run: bash apps/mbui/scripts/moon-mtimes.sh
       - run: touch "$RUNNER_TEMP/start"
       # The app (APP=stillfail) built in the background from here on: cl /O2 of its C (some 46 MB) is ~55 s on the
@@ -1661,3 +1736,342 @@ jobs:
         with:
           path: ${{ env.PNPM_STORE }}
           key: ${{ env.PNPM_CACHE_KEY }}
+
+  # Windows on ARM64's app (apps/mbui/scripts/win.sh MBUI_WIN_ARCH=arm64): the same app cross-built on GitHub's x64
+  # Windows (clang-cl for aarch64, MSVC's, the SDK's and WebView2's ARM64 libraries; its engine, shell and ghostty-vt
+  # win32-arm64's, prebuilt: scripts/native.ts), its installer's program built for ARM64 and packed by x64's; every file
+  # of it checked to be ARM64's and to need no Visual C++ redistributable (win.sh setup). On a branch, the installer kept
+  # as the run's artifact; on main put, signed, on its own feed (win-arm64/mbui: /releases/latest/win-arm64-mbui). Its
+  # units' store and build are its own (mbui-win-arm64-*: an object of x64's is never one of ARM64's). Not run end to
+  # end: no runner here runs it.
+  windows-arm64:
+    needs: [what, updater-cross]
+    if: github.repository_owner == 'AFK-surf' && needs.what.outputs.win_arm64 == 'yes' && contains(fromJSON('["success","skipped"]'), needs.updater-cross.result)
+    runs-on: windows-2025
+    environment: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'production' || '' }}
+    # (a push's 5 minutes; by hand 10: a store with none of its units, its first run's)
+    timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MSYS: winsymlinks:nativestrict
+      HBC_CACHE: ${{ github.workspace }}/.ci/hbc
+      HBC_CACHE_KEEP: '3'
+      MBC_STORE: ${{ github.workspace }}/.ci/mbc-store
+      MBUI_WIN_ARCH: arm64
+    steps:
+      - name: The job's end
+        run: |
+          echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 8 ))" >> "$GITHUB_ENV"
+          [ "$GITHUB_REF" = refs/heads/main ] || echo "MBC_LIGHT_TESTS=stillfail/stillfail" >> "$GITHUB_ENV"
+      - shell: pwsh
+        run: |
+          $t = Get-Date
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache")
+          if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits"
+          if (Test-Path $kits) { $paths += $kits }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+            if ($vs) {
+              $vsRoot = $vs.Trim()
+              if (Test-Path $vsRoot) { $paths += $vsRoot }
+            }
+          }
+          Add-MpPreference -ExclusionPath $paths
+          $rt = "exclusions-only"
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+      - run: |
+          git config --global core.autocrlf false
+          git config --global http.lowSpeedLimit 1024
+          git config --global http.lowSpeedTime 20
+      - uses: actions/checkout@v5
+      - run: bash scripts/git-history.sh
+      - uses: ./.github/actions/node
+      - uses: ./.github/actions/msvc
+      - uses: ./.github/actions/mbui-moonbit
+        with: { tools: 'mbc chk pack' }
+      # (ARM64's engine, shell and ghostty-vt, which the app links and carries; x64's engine for its hermesc, which
+      # makes the core's bytecode here)
+      - name: The Windows natives' keys
+        id: native-keys
+        run: echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key engine win32-arm64)-$(node scripts/native.ts key ghostty-vt win32-arm64)-$(node scripts/native.ts key engine win32-x64)" >> "$GITHUB_OUTPUT"
+      - id: win-natives-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/stillfail-native
+          key: ${{ steps.native-keys.outputs.key }}
+      - name: The ARM64 engine, shell and ghostty-vt, prebuilt (the prebuild workflow's, when asked), and x64's hermesc
+        run: |
+          node scripts/native.ts fetch shell win32-arm64
+          node scripts/native.ts fetch engine win32-arm64
+          node scripts/native.ts fetch ghostty-vt win32-arm64
+          node scripts/native.ts fetch engine win32-x64
+      # (its build as main's last run left it, as the windows job's: moonc's C again only where it changed; keep
+      # out/mbc/win-arm64 so mbc's cl.exe shim keeps its mtime and moon skips recompiling all 42 runtime/host C/C++
+      # stubs, and keep out/webview2 so NuGet is not re-downloaded every run; never shares x64's out/win or out/mbc/win)
+      - uses: actions/cache/restore@v4
+        id: build-cache
+        with:
+          path: |
+            libs/ui/out/win-arm64
+            libs/ui/out/mbc/win-arm64
+            libs/ui/out/webview2
+          key: mbui-win-arm64-build-${{ github.sha }}
+          restore-keys: mbui-win-arm64-build-
+      - uses: actions/cache/restore@v4
+        id: store
+        with:
+          path: .ci/mbc-store
+          key: mbui-win-arm64-store-m-${{ github.sha }}
+          restore-keys: mbui-win-arm64-store-m-
+      - if: github.ref != 'refs/heads/main'
+        run: mkdir -p .ci/mbc-store && mv .ci/mbc-store "$RUNNER_TEMP/store-main"
+      - uses: actions/cache/restore@v4
+        id: own
+        if: github.ref != 'refs/heads/main'
+        with:
+          path: .ci/mbc-store
+          key: mbui-win-arm64-store-b-${{ github.sha }}
+          restore-keys: mbui-win-arm64-store-b-
+      - if: github.ref != 'refs/heads/main'
+        run: |
+          mkdir -p .ci/mbc-store && cp -a -n "$RUNNER_TEMP/store-main/." .ci/mbc-store/ && rm -rf "$RUNNER_TEMP/store-main"
+          echo "units: $(find .ci/mbc-store -mindepth 2 -maxdepth 2 -type d | wc -l)"
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview-updater-${{ github.sha }}
+          path: ${{ runner.temp }}/updater
+      - run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe" >> "$GITHUB_ENV"
+      - run: bash apps/mbui/scripts/moon-mtimes.sh
+      - run: touch "$RUNNER_TEMP/start"
+      # (in the background, as the windows job's: the core's bytecode made beside it)
+      - name: Build (APP=stillfail, ARM64), started
+        run: |
+          moon version --all
+          B=$RUNNER_TEMP/build; mkdir -p "$B"
+          nohup bash -c 'MBUI_WIN_CORE=0 bash apps/mbui/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" > /dev/null 2>&1 &
+          cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
+      # core.hbc: the windows job's (the same bytecode, made by the same x64 hermesc), kept by its inputs
+      - uses: actions/cache/restore@v4
+        id: hbc
+        with:
+          path: .ci/hbc
+          key: mbui-win-hbc-${{ github.sha }}
+          restore-keys: mbui-win-hbc-
+      - id: core
+        run: if HERMESC=$(cygpath -m "$(node scripts/native.ts path engine win32-x64)/hermesc.exe") bash apps/mbui/scripts/core.sh hermes-kept; then echo "kept=true" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.core.outputs.kept != 'true'
+        uses: ./.github/actions/setup
+        with: { node: 'false', pnpm-save: 'false' }
+      - if: steps.core.outputs.kept != 'true'
+        run: |
+          export npm_config_script_shell="$(cygpath -w "$(command -v bash)")"
+          (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline --reporter=append-only > "$RUNNER_TEMP/packages.log" 2>&1) || { cat "$RUNNER_TEMP/packages.log"; exit 1; }
+      - name: The core's bytecode (Hermes) and the installer's two programs (x64's, which packs; ARM64's)
+        run: |
+          # setup-bare (out/setup-bare*), reports-build (out/reports-arm64) and core (out/core, HBC_CACHE) write to
+          # disjoint directories, so run all three in parallel while the main ARM64 app builds in the background.
+          bash apps/mbui/scripts/win.sh setup-bare > "$RUNNER_TEMP/setup-bare.log" 2>&1 &
+          pid_setup=$!
+          bash apps/mbui/scripts/win.sh reports-build > "$RUNNER_TEMP/reports-build.log" 2>&1 &
+          pid_reports=$!
+          core_rc=0
+          bash apps/mbui/scripts/win.sh core | awk 'length($0) <= 500' || core_rc=$?
+          setup_rc=0
+          wait "$pid_setup" || setup_rc=$?
+          cat "$RUNNER_TEMP/setup-bare.log"
+          reports_rc=0
+          wait "$pid_reports" || reports_rc=$?
+          cat "$RUNNER_TEMP/reports-build.log"
+          [ "$core_rc" -eq 0 ] || exit "$core_rc"
+          [ "$setup_rc" -eq 0 ] || exit "$setup_rc"
+          [ "$reports_rc" -eq 0 ] || exit "$reports_rc"
+      - name: Build (APP=stillfail, ARM64), its installer, every file checked for ARM64
+        id: build
+        run: |
+          B=$RUNNER_TEMP/build
+          wait=$(( JOB_END - $(date +%s) - 50 )); [ "$wait" -ge 30 ] || wait=30
+          t0=$SECONDS
+          while [ ! -s "$B/status" ]; do
+            [ $((SECONDS - t0)) -lt $wait ] || { echo "::error::the build not done after $wait s"; tail -60 "$B/log"; exit 1; }
+            sleep 1
+          done
+          echo "(waited $((SECONDS - t0)) s for it)"
+          cat "$B/log"
+          [ "$(cat "$B/status")" = 0 ] || exit 1
+          bash apps/mbui/scripts/win.sh put
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            d=$(sh apps/mbui/scripts/mbui.sh)
+            c=$(sha256sum "$d/out/win-arm64/app/_build/native/release/build/stillfail/stillfail/stillfail.c" | cut -c1-16)
+            echo "BUILD_KEY=mbui-win-arm64-build-$c" >> "$GITHUB_ENV"
+          fi
+          n=$(git rev-list --count HEAD)
+          raw="$PWD/apps/mbui/out/setup-arm64/stillfail-setup-0.1.$n.exe.raw"
+          MBUI_SETUP_RAW="$raw" bash apps/mbui/scripts/win.sh setup
+          # (its raw form's SHA-256 beside it, for windows-arm64-setup to hold the --raw the ARM64 installer makes there to it)
+          sha256sum < "$raw" | awk '{ print $1 }' > "$raw.sha256"
+          ls -la apps/mbui/out/setup-arm64
+      - name: The ARM64 installer signed, put, checked, then its feed (win-arm64/mbui)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          MBUI_CACHE: ${{ runner.temp }}/mbui-release
+          STILLFAIL_DELTAS_SECONDS: 25
+        run: |
+          # (beta.sh's python3 and shasum, as the windows job gives them: Windows' python, Git Bash's sha256sum)
+          mkdir -p "$RUNNER_TEMP/bin" && printf '#!/bin/sh\nexec python "$@"\n' > "$RUNNER_TEMP/bin/python3" && chmod +x "$RUNNER_TEMP/bin/python3"
+          cat > "$RUNNER_TEMP/bin/shasum" <<'EOF'
+          #!/bin/sh
+          [ "$1" = -a ] && shift 2
+          sha256sum "$@" | sed 's/^\\//'
+          EOF
+          chmod +x "$RUNNER_TEMP/bin/shasum"
+          export PATH="$RUNNER_TEMP/bin:$PATH" PYTHONUTF8=1
+          bash apps/mbui/scripts/beta.sh win
+          bash apps/mbui/scripts/beta.sh publish win-arm64
+      # (windows-arm64-setup runs it on ARM64 Windows: its upload's failure is this job's)
+      - if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mbui-windows-arm64-${{ github.sha }}
+          path: |
+            apps/mbui/out/setup-arm64/*.exe
+            apps/mbui/out/setup-arm64/*.exe.raw.sha256
+          retention-days: 7
+      - if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mbui-windows-arm64-reports-${{ github.sha }}
+          path: apps/mbui/out/reports-arm64/*.exe
+          retention-days: 1
+      # Only save the ~120 MB ARM64 build cache when >= 38 s remain before JOB_END; an unguarded save with 26 s left
+      # cancelled an already-published green job at the 5-minute cliff (main preview #47169216057, 144480909830).
+      - name: Room for ARM64 build cache save
+        id: build-save-room
+        if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success' && env.BUILD_KEY != '' && env.BUILD_KEY != steps.build-cache.outputs.cache-matched-key
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -ge 38 ]; then
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "ARM64 build cache not saved (${left} s left, 38 needed)"
+          fi
+      - if: steps.build-save-room.outputs.ok == '1'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: |
+            libs/ui/out/win-arm64
+            libs/ui/out/mbc/win-arm64
+            libs/ui/out/webview2
+          key: ${{ env.BUILD_KEY }}
+      - name: The units, by what they hold
+        if: always() && !cancelled() && steps.build.outcome != 'skipped'
+        run: |
+          B=$RUNNER_TEMP/build
+          if [ "${{ steps.build.outcome }}" = success ]; then
+            sh apps/mbui/scripts/used.sh "$RUNNER_TEMP/start" .ci/mbc-store
+          else
+            [ ! -s "$B/winpid" ] || taskkill //F //T //PID "$(cat "$B/winpid")" > /dev/null 2>&1 || true
+            taskkill //F //IM moon.exe //IM moonc.exe //IM mbc.exe //IM clang-cl.exe //IM cl.exe //IM link.exe > /dev/null 2>&1 || true
+            sleep 1
+            find .ci/mbc-store -name '*.lock' -delete 2>/dev/null || true
+            [ "$GITHUB_REF" = refs/heads/main ] || { echo "a branch's build that did not go through: its store not saved"; exit 0; }
+          fi
+          left=$(( JOB_END - $(date +%s) ))
+          room=12; [ "${{ steps.build.outcome }}" != success ] || room=15
+          echo "units: $(find .ci/mbc-store -mindepth 2 -maxdepth 2 -type d 2>/dev/null | wc -l)"
+          if [ "$left" -ge "$room" ]; then
+            echo "STORE_KEY=mbui-win-arm64-store-${{ github.ref == 'refs/heads/main' && 'm' || 'b' }}-$(sh apps/mbui/scripts/held.sh .ci/mbc-store)" >> "$GITHUB_ENV"
+          else
+            echo "ARM64 units store not saved (${left} s left, ${room} needed)"
+          fi
+      - if: always() && !cancelled() && env.STORE_KEY != '' && env.STORE_KEY != steps.store.outputs.cache-matched-key && env.STORE_KEY != steps.own.outputs.cache-matched-key
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: .ci/mbc-store
+          key: ${{ env.STORE_KEY }}
+      # (main's build cut short: keep the app's C once moonc wrote it and mbc split it, as the windows job's moon-key,
+      # so the next run skips moonc instead of re-running it from the last green build and hitting the 5m cut again)
+      - name: The app's C, of a build cut short
+        id: moon-key
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.build.outcome == 'failure'
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          d=$(sh apps/mbui/scripts/mbui.sh)
+          c=$d/out/win-arm64/app/_build/native/release/build/stillfail/stillfail/stillfail.c
+          if [ "$left" -ge 15 ] && [ -s "$c" ] && grep -q '^mbc: stillfail\.c: .* units in ' "$d/out/mbc.log" 2>/dev/null; then
+            echo "key=mbui-win-arm64-build-moon-$(sha256sum "$c" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          else
+            echo "ARM64 build not saved (${left} s left)"
+          fi
+      - if: always() && !cancelled() && steps.moon-key.outputs.key != '' && steps.moon-key.outputs.key != steps.build-cache.outputs.cache-matched-key
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            libs/ui/out/win-arm64
+            libs/ui/out/mbc/win-arm64
+            libs/ui/out/webview2
+          key: ${{ steps.moon-key.outputs.key }}
+
+  # The ARM64 installer windows-arm64 made, run where it runs: on GitHub's windows-11-arm, put into a folder of this
+  # run's, put again over it as an update and taken away (apps/mbui/e2e/win/setup.sh, as the windows job runs x64's);
+  # every program it put there an ARM64 one.
+  windows-arm64-setup:
+    needs: windows-arm64
+    runs-on: windows-11-arm
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # (Defender's scan kept off what it writes and runs, as the windows job's: a new program's scan holds it open)
+      - shell: pwsh
+        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:LOCALAPPDATA
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            apps/mbui/e2e/win
+            apps/mbui/scripts/waitfor.mjs
+            scripts/download-artifact.sh
+          sparse-checkout-cone-mode: false
+      - run: bash scripts/download-artifact.sh "$GITHUB_RUN_ID" "mbui-windows-arm64-${{ github.sha }}" "$RUNNER_TEMP/setup"
+      - run: bash scripts/download-artifact.sh "$GITHUB_RUN_ID" "mbui-windows-arm64-reports-${{ github.sha }}" "$RUNNER_TEMP/reports"
+      - name: Watchdog stack capture tests (native ARM64 and x64 under Prism) on ARM64 Windows
+        run: |
+          "$RUNNER_TEMP/reports/reports_test_win-arm64.exe"
+          "$RUNNER_TEMP/reports/reports_test_win-x64.exe"
+      - name: Installed, updated and taken away (e2e/win/setup.sh), on ARM64 Windows
+        run: |
+          # (the system's own, as its registry keeps it: Git Bash is x64's, which Windows runs emulated, and every program
+          # it starts, PowerShell's .NET too, is told x64)
+          os=$(reg.exe query 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' //v PROCESSOR_ARCHITECTURE | tr -d '\r' | awk '/PROCESSOR_ARCHITECTURE/ { print $NF }')
+          echo "Windows on $os"
+          [ "$os" = ARM64 ] || { echo "::error::not an ARM64 Windows: $os"; exit 1; }
+          exe=$(ls "$RUNNER_TEMP"/setup/stillfail-setup-*.exe)
+          [ -s "$exe.raw.sha256" ] || { echo "::error::no $(basename "$exe").raw.sha256 beside the installer"; exit 1; }
+          bash apps/mbui/e2e/win/setup.sh "$exe"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: mbui-windows-arm64-setup-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/setup/*.log
+            ${{ runner.temp }}/setup/result.txt
+          if-no-files-found: warn

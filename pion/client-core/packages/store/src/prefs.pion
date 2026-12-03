@@ -464,6 +464,24 @@ pub fn apply_prefs_patch(
         }
       }
       prefs.set("reader", map_to_sorted_obj(kept_r))
+    } else if field == "fonts" && !is_null {
+      // (only the places said change; a face not there is an error: `fonts.put`; a value not an object fails
+      // `PrefsView`'s shape, `FontChoices`, as `conform` refuses it)
+      if !is_obj {
+        return Err("invalid:fonts")
+      }
+      let was = match prefs.get("fonts") {
+        Some(f) => f
+        None => base_codec::json_null()
+      }
+      match font_put(was, value) {
+        Err(slot) => return Err("invalid:fonts." + slot)
+        Ok(put) =>
+        match put {
+          base_codec::Json::Obj(fs) => if fs.length() > 0 { prefs.set("fonts", put) } else { prefs.remove("fonts") }
+          _ => prefs.remove("fonts")
+        }
+      }
     } else if field == "typography" && !is_null {
       // Kept only as chosen (null: a setting back to its default), each checked; none chosen: none kept.
       let was = match prefs.get("typography") {
@@ -620,6 +638,26 @@ pub fn apply_prefs_patch(
         }
         if field == "barsBy" {
           entry = bars_of(entry)
+        }
+        // (an action's keys, each a binding as the keymap has it, `keymap.ts`; one that is none refused)
+        if field == "keys" {
+          let said = match entry { base_codec::Json::Arr(xs) => xs; _ => [base_codec::Json::Null] }
+          let keys : Array[String] = []
+          for k in said {
+            let b = match k {
+              base_codec::Json::Str(x) => key_binding(x)
+              _ => None
+            }
+            match b {
+              Some(x) => if !keys.contains(x) { keys.push(x) }
+              None => return Err("invalid:keys." + sk)
+            }
+          }
+          let out : Array[base_codec::Json] = []
+          for k in keys {
+            out.push(base_codec::json_str(k))
+          }
+          entry = base_codec::json_arr(out)
         }
         if field == "chatTabs" {
           match entry {

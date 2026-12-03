@@ -485,17 +485,20 @@ fn decision_reply_card_node(v : @view.View, src : Source, here : MessageNodeHere
     // (its answer said in the chat, sent from here: the list goes to its end, as for words sent)
     @sfbase.sent_here_told(here.station + "\u{1}" + here.session, flies=false)
   }
-  @sf.ask_card_node(v, ground=fn() { @sf.alpha(@sf.theme().p.text, 0.05) }, fn(k) {
-    // (first on the card, reaching out to its top corners as 回复 under it reaches its foot's, as far from them: the
-    // field's ends where 回复's are, its words where its are, its corner concentric with the card's)
+  @sf.ask_glass_card_node(v, fn(k) {
+    // Top zone: recessed multiline field concentric with the 26pt card corner (`corner_inset = 8`, `row_corner = 18`),
+    // its inner text inset `S4` (16pt) aligning its placeholder to the exact 24pt left rail of `回复` below.
     k.box(fn(b) {
-      @sf.style_node(b, fn() { signin_typed.then(@sf.top_reach(@sf.button_height())) })
+      b
+      .width_share(Is(1.0))
+      .padding(Is((@sf.corner_inset, @sf.corner_inset, @sf.corner_inset, 12.0)))
+      |> ignore
       @sf.textarea_node(
         b,
         field,
         rows=2,
         most=8,
-        corner=@sf.top_reach_corner(@sf.button_height()),
+        corner=@sf.row_corner,
         placeholder_by=fn() {
           match m().card {
             Some({ placeholder, .. }) =>
@@ -509,24 +512,29 @@ fn decision_reply_card_node(v : @view.View, src : Source, here : MessageNodeHere
         },
         disabled=busy,
         solid=true,
-        card_words=true,
+        card_words=false,
       )
       |> ignore
     })
     |> ignore
-    @sf.ask_buttons_node(k, fn(f) {
-      @sf.button_node(
-        f,
-        fn() { @sf.t("web-main.decisions.reply") },
-        send,
-        tone=Primary,
-        busy~,
-        disabled=fn() { busy() || field.composed_said().trim(chars=" \n\t") == "" },
-        card_words=true,
-      )
+    // Bottom zone: hairline-separated action tray (`ask_tray_node`) with concentric `回复` button.
+    @settings.ask_tray_node(k, fn(tray) {
+      tray.box(fn(f) {
+        @sf.style_node(f, fn() { @sf.ask_foot.then(@ui.css("w=Full")) })
+        f.wraps(By(fn() { Some(@sf.ask_foot_lines()) }), reverse=true) |> ignore
+        @sf.button_node(
+          f,
+          fn() { @sf.t("web-main.decisions.reply") },
+          send,
+          tone=Primary,
+          busy~,
+          disabled=fn() { busy() || field.composed_said().trim(chars=" \n\t") == "" },
+          card_words=true,
+        )
+        |> ignore
+      })
       |> ignore
     })
-    |> ignore
   })
   |> ignore
 }

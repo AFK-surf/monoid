@@ -88,6 +88,8 @@ fn make_test_roster(ws : String) -> station_mesh::CloudRoster {
       },
     ],
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
 }
 
@@ -193,6 +195,8 @@ test "w17g1 R2 P1-1: refusal and local close idempotently drain admin_conns, doo
     mode: AdminStreamMode::ControlStream,
     rx_buf: Bytes::new(0),
     last_sse_ping_ms: 0L,
+    wants_zstd: false,
+    sse_zstd: None,
   })
   assert_0rtt(aconn.early.enqueue_early_request(201L), "enqueue 201")
   assert_0rtt(aconn.early.append_bytes(201L, "{\"method\":\"GET\",\"path\":\"/status\"}\n".to_bytes()), "append 201")
@@ -204,6 +208,8 @@ test "w17g1 R2 P1-1: refusal and local close idempotently drain admin_conns, doo
     mode: AdminStreamMode::AwaitingAuth,
     rx_buf: Bytes::new(0),
     last_sse_ping_ms: 0L,
+    wants_zstd: false,
+    sse_zstd: None,
   })
   assert_0rtt(aconn.early.enqueue_detecting(202L), "enqueue detecting 202")
   admin_streams.set(202L, AdminStreamState::{
@@ -214,6 +220,8 @@ test "w17g1 R2 P1-1: refusal and local close idempotently drain admin_conns, doo
     mode: AdminStreamMode::DetectingControl,
     rx_buf: Bytes::new(0),
     last_sse_ping_ms: 0L,
+    wants_zstd: false,
+    sse_zstd: None,
   })
 
   // Refusal on control stream

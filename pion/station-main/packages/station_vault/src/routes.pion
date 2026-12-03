@@ -1155,6 +1155,23 @@ pub fn handle_put_ask(
     if !sees_vault(v, viewer) || json_is_deleted(v) {
       return route_refuse(404, "vault_unknown", "no such vault here, or not one of yours")
     }
+    match form::json_field(Some(next), "to") {
+      Some(form::Json::Str(target_sub)) => {
+        let can_target = if json_str_f(v, "scope") == "workspace" {
+          let is_adm = match l.members.get(target_sub) {
+            Some(m) => is_admin_role(Some(m.role))
+            None => false
+          }
+          has_str(vault_members_of(v), target_sub) && is_adm
+        } else {
+          target_sub == json_str_f(v, "owner")
+        }
+        if !can_target {
+          return route_refuse(400, "vault_ask_target_invalid", "the key ask's target cannot manage this vault")
+        }
+      }
+      _ => ()
+    }
     if vault_has_wrapped_key(v, next_dev, next_box) {
       return route_ok(form::Json::Obj([("ask", next)]))
     }
@@ -1786,6 +1803,8 @@ pub fn handle_get_boxes(
   ctx : VaultRouteCtx,
   viewer : VaultViewer,
   chains_fn : Option[(String) -> form::Json] = None,
+  own_chains_fn : Option[(String, String) -> Array[form::Json]] = None,
+  chain_paths_fn : Option[(String) -> form::Json] = None,
 ) -> VaultRouteResponse {
   let l = match locked_for(ctx, viewer) {
     Ok(x) => x
@@ -1835,13 +1854,41 @@ pub fn handle_get_boxes(
       }
       None => ()
     }
-    return route_ok(
-      form::Json::Obj([
-        ("boxes", form::Json::Arr(kept)),
-        ("chains", form::Json::Obj(chain_fields)),
-        ("roles", form::Json::Obj(role_fields)),
-      ]),
-    )
+    let resp_fields : Array[(String, form::Json)] = [
+      ("boxes", form::Json::Arr(kept)),
+      ("chains", form::Json::Obj(chain_fields)),
+      ("roles", form::Json::Obj(role_fields)),
+    ]
+    match own_chains_fn {
+      Some(ofn) if viewer.sub != "" => {
+        let oc = ofn(l.ws, viewer.sub)
+        if oc.length() > 0 {
+          resp_fields.push(("ownChains", form::Json::Arr(oc)))
+        }
+      }
+      _ => ()
+    }
+    let path_fields : Array[(String, form::Json)] = []
+    match chain_paths_fn {
+      Some(pfn) => match pfn(l.ws) {
+        form::Json::Obj(fs) => {
+          for i in 0..<fs.length() {
+            if l.members.contains(fs[i].0) {
+              match fs[i].1 {
+                form::Json::Arr(arr) if arr.length() > 0 => path_fields.push(fs[i])
+                _ => ()
+              }
+            }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    if path_fields.length() > 0 {
+      resp_fields.push(("chainPaths", form::Json::Obj(path_fields)))
+    }
+    return route_ok(form::Json::Obj(resp_fields))
   }
   route_ok(form::Json::Obj([("boxes", form::Json::Arr(kept))]))
 }

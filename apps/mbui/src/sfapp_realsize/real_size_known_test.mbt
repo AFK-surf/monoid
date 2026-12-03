@@ -5,6 +5,7 @@
 // those a mode puts a sheet or panel up on counted again that day, once the workspace was held as a device holds it (a
 // chat asked `compact`, the sheet or panel reading the real values too).
 
+// Budget-raise: display primary tab labels and More slot double-chevron morph in mbui self-drawn bottom bar (bar_place_node.mbt, bar_menu_node.mbt)
 // Budget-raise: add Settings > Plugins row in settings_list.mbt for built-in Bitwarden plugin
 // Raised once, 2026-11-27: titled small sheets now show a concentric 44pt circular Liquid Glass close (`×`) button in
 // `libs/ui/src/controls/sheet_node.mbt` (`sheet_close_key_node` in `bar_row`), updating `phone settings-stations-existing`
@@ -136,8 +137,8 @@
 ///|
 let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone webdemo": (800, 535, 52),
-  "phone board": (492, 340, 45),
-  "phone board-side": (490, 336, 45),
+  "phone board": (545, 357, 47),
+  "phone board-side": (545, 357, 47),
   "phone home": (800, 535, 52),
   // (2026-11-28: bottom bar 4th slot opens the 5-row glass overflow menu with place labels in place of the icon-only
   // bar switcher: phone home-bars makes 28 fewer nodes and lays out 32 fewer, measuring 10 more for the menu rows'
@@ -148,16 +149,16 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone home-sheet": (905, 627, 66),
   "phone home-news": (800, 535, 52),
   "phone home-station-updates": (800, 535, 52),
-  "phone station-updates": (851, 575, 56),
+  "phone station-updates": (864, 568, 63),
   "phone home-station-updates-app": (800, 535, 52),
-  "phone station-updates-app": (865, 587, 60),
+  "phone station-updates-app": (884, 583, 68),
   "phone new-workspace": (854, 577, 58),
   "phone new-workspace-code": (864, 585, 61),
   "phone rail-menu": (800, 535, 52),
   "phone landing": (56, 35, 5),
   "phone landing-invited": (58, 36, 5),
   "phone blocked": (46, 30, 4),
-  "phone place": (378, 284, 44),
+  "phone place": (416, 310, 47),
   // (raised once, 2026-11-17: ⌘K's panel and the search page made as nodes, sfpages switcher.mbt finder_list_node,
   // sfdesk switcher.mbt switcher_node, sfpages search.mbt: what their old views built as they opened now made and laid
   // out by the tree; so phone search-jobs and search-results below, and wide switcher)
@@ -272,8 +273,8 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone place-stations": (475, 338, 45),
   // (lowered 2026-12-02: workspace profile rows show their station line, fitting one fewer row in the 360×740 viewport)
   "phone place-profiles": (633, 437, 75),
-  "phone place-remote": (355, 291, 29),
-  "phone place-remote-tabs": (355, 291, 29),
+  "phone place-remote": (396, 318, 32),
+  "phone place-remote-tabs": (396, 318, 32),
   "phone chat-remote": (1029, 663, 80),
   "phone chat-terminal-side": (1029, 663, 80),
   "phone reader": (472, 384, 25),

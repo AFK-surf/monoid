@@ -76,6 +76,8 @@ priv struct SettingsFixture {
   mut vault_off : Bool
   /// lin's vault on on another device of theirs, this one not set up yet (settings-vault-elsewhere): its row not keyed here
   mut vault_elsewhere : Bool
+  /// an untrusted personal vault from before a personal-lock replace awaits 24-word recovery (settings-vault-recover-replaced)
+  mut vault_recover_replaced : Bool
   /// secrets of lin's still in plain text from before security mode (settings-vault-plain), until encrypted
   mut plain_left : Int
   /// lin's own vault waiting to be keyed anew on Willow, a device holding its key taken out of the lock
@@ -221,6 +223,9 @@ priv struct SettingsFixture {
   /// Willow's own Codex login, not a profile yet, with its allowance as the core sends an offered login's
   /// (settings-profiles-offer: what is left of its week shown where it is listed, as a profile's is)
   mut offer_quota : Bool
+  /// Willow's own Codex, GitHub Copilot and Kiro logins, none a profile yet (settings-new-profile-offers: the add
+  /// page's list of them)
+  mut offers_three : Bool
   /// The same subscription independently signed in and borrowed on several stations.
   mut profile_hosts : Bool
   /// ChatGPT 团队 of a kind of login that cannot be shared (the station's `shareable` false:
@@ -285,6 +290,7 @@ let fx : SettingsFixture = {
   trouble: "",
   vault_off: false,
   vault_elsewhere: false,
+  vault_recover_replaced: false,
   plain_left: 0,
   vault_waits: false,
   vault_own: "",
@@ -351,6 +357,7 @@ let fx : SettingsFixture = {
   no_hours: false,
   several: false,
   offer_quota: false,
+  offers_three: false,
   profile_hosts: false,
   profile_unshareable: false,
   profile_one_owner: false,
@@ -781,6 +788,7 @@ fn fixture_reset() -> Unit {
   fx.trouble = ""
   fx.vault_off = false
   fx.vault_elsewhere = false
+  fx.vault_recover_replaced = false
   fx.plain_left = 0
   fx.vault_waits = false
   fx.vault_own = ""
@@ -834,6 +842,7 @@ fn fixture_reset() -> Unit {
   fx.no_hours = false
   fx.several = false
   fx.offer_quota = false
+  fx.offers_three = false
   fx.summary = false
   fx.many_profiles = false
   fx.profile_hosts = false
@@ -1425,6 +1434,7 @@ pub fn fixture_page(mode : String) -> String {
       up("", "settings/profile/ws1/st1/cc", 0)
     }
     "settings-new-profile-login" => fx.new_login = true
+    "settings-new-profile-offers" => fx.offers_three = true
     // the station takes a Claude token pasted for a sign-in: a subscription's page, signed in, or its sign-in failed; a new
     // subscription's
     "settings-claude-token" => fx.claude_token = true
@@ -1502,6 +1512,11 @@ pub fn fixture_page(mode : String) -> String {
     "settings-vault-elsewhere" => {
       fx.vault_off = true
       fx.vault_elsewhere = true
+    }
+    "settings-vault-recover-replaced" => {
+      fx.vault_own = "off"
+      fx.vault_off = true
+      fx.vault_recover_replaced = true
     }
     "settings-vault-plain" => fx.plain_left = 2
     "settings-vault-waits" => fx.vault_waits = true
@@ -1750,7 +1765,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-adb-second" => "adb:ws1/st2"
     "settings-profile-menu" | "settings-profile-lower" | "settings-profile-share" | "settings-profile-login" | "settings-profile-login-failed" | "settings-profile-login-station" | "settings-claude-token" | "settings-claude-token-seen" | "settings-claude-token-unread" | "settings-claude-token-login" =>
       "profile:ws1/st1#cc"
-    "settings-new-profile" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways"
+    "settings-new-profile" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-offers" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways"
     | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
     "settings-connect-menu" | "settings-connect-mode" => "connect:ws1/st1#k1"
     "settings-connect-run" | "settings-connect-switch" | "settings-slack-app" => "connect:ws1/st1#k1"
@@ -1758,7 +1773,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" => "connect:ws1/st1#k1"
     "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma"
     | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
-    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits"
+    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits"
     | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog"
     | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo"
     | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced"
@@ -3614,6 +3629,14 @@ fn fx_station(address : String) -> Json {
                 // (null where the fixture says none: a field left as it is, as field_made has it)
                 ("quota", if fx.offer_quota { fx_offer_quota() } else { Json::null() }),
               ]),
+              ..if fx.offers_three {
+                [
+                  obj([("runtime", str("copilot")), ("installed", Json::boolean(true)), ("loggedIn", Json::boolean(true)), ("email", str("lin-dev")), ("plan", str("pro")), ("planText", str("Pro")), ("usable", Json::boolean(true)), ("text", str("")), ("offered", Json::boolean(true)), ("quota", Json::null())]),
+                  obj([("runtime", str("kiro")), ("installed", Json::boolean(true)), ("loggedIn", Json::boolean(true)), ("email", str("lin@example.com")), ("plan", str("pro")), ("planText", str("Pro")), ("usable", Json::boolean(true)), ("text", str("")), ("offered", Json::boolean(true)), ("quota", Json::null())]),
+                ]
+              } else {
+                []
+              },
             ],
           ),
           (
@@ -5455,6 +5478,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
             []
           }),
           ("canCreateWorkspace", Json::boolean(fx.vault_workspace == "create")),
+          ..(if fx.vault_recover_replaced { [("canRecoverReplaced", Json::boolean(true))] } else { [] }),
           ("plainLeft", Json::number(fx.plain_left.to_double())),
           (
             "vaults",

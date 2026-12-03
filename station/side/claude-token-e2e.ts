@@ -12,12 +12,15 @@
 //   node station/side/claude-token-e2e.ts    (from a worktree with `pnpm run build:node` done in station/, an iroh relay
 //                                             (`node scripts/native.ts run iroh-relay -- iroh-relay --dev`, on :3340);
 //                                             PORT, default 8917, and PORT+1..+5 free; PORT+5 is the fake Anthropic's)
+//   STILLFAIL_MB_STATION_BIN=<host> node station/side/claude-token-e2e.ts
+//                                            (the same checks on the Pion station host, pion/station-host: each release
+//                                             holds it as `station/stillfail-station-pion`, its config `"engine": "pion"`)
 //
 // It prints a line per check and a table at the end, and exits 1 if any check failed. Real processes and a real relay:
 // a side test, not one of the deterministic ones.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 // The core, as the desktop app runs it: imported by its path at run time (see lock-e2e.ts).
 const CORE = "../../client/core-ts/src/hosts/node.ts";
@@ -34,6 +37,8 @@ const ORIGIN = `http://127.0.0.1:${PORT}`;
 const ANTHROPIC_PORT = PORT + 5;
 const RELAY = process.env.RELAY ?? "http://127.0.0.1:3340";
 const WORK = process.env.WORK ?? "/tmp/claude-token-e2e";
+/// The Pion station host to run in Node's stead (pion/station-host), as the launcher runs one: none, Node.
+const HOST = process.env.STILLFAIL_MB_STATION_BIN ?? "";
 const AUTH_KEY = "claude-token-e2e-auth-key-0123456789abcdef0123456789";
 
 const results: { check: string; seen: string; ok: boolean }[] = [];
@@ -114,7 +119,8 @@ const env = (dump: string) => ({
   STILLFAIL_NO_DISCOVERY: "1",
   STILLFAIL_MESH_NATIVE: native("mesh"),
   STILLFAIL_RUNNER: native("runner"),
-  STILLFAIL_PION_READER: native("pion-reader"),
+  // (the host's reader is STILLFAIL_MB_READER: the launcher takes STILLFAIL_PION_READER for a mesh front's program)
+  ...(HOST !== "" ? { STILLFAIL_PION_READER: "", STILLFAIL_MB_READER: native("pion-reader") } : { STILLFAIL_PION_READER: native("pion-reader") }),
   STILLFAIL_ANTHROPIC_API: `http://127.0.0.1:${ANTHROPIC_PORT}`,
   FAKE_DUMP: dump,
   // (what the fake tells a probe of a token login's allowance: 5 hours 3%, the week 12%)
@@ -126,11 +132,20 @@ function makeStation(name: string, enroll: string[]): Station {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(join(dir, "app/node/bin"), { recursive: true });
   mkdirSync(join(dir, "data/homes"), { recursive: true });
-  symlinkSync(join(ROOT, "station/dist"), join(dir, "app/station"));
+  if (HOST === "") symlinkSync(join(ROOT, "station/dist"), join(dir, "app/station"));
+  else {
+    // (a release as station-bundle.sh lays one, with the host beside the runner)
+    mkdirSync(join(dir, "app/station"), { recursive: true });
+    copyFileSync(HOST, join(dir, "app/station/stillfail-station-pion"));
+    copyFileSync(native("runner"), join(dir, "app/station/stillfail-runner"));
+    for (const f of ["stillfail-station-pion", "stillfail-runner"]) chmodSync(join(dir, "app/station", f), 0o755);
+  }
   symlinkSync(process.execPath, join(dir, "app/node/bin/node"));
-  execFileSync(native("launcher"), ["enroll", ...enroll, "--app", join(dir, "app"), "--data", join(dir, "data")], { env: env(dump), encoding: "utf8" });
+  // (the host enrolls itself, as the launcher has Node's main.js do it)
+  if (HOST === "") execFileSync(native("launcher"), ["enroll", ...enroll, "--app", join(dir, "app"), "--data", join(dir, "data")], { env: env(dump), encoding: "utf8" });
+  else execFileSync(HOST, ["enroll", ...enroll, "--data", join(dir, "data")], { env: env(dump), encoding: "utf8" });
   // No profile of its own to use: a chat on A and B runs on the profiles this test makes and lends.
-  writeFileSync(join(dir, "data/config.json"), JSON.stringify({ autoUpdate: false, maxNudges: 0, autoArchiveDays: 0, profiles: [] }));
+  writeFileSync(join(dir, "data/config.json"), JSON.stringify({ ...(HOST !== "" ? { engine: "pion" } : {}), autoUpdate: false, maxNudges: 0, autoArchiveDays: 0, profiles: [] }));
   const id = JSON.parse(readFileSync(join(dir, "data/mesh/cloud.json"), "utf8")).station as string;
   return { name, data: join(dir, "data"), id, dump };
 }

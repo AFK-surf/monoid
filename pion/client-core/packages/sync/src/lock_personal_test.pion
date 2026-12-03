@@ -44,6 +44,13 @@ struct PlHost {
   mut hold_base : Bool
   // (held writes fail as they are let go)
   mut hold_fails : Bool
+  // (the key made with nobody asked, not taken up yet)
+  mut fresh : Option[String]
+  // (its seed kept beside it, `#freshSeed`)
+  mut kept_seed : Bool
+  // (an unsealing held in `unseal_held` until let go of, the person still answering)
+  mut hold_unseal : Bool
+  unseal_held : Array[() -> Unit]
 }
 
 fn PlHost::new(seed : Bytes) -> PlHost {
@@ -68,6 +75,10 @@ fn PlHost::new(seed : Bytes) -> PlHost {
     held: [],
     hold_base: false,
     hold_fails: false,
+    fresh: None,
+    kept_seed: false,
+    hold_unseal: false,
+    unseal_held: [],
   }
 }
 
@@ -86,6 +97,9 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
         k(Err("unreadable"))
         return
       }
+      // (given out: the quiet key's mark and its seed let go of, as `DeviceIdentity` does in this make's turn)
+      self.fresh = None
+      self.kept_seed = false
       match self.id {
         Some(id) => k(Ok((id, None)))
         None => {
@@ -103,6 +117,15 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
     },
     unseal: fn(reason : String, k : (Result[Int, String]) -> Unit) -> Unit {
       self.asked.push(reason)
+      if self.hold_unseal {
+        self.hold_unseal = false
+        self.unseal_held.push(fn() -> Unit {
+          self.next += 1
+          self.seeds.set(self.next, self.seed)
+          k(Ok(self.next))
+        })
+        return
+      }
       match self.refuse {
         Some(w) => {
           k(Err(w))
@@ -114,6 +137,8 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
         k(Err("personal_no_key"))
         return
       }
+      self.fresh = None
+      self.kept_seed = false
       self.next += 1
       self.seeds.set(self.next, self.seed)
       k(Ok(self.next))
@@ -128,6 +153,47 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
       }
     },
     release: fn(h : Int) -> Unit { self.seeds.remove(h) },
+    make_quiet: fn(k : (Result[(String, Option[Int]), String]) -> Unit) -> Unit {
+      match self.id {
+        Some(id) => k(Ok((id, None)))
+        None => {
+          let id = ed25519_key_id(self.seed)
+          self.id = Some(id)
+          self.fresh = Some(id)
+          self.kept_seed = true
+          self.next += 1
+          self.seeds.set(self.next, self.seed)
+          k(Ok((id, Some(self.next))))
+        }
+      }
+    },
+    keep_fresh: fn(id : String) -> Option[Int] {
+      if id.length() == 0 {
+        self.kept_seed = false
+        return None
+      }
+      let mine = self.fresh == Some(id) && self.kept_seed
+      self.fresh = None
+      self.kept_seed = false
+      if mine {
+        self.next += 1
+        self.seeds.set(self.next, self.seed)
+        Some(self.next)
+      } else {
+        None
+      }
+    },
+    forget_fresh: fn(id : String, k : (Bool) -> Unit) -> Unit {
+      if self.id == Some(id) && self.fresh == Some(id) {
+        self.fresh = None
+        self.kept_seed = false
+        self.id = None
+        self.writes.push("forget " + id)
+        k(true)
+      } else {
+        k(false)
+      }
+    },
     sign_base: fn(_b : Bytes, k : (Option[Bytes]) -> Unit) -> Unit {
       if self.hold_base {
         self.held.push(fn() -> Unit { k(None) })
@@ -532,8 +598,10 @@ test "personal lock: forgetOwn asks the person, then lets go of the lock pinned,
   lw_must(core.personal_standing() == "replaced", "replaced")
   let _ = lw_call(core, 16, "lock.restartOwn", "{\"workspace\":\"" + LW_WS + "\"}")
   lw_must(lw_err(lw_frame(lw_frames(core), 16)) == "invalid_params", "a restart only outside")
+  h.kv.set(personal_aside_key("u-alice"), "[]")
   let _ = lw_call(core, 17, "lock.forgetOwn", "{\"workspace\":\"" + LW_WS + "\"}")
   lw_must(lw_ok(lw_frame(lw_frames(core), 17)), "ok")
+  lw_must(!h.kv.contains(personal_aside_key("u-alice")), "what was kept beside it let go of")
   lw_must(asked.length() == 1, "the person asked")
   lw_must(core.person_lock_kept_entries().length() == 0, "let go of")
   lw_must(kept.length() == 1 && kept[0] == ("u-alice", 0), "written as none")

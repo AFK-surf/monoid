@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "monoid_source_commit": "138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5",
-  "invar_target_commit": "9af3cd2e52c78dd742e29d83473f1a75bbb7d59b",
+  "monoid_source_commit": "fd92f58d671720eb494dbe5028c7ba82718c785f",
+  "invar_target_commit": "2cc8cdb48dbbb21b4d4cd0f63f07fbdabd8d8837",
   "scope": "libs/ui/src/controls (263 production files)",
   "pkg_aliases": {
     "glass": "lg",
@@ -22,9 +22,9 @@
   },
   "denominators": {
     "production_files": 263,
-    "production_loc": 75309,
+    "production_loc": 75695,
     "source_reachable_symbols": 540,
-    "source_reachable_calls": 7601,
+    "source_reachable_calls": 7628,
     "target_signature_exact_matched": 334,
     "target_signature_diff": 154,
     "target_missing_source_sig": 7,
@@ -33,7 +33,7 @@
       "@kit.*": 25,
       "tree_read_out_id": 1
     },
-    "int_unit_annotations": 306,
+    "int_unit_annotations": 307,
     "ordered_map_boundaries": 4
   },
   "forbidden_false_mappings": [
@@ -543,7 +543,7 @@
       "call_count": 6,
       "sample_locations": [
         "libs/ui/src/controls/accent_pick.mbt:170",
-        "libs/ui/src/controls/reader_layout_node.mbt:450",
+        "libs/ui/src/controls/reader_layout_node.mbt:451",
         "libs/ui/src/controls/seg_node.mbt:224",
         "libs/ui/src/controls/slider_node.mbt:28",
         "libs/ui/src/controls/stops_node.mbt:64"
@@ -1018,7 +1018,7 @@
       "call_count": 2,
       "sample_locations": [
         "libs/ui/src/controls/accent_pick.mbt:235",
-        "libs/ui/src/controls/reader_layout_node.mbt:514"
+        "libs/ui/src/controls/reader_layout_node.mbt:515"
       ]
     },
     {
@@ -1442,7 +1442,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/reader_node.mbt:1758"
+        "libs/ui/src/controls/reader_node.mbt:1759"
       ]
     },
     {
@@ -2206,7 +2206,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/loupe_node.mbt:15"
+        "libs/ui/src/controls/loupe_node.mbt:12"
       ]
     },
     {
@@ -2358,7 +2358,7 @@
       "call_count": 2,
       "sample_locations": [
         "libs/ui/src/controls/glass.mbt:21",
-        "libs/ui/src/controls/reader_node.mbt:1765"
+        "libs/ui/src/controls/reader_node.mbt:1766"
       ]
     },
     {
@@ -2457,9 +2457,8 @@
         "param_labels: mbui=[radius?, solid?, merge?, active?, shadow?, solid_edge?, clips?] vs invar=[radius?, solid?, merge?, active~, shadow~, solid_edge~, clips~]"
       ],
       "ordered_map_boundary": false,
-      "call_count": 4,
+      "call_count": 3,
       "sample_locations": [
-        "libs/ui/src/controls/ask_card_node.mbt:40",
         "libs/ui/src/controls/glass.mbt:217",
         "libs/ui/src/controls/offers_node.mbt:337",
         "libs/ui/src/controls/small_panel_node.mbt:13"
@@ -2670,8 +2669,8 @@
         "libs/ui/src/controls/about_mark_node.mbt:44",
         "libs/ui/src/controls/bar_pill_group_node.mbt:40",
         "libs/ui/src/controls/button_node.mbt:202",
-        "libs/ui/src/controls/page_node.mbt:1016",
-        "libs/ui/src/controls/page_node.mbt:2633"
+        "libs/ui/src/controls/page_node.mbt:1015",
+        "libs/ui/src/controls/page_node.mbt:2584"
       ]
     },
     {
@@ -3563,9 +3562,10 @@
         "param_type[5]: mbui=() -> (Double, Double, Int64) vs invar=() -> (Double, Int64)"
       ],
       "ordered_map_boundary": false,
-      "call_count": 1,
+      "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1003"
+        "libs/ui/src/controls/ask_card_node.mbt:40",
+        "libs/ui/src/controls/sheet_node.mbt:1041"
       ]
     },
     {
@@ -3647,7 +3647,7 @@
       "call_count": 2,
       "sample_locations": [
         "libs/ui/src/controls/accent_pick.mbt:277",
-        "libs/ui/src/controls/reader_layout_node.mbt:532"
+        "libs/ui/src/controls/reader_layout_node.mbt:533"
       ]
     },
     {
@@ -4343,7 +4343,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/page_node.mbt:2111"
+        "libs/ui/src/controls/page_node.mbt:2066"
       ]
     },
     {
@@ -5180,8 +5180,8 @@
       "sample_locations": [
         "libs/ui/src/controls/accent_pick.mbt:240",
         "libs/ui/src/controls/accent_pick.mbt:276",
-        "libs/ui/src/controls/reader_layout_node.mbt:519",
-        "libs/ui/src/controls/reader_layout_node.mbt:531",
+        "libs/ui/src/controls/reader_layout_node.mbt:520",
+        "libs/ui/src/controls/reader_layout_node.mbt:532",
         "libs/ui/src/controls/slider_node.mbt:56"
       ]
     },
@@ -5209,7 +5209,7 @@
       "call_count": 4,
       "sample_locations": [
         "libs/ui/src/controls/accent_pick.mbt:174",
-        "libs/ui/src/controls/reader_layout_node.mbt:454",
+        "libs/ui/src/controls/reader_layout_node.mbt:455",
         "libs/ui/src/controls/slider_node.mbt:32",
         "libs/ui/src/controls/stops_node.mbt:64"
       ]
@@ -5239,8 +5239,8 @@
       "sample_locations": [
         "libs/ui/src/controls/accent_pick.mbt:239",
         "libs/ui/src/controls/accent_pick.mbt:295",
-        "libs/ui/src/controls/reader_layout_node.mbt:518",
-        "libs/ui/src/controls/reader_layout_node.mbt:573",
+        "libs/ui/src/controls/reader_layout_node.mbt:519",
+        "libs/ui/src/controls/reader_layout_node.mbt:574",
         "libs/ui/src/controls/slider_node.mbt:55"
       ]
     },
@@ -5269,8 +5269,8 @@
       "sample_locations": [
         "libs/ui/src/controls/accent_pick.mbt:302",
         "libs/ui/src/controls/accent_pick.mbt:305",
-        "libs/ui/src/controls/reader_layout_node.mbt:564",
-        "libs/ui/src/controls/reader_layout_node.mbt:567",
+        "libs/ui/src/controls/reader_layout_node.mbt:565",
+        "libs/ui/src/controls/reader_layout_node.mbt:568",
         "libs/ui/src/controls/slider_node.mbt:54"
       ]
     },
@@ -5323,7 +5323,7 @@
       "ordered_map_boundary": false,
       "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:353",
+        "libs/ui/src/controls/button_node.mbt:358",
         "libs/ui/src/controls/page_node.mbt:285",
         "libs/ui/src/controls/reader_node.mbt:1079",
         "libs/ui/src/controls/reader_node.mbt:1100"
@@ -5841,7 +5841,7 @@
       "call_count": 2,
       "sample_locations": [
         "libs/ui/src/controls/menu_node.mbt:217",
-        "libs/ui/src/controls/menu_node.mbt:1269"
+        "libs/ui/src/controls/menu_node.mbt:1303"
       ]
     },
     {
@@ -5867,7 +5867,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/menu_node.mbt:1287"
+        "libs/ui/src/controls/menu_node.mbt:1322"
       ]
     },
     {
@@ -5896,7 +5896,7 @@
         "libs/ui/src/controls/confirm_node.mbt:164",
         "libs/ui/src/controls/control_look_node.mbt:106",
         "libs/ui/src/controls/control_look_node.mbt:177",
-        "libs/ui/src/controls/menu_node.mbt:864",
+        "libs/ui/src/controls/menu_node.mbt:898",
         "libs/ui/src/controls/panel_node.mbt:377"
       ]
     },
@@ -5924,7 +5924,7 @@
       "call_count": 2,
       "sample_locations": [
         "libs/ui/src/controls/control_look_node.mbt:105",
-        "libs/ui/src/controls/menu_node.mbt:861"
+        "libs/ui/src/controls/menu_node.mbt:895"
       ]
     },
     {
@@ -7212,7 +7212,7 @@
       "sample_locations": [
         "libs/ui/src/controls/choice_row_node.mbt:70",
         "libs/ui/src/controls/filter_pill_node.mbt:201",
-        "libs/ui/src/controls/sheet_shows_node.mbt:477",
+        "libs/ui/src/controls/sheet_shows_node.mbt:481",
         "libs/ui/src/controls/text_action_node.mbt:85"
       ]
     },
@@ -7612,7 +7612,7 @@
       "ordered_map_boundary": false,
       "call_count": 12,
       "sample_locations": [
-        "libs/ui/src/controls/bar_menu_node.mbt:62",
+        "libs/ui/src/controls/bar_menu_node.mbt:89",
         "libs/ui/src/controls/button_while_node.mbt:63",
         "libs/ui/src/controls/chooser_button_node.mbt:30",
         "libs/ui/src/controls/chooser_node.mbt:83",
@@ -7918,7 +7918,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/menu_node.mbt:1479"
+        "libs/ui/src/controls/menu_node.mbt:1516"
       ]
     },
     {
@@ -8093,8 +8093,8 @@
       "call_count": 3,
       "sample_locations": [
         "libs/ui/src/controls/action_sheet_node.mbt:122",
-        "libs/ui/src/controls/bar_menu_node.mbt:139",
-        "libs/ui/src/controls/menu_node.mbt:453"
+        "libs/ui/src/controls/bar_menu_node.mbt:182",
+        "libs/ui/src/controls/menu_node.mbt:460"
       ]
     },
     {
@@ -8800,7 +8800,7 @@
         "libs/ui/src/controls/accent_pick.mbt:212",
         "libs/ui/src/controls/player_node.mbt:1604",
         "libs/ui/src/controls/player_node.mbt:2535",
-        "libs/ui/src/controls/reader_layout_node.mbt:490"
+        "libs/ui/src/controls/reader_layout_node.mbt:491"
       ]
     },
     {
@@ -8865,9 +8865,9 @@
       "sample_locations": [
         "libs/ui/src/controls/accent_pick.mbt:182",
         "libs/ui/src/controls/accent_pick.mbt:193",
-        "libs/ui/src/controls/reader_layout_node.mbt:468",
         "libs/ui/src/controls/reader_layout_node.mbt:469",
-        "libs/ui/src/controls/reader_layout_node.mbt:478"
+        "libs/ui/src/controls/reader_layout_node.mbt:470",
+        "libs/ui/src/controls/reader_layout_node.mbt:479"
       ]
     },
     {
@@ -9848,7 +9848,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/menu_node.mbt:471"
+        "libs/ui/src/controls/menu_node.mbt:478"
       ]
     },
     {
@@ -10451,13 +10451,13 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 5,
+      "call_count": 7,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:353",
+        "libs/ui/src/controls/button_node.mbt:358",
         "libs/ui/src/controls/hover_card_node.mbt:93",
         "libs/ui/src/controls/hover_card_node.mbt:581",
-        "libs/ui/src/controls/player_node.mbt:25",
-        "libs/ui/src/controls/popover_shell_node.mbt:37"
+        "libs/ui/src/controls/panel_node.mbt:499",
+        "libs/ui/src/controls/panel_node.mbt:510"
       ]
     },
     {
@@ -10634,7 +10634,7 @@
       "ordered_map_boundary": false,
       "call_count": 8,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:367",
+        "libs/ui/src/controls/button_node.mbt:372",
         "libs/ui/src/controls/chat_list.mbt:98",
         "libs/ui/src/controls/chat_list.mbt:99",
         "libs/ui/src/controls/check_node.mbt:135",
@@ -11463,7 +11463,7 @@
         "libs/ui/src/controls/agent_stats_node.mbt:245",
         "libs/ui/src/controls/chat_list.mbt:168",
         "libs/ui/src/controls/chat_list.mbt:227",
-        "libs/ui/src/controls/menu_node.mbt:313",
+        "libs/ui/src/controls/menu_node.mbt:320",
         "libs/ui/src/controls/parts.mbt:23"
       ]
     },
@@ -11536,11 +11536,11 @@
       "ordered_map_boundary": false,
       "call_count": 5,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:315",
+        "libs/ui/src/controls/button_node.mbt:262",
         "libs/ui/src/controls/chooser_button_node.mbt:75",
         "libs/ui/src/controls/hold_button_node.mbt:136",
         "libs/ui/src/controls/small_panel_node.mbt:61",
-        "libs/ui/src/controls/way_in_node.mbt:259"
+        "libs/ui/src/controls/way_in_node.mbt:265"
       ]
     },
     {
@@ -12251,10 +12251,9 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 4,
+      "call_count": 3,
       "sample_locations": [
-        "libs/ui/src/controls/glyph.mbt:236",
-        "libs/ui/src/controls/glyph.mbt:255",
+        "libs/ui/src/controls/glyph.mbt:292",
         "libs/ui/src/controls/marks_node.mbt:60",
         "libs/ui/src/controls/segments_node.mbt:41"
       ]
@@ -12319,7 +12318,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/way_in_node.mbt:312"
+        "libs/ui/src/controls/way_in_node.mbt:318"
       ]
     },
     {
@@ -12561,7 +12560,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1121"
+        "libs/ui/src/controls/sheet_node.mbt:1162"
       ]
     },
     {
@@ -12633,8 +12632,8 @@
       "ordered_map_boundary": false,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1094",
-        "libs/ui/src/controls/sheet_node.mbt:1101"
+        "libs/ui/src/controls/sheet_node.mbt:1135",
+        "libs/ui/src/controls/sheet_node.mbt:1142"
       ]
     },
     {
@@ -12660,9 +12659,9 @@
       "ordered_map_boundary": false,
       "call_count": 3,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:596",
-        "libs/ui/src/controls/sheet_node.mbt:611",
-        "libs/ui/src/controls/sheet_node.mbt:1658"
+        "libs/ui/src/controls/sheet_node.mbt:606",
+        "libs/ui/src/controls/sheet_node.mbt:624",
+        "libs/ui/src/controls/sheet_node.mbt:1707"
       ]
     },
     {
@@ -12886,7 +12885,7 @@
       "call_count": 21,
       "sample_locations": [
         "libs/ui/src/controls/ask_outcome_node.mbt:23",
-        "libs/ui/src/controls/button_node.mbt:367",
+        "libs/ui/src/controls/button_node.mbt:372",
         "libs/ui/src/controls/check_node.mbt:135",
         "libs/ui/src/controls/motion.mbt:30",
         "libs/ui/src/controls/motion.mbt:37"
@@ -12915,8 +12914,8 @@
       "ordered_map_boundary": false,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/bar_menu_node.mbt:194",
-        "libs/ui/src/controls/bar_menu_node.mbt:206"
+        "libs/ui/src/controls/bar_menu_node.mbt:237",
+        "libs/ui/src/controls/bar_menu_node.mbt:249"
       ]
     },
     {
@@ -12944,8 +12943,8 @@
       "ordered_map_boundary": false,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/bar_menu_node.mbt:196",
-        "libs/ui/src/controls/bar_menu_node.mbt:209"
+        "libs/ui/src/controls/bar_menu_node.mbt:239",
+        "libs/ui/src/controls/bar_menu_node.mbt:252"
       ]
     },
     {
@@ -13118,7 +13117,7 @@
       "ordered_map_boundary": false,
       "call_count": 3,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:256",
+        "libs/ui/src/controls/button_node.mbt:257",
         "libs/ui/src/controls/check_node.mbt:120",
         "libs/ui/src/controls/markdown_node.mbt:1502"
       ]
@@ -13339,7 +13338,7 @@
       "ordered_map_boundary": false,
       "call_count": 6,
       "sample_locations": [
-        "libs/ui/src/controls/glyph.mbt:289",
+        "libs/ui/src/controls/glyph.mbt:326",
         "libs/ui/src/controls/mark_node.mbt:91",
         "libs/ui/src/controls/picture.mbt:8",
         "libs/ui/src/controls/picture.mbt:17",
@@ -13369,11 +13368,11 @@
       "ordered_map_boundary": false,
       "call_count": 8,
       "sample_locations": [
-        "libs/ui/src/controls/glyph.mbt:135",
-        "libs/ui/src/controls/glyph.mbt:175",
-        "libs/ui/src/controls/glyph.mbt:175",
-        "libs/ui/src/controls/glyph.mbt:180",
-        "libs/ui/src/controls/glyph.mbt:181"
+        "libs/ui/src/controls/glyph.mbt:171",
+        "libs/ui/src/controls/glyph.mbt:211",
+        "libs/ui/src/controls/glyph.mbt:211",
+        "libs/ui/src/controls/glyph.mbt:217",
+        "libs/ui/src/controls/glyph.mbt:218"
       ]
     },
     {
@@ -14411,7 +14410,7 @@
       "sample_locations": [
         "libs/ui/src/controls/parts.mbt:254",
         "libs/ui/src/controls/parts.mbt:264",
-        "libs/ui/src/controls/presenters.mbt:404"
+        "libs/ui/src/controls/presenters.mbt:409"
       ]
     },
     {
@@ -14437,7 +14436,7 @@
         "source_sig_missing: symbol not found in pkg.generated.mbti"
       ],
       "ordered_map_boundary": null,
-      "call_count": 140,
+      "call_count": 142,
       "sample_locations": [
         "libs/ui/src/controls/card_sep_node.mbt:11",
         "libs/ui/src/controls/chooser_node.mbt:138",
@@ -14479,8 +14478,8 @@
       "ordered_map_boundary": false,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:565",
-        "libs/ui/src/controls/sheet_node.mbt:1804"
+        "libs/ui/src/controls/sheet_node.mbt:574",
+        "libs/ui/src/controls/sheet_node.mbt:1853"
       ]
     },
     {
@@ -14534,8 +14533,8 @@
       "ordered_map_boundary": false,
       "call_count": 36,
       "sample_locations": [
-        "libs/ui/src/controls/glyph.mbt:229",
-        "libs/ui/src/controls/glyph.mbt:232",
+        "libs/ui/src/controls/glyph.mbt:266",
+        "libs/ui/src/controls/glyph.mbt:269",
         "libs/ui/src/controls/markdown_node.mbt:103",
         "libs/ui/src/controls/markdown_node.mbt:166",
         "libs/ui/src/controls/markdown_node.mbt:167"
@@ -14565,10 +14564,10 @@
       "call_count": 6,
       "sample_locations": [
         "libs/ui/src/controls/parts.mbt:291",
-        "libs/ui/src/controls/presenters.mbt:640",
-        "libs/ui/src/controls/presenters.mbt:962",
-        "libs/ui/src/controls/presenters.mbt:1075",
-        "libs/ui/src/controls/presenters.mbt:1634"
+        "libs/ui/src/controls/presenters.mbt:660",
+        "libs/ui/src/controls/presenters.mbt:983",
+        "libs/ui/src/controls/presenters.mbt:1096",
+        "libs/ui/src/controls/presenters.mbt:1655"
       ]
     },
     {
@@ -14597,7 +14596,7 @@
         "libs/ui/src/controls/parts.mbt:254",
         "libs/ui/src/controls/parts.mbt:264",
         "libs/ui/src/controls/presented_windows.mbt:11",
-        "libs/ui/src/controls/presenters.mbt:404"
+        "libs/ui/src/controls/presenters.mbt:409"
       ]
     },
     {
@@ -14718,7 +14717,7 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 148,
+      "call_count": 150,
       "sample_locations": [
         "libs/ui/src/controls/address_bar_node.mbt:40",
         "libs/ui/src/controls/agent_stats_node.mbt:215",
@@ -14815,8 +14814,8 @@
       "call_count": 3,
       "sample_locations": [
         "libs/ui/src/controls/menu_node.mbt:280",
-        "libs/ui/src/controls/presenters.mbt:634",
-        "libs/ui/src/controls/presenters.mbt:635"
+        "libs/ui/src/controls/presenters.mbt:654",
+        "libs/ui/src/controls/presenters.mbt:655"
       ]
     },
     {
@@ -14843,10 +14842,10 @@
       "call_count": 6,
       "sample_locations": [
         "libs/ui/src/controls/parts.mbt:288",
-        "libs/ui/src/controls/presenters.mbt:637",
-        "libs/ui/src/controls/presenters.mbt:958",
-        "libs/ui/src/controls/presenters.mbt:1072",
-        "libs/ui/src/controls/presenters.mbt:1615"
+        "libs/ui/src/controls/presenters.mbt:657",
+        "libs/ui/src/controls/presenters.mbt:979",
+        "libs/ui/src/controls/presenters.mbt:1093",
+        "libs/ui/src/controls/presenters.mbt:1636"
       ]
     },
     {
@@ -14880,7 +14879,7 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 372,
+      "call_count": 375,
       "sample_locations": [
         "libs/ui/src/controls/accent_pick.mbt:67",
         "libs/ui/src/controls/accent_pick.mbt:109",
@@ -15024,7 +15023,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:2020"
+        "libs/ui/src/controls/sheet_node.mbt:2069"
       ]
     },
     {
@@ -15050,7 +15049,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:2018"
+        "libs/ui/src/controls/sheet_node.mbt:2067"
       ]
     },
     {
@@ -15136,7 +15135,7 @@
       "ordered_map_boundary": null,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1728"
+        "libs/ui/src/controls/sheet_node.mbt:1777"
       ]
     },
     {
@@ -16241,6 +16240,15 @@
           "has_default": false
         },
         {
+          "name": "nsegs",
+          "ty": "Int",
+          "unit": "none",
+          "str_param": "",
+          "map_boundary": "none",
+          "is_optional": false,
+          "has_default": false
+        },
+        {
           "name": "ime_action_told",
           "ty": "Int",
           "unit": "none",
@@ -16304,15 +16312,15 @@
       "source_pkg": "ui/ui",
       "source_sig": "pub struct Ctx { nodes : Array[Node] mut count : Int32 mut cur : Int32 mut id_seed : Int32 id_stack : Array[Int32] mut width : Double mut height : Double mut window_w : Double mut window_h : Double mut scale : Double mut whole_px : Bool mut clock : Double mut dt : Double mut last_now : Double mut frame_no : Int32 mut words_k : Double mut build_no : Int32 mut sideways_depth : Int32 mut bones : Int64 mut wants_frame : Bool mut wake_at : Double mut wake_waited : Double mut frame_rest : Bool mut frame_unasked : Bool mut frame_by : SourceLoc? mut wake_by : SourceLoc? mut page_in_hand : Bool mut hit_ids : Array[Int32] mut hit_rects : Array[Double] mut next_hit_ids : Array[Int32] mut next_hit_rects : Array[Double] mut hit_clips : Array[Double] mut next_hit_clips : Array[Double] mut hit_ends : Array[Int32] mut next_hit_ends : Array[Int32] mut hit_marks : Array[Int32] mut next_hit_marks : Array[Int32] built_ids : Map[Int32, Int32] marks_ahead : Map[Int32, Int32] focus_ahead : Map[Int32, Focusable] mut points : Map[Int32, Bool] mut passes : Map[Int32, Bool] mut next_passes : Map[Int32, Bool] mut passing : Int32 mut next_points : Map[Int32, Bool] next_point_hits : Array[Int32] mut scroll_ids : Array[Int32] mut scroll_rects : Array[Double] mut next_scroll_ids : Array[Int32] mut next_scroll_rects : Array[Double] mut bars : Array[BarAt] mut next_bars : Array[BarAt] across_seen : Array[(Int32, Double, Double)] floating : Array[Int32] mut bar_near : Int32 mut bar_drag : Int32 mut px : Double mut py : Double mut down : Bool mut hover : Int32 hover_in : Array[Int32] press_on : Array[Int32] mut active : Int32 mut focus : Int32 clicked : Array[Int32] double_clicked : Array[Int32] mut last_click : (Int32, Double, Double, Double) mut clicks : Int32 mut press_run : (Int32, Double, Double, Double) mut drag_scroll : Int32 mut press_chain : Array[Int32] mut claimed : Bool mut dragging : Bool mut following : Bool mut press_x : Double mut press_at : Double mut press_strayed : Bool mut press_late : Bool mut pointer_t : Double mut held_told : Double mut held_on : Int32 mut held_build : Int32 mut press_seen : Press mut press_seen_frame : Int32 mut press_was_down : Bool mut press_seen_at : Double mut press_mods : Int32 mut tapped : (Double, Double)? mut taken_at : Double mut press_y : Double mut last_y : Double mut last_x : Double mut vel_x : Double mut last_t : Double mut vel : Double mut editor_drag : Bool mut handle_drag : Int32 mut editor_tap : Int32 mut handle_which : Int32 mut word_drag : Int32 mut last_tap : (Int32, Double, Double, Double) mut menu_sig : String mut edit_can_told : Int32 mut handle_dy : Double lists : Map[Int32, ListState] editors : Map[Int32, EditorState] dev : DeviceState springs : Map[Int32, SpringPath] movers : Array[MoverEntry] mut cycling : Bool cycles : Array[(Double, SourceLoc)] periodic : Array[(Double, SourceLoc)] mut motion_left : Bool mut motion_read : Bool mut fiber_frame : Bool mut motion_unstarted : Bool mut took_input : Bool mut read_back_moved : Bool mut read_back_key : String mut read_back_whole : Bool laid_reads : Map[Int32, ((Double, Double, Double, Double)?, SourceLoc)] size_reads : Map[Int32, ((Double, Double)?, SourceLoc)] place_reads : Map[Int32, (String, (Int32, Double, Double)?)] info_reads : Array[(String, () -> Bool)] row_reads : Map[(Int32, Int32), (String, Double?)] words_reads : Map[String, Bool] words_shape_reads : Map[String, Bool] left_ids : Map[Int32, Bool] left_reads : Map[Int32, (Bool, SourceLoc)] cut_ids : Map[Int32, Bool] laid_watch : Map[Int32, Int32] tallest_h : Map[Int32, Double] mut tallest_new : Bool laid_rects : Map[Int32, (Double, Double, Double, Double)] shown_watch : Map[Int32, (Int32, String)] shown_spans : Map[Int32, (Double, Double)] mut nav_rest : Double mut clear : (Double, Double, Double) host_rec : HostRec covers : Map[Int32, CoverState] cover_asks : Array[CoverAsk] mut owner : Int32 mut stint : Int32 owned : Map[Int32, Array[Int32]] owned_releases : Map[Int32, OwnedReleases] mut back : ((Int32, Double, Double, Double, Double) -> Unit)? mut back_node : Int32 mut back_edge : Double mut back_next : ((Int32, Double, Double, Double, Double) -> Unit)? mut back_layer_next : Int32 mut back_within : Int32 mut back_node_next : Int32 mut back_edge_next : Double mut back_island : @view.NodeId? mut back_island_next : @view.NodeId? mut back_chain : BackList mut back_chain_next : BackList layer_gen : Map[Int32, Int32] mut layer_hook : ((Dismiss) -> Unit)? layer_on_dismiss : Map[Int32, (Int32, (Dismiss) -> Unit)] layer_retired : Map[Int32, Int32] layers_gone : @set.Set[Int32] mut back_held : BackHeld? mut back_off : Bool mut forward_held : BackHeld? mut forward_off : Bool mut back_told : Bool mut edge : Int32 mut theme : Theme mut theme_wide : Theme mut theme_narrow : Theme? mut narrow_below : Double mut narrow : Bool inners : Array[Int32] inners_or : Array[Int32] move_runs : Array[MoveRun] mut shown_now : Map[String, MoveShown] mut shown_last : Map[String, MoveShown] move_seen : Map[String, Int32] arounds : Array[Int32] inner_faults : Array[String] mut corner_ladder : Array[Double] mut corner_fit : @paint.CornerFit? lit_asked : @set.Set[Int32] hand_chooses : @set.Set[Int32] mut hand_was : (Double, Double) mut hand_moved : Bool mut lit_apart : Double mut lit_reach : Double mut lit_all : Bool mut lit_every : Bool mut window_corner : Double window_corners : FixedArray[Double] mut direction : Direction sems : Array[Sem] mut sem_hide : Int32 asked_actions : Array[(Int32, @view.Action)] actions : Array[(Int32, @view.Action)] a11y : A11yTold mut focus_visible : Bool mut focus_roved : Bool mut focus_before : Int32 mut focusables : Array[Focusable] mut last_focusables : Array[Focusable] groups : Map[Int32, Group] mut group_cur : Int32 mut layers : Array[Layer] mut last_layers : Array[Layer] mut built_count : Int32 last_stacks : Map[Int32, Int32] layers_opened : Array[Int32] tells : Array[(Int32, () -> Unit)] told : Array[(Int32, () -> Unit)] shots : Map[Int32, Shot] mut shot_scale : Double mut layer_cur : Int32 mut stack_cur : Int32 mut keys_layer : Int32 dismissals : Map[Int32, Dismiss] layer_return : Map[Int32, Int32] editor_layer : Map[Int32, Int32] focus_island : Map[Int32, @view.NodeId] mut focus_returned : Bool mut press_down : (Double, Double)? mut press_down_tree : Bool mut press_tree_stack : Int32 mut inst : FixedArray[Double] mut ninst : Int32 segs : Array[Double] mut ime_sig : String mut ime_action_told : Int32 mut t_build : Double mut t_layout : Double mut t_paint : Double mut t_present : Double mut bench_list : Int32 // private fields }",
       "target": "ui::Ctx",
-      "target_sig": "struct Ctx { space_held: signals::Signal[Bool]; mut nodes: Array[Node]; mut count: Int; mut cur: Int; mut id_seed: Int; mut id_stack: Array[Int]; mut width: Double; mut height: Double; mut window_w: Double; mut window_h: Double; mut scale: Double; mut whole_px: Bool; mut clock: Double; mut dt: Double; mut last_now: Double; mut frame_no: Int; mut gif_pixels_spent: Int; mut words_k: Double; mut build_no: Int; mut sideways_depth: Int; mut bones: Int64; mut wants_frame: Bool; mut wake_at: Double; mut wake_waited: Double; mut frame_rest: Bool; mut frame_unasked: Bool; mut frame_by: Option[String]; mut wake_by: Option[String]; mut page_in_hand: Bool; mut hit_ids: Array[Int]; mut hit_rects: Array[Double]; mut next_hit_ids: Array[Int]; mut next_hit_rects: Array[Double]; mut hit_clips: Array[Double]; mut next_hit_clips: Array[Double]; mut hit_ends: Array[Int]; mut next_hit_ends: Array[Int]; mut hit_marks: Array[Int]; mut next_hit_marks: Array[Int]; built_ids: mbt_compat::OrderedMap[Int, Int]; marks_ahead: mbt_compat::OrderedMap[Int, Int]; focus_ahead: mbt_compat::OrderedMap[Int, Focusable]; mut points: mbt_compat::OrderedMap[Int, Bool]; mut passes: mbt_compat::OrderedMap[Int, Bool]; mut next_passes: mbt_compat::OrderedMap[Int, Bool]; mut passing: Int; mut next_points: mbt_compat::OrderedMap[Int, Bool]; mut next_point_hits: Array[Int]; mut scroll_ids: Array[Int]; mut scroll_rects: Array[Double]; mut next_scroll_ids: Array[Int]; mut next_scroll_rects: Array[Double]; mut bars: Array[BarAt]; mut next_bars: Array[BarAt]; mut across_seen: Array[(Int, Double, Double)]; mut floating: Array[Int]; mut bar_near: Int; mut bar_drag: Int; mut px: Double; mut py: Double; mut down: Bool; mut hover: Int; mut hover_in: Array[Int]; mut press_on: Array[Int]; mut active: Int; mut focus: Int; mut clicked: Array[Int]; mut double_clicked: Array[Int]; mut last_click: (Int, Double, Double, Double); mut clicks: Int; mut press_run: (Int, Double, Double, Double); mut drag_scroll: Int; mut press_chain: Array[Int]; mut claimed: Bool; mut dragging: Bool; mut following: Bool; mut press_x: Double; mut press_at: Double; mut press_strayed: Bool; mut press_late: Bool; mut pointer_t: Double; priv mut pointer_after_keys: Bool; mut held_told: Double; mut held_on: Int; mut held_build: Int; mut press_seen: Press; mut press_seen_frame: Int; mut press_was_down: Bool; mut press_seen_at: Double; mut press_mods: Int; mut tapped: Option[(Double, Double)]; mut taken_at: Double; mut press_y: Double; mut last_y: Double; mut last_x: Double; mut vel_x: Double; mut last_t: Double; mut vel: Double; mut editor_drag: Bool; mut handle_drag: Int; mut editor_tap: Int; mut handle_which: Int; mut word_drag: Int; mut last_tap: (Int, Double, Double, Double); mut menu_sig: String; mut edit_can_told: Int; mut handle_dy: Double; lists: mbt_compat::OrderedMap[Int, ListState]; editors: mbt_compat::OrderedMap[Int, EditorState]; dev: DeviceState; springs: mbt_compat::OrderedMap[Int, SpringPath]; mut movers: Array[MoverEntry]; mut cycling: Bool; mut cycles: Array[(Double, String)]; mut periodic: Array[(Double, String)]; mut motion_left: Bool; mut motion_read: Bool; mut fiber_frame: Bool; mut motion_unstarted: Bool; mut took_input: Bool; mut read_back_moved: Bool; mut read_back_key: String; mut read_back_whole: Bool; laid_reads: mbt_compat::OrderedMap[Int, (Option[(Double, Double, Double, Double)], String)]; size_reads: mbt_compat::OrderedMap[Int, (Option[(Double, Double)], String)]; place_reads: mbt_compat::OrderedMap[Int, (String, Option[(Int, Double, Double)])]; mut info_reads: Array[(String, () -> Bool)]; row_reads: mbt_compat::OrderedMap[(Int, Int), (String, Option[Double])]; words_reads: mbt_compat::OrderedMap[String, Bool]; words_shape_reads: mbt_compat::OrderedMap[String, Bool]; left_ids: mbt_compat::OrderedMap[Int, Bool]; left_reads: mbt_compat::OrderedMap[Int, (Bool, String)]; cut_ids: mbt_compat::OrderedMap[Int, Bool]; laid_watch: mbt_compat::OrderedMap[Int, Int]; tallest_h: mbt_compat::OrderedMap[Int, Double]; mut tallest_new: Bool; laid_rects: mbt_compat::OrderedMap[Int, (Double, Double, Double, Double)]; shown_watch: mbt_compat::OrderedMap[Int, (Int, String)]; shown_spans: mbt_compat::OrderedMap[Int, (Double, Double)]; mut nav_rest: Double; mut clear: (Double, Double, Double); host_rec: HostRec; covers: mbt_compat::OrderedMap[Int, CoverState]; mut cover_asks: Array[CoverAsk]; mut owner: Int; mut stint: Int; owned: mbt_compat::OrderedMap[Int, Array[Int]]; owned_releases: mbt_compat::OrderedMap[Int, OwnedReleases]; mut back: Option[(Int, Double, Double, Double, Double) -> Unit]; mut back_node: Int; mut back_edge: Double; mut back_next: Option[(Int, Double, Double, Double, Double) -> Unit]; mut back_layer_next: Int; mut back_within: Int; mut back_node_next: Int; mut back_edge_next: Double; mut back_island: Option[view::NodeId]; mut back_island_next: Option[view::NodeId]; mut back_chain: BackList; mut back_chain_next: BackList; layer_gen: mbt_compat::OrderedMap[Int, Int]; mut layer_hook: Option[(Dismiss) -> Unit]; layer_on_dismiss: mbt_compat::OrderedMap[Int, (Int, (Dismiss) -> Unit)]; layer_retired: mbt_compat::OrderedMap[Int, Int]; layers_gone: mbt_compat::OrderedSet[Int]; mut back_held: Option[BackHeld]; mut back_off: Bool; mut forward_held: Option[BackHeld]; mut forward_off: Bool; mut back_told: Bool; mut edge: Int; mut theme: Theme; mut theme_wide: Theme; mut theme_narrow: Option[Theme]; mut narrow_below: Double; mut narrow: Bool; mut inners: Array[Int]; mut inners_or: Array[Int]; mut move_runs: Array[MoveRun]; mut shown_now: mbt_compat::OrderedMap[String, MoveShown]; mut shown_last: mbt_compat::OrderedMap[String, MoveShown]; move_seen: mbt_compat::OrderedMap[String, Int]; mut arounds: Array[Int]; mut inner_faults: Array[String]; mut corner_ladder: Array[Double]; mut corner_fit: Option[paint::CornerFit]; lit_asked: mbt_compat::OrderedSet[Int]; hand_chooses: mbt_compat::OrderedSet[Int]; mut hand_was: (Double, Double); mut hand_moved: Bool; mut lit_apart: Double; mut lit_reach: Double; mut lit_all: Bool; mut lit_every: Bool; mut window_corner: Double; window_corners: FixedArray[Double]; mut direction: Direction; mut sems: Array[Sem]; mut sem_hide: Int; mut asked_actions: Array[(Int, view::Action)]; mut actions: Array[(Int, view::Action)]; a11y: A11yTold; mut focus_visible: Bool; mut focus_roved: Bool; mut focus_before: Int; mut focusables: Array[Focusable]; mut last_focusables: Array[Focusable]; groups: mbt_compat::OrderedMap[Int, Group]; mut group_cur: Int; mut layers: Array[Layer]; mut last_layers: Array[Layer]; mut built_count: Int; last_stacks: mbt_compat::OrderedMap[Int, Int]; mut layers_opened: Array[Int]; mut tells: Array[(Int, () -> Unit)]; mut told: Array[(Int, () -> Unit)]; shots: mbt_compat::OrderedMap[Int, Shot]; mut shot_scale: Double; mut layer_cur: Int; mut stack_cur: Int; mut keys_layer: Int; dismissals: mbt_compat::OrderedMap[Int, Dismiss]; layer_return: mbt_compat::OrderedMap[Int, Int]; editor_layer: mbt_compat::OrderedMap[Int, Int]; focus_island: mbt_compat::OrderedMap[Int, view::NodeId]; mut focus_returned: Bool; mut press_down: Option[(Double, Double)]; mut press_down_tree: Bool; mut press_tree_stack: Int; mut inst: FixedArray[Double]; mut ninst: Int; mut segs: Array[Double]; mut ime_sig: String; mut ime_action_told: Int; mut ime_session_seq: Int; mut ime_session_told: Int; mut ime_session_focus: Int; mut ime_session_editor: Option[EditorState]; mut ime_session_editor_rev: Int; mut ime_session_was_secret: Bool; mut t_build: Double; mut t_layout: Double; mut t_paint: Double; mut t_present: Double; mut bench_list: Int }",
+      "target_sig": "struct Ctx { space_held: signals::Signal[Bool]; mut nodes: Array[Node]; mut count: Int; mut cur: Int; mut id_seed: Int; mut id_stack: Array[Int]; mut width: Double; mut height: Double; mut window_w: Double; mut window_h: Double; mut scale: Double; mut whole_px: Bool; mut clock: Double; mut dt: Double; mut last_now: Double; mut frame_no: Int; mut gif_pixels_spent: Int; mut words_k: Double; mut build_no: Int; mut sideways_depth: Int; mut bones: Int64; mut wants_frame: Bool; mut wake_at: Double; mut wake_waited: Double; mut frame_rest: Bool; mut frame_unasked: Bool; mut frame_by: Option[String]; mut wake_by: Option[String]; mut page_in_hand: Bool; mut hit_ids: Array[Int]; mut hit_rects: Array[Double]; mut next_hit_ids: Array[Int]; mut next_hit_rects: Array[Double]; mut hit_clips: Array[Double]; mut next_hit_clips: Array[Double]; mut hit_ends: Array[Int]; mut next_hit_ends: Array[Int]; mut hit_marks: Array[Int]; mut next_hit_marks: Array[Int]; built_ids: mbt_compat::OrderedMap[Int, Int]; marks_ahead: mbt_compat::OrderedMap[Int, Int]; focus_ahead: mbt_compat::OrderedMap[Int, Focusable]; mut points: mbt_compat::OrderedMap[Int, Bool]; mut passes: mbt_compat::OrderedMap[Int, Bool]; mut next_passes: mbt_compat::OrderedMap[Int, Bool]; mut passing: Int; mut next_points: mbt_compat::OrderedMap[Int, Bool]; mut next_point_hits: Array[Int]; mut scroll_ids: Array[Int]; mut scroll_rects: Array[Double]; mut next_scroll_ids: Array[Int]; mut next_scroll_rects: Array[Double]; mut bars: Array[BarAt]; mut next_bars: Array[BarAt]; mut across_seen: Array[(Int, Double, Double)]; mut floating: Array[Int]; mut bar_near: Int; mut bar_drag: Int; mut px: Double; mut py: Double; mut down: Bool; mut hover: Int; mut hover_in: Array[Int]; mut press_on: Array[Int]; mut active: Int; mut focus: Int; mut clicked: Array[Int]; mut double_clicked: Array[Int]; mut last_click: (Int, Double, Double, Double); mut clicks: Int; mut press_run: (Int, Double, Double, Double); mut drag_scroll: Int; mut press_chain: Array[Int]; mut claimed: Bool; mut dragging: Bool; mut following: Bool; mut press_x: Double; mut press_at: Double; mut press_strayed: Bool; mut press_late: Bool; mut pointer_t: Double; priv mut pointer_after_keys: Bool; mut held_told: Double; mut held_on: Int; mut held_build: Int; mut press_seen: Press; mut press_seen_frame: Int; mut press_was_down: Bool; mut press_seen_at: Double; mut press_mods: Int; mut tapped: Option[(Double, Double)]; mut taken_at: Double; mut press_y: Double; mut last_y: Double; mut last_x: Double; mut vel_x: Double; mut last_t: Double; mut vel: Double; mut editor_drag: Bool; mut handle_drag: Int; mut editor_tap: Int; mut handle_which: Int; mut word_drag: Int; mut last_tap: (Int, Double, Double, Double); mut menu_sig: String; mut edit_can_told: Int; mut handle_dy: Double; lists: mbt_compat::OrderedMap[Int, ListState]; editors: mbt_compat::OrderedMap[Int, EditorState]; dev: DeviceState; springs: mbt_compat::OrderedMap[Int, SpringPath]; mut movers: Array[MoverEntry]; mut cycling: Bool; mut cycles: Array[(Double, String)]; mut periodic: Array[(Double, String)]; mut motion_left: Bool; mut motion_read: Bool; mut fiber_frame: Bool; mut motion_unstarted: Bool; mut took_input: Bool; mut read_back_moved: Bool; mut read_back_key: String; mut read_back_whole: Bool; laid_reads: mbt_compat::OrderedMap[Int, (Option[(Double, Double, Double, Double)], String)]; size_reads: mbt_compat::OrderedMap[Int, (Option[(Double, Double)], String)]; place_reads: mbt_compat::OrderedMap[Int, (String, Option[(Int, Double, Double)])]; mut info_reads: Array[(String, () -> Bool)]; row_reads: mbt_compat::OrderedMap[(Int, Int), (String, Option[Double])]; words_reads: mbt_compat::OrderedMap[String, Bool]; words_shape_reads: mbt_compat::OrderedMap[String, Bool]; left_ids: mbt_compat::OrderedMap[Int, Bool]; left_reads: mbt_compat::OrderedMap[Int, (Bool, String)]; cut_ids: mbt_compat::OrderedMap[Int, Bool]; laid_watch: mbt_compat::OrderedMap[Int, Int]; tallest_h: mbt_compat::OrderedMap[Int, Double]; mut tallest_new: Bool; laid_rects: mbt_compat::OrderedMap[Int, (Double, Double, Double, Double)]; shown_watch: mbt_compat::OrderedMap[Int, (Int, String)]; shown_spans: mbt_compat::OrderedMap[Int, (Double, Double)]; mut nav_rest: Double; mut clear: (Double, Double, Double); host_rec: HostRec; covers: mbt_compat::OrderedMap[Int, CoverState]; mut cover_asks: Array[CoverAsk]; mut owner: Int; mut stint: Int; owned: mbt_compat::OrderedMap[Int, Array[Int]]; owned_releases: mbt_compat::OrderedMap[Int, OwnedReleases]; mut back: Option[(Int, Double, Double, Double, Double) -> Unit]; mut back_node: Int; mut back_edge: Double; mut back_next: Option[(Int, Double, Double, Double, Double) -> Unit]; mut back_layer_next: Int; mut back_within: Int; mut back_node_next: Int; mut back_edge_next: Double; mut back_island: Option[view::NodeId]; mut back_island_next: Option[view::NodeId]; mut back_chain: BackList; mut back_chain_next: BackList; layer_gen: mbt_compat::OrderedMap[Int, Int]; mut layer_hook: Option[(Dismiss) -> Unit]; layer_on_dismiss: mbt_compat::OrderedMap[Int, (Int, (Dismiss) -> Unit)]; layer_retired: mbt_compat::OrderedMap[Int, Int]; layers_gone: mbt_compat::OrderedSet[Int]; mut back_held: Option[BackHeld]; mut back_off: Bool; mut forward_held: Option[BackHeld]; mut forward_off: Bool; mut back_told: Bool; mut edge: Int; mut theme: Theme; mut theme_wide: Theme; mut theme_narrow: Option[Theme]; mut narrow_below: Double; mut narrow: Bool; mut inners: Array[Int]; mut inners_or: Array[Int]; mut move_runs: Array[MoveRun]; mut shown_now: mbt_compat::OrderedMap[String, MoveShown]; mut shown_last: mbt_compat::OrderedMap[String, MoveShown]; move_seen: mbt_compat::OrderedMap[String, Int]; mut arounds: Array[Int]; mut inner_faults: Array[String]; mut corner_ladder: Array[Double]; mut corner_fit: Option[paint::CornerFit]; lit_asked: mbt_compat::OrderedSet[Int]; hand_chooses: mbt_compat::OrderedSet[Int]; mut hand_was: (Double, Double); mut hand_moved: Bool; mut lit_apart: Double; mut lit_reach: Double; mut lit_all: Bool; mut lit_every: Bool; mut window_corner: Double; window_corners: FixedArray[Double]; mut direction: Direction; mut sems: Array[Sem]; mut sem_hide: Int; mut asked_actions: Array[(Int, view::Action)]; mut actions: Array[(Int, view::Action)]; a11y: A11yTold; mut focus_visible: Bool; mut focus_roved: Bool; mut focus_before: Int; mut focusables: Array[Focusable]; mut last_focusables: Array[Focusable]; groups: mbt_compat::OrderedMap[Int, Group]; mut group_cur: Int; mut layers: Array[Layer]; mut last_layers: Array[Layer]; mut built_count: Int; last_stacks: mbt_compat::OrderedMap[Int, Int]; mut layers_opened: Array[Int]; mut tells: Array[(Int, () -> Unit)]; mut told: Array[(Int, () -> Unit)]; shots: mbt_compat::OrderedMap[Int, Shot]; mut shot_scale: Double; mut layer_cur: Int; mut stack_cur: Int; mut keys_layer: Int; dismissals: mbt_compat::OrderedMap[Int, Dismiss]; layer_return: mbt_compat::OrderedMap[Int, Int]; editor_layer: mbt_compat::OrderedMap[Int, Int]; focus_island: mbt_compat::OrderedMap[Int, view::NodeId]; mut focus_returned: Bool; mut press_down: Option[(Double, Double)]; mut press_down_tree: Bool; mut press_tree_stack: Int; mut inst: FixedArray[Double]; mut ninst: Int; mut segs: FixedArray[Double]; mut nsegs: Int; mut ime_sig: String; mut ime_action_told: Int; mut ime_session_seq: Int; mut ime_session_told: Int; mut ime_session_focus: Int; mut ime_session_editor: Option[EditorState]; mut ime_session_editor_rev: Int; mut ime_session_was_secret: Bool; mut t_build: Double; mut t_layout: Double; mut t_paint: Double; mut t_present: Double; mut bench_list: Int }",
       "status": "signature_diff",
       "diffs": [
-        "struct_fields: mbui=[nodes:Array[Node], count:Int32, cur:Int32, id_seed:Int32, id_stack:Array[Int32], width:Double, height:Double, window_w:Double, window_h:Double, scale:Double, whole_px:Bool, clock:Double, dt:Double, last_now:Double, frame_no:Int32, words_k:Double, build_no:Int32, sideways_depth:Int32, bones:Int64, wants_frame:Bool, wake_at:Double, wake_waited:Double, frame_rest:Bool, frame_unasked:Bool, frame_by:Option[SourceLoc], wake_by:Option[SourceLoc], page_in_hand:Bool, hit_ids:Array[Int32], hit_rects:Array[Double], next_hit_ids:Array[Int32], next_hit_rects:Array[Double], hit_clips:Array[Double], next_hit_clips:Array[Double], hit_ends:Array[Int32], next_hit_ends:Array[Int32], hit_marks:Array[Int32], next_hit_marks:Array[Int32], built_ids:Map[Int32,Int32], marks_ahead:Map[Int32,Int32], focus_ahead:Map[Int32,Focusable], points:Map[Int32,Bool], passes:Map[Int32,Bool], next_passes:Map[Int32,Bool], passing:Int32, next_points:Map[Int32,Bool], next_point_hits:Array[Int32], scroll_ids:Array[Int32], scroll_rects:Array[Double], next_scroll_ids:Array[Int32], next_scroll_rects:Array[Double], bars:Array[BarAt], next_bars:Array[BarAt], across_seen:Array[(Int32,Double,Double)], floating:Array[Int32], bar_near:Int32, bar_drag:Int32, px:Double, py:Double, down:Bool, hover:Int32, hover_in:Array[Int32], press_on:Array[Int32], active:Int32, focus:Int32, clicked:Array[Int32], double_clicked:Array[Int32], last_click:(Int32,Double,Double,Double), clicks:Int32, press_run:(Int32,Double,Double,Double), drag_scroll:Int32, press_chain:Array[Int32], claimed:Bool, dragging:Bool, following:Bool, press_x:Double, press_at:Double, press_strayed:Bool, press_late:Bool, pointer_t:Double, held_told:Double, held_on:Int32, held_build:Int32, press_seen:Press, press_seen_frame:Int32, press_was_down:Bool, press_seen_at:Double, press_mods:Int32, tapped:Option[(Double,Double)], taken_at:Double, press_y:Double, last_y:Double, last_x:Double, vel_x:Double, last_t:Double, vel:Double, editor_drag:Bool, handle_drag:Int32, editor_tap:Int32, handle_which:Int32, word_drag:Int32, last_tap:(Int32,Double,Double,Double), menu_sig:String, edit_can_told:Int32, handle_dy:Double, lists:Map[Int32,ListState], editors:Map[Int32,EditorState], dev:DeviceState, springs:Map[Int32,SpringPath], movers:Array[MoverEntry], cycling:Bool, cycles:Array[(Double,SourceLoc)], periodic:Array[(Double,SourceLoc)], motion_left:Bool, motion_read:Bool, fiber_frame:Bool, motion_unstarted:Bool, took_input:Bool, read_back_moved:Bool, read_back_key:String, read_back_whole:Bool, laid_reads:Map[Int32,(Option[(Double,Double,Double,Double)],SourceLoc)], size_reads:Map[Int32,(Option[(Double,Double)],SourceLoc)], place_reads:Map[Int32,(String,Option[(Int32,Double,Double)])], info_reads:Array[(String,()->Bool)], row_reads:Map[(Int32,Int32),(String,Option[Double])], words_reads:Map[String,Bool], words_shape_reads:Map[String,Bool], left_ids:Map[Int32,Bool], left_reads:Map[Int32,(Bool,SourceLoc)], cut_ids:Map[Int32,Bool], laid_watch:Map[Int32,Int32], tallest_h:Map[Int32,Double], tallest_new:Bool, laid_rects:Map[Int32,(Double,Double,Double,Double)], shown_watch:Map[Int32,(Int32,String)], shown_spans:Map[Int32,(Double,Double)], nav_rest:Double, clear:(Double,Double,Double), host_rec:HostRec, covers:Map[Int32,CoverState], cover_asks:Array[CoverAsk], owner:Int32, stint:Int32, owned:Map[Int32,Array[Int32]], owned_releases:Map[Int32,OwnedReleases], back:((Int32,Double,Double,Double,Double)->Unit)?, back_node:Int32, back_edge:Double, back_next:((Int32,Double,Double,Double,Double)->Unit)?, back_layer_next:Int32, back_within:Int32, back_node_next:Int32, back_edge_next:Double, back_island:Option[NodeId], back_island_next:Option[NodeId], back_chain:BackList, back_chain_next:BackList, layer_gen:Map[Int32,Int32], layer_hook:((Dismiss)->Unit)?, layer_on_dismiss:Map[Int32,(Int32,(Dismiss)->Unit)], layer_retired:Map[Int32,Int32], layers_gone:Set[Int32], back_held:Option[BackHeld], back_off:Bool, forward_held:Option[BackHeld], forward_off:Bool, back_told:Bool, edge:Int32, theme:Theme, theme_wide:Theme, theme_narrow:Option[Theme], narrow_below:Double, narrow:Bool, inners:Array[Int32], inners_or:Array[Int32], move_runs:Array[MoveRun], shown_now:Map[String,MoveShown], shown_last:Map[String,MoveShown], move_seen:Map[String,Int32], arounds:Array[Int32], inner_faults:Array[String], corner_ladder:Array[Double], corner_fit:Option[CornerFit], lit_asked:Set[Int32], hand_chooses:Set[Int32], hand_was:(Double,Double), hand_moved:Bool, lit_apart:Double, lit_reach:Double, lit_all:Bool, lit_every:Bool, window_corner:Double, window_corners:FixedArray[Double], direction:Direction, sems:Array[Sem], sem_hide:Int32, asked_actions:Array[(Int32,Action)], actions:Array[(Int32,Action)], a11y:A11yTold, focus_visible:Bool, focus_roved:Bool, focus_before:Int32, focusables:Array[Focusable], last_focusables:Array[Focusable], groups:Map[Int32,Group], group_cur:Int32, layers:Array[Layer], last_layers:Array[Layer], built_count:Int32, last_stacks:Map[Int32,Int32], layers_opened:Array[Int32], tells:Array[(Int32,()->Unit)], told:Array[(Int32,()->Unit)], shots:Map[Int32,Shot], shot_scale:Double, layer_cur:Int32, stack_cur:Int32, keys_layer:Int32, dismissals:Map[Int32,Dismiss], layer_return:Map[Int32,Int32], editor_layer:Map[Int32,Int32], focus_island:Map[Int32,NodeId], focus_returned:Bool, press_down:Option[(Double,Double)], press_down_tree:Bool, press_tree_stack:Int32, inst:FixedArray[Double], ninst:Int32, segs:Array[Double], ime_sig:String, ime_action_told:Int32, t_build:Double, t_layout:Double, t_paint:Double, t_present:Double, bench_list:Int32] vs invar=[space_held:Signal[Bool], nodes:Array[Node], count:Int, cur:Int, id_seed:Int, id_stack:Array[Int], width:Double, height:Double, window_w:Double, window_h:Double, scale:Double, whole_px:Bool, clock:Double, dt:Double, last_now:Double, frame_no:Int, gif_pixels_spent:Int, words_k:Double, build_no:Int, sideways_depth:Int, bones:Int64, wants_frame:Bool, wake_at:Double, wake_waited:Double, frame_rest:Bool, frame_unasked:Bool, frame_by:Option[String], wake_by:Option[String], page_in_hand:Bool, hit_ids:Array[Int], hit_rects:Array[Double], next_hit_ids:Array[Int], next_hit_rects:Array[Double], hit_clips:Array[Double], next_hit_clips:Array[Double], hit_ends:Array[Int], next_hit_ends:Array[Int], hit_marks:Array[Int], next_hit_marks:Array[Int], built_ids:OrderedMap[Int,Int], marks_ahead:OrderedMap[Int,Int], focus_ahead:OrderedMap[Int,Focusable], points:OrderedMap[Int,Bool], passes:OrderedMap[Int,Bool], next_passes:OrderedMap[Int,Bool], passing:Int, next_points:OrderedMap[Int,Bool], next_point_hits:Array[Int], scroll_ids:Array[Int], scroll_rects:Array[Double], next_scroll_ids:Array[Int], next_scroll_rects:Array[Double], bars:Array[BarAt], next_bars:Array[BarAt], across_seen:Array[(Int,Double,Double)], floating:Array[Int], bar_near:Int, bar_drag:Int, px:Double, py:Double, down:Bool, hover:Int, hover_in:Array[Int], press_on:Array[Int], active:Int, focus:Int, clicked:Array[Int], double_clicked:Array[Int], last_click:(Int,Double,Double,Double), clicks:Int, press_run:(Int,Double,Double,Double), drag_scroll:Int, press_chain:Array[Int], claimed:Bool, dragging:Bool, following:Bool, press_x:Double, press_at:Double, press_strayed:Bool, press_late:Bool, pointer_t:Double, held_told:Double, held_on:Int, held_build:Int, press_seen:Press, press_seen_frame:Int, press_was_down:Bool, press_seen_at:Double, press_mods:Int, tapped:Option[(Double,Double)], taken_at:Double, press_y:Double, last_y:Double, last_x:Double, vel_x:Double, last_t:Double, vel:Double, editor_drag:Bool, handle_drag:Int, editor_tap:Int, handle_which:Int, word_drag:Int, last_tap:(Int,Double,Double,Double), menu_sig:String, edit_can_told:Int, handle_dy:Double, lists:OrderedMap[Int,ListState], editors:OrderedMap[Int,EditorState], dev:DeviceState, springs:OrderedMap[Int,SpringPath], movers:Array[MoverEntry], cycling:Bool, cycles:Array[(Double,String)], periodic:Array[(Double,String)], motion_left:Bool, motion_read:Bool, fiber_frame:Bool, motion_unstarted:Bool, took_input:Bool, read_back_moved:Bool, read_back_key:String, read_back_whole:Bool, laid_reads:OrderedMap[Int,(Option[(Double,Double,Double,Double)],String)], size_reads:OrderedMap[Int,(Option[(Double,Double)],String)], place_reads:OrderedMap[Int,(String,Option[(Int,Double,Double)])], info_reads:Array[(String,()->Bool)], row_reads:OrderedMap[(Int,Int),(String,Option[Double])], words_reads:OrderedMap[String,Bool], words_shape_reads:OrderedMap[String,Bool], left_ids:OrderedMap[Int,Bool], left_reads:OrderedMap[Int,(Bool,String)], cut_ids:OrderedMap[Int,Bool], laid_watch:OrderedMap[Int,Int], tallest_h:OrderedMap[Int,Double], tallest_new:Bool, laid_rects:OrderedMap[Int,(Double,Double,Double,Double)], shown_watch:OrderedMap[Int,(Int,String)], shown_spans:OrderedMap[Int,(Double,Double)], nav_rest:Double, clear:(Double,Double,Double), host_rec:HostRec, covers:OrderedMap[Int,CoverState], cover_asks:Array[CoverAsk], owner:Int, stint:Int, owned:OrderedMap[Int,Array[Int]], owned_releases:OrderedMap[Int,OwnedReleases], back:Option[(Int,Double,Double,Double,Double)->Unit], back_node:Int, back_edge:Double, back_next:Option[(Int,Double,Double,Double,Double)->Unit], back_layer_next:Int, back_within:Int, back_node_next:Int, back_edge_next:Double, back_island:Option[NodeId], back_island_next:Option[NodeId], back_chain:BackList, back_chain_next:BackList, layer_gen:OrderedMap[Int,Int], layer_hook:Option[(Dismiss)->Unit], layer_on_dismiss:OrderedMap[Int,(Int,(Dismiss)->Unit)], layer_retired:OrderedMap[Int,Int], layers_gone:OrderedSet[Int], back_held:Option[BackHeld], back_off:Bool, forward_held:Option[BackHeld], forward_off:Bool, back_told:Bool, edge:Int, theme:Theme, theme_wide:Theme, theme_narrow:Option[Theme], narrow_below:Double, narrow:Bool, inners:Array[Int], inners_or:Array[Int], move_runs:Array[MoveRun], shown_now:OrderedMap[String,MoveShown], shown_last:OrderedMap[String,MoveShown], move_seen:OrderedMap[String,Int], arounds:Array[Int], inner_faults:Array[String], corner_ladder:Array[Double], corner_fit:Option[CornerFit], lit_asked:OrderedSet[Int], hand_chooses:OrderedSet[Int], hand_was:(Double,Double), hand_moved:Bool, lit_apart:Double, lit_reach:Double, lit_all:Bool, lit_every:Bool, window_corner:Double, window_corners:FixedArray[Double], direction:Direction, sems:Array[Sem], sem_hide:Int, asked_actions:Array[(Int,Action)], actions:Array[(Int,Action)], a11y:A11yTold, focus_visible:Bool, focus_roved:Bool, focus_before:Int, focusables:Array[Focusable], last_focusables:Array[Focusable], groups:OrderedMap[Int,Group], group_cur:Int, layers:Array[Layer], last_layers:Array[Layer], built_count:Int, last_stacks:OrderedMap[Int,Int], layers_opened:Array[Int], tells:Array[(Int,()->Unit)], told:Array[(Int,()->Unit)], shots:OrderedMap[Int,Shot], shot_scale:Double, layer_cur:Int, stack_cur:Int, keys_layer:Int, dismissals:OrderedMap[Int,Dismiss], layer_return:OrderedMap[Int,Int], editor_layer:OrderedMap[Int,Int], focus_island:OrderedMap[Int,NodeId], focus_returned:Bool, press_down:Option[(Double,Double)], press_down_tree:Bool, press_tree_stack:Int, inst:FixedArray[Double], ninst:Int, segs:Array[Double], ime_sig:String, ime_action_told:Int, ime_session_seq:Int, ime_session_told:Int, ime_session_focus:Int, ime_session_editor:Option[EditorState], ime_session_editor_rev:Int, ime_session_was_secret:Bool, t_build:Double, t_layout:Double, t_paint:Double, t_present:Double, bench_list:Int]"
+        "struct_fields: mbui=[nodes:Array[Node], count:Int32, cur:Int32, id_seed:Int32, id_stack:Array[Int32], width:Double, height:Double, window_w:Double, window_h:Double, scale:Double, whole_px:Bool, clock:Double, dt:Double, last_now:Double, frame_no:Int32, words_k:Double, build_no:Int32, sideways_depth:Int32, bones:Int64, wants_frame:Bool, wake_at:Double, wake_waited:Double, frame_rest:Bool, frame_unasked:Bool, frame_by:Option[SourceLoc], wake_by:Option[SourceLoc], page_in_hand:Bool, hit_ids:Array[Int32], hit_rects:Array[Double], next_hit_ids:Array[Int32], next_hit_rects:Array[Double], hit_clips:Array[Double], next_hit_clips:Array[Double], hit_ends:Array[Int32], next_hit_ends:Array[Int32], hit_marks:Array[Int32], next_hit_marks:Array[Int32], built_ids:Map[Int32,Int32], marks_ahead:Map[Int32,Int32], focus_ahead:Map[Int32,Focusable], points:Map[Int32,Bool], passes:Map[Int32,Bool], next_passes:Map[Int32,Bool], passing:Int32, next_points:Map[Int32,Bool], next_point_hits:Array[Int32], scroll_ids:Array[Int32], scroll_rects:Array[Double], next_scroll_ids:Array[Int32], next_scroll_rects:Array[Double], bars:Array[BarAt], next_bars:Array[BarAt], across_seen:Array[(Int32,Double,Double)], floating:Array[Int32], bar_near:Int32, bar_drag:Int32, px:Double, py:Double, down:Bool, hover:Int32, hover_in:Array[Int32], press_on:Array[Int32], active:Int32, focus:Int32, clicked:Array[Int32], double_clicked:Array[Int32], last_click:(Int32,Double,Double,Double), clicks:Int32, press_run:(Int32,Double,Double,Double), drag_scroll:Int32, press_chain:Array[Int32], claimed:Bool, dragging:Bool, following:Bool, press_x:Double, press_at:Double, press_strayed:Bool, press_late:Bool, pointer_t:Double, held_told:Double, held_on:Int32, held_build:Int32, press_seen:Press, press_seen_frame:Int32, press_was_down:Bool, press_seen_at:Double, press_mods:Int32, tapped:Option[(Double,Double)], taken_at:Double, press_y:Double, last_y:Double, last_x:Double, vel_x:Double, last_t:Double, vel:Double, editor_drag:Bool, handle_drag:Int32, editor_tap:Int32, handle_which:Int32, word_drag:Int32, last_tap:(Int32,Double,Double,Double), menu_sig:String, edit_can_told:Int32, handle_dy:Double, lists:Map[Int32,ListState], editors:Map[Int32,EditorState], dev:DeviceState, springs:Map[Int32,SpringPath], movers:Array[MoverEntry], cycling:Bool, cycles:Array[(Double,SourceLoc)], periodic:Array[(Double,SourceLoc)], motion_left:Bool, motion_read:Bool, fiber_frame:Bool, motion_unstarted:Bool, took_input:Bool, read_back_moved:Bool, read_back_key:String, read_back_whole:Bool, laid_reads:Map[Int32,(Option[(Double,Double,Double,Double)],SourceLoc)], size_reads:Map[Int32,(Option[(Double,Double)],SourceLoc)], place_reads:Map[Int32,(String,Option[(Int32,Double,Double)])], info_reads:Array[(String,()->Bool)], row_reads:Map[(Int32,Int32),(String,Option[Double])], words_reads:Map[String,Bool], words_shape_reads:Map[String,Bool], left_ids:Map[Int32,Bool], left_reads:Map[Int32,(Bool,SourceLoc)], cut_ids:Map[Int32,Bool], laid_watch:Map[Int32,Int32], tallest_h:Map[Int32,Double], tallest_new:Bool, laid_rects:Map[Int32,(Double,Double,Double,Double)], shown_watch:Map[Int32,(Int32,String)], shown_spans:Map[Int32,(Double,Double)], nav_rest:Double, clear:(Double,Double,Double), host_rec:HostRec, covers:Map[Int32,CoverState], cover_asks:Array[CoverAsk], owner:Int32, stint:Int32, owned:Map[Int32,Array[Int32]], owned_releases:Map[Int32,OwnedReleases], back:((Int32,Double,Double,Double,Double)->Unit)?, back_node:Int32, back_edge:Double, back_next:((Int32,Double,Double,Double,Double)->Unit)?, back_layer_next:Int32, back_within:Int32, back_node_next:Int32, back_edge_next:Double, back_island:Option[NodeId], back_island_next:Option[NodeId], back_chain:BackList, back_chain_next:BackList, layer_gen:Map[Int32,Int32], layer_hook:((Dismiss)->Unit)?, layer_on_dismiss:Map[Int32,(Int32,(Dismiss)->Unit)], layer_retired:Map[Int32,Int32], layers_gone:Set[Int32], back_held:Option[BackHeld], back_off:Bool, forward_held:Option[BackHeld], forward_off:Bool, back_told:Bool, edge:Int32, theme:Theme, theme_wide:Theme, theme_narrow:Option[Theme], narrow_below:Double, narrow:Bool, inners:Array[Int32], inners_or:Array[Int32], move_runs:Array[MoveRun], shown_now:Map[String,MoveShown], shown_last:Map[String,MoveShown], move_seen:Map[String,Int32], arounds:Array[Int32], inner_faults:Array[String], corner_ladder:Array[Double], corner_fit:Option[CornerFit], lit_asked:Set[Int32], hand_chooses:Set[Int32], hand_was:(Double,Double), hand_moved:Bool, lit_apart:Double, lit_reach:Double, lit_all:Bool, lit_every:Bool, window_corner:Double, window_corners:FixedArray[Double], direction:Direction, sems:Array[Sem], sem_hide:Int32, asked_actions:Array[(Int32,Action)], actions:Array[(Int32,Action)], a11y:A11yTold, focus_visible:Bool, focus_roved:Bool, focus_before:Int32, focusables:Array[Focusable], last_focusables:Array[Focusable], groups:Map[Int32,Group], group_cur:Int32, layers:Array[Layer], last_layers:Array[Layer], built_count:Int32, last_stacks:Map[Int32,Int32], layers_opened:Array[Int32], tells:Array[(Int32,()->Unit)], told:Array[(Int32,()->Unit)], shots:Map[Int32,Shot], shot_scale:Double, layer_cur:Int32, stack_cur:Int32, keys_layer:Int32, dismissals:Map[Int32,Dismiss], layer_return:Map[Int32,Int32], editor_layer:Map[Int32,Int32], focus_island:Map[Int32,NodeId], focus_returned:Bool, press_down:Option[(Double,Double)], press_down_tree:Bool, press_tree_stack:Int32, inst:FixedArray[Double], ninst:Int32, segs:Array[Double], ime_sig:String, ime_action_told:Int32, t_build:Double, t_layout:Double, t_paint:Double, t_present:Double, bench_list:Int32] vs invar=[space_held:Signal[Bool], nodes:Array[Node], count:Int, cur:Int, id_seed:Int, id_stack:Array[Int], width:Double, height:Double, window_w:Double, window_h:Double, scale:Double, whole_px:Bool, clock:Double, dt:Double, last_now:Double, frame_no:Int, gif_pixels_spent:Int, words_k:Double, build_no:Int, sideways_depth:Int, bones:Int64, wants_frame:Bool, wake_at:Double, wake_waited:Double, frame_rest:Bool, frame_unasked:Bool, frame_by:Option[String], wake_by:Option[String], page_in_hand:Bool, hit_ids:Array[Int], hit_rects:Array[Double], next_hit_ids:Array[Int], next_hit_rects:Array[Double], hit_clips:Array[Double], next_hit_clips:Array[Double], hit_ends:Array[Int], next_hit_ends:Array[Int], hit_marks:Array[Int], next_hit_marks:Array[Int], built_ids:OrderedMap[Int,Int], marks_ahead:OrderedMap[Int,Int], focus_ahead:OrderedMap[Int,Focusable], points:OrderedMap[Int,Bool], passes:OrderedMap[Int,Bool], next_passes:OrderedMap[Int,Bool], passing:Int, next_points:OrderedMap[Int,Bool], next_point_hits:Array[Int], scroll_ids:Array[Int], scroll_rects:Array[Double], next_scroll_ids:Array[Int], next_scroll_rects:Array[Double], bars:Array[BarAt], next_bars:Array[BarAt], across_seen:Array[(Int,Double,Double)], floating:Array[Int], bar_near:Int, bar_drag:Int, px:Double, py:Double, down:Bool, hover:Int, hover_in:Array[Int], press_on:Array[Int], active:Int, focus:Int, clicked:Array[Int], double_clicked:Array[Int], last_click:(Int,Double,Double,Double), clicks:Int, press_run:(Int,Double,Double,Double), drag_scroll:Int, press_chain:Array[Int], claimed:Bool, dragging:Bool, following:Bool, press_x:Double, press_at:Double, press_strayed:Bool, press_late:Bool, pointer_t:Double, held_told:Double, held_on:Int, held_build:Int, press_seen:Press, press_seen_frame:Int, press_was_down:Bool, press_seen_at:Double, press_mods:Int, tapped:Option[(Double,Double)], taken_at:Double, press_y:Double, last_y:Double, last_x:Double, vel_x:Double, last_t:Double, vel:Double, editor_drag:Bool, handle_drag:Int, editor_tap:Int, handle_which:Int, word_drag:Int, last_tap:(Int,Double,Double,Double), menu_sig:String, edit_can_told:Int, handle_dy:Double, lists:OrderedMap[Int,ListState], editors:OrderedMap[Int,EditorState], dev:DeviceState, springs:OrderedMap[Int,SpringPath], movers:Array[MoverEntry], cycling:Bool, cycles:Array[(Double,String)], periodic:Array[(Double,String)], motion_left:Bool, motion_read:Bool, fiber_frame:Bool, motion_unstarted:Bool, took_input:Bool, read_back_moved:Bool, read_back_key:String, read_back_whole:Bool, laid_reads:OrderedMap[Int,(Option[(Double,Double,Double,Double)],String)], size_reads:OrderedMap[Int,(Option[(Double,Double)],String)], place_reads:OrderedMap[Int,(String,Option[(Int,Double,Double)])], info_reads:Array[(String,()->Bool)], row_reads:OrderedMap[(Int,Int),(String,Option[Double])], words_reads:OrderedMap[String,Bool], words_shape_reads:OrderedMap[String,Bool], left_ids:OrderedMap[Int,Bool], left_reads:OrderedMap[Int,(Bool,String)], cut_ids:OrderedMap[Int,Bool], laid_watch:OrderedMap[Int,Int], tallest_h:OrderedMap[Int,Double], tallest_new:Bool, laid_rects:OrderedMap[Int,(Double,Double,Double,Double)], shown_watch:OrderedMap[Int,(Int,String)], shown_spans:OrderedMap[Int,(Double,Double)], nav_rest:Double, clear:(Double,Double,Double), host_rec:HostRec, covers:OrderedMap[Int,CoverState], cover_asks:Array[CoverAsk], owner:Int, stint:Int, owned:OrderedMap[Int,Array[Int]], owned_releases:OrderedMap[Int,OwnedReleases], back:Option[(Int,Double,Double,Double,Double)->Unit], back_node:Int, back_edge:Double, back_next:Option[(Int,Double,Double,Double,Double)->Unit], back_layer_next:Int, back_within:Int, back_node_next:Int, back_edge_next:Double, back_island:Option[NodeId], back_island_next:Option[NodeId], back_chain:BackList, back_chain_next:BackList, layer_gen:OrderedMap[Int,Int], layer_hook:Option[(Dismiss)->Unit], layer_on_dismiss:OrderedMap[Int,(Int,(Dismiss)->Unit)], layer_retired:OrderedMap[Int,Int], layers_gone:OrderedSet[Int], back_held:Option[BackHeld], back_off:Bool, forward_held:Option[BackHeld], forward_off:Bool, back_told:Bool, edge:Int, theme:Theme, theme_wide:Theme, theme_narrow:Option[Theme], narrow_below:Double, narrow:Bool, inners:Array[Int], inners_or:Array[Int], move_runs:Array[MoveRun], shown_now:OrderedMap[String,MoveShown], shown_last:OrderedMap[String,MoveShown], move_seen:OrderedMap[String,Int], arounds:Array[Int], inner_faults:Array[String], corner_ladder:Array[Double], corner_fit:Option[CornerFit], lit_asked:OrderedSet[Int], hand_chooses:OrderedSet[Int], hand_was:(Double,Double), hand_moved:Bool, lit_apart:Double, lit_reach:Double, lit_all:Bool, lit_every:Bool, window_corner:Double, window_corners:FixedArray[Double], direction:Direction, sems:Array[Sem], sem_hide:Int, asked_actions:Array[(Int,Action)], actions:Array[(Int,Action)], a11y:A11yTold, focus_visible:Bool, focus_roved:Bool, focus_before:Int, focusables:Array[Focusable], last_focusables:Array[Focusable], groups:OrderedMap[Int,Group], group_cur:Int, layers:Array[Layer], last_layers:Array[Layer], built_count:Int, last_stacks:OrderedMap[Int,Int], layers_opened:Array[Int], tells:Array[(Int,()->Unit)], told:Array[(Int,()->Unit)], shots:OrderedMap[Int,Shot], shot_scale:Double, layer_cur:Int, stack_cur:Int, keys_layer:Int, dismissals:OrderedMap[Int,Dismiss], layer_return:OrderedMap[Int,Int], editor_layer:OrderedMap[Int,Int], focus_island:OrderedMap[Int,NodeId], focus_returned:Bool, press_down:Option[(Double,Double)], press_down_tree:Bool, press_tree_stack:Int, inst:FixedArray[Double], ninst:Int, segs:FixedArray[Double], nsegs:Int, ime_sig:String, ime_action_told:Int, ime_session_seq:Int, ime_session_told:Int, ime_session_focus:Int, ime_session_editor:Option[EditorState], ime_session_editor_rev:Int, ime_session_was_secret:Bool, t_build:Double, t_layout:Double, t_paint:Double, t_present:Double, bench_list:Int]"
       ],
       "ordered_map_boundary": true,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/presenters.mbt:1739",
+        "libs/ui/src/controls/presenters.mbt:1760",
         "libs/ui/src/controls/tokens.mbt:1201"
       ]
     },
@@ -16466,8 +16474,8 @@
       "ordered_map_boundary": false,
       "call_count": 3,
       "sample_locations": [
-        "libs/ui/src/controls/presenters.mbt:527",
-        "libs/ui/src/controls/presenters.mbt:620",
+        "libs/ui/src/controls/presenters.mbt:539",
+        "libs/ui/src/controls/presenters.mbt:632",
         "libs/ui/src/controls/reader.mbt:213"
       ]
     },
@@ -16715,9 +16723,9 @@
       "sample_locations": [
         "libs/ui/src/controls/ask_outcome_node.mbt:183",
         "libs/ui/src/controls/chat_notice_pill_node.mbt:257",
-        "libs/ui/src/controls/menu_node.mbt:1084",
-        "libs/ui/src/controls/page_node.mbt:2773",
-        "libs/ui/src/controls/page_node.mbt:2803"
+        "libs/ui/src/controls/menu_node.mbt:1118",
+        "libs/ui/src/controls/page_node.mbt:2760",
+        "libs/ui/src/controls/page_node.mbt:2790"
       ]
     },
     {
@@ -17432,8 +17440,8 @@
       "sample_locations": [
         "libs/ui/src/controls/choice_row_node.mbt:88",
         "libs/ui/src/controls/notify_node.mbt:912",
-        "libs/ui/src/controls/page_wide_node.mbt:1051",
-        "libs/ui/src/controls/page_wide_node.mbt:1087",
+        "libs/ui/src/controls/page_wide_node.mbt:1057",
+        "libs/ui/src/controls/page_wide_node.mbt:1093",
         "libs/ui/src/controls/player_node.mbt:2194"
       ]
     },
@@ -17490,10 +17498,10 @@
       "ordered_map_boundary": false,
       "call_count": 13,
       "sample_locations": [
-        "libs/ui/src/controls/player_list_node.mbt:431",
-        "libs/ui/src/controls/player_list_node.mbt:431",
-        "libs/ui/src/controls/player_list_node.mbt:472",
-        "libs/ui/src/controls/player_list_node.mbt:472",
+        "libs/ui/src/controls/player_list_node.mbt:432",
+        "libs/ui/src/controls/player_list_node.mbt:432",
+        "libs/ui/src/controls/player_list_node.mbt:473",
+        "libs/ui/src/controls/player_list_node.mbt:473",
         "libs/ui/src/controls/player_node.mbt:958"
       ]
     },
@@ -17602,7 +17610,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/player_list_node.mbt:467"
+        "libs/ui/src/controls/player_list_node.mbt:468"
       ]
     },
     {
@@ -17756,9 +17764,9 @@
       "sample_locations": [
         "libs/ui/src/controls/ask_outcome_node.mbt:179",
         "libs/ui/src/controls/chat_notice_pill_node.mbt:253",
-        "libs/ui/src/controls/menu_node.mbt:1084",
-        "libs/ui/src/controls/page_node.mbt:2771",
-        "libs/ui/src/controls/page_node.mbt:2801"
+        "libs/ui/src/controls/menu_node.mbt:1118",
+        "libs/ui/src/controls/page_node.mbt:2758",
+        "libs/ui/src/controls/page_node.mbt:2788"
       ]
     },
     {
@@ -17782,7 +17790,7 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 368,
+      "call_count": 367,
       "sample_locations": [
         "libs/ui/src/controls/accordion_node.mbt:123",
         "libs/ui/src/controls/agent_stats_node.mbt:145",
@@ -18177,9 +18185,9 @@
       "call_count": 4,
       "sample_locations": [
         "libs/ui/src/controls/hover_card_node.mbt:291",
-        "libs/ui/src/controls/presenters.mbt:1331",
-        "libs/ui/src/controls/presenters.mbt:1346",
-        "libs/ui/src/controls/presenters.mbt:1818"
+        "libs/ui/src/controls/presenters.mbt:1352",
+        "libs/ui/src/controls/presenters.mbt:1367",
+        "libs/ui/src/controls/presenters.mbt:1839"
       ]
     },
     {
@@ -18262,8 +18270,8 @@
       "call_count": 3,
       "sample_locations": [
         "libs/ui/src/controls/drawer_node.mbt:104",
-        "libs/ui/src/controls/sheet_node.mbt:819",
-        "libs/ui/src/controls/sheet_node.mbt:1605"
+        "libs/ui/src/controls/sheet_node.mbt:837",
+        "libs/ui/src/controls/sheet_node.mbt:1654"
       ]
     },
     {
@@ -18388,9 +18396,9 @@
       "call_count": 4,
       "sample_locations": [
         "libs/ui/src/controls/presented_node.mbt:90",
-        "libs/ui/src/controls/presenters.mbt:1111",
-        "libs/ui/src/controls/presenters.mbt:1124",
-        "libs/ui/src/controls/presenters.mbt:1133"
+        "libs/ui/src/controls/presenters.mbt:1132",
+        "libs/ui/src/controls/presenters.mbt:1145",
+        "libs/ui/src/controls/presenters.mbt:1154"
       ]
     },
     {
@@ -18669,7 +18677,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1794"
+        "libs/ui/src/controls/sheet_node.mbt:1843"
       ]
     },
     {
@@ -18751,10 +18759,10 @@
       "call_count": 6,
       "sample_locations": [
         "libs/ui/src/controls/panel_steps_node.mbt:72",
-        "libs/ui/src/controls/sheet_node.mbt:232",
-        "libs/ui/src/controls/sheet_node.mbt:669",
-        "libs/ui/src/controls/sheet_node.mbt:1745",
-        "libs/ui/src/controls/sheet_node.mbt:1750"
+        "libs/ui/src/controls/sheet_node.mbt:241",
+        "libs/ui/src/controls/sheet_node.mbt:685",
+        "libs/ui/src/controls/sheet_node.mbt:1794",
+        "libs/ui/src/controls/sheet_node.mbt:1799"
       ]
     },
     {
@@ -18818,9 +18826,9 @@
       "call_count": 4,
       "sample_locations": [
         "libs/ui/src/controls/panel_steps_node.mbt:116",
-        "libs/ui/src/controls/sheet_node.mbt:241",
-        "libs/ui/src/controls/sheet_node.mbt:748",
-        "libs/ui/src/controls/sheet_node.mbt:1853"
+        "libs/ui/src/controls/sheet_node.mbt:250",
+        "libs/ui/src/controls/sheet_node.mbt:764",
+        "libs/ui/src/controls/sheet_node.mbt:1902"
       ]
     },
     {
@@ -19134,8 +19142,8 @@
       "sample_locations": [
         "libs/ui/src/controls/presented_node.mbt:85",
         "libs/ui/src/controls/presented_node.mbt:87",
-        "libs/ui/src/controls/presenters.mbt:614",
-        "libs/ui/src/controls/presenters.mbt:1102"
+        "libs/ui/src/controls/presenters.mbt:626",
+        "libs/ui/src/controls/presenters.mbt:1123"
       ]
     },
     {
@@ -19161,8 +19169,8 @@
       "ordered_map_boundary": false,
       "call_count": 3,
       "sample_locations": [
-        "libs/ui/src/controls/glyph.mbt:236",
-        "libs/ui/src/controls/glyph.mbt:236",
+        "libs/ui/src/controls/glyph.mbt:273",
+        "libs/ui/src/controls/glyph.mbt:273",
         "libs/ui/src/controls/icons.mbt:518"
       ]
     },
@@ -19226,7 +19234,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/glyph.mbt:291"
+        "libs/ui/src/controls/glyph.mbt:328"
       ],
       "note": "Moved from @ui to paint::dashed_outlines in invar"
     },
@@ -19783,7 +19791,7 @@
       "call_count": 2,
       "sample_locations": [
         "libs/ui/src/controls/chooser_node.mbt:78",
-        "libs/ui/src/controls/sheet_node.mbt:794"
+        "libs/ui/src/controls/sheet_node.mbt:810"
       ]
     },
     {
@@ -19889,7 +19897,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/loupe_node.mbt:18"
+        "libs/ui/src/controls/loupe_node.mbt:15"
       ]
     },
     {
@@ -19925,8 +19933,8 @@
       "ordered_map_boundary": false,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:260",
-        "libs/ui/src/controls/sheet_node.mbt:273"
+        "libs/ui/src/controls/sheet_node.mbt:269",
+        "libs/ui/src/controls/sheet_node.mbt:282"
       ]
     },
     {
@@ -20076,7 +20084,7 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 13,
+      "call_count": 14,
       "sample_locations": [
         "libs/ui/src/controls/edge_node.mbt:87",
         "libs/ui/src/controls/edge_node.mbt:105",
@@ -20167,7 +20175,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:255"
+        "libs/ui/src/controls/sheet_node.mbt:264"
       ]
     },
     {
@@ -20411,7 +20419,7 @@
       "ordered_map_boundary": false,
       "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/menu_node.mbt:352",
+        "libs/ui/src/controls/menu_node.mbt:359",
         "libs/ui/src/controls/player_parts.mbt:885",
         "libs/ui/src/controls/reader.mbt:1348",
         "libs/ui/src/controls/submenu_row_node.mbt:191"
@@ -20442,7 +20450,7 @@
       "ordered_map_boundary": false,
       "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/menu_node.mbt:353",
+        "libs/ui/src/controls/menu_node.mbt:360",
         "libs/ui/src/controls/player_parts.mbt:886",
         "libs/ui/src/controls/reader.mbt:1349",
         "libs/ui/src/controls/submenu_row_node.mbt:191"
@@ -20504,7 +20512,7 @@
       "call_count": 10,
       "sample_locations": [
         "libs/ui/src/controls/address_bar_node.mbt:79",
-        "libs/ui/src/controls/menu_node.mbt:917",
+        "libs/ui/src/controls/menu_node.mbt:951",
         "libs/ui/src/controls/offers_node.mbt:249",
         "libs/ui/src/controls/page_find_node.mbt:85",
         "libs/ui/src/controls/player_parts.mbt:900"
@@ -20795,8 +20803,8 @@
         "libs/ui/src/controls/mark_node.mbt:198",
         "libs/ui/src/controls/mark_node.mbt:198",
         "libs/ui/src/controls/marked_node.mbt:110",
-        "libs/ui/src/controls/page_node.mbt:2820",
-        "libs/ui/src/controls/page_node.mbt:2821"
+        "libs/ui/src/controls/page_node.mbt:2807",
+        "libs/ui/src/controls/page_node.mbt:2808"
       ]
     },
     {
@@ -21007,7 +21015,7 @@
         "libs/ui/src/controls/control_edge.mbt:31",
         "libs/ui/src/controls/control_edge.mbt:40",
         "libs/ui/src/controls/field_node.mbt:291",
-        "libs/ui/src/controls/sheet_node.mbt:1181",
+        "libs/ui/src/controls/sheet_node.mbt:1224",
         "libs/ui/src/controls/tokens.mbt:1203"
       ]
     },
@@ -21045,10 +21053,10 @@
       "call_count": 10,
       "sample_locations": [
         "libs/ui/src/controls/drawer_node.mbt:64",
-        "libs/ui/src/controls/menu_node.mbt:303",
+        "libs/ui/src/controls/menu_node.mbt:310",
         "libs/ui/src/controls/panel_steps_node.mbt:109",
         "libs/ui/src/controls/panel_steps_node.mbt:156",
-        "libs/ui/src/controls/sheet_node.mbt:221"
+        "libs/ui/src/controls/sheet_node.mbt:230"
       ]
     },
     {
@@ -21112,9 +21120,9 @@
       "call_count": 4,
       "sample_locations": [
         "libs/ui/src/controls/panel_steps_node.mbt:75",
-        "libs/ui/src/controls/sheet_node.mbt:236",
-        "libs/ui/src/controls/sheet_node.mbt:672",
-        "libs/ui/src/controls/sheet_node.mbt:1840"
+        "libs/ui/src/controls/sheet_node.mbt:245",
+        "libs/ui/src/controls/sheet_node.mbt:688",
+        "libs/ui/src/controls/sheet_node.mbt:1889"
       ]
     },
     {
@@ -21821,9 +21829,8 @@
         "return_type: mbui=Int32 vs invar=Int"
       ],
       "ordered_map_boundary": false,
-      "call_count": 5,
+      "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/menu_drag_node.mbt:22",
         "libs/ui/src/controls/picture_out.mbt:9",
         "libs/ui/src/controls/picture_out.mbt:9",
         "libs/ui/src/controls/player_node.mbt:1854",
@@ -21851,7 +21858,7 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 67,
+      "call_count": 68,
       "sample_locations": [
         "libs/ui/src/controls/about_mark_node.mbt:71",
         "libs/ui/src/controls/chooser_node.mbt:78",
@@ -21883,10 +21890,10 @@
       "ordered_map_boundary": false,
       "call_count": 9,
       "sample_locations": [
-        "libs/ui/src/controls/glyph.mbt:235",
-        "libs/ui/src/controls/glyph.mbt:241",
-        "libs/ui/src/controls/glyph.mbt:243",
-        "libs/ui/src/controls/glyph.mbt:254",
+        "libs/ui/src/controls/glyph.mbt:272",
+        "libs/ui/src/controls/glyph.mbt:278",
+        "libs/ui/src/controls/glyph.mbt:280",
+        "libs/ui/src/controls/glyph.mbt:291",
         "libs/ui/src/controls/marks_node.mbt:57"
       ]
     },
@@ -22304,7 +22311,7 @@
       "ordered_map_boundary": false,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:281",
+        "libs/ui/src/controls/button_node.mbt:288",
         "libs/ui/src/controls/chooser_button_node.mbt:69"
       ]
     },
@@ -22641,7 +22648,7 @@
       "ordered_map_boundary": false,
       "call_count": 53,
       "sample_locations": [
-        "libs/ui/src/controls/ask_card_node.mbt:68",
+        "libs/ui/src/controls/ask_card_node.mbt:80",
         "libs/ui/src/controls/change_node.mbt:154",
         "libs/ui/src/controls/chat_notice_pill_node.mbt:239",
         "libs/ui/src/controls/code_display_node.mbt:54",
@@ -23191,7 +23198,7 @@
       "ordered_map_boundary": false,
       "call_count": 21,
       "sample_locations": [
-        "libs/ui/src/controls/ask_card_node.mbt:70",
+        "libs/ui/src/controls/ask_card_node.mbt:82",
         "libs/ui/src/controls/ask_line_node.mbt:132",
         "libs/ui/src/controls/ask_outcome_node.mbt:53",
         "libs/ui/src/controls/ask_outcome_node.mbt:99",
@@ -23269,7 +23276,7 @@
       "ordered_map_boundary": false,
       "call_count": 36,
       "sample_locations": [
-        "libs/ui/src/controls/ask_card_node.mbt:69",
+        "libs/ui/src/controls/ask_card_node.mbt:81",
         "libs/ui/src/controls/ask_line_node.mbt:89",
         "libs/ui/src/controls/ask_line_node.mbt:131",
         "libs/ui/src/controls/ask_outcome_node.mbt:52",
@@ -23302,10 +23309,10 @@
       "call_count": 7,
       "sample_locations": [
         "libs/ui/src/controls/player_node.mbt:2991",
-        "libs/ui/src/controls/sheet_node.mbt:953",
-        "libs/ui/src/controls/sheet_node.mbt:1303",
-        "libs/ui/src/controls/sheet_node.mbt:1319",
-        "libs/ui/src/controls/sheet_node.mbt:1592"
+        "libs/ui/src/controls/sheet_node.mbt:990",
+        "libs/ui/src/controls/sheet_node.mbt:1351",
+        "libs/ui/src/controls/sheet_node.mbt:1367",
+        "libs/ui/src/controls/sheet_node.mbt:1641"
       ]
     },
     {
@@ -23814,7 +23821,7 @@
         "param_type[7]: mbui=Int32 vs invar=Int"
       ],
       "ordered_map_boundary": false,
-      "call_count": 349,
+      "call_count": 348,
       "sample_locations": [
         "libs/ui/src/controls/accordion_node.mbt:123",
         "libs/ui/src/controls/agent_stats_node.mbt:145",
@@ -23844,7 +23851,7 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 73,
+      "call_count": 75,
       "sample_locations": [
         "libs/ui/src/controls/about_mark_node.mbt:70",
         "libs/ui/src/controls/ask_node.mbt:102",
@@ -23878,7 +23885,7 @@
       "sample_locations": [
         "libs/ui/src/controls/container_corner_node.mbt:36",
         "libs/ui/src/controls/icon_button_node.mbt:173",
-        "libs/ui/src/controls/page_node.mbt:930",
+        "libs/ui/src/controls/page_node.mbt:927",
         "libs/ui/src/controls/viewer_bar_node.mbt:360",
         "libs/ui/src/controls/viewer_bar_node.mbt:378"
       ]
@@ -23934,7 +23941,7 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 239,
+      "call_count": 238,
       "sample_locations": [
         "libs/ui/src/controls/accent_pick.mbt:251",
         "libs/ui/src/controls/agent_stats_node.mbt:131",
@@ -24003,8 +24010,8 @@
       "ordered_map_boundary": false,
       "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/glyph.mbt:248",
-        "libs/ui/src/controls/glyph.mbt:254",
+        "libs/ui/src/controls/glyph.mbt:285",
+        "libs/ui/src/controls/glyph.mbt:291",
         "libs/ui/src/controls/mark_node.mbt:92",
         "libs/ui/src/controls/marks_node.mbt:118"
       ],
@@ -24034,7 +24041,7 @@
       "call_count": 2,
       "sample_locations": [
         "libs/ui/src/controls/presented_node.mbt:425",
-        "libs/ui/src/controls/presenters.mbt:2057"
+        "libs/ui/src/controls/presenters.mbt:2078"
       ]
     },
     {
@@ -24512,7 +24519,7 @@
       "ordered_map_boundary": false,
       "call_count": 12,
       "sample_locations": [
-        "libs/ui/src/controls/page_node.mbt:929",
+        "libs/ui/src/controls/page_node.mbt:926",
         "libs/ui/src/controls/page_wide_node.mbt:312",
         "libs/ui/src/controls/panel_centred_node.mbt:51",
         "libs/ui/src/controls/tokens.mbt:2470",
@@ -24668,7 +24675,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/presenters.mbt:1129"
+        "libs/ui/src/controls/presenters.mbt:1150"
       ]
     },
     {
@@ -24783,7 +24790,7 @@
         "libs/ui/src/controls/hover_card_node.mbt:367",
         "libs/ui/src/controls/hover_card_node.mbt:548",
         "libs/ui/src/controls/hover_card_node.mbt:560",
-        "libs/ui/src/controls/menu_node.mbt:1557"
+        "libs/ui/src/controls/menu_node.mbt:1594"
       ]
     },
     {
@@ -24809,8 +24816,8 @@
       "ordered_map_boundary": false,
       "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/menu_node.mbt:1561",
-        "libs/ui/src/controls/menu_node.mbt:1561",
+        "libs/ui/src/controls/menu_node.mbt:1598",
+        "libs/ui/src/controls/menu_node.mbt:1598",
         "libs/ui/src/controls/popover_shell_node.mbt:81",
         "libs/ui/src/controls/popover_shell_node.mbt:732"
       ]
@@ -24838,8 +24845,8 @@
       "ordered_map_boundary": false,
       "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/menu_node.mbt:1560",
-        "libs/ui/src/controls/menu_node.mbt:1560",
+        "libs/ui/src/controls/menu_node.mbt:1597",
+        "libs/ui/src/controls/menu_node.mbt:1597",
         "libs/ui/src/controls/popover_shell_node.mbt:82",
         "libs/ui/src/controls/popover_shell_node.mbt:734"
       ]
@@ -24867,8 +24874,8 @@
       "ordered_map_boundary": false,
       "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/menu_node.mbt:1559",
-        "libs/ui/src/controls/menu_node.mbt:1559",
+        "libs/ui/src/controls/menu_node.mbt:1596",
+        "libs/ui/src/controls/menu_node.mbt:1596",
         "libs/ui/src/controls/popover_shell_node.mbt:80",
         "libs/ui/src/controls/popover_shell_node.mbt:733"
       ]
@@ -25158,7 +25165,7 @@
         "libs/ui/src/controls/panel_steps_node.mbt:225",
         "libs/ui/src/controls/panel_steps_node.mbt:243",
         "libs/ui/src/controls/panel_steps_node.mbt:261",
-        "libs/ui/src/controls/sheet_node.mbt:956"
+        "libs/ui/src/controls/sheet_node.mbt:993"
       ]
     },
     {
@@ -25340,9 +25347,9 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 35,
+      "call_count": 36,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:326",
+        "libs/ui/src/controls/button_node.mbt:331",
         "libs/ui/src/controls/markdown_node.mbt:1958",
         "libs/ui/src/controls/menu_drag_node.mbt:10",
         "libs/ui/src/controls/offers_node.mbt:23",
@@ -25372,9 +25379,9 @@
         "return_type: mbui=Self[T] vs invar=Lent[T]"
       ],
       "ordered_map_boundary": false,
-      "call_count": 35,
+      "call_count": 36,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:326",
+        "libs/ui/src/controls/button_node.mbt:331",
         "libs/ui/src/controls/markdown_node.mbt:1958",
         "libs/ui/src/controls/menu_drag_node.mbt:10",
         "libs/ui/src/controls/offers_node.mbt:23",
@@ -25567,13 +25574,13 @@
         "struct_fields: mbui=[at:Int32, gen:Int32] vs invar=[at:Int, gen:Int]"
       ],
       "ordered_map_boundary": false,
-      "call_count": 11,
+      "call_count": 13,
       "sample_locations": [
         "libs/ui/src/controls/menu_drag_node.mbt:6",
+        "libs/ui/src/controls/menu_drag_node.mbt:15",
+        "libs/ui/src/controls/menu_drag_node.mbt:15",
         "libs/ui/src/controls/menu_node.mbt:149",
-        "libs/ui/src/controls/motion.mbt:233",
-        "libs/ui/src/controls/motion.mbt:233",
-        "libs/ui/src/controls/player_node.mbt:52"
+        "libs/ui/src/controls/motion.mbt:233"
       ]
     },
     {
@@ -25627,8 +25634,8 @@
       "ordered_map_boundary": false,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:248",
-        "libs/ui/src/controls/button_node.mbt:344"
+        "libs/ui/src/controls/button_node.mbt:249",
+        "libs/ui/src/controls/button_node.mbt:349"
       ]
     },
     {
@@ -25654,9 +25661,9 @@
       "ordered_map_boundary": false,
       "call_count": 12,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:267",
-        "libs/ui/src/controls/button_node.mbt:290",
-        "libs/ui/src/controls/button_node.mbt:296",
+        "libs/ui/src/controls/button_node.mbt:274",
+        "libs/ui/src/controls/button_node.mbt:297",
+        "libs/ui/src/controls/button_node.mbt:303",
         "libs/ui/src/controls/float_button_node.mbt:64",
         "libs/ui/src/controls/float_button_node.mbt:219"
       ]
@@ -25714,7 +25721,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/menu_node.mbt:846"
+        "libs/ui/src/controls/menu_node.mbt:880"
       ]
     },
     {
@@ -25797,7 +25804,7 @@
       "call_count": 4,
       "sample_locations": [
         "libs/ui/src/controls/markdown_node.mbt:1590",
-        "libs/ui/src/controls/panel_parts_node.mbt:784",
+        "libs/ui/src/controls/panel_parts_node.mbt:790",
         "libs/ui/src/controls/quote_card_node.mbt:250",
         "libs/ui/src/controls/table_node.mbt:165"
       ]
@@ -25876,7 +25883,7 @@
       "sample_locations": [
         "libs/ui/src/controls/confirm_node.mbt:73",
         "libs/ui/src/controls/control_look_node.mbt:172",
-        "libs/ui/src/controls/menu_node.mbt:854",
+        "libs/ui/src/controls/menu_node.mbt:888",
         "libs/ui/src/controls/panel_centred_node.mbt:88",
         "libs/ui/src/controls/text_action_node.mbt:40"
       ]
@@ -25919,7 +25926,7 @@
         "libs/ui/src/controls/markdown_node.mbt:90",
         "libs/ui/src/controls/markdown_node.mbt:409",
         "libs/ui/src/controls/menu_node.mbt:273",
-        "libs/ui/src/controls/menu_node.mbt:1029",
+        "libs/ui/src/controls/menu_node.mbt:1063",
         "libs/ui/src/controls/page_node.mbt:382"
       ]
     },
@@ -26015,8 +26022,8 @@
         "libs/ui/src/controls/ask_node.mbt:102",
         "libs/ui/src/controls/beside_panel_node.mbt:49",
         "libs/ui/src/controls/hover_card_node.mbt:430",
-        "libs/ui/src/controls/menu_node.mbt:649",
-        "libs/ui/src/controls/menu_node.mbt:1136"
+        "libs/ui/src/controls/menu_node.mbt:656",
+        "libs/ui/src/controls/menu_node.mbt:1170"
       ]
     },
     {
@@ -27286,7 +27293,7 @@
         "struct_fields: mbui=[tree:Tree, at:Int32, gen:Int32] vs invar=[tree:Tree, at:Int, gen:Int]"
       ],
       "ordered_map_boundary": false,
-      "call_count": 1742,
+      "call_count": 1755,
       "sample_locations": [
         "libs/ui/src/controls/about_mark_node.mbt:10",
         "libs/ui/src/controls/about_mark_node.mbt:15",
@@ -27337,13 +27344,13 @@
         "struct_fields: mbui=[size:Double, weight:Int32, line:Double, wrap:Bool, tracking:Spacing, balance:Bool, max_lines:Int32] vs invar=[size:Double, weight:Int, line:Double, wrap:Bool, tracking:Spacing, balance:Bool, max_lines:Int, tabular:Option[Bool], diagonal_fractions:Bool]"
       ],
       "ordered_map_boundary": false,
-      "call_count": 22,
+      "call_count": 23,
       "sample_locations": [
+        "libs/ui/src/controls/bar_place_node.mbt:8",
         "libs/ui/src/controls/code_display_node.mbt:73",
         "libs/ui/src/controls/hold_button_node.mbt:107",
         "libs/ui/src/controls/markdown_node.mbt:1089",
-        "libs/ui/src/controls/markdown_node.mbt:1572",
-        "libs/ui/src/controls/markdown_node.mbt:1818"
+        "libs/ui/src/controls/markdown_node.mbt:1572"
       ]
     },
     {
@@ -27520,7 +27527,7 @@
         "libs/ui/src/controls/panel_steps_node.mbt:243",
         "libs/ui/src/controls/panel_steps_node.mbt:261",
         "libs/ui/src/controls/popover_shell_node.mbt:563",
-        "libs/ui/src/controls/sheet_node.mbt:967"
+        "libs/ui/src/controls/sheet_node.mbt:1004"
       ]
     },
     {
@@ -27616,13 +27623,13 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 50,
+      "call_count": 51,
       "sample_locations": [
         "libs/ui/src/controls/action_sheet_node.mbt:149",
         "libs/ui/src/controls/action_sheet_node.mbt:166",
         "libs/ui/src/controls/action_sheet_node.mbt:237",
-        "libs/ui/src/controls/bar_menu_node.mbt:176",
-        "libs/ui/src/controls/button_node.mbt:308"
+        "libs/ui/src/controls/bar_menu_node.mbt:219",
+        "libs/ui/src/controls/bar_place_node.mbt:13"
       ]
     },
     {
@@ -27682,7 +27689,7 @@
       "sample_locations": [
         "libs/ui/src/controls/markdown_node.mbt:1590",
         "libs/ui/src/controls/markdown_node.mbt:1591",
-        "libs/ui/src/controls/panel_parts_node.mbt:784",
+        "libs/ui/src/controls/panel_parts_node.mbt:790",
         "libs/ui/src/controls/quote_card_node.mbt:250"
       ]
     },
@@ -27803,7 +27810,7 @@
         "libs/ui/src/controls/ask_node.mbt:62",
         "libs/ui/src/controls/avatar_stack_node.mbt:104",
         "libs/ui/src/controls/avatar_stack_node.mbt:107",
-        "libs/ui/src/controls/bar_place_node.mbt:25",
+        "libs/ui/src/controls/bar_place_node.mbt:54",
         "libs/ui/src/controls/confirm_node.mbt:260"
       ]
     },
@@ -27943,9 +27950,9 @@
       "ordered_map_boundary": false,
       "call_count": 3,
       "sample_locations": [
-        "libs/ui/src/controls/options_card_node.mbt:135",
-        "libs/ui/src/controls/options_card_node.mbt:162",
-        "libs/ui/src/controls/options_card_node.mbt:173"
+        "libs/ui/src/controls/options_card_node.mbt:128",
+        "libs/ui/src/controls/options_card_node.mbt:155",
+        "libs/ui/src/controls/options_card_node.mbt:166"
       ]
     },
     {

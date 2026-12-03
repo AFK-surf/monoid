@@ -15,7 +15,13 @@ fn describe(db : sql_db::Db, key : base_codec::Json) -> Result[base_codec::Json,
   Ok(base_codec::json_obj(fields))
 }
 
-fn configure(w : World, db : sql_db::Db, key : String, caller : Option[String], args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+fn configure(w : World, db : sql_db::Db, key : String, caller : Option[String], args : base_codec::Json, owner : TurnOwner) -> Result[base_codec::Json,sql_db::SqlError] {
+  let out = configure_in(w,db,key,caller,args)
+  if out.is_ok() { told_session(owner,key) }
+  out
+}
+
+fn configure_in(w : World, db : sql_db::Db, key : String, caller : Option[String], args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
     let target = base_codec::json_str(key)
     let parent = base_codec::json_str(caller.unwrap_or(""))

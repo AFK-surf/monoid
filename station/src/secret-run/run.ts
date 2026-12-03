@@ -68,6 +68,7 @@ async function shellFor(env: Record<string, string>): Promise<string> {
 export async function runWithGrant(grant: RunGrant, ask: RunAsk, proxy: Proxy, env: Record<string, string>, used: (detail: string) => void, allowed: () => boolean = () => true): Promise<Ran> {
   const { id, value, account } = grant;
   const vars: Record<string, string> = { ...env };
+  let command = ask.command;
   if (account !== null) vars[ACCOUNT_VAR] = account;
   const ends: (() => void | Promise<void>)[] = [];
   try {
@@ -85,18 +86,23 @@ export async function runWithGrant(grant: RunGrant, ask: RunAsk, proxy: Proxy, e
       if (ask.env) vars[ask.env] = stand;
     } else if (grant.mode === "ssh") {
       const key = parseSshKey(value);
-      const dir = await mkdtemp(join(tmpdir(), "sf-ssh-"));
-      ends.push(() => rm(dir, { recursive: true, force: true }));
-      const sock = join(dir, "agent.sock");
-      const server = await serveAgent(sock, key, () => {
-        if (!allowed()) return false;
+      const endpoint = await platform.sshAgentEndpoint();
+      if (endpoint.cleanup) ends.push(endpoint.cleanup);
+      let runActive = true;
+      const server = await serveAgent(endpoint.path, key, () => {
+        if (!runActive || !allowed()) return false;
         used("ssh signature");
         return true;
       });
-      // Closed before its directory goes (ends are taken last first); not waited for, as before: a process the command
-      // left behind may hold a connection to it.
-      ends.push(() => void server.close());
-      vars.SSH_AUTH_SOCK = sock;
+      // Revoke signing and tear down accepted client sockets before removing the endpoint directory.
+      ends.push(() => {
+        runActive = false;
+        server.close();
+      });
+      vars.SSH_AUTH_SOCK = endpoint.path;
+      const setup = await platform.sshCommandSetup(vars, command);
+      Object.assign(vars, setup.env);
+      command = setup.command;
     } else if (grant.mode === "file") {
       // Written where only this user reads it, for this command alone: its path is what the command is given.
       used("file");
@@ -114,7 +120,7 @@ export async function runWithGrant(grant: RunGrant, ask: RunAsk, proxy: Proxy, e
       vars[SECRET_VAR] = value;
       if (ask.env) vars[ask.env] = value;
     }
-    return await spawned(ask, vars, [value]);
+    return await spawned({ ...ask, command }, vars, [value]);
   } finally {
     // Last made, first ended: an agent's socket closed before its directory is taken away. One that fails leaves
     // the rest to be ended.

@@ -253,6 +253,36 @@ fn vr_test_1() -> Unit {
   ])
   vr_assert(station_vault::handle_put_ask(ctx, v_bob, bad_float).status == 400, "#9017:L253")
 
+  // 4a. Optional signed `to` target validated in ask_ok and restricted to vault managers on PUT /vault/asks.
+  let targeted_alice = sign_as(bob, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("vault", form::Json::Str(v1_id)),
+    ("device", form::Json::Str(bob.device_id)), ("box", form::Json::Str(bob.box_pub)),
+    ("to", form::Json::Str("alice")), ("at", form::Json::Num(1510.0)),
+  ], station_vault::TAG_ASK)
+  vr_assert(station_vault::ask_ok(station_vault::lock_view_of(state), targeted_alice) is None, "targeted KeyAsk ok")
+  let put_targeted = station_vault::handle_put_ask(ctx, v_bob, targeted_alice)
+  vr_assert(put_targeted.status == 200, "PUT /vault/asks accepts valid manager target")
+  let bad_empty_to = sign_as(bob, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("vault", form::Json::Str(v1_id)),
+    ("device", form::Json::Str(bob.device_id)), ("box", form::Json::Str(bob.box_pub)),
+    ("to", form::Json::Str("")), ("at", form::Json::Num(1511.0)),
+  ], station_vault::TAG_ASK)
+  vr_assert(station_vault::handle_put_ask(ctx, v_bob, bad_empty_to).status == 400, "empty `to` rejected 400")
+  let non_mgr_to = sign_as(bob, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("vault", form::Json::Str(v1_id)),
+    ("device", form::Json::Str(bob.device_id)), ("box", form::Json::Str(bob.box_pub)),
+    ("to", form::Json::Str("bob")), ("at", form::Json::Num(1512.0)),
+  ], station_vault::TAG_ASK)
+  let non_mgr_res = station_vault::handle_put_ask(ctx, v_bob, non_mgr_to)
+  vr_assert(non_mgr_res.status == 400, "non-manager `to` rejected 400")
+  vr_assert(
+    match form::json_field(Some(non_mgr_res.body), "code") {
+      Some(form::Json::Str(c)) => c == "vault_ask_target_invalid"
+      _ => false
+    },
+    "non-manager `to` returns vault_ask_target_invalid",
+  )
+
   // 4b. Invalidated higher-at ask (rotated signing key) does not displace Bob's existing valid ask,
   // is filtered out by GET even when alone, and does not block a lower-at compliant ask.
   let old_signer = make_test_signer(99)
@@ -1005,12 +1035,78 @@ fn vr_test_5() -> Unit {
   vr_assert(admit_resp.status == 200, "W17C2 R2:L1000")
 }
 
+// Wave 6E: workspace-scope PUT /vault/asks `to` validation in an isolated store.
+fn vr_test_6() -> Unit {
+  let ws = "ws_targeted_ask_test"
+  let alice = make_test_signer(61)
+  let bob = make_test_signer(62)
+  let carol = make_test_signer(63)
+  let store = open_route_test_vault_store()
+  let state = make_test_lock(ws, alice, bob, carol)
+  let ctx = station_vault::VaultRouteCtx::{
+    store: store,
+    lock_of: fn(w : String) -> Option[lock::LockState] { if w == ws { Some(state) } else { None } },
+    on_event: None,
+    before_write: None,
+    boxed: None,
+    verify_fn: None,
+  }
+  let v_bob = make_viewer(ws, "bob", "member", bob.device_id)
+  let ws_ask_vid = "v_01HZZZZZZZZZZZZZZZZZZZZZZA"
+  let ws_ask_vault = sign_as(alice, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("id", form::Json::Str(ws_ask_vid)),
+    ("seq", form::Json::Num(0.0)), ("owner", form::Json::Str("alice")), ("name", form::Json::Str("Team Ask Vault")),
+    ("scope", form::Json::Str("workspace")),
+    ("members", form::Json::Arr([form::Json::Str("alice"), form::Json::Str("bob")])),
+    ("epoch", form::Json::Num(0.0)), ("keys", form::Json::Arr([])), ("at", form::Json::Num(100.0)),
+  ], station_vault::TAG_VAULT)
+  vr_assert(store.put_vault(ws_ask_vault) is Ok(_), "ws_ask_vault stored")
+
+  let ws_ask_ok = sign_as(bob, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("vault", form::Json::Str(ws_ask_vid)),
+    ("device", form::Json::Str(bob.device_id)), ("box", form::Json::Str(bob.box_pub)),
+    ("to", form::Json::Str("alice")), ("at", form::Json::Num(200.0)),
+  ], station_vault::TAG_ASK)
+  vr_assert(station_vault::handle_put_ask(ctx, v_bob, ws_ask_ok).status == 200, "ws targeted ask to managing member accepted")
+
+  let ws_ask_member = sign_as(bob, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("vault", form::Json::Str(ws_ask_vid)),
+    ("device", form::Json::Str(bob.device_id)), ("box", form::Json::Str(bob.box_pub)),
+    ("to", form::Json::Str("bob")), ("at", form::Json::Num(201.0)),
+  ], station_vault::TAG_ASK)
+  let ws_ask_member_res = station_vault::handle_put_ask(ctx, v_bob, ws_ask_member)
+  vr_assert(ws_ask_member_res.status == 400, "ws targeted ask to non-admin member rejected 400")
+  vr_assert(
+    match form::json_field(Some(ws_ask_member_res.body), "code") {
+      Some(form::Json::Str(c)) => c == "vault_ask_target_invalid"
+      _ => false
+    },
+    "ws non-admin member returns vault_ask_target_invalid",
+  )
+
+  let ws_ask_non_member_admin = sign_as(bob, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("vault", form::Json::Str(ws_ask_vid)),
+    ("device", form::Json::Str(bob.device_id)), ("box", form::Json::Str(bob.box_pub)),
+    ("to", form::Json::Str("carol")), ("at", form::Json::Num(202.0)),
+  ], station_vault::TAG_ASK)
+  let ws_ask_nma_res = station_vault::handle_put_ask(ctx, v_bob, ws_ask_non_member_admin)
+  vr_assert(ws_ask_nma_res.status == 400, "ws targeted ask to non-member admin rejected 400")
+  vr_assert(
+    match form::json_field(Some(ws_ask_nma_res.body), "code") {
+      Some(form::Json::Str(c)) => c == "vault_ask_target_invalid"
+      _ => false
+    },
+    "ws non-member admin returns vault_ask_target_invalid",
+  )
+}
+
 pub fn run_vault_routes_sqlite_selftest() -> Result[Unit, String] {
   vr_test_1()
   vr_test_2()
   vr_test_3()
   vr_test_4()
   vr_test_5()
+  vr_test_6()
   Ok(())
 }
 

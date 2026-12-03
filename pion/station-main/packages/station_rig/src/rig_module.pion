@@ -432,6 +432,7 @@ pub fn Rig::heard(
   peer : String,
   request : form::Json,
   workspace : String,
+  require_person_trust : Bool = false,
 ) -> Result[form::Json, Refusal] {
   if self.grants.held() || self.closed {
     return Err(refusal_err(RefusalCode::Held, "this rig is stopping: ask again once it is back"))
@@ -497,7 +498,7 @@ pub fn Rig::heard(
     }
   } else if method == "rig.added" {
     let pin = form::json_obj_get(entries, "pin")
-    match self.grants.added(workspace, signed, pin, chain) {
+    match self.grants.added(workspace, signed, pin, chain, require_person_trust=require_person_trust) {
       Ok(lock_opt) => {
         match lock_opt {
           Some(h) => match (self.deps.on_pending_lock)(workspace, h) {

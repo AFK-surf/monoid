@@ -359,3 +359,47 @@ test "seeded differential test: text_wire_check == msg_stale_for across valid, s
   undo_v()
   undo_ws()
 }
+
+///|
+test "O(1) wire scanning handles multi-byte UTF-8, emoji, >1 MiB payloads, and non-ASCII boundaries" {
+  // Multi-byte UTF-8 (Chinese + 4-byte emoji surrogate pairs) in body
+  let zh_val = "{\"id\":42,\"value\":{\"title\":\"中文测试🎉🚀\",\"n\":1},\"conn\":1795869167405123,\"authGen\":7}"
+  assert_eq(head_of(zh_val), Some((42, true)))
+  assert_eq(tail_wire_gen(zh_val), Some((Some(1795869167405123L), Some(7), None)))
+
+  let zh_delta = "{\"id\":999999999,\"delta\":[{\"path\":[\"消息\"],\"set\":\"你好🌍\"}],\"conn\":12,\"authGen\":3,\"vaultGen\":4}"
+  assert_eq(head_of(zh_delta), Some((999999999, false)))
+  assert_eq(tail_wire_gen(zh_delta), Some((Some(12L), Some(3), Some(4))))
+
+  // 10-digit id rejected by head_of; non-ASCII after digits rejected; missing closing quote before `,` rejected by tail_wire_gen
+  assert_eq(head_of("{\"id\":1000000000,\"value\":1}"), None)
+  assert_eq(head_of("{\"id\":1中,\"value\":1}"), None)
+  assert_eq(tail_wire_gen("{\"id\":1,\"value\":中文,\"conn\":1,\"authGen\":2}"), None)
+  assert_eq(tail_wire_gen("{\"id\":1,\"value\":\"中文🎉\",\"conn\":1,\"authGen\":2}"), Some((Some(1L), Some(2), None)))
+
+  // >1 MiB multi-byte UTF-8 payload (above UTF-16 cache cap in both UTF-16 code units and UTF-8 bytes)
+  let chunk = "中文字段与消息内容测试🚀,"
+  let sb = StringBuilder()
+  sb.write_string("{\"id\":7,\"value\":\"")
+  for _i = 0; _i < 90000; _i = _i + 1 {
+    sb.write_string(chunk)
+  }
+  sb.write_string("\",\"conn\":1795869167405123,\"authGen\":9}")
+  let big = sb.to_string()
+  assert_true(wire_byte_len(big) > 1048576)
+  for _k = 0; _k < 50; _k = _k + 1 {
+    assert_eq(head_of(big), Some((7, true)))
+    assert_eq(tail_wire_gen(big), Some((Some(1795869167405123L), Some(9), None)))
+  }
+
+  // js_array_index & field_name with ASCII vs multi-byte UTF-8
+  assert_eq(js_array_index("0"), Some(0L))
+  assert_eq(js_array_index("4294967294"), Some(4294967294L))
+  assert_eq(js_array_index("4294967295"), None)
+  assert_eq(js_array_index("01"), None)
+  assert_eq(js_array_index("中文"), None)
+  assert_eq(js_array_index("1中"), None)
+  assert_true(field_name("chatRows"))
+  assert_false(field_name("标题"))
+  assert_false(field_name("a中b"))
+}

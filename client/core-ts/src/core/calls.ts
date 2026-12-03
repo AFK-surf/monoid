@@ -90,6 +90,8 @@ export type Call =
   | { kind: "chatBring"; station: string; thread: number }
   | { kind: "chatOutlineFind"; station: string; thread: number; query: string; bring: boolean }
   | { kind: "chatOutlineRows"; station: string; thread: number; seqs: number[] }
+  /// What the viewer said in a chat, for its composer's history (views.ts `saidMine`): before `before`, up to `ceiling`.
+  | { kind: "chatSaidMine"; station: string; thread: number; before: number | null; ceiling: number | null }
   | { kind: "historyOlder"; station: string; key: string }
   | { kind: "historyDetail"; station: string; key: string; from: number; to: number }
   | { kind: "stationMeasure"; station: string }
@@ -879,6 +881,15 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       const seqs = p.seqs as number[];
       if (seqs.length > OUTLINE_ROWS) throw CoreError.invalid(t("core-misc.params.invalid", { error: `invalid length ${seqs.length}, expected at most ${OUTLINE_ROWS} seqs` }));
       return { kind: "chatOutlineRows", station: p.station as string, thread: p.thread as number, seqs };
+    }
+    case "chat.said.mine": {
+      const p = read(params, [
+        ["station", S, "req"],
+        ["thread", "u64", "req"],
+        ["before", "u64", "opt"],
+        ["ceiling", "u64", "opt"],
+      ]);
+      return { kind: "chatSaidMine", station: p.station as string, thread: p.thread as number, before: p.before as number | null, ceiling: p.ceiling as number | null };
     }
     case "chat.bring": {
       const p = read(params, [

@@ -13,6 +13,10 @@ import "views"
 
 struct MarksWanted {
   mut in_flight : Bool
+  /// A read waits for the burst of events asking it to end (`EVENTS_COALESCE_MS`, sync.ts `marksFlushing`).
+  mut gathering : Bool
+  /// Let go of with its link, its workspace or the account: a read gathered for it asks nothing.
+  mut gone : Bool
   mut whole : Bool
   sessions : Array[String]
   threads : Array[Int]
@@ -76,6 +80,10 @@ pub struct ClientCore {
   drive_transfers : DriveTransfersStore
   // what each station said of its screens and terminals (`screens`, `terminals`, cc_station_screens.pion)
   screens : ScreensStore
+  // what each station said of its workspace's rigs and of its devices (`rigs`, `devices`, cc_rigs_devices.pion)
+  rigs_devices : RigsDevicesStore
+  // what each station said of its logins and their terminals (`machineLogins`, cc_machine_logins.pion)
+  machine_logins : MachineLoginsStore
   // the device's count of each station's refusals of its screens and terminals (`device/auth` `capRev:*`,
   // cc_station_screens_kept.pion): the device's, kept across accounts
   cap_revs : CapRevs
@@ -84,8 +92,35 @@ pub struct ClientCore {
   mut ws_settings_seq : Int
   // what this run did of the stations' ways (`GET /ways`, cc_ways.pion): the account's
   ways : WaysRun
+  // the stations' machines and how each is reached (cc_station_host.pion): the account's
+  station_host : StationHostState
+  // what a chat's pages that show all of it asked for (cc_chat_pages.pion): the account's
+  chat_page_reads : ChatPagesState
+  // the chats' bug reports' replies kept or dismissed changed (cc_chat_subchats.pion)
+  mut feedback_touched : Bool
+  // links' cards of screens and terminals, jobs' logs, connections' figures, previews (cc_station_cards.pion)
+  station_cards : StationCardsState
+  // the faces' files, where a drive's files were left, and the topics they tell (cc_fonts.pion, cc_files_place.pion)
+  device_pages : DevicePages
+  // a station's files as they are browsed: places, trees, widths (cc_drive_browse.pion)
+  browse_held : present::BrowseHeld
+  // what a UI said of itself (cc_calls_client.pion)
+  client_reports : ClientReports
+  /// The pages shown, counted for the host to send (`cc_calls_words.pion`, `use-counts.ts`).
+  use_counts : UseCounts
+  /// The books a reader asked of lately (`reader.*`), the account's.
+  reader_books : ReaderBooks
+  // the transcripts read as shown, the sessions' live views, details and lists (cc_transcript.pion): the account's
+  transcripts : TranscriptState
+  // jobs over kept few and the cards of those not held read (cc_jobs_kept.pion): the account's
+  jobs_kept : JobsKeptState
+  // a station's history brought in the background and its catching up (cc_history.pion): the account's
+  history : HistoryState
   // how many times this run a newer build of the app may have come out (the `releases` topic, cc_releases.pion)
   mut releases_told : Int64
+  /// What the UI asks the core to find out (`cc_asks.pion`) and what changed in still.fail (`cc_changelog.pion`).
+  asks : AsksState
+  changelog : ChangelogState
   ws_settings_read : Map[String, Bool]
   // the words of messages sent as files (`agyFileInput`, cc_agy_texts.pion): the account's
   agy_texts : AgyTexts
@@ -121,7 +156,6 @@ pub struct ClientCore {
   pub auth_store : views::AccountStore
   pub account_sessions : Map[String, String]
   pub login_flow : views::LoginFlowMachine
-  pub vault_approvals : views::VaultApprovalQueue
   pub mut cloud_origin : String
   pub presets_held : Array[views::PresetRecord]
   pub other_presets_held : Array[views::PresetRecord]
@@ -147,6 +181,8 @@ pub struct ClientCore {
   mut on_stars_changed : Option[(String) -> Unit]
   /// Files of stations kept on this device (`drive_kept.pion`; nothing kept until the host gives its database).
   pub mut drive_kept : DriveKept
+  /// The composer's files going up or waiting to (`composer_upload.pion`).
+  composer_uploads : ComposerUploads
   /// The reads of stations' files under way (`cc_station_files.pion`).
   station_files : StationFiles
   /// What each station's transport carries beside whole answers, as it was attached (`station_streams.pion`).
@@ -169,6 +205,12 @@ pub struct ClientCore {
   // approving a new device face to face, both ends (`cc_lock_pair.pion`)
   pair : PairState
   pub vault_key_asks : Array[views::VaultKeyAskInput]
+  /// What the core holds of the vaults in memory (`cc_vault_held.pion`).
+  vault : VaultMem
+  /// What the call being handled says it was asked under (`protocol::call_auth_of`), and whether this connection
+  /// has said it for any call (`store.ts` `#authEnforced`): from then on a protected write must say it.
+  mut call_auth : Option[protocol::CallAuth]
+  mut call_auth_enforced : Bool
   pub mut notify_on : Bool
   pub mut notify_asked : Bool
   pub mut notify_push : Bool
@@ -283,10 +325,26 @@ pub fn ClientCore::new(
     station_searches: StationSearches::new(),
     drive_transfers: DriveTransfersStore::new(),
     screens: ScreensStore::new(),
+    rigs_devices: RigsDevicesStore::new(),
+    machine_logins: MachineLoginsStore::new(),
     cap_revs: CapRevs::new(),
     ws_settings_seq: 1,
     ways: WaysRun::new(),
+    station_host: StationHostState::new(),
+    chat_page_reads: ChatPagesState::new(),
+    feedback_touched: false,
+    station_cards: StationCardsState::new(),
+    device_pages: DevicePages::new(),
+    browse_held: present::BrowseHeld::new(),
+    client_reports: ClientReports::new(rt.now()),
+    use_counts: UseCounts::new(),
+    reader_books: ReaderBooks::new(),
+    transcripts: TranscriptState::new(),
+    jobs_kept: JobsKeptState::new(),
+    history: HistoryState::new(),
     releases_told: 0L,
+    asks: AsksState::new(),
+    changelog: ChangelogState::new(),
     ws_settings_read: Map::new(),
     agy_texts: AgyTexts::new(),
     memory_docs: MemoryDocs::new(),
@@ -318,7 +376,6 @@ pub fn ClientCore::new(
     auth_store: views::AccountStore::new(),
     account_sessions: Map::new(),
     login_flow: views::LoginFlowMachine::new(),
-    vault_approvals: views::VaultApprovalQueue::new(),
     cloud_origin: "https://app.still.fail",
     presets_held: [],
     other_presets_held: [],
@@ -334,6 +391,7 @@ pub fn ClientCore::new(
     station_links: Map::new(),
     on_stars_changed: None,
     drive_kept: DriveKept::none(fn() -> Int64 { rt.now() }),
+    composer_uploads: ComposerUploads::new(),
     station_files: StationFiles::new(),
     station_streams: Map::new(),
     open_calls: OpenCalls::new(),
@@ -348,6 +406,9 @@ pub fn ClientCore::new(
     lock_pairing_prompts: [],
     pair: PairState::new(),
     vault_key_asks: [],
+    vault: VaultMem::new(),
+    call_auth: None,
+    call_auth_enforced: false,
     notify_on: true,
     notify_asked: false,
     notify_push: true,
@@ -433,6 +494,17 @@ pub fn ClientCore::new(
   })
   // (a message's words gone up as a file: kept by the file's path for every page, `deliver`'s `agyTexts.put`)
   core.local_outbox.on_inline_uploaded = fn(st : String, path : String, text : String) -> Unit { core.agy_text_put(st, path, text) }
+  // (a message sent before its files were up waits for them, `deliver`'s `composers.uploaded`; its station down, it
+  // waits for it, #9811)
+  core.local_outbox.uploads_k = fn(
+    st : String,
+    files : Array[(String, String)],
+    k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit,
+  ) -> Unit {
+    core.composer_uploaded_k(st, files, true, k)
+  }
+  core.local_outbox.station_down = fn(st : String) -> Bool { core.station_down(st) }
+  core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit { core.composer_release(ids) }
   core.wire_station_hooks(station, events, sync)
   core.restore_lock_state()
   core.restore_notify_state()

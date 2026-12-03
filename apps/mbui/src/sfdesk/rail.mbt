@@ -481,17 +481,7 @@ fn rail_go_told(src : Source, w : Workspace, place : String, tell : (String, () 
 /// place apart (board_rail_key: where it stands among the rest, "closed" where it is not in `items`, nothing where it
 /// stands where it starts), in the same change.
 fn rail_keep(src : Source, ws : String, items : Array[String]) -> Unit {
-  let rest = items.filter(fn(i) { i != "board" })
-  let said : Map[String, Json] = { "rails": Json::object(Map::from_array([(ws, Json::array(rest.map(fn(i) { Json::string(i) })))])) }
-  if @sfbase.board_feature.get() {
-    let at = match items.search_by(fn(i) { i == "board" }) {
-      Some(i) if i == board_rail_default(rest) => Json::null()
-      Some(i) => Json::string(i.to_string())
-      None => Json::string("closed")
-    }
-    said["sidebars"] = Json::object(Map::from_array([(board_rail_key(ws), at)]))
-  }
-  (src.call)("prefs.set", Json::object(said), @sfbase.answer_unread)
+  rail_keep_told(src, ws, items, @sfbase.answer_unread)
 }
 
 ///|
@@ -657,4 +647,20 @@ fn rail_stations_label_now(src : Source, ws : String) -> String {
   } else {
     "Station"
   }
+}
+
+///|
+/// The rail kept as rail_keep keeps it, its answer told to `answered`.
+fn rail_keep_told(src : Source, ws : String, items : Array[String], answered : (Result[Json, Json]) -> Unit) -> Unit {
+  let rest = items.filter(fn(i) { i != "board" })
+  let said : Map[String, Json] = { "rails": Json::object(Map::from_array([(ws, Json::array(rest.map(fn(i) { Json::string(i) })))])) }
+  if @sfbase.board_feature.get() {
+    let at = match items.search_by(fn(i) { i == "board" }) {
+      Some(i) if i == board_rail_default(rest) => Json::null()
+      Some(i) => Json::string(i.to_string())
+      None => Json::string("closed")
+    }
+    said["sidebars"] = Json::object(Map::from_array([(board_rail_key(ws), at)]))
+  }
+  (src.call)("prefs.set", Json::object(said), answered)
 }

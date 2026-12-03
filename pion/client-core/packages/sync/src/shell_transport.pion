@@ -516,6 +516,9 @@ pub struct MeshStationTransport {
   mut lock_gen : Int64
   mut lock_catchup_tries : Int
   mut closed : Bool
+  /// The station's own relays and the ways turned off for it as they are now (`set_ways`): what it is dialled with.
+  mut theirs : Option[Array[String]]
+  mut off : Option[Array[String]]
 }
 
 let LOCK_BEHIND_TRIES : Int = 4
@@ -544,6 +547,23 @@ pub fn MeshStationTransport::new(
     lock_gen: 0L,
     lock_catchup_tries: 0,
     closed: false,
+    theirs: config.theirs,
+    off: config.off,
+  }
+}
+
+/// Told the station's own relays (`theirs`) and the ways turned off for it (`off`) as they change (`mesh.ts`
+/// `setWays`): what it is dialled with from now on, and the mesh told at once, so the links open go the ways it says
+/// now, not the ways they were opened with.
+pub fn MeshStationTransport::set_ways(self : MeshStationTransport, theirs : Array[String], off : Array[String]) -> Unit {
+  if self.closed || (self.theirs == Some(theirs) && self.off == Some(off)) {
+    return
+  }
+  self.theirs = Some(theirs)
+  self.off = Some(off)
+  match self.mesh_inst {
+    Some(m) => m.set_ways(self.config.peer_id, link_scope=self.config.link_scope, theirs=Some(theirs), off=Some(off))
+    None => ()
   }
 }
 
@@ -577,6 +597,75 @@ pub fn MeshStationTransport::live_link_identity(self : MeshStationTransport) -> 
       (link.uid, ep)
     }
   }
+}
+
+/// The UI came back or the network changed (`client.wake`): the station's mesh told (`Mesh::wake`; `checks`, back from a
+/// short while away: its links asked before any is raced). Whether a mesh was there to tell.
+pub fn MeshStationTransport::wake(
+  self : MeshStationTransport,
+  network : Bool,
+  retry : Bool,
+  away_ms : Int64,
+  checks : Bool,
+) -> Bool {
+  if self.closed {
+    return false
+  }
+  match self.mesh_inst {
+    Some(m) => {
+      m.wake(network=network, retry=retry, away_ms=away_ms, checks=checks)
+      true
+    }
+    None => false
+  }
+}
+
+/// How the current serving link reaches the station (`mesh.ts` `way` of the current link): its path and relay's host;
+/// none with no link usable.
+pub fn MeshStationTransport::way(self : MeshStationTransport) -> Option[(Option[String], Option[String])] {
+  if self.closed {
+    return None
+  }
+  match self.active_link {
+    Some(link) => if link.usable() { Some(link.way()) } else { None }
+    None => None
+  }
+}
+
+/// The current link's figures (`wire.net`, `#sampleNet`): its way, round trip, bytes and packets (`Link::net`) and
+/// today's bytes to the station (`Mesh::today`); none without a usable link.
+pub fn MeshStationTransport::net(self : MeshStationTransport) -> Option[base_codec::Json] {
+  if self.closed {
+    return None
+  }
+  let link = match self.active_link {
+    Some(l) => if l.usable() { l } else { return None }
+    None => return None
+  }
+  let n = link.net()
+  let today = match self.mesh_inst {
+    Some(m) => {
+      let (rx, tx) = m.today(self.config.peer_id)
+      base_codec::json_arr([base_codec::json_int64(rx), base_codec::json_int64(tx)])
+    }
+    None => base_codec::json_null()
+  }
+  let opt = fn(s : Option[String]) -> base_codec::Json { match s { Some(v) => base_codec::json_str(v); None => base_codec::json_null() } }
+  Some(base_codec::json_obj([
+    ("path", opt(n.path)),
+    ("relay", opt(n.relay)),
+    ("rttMs", match n.rtt_ms { Some(v) => base_codec::json_num(v); None => base_codec::json_null() }),
+    ("rxBytes", base_codec::json_int64(n.rx_bytes)),
+    ("txBytes", base_codec::json_int64(n.tx_bytes)),
+    (
+      "packets",
+      match n.packets {
+        Some(p) => base_codec::json_obj([("path", base_codec::json_str(p.path)), ("sent", base_codec::json_int64(p.sent)), ("lost", base_codec::json_int64(p.lost))])
+        None => base_codec::json_null()
+      },
+    ),
+    ("today", today),
+  ]))
 }
 
 /// Credential epoch genuinely admitted on the CURRENT live `active_link` serving requests/SSE.
@@ -1076,8 +1165,8 @@ pub fn MeshStationTransport::connect_k(
                 }
               },
               link_scope=self.config.link_scope,
-              theirs=self.config.theirs,
-              off=self.config.off,
+              theirs=self.theirs,
+              off=self.off,
             )
           }
         }

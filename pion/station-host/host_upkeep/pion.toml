@@ -15,8 +15,9 @@ builders_core = { path = "../../station/packages/builders_core" }
 locate = { path = "../../station/packages/locate" }
 base_codec = { path = "../../base/packages/base_codec" }
 sql_db = { path = "../../station/packages/sql_db" }
-proc = { git = "https://github.com/AFK-surf/pion.git", rev = "d87ca24b1450ec37ea4d5a38d963897627cfba57", subdir = "std/proc" }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "1e29d9e1f0b61af3386d70aba2cde128fd3f316a", subdir = "std/proc" }
 station_cli = { path = "../../station-main/packages/station_cli" }
+station_drivers = { path = "../../station-main/packages/station_drivers" }
 station_common = { path = "../../station-main/packages/station_common" }
 footprint = { path = "../../station/packages/footprint" }
 station_store = { path = "../../station-main/packages/station_store" }
@@ -27,6 +28,10 @@ js_json = { path = "../../station/packages/js_json" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.4.1", subdir = "packages/crypto" }
 host_mesh = { path = "../host_mesh" }
 host_http = { path = "../host_http" }
+station_replica = { path = "../../station-main/packages/station_replica" }
+station_sys = { path = "../../station-main/packages/station_sys" }
+station_drivers = { path = "../../station-main/packages/station_drivers" }
+station_cloud = { path = "../../station-main/packages/station_cloud" }
 
 [link.linux]
 c_sources = ["native/download.c", "native/memory.c", "native/command.c", "native/files.c", "native/share_files.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]

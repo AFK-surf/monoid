@@ -262,3 +262,44 @@ test "recent photos: with none to show, a small screen's strip is the camera and
   assert_eq(tapped, [-1])
   recent_reset()
 }
+
+///|
+test "recent photos: the floating strip decodes a tall screenshot whole (image_px_most, cut from its top), others as high as drawn" {
+  recent_reset()
+  recent.access.set(Whole)
+  let tall : @hostapi.GalleryPhoto = { ..photo(1, recent_now - 1, -1, -1), src: "tall.png" }
+  let wide : @hostapi.GalleryPhoto = { ..photo(2, recent_now - 2, -1, -1), src: "wide.png" }
+  let clip : @hostapi.GalleryPhoto = { ..photo(3, recent_now - 3, -1, -1), src: "clip.png", video: true }
+  let t = @ui.Tester::new(
+    fn(c) { c.with_theme(@sf.ui_theme(), fn() { @ui.old_views_here(c) }) },
+    tree=fn(root) { root.box(fn(v) { recent_floating_strip_node(v, fn(_) {  }, fn() { 0.0 }) }) |> ignore },
+    w=390.0,
+    platform=2,
+  )
+  t.add_image("tall.png", 1179, 2556)
+  t.add_image("wide.png", 1600, 1200)
+  t.add_image("clip.png", 1170, 2535)
+  // (read once the host has them)
+  recent.photos.replace([tall, wide, clip])
+  t.draw()
+  t.run_for(@ui.move_most_ms)
+  let asked = fn(src : String) {
+    let sizes = t.image_loads().filter(fn(l) { l.0 == src }).map(fn(l) { l.1 })
+    sizes[sizes.length() - 1]
+  }
+  // the tall one cut from its top (tile_start_crop) and so let decode up to image_px_most: as long as it is drawn,
+  // its whole width across the tile (104 × 2 pixels wide, 2556 / 1179 of that long), not cut to the tile's height
+  let tile_px = (recent_floating_h * 2.0).ceil().to_int()
+  assert_true(tile_start_crop("tall.png") is Some(_))
+  assert_true(asked("tall.png") >= (recent_floating_w * 2.0 * 2556.0 / 1179.0).to_int(), msg="\{Repr(t.image_loads())}")
+  // the others as high as the tile is drawn (a video's still stays centred)
+  assert_eq(asked("wide.png"), tile_px)
+  assert_eq(asked("clip.png"), tile_px)
+  // each photo with no scrim under it: its soft shadow outside it
+  let shadows = fn(blur : Double) {
+    t.drawn_instances().filter(fn(a) { a.length() > 13 && a[5] == 2.0 && a[12] == 1.0 && a[7] == blur }).length()
+  }
+  assert_eq(shadows(recent_floating_shadow.0), 3, msg=t.drawn_instances_text())
+  assert_eq(t.audit(), [])
+  recent_reset()
+}

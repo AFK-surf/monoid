@@ -58,6 +58,17 @@ if [ -f "$SETUP.raw" ]; then
   check "Authenticode-signed PE Security Directory still unpacks identical --raw bytes" \
     '[ $sraw_rc = 0 ] && [ -s "$OUT/signed.raw" ] && cmp -s "$SETUP.raw" "$OUT/signed.raw"'
   rm -f "$OUT/again.raw" "$OUT/signed-sim.exe" "$OUT/signed.raw"
+elif [ -f "$SETUP.raw.sha256" ]; then
+  # (its raw form's SHA-256 alone where the installer was made elsewhere, packed by another machine's program: the ARM64
+  # installer, packed on x64 by setup.c --pack --stub, preview.yml's windows-arm64; the same bytes, made here by itself)
+  "$SETUP" --raw "$(w "$OUT/again.raw")" > "$OUT/raw.log" 2>&1
+  raw_rc=$?
+  # (read through stdin: given a path with a backslash, sha256sum puts one before the sum it prints)
+  raw_want=$(awk '{ print $1 }' < "$SETUP.raw.sha256" | tr -d '\r')
+  raw_got=$([ $raw_rc != 0 ] || sha256sum < "$OUT/again.raw" | awk '{ print $1 }')
+  echo "raw form: packed ${raw_want:-none}, made here ${raw_got:-none} (--raw exited $raw_rc)"
+  check "its raw form as packed (its SHA-256), the same bytes as --raw makes here" '[ $raw_rc = 0 ] && [ -n "$raw_want" ] && [ "$raw_got" = "$raw_want" ]'
+  rm -f "$OUT/again.raw"
 fi
 
 "$SETUP" /S --updated "/D=$(w "$INTO")" > "$OUT/install.log" 2>&1
@@ -136,7 +147,12 @@ check "put in again over a file held a while, waited for till it was let go (it 
 wait $holder 2> /dev/null
 
 # Real Windows trial / env-nonce propagation / commit-health / GC / crash-rollback / quarantine E2E against the
-# bundled `stillfail-updater.exe` on windows-2025 (verifying `win_spawn_impl` CreateEnvironmentBlock inheritance).
+# bundled `stillfail-updater.exe`. Mandatory on MSVC runners (including x64 `windows-2025`); on the MSVC-less
+# `windows-11-arm` setup-only runner (`$SETUP.raw.sha256` without `cl.exe`), skip compiling the C probe.
+probe_rc=1
+if [ -f "$SETUP.raw.sha256" ] && ! command -v cl.exe > /dev/null 2>&1; then
+  echo "setup: skipping C slot_probe compilation on MSVC-less cross-packed runner"
+else
 SLOTE2E=$RUNNER_TEMP/win-slot-e2e
 rm -rf "$SLOTE2E"
 mkdir -p "$SLOTE2E/src" "$SLOTE2E/root/releases/1999" "$SLOTE2E/root/releases/1999.staging-999999" \
@@ -220,6 +236,7 @@ if [ $probe_rc = 0 ]; then
   fi
   check "real Windows crashing build 2002 rolled back to 2001, relaunched 2001, quarantined 2002, and refused restaging 2002" \
     '[ $win_rb_rc = 0 ] && [ $wait_rb_rc = 0 ] && [ $quarantine_rejected = 1 ] && grep -q "\"currentBuild\":2001" "$SLOTE2E/state/state.json" && grep -q "\"badBuilds\":\[2002\]" "$SLOTE2E/state/state.json"'
+fi
 fi
 
 cp "$INTO/Uninstall $NAME.exe" "$RUNNER_TEMP/setup-uninstall.exe"

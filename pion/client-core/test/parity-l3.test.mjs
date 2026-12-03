@@ -28,12 +28,14 @@ import { Core } from "../../../client/core-ts/src/core.ts";
 import { FakeHost, jsonResponse } from "../../../client/core-ts/src/testing.ts";
 import { STORAGE_KEY } from "../../../client/core-ts/src/accounts.ts";
 import { holdLanguage, setCurrent } from "../../../client/core-ts/src/i18n.ts";
+import { HostWire } from "../../../client/core-ts/src/station/wire.ts";
+import { apply as applyOps } from "../../../client/core-ts/src/delta.ts";
 import { usageWorkloadView, workloadWindow } from "../../../client/core-ts/src/views/usage-workload.ts";
 import { waysView } from "../../../client/core-ts/src/views/ways.ts";
 import { keptOf } from "../../../client/core-ts/src/views/ways-stations.ts";
 import * as presentTs from "../../../client/core-ts/src/present.ts";
 import { STATION_PARTS } from "../../../client/core-ts/src/protocol.ts";
-import { overviewOf, overviewMoved } from "../../../client/core-ts/test/real-size.ts";
+import { hostReading, overviewOf, overviewMoved } from "../../../client/core-ts/test/real-size.ts";
 import { base as stationBase, started as stationStarted } from "../../../client/core-ts/test/station-fixture.ts";
 import { ed25519 } from "../../../client/core-ts/node_modules/@noble/curves/ed25519.js";
 
@@ -127,6 +129,8 @@ const counts = {
   suite7Present: 0,
   suite7Station: 0,
   suite7Agent: 0,
+  suite8Host: 0,
+  suite8Way: 0,
 };
 
 before(() => {
@@ -1215,6 +1219,18 @@ function firstDiff(a, b, at = "") {
   return `${at}: ts=${JSON.stringify(a)?.slice(0, 300)} pion=${JSON.stringify(b)?.slice(0, 300)}`;
 }
 
+/// The same, byte for byte: what `assertSame` finds and the key order besides.
+function assertExact(ts, pi, what) {
+  assertSame(ts, pi, what);
+  const a = JSON.stringify(pi ?? null);
+  const b = JSON.stringify(JSON.parse(JSON.stringify(ts ?? null)));
+  if (a !== b) {
+    let i = 0;
+    while (i < a.length && a[i] === b[i]) i++;
+    assert.fail(`${what}: key order at ${i}: pion=${a.slice(Math.max(0, i - 120), i + 120)} ts=${b.slice(Math.max(0, i - 120), i + 120)}`);
+  }
+}
+
 function assertSame(ts, pi, what) {
   const d = firstDiff(JSON.parse(JSON.stringify(ts ?? null)), pi ?? null);
   assert.equal(d, null, `${what}: ${d}`);
@@ -1353,6 +1369,10 @@ test("Sub-suite 7: station / stationPart topics and a chat's agent's overview fi
   const variants = [
     { st: 0, role: "owner" }, { st: 1, role: "member" }, { st: 2, role: "admin" }, { unreadable: true, role: "owner" }, { none: true, role: "member" },
     { st: 0, role: "owner", offline: true }, { st: 1, role: "member", offline: true, seen: 1795400000 },
+    // (its machine as its stream says it, one this core cannot read, one gone silent, and how it is reached)
+    { st: 0, role: "owner", host: 0 }, { st: 1, role: "member", host: 1, way: { path: "direct", relay: null } }, { st: 2, role: "admin", host: "unreadable" },
+    { st: 0, role: "owner", silent: true }, { st: 1, role: "owner", host: 2, way: { path: "relay", relay: "relay.example.com" } }, { unreadable: true, role: "owner", host: 3 },
+    { st: 2, role: "member", way: { path: "tailnet", relay: null }, silent: true },
   ];
   for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
     setCurrent(lang);
@@ -1367,7 +1387,9 @@ test("Sub-suite 7: station / stationPart topics and a chat's agent's overview fi
       const sessions = (ov?.profiles ?? []).map((p, i) => ({ key: `k${i}`, connect: i % 2 ? "c-slack-1" : "ember", scope: "thread", runtime: p.runtime ?? "claude", profile: p.id, model: i % 3 === 0 ? null : (p.models?.[0] ?? null), ...(i % 4 === 1 ? { speed: "fast" } : {}), process: "cold", turns: 0, pending: 0, lastTurn: null, createdAt: 1, lastActiveAt: 1 }));
       sessions.push({ key: "kx", runtime: "claude", profile: "nope", connect: "nope", process: "cold", pending: 0 });
       answers["GET /sessions"] = sessions;
-      const { host, core } = await stationStarted(answers, 0, undefined, (s) => {
+      const wire = v.way ? (h) => Object.assign(new HostWire(h), { way: () => v.way }) : undefined;
+      const reading = v.host === undefined ? null : v.host === "unreadable" ? { ...hostReading(s0, 2), checkedAt: "late" } : hostReading(s0, v.host);
+      const { host, core, push, streams } = await stationStarted(answers, 0, wire, (s) => {
         s.cloud.role = v.role;
         if (v.offline) {
           // (its stream refused: the station not reached)
@@ -1385,16 +1407,38 @@ test("Sub-suite 7: station / stationPart topics and a chat's agent's overview fi
         core.receive(ui, { kind: "subscribe", id: 2, subscribe: { topic: "station", scope: "ws", station: "ws/st" } });
         STATION_PARTS.forEach((part, i) => core.receive(ui, { kind: "subscribe", id: 10 + i, subscribe: { topic: "stationPart", scope: "ws", station: "ws/st", part } }));
         await host.settle();
+        // (a page shown asks its station's stream for its machine's readings: `host=1`, the old one gone once it has)
+        await host.settle();
+        const early = host.takeEmitted().map(([, m]) => m);
+        const asked = streams.filter((x) => !x.closed).at(-1)?.path ?? "";
+        if (reading !== null) {
+          push("host", reading);
+          await host.settle();
+          await host.settle();
+        }
+        if (v.silent) {
+          await host.time.pass(15_001);
+          await host.settle();
+        }
         const now = host.nowMs();
         const offsetMin = host.utcOffsetMin(now);
-        const emitted = host.takeEmitted().map(([, m]) => m);
+        const emitted = [...early, ...host.takeEmitted().map(([, m]) => m)];
         const valueOf = (id) => {
           let got;
-          for (const m of emitted) if (m.id === id && "value" in m) got = m.value;
+          for (const m of emitted) {
+            if (m.id !== id) continue;
+            if ("value" in m) got = m.value;
+            else if ("delta" in m) got = applyOps(got, m.delta);
+          }
           return got;
         };
-        const pi = await rpc.call("core.stationTopics", { view: { ...view, role: v.role, ...(v.offline ? { stations: [{ ...view.stations[0], online: false, last_seen: v.seen ?? null }] } : {}) }, overview: v.offline ? null : ov, role: v.role, lang, now, offsetMin, online: !v.offline, link: v.offline ? "offline" : "online", parts: STATION_PARTS });
+        const pi = await rpc.call("core.stationTopics", { view: { ...view, role: v.role, ...(v.offline ? { stations: [{ ...view.stations[0], online: false, last_seen: v.seen ?? null }] } : {}) }, overview: v.offline ? null : ov, role: v.role, lang, now, offsetMin, online: !v.offline, link: v.offline ? "offline" : "online", parts: STATION_PARTS, host: reading, way: v.way ?? null, earlier: v.silent ? 15_001 : 0 });
         const tsPage = valueOf(2);
+        if (!v.offline) {
+          assert.equal(asked.includes("host=1"), true, `TS asks host=1 ${JSON.stringify(v)}`);
+          assert.equal(pi.wantsHost, true, `Pion asks host=1 ${JSON.stringify(v)}`);
+        }
+        if (v.silent && !v.offline) assert.equal(tsPage?.problems?.[0]?.key, "silent", "the TS page says it went silent");
         if (v.offline) {
           // The one thing of a station down this core does not say: why its link went down, in the link's own words
           // (`link.ts`'s message of its failure), which its stream does not keep. Everything else is the same.
@@ -1427,4 +1471,1934 @@ test("Sub-suite 7: station / stationPart topics and a chat's agent's overview fi
     }
   }
   setCurrent("zh");
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 8: a station's machine and how it is reached (present.ts `host`, `hostFits`, `way`; format.ts `fixed1`,
+// `gb`, `gb1`, `round`; looks.ts `stationLine`; `#stationShownOf`'s `host` and `hostRow`)
+// ---------------------------------------------------------------------------
+function hostCases(now, rng, n) {
+  const cases = [null, 3, "x", [], {}, { cpus: 4 }, { ...hostReading(now, 0), checkedAt: "late" }];
+  for (let st = 0; st < 5; st++) cases.push(hostReading(now, st));
+  // (each meter at its levels' edges: 75 and 90 percent, and a step short of each)
+  for (const used of [0.74, 0.75, 0.89, 0.9]) {
+    cases.push({ ...hostReading(now, 1), cpuBusy: used, memory: { totalBytes: 100 * 1024 ** 3, usedBytes: used * 100 * 1024 ** 3, swapUsedBytes: 0 }, disk: { path: "/", totalBytes: 1000, freeBytes: 1000 - used * 1000 } });
+  }
+  const gpuShapes = [
+    [], [{ name: "  " }], [{ name: " Apple M4 Max ", cores: 40, busy: 0.5 }], [{ busy: 1.5, memoryTotalBytes: 0 }],
+    [{ name: "A", memoryTotalBytes: 8 * 1024 ** 3, memoryUsedBytes: 9 * 1024 ** 3 }, { name: "B", memoryUsedBytes: 1.5 * 1024 ** 3 }],
+    [{ name: "C", memoryTotalBytes: 24_564 * 1024 ** 2 }, "x", null, { cores: 2.5 }],
+    [{ name: "D", memoryTotalBytes: 16 * 1024 ** 3, memoryUsedBytes: 4.25 * 1024 ** 3 }],
+  ];
+  for (let i = 0; i < n; i++) {
+    const h = hostReading(now, rng.int(0, 4), rng.pick([0, 0.05, 0.15, 0.25, 0.35, 1.05, 1.15, 2.5, -0.1]));
+    if (rng.next() < 0.3) delete h.cpuBusy;
+    else if (rng.next() < 0.2) h.cpuBusy = rng.pick([0, 0.745, 0.755, 1.2, -0.3, 0.995]);
+    if (rng.next() < 0.2) h.cpuModel = rng.pick(["", "Intel Xeon"]);
+    if (rng.next() < 0.2) { delete h.stationRssBytes; if (rng.next() < 0.5) h.emberRssBytes = 99 * 1024 ** 2 + 524288; }
+    if (rng.next() < 0.2) h.uptimeSec = rng.pick([0, 3599, 3600, 86399, 86400.5, 1e6]);
+    if (rng.next() < 0.2) h.memory = { totalBytes: rng.pick([0, 8 * 1024 ** 3, 128 * 1024 ** 3, 100.04 * 1024 ** 3]), usedBytes: rng.pick([0, 1.15 * 1024 ** 3, 7.95 * 1024 ** 3]), swapUsedBytes: rng.pick([0, 1024 ** 3]) };
+    if (rng.next() < 0.2) h.disk = { totalBytes: rng.pick([0, 1e12, 250 * 1024 ** 3]), freeBytes: rng.pick([0, 1.25 * 1024 ** 3, 99.95 * 1024 ** 3, 101 * 1024 ** 3]) };
+    if (rng.next() < 0.4) h.gpus = rng.pick(gpuShapes);
+    if (rng.next() < 0.2) h.egress = rng.pick([undefined, { country: "cn" }, { country: "HK" }, { country: "ZZ" }, { colo: "x" }, { country: 3 }]);
+    if (rng.next() < 0.1) h.os = rng.pick([undefined, "", 7]);
+    if (rng.next() < 0.1) h.cpus = rng.pick([0, 1, 2.5, "8"]);
+    cases.push(h);
+  }
+  return cases;
+}
+
+test("Sub-suite 8: present.host / hostFits / hostRow / stationLine / way and format's figures TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const now = 1795442000000;
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x4057));
+  const cases = hostCases(now, rng, 160);
+  const figures = [0, 0.05, 0.15, 0.25, 0.35, 0.45, 1.05, 1.15, 1.25, 2.675, 9.95, 99.95, 100.05, 1e-7, 123456.789, -0.04, -1.25, -0.5, 0.5, 1.5, 2.5,
+    1024 ** 3, 1.05 * 1024 ** 3, 99.95 * 1024 ** 3, 100 * 1024 ** 3, 100.5 * 1024 ** 3, 512.5 * 1024 ** 3, 1e12];
+  for (let i = 0; i < 300; i++) figures.push(rng.next() * 10 ** rng.int(0, 13));
+  const pf = await rpc.call("present.fixed1", { xs: figures });
+  const { fixed1, gb, gb1, round } = await import("../../../client/core-ts/src/format.ts");
+  figures.forEach((x, i) => {
+    assertExact([fixed1(x), gb(x), gb1(x), round(x)], pf[i], `format figures of ${x}`);
+    counts.suite8Host++;
+  });
+  const looks = await import("../../../client/core-ts/src/looks.ts");
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (const [i, h] of cases.entries()) {
+      const name = (await import("../../../client/core-ts/src/brand.ts")).name();
+      const ts = presentTs.host(structuredClone(h));
+      const shaped = conform("Host", ts);
+      const tsShaped = "ok" in shaped ? shaped.ok : null;
+      const pi = await rpc.call("present.host", { h, lang, name });
+      assertExact(ts, pi.host, `host ${lang} #${i}`);
+      assertExact(tsShaped, pi.shaped, `host shaped ${lang} #${i}`);
+      assert.equal(pi.fits, presentTs.hostFits(structuredClone(h)), `hostFits ${lang} #${i}`);
+      const row = tsShaped === null ? null : conform("HostRow", { identity: tsShaped.identity, os: tsShaped.os, meters: tsShaped.meters, egressText: tsShaped.egressText ?? "" });
+      assertExact(row === null ? null : ("ok" in row ? row.ok : null), pi.row, `hostRow ${lang} #${i}`);
+      assert.equal(pi.lineOn, looks.stationLine(true, tsShaped), `stationLine on ${lang} #${i}`);
+      assert.equal(pi.lineOff, looks.stationLine(false, tsShaped), `stationLine off ${lang} #${i}`);
+      counts.suite8Host++;
+    }
+    const names = { "relay.example.com": "Tokyo", "r2.example.com:8443": "Paris" };
+    const ways = [null, 1, "x", {}, { path: "direct", relay: null }, { path: "tailnet" }, { path: "relay", relay: "relay.example.com" }, { path: "relay", relay: "r2.example.com:8443" },
+      { path: "relay", relay: "other.example.com" }, { path: "relay", relay: "" }, { path: "relay" }, { path: null, relay: null }, { path: "lan" }];
+    for (const w of ways) {
+      assertExact(presentTs.way(structuredClone(w), (h) => names[h] ?? null), await rpc.call("present.way", { raw: w, names, lang }), `way ${lang} ${JSON.stringify(w)}`);
+      counts.suite8Way++;
+    }
+  }
+  setCurrent("zh");
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 9: an agent in brief (views/brief.ts `card`, `latestOf`, `usageNow`, `cacheCold`) and the words it reads
+// a call with (activity.ts `toolName`, `kindOf`, `args`, `told`, `doing`, `tasksOf`; tool-step.ts `summaryCommand`,
+// `cleanCommand`, `cleanPath`, `isOpaqueId`, `closeCut`; views/usage.ts `money`)
+// ---------------------------------------------------------------------------
+const WS_ROOT = "/Users/lin/.stillfail/sessions/chat/c-12ab34cd/workspace";
+const VALUE_POOL = [
+  "", "  ", "ls -la", "git status && git log --oneline -3", `cd ${WS_ROOT}/monoid && pnpm test`, "export A=1\ncd /tmp/x\nnode run.mjs",
+  "set -e\n# setup\nexec 2>&1\npython3 - <<'PY'\nimport os\nprint(1)\nPY", "bash -c '\nnpm run build\n'", `${WS_ROOT}/stillfail/src/app.ts`, "/Users/lin/notes/todo.md",
+  "~/.stillfail/agent/skills/pion/SKILL.md", "/home/lin/.stillfail/repos/monoid/README.md", "/private/var/folders/ab/cd/T/devin-overflows-1/out.txt",
+  "src/views/brief.ts", "../../x/y.ts", "deadbeefcafebabe1234", "0123456789abcdef0123456789abcdef", "c-0123abcd4567", "toolu_0123456789ab",
+  "https://app.still.fail/o/w1/s1/c-0123abcd4567", "https://app.still.fail/w/w1/s/s1/chats/my%20chat", "@<https://app.still.fail/o/w1/s1/review-notes>", "chat:design-review-for-the-new-checkout-flow",
+  "多行\n文字第二行", "  first line\n\nsecond", "Fix the flaky test in sync", "gAAAAABsecret", "main", "select:Read,mcp__stillfail__chat_post, Write",
+  "Tell reviewer to check", "让 审阅者 看一下", "😀 emoji text that is rather long for a snippet and goes on", "a\r\nb",
+];
+const KEYS_POOL = ["action", "station", "key", "name", "command", "cmd", "CommandLine", "path", "Path", "file_path", "target_file", "query", "description", "toolSummary", "summary",
+  "direction", "mirror", "title", "text", "withdraw", "send", "chat", "to", "watch", "port", "id", "item", "done", "request", "url", "limit_gib", "method", "arguments",
+  "Action", "TaskId", "seconds", "job_id", "cell_id", "session_id", "chars", "skill", "search_query", "open", "Recipient", "recipient", "Message", "message", "content",
+  "task_name", "Role", "Name", "pattern", "target_directory", "prompt", "reason", "Target", "old_string", "file", "queries"];
+const TOOLS_POOL = ["Read", "Bash", "bash", "Edit", "Write", "Grep", "Glob", "WebFetch", "WebSearch", "Task", "Agent", "swarm", "TodoWrite", "apply_patch", "exec_command", "write_stdin",
+  "wait", "job_output", "run_command", "read_file", "edit_file", "write_to_file", "view_file_outline", "list_dir", "File src/a.ts", "File  ../../b.md", "Run git push", "Run ls",
+  "mcp__stillfail__station_task", "mcp__stillfail__station_file", "mcp_stillfail_station_list", "stillfail__skill_read", "stillfail.chat_post", "mcp__ember__chat_read",
+  "chat_history", "session_history", "session_send", "chat_archive", "chat_leave", "chat_list", "search", "job_start", "job_list", "job_log", "job_stop", "screen", "browser",
+  "secret_list", "secret_describe", "secret_reask", "secret_delete", "secret_cancel", "phone_use", "phone_send", "adb_devices", "device_list", "permissions", "relays",
+  "workspace_limit", "feishu_api", "station_tool", "ToolSearch", "search_tool", "mcp_list_tools", "manage_task", "sleep", "get_output", "skill", "web__run",
+  "clock__curr_time", "list_agents", "wait_agent", "send_message", "SendMessage", "followup_task", "manage_subagents", "define_subagent", "spawn_agent", "subagent",
+  "invoke_subagent", "\"cats\" on Web", "Best pizza on Web", "git", "pnpm install", "curl", "gitx", "unknown_tool", "chat_state", "chat_post"];
+
+function fuzzValue(rng, key) {
+  const r = rng.next();
+  if (key === "action" || key === "Action") return rng.pick(["prepare", "start", "get", "log", "stop", "list", "mirrors", "clean", "release", "status", "kill", "kill_all", "send_input", "add", "remove", "models", "model", "title", "take_control", "endpoint", "x"]);
+  if (key === "station") return rng.pick(["st1", "", "0123456789abcdef0123", "unknown-st", 7]);
+  if (key === "search_query") return rng.pick([[], [{ q: "pion regex" }], [{ q: "a" }, { q: "b" }], [{}], "x"]);
+  if (key === "open") return rng.pick([[], [{ ref_id: "https://example.com/a" }], [{ ref_id: "turn8search2" }], [{ ref_id: "a" }, { ref_id: "b" }]]);
+  if (key === "queries") return rng.pick([["a", "b"], ["x", 3], "q"]);
+  if (r < 0.08) return rng.pick([true, false]);
+  if (r < 0.14) return rng.pick([0, 8080, 2.5, 30, 12]);
+  if (r < 0.17) return null;
+  if (r < 0.2) return { nested: rng.pick(VALUE_POOL) };
+  return rng.pick(VALUE_POOL);
+}
+
+function fuzzCall(rng) {
+  const tool = rng.pick(TOOLS_POOL);
+  const a = {};
+  const n = rng.int(0, 5);
+  for (let i = 0; i < n; i++) {
+    const k = rng.pick(KEYS_POOL);
+    if (!(k in a)) a[k] = fuzzValue(rng, k);
+  }
+  let input = JSON.stringify(a);
+  const r = rng.next();
+  if (r < 0.12 && input.length > 4) input = input.slice(0, rng.int(2, input.length - 1));
+  else if (r < 0.2 && input.length > 4) input = `${input.slice(0, rng.int(2, input.length - 1))}\n… (${rng.int(1, 999)} more characters)`;
+  else if (r < 0.24) input = rng.pick(["not json", "  {\"a\":", "[1,2]", "", "{\"description\":\"cut", "\"x\""]);
+  else if (r < 0.3) input = JSON.stringify(a, null, 2);
+  return { tool, input };
+}
+
+function fuzzLive(rng, calls) {
+  const timeline = [];
+  const n = rng.int(0, 8);
+  for (let i = 0; i < n; i++) {
+    const r = rng.next();
+    if (r < 0.55) {
+      const c = rng.pick(calls);
+      timeline.push({ kind: "tool_call", tool: c.tool, text: c.input, ...(rng.next() < 0.15 ? { subagent: true } : {}) });
+    } else if (r < 0.7) timeline.push({ kind: "assistant", text: rng.pick(VALUE_POOL) });
+    else if (r < 0.8) timeline.push({ kind: "thinking", text: rng.pick(VALUE_POOL) });
+    else if (r < 0.88) timeline.push({ kind: "tool_call", tool: "mcp__stillfail__station_task", text: JSON.stringify({ action: "prepare", station: "st1", key: rng.pick(["k1", "k2"]), name: rng.pick(["build", "", "test\nmore"]), command: "cd /x && make" }) });
+    else if (r < 0.94) timeline.push({ kind: "tool_call", tool: "chat_post", text: JSON.stringify({ text: rng.pick(["进度：完成\n下一步", "", "hello"]) }) });
+    else timeline.push({ kind: "user", text: "hi" });
+  }
+  const live = { timeline };
+  if (rng.next() < 0.7) live.first = rng.pick([0, 40, 120]);
+  if (rng.next() < 0.5) live.activity = { now: { key: "x", text: rng.pick(["Running tests", "", "hello", timeline.at(-1)?.text ?? "z"]) } };
+  if (rng.next() < 0.5) live.usage = { modelCalls: rng.int(0, 9), inputTokens: rng.int(0, 2_000_000), cachedTokens: rng.int(0, 1_000_000), outputTokens: rng.int(0, 90_000), ...(rng.next() < 0.7 ? { contextTokens: rng.int(0, 400_000), contextWindow: rng.pick([0, 200_000, 1_000_000]) } : {}), ...(rng.next() < 0.6 ? { cost: rng.pick([0, 0.004, 0.015, 0.125, 1.005, 12.345, 99.995, 1234.5]), unpricedCalls: rng.int(0, 3) } : {}) };
+  if (rng.next() < 0.4) live.tasks = [{ id: "t1", kind: "agent", description: rng.pick(["Review the diff\nmore", "  ", undefined]), since: 1795442000000 }, { id: "t2", kind: "command", since: "x" }, { kind: "agent" }];
+  if (rng.next() < 0.4) live.plan = [{ text: "one", status: "completed" }, { text: "two\nmore", status: rng.pick(["in_progress", "pending", undefined]) }, { text: "", status: "pending" }, { text: "three" }];
+  return live;
+}
+
+function fuzzAgent(rng) {
+  const status = rng.pick(["running", "queued", "idle", "block", "failed"]);
+  const session = { key: rng.pick(["k1", "k2", "k3"]), process: status === "running" ? "running" : rng.pick(["cold", "warm"]), pending: status === "queued" ? 1 : 0 };
+  if (rng.next() < 0.5) session.turns = rng.int(0, 5);
+  if (rng.next() < 0.5) session.workMs = rng.pick([null, 0, 29_999, 30_000, 89_999, 3_600_000, 5_430_000]);
+  if (rng.next() < 0.5) session.usage = { modelCalls: rng.int(0, 5), inputTokens: rng.int(0, 900_000), cachedTokens: rng.int(0, 800_000), outputTokens: rng.int(0, 20_000), contextTokens: rng.int(0, 300_000), contextWindow: rng.pick([200_000, 0]), cost: rng.pick([0.5, 0.009]), unpricedCalls: rng.int(0, 2), lastCallAt: 1795441000000 - rng.int(0, 900_000), cacheMs: rng.pick([300_000, 3_600_000]), rereadCost: rng.pick([undefined, 0.2, 3]) };
+  if (rng.next() < 0.3) session.context = rng.pick([128_000, 0, 1_000_000]);
+  if (rng.next() < 0.2) session.contextBefore = 1_000_000;
+  if (rng.next() < 0.3) session.compactions = rng.pick([0, 1, 4]);
+  if (rng.next() < 0.5) session.runtimeSessionId = "rs-1";
+  if (rng.next() < 0.3) session.afresh = rng.pick([true, false]);
+  const agent = { status, session };
+  if (rng.next() < 0.7) agent.turns = [{ startedAt: 1795440000000, endedAt: 1795440000000 + rng.int(0, 7_200_000) }, { startedAt: 5, endedAt: 4 }, { startedAt: 1 }];
+  if (rng.next() < 0.7) agent.jobs = [{ name: "web", port: 3000, state: "running" }, { name: "ci", watch: true, state: "running" }, { name: "build", state: "running" }, { name: "", state: "running" }, { name: 42, state: "running" }, { name: "old", state: "exited", exitCode: 0 }].filter(() => rng.next() < 0.7);
+  if (rng.next() < 0.5) agent.attention = [{ kind: "quota", text: "q" }, { kind: "disk", text: "disk full" }, { kind: "login", text: null }, { text: 3 }].filter(() => rng.next() < 0.7);
+  return agent;
+}
+
+test("Sub-suite 9: an agent in brief and the words it reads a call with TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const briefTs = await import("../../../client/core-ts/src/views/brief.ts");
+  const activityTs = await import("../../../client/core-ts/src/activity.ts");
+  const stepTs = await import("../../../client/core-ts/src/tool-step.ts");
+  const { money } = await import("../../../client/core-ts/src/views/usage.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0xb41ef));
+  const stationsObj = { st1: "studio", "0123456789abcdef0123": "lab" };
+  const stations = new Map(Object.entries(stationsObj));
+  const tasksObj = { "st1/k1": "nightly build" };
+  const calls = [];
+  for (const tool of TOOLS_POOL) for (let i = 0; i < 4; i++) calls.push({ tool, input: fuzzCall(rng).input });
+  for (let i = 0; i < 1200; i++) calls.push(fuzzCall(rng));
+  // (each of still.fail's own tools' words at least once, with what they read known and not)
+  const st = (a) => ({ tool: "mcp__stillfail__station_task", input: JSON.stringify(a) });
+  for (const action of ["prepare", "start", "get", "log", "stop", "list", "mirrors", "clean", "release", "nope"]) {
+    calls.push(st({ action, station: "st1", key: "k1", name: action === "prepare" ? "deploy" : undefined }), st({ action, station: "0123456789abcdef0123", key: "k9" }), st({ action, station: "fffffffffffffffff1", key: "" }), st({ action, mirror: "m1", station: "x" }));
+  }
+  for (const direction of ["download", "upload"]) calls.push({ tool: "station_file", input: JSON.stringify({ station: "st1", direction, path: "/a/b/c.txt", key: "k" }) }, { tool: "station_file", input: JSON.stringify({ station: "st1", direction, key: "k" }) });
+  const texts = [...VALUE_POOL, "{\"a\":\"x", "{\"a\":[1,{\"b\":\"c\\", "{\"a\":1,", "{\"k\":", "[{\"x\":\"y\" ", "0.015", "0.025", "1.005", "99.995", "100", "1234.5", "0.009", "12.345", "0.125", "1e3"];
+  for (let i = 0; i < 300; i++) texts.push(rng.pick(VALUE_POOL) + rng.pick(["", "\n", " && ", "; "]) + rng.pick(VALUE_POOL));
+  let words = 0;
+  let briefs = 0;
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    const known = { stations, tasks: new Map(Object.entries(tasksObj)) };
+    const pi = await rpc.call("activity.words", { calls, stations: stationsObj, tasks: tasksObj, lang });
+    calls.forEach((c, i) => {
+      const a = activityTs.args(c.input);
+      assertExact({ name: activityTs.toolName(c.tool), kind: activityTs.kindOf(c.tool, c.input), args: a, told: activityTs.told(c.tool, c.input, known), doing: activityTs.doing(c.tool, c.input, known) }, pi[i], `activity ${lang} ${JSON.stringify(c).slice(0, 160)}`);
+      words++;
+    });
+    if (lang === "zh") {
+      const ps = await rpc.call("toolStep.words", { texts, lang });
+      texts.forEach((t, i) => {
+        const n = Number(t);
+        const first = (t.split(/\r?\n/).find((l) => l.trim() !== "") ?? "").trim();
+        assertExact({ summary: stepTs.summaryCommand(t), clean: stepTs.cleanCommand(t), path: stepTs.cleanPath(t), opaque: stepTs.isOpaqueId(t), closed: stepTs.closeCut(t), first, money: money(t.trim() !== "" && Number.isFinite(n) && /^[0-9.e+-]+$/.test(t) ? n : -1) }, ps[i], `toolStep ${JSON.stringify(t)}`);
+        words++;
+      });
+      const tl = fuzzLive(rng, calls).timeline.concat(calls.slice(0, 200).map((c) => ({ kind: "tool_call", tool: c.tool, text: c.input })));
+      assertExact(Object.fromEntries(activityTs.tasksOf(tl)), await rpc.call("activity.tasksOf", { timeline: tl }), "tasksOf");
+    }
+    for (let i = 0; i < 220; i++) {
+      const agent = fuzzAgent(rng);
+      const live = rng.next() < 0.2 ? null : fuzzLive(rng, calls);
+      const agents = [agent, fuzzAgent(rng), fuzzAgent(rng)];
+      // (one whose cache ends just now: over, not to come)
+      if (i % 7 === 0) agents.push({ status: "idle", session: { key: "k-edge", runtimeSessionId: "rs", process: "cold", pending: 0, usage: { lastCallAt: 1795441000000 - 300_000, cacheMs: 300_000, contextTokens: 60_000 } } });
+      const now = 1795441000000;
+      const station = rng.next() < 0.5;
+      const threshold = rng.pick([undefined, 0, 1, 2.5]);
+      const [cold, coldIn] = briefTs.cacheCold(agents, now, station, threshold);
+      const got = await rpc.call("brief.card", { agent, live, stations: stationsObj, lang, agents, now, station, ...(threshold !== undefined ? { threshold } : {}) });
+      assertExact(briefTs.card(structuredClone(agent), structuredClone(live), stations), got.card, `card ${lang} #${i}`);
+      assertExact(briefTs.latestOf(agent, live, stations), got.latest, `latestOf ${lang} #${i}`);
+      assertExact(briefTs.usageNow(agent.session, live), got.usage, `usageNow ${lang} #${i}`);
+      assertExact(cold, got.cold, `cacheCold ${lang} #${i}`);
+      assert.equal(Number.isFinite(coldIn) ? coldIn : null, got.coldIn, `cacheCold in ${lang} #${i}`);
+      briefs++;
+    }
+  }
+  setCurrent("zh");
+  counts.suite9Words = words;
+  counts.suite9Brief = briefs;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 10: the `agentCard` topic of a chat's agent as its row lists it (views.ts `agentCard` over `agent()`'s
+// `#rowAgent` with no session detail or live transcript read, `decorate`'s `times`, `AgentCardView`'s shape): the
+// TypeScript core's own functions composed as its view composes them vs Pion `ClientCore`
+// ---------------------------------------------------------------------------
+test("Sub-suite 10: agentCard topic of a chat's row agent TS vs Pion ClientCore (fixed + fuzz, all 5 languages)", async () => {
+  const briefTs = await import("../../../client/core-ts/src/views/brief.ts");
+  const modelsTs = await import("../../../client/core-ts/src/views/models.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0xa9e7));
+  const now = 1795442000000;
+  const view = { id: "ws", stations: [{ id: "st", name: "studio", online: true, last_seen: null }] };
+  let n = 0;
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < 40; i++) {
+      const ov = rng.next() < 0.15 ? null : overviewOf(now, rng.int(0, 2));
+      const profiles = ov?.profiles ?? [{ id: "p0", runtime: "claude" }];
+      const p = rng.pick(profiles);
+      const agent = fuzzAgent(rng);
+      const raw = { ...agent.session, key: "k-card", runtime: p.runtime ?? "claude", profile: rng.next() < 0.9 ? p.id : "nope", model: rng.next() < 0.5 ? null : (p.models?.[0] ?? null), lastTurn: rng.next() < 0.5 ? null : { startedAt: now - 60_000, endedAt: rng.next() < 0.5 ? null : now - 1000 } };
+      if (raw.model === null) delete raw.model;
+      // (another agent of the same chat first: the card is of the one asked for)
+      const row = { id: "k-card", session: "k-card", thread: null, agents: [{ ...fuzzAgent(rng).session, key: "k-other", runtime: "codex" }, raw], ...(rng.next() < 0.5 ? { connect: "c-slack-1" } : {}) };
+      const withConnect = typeof row.connect === "string" ? { ...raw, connect: row.connect } : raw;
+      const offsetMin = rng.pick([480, 0, -300]);
+      const session = presentTs.session(structuredClone(withConnect));
+      const tsAgent = { status: presentTs.shownStatus(session), session, turns: [], jobs: [], attention: modelsTs.attention(ov, session, now) };
+      const card = briefTs.card(tsAgent, null, new Map([["st", "studio"]]));
+      const shown = conform("AgentCardView", presentTs.decorate({ topic: "agentCard", station: "ws/st", key: "k-card" }, card, { now, offsetMin }));
+      assert.ok("ok" in shown, `TS AgentCardView ${shown.error}`);
+      const pi = await rpc.call("core.agentCard", { view, overview: ov, row, key: "k-card", lang, now, offsetMin });
+      assertSame(shown.ok, pi, `agentCard ${lang} #${i}`);
+      assertConformsStrict("agentCard", pi);
+      n++;
+    }
+  }
+  setCurrent("zh");
+  counts.suite10AgentCard = n;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 11: an agent's history (history.ts `presentHistoryUncached`: its items, groups, steps, turns, marks,
+// posts, prompts, notices and tasks; `usageOf`, `pushed`) and its `activity`, of transcripts made at random from what
+// stations write. Markdown is the TypeScript core's (`markdown`, `lineOf`): Pion asks for each text's tree and line.
+// ---------------------------------------------------------------------------
+const H_AT0 = Date.UTC(2026, 10, 30, 23, 50, 0);
+const H_PATHS = ["/Users/lin/work/monoid/src/a.ts", "/Users/lin/work/monoid/src/b.ts", "src/c.ts", "README.md", "/tmp/x/y/z.pion"];
+const H_TEXTS = ["", "Looking at the sync now.", "进度：已完成第一步\n\n- 读了代码\n- 跑了测试", "**Done.** See [the PR](https://github.com/x/y/pull/1).", "```\ncode\n```\nafter", "> quote\n\nline", "| a | b |\n|---|---|\n| 1 | 2 |", "<@U0123ABC> please look", "Hi <@UBOT1>, <@U999> and <@lower>", "ping <@A> and <@9>", "plain line\nsecond line", "  "];
+const H_THOUGHTS = ["", "I'm thinking.", "Thinking...\n\nThe bug is in fill.ts", "**Analysis:**\nchecking the cursor", "Let me read the file first.", "2026-11-30T23:50:00.000Z\nreal words", "Plan:\n1. read\n2. fix"];
+
+function hIso(ms) {
+  return new Date(ms).toISOString();
+}
+
+function hMessage(rng) {
+  const via = rng.pick(["slack", "feishu", "web", "station", "ember", "group", undefined]);
+  const from = rng.pick(["Lin (U0123ABC)", "lin@example.com", "Alice Example (alice@example.com)", "Bob (U0BOB1)", "ghost", "Odd (has space)", "a&amp;b (U77)", ""]);
+  const thread = rng.pick(["C0OPS/1727000000.000100", "CHAT/1796257343.887000", "oc_abc123/om_x1", "D0DM/1727000000.0002", "TASK/1727000000.0003", "C0GRP/1727000000.0004", "bad thread", undefined]);
+  const bot = rng.next() < 0.25 ? " bot" : "";
+  let text;
+  const r = rng.next();
+  if (via === "station" || via === "ember") {
+    text = rng.pick([
+      'Job "build" (j1) ended with exit code 1.\nIts last lines:\n```\nerror: x\nfailed\n```',
+      'Job "web" (j2, port 3000) ended with exit code 0; the station starts it again in 2.5 s.',
+      'Service "api" (j3) ended with a signal.',
+      'Job "deploy" (j4) says: shipped v2',
+      'The station restarted; Job "build" (j1) was started again.',
+      'The station restarted; Service "api" (j3) could not be started again: port in use',
+      "Job \"x\" (j5) was stopped by Lin from still.fail's page.",
+      'The chat you opened, "Fix sync" (c-01), ended its turn all_done: merged. Read it with chat_read; write to its agent with session_send to its link.',
+      'The chat you opened, "Review", needs a person: pick a plan. They are asked there; help if you can, or wait. Read it with chat_read; write to its agent with session_send to its link.',
+      'The chat you opened, "Long", stopped with an error. Read it with chat_read; write to its agent with session_send to its link.',
+      'Remote task k1 on st1: {"job":{"name":"nightly","state":"exited","exitCode":2},"log":"line1\\nline2\\n\\n"}',
+      'Remote task k2 on 0123456789abcdef0123: {"job":{"state":"running"},"notices":[{"x":1},{"text":"half done"}]}',
+      'Remote task k3 on ffffffffffffffff9999: {"job":{"name":"cut","state":"stopped"},"log":"a"',
+      'Remote task k4 on st1: {"job":{"name":"cut","state":"exited","exitCode":0},"log":"abc\n… (120 more characters)',
+      "Remote task k5 on st1: is no longer followed.",
+      "Something else the station said.",
+    ]);
+  } else if (bot && r < 0.4) {
+    text = rng.pick(["来自 [Fix the sync](https://app.still.fail/o/w/s/c-01)：\n\nPlease look at <@U0123ABC>'s note", "From <https://app.still.fail/o/w/s/c-02|A &amp; B>:\n\nhello", "由 [Child](https://app.still.fail/o/w/s/c-03) 开的 chat：\n\n**go**", "From [bad](notalink):\n\nx"]);
+  } else {
+    text = rng.pick([
+      "please fix <@UBOT1>",
+      "[Quote] From Lin:\n> a long quoted passage that goes on and on and on and on and on and on and on and on and on and on and on and on\n> second\nTheir comment on it: why?\n",
+      "look\n\nAttached files:\n- /Users/lin/up/a.png (a.png, 1200 bytes)\n- /Users/lin/up/pasted-1.txt (pasted-1.txt, 30 bytes)\n- relative/name.txt",
+      "The user pasted text into the composer; its full contents are in these text attachments. Read them as part of the user's message:\n- /x/pasted-2.txt\n\nthanks",
+      "",
+      "line one\n\n\n\nline two",
+    ]);
+  }
+  const attrs = [`from="${from.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}"`, `ts="17270000${rng.int(10, 99)}.00010${rng.int(0, 9)}"`];
+  if (thread !== undefined) attrs.push(`thread="${thread}"`);
+  if (via !== undefined) attrs.push(`via="${via}"`);
+  return `<message ${attrs.join(" ")}${bot}>\n${text}\n</message>`;
+}
+
+function hPrompt(rng) {
+  const parts = [];
+  if (rng.next() < 0.3) parts.push("[Delivered at 2026-12-03T00:22:23.951Z (UTC)]");
+  if (rng.next() < 0.2) parts.push("<stillfail-instructions>\n<message from=\"x\" ts=\"1\">not a message</message>\n</stillfail-instructions>");
+  const n = rng.int(0, 3);
+  for (let i = 0; i < n; i++) parts.push(hMessage(rng));
+  if (rng.next() < 0.2) parts.push(`<slack user="U0123ABC" ts="1727.1"${rng.next() < 0.3 ? " bot" : ""}>\nfrom slack <@UBOT1>\n</slack>`);
+  if (rng.next() < 0.3) parts.push(`<task-notification>\n<task-id>${rng.pick(["a1b2c3d4e5", "t-short"])}</task-id>\n<status>${rng.pick(["completed", "failed", "killed", "running"])}</status>\n<summary>${rng.pick(['Background command "pnpm test" failed with exit code 1', 'Agent "Reviewer" finished', 'Background command "ls" completed (exit code 0)', "something"])}</summary>\n${rng.next() < 0.5 ? "<result>The review found **two** issues.\n\nFirst</result>" : ""}\n</task-notification>`);
+  if (rng.next() < 0.2) parts.push("(Thread C0OPS/1 had messages before you were brought in; read them with chat_read)");
+  if (rng.next() < 0.2) parts.push('<card-state id="1">answered</card-state>');
+  if (rng.next() < 0.3 || parts.length === 0) parts.push(rng.pick(["Keep going.", "", "继续"]));
+  let text = parts.join("\n");
+  if (rng.next() < 0.05) text = `${text.slice(0, Math.max(1, text.length - 20))}\n… (40 more characters)`;
+  return text;
+}
+
+function hCall(rng, id) {
+  const r = rng.next();
+  const file = rng.pick(H_PATHS);
+  if (r < 0.14) return { tool: "Read", text: JSON.stringify({ file_path: file, ...(rng.next() < 0.5 ? { offset: rng.int(0, 300), limit: rng.pick([50, 100, 0]) } : {}) }) };
+  if (r < 0.2) return { tool: "view_file", text: JSON.stringify({ Path: file, StartLine: rng.int(1, 50), EndLine: rng.int(1, 200) }) };
+  if (r < 0.28) return { tool: "Edit", text: JSON.stringify({ file_path: file, old_string: "a", new_string: "b" }) };
+  if (r < 0.31) return { tool: "MultiEdit", text: JSON.stringify({ file_path: file, edits: [{ old_string: "x", new_string: "y" }, { Target: "t", Replacement: "r" }, 3] }) };
+  if (r < 0.4) return { tool: "Bash", text: JSON.stringify({ command: rng.pick(["ls -la", "git status", "pnpm test", "rg foo src", "node -e 'console.log(1)'", "python3 -c 'open(\"x\").write(1)'", "gh pr view 3", "cd /x && make"]), ...(rng.next() < 0.3 ? { description: rng.pick(["Run the tests", "  "]) } : {}) }) };
+  if (r < 0.45) return { tool: "Grep", text: JSON.stringify({ pattern: "fill", path: "src" }) };
+  if (r < 0.48) return { tool: "WebFetch", text: JSON.stringify({ url: "https://example.com/a" }) };
+  if (r < 0.52) return { tool: "Task", text: JSON.stringify({ description: rng.pick(["Review the diff", "c-0123abcd4567"]), subagent_type: "general", agent_id: `ag${id}` }) };
+  if (r < 0.55) return { tool: "mcp__stillfail__session_send", text: JSON.stringify({ to: rng.pick([`ag${id - 1}`, "https://app.still.fail/o/w/s/c-01", "c-0123abcd4567"]), message: "hello" }) };
+  if (r < 0.58) return { tool: "mcp__stillfail__station_task", text: JSON.stringify({ action: rng.pick(["prepare", "start", "log"]), station: "st1", key: "k1", name: "build", command: "make" }) };
+  if (r < 0.6) return { tool: "exec", text: rng.pick(["for (const f of files) { await read(f) }", "const r = await bash({cmd: \"ls -la\"})", "x"]) };
+  if (r < 0.62) return { tool: "write_stdin", text: JSON.stringify({ chars: rng.pick(["", "y\n"]) }) };
+  if (r < 0.64) return { tool: "\"cats\" on Web", text: JSON.stringify({ query: rng.pick(["cats", ""]) }) };
+  if (r < 0.66) return { tool: "File src/z.ts", text: JSON.stringify(rng.pick([{ Content: "x" }, { Target: "a", Replacement: "b" }, {}])) };
+  if (r < 0.68) return { tool: "unknown_tool", text: JSON.stringify({ zeta: "value here", _hidden: "x", toolSummary: "sum" }) };
+  return { tool: rng.pick(["ToolSearch", "TodoWrite", "mcp__stillfail__job_start", "mcp__stillfail__chat_read", "list_dir", "grep_search"]), text: JSON.stringify({ query: "select:Read", chat: "https://app.still.fail/o/w/s/c-01", path: "src" }) };
+}
+
+function hTranscript(rng) {
+  const timeline = [];
+  let t = H_AT0 - rng.int(0, 3) * 86_400_000;
+  const at = () => (rng.next() < 0.9 ? hIso((t += rng.pick([20, 40, 800, 30_000, 400_000, 7_200_000]))) : rng.pick([undefined, "garbage", "2026-11-30T23:50:00"]));
+  const n = rng.int(0, 40);
+  let ids = 0;
+  const open = [];
+  for (let i = 0; i < n; i++) {
+    const r = rng.next();
+    const brief = rng.next() < 0.08 ? { brief: true } : {};
+    const sub = rng.next() < 0.06 ? { subagent: true } : {};
+    if (r < 0.1) timeline.push({ kind: "user", text: hPrompt(rng), at: at(), ...sub });
+    else if (r < 0.2) timeline.push({ kind: "assistant", text: rng.pick(H_TEXTS), at: at(), ...sub });
+    else if (r < 0.28) timeline.push({ kind: "thinking", text: rng.pick(H_THOUGHTS), at: at(), ...brief });
+    else if (r < 0.62) {
+      const id = ++ids;
+      const c = hCall(rng, id);
+      const callId = rng.next() < 0.8 ? `toolu_${id}` : undefined;
+      timeline.push({ kind: "tool_call", tool: c.tool, text: c.text, at: at(), ...(callId ? { callId } : {}), ...brief, ...sub });
+      if (rng.next() < 0.85) {
+        const res = { kind: "tool_result", text: rng.pick(["ok", "", "Failed to call Bash: denied", "agentId: abcdef123 started", "opened https://app.still.fail/o/w/s/chats/c-0123abcd4567", "Created At: 2026-11-30T23:50:00Z\nCompleted At: 2026-11-30T23:51:30Z\nrest", "x".repeat(rng.int(0, 5))]), at: at(), ...(callId ? { callId } : {}), ...(rng.next() < 0.1 ? { ok: false } : {}), ...(rng.next() < 0.05 ? { inScript: true, text: "" } : {}), ...brief };
+        if (rng.next() < 0.15) open.push(res);
+        else timeline.push(res);
+      }
+      if (c.tool === "exec" && callId && rng.next() < 0.8) {
+        const inner = rng.int(1, 3);
+        for (let k = 1; k <= inner; k++) {
+          const ic = rng.next() < 0.3 ? { tool: "chat_post", text: JSON.stringify({ text: "from script" }) } : hCall(rng, ++ids);
+          timeline.push({ kind: "tool_call", tool: ic.tool, text: ic.text, callId: `${callId}#${k}`, at: at() });
+          if (rng.next() < 0.7) timeline.push({ kind: "tool_result", text: "inner ok", callId: `${callId}#${k}`, at: at() });
+        }
+      }
+    } else if (r < 0.7) {
+      const id = ++ids;
+      const callId = `toolu_${id}`;
+      const kind = rng.pick([undefined, "progress", "block", "need_help", "need_decision", "all_done", "final"]);
+      timeline.push({ kind: "tool_call", tool: rng.pick(["mcp__stillfail__chat_post", "chat_post"]), text: JSON.stringify({ text: rng.pick(H_TEXTS), ...(kind ? { kind } : {}), ...(rng.next() < 0.4 ? { to: rng.pick(["C0OPS/1727000000.000100", "CHAT/1796257343.887000", "oc_abc123/om_x1", "nope"]) } : {}), ...(rng.next() < 0.1 ? { send: "held-3" } : {}) }), callId, at: at(), ...sub });
+      if (rng.next() < 0.8) timeline.push({ kind: "tool_result", callId, at: at(), text: rng.pick(["Posted.", "Not posted: unread messages came first. Held as held-3.", "Failed to call chat_post: x"]) });
+    } else if (r < 0.78) {
+      const id = ++ids;
+      const kind = rng.pick(["waiting", "waiting", "all_done", "need_human", "block", "need_decision", "final", "weird"]);
+      timeline.push({ kind: "tool_call", tool: "mcp__stillfail__chat_state", text: JSON.stringify({ kind, ...(rng.next() < 0.5 ? { seconds: rng.pick([30, 90, 3600, 7260, -5, 12.7]) } : {}), ...(rng.next() < 0.5 ? { for: rng.pick(["CI 跑完", "  ", "the build"]) } : {}), ...(rng.next() < 0.4 ? { done: "merged #1" } : rng.next() < 0.3 ? { need: "pick one" } : {}) }), callId: `toolu_${id}`, at: at() });
+    } else if (r < 0.82) {
+      timeline.push({ kind: "tool_call", tool: "Read", text: JSON.stringify({ file_path: H_PATHS[0], offset: rng.int(1, 100), limit: 40 }), callId: `toolu_r${i}`, at: at() });
+      timeline.push({ kind: "tool_result", text: "lines", callId: `toolu_r${i}`, at: at() });
+    } else if (r < 0.86 && open.length > 0) timeline.push(open.shift());
+    else if (r < 0.9) {
+      // (a long run of work: reads then edits and commands, thoughts between, as groups are cut)
+      const len = rng.int(8, 60);
+      for (let k = 0; k < len; k++) {
+        const id = ++ids;
+        const phase = k < len / 2 ? rng.pick(["Read", "Grep", "Bash-read"]) : rng.pick(["Edit", "Bash", "Read"]);
+        const c = phase === "Bash-read" ? { tool: "Bash", text: JSON.stringify({ command: "rg x" }) } : phase === "Bash" ? { tool: "Bash", text: JSON.stringify({ command: "pnpm build" }) } : hCall(rng, id);
+        const tool = phase === "Read" || phase === "Edit" || phase === "Grep" ? phase : c.tool;
+        const text = tool === c.tool ? c.text : JSON.stringify({ file_path: rng.pick(H_PATHS), pattern: "p", old_string: "a", new_string: "b" });
+        timeline.push({ kind: "tool_call", tool, text, callId: `toolu_${id}`, at: at() });
+        if (rng.next() < 0.9) timeline.push({ kind: "tool_result", text: "ok", callId: `toolu_${id}`, at: at() });
+        if (rng.next() < 0.12) timeline.push({ kind: "thinking", text: rng.pick(H_THOUGHTS.slice(2)), at: at() });
+      }
+    }
+    else timeline.push({ kind: rng.pick(["system", "assistant"]), text: rng.pick(H_TEXTS), at: at() });
+  }
+  return timeline;
+}
+
+function hLive(rng) {
+  const live = { timeline: hTranscript(rng) };
+  if (rng.next() < 0.6) live.first = rng.pick([0, 0, 200, 1450]);
+  if (rng.next() < 0.85) live.loaded = true;
+  if (rng.next() < 0.1) live.failed = rng.pick(["offline", ""]);
+  if (rng.next() < 0.15) live.older = rng.pick(["reading", "failed", "x"]);
+  if (rng.next() < 0.1) live.olderFailed = rng.pick(["timeout", 3, undefined]);
+  if (rng.next() < 0.1) live.offline = true;
+  if (rng.next() < 0.5) live.steps = [{ id: "s1", step: "thinking" }, { id: "s2", step: "text" }, { id: "s3", step: "tool", tool: "chat_post" }, { id: "s4", step: "text", subagent: true }, { id: "s5", step: "tool", tool: "mcp__stillfail__chat_post", ended: true }].filter(() => rng.next() < 0.6);
+  if (rng.next() < 0.5) live.phase = rng.pick([{ phase: "starting", since: 1 }, { phase: "requesting" }, { phase: "working", since: 5 }, { phase: "thinking" }, { phase: "responding" }, null, "x"]);
+  if (rng.next() < 0.5) live.usage = { modelCalls: rng.int(0, 9), inputTokens: rng.int(0, 2_000_000), cachedTokens: rng.int(0, 1_000_000), outputTokens: rng.int(0, 90_000), ...(rng.next() < 0.7 ? { contextTokens: rng.int(0, 400_000), contextWindow: rng.pick([0, 200_000, 1_000_000]) } : {}), ...(rng.next() < 0.6 ? { cost: rng.pick([0, 0.004, 1.005, 99.995]), unpricedCalls: rng.int(0, 3) } : {}) };
+  if (rng.next() < 0.3) live.rate = rng.pick([0, 42, 3.5, -1]);
+  return live;
+}
+
+function hContext(rng, now) {
+  const threads = [
+    { channel: "C0OPS", threadTs: "1727000000.000100", surface: rng.pick(["slack:T0TEAM123", "slack:c-conn", undefined]), channelName: "ops", sessions: [{ session: "k-a" }] },
+    { channel: "CHAT", threadTs: "1796257343.887000", surface: "chat", title: rng.pick(["Core Wave", "", undefined]), autoTitle: "Auto title" },
+    { channel: "oc_abc123", threadTs: "om_x1", surface: rng.pick(["feishu:f1", undefined]), channelName: rng.pick(["飞书群", ""]) },
+    { channel: "TASK", threadTs: "1727000000.0003", surface: "comma:c1", links: rng.pick([{ web: "https://comma.example.com/t/1", app: "comma://task?id=1" }, { web: "http://bad" }, null]) },
+    { channel: "C0GRP", threadTs: "1727000000.0004", surface: "group:g1", channelName: rng.pick(["Team", ""]) },
+    { channel: "c-01", key: "c-01", title: "Fix the sync" },
+  ];
+  return {
+    threads,
+    members: [{ email: "Lin@Example.com", name: "Lin" }, { email: "alice@example.com", name: "" }, { email: "U0123ABC", name: "Member U" }],
+    slackUsers: rng.pick([["U0123ABC"], []]),
+    botUserId: rng.pick(["UBOT1", null]),
+    botName: rng.pick(["stillbot", "@stillbot", ""]),
+    slackNames: [["U999", "Nine"], ["UBOT1", ""]],
+    runtime: rng.pick(["claude", "codex", "agy", "nope"]),
+    started: rng.next() < 0.7,
+    offsetMin: rng.pick([480, 0, -300]),
+    now: rng.next() < 0.8 ? now : undefined,
+    workspaces: { T0TEAM123: { name: rng.pick(["Acme", ""]), url: rng.pick(["https://acme.slack.com/", null]) }, "feishu:f1": { name: "租户", url: "https://applink.larksuite.com" } },
+    stations: { st1: "studio" },
+    chatTitles: { "https://app.still.fail/o/w/s/c-01": "Fix the sync (list)" },
+    agyTexts: { "/Users/lin/up/pasted-1.txt": "the pasted words" },
+    turnOpen: rng.next() < 0.3,
+  };
+}
+
+test("Sub-suite 11: an agent's history and activity TS vs Pion (fuzz, all 5 languages)", async () => {
+  const historyTs = await import("../../../client/core-ts/src/history.ts");
+  const brandTs = await import("../../../client/core-ts/src/brand.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x415707));
+  const now = H_AT0 + 3_600_000;
+  const per = Number(process.env.L3_HISTORY_N ?? 120);
+  let n = 0;
+  let items = 0;
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const live = hLive(rng);
+      const c = hContext(rng, now);
+      const tsCx = {
+        ...c,
+        workspaces: new Map(Object.entries(c.workspaces)),
+        stations: new Map(Object.entries(c.stations)),
+        chatTitle: (link) => c.chatTitles[link],
+        agyText: (p) => c.agyTexts[p],
+      };
+      delete tsCx.chatTitles;
+      delete tsCx.agyTexts;
+      if (tsCx.now === undefined) delete tsCx.now;
+      const ts = historyTs.presentHistoryUncached(structuredClone(live), tsCx);
+      const cx = { ...c, brand: brandTs.name() };
+      const first = await rpc.call("history.present", { live, cx, lang, md: {} });
+      const md = {};
+      for (const text of first.asked) {
+        const tree = markdownTs.markdown(text);
+        md[text] = [tree, markdownTs.lineOf(tree, text)];
+      }
+      const got = first.asked.length > 0 ? await rpc.call("history.present", { live, cx, lang, md }) : first;
+      assert.deepEqual(got.asked, [], "every text's Markdown given");
+      assertExact(ts, got.history, `history ${lang} #${i} ${JSON.stringify(live).slice(0, 400)}`);
+      assertExact(historyTs.activity(structuredClone(live), tsCx.stations), got.activity, `activity ${lang} #${i}`);
+      items += ts.items.length;
+      n++;
+    }
+  }
+  setCurrent("zh");
+  assert.ok(items > n, "histories with items");
+  counts.suite11History = n;
+  counts.suite11Items = items;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 12: what reads an agent's transcript and detail beyond its history items: a live view's steps
+// (station/sync.ts `applyStep`, `stepShown`), the `history` topic as views.ts `#history` composes it (its context of
+// the detail, the overview and the workspace; through `HistoryView`), the `agentCard` topic with a detail's turns and
+// jobs and a live transcript (views.ts `agentCard` over `agent()`, brief.ts `card`, `decorate`, `AgentCardView`), and
+// the `session` topic (`decorate`'s `session`, `SessionDetail`): the TypeScript core's own functions composed as its
+// views compose them vs Pion's
+// ---------------------------------------------------------------------------
+function hSlackWorkspaces(overview) {
+  // (views.ts `slackWorkspaces`, private there: the same lines)
+  const out = new Map();
+  for (const c of Array.isArray(overview?.connects) ? overview.connects : []) {
+    if (c?.kind === "feishu") {
+      if (typeof c.id === "string") out.set(`feishu:${c.id}`, { name: typeof c.team === "string" ? c.team : "", url: c.feishu?.domain === "lark" ? "https://applink.larksuite.com" : "https://applink.feishu.cn" });
+      continue;
+    }
+    const s = c?.connection?.state;
+    const seen = s === "connected" || s === "reconnecting" ? c.connection.workspace : undefined;
+    const team = typeof seen?.teamId === "string" ? seen.teamId : null;
+    if (team === null) continue;
+    const name = typeof seen?.team === "string" ? seen.team : typeof c.team === "string" ? c.team : "";
+    const url = (typeof seen?.url === "string" ? seen.url : null) || null;
+    if (!out.has(team)) out.set(team, { name, url });
+  }
+  return out;
+}
+
+test("Sub-suite 12: live steps, the history topic, an agent card with its detail and live transcript, a session's detail TS vs Pion", async () => {
+  const historyTs = await import("../../../client/core-ts/src/history.ts");
+  const syncTs = await import("../../../client/core-ts/src/station/sync.ts");
+  const briefTs = await import("../../../client/core-ts/src/views/brief.ts");
+  const modelsTs = await import("../../../client/core-ts/src/views/models.ts");
+  const brandTs = await import("../../../client/core-ts/src/brand.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x12a7e));
+  const now = H_AT0 + 3_600_000;
+  let n = 0;
+  // live steps
+  for (let i = 0; i < 300; i++) {
+    const steps = rng.next() < 0.5 ? [] : [{ id: "s0", step: "thinking", input: "", startedAt: 5 }];
+    const events = [];
+    for (let k = rng.int(1, 8); k > 0; k--) {
+      const id = rng.pick(["s0", "s1", "s2", 3, null]);
+      const kind = rng.pick(["start", "end", "phase", "other"]);
+      const ev = { kind, id, ...(kind === "start" ? { step: rng.pick(["thinking", "text", "tool"]), input: rng.pick(["{}", "", 5]), ...(rng.next() < 0.5 ? { tool: rng.pick(["Bash", ""]) } : {}), ...(rng.next() < 0.3 ? { subagent: true } : {}), ...(rng.next() < 0.3 ? { parent: rng.pick(["p", ""]) } : {}) } : {}), ...(kind === "phase" ? { phase: rng.pick(["thinking", "responding", null]) } : {}) };
+      events.push([ev, now + rng.int(0, 99_999) + rng.pick([0, 0.4, 0.6]), rng.int(0, 9)]);
+    }
+    const view = { steps: structuredClone(steps), phase: null, rate: null, usage: null, loaded: false };
+    const ts = events.map(([ev, at, held]) => {
+      syncTs.applyStep(view, structuredClone(ev), at, held);
+      return { steps: structuredClone(view.steps), phase: view.phase, shown: view.steps.map((s) => syncTs.stepShown(s, held)) };
+    });
+    assertExact(ts, await rpc.call("live.steps", { steps, events }), `live steps #${i}`);
+    n++;
+  }
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < 40; i++) {
+      const c = hContext(rng, now);
+      const live = hLive(rng);
+      // (as a live view keeps it: a phase says since when, steps are a view's own)
+      if (live.phase !== null && typeof live.phase === "object") live.phase = { since: 7, ...live.phase };
+      else delete live.phase;
+      const ov = rng.next() < 0.15 ? null : overviewOf(now, rng.int(0, 2));
+      if (ov && rng.next() < 0.6) ov.connects = [...(ov.connects ?? []), { id: "c-slack", name: rng.pick(["stillbot", undefined]), kind: "slack", connection: { state: rng.pick(["connected", "off"]), botUserId: "UBOT1", workspace: { teamId: "T0TEAM123", team: "Acme", url: "https://acme.slack.com" } } }, { id: "f1", kind: "feishu", team: "租户", feishu: { domain: rng.pick(["lark", "feishu"]) } }];
+      if (ov && rng.next() < 0.5) ov.slackUsers = ["U0123ABC"];
+      const session = { key: "k1", runtime: rng.pick(["claude", "codex", undefined]), ...(rng.next() < 0.6 ? { connect: rng.pick(["c-slack", "nope"]) } : {}), ...(rng.next() < 0.6 ? { runtimeSessionId: "rs" } : {}), ...(rng.next() < 0.5 ? { lastTurn: { startedAt: 1, ...(rng.next() < 0.5 ? { endedAt: 2 } : {}) } } : {}), ...(rng.next() < 0.5 ? { usage: { modelCalls: 3, inputTokens: 1000, cachedTokens: 400, outputTokens: 50 } } : {}) };
+      const detail = rng.next() < 0.2 ? null : { session, turns: [], jobs: [], threads: c.threads };
+      const members = c.members;
+      const stationsObj = { st1: "studio" };
+      const cx = {
+        workspaces: hSlackWorkspaces(ov),
+        threads: Array.isArray(detail?.threads) ? detail.threads : [],
+        members,
+        slackUsers: (Array.isArray(ov?.slackUsers) ? ov.slackUsers : []).filter((u) => typeof u === "string"),
+        botUserId: null,
+        botName: "",
+        slackNames: [],
+        runtime: typeof detail?.session?.runtime === "string" ? detail.session.runtime : "claude",
+        started: typeof detail?.session?.runtimeSessionId === "string",
+        offsetMin: c.offsetMin,
+        now,
+        stations: new Map(Object.entries(stationsObj)),
+        chatTitle: (link) => c.chatTitles[link],
+        agyText: (p) => c.agyTexts[p],
+        turnOpen: detail?.session?.lastTurn !== null && typeof detail?.session?.lastTurn === "object" && typeof detail.session.lastTurn.endedAt !== "number",
+      };
+      const connect = modelsTs.find(ov?.connects, detail?.session?.connect);
+      const state = connect?.connection?.state;
+      cx.botUserId = state === "connected" || state === "reconnecting" ? (typeof connect.connection.botUserId === "string" ? connect.connection.botUserId : null) : null;
+      cx.botName = (typeof connect?.name === "string" ? connect.name : null) ?? (typeof detail?.session?.connect === "string" ? detail.session.connect : null) ?? "";
+      const made = historyTs.presentHistoryUncached({ ...structuredClone(live), usage: briefTs.usageNow(detail?.session ?? null, live) }, cx);
+      const shown = conform("HistoryView", made);
+      assert.ok("ok" in shown, `TS HistoryView ${shown.error}`);
+      const args = { live, detail, overview: ov, members, stations: stationsObj, now, offsetMin: c.offsetMin, lang, brand: brandTs.name(), chatTitles: c.chatTitles, agyTexts: c.agyTexts, md: {} };
+      let got = await rpc.call("history.topic", args);
+      if (got.asked.length > 0) {
+        const md = {};
+        for (const text of got.asked) {
+          const tree = markdownTs.markdown(text);
+          md[text] = [tree, markdownTs.lineOf(tree, text)];
+        }
+        got = await rpc.call("history.topic", { ...args, md });
+      }
+      assert.deepEqual(got.asked, []);
+      assertSame(shown.ok, got.value, `history topic ${lang} #${i}`);
+      // the card, of its detail and its live transcript
+      const agent = fuzzAgent(rng);
+      const raw = { ...agent.session, key: "k1", runtime: "claude", profile: ov?.profiles?.[0]?.id ?? "p0" };
+      const turns = agent.turns ?? [];
+      const jobs = agent.jobs ?? [];
+      const tsSession = presentTs.session(structuredClone(raw));
+      const card = briefTs.card({ status: presentTs.shownStatus(tsSession), session: tsSession, turns, jobs, attention: modelsTs.attention(ov, tsSession, now) }, structuredClone(live), new Map(Object.entries(stationsObj)));
+      const cardShown = conform("AgentCardView", presentTs.decorate({ topic: "agentCard", station: "ws/st", key: "k1" }, card, { now, offsetMin: c.offsetMin }));
+      assert.ok("ok" in cardShown, `TS AgentCardView ${cardShown.error}`);
+      assertSame(cardShown.ok, await rpc.call("card.live", { overview: ov, session: raw, turns, jobs, live, stations: stationsObj, now, offsetMin: c.offsetMin, lang }), `agentCard live ${lang} #${i}`);
+      // its detail as the session topic says it
+      const d = { session: { ...raw, title: rng.pick(["Fix", undefined]), model: rng.pick(["claude-opus-5-5", "gpt-6.2-sol", undefined]) }, turns: turns.map((t, k) => ({ id: `t${k}`, kind: rng.pick(["turn", "prompt"]), ...(rng.next() < 0.5 ? { ending: "all_done", detail: "merged" } : {}), startedAt: typeof t.startedAt === "number" ? t.startedAt : 1, ...(typeof t.endedAt === "number" ? { endedAt: t.endedAt } : {}) })), jobs: [], threads: [] };
+      const ds = conform("SessionDetail", presentTs.decorate({ topic: "session", station: "ws/st", key: "k1" }, structuredClone(d), { now, offsetMin: c.offsetMin }));
+      assert.ok("ok" in ds, `TS SessionDetail ${ds.error}`);
+      assertSame(ds.ok, await rpc.call("session.topic", { detail: d, now, offsetMin: c.offsetMin, lang }), `session topic ${lang} #${i}`);
+      n++;
+    }
+  }
+  setCurrent("zh");
+  counts.suite12Live = n;
+});
+
+// Sub-suite 13: the chats a chat's agent opened, as its page's bar lists them: present.ts `openedState` (`rowStateLine`,
+// `agentStated`, `listedAgent`, decisions.ts `presentRow`, `tone`, `line`) of fuzzed rows, and views.ts `#openedEntries`'
+// item and `#opened`'s order (copied below: they are private to `Views`) through `OpenedChat`'s shape.
+
+function oTurn(rng) {
+  const ending = rng.pick(["all_done", "final", "need_help", "block", "need_decision", "waiting", "failed", undefined, "nope"]);
+  const t = {};
+  if (ending !== undefined) t[rng.next() < 0.8 ? "ending" : "declared"] = ending;
+  t.endedAt = rng.pick([1795440000000, null, 1795440000000.5, undefined]);
+  if (rng.next() < 0.5) t.outcome = rng.pick(["failed", "aborted", "ok", null]);
+  if (rng.next() < 0.4) t.detail = rng.pick(["other: session_cap", "model limit: rate", "boom", ""]);
+  if (rng.next() < 0.5) t.need = rng.pick(["review the PR **now**", "  ", "", "选一个方案\n第二行", undefined]);
+  if (rng.next() < 0.4) t.waitFor = rng.pick(["CI", " ", "the build to finish"]);
+  if (rng.next() < 0.3) t.waitWatch = rng.pick([true, false]);
+  if (rng.next() < 0.3) t.about = { thread: rng.int(1, 3), seq: rng.int(1, 9) };
+  return t;
+}
+
+function oAgent(rng) {
+  if (rng.next() < 0.03) return rng.pick([null, "x", 3]);
+  const a = { key: `k${rng.int(1, 9)}` };
+  if (rng.next() < 0.9) a.runtime = rng.pick(["claude", "codex", "agy", "nope"]);
+  if (rng.next() < 0.8) a.model = rng.pick(["claude-opus-5-5", "gpt-6.2-sol", "gemini-4-neon", "deepseek-v4", "", "fusion-claude-opus-5-5-sidekick-gpt-6.2"]);
+  if (rng.next() < 0.5) a.effort = rng.pick(["high", "low", ""]);
+  a.process = rng.pick(["running", "cold", "warm", undefined]);
+  if (rng.next() < 0.4) a.pending = rng.int(0, 2);
+  if (rng.next() < 0.15) a.startFailed = true;
+  if (rng.next() < 0.8) a.lastTurn = oTurn(rng);
+  if (rng.next() < 0.2) a.watch = { name: "ci" };
+  if (rng.next() < 0.1) a.statusLead = "need";
+  return a;
+}
+
+function oRow(rng) {
+  const row = { id: `c-${rng.int(1, 99)}`, session: `c-${rng.int(1, 99)}` };
+  if (rng.next() < 0.7) row.title = rng.pick(["Fix the sync", "", "修复同步"]);
+  if (rng.next() < 0.6) row.thread = rng.int(1, 3);
+  row.agents = Array.from({ length: rng.int(0, 3) }, () => oAgent(rng));
+  if (rng.next() < 0.3) row.unread = rng.pick([true, false]);
+  if (rng.next() < 0.2) row.state = rng.pick(["run", "block"]);
+  const msg = () => ({ text: rng.pick(["Which one?\n- a\n- b", "# **Pick** one", "", "> `x`", "ok"]) });
+  if (rng.next() < 0.25) row.card = rng.next() < 0.85 ? { seq: rng.int(1, 9), card: { type: "options", options: [{ label: "a" }] }, message: msg(), ...(rng.next() < 0.3 ? { dismissed: true } : {}) } : { seq: "x", card: 1 };
+  if (rng.next() < 0.2) row.decision = { seq: rng.pick([3, -1]), options: [{ label: "yes" }], message: msg(), ...(rng.next() < 0.3 ? { dismissed: true } : {}) };
+  if (rng.next() < 0.2) row.need = { seq: rng.int(1, 9), message: msg(), ...(rng.next() < 0.4 ? { dismissed: true } : {}), ...(rng.next() < 0.3 ? { decider: "lin@example.com" } : {}) };
+  if (rng.next() < 0.7) {
+    row.last = rng.pick([
+      { seq: rng.int(1, 40), text: "Merged **#42** into [main](https://example.com) — see the `ci` log" },
+      { seq: 7, text: "" },
+      { text: "这是一条很长的消息，用来检查子会话的最后一行在四十个字符处被截断，后面还有很多字🙂🙂🙂" },
+      { seq: 3, text: "a".repeat(39) + "🙂" },
+      { seq: 3, text: "a".repeat(40) + "🙂" },
+      "not an object",
+    ]);
+  }
+  if (rng.next() < 0.2) row.opener = { led: true };
+  return row;
+}
+
+/// views.ts `#openedRank` and `#openedEntries`' item (private to `Views`), as they stand.
+function tsOpenedRank(o) {
+  if (o.archived === true) return 4;
+  if (o.mark === "failed") return 0;
+  if (o.stateLead === "need" || o.stateLead === "decision" || o.mark === "block") return 1;
+  if (o.mark === "run" || o.stateLead === "wait" || o.stateLead === "watch") return 2;
+  return 3;
+}
+
+function tsOpenedItem(e, t) {
+  const { o, at, session, found, place } = e;
+  const row = found?.row ?? undefined;
+  const str = (v) => (typeof v === "string" ? v : undefined);
+  const title = str(row?.title) || (found?.title ? found.title : null) || str(o?.title) || t("core-views.new_chat");
+  const out = { station: at, session, title };
+  if (place) {
+    out.stationName = place.name;
+    if (place.several && place.emoji) out.stationEmoji = place.emoji;
+    if (place.several && place.icon) out.stationIcon = place.icon;
+  }
+  if (row !== null && typeof row === "object" && !Array.isArray(row)) {
+    const state = presentTs.openedState(row);
+    if (state.mark !== null) out.mark = state.mark;
+    if (state.tone !== null) out.tone = state.tone;
+    if (state.text !== null) {
+      out.stateText = state.text;
+      if (state.lead !== null) {
+        out.stateLead = state.lead;
+        if (state.leadText !== null) out.stateLeadText = state.leadText;
+        if (state.rest !== null) out.stateRest = state.rest;
+      }
+    }
+    if (state.last !== null) out.last = state.last;
+    if (state.agents.length > 0) out.agents = state.agents;
+  }
+  if (found?.archived === true) {
+    out.archived = true;
+    out.note = t("core-views.search.archived");
+  }
+  if (o?.led === true) out.led = true;
+  return out;
+}
+
+test("Sub-suite 13: a chat's opened chats (openedState, rowStateLine, presentRow, OpenedChat) TS vs Pion (fuzz, all 5 languages)", async () => {
+  const { t } = await import("../../../client/core-ts/src/i18n.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x0be7ed));
+  const per = Number(process.env.L3_OPENED_N ?? 400);
+  let n = 0;
+  let lists = 0;
+  const seen = new Set();
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const row = oRow(rng);
+      const ts = presentTs.openedState(structuredClone(row));
+      seen.add(`${ts.mark}|${ts.tone}|${ts.lead}`);
+      assertExact(ts, await rpc.call("opened.state", { row, lang }), `openedState ${lang} #${i} ${JSON.stringify(row).slice(0, 600)}`);
+      n++;
+    }
+    for (let i = 0; i < per / 10; i++) {
+      const entries = Array.from({ length: rng.int(0, 7) }, (_, k) => {
+        const archived = rng.next() < 0.25;
+        // (a station's agents are objects: one that is not would fail the whole chat topic's shape, in either core)
+        const listRow = () => {
+          const r = oRow(rng);
+          r.agents = r.agents.filter((a) => a !== null && typeof a === "object").map((a) => (a.runtime === undefined ? { ...a, runtime: "claude" } : a));
+          // (and a station's last message has its seq: `RowMessage` needs one)
+          if (r.last !== null && typeof r.last === "object" && r.last.seq === undefined) r.last = { ...r.last, seq: 1 };
+          return r;
+        };
+        const found = rng.next() < 0.15 ? null : { row: archived && rng.next() < 0.6 ? null : listRow(), title: rng.pick(["Listed title", null, ""]), thread: rng.pick([4, null]), archived };
+        const place = rng.next() < 0.3 ? null : { name: rng.pick(["studio", "lab"]), emoji: rng.pick(["🦊", null, ""]), icon: rng.pick(["mac", null]), several: rng.next() < 0.5 };
+        return { o: { session: `s${k}`, ...(rng.next() < 0.5 ? { title: rng.pick(["Given", ""]) } : {}), ...(rng.next() < 0.5 ? { led: rng.pick([true, false]) } : {}) }, at: rng.pick(["ws/st", "ws/st2"]), session: `s${k}`, found, place };
+      });
+      const made = entries.map((e, idx) => ({ item: tsOpenedItem(structuredClone(e), t), idx }));
+      const ts = made.sort((a, b) => tsOpenedRank(a.item) - tsOpenedRank(b.item) || b.idx - a.idx).map((x) => {
+        const c = conform("OpenedChat", x.item);
+        assert.ok("ok" in c, `TS OpenedChat ${c.error}`);
+        return c.ok;
+      });
+      assertSame(ts, await rpc.call("opened.list", { entries, lang }), `opened list ${lang} #${i}`);
+      lists++;
+    }
+  }
+  setCurrent("zh");
+  // (every mark, tone and lead worth saying was met)
+  for (const want of ["failed|alert|", "block|wait|need", "run|busy|null", "null|wait|decision", "null|null|done"]) {
+    assert.ok([...seen].some((s) => s.startsWith(want.split("|").slice(0, 2).join("|"))), `a case ${want} met: ${[...seen].join(" ")}`);
+  }
+  counts.suite13Opened = n;
+  counts.suite13Lists = lists;
+});
+
+// Sub-suite 14: what agents said in Slack, read from their transcripts (`elsewhere.ts` `markdownOf`, `heardFiles`,
+// `safeUploadName` through it, `readItem`), who said it (`views.ts` `elsewhereSenderName`) and a connect's bot
+// (`present.ts` `botOf`): `present`'s `elsewhere.pion` / `elsewhere_shown.pion`, exactly, in all 5 languages.
+test("Sub-suite 14: Slack elsewhere (markdownOf, heardFiles, readItem, elsewhereSenderName, botOf) TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const elsewhereTs = await import("../../../client/core-ts/src/elsewhere.ts");
+  const viewsTs = await import("../../../client/core-ts/src/views/views.ts");
+  const { makeRng: slackRng, slackItem } = await import("./slack-fuzz.mjs");
+  const rng = slackRng(Number(process.env.L3_SEED ?? 0x5ac4));
+  const per = Number(process.env.L3_SLACK_N ?? 400);
+  let items = 0;
+  let said = 0;
+  let words = 0;
+  const kinds = new Set();
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    const calls = [];
+    for (let i = 0; i < per; i++) {
+      const e = slackItem(rng, calls);
+      const ts = elsewhereTs.readItem(i, structuredClone(e));
+      kinds.add(ts === null ? "none" : "said" in ts ? "said" : "result");
+      if (ts !== null && "said" in ts) said += ts.said.length;
+      assertExact(ts, await rpc.call("elsewhere.readItem", { i, e }), `readItem ${lang} #${i} ${JSON.stringify(e).slice(0, 500)}`);
+      if (ts !== null && "said" in ts) {
+        for (const s of ts.said) {
+          const bots = [["U0BOT1", "stillbot"], ["U0ALICE1", "Alice A"]];
+          const members = [{ email: "lin@example.com", name: "Lin", slack: "U0BOB22" }];
+          assertExact(viewsTs.elsewhereSenderName(s, bots, members), await rpc.call("elsewhere.senderName", { said: s, bots, members }), `senderName ${lang} ${JSON.stringify(s)}`);
+        }
+      }
+      items++;
+    }
+  }
+  setCurrent("zh");
+  // Words alone: every mrkdwn mark at random, files listed after them.
+  const PIECES = ["*", "~", "`", "```", " ", "\n", "a", "Z9", "_", "•", "• ", "<https://x.example/p|L>", "<#C1|c>", "&lt;", "&gt;", "&amp;", "中", "😀", "\r", " ", "(", "**", "~~"];
+  for (let i = 0; i < per * 5; i++) {
+    let text = "";
+    for (let k = rng.int(0, 14); k > 0; k--) text += rng.pick(PIECES);
+    assert.equal(await rpc.call("elsewhere.markdownOf", { text }), elsewhereTs.markdownOf(text), `markdownOf ${JSON.stringify(text)}`);
+    words++;
+  }
+  for (const tail of ["", "\n\nAttached files:\n- /w/a (x, 1 bytes)", "\n\nUnfetched files:\n- id=F1 (" + "é".repeat(120) + "." + "x".repeat(30) + ", 3 bytes)", "\n\nUnfetched files:\n- id=" + "/".repeat(70) + " (a\u0001b.txt)", "\n\nUnfetched files:\n- id= (n)"]) {
+    const text = `hi *there*${tail}`;
+    assertExact(elsewhereTs.heardFiles(text), await rpc.call("elsewhere.heardFiles", { text }), `heardFiles ${JSON.stringify(text)}`);
+  }
+  for (const connect of [null, {}, { connection: { state: "connected", botUserId: "U1" }, name: "bot" }, { connection: { state: "reconnecting", botUserId: "U1" } }, { connection: { state: "off", botUserId: "U1" } }, { connection: { state: "connected" } }]) {
+    assertExact(presentTs.botOf(connect), await rpc.call("elsewhere.botOf", { connect }), `botOf ${JSON.stringify(connect)}`);
+  }
+  assert.deepEqual([...kinds].sort(), ["none", "result", "said"], "every kind of item met");
+  assert.ok(said > per, `said things met: ${said}`);
+  counts.suite14Items = items;
+  counts.suite14Said = said;
+  counts.suite14Words = words;
+});
+
+// Sub-suite 15: a chat's pages (`things.ts`, `placed.ts`, `refs.ts` `terms` / `excerpt`, `entries.ts` `merge`,
+// `views.ts` `isLetter` / `letterWay` / `cleanLetterTitle` / `shownMessage`), a job's log (`terminal.ts`,
+// `log-lines.ts`, `jobs.ts` `log`), a connection's figures (`present.ts` `net`) and a chat's bug reports
+// (`feedback-replies.ts`): `present`'s `things.pion`, `chat_pages.pion`, `net_logs.pion` and `chat_feedback.pion`,
+// exactly, in all 5 languages.
+test("Sub-suite 15: chat pages, job logs, connection figures and feedback TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const thingsTs = await import("../../../client/core-ts/src/things.ts");
+  const placedTs = await import("../../../client/core-ts/src/placed.ts");
+  const refsTs = await import("../../../client/core-ts/src/refs.ts");
+  const entriesTs = await import("../../../client/core-ts/src/entries.ts");
+  const viewsTs = await import("../../../client/core-ts/src/views/views.ts");
+  const terminalTs = await import("../../../client/core-ts/src/terminal.ts");
+  const logLinesTs = await import("../../../client/core-ts/src/log-lines.ts");
+  const jobsTs = await import("../../../client/core-ts/src/jobs.ts");
+  const formatTs = await import("../../../client/core-ts/src/format.ts");
+  const feedbackTs = await import("../../../client/core-ts/src/feedback-replies.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x15f));
+  const per = Number(process.env.L3_PAGES_N ?? 300);
+  const n = { things: 0, near: 0, excerpt: 0, logs: 0, net: 0, feedback: 0, letters: 0, shown: 0 };
+  const URLS = ["https://github.com/AFK-surf/monoid/pull/12", "https://github.com/a/B/pull/7/files", "https://x.example/p?q=1#h", "https://x.example/p/", "http://y.example", "https://github.com/a/b/issues/3", "https://app.still.fail/w/ws/s/st/terminal/t1", "file:///w/shot.png"];
+  const NAMES = ["shot.png", "a.JPG", "clip.mp4", "doc.pdf", "notes.txt", "pic.webp", "x.svg", "中文.png", "v.MOV"];
+  const WORDS = ["hello", "Shot", "中文", "pdf", "pull", "#12", "", "x", "😀", "Example"];
+  const text = () => {
+    let t = "";
+    for (let k = rng.int(0, 6); k > 0; k--) t += rng.pick([rng.pick(URLS), " ", "\n", "see ", rng.pick(WORDS), "`code` ", "```\n![](shot.png)\n```\n", `![](${rng.pick(NAMES)})`, `[the](${rng.pick(NAMES)}) `, "**b** ", "# h\n", "- li\n", "…", "\n\n"]);
+    return t;
+  };
+  const file = (seq) => ({ name: rng.pick(NAMES), path: rng.pick(["ws1/", "ws2/", "/tmp/"]) + rng.pick(NAMES), size: rng.int(0, 9999), ...(rng.next() < 0.7 ? { owner: rng.pick(["k1", "k2"]) } : {}) });
+  const message = (seq) => {
+    const kind = rng.pick(["agent", "person", "person", "agent"]);
+    const t = text();
+    const m = { seq, ts: String(seq * 10), authorKind: kind, author: kind === "agent" ? rng.pick(["k1", "k9"]) : rng.pick(["lin@example.com", "bo@example.com"]), text: t, createdAt: rng.next() < 0.9 ? 1_790_000_000_000 + rng.int(0, 9) * 86_400_000 + rng.int(0, 86_399_999) : null, by: { name: rng.pick(["Lin", "Bo", "Claude"]) }, attachments: [], quotes: [] };
+    for (let k = rng.int(0, 3); k > 0; k--) m.attachments.push(file(seq));
+    if (kind === "agent" && rng.next() < 0.8) m.md = markdownTs.parse(t);
+    if (rng.next() < 0.3 && m.attachments.length > 0) m.placed = [m.attachments[rng.int(0, m.attachments.length - 1)].name];
+    if (rng.next() < 0.2) m.quotes.push({ file: rng.pick(NAMES), text: "q" });
+    if (rng.next() < 0.1) m.outgoing = "ck" + seq;
+    return m;
+  };
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const messages = [];
+      for (let s = 1; s <= rng.int(0, 8); s++) messages.push(message(s));
+      const things = thingsTs.thingsOf(messages);
+      assertExact(things, await rpc.call("pages.thingsOf", { messages }), `thingsOf ${lang} #${i}`);
+      const words = refsTs.terms(rng.pick(WORDS) + " " + rng.pick(WORDS));
+      for (const k of thingsTs.KINDS) assertExact(thingsTs.thingsHaving(things[k], words), await rpc.call("pages.thingsHaving", { things: things[k], words }), `thingsHaving ${k}`);
+      const now = 1_790_500_000_000;
+      const offset = rng.pick([0, 480, -300]);
+      assertExact(thingsTs.mediaDays(things.media, (ms) => formatTs.dayLabel(ms, now, offset), (ms) => formatTs.clock(ms, offset)), await rpc.call("pages.mediaDays", { media: things.media, now, offset, lang }), `mediaDays ${lang}`);
+      for (const m of messages) assert.equal(await rpc.call("pages.wordsOf", { message: m }), thingsTs.wordsOf(m), `wordsOf ${JSON.stringify(m.text)}`);
+      n.things++;
+      const outbox = rng.next() < 0.3 ? [{ id: "o1", attachments: [file(0)], quotes: [] }] : [];
+      const chat = { messages, outbox };
+      const all = [...messages, ...outbox].flatMap((m) => m.attachments);
+      const path = all.length > 0 ? rng.pick(all).path : "none";
+      for (const at of [undefined, `m:${rng.int(1, 8) * 10}/f`, "o:o1/f"]) {
+        assertExact(placedTs.near(chat, path, at), await rpc.call("pages.near", { chat, path, ...(at === undefined ? {} : { at }) }), `near ${path} ${at}`);
+        n.near++;
+      }
+      const t = text();
+      const files = [{ name: rng.pick(NAMES) }, { name: rng.pick(NAMES) }];
+      assertExact([...placedTs.placeFiles(t, files).placed.keys()], await rpc.call("pages.placed", { text: t, files }), `placed ${JSON.stringify(t)}`);
+      const q = rng.pick(WORDS) + rng.pick([" ", "\t", "  "]) + rng.pick(WORDS);
+      assertExact(refsTs.terms(q), await rpc.call("pages.terms", { q }), `terms ${JSON.stringify(q)}`);
+      const lead = rng.pick(["", "aaaa bbbb cccc ", "x".repeat(300), "长长的一句话 "]);
+      const ex = lead + t + rng.pick(WORDS);
+      assertExact(refsTs.excerpt(ex, words), await rpc.call("pages.excerpt", { text: ex, words }), `excerpt ${JSON.stringify(ex)} ${JSON.stringify(words)}`);
+      n.excerpt++;
+    }
+  }
+  setCurrent("zh");
+  for (const u of ["shot.png", "/w/a/shot.png", "file:///w/%E4%B8%AD.png", " x/%zz.png ", "a/b/"]) assert.equal(await rpc.call("pages.nameOf", { url: u }), placedTs.nameOf(u), `nameOf ${u}`);
+  // A job's log: SGR colours, \r and \b, erasing, strings and control characters.
+  const BITS = ["a", "b", " ", "\n", "\r", "\b", "\t", "\u001b[31m", "\u001b[1;38;5;196m", "\u001b[38;2;1;2;3m", "\u001b[38:2::9:8:7m", "\u001b[0m", "\u001b[K", "\u001b[1K", "\u001b[2K", "\u001b]0;t\u0007", "\u001b(B", "\u0007", "\u007f", "中", "😀", "\u001b[22;23;24m", "\u001b[97;104m", "\u001b[5;5m", "\u001b["];
+  let prev = null;
+  for (let i = 0; i < per * 5; i++) {
+    let s = "";
+    for (let k = rng.int(0, 20); k > 0; k--) s += rng.pick(BITS);
+    assertExact(terminalTs.terminalLines(s), await rpc.call("pages.terminalLines", { text: s }), `terminalLines ${JSON.stringify(s)}`);
+    // (cut where a station's read begins, a character whole: the station's text is UTF-8)
+    const was = prev === null ? [] : Array.from(prev.text);
+    const grown = rng.next() < 0.5 && prev !== null ? was.slice(rng.int(0, was.length)).join("") + s : s;
+    const outputAt = rng.next() < 0.7 ? 1_790_000_000_000 + rng.int(0, 99999) : null;
+    const tsLogged = logLinesTs.logged(prev, grown, outputAt);
+    assertExact(tsLogged, await rpc.call("pages.logged", { was: prev, text: grown, outputAt }), `logged ${JSON.stringify(grown)}`);
+    const nowMs = 1_790_000_100_000 + rng.int(0, 9_000_000);
+    for (const lang of ["zh", "en", "ko"]) {
+      setCurrent(lang);
+      const asked = rng.pick([1, 20, 200]);
+      assertExact(jobsTs.log({ ...tsLogged, state: "live" }, { now: nowMs, offsetMin: 0 }, asked), await rpc.call("pages.jobLog", { value: { ...tsLogged, state: "live" }, now: nowMs, asked, lang }), `jobLog ${lang}`);
+    }
+    setCurrent("zh");
+    prev = tsLogged;
+    n.logs++;
+  }
+  // A connection's figures.
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const samples = [];
+      for (let k = rng.int(0, 5); k > 0; k--) samples.push({ at: k, ...(rng.next() < 0.9 ? { rttMs: rng.int(0, 3000) + rng.next() } : {}), rxBps: rng.int(0, 5_000_000), txBps: rng.int(0, 900), sent: rng.int(0, 80), lost: rng.int(0, 9) });
+      const raw = rng.next() < 0.05 ? null : { path: rng.pick(["direct", "relay", "tailnet", null]), relay: rng.pick([null, "r1.example", "r2.example"]), ...(rng.next() < 0.8 ? { rttMs: rng.int(0, 2000) + 0.25 } : {}), rxBytes: rng.int(0, 2e9), txBytes: rng.int(0, 2e6), samples, measured: rng.next() < 0.5 ? null : { measuring: rng.next() < 0.5, relays: [{ relay: "direct", rttMs: 5 }, { relay: "tailnet" }, { relay: "r1.example", rttMs: 1200 }, { relay: 3 }], moved: rng.pick([null, "r2.example"]) }, ...(rng.next() < 0.5 ? { todayRxBytes: rng.int(0, 1e10), todayTxBytes: rng.int(0, 1e3) } : {}), lan: ["10.0.0.2", 3] };
+      const names = { "r1.example": "Tokyo" };
+      assertExact(presentTs.net(raw, (h) => names[h] ?? null), await rpc.call("pages.net", { raw, names, lang }), `net ${lang} ${JSON.stringify(raw)}`);
+      n.net++;
+    }
+  }
+  // A chat's bug reports, and what dismissing one keeps.
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const feedback = [];
+      for (let k = rng.int(0, 4); k > 0; k--) {
+        const replies = [];
+        for (let r = rng.int(0, 3); r > 0; r--) replies.push({ id: "r" + rng.int(1, 9), from: rng.pick(["team", "agent", "person", "x"]), name: rng.pick([undefined, "", "Lin"]), text: rng.pick(["\n  first line\nmore", "x".repeat(rng.int(130, 150)), "中".repeat(150), 3]), created_at: rng.pick([1_790_000_000, undefined]) });
+        feedback.push({ id: "f" + k, number: rng.pick([12, 7, "x"]), station: rng.pick(["st1", "st2"]), session: rng.pick(["s1", "s2"]), title: rng.pick(["t", 4]), replies });
+      }
+      const kept = rng.next() < 0.1 ? null : { feedback };
+      const dismissed = rng.pick([undefined, { f1: "r1" }, { f2: "r3", f1: 3 }]);
+      const nowS = 1_790_000_000_000 + rng.int(0, 2) * 86_400_000;
+      assertExact(feedbackTs.chatFeedback(kept, "ws1/st1", "s1", nowS, 480, "sub1", dismissed), await rpc.call("pages.feedback", { kept, station: "ws1/st1", session: "s1", now: nowS, offset: 480, account: "sub1", dismissed: dismissed ?? null, lang }), `feedback ${lang}`);
+      n.feedback++;
+    }
+  }
+  setCurrent("zh");
+  // (`dismiss`: the latest 200 kept, this one last)
+  const big = Object.fromEntries(Array.from({ length: 205 }, (_, i) => [`f${i}`, `r${i}`]));
+  for (const [cur, id, reply] of [[undefined, "f1", "r1"], [{ f1: "r1" }, "f1", "r1"], [{ f1: "r0", f2: 3 }, "f1", "r1"], [big, "f9", "r9"], [big, "f9", "rx"]]) {
+    let put = "same";
+    const fake = { record: () => cur, put: (_t, _k, v) => { put = v; } };
+    new feedbackTs.FeedbackReplies(null, fake, () => null).dismiss("ws1", id, reply);
+    assertExact(put, await rpc.call("pages.dismissed", { cur: cur ?? null, id, reply }), `dismiss ${id} ${reply}`);
+  }
+  // A chat's messages of its entries and those that are letters, shown as its page shows them.
+  const members = [{ email: "lin@example.com", name: "Lin", picture: "p.png" }, { email: "BO@example.com", name: "" }];
+  const bots = [["U0BOT1", "stillbot"]];
+  const agents = [{ session: { key: "k1", runtime: "claude", agentText: "Claude Opus", maker: { id: "anthropic", name: "Anthropic" }, workspace: "ws1" } }];
+  for (const lang of ["zh", "en", "ja"]) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const entries = [];
+      for (let s = 1; s <= rng.int(0, 10); s++) {
+        const kind = rng.pick(["message", "message", "edit", "card_answer"]);
+        if (kind === "edit") entries.push({ n: s, kind, target: rng.int(1, s), text: rng.pick(["edited", undefined, "same"]), at: 5, ...(rng.next() < 0.2 ? { card: { type: "text" } } : {}) });
+        else entries.push({ n: s, kind, ts: String(s), authorKind: rng.pick(["agent", "person", "station"]), author: rng.pick(["k1", "k2", "lin@example.com", "local", "bo@example.com"]), text: rng.pick(["来自 某个对话（https://x/chats/1）：\n\nhi <@U0BOT1>", "From Other (https://x/c/2):\n\nyo", "plain", "由 X 开的 chat：\n\nopened", "由 [Other](https://x/c/9) 开的 chat：\n\nopened", "来自 [Other](https://x/c/9)：\n\nhi", "Opened by [O](https://x/c/8):\n\nopened"]), at: 1_790_000_000_000 + s, ...(rng.next() < 0.3 ? { letter: { way: rng.pick(["in", "out"]), title: "@x  Other  chat", link: rng.pick([null, "https://x/c/3"]) } } : {}), ...(rng.next() < 0.2 ? { authorName: "Named" } : {}), ...(rng.next() < 0.2 ? { agentIdentity: { model: "claude-opus-4-5", effort: "high" } } : {}), ...(rng.next() < 0.2 ? { authorModel: "gpt-5", authorRuntime: "codex" } : {}), ...(rng.next() < 0.2 ? { authorPicture: "own.png" } : {}) });
+      }
+      const merged = entriesTs.merge(entries);
+      assertExact(merged, await rpc.call("pages.merge", { entries, lang }), `merge ${lang} ${JSON.stringify(entries)}`);
+      for (const m of merged) {
+        const keys = rng.pick([[], ["k1"], ["k2"]]);
+        assert.equal(await rpc.call("pages.isLetter", { message: m, keys }), viewsTs.isLetter(m, new Set(keys)), `isLetter ${JSON.stringify(m)}`);
+        if (viewsTs.isLetter(m, new Set(keys))) {
+          assertExact(viewsTs.letterWay(m), await rpc.call("pages.letterWay", { message: m }), "letterWay");
+          n.letters++;
+        }
+        if (m.authorKind === "person" || m.authorKind === "agent") {
+          const viewer = { id: "lin@example.com", email: "lin@example.com" };
+          const slackUsers = rng.pick([[], ["bo@example.com"]]);
+          assertExact(viewsTs.shownMessage(m, agents, viewer, slackUsers, members, bots, null), await rpc.call("pages.shown", { message: m, agents, viewer, slackUsers, members, bots, creator: null, lang }), `shown ${lang} ${JSON.stringify(m)}`);
+          n.shown++;
+        }
+      }
+    }
+  }
+  setCurrent("zh");
+  for (const raw of ["@bot   Fix it", "<@U0BOT1>", "  ", "<@U0ZZZ> <@U0BOT1>"]) assert.equal(await rpc.call("pages.cleanTitle", { raw, bots, members }), viewsTs.cleanLetterTitle(raw, bots, members), `cleanTitle ${raw}`);
+  assert.ok(n.letters > 10 && n.shown > 100, `letters and shown met: ${JSON.stringify(n)}`);
+  counts.suite15 = n;
+});
+
+// Sub-suite 16: the device's own pages (`fonts.ts`, `share-looks.ts`, `font-files.ts`' keys, `drive-browse.ts`'
+// tabs, `share-in.ts`, `views/presets.ts` `#one` / `whoseOf`): `store`'s `fonts.pion`, `views`' `fonts_view.pion`,
+// `present`'s `fonts_files.pion`, `files_tabs.pion`, `share_in.pion` and `preset_one.pion`, exactly, in all 5 languages.
+test("Sub-suite 16: fonts, files' tabs, share-in and a preset whole TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const fontsTs = await import("../../../client/core-ts/src/fonts.ts");
+  const looksTs = await import("../../../client/core-ts/src/share-looks.ts");
+  const browseTs = await import("../../../client/core-ts/src/drive-browse.ts");
+  const shareTs = await import("../../../client/core-ts/src/share-in.ts");
+  const presetsTs = await import("../../../client/core-ts/src/views/presets.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x16f));
+  const per = Number(process.env.L3_DEVICE_N ?? 300);
+  const n = { fonts: 0, tabs: 0, share: 0, shareView: 0, preset: 0 };
+  // The faces chosen, shown and put.
+  const FACE = () => rng.pick(["inter", "noto-sans-sc", "lxgw-wenkai", "maple-mono", "fira-code", "jetbrains-mono", "noto-serif-sc", "none", "nope", "local:Menlo", "local:", "local:" + "x".repeat(115), "local:" + "y".repeat(114), 3, null, undefined]);
+  const SLOT = () => rng.pick(["ui", "text", "code", "uiCjk", "textCjk", "codeCjk", "bogus"]);
+  for (const origin of ["https://app.still.fail", "https://app.youdid.wtf//", ""]) {
+    fontsTs.setOrigin(origin);
+    for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+      setCurrent(lang);
+      for (let i = 0; i < per / 3; i++) {
+        const kept = rng.next() < 0.1 ? rng.pick([null, "x", []]) : {};
+        if (kept && typeof kept === "object" && !Array.isArray(kept)) for (let k = rng.int(0, 5); k > 0; k--) kept[SLOT()] = FACE();
+        assertExact(fontsTs.chosen(kept), await rpc.call("device.fontsChosen", { kept }), `chosen ${JSON.stringify(kept)}`);
+        assertExact(fontsTs.shown(kept), await rpc.call("device.fontsShown", { kept, origin, lang }), `shown ${lang} ${JSON.stringify(kept)}`);
+        const patch = {};
+        for (let k = rng.int(0, 3); k > 0; k--) patch[SLOT()] = FACE();
+        for (const k of Object.keys(patch)) if (patch[k] === undefined) delete patch[k];
+        assertExact(fontsTs.put(kept, patch), await rpc.call("device.fontsPut", { kept, patch }), `put ${JSON.stringify(kept)} ${JSON.stringify(patch)}`);
+        n.fonts++;
+      }
+    }
+  }
+  setCurrent("zh");
+  assertExact(looksTs.SHARE_LOOKS_FILES, await rpc.call("device.shareLooks", {}), "SHARE_LOOKS_FILES");
+  for (const [origin, test] of [["https://app.still.fail", true], ["https://app.still.fail", false], ["https://app.youdid.wtf", true], ["http://localhost:8787/", true]]) {
+    fontsTs.setOrigin(origin, test);
+    for (const file of ["1/a1-murasame-adv.webp", "1/face-400.gz", "12/x.y-z.webp", "1/../a.webp", "a/b.webp", "1/A.webp", "1/a.png", "1/a.gz.txt", "1/sub/a.gz", ""]) {
+      assertExact(fontsTs.shareLooksFile(file), await rpc.call("device.shareLooksFile", { file, origin, test }), `shareLooksFile ${origin} ${test} ${file}`);
+    }
+  }
+  fontsTs.setOrigin("https://app.still.fail");
+  for (const id of fontsTs.ids()) {
+    const f = fontsTs.faceOf(id);
+    if (f.preview) assert.equal(await rpc.call("device.previewKey", { id, url: f.preview }), `fonts/preview/${id}/${f.preview.slice(f.preview.lastIndexOf("/") + 1)}`, `previewKey ${id}`);
+  }
+  // The files' page's tabs: read, and every act on them as `Browsing.tabs` does it.
+  const PANE = () => ({ station: rng.pick(["ws1/a", "ws1/b", 3]), root: rng.pick(["/", "/home", "C:\\"]), path: rng.pick(["", "src", "src/x", 4]) });
+  const tabsOf = () => {
+    if (rng.next() < 0.15) return rng.pick([undefined, "", "{", "null", "[]", JSON.stringify({ tabs: [] }), JSON.stringify({ tabs: [{ id: "t", panes: [] }] })]);
+    const tabs = [];
+    for (let k = rng.int(1, 14); k > 0; k--) {
+      const panes = [];
+      for (let p = rng.int(rng.next() < 0.05 ? 0 : 1, rng.next() < 0.05 ? 3 : 2); p > 0; p--) panes.push(PANE());
+      // (ids as `newId` makes them, each once; one not a string is let go as read)
+      tabs.push({ id: rng.next() < 0.1 ? 7 : "t" + k, panes, ...(rng.next() < 0.7 ? { front: rng.pick([0, 1, 2, "1", true]) } : {}) });
+    }
+    return JSON.stringify({ tabs, current: rng.pick(["t1", "t2", "zz", 3, undefined]) });
+  };
+  for (let i = 0; i < per * 2; i++) {
+    const raw = tabsOf();
+    const read = browseTs.readTabs(raw);
+    assertExact(read === null ? null : { tabs: read.tabs, current: read.current, front: browseTs.frontOf(read) }, await rpc.call("device.readTabs", { raw: raw ?? null }), `readTabs ${raw}`);
+    const act = rng.pick(["arrive", "open", "close", "show", "split", "front", "besides", "nope"]);
+    const params = { workspace: "ws1", act };
+    if (rng.next() < 0.7) params.pane = rng.next() < 0.1 ? { station: "ws1/a" } : PANE();
+    if (rng.next() < 0.6) params.id = rng.pick(["t1", "t2", "t3", "zz", ""]);
+    if (rng.next() < 0.6) params.side = rng.pick([0, 1, 2, "1", "x", null, true, -1, 0.5]);
+    const ids = ["n1", "n2", "n3"];
+    let saved = null;
+    const fresh = [...ids];
+    const b = new browseTs.Browsing({
+      prefs: () => ({ filesTabs: raw === undefined ? {} : { ws1: raw } }),
+      setPrefs: (patch) => { saved = patch; },
+      entries: () => null,
+      stations: () => [],
+      now: () => 0,
+      newId: () => fresh.shift() ?? "idx",
+      invalid: (what) => new Error(what),
+      changed: () => {},
+      countText: () => "",
+    });
+    let ts;
+    try {
+      const view = b.call("files.tabs", params);
+      ts = { view, ...(saved !== null ? { kept: saved.filesTabs.ws1 } : {}) };
+    } catch (e) {
+      ts = { error: e.message };
+    }
+    assertExact(ts, await rpc.call("device.tabs", { raw: raw ?? null, act, params, ids }), `tabs ${act} ${JSON.stringify(params)} ${raw}`);
+    n.tabs++;
+  }
+  // (at the most tabs, a tab opened lets the oldest go; the one shown closed shows the one after it, else the one before)
+  const twelve = JSON.stringify({ tabs: Array.from({ length: 12 }, (_, k) => ({ id: `t${k}`, panes: [{ station: "ws1/a", root: "/", path: `p${k}` }], front: 0 })), current: "t5" });
+  for (const [raw, act, params] of [[twelve, "open", { pane: { station: "ws1/a", root: "/", path: "new" } }], [twelve, "close", { id: "t5" }], [twelve, "close", { id: "t11" }], [twelve, "close", { id: "t0" }], [JSON.stringify({ tabs: [{ id: "a", panes: [{ station: "s", root: "/", path: "" }] }, { id: "b", panes: [{ station: "s", root: "/", path: "x" }] }], current: "b" }), "close", { id: "b" }]]) {
+    const all = { workspace: "ws1", act, ...params };
+    let saved = null;
+    const b = new browseTs.Browsing({ prefs: () => ({ filesTabs: { ws1: raw } }), setPrefs: (patch) => { saved = patch; }, entries: () => null, stations: () => [], now: () => 0, newId: () => "n1", invalid: (what) => new Error(what), changed: () => {}, countText: () => "" });
+    const view = b.call("files.tabs", all);
+    assertExact({ view, ...(saved !== null ? { kept: saved.filesTabs.ws1 } : {}) }, await rpc.call("device.tabs", { raw, act, params: all, ids: ["n1"] }), `tabs fixed ${act} ${JSON.stringify(params)}`);
+  }
+  // What is shared: its site, its link without who shared it, and how it goes into a composer.
+  const LINKS = ["https://youtu.be/dQw4w9WgXcQ?si=abc&t=42", "https://www.bilibili.com/video/BV1x?share_source=copy&vd_source=z&p=2#x", "https://m.YouTube.com/watch?v=1&feature=share", "http://xhslink.com/a/b", "https://user:pw@Example.COM:8080/p?q=1", "https://b23.tv/AbC", "https://en.wikipedia.org/wiki/Foo_(bar)", "https://x.com/a/status/1?s=20&utm_source=tw&UTM_medium=x", "https://twitter.com/a", "https://v.douyin.com/i/", "https://t.co/xyz", "https://[::1]:3000/x", "https://mobile.twitter.com/a", "https://a.b/c?%E4%B8%AD=1&%ZZ=2&fbclid=9", "https://a.b/?igshid=1", "https://host:bad/x", "https://a.b/c?=x&&utm_=", "HTTPS://WWW.Example.org/", "https://vm.tiktok.com/Z/"];
+  const WORDS = ["", "看看这个", "Check this out", "  标题  ", "Title of the page", "（", "）", ")", "】", "「", "\n", "first line\nsecond", "a".repeat(130), "😀 emoji", "  \t\n", "(see", "—"];
+  for (let i = 0; i < per * 3; i++) {
+    let source = "";
+    for (let k = rng.int(0, 4); k > 0; k--) source += rng.pick([rng.pick(LINKS), " ", "\n", rng.pick(WORDS), " \t\n", rng.pick(LINKS) + rng.pick([")", "）", "】", "」", "(x)", "\"", "'", " ", ""])]);
+    const title = rng.pick([null, "", "Title of the page", "  标题  ", source.trim().slice(0, 8), "看看这个"]);
+    const note = rng.pick([null, "", "  hi  "]);
+    assert.equal(await rpc.call("device.siteOf", { source }), shareTs.siteOf(source), `siteOf ${JSON.stringify(source)}`);
+    assertExact(shareTs.messageOf(source, title, note), await rpc.call("device.messageOf", { source, title, note }), `messageOf ${JSON.stringify(source)}`);
+    assertExact(shareTs.splitShared(source, title), await rpc.call("device.splitShared", { source, title }), `splitShared ${JSON.stringify(source)} ${JSON.stringify(title)}`);
+    const link = rng.pick(LINKS);
+    assert.equal(await rpc.call("device.withoutTracking", { link }), shareTs.withoutTracking(link), `withoutTracking ${link}`);
+    n.share++;
+  }
+  // The sheet a shared thing goes through (`ShareIn.compute` over a made-up core: its chats' rows, its stations, the
+  // station new chats last started on and the chat kept for the site).
+  const ROW = (k) => ({ id: "c" + k, session: "s" + k, title: rng.pick(["Fix it", "中文标题", "x"]), station: rng.pick(["ws1/a", "ws1/b"]), ...(rng.next() < 0.1 ? { origin: rng.pick([null, "slack", { kind: "feishu" }]) } : {}), ...(rng.next() < 0.1 ? { pending: rng.pick([true, false]) } : {}), ...(rng.next() < 0.1 ? { outside: rng.pick(["", "Other"]) } : {}), ...(rng.next() < 0.2 ? { clientKey: "ck" + rng.int(0, 3) } : {}) });
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const rows = rng.next() < 0.1 ? null : Array.from({ length: rng.int(0, rng.next() < 0.1 ? 40 : 6) }, (_, k) => ROW(k));
+      const stations = Array.from({ length: rng.int(0, 3) }, (_, k) => ({ station: `ws1/${"abc"[k]}`, id: "abc"[k], name: rng.pick(["", "Mac", undefined]), online: rng.pick([true, true, false, undefined]) }));
+      const last = rng.pick(["", "a", "b", "c", "z"]);
+      const source = rng.pick(["", "plain words", "看 https://youtu.be/x?si=1", "https://www.bilibili.com/video/BV1", "https://example.com/x"]);
+      const kept = rng.pick([undefined, null, { station: "ws1/a", id: "c1" }, { station: "ws1/b", id: "s2" }, { station: "ws1/a", clientKey: "ck1" }, { station: 3 }]);
+      const inner = {
+        views: { chatsWhole: () => (rows === null ? undefined : { ok: { days: [{ items: rows }] } }), wholeFor: (r) => r },
+        store: { value: () => ({ ok: stations }) },
+        choose: { keptStation: () => last },
+        data: { record: () => kept },
+      };
+      const ts = new shareTs.ShareIn(inner).compute({ topic: "shareIn", scope: "ws1", source, query: "" });
+      assertExact(ts.ok, await rpc.call("device.shareView", { lang, scope: "ws1", source, rows, stations, last, kept: kept ?? null }), `shareIn ${lang} ${JSON.stringify({ rows, stations, last, source, kept })}`);
+      n.shareView++;
+    }
+  }
+  // A preset whole (`#one`'s value of the record it finds) and whose it is.
+  const members = [{ sub: "sub1", email: "Lin@example.com", name: "Lin" }, { sub: "sub2", email: "bo@example.com", name: "" }, { sub: "sub3", name: "" }, { sub: "subX", email: "" }];
+  const wsView = { stations: [{ id: "a", name: "Mac" }, { id: "b", name: "" }, { id: "c" }], members };
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < per / 2; i++) {
+      const id = "p" + i;
+      const dirs = Array.from({ length: rng.int(0, 3) }, () => ({ path: rng.pick(["/w/app", "/w/中文", "~/x"]), ...(rng.next() < 0.5 ? { repo: "github.com/acme/app" } : {}), station: rng.pick(["ws1/a", "ws1/b", "ws1/zz"]) }));
+      const record = { id, owner: rng.pick(["sub1", "sub2", "", "subX"]), rev: 1, updatedAt: 1, createdAt: rng.int(1, 9), createdBy: rng.pick(["lin@example.com", "BO@example.com", "", "x@example.com"]), home: rng.pick(["a", "b", "zz"]), name: rng.pick(["Daily", "日报"]), instructions: rng.pick(["", "do it"]), dirs, ...(rng.next() < 0.3 ? { autoStation: true } : {}), ...(rng.next() < 0.4 ? { station: rng.pick(["a", "ws1/b"]) } : {}), ...(rng.next() < 0.3 ? { stations: ["a", "b"] } : {}), ...(rng.next() < 0.5 ? { model: { runtime: "claude", model: rng.pick(["claude-opus-4-5", "gpt-5"]), ...(rng.next() < 0.5 ? { effort: "high" } : {}), ...(rng.next() < 0.3 ? { speed: "fast" } : {}) } } : {}) };
+      const mine = rng.next() < 0.5;
+      const project = rng.pick([undefined, "", "Proj"]);
+      const choice = { [`ws:ws1:presetProjects`]: project === undefined ? undefined : { [id]: { project, rev: 1, at: 1 } }, ws1: mine ? { records: { [id]: record } } : undefined, [`ws:ws1:preset`]: mine ? undefined : { id, record } };
+      const inner = {
+        workspaces: { owner: () => "sub1" },
+        accounts: { list: () => [{ sub: "sub1", email: "lin@example.com" }] },
+        data: { shared: () => wsView, record: (_t, k) => choice[k] },
+        store: { get: () => undefined },
+      };
+      const ts = new presetsTs.PresetViews(inner).compute({ topic: "preset", scope: "ws1", id });
+      const names = {};
+      for (const s of wsView.stations) {
+        names[s.id] = typeof s.name === "string" ? s.name : "";
+        names[`ws1/${s.id}`] = typeof s.name === "string" ? s.name : "";
+      }
+      assert.equal(await rpc.call("device.presetWhose", { members, record }), presetsTs.whoseOf(inner, "ws1", record), `whose ${JSON.stringify(record)}`);
+      assertExact(ts.ok, await rpc.call("device.presetOne", { record, ws: "ws1", mine, whose: presetsTs.whoseOf(inner, "ws1", record), names, ...(project !== undefined ? { project } : {}), lang }), `preset ${lang} ${JSON.stringify(record)}`);
+      n.preset++;
+    }
+  }
+  setCurrent("zh");
+  counts.suite16 = n;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 17 (4H-16a): a station's files as they are browsed (`drive-browse.ts` `Browsing`: the `driveBrowse` topic's
+// value and `drive.browse` / `drive.arrange` / `drive.name` / `drive.moves` / `files.go`, run step by step through
+// one Browsing on each side, with whom each call tells), the `connects` topic of a live TypeScript `Core` fed the same
+// station, a station's login as its card shows it (`machine-logins.ts` `loginShown`, #9987's `stationOnly`) and what a
+// UI says of itself (`calls.ts` `client.metric`'s attributes, `ui-faults.ts`' categories).
+// ---------------------------------------------------------------------------
+test("Sub-suite 17: driveBrowse, connects, loginShown and client reports TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const browseTs = await import("../../../client/core-ts/src/drive-browse.ts");
+  const driveTs = await import("../../../client/core-ts/src/drive.ts");
+  const loginsTs = await import("../../../client/core-ts/src/station/machine-logins.ts");
+  const faultsTs = await import("../../../client/core-ts/src/ui-faults.ts");
+  const callsTs = await import("../../../client/core-ts/src/core/calls.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x17a));
+  const per = Number(process.env.L3_BROWSE_N ?? 60);
+  const n = { runs: 0, steps: 0, connects: 0, logins: 0, reports: 0 };
+  const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
+  // ── driveBrowse ──
+  const NAMES = ["a.txt", "B.txt", "file10.md", "file2.md", "file02.md", "File1.MD", ".env", ".git", "src", "docs", "中文.pdf", "x", "img.png", "img.PNG", "a b", "zeta", "Alpha", "2020", "10", "readme", "v1.2.3.tar.gz", "..", "ä.txt"];
+  const ST = "ws/a";
+  const entriesOf = () => {
+    const out = [];
+    const used = new Set();
+    for (let k = rng.int(0, 9); k > 0; k--) {
+      const name = rng.pick(NAMES);
+      if (used.has(name)) continue;
+      used.add(name);
+      out.push({ name, dir: rng.next() < 0.35, size: rng.pick([0, 1, 10, 4096, rng.int(0, 1e6)]), mtime: rng.pick([0, 1, 1700000000000, rng.int(0, 1e12)]) });
+    }
+    return out;
+  };
+  const folderTree = (root) => {
+    const folders = {};
+    const fill = (path, depth) => {
+      if (rng.next() < 0.12) return;
+      const es = entriesOf();
+      folders[`${ST}\n${root}\n${path}`] = es;
+      if (depth < 2) for (const e of es) if (e.dir && rng.next() < 0.7) fill(path ? `${path}/${e.name}` : e.name, depth + 1);
+    };
+    fill("", 0);
+    return folders;
+  };
+  const pathsOf = (folders) => Object.keys(folders).map((k) => k.split("\n")[2]);
+  const KEYS = [...browseTs.KEYS, "mod+x", "Tab", "shift+Period"];
+  for (const lang of LANGS) {
+    for (let i = 0; i < per; i++) {
+      const root = rng.pick(["/", "/home/lin", "C:\\"]);
+      const folders = folderTree(root);
+      const paths = pathsOf(folders);
+      const pathPick = () => rng.pick([...paths, "nope", "src/zz", ""]);
+      const owner = rng.pick(["page", "tab"]);
+      const place = rng.pick(["left", "right"]);
+      const topic = () => ({ topic: "driveBrowse", owner, place, view: rng.pick(["columns", "tree", "list", "grid"]), station: ST, root, path: pathPick(), ...(rng.next() < 0.5 ? { write: true } : {}) });
+      const probes = [topic(), topic(), { ...topic(), owner: "other" }, { ...topic(), place: "elsewhere" }, { ...topic(), root: "/other" }];
+      const stations = { ws: [{ station: ST, name: "Mac", home: "/Users/lin" }, { station: "ws/b", name: "Linux box", home: null }, { station: "ws/c", name: "c", home: "C:\\Users\\lin" }] };
+      let views = rng.pick([{}, { sort: "time" }, { sort: "size-down", hidden: "shown" }, { sort: "kind" }, { sort: "bogus-down" }, { hidden: "no" }]);
+      const steps = [];
+      let now = 1_000_000;
+      const nameIn = (folder) => rng.pick([...(folders[`${ST}\n${root}\n${folder}`] ?? []).map((e) => e.name), "nope"]);
+      const add = (s) => steps.push({ now, ...s });
+      add({ op: "started", place });
+      for (let k = rng.int(4, 18); k > 0; k--) {
+        now += rng.pick([0, 50, 400, 999, 1001, 5000]);
+        const t = topic();
+        const roll = rng.next();
+        if (roll < 0.25) add({ op: "view", topic: t });
+        else if (roll < 0.75) {
+          const act = rng.pick(["at", "press", "press", "choose", "menu", "clear", "key", "key", "key", "type", "opened", "tree", "width", "widths", "bogus", ""]);
+          const folder = rng.pick([t.path, ...paths]);
+          const params = { ...t, act, folder, name: nameIn(folder), key: rng.pick(KEYS), letter: rng.pick(["a", "F", "z", "中", "1", "."]), mod: rng.next() < 0.3, shift: rng.next() < 0.3, open: rng.pick([true, false, undefined, "x"]), width: rng.pick([120, 0, -3, 240.5, "9", 99.4999]) };
+          if (rng.next() < 0.05) delete params.owner;
+          if (rng.next() < 0.05) delete params.station;
+          if (rng.next() < 0.05) params.root = 4;
+          if (rng.next() < 0.05) delete params.place;
+          if (rng.next() < 0.05) delete params.name;
+          add({ op: "call", name: "drive.browse", params });
+        } else if (roll < 0.82) add({ op: "call", name: "drive.arrange", params: { by: rng.pick(["name", "time", "size", "kind", "zzz", undefined]), down: rng.pick([true, false, undefined, 1]), hidden: rng.pick([true, false, undefined]) } });
+        else if (roll < 0.88) {
+          const folder = rng.pick(paths);
+          add({ op: "call", name: "drive.name", params: { name: rng.pick(["新建文件夹", "untitled folder", "a.txt", "file2.md", "src", "", 3]), ...(rng.next() < 0.7 ? { station: ST, root, path: folder } : {}), taken: rng.pick([undefined, ["untitled folder", "Untitled Folder 2", 4], ["a 2.txt"]]), beside: rng.next() < 0.5, dir: rng.next() < 0.3 } });
+        } else if (roll < 0.94) {
+          const win = root === "C:\\";
+          const abs = () => rng.pick(win ? ["C:\\a\\b.txt", "C:\\src", "D:\\x\\y", "c:\\SRC\\z", "C:\\"] : ["/home/lin/a.txt", "/home/lin/src", "/tmp/x", "/home/lin", "/home/lin/src/deep/q"]);
+          const items = Array.from({ length: rng.int(0, 4) }, () => ({ station: rng.pick([ST, ST, "ws/b"]), root: rng.pick([root, "/tmp", "C:\\src", "D:\\"]), abs: abs(), name: rng.pick(["b.txt", "src", "y", "z", "q"]) }));
+          add({ op: "call", name: "drive.moves", params: { items, into: rng.next() < 0.05 ? {} : { station: ST, root, path: pathPick() }, anywhere: rng.next() < 0.5 } });
+        } else if (roll < 0.98) {
+          const typed = rng.pick(["~", "", "~/Projects", "mac:~/x", "Linux box:/etc", "lin:", "c:", "C:", "C:\\Win", "C:/a", "sub/dir/", "/abs/path", "Mac: /x/y/", "nope:/a", "~\\w", "  ~/z  ", "x:abc"]);
+          add({ op: "call", name: "files.go", params: { workspace: rng.pick(["ws", "ws", "", "zz"]), station: rng.pick([ST, "ws/b", "ws/c", ""]), abs: rng.pick(["/home/lin/src", "C:\\Users", "", "/"]), typed } });
+        } else add({ op: rng.pick(["started", "stopped"]), place: rng.pick([place, "elsewhere"]) });
+      }
+      add({ op: "stopped", place });
+      add({ op: "view", topic: topic() });
+      // The TypeScript Browsing, step by step.
+      const ts = [];
+      let told = [];
+      let kept = false;
+      let clock = 0;
+      const b = new browseTs.Browsing({
+        prefs: () => ({ driveViews: views }),
+        setPrefs: (patch) => {
+          kept = true;
+          const next = { ...views };
+          for (const [k, v] of Object.entries(patch.driveViews)) {
+            if (v === null) delete next[k];
+            else next[k] = v;
+          }
+          views = next;
+        },
+        entries: (station, r, path) => folders[`${station}\n${r}\n${path}`]?.map((e) => ({ ...e, kind: e.dir ? "folder" : driveTs.kindOf(e.name) })) ?? null,
+        stations: (ws) => stations[ws] ?? [],
+        now: () => clock,
+        newId: () => "n",
+        invalid: (what) => new Error(what),
+        changed: (pick) => {
+          probes.forEach((p, i) => {
+            if (pick(p) && !told.includes(i)) told.push(i);
+          });
+        },
+        countText: (folders_, files, hiddenOnly) => driveTs.driveCount(folders_, files, hiddenOnly, lang),
+      });
+      const firstViews = views;
+      for (const s of steps) {
+        clock = s.now;
+        if (s.op === "view") ts.push(b.view(s.topic));
+        else if (s.op === "started") (b.started(s.place), ts.push(null));
+        else if (s.op === "stopped") (b.stopped(s.place), ts.push(null));
+        else {
+          told = [];
+          kept = false;
+          try {
+            const ok = b.call(s.name, s.params);
+            const out = { ok: ok === undefined ? null : ok, told: told.sort((x, y) => x - y) };
+            ts.push(kept ? { ...out, viewsChanged: true } : out);
+          } catch (e) {
+            ts.push({ error: e.message });
+          }
+        }
+      }
+      const pi = await rpc.call("browse.run", { lang, views: firstViews, folders, stations, probes, steps: steps.map((s) => JSON.parse(JSON.stringify(s))) });
+      // (whether the order was kept anew is said by both: Pion by the patch it gives, TS by the prefs it set)
+      for (let k = 0; k < steps.length; k++) {
+        const t = ts[k];
+        const p = pi[k];
+        const tsKept = !!(t && typeof t === "object" && "viewsChanged" in t);
+        const piKept = !!(p && typeof p === "object" && "views" in p);
+        assert.equal(piKept, tsKept, `step ${k} the order kept anew ${JSON.stringify(steps[k])}`);
+        if (tsKept) delete t.viewsChanged;
+        if (piKept) delete p.views;
+        assertExact(t, p, `browse ${lang} step ${k} ${JSON.stringify(steps[k])} of ${JSON.stringify({ root, folders: Object.keys(folders) })}`);
+        n.steps++;
+      }
+      n.runs++;
+    }
+  }
+  // ── connects, of a live TypeScript core ──
+  for (const lang of LANGS) {
+    for (let i = 0; i < 4; i++) {
+      const variant = { st: i % 3, mine: rng.next() < 0.5, none: i === 3 && lang === "en", offline: i === 2 && lang === "ja" };
+      setCurrent(lang);
+      const answers = stationBase();
+      const first = await stationStarted(stationBase());
+      const s0 = first.host.nowMs();
+      first.core.close();
+      const ov = variant.none ? null : overviewOf(s0, variant.st);
+      if (ov !== null) {
+        // (the ways a list reads one: a creator the viewer is, another's, none; Slack apps no connect took; no profiles)
+        ov.connects = ov.connects.map((c, k) => (k === 1 ? { ...c, createdBy: { id: "A@X.com", name: "Me" } } : k === 2 ? { ...c, createdBy: undefined } : k === 3 ? { ...c, createdBy: { id: "bo@example.com", name: "Bo" } } : c));
+        if (rng.next() < 0.3) ov.slackApps = [];
+        if (rng.next() < 0.3) ov.profiles = [];
+        answers["GET /overview"] = ov;
+      } else delete answers["GET /overview"];
+      const members = [{ sub: "s1", email: "a@x.com", name: "Lin", picture: "https://p/l.png" }, { sub: "s2", email: "Bo@Example.com", name: "" }];
+      const { host, core } = await stationStarted(answers, 0, undefined, (s) => {
+        s.cloud.also = { members };
+        if (variant.offline) {
+          s.gate.stream = "fail";
+          s.cloud.online = false;
+        }
+      });
+      try {
+        await host.settle();
+        await host.time.pass(60_000 - (host.nowMs() % 60_000) + 1);
+        host.takeEmitted();
+        const ui = core.connect();
+        core.receive(ui, { kind: "subscribe", id: 2, subscribe: { topic: "connects", scope: "ws", ...(variant.mine ? { mine: true } : {}) } });
+        await host.settle();
+        await host.settle();
+        let got;
+        for (const [, m] of host.takeEmitted()) {
+          if (m.id !== 2) continue;
+          if ("value" in m) got = m.value;
+          else if ("delta" in m) got = applyOps(got, m.delta);
+        }
+        const now = host.nowMs();
+        const pi = await rpc.call("connects.view", { lang, now, offsetMin: host.utcOffsetMin(now), me: got?.me?.email ?? null, members, mine: variant.mine, stations: [{ station: "ws/st", name: "studio", online: !variant.offline, overview: variant.offline ? null : ov, ...(variant.none ? { refused: { status: 404, body: JSON.stringify({ error: "no" }) } } : {}) }] });
+        assertSame(got, pi, `connects ${lang} ${JSON.stringify(variant)}`);
+        n.connects++;
+      } finally {
+        core.close();
+      }
+    }
+  }
+  setCurrent("zh");
+  // ── a station's login as its card shows it ──
+  const URLS = ["https://accounts.google.com/o/oauth2/auth?x=1", "http://127.0.0.1:53682/auth?state=S7aTe", "https://localhost:8443/start", "https://LOCALHOST/x", "https://user@127.0.0.1:9/", "https://[::1]:80", "https://[::1]x", "https://localhost.evil.com/", "https://127.0.0.1.nip.io/", "http://idp.lan/", "https://u:p@localhost", "https://x@y@localhost/", "https://localhost?q", "https://localhost#h", "https://localhost:abc/", "ftp://localhost", undefined, 3];
+  for (const lang of LANGS) {
+    for (let i = 0; i < per * 2; i++) {
+      const l = { id: rng.pick(["l1", 4]), name: rng.pick(["rclone", "gcloud", ""]), command: rng.pick([["rclone", "config"], "x y", undefined]), state: rng.pick(["browser", "starting", "code", "done", "failed", "cancelled", "verifying", "input"]), step: rng.pick(["open", "loopback", "device", "terminal", undefined]), url: rng.pick(URLS), codeUrl: rng.pick(URLS), domain: rng.pick(["127.0.0.1:53682", undefined]), code: rng.pick(["ABCD-1234", undefined]), waiting: rng.next() < 0.3, paste: rng.next() < 0.3, browser: rng.next() < 0.5, screen: rng.pick(["s1", undefined]), endedAt: rng.pick([undefined, null, 5]), timedOut: rng.next() < 0.2, by: { email: "a@x.com", name: rng.pick(["张三", ""]) }, startedAt: 3, expiresAt: 4, callback: rng.pick([undefined, { port: 8085 }]), byCode: rng.next() < 0.2, error: rng.pick([undefined, "boom"]) };
+      setCurrent(lang);
+      const ts = loginsTs.loginShown(l, "ws/st", "studio", 1_700_000_000_000, 480, false, null);
+      assertExact(ts, await rpc.call("machine.loginShown", { lang, login: l, station: "ws/st", stationName: "studio", now: 1_700_000_000_000, offsetMin: 480 }), `loginShown ${lang} ${JSON.stringify(l)}`);
+      n.logins++;
+    }
+  }
+  setCurrent("zh");
+  // ── what a UI says of itself ──
+  for (const cat of faultsTs.UI_FAULT_CATEGORIES) {
+    assert.deepEqual(await rpc.call("client.errorSaid", { source: "ui_fault", message: cat }), ["ui_fault", cat], `ui fault category ${cat}`);
+    n.reports++;
+  }
+  for (const message of ["chat sent unseen: listed=2 row=0 staged=0 held=0 sending=0", "chat sent unseen: listed=1 row=0 staged=0 held=0 sending=0 ", "Ctx::editor: one Field", "", "/Users/lin/secret.txt"]) {
+    assert.deepEqual(await rpc.call("client.errorSaid", { source: "ui_fault", message }), ["ui_fault", faultsTs.UI_FAULT_CATEGORIES.includes(message) ? message : faultsTs.UI_FAULT_OTHER], `ui fault ${message}`);
+    n.reports++;
+  }
+  for (let i = 0; i < per * 2; i++) {
+    const attrs = rng.next() < 0.1 ? rng.pick([null, "x", [1]]) : {};
+    if (attrs && typeof attrs === "object" && !Array.isArray(attrs)) for (let k = rng.int(0, 6); k > 0; k--) attrs[rng.pick(["from", "to", "cut", "hangs", "stalls", "path", "session", "bytes", "waited", "text"])] = rng.pick([true, false, 3, 2.5, -1, "short", "😀".repeat(70), "x".repeat(80), null, { a: 1 }, [1]]);
+    const call = callsTs.parseCall("client.metric", { kind: "bar_switch", attrs });
+    assertExact(call.attrs, await rpc.call("client.metricAttrs", { attrs }), `metric attrs ${JSON.stringify(attrs)}`);
+    n.reports++;
+  }
+  counts.suite17 = n;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 18 (4H-16b): the Profile overview's pools (`views/profiles-overview.ts` `profilesOverview`, made anew):
+// each pool's accounts and their hours as their stations kept them, the week on simulated, its pace, the hours it goes
+// without and #9994's `neededAccounts` / `neededPlan`, and the models' speed, before and after `ProfilesOverviewView`'s
+// shape, against the Pion core's `present::profiles_overview`.
+// ---------------------------------------------------------------------------
+test("Sub-suite 18: profilesOverview pools, neededFor and neededPlan TS vs Pion (fixed + fuzz)", async () => {
+  const ovTs = await import("../../../client/core-ts/src/views/profiles-overview.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x18b));
+  const per = Number(process.env.L3_OVERVIEW_N ?? 240);
+  const HOUR = 3_600_000;
+  const n = { cases: 0, pools: 0, overPace: 0, needed: 0, neededMost: 0, plans: 0, planTies: 0, speed: 0, empty: 0, exhaust: 0, starve: 0 };
+  const GROUPS = ["claude", "claude", "claude", "chatgpt", "chatgpt", "agy", "agy", "grok", "kimi", "opencode", "cursor", "devin", "copilot", "kiro", "key"];
+  const PLANS = { claude: ["Pro", "Max 5x", "Max 20x", "Max 20x", "Team", "", " Pro "], chatgpt: ["Plus", "Pro", "Team", "$200 Pro", ""], agy: ["Pro", "Ultra", "AI Ultra", ""] };
+  const STATIONS = ["ws/a", "ws/b", "ws/c", ""];
+  const MODELS = ["claude-opus-5-5", "anthropic/claude-sonnet-5[1m]", "opus-4", "Haiku@2", "claude-fable-5-2", "mythos", "gpt-6.2-sol", "o3-mini", "openai/codex-mini", "gemini-4-neon", "gemma-3", "kimi-k2", " GPT-5 ", "o", "oX"];
+  const one = (xs) => rng.pick(xs);
+  const maybe = (p, v) => (rng.next() < p ? v : undefined);
+  const strip = (o) => JSON.parse(JSON.stringify(o));
+  const longWin = (now, scope) => {
+    const used = rng.pick([0, 3, 12.5, 40, 77, 99.4, 100, 100, rng.int(0, 100), rng.next() * 100]);
+    const w = {
+      label: one(["每周", "Weekly", "7 天", "每月 · Fable", "Week · Gemini", "Monthly", "W", "本周 · Claude / GPT", ""]),
+      mark: one(["W", "M", "", "W"]),
+      resetsAt: one([now + rng.int(1, 170) * HOUR + rng.int(0, HOUR), now + rng.int(1, 30) * 60_000, now - rng.int(0, 5) * HOUR, null, undefined, now + 720 * HOUR]),
+      minutes: one([undefined, undefined, 10080, 43200, 1440, 2880]),
+      kind: one([undefined, "weekly", "monthly", ""]),
+      scope,
+    };
+    if (rng.next() < 0.5) w.usedPercent = used; else w.left = Math.round(100 - used);
+    return w;
+  };
+  const shortWin = (now, scope) => {
+    const used = rng.pick([0, 20, 60, 100, rng.int(0, 100)]);
+    const w = {
+      label: one(["5 小时", "5h", "5 hours", "Session", "2 小时"]), mark: one(["5H", "2H", "", "3D"]),
+      resetsAt: one([now + rng.int(0, 5) * HOUR + rng.int(0, HOUR), null, undefined]),
+      minutes: one([undefined, 300, 120, 0]), kind: one([undefined, "rolling", ""]), scope,
+    };
+    if (rng.next() < 0.5) w.usedPercent = used; else w.left = 100 - used;
+    return w;
+  };
+  const quotaOf = (now, group) => {
+    if (rng.next() < 0.06) return one([undefined, null, { state: "blocked", windows: [] }, { state: "error" }]);
+    const windows = [];
+    const scoped = [];
+    if (group === "agy") {
+      if (rng.next() < 0.8) scoped.push(longWin(now, one(["gemini", "Gemini", " gemini ", undefined])));
+      if (rng.next() < 0.7) scoped.push(shortWin(now, "gemini"));
+      if (rng.next() < 0.4) scoped.push(longWin(now, "3p"));
+    } else {
+      if (rng.next() < 0.92) windows.push(longWin(now, maybe(0.15, "")));
+      if (rng.next() < 0.75) windows.push(shortWin(now, undefined));
+      if (group === "claude" && rng.next() < 0.45) scoped.push({ ...longWin(now, "Fable"), label: "每周 · Fable" });
+    }
+    return { state: rng.next() < 0.95 ? "ok" : "blocked", windows, ...(scoped.length ? { scoped } : {}) };
+  };
+  const profileOf = (now, group) => ({
+    id: `p${rng.int(0, 9)}`, planText: one(PLANS[group] ?? ["", "Pro"]), checkTone: one(["green", "green", "red", "amber", undefined]),
+    access: { kind: group === "agy" && rng.next() < 0.1 ? "service" : "subscription" },
+    enabled: rng.next() < 0.92, serves: rng.next() < 0.95 ? undefined : false, quota: quotaOf(now, group),
+  });
+  const hoursOf = (now, long) => {
+    const quotas = [];
+    for (let j = rng.int(0, 40); j > 0; j--) {
+      const at = now - rng.int(0, 230) * HOUR - rng.int(0, HOUR);
+      const windows = [];
+      if (long) windows.push({ ...long, usedPercent: Math.max(0, (long.usedPercent ?? (100 - (long.left ?? 50))) - rng.int(0, 60)), resetsAt: rng.next() < 0.8 ? long.resetsAt : null });
+      if (rng.next() < 0.6) windows.push({ label: "5 小时", mark: "5H", usedPercent: rng.int(0, 100), resetsAt: one([now + HOUR, now + 2 * HOUR, null]), minutes: maybe(0.5, 300) });
+      quotas.push({ at, windows: rng.next() < 0.05 ? "x" : windows });
+    }
+    // (an hour read lately of the same window, the same left whole: what the row's window is made exact by, or one
+    // read too long ago to be)
+    if (long && rng.next() < 0.5) quotas.push({ at: now - rng.int(0, 5) * HOUR - rng.int(0, HOUR), windows: [{ ...long, minutes: rng.pick([10080, 43200, 300, undefined]), usedPercent: (long.usedPercent ?? 100 - (long.left ?? 50)) + rng.pick([0, 0.3, -0.4, 2]) }] });
+    if (rng.next() < 0.6) quotas.sort((a, b) => a.at - b.at);
+    const spend = [];
+    const nowHour = Math.floor(now / HOUR);
+    for (let j = rng.int(0, 60); j > 0; j--) spend.push({ hour: nowHour - rng.int(-1, 200) + (rng.next() < 0.05 ? 0.5 : 0), weight: rng.pick([0, -1, 0.2, 1, 3.5, rng.next() * 8]), scope: one(["", "", "Fable", "gemini", "Gemini", "3p", undefined]) });
+    return { quotas, spend };
+  };
+  const speedList = (now, step) => {
+    const out = [];
+    const last = Math.floor(now / step);
+    for (let j = rng.int(0, 30); j > 0; j--) out.push({ at: last - rng.int(0, step === HOUR ? 170 : 30), output: rng.int(0, 5000), ms: rng.pick([0, -5, rng.int(1, 90_000)]), model: one(MODELS) });
+    return out;
+  };
+  const caseOf = (now) => {
+    const items = [];
+    const pace = {};
+    const paceOf = (st) => (pace[st] ??= rng.next() < 0.85 ? { profiles: {}, ...(rng.next() < 0.6 ? { speedQuarters: speedList(now, 900_000), speedHours: speedList(now, HOUR) } : {}) } : undefined);
+    for (let k = rng.int(0, 9); k > 0; k--) {
+      const group = one(GROUPS);
+      const profile = profileOf(now, group);
+      const members = [];
+      for (let m = rng.int(0, 2); m > 0; m--) {
+        const station = one(STATIONS);
+        const profileId = `p${rng.int(0, 99)}`;
+        members.push({ station, profileId, enabled: rng.next() < 0.9, ...(rng.next() < 0.05 ? { serves: false } : {}) });
+        const said = paceOf(station);
+        if (said && rng.next() < 0.85) said.profiles[profileId] = hoursOf(now, profile.quota?.windows?.[0] ?? profile.quota?.scoped?.[0]);
+      }
+      const item = { key: `k${k}`, group, usable: rng.next() < 0.8, look: rng.next() < 0.12, ...(rng.next() < 0.1 ? { state: { tone: one(["red", "amber"]) } } : {}), profile, members };
+      if (item.look && rng.next() < 0.5) item.poolProfile = profileOf(now, group);
+      items.push(item);
+    }
+    return { items: strip(items), pace: strip(pace) };
+  };
+  const shaped = (v) => {
+    const r = conform(TOPIC_SHAPES.profilesOverview, v);
+    assert.ok("ok" in r, `TS conform refused: ${r.error}`);
+    return r.ok;
+  };
+  const check = async (items, pace, now, offsetMin, what) => {
+    const ts = strip(ovTs.profilesOverview(items, (st) => pace[st], now, offsetMin, true));
+    const pi = await rpc.call("profiles.overview", { items, pace, now, offsetMin });
+    assertExact(ts, pi, `${what} profilesOverview`);
+    assertExact(shaped(ts), await rpc.call("profiles.overview", { items, pace, now, offsetMin, shaped: true }), `${what} profilesOverview shaped`);
+    n.cases++;
+    for (const p of ts.pools) {
+      n.pools++;
+      if (p.overPace) n.overPace++;
+      if (p.neededAccounts !== null) n.needed++;
+      if (p.neededAccounts === 999) n.neededMost++;
+      if (p.neededPlan !== undefined) n.plans++;
+      if (p.speed !== undefined) n.speed++;
+      if (p.exhaustHours !== null) n.exhaust++;
+      if (p.starveSpans.length > 0) n.starve++;
+      if (p.total > 0 && p.traj.every((x) => x === 0) && p.overPace && p.sustainablePerHour === 0) n.empty++;
+    }
+    return ts;
+  };
+  const NOW = Date.UTC(2026, 11, 3, 9, 41, 17);
+  // ── fixed: none, all of a pool in trouble, a tie of plans, a pool that can never keep up ──
+  await check([], {}, NOW, 480, "none");
+  const acct = (group, planText, used, over = {}) => ({ key: `${group}-${planText}-${used}`, group, usable: true, look: false, profile: { planText, quota: { state: "ok", windows: [{ label: "每周", mark: "W", usedPercent: used, resetsAt: NOW + 30 * HOUR, minutes: 10080, kind: "weekly" }, { label: "5 小时", mark: "5H", usedPercent: 10, resetsAt: NOW + HOUR, minutes: 300 }] } }, members: [{ station: "ws/a", profileId: `${group}${planText}${used}`, enabled: true }], ...over });
+  const burning = (ids) => {
+    const profiles = {};
+    const nowHour = Math.floor(NOW / HOUR);
+    for (const id of ids) profiles[id] = { quotas: [], spend: Array.from({ length: 48 }, (_, j) => ({ hour: nowHour - j, weight: 40, scope: "" })) };
+    return { "ws/a": { profiles } };
+  };
+  await check([acct("claude", "Max 20x", 50, { look: true }), acct("claude", "Pro", 20, { state: { tone: "red" } })], {}, NOW, 0, "all in trouble");
+  const tie = [acct("claude", "Max 20x", 95), acct("claude", "Max 20x", 97), acct("claude", "Team Max 20x", 96), acct("claude", "Team Max 20x", 99)];
+  const tied = await check(tie, burning(tie.map((i) => i.members[0].profileId)), NOW, 480, "tied plans");
+  assert.ok(tied.pools[0].neededAccounts !== null && tied.pools[0].neededPlan === undefined, `a tie names no plan: ${JSON.stringify(tied.pools[0]).slice(0, 300)}`);
+  n.planTies++;
+  const named = [acct("claude", "Max 20x", 95), acct("claude", "Max 20x", 97), acct("claude", "Pro", 96)];
+  const one20x = await check(named, burning(named.map((i) => i.members[0].profileId)), NOW, -300, "a plan named");
+  assert.equal(one20x.pools[0].neededPlan, "Max 20x");
+  const starved = [acct("chatgpt", "Plus", 100)];
+  const p = burning(starved.map((i) => i.members[0].profileId));
+  for (const v of Object.values(p["ws/a"].profiles)) for (const s of v.spend) s.weight = 1e6;
+  await check(starved, p, NOW, 60, "never keeps up");
+  // ── fuzz ──
+  for (let i = 0; i < per; i++) {
+    const now = NOW + rng.int(-20, 20) * 7_919_123;
+    const { items, pace } = caseOf(now);
+    await check(items, pace, now, rng.pick([0, 480, -300, 330, 540, -720, 765]), `fuzz ${i}`);
+  }
+  assert.ok(n.needed >= 10 && n.plans >= 5 && n.speed >= 10 && n.overPace >= 10 && n.starve >= 5, `the cases reach every part: ${JSON.stringify(n)}`);
+  counts.suite18 = n;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 19 (4H-16b, #10051): the keymap (`keymap.ts` `view`, `binding`, `change`; its `composer.recall.older` /
+// `composer.recall.newer` among the actions), what the composer's history keeps of its changes (`composer.ts`
+// `recallOf`, as `composer.recall` parses it) and the page of a chat brought next for it (`fill.ts` `next`).
+// ---------------------------------------------------------------------------
+test("Sub-suite 19: keymap, composer.recall's edits and the next page brought TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const keymapTs = await import("../../../client/core-ts/src/keymap.ts");
+  const composerTs = await import("../../../client/core-ts/src/composer.ts");
+  const fillTs = await import("../../../client/core-ts/src/channels/fill.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x19c));
+  const per = Number(process.env.L3_KEYMAP_N ?? 120);
+  const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
+  const n = { views: 0, bindings: 0, changes: 0, recalls: 0, pages: 0 };
+  const ACTIONS = Object.keys(keymapTs.ACTIONS);
+  assert.ok(ACTIONS.includes("composer.recall.older") && ACTIONS.includes("composer.recall.newer"));
+  const SAID = ["Up", "Down", "Mod+K", "Shift+Mod+H", "Mod+Shift+H", "Alt+Alt+X", "Ctrl+Mod+Plus", "Mod++", "Mod+", "", "F1", "F12", "F123", "f1", "Hyper+A", "Mod+a", "Mod+Shift+[", "Space", "Escape", "Alt+Shift+Up", "Mod+Alt+N", "Mod+N", "Shift+Enter", "Ctrl+1", "Mod+\\", "Mod+,", "Mod+Shift+P", "Tab"];
+  const prefsOf = () => {
+    const keys = {};
+    for (let k = rng.int(0, 5); k > 0; k--) keys[rng.pick(ACTIONS)] = rng.next() < 0.1 ? "x" : Array.from({ length: rng.int(0, 3) }, () => rng.pick(SAID));
+    return { device: rng.pick([{}, { app: "desktop" }, { app: "desktop", mac: true }, { app: "web", mac: true }, { app: "ios" }, null]), ...(rng.next() < 0.7 ? { keys } : {}), ...(rng.next() < 0.5 ? { sendKey: rng.pick(["mod", "enter", "x"]) } : {}) };
+  };
+  for (const lang of LANGS) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const prefs = prefsOf();
+      assertExact(keymapTs.view(prefs), await rpc.call("keymap.view", { prefs, lang }), `keymap view ${lang} ${JSON.stringify(prefs)}`);
+      n.views++;
+      const action = rng.next() < 0.1 ? null : rng.pick(ACTIONS);
+      const keys = rng.next() < 0.3 ? null : [...new Set(Array.from({ length: rng.int(0, 3) }, () => keymapTs.binding(rng.pick(SAID))).filter((b) => b !== null))];
+      const ts = keymapTs.change(prefs, action, keys);
+      assertExact(ts, await rpc.call("keymap.change", { prefs, action, keys, lang }), `keymap change ${lang} ${action} ${JSON.stringify(keys)} ${JSON.stringify(prefs)}`);
+      n.changes++;
+    }
+  }
+  setCurrent("zh");
+  for (const said of [...SAID, 3, null]) {
+    assert.equal(await rpc.call("keymap.binding", { said }), keymapTs.binding(said), `binding ${said}`);
+    n.bindings++;
+  }
+  // ── what the composer's history keeps of its changes ──
+  const KEYS = ["s:1", "s:12", "o:x", "", "3", "10", "01", "4294967294", "4294967295", "x".repeat(64), "x".repeat(65), "中".repeat(64), "😀".repeat(32), "😀".repeat(33)];
+  for (let i = 0; i < per * 2; i++) {
+    const edits = {};
+    for (let k = rng.int(0, i % 9 === 0 ? 70 : 8); k > 0; k--) edits[rng.next() < 0.3 ? rng.pick(KEYS) : `s:${rng.int(0, 999)}`] = rng.pick(["改过的", "  ", "", " x ", "　", "\n", 3, null, "还没到的改了"]);
+    const act = composerTs.parseComposer("composer.recall", { key: "ws/st:k", edits }).act;
+    assertExact(act.recall, await rpc.call("composer.recallOf", { edits }), `recallOf ${JSON.stringify(edits)}`);
+    n.recalls++;
+  }
+  // ── the next page of a chat brought for it ──
+  for (let i = 0; i < per * 2; i++) {
+    const held = [...new Set(Array.from({ length: rng.int(0, 30) }, () => rng.int(1, 200)))].sort((a, b) => a - b);
+    const last = rng.pick([0, held.at(-1) ?? 0, (held.at(-1) ?? 0) + rng.int(1, 9), rng.int(0, 250)]);
+    const r = fillTs.next(held, last, 50);
+    const want = r === null ? null : "latest" in r ? "?limit=50" : "after" in r ? `?after=${r.after}&limit=50` : `?from=${r.from}&to=${r.to}`;
+    assert.equal(await rpc.call("said.nextPage", { held, last, page: 50 }), want, `next ${JSON.stringify(held)} ${last}`);
+    n.pages++;
+  }
+  counts.suite19 = n;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 20 (4H-18): what is written, read as every client reads it (`words.ts` `wordsAnswer`: `refLinks.ts` `refAt`,
+// `skillAt`, `markBefore`, `marksIn`, `draftWords`, `draftStyles`, `itemAfter`, `pastedRefs`; `pasted.ts`; `drive.ts`
+// `nameProblem`), every place and length in UTF-16 units, the caret kept within the text as `calls.ts` keeps it; and
+// what a chat is called (`format.ts` `chatTitle`, as `cache.usage` names a chat). A lone surrogate the TypeScript core's
+// slice leaves is U+FFFD on the Pion side (a UTF-8 string holds none): the TypeScript answer is read `toWellFormed`.
+// ---------------------------------------------------------------------------
+test("Sub-suite 20: words.ts (ref.*, skill.at, paste.info, drive.check) and chatTitle TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const { wordsAnswer } = await import("../../../client/core-ts/src/words.ts");
+  const formatTs = await import("../../../client/core-ts/src/format.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x20d5));
+  const per = Number(process.env.L3_WORDS_N ?? 600);
+  const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
+  const WHATS = ["ref.at", "skill.at", "ref.before", "ref.marks", "ref.words", "ref.styles", "ref.enter", "ref.pasted", "paste.info", "drive.check"];
+  const well = (v) => (typeof v === "string" ? v.toWellFormed() : Array.isArray(v) ? v.map(well) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, well(x)])) : v);
+  const BITS = [
+    "@", "@ab", "@中文", "@[标题]", "@[a b]", "@[", "]", "[", "(", ")", "/", "/skill", "/中", "a/b", "\\", "https://x.y/a",
+    "[看这个](https://app.still.fail/o/ws1/st1/sess%20a)", "[t](https://app.still.fail/o/ws1/st2/k?history=s1&entry=3)",
+    "[m](https://h.example/w/ws1/s/st3/chats/c%E4%B8%AD?message=12)", "[x](https://h/o/ws2/st/k)", "[bad](https://h/o/ws1/st/%E4)",
+    "[t](/chats/k1)", "[t](https://h/o/ws1/st1/c?service=job)", "[" + "长".repeat(121) + "](https://h/o/ws1/s/k)",
+    "**粗**", "*斜*", "_u_", "__b__", "~~删~~", "~单~", "`code`", "``a`b``", "` x `", "`", "```", "```js\nlet a = 1\n```", "```\n\n```",
+    "   ```\ncode\n    ```", "- 项", "* 星", "1. 一", "12) 二", "1234567890. x", "-x", "  - 缩", "a_b_c", "2*3*4", "***x***", "**x*", "(_x_)", "「_x_」",
+    "https://github.com/a/b/pull/12", "https://github.com/a/b/actions/runs/9", "http://", "https://…", "（https://x.com/a)", "https://x.com/a).",
+    "https://h/w/ws/s/st/screen/s1", "https://h/w/ws/s/st/adb", "ahttps://x.y", "HTTPS://X.Y/(a)", "😀", "👨‍👩‍👧", "中文", "日本語", "한국어",
+    "\n", "\n", "\n", " ", "  ", "\t", "\r\n", " ", " ", "…", ".", ",", "x", "abc", "名字",
+  ];
+  const textOf = (most) => {
+    let s = "";
+    for (let k = rng.int(0, most); k > 0; k--) s += rng.pick(BITS);
+    return s;
+  };
+  const caretOf = (text) => {
+    const r = rng.next();
+    const raw = r < 0.1 ? null : r < 0.15 ? -3 : r < 0.2 ? text.length + 5 : rng.int(0, text.length) + (rng.next() < 0.1 ? 0.6 : 0);
+    return raw === null ? text.length : Math.max(0, Math.min(text.length, Math.floor(raw)));
+  };
+  const n = { answers: 0, titles: 0 };
+  const ask = async (what, text, caret, here, lang) => {
+    setCurrent(lang);
+    const ts = well(wordsAnswer(what, text, caret, here));
+    const pi = await rpc.call("words.answer", { what, text, caret, here, lang });
+    assertExact(ts, pi, `${what} ${lang} caret=${caret} here=${here} ${JSON.stringify(text)}`);
+    n.answers++;
+  };
+  // fixed: each question on each bit alone, the caret at each end
+  for (const what of WHATS) for (const bit of BITS) for (const caret of [0, bit.length]) await ask(what, bit, caret, "ws1/st1", "zh");
+  // the bounds: a title of 120 letters and of 121, an @'s 40 and 41, a mark before the caret with a `]` inside
+  const EDGES = [
+    `@[${"a".repeat(120)}]`, `@[${"中".repeat(121)}]`, `x @${"b".repeat(40)}`, `x @${"b".repeat(41)}`, `/${"c".repeat(64)}`, `/${"c".repeat(65)}`,
+    `[${"t".repeat(120)}](https://h/o/ws1/s/k)`, "@[a]x]", "@[a\nb]", "@[@[a]", "q @[a] @[b]", `@[${"m".repeat(119)}]x]`, "@[]",
+  ];
+  for (const what of ["ref.at", "skill.at", "ref.before", "ref.marks", "ref.words", "ref.styles", "ref.pasted"]) for (const t of EDGES) for (const caret of [0, t.length, t.length - 1]) await ask(what, t, caret, "ws1/st1", "zh");
+  // a list's next item, its empty item, a line of numbers
+  for (const t of ["- a\n", "- \n", "1. x\n", "009) y\n", "  * z\n", "-\n", "\n", "1.x\n", "- a b\n", "a\n- b\n", "- a\r\n"]) await ask("ref.enter", t, t.length, "", "en");
+  // pasted words at the bound and past what is put back
+  for (const len of [0, 4999, 5000, 5001, 25000, 25001]) {
+    const t = ("  第一行\r\n" + "x".repeat(len)).slice(0, len);
+    await ask("paste.info", t, 0, "", "zh");
+  }
+  await ask("paste.info", "😀".repeat(3000), 0, "", "zh");
+  for (const name of ["", "  ", "a/b", "a\\b", ".", "..", " . ", "名字", "a.b", "　x　"]) for (const lang of LANGS) await ask("drive.check", name, 0, "", lang);
+  // fuzz
+  for (let i = 0; i < per; i++) {
+    const text = textOf(i % 50 === 0 ? 60 : 12);
+    const what = rng.pick(WHATS);
+    const here = rng.pick(["ws1/st1", "ws2/st9", "st1", ""]);
+    await ask(what, text, caretOf(text), here, rng.pick(LANGS));
+    // the words and the field's styles of every text
+    await ask("ref.words", text, 0, here, "zh");
+    await ask("ref.styles", text, 0, here, "zh");
+  }
+  // what a chat is called
+  const VIEWS = [
+    {}, { title: " 名 " }, { autoTitle: "自动" }, { title: "  ", autoTitle: "a" }, { surface: "chat" }, { surface: "ember", firstText: "x" },
+    { surface: "slack", firstText: "<@U12> hi  there\nnext" }, { firstText: "\n\n  a　b  " }, { firstText: "<@u1> x" }, { firstText: "<@>y" },
+    { channelName: "dev" }, { surface: "feishu:x", channelName: " 群 " }, { surface: "group:1", channelName: "g" }, { channel: "D123" },
+    { channel: " D9" }, { surface: "slack", channel: "C1" }, { firstText: "\u0085x" }, { firstText: "﻿y" },
+  ];
+  for (const lang of LANGS) {
+    setCurrent(lang);
+    for (const view of VIEWS) {
+      assert.equal(await rpc.call("words.chatTitle", { view, lang }), formatTs.chatTitle(view), `chatTitle ${lang} ${JSON.stringify(view)}`);
+      n.titles++;
+    }
+  }
+  setCurrent("zh");
+  counts.suite20 = n;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 21 (4H-19): what a page's pickers show of what it gives them (`chat-find.ts` `findGo`, `relay-pick.ts`
+// `relayView` / `mentionView` of what `readConnects` / `readPeople` take, `commands.ts` `find`), a chat's side panel
+// (`chat-tabs.ts` `tabsOf` / `changed`) and a book as the reader shows it (`reader.ts` `book`, `bookAnswer`,
+// `searchBook`, of a text: a Markdown book is refused by the Pion core). Names are of letters whose case
+// JavaScript folds as ASCII does (the Pion core folds ASCII alone: `pickers_view.pion`).
+// ---------------------------------------------------------------------------
+test("Sub-suite 21: findGo, relayView, mentionView, commands.find, chat tabs and the reader TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const { findGo } = await import("../../../client/core-ts/src/chat-find.ts");
+  const relay = await import("../../../client/core-ts/src/relay-pick.ts");
+  const commands = await import("../../../client/core-ts/src/commands.ts");
+  const tabs = await import("../../../client/core-ts/src/chat-tabs.ts");
+  const reader = await import("../../../client/core-ts/src/reader.ts");
+  const { t } = await import("../../../client/core-ts/src/i18n.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x21d5));
+  const per = Number(process.env.L3_PICKERS_N ?? 400);
+  const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
+  const n = { findGo: 0, relay: 0, mentions: 0, commands: 0, tabs: 0, books: 0, wrapped: 0, joined: 0, chapters: 0, searches: 0, found: 0 };
+  const maybe = (p, v) => (rng.next() < p ? v : undefined);
+
+  // ── findGo ──
+  for (let i = 0; i < per * 2; i++) {
+    const hits = [];
+    let seq = rng.int(0, 3);
+    for (let k = rng.int(0, 6); k > 0; k--) {
+      seq += rng.int(rng.next() < 0.1 ? 0 : 1, 9);
+      hits.push({ seq: rng.next() < 0.05 ? seq + 0.5 : seq, count: rng.int(0, 4) });
+    }
+    const at = rng.next() < 0.3 ? null : { seq: hits.length && rng.next() < 0.8 ? rng.pick(hits).seq : rng.int(0, 60), k: rng.int(-1, 5) };
+    const drawn = {};
+    for (let k = rng.int(0, 4); k > 0; k--) drawn[String(hits.length && rng.next() < 0.7 ? rng.pick(hits).seq : rng.int(0, 60))] = rng.int(0, 6);
+    const from = rng.next() < 0.3 ? null : rng.int(0, 60);
+    const to = from === null || rng.next() < 0.2 ? null : from + rng.int(0, 30);
+    const by = rng.pick([-1, 0, 1]);
+    const args = { hits, at, by, from, to, drawn };
+    assertExact(findGo(hits, at, by, from, to, drawn), await rpc.call("pickers.findGo", args), `findGo ${JSON.stringify(args)}`);
+    n.findGo++;
+  }
+
+  // ── relayView, mentionView ──
+  const NAMES = ["general", "dev", "dev-ops", "Dev", "DEVOPS", "alpha", "beta", "随机", "中文频道", "été", "zeta", "Zeta", "ops", "x", "a b", "日本語", "😀 fun"];
+  const placeOf = () => {
+    const p = { id: "C" + rng.int(1, 30), name: rng.pick(NAMES), kind: rng.pick(["channel", "channel", "topics", "group", "space", "weird"]) };
+    if (rng.next() < 0.2) p.private = true;
+    if (rng.next() < 0.4) p.used = rng.int(1, 50) * 1000;
+    return p;
+  };
+  const connectOf = (k) => {
+    const c = { id: "b" + k, kind: rng.pick(["slack", "slack", "feishu", "lark", "group", "other"]), name: rng.pick(["Bot", "Helper", "机器人", "bot"]), team: rng.pick([null, "T1", "Acme", "团队"]), places: [] };
+    if (rng.next() < 0.5) c.teamId = rng.pick(["", "T1", "T2"]);
+    for (let m = rng.int(0, 5); m > 0; m--) c.places.push(placeOf());
+    if (rng.next() < 0.3) { c.joins = true; c.open = []; for (let m = rng.int(0, 3); m > 0; m--) c.open.push({ id: "C" + rng.int(1, 30), name: rng.pick(NAMES), kind: "channel" }); }
+    if (rng.next() < 0.3) c.preferred = true;
+    if (rng.next() < 0.1) c.error = "cannot read " + k;
+    if (rng.next() < 0.1) c.botImage = "https://x/i.png";
+    return c;
+  };
+  const QUERIES = ["", " ", "d", "D", "dev", "OPS", "随", "中文", "zeta", "x y", "https://acme.slack.com/archives/C123ABC/p1700000000123456", " https://a.b/archives/C1/p12345678901234567890 ", "http://a/archives/c1/p1234567890123456", "été"];
+  for (let i = 0; i < per; i++) {
+    const connects = [];
+    for (let k = rng.int(0, 4); k > 0; k--) connects.push(connectOf(k));
+    if (rng.next() < 0.05) connects.push("junk", null, 3);
+    const read = relay.readConnects(connects);
+    const keys = [];
+    for (const c of read) for (const p of [...c.places, ...(c.open ?? [])]) keys.push(`${c.kind}:${c.teamId || c.team || c.id}/${p.id}`);
+    const query = rng.pick(QUERIES);
+    const all = rng.next() < 0.3;
+    const bot = rng.next() < 0.5 ? null : rng.pick(["b1", "b2", "b3", "none"]);
+    const place = rng.next() < 0.4 ? null : keys.length && rng.next() < 0.8 ? rng.pick(keys) : "slack:x/none";
+    const lang = rng.pick(LANGS);
+    setCurrent(lang);
+    const ts = relay.relayView(read, query, all, bot, t, place);
+    assertExact(ts, await rpc.call("pickers.relayView", { connects, query, all, bot, place, lang }), `relayView ${lang} ${JSON.stringify({ connects, query, all, bot, place })}`);
+    n.relay++;
+  }
+  const PEOPLE = ["Alice", "alice", "Bob", "bobby", "张三", "Zed", "zed", "Émile"].map((name, i) => ({ id: "U" + i, name: name === "Émile" ? "émile" : name, ...(i % 3 === 0 ? { aka: ["Al", "小张", "zz"][i % 3] } : {}), ...(i % 2 ? { picture: "p" + i } : {}) }));
+  const NOTES = ["", "@", "hi @", "hi @a", "hi@a", "@B", "x\n@b", "@bo\nb", "@" + "a".repeat(40), "@" + "a".repeat(41), "a @张", "\t@z", "@ ", "😀@a", "a　@al", "@émi"];
+  for (let i = 0; i < per; i++) {
+    const people = rng.next() < 0.05 ? [{ id: "", name: "x" }, "junk", { id: "u", name: "" }] : PEOPLE.filter(() => rng.next() < 0.7);
+    const note = rng.pick(NOTES) + (rng.next() < 0.3 ? rng.pick(["l", "B", "张"]) : "");
+    assertExact(relay.mentionView(relay.readPeople(people), note), await rpc.call("pickers.mentions", { people, note }), `mentionView ${JSON.stringify({ people, note })}`);
+    n.mentions++;
+  }
+
+  // ── commands.find ──
+  const { ACTIONS } = await import("../../../client/core-ts/src/keymap.ts");
+  const IDS = [...Object.keys(ACTIONS), "chat.relay", "update.page", "update.app", "update.check", "update.station", "settings.page", "custom", "files.preview"];
+  const CQ = ["", " ", "chat", "CHAT", "relay", "接力", "update", "设置", "archive", "x", "page", "check"];
+  for (let i = 0; i < per; i++) {
+    const offered = [];
+    for (let k = rng.int(0, 10); k > 0; k--) {
+      const id = rng.pick(IDS);
+      offered.push({ id, ...maybe(0.5, { label: rng.pick(["Open settings", "设置页", "", "Page"]) }), ...maybe(0.5, { group: rng.pick(["settings", "global", "nope"]) }), ...maybe(0.3, { words: "page settings" }), ...maybe(0.2, { typed: true }), ...maybe(0.3, { version: "1.2.3" }), ...maybe(0.3, { station: rng.pick(["", "Mac"]) }) });
+    }
+    if (rng.next() < 0.05) offered.push("x", { id: "" }, null);
+    const query = rng.pick(CQ);
+    const lang = rng.pick(LANGS);
+    setCurrent(lang);
+    assertExact(commands.find(query, offered, t), await rpc.call("pickers.commands", { query, offered, lang }), `commands.find ${lang} ${JSON.stringify({ query, offered })}`);
+    n.commands++;
+  }
+  setCurrent("zh");
+
+  // ── chat tabs ──
+  const TABS = ["s1", "s2", "s3", "jobs", "files", "letters", "things", "subchats", "service:j1", "service:j9", 'file:["s1","a/b","b"]', 'file:["s1"]',
+    'view:["chat","ws/st","s1","a.txt","a.txt",12]', 'view:["drive","ws/st","/","a","a",1,2]', 'view:["drive","ws/st","/","a","a",1]', 'screen:["ws/st","d1"]',
+    'terminal:["ws/st","t1"]', 'terminal:["ws/st","t1","/tmp"]', 'terminal:["","t1"]', 'drive:["ws/st"]', 'station:["ws/st"]', 'adb:[""]', "weird", "screen:x"];
+  const ACTIONS_T = ["open", "close", "closeOthers", "closeRight", "move", "reopen", "front", "clear", "replace"];
+  for (let i = 0; i < per * 2; i++) {
+    const agents = rng.next() < 0.2 ? [] : [{ session: { key: "s1" }, jobs: [{ id: "j1" }] }, ...(rng.next() < 0.5 ? [{ session: { key: "s2" }, jobs: [] }] : [])];
+    let kept;
+    const r = rng.next();
+    if (r < 0.15) kept = undefined;
+    else if (r < 0.2) kept = rng.pick([null, "x", [], { tabs: "no" }]);
+    else {
+      kept = { tabs: TABS.filter(() => rng.next() < 0.3) };
+      if (rng.next() < 0.6) kept.active = rng.pick([...TABS, ""]);
+      if (rng.next() < 0.5) {
+        kept.closed = [];
+        for (let k = rng.int(0, 10); k > 0; k--) kept.closed.push(rng.next() < 0.1 ? "junk" : { tabs: TABS.filter(() => rng.next() < 0.2), at: rng.pick([0, 1, 2.7, -3, 99, "x"]), ...maybe(0.5, { active: rng.pick([...TABS, ""]) }) });
+      }
+    }
+    const noChat = rng.next() < 0.3;
+    const session = rng.next() < 0.4 ? null : rng.pick(["s1", "s4"]);
+    const action = rng.pick(ACTIONS_T);
+    const change = { action, tab: action === "clear" || action === "reopen" ? null : rng.pick(TABS), auto: rng.next() < 0.7, ...(action === "replace" ? { was: rng.pick(TABS) } : {}), ...(action === "move" ? { to: rng.int(0, 8) } : {}) };
+    const args = { kept: kept ?? null, agents, noChat, session };
+    assertExact(tabs.tabsOf(kept, agents, noChat, session), await rpc.call("tabs.of", args), `tabsOf ${JSON.stringify(args)}`);
+    assertExact(tabs.changed(kept, agents, noChat, session, change) ?? null, await rpc.call("tabs.changed", { ...args, change }), `changed ${JSON.stringify({ ...args, change })}`);
+    n.tabs += 2;
+  }
+
+  // ── the reader ──
+  const LINES = ["第一章 开始", "第 12 回", "正文 第三十章：风起", "第一千零一章", "序章", "番外12 后来", "尾声", "Chapter 3", "CHAPTER  12 Done", "chapter 9999x", "Chapter 12345",
+    "她说：“走吧。”", "这是一段很长的正文内容，一直写下去，直到行宽，然后换行继续写下去。", "The quick brown fox jumps over the lazy dog and keeps on running far",
+    "  缩进的段落开头", "", "", "短标题", "A Title", "End.", "x".repeat(60), "— 完 —", "　　全角缩进", "Hello World", "hello world", "HELLO",
+    "第" + "一".repeat(12) + "章", "第" + "一".repeat(13) + "章", "第1章" + "x".repeat(36), "第1章" + "x".repeat(37), "第1章：" + "x".repeat(36), "番外123" + "y".repeat(36), "番外1234" + "y".repeat(36),
+    "Chapter 1234" + "z".repeat(30), "Chapter 12345" + "z".repeat(30), "Chapter   7"];
+  const novel = (lines, width) => {
+    let out = "";
+    for (let k = 0; k < lines; k++) {
+      const l = rng.pick(LINES);
+      if (width > 0 && l.length > 8 && rng.next() < 0.7) {
+        let s = l.repeat(1 + Math.floor(width / l.length) + 1);
+        while (s.length > width) { out += s.slice(0, width) + (rng.next() < 0.1 ? "\r\n" : "\n"); s = s.slice(width); }
+        out += s + "\n";
+      } else out += l + (rng.next() < 0.05 ? "\r" : "\n");
+    }
+    return out;
+  };
+  // hard-wrapped at 30 (a band of 24): lines right at the band, one under it, one over it, some ending a sentence
+  const BANDED = (k) => Array.from({ length: 30 }, (_, j) => "abcdefghijklmnopqrstuvwxyz0123".slice(0, [30, 30, 24, 23, 25, 29, 30, 30][(j + k) % 8]) + (j % 7 === 3 ? "。" : "")).join("\n");
+  for (let k = 0; k < 8; k++) {
+    const text = BANDED(k);
+    const b = reader.book(text, false);
+    const pi = await rpc.call("reader.book", { text, queries: ["xyz", "ABC"], limit: 500 });
+    assertExact(reader.bookAnswer(1, b, text, { withText: true }), pi.answer, `banded book ${k}`);
+    if (b.wrapped > 0) n.wrapped++;
+    n.books++;
+  }
+  for (let i = 0; i < Math.max(120, per / 2); i++) {
+    const text = novel(rng.int(0, i % 10 === 0 ? 400 : 60), rng.pick([0, 0, 24, 30, 40, 70]));
+    const b = reader.book(text, false);
+    const queries = ["", "第", "章", "hello", "HELLO", "Hello W", "dog", "zz", "标题", "two", "code", rng.pick(LINES).slice(0, 3)];
+    const limit = rng.pick([500, 3]);
+    const pi = await rpc.call("reader.book", { text, queries, limit });
+    assertExact(reader.bookAnswer(1, b, text, { withText: true }), pi.answer, `book ${JSON.stringify(text.slice(0, 300))}`);
+    assertExact(queries.map((q) => reader.searchBook(b, q, limit)), pi.found, `searchBook ${JSON.stringify(text.slice(0, 300))}`);
+    n.books++;
+    if (b.wrapped > 0) n.wrapped++;
+    if (b.text !== text) n.joined++;
+    n.chapters += b.chapters.length;
+    n.searches += queries.length;
+    n.found += pi.found.reduce((s, f) => s + f.length, 0);
+  }
+  counts.suite21 = n;
 });

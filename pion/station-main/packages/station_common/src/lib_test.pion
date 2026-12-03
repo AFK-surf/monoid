@@ -143,3 +143,22 @@ test "lower hex, str_array_contains, truncate_utf8/utf16, trim_trailing_slashes"
   check(truncate_utf16("a😀b", 2) == "a" && truncate_utf16("a😀b", 3) == "a😀" && truncate_utf16("hello", 10) == "hello", "utf16 trunc")
   check(trim_trailing_slashes("https://a.example///") == "https://a.example" && trim_trailing_slashes("https://a.example") == "https://a.example", "trim slashes")
 }
+
+test "tail_lines keeps trailing errors and never splits utf-8" {
+  check(tail_lines("   \n\r\n  ", 4, 600) == "", "empty")
+  check(tail_lines("a\nb\nc\nd\ne\n", 4, 600) == "b\nc\nd\ne", "last 4 short lines")
+  check(tail_lines("line1\r\nline2  \r\n", 4, 600) == "line1\nline2", "crlf and trailing space")
+  let pad = StringBuilder::new()
+  for _i in 0..<520 { pad.write_string("x") }
+  let long_url = "If the browser didn't open, visit: https://claude.com/cai/oauth/authorize?" + pad.to_string()
+  let out = "Opening browser to sign in...\n" + long_url + "\nPaste code here if prompted > Couldn't log in: bad code"
+  check(tail_lines(out, 4, 600) == "Paste code here if prompted > Couldn't log in: bad code", "drops long earlier URL line")
+  let huge = "aaaaaaaaaaaaaaaaaaaa你好😀尾"
+  check(tail_lines(huge, 4, 5) == "…你好😀尾", "single huge line keeps utf-8 tail with ellipsis")
+}
+
+test "link_in_path names the part of a transfer path that is a symbolic link" {
+  let tail = ". Transfers never follow links: name the file by a path without one"
+  check(link_in_path("/", ["a", "b", "c"], 1) == "file path contains a symbolic link: a/b" + tail, "posix")
+  check(link_in_path("\\", ["a", "b"], 0) == "file path contains a symbolic link: a" + tail, "windows")
+}

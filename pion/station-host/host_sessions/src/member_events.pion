@@ -1,8 +1,10 @@
 import "base_codec"
 import "host_http"
 import "host_mesh"
+import "host_runtime"
 import "host_shim"
 import "http"
+import "net"
 import "station_common"
 import "sql_db"
 import "station_sys"
@@ -21,16 +23,33 @@ struct EventClient {
   lang : String
 }
 
+struct LocalEventClient {
+  out : host_runtime::Mailbox[String]
+  lang : String
+  // The sessions it follows as they run (`live=<key>`, repeated), on this same stream beside the rest (routes/events.ts).
+  live : Array[String]
+}
+
 struct MemberEvents {
   data : String
   db : sql_db::Db
   mut log : host_http::EventLog
   clients : Map[Int64,EventClient]
+  local_clients : Map[Int64,LocalEventClient]
+  mut next_local : Int64
+  mut last_overview : Option[String]
+  // The log's number the overview was last told with (events.ts `overviewToldSeq`): a local stream coming back from
+  // before it is told it again.
+  mut overview_seq : Int64
+  // Each session at work's steps in flight, told first to a stream that comes to follow it (`live_now.pion`).
+  live_now : Map[String,LiveNow]
   // What the process before handed over besides its log, handed on as it came.
   mut handed : Map[String,base_codec::Json]
   // When someone last followed (or what was taken up was told): a stream may come back within the log's keep.
   mut listened : Int64
   mut next_ping : Int64
+  // What each device's streams were told last of their overview, by device and language (events.ts `overviewKey`).
+  told_overviews : Map[String,String]
 }
 
 fn events_now() -> Int64 { host_shim::wall_ms() }
@@ -50,7 +69,7 @@ fn previous_pid(data : String) -> Option[Int64] {
 // before (`from`) and it is recent; else a run of its own.
 fn open_member_events(data : String, db : sql_db::Db, from : Option[Int64]) -> MemberEvents {
   let run = match station_sys::random_hex(4) { Ok(h) => h; Err(_) => "0" + host_shim::pid().to_string() }
-  let ev = MemberEvents::{data:data,db:db,log:host_http::EventLog::new(run),clients:Map::new(),handed:Map::new(),listened:0L,next_ping:0L}
+  let ev = MemberEvents::{data:data,db:db,log:host_http::EventLog::new(run),clients:Map::new(),local_clients:Map::new(),next_local:1L,last_overview:None,overview_seq:0L,live_now:Map::new(),handed:Map::new(),listened:0L,next_ping:0L,told_overviews:Map::new()}
   let file = data + "/run/events.json"
   let text = match station_sys::read_file_strict(file) { Ok(raw) => raw.to_string(); Err(_) => return ev }
   let _ = station_sys::unlink(file)
@@ -82,26 +101,202 @@ fn query_param(path : String, name : String) -> Option[String] {
   None
 }
 
+// Every value of a query parameter repeated (`live=a&live=b`), in order.
+fn query_params(path : String, name : String) -> Array[String] {
+  let out : Array[String] = []
+  let at = path.index_of("?")
+  if at < 0 { return out }
+  for pair in path.slice(at+1,path.length()).split("&") {
+    let eq = pair.index_of("=")
+    if eq >= 0 && pair.slice(0,eq) == name { out.push(http_decode(pair.slice(eq+1,pair.length()))) }
+  }
+  out
+}
+
 fn http_decode(s : String) -> String { http::url_decode(s.replace("+"," ")) }
 
 // A member's stream opened (events.ts `open`): told again what came after the id it goes on from, or that it missed
-// something; then where the log is, and what is told from now.
-fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk) -> Unit {
+// something; then where the log is, and what is told from now. `overview_of` makes a viewer's overview.
+fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_of : (host_mesh::Viewer) -> String) -> Unit {
   let lang = query_param(ask.path,"lang").unwrap_or("")
-  let since = query_param(ask.path,"since")
+  let (first,resumes) = self.first_told(ask.viewer,lang,query_param(ask.path,"since"),overview_of)
+  // (resumed: where the log was as it joined, what the client goes on from, events.ts RESUMED and HEAD)
+  let headers = [("content-type","text/event-stream"),("cache-control","no-store")]
+  if resumes { headers.push(("stillfail-resumed","1")); headers.push(("stillfail-head",self.log.at())) }
+  if !ask.stream(200,headers,first) { return }
+  if self.clients.length() == 0 { self.next_ping = events_now() + PING_MS }
+  self.clients.set(ask.token(),EventClient::{ask:ask,lang:lang})
+  self.listened = events_now()
+}
+
+fn MemberEvents::local_viewer(self : MemberEvents) -> host_mesh::Viewer {
+  let ws = match station_sys::read_file_strict(self.data + "/mesh/cloud.json") {
+    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(c) => field(c,"workspace"); Err(_) => "" }
+    Err(_) => ""
+  }
+  host_mesh::Viewer::{sub:"local",email:"local",name:"local",role:"owner",workspace:ws,device:"local",home:true,lock_base:None,lock_proof:None}
+}
+
+fn MemberEvents::open_local(self : MemberEvents, query : String, last_id : Option[String], out : host_runtime::Mailbox[String]) -> Int64 {
+  let path = if query == "" { "/events" } else { "/events?" + query }
+  let lang = query_param(path,"lang").unwrap_or("")
+  let viewer = self.local_viewer()
+  // (only sessions there are that the viewer sees: routes/events.ts `sessionExists` and `sessionSeen`)
+  let live : Array[String] = []
+  for key in query_params(path,"live") {
+    if key != "" && !live.contains(key) && self.sees(viewer,base_codec::json_obj([("session",base_codec::json_str(key))])) { live.push(key) }
+  }
+  let since = match query_param(path,"since") { Some(s) if s != "" => Some(s); _ => last_id }
+  let first = StringBuilder::new()
+  let since_n = match since { Some(s) => self.log.seq_of(s); None => None }
+  let resumes = since_n.is_some()
+  first.write_string("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n")
+  if resumes {
+    first.write_string("stillfail-resumed: 1\r\nstillfail-head: " + self.log.at() + "\r\n")
+  }
+  first.write_string("\r\nretry: 3000\n\n")
+  match since { Some(_) if !resumes => first.write_string("event: missed\ndata: {}\n\n"); _ => () }
+  if resumes {
+    for e in self.log.after(since.unwrap_or("")) { if self.replays(viewer,lang,e) { first.write_string(e.text) } }
+  }
+  match (since_n, self.last_overview) {
+    // Coming back from before the overview it was last told: told it as it is now, under an id past what was
+    // replayed (events.ts `overviewMissed`).
+    (Some(n), Some(ov)) if self.overview_seq > n => {
+      let id = self.log.next_seq()
+      first.write_string("id: " + self.log.run + "." + id.to_string() + "\nevent: overview\ndata: " + ov + "\n\n")
+    }
+    (Some(_), _) => ()
+    (None, _) => {
+      first.write_string("id: " + self.log.at() + "\n\n")
+      match self.last_overview { Some(ov) => first.write_string("event: overview\ndata: " + ov + "\n\n"); None => () }
+    }
+  }
+  // What each session it follows is doing now, before what it does next (sessions/live.ts `subscribe`). Coming back,
+  // one with nothing in flight any more is told to clear: its turn may have ended while it was away, and what it held
+  // of it would stand.
+  for key in live {
+    match self.live_now.get(key) {
+      Some(now) => first.write_string("event: live\ndata: " + now.message(key,events_now()) + "\n\n")
+      None => if resumes { first.write_string("event: live\ndata: " + live_clear(key) + "\n\n") }
+    }
+  }
+  if !out.try_send(first.to_string()) { return 0L }
+  let token = self.next_local
+  self.next_local += 1L
+  if self.clients.length() == 0 && self.local_clients.length() == 0 { self.next_ping = events_now() + PING_MS }
+  self.local_clients.set(token,LocalEventClient::{out:out,lang:lang,live:live})
+  self.listened = events_now()
+  token
+}
+
+// Tells a local stream what it is told without ever waiting on its reader: one too far behind (its mailbox full) is
+// ended, and comes back from the last id it read, told again what it missed (P2: a slow reader never holds up the
+// sessions actor).
+fn MemberEvents::to_local(self : MemberEvents, tokens : Array[Int64], text : String) -> Unit {
+  let behind : Array[Int64] = []
+  for token in tokens {
+    match self.local_clients.get(token) {
+      Some(c) => if !c.out.try_send(text) { c.out.stop(); behind.push(token) }
+      None => ()
+    }
+  }
+  for token in behind { let _ = self.local_clients.remove(token) }
+  if behind.length() > 0 { self.listened = events_now() }
+}
+
+fn MemberEvents::gone_local(self : MemberEvents, token : Int64) -> Unit {
+  if self.local_clients.contains(token) { let _ = self.local_clients.remove(token); self.listened = events_now() }
+}
+
+fn MemberEvents::tell_overview(self : MemberEvents, payload : String) -> Unit {
+  match self.last_overview { Some(before) if before == payload => return; _ => () }
+  self.last_overview = Some(payload)
+  // (numbered whether or not a stream hears it now: one away meanwhile comes back from before it)
+  let n = self.log.next_seq()
+  self.overview_seq = n
+  if self.local_clients.length() == 0 { return }
+  let chunk = "id: " + self.log.run + "." + n.to_string() + "\nevent: overview\ndata: " + payload + "\n\n"
+  self.to_local(self.local_clients.keys(), chunk)
+}
+
+// A session's live step (`{type:"step",event}`), told to the local streams that follow it as events.ts `live` tells
+// it: with its `key` beside what it says, no id (not of the log).
+fn MemberEvents::tell_live(self : MemberEvents, session : String, message : String) -> Unit {
+  // (kept whether or not a stream follows it now: one that comes to is told it first)
+  match base_codec::json_parse(message) {
+    Ok(m) => match base_codec::json_get(m,"event") {
+      Some(event) => {
+        let now = match self.live_now.get(session) { Some(n) => n; None => { let n = live_now_new(); self.live_now.set(session,n); n } }
+        if !now.take(event,events_now()) { let _ = self.live_now.remove(session) }
+      }
+      None => ()
+    }
+    Err(_) => ()
+  }
+  if self.local_clients.length() == 0 { return }
+  let follows : Array[Int64] = []
+  for token in self.local_clients.keys() { match self.local_clients.get(token) { Some(c) if c.live.contains(session) => follows.push(token); _ => () } }
+  if follows.length() == 0 { return }
+  // (seen by the viewer as it is now, a session moved to another workspace meanwhile no longer: seen.ts)
+  if !self.sees(self.local_viewer(),base_codec::json_obj([("session",base_codec::json_str(session))])) { return }
+  let chunk = "event: live\ndata: " + message + "\n\n"
+  self.to_local(follows, chunk)
+}
+
+// A session's turn over (the sessions actor's `Ended`, whatever its runtime said last): nothing of it in flight any more,
+// and its followers told so (`#live`'s `live_turn_end_k`: `{type:"clear"}`, its `key` beside it).
+fn MemberEvents::end_live(self : MemberEvents, session : String) -> Unit {
+  let _ = self.live_now.remove(session)
+  self.tell_live(session, live_clear(session))
+}
+
+// Nothing of session `key` in flight (`#live`'s `{type:"clear"}`, its `key` beside it).
+fn live_clear(key : String) -> String { "{\"type\":\"clear\",\"key\":" + base_codec::json_stringify(base_codec::json_str(key)) + "}" }
+
+// What a member's stream opening is told first, and whether it goes on from where it was. Gone on from, it is told its
+// viewer's overview as it is now (events.ts `overviewMissed`): it may have changed while the device was away, and a
+// stream told nothing of it keeps what it held, so that device's streams are taken as told it.
+fn MemberEvents::first_told(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : Option[String], overview_of : (host_mesh::Viewer) -> String) -> (String,Bool) {
   let first = StringBuilder::new()
   first.write_string("retry: 3000\n\n")
   let resumes = match since { Some(s) => self.log.seq_of(s).is_some(); None => false }
   match since { Some(_) if !resumes => first.write_string("event: missed\ndata: {}\n\n"); _ => () }
-  if resumes { for e in self.log.after(since.unwrap_or("")) { if self.replays(ask.viewer,lang,e) { first.write_string(e.text) } } }
+  if resumes { for e in self.log.after(since.unwrap_or("")) { if self.replays(viewer,lang,e) { first.write_string(e.text) } } }
   first.write_string("id: " + self.log.at() + "\n\n")
-  // (resumed: where the log was as it joined, what the client goes on from, events.ts RESUMED and HEAD)
-  let headers = [("content-type","text/event-stream"),("cache-control","no-store")]
-  if resumes { headers.push(("stillfail-resumed","1")); headers.push(("stillfail-head",self.log.at())) }
-  if !ask.stream(200,headers,first.to_string()) { return }
-  if self.clients.length() == 0 { self.next_ping = events_now() + PING_MS }
-  self.clients.set(ask.token(),EventClient::{ask:ask,lang:lang})
-  self.listened = events_now()
+  if resumes {
+    let payload = overview_of(viewer)
+    first.write_string("event: overview\ndata: " + payload + "\n\n")
+    self.told_overviews.set(overview_key(viewer,lang),payload)
+  }
+  (first.to_string(),resumes)
+}
+
+// A device's overview in a language (events.ts `overviewKey`).
+fn overview_key(viewer : host_mesh::Viewer, lang : String) -> String { viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + lang + "\u{0}" + viewer.device }
+
+// Whether any stream follows what the station tells (accounts/index.ts `following`).
+fn MemberEvents::followed(self : MemberEvents) -> Bool { self.clients.length() > 0 || self.local_clients.length() > 0 }
+
+// Each member stream told its viewer's overview where it changed for them (events.ts `overviewTold`, full overviews:
+// what a stream that asks `overviewPatch` would be told as a patch it is told whole): `of` makes a viewer's, once a
+// device and language however many streams it has.
+fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Viewer) -> String) -> Unit {
+  let made : Map[String,String] = Map::new()
+  for token in self.clients.keys() {
+    let c = self.clients[token]
+    let key = overview_key(c.ask.viewer,c.lang)
+    if !made.contains(key) { made.set(key,of(c.ask.viewer)) }
+  }
+  for token in self.clients.keys() {
+    let c = self.clients[token]
+    let key = overview_key(c.ask.viewer,c.lang)
+    let payload = made[key]
+    match self.told_overviews.get(key) { Some(before) if before == payload => (); _ => { let _ = c.ask.more("event: overview\ndata: " + payload + "\n\n",false) } }
+  }
+  // (only of the devices whose streams are open: one that comes again reads its overview as it links)
+  self.told_overviews.clear()
+  for key in made.keys() { self.told_overviews.set(key,made[key]) }
 }
 
 // A stream gone (the plane told it).
@@ -116,18 +311,25 @@ fn MemberEvents::tell(self : MemberEvents, name : String, data : base_codec::Jso
     let c = self.clients[token]
     if self.reaches(c.ask.viewer,c.lang,to) { let _ = c.ask.more(logged.text,false) }
   }
+  if self.local_clients.length() > 0 {
+    let viewer = self.local_viewer()
+    let reached : Array[Int64] = []
+    for token in self.local_clients.keys() { match self.local_clients.get(token) { Some(c) if self.reaches(viewer,c.lang,to) => reached.push(token); _ => () } }
+    self.to_local(reached, logged.text)
+  }
 }
 
 // How long until the streams are due a ping (-1: none follows).
 fn MemberEvents::delay(self : MemberEvents, now : Int64) -> Int64 {
-  if self.clients.length() == 0 { return -1L }
+  if self.clients.length() == 0 && self.local_clients.length() == 0 { return -1L }
   if self.next_ping <= now { 0L } else { self.next_ping - now }
 }
 
 fn MemberEvents::tick(self : MemberEvents, now : Int64) -> Unit {
-  if self.clients.length() == 0 || now < self.next_ping { return }
+  if (self.clients.length() == 0 && self.local_clients.length() == 0) || now < self.next_ping { return }
   self.next_ping = now + PING_MS
   for token in self.clients.keys() { let _ = self.clients[token].ask.more(": keepalive\n\n",false) }
+  self.to_local(self.local_clients.keys(), ": keepalive\n\n")
 }
 
 // Whether what was told is told again to a stream coming back: as `reaches` says, and, what the process before told
@@ -170,10 +372,20 @@ fn MemberEvents::reaches(self : MemberEvents, viewer : host_mesh::Viewer, lang :
 // Whether a viewer sees the session, thread, job or workspace `of` names (seen.ts).
 fn MemberEvents::sees(self : MemberEvents, viewer : host_mesh::Viewer, of : base_codec::Json) -> Bool {
   match base_codec::json_get(of,"ws") { Some(ws) => return sees_ws(viewer,ws); None => () }
-  let (sql,arg) = match (base_codec::json_get(of,"session"),base_codec::json_get(of,"thread"),base_codec::json_get(of,"job")) {
-    (Some(Str(key)),_,_) => ("SELECT ws FROM sessions WHERE key=?1",base_codec::json_str(key))
-    (_,Some(Num(n,_)),_) => ("SELECT s.ws FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 LIMIT 1",sql_db::int64_to_json(n.to_int64()))
-    (_,_,Some(Str(id))) => ("SELECT s.ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1",base_codec::json_str(id))
+  match base_codec::json_get(of,"thread") {
+    Some(Num(n,_)) => {
+      return match self.db.first("SELECT s.ws FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 LIMIT 1",[sql_db::int64_to_json(n.to_int64())]) {
+        Ok(Some(row)) => sees_ws(viewer,sql_db::row_val(row,"ws"))
+        // (a thread with no sessions belongs to the home workspace, api/seen.ts:34)
+        Ok(None) => viewer.home
+        Err(_) => false
+      }
+    }
+    _ => ()
+  }
+  let (sql,arg) = match (base_codec::json_get(of,"session"),base_codec::json_get(of,"job")) {
+    (Some(Str(key)),_) => ("SELECT ws FROM sessions WHERE key=?1",base_codec::json_str(key))
+    (_,Some(Str(id))) => ("SELECT s.ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1",base_codec::json_str(id))
     _ => return false
   }
   match self.db.first(sql,[arg]) { Ok(Some(row)) => sees_ws(viewer,sql_db::row_val(row,"ws")); _ => false }
@@ -207,10 +419,12 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
 // for the next process to go on from; else nothing is left for it.
 fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   for token in self.clients.keys() { let _ = self.clients[token].ask.more("",true) }
+  for token in self.local_clients.keys() { self.local_clients[token].out.stop() }
   let now = events_now()
   let file = self.data + "/run/events.json"
-  if self.clients.length() == 0 && (self.listened == 0L || now - self.listened > host_http::EVENTS_KEPT_MS) { let _ = station_sys::unlink(file); return }
+  if self.clients.length() == 0 && self.local_clients.length() == 0 && (self.listened == 0L || now - self.listened > host_http::EVENTS_KEPT_MS) { let _ = station_sys::unlink(file); return }
   self.clients.clear()
+  self.local_clients.clear()
   let fields : Array[(String,base_codec::Json)] = [("pid",base_codec::json_int(host_shim::pid())),("at",base_codec::json_int64(now)),("log",self.log.kept_json())]
   for k in self.handed.keys() {
     let v = self.handed[k]
@@ -220,5 +434,83 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   }
   if !self.handed.contains("overviews") { fields.push(("overviews",base_codec::json_arr([]))) }
   if !self.handed.contains("last") { fields.push(("last",base_codec::json_null())) }
+  if !self.handed.contains("shared") { fields.push(("shared",base_codec::json_obj([("rows",base_codec::json_arr([])),("until",base_codec::json_int64(now+host_http::EVENTS_KEPT_MS))]))) }
   let _ = station_sys::write_file_atomic(file,base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())
+}
+
+fn own_str(s : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(s)
+  sb.to_string()
+}
+
+// Local-admin HTTP SSE stream (`GET /admin-api/events` on the Agents door), backed by `MemberEvents` so it shares
+// Node's `EventLog` ids, `?since=` resume, and `run/events.json` handover with mesh member streams.
+fn serve_local_events_fd(
+  w : World,
+  box : host_runtime::Mailbox[Request],
+  query : String,
+  last_id : Option[String],
+  client_fd : Int,
+  tok : host_runtime::CancelToken,
+) -> Unit {
+  let opened_out : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(64)
+  let out = match opened_out { Ok(m) => m; Err(_) => return }
+  let opened : Channel[Int64] = Channel::new(1)
+  let own_query = own_str(query)
+  let own_last = match last_id { Some(s) => Some(own_str(s)); None => None }
+  if !box.send(Request::LocalEventsOpen(own_query, own_last, out, opened)) { out.release(w); return }
+  wake()
+  let token = match opened.recv() { Some(t) if t > 0L => t; _ => { out.release(w); return } }
+  let opened_reactor : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
+  let reactor = match opened_reactor {
+    Ok(r) => r
+    Err(_) => {
+      if box.send(Request::LocalEventsGone(token)) { wake() }
+      out.release(w)
+      return
+    }
+  }
+  let _ = tcp_set_nonblock(w, client_fd, true)
+  let stream = host_runtime::Stream::new(client_fd)
+  if reactor.add(w, out.fd, 1, net::EV_READ) && reactor.add(w, client_fd, 2, net::EV_READ) {
+    let mut alive = true
+    while alive {
+      match reactor.wait(w, 1000) {
+        Err(_) => break
+        Ok(evs) => {
+          for ev in evs {
+            match ev {
+              Cancelled => { alive = false; break }
+              Timeout => ()
+              Source(1, _) => {
+                while true {
+                  match out.try_recv() {
+                    Ok(Some(chunk)) => { if !stream.enqueue(chunk) { alive = false; break } }
+                    Ok(None) => { alive = false; break }
+                    Err(_) => break
+                  }
+                }
+              }
+              Source(2, mask) => {
+                if (mask & net::EV_ERR) != 0 && (mask & (net::EV_READ | net::EV_WRITE)) == 0 { alive = false; break }
+                if (mask & net::EV_READ) != 0 {
+                  let buf = StringBuilder()
+                  let n = tcp_read_nb(w, client_fd, buf, 256)
+                  if n == 0 || (n < 0 && n != net::IO_AGAIN) { alive = false; break }
+                }
+              }
+              _ => ()
+            }
+          }
+          if !alive { break }
+          if !stream.drain(w) { break }
+          if !reactor.interest(w, client_fd, true, stream.pending() > 0) { break }
+        }
+      }
+    }
+  }
+  reactor.close(w)
+  if box.send(Request::LocalEventsGone(token)) { wake() }
+  out.release(w)
 }

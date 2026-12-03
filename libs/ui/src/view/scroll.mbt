@@ -1810,13 +1810,13 @@ pub fn View::scrolls(
     // (a page's list's pulled past its end, where its platform's is)
     let can = (if along < 0.0 { x < s.most() } else { x > 0.0 }) ||
       (s.as_list && (self.tree.list_feel)().0 != Desktop)
-    let takes = along.abs() > slop() && along.abs() >= other.abs() && can
+    let takes = (along.abs() > slop() && along.abs() >= other.abs() && can) || s.zoom_claims(dx, dy, slop())
     s.claimed = takes
     takes
   }, scrolls=true, for_in?)
   // (held, its own terms: what it holds moved as far as the hand, as big as it is drawn; multiple fingers at once, the
   // last down leading it, others' moves kept without moving it, velocity tracked over cumulative driven deltas)
-  .on_drag(fn(d) {
+  .on_drag(fn(d) { guard !s.zoom_hand(d, self.tree, slop()) else { return }
     // (where the hand is along it, in its own terms and the window's, and how fast: across, along the row)
     let (hy, hwy) = if across { (d.x, d.wx) } else { (d.y, d.wy) }
     match d.kind {
@@ -2181,4 +2181,15 @@ pub fn Scroll::foot_hides_now(self : Scroll) -> Double {
 /// over that foot (`View::beside`'s `piece`, asked as it is placed, in the layout that laid the foot out).
 pub fn Scroll::foot_tall(self : Scroll) -> Double {
   self.foot_tall
+}
+
+///|
+/// `f` told once, at the moment the hand held past its edge (Scroll::edge_toward, as it goes now) brings it to `x`, a
+/// moment of `v`'s timeline: what moves with where it is (a key held still over it coming to another's slot) worked
+/// out then, no frame's. None where it goes on by nothing, away from `x`, or stops short of it. What calls it off.
+pub fn Scroll::edge_reaches(self : Scroll, v : View, x : Double, f : () -> Unit) -> () -> Unit {
+  guard self.edge.untracked() is Some(e) && !e.parked && e.v != 0.0 else { return fn() {  } }
+  let t = e.t0 + (x - e.x0) / e.v
+  guard t >= e.t0 && t <= e.end_t else { return fn() {  } }
+  v.at_moment(t, f)
 }

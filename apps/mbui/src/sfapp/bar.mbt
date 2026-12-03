@@ -470,6 +470,9 @@ priv struct BarModel {
   mut scroll_last_y : Double
   mut scroll_acc : Double
   mut scroll_page_key : String
+  /// 4th (`More`) slot morph: `0.0` unselected (standalone centered `chevrons-up-down`) <-> `1.0` selected
+  /// (`[active overflow icon] + small muted chevrons-up-down`), matching Comma iOS / iOS native `MBTabs`.
+  more_chosen : @motion.Way
   /// what it was last told by the app's state (bar_tell, at its cause's moment): told the same again, nothing new
   mut told : BarTold?
 }
@@ -762,6 +765,7 @@ let bar : BarModel = {
   scroll_last_y: 0.0,
   scroll_acc: 0.0,
   scroll_page_key: "",
+  more_chosen: @motion.Way::new(0.0),
   told: None,
   icon_swap: glide(1.0),
 }
@@ -834,6 +838,7 @@ fn bar_reset() -> Unit {
   bar.scroll_last_y = 0.0
   bar.scroll_acc = 0.0
   bar.scroll_page_key = ""
+  bar.more_chosen.put(0.0)
   m_face.val = ""
   bar.told = None
   bar_told_now.set(None)
@@ -862,6 +867,7 @@ fn BarModel::rest(self : BarModel) -> Double {
   e = dmax(e, self.flex_ends_at())
   e = dmax(e, dmax(self.bond_merge.ends_at(), self.bond_recoil.ends_at()))
   e = dmax(e, self.collapse.ends_at())
+  e = dmax(e, self.more_chosen.ends_at())
   e = dmax(e, bar_menu.rest())
   e
 }
@@ -910,6 +916,7 @@ fn BarModel::jump(self : BarModel) -> Unit {
   self.bond_merge.put(self.bond_merge.target())
   self.bond_recoil.put(0.0)
   self.collapse.put(self.collapse.target())
+  self.more_chosen.put(self.more_chosen.target())
 }
 
 ///|
@@ -1715,6 +1722,18 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
   match told.active {
     Some(a) if menu.active_row >= 0 => bar_more_shown(told.ws, a)
     _ => ()
+  }
+  let more_target = if menu.active_row >= 0 { 1.0 } else { 0.0 }
+  if more_target != m.more_chosen.target() {
+    if @ui.reduced_motion() || !m.placed {
+      m.more_chosen.put(more_target)
+    } else if more_target > 0.5 && menu.busy_at(at) {
+      // Picking an overflow item while the menu folds back: delay slightly so the standalone double chevron
+      // morphs smoothly into [icon + small muted double chevron] right as the tab row reveals.
+      m.more_chosen.go(1.0, @motion.tween(tint_ms, ease=Out).delayed(100.0), at~)
+    } else {
+      m.more_chosen.go(more_target, @motion.tween(tint_ms, ease=Out), at~)
+    }
   }
   let shown = told.shown
   let notched = told.action != ""

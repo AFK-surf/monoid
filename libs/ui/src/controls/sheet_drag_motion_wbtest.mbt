@@ -434,6 +434,46 @@ test "小屏底抽屉多页切换（panel_page）与 in_place 替换全程 sheet
 }
 
 ///|
+test "小屏 in_place 替换出的抽屉拖过阈值松手关闭：sheet_foot_alpha 从松手处单调回升到 1.0，绝不回跳到 0" {
+  let t = foot_alpha_tester(fn(_) {
+    panel_nodes("菜单面板", from=Unanchored, fn(v, close) {
+      button_node(v, fn() { "删除" }, fn() {
+        close()
+        confirm("确认删除？", "删除后不可恢复", "删除", fn() {  }, danger=true)
+      })
+      |> ignore
+    })
+  })
+  open_it(t)
+  t.run_for(@ui.move_most_ms)
+  // (the confirm in the panel's place: the page's foot hidden from its first frame, foot_held)
+  t.tap_text("删除")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(foot_obs_alpha(t), 0.0)
+  let (x, y0, w, h) = drag_sheet_rect(t)
+  let cx = x + w / 2.0
+  let cy = y0 + 20.0
+  t.press_at(cx, cy)
+  t.hold_move(cx, cy + h * 0.75)
+  let held = foot_obs_alpha(t)
+  assert_true(held > 0.1, msg="dragged 75% down, the foot comes back with the finger: \{held}")
+  t.release(cx, cy + h * 0.75)
+  // (from where the finger left it, only up: no jump back to hidden as it closes)
+  let samples = [held]
+  let step = @motion.sheet_scrim_ms / 8.0
+  for _ in [0, 1, 2, 3, 4, 5, 6, 7] {
+    t.run_for(step)
+    samples.push(foot_obs_alpha(t))
+  }
+  for i in 1..<samples.length() {
+    assert_true(samples[i] >= samples[i - 1] - 0.01, msg="the foot hidden again as it closes: \{Repr(samples)}")
+  }
+  t.run_for(@ui.move_most_ms)
+  assert_false(presenting(), msg="closed")
+  assert_true((foot_obs_alpha(t) - 1.0).abs() < 0.01, msg="the foot back: \{foot_obs_alpha(t)}")
+}
+
+///|
 /// Last sheet glass rectangle `(x, y, w, h)` in the last drawn frame.
 fn sheet_glass_box(t : @ui.Tester) -> (Double, Double, Double, Double) raise {
   let glasses = t.drawn_glass().filter(fn(g) { g.2 > 200.0 && g.3 > 80.0 })
@@ -760,4 +800,48 @@ test "dock_first 仅预判首帧全宽停靠，不切到 grows 档位拖动也�
   let (fx1, _, fw1, fh1) = sheet_glass_box(t2)
   assert_true((fx1 - sheet_float_inset).abs() < 0.5 && (fw1 - fw0).abs() < 0.5 && (fh1 - fh0).abs() < 1.0, msg="grabber tap on dock_first must not stretch height: (\{fx1},\{fw1},\{fh1}) vs (\{fx0},\{fw0},\{fh0})")
   assert_eq(t2.audit(), [])
+}
+
+///|
+test "小屏全宽贴底页原地换成浮岛确认框时，按钮行宽度全程不变（按钮行右边距按形变终点排版）" {
+  let t = presenting_tester(phone, fn(_) {
+    panel_nodes("长菜单", from=Unanchored, tall=0.8, fn(v, close) {
+      button_node(v, fn() { "去删除" }, fn() {
+        close()
+        confirm("确认删除？", "删除后不可恢复", "永久删除", fn() {  }, danger=true)
+      })
+      |> ignore
+    })
+  })
+  open_it(t)
+  t.run_for(@ui.move_most_ms)
+  let (dx, _, dw, _) = sheet_glass_box(t)
+  assert_true(dx.abs() < 0.5 && (dw - phone.1).abs() < 0.5, msg="the menu docks full-width: \{dx}, \{dw}")
+  t.tap_text("去删除")
+  // (each frame of the morph: the action's right edge as far from the glass's left edge as at rest, the row laid out
+  // at the width it ends at, moved across with the glass)
+  let step = @ui.move_ms(phone.1) / 12.0
+  let gaps : Array[Double] = []
+  for _ in 0..<14 {
+    t.run_for(step)
+    match t.rect_of("永久删除") {
+      Some((x, _, w, _)) => {
+        let (gx, _, _, _) = sheet_glass_box(t)
+        gaps.push(x + w - gx)
+      }
+      None => ()
+    }
+  }
+  t.run_for(@ui.move_most_ms)
+  let (fx, _, _, _) = sheet_glass_box(t)
+  assert_true((fx - sheet_float_inset).abs() < 0.5, msg="the confirm floats: \{fx}")
+  let rest = match t.rect_of("永久删除") {
+    Some((x, _, w, _)) => x + w - fx
+    None => -1.0
+  }
+  assert_true(gaps.length() >= 4, msg="the action shows through the morph: \{Repr(gaps)}")
+  for g in gaps {
+    assert_true((g - rest).abs() < 0.5, msg="the buttons' row changed width mid-morph: \{Repr(gaps)} vs rest \{rest}")
+  }
+  assert_eq(t.audit(), [])
 }

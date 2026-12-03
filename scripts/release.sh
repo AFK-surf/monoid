@@ -1,23 +1,26 @@
 #!/bin/sh
 # Builds the still.fail station's releases (the station in TypeScript, laid out by scripts/station-bundle.sh) and puts
 # them in the cloud's releases bucket, where install.sh (cloud/src/install.ts) gets them: darwin-arm64, linux-x64 and
-# linux-arm64, each with its Node and its native parts (prebuilt for that platform: scripts/native.ts); and win32-x64,
-# a zip, which install.ps1 gets (cloud/src/install-windows.ts), its Node nodejs.org's zip.
+# linux-arm64, each with its Node and its native parts (prebuilt for that platform: scripts/native.ts); and win32-x64 and
+# win32-arm64, each a zip, which install.ps1 gets (cloud/src/install-windows.ts), its Node nodejs.org's zip.
 # The apps too, for their updaters: `desktop` (the Mac app: apps/mbui's in the Electron app's place, scripts/beta.sh mac
 # MBUI_VARIANT=stable: its zip in desktop/, its feeds mac/latest.json and stillfail-mac.yml, below),
 # `desktop-win` (the Windows app: apps/mbui's in the Electron app's place, built on Windows, scripts/win.sh
 # MBUI_VARIANT=stable: its installer stillfail-<version>-x64-win.exe in desktop/, not code-signed yet, its feeds
-# win/latest.json and stillfail.yml, below) and
+# win/latest.json and stillfail.yml, below), `desktop-win-arm64` (the same app for Windows on ARM64, built on x64
+# Windows for it: MBUI_WIN_ARCH=arm64, its installer stillfail-<version>-arm64-win.exe, its feed win-arm64/latest.json
+# alone: no Electron app was made for that machine, so no .yml moves one over) and
 # `android` (the Android app: apps/mbui's in the Kotlin one's place, scripts/beta.sh build, MBUI_VARIANT=stable or
 # beta: its APK and latest.json, in android/; still.fail's with its native library's symbols, symbols/android/). Their
 # version is the commits in the history, so a release is made from a new commit; the latest is put last, once its files
 # are there.
-#   release.sh [--beta] [PLATFORM…]   (default: the station's four; desktop and android only when named)
+#   release.sh [--beta] [PLATFORM…]   (default: the station's five; desktop, desktop-win(-arm64) and android only when named)
 #   release.sh promote [station]
 # --beta: to the test channel instead (cloud/src/install.ts): the station's tarballs in beta/ and station-beta.json; the
 # beta apps, apps of their own beside the released ones (fail.still.desktop.beta: apps/mbui's MBUI_VARIANT=beta, its
 # stillfail-beta-<version> zip, its feeds mac/beta/latest.json and desktop/stillfail-beta-mac.yml, electron-updater's
-# channel stillfail-beta; the Windows one MBUI_VARIANT=beta, win/beta/latest.json and desktop/stillfail-beta.yml;
+# channel stillfail-beta; the Windows one MBUI_VARIANT=beta, win/beta/latest.json and desktop/stillfail-beta.yml (ARM64's
+# win-arm64/beta/latest.json);
 # fail.still.android.beta: apps/mbui's,
 # MBUI_VARIANT=beta, android/stillfail-beta-<n>.apk and android/beta/latest.json).
 # promote: the test channel's station release becomes the stable one: its tarballs and station.json copied to the
@@ -122,7 +125,7 @@ if [ "${1:-}" = promote ]; then
       # channel's builds), with the deltas from the stable channel's own builds before it (put_feed).
       station)
         for platform in darwin-arm64 linux-x64 linux-arm64; do copy "beta/stillfail-station-$platform.tar.gz" "stillfail-station-$platform.tar.gz" application/gzip; done
-        copy beta/stillfail-station-win32-x64.zip stillfail-station-win32-x64.zip application/zip
+        for platform in win32-x64 win32-arm64; do copy "beta/stillfail-station-$platform.zip" "stillfail-station-$platform.zip" application/zip; done
         if [ -n "${RELEASE_DIR:-}" ]; then cp "$RELEASE_DIR/station-beta.json" "$out/station.json"; else r2 get station-beta.json --file "$out/station.json"; fi
         node -e 'const fs = require("fs"), f = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); delete f.deltas; fs.writeFileSync(process.argv[1], JSON.stringify(f) + "\n")' "$out/station.json"
         put_feed "$out/station.json" station.json application/json
@@ -142,14 +145,14 @@ case $product in stillfail | monoid) ;; *) echo "release.sh: --product is stillf
 [ "$product" = stillfail ] || deltas_from=${RELEASES:-https://app.$product.build/releases}
 beta=""
 if [ "${1:-}" = --beta ]; then beta=yes; shift; fi
-platforms=${*:-darwin-arm64 linux-x64 linux-arm64 win32-x64}
+platforms=${*:-darwin-arm64 linux-x64 linux-arm64 win32-x64 win32-arm64}
 for platform in $platforms; do
   case "$product $platform" in
-    "monoid android" | "monoid desktop" | "monoid desktop-win") ;;
-    monoid\ *) echo "release.sh: monoid releases its apps alone (android, desktop, desktop-win), not $platform" >&2; exit 2 ;;
+    "monoid android" | "monoid desktop" | "monoid desktop-win" | "monoid desktop-win-arm64") ;;
+    monoid\ *) echo "release.sh: monoid releases its apps alone (android, desktop, desktop-win, desktop-win-arm64), not $platform" >&2; exit 2 ;;
   esac
-  # (the Windows app is mbui's, built on Windows: below)
-  if [ "$platform" = desktop-win ]; then
+  # (the Windows app is mbui's, built on Windows: below; ARM64's too, cross-built on x64 Windows)
+  if [ "$platform" = desktop-win ] || [ "$platform" = desktop-win-arm64 ]; then
     case "$(uname -s)" in MINGW* | MSYS*) continue ;; esac
     echo "the Windows app's release requires Windows (Git Bash, MSVC's environment: apps/mbui/scripts/win.sh)" >&2; exit 1
   fi
@@ -176,10 +179,10 @@ released() {
 # cache: one after another, a stable release's (a day old, its parts gone from the CI Mac's cache) took 8 minutes of its
 # job's 10 (43460534865, 2026-11-13). One not got here is got (or built) there as before.
 for platform in $platforms; do
-  case $platform in desktop | desktop-win | android | rescue) continue ;; esac
+  case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
   parts="launcher mesh runner rescue reader pion-reader station-pion"
   [ "$platform" = darwin-arm64 ] && parts="$parts helper"
-  [ "$platform" = win32-x64 ] && parts="$parts screen agent-desktop"
+  case $platform in win32-*) parts="$parts screen agent-desktop" ;; esac
   case $platform in linux-*) parts="$parts screen-linux" ;; esac
   for part in $parts; do node "$root/scripts/native.ts" fetch "$part" "$platform" > /dev/null || : & done
 done
@@ -187,7 +190,7 @@ wait
 # The station's own build, the same for every platform, once here (station-bundle.sh does it when not told
 # STILLFAIL_STATION_BUILT), so that the platforms below are bundled side by side, each its own directory.
 for platform in $platforms; do
-  case $platform in desktop | desktop-win | android | rescue) continue ;; esac
+  case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
   node "$root/scripts/posthog-key.ts" >&2
   (cd "$root/station" && rm -rf dist && pnpm run build:node >&2)
   export STILLFAIL_STATION_BUILT=1
@@ -264,7 +267,7 @@ for platform in $platforms; do
       # (electron-updater's, which moves an installed Electron app over: still.fail's alone had one)
       [ "$product" != stillfail ] || put "$out/mac.yml" "desktop/stillfail${beta:+-beta}-mac.yml" "text/yaml; charset=utf-8"
       ;;
-    desktop-win)
+    desktop-win | desktop-win-arm64)
       # The Windows app (fail.still.desktop; with --beta the beta app, fail.still.desktop.beta) is mbui's (apps/mbui) in
       # the Electron app's place, as the Mac one is, the beta's since 2026-10-26 (#2086), the stable one's after it:
       # scripts/win.sh's stable or beta variant (the Electron app's id, name, program and links, its data, sign-in and
@@ -284,14 +287,19 @@ for platform in $platforms; do
         variant=monoid${beta:+-beta} id=build.monoid.desktop${beta:+.beta} program=monoid
         [ -z "$beta" ] || program=monoid.zone
       fi
-      exe="$product${beta:+-beta}-0.1.$build-x64-win.exe"
+      # (Windows on ARM64's: the same app for that machine, MBUI_WIN_ARCH=arm64, on its own feed, win-arm64/; its
+      # installer named so, its build's own directory, apps/mbui/scripts/win.sh)
+      arch=x64 feed=win
+      [ "$platform" = desktop-win ] || arch=arm64 feed=win-arm64
+      exe="$product${beta:+-beta}-0.1.$build-$arch-win.exe"
       # (MBUI_WIN_BUILT, <variant>:<build>: the app built so already, the core's bytecode, the engine and the shell put
       # beside it (CI's desktop-win, its build begun in the background before this): not built again)
-      [ "${MBUI_WIN_BUILT:-}" = "$variant:$build" ] || MBUI_VARIANT=$variant MBUI_BUILD=$build bash "$root/apps/mbui/scripts/win.sh" build
+      [ "${MBUI_WIN_BUILT:-}" = "$variant:$build" ] || MBUI_WIN_ARCH=$arch MBUI_VARIANT=$variant MBUI_BUILD=$build bash "$root/apps/mbui/scripts/win.sh" build
       setup_out=$root/apps/mbui/out/setup
+      [ "$arch" = x64 ] || setup_out=$root/apps/mbui/out/setup-$arch
       # (its raw form written as it is packed, from the files as read: win.sh setup's MBUI_SETUP_RAW; setup takes
       # out/setup away first, so no raw form of before is left there)
-      MBUI_VARIANT=$variant MBUI_BUILD=$build MBUI_SETUP_NAME=$exe MBUI_SETUP_RAW="$setup_out/$exe.raw" bash "$root/apps/mbui/scripts/win.sh" setup
+      MBUI_WIN_ARCH=$arch MBUI_SETUP_OUT=$setup_out MBUI_VARIANT=$variant MBUI_BUILD=$build MBUI_SETUP_NAME=$exe MBUI_SETUP_RAW="$setup_out/$exe.raw" bash "$root/apps/mbui/scripts/win.sh" setup
       # what is in it checked before anything is uploaded: the app it replaces (its id, its program), its build
       grep -qx "APP_ID=$id" "$setup_out/setup.env" && grep -qx "EXE=$program" "$setup_out/setup.env" &&
         grep -qx "VERSION=0.1.$build" "$setup_out/setup.env" || { echo "release.sh: $exe is not $id 0.1.$build: not released" >&2; cat "$setup_out/setup.env" >&2; exit 1; }
@@ -301,7 +309,8 @@ for platform in $platforms; do
       # this job's: the deltas are made after, elsewhere). Made by setup above; by --raw, which unpacks the installer
       # again, where an older setup.c made none. Without it the release goes out all the same, with no deltas.
       raw=""
-      if [ -s "$setup_out/$exe.raw" ] || { "$setup_out/$exe" --raw "$setup_out/$exe.raw" && [ -s "$setup_out/$exe.raw" ]; }; then raw="$setup_out/$exe.raw"
+      # (an ARM64 installer is not run here, on x64: its raw form is setup's own, made as it packed)
+      if [ -s "$setup_out/$exe.raw" ] || { [ "$arch" = x64 ] && "$setup_out/$exe" --raw "$setup_out/$exe.raw" && [ -s "$setup_out/$exe.raw" ]; }; then raw="$setup_out/$exe.raw"
       else echo "release.sh: warning: $exe --raw made nothing: released without its raw form (no deltas to it)" >&2; fi
       node "$root/scripts/release-sign.ts" file "$setup_out/$exe" --kind stillfail-desktop-win --build "$build" ${raw:+--raw "$raw"} ${RELEASE_DIR:+--unsigned-ok}
       put "$setup_out/$exe" "desktop/$exe" application/vnd.microsoft.portable-executable
@@ -310,9 +319,10 @@ for platform in $platforms; do
         node "$root/scripts/release-deltas.ts" --zst "$raw" "$raw.zst" && rm -f "$raw"
         put "$raw.zst" "desktop/$exe.raw.zst" application/zstd
       fi
-      sh "$root/scripts/win-feeds.sh" "$setup_out/$exe" "desktop/$exe" "$build" "$setup_out/$exe.sig" "$out/win-latest.json" "$out/win.yml"
-      put_feed "$out/win-latest.json" "win/${beta:+beta/}latest.json" application/json "desktop/$exe=$setup_out/$exe" ${raw:+"desktop/$exe.raw.zst=$raw.zst"}
-      [ "$product" != stillfail ] || put "$out/win.yml" "desktop/stillfail${beta:+-beta}.yml" "text/yaml; charset=utf-8"
+      yml=; [ "$product" != stillfail ] || [ "$arch" != x64 ] || yml=$out/win.yml
+      sh "$root/scripts/win-feeds.sh" "$setup_out/$exe" "desktop/$exe" "$build" "$setup_out/$exe.sig" "$out/win-latest.json" $yml
+      put_feed "$out/win-latest.json" "$feed/${beta:+beta/}latest.json" application/json "desktop/$exe=$setup_out/$exe" ${raw:+"desktop/$exe.raw.zst=$raw.zst"}
+      [ -z "$yml" ] || put "$yml" "desktop/stillfail${beta:+-beta}.yml" "text/yaml; charset=utf-8"
       ;;
     android)
       # fail.still.android on android/latest.json; with --beta fail.still.android.beta on android/beta/latest.json. The
@@ -371,17 +381,21 @@ for platform in $platforms; do
       # never coupled to daily station beta/stable releases.
       mkdir -p "$out/rescue"
       rescue_signing=""
-      for rp in darwin-arm64 linux-x64 linux-arm64 win32-x64; do
+      for rp in darwin-arm64 linux-x64 linux-arm64 win32-x64 win32-arm64; do
         rsrc=$(node "$root/scripts/native.ts" file rescue "$rp")
-        rext=; [ "$rp" = win32-x64 ] && rext=.exe
+        rext=; case $rp in win32-*) rext=.exe ;; esac
         rlocal="$out/rescue/stillfail-rescue-0.1.$build-$rp$rext"
         cp "$rsrc" "$rlocal"
         if [ "$rp" = darwin-arm64 ] && [ -n "${STILLFAIL_SIGN_STATION:-}" ]; then
           sh "$root/.github/sign-station.sh" "$rlocal" fail.still.rescue >&2 || { echo "release.sh: failed to sign $rlocal" >&2; exit 1; }
         fi
         rkey="rescue/stillfail-rescue-0.1.$build-$rp$rext"
-        rtype=application/octet-stream; [ "$rp" = win32-x64 ] && rtype=application/vnd.microsoft.portable-executable
+        rtype=application/octet-stream; case $rp in win32-*) rtype=application/vnd.microsoft.portable-executable ;; esac
         put "$rlocal" "$rkey" "$rtype"
+        # (win32-arm64's put but left out of the signed words until STILLFAIL_RESCUE_WIN_ARM64=1: a station from before
+        # shared/release-signed.ts named it refuses a rescue.json naming a file it does not know, every platform's
+        # upgrade with it. Turned on 7 days after the stations that take it ship, by the root AGENTS.md's rule.)
+        [ "$rp" != win32-arm64 ] || [ "${STILLFAIL_RESCUE_WIN_ARM64:-}" = 1 ] || continue
         rescue_signing="$rescue_signing $rp=$rlocal,$rkey"
       done
       # shellcheck disable=SC2086
@@ -395,7 +409,7 @@ for platform in $platforms; do
       # once; into the bucket only with the feed, once every platform is packed (put_feed): put here, one by one, a
       # release cut on the way left the new packages beside the old feed's hashes and signatures (stable.yml's station,
       # cut at its 10 minutes, 2026-11-19).
-      if [ "$platform" = win32-x64 ]; then
+      if [ "${platform#win32-}" != "$platform" ]; then
         file="stillfail-station-$platform.zip"
       else
         file="stillfail-station-$platform.tar.gz"
@@ -403,10 +417,10 @@ for platform in $platforms; do
       station_files="${station_files:-} ${beta:+beta/}$file=$out/$file"
       (
         sh "$root/scripts/station-bundle.sh" "$out/$platform" "$platform"
-        if [ "$platform" = win32-x64 ]; then
+        if [ "${platform#win32-}" != "$platform" ]; then
           rm -f "$out/$file" && (cd "$out/$platform" && zip -qr "$out/$file" stillfail)
           [ -z "${RELEASE_DIR:-}" ] || put "$out/$file" "${beta:+beta/}$file" application/zip
-          node_file="node/node-v$(cat "$root/.node-version")-win-x64.zip"
+          node_file="node/node-v$(cat "$root/.node-version")-win-${platform#win32-}.zip"
         else
           tar -czf "$out/$file" -C "$out/$platform" stillfail
           [ -z "${RELEASE_DIR:-}" ] || put "$out/$file" "${beta:+beta/}$file" application/gzip
@@ -417,7 +431,7 @@ for platform in $platforms; do
           # put unless the releases have that version already.
           dist=$(sh "$root/scripts/node-dist.sh" "$out/node-$platform" "$platform")
           if ! released "$node_file"; then
-            node_type=application/gzip; [ "$platform" = win32-x64 ] && node_type=application/zip
+            node_type=application/gzip; [ "${platform#win32-}" = "$platform" ] || node_type=application/zip
             put "$dist" "$node_file" "$node_type"
             put "$dist.sha256" "$node_file.sha256" "text/plain; charset=utf-8"
           fi

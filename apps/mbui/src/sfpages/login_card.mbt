@@ -244,7 +244,6 @@ fn login_steps(core : Core, station : String, l : Json?, relay : Bool) -> LoginS
       if domain != "" {
         said.push(said_line(domain))
       }
-      let busy = @settings.is_doing(core, ["machineLogin.browser"], [("station", station), ("id", id)])
       let again = if relay {
         [
           @sf.menu_item_of(@sf.t("web-main.logins.signIn"), fn() {
@@ -254,24 +253,7 @@ fn login_steps(core : Core, station : String, l : Json?, relay : Bool) -> LoginS
       } else {
         []
       }
-      // (confirmed first where it asks to be, done as it is confirmed; else told once the frame's builds are over)
-      let asks = login_station_asks(l)
-      let go = step_of(
-        "login-station/" + id,
-        text(l, "browserText"),
-        true,
-        busy~,
-        more=again,
-        told?=if asks { None } else { Some("login-station/" + id) },
-        on_press=fn() {
-          if asks {
-            @settings.confirm_claude_auth(true, fn() { login_station_go(core, station, l) })
-          } else {
-            login_station_go(core, station, l)
-          }
-        },
-      )
-      { said, code: "", step: Some(go) }
+      { said, code: "", step: Some(login_station_step(core, station, l, again)) }
     }
     "loopback" if !relay => {
       let said : Array[@sfbase.LoginSaid] = [said_line(@sf.t("web-main.logins.needsDesktop"), last=domain == "")]
@@ -323,6 +305,12 @@ fn login_steps(core : Core, station : String, l : Json?, relay : Bool) -> LoginS
       })
       { said: if domain != "" { [said_line(domain)] } else { [] }, code: "", step: Some(go) }
     }
+    // its page is the station's own (`stationOnly`: a login command's on its loopback, rclone's start page, no link
+    // for this device): the station's browser, which opens it, is the step; else what to ask its agent for instead
+    // (the core's words), nothing to wait on
+    "open" if flag(l, "stationOnly") && elsewhere.length() > 0 =>
+      { said: [said_line(text(l, "statusText"))], code: "", step: Some(login_station_step(core, station, l, [])) }
+    "open" if flag(l, "stationOnly") => { said: [said_line(text(l, "statusText"), last=true)], code: "", step: None }
     _ => { said: [said_line(text(l, "statusText"), busy=true, last=true)], code: "", step: None }
   }
 }
@@ -434,6 +422,31 @@ fn login_station_way(core : Core, station : String, l : Json?) -> @sf.MenuItem? 
     @sf.menu_item_of(text(l, "browserText"), fn() {
       @settings.confirm_claude_auth(login_station_asks(l), fn() { login_station_go(core, station, l) })
     }),
+  )
+}
+
+///|
+/// The step that opens login `l`'s page in the station's own browser (machineLogin.browser), as the step's own button,
+/// `more` in its ⋯.
+fn login_station_step(core : Core, station : String, l : Json?, more : Array[@sf.MenuItem]) -> @sfbase.LoginStep {
+  let id = text(l, "id")
+  let busy = @settings.is_doing(core, ["machineLogin.browser"], [("station", station), ("id", id)])
+  // (confirmed first where it asks to be, done as it is confirmed; else told once the frame's builds are over)
+  let asks = login_station_asks(l)
+  step_of(
+    "login-station/" + id,
+    text(l, "browserText"),
+    true,
+    busy~,
+    more~,
+    told?=if asks { None } else { Some("login-station/" + id) },
+    on_press=fn() {
+      if asks {
+        @settings.confirm_claude_auth(true, fn() { login_station_go(core, station, l) })
+      } else {
+        login_station_go(core, station, l)
+      }
+    },
   )
 }
 
@@ -551,6 +564,7 @@ pub fn login_card_node(
   }
   p.pick(stands, fn(x, k) {
     let in_sheet = place == "sheet"
+    let glass = place == "chat"
     let title = fn() { text(l(), "title") }
     match k {
       // (one it does not know, shown only while its post asks it (decision_login_node): gone, or not read and why, in one
@@ -562,7 +576,7 @@ pub fn login_card_node(
       1 => @sfbase.login_ended_node(x, fn() { login_ended(l()).0 }, fn() { login_ended(l()).1 })
       // (in its login sheet its title alone: the sheet's own close is how it is put away)
       2 if in_sheet =>
-        @sfbase.login_step_card_node(x, title, in_sheet~, marked~, fn(card) {
+        @sfbase.login_step_card_node(x, title, in_sheet~, glass~, marked~, fn(card) {
           login_active_node(card, core, station, l, fn() { flag(all(), "canRelay") }, place, now)
         })
       2 =>
@@ -570,6 +584,7 @@ pub fn login_card_node(
           x,
           title,
           in_sheet~,
+          glass~,
           marked~,
           cancel=(
             fn() { login_cancelling(core, station, shown_id()) },
@@ -578,7 +593,7 @@ pub fn login_card_node(
           fn(card) { login_active_node(card, core, station, l, fn() { flag(all(), "canRelay") }, place, now) },
         )
       4 =>
-        @sfbase.login_step_card_node(x, title, in_sheet~, marked~, fn(card) {
+        @sfbase.login_step_card_node(x, title, in_sheet~, glass~, marked~, fn(card) {
           // (by the one it made: its step's press is a function made with it, no value to compare)
           let shows = @signals.computed_ref(fn(_) { login_again_shows(core, station, l()) })
           let shows = fn() { shows.get() }
@@ -587,7 +602,7 @@ pub fn login_card_node(
           })
         })
       _ =>
-        @sfbase.login_step_card_node(x, title, in_sheet~, marked~, fn(card) {
+        @sfbase.login_step_card_node(x, title, in_sheet~, glass~, marked~, fn(card) {
           @sfbase.login_said_node(card, fn() { said_line(text(l(), "statusText"), last=true) })
         })
     }

@@ -845,6 +845,33 @@ fn md_push_child(stack : Array[MdFrame], root : Array[base_codec::Json], node : 
   }
 }
 
+/// The web addresses written bare in `text`, in order (`bareLinks.ts` `bareLinks`' `{url}` parts): not after a letter or
+/// digit, without what closes the sentence or bracket they are in, a host after the scheme, none cut short by `…`.
+pub fn bare_link_urls(text : String) -> Array[String] {
+  let out : Array[String] = []
+  if !text.contains("://") {
+    return out
+  }
+  let ms = g_re_md_bare_url.captures_iter(text)
+  let mut at = 0
+  let tlen = text.length()
+  for mi in 0..<ms.length() {
+    let m = match ms[mi].get(0) { Some(mm) => mm; None => continue }
+    if m.start < at { continue }
+    if m.start > 0 && md_is_ascii_alnum(s_code(text, m.start - 1)) {
+      continue
+    }
+    let url = md_trim_bare_url(m.as_str())
+    let cut_ellipsis = m.end < tlen && text.slice(m.end, tlen).starts_with("…")
+    if !g_re_md_bare_host.is_match(url) || cut_ellipsis {
+      continue
+    }
+    out.push(url)
+    at = m.start + url.length()
+  }
+  out
+}
+
 fn md_push_text_with_bare_links(stack : Array[MdFrame], root : Array[base_codec::Json], t : String, in_link : Bool) -> Unit {
   if in_link || !t.contains("://") {
     md_push_child(stack, root, base_codec::json_str(t))

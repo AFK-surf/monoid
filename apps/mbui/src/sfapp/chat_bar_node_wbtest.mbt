@@ -633,7 +633,7 @@ test "小屏窄窗 320x568 + 1.3x 字号：首页与对话顶栏弹层（短菜�
 }
 
 ///|
-test "小屏悬浮液态玻璃底抽屉（+ 附件）：390x844 中文对称内缩与三列对齐、显示最近照片单行，390x844 英文与 320x568 中文零挤压零圆角告警" {
+test "小屏 ＋ 悬浮液态玻璃附件：390x844 中文 × 与 ＋ 同心、各胶囊左对齐、拍照紧随 ×、显示最近照片单行，390x844 英文与 320x568 中文零挤压零圆角告警" {
   let open_attach = fn(w : Double, h : Double, locale : String) -> @ui.Tester raise {
     new_run()
     @sf.presenters_reset()
@@ -657,23 +657,35 @@ test "小屏悬浮液态玻璃底抽屉（+ 附件）：390x844 中文对称内�
     t
   }
 
-  // 1) 390x844 zh-CN: symmetric 6pt window_in glass inset + 16pt panel_card_in -> left 22, right 368, bottom 822; single-line label
+  // 1) 390x844 zh-CN: × where ＋ was, the files' card and 显示最近照片 flush with it, 拍照 | 照片和视频 8 after it
   let tz = open_attach(390.0, 844.0, "zh-CN")
-  guard tz.semantics().iter().find_first(fn(s) { !s.hidden && s.role == Button && s.label == tr("android-chat.attach.camera") }) is Some(cam) else {
-    let btns = tz.semantics().filter(fn(s) { !s.hidden && s.role == Button }).map(fn(s) { "\{s.label}@\{@ui.rect_text(s.rect)}" })
-    fail("camera tile not found (want \{tr("android-chat.attach.camera")}); buttons=\{Repr(btns)}")
+  let button = fn(key : String) raise {
+    guard tz.semantics().iter().find_first(fn(s) { !s.hidden && s.role == Button && s.label == tr(key) }) is Some(b) else {
+      let btns = tz.semantics().filter(fn(s) { !s.hidden && s.role == Button }).map(fn(s) { "\{s.label}@\{@ui.rect_text(s.rect)}" })
+      fail("\{tr(key)} not found; buttons=\{Repr(btns)}")
+    }
+    b.rect
   }
-  guard tz.semantics().iter().find_first(fn(s) { !s.hidden && s.role == Button && s.label == tr("android-chat.attach.photos") }) is Some(photos) else {
-    fail("photos tile not found")
+  let close = button("common.close")
+  // (＋ under the sheet's modal layer: read out no more, where it is all the same)
+  guard tz.semantics().iter().find_first(fn(s) { s.role == Button && s.label == tr("web-main.composer.attach") }) is Some(plus_said) else {
+    fail("＋ not found")
   }
-  guard tz.semantics().iter().find_first(fn(s) { !s.hidden && s.role == Button && s.label == tr("web-pages.chat.files") }) is Some(st_files) else {
-    fail("station files tile not found")
+  let plus = plus_said.rect
+  let cam = button("android-chat.attach.camera")
+  let files = button("android-chat.attach.files")
+  let st_files = button("web-pages.chat.files")
+  let ask = button("android-chat.attach.recent.allow")
+  assert_true(
+    (close.0 + close.2 / 2.0 - plus.0 - plus.2 / 2.0).abs() < 0.5 && (close.1 + close.3 / 2.0 - plus.1 - plus.3 / 2.0).abs() < 0.5,
+    msg="× \{Repr(close)} over ＋ \{Repr(plus)}",
+  )
+  for r in [files, st_files, ask] {
+    assert_true((r.0 - close.0).abs() < 0.5, msg="flush with ×: \{Repr(r)} \{Repr(close)}")
   }
-  assert_true((cam.rect.0 - 22.0).abs() < 0.5, msg="camera left at 22pt: \{Repr(cam.rect)}")
-  assert_true((photos.rect.0 - 22.0).abs() < 0.5, msg="photos tile left at 22pt: \{Repr(photos.rect)}")
-  assert_true((cam.rect.0 - photos.rect.0).abs() < 0.5, msg="strip left aligns with bottom tiles")
-  assert_true((st_files.rect.0 + st_files.rect.2 - 368.0).abs() < 0.5, msg="rightmost tile ends at 368pt: \{Repr(st_files.rect)}")
-  assert_true((photos.rect.1 + photos.rect.3 - 822.0).abs() < 0.5, msg="bottom tiles end at 822pt (16pt above 838pt glass bottom): \{Repr(photos.rect)}")
+  // (文件 over Station 文件 in one card: as wide as it, 236 at the words' own size)
+  assert_true((files.2 - st_files.2).abs() < 0.5 && (files.2 - 236.0).abs() < 0.5, msg="card rows: \{Repr(files)} \{Repr(st_files)}")
+  assert_true((cam.0 - (close.0 + close.2 + 8.0)).abs() < 0.5, msg="拍照 8 after ×: \{Repr(cam)}")
   assert_eq(tz.lines_of("显示最近照片"), ["显示最近照片"], msg="显示最近照片 fits on one line: \{Repr(tz.lines_of("显示最近照片"))}")
   assert_eq(tz.squeeze_faults(), [], msg="zh 390 squeeze_faults")
   assert_eq(tz.corner_faults(), [], msg="zh 390 corner_faults")

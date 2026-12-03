@@ -462,18 +462,6 @@ fn read_numbers(text : String) -> Array[Double] {
 }
 
 ///|
-/// How an icon drawn `k` points a unit (its size over 24) widens its strokes: under 1, by k^0.58, not by k, so a bar's
-/// 14–16 and a rail's 20 are drawn in one weight of ink (20's 1.75 stroke 1.57, 16's 1.38, 14's 1.28; by k they were
-/// 1.46, 1.17 and 1.02), and none thinner than the eye takes for the same line; at 24 and over, by k (their points too).
-fn stroke_k(k : Double) -> Double {
-  if k < 1.0 {
-    @dmath.pow(k, 0.58)
-  } else {
-    k
-  }
-}
-
-///|
 /// An icon's parts as icon_data.mbt has them (0 a line, 1 a closed one, 2 a fill's outline: one with a width the
 /// first of a fill), `k` points a unit, in `color`: its strokes of a width one shape (their pieces' nearest the one
 /// that covers a pixel, as one stroke), each fill one.
@@ -504,9 +492,10 @@ pub fn icon_shapes(data : Array[Double], k : Double, color : Int64) -> Array[@ui
   for f in fills {
     out.push(@ui.shape_of(f, fill=color))
   }
-  let width_k = stroke_k(k)
+  // (its strokes as wide as its size makes them, as its points: an icon at 20 or 16 is its 24 drawn smaller, its
+  // weight and its corners as drawn)
   for s in strokes {
-    out.push(@ui.shape_of(s.1, stroke=color, width=s.0 * width_k))
+    out.push(@ui.shape_of(s.1, stroke=color, width=s.0 * k))
   }
   out
 }
@@ -527,8 +516,8 @@ let spoke_alpha : Array[Double] = [1.0, 0.75, 0.55, 0.42, 0.32, 0.25, 0.2, 0.2]
 /// shapes: tool_node's ring while what it does goes on).
 pub fn ring_shapes(size : Double, part : Double, color : Int64) -> Array[@ui.Shape] {
   let share = if part < 0.0 { 0.0 } else if part > 1.0 { 1.0 } else { part }
-  let r = 8.5 * size / 24.0
-  let width = 1.75 * size / 24.0
+  let r = coming_ring / 2.0 * size / 24.0
+  let width = icon_stroke * size / 24.0
   let mid = size / 2.0
   let pi = 3.141592653589793
   let circle = fn(from : Double, to : Double, n : Int) -> Array[Double] {

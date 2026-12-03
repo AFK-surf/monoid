@@ -171,7 +171,6 @@ fn ClientCore::station_moved_k(self : ClientCore, ws : String, station : String,
           entries: Some([]),
           parts: false,
           known: Some([]),
-          seen: [],
           bodies: [],
           lacking: [],
           logs: [],
@@ -441,7 +440,9 @@ fn ClientCore::personal_web_k(
     k(Err(self.gate_err()))
     return
   }
-  if self.personal_standing() != "member" {
+  // (on the lock, or with none of their own yet that this act begins, `#mayAct`)
+  let standing = self.personal_standing()
+  if standing != "member" && !(standing == "none" && self.personal_begins_for()) {
     k(Err(self.personal_outside_err()))
     return
   }
@@ -452,17 +453,22 @@ fn ClientCore::personal_web_k(
       return
     }
   }
-  (host.unseal)(reason, fn(u : Result[Int, String]) -> Unit {
+  // (the seed for this act: their lock begun on it where none is and one is to be, `seedFor`)
+  self.personal_seed_for_k(fence, reason, fn(u : Result[Int, protocol::CoreError]) -> Unit {
     let handle = match u {
       Ok(h) => h
       Err(e) => {
-        k(Err(self.personal_key_refused(e)))
+        k(Err(e))
         return
       }
     }
     let finish = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       (host.release)(handle)
       k(r)
+    }
+    if self.personal_standing() != "member" {
+      finish(Err(self.personal_outside_err()))
+      return
     }
     match self.personal_fence_broken(fence) {
       Some(e) => {
@@ -490,6 +496,14 @@ fn ClientCore::personal_web_k(
       self.in_personal_turn(fn(done : () -> Unit) -> Unit {
         self.personal_sign_here_k(fence, handle, kind, body, false, 0, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
           done()
+          // (taken: the devices approved in workspaces' locks put on after, the seed in hand, `#addApproved`)
+          match r {
+            Ok(_) => {
+              self.personal_add_approved_k(fence, handle, fn() -> Unit { finish(r) })
+              return
+            }
+            Err(_) => ()
+          }
           finish(r)
         }, stands=stands)
       })
@@ -536,9 +550,28 @@ fn ClientCore::roster_moved_k(self : ClientCore, ws : String, act : RosterAct, k
         k(Ok(base_codec::json_null()))
         return
       }
-      // (a member out may hold the vaults' keys: read first and keyed anew without them, `levelVaults`, which this core
-      // does not do yet: refused, nothing said, the cloud not asked)
-      k(Err(lock_err("unknown_call", i18n::tr(self.lang, "core-misc.call.unknown", [("name", "workspace.removeMember")]))))
+      // (what this person noted as they added them goes with them; their vaults read first, while they are still in,
+      // the state just before kept for them, `levelVaults`)
+      match f.members.get(m) {
+        Some(x) => self.unnote(ws, m, said=Some(x.email))
+        None => self.unnote(ws, m)
+      }
+      let n = self.moved_what_of(ws, "member", "sub", m)
+      let mf = match self.held_lock_of(ws) {
+        Some((g, _, _, _)) => self.moved_read_fence(ws, g)
+        None => {
+          k(Err(self.moved_not_trusted_err()))
+          return
+        }
+      }
+      self.vault_level_k(ws, Some(("", m)), fn() -> Bool { self.moved_read_stands(mf) }, fn() -> Unit {
+        // (the account, the workspace being theirs or the root held gone while the vaults were read: nothing said)
+        if !self.moved_read_stands(mf) {
+          k(Err(self.moved_not_trusted_err()))
+          return
+        }
+        self.say_moved_k(ws, [MovedSaid::MemberRemove(m)], "removeMember", n, "", self.moved_act_text("removeMember", n, ""), k)
+      })
     }
     RosterAct::MemberRole(m, role) =>
     match f.members.get(m) {
@@ -668,12 +701,13 @@ fn ClientCore::note(self : ClientCore, ws : String, by : String, who : String, r
 }
 
 /// `unnote`: what was noted of `sub` (or the pending name their email gives) let go of as they are taken out.
-fn ClientCore::unnote(self : ClientCore, ws : String, sub : String) -> Unit {
+fn ClientCore::unnote(self : ClientCore, ws : String, sub : String, said : Option[String] = None) -> Unit {
   let notes = match self.notes_held(ws) {
     Some(n) => n
     None => return
   }
-  let email = match self.view_member_email(ws, sub) {
+  // (by the email the admission said where given, `unnote(…, admit.email)`; else as the view says it)
+  let email = match (match said { Some(e) => Some(e); None => self.view_member_email(ws, sub) }) {
     Some(e) => Some("pending:" + ascii_lower_trim(e))
     None => None
   }
@@ -720,21 +754,6 @@ fn ClientCore::call_lock_moved(self : ClientCore, id : Int64, call_name : String
     "lock.switchToMonoid" => self.switch_to_monoid_moved_k(ws, answer)
     "lock.joinStation" => self.station_moved_k(ws, param("station"), answer)
     "lock.renew" => self.web_moved_k(ws, param("device"), "web", answer)
-    "lock.removeDevice" => {
-      // (a web page taken off on its person's own log; an app device of theirs waits for the vaults keyed anew without
-      // it, `levelVaults`, as on a chain that has not moved)
-      let is_web = match self.moved_force(ws) {
-        Some((f, _)) => match moved_device_for(f.state, self.membership.effective_sub(), param("device")) {
-          Some(d) => d.kind == "web"
-          None => true
-        }
-        None => false
-      }
-      if !is_web {
-        return Some(protocol::CoreEvent::Err(id, lock_err("unknown_call", i18n::tr(self.lang, "core-misc.call.unknown", [("name", "lock.removeDevice")]))))
-      }
-      self.web_moved_k(ws, param("device"), "web.remove", answer)
-    }
     _ => return Some(protocol::CoreEvent::Err(id, lock_moved_err()))
   }
   None

@@ -122,6 +122,7 @@ fn ClientCore::persist_lock_state_for_workspace(
   seen : Option[base_codec::Json],
   cloud_only : Bool = false,
   drop_safe : Bool = false,
+  kept : Option[MovedKept] = None,
 ) -> Result[Unit, String] {
   let raw0 = match serialize_lock_pref_json(state, root, kept_entries, kept_aside, seen) {
     Some(s) => s
@@ -137,11 +138,38 @@ fn ClientCore::persist_lock_state_for_workspace(
   } else {
     raw0
   }
-  let wrote = if drop_safe {
+  let wrote = if drop_safe || kept.is_some() {
     sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       match b.run(store::sql_pref_put(), params=[base_codec::json_str(target_ws), base_codec::json_str("lock"), base_codec::json_str(raw)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
+      }
+      // (the person logs and bodies a root swapped in goes by, in the same write: none of either let go of)
+      match kept {
+        Some(kk) => {
+          let logs = if kk.logs.length() > 0 {
+            b.run(store::sql_pref_put(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockLogs"), base_codec::json_str(mv_logs_json(kk.logs))])
+          } else {
+            b.run(store::sql_pref_delete(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockLogs")])
+          }
+          match logs {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            _ => ()
+          }
+          let bodies = if kk.bodies.length() > 0 {
+            b.run(store::sql_pref_put(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockBodies"), base_codec::json_str(mv_bodies_json(kk.bodies))])
+          } else {
+            b.run(store::sql_pref_delete(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockBodies")])
+          }
+          match bodies {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            _ => ()
+          }
+        }
+        None => ()
+      }
+      if !drop_safe {
+        return sql::SqlResult::Ok(())
       }
       match b.run(store::sql_pref_delete(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockSafe")]) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -453,7 +481,7 @@ fn validate_person_lock_entries_one(
     }
     None => ()
   }
-  match lock::fold_person(form_entries, sub, c) {
+  match lock::fold_person(form_entries, sub, native_person_crypto()) {
     Ok(_) => {
       let g = lock_entry_hash(form_entries[0], c)
       Some((g, xs))
@@ -625,11 +653,11 @@ fn ClientCore::load_person_lock_json_inner(
     push_unique(incoming_form[i])
   }
 
-  let ch = match lock::person_chain(combined, cur_genesis, c) {
+  let ch = match lock::person_chain(combined, cur_genesis, native_person_crypto()) {
     Ok(x) => x
     Err(_) => return (false, false)
   }
-  match lock::fold_person(ch.entries, sub, c) {
+  match lock::fold_person(ch.entries, sub, native_person_crypto()) {
     Ok(_) => ()
     Err(_) => return (false, false)
   }
@@ -688,6 +716,14 @@ pub fn ClientCore::load_person_lock_json(
   raw : base_codec::Json,
   sub : String,
 ) -> Bool {
+  // (what this run pinned of them is the word: the disk's read never put up first, not even for a moment)
+  match self.lock_writes.person_writes.get(sub) {
+    Some(w) => if w.deleting || w.latest.length() > 0 {
+      self.merge_person_writes(sub)
+      return true
+    }
+    None => ()
+  }
   let ok = self.load_person_lock_json_inner(raw, sub, true).0
   self.merge_person_writes(sub)
   ok

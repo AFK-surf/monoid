@@ -552,7 +552,7 @@ pub fn failure_reason_to_str(r : FailureReason) -> String {
 pub enum TurnOutcome {
   Completed
   Aborted
-  Failed(FailureReason, String)
+  Failed(FailureReason, String, Bool)
 }
 
 pub struct FailureWords {
@@ -708,6 +708,11 @@ pub fn failure_of(text : String, extra : FailureWords) -> FailureReason {
     "api key",
     "permission_denied",
     "invalid credential",
+    "bearer token",
+    "invalid_token",
+    "token expired",
+    "expired token",
+    "expiredtoken",
     "can't receive replies",
     "cannot receive replies",
     "verification portal",

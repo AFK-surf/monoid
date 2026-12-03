@@ -1,5 +1,5 @@
 // Reusable vector SF-Symbols-style glyphs for Liquid Glass controls & navigation chrome.
-// Built on `@ui.shape_of` so every host (Metal, GLES3, D3D11, WebGL2) renders crisp resolution-independent vectors.
+// Built on `@paint.shape_of` so every host (Metal, GLES3, D3D11, WebGL2) renders crisp resolution-independent vectors.
 
 ///|
 fn sym_circle_pts(cx : Double, cy : Double, r : Double, steps : Int) -> Array[Double] {
@@ -72,13 +72,13 @@ fn sym_star4_xy_pts(
 ///|
 /// Return resolution-independent vector shapes for common iOS 27 / SF Symbols glyphs
 /// (`"settings"`, `"sliders"`, `"layers"`, `"sparkles"`, `"moon"`, `"sun"`, `"heart"`, `"eye"`, `"search"`).
-pub fn glass_symbol_shapes(name : String, size : Double, ink : Int64) -> Array[@ui.Shape] {
+pub fn glass_symbol_shapes(name : String, size : Double, ink : Int64) -> Array[@paint.Shape] {
   let k = size / 24.0
   match name {
     "settings" => [
       // True SF Symbols `gearshape.fill`: solid 8-tooth rounded gear with circular center hole (even-odd fill),
       // normalized to fill [1.0, 23.0] (~92% viewBox) around (12, 12).
-      @ui.shape_of(
+      @paint.shape_of(
         [
           (
             sym_norm(
@@ -147,7 +147,7 @@ pub fn glass_symbol_shapes(name : String, size : Double, ink : Int64) -> Array[@
     ]
     "sliders" => [
       // Bold SF Symbols `slider.horizontal.3` normalized to fill [1.0, 23.0].
-      @ui.shape_of(
+      @paint.shape_of(
         [
           ([2.2 * k, 5.4 * k, 21.8 * k, 5.4 * k], false),
           ([2.2 * k, 12.0 * k, 21.8 * k, 12.0 * k], false),
@@ -156,7 +156,7 @@ pub fn glass_symbol_shapes(name : String, size : Double, ink : Int64) -> Array[@
         stroke=ink,
         width=2.4 * k,
       ),
-      @ui.shape_of(
+      @paint.shape_of(
         [
           (sym_circle_pts(8.4 * k, 5.4 * k, 3.05 * k, 18), true),
           (sym_circle_pts(16.2 * k, 12.0 * k, 3.05 * k, 18), true),
@@ -174,8 +174,8 @@ pub fn glass_symbol_shapes(name : String, size : Double, ink : Int64) -> Array[@
         1.4 * k, 6.9 * k,
       ]
       [
-        @ui.shape_of([(top_d, true)], fill=ink),
-        @ui.shape_of(
+        @paint.shape_of([(top_d, true)], fill=ink),
+        @paint.shape_of(
           [
             ([2.2 * k, 12.0 * k, 12.0 * k, 16.8 * k, 21.8 * k, 12.0 * k], false),
             ([2.2 * k, 16.4 * k, 12.0 * k, 21.2 * k, 21.8 * k, 16.4 * k], false),
@@ -187,7 +187,7 @@ pub fn glass_symbol_shapes(name : String, size : Double, ink : Int64) -> Array[@
     }
     "sparkles" => [
       // Plump solid 4-point SF Symbols `sparkles`, slightly tall aspect (~40x48 native proportion) filling [1.2, 22.6].
-      @ui.shape_of(
+      @paint.shape_of(
         [
           (sym_star4_xy_pts(9.8 * k, 12.8 * k, 8.4 * k, 9.8 * k, 2.55 * k), true),
           (sym_star4_xy_pts(18.6 * k, 5.4 * k, 3.8 * k, 4.2 * k, 1.2 * k), true),
@@ -207,7 +207,7 @@ pub fn glass_symbol_shapes(name : String, size : Double, ink : Int64) -> Array[@
       for v in inner {
         poly.push(v)
       }
-      [@ui.shape_of([(poly, true)], fill=ink)]
+      [@paint.shape_of([(poly, true)], fill=ink)]
     }
     "sun" => {
       // Solid `sun.max.fill`: plump disk + 8 bold short rays.
@@ -222,8 +222,8 @@ pub fn glass_symbol_shapes(name : String, size : Double, ink : Int64) -> Array[@
         rays.push(([x0, y0, x1, y1], false))
       }
       [
-        @ui.shape_of([(sym_circle_pts(12.0 * k, 12.0 * k, 5.0 * k, 24), true)], fill=ink),
-        @ui.shape_of(rays, stroke=ink, width=2.25 * k),
+        @paint.shape_of([(sym_circle_pts(12.0 * k, 12.0 * k, 5.0 * k, 24), true)], fill=ink),
+        @paint.shape_of(rays, stroke=ink, width=2.25 * k),
       ]
     }
     "heart" => {
@@ -242,7 +242,7 @@ pub fn glass_symbol_shapes(name : String, size : Double, ink : Int64) -> Array[@
         20.8 * k, 9.4 * k,
         19.2 * k, 13.0 * k,
       ]
-      [@ui.shape_of([(pts, true)], fill=ink)]
+      [@paint.shape_of([(pts, true)], fill=ink)]
     }
     "eye" => {
       // Crisp `eye` outline + solid iris.
@@ -256,13 +256,13 @@ pub fn glass_symbol_shapes(name : String, size : Double, ink : Int64) -> Array[@
         outline.push(v)
       }
       [
-        @ui.shape_of([(outline, true)], stroke=ink, width=2.0 * k),
-        @ui.shape_of([(sym_circle_pts(12.0 * k, 12.0 * k, 3.5 * k, 20), true)], fill=ink),
+        @paint.shape_of([(outline, true)], stroke=ink, width=2.0 * k),
+        @paint.shape_of([(sym_circle_pts(12.0 * k, 12.0 * k, 3.5 * k, 20), true)], fill=ink),
       ]
     }
     "search" => [
       // Crisp `magnifyingglass`.
-      @ui.shape_of(
+      @paint.shape_of(
         [
           (sym_circle_pts(10.5 * k, 10.5 * k, 6.2 * k, 24), true),
           ([15.2 * k, 15.2 * k, 20.4 * k, 20.4 * k], false),

@@ -4,7 +4,7 @@
 // `client/core-ts/src/views/lock.ts` `putOnBound` / `takeOffBound` / `signsBound`: this device on the lock (an app of
 // the account mounted) signs the new one on with its own key, the person asked once for all of it, then puts it in each
 // workspace's lock that binds the person and that this device signs for them. The answer carries the whole lock for the
-// new device to pin. The vaults' handover (`handoverForApproved`) is not here: this core holds no vault keys yet.
+// new device to pin, its vaults handed over beside it (`cc_vault_handover.pion`).
 
 import "base_codec"
 import "form"
@@ -96,6 +96,9 @@ fn personal_later_of(a : PairAsking, later : Option[base_codec::Json]) -> Bool {
   }
   a.label = label
   a.sign_key = if a.kind == "app" { pair_jstr(l, "sign_key") } else { None }
+  if a.kind == "app" && vj_is_obj(base_codec::json_get(l, "boxCerts")) {
+    a.box_certs = base_codec::json_get(l, "boxCerts")
+  }
   true
 }
 
@@ -141,15 +144,32 @@ fn ClientCore::pair_approve_personal_k(
       Some(x) => if is_personal_sign_key(x) { Some(x) } else { None }
       None => None
     }
-    self.personal_add_device_k(fence, handle, p.key, a.device, a.label, sk, true, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
-      release()
-      match r {
-        Err(e) => k([], [(ws, e)])
-        Ok(chain) => {
-          a.chains.push((sub, chain))
-          self.personal_put_on_bound_k(fence, a.device, a.label, a.sign_key, fn() -> Unit { k([ws], []) })
+    self.personal_add_device_k(fence, handle, p.key, a.device, a.label, sk, true, fn(r0 : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+      // (put on: the devices approved in workspaces' locks too, the seed in hand, `#addApproved`; the chain as it is then)
+      let after = fn(then : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit {
+        match r0 {
+          Ok(_) =>
+          self.personal_add_approved_k(fence, handle, fn() -> Unit {
+            let now : Array[base_codec::Json] = []
+            let pinned = self.personal_pinned()
+            for i in 0..<pinned.length() {
+              now.push(form_to_codec(pinned[i]))
+            }
+            then(if now.length() > 0 { Ok(now) } else { r0 })
+          })
+          Err(_) => then(r0)
         }
       }
+      after(fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+        release()
+        match r {
+          Err(e) => k([], [(ws, e)])
+          Ok(chain) => {
+            a.chains.push((sub, chain))
+            self.personal_put_on_bound_k(fence, a.device, a.label, a.sign_key, fn() -> Unit { k([ws], []) })
+          }
+        }
+      })
     })
   })
 }
@@ -315,40 +335,6 @@ fn ClientCore::personal_put_on_bound_k(self : ClientCore, fence : PersonalFence,
   (next[0])(0)
 }
 
-/// A device this one took off its person's own lock taken out of each workspace's lock where the person bound it and
-/// this device signs for them (`takeOffBound`): never this device.
-fn ClientCore::personal_take_off_bound_k(self : ClientCore, fence : PersonalFence, id : String, k : () -> Unit) -> Unit {
-  let wss = self.personal_owned_workspaces()
-  let next = [fn(_i : Int) -> Unit { () }]
-  next[0] = fn(i : Int) -> Unit {
-    if i >= wss.length() || self.personal_fence_broken(fence).is_some() {
-      k()
-      return
-    }
-    let ws = wss[i]
-    let st = match self.personal_signs_bound(ws) {
-      Some(s) => s
-      None => {
-        (next[0])(i + 1)
-        return
-      }
-    }
-    let theirs = match st.devices.get(id) {
-      Some(d) => pair_live(d, self.pair_now_secs()) && d.sub == fence.sub && d.kind == "app" && id != self.device_id
-      None => false
-    }
-    if !theirs {
-      (next[0])(i + 1)
-      return
-    }
-    let lf = self.lock_fence(ws, fence.sub)
-    self.lock_append_k(lf, "device.remove", fn(_st : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(form::Json::Obj([("id", form::Json::Str(id))])) }, [], fn(_ : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-      (next[0])(i + 1)
-    })
-  }
-  (next[0])(0)
-}
-
 /// A device taken off the person's own lock (`removeDevice`), the person asked once: the key and every other key its id
 /// stands under (none of this device's) taken off as one batch (`#signBatchHere`), committed to the cloud's CAS first,
 /// pinned, brought; then, not this device itself, taken out of the workspaces' locks that bind the person.
@@ -400,7 +386,15 @@ fn ClientCore::personal_remove_device_k(self : ClientCore, fence : PersonalFence
             (Ok(_), Some(id)) => if itself {
               finish(Ok(()))
             } else {
-              self.personal_take_off_bound_k(fence, id, fn() -> Unit { finish(Ok(())) })
+              // (another of theirs taken off: the devices approved in workspaces' locks put on after, `#addApproved`)
+              self.personal_add_approved_k(fence, handle, fn() -> Unit {
+                self.personal_take_off_bound_k(fence, id, fn(failed : Option[protocol::CoreError]) -> Unit {
+                  finish(match failed {
+                    Some(e) => Err(e)
+                    None => Ok(())
+                  })
+                })
+              })
             }
             _ => finish(r)
           }
@@ -414,17 +408,6 @@ fn ClientCore::personal_remove_device_k(self : ClientCore, fence : PersonalFence
       self.personal_sign_again_k(fence, handle, fn() -> Unit { self.personal_restate_k(fence, handle, go) })
     }
   })
-}
-
-/// Another device of the person's taken off may hold the vaults' keys: its vaults are read first and keyed anew without
-/// it (`tookOff`, `levelVaultsOf`), which this core does not do yet. Until then only this device's own key is taken off;
-/// any other is refused as `lock.removeDevice` is, nothing signed, looked at as it is asked and again in its turn.
-fn ClientCore::personal_remove_refused(self : ClientCore, key : String) -> Option[protocol::CoreError] {
-  if self.personal_key() == Some(key) {
-    None
-  } else {
-    Some(lock_err("unknown_call", i18n::tr(self.lang, "core-misc.call.unknown", [("name", "adb.personalRemove")])))
-  }
 }
 
 /// In the turn: the key and its siblings (other keys under the same id, none of this device's) signed off after the
@@ -441,13 +424,6 @@ fn ClientCore::personal_remove_batch_k(
   k : (Result[Unit, protocol::CoreError]) -> Unit,
 ) -> Unit {
   let sub = fence.sub
-  match self.personal_remove_refused(key) {
-    Some(e) => {
-      k(Err(e))
-      return
-    }
-    None => ()
-  }
   let pinned = self.personal_pinned()
   if pinned.length() == 0 {
     k(Err(self.personal_outside_err()))

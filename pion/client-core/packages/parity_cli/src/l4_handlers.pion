@@ -183,7 +183,8 @@ pub fn handle_l4_op(op : String, args : base_codec::Json, _sess : ParityCoreSess
     }
   }
   if op == "lock.planStatements" {
-    let c = views::views_lock_crypto()
+    // (statements are planned on a person's own log's crypto, as `lock-statements.ts` and `sync`'s plan check them)
+    let c = views::views_person_crypto()
     let ws = j_s(args, "ws")
     let root = j_s(args, "root")
     let chains : Map[String, Array[form::Json]] = Map::new()

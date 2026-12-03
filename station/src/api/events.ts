@@ -1719,6 +1719,9 @@ export class Events {
         this.usageFrom = this.usageFrom === null || change.from === undefined ? null : Math.min(this.usageFrom ?? Infinity, change.from);
         this.usageChanged();
         break;
+      case "workload":
+        this.workloadChanged();
+        break;
       case "chatMark": {
         // As written, to those who see the chat (`chat-mark`): a device that makes its sidebar itself puts it in place.
         const { type: _, ...mark } = change;

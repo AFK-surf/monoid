@@ -71,7 +71,17 @@ test("the releases bucket serves the station's releases and the apps' builds, an
   assert.equal(releaseType("desktop/web/../station.json"), null);
   assert.equal(releaseType("desktop/stillfail-0.1.2400-x64-win.exe"), "application/vnd.microsoft.portable-executable");
   assert.equal(releaseType("desktop/stillfail-beta-0.1.2400-x64-win.exe.blockmap"), "application/octet-stream");
-  assert.equal(releaseType("desktop/stillfail-0.1.2400-arm64-win.exe"), null);
+  // Windows on ARM64's (desktop-win-arm64): its installer, its signature, its raw form and deltas, beside x64's; no
+  // blockmap (no Electron app of its own ever had one)
+  assert.equal(releaseType("desktop/stillfail-0.1.2400-arm64-win.exe"), "application/vnd.microsoft.portable-executable");
+  assert.equal(releaseType("desktop/stillfail-beta-0.1.2400-arm64-win.exe.sig"), "application/json");
+  assert.equal(releaseType("desktop/monoid-beta-0.1.2400-arm64-win.exe.raw.zst"), "application/zstd");
+  assert.equal(releaseType("desktop/stillfail-0.1.2400-arm64-win.exe.from-2399.delta"), "application/octet-stream");
+  assert.equal(releaseType("desktop/stillfail-beta-0.1.2400-arm64-win.exe.blockmap"), null);
+  assert.equal(releaseType("desktop/stillfail-0.1.2400-riscv64-win.exe"), null);
+  for (const feed of ["win-arm64/latest.json", "win-arm64/beta/latest.json", "win-arm64/mbui/latest.json"]) assert.equal(releaseType(feed), "application/json", feed);
+  for (const feed of ["win-arm64/other/latest.json", "win-x86/latest.json", "win-arm64/beta/beta/latest.json"]) assert.equal(releaseType(feed), null, feed);
+  assert.equal(releaseType("win/stillfail-mbui-8147-arm64-win.exe"), "application/vnd.microsoft.portable-executable");
   assert.equal(releaseType("desktop/other.yml"), null);
   // The old app's feed is not served: it is replaced by hand.
   assert.equal(releaseType("desktop/latest-mac.yml"), null);
@@ -82,6 +92,9 @@ test("the releases bucket serves the station's releases and the apps' builds, an
   // The prebuilt native parts (scripts/native.ts prebuild / --publish-store), by part, target and key.
   assert.equal(releaseType("natives/shell-win32-x64-e873ee4f2e77b28f78c16a38.tar.gz"), "application/gzip");
   assert.equal(releaseType("natives/engine-win32-x64-95311552b24140105c1a54aa.tar.gz"), "application/gzip");
+  assert.equal(releaseType("natives/shell-win32-arm64-4ba2cc5ac5d9329e644c1d6e.tar.gz"), "application/gzip");
+  assert.equal(releaseType("natives/engine-win32-arm64-85a157ed45fbabe0ffa6a002.tar.gz"), "application/gzip");
+  assert.equal(releaseType("natives/ghostty-vt-win32-arm64-48a70fb6d46d0e20a8b0ce0a.tar.gz"), "application/gzip");
   assert.equal(releaseType("natives/shell-apple-ios-arm64-8c6004703d257fe6647bfbf4.tar.gz"), "application/gzip");
   assert.equal(releaseType("natives/shell-apple-ios-sim-arm64-1f35f3549d224a71d4f46a5b.tar.gz"), "application/gzip");
   assert.equal(releaseType("natives/ghostty-vt-ios-arm64-8f7b0b02bd7ae453ab1000ef.tar.gz"), "application/gzip");
@@ -119,8 +132,9 @@ test("the releases bucket serves the station's releases and the apps' builds, an
   assert.equal(releaseType("rescue/stillfail-rescue-0.1.12345-linux-arm64"), "application/octet-stream");
   assert.equal(releaseType("rescue/stillfail-rescue-0.1.12345-darwin-arm64"), "application/octet-stream");
   assert.equal(releaseType("rescue/stillfail-rescue-0.1.12345-win32-x64.exe"), "application/vnd.microsoft.portable-executable");
+  assert.equal(releaseType("rescue/stillfail-rescue-0.1.12345-win32-arm64.exe"), "application/vnd.microsoft.portable-executable");
   assert.equal(sharedRelease("rescue/stillfail-rescue-0.1.12345-linux-x64"), true);
-  for (const bad of ["rescue/../station.json", "rescue/stillfail-rescue-0.1.12345-win32-x64", "rescue/other-linux-x64"]) {
+  for (const bad of ["rescue/../station.json", "rescue/stillfail-rescue-0.1.12345-win32-x64", "rescue/stillfail-rescue-0.1.12345-win32-arm64", "rescue/stillfail-rescue-0.1.12345-win32-x86.exe", "rescue/other-linux-x64"]) {
     assert.equal(releaseType(bad), null, bad);
   }
 });
@@ -1492,70 +1506,149 @@ test("install.sh seeds stillfail-rescue outside app on first install and never o
   assert.match(script, /cmp -s "\$tmp\/rescue\.service" "\$unit_dir\/\$rescue_unit"/);
   assert.match(script, /flock -n "\$rescue_dir\/rescue\.lock"/);
 
-  const root = mkdtempSync(join(tmpdir(), "install-rescue-"));
-  try {
-    const data = join(root, "data");
-    const home = join(root, "home");
-    const bin = join(root, "bin");
-    const pkgDir = join(root, "pkg");
-    mkdirSync(join(data, "mesh"), { recursive: true });
-    mkdirSync(home, { recursive: true });
-    mkdirSync(bin, { recursive: true });
-    writeFileSync(join(data, "mesh", "cloud.json"), "{}");
+  for (const os of ["mac", "linux"] as const) {
+    // Always run through `machine()` so stubbed launchctl/systemctl/uname intercept every service call
+    // and never touch the host user's LaunchAgents or systemd user manager.
+    const m = machine(os, true);
+    try {
+      const data = join(m.root, "data");
+      const pkgDir = join(m.root, "pkg");
+      mkdirSync(join(data, "mesh"), { recursive: true });
+      writeFileSync(join(data, "mesh", "cloud.json"), "{}");
 
-    const makeTarball = (ver: string, rescueScript: string): string => {
-      const src = join(pkgDir, `src-${ver}`);
-      rmSync(src, { recursive: true, force: true });
-      mkdirSync(join(src, "stillfail", "bin"), { recursive: true });
-      mkdirSync(join(src, "stillfail", "rescue"), { recursive: true });
-      writeFileSync(join(src, "stillfail", "VERSION"), `${ver}\n`);
-      writeFileSync(join(src, "stillfail", "BUILD"), `${ver === "v1" ? "100" : "101"}\n`);
-      writeFileSync(join(src, "stillfail", "bin", "stillfail"), "#!/bin/sh\nexit 0\n");
-      chmodSync(join(src, "stillfail", "bin", "stillfail"), 0o755);
-      writeFileSync(join(src, "stillfail", "rescue", "stillfail-rescue"), rescueScript);
-      chmodSync(join(src, "stillfail", "rescue", "stillfail-rescue"), 0o755);
-      const hand = join(root, `stillfail-handed.${ver}`);
-      mkdirSync(hand, { recursive: true });
-      const tar = join(hand, "stillfail.tar.gz");
-      execFileSync("tar", ["-czf", tar, "-C", src, "stillfail"]);
-      return tar;
-    };
+      const makeTarball = (ver: string, rescueScript: string): string => {
+        const src = join(pkgDir, `src-${ver}`);
+        rmSync(src, { recursive: true, force: true });
+        mkdirSync(join(src, "stillfail", "bin"), { recursive: true });
+        mkdirSync(join(src, "stillfail", "rescue"), { recursive: true });
+        writeFileSync(join(src, "stillfail", "VERSION"), `${ver}\n`);
+        writeFileSync(join(src, "stillfail", "BUILD"), `${ver === "v1" ? "100" : "101"}\n`);
+        writeFileSync(join(src, "stillfail", "bin", "stillfail"), "#!/bin/sh\nexit 0\n");
+        chmodSync(join(src, "stillfail", "bin", "stillfail"), 0o755);
+        writeFileSync(join(src, "stillfail", "rescue", "stillfail-rescue"), rescueScript);
+        chmodSync(join(src, "stillfail", "rescue", "stillfail-rescue"), 0o755);
+        const hand = join(m.root, `stillfail-handed.${ver}`);
+        mkdirSync(hand, { recursive: true });
+        const tar = join(hand, "stillfail.tar.gz");
+        execFileSync("tar", ["-czf", tar, "-C", src, "stillfail"]);
+        return tar;
+      };
 
-    const runWithArchive = (tar: string) =>
-      spawnSync("/bin/sh", ["-c", script], {
-        env: {
-          ...process.env,
-          HOME: home,
-          STILLFAIL_DATA: data,
-          STILLFAIL_ARCHIVE: tar,
-          STILLFAIL_CONTAINER: "1",
-          PATH: `${bin}:${process.env.PATH ?? ""}`,
-        },
-        encoding: "utf8",
-      });
+      const runWithArchive = (tar: string) =>
+        m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: tar }, script);
 
-    // 1. Failing --self-check seed must be skipped without breaking main station install.
-    const badTar = makeTarball("v0", "#!/bin/sh\nexit 1\n");
-    const r0 = runWithArchive(badTar);
-    assert.equal(r0.status, 0, r0.stderr);
-    const rescueBin = join(data, "rescue", "bin", "current", "stillfail-rescue");
-    assert.equal(existsSync(rescueBin), false, "broken rescue binary must not be seeded");
+      const rescueBin = join(data, "rescue", "bin", "current", "stillfail-rescue");
+      const rescueService = os === "mac"
+        ? join(m.home, "Library", "LaunchAgents", "fail.still.rescue.plist")
+        : join(m.home, ".config", "systemd", "user", "stillfail-rescue.service");
 
-    // 2. Valid seed on install populates <data>/rescue/bin/current/stillfail-rescue and VERSION.
-    const v1Body = "#!/bin/sh\n# rescue-v1\n[ \"$1\" = \"--self-check\" ] && echo ok && exit 0\nexit 0\n";
-    const r1 = runWithArchive(makeTarball("v1", v1Body));
-    assert.equal(r1.status, 0, r1.stderr);
-    assert.equal(readFileSync(rescueBin, "utf8"), v1Body);
-    assert.equal(readFileSync(join(data, "rescue", "VERSION"), "utf8").trim(), "0.1.100");
+      // 1. Failing --self-check seed must be skipped without breaking main station install.
+      const r0 = runWithArchive(makeTarball("v0", "#!/bin/sh\nexit 1\n"));
+      assert.equal(r0.status, 0, `${os}: ${r0.out}`);
+      assert.equal(existsSync(rescueBin), false, `${os}: broken rescue binary must not be seeded`);
+      assert.equal(existsSync(rescueService), false, `${os}: broken rescue must not register a service`);
 
-    // 3. Routine station update to v2 MUST NOT overwrite existing rescue/bin/current/stillfail-rescue.
-    const v2Body = "#!/bin/sh\n# rescue-v2\n[ \"$1\" = \"--self-check\" ] && echo ok && exit 0\nexit 0\n";
-    const r2 = runWithArchive(makeTarball("v2", v2Body));
-    assert.equal(r2.status, 0, r2.stderr);
-    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8").trim(), "v2");
-    assert.equal(readFileSync(rescueBin, "utf8"), v1Body, "existing rescue binary must stay isolated from daily station updates");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
+      // 2. Valid seed on install populates <data>/rescue/bin/current/stillfail-rescue, VERSION, and its OS service.
+      writeFileSync(join(m.home, "said"), "");
+      const v1Body = "#!/bin/sh\n# rescue-v1\n[ \"$1\" = \"--self-check\" ] && echo ok && exit 0\nexit 0\n";
+      const r1 = runWithArchive(makeTarball("v1", v1Body));
+      assert.equal(r1.status, 0, `${os}: ${r1.out}`);
+      assert.equal(readFileSync(rescueBin, "utf8"), v1Body, os);
+      assert.equal(readFileSync(join(data, "rescue", "VERSION"), "utf8").trim(), "0.1.100", os);
+      assert.equal(existsSync(rescueService), true, `${os}: rescue service file written`);
+      if (os === "mac") {
+        assert.match(r1.said, /^launchctl bootstrap gui\/\d+ \S+fail\.still\.rescue\.plist$/m, os);
+      } else {
+        assert.match(r1.said, /^systemctl --user restart stillfail-rescue\.service$/m, os);
+      }
+
+      // 3. Routine station update to v2 MUST NOT overwrite existing rescue/bin/current/stillfail-rescue.
+      writeFileSync(join(m.home, "said"), "");
+      const v2Body = "#!/bin/sh\n# rescue-v2\n[ \"$1\" = \"--self-check\" ] && echo ok && exit 0\nexit 0\n";
+      const r2 = runWithArchive(makeTarball("v2", v2Body));
+      assert.equal(r2.status, 0, `${os}: ${r2.out}`);
+      assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8").trim(), "v2", os);
+      assert.equal(readFileSync(rescueBin, "utf8"), v1Body, `${os}: existing rescue binary must stay isolated from daily station updates`);
+      if (os === "mac") {
+        assert.doesNotMatch(r2.said, /launchctl bootout \S*fail\.still\.rescue/, `${os}: unchanged rescue plist is not booted out`);
+      } else {
+        assert.doesNotMatch(r2.said, /systemctl --user restart stillfail-rescue\.service/, `${os}: unchanged active rescue unit is not restarted`);
+      }
+    } finally {
+      m.done();
+    }
+  }
+});
+
+test("STILLFAIL_CONTAINER skips launchd and user systemd for both station and rescue even when both are available on PATH", () => {
+  const script = installScript("https://ember.test");
+  for (const os of ["mac", "linux"] as const) {
+    const m = machine(os, true);
+    const data = join(m.root, "data");
+    let pid = 0;
+    try {
+      const pkgDir = join(m.root, "pkg");
+      mkdirSync(join(data, "mesh"), { recursive: true });
+      writeFileSync(join(data, "mesh", "cloud.json"), "{}");
+
+      const makeTarball = (ver: string, rescueScript: string): string => {
+        const src = join(pkgDir, `src-${ver}`);
+        rmSync(src, { recursive: true, force: true });
+        mkdirSync(join(src, "stillfail", "bin"), { recursive: true });
+        mkdirSync(join(src, "stillfail", "rescue"), { recursive: true });
+        writeFileSync(join(src, "stillfail", "VERSION"), `${ver}\n`);
+        writeFileSync(join(src, "stillfail", "BUILD"), `${ver === "v1" ? "100" : "101"}\n`);
+        writeFileSync(join(src, "stillfail", "bin", "stillfail"), "#!/bin/sh\nexit 0\n");
+        chmodSync(join(src, "stillfail", "bin", "stillfail"), 0o755);
+        writeFileSync(join(src, "stillfail", "rescue", "stillfail-rescue"), rescueScript);
+        chmodSync(join(src, "stillfail", "rescue", "stillfail-rescue"), 0o755);
+        const hand = join(m.root, `stillfail-handed.${ver}`);
+        mkdirSync(hand, { recursive: true });
+        const tar = join(hand, "stillfail.tar.gz");
+        execFileSync("tar", ["-czf", tar, "-C", src, "stillfail"]);
+        return tar;
+      };
+
+      const v1Body = "#!/bin/sh\n# rescue-v1\n[ \"$1\" = \"--self-check\" ] && echo ok && exit 0\nexit 0\n";
+      const r1 = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: makeTarball("v1", v1Body), STILLFAIL_CONTAINER: "1" }, script);
+      assert.equal(r1.status, 0, `${os}: ${r1.out}`);
+      assert.doesNotMatch(r1.said, /launchctl|systemctl|loginctl/, `${os}: container mode must not call host service managers`);
+      assert.match(r1.out, /still\.fail 的容器|still\.fail's container/, os);
+      assert.equal(readFileSync(join(data, "rescue", "bin", "current", "stillfail-rescue"), "utf8"), v1Body, os);
+      assert.equal(readFileSync(join(data, "rescue", "VERSION"), "utf8").trim(), "0.1.100", os);
+      assert.equal(existsSync(join(m.home, "Library", "LaunchAgents")), false, `${os}: no LaunchAgents created`);
+      assert.equal(existsSync(join(m.home, ".config", "systemd")), false, `${os}: no systemd units created`);
+      assert.equal(existsSync(join(data, "stillfail.pid")), false, `${os}: container entrypoint starts station`);
+      assert.equal(existsSync(join(data, "rescue", "rescue.pid")), false, `${os}: container entrypoint supervises rescue`);
+
+      // Updating a running station in container mode drains and ends the station PID without calling launchctl/systemctl.
+      const fake = join(m.root, "stillfail-station");
+      writeFileSync(
+        fake,
+        `#!/bin/sh\ntrap 'echo drain >> "${m.root}/told"; echo idle > "${data}/run/drained"' USR1\ntrap 'echo end >> "${m.root}/told"; exit 0' TERM\ntouch "${m.root}/listening"\nwhile :; do sleep 0.2; done\n`,
+        { mode: 0o755 },
+      );
+      pid = Number(execFileSync("sh", ["-c", `"${fake}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }));
+      while (!existsSync(join(m.root, "listening"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      mkdirSync(join(data, "run"), { recursive: true });
+      writeFileSync(join(data, "run", "station.json"), `{"pid": ${pid}, "startedAt": 1700000000000, "handoff": 1, "drain": 1}`);
+      writeFileSync(join(m.home, "said"), "");
+
+      const v2Body = "#!/bin/sh\n# rescue-v2\n[ \"$1\" = \"--self-check\" ] && echo ok && exit 0\nexit 0\n";
+      const r2 = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: makeTarball("v2", v2Body), STILLFAIL_CONTAINER: "1" }, script);
+      assert.equal(r2.status, 0, `${os}: ${r2.out}`);
+      assert.equal(readFileSync(join(m.root, "told"), "utf8"), "drain\nend\n", `${os}: drained and stopped station PID`);
+      assert.doesNotMatch(r2.said, /launchctl|systemctl|loginctl/, `${os}: container update must not call host service managers`);
+      assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8").trim(), "v2", os);
+      assert.equal(readFileSync(join(data, "rescue", "bin", "current", "stillfail-rescue"), "utf8"), v1Body, os);
+    } finally {
+      if (pid) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+      m.done();
+    }
   }
 });
 
@@ -1592,5 +1685,26 @@ test("install.lock reclaims stale locks on boot_id or process-signature mismatch
     assert.equal(existsSync(lockDir), false, "lock dir cleaned up on exit");
   } finally {
     m.done();
+  }
+});
+
+// Windows on ARM64's station (scripts/release.sh win32-arm64): its release, the test channel's, its Node (nodejs.org's
+// ARM64 zip), each served as x64's are, and still.fail's for another cloud to read.
+test("Windows on ARM64's station release, its kept archives and deltas, and its Node are served as x64's", () => {
+  const sha = "0123456789abcdef".repeat(4);
+  const zips = [
+    "stillfail-station-win32-arm64.zip", "beta/stillfail-station-win32-arm64.zip",
+    `station/archive/stable/8100-${sha}-win32-arm64.zip`, `station/archive/beta/8100-${sha}-win32-arm64.zip`,
+    "node/node-v24.22.1-win-arm64.zip",
+  ];
+  for (const file of zips) {
+    assert.equal(releaseType(file), "application/zip", file);
+    assert.ok(sharedRelease(file), `${file}: still.fail's`);
+  }
+  assert.equal(releaseType(`station/archive/beta/8164-${sha}-win32-arm64.from-8163-${sha.slice(0, 16)}.delta`), "application/octet-stream");
+  assert.equal(releaseType("node/node-v24.22.1-win-arm64.zip.sha256"), "text/plain; charset=utf-8");
+  for (const bad of ["stillfail-station-win32-arm64.tar.gz", "beta/stillfail-station-win32-x86.zip", "node/node-v24.22.1-win-x86.zip",
+    `station/archive/beta/8164-${sha}-win32-arm64.tar.gz`, "stillfail-station-win32-ia32.zip"]) {
+    assert.equal(releaseType(bad), null, bad);
   }
 });

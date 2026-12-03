@@ -229,6 +229,81 @@ pub fn truncate_utf16(s : String, max_units : Int) -> String {
   if i == n { s } else { slice_bytes_str(raw, 0, i) }
 }
 
+fn utf8_char_count(s : String) -> Int {
+  let raw = s.to_bytes()
+  let mut count = 0
+  for i in 0..<raw.length() {
+    if (raw[i].to_int() & 0xC0) != 0x80 {
+      count = count + 1
+    }
+  }
+  count
+}
+
+fn utf8_tail_chars(s : String, max_chars : Int) -> String {
+  if max_chars <= 0 { return "" }
+  let raw = s.to_bytes()
+  let mut seen = 0
+  let mut i = raw.length()
+  while i > 0 {
+    i = i - 1
+    if (raw[i].to_int() & 0xC0) != 0x80 {
+      seen = seen + 1
+      if seen == max_chars {
+        return slice_bytes_str(raw, i, raw.length())
+      }
+    }
+  }
+  s
+}
+
+/// The last `max_lines` non-empty lines of `output`, kept within `max_chars` code points from the end: a long earlier
+/// line (such as an OAuth authorize URL) is dropped rather than pushing the trailing error off the end, and a single
+/// last line past `max_chars` keeps its tail with a leading `…`.
+pub fn tail_lines(output : String, max_lines : Int, max_chars : Int) -> String {
+  if max_lines <= 0 || max_chars <= 0 { return "" }
+  let trimmed = trim_ascii(output)
+  if trimmed == "" { return "" }
+  let raw_lines = split_by_byte(trimmed, 0x0A)
+  let non_empty : Array[String] = []
+  for i in 0..<raw_lines.length() {
+    let rb = raw_lines[i].to_bytes()
+    let mut end = rb.length()
+    while end > 0 && is_ascii_space(rb[end - 1].to_int() & 0xFF) { end = end - 1 }
+    let line = if end == rb.length() { raw_lines[i] } else { slice_bytes_str(rb, 0, end) }
+    if trim_ascii(line) != "" {
+      non_empty.push(line)
+    }
+  }
+  if non_empty.length() == 0 { return "" }
+  let kept : Array[String] = []
+  let mut total = 0
+  let mut idx = non_empty.length() - 1
+  while idx >= 0 && kept.length() < max_lines {
+    let line = non_empty[idx]
+    let n = utf8_char_count(line)
+    if kept.length() == 0 {
+      if n > max_chars {
+        return "…" + utf8_tail_chars(line, max_chars - 1)
+      }
+      kept.push(line)
+      total = n
+    } else {
+      if total + 1 + n > max_chars { break }
+      kept.push(line)
+      total = total + 1 + n
+    }
+    idx = idx - 1
+  }
+  let ordered : Array[String] = []
+  let mut j = kept.length() - 1
+  while j >= 0 {
+    ordered.push(kept[j])
+    j = j - 1
+  }
+  join_strings(ordered, "\n")
+}
+
 /// `s` with any trailing `/` bytes removed.
 pub fn trim_trailing_slashes(s : String) -> String {
   let raw = s.to_bytes()
@@ -291,4 +366,14 @@ pub fn is_valid_env_name(name : String, max_len : Int = 0) -> Bool {
     }
   }
   true
+}
+
+/// remote.ts `filePath`'s refusal of a transfer path through a symbolic link, naming the part of it (`parts` up to
+/// `at`, joined by `sep`) that is one.
+pub fn link_in_path(sep : String, parts : Array[String], at : Int) -> String {
+  let upto : Array[String] = []
+  for i in 0..<(at + 1) {
+    upto.push(parts[i])
+  }
+  "file path contains a symbolic link: " + join_strings(upto, sep) + ". Transfers never follow links: name the file by a path without one"
 }

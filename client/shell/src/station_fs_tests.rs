@@ -1760,3 +1760,116 @@ mod win_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn read_dir_under_nofollow_lists_on_one_descriptor_and_refuses_a_link_on_the_way() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = temp_dir("rdn");
+    std::fs::create_dir_all(root.join("skills/real")).unwrap();
+    std::fs::write(root.join("skills/real/SKILL.md"), b"x").unwrap();
+    std::fs::set_permissions(
+        root.join("skills/real/SKILL.md"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    std::fs::write(root.join("skills/real/private.md"), b"x").unwrap();
+    std::fs::set_permissions(
+        root.join("skills/real/private.md"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("secret")).unwrap();
+    std::fs::write(root.join("secret/hidden.md"), b"x").unwrap();
+    symlink(root.join("secret"), root.join("skills/linked")).unwrap();
+    symlink(
+        root.join("secret/hidden.md"),
+        root.join("skills/real/link.md"),
+    )
+    .unwrap();
+    let r = cs(&root);
+    let list = |rel: &str| unsafe {
+        let mut n = 0i64;
+        let p = sts_read_dir_under_nofollow(r.as_ptr(), cstr(rel).as_ptr(), &mut n);
+        if p.is_null() {
+            return None;
+        }
+        let mut lines: Vec<String> = String::from_utf8(take_bytes(p, n))
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        lines.sort();
+        Some(lines)
+    };
+    let real = list("skills/real").unwrap();
+    assert_eq!(real.len(), 3, "{real:?}");
+    assert_eq!(real[0], "SKILL.md\tfile\t420");
+    assert!(
+        real[1].starts_with("link.md\tlink\t"),
+        "a link entry is told as one: {real:?}"
+    );
+    assert_eq!(real[2], "private.md\tfile\t384");
+    assert!(
+        list("skills/linked").is_none(),
+        "a linked directory is not listed"
+    );
+    assert!(list("skills/linked/").is_none());
+    assert!(list("../").is_none());
+    let top = list("").unwrap();
+    assert!(
+        top.iter().any(|l| l.starts_with("skills\tdir\t"))
+            && top.iter().any(|l| l.starts_with("secret\tdir\t")),
+        "{top:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn read_public_under_nofollow_refuses_an_owner_only_file_that_read_under_nofollow_reads() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp_dir("rpn");
+    std::fs::write(root.join("shared.md"), b"shared").unwrap();
+    std::fs::set_permissions(
+        root.join("shared.md"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    std::fs::write(root.join("mine.md"), b"mine").unwrap();
+    std::fs::set_permissions(root.join("mine.md"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let r = cs(&root);
+    unsafe {
+        let (mut n, mut size) = (0i64, 0i64);
+        let p = sts_read_public_under_nofollow(
+            r.as_ptr(),
+            cstr("shared.md").as_ptr(),
+            0,
+            64,
+            &mut n,
+            &mut size,
+        );
+        assert_eq!(take_bytes(p, n), b"shared");
+        assert!(
+            sts_read_public_under_nofollow(
+                r.as_ptr(),
+                cstr("mine.md").as_ptr(),
+                0,
+                64,
+                &mut n,
+                &mut size
+            )
+            .is_null()
+        );
+        let p = sts_read_under_nofollow(
+            r.as_ptr(),
+            cstr("mine.md").as_ptr(),
+            0,
+            64,
+            &mut n,
+            &mut size,
+        );
+        assert_eq!(take_bytes(p, n), b"mine", "the general read still reads it");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

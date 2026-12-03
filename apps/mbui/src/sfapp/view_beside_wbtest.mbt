@@ -1765,3 +1765,40 @@ test "大屏: beside tab copy and mark on previewed image trigger whole fetch an
   assert_true(vw2.marks_after is None)
   assert_eq(t2.marks_drawn().length(), 1, msg="tab marks drawn once whole arrived")
 }
+
+///|
+test "大屏: a file's tab beside the chat: a press in it keeps the composer's focus and ⌘A stays the composer's (as before); the composer let go of, ⌘A picks the file whole, kept through a right click (what its menu copies), let go of by a press" {
+  let t = beside_tester(mode="chat-view-side")
+  let src = beside_src.val.unwrap()
+  assert_true(t.ctx().field_focused(), msg="the composer focused as the chat opens")
+  guard t.run_rects("发布前要做的").filter(fn(r) { r.0 > 640.0 }) is [(x, y, _, h), ..] else {
+    fail("the file's words not drawn in its tab")
+  }
+  t.tap(x + 4.0, y + h / 2.0)
+  t.draw()
+  assert_true(t.ctx().field_focused(), msg="the press keeps the composer's focus, as ever")
+  t.type_text(".")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  assert_false(@ui.picked_is_all(), msg="the composer focused: the file not picked, ⌘A as before")
+  assert_eq(@sfbase.writing(src, "ws1/st1:s-c1").field.text(), ".", msg="written in the composer")
+  t.ctx().blur()
+  t.draw()
+  t.tap(x + 4.0, y + h / 2.0)
+  t.draw()
+  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0, msg="Select All offered for the file")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  assert_true(@ui.picked_is_all(), msg="⌘A picked the file whole")
+  assert_true(t.ctx().selected_text().has_prefix("发布前要做的"), msg="\{t.ctx().selected_text()}")
+  // a right click on it: kept, as words dragged over are, for its menu to copy them (the menu itself is the frame's)
+  let whole = t.ctx().selected_text()
+  t.right_click(x + 4.0, y + h / 2.0)
+  t.draw()
+  assert_true(@ui.picked_is_all(), msg="kept through a right click")
+  assert_eq(@ui.picked_words_at(x + 4.0, y + h / 2.0), whole, msg="what its menu copies: all of it")
+  // a press: let go of
+  t.tap(x + 4.0, y + h / 2.0)
+  t.draw()
+  assert_false(@ui.picked_is_all(), msg="let go of by a press")
+}

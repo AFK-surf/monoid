@@ -1,0 +1,128 @@
+import "base_codec"
+import "sql_db"
+
+fn ix_json(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(_) => panic("bad json: " + s) } }
+
+// What one station gave, as station/test fixtures give it: rows a Node station's stats.ts made of it are the goldens.
+fn ix_given() -> StationRows {
+  let title = "\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}"
+  StationRows::{ station: Some("st_2"), usage: Some(ix_json("{\"people\":{\"p1\":{\"email\":\"ada@example.test\",\"name\":\"Ada\"}},\"rows\":[{\"day\":\"2026-12-01\",\"session\":\"s1\",\"thread\":5,\"person\":\"p1\",\"account\":null,\"runtime\":\"claude\",\"model\":\"opus\",\"calls\":2,\"input\":10,\"cacheRead\":1,\"cacheWrite\":0,\"output\":3,\"cost\":0.5},{\"day\":\"2026-10-01\",\"session\":\"old\",\"runtime\":\"claude\",\"person\":null,\"account\":null,\"model\":null}]}")),
+    chats: [
+      ix_json("{\"thread\":5,\"surface\":\"app\",\"title\":\"" + title + "\",\"state\":\"need_human\",\"creator\":{\"email\":\"\",\"name\":\"Bo\",\"ref\":\"slack:x\"},\"createdAt\":100,\"lastActiveAt\":200,\"archived\":false,\"agents\":[{\"runtime\":\"claude\",\"model\":\"opus\"}],\"attention\":{\"kind\":\"need\",\"waitsFor\":[\" Ada@Example.Test \",\"bad\",\"ada@example.test\"],\"note\":\"  look  \",\"card\":\"options\"},\"url\":\"https://app.still.fail/o/w/s/k\",\"router\":true,\"participants\":[\"C@x.io\",\"c@x.io\"],\"routerConnects\":[\" st_1/cm \",\"\"],\"connectParticipants\":{\"st_1/cm\":[\"A@x.io\",\"x:y@z\"],\" \":[\"q@x.io\"]}}"),
+      ix_json("{\"thread\":6,\"archived\":true,\"state\":\"all_done\",\"attention\":{\"kind\":\"done\"},\"url\":\"http://no\"}"),
+    ] }
+}
+
+test "a station's Stats and Task index rows are Node's byte for byte: keys with their NULs, cut titles, attention, links and people" {
+  let stats = comma_stats_rows_of(ix_given(), "2026-11-02")
+  let want_stats = [("stillfail\u{0}usage\u{0}@st_2\u{0}2026-12-01\u{0}s1\u{0}p1\u{0}\u{0}claude\u{0}opus", "usage", "{\"day\":\"2026-12-01\",\"session\":\"s1\",\"thread\":5,\"person\":\"ada@example.test\",\"personRef\":\"p1\",\"account\":null,\"runtime\":\"claude\",\"model\":\"opus\",\"calls\":2,\"input\":10,\"cacheRead\":1,\"cacheWrite\":0,\"output\":3,\"cost\":0.5,\"station\":\"st_2\"}"), ("stillfail\u{0}task\u{0}@st_2\u{0}5", "task", "{\"thread\":5,\"surface\":\"app\",\"title\":\"\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\",\"state\":\"need_human\",\"creator\":\"Bo\",\"createdAt\":100,\"lastActiveAt\":200,\"archived\":false,\"agents\":[{\"runtime\":\"claude\",\"model\":\"opus\"}],\"station\":\"st_2\"}"), ("stillfail\u{0}task\u{0}@st_2\u{0}6", "task", "{\"thread\":6,\"surface\":\"unknown\",\"title\":\"\",\"state\":\"all_done\",\"creator\":null,\"createdAt\":0,\"lastActiveAt\":0,\"archived\":true,\"agents\":[],\"station\":\"st_2\"}")]
+  debug_assert(stats.length() == want_stats.length(), "the usage row before the first day is left out")
+  for i in 0..<stats.length() {
+    let (k, kind, json) = stats[i]
+    let (wk, wkind, wjson) = want_stats[i]
+    debug_assert(k == wk && kind == wkind, "Stats key " + i.to_string())
+    debug_assert(json == wjson, "Stats row " + i.to_string() + ": " + json)
+  }
+  let tasks = comma_task_rows_of(ix_given())
+  let want_tasks = [("5@st_2", "task", "{\"task\":\"5@st_2\",\"title\":\"\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\",\"status\":\"needs_review\",\"surface\":\"app\",\"created_by\":\"Bo\",\"created_at\":100,\"last_activity_at\":200,\"runtime\":\"claude\",\"model\":\"opus\",\"station\":\"st_2\",\"attention\":\"need\",\"waits_for\":[\"ada@example.test\"],\"note\":\"look\",\"card\":\"options\",\"url\":\"https://app.still.fail/o/w/s/k\",\"router\":true,\"participants\":[\"c@x.io\"],\"router_connects\":[\"st_1/cm\"],\"connect_participants\":{\"st_1/cm\":[\"a@x.io\"]}}"), ("6@st_2", "task", "{\"task\":\"6@st_2\",\"title\":\"\",\"status\":\"archived\",\"surface\":\"unknown\",\"created_by\":null,\"created_at\":0,\"last_activity_at\":0,\"runtime\":null,\"model\":null,\"station\":\"st_2\"}")]
+  debug_assert(tasks.length() == want_tasks.length(), "a Task row a chat")
+  for i in 0..<tasks.length() {
+    let (k, kind, json) = tasks[i]
+    let (wk, wkind, wjson) = want_tasks[i]
+    debug_assert(k == wk && kind == wkind, "Task key " + i.to_string())
+    debug_assert(json == wjson, "Task row " + i.to_string() + ": " + json)
+  }
+  let (_, _, tjson) = tasks[0]
+  let row = IndexRow::{ key_hex: "", key: "5@st_2", kind: "task", rev: 7L, removed: false, json: tjson }
+  let wire = fn(r : Option[base_codec::Json]) -> String { match r { Some(j) => base_codec::json_stringify(j); None => "none" } }
+  debug_assert(wire(comma_task_wire(row, "cm", "st_1")) == "{\"thread\":\"5@st_2\",\"rev\":7,\"task\":\"5@st_2\",\"title\":\"\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\",\"status\":\"needs_review\",\"created_by\":\"Bo\",\"created_at\":100,\"last_activity_at\":200,\"runtime\":\"claude\",\"model\":\"opus\",\"labels\":[\"card:options\"],\"attention\":\"need\",\"waits_for\":[\"ada@example.test\"],\"note\":\"look\",\"url\":\"https://app.still.fail/o/w/s/k\",\"router\":true,\"participants\":[\"c@x.io\",\"a@x.io\"]}", "to the connect that wrote in it: router, its people too: " + wire(comma_task_wire(row, "cm", "st_1")))
+  debug_assert(wire(comma_task_wire(row, "cm2", "st_1")) == "{\"thread\":\"5@st_2\",\"rev\":7,\"task\":\"5@st_2\",\"title\":\"\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\",\"status\":\"needs_review\",\"created_by\":\"Bo\",\"created_at\":100,\"last_activity_at\":200,\"runtime\":\"claude\",\"model\":\"opus\",\"labels\":[\"card:options\"],\"attention\":\"need\",\"waits_for\":[\"ada@example.test\"],\"note\":\"look\",\"url\":\"https://app.still.fail/o/w/s/k\",\"participants\":[\"c@x.io\"]}", "to another connect: neither")
+  let gone = IndexRow::{ key_hex: bytes_hex_lower("stillfail\u{0}usage\u{0}2026-12-01\u{0}s1\u{0}\u{0}\u{0}claude\u{0}".to_bytes()), key: "stillfail\u{0}usage\u{0}2026-12-01\u{0}s1\u{0}\u{0}\u{0}claude\u{0}", kind: "usage", rev: 3L, removed: true, json: "" }
+  debug_assert(wire(index_stats_wire(gone)) == "{\"key\":\"sf1:dee1c7563b1343be88c9247ecc71350096365b305063f49d61e6035155624db3\",\"source\":\"stillfail\",\"kind\":\"usage\",\"rev\":3,\"removed\":true}", "a Stats key opaque to Comma, its NULs hashed: " + wire(index_stats_wire(gone)))
+}
+
+fn ix_db() -> sql_db::Db { match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) } }
+
+fn ix_page(p : Result[Option[String], String]) -> base_codec::Json {
+  match p { Ok(Some(s)) => ix_json(s); Ok(None) => base_codec::json_null(); Err(e) => panic(e) }
+}
+
+fn ix_num(j : base_codec::Json, k : String) -> Int64 { match base_codec::json_get(j, k) { Some(Num(d, _)) => d.to_int64(); _ => -1L } }
+
+test "an index numbers its rows as they change, tombstones a row gone, keeps a key's NULs, and prunes a tombstone once every reader's Comma holds it" {
+  let db = ix_db()
+  let index = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  let nul = "stillfail\u{0}usage\u{0}d"
+  let rows = [(nul, "usage", "{\"day\":\"2026-12-01\"}"), ("t1", "task", "{\"thread\":1}")]
+  debug_assert(index.write(rows, fn(_r : base_codec::Json) -> Bool { true }) == Ok(2) && index.rev() == 2L, "two rows, revisions 1 and 2")
+  debug_assert(index.write(rows, fn(_r : base_codec::Json) -> Bool { true }) == Ok(0) && index.rev() == 2L, "the same rows again change nothing")
+  debug_assert(index.write([(nul, "usage", "{\"day\":\"2026-12-02\"}")], fn(r : base_codec::Json) -> Bool { prop(r, "thread") is Num(_, _) }) == Ok(2) && index.rev() == 4L, "one changed (3), the one not given tombstoned (4)")
+  let got = match index.since(0L, 10) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(got.length() == 2 && got[0].key_hex == bytes_hex_lower(nul.to_bytes()) && got[0].rev == 3L && got[1].key == "t1" && got[1].removed && got[1].json == "", "kept as given, its NULs too; a tombstone's body never read")
+  let epoch = index.epoch()
+  debug_assert(epoch.ends_with(".keys1.gc1") && index.epoch() == epoch, "one epoch, the Stats index's naming its keys taken whole")
+  // a reader new to it: its first page resets Comma's copy and brings it to the index's revision
+  let sync = IndexSync::new(index)
+  let first = ix_page(sync.next(index, IndexHeld::{ epoch: None, through: 0L }, index_stats_wire))
+  debug_assert(prop(first, "reset") is Bool(true) && ix_num(first, "since") == 0L && ix_num(first, "through") == 4L, "a reset to revision 4: " + base_codec::json_stringify(first))
+  match prop(first, "rows") { Arr(rs) => debug_assert(rs.length() == 2 && prop(rs[1], "removed") is Bool(true), "the tombstone sent too"); _ => panic("rows") }
+  debug_assert(ix_page(sync.next(index, IndexHeld::{ epoch: Some(epoch), through: 4L }, index_stats_wire)) is Null, "Comma holds all: nothing more")
+  debug_assert(index.pruned() == 4L && (match index.since(0L, 10) { Ok(r) => r.length() == 1; Err(_) => false }), "the tombstone every reader holds pruned, its revision kept as the floor")
+  // a reader whose Comma holds less than the floor is reset, never left missing the pruned delete
+  let late = IndexSync::new(index)
+  let again = ix_page(late.next(index, IndexHeld::{ epoch: Some(epoch), through: 2L }, index_stats_wire))
+  debug_assert(prop(again, "reset") is Bool(true), "held below the floor: reset")
+  // the probe only asks
+  let probe = ix_json(index_probe_page(index))
+  debug_assert(prop(probe, "reset") is Bool(false) && ix_num(probe, "since") == 4L && ix_num(probe, "through") == 4L, "a probe: since = through = rev, no rows")
+  debug_assert(index_held_from(ix_json("{\"epoch\":7}")) is None && (match index_held_from(ix_json("{}")) { Some(h) => h.epoch is None && h.through == 0L; None => false }), "Comma's answer: an epoch not text is none")
+}
+
+test "a page holds at most 200 rows and 60 KiB of them, a short one bringing Comma to its last row, never splitting a revision" {
+  let db = ix_db()
+  let index = match RevIndex::open(db, "task_index") { Ok(i) => i; Err(e) => panic(e) }
+  let rows : Array[(String, String, String)] = []
+  for i in 0..<450 { rows.push((i.to_string(), "task", "{\"task\":\"" + i.to_string() + "\"}")) }
+  let _ = index.write(rows, fn(_r : base_codec::Json) -> Bool { false })
+  let epoch = index.epoch()
+  let wire = fn(r : IndexRow) -> Option[base_codec::Json] { comma_task_wire(r, "cm", "") }
+  let sync = IndexSync::new(index)
+  let mut held = IndexHeld::{ epoch: Some(epoch), through: 0L }
+  let sizes : Array[Int] = []
+  while true {
+    let p = ix_page(sync.next(index, held, wire))
+    if p is Null { break }
+    match prop(p, "rows") { Arr(rs) => sizes.push(rs.length()); _ => () }
+    held = IndexHeld::{ epoch: Some(epoch), through: ix_num(p, "through") }
+  }
+  debug_assert(sizes.length() == 3 && sizes[0] == 200 && sizes[1] == 200 && sizes[2] == 50 && held.through == 450L, "200, 200, 50 rows: " + sizes.length().to_string())
+  // large rows: cut by their bytes, then smaller pages until small rows come again
+  let sb = StringBuilder::new()
+  for _ in 0..<4000 { sb.write_string("x") }
+  let big = sb.to_string()
+  let db2 = ix_db()
+  let index2 = match RevIndex::open(db2, "task_index") { Ok(i) => i; Err(e) => panic(e) }
+  let rows2 : Array[(String, String, String)] = []
+  for i in 0..<40 { rows2.push((i.to_string(), "task", "{\"task\":\"" + i.to_string() + "\",\"title\":\"" + big + "\"}")) }
+  let _ = index2.write(rows2, fn(_r : base_codec::Json) -> Bool { false })
+  let sync2 = IndexSync::new(index2)
+  let p = ix_page(sync2.next(index2, IndexHeld::{ epoch: Some(index2.epoch()), through: 0L }, wire))
+  let n = match prop(p, "rows") { Arr(rs) => rs.length(); _ => 0 }
+  debug_assert(n > 0 && n < 40 && ix_num(p, "through") == n.to_int64() && base_codec::json_stringify(prop(p, "rows")).to_bytes().length() <= 61440, "cut by 60 KiB at a row's revision: " + n.to_string())
+}
+
+test "a chats-only build looks at no Stats row beyond those it gives: none tombstoned" {
+  let db = ix_db()
+  let index = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  let _ = index.write([("u1", "usage", "{\"day\":\"2026-12-01\"}"), ("t1", "task", "{\"thread\":1}")], fn(_r : base_codec::Json) -> Bool { false })
+  debug_assert(index.write([("t1", "task", "{\"thread\":1,\"title\":\"x\"}")], fn(_r : base_codec::Json) -> Bool { true }, scan=false) == Ok(1), "the given row written, the usage row not looked at though `drop` would take it")
+  debug_assert(match index.since(0L, 10) { Ok(r) => r.length() == 2 && !r[0].removed && !r[1].removed; Err(_) => false }, "nothing tombstoned")
+}
+
+test "a read here moving on has the workspaces' other stations told within a second, a telling already due kept" {
+  let active : Map[String, String] = Map::new()
+  let at = take_active(active, "{\"w1\":{\"at\":1795200000000}}", 0L, 5000L)
+  debug_assert(at == 6000L, "told a second after: " + at.to_string())
+  debug_assert(active.get("w1") == Some("{\"at\":1795200000000}") && active.length() == 1, "what w1's stations are told")
+  debug_assert(take_active(active, "{}", 5500L, 5200L) == 5500L && active.length() == 0, "one already due kept; the reads as they are now replace those before")
+}

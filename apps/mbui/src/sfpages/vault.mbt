@@ -278,6 +278,9 @@ fn vault_library_keys(v : Json?) -> Array[String] {
     }
   }
   out.push("kept")
+  if !plain && flag(v, "canRecoverReplaced") {
+    out.push("recover-replaced")
+  }
   // deleting a manageable vault, in red at the page's foot, asked first (what goes with it said)
   if !plain && vaults.iter().any(fn(x) { vault_can_manage(Some(x)) }) {
     out.push("delete")
@@ -304,6 +307,15 @@ fn vault_library_block(
   match key {
     "pending-recovery" => vault_pending_recovery_node(b, core, ws, v)
     "recovery-lost" => @sf.page_card_node(b, fn(k) { @sf.card_lines_node(k, fn() { @sf.t("web-pages.vault.recoveryLost") }) })
+    "recover-replaced" =>
+      @sf.group_node(b, fn(g) {
+        @sf.link_row_node(
+          g,
+          fn() { @sf.t("web-pages.vault.recoverReplaced.title") },
+          fn() { vault_recover_dialog(core, @signals.untracked(ws)) },
+          value=fn() { @sf.t("web-pages.vault.recoverReplaced.recover") },
+        )
+      })
     "requests" => {
       let requests = fn() { items(v(), "requests") }
       // (how many beside its title: sec_section's, 待批准 · 1 narrow, the accent's count beside it wide)
@@ -826,14 +838,103 @@ fn vault_delete_row_node(row : @view.View, core : Core, ws : () -> String, rv : 
 }
 
 ///|
+/// Managing members of a shared workspace vault who currently hold an active keyed device that will receive a prompt,
+/// placing the viewer's own other keyed device(s) (`self: true`) first.
+fn vault_ask_targets(v : Json?) -> Array[Json] {
+  if !vault_is_workspace(v) {
+    return []
+  }
+  let own : Array[Json] = []
+  let others : Array[Json] = []
+  for m in items(v, "members") {
+    let mv = Some(m)
+    if flag(mv, "approves") && text(mv, "sub") != "" {
+      if flag(mv, "self") {
+        own.push(m)
+      } else {
+        others.push(m)
+      }
+    }
+  }
+  own + others
+}
+
+///|
+/// Send `vault.ask` for `vid`, optionally targeting one specific approver `to`, and toast the outcome.
+fn vault_ask_send(
+  core : Core,
+  ws : String,
+  vid : String,
+  to : String?,
+  target_self : Bool,
+  target_name : String,
+  is_ws : Bool,
+) -> Unit {
+  let params : Array[(String, Json)] = [("vault", str(vid))]
+  match to {
+    Some(sub) => params.push(("to", str(sub)))
+    None => ()
+  }
+  let done = if target_self {
+    @sf.t("web-pages.vault.askedSelf")
+  } else if target_name != "" {
+    @sf.t("web-pages.vault.askedPerson", args=[("name", target_name)])
+  } else if is_ws {
+    @sf.t("web-pages.vault.askedAdmins")
+  } else {
+    @sf.t("web-pages.vault.asked")
+  }
+  vault_act(
+    core,
+    ws,
+    "ask",
+    params,
+    @sf.t("web-pages.vault.askWhat"),
+    then=fn(said) {
+      (core.say)(
+        if count(Some(said), "asked") == 0 {
+          @sf.t("web-pages.vault.alreadyKeyed")
+        } else {
+          done
+        },
+      )
+    },
+  )
+}
+
+///|
 /// A vault this device has no key to (VaultSection's; `rv`, as it is now), under its name, in `b`: that it has none,
-/// how to get one; 申请授权 (`vault.ask`: sends a standalone signed `KeyAsk` for this vault so managing devices are
-/// prompted for the key) and the recovery words typed where they can give it one.
+/// how to get one; 申请授权 (`vault.ask`: sends a standalone signed `KeyAsk` for this vault — for shared workspace
+/// vaults with multiple keyed managers, lets the person pick their own other devices or one specific admin so only
+/// the chosen approver is notified) and the recovery words typed where they can give it one.
 fn vault_no_key_node(b : @view.View, core : Core, ws : () -> String, rv : () -> Json?) -> Unit {
   let this_code = fn() { text((core.topic)("vaults", { "workspace": str(ws()) }).get().value, "thisDeviceCode") }
+  let note = fn() {
+    let v = rv()
+    if !vault_is_workspace(v) {
+      return @sf.t("android-settings.vault.noKeyHow")
+    }
+    let asked_to = text(v, "askedTo")
+    if asked_to != "" {
+      match items(v, "members").iter().find_first(fn(m) { text(Some(m), "sub") == asked_to }) {
+        Some(m) =>
+          if flag(Some(m), "self") {
+            return @sf.t("web-pages.vault.askedToSelf")
+          } else if text(Some(m), "name") != "" {
+            return @sf.t("web-pages.vault.askedToPerson", args=[("name", text(Some(m), "name"))])
+          }
+        None => ()
+      }
+    }
+    if !vault_ask_targets(v).is_empty() {
+      @sf.t("web-pages.vault.noKeyHowWorkspace")
+    } else {
+      @sf.t("android-settings.vault.noKeyHow")
+    }
+  }
   @sf.section_node(b, fn() { text(rv(), "name") }, fn(s) {
     @sf.page_card_node(s, footed=true, fn(k) {
-      @sf.card_lines_node(k, fn() { @sf.t("android-settings.vault.noKey") }, note=fn() { @sf.t("android-settings.vault.noKeyHow") })
+      @sf.card_lines_node(k, fn() { @sf.t("android-settings.vault.noKey") }, note~)
       k.show(fn() { this_code() != "" }, fn(c) {
         @sf.style_node(c, fn() { vt_code_box })
         c
@@ -851,38 +952,112 @@ fn vault_no_key_node(b : @view.View, core : Core, ws : () -> String, rv : () -> 
       })
       @sf.card_foot_node(k, fn(f) {
         let vid = fn() { text(rv(), "id") }
-        @sf.button_node(
-          f,
-          fn() { @sf.t("web-pages.vault.ask") },
-          fn() {
-            let v = @signals.untracked(rv)
-            let done = if vault_is_workspace(v) {
-              @sf.t("web-pages.vault.askedAdmins")
+        let ask_label = fn() {
+          let v = rv()
+          let targets = vault_ask_targets(v)
+          if targets.length() == 1 {
+            let only = Some(targets[0])
+            if flag(only, "self") {
+              @sf.t("web-pages.vault.askSelf")
             } else {
-              @sf.t("web-pages.vault.asked")
+              @sf.t("web-pages.vault.askPerson", args=[("name", text(only, "name"))])
             }
-            vault_act(
-              core,
-              @signals.untracked(ws),
-              "ask",
-              [("vault", str(text(v, "id")))],
-              @sf.t("web-pages.vault.askWhat"),
-              then=fn(said) {
-                (core.say)(
-                  if count(Some(said), "asked") == 0 {
-                    @sf.t("web-pages.vault.alreadyKeyed")
+          } else if targets.length() == 0 && vault_is_workspace(v) {
+            @sf.t("web-pages.vault.askTargetAll")
+          } else {
+            @sf.t("web-pages.vault.ask")
+          }
+        }
+        let ask_btn : Ref[@view.View?] = Ref(None)
+        ask_btn.val = Some(
+          @sf.button_node(
+            f,
+            ask_label,
+            fn() {
+              let v = @signals.untracked(rv)
+              let w = @signals.untracked(ws)
+              let id = text(v, "id")
+              let is_ws = vault_is_workspace(v)
+              let targets = vault_ask_targets(v)
+              if targets.length() == 1 {
+                let only = Some(targets[0])
+                let only_sub = text(only, "sub")
+                vault_ask_send(core, w, id, Some(only_sub), flag(only, "self"), text(only, "name"), true)
+              } else if targets.length() > 1 {
+                guard ask_btn.val is Some(btn) else { return }
+                let asked_to = text(v, "askedTo")
+                let choices = targets.map(fn(m) {
+                  let mv = Some(m)
+                  let sub = text(mv, "sub")
+                  let is_self = flag(mv, "self")
+                  let name = text(mv, "name")
+                  let email = text(mv, "email")
+                  let dup_name = !is_self && email != "" && targets.filter(fn(o) {
+                    let ov = Some(o)
+                    !flag(ov, "self") && text(ov, "name") == name
+                  }).length() > 1
+                  let label = if is_self { @sf.t("web-pages.vault.askTargetSelf") } else { name }
+                  let row_note = if dup_name && asked_to == sub {
+                    email + " · " + @sf.t("web-pages.vault.askTargetAskedNote")
+                  } else if dup_name {
+                    email
+                  } else if asked_to == sub {
+                    @sf.t("web-pages.vault.askTargetAskedNote")
+                  } else if is_self {
+                    @sf.t("web-pages.vault.askTargetSelfNote")
                   } else {
-                    done
+                    @sf.t("web-pages.vault.askTargetAdminNote")
+                  }
+                  @sf.choice(sub, label, note=row_note)
+                })
+                choices.push(@sf.choice("__all__", @sf.t("web-pages.vault.askTargetAll"), note=@sf.t("web-pages.vault.askTargetAllNote")))
+                @sf.pick(
+                  @sf.t("web-pages.vault.askTargetTitle"),
+                  choices,
+                  asked_to,
+                  fn(picked_sub) {
+                    if picked_sub == "__all__" {
+                      vault_ask_send(core, w, id, None, false, "", true)
+                      return
+                    }
+                    match targets.iter().find_first(fn(m) { text(Some(m), "sub") == picked_sub }) {
+                      Some(m) => {
+                        let mv = Some(m)
+                        vault_ask_send(core, w, id, Some(picked_sub), flag(mv, "self"), text(mv, "name"), true)
+                      }
+                      None => ()
+                    }
                   },
+                  from=Node(btn),
+                  search=targets.length() > 6,
                 )
-              },
-            )
-          },
-          tone=Primary,
-          busy=fn() { is_doing(core, ["vault.ask"], [("workspace", ws()), ("vault", vid())]) },
-          card_words=true,
+              } else {
+                vault_ask_send(core, w, id, None, false, "", is_ws)
+              }
+            },
+            tone=Primary,
+            busy=fn() { is_doing(core, ["vault.ask"], [("workspace", ws()), ("vault", vid())]) },
+            card_words=true,
+          ),
         )
-        |> ignore
+        // Rolling-upgrade escape hatch for single-target workspace vaults: if the targeted ask failed (persistent core
+        // `askFallback`, surviving past FAILED_SHOWN_MS and navigation) or was already sent (`askedTo`, e.g. approver on
+        // pre-6E core), offer an explicit untargeted broadcast button.
+        f.show(
+          fn() {
+            let v = rv()
+            vault_ask_targets(v).length() == 1 && (text(v, "askedTo") != "" || flag(v, "askFallback"))
+          },
+          fn(r) {
+            @sf.button_node(
+              r,
+              fn() { @sf.t("web-pages.vault.askTargetAll") },
+              fn() { vault_ask_send(core, @signals.untracked(ws), @signals.untracked(vid), None, false, "", true) },
+              tone=Ghost,
+            )
+            |> ignore
+          },
+        )
         f.show(fn() { flag(rv(), "recoverable") }, fn(r) {
           @sf.button_node(r, fn() { @sf.t("android-settings.vault.recover") }, fn() { vault_recover_dialog(core, @signals.untracked(ws)) }, tone=Ghost)
           |> ignore
@@ -1815,6 +1990,17 @@ fn vault_off_node(b : @view.View, core : Core, here : () -> Here, view : () -> @
         card_words=true,
       )
       |> ignore
+      f.show(fn() { !flag(view().value, "plain") && flag(view().value, "canRecoverReplaced") }, fn(r) {
+        @sf.button_node(
+          r,
+          fn() { @sf.t("web-pages.vault.recoverReplaced.recover") },
+          fn() { vault_recover_dialog(core, @signals.untracked(ws)) },
+          tone=Ghost,
+          busy=fn() { is_doing(core, ["vault.recover"], [("workspace", ws())]) },
+          card_words=true,
+        )
+        |> ignore
+      })
     })
   })
 }

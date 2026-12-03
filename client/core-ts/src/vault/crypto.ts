@@ -2,7 +2,7 @@
 // in, an item's ciphertext, the recovery words. The stations check the same (station/src/vault/crypto.ts, on node's
 // crypto); both are tested on the same values (station/test/fixtures/vault-vectors.json).
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
-import { x25519 } from "@noble/curves/ed25519.js";
+import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
@@ -17,7 +17,7 @@ export type Sig = { key: string; alg: "Ed25519" | "ES256"; sig: string };
 export type BoxCert = { v: 1; ws: string; device: string; box: string; recovery?: string; at: number; sig: Sig };
 /// A device's explicit per-vault key authorization request (`vault.ask`), signed separately under `TAG.ask` so
 /// automatic box-certificate publishing never triggers prompts and asks never bloat `Vault.keys`.
-export type KeyAsk = { v: 1; ws: string; vault: string; device: string; box: string; at: number; sig: Sig };
+export type KeyAsk = { v: 1; ws: string; vault: string; device: string; box: string; to?: string; at: number; sig: Sig };
 /// A non-member workspace user's explicit request to join (or withdraw from requesting) a shared workspace vault,
 /// structurally isolated from `KeyAsk` so join requests never trigger global `lockPrompts` popups.
 export type JoinAsk = {
@@ -58,6 +58,7 @@ const ED_KEY_RE = /^ed25519:[0-9a-f]{64}$/;
 const ED_SIG_RE = /^[0-9a-f]{128}$/;
 const B64URL_RE = /^[A-Za-z0-9_-]+$/;
 const ASK_KEYS = new Set(["v", "ws", "vault", "device", "box", "at", "sig"]);
+const ASK_KEYS_WITH_TO = new Set(["v", "ws", "vault", "device", "box", "to", "at", "sig"]);
 const JOIN_KEYS = new Set(["v", "ws", "vault", "sub", "device", "box", "state", "at", "sig"]);
 const JOIN_DISMISS_KEYS = new Set(["v", "ws", "vault", "sub", "upTo", "at", "sig"]);
 const SIG_KEYS = new Set(["key", "alg", "sig"]);
@@ -125,19 +126,23 @@ export function usableBoxKey(pub: string): boolean {
 }
 
 /// Why a standalone per-vault key ask record is invalid for `lock`, or null when valid: exact fixed shape
-/// `{v: 1, ws, vault, device, box, at, sig}` with no extra fields, signed under `TAG.ask` by the device's own
+/// `{v: 1, ws, vault, device, box, to?, at, sig}` with no extra fields, signed under `TAG.ask` by the device's own
 /// lock signing key (`ever`: also accepting historical signing keys of that device).
 export function askOk(lock: AskLockView, raw: unknown, ever = false): string | null {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return "a key ask is an object";
   const keys = Object.keys(raw);
-  if (keys.length !== ASK_KEYS.size || !keys.every((k) => ASK_KEYS.has(k))) {
-    return "a key ask is {v: 1, ws, vault, device, box, at, sig}";
+  const shapeOk =
+    (keys.length === ASK_KEYS.size && keys.every((k) => ASK_KEYS.has(k)))
+    || (keys.length === ASK_KEYS_WITH_TO.size && keys.every((k) => ASK_KEYS_WITH_TO.has(k)));
+  if (!shapeOk) {
+    return "a key ask is {v: 1, ws, vault, device, box, to?, at, sig}";
   }
   const a = raw as Partial<KeyAsk>;
-  if (a.v !== 1 || a.ws !== lock.ws) return "a key ask is {v: 1, ws, vault, device, box, at, sig} of this workspace";
+  if (a.v !== 1 || a.ws !== lock.ws) return "a key ask is {v: 1, ws, vault, device, box, to?, at, sig} of this workspace";
   if (typeof a.vault !== "string" || !VAULT_ID_RE.test(a.vault)) return "a key ask's vault is v_<ULID>";
   if (typeof a.device !== "string" || !HEX32_RE.test(a.device)) return "a key ask's device is a 32-byte hex id";
   if (typeof a.box !== "string" || !BOX.test(a.box)) return "a key ask's box is an x25519 key";
+  if (a.to !== undefined && (typeof a.to !== "string" || a.to === "" || a.to.length > 200)) return "a key ask's to is invalid";
   if (typeof a.at !== "number" || !Number.isSafeInteger(a.at) || a.at < 0) return "a key ask's at is a whole number";
   if (!sigShapeOk(a.sig)) return "a key ask's sig is invalid";
   const entries = askEntriesFor(lock, a.device);
@@ -481,6 +486,54 @@ export function decrypt(key: Uint8Array, ct: string, context: string): Uint8Arra
 export function recoveryPair(entropy: Uint8Array): { pub: string; priv: Uint8Array } {
   const priv = hkdf(sha256, entropy, new Uint8Array(0), utf8("stillfail-vault-recovery/1"), 32);
   return { pub: boxPublic(priv), priv };
+}
+
+export const PERSON_RECOVERY_PUB_TAG = "stillfail-person-recovery-pub/1";
+export const PERSON_RECOVERY_SUCCEED_TAG = "stillfail-person-succeed/1";
+
+/// Per-workspace recovery tag (`t`, 64-hex) stored on `person:<sub>`. Omits the literal workspace id from personal-lock
+/// entries; Cloud (which already knows `(sub, ws)` membership) can still link `t` to a workspace.
+export function recoveryWsTag(sub: string, ws: string): string {
+  return hex(sha256(utf8(`stillfail-person-recovery-ws/1:${sub}:${ws}`)));
+}
+
+/// The Ed25519 signing key pair derived from the 24 recovery words' entropy (attests `recovery_pub` and
+/// `recovery_succeeds` on `person:<sub>` for per-workspace post-replace recovery without trusting Cloud).
+export function recoverySignPair(entropy: Uint8Array): { pub: string; seed: Uint8Array } {
+  const seed = hkdf(sha256, entropy, new Uint8Array(0), utf8("stillfail-vault-recovery-sign/1"), 32);
+  return { pub: `ed25519:${hex(ed25519.getPublicKey(seed))}`, seed };
+}
+
+/// Signs `recovery_pub` on `person:<sub>` (`seq >= 1`) binding `(sub, wsTag, genesis, pub)` to the 24-word private key.
+export function signPersonRecoveryPub(seed: Uint8Array, sub: string, wsTag: string, genesis: string): string {
+  const pub = `ed25519:${hex(ed25519.getPublicKey(seed))}`;
+  const digest = sha256(utf8(canonical({ v: 1, sub, t: wsTag, genesis, pub })));
+  return hex(ed25519.sign(concat(utf8(`${PERSON_RECOVERY_PUB_TAG}\0`), digest), seed));
+}
+
+/// Signs `recovery_succeeds` on `person:<sub>` (`seq >= 1`) proving `newRoot` supersedes `prevRoot` under `(sub, wsTag)`.
+export function signPersonSucceed(seed: Uint8Array, sub: string, wsTag: string, prevRoot: string, newRoot: string): string {
+  const digest = sha256(utf8(canonical({ v: 1, sub, t: wsTag, root: prevRoot, genesis: newRoot })));
+  return hex(ed25519.sign(concat(utf8(`${PERSON_RECOVERY_SUCCEED_TAG}\0`), digest), seed));
+}
+
+/// Deterministic replacement DEK for post-replace 24-word re-anchoring: binds both the 24-word entropy (unknown to
+/// compromised old devices) and the previous epoch's DEK so concurrent recoveries on partitioned stations from the
+/// same epoch derive the exact same `nextEpoch` key and never orphan items across tie-breaks.
+export function recoveryNextKey(
+  entropy: Uint8Array,
+  oldKey: Uint8Array,
+  ws: string,
+  vault: string,
+  nextEpoch: number,
+): Uint8Array {
+  return hkdf(
+    sha256,
+    concat(entropy, oldKey),
+    new Uint8Array(0),
+    utf8(`stillfail-vault-recover-key/1\0${ws}\0${vault}\0${nextEpoch}`),
+    32,
+  );
 }
 
 /// 32 bytes as BIP-39's 24 English words (the last carries 8 bits of their sha256).

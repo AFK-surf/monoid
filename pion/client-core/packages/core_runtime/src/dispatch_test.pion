@@ -18,9 +18,10 @@ test "dispatch: refresh cascades keep their order" {
   must_hold(call_refresh_followers("chats") == ["workspaceMarks", "chatRow"], "chats")
   must_hold(call_refresh_followers("chat") == ["workspaceMarks", "chatRow"], "chat")
   must_hold(
-    call_refresh_followers("prefs") == ["chats", "workspaceMarks", "newChat", "pick", "adbShare", "adbCard", "station", "stationPart", "decisionForm", "policyForm", "agentEnvForm", "profileFlow", "connectFlow", "slackTokens"],
+    call_refresh_followers("prefs") == ["chats", "workspaceMarks", "newChat", "pick", "adbShare", "adbCard", "station", "stationPart", "filesTabs", "driveBrowse", "connects", "decisionForm", "policyForm", "agentEnvForm", "profileFlow", "connectFlow", "slackTokens"],
     "prefs",
   )
+  must_hold(call_refresh_followers("presets") == ["preset"], "presets")
   must_hold(call_refresh_followers("composer") == ["draft"], "composer")
   must_hold(call_refresh_followers("draft") == ["composer"], "draft")
   must_hold(call_refresh_followers("accounts") == ["workspaces"], "accounts")
@@ -28,7 +29,7 @@ test "dispatch: refresh cascades keep their order" {
   // (what a confirmed key reads again is `sync`'s one table, `refresh_topics_test.pion`: the runtime reads the same)
   must_hold(sync::topics_for_confirmed_key("workspace:W").contains("lockDraft"), "workspace: lockDraft")
   must_hold(sync::topics_for_confirmed_key("chats:W/s").contains("chatPeek"), "chats: chatPeek")
-  must_hold(sync::topics_for_confirmed_key("chat:W/s/1") == ["chat", "chatOutline"], "chat:")
+  must_hold(sync::topics_for_confirmed_key("chat:W/s/1") == ["chat", "chatOutline", "chatLetters", "chatThings", "imageNear"], "chat:")
   must_hold(sync::topics_for_confirmed_key("other").length() == 0, "other")
 }
 

@@ -258,8 +258,26 @@ fn ClientCore::say_moved_k(
   role : String,
   reason : String,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  refuse : Option[(lock::LockState) -> Option[protocol::CoreError]] = None,
 ) -> Unit {
   let sub = self.membership.effective_sub()
+  // (asked of the state as this person's log would stand, first and again as it is signed: `sayMoved`'s `guard`)
+  let blocked = fn(after : Array[form::Json]) -> Option[protocol::CoreError] {
+    match refuse {
+      Some(g) => match self.moved_state_with_own(ws, after) {
+        Some(f) => g(f)
+        None => Some(self.moved_not_trusted_err())
+      }
+      None => None
+    }
+  }
+  match blocked(self.personal_pinned()) {
+    Some(e) => {
+      k(Err(e))
+      return
+    }
+    None => ()
+  }
   let (force, moved) = match self.moved_force(ws) {
     Some(x) => x
     None => {
@@ -365,6 +383,10 @@ fn ClientCore::say_moved_k(
   let make = fn(after : Array[form::Json]) -> Result[SaidMade, protocol::CoreError] {
     if !self.moved_read_stands(mf) {
       return Err(self.moved_not_trusted_err())
+    }
+    match blocked(after) {
+      Some(e) => return Err(e)
+      None => ()
     }
     // (the binding said already, as the seed came in hand: not said again; else said here first)
     let (says, named, held_now) = match worked(after, self.moved_bind_needed(ws, sub).is_some()) {

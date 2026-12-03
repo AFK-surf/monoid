@@ -79,7 +79,7 @@
   delta is left out, the feed whole without it. Their time is bounded by `--deadline` inside the job's own 5 minutes;
   a part that needs more is made faster, split (the station's, a job a platform: `--platform`, put's `--merge`) or gets
   fewer bases, not longer (10 bases: the owner, 2026-11-11). All `deltas-*` jobs (`deltas-android`, its `javac`
-  `ubuntu-24.04`'s JDK, `deltas-desktop`, `deltas-desktop-win`, and the station's four platforms) run on `ubuntu-24.04`:
+  `ubuntu-24.04`'s JDK, `deltas-desktop`, `deltas-desktop-win`, `deltas-desktop-win-arm64`, and the station's five platforms) run on `ubuntu-24.04`:
   fast R2 transfers keep them around 53–77 s, whereas running `deltas-station` on `ci-1` stalled 200–304 s downloading
   staged archives over Shanghai international egress.
 - Stable (`workflows/stable.yml`) runs from main's head against the release's older checkout: a step that needs newer
@@ -92,6 +92,13 @@
   take main's `cloud-web-<sha>` (monoid's `monoid-cloud-web-<sha>`) when there is one. A beta-only web (the pure-Pion UI,
   `pipeline.yml`'s `WEB_UI: pion`) uploads under another name (`cloud-web-pion-<sha>`), so stable builds its own
   (`stable.yml`'s `mbui-web`, `web=build`); leaving `stable.yml` alone does not keep a beta's web off stable.
+- Every beta ships the pure-Pion UI (`STILLFAIL_UI=pion`): `pipeline.yml`'s `WEB_UI`, `DESKTOP_UI` (`desktop-build`
+  links it in its bundling step and runs none of mbui's MoonBit prebuild), `WIN_UI` (`desktop-win`, `desktop-win-arm64`:
+  no mbui units or build saved, the posthog core.hbc still is, which `stable.yml` restores) and `android`, `mbui-testflight.yml`'s
+  `ui` and `preview.yml`'s `LINUX_UI`, each one line back to `mbui`. Their pionc, the lockfiles' checkouts and each
+  job's CAS slot come from `actions/pion-ui` (a slot falls back to `pion-ui.yml`'s job building the same library;
+  main saves). `stable.yml` sets `STILLFAIL_UI: mbui`; its Windows apps restore the mbui builds `preview.yml`'s
+  Windows jobs (still mbui's) keep warm on main, so those stay mbui's.
 - `desktop-build` waits for `natives-mac` alone (it uses only the Apple parts, not the Mac's reader, which
   `natives-mac-reader` builds beside it) and `desktop` for `desktop-build` alone, never for `natives`' slower Linux build
   nor the reader's. The release's upload jobs (`deltas-*`, `desktop`, `put`, `changelog`) take Node
@@ -99,7 +106,7 @@
   token (wrangler only without it). `release-prune` deletes old files after `put` in a job of its own, which neither
   `done` nor `station-update` waits for.
 - The Mac's beta never holds back the others' (`put` runs whatever `desktop` and its build, `desktop-build`, came to): its signing waits on Apple's
-  notary service, which can take a job's five minutes (2026-11-12, four runs in a row). Nor does Windows' (`desktop-win`): a new MoonBit's cold
+  notary service, which can take a job's five minutes (2026-11-12, four runs in a row). Nor does Windows' (`desktop-win`, `desktop-win-arm64`): a new MoonBit's cold
   build was cut at its five minutes run after run and held every part's beta back (the user, 2026-11-17). Nor do the
   station's and Android's (`station`, `android`): each hands `put` only what it finished, and one cut at its upload held
   the signed Mac and Windows betas back (main 44147606865, 2026-11-17). A failed or cancelled part leaves its feed as
@@ -113,3 +120,14 @@
   shallow actions/checkout@v5 followed by `bash scripts/git-history.sh [--tags] [branch...]` instead of
   `filter: "blob:none"` on actions/checkout (checkout's lazy promisor blob fetch has no retries). Quote `'0'` in
   GitHub Actions expressions because numeric `0` is falsy in `&&` and `||`.
+- Windows on ARM64's app (`preview.yml` `windows-arm64`, `pipeline.yml` and `stable.yml` `desktop-win-arm64`) is
+  cross-built on `windows-2025` (`MBUI_WIN_ARCH=arm64`, `libs/ui/scripts/win.sh`); its natives (`shell`, `engine`:
+  `win32-arm64`) are built natively on `windows-11-arm` by `prebuild.yml`, whose shell tests run there in `windows-natives`.
+  Windows on ARM64's station parts (`launcher`, `mesh`, `runner`, `rescue`, `screen`, `shell-station`, `pion-reader`,
+  `station-pion`) are cross-built on Linux in `natives-build` as x64's are (`aarch64-pc-windows-gnullvm`, zig's
+  `aarch64-windows-gnu`), and a branch that changes the station runs them on `windows-11-arm` in `station-win-arm64` (its tests in `station-win-arm64-tests` and `station-win-arm64-installer`: a PowerShell takes 20-30 s to start there). A
+  new target's first shell-station and mesh, cold, take longer than a branch job's 5 minutes, and a branch's warmed
+  Cargo cache is evicted within minutes: its archives were built once elsewhere and put in `native-artifacts` by key, as
+  main's `--publish` puts them, so natives-build plans only what changes after. Its build
+  (mbui's out/win-arm64 and out/mbc/win-arm64, made by the build) and units (`mbui-win-arm64-store-*`) never share x64's: the target is in `CL`, which neither
+  moon's nor mbc's keys see, so an x64 object would pass for an ARM64 one.

@@ -1,6 +1,7 @@
 // Workspace, account, preset and settings view topics.
 
 import "base_codec"
+import "present"
 import "protocol"
 import "sql"
 import "views"
@@ -116,12 +117,20 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
   match views::project_profiles(
     self.db,
     ws_scope,
+    present::fm_served,
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     lang=self.lang,
+    decorate=Some(self.profile_decorator()),
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
+}
+
+/// A station's profile as its rows are made of it (`present.ts` `profile`): its plan, its check in words and its tone.
+fn ClientCore::profile_decorator(self : ClientCore) -> (base_codec::Json) -> base_codec::Json {
+  let lang = self.lang
+  fn(p : base_codec::Json) -> base_codec::Json { present::present_profile(p, lang) }
 }
 
 /// The `profilesOverview` topic.
@@ -131,14 +140,20 @@ fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, t
     _ => self.workspace
   }
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_workspace(ws_scope))
-  match views::project_profiles_overview(
+  match views::profiles_overview_items(
     self.db,
     ws_scope,
-    self.rt.now(),
+    present::fm_served,
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     lang=self.lang,
+    decorate=Some(self.profile_decorator()),
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    // (its stations' last hours, `GET /profiles/pace`'s `profilePace`, are not read by this core: its pools are
+    // reckoned of the accounts' rows alone, as the TypeScript core's are before a station says them)
+    sql::SqlResult::Ok(items) => {
+      let pools = present::profiles_overview(items, fn(_st : String) -> base_codec::Json { base_codec::Json::Null }, self.rt.now(), self.utc_offset_min)
+      return Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfilesOverviewView", pools), None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
@@ -190,6 +205,7 @@ fn ClientCore::evaluate_prefs_topic(self : ClientCore, id : Int64, topic : proto
     device_app=self.device_app,
     device_locale=self.device_locale,
     device_phone=self.device_phone,
+    font_origin_of=self.cloud_origin,
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

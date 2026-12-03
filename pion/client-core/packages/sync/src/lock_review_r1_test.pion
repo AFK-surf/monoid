@@ -317,11 +317,12 @@ test "review r2: a cold start with every station unreachable reads the cloud" {
   r1_must(core.held_genesis_of(LW_WS) == Some(lw_hash(g)) && core.lock_cloud_only_marked(LW_WS), "held as the cloud's alone")
 }
 
-test "review r1: a member out refused for the vaults forgets nothing noted of them" {
+test "review r1: a member taken out has what was noted of them let go of as they go (`unnote`)" {
   let w = mw_world("r1-unnote", [mv_st()], [mv_st()])
-  w.core.note(LW_WS, "u-alice", "u-alice", "admin")
-  w.core.roster_moved_k(LW_WS, RosterAct::MemberOut("u-alice"), fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit { () })
-  r1_must(mv_pref(w.core, "lockAdded").contains("u-alice"), "the note kept")
+  w.core.note(LW_WS, "u-bob", "u-bob", "admin")
+  r1_must(mv_pref(w.core, "lockAdded").contains("u-bob"), "noted")
+  w.core.roster_moved_k(LW_WS, RosterAct::MemberOut("u-bob"), fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit { () })
+  r1_must(!mv_pref(w.core, "lockAdded").contains("u-bob"), "the note let go of")
 }
 
 test "review r2: a statement or a web page's entry whose workspace went before it was sent asks the cloud nothing" {

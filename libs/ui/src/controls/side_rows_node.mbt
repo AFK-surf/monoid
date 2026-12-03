@@ -206,7 +206,7 @@ fn coming_node(
   color : () -> Int64,
   loc~ : SourceLoc,
 ) -> Unit {
-  let stroke = size * icon_stroke / 24.0
+  let stroke = icon_stroke * size / 24.0
   let ring = size * coming_ring / 24.0 + stroke
   parent.box(made_for=loc, fn(b) {
     b.width(Is(Some(size))).height(Is(Some(size))).lines_up(Is(Some(Middle))) |> ignore
@@ -258,7 +258,7 @@ fn coming_node(
 fn updating_node(parent : @view.View, size : Double, color : () -> Int64, loc~ : SourceLoc) -> Unit {
   let pi = 3.141592653589793
   let k = size / 24.0
-  let stroke = 1.75 * k
+  let stroke = icon_stroke * k
   let mid = size / 2.0
   let window = 13.0 * k
   let wmid = window / 2.0
@@ -275,7 +275,7 @@ fn updating_node(parent : @view.View, size : Double, color : () -> Int64, loc~ :
     b
     .width(Is(Some(size)))
     .height(Is(Some(size)))
-    .lines(By(fn() { [@ui.line(@ui.arc(mid, mid, 8.5 * k, from=0.0, sweep=2.0 * pi), width=stroke, color=color())] }))
+    .lines(By(fn() { [@ui.line(@ui.arc(mid, mid, coming_ring / 2.0 * k, from=0.0, sweep=2.0 * pi), width=stroke, color=color())] }))
     |> ignore
     b.box(fn(w) {
       w

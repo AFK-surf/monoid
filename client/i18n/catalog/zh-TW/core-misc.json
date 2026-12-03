@@ -28,7 +28,6 @@
   "core-misc.call.already_answered": "已有人回覆",
   "core-misc.call.base64.device_key": "裝置金鑰不是 base64",
   "core-misc.call.bad_update_notice": "參數無效：更新提示的操作或版本無效",
-  "core-misc.call.models_saving": "正在儲存模型",
   "core-misc.call.no_chat": "對話不存在",
   "core-misc.call.no_picture": "沒有這張圖片",
   "core-misc.call.pending_gone": "這個對話沒有發出去，已從這台裝置上移除，無法復原。請建立新對話重新傳送",
@@ -369,9 +368,11 @@
   "core-misc.vault.stationsUnreachable": "部分 station 暫時無法連線：請待所有 station 上線後重試",
   "core-misc.vault.plainLocked": "金鑰現在都存入加密的金鑰庫：請更新對應 station 後重試",
   "core-misc.vault.memberNotOnStation": "所選成員尚未連線過此 station，請先更新 station 或等該成員連線後再新增",
-  "core-misc.vault.askStationOld": "目前 station 版本較舊，暫不支援傳送授權申請：請先更新 station，或請管理員在金鑰庫「裝置」中手動授權",
+  "core-misc.vault.askStationOld": "目前 station 版本較舊，暫不支援指定授權人：請先更新 station、選擇「通知所有管理員」，或請管理員在金鑰庫「裝置」中手動授權",
   "core-misc.vault.askNoStation": "目前沒有線上的 station 接收授權申請，請稍後重試，或請管理員在金鑰庫「裝置」中手動授權",
   "core-misc.vault.askRefused": "station 拒絕了此裝置的授權申請（此裝置不在 station 目前認可的受信任裝置中）：請在「設定 › 金鑰」或「設定 › 安全」核對受信任裝置後重試",
+  "core-misc.vault.askTargetInvalid": "所選授權人目前無法為此金鑰庫授權，請重新選擇一位授權人或通知所有管理員",
+  "core-misc.vault.askUnconfirmed": "授權申請未能覆蓋 station 上的舊紀錄，請重試",
   "core-misc.vault.joinStationOld": "目前 station 版本較舊，暫不支援申請加入團隊金鑰庫：請先更新 station，或請管理員直接將你加入",
   "core-misc.vault.joinNoStation": "目前沒有線上的 station 接收加入申請，請稍後重試",
   "core-misc.vault.joinRefused": "station 拒絕了此裝置的加入申請（此裝置不在 station 目前認可的受信任裝置中）：請在「設定 › 金鑰」或「設定 › 安全」核對受信任裝置後重試",
@@ -381,6 +382,7 @@
   "core-misc.vault.removeOffline": "團隊金鑰庫主 station 目前離線，暫不能移除成員，請待 station 上線後重試",
   "core-misc.vault.browseEmpty": "其他工作區暫無可共享的個人金鑰",
   "core-misc.reader.gone": "這本書已經不在了，請重新開啟",
+  "core-misc.reader.markdown": "Markdown 檔案暫時無法在閱讀器中開啟，請用檔案預覽開啟它",
   "core-misc.personal.begunMeanwhile": "你的受信任裝置剛剛有了變化：請查看現在的狀態，仍然需要的話再操作一次",
   "core-misc.personal.unheld": "你的 station 和 still.fail 都沒有給出能核實的受信任裝置紀錄，這台裝置不會照著它們來。請點「傳送核准請求」，讓你的其他受信任裝置核准它；如果它們都不在了，選「我的其他裝置都不在了」",
   "core-misc.personal.noKey": "這台裝置存不了裝置金鑰，請用桌面或 Android app",
@@ -453,5 +455,8 @@
   "core-misc.gitIdentity.signedOut": "此帳號尚未登入，請先登入後再設定 Git 提交署名",
   "core-misc.gitIdentity.valueRequired": "請至少填寫 Git 姓名或 Git 電子郵件",
   "core-misc.gitIdentity.nameInvalid": "Git 姓名需為單行，且不超過 256 個字元",
-  "core-misc.gitIdentity.emailInvalid": "請填寫 name@example.com 這樣的電子郵件"
+  "core-misc.gitIdentity.emailInvalid": "請填寫 name@example.com 這樣的電子郵件",
+  "core-misc.vault.recoveryRootMissing": "站點尚未同步新的受信任裝置清單，請連線後重試恢復",
+  "core-misc.vault.recoveryIncomplete": "金鑰庫已重新綁定，但有 {n} 條金鑰尚未遷移完成，請再次輸入 24 個恢復詞繼續完成恢復",
+  "core-misc.vault.recoveryUnverified": "無法驗證該金鑰庫的原受信任裝置紀錄；若仍有舊裝置在線請先同步後重試，或稍後待站點同步完成再試"
 }

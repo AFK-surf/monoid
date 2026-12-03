@@ -223,6 +223,14 @@ fn main(_world : World) -> Unit {
     run_or_exit("sessions-host", run_sessions_host_suite(), "{\"ok\":true,\"sessions_host_sqlite\":true}")
     return
   }
+  if mode == "--admin-zstd" {
+    run_or_exit("admin-zstd", run_admin_zstd_suite(), "{\"ok\":true,\"admin_zstd_shell\":true}")
+    return
+  }
+  if mode == "--skill-read" {
+    run_or_exit("skill-read", run_skill_read_suite(), "{\"ok\":true,\"skill_read_disk\":true}")
+    return
+  }
   if mode == "--daemon-sqlite" {
     run_or_exit("daemon-sqlite", run_daemon_sqlite_suite(), "{\"ok\":true,\"daemon_sqlite\":true}")
     return
@@ -235,6 +243,8 @@ fn main(_world : World) -> Unit {
       ("readops", run_readops_suite),
       ("sessions-host", run_sessions_host_suite),
       ("daemon-sqlite", run_daemon_sqlite_suite),
+      ("admin-zstd", run_admin_zstd_suite),
+      ("skill-read", run_skill_read_suite),
     ]
     for i in 0..<suites.length() {
       let (name, f) = suites[i]
@@ -247,12 +257,12 @@ fn main(_world : World) -> Unit {
       }
     }
     let _ = host_shim::write_stdout_line(
-      "{\"ok\":true,\"store_sqlite\":true,\"drive_fs_probe\":true,\"vault_sqlite\":true,\"readops_sqlite\":true,\"sessions_host_sqlite\":true,\"daemon_sqlite\":true}",
+      "{\"ok\":true,\"store_sqlite\":true,\"drive_fs_probe\":true,\"vault_sqlite\":true,\"readops_sqlite\":true,\"sessions_host_sqlite\":true,\"daemon_sqlite\":true,\"admin_zstd_shell\":true,\"skill_read_disk\":true}",
     )
     return
   }
   let _ = host_shim::write_stderr_line(
-    "usage: station-test-harness [--all|--store|--drive-fs|--vault|--readops|--sessions-host|--daemon-sqlite]",
+    "usage: station-test-harness [--all|--store|--drive-fs|--vault|--readops|--sessions-host|--daemon-sqlite|--admin-zstd|--skill-read]",
   )
   host_shim::exit_process(2)
 }

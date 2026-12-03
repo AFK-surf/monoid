@@ -2,6 +2,10 @@
 
 The root MIT license covers this project's original work. It does not replace licenses or copyright notices for third-party code and assets.
 
+## Central Icons (UI icons)
+
+142 UI icons in `design/icons/*.svg` (and their generated outputs in `libs/ui/src/controls/icon_data.mbt`, `web/ui/src/icons.tsx`, and `apps/mbui/src/sfbase/web_assets.mbt`) are sourced from **Central Icons** by David & Storm GbR - iconists (`@central-icons-react/round-outlined-radius-2-stroke-2` and `@central-icons-react/round-filled-radius-2-stroke-2`, v1.2.31, <https://iconists.co/central>). They are embedded under the commercial [Iconists License Agreement](https://iconists.co/license) and are **excluded from the root MIT License**; they may not be extracted or redistributed separately as an icon library or asset pack.
+
 ## Vendored Rust crates
 
 These patched crates come from the corresponding crates.io releases. The iroh and iroh-mdns-address-lookup MIT/Apache license texts were restored from the upstream revisions recorded in those releases’ `.cargo_vcs_info.json` (`f2eb930dda3779c6d852b72f3712aacd6e573ab1` and `87fdd7ea1a902845695f8f685c1905f096b3d02d`). Preserve their license files when redistributing them; local changes are described in [vendor/README.md](vendor/README.md).

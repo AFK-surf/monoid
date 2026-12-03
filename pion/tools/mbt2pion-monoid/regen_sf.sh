@@ -11,7 +11,8 @@ set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-export PATH="$HOME/.pion/bin:$PATH"
+# (appended, never ahead of the caller's PATH: an old ~/.pion/bin/pionc would win over the pinned one)
+export PATH="$PATH:$HOME/.pion/bin"
 if [ -d /opt/homebrew/bin ]; then
   export PATH="/opt/homebrew/bin:$PATH"
 fi

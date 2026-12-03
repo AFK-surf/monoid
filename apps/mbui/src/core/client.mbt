@@ -1947,15 +1947,17 @@ fn head_id(text : String) -> Int? {
 
 ///|
 /// The id of a message written as head_id reads it, and whether it is a whole value (`{"id":<digits>,"value":`).
+/// Uses `wire_byte_len`/`wire_byte_at` and `string_matches_at` so scanning is strictly O(1) with zero copying on both
+/// MoonBit (UTF-16) and Pion (raw UTF-8 bytes, where ASCII `< 0x80` is self-synchronizing).
 fn head_of(text : String) -> (Int, Bool)? {
   let lead = "{\"id\":"
   guard text.has_prefix(lead) else { return None }
-  let n = text.length()
-  let mut i = lead.length()
+  let n = wire_byte_len(text)
+  let mut i = wire_byte_len(lead)
   let mut id = 0
   let from = i
   while i < n && i - from < 9 {
-    let ch = text.unsafe_get(i).to_int()
+    let ch = wire_byte_at(text, i)
     if ch < 48 || ch > 57 {
       break
     }
@@ -1963,10 +1965,9 @@ fn head_of(text : String) -> (Int, Bool)? {
     i += 1
   }
   guard i > from else { return None }
-  let rest = text.exact_view(start=i)
-  if rest.has_prefix(",\"value\":") {
+  if string_matches_at(text, i, ",\"value\":") {
     Some((id, true))
-  } else if rest.has_prefix(",\"delta\":") {
+  } else if string_matches_at(text, i, ",\"delta\":") {
     Some((id, false))
   } else {
     None
@@ -2033,15 +2034,15 @@ pub fn Client::later(self : Client, text : String) -> Bool {
 let max_safe_wire_int : Int64 = 9007199254740991L
 
 ///|
-/// Compares an ASCII pattern against `text` at UTF-16 code-unit offset `start` without constructing a `StringView`
-/// (which would abort if a speculative probe offset lands on a UTF-16 low surrogate).
+/// Compares an ASCII pattern against `text` at native code-unit offset `start` without constructing a `StringView`
+/// (which would abort on a UTF-16 low surrogate in MoonBit or allocate a full copy in Pion).
 fn string_matches_at(text : String, start : Int, pat : String) -> Bool {
-  let plen = pat.length()
-  if start < 0 || start + plen > text.length() {
+  let plen = wire_byte_len(pat)
+  if start < 0 || start + plen > wire_byte_len(text) {
     return false
   }
   for i = 0; i < plen; i = i + 1 {
-    if text.unsafe_get(start + i) != pat.unsafe_get(i) {
+    if wire_byte_at(text, start + i) != wire_byte_at(pat, i) {
       return false
     }
   }
@@ -2061,8 +2062,8 @@ fn string_matches_at(text : String, start : Int, pat : String) -> Bool {
 /// form (whitespace, duplicate tail keys, extra trailing fields, non-integer or out-of-range numbers, or invalid
 /// preceding value token) returns `None` so the caller falls back to full `@json.parse`.
 fn tail_wire_gen(text : String) -> (Int64?, Int?, Int?)? {
-  let n = text.length()
-  if n < 4 || text.unsafe_get(n - 1).to_int() != '}'.to_int() {
+  let n = wire_byte_len(text)
+  if n < 4 || wire_byte_at(text, n - 1) != '}'.to_int() {
     return None
   }
   let mut pos = n - 1
@@ -2079,7 +2080,7 @@ fn tail_wire_gen(text : String) -> (Int64?, Int?, Int?)? {
     let min_i = if pos > 17 { pos - 17 } else { 0 }
     let mut i = pos - 1
     while i >= min_i {
-      let ch = text.unsafe_get(i).to_int()
+      let ch = wire_byte_at(text, i)
       if ch >= ch_0 && ch <= ch_9 {
         i -= 1
       } else {
@@ -2091,16 +2092,16 @@ fn tail_wire_gen(text : String) -> (Int64?, Int?, Int?)? {
     if dlen == 0 || dlen > 16 {
       break
     }
-    if i < 0 || text.unsafe_get(i).to_int() != ch_colon {
+    if i < 0 || wire_byte_at(text, i) != ch_colon {
       break
     }
     if string_matches_at(text, i - 7, ",\"conn\"") {
-      if conn is Some(_) || (dlen > 1 && text.unsafe_get(start_digits).to_int() == ch_0) {
+      if conn is Some(_) || (dlen > 1 && wire_byte_at(text, start_digits) == ch_0) {
         return None
       }
       let mut v = 0L
       for j = start_digits; j < end_digits; j = j + 1 {
-        v = v * 10L + (text.unsafe_get(j).to_int() - ch_0).to_int64()
+        v = v * 10L + (wire_byte_at(text, j) - ch_0).to_int64()
       }
       if v > max_safe_wire_int {
         return None
@@ -2109,23 +2110,23 @@ fn tail_wire_gen(text : String) -> (Int64?, Int?, Int?)? {
       pos = i - 7
       count += 1
     } else if string_matches_at(text, i - 10, ",\"authGen\"") {
-      if auth_gen is Some(_) || dlen > 9 || (dlen > 1 && text.unsafe_get(start_digits).to_int() == ch_0) {
+      if auth_gen is Some(_) || dlen > 9 || (dlen > 1 && wire_byte_at(text, start_digits) == ch_0) {
         return None
       }
       let mut v = 0
       for j = start_digits; j < end_digits; j = j + 1 {
-        v = v * 10 + (text.unsafe_get(j).to_int() - ch_0)
+        v = v * 10 + (wire_byte_at(text, j) - ch_0)
       }
       auth_gen = Some(v)
       pos = i - 10
       count += 1
     } else if string_matches_at(text, i - 11, ",\"vaultGen\"") {
-      if vault_gen is Some(_) || dlen > 9 || (dlen > 1 && text.unsafe_get(start_digits).to_int() == ch_0) {
+      if vault_gen is Some(_) || dlen > 9 || (dlen > 1 && wire_byte_at(text, start_digits) == ch_0) {
         return None
       }
       let mut v = 0
       for j = start_digits; j < end_digits; j = j + 1 {
-        v = v * 10 + (text.unsafe_get(j).to_int() - ch_0)
+        v = v * 10 + (wire_byte_at(text, j) - ch_0)
       }
       vault_gen = Some(v)
       pos = i - 11
@@ -2138,7 +2139,7 @@ fn tail_wire_gen(text : String) -> (Int64?, Int?, Int?)? {
     return None
   }
   // In valid compact JSON, the token immediately preceding the peeled `,` must end a JSON value.
-  let prev = text.unsafe_get(pos - 1).to_int()
+  let prev = wire_byte_at(text, pos - 1)
   let ok_prev = prev == '}'.to_int() ||
     prev == ']'.to_int() ||
     prev == '"'.to_int() ||
@@ -2285,7 +2286,7 @@ fn Client::unheld_at(self : Client, id : Int, text : String) -> Bool {
   }
   let what = self.let_go_of.get(id).unwrap_or("?")
   let (k, b) = self.unheld_counts.get(what).unwrap_or((0, 0))
-  self.unheld_counts[what] = (k + 1, b + text.length())
+  self.unheld_counts[what] = (k + 1, b + wire_byte_len(text))
   true
 }
 

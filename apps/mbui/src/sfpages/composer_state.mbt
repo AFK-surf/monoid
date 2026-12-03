@@ -22,6 +22,12 @@ fn composer_wants_open(w : Writing, roomy~ : Bool, focused~ : Bool, lingers~ : B
 /// core's say comes a moment after them, its topic; send pressed meanwhile is not lost: what goes is the core's to
 /// take, composer.take, nothing taken nothing sent); never while it is `locked`.
 fn composer_ready(w : Writing, locked~ : Bool) -> Bool {
+  // (a message of its history shown: what shows goes, with the draft's files and quotes; the draft's words do not)
+  if recall_shown(w.key).on {
+    return !locked &&
+      !w.starting.get() &&
+      (w.field.composed_said().trim() != "" || w.files.get().length() > 0 || w.quotes.get().length() > 0)
+  }
   (w.ready.get() || (w.field.composed_said().trim() != "" && !w.starting.get())) && !locked
 }
 
@@ -43,6 +49,19 @@ fn composer_submit(src : Source, w : Writing, station : String, locked~ : Bool, 
       }
       _ => ()
     }
+  }
+  // (a message of its history shown: sent as it shows, the draft's words left as they are and back in the field as it
+  // goes (composer_recall.mbt))
+  if recall_on(w.key) {
+    let words = w.field.commit_composing()
+    recall_edited(src, w, words) |> ignore
+    @sfbase.send_sharing(src, w.key, station, words.trim(chars=" \n\t").to_owned(), fn() {
+      recall_sending[w.key] = words
+      send(w)
+      recall_sending.remove(w.key)
+      recall_sent(w)
+    })
+    return true
   }
   writing_text(src, w, w.field.commit_composing())
   @sfbase.send_sharing(src, w.key, station, w.text.get().trim(chars=" \n\t").to_owned(), fn() { send(w) })

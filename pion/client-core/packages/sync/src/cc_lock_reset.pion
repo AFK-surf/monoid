@@ -322,7 +322,7 @@ pub fn ClientCore::moved_roster_covered(self : ClientCore, ws : String, entries 
             Some(x) => x
             None => return false
           }
-          match lock::fold_person(es, sub, c) {
+          match lock::fold_person(es, sub, native_person_crypto()) {
             Ok(p) => if p.genesis != g { return false }
             Err(_) => return false
           }
@@ -426,6 +426,10 @@ pub fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : 
   // (a read begun before is never held after: it would pin what ended again, `lock_read_part`'s `ends`)
   let p = self.lock_read_part(ws)
   p.ends += 1
+  // (what stations said of the lock that ended let go of: no head of it left to stand for one not held, and the read
+  // that ended it decided none, `known`)
+  p.heads.clear()
+  p.known = true
   // (none held now, said so where a digest stood: the next lock held is a move of the authorization)
   self.lock_digest_by_ws.set(ws, LOCK_NONE_DIGEST)
   self.lock_sec_digest_by_ws.set(ws, LOCK_NONE_DIGEST)

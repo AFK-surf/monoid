@@ -9,7 +9,7 @@ import { after, test } from "node:test";
 import { zstdDecompressSync } from "node:zlib";
 import {
   ANY_RUNNING, AUTO, type AuthorKind, CARD_BEFORE, CLOSED_CARD_AFTER_POSTS, CLOSED_THREAD_SINCE, DELIVERY_INSERT_IF_ABSENT, DELIVERY_INSERT_IF_MEMBER, type EntryRow, HEARD_IN, IN_USE_SESSION_PATHS, JOBS_ENDS, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, type JobRow, LATEST_DECISIONS, LATEST_DECISIONS_SCOPED_NO_TIME, LEGACY_LATEST_DECISIONS, LEGACY_LATEST_DECISIONS_SCOPED, LEGACY_LATEST_DECISIONS_SCOPED_FALLBACK, LIVE_SESSIONS, LOGIN_CARDS, MODELS_USED_BY,
-  MANUAL, MEMBER_JOIN_IF_NEEDED, type NewMessage, OPTIONS_BEFORE, PEOPLE_SAID_AFTER, POST_AFTER_FIRST, POST_AFTER_INDEXED, POST_BLOCKS_READY, ROUTER_WORKSPACE_MISMATCH, RUNNING_SESSIONS, SAID_SINCE, SCHEMA_VERSION, SESSION_JOBS, SESSION_OF_RUNTIME, SESSION_THREAD_BY_ID, STATS_OF, Store, type StoreChange, THREAD_INSERT_IF_ABSENT, decisionScopedWithSession, newMessage,
+  MANUAL, MEMBER_JOIN_IF_NEEDED, MESSAGE_COUNT, type NewMessage, OPTIONS_BEFORE, PEOPLE_SAID_AFTER, POST_AFTER_FIRST, POST_AFTER_INDEXED, POST_BLOCKS_READY, ROUTER_WORKSPACE_MISMATCH, RUNNING_SESSIONS, SAID_SINCE, SCHEMA_VERSION, SESSION_JOBS, SESSION_OF_RUNTIME, SESSION_THREAD_BY_ID, STATS_OF, Store, type StoreChange, THREAD_INSERT_IF_ABSENT, UNREAD_COUNT, decisionScopedWithSession, newMessage,
 } from "../src/store/store.ts";
 import { addClientColumn, addListState, firstDelivery, MERGED, SCHEMA } from "../src/store/schema.ts";
 import { ARCHIVE_POLICY, LEGACY_ARCHIVE_POLICY, installArchivePolicyIndex } from "../src/store/archive-policy-index.ts";
@@ -1700,7 +1700,7 @@ test("jobs: started, said, ended and cleared", () => {
   store.jobEnded("j1", "exited", 0);
   assert.deepEqual(store.clearEndedJobs("a"), [["j1", "/w/a/j1.log"]]);
   assert.deepEqual(store.listJobs(null), []);
-  assert.deepEqual(h.changes.slice(-2), [{ type: "session", key: "a" }, { type: "jobRemoved", id: "j1", session: "a" }]);
+  assert.deepEqual(h.changes.slice(-3), [{ type: "session", key: "a" }, { type: "jobRemoved", id: "j1", session: "a" }, { type: "workload" }]);
   h.stop();
 });
 
@@ -2464,4 +2464,42 @@ test("jobsEnds reads state and endedAt from job_ends alone, by its key, leaving 
   });
   assert.deepEqual(ids, ["run1", "fail1", "missing", "done1", "run1"]);
   assert.deepEqual(store.jobsEnds(["done1"]), { done1: { state: "exited", endedAt: 2500 } });
+});
+
+test("unreadCount and messageCount use covering index entries_said and skip letters and edits", () => {
+  const store = memory();
+  const unreadPlan = (store.db.prepare(`EXPLAIN QUERY PLAN ${UNREAD_COUNT}`).all(1, 0, '["me@x"]') as { detail: string }[])
+    .map((r) => r.detail)
+    .join(" | ");
+  assert.match(unreadPlan, /USING COVERING INDEX entries_said/);
+  assert.doesNotMatch(unreadPlan, /sqlite_autoindex_entries_1/);
+
+  const messagePlan = (store.db.prepare(`EXPLAIN QUERY PLAN ${MESSAGE_COUNT}`).all(1) as { detail: string }[])
+    .map((r) => r.detail)
+    .join(" | ");
+  assert.match(messagePlan, /USING COVERING INDEX entries_said/);
+  assert.doesNotMatch(messagePlan, /sqlite_autoindex_entries_1/);
+
+  session(store, "a");
+  const thread = store.openThread("slack:T1", "C1", "9.1", null, null);
+  store.joinThread(thread.id, "a", "ds");
+  say(store, thread.id, "9.2", "person", "me@x", "first");
+  say(store, thread.id, "9.3", "agent", "a", "reply");
+  say(store, thread.id, "9.4", "person", "you@x", "follow-up");
+  store.editMessage("slack:T1", "C1", "9.1", "9.3", "reply, edited");
+  store.insertMessage({
+    ...newMessage(thread.id, "9.5", "agent", "peer", "From peer: note"),
+    letter: { way: "in", title: "peer", link: null },
+  });
+  store.insertLetter({ thread: thread.id, ts: "9.6", authorKind: "agent", author: "peer", text: "From peer: apart", letter: { way: "in", title: "peer", link: null } });
+  const legacySql = `SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND n > ? AND kind = 'message'
+    AND NOT (author_kind = 'person' AND author IN (SELECT value FROM json_each(?))) AND NOT (letter IS NOT NULL)`;
+  assert.deepEqual(store.slackIdentities(""), []);
+  const oldMessageCount = (store.db.prepare(legacySql).get(thread.id, -1, '[""]') as { c: number }).c;
+  const oldUnreadMe = (store.db.prepare(legacySql).get(thread.id, 0, '["me@x"]') as { c: number }).c;
+  assert.equal(store.messageCount(thread.id), 3, "counts everyone's non-letter messages, excluding edits and letters");
+  assert.equal(store.messageCount(thread.id), oldMessageCount, "matches the previous messageCount query on the same data");
+  assert.equal(store.unreadCount("me@x", thread.id), 2, "skips the viewer's own, edits, and letters");
+  assert.equal(store.unreadCount("me@x", thread.id), oldUnreadMe, "matches the previous unreadCount query on the same data");
+  assert.equal(store.unreadCount("you@x", thread.id), 2);
 });

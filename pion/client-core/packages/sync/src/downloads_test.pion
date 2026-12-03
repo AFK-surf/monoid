@@ -46,6 +46,8 @@ struct KeptSim {
   held_sets : Array[() -> Unit]
   /// A part's row refused (a disk full, a key taken).
   mut fail_part_put : Bool
+  /// What is written down of the files going up (`upload`), by upload id.
+  uploads : Map[String, String]
 }
 
 fn KeptSim::new(rt : effect::Runtime) -> KeptSim {
@@ -78,6 +80,7 @@ fn KeptSim::new(rt : effect::Runtime) -> KeptSim {
     hold_sets: false,
     held_sets: [],
     fail_part_put: false,
+    uploads: Map::new(),
   }
   holder.push(sim)
   sim
@@ -373,6 +376,20 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
     }
     return shell::AskResult::Ok(base_codec::json_int(1))
   }
+  if q == KEPT_UPLOAD_PUT {
+    self.uploads.set(p_str(p, 0), p_str(p, 1))
+    return shell::AskResult::Ok(base_codec::json_int(1))
+  }
+  if q == KEPT_UPLOAD_DROP {
+    self.uploads.remove(p_str(p, 0))
+    return shell::AskResult::Ok(base_codec::json_int(1))
+  }
+  if q == KEPT_UPLOAD_OF {
+    return match self.uploads.get(p_str(p, 0)) {
+      Some(j) => kj_rows([[base_codec::json_str(j)]])
+      None => kj_rows(none)
+    }
+  }
   if q == KEPT_ORIGIN_PUT {
     self.origin.set(p_str(p, 0), p_str(p, 1))
     return shell::AskResult::Ok(base_codec::json_int(1))
@@ -401,6 +418,25 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
     let ids = self.kept.keys()
     for i in 0..<ids.length() {
       if ids[i] > from && ids[i] < to {
+        rows.push([base_codec::json_str(ids[i])])
+      }
+    }
+    return kj_rows(rows)
+  }
+  if q == KEPT_NOT_CHATS || q == KEPT_CHAT_BETWEEN {
+    let rows : Array[Array[base_codec::Json]] = []
+    let ids = self.kept.keys()
+    for i in 0..<ids.length() {
+      let kind = match self.kept.get(ids[i]) {
+        Some(r) => if r.length() > 0 { sql::col_text(r, 0) } else { "" }
+        None => ""
+      }
+      let take = if q == KEPT_NOT_CHATS {
+        kind != "chat" && kind != "outbox"
+      } else {
+        ids[i] > p_str(p, 0) && ids[i] < p_str(p, 1) && kind == "chat"
+      }
+      if take {
         rows.push([base_codec::json_str(ids[i])])
       }
     }

@@ -262,7 +262,9 @@ fn ops_preset_profile_request(op : String, params : base_codec::Json) -> OpResul
       target: OpTarget::Station(station),
       method: "POST",
       path: "/profiles/" + id_enc + "/check",
-      body: None,
+      // (`byPerson`: asked by a person, which starts a model server the station runs itself; the core's own check of
+      // an account never seen checked sends none, `cc_calls_choose_pick.pion`, as a core from before does)
+      body: Some(base_codec::json_obj([("byPerson", base_codec::json_bool(true))])),
       fallback: None,
       effect: OpEffect::Overview,
     })

@@ -11,7 +11,8 @@ set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-export PATH="$HOME/.pion/bin:$PATH"
+# (appended, never ahead of the caller's PATH: an old ~/.pion/bin/pionc would win over the pinned one)
+export PATH="$PATH:$HOME/.pion/bin"
 if [ -d /opt/homebrew/bin ]; then
   export PATH="/opt/homebrew/bin:$PATH"
 fi
@@ -450,6 +451,9 @@ fn ffi_auth_scheme() -> String { "stillfail" }
 fn auth_scheme() -> String { ffi_auth_scheme() }
 fn auth_redirect() -> String { auth_scheme() + "://auth/callback" }
 fn auth_return_to() -> String { "/" }
+fn wire_byte_len(s : String) -> Int { s.length() }
+fn wire_byte_at(s : String, i : Int) -> Int { s.unsafe_get(i).to_int() }
+fn utf8_byte_len(s : String) -> Int { s.length() }
 """,
         ),
     },

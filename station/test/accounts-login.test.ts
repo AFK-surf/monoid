@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, lstatSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { claudeCodeOf, deviceCode, kiroChose, kiroLinked, type LoginJob, LoginManager, type LoginState, parse, stripAnsi, VERIFY_WAIT_MS } from "../src/accounts/login.ts";
+import { claudeCodeOf, deviceCode, kiroChose, kiroLinked, lastLines, type LoginJob, LoginManager, type LoginState, parse, stripAnsi, VERIFY_WAIT_MS } from "../src/accounts/login.ts";
 import { Accounts } from "../src/accounts/index.ts";
 import { checkProfile, loginCommand } from "../src/accounts/profiles.ts";
 import { kiroAccountFile, kiroData, KiroDriver, kiroHome, kiroMacAuthHome, kiroMethodNoted, kiroMethodOf, kiroNotedIn, kiroWhoami, noteKiroAccount } from "../src/agents/kiro.ts";
@@ -710,6 +710,8 @@ test("a Kiro sign-in under way is never put back by recovery, account check, or 
 
   const store = Store.open(":memory:", null);
   const config = new ConfigFile(dir);
+  const restarted: string[] = [];
+  let onRestart: (() => void) | null = null;
   const accounts = new Accounts({
     data: dir,
     store,
@@ -719,6 +721,13 @@ test("a Kiro sign-in under way is never put back by recovery, account check, or 
     loginCommands: { claude: "claude", codex: "codex", kiro: exe(join(dir, "kiro-cli")) },
     check: async () => ({ state: "ok", detail: "ok", models: null, checkedAt: 0 }),
     quota: async () => ({ state: "unsupported", windows: [], detail: null, checkedAt: 0 }),
+    hub: {
+      accounts: { setHealth() {}, healthOf: () => ({}) as never },
+      profileLoginChanged: (id) => {
+        restarted.push(id);
+        onRestart?.();
+      },
+    },
   });
   const viewer = { email: "owner@example.com" } as never;
   const wait = (state: LoginState) => upon((wake) => accounts.logins.changes(wake), () => (accounts.logins.get("k")?.state === state ? accounts.logins.get("k")! : undefined), `k ${state}`);
@@ -743,12 +752,16 @@ test("a Kiro sign-in under way is never put back by recovery, account check, or 
     assert.deepEqual(files.names(), ["data.sqlite3", "data.sqlite3-wal"]);
     assert.equal(files.db(), "signed in before");
     assert.equal(readFileSync(join(files.dir, "data.sqlite3-wal"), "utf8"), "old wal");
+    assert.equal(restarted.length, 0);
 
-    // Finishing done: an immediate check chains behind kiroDropAside and never overwrites the new sign-in.
+    // Finishing done: an immediate check chains behind kiroDropAside and never overwrites the new sign-in,
+    // and live Kiro sessions are told to restart onto the new SQLite database.
     await accounts.startLogin("k", viewer, "en");
     await wait("needs_approval");
     await approved.approve();
     await wait("done");
+    await upon((wake) => { onRestart = wake; return () => { onRestart = null; }; }, () => (restarted.includes("k") ? true : undefined), "k restarted");
+    assert.deepEqual(restarted, ["k"]);
     await accounts.check("k", "en");
     assert.deepEqual([files.names(), files.db()], [["data.sqlite3"], "signed in with Google"]);
   } finally {
@@ -929,5 +942,58 @@ test("macOS Kiro keeps multiple accounts isolated across login, checkProfile, an
   } finally {
     logins1.close();
     logins2.close();
+  }
+});
+
+test("Claude login failure preserves the trailing error instead of front-truncating after a long authorize URL", async () => {
+  const longUrl = `https://claude.com/cai/oauth/authorize?code=true&client_id=test&scope=${"x".repeat(520)}&state=st99`;
+  const combined = `Opening browser to sign in...\nIf the browser didn't open, visit: ${longUrl}\nPaste code here if prompted > Couldn't log in: That code wasn't accepted.`;
+  assert.equal(lastLines(combined), "Paste code here if prompted > Couldn't log in: That code wasn't accepted.");
+  assert.equal(lastLines("a\nb\nc\nd\ne\n"), "b\nc\nd\ne");
+  assert.equal(lastLines("   \n\r\n"), "");
+  const singleLong = `${"a".repeat(650)}TAIL_ERROR`;
+  const tail = lastLines(singleLong);
+  assert.equal([...tail].length, 600);
+  assert.ok(tail.startsWith("…") && tail.endsWith("TAIL_ERROR"), tail);
+
+  const dir = temp("login-claude-err");
+  const fake = join(dir, "fake-claude");
+  script(
+    fake,
+    [
+      "#!/bin/sh",
+      'echo "Opening browser to sign in..."',
+      `printf "If the browser didn't open, visit: ${longUrl}\\nPaste code here if prompted > "`,
+      'if [ -f "$CLAUDE_CONFIG_DIR/fail-early" ]; then',
+      '  echo "OAuth handshake failed: network unreachable" >&2',
+      "  exit 1",
+      "fi",
+      "IFS= read -r line",
+      `echo "Couldn't log in: That code wasn't accepted. Sign in again to get a new code." >&2`,
+      "exit 1",
+    ].join("\n"),
+  );
+  const logins = new LoginManager(dir, { claude: exe(fake), codex: exe(fake) });
+  const wait = (profile: string, state: LoginState) =>
+    upon((wake) => logins.changes(wake), () => (logins.get(profile)?.state === state ? logins.get(profile) : undefined), `${profile} ${state}`);
+  try {
+    // 1. After submitCode, the failure reports only the post-code error, not the startup banner or authorize URL.
+    const sub = { id: "sub-post", runtime: "claude" as const, home: join(dir, "homes", "sub-post") };
+    await logins.start(sub, "en");
+    await wait("sub-post", "needs_code");
+    await logins.submitCode("sub-post", "bad#st99", "en");
+    const postFailed = await wait("sub-post", "failed");
+    assert.equal(postFailed.error, "Couldn't log in: That code wasn't accepted. Sign in again to get a new code.");
+
+    // 2. Before submitCode, a non-zero exit after the long URL drops the URL and keeps the trailing error.
+    const earlyHome = join(dir, "homes", "sub-early");
+    mkdirSync(earlyHome, { recursive: true });
+    writeFileSync(join(earlyHome, "fail-early"), "1");
+    await logins.start({ id: "sub-early", runtime: "claude" as const, home: earlyHome }, "en");
+    const earlyFailed = await wait("sub-early", "failed");
+    assert.ok(earlyFailed.error!.includes("OAuth handshake failed: network unreachable"), earlyFailed.error!);
+    assert.ok(!earlyFailed.error!.includes("/oauth/authorize?"), earlyFailed.error!);
+  } finally {
+    await logins.close();
   }
 });

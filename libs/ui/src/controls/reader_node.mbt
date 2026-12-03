@@ -458,6 +458,19 @@ fn reader_column_node(
     |> ignore
     col.box(fn(l) {
       l.over(Is(true)) |> ignore
+      @ui.words_picked(l)
+      // (picked whole by ⌘A, copied as a drag over all of it copies it: reader_copied)
+      @ui.words_select_all(l, fn() { reader_copied(book, style().indent) }, has_text=fn() { book.chunks.length() > 0 })
+      l
+      .on_key(fn(k) {
+        if k.code == @ui.key_escape && k.mods == 0 && r.panel.untracked() == NoPanel && @ui.picked_words_in(l) != "" {
+          @ui.picked_let_go()
+          true
+        } else {
+          false
+        }
+      })
+      |> ignore
       l.scrolls_window(
         @view.Scroll::list(),
         fn() { keys },
@@ -1216,6 +1229,7 @@ fn reader_find_node(col : @view.View, r : Reading, paper : () -> ReaderPaper, do
             reader_lit_over(b, s)
             b.box(fn(w) {
               w
+              .lends(@view.runs_picker, fn(_) { Is((0, 0)) })
               .words_runs(By(fn() {
                 match (m(), r.book.get()) {
                   (Some(x), Some(bk)) => reader_snippet(bk.chunks[x.chunk], x, paper().accent)
@@ -1497,6 +1511,8 @@ fn reader_narrow_chrome(
       style_node(row, fn() { narrow_bar_row })
       row.box(fn(card) {
         let w = fn() { dmin(width() - narrow_bar_side, narrow_foot_most) }
+        r.foot_card = Some(card.id())
+        card.owns(fn() { if r.foot_card == Some(card.id()) { r.foot_card = None } }) |> ignore
         style_node(card, fn() { narrow_foot_box })
         card.width(By(fn() { Some(w()) })) |> ignore
         @glass.liquid_capsule_decorate(
@@ -1711,6 +1727,7 @@ fn reader_sheets(parent : @view.View, r : Reading, paper : () -> ReaderPaper, lo
         hugs_wide: false,
         steps: false,
         sheet_heads: false,
+        bare: false,
         heads: false,
         top: 0.0,
         most: None,

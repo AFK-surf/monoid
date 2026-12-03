@@ -351,22 +351,31 @@ test("a move asked again keeps a connect here once the station it goes to no lon
 // A station that takes a Feishu connect runs its connects again; its Comma connect keeps the one worker it has (the Comma
 // supervisor's alone), whether it was there as the station started or added since.
 for (const hot of [false, true]) test("a station taking a connect keeps one worker of its Comma connect " + (hot ? "added since it started" : "there as it started"), { skip, timeout: 60_000 }, async () => {
+  const feishu = await FakeFeishu.start();
+  closers.push(() => void feishu.close());
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   closers.push(() => { for (const c of server.clients) c.terminate(); server.close(); });
   const hello = new Set<string>();
+  let connections = 0;
+  let helloCount = 0;
   server.on("connection", (socket: any, req: any) => {
+    connections++;
     socket.on("message", (bytes: any) => {
       const msg = JSON.parse(String(bytes));
-      if (msg.method === "task.hello") hello.add(String(req.headers["x-salix-connector-instance-id"]));
+      if (msg.method === "task.hello") {
+        helloCount++;
+        hello.add(String(req.headers["x-salix-connector-instance-id"]));
+      }
       if (msg.type === "request") socket.send(JSON.stringify({ id: msg.id, type: "response", result: {} }));
     });
     socket.send(JSON.stringify({ type: "connected", connector_run_id: "run_1", device_id: "dev_1", product: "cft" }));
   });
   await once(server, "listening");
   const cm = { id: "cm", kind: "comma", enabled: true, comma: { server: "http://127.0.0.1:" + (server.address() as any).port, token: "fixture" } };
-  const f = { id: "f", kind: "feishu", enabled: false, feishu: { appId: "fixture", appSecret: "fixture" } };
-  const { a, b, stations: [source, dest] } = await pair(["source", "dest"], [{ profiles: [], connects: [f] }, { profiles: [], connects: hot ? [] : [cm] }]);
+  const f = { id: "f", kind: "feishu", enabled: true, feishu: { appId: "cli_test", appSecret: "fixture", domain: "feishu" } };
+  const { a, b, stations: [source, dest] } = await pair(["source", "dest"], [{ profiles: [], connects: [f] }, { profiles: [], connects: hot ? [] : [cm] }], [{ STILLFAIL_FEISHU_API: feishu.base }, { STILLFAIL_FEISHU_API: feishu.base }]);
   const log = () => `${source.err().slice(-600)}\n${dest.err().slice(-600)}`;
+  await given("source Feishu connected", () => feishu.sockets.some((s) => s.readyState === 1), log);
   if (hot) {
     const file = join(b.data, "config.json");
     writeFileSync(file, JSON.stringify({ ...readJson(file), connects: [cm] }));
@@ -375,13 +384,17 @@ for (const hot of [false, true]) test("a station taking a connect keeps one work
   }
   await given("one Comma worker ready", () => hello.size === 1, log);
   assert.equal(server.clients.size, 1);
+  assert.equal(connections, 1);
+  const feishuSocketsBefore = feishu.sockets.length;
   const moved = await http(source.door, "/admin-api/move", { body: { all: true, to: b.id } });
   assert.equal(moved.status, 202, moved.text);
   const last = await given("the whole move ended", ended(source.door, b.id), log, 30_000);
   assert.equal(last.failed, null, JSON.stringify(last));
   await given("the Feishu connect there", async () => (await http(dest.door, "/admin-api/connects")).json?.connects?.some((c: any) => c.id === "f@" + a.id), log);
-  // (a second worker, started as the connects ran again, says hello at once: given its time before counting)
-  await new Promise((r) => setTimeout(r, 400));
+  // Deterministic barrier: wait for dest's connect reconcile to actually bring up the moved Feishu connect.
+  await given("dest Feishu connect online after reconcile", () => feishu.sockets.length > feishuSocketsBefore && feishu.sockets.slice(feishuSocketsBefore).some((s) => s.readyState === 1), log, 30_000);
+  assert.equal(connections, 1, "exactly one Comma connection across reconcile");
+  assert.equal(helloCount, 1, "exactly one Comma task.hello across reconcile");
   assert.equal(server.clients.size, 1, "one Comma socket");
   assert.equal(hello.size, 1, "the Comma worker it had");
   await Promise.all([source.stop(), dest.stop()]);

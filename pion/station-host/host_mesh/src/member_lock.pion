@@ -45,12 +45,20 @@ fn query_value(query : String, key : String) -> Option[String] {
   None
 }
 
-fn Plane::lock_route(self : Plane, viewer : Viewer, method : String, query : String, body : String, secs : Int64) -> (Int, String) {
+fn Plane::lock_route(self : Plane, viewer : Viewer, method : String, query : String, body : String, now : Int64, secs : Int64) -> (Int, String) {
   let store = self.client.store
   let ws = if viewer.home { None } else { Some(viewer.workspace) }
   if method == "GET" {
+    let _ = store.reload_lock_if_changed(secs.to_double())
     let after = match query_value(query, "after") { Some(v) => match base_codec::parse_int64_str(v) { Some(n) => n; None => -1L }; None => -1L }
-    let fields : Array[(String, form::Json)] = [("head", head_of(store, ws)), ("entries", form::Json::Arr(store.lock_after(after, ws=ws)))]
+    let head_j = head_of(store, ws)
+    let fields : Array[(String, form::Json)] = [("head", head_j), ("entries", form::Json::Arr(store.lock_after(after, ws=ws)))]
+    if head_j is form::Json::Null {
+      match store.lock_reset(ws=ws, self_station_id=self.client.key.id) {
+        Some(r) => fields.push(("reset", station_cloud::lock_reset_receipt_to_json(r)))
+        None => ()
+      }
+    }
     if after >= 0L {
       let at = store.lock_after(after - 1L, ws=ws)
       if at.length() > 0 {
@@ -60,31 +68,71 @@ fn Plane::lock_route(self : Plane, viewer : Viewer, method : String, query : Str
         }
       }
     }
-    fields.push(("takes", form::Json::Arr([])))
-    fields.push(("serves", form::Json::Arr([form::Json::Str("forks")])))
+    fields.push(("takes", form::Json::Arr([form::Json::Str("person")])))
+    let serves : Array[form::Json] = [form::Json::Str("person"), form::Json::Str("forks"), form::Json::Str("bodies")]
+    match self.members.builds.of_lock_devices(store, ws, secs.to_double()) {
+      Some(bj) => { serves.push(form::Json::Str("builds")); fields.push(("builds", bj)) }
+      None => ()
+    }
+    fields.push(("serves", form::Json::Arr(serves)))
     return lock_said(200, fields)
   }
   if method != "POST" { return lock_said(405, [("error", form::Json::Str("GET or POST"))]) }
   if viewer.read_only() { return lock_said(403, [("error", form::Json::Str("a viewer reads, and changes nothing here"))]) }
   let said = match base_codec::json_parse(if body == "" { "{}" } else { body }) { Ok(v) => station_rules_bridge::base_to_form(v); Err(_) => return lock_said(400, [("error", form::Json::Str("invalid JSON"))]) }
-  if form::json_field(Some(said), "person") is Some(form::Json::Arr(_)) {
-    return lock_said(409, [("error", form::Json::Str("this station does not keep personal locks yet"))])
-  }
   let keep = form::json_field(Some(said), "keep") is Some(form::Json::Bool(true))
+  match form::json_field(Some(said), "person") {
+    Some(form::Json::Arr(person_chain)) => {
+      let pin_opt = match store.locked(secs.to_double(), ws=ws) {
+        Some(eff) => match eff.state { Some(s) => s.persons.get(viewer.sub); None => None }
+        None => None
+      }
+      let pin = match pin_opt { Some(p) => p; None => return lock_said(409, [("error", form::Json::Str("no lock of their own bound here"))]) }
+      match station_rules_bridge::person_fold(person_chain, viewer.sub, verify_fn=store.verify_fn) {
+        Ok(pf) if pf.genesis == pin => ()
+        Ok(_) => return lock_said(409, [("error", form::Json::Str("not the lock bound here"))])
+        Err(e) => return lock_said(409, [("error", form::Json::Str(lock::error_msg(e)))])
+      }
+      match take_person_chain(store, viewer.sub, viewer.workspace, person_chain, keep, secs.to_double()) {
+        Err((status, msg)) => return lock_person_refused(status, msg)
+        Ok((_, chosen, on_chosen, off_arr)) => {
+          self.ask_new_kept_person_locks(secs)
+          self.members_changed(secs)
+          let fields : Array[(String, form::Json)] = []
+          if off_arr.length() > 0 { fields.push(("off", off_of(off_arr))) }
+          if !on_chosen {
+            let hh = if chosen.length() > 0 { form::Json::Str(station_cloud::hash_of_entry(chosen[chosen.length() - 1])) } else { form::Json::Null }
+            fields.push(("error", form::Json::Str(PERSON_AT_ODDS)))
+            fields.push(("head", form::Json::Obj([("seq", form::Json::Num((chosen.length() - 1).to_double())), ("hash", hh)])))
+            return lock_said(409, fields)
+          }
+          return lock_said(200, fields)
+        }
+      }
+    }
+    _ => ()
+  }
   let entries : Array[form::Json] = []
+  let mut has_moved = false
   let raw = match form::json_field(Some(said), "entries") { Some(form::Json::Arr(a)) => a; _ => [] }
   for r in raw {
-    match station_rules_bridge::as_entry(r) { Some(e) => entries.push(e); None => return lock_said(400, [("error", form::Json::Str("entries: lock entries"))]) }
+    match station_rules_bridge::as_entry(r) {
+      Some(e) => {
+        if station_cloud::entry_kind(e) == "moved" { has_moved = true }
+        entries.push(e)
+      }
+      None => return lock_said(400, [("error", form::Json::Str("entries: lock entries"))])
+    }
   }
   if entries.length() == 0 { return lock_said(400, [("error", form::Json::Str("entries: lock entries"))]) }
-  let now = secs.to_double()
+  let now_d = secs.to_double()
   if store.chain(ws=ws) is None {
     if viewer.role != "owner" { return lock_said(403, [("error", form::Json::Str("only the workspace's owner turns its lock on"))]) }
-    for e in entries {
-      if station_cloud::entry_kind(e) == "moved" { return lock_said(403, [("error", form::Json::Str("this station does not take a moved lock yet"))]) }
+    if has_moved {
+      return self.pin_moved_lock(viewer, ws, entries, said, now, secs)
     }
-    let brought = match station_rules_bridge::fold(entries, Some(now)) { Ok(s) => s; Err(e) => return lock_said(409, [("error", form::Json::Str(lock::error_msg(e)))]) }
-    match lock::admit(brought, viewer.sub, viewer.device, viewer.lock_base, viewer.lock_proof, now, mesh_lock_crypto()) {
+    let brought = match station_rules_bridge::fold(entries, Some(now_d)) { Ok(s) => s; Err(e) => return lock_said(409, [("error", form::Json::Str(lock::error_msg(e)))]) }
+    match lock::admit(brought, viewer.sub, viewer.device, viewer.lock_base, viewer.lock_proof, now_d, mesh_lock_crypto()) {
       Ok(_) => ()
       Err(e) => return lock_said(409, [("error", form::Json::Str(lock::error_msg(e)))])
     }
@@ -93,9 +141,14 @@ fn Plane::lock_route(self : Plane, viewer : Viewer, method : String, query : Str
       _ => return lock_said(403, [("error", form::Json::Str("the lock is brought by its owner"))])
     }
   }
-  match store.keep_lock(entries, Some(now), ws=ws, fork=keep) {
+  match store.keep_lock(entries, Some(now_d), ws=ws, fork=keep) {
     Err(e) => lock_said(409, [("error", form::Json::Str(e)), ("head", head_of(store, ws))])
     Ok(t) => {
+      if t.taken > 0 {
+        self.members_changed(secs)
+        self.mark_lock_sync_dirty()
+        self.sync_locks_look(now, secs)
+      }
       let head = head_of(store, ws)
       let last = station_cloud::hash_of_entry(entries[entries.length() - 1])
       let mut on = false
@@ -163,7 +216,20 @@ fn Plane::workspaces_route(self : Plane, door : Door, sid : Int64, viewer : View
 }
 
 fn Plane::join_ask(self : Plane, j : Joining) -> Unit {
-  let args = base_codec::json_obj([("method", base_codec::json_str("POST")), ("url", base_codec::json_str(j.prep.url)), ("headers", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("content-type"), base_codec::json_str("application/json")])])), ("timeoutMs", base_codec::json_int(30000))])
+  let fields = [("method", base_codec::json_str("POST")), ("url", base_codec::json_str(j.prep.url)), ("headers", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("content-type"), base_codec::json_str("application/json")])])), ("timeoutMs", base_codec::json_int(30000))]
+  // (the control plane's own origin through its entry as config.json names it now, the request's bytes sent once;
+  // a malformed entry refuses the canonical origin's request as transport.ts does: cloud_entry.pion)
+  if station_cloud::provider_eq(j.prep.provider, station_cloud::Provider::Stillfail) && canonical_cloud_origin(j.prep.url).is_some() {
+    match self.cloud_entry.read() {
+      Ok(Some(ce)) => { for f in ce.race_fields(j.prep.url) { fields.push(f) } }
+      Ok(None) => ()
+      Err(why) => {
+        match self.members.doors.get(j.conn) { Some(door) => self.member_reply(door, j.stream, 409, "application/json", json_error(409, why).1); None => () }
+        return
+      }
+    }
+  }
+  let args = base_codec::json_obj(fields)
   self.serial -= 1L
   host_shim::shell_call(self.serial, "fetch", base_codec::json_stringify(args), Some(j.prep.bodies[j.at].to_bytes()))
   self.members.joins.set(self.serial, j)

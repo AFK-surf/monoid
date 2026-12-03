@@ -821,3 +821,32 @@ test "bottom bar: station trouble dot renders on the 3rd fixed slot (stations) f
     msg="station trouble dot cx=\{dot_cx} expected=\{expected_dot_cx} (3rd fixed slot top-right)",
   )
 }
+
+///|
+test "bar menu: 4th More slot shows standalone chevrons-up-down when unselected and morphs to [icon + small muted chevrons-up-down] when an overflow place is active" {
+  let (t, _) = bar_at_rest()
+  let (xs, y) = bar_places_at()
+  let places = menu_places()
+  // Unselected (primary tab `chats` active): more_chosen == 0.0, standalone chevrons-up-down centered on 4th slot.
+  assert_true(bar.more_chosen.value_at(t.time()).abs() < 0.001, msg="unselected more_chosen should be 0.0")
+  let chev_idle = t.reachable("icon:chevrons-up-down")
+  assert_true(chev_idle.length() >= 1, msg="standalone chevrons-up-down should be reachable on 4th slot")
+  assert_true((chev_idle[0].0 - xs[3]).abs() < 1.5, msg="unselected chevron cx=\{chev_idle[0].0} expected=\{xs[3]}")
+  // Open menu and pick an overflow place (`remote`): morphs smoothly to more_chosen == 1.0.
+  t.tap(xs[3], y)
+  t.run_shown(@ui.move_most_ms)
+  assert_true(menu_read(t, places))
+  let row = t.reachable("=" + place_label(places[1]))
+  assert_true(row.length() >= 1)
+  t.tap(row[0].0, row[0].1)
+  t.run_shown(@ui.move_most_ms * 2.0)
+  assert_eq(place_of(app.nav.top()), Some(places[1]))
+  assert_true((bar.more_chosen.value_at(t.time()) - 1.0).abs() < 0.001, msg="selected more_chosen should settle at 1.0")
+  let chev_sel = t.reachable("icon:chevrons-up-down")
+  assert_true(chev_sel.length() >= 1, msg="selected small chevrons-up-down should remain reachable")
+  // Return to primary tab (`chats`): morphs smoothly back to more_chosen == 0.0.
+  t.tap(xs[0], y)
+  t.run_shown(@ui.move_most_ms * 2.0)
+  assert_eq(place_of(app.nav.top()), Some("chats"))
+  assert_true(bar.more_chosen.value_at(t.time()).abs() < 0.001, msg="returned to primary tab: more_chosen should settle at 0.0")
+}

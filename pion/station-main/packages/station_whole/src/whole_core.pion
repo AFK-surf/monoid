@@ -1209,6 +1209,7 @@ pub fn WholeCore::handle_peer_rpc(
   method : String,
   params : form::Json,
   now_ms : Int64,
+  require_person_trust : Bool = false,
 ) -> Result[form::Json, String] {
   if self.shut_down {
     return Err("station is shutting down")
@@ -1220,7 +1221,9 @@ pub fn WholeCore::handle_peer_rpc(
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
 
   // MixedRig isolation boundary: rig workspaces can NEVER invoke full-station RPCs.
-  if station_common::str_array_contains(self.config.rig_workspaces, workspace) {
+  // Check live `is_rig_workspace` (not only static startup `rig_workspaces`) so unpinned/pending joined rigs and
+  // runtime `rig.join` / `rig.full` transitions are handled without restart.
+  if (self.rig.deps.is_rig_workspace)(workspace) {
     if !station_rig::is_rig_allowed(method) {
       return Err("method not allowed for rig workspace: " + method)
     }
@@ -1230,15 +1233,15 @@ pub fn WholeCore::handle_peer_rpc(
     // Pass top-level params directly alongside `method` (matching `station_rig` wire contract).
     let req_obj = build_rig_request_obj(method, params)
     if method.starts_with("rig.") {
-      match self.rig.heard(peer_station, req_obj, workspace) {
+      match self.rig.heard(peer_station, req_obj, workspace, require_person_trust=require_person_trust) {
         Ok(res) => return Ok(res)
-        Err(refusal) => return Err(station_rig::refusal_code_str(refusal.code) + ": " + refusal.message)
+        Err(refusal) => return Err(refusal.message)
       }
     }
     // Enforce signed grant / live-clock expiry / revocation / freeze / ungated allowlist!
     match self.rig.guard_request(workspace, peer_station, req_obj) {
       Ok(_) => ()
-      Err(refusal) => return Err(station_rig::refusal_code_str(refusal.code) + ": " + refusal.message)
+      Err(refusal) => return Err(refusal.message)
     }
     // Real `RemoteManager` execution for rig RPCs (wire-aligned with `rig_helpers.pion` & `remote.ts`):
     let session = form_param_str(params, "session").unwrap_or("")

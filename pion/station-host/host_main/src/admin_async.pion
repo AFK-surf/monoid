@@ -35,6 +35,7 @@ enum AdminTask {
   Search(AdminSearchReq, host_http::Pending)
   Drive(host_connects::DriveViewer, String, ImmArray[(String, String)], String, host_http::Pending)
   UiAsk(String, host_http::Pending)
+  CheckUpdates(String, host_http::Pending)
 }
 
 struct AdminPool {
@@ -127,6 +128,7 @@ fn reply_admin_task_cancelled(task : AdminTask) -> Unit {
     Search(_, d) => d
     Drive(_, _, _, _, d) => d
     UiAsk(_, d) => d
+    CheckUpdates(_, d) => d
   }
   let _ = done.send(r)
 }
@@ -255,6 +257,14 @@ fn run_admin_task(
     }
     UiAsk(raw, done) => {
       let _ = done.send(execute_ui_ask(w, s, ui_ctx, raw))
+    }
+    // (on this pool's thread, never the upkeep actor's: its feed and runtimes' versions take seconds)
+    CheckUpdates(app, done) => {
+      let reply = match host_upkeep::check_station_updates(w, data, app, stop) {
+        Ok(body) => host_http::Reply::{ status: 200, body: body }
+        Err(e) => upkeep_err(500, e)
+      }
+      let _ = done.send(reply)
     }
   }
 }

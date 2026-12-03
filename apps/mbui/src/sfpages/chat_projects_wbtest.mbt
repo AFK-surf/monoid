@@ -191,6 +191,16 @@ test "proposal bar: strictly 2 buttons on same row at 320x568 @ 1.3x with zero a
     }
     _ => fail("missing create/edit buttons")
   }
+  // Two-zone liquid glass card shell (kind==6) + full-bleed 0.5pt ask_tray hairline
+  let glass = t.drawn_glass().filter(fn(g) { g.4 == 6 && g.2 >= 200.0 })
+  assert_eq(glass.length(), 1, msg="expected 1 liquid glass proposal card")
+  let card = glass[0]
+  assert_true(
+    t.drawn_rects().iter().any(fn(r) {
+      (r.0 - card.0).abs() < 0.5 && (r.2 - card.2).abs() < 0.5 && (r.3 - 0.5).abs() < 0.1
+    }),
+    msg="expected full-bleed 0.5pt ask_tray hairline on proposal card",
+  )
   assert_eq(t.audit(), [])
 }
 

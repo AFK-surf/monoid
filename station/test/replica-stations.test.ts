@@ -1153,6 +1153,53 @@ test("FolderPlace caches head metadata by (mtimeMs, size), skips re-reading head
   assert.equal((JSON.parse(readFileSync(headPath1, "utf8")) as Head).to, 1);
 });
 
+test("FolderPlace.drop with allowCurrentGenTranscripts lets go of the current head's transcripts, never its chats' files or another generation's", async () => {
+  const root = dataDir("folder-drop-current-transcripts");
+  const place = new FolderPlace(root);
+  const origin = id("a");
+  const gen1 = "1000-aaaaaaaa";
+  const gen2 = "2000-bbbbbbbb";
+  const fChat = id("1");
+  const fTr = id("3");
+  const fOld = id("4");
+  const head = (gen: string, to: number, files: Record<string, number>, transcriptFiles: Record<string, number>): Head => ({
+    v: 1, origin, workspace: HOME, gen, name: "n", dataDir: "/d", made: to * 1000, to, batches: [],
+    files, transcriptFiles, chats: 1, messages: to, bytes: 0, runs: [{ run: "12345678", from: 1 }],
+  });
+  for (const f of [fChat, fTr, fOld]) await place.putFile(HOME, origin, f, Buffer.from(f));
+  await place.put(HOME, origin, gen1, "head", "head.json", Buffer.from(JSON.stringify(head(gen1, 1, {}, { [fOld]: 1 }))));
+  await place.put(HOME, origin, gen2, "head", "head.json", Buffer.from(JSON.stringify(head(gen2, 2, { [fChat]: 1 }, { [fTr]: 1 }))));
+  const has = (f: string) => existsSync(join(root, HOME, origin, "files", f));
+  // Without it, every file a head names stays.
+  await place.drop(HOME, origin, gen2, [], [fChat, fTr, fOld]);
+  assert.ok(has(fChat) && has(fTr) && has(fOld));
+  // With it, the current head's transcripts go; its chat's file and an older generation's transcript stay.
+  await place.drop(HOME, origin, gen2, [], [fChat, fTr, fOld], { allowCurrentGenTranscripts: true });
+  assert.ok(has(fChat), "the chat's own file stays");
+  assert.ok(!has(fTr), "the current head's transcript goes");
+  assert.ok(has(fOld), "another generation's transcript stays");
+});
+
+test("a keeper holding a copy with transcripts at the same head lets them go once levelled without them, its chats kept", async () => {
+  const root = dataDir("keeper-same-head-transcripts");
+  const place = new FolderPlace(root);
+  const origin = id("a");
+  const gen = "1000-aaaaaaaa";
+  const fChat = id("1");
+  const fTr = id("3");
+  const head: Head = {
+    v: 1, origin, workspace: HOME, gen, name: "n", dataDir: "/d", made: 2000, to: 2, batches: [],
+    files: { [fChat]: 1 }, transcriptFiles: { [fTr]: 1 }, chats: 1, messages: 2, bytes: 0, runs: [{ run: "12345678", from: 1 }],
+  };
+  for (const f of [fChat, fTr]) await place.putFile(HOME, origin, f, Buffer.from(f));
+  await place.put(HOME, origin, gen, "head", "head.json", Buffer.from(JSON.stringify(head)));
+  const done = await level(place, HOME, { head, batch: async () => Buffer.alloc(0), sources: async () => new Map() }, null, { includeTranscripts: false });
+  assert.equal(done.behind, false);
+  assert.ok(existsSync(join(root, HOME, origin, "files", fChat)), "the chat's file stays");
+  assert.ok(!existsSync(join(root, HOME, origin, "files", fTr)), "the transcript goes at once, the head unchanged");
+  assert.equal(done.known.files.has(fTr), false);
+});
+
 test("level() fast path, missing+oldFiles cleanup, includeTranscripts:false drop, and overlap ENOENT semantics", async () => {
   const origin = id("a");
   const gen = "1000-aaaaaaaa";

@@ -21,6 +21,8 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   fs_write_atomic_bytes(dir + "/hub.json", ("{\"pid\":" + pid + "}").to_bytes())?
   fs_write_atomic_bytes(dir + "/health.json", health(w,pid,ver).to_bytes())?
   fs_write_atomic_bytes(dir + "/mcp.json", ("{\"port\":" + m + "}").to_bytes())?
+  host_clear_watch(watch)
+  answer_requests(w,data,dir)
   // (as the Node station says it: what its agents and the side tests find the door by)
   io_eprintln(w, "agents' door open url=http://127.0.0.1:" + m + "/mcp")
   if control.fd >= 0 {
@@ -29,13 +31,14 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
     if tcp_write(w, control.fd, lines) != lines.length() { return Ok(()) }
   }
   if !events.send(host_http::Publication::{name: "ready", data: "{\"pid\":" + pid + "}"}) { return Err("events actor exited") }
-  answer_requests(w,data,dir)
   let mut next_heartbeat = clock_monotonic_us() + 1000000L
   while true {
     let left = next_heartbeat - clock_monotonic_us()
     if left <= 0L {
       let update = health(w, pid,ver)
       fs_write_atomic_bytes(dir + "/health.json", update.to_bytes())?
+      host_clear_watch(watch)
+      answer_requests(w,data,dir)
       if !events.send(host_http::Publication::{name: "health", data: update}) { return Err("events actor exited") }
       if control.fd >= 0 { let ping = "{\"heartbeat\":true}\n"; if tcp_write(w,control.fd,ping) != ping.length() { return Ok(()) } }
       next_heartbeat = clock_monotonic_us() + 1000000L

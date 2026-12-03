@@ -281,12 +281,17 @@ fn StationEvents::apply_sse_session_removed(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.run("UPDATE job SET open = 0 WHERE station = ? AND open = 1 AND session = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(key),
-  ]) {
+  // (`closeSessionJobs`: each open job of it over, written anew so it is among the latest kept, `store::jobs_kept`)
+  match store::open_jobs_of_session(b, self.station, key) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Ok(ids) => {
+      for jid in ids {
+        match store::job_close_in_burst(b, self.closed_jobs, self.station, jid) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+    }
   }
   self.sessions.remove(key)
   pending_events.push(CoreEvent::SessionChanged(self.station, key, false))
@@ -360,6 +365,12 @@ fn StationEvents::apply_sse_job(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(rows[0]) } else { None }
   }
+  // One over that was never held here is written only while its card is shown (`putJob`'s `keepClosed`, `jobShown`):
+  // of hundreds of stations' short jobs in the background, none of which any page shows, each was a row and a write.
+  let shown = self.job_shown
+  if !open && existing.is_none() && !shown(self.station, jid) {
+    return sql::SqlResult::Ok(0)
+  }
   let now_open = if open { 1 } else { 0 }
   let ord = match existing { Some(r) => sql::col_double(r, 0); None => 0.0 }
   let chat = match existing { Some(r) => sql::col_opt_text(r, 2); None => None }
@@ -369,6 +380,9 @@ fn StationEvents::apply_sse_job(
     None => false
   }
   if !unchanged {
+    if !open {
+      self.closed_jobs.wrote(1)
+    }
     match b.run(sql_job_upsert(), params=[
       base_codec::json_str(self.station),
       base_codec::json_str(jid),
@@ -765,6 +779,7 @@ fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
               ])
             }) {
               sql::SqlResult::Ok(_) => {
+                self.overview_refused = None
                 self.outbox.tell(overview_changed(self.station))
                 let cb = self.on_overview_written
                 cb(self.station)
@@ -774,6 +789,9 @@ fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
           }
           _ => ()
         }
+      } else if reply.status >= 400 {
+        self.overview_refused = Some((reply.status, reply.body))
+        self.outbox.tell(overview_changed(self.station))
       }
       _ => ()
     }

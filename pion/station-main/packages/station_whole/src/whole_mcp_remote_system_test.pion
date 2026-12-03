@@ -676,6 +676,13 @@ test "w17e2a system tools: station_version, archive_policy, relays, station_move
 
   let vl = handle_system_domain_tool(port, "/tmp/rs-t5", "ws-1", st, "ws-1", "sess-ws1", "station_version", base_codec::json_obj([("action", base_codec::json_str("list"))]), 50000L)
   rs_assert(!vl.is_error && rs_reply_text(vl).contains("\"engine\":\"pion\"") && rs_reply_text(vl).contains("\"version\":\"0.1.999\""), "station_version list mismatch")
+  // Left out or empty, action lists; one it does not know is still refused.
+  let vbare = handle_system_domain_tool(port, "/tmp/rs-t5", "ws-1", st, "ws-1", "sess-ws1", "station_version", base_codec::json_obj([]), 50000L)
+  rs_assert(!vbare.is_error && rs_reply_text(vbare) == rs_reply_text(vl), "station_version without action lists")
+  let vempty = handle_system_domain_tool(port, "/tmp/rs-t5", "ws-1", st, "ws-1", "sess-ws1", "station_version", base_codec::json_obj([("action", base_codec::json_str(""))]), 50000L)
+  rs_assert(!vempty.is_error && rs_reply_text(vempty) == rs_reply_text(vl), "station_version empty action lists")
+  let vother = handle_system_domain_tool(port, "/tmp/rs-t5", "ws-1", st, "ws-1", "sess-ws1", "station_version", base_codec::json_obj([("action", base_codec::json_str("other"))]), 50000L)
+  rs_assert(vother.is_error && rs_reply_text(vother).contains("action: list, update, back or wait"), "station_version unknown action refused")
 
   // station_version wait without updater must honestly error (zero fake update-wait.json)
   let vw = handle_system_domain_tool(
@@ -1055,4 +1062,44 @@ test "rescue_r2b station_rescue gating and deferred intent capture" {
     Some(intent) => rs_assert(intent.peer_id == "deadbeef0002", "expected exact station id deadbeef0002")
     None => panic("expected pending intent for exact station id")
   }
+}
+
+test "station_task run prepares then starts, never starts after a refused prepare, and checks key and command first" {
+  let (fs, _, _) = rs_test_fs_with_symlink(fn() -> Int64 { 30000L })
+  let (st, _) = rs_test_mem_store_port()
+  let dispatched : Array[String] = []
+  let port = McpRemoteSystemPort::{
+    ..default_mcp_remote_system_port("st-self", "0.1.999", fs),
+    list_stations: fn(_ws : String) -> Array[McpStationPeer] { [rs_test_peer("st-self", "self-box", "ws-1", true, "whole")] },
+    dispatch_remote_task: fn(_ws : String, _sess : String, _target : String, action : String, args : base_codec::Json) -> Result[base_codec::Json, String] {
+      dispatched.push(action)
+      match base_codec::json_get(args, "command") {
+        Some(base_codec::Json::Str(c)) if c == "refuse" && action == "prepare" => Err("key k1 was used with other inputs")
+        _ => Ok(base_codec::json_obj([("state", base_codec::json_str(action))]))
+      }
+    },
+  }
+  let call = fn(fields : Array[(String, base_codec::Json)]) -> station_tools::ToolReply {
+    let all : Array[(String, base_codec::Json)] = [("station", base_codec::json_str("self-box"))]
+    for i in 0..<fields.length() {
+      all.push(fields[i])
+    }
+    handle_remote_domain_tool(port, "/tmp/rs-run", st, "ws-1", "sess-ws1", "station_task", base_codec::json_obj(all), 30000L)
+  }
+  let ok = call([("action", base_codec::json_str("run")), ("key", base_codec::json_str("k1")), ("command", base_codec::json_str("echo hi"))])
+  rs_assert(!ok.is_error, "run failed: " + rs_reply_text(ok))
+  rs_assert(dispatched.length() == 2 && dispatched[0] == "prepare" && dispatched[1] == "start", "run must prepare then start")
+  rs_assert(rs_reply_text(ok).contains("start"), "run answers with start's answer")
+
+  dispatched.clear()
+  let refused = call([("action", base_codec::json_str("run")), ("key", base_codec::json_str("k1")), ("command", base_codec::json_str("refuse"))])
+  rs_assert(refused.is_error && rs_reply_text(refused).contains("other inputs"), "a refused prepare is the answer")
+  rs_assert(dispatched.length() == 1 && dispatched[0] == "prepare", "no start after a refused prepare")
+
+  dispatched.clear()
+  let no_key = call([("action", base_codec::json_str("run")), ("command", base_codec::json_str("echo hi"))])
+  rs_assert(no_key.is_error && rs_reply_text(no_key) == "key is required for run", "run needs key")
+  let no_cmd = call([("action", base_codec::json_str("run")), ("key", base_codec::json_str("k3")), ("command", base_codec::json_str("  "))])
+  rs_assert(no_cmd.is_error && rs_reply_text(no_cmd) == "command is required for run", "run needs command")
+  rs_assert(dispatched.length() == 0, "nothing prepared or started on a refused call")
 }
