@@ -79,29 +79,41 @@ fn real_dir(dir : String) -> String { station_sys::realpath(dir).unwrap_or(dir) 
 fn within_or_at(path : String, dir : String) -> Bool { path == dir || path.starts_with(dir + "/") }
 
 // The room of a chat whose workspace is `ws`, as it really is (path_guard.pion `session_room_of_path`): the
-// `<data>/sessions/<kind>/<id>` it is in, None for a workspace outside the data directory, which has none.
+// `<data>/sessions/<kind>/<id>` it is named in (the data directory as named or as it really is), None for a workspace
+// outside the data directory, which has none.
 fn room_of(data : String, ws : String) -> Option[String] {
-  let sessions = data + "/sessions"
-  if !ws.starts_with(sessions + "/") { return None }
-  let parts = ws.slice(sessions.length() + 1, ws.length()).split("/")
-  if parts.length() < 2 { return None }
-  for i in 0..<2 { if parts[i] == "" || parts[i] == "." || parts[i] == ".." { return None } }
-  Some(real_dir(sessions + "/" + parts[0] + "/" + parts[1]))
+  for root in [data, real_dir(data)] {
+    let sessions = root + "/sessions"
+    if !ws.starts_with(sessions + "/") { continue }
+    let parts = ws.slice(sessions.length() + 1, ws.length()).split("/")
+    if parts.length() < 2 { return None }
+    for i in 0..<2 { if parts[i] == "" || parts[i] == "." || parts[i] == ".." { return None } }
+    return Some(real_dir(sessions + "/" + parts[0] + "/" + parts[1]))
+  }
+  None
+}
+
+// Whether `real` (a directory as it really is) may hold a chat's files (path_guard.pion `export_attachment_allowed`):
+// outside the data directory's sessions, or in the chat's own room (a workspace outside the data directory has none).
+fn in_own_room(data : String, ws : String, real : String) -> Bool {
+  if !within_or_at(real, real_dir(data + "/sessions")) { return true }
+  match room_of(data, ws) { Some(room) => within_or_at(real, room); None => false }
 }
 
 // A chat's uploads directory as it really is, where it may be (path_guard.pion `export_attachment_allowed`, the rule
-// the copies' export holds its files to): a directory, or a link to a directory on another disk, never into the data
-// directory's sessions outside the chat's own room (a workspace outside the data directory has none); None where it
-// may not be. What is under it is opened from it a part at a time, no link followed (`file_in`).
+// the copies' export holds its files to): a directory, or a link to a directory on another disk, either in no other
+// chat's room (`in_own_room`, a workspace named through a link to another's included); None where it may not be.
+// What is under it is opened from it a part at a time, no link followed (`file_in`).
 fn uploads_of(data : String, ws : String) -> Option[String] {
   let up = ws + "/uploads"
-  let st = match station_sys::lstat_raw(up) { Some(st) => st; None => return Some(up) }
-  if st.starts_with("dir|") { return station_sys::realpath(up) }
-  if !st.starts_with("link|") { return None }
-  let real = station_sys::realpath(up)?
+  let real = match station_sys::lstat_raw(up) {
+    // (not made yet: where it would be, its workspace as it really is)
+    None => return if in_own_room(data, ws, real_dir(ws)) { Some(up) } else { None }
+    Some(st) if st.starts_with("dir|") || st.starts_with("link|") => station_sys::realpath(up)?
+    Some(_) => return None
+  }
   match station_sys::lstat_raw(real) { Some(t) if t.starts_with("dir|") => (); _ => return None }
-  let cross_room = within_or_at(real, real_dir(data + "/sessions")) && (match room_of(data, ws) { Some(room) => !within_or_at(real, room); None => true })
-  if cross_room { None } else { Some(real) }
+  if in_own_room(data, ws, real) { Some(real) } else { None }
 }
 
 // `path` under `dir` (as said, or as `real`, `dir` as it really is), as a path relative to it; None where it is not a
@@ -122,40 +134,68 @@ fn bytes_in(real : String, name : String) -> Option[Bytes] {
   match station_sys::read_file_under_nofollow_capped(real, name, MAX_UPLOAD.to_int64()) { Ok(b) => Some(b); Err(_) => None }
 }
 
+// What is there already as `as_name` in `dest`, where `name` in `from` was to go: the same file sent again (true), or a
+// conflict.
+fn same_there(from : String, name : String, dest : String, as_name : String) -> Result[Bool, String] {
+  match (bytes_in(from, name), bytes_in(dest, as_name)) {
+    (Some(a), Some(b)) if a == b => Ok(false)
+    _ => Err("a different file of that name is in the chat's uploads: send it again")
+  }
+}
+
 // `name` published into `dest` (as it really is) from `from` (a directory as it really is) without writing over
-// anything: a file of that name there already is the same one sent again, or a conflict.
+// anything (true): a file of that name there already is the same one sent again (false), or a conflict; Err("") where
+// the disks do not let it be linked there (another disk, or one with no links).
 fn publish_into(from : String, name : String, dest : String, as_name : String) -> Result[Bool, String] {
   match station_sys::publish_noreplace_under_nofollow("/", from.slice(1, from.length()) + "/" + name, dest.slice(1, dest.length()) + "/" + as_name) {
     Ok(_) => Ok(true)
-    Err(-7) => match (bytes_in(from, name), bytes_in(dest, as_name)) {
-      (Some(a), Some(b)) if a == b => Ok(false)
-      _ => Err("a different file of that name is in the chat's uploads: send it again")
-    }
-    // (one the disk does not link: moved instead where nothing is there, files.ts `moveFile`)
-    Err(_) if station_sys::lstat_raw(dest + "/" + as_name) is None => {
-      if station_sys::rename(from + "/" + name, dest + "/" + as_name) { Ok(true) } else { Err("") }
-    }
+    Err(_) if station_sys::lstat_raw(dest + "/" + as_name) is Some(_) => same_there(from, name, dest, as_name)
     Err(_) => Err("")
   }
 }
 
+// `bytes` written as `name` in `dir` (as it really is), a file made there for them alone, never one there before
+// (-7); one written in part let go of.
+fn write_new(dir : String, name : String, bytes : Bytes) -> Result[Unit, Int] {
+  let h = station_sys::create_excl_open_under_nofollow(dir, name, mode=420)?
+  let wrote = station_sys::file_pwrite(h, 0L, bytes)
+  let closed = station_sys::file_rw_close(h)
+  match wrote {
+    Ok(_) if closed => Ok(())
+    _ => { let _ = station_sys::unlink_under_nofollow(dir, name); Err(-1) }
+  }
+}
+
 // A file waiting in the uploads (`name` in `staged`, as it really is) taken into a chat's uploads (`dest`, as it really
-// is), as hub.ts `moveFile` does, never written over another: published there; where it cannot be (another disk), copied
-// beside it and then published, and let go of here, an error where it cannot be let go of (the file there kept for a
-// retry).
+// is), as hub.ts `moveFile` does, never written over another: linked there; where it cannot be (another disk), copied
+// whole beside it under a name of its own and linked into place; where the disk has no links, written as a new file in
+// its place. Then let go of here, an error where it cannot be (the file there kept for a retry).
 fn take_upload(staged : String, name : String, dest : String) -> Result[Unit, String] {
   let not_taken = Err("the file was not uploaded")
   match publish_into(staged, name, dest, name) {
-    Ok(true) => return Ok(())
-    Ok(false) => ()
+    Ok(_) => ()
     Err(e) if e != "" => return Err(e)
     Err(_) => {
       let bytes = match bytes_in(staged, name) { Some(b) => b; None => return not_taken }
-      // (a name of its own beside it, never one another try left there)
-      let part = PART_PREFIX + station_sys::random_hex(8).unwrap_or("0") + "-" + name
-      if station_sys::lstat_raw(dest + "/" + part) is Some(_) { return not_taken }
-      match station_sys::write_atomic_under_nofollow(dest, part, bytes, mode=420) { Ok(_) => (); Err(_) => return not_taken }
-      let published = publish_into(dest, part, dest, name)
+      let mut part = ""
+      for _ in 0..<3 {
+        let rand = match station_sys::random_hex(8) { Ok(r) => r; Err(_) => return not_taken }
+        match write_new(dest, PART_PREFIX + rand + "-" + name, bytes) {
+          Ok(_) => { part = PART_PREFIX + rand + "-" + name; break }
+          Err(-7) => ()
+          Err(_) => return not_taken
+        }
+      }
+      if part == "" { return not_taken }
+      let published = match publish_into(dest, part, dest, name) {
+        Err(e) if e == "" => match write_new(dest, name, bytes) {
+          Ok(_) => Ok(true)
+          Err(-7) => same_there(dest, part, dest, name)
+          Err(_) => Err("")
+        }
+        r => r
+      }
+      // (only the one made here let go of)
       let _ = station_sys::unlink_under_nofollow(dest, part)
       match published { Ok(_) => (); Err(e) => return if e == "" { not_taken } else { Err(e) } }
     }
@@ -193,6 +233,8 @@ fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : b
           // (sent again after the first try got here: moved already)
           if station_sys::lstat_raw(staged_real + "/" + name) is Some(_) {
             if !file_in(staged_real, name) { return Err("the file was not uploaded") }
+            // (where it may be, before anything is made there)
+            if uploads_of(data, wss[0]) is None { return Err("the file was not uploaded") }
             if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) { return Err("the file was not uploaded") }
             let dest = match uploads_of(data, wss[0]) { Some(d) => d; None => return Err("the file was not uploaded") }
             take_upload(staged_real, name, dest)?
