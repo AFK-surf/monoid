@@ -100,6 +100,13 @@ if [ ! -x "$PREFIX/bin/pionc$EXE" ]; then
   OUT_DIR="$PION_SRC/out"
   RT_DIR="$PION_SRC/runtime"
   mkdir -p "$OUT_DIR"
+  # (Git Bash's /tmp on GitHub's Windows runners is the user's temp under its 8.3 short name, C:/Users/RUNNER~1/...,
+  # where pionc at pion#313 on, emitting amd64_win objects directly, fails to write its CAS units ("failed to write CAS
+  # unit ssa"); the runner's own temp, D:/a/_temp, has no short name. pion's CI bootstraps under MSYS2's /tmp.)
+  if [ -n "$EXE" ] && [ -n "${RUNNER_TEMP:-}" ]; then
+    TMPDIR="$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || printf '%s' "$RUNNER_TEMP")"
+    export TMPDIR
+  fi
   TMP_DIR="$(mktemp -d)"
   trap 'rm -rf "$TMP_DIR"' EXIT
 
