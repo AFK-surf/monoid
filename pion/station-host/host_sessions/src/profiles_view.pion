@@ -3,6 +3,7 @@ import "host_mesh"
 import "host_upkeep"
 import "sql_db"
 import "station_common"
+import "station_drivers"
 import "station_tools"
 
 // The profiles as the overview says them (accounts/index.ts `profilesView`), the same to the station's own door and a
@@ -30,9 +31,36 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
     let id = field(p,"id")
     if id == "" { continue }
     // (a member sees the copies that serve their workspace alone; the station's own door, every one)
-    match viewer { Some(v) if is_borrowed(p) && !borrowed_serves(w,data,id,joined,match home { Some(h) => Some(h); None => Some(v.workspace) }) => continue; _ => () }
+    // (judged on this one reading of config.json, never read again by its id: a copy taken away meanwhile is not shown)
+    match viewer { Some(v) if is_borrowed(p) && !copy_serves(p,joined,match home { Some(h) => Some(h); None => Some(v.workspace) }) => continue; _ => () }
     let (check,quota) = statuses.get(id).unwrap_or((base_codec::json_null(),base_codec::json_null()))
     out.push(profile_view(w,data,p,check,quota,share_view(p,state,seen,shown_ws),connects,joined,home))
+  }
+  out
+}
+
+// Whether profile `p` (as this reading of config.json has it) serves workspace `ws` (None: the home one): a copy those
+// its host named, one of this station's own those not withheld from it (sessions/config.ts `allowedIn`).
+fn profile_serves_ws(p : base_codec::Json, ws : Option[String], home : Option[String]) -> Bool {
+  if is_borrowed(p) { return copy_serves(p,ws,home) }
+  let at = match ws { Some(v) => v; None => home.unwrap_or("") }
+  match prop(p,"withheld") { Arr(held) => !string_items(base_codec::json_arr(held)).contains(at); _ => true }
+}
+
+// The connects of those shown whose sessions can run on profile `p` (accounts/index.ts `usedBy`): of a runtime it runs,
+// allowed in the connect's workspace, and not bound to a model it has disabled (profile_models.pion).
+fn connects_used_by(p : base_codec::Json, connects : Array[base_codec::Json], home : Option[String]) -> Array[base_codec::Json] {
+  let runtime = field(p,"runtime")
+  let runtimes = match prop(p,"runtimes") { Arr(rs) if rs.length() > 0 => string_items(base_codec::json_arr(rs)); _ => if runtime != "" { [runtime] } else { [] } }
+  let models = station_drivers::Profile::{..station_drivers::Profile::default(field(p,"id"),station_drivers::runtime_kind_from_str(runtime),""),disabled_models:string_items(prop(p,"disabledModels"))}
+  let out : Array[base_codec::Json] = []
+  for c in connects {
+    let bind = prop(c,"bind")
+    let at = match field(c,"workspace") { "" => home; ws => Some(ws) }
+    let model = field(bind,"model")
+    if !runtimes.contains(field(bind,"runtime")) || !profile_serves_ws(p,at,home) { continue }
+    if model != "" && station_drivers::profile_refuses_model_for(models,field(bind,"runtime"),Some(model)) { continue }
+    out.push(base_codec::json_str(field(c,"id")))
   }
   out
 }
@@ -68,19 +96,7 @@ fn profile_view(w : World, data : String, p : base_codec::Json, check : base_cod
   let enabled = !(prop(p,"enabled") is Bool(false))
   let machine = prop(p,"machine") is Bool(true)
   let subscription = kind == "subscription"
-  // (connects whose sessions can run on it, of those shown: its runtime, and allowed in the connect's workspace,
-  // accounts/index.ts `usedBy`)
-  let used_by : Array[base_codec::Json] = []
-  if enabled {
-    for c in connects {
-      let bind = prop(c,"bind")
-      let at = match field(c,"workspace") { "" => home; ws => Some(ws) }
-      let allowed = if is_borrowed(p) { borrowed_serves(w,data,id,at,home) } else {
-        match prop(p,"withheld") { Arr(ws) => !string_items(base_codec::json_arr(ws)).contains(at.unwrap_or("")); _ => true }
-      }
-      if allowed && string_items(runtimes).contains(field(bind,"runtime")) { used_by.push(base_codec::json_str(field(c,"id"))) }
-    }
-  }
+  let used_by = if enabled { connects_used_by(p,connects,home) } else { [] }
   let login_command = if !subscription { "" } else if machine {
     match runtime { "claude" => "claude auth login"; "codex" => "codex login"; _ => "" }
   } else {
@@ -91,9 +107,7 @@ fn profile_view(w : World, data : String, p : base_codec::Json, check : base_cod
   let takes_fast = if runtime == "codex" { subscription } else if runtime == "claude" { kind == "anthropic-api" || subscription || (kind == "api-provider" && field(access,"provider") == "openrouter") } else { false }
   let fast = if takes_fast && (!(runtime == "claude" && subscription) || prop(quota,"extraUsage") is Bool(true)) { base_codec::json_bool(prop(p,"fast") is Bool(true)) } else { base_codec::json_null() }
   let email = if subscription && runtime == "claude" { match disk_json(w,dir + "/.claude.json") { Ok(c) => str_or_null(field(prop(c,"oauthAccount"),"emailAddress")); Err(_) => base_codec::json_null() } } else { base_codec::json_null() }
-  let serves = if is_borrowed(p) { borrowed_serves(w,data,id,joined,home) } else {
-    match prop(p,"withheld") { Arr(ws) => !string_items(base_codec::json_arr(ws)).contains(match joined { Some(j) => j; None => home.unwrap_or("") }); _ => true }
-  }
+  let serves = profile_serves_ws(p,joined,home)
   let out : Array[(String,base_codec::Json)] = [
     ("id",base_codec::json_str(id)),("name",base_codec::json_str(field(p,"name"))),("runtime",str_or_null(runtime)),("service",str_or_null(field(p,"service"))),
     ("runtimes",runtimes),("email",email),
