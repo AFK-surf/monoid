@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [739dda84d](https://github.com/AFK-surf/monoid/commit/739dda84d3ae445d2d384f9d1af093e3c98c5045) feat(composer): recall sent messages with up and d | 0 | 0 | 0 | 31.97 |  | 36.16 | 73.23 | 124.88 | 134.3 |
 | [2049e0b48](https://github.com/AFK-surf/monoid/commit/2049e0b48d05357a9730a493f1565ab46c077c53) feat(pion-core): vault sharing, members, joins, ap | 0 | 0 | 0 | 31.97 |  | 36.16 | 73.23 | 124.88 | 134.3 |
 | [e18783aff](https://github.com/AFK-surf/monoid/commit/e18783afff52e67918452f15714b336081f25990) fix(ci): cache mbc shim and WebView2 for windows-a | 0 | 0 | 0 | 31.97 |  | 36.16 | 73.23 | 124.88 | 134.3 |
 | [6208b0323](https://github.com/AFK-surf/monoid/commit/6208b032382043b3c988af65cb141fcf15988be6) fix(ui): fit download-ring arrow inside progress r | 0 | 0 | 0 | 31.97 |  | 36.16 | 73.23 | 124.88 | 134.3 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [7c02b03ba](https://github.com/AFK-surf/monoid/commit/7c02b03ba57d2a34183c4d3a7901caf92d7e9e53) perf(station): isolate memory disk walks on places | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
 | [e2a9700c2](https://github.com/AFK-surf/monoid/commit/e2a9700c2ca96e5a6c45fea6cd3b662c2daff4d4) fix(pion/station-host): drain self-written run/ wa | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
 | [f2d6da53a](https://github.com/AFK-surf/monoid/commit/f2d6da53a1b74d8024b0cc6e91943ae113b4aaa2) feat(station): start and stop a local Portato mode | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
-| [1d67c1d47](https://github.com/AFK-surf/monoid/commit/1d67c1d47fe12550e27a08504463ebefec292071) feat(pion-core): rigs, devices and machine logins  | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [739dda84d](https://github.com/AFK-surf/monoid/commit/739dda84d3ae445d2d384f9d1af093e3c98c5045) feat(composer): recall sent messages with up and d | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59 |
 | [2049e0b48](https://github.com/AFK-surf/monoid/commit/2049e0b48d05357a9730a493f1565ab46c077c53) feat(pion-core): vault sharing, members, joins, ap | 0.62 | 0.82 | 3.17 | 4.17 | 7.74 | 2.34 | 6.54 | 58.77 |
 | [e18783aff](https://github.com/AFK-surf/monoid/commit/e18783afff52e67918452f15714b336081f25990) fix(ci): cache mbc shim and WebView2 for windows-a | 0.62 | 0.82 | 3.17 | 4.17 | 7.74 | 2.34 | 6.54 | 59.46 |
 | [6208b0323](https://github.com/AFK-surf/monoid/commit/6208b032382043b3c988af65cb141fcf15988be6) fix(ui): fit download-ring arrow inside progress r | 0.62 | 0.82 | 3.17 | 4.17 | 7.74 | 2.34 | 6.54 | 58.84 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [7c02b03ba](https://github.com/AFK-surf/monoid/commit/7c02b03ba57d2a34183c4d3a7901caf92d7e9e53) perf(station): isolate memory disk walks on places | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.23 |
 | [e2a9700c2](https://github.com/AFK-surf/monoid/commit/e2a9700c2ca96e5a6c45fea6cd3b662c2daff4d4) fix(pion/station-host): drain self-written run/ wa | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.11 |
 | [f2d6da53a](https://github.com/AFK-surf/monoid/commit/f2d6da53a1b74d8024b0cc6e91943ae113b4aaa2) feat(station): start and stop a local Portato mode | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 58.87 |
-| [1d67c1d47](https://github.com/AFK-surf/monoid/commit/1d67c1d47fe12550e27a08504463ebefec292071) feat(pion-core): rigs, devices and machine logins  | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.13 |
