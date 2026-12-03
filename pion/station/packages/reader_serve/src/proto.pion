@@ -888,19 +888,34 @@ pub fn error_json(m : String) -> String {
 /// `{"error": m, "errorCode": code}` (plan §8.2; Node `api/request.ts` `error(status, m, code)`): a client from before
 /// reads `error` alone, a new one says the code in its reader's language.
 pub fn error_coded_json(m : String, code : base_codec::Json) -> String {
-  sql_db::stringify_json(base_codec::json_obj([("error", base_codec::json_str(m)), ("errorCode", code)]))
+  sql_db::stringify_json(error_coded(m, code))
+}
+
+/// `error_coded_json`'s body as JSON (its tests stringify it without SQLite, which `pionc test` does not link).
+pub fn error_coded(m : String, code : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([("error", base_codec::json_str(m)), ("errorCode", code)])
 }
 
 /// A refusal no person causes with a current app (tier C; Node `genericError`): `cause` (English) beside the generic
 /// code of `status`.
 pub fn generic_json(status : Int, cause : String) -> String {
-  error_coded_json(cause, readops_core::generic_refusal_code(status))
+  sql_db::stringify_json(generic(status, cause))
+}
+
+/// `generic_json`'s body as JSON.
+pub fn generic(status : Int, cause : String) -> base_codec::Json {
+  error_coded(cause, readops_core::generic_refusal_code(status))
 }
 
 /// A refusal a person causes (tier A/B; Node `codedError`): the words of `key` in the requester's language, as Node
 /// told this program them (`words.refused`, mesh/served.ts `#settle`; their `{names}` filled from `args`), else
 /// `fallback` (a Node from before), beside its code. `args` in the order of the key's en placeholders.
 pub fn refused_json(words : base_codec::Json, key : String, args : Array[(String, base_codec::Json)], fallback : String) -> String {
+  sql_db::stringify_json(refused(words, key, args, fallback))
+}
+
+/// `refused_json`'s body as JSON.
+pub fn refused(words : base_codec::Json, key : String, args : Array[(String, base_codec::Json)], fallback : String) -> base_codec::Json {
   let said = match builders_core::json_get_last(words, "refused") {
     Some(all) => match builders_core::json_get_last(all, key) {
       Some(base_codec::Json::Str(t)) => fill_names(t, args)
@@ -908,7 +923,7 @@ pub fn refused_json(words : base_codec::Json, key : String, args : Array[(String
     }
     None => fallback
   }
-  error_coded_json(said, readops_core::refusal_code(key, args=args))
+  error_coded(said, readops_core::refusal_code(key, args=args))
 }
 
 /// `{name}` in `text` filled with that arg (a string as it is, a number as JSON says it); any other left as it is.
