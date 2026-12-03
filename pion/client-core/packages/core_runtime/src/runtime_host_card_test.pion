@@ -64,12 +64,19 @@ test "runtime: a station's machine said as its stream says it, its page and its 
   sess.core.station_memory_told(station, "host", rhc_reading("Apple M4 Max"))
   let _ = drain_and_emit(sess)
   rhc_must(emitted("\"id\":82,\"") == 0, "the same reading: its page the same: " + emitted_text())
-  // its workspace's permissions confirmed again: waiting
+  // its workspace's permissions confirmed again: its page, its machine and its way waiting
   let gen = sess.core.auth.workspace_auth_gen(IT_WS1).to_int64()
   let _ = sess.core.membership.install_pending_auth_confirm(IT_WS1, gen, 2L)
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":83,\"subscribe\":{\"topic\":\"station\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + station + "\"}}")
-  rhc_must(emitted("\"id\":83,\"value\"") == 0 && emitted("Apple M4 Max") == 0, "waiting while confirmed again: " + emitted_text())
+  send(h, sess, "{\"id\":85,\"subscribe\":{\"topic\":\"host\",\"station\":\"" + station + "\"}}")
+  send(h, sess, "{\"id\":86,\"subscribe\":{\"topic\":\"way\",\"station\":\"" + station + "\"}}")
+  rhc_must(emitted("\"id\":83,\"value\"") == 0 && emitted("\"id\":85,\"value\"") == 0 && emitted("\"id\":86,\"value\"") == 0 && emitted("Apple M4 Max") == 0, "waiting while confirmed again: " + emitted_text())
+  // its stations confirmed: its machine told at once
+  pion_rt_test_emitted_clear()
+  let _ = sess.core.confirm_cloud_auth_key(IT_WS1, "stations:" + IT_WS1, gen, captured_cred_epoch=2L)
+  let _ = drain_and_emit(sess)
+  rhc_must(emitted("{\"id\":85,\"value\":{\"hostname\":\"studio\"") == 1, "its machine told as its stations are confirmed: " + emitted_text())
   // taken away: nothing of it
   read_me(h, sess)
   answer_me(h, [])

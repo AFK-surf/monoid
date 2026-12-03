@@ -446,7 +446,7 @@ fn StationEvents::schedule_reconnect_k(self : StationEvents, rt : effect::Runtim
     return
   }
   // (a stream that took over and did not open is opened as any other: what it may have missed is read)
-  self.handing_over = false
+  self.clear_handover()
   // timer: failure retry backoff on dropped or failed SSE stream (never periodic polling).
   let delay = reconnect_backoff_ms(self.attempts)
   self.attempts += 1
@@ -593,6 +593,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   // Pause SSE cleanly with zero reconnect timers while awaiting post-downgrade admission!
   if !self.is_admitted_for_current_auth() {
     self.paused_for_admission = true
+    self.clear_handover()
     self.stream_fiber = None
     self.set_state(ConnectionState::Disconnected("awaiting_admission"))
     let on_need = self.on_admission_needed
@@ -631,11 +632,13 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         if !self.is_admitted_for_current_auth() {
           // Pause without firing `on_connected` or scheduling reconnect timers!
           self.paused_for_admission = true
+          self.clear_handover()
           aborted[0] = true
           self.cancel_active_stream()
           let _ = done_sig.succeed(false)
           return
         }
+        self.heard_at = rt.now()
         let cur_uid = self.current_serving_link_uid()
         if stream_link_uid_box[0] == 0 && cur_uid != 0 {
           stream_link_uid_box[0] = cur_uid
@@ -669,6 +672,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
                 self.cancel_active_stream()
                 if !self.is_admitted_for_current_auth() {
                   self.paused_for_admission = true
+                  self.clear_handover()
                   let _ = done_sig.succeed(false)
                 } else {
                   let _ = done_sig.succeed(true)
@@ -714,6 +718,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     }
     if self.paused_for_admission || !self.is_admitted_for_current_auth() {
       self.paused_for_admission = true
+      self.clear_handover()
       self.stream_fiber = None
       self.set_state(ConnectionState::Disconnected("awaiting_admission"))
       let on_need = self.on_admission_needed
@@ -764,6 +769,15 @@ pub fn events_path(host : Bool, since : Option[String]) -> String {
   sb.to_string()
 }
 
+/// How long a stream may go unheard and still be taken over quietly (`link.ts` `STREAM_QUIET_MS`).
+pub let STREAM_QUIET_MS : Int64 = 30000L
+
+/// A handover or a quiet reopen under way let go of: the next stream opened is opened as any other.
+fn StationEvents::clear_handover(self : StationEvents) -> Unit {
+  self.handing_over = false
+  self.reopening = false
+}
+
 /// Whether the stream asks for its station's machine's readings (`host=1`).
 pub fn StationEvents::wants_host(self : StationEvents) -> Bool {
   self.wants_host
@@ -779,8 +793,11 @@ pub fn StationEvents::set_wants_host(self : StationEvents, rt : effect::Runtime,
   if self.stopped || self.paused_for_admission || self.stream_fiber.is_none() {
     return
   }
+  // (taken over quietly only from a stream heard within `STREAM_QUIET_MS`: one quiet longer may have died unnoticed,
+  // and what it missed is read as a stream opened anew reads it)
+  let heard = self.heard_at >= 0L && rt.now() - self.heard_at < STREAM_QUIET_MS
   let handover = match self.state {
-    ConnectionState::Connected => true
+    ConnectionState::Connected => heard
     ConnectionState::Connecting => false
     // (waiting to open again: its next try asks as it is now)
     _ => return
@@ -835,7 +852,10 @@ pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit 
     None => ()
   }
   self.stopped = false
-  self.state = ConnectionState::Connecting
+  // (a stream taking over from one open keeps its link said as it was: up)
+  if !self.handing_over {
+    self.state = ConnectionState::Connecting
+  }
   let f = rt.fork_quiet_named("station-events:" + self.station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
     self.stream_loop_k(rt, k)
   })
@@ -845,6 +865,7 @@ pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit 
 /// Stop the `/events` stream fiber and immediately cancel any active underlying stream & backoff sleep.
 pub fn StationEvents::stop(self : StationEvents) -> Unit {
   self.stopped = true
+  self.clear_handover()
   self.stream_epoch += 1L
   self.cancel_active_stream()
   match self.stream_fiber {

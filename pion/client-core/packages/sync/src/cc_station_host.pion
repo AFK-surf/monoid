@@ -373,6 +373,8 @@ pub fn ClientCore::host_page_parts(self : ClientCore, st : String) -> (base_code
 pub fn ClientCore::host_silent(self : ClientCore, st : String, online : Bool, host_none : Bool, unreadable : Bool, now : Int64) -> Bool {
   if !(online && host_none && !unreadable) {
     self.station_host.hostless.remove(st)
+    // (a wake set as it would have gone silent has nothing left to say)
+    self.station_host.silent_wakes.remove(st)
     return false
   }
   let since = match self.station_host.hostless.get(st) {
@@ -422,11 +424,16 @@ fn ClientCore::relay_name(self : ClientCore, host : String) -> Option[String] {
 
 // ── the topics ──
 
-/// Whether a station topic of `st` may be said now: an error, or `None` where it may.
+/// Whether a station topic of `st` may be said now: an error, waiting while its workspace's stations are confirmed
+/// again, or `None` where it may.
 fn ClientCore::host_gate(self : ClientCore, id : Int64, st : String) -> Option[protocol::CoreEvent] {
   let ws = present::choose_scope_of(st)
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || st.length() == 0 || !self.can_read_workspace(ws) || !self.can_read_station(st) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  // (its workspace's stations confirmed again: waiting, as its page waits)
+  if !self.can_read_confirmed_key(ws, "stations:" + ws) {
+    return Some(protocol::CoreEvent::Waiting(id))
   }
   None
 }

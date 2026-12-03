@@ -808,6 +808,8 @@ pub struct StationEvents {
   mut handing_over : Bool
   // a stream still opening asked again for more or less: its link said opening already, so not again
   mut reopening : Bool
+  // when the stream last brought anything, on the runtime's clock (none: never)
+  mut heard_at : Int64
 }
 
 pub fn StationEvents::new(
@@ -872,6 +874,7 @@ pub fn StationEvents::new(
     wants_host: false,
     handing_over: false,
     reopening: false,
+    heard_at: -1L,
   }
 }
 
@@ -1060,6 +1063,7 @@ pub fn StationEvents::is_paused_for_admission(self : StationEvents) -> Bool {
 /// Pause the SSE stream while awaiting post-downgrade station admission (zero reconnect timers).
 pub fn StationEvents::pause_for_admission(self : StationEvents) -> Unit {
   self.paused_for_admission = true
+  self.clear_handover()
   self.stream_epoch += 1L
   self.cancel_active_stream()
   match self.stream_fiber {
@@ -1084,6 +1088,8 @@ pub fn StationEvents::resume_after_admission(self : StationEvents, rt : effect::
 /// and bump `stream_epoch` so late callbacks from prior streams are discarded.
 pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
   self.stream_epoch += 1L
+  self.clear_handover()
+  self.heard_at = -1L
   self.last_event_id = None
   self.attempts = 0
   self.paused_for_admission = false
