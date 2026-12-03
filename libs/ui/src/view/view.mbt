@@ -20932,6 +20932,39 @@ pub fn Tree::raised_blocks(self : Tree) -> Array[(NodeId, NodeId)] {
 }
 
 ///|
+/// Drawn over the rest of what `list` (a node holding it) draws while `on` holds: a key lifted out of its list and
+/// moved over its neighbours. The paint's order alone, as a page's list's block on its way whole (Tree::raised_blocks):
+/// cut and faded as where it is; found by a press, read out and gone to by Tab where it is in the tree. Let go, as it
+/// was. Never on a page's list (`list` a View::scrolls_window's node): that list sets its own blocks drawn over it
+/// whole (`comes_whole`), and would put this one's out. One level only: one raised while another that holds it or that
+/// it holds is (the paint moves one block at a time) is a fault, and is not raised.
+pub fn View::drawn_over_in(self : View, list : View, on : Live[Bool]) -> View {
+  let id = self.id()
+  let set = fn(v : Bool) {
+    let was = self.tree.list_raised.get(list.at).unwrap_or([])
+    let now = was.filter(fn(b) { b != id })
+    if v && self.tree.alive_id(id) {
+      let nested = self.tree
+        .raised_blocks()
+        .iter()
+        .any(fn(r) { r.1 != id && (self.tree.holds_in_order(r.1, id) || self.tree.holds_in_order(id, r.1)) })
+      if nested {
+        self.fault("View::drawn_over_in: raised inside another raised node, or holding one (one level only)")
+      } else {
+        now.push(id)
+      }
+    }
+    self.tree.raise_in_list(list.at, now)
+  }
+  match on {
+    Is(v) => set(v)
+    By(f) => self.reacts(f, set)
+  }
+  self.owns(fn() { set(false) }) |> ignore
+  self
+}
+
+///|
 /// Blocks `bs` of the page's list at node `list` drawn over the rest of it (none where empty): the list's own.
 fn Tree::raise_in_list(self : Tree, list : Int, bs : Array[NodeId]) -> Unit {
   let was = self.list_raised.get(list).unwrap_or([])
@@ -21050,4 +21083,28 @@ fn Tree::flip_in_by(
       tree.composed.push({ at, gen: tree.nodes[at].gen })
     }
   })
+}
+
+///|
+/// Drawn clear of how `by` (what holds it) draws what it holds, as View::drawn_clear_of, only while `on` holds: a key
+/// lifted out of its list and held at the edge of what scrolls it drawn whole there, faded again as it rests in its
+/// slot. Paint's.
+pub fn View::drawn_clear_while(self : View, by : View, on : Live[Bool]) -> View {
+  let set = fn(v : Bool) {
+    guard self.live() is Some(n) else { return }
+    let now = if v { Some(by.id()) } else { None }
+    if n.drawn_clear != now {
+      n.drawn_clear = now
+      // (drawn otherwise: painted again)
+      self.tree.draws_rev = self.tree.draws_rev + 1
+      self.tree.draws_any_rev = self.tree.draws_any_rev + 1
+      self.tree.drawn_due = true
+      self.tree.marked()
+    }
+  }
+  match on {
+    Is(v) => set(v)
+    By(f) => self.reacts(f, set)
+  }
+  self
 }

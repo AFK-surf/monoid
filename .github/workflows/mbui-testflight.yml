@@ -6,7 +6,7 @@ name: mbui TestFlight (manual)
 # IOS_DISTRIBUTION_P12_B64 and _PASSWORD, IOS_SIGNING_SHA1, IOS_APP_PROFILE_B64, IOS_SHARE_PROFILE_B64, ASC_KEY_ID,
 # ASC_ISSUER_ID, ASC_PRIVATE_KEY_B64: credentials made for CI alone.
 # The build number in the run's name: the next dispatch takes one above every number any run was given, failed ones too.
-run-name: ${{ inputs.product || 'both' }} TestFlight ${{ inputs.version }} (${{ inputs.build }})
+run-name: ${{ inputs.product || 'both' }} TestFlight ${{ inputs.version }} (${{ inputs.build }}, ${{ inputs.ui || 'pion' }})
 on:
   workflow_dispatch:
     inputs:
@@ -37,6 +37,15 @@ on:
         description: Upload whatever this run's tests say (they still run, and fail the run)
         default: false
         type: boolean
+      # The app's UI: pion, the pure-Pion one (STILLFAIL_UI=pion: apps/mbui/scripts/ios-core.sh's app_program, linked
+      # by pion/app/scripts/link-stillfail-ts.sh ios on the same Hermes core, identity and bundle), as every beta is; mbui
+      # to go back to mbui's, for one run.
+      ui:
+        description: The app's UI (pion, the pure-Pion one, as the other betas; mbui to go back to mbui's)
+        default: pion
+        required: true
+        type: choice
+        options: [pion, mbui]
 permissions:
   contents: read
 jobs:
@@ -105,6 +114,7 @@ jobs:
       RELEASE_BUILD: ${{ inputs.build }}
       RELEASE_PRODUCT: ${{ matrix.product }}
       RELEASE_SKIP_TESTS: ${{ inputs.skip_tests }}
+      STILLFAIL_UI: ${{ inputs.ui || 'pion' }}
     steps:
       - if: runner.environment != 'self-hosted'
         run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
@@ -220,6 +230,12 @@ jobs:
       # (newer than every source, moon-mtimes.sh's above, and than core.sh, as engine() asks)
       - if: steps.ios-engine.outputs.cache-hit == 'true'
         run: touch apps/mbui/out/core/aarch64-apple-ios/libmbui_core.a
+      # STILLFAIL_UI=pion: the pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui), for
+      # ios.sh's link (link-stillfail-ts.sh ios: ios_arm64's Mach-O objects, pionc's own)
+      - id: pion-ui
+        if: env.STILLFAIL_UI == 'pion'
+        uses: ./.github/actions/pion-ui
+        with: { slot: testflight-ios, token: "${{ secrets.PION_TOKEN }}" }
       - name: Device build dependencies
         run: |
           if [ "${{ steps.shell.outputs.cache-hit }}" != true ]; then
@@ -245,6 +261,12 @@ jobs:
         run: |
           bash apps/mbui/scripts/testflight.sh
           [ "$(cat "$RUNNER_TEMP/mbui-testflight-uploaded")" = "$RELEASE_SHA" ] || { echo 'Missing upload completion receipt' >&2; exit 1; }
+      # (STILLFAIL_UI=pion's CAS, main's, for the next release)
+      - if: always() && !cancelled() && env.STILLFAIL_UI == 'pion'
+        uses: ./.github/actions/pion-ui
+        timeout-minutes: 1
+        continue-on-error: true
+        with: { mode: save, slot: testflight-ios, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}" }
       # Each successful upload starts its distribution, even if the other app fails or is still building.
       # Apple's processing runs apart from this job, leaving the upload standing if distribution fails.
       - name: Distribute the uploaded app

@@ -617,6 +617,17 @@ pub fn VaultHeld::with(self : VaultHeld, field : String, v : base_codec::Json) -
   VaultHeld::{ fields: fs }
 }
 
+/// The record without `field` (a copy).
+pub fn VaultHeld::without(self : VaultHeld, field : String) -> VaultHeld {
+  let fs : Array[(String, base_codec::Json)] = []
+  for f in self.fields {
+    if f.0 != field {
+      fs.push(f)
+    }
+  }
+  VaultHeld::{ fields: fs }
+}
+
 /// The record as it is written, every field it was read with kept, its numbers as they were written.
 pub fn VaultHeld::text(self : VaultHeld) -> String {
   base_codec::json_stringify(base_codec::json_obj(self.fields))

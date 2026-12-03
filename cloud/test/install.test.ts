@@ -1506,70 +1506,149 @@ test("install.sh seeds stillfail-rescue outside app on first install and never o
   assert.match(script, /cmp -s "\$tmp\/rescue\.service" "\$unit_dir\/\$rescue_unit"/);
   assert.match(script, /flock -n "\$rescue_dir\/rescue\.lock"/);
 
-  const root = mkdtempSync(join(tmpdir(), "install-rescue-"));
-  try {
-    const data = join(root, "data");
-    const home = join(root, "home");
-    const bin = join(root, "bin");
-    const pkgDir = join(root, "pkg");
-    mkdirSync(join(data, "mesh"), { recursive: true });
-    mkdirSync(home, { recursive: true });
-    mkdirSync(bin, { recursive: true });
-    writeFileSync(join(data, "mesh", "cloud.json"), "{}");
+  for (const os of ["mac", "linux"] as const) {
+    // Always run through `machine()` so stubbed launchctl/systemctl/uname intercept every service call
+    // and never touch the host user's LaunchAgents or systemd user manager.
+    const m = machine(os, true);
+    try {
+      const data = join(m.root, "data");
+      const pkgDir = join(m.root, "pkg");
+      mkdirSync(join(data, "mesh"), { recursive: true });
+      writeFileSync(join(data, "mesh", "cloud.json"), "{}");
 
-    const makeTarball = (ver: string, rescueScript: string): string => {
-      const src = join(pkgDir, `src-${ver}`);
-      rmSync(src, { recursive: true, force: true });
-      mkdirSync(join(src, "stillfail", "bin"), { recursive: true });
-      mkdirSync(join(src, "stillfail", "rescue"), { recursive: true });
-      writeFileSync(join(src, "stillfail", "VERSION"), `${ver}\n`);
-      writeFileSync(join(src, "stillfail", "BUILD"), `${ver === "v1" ? "100" : "101"}\n`);
-      writeFileSync(join(src, "stillfail", "bin", "stillfail"), "#!/bin/sh\nexit 0\n");
-      chmodSync(join(src, "stillfail", "bin", "stillfail"), 0o755);
-      writeFileSync(join(src, "stillfail", "rescue", "stillfail-rescue"), rescueScript);
-      chmodSync(join(src, "stillfail", "rescue", "stillfail-rescue"), 0o755);
-      const hand = join(root, `stillfail-handed.${ver}`);
-      mkdirSync(hand, { recursive: true });
-      const tar = join(hand, "stillfail.tar.gz");
-      execFileSync("tar", ["-czf", tar, "-C", src, "stillfail"]);
-      return tar;
-    };
+      const makeTarball = (ver: string, rescueScript: string): string => {
+        const src = join(pkgDir, `src-${ver}`);
+        rmSync(src, { recursive: true, force: true });
+        mkdirSync(join(src, "stillfail", "bin"), { recursive: true });
+        mkdirSync(join(src, "stillfail", "rescue"), { recursive: true });
+        writeFileSync(join(src, "stillfail", "VERSION"), `${ver}\n`);
+        writeFileSync(join(src, "stillfail", "BUILD"), `${ver === "v1" ? "100" : "101"}\n`);
+        writeFileSync(join(src, "stillfail", "bin", "stillfail"), "#!/bin/sh\nexit 0\n");
+        chmodSync(join(src, "stillfail", "bin", "stillfail"), 0o755);
+        writeFileSync(join(src, "stillfail", "rescue", "stillfail-rescue"), rescueScript);
+        chmodSync(join(src, "stillfail", "rescue", "stillfail-rescue"), 0o755);
+        const hand = join(m.root, `stillfail-handed.${ver}`);
+        mkdirSync(hand, { recursive: true });
+        const tar = join(hand, "stillfail.tar.gz");
+        execFileSync("tar", ["-czf", tar, "-C", src, "stillfail"]);
+        return tar;
+      };
 
-    const runWithArchive = (tar: string) =>
-      spawnSync("/bin/sh", ["-c", script], {
-        env: {
-          ...process.env,
-          HOME: home,
-          STILLFAIL_DATA: data,
-          STILLFAIL_ARCHIVE: tar,
-          STILLFAIL_CONTAINER: "1",
-          PATH: `${bin}:${process.env.PATH ?? ""}`,
-        },
-        encoding: "utf8",
-      });
+      const runWithArchive = (tar: string) =>
+        m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: tar }, script);
 
-    // 1. Failing --self-check seed must be skipped without breaking main station install.
-    const badTar = makeTarball("v0", "#!/bin/sh\nexit 1\n");
-    const r0 = runWithArchive(badTar);
-    assert.equal(r0.status, 0, r0.stderr);
-    const rescueBin = join(data, "rescue", "bin", "current", "stillfail-rescue");
-    assert.equal(existsSync(rescueBin), false, "broken rescue binary must not be seeded");
+      const rescueBin = join(data, "rescue", "bin", "current", "stillfail-rescue");
+      const rescueService = os === "mac"
+        ? join(m.home, "Library", "LaunchAgents", "fail.still.rescue.plist")
+        : join(m.home, ".config", "systemd", "user", "stillfail-rescue.service");
 
-    // 2. Valid seed on install populates <data>/rescue/bin/current/stillfail-rescue and VERSION.
-    const v1Body = "#!/bin/sh\n# rescue-v1\n[ \"$1\" = \"--self-check\" ] && echo ok && exit 0\nexit 0\n";
-    const r1 = runWithArchive(makeTarball("v1", v1Body));
-    assert.equal(r1.status, 0, r1.stderr);
-    assert.equal(readFileSync(rescueBin, "utf8"), v1Body);
-    assert.equal(readFileSync(join(data, "rescue", "VERSION"), "utf8").trim(), "0.1.100");
+      // 1. Failing --self-check seed must be skipped without breaking main station install.
+      const r0 = runWithArchive(makeTarball("v0", "#!/bin/sh\nexit 1\n"));
+      assert.equal(r0.status, 0, `${os}: ${r0.out}`);
+      assert.equal(existsSync(rescueBin), false, `${os}: broken rescue binary must not be seeded`);
+      assert.equal(existsSync(rescueService), false, `${os}: broken rescue must not register a service`);
 
-    // 3. Routine station update to v2 MUST NOT overwrite existing rescue/bin/current/stillfail-rescue.
-    const v2Body = "#!/bin/sh\n# rescue-v2\n[ \"$1\" = \"--self-check\" ] && echo ok && exit 0\nexit 0\n";
-    const r2 = runWithArchive(makeTarball("v2", v2Body));
-    assert.equal(r2.status, 0, r2.stderr);
-    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8").trim(), "v2");
-    assert.equal(readFileSync(rescueBin, "utf8"), v1Body, "existing rescue binary must stay isolated from daily station updates");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
+      // 2. Valid seed on install populates <data>/rescue/bin/current/stillfail-rescue, VERSION, and its OS service.
+      writeFileSync(join(m.home, "said"), "");
+      const v1Body = "#!/bin/sh\n# rescue-v1\n[ \"$1\" = \"--self-check\" ] && echo ok && exit 0\nexit 0\n";
+      const r1 = runWithArchive(makeTarball("v1", v1Body));
+      assert.equal(r1.status, 0, `${os}: ${r1.out}`);
+      assert.equal(readFileSync(rescueBin, "utf8"), v1Body, os);
+      assert.equal(readFileSync(join(data, "rescue", "VERSION"), "utf8").trim(), "0.1.100", os);
+      assert.equal(existsSync(rescueService), true, `${os}: rescue service file written`);
+      if (os === "mac") {
+        assert.match(r1.said, /^launchctl bootstrap gui\/\d+ \S+fail\.still\.rescue\.plist$/m, os);
+      } else {
+        assert.match(r1.said, /^systemctl --user restart stillfail-rescue\.service$/m, os);
+      }
+
+      // 3. Routine station update to v2 MUST NOT overwrite existing rescue/bin/current/stillfail-rescue.
+      writeFileSync(join(m.home, "said"), "");
+      const v2Body = "#!/bin/sh\n# rescue-v2\n[ \"$1\" = \"--self-check\" ] && echo ok && exit 0\nexit 0\n";
+      const r2 = runWithArchive(makeTarball("v2", v2Body));
+      assert.equal(r2.status, 0, `${os}: ${r2.out}`);
+      assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8").trim(), "v2", os);
+      assert.equal(readFileSync(rescueBin, "utf8"), v1Body, `${os}: existing rescue binary must stay isolated from daily station updates`);
+      if (os === "mac") {
+        assert.doesNotMatch(r2.said, /launchctl bootout \S*fail\.still\.rescue/, `${os}: unchanged rescue plist is not booted out`);
+      } else {
+        assert.doesNotMatch(r2.said, /systemctl --user restart stillfail-rescue\.service/, `${os}: unchanged active rescue unit is not restarted`);
+      }
+    } finally {
+      m.done();
+    }
+  }
+});
+
+test("STILLFAIL_CONTAINER skips launchd and user systemd for both station and rescue even when both are available on PATH", () => {
+  const script = installScript("https://ember.test");
+  for (const os of ["mac", "linux"] as const) {
+    const m = machine(os, true);
+    const data = join(m.root, "data");
+    let pid = 0;
+    try {
+      const pkgDir = join(m.root, "pkg");
+      mkdirSync(join(data, "mesh"), { recursive: true });
+      writeFileSync(join(data, "mesh", "cloud.json"), "{}");
+
+      const makeTarball = (ver: string, rescueScript: string): string => {
+        const src = join(pkgDir, `src-${ver}`);
+        rmSync(src, { recursive: true, force: true });
+        mkdirSync(join(src, "stillfail", "bin"), { recursive: true });
+        mkdirSync(join(src, "stillfail", "rescue"), { recursive: true });
+        writeFileSync(join(src, "stillfail", "VERSION"), `${ver}\n`);
+        writeFileSync(join(src, "stillfail", "BUILD"), `${ver === "v1" ? "100" : "101"}\n`);
+        writeFileSync(join(src, "stillfail", "bin", "stillfail"), "#!/bin/sh\nexit 0\n");
+        chmodSync(join(src, "stillfail", "bin", "stillfail"), 0o755);
+        writeFileSync(join(src, "stillfail", "rescue", "stillfail-rescue"), rescueScript);
+        chmodSync(join(src, "stillfail", "rescue", "stillfail-rescue"), 0o755);
+        const hand = join(m.root, `stillfail-handed.${ver}`);
+        mkdirSync(hand, { recursive: true });
+        const tar = join(hand, "stillfail.tar.gz");
+        execFileSync("tar", ["-czf", tar, "-C", src, "stillfail"]);
+        return tar;
+      };
+
+      const v1Body = "#!/bin/sh\n# rescue-v1\n[ \"$1\" = \"--self-check\" ] && echo ok && exit 0\nexit 0\n";
+      const r1 = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: makeTarball("v1", v1Body), STILLFAIL_CONTAINER: "1" }, script);
+      assert.equal(r1.status, 0, `${os}: ${r1.out}`);
+      assert.doesNotMatch(r1.said, /launchctl|systemctl|loginctl/, `${os}: container mode must not call host service managers`);
+      assert.match(r1.out, /still\.fail 的容器|still\.fail's container/, os);
+      assert.equal(readFileSync(join(data, "rescue", "bin", "current", "stillfail-rescue"), "utf8"), v1Body, os);
+      assert.equal(readFileSync(join(data, "rescue", "VERSION"), "utf8").trim(), "0.1.100", os);
+      assert.equal(existsSync(join(m.home, "Library", "LaunchAgents")), false, `${os}: no LaunchAgents created`);
+      assert.equal(existsSync(join(m.home, ".config", "systemd")), false, `${os}: no systemd units created`);
+      assert.equal(existsSync(join(data, "stillfail.pid")), false, `${os}: container entrypoint starts station`);
+      assert.equal(existsSync(join(data, "rescue", "rescue.pid")), false, `${os}: container entrypoint supervises rescue`);
+
+      // Updating a running station in container mode drains and ends the station PID without calling launchctl/systemctl.
+      const fake = join(m.root, "stillfail-station");
+      writeFileSync(
+        fake,
+        `#!/bin/sh\ntrap 'echo drain >> "${m.root}/told"; echo idle > "${data}/run/drained"' USR1\ntrap 'echo end >> "${m.root}/told"; exit 0' TERM\ntouch "${m.root}/listening"\nwhile :; do sleep 0.2; done\n`,
+        { mode: 0o755 },
+      );
+      pid = Number(execFileSync("sh", ["-c", `"${fake}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }));
+      while (!existsSync(join(m.root, "listening"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      mkdirSync(join(data, "run"), { recursive: true });
+      writeFileSync(join(data, "run", "station.json"), `{"pid": ${pid}, "startedAt": 1700000000000, "handoff": 1, "drain": 1}`);
+      writeFileSync(join(m.home, "said"), "");
+
+      const v2Body = "#!/bin/sh\n# rescue-v2\n[ \"$1\" = \"--self-check\" ] && echo ok && exit 0\nexit 0\n";
+      const r2 = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: makeTarball("v2", v2Body), STILLFAIL_CONTAINER: "1" }, script);
+      assert.equal(r2.status, 0, `${os}: ${r2.out}`);
+      assert.equal(readFileSync(join(m.root, "told"), "utf8"), "drain\nend\n", `${os}: drained and stopped station PID`);
+      assert.doesNotMatch(r2.said, /launchctl|systemctl|loginctl/, `${os}: container update must not call host service managers`);
+      assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8").trim(), "v2", os);
+      assert.equal(readFileSync(join(data, "rescue", "bin", "current", "stillfail-rescue"), "utf8"), v1Body, os);
+    } finally {
+      if (pid) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+      m.done();
+    }
   }
 });
 

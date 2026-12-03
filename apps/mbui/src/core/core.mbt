@@ -397,7 +397,7 @@ let perf_outs : Map[String, Int] = Map([])
 
 ///|
 fn perf_in(what : String, text : String, bytes : Bytes?, ms : Double) -> Unit {
-  let n = text.length() +
+  let n = wire_byte_len(text) +
     (match bytes {
       Some(b) => b.length()
       None => 0

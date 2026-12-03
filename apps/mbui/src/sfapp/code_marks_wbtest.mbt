@@ -234,3 +234,117 @@ test "code viewer multi-line selection quotes exact line range and Escape clears
   let faults = t.audit().filter(fn(f) { f.contains("viewer_stage_node") || f.contains("viewer_lines_marks") })
   assert_eq(faults, [], msg="no layout faults in code viewer: " + faults.join("; "))
 }
+
+///|
+test "code viewer: Cmd+A selects all code without line numbers, copies full text, clears on Escape, and yields to focused note field" {
+  let (t, v) = code_marks_tester()
+  t.draw()
+  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0, msg="Select All enabled in code viewer")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  let want = code_marks_sample.join("\n")
+  assert_eq(t.ctx().selected_text(), want)
+  assert_false(t.ctx().selected_text().contains("\u2007"), msg="gutter numbers excluded")
+  t.key(@ui.key_code_copy, mods=@ui.mod_cmd)
+  assert_eq(t.clipboard(), want)
+  // Escape clears selection while keeping the code viewer open.
+  t.key(@ui.key_escape)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), "")
+  assert_true(viewer.get() is Some(_), msg="first Escape only cleared selection")
+  // While editing a note field, Cmd+A selects the note input text instead of the code.
+  let (x, y, w, h) = md_words_at(t, "export const estimate = 66;")
+  t.drag(x + 1.0, y + h / 2.0, x + w - 1.0, y + h / 2.0)
+  t.frame()
+  t.tap_text("批注")
+  t.type_text("note text")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  assert_eq(v.lines_marks.note.selection(), (0, 9), msg="Cmd+A selects focused note field")
+  assert_eq(t.ctx().selected_text(), "")
+}
+
+///|
+test "a long log read in parts: Cmd+A reads on to its end, then picks all of it" {
+  let t = named_tester("logs/build.log")
+  let reads = fn() { fix_fetches.filter(fn(f) { f.0 == "file.open" && field(Some(f.1), "kept") is None }).length() }
+  assert_eq(reads(), 1, msg="its first part alone")
+  assert_false(t.ctx().field_focused())
+  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0, msg="offered: it reads on")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.run_for(@ui.move_most_ms)
+  assert_true(reads() > 1, msg="read on to its end")
+  assert_true(@ui.picked_is_all())
+  let all = t.ctx().selected_text()
+  assert_true(all.has_suffix("\n"), msg="its last line ended, as the file has it")
+  let lines = all.split("\n").map(fn(l) { l.to_owned() }).to_array()
+  assert_eq(lines.length(), 12001)
+  assert_eq(lines[0], "[build] 第 1 行：编译 src/module_1.mbt 完成，用时 1 ms")
+  assert_eq(lines[11999], "[build] 第 12000 行：编译 src/module_69.mbt 完成，用时 1 ms")
+}
+
+///|
+test "a long log read in parts: a read that fails while Cmd+A reads on says so at the stage's foot, where 正在读取 stood, till the next press" {
+  let t = named_tester("logs/build.log")
+  @sffixture.fix_named_refused.val = Some("断了")
+  let failed = "无法载入：断了"
+  let at_foot = fn() { t.locate(failed).filter(fn(p) { p.1 > 600.0 }) }
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.run_for(@ui.move_most_ms)
+  assert_false(@ui.picked_is_all(), msg="nothing picked: not all of it could be read")
+  assert_eq(t.locate("正在读取"), [], msg="reading no more said")
+  assert_eq(at_foot().length(), 1, msg="the failure said at the foot: \{Repr(t.locate(failed))}")
+  assert_eq(t.edit_can() & @hostapi.text_menu_select_all, 0, msg="Select All offered no more")
+  // a press in it: said no more at the foot (its head still says it)
+  t.tap(200.0, 400.0)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(at_foot(), [], msg="said till the next press")
+}
+
+///|
+test "code viewer wide: a whole file's bar stands at the foot as with no notes where its notes stand beside it" {
+  let (t, _) = code_marks_tester()
+  let (x, y, w, h) = md_words_at(t, "export const estimate = 66;")
+  let ys = fn() { t.locate(@sf.t("common.copy")).map(fn(p) { p.1 }) }
+  t.tap(x + 1.0, y + h / 2.0)
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.run_for(@ui.move_most_ms)
+  assert_true(@ui.picked_is_all())
+  let none = ys()
+  assert_eq(none.length(), 1, msg="its bar: \{Repr(none)}")
+  t.key(@ui.key_escape)
+  t.draw()
+  // a note, listed beside the code
+  t.drag(x + 1.0, y + h / 2.0, x + w - 1.0, y + h / 2.0)
+  t.frame()
+  t.tap_text("批注")
+  t.type_text("改成常量配置")
+  let (kx, ky, kw, kh) = t.get(Button, label="完成").rect
+  t.tap(kx + kw / 2.0, ky + kh / 2.0)
+  t.draw()
+  assert_true(t.find("1 条标注") is Some(_), msg="listed beside the code")
+  let (x, y, _, h) = md_words_at(t, "export const estimate = 66;")
+  t.tap(x + 1.0, y + h / 2.0)
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.run_for(@ui.move_most_ms)
+  assert_true(@ui.picked_is_all())
+  assert_eq(ys(), none, msg="no higher for notes beside it")
+}
+
+///|
+test "a quote of a long file puts no more than md_quote_most of its words into the draft, cut at a line's end, naming all its lines, and says so" {
+  let (t, _) = code_marks_tester()
+  let long = Array::makei(400, fn(i) { "[build] 第 \{i + 1} 行：编译完成，用时 \{i % 13} ms" }).join("\n")
+  assert_true(long.length() > @sfbase.md_quote_most)
+  let (whose, said, _) = @sfbase.md_quote("build.log", (1, 400), "", long, "")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(whose, "build.log 第 1–400 行", msg="all its lines named")
+  assert_true(said.length() <= @sfbase.md_quote_most + 1, msg="\{said.length()}")
+  assert_true(said.has_suffix("\n…"), msg="cut at a line's end")
+  let kept = said.unsafe_substring(start=0, end=said.length() - 1)
+  assert_true(long.has_prefix(kept), msg="its first lines as they are")
+  assert_true(@sfbase.toast_words().has_prefix("引用太长"), msg="said: \{@sfbase.toast_words()}")
+  // a short one: whole, nothing said
+  let short = "export const estimate = 66;"
+  assert_eq(@sfbase.md_quote("list.ts", (8, 8), "", short, "").1, short)
+}

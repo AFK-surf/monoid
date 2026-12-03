@@ -202,54 +202,81 @@ fn ClientCore::personal_begin_k(self : ClientCore, elsewhere : Option[Array[lock
         active: 0,
         credentialed: [],
         hello: None,
+        boxed: None,
         oversized: false,
         on_signed: None,
         personal: Some(p),
         adopt: None,
       }
       self.pair.trying = Some(y)
-      let build = if self.device_build.length() > 0 { self.device_build } else { "0.1.0" }
-      let about : Array[(String, base_codec::Json)] = [
-        ("label", base_codec::json_str(self.lock_device_name())),
-        ("sign_key", base_codec::json_str(signer)),
-        ("personal", base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str(sub)])), ("key", base_codec::json_str(key))])),
-      ]
-      let hello = if elsewhere.is_some() || several {
-        // (the stations alone named whom it dials: its key, name and signer only with the confirmation, `laterHello`)
-        p.later = Some(base_codec::json_obj(about))
-        base_codec::json_obj([
-          ("t", base_codec::json_str("hello")),
-          ("v", base_codec::json_int(1)),
-          ("workspaces", base_codec::json_arr([])),
-          ("kind", base_codec::json_str("app")),
-          ("build", base_codec::json_str(build)),
-          ("label", base_codec::json_str("")),
-          ("sign_key", base_codec::json_null()),
-          ("personal", base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str(sub)])), ("later", base_codec::json_bool(true))])),
-        ])
-      } else {
-        let fs : Array[(String, base_codec::Json)] = [
-          ("t", base_codec::json_str("hello")),
-          ("v", base_codec::json_int(1)),
-          ("workspaces", base_codec::json_arr([])),
-          ("kind", base_codec::json_str("app")),
-          ("build", base_codec::json_str(build)),
+      let go = fn() -> Unit {
+        let build = if self.device_build.length() > 0 { self.device_build } else { "0.1.0" }
+        let about : Array[(String, base_codec::Json)] = [
+          ("label", base_codec::json_str(self.lock_device_name())),
+          ("sign_key", base_codec::json_str(signer)),
+          ("personal", base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str(sub)])), ("key", base_codec::json_str(key))])),
         ]
-        for i in 0..<about.length() {
-          fs.push(about[i])
+        // (its box certificates for the person's workspaces, so their vaults are handed over as it is let in)
+        match y.boxed {
+          Some((box_key, certs)) => if certs.length() > 0 {
+            about.push(("box", base_codec::json_str(box_key)))
+            about.push(("boxCerts", base_codec::json_obj(certs)))
+          }
+          None => ()
         }
-        base_codec::json_obj(fs)
+        let hello = if elsewhere.is_some() || several {
+          // (the stations alone named whom it dials: its key, name and signer only with the confirmation, `laterHello`)
+          p.later = Some(base_codec::json_obj(about))
+          base_codec::json_obj([
+            ("t", base_codec::json_str("hello")),
+            ("v", base_codec::json_int(1)),
+            ("workspaces", base_codec::json_arr([])),
+            ("kind", base_codec::json_str("app")),
+            ("build", base_codec::json_str(build)),
+            ("label", base_codec::json_str("")),
+            ("sign_key", base_codec::json_null()),
+            ("personal", base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str(sub)])), ("later", base_codec::json_bool(true))])),
+          ])
+        } else {
+          let fs : Array[(String, base_codec::Json)] = [
+            ("t", base_codec::json_str("hello")),
+            ("v", base_codec::json_int(1)),
+            ("workspaces", base_codec::json_arr([])),
+            ("kind", base_codec::json_str("app")),
+            ("build", base_codec::json_str(build)),
+          ]
+          for i in 0..<about.length() {
+            fs.push(about[i])
+          }
+          base_codec::json_obj(fs)
+        }
+        self.pair_changed()
+        k(Ok(base_codec::json_null()))
+        y.searching = true
+        y.active = 1
+        for i in 0..<ids.length() {
+          y.asked.push(ids[i])
+          y.active += 1
+          self.pair_seek(y, pair_host, ids[i], hello, 0)
+        }
+        self.pair_seek_done(y)
       }
-      self.pair_changed()
-      k(Ok(base_codec::json_null()))
-      y.searching = true
-      y.active = 1
-      for i in 0..<ids.length() {
-        y.asked.push(ids[i])
-        y.active += 1
-        self.pair_seek(y, pair_host, ids[i], hello, 0)
+      // (an app's box key made silently where none is, its certificates signed; none made says none)
+      if self.vault_able() {
+        self.vault_pair_box_certs_k(base, [sub], [], fn(b : Result[(String, Array[(String, base_codec::Json)]), protocol::CoreError]) -> Unit {
+          match b {
+            Ok(x) => y.boxed = Some(x)
+            Err(_) => ()
+          }
+          if self.pair_current(y) {
+            go()
+          } else {
+            k(Err(protocol::CoreError::{ code: "pair_ended", message: pair_ended_text(self.lang, []) }))
+          }
+        })
+      } else {
+        go()
       }
-      self.pair_seek_done(y)
     })
   })
 }

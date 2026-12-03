@@ -76,6 +76,7 @@ fn composing_node_reset() -> Unit {
   composing_node.shown = ""
   composing_node.focus_waits = ""
   composing_node.choosing_cache.clear()
+  composer_recall_reset()
 }
 
 ///|
@@ -297,6 +298,16 @@ fn composer_node_of(
   // switched to another chat (its page come to show from another's): the cursor in it with keyboard and mouse, before
   // it is first drawn; not taken from a field in use (the switcher's, a dialog's)
   v.reacts(shows, fn(on) {
+    // (a chat's history shown in its composer: let go as its page stops showing (another chat in its pane, its node
+    // kept to come back to), its draft's own words back; showing, any other chat's left so let go too
+    // (composer_recall.mbt); a node made again for the same chat (another width) keeps it)
+    if made is None {
+      if on {
+        recall_let_go_others(draft)
+      } else {
+        recall_let_go(w)
+      }
+    }
     guard on && !@signals.untracked(locked) else { return }
     let come = composing_node.shown != draft
     composing_node.shown = draft
@@ -951,6 +962,13 @@ fn composer_box_node(
     }
   }
   let ready = fn() { composer_ready(w, locked=locked()) }
+  // (a chat's editable composer, not a new chat's or another kind's: its history's thread, none while it goes to
+  // another station or is read only: composer_recall.mbt)
+  let recall_thread : (() -> Double?)? = if own is None && spec.chat && !src.read_only && !draft.has_prefix("new:") {
+    Some(fn() { if @signals.untracked(locked) { None } else { @signals.untracked(head).bind(fn(h) { h.thread }) } })
+  } else {
+    None
+  }
   let scale = stand.scale
   // (send pressed, or Enter: a chat's into its chat, a new chat's as `own` says, else as `spec` says, once ready)
   let submit = fn() {
@@ -1814,7 +1832,7 @@ fn composer_box_node(
               @view.transition(opened)
             }
           }
-        }, regrow, placeholder?=chat_placeholder, status_hint~, locked~, no_files~, on_skill_edit=mount_skills, on_focus_wait_done=fn() {
+        }, regrow, placeholder?=chat_placeholder, status_hint~, locked~, no_files~, on_skill_edit=mount_skills, recall?=recall_thread, on_focus_wait_done=fn() {
           if !w.field.focused() && !@signals.untracked(multiline) {
             morph.put(0.0)
           }
@@ -1873,6 +1891,10 @@ fn composer_box_node(
           }),
         )
         |> ignore
+        // (a chat's, a message of its history shown: when it was said, before what else is said there)
+        if recall_thread is Some(_) {
+          composer_recall_foot_node(tail, w)
+        }
         // (抄送 once opened, in a chat its agents' threads are copied from)
         // (抄送 and where it is copied, made only in a chat copied elsewhere)
         tail.show(fn() { (multiline() && cc_shown(head())) || note().length() > 0 }, fn(cc) {
@@ -2144,6 +2166,7 @@ fn composer_field_node(
   no_files? : () -> Bool = fn() { false },
   on_skill_edit? : () -> Unit = fn() {  },
   on_focus_wait_done? : () -> Unit = fn() {  },
+  recall? : () -> Double?,
 ) -> Unit {
   let prefs = fn() { src.topic("prefs", {}).get().value }
   let by_command = fn() { @settings.sends_by_command(prefs()) }
@@ -2246,7 +2269,10 @@ fn composer_field_node(
       shown_was.val = shown_now
       composing_was.val = @signals.untracked(fn() { w.field.composing() })
       text_was.val = now
-      if now != @signals.untracked(fn() { w.text.get() }) && !@signals.untracked(fn() { w.starting.get() }) {
+      // (a message of its history shown: the edit that message's, never the draft's words: composer_recall.mbt)
+      if recall_on(w.key) {
+        recall_edited(src, w, now) |> ignore
+      } else if now != @signals.untracked(fn() { w.text.get() }) && !@signals.untracked(fn() { w.starting.get() }) {
         writing_text(src, w, now)
         if spec.chat {
           composer_warm(src, r, words.cause_at())
@@ -2255,7 +2281,7 @@ fn composer_field_node(
     },
     submitted=fn(now) {
       if !@signals.untracked(fn() { w.starting.get() }) {
-        if now != @signals.untracked(fn() { w.text.get() }) {
+        if !recall_on(w.key) && now != @signals.untracked(fn() { w.text.get() }) {
           writing_text(src, w, now)
         }
         submit()
@@ -2345,20 +2371,18 @@ fn composer_field_node(
     at_start=false,
   )
   typed.grow(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
-  // nothing typed in a chat's: ↑ ↓ the chat above or below, as the list shows them now, before the field sees it
-  typed.on_key(fn(k) {
-    // (its own keys alone: a key pressed on what stands over it in the tree (a notice's choice, 接着聊's ↓) is that one's)
-    guard w.field.focused() && spec.chat && k.mods == 0 && (k.code == @ui.key_code_up || k.code == @ui.key_code_down) else {
-      return false
+  // (a chat's: ↑ from its first line what the viewer said before, ↓ from its last what they said after, Esc the draft
+  // again (composer_recall.mbt); each passing the key on where it does not step, the field's own then)
+  match recall {
+    Some(thread) => {
+      typed
+      .on_action("composer.recall.older", fn(a) { recall_older(src, r.station, thread, w, a.at) })
+      .on_action("composer.recall.newer", fn(_) { recall_newer(w) })
+      .on_action("frame.escape", fn(_) { recall_escape(w) })
+      |> ignore
     }
-    guard w.text.get() == "" && !w.field.composing() && !(@sfbase.neighbour_held.val)() else { return false }
-    match @sfbase.workspace_in_view(src).0 {
-      Some(ws) => (@sfbase.neighbour_go.val)(src, ws, if k.code == @ui.key_code_up { -1 } else { 1 })
-      None => ()
-    }
-    true
-  })
-  |> ignore
+    None => ()
+  }
 }
 
 ///|
@@ -4154,7 +4178,7 @@ pub fn composer_node_shown(at : Double) -> (Double, Double, Double, Double)? {
 /// file named by its path is; so the row sent from here says at once what the core's says of it.
 fn sent_words(w : Writing) -> String {
   let parts : Array[String] = []
-  let written = @signals.untracked(fn() { w.text.get() }).trim(chars=" \n\t").to_owned()
+  let written = recall_written(w).trim(chars=" \n\t").to_owned()
   if written != "" {
     parts.push(written)
   }
@@ -4256,7 +4280,7 @@ fn sent_runs(w : Writing, words : String) -> Json? {
     return @sfbase.refs_sent_runs(w.key, words)
   }
   let out : Array[Json] = []
-  let written = @signals.untracked(fn() { w.text.get() }).trim(chars=" \n\t").to_owned()
+  let written = recall_written(w).trim(chars=" \n\t").to_owned()
   let mut has_prev = false
   if written != "" {
     match @sfbase.refs_sent_runs(w.key, written) {

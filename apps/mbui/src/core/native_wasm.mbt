@@ -73,3 +73,19 @@ fn auth_return_to() -> String {
   "/"
 }
 
+///|
+/// Native code-unit length of `s` for O(1) pure-ASCII wire framing (`head_of`, `tail_wire_gen`, `js_array_index`) and
+/// telemetry byte counts (`perf_in`, `unheld_at`). On MoonBit this is UTF-16 code units; on Pion (`native.pion` /
+/// `wasm.pion`) it reads raw UTF-8 byte length directly without scanning UTF-16.
+fn wire_byte_len(s : String) -> Int {
+  s.length()
+}
+
+///|
+/// Native code unit at offset `i` for O(1) pure-ASCII wire scanning (`0 <= i < wire_byte_len(s)`). In UTF-8 every
+/// ASCII byte `< 0x80` is self-synchronizing and never appears inside a multi-byte sequence, so scanning ASCII
+/// prefixes/suffixes via raw UTF-8 bytes on Pion is exact and avoids UTF-16 index building / mutex / RC freezing.
+fn wire_byte_at(s : String, i : Int) -> Int {
+  s.unsafe_get(i).to_int()
+}
+

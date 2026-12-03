@@ -63,6 +63,43 @@ fn DriveFolders::keep(self : DriveFolders, key : String, value : base_codec::Jso
   }
 }
 
+/// What was read of `stations`' folders let go of (their workspace gone).
+fn DriveFolders::forget_stations(self : DriveFolders, gone_station : (String) -> Bool) -> Unit {
+  let of_gone = fn(key : String) -> Bool {
+    match base_codec::json_parse(key) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "station") { Some(base_codec::Json::Str(st)) => gone_station(st); _ => false }
+      base_codec::JsonParseResult::Err(_) => false
+    }
+  }
+  let gone : Array[String] = []
+  for key in self.order {
+    if of_gone(key) {
+      gone.push(key)
+    }
+  }
+  for key in self.refused.keys() {
+    if of_gone(key) && !gone.contains(key) {
+      gone.push(key)
+    }
+  }
+  let kept : Array[String] = []
+  for key in self.order {
+    if !gone.contains(key) {
+      kept.push(key)
+    }
+  }
+  self.order.clear()
+  for key in kept {
+    self.order.push(key)
+  }
+  for key in gone {
+    self.held.remove(key)
+    self.refused.remove(key)
+    self.gens.remove(key)
+    self.seqs.remove(key)
+  }
+}
+
 /// A folder shown (`driveShown` then `#drive`): read again.
 fn ClientCore::drive_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   let st = topic_text(topic, "station")
@@ -105,6 +142,8 @@ fn ClientCore::drive_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
       }
     }
     self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
+    // (the places showing its folders: `driveBrowse` reads its entries)
+    self.browse_folder_read(st, topic_text(topic, "root"))
   })
 }
 

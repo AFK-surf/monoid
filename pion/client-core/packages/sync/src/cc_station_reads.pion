@@ -189,6 +189,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     self.machine_logins_shown(topic)
   } else if views::owed_read_of(topic.name).is_some() {
     self.station_memory_shown(topic)
+  } else if topic.name == "driveBrowse" {
+    self.browse_held.started(topic_text(topic, "place"))
   } else if topic.name == "drive" {
     self.drive_shown(topic)
     self.drive_watch_shown(topic)
@@ -324,6 +326,8 @@ fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit 
   self.transcript_topic_hidden(topic)
   if topic.name == "stationSearch" {
     self.search_hidden(topic)
+  } else if topic.name == "driveBrowse" {
+    self.browse_held.stopped(topic_text(topic, "place"))
   } else if topic.name == "drive" {
     self.drive_watch_hidden(topic)
   } else if topic.name == "memberships" {
