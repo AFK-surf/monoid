@@ -857,3 +857,97 @@ test "moves_for: bottom-anchored owner.resizes 2->1 row shrink keeps reflowing c
     )
   }
 }
+
+
+///|
+test "moves_for: moves_with(centered=true) tracks horizontal center across fixed and shifted centers" {
+  // Case 1: fixed-center width growth (40 -> 100 centered in 300) must keep center at 150 on frame 0 (no +30pt right jump)
+  let wide = @signals.signal(false)
+  let t1 = @ui.Tester::new(fn(_c) {  }, w=300.0, h=80.0)
+  t1.check_looks(false)
+  @ui.set_view_app(fn(root) {
+    root.box(fn(bar) {
+      bar.row(Is(true)).width(Is(Some(300.0))).height(Is(Some(40.0))).lies_along(Is(Middle)) |> ignore
+      let inner = bar.box(fn(b) {
+        b.width(By(fn() { Some(if wide.get() { 100.0 } else { 40.0 }) })).height(Is(Some(20.0))).ground(Is(0x112233FFL))
+        |> ignore
+      })
+      moves_for(bar, fn() { wide.get() }).moves_with(inner, centered=true)
+    })
+    |> ignore
+  })
+  t1.draw()
+  t1.run_for(@ui.move_most_ms)
+  wide.set(true)
+  t1.frame()
+  let r1 = t1.drawn_rects().filter(fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
+  let cx1 = r1.0 + r1.2 / 2.0
+  assert_true((cx1 - 150.0).abs() < 0.5, msg="fixed-center frame 0 jumped: cx=\{cx1}, x=\{r1.0}, w=\{r1.2}")
+
+  // Case 2: right-aligned shrink (100 -> 40 inside 300, center shifts 250 -> 280) starts centered at ~250 (not 220)
+  let shrunk = @signals.signal(false)
+  let t2 = @ui.Tester::new(fn(_c) {  }, w=300.0, h=80.0)
+  t2.check_looks(false)
+  @ui.set_view_app(fn(root) {
+    root.box(fn(bar) {
+      bar.row(Is(true)).width(Is(Some(300.0))).height(Is(Some(40.0))).lies_along(Is(End)) |> ignore
+      let inner = bar.box(fn(b) {
+        b.width(By(fn() { Some(if shrunk.get() { 40.0 } else { 100.0 }) })).height(Is(Some(20.0))).ground(Is(0x112233FFL))
+        |> ignore
+      })
+      moves_for(bar, fn() { shrunk.get() }).moves_with(inner, centered=true)
+    })
+    |> ignore
+  })
+  t2.draw()
+  t2.run_for(@ui.move_most_ms)
+  shrunk.set(true)
+  t2.frame()
+  let r2_0 = t2.drawn_rects().filter(fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
+  let cx2_0 = r2_0.0 + r2_0.2 / 2.0
+  assert_true(cx2_0 > 245.0 && cx2_0 < 270.0, msg="shifted-center frame 0 should start near 250, got cx=\{cx2_0}")
+  t2.run_for(@ui.move_most_ms)
+  let r2_end = t2.drawn_rects().filter(fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
+  let cx2_end = r2_end.0 + r2_end.2 / 2.0
+  assert_true((cx2_end - 280.0).abs() < 0.5, msg="shifted-center settled at 280, got cx=\{cx2_end}")
+}
+
+
+///|
+test "moves_for: shape-less moves_with(centered=true) reverses back to origin without jumping when fx ~= 0" {
+  let step = @signals.signal(0)
+  let t = @ui.Tester::new(fn(_c) {  }, w=300.0, h=80.0)
+  t.check_looks(false)
+  @ui.set_view_app(fn(root) {
+    root.box(fn(bar) {
+      bar.row(Is(true)).width(Is(Some(300.0))).height(Is(Some(40.0))).lies_along(Is(End)) |> ignore
+      let inner = bar.box(fn(b) {
+        b.width(By(fn() { Some(match step.get() { 0 => 100.0; 1 => 40.0; _ => 88.0 }) })).height(Is(Some(20.0))).ground(Is(0x112233FFL))
+        |> ignore
+      })
+      moves_for(bar, fn() { step.get() }).moves_with(inner, centered=true)
+    })
+    |> ignore
+  })
+  t.draw()
+  t.run_for(@ui.move_most_ms)
+  // Step 0 -> 1: center shifts 250 -> 280 (ox starts at -30)
+  step.set(1)
+  t.frame()
+  t.run_for(@ui.move_most_ms * 0.25)
+  let before_rev = t.drawn_rects().filter(fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
+  let cx_before = before_rev.0 + before_rev.2 / 2.0
+  // Step 1 -> 2: laid center moves to 256 (near cx_before, so fx ~= 0 while ox is still ~-24!)
+  step.set(2)
+  t.frame()
+  let after_rev = t.drawn_rects().filter(fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
+  let cx_after = after_rev.0 + after_rev.2 / 2.0
+  assert_true(
+    (cx_after - cx_before).abs() < 4.0,
+    msg="shape-less reversal jumped: cx_before=\{cx_before}, cx_after=\{cx_after}",
+  )
+  t.run_for(@ui.move_most_ms)
+  let settled = t.drawn_rects().filter(fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
+  let cx_end = settled.0 + settled.2 / 2.0
+  assert_true((cx_end - 256.0).abs() < 0.5, msg="settled at 256, got \{cx_end}")
+}

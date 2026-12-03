@@ -796,6 +796,13 @@ type Mem = {
   giving: Map<string, ReturnType<typeof Semaphore.makeUnsafe>>; refused: Map<string, number>;
   /// Per-workspace publication lock serializing `ask` and `autoSetUp` so initial `BoxCert` setup and monotonic `KeyAsk` timestamps never race.
   certLocks: Map<string, ReturnType<typeof Semaphore.makeUnsafe>>;
+  /// Per-`<ws>/<vault>` generation counter incremented on each explicit `Vaults.ask()` call so a slow station's late
+  /// conflict convergence never overwrites a newer user recipient choice.
+  askGen: Map<string, number>;
+  /// Per-`<ws>/<vault>` unkeyed workspace vaults where a targeted `Vaults.ask(id, to)` failed with a rolling-upgrade
+  /// or conflict error (`vault_station_old`, `vault_ask_unconfirmed`, `vault_ask_target_invalid`); kept across navigation
+  /// and past `FAILED_SHOWN_MS` until an untargeted broadcast succeeds or the vault is keyed.
+  askFallback: Set<string>;
   /// By workspace, the devices and members this device took out of its lock in this run at a person's asking
   /// (`tookOut`): a vault waiting to be keyed anew for one of them may read the box key to be keyed anew (`rekeyGone`).
   out: Map<string, Set<string>>;
@@ -863,7 +870,7 @@ const SETUP_SNAPSHOT_MAX = 16;
 const mems = new WeakMap<Inner, Mem>();
 const mem = (inner: Inner): Mem => {
   let m = mems.get(inner);
-  if (!m) mems.set(inner, (m = { keys: new Map(), checked: new Map(), box: undefined, giving: new Map(), refused: new Map(), certLocks: new Map(), out: new Map(), boxInit: Semaphore.makeUnsafe(1), autoBoxing: new Set(), cameRead: new Set(), browseRead: new Set(), settledRequests: new Set(), dismissCursors: new Map(), cancelledCursors: new Map(), preRegging: new Set(), preRegBlocked: new Set(), preRegInFlight: new Map(), preRegGen: new Map(), preRegLastAt: new Map(), setupTurns: new Map(), recoveryStateLocks: new Map(), recoveryStateGen: new Map(), lastSignedBoxAt: new Map(), boxAtLocks: new Map(), preRegSent: new Map(), preRegOld: new Set(), setupSnapshots: new Map() }));
+  if (!m) mems.set(inner, (m = { keys: new Map(), checked: new Map(), box: undefined, giving: new Map(), refused: new Map(), certLocks: new Map(), askGen: new Map(), askFallback: new Set(), out: new Map(), boxInit: Semaphore.makeUnsafe(1), autoBoxing: new Set(), cameRead: new Set(), browseRead: new Set(), settledRequests: new Set(), dismissCursors: new Map(), cancelledCursors: new Map(), preRegging: new Set(), preRegBlocked: new Set(), preRegInFlight: new Map(), preRegGen: new Map(), preRegLastAt: new Map(), setupTurns: new Map(), recoveryStateLocks: new Map(), recoveryStateGen: new Map(), lastSignedBoxAt: new Map(), boxAtLocks: new Map(), preRegSent: new Map(), preRegOld: new Set(), setupSnapshots: new Map() }));
   return m;
 };
 const setupTurn = (inner: Inner, sub: string): ReturnType<typeof Semaphore.makeUnsafe> => {
@@ -1866,6 +1873,21 @@ function keepTook(inner: Inner, ws: string): void {
     if (Object.keys(keep).length > 0) next[v.id] = keep;
   }
   if (JSON.stringify(next) !== JSON.stringify(was)) inner.data.put("vaultTook", ws, { took: next });
+  // Clear latched single-target askFallback once the vault is deleted or this device holds a key for it, so a later
+  // key loss in the same process starts fresh without resurfaced fallback UI.
+  const m = mem(inner);
+  if (m.askFallback.size > 0 && !(lock instanceof CoreError)) {
+    const self = me(lock, signerShown(inner));
+    const mine = self ? certs(inner, ws, lock).find((c) => c.device === self.device && c.sub === self.sub) : undefined;
+    const myBox = self !== null && mine !== undefined && mine.box === boxShown(inner, mine) ? mine.box : null;
+    for (const v of Object.values(h.vaults)) {
+      const key = `${ws}/${v.id}`;
+      if (!m.askFallback.has(key)) continue;
+      if (v.deleted || (self !== null && myBox !== null && v.keys.some((k) => k.cert.device === self.device && k.cert.box === myBox))) {
+        m.askFallback.delete(key);
+      }
+    }
+  }
 }
 
 /// A vault waiting to be keyed anew: the lock as it stood when it last took version `v` (`tookAs`), where the lock as
@@ -4241,16 +4263,34 @@ function memberInfoOf(inner: Inner, ws: string): (sub: string) => { ownerName: s
 const hideKey = (vault: string, device: string, sub?: string | null) =>
   sub ? `${vault}/${device}/${sub}` : `${vault}/${device}`;
 
-/// Verified standalone `KeyAsk` timestamp for `(vaultId, c.device, c.box)`, or null if never explicitly asked.
-function vaultAskedAt(lock: Checked, h: Held, ws: string, vaultId: string, c: BoxCert & { sub?: string }): number | null {
-  let maxAt: number | null = null;
+/// Managing members of `v` who currently hold at least one active lock device whose current verified `BoxCert`
+/// matches a wrapped key in `v.keys` — the exact condition `vaultAsks` requires to surface a prompt. Optionally
+/// excludes `(excludeSelf.sub, excludeSelf.device)` so an unkeyed device never treats itself as an approver.
+function approversOfVault(
+  lock: Checked,
+  vouched: (BoxCert & { sub: string })[],
+  v: Vault,
+  excludeSelf: { sub: string; device: string } | null = null,
+): Set<string> {
+  const out = new Set<string>();
+  for (const c of vouched) {
+    if (!canManage(lock, v, c.sub)) continue;
+    if (excludeSelf !== null && c.sub === excludeSelf.sub && c.device === excludeSelf.device) continue;
+    if (v.keys.some((k) => k.cert.device === c.device && k.cert.box === c.box)) out.add(c.sub);
+  }
+  return out;
+}
+
+/// Latest verified standalone `KeyAsk` for `(vaultId, c.device, c.box)`, or null if never explicitly asked.
+function vaultAsked(lock: Checked, h: Held, ws: string, vaultId: string, c: BoxCert & { sub?: string }): KeyAsk | null {
+  let best: KeyAsk | null = null;
   for (const a of asksForVaultDevice(h, vaultId, c.device)) {
     if (a.ws !== ws || a.vault !== vaultId || a.device !== c.device || a.box !== c.box) continue;
     if (askOk(lock, a) !== null) continue;
     if (c.sub !== undefined && !askOwners(lock, a).includes(c.sub)) continue;
-    if (maxAt === null || a.at > maxAt) maxAt = a.at;
+    if (best === null || a.at > best.at || (a.at === best.at && canonical(a) > canonical(best))) best = a;
   }
-  return maxAt;
+  return best;
 }
 
 const MAX_VAULT_ASKS_SHOWN = 32;
@@ -4286,15 +4326,18 @@ export function vaultAsks(inner: Inner): J[] {
     const memberOf = memberInfoOf(inner, ws);
     for (const v of Object.values(h.vaults)) {
       if (v.deleted || !trusted(lock, v) || !canManage(lock, v, self.sub)) continue;
-      const keyed = new Map(v.keys.map((k) => [k.cert.device, k.cert.box]));
-      if (keyed.get(self.device) !== mine.box) continue;
+      const hasWrappedKey = (device: string, box: string) => v.keys.some((k) => k.cert.device === device && k.cert.box === box);
+      if (!hasWrappedKey(self.device, mine.box)) continue;
       const vaultScope = v.scope === "workspace" ? "workspace" : "personal";
       const vaultItems = Object.values(items(inner, ws, v.id)).filter((i) => !i.deleted).length;
       for (const c of vouched) {
         // (only vaults explicitly requested via standalone signed KeyAsk: automatic BoxCert publishing prompts nobody,
-        // and asking for vault A never triggers a prompt for vault B or a future vault)
-        const askedAt = vaultAskedAt(lock, h, ws, v.id, c);
-        if (askedAt === null || !v.members.includes(c.sub) || keyed.get(c.device) === c.box) continue;
+        // and asking for vault A never triggers a prompt for vault B or a future vault; when `to` is signed on the ask,
+        // only the targeted approver's keyed devices are prompted)
+        const askRec = vaultAsked(lock, h, ws, v.id, c);
+        if (askRec === null || !v.members.includes(c.sub) || hasWrappedKey(c.device, c.box)) continue;
+        if (askRec.to !== undefined && askRec.to !== self.sub) continue;
+        const askedAt = askRec.at;
         const hiddenAt = Math.max(
           Object.prototype.hasOwnProperty.call(h.hidden, hideKey(v.id, c.device, c.sub)) ? h.hidden[hideKey(v.id, c.device, c.sub)]! : -1,
           Object.prototype.hasOwnProperty.call(h.hidden, hideKey(v.id, c.device)) ? h.hidden[hideKey(v.id, c.device)]! : -1,
@@ -4506,11 +4549,16 @@ export function vaultsView(inner: Inner, ws: string): J {
       const pendingDevices = pendingVouched
         .map((c) => ({ ...deviceRow(c.device, c.sub, c.at), sub: c.sub, box: c.box }))
         .sort((a, b) => b.at - a.at || (a.device < b.device ? -1 : a.device > b.device ? 1 : a.sub < b.sub ? -1 : a.sub > b.sub ? 1 : a.box < b.box ? -1 : a.box > b.box ? 1 : 0));
+      const isKeyedHere = self !== null && mine !== undefined && mine.box === boxShown(inner, mine) && v.keys.some((k) => k.cert.device === self.device && k.cert.box === mine.box);
       const keyedMemberSubs = new Set<string>();
       for (const k of v.keys) {
         const devSub = keySubOf(k.cert);
+        if (self !== null && devSub === self.sub && k.cert.device === self.device && !isKeyedHere) continue;
         if (devSub) keyedMemberSubs.add(devSub);
       }
+      const approverSubs = isWs ? approversOfVault(lock, vouched, v, !isKeyedHere && self !== null ? self : null) : null;
+      const myAsk = !isKeyedHere && self !== null && mine !== undefined ? vaultAsked(lock, h, ws, v.id, mine) : null;
+      const askedTo = myAsk?.to;
       const pendingBySub = new Map<string, number>();
       for (const c of pendingVouched) pendingBySub.set(c.sub, (pendingBySub.get(c.sub) ?? 0) + 1);
       let joinRequests: J[] | undefined;
@@ -4568,10 +4616,15 @@ export function vaultsView(inner: Inner, ws: string): J {
         manages,
         members: v.members.map((s) => {
           const pendingForSub = pendingBySub.get(s) ?? 0;
+          const info = memberOf(s);
+          const isSelf = sub !== null && s === sub;
           return {
             sub: s,
-            name: nameOf(s),
+            name: info.ownerName,
+            ...(isWs && info.ownerEmail ? { email: info.ownerEmail } : {}),
             keyed: keyedMemberSubs.has(s),
+            ...(approverSubs !== null && approverSubs.has(s) ? { approves: true } : {}),
+            ...(isSelf ? { self: true } : {}),
             ...(pendingForSub > 0 ? { pendingDevices: pendingForSub } : {}),
           };
         }),
@@ -4580,13 +4633,15 @@ export function vaultsView(inner: Inner, ws: string): J {
         // Whether this device has a key to it; members' devices set up since that have none yet (its owner's device gives
         // them the key as it next has it in hand, or as asked: addDevice).
         // (by the box key kept here too: a certificate naming one made anew since is not this device's key, FB-51)
-        keyed: self !== null && mine !== undefined && mine.box === boxShown(inner, mine) && keyed.get(self.device) === mine.box,
+        keyed: isKeyedHere,
         missing: pendingDevices.length,
         recoverable: v.recovery !== undefined, lasts: v.lasts ?? "chat",
         authorizedDevices,
         pendingDevices,
         ...(joinRequests !== undefined ? { joinRequests } : {}),
         ...(unjoinedCount !== undefined ? { unjoinedCount } : {}),
+        ...(askedTo !== undefined ? { askedTo } : {}),
+        ...(isWs && !isKeyedHere && mem(inner).askFallback.has(`${ws}/${v.id}`) ? { askFallback: true } : {}),
         // (said only while it waits to be keyed anew: a row that does not wait is as it was)
         ...(waitingAs(inner, ws, lock, v) !== null ? { waits: waitsOn(inner, ws, v) } : {}),
       };
@@ -4929,7 +4984,10 @@ function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknow
       if (c.params.vault !== undefined && (typeof c.params.vault !== "string" || c.params.vault === "")) {
         return Effect.fail(CoreError.invalid("vault"));
       }
-      return v.ask(str(c.params.vault));
+      if (c.params.to !== undefined && (typeof c.params.to !== "string" || c.params.to === "" || c.params.to.length > 200)) {
+        return Effect.fail(CoreError.invalid("to"));
+      }
+      return v.ask(str(c.params.vault), str(c.params.to));
     }
     case "hidePrompt":
       return v.hidePrompt(
@@ -7277,32 +7335,109 @@ export class Vaults {
   /// Publish a standalone signed `KeyAsk` to the workspace's stations (`PUT /vault/asks`) and keep it locally once at
   /// least one station accepts it (so subsequent clicks advance monotonically and newly-online stations receive it on
   /// reconnect). Fails clearly when no station accepts the request (offline or pre-`/vault/asks` station) so the UI
-  /// never falsely reports success.
-  #publishAsk(record: KeyAsk): Effect.Effect<string[], CoreError> {
+  /// never falsely reports success. Across all stations queried for one user choice (`attempt`), if any station echoes a
+  /// verified higher/equal-`at` ask addressed to a *different* recipient (`to !== record.to`, e.g. clock skew or stale
+  /// cache), each distinct station may advance the conflict watermark at most once (`attempt.bumped`): foreground
+  /// conflicts retry inline, and late conflicts after a confirmed foreground send coalesce into serialized background
+  /// convergence under `#certifying()`. Once the foreground call fails with zero confirmations (`attempt.confirmed ===
+  /// false`), late receipts never trigger hidden background writes.
+  #publishAsk(
+    record: KeyAsk,
+    attempt: {
+      resign: (nextAt: number) => KeyAsk;
+      askGen: number;
+      bumped: Set<string>;
+      confirmed: boolean;
+      maxConflictAt: number;
+      lastSentAt: number;
+      convergeQueued: boolean;
+    },
+  ): Effect.Effect<string[], CoreError> {
     const self = this;
     return Effect.gen(function* () {
       const inner = self.#inner;
       const stations = stationsOf(inner, self.ws);
       if (stations.length === 0) return yield* fail("vault_ask_unsent", t("core-misc.vault.askNoStation"));
+      attempt.lastSentAt = Math.max(attempt.lastSentAt, record.at);
       const expectedCanonical = canonical(record);
+      const genKey = `${self.ws}/${record.vault}`;
+      const isCurrentGen = () => mem(inner).askGen.get(genKey) === attempt.askGen;
+      const nextConvergeAt = () => {
+        const heldMaxAt = asksForVaultDevice(held(inner, self.ws), record.vault, record.device)
+          .filter((a) => a.sig?.key === record.sig.key)
+          .reduce((m, a) => Math.max(m, a.at), attempt.maxConflictAt);
+        return Math.max(attempt.lastSentAt + 1, attempt.maxConflictAt + 1, heldMaxAt + 1);
+      };
+      const scheduleConverge = () => {
+        if (attempt.convergeQueued || !attempt.confirmed || !isCurrentGen()) return;
+        attempt.convergeQueued = true;
+        inner.runner.fork(
+          Effect.ignore(
+            self.#certifying()(Effect.gen(function* () {
+              attempt.convergeQueued = false;
+              if (!isCurrentGen() || !attempt.confirmed) return;
+              if (attempt.maxConflictAt < attempt.lastSentAt) return;
+              yield* self.#publishAsk(attempt.resign(nextConvergeAt()), attempt);
+            })),
+            { log: "Unhandled", message: "vault ask late conflict converge" },
+          ),
+        );
+      };
+      let settled = false;
+      let roundNewConflict = false;
       const published = yield* answersOf(inner, stations.map((s) => self.#station(s.id, "PUT", "/vault/asks", record).pipe(
         Effect.flatMap((res) => {
           const ret = get(res, "ask");
           if (!isObject(ret)) return Effect.fail(new CoreError("vault_ask_unconfirmed", "station omitted key ask receipt"));
           const retKey = isObject(ret.sig) && typeof ret.sig.key === "string" ? ret.sig.key : "";
           const retAt = typeof ret.at === "number" ? ret.at : -1;
+          const retTo = get(ret, "to");
+          const retToOk = retTo === undefined || (typeof retTo === "string" && retTo !== "" && retTo.length <= 200);
           const exactEcho = canonical(ret) === expectedCanonical;
-          const newerValid =
+          const validSameSlot =
             ret.v === 1 && ret.ws === record.ws && ret.vault === record.vault && ret.device === record.device
-            && retKey === record.sig.key && retAt > record.at && ret.box === record.box && signedOk(ret as KeyAsk, TAG.ask);
-          if (!exactEcho && !newerValid) return Effect.fail(new CoreError("vault_ask_unconfirmed", "station kept a different key ask"));
+            && retKey === record.sig.key && ret.box === record.box && retToOk && signedOk(ret as KeyAsk, TAG.ask);
+          const sameRecipient = retTo === record.to;
+          const newerValidSameTo = validSameSlot && retAt > record.at && sameRecipient;
+          if (!exactEcho && !newerValidSameTo) {
+            if (validSameSlot && retAt >= record.at && !sameRecipient) {
+              change(inner, self.ws, (h) => {
+                mergeAsk(h, ret as KeyAsk, fits(inner, self.ws));
+              });
+              const watermark = settled ? attempt.lastSentAt : record.at;
+              if (retAt >= watermark && isCurrentGen() && !attempt.bumped.has(s.id)) {
+                attempt.bumped.add(s.id);
+                attempt.maxConflictAt = Math.max(attempt.maxConflictAt, retAt);
+                if (!settled) {
+                  roundNewConflict = true;
+                } else if (attempt.confirmed) {
+                  scheduleConverge();
+                }
+              }
+            }
+            return Effect.fail(new CoreError("vault_ask_unconfirmed", "station kept a different key ask"));
+          }
           return Effect.succeed({ id: s.id, ask: ret as KeyAsk });
         }),
       )), tookOrRefused);
+      settled = true;
+      if (roundNewConflict) {
+        return yield* self.#publishAsk(attempt.resign(nextConvergeAt()), attempt);
+      }
       const ok = published.flatMap((r) => (r._tag === "Success" ? [r.success] : []));
       if (ok.length === 0) {
         const errs = published.flatMap((r) => (r._tag === "Failure" ? [r.failure] : []));
-        if (errs.length > 0 && errs.every((e) => e.status === 404 && e.code !== "vault_unknown")) {
+        // Only treat `400 vault_invalid` as a pre-Wave-6E station when the station returns the exact legacy 7-key shape
+        // message (without `to?`), never masking signature/device-trust errors on updated stations.
+        const isOldAskShape = (e: CoreError) =>
+          record.to !== undefined
+          && e.status === 400
+          && e.code === "vault_invalid"
+          && e.message.includes("{v: 1, ws, vault, device, box, at, sig}");
+        if (
+          errs.length > 0
+          && errs.every((e) => (e.status === 404 && e.code !== "vault_unknown") || isOldAskShape(e))
+        ) {
           return yield* fail("vault_station_old", t("core-misc.vault.askStationOld"));
         }
         // A station that answered and turned the ask down (this device is not on the lock it goes by, or the ask does
@@ -7310,15 +7445,24 @@ export class Vaults {
         if (errs.some(isLockTrustRefusal)) {
           return yield* fail("vault_ask_refused", t("core-misc.vault.askRefused"));
         }
+        const targetInvalid = errs.find((e) => e.code === "vault_ask_target_invalid");
+        if (targetInvalid !== undefined) return yield* fail("vault_ask_target_invalid", t("core-misc.vault.askTargetInvalid"));
         const forbidden = errs.find((e) => e.status === 403);
         if (forbidden !== undefined) return yield* Effect.fail(forbidden);
+        if (errs.some((e) => e.code === "vault_ask_unconfirmed")) {
+          return yield* fail("vault_ask_unconfirmed", t("core-misc.vault.askUnconfirmed"));
+        }
         return yield* fail("vault_ask_unsent", t("core-misc.vault.askNoStation"));
       }
+      attempt.confirmed = true;
       change(inner, self.ws, (h) => {
         const fit = fits(inner, self.ws);
         mergeAsk(h, record, fit);
         for (const item of ok) mergeAsk(h, item.ask, fit);
       });
+      if (attempt.maxConflictAt >= attempt.lastSentAt) {
+        return yield* self.#publishAsk(attempt.resign(nextConvergeAt()), attempt);
+      }
       return ok.map((item) => item.id);
     });
   }
@@ -7335,8 +7479,9 @@ export class Vaults {
   /// This device explicitly asking for the key to `vaultId` (or, for legacy callers that omit `vault`, the single
   /// verified unkeyed member vault; rejected if 2+ unkeyed vaults exist): ensures this device's pure `BoxCert` is
   /// published, then sends a standalone signed `KeyAsk` (`PUT /vault/asks`) for that vault alone so managing devices
-  /// prompt only for that vault, never other or future vaults. Already-keyed vaults are skipped. How many stations took it.
-  ask(vaultId: string | null = null): Effect.Effect<unknown, CoreError> {
+  /// prompt only for that vault, never other or future vaults. When `to` is provided, only that managing member's
+  /// keyed devices are prompted. Already-keyed vaults are skipped. How many stations took it.
+  ask(vaultId: string | null = null, to: string | null = null): Effect.Effect<unknown, CoreError> {
     const self = this;
     return this.#certifying()(Effect.gen(function* () {
       const inner = self.#inner;
@@ -7388,10 +7533,39 @@ export class Vaults {
       if (target.keys.some((k) => k.cert.device === who.device && k.cert.box === boxPub)) {
         return { asked: 0 };
       }
+      const genKey = `${self.ws}/${target.id}`;
+      const markFallback = (code: string) => {
+        if (to !== null && target.scope === "workspace" && (code === "vault_station_old" || code === "vault_ask_unconfirmed" || code === "vault_ask_target_invalid")) {
+          if (!mem(inner).askFallback.has(genKey)) {
+            mem(inner).askFallback.add(genKey);
+            lockSeen(inner).touch(`vault ${self.ws}`);
+          }
+        }
+      };
+      if (to !== null) {
+        if (!approversOfVault(lock, certs(inner, self.ws, lock), target, who).has(to)) {
+          markFallback("vault_ask_target_invalid");
+          return yield* fail("vault_ask_target_invalid", t("core-misc.vault.askTargetInvalid"));
+        }
+      }
+      const myGen = (mem(inner).askGen.get(genKey) ?? 0) + 1;
+      mem(inner).askGen.set(genKey, myGen);
       const prevAt = verifiedAskAt(lock, held(inner, self.ws), target.id, who.device, who.sub);
       const at = Math.max(nowS(inner), prevAt + 1);
-      const record = sign({ v: 1 as const, ws: self.ws, vault: target.id, device: who.device, box: boxPub, at }, TAG.ask, signer);
-      const stations = yield* self.#publishAsk(record);
+      const makeRecord = (askAt: number) =>
+        sign({ v: 1 as const, ws: self.ws, vault: target.id, device: who.device, box: boxPub, ...(to !== null ? { to } : {}), at: askAt }, TAG.ask, signer);
+      const stations = yield* self.#publishAsk(makeRecord(at), {
+        resign: makeRecord,
+        askGen: myGen,
+        bumped: new Set(),
+        confirmed: false,
+        maxConflictAt: -1,
+        lastSentAt: at,
+        convergeQueued: false,
+      }).pipe(Effect.tapError((e) => Effect.sync(() => markFallback(e.code))));
+      if (to === null && mem(inner).askFallback.delete(genKey)) {
+        lockSeen(inner).touch(`vault ${self.ws}`);
+      }
       return { asked: stations.length };
     }));
   }

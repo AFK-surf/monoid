@@ -659,6 +659,25 @@ test("an_address_of_the_readers_own_and_its_protocol_are_asked_and_decide_what_i
   assert.throws(() => flows.change(topic, 1, "edit", { provider: "nope" }));
 });
 
+test("LM Studio, llama.cpp and this machine's Ollama are offered where the station lists them, each with nothing to fill in", () => {
+  const { s, flows, topic } = flow();
+  flows.change(topic, 1, "open", {});
+  s.set(overview, { ok: { apiProviders: [{ id: "ollama" }, { id: "ollama-local" }, { id: "llama-cpp" }, { id: "lmstudio" }] } });
+  const tiles = flows.value(topic).groups.find((g: J) => g.id === "local").providers;
+  const marks = Object.fromEntries(tiles.map((p: J) => [p.id, p.mark]));
+  assert.deepEqual([marks["ollama-local"], marks["lmstudio"], marks["llama-cpp"]], ["ollama", "lmstudio", "llamacpp"]);
+  for (const id of ["ollama-local", "llama-cpp", "lmstudio"]) {
+    flows.change(topic, 1, "edit", { provider: id });
+    const view = flows.value(topic);
+    assert.deepEqual([view.canSubmit, view.showKey, view.showEndpoint], [true, false, false], id);
+    assert.deepEqual(flows.begin(topic, 1), { access: { kind: "api-provider", provider: id } });
+    flows.finish(topic, 1, null);
+  }
+  // The Ollama of an address typed in is as it was: its address asked.
+  flows.change(topic, 1, "edit", { provider: "ollama" });
+  assert.equal(flows.value(topic).showEndpoint, true);
+});
+
 test("a check a person asks for says so; the station starts a model server of its own only for those", () => {
   // (the core's own check of an account never seen checked takes this off again, choose-calls.ts: nothing started)
   assert.deepEqual(opRequest("profile.check", { station: "ws/st", id: "portato" })?.body, { byPerson: true });

@@ -43,9 +43,12 @@ let profile_groups_order_mpv : Array[String] = [
   "opencode",
   "cursor",
   "devin",
+  "copilot",
   "kiro",
   "agy",
+  "colab",
   "key",
+  "local",
   "service",
 ]
 
@@ -126,6 +129,7 @@ fn group_title_mpv(g : String, lang : String) -> String {
     "copilot" => "core-views.profiles.group.copilot"
     "agy" => "core-views.profiles.group.agy"
     "colab" => "core-views.profiles.group.colab"
+    "local" => "core-views.profiles.group.local"
     "service" => "core-views.profiles.group.service"
     _ => "core-views.profiles.group.key"
   }
@@ -255,7 +259,9 @@ pub fn conform_profile_row(raw : base_codec::Json, lang : String = "zh") -> base
   base_codec::json_obj(out)
 }
 
-fn profile_group_of_mpv(p : base_codec::Json) -> String {
+/// The kind of account a profile is listed under (`views/profiles.ts` `group`); `served`: whether a provider is a model
+/// server its station starts itself (`shapes/providers.ts` `served`, given by `present`'s `fm_served`).
+fn profile_group_of_mpv(p : base_codec::Json, served : (String) -> Bool) -> String {
   let access = match base_codec::json_get(p, "access") {
     Some(a) => a
     None => base_codec::json_null()
@@ -266,11 +272,14 @@ fn profile_group_of_mpv(p : base_codec::Json) -> String {
       Some(s) => s
       None => j_str(p, "service")
     }
-    return if svc == "colab" { "agy" } else { "service" }
+    return if svc == "colab" { "colab" } else { "service" }
   }
   if j_bool(access, "login") {
     let prov = j_str(access, "provider")
     return if prov == "kimi-code" { "kimi" } else { "opencode" }
+  }
+  if akind == "api-provider" && served(j_str(access, "provider")) {
+    return "local"
   }
   if akind != "subscription" {
     return "key"
@@ -284,6 +293,8 @@ fn profile_group_of_mpv(p : base_codec::Json) -> String {
     "cursor"
   } else if rt == "devin" {
     "devin"
+  } else if rt == "copilot" {
+    "copilot"
   } else if rt == "kiro" {
     "kiro"
   } else if rt == "agy" {
@@ -548,6 +559,7 @@ struct ProfileGroupBucketMpv {
 pub fn project_profiles(
   db : sql::Sql,
   ws_scope : String,
+  served : (String) -> Bool,
   allow_station : Option[(String) -> Bool] = None,
   lang : String = "zh",
 ) -> sql::SqlResult[base_codec::Json] {
@@ -673,7 +685,7 @@ pub fn project_profiles(
       }
       let p_look = !p_usable || has_trouble || check_tone == "red"
       let used_n = j_arr(raw_p, "usedBy").length()
-      let grp = profile_group_of_mpv(raw_p)
+      let grp = profile_group_of_mpv(raw_p, served)
       let acct_key = profile_account_key_mpv(r.address, raw_p)
       let title = if p_email.length() > 0 {
         p_email
@@ -867,10 +879,11 @@ pub fn project_profiles_overview(
   db : sql::Sql,
   ws_scope : String,
   now_ms : Int64,
+  served : (String) -> Bool,
   allow_station : Option[(String) -> Bool] = None,
   lang : String = "zh",
 ) -> sql::SqlResult[base_codec::Json] {
-  let prof_res = match project_profiles(db, ws_scope, allow_station=allow_station, lang=lang) {
+  let prof_res = match project_profiles(db, ws_scope, served, allow_station=allow_station, lang=lang) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }

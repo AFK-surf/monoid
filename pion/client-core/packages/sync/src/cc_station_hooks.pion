@@ -14,6 +14,9 @@ fn ClientCore::wire_station_hooks(
   let rt = self.rt
   let local_outbox = self.local_outbox
   let target_ws = events.workspace
+  // (where the device was in its events as a core before this one wrote it down: its next stream goes on from it)
+  events.heard_restore()
+  self.wire_jobs_kept(events)
   self.auth.ensure_workspace(target_ws)
   events.set_auth_tracker(self.auth)
   sync.set_auth_tracker(self.auth)
@@ -26,16 +29,21 @@ fn ClientCore::wire_station_hooks(
     },
     fn() -> Unit {
       local_outbox.set_online(true)
+      // (its lists read afresh as the stream opens: where the device is written down again once they are, `snapshot`)
+      let heard_epoch = events.heard_reading()
       if self.is_station_admitted_for_pending(station) {
         if self.membership.has_pending_auth_confirm(target_ws) {
           self.ensure_confirmed_station_refresh(station, "chats:" + station)
         } else {
           let _ = rt.fork_quiet_named("initial-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-            sync.fetch_snapshot_k(effect::priority_shown(), fn(_ex : effect::Exit[Int]) -> Unit {
+            sync.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+              events.heard_list_read("chats", heard_epoch, ex is effect::Exit::Succeeded(_))
               k(effect::Exit::Succeeded(()))
             })
           })
         }
+      } else {
+        events.heard_list_read("chats", heard_epoch, false)
       }
       sync.schedule_lock_refresh(rt)
       local_outbox.flush_station_offline(rt, station)
@@ -60,8 +68,11 @@ fn ClientCore::wire_station_hooks(
   })
   events.set_missed_hook(fn() -> Unit {
     self.invalidate_all_chat_peeks_for_station(station)
+    // (read afresh: where the device is written down again once its lists are, `snapshot`'s `reading`)
+    let heard_epoch = events.heard_reading()
     let _ = rt.fork_quiet_named("missed-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-      sync.fetch_snapshot_k(effect::priority_shown(), fn(_ex : effect::Exit[Int]) -> Unit {
+      sync.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+        events.heard_list_read("chats", heard_epoch, ex is effect::Exit::Succeeded(_))
         k(effect::Exit::Succeeded(()))
       })
     })

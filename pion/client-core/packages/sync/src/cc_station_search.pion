@@ -139,7 +139,7 @@ fn ClientCore::search_ask(self : ClientCore, key : String, n : Int64, again : Bo
           }
           StationGot::NotAnswered(why) => now.refused = Some((0, host_failure(self.lang, why)))
         }
-        self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
+        self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key || t.name == "chatSubchats" })
       }
       None => ()
     }

@@ -272,7 +272,7 @@ test "Batch 3: project_models merges station models + stars; project_profiles & 
   assert(!models_txt.contains("sk-live-secret"))
   assert(!models_txt.contains("SECRET_SUB_TOK"))
 
-  let profs_j = match project_profiles(db, "ws-1") {
+  let profs_j = match project_profiles(db, "ws-1", fn(id : String) -> Bool { id == "portato" }) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(_) => panic("project_profiles failed")
   }
@@ -287,7 +287,7 @@ test "Batch 3: project_models merges station models + stars; project_profiles & 
   assert(!profs_txt.contains("top-secret"))
   assert(!profs_txt.contains("Bearer leak"))
 
-  let ov_j = match project_profiles_overview(db, "ws-1", 1000000.to_int64()) {
+  let ov_j = match project_profiles_overview(db, "ws-1", 1000000.to_int64(), fn(id : String) -> Bool { id == "portato" }) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(_) => panic("project_profiles_overview failed")
   }
@@ -512,4 +512,37 @@ test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
   // Verify keyed delta spec works cleanly on longJobs & models & archive (<= 4 KB).
   let ops = protocol::diff_keyed(lj, lj, protocol::spec_for_topic("longJobs"))
   assert_eq(ops.length(), 0)
+}
+
+test "profiles: grouped as views/profiles.ts groups them, a model server its station starts itself apart (`local`)" {
+  let served = fn(id : String) -> Bool { id == "portato" }
+  let p = fn(j : String) -> base_codec::Json {
+    match base_codec::json_parse(j) {
+      base_codec::JsonParseResult::Ok(v) => v
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+  }
+  let cases : Array[(String, String)] = [
+    ("{\"access\":{\"kind\":\"api-provider\",\"provider\":\"portato\"}}", "local"),
+    ("{\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\"}}", "key"),
+    ("{\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}", "colab"),
+    ("{\"access\":{\"kind\":\"service\"},\"service\":\"colab\"}", "colab"),
+    ("{\"access\":{\"kind\":\"service\",\"service\":\"x\"}}", "service"),
+    ("{\"access\":{\"kind\":\"subscription\"},\"runtime\":\"copilot\"}", "copilot"),
+    ("{\"access\":{\"kind\":\"subscription\"},\"runtime\":\"codex\"}", "chatgpt"),
+    ("{\"access\":{\"kind\":\"subscription\",\"login\":true,\"provider\":\"kimi-code\"}}", "kimi"),
+  ]
+  for c in cases {
+    let got = profile_group_of_mpv(p(c.0), served)
+    if got != c.1 {
+      panic(c.0 + ": " + got)
+    }
+  }
+  // in the list's order: keys, then model servers, then service accounts
+  if !(group_rank_mpv("key") < group_rank_mpv("local") && group_rank_mpv("local") < group_rank_mpv("service") && group_rank_mpv("agy") < group_rank_mpv("colab")) {
+    panic("order")
+  }
+  if group_title_mpv("local", "zh") != i18n::tr("zh", "core-views.profiles.group.local") {
+    panic("title")
+  }
 }

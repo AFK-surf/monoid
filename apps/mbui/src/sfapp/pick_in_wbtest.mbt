@@ -258,11 +258,12 @@ fn attach_sheet_tester(
   dark? : Bool = false,
   scale? : Double = 1.0,
   lang? : String = "",
+  station? : String = "ws1/st1",
 ) -> (@ui.Tester, (Double, Double, Double, Double)) {
   new_run()
   let calls : Array[Made] = []
   let src = pick_test_source(calls)
-  open_chat({ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  open_chat({ station, session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w~, h=844.0, platform~)
   t.check_looks(false)
   t.set_dark(dark)
@@ -339,7 +340,7 @@ test "small touch ＋: its floating parts stand with × where ＋ was, whole and
       }
       assert_true(read_out(t, station_words), msg="words (\{at})")
       assert_true(t.find(station_words) is Some(_), msg="\{station_words} cut (\{at})")
-      assert_eq(t.squeeze_faults(), [], msg="squeezed (\{at})")
+      assert_eq(t.squeeze_faults(), [], msg="squeezed (\{at}): \{Repr(t.squeeze_faults())}")
       let x = t.get(Button, label=@sf.t("common.close")).rect
       let (px, py) = rect_mid(plus)
       let (xx, xy) = rect_mid(x)
@@ -416,7 +417,7 @@ test "small touch ＋: choosing photos and letting them go moves nothing over th
 }
 
 ///|
-/// How far into ＋'s sheet's rise it is closed in the test of that: its files' two still on their way in (75 ms late).
+/// How far into ＋'s sheet's rise it is closed in the test of that: its files' card still on their way in (50 ms late).
 let attach_closed_midway_ms : Double = 120.0
 
 ///|
@@ -465,13 +466,13 @@ test "small touch ＋ with reduced motion: its parts stand where they rest from 
 }
 
 ///|
-test "small touch ＋: a finger on the scrim beside its parts closes it, nothing of the sheet there to drag" {
+test "small touch ＋: a finger beside its parts closes it, nothing of the sheet there to drag" {
   let (t, _) = attach_sheet_tester(390.0, 4)
   let files = @sf.t("android-chat.attach.files")
   let before = t.get(Button, label=files).rect
   let (_, fy) = rect_mid(before)
-  // (文件 as wide as attach_menu_w: what is beside it the scrim)
-  assert_true((before.2 - 216.0).abs() <= 0.5, msg="文件 \{Repr(before)}")
+  // (文件 as wide as the files' card: what is beside it the bare sheet's own room, the page seen through it)
+  assert_true(before.0 + before.2 < 340.0, msg="文件 \{Repr(before)}")
   // a finger down there: closing at once, as a press on a sheet's scrim (the sheet's own ground and top no more there
   // to hold it and drag what floats down)
   t.touch(0, 350.0, fy)
@@ -524,4 +525,103 @@ test "small touch ＋: the strip of photos goes out to both sides of the window"
   let starts = clips().map(fn(c) { c.0 })
   let least = starts.fold(init=w, fn(m, e) { if e < m { e } else { m } })
   assert_true(least <= 0.5, msg="the strip cut at \{least}: \{Repr(clips())}")
+}
+
+///|
+/// How dark the sheets' scrim over the whole window is in the last frame drawn (its alpha, 0 where none is drawn).
+fn attach_scrim(t : @ui.Tester) -> Int64 {
+  t
+  .drawn_rects()
+  .filter(fn(r) { r.0 <= 0.0 && r.1 <= 0.0 && r.2 >= 390.0 && r.3 >= 844.0 && (r.4 >> 8) == (@sf.sheet_scrim >> 8) })
+  .fold(init=0L, fn(a, r) { a + (r.4 & 0xFFL) })
+}
+
+///|
+/// How far apart the moments the scrim is read at as it fades are.
+let attach_scrim_step_ms : Double = 25.0
+
+///|
+test "small touch ＋: no scrim under its parts, the composer gone under them; Station 文件's own scrim fades in from none as it opens and out to none back, the composer gone all along" {
+  let (t, plus) = attach_sheet_tester(390.0, 4)
+  let whole = @sf.sheet_scrim & 0xFFL
+  // (the composer's field, found by its hint: drawn while it is seen at all)
+  let composer = fn() {
+    t.drawn_words_found().iter().any(fn(e) { e.3.contains(attach_composer_words) && e.0.alpha > 0.01 })
+  }
+  // (its parts over the chat as it is, the composer faded out under them: none of it seen behind × and the photos' two)
+  assert_eq(attach_scrim(t), 0L)
+  assert_true(!composer(), msg="the composer seen under ＋'s parts")
+  let (sx, sy) = rect_mid(t.get(Button, label=@sf.t("web-pages.chat.files")).rect)
+  t.tap(sx, sy)
+  // Station 文件's scrim from none to whole, never more than a step's share darker from one moment to the next (not
+  // whole at once in the place of a scrim not there, nor held off till ＋'s parts are gone)
+  let mut last = 0L
+  let ins : Array[Int64] = []
+  for at = 0.0; at < @ui.move_most_ms; at = at + attach_scrim_step_ms {
+    t.run_for(attach_scrim_step_ms)
+    let now = attach_scrim(t)
+    ins.push(now)
+    assert_true(now >= last && now - last <= whole / 2L, msg="in: \{Repr(ins)}")
+    assert_true(!composer(), msg="the composer seen \{at} ms into Station 文件's way in")
+    last = now
+  }
+  assert_eq(last, whole, msg="in: \{Repr(ins)}")
+  // back: its scrim out from whole to none as it sinks, ＋'s parts out again over the chat as it is
+  t.back()
+  let outs : Array[Int64] = []
+  for at = 0.0; at < @ui.move_most_ms; at = at + attach_scrim_step_ms {
+    t.run_for(attach_scrim_step_ms)
+    let now = attach_scrim(t)
+    outs.push(now)
+    assert_true(now <= last && last - now <= whole / 2L, msg="out: \{Repr(outs)}")
+    assert_true(!composer(), msg="the composer seen \{at} ms into the way back")
+    last = now
+  }
+  assert_eq(last, 0L, msg="out: \{Repr(outs)}")
+  let x = t.get(Button, label=@sf.t("common.close")).rect
+  let (px, py) = rect_mid(plus)
+  let (xx, xy) = rect_mid(x)
+  assert_true((px - xx).abs() <= 0.5 && (py - xy).abs() <= 0.5, msg="× at \{Repr(x)}, ＋ at \{Repr(plus)}")
+  assert_eq(t.audit(), [])
+  // closed: the composer back
+  let (cx, cy) = rect_mid(x)
+  t.tap(cx, cy)
+  t.run_for(@ui.move_most_ms)
+  assert_true(composer(), msg="the composer not back once ＋'s parts are gone")
+}
+
+///|
+/// The composer's field's hint while it is empty.
+let attach_composer_words : String = "发消息"
+
+///|
+test "small touch ＋: 文件 over Station 文件 in one card as wide whatever the station is called, cut short where it is long" {
+  // (the station's name as the stations' list says it: Willow; one it lists not, its id, long)
+  for named in [("ws1/st1", "Willow"), ("ws1/build-farm-tokyo-07", "ws1/b")] {
+    let (station, seen) = named
+    let (t, _) = attach_sheet_tester(390.0, 4, station~)
+    let files = t.get(Button, label=@sf.t("android-chat.attach.files")).rect
+    let st = t.get(Button, label=@sf.t("web-pages.chat.files")).rect
+    // (one under the other, flush and as wide: the card's)
+    assert_true((files.0 - st.0).abs() <= 0.5 && (files.2 - st.2).abs() <= 0.5, msg="\{station}: \{Repr(files)} \{Repr(st)}")
+    assert_true((files.2 - 236.0).abs() <= 0.5, msg="\{station}: \{Repr(files)}")
+    assert_true(st.1 >= files.1 + files.3 && st.1 - (files.1 + files.3) <= 1.0, msg="\{station}: \{Repr(files)} \{Repr(st)}")
+    assert_true(t.find(@sf.t("web-pages.chat.files")) is Some(_), msg="\{station}: Station 文件 cut")
+    // (its name at its end, seen, cut short where long)
+    assert_true(t.drawn_of(seen) is Some(_), msg="\{station}: its name not seen")
+    if seen == "Willow" {
+      // (the same name as the narrow window's below finds it, seen here)
+      assert_true(t.drawn_words_found().iter().any(fn(e) { e.3 == "Willow" && e.0.alpha > 0.01 }), msg="Willow not found")
+    }
+    assert_eq(t.squeeze_faults(), [], msg=station)
+    assert_eq(t.audit(), [], msg=station)
+  }
+  // (320 wide, in Japanese at 1.3x: the row leaves the name less than attach_card_name_least, so it is not seen at
+  // all, never an ellipsis alone, and nothing is squeezed)
+  let (t, _) = attach_sheet_tester(320.0, 4, lang="ja", scale=1.3)
+  let name_seen = t.drawn_words_found().iter().any(fn(e) { e.3 == "Willow" && e.0.alpha > 0.01 })
+  assert_true(!name_seen, msg="Willow seen where the row has no room for it")
+  assert_true(t.find("Station ファイル") is Some(_), msg="Station ファイル cut")
+  assert_eq(t.squeeze_faults(), [], msg="320 ja 1.3x: \{Repr(t.squeeze_faults())}")
+  assert_eq(t.audit(), [], msg="320 ja 1.3x")
 }

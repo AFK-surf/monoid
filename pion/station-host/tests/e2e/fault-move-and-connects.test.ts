@@ -368,6 +368,7 @@ async function commaStandIn() {
   const sockets: WebSocket[] = [];
   const upgrades: { at: number; refused: boolean }[] = [];
   const asked: any[] = [];
+  const frames: any[] = [];
   const replies = new Map<string, any>();
   const state = { refuse: true };
   const why = "this still.fail workspace is connected to this Comma workspace already, as mini; disconnect that one in Comma's still.fail plugin first";
@@ -384,6 +385,7 @@ async function commaStandIn() {
       sockets.push(ws);
       ws.on("message", (data) => {
         const f = JSON.parse(String(data));
+        frames.push(f);
         if (f.type === "request") {
           asked.push(f);
           const result = f.method === "task.post" ? { seq: asked.length } : f.method === "stats.index" || f.method === "task.index" ? { epoch: f.params?.epoch ?? null, through: f.params?.through ?? 0 } : {};
@@ -403,7 +405,7 @@ async function commaStandIn() {
   let n = 0;
   const open = () => sockets.filter((s) => s.readyState === s.OPEN).at(-1);
   return {
-    base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, why, sockets, upgrades, asked, state, open,
+    base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, why, sockets, upgrades, asked, frames, state, open,
     /// One of Comma's requests down the open socket, and the station's answer.
     async request(method: string, params: Record<string, unknown>) {
       const ws = open();
@@ -495,6 +497,68 @@ test("Comma's socket refused with 409 says Comma's words in its state, asked aga
   // the station the same process throughout, serving
   assert.equal((await http(s.door, "/admin-api/host")).status, 200);
   assert.equal(s.alive(), true);
+  await s.stop();
+});
+
+
+// ── 2b. the indexes Comma keeps of the workspace ──
+
+test("Comma is sent the workspace's Task index and statistics: what it holds asked first, a chat made here sent within seconds in Node's row shape, pages acknowledged by revision with no reset, the same epoch after a restart", { skip, timeout: 60_000 }, async () => {
+  const comma = await commaStandIn();
+  comma.state.refuse = false;
+  const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-index-test" }, models: ["claude-opus-5-5"] }];
+  const st = stationDir({ language: "en", profiles, connects: [{ id: "cm", kind: "comma", enabled: true, bind: { runtime: "claude" }, comma: { server: comma.base, token: "salix_conn_index_1234" } }] });
+  const peers = [{ id: st.id, name: "mac" }];
+  const p = await closingPlane(() => ({ workspace: "w1", workspace_name: "团队", name: "mac", peers }));
+  cloudJson(st.data, { origin: p.origin, id: st.id, name: "mac", peers });
+  let s = await launch(st.data, st.app, {});
+  const pages = (method: string) => comma.asked.filter((f) => f.method === method).map((f) => f.params);
+  const said = () => `stats=${JSON.stringify(pages("stats.index").slice(-3))}; tasks=${JSON.stringify(pages("task.index").slice(-3))}; ${s.err()}`;
+  await given("both indexes asked of Comma", () => pages("stats.index").length > 0 && pages("task.index").length > 0, said, 30_000);
+  // (offered as Node offers them, and first only asked what Comma holds: no rows, since = through)
+  const meta = comma.frames.find((f) => f.type === "metadata");
+  assert.equal(meta?.capabilities?.stats_index, 1, JSON.stringify(meta));
+  assert.equal(meta?.capabilities?.task_index, 1, JSON.stringify(meta));
+  for (const m of ["stats.index", "task.index"]) {
+    const first = pages(m)[0];
+    assert.deepEqual(first.rows, [], JSON.stringify(first));
+    assert.equal(first.reset, false, JSON.stringify(first));
+    assert.equal(first.since, first.through, JSON.stringify(first));
+    assert.match(first.epoch, m === "stats.index" ? /^[0-9a-f]{32}\.keys1\.gc1$/ : /^[0-9a-f]{32}\.gc1$/);
+  }
+  // a chat made here: its Task row and its Stats row sent within seconds
+  const made = await http(s.door, "/admin-api/sessions", { body: { runtime: "claude", profile: "cc" } });
+  assert.equal(made.status, 200, made.text);
+  const thread: number = made.json.thread?.id ?? made.json.thread?.thread?.id;
+  assert.equal(typeof thread, "number", made.text);
+  const task = await given("the chat's Task row sent", () => pages("task.index").flatMap((pg) => pg.rows).find((r: any) => r.thread === String(thread) && r.removed !== true), said, 20_000);
+  assert.equal(task.task, String(thread), JSON.stringify(task));
+  assert.equal(task.status, "in_progress", JSON.stringify(task));
+  assert.deepEqual(task.labels, [], JSON.stringify(task));
+  assert.equal(typeof task.rev, "number", JSON.stringify(task));
+  assert.equal(typeof task.created_at, "number", JSON.stringify(task));
+  const stat = await given("the chat's Stats row sent", () => pages("stats.index").flatMap((pg) => pg.rows).find((r: any) => r.kind === "task" && r.row?.thread === thread), said, 20_000);
+  assert.match(stat.key, /^sf1:[0-9a-f]{64}$/);
+  assert.equal(stat.source, "stillfail");
+  assert.equal(stat.row.archived, false, JSON.stringify(stat));
+  // each index's pages: one epoch, Comma's revision only ever moving on, never reset (it held the epoch from the first)
+  for (const m of ["stats.index", "task.index"]) {
+    const all = pages(m);
+    assert.equal(new Set(all.map((pg) => pg.epoch)).size, 1, `${m}: ${JSON.stringify(all)}`);
+    assert.equal(all.some((pg) => pg.reset === true), false, `${m}: ${JSON.stringify(all)}`);
+    for (let i = 1; i < all.length; i++) assert.ok(all[i].since >= all[i - 1].since && all[i].through >= all[i].since, `${m}: ${JSON.stringify(all)}`);
+  }
+  const epochs = ["stats.index", "task.index"].map((m) => pages(m)[0].epoch);
+  // a restart: the indexes kept, Comma asked again in the same epoch, the chat's row not sent again
+  await s.stop();
+  const before = comma.asked.length;
+  s = await launch(st.data, st.app, {});
+  await given("both indexes asked again", () => comma.asked.slice(before).some((f) => f.method === "stats.index") && comma.asked.slice(before).some((f) => f.method === "task.index"), said, 30_000);
+  for (const [i, m] of ["stats.index", "task.index"].entries()) {
+    const again = comma.asked.slice(before).find((f) => f.method === m).params;
+    assert.equal(again.epoch, epochs[i], `${m}: ${JSON.stringify(again)}`);
+    assert.deepEqual(again.rows, [], JSON.stringify(again));
+  }
   await s.stop();
 });
 

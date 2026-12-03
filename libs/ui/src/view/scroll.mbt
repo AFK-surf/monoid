@@ -1810,13 +1810,13 @@ pub fn View::scrolls(
     // (a page's list's pulled past its end, where its platform's is)
     let can = (if along < 0.0 { x < s.most() } else { x > 0.0 }) ||
       (s.as_list && (self.tree.list_feel)().0 != Desktop)
-    let takes = along.abs() > slop() && along.abs() >= other.abs() && can
+    let takes = (along.abs() > slop() && along.abs() >= other.abs() && can) || s.zoom_claims(dx, dy, slop())
     s.claimed = takes
     takes
   }, scrolls=true, for_in?)
   // (held, its own terms: what it holds moved as far as the hand, as big as it is drawn; multiple fingers at once, the
   // last down leading it, others' moves kept without moving it, velocity tracked over cumulative driven deltas)
-  .on_drag(fn(d) {
+  .on_drag(fn(d) { guard !s.zoom_hand(d, self.tree, slop()) else { return }
     // (where the hand is along it, in its own terms and the window's, and how fast: across, along the row)
     let (hy, hwy) = if across { (d.x, d.wx) } else { (d.y, d.wy) }
     match d.kind {

@@ -300,6 +300,11 @@ test "the library's card of options as nodes: across where it is, one picked che
     })
     t.run_for(@ui.move_most_ms)
     assert_true(head_drawn(t).length() > 0, msg=name)
+    let (ox, oy, ow, oh) = t.rect_of(opts[0].0).unwrap()
+    let glass = t
+      .drawn_glass()
+      .filter(fn(g) { g.4 == 6 && g.0 <= ox && g.1 <= oy && g.0 + g.2 >= ox + ow && g.1 + g.3 >= oy + oh })
+    assert_eq(glass.length(), if history { 0 } else { 1 }, msg=name + ": liquid glass card count")
     dec_audit(t, name)
   }
 }

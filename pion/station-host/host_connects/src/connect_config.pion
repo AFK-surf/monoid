@@ -60,6 +60,13 @@ fn normalize_station_list(raw : Array[String]) -> Array[String] {
   out
 }
 
+// The workspace a connect of config.json is of ("": the home one): its `workspace`, else its `ws`. The one rule the
+// connects run by and every page that shows them goes by.
+pub fn connect_workspace(item : base_codec::Json) -> String {
+  let raw_ws = j_str(item, "workspace").trim()
+  if raw_ws != "" { raw_ws } else { j_str(item, "ws").trim() }
+}
+
 pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
   let out : Array[LiveConnectConfig] = []
   let text = match read_file_bytes(data + "/config.json") { Ok(b) => b.to_string(); Err(_) => return out }
@@ -70,8 +77,7 @@ pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
     let kind = http::ascii_lower(j_str(item, "kind").trim())
     if id == "" || kind == "" { continue }
     let name = j_str(item, "name").trim()
-    let raw_ws = j_str(item, "workspace").trim()
-    let connect_ws = if raw_ws != "" { raw_ws } else { j_str(item, "ws").trim() }
+    let connect_ws = connect_workspace(item)
     let enabled = j_bool(item, "enabled", true)
     let mode = j_str(item, "mode").trim()
     let require_mention = j_bool(item, "requireMention", true)
@@ -430,14 +436,21 @@ pub fn build_connects_overview(
     } else {
       cfg.name
     }
+    let shown_mode = if cfg.mode == "single-session" { "single-session" } else { "multi-session" }
     let fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(cfg.id)),
       ("name", base_codec::json_str(eff_name)),
       ("enabled", base_codec::json_bool(cfg.enabled)),
       ("kind", base_codec::json_str(cfg.kind)),
-      ("mode", base_codec::json_str(cfg.mode)),
-      ("requireMention", base_codec::json_bool(cfg.require_mention)),
+      // (as api/overview.ts says it: a connect that names no way is multi-session, whatever its socket runs as here,
+      // and waits for an @ there; every connect has Slack's tokens for the pages, masked, empty for another kind's)
+      ("mode", base_codec::json_str(shown_mode)),
+      ("requireMention", base_codec::json_bool(shown_mode == "multi-session" || cfg.require_mention)),
       ("bind", cfg.bind_json),
+      ("slack", base_codec::json_obj([
+        ("appToken", base_codec::json_str(if cfg.kind == "slack" { masked_token(cfg.slack_app_token) } else { "" })),
+        ("botToken", base_codec::json_str(if cfg.kind == "slack" { masked_token(cfg.slack_bot_token) } else { "" })),
+      ])),
       ("connection", base_codec::json_obj(conn_fields)),
       ("sessions", base_codec::json_int(session_counts.get(cfg.id).unwrap_or(0))),
       ("moves", base_codec::json_bool(true)),
@@ -488,6 +501,14 @@ pub fn build_connects_overview(
     out.push(base_codec::json_obj(fields))
   }
   out
+}
+
+// A secret as the pages show it: its first five and last four characters (ops/agent-env.ts `maskValue`).
+fn masked_token(value : String) -> String {
+  let n = value.length()
+  if n == 0 { return "" }
+  if n <= 8 { return "\u{2022}\u{2022}\u{2022}\u{2022}" }
+  value.slice(0,5) + "\u{2026}" + value.slice(n - 4,n)
 }
 
 pub fn find_connect_cfg_in_data(

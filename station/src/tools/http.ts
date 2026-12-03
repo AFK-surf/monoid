@@ -239,8 +239,11 @@ export function openAgentsDoor(
           closing = true;
           closed = new Promise<void>((done) => {
             server.close();
+            if (busy === 0) {
+              server.closeAllConnections();
+              return done();
+            }
             server.closeIdleConnections();
-            if (busy === 0) return done();
             // How long the agents' calls under way are given: their time, the machine's.
             const timer = wall.after(graceMs, () => {
               log.warn("mcp", "agents' door closed with calls still in flight", { busy, graceMs });

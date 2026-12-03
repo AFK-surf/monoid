@@ -368,6 +368,42 @@ export const SOURCES: Source[] = [
   "keyOptional": true,
   "auth": "both",
   "served": true
+ },
+ {
+  "id": "ollama-local",
+  "name": "Ollama (local)",
+  "group": "local",
+  "mark": "ollama",
+  "protocols": [
+   "anthropic"
+  ],
+  "keyOptional": true,
+  "auth": "both",
+  "served": true
+ },
+ {
+  "id": "llama-cpp",
+  "name": "llama.cpp",
+  "group": "local",
+  "mark": "llamacpp",
+  "protocols": [
+   "anthropic"
+  ],
+  "keyOptional": true,
+  "auth": "both",
+  "served": true
+ },
+ {
+  "id": "lmstudio",
+  "name": "LM Studio",
+  "group": "local",
+  "mark": "lmstudio",
+  "protocols": [
+   "anthropic"
+  ],
+  "keyOptional": true,
+  "auth": "both",
+  "served": true
  }
 ];
 

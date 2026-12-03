@@ -657,7 +657,7 @@ test "小屏 ＋ 悬浮液态玻璃附件：390x844 中文 × 与 ＋ 同心、�
     t
   }
 
-  // 1) 390x844 zh-CN: × where ＋ was, the files' two and 显示最近照片 flush with it, 拍照 | 照片和视频 8 after it
+  // 1) 390x844 zh-CN: × where ＋ was, the files' card and 显示最近照片 flush with it, 拍照 | 照片和视频 8 after it
   let tz = open_attach(390.0, 844.0, "zh-CN")
   let button = fn(key : String) raise {
     guard tz.semantics().iter().find_first(fn(s) { !s.hidden && s.role == Button && s.label == tr(key) }) is Some(b) else {
@@ -683,6 +683,8 @@ test "小屏 ＋ 悬浮液态玻璃附件：390x844 中文 × 与 ＋ 同心、�
   for r in [files, st_files, ask] {
     assert_true((r.0 - close.0).abs() < 0.5, msg="flush with ×: \{Repr(r)} \{Repr(close)}")
   }
+  // (文件 over Station 文件 in one card: as wide as it, 236 at the words' own size)
+  assert_true((files.2 - st_files.2).abs() < 0.5 && (files.2 - 236.0).abs() < 0.5, msg="card rows: \{Repr(files)} \{Repr(st_files)}")
   assert_true((cam.0 - (close.0 + close.2 + 8.0)).abs() < 0.5, msg="拍照 8 after ×: \{Repr(cam)}")
   assert_eq(tz.lines_of("显示最近照片"), ["显示最近照片"], msg="显示最近照片 fits on one line: \{Repr(tz.lines_of("显示最近照片"))}")
   assert_eq(tz.squeeze_faults(), [], msg="zh 390 squeeze_faults")

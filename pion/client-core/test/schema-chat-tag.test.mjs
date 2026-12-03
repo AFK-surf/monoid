@@ -1,4 +1,4 @@
-// `chat_tag`, `chat_agent` and `chat.project` on real SQLite (`node:sqlite`), Pion's `store::open_account_db` against
+// `chat_tag`, `chat_agent`, `chat.project`, the jobs kept and the stations' cursors on real SQLite (`node:sqlite`), Pion's `store::open_account_db` against
 // `client/core-ts/src/db/schema.ts` `ensureChatColumns`: the same table, indexes and triggers whichever core made them
 // (neither makes the other's again), an old Pion database migrated once (its rows derived, `chat_tag` filled), nothing
 // written at the next open, and the triggers keeping both as records change.
@@ -14,6 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { CLOSED_JOBS_KEPT, JobsStore } from "../../../client/core-ts/src/db/jobs.ts";
 import { MIGRATIONS, ensureChatColumns, ensureLogBytes, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
 import { makeRng, slackItem } from "./slack-fuzz.mjs";
 
@@ -514,4 +515,144 @@ test("slackNames read of slack_said where slack_who is not there (made before it
   const store = new SlackSaidStore({ sql: ts });
   assert.deepEqual(await pion.call(ts, "l5slack.names", { station: "ws/st" }), store.slackNames("ws/st"));
   ts.close();
+});
+
+// ── jobs over kept few and where the device is in a station's events (#10013): `store`'s `jobs_kept.pion` against
+// `client/core-ts/src/db/jobs.ts` (a job going over written anew, the latest by `rowid`; `pruneClosed` a step at a
+// time, those shown spared; one read for its card written over) and `event_cursor.pion`'s record against the TypeScript
+// core's `workspace_pref(<ws>, "heard:<address>")`, each core run on its own copy of the same database ──
+
+/// A database with the account's schema, made by `store::open_account_db`.
+async function made(name) {
+  const sql = nodeSql(path.join(dir, name));
+  await pion.open(sql);
+  return sql;
+}
+
+/// `jobs.ts`' store over a real database: what it writes goes straight in; nothing listens.
+function tsJobs(sql) {
+  const env = {
+    sql,
+    readOnly: false,
+    cache: new Map(),
+    write: (fn) => fn(),
+    run: (s, p) => sql.run(s, p),
+    tell: () => {},
+    listed: () => true,
+    loadedList: () => undefined,
+  };
+  return new JobsStore(env);
+}
+
+const jobRows = (sql) => sql.all("SELECT rowid, station, id, open, json FROM job ORDER BY rowid").map((r) => r.map(num));
+const putRow = (sql, station, id, open) =>
+  sql.run("INSERT OR REPLACE INTO job (station, id, session, open, ord, chat, json) VALUES (?, ?, 's', ?, 0, NULL, ?)", [station, id, open, JSON.stringify({ id, state: open ? "running" : "exited" })]);
+
+test("a job going over is written anew, the latest by rowid, whichever core closes it", async () => {
+  const a = await made("close-ts.db");
+  const b = await made("close-pion.db");
+  for (const sql of [a, b]) {
+    putRow(sql, "w/s", "dev", 1); // up for days
+    for (let i = 0; i < 5; i++) putRow(sql, "w/s", `j${i}`, 0);
+  }
+  tsJobs(a).closeSessionJobs("w/s", "s");
+  assert.equal(await pion.call(b, "l5real.jobsKept", { what: "close", station: "w/s", id: "dev" }), 1, "counted as one over written");
+  assert.deepEqual(jobRows(b), jobRows(a), "the same rows, the same rowids");
+  const last = jobRows(b).at(-1);
+  assert.equal(last[2], "dev");
+  assert.equal(last[3], 0, "over now, the latest");
+  a.close();
+  b.close();
+});
+
+test("letting go of jobs over: the same rows left, those shown spared, a step at a time, open ones never", async () => {
+  const a = await made("prune-ts.db");
+  const b = await made("prune-pion.db");
+  const total = CLOSED_JOBS_KEPT + 730;
+  for (const sql of [a, b]) {
+    for (let i = 0; i < total; i++) putRow(sql, i % 2 ? "w/s" : "w/t", `j${i}`, i % 97 === 0 ? 1 : 0);
+  }
+  const spared = new Set(["w/s\nj3", "w/t\nj10"]);
+  const ts = tsJobs(a);
+  const tsSteps = [];
+  for (let after = 0; ; ) {
+    const step = ts.pruneClosed(after, 500, (st, id) => spared.has(`${st}\n${id}`));
+    tsSteps.push(step);
+    if (step === null) break;
+    after = step;
+  }
+  const pionSteps = [];
+  for (let after = 0; ; ) {
+    const step = await pion.call(b, "l5real.jobsKept", { what: "prune", after, most: 500, spared: [...spared] });
+    pionSteps.push(step);
+    if (step === null) break;
+    after = step;
+  }
+  assert.deepEqual(pionSteps, tsSteps, "the same steps, each reaching the same rowid");
+  assert.equal(pionSteps.length, 3, "500 at a time: two steps, then none left");
+  assert.deepEqual(jobRows(b), jobRows(a), "the same rows left");
+  const over = jobRows(b).filter((r) => r[3] === 0);
+  assert.equal(over.length, CLOSED_JOBS_KEPT + 2, "the latest kept, and the two shown");
+  assert.ok(jobRows(b).some((r) => r[2] === "j3") && jobRows(b).some((r) => r[2] === "j10"), "those shown spared");
+  assert.equal(jobRows(b).filter((r) => r[3] === 1).length, jobRows(a).filter((r) => r[3] === 1).length, "every open one kept");
+  // again from the start: only those shown are left before the latest kept, the same step either way
+  assert.equal(await pion.call(b, "l5real.jobsKept", { what: "prune", after: 0, most: 500, spared: [...spared] }), ts.pruneClosed(0, 500, (st, id) => spared.has(`${st}\n${id}`)));
+  assert.deepEqual(jobRows(b), jobRows(a), "nothing more let go of");
+  // within what is kept: one short look, nothing let go of
+  const c = await made("prune-few.db");
+  for (let i = 0; i < CLOSED_JOBS_KEPT; i++) putRow(c, "w/s", `j${i}`, 0);
+  assert.equal(await pion.call(c, "l5real.jobsKept", { what: "prune", after: 0, most: 500, spared: [] }), null);
+  assert.equal(jobRows(c).length, CLOSED_JOBS_KEPT);
+  c.close();
+  a.close();
+  b.close();
+});
+
+test("a job read for its card is written as one over, what was held of it kept, counted once", async () => {
+  const a = await made("shown-ts.db");
+  const b = await made("shown-pion.db");
+  const job = { id: "j7", session: "s", state: "exited", port: null, cmd: "make" };
+  tsJobs(a).putJob("w/s", job, false);
+  assert.equal(await pion.call(b, "l5real.jobsKept", { what: "putShown", station: "w/s", job }), 1);
+  const rows = (sql) => sql.all("SELECT station, id, session, open, ord, chat, json FROM job").map((r) => r.map(num));
+  assert.deepEqual(rows(b), rows(a), "the same row");
+  assert.deepEqual(await pion.call(b, "l5real.jobsKept", { what: "heldJob", station: "w/s", id: "j7" }), job, "held now");
+  assert.equal(await pion.call(b, "l5real.jobsKept", { what: "putShown", station: "w/s", job }), 0, "the same again writes nothing");
+  a.close();
+  b.close();
+});
+
+test("where the device is in a station's events: the TypeScript core's record read, Pion's read by it", async () => {
+  const sql = await made("heard.db");
+  const ws = "w";
+  const address = "w/s";
+  // as `data.ts` `put("heard", address, id)` writes it (`workspace_pref`, the value's JSON)
+  sql.run("INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)", [ws, `heard:${address}`, JSON.stringify("0a1b.42")]);
+  assert.equal(await pion.call(sql, "l5real.jobsKept", { what: "heardRead", workspace: ws, station: address }), "0a1b.42");
+  await pion.call(sql, "l5real.jobsKept", { what: "heardPut", workspace: ws, station: address, id: "0a1b.57" });
+  const [[json]] = sql.all("SELECT json FROM workspace_pref WHERE workspace = ? AND key = ?", [ws, `heard:${address}`]);
+  assert.equal(JSON.parse(json), "0a1b.57", "written as the TypeScript core reads it");
+  await pion.call(sql, "l5real.jobsKept", { what: "heardForget", workspace: ws, station: address });
+  assert.equal(await pion.call(sql, "l5real.jobsKept", { what: "heardRead", workspace: ws, station: address }), null, "let go of");
+  sql.run("INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)", [ws, `heard:${address}`, "{\"no\":1}"]);
+  assert.equal(await pion.call(sql, "l5real.jobsKept", { what: "heardRead", workspace: ws, station: address }), null, "a record not a string is none");
+  sql.close();
+});
+
+test("room given back after letting go: auto_vacuum INCREMENTAL, free pages cut off", async () => {
+  const sql = await made("room.db");
+  const pad = "x".repeat(2000);
+  const big = (id) => sql.run("INSERT INTO job (station, id, session, open, ord, chat, json) VALUES ('w/s', ?, 's', 0, 0, NULL, ?)", [id, pad]);
+  for (let i = 0; i < 3000; i++) big(`j${i}`);
+  sql.run("DELETE FROM job");
+  // a database made before: rewritten once to keep its free pages at the end
+  await pion.call(sql, "l5real.jobsKept", { what: "giveBack", pages: 256 });
+  assert.equal(num(sql.all("PRAGMA auto_vacuum")[0][0]), 2);
+  for (let i = 0; i < 3000; i++) big(`k${i}`);
+  sql.run("DELETE FROM job");
+  const free = num(sql.all("PRAGMA freelist_count")[0][0]);
+  assert.ok(free > 256, `free pages to give back: ${free}`);
+  assert.equal(await pion.call(sql, "l5real.jobsKept", { what: "giveBack", pages: 256 }), true, "more left after one step");
+  assert.equal(num(sql.all("PRAGMA freelist_count")[0][0]), free - 256);
+  sql.close();
 });

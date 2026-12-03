@@ -283,3 +283,47 @@ test "the wait cycle: backgrounded app (!app_visible) asks for no frames and res
   t.draw()
   assert_eq(t.wanted_after(), 0.0, msg="foregrounded app resumes wait cycle")
 }
+
+///|
+test "quiet_cycles silences both wait and resident cycles under a visible peeking subtree and resumes immediately" {
+  let quiet = @signals.signal(true)
+  let t = Tester::new(fn(_c) {  }, w=300.0, h=200.0, platform=0)
+  set_view_app(fn(root) {
+    root.box(fn(panel) {
+      panel
+      .width(Is(Some(100.0)))
+      .height(Is(Some(100.0)))
+      .quiet_cycles(By(fn() { quiet.get() }))
+      |> ignore
+      panel.box(fn(spin) {
+        spin
+        .width(Is(Some(16.0)))
+        .height(Is(Some(16.0)))
+        .ground(Is(0x3366CCFFL))
+        .turn(By(fn() { spin.cycle(turn_ms) * 2.0 * 3.141592653589793 }), drawn=true)
+        |> ignore
+      })
+      |> ignore
+      panel.box(fn(res) {
+        res
+        .width(Is(Some(16.0)))
+        .height(Is(Some(16.0)))
+        .ground(Is(0xFF0000FFL))
+        .alpha(By(fn() { 0.5 + 0.5 * res.cycle_resident(turn_ms) }))
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let tree = view_tree().unwrap()
+  assert_false(tree.cycle_read(), msg="quiet_cycles must silence cycle_read on peeking subtree")
+  assert_false(tree.resident_read(), msg="quiet_cycles must silence resident_read on peeking subtree")
+  assert_eq(t.wanted_after(), @double.infinity, msg="quiet_cycles must ask host for no frames")
+  quiet.set(false)
+  t.draw()
+  assert_true(tree.cycle_read(), msg="clearing quiet_cycles must resume cycle_read immediately")
+  assert_true(tree.resident_read(), msg="clearing quiet_cycles must resume resident_read immediately")
+  assert_eq(t.wanted_after(), 0.0, msg="clearing quiet_cycles must resume waking frames")
+}

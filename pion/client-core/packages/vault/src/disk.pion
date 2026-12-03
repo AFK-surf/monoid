@@ -483,6 +483,23 @@ fn item_leaf_ok(ws : String, vault_id : String, id : String, j : base_codec::Jso
   bj_is_num(bj_get(j, "version")) && bj_is_num(bj_get(j, "epoch")) && bj_is_str(bj_get(j, "ct")) && bj_sig_ok(j)
 }
 
+/// Whether a vault's version a station gave is of the shape this core keeps (`vault_leaf_ok` by its own id): only
+/// such a one is put among what is kept, so one malformed version never makes the whole record unreadable.
+pub fn vault_record_shape_ok(ws : String, j : base_codec::Json) -> Bool {
+  match bj_str(j, "id") {
+    Some(id) => vault_leaf_ok(ws, id, j)
+    None => false
+  }
+}
+
+/// Whether an item's version a station gave is of the shape kept for vault `vault_id` (`item_leaf_ok` by its own id).
+pub fn item_record_shape_ok(ws : String, vault_id : String, j : base_codec::Json) -> Bool {
+  match bj_str(j, "id") {
+    Some(id) => item_leaf_ok(ws, vault_id, id, j)
+    None => false
+  }
+}
+
 /// Vaults kept by their ids (`vaults`, `later`), each of `ws` and its key.
 fn vaults_by_id_ok(ws : String, v : base_codec::Json) -> Bool {
   match v {
@@ -597,6 +614,17 @@ pub fn VaultHeld::with(self : VaultHeld, field : String, v : base_codec::Json) -
     fs.push(f)
   }
   base_codec::json_obj_set(fs, field, v)
+  VaultHeld::{ fields: fs }
+}
+
+/// The record without `field` (a copy).
+pub fn VaultHeld::without(self : VaultHeld, field : String) -> VaultHeld {
+  let fs : Array[(String, base_codec::Json)] = []
+  for f in self.fields {
+    if f.0 != field {
+      fs.push(f)
+    }
+  }
   VaultHeld::{ fields: fs }
 }
 

@@ -439,6 +439,11 @@ test("the deltas, raw installers and kept station archives are served by their n
     ["linux/stillfail-mbui-8147-arm64-linux.tar.gz.from-8146.delta", "application/octet-stream"],
     [`station/archive/beta/8164-${sha}-linux-x64.tar.gz`, "application/gzip"],
     [`station/archive/stable/8100-${sha}-win32-x64.zip`, "application/zip"],
+    [`station/archive/stable/8100-${sha}-win32-arm64.zip`, "application/zip"],
+    [`station/archive/beta/8164-${sha}-win32-arm64.from-8163-${sha.slice(0, 16)}.delta`, "application/octet-stream"],
+    // (a Node, named by its version: nodejs.org's zips for Windows, x64's and ARM64's)
+    ["node/node-v24.22.1-win-x64.zip", "application/zip"],
+    ["node/node-v24.22.1-win-arm64.zip", "application/zip"],
     [`station/archive/beta/8164-${sha}-darwin-arm64.from-8163-${sha.slice(0, 16)}.delta`, "application/octet-stream"],
   ];
   for (const [file, type] of served) {

@@ -3,6 +3,7 @@ import "host_connects"
 import "host_devices"
 import "host_http"
 import "host_mesh"
+import "host_sessions"
 import "host_runtime"
 import "json"
 import "sql_db"
@@ -19,38 +20,6 @@ fn json_err(status : Int, msg : String) -> host_http::Reply {
     status: status,
     body: json::stringify(obj([json::field("error", json::JsonValue::JStr(msg))])),
   }
-}
-
-// Matches `station/src/features.ts` + `station/src/updates/versions.ts`:
-// `config.json.updateChannel` (trimmed) -> `<app>/CHANNEL` (trimmed) -> `"stable"`;
-// terminal feature is offered iff `"beta"`.
-fn is_beta_channel_value(raw : String) -> Option[Bool] {
-  let ch = raw.trim()
-  if ch == "beta" { return Some(true) }
-  if ch == "stable" { return Some(false) }
-  None
-}
-
-fn terminal_offered(w : World, data : String, app : String) -> Bool {
-  match state_file(w, data + "/config.json") {
-    Ok(doc) => match is_beta_channel_value(string_field(doc, "updateChannel")) {
-      Some(b) => return b
-      None => ()
-    }
-    Err(_) => ()
-  }
-  match fs_read(w, app + "/CHANNEL") {
-    Ok(raw) => raw.trim() == "beta"
-    Err(_) => false
-  }
-}
-
-test "terminal_offered channel parsing trims whitespace and defaults closed" {
-  debug_assert(is_beta_channel_value("beta") == Some(true), "plain beta")
-  debug_assert(is_beta_channel_value("  beta \n") == Some(true), "trimmed beta")
-  debug_assert(is_beta_channel_value(" stable\t") == Some(false), "trimmed stable")
-  debug_assert(is_beta_channel_value("") == None, "empty falls back")
-  debug_assert(is_beta_channel_value("canary") == None, "unknown falls back")
 }
 
 // Mounts read-only local inventory routes on the loopback admin door.
@@ -553,7 +522,7 @@ fn handle_member_duplex_open(
         return
       }
       let term_id = host_mesh::terminal_id_from_path(open.path).unwrap_or("new")
-      let offered = terminal_offered(w, data, app)
+      let offered = host_sessions::terminal_offered(w, data, app)
       if term_id == "new" && !offered {
         open.reply_error(w, 404, "no route: terminals are opened on stations updated on the test channel alone")
         return

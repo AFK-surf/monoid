@@ -75,3 +75,127 @@ test "a way-in button's short words: one line in its 50 at 1 and at 1.3, in its 
     assert_eq(t.audit(), [], msg=at)
   }
 }
+
+///|
+test "a way-in button switching label and busy together keeps its spinner attached to its words" {
+  let label = @signals.signal("使用其他工作区账号登录")
+  let busy = @signals.signal(false)
+  let t = @ui.Tester::new(fn(_c) {  }, w=360.0, h=300.0, platform=1)
+  t.check_looks(false)
+  set_dark(Some(false))
+  @ui.set_tree_theme(ui_theme_now)
+  @ui.set_view_app(fn(root) {
+    root.box(fn(page) {
+      page.width(Is(Some(360.0))).padding(Is((sign_in_side_w, 20.0, sign_in_side_w, 20.0))) |> ignore
+      way_in_button_node(page, fn() { label.get() }, fn() {  }, solid=true, busy=fn() { busy.get() }) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  t.run_for(@ui.move_most_ms)
+  let start_wx = t.rect_of("使用其他工作区账号登录").unwrap().0
+  @signals.start_batch()
+  {
+    label.set("正在登录")
+    busy.set(true)
+  }
+  @signals.end_batch()
+  t.frame()
+  let mut saw_spin = false
+  let mut mid_wx = start_wx
+  for step in 0..<10 {
+    if step > 0 {
+      t.run_for(@ui.move_most_ms / 10.0)
+    }
+    let wx = t.rect_of("正在登录").unwrap().0
+    if step == 2 {
+      mid_wx = wx
+    }
+    let mut mx = 1.0e9
+    for l in t.drawn_lines() {
+      if l.0 < mx {
+        mx = l.0
+      }
+      if l.2 < mx {
+        mx = l.2
+      }
+    }
+    if mx < 1.0e8 {
+      saw_spin = true
+      let gap = wx - mx
+      assert_true(
+        gap >= 0.0 && gap <= button_icon + sign_in_spin_gap + 4.0,
+        msg="way-in step \{step}: spinner overlapped or detached from words (gap=\{gap}, wx=\{wx}, mx=\{mx})",
+      )
+    }
+  }
+  t.run_for(@ui.move_most_ms)
+  let end_wx = t.rect_of("正在登录").unwrap().0
+  assert_true(saw_spin, msg="expected way-in spinner strokes during transition")
+  assert_true(
+    strictly_between(mid_wx, start_wx, end_wx),
+    msg="way-in must glide, not teleport: start=\{start_wx}, mid=\{mid_wx}, end=\{end_wx}",
+  )
+}
+
+
+///|
+test "a way-in button keeps its content horizontally centered on every frame when label and busy change" {
+  let cases : Array[(String, String, String, Bool)] = [
+    ("grow+busy", "登录或注册", "正在打开浏览器", true),
+    ("shrink+busy", "使用其他工作区账号登录", "正在登录", true),
+    ("grow-label-only", "登录或注册", "正在打开浏览器", false),
+  ]
+  for c in cases {
+    let (name, from, to, turn_busy) = c
+    let label = @signals.signal(from)
+    let busy = @signals.signal(false)
+    let t = @ui.Tester::new(fn(_c) {  }, w=360.0, h=300.0, platform=1)
+    t.check_looks(false)
+    set_dark(Some(false))
+    @ui.set_tree_theme(ui_theme_now)
+    @ui.set_view_app(fn(root) {
+      root.box(fn(page) {
+        page.width(Is(Some(360.0))).padding(Is((sign_in_side_w, 20.0, sign_in_side_w, 20.0))) |> ignore
+        way_in_button_node(page, fn() { label.get() }, fn() {  }, solid=true, busy=fn() { busy.get() }) |> ignore
+      })
+      |> ignore
+    })
+    t.draw()
+    t.run_for(@ui.move_most_ms)
+    @signals.start_batch()
+    {
+      label.set(to)
+      if turn_busy {
+        busy.set(true)
+      }
+    }
+    @signals.end_batch()
+    t.frame()
+    for step in 0..<10 {
+      if step > 0 {
+        t.run_for(@ui.move_most_ms / 10.0)
+      }
+      let pill = t.get(Button, label=to).rect
+      let w = t.rect_of(to).unwrap()
+      let mut mx = 1.0e9
+      for l in t.drawn_lines() {
+        if l.0 < mx {
+          mx = l.0
+        }
+        if l.2 < mx {
+          mx = l.2
+        }
+      }
+      let content_l = if mx < 1.0e8 { dmin(mx, w.0) } else { w.0 }
+      let content_r = w.0 + w.2
+      let left_gap = content_l - pill.0
+      let right_gap = pill.0 + pill.2 - content_r
+      let tol = if mx < 1.0e8 { 2.5 } else if turn_busy { 6.0 } else { 0.5 }
+      assert_true(
+        (left_gap - right_gap).abs() <= tol,
+        msg="\{name} step \{step}: off-center in pill (L=\{left_gap}, R=\{right_gap}, delta=\{left_gap - right_gap})",
+      )
+    }
+  }
+}

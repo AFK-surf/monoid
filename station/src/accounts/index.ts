@@ -16,6 +16,7 @@
 //   shortly after start and every few hours (console.ts).
 // - a Kimi Code profile signed in to Kimi: its token (minutes) renewed with half its life left, looked at every minute
 //   (kimi.ts).
+import { noModelsKey } from "../agents/model-servers.ts";
 import { shareRefusal } from "../share/index.ts";
 import { HERMES_MODEL_LIMIT } from "../agents/hermes.ts";
 import { agyAccountFile, agyCompany, agyEmailIn, agyToken, classifyFailure as agyClassifyFailure, type AgyCatalog } from "../agents/agy.ts";
@@ -1133,7 +1134,7 @@ export class Accounts {
     if (served !== undefined && (check.state !== "ok" || check.models === null || check.models.length === 0)) {
       await rm(trial, { recursive: true, force: true });
       // Its list not read is not its having no model: each said as it is, with what to do.
-      throw new Refusal(400, check.state !== "ok" || check.models === null ? t("station.modelServer.listFailed", { name: source!.name, detail: check.detail }) : t("station.modelServer.noModels", { name: source!.name }));
+      throw new Refusal(400, check.state !== "ok" || check.models === null ? t("station.modelServer.listFailed", { name: source!.name, detail: check.detail }) : t(noModelsKey(served), { name: source!.name }));
     }
     // A provider with no model list leaves its key unchecked (state unknown); a refused key is what stops it.
     const refused = source ? check.state === "failed" : check.state !== "ok" && keyed(kind);

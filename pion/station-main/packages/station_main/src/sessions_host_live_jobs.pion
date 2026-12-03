@@ -567,8 +567,13 @@ fn build_jobs_host_ports(
         }
         match st.core.agents.jobs.get(jid) {
           Some(rec) => {
-            apply_job_ended(rec, state_str, exit_code_opt, host_shim::wall_ms())
+            let was_running = rec.state is station_jobs::JobState::Running
+            let now = host_shim::wall_ms()
+            apply_job_ended(rec, state_str, exit_code_opt, now)
             let _ = st.core.store.update_job_state(rec)
+            if was_running {
+              st.core.api.events.workload_changed(now)
+            }
           }
           None => ()
         }
@@ -732,6 +737,7 @@ fn build_jobs_host_ports(
       let mut leader_start : Option[Int64] = None
       match st.core.agents.jobs.get(job_id) {
         Some(rec) => {
+          let was_running = rec.state is station_jobs::JobState::Running
           if pgid > 0 {
             rec.pgid = Some(pgid)
           }
@@ -744,6 +750,9 @@ fn build_jobs_host_ports(
             None => rec.ran_at
           }
           let _ = st.core.store.update_job_state(rec)
+          if alive && !was_running {
+            st.core.api.events.workload_changed(host_shim::wall_ms())
+          }
         }
         None => ()
       }
@@ -999,6 +1008,7 @@ fn build_jobs_host_ports(
           let spawned_at = (station_sys::proc_start_time_ms(pgid)).unwrap_or(host_shim::wall_ms())
           apply_job_spawned(rec, pgid, spawned_at, restarted)
           let _ = st.core.store.update_job_state(rec)
+          st.core.api.events.workload_changed(host_shim::wall_ms())
           let jp = HostedJobProc::{
             job_id: job_id,
             ev_id: ev_id,

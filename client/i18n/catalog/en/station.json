@@ -452,7 +452,11 @@
   "station.modelServer.startFailed": "{name} did not start ({detail}): send the message again to retry",
   "station.modelServer.crashed": "{name} keeps exiting ({detail}): open {name} to check that it runs, then send the message again",
   "station.modelServer.noModels": "{name} has no model yet: download a model in {name} first, then add it again",
+  "station.modelServer.noModels.ollama": "No model is pulled yet: run ollama pull <model> first, then add it again",
+  "station.modelServer.noModels.llamaCpp": "llama.cpp's cache has no model yet: run llama-server -hf <repo> first, and add it again once the download is done",
+  "station.modelServer.noModels.lmStudio": "{name} has no model yet: download a model in {name} first, then add it again",
   "station.modelServer.notEnded": "The previous {name} process did not end: quit {name}'s mlx process in Activity Monitor, then send the message again",
+  "station.modelServer.lmstudioClosed": "{name}'s local server is off: turn on the local server in {name}'s Developer tab, then send the message again",
   "station.modelServer.listFailed": "Could not read {name}'s list of models ({detail}): open {name} to check that it runs, then add it again",
   "station.profile.unknownProvider": "Unknown provider",
   "station.profile.works": {

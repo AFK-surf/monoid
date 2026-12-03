@@ -1107,6 +1107,9 @@ pub fn read_lock(
     Ok(s) => s
     Err(_) => return Some(KeptLock::{ entries: [], aside: [], state: None })
   }
+  if state.disabled || station_common::str_array_contains(read_off(path, fs).genesis, state.genesis) {
+    return None
+  }
   if aside.length() == 0 {
     return Some(KeptLock::{ entries: entries, aside: [], state: Some(state) })
   }
@@ -1223,14 +1226,15 @@ pub fn write_person_chains_doc(
   (fs.write_private_text)(path, form::json_stringify(form::Json::Obj(root_fields)))
 }
 
-pub fn read_off(path : String, fs : CloudFs) -> OffRecord {
+pub fn read_off_checked(path : String, fs : CloudFs) -> Result[Option[OffRecord], String] {
   let text = match (fs.read_text)(turned_off_path(path)) {
     Ok(Some(t)) => t
-    _ => return OffRecord::{ genesis: [], logs: Map::new() }
+    Ok(None) => return Ok(None)
+    Err(e) => return Err(e)
   }
   let raw = match form::parse_json(text) {
     Ok(j) => j
-    Err(_) => return OffRecord::{ genesis: [], logs: Map::new() }
+    Err(_) => return Ok(Some(OffRecord::{ genesis: [], logs: Map::new() }))
   }
   let genesis : Array[String] = []
   match form::json_field(Some(raw), "genesis") {
@@ -1269,7 +1273,14 @@ pub fn read_off(path : String, fs : CloudFs) -> OffRecord {
     }
     _ => ()
   }
-  OffRecord::{ genesis: genesis, logs: logs }
+  Ok(Some(OffRecord::{ genesis: genesis, logs: logs }))
+}
+
+pub fn read_off(path : String, fs : CloudFs) -> OffRecord {
+  match read_off_checked(path, fs) {
+    Ok(Some(r)) => r
+    _ => OffRecord::{ genesis: [], logs: Map::new() }
+  }
 }
 
 pub fn write_off(path : String, off : OffRecord, fs : CloudFs) -> Result[Unit, String] {
@@ -1620,11 +1631,9 @@ pub fn CloudStore::chain(self : CloudStore, ws : Option[String] = None) -> Optio
   }
 }
 
-/// The most recent turned-off workspace lock log kept on disk (`<lock>.off`), when no active
-/// lock is pinned for `ws` (1:1 with `Cloud.lockOff` in `station/src/cloud/state.ts`).
-pub fn CloudStore::lock_off(self : CloudStore, ws : Option[String] = None) -> Option[Kept] {
-  if self.lock_of(ws) is Some(_) {
-    return None
+pub fn CloudStore::lock_off_checked(self : CloudStore, ws : Option[String] = None) -> Result[Option[Kept], String] {
+  if self.chain(ws=ws) is Some(_) {
+    return Ok(None)
   }
   let path = if self.is_home(ws) {
     lock_path(self.data, sep=self.sep)
@@ -1634,12 +1643,24 @@ pub fn CloudStore::lock_off(self : CloudStore, ws : Option[String] = None) -> Op
       None => lock_path(self.data, sep=self.sep)
     }
   }
-  let off = read_off(path, self.fs)
+  let off = match read_off_checked(path, self.fs)? {
+    Some(r) => r
+    None => return Ok(None)
+  }
   if off.genesis.length() == 0 {
-    return None
+    return Ok(None)
   }
   let last_g = off.genesis[off.genesis.length() - 1]
-  off.logs.get(last_g)
+  Ok(off.logs.get(last_g))
+}
+
+/// The most recent turned-off workspace lock log kept on disk (`<lock>.off`), when no active
+/// lock is pinned for `ws` (1:1 with `Cloud.lockOff` in `station/src/cloud/state.ts`).
+pub fn CloudStore::lock_off(self : CloudStore, ws : Option[String] = None) -> Option[Kept] {
+  match self.lock_off_checked(ws=ws) {
+    Ok(v) => v
+    Err(_) => None
+  }
 }
 
 pub fn CloudStore::id_of(self : CloudStore, ws : Option[String]) -> String {
@@ -3093,7 +3114,13 @@ pub fn CloudStore::keep_lock(
     }
   }
   let mut kept = match current {
-    Some(kl) => Kept::{ entries: kl.entries, aside: kl.aside }
+    Some(kl) => {
+      let ce : Array[form::Json] = []
+      for e in kl.entries { ce.push(e) }
+      let ca : Array[form::Json] = []
+      for e in kl.aside { ca.push(e) }
+      Kept::{ entries: ce, aside: ca }
+    }
     None => Kept::{ entries: [], aside: [] }
   }
   let mut state_opt : Option[lock::LockState] = match current {
@@ -3294,18 +3321,11 @@ pub fn CloudStore::keep_lock(
   let refusal = refusal_of(entries, on, off, state, now_secs, self.verify_fn)
   if changed {
     let _ = (self.fs.mkdir_p)(nodepath::dirname(self.sep, path))?
-    let lock_body = serialize_kept_lock(kept)
-    match (self.fs.write_private_text)(path, lock_body) {
-      Ok(_) => {
-        let _ = (self.fs.remove_file)(reset_receipt_path(path))
-        if ws is None {
-          self.last_lock_raw = Some(lock_body)
-        }
-      }
-      Err(e) => return Err(e)
-    }
     if state.disabled {
-      let was_off = read_off(path, self.fs)
+      let was_off = match read_off_checked(path, self.fs)? {
+        Some(r) => r
+        None => OffRecord::{ genesis: [], logs: Map::new() }
+      }
       let next_gen : Array[String] = []
       let mut gi = 0
       while gi < was_off.genesis.length() {
@@ -3316,20 +3336,29 @@ pub fn CloudStore::keep_lock(
       }
       next_gen.push(state.genesis)
       was_off.logs.set(state.genesis, kept)
-      match write_off(path, OffRecord::{ genesis: next_gen, logs: was_off.logs }, self.fs) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-      let _ = (self.fs.remove_file)(path)?
+      write_off(path, OffRecord::{ genesis: next_gen, logs: was_off.logs }, self.fs)?
+      let _ = (self.fs.remove_file)(reset_receipt_path(path))
       if home {
         self.lock = None
+        self.last_lock_raw = None
       } else {
         match ws {
           Some(w) => self.joined_locks.set(w, None)
           None => self.lock = None
         }
       }
+      let _ = (self.fs.remove_file)(path)?
     } else {
+      let lock_body = serialize_kept_lock(kept)
+      match (self.fs.write_private_text)(path, lock_body) {
+        Ok(_) => {
+          let _ = (self.fs.remove_file)(reset_receipt_path(path))
+          if ws is None {
+            self.last_lock_raw = Some(lock_body)
+          }
+        }
+        Err(e) => return Err(e)
+      }
       match pending_off_clear {
         Some(next_off) => {
           match write_off(path, next_off, self.fs) {

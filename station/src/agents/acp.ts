@@ -219,6 +219,15 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   protected promptText(text: string): string {
     return text;
   }
+  /// How long a running turn may stay silent with no tool call or background task open before its process is ended.
+  protected stallMs(): number {
+    return ACP_STALL_MS;
+  }
+  /// Whether a silent stall sets `stalled: true` so `sessions_actors` automatically reopens and continues it.
+  /// Only `agy` opts in; runtimes at the 15-minute ceiling surface the failure notice right away instead of waiting 45 minutes.
+  protected autoReopenOnStall(): boolean {
+    return false;
+  }
   /// What a snapshot keeps besides the protocol's (the runtime's own), and takes back.
   protected kept(): Record<string, unknown> {
     return {};
@@ -367,12 +376,13 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.#stopStall();
     const proc = this.proc as typeof this.proc | undefined;
     if (proc === undefined || this.turn.closed || !this.turn.busy || this.stopAsked() || this.#calls.size > 0 || this.#background > 0) return;
-    // timer: a timeout or deadline (a running ACP turn that hears nothing for ACP_STALL_MS has its process ended)
-    this.#stallDeadline = this.driver.fibers.after(ACP_STALL_MS, () => {
+    const ms = this.stallMs();
+    // timer: a timeout or deadline (a running ACP turn that hears nothing for stallMs() has its process ended)
+    this.#stallDeadline = this.driver.fibers.after(ms, () => {
       this.#stallDeadline = null;
       if (this.turn.closed || !this.turn.busy || this.stopAsked() || this.#calls.size > 0 || this.#background > 0) return;
       this.#stalled = true;
-      this.endProcess(`its turn heard nothing for ${ACP_STALL_MS / 60_000} min with no call open`);
+      this.endProcess(`its turn heard nothing for ${ms / 60_000} min with no call open`);
     });
   }
 
@@ -406,7 +416,10 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   protected override exitOutcome(said: string, why: string): TurnOutcome {
     const outcome = super.exitOutcome(said, why);
     if (outcome.kind !== "failed" || !this.#stalled) return outcome;
-    return { kind: "failed", reason: "network", message: `${runtimeLabel(this.kind)} heard nothing from its model for ${ACP_STALL_MS / 60_000} minutes with no tool running: its process was ended` };
+    const message = `${runtimeLabel(this.kind)} heard nothing from its model for ${this.stallMs() / 60_000} minutes with no tool running: its process was ended`;
+    return this.autoReopenOnStall()
+      ? { kind: "failed", reason: "network", message, stalled: true }
+      : { kind: "failed", reason: "network", message };
   }
 
   protected override exited(said: string, stderr: string): void | Promise<void> {
@@ -459,13 +472,16 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.transcript?.ended(this.sessionId, outcome);
   }
 
-  async prompt(text: string) {
+  async prompt(text: string, options?: { resend?: boolean }) {
     this.startable();
     const owner = `${PROMPT}${uuid()}`;
     this.#pendingPrompt = text;
     this.turn.busy = true;
     this.turn.owner = owner;
-    this.proc.say("acpPrompt", { owner, ...(this.transcript !== null ? { text } : {}) });
+    // Only suppress the kept `user` line when this reopen actually went through `session/load` onto the same
+    // transcript; if `session/load` was refused and a fresh conversation opened via `session/new`, keep it.
+    const resend = options?.resend === true && this.#resumed;
+    this.proc.say("acpPrompt", resend ? { owner, resend: true } : { owner, ...(this.transcript !== null ? { text } : {}) });
     this.proc.write(rpc(owner, "session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text: this.promptText(text) }] }));
     this.#stalled = false;
     this.#calls.clear();

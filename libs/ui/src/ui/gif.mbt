@@ -866,7 +866,7 @@ fn moving_forget(key : String) -> Unit {
 /// frame past its first not used in `frame_no` is let go of (and its decoder once it is not drawn); then, if past
 /// gif_frames_budget, of those not drawn in `frame_no`, the one drawn longest ago first, all of its frames past its
 /// first let go of and its decoder with them (made again from its bytes as one is wanted again: GifCycle::make).
-fn trim_gif_frames(frame_no : Int) -> Unit {
+fn trim_gif_frames(frame_no : Int, budget? : Int = gif_frames_budget.val) -> Unit {
   for _, m in moving_images {
     if m.streaming {
       for k in 1..<m.keys.length() {
@@ -880,7 +880,7 @@ fn trim_gif_frames(frame_no : Int) -> Unit {
       }
     }
   }
-  guard gif_expanded_bytes.val > gif_frames_budget.val else { return }
+  guard gif_expanded_bytes.val > budget else { return }
   let all : Array[GifCycle] = []
   for _, m in moving_images {
     if m.last_used < frame_no {
@@ -889,7 +889,7 @@ fn trim_gif_frames(frame_no : Int) -> Unit {
   }
   all.sort_by(fn(a, b) { a.last_used.compare(b.last_used) })
   for m in all {
-    if gif_expanded_bytes.val <= gif_frames_budget.val {
+    if gif_expanded_bytes.val <= budget {
       break
     }
     for k in 1..<m.keys.length() {

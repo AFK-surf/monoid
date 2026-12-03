@@ -10,6 +10,7 @@ import "protocol"
 /// (`sync::RefreshCause::ReleaseOut`).
 pub fn ClientCore::release_out(self : ClientCore) -> Unit {
   self.releases_told += 1L
+  self.asks_released()
 }
 
 /// The `releases` topic (`ReleasesView`): how many times this run.

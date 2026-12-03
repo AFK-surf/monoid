@@ -611,6 +611,42 @@ pub fn MeshStationTransport::way(self : MeshStationTransport) -> Option[(Option[
   }
 }
 
+/// The current link's figures (`wire.net`, `#sampleNet`): its way, round trip, bytes and packets (`Link::net`) and
+/// today's bytes to the station (`Mesh::today`); none without a usable link.
+pub fn MeshStationTransport::net(self : MeshStationTransport) -> Option[base_codec::Json] {
+  if self.closed {
+    return None
+  }
+  let link = match self.active_link {
+    Some(l) => if l.usable() { l } else { return None }
+    None => return None
+  }
+  let n = link.net()
+  let today = match self.mesh_inst {
+    Some(m) => {
+      let (rx, tx) = m.today(self.config.peer_id)
+      base_codec::json_arr([base_codec::json_int64(rx), base_codec::json_int64(tx)])
+    }
+    None => base_codec::json_null()
+  }
+  let opt = fn(s : Option[String]) -> base_codec::Json { match s { Some(v) => base_codec::json_str(v); None => base_codec::json_null() } }
+  Some(base_codec::json_obj([
+    ("path", opt(n.path)),
+    ("relay", opt(n.relay)),
+    ("rttMs", match n.rtt_ms { Some(v) => base_codec::json_num(v); None => base_codec::json_null() }),
+    ("rxBytes", base_codec::json_int64(n.rx_bytes)),
+    ("txBytes", base_codec::json_int64(n.tx_bytes)),
+    (
+      "packets",
+      match n.packets {
+        Some(p) => base_codec::json_obj([("path", base_codec::json_str(p.path)), ("sent", base_codec::json_int64(p.sent)), ("lost", base_codec::json_int64(p.lost))])
+        None => base_codec::json_null()
+      },
+    ),
+    ("today", today),
+  ]))
+}
+
 /// Credential epoch genuinely admitted on the CURRENT live `active_link` serving requests/SSE.
 /// Starts at `0L`, strictly bound to the active `link.uid`, and resets to `0L` when dropped/unusable.
 pub fn MeshStationTransport::live_admitted_cred_epoch(self : MeshStationTransport) -> Int64 {

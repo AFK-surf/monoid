@@ -93,6 +93,10 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "fill.stop" => return self.call_fill(id, call_name, params)
     "fill.stopAll" => return self.call_fill(id, call_name, params)
     "workspace.setRelays" | "workspace.setWay" => return self.call_ways_set(id, call_name, params)
+    "app.update" | "picture" | "buddies" => return self.call_ask(id, call_name, params)
+    "changelog.seen" => return self.call_changelog_seen(id)
+    "feedback.dismiss" => return self.call_feedback_dismiss(id, params)
+    "station.preview" => return self.call_station_preview(id, params, bytes)
     _ => ()
   }
   if is_choose_call(call_name) {
@@ -106,6 +110,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   }
   if is_adb_call(call_name) {
     return self.call_adb(id, call_name, params)
+  }
+  if is_vault_call_here(call_name) {
+    return self.call_vault(id, call_name, params)
   }
   if is_lock_call_here(call_name) {
     return self.call_lock(req, id, call_name, params)
@@ -121,9 +128,6 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "auth.begin" => self.call_auth_begin(req, id, params)
     "auth.complete" => self.call_auth_complete(req, id, params)
     "auth.cancel" => self.call_auth_cancel(req, id)
-    "vault.approve" => self.call_vault_approve(req, id, params)
-    "vault.deny" => self.call_vault_deny(req, id, params)
-    "vault.withdraw" => self.call_vault_withdraw(req, id, params)
     "preset.copy" => self.call_preset_copy(req, id, params)
     "prefs.get" => self.call_prefs_get(req, id)
     "prefs.set" => self.call_prefs_set(req, id, params)

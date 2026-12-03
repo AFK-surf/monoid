@@ -130,6 +130,8 @@ class FakeCommaServer {
       socket.on("end", () => {
         socket.end();
       });
+      // (the station closing a socket while an answer is on its way resets it: that answer is lost as Comma's would be)
+      socket.on("error", () => {});
       socket.on("close", () => {
         this.allSockets.delete(socket);
         if (this.socket === socket) this.socket = null;
@@ -145,9 +147,11 @@ class FakeCommaServer {
           this.frames.push(f);
           if (f.type === "request") {
             this.asked.push(f);
-            void Promise.resolve(this.answer(f)).then(
-              (result) => socket.write(encodeWsText(JSON.stringify({ id: f.id, type: "response", result }))),
-              (err) => socket.write(encodeWsText(JSON.stringify({ id: f.id, type: "error", error: (err as Error).message }))),
+            // (the indexes held as sent, as Comma holds them: stats.ts `heldFrom`)
+            const answered = f.method === "stats.index" || f.method === "task.index" ? { epoch: f.params?.epoch ?? null, through: f.params?.through ?? 0 } : this.answer(f);
+            void Promise.resolve(answered).then(
+              (result) => { if (!socket.destroyed) socket.write(encodeWsText(JSON.stringify({ id: f.id, type: "response", result }))); },
+              (err) => { if (!socket.destroyed) socket.write(encodeWsText(JSON.stringify({ id: f.id, type: "error", error: (err as Error).message }))); },
             );
           } else if (f.type === "response" || f.type === "error") {
             this.replies.set(String(f.id), f);

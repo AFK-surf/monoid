@@ -31,7 +31,7 @@ pub let LIVE_OP_TOK_HTTP_READ : Int = 5211
 pub let ACCOUNTS_TOK_HTTP_OPEN : Int = 5320
 pub let ACCOUNTS_TOK_HTTP_READ : Int = 5321
 
-/// Dynamic platform string matching release manifest keys (`darwin-arm64`, `linux-x64`, `linux-arm64`, `win32-x64`).
+/// Dynamic platform string matching release manifest keys (`darwin-arm64`, `linux-x64`, `linux-arm64`, `win32-x64`, `win32-arm64`).
 pub fn live_current_platform(os_name : String, arch_name : String) -> String {
   let a = if arch_name == "aarch64" || arch_name == "arm64" { "arm64" } else { "x64" }
   if os_name == "darwin" {

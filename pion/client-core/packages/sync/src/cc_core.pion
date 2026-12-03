@@ -94,12 +94,23 @@ pub struct ClientCore {
   ways : WaysRun
   // the stations' machines and how each is reached (cc_station_host.pion): the account's
   station_host : StationHostState
+  // what a chat's pages that show all of it asked for (cc_chat_pages.pion): the account's
+  chat_page_reads : ChatPagesState
+  // the chats' bug reports' replies kept or dismissed changed (cc_chat_subchats.pion)
+  mut feedback_touched : Bool
+  // links' cards of screens and terminals, jobs' logs, connections' figures, previews (cc_station_cards.pion)
+  station_cards : StationCardsState
   // the transcripts read as shown, the sessions' live views, details and lists (cc_transcript.pion): the account's
   transcripts : TranscriptState
+  // jobs over kept few and the cards of those not held read (cc_jobs_kept.pion): the account's
+  jobs_kept : JobsKeptState
   // a station's history brought in the background and its catching up (cc_history.pion): the account's
   history : HistoryState
   // how many times this run a newer build of the app may have come out (the `releases` topic, cc_releases.pion)
   mut releases_told : Int64
+  /// What the UI asks the core to find out (`cc_asks.pion`) and what changed in still.fail (`cc_changelog.pion`).
+  asks : AsksState
+  changelog : ChangelogState
   ws_settings_read : Map[String, Bool]
   // the words of messages sent as files (`agyFileInput`, cc_agy_texts.pion): the account's
   agy_texts : AgyTexts
@@ -135,7 +146,6 @@ pub struct ClientCore {
   pub auth_store : views::AccountStore
   pub account_sessions : Map[String, String]
   pub login_flow : views::LoginFlowMachine
-  pub vault_approvals : views::VaultApprovalQueue
   pub mut cloud_origin : String
   pub presets_held : Array[views::PresetRecord]
   pub other_presets_held : Array[views::PresetRecord]
@@ -185,6 +195,12 @@ pub struct ClientCore {
   // approving a new device face to face, both ends (`cc_lock_pair.pion`)
   pair : PairState
   pub vault_key_asks : Array[views::VaultKeyAskInput]
+  /// What the core holds of the vaults in memory (`cc_vault_held.pion`).
+  vault : VaultMem
+  /// What the call being handled says it was asked under (`protocol::call_auth_of`), and whether this connection
+  /// has said it for any call (`store.ts` `#authEnforced`): from then on a protected write must say it.
+  mut call_auth : Option[protocol::CallAuth]
+  mut call_auth_enforced : Bool
   pub mut notify_on : Bool
   pub mut notify_asked : Bool
   pub mut notify_push : Bool
@@ -305,9 +321,15 @@ pub fn ClientCore::new(
     ws_settings_seq: 1,
     ways: WaysRun::new(),
     station_host: StationHostState::new(),
+    chat_page_reads: ChatPagesState::new(),
+    feedback_touched: false,
+    station_cards: StationCardsState::new(),
     transcripts: TranscriptState::new(),
+    jobs_kept: JobsKeptState::new(),
     history: HistoryState::new(),
     releases_told: 0L,
+    asks: AsksState::new(),
+    changelog: ChangelogState::new(),
     ws_settings_read: Map::new(),
     agy_texts: AgyTexts::new(),
     memory_docs: MemoryDocs::new(),
@@ -339,7 +361,6 @@ pub fn ClientCore::new(
     auth_store: views::AccountStore::new(),
     account_sessions: Map::new(),
     login_flow: views::LoginFlowMachine::new(),
-    vault_approvals: views::VaultApprovalQueue::new(),
     cloud_origin: "https://app.still.fail",
     presets_held: [],
     other_presets_held: [],
@@ -370,6 +391,9 @@ pub fn ClientCore::new(
     lock_pairing_prompts: [],
     pair: PairState::new(),
     vault_key_asks: [],
+    vault: VaultMem::new(),
+    call_auth: None,
+    call_auth_enforced: false,
     notify_on: true,
     notify_asked: false,
     notify_push: true,

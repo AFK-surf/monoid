@@ -2700,9 +2700,6 @@ export class StationsSync {
     if (RETOLD.has(name)) {
       this.#retold.told(address, name, data, effectiveReadGen);
       this.#held(address, name, data, true, effectiveReadGen);
-      if (!again && (name === "job" || name === "job-removed" || name === "session" || name === "session-removed")) {
-        this.#workloadsShown(address);
-      }
       // A session at work: what a message sent to it waited for (send-trace.ts), as its live events said it before the
       // stream told those of the sessions shown alone (`spare`).
       if (!again && name === "session" && (get(data, "running") === true || get(data, "process") === "running")) {

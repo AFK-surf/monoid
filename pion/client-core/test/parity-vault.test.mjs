@@ -812,3 +812,74 @@ test("personal-lock.ts: a person's own lock checked as its crypto checks it, fol
     }
   }
 });
+
+// `views/vault.ts`'s own decisions of an agent's request and a vault to join, read from the file as it is: `GRANT_SECS`,
+// `approve`'s timeout check, `requestGone`, `fileProblem` + `typedFields` and `validDiscoverable` (Core Wave 6B-2).
+test("views/vault.ts: grants' times, an approval's timeout, a request gone, what is typed and a vault to join, as the TypeScript core decides them", async () => {
+  const vaultTs = fs.readFileSync(path.join(repoRoot, "client/core-ts/src/views/vault.ts"), "utf8");
+  const take = (start, endMark) => {
+    const at = vaultTs.indexOf(start);
+    assert.ok(at >= 0, `${start} found`);
+    return vaultTs.slice(at, vaultTs.indexOf(endMark, at) + endMark.length);
+  };
+  const timeoutLine = take("      if (timeout !== undefined && (timeout === null", "return yield* Effect.fail(CoreError.invalid(\"invalid timeout\"));");
+  const cond = timeoutLine.slice(timeoutLine.indexOf("if (") + 4, timeoutLine.lastIndexOf(") return yield*"));
+  const src = [
+    take("const GRANT_SECS", ";\n"),
+    take("const FILE_MOST =", ";\n"),
+    take("const requestGone =", ";\n"),
+    take("function fileProblem(", "\n}\n"),
+    take("function typedFields(", "\n}\n"),
+    take("function validDiscoverable(", "\n}\n"),
+    `function timeoutRefused(timeout, scope) { return ${cond}; }`,
+  ].join("\n");
+  class CoreError { constructor(code, message) { this.code = code; this.message = message; } static invalid(m) { return new CoreError("invalid_params", m); } }
+  const js = `${module.stripTypeScriptTypes(`type J = any; type Scope = any; type Save = any; type DiscoverableVault = any; type Plain = any;\n${src}\n`)}\nreturn { GRANT_SECS, requestGone, typedFields, validDiscoverable, timeoutRefused };`;
+  const ts = new Function("CoreError", "t", "fileBytes", "isObject", js)(CoreError, (k) => k, words.fileBytes, (v) => typeof v === "object" && v !== null && !Array.isArray(v));
+  let n = 0;
+  for (const s of ["once", "hour", "chat"]) {
+    assert.equal(await rpc.ok("vc.grantSecs", { scope: s }), ts.GRANT_SECS[s]);
+    n++;
+  }
+  const rng = makeRng(6202);
+  const timeouts = [undefined, null, 3, "x", {}, { kind: "idle", seconds: 60 }, { kind: "fixed", seconds: 3600 }, { kind: "fixed", seconds: 3601 }, { kind: "idle", seconds: 0 },
+    { kind: "idle", seconds: 1.5 }, { kind: "idle", seconds: 2592000 }, { kind: "idle", seconds: 2592001 }, { kind: "x", seconds: 5 }, { kind: "idle", seconds: "60" }, { kind: "idle" }];
+  for (const timeout of timeouts) {
+    for (const scope of ["once", "hour", "chat"]) {
+      const refused = timeout !== undefined && ts.timeoutRefused(timeout, scope);
+      const r = await rpc.raw("vc.grantTimeout", { scope, ...(timeout !== undefined ? { timeout } : {}) });
+      assert.equal("err" in r, refused, `timeout ${JSON.stringify(timeout)} ${scope}`);
+      if (!refused) assert.deepEqual(r.ok, timeout === undefined ? null : { kind: timeout.kind, seconds: timeout.seconds });
+      n++;
+    }
+  }
+  const messages = ["no such request", "No such vault request", "no such request_x", "no such thing", "the request is granted", "The request is DENIED already", "the request is expired",
+    "the request is withdrawn.", "the request is grantedx", "request is granted", "", "no such  requests", "no such requesté"];
+  for (const message of messages) {
+    for (const code of ["vault_refused", "vault_no_request", "vault_conflict"]) {
+      assert.equal(await rpc.ok("vc.requestGone", { code, message }), ts.requestGone(new CoreError(code, message)), `gone ${code} ${message}`);
+      n++;
+    }
+  }
+  const saves = [{ kind: "token" }, { kind: "ssh_key" }, { kind: "ssh_key", public_key: "ssh-ed25519 AAAA" }, { kind: "login" }, { kind: "login", username: "bot" }, { kind: "file" }, { kind: "file", filename: "a.pem" }];
+  const typeds = [undefined, {}, { secret: "" }, { secret: "   " }, { secret: " sk-1 " }, { secret: "päss", username: " lin " }, { secret: Buffer.from("hello").toString("base64"), filename: " b.txt " },
+    { secret: "@@@" }, { secret: Buffer.from(rng.bytes(70000)).toString("base64") }, { secret: Buffer.from("x").toString("base64"), filename: "../x" }];
+  for (const save of saves) {
+    for (const typed of typeds) {
+      const want = tsTry(() => ts.typedFields(save, typed));
+      const tsOut = want.ok instanceof CoreError ? { err: want.ok.code } : "err" in want ? { err: want.err.code } : { ok: want.ok ?? null };
+      const r = await rpc.raw("vc.typedFields", { save, ...(typed !== undefined ? { typed } : {}) });
+      if ("err" in tsOut) assert.equal(r.err, tsOut.err, `typed ${JSON.stringify(save)} ${JSON.stringify(typed)?.slice(0, 60)}`);
+      else assert.deepEqual(r.ok, tsOut.ok, `typed ${JSON.stringify(save)} ${JSON.stringify(typed)?.slice(0, 60)}`);
+      n++;
+    }
+  }
+  const base = { id: "v_01", ws: "w1", name: "Team", scope: "workspace", owner: "u-a", memberCount: 2, seq: 3, at: 100 };
+  const ds = [base, { ...base, ws: "w2" }, { ...base, scope: "personal" }, { ...base, id: "" }, { ...base, id: "x".repeat(121) }, { ...base, name: "n".repeat(121) }, { ...base, name: 3 },
+    { ...base, owner: "" }, { ...base, memberCount: -1 }, { ...base, seq: 1.5 }, { ...base, at: "1" }, { ...base, name: "中".repeat(120) }, null, [], "x"];
+  for (const d of ds) {
+    assert.equal(await rpc.ok("vc.discoverableOk", { ws: "w1", d }), ts.validDiscoverable("w1", d), `discoverable ${JSON.stringify(d)?.slice(0, 60)}`);
+    n++;
+  }
+  counts.decide = n;
+});

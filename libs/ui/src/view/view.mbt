@@ -746,6 +746,8 @@ struct Node {
   mut said_hidden : Bool
   /// it and all it holds not in use, behind what is (View::in_use): the keyboard's focus none of theirs
   mut behind : Bool
+  /// ambient cycles under this node do not wake the host while it stays drawn (View::quiet_cycles)
+  mut quiet_cycles : Bool
   /// it and all it holds move only for a cause said (@view.transition, View::transitions_only): what changes outside
   /// one is there at once
   mut transitions_only : Bool
@@ -2304,6 +2306,10 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
         self.behind_set -= 1
       }
       n.behind = false
+      if n.quiet_cycles {
+        self.quiet_cycles_delta(-1)
+        n.quiet_cycles = false
+      }
       if n.transitions_only {
         self.transitions_only_set -= 1
       }
@@ -2656,6 +2662,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
         said: None,
         said_hidden: false,
         behind: false,
+        quiet_cycles: false,
         transitions_only: false,
         bones: 0L,
         bone_whole: false,
@@ -2992,6 +2999,115 @@ fn Tree::cycle_readers_get(self : Tree) -> Map[Int, (Int, Double)] {
 }
 
 ///|
+// kept across runs: per-Tree side table + 1-slot MRU cache for `View::cycle_resident` wake_from windows, cleared on `Tree::dispose`
+let tree_resident_windows : Ref[Array[(Tree, Map[Int, (Int, Double, Double)])]] = Ref([])
+
+///|
+// kept across runs: 1-slot MRU cache for `Tree::resident_windows_opt` / `resident_windows_get`, cleared on `Tree::dispose`
+let last_resident_windows : Ref[(Tree, Map[Int, (Int, Double, Double)])?] = Ref(None)
+
+///|
+fn Tree::resident_windows_opt(self : Tree) -> Map[Int, (Int, Double, Double)]? {
+  match last_resident_windows.val {
+    Some((t, m)) if physical_equal(t, self) => return Some(m)
+    _ => ()
+  }
+  for entry in tree_resident_windows.val {
+    if physical_equal(entry.0, self) {
+      last_resident_windows.val = Some(entry)
+      return Some(entry.1)
+    }
+  }
+  None
+}
+
+///|
+fn Tree::resident_windows_get(self : Tree) -> Map[Int, (Int, Double, Double)] {
+  match last_resident_windows.val {
+    Some((t, m)) if physical_equal(t, self) => return m
+    _ => ()
+  }
+  for entry in tree_resident_windows.val {
+    if physical_equal(entry.0, self) {
+      last_resident_windows.val = Some(entry)
+      return entry.1
+    }
+  }
+  let m : Map[Int, (Int, Double, Double)] = Map([])
+  let pair = (self, m)
+  tree_resident_windows.val.push(pair)
+  last_resident_windows.val = Some(pair)
+  m
+}
+
+///|
+// kept across runs: per-Tree side state + 1-slot MRU cache for `View::quiet_cycles` (active count + change signal), cleared on `Tree::dispose`
+let tree_quiet_cycles : Ref[Array[(Tree, Ref[Int], @signals.Signal[Int])]] = Ref([])
+
+///|
+// kept across runs: 1-slot MRU cache for `Tree::quiet_cycles_opt` / `quiet_cycles_ensure`, cleared on `Tree::dispose`
+let last_quiet_cycles : Ref[(Tree, Ref[Int], @signals.Signal[Int])?] = Ref(None)
+
+///|
+fn Tree::quiet_cycles_opt(self : Tree) -> (Ref[Int], @signals.Signal[Int])? {
+  match last_quiet_cycles.val {
+    Some((t, c, s)) if physical_equal(t, self) => return Some((c, s))
+    _ => ()
+  }
+  for entry in tree_quiet_cycles.val {
+    if physical_equal(entry.0, self) {
+      last_quiet_cycles.val = Some(entry)
+      return Some((entry.1, entry.2))
+    }
+  }
+  None
+}
+
+///|
+fn Tree::quiet_cycles_ensure(self : Tree) -> (Ref[Int], @signals.Signal[Int]) {
+  match self.quiet_cycles_opt() {
+    Some(pair) => pair
+    None => {
+      let c = Ref(0)
+      let s = @signals.signal(0)
+      let entry = (self, c, s)
+      tree_quiet_cycles.val.push(entry)
+      last_quiet_cycles.val = Some(entry)
+      (c, s)
+    }
+  }
+}
+
+///|
+fn Tree::quiet_cycles_delta(self : Tree, d : Int) -> Unit {
+  let (c, s) = self.quiet_cycles_ensure()
+  c.val = if c.val + d < 0 { 0 } else { c.val + d }
+  s.set(s.untracked() + 1)
+}
+
+///|
+/// Whether node `at` is inside a `View::quiet_cycles` scope (tracks changes so cycling bindings wake up when cleared).
+fn Tree::quiet_cycles_at(self : Tree, at : Int) -> Bool {
+  match self.quiet_cycles_opt() {
+    None => false
+    Some((c, s)) => {
+      s.get() |> ignore
+      if c.val == 0 {
+        return false
+      }
+      let mut i = at
+      while i >= 0 {
+        if self.nodes[i].quiet_cycles {
+          return true
+        }
+        i = self.nodes[i].parent
+      }
+      false
+    }
+  }
+}
+
+///|
 fn Tree::cycle_readers_clear(self : Tree) -> Unit {
   match last_cycle_readers.val {
     Some((t, _)) if physical_equal(t, self) => last_cycle_readers.val = None
@@ -3012,6 +3128,60 @@ fn Tree::cycle_readers_clear(self : Tree) -> Unit {
       tree_cycle_readers.val = []
     }
   }
+  match last_resident_windows.val {
+    Some((t, _)) if physical_equal(t, self) => last_resident_windows.val = None
+    _ => ()
+  }
+  let warr = tree_resident_windows.val
+  let mut wfound = -1
+  for i = 0; i < warr.length(); i = i + 1 {
+    if physical_equal(warr[i].0, self) {
+      wfound = i
+      break
+    }
+  }
+  if wfound >= 0 {
+    let (_, m) = warr.remove(wfound)
+    m.clear()
+    if warr.is_empty() {
+      tree_resident_windows.val = []
+    }
+  }
+  match last_quiet_cycles.val {
+    Some((t, _, _)) if physical_equal(t, self) => last_quiet_cycles.val = None
+    _ => ()
+  }
+  let qarr = tree_quiet_cycles.val
+  let mut qfound = -1
+  for i = 0; i < qarr.length(); i = i + 1 {
+    if physical_equal(qarr[i].0, self) {
+      qfound = i
+      break
+    }
+  }
+  if qfound >= 0 {
+    qarr.remove(qfound) |> ignore
+    if qarr.is_empty() {
+      tree_quiet_cycles.val = []
+    }
+  }
+}
+
+///|
+/// Whether node `id` read the frame cycle (`View::cycle`) on the current frame's clock tick. Resident 10 Hz marks
+/// (`View::cycle_resident`) are intentionally excluded so lists containing a working mark still keep single-group
+/// header-only scrolling (`looks_alone`) between 100 ms steps.
+pub fn Tree::node_cycles(self : Tree, id : NodeId) -> Bool {
+  let at = id.at
+  let gen = id.gen
+  match self.cycle_readers_opt() {
+    Some(readers) if !readers.is_empty() =>
+      match readers.get(at) {
+        Some((g, t)) if g == gen && t == self.beat.untracked() => true
+        _ => false
+      }
+    _ => false
+  }
 }
 
 ///|
@@ -3020,6 +3190,9 @@ fn Tree::cycle_readers_clear(self : Tree) -> Unit {
 /// (Tree::cycle_read); as Ctx::cycle is an old view's.
 pub fn View::cycle(self : View, period : Double) -> Double {
   self.tree.clock_read_in_binding("cycle")
+  if self.tree.quiet_cycles_at(self.at) {
+    return 0.0
+  }
   let t = self.tree.beat.get()
   let readers = self.tree.cycle_readers_get()
   let read = (self.gen, t)
@@ -3059,12 +3232,28 @@ fn Tree::beat_set(self : Tree, ms : Double) -> Unit {
 /// Where a cycle of `period` ms is on the resident clock's steps (0 to 1, from moment 0 on), followed: for an endless
 /// decoration (a working mark's spokes, a waiting mark's breath) drawn anew only at each step, as an old view's resident
 /// cycle is (Ctx::cycle's `resident`): what hosts the tree wakes for its next step, said `later` (Tree::resident_next),
-/// not a frame after each frame.
-pub fn View::cycle_resident(self : View, period : Double) -> Double {
+/// not a frame after each frame. When `wake_from` > 0 (ms into each period), the decoration stays static during
+/// `[0, wake_from)` so `Tree::resident_next` sleeps until the first resident step at or after `wake_from`.
+pub fn View::cycle_resident(self : View, period : Double, wake_from? : Double = 0.0) -> Double {
+  if self.tree.quiet_cycles_at(self.at) {
+    return 0.0
+  }
   let t = self.tree.resident.get()
   let read = (self.gen, t)
   if self.tree.resident_readers.get(self.at) != Some(read) {
     self.tree.resident_readers[self.at] = read
+  }
+  if wake_from > 0.0 && period > resident_step_ms {
+    let windows = self.tree.resident_windows_get()
+    let win = (self.gen, period, wake_from)
+    if windows.get(self.at) != Some(win) {
+      windows[self.at] = win
+    }
+  } else {
+    match self.tree.resident_windows_opt() {
+      Some(windows) if windows.contains(self.at) => windows.remove(self.at)
+      _ => ()
+    }
   }
   if period <= 0.0 {
     return 0.0
@@ -3132,7 +3321,7 @@ fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool) -> B
   for k = chain.length() - 1; k >= 0; k = k - 1 {
     let idx = chain[k]
     let m = self.nodes[idx]
-    if m.out {
+    if m.out || m.quiet_cycles {
       return false
     }
     if sticks {
@@ -3237,8 +3426,15 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
       gone.push(at)
     }
   }
-  for at in gone {
-    self.resident_readers.remove(at)
+  if !gone.is_empty() {
+    let windows = self.resident_windows_opt()
+    for at in gone {
+      self.resident_readers.remove(at)
+      match windows {
+        Some(w) => w.remove(at)
+        None => ()
+      }
+    }
   }
   if self.resident_readers.is_empty() {
     return false
@@ -3314,9 +3510,51 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
 }
 
 ///|
-/// The resident clock's next step after the moment drawn now (Tree::drawn_at's).
+/// The resident clock's next active step after the moment drawn now (Tree::drawn_at's): respects `wake_from` windows
+/// declared via `View::cycle_resident` so decorations with long static phases sleep until their next changing step.
 pub fn Tree::resident_next(self : Tree) -> Double {
-  resident_of(self.clock.untracked()) + resident_step_ms
+  let now = resident_of(self.clock.untracked())
+  let step_next = now + resident_step_ms
+  let windows = match self.resident_windows_opt() {
+    Some(w) if !w.is_empty() => w
+    _ => return step_next
+  }
+  let cur = self.resident.untracked()
+  let mut best = 0.0
+  let mut has_best = false
+  for at, r in self.resident_readers {
+    let (gen, read) = r
+    if !self.alive_id(({ at, gen } : NodeId)) || read != cur || !self.resident_visible(at) {
+      continue
+    }
+    let next = match windows.get(at) {
+      Some((wgen, period, wake_from)) if wgen == gen && period > resident_step_ms && wake_from > 0.0 => {
+        let cycle_start = (now / period).floor() * period
+        let phase = now - cycle_start
+        if phase < wake_from {
+          let wake_step = (wake_from / resident_step_ms).ceil() * resident_step_ms
+          let target = cycle_start + wake_step
+          if target > now {
+            target
+          } else {
+            step_next
+          }
+        } else {
+          step_next
+        }
+      }
+      _ => step_next
+    }
+    if !has_best || next < best {
+      best = next
+      has_best = true
+    }
+  }
+  if has_best {
+    best
+  } else {
+    step_next
+  }
 }
 
 ///|
@@ -5031,6 +5269,7 @@ priv enum Prop {
   WordsTabular
   ContentLens
   CutMiddle
+  QuietCycles
 }
 
 ///|
@@ -5153,6 +5392,7 @@ impl Show for Prop with output(self, logger) {
       WordsTabular => "WordsTabular"
       ContentLens => "ContentLens"
       CutMiddle => "CutMiddle"
+      QuietCycles => "QuietCycles"
     },
   )
 }
@@ -5310,6 +5550,7 @@ fn Prop::ord(self : Prop) -> Int {
     AdaptiveInk => 109
     FitKeeps => 110
     CutMiddle => 111
+    QuietCycles => 112
   }
 }
 
@@ -10305,7 +10546,7 @@ pub fn Tree::drag_at(
     if !self.moves_unlaid {
       self.laid_now(via=9) |> ignore
     }
-    let holding = match self.held {
+    let id = self.handed_to(id); let holding = match self.held {
       Some(h) => h == id
       None => false
     }
@@ -10376,7 +10617,7 @@ pub fn Tree::drag_at(
               self.downs.push(finger)
               took.val = true
               told(Down, finger, track_now(true))
-            } else {
+            } else if self.zoom_hand(id, finger, x, y, t) { took.val = true } else {
               // (one more than it takes: the hold called off)
               off()
             }
@@ -10458,8 +10699,8 @@ fn bound_still(n : Node, id : NodeId, said : Int) -> Bool {
 ///|
 /// Maximum number of simultaneous fingers accepted by node `id`'s `on_drag` (0 if not live).
 pub fn Tree::max_fingers(self : Tree, id : NodeId) -> Int {
-  if self.alive_id(id) {
-    self.nodes[id.at].fingers
+  if self.alive_id(self.handed_to(id)) {
+    self.nodes[self.handed_to(id).at].fingers
   } else {
     0
   }
@@ -11720,6 +11961,10 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   }
   n.transitions_only = false
   n.behind = false
+  if n.quiet_cycles {
+    self.quiet_cycles_delta(-1)
+    n.quiet_cycles = false
+  }
   if n.default_press {
     self.defaults_set -= 1
   }
@@ -11950,6 +12195,10 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   }
   n.transitions_only = false
   n.behind = false
+  if n.quiet_cycles {
+    self.quiet_cycles_delta(-1)
+    n.quiet_cycles = false
+  }
   if n.default_press {
     self.defaults_set -= 1
   }
@@ -15389,6 +15638,10 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
     n.forward_when = None
     n.said = None
     n.said_hidden = false
+    if n.quiet_cycles {
+      self.quiet_cycles_delta(-1)
+      n.quiet_cycles = false
+    }
     n.bone_whole = false
     n.cut = false
     n.pressed_cell = None

@@ -1463,13 +1463,13 @@ test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)
     None => panic("expected stop grace on adopted aborting session")
   }
 
-  // 4. AcpTurnGuard: silent turn stalls after ACP_STALL_MS (15m) with FailureReason::Network
+  // 4. AcpTurnGuard: Agy uses AGY_STALL_MS (4m) while other ACP runtimes keep ACP_STALL_MS (15m)
   let acp = AcpTurnGuard::new(RuntimeKind::Agy)
   let _ = acp.on_prompt(10000L)
-  expect(acp.tick(10000L + ACP_STALL_MS - 1L).is_none(), "no stall before 15m")
+  expect(acp.tick(10000L + AGY_STALL_MS - 1L).is_none(), "no agy stall before 4m")
   // Output resets deadline
   let _ = acp.on_output_heard(10000L + 60000L)
-  expect(acp.tick(10000L + ACP_STALL_MS).is_none(), "output reset deadline")
+  expect(acp.tick(10000L + AGY_STALL_MS).is_none(), "output reset deadline")
   // Open tool call seeded from snapshot holds off stall
   let seed_json = match json_parse_opt("{\"live\":{\"open\":[\"call:t1\"]},\"children\":[[\"c1\",{\"live\":{\"open\":[\"call:sub1\"]}}]]}") {
     Some(v) => v
@@ -1487,13 +1487,34 @@ test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)
   expect(acp.stall_deadline_at.is_none(), "background tasks hold off stall")
   acp.on_live_tasks(0)
   let _ = acp.on_output_heard(40000L)
-  expect(acp.tick(40000L + ACP_STALL_MS).is_some(), "silent 15m with no tool/bg kills process")
+  expect(acp.tick(40000L + AGY_STALL_MS).is_some(), "silent 4m with no tool/bg kills agy process")
   match acp.on_exited("SIGTERM", "") {
-    Some(TurnOutcome::Failed(FailureReason::Network, msg)) => {
-      expect(station_common::str_contains(msg, "15 minutes"), "stalled ACP turn fails with Network reason")
+    Some(TurnOutcome::Failed(FailureReason::Network, msg, stalled)) => {
+      expect(station_common::str_contains(msg, "4 minutes"), "stalled agy turn fails with Network reason (4 minutes)")
+      expect(stalled, "stalled agy turn marks stalled=true for auto-reopen")
     }
-    _ => panic("expected Failed(Network) for stalled ACP turn")
+    _ => panic("expected Failed(Network) for stalled agy turn")
   }
+
+  // Non-Agy ACP runtimes retain ACP_STALL_MS (15m) and do not opt in to auto-reopen
+  let devin = AcpTurnGuard::new(RuntimeKind::Devin)
+  let _ = devin.on_prompt(10000L)
+  expect(devin.tick(10000L + AGY_STALL_MS).is_none(), "devin does not stall at AGY_STALL_MS")
+  expect(devin.tick(10000L + ACP_STALL_MS - 1L).is_none(), "devin no stall before 15m")
+  expect(devin.tick(10000L + ACP_STALL_MS).is_some(), "devin stalls at 15m")
+  match devin.on_exited("SIGTERM", "") {
+    Some(TurnOutcome::Failed(FailureReason::Network, msg, stalled)) => {
+      expect(station_common::str_contains(msg, "15 minutes"), "stalled devin turn fails with 15 minutes")
+      expect(!stalled, "non-agy ACP runtime does not set stalled=true")
+    }
+    _ => panic("expected Failed(Network) for stalled devin turn")
+  }
+
+  // Custom ceiling (used by host_sessions until it wires stall reopen)
+  let host_agy = AcpTurnGuard::with_stall_ms(RuntimeKind::Agy, ACP_STALL_MS)
+  let _ = host_agy.on_prompt(10000L)
+  expect(host_agy.tick(10000L + AGY_STALL_MS).is_none(), "with_stall_ms respects explicit 15m ceiling")
+  expect(host_agy.tick(10000L + ACP_STALL_MS).is_some(), "with_stall_ms fires at explicit 15m ceiling")
 }
 
 test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal race (#9058, #9120)" {

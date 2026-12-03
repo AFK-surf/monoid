@@ -361,9 +361,21 @@ test "r3: a stream that comes to follow a session at work is told its steps in f
   let m2_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
   let m2 = match m2_r { Ok(x) => x; Err(e) => panic(e) }
   let t2 = ev.open_local("live=here", None, m2)
-  match m2.try_recv() { Ok(Some(c)) => debug_assert(!c.contains("\"type\":\"steps\""), "nothing in flight told after the turn"); _ => panic("no first chunk") }
+  match m2.try_recv() { Ok(Some(c)) => debug_assert(!c.contains("\"type\":\"steps\"") && !c.contains("\"type\":\"clear\""), "nothing in flight told after the turn"); _ => panic("no first chunk") }
   ev.gone_local(t2)
+  // Gone while a turn ran, back from where it left once the turn ended: told to clear what it held of it.
+  let away = ev.log.at()
   ev.gone_local(t)
+  ev.tell_live("here", step("here", "{\"kind\":\"start\",\"id\":\"e\",\"step\":\"text\"}"))
+  ev.end_live("here")
+  let m3_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let m3 = match m3_r { Ok(x) => x; Err(e) => panic(e) }
+  let t3 = ev.open_local("live=here&since=" + away, None, m3)
+  match m3.try_recv() {
+    Ok(Some(c)) => debug_assert(c.contains("stillfail-resumed: 1") && c.contains("event: live\ndata: {\"type\":\"clear\",\"key\":\"here\"}\n\n"), "a stream back after its turn ended is told to clear: " + c)
+    _ => panic("no first chunk on coming back")
+  }
+  ev.gone_local(t3)
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }

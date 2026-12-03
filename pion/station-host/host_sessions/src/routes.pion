@@ -93,6 +93,8 @@ pub enum Request {
   LocalEventsGone(Int64)
   LiveEvent(String, String)
   MachineProfileFinish(String, String, host_http::Pending)
+  // What a profiles' job came to (profile_jobs.pion), kept and answered by the actor.
+  Profiled(ProfileDone)
 }
 
 fn call(box : host_runtime::Mailbox[Request], command : Command) -> host_http::Reply {
