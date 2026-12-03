@@ -328,7 +328,7 @@ test "after personal-lock replace on a fresh device (canRecoverReplaced): offers
       ("vaults", Json::array([])),
     ]),
   )
-  assert_true(vault_first_keys("ws1", Some(replaced)) == Some(["recover-replaced"]))
+  assert_true(vault_first_keys("ws1", Some(replaced)) == Some(["off"]))
   let with_ws_vault = Json::object(
     Map::from_array([
       ("available", Json::boolean(true)),
@@ -341,7 +341,7 @@ test "after personal-lock replace on a fresh device (canRecoverReplaced): offers
   assert_true(vault_first_keys("ws1", Some(with_ws_vault)) is None)
   assert_true(vault_library_keys(Some(with_ws_vault)).contains("recover-replaced"))
   // Post-restart unfinished re-anchor state: personal vault is already keyed on new root, yet `canRecoverReplaced: true`
-  // keeps the `recover-replaced` resume card visible at the top of the library view so the user can finish migration.
+  // keeps a quiet `recover-replaced` entry row at the bottom of the library view so the user can finish migration.
   let post_restart_resume = Json::object(
     Map::from_array([
       ("available", Json::boolean(true)),
@@ -358,10 +358,9 @@ test "after personal-lock replace on a fresh device (canRecoverReplaced): offers
     let t = setting_tester(Vault, w, platform~, mode="settings-vault-recover-replaced")
     t.run_for(@ui.move_most_ms)
     let at = "\{w} platform \{platform}"
-    for words in ["找回之前的个人密钥库", "用恢复词找回", "新建空白密钥库"] {
+    for words in ["密钥库未开启", "开启密钥库", "用恢复词找回"] {
       assert_true(t.find(words) is Some(_), msg="\{at}: \{words}")
     }
-    assert_true(t.find("密钥库未开启") is None, msg="\{at}: single recovery card replaces off-beside card")
     for drawn in t.words() {
       assert_true(!drawn.0.contains("个人锁") && !drawn.0.contains("共享调试"), msg="\{at}: \{drawn.0}")
     }
