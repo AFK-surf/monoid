@@ -109,6 +109,9 @@ export type XshareDeps = {
   /// The station process before this one gone (a hot upgrade): state.json is read after it, not before, so what it
   /// wrote last (a reply grant) is kept.
   previousGone?: Promise<unknown>;
+  /// The station process before this one exited: gone above also comes once it was waited for long enough, while it
+  /// may still run and write a reply grant; the grants it wrote by then are taken in once it exited.
+  previousExited?: Promise<unknown>;
   clock?: Clock.Clock;
 };
 
@@ -445,6 +448,9 @@ export class ChatShares {
   // ── running ──
 
   start() {
+    void this.deps.previousExited?.then(() => {
+      if (!this.closed) this.keepLateGrants();
+    });
     if (this.deps.previousGone === undefined) return this.begin();
     void this.deps.previousGone.then(() => {
       if (this.closed) return;
@@ -453,6 +459,39 @@ export class ChatShares {
       this.readState();
       this.begin();
     });
+  }
+
+  /// The reply grants the station process before this one wrote after this one read state.json (it ran on past the
+  /// wait for it), taken in beside this one's own: each grant kept, from the later of the two times it was answered.
+  private keepLateGrants() {
+    let disk: Record<string, any>;
+    try {
+      disk = JSON.parse(readFileSync(join(this.root, "state.json"), "utf8")); // sync: read once, as the one before exits
+    } catch {
+      return;
+    }
+    const state = this.readState();
+    const replies = isObject(disk.replies) ? disk.replies : {};
+    const answered = isObject(disk.answered) ? disk.answered : {};
+    let changed = false;
+    for (const [session, grants] of Object.entries(replies)) {
+      for (const grant of Array.isArray(grants) ? grants : []) {
+        // (a grant kept from before names no workspace: no answer is bound to one, readState)
+        if (typeof grant !== "string" || !grant.includes("/")) continue;
+        const at = typeof answered[session]?.[grant] === "number" ? (answered[session][grant] as number) : 0;
+        const had = state.replies[session] ?? [];
+        if (!had.includes(grant)) {
+          state.replies[session] = [...had, grant];
+          changed = true;
+        }
+        const mine = state.answered[session]?.[grant] ?? 0;
+        if (at > mine) {
+          (state.answered[session] ??= {})[grant] = at;
+          changed = true;
+        }
+      }
+    }
+    if (changed) void this.writeState().catch(() => undefined);
   }
 
   private begin() {

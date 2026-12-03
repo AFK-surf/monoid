@@ -93,7 +93,7 @@ function network(stateOf: Record<string, unknown> = {}) {
   /// What got through, in order.
   const sent: { from: string; to: string; request: any }[] = [];
   /// A station; given `dir`, the same station started again on what it kept there.
-  const make = (id: string, rosters: Roster[], o: { dir?: string; clock?: Clock.Clock; previousGone?: Promise<unknown> } = {}): Node => {
+  const make = (id: string, rosters: Roster[], o: { dir?: string; clock?: Clock.Clock; previousGone?: Promise<unknown>; previousExited?: Promise<unknown> } = {}): Node => {
     const dir = o.dir ?? mkdtempSync(join(tmpdir(), "xshare-caller-"));
     if (stateOf[id] !== undefined) {
       mkdirSync(join(dir, "xshare"), { recursive: true });
@@ -106,6 +106,7 @@ function network(stateOf: Record<string, unknown> = {}) {
       cloud: cloudOf(id, rosters),
       clock: o.clock,
       previousGone: o.previousGone,
+      previousExited: o.previousExited,
       chatWs: (chat) => node.chatWs.get(chat) ?? rosters[0]!.workspace,
       ask: async (to, request) => {
         const other = nodes.get(to);
@@ -517,5 +518,29 @@ test("an answer let in by a live grant keeps it going though the grant lapsed wh
   await time.adjust(60_000);
   await answer(p);
   assert.equal(p.inbox.length, 2);
+  await Promise.all([x.xshare.close(), p.xshare.close()]);
+});
+
+test("a grant the station before wrote after it was waited for long enough, while it still ran, is taken in once it exited", async () => {
+  const net = network();
+  const w2 = roster(W2, "Two", P);
+  const w1 = roster(W1, "One", X);
+  const x = net.make(X, [w1]);
+  const dir = mkdtempSync(join(tmpdir(), "xshare-caller-"));
+  let exited!: () => void;
+  const previousExited = new Promise<void>((r) => (exited = r));
+  // Waited for long enough (gone), the new process serves and reads state.json; the one before still runs…
+  const p = net.make(P, [w2], { dir, previousGone: Promise.resolve(), previousExited });
+  p.xshare.start();
+  await new Promise((r) => setImmediate(r));
+  await assert.rejects(p.xshare.outside(X, { method: "session.message", session: "c", to: "s1", toWorkspace: W2, as: W1, text: "early" }, W2), /shares no chat with your workspace/);
+  // …and commits a reply grant (s1 wrote to W1 on X) before it exits.
+  mkdirSync(join(dir, "xshare"), { recursive: true });
+  writeFileSync(join(dir, "xshare", "state.json"), JSON.stringify({ replies: { s1: [`${W1}/${X}`] }, answered: { s1: { [`${W1}/${X}`]: Date.now() } } }));
+  exited();
+  await previousExited;
+  await new Promise((r) => setImmediate(r));
+  await p.xshare.outside(X, { method: "session.message", session: "c", to: "s1", toWorkspace: W2, as: W1, text: "back" }, W2);
+  assert.equal(p.inbox.length, 1);
   await Promise.all([x.xshare.close(), p.xshare.close()]);
 });
