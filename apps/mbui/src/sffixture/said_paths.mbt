@@ -1658,6 +1658,7 @@ pub let said_paths : Map[String, Array[String]] = {
     "vaults.*.name",
     "vaults.*.ownerName",
     "vaults.*.members.*.name",
+    "vaults.*.members.*.email",
     "vaults.*.stationName",
     "vaults.*.waits",
     "vaults.*.authorizedDevices.*.deviceText",

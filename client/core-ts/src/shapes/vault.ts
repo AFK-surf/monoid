@@ -59,7 +59,10 @@ export const VAULT_SHAPES: Record<string, Shape> = {
   VaultMember: struct([
     ["sub", "String"],
     ["name", "String", { said: true }],
+    ["email", opt("String"), { said: true, doc: "Member email when available (used on shared workspace vaults to disambiguate admins with identical names)." }],
     ["keyed", opt("bool"), { doc: "Whether at least one active device of this member currently holds a key to the vault." }],
+    ["approves", opt("bool"), { doc: "For shared workspace vaults: whether this member can manage the vault and currently holds an active keyed device that will receive a KeyAsk prompt." }],
+    ["self", opt("bool"), { doc: "Whether this member is the current viewer." }],
     ["pendingDevices", opt("u32"), { doc: "Number of verified devices of this member still awaiting a key to the vault." }],
   ], { doc: "A member of a vault: their name as the workspace has it (or their email)." }),
   VaultJoinRequestRow: struct([
@@ -118,6 +121,8 @@ export const VAULT_SHAPES: Record<string, Shape> = {
     ["pendingDevices", opt(vec("VaultDeviceRow")), { doc: "Member devices with verified box certificates awaiting a key to this vault (newest `at` first)." }],
     ["joinRequests", opt(vec("VaultJoinRequestRow")), { doc: "For manageable workspace vaults: unjoined workspace members requesting to join (newest first, capped at 32)." }],
     ["unjoinedCount", opt("u32"), { doc: "For workspace vaults: how many workspace members are not yet members of this vault." }],
+    ["askedTo", opt("String"), { doc: "Member subject (`sub`) targeted by this device's latest verified KeyAsk for this vault when unkeyed and targeted." }],
+    ["askFallback", opt("bool"), { doc: "True while a targeted KeyAsk for this unkeyed workspace vault failed with a rolling-upgrade or conflict error (e.g. pre-Wave-6E station), so single-target UI keeps an untargeted broadcast button until broadcast succeeds or the vault is keyed." }],
   ], { doc: "A vault the viewer is a member of." }),
   VaultRequest: struct([
     ["id", "String"],
