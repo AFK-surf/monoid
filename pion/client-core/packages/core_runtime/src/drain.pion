@@ -175,6 +175,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         sync::CoreEvent::JobChanged(_, _, _) => {
           refresh_jobs = true
         }
+        // (a session's summary: how far its transcript goes, its detail read again where shown and its turns moved)
+        sync::CoreEvent::SessionChanged(st, key, _) => sess.core.transcript_session_changed(st, key)
         sync::CoreEvent::LockUpdated(_, _, _, _) => {
           refresh_lock = true
         }
@@ -273,6 +275,18 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     emit_topic_refresh(sess, "host")
     emit_topic_refresh(sess, "way")
     emit_topic_refresh(sess, "station")
+  }
+  // a transcript read or told, a live view, a session's detail or a station's sessions changed (`cc_transcript.pion`)
+  let (sessions_touched, stations_listed) = sess.core.take_transcripts_touched()
+  if sessions_touched.length() > 0 {
+    emit_topic_refresh(sess, "live")
+    emit_topic_refresh(sess, "history")
+    emit_topic_refresh(sess, "session")
+    emit_topic_refresh(sess, "agentCard")
+  }
+  if stations_listed {
+    emit_topic_refresh(sess, "sessions")
+    emit_topic_refresh(sess, "agentCard")
   }
   if sess.core.take_adb_touched() {
     emit_topic_refresh(sess, "adbShare")

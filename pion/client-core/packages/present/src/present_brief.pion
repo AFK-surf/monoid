@@ -183,7 +183,7 @@ pub fn recent_of(live : base_codec::Json, stations : Array[(String, String)], la
   // (newest first as they are found, then turned)
   let found : Array[base_codec::Json] = []
   let timeline = br_arr(br_get(live, "timeline"))
-  let known = ActKnown::{ stations, tasks: tasks_of(timeline) }
+  let known = act_known(stations, tasks_of(timeline))
   let base = match br_num(live, "first") { Some(f) => f; None => 0.0 }
   let mut i = timeline.length() - 1
   while i >= 0 && found.length() < BR_RECENT {
@@ -664,12 +664,18 @@ pub fn agent_card(agent : base_codec::Json, live : base_codec::Json, stations : 
 /// `views.ts` `agent(station, key)` of what a card reads, of the agent its chat's row lists (`raw`, its row's connect put
 /// on it: `#rowAgent`) with no detail of its session read (`turns`, `jobs` none): its status, its session and what is
 /// worth a look about it as its station's overview says (`overview`, null where not read).
-pub fn card_agent(overview : base_codec::Json, raw : base_codec::Json, c : PresentClock) -> base_codec::Json {
+pub fn card_agent(
+  overview : base_codec::Json,
+  raw : base_codec::Json,
+  c : PresentClock,
+  turns : Array[base_codec::Json] = [],
+  jobs : Array[base_codec::Json] = [],
+) -> base_codec::Json {
   base_codec::json_obj([
     ("status", base_codec::json_str(views::shown_status(raw))),
     ("session", raw),
-    ("turns", base_codec::json_arr([])),
-    ("jobs", base_codec::json_arr([])),
+    ("turns", base_codec::json_arr(turns)),
+    ("jobs", base_codec::json_arr(jobs)),
     ("attention", base_codec::json_arr(agent_attention(overview, raw, c))),
   ])
 }
