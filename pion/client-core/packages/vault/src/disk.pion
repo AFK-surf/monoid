@@ -145,9 +145,12 @@ fn lone_surrogate_escaped(t : String) -> Bool {
   false
 }
 
-/// A record kept, read strictly (`JSON.parse`'s RFC 8259); none kept is none, a record of JSON `null` is refused (only
-/// nothing kept is none).
+/// A record kept, read strictly, the one way every record kept here is read: UTF-8 throughout, no lone surrogate's
+/// escape, `JSON.parse`'s RFC 8259 (`base_codec`); a record of JSON `null` is refused (only nothing kept is none).
 fn kept_json(key : String, text : String) -> Result[base_codec::Json, VaultDiskError] {
+  if strict_utf8(text.to_bytes()).is_none() {
+    return disk_err(key, "not UTF-8")
+  }
   if lone_surrogate_escaped(text) {
     return disk_err(key, "a lone surrogate escaped")
   }
@@ -162,6 +165,50 @@ fn kept_json_bytes(key : String, raw : Bytes) -> Result[base_codec::Json, VaultD
   match strict_utf8(raw) {
     Some(t) => kept_json(key, t)
     None => disk_err(key, "not UTF-8")
+  }
+}
+
+/// What is kept of `key` (a device record's text), read as every record kept here is (`kept_json`).
+pub fn kept_record(key : String, text : String) -> Result[base_codec::Json, VaultDiskError] {
+  kept_json(key, text)
+}
+
+fn bj_to_form(j : base_codec::Json) -> form::Json {
+  match j {
+    base_codec::Json::Null => form::Json::Null
+    base_codec::Json::Bool(b) => form::Json::Bool(b)
+    base_codec::Json::Num(d, _) => form::Json::Num(d)
+    base_codec::Json::Str(x) => form::Json::Str(x)
+    base_codec::Json::Arr(xs) => {
+      let out : Array[form::Json] = []
+      for x in xs {
+        out.push(bj_to_form(x))
+      }
+      form::Json::Arr(out)
+    }
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, form::Json)] = []
+      for f in fs {
+        out.push((f.0, bj_to_form(f.1)))
+      }
+      form::Json::Obj(out)
+    }
+  }
+}
+
+/// Whether `j`'s `v` is the 1 every record is written with.
+fn bj_v1(j : base_codec::Json) -> Bool {
+  match bj_get(j, "v") {
+    Some(base_codec::Json::Num(d, _)) => d == 1.0
+    _ => false
+  }
+}
+
+/// Whether `j`'s `sig` is a signature's shape (`sigShapeOk`: exactly `{key, alg, sig}`, Ed25519 or ES256).
+fn bj_sig_ok(j : base_codec::Json) -> Bool {
+  match bj_get(j, "sig") {
+    Some(sig) => sig_shape_ok(bj_to_form(sig))
+    None => false
   }
 }
 
@@ -421,16 +468,60 @@ fn is_bool_v(j : base_codec::Json) -> Bool {
   }
 }
 
-/// A vault's version as kept (`Vault`): its id, number, epoch, members, keys and signature of the shape written.
-fn vault_leaf_ok(j : base_codec::Json) -> Bool {
-  bj_is_obj(j) && bj_is_str(bj_get(j, "id")) && bj_is_num(bj_get(j, "seq")) && bj_is_num(bj_get(j, "epoch")) &&
-  bj_is_arr(bj_get(j, "members")) && bj_is_arr(bj_get(j, "keys")) && bj_is_obj_at(bj_get(j, "sig"))
+/// A vault's version as kept (`Vault`) of workspace `ws` and id `id` (the key it is kept by): `v: 1`, its number,
+/// epoch, members, keys and a signature of the shape written. Its signature is checked as it is used, not here.
+fn vault_leaf_ok(ws : String, id : String, j : base_codec::Json) -> Bool {
+  bj_is_obj(j) && bj_v1(j) && bj_str(j, "ws") == Some(ws) && bj_str(j, "id") == Some(id) && bj_is_num(bj_get(j, "seq")) &&
+  bj_is_num(bj_get(j, "epoch")) && bj_is_arr(bj_get(j, "members")) && bj_is_arr(bj_get(j, "keys")) && bj_sig_ok(j)
 }
 
-/// An item's version as kept (`Item`): its id, version, epoch, ciphertext and signature of the shape written.
-fn item_leaf_ok(j : base_codec::Json) -> Bool {
-  bj_is_obj(j) && bj_is_str(bj_get(j, "id")) && bj_is_num(bj_get(j, "version")) && bj_is_num(bj_get(j, "epoch")) &&
-  bj_is_str(bj_get(j, "ct")) && bj_is_obj_at(bj_get(j, "sig"))
+/// An item's version as kept (`Item`) of workspace `ws`, vault `vault_id` and id `id`: `v: 1`, its version, epoch,
+/// ciphertext and a signature of the shape written.
+fn item_leaf_ok(ws : String, vault_id : String, id : String, j : base_codec::Json) -> Bool {
+  bj_is_obj(j) && bj_v1(j) && bj_str(j, "ws") == Some(ws) && bj_str(j, "vault") == Some(vault_id) && bj_str(j, "id") == Some(id) &&
+  bj_is_num(bj_get(j, "version")) && bj_is_num(bj_get(j, "epoch")) && bj_is_str(bj_get(j, "ct")) && bj_sig_ok(j)
+}
+
+/// Vaults kept by their ids (`vaults`, `later`), each of `ws` and its key.
+fn vaults_by_id_ok(ws : String, v : base_codec::Json) -> Bool {
+  match v {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        if !vault_leaf_ok(ws, f.0, f.1) {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+/// Vaults kept by id, then by epoch (`before`, `reanchorBefore`): each of `ws`, its id the outer key and its epoch
+/// the inner one.
+fn vaults_by_epoch_ok(ws : String, v : base_codec::Json) -> Bool {
+  match v {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        match f.1 {
+          base_codec::Json::Obj(eps) => {
+            for e in eps {
+              let epoch_said = match bj_get(e.1, "epoch") {
+                Some(base_codec::Json::Num(_, repr)) => repr
+                _ => ""
+              }
+              if !vault_leaf_ok(ws, f.0, e.1) || epoch_said != e.0 {
+                return false
+              }
+            }
+          }
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
 }
 
 /// What a station holds of a vault (`Holding`): its version and its items' versions.
@@ -450,10 +541,10 @@ fn pending_person_recovery_ok(j : base_codec::Json) -> Bool {
 }
 
 /// Whether `v`, the value of the `Held` field `key`, is of the shape written; a field not known is taken as it is.
-fn held_field_ok(key : String, v : base_codec::Json) -> Bool {
+fn held_field_ok(ws : String, key : String, v : base_codec::Json) -> Bool {
   match key {
-    "vaults" | "later" => each_value(v, vault_leaf_ok)
-    "before" | "reanchorBefore" => each_value(v, fn(x) { each_value(x, vault_leaf_ok) })
+    "vaults" | "later" => vaults_by_id_ok(ws, v)
+    "before" | "reanchorBefore" => vaults_by_epoch_ok(ws, v)
     "on" => each_value(v, fn(x) { each_value(x, holding_ok) })
     "boxes" | "requests" | "plain" | "discoverable" => each_value(v, obj_v)
     "at" | "asked" | "refused" | "memberRoles" => each_value(v, is_str_v)
@@ -484,7 +575,7 @@ pub fn held_of(ws : String, raw : Option[String]) -> Result[VaultHeld, VaultDisk
     Err(e) => return Err(e)
   }
   for f in fs {
-    if !held_field_ok(f.0, f.1) {
+    if !held_field_ok(ws, f.0, f.1) {
       return disk_err(key, "its " + f.0 + " is not of the shape written")
     }
   }
@@ -552,7 +643,7 @@ pub fn items_of(ws : String, vault_id : String, raw : Option[String]) -> Result[
   match kept_json(key, text) {
     Ok(base_codec::Json::Obj(fs)) => {
       for f in fs {
-        if !item_leaf_ok(f.1) {
+        if !item_leaf_ok(ws, vault_id, f.0, f.1) {
           return disk_err(key, "item " + f.0 + " is not of the shape written")
         }
       }

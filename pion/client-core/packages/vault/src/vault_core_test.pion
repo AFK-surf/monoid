@@ -238,6 +238,27 @@ test "the recovery sign key, its tag and the next key after a replace" {
   vc_must(old == filled(32, 0x22) && e == filled(32, 0x11), "caller's keys untouched")
 }
 
+/// `s` with its first `a` put as `b`.
+fn swap_text(s : String, a : String, b : String) -> String {
+  let n = s.length()
+  let m = a.length()
+  let mut i = 0
+  while i + m <= n {
+    let mut same = true
+    for k in 0..<m {
+      if s.code_unit_at(i + k) != a.code_unit_at(k) {
+        same = false
+        break
+      }
+    }
+    if same {
+      return s.slice(0, i) + b + s.slice(i + m, n)
+    }
+    i += 1
+  }
+  panic("not found: " + a)
+}
+
 fn upper_hex(s : String) -> String {
   let sb = StringBuilder::new()
   for i in 0..<s.length() {
@@ -600,7 +621,8 @@ test "what is kept on the device is read fail-closed and written back as the Typ
     Ok(h) => vc_must(h.fields.length() == 0, "none kept")
     Err(e) => panic(e.to_string())
   }
-  let v1 = "{\"id\":\"v1\",\"seq\":2,\"epoch\":0,\"members\":[],\"keys\":[],\"sig\":{}}"
+  let sig = "{\"key\":\"" + signer_id() + "\",\"alg\":\"Ed25519\",\"sig\":\"" + rep("ab", 64) + "\"}"
+  let v1 = "{\"v\":1,\"ws\":\"ws1\",\"id\":\"v1\",\"seq\":2,\"owner\":\"lin@example.com\",\"name\":\"V\",\"members\":[\"lin@example.com\"],\"epoch\":3,\"keys\":[],\"at\":5,\"sig\":" + sig + ",\"lasts\":\"hour\",\"laterField\":{\"x\":1}}"
   let kept = "{\"vaults\":{\"v1\":" + v1 + "},\"keeps\":[\"st1\"],\"future\":{\"x\":1,\"big\":12345678901234567890,\"f\":1.50},\"on\":{\"v1\":{\"st1\":{\"seq\":2,\"items\":{\"i\":1}}}},\"pendingPersonRecovery\":[{\"wsTag\":\"t\",\"root\":\"r\",\"pub\":\"p\",\"sig\":\"s\"}],\"reanchorBefore\":{\"v1\":{\"3\":" + v1 + "}},\"x\":{\"$__pion_num__\":\"Inf\"}}"
   let h = match held_of("ws1", Some(kept)) {
     Ok(h) => h
@@ -614,8 +636,10 @@ test "what is kept on the device is read fail-closed and written back as the Typ
   for bad in [
     "{", "[1]", "\"x\"", "null", "{\"vaults\":[]}", "{\"keeps\":[1]}", "{\"hidden\":{\"d\":\"x\"}}", "{\"pendingPersonRecovery\":[{\"wsTag\":\"t\"}]}",
     "{\"reanchorBefore\":{\"v1\":{\"3\":1}}}", "{\"incompleteReanchor\":{\"v1\":1}}", "{\"unrecoverableReanchor\":{\"v1\":{\"i\":\"x\"}}}",
-    "{\"vaults\":{\"v1\":{}}}", "{\"vaults\":{\"v1\":{\"id\":\"v1\",\"seq\":\"2\",\"epoch\":0,\"members\":[],\"keys\":[],\"sig\":{}}}}",
-    "{\"reanchorBefore\":{\"v1\":{\"3\":{\"id\":\"v1\"}}}}", "{\"on\":{\"v1\":{\"st1\":{}}}}", "{\"on\":{\"v1\":{\"st1\":{\"seq\":2,\"items\":{\"i\":\"1\"}}}}}",
+    "{\"vaults\":{\"v1\":{}}}", "{\"vaults\":{\"v1\":" + swap_text(v1, "\"seq\":2", "\"seq\":\"2\"") + "}}",
+    "{\"vaults\":{\"v1\":" + swap_text(v1, "\"v\":1", "\"v\":2") + "}}", "{\"vaults\":{\"v1\":" + swap_text(v1, "\"ws\":\"ws1\"", "\"ws\":\"ws2\"") + "}}",
+    "{\"vaults\":{\"v2\":" + v1 + "}}", "{\"vaults\":{\"v1\":" + swap_text(v1, sig, "{}") + "}}", "{\"later\":{\"v1\":" + swap_text(v1, sig, "{}") + "}}",
+    "{\"reanchorBefore\":{\"v1\":{\"3\":{\"id\":\"v1\"}}}}", "{\"reanchorBefore\":{\"v1\":{\"4\":" + v1 + "}}}", "{\"before\":{\"v2\":{\"3\":" + v1 + "}}}", "{\"on\":{\"v1\":{\"st1\":{}}}}", "{\"on\":{\"v1\":{\"st1\":{\"seq\":2,\"items\":{\"i\":\"1\"}}}}}",
     "{\"keeps\":[01]}", "{\"keeps\":[\"a\u{1}b\"]}", "{\"keeps\":[\"\\ud800\"]}", "{\"keeps\":[\"\\udc00\"]}", "{\"keeps\":[1,]}",
   ] {
     match held_of("ws1", Some(bad)) {
@@ -624,12 +648,23 @@ test "what is kept on the device is read fail-closed and written back as the Typ
     }
   }
   vc_must(held_of("ws1", Some("{\"keeps\":[\"\\ud83d\\ude00\"]}")).is_ok(), "a surrogate pair is no lone surrogate")
-  let it = "{\"id\":\"i\",\"version\":1,\"epoch\":0,\"ct\":\"AA\",\"sig\":{}}"
+  let bad_utf8 = StringBuilder::new()
+  bad_utf8.write_string("{\"keeps\":[\"")
+  bad_utf8.write_byte(0xff as Byte)
+  bad_utf8.write_string("\"]}")
+  vc_must(held_of("ws1", Some(bad_utf8.to_string())).is_err(), "held: not UTF-8")
+  vc_must(items_of("ws1", "v1", Some(bad_utf8.to_string())).is_err(), "items: not UTF-8")
+  vc_must(oauth_pending_of(Some(bad_utf8.to_string())).is_err(), "oauth: not UTF-8")
+  let it = "{\"v\":1,\"ws\":\"ws1\",\"vault\":\"v1\",\"id\":\"i\",\"version\":1,\"epoch\":0,\"ct\":\"AA\",\"at\":5,\"sig\":" + sig + ",\"listing\":{\"name\":\"n\"}}"
   match (items_of("ws1", "v1", Some("{\"i\":" + it + "}")), items_of("ws1", "v1", None)) {
     (Ok(xs), Ok(none)) => vc_must(xs.length() == 1 && xs[0].0 == "i" && none.length() == 0, "items")
     _ => panic("items")
   }
-  for bad in ["{\"i\":1}", "x", "null", "{\"i\":{}}", "{\"i\":{\"id\":\"i\",\"version\":1,\"epoch\":0,\"sig\":{}}}"] {
+  for bad in [
+    "{\"i\":1}", "x", "null", "{\"i\":{}}", "{\"i\":" + swap_text(it, "\"ct\":\"AA\",", "") + "}", "{\"i\":" + swap_text(it, "\"v\":1", "\"v\":2") + "}",
+    "{\"i\":" + swap_text(it, "\"ws\":\"ws1\"", "\"ws\":\"ws2\"") + "}", "{\"i\":" + swap_text(it, "\"vault\":\"v1\"", "\"vault\":\"v2\"") + "}",
+    "{\"j\":" + it + "}", "{\"i\":" + swap_text(it, sig, "{}") + "}", "{\"i\":[\"\\ud800\"]}",
+  ] {
     vc_must(items_of("ws1", "v1", Some(bad)).is_err(), "items refused: " + bad)
   }
 }
@@ -727,7 +762,7 @@ test "a sign-in's state, where it may go back to, and what its coming back decid
   let url = oauth_authorize_url(p, "https://app.still.fail", state, "verifier")
   vc_must(url.starts_with("https://slack.com/oauth/v2/authorize?client_id=9697294749841.12598696506197&user_scope=search%3Aread%2C"), "url")
   vc_must(url.ends_with("&code_challenge=" + oauth_challenge("verifier") + "&code_challenge_method=S256"), "challenge")
-  let began = OauthPending::{ ws: "ws1", vault: "v1", request: None, provider: "slack", verifier: "ver", state, at: 1000L }
+  let began = OauthPending::{ ws: "ws1", vault: "v1", request: None, provider: "slack", verifier: "ver", state, at: 1000L, extra: [] }
   let all = [("n1", began)]
   match oauth_came("state=" + state + "&code=c1", "ws1", all, 2000L) {
     OauthCame::Exchange(b, code, left) => vc_must(b.verifier == "ver" && code == "c1" && left.length() == 0, "exchange")
@@ -760,9 +795,26 @@ test "a sign-in's state, where it may go back to, and what its coming back decid
   let kept = oauth_keep_pending(many, 1010L + oauth_wait_ms - 5L)
   vc_must(kept.length() == 4 && kept[0].0 == "9" && kept[3].0 == "6", "kept: the latest within the wait")
   vc_must(oauth_keep_pending(many, 2000L).length() == oauth_pending_most, "at most 8")
-  vc_must(oauth_pending_of(Some(oauth_pending_json(kept))) == Ok(kept), "pending round trip")
-  vc_must(oauth_pending_of(None) == Ok([]), "pending none")
-  for bad in ["[]", "null", "{\"n\":{\"ws\":\"w\"}}", "{\"n\":{\"ws\":\"w\",\"vault\":\"v\",\"provider\":\"slack\",\"verifier\":\"x\",\"state\":\"s\",\"at\":01}}", "{"] {
+  match oauth_pending_of(Some(oauth_pending_json(kept))) {
+    Ok(back) => vc_must(oauth_pending_json(back) == oauth_pending_json(kept), "pending round trip")
+    Err(e) => panic(e)
+  }
+  match oauth_pending_of(None) {
+    Ok(none) => vc_must(none.length() == 0, "pending none")
+    Err(e) => panic(e)
+  }
+  // two begun, one of them with what a later core kept beside it: coming back for the other keeps it whole
+  let two = "{\"n1\":{\"ws\":\"ws1\",\"vault\":\"v1\",\"provider\":\"slack\",\"verifier\":\"ver\",\"state\":\"" + state + "\",\"at\":1000},\"n2\":{\"ws\":\"ws1\",\"vault\":\"v2\",\"provider\":\"slack\",\"verifier\":\"v2\",\"state\":\"s2\",\"at\":1500,\"later\":{\"x\":[1,2.50]}}}"
+  let both = match oauth_pending_of(Some(two)) {
+    Ok(xs) => xs
+    Err(e) => panic(e)
+  }
+  match oauth_came("state=" + state + "&code=c1", "ws1", both, 2000L) {
+    OauthCame::Exchange(_, _, left) =>
+    vc_must(oauth_pending_json(left) == "{\"n2\":{\"ws\":\"ws1\",\"vault\":\"v2\",\"provider\":\"slack\",\"verifier\":\"v2\",\"state\":\"s2\",\"at\":1500,\"later\":{\"x\":[1,2.50]}}}", "the other kept whole: " + oauth_pending_json(left))
+    _ => panic("expected exchange")
+  }
+  for bad in ["[]", "null", "\"\\ud800\"", "{\"n\":{\"ws\":\"\\udc00\"}}", "{\"n\":{\"ws\":\"w\"}}", "{\"n\":{\"ws\":\"w\",\"vault\":\"v\",\"provider\":\"slack\",\"verifier\":\"x\",\"state\":\"s\",\"at\":01}}", "{"] {
     vc_must(oauth_pending_of(Some(bad)).is_err(), "pending refused: " + bad)
   }
   vc_must(

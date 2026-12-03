@@ -406,7 +406,6 @@ pub fn oauth_token_body(p : OauthProvider, cloud_origin : String, code : String,
 
 /// What began here (`Pending`): into which vault, or for which agent's request, by the verifier its challenge was made
 /// of.
-#derive(Eq)
 pub struct OauthPending {
   ws : String
   vault : String
@@ -415,6 +414,8 @@ pub struct OauthPending {
   verifier : String
   state : String
   at : Int64
+  /// What else a later core kept with it, written back as it was.
+  extra : Array[(String, base_codec::Json)]
 }
 
 /// What began here as the device keeps it (`prefs` `vaultOauth`, its text), read fail-closed: none kept is an empty
@@ -425,10 +426,11 @@ pub fn oauth_pending_of(kept : Option[String]) -> Result[Array[(String, OauthPen
     None => return Ok([])
     Some(t) => t
   }
-  let fs = match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
-    base_codec::JsonParseResult::Ok(_) => return Err("vault_oauth_kept: what began is not an object")
-    base_codec::JsonParseResult::Err(e) => return Err("vault_oauth_kept: not JSON (" + e + ")")
+  // (read as every record kept here is: UTF-8, no lone surrogate, strict JSON, never `null`)
+  let fs = match kept_record("prefs/vaultOauth", text) {
+    Ok(base_codec::Json::Obj(fs)) => fs
+    Ok(_) => return Err("vault_oauth_kept: what began is not an object")
+    Err(e) => return Err("vault_oauth_kept: " + e.to_string())
   }
   let out : Array[(String, OauthPending)] = []
   for f in fs {
@@ -449,8 +451,20 @@ pub fn oauth_pending_of(kept : Option[String]) -> Result[Array[(String, OauthPen
       _ => return Err("vault_oauth_kept: a begun sign-in has no at")
     }
     match (s("ws"), s("vault"), s("provider"), s("verifier"), s("state")) {
-      (Some(ws), Some(vault), Some(provider), Some(verifier), Some(state)) =>
-      out.push((nonce, OauthPending::{ ws, vault, request, provider, verifier, state, at }))
+      (Some(ws), Some(vault), Some(provider), Some(verifier), Some(state)) => {
+        let extra : Array[(String, base_codec::Json)] = []
+        match p {
+          base_codec::Json::Obj(pf) => {
+            for x in pf {
+              if !["ws", "vault", "request", "provider", "verifier", "state", "at"].contains(x.0) {
+                extra.push(x)
+              }
+            }
+          }
+          _ => ()
+        }
+        out.push((nonce, OauthPending::{ ws, vault, request, provider, verifier, state, at, extra }))
+      }
       _ => return Err("vault_oauth_kept: a begun sign-in is not whole")
     }
   }
@@ -499,6 +513,9 @@ pub fn oauth_pending_json(all : Array[(String, OauthPending)]) -> String {
     f.push(("verifier", base_codec::json_str(p.verifier)))
     f.push(("state", base_codec::json_str(p.state)))
     f.push(("at", base_codec::json_int64(p.at)))
+    for x in p.extra {
+      f.push(x)
+    }
     fs.push((nonce, base_codec::json_obj(f)))
   }
   base_codec::json_stringify(base_codec::json_obj(fs))
