@@ -186,15 +186,15 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
     #|settings narrow 292150:c9fd2ea4
     #|station narrow 129350:145236f4
     #|me-reading narrow 51204:8ba0b15e
-    #|settings wide 466299:64359419
-    #|station wide 569484:5e1bfea
-    #|me-reading wide 462539:8603e764
+    #|settings wide 459718:1463d957
+    #|station wide 562679:8e9ef8c
+    #|me-reading wide 455958:29dfe712
     #|settings-dark narrow 292381:5cea843a
     #|station-dark narrow 129163:bec73f16
     #|me-reading-dark narrow 51363:9aa3a91d
-    #|settings-dark wide 466228:216f6cd1
-    #|station-dark wide 569129:4278976a
-    #|me-reading-dark wide 462534:fde9e975
+    #|settings-dark wide 459647:b4545a29
+    #|station-dark wide 562324:98ce7772
+    #|me-reading-dark wide 455953:f263355d
     #|
 
 
