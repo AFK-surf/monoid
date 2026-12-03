@@ -14,7 +14,7 @@ tables, Port/Effect/Whole/Daemon wrappers or a sessions subprocess protocol.
 Keep every listener local. Check the request authority and Origin before
 dispatch on TCP. Report readiness only after the advertised resource exists.
 An HTTP door is one actor: a handler that waits on another actor (`/mcp`,
-`POST /admin-api/updates/check` via `AdminPool` -> `UpkeepHandle`) answers
+`POST /admin-api/updates/check` on an `AdminPool` thread) answers
 through `Handler::Later`, never by blocking it. Standalone `update` CLI
 (`host_main/src/update_cli.pion`) delegates to `station_cli::run_update_command`.
 
@@ -188,4 +188,8 @@ given in the release's `main.js`, never as STILLFAIL_PION_READER, which the laun
 with `STILLFAIL_MB_STATION_BIN` (a dev cloud, a real iroh relay, the owner's real core) runs in its own
 `station-host-token` job, as does `overview-workspaces.test.ts` (each member's overview of their own workspace alone,
 asked and told on a stream coming back, put through the real core's `Overview` shape; the member door's client is
-`member-door.ts`).
+`member-door.ts`). `ways-told.test.ts` (in `station-host-e2e`'s `faults` shard) has a member change a workspace's ways on one
+of two hosts: each tells the test's cloud `ways.put`, once a socket, and the other's devices are told `event: ways`. A cloud
+entry's race through curl (`host_upkeep/native/download.c` `upkeep_cloud_perform`: the release feed, rollbacks and the
+`update` command) is checked against mock TLS servers by `host_upkeep/tests/integration.mjs`; the presence device tools on
+real processes by `host_mesh/integration -- --presence-tools`.

@@ -1374,6 +1374,7 @@ pub struct CloudStore {
   pub mut person_chains_room : Option[form::Json]
   pub mut person_chains_granted : Option[form::Json]
   mut lock_bodies : Map[String, LockBodies]
+  pub bootstrap_staged_logs : Map[String, Map[String, Array[base_codec::Json]]]
   mut in_force_cache : Map[String, InForceCacheEntry]
   pub mut skipped_rig_ws : Array[String]
   pub mut skipped_rig_frame : Option[base_codec::Json]
@@ -1449,6 +1450,7 @@ pub fn CloudStore::open(
     person_chains_room: pdoc.room,
     person_chains_granted: pdoc.granted,
     lock_bodies: Map::new(),
+    bootstrap_staged_logs: Map::new(),
     in_force_cache: Map::new(),
     skipped_rig_ws: [],
     skipped_rig_frame: None,
@@ -2321,6 +2323,159 @@ pub fn CloudStore::needs(
     i = i + 1
   }
   out
+}
+
+/// Whether `ws` has a pinned moved chain whose trusted logs (the root log and bound owner/admin logs) are still
+/// missing a log or a committed statement body (`Cloud.syncingMoved`).
+pub fn CloudStore::syncing_moved(
+  self : CloudStore,
+  now_secs : Double,
+  ws : Option[String] = None,
+) -> Bool {
+  let kl = match self.chain(ws=ws) {
+    Some(l) => l
+    None => return false
+  }
+  let root = match kl.state {
+    Some(s) => match s.moved {
+      Some(r) => r
+      None => return false
+    }
+    None => return false
+  }
+  let eff = match self.locked(now_secs, ws=ws) {
+    Some(e) => e
+    None => return false
+  }
+  if eff.waiting {
+    return true
+  }
+  let state = match eff.state {
+    Some(s) => s
+    None => return false
+  }
+  let trusted : Map[String, Bool] = Map::new()
+  trusted.set(root, true)
+  let pkeys = state.persons.keys()
+  for i in 0..<pkeys.length() {
+    let sub = pkeys[i]
+    let is_manager = match state.members.get(sub) {
+      Some(m) => m.role == "owner" || m.role == "admin"
+      None => false
+    }
+    if is_manager {
+      match state.persons.get(sub) {
+        Some(g) => if g.length() > 0 { trusted.set(g, true) }
+        None => ()
+      }
+    }
+  }
+  let id = self.id_of(ws)
+  let bodies = self.bodies(ws=ws)
+  let tkeys = trusted.keys()
+  for ti in 0..<tkeys.length() {
+    let g = tkeys[ti]
+    let mut found : Option[Array[form::Json]] = None
+    for ci in 0..<self.person_chains.length() {
+      if self.person_chains[ci].0 == g {
+        found = Some(self.person_chains[ci].1)
+        break
+      }
+    }
+    let es = match found {
+      Some(xs) => xs
+      None => return true
+    }
+    let tag = station_rules_bridge::ws_tag(id, g)
+    for ei in 0..<es.length() {
+      let e = es[ei]
+      let is_ws_kind = match form::json_field(Some(e), "kind") {
+        Some(form::Json::Str("ws")) => true
+        _ => false
+      }
+      if is_ws_kind {
+        let b = form::json_field(Some(e), "body")
+        match (form::json_field(b, "t"), form::json_field(b, "h")) {
+          (Some(form::Json::Str(t)), Some(form::Json::Str(h))) => {
+            if t == tag && !bodies.has(h) {
+              return true
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  false
+}
+
+/// Whether `peer` is excluded by an in-force `station.remove` statement in `ws` (1:1 with Node `Cloud.outOf`:
+/// checks `roster_moved`'s `in_force` removals and verifies leaving them out restores `peer` to `stations`, so
+/// cancelled, unauthorized, or historical non-in-force removals never block a legitimate station from bootstrapping).
+pub fn CloudStore::is_removed_station(
+  self : CloudStore,
+  now_secs : Double,
+  peer : String,
+  ws : Option[String] = None,
+) -> Bool {
+  if peer.length() == 0 {
+    return false
+  }
+  let kl = match self.chain(ws=ws) {
+    Some(l) => l
+    None => return false
+  }
+  match kl.state {
+    Some(s) if s.moved is Some(_) => ()
+    _ => return false
+  }
+  let eff = match self.locked(now_secs, ws=ws) {
+    Some(e) => e
+    None => return false
+  }
+  if eff.waiting {
+    return false
+  }
+  match eff.state {
+    Some(st) => if st.stations.contains(peer) { return false }
+    None => return false
+  }
+  let id = self.id_of(ws)
+  let chains : Array[Array[form::Json]] = []
+  for i in 0..<self.person_chains.length() {
+    chains.push(self.person_chains[i].1)
+  }
+  let bodies_store = self.bodies(ws=ws)
+  let kept_bodies = bodies_store.values()
+  let r0 = station_rules_bridge::roster_moved(id, kl.entries, chains, kept_bodies, [], verify_fn=self.verify_fn)
+  let removals : Array[String] = []
+  for i in 0..<r0.in_force.length() {
+    let (_, bh) = r0.in_force[i]
+    match bodies_store.get(bh) {
+      Some(b) => {
+        let is_rem = match form::json_field(Some(b), "kind") {
+          Some(form::Json::Str(k)) => k == "station.remove"
+          _ => false
+        }
+        if is_rem {
+          match form::json_field(Some(b), "key") {
+            Some(form::Json::Str(k)) if k == peer => {
+              if !station_common::str_array_contains(removals, bh) {
+                removals.push(bh)
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  if removals.length() == 0 {
+    return false
+  }
+  let r1 = station_rules_bridge::roster_moved(id, kl.entries, chains, kept_bodies, removals, verify_fn=self.verify_fn)
+  station_common::str_array_contains(r1.stations, peer)
 }
 
 /// Effective roster state for `ws`: while a moved workspace is `waiting`, falls back to the pinned

@@ -6,7 +6,8 @@ import { execFile } from "node:child_process";
 import { existsSync, watch } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { createServer as tcpServer } from "node:net";
+import { createServer as httpsServer } from "node:https";
+import { connect as tcpConnect, createServer as tcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -491,4 +492,107 @@ test("chat usage import rolls back every page and retry counts each call once", 
     await run(root, "move-usage", source, target);
     assert.equal(await sql(target, "SELECT count(*) FROM usage;SELECT calls FROM usage_totals;SELECT path||':'||offset FROM usage_files;SELECT usage FROM session_usage"), `501\n501\n${target}/homes/p/file:97\n{"modelCalls":501}`);
   }
+});
+
+// A cloud entry raced as station/src/cloud/transport.ts dials one (download.c `upkeep_cloud_perform`): the direct route
+// first, the entry a second later or at once when the direct one fails, the request sent once over the first TLS up.
+// The servers' certificate is for localhost, issued by a test CA trusted through SSL_CERT_FILE.
+const TEST_CA = `-----BEGIN CERTIFICATE-----
+MIIBqzCCAVGgAwIBAgIUEfcXGC5BQ2SQUNWOzL6+N3T8gIQwCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXc3RpbGxmYWlsIHRlc3QgY2xvdWQgQ0EwIBcNMjYxMjAzMTY0
+MTI3WhgPMjEyNjExMDkxNjQxMjdaMCIxIDAeBgNVBAMMF3N0aWxsZmFpbCB0ZXN0
+IGNsb3VkIENBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEZE1l2y2V8WMdijgH
+7eRRGmzSvOQ4diLa/008IJkqXkCNOVUojv66ivIX12HO6UFgdop1S9EWQapFPx1U
+r+GxRKNjMGEwHQYDVR0OBBYEFOObGN73d581iGEmEBu2N8MhwHNGMB8GA1UdIwQY
+MBaAFOObGN73d581iGEmEBu2N8MhwHNGMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0P
+AQH/BAQDAgIEMAoGCCqGSM49BAMCA0gAMEUCIQC3Aj7ILUT5mF98jMbyBY/IsIaQ
+ghrWT/yUFhdRyyVqUwIgGBYTF/5cv+FdZqxQ81pQDhM5QGlS8EfzgBjB9GKc6uA=
+-----END CERTIFICATE-----`;
+const TEST_LEAF = `-----BEGIN CERTIFICATE-----
+MIIBszCCAVigAwIBAgIUBKrOw9bpCkTDQmjxTlK5cBKDXdcwCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXc3RpbGxmYWlsIHRlc3QgY2xvdWQgQ0EwIBcNMjYxMjAzMTY0
+MTI3WhgPMjEyNjExMDkxNjQxMjdaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMG
+ByqGSM49AgEGCCqGSM49AwEHA0IABHY3efzXkwOfJELoz+D5DYqHo72gYBDDEDKg
+VTsjYEnUNK+swKLfudyNS+7JgkcDPr3FRcVr/STB2f0M3C+BhY6jeDB2MBQGA1Ud
+EQQNMAuCCWxvY2FsaG9zdDAJBgNVHRMEAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMB
+MB0GA1UdDgQWBBRNrDtqzM3gAukKeDxiXYq3zPPTWTAfBgNVHSMEGDAWgBTjmxje
+93efNYhhJhAbtjfDIcBzRjAKBggqhkjOPQQDAgNJADBGAiEAkhczBe9dCDKbXtWm
+2o5fF1Xuz2+/2GZfSXqL2EbFREYCIQC+WuOmY+zp8mVFdNl7EJ6Qv5OABGyVGM+/
+zuYQLUX3Qg==
+-----END CERTIFICATE-----`;
+const TEST_KEY = `-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg9JsUNcVKaHlhMubq
+zerIs25CcKQg4NStzNdZHpnWcnKhRANCAAR2N3n815MDnyRC6M/g+Q2Kh6O9oGAQ
+wxAyoFU7I2BJ1DSvrMCi37ncjUvuyYJHAz69xUXFa/0kwdn9DNwvgYWO
+-----END PRIVATE KEY-----`;
+test("a cloud entry dialed a second after the direct route, or at once when it fails, the request sent once", async (t) => {
+  const root = await sandbox(t);
+  const ca = join(root, "ca.pem");
+  await writeFile(ca, TEST_CA + "\n");
+  const heard = [];
+  const tls = (name) => httpsServer({ cert: TEST_LEAF, key: TEST_KEY }, (req, res) => {
+    heard.push(name);
+    res.end(name);
+  });
+  // (one that takes the connection and never answers its handshake)
+  const hang = tcpServer((socket) => { heard.push("hang"); t.after(() => socket.destroy()); });
+  const servers = { direct: tls("direct"), entry: tls("entry"), slowTls: tls("slow"), hang };
+  const port = {};
+  for (const [name, s] of Object.entries(servers)) {
+    await new Promise((ok) => s.listen(0, "127.0.0.1", ok));
+    port[name] = s.address().port;
+    t.after(() => s.close());
+  }
+  // (a direct route whose connection is taken 1.5 s late: its bytes held, then carried to a TLS server as they come)
+  const slow = tcpServer((socket) => {
+    socket.pause();
+    const held = setTimeout(() => {
+      const up = tcpConnect(port.slowTls, "127.0.0.1");
+      socket.pipe(up);
+      up.pipe(socket);
+      socket.resume();
+      up.on("error", () => socket.destroy());
+      socket.on("error", () => up.destroy());
+    }, 1500);
+    socket.on("close", () => clearTimeout(held));
+  });
+  await new Promise((ok) => slow.listen(0, "127.0.0.1", ok));
+  port.slow = slow.address().port;
+  t.after(() => slow.close());
+  const closed = await new Promise((ok) => { const s = tcpServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => ok(p)); }); });
+  const fetch = async (direct, entry, ms = 5000) => {
+    heard.length = 0;
+    const url = `https://localhost:${direct}/releases/station.json`;
+    const to = entry === null ? "" : `localhost:${direct}:127.0.0.1:${entry}`;
+    const file = join(root, `got-${direct}-${entry}`);
+    try {
+      const { stdout } = await exec(binary, ["cloud-fetch", url, to, file, String(ms)], { env: { ...process.env, SSL_CERT_FILE: ca }, timeout: 20000 });
+      return { body: await readFile(file, "utf8"), ms: Number(stdout.trim()), heard: [...heard] };
+    } catch (e) {
+      return { body: null, error: String(e.stderr ?? e.message), heard: [...heard] };
+    }
+  };
+  let got = await fetch(port.direct, port.entry);
+  assert.equal(got.body, "direct");
+  assert.deepEqual(got.heard, ["direct"], "the entry is not dialed while the direct route comes up within its second");
+  got = await fetch(port.hang, port.entry);
+  assert.equal(got.body, "entry");
+  assert.ok(got.ms >= 900, `the entry dialed a second after the direct route: ${got.ms} ms`);
+  got = await fetch(closed, port.entry);
+  assert.equal(got.body, "entry");
+  assert.ok(got.ms < 900, `a refused direct route dials the entry at once: ${got.ms} ms`);
+  got = await fetch(port.slow, port.hang);
+  assert.equal(got.body, "slow", "an entry that never answers leaves the direct route to carry the request");
+  assert.ok(got.heard.includes("hang"), `the entry dialed a second in while the direct route was slow: ${got.heard}`);
+  assert.deepEqual(got.heard.filter((h) => h !== "hang"), ["slow"], "the request sent once");
+  assert.ok(got.ms >= 1400, `carried once the direct route came up: ${got.ms} ms`);
+  got = await fetch(port.slow, closed);
+  assert.equal(got.body, "slow", "an entry refused leaves the direct route to carry the request");
+  assert.deepEqual(got.heard, ["slow"], "the request sent once");
+  assert.ok(got.ms >= 1400, `carried once the direct route came up: ${got.ms} ms`);
+  got = await fetch(port.hang, port.hang, 2000);
+  assert.equal(got.body, null, "neither route answering fails, within its budget");
+  assert.match(got.error, /release download failed/);
+  got = await fetch(port.direct, null);
+  assert.equal(got.body, "direct", "no entry: the direct route alone");
 });

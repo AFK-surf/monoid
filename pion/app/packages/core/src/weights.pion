@@ -37,23 +37,9 @@ fn field_name(k : String) -> Bool {
 }
 
 ///|
-/// How many bytes `s` is in UTF-8, by its UTF-16 units (a pair of surrogates four).
+/// How many bytes `s` is in UTF-8 (O(1) `s.length()` on Pion; UTF-16 byte count on MoonBit).
 fn utf8_bytes(s : String) -> Int {
-  let mut n = 0
-  for i in 0..<mbt_compat::utf16_len(s) {
-    let u = mbt_compat::utf16_code_unit_at(s, i).to_int()
-    n += if u < 0x80 {
-      1
-    } else if u < 0x800 {
-      2
-    } else if u >= 0xD800 && u <= 0xDFFF {
-      // (half of a pair: four bytes the two)
-      2
-    } else {
-      3
-    }
-  }
-  n
+  utf8_byte_len(s)
 }
 
 ///|
@@ -66,7 +52,7 @@ fn weigh(j : mbt_compat::MbtJson, path : String, deep : Int, by : mbt_compat::Or
     mbt_compat::MbtJson::Null => 4
     mbt_compat::MbtJson::True => 4
     mbt_compat::MbtJson::False => 5
-    mbt_compat::MbtJson::Number(_, _) => mbt_compat::utf16_len(j.stringify())
+    mbt_compat::MbtJson::Number(_, _) => wire_byte_len(j.stringify())
     mbt_compat::MbtJson::String(s) => utf8_bytes(s) + 2
     mbt_compat::MbtJson::Array(a) => {
       let mut n = 2
@@ -82,7 +68,7 @@ fn weigh(j : mbt_compat::MbtJson, path : String, deep : Int, by : mbt_compat::Or
       // (a map by something else than fields' names: its keys one)
       let fields = m.length() <= 48 && mbt_compat::ordered_map_keys_iter(m).all(field_name)
       let mut i = 0
-      { let __mbt_mit_73 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_73.next)() { Some((k, x)) => {
+      { let __mbt_mit_59 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_59.next)() { Some((k, x)) => {
         let under = if !fields {
           path + "{}"
         } else if path == "" {

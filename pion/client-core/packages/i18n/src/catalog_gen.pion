@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 2794
+pub let CATALOG_COUNT : Int = 2796
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -260,6 +260,8 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-logic.drive.empty" => Some(LangEntries::{ zh: CatalogEntry::Plain("暂无内容"), zh_tw: CatalogEntry::Plain("暫無內容"), en: CatalogEntry::Plain("No items"), ja: CatalogEntry::Plain("項目なし"), ko: CatalogEntry::Plain("항목 없음") })
     "core-logic.drive.files" => Some(LangEntries::{ zh: CatalogEntry::Plural(Some("{n} 个文件"), "{n} 个文件"), zh_tw: CatalogEntry::Plural(Some("{n} 個檔案"), "{n} 個檔案"), en: CatalogEntry::Plural(Some("{n} file"), "{n} files"), ja: CatalogEntry::Plural(Some("{n} 個のファイル"), "{n} 個のファイル"), ko: CatalogEntry::Plural(Some("파일 {n}개"), "파일 {n}개") })
     "core-logic.drive.folders" => Some(LangEntries::{ zh: CatalogEntry::Plural(Some("{n} 个文件夹"), "{n} 个文件夹"), zh_tw: CatalogEntry::Plural(Some("{n} 個資料夾"), "{n} 個資料夾"), en: CatalogEntry::Plural(Some("{n} folder"), "{n} folders"), ja: CatalogEntry::Plural(Some("{n} 個のフォルダ"), "{n} 個のフォルダ"), ko: CatalogEntry::Plural(Some("폴더 {n}개"), "폴더 {n}개") })
+    "core-logic.drive.name.bad" => Some(LangEntries::{ zh: CatalogEntry::Plain("名称不能包含 / 或 \\"), zh_tw: CatalogEntry::Plain("名稱不能包含 / 或 \\"), en: CatalogEntry::Plain("Name can't contain / or \\"), ja: CatalogEntry::Plain("名前に / や \\ は使用できません"), ko: CatalogEntry::Plain("이름에 / 또는 \\를 포함할 수 없습니다") })
+    "core-logic.drive.name.empty" => Some(LangEntries::{ zh: CatalogEntry::Plain("名称不能为空"), zh_tw: CatalogEntry::Plain("名稱不能為空"), en: CatalogEntry::Plain("Name can't be empty"), ja: CatalogEntry::Plain("名前は空にできません"), ko: CatalogEntry::Plain("이름은 비워 둘 수 없습니다") })
     "core-logic.drive.noVisible" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有可见的项目"), zh_tw: CatalogEntry::Plain("沒有可見的項目"), en: CatalogEntry::Plain("No visible items"), ja: CatalogEntry::Plain("表示できる項目がありません"), ko: CatalogEntry::Plain("표시할 항목 없음") })
     "core-logic.fleet.accounts" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 个账号"), zh_tw: CatalogEntry::Plain("{n} 個帳號"), en: CatalogEntry::Plural(Some("1 account"), "{n} accounts"), ja: CatalogEntry::Plain("{n} 件のアカウント"), ko: CatalogEntry::Plain("계정 {n}개") })
     "core-logic.fleet.chats" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 个对话正在运行"), zh_tw: CatalogEntry::Plain("{n} 個對話正在執行"), en: CatalogEntry::Plural(Some("1 chat running"), "{n} chats running"), ja: CatalogEntry::Plain("{n} 件のチャットが実行中"), ko: CatalogEntry::Plain("실행 중인 대화 {n}개") })
@@ -1428,8 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.stationUpdates.going" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 台 station 正在更新"), zh_tw: CatalogEntry::Plain("{n} 台 station 正在更新"), en: CatalogEntry::Plural(Some("1 station is updating"), "{n} stations are updating"), ja: CatalogEntry::Plain("{n} 台の station をアップデート中"), ko: CatalogEntry::Plain("station {n}대 업데이트 중") })
     "core-views.stationUpdates.offered" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 台 station 有新版本"), zh_tw: CatalogEntry::Plain("{n} 台 station 有新版本"), en: CatalogEntry::Plural(Some("1 station has an update"), "{n} stations have updates"), ja: CatalogEntry::Plain("{n} 台の station にアップデートがあります"), ko: CatalogEntry::Plain("station {n}대에 업데이트가 있습니다") })
     "core-views.stationUpdates.stale" => Some(LangEntries::{ zh: CatalogEntry::Plain("版本已超过 7 天，请尽快升级"), zh_tw: CatalogEntry::Plain("版本已超過 7 天，請儘快升級"), en: CatalogEntry::Plain("Over 7 days old, please update"), ja: CatalogEntry::Plain("リリースから7日以上経過しています。早めにアップデートしてください"), ko: CatalogEntry::Plain("출시된 지 7일이 지난 버전입니다. 업데이트해 주세요") })
-    "core-views.stationUpdates.staleOffered" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 台 station 需要更新"), zh_tw: CatalogEntry::Plain("{n} 台 station 需要更新"), en: CatalogEntry::Plural(Some("1 station needs an update"), "{n} stations need updates"), ja: CatalogEntry::Plain("{n} 台の station でアップデートが必要です"), ko: CatalogEntry::Plain("station {n}대에 업데이트가 필요합니다") })
-    "core-views.stationUpdates.title" => Some(LangEntries::{ zh: CatalogEntry::Plain("Station 更新"), zh_tw: CatalogEntry::Plain("Station 更新"), en: CatalogEntry::Plain("Station updates"), ja: CatalogEntry::Plain("Station のアップデート"), ko: CatalogEntry::Plain("Station 업데이트") })
     _ => catalog_entries_2(key)
   }
 }

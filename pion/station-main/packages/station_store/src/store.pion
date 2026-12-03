@@ -1884,19 +1884,67 @@ pub fn Store::get_rig_add(
   }
 }
 
-/// Persist (upsert) an owner-signed rig add JSON body for `(ws, rig)` transactionally.
+/// Read the persisted optional personal-lock `pin` JSON stored alongside `rig_adds`, or `None` if absent.
+pub fn Store::get_rig_add_pin(
+  self : Store,
+  ws : String,
+  rig : String,
+) -> Result[Option[String], sql_db::SqlError] {
+  match self.db.first(
+    "SELECT pin FROM rig_adds WHERE ws = ?1 AND rig = ?2",
+    [base_codec::json_str(ws), base_codec::json_str(rig)],
+  ) {
+    Ok(Some(row)) => {
+      let p = row_str(row, "pin")
+      if p.length() > 0 { Ok(Some(p)) } else { Ok(None) }
+    }
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// Persist (upsert) an owner-signed rig add JSON body (and optional `pin`) for `(ws, rig)` transactionally.
 pub fn Store::put_rig_add(
   self : Store,
   ws : String,
   rig : String,
   body : String,
+  pin : Option[String] = None,
 ) -> Result[Unit, sql_db::SqlError] {
+  let pin_v = match pin {
+    Some(p) => base_codec::json_str(p)
+    None => base_codec::json_null()
+  }
   with_write_tx(self.db, "st_put_rig_add", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     match t.run(
-      "INSERT INTO rig_adds (ws, rig, body) VALUES (?1, ?2, ?3) ON CONFLICT (ws, rig) DO UPDATE SET body = excluded.body",
-      [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(body)],
+      "INSERT INTO rig_adds (ws, rig, body, pin) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (ws, rig) DO UPDATE SET body = excluded.body, pin = COALESCE(excluded.pin, rig_adds.pin)",
+      [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(body), pin_v],
     ) {
       Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// Delete a `rig_adds` row ONLY if its `pin` column is still NULL (prevents a stale pin-less refusal from clearing
+/// a record that already received a valid `pin`). Returns `Ok(true)` if a row was deleted, `Ok(false)` otherwise.
+pub fn Store::delete_rig_add_if_no_pin(
+  self : Store,
+  ws : String,
+  rig : String,
+) -> Result[Bool, sql_db::SqlError] {
+  with_write_tx(self.db, "st_delete_rig_add_if_no_pin", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    match t.first("SELECT pin FROM rig_adds WHERE ws = ?1 AND rig = ?2", [base_codec::json_str(ws), base_codec::json_str(rig)]) {
+      Ok(Some(row)) => {
+        if row_str(row, "pin").length() > 0 {
+          return Ok(false)
+        }
+        match t.run("DELETE FROM rig_adds WHERE ws = ?1 AND rig = ?2 AND pin IS NULL", [base_codec::json_str(ws), base_codec::json_str(rig)]) {
+          Ok(_) => Ok(true)
+          Err(e) => Err(e)
+        }
+      }
+      Ok(None) => Ok(false)
       Err(e) => Err(e)
     }
   })
@@ -1940,14 +1988,18 @@ pub fn Store::enqueue_rig_outbox(
   })
 }
 
-/// Peek the oldest pending `rig_outbox` row for `(ws, rig)`.
+/// Prioritize `added` ahead of other queued `rig_outbox` rows so a rig in `rig-pinning` or `waiting`
+/// is never head-of-line blocked behind earlier `settings`/`revoke`/`device`/`release` rows.
+pub let PEEK_RIG_OUTBOX_SQL : String = "SELECT n, ws, rig, kind, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 ORDER BY (kind != 'added'), n LIMIT 1"
+
+/// Peek the next pending `rig_outbox` row for `(ws, rig)` (`added` prioritized ahead of other kinds).
 pub fn Store::peek_rig_outbox(
   self : Store,
   ws : String,
   rig : String,
 ) -> Result[Option[RigOutboxRow], sql_db::SqlError] {
   match self.db.first(
-    "SELECT n, ws, rig, kind, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 ORDER BY n LIMIT 1",
+    PEEK_RIG_OUTBOX_SQL,
     [base_codec::json_str(ws), base_codec::json_str(rig)],
   ) {
     Ok(Some(row)) => Ok(Some(RigOutboxRow::{
@@ -1984,11 +2036,16 @@ pub fn Store::put_rig_add_and_enqueue_outbox(
   add_body : String,
   outbox_kind : String,
   outbox_body : String,
+  pin : Option[String] = None,
 ) -> Result[Unit, sql_db::SqlError] {
+  let pin_v = match pin {
+    Some(p) => base_codec::json_str(p)
+    None => base_codec::json_null()
+  }
   with_write_tx(self.db, "st_put_rig_add_and_outbox", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     match t.run(
-      "INSERT INTO rig_adds (ws, rig, body) VALUES (?1, ?2, ?3) ON CONFLICT (ws, rig) DO UPDATE SET body = excluded.body",
-      [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(add_body)],
+      "INSERT INTO rig_adds (ws, rig, body, pin) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (ws, rig) DO UPDATE SET body = excluded.body, pin = COALESCE(excluded.pin, rig_adds.pin)",
+      [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(add_body), pin_v],
     ) {
       Ok(_) => ()
       Err(e) => return Err(e)

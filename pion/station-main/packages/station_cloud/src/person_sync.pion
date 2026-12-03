@@ -531,7 +531,7 @@ pub fn person_lock_asks_for_sub(store : CloudStore, sub : String, now_secs : Dou
   pack_person_lock_asks(items)
 }
 
-fn person_on_head(kept : Array[form::Json], aside : Array[form::Json], entries : Array[form::Json]) -> Array[form::Json] {
+pub fn person_on_head(kept : Array[form::Json], aside : Array[form::Json], entries : Array[form::Json]) -> Array[form::Json] {
   let known : Map[String, Bool] = Map::new()
   for i in 0..<kept.length() {
     known.set(hash_of_entry(kept[i]), true)

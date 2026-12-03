@@ -3,6 +3,8 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.stationUpdates.staleOffered" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 台 station 需要更新"), zh_tw: CatalogEntry::Plain("{n} 台 station 需要更新"), en: CatalogEntry::Plural(Some("1 station needs an update"), "{n} stations need updates"), ja: CatalogEntry::Plain("{n} 台の station でアップデートが必要です"), ko: CatalogEntry::Plain("station {n}대에 업데이트가 필요합니다") })
+    "core-views.stationUpdates.title" => Some(LangEntries::{ zh: CatalogEntry::Plain("Station 更新"), zh_tw: CatalogEntry::Plain("Station 更新"), en: CatalogEntry::Plain("Station updates"), ja: CatalogEntry::Plain("Station のアップデート"), ko: CatalogEntry::Plain("Station 업데이트") })
     "core-views.stationUpdates.version" => Some(LangEntries::{ zh: CatalogEntry::Plain("{from} → {to}"), zh_tw: CatalogEntry::Plain("{from} → {to}"), en: CatalogEntry::Plain("{from} → {to}"), ja: CatalogEntry::Plain("{from} → {to}"), ko: CatalogEntry::Plain("{from} → {to}") })
     "core-views.subchats_asking" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 个子会话在等它处理"), zh_tw: CatalogEntry::Plain("{n} 個子對話在等它處理"), en: CatalogEntry::Plain("{n} sub-chats waiting on it"), ja: CatalogEntry::Plain("{n} 件のサブチャットが応答待ち"), ko: CatalogEntry::Plain("하위 대화 {n}개 응답 대기 중") })
     "core-views.subchats_asking_one" => Some(LangEntries::{ zh: CatalogEntry::Plain("1 个子会话在等它处理"), zh_tw: CatalogEntry::Plain("1 個子對話在等它處理"), en: CatalogEntry::Plain("1 sub-chat waiting on it"), ja: CatalogEntry::Plain("1 件のサブチャットが応答待ち"), ko: CatalogEntry::Plain("하위 대화 1개 응답 대기 중") })

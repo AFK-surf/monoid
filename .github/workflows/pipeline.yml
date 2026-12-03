@@ -1850,12 +1850,14 @@ jobs:
           pionc run pion/station-host/tests/runtime & p_rt=$!
           pionc run pion/station-host/tests/streams & p_st=$!
           pionc run pion/station-host/host_connects/tests -- --terminal-hub & p_hc=$!
+          pionc run pion/station-host/host_mesh/integration -- --presence-tools & p_pt=$!
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" & p_up=$!
           rc=0
           wait "$p_rt" || { echo "FAILED: tests/runtime"; rc=1; }
           wait "$p_st" || { echo "FAILED: tests/streams"; rc=1; }
           wait "$p_hc" || { echo "FAILED: host_connects/tests"; rc=1; }
+          wait "$p_pt" || { echo "FAILED: host_mesh presence tools"; rc=1; }
           wait "$p_bin" || { echo "FAILED: build host_main"; rc=1; }
           wait "$p_up" || { echo "FAILED: build host_upkeep"; rc=1; }
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
