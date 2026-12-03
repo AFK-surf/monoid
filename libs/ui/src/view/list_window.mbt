@@ -1397,11 +1397,10 @@ fn View::scrolls_window_ids(
   self.tree.rows_order_by_number[list_node_id.at] = (
     list_node_id.gen,
     fn(num) { number_to_key.get(num).bind(fn(k) { laid_at.get(k) }) },
-    fn() { laid_keys.val.length() },
   )
   self.owns(fn() {
     match self.tree.rows_order_by_number.get(list_node_id.at) {
-      Some((gen, _, _)) if gen == list_node_id.gen => self.tree.rows_order_by_number.remove(list_node_id.at)
+      Some((gen, _)) if gen == list_node_id.gen => self.tree.rows_order_by_number.remove(list_node_id.at)
       _ => ()
     }
   })

@@ -137,10 +137,13 @@ fn Viewer::lines_draft(self : Viewer) -> (Source, Writing)? {
 /// What is picked in the code/text stage's words, once the pointer has let it go: what @ui says of it and the first and
 /// last 60-line row indices it spans; none where it is not wholly this stage's lines.
 fn Viewer::lines_picked(self : Viewer) -> (@ui.WordsPicked, Int, Int)? {
-  ignore(self)
-  guard @ui.picked_now() is Some(p) && p.strays == 0 && p.of.length() > 0 && p.text.trim(chars=" \n\t") != "" else {
-    return None
+  guard @ui.picked_now() is Some(p) && p.strays == 0 && p.text.trim(chars=" \n\t") != "" else { return None }
+  // (the file picked whole: all of its rows, of none of its paragraphs)
+  if @ui.picked_is_all() {
+    let n = (self.lines_marks.count)()
+    return Some((p, 0, md_max(0, (n + lines_per_row - 1) / lines_per_row - 1)))
   }
+  guard p.of.length() > 0 else { return None }
   let mut lo = -1
   let mut hi = -1
   for of in p.of {
@@ -426,8 +429,10 @@ fn lines_pick_bar_node(stage : @view.View, vw : Viewer) -> Unit {
     Some(l) => l.box(fn(h) { h.over(Is(true)) |> ignore }).lives_with(stage)
     None => stage
   }
-  host.pick(fn() { vw.lines_picked().map(fn(q) { (q.0.made, q.0.ends_in) }) }, fn(holds, made) {
-    guard made is Some(_) && @signals.untracked(fn() { vw.lines_picked() }) is Some((p, from_row, to_row)) else { return }
+  // (what is picked in this stage's words alone: another document's picked whole is not this one's)
+  let mine = fn() { vw.lines_picked().filter(fn(q) { @ui.picked_now_in(stage) is Some(o) && o.made == q.0.made }) }
+  host.pick(fn() { mine().map(fn(q) { (q.0.made, q.0.ends_in) }) }, fn(holds, made) {
+    guard made is Some(_) && @signals.untracked(mine) is Some((p, from_row, to_row)) else { return }
     guard @ui.view_tree().bind(fn(tree) { tree.view_of(p.ends_in) }) is Some(end) && !end.shown_nowhere() else { return }
     let items : Array[@sf.PickBarItem] = []
     if vw.draft_key() != "" {

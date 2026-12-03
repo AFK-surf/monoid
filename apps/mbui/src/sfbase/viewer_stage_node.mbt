@@ -454,7 +454,7 @@ fn lines_stage_node(
   colored : (Int) -> Array[@ui.Run]?,
   cut : () -> String?,
   told : @signals.Signal[Int],
-  whole : (() -> String, () -> Bool, (() -> Int, () -> Unit)?),
+  whole : (() -> String, () -> Bool, @ui.ReadOn?),
   near? : (Double, () -> Bool, () -> Unit),
 ) -> Unit {
   let code = kind != KText && kind != KCsv
@@ -715,7 +715,7 @@ fn flow_stage_node(parent : @view.View, stage : @view.View, src : Source, vw : V
     (
       fn() { flow_whole_text(f) },
       fn() { f.whole() && f.failed.get() is None && (f.lines.length() > 0 || f.tail != "") },
-      Some((fn() { f.parts.get() }, fn() { vw.read_on(src) })),
+      Some({ come: fn() { f.parts.get() }, can: fn() { f.failed.get() is None }, read: fn() { vw.read_on(src) } }),
     ),
     near=(flow_near, fn() {
       f.parts.get() |> ignore
@@ -725,21 +725,14 @@ fn flow_stage_node(parent : @view.View, stage : @view.View, src : Source, vw : V
 }
 
 ///|
-/// All the words of flow `f` read through, its lines and the last one, as its stage shows them (flow_stage_node).
+/// All the words of flow `f` read through, as the file has them: each line ended, and the last one, ended or not.
 fn flow_whole_text(f : Flow) -> String {
   let sb = StringBuilder()
-  for k, l in f.lines {
-    if k > 0 {
-      sb.write_char('\n')
-    }
+  for l in f.lines {
     sb.write_string(l)
+    sb.write_char('\n')
   }
-  if f.tail != "" {
-    if f.lines.length() > 0 {
-      sb.write_char('\n')
-    }
-    sb.write_string(f.tail)
-  }
+  sb.write_string(f.tail)
   sb.to_string()
 }
 

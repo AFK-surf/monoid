@@ -254,12 +254,20 @@ fn finger_menu() -> (Double, Double, Double, Double, Int)? {
   }
   // (and the app's own items where what holds the words it ends in offers some: picked_menu)
   let own = if picked_menu_own().is_empty() { 0 } else { @hostapi.text_menu_own_item }
+  // (a document picked whole: over what of it is seen, its select all not offered again: tree_select_all)
+  match (picked.all, view_app.val) {
+    (Some((scope, _, _)), Some(tree)) =>
+      return match tree.view_of(scope) {
+        Some(v) if !v.shown_nowhere() => {
+          let (x0, y0, x1, y1) = tree_seen_box(tree, v)
+          Some((x0, y0, x1 - x0, y1 - y0, @hostapi.text_menu_copy | own))
+        }
+        _ => None
+      }
+    _ => ()
+  }
   match g().selection_box() {
-    // (select all but where a document is picked whole already: tree_select_all)
-    Some((x, y, w, h)) => {
-      let all = if picked.all is Some(_) { 0 } else { @hostapi.text_menu_select_all }
-      Some((x, y, w, h, @hostapi.text_menu_copy | all | own))
-    }
+    Some((x, y, w, h)) => Some((x, y, w, h, @hostapi.text_menu_copy | @hostapi.text_menu_select_all | own))
     None => None
   }
 }
@@ -340,25 +348,10 @@ fn Ctx::finger_select_all(self : Ctx) -> Unit {
       new_spans[k] = { ..s, a: 0, b: s.text.length(), at: refresh_at(k, s.at, s.row_depth) }
     }
   })
-  pick_whole(laid, new_spans)
-  finger_let_go()
-  picked_told()
-}
-
-///|
-/// What is picked made `spans` and each of paragraphs `laid` whole, from the start of the first of them in the page's
-/// order to the end of the last (a select all's: finger_select_all, tree_select_all); none laid, from and to nowhere.
-fn pick_whole(laid : Array[SelTarget], spans : Map[SelKey, SelSpan]) -> Unit {
-  picked.spans = spans
-  guard laid.get(0) is Some(t0) else {
-    picked.from = no_spot
-    picked.to = no_spot
-    return
-  }
-  let mut first = t0
-  let mut last = t0
+  let mut first = laid[0]
+  let mut last = laid[0]
   for t in laid {
-    spans[t.base] = { a: 0, b: t.text.length(), text: t.text, at: t.at, row_depth: t.row_depth, of: t.of, shape: t.shape, runs: t.runs }
+    new_spans[t.base] = { a: 0, b: t.text.length(), text: t.text, at: t.at, row_depth: t.row_depth, of: t.of, shape: t.shape, runs: t.runs }
     if order_cmp(t.at, first.at) < 0 {
       first = t
     }
@@ -366,8 +359,11 @@ fn pick_whole(laid : Array[SelTarget], spans : Map[SelKey, SelSpan]) -> Unit {
       last = t
     }
   }
+  picked.spans = new_spans
   picked.from = { base: first.base, off: 0, at: first.at, row_depth: first.row_depth }
   picked.to = { base: last.base, off: last.text.length(), at: last.at, row_depth: last.row_depth }
+  finger_let_go()
+  picked_told()
 }
 
 ///|

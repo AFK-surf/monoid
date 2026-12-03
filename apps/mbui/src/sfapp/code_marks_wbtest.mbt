@@ -275,8 +275,10 @@ test "a long log read in parts: Cmd+A reads on to its end, then picks all of it"
   t.run_for(@ui.move_most_ms)
   assert_true(reads() > 1, msg="read on to its end")
   assert_true(@ui.picked_is_all())
-  let lines = t.ctx().selected_text().split("\n").map(fn(l) { l.to_owned() }).to_array()
-  assert_eq(lines.length(), 12000)
+  let all = t.ctx().selected_text()
+  assert_true(all.has_suffix("\n"), msg="its last line ended, as the file has it")
+  let lines = all.split("\n").map(fn(l) { l.to_owned() }).to_array()
+  assert_eq(lines.length(), 12001)
   assert_eq(lines[0], "[build] 第 1 行：编译 src/module_1.mbt 完成，用时 1 ms")
   assert_eq(lines[11999], "[build] 第 12000 行：编译 src/module_69.mbt 完成，用时 1 ms")
 }

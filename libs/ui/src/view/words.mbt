@@ -294,18 +294,7 @@ pub fn View::row_place_with(self : View, list : NodeId, row_num : Int) -> (NodeI
 pub fn Tree::row_order_of(self : Tree, list : NodeId, row_number : Int) -> Int? {
   guard self.alive_id(list) else { return None }
   match self.rows_order_by_number.get(list.at) {
-    Some((gen, lookup, _)) if gen == list.gen => lookup(row_number)
-    _ => None
-  }
-}
-
-///|
-/// How many keys a page's list `list` (View::scrolls_window) holds now, made into rows or not; `None` if the list is
-/// gone.
-pub fn Tree::rows_count_of(self : Tree, list : NodeId) -> Int? {
-  guard self.alive_id(list) else { return None }
-  match self.rows_order_by_number.get(list.at) {
-    Some((gen, _, count)) if gen == list.gen => Some(count())
+    Some((gen, lookup)) if gen == list.gen => lookup(row_number)
     _ => None
   }
 }

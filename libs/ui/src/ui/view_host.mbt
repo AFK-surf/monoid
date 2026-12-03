@@ -736,6 +736,7 @@ fn view_forget() -> Unit {
   cmd_hover_clear()
   select_all_scopes.clear()
   select_all_pressed.val = None
+  select_all_pointed.val = None
   select_all_owed.val = None
   view_fingers[0] = -1
   view_fingers[1] = -1
@@ -8487,6 +8488,12 @@ fn view_point_said(kind : Int, x : Double, y : Double) -> Unit {
 
 ///|
 fn view_pointed_laid(tree : @view.Tree, laid~ : Bool) -> Unit {
+  // (the words' scope the mouse is over, while a document says it is one: what ⌘A picks nothing over, a chat's,
+  // tree_select_all_target)
+  select_all_pointed.val = match view_point.val {
+    Some((x, y)) if !select_all_scopes.is_empty() => tree_scope_hit(tree, x, y)
+    _ => None
+  }
   // (over words of the tree's picked with the pointer, a press held nowhere: the pointer's shape over them,
   // view_cursor_tell)
   view_over_words.val = match (view_point.val, view_held.val) {

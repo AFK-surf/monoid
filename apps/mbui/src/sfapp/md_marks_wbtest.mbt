@@ -282,3 +282,21 @@ test "Markdown viewer: 引用 over all of it picked by Cmd+A quotes its words as
   assert_eq(text(Some(quotes[0]), "author"), "说明.md 第 1–9 行")
   assert_eq(text(Some(quotes[0]), "text"), dragged)
 }
+
+///|
+test "Markdown viewer: 批注 over all of it picked by Cmd+A keeps a note of the whole file, its every block marked" {
+  let (t, v) = md_marks_tester()
+  t.run_for(@sf.reader_place_ms)
+  t.draw()
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  assert_true(@ui.picked_is_all())
+  t.tap_text("批注")
+  t.draw()
+  assert_eq(v.md_notes().map(fn(x) { x.lines }), [(1, 9)], msg="the whole file's lines")
+  guard @sf.reading_for(v.read_key()).book.get() is Some(book) else { fail("no book") }
+  assert_eq(v.md_notes().map(fn(x) { x.blocks }), [(0, book.chunks.length() - 1)], msg="all of its blocks")
+  for k in 0..<book.chunks.length() {
+    assert_true(v.md_lits(k).length() > 0, msg="block \{k} marked")
+  }
+}

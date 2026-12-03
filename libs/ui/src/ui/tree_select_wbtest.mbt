@@ -1045,8 +1045,17 @@ test "words_select_all: a scope said no document (a chat's) picks nothing more b
     |> ignore
   })
   t.draw()
-  // a press on the chat's words: ⌘A picks nothing, Edit › Select All not offered, as before
+  // the mouse over the chat's words, nothing pressed: ⌘A picks nothing, not offered; over neither, the document
   let (x, y, _, h) = t.rect_of("chat 0 payload").unwrap()
+  t.move_to(x + 4.0, y + h / 2.0)
+  t.draw()
+  assert_eq(t.edit_can() & @hostapi.text_menu_select_all, 0, msg="not offered with the mouse over a chat's words")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_false(picked_is_all(), msg="the mouse over a chat's words: nothing")
+  t.move_to(790.0, 135.0)
+  t.draw()
+  // a press on the chat's words: ⌘A picks nothing, Edit › Select All not offered, as before
   t.tap(x + 4.0, y + h / 2.0)
   t.draw()
   assert_eq(t.edit_can() & @hostapi.text_menu_select_all, 0, msg="Select All not offered over a chat's words")
@@ -1140,7 +1149,7 @@ test "words_select_all: a document not all there (read in parts) offers no Selec
 }
 
 ///|
-test "words_select_all: of two documents, ⌘A picks the one the last press went down in, else the one the mouse is over, else the frontmost (the later)" {
+test "words_select_all: of two documents, ⌘A picks the one the last press went down in, else the frontmost (the later), wherever the mouse is" {
   let t = Tester::new(fn(_c) {  }, w=800.0, h=140.0)
   t.check_looks(false)
   let lp : @view.ListPlace[Int] = @view.ListPlace::new()
@@ -1166,7 +1175,7 @@ test "words_select_all: of two documents, ⌘A picks the one the last press went
   t.draw()
   t.key(key_code_select_all, mods=mod_cmd)
   t.draw()
-  assert_eq(t.ctx().selected_text(), left, msg="the one the mouse is over")
+  assert_eq(t.ctx().selected_text(), right, msg="the mouse over the other, nothing pressed: still the frontmost")
   t.key(key_escape)
   t.tap(100.0, 120.0)
   t.move_to(700.0, 120.0)
@@ -1304,7 +1313,7 @@ fn select_all_lit_copied(nodes : Map[Int, @view.View], copied : String, none : A
 }
 
 ///|
-test "words_select_all: a finger's handle taken after its select all picks from where it is taken, no longer all: what is lit what is copied" {
+test "words_select_all: a finger's select all of a document is a state of its own: no handles, its menu over what of it is seen; a hold on its words picks anew there, as ever" {
   let t = Tester::new(fn(_c) {  }, w=400.0, h=140.0, platform=2, pointing=Finger)
   t.check_looks(false)
   let place : @view.ListPlace[Int] = @view.ListPlace::new()
@@ -1321,30 +1330,32 @@ test "words_select_all: a finger's handle taken after its select all picks from 
   t.key(key_select_all)
   t.draw()
   assert_true(picked_is_all())
-  // the start's drop (Android's: under the first line, left of the start: the document's start, row 0) taken down to
-  // row 2
-  let (sx, sy, _, sh) = t.rect_of("line 0 payload").unwrap()
-  let hx = sx - 12.5
-  let hy = sy + sh + 12.5
-  let (x2, y2, _, h2) = t.rect_of("line 2 payload").unwrap()
-  t.press_at(hx, hy)
+  assert_true(finger_ends[0] is None && finger_ends[1] is None, msg="no handles")
+  let (shown, mx, my, mw, mh, _) = t.text_menu()
+  assert_true(shown && mw > 0.0 && mh > 0.0 && my >= 0.0 && mx >= 0.0, msg="its menu over what of it is seen")
+  // (scrolled to its end: its menu still there)
+  place.bring(39)
   t.draw()
-  t.move_to(hx - 10.0, hy + 10.0)
+  assert_true(t.text_menu().0, msg="its menu still over it at its end")
+  // a hold on row 37's words: picked anew there, a word, no longer all
+  let (x2, y2, _, h2) = t.rect_of("line 37 payload").unwrap()
+  t.press_at(x2 + 4.0, y2 + h2 / 2.0)
   t.draw()
-  t.move_to(x2 - 10.0, y2 + h2 + 12.5)
+  t.run_for(long_press_ms)
+  t.release(x2 + 4.0, y2 + h2 / 2.0)
   t.draw()
-  t.release(x2 - 10.0, y2 + h2 + 12.5)
-  t.draw()
-  assert_false(picked_is_all(), msg="taken by the handle: no longer all")
+  assert_false(picked_is_all(), msg="a hold picks anew")
   let copied = t.ctx().selected_text()
-  assert_true(copied.has_prefix("line 2 payload"), msg="from where the handle went: \{copied}")
-  select_all_lit_copied(nodes, copied, [0, 1])
-  t.key(key_code_copy, mods=mod_cmd)
-  assert_eq(t.clipboard(), copied)
+  assert_eq(copied, "line")
+  for i, node in nodes {
+    if !node.shown_nowhere() && node.runs_picked_now().0 < node.runs_picked_now().1 {
+      assert_eq(i, 37, msg="row \{i} lit")
+    }
+  }
 }
 
 ///|
-test "words_select_all: picked whole while scrolled, Shift+click goes from the document's start (none of it before the rows laid out known, so none of it picked), no longer all; what is lit what is copied" {
+test "words_select_all: picked whole, a Shift+click in it picks anew from where it goes down, as a press with nothing picked does; nothing rebuilt from the rows laid out" {
   let t = Tester::new(fn(_c) {  }, w=400.0, h=140.0)
   t.check_looks(false)
   let place : @view.ListPlace[Int] = @view.ListPlace::new()
@@ -1352,7 +1363,6 @@ test "words_select_all: picked whole while scrolled, Shift+click goes from the d
   let whole = select_all_doc_text()
   set_view_app(fn(root) { select_all_doc(root, place, nodes, all=Some(fn() { (whole, "") })) })
   t.draw()
-  // (once laid out from its start, then scrolled down past it)
   place.bring(25)
   t.draw()
   t.key(key_code_select_all, mods=mod_cmd)
@@ -1364,13 +1374,13 @@ test "words_select_all: picked whole while scrolled, Shift+click goes from the d
   t.hold_mods(0)
   t.frame()
   assert_false(picked_is_all())
-  let copied = t.ctx().selected_text()
-  let lines = copied.split("\n").map(fn(l) { l.to_owned() }).to_array()
-  assert_eq(lines[lines.length() - 1], "line 27 payload")
-  // (the anchor the document's start, before every row: the first row laid out picked from its start, whole)
-  assert_true(spot_cmp(picked.from, picked.to) < 0 && picked.from.row_depth < 0, msg="anchored at the document's start")
-  assert_eq(lines[0], "line 25 payload")
-  select_all_lit_copied(nodes, copied, [])
+  assert_eq(t.ctx().selected_text(), "", msg="a press, nothing picked: no range claiming more than it copies")
+  select_all_lit_copied(nodes, "", [])
+  // (a drag from there picks as ever)
+  let (x0, y0, w0, h0) = t.rect_of("line 26 payload").unwrap()
+  t.drag(x0 + 1.0, y0 + h0 / 2.0, x0 + w0 - 1.0, y0 + h0 / 2.0)
+  t.frame()
+  assert_eq(t.ctx().selected_text(), "line 26 payload")
 }
 
 ///|
@@ -1425,4 +1435,88 @@ test "words_select_all: a press in a document with a field outside it focused gi
   t.key(key_code_select_all, mods=mod_cmd)
   t.draw()
   assert_eq(f.selection(), (0, f.text().length()), msg="pressed: the field's")
+}
+
+///|
+test "words_select_all: ⌘A reading a document on picks nothing once a modal is over it as its last part comes, and offers nothing once reading failed" {
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=200.0)
+  t.check_looks(false)
+  let place : @view.ListPlace[Int] = @view.ListPlace::new()
+  let nodes : Map[Int, @view.View] = Map([])
+  let whole = select_all_doc_text()
+  let come = @signals.signal(1)
+  let read = Ref(false)
+  let can = Ref(true)
+  let reads = Ref(0)
+  let modal = @signals.signal(false)
+  set_view_app(fn(root) {
+    root.box(fn(doc) {
+      doc.width(Is(Some(400.0))).height(Is(Some(200.0))) |> ignore
+      words_picked(doc)
+      words_select_all(doc, fn() { (whole, "") }, has_text=fn() { read.val }, read_on={
+        come: fn() { come.get() },
+        can: fn() { can.val },
+        read: fn() { reads.val = reads.val + 1 },
+      })
+      select_all_doc(doc, place, nodes)
+    })
+    |> ignore
+    root.box(fn(m) { m.over(Is(true)).modal(By(fn() { modal.get() })) |> ignore }) |> ignore
+  })
+  t.draw()
+  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0, msg="offered: it reads on")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_eq(reads.val, 1, msg="read on")
+  assert_false(picked_is_all())
+  // a part comes, not the last: read on again
+  come.set(2)
+  t.draw()
+  assert_eq(reads.val, 2)
+  assert_false(picked_is_all())
+  // a modal over it, then its last part: picked not
+  modal.set(true)
+  t.draw()
+  read.val = true
+  come.set(3)
+  t.draw()
+  assert_false(picked_is_all(), msg="not picked under the modal")
+  modal.set(false)
+  come.set(4)
+  t.draw()
+  assert_false(picked_is_all(), msg="let go of: not picked later either")
+  // reading failed: offered no more, ⌘A reads nothing
+  read.val = false
+  can.val = false
+  t.draw()
+  assert_eq(t.edit_can() & @hostapi.text_menu_select_all, 0, msg="not offered once reading failed")
+  let before = reads.val
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_eq(reads.val, before)
+  assert_false(picked_is_all())
+}
+
+///|
+test "words_select_all: rows scrolled through while all of a document is picked keep no more of what is told of them than what shows" {
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=140.0)
+  t.check_looks(false)
+  let place : @view.ListPlace[Int] = @view.ListPlace::new()
+  let nodes : Map[Int, @view.View] = Map([])
+  let whole = select_all_doc_text(n=400)
+  set_view_app(fn(root) { select_all_doc(root, place, nodes, n=400, all=Some(fn() { (whole, "") })) })
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  let mut most = 0
+  for k = 0; k < 400; k = k + 6 {
+    place.bring(k)
+    t.draw()
+    let held = picked_spans_said.length() + picked_row_said.length()
+    if held > most {
+      most = held
+    }
+  }
+  assert_true(picked_is_all())
+  assert_true(most < 200, msg="held \{most}")
 }
