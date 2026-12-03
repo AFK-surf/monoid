@@ -13,7 +13,7 @@ import { test } from "node:test";
 import { type Again, Logins, type Login, Refused, slackPage } from "../src/logins/index.ts";
 import type { Callback } from "../src/logins/relay.ts";
 import { asksEnter, commandWords, deviceCodeIn, deviceUrls, loopbackOf, plainText, programOf, prompts, saysDone, storesSecret, unwrapped, urlsIn } from "../src/ops/command-output.ts";
-import { COLS, LoginRun, QUIET_MS, STALL_MS, TIMEOUT_MS } from "../src/logins/run.ts";
+import { COLS, lastLines, LoginRun, QUIET_MS, STALL_MS, TIMEOUT_MS } from "../src/logins/run.ts";
 import { Fibers } from "../src/ops/fibers.ts";
 import { routes } from "../src/api/routes/logins.ts";
 import { act, againNotice, endedNotice, loginTools, promptNotice, screenFor } from "../src/logins/tool.ts";
@@ -1185,4 +1185,13 @@ test("what a Slack login card shows: a device code's page and code, or a page th
   assert.equal(slackPage({ ...base, step: "device", url: "https://github.com/login/device" }), null);
   assert.equal(slackPage({ ...base, step: "open", url: "https://accounts.google.com/x", paste: true, state: "verifying" }), null);
   assert.equal(slackPage({ ...base, step: "device", url: "https://github.com/login/device", code: "ABCD-1234", endedAt: 2 }), null);
+});
+
+test("lastLines keeps trailing error lines instead of front-truncating past a long URL", () => {
+  const longUrl = `https://auth.example.com/authorize?scope=${"a".repeat(780)}`;
+  assert.equal(lastLines(`Visit: ${longUrl}\nError: token exchange failed`), "Error: token exchange failed");
+  const oneHuge = `${"z".repeat(900)}FINAL_ERR`;
+  const trimmed = lastLines(oneHuge);
+  assert.equal([...trimmed].length, 800);
+  assert.ok(trimmed.startsWith("…") && trimmed.endsWith("FINAL_ERR"), trimmed);
 });

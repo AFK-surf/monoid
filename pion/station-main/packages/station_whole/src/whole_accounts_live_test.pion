@@ -478,6 +478,43 @@ test "wave17e4c: LoginJob lifecycle (claude code flow, codex device flow, timeou
   if mgr.active_count() != 0 {
     panic("stop_all must terminate all active login jobs")
   }
+
+  // 5. Claude non-zero exit after submit_code prefers post-code stderr over the startup banner/long OAuth URL;
+  //    non-zero exit before submit_code keeps the trailing error instead of front-truncating at 600 chars.
+  let scope_pad = StringBuilder::new()
+  for _i in 0..<520 { scope_pad.write_string("s") }
+  let long_url = "https://claude.com/cai/oauth/authorize?code=true&scope=" + scope_pad.to_string() + "&state=st99"
+  let prompt = "Opening browser to sign in...\nIf the browser didn't open, visit: " + long_url + "\nPaste code here if prompted > "
+  let _ = mgr.start("p-post-err", "claude", "/tmp/home-post-err", None, "/", 11000L, 1795862111000L, station_ops::Lang::En)
+  let ev_post = spawned_ev_ids[spawned_ev_ids.length() - 1]
+  let _ = mgr.handle_sys_event(ev_post, station_sys::SysEvent::ProcStdout(prompt.to_bytes()))
+  match mgr.submit_code("p-post-err", "bad#st99", 11100L, station_ops::Lang::En) {
+    Ok(_) => ()
+    Err(e) => panic("submit_code failed: " + e.message)
+  }
+  let post_stderr = "Couldn't log in: That code wasn't accepted. Sign in again to get a new code.\n"
+  let _ = mgr.handle_sys_event(ev_post, station_sys::SysEvent::ProcStderr(post_stderr.to_bytes()))
+  let _ = mgr.handle_sys_event(ev_post, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 1, signal: 0, signal_name: "" }))
+  match mgr.get("p-post-err") {
+    Some(j) if j.state == "failed" && j.error == Some("Couldn't log in: That code wasn't accepted. Sign in again to get a new code.") => ()
+    Some(j) => panic("expected clean post-code error, got: " + j.state + " / " + j.error.unwrap_or("<none>"))
+    None => panic("missing p-post-err job")
+  }
+
+  let _ = mgr.start("p-pre-err", "claude", "/tmp/home-pre-err", None, "/", 12000L, 1795862112000L, station_ops::Lang::En)
+  let ev_pre = spawned_ev_ids[spawned_ev_ids.length() - 1]
+  let _ = mgr.handle_sys_event(ev_pre, station_sys::SysEvent::ProcStdout(prompt.to_bytes()))
+  let _ = mgr.handle_sys_event(ev_pre, station_sys::SysEvent::ProcStderr("OAuth handshake failed: network unreachable\n".to_bytes()))
+  let _ = mgr.handle_sys_event(ev_pre, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 1, signal: 0, signal_name: "" }))
+  match mgr.get("p-pre-err") {
+    Some(j) if j.state == "failed" => {
+      let err = j.error.unwrap_or("")
+      if !err.contains("OAuth handshake failed: network unreachable") || err.contains("/oauth/authorize?") {
+        panic("expected trailing error without long URL, got: " + err)
+      }
+    }
+    _ => panic("expected failed p-pre-err job")
+  }
 }
 
 test "kiro sign-in: in a terminal, its menu answered with the way asked for, another way's refused, the sign-in there set aside and put back" {
