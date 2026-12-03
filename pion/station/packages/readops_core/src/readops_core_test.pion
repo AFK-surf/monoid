@@ -354,20 +354,19 @@ test "readops_core: tally_background_selected_json_str preserves numeric key ord
   )
 }
 
-
 test "readops_core: cmft_channel_author_name and cmft_display_from_legacy clean legacy CMFT rows" {
   assert(cmft_channel_author_name("channel:Alice") == "Alice")
   assert(cmft_channel_author_name("channel:user") == "Comma")
   assert(cmft_is_generic_channel_author("channel:user"))
   assert(!cmft_is_generic_channel_author("channel:Alice"))
   let raw =
-    "<cmft-event id=\"cft_1\" event_kind=\"user_message\" channel=\"slack\">\n" +
-    "trusted_origin: {\"provider\":\"slack\",\"provider_context\":{\"sender_name\":\"Alice\"}}\n" +
-    "</cmft-event id=\"cft_1\">\n" +
-    "--- cmft-body-cft_1 ---\n" +
-    "<system-reminder>Internal</system-reminder>\n" +
-    "Slack message from Alice in #ops (C1):\nHello from Slack\n" +
-    "--- /cmft-body-cft_1 ---"
+  "<cmft-event id=\"cft_1\" event_kind=\"user_message\" channel=\"slack\">\n" +
+  "trusted_origin: {\"provider\":\"slack\",\"provider_context\":{\"sender_name\":\"Alice\"}}\n" +
+  "</cmft-event id=\"cft_1\">\n" +
+  "--- cmft-body-cft_1 ---\n" +
+  "<system-reminder>Internal</system-reminder>\n" +
+  "Slack message from Alice in #ops (C1):\nHello from Slack\n" +
+  "--- /cmft-body-cft_1 ---"
   match cmft_display_from_legacy(raw) {
     Some((text, sender)) => {
       assert(text == "Hello from Slack")

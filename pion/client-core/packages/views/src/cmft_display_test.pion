@@ -11,13 +11,13 @@ test "cmft_display: cleans legacy <cmft-event>, truncated preview, and channel: 
   cmft_v_assert(!cmft_view_is_generic_channel_author("channel:Alice"), "non-generic channel:Alice")
 
   let legacy =
-    "<cmft-event id=\"cft_1\" event_kind=\"user_message\" channel=\"slack\">\n" +
-    "trusted_origin: {\"provider\":\"slack\",\"provider_context\":{\"sender_name\":\"Alice\"}}\n" +
-    "</cmft-event id=\"cft_1\">\n" +
-    "--- cmft-body-cft_1 ---\n" +
-    "<system-reminder>Internal prompt</system-reminder>\n" +
-    "Slack message from Alice in #ops (C1):\nHello from Slack\n" +
-    "--- /cmft-body-cft_1 ---"
+  "<cmft-event id=\"cft_1\" event_kind=\"user_message\" channel=\"slack\">\n" +
+  "trusted_origin: {\"provider\":\"slack\",\"provider_context\":{\"sender_name\":\"Alice\"}}\n" +
+  "</cmft-event id=\"cft_1\">\n" +
+  "--- cmft-body-cft_1 ---\n" +
+  "<system-reminder>Internal prompt</system-reminder>\n" +
+  "Slack message from Alice in #ops (C1):\nHello from Slack\n" +
+  "--- /cmft-body-cft_1 ---"
   match cmft_view_extract_legacy(legacy) {
     Some((text, sender)) => {
       cmft_v_assert(text == "Hello from Slack", "legacy body: " + text)
@@ -27,9 +27,9 @@ test "cmft_display: cleans legacy <cmft-event>, truncated preview, and channel: 
   }
 
   let truncated =
-    "<cmft-event id=\"cft_2\" event_kind=\"user_message\" channel=\"slack\">\n" +
-    "trusted_origin: {\"provider\":\"slack\",\"provider_context\":{\"sender_name\":\"Alice\"}}\n" +
-    "reply_target: {\"channel\":\"C1\"}"
+  "<cmft-event id=\"cft_2\" event_kind=\"user_message\" channel=\"slack\">\n" +
+  "trusted_origin: {\"provider\":\"slack\",\"provider_context\":{\"sender_name\":\"Alice\"}}\n" +
+  "reply_target: {\"channel\":\"C1\"}"
   match cmft_view_extract_preview(truncated) {
     Some((text, sender)) => {
       cmft_v_assert(text == "[Slack]", "truncated preview: " + text)
