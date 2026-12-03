@@ -14,6 +14,13 @@ fn emit_form_topics_refresh(sess : RuntimeSession) -> Unit {
   }
 }
 
+/// A chat's pages that show all of it told again (`sync::chat_page_topic_names`).
+fn emit_page_topics_refresh(sess : RuntimeSession) -> Unit {
+  for name in sync::chat_page_topic_names() {
+    emit_topic_refresh(sess, name)
+  }
+}
+
 /// Every topic `cause` reads again (`sync::topics_for_refresh`), in its order.
 fn emit_refresh_for(sess : RuntimeSession, cause : sync::RefreshCause) -> Unit {
   let topics = sync::topics_for_refresh(cause)

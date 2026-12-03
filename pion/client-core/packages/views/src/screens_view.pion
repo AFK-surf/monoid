@@ -602,3 +602,120 @@ pub fn project_terminals(held : Option[TerminalsHeld], open : Bool, confirmed : 
     ("confirmed", base_codec::json_bool(known && confirmed)),
   ])
 }
+
+/// What a link to one of a station's screens shows in a message (the `screenCard` topic, `screens.ts` `screenCard`):
+/// the screen as its station's list has it; one the list no longer has, as gone; one of a station not reached, as
+/// what its id says it is.
+pub fn screen_card(env : ScreensEnv, held : Option[ScreensHeld], online : Bool, id : String) -> base_codec::Json {
+  let listed = project_screens(env, held, online, held.is_some(), false)
+  match base_codec::json_get(listed, "screens") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for s in xs {
+        if sv_str(s, "id") == Some(id) {
+          return base_codec::json_obj([
+            ("kind", match base_codec::json_get(s, "kind") { Some(k) => k; None => base_codec::json_str("desktop") }),
+            ("title", match base_codec::json_get(s, "title") { Some(k) => k; None => base_codec::json_str("") }),
+            ("line", match base_codec::json_get(s, "line") { Some(k) => k; None => base_codec::json_str("") }),
+            ("link", match base_codec::json_get(s, "link") { Some(k) => k; None => base_codec::json_str("") }),
+            ("gone", base_codec::json_bool(false)),
+            ("peek", base_codec::json_bool(sv_true(s, "peek"))),
+            ("width", match base_codec::json_get(s, "width") { Some(k) => k; None => base_codec::json_int(0) }),
+            ("height", match base_codec::json_get(s, "height") { Some(k) => k; None => base_codec::json_int(0) }),
+          ])
+        }
+      }
+    }
+    _ => ()
+  }
+  let colon = id.index_of(":")
+  let head = if colon < 0 { id } else { id.slice(0, colon) }
+  let kind = if id.starts_with("android:") { "simulator" } else { screen_kind_of(Some(base_codec::json_str(head))) }
+  let outdated = match held { Some(h) => h.outdated; None => false }
+  let gone = held.is_some() && !outdated && online
+  let line = if gone {
+    i18n::tr(env.lang, "core-views.screen.gone")
+  } else if outdated {
+    i18n::tr(env.lang, "core-views.screen.outdated")
+  } else {
+    i18n::tr(env.lang, "core-views.screen.remote")
+  }
+  base_codec::json_obj([
+    ("kind", base_codec::json_str(kind)),
+    ("title", base_codec::json_str(screen_kind_words(kind, id, env.lang))),
+    ("line", base_codec::json_str(line)),
+    ("link", base_codec::json_str((env.link_of)(id))),
+    ("gone", base_codec::json_bool(gone)),
+    ("peek", base_codec::json_bool(false)),
+    ("width", base_codec::json_int(0)),
+    ("height", base_codec::json_int(0)),
+  ])
+}
+
+/// A terminal's folder's name (`terminals.ts` `folderName`): its last part, `/` for the top.
+fn terminal_folder(cwd : String) -> String {
+  let mut end = cwd.length()
+  while end > 0 && (cwd.code_unit_at(end - 1) == 47 || cwd.code_unit_at(end - 1) == 92) {
+    end -= 1
+  }
+  if end == 0 {
+    return "/"
+  }
+  let mut at = -1
+  for i in 0..<end {
+    let c = cwd.code_unit_at(i)
+    if c == 47 || c == 92 {
+      at = i
+    }
+  }
+  cwd.slice(at + 1, end)
+}
+
+/// What a link to one of a station's terminals shows in a message (the `terminalCard` topic, `terminals.ts`
+/// `terminalCard`); `link` its page's path.
+pub fn terminal_card(held : Option[TerminalsHeld], online : Bool, id : String, link : String, lang : String) -> base_codec::Json {
+  if online {
+    let listed = project_terminals(held, false, held.is_some(), false)
+    match base_codec::json_get(listed, "terminals") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for t in xs {
+          if sv_str(t, "id") == Some(id) && !sv_true(t, "ended") {
+            let cwd = match sv_str(t, "cwd") { Some(c) => c; None => "" }
+            let parts : Array[String] = [cwd]
+            match sv_str(t, "typing") {
+              Some(n) => if n.length() > 0 {
+                parts.push(i18n::tr(lang, "core-views.terminal.typing", args=[("name", n)]))
+              }
+              None => ()
+            }
+            return base_codec::json_obj([
+              ("id", base_codec::json_str(id)),
+              ("title", base_codec::json_str(terminal_folder(cwd))),
+              ("line", base_codec::json_str(parts.join(" · "))),
+              ("link", base_codec::json_str(link)),
+              ("gone", base_codec::json_bool(false)),
+              ("cwd", base_codec::json_str(cwd)),
+            ])
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let outdated = match held { Some(h) => h.outdated; None => false }
+  let gone = held.is_some() && !outdated && online
+  let line = if gone {
+    i18n::tr(lang, "core-views.terminal.gone")
+  } else if outdated {
+    i18n::tr(lang, "core-views.terminal.outdated")
+  } else {
+    i18n::tr(lang, "core-views.terminal.remote")
+  }
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("title", base_codec::json_str(i18n::tr(lang, "core-views.terminal.title"))),
+    ("line", base_codec::json_str(line)),
+    ("link", base_codec::json_str(link)),
+    ("gone", base_codec::json_bool(gone)),
+    ("cwd", base_codec::json_str("")),
+  ])
+}
