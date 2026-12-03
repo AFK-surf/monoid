@@ -1035,3 +1035,45 @@ test "用量: cross-dimension only filter (model picked while chart is split by 
   assert_eq(legend_costs(), ["$21", "$9"], msg="cross-dimension only + day must show Opus 5.5 today costs")
   assert_true(t.find("日均") is None, msg="single-day view must not show daily average on calls")
 }
+
+///|
+test "usage: non-phone window warms usageWorkload before scroll while phone keeps cold open lazy" {
+  let medium_asks = Ref(0)
+  let t_med = setting_tester(Usage, 864.0, platform=2, h=954.0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "usageWorkload" {
+          medium_asks.val += 1
+        }
+        base.topic(name, params).get().snapshot()
+      },
+    }
+  })
+  t_med.draw()
+  t_med.run_for(@ui.move_most_ms)
+  assert_true(medium_asks.val > 0, msg="medium window must warm usageWorkload on open")
+  let asks_before = medium_asks.val
+  t_med.click(Radio, label="模型")
+  t_med.run_for(@ui.move_most_ms)
+  assert_eq(medium_asks.val, asks_before, msg="switching breakdown to 模型 must not issue a new usageWorkload fetch")
+  assert_true(
+    t_med.semantics().iter().any(fn(s) { s.label.contains("只看 Willow") }),
+    msg="switching breakdown to 模型 must reveal workload station rows immediately",
+  )
+  let phone_asks = Ref(0)
+  let t_phone = setting_tester(Usage, 390.0, platform=2, h=844.0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "usageWorkload" {
+          phone_asks.val += 1
+        }
+        base.topic(name, params).get().snapshot()
+      },
+    }
+  })
+  t_phone.draw()
+  t_phone.run_for(@ui.move_most_ms)
+  assert_eq(phone_asks.val, 0, msg="phone cold open must keep usageWorkload lazy")
+}
