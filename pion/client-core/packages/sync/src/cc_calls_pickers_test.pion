@@ -24,15 +24,9 @@ fn pt_chat_tabs(core : ClientCore, key : String) -> String {
   }
 }
 
-fn pt_told_prefs(core : ClientCore) -> Int {
-  let mut n = 0
-  for e in core.drain_frame() {
-    match e {
-      CoreEvent::OverlayApplied(_, _, kind) => if kind == "prefs" { n += 1 }
-      _ => ()
-    }
-  }
-  n
+/// What of the device's pages was told since last asked, taken (`take_device_touched`).
+fn pt_told(core : ClientCore) -> String {
+  core.take_device_touched().join(",")
 }
 
 test "4H-19 chat.find.go, chat.relayView, chat.relayMentions and commands.find answered of what is given, refused as calls.ts refuses" {
@@ -73,12 +67,12 @@ test "4H-19 chat.tabs.*: kept in the prefs by the page's key, moved and replaced
   let core = ch_core(rt, ChStation::new())
   ch_session(core)
   let key = ch_st("st1") + ":s-1"
-  let _ = core.drain_frame()
+  let _ = pt_told(core)
   ch_must(pt_s(ch_ok(core, 1, "chat.tabs.open", "{\"chat\":\"" + key + "\",\"tab\":\"jobs\"}")) == "null", "open answered null")
   let _ = ch_ok(core, 2, "chat.tabs.open", "{\"chat\":\"" + key + "\",\"tab\":\"s-1\"}")
   // (an agent's history opened before the other tabs)
   ch_must(pt_chat_tabs(core, key).starts_with("{\"tabs\":[\"s-1\",\"jobs\"],\"active\":\"s-1\""), "kept: " + pt_chat_tabs(core, key))
-  ch_must(pt_told_prefs(core) == 2, "the prefs and the chat told each time")
+  ch_must(pt_told(core) == "prefs,chat", "the prefs and the chat told, the device's")
   let _ = ch_ok(core, 3, "chat.tabs.move", "{\"chat\":\"" + key + "\",\"tab\":\"s-1\",\"to\":9}")
   ch_must(pt_chat_tabs(core, key).starts_with("{\"tabs\":[\"jobs\",\"s-1\"],\"active\":\"s-1\""), "moved to the end, the front kept: " + pt_chat_tabs(core, key))
   let _ = ch_ok(core, 4, "chat.tabs.replace", "{\"chat\":\"" + key + "\",\"tab\":\"files\",\"was\":\"jobs\"}")
@@ -88,16 +82,19 @@ test "4H-19 chat.tabs.*: kept in the prefs by the page's key, moved and replaced
   ch_must(pt_chat_tabs(core, key).starts_with("{\"tabs\":[\"files\",\"s-1\",\"s-9\"],\"active\":\"s-9\""), "opened as asked: " + pt_chat_tabs(core, key))
   let _ = ch_ok(core, 6, "chat.tabs.close", "{\"chat\":\"" + key + "\",\"tab\":\"files\"}")
   ch_must(pt_chat_tabs(core, key).contains("\"closed\":[{\"tabs\":[\"files\"],\"at\":0,\"active\":\"files\"}]"), "a closed batch (s-9 none of the chat's: the first in front) for reopening: " + pt_chat_tabs(core, key))
-  let _ = core.drain_frame()
+  let _ = pt_told(core)
   // moved where it is: nothing kept, nothing told
   let before = pt_chat_tabs(core, key)
   let _ = ch_ok(core, 7, "chat.tabs.move", "{\"chat\":\"" + key + "\",\"tab\":\"s-1\",\"to\":0}")
-  ch_must(pt_chat_tabs(core, key) == before && pt_told_prefs(core) == 0, "unchanged")
+  ch_must(pt_chat_tabs(core, key) == before && pt_told(core) == "", "unchanged")
   let _ = ch_ok(core, 8, "chat.tabs.reopen", "{\"chat\":\"" + key + "\"}")
   ch_must(pt_chat_tabs(core, key).starts_with("{\"tabs\":[\"files\",\"s-1\"],\"active\":\"files\""), "reopened in its place: " + pt_chat_tabs(core, key))
   // the chat topic says them
   let v = ch_topic(core, 9, "{\"topic\":\"chat\",\"station\":\"" + ch_st("st1") + "\",\"session\":\"s-1\"}")
   ch_must(pt_s(ch_at(v, ["tabs"])) == "{\"open\":[\"files\",\"s-1\"],\"shown\":\"files\"}", "the chat's tabs: " + pt_s(ch_at(v, ["tabs"])))
+  // a key of a station the account may not read: kept and told all the same, the device's
+  let _ = ch_ok(core, 92, "chat.tabs.open", "{\"chat\":\"elsewhere/st9:3\",\"tab\":\"jobs\"}")
+  ch_must(pt_chat_tabs(core, "elsewhere/st9:3").starts_with("{\"tabs\":[\"jobs\"]") && pt_told(core) == "prefs,chat", "told whatever station the key names")
   // asked wrong
   let (_, w1) = ch_refused(core, 10, "chat.tabs.move", "{\"chat\":\"" + key + "\",\"tab\":\"s-1\"}")
   ch_must(w1.contains("missing field `to`"), "move needs to: " + w1)
@@ -112,6 +109,9 @@ test "4H-19 chat.tabs.*: kept in the prefs by the page's key, moved and replaced
   let _ = ch_ok(core, 15, "chat.tabs.open", "{\"chat\":\"" + by_thread + "\",\"tab\":\"jobs\"}")
   let _ = ch_ok(core, 16, "chat.tabs.open", "{\"chat\":\"" + by_thread + "\",\"tab\":\"s-1\"}")
   ch_must(pt_chat_tabs(core, by_thread).starts_with("{\"tabs\":[\"s-1\",\"jobs\"]"), "the chat found by its thread: " + pt_chat_tabs(core, by_thread))
+  // asked with an empty session and its thread: an empty session is none, the tabs those kept by its thread
+  let v2 = ch_topic(core, 91, "{\"topic\":\"chat\",\"station\":\"" + ch_st("st1") + "\",\"session\":\"\",\"thread\":4}")
+  ch_must(pt_s(ch_at(v2, ["tabs"])) == "{\"open\":[\"s-1\",\"jobs\"],\"shown\":\"s-1\"}", "by its thread: " + pt_s(v2))
   let (code, _) = ch_refused(core, 14, "chat.tabs.spin", "{\"chat\":\"" + key + "\",\"tab\":\"s-1\"}")
   ch_must(code == "unknown_call", "no such action: " + code)
 }
@@ -173,6 +173,12 @@ test "4H-19 chat.outline.rows: the rows asked for of people's messages, who and 
   }
   let (_, w) = ch_refused(core, 2, "chat.outline.rows", "{\"station\":\"" + st + "\",\"thread\":7,\"seqs\":[" + many.join(",") + "]}")
   ch_must(w.contains("expected at most 100 seqs"), "at most 100: " + w)
+  // its workspace's permissions confirmed again: refused, nothing said
+  let gen = core.auth.workspace_auth_gen(CH_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(CH_WS, gen, 2L)
+  let (pending, _) = ch_refused(core, 31, "chat.outline.rows", "{\"station\":\"" + st + "\",\"thread\":7,\"seqs\":[1]}")
+  ch_must(pending == ClientCore::pending_confirm_err().code, "refused while confirmed again: " + pending)
+  core.membership.clear_pending_auth_confirm(CH_WS)
   let (bad, _) = ch_refused(core, 3, "chat.outline.rows", "{\"station\":\"nope\",\"thread\":7,\"seqs\":[]}")
   ch_must(bad == "invalid_params", "a station's address")
   // all of it held: answered at once
