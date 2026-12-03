@@ -394,13 +394,15 @@ test "personal lock R10: a restart whose aside write is waited on while the chai
   let ext = lw_person_add(mine, "u-alice", 1, lw_hash(n), lw_seed(1015))
   let _ = core.load_person_lock_json_inner(lw_codec([n, ext]), "u-alice", false)
   core.keep_person_lock_pinned("u-alice")
-  (held[0])(true)
   let _ = rt.run_ready()
-  // (the aside written: the pin's own chain write goes, and fails)
+  // (one write at a time, the aside first: no chain written while the aside's write is out)
+  lw_must(held.length() == 0, "no chain written before the aside")
+  h.hold.clear()
   (h.held[0])()
   let _ = rt.run_ready()
-  lw_must(held.length() == 2, "the pin's chain write out")
-  (held[1])(false)
+  // (what goes out is what went on, the pin's own way back gone with it; its write failing takes nothing back)
+  lw_must(held.length() == 1 && written[0].length() == 2, "what went on written")
+  (held[0])(false)
   let _ = rt.run_ready()
   lw_must(core.person_lock_root() == lw_hash(n) && core.person_lock_entries.length() == 2, "what went on kept: " + core.person_lock_entries.length().to_string())
   match core.lock_writes.person_writes.get("u-alice") {
@@ -660,4 +662,202 @@ test "personal lock R11: a pin whose aside's write is out as another account is 
     lw_must(h.kv.contains(personal_aside_key("u-alice")), "the aside written: " + v.to_string() + " " + h.held.length().to_string())
     lw_must(written.length() > 0 && written[written.length() - 1].length() == 2, "the chain written: " + v.to_string())
   }
+}
+
+test "personal lock R12: a restart while a pin's aside is written goes after it, and back where its own write fails, the restart told so" {
+  // (v = 1: the pin's aside's write fails as the restart waits)
+  for v in 0..<2 {
+    r12_restart_meanwhile(v)
+  }
+}
+
+fn r12_restart_meanwhile(v : Int) -> Unit {
+  let rt = effect::Runtime::new()
+  let mine = lw_seed(1212)
+  let h = PlHost::new(mine)
+  let kept : Array[(String, Int)] = []
+  let st = LwStation::new(rt)
+  let core = pl_core(rt, "pl-r12-restart-" + v.to_string(), h, st, kept)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let other = lw_seed(1213)
+  let o0 = pl_genesis(other, None)
+  pl_pin(core, [o0])
+  let fail = [true]
+  let written : Array[Array[base_codec::Json]] = []
+  core.set_on_person_lock_pinned(fn(_s : String, es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+    written.push(es)
+    done(!fail[0])
+  })
+  // (a pin putting an aside beside it, its aside's write out)
+  let o1 = lw_person_add(other, "u-alice", 1, lw_hash(o0), lw_seed(1214))
+  let x = lw_person_add(other, "u-alice", 1, lw_hash(o0), lw_seed(1215))
+  h.hold.push(personal_aside_key("u-alice"))
+  let got : Array[Bool] = []
+  core.personal_pin_k(core.personal_fence(), [o0, o1], Some([x]), fn(r : Result[Unit, protocol::CoreError]) -> Unit { got.push(r is Ok(_)) })
+  let _ = rt.run_ready()
+  lw_must(h.held.length() == 1 && written.length() == 0, "the pin's aside out, no chain before it")
+  // (begun anew here meanwhile: nothing more goes out while that write is out)
+  let _ = lw_call(core, 1201, "lock.restartOwn", "{\"workspace\":\"" + LW_WS + "\"}")
+  cloud.reply(200, base_codec::json_obj([]))
+  st.reply_any(200, "{}")
+  let _ = rt.run_ready()
+  lw_must(core.person_lock_entries.length() == 1 && core.person_lock_root() != lw_hash(o0), "the new root pinned")
+  lw_must(h.held.length() == 1 && written.length() == 0, "still one write out")
+  h.hold.clear()
+  h.hold_fails = v == 1
+  (h.held[0])()
+  h.hold_fails = false
+  let _ = rt.run_ready()
+  // (the restart's own write failing: back to what went on before it, the restart refused and the pin told so)
+  lw_must(written.length() >= 1 && written[0].length() == 1, "the new root written after the aside")
+  lw_must(lw_err(lw_frame(lw_frames(core), 1201)) == "storage", "the restart refused")
+  lw_must(got == [false], "the pin told")
+  lw_must(core.person_lock_root() == lw_hash(o0) && core.person_lock_entries.length() == 2 && core.person_lock_aside.length() == 1, "back to what went on, its aside")
+  // (another account mounted and this one again: still what went on)
+  core.account_epoch += 1L
+  core.person_lock_entries = []
+  core.person_lock_aside = []
+  let _ = core.load_person_lock_json(lw_codec([o0]), "u-alice")
+  lw_must(core.person_lock_root() == lw_hash(o0) && core.person_lock_entries.length() == 2, "what went on put up again")
+  // (the disk writing again: what went on is written, chain and aside)
+  fail[0] = false
+  core.retry_person_write("u-alice")
+  let _ = rt.run_ready()
+  let last = written[written.length() - 1]
+  lw_must(last.length() == 2 && lock_entry_hash(codec_to_form(last[0]), native_lock_crypto()) == lw_hash(o0), "what went on written")
+  match h.kv.get(personal_aside_key("u-alice")) {
+    Some(t) => lw_must(t == base_codec::json_stringify(base_codec::json_arr([form_to_codec(x)])), "its aside written")
+    None => panic("its aside not written")
+  }
+}
+
+test "personal lock R12: two pins' asides are written one at a time, the later last" {
+  let rt = effect::Runtime::new()
+  let mine = lw_seed(1222)
+  let h = PlHost::new(mine)
+  let kept : Array[(String, Int)] = []
+  let core = pl_core(rt, "pl-r12-asides", h, LwStation::new(rt), kept)
+  let other = lw_seed(1223)
+  let o0 = pl_genesis(other, None)
+  pl_pin(core, [o0])
+  let o1 = lw_person_add(other, "u-alice", 1, lw_hash(o0), lw_seed(1224))
+  let x1 = lw_person_add(other, "u-alice", 1, lw_hash(o0), lw_seed(1225))
+  let x2 = lw_person_add(other, "u-alice", 1, lw_hash(o0), lw_seed(1226))
+  h.hold.push(personal_aside_key("u-alice"))
+  let got : Array[Bool] = []
+  core.personal_pin_k(core.personal_fence(), [o0, o1], Some([x1]), fn(r : Result[Unit, protocol::CoreError]) -> Unit { got.push(r is Ok(_)) })
+  core.personal_pin_k(core.personal_fence(), [o0, o1], Some([x2]), fn(r : Result[Unit, protocol::CoreError]) -> Unit { got.push(r is Ok(_)) })
+  let _ = rt.run_ready()
+  lw_must(h.held.length() == 1, "one aside's write out at a time")
+  (h.held[0])()
+  let _ = rt.run_ready()
+  lw_must(h.held.length() == 2, "the later aside's write after it")
+  (h.held[1])()
+  let _ = rt.run_ready()
+  lw_must(got == [true, true], "both written")
+  let want = base_codec::json_stringify(base_codec::json_arr([form_to_codec(x2)]))
+  // (what a start reads again: the later aside)
+  match h.kv.get(personal_aside_key("u-alice")) {
+    Some(t) => lw_must(t == want, "the later aside on the disk")
+    None => panic("no aside on the disk")
+  }
+}
+
+test "personal lock R12: a pin's chain is written only once its aside is, whatever a retry finds" {
+  let rt = effect::Runtime::new()
+  let mine = lw_seed(1232)
+  let h = PlHost::new(mine)
+  let kept : Array[(String, Int)] = []
+  let core = pl_core(rt, "pl-r12-order", h, LwStation::new(rt), kept)
+  let other = lw_seed(1233)
+  let o0 = pl_genesis(other, None)
+  pl_pin(core, [o0])
+  let written : Array[Array[base_codec::Json]] = []
+  core.set_on_person_lock_pinned(fn(_s : String, es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+    written.push(es)
+    done(true)
+  })
+  let o1 = lw_person_add(other, "u-alice", 1, lw_hash(o0), lw_seed(1234))
+  let x = lw_person_add(other, "u-alice", 1, lw_hash(o0), lw_seed(1235))
+  h.fail_writes.push(personal_aside_key("u-alice"))
+  let got : Array[Bool] = []
+  core.personal_pin_k(core.personal_fence(), [o0, o1], Some([x]), fn(r : Result[Unit, protocol::CoreError]) -> Unit { got.push(r is Ok(_)) })
+  let _ = rt.run_ready()
+  lw_must(got == [false] && written.length() == 0, "the aside not written, the chain not asked")
+  // (retried, the aside's write out and failing again: still no chain)
+  h.hold.push(personal_aside_key("u-alice"))
+  h.hold_fails = true
+  core.retry_person_write("u-alice")
+  let _ = rt.run_ready()
+  lw_must(h.held.length() == 1 && written.length() == 0, "the aside out, no chain beside it")
+  (h.held[0])()
+  let _ = rt.run_ready()
+  lw_must(written.length() == 0, "the aside failed: no chain")
+  // (retried, the aside written: the chain after it)
+  h.hold_fails = false
+  core.retry_person_write("u-alice")
+  let _ = rt.run_ready()
+  lw_must(h.held.length() == 2 && written.length() == 0, "the aside out again, no chain yet")
+  (h.held[1])()
+  let _ = rt.run_ready()
+  lw_must(written.length() == 1 && written[0].length() == 2, "the chain written after the aside")
+}
+
+test "personal lock R12: an aside that waits stays waiting as the chain is written again" {
+  let rt = effect::Runtime::new()
+  let mine = lw_seed(1242)
+  let h = PlHost::new(mine)
+  let kept : Array[(String, Int)] = []
+  let core = pl_core(rt, "pl-r12-waits", h, LwStation::new(rt), kept)
+  let other = lw_seed(1243)
+  let o0 = pl_genesis(other, None)
+  pl_pin(core, [o0])
+  let o1 = lw_person_add(other, "u-alice", 1, lw_hash(o0), lw_seed(1244))
+  let x = lw_person_add(other, "u-alice", 1, lw_hash(o0), lw_seed(1245))
+  h.fail_writes.push(personal_aside_key("u-alice"))
+  let got : Array[Bool] = []
+  core.personal_pin_k(core.personal_fence(), [o0, o1], Some([x]), fn(r : Result[Unit, protocol::CoreError]) -> Unit { got.push(r is Ok(_)) })
+  let _ = rt.run_ready()
+  lw_must(got == [false] && !h.kv.contains(personal_aside_key("u-alice")), "the aside not written")
+  // (the chain pinned again, the cloud telling of it: its aside, still waiting, written first)
+  core.keep_person_lock_pinned("u-alice")
+  let _ = rt.run_ready()
+  lw_must(h.kv.contains(personal_aside_key("u-alice")), "the aside that waited written")
+}
+
+test "personal lock R12: a restart taken back as its aside's write fails gives back the aside's own write that waited" {
+  let rt = effect::Runtime::new()
+  let mine = lw_seed(1252)
+  let h = PlHost::new(mine)
+  let kept : Array[(String, Int)] = []
+  let st = LwStation::new(rt)
+  let core = pl_core(rt, "pl-r12-back-aside", h, st, kept)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let other = lw_seed(1253)
+  let o0 = pl_genesis(other, None)
+  pl_pin(core, [o0])
+  let o1 = lw_person_add(other, "u-alice", 1, lw_hash(o0), lw_seed(1254))
+  let x = form_to_codec(o1)
+  core.person_lock_aside = [x]
+  h.kv.set(personal_aside_key("u-alice"), base_codec::json_stringify(base_codec::json_arr([x])))
+  // (a pin taking the aside onto the chain, letting it go aside, that write failing; then a restart, its own aside's
+  // write failing too)
+  h.fail_writes.push(personal_aside_key("u-alice"))
+  h.fail_writes.push(personal_aside_key("u-alice"))
+  let got : Array[Bool] = []
+  core.personal_pin_k(core.personal_fence(), [o0, o1], None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { got.push(r is Ok(_)) })
+  let _ = rt.run_ready()
+  lw_must(got == [false], "the pin refused")
+  let _ = lw_call(core, 1251, "lock.restartOwn", "{\"workspace\":\"" + LW_WS + "\"}")
+  cloud.reply(200, base_codec::json_obj([]))
+  st.reply_any(200, "{}")
+  let _ = rt.run_ready()
+  lw_must(lw_err(lw_frame(lw_frames(core), 1251)) == "storage", "the restart refused")
+  lw_must(core.person_lock_root() == lw_hash(o0) && core.person_lock_entries.length() == 2, "back to what the pin put")
+  // (the disk writing again: the aside the pin let go of is let go of there too)
+  core.retry_person_write("u-alice")
+  let _ = rt.run_ready()
+  lw_must(!h.kv.contains(personal_aside_key("u-alice")), "the aside let go of on the disk")
 }

@@ -898,10 +898,10 @@ fn ClientCore::personal_pin_k(
       }
     }
   }
-  // (taken back only while what is pinned is still this pin's: never what moved on from it since, `#pinned.get(sub) === entries`)
-  let pinned_fp = person_lock_entries_fingerprint(self.person_lock_entries)
-  let write_chain = fn() -> Unit {
-    // (the chain written is the one pinned for this account: never another account's, mounted since)
+  // (the aside first, then the chain, by the one write at a time of what waits for the person: a pin not taken back
+  // is this run's word before any disk is waited on, whichever account is mounted as its writes end, `#pinned.set`
+  // before `kept`; one taken back where a write of it fails, by that write itself, `rollbackPendingGenesis`)
+  self.keep_person_lock_pinned_k(sub, rollback_to=if rollback { Some((was, had)) } else { None }, aside_changed=aside_changed, fn(ok : Bool) -> Unit {
     match self.personal_fence_broken(fence) {
       Some(e) => {
         k(Err(e))
@@ -909,86 +909,21 @@ fn ClientCore::personal_pin_k(
       }
       None => ()
     }
-    // (a pin taken back where its write fails is taken back by that write itself, what it went in place of the word
-    // again for whichever mount is up, `rollbackPendingGenesis`)
-    // (the aside's write waited on: a chain moved on meanwhile is no pin of this one's to take back)
-    let rollback_to = if rollback && person_lock_entries_fingerprint(self.person_lock_entries) == pinned_fp { Some((was, had)) } else { None }
-    self.keep_person_lock_pinned_k(sub, rollback_to=rollback_to, fn(ok : Bool) -> Unit {
-      match self.personal_fence_broken(fence) {
-        Some(e) => {
-          k(Err(e))
-          return
-        }
-        None => ()
-      }
-      if !ok {
-        k(Err(personal_err("storage", "the person's own lock was not kept on this device")))
-        return
-      }
-      // (the genesis kept, pinned now and not the root a restart goes in place of: let go of)
-      match st.cloud_genesis {
-        Some((rep, _)) => {
-          let now_root = self.person_lock_root()
-          if now_root.length() > 0 && (match rep { None => true; Some(r) => now_root != r }) {
-            self.personal_clear_genesis(fence)
-          }
-        }
-        None => ()
-      }
-      k(Ok(()))
-    })
-  }
-  if !aside_changed {
-    write_chain()
-    return
-  }
-  // (a pin not taken back is this run's word before any disk is waited on, chain and aside, whichever account is
-  // mounted as the aside's write ends, `#pinned.set` before `kept`)
-  let off_fp = person_lock_entries_fingerprint(off)
-  if !rollback {
-    let w = self.person_write_of(sub)
-    w.latest = next.copy()
-    w.aside = off.copy()
-    w.deleting = false
-    w.kept = false
-    w.aside_kept = false
-    w.rollback_to = None
-    if w.writing {
-      w.again = true
+    if !ok {
+      k(Err(personal_err("storage", "the person's own lock was not kept on this device")))
+      return
     }
-  }
-  self.personal_write(personal_aside_key(sub), if off.length() == 0 { None } else { Some(base_codec::json_arr(off)) }, fn(r : Result[Unit, String]) -> Unit {
-    if !rollback && r is Ok(_) {
-      match self.lock_writes.person_writes.get(sub) {
-        Some(w) => if person_lock_entries_fingerprint(w.aside) == off_fp { w.aside_kept = true }
-        None => ()
-      }
-    }
-    match self.personal_fence_broken(fence) {
-      Some(e) => {
-        if !rollback {
-          self.retry_person_write(sub)
+    // (the genesis kept, pinned now and not the root a restart goes in place of: let go of)
+    match st.cloud_genesis {
+      Some((rep, _)) => {
+        let now_root = self.person_lock_root()
+        if now_root.length() > 0 && (match rep { None => true; Some(r) => now_root != r }) {
+          self.personal_clear_genesis(fence)
         }
-        k(Err(e))
-        return
       }
       None => ()
     }
-    match r {
-      Ok(_) => write_chain()
-      Err(e) => {
-        // (the aside not written, the chain never asked: the pin taken back here, while it is still the one pinned; one
-        // not taken back waits, chain and aside, to be written again whichever account is mounted)
-        if rollback && person_lock_entries_fingerprint(self.person_lock_entries) == pinned_fp {
-          self.person_lock_entries = was
-          self.person_lock_aside = had
-          self.refresh_all_moved_effective()
-          self.wake_paused_stations_on_lock_change("")
-          self.pair_told(false, true)
-        }
-        k(Err(personal_err("storage", e)))
-      }
-    }
+    k(Ok(()))
   })
 }
 

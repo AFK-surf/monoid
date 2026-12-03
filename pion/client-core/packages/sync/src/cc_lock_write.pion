@@ -152,11 +152,10 @@ struct PersonWrite {
   waiting : Array[(Bool) -> Unit]
   // the latest is the lock let go of (`forget`), written as none: a disk read after it never pins what it kept again
   mut deleting : Bool
-  // the aside beside the latest (`#aside`), what a mount again puts up with it; whether it is written as it is, and
-  // whether a write of it is out
+  // the aside beside the latest (`#aside`), what a mount again puts up with it, and whether it is written as it is
+  // (written before the chain, by the same one write at a time)
   mut aside : Array[base_codec::Json]
   mut aside_kept : Bool
-  mut aside_writing : Bool
   // what a pin goes in place of where its write fails (`rollbackPendingGenesis`: a first pin, none; a restart, the
   // root before), for the write of that pin alone
   mut rollback_to : Option[PersonRollback]
@@ -169,6 +168,8 @@ struct PersonRollback {
   was : Array[base_codec::Json]
   had : Array[base_codec::Json]
   was_kept : Bool
+  // (whether the aside it goes back to was written as it is then)
+  was_aside_kept : Bool
   // (none before it but a lock let go of whose deletion waits: that deletion the word again)
   was_deleting : Bool
 }
