@@ -34,14 +34,15 @@ struct StreamWoke {
   mut hurried : Int
   // the wall clock beside the runtime's (`host.nowMs` beside `monotonicMs`): a freeze the runtime's does not show
   mut wall_now : Option[() -> Int64]
-  // a reconnect waiting: a wake takes it out of its wait
+  // a reconnect waiting: a wake takes it out of its wait; each wait numbered, so one ended late lets go of none after it
   mut waiting : Option[effect::Deferred[Unit]]
+  mut wait_gen : Int
   // the running stream's watch for silence
   mut idle : Option[effect::Fiber[Unit]]
 }
 
 fn StreamWoke::new() -> StreamWoke {
-  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, idle: None }
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None }
 }
 
 /// The wall clock to measure freezes by (`host.nowMs`); none: the runtime's alone.
@@ -205,6 +206,12 @@ fn StationEvents::idle_wait_k(
   })
 }
 
+/// A reconnect's wait let go of (a stop, a pause, a reset): its own end, when it comes, lets go of nothing after it.
+fn StationEvents::drop_wait(self : StationEvents) -> Unit {
+  self.woke.waiting = None
+  self.woke.wait_gen += 1
+}
+
 /// The running stream's watch for silence let go of (a stop, a pause, a new stream, its end).
 fn StationEvents::stop_idle_watch(self : StationEvents) -> Unit {
   match self.woke.idle {
@@ -219,6 +226,8 @@ fn StationEvents::stop_idle_watch(self : StationEvents) -> Unit {
 /// A reconnect's wait (`delay` ms), cut short by a wake (`#followBacks`' `woken`): `true` where a wake ended it.
 fn StationEvents::wait_or_wake_k(self : StationEvents, delay : Int, k : (effect::Exit[Bool]) -> Unit) -> Unit {
   let woken : effect::Deferred[Unit] = effect::Deferred::new()
+  self.woke.wait_gen += 1
+  let mine = self.woke.wait_gen
   self.woke.waiting = Some(woken)
   effect::race_first_k(
     fn(rk : (effect::Exit[Bool]) -> Unit) -> Unit {
@@ -239,8 +248,10 @@ fn StationEvents::wait_or_wake_k(self : StationEvents, delay : Int, k : (effect:
       })
     },
     fn(ex : effect::Exit[Bool]) -> Unit {
-      // (one wait at a time: whichever ended it, it is let go of before the next)
-      self.woke.waiting = None
+      // (its own wait alone: one interrupted late, a stream started anew meanwhile, never lets go of the next's)
+      if self.woke.wait_gen == mine {
+        self.woke.waiting = None
+      }
       k(ex)
     },
   )

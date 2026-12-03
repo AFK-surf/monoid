@@ -204,3 +204,63 @@ test "woke: a wake during a hedge's grace leaves the hedge to the dials it begin
   }
   woke_close(net, client, server)
 }
+
+fn woke_usable(client : Mesh) -> Int {
+  let mut n = 0
+  for l in client.live {
+    if l.usable() {
+      n += 1
+    }
+  }
+  n
+}
+
+test "woke: a wake-triggered dial whose caller went interrupts its dials and keeps nothing that comes through after" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  // (the hedge's relay slow: its link would come through well after the caller went)
+  let _ = net.relay(sim_r2, 1000)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1, sim_r2])
+  let peer = server.device_id()
+  let _ = woke_link(net, client, peer, theirs=Some([sim_r2]))
+  net.rt.advance(tick_ms * 2 + 200)
+  let before = woke_usable(client)
+  r1.down = true
+  let place = Place::{ link_scope: "", peer: peer }
+  let answered : Array[String] = []
+  let caller = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.dial_all_k(
+      place,
+      sim_creds("cancel"),
+      false,
+      fn(ex : effect::Exit[Link]) -> Unit {
+        answered.push(
+          match ex {
+            effect::Exit::Succeeded(_) => "link"
+            effect::Exit::Failed(_) => "failed"
+            effect::Exit::Interrupted => "interrupted"
+          },
+        )
+        fk(effect::Exit::Succeeded(()))
+      },
+      wake=true,
+    )
+  })
+  // the hedge under way, then its caller let go (a race the old link won, an opening ended)
+  net.rt.advance(wake_hedge_dial_ms + 500)
+  caller.interrupt()
+  let _ = net.rt.run_ready()
+  let mut waiting = 0
+  for d in net.dials {
+    if d.side == 0 {
+      waiting += 1
+    }
+  }
+  woke_must(waiting == 0, "every dial under way given up with its caller: " + waiting.to_string())
+  // the hedge's relay and the main one both come through later: nothing of either kept
+  r1.down = false
+  net.rt.advance(connect_timeout_ms + onto_max_ms)
+  woke_must(answered.length() == 0 || answered[0] == "interrupted", "the caller told nothing but its interruption")
+  woke_must(woke_usable(client) == before, "no link kept after the caller went: " + woke_usable(client).to_string() + " vs " + before.to_string())
+  woke_close(net, client, server)
+}

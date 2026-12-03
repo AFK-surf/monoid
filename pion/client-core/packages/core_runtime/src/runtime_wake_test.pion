@@ -80,3 +80,14 @@ test "runtime wake: the stations of the workspace in view are told first" {
   let again = wake_stations(sess)
   rw_must(again[0] == IT_WS2 + "/" + IT_ST2, "follows the view")
 }
+
+test "runtime wake: a station attached but never up yet is told too" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let st = IT_WS2 + "/" + IT_ST3
+  sess.core.attach_station_transport(st, offline_transport(), workspace=IT_WS2)
+  rw_must(sess.station_online.get(st).is_none() && sess.mesh_transports.get(st).is_none(), "neither up nor on the mesh")
+  rw_must(wake_stations(sess).contains(st), "told all the same")
+  send(h, sess, "{\"id\":44,\"call\":\"client.wake\",\"params\":{\"away\":60000}}")
+  rw_must(rw_wake_gen(sess, st) == 1, "its stream noted the wake")
+}

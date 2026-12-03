@@ -87,7 +87,10 @@ fn wake_stations(sess : RuntimeSession) -> Array[String] {
   for st in sess.station_online.keys() {
     add(st)
   }
-  add(sess.core.station)
+  // (a station attached but never up yet, waiting to open again, is told too)
+  for st in sess.core.station_event_keys() {
+    add(st)
+  }
   let shown : Array[String] = []
   let rest : Array[String] = []
   for st in all {

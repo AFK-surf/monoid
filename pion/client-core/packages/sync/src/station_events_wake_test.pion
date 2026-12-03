@@ -233,3 +233,39 @@ test "wake: any wake takes a reconnect out of its wait; one told twice counts on
   env.rt.advance(60000)
   wk_must(env.streams.length() == 2, "a stopped stream opens nothing")
 }
+
+test "wake: a wait ended late lets go of none after it; a pause or a reset lets the wait go" {
+  let env = wk_env()
+  let woken : Array[String] = []
+  // one wait, then another put over it before the first ended (a stream begun anew at once)
+  let first = env.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    env.ev.wait_or_wake_k(60000, fn(_ : effect::Exit[Bool]) -> Unit { fk(effect::Exit::Succeeded(())) })
+  })
+  let _ = env.rt.run_ready()
+  let _ = env.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    env.ev.wait_or_wake_k(60000, fn(ex : effect::Exit[Bool]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(true) => woken.push("second")
+        _ => ()
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = env.rt.run_ready()
+  // the first ends only now: the second's wait stays to be woken
+  first.interrupt()
+  let _ = env.rt.run_ready()
+  wk_must(env.ev.woke.waiting.is_some(), "the later wait kept")
+  wk_wake(env, 1, counts=false)
+  wk_must(woken == ["second"], "the later wait woken")
+  // a stream waiting its backoff, paused for admission: the wait let go of
+  wk_end(env, 0, Some("drop"))
+  wk_must(env.ev.woke.waiting.is_some(), "waiting its backoff")
+  env.ev.pause_for_admission()
+  wk_must(env.ev.woke.waiting.is_none(), "a pause lets the wait go")
+  let _ = env.rt.run_ready()
+  wk_must(env.ev.woke.waiting.is_none(), "its end lets nothing else go")
+  env.ev.heard_wall_at = 5L
+  env.ev.reset_state()
+  wk_must(env.ev.heard_wall_at == -1L && env.ev.woke.waiting.is_none(), "a reset forgets when it was heard")
+}

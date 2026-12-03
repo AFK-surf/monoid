@@ -1107,6 +1107,7 @@ pub fn StationEvents::is_paused_for_admission(self : StationEvents) -> Bool {
 pub fn StationEvents::pause_for_admission(self : StationEvents) -> Unit {
   self.paused_for_admission = true
   self.clear_handover()
+  self.drop_wait()
   self.stream_epoch += 1L
   self.cancel_active_stream()
   match self.stream_fiber {
@@ -1134,6 +1135,8 @@ pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
   self.overview_refused = None
   self.clear_handover()
   self.heard_at = -1L
+  self.heard_wall_at = -1L
+  self.drop_wait()
   self.last_event_id = None
   self.cursor = store::EventCursor::new(None)
   self.heard_readings.clear()

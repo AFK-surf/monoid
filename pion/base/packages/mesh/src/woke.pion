@@ -1,5 +1,5 @@
-// What a wake does beyond telling the endpoint (`client/core-ts/src/mesh.ts` `#watch`, `#checkWoken`, `#pickHedgeRelays`,
-// the wake-triggered hedge of `#dialAll`; #9818): back from a short while away each link is asked first and only one
+// What a wake does beyond telling the endpoint (the TypeScript mesh's `#watch`, `#checkWoken`, `#pickHedgeRelays`, the
+// wake-triggered hedge of `#dialAll`): back from a short while away each link is asked first and only one
 // that does not answer is raced, and dials right after a wake hedge onto other relays sooner, away from the relay the
 // suspect link went by.
 
@@ -162,7 +162,7 @@ fn Mesh::check_woken(self : Mesh, place : Place, opening : Opening, link : Link,
           fk(effect::Exit::Succeeded(()))
           return
         }
-        // (the TypeScript mesh relaxes the station's narrowed hot relays here: this mesh narrows none)
+        // (the TypeScript mesh relaxes the peer's narrowed hot relays here: this mesh narrows none)
         if self.woke.gen == gen && self.woke.told != gen {
           self.woke.told = gen
           self.tell_network_change("short wake check timed out")
@@ -308,12 +308,18 @@ fn Mesh::pick_hedge_relays(self : Mesh, place : Place, limit : Int, suspect : Op
 struct WakeHedge {
   mut main_done : Bool
   mut settled : Bool
+  // the dial's caller went (interrupted): every link that comes through after is closed, never kept
+  mut cancelled : Bool
+  // the dials under way, interrupted with the caller; let go of once the dial is answered
+  mut fibers : Array[effect::Fiber[Unit]]
 }
 
 /// A wake-triggered dial of the main endpoint, hedged onto `hedges` (pinned relays) after `wake_hedge_dial_ms` unless
 /// it came through by then (`#dialAll`'s happy-eyeballs hedge at `WAKE_HEDGE_DIAL_MS`): the first through is the link,
 /// any other through after it a way to it as well. A hedge waits for nothing once the main dial ended, a wake came
-/// since or its wait overshot (the process frozen meanwhile); the main dial's failure is the dial's.
+/// since or its wait overshot (the process frozen meanwhile); the main dial's failure is the dial's. Its caller
+/// interrupted (a race let go, an opening ended), every dial under way is interrupted with it and any link that still
+/// comes through is closed (`DialControl.cancelled`).
 fn Mesh::dial_wake_hedged_k(
   self : Mesh,
   place : Place,
@@ -324,10 +330,21 @@ fn Mesh::dial_wake_hedged_k(
   traceparent : String = "",
 ) -> Unit {
   let gen = self.woke.gen
-  let st = WakeHedge::{ main_done: false, settled: false }
+  let st = WakeHedge::{ main_done: false, settled: false, cancelled: false, fibers: [] }
   let won : effect::Deferred[Link] = effect::Deferred::new()
   let abort : effect::Deferred[Unit] = effect::Deferred::new()
-  let _ = self.fibers.fork_named("mesh way dial", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+  // (a link through: the dial's, else a way beside it; closed once its caller went or the mesh closed)
+  let take = fn(link : Link) -> Unit {
+    if st.cancelled || self.closed {
+      link.close()
+    } else if won.succeed(link) {
+      st.settled = true
+      let _ = abort.succeed(())
+    } else {
+      self.adopt_way(place, link)
+    }
+  }
+  let main = self.fibers.fork_named("mesh way dial", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     self.open_k(
       place,
       credentials,
@@ -335,15 +352,7 @@ fn Mesh::dial_wake_hedged_k(
       fn(ex : effect::Exit[Link]) -> Unit {
         st.main_done = true
         match ex {
-          effect::Exit::Succeeded(link) =>
-          if won.succeed(link) {
-            st.settled = true
-            let _ = abort.succeed(())
-          } else if self.closed {
-            link.close()
-          } else {
-            self.adopt_way(place, link)
-          }
+          effect::Exit::Succeeded(link) => take(link)
           effect::Exit::Failed(e) => {
             let _ = abort.succeed(())
             if won.fail(e) {
@@ -364,8 +373,9 @@ fn Mesh::dial_wake_hedged_k(
       traceparent=traceparent,
     )
   })
+  st.fibers.push(main)
   let started = self.now_ms()
-  let _ = self.fibers.fork_named("mesh wake hedge", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+  let hedge = self.fibers.fork_named("mesh wake hedge", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     effect::race_first_k(
       // timer: happy-eyeballs grace before hedging a slow wake-triggered dial onto other pinned relays
       fn(rk : (effect::Exit[Bool]) -> Unit) -> Unit {
@@ -394,7 +404,7 @@ fn Mesh::dial_wake_hedged_k(
           effect::Exit::Failed(_) => true
         }
         let frozen = self.now_ms() - started > (wake_hedge_dial_ms + wake_hedge_frozen_ms).to_int64()
-        if aborted || frozen || st.main_done || st.settled || self.closed || self.woke.gen != gen {
+        if aborted || frozen || st.main_done || st.settled || st.cancelled || self.closed || self.woke.gen != gen {
           fk(effect::Exit::Succeeded(()))
           return
         }
@@ -403,7 +413,7 @@ fn Mesh::dial_wake_hedged_k(
         })
         for r in hedges {
           let relay = r
-          let _ = self.fibers.fork_named("mesh way dial", fn(hk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          let way = self.fibers.fork_named("mesh way dial", fn(hk : (effect::Exit[Unit]) -> Unit) -> Unit {
             effect::race_first_k(
               fn(dk : (effect::Exit[Option[Link]]) -> Unit) -> Unit {
                 self.dial_pinned_k(
@@ -436,13 +446,10 @@ fn Mesh::dial_wake_hedged_k(
                     return
                   }
                   effect::Exit::Succeeded(Some(link)) =>
-                  if self.closed || self.way_off(place, link) {
+                  if self.way_off(place, link) {
                     link.close()
-                  } else if won.succeed(link) {
-                    st.settled = true
-                    let _ = abort.succeed(())
                   } else {
-                    self.adopt_way(place, link)
+                    take(link)
                   }
                   _ => ()
                 }
@@ -450,10 +457,34 @@ fn Mesh::dial_wake_hedged_k(
               },
             )
           })
+          if !st.settled && !st.cancelled {
+            st.fibers.push(way)
+          }
         }
         fk(effect::Exit::Succeeded(()))
       },
     )
   })
-  won.wait_k(k)
+  st.fibers.push(hedge)
+  won.wait_k(fn(ex : effect::Exit[Link]) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => {
+        st.cancelled = true
+        st.settled = true
+        let _ = abort.succeed(())
+        let _ = won.fail(failed("dial cancelled"))
+        let under_way = st.fibers
+        st.fibers = []
+        for f in under_way {
+          f.interrupt()
+        }
+        k(effect::Exit::Interrupted)
+      }
+      other => {
+        // (answered: what is still under way goes on, a way beside the link it brings, never interrupted)
+        st.fibers = []
+        k(other)
+      }
+    }
+  })
 }

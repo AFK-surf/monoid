@@ -533,6 +533,21 @@ pub fn ClientCore::station_sync(self : ClientCore, station : String) -> Option[S
   }
 }
 
+/// The stations with a `StationEvents` bound here (the primary's, where it names one, and each attached station's):
+/// those a wake is told to, whether or not their stream ever opened.
+pub fn ClientCore::station_event_keys(self : ClientCore) -> Array[String] {
+  let out : Array[String] = []
+  if self.station.length() > 0 {
+    out.push(self.station)
+  }
+  for st in self.extra_events.keys() {
+    if st != self.station {
+      out.push(st)
+    }
+  }
+  out
+}
+
 /// Look up the `StationEvents` bound to `station` (primary or extra attached station).
 pub fn ClientCore::station_events(self : ClientCore, station : String) -> Option[StationEvents] {
   if station == self.station {

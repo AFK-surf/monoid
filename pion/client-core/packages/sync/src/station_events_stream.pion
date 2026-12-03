@@ -1018,7 +1018,7 @@ pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit 
 pub fn StationEvents::stop(self : StationEvents) -> Unit {
   self.stopped = true
   self.clear_handover()
-  self.woke.waiting = None
+  self.drop_wait()
   self.stream_epoch += 1L
   self.cancel_active_stream()
   match self.stream_fiber {
