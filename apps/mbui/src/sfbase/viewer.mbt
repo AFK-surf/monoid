@@ -357,8 +357,6 @@ pub(all) struct Viewer {
   /// moved beside from the whole window's player before its own is made: the speed it played at, how loud, its sound
   /// off or not, its player made so (viewer_tab.mbt's play_asked)
   mut play_how : (Double, Double, Bool)?
-  /// how much larger than fitted a PDF's pages are laid out, and how far across (viewer_pdf_zoom.mbt)
-  pdf_zoom : @motion.Zoom
 }
 
 ///|
@@ -1052,7 +1050,6 @@ pub fn new_viewer(
     beside,
     plays_now: !beside,
     play_how: None,
-    pdf_zoom: pdf_zoom(),
   }
   // (one named by its path read anew each time: it may have changed since)
   if !named {

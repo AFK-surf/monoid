@@ -1,4 +1,4 @@
-// A PDF's pages zoomed (pdf_stage_node's): the viewer's zoom (Viewer's `pdf_zoom`, mbui's @motion.Zoom, as a picture's)
+// A PDF's pages zoomed (pdf_stage_node's): the viewer's zoom (PdfMarks' `zoom`, mbui's @motion.Zoom, as a picture's)
 // over a picture as wide as a page and its gaps, so its scale is how much larger than fitted the pages are and its x
 // how far across they are moved; up and down is the list's as ever. What zooms is what zooms a picture: two fingers
 // (the list's hand: View::zooms), a finger's double tap, the wheel with ⌃ or ⌘ or a trackpad's pinch (Viewer::wheeled),

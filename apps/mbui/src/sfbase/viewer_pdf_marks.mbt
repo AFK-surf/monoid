@@ -57,6 +57,9 @@ pub(all) struct PdfMarks {
   /// a finger or the pointer down on a page at its moment: the stage's (what moves the pages across by itself stopped);
   /// whether it stopped them (that press caught them, no tap)
   mut pressed : (Double) -> Bool
+  /// how much larger than fitted the pages are laid out, and how far across (viewer_pdf_zoom.mbt): kept here, beside
+  /// what the stage tells, not on the Viewer (whose every user would be built again for a field of the PDF's)
+  zoom : @motion.Zoom
 }
 
 ///|
@@ -76,6 +79,7 @@ fn PdfMarks::new() -> PdfMarks {
     twice: fn(_, _, _) {  },
     across_edge: fn(_, _) { 0.0 },
     pressed: fn(_) { false },
+    zoom: pdf_zoom(),
   }
 }
 

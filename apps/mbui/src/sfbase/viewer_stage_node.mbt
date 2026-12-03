@@ -256,7 +256,7 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
   let keys = Array::makei(pdf.pages, fn(i) { i })
   // Zoomed (viewer_pdf_zoom.mbt): the pages laid out `laid` times as large, the list and its fling as ever up and down;
   // across, each page where the zoom has it (its picture a page and its gaps, its x the way across, flung on by it).
-  let z = vw.pdf_zoom
+  let z = m.zoom
   let laid = @signals.signal(pdf_zoom_goes(z), same=fn(a, b) { a == b })
   let room_w = fn() { width() - side_room() }
   let tall_at = fn(i : Int, k : Double) {
