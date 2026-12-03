@@ -1153,6 +1153,40 @@ test("FolderPlace caches head metadata by (mtimeMs, size), skips re-reading head
   assert.equal((JSON.parse(readFileSync(headPath1, "utf8")) as Head).to, 1);
 });
 
+test("level() with chatsOnly puts a head naming no transcripts, so the place lets go of them", async () => {
+  const origin = id("a");
+  const gen = "1000-aaaaaaaa";
+  const fChat = id("1");
+  const fTr = id("3");
+  const head = (to: number): Head => ({
+    v: 1, origin, workspace: HOME, gen, name: "n", dataDir: "/d", made: to * 1000, to, batches: [],
+    files: { [fChat]: 1 }, transcriptFiles: { [fTr]: 1 }, chats: 1, messages: to, bytes: 0, runs: [{ run: "12345678", from: 1 }],
+  });
+  const put: Head[] = [];
+  const sent: string[] = [];
+  const place: Place = {
+    async held() {
+      return nothingHeld();
+    },
+    async put(_ws, _o, _g, kind, _name, _bytes, h) {
+      if (kind === "head") put.push(h as Head);
+    },
+    async putFile(_ws, _o, hash) {
+      sent.push(hash);
+    },
+    async drop() {},
+  };
+  const src = new Map([[fChat, "/c"], [fTr, "/t"]]);
+  const done = await level(place, HOME, { head: head(2), batch: async () => Buffer.alloc(0), sources: async () => src }, null, { chatsOnly: true });
+  assert.equal(done.behind, false);
+  assert.deepEqual(sent, [fChat], "only the chat's own file goes");
+  assert.equal(put.length, 1, "one whole head, no partial one");
+  assert.equal(put[0]!.partial, undefined);
+  assert.equal(put[0]!.transcriptFiles, undefined, "the head names no transcripts");
+  assert.equal(put[0]!.transcriptManifest, undefined);
+  assert.deepEqual(put[0]!.files, { [fChat]: 1 });
+});
+
 test("level() fast path, missing+oldFiles cleanup, includeTranscripts:false drop, and overlap ENOENT semantics", async () => {
   const origin = id("a");
   const gen = "1000-aaaaaaaa";

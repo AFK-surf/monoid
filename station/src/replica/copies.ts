@@ -1068,7 +1068,7 @@ export class Copies {
           head,
           keeping.known,
           (cur) => this.#newestHead(ws, cur),
-          (h, known, onProgress) => level(place, ws, this.#own(h), known, { onPartial, onProgress }),
+          (h, known, onProgress) => level(place, ws, this.#own(h), known, { chatsOnly: true, onPartial, onProgress }),
         );
         if (done.behind) {
           // This station's own copy is behind what that station keeps of it: its data was rolled back. A new
@@ -1091,7 +1091,7 @@ export class Copies {
             next,
             null,
             (cur) => this.#newestHead(ws, cur),
-            (h, known, onProgress) => level(place, ws, this.#own(h), known, { onPartial, onProgress }),
+            (h, known, onProgress) => level(place, ws, this.#own(h), known, { chatsOnly: true, onPartial, onProgress }),
           ));
           if (done.behind) throw new Error("that station keeps more of this station's than it has");
         }

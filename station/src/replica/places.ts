@@ -789,13 +789,18 @@ export async function level(
   known: Known | null = null,
   opts: {
     includeTranscripts?: boolean;
+    /// No transcripts, and a head naming none, so that a place that held them lets them go (a keeper station's copy:
+    /// copies.ts `#level`). An S3 target told `includeTranscripts: false` keeps naming them instead, so that turning
+    /// them on again at the same head only adds them.
+    chatsOnly?: boolean;
     onPartial?: (to: number, lacking: number) => void;
     onProgress?: (known: Known, uploaded: number) => void;
     dropFilesPage?: number;
     onPruneError?: (err: unknown) => void;
   } = {},
 ): Promise<Levelled> {
-  const includeTranscripts = opts.includeTranscripts !== false;
+  const chatsOnly = opts.chatsOnly === true;
+  const includeTranscripts = !chatsOnly && opts.includeTranscripts !== false;
   const strategy = includeTranscripts ? "with-transcripts" : "no-transcripts";
   const origin = own.head.origin;
   let k = known;
@@ -961,7 +966,10 @@ export async function level(
   // D72a invariant: outgoing wire `put("head")` continues to carry inline `transcriptFiles` (never switches wire to
   // `transcriptManifest`) so any rollback to an older station never misinterprets the head.
   let wireHead: Head = own.head;
-  if (own.head.transcriptManifest !== undefined) {
+  if (chatsOnly) {
+    const { transcriptManifest: _m, transcriptFiles: _f, ...rest } = own.head;
+    wireHead = rest;
+  } else if (own.head.transcriptManifest !== undefined) {
     const { transcriptManifest: _, ...rest } = own.head;
     wireHead = resolvedTf !== undefined && tfCount > 0 ? { ...rest, transcriptFiles: resolvedTf } : rest;
   }

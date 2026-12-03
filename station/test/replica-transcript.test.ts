@@ -499,11 +499,14 @@ test("E2E (MoonBit reader + Mock S3 + PeerPlace): chunk dedup, includeTranscript
     assert.ok(![...s3NoTr.objects.keys()].some((k) => k.includes(tag)), "no encrypted transcript chunk object in r2chat bucket");
   }
 
-  // Verify PeerPlace also received all transcript chunks
+  // A keeper station holds the chats alone: no transcript chunk, and a head naming none
   const heldPeer = await copiesB.kept.held(HOME, originId);
   for (const h of tfHashes) {
-    assert.ok(heldPeer.files.includes(h), `PeerPlace has transcript chunk ${h}`);
+    if (attHashes.includes(h)) continue;
+    assert.ok(!heldPeer.files.includes(h), `PeerPlace (a keeper) MUST NOT have transcript chunk ${h}`);
   }
+  for (const h of attHashes) assert.ok(heldPeer.files.includes(h), "PeerPlace has the chat's attachment");
+  assert.equal(heldPeer.gens[0]!.head!.transcriptFiles, undefined, "a keeper's head names no transcripts");
 
   // Append to Claude transcript on A, verify only 1 new tail chunk is uploaded to r2full (prefix chunks reused!)
   const putsBefore = s3WithTr.puts.length;
@@ -605,13 +608,11 @@ test("E2E (MoonBit reader + Mock S3 + PeerPlace): chunk dedup, includeTranscript
   await copiesD.restore(HOME, originId, head.gen, { station: peerId });
   const readyPeer = takeBack(dataRestoredPeer, dbRestoredPeer, 1_700_000_200_000);
   assert.ok(readyPeer !== null);
+  // (the chats come back from a keeper, what the runtimes ran by does not: a chat goes on afresh, `resumeLost`)
   const peerClaudeProj = claudeProject(moved(s.claudeRoom, s.data, dataRestoredPeer))!;
-  assert.deepEqual(
-    readFileSync(join(dataRestoredPeer, "transcripts", "claude", peerClaudeProj, `${s.claudeId}.jsonl`)),
-    Buffer.from(claudeAppended),
-    "PeerPlace + TS takeBack restores byte-identical Claude transcript at remapped path",
-  );
-  assert.deepEqual(readFileSync(moved(s.agyDbPath, s.data, dataRestoredPeer)), s.agyDbBytes);
+  assert.ok(existsSync(moved(join(s.claudeRoom, "uploads", "note.txt"), s.data, dataRestoredPeer)), "chat attachment restored from a keeper");
+  assert.ok(!existsSync(join(dataRestoredPeer, "transcripts", "claude", peerClaudeProj, `${s.claudeId}.jsonl`)), "no Claude transcript from a keeper");
+  assert.ok(!existsSync(moved(s.agyDbPath, s.data, dataRestoredPeer)), "no Antigravity conversation database from a keeper");
 
   // ── Restore from `includeTranscripts: false` S3 target succeeds cleanly without 404 ──
   const dataRestoredNoTr = dataDir("tr-restore-notr");
