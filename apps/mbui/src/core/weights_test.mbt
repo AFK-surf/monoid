@@ -52,3 +52,33 @@ test "weights: no deeper than four fields" {
   let v : Json = { "a": { "b": { "c": { "d": { "e": { "f": 1 } } } } } }
   assert_eq(@core.weights(v).1.map(fn(p) { p.0 }), ["a", "a.b", "a.b.c", "a.b.c.d"])
 }
+
+///|
+test "weights: exact UTF-8 byte count across 1/2/3/4-byte chars and long strings" {
+  let sb = StringBuilder()
+  for _i = 0; _i < 20; _i = _i + 1 {
+    sb.write_string("aé中🚀")
+  }
+  let body = sb.to_string()
+  let v : Json = {
+    "title": "café 日本語 🎉",
+    "body": body,
+    "count": 123456789,
+    "ratio": 0.5,
+  }
+  let (n, paths) = @core.weights(v)
+  let text = v.stringify()
+  let mut bytes = 0
+  for ch in text {
+    let u = ch.to_int()
+    bytes += if u < 0x80 { 1 } else if u < 0x800 { 2 } else if u < 0x10000 { 3 } else { 4 }
+  }
+  assert_eq(n, bytes)
+  // `body` is 20 * (1 + 2 + 3 + 4) = 200 UTF-8 bytes + 2 quotes = 202
+  let by : Map[String, Int] = Map([])
+  for p in paths {
+    by[p.0] = p.1
+  }
+  assert_eq(by.get("body").unwrap(), 202)
+  assert_eq(by.get("count").unwrap(), 9)
+}

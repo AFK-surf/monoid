@@ -89,3 +89,24 @@ fn wire_byte_at(s : String, i : Int) -> Int {
   s.unsafe_get(i).to_int()
 }
 
+///|
+/// Exact UTF-8 byte length of `s`. On MoonBit (`String` is UTF-16) this counts bytes across UTF-16 units (a surrogate
+/// pair contributes 4 bytes); on Pion (`native.pion` / `wasm.pion`, where `String` is UTF-8) it returns `s.length()`
+/// in O(1) without UTF-16 conversion or `U16_CACHE` locking.
+fn utf8_byte_len(s : String) -> Int {
+  let mut n = 0
+  for i in 0..<s.length() {
+    let u = s.unsafe_get(i).to_int()
+    n += if u < 0x80 {
+      1
+    } else if u < 0x800 {
+      2
+    } else if u >= 0xD800 && u <= 0xDFFF {
+      2
+    } else {
+      3
+    }
+  }
+  n
+}
+

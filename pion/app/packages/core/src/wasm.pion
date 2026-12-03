@@ -115,3 +115,7 @@ fn wire_byte_len(s : String) -> Int {
 fn wire_byte_at(s : String, i : Int) -> Int {
   s.code_unit_at(i)
 }
+
+fn utf8_byte_len(s : String) -> Int {
+  s.length()
+}
