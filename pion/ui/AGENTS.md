@@ -2,6 +2,8 @@
 
 App-agnostic pure-Pion UI component library workspace (`pion.toml`), providing the full `libs/ui/src/controls` (`@sf`) component library on top of `AFK-surf/invar`.
 
+Every beta channel's app is built on it (`pion/app/AGENTS.md`): component and performance work lands here (or upstream in `AFK-surf/invar`) first; `libs/ui/src/controls` follows where that is easy, never holding this back.
+
 ## It knows no app
 
 - `pion/ui` builds and tests independently of any app. Nothing in `pion/ui/` may import `pion/app`, `pion/client-core`, `pion/rules`, or name an app.
