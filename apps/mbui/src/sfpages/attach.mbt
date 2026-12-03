@@ -1,11 +1,11 @@
-// ＋ pressed on a touch system (still.fail's Android and iOS apps). On 小屏 a sheet with no glass of its own
-// (floating_sheet_nodes), its parts floating over the chat on their own glass: 文件 and Station 文件 over the gallery's
-// recent photos (recent.mbt), under them × where ＋ was and 拍照 | 照片和视频 in one capsule (添加 n 个 in its place while
-// photos are chosen in the strip), each coming out of ＋ as the sheet rises and going back into it as it closes
-// (attach_wave). Beside ＋ (中屏/大屏, an unfolded phone's) a small panel of the strip (the camera first), then 照片, 文件
-// and Station 文件. A tile or capsule picked asks the system (held by the host where it is big: writing_add_held), what it
-// answers coming into the draft as the composer is next drawn (take_in); Station 文件 puts up the shell's sheet of station
-// files for the draft. On a computer ＋ is the system's picker at once (composer.mbt attach).
+// ＋ pressed on a touch system (still.fail's Android and iOS apps). On 小屏 a sheet with no glass and no scrim of its own
+// (floating_sheet_nodes), its parts floating over the chat as it is on their own glass: 文件 over Station 文件 in one card,
+// over the gallery's recent photos (recent.mbt), under them × where ＋ was and 拍照 | 照片和视频 in one capsule (添加 n 个 in its
+// place while photos are chosen in the strip), each coming out of ＋ as the sheet rises and going back into it as it
+// closes (attach_wave). Beside ＋ (中屏/大屏, an unfolded phone's) a small panel of the strip (the camera first), then 照片,
+// 文件 and Station 文件. A tile or capsule picked asks the system (held by the host where it is big: writing_add_held),
+// what it answers coming into the draft as the composer is next drawn (take_in); Station 文件 puts up the shell's sheet
+// of station files for the draft. On a computer ＋ is the system's picker at once (composer.mbt attach).
 
 ///|
 /// What the panel holds, in its body's node `v`: on 小屏 the floating parts (attach_floating_node, `risen` whether the
@@ -123,13 +123,14 @@ let attach_icon : Double = 22.0
 pub let attach_w : Double = 360.0
 
 ///|
-/// ＋'s parts on 小屏, in the bare sheet's body `v` (floating_sheet_nodes: no glass round them, each on its own): 文件 and
-/// Station 文件 (`station`) over the strip of recent photos (显示最近照片 in its place without leave to read them); under
-/// them × where ＋ was and 拍照 | 照片和视频 in one capsule, 添加 n 个 in its place while photos are chosen. Each comes out
-/// of ＋ as the sheet stands risen (`risen`), the nearer to ＋ the sooner (attach_wave), and goes back into it as it
-/// closes. All of it stands as far off where the sheet lays it out as puts × where ＋ (`plus`) is, worked out as the
-/// sheet rises (＋ is where the composer has it then: a capsule's start, or a box's foot corner, over the system's bars
-/// or not), no further than attach_shift_most. `tapped` and `ask` as attach_body_node's.
+/// ＋'s parts on 小屏, in the bare sheet's body `v` (floating_sheet_nodes: no glass round them nor scrim under them, each
+/// on its own glass): the card of 文件 over Station 文件 (`station`) over the strip of recent photos (显示最近照片 in its place
+/// without leave to read them); under them × where ＋ was and 拍照 | 照片和视频 in one capsule, 添加 n 个 in its place while
+/// photos are chosen. Each comes out of ＋ as the sheet stands risen (`risen`), the nearer to ＋ the sooner
+/// (attach_wave), and goes back into it as it closes. All of it stands as far off where the sheet lays it out as puts ×
+/// where ＋ (`plus`) is, worked out as the sheet rises (＋ is where the composer has it then: a capsule's start, or a
+/// box's foot corner, over the system's bars or not), no further than attach_shift_most. `tapped` and `ask` as
+/// attach_body_node's.
 fn attach_floating_node(
   v : @view.View,
   src : Source,
@@ -160,13 +161,10 @@ fn attach_floating_node(
   }))
   |> ignore
   let v = all
-  // the files' two, as far down as the strip's top would be in a sheet; Station 文件, nearer ＋, first
+  // the files' card, as far down as the strip's top would be in a sheet
   attach_band(v, attach_files_col.then(@ui.style(pt=@sf.room_of(top + attach_files_over))), fn(col) {
     attach_wave(col, risen, attach_wave_files, attach_wave_files_up, look=attach_wave_start, fn(m) {
-      attach_menu_pill_node(m, "android-chat.attach.files", "file", fn() { "" }, false, fn() { ask(Files) })
-    })
-    attach_wave(col, risen, attach_wave_station, attach_wave_files_up, look=attach_wave_start, fn(m) {
-      attach_menu_pill_node(m, "web-pages.chat.files", "server", st_name, true, station)
+      attach_menu_card_node(m, fn() { ask(Files) }, st_name, station)
     })
   })
   // the strip, or what asks for the gallery
@@ -235,23 +233,25 @@ fn attach_band(v : @view.View, look : @ui.Style, body : (@view.View) -> Unit, la
 }
 
 ///|
-/// The files' two: under one another, 8 apart, as wide as they are.
+/// The files' card's band: the card at its start.
 // kept across runs: a value (no field of it changes)
-let attach_files_col : @ui.Style = @ui.css("w=Full gap=S2 align=AStart")
+let attach_files_col : @ui.Style = @ui.css("w=Full align=AStart")
 
 ///|
-/// How far under where a sheet's strip begins (recent_in) the files' two begin.
+/// How far under where a sheet's strip begins (recent_in) the files' card begins.
 let attach_files_over : Double = 6.0
 
 ///|
-/// What asks for the gallery's place: 12 under the files' two, at the start.
+/// What asks for the gallery's place: 12 under the files' card and 12 over the foot (as the strip's row is), at the
+/// start.
 // kept across runs: a value (no field of it changes)
-let attach_ask_band : @ui.Style = @ui.css("w=Full pt=S3 align=AStart")
+let attach_ask_band : @ui.Style = @ui.css("w=Full pt=S3 pb=S3 align=AStart")
 
 ///|
-/// The foot's row: 12 under the strip, × then the photos' two 8 after it.
+/// The foot's row: right under the strip (whose own room, recent_floating_row's, holds its tiles' shadows), × then the
+/// photos' two 8 after it.
 // kept across runs: a value (no field of it changes)
-let attach_foot_row : @ui.Style = @ui.css("row w=Full pt=S3 gap=S2 align=ACenter")
+let attach_foot_row : @ui.Style = @ui.css("row w=Full gap=S2 align=ACenter")
 
 ///|
 /// ×'s room in the foot's row: a capsule's height round.
@@ -339,54 +339,110 @@ let attach_chevron_end : Double = 9.0
 // are trimmed by that air rather than doubled by it)
 
 ///|
-/// A capsule of the files' two, `attach_menu_w` wide (wider where its words need it: a language's longer name in large
-/// words): its icon concentric with its start, its name 8 after it, what is
-/// said `beside` it (a station's name) and, where it opens more (`further`), › at its end.
-fn attach_menu_pill_node(
-  parent : @view.View,
-  words : String,
-  icon : String,
-  beside : () -> String,
-  further : Bool,
-  press : () -> Unit,
-) -> Unit {
-  let label = fn() { @sf.t(words) }
-  attach_pill_box(parent, label, press, attach_menu_pill, fn(k) {
-    attach_pill_icon_node(k, icon)
-    attach_spaced_words(k, label, attach_menu_words_in, 0.0).shrink(Is(0.0)) |> ignore
-    // (what is said beside its name and its ›, at its end: what is said left out whole where the capsule has not the
-    // room for it, › where it was)
-    k.box(fn(r) {
-      @sf.style_node(r, fn() { attach_beside_room }, in_row=true)
-      r.fits(Is(true)).min_width(Is(Some(0.0))) |> ignore
-      r.box(fn(b) {
-        b.drops(Is(1)) |> ignore
-        b.show(fn() { beside() != "" }, at_once=true, fn(s) {
-          @sf.words_node(s, beside, fn() { attach_pill_beside }) |> ignore
-        })
-      })
-      |> ignore
-      if further {
-        attach_chevron_node(r)
-      }
-    })
-    |> ignore
+/// The files' two in one glass card, 文件 (`files`) over Station 文件 (`station`; its station's name `st_name` at its
+/// end, cut short where it has not the room, then ›), a faint line between them: attach_card_w wide whatever the name
+/// (wider only as the words grow), each row a capsule high and pressed alone, its press's ground cut by the card's
+/// corners.
+fn attach_menu_card_node(parent : @view.View, files : () -> Unit, st_name : () -> String, station : () -> Unit) -> Unit {
+  parent.box(fn(card) {
+    @sf.style_node(card, fn() { attach_card })
+    card.radius(Is(attach_card_r)).width(By(fn() { Some(@sf.node_sp(card, attach_card_w)) })) |> ignore
+    @sf.glass_capsule_node(card, radius=Some(attach_card_r)) |> ignore
+    attach_card_row(card, "android-chat.attach.files", "file", files)
+    card.box(fn(r) { @sf.style_node(r, fn() { attach_card_rule }) }) |> ignore
+    attach_card_row(card, "web-pages.chat.files", "server", station, further=Some(st_name))
   })
+  |> ignore
 }
 
 ///|
-let attach_menu_w : Double = 216.0
+/// A row of the files' card in `card`, called `words`, pressed alone (`press`): its icon concentric with the card's
+/// corner, its name 8 after it; where it opens more (`further`), what that says at its end (cut short with an ellipsis
+/// where the row has not the room, never widening the card; unseen where it has not even a few letters') and › after
+/// it. Its press ripples square: the card, clipped, rounds it where its corners are, and the line between the rows
+/// meets it straight.
+fn attach_card_row(
+  card : @view.View,
+  words : String,
+  icon : String,
+  press : () -> Unit,
+  further? : (() -> String)? = None,
+) -> Unit {
+  let label = fn() { @sf.t(words) }
+  card.box(fn(k) {
+    @sf.style_node(k, fn() { attach_card_row_look })
+    attach_pill_icon_node(k, icon)
+    attach_spaced_words(k, label, attach_menu_words_in, 0.0).shrink(Is(0.0)) |> ignore
+    if further is Some(said) {
+      k.box(fn(r) {
+        @sf.style_node(r, fn() { attach_beside_room }, in_row=true)
+        r.min_width(Is(Some(0.0))) |> ignore
+        // (in the room the row leaves it, at its end; unseen where that is less than attach_card_name_least, never
+        // cut down to an ellipsis alone)
+        r.box(fn(n) {
+          n.grow(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))) |> ignore
+          n.by_room(fn(held, room) {
+            held.row(Is(true)).min_width(Is(Some(0.0))) |> ignore
+            held.box(fn(gap) { gap.grow(Is(1.0)) |> ignore }) |> ignore
+            @sf.words_node(held, said, fn() { attach_pill_beside })
+            .allow_ellipsis(Is(true))
+            .min_width(Is(Some(0.0)))
+            .shrink(Is(1.0))
+            .alpha(By(fn() { if room.width() >= @sf.node_sp(held, attach_card_name_least) { 1.0 } else { 0.0 } }))
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+        attach_chevron_node(r)
+      })
+      |> ignore
+    }
+    @sf.rippled_node(k, press, 0.0, label)
+  })
+  |> ignore
+}
 
 ///|
-/// How far after its icon a menu capsule's name stands.
+/// The files' card's width at the words' own size (grown with them).
+let attach_card_w : Double = 236.0
+
+///|
+/// The least room the station's name is shown in, cut short: a few letters'.
+let attach_card_name_least : Double = 44.0
+
+///|
+/// The files' card's corner: concentric with its rows' icons (12 in, 20 across: 22).
+let attach_card_r : Double = 22.0
+
+///|
+/// The files' card: no wider than its band, what is in it cut at its corners.
+// kept across runs: a value (no field of it changes)
+let attach_card : @ui.Style = @ui.css("max_w=Full clip=true")
+
+///|
+/// A row of the files' card: across it, a capsule high, its icon 12 in, its › attach_chevron_end in.
+// kept across runs: a value (no field of it changes)
+let attach_card_row_look : @ui.Style = @ui.style(
+  row=true,
+  w=Full,
+  h=Fixed(attach_capsule_h),
+  pl=S3,
+  pr=@sf.room_of(attach_chevron_end),
+  align=ACenter,
+)
+
+///|
+/// The line between the card's rows: a faint hairline, in from its sides as far as the rows' icons.
+// kept across runs: a value (no field of it changes)
+let attach_card_rule : @ui.Style = @sf.rule_line.then(@ui.css("mx=S3"))
+
+///|
+/// How far after its icon a card row's name stands.
 let attach_menu_words_in : Double = 8.0
 
 ///|
-// kept across runs: a value (no field of it changes)
-let attach_menu_pill : @ui.Style = @ui.style(min_w=Fixed(attach_menu_w), pl=S3, pr=@sf.room_of(attach_chevron_end))
-
-///|
-/// What is said beside a menu capsule's name: the room its name and › leave, at its end, 8 after the name at least.
+/// What is said beside a card row's name: the room its name and › leave, at its end, 8 after the name at least.
 // kept across runs: a value (no field of it changes)
 let attach_beside_room : @ui.Style = @ui.style(row=true, w=@sf.grow, pl=S2, align=ACenter, justify=JEnd)
 
@@ -579,11 +635,8 @@ let attach_wave_foot : Double = 0.0
 let attach_wave_strip : Double = 30.0
 
 ///|
-/// Station 文件, then 文件 over it.
-let attach_wave_station : Double = 50.0
-
-///|
-let attach_wave_files : Double = 75.0
+/// The files' card, out last.
+let attach_wave_files : Double = 50.0
 
 ///|
 /// × grows where it is, turned (attach_close_key_node).
@@ -601,7 +654,7 @@ let attach_wave_photos : AttachWave = { dx: -14.0, dy: 0.0, from: 0.9, about: At
 let attach_wave_strip_up : AttachWave = { dx: 0.0, dy: 24.0, from: 0.94, about: At(0.0, 1.0) }
 
 ///|
-/// The files' two rise from 18 under.
+/// The files' card rises from 18 under.
 // kept across runs: a value (no field of it changes)
 let attach_wave_files_up : AttachWave = { dx: 0.0, dy: 18.0, from: 0.93, about: At(0.0, 1.0) }
 

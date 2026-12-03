@@ -1,0 +1,37 @@
+// The choosing ring (select_ring_node) over a picture: its dark halo outside its white edge while not chosen, lifted a
+// little once chosen, in light and dark.
+
+///|
+/// The shadows drawn outside what casts them in the last frame: (blur, down, colour).
+fn ring_shadows(t : @ui.Tester) -> Array[(Double, Double, Int64)] {
+  let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
+  t
+  .drawn_instances()
+  .filter(fn(a) { a.length() > 13 && a[5] == 2.0 && a[12] == 1.0 })
+  .map(fn(a) { (a[7], a[13], (ch(a[8]) << 24) | (ch(a[9]) << 16) | (ch(a[10]) << 8) | ch(a[11])) })
+}
+
+///|
+test "select_ring_node: a dark halo outside its white edge unchosen, lifted once chosen, light and dark" {
+  for dark in [false, true] {
+    let order = @signals.signal(0)
+    let t = @ui.Tester::new(fn(_c) {  }, w=200.0, h=200.0, dark~, platform=2)
+    set_dark(Some(dark))
+    @ui.set_view_app(fn(root) {
+      @ui.set_tree_theme(ui_theme_now)
+      root.box(fn(b) {
+        select_ring_node(b, fn() { "选择" }, fn() { order.get() }, fn() { order.set(if order.get() > 0 { 0 } else { 1 }) })
+        |> ignore
+      })
+      |> ignore
+    })
+    t.draw()
+    assert_eq(ring_shadows(t), [select_ring_halo], msg="dark=\{dark}")
+    let r = t.get(Checkbox, label="选择").rect
+    t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+    t.run_for(@ui.move_most_ms)
+    assert_eq(ring_shadows(t), [select_ring_lift], msg="dark=\{dark}")
+    assert_eq(t.audit(), [], msg="dark=\{dark}")
+  }
+  set_dark(None)
+}

@@ -295,6 +295,11 @@ test "recent photos: the floating strip decodes a tall screenshot whole (image_p
   // the others as high as the tile is drawn (a video's still stays centred)
   assert_eq(asked("wide.png"), tile_px)
   assert_eq(asked("clip.png"), tile_px)
+  // each photo with no scrim under it: its soft shadow outside it
+  let shadows = fn(blur : Double) {
+    t.drawn_instances().filter(fn(a) { a.length() > 13 && a[5] == 2.0 && a[12] == 1.0 && a[7] == blur }).length()
+  }
+  assert_eq(shadows(recent_floating_shadow.0), 3, msg=t.drawn_instances_text())
   assert_eq(t.audit(), [])
   recent_reset()
 }
