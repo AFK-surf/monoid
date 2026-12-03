@@ -449,6 +449,8 @@ export class LeafLinks {
         Deferred.doneUnsafe(owned.done,Effect.void);
       })));
       // A failed stream releases ingress ownership so an authenticated alternate can take over.
+      // Tradeoff: once a link fails MAX_FOLLOW_INIT_FAILURES consecutive initial-config attempts, it leaves ingress
+      // rotation for the rest of this connection's lifetime (even if the peer recovers later) until it reconnects.
     }).pipe(Effect.retry({ schedule:Schedule.spaced("2 seconds"), while:()=>link.closed()===null && consecutiveInitFailures<MAX_FOLLOW_INIT_FAILURES })); // timer: retry the failed stream while its connection remains open and not persistently failing initial config.
     yield* attempt.pipe(Effect.ensuring(Effect.gen({self:this},function*(){
       slot.activeLinks=Math.max(0,slot.activeLinks-1);
@@ -509,12 +511,14 @@ export class LeafLinks {
         if(res.done._tag==="Failure")return yield* Effect.fail(res.done.failure);
         return res.done.success;
       });
-      const reply=yield* waitInit(state.link.request(head("GET","/events"),new Uint8Array()));
-      if(reply.status!==200){reply.cancel();return yield* Effect.fail(error("leaf policy stream refused"));}
-      let carry=new Uint8Array();
+      let reply:Reply|null=null;
       yield* Effect.gen({self:this},function*(){
+        const acquired=yield* waitInit(Effect.tap(state.link.request(head("GET","/events"),new Uint8Array()),(r)=>Effect.sync(()=>{reply=r;})));
+        reply=acquired;
+        if(acquired.status!==200)return yield* Effect.fail(error("leaf policy stream refused"));
+        let carry=new Uint8Array();
         for(;;){
-          const chunk=state.config===null ? yield* waitInit(native(reply.body.take)) : yield* native(reply.body.take);
+          const chunk=state.config===null ? yield* waitInit(native(acquired.body.take)) : yield* native(acquired.body.take);
           if(chunk===null)return yield* Effect.fail(error("leaf policy stream ended"));
           if(carry.length+chunk.length>LIMIT)return yield* Effect.fail(error("leaf policy exceeds bound"));
           const joined=new Uint8Array(carry.length+chunk.length);joined.set(carry);joined.set(chunk,carry.length);carry=joined;
@@ -547,8 +551,9 @@ export class LeafLinks {
                   slot.pendingDetach.clear();
                 }
                 const descriptor=configured?yield* native(slot.endpoint.meshConfigure!({...config,transit:false})):null;
+                const isInitial=state.config===null;
                 state.config=config;
-                state.stalled=false;
+                if(isInitial)state.stalled=false;
                 onConfig();
                 if(descriptor){slot.descriptor=descriptor;slot.scope=config.scope;}
                 slot.handoverPolicy=activePolicyTargets(config,state.link.conn.remoteId(),slot.descriptor);
@@ -605,7 +610,7 @@ export class LeafLinks {
             })));
           }
         }
-      }).pipe(Effect.ensuring(Effect.sync(()=>reply.cancel())));
+      }).pipe(Effect.ensuring(Effect.sync(()=>{reply?.cancel();})));
     });
   }
 }

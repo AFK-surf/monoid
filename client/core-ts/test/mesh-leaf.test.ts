@@ -1634,3 +1634,91 @@ test("sole remaining link persistently failing initial /events exits retry loop 
     await runner.run(Fiber.interrupt(f2));
   }
 });
+
+test("initial /events body timeout cancels reply stream and subsequent config pushes preserve POST-stalled flag",async()=>{
+  const time=new SimTime();
+  const runner=new Runner(time.clock);
+  const ingress2="24".repeat(32);
+  const issuer2={binding:binding(36,true),address:{id:ingress2,addrs:[]}};
+  const config:IrohMeshScope={scope,transit:false,relayUrls:[],peers:[issuer,issuer2,destination]};
+  const endpoint={
+    meshConfigure:()=>Effect.succeed(leaf),
+    meshRemove:()=>Effect.void,
+    meshUseLeaf:()=>Effect.void,
+    meshDetachLeaf:()=>Effect.void,
+  } as unknown as IrohEndpoint;
+
+  // Part 1: GET /events returns 200 OK but hangs before sending the first config line; waitInit timeout must cancel reply.
+  let cancelledHungBody=0;
+  const bodyReadEntered=Deferred.makeUnsafe<void>();
+  const holdBody=Deferred.makeUnsafe<Uint8Array|null>();
+  const eventsOk=await runner.run(Queue.unbounded<Uint8Array|null>()), readingOk=await runner.run(Queue.unbounded<void>());
+  const linkHungBody={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Deferred.doneUnsafe(bodyReadEntered,Effect.void);return Deferred.await(holdBody);})},cancel:()=>{cancelledHungBody++;}} as unknown as Reply;
+    return yield* Effect.fail(new CoreError("mesh","unexpected POST"));
+  })} as unknown as Link;
+  const linkHealthy={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress2},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(readingOk,undefined);return Queue.take(eventsOk);})},cancel:()=>{}} as unknown as Reply;
+    const attachment={scope:bytes(19),policy:bytes(0),issuer:issuer2.binding,leaf:leaf.binding,target:bytes(21),id:bytes(42),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+    const response=yield* Queue.unbounded<Uint8Array|null>();
+    Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+    return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+  })} as unknown as Link;
+  const m1=new LeafLinks();
+  const fHung=runner.fork(m1.linked(`workspace/${ingress}`,linkHungBody,endpoint));
+  const fOk=runner.fork(m1.linked(`workspace/${ingress2}`,linkHealthy,endpoint));
+  try {
+    await runner.run(Deferred.await(bodyReadEntered));
+    await time.pass(ATTACH_TIMEOUT_MS);
+    await runner.run(Queue.take(readingOk));
+    assert.equal(cancelledHungBody,1,"timed-out initial /events 200 reply must be cancelled to avoid leaking server streams");
+  } finally {
+    await runner.run(Fiber.interrupt(fHung));
+    await runner.run(Fiber.interrupt(fOk));
+  }
+
+  // Part 2: Once #postAndCommit marks an owner stalled, a later SSE policy push must NOT clear state.stalled.
+  const eventsStalled=await runner.run(Queue.unbounded<Uint8Array|null>()), readingStalled=await runner.run(Queue.unbounded<void>());
+  const eventsRepl=await runner.run(Queue.unbounded<Uint8Array|null>()), readingRepl=await runner.run(Queue.unbounded<void>());
+  const postEntered=Deferred.makeUnsafe<void>(), holdPost=Deferred.makeUnsafe<Reply>();
+  let signedOnRepl=0;
+  const linkPostStalled={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(readingStalled,undefined);return Queue.take(eventsStalled);})},cancel:()=>{}} as unknown as Reply;
+    Deferred.doneUnsafe(postEntered,Effect.void);
+    return yield* Deferred.await(holdPost);
+  })} as unknown as Link;
+  const linkRepl={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress2},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(readingRepl,undefined);return Queue.take(eventsRepl);})},cancel:()=>{}} as unknown as Reply;
+    signedOnRepl++;
+    const attachment={scope:bytes(19),policy:bytes(0),issuer:issuer2.binding,leaf:leaf.binding,target:bytes(21),id:bytes(43),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+    const response=yield* Queue.unbounded<Uint8Array|null>();
+    Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+    return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+  })} as unknown as Link;
+  const m2=new LeafLinks();
+  const fStalled=runner.fork(m2.linked(`workspace/${ingress}`,linkPostStalled,endpoint));
+  let fRepl:Fiber.Fiber<void,CoreError>|null=null;
+  try {
+    await runner.run(Queue.take(readingStalled));
+    Queue.offerUnsafe(eventsStalled,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(readingStalled));
+    // Trigger a POST timeout so state.stalled becomes true while waiters === 0.
+    const pTimedOut=runner.fork(m2.prepare(`workspace/${target}`,endpoint));
+    await runner.run(Deferred.await(postEntered));
+    await time.pass(ATTACH_TIMEOUT_MS);
+    await assert.rejects(()=>runner.run(Fiber.join(pTimedOut)),/leaf attach timed out/);
+    // Push another SSE config on the POST-stalled owner; this must NOT wipe state.stalled.
+    Queue.offerUnsafe(eventsStalled,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(readingStalled));
+    // A replacement link arriving now must still see state.stalled === true and take over immediately.
+    fRepl=runner.fork(m2.linked(`workspace/${ingress2}`,linkRepl,endpoint));
+    await runner.run(Queue.take(readingRepl));
+    Queue.offerUnsafe(eventsRepl,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(readingRepl));
+    assert.equal(await runner.run(m2.prepare(`workspace/${target}`,endpoint)),scope);
+    assert.equal(signedOnRepl,1);
+  } finally {
+    await runner.run(Fiber.interrupt(fStalled));
+    if(fRepl)await runner.run(Fiber.interrupt(fRepl));
+  }
+});
