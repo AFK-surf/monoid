@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [784b68334](https://github.com/AFK-surf/monoid/commit/784b68334bfa51d13147c9cf2d8d6b65f18ee7b0) feat(pion-core): a chat's opened chats and the tra | 0 | 0 | 0 | 31.94 |  | 36.02 | 72.75 | 124.67 | 124.62 |
 | [f4ba00cf8](https://github.com/AFK-surf/monoid/commit/f4ba00cf858b3c117b88d42365de5e2d28eb1331) fix(ui): lay out a sheet's confirm buttons at the  | 0 | 0 | 0 | 31.94 |  | 36.02 | 72.75 | 124.67 | 124.62 |
 | [4921a0c3b](https://github.com/AFK-surf/monoid/commit/4921a0c3bb169d0d29ebbde1d0d4d85e4f6510aa) feat(mbui): float the touch attach sheet as liquid | 0 | 0 | 0 | 31.94 |  | 36 | 72.69 | 124.65 | 133.05 |
 | [da1fdeb1e](https://github.com/AFK-surf/monoid/commit/da1fdeb1e4c79214777cbf86d5b8e00b0efbe39b) vault: 24-word recovery re-anchoring after persona | 0 | 0 | 0 | 31.94 |  | 36 | 72.69 | 124.65 | 133.05 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [54c6a95dd](https://github.com/AFK-surf/monoid/commit/54c6a95dde20ac0358d861b371812d417ec1ba52) feat(pion/station-host): add Comma real-time WebSo | 3.08 | 4.22 | 17.99 | 31.81 |  | 35.79 | 72.64 | 124.24 | 118.05 |
 | [c2d84e722](https://github.com/AFK-surf/monoid/commit/c2d84e72203ec6ffe3e7fb22acf2b8e09a998a42) test(pion): give the readops selftests' chat share | 3.08 | 4.22 | 17.99 | 31.81 |  | 35.79 | 72.64 | 124.24 | 118.05 |
 | [7bf5072aa](https://github.com/AFK-surf/monoid/commit/7bf5072aa621de4282ba3286a9ee26ea54d1714c) fix(station): give another workspace only the one  | 3.08 | 4.22 | 17.99 | 31.81 |  | 35.79 | 72.64 | 124.24 | 118.05 |
-| [d066d10ac](https://github.com/AFK-surf/monoid/commit/d066d10ac83e40d282f84aa4dea7faf52f65b706) feat(pion/client-core): show still.fail's notices  | 3.08 | 4.23 | 17.99 | 31.81 |  | 35.79 | 72.64 | 124.13 | 127.72 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [784b68334](https://github.com/AFK-surf/monoid/commit/784b68334bfa51d13147c9cf2d8d6b65f18ee7b0) feat(pion-core): a chat's opened chats and the tra | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.31 |
 | [f4ba00cf8](https://github.com/AFK-surf/monoid/commit/f4ba00cf858b3c117b88d42365de5e2d28eb1331) fix(ui): lay out a sheet's confirm buttons at the  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.02 |
 | [4921a0c3b](https://github.com/AFK-surf/monoid/commit/4921a0c3bb169d0d29ebbde1d0d4d85e4f6510aa) feat(mbui): float the touch attach sheet as liquid | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.9 |
 | [da1fdeb1e](https://github.com/AFK-surf/monoid/commit/da1fdeb1e4c79214777cbf86d5b8e00b0efbe39b) vault: 24-word recovery re-anchoring after persona | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.67 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [54c6a95dd](https://github.com/AFK-surf/monoid/commit/54c6a95dde20ac0358d861b371812d417ec1ba52) feat(pion/station-host): add Comma real-time WebSo | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 58.97 |
 | [c2d84e722](https://github.com/AFK-surf/monoid/commit/c2d84e72203ec6ffe3e7fb22acf2b8e09a998a42) test(pion): give the readops selftests' chat share | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.18 |
 | [7bf5072aa](https://github.com/AFK-surf/monoid/commit/7bf5072aa621de4282ba3286a9ee26ea54d1714c) fix(station): give another workspace only the one  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.13 |
-| [d066d10ac](https://github.com/AFK-surf/monoid/commit/d066d10ac83e40d282f84aa4dea7faf52f65b706) feat(pion/client-core): show still.fail's notices  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.15 |
