@@ -778,7 +778,7 @@ fn bar_obstructs_above() -> Bool {
 }
 
 ///|
-/// Whether the lifted-lens icon mirror layers (`bar_places_lens_node` + `bar_places_right_node`) are mounted.
+/// Whether the lifted-lens icon mirror layer (`bar_places_lens_node`) is mounted.
 /// Kept false at rest and during quick cross-tab taps so screen opens and tab switches build/lay out/bind zero extra
 /// icon nodes; armed lazily on the first finger hold/drag (`sliding`) and kept mounted for zero relayout during drags.
 let bar_mirror_armed : @signals.Signal[Bool] = @signals.signal(false)

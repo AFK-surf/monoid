@@ -58,6 +58,26 @@ typedef int64_t (*pion_stillfail_tell_fn)(
 extern void pion_stillfail_set_core_linked(int64_t linked);
 extern void pion_stillfail_set_tell_fn(pion_stillfail_tell_fn fn);
 
+#if defined(__linux__) && !defined(__ANDROID__)
+extern void mb_host_update_mark_ready(void);
+static int64_t pion_sf_linux_tell(
+    const void *what,
+    int64_t what_len,
+    const void *a,
+    int64_t a_len,
+    const void *b,
+    int64_t b_len,
+    int64_t n,
+    int64_t m) {
+    (void)a; (void)a_len; (void)b; (void)b_len; (void)n; (void)m;
+    if (what && what_len == 10 && memcmp(what, "boot_ready", 10) == 0) {
+        mb_host_update_mark_ready();
+        return 1;
+    }
+    return 0;
+}
+#endif
+
 /* Exported by `invar/packages/host` (`native/post_api.h`). */
 extern void mb_post(
     const char *channel,
@@ -364,6 +384,7 @@ void pion_stillfail_host_attach(void) {
     stillfail_host_station_apple_init();
 #endif
 #elif defined(__linux__) && !defined(__ANDROID__)
+    pion_stillfail_set_tell_fn(pion_sf_linux_tell);
     stillfail_host_station_linux_init();
 #elif defined(_WIN32)
     pion_stillfail_set_tell_fn(pion_sf_win_tell);

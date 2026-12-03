@@ -208,13 +208,21 @@ check "its updater asked for the .sig beside the installer (its signature check)
 check "the desktop app quit for it (process $OLD_PID ended), and mbui's installer put mbui's app over it" \
   '[ -f "$U/quit" ] && grep -qF "$NAME 0.1.$N into $(w "$INTO") (over what is there)" "$U/setup.log"'
 version_of() { powershell.exe -NoProfile -Command "(Get-Item '$(w "$1")').VersionInfo.FileVersion" | tr -d '\r'; }
-check "in the desktop app's folder under its program's name: mbui's 0.1.$N ($(version_of "$INTO/$NAME.exe")), Electron's files gone" \
-  '[ "$(version_of "$INTO/$NAME.exe")" = 0.1.$N ] && [ -f "$INTO/core.hbc" ] && [ ! -e "$INTO/resources" ]'
+check "in the desktop app's folder under its program's name: mbui's 0.1.$N ($(version_of "$INTO/$NAME.exe")), immutable slot & updater present, Electron's files gone" \
+  '[ "$(version_of "$INTO/$NAME.exe")" = 0.1.$N ] && [ -f "$INTO/stillfail-updater.exe" ] && [ -f "$INTO/releases/$N/core.hbc" ] && [ -f "$INTO/releases/$N/.updater-slot-verified" ] && [ ! -e "$INTO/resources" ]'
 IFS='|' read -r KEY2 INTO2 NOW <<< "$(entry)"
 check "the uninstall entry the desktop app's installer made taken over ($KEY2: $NAME $NOW)" \
   '[ "$KEY2" = "$KEY" ] && [ "$NOW" = 0.1.$N ] && [ "$(cygpath -u "$INTO2")" = "$INTO" ]'
+node "$ROOT/scripts/waitfor.mjs" --deadline 30 --what "stillfail-updater launch-slot" \
+  --log "$(w "$LOCAL/$ID/updater/updater.log")" --line "launch-slot: launched build=$N" > /dev/null
 opened=$(ps_paths "$NAME")
-check "opened from there ($opened)" 'case "$opened" in *"$(w "$INTO")\\$NAME.exe"*) true ;; *) false ;; esac'
+check "opened from immutable slot ($opened)" 'case "$opened" in *"$(w "$INTO")\\releases\\$N\\$NAME.exe"*) true ;; *) false ;; esac'
+# Wait for the first-boot trial to commit health before terminating it below; killing the trial before health
+# commit would intentionally trigger automatic rollback to the preserved Electron fallback slot.
+node "$ROOT/scripts/waitfor.mjs" --deadline 45 --what "mbui trial health commit" \
+  --log "$(w "$LOCAL/$ID/updater/updater.log")" --line "(launch-slot: health confirmed for|commit-health: self-committed trial) build=$N" > /dev/null
+check "first Electron -> mbui trial committed health (build $N active, Electron fallback slot preserved)" \
+  'grep -q "\"phase\":\"committed\"" "$LOCAL/$ID/updater/state.json" && grep -q "\"currentBuild\":$N" "$LOCAL/$ID/updater/state.json" && grep -qE "\"previousBuild\":[1-9][0-9]*" "$LOCAL/$ID/updater/state.json"'
 # where its core keeps its files: the desktop app's data, not a place of its own (src/host/win_core.c). Its core says
 # so as it starts, on the app's output, which the one the installer opened gives nobody; and what it writes there is no
 # sign of it (one signed out may write nothing: what it would, the desktop app's core wrote already). So that one

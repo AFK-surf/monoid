@@ -11,9 +11,26 @@ extern int sf_terminal_linked;
 // link, and terminal_ghostty.c's object pulled out of the package archive.
 int32_t mb_stillfail_core_linked(void) { return sf_terminal_linked; }
 
-// What still.fail's own host is told (reports.mbt: crash reports, the bar's timing): only Android's takes it
-// (src/host/android_reports.c); 0 says so.
-int32_t mb_stillfail_tell(const void *what, const void *a, const void *b, int32_t n, int32_t m) {
-  (void)what, (void)a, (void)b, (void)n, (void)m;
+extern void mb_host_update_mark_ready(void);
+
+// What still.fail's own host is told (reports.mbt: crash reports, bar timing, update boot_ready):
+// Linux handles `boot_ready` to gate update health commit; telemetry calls stay no-ops (0).
+int32_t mb_stillfail_tell(moonbit_string_t what, const void *a, const void *b, int32_t n, int32_t m) {
+  (void)a, (void)b, (void)n, (void)m;
+  if (what && Moonbit_array_length(what) == 10) {
+    const uint16_t *u = (const uint16_t *)what;
+    const char *want = "boot_ready";
+    int eq = 1;
+    for (int i = 0; i < 10; i++) {
+      if (u[i] != (uint16_t)(unsigned char)want[i]) {
+        eq = 0;
+        break;
+      }
+    }
+    if (eq) {
+      mb_host_update_mark_ready();
+      return 1;
+    }
+  }
   return 0;
 }

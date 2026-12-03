@@ -26,7 +26,7 @@ export const MOVE_TOOL = {
   name: "station_move",
   description:
     "Move this station's chats, accounts, jobs and connects to another station of its workspace, one item or all, and back. Read skill stillfail-move first: it says each option. " +
-    "plan {to}: a summary; module (after, limit) pages, item one. move {to, module, item}: one item (a chat: its session key); withNeeds: its needs first; all: everything, once a card is confirmed in the app. " +
+    "plan {to}: a summary; module (after, limit) pages, item one. move {to, module, item}: one item (a chat: its session key); withNeeds: its needs first; all: everything, once a card is confirmed in the app; history: with/without a chat's execution history (ask the person where a chat has over 1 GB of it). " +
     "back {module, item, to}: back here. status: where each stands. stop: the move under way stops.",
   inputSchema: {
     type: "object",
@@ -37,6 +37,7 @@ export const MOVE_TOOL = {
       item: { type: "string" },
       withNeeds: { type: "boolean" },
       arriveStopped: { type: "boolean" },
+      history: { type: "string", enum: ["with", "without"] },
       all: { type: "boolean" },
       station: { type: "string" },
       wait: { type: "boolean" },
@@ -50,7 +51,8 @@ export const MOVE_TOOL = {
 
 /// An all-moving asked, waiting for its card's choice.
 /// `confirm`: the label of the option that confirms it, as its card was posted (in the station's language then).
-type Ask = { id: string; session: string; ws: string; to: string; toName: string; state: "asked" | "confirmed" | "declined"; thread: number | null; ts: string | null; by: string | null; confirm?: string };
+/// `history`: as station_move said it (a chat's execution history going along or not).
+type Ask = { id: string; session: string; ws: string; to: string; toName: string; state: "asked" | "confirmed" | "declined"; thread: number | null; ts: string | null; by: string | null; confirm?: string; history?: "with" | "without" };
 
 export type MoveAsksDeps = {
   data: string;
@@ -171,7 +173,7 @@ export class MoveAsks {
   /// The tool's work for workspace `ws` (`session`: the chat asking here; null: asked by another station).
   async toolIn(ws: string, session: string | null, args: Json): Promise<Json> {
     this.#d.setWait?.(args.wait !== false);
-    const sel: Selection = { module: typeof args.module === "string" ? args.module : undefined, item: typeof args.item === "string" ? args.item : undefined, withNeeds: args.withNeeds === true, all: args.all === true, arriveStopped: args.arriveStopped === true };
+    const sel: Selection = { module: typeof args.module === "string" ? args.module : undefined, item: typeof args.item === "string" ? args.item : undefined, withNeeds: args.withNeeds === true, all: args.all === true, arriveStopped: args.arriveStopped === true, askHistory: true, ...(args.history === "with" || args.history === "without" ? { history: args.history } : {}) };
     switch (args.action) {
       case "plan":
       case "status": {
@@ -184,7 +186,7 @@ export class MoveAsks {
         if (why) throw new Refused(why);
         if (sel.all === true) {
           if (session === null) throw new Refused("moving all of a station is confirmed on a card in a chat on it");
-          return await this.#askAll(session, ws, to);
+          return await this.#askAll(session, ws, to, sel.history);
         }
         if (sel.module === undefined || sel.item === undefined) throw new Refused("move: name the module and the item (station_move plan lists them), or all");
         return await this.#soon(session, `move of ${sel.module} ${sel.item} to ${to.name}`, async () => {
@@ -227,10 +229,10 @@ export class MoveAsks {
     return { summary: { ...summaryOf(plan, this.#d.scheduler.stopped()), ...(room !== null ? { room } : {}) }, say: `${planWords(plan, to?.name ?? "", status)}${room !== null ? ` ${roomWords(room)}` : ""}` };
   }
 
-  async #askAll(session: string, ws: string, to: { id: string; name: string }): Promise<Json> {
+  async #askAll(session: string, ws: string, to: { id: string; name: string }, history?: "with" | "without"): Promise<Json> {
     const plan = await this.#d.scheduler.plan(ws, to.id);
     const lang = stationLang();
-    const a: Ask = { id: `m_${randomBytes(6).toString("hex")}`, session, ws, to: to.id, toName: to.name, state: "asked", thread: null, ts: null, by: null };
+    const a: Ask = { id: `m_${randomBytes(6).toString("hex")}`, session, ws, to: to.id, toName: to.name, state: "asked", thread: null, ts: null, by: null, ...(history !== undefined ? { history } : {}) };
     const confirm = tr(lang, "station.move.card.confirm");
     const card = {
       type: "options",
@@ -276,7 +278,7 @@ export class MoveAsks {
     }
     a.state = "confirmed";
     void this.#save();
-    this.#running = this.#d.scheduler.move(a.ws, a.to, { all: true, follow: ["jobs"] }, viewer.email).then(
+    this.#running = this.#d.scheduler.move(a.ws, a.to, { all: true, follow: ["jobs"], askHistory: true, ...(a.history !== undefined ? { history: a.history } : {}) }, viewer.email).then(
       (out) => this.#d.notify(a.session, `${viewer.email} confirmed moving everything to ${a.toName}. ${outcomeWords(out, "moved to", a.toName)}`),
       (e) => this.#d.notify(a.session, `${viewer.email} confirmed moving everything to ${a.toName}, but it did not begin: ${(e as Error).message}`),
     );

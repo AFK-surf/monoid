@@ -719,3 +719,51 @@ test "bar menu: the lens a finger dragged to the last slot is what the indicator
   assert_true(grey > 0.99 && clear < 0.01, msg="grey \{grey} clear \{clear} at \{bar_menu.progress_at(at)}")
   t.touch_at(3, xs[3], y, at)
 }
+
+///|
+test "bar lens: lifted outer tab row uses curved capsule clip_out instead of vertical tangent cut" {
+  let (t, t0) = bar_at_rest()
+  let (xs, y) = bar_places_at()
+  // Hold and drag from slot 0 halfway toward slot 1 so the lifted lens overlaps slot 0's right edge.
+  t.advance(between_frames_ms)
+  t.touch_at(0, xs[0], y, t0 + between_frames_ms)
+  let mid_x = (xs[0] + xs[1]) / 2.0
+  for i in 1..=12 {
+    let at = t0 + 120.0 + i.to_double() * 16.0
+    t.advance(at - t.time())
+    t.touch_at(1, xs[0] + (mid_x - xs[0]) * i.to_double() / 12.0, y, at)
+  }
+  t.run_shown(200.0)
+  let mut lens_rect : (Double, Double, Double, Double)? = None
+  let mut excl_glyphs = 0
+  let mut excl_rect : (Double, Double, Double, Double, Double)? = None
+  for inst in t.drawn_instances() {
+    let kind = inst[5]
+    if kind == 6.0 && (inst[7] - -64.0).abs() < 0.01 && inst[15] > 0.5 {
+      lens_rect = Some((inst[0], inst[1], inst[2], inst[3]))
+    }
+    if (kind == 1.0 || kind == 3.0 || kind == 7.0) && inst[44] < 0.0 {
+      excl_glyphs = excl_glyphs + 1
+      if excl_rect is None {
+        excl_rect = Some((inst[40], inst[41], inst[42], inst[43], -inst[44]))
+      }
+    }
+  }
+  assert_true(excl_glyphs > 0, msg="expected outer 1.00x bar glyphs to carry negative-radius clip_out while lens is lifted")
+  match (lens_rect, excl_rect) {
+    (Some((lx, ly, lw, lh)), Some((ox0, oy0, ox1, oy1, or_r))) => {
+      let lr = dmin(lw, lh) / 2.0
+      assert_true(
+        (ox0 - lx).abs() < 0.5 &&
+        (oy0 - ly).abs() < 0.5 &&
+        (ox1 - (lx + lw)).abs() < 0.5 &&
+        (oy1 - (ly + lh)).abs() < 0.5 &&
+        (or_r - lr).abs() < 0.5,
+        msg="clip_out (\{ox0},\{oy0},\{ox1},\{oy1},r=\{or_r}) must match lifted lens (\{lx},\{ly},\{lx + lw},\{ly + lh},r=\{lr})",
+      )
+    }
+    _ => assert_true(false, msg="missing lifted lens (\{Repr(lens_rect)}) or clip_out (\{Repr(excl_rect)})")
+  }
+  t.release(mid_x, y)
+  t.run_shown(@ui.move_most_ms * 2.0)
+}

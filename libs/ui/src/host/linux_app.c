@@ -222,6 +222,7 @@ static void schedule_all(void) {
 // asked for from any thread (an image decoded, a message posted): its frame on the main thread
 static gint waking;
 static gint posting;  // a told of what was posted asked of the main loop, not yet run (mb_post_wake)
+static void update_commit_health_once(void);
 static gboolean wake_idle(gpointer data) {
   (void)data;
   g_atomic_int_set(&waking, 0);
@@ -445,6 +446,7 @@ static void pick_tell(mb_outside_fn tell);    // the files picked
 static void drop_start(void);                 // what is let go on the window in place taken
 static int drop_drive(const char *text);      // a scripted run's drop
 static void update_tell(mb_outside_fn tell);  // linux_update.h: how an update goes
+static void update_on_quit(void);
 void mb_host_set_cursor(int32_t kind);
 
 // The area's context made current again for what is drawn: once WebKit is in the process (linux_views.c), its own GL
@@ -511,6 +513,7 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
       window_shown = 1;
       gtk_window_present(GTK_WINDOW(ws->win));
     }
+    update_commit_health_once();
   }
   if (ws->want_frame) schedule();
   else if (mb_render_adaptive_settling()) {
@@ -1299,6 +1302,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   g_signal_connect(ws->win, "notify::visible", G_CALLBACK(on_active), NULL);
   g_signal_connect_after(ws->win, "realize", G_CALLBACK(on_win_realize), NULL);
   life_start(t);
+  auto_launch_heal();
   g_free(t);
   win_parts();
   g_signal_connect(ws->area, "realize", G_CALLBACK(on_realize), NULL);
@@ -1313,6 +1317,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   gtk_widget_grab_focus(ws->area);
   schedule();
   run_loop();
+  update_on_quit();
 }
 
 // The first window's frame while it is held (held_tick): drawn as GTK would draw it, at the size it is to have, its
@@ -1346,7 +1351,10 @@ static gboolean win_closed_told(gpointer data) {
   int beside = 0;
   for (int k = 1; k < MB_WINS; k++)
     if (win_slots[k].win) beside = 1;
-  if (first_hidden_bare && !beside && !gtk_widget_get_visible(win_slots[0].win)) exit(0);
+  if (first_hidden_bare && !beside && !gtk_widget_get_visible(win_slots[0].win)) {
+    update_on_quit();
+    exit(0);
+  }
   app_state();
   return G_SOURCE_REMOVE;
 }
@@ -1789,7 +1797,10 @@ int32_t mb_host_bench_mode(void) {
   return b ? atoi(b) : 0;
 }
 
-void mb_host_exit(int32_t code) { exit(code); }
+void mb_host_exit(int32_t code) {
+  if (code == 0) update_on_quit();
+  exit(code);
+}
 
 void mb_host_set_back(mb_back_fn f) { back_cb = f; }
 void mb_host_back_enabled(int32_t on) { back_on = on; }

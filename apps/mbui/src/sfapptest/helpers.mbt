@@ -290,7 +290,25 @@ pub fn corner_cover(a : Array[Double], px : Double, py : Double, scale : Double)
       ),
     )
   }
-  let outer = if @cmp.maximum(@cmp.maximum(a[44], a[45]), @cmp.maximum(a[46], a[47])) > 0.0 { cut(40) } else { 1.0 }
+  let outer = if @cmp.maximum(@cmp.maximum(a[44], a[45]), @cmp.maximum(a[46], a[47])) > 0.0 {
+    cut(40)
+  } else if @cmp.minimum(@cmp.minimum(a[44], a[45]), @cmp.minimum(a[46], a[47])) < 0.0 {
+    1.0 -
+    cover(
+      @ui.sd_clip(
+        px,
+        py,
+        a[40],
+        a[41],
+        a[42],
+        a[43],
+        (-a[44], -a[45], -a[46], -a[47]),
+        (a[48], a[49], a[50], a[51]),
+      ),
+    )
+  } else {
+    1.0
+  }
   own * clip() * outer
 }
 

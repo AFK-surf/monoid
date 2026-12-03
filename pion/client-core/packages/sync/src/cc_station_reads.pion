@@ -202,6 +202,9 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     }
   } else if topic.name == "memberships" {
     self.memberships_shown(topic)
+  } else if topic.name == "workspaceWays" {
+    // (the workspace's settings page shown: the person's Git commit identity carried, `routing.ts` `start`'s `firstShow`)
+    self.gi_first_show(topic_text(topic, "workspace"))
   } else if topic.name == "vaults" || topic.name == "vaultItems" || topic.name == "vaultUses" {
     // (shown: the workspace's stations read again, what is held showing meanwhile, `vault.ts` `owner().start`)
     let w = topic_text(topic, "workspace")
@@ -250,6 +253,8 @@ fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
   self.vault_station_opened(st)
   self.ws_settings_opened(st)
   self.ways_opened(st)
+  // (the person's Git commit identity carried to it: `git-identity.ts` `install`'s `read`)
+  self.gi_station_opened(st)
   self.memberships_station_back(st)
   // (the logs shown read again as its stream opens: `sync.ts`' reconnect `readLog`)
   self.job_logs_opened(st)

@@ -336,6 +336,14 @@ check_crt() {
   done
   return "$bad"
 }
+# Optional Authenticode signing hook (`WIN_SIGN_CMD` receives the Windows path to the PE binary to sign).
+win_sign_pe() {
+  [ -n "${WIN_SIGN_CMD:-}" ] || return 0
+  local target=$1
+  echo "win.sh: signing $(basename "$target") via WIN_SIGN_CMD"
+  eval "$WIN_SIGN_CMD \"$(cygpath -w "$target")\"" || return 1
+}
+
 setup() {
   local n=${MBUI_BUILD:-$(git -C "$SF_SRC" rev-list --count HEAD 2>/dev/null || echo 1)} id name exe dir company schemes extra
   variant || return 1
@@ -347,13 +355,81 @@ setup() {
   setup_bare || return 1
   # (ARM64's installer: its own program, packed by x64's, which runs here)
   [ "$ARCH" = x64 ] || { bare=$A/out/setup-bare-$ARCH/setup-bare.exe; stub=(--stub "$(cygpath -w "$bare")"); }
+  # Build dedicated resources (`stub.res`) for the thin GUI stub launcher (`_launcher_stub.exe`) without touching
+  # `$built/stillfail.exe`, giving Start Menu/Desktop shortcuts the exact app icon, FILEVERSION, and MBUI_ENV.
+  local icon=$A/windows/AppIcon-$(sha256sum "$AD/mac-icon.swift" | cut -c1-12).ico
+  [ -f "$icon" ] || { echo "win.sh: no $icon" >&2; return 1; }
+  local stub_obj=$out/stub-obj
+  mkdir -p "$stub_obj"
+  cp "$icon" "$stub_obj/app.ico"
+  printf 'MBUI_APP_ID=%s\nMBUI_APP_NAME=%s\nMBUI_VERSION=0.1.%s\nMBUI_BUILD=%s\n' "$id" "$name" "$n" "$n" > "$stub_obj/stub.env"
+  cat > "$stub_obj/stub.rc" <<RC
+1 ICON "app.ico"
+MBUI_ENV RCDATA "stub.env"
+1 VERSIONINFO
+ FILEVERSION 0,1,$n,0
+ PRODUCTVERSION 0,1,$n,0
+ FILEFLAGSMASK 0x3F
+ FILEFLAGS 0
+ FILEOS 0x40004
+ FILETYPE 0x1
+ FILESUBTYPE 0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "$company"
+      VALUE "FileDescription", "$name"
+      VALUE "FileVersion", "0.1.$n"
+      VALUE "InternalName", "stillfail"
+      VALUE "OriginalFilename", "$exe.exe"
+      VALUE "ProductName", "$name"
+      VALUE "ProductVersion", "0.1.$n"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+RC
+  (cd "$stub_obj" && rc.exe -nologo -fo stub.res stub.rc) || return 1
+  if [ "$ARCH" = x64 ]; then
+    (cd "$A" && cl.exe -nologo -O2 -W3 -utf-8 windows/launcher_stub.c "$(cygpath -w "$stub_obj/stub.res")" \
+      -Fe"$(cygpath -w "$out/files/_launcher_stub.exe")" -Fo"$(cygpath -w "$stub_obj/")" > "$stub_obj/build.log") ||
+      { cat "$stub_obj/build.log"; return 1; }
+  else
+    (. "$AD/win-compiler.sh" && arm64_env > /dev/null && cd "$A" && "$MBC_REAL_CC" -nologo -O2 -W3 -utf-8 \
+      windows/launcher_stub.c "$(cygpath -w "$stub_obj/stub.res")" \
+      -Fe"$(cygpath -w "$out/files/_launcher_stub.exe")" -Fo"$(cygpath -w "$stub_obj/")" > "$stub_obj/build.log" 2>&1) ||
+      { cat "$stub_obj/build.log"; return 1; }
+  fi
+  # Resolve `stillfail-updater.exe` (`win32-$ARCH`): prefer CI-prebuilt `MBUI_UPDATER_BIN`, else local cached output,
+  # else build via `pion/updater/scripts/build.sh win32-$ARCH`.
+  local updater_target="win32-$ARCH"
+  local updater_bin="${MBUI_UPDATER_BIN:-}"
+  if [ -z "$updater_bin" ] || [ ! -f "$updater_bin" ]; then
+    local cached_updater="$A/out/win-updater/stillfail-updater-$updater_target.exe"
+    if [ -f "$cached_updater" ]; then
+      updater_bin="$cached_updater"
+    else
+      mkdir -p "$A/out/win-updater"
+      bash "$SF_SRC/pion/updater/scripts/build.sh" "$updater_target" "$cached_updater" || return 1
+      updater_bin="$cached_updater"
+    fi
+  fi
+  cp "$updater_bin" "$out/files/stillfail-updater.exe"
   local dlls=() d
   for d in $(app_dlls); do dlls+=("$built/$d"); done
-  check_crt "$bare" "$built/stillfail.exe" "${dlls[@]}" || return 1
-  check_machine "$bare" "$built/stillfail.exe" "${dlls[@]}" || return 1
+  check_crt "$bare" "$out/files/_launcher_stub.exe" "$out/files/stillfail-updater.exe" "$built/stillfail.exe" "${dlls[@]}" || return 1
+  check_machine "$bare" "$out/files/_launcher_stub.exe" "$out/files/stillfail-updater.exe" "$built/stillfail.exe" "${dlls[@]}" || return 1
   cp "$bare" "$out/setup-bare.exe"
   cp "$built/stillfail.exe" "$out/files/$exe.exe"
   cp "${dlls[@]}" "$built/core.hbc" "$out/files/"
+  win_sign_pe "$out/files/$exe.exe" || return 1
+  win_sign_pe "$out/files/_launcher_stub.exe" || return 1
+  win_sign_pe "$out/files/stillfail-updater.exe" || return 1
   printf 'APP_NAME=%s\nAPP_ID=%s\nEXE=%s\nDIR=%s\nSCHEMES=%s\nVERSION=0.1.%s\n' "$name" "$id" "$exe" "$dir" "$schemes" "$n" > "$out/setup.env"
   local to=$out/${MBUI_SETUP_NAME:-stillfail-setup-0.1.$n.exe}
   local w=(); for f in "$out/files/"*; do w+=("$(cygpath -w "$f")"); done
@@ -361,6 +437,7 @@ setup() {
   # Windows path, which the program's CreateFileW takes)
   MBUI_SETUP_RAW=${MBUI_SETUP_RAW:+$(cygpath -w "$MBUI_SETUP_RAW")} \
     "$A/out/setup-bare/setup-bare.exe" --pack "${stub[@]}" "$(cygpath -w "$to")" "$(cygpath -w "$out/setup.env")" "${w[@]}" || return 1
+  win_sign_pe "$to" || return 1
   # (the installer itself: its program, what it carries after it, and no redistributable it needs)
   check_machine "$to" && check_crt "$to" || return 1
   echo "win.sh: $(basename "$to") $(wc -c < "$to") bytes ($name 0.1.$n, $ARCH)"

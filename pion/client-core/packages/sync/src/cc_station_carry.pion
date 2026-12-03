@@ -146,6 +146,7 @@ fn ClientCore::station_send_k(
   k : (StationGot) -> Unit,
   on_drop : () -> Unit = fn() -> Unit { () },
   may : () -> Bool = fn() -> Bool { true },
+  bare : Bool = false,
 ) -> Bool {
   if !self.station_read_open(st) || self.write_refused(st).is_some() {
     return false
@@ -157,8 +158,9 @@ fn ClientCore::station_send_k(
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
-  let bytes = base_codec::json_stringify(body).to_bytes()
-  let headers = [("accept", "application/json"), ("content-type", "application/json")]
+  // (`bare`: no body, as `requests.call` sends a `null` one)
+  let bytes = if bare { Bytes::new(0) } else { base_codec::json_stringify(body).to_bytes() }
+  let headers = if bare { [("accept", "application/json")] } else { [("accept", "application/json"), ("content-type", "application/json")] }
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // (looked at again as its task runs: what moved on before it went sends nothing, `on_drop` told)
     if self.account_epoch != epoch || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) || !may() {

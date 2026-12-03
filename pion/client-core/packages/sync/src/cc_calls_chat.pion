@@ -11,6 +11,8 @@ import "views"
 fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   // (the workspace it shows: the rest of its stations' histories follows it, `cc_history_focus.pion`)
   self.history_focus(params)
+  // (whether the page is in view: a push shown only while none is, `attend.ts` `pushed`)
+  self.attend_focus(params)
   match proto_int(params, "thread") {
     Some(th) => {
       self.focus_chat(th)
