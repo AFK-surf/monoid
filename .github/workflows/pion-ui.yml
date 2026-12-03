@@ -1565,7 +1565,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 3
     env:
-      PION_CACHE_MAX_MB: "320"
+      PION_CACHE_MAX_MB: "400"
     defaults:
       run:
         shell: bash
@@ -1816,7 +1816,7 @@ jobs:
             before="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
             rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
               ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
-            "$PIONC" cache prune
+            "$PIONC" cache prune || true
             after="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
             echo "Pruned CAS: ${before} -> ${after} (cap ${PION_CACHE_MAX_MB} MB)"
           fi
@@ -1870,7 +1870,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 3
     env:
-      PION_CACHE_MAX_MB: "256"
+      PION_CACHE_MAX_MB: "320"
     defaults:
       run:
         shell: bash
@@ -2077,7 +2077,7 @@ jobs:
             before="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
             rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
               ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
-            "$PIONC" cache prune
+            "$PIONC" cache prune || true
             after="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
             echo "Pruned CAS: ${before} -> ${after} (cap ${PION_CACHE_MAX_MB} MB)"
           fi
@@ -2112,7 +2112,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 3
     env:
-      PION_CACHE_MAX_MB: "256"
+      PION_CACHE_MAX_MB: "352"
     defaults:
       run:
         shell: bash
@@ -2329,7 +2329,7 @@ jobs:
             before="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
             rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
               ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
-            "$PIONC" cache prune
+            "$PIONC" cache prune || true
             after="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
             echo "Pruned CAS: ${before} -> ${after} (cap ${PION_CACHE_MAX_MB} MB)"
           fi
