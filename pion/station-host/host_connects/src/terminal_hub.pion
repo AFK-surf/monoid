@@ -8,6 +8,7 @@ let TERM_VIEW_MAX_BYTES : Int = 1048576
 let TERM_VIEW_PENDING_MAX : Int = 512
 pub let MAX_TERM_PENDING_IN_BYTES : Int = 262144
 
+// Unified per-terminal inbound backpressure credit: bytes <= 262,144 and items <= 64.
 struct TermInCredit {
   bytes : Int
   items : Int
