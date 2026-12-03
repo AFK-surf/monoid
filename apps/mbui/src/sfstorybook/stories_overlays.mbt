@@ -511,8 +511,17 @@ fn stories_overlays(tips : @sf.TipLayer) -> Array[Story] {
                   "tokyo-mac-studio-0",
                   fn(body, _) {
                     body.box(fn(k) {
-                      @sf.style_node(k, fn() { @sf.panel_card_out_node(k) })
-                      k.gap(Is(4.0)).padding(Is((12.0, 12.0, 12.0, 12.0))).ground(By(fn() { @sf.theme().p.card })) |> ignore
+                      let small = @sf.in_small_panel_node(k)
+                      @sf.style_node(k, fn() {
+                        if small {
+                          story_panel_popover_card
+                        } else {
+                          story_panel_card.then(@sf.panel_card_out_node(k))
+                        }
+                      })
+                      if !small {
+                        k.radius(Is(@sf.quiet_card_corner)).min_height(Is(Some(@sf.quiet_card_corner * 2.0))) |> ignore
+                      }
                       @sf.words_node(k, fn() { "在线 · 18 核 · 已用 83%" }, fn() { @sf.paragraph }) |> ignore
                       @sf.words_node(k, fn() { "内存剩 34 GB，磁盘剩 137 GB" }, fn() { @sf.caption }) |> ignore
                     })
@@ -714,3 +723,12 @@ let story_prompt_code : @ui.TextStyle = @ui.text_style(size=Heading, weight=Bold
 
 ///|
 let story_prompt_meta : @ui.TextStyle = @ui.text_style(size=Meta, color=Muted, w=Full)
+
+///|
+// kept across runs: style constants for the panel story's quiet station card (matches station_info_node)
+let story_panel_card : @ui.Style = @ui.css("w=Full px=S4 py=S3 gap=S1 bg=A(Fg,O5) clip")
+
+///|
+let story_panel_popover_card : @ui.Style = @ui.css("w=Full py=S1 gap=S1").then(
+  @ui.style(px=@sf.room_of(@sf.text_in - @sf.panel_pad)),
+)
