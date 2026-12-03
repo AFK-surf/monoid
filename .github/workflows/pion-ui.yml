@@ -1803,10 +1803,13 @@ jobs:
   # toolchain cache shared with that job) compiles Pion for arm64_win, Visual Studio's own clang under the name
   # aarch64-pc-windows-msvc-clang(++) (clang takes its target from that prefix; pionc passes CC and CXX no target)
   # compiles the C and C++ and links with lld-link against MSVC's and the SDK's ARM64 libraries, and each program is
-  # checked to be an ARM64 one (IMAGE_FILE_MACHINE_ARM64). A job of its own so x64's is no slower.
+  # checked to be an ARM64 one (IMAGE_FILE_MACHINE_ARM64). Two jobs of their own, the host gate here and the UI's link
+  # in pion-app-ui-windows-arm64, so x64's is no slower: cold (a new pin) the ARM64 C++ alone takes 2.5-3.5 minutes of
+  # each, each builds in seconds from main's CAS. Each build is stopped 12 s before its job (`timeout`, Git Bash's) so
+  # what it said is shown.
   pion-app-host-windows-arm64:
     runs-on: windows-latest
-    timeout-minutes: 6
+    timeout-minutes: 3
     defaults:
       run:
         shell: bash
@@ -1964,13 +1967,9 @@ jobs:
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-          LEFT() { echo $(( JOB_START_EPOCH + 348 - $(date +%s) )); }
-          # DEBUG (temporary): what is running and how far the CAS got, every 15 s
-          ( while :; do sleep 15; echo "[watch +$(( $(date +%s) - T0 ))s] cas=$(find ~/.cache/pion/cas -type f 2>/dev/null | wc -l) $(ps -W 2>/dev/null | grep -ioE '(clang|qbe|pionc|lld-link|llvm-ar)[^ ]*\.exe' | sort | uniq -c | tr '\n' ' ')"; done ) &
-          PID_WATCH=$!
+          LEFT() { echo $(( JOB_START_EPOCH + 168 - $(date +%s) )); }
           RC=0
           timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows-arm64" || RC=$?
-          kill "$PID_WATCH" 2>/dev/null || true
           [ "$RC" -eq 0 ] || { echo "::error::Windows ARM64 host gate failed ($RC)"; exit 1; }
           echo "Phase Windows ARM64 gate: $(( $(date +%s) - T0 ))s"
 
@@ -1994,7 +1993,7 @@ jobs:
 
   pion-app-ui-windows-arm64:
     runs-on: windows-latest
-    timeout-minutes: 6
+    timeout-minutes: 3
     defaults:
       run:
         shell: bash
@@ -2152,10 +2151,7 @@ jobs:
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-          LEFT() { echo $(( JOB_START_EPOCH + 348 - $(date +%s) )); }
-          # DEBUG (temporary): what is running and how far the CAS got, every 15 s
-          ( while :; do sleep 15; echo "[watch +$(( $(date +%s) - T0 ))s] cas=$(find ~/.cache/pion/cas -type f 2>/dev/null | wc -l) $(ps -W 2>/dev/null | grep -ioE '(clang|qbe|pionc|lld-link|llvm-ar)[^ ]*\.exe' | sort | uniq -c | tr '\n' ' ')"; done ) &
-          PID_WATCH=$!
+          LEFT() { echo $(( JOB_START_EPOCH + 168 - $(date +%s) )); }
           RC=0
           (
             set -euo pipefail
@@ -2168,7 +2164,6 @@ jobs:
             llvm-readobj --file-headers "$RUNNER_TEMP/ui-ts/stillfail.exe" | tr -d '\r' | grep -E '^ *Machine: ' | tee "$RUNNER_TEMP/ui-ts/machine.txt"
             grep -q IMAGE_FILE_MACHINE_ARM64 "$RUNNER_TEMP/ui-ts/machine.txt"
           ) || RC=$?
-          kill "$PID_WATCH" 2>/dev/null || true
           [ "$RC" -eq 0 ] || { echo "::error::STILLFAIL_UI=pion Windows ARM64 link failed ($RC)"; exit 1; }
           echo "Phase Windows ARM64 gate: $(( $(date +%s) - T0 ))s"
 
