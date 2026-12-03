@@ -285,25 +285,25 @@ pub fn DevicesStore::load_rig_grant_last_used(
 // uniquely identifies its owning workspace; rows with no or ambiguous ownership are never
 // migrated or read (each workspace strictly falls back to its own `<data>/rig/grants.json`).
 fn DevicesStore::migrate_legacy_rig_grant_usage(self : DevicesStore) -> Result[Unit, String] {
-  let stmt = match self.db.prepare(
-    "SELECT request_id, last_used_at FROM rig_grant_usage WHERE instr(request_id, char(10)) = 0",
-  ) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
-  }
-  let legacy : Array[(String, Int64)] = []
-  while true {
-    let rc = stmt.step()
-    if rc == sqlite_ffi::SQLITE_DONE { break }
-    if rc != sqlite_ffi::SQLITE_ROW {
-      let _ = stmt.finalize()
-      return Err("scan legacy rig_grant_usage failed: " + self.db.errmsg())
-    }
-    legacy.push((stmt.column_text(0), stmt.column_int64(1)))
-  }
-  let _ = stmt.finalize()
-  if legacy.length() == 0 { return Ok(()) }
   self.with_immediate_tx(fn() -> Result[Unit, String] {
+    let stmt = match self.db.prepare(
+      "SELECT request_id, last_used_at FROM rig_grant_usage WHERE instr(request_id, char(10)) = 0",
+    ) {
+      Ok(s) => s
+      Err(e) => return Err(sql_err(e))
+    }
+    let legacy : Array[(String, Int64)] = []
+    while true {
+      let rc = stmt.step()
+      if rc == sqlite_ffi::SQLITE_DONE { break }
+      if rc != sqlite_ffi::SQLITE_ROW {
+        let _ = stmt.finalize()
+        return Err("scan legacy rig_grant_usage failed: " + self.db.errmsg())
+      }
+      legacy.push((stmt.column_text(0), stmt.column_int64(1)))
+    }
+    let _ = stmt.finalize()
+    if legacy.length() == 0 { return Ok(()) }
     for item in legacy {
       let (bare_id, ts) = item
       let q = match self.db.prepare("SELECT DISTINCT ws FROM rig_requests WHERE id = ?1") {
