@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [7dd6a7d56](https://github.com/AFK-surf/monoid/commit/7dd6a7d568c502483e04fe8fdc43ea2463af8f6d) perf(workload): consolidate usageWorkload SSE refr | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.17 | 124.55 | 120.97 |
 | [c1fd38872](https://github.com/AFK-surf/monoid/commit/c1fd388728b9ad8a941328a5540c506eb428885e) feat(pion/station-host): sign Claude subscriptions | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.17 | 124.88 | 112.72 |
 | [c7e754205](https://github.com/AFK-surf/monoid/commit/c7e754205e8381e146480d90b0dfe471ee6b9e76) feat(pion-core): changelog, app.update with Ed2551 | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.17 | 124.88 | 112.72 |
 | [154db1337](https://github.com/AFK-surf/monoid/commit/154db1337bfceab4b02588076892608296716095) fix(ios,mbui): align iPhone Duo tab bar and More s | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.17 | 124.88 | 112.72 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [295a80a0a](https://github.com/AFK-surf/monoid/commit/295a80a0a175185cd7809c78552f95c33b597ff4) feat(station): inherit Comma connect bind model fo | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.6 | 123.06 |
 | [33c265c2a](https://github.com/AFK-surf/monoid/commit/33c265c2af89771b7bc1c9abaaeaf576fef48013) feat(pion-core): Core Wave 5B-3 — moved root adopt | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.75 | 122.19 | 122.8 |
 | [cebcc1adc](https://github.com/AFK-surf/monoid/commit/cebcc1adc270b8d187681a67b955a43da63c611a) test(station): report grandchild PID over loopback | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.75 | 122.19 | 122.8 |
-| [81157af77](https://github.com/AFK-surf/monoid/commit/81157af77c513219131f098101706768fa0ff8dd) feat(pion/station-host): stream a hand-over's file | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.75 | 122.19 | 122.8 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [7dd6a7d56](https://github.com/AFK-surf/monoid/commit/7dd6a7d568c502483e04fe8fdc43ea2463af8f6d) perf(workload): consolidate usageWorkload SSE refr | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.21 |
 | [c1fd38872](https://github.com/AFK-surf/monoid/commit/c1fd388728b9ad8a941328a5540c506eb428885e) feat(pion/station-host): sign Claude subscriptions | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 58.92 |
 | [c7e754205](https://github.com/AFK-surf/monoid/commit/c7e754205e8381e146480d90b0dfe471ee6b9e76) feat(pion-core): changelog, app.update with Ed2551 | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.23 |
 | [154db1337](https://github.com/AFK-surf/monoid/commit/154db1337bfceab4b02588076892608296716095) fix(ios,mbui): align iPhone Duo tab bar and More s | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.05 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [295a80a0a](https://github.com/AFK-surf/monoid/commit/295a80a0a175185cd7809c78552f95c33b597ff4) feat(station): inherit Comma connect bind model fo | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.13 |
 | [33c265c2a](https://github.com/AFK-surf/monoid/commit/33c265c2af89771b7bc1c9abaaeaf576fef48013) feat(pion-core): Core Wave 5B-3 — moved root adopt | 0.62 | 0.82 | 3.15 | 4.15 | 7.71 | 2.33 | 6.51 | 58.92 |
 | [cebcc1adc](https://github.com/AFK-surf/monoid/commit/cebcc1adc270b8d187681a67b955a43da63c611a) test(station): report grandchild PID over loopback | 0.62 | 0.82 | 3.15 | 4.15 | 7.71 | 2.33 | 6.51 | 59.08 |
-| [81157af77](https://github.com/AFK-surf/monoid/commit/81157af77c513219131f098101706768fa0ff8dd) feat(pion/station-host): stream a hand-over's file | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 58.92 |
