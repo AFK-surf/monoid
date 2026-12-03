@@ -2,8 +2,8 @@
 // source: makes_way_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 041c1726f922de3148ec8cb31b7a1d8fcb8f1ca010802e831ded56df96adad6a
@@ -67,20 +67,20 @@ test "followed at its end, a message said over the agent's line: the line stays 
           let end = t.time() + 800.0
           while t.time() < end {
             let (_, y) = mbt_compat::opt_unwrap(t.drawn_of(working))
-            { let __mbt_aa_16171 = (y - y0).abs() < 1.0; let __mbt_aa_16172 : String = "at \{mbt_compat::double_to_string(t.time())} the line at \{mbt_compat::double_to_string(y)}, from \{mbt_compat::double_to_string(y0)}"; if !(__mbt_aa_16171) { panic("assertion failed at makes_way_wbtest.mbt:54: " + __mbt_aa_16172) } }
+            { let __mbt_aa_16179 = (y - y0).abs() < 1.0; let __mbt_aa_16180 : String = "at \{mbt_compat::double_to_string(t.time())} the line at \{mbt_compat::double_to_string(y)}, from \{mbt_compat::double_to_string(y0)}"; if !(__mbt_aa_16179) { panic("assertion failed at makes_way_wbtest.mbt:54: " + __mbt_aa_16180) } }
             t.frame()
           }
           match t.drawn_of(words) {
             Some((_, wy)) => {
 
-              { let __mbt_aa_16174 = wy < y0; let __mbt_aa_16175 : String = "the message at \{mbt_compat::double_to_string(wy)}, the line at \{mbt_compat::double_to_string(y0)}"; if !(__mbt_aa_16174) { panic("assertion failed at makes_way_wbtest.mbt:58: " + __mbt_aa_16175) } }
+              { let __mbt_aa_16182 = wy < y0; let __mbt_aa_16183 : String = "the message at \{mbt_compat::double_to_string(wy)}, the line at \{mbt_compat::double_to_string(y0)}"; if !(__mbt_aa_16182) { panic("assertion failed at makes_way_wbtest.mbt:58: " + __mbt_aa_16183) } }
             }
-            _ => { { let __mbt_aa_16173 = "「\{words}」 gone"; panic("abort: fail at makes_way_wbtest.mbt:57: " + __mbt_aa_16173) } }
+            _ => { { let __mbt_aa_16181 = "「\{words}」 gone"; panic("abort: fail at makes_way_wbtest.mbt:57: " + __mbt_aa_16181) } }
           }
         }
-        _ => { { let __mbt_aa_16170 = "「\{words}」 never came in"; panic("abort: fail at makes_way_wbtest.mbt:49: " + __mbt_aa_16170) } }
+        _ => { { let __mbt_aa_16178 = "「\{words}」 never came in"; panic("abort: fail at makes_way_wbtest.mbt:49: " + __mbt_aa_16178) } }
       }
     }
-    _ => { { let __mbt_aa_16169 = "no \{working} at \{mbt_compat::double_to_string(t.time())}"; panic("abort: fail at makes_way_wbtest.mbt:40: " + __mbt_aa_16169) } }
+    _ => { { let __mbt_aa_16177 = "no \{working} at \{mbt_compat::double_to_string(t.time())}"; panic("abort: fail at makes_way_wbtest.mbt:40: " + __mbt_aa_16177) } }
   }
 }

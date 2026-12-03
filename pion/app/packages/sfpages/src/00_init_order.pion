@@ -2,11 +2,11 @@
 // source: <package-init-order>
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 469781bca5f97f9dae360bf582b1ed7f3eb228e9796409a1171cc1ec3b81f673
+// abi-sha256: d4e72cb0d42a8048ab52a9725afd481edf1d96e61514a089f939aa3724951c64
 
 import "mbt_compat"
 import "motion"
@@ -73,157 +73,157 @@ pub let acc_narrow_foot : ui::Style = ui::css("w=Full pt=S4")
 // origin: accounts.mbt:94:1:47:66
 let profile_fields : mbt_compat::OrderedMap[String, ui::Field] = mbt_compat::ordered_map_new()
 
-// origin: accounts.mbt:3489:1:35:35
+// origin: accounts.mbt:3487:1:35:35
 let pf_fusion_line_gap : Double = 6.0
 
-// origin: accounts.mbt:3492:1:31:31
+// origin: accounts.mbt:3490:1:31:31
 let pf_fusion_mark : Double = 12.0
 
-// origin: accounts.mbt:3533:1:32:32
+// origin: accounts.mbt:3531:1:32:32
 let pf_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, w=ui::Len::Full)
 
-// origin: accounts.mbt:3537:1:32:32
+// origin: accounts.mbt:3535:1:32:32
 let pf_muted : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, w=ui::Len::Full)
 
-// origin: accounts.mbt:3540:1:30:30
+// origin: accounts.mbt:3538:1:30:30
 let pf_mark_glyph : Double = 26.0
 
-// origin: accounts.mbt:3543:1:35:35
+// origin: accounts.mbt:3541:1:35:35
 let pf_mark_wide_glyph : Double = 18.0
 
-// origin: accounts.mbt:3546:1:30:30
+// origin: accounts.mbt:3544:1:30:30
 let pf_chip_glyph : Double = 14.0
 
-// origin: accounts.mbt:3549:1:31:31
+// origin: accounts.mbt:3547:1:31:31
 let pf_user_avatar : Double = 24.0
 
-// origin: accounts.mbt:3554:1:38:38
+// origin: accounts.mbt:3552:1:38:38
 let pf_check_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, wrap=false, w=.Cut)
 
-// origin: accounts.mbt:3559:1:28:28
+// origin: accounts.mbt:3557:1:28:28
 let pf_state : ui::Style = ui::css("row gap=S2 align=ACenter")
 
-// origin: accounts.mbt:3564:1:27:27
+// origin: accounts.mbt:3562:1:27:27
 let pf_tags : ui::Style = ui::css("row w=Full gap=S1_5 align=ACenter")
 
-// origin: accounts.mbt:3567:1:33:33
+// origin: accounts.mbt:3565:1:33:33
 let pf_tags_line_gap : Double = 6.0
 
-// origin: accounts.mbt:3570:1:28:28
+// origin: accounts.mbt:3568:1:28:28
 let pf_tag_icon : Double = 12.0
 
-// origin: accounts.mbt:3574:1:36:36
+// origin: accounts.mbt:3572:1:36:36
 let pf_tags_lead : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, wrap=false)
 
-// origin: accounts.mbt:3578:1:32:32
+// origin: accounts.mbt:3576:1:32:32
 let pf_wait_line : ui::Style = ui::css("row gap=S2 align=ACenter")
 
-// origin: accounts.mbt:3582:1:28:28
+// origin: accounts.mbt:3580:1:28:28
 let pf_card_gap : Double = 14.0
 
-// origin: accounts.mbt:3586:1:30:30
+// origin: accounts.mbt:3584:1:30:30
 let pf_foot_lines : Double = 8.0
 
-// origin: accounts.mbt:3591:1:27:27
+// origin: accounts.mbt:3589:1:27:27
 let pf_step : ui::Style = ui::css("w=Full gap=S2 align=AStart")
 
-// origin: accounts.mbt:3596:1:36:36
+// origin: accounts.mbt:3594:1:36:36
 let pf_step_buttons_gap : Double = 8.0
 
-// origin: accounts.mbt:3600:1:35:35
+// origin: accounts.mbt:3598:1:35:35
 let pf_step_buttons : ui::Style = ui::css("row w=Full gap=S2 align=ACenter")
 
-// origin: accounts.mbt:3604:1:32:32
+// origin: accounts.mbt:3602:1:32:32
 let pf_input_row : ui::Style = ui::css("row w=Full gap=S2 align=ACenter")
 
-// origin: accounts.mbt:3608:1:33:33
+// origin: accounts.mbt:3606:1:33:33
 let pf_input_grow : ui::Style = ui::style(w=sf::grow)
 
-// origin: accounts.mbt:3613:1:29:29
+// origin: accounts.mbt:3611:1:29:29
 let pf_device : ui::Style = ui::css("w=Full gap=S2_5 align=AStart")
 
-// origin: accounts.mbt:3617:1:34:34
+// origin: accounts.mbt:3615:1:34:34
 let pf_device_code : ui::Style = ui::css("px=S3 py=S1_5 radius=Lg bg=Hover")
 
-// origin: accounts.mbt:3621:1:44:44
+// origin: accounts.mbt:3619:1:44:44
 let pf_device_code_words : ui::TextStyle = ui::text_style(size=.Heading, weight=.Semibold, color=.Fg, wrap=false)
 
-// origin: accounts.mbt:3625:1:28:28
+// origin: accounts.mbt:3623:1:28:28
 let pf_chips : ui::Style = ui::css("row w=Full gap=S1_5")
 
-// origin: accounts.mbt:3629:1:27:27
+// origin: accounts.mbt:3627:1:27:27
 let pf_chip : ui::Style = ui::css("row px=S2_5 py=S1 gap=S1_5 align=ACenter radius=Full bg=Hover")
 
-// origin: accounts.mbt:3634:1:31:31
+// origin: accounts.mbt:3632:1:31:31
 let pf_models_most : Double = 1.0e6
 
-// origin: accounts.mbt:3639:1:34:34
+// origin: accounts.mbt:3637:1:34:34
 let pf_models_body : ui::Style = ui::css("w=Full")
 
-// origin: accounts.mbt:3643:1:33:33
+// origin: accounts.mbt:3641:1:33:33
 let pf_model_rows : ui::Style = ui::css("w=Full gap=SPx")
 
-// origin: accounts.mbt:3656:1:28:28
+// origin: accounts.mbt:3654:1:28:28
 let pf_like_box : Double = 18.0
 
-// origin: accounts.mbt:3661:1:32:32
+// origin: accounts.mbt:3659:1:32:32
 let pf_models_share : Double = 1.0
 
-// origin: accounts.mbt:3666:1:31:31
+// origin: accounts.mbt:3664:1:31:31
 let pf_token_share : Double = 0.7
 
-// origin: accounts.mbt:3670:1:35:35
+// origin: accounts.mbt:3668:1:35:35
 let pf_model_series : ui::Style = ui::css("w=Full gap=SPx align=AStart")
 
-// origin: accounts.mbt:3674:1:32:32
+// origin: accounts.mbt:3672:1:32:32
 let pf_model_row : ui::Style = ui::css("row w=Cut px=S2_5 gap=S2 align=ACenter")
 
-// origin: accounts.mbt:3678:1:38:38
+// origin: accounts.mbt:3676:1:38:38
 let pf_model_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut)
 
-// origin: accounts.mbt:3682:1:34:34
+// origin: accounts.mbt:3680:1:34:34
 let pf_series_room : ui::Style = ui::css("w=Full px=S2_5 pt=S2 pb=S1")
 
-// origin: accounts.mbt:3686:1:39:39
+// origin: accounts.mbt:3684:1:39:39
 let pf_series_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false)
 
-// origin: accounts.mbt:3690:1:33:33
+// origin: accounts.mbt:3688:1:33:33
 let pf_models_add : ui::Style = ui::css("w=Full pb=S2")
 
-// origin: accounts.mbt:3694:1:34:34
+// origin: accounts.mbt:3692:1:34:34
 let pf_fusion_head : ui::Style = ui::css("w=Full px=S2_5 pt=S3 pb=S1 gap=S0_5")
 
-// origin: accounts.mbt:3698:1:35:35
+// origin: accounts.mbt:3696:1:35:35
 let pf_fusion_leads : ui::Style = ui::css("row w=Full px=S2_5 pb=S1 gap=S1_5 align=ACenter")
 
-// origin: accounts.mbt:3702:1:44:44
+// origin: accounts.mbt:3700:1:44:44
 let pf_fusion_lead_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=false)
 
-// origin: accounts.mbt:3706:1:47:47
+// origin: accounts.mbt:3704:1:47:47
 let pf_fusion_lead_words_on : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Fg, wrap=false)
 
-// origin: accounts.mbt:3710:1:28:28
+// origin: accounts.mbt:3708:1:28:28
 let pf_chip_off : Double = 18.0
 
-// origin: accounts.mbt:3714:1:37:37
+// origin: accounts.mbt:3712:1:37:37
 let pf_chip_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, wrap=false)
 
-// origin: accounts.mbt:3719:1:32:32
+// origin: accounts.mbt:3717:1:32:32
 let pf_env_table : ui::Style = ui::css("w=Full gap=S2")
 
-// origin: accounts.mbt:3723:1:30:30
+// origin: accounts.mbt:3721:1:30:30
 let pf_env_row : ui::Style = ui::css("row w=Full gap=S2 align=ACenter")
 
-// origin: accounts.mbt:3727:1:31:31
+// origin: accounts.mbt:3725:1:31:31
 let pf_env_name : ui::Style = ui::css("w=S48")
 
-// origin: accounts.mbt:3752:1:32:32
+// origin: accounts.mbt:3750:1:32:32
 let profile_ws_mark : Double = 16.0
 
-// origin: accounts.mbt:3757:1:32:32
+// origin: accounts.mbt:3755:1:32:32
 let pq_read_room : ui::Style = ui::css("w=Full pt=S3")
 
-// origin: accounts.mbt:3761:1:37:37
+// origin: accounts.mbt:3759:1:37:37
 let pq_read_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, w=ui::Len::Full)
 
 // origin: actions_run.mbt:108:1:38:38
@@ -969,10 +969,10 @@ let undo_reach : Double = 44.0
 // origin: chat_row_node.mbt:1170:1:29:29
 let row_key_side : Double = 24.0
 
-// origin: chat_row_node.mbt:1255:1:46:46
+// origin: chat_row_node.mbt:1286:1:46:46
 let row_renaming : signals::Signal[String] = signals::signal("")
 
-// origin: chat_row_node.mbt:1260:1:47:47
+// origin: chat_row_node.mbt:1291:1:47:47
 let row_left_said : signals::Signal[String] = signals::signal("")
 
 // origin: chat_rows.mbt:22:1:40:40
@@ -1261,184 +1261,184 @@ let sent_discard_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 // origin: connect.mbt:275:1:40:59
 let cd_switching : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
-// origin: connect.mbt:1312:1:31:31
+// origin: connect.mbt:1315:1:31:31
 let cd_sessions_shown : Int = 5
 
-// origin: connect.mbt:1317:1:43:62
+// origin: connect.mbt:1320:1:43:62
 let cd_all_sessions : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
-// origin: connect.mbt:1442:1:24:24
+// origin: connect.mbt:1445:1:24:24
 let cd_icon : Double = 14.0
 
-// origin: connect.mbt:1447:1:28:28
+// origin: connect.mbt:1450:1:28:28
 let cd_amber : ui::Style = ui::css("w=Full px=S3_5 py=S3 radius=Xl1_5")
 
-// origin: connect.mbt:1451:1:38:38
+// origin: connect.mbt:1454:1:38:38
 let cd_amber_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Semibold, color=.WarnInk, w=ui::Len::Full)
 
-// origin: connect.mbt:1455:1:30:30
+// origin: connect.mbt:1458:1:30:30
 let cd_effects : ui::Style = ui::css("w=Full pt=S1_5 gap=S1")
 
-// origin: connect.mbt:1459:1:29:29
+// origin: connect.mbt:1462:1:29:29
 let cd_effect : ui::Style = ui::css("row w=Full gap=S2 align=AStart")
 
-// origin: connect.mbt:1463:1:35:35
+// origin: connect.mbt:1466:1:35:35
 let cd_effect_words : ui::Style = ui::style(w=sf::grow)
 
-// origin: connect.mbt:1467:1:33:33
+// origin: connect.mbt:1470:1:33:33
 let cd_bullet : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, wrap=false)
 
-// origin: connect.mbt:1472:1:32:32
+// origin: connect.mbt:1475:1:32:32
 let cd_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, w=ui::Len::Full)
 
-// origin: connects.mbt:1004:1:44:63
+// origin: connects.mbt:1002:1:44:63
 let mine_filter_open : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
-// origin: connects.mbt:1013:1:33:33
+// origin: connects.mbt:1011:1:33:33
 let mine_filter_icon : Double = 16.0
 
-// origin: connects.mbt:1017:1:35:35
+// origin: connects.mbt:1015:1:35:35
 let mine_filter_box : ui::Style = ui::css("row h=S8 min_w=S8 px=S2 gap=S1_5 align=ACenter radius=Full")
 
-// origin: connects.mbt:1021:1:41:41
+// origin: connects.mbt:1019:1:41:41
 let mine_filter_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, wrap=false)
 
-// origin: connects.mbt:1025:1:45:45
+// origin: connects.mbt:1023:1:45:45
 let mine_filter_lit_words : ui::TextStyle = mine_filter_words.then(ui::text_style(color=.Fg))
 
-// origin: connects.mbt:1031:1:31:31
+// origin: connects.mbt:1029:1:31:31
 let cn_avatar_size : Double = 20.0
 
-// origin: connects.mbt:1034:1:29:29
+// origin: connects.mbt:1032:1:29:29
 let cn_kind_size : Double = 18.0
 
-// origin: connects.mbt:1037:1:32:32
+// origin: connects.mbt:1035:1:32:32
 let cn_waiting_mark : Double = 16.0
 
-// origin: connects.mbt:1040:1:33:33
+// origin: connects.mbt:1038:1:33:33
 let cn_waiting_under : Double = ui::Space::S2_5.px()
 
-// origin: connects.mbt:1043:1:28:28
+// origin: connects.mbt:1041:1:28:28
 let cn_dot_side : Double = 6.0
 
-// origin: connects.mbt:1046:1:33:33
+// origin: connects.mbt:1044:1:33:33
 let cn_sessions_icon : Double = 15.0
 
-// origin: connects.mbt:1049:1:33:33
+// origin: connects.mbt:1047:1:33:33
 let cn_station_max_w : Double = 120.0
 
-// origin: connects.mbt:1052:1:27:27
+// origin: connects.mbt:1050:1:27:27
 let cn_drop_model : Int = 1
 
-// origin: connects.mbt:1055:1:26:26
+// origin: connects.mbt:1053:1:26:26
 let cn_drop_tail : Int = 2
 
-// origin: connects.mbt:1058:1:29:29
+// origin: connects.mbt:1056:1:29:29
 let cn_team_icon : Double = 11.0
 
-// origin: connects.mbt:1061:1:30:30
+// origin: connects.mbt:1059:1:30:30
 let cn_owner_size : Double = 16.0
 
-// origin: connects.mbt:1064:1:29:29
+// origin: connects.mbt:1062:1:29:29
 let cn_more_icon : Double = 16.0
 
-// origin: connects.mbt:1068:1:31:31
+// origin: connects.mbt:1066:1:31:31
 let cn_kind_box : ui::Style = ui::css("w=S4 align=ACenter justify=JCenter")
 
-// origin: connects.mbt:1072:1:32:32
+// origin: connects.mbt:1070:1:32:32
 let cn_row_multi : ui::Style = ui::css("w=Full px=S2 py=S2 gap=S1 min_h=S11")
 
-// origin: connects.mbt:1076:1:27:27
+// origin: connects.mbt:1074:1:27:27
 let cn_head : ui::Style = ui::css("row w=Full gap=S3 align=AStart")
 
-// origin: connects.mbt:1080:1:31:31
+// origin: connects.mbt:1078:1:31:31
 let cn_mark_box : ui::Style = ui::css("w=S5 h=S5 align=ACenter justify=JCenter")
 
-// origin: connects.mbt:1084:1:31:31
+// origin: connects.mbt:1082:1:31:31
 let cn_name_row : ui::Style = ui::css("row gap=S1_5 align=ACenter")
 
-// origin: connects.mbt:1088:1:31:31
+// origin: connects.mbt:1086:1:31:31
 let cn_name : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Subtle, wrap=false, w=.Cut)
 
-// origin: connects.mbt:1092:1:35:35
+// origin: connects.mbt:1090:1:35:35
 let cn_name_off : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Muted, wrap=false, w=.Cut)
 
-// origin: connects.mbt:1096:1:32:32
+// origin: connects.mbt:1094:1:32:32
 let cn_end_state : ui::Style = ui::css("row gap=S1_5 min_h=S5 align=ACenter")
 
-// origin: connects.mbt:1100:1:35:35
+// origin: connects.mbt:1098:1:35:35
 let cn_sessions_box : ui::Style = ui::css("row gap=S1 min_w=S9 justify=JEnd align=ACenter")
 
-// origin: connects.mbt:1104:1:30:30
+// origin: connects.mbt:1102:1:30:30
 let cn_sub_row : ui::Style = ui::css("row w=Full gap=S2_5 align=ACenter")
 
-// origin: connects.mbt:1108:1:35:35
+// origin: connects.mbt:1106:1:35:35
 let cn_station_slot : ui::Style = ui::css("row gap=S1 align=ACenter")
 
-// origin: connects.mbt:1112:1:35:35
+// origin: connects.mbt:1110:1:35:35
 let cn_runtime_slot : ui::Style = ui::css("row gap=S2_5 align=ACenter")
 
-// origin: connects.mbt:1116:1:31:31
+// origin: connects.mbt:1114:1:31:31
 let cn_sub_tail : ui::Style = ui::css("row gap=S2 align=ACenter")
 
-// origin: connects.mbt:1120:1:35:35
+// origin: connects.mbt:1118:1:35:35
 let cn_meta_cut : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false, w=.Cut)
 
-// origin: connects.mbt:1124:1:39:39
+// origin: connects.mbt:1122:1:39:39
 let cn_meta_tabular : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false, tabular=true)
 
-// origin: connects.mbt:1128:1:38:38
+// origin: connects.mbt:1126:1:38:38
 let cn_state_error : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Danger, wrap=false)
 
-// origin: connects.mbt:1132:1:37:37
+// origin: connects.mbt:1130:1:37:37
 let cn_state_busy : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.WarnInk, wrap=false)
 
-// origin: connects.mbt:1136:1:32:32
+// origin: connects.mbt:1134:1:32:32
 let cn_error : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Danger, w=ui::Len::Full)
 
-// origin: connects.mbt:1140:1:31:31
+// origin: connects.mbt:1138:1:31:31
 let cn_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, w=ui::Len::Full)
 
-// origin: connects.mbt:1145:1:27:27
+// origin: connects.mbt:1143:1:27:27
 let cn_team : ui::Style = ui::css("row gap=S1 align=ACenter")
 
-// origin: connects.mbt:1149:1:31:31
+// origin: connects.mbt:1147:1:31:31
 let cn_meta : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
 
-// origin: connects.mbt:1153:1:26:26
+// origin: connects.mbt:1151:1:26:26
 let cn_drop_team : Int = 1
 
-// origin: connects.mbt:1157:1:27:27
+// origin: connects.mbt:1155:1:27:27
 let cn_drop_facts : Int = 1
 
-// origin: connects.mbt:1162:1:28:28
+// origin: connects.mbt:1160:1:28:28
 let cn_facts : ui::Style = ui::css("row gap=S2_5 align=ACenter")
 
-// origin: connects.mbt:1166:1:26:26
+// origin: connects.mbt:1164:1:26:26
 let cn_tag : ui::Style = ui::css("row px=S2 py=SPx gap=S1 align=ACenter radius=Md bg=Neutral")
 
-// origin: connects.mbt:1170:1:36:36
+// origin: connects.mbt:1168:1:36:36
 let cn_tag_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Muted, wrap=false)
 
-// origin: connects.mbt:1174:1:32:32
+// origin: connects.mbt:1172:1:32:32
 let cn_owner_box : ui::Style = ui::css("row gap=S1_5 align=ACenter")
 
-// origin: connects.mbt:1178:1:38:38
+// origin: connects.mbt:1176:1:38:38
 let cn_owner_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Fg)
 
-// origin: connects.mbt:1182:1:37:37
+// origin: connects.mbt:1180:1:37:37
 let cn_owner_none : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Subtle, wrap=false)
 
-// origin: connects.mbt:1186:1:30:30
+// origin: connects.mbt:1184:1:30:30
 let cn_actions : ui::Style = ui::css("row gap=S1_5 align=ACenter")
 
-// origin: connects.mbt:1191:1:27:27
+// origin: connects.mbt:1189:1:27:27
 let cn_more : ui::Style = ui::css("align=ACenter justify=JCenter hovered{bg=Hover}")
 
-// origin: connects.mbt:1194:1:26:26
+// origin: connects.mbt:1192:1:26:26
 let cn_more_w : Double = 32.0
 
-// origin: connects.mbt:1200:1:35:35
+// origin: connects.mbt:1198:1:35:35
 let cn_narrow_state : ui::Style = ui::css("row gap=S1_25 align=ACenter")
 
 // origin: decision.mbt:15:5:46:46
@@ -2188,84 +2188,78 @@ let refreshing_now : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 // origin: files_page_node.mbt:17:5:50:70
 pub let files_go_said : mbt_compat::Ref[(sfbase::DriveAt) -> Unit] = mbt_compat::ref_new(fn(at) { sfbase::open_page(.Drive(at)) })
 
-// origin: files_page_node.mbt:210:1:31:31
+// origin: files_page_node.mbt:208:1:31:31
 let bar_title_half : Double = 40.0
 
-// origin: files_page_node.mbt:217:1:39:56
+// origin: files_page_node.mbt:215:1:39:56
 let go_to_last : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
 
-// origin: files_page_node.mbt:824:1:24:24
+// origin: files_page_node.mbt:822:1:24:24
 let body_in : Double = 72.0
 
-// origin: files_page_node.mbt:827:1:29:29
+// origin: files_page_node.mbt:825:1:29:29
 let body_in_half : Double = 80.0
 
-// origin: files_page_node.mbt:831:1:28:28
+// origin: files_page_node.mbt:829:1:28:28
 let files_bar_h : Double = 44.0
 
-// origin: files_page_node.mbt:834:1:29:29
+// origin: files_page_node.mbt:832:1:29:29
 let files_bar_in : Double = 12.0
 
-// origin: files_page_node.mbt:838:1:27:27
+// origin: files_page_node.mbt:836:1:27:27
 let bar_box : ui::Style = ui::css("row w=Full h=S11 px=S3 gap=S1 align=ACenter justify=JEnd")
 
-// origin: files_page_node.mbt:843:1:29:29
+// origin: files_page_node.mbt:841:1:29:29
 let tabs_none : ui::Style = ui::style(row=true, w=sf::grow, min_w=.S0)
 
-// origin: files_page_node.mbt:847:1:29:29
+// origin: files_page_node.mbt:845:1:29:29
 let bar_apart : ui::Style = ui::css("w=S2")
 
-// origin: files_page_node.mbt:851:1:29:29
+// origin: files_page_node.mbt:849:1:29:29
 let tab_parts : ui::Style = ui::style(row=true, w=sf::grow, min_w=.S0, gap=.S1_5, align=.ACenter, justify=.JCenter, clip=true)
 
-// origin: files_page_node.mbt:855:1:34:34
+// origin: files_page_node.mbt:853:1:34:34
 let tab_folder : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, w=.Cut)
 
-// origin: files_page_node.mbt:859:1:37:37
+// origin: files_page_node.mbt:857:1:37:37
 let tab_folder_on : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
 
-// origin: files_page_node.mbt:863:1:35:35
+// origin: files_page_node.mbt:861:1:35:35
 let tab_station : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, wrap=false, w=.Cut)
 
-// origin: files_page_node.mbt:867:1:39:39
+// origin: files_page_node.mbt:865:1:39:39
 let station_dots : Array[ui::Style] = mbt_compat::arr_map(({ let __mbt_asc_3737 : Array[ui::Color] = [.Accent, ui::Color::Link, .Positive, .Warn, .Danger, .Muted]; __mbt_asc_3737 }), fn(k) {
   ui::style(w=.S1_5, h=.S1_5, radius=ui::Radius::Full, bg=k)
 })
 
-// origin: files_page_node.mbt:873:1:29:29
+// origin: files_page_node.mbt:871:1:29:29
 let panes_row : ui::Style = ui::css("row w=Full h=Full")
 
-// origin: files_page_node.mbt:877:1:28:28
+// origin: files_page_node.mbt:875:1:28:28
 let side_one : ui::Style = ui::css("w=Full h=Full")
 
-// origin: files_page_node.mbt:881:1:29:29
+// origin: files_page_node.mbt:879:1:29:29
 let side_half : ui::Style = ui::style(w=sf::grow, h=ui::Len::Full, clip=true)
 
-// origin: files_page_node.mbt:885:1:30:30
+// origin: files_page_node.mbt:883:1:30:30
 let front_line : ui::Style = ui::css("w=Full h=S0_5 bg=Accent")
 
-// origin: files_page_node.mbt:889:1:29:29
+// origin: files_page_node.mbt:887:1:29:29
 let back_line : ui::Style = ui::css("w=Full h=S0_5")
 
-// origin: files_page_node.mbt:894:1:28:28
+// origin: files_page_node.mbt:892:1:28:28
 let body_one : ui::Style = ui::css("row w=Full h=Full pl=S8 pr=S10 clip")
 
-// origin: files_page_node.mbt:898:1:29:29
+// origin: files_page_node.mbt:896:1:29:29
 let body_half : ui::Style = ui::css("row w=Full h=Full px=S4 clip")
 
-// origin: files_page_node.mbt:902:1:31:31
+// origin: files_page_node.mbt:900:1:31:31
 let missing_box : ui::Style = ui::css("w=Full px=S10 pt=S3 pb=S3")
 
-// origin: files_page_node.mbt:906:1:37:37
+// origin: files_page_node.mbt:904:1:37:37
 let missing_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
 
-// origin: files_page_node.mbt:910:1:34:34
-let narrow_back_least : Double = 80.0
-
-// origin: files_page_node.mbt:913:1:33:33
-let narrow_back_room : Double = 120.0
-
-// origin: files_page_node.mbt:918:1:35:47
+// origin: files_page_node.mbt:909:1:35:47
 let files_arrived : mbt_compat::Ref[String] = mbt_compat::ref_new("")
 
 // origin: files_places_node.mbt:11:1:47:47
@@ -5209,106 +5203,106 @@ let pb_more_btn : ui::Style = ui::css("row align=ACenter justify=JCenter radius=
 // origin: profiles_batch.mbt:444:1:23:23
 let pb_gap : Double = 8.0
 
-// origin: profiles_list.mbt:1401:1:37:52
-// origin-probes: mbt_show_probe=1403:38,1409:39
+// origin: profiles_list.mbt:1398:1:37:52
+// origin-probes: mbt_show_probe=1400:38,1406:39
 let profiles_sample : Array[mbt_compat::MbtJson] = mbt_compat::arr_mapi([(8, 14), (6, 18), (9, 12)], fn(i, n) {
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_1402_16 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String("sample" + i.to_string())), ("usable", mbt_compat::MbtJson::True), ("group", mbt_compat::MbtJson::String("")), ("groupTitle", mbt_compat::MbtJson::String(sf::sample_words(4))), ("where", mbt_compat::MbtJson::String(sf::sample_words(n.1))), ("profile", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("sample" + i.to_string())), ("name", mbt_compat::MbtJson::String(sf::sample_words(n.0))), ("group", mbt_compat::MbtJson::String("")), ("kindText", mbt_compat::MbtJson::String(sf::sample_words(n.1)))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1402_16) }))
+  mbt_compat::MbtJson::Object(({ let __mbt_pairs_1399_16 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String("sample" + i.to_string())), ("usable", mbt_compat::MbtJson::True), ("group", mbt_compat::MbtJson::String("")), ("groupTitle", mbt_compat::MbtJson::String(sf::sample_words(4))), ("where", mbt_compat::MbtJson::String(sf::sample_words(n.1))), ("profile", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("sample" + i.to_string())), ("name", mbt_compat::MbtJson::String(sf::sample_words(n.0))), ("group", mbt_compat::MbtJson::String("")), ("kindText", mbt_compat::MbtJson::String(sf::sample_words(n.1)))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1399_16) }))
 })
 
-// origin: profiles_list.mbt:1574:1:44:59
-// origin-probes: mbt_show_probe=1576:43
+// origin: profiles_list.mbt:1571:1:44:59
+// origin-probes: mbt_show_probe=1573:43
 let account_members_sample : Array[mbt_compat::MbtJson] = mbt_compat::arr_mapi([6, 9], fn(i, n) {
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_1575_16 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("sample/" + i.to_string())), ("profileId", mbt_compat::MbtJson::String("sample")), ("title", mbt_compat::MbtJson::String(sf::sample_words(n))), ("about", mbt_compat::MbtJson::String(sf::sample_words(n + 6))), ("online", mbt_compat::MbtJson::True), ("usable", mbt_compat::MbtJson::True), ("checkTone", mbt_compat::MbtJson::String("green"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1575_16) }))
+  mbt_compat::MbtJson::Object(({ let __mbt_pairs_1572_16 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("sample/" + i.to_string())), ("profileId", mbt_compat::MbtJson::String("sample")), ("title", mbt_compat::MbtJson::String(sf::sample_words(n))), ("about", mbt_compat::MbtJson::String(sf::sample_words(n + 6))), ("online", mbt_compat::MbtJson::True), ("usable", mbt_compat::MbtJson::True), ("checkTone", mbt_compat::MbtJson::String("green"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1572_16) }))
 })
 
-// origin: profiles_list.mbt:1590:1:24:24
+// origin: profiles_list.mbt:1587:1:24:24
 let pl_away : Double = 0.55
 
-// origin: profiles_list.mbt:1594:1:24:24
+// origin: profiles_list.mbt:1591:1:24:24
 let pl_logo : Double = 18.0
 
-// origin: profiles_list.mbt:1598:1:28:28
+// origin: profiles_list.mbt:1595:1:28:28
 let pl_dot_side : Double = 6.0
 
-// origin: profiles_list.mbt:1602:1:26:26
+// origin: profiles_list.mbt:1599:1:26:26
 let pl_drop_plan : Int = 1
 
-// origin: profiles_list.mbt:1607:1:32:32
+// origin: profiles_list.mbt:1604:1:32:32
 let pl_row_multi : ui::Style = ui::css("w=Full px=S3 py=S2_5 gap=S1 min_h=S11")
 
-// origin: profiles_list.mbt:1612:1:27:27
+// origin: profiles_list.mbt:1609:1:27:27
 let pl_head : ui::Style = ui::css("row w=Full gap=S2 align=ACenter")
 
-// origin: profiles_list.mbt:1616:1:31:31
+// origin: profiles_list.mbt:1613:1:31:31
 let pl_mark_box : ui::Style = ui::css("w=S5 h=S5 align=ACenter justify=JCenter")
 
-// origin: profiles_list.mbt:1620:1:31:31
-let pl_name_row : ui::Style = ui::css("row gap=S1_5 align=ACenter")
+// origin: profiles_list.mbt:1617:1:31:31
+let pl_name_row : ui::Style = ui::css("row gap=S1_5 align=ABaseline")
 
-// origin: profiles_list.mbt:1624:1:31:31
+// origin: profiles_list.mbt:1621:1:31:31
 let pl_name : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Subtle, wrap=false, w=.Cut)
 
-// origin: profiles_list.mbt:1628:1:35:35
+// origin: profiles_list.mbt:1625:1:35:35
 let pl_name_off : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Muted, wrap=false, w=.Cut)
 
-// origin: profiles_list.mbt:1632:1:30:30
+// origin: profiles_list.mbt:1629:1:30:30
 let pl_sub_row : ui::Style = ui::css("row w=Full gap=S2 align=ACenter")
 
-// origin: profiles_list.mbt:1636:1:35:35
+// origin: profiles_list.mbt:1633:1:35:35
 let pl_station_slot : ui::Style = ui::css("row gap=S1 align=ACenter")
 
-// origin: profiles_list.mbt:1640:1:37:37
+// origin: profiles_list.mbt:1637:1:37:37
 let pl_meta_muted : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
 
-// origin: profiles_list.mbt:1644:1:41:41
+// origin: profiles_list.mbt:1641:1:41:41
 let pl_meta_muted_cut : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false, w=.Cut)
 
-// origin: profiles_list.mbt:1648:1:41:41
+// origin: profiles_list.mbt:1645:1:41:41
 let pl_meta_amber_cut : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.WarnInk, wrap=false, w=.Cut)
 
-// origin: profiles_list.mbt:1652:1:39:39
+// origin: profiles_list.mbt:1649:1:39:39
 let pl_meta_red_cut : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Danger, wrap=false, w=.Cut)
 
-// origin: profiles_list.mbt:1657:1:27:27
+// origin: profiles_list.mbt:1654:1:27:27
 let pl_tail : ui::Style = ui::css("row gap=S2 align=ACenter")
 
-// origin: profiles_list.mbt:1662:1:29:29
+// origin: profiles_list.mbt:1659:1:29:29
 let pl_offers : ui::Style = ui::css("w=Full")
 
-// origin: profiles_list.mbt:1667:1:34:34
+// origin: profiles_list.mbt:1664:1:34:34
 let pl_offer_under : ui::Style = ui::css("w=Full gap=S0_5")
 
-// origin: profiles_list.mbt:1672:1:35:35
+// origin: profiles_list.mbt:1669:1:35:35
 let pl_offer_signed : ui::Style = ui::css("row w=Full gap=S1_5 align=ACenter")
 
-// origin: profiles_list.mbt:1676:1:29:29
+// origin: profiles_list.mbt:1673:1:29:29
 let pl_offer_dot : Double = 6.0
 
-// origin: profiles_list.mbt:1680:1:39:39
+// origin: profiles_list.mbt:1677:1:39:39
 let pl_offer_status : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
 
-// origin: profiles_list.mbt:1684:1:43:43
+// origin: profiles_list.mbt:1681:1:43:43
 let pl_offer_bad_status : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Danger, wrap=false)
 
-// origin: profiles_list.mbt:1688:1:37:37
+// origin: profiles_list.mbt:1685:1:37:37
 let pl_offer_line : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false, w=.Cut)
 
-// origin: profiles_list.mbt:1692:1:41:41
+// origin: profiles_list.mbt:1689:1:41:41
 let pl_offer_bad_line : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Danger, wrap=false, w=.Cut)
 
-// origin: profiles_list.mbt:1696:1:37:37
+// origin: profiles_list.mbt:1693:1:37:37
 let pl_offer_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=ui::Len::Full)
 
-// origin: profiles_list.mbt:1700:1:41:41
+// origin: profiles_list.mbt:1697:1:41:41
 let pl_offer_bad_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Danger, w=ui::Len::Full)
 
-// origin: profiles_list.mbt:1705:1:30:30
+// origin: profiles_list.mbt:1702:1:30:30
 let pl_trouble : ui::Style = ui::css("w=Full gap=S0_5")
 
-// origin: profiles_list.mbt:1710:1:34:34
+// origin: profiles_list.mbt:1707:1:34:34
 let pl_see_fix : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.AccentText, wrap=false)
 
-// origin: profiles_list.mbt:1715:1:32:32
+// origin: profiles_list.mbt:1712:1:32:32
 let pl_wait_room : ui::Style = ui::css("w=Full px=S4 py=S3")
 
 // origin: profiles_manage.mbt:1595:1:30:30
@@ -13587,20 +13581,20 @@ let st_mcp_dialog_fields : ui::Style = ui::css("w=Full gap=S4")
 // origin: station_node.mbt:87:1:42:42
 let st_unprotected_actions : ui::Style = ui::css("w=Full align=ACenter gap=S2")
 
-// origin: station_node.mbt:3301:1:35:35
+// origin: station_node.mbt:3308:1:35:35
 let st_resources_in : ui::Style = ui::css("w=Full gap=S3")
 
-// origin: station_node.mbt:3305:1:30:30
+// origin: station_node.mbt:3312:1:30:30
 let lg_mark_glyph : Double = 20.0
 
-// origin: station_node.mbt:3310:1:31:31
+// origin: station_node.mbt:3317:1:31:31
 let st_env_foot : ui::Style = ui::css("row w=Full gap=S2 justify=JEnd align=ACenter")
 
-// origin: station_node.mbt:3314:1:30:30
+// origin: station_node.mbt:3321:1:30:30
 let sw_foot_lines : Double = 4.0
 
-// origin: station_node.mbt:3321:1:9:44
-// origin-probes: mbt_val_set_probe=3322:29
+// origin: station_node.mbt:3328:1:9:44
+// origin-probes: mbt_val_set_probe=3329:29
 let __mbt_init_station_node_mbt_1 : Unit = {
   sfbase::station_open_more.v = fn(src, w, address, s) {
     signals::untracked(fn() {
@@ -14211,109 +14205,85 @@ let pic_live_dot : ui::Style = ui::css("w=S2_5 h=S2_5 radius=Full").then(ui::sty
 // origin: stations_now.mbt:610:1:35:35
 let pic_tagline : ui::TextStyle = ui::text_style(size=.Lg, weight=.Semibold, color=.Data(sf::share_dim), tracking=.Widest, wrap=false)
 
-// origin: subchats_node.mbt:72:5:39:39
+// origin: subchats_node.mbt:71:5:39:39
 pub let subchats_recent_limit : Int = 3
 
-// origin: subchats_node.mbt:773:1:34:34
-let subchats_round : ui::Style = ui::style(radius=sf::panel_in)
-
-// origin: subchats_node.mbt:777:1:33:33
+// origin: subchats_node.mbt:913:1:33:33
 let subchats_head : ui::Style = ui::css("row w=Full pt=S1_5 px=S2_5 pb=S1_5 gap=S2 align=ACenter justify=JBetween")
 
-// origin: subchats_node.mbt:781:1:41:41
+// origin: subchats_node.mbt:917:1:41:41
 let subchats_head_divider : ui::Style = sf::rule_line
 
-// origin: subchats_node.mbt:785:1:40:40
+// origin: subchats_node.mbt:921:1:40:40
 let subchats_scroll_wrap : ui::Style = ui::css("w=Full")
 
-// origin: subchats_node.mbt:789:1:40:40
+// origin: subchats_node.mbt:925:1:40:40
 let subchats_search_wrap : ui::Style = ui::css("w=Full pt=S1 pb=S1_5 px=S1")
 
-// origin: subchats_node.mbt:793:1:35:35
+// origin: subchats_node.mbt:929:1:35:35
 let subchats_counts : ui::Style = ui::css("row gap=S2 align=ACenter")
 
-// origin: subchats_node.mbt:797:1:43:43
+// origin: subchats_node.mbt:933:1:43:43
 let subchats_head_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, leading=.L6, wrap=false)
 
-// origin: subchats_node.mbt:801:1:44:44
+// origin: subchats_node.mbt:937:1:44:44
 let subchats_count_words : ui::TextStyle = ui::text_style(size=.Caption, weight=.Medium, color=.Muted, wrap=false)
 
-// origin: subchats_node.mbt:805:1:34:34
+// origin: subchats_node.mbt:941:1:34:34
 let subchats_empty : ui::Style = ui::css("w=Full py=S6 px=S4 align=ACenter justify=JCenter")
 
-// origin: subchats_node.mbt:809:1:44:44
+// origin: subchats_node.mbt:945:1:44:44
 let subchats_empty_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, wrap=true)
 
-// origin: subchats_node.mbt:813:1:33:33
+// origin: subchats_node.mbt:949:1:33:33
 let subchats_list : ui::Style = ui::css("w=Full")
 
-// origin: subchats_node.mbt:817:1:34:34
+// origin: subchats_node.mbt:953:1:34:34
 let subchats_group : ui::Style = ui::css("w=Full gap=S0_5")
 
-// origin: subchats_node.mbt:821:1:41:41
+// origin: subchats_node.mbt:957:1:41:41
 let subchats_group_spaced : ui::Style = ui::css("w=Full mt=S1_5 gap=S0_5")
 
-// origin: subchats_node.mbt:825:1:41:41
+// origin: subchats_node.mbt:961:1:41:41
 let subchats_section_head : ui::Style = ui::css("row w=Full px=S2_5 py=S1_5 gap=S2_5 align=ACenter justify=JBetween")
 
-// origin: subchats_node.mbt:829:1:41:41
-let subchats_section_left : ui::Style = ui::css("row gap=S2_5 align=ACenter")
-
-// origin: subchats_node.mbt:833:1:40:40
+// origin: subchats_node.mbt:965:1:40:40
 let subchats_section_end : ui::Style = ui::css("row gap=S1_5 align=ACenter")
 
-// origin: subchats_node.mbt:837:1:37:37
+// origin: subchats_node.mbt:969:1:37:37
 let subchats_sec_line : ui::Style = sf::rule_line.then(ui::css("my=S1_5"))
 
-// origin: subchats_node.mbt:841:1:37:37
+// origin: subchats_node.mbt:973:1:37:37
 let subchats_more_row : ui::Style = ui::css("row w=Full px=S2_5 py=S1_5 gap=S2_5 align=ACenter")
 
-// origin: subchats_node.mbt:845:1:46:46
+// origin: subchats_node.mbt:977:1:46:46
 let subchats_section_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Muted, leading=.L6, wrap=false)
 
-// origin: subchats_node.mbt:849:1:44:44
+// origin: subchats_node.mbt:981:1:44:44
 let subchats_section_hot : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, leading=.L6, wrap=false)
 
-// origin: subchats_node.mbt:853:1:48:48
+// origin: subchats_node.mbt:985:1:48:48
 let subchats_more_words_rest : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false)
 
-// origin: subchats_node.mbt:857:1:47:47
+// origin: subchats_node.mbt:989:1:47:47
 let subchats_more_words_hot : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Fg, wrap=false)
 
-// origin: subchats_node.mbt:861:1:46:46
+// origin: subchats_node.mbt:993:1:46:46
 let subchats_section_count : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, tabular=true, wrap=false)
 
-// origin: subchats_node.mbt:865:1:32:32
-let subchats_row : ui::Style = ui::css("row w=Full py=S2 px=S2_5 gap=S2_5")
-
-// origin: subchats_node.mbt:869:1:35:35
-let subchats_row_on : ui::Style = ui::css("row gap=S2_5 align=AStart")
-
-// origin: subchats_node.mbt:873:1:37:37
-let subchats_row_text : ui::Style = ui::css("gap=SPx")
-
-// origin: subchats_node.mbt:877:1:38:38
-let subchats_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, leading=.L6, wrap=false, w=.Cut)
-
-// origin: subchats_node.mbt:881:1:47:47
-let subchats_title_archived : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Muted, leading=.L6, wrap=false, w=.Cut)
-
-// origin: subchats_node.mbt:885:1:44:44
-let subchats_state_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, w=.Cut)
-
-// origin: subchats_node.mbt:889:1:33:33
+// origin: subchats_node.mbt:997:1:33:33
 let subchats_foot : ui::Style = ui::css("w=Full pt=S1_5")
 
-// origin: subchats_node.mbt:893:1:36:36
+// origin: subchats_node.mbt:1001:1:36:36
 let subchats_divider : ui::Style = sf::rule_line.then(ui::css("mb=S1_5"))
 
-// origin: subchats_node.mbt:897:1:37:37
+// origin: subchats_node.mbt:1005:1:37:37
 let subchats_foot_btn : ui::Style = ui::css("row w=Full py=S1_5 px=S2_5 gap=S2_5 align=ACenter")
 
-// origin: subchats_node.mbt:901:1:43:43
+// origin: subchats_node.mbt:1009:1:43:43
 let subchats_foot_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, wrap=false)
 
-// origin: subchats_node.mbt:905:1:41:41
+// origin: subchats_node.mbt:1013:1:41:41
 let subchats_foot_hot : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false)
 
 // origin: switcher.mbt:105:1:23:23
@@ -14368,7 +14338,7 @@ let terminal_asked : mbt_compat::Ref[String] = mbt_compat::ref_new("")
 // origin-probes: mbt_val_set_probe=170:20,171:20
 let __mbt_init_terminal_view_node_mbt_1 : Unit = {
   ui::on_reset(fn() {
-    { let __mbt_mit_14352 = mbt_compat::ordered_map_iter_lazy(terminal_sessions); while true { match (__mbt_mit_14352.next)() { Some((_, sess)) => {
+    { let __mbt_mit_14322 = mbt_compat::ordered_map_iter_lazy(terminal_sessions); while true { match (__mbt_mit_14322.next)() { Some((_, sess)) => {
       sess.close()
     }, None => break } } }
     terminal_sessions.clear()
@@ -14833,40 +14803,40 @@ let new_ws : NewWorkspace = NewWorkspace::{
   responding: signals::signal("", same=fn(a, b) { a == b }),
 }
 
-// origin: workspace.mbt:143:1:32:32
+// origin: workspace.mbt:152:1:32:32
 let workspaces_tall : Double = 0.7
 
-// origin: workspace.mbt:315:1:29:29
+// origin: workspace.mbt:324:1:29:29
 let ws_block_est : Double = 64.0
 
-// origin: workspace.mbt:356:1:27:27
+// origin: workspace.mbt:365:1:27:27
 let ws_list : ui::Style = ui::css("w=Full")
 
-// origin: workspace.mbt:361:1:31:31
+// origin: workspace.mbt:370:1:31:31
 let ws_list_row : ui::Style = ui::css("w=Full")
 
-// origin: workspace.mbt:365:1:35:35
+// origin: workspace.mbt:374:1:35:35
 let ws_list_compact : ui::Style = ui::css("w=Full pb=S1")
 
-// origin: workspace.mbt:371:1:27:27
+// origin: workspace.mbt:380:1:27:27
 let ws_foot : ui::Style = ui::css("w=Full pb=S2")
 
-// origin: workspace.mbt:376:1:30:30
+// origin: workspace.mbt:385:1:30:30
 let ws_rule_in : ui::Style = ui::css("w=Full")
 
-// origin: workspace.mbt:380:1:29:29
+// origin: workspace.mbt:389:1:29:29
 let ws_counts : ui::Style = ui::css("row gap=S2 align=ACenter")
 
-// origin: workspace.mbt:384:1:28:28
+// origin: workspace.mbt:393:1:28:28
 let ws_count : ui::Style = ui::css("row gap=S1 align=ACenter")
 
-// origin: workspace.mbt:388:1:38:38
+// origin: workspace.mbt:397:1:38:38
 let ws_count_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, leading=.Font)
 
-// origin: workspace.mbt:643:1:37:37
+// origin: workspace.mbt:652:1:37:37
 let new_ws_failed : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger, w=ui::Len::Full)
 
-// origin: workspace.mbt:691:1:39:39
+// origin: workspace.mbt:700:1:39:39
 let ws_menu : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // origin: workspace_git_identity_node.mbt:9:1:35:35

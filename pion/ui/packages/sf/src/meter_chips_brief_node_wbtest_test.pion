@@ -2,11 +2,11 @@
 // source: meter_chips_brief_node_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
 import "ui"
@@ -53,9 +53,9 @@ fn mb_shown(t : ui::Tester) -> Array[String] {
 test "meter_chips_brief_node in a line with the room for all and in one short of it: all of them, then the plenty left out, the last first, the low ones staying; keyboard and mouse and touch" {
   for platform in [0, 2] {
     let all = mb_shown(mb_tester(300.0, platform))
-    { let __mbt_aa_3776 = all; let __mbt_aa_3777 = ["CPU", "内存", "磁盘", "交换"]; let __mbt_aa_3778 : String = "platform \{platform}: 300 wide"; if !(__mbt_aa_3776 == __mbt_aa_3777) { panic("assert_eq failed at meter_chips_brief_node_wbtest.mbt:57" + ": " + __mbt_aa_3778) } }
+    { let __mbt_aa_3833 = all; let __mbt_aa_3834 = ["CPU", "内存", "磁盘", "交换"]; let __mbt_aa_3835 : String = "platform \{platform}: 300 wide"; if !(__mbt_aa_3833 == __mbt_aa_3834) { panic("assert_eq failed at meter_chips_brief_node_wbtest.mbt:57" + ": " + __mbt_aa_3835) } }
     let short = mb_shown(mb_tester(150.0, platform))
-    { let __mbt_aa_3779 = short; let __mbt_aa_3780 = ["内存", "磁盘"]; let __mbt_aa_3781 : String = "platform \{platform}: 150 wide"; if !(__mbt_aa_3779 == __mbt_aa_3780) { panic("assert_eq failed at meter_chips_brief_node_wbtest.mbt:59" + ": " + __mbt_aa_3781) } }
+    { let __mbt_aa_3836 = short; let __mbt_aa_3837 = ["内存", "磁盘"]; let __mbt_aa_3838 : String = "platform \{platform}: 150 wide"; if !(__mbt_aa_3836 == __mbt_aa_3837) { panic("assert_eq failed at meter_chips_brief_node_wbtest.mbt:59" + ": " + __mbt_aa_3838) } }
   }
 }
 
@@ -102,18 +102,18 @@ test "meter_chips_brief_node in a line short even of the low ones: those it has 
       } else {
         0
       }
-      { let __mbt_aa_3782 = spans.length(); let __mbt_aa_3783 = shown; let __mbt_aa_3784 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = spans; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_3782 == __mbt_aa_3783) { panic("assert_eq failed at meter_chips_brief_node_wbtest.mbt:106" + ": " + __mbt_aa_3784) } }
+      { let __mbt_aa_3839 = spans.length(); let __mbt_aa_3840 = shown; let __mbt_aa_3841 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = spans; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_3839 == __mbt_aa_3840) { panic("assert_eq failed at meter_chips_brief_node_wbtest.mbt:106" + ": " + __mbt_aa_3841) } }
       let glyphs = mbt_compat::arr_filter(t.drawn_instances(), fn(a) { a[5] == 1.0 })
       for i, c in spans {
-        { let __mbt_aa_3785 = c.0 >= -0.01 && c.0 + c.1 <= w + 0.01; let __mbt_aa_3786 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = c; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} out of the line"; if !(__mbt_aa_3785) { panic("assertion failed at meter_chips_brief_node_wbtest.mbt:109: " + __mbt_aa_3786) } }
+        { let __mbt_aa_3842 = c.0 >= -0.01 && c.0 + c.1 <= w + 0.01; let __mbt_aa_3843 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = c; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} out of the line"; if !(__mbt_aa_3842) { panic("assertion failed at meter_chips_brief_node_wbtest.mbt:109: " + __mbt_aa_3843) } }
         if i > 0 {
-          { let __mbt_aa_3787 = c.0 >= spans[i - 1].0 + spans[i - 1].1 - 0.01; let __mbt_aa_3788 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = spans; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} over each other"; if !(__mbt_aa_3787) { panic("assertion failed at meter_chips_brief_node_wbtest.mbt:111: " + __mbt_aa_3788) } }
+          { let __mbt_aa_3844 = c.0 >= spans[i - 1].0 + spans[i - 1].1 - 0.01; let __mbt_aa_3845 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = spans; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} over each other"; if !(__mbt_aa_3844) { panic("assertion failed at meter_chips_brief_node_wbtest.mbt:111: " + __mbt_aa_3845) } }
         }
         // (its mark's two characters and two of its figure's at least, an ellipsis or not)
         let drawn = mbt_compat::arr_filter(glyphs, fn(a) { a[0] + a[2] / 2.0 >= c.0 && a[0] + a[2] / 2.0 <= c.0 + c.1 }).length()
-        { let __mbt_aa_3789 = drawn >= 4; let __mbt_aa_3790 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = c; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} draws \{drawn} characters"; if !(__mbt_aa_3789) { panic("assertion failed at meter_chips_brief_node_wbtest.mbt:115: " + __mbt_aa_3790) } }
+        { let __mbt_aa_3846 = drawn >= 4; let __mbt_aa_3847 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = c; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} draws \{drawn} characters"; if !(__mbt_aa_3846) { panic("assertion failed at meter_chips_brief_node_wbtest.mbt:115: " + __mbt_aa_3847) } }
       }
-      { let __mbt_aa_3791 = t.squeeze_faults(); let __mbt_aa_3792 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.squeeze_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_3791 == []) { panic("assert_eq failed at meter_chips_brief_node_wbtest.mbt:117" + ": " + __mbt_aa_3792) } }
+      { let __mbt_aa_3848 = t.squeeze_faults(); let __mbt_aa_3849 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.squeeze_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_3848 == []) { panic("assert_eq failed at meter_chips_brief_node_wbtest.mbt:117" + ": " + __mbt_aa_3849) } }
     }
   }
 }

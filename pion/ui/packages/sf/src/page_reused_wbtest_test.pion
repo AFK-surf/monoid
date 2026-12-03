@@ -2,11 +2,11 @@
 // source: page_reused_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
 import "ui"
@@ -85,20 +85,20 @@ fn pooled_page(w : Double, reused : Bool) -> (Array[String], Array[String], Int,
 test "a page whose blocks are taken again, narrow: a few made for 200, each drawn where the page made without taking any draws it, at its top again too" {
   let (mid_was, top_was, once_was, _) = pooled_page(390.0, false)
   let (mid, top, once, pooled) = pooled_page(390.0, true)
-  { let __mbt_aa_4568 = once_was >= 200; let __mbt_aa_4569 : String = "made once \{once_was}"; if !(__mbt_aa_4568) { panic("assertion failed at page_reused_wbtest.mbt:84: " + __mbt_aa_4569) } }
+  { let __mbt_aa_4656 = once_was >= 200; let __mbt_aa_4657 : String = "made once \{once_was}"; if !(__mbt_aa_4656) { panic("assertion failed at page_reused_wbtest.mbt:84: " + __mbt_aa_4657) } }
   // (the blocks made once alone the page's own (its title, its foot), none of its 200)
-  { let __mbt_aa_4570 = once < 10; let __mbt_aa_4571 : String = "made once \{once}"; if !(__mbt_aa_4570) { panic("assertion failed at page_reused_wbtest.mbt:86: " + __mbt_aa_4571) } }
-  { let __mbt_aa_4572 = pooled > 0 && pooled < 40; let __mbt_aa_4573 : String = "made to be taken \{pooled}"; if !(__mbt_aa_4572) { panic("assertion failed at page_reused_wbtest.mbt:87: " + __mbt_aa_4573) } }
-  { let __mbt_aa_4574 = mid.length() > 0 && top.length() > 0; if !(__mbt_aa_4574) { panic("assertion failed at page_reused_wbtest.mbt:88: expected true") } }
-  { let __mbt_aa_4575 = (mid, top); let __mbt_aa_4576 = (mid_was, top_was); if !(__mbt_aa_4575 == __mbt_aa_4576) { panic("assert_eq failed at page_reused_wbtest.mbt:89") } }
+  { let __mbt_aa_4658 = once < 10; let __mbt_aa_4659 : String = "made once \{once}"; if !(__mbt_aa_4658) { panic("assertion failed at page_reused_wbtest.mbt:86: " + __mbt_aa_4659) } }
+  { let __mbt_aa_4660 = pooled > 0 && pooled < 40; let __mbt_aa_4661 : String = "made to be taken \{pooled}"; if !(__mbt_aa_4660) { panic("assertion failed at page_reused_wbtest.mbt:87: " + __mbt_aa_4661) } }
+  { let __mbt_aa_4662 = mid.length() > 0 && top.length() > 0; if !(__mbt_aa_4662) { panic("assertion failed at page_reused_wbtest.mbt:88: expected true") } }
+  { let __mbt_aa_4663 = (mid, top); let __mbt_aa_4664 = (mid_was, top_was); if !(__mbt_aa_4663 == __mbt_aa_4664) { panic("assert_eq failed at page_reused_wbtest.mbt:89") } }
 }
 
 ///|
 test "a page whose blocks are taken again, wide: a few made for 200, the first's room over it following the key a block shows, drawn as the page made without taking any" {
   let (mid_was, top_was, _, _) = pooled_page(1200.0, false)
   let (mid, top, once, pooled) = pooled_page(1200.0, true)
-  { let __mbt_aa_4577 = once < 10; let __mbt_aa_4578 : String = "made once \{once}"; if !(__mbt_aa_4577) { panic("assertion failed at page_reused_wbtest.mbt:96: " + __mbt_aa_4578) } }
-  { let __mbt_aa_4579 = pooled > 0 && pooled < 40; let __mbt_aa_4580 : String = "made to be taken \{pooled}"; if !(__mbt_aa_4579) { panic("assertion failed at page_reused_wbtest.mbt:97: " + __mbt_aa_4580) } }
-  { let __mbt_aa_4581 = mbt_compat::arr_iter(top).any(fn(l) { l.starts_with("block b0 ") }); if !(__mbt_aa_4581) { panic("assertion failed at page_reused_wbtest.mbt:98: expected true") } }
-  { let __mbt_aa_4582 = (mid, top); let __mbt_aa_4583 = (mid_was, top_was); if !(__mbt_aa_4582 == __mbt_aa_4583) { panic("assert_eq failed at page_reused_wbtest.mbt:99") } }
+  { let __mbt_aa_4665 = once < 10; let __mbt_aa_4666 : String = "made once \{once}"; if !(__mbt_aa_4665) { panic("assertion failed at page_reused_wbtest.mbt:96: " + __mbt_aa_4666) } }
+  { let __mbt_aa_4667 = pooled > 0 && pooled < 40; let __mbt_aa_4668 : String = "made to be taken \{pooled}"; if !(__mbt_aa_4667) { panic("assertion failed at page_reused_wbtest.mbt:97: " + __mbt_aa_4668) } }
+  { let __mbt_aa_4669 = mbt_compat::arr_iter(top).any(fn(l) { l.starts_with("block b0 ") }); if !(__mbt_aa_4669) { panic("assertion failed at page_reused_wbtest.mbt:98: expected true") } }
+  { let __mbt_aa_4670 = (mid, top); let __mbt_aa_4671 = (mid_was, top_was); if !(__mbt_aa_4670 == __mbt_aa_4671) { panic("assert_eq failed at page_reused_wbtest.mbt:99") } }
 }

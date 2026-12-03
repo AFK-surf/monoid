@@ -2,11 +2,11 @@
 // source: way_in_node_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
 import "ui"
@@ -54,29 +54,29 @@ fn pill_and_words(t : ui::Tester, label : String) -> ((Double, Double, Double, D
 
         (all[0].rect, (w.1, w.2, w.3, w.4))
       }
-      _ => { { let __mbt_aa_9968 = "\{label}: its words not drawn"; panic("abort: fail at way_in_node_wbtest.mbt:41: " + __mbt_aa_9968) } }
+      _ => { { let __mbt_aa_10056 = "\{label}: its words not drawn"; panic("abort: fail at way_in_node_wbtest.mbt:41: " + __mbt_aa_10056) } }
     }
-  } else { { let __mbt_aa_9967 = "\{label}: \{all.length()} buttons"; panic("abort: fail at way_in_node_wbtest.mbt:40: " + __mbt_aa_9967) } }
+  } else { { let __mbt_aa_10055 = "\{label}: \{all.length()} buttons"; panic("abort: fail at way_in_node_wbtest.mbt:40: " + __mbt_aa_10055) } }
 }
 
 ///|
 test "a way-in button's long words: one line in its 50 at 1, two in a taller pill at 1.3, never past its ends" {
   for fs in [1.0, 1.3] {
     let t = way_in_case(way_in_long, fs)
-    let (__mbt_tup_9969, __mbt_tup_9970) = pill_and_words(t, way_in_long); let (bx, by, bw, bh) = __mbt_tup_9969; let (wx, wy, ww, wh) = __mbt_tup_9970
+    let (__mbt_tup_10057, __mbt_tup_10058) = pill_and_words(t, way_in_long); let (bx, by, bw, bh) = __mbt_tup_10057; let (wx, wy, ww, wh) = __mbt_tup_10058
     let at = "words at \{mbt_compat::double_to_string(fs)}: pill \{mbt_compat::double_to_string(bx)},\{mbt_compat::double_to_string(by)} \{mbt_compat::double_to_string(bw)}x\{mbt_compat::double_to_string(bh)}, words \{mbt_compat::double_to_string(wx)},\{mbt_compat::double_to_string(wy)} \{mbt_compat::double_to_string(ww)}x\{mbt_compat::double_to_string(wh)}"
-    { let __mbt_aa_9971 = bw; let __mbt_aa_9972 = 300.0; let __mbt_aa_9973 : String = at; if !(__mbt_aa_9971 == __mbt_aa_9972) { panic("assert_eq failed at way_in_node_wbtest.mbt:51" + ": " + __mbt_aa_9973) } }
+    { let __mbt_aa_10059 = bw; let __mbt_aa_10060 = 300.0; let __mbt_aa_10061 : String = at; if !(__mbt_aa_10059 == __mbt_aa_10060) { panic("assert_eq failed at way_in_node_wbtest.mbt:51" + ": " + __mbt_aa_10061) } }
     if fs == 1.0 {
-      { let __mbt_aa_9974 = bh; let __mbt_aa_9975 = sign_in_button_h; let __mbt_aa_9976 : String = at; if !(__mbt_aa_9974 == __mbt_aa_9975) { panic("assert_eq failed at way_in_node_wbtest.mbt:53" + ": " + __mbt_aa_9976) } }
+      { let __mbt_aa_10062 = bh; let __mbt_aa_10063 = sign_in_button_h; let __mbt_aa_10064 : String = at; if !(__mbt_aa_10062 == __mbt_aa_10063) { panic("assert_eq failed at way_in_node_wbtest.mbt:53" + ": " + __mbt_aa_10064) } }
     } else {
-      { let __mbt_aa_9977 = bh > sign_in_button_h; let __mbt_aa_9978 : String = at; if !(__mbt_aa_9977) { panic("assertion failed at way_in_node_wbtest.mbt:55: " + __mbt_aa_9978) } }
+      { let __mbt_aa_10065 = bh > sign_in_button_h; let __mbt_aa_10066 : String = at; if !(__mbt_aa_10065) { panic("assertion failed at way_in_node_wbtest.mbt:55: " + __mbt_aa_10066) } }
     }
     // (its words past where its round ends turn, within its top and foot, their two sides alike)
-    { let __mbt_aa_9979 = wx >= bx + sign_in_button_padx - 0.01; let __mbt_aa_9980 : String = at; if !(__mbt_aa_9979) { panic("assertion failed at way_in_node_wbtest.mbt:58: " + __mbt_aa_9980) } }
-    { let __mbt_aa_9981 = wx + ww <= bx + bw - sign_in_button_padx + 0.01; let __mbt_aa_9982 : String = at; if !(__mbt_aa_9981) { panic("assertion failed at way_in_node_wbtest.mbt:59: " + __mbt_aa_9982) } }
-    { let __mbt_aa_9983 = wy >= by - 0.01 && wy + wh <= by + bh + 0.01; let __mbt_aa_9984 : String = at; if !(__mbt_aa_9983) { panic("assertion failed at way_in_node_wbtest.mbt:60: " + __mbt_aa_9984) } }
-    { let __mbt_aa_9985 = ((wx - bx) - (bx + bw - wx - ww)).abs() < 0.5; let __mbt_aa_9986 : String = at; if !(__mbt_aa_9985) { panic("assertion failed at way_in_node_wbtest.mbt:61: " + __mbt_aa_9986) } }
-    { let __mbt_aa_9987 = t.audit(); let __mbt_aa_9988 : String = at; if !(__mbt_aa_9987 == []) { panic("assert_eq failed at way_in_node_wbtest.mbt:62" + ": " + __mbt_aa_9988) } }
+    { let __mbt_aa_10067 = wx >= bx + sign_in_button_padx - 0.01; let __mbt_aa_10068 : String = at; if !(__mbt_aa_10067) { panic("assertion failed at way_in_node_wbtest.mbt:58: " + __mbt_aa_10068) } }
+    { let __mbt_aa_10069 = wx + ww <= bx + bw - sign_in_button_padx + 0.01; let __mbt_aa_10070 : String = at; if !(__mbt_aa_10069) { panic("assertion failed at way_in_node_wbtest.mbt:59: " + __mbt_aa_10070) } }
+    { let __mbt_aa_10071 = wy >= by - 0.01 && wy + wh <= by + bh + 0.01; let __mbt_aa_10072 : String = at; if !(__mbt_aa_10071) { panic("assertion failed at way_in_node_wbtest.mbt:60: " + __mbt_aa_10072) } }
+    { let __mbt_aa_10073 = ((wx - bx) - (bx + bw - wx - ww)).abs() < 0.5; let __mbt_aa_10074 : String = at; if !(__mbt_aa_10073) { panic("assertion failed at way_in_node_wbtest.mbt:61: " + __mbt_aa_10074) } }
+    { let __mbt_aa_10075 = t.audit(); let __mbt_aa_10076 : String = at; if !(__mbt_aa_10075 == []) { panic("assert_eq failed at way_in_node_wbtest.mbt:62" + ": " + __mbt_aa_10076) } }
   }
 }
 
@@ -84,11 +84,11 @@ test "a way-in button's long words: one line in its 50 at 1, two in a taller pil
 test "a way-in button's short words: one line in its 50 at 1 and at 1.3, in its middle" {
   for fs in [1.0, 1.3] {
     let t = way_in_case("Sign in", fs)
-    let (__mbt_tup_9989, __mbt_tup_9990) = pill_and_words(t, "Sign in"); let (bx, _, bw, bh) = __mbt_tup_9989; let (wx, _, ww, _) = __mbt_tup_9990
+    let (__mbt_tup_10077, __mbt_tup_10078) = pill_and_words(t, "Sign in"); let (bx, _, bw, bh) = __mbt_tup_10077; let (wx, _, ww, _) = __mbt_tup_10078
     let at = "words at \{mbt_compat::double_to_string(fs)}"
-    { let __mbt_aa_9991 = bh >= sign_in_button_h; let __mbt_aa_9992 : String = at; if !(__mbt_aa_9991) { panic("assertion failed at way_in_node_wbtest.mbt:72: " + __mbt_aa_9992) } }
-    { let __mbt_aa_9993 = bh < sign_in_button_h * 1.3; let __mbt_aa_9994 : String = at; if !(__mbt_aa_9993) { panic("assertion failed at way_in_node_wbtest.mbt:73: " + __mbt_aa_9994) } }
-    { let __mbt_aa_9995 = ((wx - bx) - (bx + bw - wx - ww)).abs() < 0.5; let __mbt_aa_9996 : String = at; if !(__mbt_aa_9995) { panic("assertion failed at way_in_node_wbtest.mbt:74: " + __mbt_aa_9996) } }
-    { let __mbt_aa_9997 = t.audit(); let __mbt_aa_9998 : String = at; if !(__mbt_aa_9997 == []) { panic("assert_eq failed at way_in_node_wbtest.mbt:75" + ": " + __mbt_aa_9998) } }
+    { let __mbt_aa_10079 = bh >= sign_in_button_h; let __mbt_aa_10080 : String = at; if !(__mbt_aa_10079) { panic("assertion failed at way_in_node_wbtest.mbt:72: " + __mbt_aa_10080) } }
+    { let __mbt_aa_10081 = bh < sign_in_button_h * 1.3; let __mbt_aa_10082 : String = at; if !(__mbt_aa_10081) { panic("assertion failed at way_in_node_wbtest.mbt:73: " + __mbt_aa_10082) } }
+    { let __mbt_aa_10083 = ((wx - bx) - (bx + bw - wx - ww)).abs() < 0.5; let __mbt_aa_10084 : String = at; if !(__mbt_aa_10083) { panic("assertion failed at way_in_node_wbtest.mbt:74: " + __mbt_aa_10084) } }
+    { let __mbt_aa_10085 = t.audit(); let __mbt_aa_10086 : String = at; if !(__mbt_aa_10085 == []) { panic("assert_eq failed at way_in_node_wbtest.mbt:75" + ": " + __mbt_aa_10086) } }
   }
 }

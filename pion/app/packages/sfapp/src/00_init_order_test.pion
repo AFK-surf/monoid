@@ -2,8 +2,8 @@
 // source: <package-init-order>
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 041c1726f922de3148ec8cb31b7a1d8fcb8f1ca010802e831ded56df96adad6a
@@ -1017,7 +1017,7 @@ let layer_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", sessio
 // origin: open_whole_wbtest.mbt:501:1:33:33
 let layer_chat_words : String = "做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。"
 
-// origin: opener_wbtest.mbt:783:1:39:39
+// origin: opener_wbtest.mbt:784:1:39:39
 let done_many_first : Array[String] = ["给设置页加一个深色模式开关", "排查首页列表滚动掉帧", "补齐弹窗无障碍语义标签"]
 
 // origin: outside_wbtest.mbt:450:1:32:32
@@ -1574,7 +1574,7 @@ let words_large_scale : Double = 1.3
 let __mbt_init_words_over_known_wbtest_mbt_1 : Unit = {
   // The requested whole-panel fade lets the page show through for its last frames. Keep this exception exact: the
   // checker still reports every other overlap, and even this pair outside a closing layer.
-  ui::words_over_closing_expected([("src/sfapp/presets_wbtest.mbt", "各目录里的 AGENTS.md 和 skill 会自动读，不用写在这里", "Opus 5.5"), ("src/sfapp/presets_wbtest.mbt", "各目录里的 AGENTS.md 和 skill 会自动读，不用写在这里", "高 · 300K"), // (the card to share's stage fading as it closes, the picture a line higher since its looks are in sets: a day's
+  ui::words_over_closing_expected([("src/sfapp/presets_wbtest.mbt", "各目录里的 AGENTS.md 和 skill 会自动读，不用写在这里", "Opus 5.5"), ("src/sfapp/presets_wbtest.mbt", "各目录里的 AGENTS.md 和 skill 会自动读，不用写在这里", "High · 300K"), // (the card to share's stage fading as it closes, the picture a line higher since its looks are in sets: a day's
     // date under its bar over the new chat's words)
     ("src/sfapp/stations_now_wbtest.mbt", "描述要做的事。它会在 Willow 上使用所选模型新建会话。", "10/26")])
   ui::words_over_known([// (the board: a chat's card flying to the column its chat goes on to (View::shared), its words as they were over

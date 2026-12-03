@@ -2,8 +2,8 @@
 // source: panel_form_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 041c1726f922de3148ec8cb31b7a1d8fcb8f1ca010802e831ded56df96adad6a
@@ -119,8 +119,8 @@ test "panel a form, 大屏 keyboard and mouse and a tablet by touch: at a point,
     t.run_for(ui::move_most_ms)
     out.push("\{kind}: \{open} | \{typed}\{grown}\{far} | escape: presenting \{sf::presenting()} focus \{panel_focus_said(t)}")
   }
-  { let __mbt_aa_19923 = mbt_compat::arr_iter(drawn).all(fn(d) { d }); if !(__mbt_aa_19923) { panic("assertion failed at panel_form_wbtest.mbt:103: expected true") } }
-  { let __mbt_aa_19924 = out; let __mbt_aa_19925 : String = (
+  { let __mbt_aa_19938 = mbt_compat::arr_iter(drawn).all(fn(d) { d }); if !(__mbt_aa_19938) { panic("assertion failed at panel_form_wbtest.mbt:103: expected true") } }
+  { let __mbt_aa_19939 = out; let __mbt_aa_19940 : String = (
     #|[
     #|  "at: dialog Some((380, 287, 520, 226)) field Some((420, 372, 440, 22)) ok Some((406, 455, 468, 32)) focus focused Some(TextField 填一下) ime (true, , 0, 0) | field 甲 | escape: presenting false focus focused Some(TextField 发消息) ime (true, , 0, 0)",
     #|  "tall at: dialog Some((380, 287, 520, 226)) field Some((420, 372, 440, 22)) ok Some((406, 455, 468, 32)) focus focused Some(TextField 填一下) ime (true, , 0, 0) | field 甲 | escape: presenting false focus focused Some(TextField 发消息) ime (true, , 0, 0)",
@@ -131,7 +131,7 @@ test "panel a form, 大屏 keyboard and mouse and a tablet by touch: at a point,
     #|  "unfield: dialog Some((380, 287, 520, 226)) field Some((420, 372, 440, 22)) ok Some((406, 455, 468, 32)) focus focused Some(TextField 填一下) ime (true, , 0, 0) | field 甲 | escape: presenting false focus focused Some(TextField 发消息) ime (true, , 0, 0)",
     #|]
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19924; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19925, "panel_form_wbtest.mbt:104") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19939; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19940, "panel_form_wbtest.mbt:104") }
 }
 
 ///|
@@ -154,14 +154,14 @@ test "panel a form at a point, its field given the focus and holding it, 大屏 
     t.run_for(ui::move_most_ms)
     out.push("\{how}: open {\{open}} closed {\{at_close}} after {\{panel_focus_said(t)}} said \{ui::list_text(said)} presenting \{sf::presenting()}")
   }
-  { let __mbt_aa_19926 = out; let __mbt_aa_19927 : String = (
+  { let __mbt_aa_19941 = out; let __mbt_aa_19942 : String = (
     #|[
     #|  "close: open {focused Some(TextField 填一下) ime (true, , 0, 0)} closed {focused Some(TextField 发消息) ime (true, , 0, 0)} after {focused Some(TextField 发消息) ime (true, , 0, 0)} said [] presenting false",
     #|  "escape: open {focused Some(TextField 填一下) ime (true, , 0, 0)} closed {focused Some(TextField 发消息) ime (true, , 0, 0)} after {focused Some(TextField 发消息) ime (true, , 0, 0)} said [] presenting false",
     #|  "outside: open {focused Some(TextField 填一下) ime (true, , 0, 0)} closed {focused Some(TextField 发消息) ime (true, , 0, 0)} after {focused Some(TextField 发消息) ime (true, , 0, 0)} said [] presenting false",
     #|  "own: open {focused Some(TextField 填一下) ime (true, , 0, 0)} closed {focused Some(TextField 发消息) ime (true, , 0, 0)} after {focused Some(TextField 发消息) ime (true, , 0, 0)} said [ok] presenting false",
     #|]
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19926; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19927, "panel_form_wbtest.mbt:138") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19941; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19942, "panel_form_wbtest.mbt:138") }
 }
 
 ///|
@@ -192,10 +192,10 @@ test "panel a form at a point, its field holding the focus, its own button closi
   t.type_text("乙")
   t.run_for(ui::move_most_ms)
   // (the other form's field the focus's from the frame the first closes in, typed into; the first's field none of it)
-  { let __mbt_aa_19928 = [open, at_close, after, "填 \{pf.text()} 另 \{other.text()} said \{ui::list_text(said)}"]; let __mbt_aa_19929 = [
+  { let __mbt_aa_19943 = [open, at_close, after, "填 \{pf.text()} 另 \{other.text()} said \{ui::list_text(said)}"]; let __mbt_aa_19944 = [
     "focused Some(TextField 填一下) ime (true, , 0, 0)",
     "focused Some(TextField 另一框) ime (true, , 0, 0)",
     "focused Some(TextField 另一框) ime (true, , 0, 0)",
     "填  另 乙 said [ok]",
-  ]; if !(__mbt_aa_19928 == __mbt_aa_19929) { panic("assert_eq failed at panel_form_wbtest.mbt:176") } }
+  ]; if !(__mbt_aa_19943 == __mbt_aa_19944) { panic("assert_eq failed at panel_form_wbtest.mbt:176") } }
 }

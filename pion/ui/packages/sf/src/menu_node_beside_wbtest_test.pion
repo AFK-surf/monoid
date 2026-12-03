@@ -2,11 +2,11 @@
 // source: menu_node_beside_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
 import "motion"
@@ -86,11 +86,11 @@ test "a menu not modal: a press outside its panel closes it as it goes down, and
     let open = signals::signal(false)
     let (cancels, under) = (mbt_compat::ref_new(0), mbt_compat::ref_new(0))
     let t = side_menu_tester(modal, open, cancels, under)
-    { let __mbt_aa_3664 = t.query(view::Role::Menu) is Some(_); let __mbt_aa_3665 : String = "modal \{modal}: open"; if !(__mbt_aa_3664) { panic("assertion failed at menu_node_beside_wbtest.mbt:91: " + __mbt_aa_3665) } }
+    { let __mbt_aa_3721 = t.query(view::Role::Menu) is Some(_); let __mbt_aa_3722 : String = "modal \{modal}: open"; if !(__mbt_aa_3721) { panic("assertion failed at menu_node_beside_wbtest.mbt:91: " + __mbt_aa_3722) } }
     let (x, y) = side_button("下面")
     t.tap(x, y)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_3666 = (cancels.v, under.v, t.query(view::Role::Menu) is Option::None); let __mbt_aa_3667 = (1, if modal { 0 } else { 1 }, true); let __mbt_aa_3668 : String = "modal \{modal}"; if !(__mbt_aa_3666 == __mbt_aa_3667) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:95" + ": " + __mbt_aa_3668) } }
+    { let __mbt_aa_3723 = (cancels.v, under.v, t.query(view::Role::Menu) is Option::None); let __mbt_aa_3724 = (1, if modal { 0 } else { 1 }, true); let __mbt_aa_3725 : String = "modal \{modal}"; if !(__mbt_aa_3723 == __mbt_aa_3724) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:95" + ": " + __mbt_aa_3725) } }
   }
 }
 
@@ -101,10 +101,10 @@ test "a modal menu: a secondary press inside leaves it open; outside closes it a
   let t = side_menu_tester(true, open, cancels, under)
   let (x, y, w, h) = mbt_compat::opt_unwrap(t.rect_of("一"))
   t.right_click(x + w / 2.0, y + h / 2.0)
-  { let __mbt_aa_3669 = (cancels.v, under.v, t.query(view::Role::Menu) is Some(_)); let __mbt_aa_3670 = (0, 0, true); if !(__mbt_aa_3669 == __mbt_aa_3670) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:106") } }
+  { let __mbt_aa_3726 = (cancels.v, under.v, t.query(view::Role::Menu) is Some(_)); let __mbt_aa_3727 = (0, 0, true); if !(__mbt_aa_3726 == __mbt_aa_3727) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:106") } }
   let (x, y) = side_button("下面")
   t.right_click(x, y)
-  { let __mbt_aa_3671 = (cancels.v, under.v, t.query(view::Role::Menu) is Option::None); let __mbt_aa_3672 = (1, 1, true); if !(__mbt_aa_3671 == __mbt_aa_3672) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:109") } }
+  { let __mbt_aa_3728 = (cancels.v, under.v, t.query(view::Role::Menu) is Option::None); let __mbt_aa_3729 = (1, 1, true); if !(__mbt_aa_3728 == __mbt_aa_3729) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:109") } }
 }
 
 ///|
@@ -114,7 +114,7 @@ test "a modal menu that stays open does not send its secondary press through" {
   let t = side_menu_tester(true, open, cancels, under, leave_open=true)
   let (x, y) = side_button("下面")
   t.right_click(x, y)
-  { let __mbt_aa_3673 = (cancels.v, under.v, t.query(view::Role::Menu) is Some(_)); let __mbt_aa_3674 = (1, 0, true); if !(__mbt_aa_3673 == __mbt_aa_3674) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:119") } }
+  { let __mbt_aa_3730 = (cancels.v, under.v, t.query(view::Role::Menu) is Some(_)); let __mbt_aa_3731 = (1, 0, true); if !(__mbt_aa_3730 == __mbt_aa_3731) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:119") } }
 }
 
 ///|
@@ -125,7 +125,7 @@ test "a menu not modal: a press on what opened it leaves it open" {
   let (x, y) = side_button("开")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3675 = (cancels.v, t.query(view::Role::Menu) is Some(_)); let __mbt_aa_3676 = (0, true); if !(__mbt_aa_3675 == __mbt_aa_3676) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:130") } }
+  { let __mbt_aa_3732 = (cancels.v, t.query(view::Role::Menu) is Some(_)); let __mbt_aa_3733 = (0, true); if !(__mbt_aa_3732 == __mbt_aa_3733) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:130") } }
 }
 
 ///|
@@ -136,7 +136,7 @@ test "a menu not modal at its opener's Right: Left (back toward it) closes it; m
     let t = side_menu_tester(modal, open, cancels, under)
     t.key(ui::key_code_left)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_3677 = (cancels.v, t.query(view::Role::Menu) is Option::None); let __mbt_aa_3678 = if modal { (0, false) } else { (1, true) }; let __mbt_aa_3679 : String = "modal \{modal}"; if !(__mbt_aa_3677 == __mbt_aa_3678) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:141" + ": " + __mbt_aa_3679) } }
+    { let __mbt_aa_3734 = (cancels.v, t.query(view::Role::Menu) is Option::None); let __mbt_aa_3735 = if modal { (0, false) } else { (1, true) }; let __mbt_aa_3736 : String = "modal \{modal}"; if !(__mbt_aa_3734 == __mbt_aa_3735) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:141" + ": " + __mbt_aa_3736) } }
   }
 }
 
@@ -144,8 +144,8 @@ test "a menu not modal at its opener's Right: Left (back toward it) closes it; m
 /// How opaque the words `w` are drawn now (-1: not drawn).
 fn side_words_alpha(t : ui::Tester, w : String) -> Double {
   match mbt_compat::arr_filter(t.words(), fn(x) { x.0 == w }) {
-    __mbt_ap_3680 if __mbt_ap_3680.length() >= 1 && (match __mbt_ap_3680[0] { x => true, _ => false }) => match __mbt_ap_3680[0] { x => x.5, _ => panic("unreachable") }
-    __mbt_ap_3681 if __mbt_ap_3681.length() == 0 => -1.0
+    __mbt_ap_3737 if __mbt_ap_3737.length() >= 1 && (match __mbt_ap_3737[0] { x => true, _ => false }) => match __mbt_ap_3737[0] { x => x.5, _ => panic("unreachable") }
+    __mbt_ap_3738 if __mbt_ap_3738.length() == 0 => -1.0
     _ => panic("unreachable")
   }
 }
@@ -155,17 +155,17 @@ test "a menu closed draws back into what opened it over pop_out_ms, nothing of i
   let open = signals::signal(false)
   let (cancels, under) = (mbt_compat::ref_new(0), mbt_compat::ref_new(0))
   let t = side_menu_tester(true, open, cancels, under)
-  { let __mbt_aa_3682 = side_words_alpha(t, "一"); let __mbt_aa_3683 = 1.0; if !(__mbt_aa_3682 == __mbt_aa_3683) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:159") } }
+  { let __mbt_aa_3739 = side_words_alpha(t, "一"); let __mbt_aa_3740 = 1.0; if !(__mbt_aa_3739 == __mbt_aa_3740) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:159") } }
   t.key(ui::key_escape)
   // (closed: not read out, not modal, nothing of it pressed, though still drawn)
   let (x, y) = side_button("下面")
   t.tap(x, y)
-  { let __mbt_aa_3684 = (cancels.v, under.v, t.query(view::Role::Menu) is Option::None); let __mbt_aa_3685 = (1, 1, true); if !(__mbt_aa_3684 == __mbt_aa_3685) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:164") } }
+  { let __mbt_aa_3741 = (cancels.v, under.v, t.query(view::Role::Menu) is Option::None); let __mbt_aa_3742 = (1, 1, true); if !(__mbt_aa_3741 == __mbt_aa_3742) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:164") } }
   t.run_for(motion::pop_out_ms / 2.0)
   let half = side_words_alpha(t, "一")
-  { let __mbt_aa_3686 = half > 0.0 && half < 1.0; let __mbt_aa_3687 : String = "drawn back: \{mbt_compat::double_to_string(half)}"; if !(__mbt_aa_3686) { panic("assertion failed at menu_node_beside_wbtest.mbt:167: " + __mbt_aa_3687) } }
+  { let __mbt_aa_3743 = half > 0.0 && half < 1.0; let __mbt_aa_3744 : String = "drawn back: \{mbt_compat::double_to_string(half)}"; if !(__mbt_aa_3743) { panic("assertion failed at menu_node_beside_wbtest.mbt:167: " + __mbt_aa_3744) } }
   t.run_for(motion::pop_out_ms / 2.0)
-  { let __mbt_aa_3688 = side_words_alpha(t, "一"); let __mbt_aa_3689 = -1.0; if !(__mbt_aa_3688 == __mbt_aa_3689) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:169") } }
+  { let __mbt_aa_3745 = side_words_alpha(t, "一"); let __mbt_aa_3746 = -1.0; if !(__mbt_aa_3745 == __mbt_aa_3746) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:169") } }
 }
 
 ///|
@@ -175,21 +175,21 @@ test "a menu closed half way in draws back from where it got to, never first who
   let t = side_menu_tester(true, open, cancels, under)
   t.key(ui::key_escape)
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_3690 = side_words_alpha(t, "一"); let __mbt_aa_3691 = -1.0; if !(__mbt_aa_3690 == __mbt_aa_3691) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:179") } }
+  { let __mbt_aa_3747 = side_words_alpha(t, "一"); let __mbt_aa_3748 = -1.0; if !(__mbt_aa_3747 == __mbt_aa_3748) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:179") } }
   open.set(true)
   t.draw()
   t.run_for(motion::pop_ms / 2.0)
   let mid = side_words_alpha(t, "一")
-  { let __mbt_aa_3692 = mid > 0.0 && mid < 1.0; let __mbt_aa_3693 : String = "half way in: \{mbt_compat::double_to_string(mid)}"; if !(__mbt_aa_3692) { panic("assertion failed at menu_node_beside_wbtest.mbt:184: " + __mbt_aa_3693) } }
+  { let __mbt_aa_3749 = mid > 0.0 && mid < 1.0; let __mbt_aa_3750 : String = "half way in: \{mbt_compat::double_to_string(mid)}"; if !(__mbt_aa_3749) { panic("assertion failed at menu_node_beside_wbtest.mbt:184: " + __mbt_aa_3750) } }
   t.key(ui::key_escape)
   t.draw()
   let closing = side_words_alpha(t, "一")
-  { let __mbt_aa_3694 = closing > 0.0 && closing <= mid; let __mbt_aa_3695 : String = "as it closes: \{mbt_compat::double_to_string(closing)} after \{mbt_compat::double_to_string(mid)}"; if !(__mbt_aa_3694) { panic("assertion failed at menu_node_beside_wbtest.mbt:188: " + __mbt_aa_3695) } }
+  { let __mbt_aa_3751 = closing > 0.0 && closing <= mid; let __mbt_aa_3752 : String = "as it closes: \{mbt_compat::double_to_string(closing)} after \{mbt_compat::double_to_string(mid)}"; if !(__mbt_aa_3751) { panic("assertion failed at menu_node_beside_wbtest.mbt:188: " + __mbt_aa_3752) } }
   t.run_for(motion::pop_out_ms / 4.0)
   let going = side_words_alpha(t, "一")
-  { let __mbt_aa_3696 = going < closing || going == -1.0; let __mbt_aa_3697 : String = "going: \{mbt_compat::double_to_string(going)} after \{mbt_compat::double_to_string(closing)}"; if !(__mbt_aa_3696) { panic("assertion failed at menu_node_beside_wbtest.mbt:191: " + __mbt_aa_3697) } }
+  { let __mbt_aa_3753 = going < closing || going == -1.0; let __mbt_aa_3754 : String = "going: \{mbt_compat::double_to_string(going)} after \{mbt_compat::double_to_string(closing)}"; if !(__mbt_aa_3753) { panic("assertion failed at menu_node_beside_wbtest.mbt:191: " + __mbt_aa_3754) } }
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_3698 = side_words_alpha(t, "一"); let __mbt_aa_3699 = -1.0; if !(__mbt_aa_3698 == __mbt_aa_3699) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:193") } }
+  { let __mbt_aa_3755 = side_words_alpha(t, "一"); let __mbt_aa_3756 = -1.0; if !(__mbt_aa_3755 == __mbt_aa_3756) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:193") } }
 }
 
 ///|
@@ -244,7 +244,7 @@ fn foot_menu_drawn(first : String) -> (Option[(Double, Double)], Option[(Double,
 
 ///|
 test "a tall menu gone above what opened it comes in from its foot kept within pop_max_shift: its top row 8 or less from where it lands on its first frame, in and out smoothly" {
-  let __mbt_defer_fn_3700 = fn() -> Unit {
+  let __mbt_defer_fn_3757 = fn() -> Unit {
     { ui::set_glass_solid(Option::None) }
     ()
   }
@@ -258,20 +258,20 @@ test "a tall menu gone above what opened it comes in from its foot kept within p
   let (p1, w1) = foot_menu_drawn("行 00")
   let (py, ph) = mbt_compat::opt_unwrap(p1)
   let (y1, a1) = mbt_compat::opt_unwrap(w1)
-  { let __mbt_aa_3701 = py + ph < 740.0; let __mbt_aa_3702 : String = "above what opened it: \{mbt_compat::double_to_string(py)}, \{mbt_compat::double_to_string(ph)}"; if !(__mbt_aa_3701) { panic("assertion failed at menu_node_beside_wbtest.mbt:270: " + __mbt_aa_3702) } }
+  { let __mbt_aa_3758 = py + ph < 740.0; let __mbt_aa_3759 : String = "above what opened it: \{mbt_compat::double_to_string(py)}, \{mbt_compat::double_to_string(ph)}"; if !(__mbt_aa_3758) { panic("assertion failed at menu_node_beside_wbtest.mbt:270: " + __mbt_aa_3759) } }
   // (tall enough that 0.97 about its foot would leave its top more than 8 below)
-  { let __mbt_aa_3703 = ph * (1.0 - motion::pop_in.scale) > pop_max_shift + 4.0; let __mbt_aa_3704 : String = "tall: \{mbt_compat::double_to_string(ph)}"; if !(__mbt_aa_3703) { panic("assertion failed at menu_node_beside_wbtest.mbt:272: " + __mbt_aa_3704) } }
-  { let __mbt_aa_3705 = a1; let __mbt_aa_3706 = 1.0; if !(__mbt_aa_3705 == __mbt_aa_3706) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:273") } }
+  { let __mbt_aa_3760 = ph * (1.0 - motion::pop_in.scale) > pop_max_shift + 4.0; let __mbt_aa_3761 : String = "tall: \{mbt_compat::double_to_string(ph)}"; if !(__mbt_aa_3760) { panic("assertion failed at menu_node_beside_wbtest.mbt:272: " + __mbt_aa_3761) } }
+  { let __mbt_aa_3762 = a1; let __mbt_aa_3763 = 1.0; if !(__mbt_aa_3762 == __mbt_aa_3763) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:273") } }
   let (y0, _) = mbt_compat::opt_unwrap(w0)
   let first = y0 - y1
-  { let __mbt_aa_3707 = first > 0.0 && first <= pop_max_shift + 0.5; let __mbt_aa_3708 : String = "its top row on its first frame: \{mbt_compat::double_to_string(first)} below"; if !(__mbt_aa_3707) { panic("assertion failed at menu_node_beside_wbtest.mbt:276: " + __mbt_aa_3708) } }
+  { let __mbt_aa_3764 = first > 0.0 && first <= pop_max_shift + 0.5; let __mbt_aa_3765 : String = "its top row on its first frame: \{mbt_compat::double_to_string(first)} below"; if !(__mbt_aa_3764) { panic("assertion failed at menu_node_beside_wbtest.mbt:276: " + __mbt_aa_3765) } }
   let (q0, h0) = mbt_compat::opt_unwrap(p0)
-  { let __mbt_aa_3709 = (q0 + h0 - (py + ph)).abs() < 0.5; let __mbt_aa_3710 : String = "grown from its foot: \{mbt_compat::double_to_string(q0 + h0)} and \{mbt_compat::double_to_string(py + ph)}"; if !(__mbt_aa_3709) { panic("assertion failed at menu_node_beside_wbtest.mbt:278: " + __mbt_aa_3710) } }
-  { let __mbt_aa_3711 = h0 < ph && ph - h0 <= pop_max_shift + 0.5; let __mbt_aa_3712 : String = "its panel \{mbt_compat::double_to_string(h0)} of \{mbt_compat::double_to_string(ph)}"; if !(__mbt_aa_3711) { panic("assertion failed at menu_node_beside_wbtest.mbt:279: " + __mbt_aa_3712) } }
+  { let __mbt_aa_3766 = (q0 + h0 - (py + ph)).abs() < 0.5; let __mbt_aa_3767 : String = "grown from its foot: \{mbt_compat::double_to_string(q0 + h0)} and \{mbt_compat::double_to_string(py + ph)}"; if !(__mbt_aa_3766) { panic("assertion failed at menu_node_beside_wbtest.mbt:278: " + __mbt_aa_3767) } }
+  { let __mbt_aa_3768 = h0 < ph && ph - h0 <= pop_max_shift + 0.5; let __mbt_aa_3769 : String = "its panel \{mbt_compat::double_to_string(h0)} of \{mbt_compat::double_to_string(ph)}"; if !(__mbt_aa_3768) { panic("assertion failed at menu_node_beside_wbtest.mbt:279: " + __mbt_aa_3769) } }
   // (back to its first frame, then in: never further off than the frame before, never past where it lands)
   open.set(false)
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_3713 = foot_menu_drawn("行 00").1 is Option::None; let __mbt_aa_3714 : String = "gone"; if !(__mbt_aa_3713) { panic("assertion failed at menu_node_beside_wbtest.mbt:283: " + __mbt_aa_3714) } }
+  { let __mbt_aa_3770 = foot_menu_drawn("行 00").1 is Option::None; let __mbt_aa_3771 : String = "gone"; if !(__mbt_aa_3770) { panic("assertion failed at menu_node_beside_wbtest.mbt:283: " + __mbt_aa_3771) } }
   open.set(true)
   t.draw()
   let mut last = pop_max_shift + 0.5
@@ -279,10 +279,10 @@ test "a tall menu gone above what opened it comes in from its foot kept within p
     t.run_for(motion::pop_ms / 7.0)
     let (y, _) = mbt_compat::opt_unwrap(foot_menu_drawn("行 00").1)
     let off = y - y1
-    { let __mbt_aa_3715 = off >= -1.0e-6 && off <= last + 1.0e-6; let __mbt_aa_3716 : String = "in, \{i}: \{mbt_compat::double_to_string(off)} after \{mbt_compat::double_to_string(last)}"; if !(__mbt_aa_3715) { panic("assertion failed at menu_node_beside_wbtest.mbt:291: " + __mbt_aa_3716) } }
+    { let __mbt_aa_3772 = off >= -1.0e-6 && off <= last + 1.0e-6; let __mbt_aa_3773 : String = "in, \{i}: \{mbt_compat::double_to_string(off)} after \{mbt_compat::double_to_string(last)}"; if !(__mbt_aa_3772) { panic("assertion failed at menu_node_beside_wbtest.mbt:291: " + __mbt_aa_3773) } }
     last = off
   }
-  { let __mbt_aa_3717 = last.abs() < 1.0e-6; let __mbt_aa_3718 : String = "in: where it lands (\{mbt_compat::double_to_string(last)})"; if !(__mbt_aa_3717) { panic("assertion failed at menu_node_beside_wbtest.mbt:294: " + __mbt_aa_3718) } }
+  { let __mbt_aa_3774 = last.abs() < 1.0e-6; let __mbt_aa_3775 : String = "in: where it lands (\{mbt_compat::double_to_string(last)})"; if !(__mbt_aa_3774) { panic("assertion failed at menu_node_beside_wbtest.mbt:294: " + __mbt_aa_3775) } }
   // (out: drawn back toward its foot, never further off than at its first frame)
   open.set(false)
   t.draw()
@@ -292,22 +292,22 @@ test "a tall menu gone above what opened it comes in from its foot kept within p
     match foot_menu_drawn("行 00").1 {
       Some((y, _)) => {
         let off = y - y1
-        { let __mbt_aa_3719 = off >= last - 1.0e-6 && off <= pop_max_shift + 0.5; let __mbt_aa_3720 : String = "out, \{i}: \{mbt_compat::double_to_string(off)} after \{mbt_compat::double_to_string(last)}"; if !(__mbt_aa_3719) { panic("assertion failed at menu_node_beside_wbtest.mbt:304: " + __mbt_aa_3720) } }
+        { let __mbt_aa_3776 = off >= last - 1.0e-6 && off <= pop_max_shift + 0.5; let __mbt_aa_3777 : String = "out, \{i}: \{mbt_compat::double_to_string(off)} after \{mbt_compat::double_to_string(last)}"; if !(__mbt_aa_3776) { panic("assertion failed at menu_node_beside_wbtest.mbt:304: " + __mbt_aa_3777) } }
         last = off
       }
       Option::None => ()
     }
   }
   t.run_for(motion::pop_out_ms / 5.0)
-  { let __mbt_aa_3721 = foot_menu_drawn("行 00").1 is Option::None; let __mbt_aa_3722 : String = "gone"; if !(__mbt_aa_3721) { panic("assertion failed at menu_node_beside_wbtest.mbt:311: " + __mbt_aa_3722) } }
-  let __mbt_defer_res_3724 = { let __mbt_aa_3723 = t.audit(); if !(__mbt_aa_3723 == []) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:312") } }
-  __mbt_defer_fn_3700()
-  __mbt_defer_res_3724
+  { let __mbt_aa_3778 = foot_menu_drawn("行 00").1 is Option::None; let __mbt_aa_3779 : String = "gone"; if !(__mbt_aa_3778) { panic("assertion failed at menu_node_beside_wbtest.mbt:311: " + __mbt_aa_3779) } }
+  let __mbt_defer_res_3781 = { let __mbt_aa_3780 = t.audit(); if !(__mbt_aa_3780 == []) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:312") } }
+  __mbt_defer_fn_3757()
+  __mbt_defer_res_3781
 }
 
 ///|
 test "a short menu gone above what opened it comes in at pop_in's own 0.97, within pop_max_shift as it is" {
-  let __mbt_defer_fn_3725 = fn() -> Unit {
+  let __mbt_defer_fn_3782 = fn() -> Unit {
     { ui::set_glass_solid(Option::None) }
     ()
   }
@@ -319,13 +319,13 @@ test "a short menu gone above what opened it comes in at pop_in's own 0.97, with
   let (p0, _) = foot_menu_drawn("行 00")
   t.run_for(motion::pop_ms)
   let (py, ph) = mbt_compat::opt_unwrap(foot_menu_drawn("行 00").0)
-  { let __mbt_aa_3726 = py + ph < 740.0; let __mbt_aa_3727 : String = "above what opened it: \{mbt_compat::double_to_string(py)}, \{mbt_compat::double_to_string(ph)}"; if !(__mbt_aa_3726) { panic("assertion failed at menu_node_beside_wbtest.mbt:325: " + __mbt_aa_3727) } }
-  { let __mbt_aa_3728 = ph <= 266.0; let __mbt_aa_3729 : String = "short: \{mbt_compat::double_to_string(ph)}"; if !(__mbt_aa_3728) { panic("assertion failed at menu_node_beside_wbtest.mbt:326: " + __mbt_aa_3729) } }
+  { let __mbt_aa_3783 = py + ph < 740.0; let __mbt_aa_3784 : String = "above what opened it: \{mbt_compat::double_to_string(py)}, \{mbt_compat::double_to_string(ph)}"; if !(__mbt_aa_3783) { panic("assertion failed at menu_node_beside_wbtest.mbt:325: " + __mbt_aa_3784) } }
+  { let __mbt_aa_3785 = ph <= 266.0; let __mbt_aa_3786 : String = "short: \{mbt_compat::double_to_string(ph)}"; if !(__mbt_aa_3785) { panic("assertion failed at menu_node_beside_wbtest.mbt:326: " + __mbt_aa_3786) } }
   let (_, h0) = mbt_compat::opt_unwrap(p0)
-  { let __mbt_aa_3730 = (h0 / ph - motion::pop_in.scale).abs() < 1.0e-9; let __mbt_aa_3731 : String = "as big as pop_in says: \{mbt_compat::double_to_string(h0 / ph)}"; if !(__mbt_aa_3730) { panic("assertion failed at menu_node_beside_wbtest.mbt:328: " + __mbt_aa_3731) } }
-  let __mbt_defer_res_3733 = { let __mbt_aa_3732 = t.audit(); if !(__mbt_aa_3732 == []) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:329") } }
-  __mbt_defer_fn_3725()
-  __mbt_defer_res_3733
+  { let __mbt_aa_3787 = (h0 / ph - motion::pop_in.scale).abs() < 1.0e-9; let __mbt_aa_3788 : String = "as big as pop_in says: \{mbt_compat::double_to_string(h0 / ph)}"; if !(__mbt_aa_3787) { panic("assertion failed at menu_node_beside_wbtest.mbt:328: " + __mbt_aa_3788) } }
+  let __mbt_defer_res_3790 = { let __mbt_aa_3789 = t.audit(); if !(__mbt_aa_3789 == []) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:329") } }
+  __mbt_defer_fn_3782()
+  __mbt_defer_res_3790
 }
 
 ///|
@@ -344,8 +344,8 @@ test "liquid glass menu exit fades words and glass together across 0..pop_out_ms
   let open = signals::signal(false)
   let (cancels, under) = (mbt_compat::ref_new(0), mbt_compat::ref_new(0))
   let t = side_menu_tester(true, open, cancels, under)
-  { let __mbt_aa_3734 = side_words_alpha(t, "一"); let __mbt_aa_3735 = 1.0; if !(__mbt_aa_3734 == __mbt_aa_3735) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:348") } }
-  { let __mbt_aa_3736 = side_menu_glass_alpha(t); let __mbt_aa_3737 = 1.0; if !(__mbt_aa_3736 == __mbt_aa_3737) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:349") } }
+  { let __mbt_aa_3791 = side_words_alpha(t, "一"); let __mbt_aa_3792 = 1.0; if !(__mbt_aa_3791 == __mbt_aa_3792) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:348") } }
+  { let __mbt_aa_3793 = side_menu_glass_alpha(t); let __mbt_aa_3794 = 1.0; if !(__mbt_aa_3793 == __mbt_aa_3794) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:349") } }
   t.key(ui::key_escape)
   let mut prev_w = 1.0
   let mut prev_g = 1.0
@@ -353,14 +353,14 @@ test "liquid glass menu exit fades words and glass together across 0..pop_out_ms
     t.run_for(motion::pop_out_ms / 6.0)
     let wa = side_words_alpha(t, "一")
     let ga = side_menu_glass_alpha(t)
-    { let __mbt_aa_3738 = wa > 0.0 && ga > 0.0; let __mbt_aa_3739 : String = "step \{step}: both visible (wa=\{mbt_compat::double_to_string(wa)}, ga=\{mbt_compat::double_to_string(ga)})"; if !(__mbt_aa_3738) { panic("assertion failed at menu_node_beside_wbtest.mbt:357: " + __mbt_aa_3739) } }
-    { let __mbt_aa_3740 = (wa - ga).abs() < 1.0e-3; let __mbt_aa_3741 : String = "step \{step}: words and glass stay in lockstep (wa=\{mbt_compat::double_to_string(wa)}, ga=\{mbt_compat::double_to_string(ga)})"; if !(__mbt_aa_3740) { panic("assertion failed at menu_node_beside_wbtest.mbt:358: " + __mbt_aa_3741) } }
-    { let __mbt_aa_3742 = wa <= prev_w + 1.0e-6 && ga <= prev_g + 1.0e-6; let __mbt_aa_3743 : String = "step \{step}: monotonic"; if !(__mbt_aa_3742) { panic("assertion failed at menu_node_beside_wbtest.mbt:359: " + __mbt_aa_3743) } }
+    { let __mbt_aa_3795 = wa > 0.0 && ga > 0.0; let __mbt_aa_3796 : String = "step \{step}: both visible (wa=\{mbt_compat::double_to_string(wa)}, ga=\{mbt_compat::double_to_string(ga)})"; if !(__mbt_aa_3795) { panic("assertion failed at menu_node_beside_wbtest.mbt:357: " + __mbt_aa_3796) } }
+    { let __mbt_aa_3797 = (wa - ga).abs() < 1.0e-3; let __mbt_aa_3798 : String = "step \{step}: words and glass stay in lockstep (wa=\{mbt_compat::double_to_string(wa)}, ga=\{mbt_compat::double_to_string(ga)})"; if !(__mbt_aa_3797) { panic("assertion failed at menu_node_beside_wbtest.mbt:358: " + __mbt_aa_3798) } }
+    { let __mbt_aa_3799 = wa <= prev_w + 1.0e-6 && ga <= prev_g + 1.0e-6; let __mbt_aa_3800 : String = "step \{step}: monotonic"; if !(__mbt_aa_3799) { panic("assertion failed at menu_node_beside_wbtest.mbt:359: " + __mbt_aa_3800) } }
     prev_w = wa
     prev_g = ga
   }
   t.run_for(motion::pop_out_ms / 2.0)
-  { let __mbt_aa_3744 = (side_words_alpha(t, "一"), side_menu_glass_alpha(t)); let __mbt_aa_3745 = (-1.0, -1.0); if !(__mbt_aa_3744 == __mbt_aa_3745) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:364") } }
+  { let __mbt_aa_3801 = (side_words_alpha(t, "一"), side_menu_glass_alpha(t)); let __mbt_aa_3802 = (-1.0, -1.0); if !(__mbt_aa_3801 == __mbt_aa_3802) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:364") } }
 }
 
 ///|
@@ -370,38 +370,38 @@ test "liquid glass menu interrupted mid-entrance reverses C0-continuously with b
   let t = side_menu_tester(true, open, cancels, under)
   t.key(ui::key_escape)
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_3746 = (side_words_alpha(t, "一"), side_menu_glass_alpha(t)); let __mbt_aa_3747 = (-1.0, -1.0); if !(__mbt_aa_3746 == __mbt_aa_3747) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:374") } }
+  { let __mbt_aa_3803 = (side_words_alpha(t, "一"), side_menu_glass_alpha(t)); let __mbt_aa_3804 = (-1.0, -1.0); if !(__mbt_aa_3803 == __mbt_aa_3804) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:374") } }
   open.set(true)
   t.draw()
   t.run_for(motion::pop_ms / 2.0)
   let mid_w = side_words_alpha(t, "一")
   let mid_g = side_menu_glass_alpha(t)
-  { let __mbt_aa_3748 = mid_w > 0.0 && mid_w < 1.0 && (mid_w - mid_g).abs() < 1.0e-3; let __mbt_aa_3749 : String = "mid-enter: w=\{mbt_compat::double_to_string(mid_w)}, g=\{mbt_compat::double_to_string(mid_g)}"; if !(__mbt_aa_3748) { panic("assertion failed at menu_node_beside_wbtest.mbt:380: " + __mbt_aa_3749) } }
+  { let __mbt_aa_3805 = mid_w > 0.0 && mid_w < 1.0 && (mid_w - mid_g).abs() < 1.0e-3; let __mbt_aa_3806 : String = "mid-enter: w=\{mbt_compat::double_to_string(mid_w)}, g=\{mbt_compat::double_to_string(mid_g)}"; if !(__mbt_aa_3805) { panic("assertion failed at menu_node_beside_wbtest.mbt:380: " + __mbt_aa_3806) } }
   t.key(ui::key_escape)
   t.draw()
   let mut prev_w = side_words_alpha(t, "一")
   let mut prev_g = side_menu_glass_alpha(t)
-  { let __mbt_aa_3750 = prev_w > 0.0 && prev_w <= mid_w + 1.0e-6; let __mbt_aa_3751 : String = "no upward jump on words: \{mbt_compat::double_to_string(prev_w)} after \{mbt_compat::double_to_string(mid_w)}"; if !(__mbt_aa_3750) { panic("assertion failed at menu_node_beside_wbtest.mbt:385: " + __mbt_aa_3751) } }
-  { let __mbt_aa_3752 = prev_g > 0.0 && prev_g <= mid_g + 1.0e-6; let __mbt_aa_3753 : String = "no upward jump on glass: \{mbt_compat::double_to_string(prev_g)} after \{mbt_compat::double_to_string(mid_g)}"; if !(__mbt_aa_3752) { panic("assertion failed at menu_node_beside_wbtest.mbt:386: " + __mbt_aa_3753) } }
-  { let __mbt_aa_3754 = (prev_w - prev_g).abs() < 1.0e-3; let __mbt_aa_3755 : String = "sync on reverse: w=\{mbt_compat::double_to_string(prev_w)}, g=\{mbt_compat::double_to_string(prev_g)}"; if !(__mbt_aa_3754) { panic("assertion failed at menu_node_beside_wbtest.mbt:387: " + __mbt_aa_3755) } }
+  { let __mbt_aa_3807 = prev_w > 0.0 && prev_w <= mid_w + 1.0e-6; let __mbt_aa_3808 : String = "no upward jump on words: \{mbt_compat::double_to_string(prev_w)} after \{mbt_compat::double_to_string(mid_w)}"; if !(__mbt_aa_3807) { panic("assertion failed at menu_node_beside_wbtest.mbt:385: " + __mbt_aa_3808) } }
+  { let __mbt_aa_3809 = prev_g > 0.0 && prev_g <= mid_g + 1.0e-6; let __mbt_aa_3810 : String = "no upward jump on glass: \{mbt_compat::double_to_string(prev_g)} after \{mbt_compat::double_to_string(mid_g)}"; if !(__mbt_aa_3809) { panic("assertion failed at menu_node_beside_wbtest.mbt:386: " + __mbt_aa_3810) } }
+  { let __mbt_aa_3811 = (prev_w - prev_g).abs() < 1.0e-3; let __mbt_aa_3812 : String = "sync on reverse: w=\{mbt_compat::double_to_string(prev_w)}, g=\{mbt_compat::double_to_string(prev_g)}"; if !(__mbt_aa_3811) { panic("assertion failed at menu_node_beside_wbtest.mbt:387: " + __mbt_aa_3812) } }
   for step in 1..=4 {
     t.run_for(motion::pop_out_ms / 5.0)
     let wa = side_words_alpha(t, "一")
     let ga = side_menu_glass_alpha(t)
     if wa >= 0.0 {
-      { let __mbt_aa_3756 = wa <= prev_w + 1.0e-6 && ga <= prev_g + 1.0e-6; let __mbt_aa_3757 : String = "step \{step}: monotonic"; if !(__mbt_aa_3756) { panic("assertion failed at menu_node_beside_wbtest.mbt:393: " + __mbt_aa_3757) } }
-      { let __mbt_aa_3758 = (wa - ga).abs() < 1.0e-3; let __mbt_aa_3759 : String = "step \{step}: sync"; if !(__mbt_aa_3758) { panic("assertion failed at menu_node_beside_wbtest.mbt:394: " + __mbt_aa_3759) } }
+      { let __mbt_aa_3813 = wa <= prev_w + 1.0e-6 && ga <= prev_g + 1.0e-6; let __mbt_aa_3814 : String = "step \{step}: monotonic"; if !(__mbt_aa_3813) { panic("assertion failed at menu_node_beside_wbtest.mbt:393: " + __mbt_aa_3814) } }
+      { let __mbt_aa_3815 = (wa - ga).abs() < 1.0e-3; let __mbt_aa_3816 : String = "step \{step}: sync"; if !(__mbt_aa_3815) { panic("assertion failed at menu_node_beside_wbtest.mbt:394: " + __mbt_aa_3816) } }
       prev_w = wa
       prev_g = ga
     }
   }
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_3760 = (side_words_alpha(t, "一"), side_menu_glass_alpha(t)); let __mbt_aa_3761 = (-1.0, -1.0); if !(__mbt_aa_3760 == __mbt_aa_3761) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:400") } }
+  { let __mbt_aa_3817 = (side_words_alpha(t, "一"), side_menu_glass_alpha(t)); let __mbt_aa_3818 = (-1.0, -1.0); if !(__mbt_aa_3817 == __mbt_aa_3818) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:400") } }
 }
 
 ///|
 test "MBUI_GLASS=solid menu keeps ground_first pop_out fallback" {
-  let __mbt_defer_fn_3762 = fn() -> Unit {
+  let __mbt_defer_fn_3819 = fn() -> Unit {
     { ui::set_glass_solid(Option::None) }
     ()
   }
@@ -409,15 +409,15 @@ test "MBUI_GLASS=solid menu keeps ground_first pop_out fallback" {
   let open = signals::signal(false)
   let (cancels, under) = (mbt_compat::ref_new(0), mbt_compat::ref_new(0))
   let t = side_menu_tester(true, open, cancels, under, solid=true)
-  { let __mbt_aa_3763 = (side_words_alpha(t, "一"), side_menu_glass_alpha(t)); let __mbt_aa_3764 = (1.0, -1.0); if !(__mbt_aa_3763 == __mbt_aa_3764) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:409") } }
+  { let __mbt_aa_3820 = (side_words_alpha(t, "一"), side_menu_glass_alpha(t)); let __mbt_aa_3821 = (1.0, -1.0); if !(__mbt_aa_3820 == __mbt_aa_3821) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:409") } }
   t.key(ui::key_escape)
   // At 70ms under Leave + ground_first=true, words have already faded out while solid panel remains until 100ms
   t.run_for(motion::pop_out_ms * 0.7)
   let wa = side_words_alpha(t, "一")
-  { let __mbt_aa_3765 = wa <= 0.0; let __mbt_aa_3766 : String = "solid fallback clears words first: \{mbt_compat::double_to_string(wa)}"; if !(__mbt_aa_3765) { panic("assertion failed at menu_node_beside_wbtest.mbt:414: " + __mbt_aa_3766) } }
-  { let __mbt_aa_3767 = t.drawn_shadows().length() > 0; let __mbt_aa_3768 : String = "solid panel remains drawn before pop_out_ms"; if !(__mbt_aa_3767) { panic("assertion failed at menu_node_beside_wbtest.mbt:415: " + __mbt_aa_3768) } }
+  { let __mbt_aa_3822 = wa <= 0.0; let __mbt_aa_3823 : String = "solid fallback clears words first: \{mbt_compat::double_to_string(wa)}"; if !(__mbt_aa_3822) { panic("assertion failed at menu_node_beside_wbtest.mbt:414: " + __mbt_aa_3823) } }
+  { let __mbt_aa_3824 = t.drawn_shadows().length() > 0; let __mbt_aa_3825 : String = "solid panel remains drawn before pop_out_ms"; if !(__mbt_aa_3824) { panic("assertion failed at menu_node_beside_wbtest.mbt:415: " + __mbt_aa_3825) } }
   t.run_for(motion::pop_out_ms * 0.5)
-  let __mbt_defer_res_3771 = { let __mbt_aa_3769 = side_words_alpha(t, "一"); let __mbt_aa_3770 = -1.0; if !(__mbt_aa_3769 == __mbt_aa_3770) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:417") } }
-  __mbt_defer_fn_3762()
-  __mbt_defer_res_3771
+  let __mbt_defer_res_3828 = { let __mbt_aa_3826 = side_words_alpha(t, "一"); let __mbt_aa_3827 = -1.0; if !(__mbt_aa_3826 == __mbt_aa_3827) { panic("assert_eq failed at menu_node_beside_wbtest.mbt:417") } }
+  __mbt_defer_fn_3819()
+  __mbt_defer_res_3828
 }
