@@ -325,16 +325,27 @@ struct VtHost {
   mut hold_set : Bool
   // (every key the storage was read of, in order)
   gets : Array[String]
+  // (the storage's reads refused with these words while set)
+  mut fail_get : Option[String]
+  // (the secure storage's deletions held in `held` while set)
+  mut hold_delete : Bool
 }
 
 fn VtHost::new() -> VtHost {
-  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None, fetched: [], answers: Map::new(), hold_get: false, hold_fetch: false, hold_set: false, gets: [] }
+  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None, fetched: [], answers: Map::new(), hold_get: false, hold_fetch: false, hold_set: false, gets: [], fail_get: None, hold_delete: false }
 }
 
 fn VtHost::host(self : VtHost) -> VaultHost {
   VaultHost::{
     storage_get: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit {
       self.gets.push(key)
+      match self.fail_get {
+        Some(w) => {
+          k(Err(w))
+          return
+        }
+        None => ()
+      }
       if self.hold_get {
         // (what is kept as it was asked: a write after it is not seen by it)
         let then = self.storage.get(key)
@@ -399,6 +410,13 @@ fn VtHost::host(self : VtHost) -> VaultHost {
       k(Ok(()))
     },
     secure_delete: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      if self.hold_delete {
+        self.held.push(fn() -> Unit {
+          self.secure.remove(key)
+          k(Ok(()))
+        })
+        return
+      }
       match self.fail_set {
         Some(w) => k(Err(w))
         None => {

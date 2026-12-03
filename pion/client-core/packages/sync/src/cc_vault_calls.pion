@@ -101,12 +101,17 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
       None => None
     }
     let start = self.auth.capture()
-    self.personal_loaded_k(self.personal_fence(), fn() -> Unit {
+    let fence = self.personal_fence()
+    self.personal_loaded_k(fence, fn() -> Unit {
       let now_sub = Some(self.membership.effective_sub())
       let stands = ws_cap.is_valid(self.auth, current_sub=now_sub) &&
       (match v_cap { Some(c) => c.is_valid(self.auth, current_sub=now_sub); None => true })
+      // (what is kept beside the person's own lock not read, a record there that could not be: never taken as none)
+      let unread = if unread_kept { self.personal_unloaded(fence) } else { None }
       let ev = if self.account_epoch != epoch || !self.can_read_workspace(ws) || !stands {
         Some(protocol::CoreEvent::Err(id, self.vault_stale()))
+      } else if unread is Some(_) {
+        Some(protocol::CoreEvent::Err(id, match unread { Some(e) => e; None => self.vault_stale() }))
       } else {
         // (the call run now as it was asked then: what it acts under made of what was taken before the wait)
         self.vault.call_start = Some(start)

@@ -180,7 +180,7 @@ test "vault W6D-1 R2: a keep's change asked under an account let go of writes no
   let before = h.storage.get(vault_core::recovery_keep_key("u-alice"))
   h.hold_get = true
   let out : Array[Result[Unit, protocol::CoreError]] = []
-  core.vault_promote_keep_k("u-alice", rpub, "v_x", fn(r) { out.push(r) })
+  core.vault_promote_keep_k("u-alice", rpub, "v_x", fn() { true }, core.account_epoch, fn(r) { out.push(r) })
   let _ = rt.run_ready()
   core.account_epoch += 1L
   h.hold_get = false

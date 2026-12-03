@@ -21,12 +21,15 @@ struct VaultSetup {
   lock : vault::LockView
   pub_box : String
   ok : () -> Bool
+  epoch : Int64
   mut words : Option[String]
   mut recovery : Option[String]
   mut generated : Option[String]
   mut sign_pub : Option[String]
   mut sign_seed : Option[Bytes]
   mut slot : Option[String]
+  /// The number `slot`'s entropy was written under (`slot_owner`).
+  mut slot_gen : Int64
   mut staged : Bool
   mut made : Option[String]
   mut own : Bool
@@ -168,7 +171,7 @@ fn ClientCore::vault_setup_k(self : ClientCore, ws : String, params : base_codec
       k(Err(self.vault_changed_meanwhile(if self.vault_personal_none(ws) { "tofu_snapshot_stale" } else { "tofu_already_pinned" }, ws)))
       return
     }
-    let begin = fn() -> Unit { self.vault_setup_ready(ws, sub, ok, k) }
+    let begin = fn() -> Unit { self.vault_setup_ready(ws, sub, ok, epoch, k) }
     if self.vault_able() && self.vault_personal_none(ws) {
       // (no safe mode and the person's own lock begun nowhere: begun here, this device on it with its signer, the
       // person asked once; begun on another device after all, nothing is begun and the page offers to be approved)
@@ -205,7 +208,7 @@ fn ClientCore::vault_setup_k(self : ClientCore, ws : String, params : base_codec
 }
 
 /// The set-up once the lock it goes by is there (`#ready`): the box key made once, the recovery key found or made.
-fn ClientCore::vault_setup_ready(self : ClientCore, ws : String, sub : String, ok : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::vault_setup_ready(self : ClientCore, ws : String, sub : String, ok : () -> Bool, epoch : Int64, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let (lock, device, me) = match self.vault_ready(ws) {
     Ok(x) => x
     Err(e) => {
@@ -230,8 +233,8 @@ fn ClientCore::vault_setup_ready(self : ClientCore, ws : String, sub : String, o
       return
     }
     let s = VaultSetup::{
-      ws, sub, device, lock, pub_box, ok,
-      words: None, recovery: None, generated: None, sign_pub: None, sign_seed: None, slot: None, staged: false,
+      ws, sub, device, lock, pub_box, ok, epoch,
+      words: None, recovery: None, generated: None, sign_pub: None, sign_seed: None, slot: None, slot_gen: 0L, staged: false,
       made: None, own: false, stations: [], cert: base_codec::json_null(), box_at: 0L, recovery_id: None,
     }
     // (the words in hand wiped however it ends; entropy sealed for words no keep took let go of where it fails)
@@ -241,10 +244,10 @@ fn ClientCore::vault_setup_ready(self : ClientCore, ws : String, sub : String, o
         None => ()
       }
       s.sign_seed = None
-      match (r, s.slot, s.staged, self.vault.host) {
-        (Err(_), Some(slot), false, Some(host)) => {
+      match (r, s.slot, s.staged) {
+        (Err(_), Some(slot), false) => {
           s.slot = None
-          (host.secure_delete)(slot, fn(_ : Result[Unit, String]) -> Unit { k(r) })
+          self.vault_drop_unstaged_k(sub, slot, s.slot_gen, fn() -> Unit { k(r) })
         }
         _ => k(r)
       }
@@ -260,6 +263,7 @@ fn ClientCore::vault_setup_ready(self : ClientCore, ws : String, sub : String, o
       }
       // (none: 24 new words, their entropy sealed for the person before any station is written)
       let entropy = self.vault_random(32)
+      // (what was made of it wiped where any of it was not)
       let made = match (vault_core::to_words(entropy), vault_core::recovery_pair(entropy), vault_core::recovery_sign_pair(entropy)) {
         (Ok(w), Ok((rpub, rpriv)), Ok((spub, sseed))) => {
           vault_core::zero_bytes(rpriv)
@@ -270,7 +274,11 @@ fn ClientCore::vault_setup_ready(self : ClientCore, ws : String, sub : String, o
           s.sign_seed = Some(sseed)
           true
         }
-        _ => false
+        (_, p, q) => {
+          match p { Ok(x) => vault_core::zero_bytes(x.1); Err(_) => () }
+          match q { Ok(x) => vault_core::zero_bytes(x.1); Err(_) => () }
+          false
+        }
       }
       if !made {
         vault_core::zero_bytes(entropy)
@@ -282,11 +290,12 @@ fn ClientCore::vault_setup_ready(self : ClientCore, ws : String, sub : String, o
         self.vault_setup_cert(s, k)
         return
       }
-      self.vault_save_entropy_k(sub, entropy, match s.generated { Some(g) => g; None => "" }, fn(r : Result[String, protocol::CoreError]) -> Unit {
+      self.vault_save_entropy_k(sub, entropy, match s.generated { Some(g) => g; None => "" }, ok, epoch, fn(r : Result[(String, Int64), protocol::CoreError]) -> Unit {
         vault_core::zero_bytes(entropy)
         match r {
-          Ok(slot) => {
+          Ok((slot, gen)) => {
             s.slot = Some(slot)
+            s.slot_gen = gen
             self.vault_setup_cert(s, k)
           }
           Err(e) => k(Err(e))
@@ -377,7 +386,7 @@ fn ClientCore::vault_setup_make(self : ClientCore, s : VaultSetup, k : (Result[b
           Err(e) => then(Err(e))
           Ok(_) =>
           if can_stage {
-            self.vault_stage_keep_k(s.sub, s.ws, gpub, vj_text(v, "id"), v, match s.slot { Some(x) => x; None => "" }, fn(st : Result[Unit, protocol::CoreError]) -> Unit {
+            self.vault_stage_keep_k(s.sub, s.ws, gpub, vj_text(v, "id"), v, match s.slot { Some(x) => x; None => "" }, s.ok, s.epoch, fn(st : Result[Unit, protocol::CoreError]) -> Unit {
               match st {
                 Ok(_) => {
                   s.staged = true
@@ -422,7 +431,7 @@ fn ClientCore::vault_setup_after(self : ClientCore, s : VaultSetup, k : (Result[
         if s.staged {
           s.recovery_id = Some(gpub)
           if on_station || !has_stations {
-            self.vault_promote_keep_k(s.sub, gpub, vid, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { then() })
+            self.vault_promote_keep_k(s.sub, gpub, vid, s.ok, s.epoch, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { then() })
             return
           }
         }
@@ -469,8 +478,11 @@ fn ClientCore::vault_setup_after(self : ClientCore, s : VaultSetup, k : (Result[
           })
         }
       }
-      match (s.staged, s.slot, self.vault.host) {
-        (false, Some(slot), Some(host)) => (host.secure_delete)(slot, fn(_ : Result[Unit, String]) -> Unit { after_slot() })
+      match (s.staged, s.slot) {
+        (false, Some(slot)) => {
+          s.slot = None
+          self.vault_drop_unstaged_k(s.sub, slot, s.slot_gen, after_slot)
+        }
         _ => after_slot()
       }
     }

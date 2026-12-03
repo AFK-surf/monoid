@@ -207,7 +207,8 @@ fn ClientCore::vault_recovery_on_station(self : ClientCore, ws : String, vault_i
 
 // ── the recovery words waiting to be saved (`TofuRecoveryKeep`, `personal-tofu-rec-keep-*`) ──
 
-/// The keeps of `sub` as kept (`#tofuRecoveryKeeps`, read as it is asked): one that cannot be read refused.
+/// The keeps of `sub` as kept (`#tofuRecoveryKeeps`, read as it is asked): one that cannot be read refused; held as
+/// read only where nothing was written of them since the read began.
 fn ClientCore::vault_keeps_read_k(self : ClientCore, sub : String, k : (Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit) -> Unit {
   let host = match self.vault.host {
     Some(h) => h
@@ -216,13 +217,16 @@ fn ClientCore::vault_keeps_read_k(self : ClientCore, sub : String, k : (Result[A
       return
     }
   }
+  let ver = self.vault_keeps_ver(sub)
   (host.storage_get)(vault_core::recovery_keep_key(sub), fn(r : Result[Option[Bytes], String]) -> Unit {
     match r {
       Err(e) => k(Err(vault_storage_err(e)))
       Ok(raw) =>
       match vault_core::recovery_keeps_of(sub, raw) {
         Ok(ks) => {
-          self.vault.keeps.set(sub, ks)
+          if self.vault_keeps_ver(sub) == ver {
+            self.vault.keeps.set(sub, ks)
+          }
           k(Ok(ks))
         }
         Err(e) => k(Err(vault_storage_err(e.to_string())))
@@ -231,19 +235,33 @@ fn ClientCore::vault_keeps_read_k(self : ClientCore, sub : String, k : (Result[A
   })
 }
 
+/// How many times the keeps of `sub` were written this run.
+fn ClientCore::vault_keeps_ver(self : ClientCore, sub : String) -> Int {
+  match self.vault.keeps_ver.get(sub) {
+    Some(n) => n
+    None => 0
+  }
+}
+
 /// `change` run in the keeps' turn of `sub` (`#recoveryLock`), read again in it: what it gives written (the record let
-/// go of where none is left), then held as read (`#commitTofuRecoveryKeeps`: written before it is held).
+/// go of where none is left), then held as read (`#commitTofuRecoveryKeeps`: written before it is held); only while
+/// what it was asked under (`ok`, the account's `epoch` as asked) stands.
 fn ClientCore::vault_keeps_change_k(
   self : ClientCore,
   sub : String,
+  ok : () -> Bool,
+  epoch : Int64,
   change : (Array[vault_core::RecoveryKeep], (Result[Option[Array[vault_core::RecoveryKeep]], protocol::CoreError]) -> Unit) -> Unit,
   k : (Result[Unit, protocol::CoreError]) -> Unit,
 ) -> Unit {
-  let epoch = self.account_epoch
   self.vault_disk_turn_k(vault_core::recovery_keep_key(sub), fn(end : () -> Unit) -> Unit {
     let k = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       end()
       k(r)
+    }
+    if !ok() || self.account_epoch != epoch {
+      k(Err(self.vault_stale()))
+      return
     }
     self.vault_keeps_read_k(sub, fn(r : Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit {
       let cur = match r {
@@ -257,7 +275,7 @@ fn ClientCore::vault_keeps_change_k(
         match c {
           Err(e) => k(Err(e))
           Ok(None) => k(Ok(()))
-          Ok(Some(next)) => self.vault_keeps_write_k(sub, next, epoch, k)
+          Ok(Some(next)) => if ok() { self.vault_keeps_write_k(sub, next, epoch, k) } else { k(Err(self.vault_stale())) }
         }
       })
     })
@@ -280,6 +298,7 @@ fn ClientCore::vault_keeps_write_k(self : ClientCore, sub : String, next : Array
   let done = fn(w : Result[Unit, String]) -> Unit {
     match w {
       Ok(_) => {
+        self.vault.keeps_ver.set(sub, self.vault_keeps_ver(sub) + 1)
         self.vault.keeps.set(sub, next)
         self.vault_touched_all()
         k(Ok(()))
@@ -308,11 +327,23 @@ fn ClientCore::vault_setup_pending(self : ClientCore, ws : String, safe : Bool) 
       Some(kp) => return Some(if kp.status == "unverified" { "confirm_recovery_unverified" } else { "confirm_recovery" })
       None => ()
     }
-    None => {
-      self.vault.keeps.set(sub, [])
+    None =>
+    if self.vault.keeps_loading.get(sub).is_none() {
+      // (read once at a time; one that failed held as nothing, the next showing asks again, the pages not told)
+      self.vault.keeps_loading.set(sub, true)
+      let epoch = self.account_epoch
       self.vault_keeps_read_k(sub, fn(r : Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit {
+        if self.account_epoch != epoch {
+          return
+        }
+        self.vault.keeps_loading.remove(sub)
         match r {
-          Ok(ks) => if ks.length() > 0 { self.vault_touched_all() }
+          Ok(ks) => {
+            self.vault_sweep_keeps_soon(sub, ks)
+            if ks.length() > 0 {
+              self.vault_touched_all()
+            }
+          }
           Err(_) => ()
         }
       })
@@ -324,15 +355,29 @@ fn ClientCore::vault_setup_pending(self : ClientCore, ws : String, safe : Bool) 
   }
 }
 
-/// Recovery entropy sealed for the person (`saveTofuWalRecovery`, `user: true`), in the keeps' turn: the slot it went to.
-fn ClientCore::vault_save_entropy_k(self : ClientCore, sub : String, entropy : Bytes, pub_key : String, k : (Result[String, protocol::CoreError]) -> Unit) -> Unit {
-  let slot = [""]
-  let epoch = self.account_epoch
-  self.vault_keeps_change_k(sub, fn(cur, then) {
-    if self.account_epoch != epoch {
-      then(Err(self.vault_stale()))
-      return
+/// Keeps marked `cleanup_pending` as first read (once a run) let go of, nobody asked (`clearTofuRecovery`): under the
+/// account as read, a failure left for the next run or a confirmation.
+fn ClientCore::vault_sweep_keeps_soon(self : ClientCore, sub : String, ks : Array[vault_core::RecoveryKeep]) -> Unit {
+  let mut marked = false
+  for x in ks {
+    if x.status == "cleanup_pending" {
+      marked = true
     }
+  }
+  if !marked {
+    return
+  }
+  let epoch = self.account_epoch
+  let ok = fn() -> Bool { self.account_epoch == epoch && self.membership.effective_sub() == sub }
+  self.vault_clear_keeps_k(sub, None, None, ok, epoch, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { () })
+}
+
+/// Recovery entropy sealed for the person (`saveTofuWalRecovery`, `user: true`), in the keeps' turn: the slot it went
+/// to and the number it was written under (`slot_owner`), which alone lets it go of again before a keep holds it.
+fn ClientCore::vault_save_entropy_k(self : ClientCore, sub : String, entropy : Bytes, pub_key : String, ok : () -> Bool, epoch : Int64, k : (Result[(String, Int64), protocol::CoreError]) -> Unit) -> Unit {
+  let slot = [""]
+  let gen = [0L]
+  self.vault_keeps_change_k(sub, ok, epoch, fn(cur, then) {
     let s = vault_core::recovery_slot_free(cur, sub, pub_key)
     match self.vault.host {
       None => then(Err(vault_err("vault_unavailable", self.vault_unavailable_word())))
@@ -340,7 +385,10 @@ fn ClientCore::vault_save_entropy_k(self : ClientCore, sub : String, entropy : B
       (host.secure_set)(s, entropy, fn(r : Result[Unit, String]) -> Unit {
         match r {
           Ok(_) => {
+            self.vault.slot_seq = self.vault.slot_seq + 1L
+            self.vault.slot_owner.set(s, self.vault.slot_seq)
             slot[0] = s
+            gen[0] = self.vault.slot_seq
             then(Ok(None))
           }
           Err(e) => then(Err(vault_err("vault_refused", e)))
@@ -349,9 +397,55 @@ fn ClientCore::vault_save_entropy_k(self : ClientCore, sub : String, entropy : B
     }
   }, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
     match r {
-      Ok(_) => k(Ok(slot[0]))
+      Ok(_) => k(Ok((slot[0], gen[0])))
       Err(e) => k(Err(e))
     }
+  })
+}
+
+/// The entropy a set-up wrote to `slot` under `gen` let go of where it failed before a keep held it: in the keeps' turn,
+/// only while that slot is still its own (no later write to it), no keep holds it and no app from before's set-up keeps
+/// its words there; whatever account is mounted, as it is that set-up's own.
+fn ClientCore::vault_drop_unstaged_k(self : ClientCore, sub : String, slot : String, gen : Int64, k : () -> Unit) -> Unit {
+  self.vault_disk_turn_k(vault_core::recovery_keep_key(sub), fn(end : () -> Unit) -> Unit {
+    let k = fn() -> Unit {
+      end()
+      k()
+    }
+    if self.vault.slot_owner.get(slot) != Some(gen) {
+      k()
+      return
+    }
+    self.vault_keeps_read_k(sub, fn(r : Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit {
+      let ks = match r {
+        Ok(x) => x
+        Err(_) => {
+          k()
+          return
+        }
+      }
+      for x in ks {
+        if x.slot == slot {
+          k()
+          return
+        }
+      }
+      self.vault_wal_slot_k(sub, fn(w : Result[Option[String], protocol::CoreError]) -> Unit {
+        let held = match w {
+          Ok(x) => x == Some(slot)
+          Err(_) => true
+        }
+        match self.vault.host {
+          Some(host) => if !held {
+            self.vault.slot_owner.remove(slot)
+            (host.secure_delete)(slot, fn(_ : Result[Unit, String]) -> Unit { k() })
+          } else {
+            k()
+          }
+          None => k()
+        }
+      })
+    })
   })
 }
 
@@ -377,8 +471,8 @@ fn ClientCore::vault_load_entropy_k(self : ClientCore, slot : String, reason : S
 }
 
 /// Words of a vault that may not have landed kept before it is written (`stageUnverifiedTofuRecovery`): `unverified`.
-fn ClientCore::vault_stage_keep_k(self : ClientCore, sub : String, ws : String, pub_key : String, vault_id : String, planned : base_codec::Json, slot : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  self.vault_keeps_change_k(sub, fn(cur, then) {
+fn ClientCore::vault_stage_keep_k(self : ClientCore, sub : String, ws : String, pub_key : String, vault_id : String, planned : base_codec::Json, slot : String, ok : () -> Bool, epoch : Int64, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  self.vault_keeps_change_k(sub, ok, epoch, fn(cur, then) {
     let next : Array[vault_core::RecoveryKeep] = []
     for x in cur {
       if x.pub_key != pub_key {
@@ -392,8 +486,8 @@ fn ClientCore::vault_stage_keep_k(self : ClientCore, sub : String, ws : String, 
 
 /// An `unverified` keep of `pub_key` made `committed` for `vault_id` once it is known to have landed
 /// (`promoteTofuRecoveryKeep`); nothing where none waits so.
-fn ClientCore::vault_promote_keep_k(self : ClientCore, sub : String, pub_key : String, vault_id : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  self.vault_keeps_change_k(sub, fn(cur, then) {
+fn ClientCore::vault_promote_keep_k(self : ClientCore, sub : String, pub_key : String, vault_id : String, ok : () -> Bool, epoch : Int64, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  self.vault_keeps_change_k(sub, ok, epoch, fn(cur, then) {
     let mut hit = false
     let next : Array[vault_core::RecoveryKeep] = []
     for x in cur {
@@ -410,9 +504,10 @@ fn ClientCore::vault_promote_keep_k(self : ClientCore, sub : String, pub_key : S
 
 /// The keeps of `pub_key` (else of `ws`, else those let go of already) let go of (`confirmAndClearTofuRecovery`): marked
 /// `cleanup_pending` first, their entropy deleted where no keep left (nor an app from before's set-up) holds its slot,
-/// then taken off the list; a deletion that fails is the call's failure, the mark left for the next to sweep.
-fn ClientCore::vault_clear_keeps_k(self : ClientCore, sub : String, pub_key : Option[String], ws : Option[String], k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  self.vault_keeps_change_k(sub, fn(cur, then) {
+/// then taken off the list; a deletion that fails is the call's failure, the mark left for the next to sweep. Each step
+/// only while what it was asked under (`ok`, the account's `epoch` as asked) stands.
+fn ClientCore::vault_clear_keeps_k(self : ClientCore, sub : String, pub_key : Option[String], ws : Option[String], ok : () -> Bool, epoch : Int64, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  self.vault_keeps_change_k(sub, ok, epoch, fn(cur, then) {
     let hits = fn(x : vault_core::RecoveryKeep) -> Bool {
       if x.status == "cleanup_pending" {
         return true
@@ -464,6 +559,10 @@ fn ClientCore::vault_clear_keeps_k(self : ClientCore, sub : String, pub_key : Op
             return
           }
         }
+        if !ok() {
+          then(Err(self.vault_stale()))
+          return
+        }
         let to_delete : Array[String] = []
         for s in slots {
           let mut owned = wal_slot == Some(s)
@@ -484,8 +583,12 @@ fn ClientCore::vault_clear_keeps_k(self : ClientCore, sub : String, pub_key : Op
         })
       })
     }
+    if !ok() {
+      then(Err(self.vault_stale()))
+      return
+    }
     if changed {
-      self.vault_keeps_write_k(sub, marked, self.account_epoch, fn(w : Result[Unit, protocol::CoreError]) -> Unit {
+      self.vault_keeps_write_k(sub, marked, epoch, fn(w : Result[Unit, protocol::CoreError]) -> Unit {
         match w {
           Ok(_) => after_mark()
           Err(e) => then(Err(e))

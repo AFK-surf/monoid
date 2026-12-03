@@ -551,6 +551,11 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
     base.push(("thisDeviceCode", base_codec::json_str(pair_device_code(self.device_id))))
   }
   base.push(("thisDeviceText", base_codec::json_str(self.lock_device_text(self.device_kind, self.lock_device_name(), false))))
+  // (said before the lock is: words waiting are shown whatever the person's own lock stands as, `vaultsView`)
+  match self.vault_setup_pending(ws, safe) {
+    Some(p) => base_codec::json_obj_set(base, "setupPending", base_codec::json_str(p))
+    None => ()
+  }
   let lock = match locked {
     Ok(l) => l
     Err(_) => {
@@ -689,10 +694,6 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
     None => ()
   }
   base_codec::json_obj_set(base, "setUp", base_codec::json_bool(here.set_up))
-  match self.vault_setup_pending(ws, safe) {
-    Some(p) => base_codec::json_obj_set(base, "setupPending", base_codec::json_str(p))
-    None => ()
-  }
   let mut has_ws_vault = false
   for f in h.map("vaults") {
     if !vj_true(f.1, "deleted") && vault_is_ws(f.1) && vault_trusted(lock, f.1) {
