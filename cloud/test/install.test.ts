@@ -361,7 +361,7 @@ test("a handover the new release cannot take leaves the station running on the o
       { mode: 0o755 },
     );
     // Not this process's child (the installer runs while this waits, so none is reaped here): one that has ended goes.
-    pid = Number(execFileSync("sh", ["-c", `"${fake}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }));
+    pid = Number(execFileSync("sh", ["-c", `"${fake}" --data "${data}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }));
     while (!existsSync(join(m.root, "listening"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     mkdirSync(join(data, "run"), { recursive: true });
     const said = `{"pid": ${pid}, "startedAt": 1700000000000, "handoff": 1, "drain": 1, "renew": 1}`;
@@ -378,7 +378,7 @@ test("a handover the new release cannot take leaves the station running on the o
     assert.doesNotMatch(update.said, /launchctl (bootout|bootstrap)/, "and is not restarted");
     assert.equal(readFileSync(join(data, "run", "station.json"), "utf8"), said);
   } finally {
-    if (pid) process.kill(pid, "SIGKILL");
+    if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} }
     m.done();
   }
 });
@@ -399,7 +399,7 @@ test("a station whose launcher would not become the new release's own is restart
       `#!/bin/sh\ntrap 'echo handover >> "${m.root}/told"' USR2\ntrap 'echo drain >> "${m.root}/told"; echo idle > "${data}/run/drained"' USR1\ntouch "${m.root}/listening"\nwhile :; do sleep 0.2; done\n`,
       { mode: 0o755 },
     );
-    pid = Number(execFileSync("sh", ["-c", `"${fake}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }));
+    pid = Number(execFileSync("sh", ["-c", `"${fake}" --data "${data}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }));
     while (!existsSync(join(m.root, "listening"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     mkdirSync(join(data, "run"), { recursive: true });
     writeFileSync(join(data, "run", "station.json"), `{"pid": ${pid}, "startedAt": 1700000000000, "handoff": 1, "drain": 1, "channel": 1}`);
@@ -412,7 +412,7 @@ test("a station whose launcher would not become the new release's own is restart
     assert.match(update.said, /launchctl bootstrap/);
     assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "new\n");
   } finally {
-    if (pid) process.kill(pid, "SIGKILL");
+    if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} }
     m.done();
   }
 });
@@ -443,7 +443,7 @@ test("in still.fail's container the installer starts no station, and a restart o
       `#!/bin/sh\ntrap 'echo drain >> "${m.root}/told"; echo idle > "${data}/run/drained"' USR1\ntrap 'echo end >> "${m.root}/told"; exit 0' TERM\ntouch "${m.root}/listening"\nwhile :; do sleep 0.2; done\n`,
       { mode: 0o755 },
     );
-    pid = Number(execFileSync("sh", ["-c", `"${fake}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }));
+    pid = Number(execFileSync("sh", ["-c", `"${fake}" --data "${data}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }));
     while (!existsSync(join(m.root, "listening"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     mkdirSync(join(data, "run"), { recursive: true });
     writeFileSync(join(data, "run", "station.json"), `{"pid": ${pid}, "startedAt": 1700000000000, "handoff": 1, "drain": 1}`);
@@ -765,7 +765,7 @@ while :; do sleep 0.2; done
     { mode: 0o755 },
   );
   // Not this process's child (the installer runs while this waits, so none is reaped here).
-  const pid = Number(execFileSync("sh", ["-c", `"${fake}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }));
+  const pid = Number(execFileSync("sh", ["-c", `"${fake}" --data "${data}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }));
   while (!existsSync(listening)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   return pid;
 }
@@ -1630,7 +1630,7 @@ test("STILLFAIL_CONTAINER skips launchd and user systemd for both station and re
         `#!/bin/sh\ntrap 'echo drain >> "${m.root}/told"; echo idle > "${data}/run/drained"' USR1\ntrap 'echo end >> "${m.root}/told"; exit 0' TERM\ntouch "${m.root}/listening"\nwhile :; do sleep 0.2; done\n`,
         { mode: 0o755 },
       );
-      pid = Number(execFileSync("sh", ["-c", `"${fake}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }));
+      pid = Number(execFileSync("sh", ["-c", `"${fake}" --data "${data}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }));
       while (!existsSync(join(m.root, "listening"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
       mkdirSync(join(data, "run"), { recursive: true });
       writeFileSync(join(data, "run", "station.json"), `{"pid": ${pid}, "startedAt": 1700000000000, "handoff": 1, "drain": 1}`);
@@ -1994,14 +1994,16 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
     const sibDir = join(mm.home, ".stillfail-secondary");
     mkdirSync(join(sibDir, "app", "mesh", "target", "release"), { recursive: true });
     const sibBin = join(sibDir, "app", "mesh", "target", "release", "stillfail-station");
-    writeFileSync(sibBin, "#!/bin/sh\nwhile :; do sleep 0.2; done\n", { mode: 0o755 });
+    const sibSignaled = join(mm.root, "sib-signaled");
+    writeFileSync(sibBin, `#!/bin/sh\ntrap 'echo usr1 >> "${sibSignaled}"' USR1\ntrap 'echo usr2 >> "${sibSignaled}"' USR2\ntrap 'echo term >> "${sibSignaled}"; exit 0' TERM\nwhile :; do sleep 0.2; done\n`, { mode: 0o755 });
     const bareSameName = join(mm.root, "stillfail-station");
     writeFileSync(bareSameName, "#!/bin/sh\nwhile :; do sleep 0.2; done\n", { mode: 0o755 });
+    const sibProc = spawn(sibBin, ["--app", join(sibDir, "app"), "--data", sibDir], { stdio: "ignore" });
     const bystanders = [
       { label: "sleep", proc: spawn("sleep", ["30"], { stdio: "ignore" }) },
       { label: "tail-bin", proc: spawn("tail", ["-f", join(mData, "app", "bin", "stillfail")], { stdio: "ignore" }) },
       { label: "unrelated-same-basename", proc: spawn(bareSameName, [], { stdio: "ignore" }) },
-      { label: "sibling-prefix-launcher", proc: spawn(sibBin, ["--app", join(sibDir, "app"), "--data", sibDir], { stdio: "ignore" }) },
+      { label: "sibling-prefix-launcher", proc: sibProc },
     ];
     try {
       for (const { label, proc } of bystanders) {
@@ -2012,6 +2014,13 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
         try { process.kill(proc.pid!, 0); alive = true; } catch {}
         assert.equal(alive, true, `${label}: unrelated/sibling process whose PID collided with stale stillfail.pid was not signaled`);
       }
+      // Also verify a stale run/station.json (drain:1, handoff:1, renew:1) whose PID was reused by a sibling station
+      // sends ZERO USR1/USR2/TERM signals to that sibling station.
+      mkdirSync(join(mData, "run"), { recursive: true });
+      writeFileSync(join(mData, "run", "station.json"), `{"pid": ${sibProc.pid}, "startedAt": 1700000000001, "drain": 1, "handoff": 1, "renew": 1}\n`);
+      const mr3 = mm.run([], { STILLFAIL_START_WAIT: "0" });
+      assert.equal(mr3.status, 0, mr3.out);
+      assert.equal(existsSync(sibSignaled), false, "sibling station PID in stale station.json received zero USR1/USR2/TERM signals");
     } finally {
       for (const { proc } of bystanders) { try { proc.kill("SIGKILL"); } catch {} }
     }
