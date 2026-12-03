@@ -125,3 +125,14 @@ test "prefs.set: the maps prefs.ts checks whole are checked" {
   ps_must(ps_field(ps_ok(empty, "{\"trouble\":{\"x\\nseen\":\"y\"}}"), "trouble") != "absent", "trouble")
   ps_must(ps_err(empty, "{\"jobsSeen\":{\"ws\":[1]}}") == "invalid:jobsSeen", "jobs seen are strings")
 }
+
+test "prefs.set: fonts put place by place, a face not known and a value not an object refused, null none kept" {
+  let empty = base_codec::json_obj([])
+  let a = ps_ok(empty, "{\"fonts\":{\"ui\":\"inter\",\"textCjk\":\"none\"}}")
+  ps_must(ps_field(a, "fonts") == "{\"ui\":\"inter\",\"textCjk\":\"none\"}", "as put: " + ps_field(a, "fonts"))
+  ps_must(ps_err(a, "{\"fonts\":{\"code\":\"nope\"}}") == "invalid:fonts.code", "a face not known")
+  ps_must(ps_err(a, "{\"fonts\":\"inter\"}") == "invalid:fonts", "a string: not FontChoices")
+  ps_must(ps_err(a, "{\"fonts\":123}") == "invalid:fonts", "a number: not FontChoices")
+  ps_must(ps_field(ps_ok(a, "{\"fonts\":{\"ui\":null,\"textCjk\":null}}"), "fonts") == "absent", "none chosen: none kept")
+  ps_must(ps_field(ps_ok(a, "{\"fonts\":null}"), "fonts") == "absent", "null: none kept")
+}

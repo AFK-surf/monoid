@@ -685,7 +685,13 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
       has_ws_vault = true
     }
   }
-  let can_ws = here.set_up && (match here.me { Some((_, s)) => vault_is_admin(lock, s); None => false }) && !has_ws_vault
+  let theirs : Array[String] = []
+  for r in rows {
+    theirs.push(r.1)
+  }
+  let available = self.vault_available_rows(ws, h, lock, theirs)
+  // (a workspace vault a station says may be found is none to make a second of)
+  let can_ws = here.set_up && (match here.me { Some((_, s)) => vault_is_admin(lock, s); None => false }) && !has_ws_vault && available.length() == 0
   base_codec::json_obj_set(base, "canCreateWorkspace", base_codec::json_bool(can_ws))
   let mut has_recovery = false
   match here.me {
@@ -700,6 +706,9 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
   }
   if has_recovery {
     base_codec::json_obj_set(base, "hasRecovery", base_codec::json_bool(true))
+  }
+  if available.length() > 0 {
+    base_codec::json_obj_set(base, "availableWorkspaceVaults", base_codec::json_arr(available))
   }
   base_codec::json_obj_set(base, "vaults", base_codec::json_arr(vaults))
   base_codec::json_obj_set(base, "requests", base_codec::json_arr(requests))
@@ -959,6 +968,12 @@ fn ClientCore::vault_row(
     for s in ws_subs {
       if !members.contains(s) {
         unjoined += 1
+      }
+    }
+    if sub.length() > 0 && vault_can_manage(lock, v, sub) {
+      let asks = self.vault_join_requests_rows(ws, h, lock, v)
+      if asks.length() > 0 {
+        out.push(("joinRequests", base_codec::json_arr(asks)))
       }
     }
     out.push(("unjoinedCount", base_codec::json_int(unjoined)))

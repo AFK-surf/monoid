@@ -4,6 +4,8 @@
 // `vault-box-pub`, taken off as a dead key is made anew), and the randomness keys, seals and ids are drawn of. What is answered goes to the core at once,
 // its pages told after (`drain_and_emit`).
 
+import "effect"
+import "shell"
 import "sync"
 
 fn runtime_vault_host(sess : RuntimeSession) -> sync::VaultHost {
@@ -39,5 +41,15 @@ fn runtime_vault_host(sess : RuntimeSession) -> sync::VaultHost {
       })
     },
     random: fn(n : Int) -> Bytes { sess.sh.random(n) },
+    fetch: fn(method : String, url : String, headers : Array[(String, String)], body : Bytes, k : (Result[(Int, Bytes), String]) -> Unit) -> Unit {
+      sess.sh.fetch_k(method, url, headers, Some(body), fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(r) => k(Ok((r.status, r.body)))
+          effect::Exit::Failed(e) => k(Err(effect_err_msg(e)))
+          effect::Exit::Interrupted => k(Err("interrupted"))
+        }
+        let _ = drain_and_emit(sess)
+      })
+    },
   }
 }

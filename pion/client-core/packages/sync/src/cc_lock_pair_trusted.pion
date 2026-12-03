@@ -57,6 +57,8 @@ struct PairAsking {
   // asked to confirm a workspace's root (`adoptRoot`): the workspace, the genesis and whose it asks for (`reqSub`)
   mut adopt_root : Option[(String, String, String)]
   chains : Array[(String, Array[base_codec::Json])]
+  // an app's box certificates for the workspaces it asks into (`boxCerts`): its vaults handed over as it is let in
+  mut box_certs : Option[base_codec::Json]
 }
 
 /// One connection of a new device's served (`serveTrusted`): where it got (`phase`: 0 waiting for the hello, 1 its
@@ -561,6 +563,7 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
     personal: match asked_personal { Some((p, _)) => Some(p); None => None },
     chains: [],
     adopt_root: match adopt { Some((w, g)) => Some((w, g, "")); None => None },
+    box_certs: if kind == "app" && vj_is_obj(base_codec::json_get(hello, "boxCerts")) { base_codec::json_get(hello, "boxCerts") } else { None },
   }
   asking.on_end = fn() -> Unit { self.pair_serve_over(s) }
   asking.on_away = fn() -> Unit {
@@ -764,8 +767,8 @@ fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAski
   }
   self.pair_approve_personal_k(a, fn(pdone : Array[String], pfailed : Array[(String, protocol::CoreError)]) -> Unit {
     self.pair_approve_moved_k(a, pdone, pfailed, fn() -> Unit { self.pair_approve_k(a, 0, pdone, pfailed, fn(done : Array[String], failed : Array[(String, protocol::CoreError)]) -> Unit {
-      s.beat += 1
       if s.phase == 3 {
+        s.beat += 1
         return
       }
       // Nothing signed only because the person here did not get through the system's prompt: the code stays good and
@@ -782,6 +785,7 @@ fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAski
         }
       }
       if retryable {
+        s.beat += 1
         s.tries = if s.tries > 0 { s.tries - 1 } else { 0 }
         s.expect = None
         let error = if away {
@@ -816,35 +820,58 @@ fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAski
         }
         return
       }
-      let ws_json : Array[base_codec::Json] = []
-      for i in 0..<done.length() {
-        ws_json.push(base_codec::json_str(done[i]))
-      }
-      let failed_json : Array[base_codec::Json] = []
-      for i in 0..<failed.length() {
-        failed_json.push(base_codec::json_obj([
-          ("ws", base_codec::json_str(failed[i].0)),
-          ("error", base_codec::json_str(failed[i].1.message)),
-        ]))
-      }
-      let approved : Array[(String, base_codec::Json)] = [
-        ("t", base_codec::json_str("approved")),
-        ("workspaces", base_codec::json_arr(ws_json)),
-        ("failed", base_codec::json_arr(failed_json)),
-      ]
-      match a.pending {
-        Some(row) => approved.push(("pending", row))
-        None => ()
-      }
-      if a.personal.is_some() {
-        let chains : Array[(String, base_codec::Json)] = []
-        for i in 0..<a.chains.length() {
-          chains.push((a.chains[i].0, base_codec::json_arr(a.chains[i].1)))
+      // (`asking` told on while the vaults are handed over, the person maybe asked again: the new device keeps waiting)
+      let say = fn(handed : Array[base_codec::Json]) -> Unit {
+        s.beat += 1
+        if s.phase == 3 {
+          return
         }
-        approved.push(("chains", base_codec::json_obj(chains)))
+        let ws_json : Array[base_codec::Json] = []
+        for i in 0..<done.length() {
+          ws_json.push(base_codec::json_str(done[i]))
+        }
+        let failed_json : Array[base_codec::Json] = []
+        for i in 0..<failed.length() {
+          failed_json.push(base_codec::json_obj([
+            ("ws", base_codec::json_str(failed[i].0)),
+            ("error", base_codec::json_str(failed[i].1.message)),
+          ]))
+        }
+        let approved : Array[(String, base_codec::Json)] = [
+          ("t", base_codec::json_str("approved")),
+          ("workspaces", base_codec::json_arr(ws_json)),
+          ("failed", base_codec::json_arr(failed_json)),
+        ]
+        if handed.length() > 0 {
+          approved.push(("vaults", base_codec::json_arr(handed)))
+        }
+        match a.pending {
+          Some(row) => approved.push(("pending", row))
+          None => ()
+        }
+        if a.personal.is_some() {
+          let chains : Array[(String, base_codec::Json)] = []
+          for i in 0..<a.chains.length() {
+            chains.push((a.chains[i].0, base_codec::json_arr(a.chains[i].1)))
+          }
+          approved.push(("chains", base_codec::json_obj(chains)))
+        }
+        self.pair_serve_say(s, base_codec::json_obj(approved))
+        self.pair_serve_over(s)
       }
-      self.pair_serve_say(s, base_codec::json_obj(approved))
-      self.pair_serve_over(s)
+      // (its person's vaults, and those of the workspaces it was signed into, handed over to its box certificate:
+      // the box key read once for them where their keys are not unsealed here, `handoverForApproved`)
+      let subs : Array[String] = []
+      let wss : Array[String] = []
+      for i in 0..<done.length() {
+        if done[i].starts_with("person:") { subs.push(done[i].slice(7, done[i].length())) } else { wss.push(done[i]) }
+      }
+      if a.kind == "app" && a.sign_key.is_some() && a.box_certs.is_some() && (subs.length() > 0 || wss.length() > 0) {
+        let read = if self.vault_needs_box_for_handover(a.device, subs, wss, a.box_certs) { Some(i18n::tr(self.lang, "core-misc.personal.reason.add")) } else { None }
+        self.vault_handover_for_approved_k(a.device, a.sign_key, subs, wss, a.box_certs, read, fn() -> Bool { s.phase != 3 && s.epoch == self.account_epoch }, say)
+      } else {
+        say([])
+      }
     }) })
   })
 }
@@ -1110,7 +1137,17 @@ fn ClientCore::pair_prompts_changed(self : ClientCore) -> Unit {
       device_code: if code.length() > 0 { Some(code) } else { None },
       build: if a.build.length() > 0 { Some(a.build) } else { None },
       will_sign: Some(a.kind == "app" && a.sign_key.is_some()),
-      handover_vaults: [],
+      handover_vaults: if a.kind == "app" && a.sign_key.is_some() {
+        let pws : Array[String] = []
+        for j in 0..<a.places.length() {
+          if !a.places[j].moved && a.places[j].sub == a.account && !pws.contains(a.places[j].ws) {
+            pws.push(a.places[j].ws)
+          }
+        }
+        self.vault_preview_handover(a.device, match a.personal { Some(p) => p.subs; None => [] }, pws, a.box_certs)
+      } else {
+        []
+      },
       // (where the chain moved, with the role approving says: alone where it asks into that one workspace alone, else
       // each by its name)
       role_text: if admits.length() == 0 {

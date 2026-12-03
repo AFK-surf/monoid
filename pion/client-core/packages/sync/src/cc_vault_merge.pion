@@ -636,14 +636,35 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
         vault_unheld(h, id, station)
       })
       self.vault_forget_if_out(ws, id, station)
-    }
-    "vault-discover" => {
-      // (a vault this person is in no longer, or not yet: the station read again; joining is not taken up here yet)
-      match vj_field(d, "vault") {
-        Some(_) => if !vj_true(d, "deleted") { self.vault_read_station(address, false) }
+      // (a workspace vault this person was taken out of: offered to join again)
+      match base_codec::json_get(d, "vault") {
+        Some(v) =>
+        if vj_field(v, "id") == Some(id) && vj_field(v, "ws") == Some(ws) && vault_is_ws(v) && !vj_true(v, "deleted") {
+          let gone = match self.vault_held(ws) { Ok(x) => VaultHeldEdit::of(x).get_in("vaults", id).is_none(); Err(_) => false }
+          if gone {
+            let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit { vault_seed_discoverable(h, v, station) })
+          }
+        }
         None => ()
       }
     }
+    "vault-discover" =>
+    match vj_field(d, "vault") {
+      Some(vid) =>
+      if vj_true(d, "deleted") {
+        let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit { vault_undiscover(h, vid) })
+      } else {
+        // (a vault this person is in no longer, or not yet: the station read again)
+        let sub = self.membership.effective_sub()
+        let cur = match self.vault_held(ws) { Ok(x) => VaultHeldEdit::of(x).get_in("vaults", vid); Err(_) => None }
+        let read = match cur { Some(v) => vj_true(v, "deleted") || (sub.length() > 0 && !vault_members(v).contains(sub)); None => true }
+        if read {
+          self.vault_read_station(address, false)
+        }
+      }
+      None => ()
+    }
+    "vault-joins-changed" => self.vault_read_joins(address, fn() -> Unit { () })
     "vault-item" =>
     match (vj_field(d, "vault"), vj_field(d, "id")) {
       (Some(vid), Some(iid)) => {
@@ -734,7 +755,6 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
         }
       })
     }
-    // (joins are read again by what takes them up: `vault.requestJoin` and its kin, not here yet)
     _ => ()
   }
 }

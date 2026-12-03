@@ -384,6 +384,16 @@ fn wire_core_storage(core : sync::ClientCore, sh : shell::Shell, prefs_map : Map
   core.set_on_device_choice_saved(fn(doc : base_codec::Json) -> Result[Unit, String] {
     write_storage_json(sh, "device/choice", doc)
   })
+  // Where a drive's files were left (`device/drive_place`, whole, the TypeScript core's `drive_place` table): one there
+  // that cannot be read is never written over.
+  match read_storage_json_state(sh, "device/drive_place") {
+    StorageRead::Found(doc) => core.set_device_drive_place(Some(doc))
+    StorageRead::Absent => core.set_device_drive_place(Some(base_codec::json_null()))
+    _ => core.set_device_drive_place(None)
+  }
+  core.set_on_device_drive_place_saved(fn(doc : base_codec::Json) -> Result[Unit, String] {
+    write_storage_json(sh, "device/drive_place", doc)
+  })
   core.set_on_prefs_saved(fn(next_prefs : base_codec::Json) -> Result[Unit, String] {
     match next_prefs {
       base_codec::Json::Obj(pairs) => {

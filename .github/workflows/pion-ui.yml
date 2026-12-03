@@ -1862,9 +1862,10 @@ jobs:
   # aarch64-pc-windows-msvc-clang(++) (clang takes its target from that prefix; pionc passes CC and CXX no target)
   # compiles the C and C++ and links with lld-link against MSVC's and the SDK's ARM64 libraries, and each program is
   # checked to be an ARM64 one (IMAGE_FILE_MACHINE_ARM64). Two jobs of their own, the host gate here and the UI's link
-  # in pion-app-ui-windows-arm64, so x64's is no slower: cold (a new pin) the ARM64 C++ alone takes 2.5-3.5 minutes of
-  # each, each builds in seconds from main's CAS. Each build is stopped 12 s before its job (`timeout`, Git Bash's) so
-  # what it said is shown.
+  # in pion-app-ui-windows-arm64, so x64's is no slower: with no CAS at all the ARM64 C++ alone takes 2.5-3.5 minutes of
+  # each, while a new pin restores an earlier pin's CAS (the C and C++ stubs' keys hold no pionc version) and compiles
+  # only the Pion code again, and an unchanged one builds in seconds. Each build is stopped 12 s before its job
+  # (`timeout`, Git Bash's) so what it said is shown.
   pion-app-host-windows-arm64:
     runs-on: windows-latest
     timeout-minutes: 3

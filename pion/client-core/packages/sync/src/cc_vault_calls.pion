@@ -14,14 +14,16 @@ import "vault_core"
 
 /// Whether `name` is a `vault.*` call this core answers here.
 fn is_vault_call_here(name : String) -> Bool {
-  name.starts_with("vault.") && name != "vault.approve" && name != "vault.deny" && name != "vault.withdraw" && name != "vault.status"
+  name.starts_with("vault.") && name != "vault.status"
 }
 
 /// The `vault.*` calls this core answers itself (`run`'s cases taken up so far).
 fn is_vault_call_known(name : String) -> Bool {
   match name {
     "vault.state" | "vault.lock" | "vault.prompts" | "vault.browseCandidates" | "vault.create" | "vault.delete" | "vault.setLasts" |
-    "vault.putItem" | "vault.deleteItem" | "vault.open" | "vault.migrate" => true
+    "vault.putItem" | "vault.deleteItem" | "vault.open" | "vault.migrate" | "vault.addDevice" | "vault.setMembers" | "vault.addMember" |
+    "vault.removeMember" | "vault.requestJoin" | "vault.cancelJoin" | "vault.dismissJoin" | "vault.ask" | "vault.hidePrompt" |
+    "vault.approve" | "vault.deny" | "vault.oauthBegin" | "vault.oauthComplete" => true
     _ => false
   }
 }
@@ -96,6 +98,7 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
       Some(v) => Some(self.auth.capture_vault(ws, v, sub=Some(sub)))
       None => None
     }
+    let start = self.auth.capture()
     self.personal_loaded_k(self.personal_fence(), fn() -> Unit {
       let now_sub = Some(self.membership.effective_sub())
       let stands = ws_cap.is_valid(self.auth, current_sub=now_sub) &&
@@ -103,7 +106,11 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
       let ev = if self.account_epoch != epoch || !self.can_read_workspace(ws) || !stands {
         Some(protocol::CoreEvent::Err(id, self.vault_stale()))
       } else {
-        self.vault_run(id, call_name, params, ws, later)
+        // (the call run now as it was asked then: what it acts under made of what was taken before the wait)
+        self.vault.call_start = Some(start)
+        let ev = self.vault_run(id, call_name, params, ws, later)
+        self.vault.call_start = None
+        ev
       }
       match ev {
         Some(e) => self.vault_answer(gen, e)
@@ -240,9 +247,95 @@ fn ClientCore::vault_run(
       self.vault_migrate_k(ws, later)
       None
     }
-    // (not taken up by this core yet: refused as a call it does not know, never answered as if done)
-    _ => Some(protocol::CoreEvent::Err(id, vault_err("unknown_call", call_name)))
+    _ => self.vault_run_more(id, call_name, params, ws, later)
   }
+}
+
+/// A whole safe integer of a call's params at least 0 (`Number.isSafeInteger(x) && x >= 0`).
+fn vp_whole(params : base_codec::Json, k : String) -> Option[Int64] {
+  match base_codec::json_get(params, k) {
+    Some(base_codec::Json::Num(n, _)) => if vault_core::is_safe_integer(n) && n >= 0.0 { Some(n.to_int64()) } else { None }
+    _ => None
+  }
+}
+
+fn vp_nonempty(params : base_codec::Json, k : String) -> Option[String] {
+  match vp_str(params, k) {
+    Some(s) => if s.length() > 0 { Some(s) } else { None }
+    None => None
+  }
+}
+
+/// `run`'s cases of sharing, joining, asking and answering requests.
+fn ClientCore::vault_run_more(
+  self : ClientCore,
+  id : Int64,
+  call_name : String,
+  params : base_codec::Json,
+  ws : String,
+  later : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Option[protocol::CoreEvent] {
+  match call_name {
+    "vault.addDevice" => self.vault_add_device_k(ws, vp_text(params, "vault"), vp_str(params, "device"), vp_nonempty(params, "sub"), vp_nonempty(params, "box"), later)
+    "vault.setMembers" => self.vault_set_members_k(ws, vp_text(params, "vault"), vj_strings(base_codec::json_get(params, "members")), later)
+    "vault.addMember" =>
+    self.vault_add_member_k(VaultMemberAsk::{
+      ws,
+      vid: vp_text(params, "vault"),
+      sub: vp_text(params, "sub"),
+      ask_at: vp_whole(params, "askAt"),
+      ask_device: vp_nonempty(params, "askDevice"),
+      ask_box: vp_nonempty(params, "askBox"),
+      ask_sig: vp_nonempty(params, "askSig"),
+      cap: self.vault_cap(ws, vp_text(params, "vault")),
+      epoch: self.account_epoch,
+    }, later)
+    "vault.removeMember" => self.vault_remove_member_k(ws, vp_text(params, "vault"), vp_text(params, "sub"), later)
+    "vault.requestJoin" => self.vault_request_join_k(ws, vp_text(params, "vault"), later)
+    "vault.cancelJoin" => self.vault_cancel_join_k(ws, vp_text(params, "vault"), later)
+    "vault.dismissJoin" => self.vault_dismiss_join_k(ws, vp_text(params, "vault"), vp_text(params, "sub"), vp_whole(params, "upTo"), later)
+    "vault.ask" => {
+      match base_codec::json_get(params, "vault") {
+        None => ()
+        Some(base_codec::Json::Str(v)) => if v.length() == 0 { return Some(protocol::CoreEvent::Err(id, vault_err("invalid_params", "vault"))) }
+        Some(_) => return Some(protocol::CoreEvent::Err(id, vault_err("invalid_params", "vault")))
+      }
+      self.vault_ask_k(ws, vp_str(params, "vault"), later)
+    }
+    "vault.hidePrompt" => {
+      let at = match base_codec::json_get(params, "at") {
+        Some(base_codec::Json::Num(n, _)) => Some(n)
+        _ => None
+      }
+      return match self.vault_hide_prompt(ws, vp_text(params, "device"), at, vp_nonempty(params, "vault"), vp_nonempty(params, "sub")) {
+        Ok(v) => Some(protocol::CoreEvent::Ok(id, v, None))
+        Err(e) => Some(protocol::CoreEvent::Err(id, e))
+      }
+    }
+    "vault.approve" => {
+      let picked = match base_codec::json_get(params, "items") {
+        Some(base_codec::Json::Arr(xs)) => {
+          let out : Array[(String, String, String)] = []
+          for x in xs {
+            match (vj_field(x, "workspace"), vj_field(x, "vault"), vj_field(x, "item")) {
+              (Some(w), Some(v), Some(i)) => out.push((w, v, i))
+              _ => ()
+            }
+          }
+          Some(out)
+        }
+        _ => None
+      }
+      let grant_scope = match vp_str(params, "scope") { Some(s) => s; None => "once" }
+      self.vault_approve_k(ws, vp_text(params, "request"), grant_scope, base_codec::json_get(params, "typed"), base_codec::json_get(params, "timeout"), vp_str(params, "vault"), picked, later)
+    }
+    "vault.deny" => self.vault_deny_k(ws, vp_text(params, "request"), later)
+    "vault.oauthBegin" => self.vault_oauth_begin_k(ws, vp_text(params, "vault"), vp_text(params, "provider"), vp_text(params, "back"), vp_text(params, "request"), later)
+    "vault.oauthComplete" => self.vault_oauth_complete_k(ws, vp_text(params, "query"), later)
+    // (not taken up by this core yet: refused as a call it does not know, never answered as if done)
+    _ => return Some(protocol::CoreEvent::Err(id, vault_err("unknown_call", call_name)))
+  }
+  None
 }
 
 /// Why what is kept of the account's workspaces shown cannot be read, the first found (`browse`: the workspace a browse
@@ -1048,7 +1141,90 @@ fn ClientCore::vault_open_k(self : ClientCore, ws : String, item : String, decla
     Some(l) => match vj_field(l, "name") { Some(n) => n; None => vj_text(v, "name") }
     None => vj_text(v, "name")
   }
-  self.vault_key_k(ws, v, device, i18n::tr(self.lang, "core-misc.vault.reason.open", [("name", name)]), cap, fn(r : Result[Bytes, protocol::CoreError]) -> Unit {
+  let reason = i18n::tr(self.lang, "core-misc.vault.reason.open", [("name", name)])
+  if vj_num(i, "epoch") < vj_num(v, "epoch") {
+    // (left under an earlier key, as a rekey whose writes did not all land leaves it: its items read again of the
+    // station it is written to first, then, still under it, carried on, then found again, `open`'s `carryOn`)
+    let host = self.vault_host_of(ws, vid)
+    if host.length() == 0 {
+      self.vault_open_carried_k(ws, item, declared, vid, device, reason, cap, epoch, k)
+      return
+    }
+    self.vault_read_items_k(ws + "/" + host, vid, fn() -> Unit {
+      if !self.vault_cap_ok(cap, epoch) {
+        k(Err(self.vault_stale()))
+        return
+      }
+      self.vault_open_carried_k(ws, item, declared, vid, device, reason, cap, epoch, k)
+    })
+    return
+  }
+  self.vault_open_found_k(ws, lock, v, i, device, reason, cap, epoch, k)
+}
+
+/// `open` of an item found under an earlier key: found again, and, still under it, carried on first, then found again
+/// and opened (`open`'s `carryOn`); the vault it is found in the same throughout.
+fn ClientCore::vault_open_carried_k(self : ClientCore, ws : String, item : String, declared : Option[String], vid : String, device : String, reason : String, cap : VaultCapability, epoch : Int64, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let (lock0, _, _) = match self.vault_ready(ws) {
+    Ok(x) => x
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  match self.vault_find(ws, lock0, item, declared) {
+    Ok((v0, i0)) => {
+      if vj_text(v0, "id") != vid {
+        k(Err(self.vault_stale()))
+        return
+      }
+      if vj_num(i0, "epoch") >= vj_num(v0, "epoch") {
+        self.vault_open_found_k(ws, lock0, v0, i0, device, reason, cap, epoch, k)
+        return
+      }
+    }
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  {
+    self.vault_carry_on_k(ws, vid, device, reason, cap, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+      match r {
+        Err(e) => {
+          k(Err(e))
+          return
+        }
+        Ok(_) => ()
+      }
+      if !self.vault_cap_ok(cap, epoch) {
+        k(Err(self.vault_stale()))
+        return
+      }
+      let (lock2, _, _) = match self.vault_ready(ws) {
+        Ok(x) => x
+        Err(e) => {
+          k(Err(e))
+          return
+        }
+      }
+      match self.vault_find(ws, lock2, item, declared) {
+        Ok((v2, i2)) =>
+        if vj_text(v2, "id") != vid {
+          k(Err(self.vault_stale()))
+        } else {
+          self.vault_open_found_k(ws, lock2, v2, i2, device, reason, cap, epoch, k)
+        }
+        Err(e) => k(Err(e))
+      }
+    })
+  }
+}
+
+/// `open` of item `i` of vault `v` once found where it is to be opened: its key, then its plain words.
+fn ClientCore::vault_open_found_k(self : ClientCore, ws : String, lock : vault::LockView, v : base_codec::Json, i : base_codec::Json, device : String, reason : String, cap : VaultCapability, epoch : Int64, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let vid = vj_text(v, "id")
+  self.vault_key_k(ws, v, device, reason, cap, fn(r : Result[Bytes, protocol::CoreError]) -> Unit {
     let key = match r {
       Ok(x) => x
       Err(e) => {

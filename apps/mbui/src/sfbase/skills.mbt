@@ -406,3 +406,13 @@ pub fn skills_source_label(source : String, runtime : String, place? : String = 
     _ => ""
   }
 }
+
+///|
+/// Draft `key`'s field given other words by the app (a message of its history, sfpages' composer_recall.mbt): what was
+/// read of a `/` at its caret let go, so no skill menu opens of words nobody typed.
+pub fn skills_put(key : String) -> Unit {
+  let f = skill_field(key)
+  f.at.set(None)
+  f.at_of.set("")
+  f.closed.set(-1)
+}

@@ -91,10 +91,16 @@ case "$PLATFORM" in
     esac
     OS=windows
     export CC="${CC:-clang}" CXX="${CXX:-clang++}"
-    case "$("$CC" -dumpmachine | tr -d '\r')" in
-      "$WIN_TRIPLE"-*-windows-msvc) ;;
-      *) echo "link-stillfail-ts.sh: MBUI_WIN_ARCH=$WIN_ARCH links with a clang for $WIN_TRIPLE-pc-windows-msvc, not CC=$CC ($("$CC" -dumpmachine | tr -d '\r'))" >&2; exit 2 ;;
-    esac
+    # (CXX too: pionc compiles invar's C++ host with it, and links with it below; a CC of one machine beside a CXX of
+    # another made objects of two machines that lld-link refused only at the end)
+    for tool in CC CXX; do
+      eval "tool_cmd=\$$tool"
+      tool_machine="$("$tool_cmd" -dumpmachine 2>/dev/null | tr -d '\r' || true)"
+      case "$tool_machine" in
+        "$WIN_TRIPLE"-*-windows-msvc) ;;
+        *) echo "link-stillfail-ts.sh: MBUI_WIN_ARCH=$WIN_ARCH links with a clang for $WIN_TRIPLE-pc-windows-msvc, not $tool=$tool_cmd (${tool_machine:-no -dumpmachine})" >&2; exit 2 ;;
+      esac
+    done
     CC_CMD="$CC"
     NM=llvm-nm
     ;;
@@ -269,7 +275,10 @@ for a in out:
     print(a)
 PY
 )"
-[ -n "$SYS_ARGS" ] || { echo "link-stillfail-ts.sh: no [link.$OS] system libraries found for the UI's packages" >&2; exit 1; }
+[ -n "$SYS_ARGS" ] || {
+  echo "link-stillfail-ts.sh: no system libraries for $PLATFORM: none of [link], [link.$OS] or [link.$TARGET] of $APP_DIR/packages/stillfail_host_ts or the packages it depends on names any (pionc fetch pion/app said: $FETCH)" >&2
+  exit 1
+}
 # (appended to the core's arguments, one word each, as the linker takes them after the core's)
 while IFS= read -r a; do
   set -- "$@" "$a"

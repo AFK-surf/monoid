@@ -3305,23 +3305,6 @@ test "E2E 13: Batch 2 & Batch 3 wiring in ClientCore (auth.begin, accounts, pres
     "Bob Preset",
   ))
   core.stars_held.push(views::StarEntry::{ key: "claude-opus-5-5", on: true, rev: 1, at: 100.to_int64() })
-  core.vault_approvals.enqueue(views::VaultApprovalRequest::{
-    id: "vr-1",
-    ws: "ws-b3",
-    vault_id: "v1",
-    item_id: "item-1",
-    item_name: "Stripe Test Key",
-    kind: views::VaultRequestKind::SecretUse,
-    mode: "env",
-    reason: "run tests",
-    hosts: ["api.stripe.com"],
-    max_scope: "hour",
-    at_ms: 1000.to_int64(),
-    status: views::VaultRequestStatus::Pending,
-    granted_scope: None,
-    decided_at_ms: None,
-    decision_note: None,
-  })
 
   core.start()
   rt.advance(30)
@@ -3392,9 +3375,9 @@ test "E2E 13: Batch 2 & Batch 3 wiring in ClientCore (auth.begin, accounts, pres
   }
   sim_station_must(core.downloads.held.length() == 0, "cancelled out of the list")
 
-  // 5. vault.approve
+  // 5. vault.approve is the vault's own call: one naming no workspace is refused, never granted by a queue of its own
   match core.handle_wire("{\"id\":7,\"call\":\"vault.approve\",\"params\":{\"request\":\"vr-1\",\"scope\":\"once\"}}") {
-    Some((txt, _)) => sim_station_must(txt.contains("\"status\":\"granted\""), "vault.approve")
+    Some((txt, _)) => sim_station_must(txt.contains("invalid_params") && !txt.contains("granted"), "vault.approve without a workspace: " + txt)
     None => sim_station_must(false, "expected vault.approve")
   }
 

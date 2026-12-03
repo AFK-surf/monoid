@@ -92,6 +92,13 @@
   take main's `cloud-web-<sha>` (monoid's `monoid-cloud-web-<sha>`) when there is one. A beta-only web (the pure-Pion UI,
   `pipeline.yml`'s `WEB_UI: pion`) uploads under another name (`cloud-web-pion-<sha>`), so stable builds its own
   (`stable.yml`'s `mbui-web`, `web=build`); leaving `stable.yml` alone does not keep a beta's web off stable.
+- Every beta ships the pure-Pion UI (`STILLFAIL_UI=pion`): `pipeline.yml`'s `WEB_UI`, `DESKTOP_UI` (`desktop-build`
+  links it in its bundling step and runs none of mbui's MoonBit prebuild), `WIN_UI` (`desktop-win`, `desktop-win-arm64`:
+  no mbui units or build saved, the posthog core.hbc still is, which `stable.yml` restores) and `android`, `mbui-testflight.yml`'s
+  `ui` and `preview.yml`'s `LINUX_UI`, each one line back to `mbui`. Their pionc, the lockfiles' checkouts and each
+  job's CAS slot come from `actions/pion-ui` (a slot falls back to `pion-ui.yml`'s job building the same library;
+  main saves). `stable.yml` sets `STILLFAIL_UI: mbui`; its Windows apps restore the mbui builds `preview.yml`'s
+  Windows jobs (still mbui's) keep warm on main, so those stay mbui's.
 - `desktop-build` waits for `natives-mac` alone (it uses only the Apple parts, not the Mac's reader, which
   `natives-mac-reader` builds beside it) and `desktop` for `desktop-build` alone, never for `natives`' slower Linux build
   nor the reader's. The release's upload jobs (`deltas-*`, `desktop`, `put`, `changelog`) take Node
@@ -122,5 +129,5 @@
   new target's first shell-station and mesh, cold, take longer than a branch job's 5 minutes, and a branch's warmed
   Cargo cache is evicted within minutes: its archives were built once elsewhere and put in `native-artifacts` by key, as
   main's `--publish` puts them, so natives-build plans only what changes after. Its build
-  (mbui's out/win-arm64, made by the build) and units (`mbui-win-arm64-store-*`) never share x64's: the target is in `CL`, which neither
+  (mbui's out/win-arm64 and out/mbc/win-arm64, made by the build) and units (`mbui-win-arm64-store-*`) never share x64's: the target is in `CL`, which neither
   moon's nor mbc's keys see, so an x64 object would pass for an ARM64 one.
