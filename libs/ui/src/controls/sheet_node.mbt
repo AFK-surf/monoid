@@ -1314,14 +1314,12 @@ fn sheet_node(
                   // is, its foot where it stood under what it holds; one a share of the window tall as tall as it stood
                   // as it last showed (`stood_h`), or its share where it has not shown)
                   let own_height = !capped
-                  page
-                  .over(By(fn() { !shows() }), from_top=true)
                   // (laid out at the insets of where the glass rests or is going, as wide all the way: insets that
                   // went with the glass a frame at a time rewrapped what the page holds mid-morph, its height jumping
                   // a line; moved across with the glass's edge as it goes, so what it holds keeps its gap to it; a
                   // finger's drag laid out as it goes)
-                  .padding(By(fn() {
-                    let ft = if bare {
+                  let page_across = fn() {
+                    if bare {
                       0.0
                     } else if !shows() {
                       page_floats.get(k).unwrap_or(sheet_declared_float_t(pg))
@@ -1330,7 +1328,11 @@ fn sheet_node(
                     } else {
                       float_way.target()
                     }
-                    let inset = sheet_float_inset * ft
+                  }
+                  page
+                  .over(By(fn() { !shows() }), from_top=true)
+                  .padding(By(fn() {
+                    let inset = sheet_float_inset * page_across()
                     (inset, sheet_stack_over, inset, 0.0)
                   }))
                   .offset(By(fn() {
@@ -1513,7 +1515,7 @@ fn sheet_node(
                         col.min_height(Is(Some(0.0))) |> ignore
                         // (laid out as the host's sheet lays out a capped panel's body: narrow, its words a sheet's own in,
                         // sheet_step's; sheet_capped_room: none in from its sides)
-                        panel_in_lend(col, Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) })
+                        panel_in_lend(col, Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
                         col.lends(sheet_win_lent, body_win_h) |> ignore
                         // (what it holds come to another height for a cause of its own: the sheet from as tall as it is
                         // seen, where it shows, panel_reshaped_node)
@@ -1557,9 +1559,9 @@ fn sheet_node(
                           // sheet's rows leave of its words' in one a press opened, its rows out to its words' in one opened
                           // by nothing)
                           if own_sides {
-                            panel_in_lend(col, Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) })
+                            panel_in_lend(col, Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
                           } else if float_held {
-                            panel_in_lend(col, Narrow, 0.0, sides=sheet_panel_sides, rows_out=0.0, round_foot=fn() { sheet_float_t(col) })
+                            panel_in_lend(col, Narrow, 0.0, sides=sheet_panel_sides, rows_out=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
                           } else {
                             panel_in_lend(
                               col,
@@ -1569,6 +1571,7 @@ fn sheet_node(
                               sides=if pressed { sheet_row_sides } else { sheet_panel_sides },
                               rows_out=if float_plain { 0.0 } else { dmax(0.0, (if pressed { sheet_row_sides } else { sheet_panel_sides }) - panel_card_in) },
                               round_foot=fn() { sheet_float_t(col) },
+                              round_across=page_across,
                             )
                           }
                           col.lends(sheet_win_lent, body_win_h) |> ignore
