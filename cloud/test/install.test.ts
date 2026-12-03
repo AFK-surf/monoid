@@ -2006,33 +2006,38 @@ test("STILLFAIL_CONTAINER preserves verified app.old across sequential updates, 
   }
 });
 
-test("container trial holds install.lock against concurrent update C, and old-image rollback kills hung B and confirms A boots", () => {
+test("container trial holds install.lock against concurrent update C (which stops committed B), reclaims stale locks, and old images clean up under lock", () => {
   const m = machine("linux", false);
   const data = join(m.home, ".stillfail");
   let epProc: ReturnType<typeof spawn> | null = null;
-  let oldEpProc: ReturnType<typeof spawn> | null = null;
   try {
-    // --- Scenario 1: New entrypoint holds install.lock while verifying B so concurrent C cannot interleave ---
+    // --- Scenario 1: New entrypoint holds install.lock while verifying B; queued C blocks, then reads B's live PID under lock and stops B ---
     assert.equal(m.run(["tok"], { STILLFAIL_CONTAINER: "1", STILLFAIL_CONTAINER_ROLLBACK: "1" }).status, 0);
     mkdirSync(join(data, "mesh"), { recursive: true });
     writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
     writeFileSync(join(data, "app", "VERSION"), "A-verified\n");
     const gateB = join(m.root, "release-b");
     const bStarted = join(m.root, "b-started");
+    const bStopped = join(m.root, "b-stopped");
     const cScript = join(m.root, "install-c.sh");
+    // B runs a child named stillfail-station (matching install.ts's ps check) so C sees and stops committed B after acquiring install.lock!
+    const bBin = join(m.root, "release", "stillfail", "bin", "stillfail-station");
+    writeFileSync(join(m.root, "release", "stillfail", "VERSION"), "B-trial\n");
     writeFileSync(
-      join(m.root, "release", "stillfail", "VERSION"),
-      "B-trial\n",
+      bBin,
+      `#!/bin/sh\ntrap 'touch "${bStopped}"; exit 0' TERM\ntouch "${bStarted}"\nwhile [ ! -f "${gateB}" ]; do sleep 0.05; done\nmkdir -p "$STILLFAIL_DATA/run"\nprintf '{"pid": %s, "startedAt": 1700000011111}\\n' "$$" > "$STILLFAIL_DATA/run/station.json"\nwhile :; do sleep 0.1; done\n`,
+      { mode: 0o755 },
     );
     writeFileSync(
       join(m.root, "release", "stillfail", "bin", "stillfail"),
-      `#!/bin/sh\ntouch "${bStarted}"\nwhile [ ! -f "${gateB}" ]; do sleep 0.05; done\nmkdir -p "$STILLFAIL_DATA/run"\nprintf '{"pid": %s, "startedAt": 1700000011111}\\n' "$$" > "$STILLFAIL_DATA/run/station.json"\nsleep 20\n`,
+      `#!/bin/sh\nexec "$(dirname "$0")/stillfail-station" "$@"\n`,
       { mode: 0o755 },
     );
     execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", join(m.root, "release"), "stillfail"]);
     assert.equal(m.run([], { STILLFAIL_CONTAINER: "1", STILLFAIL_CONTAINER_ROLLBACK: "1" }, installScript("https://app.still.fail", "stable", "en")).status, 0);
 
     // Prepare C tarball ready to install concurrently.
+    rmSync(bBin, { force: true });
     writeFileSync(join(m.root, "release", "stillfail", "VERSION"), "C-next\n");
     writeFileSync(join(m.root, "release", "stillfail", "bin", "stillfail"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", join(m.root, "release"), "stillfail"]);
@@ -2071,10 +2076,11 @@ test("container trial holds install.lock against concurrent update C, and old-im
     assert.equal(existsSync(cDone), false, "installer C blocks while entrypoint holds trial lock for B");
     assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "B-trial\n", "app still holds B while B is in trial");
 
-    // Let B commit health -> entrypoint commits B & releases install.lock -> C wakes up, preserves committed B in app.old, and writes C!
+    // Let B commit health -> entrypoint commits B & releases install.lock -> C wakes up, reads B's live PID under lock, stops B, preserves committed B in app.old, and writes C!
     writeFileSync(gateB, "go\n");
     waitFile(cDone, 10000);
     assert.equal(readFileSync(cDone, "utf8").trim(), "0", `installer C exited cleanly: ${readFileSync(join(m.root, "c.out"), "utf8")}`);
+    assert.equal(existsSync(bStopped), true, "queued installer C refreshed station PID under lock and stopped committed B");
     assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "C-next\n");
     assert.equal(readFileSync(join(data, "app.old", "VERSION"), "utf8"), "B-trial\n", "C backed up committed B, not stale A");
     try { cChild.kill("SIGKILL"); } catch {}
@@ -2083,64 +2089,73 @@ test("container trial holds install.lock against concurrent update C, and old-im
     try { epProc.kill("SIGKILL"); } catch {}
     epProc = null;
 
-    // --- Scenario 2: Old container image (no STILLFAIL_CONTAINER_ROLLBACK) with hung B ---
+    // --- Scenario 2: Old container image (no STILLFAIL_CONTAINER_ROLLBACK) cleans app.old & old Node inside install.lock ---
     const oldData = join(m.home, ".stillfail-oldimg");
     mkdirSync(join(oldData, "mesh"), { recursive: true });
     mkdirSync(join(oldData, "app", "bin"), { recursive: true });
-    mkdirSync(join(oldData, "run"), { recursive: true });
+    mkdirSync(join(oldData, "node", "v20.0.0"), { recursive: true });
     writeFileSync(join(oldData, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
     writeFileSync(join(oldData, "app", "VERSION"), "A-oldimg\n");
-    const aBooted = join(m.root, "oldimg-a-booted");
-    const hungBPidFile = join(m.root, "oldimg-b.pid");
-    writeFileSync(
-      join(oldData, "app", "bin", "stillfail"),
-      `#!/bin/sh\nmkdir -p "$STILLFAIL_DATA/run"\nprintf '{"pid": %s, "startedAt": 1700000077777}\\n' "$$" > "$STILLFAIL_DATA/run/station.json"\ntouch "${aBooted}"\nsleep 30\n`,
-      { mode: 0o755 },
-    );
-    // Stale station.json from previous A (dead PID) so installer cannot kill hung B via station.json.
-    writeFileSync(join(oldData, "run", "station.json"), '{"pid": 999999, "startedAt": 1700000000001}\n');
-    // Prepare hung B (stays alive forever without updating station.json).
-    writeFileSync(join(m.root, "release", "stillfail", "VERSION"), "B-hung\n");
-    writeFileSync(
-      join(m.root, "release", "stillfail", "bin", "stillfail"),
-      `#!/bin/sh\necho $$ > "${hungBPidFile}"\ntrap 'exit 0' TERM\nwhile :; do sleep 0.1; done\n`,
-      { mode: 0o755 },
-    );
+    writeFileSync(join(m.root, "release", "stillfail", "VERSION"), "B-oldimg\n");
+    writeFileSync(join(m.root, "release", "stillfail", "bin", "stillfail"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", join(m.root, "release"), "stillfail"]);
-
-    // Minimal old-image entrypoint loop: waits for install.lock, runs $data/app/bin/stillfail start, sleeps 0.1s, repeats.
-    const oldEp = join(m.root, "old-entrypoint.sh");
-    writeFileSync(
-      oldEp,
-      `#!/bin/sh\ndata="${oldData}"\nstopping=""\ntrap 'stopping=1; [ -n "$ch" ] && kill -TERM "$ch" 2>/dev/null || true' TERM INT\nwhile [ -z "$stopping" ]; do\n  while [ -d "$data/run/install.lock" ] && [ -z "$stopping" ]; do sleep 0.05; done\n  [ -z "$stopping" ] || break\n  STILLFAIL_DATA="$data" "$data/app/bin/stillfail" start &\n  ch=$!\n  wait "$ch" 2>/dev/null || true\n  ch=""\n  sleep 0.1\ndone\n`,
-      { mode: 0o755 },
-    );
-    // Start old entrypoint paused behind an initial install.lock? No, start it right after installer acquires lock?
-    // Even simpler: start old entrypoint after creating a dummy release? Wait: start old entrypoint with B not yet installed?
-    // Create lock briefly, start oldEp (it pauses on install.lock), wait 100ms, remove lock right before m.run? No, m.run writes B while holding install.lock!
-    // Put a running script? Best: start oldEp when A is NOT started yet? No, start oldEp with A running? If oldEp starts A first, A updates station.json!
-    // Let A check a trigger file? No: pre-create install.lock with our own PID, start oldEp, no wait - then m.run would wait for our PID!
-    // Instead: run a tiny wrapper that starts oldEp as soon as $oldData/app/VERSION becomes B-hung (right when install.lock is released)!
-    oldEpProc = spawn("sh", ["-c", `while [ ! -f "${oldData}/run/rollback-pending" ]; do sleep 0.05; done; exec sh "${oldEp}"`], { stdio: "ignore" });
     const oldUpd = m.run(
       [],
-      { STILLFAIL_DATA: oldData, STILLFAIL_CONTAINER: "1", STILLFAIL_START_WAIT: "2" },
+      { STILLFAIL_DATA: oldData, STILLFAIL_CONTAINER: "1" },
       installScript("https://app.still.fail", "stable", "en"),
     );
-    assert.notEqual(oldUpd.status, 0, "old-image hung-B update fails after rollback");
-    assert.match(oldUpd.out, /rolled back to the previous version|已回滚到原版本/, oldUpd.out);
-    assert.doesNotMatch(oldUpd.out, /\{why\}/, "placeholder substituted");
-    assert.equal(existsSync(hungBPidFile), true, "old entrypoint actually launched hung B");
-    const hungBPid = Number(readFileSync(hungBPidFile, "utf8").trim());
-    let bAlive = false;
-    try { process.kill(hungBPid, 0); bAlive = true; } catch {}
-    assert.equal(bAlive, false, "hung B process was killed during rollback");
-    assert.equal(existsSync(aBooted), true, "restored A actually booted and wrote fresh startedAt");
-    assert.equal(readFileSync(join(oldData, "app", "VERSION"), "utf8"), "A-oldimg\n");
-    assert.equal(existsSync(join(oldData, "app.old")), false);
+    assert.equal(oldUpd.status, 0, oldUpd.out);
+    assert.equal(readFileSync(join(oldData, "app", "VERSION"), "utf8"), "B-oldimg\n");
+    assert.equal(existsSync(join(oldData, "app.old")), false, "old image does not leak app.old");
+    assert.equal(existsSync(join(oldData, "node", "v20.0.0")), false, "old image prunes unused Node");
+    assert.equal(existsSync(join(oldData, "run", "rollback-pending")), false, "old image leaves no rollback-pending");
+
+    // --- Scenario 3: Stale install.lock + app.old (dead PID, reused own PID, aged empty dir) never spins or blocks entrypoint.sh ---
+    for (const staleCase of ["dead-pid", "reused-self-pid", "aged-empty"] as const) {
+      const sData = join(m.home, `.stillfail-stale-${staleCase}`);
+      const sLog = join(m.root, `stale-${staleCase}.log`);
+      const sEpPid = join(m.root, `stale-${staleCase}.pid`);
+      mkdirSync(join(sData, "mesh"), { recursive: true });
+      mkdirSync(join(sData, "app", "bin"), { recursive: true });
+      mkdirSync(join(sData, "app.old", "bin"), { recursive: true });
+      mkdirSync(join(sData, "run", "install.lock"), { recursive: true });
+      writeFileSync(join(sData, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+      writeFileSync(join(sData, "app", "VERSION"), "B-good\n");
+      writeFileSync(join(sData, "app.old", "VERSION"), "A-old\n");
+      writeFileSync(
+        join(sData, "app", "bin", "stillfail"),
+        `#!/bin/sh\necho "booted-${staleCase}" >> "${sLog}"\nmkdir -p "$STILLFAIL_DATA/run"\nprintf '{"pid": %s, "startedAt": 1700000055555}\\n' "$$" > "$STILLFAIL_DATA/run/station.json"\nfor _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ ! -d "$STILLFAIL_DATA/app.old" ] && break; sleep 0.1; done\n[ -f "${sEpPid}" ] && kill -TERM "$(cat "${sEpPid}")" 2>/dev/null || true\nsleep 2\n`,
+        { mode: 0o755 },
+      );
+      writeFileSync(join(sData, "app.old", "bin", "stillfail"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      let preCmd = `echo $$ > "${sEpPid}"`;
+      if (staleCase === "dead-pid") {
+        writeFileSync(join(sData, "run", "install.lock", "pid"), "999999\n");
+      } else if (staleCase === "reused-self-pid") {
+        // Simulate SIGKILL'd previous container entrypoint leaving its own PID (which exec sh reuses as $$).
+        preCmd = `echo $$ > "${sEpPid}"; echo $$ > "${sData}/run/install.lock/pid"`;
+      } else {
+        const oldTime = new Date(Date.now() - 60_000);
+        execFileSync("touch", ["-d", oldTime.toISOString(), join(sData, "run", "install.lock")]);
+      }
+      const sRun = spawnSync("sh", ["-c", `${preCmd}; exec sh "${epPath}"`], {
+        env: {
+          HOME: m.home,
+          STILLFAIL_DATA: sData,
+          PATH: `${join(m.root, "stub")}:/usr/bin:/bin:/usr/sbin:/sbin`,
+          STILLFAIL_NO_RESCUE: "1",
+          STILLFAIL_START_WAIT: "5",
+        } as unknown as NodeJS.ProcessEnv,
+        encoding: "utf8",
+        timeout: 10000,
+      });
+      assert.equal(sRun.status, 0, `${staleCase}: ${sRun.stdout}${sRun.stderr}`);
+      assert.equal(readFileSync(sLog, "utf8").trim(), `booted-${staleCase}`, `${staleCase}: reclaimed stale lock and booted`);
+      assert.equal(existsSync(join(sData, "app.old")), false, `${staleCase}: committed and cleaned app.old`);
+      assert.equal(existsSync(join(sData, "run", "install.lock")), false, `${staleCase}: released trial lock`);
+    }
   } finally {
     if (epProc) { try { epProc.kill("SIGKILL"); } catch {} }
-    if (oldEpProc) { try { oldEpProc.kill("SIGKILL"); } catch {} }
     m.done();
   }
 });

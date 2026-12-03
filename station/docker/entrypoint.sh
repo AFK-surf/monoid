@@ -58,13 +58,9 @@ if ! joined; then
     exit 2
   fi
   install "$@"
-elif [ ! -x "$data/app/bin/stillfail" ]; then
-  if [ -x "$data/app.old/bin/stillfail" ] && rollback_app_old; then
-    say "new station binary missing on startup; rolled back to previous release"
-  else
-    # Joined, its release gone (a volume restored without it): installed again, the same station.
-    install
-  fi
+elif [ ! -x "$data/app/bin/stillfail" ] && [ ! -d "$data/app.old" ] && [ ! -d "$data/run/install.lock" ]; then
+  # Joined, its release gone (a volume restored without it): installed again, the same station.
+  install
 fi
 
 # The station's output goes to its log in the data, as the installer's services write it (the station cuts it in place);
@@ -153,17 +149,93 @@ if [ -z "${STILLFAIL_NO_RESCUE:-}" ]; then
 fi
 
 # An install under way (the station updating itself while it could not hand over): its lock is held until the new
-# release is in place, so the station is started again only once it is let go of (or its holder is gone).
+# release is in place, so the station is started again only once it is let go of (or a stale lock is reclaimed).
+lock_boot_id() {
+  if [ -r /proc/sys/kernel/random/boot_id ]; then
+    tr -d ' \r\n' < /proc/sys/kernel/random/boot_id 2>/dev/null || true
+  fi
+}
+lock_proc_sig() {
+  ps -o lstart=,command= -p "$1" 2>/dev/null | tr '\n' ' ' | sed 's/^ *//;s/ *$//' || true
+}
+lock_mtime() {
+  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || true
+}
+cur_boot=$(lock_boot_id)
+lock_is_stale() {
+  lock="$data/run/install.lock"
+  [ -d "$lock" ] || return 1
+  holder=$(cat "$lock/pid" 2>/dev/null || true)
+  if [ -z "$holder" ]; then
+    lmt=$(lock_mtime "$lock")
+    now_s=$(date +%s 2>/dev/null || true)
+    [ -n "$lmt" ] && [ -n "$now_s" ] && [ $((now_s - lmt)) -ge 30 ] && return 0
+    return 1
+  fi
+  # PID 1 (or our own PID) left behind by a SIGKILL'd previous container run before we hold trial_lock_held.
+  if [ "$holder" = "$$" ] && [ -z "$trial_lock_held" ]; then
+    return 0
+  fi
+  stale=""
+  if ! kill -0 "$holder" 2>/dev/null; then
+    stale=1
+  elif [ -f "$lock/meta" ]; then
+    h_boot=$(sed -n '1p' "$lock/meta" 2>/dev/null || true)
+    h_sig=$(sed -n '2p' "$lock/meta" 2>/dev/null || true)
+    if [ -n "$h_boot" ] && [ -n "$cur_boot" ] && [ "$h_boot" != "$cur_boot" ]; then
+      stale=1
+    elif [ -n "$h_sig" ]; then
+      cur_sig=$(lock_proc_sig "$holder")
+      if [ -n "$cur_sig" ] && [ "$cur_sig" != "$h_sig" ]; then
+        stale=1
+      fi
+    fi
+  fi
+  if [ -n "$stale" ]; then
+    next_h=$(cat "$lock/next_pid" 2>/dev/null || true)
+    cur_h=$(cat "$lock/pid" 2>/dev/null || true)
+    if [ -n "$next_h" ] && [ "$next_h" != "$holder" ] && { [ -z "${h_boot:-}" ] || [ -z "$cur_boot" ] || [ "$h_boot" = "$cur_boot" ]; } && kill -0 "$next_h" 2>/dev/null; then
+      return 1
+    elif [ -n "$cur_h" ] && [ "$cur_h" != "$holder" ]; then
+      return 1
+    fi
+    return 0
+  fi
+  return 1
+}
 install_done() {
   lock="$data/run/install.lock"
   waited=0
   while [ -d "$lock" ] && [ -z "$stopping" ]; do
-    holder=$(cat "$lock/pid" 2>/dev/null || true)
-    { [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; } && break
+    if lock_is_stale; then
+      rm -rf "$lock"
+      break
+    fi
     [ "$waited" -lt 600 ] || break
     sleep 1
     waited=$((waited + 1))
   done
+}
+acquire_trial_lock() {
+  lock="$data/run/install.lock"
+  mkdir -p "$data/run"
+  t_waited=0
+  while [ -z "$stopping" ]; do
+    if mkdir "$lock" 2>/dev/null; then
+      printf '%s\n%s\n' "$cur_boot" "$(lock_proc_sig "$$")" > "$lock/meta.tmp" && mv "$lock/meta.tmp" "$lock/meta"
+      printf '%s\n' "$$" > "$lock/pid.tmp" && mv "$lock/pid.tmp" "$lock/pid"
+      trial_lock_held=yes
+      return 0
+    fi
+    if lock_is_stale; then
+      rm -rf "$lock"
+      continue
+    fi
+    [ "$t_waited" -lt 600 ] || return 1
+    sleep 1
+    t_waited=$((t_waited + 1))
+  done
+  return 1
 }
 
 # Read a numeric field from station.json (written by the launcher only after the station takes over).
@@ -191,13 +263,12 @@ while [ -z "$stopping" ]; do
   have_rollback=""
   if [ -d "$data/app.old" ]; then
     # Hold run/install.lock for the entire trial window so no concurrent installer can overwrite $data/app
-    # or $data/app.old until this trial either commits or rolls back.
-    mkdir -p "$data/run"
-    if ! mkdir "$data/run/install.lock" 2>/dev/null; then
+    # or $data/app.old until this trial either commits or rolls back (reclaiming stale locks on boot).
+    if ! acquire_trial_lock; then
+      [ -z "$stopping" ] || break
+      sleep 1
       continue
     fi
-    printf '%s\n' "$$" > "$data/run/install.lock/pid.tmp" && mv "$data/run/install.lock/pid.tmp" "$data/run/install.lock/pid"
-    trial_lock_held=yes
     if [ -d "$data/app.old" ]; then
       have_rollback=yes
       if [ -f "$data/run/rollback-pending" ]; then

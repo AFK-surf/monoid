@@ -484,32 +484,6 @@ else
   service_file=""
 fi
 
-# What the running station says of itself (run/station.json): its pid, when it started, what it can do.
-station_json="$cur/run/station.json"
-said() { sed -n "s/.*\\"$1\\": *\\([0-9]*\\).*/\\1/p" "$station_json" 2>/dev/null | head -1; }
-pid=""
-if [ -z "$token" ] && [ -f "$station_json" ]; then
-  pid=$(said pid)
-  # Still that station (a pid is reused once its process is gone): signals go to nothing else.
-  case "$(ps -p "\${pid:-0}" -o command= 2>/dev/null)" in
-    *stillfail-station*) ;;
-    *) pid="" ;;
-  esac
-fi
-# The service's definition, less its PATH: what makes a service "changed".
-without_path() { sed -e 's#<key>PATH</key><string>[^<]*</string>##' -e '/^Environment=PATH=/d' "$1"; }
-# (another product's service beside it for the same data is a change too: taken away by a restart)
-same_service() { [ -z "$dup_products" ] && { [ -z "$service_file" ] || { [ -f "$service_file" ] && [ "$(without_path "$tmp/service")" = "$(without_path "$service_file")" ]; }; }; }
-# Whether this runs inside the station: the station among the processes it comes from (an agent's turn, a job).
-inside_station() {
-  p=$$
-  while [ -n "$p" ] && [ "$p" -gt 1 ]; do
-    [ "$p" = "$pid" ] && return 0
-    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
-  done
-  return 1
-}
-
 # One install at a time: two at once (the station updating itself as CI's \`stillfail update\` ran, both to a release
 # that could not start, 2026-11-04) each put aside the app the other had just put in, and the one whose handover failed
 # put back the release that could not start. Never steal the lock while its holder PID is still alive (a legitimate
@@ -553,7 +527,7 @@ acquire_install_lock() {
       if [ -n "$stale" ]; then
         next_h=$(cat "$lock_dir/next_pid" 2>/dev/null || true)
         cur_h=$(cat "$lock_dir/pid" 2>/dev/null || true)
-        if [ -n "$next_h" ] && kill -0 "$next_h" 2>/dev/null; then
+        if [ -n "$next_h" ] && [ "$next_h" != "$holder" ] && { [ -z "\${h_boot:-}" ] || [ -z "$cur_boot" ] || [ "$h_boot" = "$cur_boot" ]; } && kill -0 "$next_h" 2>/dev/null; then
           stale=""
         elif [ -n "$cur_h" ] && [ "$cur_h" != "$holder" ]; then
           stale=""
@@ -584,6 +558,32 @@ acquire_install_lock() {
 }
 acquire_install_lock "$$" || exit 1
 trap 'rm -rf "$tmp"; [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$app.new" "$lock_dir"' EXIT
+
+# Read running station state AFTER acquiring install.lock so a queued installer never acts on a stale pre-lock PID.
+station_json="$cur/run/station.json"
+said() { sed -n "s/.*\\"$1\\": *\\([0-9]*\\).*/\\1/p" "$station_json" 2>/dev/null | head -1; }
+pid=""
+if [ -z "$token" ] && [ -f "$station_json" ]; then
+  pid=$(said pid)
+  # Still that station (a pid is reused once its process is gone): signals go to nothing else.
+  case "$(ps -p "\${pid:-0}" -o command= 2>/dev/null)" in
+    *stillfail-station*) ;;
+    *) pid="" ;;
+  esac
+fi
+# The service's definition, less its PATH: what makes a service "changed".
+without_path() { sed -e 's#<key>PATH</key><string>[^<]*</string>##' -e '/^Environment=PATH=/d' "$1"; }
+# (another product's service beside it for the same data is a change too: taken away by a restart)
+same_service() { [ -z "$dup_products" ] && { [ -z "$service_file" ] || { [ -f "$service_file" ] && [ "$(without_path "$tmp/service")" = "$(without_path "$service_file")" ]; }; }; }
+# Whether this runs inside the station: the station among the processes it comes from (an agent's turn, a job).
+inside_station() {
+  p=$$
+  while [ -n "$p" ] && [ "$p" -gt 1 ]; do
+    [ "$p" = "$pid" ] && return 0
+    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+  done
+  return 1
+}
 
 # Independent out-of-band rescue daemon (station/native/rescue): installed outside $app under $data/rescue/bin/current/.
 # Seeds the initial binary ONLY when missing (passing --self-check) and idempotently registers its separate OS service.
@@ -1039,72 +1039,14 @@ else
   elif [ -n "\${STILLFAIL_CONTAINER:-}" ]; then
     in_container="yes"
     if [ -n "\${STILLFAIL_CONTAINER_ROLLBACK:-}" ]; then
-      # New container entrypoint verifies startup and commits or rolls back \`$app.old\` once install.lock is released.
+      # New container entrypoint holds install.lock across its startup trial and commits or rolls back \`$app.old\`.
       if [ -d "$app.old" ] && [ ! -f "$cur/run/rollback-pending" ]; then
         mkdir -p "$cur/run"
         printf '%s\\n' "\${prev_started:-}" > "$cur/run/rollback-pending"
       fi
-    elif [ -d "$app.old" ] && [ "\${STILLFAIL_START_WAIT:-150}" != "0" ]; then
-      # Older container image whose entrypoint does not know \`rollback-pending\`: mark \`rollback-pending\` so any
-      # concurrent installer preserves \`$app.old\`, release \`install.lock\` so the entrypoint starts the new release,
-      # wait for fresh \`startedAt\`, then re-acquire \`install.lock\` before cleaning up or rolling back.
-      if [ ! -f "$cur/run/rollback-pending" ]; then
-        mkdir -p "$cur/run"
-        printf '%s\\n' "\${prev_started:-}" > "$cur/run/rollback-pending"
-      fi
-      lock_holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
-      [ -n "$lock_holder" ] || lock_holder="$$"
-      rm -rf "$lock_dir"
-      if ! wait_station_ready container; then
-        if ! acquire_install_lock "$lock_holder"; then
-          echo "stillfail install: container station did not become ready and could not re-acquire install.lock" >&2
-          exit 1
-        fi
-        if [ ! -d "$app.old" ]; then
-          echo "stillfail install: container station did not become ready and $app.old is no longer present" >&2
-          exit 1
-        fi
-        # Stop any hung trial process launched from $app (even if it never updated station.json) so the old
-        # container entrypoint restarts the restored release once install.lock is released.
-        trial_pids=$(ps -eo pid=,args= 2>/dev/null | awk -v pat="$app/" -v self="$$" -v hold="$lock_holder" 'index($0, pat) && $1 != self && $1 != hold { print $1 }' || true)
-        if [ -n "$trial_pids" ]; then
-          kill $trial_pids 2>/dev/null || true
-          for _ in 1 2 3 4 5; do
-            alive=""
-            for tp in $trial_pids; do kill -0 "$tp" 2>/dev/null && alive=1; done
-            [ -n "$alive" ] || break
-            sleep 1
-          done
-          kill -9 $trial_pids 2>/dev/null || true
-        fi
-        rb_restored=""
-        rm -rf "$app.failed"
-        if mv "$app" "$app.failed"; then
-          if mv "$app.old" "$app"; then
-            rm -rf "$app.failed" "$cur/run/rollback-pending"
-            rb_restored=yes
-          else
-            mv "$app.failed" "$app" 2>/dev/null || true
-          fi
-        fi
-        if [ -z "$rb_restored" ]; then
-          echo "stillfail install: container station did not become ready and rollback of $app.old failed" >&2
-          exit 1
-        fi
-        # Release install.lock so the old entrypoint launches the restored release, then wait for it to take over.
-        rm -rf "$lock_dir"
-        if wait_station_ready container; then
-          echo "${say("cloud.install.restart.rolledBack", { why: "container station did not become ready" })}" >&2
-        else
-          echo "stillfail install: rolled back $app to previous release, but it did not become ready" >&2
-        fi
-        exit 1
-      fi
-      if acquire_install_lock "$lock_holder"; then
-        rm -rf "$app.old" "$data/app.before-replace" "$cur/run/rollback-pending"
-        prune_node
-      fi
     else
+      # Older container image without entrypoint-supervised rollback: clean up while still holding install.lock
+      # so neither $app.old nor old Node leaks (avoiding unlocked-window races against an old entrypoint).
       rm -rf "$app.old" "$data/app.before-replace" "$cur/run/rollback-pending"
       prune_node
     fi
@@ -1181,6 +1123,7 @@ if [ -z "$handed" ] && [ -n "$pid" ] && inside_station; then
   rm -f "$lock_dir/meta"
   printf '%s\\n' "$bg_pid" > "$lock_dir/pid.tmp" && mv "$lock_dir/pid.tmp" "$lock_dir/pid"
   printf '%s\\n%s\\n' "$cur_boot" "$(lock_proc_sig "$bg_pid")" > "$lock_dir/meta.tmp" && mv "$lock_dir/meta.tmp" "$lock_dir/meta"
+  rm -f "$lock_dir/next_pid"
   : > "$lock_dir/bg"
   exit 0
 fi
