@@ -4,9 +4,9 @@
 // handle_drag, word_drag), and what the frame drew round a point painted larger in that node (Ctx::view_magnified).
 
 ///|
-/// Where a finger reads now, if it drags what needs seeing there: a field's handle (the caret hanging loupe_reach over
-/// the finger, its handle under it), or a long press's word slid on (under the finger itself). None else. Read as the
-/// hand changes (hand.mbt): what a node of the window's tree binds a loupe by.
+/// Where the loupe reads now, if a finger drags what needs seeing there: a field's handle (the caret or the dragged
+/// selection end on its line's center), or a long press's word slid on (the moving selection end on its line's
+/// center). None else. Read as the hand changes (hand.mbt): what a node of the window's tree binds a loupe by.
 pub fn finger_reads() -> (Double, Double)? {
   match tree_finger_read.val.get() {
     Some(p) => return Some(p)
@@ -20,24 +20,72 @@ pub fn finger_reads() -> (Double, Double)? {
   }
   if c.handle_drag != 0 {
     hand.pointer.get() |> ignore
-    Some(handle_read(c.editors.get(c.handle_drag), c.px, c.py, c.handle_dy))
+    Some(caret_read(c.editors.get(c.handle_drag), c.handle_which, c.px, c.py))
   } else if c.word_drag != 0 {
     hand.pointer.get() |> ignore
-    Some((c.px, c.py))
+    Some(caret_read(c.editors.get(c.word_drag), 0, c.px, c.py))
   } else {
     None
   }
 }
 
 ///|
-/// Where a finger at (`x`, `y`) in the window dragging a handle of field `st` reads, `dy` under the tip of what it
-/// moves (the field's words' terms, as handle_move takes it): its x, and the middle of the line the tip stands under,
-/// where the caret goes (handle_move, EditorState::sel_handle_to), as drawn now; not where the finger happens to be on
-/// the handle's ball (a finger low on it read the ball itself, and the loupe showed it). Else loupe_reach over it.
-fn handle_read(st : EditorState?, x : Double, y : Double, dy : Double) -> (Double, Double) {
-  guard st is Some(st) && st.tl is Some(tl) && st.local_point(x, y) is Some((lx, ly)) else { return (x, y - loupe_reach) }
-  let (_, wy, _, _) = st.drawn_box(lx, ly - dy - tl.line_h / 2.0, 0.0, 0.0)
-  (x, wy)
+/// Where the loupe reads while a finger at (`x`, `y`) drags field `st`'s handle (`which`: 1 caret, 2 selection start,
+/// 3 selection end) or widens a long-pressed word (`which == 0`): the active cursor/boundary's center on its line as
+/// drawn now (including any scroll `lay_out_field` will apply for the updated caret on this frame), so the loupe
+/// follows the cursor rather than the raw finger position.
+fn caret_read(st : EditorState?, which : Int, x : Double, y : Double) -> (Double, Double) {
+  guard st is Some(st) && st.tl is Some(tl) && st.local_point(x, y) is Some(_) else {
+    return if which != 0 { (x, y - loupe_reach) } else { (x, y) }
+  }
+  let off = match which {
+    2 => st.sel().0
+    3 => st.sel().1
+    _ => st.display_caret()
+  }
+  let (cx, cl) = st.place_of(tl, off)
+  let mut ox = st.ox
+  let mut oy = st.oy
+  if st.tree_node is Some(nid) && view_app.val is Some(tree) && tree_fields.get(nid) is Some(tf) {
+    if tree.drawn_one(nid) is Some((c, _, _, _, _, _, _, _)) {
+      let iw = dmax(c.w, 0.0)
+      let ih = dmax(c.h, 0.0)
+      let wrap = (tf.max_lines)() > 1
+      let caret = st.display_caret()
+      let (ccx, ccl) = st.place_of(tl, caret)
+      if !wrap {
+        let room = dmax(0.0, iw - caret_w)
+        let mut sx = st.scroll_x
+        if ccx < sx {
+          sx = ccx
+        } else if ccx > sx + room {
+          sx = ccx - room
+        }
+        sx = dmax(0.0, dmin(sx, dmax(0.0, tl.w - room)))
+        ox = ox + (st.scroll_x - sx)
+      }
+      let top = ccl.to_double() * tl.line_h
+      let most = dmax(0.0, tl.h - ih)
+      let sw = sideways.get(tree_said_id(nid))
+      let was = match sw {
+        Some(s) => s.x
+        None => st.scroll
+      }
+      let mut sy = was
+      let now = (caret, st.anchor, st.text.length() + st.marked.length())
+      if sw is None || now != st.followed {
+        if top - sy < 0.0 || tl.line_h > ih {
+          sy = top
+        } else if top + tl.line_h - sy > ih {
+          sy = top + tl.line_h - ih
+        }
+      }
+      sy = dmax(0.0, dmin(sy, most))
+      oy = oy + (st.scroll - sy)
+    }
+  }
+  let (wx, wy, _, _) = st.drawn_box(ox + cx, oy + (cl.to_double() + 0.5) * tl.line_h, 0.0, 0.0)
+  (wx, wy)
 }
 
 ///|
