@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, request } from "node:http";
 import { type AddressInfo, createServer, type Server } from "node:net";
@@ -131,8 +131,8 @@ exit 1
   });
   const s = await launch(data, app, { PATH: path });
   try {
-    const ready = await s.next("ready", (m) => m.type === "ready");
-    const port = ready.mcpPort as number;
+    await s.next("ready", (m) => m.ready === true);
+    const port = (await s.next("mcp", (m) => m.serving === "mcp")).port as number;
     const started = await ask(port, "/admin-api/logins", { body: JSON.stringify({ runtime: "claude" }) });
     assert.equal(started.status, 200, started.body);
     const { id } = JSON.parse(started.body);
@@ -171,7 +171,7 @@ exit 1
     const cfg = JSON.parse(readFileSync(join(data, "config.json"), "utf8"));
     assert.ok((cfg.profiles ?? []).some((p: any) => p.id === doneEntry.created && p.runtime === "claude"));
   } finally {
-    s.tell({ type: "stop" });
+    s.tell({ op: "stop" });
     await s.ended;
   }
 });
@@ -196,12 +196,16 @@ test("P1-5: sandbox_bridge forwards TCP OPEN/DATA/CLOSE to local HTTP server", {
       dirs: [],
       sync: [],
     };
-    const res = spawnSync(binary!, [bridgeScript, "host", JSON.stringify(spec)], {
-      encoding: "utf8",
-      timeout: 15_000,
-    });
-    assert.equal(res.status, 0, `sandbox bridge failed (exit ${res.status}): stderr=${res.stderr}`);
-    assert.equal(res.stdout, "fixture-ok");
+    // (spawned, not spawnSync: the fixture server answers on this process's own event loop)
+    const bridge = spawn(binary!, [bridgeScript, "host", JSON.stringify(spec)], { stdio: ["ignore", "pipe", "pipe"] });
+    children.push(bridge);
+    let stdout = "";
+    let stderr = "";
+    bridge.stdout!.on("data", (d) => (stdout += d));
+    bridge.stderr!.on("data", (d) => (stderr += d));
+    const status = await new Promise<number | null>((resolve) => bridge.on("exit", (code) => resolve(code)));
+    assert.equal(status, 0, `sandbox bridge failed (exit ${status}): stderr=${stderr}`);
+    assert.equal(stdout, "fixture-ok");
   } finally {
     srv.close();
   }
@@ -225,8 +229,8 @@ exit 1
   });
   const s = await launch(data, app, { HOME: home, PATH: path });
   try {
-    const ready = await s.next("ready", (m) => m.type === "ready");
-    const port = ready.mcpPort as number;
+    await s.next("ready", (m) => m.ready === true);
+    const port = (await s.next("mcp", (m) => m.serving === "mcp")).port as number;
 
     // P2-1: start slow POST /admin-api/profiles/machine and concurrently fetch GET /admin-api/overview
     const postPromise = ask(port, "/admin-api/profiles/machine", { body: JSON.stringify({ runtime: "claude" }) });
@@ -244,7 +248,7 @@ exit 1
     // P2-3: PUT /admin-api/threads/:id/title with 81 Chinese chars truncates to 80
     const opened = await ask(port, "/admin-api/sessions", { body: JSON.stringify({ runtime: "claude", workspace: fresh("ws") }) });
     assert.equal(opened.status, 200, opened.body);
-    const threadId = JSON.parse(opened.body).thread;
+    const threadId = JSON.parse(opened.body).thread.id as number;
     const eightyOne = "汉".repeat(81);
     const renamed = await ask(port, `/admin-api/threads/${threadId}/title`, {
       method: "PUT",
@@ -253,7 +257,7 @@ exit 1
     assert.equal(renamed.status, 200, renamed.body);
     assert.equal(JSON.parse(renamed.body).title, "汉".repeat(80));
   } finally {
-    s.tell({ type: "stop" });
+    s.tell({ op: "stop" });
     await s.ended;
   }
 });
@@ -264,32 +268,50 @@ test("P1-3: GET /admin-api/events?live=<session> streams real-time turn progress
   const home = fresh("live-sse-home");
   const ws = fresh("live-sse-ws");
   const path = toolsPath({
+    // A fake Claude Code speaking stream-json both ways: each prompt it reads answers with the marker.
     claude: `#!/bin/sh
-echo '{"type":"system","subtype":"init","session_id":"11111111-2222-4333-8444-555555555555"}'
-echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"live-progress-marker"}]}}'
-sleep 0.2
-echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
-exit 0
+sid=""
+while [ $# -gt 0 ]; do
+  case "$1" in --session-id|--resume) sid="$2"; shift ;; esac
+  shift
+done
+while IFS= read -r line; do
+  case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
+  printf '%s\\n' '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"default","tools":[],"mcp_servers":[]}'
+  printf '%s\\n' '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}'
+  printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'
+  printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"live-progress-marker"}}}'
+  printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
+  printf '%s\\n' '{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"live-progress-marker"}]},"session_id":"'"$sid"'"}'
+  printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"done"}'
+done
 `,
   });
   writeFileSync(join(data, "config.json"), JSON.stringify({
     profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "k" }, home: "homes/cc", env: {} }],
   }));
   mkdirSync(join(data, "homes/cc"), { recursive: true });
+  // (in a workspace: a station in none runs no turn)
+  mkdirSync(join(data, "mesh"), { recursive: true });
+  writeFileSync(join(data, "mesh", "cloud.json"), JSON.stringify({ origin: "http://127.0.0.1:9", station: "st-here", workspace: "w1", workspace_name: "W", name: "here", relay_url: "", relay_urls: [], grant_keys: null, peers: [], revocations: [] }));
   const s = await launch(data, app, { HOME: home, PATH: path });
   try {
-    const ready = await s.next("ready", (m) => m.type === "ready");
-    const port = ready.mcpPort as number;
+    await s.next("ready", (m) => m.ready === true);
+    const port = (await s.next("mcp", (m) => m.serving === "mcp")).port as number;
     const opened = await ask(port, "/admin-api/sessions", { body: JSON.stringify({ runtime: "claude", profile: "cc", workspace: ws }) });
     assert.equal(opened.status, 200, opened.body);
-    const { key, thread } = JSON.parse(opened.body);
+    const { key, thread: { id: thread } } = JSON.parse(opened.body);
 
+    // (the stream's first bytes say it is listening: the message goes only after them)
+    let listening: () => void = () => {};
+    const heard = new Promise<void>((r) => (listening = r));
     const received = new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("timed out waiting for live SSE event")), 10_000);
       const req = request({ host: "127.0.0.1", port, path: `/admin-api/events?live=${encodeURIComponent(key)}`, method: "GET" }, (res) => {
         let buf = "";
         res.on("data", (d) => {
           buf += d.toString();
+          listening();
           if (buf.includes("event: live") && buf.includes("live-progress-marker")) {
             clearTimeout(timer);
             req.destroy();
@@ -306,14 +328,14 @@ exit 0
       req.end();
     });
 
-    await new Promise((r) => setTimeout(r, 150));
+    await heard;
     const msg = await ask(port, `/admin-api/threads/${thread}/messages`, { body: JSON.stringify({ text: "hello" }) });
     assert.equal(msg.status, 200, msg.body);
     const sse = await received;
     assert.ok(sse.includes("event: live"), sse);
     assert.ok(sse.includes("live-progress-marker"), sse);
   } finally {
-    s.tell({ type: "stop" });
+    s.tell({ op: "stop" });
     await s.ended;
   }
 });

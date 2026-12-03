@@ -200,6 +200,7 @@ jobs:
             > "$RUNNER_TEMP/e2e.tap" 2>&1 & p_e2e=$!
           node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
             pion/station-host/tests/e2e/live-accounts-handover.test.ts pion/station-host/tests/e2e/live-p5-3.test.ts \
+            pion/station-host/tests/r2-regressions.test.ts \
             > "$RUNNER_TEMP/live.tap" 2>&1 & p_live=$!
           # Provide a self-contained replica-export protocol stub (places, an empty pass, close) instead of downloading the
           # reader from pipeline.yml.
@@ -241,7 +242,7 @@ jobs:
           grep -Fx '# pass 28' "$RUNNER_TEMP/e2e.tap"
           wait "$p_live" || { cat "$RUNNER_TEMP/live.tap"; exit 1; }
           grep -Fx '# fail 0' "$RUNNER_TEMP/live.tap"
-          grep -Fx '# pass 14' "$RUNNER_TEMP/live.tap"
+          grep -Fx '# pass 18' "$RUNNER_TEMP/live.tap"
           grep -Fx '# skipped 1' "$RUNNER_TEMP/live.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
