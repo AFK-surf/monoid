@@ -1262,7 +1262,7 @@ pub fn coming_mark_node(
   color : () -> Int64,
   loc~ : SourceLoc,
 ) -> Unit {
-  let stroke = icon_stroke * stroke_k(size / 24.0)
+  let stroke = icon_stroke * size / 24.0
   let side = size * coming_ring / 24.0 + stroke
   let pi = 3.141592653589793
   let mid = side / 2.0
