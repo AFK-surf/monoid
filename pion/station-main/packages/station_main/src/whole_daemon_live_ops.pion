@@ -585,6 +585,8 @@ pub fn trigger_post_login_profile_quota(ctx : DaemonCtx, st : WholeRuntimeState,
           mode: AdminStreamMode::WaitingAsyncOp(async_st),
           rx_buf: Bytes::new(0),
           last_sse_ping_ms: 0L,
+          wants_zstd: false,
+          sse_zstd: None,
         })
       }
       None => ()
@@ -616,6 +618,8 @@ pub fn trigger_post_login_profile_quota(ctx : DaemonCtx, st : WholeRuntimeState,
           mode: AdminStreamMode::WaitingAsyncOp(async_st),
           rx_buf: Bytes::new(0),
           last_sse_ping_ms: 0L,
+          wants_zstd: false,
+          sse_zstd: None,
         })
       }
       None => ()
@@ -1181,6 +1185,8 @@ fn live_attach_or_start_claude_refresh(
     mode: AdminStreamMode::WaitingAsyncOp(bg_state),
     rx_buf: Bytes::new(0),
     last_sse_ping_ms: 0L,
+    wants_zstd: false,
+    sse_zstd: None,
   })
   true
 }
