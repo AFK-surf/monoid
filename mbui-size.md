@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [aa0788b2f](https://github.com/AFK-surf/monoid/commit/aa0788b2ffce1ce1243f587e3dced71517f4be85) fix(ci): sparse-checkout Windows pion-ui git cache | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.83 | 123.6 |
 | [8e333f530](https://github.com/AFK-surf/monoid/commit/8e333f530d216eb4a8f1994bc26789703971e167) perf(core): use O(1) zero-copy UTF-8 byte scanning | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.83 | 123.6 |
 | [cb175ef46](https://github.com/AFK-surf/monoid/commit/cb175ef4644e63ea82dce71cab002a0c26c506ec) fix(ui,mbui): support Select All shortcut in text  | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.93 | 125.81 |
 | [a985f1ed1](https://github.com/AFK-surf/monoid/commit/a985f1ed1ec6481a784ff4668eca7139d344009e) fix(install): isolate rescue install tests and ski | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 126.09 | 120.16 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c9a7699be](https://github.com/AFK-surf/monoid/commit/c9a7699bef747a220377d544d269b8aabf8a6719) fix(core): read $…$ in a line as a formula where n | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.15 | 124.78 | 119.21 |
 | [63bb4c4ea](https://github.com/AFK-surf/monoid/commit/63bb4c4eab3377d8881f1c902ca2cbeffedae8cf) feat(pion-core): vault data, live topics and calls | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.15 | 124.9 | 123.28 |
 | [8a47af1be](https://github.com/AFK-surf/monoid/commit/8a47af1be367777bbdbe2ae9a6f500110100f3c1) feat(station): use LM Studio, llama.cpp and a loca | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.15 | 124.9 | 123.28 |
-| [8efcf9c0c](https://github.com/AFK-surf/monoid/commit/8efcf9c0c0108a86acbc4cfede385e7a91a9ebfe) fix(station): preserve trailing login failure erro | 0 | 0 | 0 | 31.96 |  | 36.11 | 73.15 | 124.6 | 124.57 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [aa0788b2f](https://github.com/AFK-surf/monoid/commit/aa0788b2ffce1ce1243f587e3dced71517f4be85) fix(ci): sparse-checkout Windows pion-ui git cache | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.84 |
 | [8e333f530](https://github.com/AFK-surf/monoid/commit/8e333f530d216eb4a8f1994bc26789703971e167) perf(core): use O(1) zero-copy UTF-8 byte scanning | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.95 |
 | [cb175ef46](https://github.com/AFK-surf/monoid/commit/cb175ef4644e63ea82dce71cab002a0c26c506ec) fix(ui,mbui): support Select All shortcut in text  | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.03 |
 | [a985f1ed1](https://github.com/AFK-surf/monoid/commit/a985f1ed1ec6481a784ff4668eca7139d344009e) fix(install): isolate rescue install tests and ski | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59.05 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c9a7699be](https://github.com/AFK-surf/monoid/commit/c9a7699bef747a220377d544d269b8aabf8a6719) fix(core): read $…$ in a line as a formula where n | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 58.9 |
 | [63bb4c4ea](https://github.com/AFK-surf/monoid/commit/63bb4c4eab3377d8881f1c902ca2cbeffedae8cf) feat(pion-core): vault data, live topics and calls | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 58.75 |
 | [8a47af1be](https://github.com/AFK-surf/monoid/commit/8a47af1be367777bbdbe2ae9a6f500110100f3c1) feat(station): use LM Studio, llama.cpp and a loca | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 58.95 |
-| [8efcf9c0c](https://github.com/AFK-surf/monoid/commit/8efcf9c0c0108a86acbc4cfede385e7a91a9ebfe) fix(station): preserve trailing login failure erro | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 58.98 |
