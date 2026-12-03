@@ -358,7 +358,7 @@ test "after personal-lock replace on a fresh device (canRecoverReplaced): offers
     let t = setting_tester(Vault, w, platform~, mode="settings-vault-recover-replaced")
     t.run_for(@ui.move_most_ms)
     let at = "\{w} platform \{platform}"
-    for words in ["发现旧受信任设备的个人密钥库", "使用恢复码", "开启密钥库"] {
+    for words in ["找回之前的个人密钥库", "用恢复词找回", "新建空白密钥库"] {
       assert_true(t.find(words) is Some(_), msg="\{at}: \{words}")
     }
     assert_true(t.find("密钥库未开启") is None, msg="\{at}: single recovery card replaces off-beside card")
@@ -367,7 +367,7 @@ test "after personal-lock replace on a fresh device (canRecoverReplaced): offers
     }
     let faults = t.audit()
     assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
-    t.click(Button, label="使用恢复码")
+    t.click(Button, label="用恢复词找回")
     t.run_for(@ui.move_most_ms)
     assert_true(t.find("输入 24 个词，以空格分隔") is Some(_), msg="\{at}: opens 24-word recover dialog")
   }

@@ -242,12 +242,20 @@ fn vault_recover_replaced_node(
     @sf.card_lines_node(
       k,
       fn() { @sf.t("web-pages.vault.recoverReplaced.title") },
-      words=fn() { @sf.t("web-pages.vault.recoverReplaced.body") },
+      words=fn() {
+        @sf.t(
+          if with_setup {
+            "web-pages.vault.recoverReplaced.bodyWithNew"
+          } else {
+            "web-pages.vault.recoverReplaced.body"
+          },
+        )
+      },
     )
     @sf.card_foot_node(k, fn(f) {
       @sf.button_node(
         f,
-        fn() { @sf.t("android-settings.vault.recover") },
+        fn() { @sf.t("web-pages.vault.recoverReplaced.recover") },
         fn() { vault_recover_dialog(core, @signals.untracked(ws)) },
         tone=Primary,
         busy=fn() { is_doing(core, ["vault.recover"], [("workspace", ws())]) },
@@ -257,7 +265,7 @@ fn vault_recover_replaced_node(
       if with_setup {
         @sf.button_node(
           f,
-          fn() { @sf.t("android-settings.vault.turnOn") },
+          fn() { @sf.t("web-pages.vault.recoverReplaced.startNew") },
           fn() { vault_setup_confirm(core, @signals.untracked(here), @signals.untracked(view).value, create_only=false) },
           tone=Plain,
           busy=fn() { is_doing(core, ["vault.setup"], [("workspace", ws())]) },
