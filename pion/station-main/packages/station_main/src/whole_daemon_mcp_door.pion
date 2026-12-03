@@ -553,7 +553,86 @@ fn WholeDaemonRuntime::handle_local_parts_http(
   station_http::HandlerAction::Respond(station_api::json_error(404, "no such place"))
 }
 
+/// The loopback door's answer to `req`. A `tools/call` that reached its tool through `station_tool` and is refused, now
+/// or once its deferred answer comes (`station_task`, `job_*`, `secret_run`, a cross-station read), says the tool's
+/// parameters with the refusal (Node `mcp.ts` `withParameters`).
 fn WholeDaemonRuntime::handle_mcp_http(
+  self : WholeDaemonRuntime,
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  connects : station_whole::ConnectsOsRuntime,
+  copilot_door : CopilotDoorState,
+  managed_mcp : station_whole::ManagedMcpRuntime,
+  mcp_defer_capture : station_whole::DeferredMcpCapture,
+  mcp_pending : station_whole::McpPendingTable,
+  mcp_srv : station_http::HttpServer,
+  remote_connects : Map[String, RemoteConnectRecord],
+  secret_runs : SecretRunManager,
+  req : station_http::HttpRequest,
+) -> station_http::HandlerAction {
+  core.agents.mcp.indirect = None
+  let act = self.answer_mcp_http(ctx, core, connects, copilot_door, managed_mcp, mcp_defer_capture, mcp_pending, mcp_srv, remote_connects, secret_runs, req)
+  match core.agents.mcp.indirect {
+    Some(tool) => {
+      core.agents.mcp.indirect = None
+      parameters_in_reply(mcp_srv, req.conn_id, act, tool)
+    }
+    None => act
+  }
+}
+
+/// `act` with `tool`'s parameters in its refusal: now where it is the answer, else in the deferred one when it comes.
+fn parameters_in_reply(
+  mcp_srv : station_http::HttpServer,
+  conn_id : Int,
+  act : station_http::HandlerAction,
+  tool : station_tools::ToolDecl,
+) -> station_http::HandlerAction {
+  match act {
+    station_http::HandlerAction::Defer => {
+      let _ = mcp_srv.rewrite_deferred_reply(conn_id, fn(a : station_http::HandlerAction) -> station_http::HandlerAction {
+        parameters_in_action(a, tool)
+      })
+      act
+    }
+    _ => parameters_in_action(act, tool)
+  }
+}
+
+/// A `tools/call` answer with `tool`'s parameters in its refusal (`station_tools::with_parameters_in_rpc`).
+fn parameters_in_action(act : station_http::HandlerAction, tool : station_tools::ToolDecl) -> station_http::HandlerAction {
+  match act {
+    station_http::HandlerAction::Respond(r) => station_http::HandlerAction::Respond(
+      station_http::HttpResponse::{
+        status: r.status,
+        reason: r.reason,
+        headers: r.headers,
+        body: station_tools::with_parameters_in_rpc(r.body.to_string(), tool).to_bytes(),
+        chunked: r.chunked,
+        close_after: r.close_after,
+      },
+    )
+    other => other
+  }
+}
+
+/// The managed MCP tool a `tools/call` of `tname` names: itself, or one of the session's exposed tools that
+/// `station_tool` names (`exposed`), with its arguments and whether it was reached through `station_tool`.
+fn managed_call_target(tname : String, targs : base_codec::Json, exposed : (String) -> Bool) -> (String, base_codec::Json, Bool) {
+  if tname != station_tools::INDIRECT_TOOL {
+    return (tname, targs, false)
+  }
+  match (base_codec::json_get(targs, "name"), base_codec::json_get(targs, "arguments")) {
+    (Some(base_codec::Json::Str(inner_name)), Some(base_codec::Json::Obj(inner_args))) if exposed(inner_name) => (
+      inner_name,
+      base_codec::json_obj(inner_args),
+      true,
+    )
+    _ => (tname, targs, false)
+  }
+}
+
+fn WholeDaemonRuntime::answer_mcp_http(
   self : WholeDaemonRuntime,
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
@@ -633,23 +712,14 @@ fn WholeDaemonRuntime::handle_mcp_http(
             if json_str_field(j, "method") == "tools/call" {
               match (base_codec::json_get(j, "id"), base_codec::json_get(j, "params")) {
                 (Some(rpc_id_v), Some(p)) => {
-                  let mut tname = json_str_field(p, "name")
-                  let mut targs = match base_codec::json_get(p, "arguments") {
+                  let given = match base_codec::json_get(p, "arguments") {
                     Some(base_codec::Json::Obj(f)) => base_codec::json_obj(f)
                     _ => base_codec::json_obj([])
                   }
                   // Support `station_tool` indirect forwarding to exposed managed MCP tools (strictly scoped to `session_key`).
-                  if tname == station_tools::INDIRECT_TOOL {
-                    match (base_codec::json_get(targs, "name"), base_codec::json_get(targs, "arguments")) {
-                      (Some(base_codec::Json::Str(inner_name)), Some(base_codec::Json::Obj(inner_args))) => {
-                        if managed_mcp.lookup_exposed_tool_for_session(session_key, inner_name).is_some() {
-                          tname = inner_name
-                          targs = base_codec::json_obj(inner_args)
-                        }
-                      }
-                      _ => ()
-                    }
-                  }
+                  let (tname, targs, via_indirect) = managed_call_target(json_str_field(p, "name"), given, fn(inner : String) -> Bool {
+                    managed_mcp.lookup_exposed_tool_for_session(session_key, inner).is_some()
+                  })
                   match managed_mcp.lookup_exposed_decl_for_session(session_key, tname) {
                     Some(decl) => {
                       let coerced_args = station_tools::typed_args(targs, decl.input_schema)
@@ -677,6 +747,10 @@ fn WholeDaemonRuntime::handle_mcp_http(
                       match self.state_opt {
                         Some(st) => control_plane_on_cmft_tool_call(st, session_key)
                         None => ()
+                      }
+                      // (its refusal, now or deferred, says its parameters: `handle_mcp_http`)
+                      if via_indirect {
+                        core.agents.mcp.indirect = Some(decl)
                       }
                       match managed_mcp.start_tool_call(tname, coerced_args, req.conn_id, rpc_id_v, None, host_shim::now_ms(), None, meta=cp_meta, session_key=Some(session_key)) {
                         Ok(_) => return station_http::HandlerAction::Defer
