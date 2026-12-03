@@ -242,3 +242,49 @@ test "touches: something due before a finger's down that calls the fingers off i
   assert_eq(due_before_down([3.0, 7.0, 15.0, 25.0]), none)
   assert_eq(none, ["Down 0 10", "Moved 0 20", "Up 0 30"])
 }
+
+///|
+test "two fingers on what a node that pinches holds: the gesture holding the first called off, the pinch told where the two are; one alone stays the gesture's" {
+  let seen : Array[String] = []
+  let t = Tester::new(fn(_c) {  })
+  t.check_looks(false)
+  set_view_app(fn(root) {
+    root.box(fn(b) {
+      b
+      .over(Is(true))
+      .on_pinch(fn(p) { seen.push("pinch \{p.kind} \{p.x},\{p.y} \{p.apart}") })
+      |> ignore
+      b.box(fn(h) {
+        h
+        .width(Is(Some(300.0)))
+        .height(Is(Some(300.0)))
+        .gesture(touch_slop(), tap=fn(_) { seen.push("tap") }, drag=fn(d) { seen.push("drag \{d.kind}") })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  t.drawn_now()
+  let t0 = t.time()
+  for i, e in [
+    (0, 7, 100.0, 100.0),
+    (0, 9, 200.0, 100.0),
+    (1, 9, 250.0, 100.0),
+    (1, 7, 90.0, 100.0),
+    (2, 9, 250.0, 100.0),
+    (1, 7, 80.0, 100.0),
+    (2, 7, 80.0, 100.0),
+  ] {
+    t.touch_raw(e.0, e.1, e.2, e.3, t0 + 10.0 * (i + 1).to_double())
+  }
+  t.drawn_now()
+  assert_eq(seen, [
+    "drag Off", "pinch Down 150,100 100", "pinch Moved 175,100 150", "pinch Moved 170,100 160", "pinch Up 170,100 160",
+  ])
+  // (one finger alone: the gesture's, as ever)
+  seen.clear()
+  t.tap(100.0, 100.0)
+  assert_eq(seen, ["tap"])
+}

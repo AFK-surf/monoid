@@ -241,8 +241,6 @@ pub(all) struct Viewer {
   mut pdf : @ui.Pdf?
   /// what is picked and marked in its PDF (viewer_pdf_marks.mbt)
   pdf_marks : PdfMarks
-  /// zoom and horizontal pan of its PDF stage (viewer_pdf_zoom.mbt)
-  pdf_zoom : PdfZoom
   /// what is marked in its Markdown file (viewer_md_marks.mbt)
   md_marks : MdMarks
   /// what is marked in its code or text lines (viewer_lines_marks.mbt)
@@ -359,6 +357,8 @@ pub(all) struct Viewer {
   /// moved beside from the whole window's player before its own is made: the speed it played at, how loud, its sound
   /// off or not, its player made so (viewer_tab.mbt's play_asked)
   mut play_how : (Double, Double, Bool)?
+  /// how much larger than fitted a PDF's pages are laid out, and its glide there (viewer_pdf_zoom.mbt)
+  pdf_zoom : @motion.Zoom
 }
 
 ///|
@@ -986,7 +986,6 @@ pub fn new_viewer(
     page: None,
     pdf: None,
     pdf_marks: PdfMarks::new(),
-    pdf_zoom: PdfZoom::new(),
     md_marks: MdMarks::new(),
     lines_marks: LinesMarks::new(),
     text: None,
@@ -1053,6 +1052,7 @@ pub fn new_viewer(
     beside,
     plays_now: !beside,
     play_how: None,
+    pdf_zoom: pdf_zoom(),
   }
   // (one named by its path read anew each time: it may have changed since)
   if !named {

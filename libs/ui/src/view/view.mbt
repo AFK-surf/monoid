@@ -10305,6 +10305,11 @@ pub fn Tree::drag_at(
     if !self.moves_unlaid {
       self.laid_now(via=9) |> ignore
     }
+    // (two fingers on what pinches, or one of a pinch going on: View::on_pinch)
+    if self.pinch_took(id, kind, finger, x, y, t) {
+      took.val = true
+      return
+    }
     let holding = match self.held {
       Some(h) => h == id
       None => false

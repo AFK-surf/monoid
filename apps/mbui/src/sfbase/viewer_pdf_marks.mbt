@@ -47,8 +47,9 @@ pub(all) struct PdfMarks {
   mut held : Bool
   /// brings page `page` into sight, `v` (a fraction of it) down it near the stage's top: the stage's, said as it is made
   mut locate : (Int, Double) -> Unit
-  /// brings horizontal fraction `u` of the page into sight when zoomed in: the stage's, said as it is made
-  mut locate_x : (Double) -> Unit
+  /// a finger's second tap of two on a page, at a point of the window at its moment: the stage's (its zoom), said as it
+  /// is made
+  mut twice : (Double, Double, Double) -> Unit
 }
 
 ///|
@@ -65,7 +66,7 @@ fn PdfMarks::new() -> PdfMarks {
     area_from: None,
     held: false,
     locate: fn(_, _) {  },
-    locate_x: fn(_) {  },
+    twice: fn(_, _, _) {  },
   }
 }
 
@@ -465,8 +466,8 @@ fn Viewer::pdf_marks_sent(self : Viewer) -> Unit {
 }
 
 ///|
-/// A key on the PDF's stage: copy copies what is picked, Escape lets it go or finishes the note being written, and
-/// + / = / - / _ / 0 zoom or reset when not editing a note. Whether it did anything.
+/// A key on the PDF's stage: copy copies what is picked, Escape lets it go or finishes the note being written. Whether
+/// it did anything.
 fn Viewer::pdf_key(self : Viewer, code : Int, mods : Int) -> Bool {
   let m = self.pdf_marks
   if code == @ui.key_code_copy {
@@ -483,21 +484,6 @@ fn Viewer::pdf_key(self : Viewer, code : Int, mods : Int) -> Bool {
     }
     if m.picked.untracked() is Some(_) {
       m.let_go()
-      return true
-    }
-  }
-  if m.writing.untracked() == "" &&
-    (mods & (@ui.mod_cmd | @ui.mod_ctrl | @ui.mod_alt)) == 0 &&
-    (self.pdf_zoom.takes_key)() {
-    let key = fn(ch : Char) { code == @ui.key_of_char(ch) }
-    if key('+') || key('=') {
-      (self.pdf_zoom.key_zoom)(@sf.viewer_zoom_step)
-      return true
-    } else if key('-') || key('_') {
-      (self.pdf_zoom.key_zoom)(1.0 / @sf.viewer_zoom_step)
-      return true
-    } else if key('0') {
-      (self.pdf_zoom.key_reset)()
       return true
     }
   }
@@ -519,16 +505,15 @@ fn Viewer::pdf_note_open(self : Viewer, id : String) -> Unit {
   guard found is Some(x) else { return }
   self.pdf_note_done()
   m.let_go()
-  let (page, u, v) = match x.what {
+  let (page, v) = match x.what {
     Words(pa, _, _, _) =>
       match pdf_rects_of(m.doc, x.what, pa).get(0) {
-        Some((x0, y0, x1, _)) => (pa, (x0 + x1) / 2.0, y0)
-        None => (pa, 0.5, 0.0)
+        Some((_, y0, _, _)) => (pa, y0)
+        None => (pa, 0.0)
       }
-    Area(j, x0, y0, x1, _) => (j, (x0 + x1) / 2.0, y0)
+    Area(j, _, y0, _, _) => (j, y0)
   }
   (m.locate)(page, v)
-  (m.locate_x)(u)
   m.note.set(x.comment)
   m.writing.set(id)
   m.note.focus()
@@ -606,93 +591,18 @@ fn pdf_rects_node(
 }
 
 ///|
-/// Begins a mouse drag selection at page `j` fraction `(u, v)`: picks words when near readable text, else frames an area.
-fn Viewer::pdf_mark_begin(self : Viewer, j : Int, u : Double, v : Double) -> Unit {
-  let m = self.pdf_marks
-  m.settled.set(false)
-  m.picked.set(None)
-  match self.pdf_doc() {
-    Some(doc) if doc.page(j).readable() && doc.page(j).near(u, v, pdf_words_reach) => {
-      m.words_from = Some((j, pdf_end(doc.page(j), u, v)))
-      m.area_from = None
-    }
-    _ => {
-      m.words_from = None
-      m.area_from = Some((j, u, v))
-    }
-  }
-}
-
-///|
-/// Begins a touch long-press selection at page `j` fraction `(u, v)`: picks the word under the finger, or starts an area
-/// frame off the words.
-fn Viewer::pdf_mark_hold(self : Viewer, j : Int, u : Double, v : Double) -> Unit {
-  let m = self.pdf_marks
-  let word = match self.pdf_doc() {
-    Some(doc) if doc.page(j).readable() && doc.page(j).near(u, v, pdf_words_reach) =>
-      doc.page(j).nearest(u, v).map(fn(k) { (k, doc.page(j).word_at(k)) })
-    _ => None
-  }
-  m.held = true
-  m.settled.set(false)
-  match word {
-    Some((_, (a, e))) => {
-      m.words_from = Some((j, a))
-      m.area_from = None
-      m.picked.set(pdf_span(j, a, j, e))
-    }
-    None => {
-      m.words_from = None
-      m.area_from = Some((j, u, v))
-      m.picked.set(None)
-    }
-  }
-  @ui.haptic(KeyboardTap)
-}
-
-///|
-/// Extends an active word selection to page `j` fraction `(u, v)`.
-fn Viewer::pdf_mark_words_to(self : Viewer, j : Int, u : Double, v : Double) -> Unit {
-  let m = self.pdf_marks
-  match (m.words_from, m.doc) {
-    (Some((pa, a)), Some(doc)) => m.picked.set(pdf_span(pa, a, j, pdf_end(doc.page(j), u, v)))
-    _ => ()
-  }
-}
-
-///|
-/// Extends an active area selection on its starting page to clamped fraction `(u, v)`.
-fn Viewer::pdf_mark_area_to(self : Viewer, u : Double, v : Double) -> Unit {
-  let m = self.pdf_marks
-  match m.area_from {
-    Some((pa, ua, va)) => m.picked.set(Some(Area(pa, dmin(ua, u), dmin(va, v), dmax(ua, u), dmax(va, v))))
-    None => ()
-  }
-}
-
-///|
-/// Finishes an active selection when the pointer or finger lifts: drops tiny areas, settles valid selections so the
-/// action bar shows.
-fn Viewer::pdf_mark_finish(self : Viewer) -> Unit {
-  let m = self.pdf_marks
-  m.held = false
-  match m.picked.untracked() {
-    Some(Area(_, x0, y0, x1, y1)) if x1 - x0 < pdf_area_least || y1 - y0 < pdf_area_least => m.let_go()
-    Some(_) => m.settled.set(true)
-    None => m.let_go()
-  }
-}
-
-///|
-/// What page `i` of viewer `vw`'s PDF draws over its picture in `page`: the notes and active selection highlights, plus
-/// the anchor box for the selection action bar (pointer and touch gestures live on the stage-level hand overlay in
-/// viewer_pdf_zoom.mbt so pinch, 2D pan, and marking compose cleanly at any zoom level).
+/// What page `i` of viewer `vw`'s PDF answers to, over its picture in `page`: what is picked and the notes drawn on it,
+/// a drag or a held finger picking, and what can be done with what is picked beside it. `tall_of` says how high each
+/// page is laid out and `gap()` how far apart, so a drag goes on over the pages round it.
 fn pdf_page_marks_node(
   page : @view.View,
   vw : Viewer,
   i : Int,
+  count : Int,
   page_w : () -> Double,
   tall_of : (Int) -> Double,
+  gap : () -> Double,
+  bars : () -> Bool,
 ) -> Unit {
   let m = vw.pdf_marks
   let tall = fn() { tall_of(i) }
@@ -747,7 +657,186 @@ fn pdf_page_marks_node(
   })
   |> ignore
   page.box(fn(o) {
-    o.over(Is(true)).presses(Is(false)) |> ignore
+    // (where a point of this page's node lies: on this page, or past its top or foot on the pages round it)
+    let spot = fn(x : Double, y : Double) -> (Int, Double, Double) {
+      let mut j = i
+      let mut at = y
+      while at < 0.0 && j > 0 {
+        j -= 1
+        at += tall_of(j) + gap()
+      }
+      while at > tall_of(j) && j < count - 1 {
+        at -= tall_of(j) + gap()
+        j += 1
+      }
+      let w = page_w()
+      let h = tall_of(j)
+      (j, pdf_share(if w > 0.0 { x / w } else { 0.0 }), pdf_share(if h > 0.0 { at / h } else { 0.0 }))
+    }
+    let begin = fn(x : Double, y : Double) {
+      m.settled.set(false)
+      m.picked.set(None)
+      let (j, u, v) = spot(x, y)
+      match vw.pdf_doc() {
+        Some(doc) if doc.page(j).readable() && doc.page(j).near(u, v, pdf_words_reach) => {
+          m.words_from = Some((j, pdf_end(doc.page(j), u, v)))
+          m.area_from = None
+        }
+        _ => {
+          m.words_from = None
+          m.area_from = Some((j, u, v))
+        }
+      }
+    }
+    let pick_to = fn(x : Double, y : Double) {
+      match (m.words_from, m.area_from, m.doc) {
+        (Some((pa, a)), _, Some(doc)) => {
+          let (j, u, v) = spot(x, y)
+          m.picked.set(pdf_span(pa, a, j, pdf_end(doc.page(j), u, v)))
+        }
+        (_, Some((pa, ua, va)), _) => {
+          // (an area stays on the page it began on)
+          let w = page_w()
+          let h = tall_of(pa)
+          let u = pdf_share(if w > 0.0 { x / w } else { 0.0 })
+          let v = pdf_share(if h > 0.0 { y / h } else { 0.0 })
+          m.picked.set(Some(Area(pa, dmin(ua, u), dmin(va, v), dmax(ua, u), dmax(va, v))))
+        }
+        _ => ()
+      }
+    }
+    let edge = fn(wx : Double, wy : Double) {
+      // (zoomed, the rows scrolled across as it nears their sides too)
+      match o.scroll_holding(across=true) {
+        Some(s) if s.most() > 0.0 => {
+          let (left, wide) = match s.shown_by() {
+            Some(v) => {
+              let (x, _, w, _) = v.rect()
+              (x, w)
+            }
+            None => (0.0, o.window_w())
+          }
+          s.edge_toward(
+            if wx < left + pdf_edge_room {
+              -pdf_edge_speed * dmin(1.0, (left + pdf_edge_room - wx) / pdf_edge_room)
+            } else if wx > left + wide - pdf_edge_room {
+              pdf_edge_speed * dmin(1.0, (wx - (left + wide - pdf_edge_room)) / pdf_edge_room)
+            } else {
+              0.0
+            },
+          )
+        }
+        _ => ()
+      }
+      match o.scroll_holding() {
+        Some(s) => {
+          let (top, high) = match s.shown_by() {
+            Some(v) => {
+              let (_, y, _, h) = v.rect()
+              (y, h)
+            }
+            None => (0.0, o.window_h())
+          }
+          let speed = if wy < top + pdf_edge_room {
+            -pdf_edge_speed * dmin(1.0, (top + pdf_edge_room - wy) / pdf_edge_room)
+          } else if wy > top + high - pdf_edge_room {
+            pdf_edge_speed * dmin(1.0, (wy - (top + high - pdf_edge_room)) / pdf_edge_room)
+          } else {
+            0.0
+          }
+          s.edge_toward(speed)
+        }
+        None => ()
+      }
+    }
+    let edge_off = fn() {
+      match o.scroll_holding() {
+        Some(s) => s.edge_toward(0.0)
+        None => ()
+      }
+      match o.scroll_holding(across=true) {
+        Some(s) => s.edge_toward(0.0)
+        None => ()
+      }
+    }
+    let finish = fn() {
+      edge_off()
+      m.held = false
+      match m.picked.untracked() {
+        Some(Area(_, x0, y0, x1, y1)) if x1 - x0 < pdf_area_least || y1 - y0 < pdf_area_least => m.let_go()
+        Some(_) => m.settled.set(true)
+        None => m.let_go()
+      }
+    }
+    o
+    .over(Is(true))
+    .cursor(Is(Some(IBeam)))
+    .gesture(
+      @ui.touch_slop(),
+      tap=fn(d) {
+        // (a finger's second tap of two: the stage zoomed round it; a mouse's clicks each as one, as before)
+        if @sf.drags_once_held(d) && o.twice(d) {
+          (m.twice)(d.wx, d.wy, d.at)
+        } else if m.picked.untracked() is Some(_) {
+          m.let_go()
+        } else if m.writing.untracked() != "" {
+          vw.pdf_note_done()
+        } else if bars() {
+          vw.toggle()
+        }
+      },
+      hold=(
+        @ui.long_press_ms,
+        fn(d) {
+          let (j, u, v) = spot(d.ox, d.oy)
+          // (held on words: the word under it, the finger sliding on picking on from it; held off them (a figure, a
+          // scanned page): an area from there, the finger sliding on framing it)
+          let word = match vw.pdf_doc() {
+            Some(doc) if doc.page(j).readable() && doc.page(j).near(u, v, pdf_words_reach) =>
+              doc.page(j).nearest(u, v).map(fn(k) { (k, doc.page(j).word_at(k)) })
+            _ => None
+          }
+          m.held = true
+          m.settled.set(false)
+          match word {
+            Some((_, (a, e))) => {
+              m.words_from = Some((j, a))
+              m.area_from = None
+              m.picked.set(pdf_span(j, a, j, e))
+            }
+            None => {
+              m.words_from = None
+              m.area_from = Some((j, u, v))
+              m.picked.set(None)
+            }
+          }
+          @ui.haptic(KeyboardTap)
+        },
+      ),
+      drag=fn(d) {
+        match d.kind {
+          Down => {
+            if !m.held {
+              begin(d.ox, d.oy)
+            }
+            pick_to(d.x, d.y)
+            edge(d.wx, d.wy)
+          }
+          Moved => {
+            pick_to(d.x, d.y)
+            edge(d.wx, d.wy)
+          }
+          Up => finish()
+          Off => {
+            edge_off()
+            m.let_go()
+          }
+        }
+      },
+      // (a finger that moves before it is held scrolls the pages; a mouse picks from the press)
+      held_first=@sf.drags_once_held,
+    )
+    |> ignore
     // (what can be done with what is picked, over where it ends; in the layer over the window, clear of the list)
     let host = match (@sf.window_tips().layer)() {
       Some(l) => l.box(fn(h) { h.over(Is(true)) |> ignore }).lives_with(o)
