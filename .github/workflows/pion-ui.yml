@@ -1573,24 +1573,30 @@ jobs:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
-      - name: Exclude workspace, temp, Pion cache and VS LLVM from Defender real-time scan
+      - name: Disable Defender real-time scan (or exclude build, cache, VS and Windows Kits paths)
         shell: pwsh
         run: |
           $t = Get-Date
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", $env:LOCALAPPDATA)
+          if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits"
+          if (Test-Path $kits) { $paths += $kits }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           if (Test-Path $vswhere) {
             $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
             if ($vs) {
-              $llvm = Join-Path $vs.Trim() "VC\Tools\Llvm\x64\bin"
+              $vsRoot = $vs.Trim()
+              if (Test-Path $vsRoot) { $paths += $vsRoot }
+              $llvm = Join-Path $vsRoot "VC\Tools\Llvm\x64\bin"
               if (Test-Path $llvm) {
-                $paths += $llvm
                 Add-Content -Path $env:GITHUB_ENV -Value "VS_LLVM_DIR=$llvm"
               }
             }
           }
           Add-MpPreference -ExclusionPath $paths
-          "Defender exclusions added in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+          $rt = "exclusions-only"
+          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop; $rt = "disabled" } catch {}
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
 
       - uses: actions/checkout@v5
         with:
@@ -1639,7 +1645,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-win-v1-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-win-v2-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -1677,6 +1683,7 @@ jobs:
           GIT_ROOT="$HOME/.cache/pion/git"
           CHECKOUT_PIDS=""
           if [ ! -d "$GIT_ROOT/checkouts" ]; then
+            T_G0="$(date +%s)"
             mkdir -p "$GIT_ROOT/checkouts" "$RUNNER_TEMP/git-mirrors"
             for url in $(awk '/^git = /{print $3}' pion/app/pion.lock pion/ui/pion.lock | tr -d '"' | sort -u); do
               (
@@ -1689,6 +1696,21 @@ jobs:
                     set -euo pipefail
                     tmp="$GIT_ROOT/checkouts/$rev.tmp"
                     git clone -q --shared --no-checkout "$mirror" "$tmp"
+                    # Sparse-checkout only locked subdirs (--cone keeps root pion.toml) so multi-package repos
+                    # like pion-packages do not unpack 14k+ unused files onto Windows NTFS on every cache restore.
+                    subdirs="$(awk -v u="\"$url\"" -v r="\"$rev\"" '
+                      function flush() { if (g == u && v == r) { if (s == "") full = 1; else subs[s] = 1 } g = v = s = "" }
+                      /^\[\[/ { flush(); next }
+                      /^git = / { g = $3 }
+                      /^rev = / { v = $3 }
+                      /^subdir = / { s = $3; gsub(/"/, "", s) }
+                      END { flush(); if (!full) for (k in subs) print k }
+                    ' pion/app/pion.lock pion/ui/pion.lock | sort)"
+                    if [ -n "$subdirs" ]; then
+                      git -C "$tmp" sparse-checkout init --cone
+                      # shellcheck disable=SC2086
+                      git -C "$tmp" sparse-checkout set -- $subdirs
+                    fi
                     git -C "$tmp" -c advice.detachedHead=false checkout -q --detach "$rev"
                     rm -rf "$tmp/.git"
                     mv "$tmp" "$GIT_ROOT/checkouts/$rev"
@@ -1730,6 +1752,9 @@ jobs:
             echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
           fi
           for pid in $CHECKOUT_PIDS; do wait "$pid"; done
+          if [ -n "${T_G0:-}" ]; then
+            echo "Phase Windows pion git checkouts: $(( $(date +%s) - T_G0 ))s ($(du -sh "$GIT_ROOT/checkouts" 2>/dev/null | cut -f1), $(find "$GIT_ROOT/checkouts" -type f 2>/dev/null | wc -l | tr -d ' ') files)"
+          fi
           "$PREFIX/bin/pionc.exe" --version
           {
             echo "PIONC=$(cygpath -m "$PREFIX/bin/pionc.exe")"
@@ -1845,7 +1870,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-win-v1-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-win-v2-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1878,24 +1903,30 @@ jobs:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
-      - name: Exclude workspace, temp, Pion cache and VS LLVM from Defender real-time scan
+      - name: Disable Defender real-time scan (or exclude build, cache, VS and Windows Kits paths)
         shell: pwsh
         run: |
           $t = Get-Date
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", $env:LOCALAPPDATA)
+          if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits"
+          if (Test-Path $kits) { $paths += $kits }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           if (Test-Path $vswhere) {
             $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
             if ($vs) {
-              $llvm = Join-Path $vs.Trim() "VC\Tools\Llvm\x64\bin"
+              $vsRoot = $vs.Trim()
+              if (Test-Path $vsRoot) { $paths += $vsRoot }
+              $llvm = Join-Path $vsRoot "VC\Tools\Llvm\x64\bin"
               if (Test-Path $llvm) {
-                $paths += $llvm
                 Add-Content -Path $env:GITHUB_ENV -Value "VS_LLVM_DIR=$llvm"
               }
             }
           }
           Add-MpPreference -ExclusionPath $paths
-          "Defender exclusions added in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+          $rt = "exclusions-only"
+          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop; $rt = "disabled" } catch {}
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
 
       - uses: actions/checkout@v5
         with:
@@ -1944,7 +1975,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-win-v1-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-win-v2-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -1982,6 +2013,7 @@ jobs:
           GIT_ROOT="$HOME/.cache/pion/git"
           CHECKOUT_PIDS=""
           if [ ! -d "$GIT_ROOT/checkouts" ]; then
+            T_G0="$(date +%s)"
             mkdir -p "$GIT_ROOT/checkouts" "$RUNNER_TEMP/git-mirrors"
             for url in $(awk '/^git = /{print $3}' pion/app/pion.lock pion/ui/pion.lock | tr -d '"' | sort -u); do
               (
@@ -1994,6 +2026,21 @@ jobs:
                     set -euo pipefail
                     tmp="$GIT_ROOT/checkouts/$rev.tmp"
                     git clone -q --shared --no-checkout "$mirror" "$tmp"
+                    # Sparse-checkout only locked subdirs (--cone keeps root pion.toml) so multi-package repos
+                    # like pion-packages do not unpack 14k+ unused files onto Windows NTFS on every cache restore.
+                    subdirs="$(awk -v u="\"$url\"" -v r="\"$rev\"" '
+                      function flush() { if (g == u && v == r) { if (s == "") full = 1; else subs[s] = 1 } g = v = s = "" }
+                      /^\[\[/ { flush(); next }
+                      /^git = / { g = $3 }
+                      /^rev = / { v = $3 }
+                      /^subdir = / { s = $3; gsub(/"/, "", s) }
+                      END { flush(); if (!full) for (k in subs) print k }
+                    ' pion/app/pion.lock pion/ui/pion.lock | sort)"
+                    if [ -n "$subdirs" ]; then
+                      git -C "$tmp" sparse-checkout init --cone
+                      # shellcheck disable=SC2086
+                      git -C "$tmp" sparse-checkout set -- $subdirs
+                    fi
                     git -C "$tmp" -c advice.detachedHead=false checkout -q --detach "$rev"
                     rm -rf "$tmp/.git"
                     mv "$tmp" "$GIT_ROOT/checkouts/$rev"
@@ -2035,6 +2082,9 @@ jobs:
             echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
           fi
           for pid in $CHECKOUT_PIDS; do wait "$pid"; done
+          if [ -n "${T_G0:-}" ]; then
+            echo "Phase Windows pion git checkouts: $(( $(date +%s) - T_G0 ))s ($(du -sh "$GIT_ROOT/checkouts" 2>/dev/null | cut -f1), $(find "$GIT_ROOT/checkouts" -type f 2>/dev/null | wc -l | tr -d ' ') files)"
+          fi
           "$PREFIX/bin/pionc.exe" --version
           {
             echo "PIONC=$(cygpath -m "$PREFIX/bin/pionc.exe")"
@@ -2120,24 +2170,30 @@ jobs:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
-      - name: Exclude workspace, temp, Pion cache and VS LLVM from Defender real-time scan
+      - name: Disable Defender real-time scan (or exclude build, cache, VS and Windows Kits paths)
         shell: pwsh
         run: |
           $t = Get-Date
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", $env:LOCALAPPDATA)
+          if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits"
+          if (Test-Path $kits) { $paths += $kits }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           if (Test-Path $vswhere) {
             $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
             if ($vs) {
-              $llvm = Join-Path $vs.Trim() "VC\Tools\Llvm\x64\bin"
+              $vsRoot = $vs.Trim()
+              if (Test-Path $vsRoot) { $paths += $vsRoot }
+              $llvm = Join-Path $vsRoot "VC\Tools\Llvm\x64\bin"
               if (Test-Path $llvm) {
-                $paths += $llvm
                 Add-Content -Path $env:GITHUB_ENV -Value "VS_LLVM_DIR=$llvm"
               }
             }
           }
           Add-MpPreference -ExclusionPath $paths
-          "Defender exclusions added in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+          $rt = "exclusions-only"
+          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop; $rt = "disabled" } catch {}
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
 
       - uses: actions/checkout@v5
         with:
@@ -2186,7 +2242,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-win-v1-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-win-v2-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -2224,6 +2280,7 @@ jobs:
           GIT_ROOT="$HOME/.cache/pion/git"
           CHECKOUT_PIDS=""
           if [ ! -d "$GIT_ROOT/checkouts" ]; then
+            T_G0="$(date +%s)"
             mkdir -p "$GIT_ROOT/checkouts" "$RUNNER_TEMP/git-mirrors"
             for url in $(awk '/^git = /{print $3}' pion/app/pion.lock pion/ui/pion.lock | tr -d '"' | sort -u); do
               (
@@ -2236,6 +2293,21 @@ jobs:
                     set -euo pipefail
                     tmp="$GIT_ROOT/checkouts/$rev.tmp"
                     git clone -q --shared --no-checkout "$mirror" "$tmp"
+                    # Sparse-checkout only locked subdirs (--cone keeps root pion.toml) so multi-package repos
+                    # like pion-packages do not unpack 14k+ unused files onto Windows NTFS on every cache restore.
+                    subdirs="$(awk -v u="\"$url\"" -v r="\"$rev\"" '
+                      function flush() { if (g == u && v == r) { if (s == "") full = 1; else subs[s] = 1 } g = v = s = "" }
+                      /^\[\[/ { flush(); next }
+                      /^git = / { g = $3 }
+                      /^rev = / { v = $3 }
+                      /^subdir = / { s = $3; gsub(/"/, "", s) }
+                      END { flush(); if (!full) for (k in subs) print k }
+                    ' pion/app/pion.lock pion/ui/pion.lock | sort)"
+                    if [ -n "$subdirs" ]; then
+                      git -C "$tmp" sparse-checkout init --cone
+                      # shellcheck disable=SC2086
+                      git -C "$tmp" sparse-checkout set -- $subdirs
+                    fi
                     git -C "$tmp" -c advice.detachedHead=false checkout -q --detach "$rev"
                     rm -rf "$tmp/.git"
                     mv "$tmp" "$GIT_ROOT/checkouts/$rev"
@@ -2277,6 +2349,9 @@ jobs:
             echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
           fi
           for pid in $CHECKOUT_PIDS; do wait "$pid"; done
+          if [ -n "${T_G0:-}" ]; then
+            echo "Phase Windows pion git checkouts: $(( $(date +%s) - T_G0 ))s ($(du -sh "$GIT_ROOT/checkouts" 2>/dev/null | cut -f1), $(find "$GIT_ROOT/checkouts" -type f 2>/dev/null | wc -l | tr -d ' ') files)"
+          fi
           "$PREFIX/bin/pionc.exe" --version
           {
             echo "PIONC=$(cygpath -m "$PREFIX/bin/pionc.exe")"

@@ -15,8 +15,15 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 # (Mach-O names carry a leading underscore: dropped, so one list serves every platform.)
-"$NM" -g --defined-only "$LIB" 2>/dev/null | awk 'NF >= 3 {print $NF}' | sed 's/^_//' | sort -u > "$TMP/defined"
-"$NM" -u "$LIB" 2>/dev/null | awk 'NF >= 1 && $0 !~ /:$/ {print $NF}' | sed 's/^_//' | sort -u > "$TMP/undefined"
+# Run the two archive scans in parallel so large Windows/ARM64 staticlibs do not pay twice serially.
+( "$NM" -g --defined-only "$LIB" 2>/dev/null | awk 'NF >= 3 {print $NF}' | sed 's/^_//' | sort -u > "$TMP/defined" ) &
+pid_def=$!
+( "$NM" -u "$LIB" 2>/dev/null | awk 'NF >= 1 && $0 !~ /:$/ {print $NF}' | sed 's/^_//' | sort -u > "$TMP/undefined" ) &
+pid_undef=$!
+rc_def=0; rc_undef=0
+wait "$pid_def" || rc_def=$?
+wait "$pid_undef" || rc_undef=$?
+[ "$rc_def" -eq 0 ] && [ "$rc_undef" -eq 0 ]
 comm -23 "$TMP/undefined" "$TMP/defined" > "$TMP/external"
 
 FORBIDDEN='^(pion_core_runtime_|pion_core_secure_|mb_core_attach_pion_runtime$|sf_shell_|sf_free$|bsh_)'
