@@ -499,6 +499,12 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
         for (let attempt = 0; attempt < 3; attempt++) {
           const heldVault = vaults.vaultSnapshot(l.ws, next.vault), vault = heldVault?.value ?? null;
           if (vault === null || !sees(vault, r.viewer) || vault.deleted) return refuse(404, "vault_unknown", "no such vault here, or not one of yours");
+          if (next.to !== undefined) {
+            const canTarget = vault.scope === "workspace"
+              ? vault.members.includes(next.to) && isAdminRole(l.members.get(next.to)?.role)
+              : next.to === vault.owner;
+            if (!canTarget) return refuse(400, "vault_ask_target_invalid", "the key ask's target cannot manage this vault");
+          }
           if (vault.keys.some((k) => k.cert.device === next.device && k.cert.box === next.box)) {
             return json(200, JSON.stringify({ ask: next }));
           }

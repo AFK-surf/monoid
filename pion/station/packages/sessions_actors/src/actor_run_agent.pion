@@ -18,6 +18,12 @@ pub fn open_timeout_ms_for_runtime(runtime : String) -> Double {
 /// Maximum profiles tried in a chain of `auth_retry` / `open_over` attempts (FB-44; `actor_run.mbt:2319`).
 pub let AUTH_TRIED_MOST : Int = 16
 
+/// Maximum consecutive silent ACP stall auto-retries before posting a network failure notice.
+pub let STALL_RETRY_MOST : Int = 2
+
+/// Absolute cap on silent-stall reopens per prompt chain even when tool calls complete between stalls.
+pub let STALL_RETRY_TOTAL_MOST : Int = 4
+
 /// Backoff before the second `toolsUnheard` restart (`actor_run.mbt:3264`).
 pub let TOOLS_RETRY_DELAY_MS : Double = 5000.0
 

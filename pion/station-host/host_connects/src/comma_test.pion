@@ -159,3 +159,18 @@ test "CommaTasksStore Node format round-trip, unknown field preservation, throug
   // Fail-closed on EISDIR (reading a directory path, not ENOENT)
   debug_assert(CommaTasksStore::load_strict_path(dir).is_err(), "directory path fails closed")
 }
+
+test "an index page Comma never answers ends its sending at 30 s; an index Comma holds whole waits for a change" {
+  let bridge = CommaBridge::new()
+  let follows = [
+    IndexFollow::{ method: "stats.index", token: 1L, page: "{}", held_epoch: None, held_through: 0L, step: IndexStep::Asked("st-1", 31000L), seen: 0 },
+    IndexFollow::{ method: "task.index", token: 2L, page: "", held_epoch: None, held_through: 0L, step: IndexStep::Idle, seen: bridge.index_ver.load() },
+  ]
+  let (_, ok) = index_tick(-1L, bridge, "w1", "cm", follows, 30999L, 1)
+  debug_assert(ok && follows[0].step is Asked(_, _) && follows[1].step is Idle, "before 30 s: still asked; nothing changed: idle")
+  let _ = index_tick(-1L, bridge, "w1", "cm", follows, 31000L, 1)
+  debug_assert(follows[0].step is Ended, "at 30 s: ended, as Node's ask timing out ends `sendIndex`")
+  let _ = bridge.index_ver.fetch_add(1)
+  let _ = index_tick(-1L, bridge, "w1", "cm", follows, 31000L, 1)
+  debug_assert(match follows[1].step { SettleUntil(at) => at == 32000L; _ => false }, "a change: asked again a second after")
+}

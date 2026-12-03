@@ -434,6 +434,46 @@ test "小屏底抽屉多页切换（panel_page）与 in_place 替换全程 sheet
 }
 
 ///|
+test "小屏 in_place 替换出的抽屉拖过阈值松手关闭：sheet_foot_alpha 从松手处单调回升到 1.0，绝不回跳到 0" {
+  let t = foot_alpha_tester(fn(_) {
+    panel_nodes("菜单面板", from=Unanchored, fn(v, close) {
+      button_node(v, fn() { "删除" }, fn() {
+        close()
+        confirm("确认删除？", "删除后不可恢复", "删除", fn() {  }, danger=true)
+      })
+      |> ignore
+    })
+  })
+  open_it(t)
+  t.run_for(@ui.move_most_ms)
+  // (the confirm in the panel's place: the page's foot hidden from its first frame, foot_held)
+  t.tap_text("删除")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(foot_obs_alpha(t), 0.0)
+  let (x, y0, w, h) = drag_sheet_rect(t)
+  let cx = x + w / 2.0
+  let cy = y0 + 20.0
+  t.press_at(cx, cy)
+  t.hold_move(cx, cy + h * 0.75)
+  let held = foot_obs_alpha(t)
+  assert_true(held > 0.1, msg="dragged 75% down, the foot comes back with the finger: \{held}")
+  t.release(cx, cy + h * 0.75)
+  // (from where the finger left it, only up: no jump back to hidden as it closes)
+  let samples = [held]
+  let step = @motion.sheet_scrim_ms / 8.0
+  for _ in [0, 1, 2, 3, 4, 5, 6, 7] {
+    t.run_for(step)
+    samples.push(foot_obs_alpha(t))
+  }
+  for i in 1..<samples.length() {
+    assert_true(samples[i] >= samples[i - 1] - 0.01, msg="the foot hidden again as it closes: \{Repr(samples)}")
+  }
+  t.run_for(@ui.move_most_ms)
+  assert_false(presenting(), msg="closed")
+  assert_true((foot_obs_alpha(t) - 1.0).abs() < 0.01, msg="the foot back: \{foot_obs_alpha(t)}")
+}
+
+///|
 /// Last sheet glass rectangle `(x, y, w, h)` in the last drawn frame.
 fn sheet_glass_box(t : @ui.Tester) -> (Double, Double, Double, Double) raise {
   let glasses = t.drawn_glass().filter(fn(g) { g.2 > 200.0 && g.3 > 80.0 })

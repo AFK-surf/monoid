@@ -293,8 +293,6 @@ pub fn run_group_worker(
       let dial_start_ms = clock_monotonic_us() / 1000L
       spawn(ds, fn() -> Unit {
         while !host_runtime::cancelled(dial_stop) {
-          sleep_cancellable(w, dial_stop, 50L)
-          if host_runtime::cancelled(dial_stop) { break }
           let timed_out = (clock_monotonic_us() / 1000L) - dial_start_ms >= stale_iv
           if timed_out || host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) {
             let a = dial_slot.lock()
@@ -305,14 +303,16 @@ pub fn run_group_worker(
               let _ = dial_watch_tr.call("conn.close", base_codec::json_obj([
                 ("id", base_codec::json_int64(cid)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str("hello timeout")),
               ]), None)
+              break
             } else if eid >= 0L {
               let _ = dial_watch_tr.call("iroh.close", base_codec::json_obj([("id", base_codec::json_int64(eid))]), None)
+              break
             }
-            break
           }
+          sleep_cancellable(w, dial_stop, 20L)
         }
       })
-      dial_res = link.connect(cred, want_name, conn_slot=Some(dial_slot))
+      dial_res = link.connect(cred, want_name, conn_slot=Some(dial_slot), cancel=Some(worker_stop), stop=Some(stop))
       host_runtime::cancel(dial_stop)
     })
     let me = match dial_res {

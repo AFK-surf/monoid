@@ -70,6 +70,8 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.ways_drop_stations(stations)
   self.composer_uploads.drop_stations(stations)
   self.station_host.drop_stations(stations)
+  self.chat_page_reads.drop_stations(stations)
+  self.station_cards.drop_stations(stations)
   self.transcripts.drop_stations(stations)
   self.history.drop_stations(stations)
   self.jobs_kept.drop_stations(stations)

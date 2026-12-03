@@ -157,6 +157,8 @@ pub fn login_told(
     "The person's browser step is ready: they open the page and enter what it gives in the login card's field. " + post
   } else if login.waiting {
     "It waits on the prompt above (" + place + "): answer it with login {id, input and/or key}."
+  } else if login.step is Some(LoginStep::Open) && login.url is Some(_) && !device_page(login.url) && !login.browser {
+    "Its page is the command's own " + place + " (a local start page, or not https): no device opens it, and there is no browser " + place + " to open it in, so its card cannot finish it. Cancel it (login {id, cancel: true}) and log in another way, one that gives a link or a code (the tool's device-code or no-browser login), or tell the person this tool cannot be logged in this way."
   } else {
     match login.step {
       Some(LoginStep::Device) | Some(LoginStep::Loopback) | Some(LoginStep::Open) =>

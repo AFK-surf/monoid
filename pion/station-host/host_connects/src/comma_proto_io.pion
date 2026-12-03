@@ -79,6 +79,14 @@ pub struct CommaBridge {
   pub rpc_in : Channel[CommaInboundRpc]
   pub meta_ver : AtomicInt
   pub reconcile_ver : AtomicInt
+  // What is asked of the index keeper (comma_index_io.pion), and a count raised each time an index changed.
+  pub index_in : Channel[CommaIndexAsk]
+  pub index_ver : AtomicInt
+  // 1 while a keeper serves `index_in`: none (a part's tests), no index is sent.
+  pub index_kept : AtomicInt
+  // Changes here not yet taken by the keeper, chats' and spending's: one `Changed` stands for all of them.
+  pub index_fast : AtomicInt
+  pub index_usage : AtomicInt
   workers : Mutex[Map[String, Channel[CommaOutboundCmd]]]
   auth_failed : Mutex[Map[String, String]]
 }
@@ -88,6 +96,11 @@ pub fn CommaBridge::new() -> CommaBridge {
     rpc_in: Channel::new(64),
     meta_ver: AtomicInt::new(0),
     reconcile_ver: AtomicInt::new(0),
+    index_in: Channel::new(256),
+    index_ver: AtomicInt::new(0),
+    index_kept: AtomicInt::new(0),
+    index_fast: AtomicInt::new(0),
+    index_usage: AtomicInt::new(0),
     workers: Mutex::new(Map::new()),
     auth_failed: Mutex::new(Map::new()),
   }
@@ -98,6 +111,11 @@ pub fn CommaBridge::clone(self : CommaBridge) -> CommaBridge {
     rpc_in: self.rpc_in,
     meta_ver: self.meta_ver,
     reconcile_ver: self.reconcile_ver,
+    index_in: self.index_in,
+    index_ver: self.index_ver,
+    index_kept: self.index_kept,
+    index_fast: self.index_fast,
+    index_usage: self.index_usage,
     workers: self.workers,
     auth_failed: self.auth_failed,
   }
@@ -156,6 +174,18 @@ pub fn CommaBridge::send_outbound(self : CommaBridge, connect_id : String, cmd :
     Some(ch) => if ch.send(move cmd) { Ok(()) } else { Err("comma connect " + connect_id + " is closed") }
     None => Err("comma connect " + connect_id + " is not connected")
   }
+}
+
+// A chat here moved (`fast`) or the agents spent: the keeper told once until it takes it, never waited on.
+pub fn CommaBridge::nudge_index(self : CommaBridge, fast : Bool) -> Unit {
+  let n = if fast { self.index_fast } else { self.index_usage }
+  if self.index_kept.load() > 0 && n.fetch_add(1) == 0 { let _ = self.index_in.send(CommaIndexAsk::Changed("", fast)) }
+}
+
+// The keeper taking the changes `nudge_index` told: those after it are told anew.
+pub fn CommaBridge::took_changes(self : CommaBridge, fast : Bool) -> Unit {
+  let n = if fast { self.index_fast } else { self.index_usage }
+  while true { let left = n.load(); if left == 0 { break }; let _ = n.fetch_add(-left) }
 }
 
 // Lock-free, non-blocking coalesced metadata signal: increments monotonic version counter (never blocks sessions actor).
@@ -293,9 +323,14 @@ fn build_metadata_frame(
     ("tasks", base_codec::json_int(2)),
     ("comma_memory", base_codec::json_int(2)),
     ("task_models", task_models),
-    ("task_say_cas", base_codec::json_int(1)),
-    ("task_read_file", base_codec::json_int(1)),
   ]
+  // (the indexes offered where a keeper sends them: surface.ts `capabilities`)
+  if base_codec::json_get(caps_info, "stats_index") is Some(Num(_, _)) {
+    cfields.push(("stats_index", base_codec::json_int(1)))
+    cfields.push(("task_index", base_codec::json_int(1)))
+  }
+  cfields.push(("task_say_cas", base_codec::json_int(1)))
+  cfields.push(("task_read_file", base_codec::json_int(1)))
   if cfg.owner_email != "" {
     cfields.push(("stillfail_owner_email", base_codec::json_str(cfg.owner_email)))
   }

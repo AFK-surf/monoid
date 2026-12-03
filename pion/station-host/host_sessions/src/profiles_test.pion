@@ -162,3 +162,19 @@ test "a profile's workspaces and the connects it runs are judged on the one read
   debug_assert(base_codec::json_stringify(base_codec::json_arr(connects_used_by(own,runs,connects,home))) == "[\"a\",\"e\"]", "of its runtime, allowed where the connect is, serving the model it is bound to: not one it disabled (c), nor one it does not run (f), nor where it is withheld, by `ws` too (b, g)")
   debug_assert(base_codec::json_stringify(base_codec::json_arr(connects_used_by(copy,[],connects,home))) == "[\"b\",\"g\"]", "a copy: the connects of the workspaces it serves, named by `workspace` or `ws`")
 }
+
+test "a profile whose every model is disabled serves no connect bound to none; one with a model left still does" {
+  let home = Some("w1")
+  let connects = [
+    jparse("{\"id\":\"a\",\"bind\":{\"runtime\":\"claude\"}}"),
+    jparse("{\"id\":\"c\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-4-1\"}}"),
+    jparse("{\"id\":\"s\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"}}"),
+  ]
+  let only_opus = jparse("{\"id\":\"o\",\"runtime\":\"claude\",\"models\":[\"claude-opus-4-1\"],\"disabledModels\":[\"claude-opus-4-1\"]}")
+  debug_assert(connects_used_by(only_opus,[base_codec::json_str("claude-opus-4-1")],connects,home).length() == 0, "it offers Opus alone and Opus is disabled: no model is left, so no connect, not one bound to none")
+  let default_off = jparse("{\"id\":\"d\",\"runtime\":\"claude\",\"model\":\"claude-opus-4-1\",\"disabledModels\":[\"claude-opus-4-1\"]}")
+  debug_assert(connects_used_by(default_off,[base_codec::json_str("claude-opus-4-1")],connects,home).length() == 0, "its own default disabled too, and nothing else offered: none")
+  let left = jparse("{\"id\":\"l\",\"runtime\":\"claude\",\"model\":\"claude-opus-4-1\",\"disabledModels\":[\"claude-opus-4-1\"]}")
+  let runs = [base_codec::json_str("claude-opus-4-1"), base_codec::json_str("claude-sonnet-5-5")]
+  debug_assert(base_codec::json_stringify(base_codec::json_arr(connects_used_by(left,runs,connects,home))) == "[\"a\",\"s\"]", "Sonnet left: the connect bound to none and the one bound to Sonnet, never the one bound to the disabled Opus")
+}

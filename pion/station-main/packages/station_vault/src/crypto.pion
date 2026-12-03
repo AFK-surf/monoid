@@ -348,8 +348,9 @@ pub fn ask_ok(
     form::Json::Obj(m) => m
     _ => return Some("a key ask is an object")
   }
-  if !has_exact_keys(entries, ["v", "ws", "vault", "device", "box", "at", "sig"]) {
-    return Some("a key ask is {v: 1, ws, vault, device, box, at, sig}")
+  let keys_ok = has_exact_keys(entries, ["v", "ws", "vault", "device", "box", "at", "sig"]) || has_exact_keys(entries, ["v", "ws", "vault", "device", "box", "to", "at", "sig"])
+  if !keys_ok {
+    return Some("a key ask is {v: 1, ws, vault, device, box, to?, at, sig}")
   }
   let v_ok = match form::json_obj_get(entries, "v") {
     Some(form::Json::Num(n)) => n == 1.0
@@ -360,7 +361,7 @@ pub fn ask_ok(
     _ => false
   }
   if !v_ok || !ws_ok {
-    return Some("a key ask is {v: 1, ws, vault, device, box, at, sig} of this workspace")
+    return Some("a key ask is {v: 1, ws, vault, device, box, to?, at, sig} of this workspace")
   }
   match form::json_obj_get(entries, "vault") {
     Some(form::Json::Str(vid)) => if !is_vault_id(vid) { return Some("a key ask's vault is v_<ULID>") }
@@ -378,6 +379,11 @@ pub fn ask_ok(
   match form::json_obj_get(entries, "box") {
     Some(form::Json::Str(b)) => if !is_box_key_format(b) { return Some("a key ask's box is an x25519 key") }
     _ => return Some("a key ask's box is an x25519 key")
+  }
+  match form::json_obj_get(entries, "to") {
+    Some(form::Json::Str(t)) => if t == "" || t.length() > 200 { return Some("a key ask's to is invalid") }
+    Some(_) => return Some("a key ask's to is invalid")
+    None => ()
   }
   if !is_nonneg_safe_int(form::json_obj_get(entries, "at")) {
     return Some("a key ask's at is a whole number")

@@ -618,13 +618,26 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
     for m in store.full_memberships(secs.to_double()) {
       if eligible(store, m.workspace, peer, secs).is_some() { return true }
     }
+    match store.state {
+      Some(st) => {
+        if off_eligible(store, self.client.key.id, st.workspace, peer).is_some() { return true }
+        for j in st.joined {
+          if off_eligible(store, self.client.key.id, j.workspace, peer).is_some() { return true }
+        }
+      }
+      None => ()
+    }
     false
   }
   let revoked = fn(q : Exchange) -> Bool {
     if q.workspace != "" {
-      let ws_gone = store.removed() || store.membership(q.workspace, secs.to_double()).is_none()
-      let peer_gone = store.peers_current && eligible(store, q.workspace, q.peer, secs).is_none()
-      ws_gone || peer_gone
+      if q.allow_lock_off {
+        store.removed() || (store.peers_current && peer_exchange_eligible(store, self.client.key.id, q.workspace, q.peer, secs, true).is_none())
+      } else {
+        let ws_gone = store.removed() || store.membership(q.workspace, secs.to_double()).is_none()
+        let peer_gone = store.peers_current && eligible(store, q.workspace, q.peer, secs).is_none()
+        ws_gone || peer_gone
+      }
     } else {
       !still_any(q.peer)
     }
