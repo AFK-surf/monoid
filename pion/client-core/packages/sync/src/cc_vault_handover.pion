@@ -72,10 +72,11 @@ fn ClientCore::vault_pair_cert_next(
         }
       }
       match self.vault_lock_of(ws) {
-        Ok(lock) =>
-        match vault_box_for(h, lock, device, sub) {
-          Some(c) => if vj_num(c, "at") > prev { prev = vj_num(c, "at") }
-          None => ()
+        Ok(lock) => {
+          let kept = vault_verified_box_at(h, lock, device, sub)
+          if kept > prev {
+            prev = kept
+          }
         }
         Err(_) => ()
       }

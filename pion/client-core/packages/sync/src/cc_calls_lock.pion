@@ -139,9 +139,11 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
     // The notice that the lock is off, closed for good on this device (prefs `lockNotice`).
     "lock.dismiss" => {
       let patch = base_codec::json_obj([("lockNotice", base_codec::json_obj([(ws, base_codec::json_bool(true))]))])
+      // (answered as `prefs.set` answers it: now, or once the host wrote it)
       return match self.call_prefs_set(req, id, patch) {
         Some(protocol::CoreEvent::Err(i, e)) => Some(protocol::CoreEvent::Err(i, e))
-        _ => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+        Some(_) => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+        None => None
       }
     }
     // A failed pending change, read: dropped (a waiting one stays), of the person's own lock where its id says so.

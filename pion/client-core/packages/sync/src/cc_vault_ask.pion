@@ -87,13 +87,9 @@ fn ClientCore::vault_certify_k(self : ClientCore, ws : String, lock : vault::Loc
         }
       }
     }
-    // (the latest `at` of this device's certificates the person's current or earlier keys signed, `verifiedBoxAt`: a
-    // key turned over or a clock gone back never takes an `at` again)
-    for c in vault_all_boxes(h) {
-      let at = vj_num(c, "at")
-      if vj_field(c, "device") == Some(device) && at >= 0L && at < 9007199254740991L && at > prev && vault_cert_owners(lock, c, true).contains(sub) {
-        prev = at
-      }
+    let kept = vault_verified_box_at(h, lock, device, sub)
+    if kept > prev {
+      prev = kept
     }
     self.vault_next_box_at_k(ws, device, sub, prev, fn(at : Result[Int64, protocol::CoreError]) -> Unit {
       let at = match at {
@@ -632,4 +628,17 @@ fn vault_canonical(j : base_codec::Json) -> Option[String] {
     Ok(t) => Some(t)
     Err(_) => None
   }
+}
+
+/// The latest `at` of `device`'s certificates kept that `sub`'s current or earlier keys signed (`verifiedBoxAt`): a key
+/// turned over or a clock gone back never takes an `at` again; -1 where none.
+fn vault_verified_box_at(h : VaultHeldEdit, lock : vault::LockView, device : String, sub : String) -> Int64 {
+  let mut most = -1L
+  for c in vault_all_boxes(h) {
+    let at = vj_num(c, "at")
+    if vj_field(c, "device") == Some(device) && at >= 0L && at < 9007199254740991L && at > most && vault_cert_owners(lock, c, true).contains(sub) {
+      most = at
+    }
+  }
+  most
 }

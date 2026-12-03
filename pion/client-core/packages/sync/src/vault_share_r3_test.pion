@@ -5,6 +5,8 @@
 // check is a `panic` of its own (`vt_must`).
 
 import "base_codec"
+import "form"
+import "mesh"
 import "effect"
 import "protocol"
 import "vault_core"
@@ -124,4 +126,50 @@ test "vault 6B-2 R3: a certificate made and sent only while what asked for it st
   vt_must(out.length() == 2 && out[1] is Ok(_), "certified")
   let sent = vs_body(st, "PUT /vault/boxes")
   vt_must(vj_num(sent, "at") > 500000L, "past the one kept: " + base_codec::json_stringify(sent))
+}
+
+test "vault 6B-2 R4: a pairing's certificate goes past one of this device's that its earlier key signed" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let core = vt_core(rt, "vr4-pair-at", st, h)
+  let k = lw_keys()
+  let device = lw_pub_hex(k.a1_base)
+  let fresh = lw_seed(201)
+  // (this device's key turned over on the lock)
+  let g = lw_genesis(k, LW_WS)
+  let turned = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(device)),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Alice Mac")),
+    ("sign_key", lw_s(ed25519_key_id(fresh))),
+  ]))
+  match core.apply_lock_chain([g, turned], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("turned: " + e)
+  }
+  let _ = core.set_device_identity(device, Some(ed25519_key_id(fresh)))
+  core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
+    let (_, sig) = mesh::ed25519_sign(fresh, b)
+    Some(sig)
+  }))
+  // (a certificate its earlier key signed, later than any watermark here)
+  let old = vt_cert(k, 700000)
+  let fit = core.vault_fits(LW_WS)
+  let _ = core.vault_change(LW_WS, fn(e : VaultHeldEdit) -> Unit { vault_merge_box(e, old, fit) })
+  let (lock, _, _) = match core.vault_ready(LW_WS) { Ok(x) => x; Err(e) => panic(e.message) }
+  let held = match core.vault_held(LW_WS) { Ok(x) => VaultHeldEdit::of(x); Err(e) => panic(e.message) }
+  vt_must(vault_verified_box_at(held, lock, device, "u-alice") == 700000L, "the earlier key's certificate counts")
+  let out : Array[Result[(String, Array[(String, base_codec::Json)]), protocol::CoreError]] = []
+  core.vault_pair_box_certs_k(device, [], [LW_WS], fn(r : Result[(String, Array[(String, base_codec::Json)]), protocol::CoreError]) -> Unit { out.push(r) })
+  let _ = rt.run_ready()
+  vt_must(out.length() == 1, "answered")
+  match out[0] {
+    Ok((_, certs)) => {
+      vt_must(certs.length() == 1, "one workspace")
+      vt_must(vj_num(certs[0].1, "at") > 700000L, "past the earlier key's: " + base_codec::json_stringify(certs[0].1))
+    }
+    Err(e) => panic("refused: " + e.message)
+  }
 }

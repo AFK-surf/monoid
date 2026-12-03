@@ -282,6 +282,18 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   if sess.core.take_forms_touched() || choose_touched {
     emit_form_topics_refresh(sess)
   }
+  // a `prefs.set` the host wrote after it was asked, answered: the prefs and what follows them told again; one that
+  // moved the workspaces followed or the one in view, their stations linked as they now say
+  if sess.core.take_prefs_touched() {
+    emit_topic_refresh(sess, "prefs")
+    for f in call_refresh_followers("prefs") {
+      emit_topic_refresh(sess, f)
+    }
+  }
+  if sess.core.take_prefs_relink() {
+    let _ = reconcile_station_autodial(sess)
+    read_linked_workspaces(sess)
+  }
   // what changed in still.fail read, or what the device said or saw of it (`cc_changelog.pion`)
   if sess.core.take_changelog_touched() {
     emit_refresh_for(sess, sync::RefreshCause::ChangelogChanged)

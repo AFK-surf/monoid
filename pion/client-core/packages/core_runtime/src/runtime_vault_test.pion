@@ -282,3 +282,57 @@ test "runtime vault: device/prefs written one at a time, each read after the one
   settle_storage(h)
   rv_must(done.join(",") == "a,b", "both written, in order: " + done.join(","))
 }
+
+test "runtime vault: prefs.set behind another write of device/prefs answers by its own write: refused where the table cannot be read, nothing taken; taken once written" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  wire_prefs_saved(sess)
+  let answer = fn(b : Bytes) -> Unit {
+    match h.take_storage_get("device/prefs") {
+      Some(c) => {
+        h.sh.answer(c.id, base_codec::json_obj([]), bytes=Some(b))
+        let _ = h.rt.run_ready()
+        let _ = drain_and_emit(sess)
+      }
+      None => panic("no read of device/prefs")
+    }
+  }
+  let sets = fn() -> Unit {
+    for c in h.held {
+      if !c.taken && c.op == "storage.set" {
+        c.taken = true
+        h.sh.answer(c.id, base_codec::json_obj([]))
+        let _ = h.rt.run_ready()
+      }
+    }
+    let _ = drain_and_emit(sess)
+  }
+  let kept = fn() -> String {
+    match store::get_device_prefs(sess.core.db) {
+      sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+      sql::SqlResult::Err(_) => ""
+    }
+  }
+  // (a sign-in's write of the table on its way first)
+  merge_device_prefs_k(sess.sh, sess.prefs_keep, "vaultOauth", base_codec::json_obj([]), fn(_r : Result[Unit, String]) -> Unit { () })
+  let _ = h.rt.run_ready()
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":80,\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}")
+  let _ = drain_and_emit(sess)
+  rv_must(emitted("\"id\":80,") == 0, "waits for the write before it: " + emitted_text())
+  answer("{\"device\":{}}".to_bytes())
+  sets()
+  rv_must(emitted("\"id\":80,") == 0, "still its own to write")
+  // (the table then no object: refused, nothing taken)
+  answer("[1]".to_bytes())
+  rv_must(emitted("\"id\":80,\"error\":{\"code\":\"storage_error\"") == 1, "refused by its write: " + emitted_text())
+  rv_must(!kept().contains("\"ja\"") && sess.prefs_keep.device.is_none(), "nothing taken: " + kept())
+  // (written: taken)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":81,\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}")
+  let _ = drain_and_emit(sess)
+  answer("{\"device\":{}}".to_bytes())
+  sets()
+  rv_must(emitted("\"id\":81,\"ok\"") == 1, "answered once written: " + emitted_text())
+  rv_must(kept().contains("\"ja\"") && sess.prefs_keep.device.is_some(), "taken: " + kept())
+}

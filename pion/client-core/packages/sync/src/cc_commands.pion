@@ -569,6 +569,31 @@ pub fn ClientCore::current_doing_inputs(self : ClientCore) -> Array[views::Doing
   out
 }
 
+/// The host's write of `prefs.set` that answers as it is written: `prefs.set` answered by its outcome, held here
+/// only once the host wrote it (in place of `set_on_prefs_saved`).
+pub fn ClientCore::set_on_prefs_saved_k(
+  self : ClientCore,
+  hook : (base_codec::Json, (Result[Unit, String]) -> Unit) -> Unit,
+) -> Unit {
+  self.on_prefs_saved_k = Some(hook)
+}
+
+/// Whether a `prefs.set` the host wrote later was answered since last asked: the `prefs` topic and what follows it
+/// told again then.
+pub fn ClientCore::take_prefs_touched(self : ClientCore) -> Bool {
+  let t = self.prefs_touched
+  self.prefs_touched = false
+  t
+}
+
+/// Whether a `prefs.set` written moved the workspaces followed or the one in view since last asked: their stations
+/// linked as they now say (`core/execute.ts` `prefsSet` -> `stations.reconcile`).
+pub fn ClientCore::take_prefs_relink(self : ClientCore) -> Bool {
+  let t = self.prefs_relink
+  self.prefs_relink = false
+  t
+}
+
 /// Configure optional host persistence hook invoked after `prefs.set` persists to SQLite.
 pub fn ClientCore::set_on_prefs_saved(
   self : ClientCore,
