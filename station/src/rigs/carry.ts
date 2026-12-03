@@ -179,6 +179,10 @@ export class RigOutbox {
     return this.#db.prepare("SELECT 1 FROM rig_outbox WHERE ws = ? AND rig = ? LIMIT 1").get(ws, rig) !== undefined;
   }
 
+  hasAdded(ws: string, rig: string): boolean {
+    return this.#db.prepare("SELECT 1 FROM rig_outbox WHERE ws = ? AND rig = ? AND kind = 'added' LIMIT 1").get(ws, rig) !== undefined;
+  }
+
   /// Whether everything waiting for the rig got there.
   flush(ws: string, rig: string): Promise<boolean> {
     const k = `${ws}\0${rig}`;

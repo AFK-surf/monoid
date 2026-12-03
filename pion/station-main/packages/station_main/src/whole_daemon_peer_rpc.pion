@@ -233,7 +233,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
       if method == "rig.add" {
         match handle_rig_add_peer_rpc_with(ctx.cloud, ctx.rig_adds, Some(st.rig_meet_tracker), ws, req, now_secs_sync) {
           Ok(res_j) => {
-            rig_meet_look(st.rig_meet_tracker, ctx, now_secs_sync)
+            rig_meet_look(st.rig_meet_tracker, ctx, now_secs_sync, core=Some(st.core), retries=Some(st.rig_retries))
             let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
             ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
           }

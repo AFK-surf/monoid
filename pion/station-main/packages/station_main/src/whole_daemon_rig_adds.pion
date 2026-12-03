@@ -178,8 +178,15 @@ pub fn attach_rig_adds_sqlite_persistence(
 pub fn wire_rig_outbox_sqlite_core(core : station_whole::WholeCore) -> RigOutboxPort {
   RigOutboxPort::{
     put_add_and_enqueue: fn(ws : String, rig : String, add_body : String, kind : String, outbox_body : String) -> Result[Unit, String] {
+      let pin_opt : Option[String] = match base_codec::json_parse(outbox_body) {
+        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "pin") {
+          Some(pj) if pj is base_codec::Json::Obj(_) => Some(base_codec::json_stringify(pj))
+          _ => None
+        }
+        _ => None
+      }
       match core.store.require_open() {
-        Ok(sdb) => match sdb.put_rig_add_and_enqueue_outbox(ws, rig, add_body, kind, outbox_body) {
+        Ok(sdb) => match sdb.put_rig_add_and_enqueue_outbox(ws, rig, add_body, kind, outbox_body, pin=pin_opt) {
           Ok(_) => Ok(())
           Err(e) => Err(e.message)
         }
@@ -245,6 +252,117 @@ fn lock_word_for_meet(cloud : station_cloud::CloudStore, ws : String, now_secs :
 // Entrypoint 1: Automatic `meet` (`rig.proof` -> `RigAdds::take`)
 // ---------------------------------------------------------------------------
 
+/// Find the owner's personal lock chain kept in `cloud` whose active devices contain `sig_key`, preferring
+/// `bound_genesis` when it matches and falling back across all kept personal logs of `owner` (1:1 with Node
+/// `station/src/rigs/module.ts` `chainForRigAdd`).
+pub fn chain_for_rig_add(
+  cloud : station_cloud::CloudStore,
+  owner : String,
+  sig_key : String,
+  bound_genesis : Option[String],
+) -> Option[Array[form::Json]] {
+  let matches = fn(chain : Array[form::Json]) -> Bool {
+    if chain.length() == 0 {
+      return false
+    }
+    match station_rules_bridge::person_fold(chain, owner, verify_fn=cloud.verify_fn) {
+      Ok(pf) => {
+        let dkeys = pf.devices.keys()
+        for i in 0..<dkeys.length() {
+          match pf.devices.get(dkeys[i]) {
+            Some(dev) if dev.key == sig_key => return true
+            _ => ()
+          }
+        }
+        false
+      }
+      Err(_) => false
+    }
+  }
+  match bound_genesis {
+    Some(bg) if bg.length() > 0 => {
+      for i in 0..<cloud.person_chains.length() {
+        if cloud.person_chains[i].0 == bg && matches(cloud.person_chains[i].1) {
+          return Some(cloud.person_chains[i].1)
+        }
+      }
+    }
+    _ => ()
+  }
+  for i in 0..<cloud.person_chains.length() {
+    if matches(cloud.person_chains[i].1) {
+      return Some(cloud.person_chains[i].1)
+    }
+  }
+  None
+}
+
+/// Queue a persisted `rig.added` recovery row (with optional stored `pin` and matching owner personal-lock `chain`)
+/// into `outbox` when a vouched rig reports missing proof (`add == null`) or `NOT_GIVEN` (1:1 with Node
+/// `enqueueRigAddRecovery`). Idempotent: no-ops if `peek` already shows an `added` row queued.
+pub fn rig_recover_missing_add_to_outbox(
+  cloud : station_cloud::CloudStore,
+  rig_adds : station_rig::RigAdds,
+  outbox : RigOutboxPort,
+  ws : String,
+  rig_id : String,
+  rig_owner : String,
+  now_secs : Double,
+  pin_json_str : Option[String] = None,
+) -> Bool {
+  match (outbox.peek)(ws, rig_id) {
+    Ok(Some(row)) if row.kind == "added" => return false
+    Err(_) => return false
+    _ => ()
+  }
+  let held = match rig_adds.get(ws, rig_id) {
+    Some(h) => h
+    None => return false
+  }
+  let pin_opt : Option[base_codec::Json] = match pin_json_str {
+    Some(ps) if ps.length() > 0 => match base_codec::json_parse(ps) {
+      base_codec::JsonParseResult::Ok(pj) if pj is base_codec::Json::Obj(_) => Some(pj)
+      _ => None
+    }
+    _ => None
+  }
+  let sig_key = match pin_opt {
+    Some(pj) => match base_codec::json_get(pj, "sig") {
+      Some(s) => json_str_field(s, "key")
+      None => ""
+    }
+    None => match form::json_field(form::json_field(Some(held), "sig"), "key") {
+      Some(form::Json::Str(k)) => k
+      _ => ""
+    }
+  }
+  let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
+  let bound : Option[String] = match cloud.locked(now_secs, ws=ws_opt) {
+    Some(eff) => match eff.state {
+      Some(ls) => ls.persons.get(rig_owner)
+      None => None
+    }
+    None => None
+  }
+  let chain_opt = if sig_key.length() > 0 { chain_for_rig_add(cloud, rig_owner, sig_key, bound) } else { None }
+  let fields : Array[(String, base_codec::Json)] = [("signed", station_rules_bridge::form_to_base(held))]
+  match pin_opt {
+    Some(pj) => fields.push(("pin", pj))
+    None => ()
+  }
+  match chain_opt {
+    Some(ch) => {
+      let arr : Array[base_codec::Json] = []
+      for i in 0..<ch.length() {
+        arr.push(station_rules_bridge::form_to_base(ch[i]))
+      }
+      fields.push(("chain", base_codec::json_arr(arr)))
+    }
+    None => ()
+  }
+  (outbox.enqueue)(ws, rig_id, "added", base_codec::json_stringify(base_codec::json_obj(fields))) is Ok(_)
+}
+
 fn rig_meet_pump_with(
   tracker : RigMeetTracker,
   cloud : station_cloud::CloudStore,
@@ -252,6 +370,9 @@ fn rig_meet_pump_with(
   ask_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit) -> Unit,
   now_secs_fn : () -> Double,
   log_fn : (String) -> Unit,
+  outbox : Option[RigOutboxPort] = None,
+  get_pin_fn : Option[(String, String) -> Option[String]] = None,
+  ask_outbox_fn : Option[(String, String, base_codec::Json, (RigOutboxSendResult) -> Unit) -> Unit] = None,
 ) -> Unit {
   if tracker.pumping {
     return
@@ -273,7 +394,8 @@ fn rig_meet_pump_with(
       continue
     }
     let now_s = now_secs_fn()
-    if lock_word_for_meet(cloud, ws, now_s) is None || rig_adds.holds(ws, rig_id, rig_owner) {
+    let already_vouched = rig_adds.holds(ws, rig_id, rig_owner)
+    if lock_word_for_meet(cloud, ws, now_s) is None || (already_vouched && outbox is None) {
       tracker.asked.remove(k)
       continue
     }
@@ -289,11 +411,31 @@ fn rig_meet_pump_with(
           match base_codec::json_get(reply, "add") {
             Some(add_j) => match add_j {
               base_codec::Json::Null => {
+                if already_vouched {
+                  match outbox {
+                    Some(ob) => {
+                      let pin_str = match get_pin_fn {
+                        Some(gp) => gp(ws, rig_id)
+                        None => None
+                      }
+                      if rig_recover_missing_add_to_outbox(cloud, rig_adds, ob, ws, rig_id, rig_owner, now_secs_fn(), pin_json_str=pin_str) {
+                        match ask_outbox_fn {
+                          Some(ao) => rig_outbox_flush_one_with(tracker, cloud, rig_adds, ob, ws, rig_id, now_secs_fn, ao, log_fn)
+                          None => ()
+                        }
+                      }
+                    }
+                    None => ()
+                  }
+                }
                 // Rig has no proof yet; drop from `asked` so next cloud/lock update retries.
                 tracker.asked.remove(k)
               }
               _ => {
-                if base_codec::json_stringify(add_j).to_bytes().length() > RIG_SIGNED_MAX {
+                if already_vouched {
+                  // Rig already holds its proof; keep `asked` recorded under current lock_word.
+                  ()
+                } else if base_codec::json_stringify(add_j).to_bytes().length() > RIG_SIGNED_MAX {
                   log_fn("[rigs] rig.proof from " + rig_id + " refused: too large")
                   tracker.asked.remove(k)
                 } else {
@@ -322,15 +464,15 @@ fn rig_meet_pump_with(
         }
       }
       if !tracker.pumping {
-        rig_meet_pump_with(tracker, cloud, rig_adds, ask_fn, now_secs_fn, log_fn)
+        rig_meet_pump_with(tracker, cloud, rig_adds, ask_fn, now_secs_fn, log_fn, outbox=outbox, get_pin_fn=get_pin_fn, ask_outbox_fn=ask_outbox_fn)
       }
     })
   }
   tracker.pumping = false
 }
 
-/// Pure testable `meet` scanner: enqueues `rig.proof` fetches for all unvouched `rigs_named`
-/// in locked full workspaces (`rigs/module.ts:300-337`).
+/// Pure testable `meet` scanner: enqueues `rig.proof` fetches for unvouched `rigs_named` (and when `outbox` is
+/// supplied, probes vouched rigs once per lock word so a rig missing its add recovers via `rig_outbox`).
 pub fn rig_meet_look_with(
   tracker : RigMeetTracker,
   cloud : station_cloud::CloudStore,
@@ -339,6 +481,9 @@ pub fn rig_meet_look_with(
   ask_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit) -> Unit,
   now_secs_fn : () -> Double,
   log_fn : (String) -> Unit,
+  outbox : Option[RigOutboxPort] = None,
+  get_pin_fn : Option[(String, String) -> Option[String]] = None,
+  ask_outbox_fn : Option[(String, String, base_codec::Json, (RigOutboxSendResult) -> Unit) -> Unit] = None,
 ) -> Unit {
   if !cloud.peers_current {
     return
@@ -358,7 +503,7 @@ pub fn rig_meet_look_with(
       let r = m.rigs_named[ri]
       let k = rig_meet_key(m.workspace, r.id)
       active_keys.set(k, true)
-      if rig_adds.holds(m.workspace, r.id, r.owner) {
+      if rig_adds.holds(m.workspace, r.id, r.owner) && outbox is None {
         tracker.asked.remove(k)
         continue
       }
@@ -377,11 +522,49 @@ pub fn rig_meet_look_with(
       tracker.asked.remove(k)
     }
   }
-  rig_meet_pump_with(tracker, cloud, rig_adds, ask_fn, now_secs_fn, log_fn)
+  rig_meet_pump_with(tracker, cloud, rig_adds, ask_fn, now_secs_fn, log_fn, outbox=outbox, get_pin_fn=get_pin_fn, ask_outbox_fn=ask_outbox_fn)
 }
 
 /// Production `meet` trigger wired into `whole_daemon_init` and `on_cloud_changed`.
-pub fn rig_meet_look(tracker : RigMeetTracker, ctx : DaemonCtx, now_secs : Double) -> Unit {
+pub fn rig_meet_look(
+  tracker : RigMeetTracker,
+  ctx : DaemonCtx,
+  now_secs : Double,
+  core : Option[station_whole::WholeCore] = None,
+  retries : Option[station_rig::RigRetries] = None,
+) -> Unit {
+  let outbox_opt : Option[RigOutboxPort] = match core {
+    Some(c) if c.store.require_open() is Ok(_) => Some(wire_rig_outbox_sqlite_core(c))
+    _ => None
+  }
+  let get_pin_opt : Option[(String, String) -> Option[String]] = match core {
+    Some(c) => Some(fn(ws : String, rig_id : String) -> Option[String] {
+      match c.store.require_open() {
+        Ok(sdb) => match sdb.get_rig_add_pin(ws, rig_id) {
+          Ok(p) => p
+          Err(_) => None
+        }
+        Err(_) => None
+      }
+    })
+    None => None
+  }
+  let ask_outbox_opt : Option[(String, String, base_codec::Json, (RigOutboxSendResult) -> Unit) -> Unit] = match outbox_opt {
+    Some(_) => Some(fn(peer : String, ws : String, req : base_codec::Json, on_done : (RigOutboxSendResult) -> Unit) -> Unit {
+      let kind = rig_outbox_kind_from_req(req)
+      let _ = ctx.ask_peer_rpc_outcome(peer, ws, req, fn(o : PeerAskOutcome) -> Unit {
+        let res = peer_outcome_to_rig_outbox_result(kind, o)
+        if res is RigOutboxSendResult::TransientError(_) {
+          match retries {
+            Some(rt) => rt.later(ws, peer, host_shim::now_ms())
+            None => ()
+          }
+        }
+        on_done(res)
+      })
+    })
+    None => None
+  }
   rig_meet_look_with(
     tracker,
     ctx.cloud,
@@ -392,6 +575,9 @@ pub fn rig_meet_look(tracker : RigMeetTracker, ctx : DaemonCtx, now_secs : Doubl
     },
     fn() -> Double { (host_shim::wall_ms() / 1000L).to_double() },
     fn(msg : String) -> Unit { ctx.log(msg) },
+    outbox=outbox_opt,
+    get_pin_fn=get_pin_opt,
+    ask_outbox_fn=ask_outbox_opt,
   )
 }
 

@@ -814,7 +814,7 @@ fn handle_station_list_all_deferred(
 }
 
 fn on_rig_store_ready(st : WholeRuntimeState, ctx : DaemonCtx) -> Unit {
-  rig_meet_look(st.rig_meet_tracker, ctx, (host_shim::wall_ms() / 1000L).to_double())
+  rig_meet_look(st.rig_meet_tracker, ctx, (host_shim::wall_ms() / 1000L).to_double(), core=Some(st.core), retries=Some(st.rig_retries))
   rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx, st.rig_retries)
   match st.core.store.require_open() {
     Ok(sdb) => station_whole::ensure_rig_requests_schema(sdb.db)

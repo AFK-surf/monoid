@@ -11,10 +11,11 @@ import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Cloud, NOT_GIVEN } from "../cloud/state.ts";
 import { asEntry, type Entry, fold } from "../../../shared/lock.ts";
-import { type Kept, hashOf } from "../../../shared/log-keep.ts";
+import { ASIDE_MOST, type Kept, hashOf } from "../../../shared/log-keep.ts";
 import type { PeerCall } from "./bus.ts";
 import { pinMoved } from "./moved-pin.ts";
-import { answerBodies, answerPerson } from "./person-sync.ts";
+import { CHAIN_MOST } from "./person-chains.ts";
+import { answerBodies, answerPerson, foldChain } from "./person-sync.ts";
 import { personChainsOf } from "./serve.ts";
 
 /// Whether a peer refused a request as one from before that does not know its method.
@@ -77,17 +78,113 @@ export function answerLock(cloud: Cloud, request: any, workspace: string | null 
   throw new Error("unknown lock method");
 }
 
+/// Bounded ephemeral staging per `(cloud, workspace)` for personal logs offered during unverified bootstrap BEFORE
+/// the root log's statement bodies arrive and bind them (e.g. an admin bound by `root`'s handover body who added a
+/// post-move station). Never touches shared `PersonChains` or `#heard` until `allowedBootstrapGeneses` names the
+/// genesis; cleared as soon as bootstrap finishes or capped at `BOOTSTRAP_STAGE_MAX` logs per workspace.
+const BOOTSTRAP_STAGE_MAX = 64;
+const bootstrapStaged = new WeakMap<Cloud, Map<string, Map<string, Entry[]>>>();
+
+function stageFor(cloud: Cloud, ws: string): Map<string, Entry[]> {
+  let byWs = bootstrapStaged.get(cloud);
+  if (byWs === undefined) {
+    byWs = new Map();
+    bootstrapStaged.set(cloud, byWs);
+  }
+  let staged = byWs.get(ws);
+  if (staged === undefined) {
+    staged = new Map();
+    byWs.set(ws, staged);
+  }
+  return staged;
+}
+
+/// Personal-log geneses already named or bound by workspace `workspace`'s pinned lock (root + pre-move/effective
+/// bound persons + `needs`): during unverified bootstrap, only these geneses may touch shared `PersonChains` or
+/// `heard` for this workspace.
+function allowedBootstrapGeneses(cloud: Cloud, workspace: string | null): Set<string> {
+  const w = workspace && workspace !== cloud.home() ? workspace : null;
+  const out = new Set<string>();
+  const l = cloud.chain(w);
+  if (l?.state?.moved) out.add(l.state.moved);
+  for (const g of l?.state?.persons.values() ?? []) out.add(g);
+  const locked = cloud.locked(w);
+  for (const g of locked?.state?.persons.values() ?? []) out.add(g);
+  for (const g of cloud.needs(w)) out.add(g);
+  return out;
+}
+
+/// Promote any staged bootstrap logs whose genesis is now named/bound by `workspace`'s pinned lock into shared
+/// `PersonChains` (strictly `fork: false`), returning how many geneses were promoted.
+function promoteStagedBootstrap(cloud: Cloud, workspace: string | null, ws: string): number {
+  const staged = bootstrapStaged.get(cloud)?.get(ws);
+  if (staged === undefined || staged.size === 0) return 0;
+  const allowed = allowedBootstrapGeneses(cloud, workspace);
+  const chains = personChainsOf(cloud);
+  let promoted = 0;
+  for (const [genesis, entries] of [...staged]) {
+    if (!allowed.has(genesis)) continue;
+    staged.delete(genesis);
+    try {
+      answerPerson(chains, { method: "lock.person.offer", genesis, entries }, ws, { fork: false, reveal: false });
+      promoted++;
+    } catch {
+      // malformed or refused entries stay out of PersonChains
+    }
+  }
+  return promoted;
+}
+
 /// Least-privilege lock handler for an unverified control-plane peer during moved-lock bootstrap (`Cloud.bootstrapPeer`
-/// `"waiting"`): accepts only head-only personal-log extensions (`fork: false`) and commitment-verified statement
-/// bodies, never revealing local logs/bodies and never admitting workspace-chain writes or keeper fork-switching.
+/// `"waiting"`): accepts only head-only personal-log extensions (`fork: false`) for geneses already named/bound by
+/// this workspace's pinned lock (ephemerally staging pre-binding offers until bodies bind them, never mutating shared
+/// `PersonChains` or `#heard` for unrelated logs) and commitment-verified statement bodies, never revealing local
+/// logs/bodies and never admitting workspace-chain writes or keeper fork-switching.
 export function answerLockBootstrap(cloud: Cloud, request: any, workspace: string | null = null, peer: string | null = null): unknown {
   const method = request?.method;
   const ws = workspace ?? cloud.home() ?? "";
-  if (method === "lock.person.kept" || method === "lock.person.heads" || method === "lock.person.offer" || method === "lock.person.put") {
+  if (method === "lock.person.kept" || method === "lock.person.heads") {
     return answerPerson(personChainsOf(cloud), request, ws, { fork: false, reveal: false });
   }
-  if (method === "lock.bodies.kept" || method === "lock.bodies.offer") {
+  if (method === "lock.person.offer") {
+    const genesis = typeof request?.genesis === "string" ? request.genesis : "";
+    if (genesis === "") return { taken: 0, head: { seq: -1, hash: null } };
+    if (!allowedBootstrapGeneses(cloud, workspace).has(genesis)) {
+      const raw = Array.isArray(request?.entries) ? request.entries : [];
+      if (raw.length > 0 && raw.length <= CHAIN_MOST + ASIDE_MOST) {
+        const entries = raw.map(asEntry);
+        if (entries.every((e: Entry | null) => e !== null)) {
+          const staged = stageFor(cloud, ws);
+          if (staged.has(genesis) || staged.size < BOOTSTRAP_STAGE_MAX) staged.set(genesis, entries as Entry[]);
+        }
+      }
+      return { taken: 0, head: { seq: -1, hash: null } };
+    }
+    return answerPerson(personChainsOf(cloud), request, ws, { fork: false, reveal: false });
+  }
+  if (method === "lock.person.put") {
+    const { genesis } = foldChain(request?.chain, null);
+    if (!allowedBootstrapGeneses(cloud, workspace).has(genesis)) throw new Error(NOT_GIVEN);
+    return answerPerson(personChainsOf(cloud), request, ws, { fork: false, reveal: false });
+  }
+  if (method === "lock.bodies.kept") {
     return answerBodies(cloud, request, ws, peer, { reveal: false });
+  }
+  if (method === "lock.bodies.offer") {
+    const res = answerBodies(cloud, request, ws, peer, { reveal: false }) as { taken: number };
+    let totalTaken = res.taken;
+    // Newly accepted root/admin bodies may bind additional admin logs staged earlier in this same bootstrap pass;
+    // promote newly bound geneses and re-apply the offered bodies (bounded to 4 transitive hops).
+    for (let hop = 0; hop < 4; hop++) {
+      if (promoteStagedBootstrap(cloud, workspace, ws) === 0) break;
+      const again = answerBodies(cloud, request, ws, peer, { reveal: false }) as { taken: number };
+      totalTaken += again.taken;
+    }
+    const w = workspace && workspace !== cloud.home() ? workspace : null;
+    if (cloud.waiting(w) === false && cloud.lacking(w).length === 0) {
+      bootstrapStaged.get(cloud)?.delete(ws);
+    }
+    return { taken: totalTaken };
   }
   throw new Error(NOT_GIVEN);
 }

@@ -698,9 +698,20 @@ pub fn RigGrants::added(
       }
       match self.check_envelope(workspace, Kind::Add, p, cp.body.sub, cp.body.ws, cp.body.rig, cp.sig.key) {
         Ok(_) => {
-          match save_add() {
-            Ok(_) => Ok(cp.body.lock)
-            Err(e) => Err(e)
+          // On an unverified bootstrap peer, verifying `pin` authorizes pinning the workspace lock, NOT publishing an
+          // unverified outer `signed_json` as this rig's proof (which could overwrite a valid proof with a forged key).
+          let save_outer = if require_person_trust {
+            self.check_envelope(workspace, Kind::Add, signed_json, b.sub, b.ws, b.rig, s.sig.key) is Ok(_)
+          } else {
+            true
+          }
+          if save_outer {
+            match save_add() {
+              Ok(_) => Ok(cp.body.lock)
+              Err(e) => Err(e)
+            }
+          } else {
+            Ok(cp.body.lock)
           }
         }
         Err(e) => Err(e)

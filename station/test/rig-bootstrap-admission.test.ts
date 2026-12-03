@@ -6,6 +6,7 @@
 // removed stations remain fail-closed.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +21,10 @@ import { bodiesSyncWith, personSyncWith } from "../src/mesh/person-sync.ts";
 import { personChainsOf } from "../src/mesh/serve.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { Rig } from "../src/rig/module.ts";
-import { WS, WS2, type Key, bring, ed, handover, signed as signEntry, station, world } from "./lock-moved-world.ts";
+import { RigAdds } from "../src/rigs/adds.ts";
+import { RigOutbox } from "../src/rigs/carry.ts";
+import { chainForRigAdd, enqueueRigAddRecovery } from "../src/rigs/module.ts";
+import { Log, WS, WS2, type Key, bring, ed, handover, signed as signEntry, station, world } from "./lock-moved-world.ts";
 import { memoryMesh } from "./memory-mesh.ts";
 
 const NOW = 2_000_000;
@@ -502,12 +506,230 @@ test("bootstrap waiting peer cannot fork-switch personal logs (fork=false) and r
       assert.deepEqual(await bootCall(rigKey, WS, { method: "lock.person.kept" }), { logs: {} });
       assert.deepEqual(await bootCall(rigKey, WS, { method: "lock.bodies.kept" }), { hashes: [] });
       await assert.rejects(bootCall(rigKey, WS, { method: "lock.person.get", genesis: w.alice.genesis }), (e: unknown) => e instanceof Refused && e.message === NOT_GIVEN);
+
+      // Unrelated stranger genesis AND cross-workspace WS2 genesis MUST NOT mutate PersonChains or heardIn(WS)!
+      const stranger = new Log("stranger");
+      const otherWsLog = new Log("dan");
+      personChainsOf(cloud2).take(otherWsLog.genesis, "dan", otherWsLog.entries, WS2, true);
+      assert.equal(personChainsOf(cloud2).heardIn(WS).some(([g]) => g === otherWsLog.genesis), false);
+      assert.deepEqual(
+        await bootCall(rigKey, WS, { method: "lock.person.offer", genesis: stranger.genesis, entries: stranger.entries }),
+        { taken: 0, head: { seq: -1, hash: null } },
+      );
+      assert.equal(personChainsOf(cloud2).kept(stranger.genesis), null, "stranger genesis never stored");
+      assert.deepEqual(
+        await bootCall(rigKey, WS, { method: "lock.person.offer", genesis: otherWsLog.genesis, entries: otherWsLog.entries }),
+        { taken: 0, head: { seq: -1, hash: null } },
+      );
+      assert.equal(personChainsOf(cloud2).heardIn(WS).some(([g]) => g === otherWsLog.genesis), false, "WS2 log never leaked into WS heardIn");
+      await assert.rejects(bootCall(rigKey, WS, { method: "lock.person.put", chain: stranger.entries }), (e: unknown) => e instanceof Refused && e.message === NOT_GIVEN);
+      await assert.rejects(bootCall(rigKey, WS, { method: "lock.person.put", chain: otherWsLog.entries }), (e: unknown) => e instanceof Refused && e.message === NOT_GIVEN);
+      assert.equal(personChainsOf(cloud2).heardIn(WS).some(([g]) => g === otherWsLog.genesis), false, "WS2 log still not in WS heardIn after put");
     } finally {
       bootCall.close?.();
       await made2.close();
     }
   } finally {
     await Promise.all([bootEp.close(), rigEp.close()]);
+    rmSync(rigDir, { recursive: true, force: true });
+  }
+});
+
+test("dual-sig rig.added on bootstrap (valid pin + forged outer signed) pins lock without saving or overwriting proof", async () => {
+  const w = world();
+  const h = world(WS2);
+  const mesh = memoryMesh();
+  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  const [g1Ep, rigEp] = await Promise.all([bind(), bind()]);
+  const g1Key = g1Ep.id();
+  const rigKey = rigEp.id();
+  const rigDir = mkdtempSync(join(tmpdir(), "rig-dualsig-"));
+  try {
+    writeState(rigDir, {
+      origin: "https://app.still.fail",
+      station: rigKey,
+      workspace: WS2,
+      workspace_name: "Home",
+      name: "box",
+      relay_url: "",
+      relay_urls: [],
+      grant_keys: { keys: [] },
+      peers: [],
+      revocations: [],
+      joined: [{
+        workspace: WS,
+        workspace_name: "Team",
+        name: "rig-a",
+        peers: [{ id: g1Key, name: "peer-a" }],
+        revocations: [],
+        locked: true,
+        rig: { owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: w.alice.genesis },
+      }],
+    });
+    const rigCloud = new Cloud(rigDir, false);
+    rigCloud.takeLock([h.first]);
+    rigCloud.peersCurrent = true;
+    const rigBus = new PeerBus({ sleep: () => new Promise<void>(() => {}) });
+    rigBus.outside(async () => ({ outside: true }));
+    const made = new Rig({ data: rigDir, cloud: rigCloud, bus: rigBus, busy: () => false, stop: () => {}, running: () => [] });
+    await serveOn(rigEp, rigCloud, rigBus);
+    const g1Cloud = Object.assign(Object.create(Cloud.prototype), {
+      state: { workspace: WS, workspace_name: "Team", name: "peer-a", station: g1Key, peers: [], revocations: [], rigs: [{ id: rigKey, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" }] },
+      lock: null,
+      peersCurrent: true,
+      listeners: new Set(),
+      relays: () => [],
+    });
+    const g1Call = peerCall(g1Ep, g1Cloud, (id) => ({ id, relays: [], addrs: [] }));
+    try {
+      const addBody: AddBody = { v: 1, sub: "alice", ws: WS, rig: rigKey, at: NOW, lock: entryHash(w.first) };
+      const validPin = says("add", addBody, w.alice.app.key);
+      const forgedOuter = says("add", addBody, ed());
+
+      // Dual-sig on bootstrap with forged outer `signed` + valid `pin`: names pending lock, does NOT save forged outer proof.
+      assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.added", signed: forgedOuter, pin: validPin, chain: w.alice.entries }), { ok: true });
+      assert.equal(rigCloud.pendingLock(WS), entryHash(w.first), "valid pin named pending lock");
+      assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.proof" }), { add: null }, "forged outer signed NOT persisted as proof");
+
+      // Owner-signed `rig.added` stores valid proof, and a subsequent dual-sig replay with forged outer MUST NOT overwrite it.
+      assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.added", signed: validPin, chain: w.alice.entries }), { ok: true });
+      assert.equal((await g1Call(rigKey, WS, { method: "rig.proof" })).add?.sig.key, w.alice.app.key.id);
+      assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.added", signed: forgedOuter, pin: validPin, chain: w.alice.entries }), { ok: true });
+      assert.equal((await g1Call(rigKey, WS, { method: "rig.proof" })).add?.sig.key, w.alice.app.key.id, "valid proof preserved");
+    } finally {
+      g1Call.close?.();
+      await made.close();
+      await Promise.all([g1Ep.close(), rigEp.close()]);
+    }
+  } finally {
+    rmSync(rigDir, { recursive: true, force: true });
+  }
+});
+
+test("bodiesSyncWith chunks >4096 bodies across multiple lock.bodies.offer batches when bootstrap receiver returns empty hashes", async () => {
+  const total = 4097;
+  const bodiesMap = new Map<string, unknown>();
+  for (let i = 0; i < total; i++) bodiesMap.set(`h${i}`, { idx: i });
+  const peerKey = ed().hex;
+  const fakeCloud = {
+    home: () => WS,
+    chain: () => ({ state: { head: "h" } }),
+    bodies: () => ({ all: () => bodiesMap, has: () => true }),
+    givenTo: () => "all" as const,
+    takeBodies: () => ({ taken: 0 }),
+  } as unknown as Cloud;
+  const received: unknown[] = [];
+  let batches = 0;
+  await bodiesSyncWith(
+    fakeCloud,
+    async (_peer, _ws, req) => {
+      if (req.method === "lock.bodies.kept") return { hashes: [] };
+      if (req.method === "lock.bodies.offer") {
+        batches++;
+        received.push(...(req.bodies as unknown[]));
+        return { taken: (req.bodies as unknown[]).length };
+      }
+      throw new Error(`unexpected ${req.method}`);
+    },
+    peerKey,
+    WS,
+  );
+  assert.equal(batches, 2, "4097 bodies sent in 2 batches (4096 + 1)");
+  assert.equal(received.length, total, "all 4097 bodies delivered");
+});
+
+test("enqueueRigAddRecovery selects matching owner personal lock across multiple logs and recovers unpinned rig via RigOutbox", async () => {
+  const w = world();
+  const h = world(WS2);
+  // Owner alice has a SECOND personal log (`aliceRigLog`) that is the one pinned on the rig, different from `w.alice`!
+  const aliceRigLog = new Log("alice");
+  const mesh = memoryMesh();
+  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  const [g1Ep, rigEp] = await Promise.all([bind(), bind()]);
+  const g1Key = g1Ep.id();
+  const rigKey = rigEp.id();
+
+  const g1Dir = mkdtempSync(join(tmpdir(), "rig-rec-g1-"));
+  const rigDir = mkdtempSync(join(tmpdir(), "rig-rec-rig-"));
+  try {
+    writeState(g1Dir, {
+      origin: "https://app.still.fail",
+      station: g1Key,
+      workspace: WS,
+      workspace_name: "Team",
+      name: "peer-a",
+      relay_url: "",
+      relay_urls: [],
+      grant_keys: { keys: [] },
+      peers: [{ id: g1Key, name: "peer-a" }],
+      revocations: [],
+      rigs: [{ id: rigKey, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" }],
+    });
+    const g1Cloud = new Cloud(g1Dir, false);
+    g1Cloud.takeLock([w.first]);
+    g1Cloud.peersCurrent = true;
+    // g1 holds BOTH alice's workspace-bound log (`w.alice`) AND alice's rig log (`aliceRigLog`).
+    personChainsOf(g1Cloud).take(w.alice.genesis, "alice", w.alice.entries, WS, true);
+    personChainsOf(g1Cloud).take(aliceRigLog.genesis, "alice", aliceRigLog.entries, WS, true);
+    const db = new DatabaseSync(":memory:");
+    const rigMeta = { id: rigKey, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" };
+    const adds = new RigAdds({ db, cloud: g1Cloud, chain: (g) => personChainsOf(g1Cloud).kept(g), now: () => NOW });
+    g1Cloud.rigVouched = (ws, r) => adds.holds(ws, r);
+    // Workspace-lock-signed add + personal-lock pin signed by `aliceRigLog` (NOT `w.alice`!).
+    const addBody: AddBody = { v: 1, sub: "alice", ws: WS, rig: rigKey, at: NOW, lock: entryHash(w.first) };
+    const wsSigned = says("add", addBody, w.alice.app.signer);
+    const pinSigned = says("add", addBody, aliceRigLog.app.key);
+    assert.equal(adds.take(WS, rigMeta, wsSigned, pinSigned), null);
+
+    writeState(rigDir, {
+      origin: "https://app.still.fail",
+      station: rigKey,
+      workspace: WS2,
+      workspace_name: "Home",
+      name: "box",
+      relay_url: "",
+      relay_urls: [],
+      grant_keys: { keys: [] },
+      peers: [],
+      revocations: [],
+      joined: [{
+        workspace: WS,
+        workspace_name: "Team",
+        name: "rig-a",
+        peers: [{ id: g1Key, name: "peer-a" }],
+        revocations: [],
+        locked: true,
+        rig: { owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: aliceRigLog.genesis },
+      }],
+    });
+    const rigCloud = new Cloud(rigDir, false);
+    rigCloud.takeLock([h.first]);
+    rigCloud.peersCurrent = true;
+    assert.equal(rigCloud.leftOut(WS), "unpinned");
+
+    const rigBus = new PeerBus({ sleep: () => new Promise<void>(() => {}) });
+    rigBus.outside(async () => ({ outside: true }));
+    const made = new Rig({ data: rigDir, cloud: rigCloud, bus: rigBus, busy: () => false, stop: () => {}, running: () => [] });
+    await serveOn(rigEp, rigCloud, rigBus);
+    const g1Call = peerCall(g1Ep, g1Cloud, (id) => ({ id, relays: [], addrs: [] }));
+
+    try {
+      const outbox = new RigOutbox(db, (r, req) => g1Call(r, WS, req), () => {});
+      // Simulate empty outbox (initial row dropped by pre-fix station): rig.describe returns NOT_GIVEN.
+      await assert.rejects(g1Call(rigKey, WS, { method: "rig.describe" }), (e: unknown) => e instanceof Refused && e.message === NOT_GIVEN);
+      assert.equal(chainForRigAdd(personChainsOf(g1Cloud), "alice", pinSigned.sig.key, w.alice.genesis)?.[0] && entryHash(chainForRigAdd(personChainsOf(g1Cloud), "alice", pinSigned.sig.key, w.alice.genesis)![0] as any), aliceRigLog.genesis);
+      assert.equal(enqueueRigAddRecovery(WS, rigMeta, adds, outbox, g1Cloud), true);
+      assert.equal(enqueueRigAddRecovery(WS, rigMeta, adds, outbox, g1Cloud), false, "idempotent enqueue");
+      assert.equal(await outbox.flush(WS, rigKey), true, "outbox delivers recovered rig.added with pin and matching aliceRigLog chain");
+      assert.equal(rigCloud.pendingLock(WS), entryHash(w.first), "unpinned rig wrote pending lock hash");
+      assert.equal(rigCloud.leftOut(WS), "pending", "rig transitioned from unpinned to pending");
+    } finally {
+      g1Call.close?.();
+      await made.close();
+      await Promise.all([g1Ep.close(), rigEp.close()]);
+    }
+  } finally {
+    rmSync(g1Dir, { recursive: true, force: true });
     rmSync(rigDir, { recursive: true, force: true });
   }
 });

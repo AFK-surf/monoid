@@ -14,13 +14,14 @@ import { type Answer, type Request, error, json } from "../api/request.ts";
 import type { Device, GrantBody, Timeout } from "../../../client/core-ts/src/rig-form.ts";
 import { wellFormed } from "../../../client/core-ts/src/rig-form.ts";
 import { grantChatTitle } from "../adb/title.ts";
-import { shortCode } from "../../../shared/lock.ts";
-import { NOT_GIVEN, type Rig } from "../cloud/state.ts";
+import { personFold, shortCode } from "../../../shared/lock.ts";
+import { type Cloud, NOT_GIVEN, type Rig } from "../cloud/state.ts";
 import { Refused as PeerRefused } from "../mesh/bus.ts";
 import { PeerStopped } from "../mesh/peer.ts";
 import { managesStation } from "../mesh/credential.ts";
 import { nameOf } from "../mesh/peer-http.ts";
 import { personChainsOf } from "../mesh/serve.ts";
+import type { PersonChains } from "../mesh/person-chains.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { ControlPlane, type DeviceEntry, DeviceSources, Events, Parts, Store } from "../services.ts";
@@ -30,6 +31,42 @@ import { RigAdds } from "./adds.ts";
 import { type RigCarry, RigOutbox, carrying, isTransientRigRefusal } from "./carry.ts";
 import { Refused, type RigRequest, RigRequests, endedWhy, lasting, said } from "./requests.ts";
 import { rigTools } from "./tool.ts";
+
+/// Find the owner's personal lock chain kept on this station that actually contains `sigKey`, preferring the
+/// workspace-bound genesis when it matches and falling back across all of `owner`'s kept personal logs.
+export function chainForRigAdd(chains: PersonChains, owner: string, sigKey: string, boundGenesis?: string): unknown[] | null {
+  const matches = (chain: unknown[] | null): boolean => {
+    if (chain === null || chain.length === 0) return false;
+    try {
+      return personFold(chain, owner).devices.some((d) => d.key === sigKey);
+    } catch {
+      return false;
+    }
+  };
+  if (boundGenesis !== undefined) {
+    const bound = chains.kept(boundGenesis);
+    if (matches(bound)) return bound;
+  }
+  for (const [, chain] of chains.of(owner)) {
+    if (matches(chain)) return chain;
+  }
+  return null;
+}
+
+/// Queue a persisted `rig.added` recovery row (with stored `pin` and matching owner personal-lock `chain`) when a
+/// vouched rig rejects `rig.describe` with `NOT_GIVEN` (e.g. still `unpinned` or `waiting` after an older station
+/// dropped the initial outbox entry). Idempotent: no-ops if an `added` row is already queued.
+export function enqueueRigAddRecovery(ws: string, rig: Rig, adds: RigAdds, outbox: RigOutbox, cloud: Cloud): boolean {
+  if (outbox.hasAdded(ws, rig.id)) return false;
+  const held = adds.get(ws, rig.id);
+  if (held === null) return false;
+  const pin = adds.getPin(ws, rig.id);
+  const sigKey = pin?.sig?.key ?? held.sig.key;
+  const bound = cloud.locked(ws === cloud.home() ? null : ws)?.state?.persons.get(rig.owner);
+  const chain = chainForRigAdd(personChainsOf(cloud), rig.owner, sigKey, bound);
+  outbox.queue(ws, rig.id, "added", { signed: held, ...(pin !== null ? { pin } : {}), ...(chain !== null ? { chain } : {}) });
+  return true;
+}
 
 /// What a rig says of itself (rig/module.ts `described`): who may use it.
 type Described = {
@@ -307,19 +344,12 @@ export const RigsLive = Layer.effectDiscard(
           take(ws, rig.id, await wall.within(ASK_MS, ask(rig.id, { method: "rig.describe", workspace: ws }), "the rig did not answer"), true);
         } catch (error) {
           // If the rig answered NOT_GIVEN (still pinning its workspace lock or waiting for moved-lock state) and this
-          // station already holds its owner-signed add, resend `rig.added` once so a rig whose initial add was dropped
-          // by an older station can still pin its lock and recover without manual re-vouching.
+          // station already holds its owner-signed add, persist a recovery `rig.added` into `rig_outbox` and hand it to
+          // `RigCarry` (retries with backoff, survives restarts, and flushes immediately on `station_list`).
           if (error instanceof PeerRefused && error.message === NOT_GIVEN) {
-            const held = adds.get(ws, rig.id);
-            if (held !== null) {
-              const lock = cloud.locked(ws === cloud.home() ? null : ws)?.state ?? null;
-              const bound = lock?.persons.get(rig.owner);
-              const chain = bound === undefined ? null : personChainsOf(cloud).kept(bound);
-              await wall.within(
-                ASK_MS,
-                ask(rig.id, { method: "rig.added", workspace: ws, signed: held, ...(chain !== null ? { chain } : {}) }),
-                "the rig did not answer",
-              ).catch(() => {});
+            if (enqueueRigAddRecovery(ws, rig, adds, outbox, cloud)) {
+              carry.later(ws, rig.id);
+              void outbox.flush(ws, rig.id);
             }
           }
           throw error;
@@ -380,8 +410,11 @@ export const RigsLive = Layer.effectDiscard(
 
     // station_list: each rig after the stations, with whose it is, whether this chat may use it and who may.
     remote.setRigs(async (workspace, session, rig, answer) => {
-      // (it answered: what waits for it is brought now, not waited for here)
+      // (it answered: what waits for it is brought now, not waited for here; if it was unreached while vouched,
+      // ensure a recovery `rig.added` is queued and retried so rolling upgrades self-heal without waiting for restart)
       if (answer !== null) void carry.now(workspace, rig.id);
+      else if (adds.holds(workspace, rig) && enqueueRigAddRecovery(workspace, rig, adds, outbox, cloud)) void carry.now(workspace, rig.id);
+      else if (outbox.has(workspace, rig.id)) void carry.now(workspace, rig.id);
       const d = answer === null ? heard.get(key(workspace, rig.id))?.rig ?? null : describedOf(answer);
       const whose = `${rig.owner_name || rig.owner_email || rig.owner}${rig.owner_name && rig.owner_email ? ` <${rig.owner_email}>` : ""}`;
       const mine = requests.of(session, rig.id);
@@ -579,7 +612,7 @@ export const RigsLive = Layer.effectDiscard(
           const rig = cloud.rigsNamed(ws).find((x) => x.id === id);
           if (rig === undefined) return error(404, "no such rig in this workspace");
           if (rig.owner !== r.viewer.sub) return error(403, "only the rig's owner takes it into the workspace");
-          const why = adds.take(ws, rig, op.signed);
+          const why = adds.take(ws, rig, op.signed, op.pin ?? null);
           if (why !== null) return error(422, why);
           queue(ws, rig.id, "added", { signed: op.signed, ...(op.pin != null ? { pin: op.pin } : {}), ...(op.chain != null ? { chain: op.chain } : {}) });
           vouchedElsewhere(ws, rig.id, op.signed);

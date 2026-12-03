@@ -149,7 +149,9 @@ export async function bodiesSyncWith(cloud: Cloud, call: PeerCall, peer: string,
   const theirs = new Set((Array.isArray(said?.hashes) ? said.hashes : []).filter((h: unknown): h is string => typeof h === "string"));
   const given = bodiesGiven(cloud, ws, peer);
   const lacks = [...given].filter(([h]) => !theirs.has(h)).map(([, b]) => b);
-  if (lacks.length > 0) await call(peer, ws, { method: "lock.bodies.offer", bodies: lacks.slice(0, BODIES_OFFERED) });
+  for (let i = 0; i < lacks.length; i += BODIES_OFFERED) {
+    await call(peer, ws, { method: "lock.bodies.offer", bodies: lacks.slice(i, i + BODIES_OFFERED) });
+  }
   const have = cloud.bodies(w);
   const want = [...theirs].filter((h) => !have.has(h as string));
   if (want.length === 0) return;

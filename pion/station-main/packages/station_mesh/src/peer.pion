@@ -331,15 +331,6 @@ pub enum PeerRouteTarget {
   BusOutside(String)
 }
 
-fn str_list_contains(xs : Array[String], needle : String) -> Bool {
-  for i in 0..<xs.length() {
-    if xs[i] == needle {
-      return true
-    }
-  }
-  false
-}
-
 /// Whether `peer` (listed by the control plane, not yet in the lock-filtered roster) may reach this station in
 /// `workspace` (or any workspace when `None`) solely to bootstrap safe-mode state (1:1 with Node `Cloud.bootstrapPeer`):
 /// - `Some("waiting")`: moved chain pinned, waiting for root log + bodies (`m.waiting` or non-removed peer in
@@ -360,7 +351,7 @@ pub fn bootstrap_peer(
       return true
     }
     match cloud.syncing_moved_ws.get(m.workspace) {
-      Some(allowed) => str_list_contains(allowed, peer)
+      Some(allowed) => station_common::str_array_contains(allowed, peer)
       None => false
     }
   }
@@ -376,7 +367,7 @@ pub fn bootstrap_peer(
         None => {
           match cloud.rig_pinning_peers.get(ws) {
             Some(peers) => {
-              if str_list_contains(peers, peer) {
+              if station_common::str_array_contains(peers, peer) {
                 return Some("rig-pinning")
               }
               None
@@ -396,7 +387,7 @@ pub fn bootstrap_peer(
       for ki in 0..<keys.length() {
         match cloud.rig_pinning_peers.get(keys[ki]) {
           Some(peers) => {
-            if str_list_contains(peers, peer) {
+            if station_common::str_array_contains(peers, peer) {
               return Some("rig-pinning")
             }
           }

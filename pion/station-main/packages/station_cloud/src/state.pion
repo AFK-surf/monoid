@@ -1374,6 +1374,7 @@ pub struct CloudStore {
   pub mut person_chains_room : Option[form::Json]
   pub mut person_chains_granted : Option[form::Json]
   mut lock_bodies : Map[String, LockBodies]
+  pub bootstrap_staged_logs : Map[String, Map[String, Array[base_codec::Json]]]
   mut in_force_cache : Map[String, InForceCacheEntry]
   pub mut skipped_rig_ws : Array[String]
   pub mut skipped_rig_frame : Option[base_codec::Json]
@@ -1449,6 +1450,7 @@ pub fn CloudStore::open(
     person_chains_room: pdoc.room,
     person_chains_granted: pdoc.granted,
     lock_bodies: Map::new(),
+    bootstrap_staged_logs: Map::new(),
     in_force_cache: Map::new(),
     skipped_rig_ws: [],
     skipped_rig_frame: None,
@@ -2396,9 +2398,9 @@ pub fn CloudStore::syncing_moved(
   false
 }
 
-/// Whether `peer` is already explicitly removed by a committed `station.remove` body in `ws` while not in
-/// `eff.state.stations` (so removed stations stay excluded from moved-lock bootstrap even when another body is
-/// lacking).
+/// Whether `peer` is excluded by an in-force `station.remove` statement in `ws` (1:1 with Node `Cloud.outOf`:
+/// checks `roster_moved`'s `in_force` removals and verifies leaving them out restores `peer` to `stations`, so
+/// cancelled, unauthorized, or historical non-in-force removals never block a legitimate station from bootstrapping).
 pub fn CloudStore::is_removed_station(
   self : CloudStore,
   now_secs : Double,
@@ -2407,6 +2409,14 @@ pub fn CloudStore::is_removed_station(
 ) -> Bool {
   if peer.length() == 0 {
     return false
+  }
+  let kl = match self.chain(ws=ws) {
+    Some(l) => l
+    None => return false
+  }
+  match kl.state {
+    Some(s) if s.moved is Some(_) => ()
+    _ => return false
   }
   let eff = match self.locked(now_secs, ws=ws) {
     Some(e) => e
@@ -2419,21 +2429,42 @@ pub fn CloudStore::is_removed_station(
     Some(st) => if st.stations.contains(peer) { return false }
     None => return false
   }
-  let bodies = self.bodies(ws=ws).values()
-  for i in 0..<bodies.length() {
-    let b = bodies[i]
-    let is_remove = match form::json_field(Some(b), "kind") {
-      Some(form::Json::Str(k)) => k == "station.remove"
-      _ => false
-    }
-    if is_remove {
-      match form::json_field(Some(b), "key") {
-        Some(form::Json::Str(k)) if k == peer => return true
-        _ => ()
+  let id = self.id_of(ws)
+  let chains : Array[Array[form::Json]] = []
+  for i in 0..<self.person_chains.length() {
+    chains.push(self.person_chains[i].1)
+  }
+  let bodies_store = self.bodies(ws=ws)
+  let kept_bodies = bodies_store.values()
+  let r0 = station_rules_bridge::roster_moved(id, kl.entries, chains, kept_bodies, [], verify_fn=self.verify_fn)
+  let removals : Array[String] = []
+  for i in 0..<r0.in_force.length() {
+    let (_, bh) = r0.in_force[i]
+    match bodies_store.get(bh) {
+      Some(b) => {
+        let is_rem = match form::json_field(Some(b), "kind") {
+          Some(form::Json::Str(k)) => k == "station.remove"
+          _ => false
+        }
+        if is_rem {
+          match form::json_field(Some(b), "key") {
+            Some(form::Json::Str(k)) if k == peer => {
+              if !station_common::str_array_contains(removals, bh) {
+                removals.push(bh)
+              }
+            }
+            _ => ()
+          }
+        }
       }
+      None => ()
     }
   }
-  false
+  if removals.length() == 0 {
+    return false
+  }
+  let r1 = station_rules_bridge::roster_moved(id, kl.entries, chains, kept_bodies, removals, verify_fn=self.verify_fn)
+  station_common::str_array_contains(r1.stations, peer)
 }
 
 /// Effective roster state for `ws`: while a moved workspace is `waiting`, falls back to the pinned

@@ -474,8 +474,22 @@ export class RigGrants {
       if (s.body.lock !== undefined && p.body.lock !== s.body.lock) throw new Refusal("the pin names another lock");
       if (chain !== undefined && chain !== null) this.takeChain(workspace, chain);
       const checked = this.#checked<AddBody>(workspace, "add", p);
-      this.#kept.adds[workspace] = s;
-      this.#save();
+      // On an unverified bootstrap peer, verifying `pin` authorizes pinning the workspace lock, NOT publishing an
+      // unverified outer `signed` as this rig's proof (which could overwrite a valid proof with a forged key).
+      // Only persist `s` on bootstrap when `s` itself also verifies against the owner's personal lock.
+      let saveOuter = !requirePersonTrust;
+      if (requirePersonTrust) {
+        try {
+          this.#checked<AddBody>(workspace, "add", s);
+          saveOuter = true;
+        } catch {
+          saveOuter = false;
+        }
+      }
+      if (saveOuter) {
+        this.#kept.adds[workspace] = s;
+        this.#save();
+      }
       return { lock: checked.body.lock ?? null };
     }
     let lock: string | null = null;
