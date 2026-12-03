@@ -78,23 +78,18 @@ export function answerLock(cloud: Cloud, request: any, workspace: string | null 
   throw new Error("unknown lock method");
 }
 
-/// Bounded ephemeral staging per `(cloud, workspace)` for personal logs offered during unverified bootstrap BEFORE
-/// the root log's statement bodies arrive and bind them (e.g. an admin bound by `root`'s handover body who added a
-/// post-move station). Never touches shared `PersonChains` or `#heard` until `allowedBootstrapGeneses` names the
-/// genesis; cleared as soon as bootstrap finishes or capped at `BOOTSTRAP_STAGE_MAX` logs per workspace.
-const BOOTSTRAP_STAGE_MAX = 64;
-const bootstrapStaged = new WeakMap<Cloud, Map<string, Map<string, Entry[]>>>();
+/// Bounded ephemeral staging per workspace (stored on `Cloud`, never a module global) for personal logs offered during
+/// unverified bootstrap BEFORE the root log's statement bodies arrive and bind them (e.g. an admin bound by `root`'s
+/// handover body who added a post-move station). Never touches shared `PersonChains` or `#heard` until
+/// `allowedBootstrapGeneses` names the genesis; cleared as soon as bootstrap finishes or capped at
+/// `BOOTSTRAP_STAGE_MAX` logs per workspace.
+const BOOTSTRAP_STAGE_MAX = 256;
 
 function stageFor(cloud: Cloud, ws: string): Map<string, Entry[]> {
-  let byWs = bootstrapStaged.get(cloud);
-  if (byWs === undefined) {
-    byWs = new Map();
-    bootstrapStaged.set(cloud, byWs);
-  }
-  let staged = byWs.get(ws);
+  let staged = cloud.bootstrapStaged.get(ws);
   if (staged === undefined) {
     staged = new Map();
-    byWs.set(ws, staged);
+    cloud.bootstrapStaged.set(ws, staged);
   }
   return staged;
 }
@@ -117,7 +112,7 @@ function allowedBootstrapGeneses(cloud: Cloud, workspace: string | null): Set<st
 /// Promote any staged bootstrap logs whose genesis is now named/bound by `workspace`'s pinned lock into shared
 /// `PersonChains` (strictly `fork: false`), returning how many geneses were promoted.
 function promoteStagedBootstrap(cloud: Cloud, workspace: string | null, ws: string): number {
-  const staged = bootstrapStaged.get(cloud)?.get(ws);
+  const staged = cloud.bootstrapStaged.get(ws);
   if (staged === undefined || staged.size === 0) return 0;
   const allowed = allowedBootstrapGeneses(cloud, workspace);
   const chains = personChainsOf(cloud);
@@ -174,15 +169,16 @@ export function answerLockBootstrap(cloud: Cloud, request: any, workspace: strin
     const res = answerBodies(cloud, request, ws, peer, { reveal: false }) as { taken: number };
     let totalTaken = res.taken;
     // Newly accepted root/admin bodies may bind additional admin logs staged earlier in this same bootstrap pass;
-    // promote newly bound geneses and re-apply the offered bodies (bounded to 4 transitive hops).
-    for (let hop = 0; hop < 4; hop++) {
+    // promote newly bound geneses and re-apply the offered bodies until fixed point (each hop strictly removes >= 1
+    // genesis from `staged`, so bounded by `BOOTSTRAP_STAGE_MAX`).
+    for (let hop = 0; hop < BOOTSTRAP_STAGE_MAX; hop++) {
       if (promoteStagedBootstrap(cloud, workspace, ws) === 0) break;
       const again = answerBodies(cloud, request, ws, peer, { reveal: false }) as { taken: number };
       totalTaken += again.taken;
     }
     const w = workspace && workspace !== cloud.home() ? workspace : null;
     if (cloud.waiting(w) === false && cloud.lacking(w).length === 0) {
-      bootstrapStaged.get(cloud)?.delete(ws);
+      cloud.bootstrapStaged.delete(ws);
     }
     return { taken: totalTaken };
   }

@@ -159,13 +159,20 @@ export class RigOutbox {
   readonly #db: DatabaseSync;
   readonly #ask: (rig: string, request: Json) => Promise<Json>;
   readonly #failed: (ws: string, rig: string) => void;
+  readonly #onRefused?: (ws: string, rig: string, kind: string, body: Json, error: string) => void;
   readonly #flushing = new Map<string, Promise<boolean>>();
 
   /// `failed`: a flush that did not get through (brought again later).
-  constructor(db: DatabaseSync, ask: (rig: string, request: Json) => Promise<Json>, failed: (ws: string, rig: string) => void) {
+  constructor(
+    db: DatabaseSync,
+    ask: (rig: string, request: Json) => Promise<Json>,
+    failed: (ws: string, rig: string) => void,
+    onRefused?: (ws: string, rig: string, kind: string, body: Json, error: string) => void,
+  ) {
     this.#db = db;
     this.#ask = ask;
     this.#failed = failed;
+    this.#onRefused = onRefused;
     db.exec(SCHEMA);
   }
 
@@ -194,12 +201,14 @@ export class RigOutbox {
           // `rig.added`/`rig.proof`) is never deadlocked behind an earlier `settings`/`revoke`/`device`/`release` row.
           const row = this.#db.prepare("SELECT n, kind, body FROM rig_outbox WHERE ws = ? AND rig = ? ORDER BY (kind != 'added'), n LIMIT 1").get(ws, rig) as { n: number; kind: string; body: string } | undefined;
           if (row === undefined) return true;
+          const parsed = JSON.parse(row.body) as Json;
           try {
-            await this.#ask(rig, { method: `rig.${row.kind}`, workspace: ws, ...JSON.parse(row.body) });
+            await this.#ask(rig, { method: `rig.${row.kind}`, workspace: ws, ...parsed });
           } catch (error) {
             // Refused: it heard, and will not take it however often it is brought — except transient startup/waiting states.
             if (!(error instanceof PeerRefused) || isTransientRigRefusal(error.message)) return false;
             log.warn("rigs", "a rig refused what its person signed", { rig: rig.slice(0, 12), kind: row.kind, error: (error as Error).message });
+            this.#onRefused?.(ws, rig, row.kind, parsed, (error as Error).message);
           }
           this.#db.prepare("DELETE FROM rig_outbox WHERE n = ?").run(row.n);
         }

@@ -480,6 +480,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         held: ctx.has_predecessor(),
         crypto: rig_crypto,
       })
+      rig_grants.set_verify_add(make_rig_verify_add_fn(cloud, host_shim::wall_ms, rig_crypto))
       if rig_load_failed[0] {
         rig_grants.load_failed = true
       }

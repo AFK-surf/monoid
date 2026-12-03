@@ -587,6 +587,9 @@ export class Cloud {
   lock: KeptLock | null;
   /// The locks of the workspaces it joined, pinned there, by workspace (read from their files on first use).
   private joinedLocks = new Map<string, KeptLock | null>();
+  /// Ephemeral per-workspace staging for pre-binding personal logs offered during unverified moved-lock bootstrap
+  /// (mesh/lock-sync.ts); never persisted or shared with `PersonChains` until bound by workspace bodies.
+  readonly bootstrapStaged = new Map<string, Map<string, Entry[]>>();
   /// What joining each workspace named to pin (`pendingLock`), as its file has it, by workspace: kept only while the
   /// locks directory is watched, which tells when another process changes one (`reloadJoined`). `memberships` asks it
   /// of every joined workspace on each call, hundreds a second on a busy station.

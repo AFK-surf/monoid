@@ -140,6 +140,7 @@ pub struct RigAdds {
   missing_order : Array[String]
   mut get_persisted_override : Option[(String, String) -> Result[Option[form::Json], String]]
   mut put_persisted_override : Option[(String, String, form::Json) -> Result[Unit, String]]
+  mut delete_persisted_override : Option[(String, String) -> Result[Unit, String]]
 }
 
 pub fn RigAdds::new(deps : RigAddsDeps) -> RigAdds {
@@ -151,6 +152,7 @@ pub fn RigAdds::new(deps : RigAddsDeps) -> RigAdds {
     missing_order: [],
     get_persisted_override: None,
     put_persisted_override: None,
+    delete_persisted_override: None,
   }
 }
 
@@ -162,9 +164,11 @@ pub fn RigAdds::set_persistence(
   self : RigAdds,
   get_fn : (String, String) -> Result[Option[form::Json], String],
   put_fn : (String, String, form::Json) -> Result[Unit, String],
+  delete_fn : Option[(String, String) -> Result[Unit, String]] = None,
 ) -> Array[String] {
   self.get_persisted_override = Some(get_fn)
   self.put_persisted_override = Some(put_fn)
+  self.delete_persisted_override = delete_fn
   self.checked.clear()
   self.missing.clear()
   self.missing_order.clear()
@@ -342,6 +346,37 @@ pub fn RigAdds::take_result(
   self.checked.remove(k)
   (self.deps.on_changed)()
   Ok(())
+}
+
+///| Remove a stored `rig_adds` entry if it still matches `signed_json` (1:1 with Node `RigAdds.dropIfMatches`:
+///| clears undeliverable legacy pin-less rows permanently refused by an unpinned rig so `vouched` flips back to
+///| `false` and the owner gets the re-vouch UI without racing against a newer re-vouch).
+pub fn RigAdds::drop_if_matches(
+  self : RigAdds,
+  ws : String,
+  rig_id : String,
+  signed_json : form::Json,
+) -> Bool {
+  let cur = match self.get(ws, rig_id) {
+    Some(v) => v
+    None => return false
+  }
+  if form::json_stringify(cur) != form::json_stringify(signed_json) {
+    return false
+  }
+  match self.delete_persisted_override {
+    Some(del_fn) => match del_fn(ws, rig_id) {
+      Ok(_) => ()
+      Err(_) => return false
+    }
+    None => ()
+  }
+  let k = add_key(ws, rig_id)
+  self.stored.remove(k)
+  self.checked.remove(k)
+  self.record_missing(k)
+  (self.deps.on_changed)()
+  true
 }
 
 ///| Verify and store a rig add proof for `(ws, rig_id)`. Returns `None` on success or `Some(why)`.

@@ -171,6 +171,15 @@ pub fn attach_rig_adds_sqlite_persistence(
         Err(e) => Err(e)
       }
     },
+    delete_fn=Some(fn(ws : String, rig_id : String) -> Result[Unit, String] {
+      match core.store.require_open() {
+        Ok(sdb) => match sdb.delete_rig_add(ws, rig_id) {
+          Ok(_) => Ok(())
+          Err(e) => Err(e.message)
+        }
+        Err(e) => Err(e)
+      }
+    }),
   )
 }
 
@@ -647,6 +656,21 @@ pub fn rig_outbox_flush_one_with(
         RigOutboxSendResult::Ack => true
         RigOutboxSendResult::PermanentReject(why) => {
           log_fn("[rigs] warn: dropping rig_outbox rig." + row.kind + " for " + rig_id + ": " + why)
+          // When an unpinned rig permanently refuses a `rig.added` (e.g. legacy pre-fix DB row missing `pin`),
+          // clear the matching undeliverable `rig_adds` row so `vouched` flips back to `false` for owner re-vouch.
+          if row.kind == "added" {
+            match base_codec::json_parse(row.body) {
+              base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "signed") {
+                Some(sj) => {
+                  if rig_adds.drop_if_matches(ws, rig_id, station_rules_bridge::base_to_form(sj)) {
+                    tracker.forget(ws, rig_id)
+                  }
+                }
+                None => ()
+              }
+              _ => ()
+            }
+          }
           true
         }
         RigOutboxSendResult::TransientError(_) => false

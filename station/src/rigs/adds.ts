@@ -106,6 +106,19 @@ export class RigAdds {
     return null;
   }
 
+  /// Remove a stored `rig_adds` entry if it still matches `signed` (used when an unpinned rig permanently refuses a
+  /// legacy pin-less `rig.added`, so `vouched` flips back to `false` and the owner gets the re-vouch UI without racing
+  /// against a newer re-vouch).
+  dropIfMatches(ws: string, rig: string, signed: unknown): boolean {
+    if (signed === undefined || signed === null) return false;
+    const row = this.#db.prepare("SELECT body FROM rig_adds WHERE ws = ? AND rig = ?").get(ws, rig) as { body: string } | undefined;
+    if (row === undefined || row.body !== JSON.stringify(signed)) return false;
+    this.#db.prepare("DELETE FROM rig_adds WHERE ws = ? AND rig = ?").run(ws, rig);
+    this.#checked.delete(`${ws}\0${rig}`);
+    this.#cloud.rigsChanged?.();
+    return true;
+  }
+
   /// Whether `rig` is one of `ws`'s by what its person signed, as the lock stands now (a member taken out of the lock,
   /// or their device, takes their rigs with them).
   holds(ws: string, rig: Rig): boolean {

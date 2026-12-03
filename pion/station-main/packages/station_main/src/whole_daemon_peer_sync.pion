@@ -390,7 +390,7 @@ fn store_person_chain_and_save(
   }
 }
 
-let BOOTSTRAP_STAGE_MAX : Int = 64
+let BOOTSTRAP_STAGE_MAX : Int = 256
 
 /// Personal-log geneses already named or bound by workspace `ws`'s pinned lock (root + pre-move/effective bound
 /// persons + `workspace_needed_person_geneses`): during unverified bootstrap, only these geneses may touch shared
@@ -839,8 +839,9 @@ fn handle_whole_peer_lock_bodies_sync(
       match bootstrap_crypto {
         Some(lc) => {
           // Newly accepted root/admin bodies may bind additional admin logs staged earlier in this same
-          // bootstrap pass; promote newly bound geneses and re-apply the offered bodies (bounded to 4 hops).
-          for _hop in 0..<4 {
+          // bootstrap pass; promote newly bound geneses and re-apply the offered bodies until fixed point
+          // (each hop strictly removes >= 1 genesis from staging, so bounded by `BOOTSTRAP_STAGE_MAX`).
+          for _hop in 0..<BOOTSTRAP_STAGE_MAX {
             if promote_staged_bootstrap_logs(cloud, lc, ws, now_secs) == 0 {
               break
             }

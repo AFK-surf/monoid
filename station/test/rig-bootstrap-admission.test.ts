@@ -606,10 +606,22 @@ test("dual-sig rig.added on bootstrap (valid pin + forged outer signed) pins loc
   }
 });
 
-test("bodiesSyncWith chunks >4096 bodies across multiple lock.bodies.offer batches when bootstrap receiver returns empty hashes", async () => {
+test("bodiesSyncWith chunks 4097 full-sized member bodies within the 1 MiB mesh wire envelope cap", async () => {
   const total = 4097;
+  const MAX_WIRE = 1024 * 1024;
   const bodiesMap = new Map<string, unknown>();
-  for (let i = 0; i < total; i++) bodiesMap.set(`h${i}`, { idx: i });
+  for (let i = 0; i < total; i++) {
+    bodiesMap.set(`h${i}`, {
+      ws: WS,
+      kind: "member",
+      sub: `user-${String(i).padStart(5, "0")}-long-member-identifier`,
+      email: `user-${String(i).padStart(5, "0")}.member@example.invalid`,
+      role: "member",
+      lock: `${String(i).padStart(64, "a")}`,
+      prev: `${String(i).padStart(64, "b")}`,
+      salt: `${String(i).padStart(32, "0")}`,
+    });
+  }
   const peerKey = ed().hex;
   const fakeCloud = {
     home: () => WS,
@@ -620,12 +632,16 @@ test("bodiesSyncWith chunks >4096 bodies across multiple lock.bodies.offer batch
   } as unknown as Cloud;
   const received: unknown[] = [];
   let batches = 0;
+  let maxEnvelopeBytes = 0;
   await bodiesSyncWith(
     fakeCloud,
-    async (_peer, _ws, req) => {
+    async (_peer, ws, req) => {
+      const wireBytes = Buffer.byteLength(JSON.stringify({ workspace: ws, request: req }) + "\n", "utf8");
+      if (wireBytes > MAX_WIRE) throw new Error("peer request too large");
       if (req.method === "lock.bodies.kept") return { hashes: [] };
       if (req.method === "lock.bodies.offer") {
         batches++;
+        if (wireBytes > maxEnvelopeBytes) maxEnvelopeBytes = wireBytes;
         received.push(...(req.bodies as unknown[]));
         return { taken: (req.bodies as unknown[]).length };
       }
@@ -634,8 +650,9 @@ test("bodiesSyncWith chunks >4096 bodies across multiple lock.bodies.offer batch
     peerKey,
     WS,
   );
-  assert.equal(batches, 2, "4097 bodies sent in 2 batches (4096 + 1)");
-  assert.equal(received.length, total, "all 4097 bodies delivered");
+  assert.ok(batches >= 3, `expected >=3 byte-bounded batches for ~1.2 MB of member bodies, got ${batches}`);
+  assert.ok(maxEnvelopeBytes < MAX_WIRE, `every offer envelope must stay under 1 MiB (got ${maxEnvelopeBytes})`);
+  assert.equal(received.length, total, "all 4097 full-sized member bodies delivered");
 });
 
 test("enqueueRigAddRecovery selects matching owner personal lock across multiple logs and recovers unpinned rig via RigOutbox", async () => {
@@ -723,6 +740,217 @@ test("enqueueRigAddRecovery selects matching owner personal lock across multiple
       assert.equal(await outbox.flush(WS, rigKey), true, "outbox delivers recovered rig.added with pin and matching aliceRigLog chain");
       assert.equal(rigCloud.pendingLock(WS), entryHash(w.first), "unpinned rig wrote pending lock hash");
       assert.equal(rigCloud.leftOut(WS), "pending", "rig transitioned from unpinned to pending");
+      // Before workspace lock is pinned, outer workspace-key `wsSigned` is NOT exposed as proof yet.
+      assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.proof" }), { add: null }, "unverified outer add stays held until workspace lock is pinned");
+
+      // Now the rig pins the workspace lock `[w.first, addS3]` (where third station `s3` is a member of the workspace
+      // lock, NOT `g1`): pending workspace-key `wsSigned` is verified via `addRefusal` and promoted automatically, so
+      // an offline third station (`s3`) coming online later dials `rig.proof` over real mesh and accepts the rig!
+      const s3Ep = await bind();
+      const s3Key = s3Ep.id();
+      const s3Entry = signEntry(
+        { v: 1, ws: WS, seq: 1, prev: entryHash(w.first), at: NOW, kind: "station", body: { key: s3Key, name: "peer-s3" } },
+        w.alice.app.signer,
+      );
+      rigCloud.state!.joined![0]!.peers.push({ id: s3Key, name: "peer-s3" });
+      rigCloud.takeLock([w.first, s3Entry], WS);
+      // Update rig's joined peer list to include `s3` so `s3` is in `rigCloud`'s roster.
+      const s3Dir = mkdtempSync(join(tmpdir(), "rig-rec-s3-"));
+      try {
+        writeState(s3Dir, {
+          origin: "https://app.still.fail",
+          station: s3Key,
+          workspace: WS,
+          workspace_name: "Team",
+          name: "peer-s3",
+          relay_url: "",
+          relay_urls: [],
+          grant_keys: { keys: [] },
+          peers: [{ id: g1Key, name: "peer-a" }, { id: s3Key, name: "peer-s3" }],
+          revocations: [],
+          rigs: [rigMeta],
+        });
+        const s3Cloud = new Cloud(s3Dir, false);
+        s3Cloud.takeLock([w.first, s3Entry]);
+        s3Cloud.peersCurrent = true;
+        const s3Db = new DatabaseSync(":memory:");
+        const s3Adds = new RigAdds({ db: s3Db, cloud: s3Cloud, chain: (g) => personChainsOf(s3Cloud).kept(g), now: () => NOW });
+        const s3Call = peerCall(s3Ep, s3Cloud, (id) => ({ id, relays: [], addrs: [] }));
+        try {
+          const gotProof = await s3Call(rigKey, WS, { method: "rig.proof" });
+          assert.equal(gotProof.add?.sig.key, wsSigned.sig.key, "third station receives promoted workspace-key proof over real mesh");
+          assert.equal(s3Adds.take(WS, rigMeta, gotProof.add), null, "third station accepts promoted rig.proof");
+          assert.equal(s3Adds.holds(WS, rigMeta), true, "third station vouches rig from promoted proof");
+        } finally {
+          s3Call.close?.();
+        }
+      } finally {
+        await s3Ep.close();
+        rmSync(s3Dir, { recursive: true, force: true });
+      }
+    } finally {
+      g1Call.close?.();
+      await made.close();
+      await Promise.all([g1Ep.close(), rigEp.close()]);
+    }
+  } finally {
+    rmSync(g1Dir, { recursive: true, force: true });
+    rmSync(rigDir, { recursive: true, force: true });
+  }
+});
+
+test("legacy pin-less rig_adds permanently refused by unpinned rig clears via dropIfMatches so owner re-vouch UI appears", async () => {
+  const w = world();
+  const h = world(WS2);
+  const aliceRigLog = new Log("alice");
+  const mesh = memoryMesh();
+  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  const [g1Ep, rigEp] = await Promise.all([bind(), bind()]);
+  const g1Key = g1Ep.id();
+  const rigKey = rigEp.id();
+
+  const g1Dir = mkdtempSync(join(tmpdir(), "rig-leg-g1-"));
+  const rigDir = mkdtempSync(join(tmpdir(), "rig-leg-rig-"));
+  try {
+    const rigMeta = { id: rigKey, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" };
+    writeState(g1Dir, {
+      origin: "https://app.still.fail", station: g1Key, workspace: WS, workspace_name: "Team", name: "peer-a",
+      relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [{ id: g1Key, name: "peer-a" }], revocations: [], rigs: [rigMeta],
+    });
+    const g1Cloud = new Cloud(g1Dir, false);
+    g1Cloud.takeLock([w.first]);
+    g1Cloud.peersCurrent = true;
+    const db = new DatabaseSync(":memory:");
+    const adds = new RigAdds({ db, cloud: g1Cloud, chain: (g) => personChainsOf(g1Cloud).kept(g), now: () => NOW });
+    g1Cloud.rigVouched = (ws, r) => adds.holds(ws, r);
+    // Legacy pre-fix DB state: valid workspace-key `add` with `pin = NULL`, outbox empty!
+    const addBody: AddBody = { v: 1, sub: "alice", ws: WS, rig: rigKey, at: NOW, lock: entryHash(w.first) };
+    const wsSigned = says("add", addBody, w.alice.app.signer);
+    assert.equal(adds.take(WS, rigMeta, wsSigned, null), null);
+    assert.equal(adds.holds(WS, rigMeta), true, "pre-fix station initially considers rig vouched");
+
+    writeState(rigDir, {
+      origin: "https://app.still.fail", station: rigKey, workspace: WS2, workspace_name: "Home", name: "box",
+      relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [], revocations: [],
+      joined: [{
+        workspace: WS, workspace_name: "Team", name: "rig-a", peers: [{ id: g1Key, name: "peer-a" }],
+        revocations: [], locked: true, rig: { owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: aliceRigLog.genesis },
+      }],
+    });
+    const rigCloud = new Cloud(rigDir, false);
+    rigCloud.takeLock([h.first]);
+    rigCloud.peersCurrent = true;
+    const rigBus = new PeerBus({ sleep: () => new Promise<void>(() => {}) });
+    const made = new Rig({ data: rigDir, cloud: rigCloud, bus: rigBus, busy: () => false, stop: () => {}, running: () => [] });
+    await serveOn(rigEp, rigCloud, rigBus);
+    const g1Call = peerCall(g1Ep, g1Cloud, (id) => ({ id, relays: [], addrs: [] }));
+
+    try {
+      let dropped = false;
+      const outbox = new RigOutbox(
+        db,
+        (r, req) => g1Call(r, WS, req),
+        () => {},
+        (ws, rig, kind, body) => {
+          if (kind === "added" && adds.dropIfMatches(ws, rig, body?.signed)) dropped = true;
+        },
+      );
+      assert.equal(enqueueRigAddRecovery(WS, rigMeta, adds, outbox, g1Cloud), true);
+      assert.equal(await outbox.flush(WS, rigKey), true, "permanent refusal drains outbox row");
+      assert.equal(dropped, true, "onRefused dropped undeliverable legacy pin-less rig_adds row");
+      assert.equal(adds.holds(WS, rigMeta), false, "vouched flips to false so owner sees re-vouch UI");
+
+      // Guard: dropIfMatches MUST NOT drop a newer re-vouched entry!
+      const freshWsSigned = says("add", { ...addBody, at: NOW + 10 }, w.alice.app.signer);
+      const freshPin = says("add", { ...addBody, at: NOW + 10 }, aliceRigLog.app.key);
+      assert.equal(adds.take(WS, rigMeta, freshWsSigned, freshPin), null);
+      assert.equal(adds.dropIfMatches(WS, rigKey, wsSigned), false, "stale refusal must never drop newer re-vouch");
+      assert.equal(adds.holds(WS, rigMeta), true);
+    } finally {
+      g1Call.close?.();
+      await made.close();
+      await Promise.all([g1Ep.close(), rigEp.close()]);
+    }
+  } finally {
+    rmSync(g1Dir, { recursive: true, force: true });
+    rmSync(rigDir, { recursive: true, force: true });
+  }
+});
+
+test("6-hop transitive admin delegation chain converges in a single personSyncWith + bodiesSyncWith pass during bootstrap", async () => {
+  const w = world();
+  handover(w);
+  const h = world(WS2);
+  const mesh = memoryMesh();
+  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  const [g1Ep, rigEp] = await Promise.all([bind(), bind()]);
+  const g1Key = g1Ep.id();
+  const rigKey = rigEp.id();
+
+  // Build 6 transitive admins: root (alice) -> admin1 -> admin2 -> admin3 -> admin4 -> admin5 -> admin6 -> g1Key.
+  const admins: Log[] = [];
+  let prevAuthor = w.alice;
+  for (let i = 1; i <= 6; i++) {
+    const sub = `adm-${i}`;
+    const adm = new Log(sub);
+    admins.push(adm);
+    prevAuthor.say("member", { sub, email: `${sub}@example.com`, role: "admin", lock: adm.genesis });
+    prevAuthor = adm;
+  }
+  prevAuthor.say("station", { key: g1Key });
+  const bodies: unknown[] = [...w.alice.bodies.values(), ...w.bob.bodies.values(), ...w.carol.bodies.values(), ...admins.flatMap((a) => [...a.bodies.values()])];
+
+  const g1Dir = mkdtempSync(join(tmpdir(), "rig-6hop-g1-"));
+  const rigDir = mkdtempSync(join(tmpdir(), "rig-6hop-rig-"));
+  try {
+    writeState(g1Dir, {
+      origin: "https://app.still.fail", station: g1Key, workspace: WS, workspace_name: "Team", name: "peer-6hop",
+      relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [{ id: g1Key, name: "peer-6hop" }], revocations: [],
+      rigs: [{ id: rigKey, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" }],
+    });
+    const g1Cloud = new Cloud(g1Dir, false);
+    g1Cloud.takeLock([w.first, w.moved]);
+    const g1Chains = personChainsOf(g1Cloud);
+    g1Chains.take(w.alice.genesis, "alice", w.alice.entries, WS, true);
+    for (let i = 0; i < admins.length; i++) {
+      g1Chains.take(admins[i]!.genesis, `adm-${i + 1}`, admins[i]!.entries, WS, true);
+    }
+    g1Cloud.takeBodies(null, bodies);
+    g1Cloud.peersCurrent = true;
+    const g1Rig = { id: rigKey, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" };
+    const g1Db = new DatabaseSync(":memory:");
+    const g1Adds = new RigAdds({ db: g1Db, cloud: g1Cloud, chain: (g) => g1Chains.kept(g), now: () => NOW });
+    assert.equal(g1Adds.take(WS, g1Rig, says("add", { v: 1, sub: "alice", ws: WS, rig: rigKey, at: NOW }, w.alice.app.key)), null);
+    g1Cloud.rigVouched = (ws, r) => g1Adds.holds(ws, r);
+    assert.ok(g1Cloud.locked(null)?.state?.stations.has(g1Key), "sender's effective lock includes 6-hop station g1");
+
+    writeState(rigDir, {
+      origin: "https://app.still.fail", station: rigKey, workspace: WS2, workspace_name: "Home", name: "box",
+      relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [], revocations: [],
+      joined: [{
+        workspace: WS, workspace_name: "Team", name: "rig-a", peers: [{ id: g1Key, name: "peer-6hop" }],
+        revocations: [], locked: true, rig: { owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: w.alice.genesis },
+      }],
+    });
+    const rigCloud = new Cloud(rigDir, false);
+    rigCloud.takeLock([h.first]);
+    rigCloud.takeLock([w.first, w.moved], WS);
+    rigCloud.peersCurrent = true;
+    assert.equal(rigCloud.waiting(WS), true);
+
+    const rigBus = new PeerBus({ sleep: () => new Promise<void>(() => {}) });
+    const made = new Rig({ data: rigDir, cloud: rigCloud, bus: rigBus, busy: () => false, stop: () => {}, running: () => [] });
+    await serveOn(rigEp, rigCloud, rigBus);
+    const g1Call = peerCall(g1Ep, g1Cloud, (id) => ({ id, relays: [], addrs: [] }));
+
+    try {
+      // Single pass of production personSyncWith + bodiesSyncWith MUST converge all 6 admin hops!
+      await personSyncWith(g1Chains, g1Call, rigKey, WS);
+      await bodiesSyncWith(g1Cloud, g1Call, rigKey, WS);
+      assert.equal(rigCloud.waiting(WS), false, "rig exited waiting after single 6-hop sync pass");
+      assert.ok(rigCloud.locked(WS)?.state?.stations.has(g1Key), "6-hop station g1 admitted into rig's effective lock in one pass");
+      assert.equal(rigCloud.bootstrapStaged.has(WS), false, "ephemeral staging cleared once sync completed");
+      assert.ok((await g1Call(rigKey, WS, { method: "rig.describe" }))?.rig !== null, "g1 can now call rig.describe normally");
     } finally {
       g1Call.close?.();
       await made.close();

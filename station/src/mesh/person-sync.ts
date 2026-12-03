@@ -133,6 +133,30 @@ export function answerBodies(
 
 /// How many bodies one offer brings at most.
 const BODIES_OFFERED = 4096;
+/// Byte budget for a single `lock.bodies.offer` peer envelope (well under mesh `MAX_MESSAGE` = 1 MiB).
+export const BODIES_OFFER_MAX_BYTES = 512 * 1024;
+
+/// Split `bodies` into chunks that respect BOTH `maxCount` and `maxBytes` for the serialized
+/// `{ workspace, request: { method: "lock.bodies.offer", bodies } }\n` wire envelope.
+export function chunkBodiesForOffer(ws: string, bodies: unknown[], maxCount = BODIES_OFFERED, maxBytes = BODIES_OFFER_MAX_BYTES): unknown[][] {
+  if (bodies.length === 0) return [];
+  const overhead = Buffer.byteLength(JSON.stringify({ workspace: ws, request: { method: "lock.bodies.offer", bodies: [] } }), "utf8") + 16;
+  const chunks: unknown[][] = [];
+  let cur: unknown[] = [];
+  let curBytes = overhead;
+  for (const body of bodies) {
+    const bodyBytes = Buffer.byteLength(JSON.stringify(body), "utf8") + 1;
+    if (cur.length > 0 && (cur.length >= maxCount || curBytes + bodyBytes > maxBytes)) {
+      chunks.push(cur);
+      cur = [];
+      curBytes = overhead;
+    }
+    cur.push(body);
+    curBytes += bodyBytes;
+  }
+  if (cur.length > 0) chunks.push(cur);
+  return chunks;
+}
 
 /// Brings one peer and this station level in workspace `ws`'s bodies: gives it those it lacks of what this station
 /// gives it, and asks for those it says it has that this station lacks. A station from before answers none.
@@ -149,8 +173,21 @@ export async function bodiesSyncWith(cloud: Cloud, call: PeerCall, peer: string,
   const theirs = new Set((Array.isArray(said?.hashes) ? said.hashes : []).filter((h: unknown): h is string => typeof h === "string"));
   const given = bodiesGiven(cloud, ws, peer);
   const lacks = [...given].filter(([h]) => !theirs.has(h)).map(([, b]) => b);
-  for (let i = 0; i < lacks.length; i += BODIES_OFFERED) {
-    await call(peer, ws, { method: "lock.bodies.offer", bodies: lacks.slice(i, i + BODIES_OFFERED) });
+  let pending = chunkBodiesForOffer(ws, lacks);
+  // If `lacks` spans multiple chunks and a later chunk binds an admin whose bodies were in an earlier chunk,
+  // re-offer incomplete earlier chunks until a full pass makes zero new progress (bounded by chunk count).
+  for (let pass = 0; pass < pending.length || pass === 0; pass++) {
+    if (pending.length === 0) break;
+    const incomplete: unknown[][] = [];
+    let progress = 0;
+    for (const batch of pending) {
+      const res: any = await call(peer, ws, { method: "lock.bodies.offer", bodies: batch });
+      const taken = Number.isSafeInteger(res?.taken) ? res.taken : batch.length;
+      progress += taken;
+      if (taken < batch.length) incomplete.push(batch);
+    }
+    if (incomplete.length === 0 || progress === 0 || pending.length === 1) break;
+    pending = incomplete;
   }
   const have = cloud.bodies(w);
   const want = [...theirs].filter((h) => !have.has(h as string));

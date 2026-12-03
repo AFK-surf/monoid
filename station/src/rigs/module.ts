@@ -193,7 +193,19 @@ export const RigsLive = Layer.effectDiscard(
     yield* Effect.addFinalizer(() => Effect.promise(() => time.close()));
 
     // What waits for a rig (what its person signed, a grant it has not taken), brought again until it gets there.
-    const outbox = new RigOutbox(db, ask, (ws, rig) => carry.later(ws, rig));
+    const outbox = new RigOutbox(
+      db,
+      ask,
+      (ws, rig) => carry.later(ws, rig),
+      (ws, rig, kind, body) => {
+        // When an unpinned rig permanently refuses a `rig.added` (e.g. legacy pre-fix DB row missing `pin`), clear the
+        // matching undeliverable `rig_adds` row so `vouched` flips back to `false` and the owner gets the re-vouch UI.
+        if (kind === "added" && adds.dropIfMatches(ws, rig, body?.signed)) {
+          asked.delete(key(ws, rig));
+          tell(ws);
+        }
+      },
+    );
     const queue = outbox.queue.bind(outbox);
     const flush = outbox.flush.bind(outbox);
     const carry: RigCarry = carrying(outbox, () => requests, time);
@@ -270,6 +282,18 @@ export const RigsLive = Layer.effectDiscard(
       tellTimers.clear();
     }));
 
+    const proofHealed = new Set<string>();
+    const healMissingProof = (ws: string, rigId: string, d: Described | null, boot: unknown) => {
+      if (d === null || d.proof === true) return;
+      if (cloud.locked(ws === cloud.home() ? null : ws) === null) return;
+      const rigObj = cloud.rigsNamed(ws).find((r) => r.id === rigId);
+      if (rigObj === undefined || !adds.holds(ws, rigObj)) return;
+      const pk = `${ws}\0${rigId}\0${String(boot ?? "")}`;
+      if (proofHealed.has(pk)) return;
+      proofHealed.add(pk);
+      enqueueRigAddRecovery(ws, rigObj, adds, outbox, cloud);
+    };
+
     /// How a rig says it is (it told, or was asked): kept; what waited for it brought; this station's grants it no
     /// longer lists ended, with why when it said.
     const take = (ws: string, rig: string, answer: Json, coalesce = false) => {
@@ -286,6 +310,10 @@ export const RigsLive = Layer.effectDiscard(
           if (r.delivered === true && there === undefined) requests.endedThere(r.id, endedWords("over"));
           else if (r.delivered === true && there !== undefined) requests.heldThere(r.id, there.until);
         }
+        // If a vouched rig reports no stored proof after entering trusted mode (e.g. dual-sig bootstrap followed by
+        // restart before proof promotion), re-send `rig.added` over the now-verified workspace channel so other stations
+        // can verify `rig.proof`.
+        healMissingProof(ws, rig, d, answer?.boot);
       }
       void carry.now(ws, rig);
       if (coalesce) tellSoon(ws);
@@ -326,6 +354,7 @@ export const RigsLive = Layer.effectDiscard(
         heard.delete(k);
         order.forget(k);
         const [ws, rig] = k.split("\0") as [string, string];
+        for (const pk of proofHealed) if (pk.startsWith(`${ws}\0${rig}\0`)) proofHealed.delete(pk);
         carry.forget(ws, rig);
       }
       pumpMeet();
@@ -412,8 +441,10 @@ export const RigsLive = Layer.effectDiscard(
     remote.setRigs(async (workspace, session, rig, answer) => {
       // (it answered: what waits for it is brought now, not waited for here; if it was unreached while vouched,
       // ensure a recovery `rig.added` is queued and retried so rolling upgrades self-heal without waiting for restart)
-      if (answer !== null) void carry.now(workspace, rig.id);
-      else if (adds.holds(workspace, rig) && enqueueRigAddRecovery(workspace, rig, adds, outbox, cloud)) void carry.now(workspace, rig.id);
+      if (answer !== null) {
+        healMissingProof(workspace, rig.id, describedOf(answer), answer?.boot);
+        void carry.now(workspace, rig.id);
+      } else if (adds.holds(workspace, rig) && enqueueRigAddRecovery(workspace, rig, adds, outbox, cloud)) void carry.now(workspace, rig.id);
       else if (outbox.has(workspace, rig.id)) void carry.now(workspace, rig.id);
       const d = answer === null ? heard.get(key(workspace, rig.id))?.rig ?? null : describedOf(answer);
       const whose = `${rig.owner_name || rig.owner_email || rig.owner}${rig.owner_name && rig.owner_email ? ` <${rig.owner_email}>` : ""}`;

@@ -734,3 +734,133 @@ test "rig_bootstrap: ephemeral staging promotes post-move admin log on lock.bodi
     None => panic("expected effective lock")
   }
 }
+
+test "rig_bootstrap: dual-sig workspace-key add promotes after lock pin, forged outer is discarded, and permanent refusal clears legacy rig_adds" {
+  let now_s : Int64 = 1796000000L
+  let now_ms : Int64 = now_s * 1000L
+  let (_, st_pub, _) = test_wd_seed(231)
+  let (lin_seed, lin_pub, _) = test_wd_seed(232)
+  let (ws_dev_seed, ws_dev_pub, _) = test_wd_seed(233)
+  let (forger_seed, forger_pub, _) = test_wd_seed(234)
+  let (_, peer_a, _) = test_wd_seed(235)
+  let ws_home = "ws-home-prom"
+  let ws_join = "ws-join-prom"
+  let (lin_gen, lin_root) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin")
+  // Build workspace lock genesis containing Lin's workspace app device `ws_dev_pub` (with own=true).
+  let ws_gen = test_wd_sign_entry(ws_dev_seed, ws_dev_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws_join)),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(now_s.to_double())),
+    ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("owner", form::Json::Str("sub-lin")),
+      ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+      ("rp_id", form::Json::Str("app.still.fail")),
+      ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+      ("members", form::Json::Arr([
+        form::Json::Obj([
+          ("sub", form::Json::Str("sub-lin")),
+          ("email", form::Json::Str("lin@example.com")),
+          ("role", form::Json::Str("owner")),
+        ]),
+      ])),
+      ("devices", form::Json::Arr([
+        form::Json::Obj([
+          ("id", form::Json::Str(ws_dev_pub)),
+          ("sub", form::Json::Str("sub-lin")),
+          ("kind", form::Json::Str("app")),
+          ("label", form::Json::Str("Lin WS")),
+          ("sign_key", form::Json::Str("ed25519:" + ws_dev_pub)),
+          ("own", form::Json::Bool(true)),
+        ]),
+      ])),
+      ("stations", form::Json::Arr([])),
+    ])),
+  ])
+  let ws_gen_h = station_cloud::hash_of_entry(ws_gen)
+
+  let mfs = MemCloudFs::new()
+  let ops_mem = MemFs::new()
+  let cs = station_cloud::CloudState::{
+    provider: None, origin: "https://app.still.fail", station: st_pub, workspace: ws_home,
+    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, name: "box",
+    relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
+    relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
+    grant_keys: base_codec::json_obj([]), peers: [], revocations: [], gateway_keys: None,
+    removed_at: None, removed_code: None,
+    joined: [
+      station_cloud::Joined::{
+        workspace: ws_join, workspace_name: "Team", workspace_emoji: None, workspace_icon: None,
+        name: "rig-a", peers: [rsec_peer_json(peer_a, "peer-a")], revocations: [], locked: true,
+        rigs: None, ways: None,
+        rig: Some(station_cloud::RigSelf::{ owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", person: lin_root }),
+      },
+    ],
+    rigs: [], ways: None, rig: None, rig_pending: Map::new(), full_pending: Map::new(), rig_due: [],
+  }
+  test_wd_assert(station_cloud::write_state("/rboot-prom", cs, mfs.as_fs()) is Ok(_), "write_state")
+  let cloud = station_cloud::CloudStore::open("/rboot-prom", mfs.as_fs())
+  let cfg = station_whole::WholeCoreConfig::{
+    station_id: st_pub, station_build: "0.1.0", data_dir: "/rboot-prom", drive_roots: [], drive_protected: [],
+    assets_dir: "/rboot-prom/assets", runner_bin: "", mcp_port: 0, home_workspace: ws_home,
+    allowed_workspaces: [ws_home], rig_workspaces: [], rig_owner_email: "", rig_owner_name: "", rig_person_lock_id: "",
+  }
+  let core = test_init_pre_handover_with_deps(
+    cfg, MemDriveFs::new().fs(), None, test_noop_fs(), test_noop_proc_backend(),
+    fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) }, None, fn() -> Int64 { now_ms }, held_rig=false,
+  )
+  wire_whole_rig_persistence(core, cloud, ops_mem.ops(), "/rboot-prom", "/", 101)
+
+  let add_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws_join)), ("rig", form::Json::Str(st_pub)),
+    ("sub", form::Json::Str("sub-lin")), ("at", form::Json::Num(now_s.to_double())),
+    ("lock", form::Json::Str(ws_gen_h)),
+  ])
+  let ws_signed = wa1_make_rig_stmt(ws_dev_seed, ws_dev_pub, station_rig::Kind::Add, add_body)
+  let pin_signed = wa1_make_rig_stmt(lin_seed, lin_pub, station_rig::Kind::Add, add_body)
+  let forged_outer = wa1_make_rig_stmt(forger_seed, forger_pub, station_rig::Kind::Add, add_body)
+
+  // 1. Dual-sig with valid workspace-key outer + valid owner pin on bootstrap: held in memory, NOT served before lock pins!
+  let dual_valid = form::Json::Obj([("signed", ws_signed), ("pin", pin_signed), ("chain", form::Json::Arr([lin_gen]))])
+  test_wd_assert(core.handle_peer_rpc(peer_a, ws_join, "rig.added", dual_valid, now_ms, require_person_trust=true) is Ok(_), "dual valid accepted")
+  test_wd_assert(core.rig.grants.proof(ws_join) is None, "pending workspace-key add not served while unpinned")
+
+  // 2. Pin workspace lock `ws_gen` -> `proof()` verifies via `add_refusal` and promotes `ws_signed`!
+  test_wd_assert(cloud.take_lock([ws_gen], Some(now_s.to_double()), ws=Some(ws_join)) is Ok(_), "pin ws_gen")
+  match core.rig.grants.proof(ws_join) {
+    Some(p) => test_wd_assert(p.sig.key == "ed25519:" + ws_dev_pub, "valid workspace-key add promoted once lock pinned")
+    None => panic("expected promoted workspace-key proof")
+  }
+
+  // 3. Dual-sig with forged outer + valid pin after lock pinned MUST NOT overwrite promoted proof!
+  let dual_forged = form::Json::Obj([("signed", forged_outer), ("pin", pin_signed), ("chain", form::Json::Arr([lin_gen]))])
+  test_wd_assert(core.handle_peer_rpc(peer_a, ws_join, "rig.added", dual_forged, now_ms, require_person_trust=true) is Ok(_), "dual forged handled")
+  match core.rig.grants.proof(ws_join) {
+    Some(p) => test_wd_assert(p.sig.key == "ed25519:" + ws_dev_pub, "forged outer must NOT overwrite valid proof after lock pin")
+    None => panic("valid proof must remain")
+  }
+
+  // 4. RigAdds::drop_if_matches clears legacy row on exact match and preserves newer re-vouch!
+  let lock_state = match cloud.locked(now_s.to_double(), ws=Some(ws_join)) {
+    Some(eff) => match eff.state { Some(ls) => ls, None => panic("lock state") }
+    None => panic("locked")
+  }
+  let adds = station_rig::RigAdds::new(station_rig::RigAddsDeps::{
+    lock_for: fn(w : String) -> Option[(lock::LockState, Option[String])] {
+      if w == ws_join { Some((lock_state, Some(ws_gen_h))) } else { None }
+    },
+    person_chain: fn(_g : String) -> Option[Array[form::Json]] { None },
+    now_secs: fn() -> Int64 { now_s },
+    on_changed: fn() -> Unit {},
+    crypto: station_rig::default_rig_crypto(),
+    get_persisted: None,
+    put_persisted: None,
+  })
+  test_wd_assert(adds.take(ws_join, st_pub, "sub-lin", ws_signed) is None, "take legacy ws_signed")
+  test_wd_assert(adds.holds(ws_join, st_pub, "sub-lin"), "initially vouched")
+  test_wd_assert(!adds.drop_if_matches(ws_join, st_pub, forged_outer), "mismatched signed must not drop")
+  test_wd_assert(adds.drop_if_matches(ws_join, st_pub, ws_signed), "exact match drops legacy add")
+  test_wd_assert(!adds.holds(ws_join, st_pub, "sub-lin"), "vouched flips to false after drop_if_matches")
+}

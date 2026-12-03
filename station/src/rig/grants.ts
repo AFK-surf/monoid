@@ -131,6 +131,9 @@ export type GrantsDeps = {
   cut?: (workspace: string, device: string, station: string | null, session: string | null) => void;
   /// Anything a station shows of this rig in `workspace` changed (grants, settings, devices).
   changed: (workspace: string) => void;
+  /// Optional workspace-lock check for promoting an unverified dual-signature outer `rig.added` proof once the
+  /// workspace lock is ready: `null` = lock still pending/waiting, `true` = valid, `false` = invalid/refused.
+  verifyAdd?: (workspace: string, signed: Signed<AddBody>) => boolean | null;
   /// The process before this one still runs (a launcher's handover) and may change the record yet: what is read now is
   /// only held, not acted on (no grant ends, nothing is written), until `reload` reads it again once that one is gone.
   held?: boolean;
@@ -145,6 +148,9 @@ export class RigGrants {
   #kept: Kept = emptyKept();
   #armed: (() => void) | null = null;
   readonly #file: PrivateFile;
+  /// Ephemeral dual-signature outer `rig.added` proofs held in memory until `verifyAdd` confirms them against the
+  /// workspace lock (never persisted or exposed by `proof()` unverified).
+  readonly #pendingAdds = new Map<string, Signed<AddBody>>();
   /// Read while the process before this one may still change the record (`GrantsDeps.held`), until `reload`.
   #held: boolean;
   #closed = false;
@@ -487,8 +493,15 @@ export class RigGrants {
         }
       }
       if (saveOuter) {
+        this.#pendingAdds.delete(workspace);
         this.#kept.adds[workspace] = s;
         this.#save();
+      } else {
+        // Hold the outer workspace-key `signed` in memory only (never persisted or served unverified) so once the
+        // workspace lock is pinned & synced, `promotePendingAdd` can verify it against workspace rules and publish it
+        // for any station that missed the initial broadcast.
+        this.#pendingAdds.set(workspace, s);
+        this.promotePendingAdd(workspace);
       }
       return { lock: checked.body.lock ?? null };
     }
@@ -504,6 +517,7 @@ export class RigGrants {
       personError = error;
     }
     if (!personVerified && requirePersonTrust) throw personError;
+    this.#pendingAdds.delete(workspace);
     this.#kept.adds[workspace] = s;
     this.#save();
     return { lock };
@@ -555,6 +569,7 @@ export class RigGrants {
     if (ws in this.#kept.scopedGrants) { delete this.#kept.scopedGrants[ws]; changed = true; }
     if (ws in this.#kept.settings) { delete this.#kept.settings[ws]; changed = true; }
     if (ws in this.#kept.adds) { delete this.#kept.adds[ws]; changed = true; }
+    this.#pendingAdds.delete(ws);
     if (ws in this.#kept.devices) { delete this.#kept.devices[ws]; changed = true; }
     if (ws in this.#kept.deviceSettings) { delete this.#kept.deviceSettings[ws]; changed = true; }
     if (ws in this.#kept.wsPersons) { delete this.#kept.wsPersons[ws]; changed = true; }
@@ -564,7 +579,22 @@ export class RigGrants {
     }
   }
 
+  /// Promote a pending dual-signature outer `rig.added` proof once the workspace lock can verify it via `verifyAdd`.
+  /// Discards invalid/forged pending proofs without touching any existing stored proof.
+  promotePendingAdd(workspace: string): boolean {
+    const pending = this.#pendingAdds.get(workspace);
+    if (pending === undefined || this.#held) return false;
+    const verdict = this.#d.verifyAdd?.(workspace, pending) ?? null;
+    if (verdict === null) return false;
+    this.#pendingAdds.delete(workspace);
+    if (!verdict) return false;
+    this.#kept.adds[workspace] = pending;
+    this.#save();
+    return true;
+  }
+
   proof(workspace: string): Signed<AddBody> | null {
+    this.promotePendingAdd(workspace);
     return this.#kept.adds[workspace] ?? null;
   }
 

@@ -1868,6 +1868,19 @@ pub fn Store::put_rig_add(
   })
 }
 
+pub fn Store::delete_rig_add(
+  self : Store,
+  ws : String,
+  rig : String,
+) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(self.db, "st_delete_rig_add", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match t.run("DELETE FROM rig_adds WHERE ws = ?1 AND rig = ?2", [base_codec::json_str(ws), base_codec::json_str(rig)]) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+}
+
 // ── Rig outbox (`rig_outbox`, 1:1 with Node `station/src/rigs/module.ts:43-50, 161-189`) ──
 
 pub struct RigOutboxRow {
