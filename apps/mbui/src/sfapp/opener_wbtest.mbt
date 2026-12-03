@@ -334,6 +334,41 @@ test "small: chat-lineage breadcrumb navigates and chat-subchats-pop sheet exclu
 }
 
 ///|
+/// The sessions on the phone's stack, root first (Home as "").
+fn stack_sessions() -> Array[String] {
+  app.nav.pages().map(fn(p) { if p is Chat(r) { r.session } else { "" } })
+}
+
+///|
+test "small: a crumb goes up to its chat the way back goes, the sub-chat sliding off to the right, never pushed over it" {
+  let calls : Array[Made] = []
+  let t = decide_core(calls, "chat-lineage")
+  t.draw()
+  assert_eq(stack_sessions(), ["", "s-c1"])
+  guard t.query(Link, label="任务拆分") is Some(crumb) else { fail("expected the parent crumb") }
+  t.click(Link, label="任务拆分")
+  t.run_for(@ui.move_most_ms / 4.0)
+  // (the sub-chat's crumb, on the page going away: off to the right as back's is, a push's the left)
+  guard t.query(Link, label="任务拆分") is Some(going) else { fail("expected the sub-chat still sliding away") }
+  assert_true(going.rect.0 > crumb.rect.0 + 20.0, msg="the sub-chat went left: \{Repr(crumb.rect)} -> \{Repr(going.rect)}")
+  t.run_for(@ui.move_most_ms)
+  // (not on the stack before: put under the sub-chat, which went)
+  assert_eq(stack_sessions(), ["", "s-c4"])
+  assert_eq(t.audit(), [])
+  // (on the stack under it: back to it, those over it taken off)
+  @sfbase.open_page(Chat({ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }))
+  t.run_for(@ui.move_most_ms)
+  assert_eq(stack_sessions(), ["", "s-c4", "s-c1"])
+  guard t.query(Link, label="任务拆分") is Some(crumb) else { fail("expected the parent crumb again") }
+  t.click(Link, label="任务拆分")
+  t.run_for(@ui.move_most_ms / 4.0)
+  guard t.query(Link, label="任务拆分") is Some(going) else { fail("expected the sub-chat sliding away again") }
+  assert_true(going.rect.0 > crumb.rect.0 + 20.0, msg="the sub-chat went left: \{Repr(crumb.rect)} -> \{Repr(going.rect)}")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(stack_sessions(), ["", "s-c4"])
+}
+
+///|
 test "small: a lone parent crumb shows its whole title while the row has room, cut only where it runs out" {
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-lineage-long")
