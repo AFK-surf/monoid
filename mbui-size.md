@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f41d84814](https://github.com/AFK-surf/monoid/commit/f41d848149242864629424c437a88fc5a440b118) feat(pion-core): fonts, files' tabs, drive places, | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 122.06 | 121.82 |
 | [5ed845d66](https://github.com/AFK-surf/monoid/commit/5ed845d66809a1975a91d2e66be9709d01a6dbbe) docs(releases): 0.1.12655 stable notes (#10071) | 0 | 0 | 0 | 31.98 |  | 30.79 | 59.07 | 125.73 | 134.39 |
 | [32fe8f885](https://github.com/AFK-surf/monoid/commit/32fe8f885c1cedabb6eb14e5a5fa853f69edb984) fix(ui): lock chooser_button_node chevron to words | 0 | 0 | 0 | 31.98 |  | 30.79 | 59.07 | 125.73 | 134.39 |
 | [e3eccaf44](https://github.com/AFK-surf/monoid/commit/e3eccaf440f94d7e5512fed43a0fe5016817eb93) feat(pion-ui): ship the pure-Pion UI on every beta | 0 | 0 | 0 | 31.98 |  | 30.79 | 59.07 | 125.73 | 134.39 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3e30a1508](https://github.com/AFK-surf/monoid/commit/3e30a150840df5d57dfe3f073546ad041ee89afb) feat(pion-core): off-focus first history layer, 20 | 0 | 0 | 0 | 31.9 |  | 36.03 | 72.78 | 124.81 | 125.63 |
 | [b7a39b8d7](https://github.com/AFK-surf/monoid/commit/b7a39b8d76005e8c4f8c811649e8d2270093aff8) fix(telemetry): unwind Windows x64-under-Prism (AR | 0 | 0 | 0 | 31.9 |  | 36.05 | 72.78 | 124.83 | 128.76 |
 | [b126c0891](https://github.com/AFK-surf/monoid/commit/b126c0891cdedb8ddfcf6f60bd1d5661c11f4809) feat(pion/station-host): wire multi-stream stillfa | 0 | 0 | 0 | 31.9 |  | 36.05 | 72.78 | 124.83 | 128.76 |
-| [ae061f581](https://github.com/AFK-surf/monoid/commit/ae061f581b1456b0892b756a6ddf8012a752b478) chore(pion-station): bump station-host and station | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f41d84814](https://github.com/AFK-surf/monoid/commit/f41d848149242864629424c437a88fc5a440b118) feat(pion-core): fonts, files' tabs, drive places, | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59.82 |
 | [5ed845d66](https://github.com/AFK-surf/monoid/commit/5ed845d66809a1975a91d2e66be9709d01a6dbbe) docs(releases): 0.1.12655 stable notes (#10071) | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 58.9 |
 | [32fe8f885](https://github.com/AFK-surf/monoid/commit/32fe8f885c1cedabb6eb14e5a5fa853f69edb984) fix(ui): lock chooser_button_node chevron to words | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59.23 |
 | [e3eccaf44](https://github.com/AFK-surf/monoid/commit/e3eccaf440f94d7e5512fed43a0fe5016817eb93) feat(pion-ui): ship the pure-Pion UI on every beta | 0.62 | 0.82 | 3.17 | 4.17 | 7.74 | 2.34 | 6.54 | 59.18 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3e30a1508](https://github.com/AFK-surf/monoid/commit/3e30a150840df5d57dfe3f073546ad041ee89afb) feat(pion-core): off-focus first history layer, 20 | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.16 |
 | [b7a39b8d7](https://github.com/AFK-surf/monoid/commit/b7a39b8d76005e8c4f8c811649e8d2270093aff8) fix(telemetry): unwind Windows x64-under-Prism (AR | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.08 |
 | [b126c0891](https://github.com/AFK-surf/monoid/commit/b126c0891cdedb8ddfcf6f60bd1d5661c11f4809) feat(pion/station-host): wire multi-stream stillfa | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 58.89 |
-| [ae061f581](https://github.com/AFK-surf/monoid/commit/ae061f581b1456b0892b756a6ddf8012a752b478) chore(pion-station): bump station-host and station | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.15 |
