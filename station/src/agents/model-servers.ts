@@ -62,13 +62,13 @@ export const PORTATO_APP = "/Applications/Portato.app";
 /// Portato's `mlx serve`, run by the app's own Electron as Node (the app ships no other): on Apple silicon Macs alone.
 /// `--idle-release` lets go of the model's weights (some 20 GB) once it has answered nothing for five minutes, the
 /// process itself (some 190 MB) staying for the sessions still up on it.
-export function portato(app: string = PORTATO_APP, machine: { os: string; arch: string } = { os: process.platform, arch: process.arch }): Recipe {
+export function portato(app: string = PORTATO_APP, machine: { os: string; arch: string } = { os: platform.os, arch: process.arch }): Recipe {
   const program = join(app, "Contents", "MacOS", "Portato");
   return {
     id: "portato",
     name: "Portato",
     async missing() {
-      if (machine.os !== "darwin" || machine.arch !== "arm64") return { key: "station.modelServer.macOnly", args: { name: "Portato" } };
+      if (machine.os !== "macos" || machine.arch !== "arm64") return { key: "station.modelServer.macOnly", args: { name: "Portato" } };
       return (await access(program).then(() => true, () => false)) ? null : { key: "station.modelServer.notInstalled", args: { name: "Portato" } };
     },
     command: (port) => ({

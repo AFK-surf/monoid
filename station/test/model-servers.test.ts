@@ -424,17 +424,17 @@ test("the pages are told when its state changes, not at every look", async () =>
 });
 
 test("Portato's recipe: the app's own Electron as Node, this machine's address alone, weights let go after five minutes idle", async () => {
-  const r = portato("/Applications/Portato.app", { os: "darwin", arch: "arm64" });
+  const r = portato("/Applications/Portato.app", { os: "macos", arch: "arm64" });
   assert.deepEqual(r.command(8765), {
     program: "/Applications/Portato.app/Contents/MacOS/Portato",
     args: ["/Applications/Portato.app/Contents/Resources/app/node_modules/@mlx-node/cli/dist/cli.js", "serve", "--host", "127.0.0.1", "--port", "8765", "--idle-release", "5m"],
     env: { ELECTRON_RUN_AS_NODE: "1", MLX_CORE_NATIVE_LIBRARY_PATH: "/Applications/Portato.app/Contents/Resources/native/mlx-core.darwin-arm64.node" },
   });
   const dir = mkdtempSync(join(tmpdir(), "portato-app-"));
-  assert.deepEqual(await portato(join(dir, "Portato.app"), { os: "darwin", arch: "arm64" }).missing(), { key: "station.modelServer.notInstalled", args: { name: "Portato" } });
+  assert.deepEqual(await portato(join(dir, "Portato.app"), { os: "macos", arch: "arm64" }).missing(), { key: "station.modelServer.notInstalled", args: { name: "Portato" } });
   mkdirSync(join(dir, "Portato.app", "Contents", "MacOS"), { recursive: true });
   writeFileSync(join(dir, "Portato.app", "Contents", "MacOS", "Portato"), "");
-  assert.equal(await portato(join(dir, "Portato.app"), { os: "darwin", arch: "arm64" }).missing(), null);
+  assert.equal(await portato(join(dir, "Portato.app"), { os: "macos", arch: "arm64" }).missing(), null);
   assert.equal((await portato(join(dir, "Portato.app"), { os: "linux", arch: "x64" }).missing())?.key, "station.modelServer.macOnly");
 });
 
