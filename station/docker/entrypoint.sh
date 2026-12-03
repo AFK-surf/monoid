@@ -139,6 +139,37 @@ install_done() {
   done
 }
 
+# Read a numeric field from station.json (written by the launcher only after the station takes over).
+said_field() {
+  [ -f "$data/run/station.json" ] || return 0
+  sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p" "$data/run/station.json" 2>/dev/null | head -n 1 || true
+}
+
+prune_unused_node() {
+  if [ -f "$data/app/NODE_VERSION" ]; then
+    keep_node="v$(tr -d ' \t\r\n' < "$data/app/NODE_VERSION" 2>/dev/null || true)"
+    for nd in "$data/node"/*; do
+      [ -d "$nd" ] || continue
+      [ "$(basename "$nd")" = "$keep_node" ] || rm -rf "$nd"
+    done
+  else
+    rm -rf "$data/node"
+  fi
+}
+
+rollback_app_old() {
+  [ -d "$data/app.old" ] || return 1
+  rm -rf "$data/app.failed"
+  if mv "$data/app" "$data/app.failed"; then
+    if mv "$data/app.old" "$data/app"; then
+      rm -rf "$data/app.failed" "$data/run/rollback-pending"
+      return 0
+    fi
+    mv "$data/app.failed" "$data/app" 2>/dev/null || true
+  fi
+  return 1
+}
+
 while [ -z "$stopping" ]; do
   install_done
   [ -z "$stopping" ] || break
@@ -147,12 +178,56 @@ while [ -z "$stopping" ]; do
     say "no release in $data/app; installing it again"
     install || { sleep 10; continue; }
   fi
+  pending_prev=""
+  have_rollback=""
+  if [ -d "$data/app.old" ]; then
+    have_rollback=yes
+    if [ -f "$data/run/rollback-pending" ]; then
+      pending_prev=$(tr -d ' \t\r\n' < "$data/run/rollback-pending" 2>/dev/null || true)
+    else
+      pending_prev=$(said_field startedAt)
+    fi
+  fi
   started=$(date +%s)
   # (its data named, as the installer is told it: never what bin/stillfail makes of the path it is called by)
   STILLFAIL_DATA="$data" "$data/app/bin/stillfail" start >> "$log" 2>&1 &
   station=$!
+  if [ -n "$have_rollback" ]; then
+    start_ok=""
+    wait_s="${STILLFAIL_START_WAIT:-75}"
+    waited_s=0
+    while [ "$waited_s" -lt "$wait_s" ] && [ -z "$stopping" ]; do
+      cur_started=$(said_field startedAt)
+      cur_pid=$(said_field pid)
+      if [ -n "$cur_started" ] && [ "$cur_started" != "$pending_prev" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
+        start_ok=yes
+        break
+      fi
+      kill -0 "$station" 2>/dev/null || break
+      sleep 1
+      waited_s=$((waited_s + 1))
+    done
+    if [ -n "$start_ok" ]; then
+      rm -rf "$data/app.old" "$data/app.before-replace" "$data/run/rollback-pending"
+      prune_unused_node
+    elif [ -z "$stopping" ]; then
+      if kill -0 "$station" 2>/dev/null; then
+        kill "$station" 2>/dev/null || true
+        for _ in 1 2 3 4 5; do kill -0 "$station" 2>/dev/null || break; sleep 1; done
+        kill -9 "$station" 2>/dev/null || true
+      fi
+      wait "$station" 2>/dev/null || true
+      station=""
+      if rollback_app_old; then
+        say "new station failed to start; rolled back to previous release"
+        continue
+      else
+        say "new station failed to start and rollback of $data/app.old failed"
+      fi
+    fi
+  fi
   # (wait returns at a signal too: waited for again until the station has ended)
-  while kill -0 "$station" 2>/dev/null; do wait "$station" 2>/dev/null || true; done
+  while [ -n "$station" ] && kill -0 "$station" 2>/dev/null; do wait "$station" 2>/dev/null || true; done
   station=""
   [ -z "$stopping" ] || break
   # Ended at once, again and again: not started faster than every 10 s.

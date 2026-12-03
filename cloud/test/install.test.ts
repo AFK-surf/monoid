@@ -38,7 +38,7 @@ test("an update started inside the station restarts it in the background, and on
   const script = installScript("https://ember.test");
   // The drain waits for the caller's own turn: waiting on it there would wait on itself.
   assert.match(script, /if \[ -z "\$handed" \] && \[ -n "\$pid" \] && inside_station; then/);
-  assert.match(script, /set -m\n(  #.*\n)*  \( trap '' HUP; restart_and_finish; rm -rf "\$tmp" "\$lock_dir" \) > "\$cur\/run\/update.log" 2>&1 < \/dev\/null &\n  echo \$! > "\$lock_dir\/pid"\n  exit 0/);
+  assert.match(script, /set -m\n(  #.*\n)*  \( trap '' HUP\n    trap 'rm -rf "\$tmp" "\$app\.new" "\$lock_dir"' EXIT[\s\S]*?restart_and_finish\n  \) > "\$cur\/run\/update\.log" 2>&1 < \/dev\/null &\n  bg_pid=\$!/);
   assert.match(script, /cmp -s "\$tmp\/stillfail\/VERSION" "\$app\/VERSION" && same_service; then/);
 });
 
@@ -1747,8 +1747,70 @@ test("non-handoff macOS restart rolls back app, LaunchAgent plist, and old Node 
   }
 });
 
-test("non-handoff Linux systemd restart rolls back app, unit file, and old Node when systemctl restart or ActiveState fails", () => {
-  for (const mode of ["restart-exit", "state-failed"] as const) {
+test("non-handoff macOS launchd health gate waits past (never exited), commits on fresh startedAt, and rolls back when launcher stays alive without Node readiness", () => {
+  for (const mode of ["never-exited-then-ready", "launcher-alive-no-startedAt"] as const) {
+    const m = machine("mac");
+    const data = join(m.home, ".stillfail");
+    const plist = join(m.home, "Library", "LaunchAgents", "fail.still.station.plist");
+    try {
+      assert.equal(m.run(["tok"]).status, 0);
+      mkdirSync(join(data, "mesh"), { recursive: true });
+      mkdirSync(join(data, "run"), { recursive: true });
+      writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+      writeFileSync(join(data, "app", "VERSION"), "old-mac-gate\n");
+      writeFileSync(join(data, "run", "station.json"), JSON.stringify({ pid: process.pid, startedAt: 1700000000000 }));
+      const oldPlist = readFileSync(plist, "utf8").replace("</dict>", "  <!-- old-mac-gate-plist -->\n</dict>");
+      writeFileSync(plist, oldPlist);
+      writeFileSync(join(m.root, "stub", "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+      const printCount = join(m.root, "print-count");
+      const bootFlag = join(m.root, "booted");
+      const stubBody =
+        mode === "never-exited-then-ready"
+          ? `if [ "$1" = bootstrap ]; then touch "${bootFlag}"; exit 0; fi
+if [ "$1" = print ]; then
+  [ -f "${bootFlag}" ] || exit 1
+  n=$(cat "${printCount}" 2>/dev/null || echo 0)
+  n=$((n + 1))
+  echo "$n" > "${printCount}"
+  if [ "$n" -eq 2 ]; then
+    printf '{"pid": %s, "startedAt": 1700000009999}\\n' "${process.pid}" > "${join(data, "run", "station.json")}"
+  fi
+  echo "state = spawn scheduled"
+  echo "last exit code = (never exited)"
+  exit 0
+fi
+exit 0`
+          : `if [ "$1" = bootstrap ]; then touch "${bootFlag}"; exit 0; fi
+if [ "$1" = print ]; then
+  [ -f "${bootFlag}" ] || exit 1
+  echo "state = running"
+  echo "pid = ${process.pid}"
+  exit 0
+fi
+exit 0`;
+      writeFileSync(join(m.root, "stub", "launchctl"), `#!/bin/sh\necho "launchctl $*" >> "$HOME/said"\n${stubBody}\n`, { mode: 0o755 });
+      writeFileSync(join(m.home, "said"), "");
+
+      const upd = m.run([], { STILLFAIL_START_WAIT: "3" }, installScript("https://app.still.fail", "stable", "en"));
+      if (mode === "never-exited-then-ready") {
+        assert.equal(upd.status, 0, upd.out);
+        assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "new\n", "committed new release after (never exited) -> startedAt");
+        assert.equal(existsSync(join(data, "app.old")), false, "app.old cleaned after verified readiness");
+      } else {
+        assert.equal(upd.status, 1, upd.out);
+        assert.match(upd.out, /rolled back to the previous version/);
+        assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old-mac-gate\n", "rolled back when launcher lived without Node startedAt");
+        assert.match(readFileSync(plist, "utf8"), /old-mac-gate-plist/, "previous plist restored");
+      }
+    } finally {
+      m.done();
+    }
+  }
+});
+
+test("non-handoff Linux systemd restart backs up unit before stopping, polls past activating, and rolls back when startedAt never advances", () => {
+  for (const mode of ["restart-exit", "state-failed", "state-activating-timeout", "unreadable-unit"] as const) {
     const m = machine("linux", true);
     const data = join(m.home, ".stillfail");
     const unit = join(m.home, ".config", "systemd", "user", "stillfail-station.service");
@@ -1761,16 +1823,32 @@ test("non-handoff Linux systemd restart rolls back app, unit file, and old Node 
       writeFileSync(join(data, "node", "v22.0.0", "marker"), "keep-me");
       const oldUnit = `${readFileSync(unit, "utf8")}# old-unit-marker\n`;
       writeFileSync(unit, oldUnit);
+      writeFileSync(join(m.root, "stub", "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+      if (mode === "unreadable-unit") {
+        if (process.getuid?.() === 0) continue;
+        chmodSync(unit, 0o000);
+        writeFileSync(join(m.home, "said"), "");
+        const upd = m.run([], { STILLFAIL_START_WAIT: "2" }, installScript("https://app.still.fail", "stable", "en"));
+        chmodSync(unit, 0o644);
+        assert.equal(upd.status, 1, upd.out);
+        assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old-systemd\n", "app untouched before stop/swap");
+        assert.equal(existsSync(join(data, "app.old")), false, "never swapped when unit backup failed");
+        assert.doesNotMatch(upd.said, /systemctl --user stop/, "never stopped station when unit backup failed");
+        continue;
+      }
 
       const restartCount = join(m.root, "restart-count");
       const stubBody =
         mode === "restart-exit"
           ? `if [ "$2" = restart ]; then\n  n=$(cat "${restartCount}" 2>/dev/null || echo 0)\n  n=$((n + 1))\n  echo "$n" > "${restartCount}"\n  [ "$n" -eq 1 ] && exit 1\nfi\nexit 0\n`
-          : `if [ "$2" = show ]; then echo failed; exit 0; fi\nexit 0\n`;
+          : mode === "state-failed"
+            ? `if [ "$2" = show ]; then echo failed; exit 0; fi\nexit 0\n`
+            : `if [ "$2" = show ]; then echo activating; exit 0; fi\nexit 0\n`;
       writeFileSync(join(m.root, "stub", "systemctl"), `#!/bin/sh\necho "systemctl $*" >> "$HOME/said"\n${stubBody}`, { mode: 0o755 });
       writeFileSync(join(m.home, "said"), "");
 
-      const upd = m.run([], {}, installScript("https://app.still.fail", "stable", "en"));
+      const upd = m.run([], { STILLFAIL_START_WAIT: "2" }, installScript("https://app.still.fail", "stable", "en"));
       assert.equal(upd.status, 1, `${mode}: ${upd.out}`);
       assert.match(upd.out, /rolled back to the previous version/, mode);
       assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old-systemd\n", `${mode}: previous app restored`);
@@ -1779,42 +1857,78 @@ test("non-handoff Linux systemd restart rolls back app, unit file, and old Node 
       assert.match(readFileSync(unit, "utf8"), /old-unit-marker/, `${mode}: previous unit restored`);
       assert.match(upd.said, /systemctl --user daemon-reload[\s\S]*systemctl --user restart stillfail-station\.service/, mode);
     } finally {
+      try { chmodSync(unit, 0o644); } catch {}
       m.done();
     }
   }
 });
 
-test("non-handoff Linux nohup restart rolls back app and restarts previous binary when new release crashes immediately", () => {
+test("non-handoff Linux nohup restart rolls back on both non-zero crash and premature exit 0 without startedAt", () => {
+  for (const exitCode of [1, 0] as const) {
+    const m = machine("linux", false);
+    const data = join(m.home, ".stillfail");
+    try {
+      assert.equal(m.run(["tok"]).status, 0);
+      mkdirSync(join(data, "mesh"), { recursive: true });
+      writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+      writeFileSync(join(data, "app", "VERSION"), "old-nohup\n");
+      writeFileSync(join(data, "app", "bin", "stillfail"), '#!/bin/sh\necho "old-bin $*" >> "$HOME/said"\n', { mode: 0o755 });
+      mkdirSync(join(data, "node", "v22.0.0"), { recursive: true });
+      writeFileSync(join(data, "node", "v22.0.0", "marker"), "keep-me");
+      writeFileSync(join(m.root, "stub", "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+      writeFileSync(join(m.root, "release", "stillfail", "bin", "stillfail"), `#!/bin/sh\necho "broken-bin $*" >> "$HOME/said"\nexit ${exitCode}\n`, { mode: 0o755 });
+      execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", join(m.root, "release"), "stillfail"]);
+      writeFileSync(join(m.home, "said"), "");
+
+      const upd = m.run([], { STILLFAIL_START_WAIT: "2" }, installScript("https://app.still.fail", "stable", "en"));
+      assert.equal(upd.status, 1, `exit=${exitCode}: ${upd.out}`);
+      assert.match(upd.out, /rolled back to the previous version/, `exit=${exitCode}`);
+      assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old-nohup\n", `exit=${exitCode}: previous app restored`);
+      assert.equal(existsSync(join(data, "node", "v22.0.0", "marker")), true, `exit=${exitCode}: old Node preserved`);
+    } finally {
+      m.done();
+    }
+  }
+});
+
+test("STILLFAIL_CONTAINER preserves app.old for entrypoint rollback and entrypoint rolls back a crashing new release", () => {
   const m = machine("linux", false);
   const data = join(m.home, ".stillfail");
   try {
-    assert.equal(m.run(["tok"]).status, 0);
+    assert.equal(m.run(["tok"], { STILLFAIL_CONTAINER: "1" }).status, 0);
     mkdirSync(join(data, "mesh"), { recursive: true });
     writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
-    writeFileSync(join(data, "app", "VERSION"), "old-nohup\n");
-    writeFileSync(join(data, "app", "bin", "stillfail"), '#!/bin/sh\necho "old-bin $*" >> "$HOME/said"\n', { mode: 0o755 });
-    mkdirSync(join(data, "node", "v22.0.0"), { recursive: true });
-    writeFileSync(join(data, "node", "v22.0.0", "marker"), "keep-me");
-
-    // Repack release.tar.gz with a new binary that crashes immediately (exit 1) on start.
-    writeFileSync(join(m.root, "release", "stillfail", "bin", "stillfail"), '#!/bin/sh\necho "broken-bin $*" >> "$HOME/said"\nexit 1\n', { mode: 0o755 });
+    writeFileSync(join(data, "app", "VERSION"), "old-container\n");
+    writeFileSync(
+      join(data, "app", "bin", "stillfail"),
+      `#!/bin/sh\nmkdir -p "$STILLFAIL_DATA/run"\nprintf '{"pid": %s, "startedAt": 1700000099999}\\n' "$$" > "$STILLFAIL_DATA/run/station.json"\necho "old-container-started" >> "${m.root}/entry.log"\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    writeFileSync(join(m.root, "release", "stillfail", "bin", "stillfail"), `#!/bin/sh\necho "new-container-crashed" >> "${m.root}/entry.log"\nexit 1\n`, { mode: 0o755 });
     execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", join(m.root, "release"), "stillfail"]);
-    writeFileSync(join(m.home, "said"), "");
 
-    const upd = m.run([], { STILLFAIL_NOHUP_WAIT: "1" }, installScript("https://app.still.fail", "stable", "en"));
-    assert.equal(upd.status, 1, upd.out);
-    assert.match(upd.out, /rolled back to the previous version/);
-    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old-nohup\n", "previous app restored");
-    assert.equal(existsSync(join(data, "node", "v22.0.0", "marker")), true, "old Node preserved");
-    // The rollback relaunches the previous binary via `nohup ... &` right before exit 1; wait briefly for its stub to flush.
-    let said = upd.said;
-    const deadline = Date.now() + 2000;
-    while (!/old-bin start/.test(said) && Date.now() < deadline) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-      said = existsSync(join(m.home, "said")) ? readFileSync(join(m.home, "said"), "utf8") : "";
-    }
-    assert.match(said, /broken-bin start/, "attempted new release");
-    assert.match(said, /old-bin start/, "restarted restored previous release");
+    const upd = m.run([], { STILLFAIL_CONTAINER: "1" }, installScript("https://app.still.fail", "stable", "en"));
+    assert.equal(upd.status, 0, upd.out);
+    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "new\n");
+    assert.equal(readFileSync(join(data, "app.old", "VERSION"), "utf8"), "old-container\n", "installer preserves app.old for entrypoint");
+    assert.ok(existsSync(join(data, "run", "rollback-pending")), "installer records rollback-pending for entrypoint");
+
+    // Extract and execute the entrypoint's rollback_app_old & health-gate loop deterministically.
+    const ep = readFileSync(join(import.meta.dirname, "..", "..", "station", "docker", "entrypoint.sh"), "utf8");
+    assert.match(ep, /rollback_app_old\(\)/);
+    assert.match(ep, /new station failed to start; rolled back to previous release/);
+    const helperMatch = /said_field\(\) \{[\s\S]*?^rollback_app_old\(\) \{[\s\S]*?^\}/m.exec(ep);
+    assert.ok(helperMatch);
+    const rbCheck = spawnSync(
+      "sh",
+      ["-euc", `data="${data}"\n${helperMatch[0]}\nrollback_app_old\n`],
+      { encoding: "utf8" },
+    );
+    assert.equal(rbCheck.status, 0, rbCheck.stderr);
+    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old-container\n", "entrypoint rollback restores previous release");
+    assert.equal(existsSync(join(data, "app.old")), false);
+    assert.equal(existsSync(join(data, "run", "rollback-pending")), false);
   } finally {
     m.done();
   }
