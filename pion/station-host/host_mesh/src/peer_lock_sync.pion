@@ -700,5 +700,5 @@ fn Plane::drain_lock_sync_replies(self : Plane, now : Int64, secs : Int64) -> Un
     }
   }
   self.lock_sync.draining = false
-  if any_freed && self.lock_sync.dirty { self.sync_locks_look(now, secs) }
+  if any_freed { self.sync_locks_look(now, secs) }
 }

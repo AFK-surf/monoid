@@ -313,12 +313,14 @@ fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
     }
     if capped { break }
   }
-  let drop_level : Array[String] = []
-  for k in self.ways_sync.level.keys() { if !active_keys.contains(k) { drop_level.push(k) } }
-  for k in drop_level { let _ = self.ways_sync.level.remove(k) }
-  let drop_retries : Array[String] = []
-  for k in self.ways_sync.retries.keys() { if !active_keys.contains(k) { drop_retries.push(k) } }
-  for k in drop_retries { let _ = self.ways_sync.retries.remove(k) }
+  if !capped {
+    let drop_level : Array[String] = []
+    for k in self.ways_sync.level.keys() { if !active_keys.contains(k) { drop_level.push(k) } }
+    for k in drop_level { let _ = self.ways_sync.level.remove(k) }
+    let drop_retries : Array[String] = []
+    for k in self.ways_sync.retries.keys() { if !active_keys.contains(k) { drop_retries.push(k) } }
+    for k in drop_retries { let _ = self.ways_sync.retries.remove(k) }
+  }
   self.ways_sync.dirty = capped
 }
 
@@ -419,12 +421,12 @@ fn Plane::drain_ways_sync_replies(self : Plane, now : Int64, secs : Int64) -> Un
           }
         }
         WaysSyncPhase::Put => {
-          self.ways_sync_done(ws, peer, ways_fingerprint(self.ways, ws))
+          self.ways_sync_done(ws, peer, pend.fp)
           any_freed = true
         }
       }
     }
   }
   self.ways_sync.draining = false
-  if any_freed && self.ways_sync.dirty { self.sync_ways_look(now, secs) }
+  if any_freed { self.sync_ways_look(now, secs) }
 }
