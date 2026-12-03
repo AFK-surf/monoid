@@ -786,7 +786,9 @@ pub fn parse_profiles_from_config(
 /// Resolve an effective profile ID for session creation:
 /// - If `config.json` has no `profiles`, keeps `"default"` fallback for minimal test configs.
 /// - If caller specified an explicit profile ID (or `"default"` when a `"default"` profile exists), keeps it.
-/// - Otherwise picks an enabled, workspace-authorized profile via `station_drivers::pick_profile_for_workspace_checked`.
+/// - Otherwise picks an enabled, workspace-authorized profile via `station_drivers::pick_profile_for_workspace_checked`,
+///   among the accounts `among` names first where any of them fits (a Comma connect's `profiles`; `cmft.ts`
+///   `pickRuntimeAndProfile`), else among all.
 pub fn pick_profile_id_from_config(
   cfg_raw : base_codec::Json,
   requested_profile : String,
@@ -801,6 +803,7 @@ pub fn pick_profile_id_from_config(
   discovered_models~ : Map[String, Array[String]] = Map::new(),
   allowed_models~ : Map[String, Array[String]] = Map::new(),
   strict~ : Bool = false,
+  among~ : Array[String] = [],
 ) -> Result[String, String] {
   let req = requested_profile.trim()
   let profiles = parse_profiles_from_config(
@@ -854,6 +857,14 @@ pub fn pick_profile_id_from_config(
     last_picked_fn: fn(_id : String) -> Int64 { 0L },
     max_sessions_fn: fn(_id : String) -> Option[Int] { None },
   }
+  if among.length() > 0 {
+    let bound : Array[station_drivers::Profile] = []
+    for i in 0..<profiles.length() { if station_common::str_array_contains(among, profiles[i].id) { bound.push(profiles[i]) } }
+    match station_drivers::pick_profile_for_workspace_checked(bound, rt_kind, eff_disabled, ws, home_ws, model, signals, strict) {
+      Ok(picked) => return Ok(picked.id)
+      Err(_) => ()
+    }
+  }
   match station_drivers::pick_profile_for_workspace_checked(profiles, rt_kind, eff_disabled, ws, home_ws, model, signals, strict) {
     Ok(picked) => Ok(picked.id)
     Err(e) => Err(e)
@@ -887,6 +898,7 @@ pub fn WholeAgents::resolve_profile_for_create(
   now_ms : Int64,
   discovered_models~ : Map[String, Array[String]] = Map::new(),
   allowed_models~ : Map[String, Array[String]] = Map::new(),
+  among~ : Array[String] = [],
 ) -> Result[String, String] {
   let sep = if self.config.data_dir.contains("\\") { "\\" } else { "/" }
   let home_opt = if self.config.home_ws.length() > 0 { Some(self.config.home_ws) } else { None }
@@ -911,6 +923,7 @@ pub fn WholeAgents::resolve_profile_for_create(
     // A model asked for runs only on a profile that runs it (`lifecycle.ts` `accounts.pick(..., true)`): never
     // a Free account picked for a Pro model because no other is left.
     strict=match model { Some(m) => m.length() > 0, None => false },
+    among=among,
   )
 }
 
@@ -933,6 +946,7 @@ pub fn WholeAgents::create_session(
   initial_msg : Option[(String, String)] = None,
   thread_ts : Option[String] = None,
   skip_profile_resolve : Bool = false,
+  among~ : Array[String] = [],
 ) -> Result[(String, Int64), String] {
   let st = match whole_store.require_open() {
     Ok(s) => s
@@ -959,6 +973,7 @@ pub fn WholeAgents::create_session(
       now_ms,
       discovered_models=discovered_models,
       allowed_models=allowed_models,
+      among=among,
     ) {
       Ok(p) => p
       Err(e) => return Err(e)

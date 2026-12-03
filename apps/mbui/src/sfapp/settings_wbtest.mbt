@@ -886,6 +886,27 @@ test "Comma: a connect's Workers on the Router's model, said so; their own picke
 }
 
 ///|
+test "Comma: with nothing to run on its station, the Workers' own model still shows with its ×, which puts them back" {
+  for w in [390.0, 1280.0] {
+    let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect-comma", w~)
+    let said = fn() { t.words().map(fn(x) { x.0 }).join("|") }
+    // none of their own: no row while nothing runs here
+    @settings.fixture_runs_none("")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("Worker 模型") is None, msg="no row without one of their own at \{w}: " + said())
+    @settings.fixture_runs_none("gpt-6.2-sol")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("Worker 模型") is Some(_), msg="their own still shown at \{w}: " + said())
+    let (cx, cy, cw, ch) = t.query(Button, label="恢复使用 Router 模型").unwrap().rect
+    assert_true(cw >= 28.0 && ch >= 28.0, msg="its × at \{w}")
+    t.tap(cx + cw / 2.0, cy + ch / 2.0)
+    t.run_for(@ui.move_most_ms)
+    assert_eq(@settings.fixture_worker_model(), "", msg="× put them back at \{w}")
+    assert_true(t.find("Worker 模型") is None, msg="back on the Router's, nothing runs here: no row at \{w}: " + said())
+  }
+}
+
+///|
 test "飞书: a connect's page with no sessions yet, and its delete, say nothing of Slack" {
   let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect-feishu", w=1280.0)
   for w in ["飞书助手", "飞书 · Willow", "每个群一个会话", "暂无会话，在群里 @飞书助手 或私聊它即可开始"] {

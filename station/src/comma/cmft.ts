@@ -1326,8 +1326,9 @@ export class CmftConnectRuntime {
     const bind = (worker ? found?.workerBind : undefined) ?? found?.bind;
     if (!bind) return null;
     const { runtime, model, effort, profile, profiles } = bind;
+    // Sorted, so one pool in another order is the same target (Pion `cp_bind_profiles`).
     const profileIds =
-      profiles && profiles.length > 0 ? profiles : profile ? [profile] : null;
+      profiles && profiles.length > 0 ? [...new Set(profiles)].sort() : profile ? [profile] : null;
     return {
       runtime,
       model: model ?? null,

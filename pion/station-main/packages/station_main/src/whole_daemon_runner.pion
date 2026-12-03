@@ -2250,6 +2250,7 @@ pub fn resolve_authorized_profile(
   profile_pinned~ : Bool = false,
   host_workspaces~ : Option[Map[String, Array[String]]] = None,
   revoked_borrowed~ : Option[Map[String, Bool]] = None,
+  among~ : Array[String] = [],
 ) -> Result[station_drivers::Profile, String] {
   let rt_str = station_drivers::runtime_kind_to_str(runtime_kind)
   let disabled_rts = station_whole::disabled_runtimes_from_json(cfg_raw)
@@ -2395,7 +2396,7 @@ pub fn resolve_authorized_profile(
             if !profile_pinned {
               match station_whole::pick_profile_id_from_config(
                 cfg_raw, "", rt_str, disabled_rts, ws_opt, home_opt, model,
-                data_dir, sep, now_ms, discovered_models=discovered_models, allowed_models=allowed_models,
+                data_dir, sep, now_ms, discovered_models=discovered_models, allowed_models=allowed_models, among=among,
               ) {
                 Ok(picked_id) if picked_id.length() > 0 && picked_id != "default" && picked_id != pid =>
                 return resolve_authorized_profile(
@@ -2439,6 +2440,7 @@ pub fn resolve_authorized_profile(
       now_ms,
       discovered_models=discovered_models,
       allowed_models=allowed_models,
+      among=among,
     ) {
       Ok(picked_id) => if picked_id.length() > 0 && picked_id != "default" {
         return resolve_authorized_profile(
@@ -2491,6 +2493,7 @@ pub fn resolve_session_launch_policy(
   profile_pinned~ : Bool = false,
   host_workspaces~ : Option[Map[String, Array[String]]] = None,
   revoked_borrowed~ : Option[Map[String, Bool]] = None,
+  among~ : Array[String] = [],
 ) -> Result[SessionLaunchPolicy, String] {
   let sess_ws = match row.ws {
     Some(w) => if w.length() > 0 { w } else { home_ws }
@@ -2500,7 +2503,7 @@ pub fn resolve_session_launch_policy(
     cfg_raw, row.profile, runtime_kind, sess_ws, home_ws, data_dir, sep,
     model=row.model, discovered_models=discovered_models,
     allowed_models=allowed_models, profile_pinned=profile_pinned,
-    host_workspaces=host_workspaces, revoked_borrowed=revoked_borrowed,
+    host_workspaces=host_workspaces, revoked_borrowed=revoked_borrowed, among=among,
   ) {
     Ok(p) => p
     Err(e) => return Err(e)

@@ -1104,3 +1104,36 @@ test "build_connect_overview_inputs shows bind and a Comma connect's workerBind 
     panic("a Slack connect shown as " + sl)
   }
 }
+
+test "connects.put checks a workerBind's accounts as Node does: there, enabled, running its runtime and model" {
+  let (_, _, api, _, mem_fs, _, _) = make_mem_whole_api_fixture_full()
+  let owner = w3b_owner("ws-main")
+  let seed = "{\"profiles\":[" +
+  "{\"id\":\"cx\",\"runtime\":\"codex\",\"models\":[\"gpt-6.2-sol\"]}," +
+  "{\"id\":\"cx-off\",\"name\":\"Old Codex\",\"runtime\":\"codex\",\"enabled\":false,\"models\":[\"gpt-6.2-sol\"]}," +
+  "{\"id\":\"cl\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\"]}]," +
+  "\"connects\":[{\"id\":\"cm\",\"enabled\":true,\"kind\":\"comma\",\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}}]}"
+  let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", seed, 384)
+  let put = fn(worker : String) -> Result[base_codec::Json, station_api::ApiError] {
+    let body = match base_codec::json_parse("{\"workerBind\":" + worker + "}") {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => panic("bad body")
+    }
+    (api.admin.host.call)("connects.put", make_test_api_req_as("PUT", "/connects/cm", owner), ["cm"], body)
+  }
+  let refused = fn(worker : String, says : String) {
+    match put(worker) {
+      Err(e) => if e.status != 400 || !e.message.contains(says) { panic(worker + " refused with " + e.status.to_string() + " " + e.message) }
+      Ok(_) => panic(worker + " must be refused")
+    }
+  }
+  refused("{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"profiles\":[\"nobody\"]}", "nobody")
+  refused("{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"profiles\":[\"cl\"]}", "cl")
+  refused("{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"profiles\":[\"cx-off\"]}", "Old Codex")
+  refused("{\"runtime\":\"codex\",\"model\":\"claude-opus-5-5\",\"profiles\":[\"cx\"]}", "claude-opus-5-5")
+  refused("{\"runtime\":\"kiro\"}", "")
+  match put("{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"profiles\":[\"cx\"]}") {
+    Ok(_) => ()
+    Err(e) => panic("a fitting workerBind refused: " + e.message)
+  }
+}

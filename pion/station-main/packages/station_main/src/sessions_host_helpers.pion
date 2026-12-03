@@ -90,6 +90,7 @@ fn resolve_launch_policy_for_session(
     profile_pinned=pinned,
     host_workspaces=host_workspaces,
     revoked_borrowed=revoked_borrowed,
+    among=cp_read_session_profiles(sdb.db, row.key),
   )
 }
 

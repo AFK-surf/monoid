@@ -1231,6 +1231,9 @@ fn connect_bind_next(
   bind_in : Option[base_codec::Json],
   old_bind : Option[base_codec::Json],
   was : Option[String],
+  accounts : Array[station_drivers::Profile],
+  raw_profiles : Array[base_codec::Json],
+  lang : station_ops::Lang,
 ) -> Result[ConnectBindNext, station_api::ApiError] {
   let old_rt_opt = match old_bind {
     Some(ob) => station_common::json_str_field(ob, "runtime")
@@ -1307,7 +1310,82 @@ fn connect_bind_next(
     }
     None => if !moved { old_profiles } else { None }
   }
-  Ok(ConnectBindNext::{ runtime: rt_str, model: keep_bind_str("model"), effort: keep_bind_str("effort"), profiles: next_profiles })
+  let model = keep_bind_str("model")
+  let explicit = moved || (match bind_in {
+    Some(b) => base_codec::json_get(b, "profiles").is_some() || base_codec::json_get(b, "profile").is_some()
+    None => false
+  })
+  connect_bind_check(rt_str, model, next_profiles, moved, explicit, accounts, raw_profiles, lang)?
+  Ok(ConnectBindNext::{ runtime: rt_str, model: model, effort: keep_bind_str("effort"), profiles: next_profiles })
+}
+
+/// A bind's runtime, model and accounts checked against the station's accounts (`connects.ts` `bindOf`): a runtime
+/// moved to has an enabled account running it and the model; each account named is there, runs both, and (named now)
+/// is enabled.
+fn connect_bind_check(
+  runtime : String,
+  model : Option[String],
+  profiles : Option[Array[String]],
+  moved : Bool,
+  explicit : Bool,
+  accounts : Array[station_drivers::Profile],
+  raw_profiles : Array[base_codec::Json],
+  lang : station_ops::Lang,
+) -> Result[Unit, station_api::ApiError] {
+  // A config.json naming no accounts runs on the station's default one (`pick_profile_id_from_config`).
+  if accounts.length() == 0 { return Ok(()) }
+  let rk = match station_drivers::runtime_kind_from_str(runtime) { Some(k) => k, None => return Err(api_bad("unknown runtime " + runtime)) }
+  let title = station_drivers::runtime_label(rk)
+  // Named as config.json names it (`config.ts` `name ?? id`).
+  let name_of = fn(p : station_drivers::Profile) -> String {
+    for i in 0..<raw_profiles.length() {
+      if station_common::json_str_field(raw_profiles[i], "id") == Some(p.id) {
+        match station_common::json_str_field(raw_profiles[i], "name") { Some(n) if n.trim().length() > 0 => return n.trim(), _ => () }
+      }
+    }
+    p.id
+  }
+  if moved {
+    let mut runs = false
+    let mut serves = false
+    for i in 0..<accounts.length() {
+      let p = accounts[i]
+      if !p.enabled || !station_drivers::profile_supports_runtime(p, rk) { continue }
+      runs = true
+      if station_drivers::profile_serves_model(p, model) { serves = true }
+    }
+    if !runs { return Err(api_bad(station_ops::tr(lang, "station.session.noProfileHere", [("runtime", title)]))) }
+    if !serves {
+      return Err(api_bad(match model {
+        Some(m) => station_ops::tr(lang, "station.session.noProfileForModel", [("model", m), ("runtime", title)])
+        None => "no profile has any model enabled for " + title
+      }))
+    }
+  }
+  match profiles {
+    Some(ids) => {
+      for j in 0..<ids.length() {
+        let mut found : Option[station_drivers::Profile] = None
+        for i in 0..<accounts.length() { if accounts[i].id == ids[j] { found = Some(accounts[i]) } }
+        match found {
+          Some(p) if station_drivers::profile_supports_runtime(p, rk) => {
+            if !p.enabled && explicit {
+              return Err(api_bad(station_ops::tr(lang, "station.profile.disabled", [("profile", name_of(p))])))
+            }
+            if !station_drivers::profile_serves_model(p, model) {
+              return Err(api_bad(match model {
+                Some(m) => station_ops::tr(lang, "station.profile.modelOff", [("profile", name_of(p)), ("model", m)])
+                None => "profile \u{201c}" + name_of(p) + "\u{201d} has all models disabled"
+              }))
+            }
+          }
+          _ => return Err(api_bad(station_ops::tr(lang, "station.profile.cannotRun", [("profile", ids[j]), ("runtime", runtime)])))
+        }
+      }
+    }
+    None => ()
+  }
+  Ok(())
 }
 
 /// A `ConnectBindNext` as config.json keeps it, with the station's own `cwd` (a `bind`'s only).
@@ -1368,7 +1446,9 @@ fn upsert_connect_in_config(
       Some(ex) => base_codec::json_get(ex, "bind")
       None => None
     }
-    let bind_next = connect_bind_next(base_codec::json_get(body, "bind"), old_bind, None)?
+    let accounts = parse_profiles_from_config(raw, "", "/")
+    let raw_profiles = jarr_field(raw, "profiles")
+    let bind_next = connect_bind_next(base_codec::json_get(body, "bind"), old_bind, None, accounts, raw_profiles, ops_lang)?
     // Security invariant (`connects.ts:271-276`): NEVER read `bind.cwd` from the HTTP request body;
     // only preserve an existing station-configured `cwd` verbatim from disk `old_bind`.
     let cwd_opt : Option[String] = match old_bind {
@@ -1396,7 +1476,7 @@ fn upsert_connect_in_config(
           return Err(api_bad("workerBind is for a Comma connect"))
         }
         let was = match old_worker { Some(_) => None, None => Some(bind_next.runtime) }
-        Some(connect_bind_json(connect_bind_next(Some(base_codec::json_obj(wfs)), old_worker, was)?, None))
+        Some(connect_bind_json(connect_bind_next(Some(base_codec::json_obj(wfs)), old_worker, was, accounts, raw_profiles, ops_lang)?, None))
       }
       Some(_) => return Err(api_bad("workerBind must be an object or null"))
     }

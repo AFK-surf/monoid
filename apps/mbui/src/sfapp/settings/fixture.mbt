@@ -688,6 +688,20 @@ pub fn fixture_worker_model() -> String {
 }
 
 ///|
+// kept across runs: whether the station runs no runtime with a model on (its connect pages say none runs there);
+// fixture_reset clears it
+let fx_runs_none : Ref[Bool] = Ref(false)
+
+///|
+/// The station left with no runtime it runs a model on while the Comma connect's Workers keep `model` of their own:
+/// what its connect page shows then.
+pub fn fixture_runs_none(model : String) -> Unit {
+  fx_runs_none.val = true
+  fx_worker_model.val = model
+  fx_changed()
+}
+
+///|
 // kept across runs: fixture per-workspace Git commit identity (`workspaceWays.gitIdentity`); fixture_reset resets it
 let fx_git_identities : Map[String, (String, String)] = {
   "ws1": ("Lin", "lin@spark.example.com"),
@@ -732,6 +746,7 @@ fn fixture_reset() -> Unit {
   fx_connect_stations.clear()
   fx_connect_auto.clear()
   fx_worker_model.val = ""
+  fx_runs_none.val = false
   rigs_fixture_reset()
   move_fixture_reset()
   devices_fixture_reset()
@@ -3340,7 +3355,14 @@ fn fx_station(address : String) -> Json {
       ("unprotected", Json::boolean(fx_unprotected.val)),
       ("protect", Json::boolean(fx_unprotected.val && (!fx.willow_away || fx_unprotected_blocked.val))),
       // the runtimes it runs, each with its models (its page's: the connect page asks whether one runs on its runtime)
-      ("runtimes", [obj([("runtime", str("claude")), ("models", [str("claude-opus-5-5"), str("claude-sonnet-5")])])]),
+      (
+        "runtimes",
+        if fx_runs_none.val {
+          Json::array([])
+        } else {
+          [obj([("runtime", str("claude")), ("models", [str("claude-opus-5-5"), str("claude-sonnet-5")])])]
+        },
+      ),
       // what its profiles have turned on (Claude 主账号's: Opus 5.5 and Sonnet 5, on claude)
       (
         "models",

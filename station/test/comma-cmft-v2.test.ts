@@ -963,6 +963,11 @@ test("CmftConnectRuntime.dispatch runs Workers on the Comma connect's workerBind
     assert.deepEqual(run(routerKey), ["claude", "claude-opus-5-5", "high", "prof-opus"], "a Router runs on bind");
     assert.deepEqual(run(roleKey), ["codex", "gpt-6.2-sol", "medium", "prof-codex"], "metadata.role names a Worker");
 
+    // A model Cue names alone runs on the runtime whose accounts run it, not workerBind's (Pion
+    // `cp_infer_runtime_for_model`, its test "a model Cue names alone…" the same input).
+    await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-w1m", thread_key: "cmft:worker:p1:a1:s1", text: "Work", model: "claude-opus-5-5" });
+    assert.deepEqual(run(workerKey), ["claude", "claude-opus-5-5", null, "prof-opus"], "claude / claude-opus-5-5");
+
     // An explicit Cue override still wins over workerBind.
     await cmft.dispatch("comma-2", server, "ws-1", { id: "wb-w2", thread_key: "cmft:worker:p1:a1:s1", text: "Work", runtime: "claude", model: "claude-opus-5-5" });
     assert.deepEqual(run(workerKey).slice(0, 2), ["claude", "claude-opus-5-5"]);
