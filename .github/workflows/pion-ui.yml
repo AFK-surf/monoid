@@ -1964,23 +1964,37 @@ jobs:
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-          RC_HOST=0
-          sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows-arm64" || RC_HOST=$?
+          # The two builds run side by side (each its own staticlib, one CAS), their output kept apart and shown after,
+          # each stopped 12 s before the job is (coreutils timeout: Git Bash's) so what it said is still shown.
+          LEFT() { echo $(( JOB_START_EPOCH + 168 - $(date +%s) )); }
           # STILLFAIL_UI=pion's ARM64 Windows link (apps/mbui/scripts/win.sh MBUI_WIN_ARCH=arm64): the STILLFAIL_CORE=ts
           # UI library made a stillfail.exe by scripts/link-stillfail-ts.sh over a stand-in core_api.h core.
-          RC_TS=0
           (
             set -euo pipefail
             TW0="$(date +%s)"
             mkdir -p "$RUNNER_TEMP/ui-ts"
-            STILLFAIL_CORE=ts sh pion/app/scripts/build-stillfail.sh windows "$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_arm64.a"
+            STILLFAIL_CORE=ts timeout "$(LEFT)" sh pion/app/scripts/build-stillfail.sh windows "$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_arm64.a"
+            echo "Phase STILLFAIL_UI=pion Windows ARM64 UI library: $(( $(date +%s) - TW0 ))s"
             "$CC" -O2 -c pion/app/packages/stillfail_host_ts/native/core_api_stub_test.c -o "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
             PION_RT_LIB= STILLFAIL_UI_LIB="$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_arm64.a" \
-              sh pion/app/scripts/link-stillfail-ts.sh windows "$RUNNER_TEMP/ui-ts/stillfail.exe" "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
+              timeout "$(LEFT)" sh pion/app/scripts/link-stillfail-ts.sh windows "$RUNNER_TEMP/ui-ts/stillfail.exe" "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
             llvm-readobj --file-headers "$RUNNER_TEMP/ui-ts/stillfail.exe" | tr -d '\r' | grep -E '^ *Machine: ' | tee "$RUNNER_TEMP/ui-ts/machine.txt"
             grep -q IMAGE_FILE_MACHINE_ARM64 "$RUNNER_TEMP/ui-ts/machine.txt"
             echo "Phase STILLFAIL_UI=pion Windows ARM64 UI library and link: $(( $(date +%s) - TW0 ))s"
-          ) || RC_TS=$?
+          ) > "$RUNNER_TEMP/ts.log" 2>&1 &
+          PID_TS=$!
+          (
+            TH0="$(date +%s)"
+            timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows-arm64"
+            echo "Phase check-native-host windows ARM64: $(( $(date +%s) - TH0 ))s"
+          ) > "$RUNNER_TEMP/host.log" 2>&1 &
+          PID_HOST=$!
+          RC_TS=0
+          wait "$PID_TS" || RC_TS=$?
+          echo "::group::STILLFAIL_UI=pion ARM64 link"; cat "$RUNNER_TEMP/ts.log"; echo "::endgroup::"
+          RC_HOST=0
+          wait "$PID_HOST" || RC_HOST=$?
+          echo "::group::check-native-host ARM64"; cat "$RUNNER_TEMP/host.log"; echo "::endgroup::"
           if [ "$RC_HOST" -ne 0 ] || [ "$RC_TS" -ne 0 ]; then
             echo "::error::Windows ARM64 host gate failed (check-native-host=$RC_HOST, STILLFAIL_UI=pion link=$RC_TS)"
             exit 1
