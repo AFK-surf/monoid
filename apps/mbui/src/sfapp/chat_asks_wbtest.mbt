@@ -238,7 +238,7 @@ test "an agent's context opened from its card on a phone's window (the presenter
     let mut ms = 0.0
     while ms <= @ui.move_most_ms {
       t.run_for(from + ms - t.time())
-      let sheets = t.drawn_glass().filter(fn(g) { g.3 > 100.0 })
+      let sheets = over_scrim_glass(t).filter(fn(g) { g.3 > 100.0 })
       assert_eq(sheets.length(), 1, msg="platform \{platform} at \{ms}: \{Repr(sheets)}")
       let scrims = t
         .drawn_rects()

@@ -58,9 +58,23 @@ test "a login's card: its × on its title's first line, cancelled as pressed; it
     tt.run_for(@ui.move_most_ms)
     assert_eq(copied.get(), "8F2C-41DA")
     assert_true(tt.query(Button, label=@sf.t("common.login.otherWays")) is Some(_), msg="\{at}: the ⋯ beside the step")
+    assert_true(u16_card_w(tt, "GitHub CLI") > 0.0, msg="\{at}: standalone login card renders liquid glass enclosing its title")
     let faults = tt.audit()
     assert_true(faults.is_empty(), msg="\{at}: \{faults.join("\n")}")
   }
+  // Inside a sheet (`in_sheet=true`) or settings station page (`glass=false`), login_step_card_node stays flat.
+  let sheet_t = u16_case(fn(root) {
+    login_step_card_node(root, fn() { "GitHub CLI" }, in_sheet=true, fn(c) {
+      login_said_node(c, fn() { { words: "等你在浏览器里登录", red: false, busy: false, last: true } })
+    })
+  })
+  assert_eq(sheet_t.drawn_glass().filter(fn(g) { g.4 == 6 }).length(), 0, msg="in_sheet login card must stay flat")
+  let flat_t = u16_case(fn(root) {
+    login_step_card_node(root, fn() { "GitHub CLI" }, glass=false, fn(c) {
+      login_said_node(c, fn() { { words: "等你在浏览器里登录", red: false, busy: false, last: true } })
+    })
+  })
+  assert_eq(flat_t.drawn_glass().filter(fn(g) { g.4 == 6 }).length(), 0, msg="glass=false login card must stay flat")
 }
 
 ///|
@@ -132,14 +146,13 @@ test "a step left: the whole card pressed where it goes somewhere, a card alone 
 }
 
 ///|
-/// How wide the card holding `title` is drawn: the least of its ground's rects round the title's words.
+/// How wide the card holding `title` is drawn: the least of its liquid glass card rects round the title's words.
 fn u16_card_w(t : @ui.Tester, title : String) -> Double {
   let (tx, ty, tw, th) = t.rect_of(title).unwrap()
-  let ground = @ui.tree_theme().color(A(Fg, O5))
   let mut w = -1.0
-  for r in t.drawn_rects() {
-    if r.4 == ground && r.0 <= tx && r.1 <= ty && r.0 + r.2 >= tx + tw && r.1 + r.3 >= ty + th && (w < 0.0 || r.2 < w) {
-      w = r.2
+  for g in t.drawn_glass() {
+    if g.4 == 6 && g.0 <= tx && g.1 <= ty && g.0 + g.2 >= tx + tw && g.1 + g.3 >= ty + th && (w < 0.0 || g.2 < w) {
+      w = g.2
     }
   }
   w
