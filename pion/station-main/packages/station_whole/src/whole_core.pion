@@ -1235,13 +1235,13 @@ pub fn WholeCore::handle_peer_rpc(
     if method.starts_with("rig.") {
       match self.rig.heard(peer_station, req_obj, workspace, require_person_trust=require_person_trust) {
         Ok(res) => return Ok(res)
-        Err(refusal) => return Err(station_rig::refusal_code_str(refusal.code) + ": " + refusal.message)
+        Err(refusal) => return Err(refusal.message)
       }
     }
     // Enforce signed grant / live-clock expiry / revocation / freeze / ungated allowlist!
     match self.rig.guard_request(workspace, peer_station, req_obj) {
       Ok(_) => ()
-      Err(refusal) => return Err(station_rig::refusal_code_str(refusal.code) + ": " + refusal.message)
+      Err(refusal) => return Err(refusal.message)
     }
     // Real `RemoteManager` execution for rig RPCs (wire-aligned with `rig_helpers.pion` & `remote.ts`):
     let session = form_param_str(params, "session").unwrap_or("")

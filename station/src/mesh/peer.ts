@@ -822,6 +822,18 @@ export async function servePeer(
       } else {
         if (localIsRig) throw new Error("a rig does not serve outside workspaces");
         if (cloud.membership(envelope.workspace) === null) throw new Error("station is outside this workspace");
+        // Production full stations register an outside handler (`hearsOutside() === true`), so an unvouched
+        // control-plane-listed rig's `rig.hello`/`rig.changed` lands here instead of failing `inside()` at accept:
+        // trigger an immediate `rig.proof` re-probe while `handleOutside` still refuses the tell fail-closed.
+        const method = envelope.request?.method;
+        if (
+          cloud.peersCurrent
+          && (method === "rig.hello" || method === "rig.changed")
+          && cloud.rigOf(peer, envelope.workspace) === null
+          && cloud.rigsNamed(envelope.workspace).some((r) => r.id === peer)
+        ) {
+          cloud.onUnvouchedRig?.(envelope.workspace, peer);
+        }
         result = await remote.handleOutside(peer, envelope.request ?? null, envelope.workspace);
       }
       outgoing = bytesOf(result);

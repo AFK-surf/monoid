@@ -431,13 +431,14 @@ fn DaemonLoop::flush_pending_peer_http_streams(self : DaemonLoop) -> Unit {
 
 // Centralized fail-closed peer admission before invoking `hooks.on_peer_rpc`.
 
-/// If `remote_id` is listed in `rigs_named` (but not yet vouched in `rigs`) for any full-mode workspace in `roster`,
-/// invoke `on_kick(ws, remote_id)` so the station immediately re-probes `rig.proof` while still refusing the inbound
-/// call fail-closed (1:1 with Node `servePeer` `onUnvouchedRig` + `RigMeetLoop.kickUnvouched`).
+/// If `remote_id` is listed in `rigs_named` (but not yet vouched in `rigs`) for any full-mode workspace in `roster`
+/// (optionally narrowed to `ws_filter`), invoke `on_kick(ws, remote_id)` so the station immediately re-probes
+/// `rig.proof` while still refusing the inbound call fail-closed (1:1 with Node `servePeer` `onUnvouchedRig`).
 pub fn kick_unvouched_rig_from_roster(
   roster : station_mesh::CloudRoster,
   remote_id : String,
   on_kick : (String, String) -> Unit,
+  ws_filter : Option[String] = None,
 ) -> Bool {
   if !roster.peers_current || remote_id.length() == 0 {
     return false
@@ -447,6 +448,10 @@ pub fn kick_unvouched_rig_from_roster(
     let m = roster.memberships[mi]
     if m.is_rig_here {
       continue
+    }
+    match ws_filter {
+      Some(w) if w != m.workspace => continue
+      _ => ()
     }
     let mut is_vouched = false
     for vi in 0..<m.rigs.length() {
@@ -496,6 +501,23 @@ fn DaemonLoop::authenticate_and_dispatch_peer_rpc(self : DaemonLoop, sid : Int64
       self.write_peer_reply_to_stream(sid, err_b, None, v2_bytes, is_front)
     }
     Ok(auth) => {
+      // Production whole stations set `hears_outside=true`, so an unvouched control-plane-listed rig's
+      // `rig.hello`/`rig.changed` routes to `BusOutside(ws)` (which `on_peer_rpc` refuses fail-closed):
+      // kick an immediate `rig.proof` re-probe here too.
+      match (auth.route, hooks.on_unvouched_rig) {
+        (station_mesh::PeerRouteTarget::BusOutside(out_ws), Some(kick_fn)) => {
+          let m = station_common::json_str_field(auth.env.request, "method").unwrap_or("")
+          if m == "rig.hello" || m == "rig.changed" {
+            let _ = kick_unvouched_rig_from_roster(
+              roster,
+              remote_id,
+              fn(ws : String, rig_id : String) -> Unit { kick_fn(ctx, ws, rig_id) },
+              ws_filter=Some(out_ws),
+            )
+          }
+        }
+        _ => ()
+      }
       match self.ctx_opt {
         Some(ctx) => (hooks.on_peer_rpc)(ctx, sid, line, bin_opt, auth, v2_bytes, is_front)
         None => ()

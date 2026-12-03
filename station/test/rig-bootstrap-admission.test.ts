@@ -782,6 +782,11 @@ test("enqueueRigAddRecovery selects matching owner personal lock across multiple
         s3Cloud.rigVouched = (ws, r) => s3Adds.holds(ws, r);
         const s3Call = peerCall(s3Ep, s3Cloud, (id) => ({ id, relays: [], addrs: [] }));
         const s3Bus = new PeerBus({ sleep: () => new Promise<void>(() => {}) });
+        // Register the production outside handler (matching `sessions/agents.ts:645`, so `hearsOutside() === true`
+        // and unvouched rig `rig.hello` reaches the `outside` branch rather than throwing in `inside()`!).
+        s3Bus.outside(async (_peer, req) => {
+          throw new Error(`${String((req as any)?.method ?? "request")} is not open to other workspaces`);
+        });
         await serveOn(s3Ep, s3Cloud, s3Bus);
         let s3Described = false;
         let s3NoProofCount = 0;

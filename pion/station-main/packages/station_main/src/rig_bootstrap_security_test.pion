@@ -822,7 +822,16 @@ test "rig_bootstrap: dual-sig workspace-key add promotes after lock pin, forged 
   let pin_signed = wa1_make_rig_stmt(lin_seed, lin_pub, station_rig::Kind::Add, add_body)
   let forged_outer = wa1_make_rig_stmt(forger_seed, forger_pub, station_rig::Kind::Add, add_body)
 
-  // 1. Dual-sig with valid workspace-key outer + valid owner pin on bootstrap: held in memory, NOT served before lock pins!
+  // 1a. Pin-less workspace-key `rig.added` on unpinned mixed-mode Pion rig MUST return the exact bare
+  //     `station_rig::RIG_ADD_NEEDS_PIN` wire error (matching pure Pion rig & Node, no `key-not-on-lock: ` prefix!)
+  //     so senders' `rig_outbox_flush_one_with` recognizes it and clears the legacy pin-less `rig_adds` row!
+  let pinless_params = form::Json::Obj([("signed", ws_signed)])
+  match core.handle_peer_rpc(peer_a, ws_join, "rig.added", pinless_params, now_ms, require_person_trust=true) {
+    Err(err_msg) => test_wd_assert(err_msg == station_rig::RIG_ADD_NEEDS_PIN, "mixed-mode rig must return bare RIG_ADD_NEEDS_PIN, got: " + err_msg)
+    Ok(_) => panic("pin-less workspace-key rig.added must be refused on bootstrap")
+  }
+
+  // 1b. Dual-sig with valid workspace-key outer + valid owner pin on bootstrap: held in memory, NOT served before lock pins!
   let dual_valid = form::Json::Obj([("signed", ws_signed), ("pin", pin_signed), ("chain", form::Json::Arr([lin_gen]))])
   test_wd_assert(core.handle_peer_rpc(peer_a, ws_join, "rig.added", dual_valid, now_ms, require_person_trust=true) is Ok(_), "dual valid accepted")
   test_wd_assert(core.rig.grants.proof(ws_join) is None, "pending workspace-key add not served while unpinned")
@@ -920,6 +929,21 @@ test "rig_bootstrap: dual-sig workspace-key add promotes after lock pin, forged 
   let on_kick = fn(w : String, r : String) -> Unit { kicked.push((w, r)) }
   test_wd_assert(!kick_unvouched_rig_from_roster(roster, stranger_id, on_kick), "stranger never triggers kick")
   test_wd_assert(!kick_unvouched_rig_from_roster(roster, rig_vouched, on_kick), "already-vouched rig never triggers kick")
-  test_wd_assert(kick_unvouched_rig_from_roster(roster, rig_unvouched, on_kick), "unvouched named rig triggers kick")
-  test_wd_assert(kicked.length() == 1 && kicked[0].0 == ws_home && kicked[0].1 == rig_unvouched, "kick carries exact (ws, rig_id)")
+  // Verify production whole-station `hears_outside=true` routes unvouched rig `rig.hello` to `BusOutside(ws_home)`,
+  // and `kick_unvouched_rig_from_roster(..., ws_filter=Some(out_ws))` kicks it while `peer_rpc_outside_refusal` refuses!
+  let hello_line = base_codec::json_stringify(base_codec::json_obj([
+    ("workspace", base_codec::json_str(ws_home)),
+    ("request", base_codec::json_obj([("method", base_codec::json_str("rig.hello"))])),
+  ]))
+  match parse_and_authenticate_peer_line(hello_line, rig_unvouched, "stillfail/station/2", roster, hears_outside=true, has_mesh_directory=true) {
+    Ok(auth) => match auth.route {
+      station_mesh::PeerRouteTarget::BusOutside(out_ws) => {
+        test_wd_assert(out_ws == ws_home, "BusOutside carries target workspace")
+        test_wd_assert(kick_unvouched_rig_from_roster(roster, rig_unvouched, on_kick, ws_filter=Some(out_ws)), "BusOutside unvouched rig triggers kick")
+        test_wd_assert(kicked.length() == 1 && kicked[0].0 == ws_home && kicked[0].1 == rig_unvouched, "kick carries exact (ws, rig_id)")
+      }
+      _ => panic("expected BusOutside for unvouched rig with hears_outside=true")
+    }
+    Err(e) => panic("expected Ok(BusOutside) with hears_outside=true: " + e)
+  }
 }
