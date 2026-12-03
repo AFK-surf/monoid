@@ -190,3 +190,32 @@ test "4H-19b #10006 profile.put of models: shown at once, one write on the wire,
   core.clear_account_scoped_runtime_state()
   ch_must(present::cj_get(sp_profile(core, "p1"), "modelsSaving").is_none(), "nothing shown of the account's")
 }
+
+test "4H-19b #10006 profile.put of models: its workspace let go of while a write is on its way answers those asking, writes nothing more and leaves a later write its own" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_must(sp_put(core, 1, "{\"disabledModels\":[\"claude-sonnet-5-5\"]}").is_none() && sp_put(core, 2, "{\"disabledModels\":[]}").is_none(), "later")
+  core.purge_workspace_memory(CH_WS, [ch_st("st1")])
+  ch_must(present::cj_get(sp_profile(core, "p1"), "modelsSaving").is_none(), "nothing shown of the workspace's")
+  // asked again after it: a write of its own
+  ch_must(sp_put(core, 3, "{\"disabledModels\":[\"claude-opus-5-5\"]}").is_none(), "later")
+  ch_must(st1.count("PUT", "/profiles/p1") == 2, "the new one on the wire beside the old")
+  st1.answer("PUT", "/profiles/p1", 200, "{\"ok\":true}")
+  let _ = rt.run_ready()
+  let a = sp_answers(core)
+  ch_must(present::cj_get(sp_of(a, 1), "error").is_some() && present::cj_get(sp_of(a, 2), "error").is_some() && a.get(3).is_none(), "those of before answered, the new one waits")
+  ch_must(st1.count("PUT", "/profiles/p1") == 2, "nothing of before written after it")
+  ch_must(sp_s(present::cj_at(sp_profile(core, "p1"), "modelsSaving")) == "[\"claude-opus-5-5\"]", "the new one still shown: " + sp_s(sp_profile(core, "p1")))
+  st1.answer("PUT", "/profiles/p1", 200, "{\"ok\":true}")
+  let _ = rt.run_ready()
+  ch_must(present::cj_get(sp_of(sp_answers(core), 3), "ok").is_some(), "the new one answered by its own write")
+  // let go of with nothing asked after it: those asking answered as it lands, nothing more written
+  ch_must(sp_put(core, 4, "{\"disabledModels\":[]}").is_none() && sp_put(core, 5, "{\"disabledModels\":[\"claude-sonnet-5-5\"]}").is_none(), "later")
+  core.purge_workspace_memory(CH_WS, [ch_st("st1")])
+  st1.answer("PUT", "/profiles/p1", 200, "{\"ok\":true}")
+  let _ = rt.run_ready()
+  let b = sp_answers(core)
+  ch_must(present::cj_get(sp_of(b, 4), "error").is_some() && present::cj_get(sp_of(b, 5), "error").is_some(), "both answered as refused")
+  ch_must(st1.count("PUT", "/profiles/p1") == 3, "the one waiting never written")
+}

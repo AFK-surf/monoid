@@ -140,14 +140,32 @@ fn rd_token_char(cp : Int) -> Bool {
   rd_ascii_word(cp) && cp != 95 || cp == 46 || cp == 95 || cp == 126 || cp == 43 || cp == 47 || cp == 61 || cp == 45
 }
 
-/// `Bearer <token>`: where its token, after `\bBearer\s+`, runs `[A-Za-z0-9._~+/=-]{16,}`.
-fn rd_bearer(s : String, p : Int) -> Option[Int] {
-  let sp = rd_run_back(s, p, rd_space)
-  if sp == p || sp < 6 || s.slice(sp - 6, sp) != "Bearer" || !tp_boundary(s, sp - 6) {
-    return None
+/// `Bearer <token>`: every token after `\bBearer\s+` that runs `[A-Za-z0-9._~+/=-]{16,}`, in order, read once
+/// forward (a lookbehind holds only where the white space after the word ends).
+let g_rd_bearer_word : regex::Regex = ts_re("Bearer")
+
+fn rd_bearers(s : String) -> Array[(Int, Int)] {
+  let out : Array[(Int, Int)] = []
+  let mut from = 0
+  while from < s.length() {
+    let b = match g_rd_bearer_word.find_at(s, from) {
+      Some(m) => m.start
+      None => break
+    }
+    from = b + 6
+    if !tp_boundary(s, b) {
+      continue
+    }
+    let (p, _) = rd_run(s, b + 6, rd_space)
+    if p == b + 6 {
+      continue
+    }
+    let (end, units) = rd_run(s, p, rd_token_char)
+    if units >= 16 {
+      out.push((p, end))
+    }
   }
-  let (end, units) = rd_run(s, p, rd_token_char)
-  if units >= 16 { Some(end) } else { None }
+  out
 }
 
 fn rd_quote(c : Int) -> Bool {
@@ -158,49 +176,62 @@ fn rd_name_char(cp : Int) -> Bool {
   rd_ascii_word(cp) || cp == 46 || cp == 45
 }
 
-/// `KEY=value`, `"token": "value"`, `password: value`: where the value, after the lookbehind
-/// `\b[A-Za-z0-9_.-]*(?:<a secret's name>)[A-Za-z0-9_.-]*["']?\s*[:=]\s*["']?` (`/i`), runs `[^\s"',;)\]}]{8,}`.
-fn rd_key_value(s : String, p : Int) -> Option[Int] {
-  if p < 1 {
-    return None
-  }
-  let mut i = p
-  if rd_quote(s.code_unit_at(i - 1)) {
-    i -= 1
-  }
-  i = rd_run_back(s, i, rd_space)
-  if i < 1 || (s.code_unit_at(i - 1) != 58 && s.code_unit_at(i - 1) != 61) {
-    return None
-  }
-  i = rd_run_back(s, i - 1, rd_space)
-  if i >= 1 && rd_quote(s.code_unit_at(i - 1)) {
-    i -= 1
-  }
-  let start = rd_run_back(s, i, rd_name_char)
-  let lower = tp_lower_ascii(s.slice(start, i))
-  let mut named = false
-  for k in 0..<(i - start + 1) {
-    let end = i - start - k
-    for w in RD_KEY_WORDS {
-      if end >= w.length() && lower.slice(end - w.length(), end) == w {
-        for b in start..<(start + end - w.length() + 1) {
-          if tp_boundary(s, b) {
-            named = true
-          }
-        }
-      }
-    }
-    if named {
+let RD_KEY_LONGEST : Int = 14
+
+/// Whether the name run `start..i` holds a secret's word that begins at or after a word's edge in it (`\b` then
+/// `[A-Za-z0-9_.-]*`), read once.
+fn rd_named(s : String, start : Int, i : Int) -> Bool {
+  let mut edge = -1
+  for b in start..<(i + 1) {
+    if tp_boundary(s, b) {
+      edge = b
       break
     }
   }
-  if !named {
-    return None
+  if edge < 0 {
+    return false
   }
-  let (end, units) = rd_run(s, p, fn(cp : Int) -> Bool {
-    !rd_space(cp) && cp != 34 && cp != 39 && cp != 44 && cp != 59 && cp != 41 && cp != 93 && cp != 125
-  })
-  if units >= 8 { Some(end) } else { None }
+  let mut at = i - 1
+  while at >= edge {
+    let tail = tp_lower_ascii(s.slice(at, if at + RD_KEY_LONGEST < i { at + RD_KEY_LONGEST } else { i }))
+    for w in RD_KEY_WORDS {
+      if tail.starts_with(w) {
+        return true
+      }
+    }
+    at -= 1
+  }
+  false
+}
+
+/// `KEY=value`, `"token": "value"`, `password: value`: the first value at or after a byte, after the lookbehind
+/// `\b[A-Za-z0-9_.-]*(?:<a secret's name>)[A-Za-z0-9_.-]*["']?\s*[:=]\s*["']?` (`/i`), that runs
+/// `[^\s"',;)\]}]{8,}`. Each `:` or `=` is read once, in order (`at`): its value can start only past the white space
+/// and the one quote after it, and its name only before the white space and the one quote before it.
+fn rd_key_value_next(s : String, seps : Array[Int], at : Array[Int], from : Int) -> Option[(Int, Int)] {
+  while at[0] < seps.length() {
+    let c = seps[at[0]]
+    at[0] = at[0] + 1
+    let (ws_end, _) = rd_run(s, c + 1, rd_space)
+    let p = if ws_end < s.length() && rd_quote(s.code_unit_at(ws_end)) { ws_end + 1 } else { ws_end }
+    if p < from {
+      continue
+    }
+    let mut i = rd_run_back(s, c, rd_space)
+    if i >= 1 && rd_quote(s.code_unit_at(i - 1)) {
+      i -= 1
+    }
+    if !rd_named(s, rd_run_back(s, i, rd_name_char), i) {
+      continue
+    }
+    let (end, units) = rd_run(s, p, fn(cp : Int) -> Bool {
+      !rd_space(cp) && cp != 34 && cp != 39 && cp != 44 && cp != 59 && cp != 41 && cp != 93 && cp != 125
+    })
+    if units >= 8 {
+      return Some((p, end))
+    }
+  }
+  None
 }
 
 /// `looks`: a value of a secret's name that looks like one (16 or more long, or of digits and letters both).
@@ -293,9 +324,27 @@ pub fn redact(text : String, mark : String) -> (String, Int) {
   }
   let u = out
   out = rd_each(u, mark, fn(from : Int) -> Option[(Int, Int)] { rd_scan(u, from, fn(p : Int) -> Option[Int] { rd_url_password(u, p) }) }, any, count)
-  let b = out
-  out = rd_each(b, mark, fn(from : Int) -> Option[(Int, Int)] { rd_scan(b, from, fn(p : Int) -> Option[Int] { rd_bearer(b, p) }) }, any, count)
+  let bearers = rd_bearers(out)
+  let next_bearer = [0]
+  out = rd_each(out, mark, fn(from : Int) -> Option[(Int, Int)] {
+    while next_bearer[0] < bearers.length() {
+      let m = bearers[next_bearer[0]]
+      next_bearer[0] = next_bearer[0] + 1
+      if m.0 >= from {
+        return Some(m)
+      }
+    }
+    None
+  }, any, count)
   let k = out
-  out = rd_each(k, mark, fn(from : Int) -> Option[(Int, Int)] { rd_scan(k, from, fn(p : Int) -> Option[Int] { rd_key_value(k, p) }) }, rd_looks, count)
+  let seps : Array[Int] = []
+  for i in 0..<k.length() {
+    let c = k.code_unit_at(i)
+    if c == 58 || c == 61 {
+      seps.push(i)
+    }
+  }
+  let next_sep = [0]
+  out = rd_each(k, mark, fn(from : Int) -> Option[(Int, Int)] { rd_key_value_next(k, seps, next_sep, from) }, rd_looks, count)
   (out, count[0])
 }

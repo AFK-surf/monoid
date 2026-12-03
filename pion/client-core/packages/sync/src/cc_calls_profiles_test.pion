@@ -7,6 +7,7 @@ import "base_codec"
 import "effect"
 import "i18n"
 import "present"
+import "protocol"
 import "sql"
 import "store"
 
@@ -188,4 +189,92 @@ test "4H-19b station.join: enrolled in the workspace joined, the station told, i
   let _ = ch_call(core, 11, "station.join", "{\"workspace\":\"" + PR_WS2 + "\",\"station\":\"" + st + "\"}")
   let _ = rt.run_ready()
   ch_must(ch_s(present::cj_at(pr_later(core, 11), "error"), "code") == ClientCore::pending_confirm_err().code && st1.count("POST", "/workspaces/join") == n, "refused, nothing sent")
+}
+
+test "4H-19b station.join: the workspace joined confirmed again, as asked or before the station is told: refused, nothing sent; an account let go of while its own lock is read: signed out" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pr_core(rt, st1)
+  let asked : Array[String] = []
+  let held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
+  core.set_cloud_op_executor(fn(_sub : String, m : String, path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    asked.push(m + " " + path)
+    held.push(k)
+  })
+  let st = ch_st("st1")
+  let join = "{\"workspace\":\"" + PR_WS2 + "\",\"station\":\"" + st + "\"}"
+  let pending = ClientCore::pending_confirm_err().code
+  // confirmed again as it is asked: nothing asked of the cloud
+  let gen = core.auth.workspace_auth_gen(PR_WS2).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(PR_WS2, gen, 2L)
+  let (c1, _) = ch_refused(core, 1, "station.join", join)
+  ch_must(c1 == pending && asked.length() == 0, "refused at once: " + c1)
+  // confirmed again while the cloud enrolls: the station never told
+  let core2 = pr_core(rt, st1)
+  core2.set_cloud_op_executor(fn(_sub : String, m : String, path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    asked.push(m + " " + path)
+    held.push(k)
+  })
+  let n = st1.count("POST", "/workspaces/join")
+  ch_must(ch_call(core2, 2, "station.join", join).is_none(), "later")
+  let _ = rt.run_ready()
+  ch_must(held.length() == 1, "enrolling")
+  let gen2 = core2.auth.workspace_auth_gen(PR_WS2).to_int64()
+  let _ = core2.membership.install_pending_auth_confirm(PR_WS2, gen2, 2L)
+  (held[0])(Ok(base_codec::json_obj([("token", base_codec::json_str("t-1"))])))
+  let _ = rt.run_ready()
+  ch_must(ch_s(present::cj_at(pr_later(core2, 2), "error"), "code") == pending && st1.count("POST", "/workspaces/join") == n, "refused, the station not told")
+  // tasks alone: the account let go of while the person's own lock is read
+  let core3 = pr_core(rt, st1)
+  core3.set_cloud_op_executor(fn(_sub : String, m : String, path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    asked.push(m + " " + path)
+    held.push(k)
+  })
+  // (a lock of the person's own pinned that this device is not on: it would be refused as outside it, not signed out)
+  ch_must(core3.load_person_lock_json(lw_codec(mv_fixture(lw_keys(), [ch_st("st1")]).root_log), "u-alice"), "her own lock pinned")
+  ch_must(ch_call(core3, 3, "station.join", "{\"workspace\":\"" + PR_WS2 + "\",\"station\":\"" + st + "\",\"mode\":\"tasks\"}").is_none(), "later")
+  let _ = rt.run_ready()
+  let reads : Array[String] = []
+  for i in 0..<st1.asked.length() {
+    let (m, p, _, _) = st1.asked[i]
+    if !st1.answered[i] {
+      reads.push(m + " " + p)
+    }
+  }
+  core3.account_epoch = core3.account_epoch + 1L
+  for r in reads {
+    if r.starts_with("GET /lock/person") {
+      st1.answer("GET", r.slice(4, r.length()), 200, "{\"chain\":[]}")
+    }
+  }
+  let _ = rt.run_ready()
+  rt.advance(60000)
+  let _ = rt.run_ready()
+  let a3 = pr_later(core3, 3)
+  ch_must(ch_s(present::cj_at(a3, "error"), "code") == "signed_out" && held.length() == 1, "signed out, nothing enrolled: " + pr_s(a3))
+}
+
+test "4H-19b preset.setProject: a carry dropped as what it was asked under moved stays owed" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pr_core(rt, st1)
+  let ov = ch_ov1()
+  ch_overview(core, "st1", "{\"features\":[\"projects\"]," + ov.slice(1, ov.length()))
+  let owed = fn() -> String { pr_s(present::cj_at(core.stars_held_record(CH_WS), "owedPresetProjects")) }
+  let _ = ch_call(core, 1, "preset.setProject", "{\"scope\":\"" + CH_WS + "\",\"presetId\":\"pr-1\",\"project\":\"Alpha\"}")
+  let _ = rt.run_ready()
+  // its authorization moved while it was read: dropped, owed
+  ch_must(st1.count("GET", "/preset-projects") == 1, "read")
+  let _ = core.auth.bump_workspace(CH_WS)
+  st1.answer("GET", "/preset-projects", 200, "{\"presetProjects\":{}}")
+  let _ = rt.run_ready()
+  ch_must(owed().contains("\"st1\"") && st1.count("PUT", "/preset-projects") == 0, "owed, nothing written: " + owed())
+  // carried again once it stands: met
+  core.carry_preset_projects(ch_st("st1"))
+  let _ = rt.run_ready()
+  st1.answer("GET", "/preset-projects", 200, "{\"presetProjects\":{}}")
+  let _ = rt.run_ready()
+  st1.answer("PUT", "/preset-projects", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(!owed().contains("\"st1\""), "met: " + owed())
 }

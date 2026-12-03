@@ -49,6 +49,27 @@ fn ProfileModels::clear(self : ProfileModels) -> Unit {
   self.slots.clear()
 }
 
+/// What is shown and written of the stations `of_ws` takes let go of (`purge_workspace_memory`); a write of them on its
+/// way answers its callers as refused and goes no further (`models_write`'s slot no longer held).
+fn ProfileModels::drop_stations(self : ProfileModels, of_ws : (String) -> Bool) -> Unit {
+  let gone = fn(key : String) -> Bool {
+    match key.index_of("\n") {
+      i if i >= 0 => of_ws(key.slice(0, i))
+      _ => false
+    }
+  }
+  for k in self.edits.keys() {
+    if gone(k) {
+      self.edits.remove(k)
+    }
+  }
+  for k in self.slots.keys() {
+    if gone(k) {
+      self.slots.remove(k)
+    }
+  }
+}
+
 fn pm_key(station : String, id : String) -> String {
   station + "\n" + id
 }
@@ -374,8 +395,12 @@ fn ClientCore::models_write(self : ClientCore, station : String, pid : String, s
   ])
   let epoch = self.account_epoch
   self.choose_perform_k("profile.put", params, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    if self.account_epoch != epoch {
-      // (the account went meanwhile: what it showed went with it)
+    let held = match self.profile_models.slots.get(key) {
+      Some(s) => s.n == slot.n
+      None => false
+    }
+    if self.account_epoch != epoch || !held {
+      // (the account went meanwhile, or the station's workspace: what it showed went with it)
       for id in batch.ids {
         self.reply_later(protocol::CoreEvent::Err(id, match r { Err(e) => e; Ok(_) => self.gate_err() }))
       }

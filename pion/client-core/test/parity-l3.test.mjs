@@ -3719,13 +3719,22 @@ test("Sub-suite 23: tool steps, copiedRef, redact and a chat's picture TS vs Pio
   // ── redact ──
   const { redact } = await import("../../../client/core-ts/src/redact.ts");
   const publish = await import("../../../client/core-ts/src/views/publish.ts");
-  const SECRETS = ["sk-ant-" + "a".repeat(20), "sk-proj-" + "B1".repeat(12), "ghp_" + "x".repeat(32), "github_pat_" + "a_1".repeat(15), "glpat-" + "z".repeat(22), "xoxb-123-456-abcdef", "xapp-" + "1".repeat(22), "AKIA" + "ABCDEFGHIJKLMNOP", "AKIA" + "ABCDEFGHIJKLMNOPQ", "AIza" + "x".repeat(35), "sk_live_" + "a".repeat(20), "npm_" + "a".repeat(36), "hf_" + "a".repeat(31), "hf_" + "a".repeat(31) + "_", "ya29." + "a".repeat(25), "eyJ" + "a".repeat(10) + ".eyJ" + "b".repeat(10) + "." + "c".repeat(10), "https://user:pa55word@host.com/x", "postgres+ssl://u:" + "p😀w" + "@h", "ftp://:abc@x", "1http://u:secret@x", "Bearer " + "A".repeat(20), "xBearer " + "A".repeat(20), "Bearer\n" + "t.o~k+e/n=".repeat(2), "API_KEY=abcd1234", "token: \"abcdefghijklmnopqr\"", "password = 'hunter22'", "tokens: 12000", "my.client-secret:  'zzzzzzzzzzzzzzzzzz'", "Authorization: Basic Zm9vOmJhcg==xyz", "x-api-key=" + "y".repeat(8), "notapikey=abcdefgh12", "secret=[hidden]", "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----\nopen ended", "中sk-ant-" + "q".repeat(17), "_sk-ant-" + "q".repeat(17), "pwd:" + "中文密码abc12345", "https://u:abc@h", "https://u:ab@h", "https://u:abcd @h"];
+  const SECRETS = ["sk-ant-" + "a".repeat(20), "sk-proj-" + "B1".repeat(12), "ghp_" + "x".repeat(32), "github_pat_" + "a_1".repeat(15), "glpat-" + "z".repeat(22), "xoxb-123-456-abcdef", "xapp-" + "1".repeat(22), "AKIA" + "ABCDEFGHIJKLMNOP", "AKIA" + "ABCDEFGHIJKLMNOPQ", "AIza" + "x".repeat(35), "sk_live_" + "a".repeat(20), "npm_" + "a".repeat(36), "hf_" + "a".repeat(31), "hf_" + "a".repeat(31) + "_", "ya29." + "a".repeat(25), "eyJ" + "a".repeat(10) + ".eyJ" + "b".repeat(10) + "." + "c".repeat(10), "https://user:pa55word@host.com/x", "postgres+ssl://u:" + "p😀w" + "@h", "ftp://:abc@x", "1http://u:secret@x", "Bearer " + "A".repeat(20), "Bearer" + "A".repeat(20), "xBearer " + "A".repeat(20), "Bearer\n" + "t.o~k+e/n=".repeat(2), "API_KEY=abcd1234", "token: \"abcdefghijklmnopqr\"", "password = 'hunter22'", "\"api_key\": \"abcdefgh12\"", "'secret'='abcdefgh12'", "{\"token\" : 'abcdefghijklmnopqr'}", "tokens: 12000", "my.client-secret:  'zzzzzzzzzzzzzzzzzz'", "Authorization: Basic Zm9vOmJhcg==xyz", "x-api-key=" + "y".repeat(8), "notapikey=abcdefgh12", "secret=[hidden]", "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----\nopen ended", "中sk-ant-" + "q".repeat(17), "_sk-ant-" + "q".repeat(17), "pwd:" + "中文密码abc12345", "https://u:abc@h", "https://u:ab@h", "https://u:abcd @h"];
   const FILL = [" ", "\n", "x", "中", "😀", ", ", "=", ":", "'", "\"", "(", ")", "]", "}", ";", "\t"];
   for (let i = 0; i < per; i++) {
     let text = "";
     for (let k = rng.int(0, 6); k > 0; k--) text += rng.next() < 0.6 ? pick(SECRETS) : pick(FILL) + pick(WORDS);
     const mark = pick(["[已隐藏]", "[hidden]", "[非表示]"]);
     assertExact(redact(text, mark), await rpc.call("publish.redact", { text, mark }), `redact ${JSON.stringify(text)}`);
+    n.redacts = (n.redacts ?? 0) + 1;
+  }
+  // (long runs of white space and of a key's name before a separator: read once each, ms-fast as the TypeScript core is)
+  for (const text of [" ".repeat(50_000), "a".repeat(5_000) + ":" + " ".repeat(5_000), "Bearer" + " ".repeat(50_000), "Bearer ".repeat(10_000), "token".repeat(5_000) + "=" + "'".repeat(3) + "x".repeat(20_000), ":".repeat(20_000) + "=".repeat(20_000), "api_key: ".repeat(8_000) + "abcdefgh1"]) {
+    const began = performance.now();
+    const pi = await rpc.call("publish.redact", { text, mark: "[hidden]" });
+    const took = performance.now() - began;
+    assertExact(redact(text, "[hidden]"), pi, `redact long ${JSON.stringify(text.slice(0, 40))}… (${text.length})`);
+    assert.ok(took < 2_000, `redact long ${JSON.stringify(text.slice(0, 40))}… took ${took.toFixed(0)} ms`);
     n.redacts = (n.redacts ?? 0) + 1;
   }
 
@@ -3753,6 +3762,8 @@ test("Sub-suite 23: tool steps, copiedRef, redact and a chat's picture TS vs Pio
     setCurrent(lang);
     const held = [];
     for (let k = 1, m = rng.int(0, 14); k <= m; k++) held.push(entryOf(k));
+    // (one held twice under its number, said otherwise the second time: the order they were given kept)
+    if (held.length && rng.next() < 0.3) { const d = pick(held); held.push({ ...d, text: rng.next() < 0.5 ? pick(SECRETS) : word() }); }
     for (let k = held.length - 1; k > 0; k--) { const j = rng.int(0, k); [held[k], held[j]] = [held[j], held[k]]; }
     // (an edit or a card saying again the words of the message it is of: its words counted as they were)
     for (const e of held) {
@@ -3777,7 +3788,12 @@ test("Sub-suite 23: tool steps, copiedRef, redact and a chat's picture TS vs Pio
     const members = [{ email: "AL@x.com", picture: "https://p/al.png" }, { email: "bo@x.com", picture: "" }, { name: "none" }];
     const now = 1795442000000 + rng.int(0, 90) * 60_000;
     const offsetMin = pick([0, 480, -300]);
-    for (const a of [answer, shown]) {
+    // (a station's answer naming a number's hidden words twice, and two files by one key)
+    const twice = structuredClone(answer);
+    const hid = twice.views?.hidden ?? twice.redacted;
+    if (Array.isArray(hid) && hid.length) hid.push({ ...hid[0], count: 2 });
+    if (twice.files?.length) twice.files.push({ ...twice.files[0], name: "again.png", size: 7 });
+    for (const a of [answer, shown, twice]) {
       const ts = publish.previewShown(a, { now, offsetMin }, members);
       for (const m of ts.messages) delete m.md;
       const pim = await rpc.call("publish.shown", { answer: a, members, now, offsetMin, lang });

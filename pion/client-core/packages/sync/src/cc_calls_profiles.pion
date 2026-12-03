@@ -458,7 +458,7 @@ fn ClientCore::carry_preset_projects(self : ClientCore, address : String) -> Uni
   }
   let sid = present::choose_station_id(address)
   let owed = fn(on : Bool) -> Unit { self.stars_mark(ws, sid, "owedPresetProjects", on) }
-  let _ = self.station_get_k(address, "/preset-projects", "preset-projects", fn(got : StationGot) -> Unit {
+  let asked = self.station_get_k(address, "/preset-projects", "preset-projects", on_drop=fn() -> Unit { owed(true) }, fn(got : StationGot) -> Unit {
     match got {
       StationGot::NotAnswered(_) => owed(true)
       StationGot::Answered(status, said) =>
@@ -518,6 +518,9 @@ fn ClientCore::carry_preset_projects(self : ClientCore, address : String) -> Uni
       }
     }
   })
+  if !asked {
+    owed(true)
+  }
 }
 
 /// `owedTo(address).presetProjects`: owed them, or never read of them here (one from before is neither).
