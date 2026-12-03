@@ -616,26 +616,25 @@ test "cmft_v2: a new session bound to one account that is off or gone is made on
   }
 }
 
-test "cmft_v2: a session of pool [A,B] whose A is turned off goes on B, at launch and at its next dispatch, where its workspace allows" {
+test "cmft_v2: a session of pool [A,B] whose A is turned off is launched on B, its own model kept, where its workspace allows" {
   let cfg = fn(b_withheld : Bool) -> base_codec::Json {
     let wh = if b_withheld { ",\"withheld\":[\"ws-1\"]" } else { "" }
     cp_t_json(
       "{\"profiles\":[" +
-      "{\"id\":\"A\",\"runtime\":\"claude\",\"enabled\":false,\"models\":[\"claude-opus-5-5\"]}," +
-      "{\"id\":\"B\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\"]" + wh + "}," +
-      "{\"id\":\"C\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\"]}]," +
-      "\"connects\":[{\"id\":\"comma-9\",\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profiles\":[\"A\",\"B\"]}}]}",
+      "{\"id\":\"A\",\"runtime\":\"claude\",\"enabled\":false,\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5\"]}," +
+      "{\"id\":\"B\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5\"]" + wh + "}," +
+      "{\"id\":\"C\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5\"]}]}",
     )
   }
+  // its model changed by hand to Sonnet (the connect's is Opus): launched as it is, on another account
   let launch = fn(c : base_codec::Json, pinned : Bool) -> Result[station_drivers::Profile, String] {
     resolve_authorized_profile(
       c, "A", station_drivers::RuntimeKind::Claude, "ws-1", "ws-1", "/data", "/",
-      model=Some("claude-opus-5-5"), profile_pinned=pinned, among=["A", "B"],
+      model=Some("claude-sonnet-5"), profile_pinned=pinned, among=["A", "B"],
     )
   }
-  // at launch: on B, its pool's other
   match launch(cfg(false), false) {
-    Ok(p) => cp_t_assert(p.id == "B", "launched on " + p.id)
+    Ok(p) => cp_t_assert(p.id == "B" && station_drivers::profile_serves_model(p, Some("claude-sonnet-5")), "launched on " + p.id)
     Err(e) => panic("refused: " + e)
   }
   // B withheld from its workspace: never B; another the workspace allows
@@ -647,15 +646,5 @@ test "cmft_v2: a session of pool [A,B] whose A is turned off goes on B, at launc
   match launch(cfg(false), true) {
     Err(e) => cp_t_assert(e.contains("disabled"), e)
     Ok(p) => panic("a pinned session moved to " + p.id)
-  }
-  // at its next dispatch, its target unchanged: A no longer carries it, so it is converged onto B
-  let c = cfg(false)
-  let accounts = cp_t_accounts(c)
-  cp_t_assert(!cp_profile_fits(accounts, "A", "claude", Some("claude-opus-5-5"), Some("ws-1"), Some("ws-1")), "A off")
-  let t = cp_resolve_cmft_connect_target("", "", "", cp_connect_bind_from_config(c, "comma-9"))
-  let on_a = CmftSessionRun::{ runtime: "claude", profile: "A", profiles: ["A", "B"], model: Some("claude-opus-5-5"), effort: None }
-  match cp_converge_cmft_session(on_a, t, c, accounts, [], Some("ws-1"), Some("ws-1"), "/data", "/", 1000L) {
-    Some(n) => cp_t_assert(n.profile == "B" && cp_matches_target(n, t), "converged onto " + n.profile)
-    None => panic("expected applied")
   }
 }

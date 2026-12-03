@@ -1279,7 +1279,6 @@ fn cp_handle_cmft_inbound_unified(
   let mut tid : Int64 = 0L
   let mut existed_before = false
   let mut session_cfg_changed = false
-  let mut off_its_account = false
   let mut target_applied = target_rt_supported
   match existing_srow {
     Some(srow) => {
@@ -1288,11 +1287,7 @@ fn cp_handle_cmft_inbound_unified(
       // Only converge when the resolved target fingerprint changed (and requested runtime is supported);
       // never fight cross-runtime automatic failovers (`takeAcross`) or manual session overrides, and
       // never clear `runtime_session_id` on runtime switches (preserve afresh handoff semantics).
-      // Converged again too where the account it is on can no longer carry it (turned off, gone, not allowed here, its
-      // model off): onto one of its target's that can, as a launch would (`resolve_authorized_profile`'s `elsewhere`).
-      off_its_account = accounts.profiles.length() > 0 &&
-      !cp_profile_fits(accounts, srow.profile, srow.runtime, srow.model, ws_opt, home_opt)
-      if (target_sig_changed || off_its_account) && target_rt_supported {
+      if target_sig_changed && target_rt_supported {
         let cur = CmftSessionRun::{
           runtime: srow.runtime,
           profile: srow.profile,
@@ -1412,7 +1407,7 @@ fn cp_handle_cmft_inbound_unified(
     // Applied: its signature. Moved or made short of it: none (`""`), so a target changed back is converged again.
     let applied_sig = if target_applied {
       Some(next_target_sig)
-    } else if target_sig_changed || !existed_before || off_its_account {
+    } else if target_sig_changed || !existed_before {
       Some("")
     } else {
       prev_target_sig
