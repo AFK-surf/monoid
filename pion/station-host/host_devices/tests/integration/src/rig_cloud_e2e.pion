@@ -180,16 +180,31 @@ fn test_rig_cloud_json_persistence_isolation_probe_and_leave(w : World) -> Unit 
     tcp_close(w, cj)
     debug_assert(tcp_write(w, ch, "STILL") == 5 && tcp_read(w, ch, 16) == "STILL", "ws-home tunnel unaffected")
 
-    // 5. Real-time `reload_rig_grants_ws` after adding revocation in `rig/grants.json` IMMEDIATELY cuts `ws-home` tunnel!
-    let grants_revoked = base_codec::json_obj([
+    // 5. Real-time `reload_rig_grants_ws` after adding `scopedReleased` in `rig/grants.json` IMMEDIATELY cuts `ws-home` tunnel & blocks replay!
+    let grants_released = base_codec::json_obj([
       ("chains", base_codec::json_obj([(genesis_hash, chain_val)])),
       ("devices", base_codec::json_obj([("ws-home", base_codec::json_obj([(dev_home, d_home)]))])),
-      ("scopedRevoked", base_codec::json_obj([("ws-home", base_codec::json_obj([("req-home-1", base_codec::json_int64(now_secs + 7200L))]))])),
+      ("scopedReleased", base_codec::json_obj([("ws-home", base_codec::json_obj([("req-home-1", base_codec::json_int64(now_secs + 7200L))]))])),
+      ("scopedGrants", base_codec::json_obj([("ws-home", base_codec::json_obj([("req-home-1", g_home)]))])),
     ])
-    debug_assert(fs_write(w, data_dir + "/rig/grants.json", base_codec::json_stringify(grants_revoked)).is_ok(), "write revoked grants.json")
+    debug_assert(fs_write(w, data_dir + "/rig/grants.json", base_codec::json_stringify(grants_released)).is_ok(), "write scopedReleased grants.json")
     debug_assert(svc.reload_rig_grants_ws("ws-home", rig_id).is_ok(), "reload_rig_grants_ws succeeds")
-    debug_assert(tcp_read(w, ch, 16) == "", "ws-home tunnel cut immediately on reload_rig_grants revocation")
+    debug_assert(tcp_read(w, ch, 16) == "", "ws-home tunnel cut immediately on scopedReleased")
     tcp_close(w, ch)
+    match svc.probe_rig_tunnel("ws-home", rig_id, station_id, "sess-home", dev_home) {
+      Err(e) => debug_assert(e.status == 403, "scopedReleased must block re-admission of released grant")
+      Ok(_) => debug_assert(false, "released grant must not be re-admitted")
+    }
+
+    // 6. Removing `rig/grants.json` (empty snapshot) MUST NOT copy stale snapshot devices or `open` forward!
+    let _ = fs_remove(w, data_dir + "/rig/grants.json")
+    debug_assert(svc.reload_rig_grants_ws("ws-home", rig_id).is_ok(), "reload with missing grants.json succeeds")
+    let after_empty_rigs = svc.get_rigs("ws-home").unwrap_or("")
+    debug_assert(!after_empty_rigs.contains(dev_home), "missing grants.json must clear stale snapshot devices")
+    match svc.probe_rig_tunnel("ws-home", rig_id, station_id, "sess-home", dev_home) {
+      Err(e) => debug_assert(e.status == 404, "cleared snapshot device must return 404")
+      Ok(_) => debug_assert(false, "cleared snapshot device must not stay accessible")
+    }
     svc.stop()
   })
   let _ = fs_remove(w, data_dir + "/mesh/cloud.json")

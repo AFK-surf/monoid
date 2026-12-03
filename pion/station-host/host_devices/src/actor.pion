@@ -700,7 +700,8 @@ fn run_devices_actor(
 
   scope(w, fn(s : Scope) -> Unit {
     while !host_runtime::cancelled(token) {
-      let batch = match reactor.wait(w, 1000) {
+      let wait_ms = next_rig_expiry_wait_ms(rigs, rig_tunnels, clock_now_ms(w))
+      let batch = match reactor.wait(w, wait_ms) {
         Ok(b) => b
         Err(_) => break
       }
@@ -724,6 +725,9 @@ fn run_devices_actor(
         if stop { break }
       }
       if stop { break }
+      if rig_tunnels.length() > 0 {
+        let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, clock_now_ms(w) / 1000L)
+      }
     }
     // Close mailbox & drain EVERY remaining command directly from the underlying channel via `try_recv()`
     // BEFORE joining workers, preventing listener/door workers from deadlocking on `reply.recv()`.

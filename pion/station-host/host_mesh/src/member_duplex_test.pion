@@ -181,6 +181,7 @@ test "member duplex: draining read-half reset/error via real front_link sock_giv
     last: "",
     said: [],
     watchers: [],
+    roster_latches: [],
     said_watchers: [],
   }
   // Issue a real `istream.read` while draining (`end_flushed == true`).
@@ -223,6 +224,7 @@ test "peer rig duplex: forbidden on member door, single-stream reclaim preserves
     last: "",
     said: [],
     watchers: [],
+    roster_latches: [],
     said_watchers: [],
   }
   let q : DuplexQueue[MemberDuplexOpen] = DuplexQueue::new(4, 4)
@@ -258,4 +260,65 @@ test "peer rig duplex: forbidden on member door, single-stream reclaim preserves
   q.done_worker()
   q.done_worker()
   q.close()
+}
+
+test "front_link subscribes conn.closed per accepted conn and cleans takers/Forwards.conns on close; RosterLatch coalesces non-blockingly" {
+  let fl = FrontLink::new("/tmp/front-closed-test/front.sock", 8888)
+  fl.control = 10L
+  let store = station_cloud::CloudStore::open("/tmp/empty-front-closed", MemFs::{ files: Map::new() }.as_fs())
+  let plane = Plane::{
+    net: PeerTransport::new(),
+    front: Some(fl),
+    forwards: Forwards::new(),
+    members: Members::new(),
+    gate: Gate::new(),
+    own: [],
+    inbox: PlaneInbox::new(),
+    client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: test_seed(3), id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
+    version: "test",
+    serial: 0L,
+    stale_open: false,
+    opening: 0L,
+    reading: 0L,
+    sending: 0L,
+    queued: [],
+    next: 0L,
+    last: "",
+    said: [],
+    watchers: [],
+    roster_latches: [],
+    said_watchers: [],
+  }
+  // Simulate front responding to `accept` with conn=42.
+  fl.asks.set(1L, Asked::{ serial: -1L, op: "accept" })
+  fl.next = 1L
+  plane.front_line("{\"id\":1,\"ok\":{\"conn\":42,\"remote\":\"peer-x\",\"alpn\":\"7374696c6c6661696c2f687474702f31\"}}")
+  debug_assert(fl.watched_conns.contains(42L), "accept must subscribe conn.closed once")
+  debug_assert(fl.closed_asks.length() == 1, "one conn.closed ask tracked")
+  // Register an AcceptingPeer waiter on conn=42.
+  plane.forwards.conns.set(42L, "peer-x")
+  plane.forwards.calls.set(-20L, AcceptingPeer(42L))
+  fl.takers.set(42L, [-20L])
+  // Simulate front notifying `conn.closed` for conn=42 -> front_forget wakes waiter and cleans maps.
+  let closed_ask_id = fl.closed_asks.keys()[0]
+  plane.front_line("{\"id\":" + closed_ask_id.to_string() + ",\"ok\":{\"kind\":\"peer\",\"reason\":\"gone\"}}")
+  debug_assert(!fl.watched_conns.contains(42L), "watched_conns cleared on conn.closed")
+  debug_assert(!fl.remotes.contains(42L) && !fl.alpns.contains(42L), "remotes/alpns cleared")
+  debug_assert(!fl.takers.contains(42L), "takers cleared")
+  // Delivering the ready ShellDone to forward_completed cleans Forwards.conns[42].
+  let mut woke_accept = false
+  for d in fl.ready {
+    if d.id == -20L {
+      debug_assert(d.error != "", "AcceptingPeer waiter receives close error")
+      let _ = plane.forward_completed(d, 1000L, 1000L)
+      woke_accept = true
+    }
+  }
+  debug_assert(woke_accept, "AcceptingPeer waiter was woken")
+  debug_assert(!plane.forwards.conns.contains(42L), "Forwards.conns removed on conn.closed")
+  // RosterLatch coalesces multiple notify() calls without blocking!
+  let latch = RosterLatch::new()
+  for _ in 0..<20 { latch.notify() }
+  debug_assert(latch.wait_timeout(0L), "first wait observes coalesced notification")
+  debug_assert(!latch.wait_timeout(0L), "second wait returns false after drain")
 }

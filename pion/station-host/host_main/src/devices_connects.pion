@@ -334,24 +334,39 @@ fn run_member_duplex_dispatcher(
   })
 }
 
+fn read_optional_snapshot(w : World, path : String) -> Option[String] {
+  match fs_read(w, path) {
+    Ok(s) => Some(s)
+    Err(_) => None
+  }
+}
+
 fn run_rig_cloud_sync_watcher(
+  w : World,
   data : String,
   devices : host_devices::DevicesService,
   plane : host_mesh::PlaneInbox,
   stop : host_runtime::CancelToken,
 ) -> Unit {
+  let cloud_path = data + "/mesh/cloud.json"
+  let grants_path = data + "/rig/grants.json"
+  let mut last_cloud = read_optional_snapshot(w, cloud_path)
+  let mut last_grants = read_optional_snapshot(w, grants_path)
   let _ = devices.sync_rigs_from_cloud_json(data)
-  let ch : Channel[host_mesh::PeerReply] = Channel::new(32)
-  if !plane.watch_rosters(host_mesh::Reply::{ queue: ch, token: 0L, wake: 0L }) { return }
+  let latch = host_mesh::RosterLatch::new()
+  if !plane.watch_rosters_latch(latch) { return }
   while !host_runtime::cancelled(stop) {
-    match ch.recv_timeout(250L) {
-      Ok(None) => break
-      Err(_) => ()
-      Ok(Some(_)) => {
-        while ch.try_recv().unwrap_or(None).is_some() {}
-        if host_runtime::cancelled(stop) { break }
-        let _ = devices.sync_rigs_from_cloud_json(data)
-      }
+    let mut need_sync = latch.wait_timeout(200L)
+    if host_runtime::cancelled(stop) { break }
+    let cur_cloud = read_optional_snapshot(w, cloud_path)
+    let cur_grants = read_optional_snapshot(w, grants_path)
+    if cur_cloud != last_cloud || cur_grants != last_grants {
+      last_cloud = cur_cloud
+      last_grants = cur_grants
+      need_sync = true
+    }
+    if need_sync {
+      let _ = devices.sync_rigs_from_cloud_json(data)
     }
   }
 }

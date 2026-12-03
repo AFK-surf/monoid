@@ -85,6 +85,36 @@ pub fn PlaneSaidLatch::wait_timeout(self : PlaneSaidLatch, timeout_ms : Int64) -
   self.take()
 }
 
+// Coalescing, non-blocking roster-change wakeup latch (never backpressures `Plane`).
+pub struct RosterLatch {
+  pending : Mutex[Bool]
+  wake : Channel[Bool]
+}
+
+pub fn RosterLatch::new() -> RosterLatch {
+  RosterLatch::{ pending: Mutex::new(false), wake: Channel::new(1) }
+}
+
+pub fn RosterLatch::notify(self : RosterLatch) -> Unit {
+  let was = self.pending.lock()
+  self.pending.set(true)
+  self.pending.unlock()
+  if !was {
+    let _ = self.wake.send(true)
+  }
+}
+
+pub fn RosterLatch::wait_timeout(self : RosterLatch, timeout_ms : Int64) -> Bool {
+  let _ = self.wake.recv_timeout(timeout_ms)
+  let was = self.pending.lock()
+  if was {
+    let _ = self.wake.recv_timeout(0L)
+  }
+  self.pending.set(false)
+  self.pending.unlock()
+  was
+}
+
 pub enum PlaneMessage {
   Completion(Int64,String,String,Option[String])
   List(Option[String],String,Reply)
@@ -99,6 +129,7 @@ pub enum PlaneMessage {
   Rosters(Reply)
   // Told `{changed: true}` each time the control plane's word on this station's workspaces may have changed.
   Watch(Reply)
+  WatchRostersLatch(RosterLatch)
   WatchSaid(PlaneSaidLatch)
   Forward(String,Reply)
   Members(Channel[MemberNote],Int64)
@@ -298,6 +329,12 @@ pub fn PlaneInbox::watch_rosters(self : PlaneInbox, to : Reply) -> Bool {
   self.input.send(move message)
 }
 
+// `to` is woken non-blockingly with coalesced roster-change notifications (never backpressures `Plane`).
+pub fn PlaneInbox::watch_rosters_latch(self : PlaneInbox, to : RosterLatch) -> Bool {
+  let message=PlaneMessage::WatchRostersLatch(to)
+  self.input.send(move message)
+}
+
 // `to` is woken non-blockingly with coalesced Release / Models(etag) flags when the control plane pushes them.
 pub fn PlaneInbox::watch_said(self : PlaneInbox, to : PlaneSaidLatch) -> Bool {
   let message=PlaneMessage::WatchSaid(to)
@@ -347,11 +384,14 @@ struct Plane {
   said : Array[String]
   // Who is told the workspaces' rosters may have changed.
   watchers : Array[Reply]
+  // Non-blocking coalescing roster watchers (never backpressure `Plane`).
+  roster_latches : Array[RosterLatch]
   // Who is told `release` / `models` frames pushed by the control plane (coalescing, non-blocking).
   said_watchers : Array[PlaneSaidLatch]
 }
 
 fn Plane::rosters_changed(self : Plane) -> Unit {
+  for l in self.roster_latches { l.notify() }
   for to in self.watchers { to.tell(Ok(PeerAnswer::of(base_codec::json_obj([("changed",base_codec::json_bool(true))]),None))) }
 }
 
@@ -470,7 +510,7 @@ fn Plane::completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int
 
 pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
-  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),own:[],inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],said_watchers:[]}
+  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),own:[],inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[]}
   p.net.data=spool_root(data)
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)
@@ -519,6 +559,7 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
       Ok(Some(Forward(request,to))) => p.forward(request,to,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
       Ok(Some(Roster(ws,to))) => to.tell(Ok(PeerAnswer::of(p.roster(ws,clock_now_ms(w)/1000L),None)))
       Ok(Some(Watch(to))) => p.watchers.push(to)
+      Ok(Some(WatchRostersLatch(l))) => p.roster_latches.push(l)
       Ok(Some(WatchSaid(ch))) => p.said_watchers.push(ch)
       Ok(Some(Rosters(to))) => to.tell(Ok(PeerAnswer::of(p.rosters(clock_now_ms(w)/1000L),None)))
       Ok(Some(Members(queue,wake))) => p.members.sink = Some((queue,wake))

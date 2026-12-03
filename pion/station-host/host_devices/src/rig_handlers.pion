@@ -120,21 +120,18 @@ fn reload_one_rig(
     Err(e) => { rig.held = true; cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id); return Err(e) }
     Ok(rs) => rs
   }
-  // Pass 2: Verify signed devices/settings/revocations/grants from `rig/grants.json` (if present)
-  // plus every granted SQLite row against FINAL `auth_keys` + persisted `last_used_at_secs`.
+  // Pass 2: Rebuild snapshot state from EMPTY (never copying stale snapshot devices or `open` forward).
+  // Only programmatically attached `runtime_devices` and `local_revoked_grants` are seeded before loading `rig/grants.json`.
   let rebuilt = RigState::new(rig.rig_id, rig.workspace, rig.owner, rig.person, rig.mode, rig.held)
-  for rid in rig.revoked_grants.keys() {
-    match rig.revoked_grants.get(rid) { Some(exp) => rebuilt.revoked_grants.set(rid, exp); None => () }
+  for rid in rig.local_revoked_grants.keys() {
+    match rig.local_revoked_grants.get(rid) { Some(exp) => rebuilt.revoked_grants.set(rid, exp); None => () }
   }
-  let grants_json_has_devices = match apply_rig_grants_json_for_rig(legacy_path, rebuilt, auth_keys, now_secs) {
-    Ok(hd) => hd
+  for did in rig.runtime_devices.keys() {
+    match rig.runtime_devices.get(did) { Some(d) => rebuilt.devices.set(did, d); None => () }
+  }
+  match apply_rig_grants_json_for_rig(store, legacy_path, rebuilt, auth_keys, now_secs) {
+    Ok(_) => ()
     Err(e) => { rig.held = true; rig.rev = rig.rev + 1L; cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id); return Err(e) }
-  }
-  if !grants_json_has_devices {
-    rebuilt.open = rig.open
-    for did in rig.devices.keys() {
-      match rig.devices.get(did) { Some(d) => rebuilt.devices.set(did, d); None => () }
-    }
   }
   for r in rows {
     if r.rig != rig.rig_id { continue }
@@ -146,7 +143,7 @@ fn reload_one_rig(
       Ok(s) => s
       Err(e) => { if verify_err.length() == 0 { verify_err = "stored signed grant decode failed for " + r.id + ": " + e }; continue }
     }
-    let last_used_secs = match store.load_rig_grant_last_used(r.id) {
+    let last_used_secs = match store.load_rig_grant_last_used(rig.workspace, r.id) {
       Ok(Some(ts)) => ts
       Ok(None) => r.at
       Err(e) => { if verify_err.length() == 0 { verify_err = "failed reading rig grant usage for " + r.id + ": " + e }; continue }
@@ -164,28 +161,27 @@ fn reload_one_rig(
     return Err(verify_err)
   }
   let changed_targets : Map[String, Bool] = Map::new()
-  if grants_json_has_devices {
-    for old_id in rig.devices.keys() {
-      match (rig.devices.get(old_id), rebuilt.devices.get(old_id)) {
-        (Some(old_d), Some(new_d)) => if old_d.target != new_d.target || old_d.kind != new_d.kind { changed_targets.set(old_id, true) }
-        (Some(_), None) => changed_targets.set(old_id, true)
-        _ => ()
-      }
+  for old_id in rig.devices.keys() {
+    match (rig.devices.get(old_id), rebuilt.devices.get(old_id)) {
+      (Some(old_d), Some(new_d)) => if old_d.target != new_d.target || old_d.kind != new_d.kind { changed_targets.set(old_id, true) }
+      (Some(_), None) => changed_targets.set(old_id, true)
+      _ => ()
     }
-    for old_id in rig.devices.keys() { let _ = rig.devices.remove(old_id) }
-    for new_id in rebuilt.devices.keys() {
-      match rebuilt.devices.get(new_id) {
-        Some(d) => {
-          rig.devices.set(new_id, d)
-          if changed_targets.contains(new_id) {
-            rig.device_versions.set(new_id, rig.device_version(new_id) + 1L)
-          }
-        }
-        None => ()
-      }
-    }
-    rig.open = rebuilt.open
   }
+  for old_id in rig.devices.keys() { let _ = rig.devices.remove(old_id) }
+  for new_id in rebuilt.devices.keys() {
+    match rebuilt.devices.get(new_id) {
+      Some(d) => {
+        rig.devices.set(new_id, d)
+        if changed_targets.contains(new_id) {
+          rig.device_versions.set(new_id, rig.device_version(new_id) + 1L)
+        }
+      }
+      None => ()
+    }
+  }
+  rig.open = rebuilt.open
+  for rid in rig.revoked_grants.keys() { let _ = rig.revoked_grants.remove(rid) }
   for rid in rebuilt.revoked_grants.keys() {
     match rebuilt.revoked_grants.get(rid) { Some(exp) => rig.revoked_grants.set(rid, exp); None => () }
   }
@@ -204,7 +200,7 @@ fn reload_one_rig(
         if t.alive.load() == 0 {
           dead_ids.push(tid)
         } else if t.workspace == rig.workspace && t.rig_id == rig_id {
-          if changed_targets.contains(t.device_id) || rig_check_device_access(rig, t.workspace, t.station, t.session, t.device_id, now_secs, false).is_err() {
+          if changed_targets.contains(t.device_id) || rig_check_device_access(rig, t.workspace, t.station, t.session, t.device_id, now_secs, false, for_dial=false).is_err() {
             host_runtime::cancel(t.token)
             cut_ids.push(tid)
           }
@@ -364,7 +360,7 @@ fn handle_decide_station_use(
       Err(e) => { let _ = reply.send(Err(e)); return }
       Ok(_) => ()
     }
-    match store.save_rig_grant_last_used(existing.id, now_secs) {
+    match store.save_rig_grant_last_used(existing.ws, existing.id, now_secs) {
       Err(e) => {
         let _ = rig.verified_grants.remove(existing.id)
         let _ = reply.send(Err(e))
@@ -476,7 +472,7 @@ fn handle_revoke_station_use(
               continue
             }
             let still_allowed = match rigs.get(rig_map_key(t.workspace, t.rig_id)) {
-              Some(rig) => rig_check_device_access(rig, t.workspace, t.station, t.session, t.device_id, now_secs, false).is_ok()
+              Some(rig) => rig_check_device_access(rig, t.workspace, t.station, t.session, t.device_id, now_secs, false, for_dial=false).is_ok()
               None => false
             }
             if !still_allowed {
@@ -495,6 +491,7 @@ fn handle_revoke_station_use(
 }
 
 fn handle_prepare_rig_tunnel(
+  w : World,
   store : DevicesStore,
   rigs : Map[String, RigState],
   now_secs : Int64,
@@ -512,12 +509,13 @@ fn handle_prepare_rig_tunnel(
       return
     }
   }
-  match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true) {
+  let adb_port = resolve_adb_server_port(w)
+  match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true, for_dial=true, adb_port=adb_port) {
     Err(e) => { let _ = reply.send(Err(e)) }
     Ok((host, port, ver, req_opt)) => {
       match req_opt {
         Some(rid) => {
-          match store.save_rig_grant_last_used(rid, now_secs) {
+          match store.save_rig_grant_last_used(workspace, rid, now_secs) {
             Err(e) => {
               let _ = reply.send(Err(RigTunnelError::{ status: 500, message: e }))
               return
@@ -573,7 +571,7 @@ fn handle_attach_rig_device(
             let cut = if target_changed {
               true
             } else {
-              rig_check_device_access(rig, t.workspace, t.station, t.session, t.device_id, now_secs, false).is_err()
+              rig_check_device_access(rig, t.workspace, t.station, t.session, t.device_id, now_secs, false, for_dial=false).is_err()
             }
             if cut {
               host_runtime::cancel(t.token)
@@ -691,7 +689,8 @@ fn handle_attach_rig_tunnel(
       return
     }
   }
-  let (cur_host, cur_port, cur_ver, req_opt) = match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true) {
+  let adb_port = resolve_adb_server_port(w)
+  let (cur_host, cur_port, cur_ver, req_opt) = match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true, for_dial=true, adb_port=adb_port) {
     Err(e) => {
       tcp_close(w, client_fd)
       let _ = reply.send(Err(e))
@@ -707,7 +706,7 @@ fn handle_attach_rig_tunnel(
   }
   match req_opt {
     Some(rid) => {
-      match store.save_rig_grant_last_used(rid, now_secs) {
+      match store.save_rig_grant_last_used(workspace, rid, now_secs) {
         Err(e) => {
           tcp_close(w, client_fd)
           let _ = reply.send(Err(RigTunnelError::{ status: 500, message: e }))

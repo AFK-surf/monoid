@@ -126,6 +126,7 @@ fn record_revoked_map(rebuilt : RigState, obj : Array[(String, form::Json)], now
 }
 
 fn apply_grants_bucket(
+  store : DevicesStore,
   rebuilt : RigState,
   bucket : Array[(String, form::Json)],
   auth_keys : Array[String],
@@ -154,7 +155,12 @@ fn apply_grants_bucket(
       Err(e) => return Err("grants.json signed grant invalid for " + req_id + ": " + e)
     }
     if sg.body.ws != rebuilt.workspace || sg.body.rig != rebuilt.rig_id { continue }
-    match rebuilt.apply_signed_grant_with_keys(sg.body.station, sg, auth_keys, used_ms / 1000L, now_secs) {
+    let json_used_secs = used_ms / 1000L
+    let effective_used_secs = match store.load_rig_grant_last_used(rebuilt.workspace, sg.body.request)? {
+      Some(db_ts) if db_ts > json_used_secs => db_ts
+      _ => json_used_secs
+    }
+    match rebuilt.apply_signed_grant_with_keys(sg.body.station, sg, auth_keys, effective_used_secs, now_secs) {
       Ok(_) => ()
       Err(e) => {
         if !is_skippable_reload_grant_err(e) {
@@ -166,10 +172,11 @@ fn apply_grants_bucket(
   Ok(())
 }
 
-// Applies Node `<data>/rig/grants.json` state (`scopedRevoked`/`revoked`, signed `devices`, signed `settings`,
-// signed `deviceSettings`, and `scopedGrants`/`grants`) into `rebuilt` for `(rebuilt.workspace, rebuilt.rig_id)`.
-// Returns `Ok(true)` if `grants.json` defined a `devices` map (so caller replaces `rig.devices`), `Ok(false)` if absent.
+// Applies Node `<data>/rig/grants.json` state (`scopedRevoked`/`scopedReleased`/`revoked`, signed `devices`,
+// signed `settings`, signed `deviceSettings`, and `scopedGrants`/`grants`) into `rebuilt` for `(rebuilt.workspace, rebuilt.rig_id)`.
+// Always rebuilds snapshot fields from empty; never copies stale snapshot devices or `open` forward.
 fn apply_rig_grants_json_for_rig(
+  store : DevicesStore,
   path : String,
   rebuilt : RigState,
   auth_keys : Array[String],
@@ -185,7 +192,7 @@ fn apply_rig_grants_json_for_rig(
     Ok(_) => return Err("rig/grants.json root must be a JSON object")
     Err(e) => return Err("rig/grants.json parse failed: " + e)
   }
-  // 1. Revocations (scopedRevoked[ws] + globalRevoked + legacy revoked)
+  // 1. Revocations & releases (scopedRevoked[ws] + globalRevoked + scopedReleased[ws] + legacy revoked)
   match form::json_obj_get(root, "scopedRevoked") {
     Some(form::Json::Obj(sr)) => {
       match form::json_obj_get(sr, rebuilt.workspace) {
@@ -203,6 +210,15 @@ fn apply_rig_grants_json_for_rig(
         _ => ()
       }
     }
+  }
+  match form::json_obj_get(root, "scopedReleased") {
+    Some(form::Json::Obj(srel)) => {
+      match form::json_obj_get(srel, rebuilt.workspace) {
+        Some(form::Json::Obj(bucket)) => record_revoked_map(rebuilt, bucket, now_secs)
+        _ => ()
+      }
+    }
+    _ => ()
   }
   // 2. Signed devices (always default `open: false`!)
   let mut has_devices = false
@@ -309,13 +325,13 @@ fn apply_rig_grants_json_for_rig(
   match form::json_obj_get(root, "scopedGrants") {
     Some(form::Json::Obj(sgm)) => {
       match form::json_obj_get(sgm, rebuilt.workspace) {
-        Some(form::Json::Obj(bucket)) => apply_grants_bucket(rebuilt, bucket, auth_keys, now_secs)?
+        Some(form::Json::Obj(bucket)) => apply_grants_bucket(store, rebuilt, bucket, auth_keys, now_secs)?
         _ => ()
       }
     }
     _ => {
       match form::json_obj_get(root, "grants") {
-        Some(form::Json::Obj(gm)) => apply_grants_bucket(rebuilt, gm, auth_keys, now_secs)?
+        Some(form::Json::Obj(gm)) => apply_grants_bucket(store, rebuilt, gm, auth_keys, now_secs)?
         _ => ()
       }
     }
@@ -368,8 +384,8 @@ fn handle_probe_rig_tunnel(
       return
     }
   }
-  // `touch = false`: probe NEVER renews `last_used_at_secs` or writes `rig_grant_usage`!
-  match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, false) {
+  // `touch = false`, `for_dial = false`: probe NEVER renews `last_used_at_secs` or rejects non-TCP device targets!
+  match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, false, for_dial=false) {
     Err(e) => { let _ = reply.send(Err(e)) }
     Ok(_) => { let _ = reply.send(Ok(())) }
   }

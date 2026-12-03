@@ -27,13 +27,17 @@ pub struct RigState {
   pub mut mode : rig_proto::StationMode
   pub mut rev : Int64
   pub devices : Map[String, rig_proto::RigDeviceSpec]
+  // Programmatically attached devices (kept separate from `rig/grants.json` snapshots so snapshot reloads never leak stale devices).
+  pub runtime_devices : Map[String, rig_proto::RigDeviceSpec]
   // Monotonic per-device spec version incremented on every `attach_device` (`spec.target` updates).
   pub device_versions : Map[String, Int64]
   // Authoritative cryptographically-verified signed grants (`request_id -> VerifiedRigGrant`).
   // Personal lock chains are NEVER cached per-Rig; `DevicesStore::advance_person_chain(genesis, ...)` is the sole authority.
   pub verified_grants : Map[String, VerifiedRigGrant]
-  // Revoked grant request IDs (`request_id -> exp`), preventing replay.
+  // Revoked/released grant request IDs (`request_id -> exp`), preventing replay.
   pub revoked_grants : Map[String, Int64]
+  // Process-local revocations (distinct from `rig/grants.json` snapshot revocations).
+  pub local_revoked_grants : Map[String, Int64]
 }
 
 pub fn RigState::new(
@@ -54,9 +58,11 @@ pub fn RigState::new(
     mode: mode,
     rev: 1L,
     devices: Map::new(),
+    runtime_devices: Map::new(),
     device_versions: Map::new(),
     verified_grants: Map::new(),
     revoked_grants: Map::new(),
+    local_revoked_grants: Map::new(),
   }
 }
 
@@ -64,10 +70,12 @@ pub fn RigState::attach_device(self : RigState, spec : rig_proto::RigDeviceSpec)
   let prev_v = self.device_versions.get(spec.id).unwrap_or(0L)
   self.device_versions.set(spec.id, prev_v + 1L)
   self.devices.set(spec.id, spec)
+  self.runtime_devices.set(spec.id, spec)
   self.rev = self.rev + 1L
 }
 
 pub fn RigState::detach_device(self : RigState, device_id : String) -> Bool {
+  let _ = self.runtime_devices.remove(device_id)
   match self.devices.get(device_id) {
     None => false
     Some(_) => {
@@ -136,6 +144,7 @@ pub fn RigState::apply_signed_grant(
 
 pub fn RigState::revoke_grant_id(self : RigState, request_id : String, exp : Int64) -> Unit {
   self.revoked_grants.set(request_id, exp)
+  self.local_revoked_grants.set(request_id, exp)
   let _ = self.verified_grants.remove(request_id)
   self.rev = self.rev + 1L
 }
@@ -156,11 +165,22 @@ pub struct RigTunnelError {
   pub message : String
 }
 
-// Parses `spec.target` (`host:port` or `[ipv6]:port`) for RigDialer without hardcoding loopback.
-pub fn parse_rig_target(kind : String, target : String) -> Result[(String, Int), String] {
-  if kind != "tcp" && kind != "adb" && kind != "android_tv" && kind != "airplay" {
-    return Err("unsupported dialable device kind: " + kind)
+pub fn resolve_adb_server_port(w : World) -> Int {
+  match env_get(w, "ANDROID_ADB_SERVER_PORT") {
+    Some(s) if s.length() > 0 && s.length() <= 5 => {
+      let mut port = 0
+      for i in 0..<s.length() {
+        let d = s.code_unit_at(i) - 48
+        if d < 0 || d > 9 { return 5037 }
+        port = port * 10 + d
+      }
+      if port > 0 && port <= 65535 { port } else { 5037 }
+    }
+    _ => 5037
   }
+}
+
+fn parse_host_port_target(target : String) -> Result[(String, Int), String] {
   let mut split_at = target.length() - 1
   while split_at >= 0 && target.code_unit_at(split_at) != 58 {
     split_at = split_at - 1
@@ -190,12 +210,30 @@ pub fn parse_rig_target(kind : String, target : String) -> Result[(String, Int),
   Ok((host, port))
 }
 
+// Parses `spec.target` for RigDialer without hardcoding loopback:
+// - `tcp`/`android_tv`/`airplay`: `host:port` or `[ipv6]:port`
+// - `adb`: `host:port` if explicit, else standard ADB serial (e.g. `emulator-5554`) -> `127.0.0.1:<adb_port>`.
+pub fn parse_rig_target(kind : String, target : String, adb_port : Int = 5037) -> Result[(String, Int), String] {
+  if kind == "adb" {
+    if target.length() == 0 {
+      return Err("empty adb device target")
+    }
+    match parse_host_port_target(target) {
+      Ok(pair) => return Ok(pair)
+      Err(_) => return Ok(("127.0.0.1", adb_port))
+    }
+  }
+  if kind != "tcp" && kind != "android_tv" && kind != "airplay" {
+    return Err("unsupported dialable device kind: " + kind)
+  }
+  parse_host_port_target(target)
+}
+
 // Checks whether `(station, session)` in `workspace` may open a tunnel to `device_id` on `rig`.
-// Enforces:
-// 1. `held` 503 guard,
-// 2. rig mode (`Tasks`),
-// 3. device existence (404) & parseable `spec.target`,
-// 4. cryptographically verified owner-signed grants ONLY (`rig.verified_grants`), never raw unsigned DB rows.
+// Enforces (matching Node `station/src/rig/module.ts` & `devices/connect.ts`):
+// 1. `held` 503 guard, workspace 403, mode 409, device existence 404,
+// 2. cryptographically verified owner-signed grants ONLY (`rig.verified_grants` or signed `open`), BEFORE target parsing,
+// 3. target resolution ONLY when `for_dial == true` (`probe` & active-tunnel re-checks never fail on non-TCP targets).
 pub fn rig_check_device_access(
   rig : RigState,
   workspace : String,
@@ -204,6 +242,8 @@ pub fn rig_check_device_access(
   device_id : String,
   now_secs : Int64,
   touch : Bool,
+  for_dial : Bool = true,
+  adb_port : Int = 5037,
 ) -> Result[(String, Int, Int64, Option[String]), RigTunnelError] {
   if rig.held {
     return Err(RigTunnelError::{ status: 503, message: "the rig is starting" })
@@ -219,40 +259,114 @@ pub fn rig_check_device_access(
     Some(d) => d
     None => return Err(RigTunnelError::{ status: 404, message: "no such device on this rig" })
   }
-  let (dhost, dport) = match parse_rig_target(dev.kind, dev.target) {
+  let dver = rig.device_version(device_id)
+  let mut authorized = rig.open || dev.open
+  let mut matched_req : Option[String] = None
+  if !authorized {
+    for req_id in rig.verified_grants.keys() {
+      match rig.verified_grants.get(req_id) {
+        Some(vg) => {
+          let b = vg.signed.body
+          let until_secs = rig_grant_until_secs(vg)
+          if b.ws == workspace && b.rig == rig.rig_id && b.station == station && b.session == session && until_secs > now_secs {
+            let matches = match b.device {
+              None => true
+              Some(did) => did == device_id
+            }
+            if matches {
+              if touch {
+                vg.last_used_at_secs = now_secs
+                rig.verified_grants.set(req_id, vg)
+              }
+              authorized = true
+              matched_req = Some(req_id)
+              break
+            }
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  if !authorized {
+    return Err(RigTunnelError::{
+      status: 403,
+      message: "this chat has no owner-signed grant of this device: ask for one with device_use or station_use",
+    })
+  }
+  if !for_dial {
+    return Ok(("", 0, dver, matched_req))
+  }
+  let (dhost, dport) = match parse_rig_target(dev.kind, dev.target, adb_port=adb_port) {
     Ok(pair) => pair
     Err(e) => return Err(RigTunnelError::{ status: 400, message: e })
   }
-  let dver = rig.device_version(device_id)
-  if rig.open || dev.open {
-    return Ok((dhost, dport, dver, None))
-  }
-  for req_id in rig.verified_grants.keys() {
-    match rig.verified_grants.get(req_id) {
-      Some(vg) => {
-        let b = vg.signed.body
-        let until_secs = rig_grant_until_secs(vg)
-        if b.ws == workspace && b.rig == rig.rig_id && b.station == station && b.session == session && until_secs > now_secs {
-          let matches = match b.device {
-            None => true
-            Some(did) => did == device_id
+  Ok((dhost, dport, dver, matched_req))
+}
+
+// Re-verifies all active rig tunnels against current grant deadlines and cuts expired ones immediately
+// (while preserving any tunnel still covered by another live grant or `open`).
+pub fn sweep_expired_rig_tunnels(
+  rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  now_secs : Int64,
+) -> Int {
+  let dead_ids : Array[Int64] = []
+  let cut_ids : Array[Int64] = []
+  for tid in rig_tunnels.keys() {
+    match rig_tunnels.get(tid) {
+      Some(t) => {
+        if t.alive.load() == 0 {
+          dead_ids.push(tid)
+        } else {
+          let still_ok = match rigs.get(rig_map_key(t.workspace, t.rig_id)) {
+            Some(rig) => rig_check_device_access(rig, t.workspace, t.station, t.session, t.device_id, now_secs, false, for_dial=false).is_ok()
+            None => false
           }
-          if matches {
-            if touch {
-              vg.last_used_at_secs = now_secs
-              rig.verified_grants.set(req_id, vg)
-            }
-            return Ok((dhost, dport, dver, Some(req_id)))
+          if !still_ok {
+            host_runtime::cancel(t.token)
+            cut_ids.push(tid)
           }
         }
       }
       None => ()
     }
   }
-  Err(RigTunnelError::{
-    status: 403,
-    message: "this chat has no owner-signed grant of this device: ask for one with device_use or station_use",
-  })
+  for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
+  for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
+  cut_ids.length()
+}
+
+pub fn next_rig_expiry_wait_ms(
+  rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  now_ms : Int64,
+) -> Int {
+  if rig_tunnels.length() == 0 { return 1000 }
+  let mut soonest_ms : Int64 = now_ms + 1000L
+  for tid in rig_tunnels.keys() {
+    match rig_tunnels.get(tid) {
+      Some(t) if t.alive.load() != 0 => {
+        match rigs.get(rig_map_key(t.workspace, t.rig_id)) {
+          Some(rig) => {
+            for rid in rig.verified_grants.keys() {
+              match rig.verified_grants.get(rid) {
+                Some(vg) => {
+                  let exp_ms = rig_grant_until_secs(vg) * 1000L
+                  if exp_ms < soonest_ms { soonest_ms = exp_ms }
+                }
+                None => ()
+              }
+            }
+          }
+          None => soonest_ms = now_ms
+        }
+      }
+      _ => ()
+    }
+  }
+  let delta = soonest_ms - now_ms
+  if delta <= 50L { 50 } else if delta >= 1000L { 1000 } else { delta.to_int() }
 }
 
 pub fn build_rig_summary(rig : RigState, now_secs : Int64) -> rig_proto::RigSummary {

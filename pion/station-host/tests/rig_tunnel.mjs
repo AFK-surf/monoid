@@ -9,7 +9,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign as nodeSign } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { createRequire } from "node:module";
@@ -315,26 +315,64 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
     const gotB1 = await streamB.read();
     assert.equal(gotB1.toString("utf8"), "PING-JOINED-1");
 
-    // 5. Real-time workspace leave: remove `ws-joined` from `cloud.json` + push state frame -> Stream B cut immediately!
+    // 4b. P1-1: Verify Stream A renewed `until` > `expectedUntil` (stored in SQLite `rig_grant_usage`).
+    const rigsAfterOpen = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-home`)).json();
+    const renewedUntil = rigsAfterOpen.rigs[0].grants[0].until;
+    assert.ok(renewedUntil > expectedUntil, `expected renewed until (${renewedUntil}) > initial (${expectedUntil})`);
+
+    // 5. P1-2: Atomic hot-reload of `rig/grants.json` WITHOUT any roster change:
+    // rename signed device in `ws-home` AND revoke `req-joined-1` -> `/rigs` updates AND Stream B is cut immediately!
+    const dHomeRenamed = owner.signRig("device", {
+      v: 1, sub: "user-lin", ws: "ws-home", rig: rigId, at: nowSecs - 100, removed: false,
+      device: { id: devHome, name: "Home Box Renamed", kind: "tcp", target: `127.0.0.1:${homePort}` },
+    });
+    const grantsTmp = join(rigDir, "rig/grants.json.tmp");
+    await writeFile(grantsTmp, JSON.stringify({
+      chains: { [owner.genesis]: owner.chain },
+      devices: { "ws-home": { [devHome]: dHomeRenamed }, "ws-joined": { [devJoined]: dJoined } },
+      scopedGrants: { "ws-home": { "req-home-1": { signed: gHome, usedAt: usedAtMs } } },
+      scopedRevoked: { "ws-joined": { "req-joined-1": nowSecs + 7200 } },
+    }));
+    await rename(grantsTmp, join(rigDir, "rig/grants.json"));
+
+    await until(async () => {
+      const doc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-home`)).json();
+      assert.equal(doc.rigs[0].devices[0].name, "Home Box Renamed");
+    }, 5000);
+
+    // Stream B MUST be cut promptly on atomic `rig/grants.json` revocation (P2-1: assertions outside catch).
+    let streamBCut = false;
+    let streamBErr = null;
+    try {
+      const chunk = await Promise.race([streamB.read(), delay(3000).then(() => "WAIT")]);
+      if (chunk === null) streamBCut = true;
+      else if (chunk === "WAIT") streamBErr = new Error("Stream B timed out waiting for cut");
+    } catch (e) {
+      streamBCut = true;
+    }
+    assert.equal(streamBErr, null, streamBErr ? String(streamBErr) : "");
+    assert.equal(streamBCut, true, "Stream B must be cut promptly on atomic grants.json revocation");
+
+    // 5b. Real-time workspace leave: remove `ws-joined` from `cloud.json` + push state frame -> ws-joined rig disappears!
     includeJoined = false;
     await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...makeState() }));
     if (liveWs) liveWs.send(JSON.stringify(makeWsStateFrame()));
     await until(async () => {
-      try {
-        const chunk = await Promise.race([streamB.read(), delay(500).then(() => "WAIT")]);
-        assert.notEqual(chunk, "WAIT", "Stream B must be cut promptly on workspace leave");
-        assert.equal(chunk, null, "Stream B EOF on cut");
-      } catch (e) {
-        // QUIC stream reset error is expected and proves immediate cut!
-        if (String(e).includes("WAIT")) throw e;
-      }
+      const doc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-joined`)).json();
+      assert.equal(doc.rigs.length, 0);
     }, 5000);
 
     conn.close(0, "done");
 
-    // 6. Restart recovery: stop & restart Rig -> `ws-home` device (open: false) & grant recover cleanly!
+    // 6. Restart recovery + P1-1 non-regression: stop & restart Rig -> `ws-home` device & renewed `until` survive restart!
     await stopRig();
-    await startRig();
+    const mcpPort2 = await startRig();
+    const rigsAfterRestart = await (await fetch(`http://127.0.0.1:${mcpPort2}/rigs?workspace=ws-home`)).json();
+    assert.equal(rigsAfterRestart.rigs[0].devices[0].name, "Home Box Renamed");
+    assert.ok(
+      rigsAfterRestart.rigs[0].grants[0].until >= renewedUntil,
+      `P1-1: renewed until (${rigsAfterRestart.rigs[0].grants[0].until}) must NOT regress below ${renewedUntil} (old JSON ${expectedUntil})`,
+    );
     const conn2 = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/http/1"), []);
     const streamR = await conn2.openBi();
     await streamR.write(Buffer.from(JSON.stringify({ workspace: "ws-home", device: devHome, session: "s1", tcp: true }) + "\n"));
@@ -392,19 +430,41 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
   const owner = makeOwner("user-lin");
   const nowSecs = Math.floor(Date.now() / 1000);
   const devId = "3333333333333333";
+  const adbDevId = "4444444444444444";
   const dSigned = owner.signRig("device", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
     device: { id: devId, name: "Pure Rig Box", kind: "tcp", target: `127.0.0.1:${echoPort}` },
+  });
+  const dAdbSigned = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: adbDevId, name: "Emulator ADB", kind: "adb", target: "emulator-5554" },
   });
   const gSigned = owner.signRig("grant", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-only", chat: "CHAT/s-only",
     request: "req-only-1", title: "Rig Only Chat", by: "lin@example.com",
     timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200, device: devId,
   });
+  // P1-4: short-TTL fixed grant (60s duration starting at nowSecs-57, expiring in ~3s) to verify automatic active-tunnel cut on expiry.
+  const gShort = owner.signRig("grant", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-short", chat: "CHAT/s-short",
+    request: "req-short-1", title: "Short TTL Chat", by: "lin@example.com",
+    timeout: { kind: "fixed", seconds: 60 }, at: nowSecs - 57, exp: nowSecs + 3, device: devId,
+  });
+  const gAdb = owner.signRig("grant", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-adb", chat: "CHAT/s-adb",
+    request: "req-adb-1", title: "ADB Chat", by: "lin@example.com",
+    timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200, device: adbDevId,
+  });
   await writeFile(join(rigDir, "rig/grants.json"), JSON.stringify({
     chains: { [owner.genesis]: owner.chain },
-    devices: { "ws-rig-only": { [devId]: dSigned } },
-    scopedGrants: { "ws-rig-only": { "req-only-1": { signed: gSigned, usedAt: (nowSecs - 60) * 1000 } } },
+    devices: { "ws-rig-only": { [devId]: dSigned, [adbDevId]: dAdbSigned } },
+    scopedGrants: {
+      "ws-rig-only": {
+        "req-only-1": { signed: gSigned, usedAt: (nowSecs - 60) * 1000 },
+        "req-short-1": { signed: gShort, usedAt: nowSecs * 1000 },
+        "req-adb-1": { signed: gAdb, usedAt: (nowSecs - 60) * 1000 },
+      },
+    },
   }));
 
   // Pure rig-only state: top-level workspace has `rig` object, 0 full workspaces!
@@ -448,7 +508,7 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
       assert.equal(r.status, 200);
       const doc = await r.json();
       assert.equal(doc.rigs.length, 1);
-      assert.equal(doc.rigs[0].devices.length, 1);
+      assert.equal(doc.rigs[0].devices.length, 2);
     });
 
     // 1. `stillfail/http/1` device tunnel MUST succeed on a pure rig-only station.
@@ -458,8 +518,42 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
     const devHead = await readHead(devStream);
     assert.equal(devHead.head.status, 200, "pure rig-only station must accept stillfail/http/1 device tunnel");
     await devStream.write(Buffer.from("PURE-RIG-OK"));
+    const devGot = await devStream.read();
+    assert.equal(devGot.toString("utf8"), "PURE-RIG-OK");
+
+    // 1b. P1-5: Standard ADB serial device (`emulator-5554`) probe MUST return 200 (not 400)!
+    const adbProbe = await httpConn.openBi();
+    await adbProbe.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: adbDevId, session: "s-adb", tcp: true, probe: true }) + "\n"));
+    await adbProbe.finish();
+    const adbHead = await readHead(adbProbe);
+    await readAll(adbProbe, adbHead.carry);
+    assert.equal(adbHead.head.status, 200, "signed & granted ADB serial device (emulator-5554) probe must return 200");
+
+    // 1c. P1-4: Short-TTL fixed grant opens cleanly, then is AUTOMATICALLY cut on expiry while `devStream` (long grant) stays alive!
+    const shortStream = await httpConn.openBi();
+    await shortStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: devId, session: "s-short", tcp: true }) + "\n"));
+    const shortHead = await readHead(shortStream);
+    assert.equal(shortHead.head.status, 200, "short-TTL fixed grant opens while valid");
+    await shortStream.write(Buffer.from("BEFORE-EXPIRY"));
+    const shortGot = await shortStream.read();
+    assert.equal(shortGot.toString("utf8"), "BEFORE-EXPIRY");
+
+    let shortCut = false;
+    let shortErr = null;
+    try {
+      const afterExp = await Promise.race([shortStream.read(), delay(5000).then(() => "TIMEOUT")]);
+      if (afterExp === null) shortCut = true;
+      else if (afterExp === "TIMEOUT") shortErr = new Error("short-TTL stream was not cut after grant expiry");
+    } catch {
+      shortCut = true;
+    }
+    assert.equal(shortErr, null, shortErr ? String(shortErr) : "");
+    assert.equal(shortCut, true, "short-TTL active stream must be cut automatically when fixed grant expires");
+
+    // Longer-grant stream `devStream` MUST still be alive after `shortStream` expired!
+    await devStream.write(Buffer.from("STILL-ALIVE"));
     await devStream.finish();
-    assert.equal(await readAll(devStream, devHead.carry), "PURE-RIG-OK");
+    assert.equal(await readAll(devStream), "STILL-ALIVE");
 
     // 2. Non-device TCP port forward on `stillfail/http/1` MUST still be rejected with 403 (requires full membership).
     const portStream = await httpConn.openBi();
@@ -470,28 +564,16 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
     assert.equal(portHead.head.status, 403, "pure rig-only station must reject non-device port forwards");
     httpConn.close(0, "done");
 
-    // 3. `stillfail/station/2` (PEER_BYTES_ALPN) MUST be strictly rejected (closed with "peer unavailable").
-    let rpcRejected = false;
+    // 3. P2-1: `stillfail/station/2` (PEER_BYTES_ALPN) MUST be strictly rejected; inspect `await closedInfo()` directly (no assertions inside catch).
+    const rpcConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
+    let closeInfo = null;
     try {
-      const rpcConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
-      try {
-        const st = await rpcConn.openBi();
-        await st.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", method: "describe", params: {} }) + "\n"));
-        await st.finish();
-        const chunk = await Promise.race([st.read(), delay(2000).then(() => "TIMEOUT")]);
-        assert.notEqual(chunk, "TIMEOUT", "PEER_BYTES_ALPN must be closed promptly, not hung");
-        assert.equal(chunk, null, "PEER_BYTES_ALPN must not return any RPC payload");
-        rpcRejected = true;
-      } catch (e) {
-        assert.ok(!String(e).includes("TIMEOUT"), `unexpected timeout: ${e}`);
-        rpcRejected = true;
-      } finally {
-        try { rpcConn.close(0, "done"); } catch {}
-      }
-    } catch {
-      rpcRejected = true;
+      closeInfo = await Promise.race([rpcConn.closedInfo(), delay(3000).then(() => null)]);
+    } finally {
+      try { rpcConn.close(0, "done"); } catch {}
     }
-    assert.equal(rpcRejected, true, "pure rig-only station must reject PEER_BYTES_ALPN");
+    assert.ok(closeInfo !== null, "PEER_BYTES_ALPN connection must be closed by pure rig-only station");
+    assert.match(JSON.stringify(closeInfo), /peer unavailable/i, `unexpected closedInfo: ${JSON.stringify(closeInfo)}`);
   } finally {
     child.kill("SIGTERM");
     assert.deepEqual(await ended, [0, null]);
