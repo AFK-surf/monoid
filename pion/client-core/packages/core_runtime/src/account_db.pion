@@ -5,6 +5,7 @@
 import "base_codec"
 import "effect"
 import "i18n"
+import "protocol"
 import "shell"
 import "shell_native"
 import "sql"
@@ -167,48 +168,20 @@ fn read_storage_json(sh : shell::Shell, key : String) -> Option[base_codec::Json
   }
 }
 
-/// What keeps the device's preferences table (`device/prefs`) whole between its two writers: `prefs.set`'s own key
-/// (`device`, written at once, its last kept here) and the others' keys (a vault's sign-in's `vaultOauth`), each of
-/// those read, changed and written one at a time, the `device` written meanwhile put back over what they read.
+/// The device's preferences table (`device/prefs`) read, changed and written one turn at a time by all its writers
+/// (`prefs.set`, `client.device`, a vault's sign-in's `vaultOauth`): each reads it as the one before left it.
 struct DevicePrefsKeep {
   mut busy : Bool
-  queue : Array[(String, base_codec::Json, (Result[Unit, String]) -> Unit)]
-  mut device : Option[base_codec::Json]
+  queue : Array[(() -> Unit) -> Unit]
 }
 
 fn DevicePrefsKeep::new() -> DevicePrefsKeep {
-  DevicePrefsKeep::{ busy: false, queue: [], device: None }
+  DevicePrefsKeep::{ busy: false, queue: [] }
 }
 
-/// `prefs.set` written into `device/prefs` (its `device`) in the table's one turn of writes, and answered by that
-/// write: the runtime's prefs and the others' `device` taken only once it was written.
-fn wire_prefs_saved(sess : RuntimeSession) -> Unit {
-  sess.core.set_on_prefs_saved_k(fn(next_prefs : base_codec::Json, k : (Result[Unit, String]) -> Unit) -> Unit {
-    merge_device_prefs_k(sess.sh, sess.prefs_keep, "device", next_prefs, fn(r : Result[Unit, String]) -> Unit {
-      if r is Ok(_) {
-        sess.prefs_keep.device = Some(next_prefs)
-        match next_prefs {
-          base_codec::Json::Obj(pairs) => {
-            sess.prefs.clear()
-            for i in 0..<pairs.length() {
-              let (key, v) = pairs[i]
-              sess.prefs.set(key, v)
-            }
-          }
-          _ => ()
-        }
-      }
-      k(r)
-      let _ = drain_and_emit(sess)
-    })
-  })
-}
-
-/// One key of `device/prefs` other than the device's own written, after any before it (`keep`'s turn), never pumping
-/// the shell: read, `key` set, the `device` written meanwhile put back, written whole; refused, nothing written, where
-/// the table is there and cannot be read or is not an object.
-fn merge_device_prefs_k(sh : shell::Shell, keep : DevicePrefsKeep, key : String, value : base_codec::Json, k : (Result[Unit, String]) -> Unit) -> Unit {
-  keep.queue.push((key, value, k))
+/// `run` in the table's turn, after every one before it; it lets the next go by what it is handed (once).
+fn device_prefs_turn(sh : shell::Shell, keep : DevicePrefsKeep, run : (() -> Unit) -> Unit) -> Unit {
+  keep.queue.push(run)
   if !keep.busy {
     device_prefs_next(sh, keep)
   }
@@ -220,24 +193,29 @@ fn device_prefs_next(sh : shell::Shell, keep : DevicePrefsKeep) -> Unit {
     return
   }
   keep.busy = true
-  let (key, value, k) = keep.queue[0]
+  let run = keep.queue[0]
   let rest = keep.queue.copy()
   keep.queue.clear()
   for i in 1..<rest.length() {
     keep.queue.push(rest[i])
   }
-  let done = fn(r : Result[Unit, String]) -> Unit {
-    k(r)
-    device_prefs_next(sh, keep)
+  let ended = [false]
+  let release = fn() -> Unit {
+    if !ended[0] {
+      ended[0] = true
+      device_prefs_next(sh, keep)
+    }
   }
   // (in a task of its own: it may be begun from a write's end, or from a caller in none)
   let _ = sh.rt.fork_quiet_named("prefs:device/prefs", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     fk(effect::Exit::Succeeded(()))
-    device_prefs_merge(sh, keep, key, value, done)
+    run(release)
   })
 }
 
-fn device_prefs_merge(sh : shell::Shell, keep : DevicePrefsKeep, key : String, value : base_codec::Json, done : (Result[Unit, String]) -> Unit) -> Unit {
+/// `device/prefs` read, `key` set to `value`, written whole (inside a turn): refused, nothing written, where the table
+/// is there and cannot be read or is not an object.
+fn device_prefs_put_k(sh : shell::Shell, key : String, value : base_codec::Json, done : (Result[Unit, String]) -> Unit) -> Unit {
   read_storage_json_state_k(sh, "device/prefs", fn(r : sync::HostStorageRead) -> Unit {
     let table : Array[(String, base_codec::Json)] = match r {
       sync::HostStorageRead::Absent => []
@@ -252,11 +230,56 @@ fn device_prefs_merge(sh : shell::Shell, keep : DevicePrefsKeep, key : String, v
       }
     }
     base_codec::json_obj_set(table, key, value)
-    match keep.device {
-      Some(d) => base_codec::json_obj_set(table, "device", d)
-      None => ()
-    }
     write_storage_json_k(sh, "device/prefs", base_codec::json_obj(table), done)
+  })
+}
+
+/// One key of `device/prefs` written in the table's turn (a vault's sign-in's `vaultOauth`).
+fn merge_device_prefs_k(sh : shell::Shell, keep : DevicePrefsKeep, key : String, value : base_codec::Json, k : (Result[Unit, String]) -> Unit) -> Unit {
+  device_prefs_turn(sh, keep, fn(release : () -> Unit) -> Unit {
+    device_prefs_put_k(sh, key, value, fn(r : Result[Unit, String]) -> Unit {
+      k(r)
+      release()
+    })
+  })
+}
+
+/// `prefs.set` and `client.device` written into `device/prefs` (its `device`) in the table's turn: what is written
+/// made by the core as the turn comes (`make`: of the account's prefs as they are then), the core told how it went
+/// (`k`: true once it holds them too), the runtime's prefs taken only then.
+fn wire_prefs_saved(sess : RuntimeSession) -> Unit {
+  sess.core.set_on_prefs_saved_k(fn(make : () -> Result[base_codec::Json, protocol::CoreError], k : (Result[base_codec::Json, protocol::CoreError]) -> Bool) -> Unit {
+    device_prefs_turn(sess.sh, sess.prefs_keep, fn(release : () -> Unit) -> Unit {
+      let next_prefs = match make() {
+        Ok(j) => j
+        Err(e) => {
+          let _ = k(Err(e))
+          release()
+          let _ = drain_and_emit(sess)
+          return
+        }
+      }
+      device_prefs_put_k(sess.sh, "device", next_prefs, fn(r : Result[Unit, String]) -> Unit {
+        let held = match r {
+          Ok(_) => k(Ok(next_prefs))
+          Err(msg) => k(Err(protocol::CoreError::{ code: "storage_error", message: msg }))
+        }
+        if held {
+          match next_prefs {
+            base_codec::Json::Obj(pairs) => {
+              sess.prefs.clear()
+              for i in 0..<pairs.length() {
+                let (key, v) = pairs[i]
+                sess.prefs.set(key, v)
+              }
+            }
+            _ => ()
+          }
+        }
+        release()
+        let _ = drain_and_emit(sess)
+      })
+    })
   })
 }
 

@@ -87,32 +87,43 @@ fn ClientCore::prefs_set_k(self : ClientCore, id : Int64, params : base_codec::J
   }
   match self.on_prefs_saved_k {
     Some(hook) => {
-      let cur = match store::get_device_prefs(self.db) {
-        sql::SqlResult::Ok(j) => j
-        sql::SqlResult::Err(e) => {
-          fail("bad_params", "sql_error:" + e.to_string())
-          return
-        }
-      }
-      let next_prefs = match store::apply_prefs_patch(cur, base_codec::json_obj(patch_pairs), fill_flag, self.rt.now()) {
-        Ok(j) => j
-        Err(msg) => {
-          fail("bad_params", msg)
-          return
-        }
-      }
       let epoch = self.account_epoch
-      hook(next_prefs, fn(r : Result[Unit, String]) -> Unit {
+      let stale = fn() -> protocol::CoreError { protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale", []) } }
+      // (made as its turn comes, of the account's prefs as they are then, never of what was read before it waited)
+      let make = fn() -> Result[base_codec::Json, protocol::CoreError] {
+        if self.account_epoch != epoch {
+          return Err(stale())
+        }
+        let cur = match store::get_device_prefs(self.db) {
+          sql::SqlResult::Ok(j) => j
+          sql::SqlResult::Err(e) => return Err(protocol::CoreError::{ code: "storage_error", message: "sql_error:" + e.to_string() })
+        }
+        match store::apply_prefs_patch(cur, base_codec::json_obj(patch_pairs), fill_flag, self.rt.now()) {
+          Ok(j) => Ok(j)
+          Err(msg) => Err(protocol::CoreError::{ code: "bad_params", message: msg })
+        }
+      }
+      hook(make, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Bool {
         match r {
-          Err(msg) => fail("storage_error", msg)
-          Ok(_) =>
+          Err(e) => {
+            k(protocol::CoreEvent::Err(id, e))
+            false
+          }
+          Ok(next_prefs) =>
           // (another account mounted meanwhile: its database is not this one's to write)
           if self.account_epoch != epoch {
-            fail("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale", []))
+            k(protocol::CoreEvent::Err(id, stale()))
+            false
           } else {
             match store::put_account_doc(self.db, "prefs", base_codec::json_stringify(next_prefs)) {
-              sql::SqlResult::Err(e) => fail("storage_error", "sql_error:" + e.to_string())
-              sql::SqlResult::Ok(_) => done(next_prefs)
+              sql::SqlResult::Err(e) => {
+                fail("storage_error", "sql_error:" + e.to_string())
+                false
+              }
+              sql::SqlResult::Ok(_) => {
+                done(next_prefs)
+                true
+              }
             }
           }
         }
@@ -257,7 +268,19 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   )
   let _ = store::put_account_doc(self.db, "prefs", base_codec::json_stringify(next_prefs))
   match (self.on_prefs_saved_k, self.on_prefs_saved) {
-    (Some(hook), _) => hook(next_prefs, fn(_r : Result[Unit, String]) -> Unit { () })
+    // (in the table's turn, the account's prefs as they are as it comes: this device's words among them)
+    (Some(hook), _) => {
+      let epoch = self.account_epoch
+      hook(fn() -> Result[base_codec::Json, protocol::CoreError] {
+        if self.account_epoch != epoch {
+          return Err(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale", []) })
+        }
+        match store::get_device_prefs(self.db) {
+          sql::SqlResult::Ok(j) => Ok(j)
+          sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "storage_error", message: "sql_error:" + e.to_string() })
+        }
+      }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Bool { r is Ok(_) && self.account_epoch == epoch })
+    }
     (None, Some(hook)) => { let _ = hook(next_prefs) }
     _ => ()
   }

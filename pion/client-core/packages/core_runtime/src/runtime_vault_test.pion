@@ -4,6 +4,8 @@
 // the vaults change; what is kept that cannot be read failing a call closed, its bytes kept.
 
 import "base_codec"
+import "sql"
+import "store"
 import "sync"
 
 fn rv_must(cond : Bool, msg : String) -> Unit {
@@ -251,7 +253,52 @@ test "runtime vault: a sign-in begun keeps what began beside the device's prefer
   rv_must(written.contains("\"device\":{\"lang\":\"zh\"}") && written.contains("\"other\":2") && written.contains("\"vaultOauth\":{"), "merged: " + written)
 }
 
-test "runtime vault: device/prefs written one at a time, each read after the one before wrote, the device's own words put back" {
+/// The host's storage as a map: every read and write held answered of it, in the order they came, until none is left.
+fn rv_serve(h : Harness, sess : RuntimeSession, kept : Map[String, Bytes]) -> Unit {
+  let mut answered = true
+  while answered {
+    answered = false
+    for c in h.held {
+      if c.taken || (c.op != "storage.get" && c.op != "storage.set") {
+        continue
+      }
+      c.taken = true
+      answered = true
+      let key = match base_codec::json_get(c.args, "key") { Some(base_codec::Json::Str(k)) => k; _ => "" }
+      if c.op == "storage.get" {
+        match kept.get(key) {
+          Some(b) => h.sh.answer(c.id, base_codec::json_obj([]), bytes=Some(b))
+          None => h.sh.answer(c.id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+        }
+      } else {
+        match c.bytes {
+          Some(b) => kept.set(key, b)
+          None => ()
+        }
+        h.sh.answer(c.id, base_codec::json_obj([]))
+      }
+      let _ = h.rt.run_ready()
+      let _ = drain_and_emit(sess)
+      break
+    }
+  }
+}
+
+fn rv_text(kept : Map[String, Bytes], key : String) -> String {
+  match kept.get(key) {
+    Some(b) => bytes_to_str(b)
+    None => ""
+  }
+}
+
+fn rv_db_prefs(sess : RuntimeSession) -> String {
+  match store::get_device_prefs(sess.core.db) {
+    sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+    sql::SqlResult::Err(_) => ""
+  }
+}
+
+test "runtime vault: device/prefs written one turn at a time, each read as the one before left it" {
   let h = Harness::new()
   let sess = rv_session(h)
   let keep = DevicePrefsKeep::new()
@@ -259,80 +306,93 @@ test "runtime vault: device/prefs written one at a time, each read after the one
   merge_device_prefs_k(sess.sh, keep, "vaultOauth", base_codec::json_obj([("n1", base_codec::json_int(1))]), fn(r : Result[Unit, String]) -> Unit { done.push(if r is Ok(_) { "a" } else { "a!" }) })
   merge_device_prefs_k(sess.sh, keep, "other", base_codec::json_int(2), fn(r : Result[Unit, String]) -> Unit { done.push(if r is Ok(_) { "b" } else { "b!" }) })
   let _ = h.rt.run_ready()
-  let gets = fn() -> Int {
-    let mut n = 0
-    for c in h.held {
-      if !c.taken && c.op == "storage.get" && (match base_codec::json_get(c.args, "key") { Some(base_codec::Json::Str(k)) => k == "device/prefs"; _ => false }) {
-        n += 1
-      }
+  let mut gets = 0
+  for c in h.held {
+    if !c.taken && c.op == "storage.get" && (match base_codec::json_get(c.args, "key") { Some(base_codec::Json::Str(k)) => k == "device/prefs"; _ => false }) {
+      gets += 1
     }
-    n
   }
-  rv_must(gets() == 1, "the second waits for the first")
-  // (the device's own words said meanwhile: put back over what the first read)
-  keep.device = Some(base_codec::json_obj([("lang", base_codec::json_str("en"))]))
-  match h.take_storage_get("device/prefs") {
-    Some(c) => h.sh.answer(c.id, base_codec::json_obj([]), bytes=Some("{\"device\":{\"lang\":\"zh\"}}".to_bytes()))
-    None => panic("no read")
-  }
-  let _ = h.rt.run_ready()
-  let first = h.storage_set_text("device/prefs").unwrap_or("")
-  rv_must(first.contains("\"n1\":1") && first.contains("\"lang\":\"en\"") && !first.contains("\"zh\""), "the device's latest put back: " + first)
-  rv_must(gets() == 0, "the second reads only once the first wrote")
-  settle_storage(h)
+  rv_must(gets == 1, "the second waits for the first")
+  let kept : Map[String, Bytes] = Map::new()
+  kept.set("device/prefs", "{\"device\":{\"lang\":\"zh\"}}".to_bytes())
+  rv_serve(h, sess, kept)
+  let t = rv_text(kept, "device/prefs")
   rv_must(done.join(",") == "a,b", "both written, in order: " + done.join(","))
+  rv_must(t.contains("\"n1\":1") && t.contains("\"other\":2") && t.contains("\"lang\":\"zh\""), "each over what the one before left: " + t)
 }
 
-test "runtime vault: prefs.set behind another write of device/prefs answers by its own write: refused where the table cannot be read, nothing taken; taken once written" {
+test "runtime vault: prefs.set behind another write answers by its own write: refused where the table cannot be read, nothing taken; taken once written" {
   let h = Harness::new()
   let sess = rv_session(h)
   wire_prefs_saved(sess)
-  let answer = fn(b : Bytes) -> Unit {
-    match h.take_storage_get("device/prefs") {
-      Some(c) => {
-        h.sh.answer(c.id, base_codec::json_obj([]), bytes=Some(b))
-        let _ = h.rt.run_ready()
-        let _ = drain_and_emit(sess)
-      }
-      None => panic("no read of device/prefs")
-    }
-  }
-  let sets = fn() -> Unit {
-    for c in h.held {
-      if !c.taken && c.op == "storage.set" {
-        c.taken = true
-        h.sh.answer(c.id, base_codec::json_obj([]))
-        let _ = h.rt.run_ready()
-      }
-    }
-    let _ = drain_and_emit(sess)
-  }
-  let kept = fn() -> String {
-    match store::get_device_prefs(sess.core.db) {
-      sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
-      sql::SqlResult::Err(_) => ""
-    }
-  }
-  // (a sign-in's write of the table on its way first)
+  let kept : Map[String, Bytes] = Map::new()
+  kept.set("device/prefs", "[1]".to_bytes())
   merge_device_prefs_k(sess.sh, sess.prefs_keep, "vaultOauth", base_codec::json_obj([]), fn(_r : Result[Unit, String]) -> Unit { () })
   let _ = h.rt.run_ready()
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":80,\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}")
   let _ = drain_and_emit(sess)
   rv_must(emitted("\"id\":80,") == 0, "waits for the write before it: " + emitted_text())
-  answer("{\"device\":{}}".to_bytes())
-  sets()
-  rv_must(emitted("\"id\":80,") == 0, "still its own to write")
-  // (the table then no object: refused, nothing taken)
-  answer("[1]".to_bytes())
+  rv_serve(h, sess, kept)
   rv_must(emitted("\"id\":80,\"error\":{\"code\":\"storage_error\"") == 1, "refused by its write: " + emitted_text())
-  rv_must(!kept().contains("\"ja\"") && sess.prefs_keep.device.is_none(), "nothing taken: " + kept())
-  // (written: taken)
+  rv_must(!rv_db_prefs(sess).contains("\"ja\"") && sess.prefs.get("language") is None, "nothing taken: " + rv_db_prefs(sess))
+  kept.set("device/prefs", "{\"vaultOauth\":{}}".to_bytes())
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":81,\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}")
   let _ = drain_and_emit(sess)
-  answer("{\"device\":{}}".to_bytes())
-  sets()
+  rv_serve(h, sess, kept)
   rv_must(emitted("\"id\":81,\"ok\"") == 1, "answered once written: " + emitted_text())
-  rv_must(kept().contains("\"ja\"") && sess.prefs_keep.device.is_some(), "taken: " + kept())
+  rv_must(rv_db_prefs(sess).contains("\"ja\"") && rv_text(kept, "device/prefs").contains("\"ja\""), "taken: " + rv_db_prefs(sess))
+}
+
+test "runtime vault: prefs.set twice in a row: the host's table, the database and the runtime's prefs say the last, the table's other keys kept" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  wire_prefs_saved(sess)
+  let kept : Map[String, Bytes] = Map::new()
+  kept.set("device/prefs", "{\"vaultOauth\":{\"n\":{}}}".to_bytes())
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":82,\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}")
+  send(h, sess, "{\"id\":83,\"call\":\"prefs.set\",\"params\":{\"language\":\"en\"}}")
+  let _ = drain_and_emit(sess)
+  rv_serve(h, sess, kept)
+  rv_must(emitted("\"id\":82,\"ok\"") == 1 && emitted("\"id\":83,\"ok\"") == 1, "both answered: " + emitted_text())
+  let t = rv_text(kept, "device/prefs")
+  rv_must(t.contains("\"language\":\"en\"") && !t.contains("\"ja\"") && t.contains("\"vaultOauth\":{\"n\":{}}"), "the host's table says the last: " + t)
+  rv_must(rv_db_prefs(sess).contains("\"language\":\"en\""), "the database says the last: " + rv_db_prefs(sess))
+  rv_must(match sess.prefs.get("language") { Some(base_codec::Json::Str(l)) => l == "en"; _ => false }, "the runtime's prefs say the last")
+}
+
+test "runtime vault: two prefs.set at once each made of what the one before left: both fields kept, host and database alike" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  wire_prefs_saved(sess)
+  let kept : Map[String, Bytes] = Map::new()
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":84,\"call\":\"prefs.set\",\"params\":{\"fillOff\":true}}")
+  let _ = drain_and_emit(sess)
+  send(h, sess, "{\"id\":85,\"call\":\"prefs.set\",\"params\":{\"fillMax\":50}}")
+  let _ = drain_and_emit(sess)
+  rv_serve(h, sess, kept)
+  rv_must(emitted("\"id\":84,\"ok\"") == 1 && emitted("\"id\":85,\"ok\"") == 1, "both answered: " + emitted_text())
+  let t = rv_text(kept, "device/prefs")
+  let d = rv_db_prefs(sess)
+  rv_must(t.contains("\"fillOff\":true") && t.contains("\"fillMax\":50"), "the host's table keeps both: " + t)
+  rv_must(d.contains("\"fillOff\":true") && d.contains("\"fillMax\":50"), "the database keeps both: " + d)
+}
+
+test "runtime vault: prefs.set whose account went while it waited its turn takes nothing" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  wire_prefs_saved(sess)
+  let kept : Map[String, Bytes] = Map::new()
+  merge_device_prefs_k(sess.sh, sess.prefs_keep, "vaultOauth", base_codec::json_obj([]), fn(_r : Result[Unit, String]) -> Unit { () })
+  let _ = h.rt.run_ready()
+  send(h, sess, "{\"id\":86,\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}")
+  let _ = drain_and_emit(sess)
+  let before = rv_db_prefs(sess)
+  sess.core.account_epoch += 1L
+  rv_serve(h, sess, kept)
+  rv_must(!rv_text(kept, "device/prefs").contains("\"ja\""), "nothing written to the host: " + rv_text(kept, "device/prefs"))
+  rv_must(rv_db_prefs(sess) == before && sess.prefs.get("language") is None, "nothing taken")
 }
