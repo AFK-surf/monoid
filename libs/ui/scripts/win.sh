@@ -116,13 +116,13 @@ webview2_sdk() {
 }
 
 # ARM64's compiler and libraries, in this x64 Windows's MSVC environment (a Developer Command Prompt's, or
-# ilammy/msvc-dev-cmd's): clang-cl for aarch64 (MBC_REAL_CC, which win-compiler.sh sets to Visual Studio's; MSVC's own cl
+# ilammy/msvc-dev-cmd's): clang-cl for aarch64 (MBC_REAL_CC, which win_compiler sets to Visual Studio's; MSVC's own cl
 # makes only x64 here), told so in CL; LIB's x64 directories (MSVC's, the SDK's um and ucrt) each its arm64 one beside it,
 # none left for x64 (a library found there first is the wrong machine's: one with no arm64 beside it, .NET's, is left out)
 arm64_env() {
   case "${MBC_REAL_CC:-}" in
     *clang-cl|*clang-cl.exe) ;;
-    *) echo "win.sh: MBUI_WIN_ARCH=arm64 builds with clang-cl (MBC_REAL_CC: Visual Studio's LLVM, apps/mbui/scripts/win-compiler.sh), not ${MBC_REAL_CC:-cl}" >&2; exit 1 ;;
+    *) echo "win.sh: MBUI_WIN_ARCH=arm64 builds with clang-cl (MBC_REAL_CC: Visual Studio's LLVM, as win_compiler picks it), not ${MBC_REAL_CC:-cl}" >&2; exit 1 ;;
   esac
   local d out="" IFS=';'
   for d in ${LIB:-}; do
