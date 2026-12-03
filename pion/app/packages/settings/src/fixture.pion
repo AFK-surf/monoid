@@ -6,7 +6,7 @@
 // source_commit: fd92f58d671720eb494dbe5028c7ba82718c785f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: bb1d126f95b72cad1661727629baa50363417a5f8fb40fbe570efce09180e023
+// abi-sha256: 8dff527d974682423b45c26674c452c3bb2d401d8e58c7b60040fffb285d08ac
 
 import "mbt_compat"
 import "sf"
@@ -330,6 +330,18 @@ struct FixtureOpen {
 // moved to 00_init_order.pion: fx_connect_auto
 
 ///|
+// kept across runs: the model the Comma connect's Workers run on of their own ("": the connect's, `workerBindOn`
+// false; settings-connect-comma); fixture_reset clears it
+// moved to 00_init_order.pion: fx_worker_model
+
+///|
+/// The model the Comma connect's Workers run on of their own, "" while they follow the connect's (its `connect-worker:`
+/// pick, sffixture's).
+pub fn fixture_worker_model() -> String {
+  fx_worker_model.v
+}
+
+///|
 // kept across runs: fixture per-workspace Git commit identity (`workspaceWays.gitIdentity`); fixture_reset resets it
 // moved to 00_init_order.pion: fx_git_identities
 
@@ -364,6 +376,7 @@ fn fixture_reset() -> Unit {
   fx.names.clear()
   fx_connect_stations.clear()
   fx_connect_auto.clear()
+  fx_worker_model.v = ""
   rigs_fixture_reset()
   move_fixture_reset()
   devices_fixture_reset()
@@ -2108,6 +2121,9 @@ fn fx_connect_as(kind : String) -> mbt_compat::MbtJson {
       o.remove("slack")
       o.set("sessions", mbt_compat::MbtJson::Number(0.0, Option::None))
       o.set("placeText", str(if feishu { tr("web-pages.connect.feishu.name") } else if group { "Group" } else { "Comma" }))
+      if kind == "comma" {
+        o.set("workerBindOn", (if (fx_worker_model.v != "") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
+      }
       if group {
         o.set("group", obj([("server", str("3f9a1c0e7b2d4a6f8e1c3b5d7a9f0e2c4b6d8a0f1e3c5b7d9a2f4e6c8b0d1a3f")), ("relays", mbt_compat::MbtJson::Array([str("https://relay-tokyo.group.example")])), ("botName", str("Claude")), ("memberId", str("5c1e9a7b3d2f")), ("device", str("b7e2c94f0a1d3e5c7b9a2f4e6d8c0b1a3f5e7d9c2b4a6f8e0d1c3b5a7f9e2d4c")), ("joining", mbt_compat::MbtJson::False)]))
         o.set("modeWords", fx_mode_words_group())
@@ -3113,7 +3129,8 @@ pub fn fixture_topic(mode : String, name : String, params : mbt_compat::OrderedM
       "settings-connect-group" => fx_connect_as("group")
       _ if fx_group_made.v => fx_connect_as("group")
       _ => fx_connect("k1", "星火助手", "online", "在线", "multi-session")
-    }), ("runtimeChanges", (if (mode == "settings-connect-switch") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("sessions", if mode == "settings-connect-comma" || mode == "settings-connect-feishu" || mode == "settings-connect-group" || fx_group_made.v {
+    }), // (a station that takes a Comma connect's Workers' own model lets its runtime change too)
+    ("runtimeChanges", (if (mode == "settings-connect-switch" || mode == "settings-connect-comma") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("sessions", if mode == "settings-connect-comma" || mode == "settings-connect-feishu" || mode == "settings-connect-group" || fx_group_made.v {
       mbt_compat::MbtJson::Array([])
     } else {
       mbt_compat::MbtJson::Array([obj([("key", str("s-c7")), ("titleText", str("Slack 里问的报销流程")), ("statusText", str("昨天"))]), obj([("key", str("s-c2")), ("titleText", str("首页的列表改成按天分组")), ("statusText", str("8 分钟前"))])])
@@ -3955,6 +3972,26 @@ pub fn fixture_call(name : String, params : mbt_compat::MbtJson) -> Option[Resul
       fx_connect_step.v = "groupDone"
       fx_changed()
       Some(Ok(obj([("id", str("k1"))])))
+    }
+    // the Comma connect's Workers' model picked in one step (as the core saves it: their own, or picked back to the
+    // connect's Opus 5.5, following it again)
+    // the Comma connect's Workers' model picked in one step (as the core saves it: their own, or picked back to the
+    // connect's Opus 5.5, following it again)
+    "pick.save" if text(p, "of").starts_with("connect-worker:") => {
+      let model = text(p, "model")
+      if model != "" {
+        { let __mbt_r = fx_worker_model; __mbt_r.v = (if model == "claude-opus-5-5" { "" } else { model }) }
+      }
+      fx_changed()
+      Some(Ok(obj([("saved", mbt_compat::MbtJson::True)])))
+    }
+    "pick.set" if text(p, "of").starts_with("connect-worker:") => Some(Ok(obj([])))
+    // its × (`workerBind: null`): back on the Router's
+    // its × (`workerBind: null`): back on the Router's
+    "connect.put" if field(field(p, "input"), "workerBind") is Some(mbt_compat::MbtJson::Null) => {
+      fx_worker_model.v = ""
+      fx_changed()
+      Some(Ok(obj([])))
     }
     "connect.put" if has(field(p, "input"), "autoStation") || has(field(p, "input"), "stations") => {
       let id = text(p, "id")

@@ -6,7 +6,7 @@
 // source_commit: fd92f58d671720eb494dbe5028c7ba82718c785f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: bb1d126f95b72cad1661727629baa50363417a5f8fb40fbe570efce09180e023
+// abi-sha256: 8dff527d974682423b45c26674c452c3bb2d401d8e58c7b60040fffb285d08ac
 
 import "mbt_compat"
 import "paint"
@@ -307,49 +307,52 @@ let fx_connect_stations : mbt_compat::OrderedMap[String, Array[String]] = mbt_co
 // origin: fixture.mbt:676:1:43:62
 let fx_connect_auto : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
-// origin: fixture.mbt:680:1:57:76
+// origin: fixture.mbt:681:1:37:49
+let fx_worker_model : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+
+// origin: fixture.mbt:692:1:57:76
 let fx_git_identities : mbt_compat::OrderedMap[String, (String, String)] = mbt_compat::ordered_map_from_array([("ws1", ("Lin", "lin@spark.example.com")), ("ws2", ("Lin", "lin@personal.example.com"))])
 
-// origin: fixture.mbt:687:1:44:56
+// origin: fixture.mbt:699:1:44:56
 let fx_git_outdated : mbt_compat::Ref[Array[String]] = mbt_compat::ref_new([])
 
-// origin: fixture.mbt:691:1:34:46
+// origin: fixture.mbt:703:1:34:46
 let fx_git_error : mbt_compat::Ref[String] = mbt_compat::ref_new("")
 
-// origin: fixture.mbt:695:1:45:64
+// origin: fixture.mbt:707:1:45:64
 let fx_agy_file_input : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
-// origin: fixture.mbt:936:1:46:46
+// origin: fixture.mbt:949:1:46:46
 let fixture_changes : signals::Signal[Int] = signals::signal(0)
 
-// origin: fixture.mbt:955:1:52:52
+// origin: fixture.mbt:968:1:52:52
 let fixture_draft_changes : signals::Signal[Int] = signals::signal(0)
 
-// origin: fixture.mbt:1084:1:35:35
+// origin: fixture.mbt:1097:1:35:35
 let fixture_pair_retry : String = "显示安全码的设备上 still.fail 不在前台，没能验证身份：在那台设备上打开 still.fail，再在这里输入一次同一个安全码"
 
-// origin: fixture.mbt:1117:1:51:70
+// origin: fixture.mbt:1130:1:51:70
 let fx_remote_made : mbt_compat::OrderedMap[String, Array[String]] = mbt_compat::ordered_map_new()
 
-// origin: fixture.mbt:2655:1:33:33
+// origin: fixture.mbt:2668:1:33:33
 let fx_verify_detail : String = "Google 要求先验证这个账号才能用 Antigravity。用登录了这个 Google 账号的浏览器打开下面的链接完成验证，然后重新查询额度\nhttps://accounts.google.com/v3/signin/continue?plt=AKgnsbvgpMGWUxHL-LdY6TaKwyqigcx13EZGzlKmZcGrDxrNDt57SPhlkbXKa1uIKydtd8wIqmUCw2x25ooo2v5G_JN2S8spn6C0rCAJWTFB47we5La_Ckx-UMLZpie3MBHPZkmLQIIq&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser"
 
-// origin: fixture.mbt:7350:1:45:64
+// origin: fixture.mbt:7384:1:45:64
 let fx_memory_texts : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
 
-// origin: fixture.mbt:7354:1:38:50
+// origin: fixture.mbt:7388:1:38:50
 let fx_memory_conflict : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:7374:1:32:44
+// origin: fixture.mbt:7408:1:32:44
 let fx_many_kept : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:7638:1:28:40
+// origin: fixture.mbt:7672:1:28:40
 let fx_adb : mbt_compat::Ref[String] = mbt_compat::ref_new("")
 
-// origin: fixture.mbt:7642:1:30:30
+// origin: fixture.mbt:7676:1:30:30
 let fx_told_words : String = "你的 station 上有另一组设备自称是你的受信任设备：如果是你的，在这台设备上发送批准请求，输入其中一台显示的安全码，之后改用它们；如果不是，选「这不是我的」"
 
-// origin: fixture.mbt:8335:5:56:71
+// origin: fixture.mbt:8369:5:56:71
 pub let fixture_retire_asked : Array[(String, mbt_compat::MbtJson)] = []
 
 // origin: fixture_connects.mbt:11:1:42:42

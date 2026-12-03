@@ -6,7 +6,7 @@
 // source_commit: fd92f58d671720eb494dbe5028c7ba82718c785f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 2256f98676fa633368aab7a26d963fd071bf80224e52b23a130fc6a0a6b7e204
+// abi-sha256: ced6c7f2cf752e6650c3cb06d03351d60d6a658fa87c42ad9516c16990e583e1
 
 import "mbt_compat"
 import "settings"
@@ -777,6 +777,46 @@ pub fn fix_pick() -> mbt_compat::MbtJson {
 }
 
 ///|
+/// A Comma connect's Workers' model control (`connect-worker:<id>`): the new chat's (the connect's own, Opus 5.5)
+/// while they follow it, else on `model` at medium; GPT-6.2 Sol offered beside its models.
+fn fix_worker_pick(model : String) -> mbt_compat::MbtJson {
+  match fix_pick() {
+    mbt_compat::MbtJson::Object(o) => {
+      let m = o.copy()
+      if m.get("options") is Some(mbt_compat::MbtJson::Array(xs)) {
+        m.set("options", mbt_compat::MbtJson::Array(mbt_compat::arr_concat(xs, [fix_model("gpt-6.2-sol")])))
+      }
+      if model != "" {
+        let runtime = match fix_model(model) {
+          mbt_compat::MbtJson::Object(fm) =>
+          match mbt_compat::ordered_map_get_mapkey(fm, "runtimes") {
+            Some(mbt_compat::MbtJson::Array(rs)) if rs.length() > 0 => rs[0]
+            _ => mbt_compat::MbtJson::String("codex")
+          }
+          _ => mbt_compat::MbtJson::String("codex")
+        }
+        let value : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("model", mbt_compat::MbtJson::String(model)), ("runtime", runtime), ("effort", mbt_compat::MbtJson::String("medium"))]))
+        m.set("value", value)
+        m.set("draft", value)
+        m.set("option", mbt_compat::MbtJson::String(model))
+        m.set("valueOption", fix_model(model))
+        m.set("modelText", match fix_model(model) {
+          mbt_compat::MbtJson::Object(fm) => mbt_compat::ordered_map_get_mapkey(fm, "name").unwrap_or(mbt_compat::MbtJson::String(model))
+          _ => mbt_compat::MbtJson::String(model)
+        })
+        m.set("runtimes", mbt_compat::MbtJson::Array([runtime]))
+        m.set("efforts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("low"), mbt_compat::MbtJson::String("medium"), mbt_compat::MbtJson::String("high")]))
+        m.set("contexts", mbt_compat::MbtJson::Array([]))
+        m.set("claudeModeAvailable", mbt_compat::MbtJson::False)
+        m.set("changed", mbt_compat::MbtJson::False)
+      }
+      mbt_compat::MbtJson::Object(m)
+    }
+    other => other
+  }
+}
+
+///|
 /// The models as the model control has them: each as it last ran here (`usual`, `usualText`; the one drafted as it is
 /// drafted): those new chats here started on, the rest never used.
 fn fix_pick_options(all : Array[mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
@@ -792,9 +832,9 @@ fn fix_pick_options(all : Array[mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
   }
   // (model: runtime, effort)
   let used : mbt_compat::OrderedMap[String, (String, String)] = if n.crowded {
-    ({ let __mbt_pairs_1209_5 : Array[(String, (String, String))] = [("gpt-6-astra", ("codex", "medium")), ("deepseek-v4-1-flash", ("dsh", "high")), ("swe-2", ("devin", "high"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1209_5) })
+    ({ let __mbt_pairs_1249_5 : Array[(String, (String, String))] = [("gpt-6-astra", ("codex", "medium")), ("deepseek-v4-1-flash", ("dsh", "high")), ("swe-2", ("devin", "high"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1249_5) })
   } else {
-    ({ let __mbt_pairs_1211_5 : Array[(String, (String, String))] = [("claude-opus-5-5", ("claude", "high")), ("gpt-6", ("codex", "medium"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1211_5) })
+    ({ let __mbt_pairs_1251_5 : Array[(String, (String, String))] = [("claude-opus-5-5", ("claude", "high")), ("gpt-6", ("codex", "medium"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1251_5) })
   }
   mbt_compat::MbtJson::Array(mbt_compat::arr_map(all, fn(o) {
     match o {
@@ -917,7 +957,7 @@ fn fix_new_chat_of(f : Fixture) -> mbt_compat::MbtJson {
   } else {
     mbt_compat::MbtJson::Null
   }), ("presetStations", (if (n.preset != "" && n.bound) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("autoStation", (if n.auto_station { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("autoPoolCount", mbt_compat::MbtJson::Number(if n.station_many { 11.0 } else { 2.0 }, Option::None)), ("any", mbt_compat::MbtJson::True), ("station", lend(fix_station(n.station))), ("model", fix_model(n.model)), ("runtime", mbt_compat::MbtJson::String(n.runtime)), ("waiting", mbt_compat::MbtJson::False), ("pick", fix_pick_face()), ("preset", mbt_compat::MbtJson::String(n.preset)), ("presets", mbt_compat::MbtJson::Array(mbt_compat::arr_map(n.presets, fn(p) {
-    fix_preset_row_meta(p, ({ let __mbt_pairs_1400_32 : Array[(String, mbt_compat::MbtJson)] = [("id", settings::field(Some(p), "id").unwrap_or(mbt_compat::MbtJson::String(""))), ("name", settings::field(Some(p), "name").unwrap_or(mbt_compat::MbtJson::String(""))), ("station", mbt_compat::MbtJson::String(settings::text(Some(fix_station(n.station)), "station"))), ("stationName", mbt_compat::MbtJson::String(settings::text(Some(fix_station(n.station)), "name")))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1400_32) }))
+    fix_preset_row_meta(p, ({ let __mbt_pairs_1440_32 : Array[(String, mbt_compat::MbtJson)] = [("id", settings::field(Some(p), "id").unwrap_or(mbt_compat::MbtJson::String(""))), ("name", settings::field(Some(p), "name").unwrap_or(mbt_compat::MbtJson::String(""))), ("station", mbt_compat::MbtJson::String(settings::text(Some(fix_station(n.station)), "station"))), ("stationName", mbt_compat::MbtJson::String(settings::text(Some(fix_station(n.station)), "name")))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1440_32) }))
   }))), ("presetMarks", if n.preset == "" {
     mbt_compat::MbtJson::Array([])
   } else {
