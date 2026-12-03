@@ -268,6 +268,9 @@ pub struct Exporter {
   // Chunks no row names any more since the last chunk GC; with `gc_whole` the next GC looks at every chunk instead.
   mut gc_gone : Array[String]
   mut gc_whole : Bool
+  // `export.db`'s `PRAGMA data_version` as this connection last saw it: another changes when another exporter of this
+  // replica committed (a station handing over), and then the refs are read again.
+  mut data_version : Option[Double]
   mut transcript_cursor : Map[String, String]
   mut transcript_cursor_keys : Array[String]
   mut transcript_scan_done : Map[String, Bool]
@@ -372,6 +375,7 @@ pub fn Exporter::new(
     refs: None,
     gc_gone: [],
     gc_whole: true,
+    data_version: None,
     transcript_cursor: Map::new(),
     transcript_cursor_keys: [],
     transcript_scan_done: Map::new(),
@@ -478,6 +482,21 @@ fn Exporter::forget(self : Exporter) -> Result[Unit, String] {
   self.manifest_live_keys = []
   self.manifest_superseded_at = Map::new()
   self.manifest_superseded_keys = []
+  Ok(())
+}
+
+/// Inside the pass's write transaction: when another connection committed to `export.db` since this one last looked
+/// (another exporter of this replica wrote rows of `transcript_files`, of any workspace), the refs are read again.
+fn Exporter::note_data_version(self : Exporter) -> Result[Unit, String] {
+  let dv = match self.state.all("PRAGMA data_version", []) {
+    Ok(rows) => if rows.length() > 0 { field_num(rows[0], "data_version") } else { -1.0 }
+    Err(e) => return Err(e.message)
+  }
+  match self.data_version {
+    Some(seen) => if seen != dv { self.forget_refs() }
+    None => ()
+  }
+  self.data_version = Some(dv)
   Ok(())
 }
 
@@ -718,9 +737,6 @@ fn Exporter::read_head_checked(
       let _ = self.head_cache.remove(dir)
       let _ = self.manifest_cache.remove(ws)
       let _ = self.tf_cache.remove(ws)
-      // A head this exporter did not write (another exporter of this replica, as a station hands over): the rows it
-      // wrote with it are read again.
-      self.forget_refs()
       match self.files.read(path) {
         Err(e) => return Err("cannot read " + path + ": " + e)
         Ok(None) => {
@@ -1035,6 +1051,10 @@ pub fn Exporter::pass(self : Exporter, told : js_json::JValue) -> Result[js_json
   }
   let passed = match self.state.tx_err(
     fn(_st : sql_db::Db) -> Result[js_json::JValue, String] {
+      match self.note_data_version() {
+        Ok(()) => ()
+        Err(e) => return Err(e)
+      }
       self.pass_in(told, home)
     },
     fn(e : sql_db::SqlError) -> String { e.message },
@@ -3887,6 +3907,9 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
   let whole = self.gc_whole
   let on_disk : Map[String, Bool] = Map::new()
   let kept_on_disk : Map[String, Bool] = Map::new()
+  // Chunks to look at again at the next GC: their file could not be removed.
+  let again : Array[String] = []
+  let mut listed = true
   if whole {
     match self.files.names(chunks_dir) {
       Some(names) => {
@@ -3895,7 +3918,7 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
           look(names[i])
         }
       }
-      None => ()
+      None => listed = c_dir_missing(chunks_dir)
     }
   } else {
     for i in 0..<self.gc_gone.length() {
@@ -3922,7 +3945,7 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
       }
       continue
     }
-    let there = if whole {
+    let there = if whole && listed {
       map_has(on_disk, ch)
     } else {
       match self.files.lstat(self.files.join([chunks_dir, ch])) {
@@ -3933,8 +3956,12 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
     let kept = if !there {
       false
     } else if self.chunk_gc_grace_ms <= 0.0 {
-      let _ = self.files.remove(self.files.join([chunks_dir, ch]))
-      false
+      if self.removed(self.files.join([chunks_dir, ch])) {
+        false
+      } else {
+        again.push(ch)
+        true
+      }
     } else {
       match pending.get(ch) {
         None => {
@@ -3949,8 +3976,8 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
         }
         Some(gone_at) => {
           if now - gone_at >= self.chunk_gc_grace_ms {
-            let _ = self.files.remove(self.files.join([chunks_dir, ch]))
-            false
+            // Unmarked only once its file is gone: else marked still, it is looked at again.
+            !self.removed(self.files.join([chunks_dir, ch]))
           } else {
             true
           }
@@ -3993,9 +4020,18 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
       let _ = refs.sizes.remove(dropped[di].1)
     }
   }
-  self.gc_gone = []
-  self.gc_whole = false
+  self.gc_gone = again
+  // A chunks directory that could not be listed is listed again at the next GC.
+  self.gc_whole = !listed
   Ok(())
+}
+
+/// Whether the file at `path` is gone: removed now, or not there to remove.
+fn Exporter::removed(self : Exporter, path : String) -> Bool {
+  match self.files.remove(path) {
+    Ok(()) => true
+    Err(_) => self.files.lstat(path).is_none() && c_missing(path, false)
+  }
 }
 
 /// Writes the canonical 2-level transcript manifest for `head` under `<replica>/manifests/<hash>`

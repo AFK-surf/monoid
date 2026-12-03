@@ -2120,3 +2120,155 @@ test("dual-exporter multi-workspace (w, z) paginated sweep handover resets z cur
     }
   }
 });
+
+/// Two agy sessions' brain directories, chat:a's in the home workspace and chat:o's in the other, for the chunk GC's
+/// cases below.
+function makeTwoBrainStation(tag: string) {
+  const made = station();
+  cleanupDirs.push(made.data);
+  const brain = join(made.data, "homes", "p1", "agy", ".gemini", "antigravity-cli", "brain");
+  const wDir = join(brain, `cid-gc-w-${tag}`);
+  const zDir = join(brain, `cid-gc-z-${tag}`);
+  mkdirSync(wDir, { recursive: true });
+  mkdirSync(zDir, { recursive: true });
+  const runtime = made.store.db.prepare("INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?, ?, ?, ?, ?)");
+  runtime.run("chat:a", `cid-gc-w-${tag}`, "p1", NOW, "agy");
+  runtime.run("chat:o", `cid-gc-z-${tag}`, "p1", NOW, "agy");
+  return { made, wFile: join(wDir, "w.md"), zFile: join(zDir, "z.md") };
+}
+
+/// The chunks `export.db` says `path`'s row names.
+function chunksOfRow(rep: string, path: string): string[] {
+  const db = new DatabaseSync(join(rep, "export.db"), { readOnly: true });
+  try {
+    const row = db.prepare("SELECT chunks_json FROM transcript_files WHERE path = ?").get(path) as { chunks_json: string } | undefined;
+    return row === undefined ? [] : (JSON.parse(row.chunks_json) as string[]);
+  } finally {
+    db.close();
+  }
+}
+
+test("a chunk another exporter's rows name in a workspace this one does not export is never collected", async (t) => {
+  const bins = resolveDualBinaries(t);
+  if (!bins) return;
+  const { made, wFile, zFile } = makeTwoBrainStation("shared");
+  const body = "same transcript in two workspaces " + "s".repeat(1500);
+  writeFileSync(wFile, body);
+  const rep = join(made.data, "replica-gc-shared");
+  const flags = ["--chunk-bytes", "1024", "--chunk-gc-grace-ms", "0"];
+
+  // A exports the home workspace alone and stays up.
+  const expA = new ExportClient(bins.pion, made.db, rep, made.data, flags);
+  await expA.ask({ type: "places", places: { home: HOME, workspaces: [{ workspace: HOME, name: "laptop" }] } });
+  let pA = await expA.ask({ type: "pass", told: { ...nothingTold(), transcripts: true } });
+  while (pA.more) pA = await expA.ask({ type: "pass", told: nothingTold() });
+  const shared = chunksOfRow(rep, wFile);
+  assert.ok(shared.length > 0, "A wrote the home transcript's chunks");
+
+  // B exports both: the other workspace's transcript has the same bytes, so its row names the same chunks.
+  writeFileSync(zFile, body);
+  const expB = new ExportClient(bins.pion, made.db, rep, made.data, flags);
+  expB.now = NOW + 1000;
+  await expB.ask({ type: "places", places: PLACES });
+  let pB = await expB.ask({ type: "pass", told: { ...nothingTold(), transcripts: true } });
+  while (pB.more) pB = await expB.ask({ type: "pass", told: nothingTold() });
+  await expB.close();
+  assert.deepEqual(chunksOfRow(rep, zFile), shared, "B's row of the other workspace names the shared chunks");
+
+  // The home transcript goes: A's rows no longer name the chunks, B's still do.
+  rmSync(wFile);
+  expA.now = NOW + 2000;
+  pA = await expA.ask({ type: "pass", told: { ...nothingTold(), transcripts: true } });
+  while (pA.more) pA = await expA.ask({ type: "pass", told: nothingTold() });
+  await expA.close();
+  assert.deepEqual(chunksOfRow(rep, wFile), [], "A dropped the home transcript's row");
+  for (const ch of shared) {
+    assert.ok(existsSync(join(rep, "chunks", ch)), `chunk ${ch} that the other workspace's row names stays on disk`);
+  }
+});
+
+test("a workspace without a head does not make every sweep's chunk GC look at every chunk", async (t) => {
+  const bins = resolveDualBinaries(t);
+  if (!bins) return;
+  const { made, wFile } = makeTwoBrainStation("empty");
+  writeFileSync(wFile, "home transcript " + "h".repeat(1500));
+  const rep = join(made.data, "replica-gc-empty");
+  const exp = new ExportClient(bins.pion, made.db, rep, made.data, ["--chunk-bytes", "1024", "--chunk-gc-grace-ms", "0"]);
+  // (a third workspace with no chats: no head is ever written for it)
+  await exp.ask({ type: "places", places: { home: HOME, workspaces: [...PLACES.workspaces, { workspace: "wsempty", name: "empty" }] } });
+  let p = await exp.ask({ type: "pass", told: { ...nothingTold(), transcripts: true } });
+  while (p.more) p = await exp.ask({ type: "pass", told: nothingTold() });
+  assert.ok(!existsSync(join(rep, "own", "wsempty")) || readdirSync(join(rep, "own", "wsempty")).every((g) => !existsSync(join(rep, "own", "wsempty", g, "head.json"))), "no head for the empty workspace");
+
+  // A file in chunks/ that no row names is collected only by a GC that lists the whole directory: the first sweep's.
+  const stray = "f".repeat(64);
+  writeFileSync(join(rep, "chunks", stray), "stray");
+  exp.now = NOW + 1000;
+  p = await exp.ask({ type: "pass", told: { ...nothingTold(), transcripts: true } });
+  while (p.more) p = await exp.ask({ type: "pass", told: nothingTold() });
+  exp.now = NOW + 2000;
+  p = await exp.ask({ type: "pass", told: { ...nothingTold(), transcripts: true } });
+  while (p.more) p = await exp.ask({ type: "pass", told: nothingTold() });
+  await exp.close();
+  assert.ok(existsSync(join(rep, "chunks", stray)), "later sweeps look only at chunks unnamed since the last GC");
+
+  // A new exporter's first sweep lists them all.
+  const again = new ExportClient(bins.pion, made.db, rep, made.data, ["--chunk-bytes", "1024", "--chunk-gc-grace-ms", "0"]);
+  again.now = NOW + 3000;
+  await again.ask({ type: "places", places: PLACES });
+  p = await again.ask({ type: "pass", told: { ...nothingTold(), transcripts: true } });
+  while (p.more) p = await again.ask({ type: "pass", told: nothingTold() });
+  await again.close();
+  assert.ok(!existsSync(join(rep, "chunks", stray)), "an exporter's first GC collects what no row names");
+});
+
+test("a chunk whose file cannot be removed stays marked and goes once it can be", async (t) => {
+  const bins = resolveDualBinaries(t);
+  if (!bins) return;
+  if (process.platform === "win32" || process.getuid?.() === 0) {
+    t.skip("a read-only directory does not refuse removal here");
+    return;
+  }
+  for (const grace of [0, 60_000]) {
+    const { made, wFile } = makeTwoBrainStation(`ro-${grace}`);
+    writeFileSync(wFile, "home transcript " + "r".repeat(1500));
+    const rep = join(made.data, `replica-gc-ro-${grace}`);
+    const exp = new ExportClient(bins.pion, made.db, rep, made.data, ["--chunk-bytes", "1024", "--chunk-gc-grace-ms", String(grace)]);
+    await exp.ask({ type: "places", places: PLACES });
+    const sweep = async (now: number) => {
+      exp.now = now;
+      let p = await exp.ask({ type: "pass", told: { ...nothingTold(), transcripts: true } });
+      while (p.more) p = await exp.ask({ type: "pass", told: nothingTold() });
+    };
+    const rowsOfChunk = (ch: string) => {
+      const db = new DatabaseSync(join(rep, "export.db"), { readOnly: true });
+      try {
+        return (db.prepare("SELECT COUNT(*) AS n FROM transcript_chunks WHERE chunk_hash = ?").get(ch) as { n: number }).n;
+      } finally {
+        db.close();
+      }
+    };
+    await sweep(NOW);
+    const gone = chunksOfRow(rep, wFile);
+    assert.ok(gone.length > 0);
+    rmSync(wFile);
+    const chunks = join(rep, "chunks");
+    if (grace > 0) await sweep(NOW + 1000); // marked, kept for the grace
+    chmodSync(chunks, 0o555);
+    try {
+      await sweep(NOW + 1000 + grace);
+      for (const ch of gone) {
+        assert.ok(existsSync(join(chunks, ch)), `grace ${grace}: ${ch} could not be removed`);
+        assert.equal(rowsOfChunk(ch), 1, `grace ${grace}: its transcript_chunks row stays while its file does`);
+      }
+    } finally {
+      chmodSync(chunks, 0o755);
+    }
+    await sweep(NOW + 2000 + grace);
+    await exp.close();
+    for (const ch of gone) {
+      assert.ok(!existsSync(join(chunks, ch)), `grace ${grace}: ${ch} goes at the next GC once it can`);
+      assert.equal(rowsOfChunk(ch), 0, `grace ${grace}: and its transcript_chunks row with it`);
+    }
+  }
+});

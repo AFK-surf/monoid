@@ -26,6 +26,7 @@
     } while (0)
 
 #ifndef _WIN32
+#include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -364,10 +365,16 @@ int main(void) {
         sfc_free(buf);
         char p_bad[512];
         snprintf(p_bad, sizeof(p_bad), "%s/sub/bad\xff", root);
+        errno = 0;
         int32_t bfd = sfc_open(p_bad, 0);
-        REQUIRE(bfd >= 0 && sfc_close(bfd) == 0);
-        REQUIRE(sfc_listing(p_sub, &n) == NULL && n == -2);
-        REQUIRE(unlink(p_bad) == 0);
+        if (bfd < 0 && errno == EILSEQ) {
+            // A file system that refuses names not UTF-8 (APFS) cannot hold one to list.
+            printf("carry_fs_test: names not UTF-8 refused here, sfc_listing's fallback not checked\n");
+        } else {
+            REQUIRE(bfd >= 0 && sfc_close(bfd) == 0);
+            REQUIRE(sfc_listing(p_sub, &n) == NULL && n == -2);
+            REQUIRE(unlink(p_bad) == 0);
+        }
         buf = sfc_listing(p_sub, &n);
         REQUIRE(buf != NULL && n == 0);
         sfc_free(buf);
