@@ -25,7 +25,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 1661
+pub let CATALOG_COUNT : Int = 1677
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -803,6 +803,8 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.presets.signedOut" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有能进入这个工作区的已登录账号：先登录再改预设"), zh_tw: CatalogEntry::Plain("沒有能進入這個工作區的已登入帳號：先登入再改預設"), en: CatalogEntry::Plain("No signed-in account reaches this workspace: sign in to change presets"), ja: CatalogEntry::Plain("このワークスペースにアクセスできるサインイン済みアカウントがありません。プリセットを変更するにはサインインしてください"), ko: CatalogEntry::Plain("이 워크스페이스에 접근할 수 있는 로그인된 계정이 없습니다. 프리셋을 변경하려면 먼저 로그인하세요") })
     "core-misc.projects.noStation" => Some(LangEntries::{ zh: CatalogEntry::Plain("该工作区当前没有在线的 station"), zh_tw: CatalogEntry::Plain("該工作區目前沒有線上的 station"), en: CatalogEntry::Plain("No online station is available in this workspace"), ja: CatalogEntry::Plain("このワークスペースには現在オンラインの station がありません"), ko: CatalogEntry::Plain("이 워크스페이스에 현재 온라인 상태인 station이 없습니다") })
     "core-misc.projects.stationMismatch" => Some(LangEntries::{ zh: CatalogEntry::Plain("所选 station 不在该工作区或不在线"), zh_tw: CatalogEntry::Plain("所選 station 不在該工作區或未上線"), en: CatalogEntry::Plain("The chosen station is not online in this workspace"), ja: CatalogEntry::Plain("選択した station はこのワークスペースに属していないか、オフラインです"), ko: CatalogEntry::Plain("선택한 station이 이 워크스페이스에 없거나 오프라인 상태입니다") })
+    "core-misc.reader.gone" => Some(LangEntries::{ zh: CatalogEntry::Plain("这本书已经不在了，请重新打开"), zh_tw: CatalogEntry::Plain("這本書已經不在了，請重新開啟"), en: CatalogEntry::Plain("That book is no longer open; open it again"), ja: CatalogEntry::Plain("このブックは閉じられました。もう一度開いてください"), ko: CatalogEntry::Plain("이 책은 더 이상 열려 있지 않습니다. 다시 열어 주세요") })
+    "core-misc.reader.markdown" => Some(LangEntries::{ zh: CatalogEntry::Plain("Markdown 文件暂时不能在阅读器中打开，请用文件预览打开它"), zh_tw: CatalogEntry::Plain("Markdown 檔案暫時無法在閱讀器中開啟，請用檔案預覽開啟它"), en: CatalogEntry::Plain("Markdown files can't be opened in the reader yet; open it in the file preview instead"), ja: CatalogEntry::Plain("Markdown ファイルはまだリーダーで開けません。ファイルのプレビューで開いてください"), ko: CatalogEntry::Plain("Markdown 파일은 아직 리더에서 열 수 없습니다. 파일 미리 보기로 여세요") })
     "core-misc.screen.badInput" => Some(LangEntries::{ zh: CatalogEntry::Plain("无法识别的输入"), zh_tw: CatalogEntry::Plain("無法辨識的輸入"), en: CatalogEntry::Plain("Unrecognized input"), ja: CatalogEntry::Plain("認識できない入力です"), ko: CatalogEntry::Plain("인식할 수 없는 입력") })
     "core-misc.screen.clipTooLarge" => Some(LangEntries::{ zh: CatalogEntry::Plain("剪贴板内容过大，未发送"), zh_tw: CatalogEntry::Plain("剪貼簿內容過大，未傳送"), en: CatalogEntry::Plain("The clipboard is too large to send"), ja: CatalogEntry::Plain("クリップボードの内容が大きすぎるため送信できませんでした"), ko: CatalogEntry::Plain("클립보드 내용이 너무 커서 전송하지 못했습니다") })
     "core-misc.screen.closed" => Some(LangEntries::{ zh: CatalogEntry::Plain("此屏幕已关闭"), zh_tw: CatalogEntry::Plain("此螢幕已關閉"), en: CatalogEntry::Plain("This screen view is closed"), ja: CatalogEntry::Plain("この画面ビューは閉じられています"), ko: CatalogEntry::Plain("이 화면은 닫혔습니다") })
@@ -1427,8 +1429,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.terminal.remote" => Some(LangEntries::{ zh: CatalogEntry::Plain("远程终端"), zh_tw: CatalogEntry::Plain("遠端終端機"), en: CatalogEntry::Plain("Remote terminal"), ja: CatalogEntry::Plain("リモートターミナル"), ko: CatalogEntry::Plain("원격 터미널") })
     "core-views.terminal.title" => Some(LangEntries::{ zh: CatalogEntry::Plain("终端"), zh_tw: CatalogEntry::Plain("終端機"), en: CatalogEntry::Plain("Terminal"), ja: CatalogEntry::Plain("ターミナル"), ko: CatalogEntry::Plain("터미널") })
     "core-views.terminal.typing" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name} 正在输入"), zh_tw: CatalogEntry::Plain("{name} 正在輸入"), en: CatalogEntry::Plain("{name} typing"), ja: CatalogEntry::Plain("{name} が入力中"), ko: CatalogEntry::Plain("{name} 입력 중") })
-    "core-views.unsent" => Some(LangEntries::{ zh: CatalogEntry::Plain("未发送：{text}"), zh_tw: CatalogEntry::Plain("未傳送：{text}"), en: CatalogEntry::Plain("Not sent: {text}"), ja: CatalogEntry::Plain("未送信: {text}"), ko: CatalogEntry::Plain("전송되지 않음: {text}") })
-    "core-views.usage.basis" => Some(LangEntries::{ zh: CatalogEntry::Plain("订阅账号不按 token 收费；费用按 API 标准单价估算，不含长上下文和服务等级等加价"), zh_tw: CatalogEntry::Plain("訂閱帳號不依 token 收費；費用依 API 標準單價估算，不含長上下文與服務等級等加價"), en: CatalogEntry::Plain("Subscriptions aren't billed per token; cost is estimated at standard API prices, without surcharges"), ja: CatalogEntry::Plain("サブスクリプションアカウントはトークン従量課金ではありません。費用は標準 API 単価による推定値で、長文コンテキストやサービスティアなどの割増料金は含まれません"), ko: CatalogEntry::Plain("구독 계정은 토큰당 과금되지 않으며, 비용은 긴 컨텍스트나 서비스 등급 할증을 제외한 표준 API 단가 기준 추정치입니다") })
     _ => catalog_entries_2(key)
   }
 }

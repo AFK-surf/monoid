@@ -1263,3 +1263,99 @@ test "station_task_refusal checks key and command of run" {
   assert_eq_str(ask([("action", base_codec::json_str("run")), ("key", base_codec::json_str("k")), ("command", base_codec::json_str("true"))]), "", "run ok")
   assert_eq_str(ask([("action", base_codec::json_str("start")), ("key", base_codec::json_str("k"))]), "", "start untouched")
 }
+
+test "a tool refused through station_tool says its parameters with the refusal; called directly, it does not" {
+  let srv = McpServer::new()
+  let schema = base_codec::json_obj(
+    [
+      ("type", base_codec::json_str("object")),
+      (
+        "properties",
+        base_codec::json_obj(
+          [
+            ("text", base_codec::json_obj([("type", base_codec::json_str("string")), ("description", base_codec::json_str("What to say."))])),
+            ("description", base_codec::json_obj([("type", base_codec::json_str("string"))])),
+          ],
+        ),
+      ),
+    ],
+  )
+  let host = simple_host([make_tool_decl("echo", "Say it back.", schema)])
+  let text_of = fn(r : HttpReply) -> String {
+    match r.body {
+      Some(b) => match base_codec::json_get(b, "result") {
+        Some(res) => match base_codec::json_get(res, "content") {
+          Some(base_codec::Json::Arr(items)) => station_common::json_str_field(items[0], "text").unwrap_or("")
+          _ => ""
+        }
+        None => ""
+      }
+      None => ""
+    }
+  }
+  let fail = base_codec::json_obj([("fail", base_codec::json_bool(true))])
+  let via = base_codec::json_obj(
+    [
+      ("name", base_codec::json_str("station_tool")),
+      ("arguments", base_codec::json_obj([("name", base_codec::json_str("echo")), ("arguments", fail)])),
+    ],
+  )
+  let r_via = srv.handle("POST", Some("Bearer good"), rpc_body(Some(1), "tools/call", Some(via)), host)
+  assert_eq_str(
+    text_of(r_via),
+    "nope\n\necho takes: {\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"}}}",
+    "refusal through station_tool says the parameters",
+  )
+  let ok_via = base_codec::json_obj(
+    [
+      ("name", base_codec::json_str("station_tool")),
+      ("arguments", base_codec::json_obj([("name", base_codec::json_str("echo")), ("arguments", base_codec::json_obj([("text", base_codec::json_str("hi"))]))])),
+    ],
+  )
+  assert_eq_str(text_of(srv.handle("POST", Some("Bearer good"), rpc_body(Some(2), "tools/call", Some(ok_via)), host)), "session-1:hi", "a run through station_tool is as given")
+  let direct = base_codec::json_obj([("name", base_codec::json_str("echo")), ("arguments", fail)])
+  assert_eq_str(text_of(srv.handle("POST", Some("Bearer good"), rpc_body(Some(3), "tools/call", Some(direct)), host)), "nope", "a direct refusal is as given")
+}
+
+test "a deferred tool reached through station_tool is marked for its door, and its later refusal says the parameters" {
+  let srv = McpServer::new()
+  let schema = base_codec::json_obj(
+    [
+      ("type", base_codec::json_str("object")),
+      ("properties", base_codec::json_obj([("key", base_codec::json_obj([("type", base_codec::json_str("string")), ("description", base_codec::json_str("The task key."))]))])),
+    ],
+  )
+  let host = simple_host([make_tool_decl("station_task", "Run a task.", schema)])
+  let via = base_codec::json_obj(
+    [
+      ("name", base_codec::json_str("station_task")),
+      ("arguments", base_codec::json_obj([("name", base_codec::json_str("station_task")), ("arguments", base_codec::json_obj([]))])),
+    ],
+  )
+  let wrap = base_codec::json_obj([("name", base_codec::json_str("station_tool")), ("arguments", via)])
+  match srv.handle_or_defer("POST", Some("Bearer good"), rpc_body(Some(7), "tools/call", Some(wrap)), host, ["station_task"]) {
+    McpResolveResult::DeferredCall(_, name, _, _, _) => assert_eq_str(name, "station_task", "deferred")
+    McpResolveResult::Immediate(_) => panic("expected a deferred call")
+  }
+  let marked = match srv.indirect {
+    Some(t) => t
+    None => panic("a deferred call through station_tool is marked")
+  }
+  let direct = base_codec::json_obj([("name", base_codec::json_str("station_task")), ("arguments", base_codec::json_obj([]))])
+  let _ = srv.handle_or_defer("POST", Some("Bearer good"), rpc_body(Some(8), "tools/call", Some(direct)), host, ["station_task"])
+  assert_true(srv.indirect.is_none(), "a direct call is not marked")
+  let refused = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"key is required\"},{\"type\":\"text\",\"text\":\"more\"}],\"isError\":true}}"
+  assert_eq_str(
+    with_parameters_in_rpc(refused, marked),
+    "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"key is required\\n\\nstation_task takes: {\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"key\\\":{\\\"type\\\":\\\"string\\\"}}}\"},{\"type\":\"text\",\"text\":\"more\"}],\"isError\":true}}",
+    "the refusal says the parameters, every item kept",
+  )
+  let annotated = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"no\",\"annotations\":{\"audience\":[\"assistant\"]},\"_meta\":{\"k\":1}}],\"isError\":true}}"
+  assert_eq_str(
+    with_parameters_in_rpc(annotated, marked),
+    "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"no\\n\\nstation_task takes: {\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"key\\\":{\\\"type\\\":\\\"string\\\"}}}\",\"annotations\":{\"audience\":[\"assistant\"]},\"_meta\":{\"k\":1}}],\"isError\":true}}",
+    "a text item's annotations and _meta are kept",
+  )
+  let ok = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"started\"}]}}"
+  assert_eq_str(with_parameters_in_rpc(ok, marked), ok, "an answer that is no refusal is as it is")
+}

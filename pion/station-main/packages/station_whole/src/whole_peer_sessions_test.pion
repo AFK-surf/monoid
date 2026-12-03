@@ -698,3 +698,186 @@ test "pr9825 round-3 P1 + round-5 P1-2: ps_write_ws_check and ps_target_ws_allow
   wps_assert(ps_target_ws_allowed("W3", "W3", same_as_w3), "same-workspace as=W3 with toWorkspace=W3 allowed")
   wps_assert(ps_target_ws_allowed("W3", "W3", omitted_as_w3), "omitted as with matching toWorkspace=W3 allowed")
 }
+
+test "skill_read finds a file named in another case or without .md, and a missing one is refused with the files there" {
+  let listed = ["SKILL.md", "office-host-2.md", "pvg-office-2.md"]
+  let read = fn(f : String) -> Option[String] {
+    if f == "SKILL.md" { Some("index") } else if f == "office-host-2.md" { Some("host notes") } else { None }
+  }
+  let want = "Skill \"machines\", file \"office-host-2.md\"\nAvailable files: \"SKILL.md\", \"office-host-2.md\", \"pvg-office-2.md\"\n\nhost notes"
+  let asked = ["office-host-2.md", "Office-Host-2.md", "office-host-2", "OFFICE-HOST-2"]
+  for i in 0..<asked.length() {
+    match skill_read_answer("machines", asked[i], Some(listed), read) {
+      Ok(text) => wps_assert(text == want, "read " + asked[i] + ": " + text)
+      Err(e) => panic("read " + asked[i] + ": " + e)
+    }
+  }
+  match skill_read_answer("machines", "skill.md", Some(listed), read) {
+    Ok(text) => wps_assert(text.contains("file \"SKILL.md\"") && text.ends_with("\n\nindex"), "skill.md is SKILL.md: " + text)
+    Err(e) => panic("skill.md: " + e)
+  }
+  match skill_read_answer("machines", "zuo@x.com.md", Some(listed), read) {
+    Ok(_) => panic("a missing file is refused")
+    Err(e) => wps_assert(e == "No file \"zuo@x.com.md\" in skill \"machines\". Available files: \"SKILL.md\", \"office-host-2.md\", \"pvg-office-2.md\"", "missing names the files: " + e)
+  }
+  match skill_read_answer("people", "SKILL.md", None, read) {
+    Ok(_) => panic("a missing skill is refused")
+    Err(e) => wps_assert(e.contains("No skill \"people\""), "missing skill: " + e)
+  }
+  wps_assert(pick_skill_file(listed, "../SKILL.md").is_none(), "only listed files are picked")
+}
+
+/// A disk for `skill_read` (`SkillFs`) as the native primitives see it: a listing or a read under a root refuses a
+/// link on the way (the root itself included), a listing tells each entry's own kind, a link as `link`, and a read
+/// refuses an owner-only file.
+fn fake_skill_fs(nodes : Map[String, (String, String, Int)]) -> SkillFs {
+  // The path of `rel` under `root`, where neither `root` nor any part of `rel` is a link.
+  let under = fn(root : String, rel : String) -> Option[String] {
+    match nodes.get(root) {
+      Some((kind, _, _)) if kind == "dir" => ()
+      _ => return None
+    }
+    let parts = rel.split("/")
+    let mut at = root
+    for i in 0..<parts.length() {
+      if parts[i].length() == 0 { continue }
+      if parts[i] == ".." { return None }
+      at = at + "/" + parts[i]
+      match nodes.get(at) {
+        Some((kind, _, _)) if kind == "link" => return None
+        Some(_) => ()
+        None => return None
+      }
+    }
+    Some(at)
+  }
+  SkillFs::{
+    list_under: fn(root : String, rel : String) -> Option[Array[(String, String, Int)]] {
+      let dir = match under(root, rel) {
+        Some(d) => d
+        None => return None
+      }
+      match nodes.get(dir) {
+        Some((kind, _, _)) if kind == "dir" => ()
+        _ => return None
+      }
+      let entries : Array[(String, String, Int)] = []
+      let keys = nodes.keys()
+      for i in 0..<keys.length() {
+        let k = keys[i]
+        if k.starts_with(dir + "/") && !k.slice(dir.length() + 1, k.length()).contains("/") {
+          match nodes.get(k) {
+            Some((kind, _, mode)) => entries.push((k.slice(dir.length() + 1, k.length()), kind, mode))
+            None => ()
+          }
+        }
+      }
+      Some(entries)
+    },
+    read: fn(root : String, rel : String) -> Option[String] {
+      match under(root, rel) {
+        Some(p) => match nodes.get(p) {
+          Some((kind, text, mode)) if kind == "file" && !station_replica::is_private_mode(mode) => Some(text)
+          _ => None
+        }
+        None => None
+      }
+    },
+  }
+}
+
+fn skill_disk() -> Map[String, (String, String, Int)] {
+  let n : Map[String, (String, String, Int)] = Map::new()
+  let dir = fn(p : String) { n.set(p, ("dir", "", 493)) }
+  let file = fn(p : String, text : String) { n.set(p, ("file", text, 420)) }
+  dir("/h")
+  dir("/h/skills")
+  dir("/h/skills/stillfail-chats")
+  file("/h/skills/stillfail-chats/SKILL.md", "workspace index")
+  dir("/a")
+  dir("/a/skills")
+  file("/a/skills/stillfail-chats.md", "own index")
+  dir("/a/skills/stillfail-chats")
+  file("/a/skills/stillfail-chats/cards.md", "own cards")
+  n.set("/h/skills/stillfail-chats/private.md", ("file", "owner only", 384))
+  n.set("/h/skills/stillfail-chats/linked.md", ("link", "/secret/hidden-name.md", 511))
+  // Outside the workspace, reached only by links.
+  dir("/secret")
+  file("/secret/SKILL.md", "not yours")
+  file("/secret/hidden-name.md", "not yours")
+  n.set("/h/skills/evil", ("link", "/secret", 511))
+  n
+}
+
+test "skill_read tells no file name behind a linked skill directory or a linked skills directory" {
+  let fs = fake_skill_fs(skill_disk())
+  let files = ["x.md", "SKILL.md", "hidden-name.md", "HIDDEN-NAME"]
+  for i in 0..<files.length() {
+    match skill_read_nofollow(fs, "/h", "", "", "evil", files[i]) {
+      Ok(t) => panic("a linked skill is not read: " + t)
+      Err(e) => wps_assert(e == "No skill \"evil\" in this workspace on this station", "linked skill dir, " + files[i] + ": " + e)
+    }
+  }
+  let linked = skill_disk()
+  linked.set("/h/skills", ("link", "/secret-skills", 511))
+  linked.set("/secret-skills", ("dir", "", 493))
+  linked.set("/secret-skills/mine", ("dir", "", 493))
+  linked.set("/secret-skills/mine/SKILL.md", ("file", "x", 420))
+  linked.set("/secret-skills/mine/hidden-name.md", ("file", "x", 420))
+  match skill_read_nofollow(fake_skill_fs(linked), "/h", "", "", "mine", "x.md") {
+    Ok(t) => panic("a skill under a linked skills directory is not read: " + t)
+    Err(e) => wps_assert(!e.contains("hidden-name") && e.contains("No skill \"mine\""), "linked skills dir: " + e)
+  }
+}
+
+test "skill_read falls back file by file to the station's own skill, and lists the files of both" {
+  let fs = fake_skill_fs(skill_disk())
+  let read = fn(file : String) -> Result[String, String] { skill_read_nofollow(fs, "/h", "", "/a", "stillfail-chats", file) }
+  match read("cards.md") {
+    Ok(t) => wps_assert(t == "Skill \"stillfail-chats\", file \"cards.md\"\nAvailable files: \"SKILL.md\", \"cards.md\"\n\nown cards", "own reference file: " + t)
+    Err(e) => panic("own reference file: " + e)
+  }
+  match read("CARDS") {
+    Ok(t) => wps_assert(t.ends_with("\n\nown cards"), "own reference file in another case: " + t)
+    Err(e) => panic("CARDS: " + e)
+  }
+  match read("SKILL.md") {
+    Ok(t) => wps_assert(t.ends_with("\n\nworkspace index"), "the workspace's SKILL.md first: " + t)
+    Err(e) => panic("SKILL.md: " + e)
+  }
+  match read("missing.md") {
+    Ok(_) => panic("a missing file is refused")
+    Err(e) => wps_assert(e == "No file \"missing.md\" in skill \"stillfail-chats\". Available files: \"SKILL.md\", \"cards.md\"", "missing: " + e)
+  }
+  match skill_read_nofollow(fs, "/h", "", "/a", "stillfail-chats", "../SKILL.md") {
+    Ok(_) => panic("a path is refused")
+    Err(e) => wps_assert(e == "file must be a listed Markdown filename", "path: " + e)
+  }
+}
+
+test "skill_read reads no file made owner-only after it was listed" {
+  let disk = skill_disk()
+  disk.set("/a/skills/stillfail-chats/cards.md", ("file", "own cards", 384))
+  let real = fake_skill_fs(disk)
+  // Listed as it was (shared), read as it is now (owner-only).
+  let stale = SkillFs::{
+    list_under: fn(root : String, rel : String) -> Option[Array[(String, String, Int)]] {
+      match (real.list_under)(root, rel) {
+        Some(entries) => {
+          let out : Array[(String, String, Int)] = []
+          for i in 0..<entries.length() {
+            let (n, kind, _) = entries[i]
+            out.push((n, kind, 420))
+          }
+          Some(out)
+        }
+        None => None
+      }
+    },
+    read: real.read,
+  }
+  match skill_read_nofollow(stale, "/h", "", "/a", "stillfail-chats", "cards.md") {
+    Ok(t) => panic("a file made private after its listing is not read: " + t)
+    Err(e) => wps_assert(e.starts_with("No file \"cards.md\""), "refused: " + e)
+  }
+}

@@ -676,6 +676,13 @@ test "w17e2a system tools: station_version, archive_policy, relays, station_move
 
   let vl = handle_system_domain_tool(port, "/tmp/rs-t5", "ws-1", st, "ws-1", "sess-ws1", "station_version", base_codec::json_obj([("action", base_codec::json_str("list"))]), 50000L)
   rs_assert(!vl.is_error && rs_reply_text(vl).contains("\"engine\":\"pion\"") && rs_reply_text(vl).contains("\"version\":\"0.1.999\""), "station_version list mismatch")
+  // Left out or empty, action lists; one it does not know is still refused.
+  let vbare = handle_system_domain_tool(port, "/tmp/rs-t5", "ws-1", st, "ws-1", "sess-ws1", "station_version", base_codec::json_obj([]), 50000L)
+  rs_assert(!vbare.is_error && rs_reply_text(vbare) == rs_reply_text(vl), "station_version without action lists")
+  let vempty = handle_system_domain_tool(port, "/tmp/rs-t5", "ws-1", st, "ws-1", "sess-ws1", "station_version", base_codec::json_obj([("action", base_codec::json_str(""))]), 50000L)
+  rs_assert(!vempty.is_error && rs_reply_text(vempty) == rs_reply_text(vl), "station_version empty action lists")
+  let vother = handle_system_domain_tool(port, "/tmp/rs-t5", "ws-1", st, "ws-1", "sess-ws1", "station_version", base_codec::json_obj([("action", base_codec::json_str("other"))]), 50000L)
+  rs_assert(vother.is_error && rs_reply_text(vother).contains("action: list, update, back or wait"), "station_version unknown action refused")
 
   // station_version wait without updater must honestly error (zero fake update-wait.json)
   let vw = handle_system_domain_tool(

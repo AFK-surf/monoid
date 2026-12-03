@@ -3414,4 +3414,179 @@ test("Sub-suite 22: highlight.ts ink and markdown.ts parse TS vs Pion (fixed + f
     await askMd(s);
   }
   counts.suite22 = n;
+// Sub-suite 21 (4H-19): what a page's pickers show of what it gives them (`chat-find.ts` `findGo`, `relay-pick.ts`
+// `relayView` / `mentionView` of what `readConnects` / `readPeople` take, `commands.ts` `find`), a chat's side panel
+// (`chat-tabs.ts` `tabsOf` / `changed`) and a book as the reader shows it (`reader.ts` `book`, `bookAnswer`,
+// `searchBook`, of a text: a Markdown book is refused by the Pion core). Names are of letters whose case
+// JavaScript folds as ASCII does (the Pion core folds ASCII alone: `pickers_view.pion`).
+// ---------------------------------------------------------------------------
+test("Sub-suite 21: findGo, relayView, mentionView, commands.find, chat tabs and the reader TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const { findGo } = await import("../../../client/core-ts/src/chat-find.ts");
+  const relay = await import("../../../client/core-ts/src/relay-pick.ts");
+  const commands = await import("../../../client/core-ts/src/commands.ts");
+  const tabs = await import("../../../client/core-ts/src/chat-tabs.ts");
+  const reader = await import("../../../client/core-ts/src/reader.ts");
+  const { t } = await import("../../../client/core-ts/src/i18n.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x21d5));
+  const per = Number(process.env.L3_PICKERS_N ?? 400);
+  const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
+  const n = { findGo: 0, relay: 0, mentions: 0, commands: 0, tabs: 0, books: 0, wrapped: 0, joined: 0, chapters: 0, searches: 0, found: 0 };
+  const maybe = (p, v) => (rng.next() < p ? v : undefined);
+
+  // ── findGo ──
+  for (let i = 0; i < per * 2; i++) {
+    const hits = [];
+    let seq = rng.int(0, 3);
+    for (let k = rng.int(0, 6); k > 0; k--) {
+      seq += rng.int(rng.next() < 0.1 ? 0 : 1, 9);
+      hits.push({ seq: rng.next() < 0.05 ? seq + 0.5 : seq, count: rng.int(0, 4) });
+    }
+    const at = rng.next() < 0.3 ? null : { seq: hits.length && rng.next() < 0.8 ? rng.pick(hits).seq : rng.int(0, 60), k: rng.int(-1, 5) };
+    const drawn = {};
+    for (let k = rng.int(0, 4); k > 0; k--) drawn[String(hits.length && rng.next() < 0.7 ? rng.pick(hits).seq : rng.int(0, 60))] = rng.int(0, 6);
+    const from = rng.next() < 0.3 ? null : rng.int(0, 60);
+    const to = from === null || rng.next() < 0.2 ? null : from + rng.int(0, 30);
+    const by = rng.pick([-1, 0, 1]);
+    const args = { hits, at, by, from, to, drawn };
+    assertExact(findGo(hits, at, by, from, to, drawn), await rpc.call("pickers.findGo", args), `findGo ${JSON.stringify(args)}`);
+    n.findGo++;
+  }
+
+  // ── relayView, mentionView ──
+  const NAMES = ["general", "dev", "dev-ops", "Dev", "DEVOPS", "alpha", "beta", "随机", "中文频道", "été", "zeta", "Zeta", "ops", "x", "a b", "日本語", "😀 fun"];
+  const placeOf = () => {
+    const p = { id: "C" + rng.int(1, 30), name: rng.pick(NAMES), kind: rng.pick(["channel", "channel", "topics", "group", "space", "weird"]) };
+    if (rng.next() < 0.2) p.private = true;
+    if (rng.next() < 0.4) p.used = rng.int(1, 50) * 1000;
+    return p;
+  };
+  const connectOf = (k) => {
+    const c = { id: "b" + k, kind: rng.pick(["slack", "slack", "feishu", "lark", "group", "other"]), name: rng.pick(["Bot", "Helper", "机器人", "bot"]), team: rng.pick([null, "T1", "Acme", "团队"]), places: [] };
+    if (rng.next() < 0.5) c.teamId = rng.pick(["", "T1", "T2"]);
+    for (let m = rng.int(0, 5); m > 0; m--) c.places.push(placeOf());
+    if (rng.next() < 0.3) { c.joins = true; c.open = []; for (let m = rng.int(0, 3); m > 0; m--) c.open.push({ id: "C" + rng.int(1, 30), name: rng.pick(NAMES), kind: "channel" }); }
+    if (rng.next() < 0.3) c.preferred = true;
+    if (rng.next() < 0.1) c.error = "cannot read " + k;
+    if (rng.next() < 0.1) c.botImage = "https://x/i.png";
+    return c;
+  };
+  const QUERIES = ["", " ", "d", "D", "dev", "OPS", "随", "中文", "zeta", "x y", "https://acme.slack.com/archives/C123ABC/p1700000000123456", " https://a.b/archives/C1/p12345678901234567890 ", "http://a/archives/c1/p1234567890123456", "été"];
+  for (let i = 0; i < per; i++) {
+    const connects = [];
+    for (let k = rng.int(0, 4); k > 0; k--) connects.push(connectOf(k));
+    if (rng.next() < 0.05) connects.push("junk", null, 3);
+    const read = relay.readConnects(connects);
+    const keys = [];
+    for (const c of read) for (const p of [...c.places, ...(c.open ?? [])]) keys.push(`${c.kind}:${c.teamId || c.team || c.id}/${p.id}`);
+    const query = rng.pick(QUERIES);
+    const all = rng.next() < 0.3;
+    const bot = rng.next() < 0.5 ? null : rng.pick(["b1", "b2", "b3", "none"]);
+    const place = rng.next() < 0.4 ? null : keys.length && rng.next() < 0.8 ? rng.pick(keys) : "slack:x/none";
+    const lang = rng.pick(LANGS);
+    setCurrent(lang);
+    const ts = relay.relayView(read, query, all, bot, t, place);
+    assertExact(ts, await rpc.call("pickers.relayView", { connects, query, all, bot, place, lang }), `relayView ${lang} ${JSON.stringify({ connects, query, all, bot, place })}`);
+    n.relay++;
+  }
+  const PEOPLE = ["Alice", "alice", "Bob", "bobby", "张三", "Zed", "zed", "Émile"].map((name, i) => ({ id: "U" + i, name: name === "Émile" ? "émile" : name, ...(i % 3 === 0 ? { aka: ["Al", "小张", "zz"][i % 3] } : {}), ...(i % 2 ? { picture: "p" + i } : {}) }));
+  const NOTES = ["", "@", "hi @", "hi @a", "hi@a", "@B", "x\n@b", "@bo\nb", "@" + "a".repeat(40), "@" + "a".repeat(41), "a @张", "\t@z", "@ ", "😀@a", "a　@al", "@émi"];
+  for (let i = 0; i < per; i++) {
+    const people = rng.next() < 0.05 ? [{ id: "", name: "x" }, "junk", { id: "u", name: "" }] : PEOPLE.filter(() => rng.next() < 0.7);
+    const note = rng.pick(NOTES) + (rng.next() < 0.3 ? rng.pick(["l", "B", "张"]) : "");
+    assertExact(relay.mentionView(relay.readPeople(people), note), await rpc.call("pickers.mentions", { people, note }), `mentionView ${JSON.stringify({ people, note })}`);
+    n.mentions++;
+  }
+
+  // ── commands.find ──
+  const { ACTIONS } = await import("../../../client/core-ts/src/keymap.ts");
+  const IDS = [...Object.keys(ACTIONS), "chat.relay", "update.page", "update.app", "update.check", "update.station", "settings.page", "custom", "files.preview"];
+  const CQ = ["", " ", "chat", "CHAT", "relay", "接力", "update", "设置", "archive", "x", "page", "check"];
+  for (let i = 0; i < per; i++) {
+    const offered = [];
+    for (let k = rng.int(0, 10); k > 0; k--) {
+      const id = rng.pick(IDS);
+      offered.push({ id, ...maybe(0.5, { label: rng.pick(["Open settings", "设置页", "", "Page"]) }), ...maybe(0.5, { group: rng.pick(["settings", "global", "nope"]) }), ...maybe(0.3, { words: "page settings" }), ...maybe(0.2, { typed: true }), ...maybe(0.3, { version: "1.2.3" }), ...maybe(0.3, { station: rng.pick(["", "Mac"]) }) });
+    }
+    if (rng.next() < 0.05) offered.push("x", { id: "" }, null);
+    const query = rng.pick(CQ);
+    const lang = rng.pick(LANGS);
+    setCurrent(lang);
+    assertExact(commands.find(query, offered, t), await rpc.call("pickers.commands", { query, offered, lang }), `commands.find ${lang} ${JSON.stringify({ query, offered })}`);
+    n.commands++;
+  }
+  setCurrent("zh");
+
+  // ── chat tabs ──
+  const TABS = ["s1", "s2", "s3", "jobs", "files", "letters", "things", "subchats", "service:j1", "service:j9", 'file:["s1","a/b","b"]', 'file:["s1"]',
+    'view:["chat","ws/st","s1","a.txt","a.txt",12]', 'view:["drive","ws/st","/","a","a",1,2]', 'view:["drive","ws/st","/","a","a",1]', 'screen:["ws/st","d1"]',
+    'terminal:["ws/st","t1"]', 'terminal:["ws/st","t1","/tmp"]', 'terminal:["","t1"]', 'drive:["ws/st"]', 'station:["ws/st"]', 'adb:[""]', "weird", "screen:x"];
+  const ACTIONS_T = ["open", "close", "closeOthers", "closeRight", "move", "reopen", "front", "clear", "replace"];
+  for (let i = 0; i < per * 2; i++) {
+    const agents = rng.next() < 0.2 ? [] : [{ session: { key: "s1" }, jobs: [{ id: "j1" }] }, ...(rng.next() < 0.5 ? [{ session: { key: "s2" }, jobs: [] }] : [])];
+    let kept;
+    const r = rng.next();
+    if (r < 0.15) kept = undefined;
+    else if (r < 0.2) kept = rng.pick([null, "x", [], { tabs: "no" }]);
+    else {
+      kept = { tabs: TABS.filter(() => rng.next() < 0.3) };
+      if (rng.next() < 0.6) kept.active = rng.pick([...TABS, ""]);
+      if (rng.next() < 0.5) {
+        kept.closed = [];
+        for (let k = rng.int(0, 10); k > 0; k--) kept.closed.push(rng.next() < 0.1 ? "junk" : { tabs: TABS.filter(() => rng.next() < 0.2), at: rng.pick([0, 1, 2.7, -3, 99, "x"]), ...maybe(0.5, { active: rng.pick([...TABS, ""]) }) });
+      }
+    }
+    const noChat = rng.next() < 0.3;
+    const session = rng.next() < 0.4 ? null : rng.pick(["s1", "s4"]);
+    const action = rng.pick(ACTIONS_T);
+    const change = { action, tab: action === "clear" || action === "reopen" ? null : rng.pick(TABS), auto: rng.next() < 0.7, ...(action === "replace" ? { was: rng.pick(TABS) } : {}), ...(action === "move" ? { to: rng.int(0, 8) } : {}) };
+    const args = { kept: kept ?? null, agents, noChat, session };
+    assertExact(tabs.tabsOf(kept, agents, noChat, session), await rpc.call("tabs.of", args), `tabsOf ${JSON.stringify(args)}`);
+    assertExact(tabs.changed(kept, agents, noChat, session, change) ?? null, await rpc.call("tabs.changed", { ...args, change }), `changed ${JSON.stringify({ ...args, change })}`);
+    n.tabs += 2;
+  }
+
+  // ── the reader ──
+  const LINES = ["第一章 开始", "第 12 回", "正文 第三十章：风起", "第一千零一章", "序章", "番外12 后来", "尾声", "Chapter 3", "CHAPTER  12 Done", "chapter 9999x", "Chapter 12345",
+    "她说：“走吧。”", "这是一段很长的正文内容，一直写下去，直到行宽，然后换行继续写下去。", "The quick brown fox jumps over the lazy dog and keeps on running far",
+    "  缩进的段落开头", "", "", "短标题", "A Title", "End.", "x".repeat(60), "— 完 —", "　　全角缩进", "Hello World", "hello world", "HELLO",
+    "第" + "一".repeat(12) + "章", "第" + "一".repeat(13) + "章", "第1章" + "x".repeat(36), "第1章" + "x".repeat(37), "第1章：" + "x".repeat(36), "番外123" + "y".repeat(36), "番外1234" + "y".repeat(36),
+    "Chapter 1234" + "z".repeat(30), "Chapter 12345" + "z".repeat(30), "Chapter   7"];
+  const novel = (lines, width) => {
+    let out = "";
+    for (let k = 0; k < lines; k++) {
+      const l = rng.pick(LINES);
+      if (width > 0 && l.length > 8 && rng.next() < 0.7) {
+        let s = l.repeat(1 + Math.floor(width / l.length) + 1);
+        while (s.length > width) { out += s.slice(0, width) + (rng.next() < 0.1 ? "\r\n" : "\n"); s = s.slice(width); }
+        out += s + "\n";
+      } else out += l + (rng.next() < 0.05 ? "\r" : "\n");
+    }
+    return out;
+  };
+  // hard-wrapped at 30 (a band of 24): lines right at the band, one under it, one over it, some ending a sentence
+  const BANDED = (k) => Array.from({ length: 30 }, (_, j) => "abcdefghijklmnopqrstuvwxyz0123".slice(0, [30, 30, 24, 23, 25, 29, 30, 30][(j + k) % 8]) + (j % 7 === 3 ? "。" : "")).join("\n");
+  for (let k = 0; k < 8; k++) {
+    const text = BANDED(k);
+    const b = reader.book(text, false);
+    const pi = await rpc.call("reader.book", { text, queries: ["xyz", "ABC"], limit: 500 });
+    assertExact(reader.bookAnswer(1, b, text, { withText: true }), pi.answer, `banded book ${k}`);
+    if (b.wrapped > 0) n.wrapped++;
+    n.books++;
+  }
+  for (let i = 0; i < Math.max(120, per / 2); i++) {
+    const text = novel(rng.int(0, i % 10 === 0 ? 400 : 60), rng.pick([0, 0, 24, 30, 40, 70]));
+    const b = reader.book(text, false);
+    const queries = ["", "第", "章", "hello", "HELLO", "Hello W", "dog", "zz", "标题", "two", "code", rng.pick(LINES).slice(0, 3)];
+    const limit = rng.pick([500, 3]);
+    const pi = await rpc.call("reader.book", { text, queries, limit });
+    assertExact(reader.bookAnswer(1, b, text, { withText: true }), pi.answer, `book ${JSON.stringify(text.slice(0, 300))}`);
+    assertExact(queries.map((q) => reader.searchBook(b, q, limit)), pi.found, `searchBook ${JSON.stringify(text.slice(0, 300))}`);
+    n.books++;
+    if (b.wrapped > 0) n.wrapped++;
+    if (b.text !== text) n.joined++;
+    n.chapters += b.chapters.length;
+    n.searches += queries.length;
+    n.found += pi.found.reduce((s, f) => s + f.length, 0);
+  }
+  counts.suite21 = n;
 });

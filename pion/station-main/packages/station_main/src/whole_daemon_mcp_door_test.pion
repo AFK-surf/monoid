@@ -166,3 +166,38 @@ test "local_admin_defer_guard delivers exactly once for both synchronous and asy
   md_assert(delivered.length() == 1, "deliver_async must fire exactly once")
   md_assert(delivered[0].status == 200 && delivered[0].body.to_string() == "{\"uses\":[2]}", "async response mismatch")
 }
+
+test "a managed MCP tool reached through station_tool is marked, and its refusal says its parameters" {
+  let exposed = fn(n : String) -> Bool { n == "cft__search" }
+  let inner = base_codec::json_obj([("q", base_codec::json_str("x"))])
+  let via = base_codec::json_obj([("name", base_codec::json_str("cft__search")), ("arguments", inner)])
+  let (name, args, indirect) = managed_call_target(station_tools::INDIRECT_TOOL, via, exposed)
+  md_assert(name == "cft__search" && indirect && base_codec::json_stringify(args) == "{\"q\":\"x\"}", "unwrapped through station_tool")
+  let (dname, _, dindirect) = managed_call_target("cft__search", inner, exposed)
+  md_assert(dname == "cft__search" && !dindirect, "a direct call is not marked")
+  let other = base_codec::json_obj([("name", base_codec::json_str("cft__hidden")), ("arguments", inner)])
+  let (oname, _, oindirect) = managed_call_target(station_tools::INDIRECT_TOOL, other, exposed)
+  md_assert(oname == station_tools::INDIRECT_TOOL && !oindirect, "a tool not exposed to the session is not reached")
+  let decl = station_tools::ToolDecl::{
+    name: "cft__search",
+    description: "Search.",
+    input_schema: base_codec::json_obj([("type", base_codec::json_str("object")), ("properties", base_codec::json_obj([("q", base_codec::json_obj([("type", base_codec::json_str("string")), ("description", base_codec::json_str("What."))]))]))]),
+    outward: true,
+  }
+  // The immediate refusal the door gives when the server cannot take the call (`start_tool_call`'s `Err`).
+  let refused = station_http::HandlerAction::Respond(
+    station_http::HttpResponse::json(200, "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"server down\"}]}}"),
+  )
+  match parameters_in_action(refused, decl) {
+    station_http::HandlerAction::Respond(r) => md_assert(
+      r.body.to_string() == "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"server down\\n\\ncft__search takes: {\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"q\\\":{\\\"type\\\":\\\"string\\\"}}}\"}]}}",
+      "immediate refusal: " + r.body.to_string(),
+    )
+    _ => md_assert(false, "a Respond stays one")
+  }
+  let answered = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"found\"}]}}"
+  match parameters_in_action(station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, answered)), decl) {
+    station_http::HandlerAction::Respond(r) => md_assert(r.body.to_string() == answered, "an answer is as it is")
+    _ => md_assert(false, "a Respond stays one")
+  }
+}

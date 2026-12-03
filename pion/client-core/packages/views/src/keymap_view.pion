@@ -7,7 +7,7 @@ import "i18n"
 import "store"
 
 /// An action's name in words (`web-main.keymap.<action>`), each key whole.
-fn keymap_name(lang : String, action : String) -> String {
+pub fn keymap_name(lang : String, action : String) -> String {
   let key = match action {
     "chat.switch" => "web-main.keymap.chat.switch"
     "chat.new" => "web-main.keymap.chat.new"

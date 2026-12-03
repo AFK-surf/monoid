@@ -16,6 +16,7 @@ import {
   type Args,
   MAX_WAIT_SECONDS,
   MIN_WAIT_SECONDS,
+  WATCH_WAIT_SECONDS,
   aboutTs,
   cardArg,
   cardSaid,
@@ -756,13 +757,16 @@ function stateAbout(hub: Hub, key: string, kind: DeclaredState, args: Args): [nu
 
 /// A turn's end in waiting, with chat_post or chat_state: how long until it is asked again, what it waits for, and whether
 /// all it waits on is a watch of its own.
+/// On a watch the clock does not ask again, so seconds may be left out there (`WATCH_WAIT_SECONDS`, as Pion's
+/// `parse_turn_declared`).
 function waitingArg(hub: Hub, key: string, args: Args): { kind: Extract<DeclaredState, { kind: "waiting" }>; words: string; watch: boolean } {
-  const seconds = args.seconds === undefined ? null : jsNumber(args.seconds);
-  if (seconds === null) throw new Error("seconds is required for waiting: how long until the work brings you back");
-  const words = args.for === undefined ? "" : jsString(args.for).trim();
-  if (words === "") throw new Error("for is required for waiting: what you wait for, in a few words people read");
   if (args.watch !== undefined && typeof args.watch !== "boolean") throw new Error("watch must be true or false");
   const watch = args.watch === true;
+  const given = args.seconds === undefined ? null : jsNumber(args.seconds);
+  const seconds = given ?? (watch ? WATCH_WAIT_SECONDS : null);
+  if (seconds === null) throw new Error("seconds is required for waiting (unless watch is true): how long until the work brings you back");
+  const words = args.for === undefined ? "" : jsString(args.for).trim();
+  if (words === "") throw new Error("for is required for waiting: what you wait for, in a few words people read");
   if (watch && !hub.store.hasSessionActiveWatch(key)) {
     throw new Error("watch: true is for waiting on a watch of yours that runs (job_start with watch); none does: leave it out, or start the watch first");
   }
