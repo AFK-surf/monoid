@@ -259,11 +259,7 @@ fn button_by(
     }
     // (its words changed: its ground from the shape it had, its leading mark and its words from where they were,
     // together: reshape and layout by its words so the icon/spinner/tick never teleports across or detaches from words)
-    let m = @motion.moves_for(
-      v,
-      fn() { (language(), label()) },
-      spec_of=fn(was, now) { if was.0 != now.0 { @motion.Snap(0.0) } else { button_reshape } },
-    )
+    let m = button_moves_for(v, label)
     m.reshapes(v)
     let lead = v.box(fn(lv) {
       lv.row(Is(true)).lines_up(Is(Some(Middle))).keeps_held(Is(true)) |> ignore
@@ -383,3 +379,15 @@ let button_tick_w : Double = 2.0
 
 ///|
 let button_press_shade : Int64 = 0x0000001FL
+
+///|
+/// Moves driven by a button's `label`: animates label state changes with `button_reshape`, and snaps immediately
+/// (`@motion.Snap(0.0)`) on a global `language()` switch so buttons settle alongside surrounding page text instead of
+/// flying across reflowed rows.
+fn button_moves_for(v : @view.View, label : () -> String) -> @motion.Moves {
+  @motion.moves_for(
+    v,
+    fn() { (language(), label()) },
+    spec_of=fn(was, now) { if was.0 != now.0 { @motion.Snap(0.0) } else { button_reshape } },
+  )
+}

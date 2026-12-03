@@ -133,11 +133,7 @@ pub fn hold_button_node(
       |> ignore
     })
     // (turned into its undo and back: its ground and its words together, in place)
-    let m = @motion.moves_for(
-      v,
-      fn() { (language(), words()) },
-      spec_of=fn(was, now) { if was.0 != now.0 { @motion.Snap(0.0) } else { button_reshape } },
-    )
+    let m = button_moves_for(v, words)
     m.reshapes(v)
     m.moves_with(said, centered=true)
     match moves {

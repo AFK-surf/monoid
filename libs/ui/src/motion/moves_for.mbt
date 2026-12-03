@@ -472,7 +472,7 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
           let dx = placed.0 + placed.2 / 2.0 - (laid.0 + laid.2 / 2.0)
           let fx = old_sx + ox + dx - new_sx
           let far = way_far(fx, oy + dy + foot, laid.2 - placed.2, laid.3 - placed.3, 0.0)
-          if fx.abs() <= 0.5 && dy.abs() <= 0.5 && (@signals.untracked(fn() { p.shape.get() }) is None || ox.abs() <= 0.5) {
+          if (fx - ox).abs() <= 0.5 && dy.abs() <= 0.5 {
             continue
           }
           most = dmax(most, far)
