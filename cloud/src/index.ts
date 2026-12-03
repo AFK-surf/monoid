@@ -254,7 +254,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       return upstreamRelease(request, env.RELEASES_UPSTREAM, release);
     }
     // The apps' latest builds at links that stay (the site's download buttons; under /releases/, which cloud's routes send here).
-    const app = /^\/releases\/latest\/(mac|android|win|mac-beta|android-beta|win-beta|android-mbui|mac-mbui|win-mbui|linux-mbui|linux-arm64-mbui)$/.exec(path)?.[1];
+    const app = /^\/releases\/latest\/(mac|android|win|mac-beta|android-beta|win-beta|android-mbui|mac-mbui|win-mbui|linux-mbui|linux-arm64-mbui|win-arm64|win-arm64-beta|win-arm64-mbui)$/.exec(path)?.[1];
     if (app) {
       const latest = await latestDownload(env.RELEASES, app);
       if (latest.kind === "unavailable") return unavailable(`latest/${app}`, latest.error);
