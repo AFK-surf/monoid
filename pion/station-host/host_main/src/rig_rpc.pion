@@ -1,0 +1,414 @@
+// Lightweight pure-rig `stillfail/station/2` peer RPC server:
+// 1:1 allowlist, UNGATED exemption, and rig-grant admission matching `station/src/rig/module.ts`,
+// delegating task execution and file storage to `station_jobs::RemoteManager` + `JobManager`.
+
+import "base_codec"
+import "host_devices"
+import "host_mesh"
+import "host_runtime"
+import "nodepath"
+import "station_common"
+import "station_jobs"
+import "station_sys"
+
+fn is_rig_allowed_method(method : String) -> Bool {
+  method == "describe" || method == "session.close" || method == "session.size" ||
+  method == "vault.run" || method == "vault.capture" || method == "vault.capabilities" || method == "vault.revoke" ||
+  method.starts_with("rig.") || method.starts_with("task.") || method.starts_with("file.") || method.starts_with("sync.")
+}
+
+fn is_rig_ungated_method(method : String) -> Bool {
+  method == "describe" || method == "task.get" || method == "task.gets" ||
+  method == "task.log" || method == "task.list" || method == "task.stop" ||
+  method == "task.files" || method == "task.collected" || method == "task.mirrors" ||
+  method == "task.clean" || method == "file.get" || method == "sync.changes" ||
+  method == "session.close" || method == "session.size" || method == "vault.capabilities" ||
+  method == "vault.revoke"
+}
+
+fn rig_req_str(doc : base_codec::Json, key : String) -> String {
+  station_common::json_str_field(doc, key).unwrap_or("")
+}
+
+fn rig_req_opt_str(doc : base_codec::Json, key : String) -> Option[String] {
+  match station_common::json_str_field(doc, key) {
+    Some(s) if s.length() > 0 => Some(s)
+    _ => None
+  }
+}
+
+fn rig_req_bool(doc : base_codec::Json, key : String) -> Bool {
+  match base_codec::json_get(doc, key) {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+}
+
+fn rig_req_int(doc : base_codec::Json, key : String, fallback : Int) -> Int {
+  match base_codec::json_get(doc, key) {
+    Some(base_codec::Json::Num(d, _)) => d.to_int()
+    _ => fallback
+  }
+}
+
+fn rig_req_int64(doc : base_codec::Json, key : String, fallback : Int64) -> Int64 {
+  match base_codec::json_get(doc, key) {
+    Some(base_codec::Json::Num(d, _)) => d.to_int64()
+    _ => fallback
+  }
+}
+
+fn rig_req_str_array(doc : base_codec::Json, key : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(doc, key) {
+    Some(base_codec::Json::Arr(items)) => {
+      for item in items {
+        match item {
+          base_codec::Json::Str(s) => out.push(s)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Verify `(workspace, peer, session)` holds an active, unrevoked, non-expired, owner-signed
+/// whole-rig grant (or rig-wide `open: true`) against the authoritative `DevicesService`.
+fn check_rig_session_grant(
+  devices : host_devices::DevicesService,
+  station_id : String,
+  ws : String,
+  peer : String,
+  session : String,
+) -> Result[Unit, String] {
+  if session.length() == 0 {
+    return Err("missing session")
+  }
+  let raw = match devices.get_rigs(ws) {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  let doc = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return Err("invalid rig state")
+  }
+  let rigs = match base_codec::json_get(doc, "rigs") {
+    Some(base_codec::Json::Arr(arr)) => arr
+    _ => return Err("rig not active in workspace")
+  }
+  for r in rigs {
+    if rig_req_str(r, "rigId") != station_id { continue }
+    if rig_req_bool(r, "held") {
+      return Err("the rig is starting")
+    }
+    if rig_req_bool(r, "open") {
+      return Ok(())
+    }
+    match base_codec::json_get(r, "grants") {
+      Some(base_codec::Json::Arr(gs)) => {
+        for g in gs {
+          let g_st = rig_req_str(g, "station")
+          let g_sess = rig_req_str(g, "session")
+          let g_dev = rig_req_opt_str(g, "device")
+          if g_st == peer && g_sess == session && g_dev is None {
+            return Ok(())
+          }
+        }
+      }
+      _ => ()
+    }
+    return Err("this chat has no owner-signed grant of this rig: ask for one with station_use")
+  }
+  Err("rig not active in workspace")
+}
+
+fn rig_task_job_json(remote : station_jobs::RemoteManager, rec : station_jobs::RemoteTaskRecord) -> base_codec::Json {
+  match rec.job_id {
+    Some(jid) => match remote.jobs.jobs.get(jid) {
+      Some(j) => j.to_json()
+      None => base_codec::json_obj([
+        ("id", base_codec::json_str(jid)),
+        ("name", base_codec::json_str(rec.name)),
+        ("command", base_codec::json_str(rec.command)),
+        ("state", base_codec::json_str(station_jobs::remote_task_state_str(rec.state))),
+      ])
+    }
+    None => base_codec::json_obj([
+      ("id", base_codec::json_str(rec.task_id)),
+      ("name", base_codec::json_str(rec.name)),
+      ("command", base_codec::json_str(rec.command)),
+      ("state", base_codec::json_str(station_jobs::remote_task_state_str(rec.state))),
+    ])
+  }
+}
+
+fn handle_rig_peer_rpc(
+  w : World,
+  station_id : String,
+  devices : host_devices::DevicesService,
+  remote : station_jobs::RemoteManager,
+  req : host_mesh::PeerRequest,
+) -> Result[host_mesh::PeerAnswer, String] {
+  let doc = match base_codec::json_parse(req.request) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return Err("invalid request json")
+  }
+  let method = rig_req_str(doc, "method")
+  if !is_rig_allowed_method(method) {
+    return Err("method not allowed on rig: " + method)
+  }
+  let session = rig_req_str(doc, "session")
+  if !is_rig_ungated_method(method) {
+    check_rig_session_grant(devices, station_id, req.workspace, req.peer, session)?
+  }
+  let now_ms = clock_now_ms(w)
+  if method == "task.prepare" {
+    let key = rig_req_str(doc, "key")
+    if key.length() == 0 { return Err("missing key") }
+    let spec = match base_codec::json_get(doc, "spec") {
+      Some(s) => s
+      None => doc
+    }
+    if rig_req_opt_str(spec, "sandbox").is_some() {
+      return Err("sandboxes are not supported on this rig")
+    }
+    let command = rig_req_str(spec, "command")
+    let name = match rig_req_opt_str(spec, "name") { Some(s) => s; None => key }
+    let mirror = match rig_req_opt_str(spec, "dir") { Some(d) => Some(d); None => rig_req_opt_str(spec, "mirror") }
+    let screen = rig_req_bool(spec, "screen")
+    let small = rig_req_bool(spec, "small")
+    if small && screen { return Err("a small task cannot use the screen") }
+    let prep = station_jobs::RemotePrepareRequest::{
+      key: key,
+      workspace: req.workspace,
+      source_station: req.peer,
+      source_session: session,
+      name: name,
+      command: command,
+      mirror_name: mirror,
+      back_paths: rig_req_str_array(spec, "back"),
+      screen: screen,
+      small: small,
+    }
+    let rec = remote.prepare_scoped(prep, now_ms, spec_json=base_codec::json_stringify(spec))?
+    let fields : Array[(String, base_codec::Json)] = [
+      ("key", base_codec::json_str(rec.key)),
+      ("prepared", base_codec::json_bool(true)),
+    ]
+    match rec.mirror_name { Some(m) => fields.push(("dir", base_codec::json_str(m))); None => () }
+    return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(fields), None))
+  }
+  if method == "task.start" {
+    let key = rig_req_str(doc, "key")
+    if key.length() == 0 { return Err("missing key") }
+    let needs_sync = rig_req_bool(doc, "syncing")
+    let rec = remote.start_scoped(req.workspace, req.peer, session, key, now_ms, needs_sync=needs_sync)?
+    return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+      ("key", base_codec::json_str(rec.key)),
+      ("job", rig_task_job_json(remote, rec)),
+    ]), None))
+  }
+  if method == "task.get" {
+    let key = rig_req_str(doc, "key")
+    if session.length() == 0 || key.length() == 0 { return Err("missing session or key") }
+    let rec = match remote.get_scoped(req.workspace, req.peer, session, key) {
+      Some(r) => r
+      None => return Err("unknown remote task: " + key)
+    }
+    return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+      ("key", base_codec::json_str(rec.key)),
+      ("job", rig_task_job_json(remote, rec)),
+    ]), None))
+  }
+  if method == "task.log" {
+    let key = rig_req_str(doc, "key")
+    if session.length() == 0 || key.length() == 0 { return Err("missing session or key") }
+    let lines = rig_req_int(doc, "lines", station_jobs::JOB_LOG_LINES_DEFAULT)
+    let rec = match remote.get_scoped(req.workspace, req.peer, session, key) {
+      Some(r) => r
+      None => return Err("unknown remote task: " + key)
+    }
+    let txt = remote.log_scoped(req.workspace, req.peer, session, key, lines=lines)?
+    return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+      ("key", base_codec::json_str(rec.key)),
+      ("job", rig_task_job_json(remote, rec)),
+      ("log", base_codec::json_str(txt)),
+    ]), None))
+  }
+  if method == "task.stop" {
+    let key = rig_req_str(doc, "key")
+    if session.length() == 0 || key.length() == 0 { return Err("missing session or key") }
+    let rec = remote.stop_scoped(req.workspace, req.peer, session, key, now_ms)?
+    return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+      ("key", base_codec::json_str(rec.key)),
+      ("job", rig_task_job_json(remote, rec)),
+    ]), None))
+  }
+  if method == "task.release" {
+    let key = rig_req_str(doc, "key")
+    if key.length() == 0 { return Err("missing key") }
+    let rec = remote.release_scoped(req.workspace, req.peer, session, key)?
+    return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+      ("key", base_codec::json_str(rec.key)),
+      ("released", base_codec::json_bool(true)),
+    ]), None))
+  }
+  if method == "task.list" {
+    if session.length() == 0 { return Err("missing session") }
+    let recs = remote.list_scoped(req.workspace, req.peer, session)
+    let items : Array[base_codec::Json] = []
+    for r in recs {
+      items.push(base_codec::json_obj([
+        ("key", base_codec::json_str(r.key)),
+        ("job", rig_task_job_json(remote, r)),
+      ]))
+    }
+    return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("tasks", base_codec::json_arr(items))]), None))
+  }
+  if method == "task.mirrors" {
+    if session.length() == 0 { return Err("missing session") }
+    let ms = remote.mirrors_scoped(req.workspace, req.peer, session)
+    let items : Array[base_codec::Json] = []
+    for m in ms {
+      items.push(base_codec::json_obj([("name", base_codec::json_str(m.name)), ("state", base_codec::json_str(station_jobs::mirror_state_str(m.state)))]))
+    }
+    return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("mirrors", base_codec::json_arr(items))]), None))
+  }
+  if method == "task.clean" {
+    let mirror = rig_req_str(doc, "mirror")
+    if session.length() == 0 || mirror.length() == 0 { return Err("missing session or mirror") }
+    let _ = remote.clean_mirror_scoped(req.workspace, req.peer, session, mirror)?
+    return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+  }
+  if method == "file.put" {
+    let key = rig_req_str(doc, "key")
+    let rel = rig_req_str(doc, "path")
+    let offset = rig_req_int64(doc, "offset", 0L)
+    let is_final = rig_req_bool(doc, "final")
+    let rec = match remote.get_scoped(req.workspace, req.peer, session, key) {
+      Some(r) => r
+      None => return Err("unknown remote task: " + key)
+    }
+    let work = remote.task_base_dir(rec)
+    let _ = station_jobs::safe_transfer_path(remote.fs, work, rel, create_parent=true)?
+    let chunk = match req.bytes() { Some(b) => b; None => Bytes::new(0) }
+    let rc = station_sys::write_under_nofollow(work, rel, chunk, offset, mode=384, truncate_end=is_final || offset == 0L)
+    if rc == -2 { return Err("offset mismatch") }
+    if rc != 1 { return Err("failed to write file safely: " + rel) }
+    if is_final { let _ = remote.record_task_upload(rec, rel, true) }
+    return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+      ("written", base_codec::json_int(chunk.length())),
+      ("offset", base_codec::json_int64(offset + chunk.length().to_int64())),
+    ]), None))
+  }
+  if method == "file.get" {
+    let key = rig_req_str(doc, "key")
+    let rel = rig_req_str(doc, "path")
+    let offset = rig_req_int64(doc, "offset", 0L)
+    let limit = rig_req_int(doc, "bytes", 262144)
+    let rec = match remote.get_scoped(req.workspace, req.peer, session, key) {
+      Some(r) => r
+      None => return Err("unknown remote task: " + key)
+    }
+    let work = remote.task_base_dir(rec)
+    let full_path = station_jobs::safe_transfer_path(remote.fs, work, rel)?
+    let data_b = match (remote.fs.read_bytes)(full_path) {
+      Some(b) => b
+      None => return Err("file not found: " + rel)
+    }
+    let total = data_b.length().to_int64()
+    let start = if offset < 0L { 0 } else if offset > total { data_b.length() } else { offset.to_int() }
+    let end = if start + limit > data_b.length() { data_b.length() } else { start + limit }
+    let slice = data_b.slice(start, end)
+    let eof = end >= data_b.length()
+    return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+      ("size", base_codec::json_int64(total)),
+      ("offset", base_codec::json_int(start)),
+      ("eof", base_codec::json_bool(eof)),
+    ]), Some(slice)))
+  }
+  if method == "session.size" {
+    if session.length() == 0 { return Err("missing session") }
+    let (_, bytes) = remote.session_work_size(req.workspace, req.peer, session)
+    return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("bytes", base_codec::json_int64(bytes))]), None))
+  }
+  if method == "session.close" {
+    if session.length() == 0 { return Err("missing session") }
+    let _ = remote.cancel_session_tasks(req.workspace, req.peer, session, now_ms)
+    return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+  }
+  Err("unsupported rig request: " + method)
+}
+
+fn run_rig_rpc_actor(
+  w : World,
+  data : String,
+  station_id : String,
+  devices : host_devices::DevicesService,
+  plane : host_mesh::PlaneInbox,
+  sys_events : Channel[(Int64, String)],
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  let jobs_fs = station_jobs::sys_fs("/")
+  let mut remote_opt : Option[station_jobs::RemoteManager] = None
+  let job_mgr = station_jobs::JobManager::new(
+    data,
+    jobs_fs,
+    station_jobs::real_proc_backend(),
+    "",
+    fn(_s : String, _m : String) -> Unit { () },
+    fn(job : station_jobs::JobRecord) -> Unit {
+      match remote_opt {
+        Some(rm) => { let _ = rm.on_job_event(job, clock_now_ms(w)) }
+        None => ()
+      }
+    },
+  )
+  let remote_mgr = station_jobs::RemoteManager::new(data, jobs_fs, job_mgr, station_jobs::noop_remote_callbacks())
+  remote_opt = Some(remote_mgr)
+  let peer_in : Channel[host_mesh::PeerRequest] = Channel::new(64)
+  let described = base_codec::json_obj([
+    ("tasks", base_codec::json_bool(true)),
+    ("files", base_codec::json_bool(true)),
+    ("sync", base_codec::json_int(1)),
+    ("smallTasks", base_codec::json_int(1)),
+    ("fileChunkBytes", base_codec::json_int(262144)),
+    ("maxFileBytes", base_codec::json_int64(1073741824L)),
+    ("os", base_codec::json_str(station_sys::os_name())),
+    ("arch", base_codec::json_str(station_sys::arch_name())),
+  ])
+  let _ = plane.serve(["task.", "file.put", "file.get", "session.size", "session.close"], described, peer_in, 0L)
+  while !host_runtime::cancelled(stop) {
+    match peer_in.recv_timeout(20L) {
+      Ok(Some(req)) => {
+        let ans = handle_rig_peer_rpc(w, station_id, devices, remote_mgr, req)
+        req.answer(ans)
+      }
+      Ok(None) => break
+      Err(_) => ()
+    }
+    while true {
+      match sys_events.try_recv() {
+        Ok(Some((ev_id, raw))) => {
+          match station_sys::decode_sys_event(raw.to_bytes()) {
+            Some(ev) => { let _ = job_mgr.handle_sys_event(ev_id, ev, clock_now_ms(w)) }
+            None => ()
+          }
+        }
+        _ => break
+      }
+    }
+    let now = clock_now_ms(w)
+    let _ = job_mgr.poll_followed(now)
+    let _ = remote_mgr.drain_queue(now)
+  }
+  peer_in.close()
+  while true {
+    match peer_in.recv() {
+      Some(req) => req.answer(Err("rig stopping"))
+      None => break
+    }
+  }
+}

@@ -50,3 +50,22 @@ fn rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : 
   if !store.peers_current || store.removed() || !rigs_of(store, ws, secs).contains(id) { return None }
   Some(base_codec::json_obj([("id", base_codec::json_str(id))]))
 }
+
+/// A workspace peer admitted to send `stillfail/station/2` rig RPCs to this rig in `ws`.
+fn eligible_rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Option[base_codec::Json] {
+  if !store.peers_current || store.removed() { return None }
+  for m in store.memberships(secs.to_double()) {
+    if m.workspace != ws || m.rig.is_none() || waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) { continue }
+    for peer in m.peers {
+      if station_common::json_str_field(peer, "id") == Some(id) { return Some(peer) }
+    }
+  }
+  None
+}
+
+/// Methods allowed in a rig workspace (`station/src/rig/module.ts:26-35`).
+fn is_rig_allowed_rpc_method(method : String) -> Bool {
+  method == "describe" || method == "session.close" || method == "session.size" ||
+  method == "vault.run" || method == "vault.capture" || method == "vault.capabilities" || method == "vault.revoke" ||
+  method.starts_with("rig.") || method.starts_with("task.") || method.starts_with("file.") || method.starts_with("sync.")
+}

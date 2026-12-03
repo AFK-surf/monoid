@@ -724,16 +724,48 @@ while True:
     assert.equal(portHead.head.status, 403, "pure rig-only station must reject non-device port forwards");
     httpConn.close(0, "done");
 
-    // 3. P2-1: `stillfail/station/2` (PEER_BYTES_ALPN) MUST be strictly rejected; inspect `await closedInfo()` directly (no assertions inside catch).
+    // 3. `stillfail/station/2` (PEER_BYTES_ALPN) on pure rig-only station:
+    //    - rejects disallowed non-rig RPC methods,
+    //    - rejects ungranted sessions and device-only grants for `task.prepare`,
+    //    - executes full `task.prepare -> task.start -> task.get -> task.log` for whole-rig granted session (`s-adb`).
     const rpcConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
-    let closeInfo = null;
+    const peerRpc = async (request) => {
+      const s = await rpcConn.openBi();
+      await s.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", request }) + "\n"));
+      await s.finish();
+      const { head } = await readHead(s);
+      return head;
+    };
     try {
-      closeInfo = await Promise.race([rpcConn.closedInfo(), delay(3000).then(() => null)]);
+      const disallowed = await peerRpc({ method: "move.vault.put", session: "s-adb" });
+      assert.match(String(disallowed.error || ""), /method not allowed on rig/i, `disallowed method must be rejected: ${JSON.stringify(disallowed)}`);
+
+      const ungranted = await peerRpc({ method: "task.prepare", session: "s-ungranted", key: "k-deny-1", spec: { name: "deny", command: "echo nope" } });
+      assert.match(String(ungranted.error || ""), /no owner-signed grant/i, `ungranted session must be rejected: ${JSON.stringify(ungranted)}`);
+
+      const devOnly = await peerRpc({ method: "task.prepare", session: "s-only", key: "k-deny-2", spec: { name: "deny-dev", command: "echo nope" } });
+      assert.match(String(devOnly.error || ""), /no owner-signed grant/i, `device-only grant must not authorize tasks: ${JSON.stringify(devOnly)}`);
+
+      const prep = await peerRpc({ method: "task.prepare", session: "s-adb", key: "k-ok-1", spec: { name: "ok-task", command: "echo RIG-TASK-E2E-OK", small: true } });
+      assert.equal(prep.error, undefined, `task.prepare failed: ${JSON.stringify(prep)}`);
+      assert.equal(prep.result?.prepared, true);
+
+      const started = await peerRpc({ method: "task.start", session: "s-adb", key: "k-ok-1" });
+      assert.equal(started.error, undefined, `task.start failed: ${JSON.stringify(started)}`);
+
+      await until(async () => {
+        const g = await peerRpc({ method: "task.get", session: "s-adb", key: "k-ok-1" });
+        assert.equal(g.error, undefined, `task.get failed: ${JSON.stringify(g)}`);
+        assert.equal(g.result?.job?.state, "exited");
+        assert.equal(g.result?.job?.exitCode, 0);
+      });
+
+      const logged = await peerRpc({ method: "task.log", session: "s-adb", key: "k-ok-1", lines: 20 });
+      assert.equal(logged.error, undefined, `task.log failed: ${JSON.stringify(logged)}`);
+      assert.match(String(logged.result?.log || ""), /RIG-TASK-E2E-OK/);
     } finally {
       try { rpcConn.close(0, "done"); } catch {}
     }
-    assert.ok(closeInfo !== null, "PEER_BYTES_ALPN connection must be closed by pure rig-only station");
-    assert.match(JSON.stringify(closeInfo), /peer unavailable/i, `unexpected closedInfo: ${JSON.stringify(closeInfo)}`);
   } finally {
     child.kill("SIGTERM");
     assert.deepEqual(await ended, [0, null]);

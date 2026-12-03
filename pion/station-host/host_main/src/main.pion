@@ -56,16 +56,26 @@ pub fn main(w : World) -> Int {
     io_println(w, "stillfail-station-pion " + version(w, args) + " roles:rig,whole commands:id,status,lock,channel,enroll,update,heap,admin,worktree")
     return 0
   }
-  if args.length() >= 2 && args[1] == "--internal-replica-restore" { return run_internal_replica_restore(w, args) }
-  if args.length() >= 2 && args[1] == "--internal-replica-export" { return run_internal_replica_export(args) }
-  if args.length() >= 2 && args[1] == "--internal-replica-chat" { return builders_replica::run_replica_chat(args) }
+  if args.length() >= 2 && args[1] == "--internal-replica-restore" {
+    let _ = host_local_mode()
+    return run_internal_replica_restore(w, args)
+  }
+  if args.length() >= 2 && args[1] == "--internal-replica-export" {
+    let _ = host_local_mode()
+    return run_internal_replica_export(args)
+  }
+  if args.length() >= 2 && args[1] == "--internal-replica-chat" {
+    let _ = host_local_mode()
+    return builders_replica::run_replica_chat(args)
+  }
   if args.length() >= 2 && args[1] == "--builder" { return run_builder(w, args) }
   if args.length() < 2 {
     io_eprintln(w, "usage: stillfail-station-pion --version | run [--app DIR] [--port N] [--data DIR] | id | status | lock | channel | enroll | update | heap | [-C <repo>] worktree <args> | admin ...")
     return 2
   }
-  let cli_args : Array[String] = []
-  for i in 1..<args.length() { cli_args.push(args[i]) }
+  let raw_cli_args : Array[String] = []
+  for i in 1..<args.length() { raw_cli_args.push(args[i]) }
+  let cli_args = normalize_cli_args(raw_cli_args)
   match find_main_subcommand(cli_args) {
     Some("run") => {
       if env_get(w, "STILLFAIL_PION_SESSIONS_HOST") == Some("0") {
@@ -73,7 +83,7 @@ pub fn main(w : World) -> Int {
       }
       let _ = host_local_mode()
       let env = collect_full_env()
-      let data = opt(args, "--data-dir").unwrap_or(station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), env.get("HOME").unwrap_or(""), sep="/"))
+      let data = station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), env.get("HOME").unwrap_or(""), sep="/")
       let dir = data + "/run"
       if !fs_mkdir_p(w, dir) { return error(w, "cannot create run directory") }
       match run(w, args, data, dir) {
@@ -81,7 +91,7 @@ pub fn main(w : World) -> Int {
         Err(e) => error(w, e)
       }
     }
-    Some(cmd) if is_cli_command(cmd) => run_station_cli(w, args)
+    Some(cmd) if is_cli_command(cmd) => run_station_cli(w, args, cmd, cli_args)
     _ => {
       io_eprintln(w, "unknown station command: " + args[1])
       2

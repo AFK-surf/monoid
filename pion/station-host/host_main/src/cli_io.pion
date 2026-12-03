@@ -244,12 +244,19 @@ fn host_copy_dir_verbatim(ops_fs : station_ops::OpsFs, src : String, dst : Strin
       Ok(_) => ()
       Err(e) => return Err(station_ops::fs_err_msg(e))
     }
+    let dir_mode = meta.mode & 4095
+    if dir_mode > 0 && (dir_mode & 448) != 448 {
+      let _ = station_sys::chmod(dst, dir_mode | 448)
+    }
     let names = match (ops_fs.readdir)(src) {
       Ok(ns) => ns
       Err(e) => return Err(station_ops::fs_err_msg(e))
     }
     for name in names {
       let _ = host_copy_dir_verbatim(ops_fs, nodepath::join("/", [src, name]), nodepath::join("/", [dst, name]), depth + 1)?
+    }
+    if dir_mode > 0 && !station_sys::chmod(dst, dir_mode) {
+      return Err("chmod failed for directory: " + dst)
     }
     return Ok(())
   }
@@ -275,7 +282,9 @@ fn host_copy_dir_verbatim(ops_fs : station_ops::OpsFs, src : String, dst : Strin
   let mode = if perms > 0 { perms } else { 420 }
   match (ops_fs.write_bytes)(dst, data, mode) {
     Ok(_) => {
-      let _ = station_sys::chmod(dst, mode)
+      if !station_sys::chmod(dst, mode) {
+        return Err("chmod failed for file: " + dst)
+      }
       Ok(())
     }
     Err(e) => Err(station_ops::fs_err_msg(e))

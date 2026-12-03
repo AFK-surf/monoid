@@ -353,3 +353,33 @@ int host_touch_file(const char *path, int64_t mtime_ms) {
   tv[1] = tv[0];
   return utimes(path, tv) == 0 ? 0 : -1;
 }
+
+int host_proc_exe_basename(int pid, char *buf, int cap) {
+  if (pid <= 0 || !buf || cap <= 1) return -1;
+  char target[4096];
+  ssize_t n = -1;
+#ifdef __APPLE__
+  n = (ssize_t)proc_pidpath(pid, target, (uint32_t)sizeof(target));
+  if (n <= 0 || n >= (ssize_t)sizeof(target)) return -1;
+  target[n] = '\0';
+#else
+  char proc_path[64];
+  snprintf(proc_path, sizeof(proc_path), "/proc/%d/exe", pid);
+  n = readlink(proc_path, target, sizeof(target) - 1);
+  if (n <= 0) return -1;
+  target[n] = '\0';
+  static const char deleted_suffix[] = " (deleted)";
+  size_t dlen = sizeof(deleted_suffix) - 1;
+  if ((size_t)n > dlen && memcmp(target + n - dlen, deleted_suffix, dlen) == 0) {
+    n -= (ssize_t)dlen;
+    target[n] = '\0';
+  }
+#endif
+  const char *slash = strrchr(target, '/');
+  const char *base = slash ? slash + 1 : target;
+  size_t blen = strlen(base);
+  if (blen == 0 || (int)blen >= cap) return -1;
+  memcpy(buf, base, blen);
+  buf[blen] = '\0';
+  return (int)blen;
+}

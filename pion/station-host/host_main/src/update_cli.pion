@@ -14,6 +14,7 @@ import "station_sys"
 
 extern "C" fn usleep(us : Int) -> Int
 extern "C" fn host_touch_file(path : Ptr, mtime_ms : Int64) -> Int
+extern "C" fn host_proc_exe_basename(pid : Int, buf : Ptr, cap : Int) -> Int
 extern "C" fn host_cli_fetch(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int64, timeout_ms : Int, follow : Int, proxy : Ptr, ca_pem : Ptr, connect_to : Ptr, most : Int64, len : Ptr, code : Ptr, head : Ptr, head_len : Ptr) -> Ptr
 
 // The largest answer the command takes whole where station_cli names no bound of its own (`max_bytes`: a feed's
@@ -251,7 +252,7 @@ fn host_wait_for_file(w : World, ops_fs : station_ops::OpsFs, path : String, wai
   }
 }
 
-fn build_host_cli_ports(w : World, data : String, default_app : String, process_start_ms : Int64 = 0L) -> station_cli::CliPorts {
+fn build_host_cli_ports(w : World, data : String, default_app : String, process_start_ms : Int64 = 0L, create_identity : Bool = false) -> station_cli::CliPorts {
   let ops_fs = build_host_ops_fs(w)
   let cloud_fs = station_cli::cloud_fs_from_ops(ops_fs)
   let base_key_fs = station_cli::key_fs_from_ops(ops_fs, fn(n : Int) -> Result[Bytes, String] { station_sys::random_bytes(n) })
@@ -259,11 +260,11 @@ fn build_host_cli_ports(w : World, data : String, default_app : String, process_
     read_bytes: fn(p : String) -> Result[Option[Bytes], String] {
       match (ops_fs.read_bytes)(p) {
         Ok(b) => Ok(Some(b))
-        Err(station_ops::FsErr::NotFound) if p.ends_with("/secret.key") => {
+        Err(station_ops::FsErr::NotFound) if create_identity && p.ends_with("/secret.key") => {
           let dir = nodepath::dirname("/", p)
           match seed(w, dir) {
             Ok(b) => Ok(Some(b))
-            Err(_) => Ok(None)
+            Err(e) => Err(e)
           }
         }
         Err(station_ops::FsErr::NotFound) => Ok(None)
@@ -295,10 +296,17 @@ fn build_host_cli_ports(w : World, data : String, default_app : String, process_
     },
     is_launcher: fn(pid : Int) -> Bool {
       if pid <= 0 { return false }
-      match host_run_child_capture(w, ["ps", "-p", pid.to_string(), "-o", "command="], tmp, Map::new(), false, None, 5000L) {
-        Ok((code, out_b, _)) => code == 0 && is_launcher_command_line(out_b.to_string())
-        Err(_) => false
+      let cap = 512
+      let buf = ptr_alloc(cap.to_int64())
+      let n = host_proc_exe_basename(pid, buf, cap)
+      let ok = if n > 0 {
+        let base = bytes_from_ptr(buf, n).to_string()
+        is_launcher_exe_basename(base)
+      } else {
+        false
       }
+      ptr_free(buf)
+      ok
     },
     ask_launcher_hup: fn(pid : Int) -> Result[Unit, String] {
       if pid <= 0 { return Err("invalid pid") }
@@ -447,6 +455,11 @@ fn is_cli_command(cmd : String) -> Bool {
   cmd == "enroll" || cmd == "update" || cmd == "heap" || cmd == "admin" || cmd == "worktree"
 }
 
+fn is_launcher_exe_basename(base : String) -> Bool {
+  let b = station_common::ascii_lower(station_common::trim_ascii(base))
+  b == "stillfail-station" || b == "stillfail-station-w" || b == "stillfail-station.exe"
+}
+
 fn is_launcher_command_line(out : String) -> Bool {
   let trimmed = station_common::trim_ascii(out)
   if trimmed.length() == 0 { return false }
@@ -461,8 +474,7 @@ fn is_launcher_command_line(out : String) -> Bool {
     let c = argv0.code_unit_at(i)
     if c == 47 || c == 92 { last_sep = i }
   }
-  let base = station_common::ascii_lower(if last_sep >= 0 { argv0.slice(last_sep + 1, argv0.length()) } else { argv0 })
-  base == "stillfail-station" || base == "stillfail-station-w" || base == "stillfail-station.exe"
+  is_launcher_exe_basename(if last_sep >= 0 { argv0.slice(last_sep + 1, argv0.length()) } else { argv0 })
 }
 
 fn is_value_flag(flag : String) -> Bool {
@@ -490,12 +502,13 @@ fn is_value_flag(flag : String) -> Bool {
   flag == "--now"
 }
 
-fn find_main_subcommand(cli_args : Array[String]) -> Option[String] {
-  if cli_args.length() >= 3 && cli_args[0] == "-C" && cli_args[2] == "worktree" { return Some("worktree") }
-  if cli_args.length() >= 2 && cli_args[0].starts_with("-C") && cli_args[0].length() > 2 && cli_args[1] == "worktree" { return Some("worktree") }
+fn find_main_subcommand_index(cli_args : Array[String]) -> Option[(String, Int)] {
+  if cli_args.length() >= 3 && cli_args[0] == "-C" && cli_args[2] == "worktree" { return Some(("worktree", 2)) }
+  if cli_args.length() >= 2 && cli_args[0].starts_with("-C") && cli_args[0].length() > 2 && cli_args[1] == "worktree" { return Some(("worktree", 1)) }
   let mut i = 0
   while i < cli_args.length() {
     let a = cli_args[i]
+    if a == "--" { return None }
     if is_value_flag(a) {
       i = i + 2
       continue
@@ -504,9 +517,45 @@ fn find_main_subcommand(cli_args : Array[String]) -> Option[String] {
       i = i + 1
       continue
     }
-    return Some(a)
+    return Some((a, i))
   }
   None
+}
+
+fn find_main_subcommand(cli_args : Array[String]) -> Option[String] {
+  match find_main_subcommand_index(cli_args) {
+    Some((cmd, _)) => Some(cmd)
+    None => None
+  }
+}
+
+/// Normalize `--data-dir` / `--data-dir=` to `--data` / `--data=` before `--`, and hoist a
+/// non-worktree subcommand to index 0 so `host_main` and `station_cli` consume identical argv.
+fn normalize_cli_args(raw : Array[String]) -> Array[String] {
+  let rewritten : Array[String] = []
+  let mut after_sep = false
+  for a in raw {
+    if !after_sep && a == "--" {
+      after_sep = true
+      rewritten.push(a)
+    } else if !after_sep && a == "--data-dir" {
+      rewritten.push("--data")
+    } else if !after_sep && a.starts_with("--data-dir=") {
+      rewritten.push("--data=" + a.slice(11, a.length()))
+    } else {
+      rewritten.push(a)
+    }
+  }
+  match find_main_subcommand_index(rewritten) {
+    Some((cmd, idx)) if idx > 0 && cmd != "worktree" => {
+      let out : Array[String] = [cmd]
+      for i in 0..<rewritten.length() {
+        if i != idx { out.push(rewritten[i]) }
+      }
+      out
+    }
+    _ => rewritten
+  }
 }
 
 fn strip_trailing_nl(s : String) -> String {
@@ -522,15 +571,17 @@ fn resolve_default_app(args : Array[String]) -> String {
 
 /// Dispatch all 9 CLI subcommands (`id`, `status`, `lock`, `channel`, `enroll`, `update`, `heap`,
 /// `admin`, `worktree`) directly through `station_cli::dispatch_cli` with full production `CliPorts`.
-fn run_station_cli(w : World, args : Array[String]) -> Int {
+fn run_station_cli(w : World, args : Array[String], cmd : String, cli_args : Array[String]) -> Int {
   let process_start_ms = clock_now_ms(w)
-  let cli_args : Array[String] = []
-  for i in 1..<args.length() { cli_args.push(args[i]) }
+  if cmd != "update" && cmd != "worktree" {
+    let _ = host_local_mode()
+  }
   let env = collect_full_env()
   let home = env.get("HOME").unwrap_or("")
   let data = station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), home, sep="/")
   let default_app = opt(args, "--app").unwrap_or(resolve_default_app(args))
-  let ports = build_host_cli_ports(w, data, default_app, process_start_ms=process_start_ms)
+  let create_identity = cmd == "id" || cmd == "enroll"
+  let ports = build_host_cli_ports(w, data, default_app, process_start_ms=process_start_ms, create_identity=create_identity)
   let res = station_cli::dispatch_cli(cli_args, env, ports)
   if res.stdout.length() > 0 { io_println(w, strip_trailing_nl(res.stdout)) }
   if res.stderr.length() > 0 { io_eprintln(w, strip_trailing_nl(res.stderr)) }

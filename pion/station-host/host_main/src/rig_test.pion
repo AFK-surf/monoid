@@ -60,3 +60,27 @@ test "host_build_clean_git_env strips repo-pinning GIT_* keys and applies overri
   debug_assert(cleaned.get("GIT_INDEX_FILE") is None, "GIT_INDEX_FILE stripped")
   debug_assert(cleaned.get("GIT_AUTHOR_NAME") == Some("tester"), "extra_env preserved")
 }
+
+test "normalize_cli_args rewrites --data-dir and hoists subcommand past leading flags" {
+  let a1 = normalize_cli_args(["--json", "id", "--data-dir", "/tmp/b"])
+  debug_assert(a1.length() == 4 && a1[0] == "id" && a1[1] == "--json" && a1[2] == "--data" && a1[3] == "/tmp/b", "hoist id and rewrite --data-dir")
+  let a2 = normalize_cli_args(["--data-dir=/tmp/c", "status"])
+  debug_assert(a2.length() == 2 && a2[0] == "status" && a2[1] == "--data=/tmp/c", "rewrite --data-dir=")
+  let a3 = normalize_cli_args(["-C", "/repo", "worktree", "list"])
+  debug_assert(a3.length() == 4 && a3[0] == "-C" && a3[2] == "worktree", "preserve -C worktree")
+  let a4 = normalize_cli_args(["id", "--", "--data-dir", "/literal"])
+  debug_assert(a4.length() == 4 && a4[2] == "--data-dir", "do not rewrite after --")
+}
+
+test "rig RPC allowlist and UNGATED invariants match station/src/rig/module.ts" {
+  debug_assert(is_rig_allowed_method("task.prepare"), "task.prepare allowed")
+  debug_assert(is_rig_allowed_method("file.put"), "file.put allowed")
+  debug_assert(is_rig_allowed_method("describe"), "describe allowed")
+  debug_assert(!is_rig_allowed_method("move.vault.put"), "move.vault.put refused")
+  debug_assert(!is_rig_allowed_method("chat.create"), "chat.create refused")
+  debug_assert(is_rig_ungated_method("task.get"), "task.get ungated")
+  debug_assert(is_rig_ungated_method("task.log"), "task.log ungated")
+  debug_assert(!is_rig_ungated_method("task.prepare"), "task.prepare gated")
+  debug_assert(!is_rig_ungated_method("task.start"), "task.start gated")
+  debug_assert(!is_rig_ungated_method("file.put"), "file.put gated")
+}

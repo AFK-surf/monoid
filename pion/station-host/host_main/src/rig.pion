@@ -11,7 +11,9 @@ import "host_runtime"
 import "host_sessions"
 import "host_shim"
 import "sqlite_ffi"
+import "station_cli"
 import "station_cloud"
+import "station_sys"
 
 fn rig_self_valid(raw : Option[base_codec::Json]) -> Bool {
   match raw {
@@ -80,7 +82,13 @@ fn should_run_rig(w : World, args : Array[String], data : String) -> Bool {
   }
 }
 
-fn run_rig_shell_pump(data : String, plane : host_mesh::PlaneInbox, ready : Channel[Bool], stop : host_runtime::CancelToken) -> Result[Unit, String] {
+fn run_rig_shell_pump(
+  data : String,
+  plane : host_mesh::PlaneInbox,
+  sys_events : Channel[(Int64, String)],
+  ready : Channel[Bool],
+  stop : host_runtime::CancelToken,
+) -> Result[Unit, String] {
   if !host_native::acquire_shell(data + "/shell") {
     let _ = ready.send(false)
     return Err("cannot start rig shell")
@@ -91,6 +99,9 @@ fn run_rig_shell_pump(data : String, plane : host_mesh::PlaneInbox, ready : Chan
       Some(host_shim::HostEvent::ShellDone(d)) if d.id < 0L => {
         let msg = host_mesh::PlaneMessage::Completion(d.id, d.error, d.json, match d.bytes { Some(b) => Some(b.to_string()); None => None })
         let _ = plane.input.send(move msg)
+      }
+      Some(host_shim::HostEvent::Sys(id, payload)) => {
+        let _ = sys_events.send((id, payload.to_string()))
       }
       _ => ()
     }
@@ -139,14 +150,47 @@ fn rig_update_channel(w : World, data : String) -> String {
 }
 
 fn rig_fetch_release_feed(w : World, data : String, stop : host_runtime::CancelToken) -> Unit {
-  let origin = match state_file(w, data + "/mesh/cloud.json") {
-    Ok(doc) => string_field(doc, "origin")
-    Err(_) => ""
+  let cloud_doc = match fs_read(w, data + "/mesh/cloud.json") {
+    Ok(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => return
+    }
+    Err(_) => return
   }
-  if origin == "" { return }
+  let base = match station_cli::release_base_of(cloud_doc) {
+    Some(b) if b.length() > 0 => b
+    _ => return
+  }
   let ch = rig_update_channel(w, data)
   let path = if ch == "beta" { "/releases/station-beta.json" } else { "/releases/station.json" }
-  let _ = host_connects::http_request_cancel(w, stop, "GET", origin + path, [], "", 10000)
+  let (st, body, _) = match host_connects::http_request_cancel(w, stop, "GET", base + path, [], "", 10000) {
+    Ok(r) => r
+    Err(_) => return
+  }
+  if st != 200 || body.length() == 0 { return }
+  let doc = match base_codec::json_parse(body) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return
+  }
+  let env : Map[String, String] = Map::new()
+  match env_get(w, "STILLFAIL_RELEASE_KEYS") {
+    Some(v) if v.length() > 0 => env.set("STILLFAIL_RELEASE_KEYS", v)
+    _ => ()
+  }
+  let trusted = station_cli::trusted_release_keys(env)
+  match station_cli::verify_feed(doc, trusted) {
+    Ok(rel) => {
+      let out = base_codec::json_obj([
+        ("channel", base_codec::json_str(ch)),
+        ("version", base_codec::json_str(rel.version)),
+        ("build", base_codec::json_int64(rel.build)),
+        ("commit", base_codec::json_str(rel.commit)),
+        ("fetchedAt", base_codec::json_int64(clock_now_ms(w))),
+      ])
+      let _ = station_sys::write_file_atomic(data + "/run/latest-release.json", (base_codec::json_stringify(out) + "\n").to_bytes())
+    }
+    Err(_) => ()
+  }
 }
 
 fn run_rig_release_watcher(
@@ -208,6 +252,7 @@ fn serve_rig(
     Err(e) => { for b in boxes { b.release(w) }; let _ = db.close(); return Err(e) }
   }
   let plane = host_mesh::PlaneInbox::new()
+  let sys_events : Channel[(Int64, String)] = Channel::new(256)
   let token = host_runtime::CancelToken::new()
   let shell_stop = host_runtime::CancelToken::new()
   let mesh_ready : Channel[Bool] = Channel::new(1)
@@ -220,7 +265,7 @@ fn serve_rig(
       match host_mesh::run_mesh_actor(w, cfg, mesh, mesh_ready) { Err(e) => io_eprintln(w, e); Ok(_) => () }
     })
     spawn(owners, fn() -> Unit {
-      match run_rig_shell_pump(data, plane, shell_ready, shell_stop) {
+      match run_rig_shell_pump(data, plane, sys_events, shell_ready, shell_stop) {
         Err(e) => { io_eprintln(w, e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -236,9 +281,11 @@ fn serve_rig(
           let _ = plane.member_duplex(duplex_queue)
           let duplex_devices = devices.clone()
           let rig_sync_devices = devices.clone()
+          let rig_rpc_devices = devices.clone()
           spawn(owners, fn() -> Unit { run_rig_duplex_dispatcher(w, station_id, move duplex_devices, duplex_queue) })
           spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token) })
           spawn(owners, fn() -> Unit { run_rig_release_watcher(w, data, plane, token) })
+          spawn(owners, fn() -> Unit { run_rig_rpc_actor(w, data, station_id, move rig_rpc_devices, plane, sys_events, token) })
           let _ = plane.own_ports([tcp_local_port(w, mcp), tcp_local_port(w, api)])
           spawn(owners, fn() -> Unit { host_mesh::run_presence(w, data, ver, host_native::cloud_files(w), move key, plane) })
           let local_admin = env_get(w, "STILLFAIL_LOCAL_ADMIN") == Some("1")
