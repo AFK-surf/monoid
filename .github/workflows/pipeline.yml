@@ -3553,16 +3553,52 @@ jobs:
       - uses: actions/checkout@v5
         with: { persist-credentials: false }
       - run: |
-          git tag -f deployed/beta "$GITHUB_SHA"
-          # Not the repository's pre-push check (the runner's checkout has the hooks on): this run checked it all.
-          # As macos-ci's own GitHub login, not the run's token: GitHub refuses that token a ref to a commit that changes a
-          # workflow (no `workflows` permission), and a tag stuck behind such a commit stays stuck (2026-10-02, e3ae7c10).
-          # (again on a dropped connection: one from macos-ci to github.com failed the tag's push alone, the beta out, main
-          # 30f68adc 41249459343, 2026-11-01)
-          for i in 1 2 3; do
-            git push --no-verify -f "https://github.com/$GITHUB_REPOSITORY" refs/tags/deployed/beta && break
-            [ $i = 3 ] && exit 1; sleep 10
-          done
+          # Update the tag through GitHub's Git Refs API using macos-ci's own GitHub login (not the run's token,
+          # which lacks `workflows` scope and cannot point a ref at a commit touching `.github/workflows/`,
+          # 2026-10-02 e3ae7c10). Pushing from a shallow (`--depth=1`) checkout over HTTPS once newer commits have
+          # merged to main has no common ancestor with GitHub's advertised refs, so `git send-pack` repacks and
+          # uploads the entire tree and stalls under `GIT_HTTP_LOW_SPEED_TIME=20` (main 81157af77 47037456388,
+          # 2026-12-03). Fall back to `git push` (after shallow-fetching the current remote tag so pack-objects
+          # only sends changed objects) if the API call fails or the tag does not yet exist.
+          update_tag_api() {
+            local tag="$1" sha="$2" tok i
+            case "$sha" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
+            tok=$(printf 'protocol=https\nhost=github.com\npath=%s\n\n' "$GITHUB_REPOSITORY" \
+              | env -u GITHUB_TOKEN -u GH_TOKEN GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null \
+              | sed -n 's/^password=//p' | head -n 1 | tr -d '\r' || true)
+            if [ -z "$tok" ] && command -v gh >/dev/null 2>&1; then
+              tok=$(env -u GITHUB_TOKEN -u GH_TOKEN gh auth token 2>/dev/null | head -n 1 | tr -d '\r' || true)
+            fi
+            case "$tok" in ''|*[\"\\]*|*$'\n'*) return 1 ;; esac
+            for i in 1 2 3; do
+              if printf 'header = "Authorization: Bearer %s"\n' "$tok" \
+                | curl -fsS --connect-timeout 10 --max-time 15 -K - \
+                    -X PATCH \
+                    -H "Accept: application/vnd.github+json" \
+                    -H "X-GitHub-Api-Version: 2022-11-28" \
+                    -H "Content-Type: application/json" \
+                    -d "{\"sha\":\"$sha\",\"force\":true}" \
+                    "https://api.github.com/repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" >/dev/null; then
+                echo "Updated tag '$tag' to $sha via GitHub API"
+                return 0
+              fi
+              [ "$i" = 3 ] && return 1
+              sleep 5
+            done
+          }
+          if ! update_tag_api deployed/beta "$GITHUB_SHA"; then
+            echo "::warning::GitHub API tag update failed; falling back to git push"
+            git fetch --depth=1 --no-tags "https://github.com/$GITHUB_REPOSITORY" +refs/tags/deployed/beta:refs/tags/deployed/beta-prev || true
+            git tag -f deployed/beta "$GITHUB_SHA"
+            # Not the repository's pre-push check (the runner's checkout has the hooks on): this run checked it all.
+            # (again on a dropped connection: one from macos-ci to github.com failed the tag's push alone, the beta out, main
+            # 30f68adc 41249459343, 2026-11-01)
+            for i in 1 2 3; do
+              git -c http.lowSpeedTime=45 push --no-verify -f "https://github.com/$GITHUB_REPOSITORY" refs/tags/deployed/beta && break
+              [ "$i" = 3 ] && exit 1; sleep 10
+            done
+            git tag -d deployed/beta-prev >/dev/null 2>&1 || true
+          fi
       - if: needs.plan.outputs.relay == 'true'
         run: echo "::warning::the relay changed and is not deployed here, as that drops every connection. Deploy it separately using the configured deployment environment."
 
