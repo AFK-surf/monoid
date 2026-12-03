@@ -143,3 +143,174 @@ test "runtime vault: what is kept that cannot be read fails a call closed, its b
     rv_must(emitted("vault_disk_unreadable") >= 1 && emitted("\"items\":[]") == 0, "the topic's error, never none: " + emitted_text())
   }
 }
+
+/// A station keeping two agents' requests (`GET /vault/requests`), counting what it was asked.
+fn rv_requests_station(asked : Array[String]) -> sync::StationTransport {
+  sync::StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      asked.push(m + " " + p)
+      let body = if m == "GET" && p == "/vault/requests" {
+        "{\"requests\":[{\"id\":\"r1\",\"status\":\"pending\",\"vault\":\"plain\",\"item\":\"p1\",\"mode\":\"env\",\"hosts\":[],\"at\":1},{\"id\":\"r2\",\"status\":\"pending\",\"vault\":\"v_1\",\"item\":\"i_1\",\"mode\":\"env\",\"hosts\":[],\"at\":2}]}"
+      } else if m == "GET" && p == "/vault/plain" {
+        "{\"items\":[]}"
+      } else {
+        "{\"error\":\"no route\"}"
+      }
+      k(effect::Exit::Succeeded(sync::HttpReply::{ status: if body.contains("no route") { 404 } else { 200 }, headers: [], body: body.to_bytes() }))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+}
+
+test "runtime vault: approve, deny and a service's sign-in answered through the host's send with the auth envelope, nothing granted or refused by anything but the vault" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  let station = IT_WS1 + "/" + IT_ST1
+  let asked : Array[String] = []
+  sess.core.attach_station_transport(station, rv_requests_station(asked), workspace=IT_WS1)
+  sess.core.set_vault_host(runtime_vault_host(sess))
+  let _ = drain_and_emit(sess)
+  reply_storage(h, "vault-box-pub", None)
+  let conn = sess.core.auth.conn_seq()
+  let gen = sess.core.auth.workspace_auth_gen(IT_WS1)
+  let vg = sess.core.auth.vault_workspace_gen(IT_WS1)
+  let auth = fn(ag : Int) -> String {
+    "{\"conn\":" + conn.to_string() + ",\"workspace\":\"" + IT_WS1 + "\",\"authGen\":" + ag.to_string() + ",\"vaultGen\":" + vg.to_string() + "}"
+  }
+  let call = fn(id : Int, name : String, params : String, ag : Int) -> Unit {
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"" + name + "\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"" + params + "},\"auth\":" + auth(ag) + "}")
+    settle_storage(h)
+    let _ = drain_and_emit(sess)
+  }
+  // a request of the plain library: read of its station, refused as nothing is written there again, stamped
+  pion_rt_test_emitted_clear()
+  call(60, "vault.approve", ",\"request\":\"r1\",\"scope\":\"once\"", gen)
+  rv_must(emitted("\"id\":60,\"error\":{\"code\":\"vault_locked\"") == 1, "the plain library refused: " + emitted_text())
+  rv_must(emitted("\"conn\":" + conn.to_string()) >= 1 && emitted("\"vaultGen\":" + vg.to_string()) >= 1, "stamped: " + emitted_text())
+  rv_must(asked.contains("GET /vault/requests"), "its station read for it: " + asked.join(" | "))
+  // said under an authorization moved: refused before anything is asked
+  let before = asked.length()
+  pion_rt_test_emitted_clear()
+  call(61, "vault.approve", ",\"request\":\"r2\",\"scope\":\"once\"", gen + 3)
+  rv_must(emitted("\"id\":61,\"error\"") == 1 && emitted("auth_stale") >= 1 && asked.length() == before, "stale: " + emitted_text())
+  // refused by a device that signs nothing here: said why, nothing sent
+  pion_rt_test_emitted_clear()
+  call(62, "vault.deny", ",\"request\":\"r2\"", gen)
+  rv_must(emitted("\"id\":62,\"error\"") == 1, "no signer, said: " + emitted_text())
+  rv_must(!asked.contains("POST /vault/denials") && !asked.contains("POST /vault/grants"), "nothing sent: " + asked.join(" | "))
+  // a sign-in begun: kept beside the device's own preferences through the host, its page's address answered
+  pion_rt_test_emitted_clear()
+  call(63, "vault.oauthBegin", ",\"vault\":\"v_1\",\"provider\":\"slack\",\"back\":\"web\"", gen)
+  rv_must(emitted("\"id\":63,\"ok\":{\"url\":\"https://slack.com/oauth/v2/authorize?") == 1, "begun: " + emitted_text())
+  pion_rt_test_emitted_clear()
+  call(64, "vault.oauthComplete", ",\"query\":\"error=access_denied\"", gen)
+  rv_must(emitted("\"id\":64,\"error\":{\"code\":\"cancelled\"") == 1, "turned down on the service's page: " + emitted_text())
+  pion_rt_test_emitted_clear()
+  call(65, "vault.withdraw", ",\"request\":\"r2\"", gen)
+  rv_must(emitted("\"id\":65,\"error\":{\"code\":\"unknown_call\"") == 1, "no withdraw: " + emitted_text())
+}
+
+/// The host's storage as a map: every read and write held answered of it, in the order they came, until none is left.
+fn rv_serve(h : Harness, sess : RuntimeSession, kept : Map[String, Bytes]) -> Unit {
+  let mut answered = true
+  while answered {
+    answered = false
+    for c in h.held {
+      if c.taken || (c.op != "storage.get" && c.op != "storage.set") {
+        continue
+      }
+      c.taken = true
+      answered = true
+      let key = match base_codec::json_get(c.args, "key") { Some(base_codec::Json::Str(k)) => k; _ => "" }
+      if c.op == "storage.get" {
+        match kept.get(key) {
+          Some(b) => h.sh.answer(c.id, base_codec::json_obj([]), bytes=Some(b))
+          None => h.sh.answer(c.id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+        }
+      } else {
+        match c.bytes {
+          Some(b) => kept.set(key, b)
+          None => ()
+        }
+        h.sh.answer(c.id, base_codec::json_obj([]))
+      }
+      let _ = h.rt.run_ready()
+      let _ = drain_and_emit(sess)
+      break
+    }
+  }
+}
+
+fn rv_text(kept : Map[String, Bytes], key : String) -> String {
+  match kept.get(key) {
+    Some(b) => bytes_to_str(b)
+    None => ""
+  }
+}
+
+fn rv_begin(h : Harness, sess : RuntimeSession, id : Int) -> Unit {
+  send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"vault.oauthBegin\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"vault\":\"v_1\",\"provider\":\"slack\",\"back\":\"web\"}}")
+  let _ = drain_and_emit(sess)
+}
+
+test "runtime vault: two sign-ins begun at once both kept under device/vault-oauth, one read after the other wrote" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  sess.core.set_vault_host(runtime_vault_host(sess))
+  let _ = drain_and_emit(sess)
+  reply_storage(h, "vault-box-pub", None)
+  let kept : Map[String, Bytes] = Map::new()
+  pion_rt_test_emitted_clear()
+  rv_begin(h, sess, 70)
+  rv_begin(h, sess, 71)
+  let mut reads = 0
+  for c in h.held {
+    if !c.taken && c.op == "storage.get" && (match base_codec::json_get(c.args, "key") { Some(base_codec::Json::Str(k)) => k == "device/vault-oauth"; _ => false }) {
+      reads += 1
+    }
+  }
+  rv_must(reads == 1, "the second waits for the first")
+  rv_serve(h, sess, kept)
+  rv_must(emitted("\"id\":70,\"ok\"") == 1 && emitted("\"id\":71,\"ok\"") == 1, "both begun: " + emitted_text())
+  let t = rv_text(kept, "device/vault-oauth")
+  // (the stood-in shell's randomness is all zeros, so both nonces are the same text: counted by their records)
+  let n = t.split("\"provider\"").length() - 1
+  rv_must(n == 2, "both kept: " + t)
+  rv_must(kept.get("device/prefs") is None, "the device's preferences never written")
+}
+
+test "runtime vault: what began kept that cannot be read refuses a sign-in and is never written over" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  sess.core.set_vault_host(runtime_vault_host(sess))
+  let _ = drain_and_emit(sess)
+  reply_storage(h, "vault-box-pub", None)
+  let kept : Map[String, Bytes] = Map::new()
+  kept.set("device/vault-oauth", "[1]".to_bytes())
+  pion_rt_test_emitted_clear()
+  rv_begin(h, sess, 72)
+  rv_serve(h, sess, kept)
+  rv_must(emitted("\"id\":72,\"error\":{\"code\":\"storage\"") == 1, "refused: " + emitted_text())
+  rv_must(rv_text(kept, "device/vault-oauth") == "[1]", "never written over")
+}
+
+test "runtime vault: prefs.set writes device/prefs alone, what began a sign-in untouched" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  sess.core.set_vault_host(runtime_vault_host(sess))
+  let _ = drain_and_emit(sess)
+  reply_storage(h, "vault-box-pub", None)
+  let kept : Map[String, Bytes] = Map::new()
+  rv_begin(h, sess, 73)
+  rv_serve(h, sess, kept)
+  let began = rv_text(kept, "device/vault-oauth")
+  rv_must(began.contains("\"provider\":\"slack\""), "begun: " + began)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":74,\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}")
+  let _ = drain_and_emit(sess)
+  rv_serve(h, sess, kept)
+  rv_must(emitted("\"id\":74,\"ok\"") == 1, "prefs.set answered: " + emitted_text())
+  rv_must(rv_text(kept, "device/vault-oauth") == began, "what began untouched")
+}

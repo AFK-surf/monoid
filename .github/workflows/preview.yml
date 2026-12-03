@@ -1662,11 +1662,16 @@ jobs:
           node scripts/native.ts fetch engine win32-arm64
           node scripts/native.ts fetch ghostty-vt win32-arm64
           node scripts/native.ts fetch engine win32-x64
-      # (its build as main's last run left it, as the windows job's: moonc's C again only where it changed)
+      # (its build as main's last run left it, as the windows job's: moonc's C again only where it changed; keep
+      # out/mbc/win-arm64 so mbc's cl.exe shim keeps its mtime and moon skips recompiling all 42 runtime/host C/C++
+      # stubs, and keep out/webview2 so NuGet is not re-downloaded every run; never shares x64's out/win or out/mbc/win)
       - uses: actions/cache/restore@v4
         id: build-cache
         with:
-          path: libs/ui/out/win-arm64
+          path: |
+            libs/ui/out/win-arm64
+            libs/ui/out/mbc/win-arm64
+            libs/ui/out/webview2
           key: mbui-win-arm64-build-${{ github.sha }}
           restore-keys: mbui-win-arm64-build-
       - uses: actions/cache/restore@v4
@@ -1732,6 +1737,11 @@ jobs:
           cat "$B/log"
           [ "$(cat "$B/status")" = 0 ] || exit 1
           bash apps/mbui/scripts/win.sh put
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            d=$(sh apps/mbui/scripts/mbui.sh)
+            c=$(sha256sum "$d/out/win-arm64/app/_build/native/release/build/stillfail/stillfail/stillfail.c" | cut -c1-16)
+            echo "BUILD_KEY=mbui-win-arm64-build-$c" >> "$GITHUB_ENV"
+          fi
           n=$(git rev-list --count HEAD)
           raw="$PWD/apps/mbui/out/setup-arm64/stillfail-setup-0.1.$n.exe.raw"
           MBUI_SETUP_RAW="$raw" bash apps/mbui/scripts/win.sh setup
@@ -1772,11 +1782,14 @@ jobs:
           name: mbui-windows-arm64-reports-${{ github.sha }}
           path: apps/mbui/out/reports-arm64/*.exe
           retention-days: 1
-      - if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
+      - if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success' && env.BUILD_KEY != '' && env.BUILD_KEY != steps.build-cache.outputs.cache-matched-key
         uses: actions/cache/save@v4
         with:
-          path: libs/ui/out/win-arm64
-          key: mbui-win-arm64-build-${{ github.sha }}
+          path: |
+            libs/ui/out/win-arm64
+            libs/ui/out/mbc/win-arm64
+            libs/ui/out/webview2
+          key: ${{ env.BUILD_KEY }}
       - name: The units, by what they hold
         if: always() && steps.build.outcome != 'skipped'
         run: |
@@ -1797,6 +1810,29 @@ jobs:
         with:
           path: .ci/mbc-store
           key: ${{ env.STORE_KEY }}
+      # (main's build cut short: keep the app's C once moonc wrote it and mbc split it, as the windows job's moon-key,
+      # so the next run skips moonc instead of re-running it from the last green build and hitting the 5m cut again)
+      - name: The app's C, of a build cut short
+        id: moon-key
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.build.outcome == 'failure'
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          d=$(sh apps/mbui/scripts/mbui.sh)
+          c=$d/out/win-arm64/app/_build/native/release/build/stillfail/stillfail/stillfail.c
+          if [ "$left" -ge 15 ] && [ -s "$c" ] && grep -q '^mbc: stillfail\.c: .* units in ' "$d/out/mbc.log" 2>/dev/null; then
+            echo "key=mbui-win-arm64-build-moon-$(sha256sum "$c" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          else
+            echo "ARM64 build not saved (${left} s left)"
+          fi
+      - if: always() && !cancelled() && steps.moon-key.outputs.key != '' && steps.moon-key.outputs.key != steps.build-cache.outputs.cache-matched-key
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            libs/ui/out/win-arm64
+            libs/ui/out/mbc/win-arm64
+            libs/ui/out/webview2
+          key: ${{ steps.moon-key.outputs.key }}
 
   # The ARM64 installer windows-arm64 made, run where it runs: on GitHub's windows-11-arm, put into a folder of this
   # run's, put again over it as an update and taken away (apps/mbui/e2e/win/setup.sh, as the windows job runs x64's);

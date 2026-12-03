@@ -3475,7 +3475,10 @@ jobs:
       - uses: actions/cache/restore@v4
         id: build-cache
         with:
-          path: libs/ui/out/win-arm64
+          path: |
+            libs/ui/out/win-arm64
+            libs/ui/out/mbc/win-arm64
+            libs/ui/out/webview2
           key: mbui-win-arm64-build-${{ github.sha }}
           restore-keys: mbui-win-arm64-build-
       - uses: actions/cache/restore@v4

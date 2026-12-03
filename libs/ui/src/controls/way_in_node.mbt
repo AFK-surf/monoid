@@ -262,7 +262,7 @@ pub fn way_in_button_node(
     // (handed it by the headless button's hold: ripple_hold)
     rippled.val = Some(press_look(v, Is(sign_in_button_h / 2.0), fn() { true }))
     // (its words changed, 登录或注册 to 正在登录: spinner and words gone to their new place together, not at once)
-    @motion.moves_for(v, label, spec=button_reshape).moves_with(lead)
+    button_moves_for(v, label).moves_with(lead, centered=true)
   })
 }
 

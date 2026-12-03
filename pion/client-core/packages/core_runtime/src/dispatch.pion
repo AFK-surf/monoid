@@ -26,9 +26,6 @@ fn affected_topic_for_call(call_name : String) -> Option[String] {
   if call_name == "account.switch" || call_name == "auth.complete" {
     return Some("accounts")
   }
-  if call_name == "vault.approve" || call_name == "vault.deny" || call_name == "vault.withdraw" {
-    return Some("vaultApprovals")
-  }
   if call_name == "preset.copy" {
     return Some("presets")
   }

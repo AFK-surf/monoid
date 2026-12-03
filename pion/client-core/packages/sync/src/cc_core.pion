@@ -148,7 +148,6 @@ pub struct ClientCore {
   pub auth_store : views::AccountStore
   pub account_sessions : Map[String, String]
   pub login_flow : views::LoginFlowMachine
-  pub vault_approvals : views::VaultApprovalQueue
   pub mut cloud_origin : String
   pub presets_held : Array[views::PresetRecord]
   pub other_presets_held : Array[views::PresetRecord]
@@ -365,7 +364,6 @@ pub fn ClientCore::new(
     auth_store: views::AccountStore::new(),
     account_sessions: Map::new(),
     login_flow: views::LoginFlowMachine::new(),
-    vault_approvals: views::VaultApprovalQueue::new(),
     cloud_origin: "https://app.still.fail",
     presets_held: [],
     other_presets_held: [],

@@ -114,7 +114,8 @@ fn ClientCore::vault_browse_of(self : ClientCore, ws : String, strict : Bool) ->
           Some(l) => l
           None => continue
         }
-        if vj_true(i, "deleted") || vj_num(i, "epoch") != vj_num(v, "epoch") {
+        // (under the vault's key, or an earlier key's last version this device may read: `crossItemReadable`)
+        if vault_cross_readable(lock, h, v, device, Some(box_key), i).is_none() {
           continue
         }
         let hows : Array[String] = []
@@ -535,7 +536,7 @@ fn ClientCore::with_vault_cards(self : ClientCore, view : base_codec::Json, stat
       None => None
     }
     let answered = self.vault_ask_answer(ws, request, save, base_codec::json_get(ask, "browse").is_some(), cross)
-    let shown = vault_merge(ask, vj_fields(Some(answered)))
+    let shown = self.vault_card_decided(request, vault_merge(ask, vj_fields(Some(answered))))
     out.push(vault_merge(m, [("card", vault_merge(card, [("vaultAsk", shown)]))]))
   }
   vault_merge(view, [("messages", base_codec::json_arr(out))])
