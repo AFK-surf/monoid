@@ -3168,26 +3168,20 @@ fn Tree::cycle_readers_clear(self : Tree) -> Unit {
 }
 
 ///|
-/// Whether node `id` read the frame cycle (`View::cycle`) or resident clock (`View::cycle_resident`) on the current
-/// frame's clock tick.
+/// Whether node `id` read the frame cycle (`View::cycle`) on the current frame's clock tick. Resident 10 Hz marks
+/// (`View::cycle_resident`) are intentionally excluded so lists containing a working mark still keep single-group
+/// header-only scrolling (`looks_alone`) between 100 ms steps.
 pub fn Tree::node_cycles(self : Tree, id : NodeId) -> Bool {
   let at = id.at
   let gen = id.gen
   match self.cycle_readers_opt() {
     Some(readers) if !readers.is_empty() =>
       match readers.get(at) {
-        Some((g, t)) if g == gen && t == self.beat.untracked() => return true
-        _ => ()
+        Some((g, t)) if g == gen && t == self.beat.untracked() => true
+        _ => false
       }
-    _ => ()
+    _ => false
   }
-  if !self.resident_readers.is_empty() {
-    match self.resident_readers.get(at) {
-      Some((g, t)) if g == gen && t == self.resident.untracked() => return true
-      _ => ()
-    }
-  }
-  false
 }
 
 ///|
