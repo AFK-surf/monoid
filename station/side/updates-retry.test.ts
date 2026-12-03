@@ -53,16 +53,31 @@ printf '1310\\n' > "$STILLFAIL_DATA/app/BUILD"
     if (predicate()) { off(); resolve(); }
   });
   const exit = (code: string) => new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      watcher.close();
+      clearInterval(poll);
+      t.signal.removeEventListener("abort", aborted);
+    };
     const observed = () => {
+      if (settled) return;
       try {
         if (readFileSync(join(run, "update.exit"), "utf8").trim() !== code) return;
       } catch { return; }
-      watcher.close();
-      t.signal.removeEventListener("abort", aborted);
+      settled = true;
+      cleanup();
       resolve();
     };
     const watcher = watch(run, observed);
-    const aborted = () => { watcher.close(); reject(t.signal.reason); };
+    // Fallback poll: macOS FSEvents can drop directory events on a freshly created temp directory.
+    const poll = setInterval(observed, 50);
+    poll.unref();
+    const aborted = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(t.signal.reason);
+    };
     t.signal.addEventListener("abort", aborted, { once: true });
     observed();
   });
