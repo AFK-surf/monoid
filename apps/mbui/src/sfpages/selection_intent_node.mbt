@@ -347,6 +347,20 @@ fn intent_note_room(draft : String, w : Double) -> Double {
 }
 
 ///|
+// kept across runs: a lending key. A chat row lends it while reserving room for Poke notes.
+let intent_note_gutter : @view.Lent[Unit] = @view.Lent::new()
+
+///|
+/// Keep the table's scroll area in the message column while Poke cards occupy the margin.
+fn chat_table_bleed(parent : @view.View, here : MessageNodeHere) -> () -> Double {
+  if here.picture is Some(_) || parent.lent(intent_note_gutter) is Some(_) {
+    fn() { 0.0 }
+  } else {
+    fn() { row_side((here.width)()) }
+  }
+}
+
+///|
 /// The words of the message of row `row` of chat `draft` its notes are of, each lit as it is kept (a quote's flash's
 /// ground at its full).
 fn intent_note_lits(draft : String, row : String) -> Array[(String, Int64, String?)] {

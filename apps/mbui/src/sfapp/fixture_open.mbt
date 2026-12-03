@@ -497,6 +497,10 @@ pub fn open_fixture_over(mode : String, src : Source) -> Unit {
 pub fn open_fixture_src(mode : String, src : Source) -> Unit {
   // slice 8's panels over the chat (decide_fixture.mbt)
   open_decide_panels(mode, src)
+  if mode == "chat-poke-table" {
+    @sfbase.intent_note_ask(src, "ws1/st1:s-c1", "m:ts12", None, (0, [], 0), "ws1/st1", 7.0,
+      "表格渲染修复核对", "ts12", "Claude") |> ignore
+  }
   if mode == "files-add-folder" {
     @sfpages.add_favorite_folder(src, "ws1", @sfpages.favorite_stations(src, "ws1"))
   }

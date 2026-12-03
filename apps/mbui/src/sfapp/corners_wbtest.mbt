@@ -54,7 +54,9 @@ fn corners_check(lang : String, start : Int, stride? : Int = 2, press_room~ : Bo
     }
     let squeezed = squeeze_windows.contains(win.0)
     let win_inset = win.3 == 3
-    for mode in corner_modes {
+    // The Poke table fixture needs a pane wide enough to show its margin note.
+    let modes = if win.0.has_prefix("wide") { corner_modes + ["chat-poke-table"] } else { corner_modes }
+    for mode in modes {
       let at = "\{win.0}-\{lang} \{mode}"
       let t = screen_in(mode, win, lang, window_inset=win_inset)
       // (at rest, before anything is lit)
