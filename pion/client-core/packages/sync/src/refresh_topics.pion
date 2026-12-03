@@ -30,6 +30,7 @@ fn workspace_view_topics() -> Array[String] {
   [
     "workspace", "stations", "station", "stationPart", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag",
     "workspaceWays", "agentCard", "host", "way", "history", "live", "session", "sessions", "chat", "rigs", "devices",
+    "machineLogins", "machineLogin",
   ]
 }
 
@@ -54,6 +55,7 @@ pub fn topics_for_refresh(cause : RefreshCause) -> Array[String] {
       let out = topics_for_refresh(MeReread)
       out.push("notify")
       out.push("lock")
+      out.push("machineLoginScreen")
       // (the person's own lock and the grants of their phone are the account's)
       out.push("adbShare")
       out

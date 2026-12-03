@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "effect"
+import "protocol"
 
 fn mlc_sub(core : ClientCore, id : Int, topic : String, extra : String) -> String {
   match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"" + topic + "\",\"station\":\"" + OPS_WS + "/st1\"" + extra + "}}") {
@@ -122,7 +123,7 @@ test "machine logins: one told in place, a read begun before it dropped; a stati
   let gone = mlc_sub(core, 4, "machineLogin", ",\"id\":\"zz\"")
   mlc_must(gone.contains("\"value\":null"), "one not held, once told: none: " + gone)
   // a station from before: none, said so
-  core.read_machine_logins(station)
+  let _ = core.read_machine_logins(station)
   let _ = rt.run_ready()
   rdc_answer(st, "GET /machine-logins", rdc_asked(st, "GET /machine-logins") - 1, 404, "{\"code\":\"no_route\"}")
   let _ = rt.run_ready()
@@ -130,18 +131,18 @@ test "machine logins: one told in place, a read begun before it dropped; a stati
   mlc_must(mlc_field(old, "supported") == "false" && mlc_field(old, "loaded") == "true", "from before: " + base_codec::json_stringify(old))
   // the account's state let go of; a refusal with nothing held is said on its topics
   core.machine_logins.clear()
-  core.read_machine_logins(station)
+  let _ = core.read_machine_logins(station)
   let _ = rt.run_ready()
   rdc_answer(st, "GET /machine-logins", rdc_asked(st, "GET /machine-logins") - 1, 500, "{\"error\":\"boom\"}")
   let _ = rt.run_ready()
   let refused = mlc_sub(core, 6, "machineLogins", "")
   mlc_must(refused.contains("\"error\"") && refused.contains("boom"), "why said: " + refused)
   // nothing past the account: a read on its way before a clear lands for nothing, even beside one asked after it
-  core.read_machine_logins(station)
+  let _ = core.read_machine_logins(station)
   let _ = rt.run_ready()
   let before = rdc_asked(st, "GET /machine-logins") - 1
   core.machine_logins.clear()
-  core.read_machine_logins(station)
+  let _ = core.read_machine_logins(station)
   let _ = rt.run_ready()
   rdc_answer(st, "GET /machine-logins", before, 200, "{\"logins\":[{\"id\":\"x\"}]}")
   let _ = rt.run_ready()
@@ -166,7 +167,7 @@ test "machine logins: a login's terminal asked of the stream while shown, told r
   let _ = core.handle_wire("{\"id\":1,\"unsubscribe\":true}")
   mlc_must(core.events.wants_logins().join(",") == "l1", "l2 no more: " + core.events.wants_logins().join(","))
   // the list read: a screen not told is none
-  core.read_machine_logins(station)
+  let _ = core.read_machine_logins(station)
   let _ = rt.run_ready()
   rdc_answer(st, "GET /machine-logins", 0, 200, "{\"logins\":[]}")
   let _ = rt.run_ready()
@@ -182,10 +183,10 @@ test "machine logins: a read asked before the account's state was let go of neve
   let st = HeldStation::new()
   let core = mlc_core(rt, st)
   let station = OPS_WS + "/st1"
-  core.read_machine_logins(station)
+  let _ = core.read_machine_logins(station)
   let _ = rt.run_ready()
   core.machine_logins.clear()
-  core.read_machine_logins(station)
+  let _ = core.read_machine_logins(station)
   let _ = rt.run_ready()
   rdc_answer(st, "GET /machine-logins", 0, 200, "{\"logins\":[{\"id\":\"before\"}]}")
   let _ = rt.run_ready()
@@ -194,4 +195,80 @@ test "machine logins: a read asked before the account's state was let go of neve
   let _ = rt.run_ready()
   let held = core.machine_logins_held(station)
   mlc_must(held.logins.length() == 1 && base_codec::json_stringify(held.logins[0]).contains("after"), "the read after taken")
+}
+
+test "machine logins: a terminal and a refusal said in an authorization before are none in the next; both let go of with the link" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let station = OPS_WS + "/st1"
+  core.station_memory_told(station, "login-screen", mlc_json("{\"id\":\"l1\",\"full\":true,\"rows\":{\"0\":\"secret\"}}"))
+  let _ = core.read_machine_logins(station)
+  let _ = rt.run_ready()
+  rdc_answer(st, "GET /machine-logins", 0, 500, "{\"error\":\"boom\"}")
+  let _ = rt.run_ready()
+  mlc_must(mlc_sub(core, 1, "machineLoginScreen", ",\"id\":\"l1\"").contains("secret"), "the terminal as told")
+  mlc_must(mlc_sub(core, 2, "machineLogins", "").contains("boom"), "the refusal said")
+  // the authorization moves: neither said in it
+  let _ = core.auth.bump_workspace(OPS_WS)
+  let screen = mlc_sub(core, 3, "machineLoginScreen", ",\"id\":\"l1\"")
+  mlc_must(!screen.contains("secret") && screen.contains("\"waiting\":true"), "no terminal of before: " + screen)
+  let list = mlc_sub(core, 4, "machineLogins", "")
+  mlc_must(!list.contains("boom") && list.contains("\"loaded\":false"), "no refusal of before: " + list)
+  // told again in this one, then the link let go of: both go with it
+  core.station_memory_told(station, "login-screen", mlc_json("{\"id\":\"l2\",\"full\":true,\"rows\":{\"0\":\"x\"}}"))
+  core.machine_logins.errors.set(station, (protocol::CoreError::{ code: "http_500", message: "boom" }, core.station_gen(station)))
+  core.machine_logins.let_go_link(station)
+  mlc_must(core.machine_logins.screens.length() == 0 && core.machine_logins.errors.length() == 0, "let go of with the link")
+}
+
+test "machine logins: read again once nothing is held in a new authorization, and once a stream opened while confirmed again is confirmed" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let station = OPS_WS + "/st1"
+  let _ = mlc_sub(core, 1, "machineLogins", "")
+  core.machine_logins_stream_opened(station)
+  let _ = rt.run_ready()
+  rdc_answer(st, "GET /machine-logins", 0, 200, "{\"logins\":[]}")
+  let _ = rt.run_ready()
+  mlc_must(rdc_asked(st, "GET /machine-logins") == 1, "read once")
+  // the authorization moves (path A): shown again, read again, once though shown twice
+  let _ = core.auth.bump_workspace(OPS_WS)
+  let _ = mlc_sub(core, 2, "machineLogins", "")
+  let _ = mlc_sub(core, 3, "machineLogin", ",\"id\":\"l1\"")
+  let _ = rt.run_ready()
+  mlc_must(rdc_asked(st, "GET /machine-logins") == 2, "read again in the new authorization, once: " + st.seen.join(" | "))
+  rdc_answer(st, "GET /machine-logins", 1, 200, "{\"logins\":[{\"id\":\"l1\",\"name\":\"gh\",\"state\":\"code\"}]}")
+  let _ = rt.run_ready()
+  mlc_must(mlc_sub(core, 4, "machineLogin", ",\"id\":\"l1\"").contains("\"state\":\"code\""), "held again")
+  // a stream opened while its permissions are confirmed again (path B): owed, read once confirmed
+  core.machine_logins.let_go_link(station)
+  let gen = core.auth.workspace_auth_gen(OPS_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen, 2L)
+  core.machine_logins_stream_opened(station)
+  let _ = rt.run_ready()
+  mlc_must(rdc_asked(st, "GET /machine-logins") == 2 && core.machine_logins.owed.get(station).is_some(), "nothing sent, owed: " + st.seen.join(" | "))
+  mlc_must(core.confirm_cloud_auth_key(OPS_WS, "workspace:" + OPS_WS, gen, captured_cred_epoch=2L), "workspace confirmed")
+  mlc_must(core.confirm_station_auth_key(OPS_WS, "chats:" + station, gen, 2L), "station confirmed")
+  let _ = rt.run_ready()
+  mlc_must(rdc_asked(st, "GET /machine-logins") == 3 && core.machine_logins.owed.get(station).is_none(), "read once confirmed: " + st.seen.join(" | "))
+}
+
+test "machine logins: a card waiting for its station says it is offline as its link goes down" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let station = OPS_WS + "/st1"
+  mlc_must(mlc_sub(core, 1, "machineLogin", ",\"id\":\"l1\"").contains("\"waiting\":true"), "waits")
+  let _ = ops_frames(core)
+  core.note_station_link(station, ConnectionState::Reconnecting(2000))
+  let frames = base_codec::json_stringify(base_codec::json_arr(ops_frames(core)))
+  mlc_must(frames.contains("\"id\":1") && frames.contains("\"offline\""), "told offline: " + frames)
+  // held: a link moving tells nothing more of them
+  core.station_memory_told(station, "machine-logins", mlc_json("{\"login\":{\"id\":\"l1\",\"state\":\"code\"}}"))
+  let _ = ops_frames(core)
+  core.note_station_link(station, ConnectionState::Connected)
+  let after = base_codec::json_stringify(base_codec::json_arr(ops_frames(core)))
+  mlc_must(!after.contains("\"state\":\"code\""), "nothing more once held: " + after)
 }
