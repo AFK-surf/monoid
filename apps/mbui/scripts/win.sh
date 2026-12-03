@@ -255,6 +255,7 @@ reports_build() {
   (cd "$A" && cl.exe -nologo -O2 -W4 -WX -utf-8 -Isrc/host core/reports_test_win.c \
     -Fe"$(cygpath -w "$out/reports_test_win-x64.exe")" -Fo"$(cygpath -w "$out/x64/")" > "$out/build-x64.log" 2>&1) ||
     { cat "$out/build-x64.log"; return 1; }
+  MACHINE='8664 machine (x64)' check_machine "$out/reports_test_win-x64.exe" || return 1
   check_crt "$out/reports_test_win-x64.exe" || return 1
 }
 # setup: the installer (windows/setup.c) with the app as built and put (put: the program, its engine and shell, core.hbc)

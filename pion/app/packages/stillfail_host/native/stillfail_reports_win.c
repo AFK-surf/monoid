@@ -993,11 +993,26 @@ static void sf_win_addr_to_mod(void *addr, char *mod_out, size_t mod_cap, uint64
 
 #define SF_WIN_WD_STACK_SNAP (128u * 1024u)
 
+#ifndef SF_WIN_MACHINE_ARM64EC
+#define SF_WIN_MACHINE_ARM64EC 0xA641u
+#endif
+#ifndef SF_WIN_MACHINE_ARM64
+#define SF_WIN_MACHINE_ARM64 0xAA64u
+#endif
+#ifndef SF_WIN_MACHINE_AMD64
+#define SF_WIN_MACHINE_AMD64 0x8664u
+#endif
 #ifndef SF_WIN_TARGET_ATTRIBUTE_PACMASK
 #define SF_WIN_TARGET_ATTRIBUTE_PACMASK 1u
 #endif
 #ifndef SF_WIN_TARGET_ATTRIBUTE_PACMASK_LIVETARGET
 #define SF_WIN_TARGET_ATTRIBUTE_PACMASK_LIVETARGET 0xffffffffffffffffULL
+#endif
+#ifndef SF_WIN_STACK_FRAME_TYPE_INLINE
+#define SF_WIN_STACK_FRAME_TYPE_INLINE 0x02u
+#endif
+#ifndef SF_WIN_INLINE_FRAME_CONTEXT_IGNORE
+#define SF_WIN_INLINE_FRAME_CONTEXT_IGNORE 0xFFFFFFFFu
 #endif
 
 typedef struct {
@@ -1011,6 +1026,8 @@ typedef struct {
 typedef BOOL(WINAPI *sf_win_stack_walk64_fn)(DWORD, HANDLE, HANDLE, LPSTACKFRAME64, PVOID,
                                              PREAD_PROCESS_MEMORY_ROUTINE64, PFUNCTION_TABLE_ACCESS_ROUTINE64,
                                              PGET_MODULE_BASE_ROUTINE64, PTRANSLATE_ADDRESS_ROUTINE64);
+typedef BOOLEAN(NTAPI *sf_win_rtl_is_ec_code_fn)(DWORD64);
+typedef BOOL(WINAPI *sf_win_is_wow64_process2_fn)(HANDLE, USHORT *, USHORT *);
 #ifdef SYM_STKWALK_DEFAULT
 typedef BOOL(CALLBACK *sf_win_get_target_attr_fn)(HANDLE, DWORD, DWORD64, DWORD64 *);
 typedef BOOL(WINAPI *sf_win_stack_walk2_fn)(DWORD, HANDLE, HANDLE, LPSTACKFRAME_EX, PVOID,
@@ -1023,13 +1040,48 @@ static SRWLOCK sf_wd_stack_lock = SRWLOCK_INIT;
 static sf_win_wd_snap sf_wd_snap;
 static int sf_wd_dbg_tried = 0;
 static sf_win_stack_walk64_fn sf_wd_stack_walk64 = NULL;
+#if defined(_M_X64) || defined(__x86_64__)
+static sf_win_rtl_is_ec_code_fn sf_wd_is_ec_code = NULL;
+#endif
+#if defined(_M_X64) || defined(__x86_64__) || defined(SF_WIN_CAPTURE_TEST)
+static USHORT sf_wd_native_machine = 0;
+#endif
 #ifdef SYM_STKWALK_DEFAULT
 static sf_win_stack_walk2_fn sf_wd_stack_walk2 = NULL;
 #endif
+#ifdef SF_WIN_CAPTURE_TEST
+static const char *sf_wd_last_path = "none";
+static int sf_wd_last_pc0_ec = 0;
+#endif
+
+static USHORT sf_win_query_native_machine(void) {
+  HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+  sf_win_is_wow64_process2_fn fn = k32 ? (sf_win_is_wow64_process2_fn)(void *)GetProcAddress(k32, "IsWow64Process2") : NULL;
+  if (fn) {
+    USHORT proc_m = 0, native_m = 0;
+    if (fn(GetCurrentProcess(), &proc_m, &native_m) && native_m != 0) return native_m;
+  }
+#if defined(_M_ARM64) || defined(__aarch64__)
+  return (USHORT)SF_WIN_MACHINE_ARM64;
+#elif defined(_M_X64) || defined(__x86_64__)
+  return (USHORT)SF_WIN_MACHINE_AMD64;
+#else
+  return 0;
+#endif
+}
 
 static void sf_win_wd_load_dbghelp_locked(void) {
   if (sf_wd_dbg_tried) return;
   sf_wd_dbg_tried = 1;
+#if defined(_M_X64) || defined(__x86_64__) || defined(SF_WIN_CAPTURE_TEST)
+  sf_wd_native_machine = sf_win_query_native_machine();
+#endif
+#if defined(_M_X64) || defined(__x86_64__)
+  HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+  if (ntdll) {
+    sf_wd_is_ec_code = (sf_win_rtl_is_ec_code_fn)(void *)GetProcAddress(ntdll, "RtlIsEcCode");
+  }
+#endif
   // Load strictly from System32 to avoid DLL search-order hijacking; preloaded on the main thread before spawning the
   // watchdog thread so a hang inside DllMain/LoadLibrary cannot deadlock the watchdog on the loader lock.
   HMODULE mod = LoadLibraryExW(L"dbghelp.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -1047,13 +1099,11 @@ static void sf_win_wd_preload(void) {
   ReleaseSRWLockExclusive(&sf_wd_stack_lock);
 }
 
-#if defined(_M_ARM64) || defined(__aarch64__)
-static DWORD64 sf_win_arm64_strip_ptr(DWORD64 p) {
-  // Windows ARM64 user-mode virtual addresses stay within 48 bits (< 0x0001000000000000); strip upper PAC signature
-  // bits when present so RtlLookupFunctionEntry and GetModuleHandleExW resolve signed return addresses.
+static DWORD64 sf_win_strip_ptr(DWORD64 p) {
+  // Windows 64-bit user-mode virtual addresses stay within 48 bits (< 0x0001000000000000); strip upper PAC signature
+  // bits when present (ARM64 / ARM64EC) so RtlLookupFunctionEntry and GetModuleHandleExW resolve signed return pointers.
   return (p >> 48) != 0 ? (p & 0x0000FFFFFFFFFFFFULL) : p;
 }
-#endif
 
 #ifdef SYM_STKWALK_DEFAULT
 static BOOL CALLBACK sf_win_wd_get_target_attr(HANDLE hproc, DWORD attr, DWORD64 attr_data, DWORD64 *out_val) {
@@ -1097,12 +1147,12 @@ static BOOL CALLBACK sf_win_wd_read_mem(HANDLE hproc, DWORD64 addr, PVOID buf, D
 
 static PVOID CALLBACK sf_win_wd_ft_access(HANDLE hproc, DWORD64 addr) {
   (void)hproc;
+  addr = sf_win_strip_ptr(addr);
 #if defined(_M_X64) || defined(__x86_64__)
   DWORD64 base = 0;
   return (PVOID)RtlLookupFunctionEntry(addr, &base, NULL);
 #elif defined(_M_ARM64) || defined(__aarch64__)
   ULONG_PTR base = 0;
-  addr = sf_win_arm64_strip_ptr(addr);
   return (PVOID)RtlLookupFunctionEntry((ULONG_PTR)addr, &base, NULL);
 #else
   (void)addr;
@@ -1112,12 +1162,12 @@ static PVOID CALLBACK sf_win_wd_ft_access(HANDLE hproc, DWORD64 addr) {
 
 static DWORD64 CALLBACK sf_win_wd_mod_base(HANDLE hproc, DWORD64 addr) {
   (void)hproc;
+  addr = sf_win_strip_ptr(addr);
 #if defined(_M_X64) || defined(__x86_64__)
   DWORD64 base = 0;
   if (RtlLookupFunctionEntry(addr, &base, NULL) != NULL && base != 0) return base;
 #elif defined(_M_ARM64) || defined(__aarch64__)
   ULONG_PTR base = 0;
-  addr = sf_win_arm64_strip_ptr(addr);
   if (RtlLookupFunctionEntry((ULONG_PTR)addr, &base, NULL) != NULL && base != 0) return (DWORD64)base;
 #endif
   HMODULE hmod = NULL;
@@ -1131,13 +1181,15 @@ static DWORD64 CALLBACK sf_win_wd_mod_base(HANDLE hproc, DWORD64 addr) {
 
 #if defined(_M_X64) || defined(__x86_64__) || defined(_M_ARM64) || defined(__aarch64__)
 static size_t sf_win_wd_run_walk_locked(DWORD machine, const CONTEXT *orig_ctx, DWORD64 pc0, DWORD64 sp0, DWORD64 fp0,
-                                        DWORD64 *out_pcs, size_t max_frames) {
+                                        DWORD64 *out_pcs, size_t max_frames, int *used_walk2) {
+  if (used_walk2) *used_walk2 = 0;
   if (!orig_ctx || !out_pcs || max_frames == 0) return 0;
   HANDLE proc = GetCurrentProcess();
   size_t depth = 0;
   CONTEXT walk_ctx = *orig_ctx;
 #ifdef SYM_STKWALK_DEFAULT
   if (sf_wd_stack_walk2) {
+    if (used_walk2) *used_walk2 = 1;
     STACKFRAME_EX sf;
     memset(&sf, 0, sizeof sf);
     sf.StackFrameSize = sizeof sf;
@@ -1153,10 +1205,13 @@ static size_t sf_win_wd_run_walk_locked(DWORD machine, const CONTEXT *orig_ctx, 
                              sf_win_wd_mod_base, NULL, sf_win_wd_get_target_attr, SYM_STKWALK_DEFAULT)) {
         break;
       }
-      DWORD64 pc = sf.AddrPC.Offset;
-#if defined(_M_ARM64) || defined(__aarch64__)
-      pc = sf_win_arm64_strip_ptr(pc);
-#endif
+      // If win_stack.h already ran SymInitializeW(GetCurrentProcess(), ...), StackWalk2 can emit inline virtual frames
+      // that share PC and SP with their physical parent; skip them instead of tripping the duplicate-frame guard.
+      if (sf.InlineFrameContext != 0 && sf.InlineFrameContext != SF_WIN_INLINE_FRAME_CONTEXT_IGNORE &&
+          (sf.InlineFrameContext & 0xFFu) == SF_WIN_STACK_FRAME_TYPE_INLINE) {
+        continue;
+      }
+      DWORD64 pc = sf_win_strip_ptr(sf.AddrPC.Offset);
       if (!pc) break;
       if (depth > 0 && pc == prev_pc && sf.AddrStack.Offset == prev_sp) break;
       out_pcs[depth++] = pc;
@@ -1181,10 +1236,7 @@ static size_t sf_win_wd_run_walk_locked(DWORD machine, const CONTEXT *orig_ctx, 
                               sf_win_wd_mod_base, NULL)) {
         break;
       }
-      DWORD64 pc = sf.AddrPC.Offset;
-#if defined(_M_ARM64) || defined(__aarch64__)
-      pc = sf_win_arm64_strip_ptr(pc);
-#endif
+      DWORD64 pc = sf_win_strip_ptr(sf.AddrPC.Offset);
       if (!pc) break;
       if (depth > 0 && pc == prev_pc && sf.AddrStack.Offset == prev_sp) break;
       out_pcs[depth++] = pc;
@@ -1197,12 +1249,14 @@ static size_t sf_win_wd_run_walk_locked(DWORD machine, const CONTEXT *orig_ctx, 
 #endif
 
 #if defined(_M_X64) || defined(__x86_64__)
-/// Returns 1 if `pc` lies in a zero-frame x64 leaf/syscall stub (`UNWIND_INFO` has 0 unwind codes, no chained info,
-/// and no frame register), meaning `[rsp]` is strictly guaranteed by the x64 ABI to hold the caller return address.
+/// Returns 1 if pure x64 `pc` lies in a zero-frame leaf/syscall stub (either no `.pdata` entry as permitted by the x64
+/// leaf ABI, or `UNWIND_INFO` has 0 unwind codes, no chained info, and no frame register), meaning `[rsp]` holds the
+/// caller return address. Caller must verify `!RtlIsEcCode(pc)` first.
 static int sf_win_x64_is_zero_frame_leaf(DWORD64 pc) {
   DWORD64 img_base = 0;
   PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(pc, &img_base, NULL);
-  if (!rf || !img_base || !rf->UnwindData) return 0;
+  if (!rf) return 1;
+  if (!img_base || !rf->UnwindData) return 0;
   unsigned char hdr[4] = {0, 0, 0, 0};
   DWORD got = 0;
   if (!sf_win_wd_read_mem(NULL, img_base + (DWORD64)rf->UnwindData, hdr, (DWORD)sizeof hdr, &got) || got != 4) {
@@ -1218,9 +1272,9 @@ static int sf_win_x64_is_zero_frame_leaf(DWORD64 pc) {
 
 /// Captures up to `max_frames` frames of another thread without calling heap, loader, or DbgHelp locks while suspended.
 /// Copies stack bytes while suspended, resumes immediately, then unwinds offline against the frozen snapshot via
-/// StackWalk2/StackWalk64 + RtlLookupFunctionEntry (never calling SymInitializeW so it cannot collide with win_stack.h's
-/// symbol engine; note dbghelp is not formally thread-safe, so this relies on firing at 2.5 s while win_life.h's
-/// IsHungAppWindow sampler triggers at >= 5.0 s, and on avoiding all Sym* global state).
+/// StackWalk2/StackWalk64 + RtlLookupFunctionEntry. Never calls SymInitializeW itself (and skips inline virtual frames
+/// if win_stack.h already initialized dbghelp on GetCurrentProcess()); dbghelp is not formally thread-safe, so this
+/// relies on firing at 2.5 s while win_life.h's IsHungAppWindow sampler triggers at >= 5.0 s.
 static size_t sf_win_capture_thread_frames(DWORD tid, sf_win_frame *out, size_t max_frames) {
 #if defined(_M_X64) || defined(__x86_64__) || defined(_M_ARM64) || defined(__aarch64__)
   if (tid == 0 || tid == GetCurrentThreadId() || !out || max_frames == 0) return 0;
@@ -1232,6 +1286,10 @@ static size_t sf_win_capture_thread_frames(DWORD tid, sf_win_frame *out, size_t 
   size_t depth = 0;
 
   AcquireSRWLockExclusive(&sf_wd_stack_lock);
+#ifdef SF_WIN_CAPTURE_TEST
+  sf_wd_last_path = "none";
+  sf_wd_last_pc0_ec = 0;
+#endif
   CONTEXT ctx;
   memset(&ctx, 0, sizeof ctx);
   ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
@@ -1271,24 +1329,104 @@ static size_t sf_win_capture_thread_frames(DWORD tid, sf_win_frame *out, size_t 
 
   if (got_ctx) {
     sf_win_wd_load_dbghelp_locked();
+    int used_walk2 = 0;
 #if defined(_M_X64) || defined(__x86_64__)
-    DWORD machine = IMAGE_FILE_MACHINE_AMD64;
-    DWORD64 pc0 = ctx.Rip, sp0 = ctx.Rsp, fp0 = ctx.Rbp;
-#else
-    DWORD machine = IMAGE_FILE_MACHINE_ARM64;
-    DWORD64 pc0 = sf_win_arm64_strip_ptr(ctx.Pc), sp0 = ctx.Sp, fp0 = ctx.Fp;
+    DWORD64 pc0 = sf_win_strip_ptr(ctx.Rip), sp0 = ctx.Rsp, fp0 = ctx.Rbp;
+    int pc0_is_ec = (sf_wd_is_ec_code && pc0 && sf_wd_is_ec_code(pc0)) ? 1 : 0;
+    int on_arm64_host = (sf_wd_native_machine == SF_WIN_MACHINE_ARM64) ? 1 : 0;
+#ifdef SF_WIN_CAPTURE_TEST
+    sf_wd_last_pc0_ec = pc0_is_ec;
 #endif
-    depth = sf_win_wd_run_walk_locked(machine, &ctx, pc0, sp0, fp0, pcs, max_frames);
+    if (pc0_is_ec) {
+      // x64 process on Windows 11 ARM64 (Prism): system DLLs (ntdll/KERNELBASE/user32) are ARM64X executing ARM64EC
+      // code on the shared x64 CONTEXT/stack, so unwind with IMAGE_FILE_MACHINE_ARM64EC first.
+      depth = sf_win_wd_run_walk_locked(SF_WIN_MACHINE_ARM64EC, &ctx, pc0, sp0, fp0, pcs, max_frames, &used_walk2);
+#ifdef SF_WIN_CAPTURE_TEST
+      if (depth >= 2) sf_wd_last_path = used_walk2 ? "stackwalk2_ec" : "stackwalk64_ec";
+#endif
+      if (depth <= 1) {
+        size_t d_amd = sf_win_wd_run_walk_locked(IMAGE_FILE_MACHINE_AMD64, &ctx, pc0, sp0, fp0, pcs, max_frames, &used_walk2);
+        if (d_amd > depth) {
+          depth = d_amd;
+#ifdef SF_WIN_CAPTURE_TEST
+          if (depth >= 2) sf_wd_last_path = used_walk2 ? "stackwalk2" : "stackwalk64";
+#endif
+        }
+      }
+    } else {
+      depth = sf_win_wd_run_walk_locked(IMAGE_FILE_MACHINE_AMD64, &ctx, pc0, sp0, fp0, pcs, max_frames, &used_walk2);
+#ifdef SF_WIN_CAPTURE_TEST
+      if (depth >= 2) sf_wd_last_path = used_walk2 ? "stackwalk2" : "stackwalk64";
+#endif
+      if (depth <= 1 && on_arm64_host) {
+        size_t d_ec = sf_win_wd_run_walk_locked(SF_WIN_MACHINE_ARM64EC, &ctx, pc0, sp0, fp0, pcs, max_frames, &used_walk2);
+        if (d_ec > depth) {
+          depth = d_ec;
+#ifdef SF_WIN_CAPTURE_TEST
+          if (depth >= 2) sf_wd_last_path = used_walk2 ? "stackwalk2_ec" : "stackwalk64_ec";
+#endif
+        }
+      }
+    }
     if (depth == 0 && pc0) {
       pcs[0] = pc0;
       depth = 1;
     }
-#if defined(_M_X64) || defined(__x86_64__)
-    // Fallback for zero-frame x64 leaf/syscall stubs (e.g., ntdll!Nt*+0x14 under Prism ARM64X emulation) if
-    // StackWalk2/StackWalk64 stopped at frame 0: pop the ABI-guaranteed return address at [rsp] and re-seed the walk.
-    if (depth <= 1 && max_frames > 1 && pc0 && sf_wd_snap.len >= 8 && sf_win_x64_is_zero_frame_leaf(pc0)) {
+    // Fallback for ARM64EC frames when StackWalk2(ARM64EC) stopped at <= 1 frame: walk the ARM64EC x29/Rbp frame-pointer
+    // chain inside the frozen snapshot until crossing back into non-EC x64 code, then hand off to AMD64 StackWalk.
+    if (depth <= 1 && (pc0_is_ec || on_arm64_host) && sf_wd_snap.len >= 16) {
+      DWORD64 ec_pcs[SF_WIN_MAX_FRAMES];
+      size_t ec_depth = 0;
+      if (pc0 && ec_depth < max_frames) ec_pcs[ec_depth++] = pc0;
+      DWORD64 fp = fp0;
+      while (fp && (fp & 7) == 0 && ec_depth < max_frames) {
+        if (fp < sf_wd_snap.sp || fp > sf_wd_snap.sp + sf_wd_snap.len ||
+            16ULL > (sf_wd_snap.sp + sf_wd_snap.len) - fp) {
+          break;
+        }
+        DWORD64 rec[2];
+        memcpy(rec, sf_wd_snap.data + (size_t)(fp - sf_wd_snap.sp), sizeof rec);
+        DWORD64 ret_pc = sf_win_strip_ptr(rec[1]);
+        HMODULE r_mod = NULL;
+        if (!ret_pc ||
+            !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                (LPCWSTR)(uintptr_t)ret_pc, &r_mod) ||
+            !r_mod) {
+          break;
+        }
+        int ret_is_ec = (sf_wd_is_ec_code && sf_wd_is_ec_code(ret_pc)) ? 1 : 0;
+        if (!ret_is_ec) {
+          CONTEXT seed_ctx = ctx;
+          seed_ctx.Rip = ret_pc;
+          seed_ctx.Rsp = fp + 16ULL;
+          seed_ctx.Rbp = rec[0];
+          size_t rest = sf_win_wd_run_walk_locked(IMAGE_FILE_MACHINE_AMD64, &seed_ctx, ret_pc, fp + 16ULL, rec[0],
+                                                  ec_pcs + ec_depth, max_frames - ec_depth, &used_walk2);
+          if (rest > 0) {
+            ec_depth += rest;
+          } else if (ec_depth < max_frames) {
+            ec_pcs[ec_depth++] = ret_pc;
+          }
+          break;
+        }
+        ec_pcs[ec_depth++] = ret_pc;
+        if (rec[0] <= fp || (rec[0] - fp) > (4ULL * 1024ULL * 1024ULL)) break;
+        fp = rec[0];
+      }
+      if (ec_depth > depth) {
+        memcpy(pcs, ec_pcs, ec_depth * sizeof pcs[0]);
+        depth = ec_depth;
+#ifdef SF_WIN_CAPTURE_TEST
+        sf_wd_last_path = "ec_fp_handoff";
+#endif
+      }
+    }
+    // Fallback for pure x64 zero-frame leaf/syscall stubs if StackWalk2/StackWalk64 stopped at frame 0: pop the
+    // ABI-guaranteed return address at [rsp] and re-seed the walk.
+    if (depth <= 1 && max_frames > 1 && pc0 && !pc0_is_ec && sf_wd_snap.len >= 8 && sf_win_x64_is_zero_frame_leaf(pc0)) {
       DWORD64 ret_pc = 0;
       memcpy(&ret_pc, sf_wd_snap.data, sizeof ret_pc);
+      ret_pc = sf_win_strip_ptr(ret_pc);
       HMODULE ret_mod = NULL;
       if (ret_pc && ret_pc != pc0 &&
           GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -1297,29 +1435,42 @@ static size_t sf_win_capture_thread_frames(DWORD tid, sf_win_frame *out, size_t 
         CONTEXT seed_ctx = ctx;
         seed_ctx.Rip = ret_pc;
         seed_ctx.Rsp = sp0 + 8ULL;
-        size_t rest = sf_win_wd_run_walk_locked(machine, &seed_ctx, ret_pc, sp0 + 8ULL, fp0, pcs + 1, max_frames - 1);
+        size_t rest = sf_win_wd_run_walk_locked(IMAGE_FILE_MACHINE_AMD64, &seed_ctx, ret_pc, sp0 + 8ULL, fp0, pcs + 1,
+                                                max_frames - 1, &used_walk2);
         if (rest > 0) {
           depth = 1 + rest;
         } else {
           pcs[1] = ret_pc;
           depth = 2;
         }
+#ifdef SF_WIN_CAPTURE_TEST
+        sf_wd_last_path = "x64_leaf_reseed";
+#endif
       }
     }
-#elif defined(_M_ARM64) || defined(__aarch64__)
+#else
+    DWORD64 pc0 = sf_win_strip_ptr(ctx.Pc), sp0 = ctx.Sp, fp0 = ctx.Fp;
+    depth = sf_win_wd_run_walk_locked(IMAGE_FILE_MACHINE_ARM64, &ctx, pc0, sp0, fp0, pcs, max_frames, &used_walk2);
+#ifdef SF_WIN_CAPTURE_TEST
+    if (depth >= 2) sf_wd_last_path = used_walk2 ? "stackwalk2" : "stackwalk64";
+#endif
+    if (depth == 0 && pc0) {
+      pcs[0] = pc0;
+      depth = 1;
+    }
     // Fallback ARM64 frame-pointer walk inside the frozen stack snapshot if StackWalk2/StackWalk64 stopped at <= 1
     // frame; reads pristine `ctx.Lr` (unmutated by the walk) and strips PAC bits from every return address.
     if (depth <= 1 && sf_wd_snap.len >= 16) {
       depth = 0;
       if (pc0 && depth < max_frames) pcs[depth++] = pc0;
-      DWORD64 lr0 = sf_win_arm64_strip_ptr(ctx.Lr);
+      DWORD64 lr0 = sf_win_strip_ptr(ctx.Lr);
       DWORD64 fp = fp0;
       DWORD64 first_rec[2] = {0, 0};
       int have_first = 0;
       if (fp && (fp & 7) == 0 && fp >= sf_wd_snap.sp && fp <= sf_wd_snap.sp + sf_wd_snap.len &&
           16ULL <= (sf_wd_snap.sp + sf_wd_snap.len) - fp) {
         memcpy(first_rec, sf_wd_snap.data + (size_t)(fp - sf_wd_snap.sp), sizeof first_rec);
-        first_rec[1] = sf_win_arm64_strip_ptr(first_rec[1]);
+        first_rec[1] = sf_win_strip_ptr(first_rec[1]);
         have_first = 1;
       }
       HMODULE lr_mod = NULL;
@@ -1341,7 +1492,7 @@ static size_t sf_win_capture_thread_frames(DWORD tid, sf_win_frame *out, size_t 
             break;
           }
           memcpy(rec, sf_wd_snap.data + (size_t)(fp - sf_wd_snap.sp), sizeof rec);
-          rec[1] = sf_win_arm64_strip_ptr(rec[1]);
+          rec[1] = sf_win_strip_ptr(rec[1]);
         }
         HMODULE r_mod = NULL;
         if (!rec[1] ||
@@ -1354,8 +1505,15 @@ static size_t sf_win_capture_thread_frames(DWORD tid, sf_win_frame *out, size_t 
         if (rec[0] <= fp || (rec[0] - fp) > (4ULL * 1024ULL * 1024ULL)) break;
         fp = rec[0];
       }
+#ifdef SF_WIN_CAPTURE_TEST
+      if (depth >= 2) sf_wd_last_path = "arm64_fp";
+#endif
     }
 #endif
+#ifdef SF_WIN_CAPTURE_TEST
+    if (depth == 1 && strcmp(sf_wd_last_path, "none") == 0) sf_wd_last_path = "pc0_only";
+#endif
+    (void)used_walk2;
   }
   ReleaseSRWLockExclusive(&sf_wd_stack_lock);
 
@@ -1650,6 +1808,14 @@ static BOOL CALLBACK sf_win_here_init_cb(PINIT_ONCE once, PVOID param, PVOID *ct
 #elif defined(_M_X64) || defined(__x86_64__)
   sf_buf_put_str(&b, ",\"arch\":\"x64\"");
 #endif
+  {
+    USHORT native_m = sf_win_query_native_machine();
+    const char *host_arch = (native_m == SF_WIN_MACHINE_ARM64) ? "arm64" : (native_m == SF_WIN_MACHINE_AMD64) ? "x64" : NULL;
+    if (host_arch) {
+      sf_buf_put_str(&b, ",\"host_arch\":");
+      sf_buf_put_json_str(&b, host_arch);
+    }
+  }
   if (mfr[0]) {
     sf_buf_put_str(&b, ",\"$device_manufacturer\":");
     sf_buf_put_json_str(&b, mfr);

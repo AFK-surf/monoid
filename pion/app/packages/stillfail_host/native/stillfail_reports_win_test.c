@@ -436,6 +436,25 @@ static DWORD WINAPI sf_test_wd_worker_proc(LPVOID lp) {
   return (DWORD)w->sink;
 }
 
+static uint64_t sf_test_fn_begin_rva(const void *fn_ptr) {
+#if defined(_M_X64) || defined(__x86_64__)
+  DWORD64 base = 0;
+  PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry((DWORD64)(uintptr_t)fn_ptr, &base, NULL);
+  if (rf && rf->BeginAddress) return (uint64_t)rf->BeginAddress;
+#elif defined(_M_ARM64) || defined(__aarch64__)
+  ULONG_PTR base = 0;
+  PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry((ULONG_PTR)fn_ptr, &base, NULL);
+  if (rf && rf->BeginAddress) return (uint64_t)rf->BeginAddress;
+#endif
+  HMODULE hmod = NULL;
+  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         (LPCWSTR)fn_ptr, &hmod) &&
+      hmod) {
+    return (uint64_t)((uintptr_t)fn_ptr - (uintptr_t)hmod);
+  }
+  return 0;
+}
+
 static void test_watchdog_live_capture(void) {
   sf_win_frame self_frames[4];
   check("live capture refuses self", sf_win_capture_thread_frames(GetCurrentThreadId(), self_frames, 4) == 0);
@@ -460,25 +479,32 @@ static void test_watchdog_live_capture(void) {
     check("live capture worker exited", WaitForSingleObject(th, 5000) == WAIT_OBJECT_0);
     CloseHandle(th);
 
-    printf("stillfail_reports_win_test: live capture depth=%zu", depth);
-    for (size_t i = 0; i < depth && i < 8; i++) {
+    uint64_t rva_inner = sf_test_fn_begin_rva((const void *)(uintptr_t)sf_test_wd_block_inner);
+    uint64_t rva_outer = sf_test_fn_begin_rva((const void *)(uintptr_t)sf_test_wd_block_outer);
+    uint64_t rva_proc = sf_test_fn_begin_rva((const void *)(uintptr_t)sf_test_wd_worker_proc);
+
+    printf("stillfail_reports_win_test: live capture path=%s is_ec=%d native=0x%x depth=%zu want=(0x%llx,0x%llx,0x%llx)",
+           sf_wd_last_path, sf_wd_last_pc0_ec, (unsigned)sf_wd_native_machine, depth,
+           (unsigned long long)rva_inner, (unsigned long long)rva_outer, (unsigned long long)rva_proc);
+    for (size_t i = 0; i < depth && i < 10; i++) {
       printf(" [%zu]=%s+0x%llx(fn=0x%llx)", i, captured[i].module, (unsigned long long)captured[i].offset,
              (unsigned long long)captured[i].func_offset);
     }
     printf("\n");
 
-    check("live capture depth >= 2", depth >= 2);
+    check("live capture depth >= 3", depth >= 3);
     check("live capture frame 0 module", depth > 0 && captured[0].module[0] != '\0');
-    int saw_exe = 0;
-    int saw_func_off = 0;
+    int idx_inner = -1, idx_outer = -1, idx_proc = -1;
     for (size_t i = 0; i < depth; i++) {
-      if (captured[i].func_offset > 0) saw_func_off = 1;
       if (strstr(captured[i].module, ".exe") != NULL || strstr(captured[i].module, ".EXE") != NULL) {
-        saw_exe = 1;
+        if (idx_inner < 0 && rva_inner && captured[i].func_offset == rva_inner) idx_inner = (int)i;
+        if (idx_outer < 0 && rva_outer && captured[i].func_offset == rva_outer) idx_outer = (int)i;
+        if (idx_proc < 0 && rva_proc && captured[i].func_offset == rva_proc) idx_proc = (int)i;
       }
     }
-    check("live capture includes test exe caller", saw_exe);
-    check("live capture resolves func_offset", saw_func_off);
+    check("live capture resolves inner -> outer -> worker_proc in order",
+          idx_inner >= 0 && idx_outer > idx_inner && idx_proc > idx_outer);
+    check("live capture uses real unwinder", strcmp(sf_wd_last_path, "none") != 0 && strcmp(sf_wd_last_path, "pc0_only") != 0);
   }
   CloseHandle(w.ready_ev);
   CloseHandle(w.release_ev);
