@@ -1495,9 +1495,40 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   assert.equal((refused.error?.message ?? "").includes("pw-"), false);
   refuseFill = false;
 
+  // Manual item selection: core-side search and pagination (capped page, reaches beyond 6th item)
+  const manualPage1 = await ask(32, { site: "https://nothing.test", manual: true, limit: 3, offset: 0 });
+  const page1Choices = manualPage1.ok?.choices as { id: string; name: string; username: string }[];
+  assert.equal(manualPage1.ok?.manual, true);
+  assert.equal(page1Choices.length, 3);
+  assert.equal(manualPage1.ok?.hasMore, true);
+  assert.equal(typeof manualPage1.ok?.total, "number");
+  assert.ok((manualPage1.ok?.total as number) > 6);
+  assert.equal(JSON.stringify(manualPage1.ok).includes("pw-"), false);
+  const manualPage3 = await ask(321, { site: "https://nothing.test", manual: true, limit: 3, offset: 6 });
+  const page3Choices = manualPage3.ok?.choices as { id: string; name: string; username: string }[];
+  assert.ok(page3Choices.length >= 1);
+  assert.equal(page3Choices.some((c) => page1Choices.some((p1) => p1.id === c.id)), false);
+  const manualSearch = await ask(322, { site: "https://nothing.test", manual: true, query: "other" });
+  const searchChoices = manualSearch.ok?.choices as { id: string }[];
+  assert.deepEqual(searchChoices.map((c) => c.id), ["other"]);
+  assert.equal(manualSearch.ok?.total, 1);
+  assert.equal(manualSearch.ok?.hasMore, false);
+  // Overlong query is capped to 128 UTF-8 bytes without failing
+  const longQuery = await ask(323, { site: "https://nothing.test", manual: true, query: "x".repeat(300) });
+  assert.equal(longQuery.ok?.total, 0);
+  assert.deepEqual(longQuery.ok?.choices, []);
+
+  // Confirming a manually picked unlinked item fills with strict Host rule (match: 1) and does not persist memory
+  const manualFill = await ask(33, { site: "https://nothing.test", itemId: "other", account: "c", confirmed: true, expect: "ws/st", manual: true });
+  assert.equal(manualFill.ok?.filled, true);
+  assert.deepEqual(fills[5]!.body.rule, { uri: "https://nothing.test", match: 1 });
+  const nextNormal = await ask(34, { site: "https://nothing.test" });
+  assert.equal(nextNormal.error?.code, "password_no_match");
+  assert.equal(fills.length, 6);
+
   // Locked with a PIN: says to unlock where the plugin is (a PIN is not typed on the card)
   await askCall(host, core, ui, 16, "password.lock", { workspace: "ws" });
   const locked = await ask(17, { site: "https://other.test" });
   assert.equal(locked.error?.code, "password_locked");
-  assert.equal(fills.length, 5);
+  assert.equal(fills.length, 6);
 });

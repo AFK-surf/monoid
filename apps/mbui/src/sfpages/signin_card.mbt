@@ -18,11 +18,23 @@
 priv struct SignInRun {
   run : @signals.Signal[@hostapi.OpRun?]
   choices : @signals.Signal[Array[@hostapi.PasswordLogin]]
+  /// Item waiting for explicit user confirmation in `confirm_manual`.
+  confirm_item : @signals.Signal[@hostapi.PasswordLogin?]
+  manual_query : @signals.Signal[String]
+  manual_offset : @signals.Signal[Int]
+  manual_total : @signals.Signal[Int]
+  manual_has_more : @signals.Signal[Bool]
+  mut manual_req_seq : Int
   mut source : String
   /// the chat's session, which the core finds where it is now by (a chat moved to another station: its card's)
   mut session : String
   /// the station the Bitwarden list said its logins go to (its address): a pick is held to it
   mut expect : String
+  /// true when the login was manually picked without a URI match
+  mut manual : Bool
+  /// station and origin confirmed by the user for a manual 1Password fill (abort if either changes before send)
+  mut confirmed_station : String
+  mut confirmed_origin : String
   mut picked : String
   mut vault : String
   mut username : String
@@ -86,7 +98,26 @@ fn signin_run(id : String) -> SignInRun {
   match signin_runs.get(id) {
     Some(r) => r
     None => {
-      let r = { run: @signals.signal_ref(None), choices: @signals.signal([]), source: "", session: "", expect: "", picked: "", vault: "", username: "", password: "" }
+      let r = {
+        run: @signals.signal_ref(None),
+        choices: @signals.signal([]),
+        confirm_item: @signals.signal(None),
+        manual_query: @signals.signal(""),
+        manual_offset: @signals.signal(0),
+        manual_total: @signals.signal(0),
+        manual_has_more: @signals.signal(false),
+        manual_req_seq: 0,
+        source: "",
+        session: "",
+        expect: "",
+        manual: false,
+        confirmed_station: "",
+        confirmed_origin: "",
+        picked: "",
+        vault: "",
+        username: "",
+        password: "",
+      }
       signin_runs[id] = r
       r
     }
@@ -147,7 +178,156 @@ fn signin_start(core : @settings.Core, station : String, ask : SignInAsk) -> Uni
     signin_steps[ask.id] = "choosing"
     return
   }
+  let cached_all = @hostapi.op_list_cached_all()
+  if !cached_all.is_empty() && signin_op_can_manual(ask) {
+    signin_op_no_match(ask, cached_all)
+    return
+  }
   signin_op(core, station, ask, ["item", "list", "--categories", "Login", "--format", "json"], "listing")
+}
+
+///|
+/// Whether 1Password manual pick can be enforced with an exact-origin check at the station:
+/// requires a canonical secure ASCII origin and a non-Farview Chrome tab (otherwise fall back to on-screen sign-in).
+fn signin_op_can_manual(ask : SignInAsk) -> Bool {
+  !ask.farview && is_canonical_ascii_origin(ask.origin)
+}
+
+///|
+/// No 1Password login matched `ask.site`, though the vault has other logins and the station can enforce `ask.origin`:
+/// offer one-use manual item selection.
+fn signin_op_no_match(ask : SignInAsk, all : Array[@hostapi.PasswordLogin]) -> Unit {
+  signin_stop(ask.id)
+  let run = signin_run(ask.id)
+  run.source = ""
+  run.choices.set(all)
+  run.manual_query.set("")
+  run.manual_offset.set(0)
+  run.manual_total.set(all.length())
+  run.manual_has_more.set(all.length() > signin_manual_limit)
+  signin_notes[ask.id] = @sf.t("android-misc.screen.fill.none", args=[("host", ask.site)])
+  signin_steps[ask.id] = "no_match"
+}
+
+///|
+/// 手动选择条目 pressed after no match: open paginated manual selection.
+fn signin_pick_manual(core : @settings.Core, station : String, session : String, ask : SignInAsk) -> Unit {
+  let run = signin_run(ask.id)
+  run.confirm_item.set(None)
+  run.confirmed_station = ""
+  run.confirmed_origin = ""
+  run.manual = true
+  run.manual_query.set("")
+  run.manual_offset.set(0)
+  if run.source == "bitwarden" {
+    let sess = if run.session != "" { run.session } else { session }
+    signin_bitwarden_page(core, station, sess, ask, "", 0)
+    return
+  }
+  let total = run.choices.untracked().length()
+  run.manual_total.set(total)
+  run.manual_has_more.set(total > signin_manual_limit)
+  signin_steps[ask.id] = "choosing_manual"
+}
+
+///|
+/// Request one paginated manual-search page from Bitwarden in core without clearing the card's search input.
+fn signin_bitwarden_page(
+  core : @settings.Core,
+  station : String,
+  session : String,
+  ask : SignInAsk,
+  query : String,
+  offset : Int,
+) -> Unit {
+  let run = signin_run(ask.id)
+  run.source = "bitwarden"
+  run.session = session
+  run.manual = true
+  run.manual_query.set(query)
+  run.manual_offset.set(offset)
+  run.manual_req_seq = run.manual_req_seq + 1
+  let seq = run.manual_req_seq
+  if signin_steps.get(ask.id) != Some("choosing_manual") {
+    signin_steps[ask.id] = "bitwarden"
+  }
+  let params : Array[(String, Json)] = [
+    ("workspace", @settings.str(@settings.workspace_of(station))),
+    ("station", @settings.str(station)),
+    ("session", @settings.str(session)),
+    ("id", @settings.str(ask.id)),
+    ("site", @settings.str(ask.origin)),
+    ("keep", Json::boolean(signin_keep.get(ask.id).unwrap_or(true))),
+    ("manual", Json::boolean(true)),
+    ("query", @settings.str(query)),
+    ("offset", Json::number(offset.to_double())),
+    ("limit", Json::number(signin_manual_limit.to_double())),
+  ]
+  (core.call)("password.signinFill", @settings.obj(params), fn(r) {
+    match signin_runs.get(ask.id) {
+      Some(cur) if cur.manual_req_seq == seq => ()
+      _ => return
+    }
+    match r {
+      Err(e) => signin_said(ask.id, @settings.error_text(e))
+      Ok(v) => {
+        let found = @settings.items(Some(v), "choices").map(fn(c) {
+          ({ id: @settings.text(Some(c), "id"), title: @settings.text(Some(c), "name"), username: @settings.text(Some(c), "username"), vault: "" } : @hostapi.PasswordLogin)
+        })
+        let cur = signin_run(ask.id)
+        cur.expect = @settings.text(Some(v), "stationAddress")
+        signin_bitwarden_to[ask.id] = @settings.text(Some(v), "station")
+        cur.choices.set(found)
+        cur.manual_total.set(@settings.number(Some(v), "total").to_int())
+        cur.manual_offset.set(@settings.number(Some(v), "offset").to_int())
+        cur.manual_has_more.set(@settings.flag(Some(v), "hasMore"))
+        signin_steps[ask.id] = "choosing_manual"
+      }
+    }
+  })
+}
+
+///|
+/// A manual choice was clicked in `choosing_manual`: require explicit confirmation of item, exact origin, and station.
+fn signin_stage_manual(ask : SignInAsk, l : @hostapi.PasswordLogin) -> Unit {
+  let r = signin_run(ask.id)
+  r.manual = true
+  r.confirmed_station = ""
+  r.confirmed_origin = ""
+  r.confirm_item.set(Some(l))
+  signin_steps[ask.id] = "confirm_manual"
+}
+
+///|
+/// User confirmed the staged manual item: bind confirmed station & origin and send via exact-origin `fill-for`.
+fn signin_confirm_send(core : @settings.Core, station : String, ask : SignInAsk) -> Unit {
+  let r = signin_run(ask.id)
+  guard r.confirm_item.untracked() is Some(l) else { return }
+  if r.source == "bitwarden" {
+    signin_bitwarden(core, station, r.session, ask, item=l.id, account=l.username, expect=r.expect, manual=r.manual)
+    return
+  }
+  if !signin_op_can_manual(ask) {
+    signin_said(ask.id, @sf.t("android-misc.screen.fill.none", args=[("host", ask.site)]))
+    return
+  }
+  r.choices.set([])
+  r.confirm_item.set(None)
+  r.confirmed_station = station
+  r.confirmed_origin = ask.origin
+  r.picked = l.id
+  r.vault = l.vault
+  signin_op(core, station, ask, op_item_get_args(l, fields=false), "getting")
+}
+
+///|
+/// Return from `confirm_manual` back to the manual picker list.
+fn signin_back_to_manual(ask : SignInAsk) -> Unit {
+  let r = signin_run(ask.id)
+  r.confirm_item.set(None)
+  r.confirmed_station = ""
+  r.confirmed_origin = ""
+  signin_steps[ask.id] = "choosing_manual"
 }
 
 ///|
@@ -166,7 +346,7 @@ fn signin_op(_core : @settings.Core, _station : String, ask : SignInAsk, args : 
 fn signin_pick(core : @settings.Core, station : String, ask : SignInAsk, l : @hostapi.PasswordLogin) -> Unit {
   let r = signin_run(ask.id)
   if r.source == "bitwarden" {
-    signin_bitwarden(core, station, r.session, ask, item=l.id, account=l.username, expect=r.expect)
+    signin_bitwarden(core, station, r.session, ask, item=l.id, account=l.username, expect=r.expect, manual=r.manual)
     return
   }
   r.choices.set([])
@@ -302,6 +482,7 @@ fn signin_bitwarden(
   item? : String = "",
   account? : String = "",
   expect? : String = "",
+  manual? : Bool = false,
 ) -> Unit {
   signin_stop(ask.id)
   signin_steps[ask.id] = "bitwarden"
@@ -313,6 +494,9 @@ fn signin_bitwarden(
     ("site", @settings.str(ask.origin)),
     ("keep", Json::boolean(signin_keep.get(ask.id).unwrap_or(true))),
   ]
+  if manual {
+    params.push(("manual", Json::boolean(true)))
+  }
   if item != "" {
     params.push(("itemId", @settings.str(item)))
     params.push(("confirmed", Json::boolean(true)))
@@ -321,11 +505,22 @@ fn signin_bitwarden(
   }
   (core.call)("password.signinFill", @settings.obj(params), fn(r) {
     match r {
-      Err(e) => signin_said(ask.id, @settings.error_text(e))
+      Err(e) =>
+        if !manual && item == "" && @settings.text(Some(e), "code") == "password_no_match" {
+          signin_stop(ask.id)
+          let run = signin_run(ask.id)
+          run.source = "bitwarden"
+          run.session = session
+          signin_notes[ask.id] = @settings.error_text(e)
+          signin_steps[ask.id] = "no_match"
+        } else {
+          signin_said(ask.id, @settings.error_text(e))
+        }
       Ok(v) => {
         let found = @settings.items(Some(v), "choices").map(fn(c) {
           ({ id: @settings.text(Some(c), "id"), title: @settings.text(Some(c), "name"), username: @settings.text(Some(c), "username"), vault: "" } : @hostapi.PasswordLogin)
         })
+        let is_manual = manual || @settings.flag(Some(v), "manual")
         if found.is_empty() {
           if item != "" {
             signin_bitwarden_used[ask.id] = true
@@ -336,9 +531,15 @@ fn signin_bitwarden(
           run.source = "bitwarden"
           run.session = session
           run.expect = @settings.text(Some(v), "stationAddress")
+          run.manual = is_manual
           signin_bitwarden_to[ask.id] = @settings.text(Some(v), "station")
           run.choices.set(found)
-          signin_steps[ask.id] = "choosing"
+          if is_manual {
+            run.manual_total.set(@settings.number(Some(v), "total").to_int())
+            run.manual_offset.set(@settings.number(Some(v), "offset").to_int())
+            run.manual_has_more.set(@settings.flag(Some(v), "hasMore"))
+          }
+          signin_steps[ask.id] = if is_manual { "choosing_manual" } else { "choosing" }
         }
       }
     }
@@ -354,6 +555,12 @@ fn signin_took(core : @settings.Core, station : String, ask : SignInAsk) -> Unit
   run.end()
   r.run.set(None)
   let step = signin_steps.get(ask.id).unwrap_or("")
+  if r.manual && r.source == "" && (step == "getting" || step == "otp") {
+    if r.confirmed_station == "" || r.confirmed_station != station || r.confirmed_origin != ask.origin {
+      signin_stop(ask.id)
+      return
+    }
+  }
   // (a login without a one-time code: sent without one; the page asks it on the card if it wants one)
   if step == "otp" {
     let code = if d.code == 0 { d.out.trim(chars=" \n").to_owned() } else { "" }
@@ -375,7 +582,12 @@ fn signin_took(core : @settings.Core, station : String, ask : SignInAsk) -> Unit
       @hostapi.op_list_cache_keep(d.out)
       let found = @hostapi.logins_for(d.out, ask.site)
       if found.is_empty() {
-        signin_said(ask.id, @sf.t("android-misc.screen.fill.none", args=[("host", ask.site)]))
+        let all = @hostapi.all_logins(d.out)
+        if all.is_empty() || !signin_op_can_manual(ask) {
+          signin_said(ask.id, @sf.t("android-misc.screen.fill.none", args=[("host", ask.site)]))
+        } else {
+          signin_op_no_match(ask, all)
+        }
       } else if found.length() == 1 {
         signin_pick(core, station, ask, found[0])
       } else {
@@ -406,6 +618,24 @@ fn signin_took(core : @settings.Core, station : String, ask : SignInAsk) -> Unit
 /// What the password manager gave sent to the station, for the card's site only (the station types it into the tab
 /// only while it is on that site); forgotten here once it went.
 fn signin_send(core : @settings.Core, station : String, ask : SignInAsk, username : String, password : String, code : String) -> Unit {
+  let manual_op = match signin_runs.get(ask.id) {
+    Some(r) if r.manual && r.source == "" => true
+    _ => false
+  }
+  if manual_op {
+    let target_ok = match signin_runs.get(ask.id) {
+      Some(r) => r.confirmed_station != "" && r.confirmed_station == station && r.confirmed_origin == ask.origin
+      None => false
+    }
+    if !target_ok {
+      signin_stop(ask.id)
+      return
+    }
+    if !signin_op_can_manual(ask) {
+      signin_said(ask.id, @sf.t("android-misc.screen.fill.none", args=[("host", ask.site)]))
+      return
+    }
+  }
   let login : Map[String, Json] = Map([])
   if username != "" {
     login["username"] = Json::string(username)
@@ -419,12 +649,16 @@ fn signin_send(core : @settings.Core, station : String, ask : SignInAsk, usernam
   signin_stop(ask.id)
   signin_steps[ask.id] = "sending"
   // (the login an object: the core's doing keeps no copy of it)
-  let params : Json = {
+  let fields : Map[String, Json] = {
     "station": Json::string(station),
     "id": Json::string(ask.id),
     "login": Json::object(login),
     "keep": Json::boolean(signin_keep.get(ask.id).unwrap_or(true)),
   }
+  if manual_op {
+    fields["origin"] = Json::string(ask.origin)
+  }
+  let params : Json = Json::object(fields)
   (core.call)("signin.fill", params, fn(r) {
     match r {
       Ok(_) => signin_steps.remove(ask.id)

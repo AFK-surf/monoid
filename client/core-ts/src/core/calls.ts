@@ -347,7 +347,7 @@ export function counts(call: Call, name: string): boolean {
     case "vault":
       return call.name !== "state" && call.name !== "lock" && call.name !== "open" && call.name !== "browseCandidates";
     case "password":
-      return call.name !== "state" && call.name !== "lock";
+      return call.name !== "state" && call.name !== "lock" && call.name !== "signinFill";
     case "ways":
     case "stationMark":
     case "presets":

@@ -711,6 +711,218 @@ test "the chat-signin-bitwarden fixtures: the plugin on and connected; one login
 }
 
 ///|
+test "Bitwarden sign-in with no matching item offers paginated manual search and explicit confirmation" {
+  let bw_post = fn() { signin_post_with(more={ "origin": Json::string("https://www.npmjs.com"), "farview": Json::boolean(false) }) }
+  let all_items : Array[(String, String, String)] = [
+    ("b1", "Alpha", "a1"),
+    ("b2", "Beta", "a2"),
+    ("b3", "Gamma", "a3"),
+    ("b4", "Delta", "a4"),
+    ("b5", "Epsilon", "a5"),
+    ("b6", "Zeta", "a6"),
+    ("b7", "NPM Registry", "kevin"),
+  ]
+  for w in [760.0, 390.0] {
+    let calls : Array[(String, Json)] = []
+    let t = card_new(
+      w,
+      signin_bitwarden_src(calls, fn(p) {
+        if !@settings.flag(Some(p), "manual") {
+          Err({ "code": "password_no_match", "message": "Bitwarden 个人库中没有 https://www.npmjs.com 的登录条目。" })
+        } else if @settings.text(Some(p), "itemId") == "" {
+          let q = @settings.text(Some(p), "query").to_lower()
+          let offset = @settings.number(Some(p), "offset").to_int()
+          let limit = @settings.number(Some(p), "limit").to_int()
+          let filtered = all_items.filter(fn(x) { q == "" || x.1.to_lower().contains(q) || x.2.to_lower().contains(q) })
+          let end = if offset + limit > filtered.length() { filtered.length() } else { offset + limit }
+          let page : Array[Json] = []
+          for i in offset..<end {
+            let x = filtered[i]
+            page.push({ "id": Json::string(x.0), "name": Json::string(x.1), "username": Json::string(x.2) })
+          }
+          Ok({
+            "station": "Willow",
+            "stationAddress": "ws1/st1",
+            "manual": true,
+            "total": Json::number(filtered.length().to_double()),
+            "offset": Json::number(offset.to_double()),
+            "hasMore": Json::boolean(end < filtered.length()),
+            "choices": Json::array(page),
+          })
+        } else {
+          Ok({ "filled": true, "name": "NPM Registry" })
+        }
+      }),
+      bw_post,
+      begun=signin_host(NoManager),
+    )
+    t.run_for(@ui.move_most_ms)
+    signin_press(t, "用 Bitwarden 登录")
+    assert_true(card_has(t, "Bitwarden 个人库中没有 https://www.npmjs.com 的登录条目。"), msg="at \{w}")
+    assert_true(t.find("手动选择条目") is Some(_), msg="at \{w}")
+    card_audit(t, "Bitwarden no match at \{w}", 0)
+    signin_press(t, "手动选择条目")
+    assert_true(card_has(t, "选择用哪个 Bitwarden 条目登录 https://www.npmjs.com，选定后需确认再填入 Willow 上的浏览器"), msg="at \{w}")
+    assert_true(card_has(t, "第 1–4 项，共 7 项"), msg="page 1 range at \{w}")
+    assert_true(card_has(t, "Alpha · a1"), msg="at \{w}")
+    assert_false(card_has(t, "NPM Registry · kevin"), msg="7th item on next page at \{w}")
+    card_audit(t, "Bitwarden manual pick page 1 at \{w}", 0)
+    // Paginate to page 2 so the 7th item is reachable without searching
+    signin_press(t, "下一页")
+    assert_true(card_has(t, "第 5–7 项，共 7 项"), msg="page 2 range at \{w}")
+    assert_true(card_has(t, "NPM Registry · kevin"), msg="7th item visible on page 2 at \{w}")
+    // Also filter by core-side search query
+    t.click(TextField, label="搜索条目名称或用户名")
+    t.type_text("npm")
+    t.run_for(@ui.move_most_ms)
+    assert_true(card_has(t, "NPM Registry · kevin"), msg="filtered match at \{w}")
+    assert_false(card_has(t, "Alpha · a1"), msg="filtered out at \{w}")
+    // Clicking the item opens explicit confirmation before sending
+    signin_press(t, "NPM Registry · kevin")
+    assert_true(card_has(t, "确认将 NPM Registry · kevin 填入 https://www.npmjs.com（Willow）？"), msg="confirm prompt at \{w}")
+    assert_true(t.find("返回列表") is Some(_), msg="back button at \{w}")
+    card_audit(t, "Bitwarden confirm manual at \{w}", 0)
+    // Nothing sent yet until "确认填入" is pressed
+    assert_true(calls.filter(fn(c) { c.0 == "password.signinFill" && @settings.text(Some(c.1), "itemId") != "" }).is_empty())
+    t.click(Button, label="确认填入")
+    t.run_for(@ui.move_most_ms)
+    let sent = calls.filter(fn(c) { c.0 == "password.signinFill" && @settings.text(Some(c.1), "itemId") != "" })
+    assert_eq(sent.length(), 1, msg="at \{w}")
+    assert_true(@settings.flag(Some(sent[0].1), "manual"), msg="fill manual at \{w}")
+    assert_eq(@settings.text(Some(sent[0].1), "itemId"), "b7", msg="at \{w}")
+    assert_true(@settings.flag(Some(sent[0].1), "confirmed"), msg="at \{w}")
+  }
+}
+
+///|
+test "1Password manual pick enforces exact origin with TOTP and --otp, and aborts if station changes before op finishes" {
+  let other_items = "[{\"id\":\"op1\",\"title\":\"NPM Registry\",\"additional_information\":\"kevin\",\"vault\":{\"id\":\"v1\"},\"urls\":[{\"href\":\"https://registry.npmjs.org\"}]},{\"id\":\"op2\",\"title\":\"Other\",\"additional_information\":\"bob\",\"vault\":{\"id\":\"v2\"},\"urls\":[{\"href\":\"https://other.test\"}]}]"
+  let make_src = fn(calls : Array[(String, Json)]) -> Source {
+    let base = signin_src(calls~)
+    {
+      ..base,
+      call: fn(name, params, done) {
+        if name == "signin.fill" {
+          calls.push((name, params))
+          done(Ok({ "ok": true }))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+  }
+  let exact_post = fn() { signin_post_with(more={ "origin": Json::string("https://github.com"), "farview": Json::boolean(false) }) }
+  // Without exact origin (older station / Farview): manual pick is disabled and falls back to on-screen sign-in
+  let calls0 : Array[(String, Json)] = []
+  let t0 = card_new(760.0, make_src(calls0), fn() { signin_post_with() }, begun=fn() {
+    signin_reset()
+    @sf.presenters_reset()
+    @ui.fake_op_runs.clear()
+    @ui.fake_op.val = Some(fn(args) {
+      if args.contains("list") { (0, other_items, "") } else { (0, "{}", "") }
+    })
+  })
+  t0.run_for(@ui.move_most_ms)
+  signin_press(t0, "用 1Password 登录")
+  assert_true(t0.find("手动选择条目") is None)
+  // 1Password manual pick with inline TOTP still carries exact `origin`
+  let calls1 : Array[(String, Json)] = []
+  let t1 = card_new(760.0, make_src(calls1), exact_post, begun=fn() {
+    signin_reset()
+    @sf.presenters_reset()
+    @ui.fake_op_runs.clear()
+    @ui.fake_op.val = Some(fn(args) {
+      if args.contains("list") {
+        (0, other_items, "")
+      } else {
+        (0, "{\"id\":\"op1\",\"fields\":[{\"id\":\"username\",\"purpose\":\"USERNAME\",\"value\":\"kevin\"},{\"id\":\"password\",\"purpose\":\"PASSWORD\",\"value\":\"s3cret\"},{\"id\":\"otp\",\"type\":\"OTP\",\"totp\":\"246810\"}]}", "")
+      }
+    })
+  })
+  t1.run_for(@ui.move_most_ms)
+  signin_press(t1, "用 1Password 登录")
+  assert_true(t1.find("手动选择条目") is Some(_))
+  signin_press(t1, "手动选择条目")
+  assert_true(card_has(t1, "NPM Registry · kevin"))
+  signin_press(t1, "NPM Registry · kevin")
+  assert_true(t1.find("确认填入") is Some(_))
+  assert_eq(calls1.filter(fn(c) { c.0 == "signin.fill" }).length(), 0)
+  card_audit(t1, "1Password confirm manual", 0)
+  t1.click(Button, label="确认填入")
+  t1.run_for(@ui.move_most_ms)
+  let fills1 = calls1.filter(fn(c) { c.0 == "signin.fill" })
+  assert_eq(fills1.length(), 1)
+  assert_eq(@settings.text(Some(fills1[0].1), "origin"), "https://github.com")
+  assert_eq(text(field(Some(fills1[0].1), "login"), "code"), "246810")
+  // 1Password manual pick with separate `--otp` step also carries exact `origin`
+  let calls2 : Array[(String, Json)] = []
+  let t2 = card_new(760.0, make_src(calls2), exact_post, begun=fn() {
+    signin_reset()
+    @sf.presenters_reset()
+    @ui.fake_op_runs.clear()
+    @ui.fake_op.val = Some(fn(args) {
+      if args.contains("list") {
+        (0, other_items, "")
+      } else if args.contains("--otp") {
+        (0, "654321\n", "")
+      } else {
+        (0, "{\"id\":\"op1\",\"fields\":[{\"id\":\"username\",\"purpose\":\"USERNAME\",\"value\":\"kevin\"},{\"id\":\"password\",\"purpose\":\"PASSWORD\",\"value\":\"s3cret\"},{\"id\":\"otp\",\"type\":\"OTP\"}]}", "")
+      }
+    })
+  })
+  t2.run_for(@ui.move_most_ms)
+  signin_press(t2, "用 1Password 登录")
+  signin_press(t2, "手动选择条目")
+  signin_press(t2, "NPM Registry · kevin")
+  t2.click(Button, label="确认填入")
+  t2.run_for(@ui.move_most_ms)
+  let fills2 = calls2.filter(fn(c) { c.0 == "signin.fill" })
+  assert_eq(fills2.length(), 1)
+  assert_eq(@settings.text(Some(fills2[0].1), "origin"), "https://github.com")
+  assert_eq(text(field(Some(fills2[0].1), "login"), "code"), "654321")
+  // Pending 1Password manual read aborts without sending if `signin_took` runs under a different station
+  let calls3 : Array[(String, Json)] = []
+  let src3 = make_src(calls3)
+  let t3 = card_new(760.0, src3, exact_post, begun=fn() {
+    signin_reset()
+    @sf.presenters_reset()
+    @ui.fake_op_runs.clear()
+    @ui.fake_op_pending.val = false
+    @ui.fake_op.val = Some(fn(args) {
+      if args.contains("list") {
+        (0, other_items, "")
+      } else {
+        (0, "{\"id\":\"op1\",\"fields\":[{\"id\":\"username\",\"purpose\":\"USERNAME\",\"value\":\"kevin\"},{\"id\":\"password\",\"purpose\":\"PASSWORD\",\"value\":\"s3cret\"}]}", "")
+      }
+    })
+  })
+  t3.run_for(@ui.move_most_ms)
+  signin_press(t3, "用 1Password 登录")
+  signin_press(t3, "手动选择条目")
+  signin_press(t3, "NPM Registry · kevin")
+  @ui.fake_op_pending.val = true
+  t3.click(Button, label="确认填入")
+  t3.run_for(@ui.move_most_ms)
+  assert_eq(calls3.filter(fn(c) { c.0 == "signin.fill" }).length(), 0)
+  // Now op finishes, but the card is processed for a different station -> must abort without sending
+  @ui.fake_op_pending.val = false
+  let core3 : @settings.Core = {
+    topic: fn(name, params) { @signals.signal((src3.topic_read)(name, params)) },
+    call: src3.call,
+    say: fn(_) { () },
+    read_only: "",
+    open_screen: fn(_, _) { () },
+  }
+  let ask3 = match exact_post().card {
+    Some({ signin: Some(a), .. }) => a
+    _ => signin_ask_none
+  }
+  signin_took(core3, "ws1/other-station", ask3)
+  assert_eq(calls3.filter(fn(c) { c.0 == "signin.fill" }).length(), 0)
+  @ui.fake_op.val = None
+}
+
+///|
 /// What a core's answer gave, none where it refused.
 fn signin_answer_of(r : Result[Json, Json]) -> Json? {
   match r {

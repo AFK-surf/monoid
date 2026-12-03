@@ -150,7 +150,7 @@ export interface OperationParams {
   "screen.location": { screen: string; at?: string | null | undefined };
   "screen.statusBar": { screen: string; tidy: boolean };
   "screen.push": { screen: string; app: string; text: string };
-  "signin.fill": { id: string; login: unknown; keep?: boolean | null | undefined };
+  "signin.fill": { id: string; login: unknown; keep?: boolean | null | undefined; origin?: string | null | undefined };
   "signin.self": { id: string; done?: boolean | null | undefined };
   "signin.deny": { id: string };
   "memory.get": {  };

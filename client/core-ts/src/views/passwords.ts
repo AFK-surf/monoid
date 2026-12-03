@@ -1276,18 +1276,42 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         const m = mem(inner);
         if (!m.config || !bitwardenProvider(m).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
         const fallback = effectiveDefaultMatch(m);
-        const logins = siteLogins(visibleItems(m), site, fallback);
+        const manual = p.manual === true;
+        const rawQuery = typeof p.query === "string" ? capUtf8Bytes(p.query.trim(), MAX_SIGNIN_QUERY_BYTES) : "";
+        const offset = typeof p.offset === "number" && Number.isFinite(p.offset) && p.offset > 0 ? Math.floor(p.offset) : 0;
+        const limit = typeof p.limit === "number" && Number.isFinite(p.limit) && p.limit > 0
+          ? Math.min(Math.floor(p.limit), MANUAL_SIGNIN_MAX_LIMIT)
+          : MANUAL_SIGNIN_DEFAULT_LIMIT;
         // (what the card lists: the station each pick goes to, by its address, and each login's account, a pick held to both)
+        const choiceOf = (it: BitwardenItem) => ({
+          id: it.id,
+          name: capUtf8Bytes(it.name, MAX_CHOICE_FIELD_BYTES),
+          username: capUtf8Bytes(it.username ?? "", MAX_CHOICE_FIELD_BYTES),
+        });
         const listed = (of: readonly BitwardenItem[]) => ({
           station: stationName,
           stationAddress: station,
-          choices: of.slice(0, 10).map((it) => ({ id: it.id, name: it.name, username: it.username ?? "" })),
+          choices: of.slice(0, 10).map(choiceOf),
         });
+        const listedManual = (of: readonly BitwardenItem[]) => {
+          const filtered = filterManualLogins(of, rawQuery);
+          const slice = filtered.slice(offset, offset + limit);
+          return {
+            station: stationName,
+            stationAddress: station,
+            manual: true,
+            total: filtered.length,
+            offset,
+            hasMore: offset + slice.length < filtered.length,
+            choices: slice.map(choiceOf),
+          };
+        };
+        const logins = manual ? allLogins(visibleItems(m)) : siteLogins(visibleItems(m), site, fallback);
         if (logins.length === 0) {
           if (isConfiguredFolderMissing(m)) {
             return yield* fail("password_folder_missing", t("core-views.passwords.folderMissing", { folder: m.config.folderName!.trim() }));
           }
-          if (m.config.folderName?.trim() && siteLogins(m.items, site, fallback).length > 0) {
+          if (!manual && m.config.folderName?.trim() && siteLogins(m.items, site, fallback).length > 0) {
             return yield* fail("password_outside_folder", t("core-views.passwords.outsideFolder", { folder: m.config.folderName!.trim() }));
           }
           return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
@@ -1295,13 +1319,13 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         const itemId = typeof p.itemId === "string" ? p.itemId : "";
         const account = typeof p.account === "string" ? p.account : "";
         const expect = typeof p.expect === "string" ? p.expect : "";
-        if (itemId === "" || p.confirmed !== true || expect !== station) return listed(logins);
+        if (itemId === "" || p.confirmed !== true || expect !== station) return manual ? listedManual(logins) : listed(logins);
         const picked = logins.find((it) => it.id === itemId);
         if (!picked) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
-        if ((picked.username ?? "") !== account) return listed(logins);
+        if (capUtf8Bytes(picked.username ?? "", MAX_CHOICE_FIELD_BYTES) !== account) return manual ? listedManual(logins) : listed(logins);
         yield* askPerson(
           inner,
-          t("core-views.passwords.signinReason", { name: picked.name, account: picked.username || "—", host: site, station: stationName }),
+          t("core-views.passwords.signinReason", { name: capUtf8Bytes(picked.name, MAX_CHOICE_FIELD_BYTES), account: capUtf8Bytes(picked.username || "—", MAX_CHOICE_FIELD_BYTES), host: site, station: stationName }),
           "password_refused",
         );
         // (read again as the person answered: the plugin locked, turned off or its folder changed meanwhile, nothing goes;
@@ -1309,11 +1333,11 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         const m1 = mem(inner);
         if (!m1.enabled || !m1.config || !bitwardenProvider(m1).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
         const fallback1 = effectiveDefaultMatch(m1);
-        const now = siteLogins(visibleItems(m1), site, fallback1);
+        const now = manual ? allLogins(visibleItems(m1)) : siteLogins(visibleItems(m1), site, fallback1);
         const item = now.find((it) => it.id === itemId);
         if (!item) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
-        if ((item.username ?? "") !== account) return listed(now);
-        const matchedRule = matchRuleOf(item, site, fallback1);
+        if (capUtf8Bytes(item.username ?? "", MAX_CHOICE_FIELD_BYTES) !== account) return manual ? listedManual(now) : listed(now);
+        const matchedRule = matchRuleOf(item, site, fallback1) ?? (manual ? { uri: site, match: 1 } : null);
         if (matchedRule === null) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
         const code = item.totp ? totpCode(item.totp, nowS(inner)) : null;
         const body: Record<string, unknown> = {
@@ -1336,7 +1360,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
               : new CoreError("password_fill_failed", t("core-views.passwords.signinFillFailed")),
         );
         if (m1.unlocked) armLockTimer(inner);
-        return { filled: true, name: item.name };
+        return { filled: true, name: capUtf8Bytes(item.name, MAX_CHOICE_FIELD_BYTES) };
       }
 
       case "deny": {
@@ -1381,6 +1405,36 @@ function signerOrOutside(inner: Inner, ws: string): Effect.Effect<Signer, CoreEr
       ? Effect.succeed(signer)
       : Effect.fail(new CoreError("password_no_signer", t(safeMode(inner, ws) ? "core-misc.personal.outsideSafe" : "core-misc.personal.outside"))),
   );
+}
+
+const MAX_SIGNIN_QUERY_BYTES = 128;
+const MAX_CHOICE_FIELD_BYTES = 256;
+const MANUAL_SIGNIN_DEFAULT_LIMIT = 6;
+const MANUAL_SIGNIN_MAX_LIMIT = 20;
+
+const utf8Encoder = new TextEncoder();
+
+function capUtf8Bytes(s: string, maxBytes: number): string {
+  if (utf8Encoder.encode(s).byteLength <= maxBytes) return s;
+  let bytes = 0;
+  let out = "";
+  for (const ch of s) {
+    const n = utf8Encoder.encode(ch).byteLength;
+    if (bytes + n > maxBytes) break;
+    bytes += n;
+    out += ch;
+  }
+  return out;
+}
+
+function allLogins(items: readonly BitwardenItem[]): BitwardenItem[] {
+  return items.filter((it) => it.cipherType === 1 && !!it.password);
+}
+
+function filterManualLogins(items: readonly BitwardenItem[], query: string): BitwardenItem[] {
+  if (!query) return [...items];
+  const q = query.toLowerCase();
+  return items.filter((it) => it.name.toLowerCase().includes(q) || (it.username ?? "").toLowerCase().includes(q));
 }
 
 function owner(inner: Inner): Owner {

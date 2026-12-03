@@ -138,6 +138,48 @@ pub fn login_for_host(href : String, host : String) -> Bool {
   site != "" && (site == h || h.has_suffix("." + site) || site.has_suffix("." + h))
 }
 
+fn parse_op_login(o : Map[String, Json]) -> PasswordLogin? {
+  let str = fn(k : String) {
+    match o.get(k) {
+      Some(String(v)) => v
+      _ => ""
+    }
+  }
+  let id = str("id")
+  if id == "" {
+    return None
+  }
+  let username = match o.get("additional_information") {
+    Some(String(v)) => v
+    _ => ""
+  }
+  let vault = match o.get("vault") {
+    Some(Object(vo)) =>
+      match vo.get("id") {
+        Some(String(v)) => v
+        _ => ""
+      }
+    _ => ""
+  }
+  Some({ id, title: str("title"), username, vault })
+}
+
+///|
+/// All logins of `op item list --categories Login --format json`'s answer, in its order.
+pub fn all_logins(listed : String) -> Array[PasswordLogin] {
+  let out : Array[PasswordLogin] = []
+  let v = @json.parse(listed) catch { _ => return out }
+  guard v is Array(items) else { return out }
+  for it in items {
+    guard it is Object(o) else { continue }
+    match parse_op_login(o) {
+      Some(l) => out.push(l)
+      None => ()
+    }
+  }
+  out
+}
+
 ///|
 /// The logins of `op item list --categories Login --format json`'s answer whose websites are for `host`, in its order.
 pub fn logins_for(listed : String, host : String) -> Array[PasswordLogin] {
@@ -162,25 +204,10 @@ pub fn logins_for(listed : String, host : String) -> Array[PasswordLogin] {
       _ => ()
     }
     guard hrefs.iter().any(fn(h) { login_for_host(h, host) }) else { continue }
-    let str = fn(k : String) {
-      match o.get(k) {
-        Some(String(v)) => v
-        _ => ""
-      }
+    match parse_op_login(o) {
+      Some(l) => out.push(l)
+      None => ()
     }
-    let username = match o.get("additional_information") {
-      Some(String(v)) => v
-      _ => ""
-    }
-    let vault = match o.get("vault") {
-      Some(Object(vo)) =>
-        match vo.get("id") {
-          Some(String(v)) => v
-          _ => ""
-        }
-      _ => ""
-    }
-    out.push({ id: str("id"), title: str("title"), username, vault })
   }
   out
 }
@@ -278,4 +305,17 @@ pub fn op_list_cached_for(host : String) -> Array[PasswordLogin] {
     return []
   }
   logins_for(op_list_cache_json.val, host)
+}
+
+///|
+/// Returns all cached logins while the cached list is within `op_list_ttl_ms`; empty once expired or cold.
+pub fn op_list_cached_all() -> Array[PasswordLogin] {
+  if op_list_cache_at.val < 0.0 || op_list_cache_json.val == "" {
+    return []
+  }
+  if now() - op_list_cache_at.val >= op_list_ttl_ms {
+    op_list_cache_reset()
+    return []
+  }
+  all_logins(op_list_cache_json.val)
 }

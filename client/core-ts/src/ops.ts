@@ -219,7 +219,7 @@ export const PARAMS: Record<string, string> = {
   "screen.location": "screen:string at?:string",
   "screen.statusBar": "screen:string tidy:boolean",
   "screen.push": "screen:string app:string text:string",
-  "signin.fill": "id:string login:json keep?:boolean",
+  "signin.fill": "id:string login:json keep?:boolean origin?:string",
   "signin.self": "id:string done?:boolean",
   "signin.deny": "id:string",
   "memory.get": "",
@@ -840,6 +840,15 @@ function stationOp(name: string, params: unknown): Request | null {
           const v = (login as Record<string, unknown>)[k];
           if (typeof v === "string" && v !== "") given[k] = v;
         }
+      }
+      const origin = p.has("origin") ? p.str("origin").trim() : "";
+      if (origin !== "") {
+        return op(
+          "POST",
+          () => `/browser/sign-ins/${p.at("id")}/fill-for`,
+          { ...given, ...(p.has("keep") ? { keep: p.bool("keep") } : {}), site: origin, rule: { uri: origin, match: 1 } },
+          NONE,
+        );
       }
       return op("POST", () => `/browser/sign-ins/${p.at("id")}/fill`, { ...given, ...(p.has("keep") ? { keep: p.bool("keep") } : {}) }, NONE);
     }
