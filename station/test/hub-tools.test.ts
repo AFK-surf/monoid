@@ -739,6 +739,8 @@ test("waiting on a watch needs no seconds, and anything else still does", async 
     await settle();
     assert.ok((await r.refused(key, "chat_state", { kind: "waiting", for: "盯 CI" })).includes("seconds is required"));
     assert.ok((await r.refused(key, "chat_state", { kind: "waiting", for: "盯 CI", watch: true })).includes("none does"));
+    // However large, seconds are held to 3600, never refused.
+    assert.equal(await r.call(key, "chat_state", { kind: "waiting", for: "盯 CI", seconds: 1000000001 }), "Recorded state waiting: you are asked again in 3600 seconds unless something brings you back first.");
     r.store.insertJob({ id: "job_w", sessionKey: key, name: "盯 CI", command: "sleep 600", cwd: "/", port: null, token: "tw", state: "running", pgid: null, exitCode: null, startedAt: Date.now(), endedAt: null, restarts: 0, log: "/dev/null", watch: true });
     assert.equal(await r.call(key, "chat_post", { to, text: "在盯 CI", kind: "waiting", for: "盯 CI", watch: true }), `Posted to ${to}, and recorded state waiting on your watch: its notices, its end or a message bring you back.`);
     assert.equal(await r.call(key, "chat_state", { kind: "waiting", for: "盯 CI", watch: true }), "Recorded state waiting on your watch: its notices, its end or a message bring you back.");

@@ -1606,3 +1606,22 @@ test "session_send and session_history read the names agents often give their ar
   let other = aliased_tool_args("chat_post", base_codec::json_obj([("message", base_codec::json_str("x"))]))
   wc_assert(station_common::json_str_field(other, "text").is_none(), "other tools are left as given")
 }
+
+test "a wait's seconds are held to 10..3600 however large, and are needed unless it waits on a watch" {
+  let waits = [(base_codec::json_num(1000000001.0), 3600), (base_codec::json_num(1.0e300), 3600), (base_codec::json_str("1000000001"), 3600), (base_codec::json_num(5.0), 10), (base_codec::json_num(600.0), 600)]
+  for i in 0..<waits.length() {
+    let (given, want) = waits[i]
+    match parse_turn_declared("waiting", base_codec::json_obj([("for", base_codec::json_str("CI")), ("seconds", given)])) {
+      Ok(station_sessions::TurnDeclared::Waiting(_, sc, false)) => wc_assert(sc == want, "seconds " + base_codec::json_stringify(given) + " -> " + sc.to_string())
+      _ => panic("seconds " + base_codec::json_stringify(given) + " is a wait")
+    }
+  }
+  match parse_turn_declared("waiting", base_codec::json_obj([("for", base_codec::json_str("CI"))])) {
+    Err(e) => wc_assert(e.contains("seconds is required"), e)
+    Ok(_) => panic("a wait on no watch needs seconds")
+  }
+  match parse_turn_declared("waiting", base_codec::json_obj([("for", base_codec::json_str("CI")), ("watch", base_codec::json_bool(true))]), has_active_watch=true) {
+    Ok(station_sessions::TurnDeclared::Waiting(_, sc, true)) => wc_assert(sc == 60, "a watch's wait is 60 without seconds")
+    _ => panic("a wait on a watch needs no seconds")
+  }
+}

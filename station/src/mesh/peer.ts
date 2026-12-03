@@ -209,10 +209,12 @@ const ANSWER_MS = 30_000;
 
 /// What a request that got no answer in time says (each starts "peer request timed out", as callers match): a task's
 /// (`task.*`, `file.*`, `sync.*`) is asked again by its task key; a read's (`*.read`, `*.list`, `*.get`, `*.size`,
-/// `*.query`) is simply asked again; any other may have run there. Every one said the task key's (2026-12: agents asked
-/// a `session.read` or `session.message` again "by the same task key", which neither has).
+/// `*.query`, and `task.list` and `task.mirrors`, a session's lists, which have no task key) is simply asked again; any
+/// other may have run there. Every one said the task key's (2026-12: agents asked a `session.read` or `session.message`
+/// again "by the same task key", which neither has).
 export function lateWords(method: unknown): string {
   const m = typeof method === "string" ? method : "";
+  if (m === "task.list" || m === "task.mirrors") return "peer request timed out; it only reads: ask again";
   if (/^(task|file|sync)\./.test(m)) return "peer request timed out; execution may have happened — query the same task key";
   if (/\.(read|list|get|size|query)$/.test(m)) return "peer request timed out; it only reads: ask again";
   return "peer request timed out; execution may have happened";

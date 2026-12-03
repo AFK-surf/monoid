@@ -2417,32 +2417,35 @@ fn parse_turn_declared(
     if wt && !has_active_watch {
       return Err("watch: true is for waiting on a watch of yours that runs (job_start with watch); none does: leave it out, or start the watch first")
     }
-    let sc = if wt {
-      let raw_sc = jint_or(args, "seconds", 60)
-      if raw_sc < 10 { 10 } else if raw_sc > 3600 { 3600 } else { raw_sc }
-    } else {
-      let parsed_sc : Option[Int] = match base_codec::json_get(args, "seconds") {
-        Some(base_codec::Json::Num(n, _)) => {
-          if n != n || n < -1000000000.0 || n > 1000000000.0 {
-            None
-          } else {
-            Some(n.to_int())
-          }
-        }
-        Some(base_codec::Json::Str(s)) => match base_codec::parse_int64_str(s.trim()) {
-          Some(v) => Some(v.to_int())
-          None => None
-        }
-        _ => None
-      }
-      match parsed_sc {
-        Some(v) => if v < 10 { 10 } else if v > 3600 { 3600 } else { v }
-        None => return Err("seconds is required for waiting (unless watch is true): how long until the work brings you back")
+    let sc = match wait_seconds_given(args) {
+      Some(v) => v
+      None => if wt { 60 } else {
+        return Err("seconds is required for waiting (unless watch is true): how long until the work brings you back")
       }
     }
     Ok(station_sessions::TurnDeclared::Waiting(fw, sc, wt))
   } else {
     Err("kind must be \"all_done\", \"need_human\" or \"waiting\", got \"" + kind + "\"")
+  }
+}
+
+/// A wait's `seconds` as given, held to 10..3600 before it is made a whole number (Node `conversations.ts` `waitingArg`:
+/// any number, however large, is clamped, never refused; NaN is 10); `None` where none is given.
+fn wait_seconds_given(args : base_codec::Json) -> Option[Int] {
+  let n = match base_codec::json_get(args, "seconds") {
+    Some(base_codec::Json::Num(n, _)) => n
+    Some(base_codec::Json::Str(s)) => match base_codec::parse_int64_str(s.trim()) {
+      Some(v) => v.to_double()
+      None => return None
+    }
+    _ => return None
+  }
+  if n != n || n < 10.0 {
+    Some(10)
+  } else if n > 3600.0 {
+    Some(3600)
+  } else {
+    Some(n.to_int())
   }
 }
 
@@ -4290,7 +4293,7 @@ pub fn WholeAgents::build_domain_handlers(
         Ok(r) => r
         Err(e) => return station_tools::error_reply(e)
       }
-      match skill_read_nofollow(agent_home, ws_rel, eff_assets_dir, name, file, sep) {
+      match skill_read_nofollow(os_skill_fs(), agent_home, ws_rel, eff_assets_dir, name, file, sep) {
         Ok(text) => return station_tools::text_reply(text)
         Err(e) => return station_tools::error_reply(e)
       }

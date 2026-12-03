@@ -726,3 +726,143 @@ test "skill_read finds a file named in another case or without .md, and a missin
   }
   wps_assert(pick_skill_file(listed, "../SKILL.md").is_none(), "only listed files are picked")
 }
+
+/// A disk for `skill_read` (`SkillFs`) as POSIX lays it out: `lstat` follows links but the last, listing follows them
+/// all, and a nofollow read refuses a link anywhere under its root.
+fn fake_skill_fs(nodes : Map[String, (String, String, Int)]) -> SkillFs {
+  // A path with the links before its last part followed (and the last too where `last`).
+  let resolve = fn(path : String, last : Bool) -> Option[String] {
+    let parts = path.split("/")
+    let mut at = ""
+    for i in 0..<parts.length() {
+      if parts[i].length() == 0 { continue }
+      at = at + "/" + parts[i]
+      if i < parts.length() - 1 || last {
+        let mut hops = 0
+        while hops < 8 {
+          match nodes.get(at) {
+            Some((kind, target, _)) if kind == "link" => {
+              at = target
+              hops = hops + 1
+            }
+            _ => break
+          }
+        }
+      }
+    }
+    Some(at)
+  }
+  SkillFs::{
+    lstat: fn(path : String) -> Option[(String, Int)] {
+      match resolve(path, false) {
+        Some(p) => match nodes.get(p) {
+          Some((kind, _, mode)) => Some((kind, mode))
+          None => None
+        }
+        None => None
+      }
+    },
+    list: fn(path : String) -> Option[Array[String]] {
+      let dir = match resolve(path, true) {
+        Some(p) => p
+        None => return None
+      }
+      match nodes.get(dir) {
+        Some((kind, _, _)) if kind == "dir" => ()
+        _ => return None
+      }
+      let names : Array[String] = []
+      let keys = nodes.keys()
+      for i in 0..<keys.length() {
+        let k = keys[i]
+        if k.starts_with(dir + "/") && !k.slice(dir.length() + 1, k.length()).contains("/") {
+          names.push(k.slice(dir.length() + 1, k.length()))
+        }
+      }
+      Some(names)
+    },
+    read: fn(root : String, rel : String) -> Option[String] {
+      let parts = rel.split("/")
+      let mut at = root
+      for i in 0..<parts.length() {
+        at = at + "/" + parts[i]
+        match nodes.get(at) {
+          Some((kind, _, _)) if kind == "link" => return None
+          Some(_) => ()
+          None => return None
+        }
+      }
+      match nodes.get(at) {
+        Some((kind, text, _)) if kind == "file" => Some(text)
+        _ => None
+      }
+    },
+  }
+}
+
+fn skill_disk() -> Map[String, (String, String, Int)] {
+  let n : Map[String, (String, String, Int)] = Map::new()
+  let dir = fn(p : String) { n.set(p, ("dir", "", 493)) }
+  let file = fn(p : String, text : String) { n.set(p, ("file", text, 420)) }
+  dir("/h")
+  dir("/h/skills")
+  dir("/h/skills/stillfail-chats")
+  file("/h/skills/stillfail-chats/SKILL.md", "workspace index")
+  dir("/a")
+  dir("/a/skills")
+  file("/a/skills/stillfail-chats.md", "own index")
+  dir("/a/skills/stillfail-chats")
+  file("/a/skills/stillfail-chats/cards.md", "own cards")
+  // Outside the workspace, reached only by links.
+  dir("/secret")
+  file("/secret/SKILL.md", "not yours")
+  file("/secret/hidden-name.md", "not yours")
+  n.set("/h/skills/evil", ("link", "/secret", 511))
+  n
+}
+
+test "skill_read tells no file name behind a linked skill directory or a linked skills directory" {
+  let fs = fake_skill_fs(skill_disk())
+  let files = ["x.md", "SKILL.md", "hidden-name.md", "HIDDEN-NAME"]
+  for i in 0..<files.length() {
+    match skill_read_nofollow(fs, "/h", "", "", "evil", files[i], "/") {
+      Ok(t) => panic("a linked skill is not read: " + t)
+      Err(e) => wps_assert(e == "No skill \"evil\" in this workspace on this station", "linked skill dir, " + files[i] + ": " + e)
+    }
+  }
+  let linked = skill_disk()
+  linked.set("/h/skills", ("link", "/secret-skills", 511))
+  linked.set("/secret-skills", ("dir", "", 493))
+  linked.set("/secret-skills/mine", ("dir", "", 493))
+  linked.set("/secret-skills/mine/SKILL.md", ("file", "x", 420))
+  linked.set("/secret-skills/mine/hidden-name.md", ("file", "x", 420))
+  match skill_read_nofollow(fake_skill_fs(linked), "/h", "", "", "mine", "x.md", "/") {
+    Ok(t) => panic("a skill under a linked skills directory is not read: " + t)
+    Err(e) => wps_assert(!e.contains("hidden-name") && e.contains("No skill \"mine\""), "linked skills dir: " + e)
+  }
+}
+
+test "skill_read falls back file by file to the station's own skill, and lists the files of both" {
+  let fs = fake_skill_fs(skill_disk())
+  let read = fn(file : String) -> Result[String, String] { skill_read_nofollow(fs, "/h", "", "/a", "stillfail-chats", file, "/") }
+  match read("cards.md") {
+    Ok(t) => wps_assert(t == "Skill \"stillfail-chats\", file \"cards.md\"\nAvailable files: \"SKILL.md\", \"cards.md\"\n\nown cards", "own reference file: " + t)
+    Err(e) => panic("own reference file: " + e)
+  }
+  match read("CARDS") {
+    Ok(t) => wps_assert(t.ends_with("\n\nown cards"), "own reference file in another case: " + t)
+    Err(e) => panic("CARDS: " + e)
+  }
+  match read("SKILL.md") {
+    Ok(t) => wps_assert(t.ends_with("\n\nworkspace index"), "the workspace's SKILL.md first: " + t)
+    Err(e) => panic("SKILL.md: " + e)
+  }
+  match read("missing.md") {
+    Ok(_) => panic("a missing file is refused")
+    Err(e) => wps_assert(e == "No file \"missing.md\" in skill \"stillfail-chats\". Available files: \"SKILL.md\", \"cards.md\"", "missing: " + e)
+  }
+  match skill_read_nofollow(fs, "/h", "", "/a", "stillfail-chats", "../SKILL.md", "/") {
+    Ok(_) => panic("a path is refused")
+    Err(e) => wps_assert(e == "file must be a listed Markdown filename", "path: " + e)
+  }
+}

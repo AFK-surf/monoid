@@ -553,7 +553,66 @@ fn WholeDaemonRuntime::handle_local_parts_http(
   station_http::HandlerAction::Respond(station_api::json_error(404, "no such place"))
 }
 
+/// The loopback door's answer to `req`. A `tools/call` that reached its tool through `station_tool` and is refused, now
+/// or once its deferred answer comes (`station_task`, `job_*`, `secret_run`, a cross-station read), says the tool's
+/// parameters with the refusal (Node `mcp.ts` `withParameters`).
 fn WholeDaemonRuntime::handle_mcp_http(
+  self : WholeDaemonRuntime,
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  connects : station_whole::ConnectsOsRuntime,
+  copilot_door : CopilotDoorState,
+  managed_mcp : station_whole::ManagedMcpRuntime,
+  mcp_defer_capture : station_whole::DeferredMcpCapture,
+  mcp_pending : station_whole::McpPendingTable,
+  mcp_srv : station_http::HttpServer,
+  remote_connects : Map[String, RemoteConnectRecord],
+  secret_runs : SecretRunManager,
+  req : station_http::HttpRequest,
+) -> station_http::HandlerAction {
+  core.agents.mcp.indirect = None
+  let act = self.answer_mcp_http(ctx, core, connects, copilot_door, managed_mcp, mcp_defer_capture, mcp_pending, mcp_srv, remote_connects, secret_runs, req)
+  match core.agents.mcp.indirect {
+    Some(tool) => {
+      core.agents.mcp.indirect = None
+      parameters_in_reply(mcp_srv, req.conn_id, act, tool)
+    }
+    None => act
+  }
+}
+
+/// `act` with `tool`'s parameters in its refusal: now where it is the answer, else in the deferred one when it comes.
+fn parameters_in_reply(
+  mcp_srv : station_http::HttpServer,
+  conn_id : Int,
+  act : station_http::HandlerAction,
+  tool : station_tools::ToolDecl,
+) -> station_http::HandlerAction {
+  let rewrite = fn(a : station_http::HandlerAction) -> station_http::HandlerAction {
+    match a {
+      station_http::HandlerAction::Respond(r) => station_http::HandlerAction::Respond(
+        station_http::HttpResponse::{
+          status: r.status,
+          reason: r.reason,
+          headers: r.headers,
+          body: station_tools::with_parameters_in_rpc(r.body.to_string(), tool).to_bytes(),
+          chunked: r.chunked,
+          close_after: r.close_after,
+        },
+      )
+      other => other
+    }
+  }
+  match act {
+    station_http::HandlerAction::Defer => {
+      let _ = mcp_srv.rewrite_deferred_reply(conn_id, rewrite)
+      act
+    }
+    _ => rewrite(act)
+  }
+}
+
+fn WholeDaemonRuntime::answer_mcp_http(
   self : WholeDaemonRuntime,
   ctx : DaemonCtx,
   core : station_whole::WholeCore,

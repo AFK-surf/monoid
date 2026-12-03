@@ -2496,56 +2496,93 @@ pub fn ps_ws_rel_prefix_checked(ws : String, home_ws : String) -> Result[String,
   }
 }
 
+/// What `skill_read` asks of the disk, so its rules are tested without one (`os_skill_fs` is the disk's).
+pub struct SkillFs {
+  /// A path's kind (`file`, `dir`, `link`, `other`) and mode, a link never followed (`lstat`).
+  lstat : (String) -> Option[(String, Int)]
+  /// The names in a directory.
+  list : (String) -> Option[Array[String]]
+  /// The text at `rel` under `root`, refused where a part of `rel` is a link (`read_under_nofollow`).
+  read : (String, String) -> Option[String]
+}
+
+pub fn os_skill_fs() -> SkillFs {
+  SkillFs::{
+    lstat: fn(path : String) -> Option[(String, Int)] {
+      match station_sys::lstat_raw(path) {
+        Some(raw) => {
+          let (kind, _, _, mode) = ps_parse_stat_pipe(raw)
+          Some((kind, mode))
+        }
+        None => None
+      }
+    },
+    list: fn(path : String) -> Option[Array[String]] { station_sys::read_dir(path) },
+    read: fn(root : String, rel : String) -> Option[String] {
+      match station_sys::read_under_nofollow(root, rel, 0L, PEER_MEMORY_FILE_MOST.to_int64()) {
+        Some((b, _)) => Some(b.to_string())
+        None => None
+      }
+    },
+  }
+}
+
 /// Whether `full` is a skill file that may be read: a regular file (no symlink), not owner-only 0600 private.
-fn is_public_skill_file(full : String) -> Bool {
-  match station_sys::lstat_raw(full) {
-    Some(raw) => {
-      let (kind, _, _, mode) = ps_parse_stat_pipe(raw)
-      kind == "file" && !station_replica::is_private_mode(mode)
-    }
+fn is_public_skill_file(fs : SkillFs, full : String) -> Bool {
+  match (fs.lstat)(full) {
+    Some((kind, mode)) => kind == "file" && !station_replica::is_private_mode(mode)
     None => false
   }
 }
 
-/// A skill file's text at `rel` under `anchor_root`, refusing symlinks and private files.
-fn read_skill_text_nofollow(anchor_root : String, rel : String, sep : String) -> Option[String] {
-  if !is_public_skill_file(nodepath::join(sep, [anchor_root, rel])) {
-    return None
+/// Whether every directory from `root` down to `rel` is a directory itself, none a link: only then are the names in
+/// `rel` told, as only then would `read_under_nofollow` read there.
+fn is_real_dir_under(fs : SkillFs, root : String, rel : String, sep : String) -> Bool {
+  let parts = rel.split("/")
+  let mut at = ""
+  for i in 0..<parts.length() {
+    if parts[i].length() == 0 { continue }
+    at = if at.length() == 0 { parts[i] } else { at + "/" + parts[i] }
+    match (fs.lstat)(nodepath::join(sep, [root, at])) {
+      Some((kind, _)) if kind == "dir" => ()
+      _ => return false
+    }
   }
-  match station_sys::read_under_nofollow(anchor_root, rel, 0L, PEER_MEMORY_FILE_MOST.to_int64()) {
-    Some((b, _)) => Some(b.to_string())
-    None => None
-  }
+  true
 }
 
-/// A skill's files as `skill_read` lists them: `SKILL.md`, then the readable Markdown reference files in `skill_dir`.
-fn skill_files_listed(skill_dir : String, sep : String) -> Array[String] {
-  let avail : Array[String] = ["SKILL.md"]
-  match station_sys::read_dir(skill_dir) {
+/// A skill file's text at `rel` under `anchor_root`, refusing symlinks and private files.
+fn read_skill_text_nofollow(fs : SkillFs, anchor_root : String, rel : String, sep : String) -> Option[String] {
+  if !is_public_skill_file(fs, nodepath::join(sep, [anchor_root, rel])) {
+    return None
+  }
+  (fs.read)(anchor_root, rel)
+}
+
+/// A skill's files in one place under `root`: `SKILL.md` where `md_rel` (in `md_dir`) is a readable file, then the
+/// readable Markdown reference files of `dir_rel`, each only where every directory down to it is a real one (the names
+/// behind a link are never told).
+fn skill_files_at(fs : SkillFs, root : String, md_dir : String, md_rel : String, dir_rel : String, sep : String) -> Array[String] {
+  let files : Array[String] = []
+  if is_real_dir_under(fs, root, md_dir, sep) && is_public_skill_file(fs, nodepath::join(sep, [root, md_rel])) {
+    files.push("SKILL.md")
+  }
+  if !is_real_dir_under(fs, root, dir_rel, sep) {
+    return files
+  }
+  let dir = nodepath::join(sep, [root, dir_rel])
+  match (fs.list)(dir) {
     Some(entries) => {
       for i in 0..<entries.length() {
         let e = entries[i]
-        if e != "SKILL.md" && e.ends_with(".md") && is_safe_skill_component(e) && is_public_skill_file(nodepath::join(sep, [skill_dir, e])) {
-          avail.push(e)
+        if e != "SKILL.md" && e.ends_with(".md") && is_safe_skill_component(e) && is_public_skill_file(fs, nodepath::join(sep, [dir, e])) {
+          files.push(e)
         }
       }
     }
     None => ()
   }
-  avail
-}
-
-/// A station-own skill's files in the release assets, whose `SKILL.md` is `<assets_root>/skills/<name>.md`.
-fn builtin_skill_files(assets_root : String, name : String, sep : String) -> Array[String] {
-  let listed = skill_files_listed(nodepath::join(sep, [assets_root, "skills/" + name]), sep)
-  if is_public_skill_file(nodepath::join(sep, [assets_root, "skills/" + name + ".md"])) {
-    return listed
-  }
-  let refs : Array[String] = []
-  for i in 1..<listed.length() {
-    refs.push(listed[i])
-  }
-  refs
+  files
 }
 
 /// The listed file `file` names (Node `search/skills.ts` `pickSkillFile`): itself, else the one equal to it, with
@@ -2595,8 +2632,10 @@ pub fn skill_read_answer(
   }
 }
 
-/// `skill_read` in workspace `ws_rel` of `agent_home`, else among the station's own skills in `assets_dir`.
-fn skill_read_nofollow(
+/// `skill_read` in workspace `ws_rel` of `agent_home`, file by file falling back to the station's own skill of that name
+/// in `assets_dir` (`<assets_dir>/skills/<name>.md` its `SKILL.md`): listed, the files of both.
+pub fn skill_read_nofollow(
+  fs : SkillFs,
   agent_home : String,
   ws_rel : String,
   assets_dir : String,
@@ -2610,19 +2649,29 @@ fn skill_read_nofollow(
   if !is_safe_skill_component(file) {
     return Err("file must be a listed Markdown filename")
   }
-  let rel = ws_rel + "skills/" + name
-  if is_public_skill_file(nodepath::join(sep, [agent_home, rel + "/SKILL.md"])) {
-    return skill_read_answer(name, file, Some(skill_files_listed(nodepath::join(sep, [agent_home, rel]), sep)), fn(f : String) -> Option[String] {
-      read_skill_text_nofollow(agent_home, rel + "/" + f, sep)
-    })
+  let mine_dir = ws_rel + "skills/" + name
+  let mine = skill_files_at(fs, agent_home, mine_dir, mine_dir + "/SKILL.md", mine_dir, sep)
+  let own_dir = "skills/" + name
+  let own = if assets_dir.length() > 0 { skill_files_at(fs, assets_dir, "skills", own_dir + ".md", own_dir, sep) } else { [] }
+  let listed : Array[String] = []
+  for i in 0..<mine.length() {
+    listed.push(mine[i])
   }
-  let builtin = if assets_dir.length() > 0 { builtin_skill_files(assets_dir, name, sep) } else { [] }
-  if builtin.length() == 0 {
-    return skill_read_answer(name, file, None, fn(_f : String) -> Option[String] { None })
+  for i in 0..<own.length() {
+    if !mine.contains(own[i]) { listed.push(own[i]) }
   }
-  skill_read_answer(name, file, Some(builtin), fn(f : String) -> Option[String] {
-    read_skill_text_nofollow(assets_dir, if f == "SKILL.md" { "skills/" + name + ".md" } else { "skills/" + name + "/" + f }, sep)
-  })
+  let read = fn(f : String) -> Option[String] {
+    let in_mine = if mine.contains(f) { read_skill_text_nofollow(fs, agent_home, mine_dir + "/" + f, sep) } else { None }
+    match in_mine {
+      Some(t) => Some(t)
+      None => if own.contains(f) {
+        read_skill_text_nofollow(fs, assets_dir, if f == "SKILL.md" { own_dir + ".md" } else { own_dir + "/" + f }, sep)
+      } else {
+        None
+      }
+    }
+  }
+  skill_read_answer(name, file, if listed.length() == 0 { None } else { Some(listed) }, read)
 }
 
 fn handle_skill_read(
@@ -2654,7 +2703,7 @@ fn handle_skill_read(
     Ok(r) => r
     Err(e) => return PeerSessionRpcOutcome::Err(e)
   }
-  match skill_read_nofollow(agent_home, ws_rel, core.config.assets_dir, name, file, sep) {
+  match skill_read_nofollow(os_skill_fs(), agent_home, ws_rel, core.config.assets_dir, name, file, sep) {
     Ok(text) => PeerSessionRpcOutcome::Ok(base_codec::json_obj([("text", base_codec::json_str(text))]), None)
     Err(e) => PeerSessionRpcOutcome::Err(e)
   }
@@ -2882,6 +2931,7 @@ fn whole_search_local(
             }
           }
           if kind_requested(kinds, "skill") {
+            let skill_fs = os_skill_fs()
             match station_sys::read_dir(nodepath::join(sep, [ws_home, "skills"])) {
               Some(names) => {
                 let hits : Array[base_codec::Json] = []
@@ -2893,7 +2943,7 @@ fn whole_search_local(
                   for i in 0..<names.length() {
                     let sname = names[i]
                     if !is_safe_skill_component(sname) { continue }
-                    match read_skill_text_nofollow(agent_home, ws_rel + "skills/" + sname + "/SKILL.md", sep) {
+                    match read_skill_text_nofollow(skill_fs, agent_home, ws_rel + "skills/" + sname + "/SKILL.md", sep) {
                       Some(text) => {
                         let sc = station_api::skill_match_score(sname, station_api::skill_front_description(text), text, words, sub_tokens)
                         if sc > 0 { scored.push((sc, sname, text)) }
@@ -2927,7 +2977,7 @@ fn whole_search_local(
                   for i in 0..<names.length() {
                     let sname = names[i]
                     if !is_safe_skill_component(sname) { continue }
-                    match read_skill_text_nofollow(agent_home, ws_rel + "skills/" + sname + "/SKILL.md", sep) {
+                    match read_skill_text_nofollow(skill_fs, agent_home, ws_rel + "skills/" + sname + "/SKILL.md", sep) {
                       Some(text) if station_api::has_all_terms(sname + " " + text, words) => {
                         if hits.length() >= limit { more = true; break }
                         hits.push(base_codec::json_obj([

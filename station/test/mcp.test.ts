@@ -178,6 +178,23 @@ test("a tool refused through station_tool says its parameters with the refusal; 
   assert.equal(direct.content[0].text, "name is required");
 });
 
+test("a tool whose content is a refusal says its parameters through station_tool, every item kept", async () => {
+  const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
+  const managed: Tool = {
+    name: "secret_save",
+    description: "A managed server's tool.",
+    inputSchema: { type: "object", properties: { q: { type: "string", description: "What to ask." } } },
+    run: async () => "",
+    content: async () => ({ content: [image, { type: "text", text: "q is required" }, { type: "text", text: "see the server's log" }], isError: true }),
+  };
+  const e = new McpEndpoint(() => "s", [...station().filter((t) => t.name !== "secret_save"), managed, sized("slack_api", 3000)], undefined, () => ({ budget: AGY_TOOL_BUDGET }));
+  const via = ((await rpc(e, "t", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: INDIRECT, arguments: { name: "secret_save", arguments: {} } } })).body as any).result;
+  assert.equal(via.isError, true);
+  assert.deepEqual(via.content, [image, { type: "text", text: 'q is required\n\nsecret_save takes: {"type":"object","properties":{"q":{"type":"string"}}}' }, { type: "text", text: "see the server's log" }]);
+  const direct = ((await rpc(e, "t", { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "secret_save", arguments: {} } })).body as any).result;
+  assert.deepEqual(direct.content, [image, { type: "text", text: "q is required" }, { type: "text", text: "see the server's log" }]);
+});
+
 test("hidden tools are omitted from tools/list and station_tool, yet remain callable for older sessions", async () => {
   const all = [sized("chat_post", 400), sized("chat_list", 400), ...HIDDEN.map((n) => sized(n, 300))];
   const e = new McpEndpoint(() => "s", all);

@@ -187,6 +187,14 @@ export function withParameters(message: string, tool: Tool): string {
   return `${message}\n\n${tool.name} takes: ${JSON.stringify(undescribed(tool.inputSchema))}`;
 }
 
+/// A refusal's content (`Tool.content`'s) with the tool's parameters added to its first text, every item kept
+/// (Pion `mcp_server.pion` `with_parameters`).
+export function withParametersIn(content: readonly Content[], tool: Tool): Content[] {
+  const at = content.findIndex((c) => c.type === "text");
+  if (at < 0) return [...content, { type: "text", text: withParameters("", tool).trimStart() }];
+  return content.map((c, i) => (i === at && c.type === "text" ? { ...c, text: withParameters(c.text, tool) } : c));
+}
+
 const undescribed = (schema: unknown): unknown => {
   if (Array.isArray(schema)) return schema.map(undescribed);
   if (schema === null || typeof schema !== "object") return schema;
@@ -398,7 +406,8 @@ export class McpEndpoint {
           if (tool.content) {
             const { content, isError } = await tool.content(session, args, signal);
             if (span && traces) traces.endInternal(span, "mcp.tool", toolAttrs(isError ? "tool_error" : undefined), isError === true, { alwaysKeep: false, slowMs: 500 });
-            return reply({ result: { content, ...(isError ? { isError: true } : {}) } });
+            const said = isError === true && reached !== undefined ? withParametersIn(content, reached) : content;
+            return reply({ result: { content: said, ...(isError ? { isError: true } : {}) } });
           }
           const said = await tool.run(session, args, signal);
           if (span && traces) traces.endInternal(span, "mcp.tool", toolAttrs(), false, { alwaysKeep: false, slowMs: 500 });
