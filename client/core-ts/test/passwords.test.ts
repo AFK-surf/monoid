@@ -1541,6 +1541,41 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
     },
   ];
   await askCall(host, core, ui, 341, "password.sync", { workspace: "ws" });
+  // List first so core records the full username shown to the person.
+  const listedLong = await ask(340, { site: "https://nothing.test", manual: true, query: "Long User" });
+  assert.equal((listedLong.ok?.choices as any[])?.[0]?.id, "long-u");
+  assert.equal((listedLong.ok?.choices as any[])?.[0]?.username, prefix256);
+
+  // If a sync mutates the username suffix past byte 256 between list and Confirm,
+  // reject BEFORE askPerson (biometricAsks must not increment) and return the refreshed list.
+  extraCiphers = [
+    {
+      id: "long-u",
+      type: 1,
+      organizationId: null,
+      deletedDate: null,
+      name: enc("Long User"),
+      login: { username: enc(prefix256 + "-mid"), password: enc("pw-long"), uris: [] },
+    },
+  ];
+  await askCall(host, core, ui, 345, "password.sync", { workspace: "ws" });
+  const asksBeforePreConfirm = biometricAsks;
+  const changedBeforeApproval = await ask(346, {
+    site: "https://nothing.test",
+    itemId: "long-u",
+    account: prefix256,
+    confirmed: true,
+    expect: "ws/st",
+    manual: true,
+    query: "Long User",
+  });
+  assert.equal(biometricAsks, asksBeforePreConfirm, "must reject before askPerson when suffix changed after list");
+  assert.equal(changedBeforeApproval.ok?.filled, undefined);
+  assert.ok(Array.isArray(changedBeforeApproval.ok?.choices));
+  assert.equal(fills.length, 6);
+
+  // Now the refreshed list recorded `-mid`; if a sync mutates the suffix DURING askPerson,
+  // post-approval re-read must also reject and refuse to fill.
   const prevAsk = host.secureAsk;
   host.secureAsk = () => Effect.promise(async () => {
     biometricAsks += 1;
@@ -1567,6 +1602,7 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   host.secureAsk = prevAsk;
   extraCiphers = [];
   await askCall(host, core, ui, 344, "password.sync", { workspace: "ws" });
+  assert.equal(biometricAsks, asksBeforePreConfirm + 1);
   assert.equal(changedDuringApproval.ok?.filled, undefined);
   assert.ok(Array.isArray(changedDuringApproval.ok?.choices));
   assert.equal(fills.length, 6);

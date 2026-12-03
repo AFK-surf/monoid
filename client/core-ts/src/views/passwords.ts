@@ -141,6 +141,8 @@ type MemState = {
   history: Map<string, Map<string, PasswordHistoryEntry>>;
   /// Settled request ids in this run (prevents stale station reads from resurrecting them).
   settled: Map<string, { status: string; provider?: string; matchedName?: string }>;
+  /// Full usernames shown to the person per `(signinId, station, itemId)` so confirmation binds full identity, not a 256-byte prefix.
+  signinShownUsernames: Map<string, string>;
   /// Subscribers' reactive invalidation marks.
   seen: Marks;
 };
@@ -169,6 +171,7 @@ function mem(inner: Inner): MemState {
       requests: new Map(),
       history: new Map(),
       settled: new Map(),
+      signinShownUsernames: new Map(),
       seen: new Marks(),
     };
     mems.set(inner, m);
@@ -321,6 +324,7 @@ function clearUnlockedMemory(inner: Inner): void {
   m.tokenExpiresAt = 0;
   m.items = [];
   m.folders = [];
+  m.signinShownUsernames.clear();
   m.policyDefaultMatch = null;
   m.lastSyncAt = 0;
 }
@@ -1283,11 +1287,16 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           ? Math.min(Math.floor(p.limit), MANUAL_SIGNIN_MAX_LIMIT)
           : MANUAL_SIGNIN_DEFAULT_LIMIT;
         // (what the card lists: the station each pick goes to, by its address, and each login's account, a pick held to both)
-        const choiceOf = (it: BitwardenItem) => ({
-          id: it.id,
-          name: capUtf8Bytes(it.name, MAX_CHOICE_FIELD_BYTES),
-          username: capUtf8Bytes(it.username ?? "", MAX_CHOICE_FIELD_BYTES),
-        });
+        const shownKey = (entryId: string) => `${id}\0${station}\0${entryId}`;
+        const choiceOf = (it: BitwardenItem) => {
+          if (m.signinShownUsernames.size > 512) m.signinShownUsernames.clear();
+          m.signinShownUsernames.set(shownKey(it.id), it.username ?? "");
+          return {
+            id: it.id,
+            name: capUtf8Bytes(it.name, MAX_CHOICE_FIELD_BYTES),
+            username: capUtf8Bytes(it.username ?? "", MAX_CHOICE_FIELD_BYTES),
+          };
+        };
         const listed = (of: readonly BitwardenItem[]) => ({
           station: stationName,
           stationAddress: station,
@@ -1323,7 +1332,16 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         const picked = logins.find((it) => it.id === itemId);
         if (!picked) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
         const pickedUsername = picked.username ?? "";
-        if (capUtf8Bytes(pickedUsername, MAX_CHOICE_FIELD_BYTES) !== account) return manual ? listedManual(logins) : listed(logins);
+        const truncatedUsername = capUtf8Bytes(pickedUsername, MAX_CHOICE_FIELD_BYTES);
+        const shownUsername = m.signinShownUsernames.get(shownKey(picked.id));
+        if (
+          truncatedUsername !== account ||
+          (shownUsername !== undefined
+            ? pickedUsername !== shownUsername
+            : truncatedUsername !== pickedUsername)
+        ) {
+          return manual ? listedManual(logins) : listed(logins);
+        }
         yield* askPerson(
           inner,
           t(manual ? "core-views.passwords.signinReasonManual" : "core-views.passwords.signinReason", {
@@ -1365,6 +1383,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
               ? new CoreError("password_farview_unsupported", t("core-views.passwords.signinFarviewUnsupported"))
               : new CoreError("password_fill_failed", t("core-views.passwords.signinFillFailed")),
         );
+        m1.signinShownUsernames.delete(shownKey(item.id));
         if (m1.unlocked) armLockTimer(inner);
         return { filled: true, name: capUtf8Bytes(item.name, MAX_CHOICE_FIELD_BYTES) };
       }
