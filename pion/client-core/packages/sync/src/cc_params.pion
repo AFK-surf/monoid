@@ -14,6 +14,10 @@ pub enum ParamKind {
   F64
   Strings
   Pairs
+  U32
+  Value
+  Values
+  U64s
 }
 
 /// Whether it must be there (`req`), is its kind's default when absent (`default`), or is null when absent or null
@@ -62,6 +66,10 @@ fn param_expect(kind : ParamKind) -> String {
     ParamKind::F64 => "f64"
     ParamKind::Strings => "a sequence"
     ParamKind::Pairs => "a sequence"
+    ParamKind::U32 => "u32"
+    ParamKind::Value => "any valid JSON value"
+    ParamKind::Values => "a sequence"
+    ParamKind::U64s => "a sequence"
   }
 }
 
@@ -69,6 +77,33 @@ fn param_expect(kind : ParamKind) -> String {
 fn param_check(v : base_codec::Json, kind : ParamKind) -> Result[base_codec::Json, String] {
   let wrong = "invalid type: " + param_what(v) + ", expected " + param_expect(kind)
   match kind {
+    ParamKind::Value => Ok(v)
+    ParamKind::Values => match v {
+      base_codec::Json::Arr(_) => Ok(v)
+      _ => Err(wrong)
+    }
+    ParamKind::U32 => match v {
+      base_codec::Json::Num(d, _) => if !param_is_integer(d) {
+        Err(wrong)
+      } else if d < 0.0 || d > 4294967295.0 {
+        Err("invalid value: " + param_what(v) + ", expected u32")
+      } else {
+        Ok(v)
+      }
+      _ => Err(wrong)
+    }
+    ParamKind::U64s => match v {
+      base_codec::Json::Arr(xs) => {
+        for x in xs {
+          match param_check(x, ParamKind::U64) {
+            Err(e) => return Err(e)
+            Ok(_) => ()
+          }
+        }
+        Ok(v)
+      }
+      _ => Err(wrong)
+    }
     ParamKind::Str => match v {
       base_codec::Json::Str(_) => Ok(v)
       _ => Err(wrong)
@@ -132,8 +167,9 @@ fn param_default(kind : ParamKind) -> base_codec::Json {
   match kind {
     ParamKind::Str => base_codec::json_str("")
     ParamKind::Bool => base_codec::json_bool(false)
-    ParamKind::U64 | ParamKind::F64 => base_codec::json_int(0)
-    ParamKind::Strings | ParamKind::Pairs => base_codec::json_arr([])
+    ParamKind::U64 | ParamKind::U32 | ParamKind::F64 => base_codec::json_int(0)
+    ParamKind::Strings | ParamKind::Pairs | ParamKind::Values | ParamKind::U64s => base_codec::json_arr([])
+    ParamKind::Value => base_codec::json_null()
   }
 }
 

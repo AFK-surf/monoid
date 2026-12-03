@@ -384,7 +384,11 @@ describe("remote", { concurrency: true }, () => {
       await assert.rejects(filePath(dir, path, true), Error, path);
     }
     symlinkSync("/tmp", join(dir, "link"));
-    await assert.rejects(filePath(dir, "link/file", true));
+    // Still refused, saying which part of the path is the link.
+    await assert.rejects(filePath(dir, "link/file", true), (e: Error) => e.message === "file path contains a symbolic link: link. Transfers never follow links: name the file by a path without one");
+    mkdirSync(join(dir, "real"));
+    symlinkSync(join(dir, "real"), join(dir, "real", "loop"));
+    await assert.rejects(filePath(dir, "real/loop/x", false), (e: Error) => e.message.startsWith(`file path contains a symbolic link: ${join("real", "loop")}.`));
     await assert.rejects(filePath(join(dir, "link"), "file", true));
     assert.ok((await filePath(dir, "nested/file", true)).startsWith(dir));
     assert.equal(await filePath(dir, "a/./b", false), join(dir, "a", "b"), "a . inside is no component, as Path::components has it");
@@ -873,11 +877,12 @@ describe("remote", { concurrency: true }, () => {
     writeFileSync(join(nonMirror, "keep"), "work\n");
     const listed = await use("station_task", { station: "B", action: "mirrors" });
     assert.deepEqual(listed.mirrors.map((m: Json) => [m.name, m.busy]).sort(), [["busy", true], ["idle", false]]);
-    await assert.rejects(use("station_task", { station: "B", action: "clean", mirror: "busy" }), /in use/);
+    // Refused, saying which task holds it.
+    await assert.rejects(use("station_task", { station: "B", action: "clean", mirror: "busy" }), (e: Error) => e.message === "mirror is in use by a task or sync: task two is running in busy on this station; wait for it or stop it");
     assert.ok(existsSync(busyPath), "a running task's directory remains");
     const sync = join(room, "sync", "idle");
     mkdirSync(sync, { recursive: true });
-    await assert.rejects(use("station_task", { station: "B", action: "clean", mirror: "idle" }), /in use/);
+    await assert.rejects(use("station_task", { station: "B", action: "clean", mirror: "idle" }), (e: Error) => e.message.startsWith("mirror is in use by a task or sync: "));
     const old = new Date(Date.now() - 2 * 3600 * 1000);
     utimesSync(sync, old, old);
     const syncing = await use("station_task", { station: "B", action: "mirrors" });
@@ -1020,7 +1025,11 @@ describe("remote", { concurrency: true }, () => {
     assert.deepEqual(down, { downloaded: join(home, "out.txt"), bytes: input.length });
     assert.equal(readFileSync(join(home, "out.txt"), "utf8"), input.toUpperCase());
     await assert.rejects(use("station_file", { station: "B", key: "k1", direction: "download", path: "out.txt", local: "out.txt" }), /already exists/);
-    await assert.rejects(use("station_file", { station: "B", key: "k1", direction: "download", path: "out.txt", local: "/elsewhere/out.txt" }), /inside this session workspace/);
+    // Refusals say what to do next: the workspace the local file must be in, a key to prepare first.
+    await assert.rejects(use("station_file", { station: "B", key: "k1", direction: "download", path: "out.txt", local: "/elsewhere/out.txt" }), (e: Error) => e.message === `local file must be inside this session workspace (${home}): name the file by a path in it, or relative to it`);
+    await assert.rejects(use("station_file", { station: "B", key: "unprepared", direction: "download", path: "out.txt", local: "other.txt" }), (e: Error) => e.message === 'unknown task "unprepared" on B: check that station, key, and session match the task whose output you want (station_task action="list" shows this session\'s tasks on that station)');
+    writeFileSync(join(home, "upload.txt"), "in\n");
+    await assert.rejects(use("station_file", { station: "B", key: "unprepared", direction: "upload", path: "in.txt", local: "upload.txt" }), (e: Error) => e.message === 'unknown task "unprepared" on B: call station_task action="prepare" with this key first (not in parallel with station_file) and wait for prepared: true');
     // The chat closed: the target's directory for it goes.
     const room = b.remote.room("ws", "A", "s1");
     assert.ok(existsSync(room));

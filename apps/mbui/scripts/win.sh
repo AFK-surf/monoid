@@ -278,8 +278,21 @@ reports_build() {
 # ARM64's (MBUI_WIN_ARCH=arm64): x64's, which packs, and out/setup-bare-arm64, the program the installer is, built by
 # clang-cl for aarch64 with ARM64's libraries (mbui's win.sh arm64_env), never run here.
 setup_bare() {
-  setup_bare_for x64 || return 1
-  [ "$ARCH" = x64 ] || setup_bare_for "$ARCH"
+  if [ "$ARCH" = x64 ]; then
+    setup_bare_for x64
+    return $?
+  fi
+  # x64 (out/setup-bare) and the target arch (out/setup-bare-<arch>) write to disjoint directories, so compile both
+  # concurrently rather than paying cl.exe + clang-cl.exe back to back on ARM64 releases.
+  local pid_x64 pid_arch rc_x64=0 rc_arch=0
+  setup_bare_for x64 &
+  pid_x64=$!
+  setup_bare_for "$ARCH" &
+  pid_arch=$!
+  wait "$pid_x64" || rc_x64=$?
+  wait "$pid_arch" || rc_arch=$?
+  [ "$rc_x64" -eq 0 ] || return "$rc_x64"
+  [ "$rc_arch" -eq 0 ] || return "$rc_arch"
 }
 setup_bare_for() {
   local out=$A/out/setup-bare

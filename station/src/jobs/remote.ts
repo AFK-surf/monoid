@@ -298,9 +298,10 @@ export async function filePath(root: string, relative: string, create: boolean):
   });
   if (bad || parts.length === 0) throw new Error("file path must be relative, without . or ..");
   let out = root;
-  for (const part of parts) {
+  for (const [i, part] of parts.entries()) {
     out = join(out, part);
-    if (await isLink(out)) throw new Error("file path contains a symbolic link");
+    // Which part is the link, so the agent can name the file another way.
+    if (await isLink(out)) throw new Error(`file path contains a symbolic link: ${join(...parts.slice(0, i + 1))}. Transfers never follow links: name the file by a path without one`);
   }
   if (create) await mkdir(dirname(out), { recursive: true });
   return out;

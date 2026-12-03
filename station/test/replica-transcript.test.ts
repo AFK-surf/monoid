@@ -499,11 +499,13 @@ test("E2E (MoonBit reader + Mock S3 + PeerPlace): chunk dedup, includeTranscript
     assert.ok(![...s3NoTr.objects.keys()].some((k) => k.includes(tag)), "no encrypted transcript chunk object in r2chat bucket");
   }
 
-  // Verify PeerPlace also received all transcript chunks
+  // A keeper station holds the chats alone: no transcript chunk
   const heldPeer = await copiesB.kept.held(HOME, originId);
   for (const h of tfHashes) {
-    assert.ok(heldPeer.files.includes(h), `PeerPlace has transcript chunk ${h}`);
+    if (attHashes.includes(h)) continue;
+    assert.ok(!heldPeer.files.includes(h), `PeerPlace (a keeper) MUST NOT have transcript chunk ${h}`);
   }
+  for (const h of attHashes) assert.ok(heldPeer.files.includes(h), "PeerPlace has the chat's attachment");
 
   // Append to Claude transcript on A, verify only 1 new tail chunk is uploaded to r2full (prefix chunks reused!)
   const putsBefore = s3WithTr.puts.length;
@@ -605,13 +607,11 @@ test("E2E (MoonBit reader + Mock S3 + PeerPlace): chunk dedup, includeTranscript
   await copiesD.restore(HOME, originId, head.gen, { station: peerId });
   const readyPeer = takeBack(dataRestoredPeer, dbRestoredPeer, 1_700_000_200_000);
   assert.ok(readyPeer !== null);
+  // (the chats come back from a keeper, what the runtimes ran by does not: a chat goes on afresh, `resumeLost`)
   const peerClaudeProj = claudeProject(moved(s.claudeRoom, s.data, dataRestoredPeer))!;
-  assert.deepEqual(
-    readFileSync(join(dataRestoredPeer, "transcripts", "claude", peerClaudeProj, `${s.claudeId}.jsonl`)),
-    Buffer.from(claudeAppended),
-    "PeerPlace + TS takeBack restores byte-identical Claude transcript at remapped path",
-  );
-  assert.deepEqual(readFileSync(moved(s.agyDbPath, s.data, dataRestoredPeer)), s.agyDbBytes);
+  assert.ok(existsSync(moved(join(s.claudeRoom, "uploads", "note.txt"), s.data, dataRestoredPeer)), "chat attachment restored from a keeper");
+  assert.ok(!existsSync(join(dataRestoredPeer, "transcripts", "claude", peerClaudeProj, `${s.claudeId}.jsonl`)), "no Claude transcript from a keeper");
+  assert.ok(!existsSync(moved(s.agyDbPath, s.data, dataRestoredPeer)), "no Antigravity conversation database from a keeper");
 
   // ── Restore from `includeTranscripts: false` S3 target succeeds cleanly without 404 ──
   const dataRestoredNoTr = dataDir("tr-restore-notr");
@@ -3271,4 +3271,55 @@ test("D78: cached Claude finder falls through EACCES, case aliases, and Unicode 
     assert.ok(!mbAfter.has(`${HOME}\0${join(projUniAlias, "s-gone.jsonl")}`), "engine deletes s-gone.jsonl (non-ASCII dir does not trigger failed_dirs protection)");
     assert.deepEqual([...mbAfter].sort(), [...tsAfter].sort(), "engine matches TS reference after deleting s-gone.jsonl");
   }
+});
+
+test("noTranscripts: an export no place wants transcripts of lets go of every one it packed, chunks too, and packs them again once wanted (TS + MoonBit)", async () => {
+  const s = makeAgyBrainStation();
+  closing.push(async () => s.store.close());
+  const modes: ("ts" | "mb")[] = binary !== null ? ["ts", "mb"] : ["ts"];
+  const byMode: Record<string, { dropped: string[]; passes: number; again: string[] }> = {};
+  for (const mode of modes) {
+    const replica = join(s.data, `replica-no-tr-${mode}`);
+    const clock = { now: 1_700_000_000_000 };
+    await d76CaughtUp(mode, s, replica, clock);
+    const packed = d76Rows(replica, HOME);
+    assert.ok(packed.length > 0, `${mode}: transcripts packed`);
+    const chunks = join(replica, "chunks");
+    assert.ok(readdirSync(chunks).length > 0, `${mode}: chunks packed`);
+    const seen = new Set<string>();
+    d76Records(replica, HOME, seen);
+    const e = await d76Exporter(mode, s, replica, clock, [{ workspace: HOME, name: "src" }], { deletes: 2, grace: 0 });
+    try {
+      const dropped: string[] = [];
+      let passes = 0;
+      for (let more = true; more; passes++) {
+        assert.ok(passes < 50, `${mode}: the letting go ends`);
+        clock.now += 10_000;
+        more = (await e.pass({ ...nothingTold(), noTranscripts: true })).more;
+        const r = d76Records(replica, HOME, seen);
+        assert.deepEqual(r.tr, [], `${mode}: nothing packed while none is wanted`);
+        dropped.push(...r.trDel);
+      }
+      assert.deepEqual([...dropped].sort(), packed, `${mode}: every transcript packed let go of`);
+      assert.deepEqual(d76Rows(replica, HOME), [], `${mode}: no row left`);
+      assert.deepEqual(readdirSync(chunks), [], `${mode}: no chunk left`);
+      // Told so again, or told of transcripts: still nothing packed.
+      clock.now += 10_000;
+      await e.pass({ ...nothingTold(), transcripts: true, noTranscripts: true });
+      assert.deepEqual(d76Rows(replica, HOME), [], `${mode}: none packed while told of them`);
+      // Wanted again: packed again, whole.
+      const again: string[] = [];
+      for (let more = true, i = 0; more; i++) {
+        assert.ok(i < 50, `${mode}: packing again ends`);
+        clock.now += 10_000;
+        more = (await e.pass({ ...nothingTold(), noTranscripts: false })).more;
+        again.push(...d76Records(replica, HOME, seen).tr);
+      }
+      assert.deepEqual(d76Rows(replica, HOME), packed, `${mode}: every transcript packed again`);
+      byMode[mode] = { dropped, passes, again };
+    } finally {
+      await e.close();
+    }
+  }
+  if (byMode.mb !== undefined) assert.deepEqual(byMode.mb, byMode.ts, "MoonBit and the TS reference pass for pass");
 });

@@ -13,6 +13,14 @@ pub fn ShellClient::new(routed : Option[(String, String, Option[Bytes]) -> Resul
   ShellClient::{ queue: LineQueue::new(), routed: routed, next_id: 0.to_int64(), tmp_seq: 0 }
 }
 
+/// Whether calls go to this process's own shell (no `routed` stand-in), so a file read may skip it.
+pub fn ShellClient::is_local(self : ShellClient) -> Bool {
+  match self.routed {
+    Some(_) => false
+    None => true
+  }
+}
+
 pub fn ShellClient::from_queue(queue : LineQueue) -> ShellClient {
   ShellClient::{ queue: queue, routed: None, next_id: 0.to_int64(), tmp_seq: 0 }
 }

@@ -145,6 +145,11 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
     } else if call_name == "account.switch" && handle_account_switch_call(sess, id, params) {
       let _ = drain_and_emit(sess)
       return
+    } else if call_name == "client.wake" {
+      // (the runtime's: told to every station's mesh and stream, wake.pion)
+      handle_wake_call(sess, id, params)
+      let _ = drain_and_emit(sess)
+      return
     }
     _ => ()
   }

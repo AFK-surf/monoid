@@ -2657,7 +2657,8 @@ pub fn mcp_handle_skill_read_cross(
   if !is_safe_skill_component(name) {
     return Some(station_tools::error_reply("invalid skill name"))
   }
-  if !is_safe_skill_component(file) || !file.ends_with(".md") {
+  // (a name without `.md` is the listed file it names: `pick_skill_file`)
+  if !is_safe_skill_component(file) {
     return Some(station_tools::error_reply("file must be a listed Markdown filename"))
   }
   let st_ref = match jstr_nonempty(args, "station") {

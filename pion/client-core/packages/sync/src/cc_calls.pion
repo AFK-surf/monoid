@@ -122,6 +122,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "drive.transfer.cancel" | "drive.transfer.retry" => return self.call_drive_transfer_act(id, call_name, params)
     _ => ()
   }
+  if is_picker_call(call_name) {
+    return self.call_picker(id, call_name, params, bytes)
+  }
   if views::is_words_call(call_name) {
     return self.call_words(id, call_name, params)
   }

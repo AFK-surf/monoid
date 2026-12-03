@@ -148,6 +148,14 @@ fn ClientCore::evaluate_chat_topic(self : ClientCore, id : Int64, topic : protoc
 /// for and the one it moved to may be read and the chat's key is confirmed there; a `new:` chat by
 /// `answer_pending_chat_topic`.
 pub fn ClientCore::answer_chat_topic(self : ClientCore, id : Int64, topic : protocol::Topic, host : TopicHost) -> Option[protocol::CoreEvent] {
+  // (its side panel's tabs, as kept on this device for it by its page's key: `views.ts` `compute`)
+  match self.answer_chat_view(id, topic, host) {
+    Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, self.with_chat_tabs(v, topic), extra))
+    other => other
+  }
+}
+
+fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol::Topic, host : TopicHost) -> Option[protocol::CoreEvent] {
   let st = match topic.param("station") {
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
     _ => self.station

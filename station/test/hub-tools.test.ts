@@ -167,6 +167,7 @@ test("an agent reads another session's chat by its link or address, and finds it
   assert.equal(await r.call(keyB, "chat_list", {}), mine);
   r.hub.store.listThreads = listThreads;
   assert.equal(await r.call(keyB, "session_history", { chat: toA }), `Session ${keyA} has no execution history yet.`);
+  assert.equal(await r.call(keyB, "session_history", { session: toA }), `Session ${keyA} has no execution history yet.`, "session for chat");
   assert.ok((await r.refused(keyB, "chat_read", { chat: "https://ember.test/o/ws/st/nope" })).includes("not on this station"));
   assert.ok((await r.refused(keyB, "chat_read", { chat: "C9/1.000001" })).includes("no conversation C9/1.000001"));
   await r.close();
@@ -730,6 +731,27 @@ test("a post that says what was started ends the turn waiting by itself, and a n
   await r.close();
 });
 
+test("waiting on a watch needs no seconds, and anything else still does", async () => {
+  const r = new Rig();
+  try {
+    const [key, thread] = await newSession(r.hub, web());
+    const to = `CHAT/${thread.threadTs}`;
+    sayIn(r.hub, thread.id, "ada@x.com", "盯一下 CI");
+    await settle();
+    assert.ok((await r.refused(key, "chat_state", { kind: "waiting", for: "盯 CI" })).includes("seconds is required"));
+    assert.ok((await r.refused(key, "chat_state", { kind: "waiting", for: "盯 CI", watch: true })).includes("none does"));
+    // However large, seconds are held to 3600, never refused.
+    assert.equal(await r.call(key, "chat_state", { kind: "waiting", for: "盯 CI", seconds: 1000000001 }), "Recorded state waiting: you are asked again in 3600 seconds unless something brings you back first.");
+    r.store.insertJob({ id: "job_w", sessionKey: key, name: "盯 CI", command: "sleep 600", cwd: "/", port: null, token: "tw", state: "running", pgid: null, exitCode: null, startedAt: Date.now(), endedAt: null, restarts: 0, log: "/dev/null", watch: true });
+    assert.equal(await r.call(key, "chat_post", { to, text: "在盯 CI", kind: "waiting", for: "盯 CI", watch: true }), `Posted to ${to}, and recorded state waiting on your watch: its notices, its end or a message bring you back.`);
+    assert.equal(await r.call(key, "chat_state", { kind: "waiting", for: "盯 CI", watch: true }), "Recorded state waiting on your watch: its notices, its end or a message bring you back.");
+    r.claude.last().complete();
+    await settle();
+    const turn = r.store.lastTurn(key)!;
+    assert.deepEqual([turn.ending, turn.waitFor, turn.waitSeconds, turn.waitWatch], ["waiting", "盯 CI", 60, true]);
+  } finally { await r.close(); }
+});
+
 test("a login card names its login, and closes for everyone as the login ends", async () => {
   const r = new Rig();
   const [key, thread] = await newSession(r.hub, web("local"));
@@ -1124,6 +1146,10 @@ test("an agent writes to another session's chat, which sees whom it is from", as
   assert.deepEqual([summary.letters, summary.lettersLast], [1, 1]);
   // By session key too; not to itself, nor into a conversation it is in.
   await r.call(keyB, "session_send", { to: keyA, text: "tests pass" });
+  // Named as agents often name them, chat for to and message for text.
+  await r.call(keyB, "session_send", { chat: keyA, message: "lint passes" });
+  assert.ok(r.letters(threadA).at(-1)!.text.endsWith("\n\nlint passes"));
+  assert.ok((await r.refused(keyB, "session_send", { chat: keyA })).includes("text"));
   assert.ok((await r.refused(keyA, "session_send", { to: keyA, text: "hi" })).includes("chat_post"));
   assert.ok((await r.refused(keyA, "session_send", { to: `C1/${a.threadTs}`, text: "hi" })).includes("chat_post"));
   await r.close();
