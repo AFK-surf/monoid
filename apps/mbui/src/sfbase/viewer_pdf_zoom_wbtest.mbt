@@ -1,8 +1,10 @@
 ///|
-test "a PDF's page is asked for no more pixels than it is drawn at, zoomed no more than pdf_page_px_most" {
-  assert_eq(pdf_page_px(366.0, 3.0, false), 1098)
-  assert_eq(pdf_page_px(366.0 * 2.0, 3.0, true), 2196)
-  assert_eq(pdf_page_px(944.0 * 5.0, 2.0, true), pdf_page_px_most)
+test "a PDF's page is asked for as many pixels as its longer side is drawn at, zoomed no more than pdf_page_px_most" {
+  // (on its longer side: a page of A4 366 wide is 473.6 tall)
+  assert_eq(pdf_page_px(366.0, 473.6, 3.0, false), 1421)
+  assert_eq(pdf_page_px(366.0 * 2.0, 473.6 * 2.0, 3.0, true), 2842)
+  assert_eq(pdf_page_px(244.0, 976.0, 3.0, true), 2928)
+  assert_eq(pdf_page_px(944.0 * 5.0, 1221.6 * 5.0, 2.0, true), pdf_page_px_most)
 }
 
 ///|

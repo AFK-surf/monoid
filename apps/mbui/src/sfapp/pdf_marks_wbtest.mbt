@@ -526,9 +526,9 @@ test "a finger's double tap zooms in to 2.5 times round it, gliding there as a p
   t.tap(tx, ty)
   t.advance(pdf_taps_apart_ms)
   t.tap(tx, ty)
-  // (it starts where it was, the page under it still drawn: nothing cut to a window growing)
+  // (it starts where it was, laid out where it goes)
   let first = t.drawn_images()
-  assert_true((first[0][2] - w0).abs() < 0.5 && (first[0][0] - x0).abs() < 0.5 && first.length() >= 2, msg="it starts where it was: \{Repr(first)}")
+  assert_true((first[0][2] - w0).abs() < 0.5 && (first[0][0] - x0).abs() < 0.5, msg="it starts where it was: \{Repr(first)}")
   t.run_for(pdf_glide_part_ms)
   let mid = t.drawn_images()[0]
   assert_true(mid[2] > w0 + 1.0 && mid[2] < 2.5 * w0 - 1.0, msg="on its way: \{mid[2]} of \{w0}")
@@ -577,14 +577,14 @@ test "the wheel with ctrl zooms round the pointer, a plain one scrolls; + - 0 zo
   t.tap(px, py)
   t.run_for(@ui.move_most_ms)
   assert_true((t.drawn_images()[0][2] - w0).abs() < 0.5, msg="a double click: as it was")
-  t.wheel_with(px, py, 0.0, -100.0, @ui.wheel_mod_ctrl)
-  let k = @dmath.exp(100.0 * @sfbase.desk_wheel_rate)
+  t.wheel_with(px, py, 0.0, -300.0, @ui.wheel_mod_ctrl)
+  let k = @dmath.exp(300.0 * @sfbase.desk_wheel_rate)
   let o = t.drawn_images()[0]
   assert_true((o[2] - k * w0).abs() < 1.5, msg="zoomed by the wheel: \{o[2]} of \{w0}")
   assert_true(pdf_near(pdf_point(t, 0.3, 0.4), (px, py)), msg="round the pointer: \{Repr(pdf_point(t, 0.3, 0.4))}")
-  t.wheel_with(px, py, 0.0, -500.0, @ui.wheel_mod_ctrl)
+  t.wheel_with(px, py, 0.0, -200.0, @ui.wheel_mod_ctrl)
   let p = t.drawn_images()[0]
-  assert_true((p[2] - k * @dmath.exp(500.0 * @sfbase.desk_wheel_rate) * w0).abs() < 1.5, msg="zoomed on: \{p[2]}")
+  assert_true((p[2] - k * @dmath.exp(200.0 * @sfbase.desk_wheel_rate) * w0).abs() < 1.5, msg="zoomed on: \{p[2]}")
   assert_true(pdf_near(pdf_point(t, 0.3, 0.4), (px, py)), msg="round the pointer on: \{Repr(pdf_point(t, 0.3, 0.4))}")
   // (a wheel across: the pages across)
   t.wheel_with(px, py, 120.0, 0.0, 0)
@@ -743,4 +743,72 @@ test "zoomed in and moved across, a note opened from the list is brought into si
   assert_eq(v.pdf_marks.writing.get(), v.pdf_notes()[0].id, msg="the row opened its note")
   let (mx, my) = pdf_point(t, 100.5 / 600.0, 100.0 / 800.0)
   assert_true(mx > 0.0 && mx < 390.0 && my > 0.0 && my < 844.0, msg="the note in sight: \{Repr((mx, my))}")
+}
+
+///|
+test "zoomed in on a wide window, the pages go across no further than their own edges" {
+  let (t, _, x0, y0, w0, h0) = pdf_marks_tester(w=2560.0)
+  t.wheel_with(x0 + 0.5 * w0, y0 + 0.3 * h0, 0.0, -1000.0, @ui.wheel_mod_ctrl)
+  for dx in [3000.0, 3000.0, -3000.0, -3000.0, -3000.0] {
+    t.wheel_with(1280.0, 400.0, dx, 0.0, 0)
+    let p = t.drawn_images()[0]
+    assert_true(p[0] <= 20.0 * 5.0 + 0.5 && p[0] + p[2] >= 2560.0 - 20.0 * 5.0 - 0.5, msg="its edges no further in than its gap: \{Repr(p)}")
+  }
+}
+
+///|
+test "a pinch let go one finger after the other flings nothing across; a third finger on and off leaves the two pinching" {
+  let (t, _, _, _, w0, _) = pdf_marks_tester(platform=2)
+  let t0 = t.time()
+  let step = fn(i : Int, e : (Int, Int, Double, Double)) {
+    t.touch_raw(e.0, e.1, e.2, e.3, t0 + @ui.input_step_ms * (i + 1).to_double())
+    t.draw()
+  }
+  // (spread, the still one let go first, the moving one at once after it)
+  for i, e in [(0, 7, 145.0, 400.0), (0, 9, 245.0, 400.0), (1, 9, 295.0, 400.0), (1, 9, 345.0, 400.0), (2, 7, 145.0, 400.0), (2, 9, 345.0, 400.0)] {
+    step(i, e)
+  }
+  let p = t.drawn_images()[0]
+  t.run_for(pdf_fling_over_ms)
+  let q = t.drawn_images()[0]
+  assert_true((p[2] - 2.0 * w0).abs() < 1.5, msg="twice as large: \{Repr(p)}")
+  assert_eq(q[0], p[0], msg="nothing flung across")
+  // (two down and spread; a third on and off; the two spread on: larger)
+  let t1 = t.time()
+  let step = fn(i : Int, e : (Int, Int, Double, Double)) {
+    t.touch_raw(e.0, e.1, e.2, e.3, t1 + @ui.input_step_ms * (i + 1).to_double())
+    t.draw()
+  }
+  for i, e in [(0, 11, 145.0, 400.0), (0, 12, 245.0, 400.0), (1, 12, 295.0, 400.0), (0, 13, 200.0, 600.0), (2, 13, 200.0, 600.0), (1, 12, 345.0, 400.0)] {
+    step(i, e)
+  }
+  let r = t.drawn_images()[0]
+  for i, e in [(2, 12, 345.0, 400.0), (2, 11, 145.0, 400.0)] {
+    step(i + 6, e)
+  }
+  assert_true(r[2] > q[2] * 1.9, msg="the two pinched on past the third: \{r[2]} from \{q[2]}")
+}
+
+///|
+test "a finger put on the pages as a zoom glides stops it where it is drawn, laid out there, nothing moving after" {
+  let (t, _, x0, y0, w0, h0) = pdf_marks_tester(platform=2)
+  t.tap(x0 + 0.3 * w0, y0 + 0.4 * h0)
+  t.advance(pdf_taps_apart_ms)
+  t.tap(x0 + 0.3 * w0, y0 + 0.4 * h0)
+  t.run_for(pdf_glide_part_ms)
+  // (a finger down and moved: the list's, the glide stopped as it takes it)
+  t.touch(0, 200.0, 600.0)
+  t.draw()
+  for k in [1.0, 2.0, 3.0] {
+    t.advance(@ui.input_step_ms)
+    t.touch(1, 200.0, 600.0 - 8.0 * k)
+    t.draw()
+  }
+  let held = t.drawn_images()[0]
+  assert_true(held[2] > w0 + 1.0 && held[2] < 2.5 * w0 - 1.0, msg="caught on its way: \{held[2]}")
+  t.run_for(pdf_glide_part_ms)
+  t.touch(2, 200.0, 576.0)
+  t.run_for(@ui.move_most_ms)
+  let rest = t.drawn_images()[0]
+  assert_true((rest[2] - held[2]).abs() < 0.5 && (rest[0] - held[0]).abs() < 0.5, msg="as large and across as it was caught: \{Repr(rest)} from \{Repr(held)}")
 }

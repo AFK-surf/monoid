@@ -261,6 +261,9 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
   let z = vw.pdf_zoom
   let laid = @signals.signal(pdf_zoom_goes(z), same=fn(a, b) { a == b })
   let grows_at = @signals.signal((0.0, 0.0))
+  // (the row the list was last brought to by a zoom and where its top is then: what each page's place on a glide is
+  // counted from, the rows between it and those that show measured, never what the list guesses of others)
+  let brought = @signals.signal((0, 0.0))
   let room_w = fn() { width() - side_room() }
   let tall_at = fn(i : Int, k : Double) {
     let (pw, ph) = pdf.sizes[i]
@@ -277,11 +280,15 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
     (pdf_zoom_drawn(z, laid.get(), t), grows_at.get(), t)
   }
   let head_h = fn() { vw.stage_top_node(if small() { page_small_top } else { desk_page_top }, gap()) }
-  // (how far down what the list holds page `i`'s top is laid out)
+  // (where page `i`'s top is laid out on the stage, from the row the list was brought to)
   let top_of = fn(i : Int) {
-    let mut y = head_h()
-    for j in 0..<i {
-      y = y + tall_of(j) + gap()
+    let (j, top) = brought.get()
+    let mut y = top
+    for m in j..<i {
+      y = y + tall_of(m) + gap()
+    }
+    for m in i..<j {
+      y = y - tall_of(m) - gap()
     }
     y
   }
@@ -304,7 +311,7 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
         .scale(By(fn() { drawn(page).0 }), about=At(0.0, 0.0))
         .offset(By(fn() {
           let (r, a, t) = drawn(page)
-          let y = if r == 1.0 { 0.0 } else { (r - 1.0) * (top_of(i) - down.drawn(parent.tree) - a.1) }
+          let y = if r == 1.0 { 0.0 } else { (r - 1.0) * (top_of(i) - a.1) }
           (pdf_page_left(z, room_w(), page_w(), t), y)
         }))
         .ground(Is(0xFFFFFFFFL))
@@ -314,7 +321,7 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
           img
           .grow(Is(1.0))
           .ground(By(fn() { @sf.theme().p.neutral_bg }))
-          .image(By(fn() { Some((pdf.page_src(i), "", pdf_page_px(zoomed_w(), img.pixel_scale(), laid.get() > 1.0))) }))
+          .image(By(fn() { Some((pdf.page_src(i), "", pdf_page_px(zoomed_w(), tall(), img.pixel_scale(), laid.get() > 1.0))) }))
           |> ignore
         })
         |> ignore
@@ -345,18 +352,18 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
     },
   )
   |> ignore
-  // (the zoom told the stage's size as it is laid out: its picture as wide as a row)
+  // (the zoom told the stage's size as it is laid out: its picture a page and the gap each side of it)
   parent.box(fn(o) {
     o
     .over(Is(true))
     .presses(Is(false))
     .grow(Is(1.0))
     .by_room(fn(held, room) {
-      held.reacts(fn() { (room_w(), room.height().unwrap_or(held.window_h())) }, fn(told) {
-        let (w, h) = told
+      held.reacts(fn() { (room_w(), room.height().unwrap_or(held.window_h()), page_w() + 2.0 * gap()) }, fn(told) {
+        let (w, h, _) = told
         if w > 0.0 && h > 0.0 {
           z.boxed(w, h, at=held.cause_at())
-          z.natural(w, 1.0, at=held.cause_at())
+          z.natural(page_w() + 2.0 * gap(), 1.0, at=held.cause_at())
         }
       })
     })
@@ -379,31 +386,28 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
     let into = pdf_spot_now(y, tall_at(j, k0), tall_at(j, k1)) - (to - edge)
     place.bring(j, offset=into)
     asked.val = Some((j, into))
+    brought.set((j, edge - into))
     laid.set(k1)
   }
-  // A zoom told by `say` at `at` (whether it said one), what is drawn at `from` on the stage kept at `to`, a glide drawn
-  // on its way round `to`, each page never smaller than laid out (what the list lays out round what shows is all it
-  // draws): going smaller, laid out at once at the scale it goes to; going larger, as it was till its glide's end (its
-  // pages drawn larger as it goes), then there. Across, the zoom's own.
-  let ends_off : Ref[() -> Unit] = Ref(fn() {  })
+  // A zoom told by `say` at `at` (whether it said one), what is drawn at `from` on the stage kept at `to`: laid out at
+  // once at the scale it goes to, a glide drawn on its way round `to`; across, the zoom's own.
   let zoom_from = fn(from : (Double, Double), to : (Double, Double), at : Double, say : () -> Bool) {
     let k0 = laid.untracked()
     let r = pdf_zoom_drawn(z, k0, at)
     let a = grows_at.untracked()
     let m = a.1 + (from.1 - a.1) / r
     guard say() else { return }
-    (ends_off.val)()
-    ends_off.val = fn() {  }
-    let k1 = pdf_zoom_goes(z)
     grows_at.set(to)
-    if z.gliding && k1 > k0 {
-      laid_again(k0, k0, m, to.1)
-      ends_off.val = parent.at_moment_active(z.glide_ends(), fn() {
-        ends_off.val = fn() {  }
-        laid_again(k0, k1, to.1, to.1)
+    laid_again(k0, pdf_zoom_goes(z), m, to.1)
+  }
+  // (a hand on the pages as a glide goes: it stops where it is drawn, laid out there)
+  let glide_stopped = fn(at : Double) {
+    if z.gliding && z.goes_at(at) {
+      let a = grows_at.untracked()
+      zoom_from(a, a, at, fn() {
+        z.stop_glide(at~)
+        true
       })
-    } else {
-      laid_again(k0, k1, m, to.1)
     }
   }
   // (zoomed, or on its way there: where it goes)
@@ -421,7 +425,10 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
   let pinch : Ref[(Double, Double, Double)] = Ref((0.0, 0.0, 0.0))
   parent.zooms(down, fn() { zoomed() }, fn(h) {
     match h {
-      HandDown(at) => z.stop_fling(at~) |> ignore
+      HandDown(at) => {
+        glide_stopped(at)
+        z.stop_fling(at~) |> ignore
+      }
       HandAcross(dx, at) => if zoomed() { z.pan(dx, 0.0, at~) }
       HandLetGo(vx, at) => if zoomed() { z.fling(vx, 0.0, at~) }
       HandPinch(kind, wx, wy, apart, at) => {
@@ -496,6 +503,7 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
         })
         return true
       }
+      glide_stopped(w.at)
       let across = if (w.mods & @ui.wheel_mod_shift) != 0 && w.dx == 0.0 { w.dy } else { w.dx }
       guard zoomed() && across != 0.0 && across.abs() >= (if across == w.dx { w.dy.abs() } else { 0.0 }) else {
         return false

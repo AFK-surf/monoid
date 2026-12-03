@@ -1,18 +1,17 @@
 // A PDF's pages zoomed (pdf_stage_node's): the viewer's zoom (Viewer's `pdf_zoom`, mbui's @motion.Zoom, as a picture's)
-// over a picture as wide as a row of the page's list, so its scale is how much larger than fitted the pages are and its
-// x how far across they are moved; up and down is the list's as ever. What zooms is what zooms a picture: two fingers
+// over a picture as wide as a page and its gaps, so its scale is how much larger than fitted the pages are and its x
+// how far across they are moved; up and down is the list's as ever. What zooms is what zooms a picture: two fingers
 // (the list's hand: View::zooms), a finger's double tap, the wheel with ⌃ or ⌘ or a trackpad's pinch (Viewer::wheeled),
 // + − 0 (viewer_zoom_key); one finger zoomed moves them both ways, the list down and the zoom across, each flung on by
 // its own. Each command keeps what was under its point there: the list laid out at the scale it goes to and scrolled
-// to it (pdf_spot); a glide drawn on its way as the zoom has it, each page drawn larger than laid out round that point
-// (pdf_zoom_drawn), never smaller: going larger, laid out at its end.
+// to it (pdf_spot); a glide drawn on its way as the zoom has it, each page drawn larger or smaller than laid out round
+// that point (pdf_zoom_drawn), its layout the one it rests in from the input on.
 
 ///|
-/// A PDF's zoom: its picture a row, fitted at 1, edge to edge, up to pdf_zoom_most times as large.
+/// A PDF's zoom: its picture a page and the gap each side of it, fitted at 1 (never enlarged to the stage), up to
+/// pdf_zoom_most times as large; kept within the stage by what is drawn of it.
 fn pdf_zoom() -> @motion.Zoom {
-  @motion.Zoom::new(margin=fn(_) { 0.0 }, enlarge=true, min_scale=fn(fit) { fit }, max_scale=fn(fit) {
-    fit * pdf_zoom_most
-  })
+  @motion.Zoom::new(margin=fn(_) { 0.0 }, min_scale=fn(fit) { fit }, max_scale=fn(fit) { fit * pdf_zoom_most })
 }
 
 ///|
@@ -32,10 +31,10 @@ fn pdf_zoom_goes(z : @motion.Zoom) -> Double {
 }
 
 ///|
-/// How many pixels a PDF's page `w` wide as laid out (points, `ps` pixels a point) is asked at: as drawn fitted;
-/// zoomed, as many more, at most pdf_page_px_most.
-fn pdf_page_px(w : Double, ps : Double, zoomed : Bool) -> Int {
-  let px = (w * ps).ceil().to_int()
+/// How many pixels a PDF's page `w` by `h` as laid out (points, `ps` pixels a point) is asked at on its longer side (as
+/// a picture is decoded): as drawn; zoomed, at most pdf_page_px_most.
+fn pdf_page_px(w : Double, h : Double, ps : Double, zoomed : Bool) -> Int {
+  let px = (dmax(w, h) * ps).ceil().to_int()
   if zoomed && px > pdf_page_px_most {
     pdf_page_px_most
   } else {
