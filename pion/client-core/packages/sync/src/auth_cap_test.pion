@@ -1529,7 +1529,7 @@ test "auth_cap 12: SSE event:lock {workspace, head} retries on transient 500 & S
 
   let core = ClientCore::new("ws-lret", "ws-lret/st-1", rt, db, tr_retry, fn() -> Unit {})
   core.start()
-  rt.advance(20)
+  ac12_advance(rt, base_st, 20)
   auth_cap_must(core.auth.workspace_auth_gen("ws-lret") == 1, "genesis seeded at authGen=1")
 
   // 12a. Round 1: SSE `{workspace, head}` triggers GET /lock -> first attempt returns HTTP 500,
@@ -1546,7 +1546,7 @@ test "auth_cap 12: SSE event:lock {workspace, head} retries on transient 500 & S
   auth_cap_must(lock_http_calls[0] == calls_before_1 + 1, "first GET /lock attempt ran and hit 500")
   auth_cap_must(core.auth.workspace_auth_gen("ws-lret") == 1, "authGen unchanged after HTTP 500")
   auth_cap_must(core.sync.has_pending_lock_refresh(), "pending_lock_refresh stays true after HTTP 500")
-  rt.advance(110)
+  ac12_advance(rt, base_st, 110)
   auth_cap_must(lock_http_calls[0] == calls_before_1 + 2, "backoff retry ran second GET /lock: " + lock_http_calls[0].to_string() + " vs " + calls_before_1.to_string())
   auth_cap_must(core.auth.workspace_auth_gen("ws-lret") == 2, "second GET /lock converged and bumped authGen 1 -> 2")
   auth_cap_must(!core.sync.has_pending_lock_refresh(), "pending_lock_refresh cleared on success")
@@ -1567,7 +1567,7 @@ test "auth_cap 12: SSE event:lock {workspace, head} retries on transient 500 & S
   auth_cap_must(core.auth.workspace_auth_gen("ws-lret") == 2, "authGen unchanged after SQLite persist failure")
   auth_cap_must(core.sync.has_pending_lock_refresh(), "pending_lock_refresh stays true after SQLite persist failure")
   fail_pref_write[0] = false
-  rt.advance(110)
+  ac12_advance(rt, base_st, 110)
   auth_cap_must(lock_http_calls[0] == calls_before_2 + 2, "backoff retry ran second GET /lock after SQLite recovery")
   auth_cap_must(core.auth.workspace_auth_gen("ws-lret") == 3, "retry persisted seq=2 and bumped authGen 2 -> 3")
   auth_cap_must(!core.sync.has_pending_lock_refresh(), "pending_lock_refresh cleared after SQLite recovery")
@@ -1588,7 +1588,7 @@ test "auth_cap 12: SSE event:lock {workspace, head} retries on transient 500 & S
   }
   core.sync.set_transport(tr_swapped)
   auth_cap_must(!core.sync.has_pending_lock_refresh(), "set_transport cleared pending_lock_refresh immediately")
-  rt.advance(5000)
+  ac12_advance(rt, base_st, 5000)
   auth_cap_must(lock_http_calls[0] == calls_before_3 + 1 && new_tr_calls[0] == 0, "prior retry loop stopped completely after transport swap")
 
   // 12d. Strict transient whitelist: forged/invalid lock chain AND corrupt JSON MUST stop after 1 attempt (0 retries)!
@@ -1626,7 +1626,7 @@ test "auth_cap 12: SSE event:lock {workspace, head} retries on transient 500 & S
   let _ = rt.run_ready()
   auth_cap_must(forged_calls[0] == 1, "forged/invalid lock chain attempted exactly once")
   auth_cap_must(!core.sync.has_pending_lock_refresh(), "forged/invalid lock chain halted immediately with 0 retries")
-  rt.advance(60000)
+  ac12_advance(rt, base_st, 60000)
   auth_cap_must(forged_calls[0] == 1, "forged/invalid lock chain never triggered retry polling over 60s")
 
   // Corrupt/truncated JSON (even if parser mentions 'eof') MUST also stop after 1 attempt (0 retries)!
@@ -1635,7 +1635,7 @@ test "auth_cap 12: SSE event:lock {workspace, head} retries on transient 500 & S
   let _ = rt.run_ready()
   auth_cap_must(forged_calls[0] == 2, "corrupt JSON lock response attempted exactly once")
   auth_cap_must(!core.sync.has_pending_lock_refresh(), "corrupt JSON lock response halted immediately with 0 retries")
-  rt.advance(60000)
+  ac12_advance(rt, base_st, 60000)
   auth_cap_must(forged_calls[0] == 2, "corrupt JSON never triggered retry polling over 60s")
 
   // 12e. Bounded exponential backoff cap: persistent HTTP 503 runs at most 1 initial + 5 retries = 6 calls
@@ -1656,18 +1656,18 @@ test "auth_cap 12: SSE event:lock {workspace, head} retries on transient 500 & S
   core.sync.schedule_lock_refresh(rt)
   let _ = rt.run_ready()
   auth_cap_must(cap_calls[0] == 1, "initial 503 attempt = 1")
-  rt.advance(100)
+  ac12_advance(rt, base_st, 100)
   auth_cap_must(cap_calls[0] == 2, "retry #1 at 100ms")
-  rt.advance(500)
+  ac12_advance(rt, base_st, 500)
   auth_cap_must(cap_calls[0] == 3, "retry #2 at 500ms")
-  rt.advance(2000)
+  ac12_advance(rt, base_st, 2000)
   auth_cap_must(cap_calls[0] == 4, "retry #3 at 2000ms")
-  rt.advance(8000)
+  ac12_advance(rt, base_st, 8000)
   auth_cap_must(cap_calls[0] == 5, "retry #4 at 8000ms")
-  rt.advance(30000)
+  ac12_advance(rt, base_st, 30000)
   auth_cap_must(cap_calls[0] == 6, "retry #5 at 30000ms")
   auth_cap_must(!core.sync.has_pending_lock_refresh(), "bounded backoff stopped cleanly after 5 retries")
-  rt.advance(120000)
+  ac12_advance(rt, base_st, 120000)
   auth_cap_must(cap_calls[0] == 6, "0 extra retries after bounded backoff cap exhausted")
 
   // 12f. Safe-integer `parse_conn_seq_raw` & `next_monotonic_conn_seq_checked` bounds:
@@ -1760,13 +1760,13 @@ test "auth_cap 12: SSE event:lock {workspace, head} retries on transient 500 & S
   base_st.push_sse("event: lock\ndata: {\"workspace\":\"ws-lret\",\"head\":{\"seq\":3,\"hash\":\"" + h3 + "\",\"genesis\":\"" + root + "\"}}\n\n")
   let _ = rt.run_ready()
   auth_cap_must(mesh_calls[0] == 1 && core.sync.has_pending_lock_refresh(), "mesh no_reply scheduled backoff retry #1")
-  rt.advance(100)
+  ac12_advance(rt, base_st, 100)
   auth_cap_must(mesh_calls[0] == 2 && core.sync.has_pending_lock_refresh(), "mesh reply_cut scheduled backoff retry #2")
-  rt.advance(500)
+  ac12_advance(rt, base_st, 500)
   auth_cap_must(mesh_calls[0] == 3 && core.sync.has_pending_lock_refresh(), "localized zh mesh error scheduled backoff retry #3")
-  rt.advance(2000)
+  ac12_advance(rt, base_st, 2000)
   auth_cap_must(mesh_calls[0] == 4 && core.sync.has_pending_lock_refresh(), "EffectError::IoError scheduled backoff retry #4")
-  rt.advance(8000)
+  ac12_advance(rt, base_st, 8000)
   auth_cap_must(mesh_calls[0] == 5 && !core.sync.has_pending_lock_refresh(), "5th call converged and cleared pending_lock_refresh")
   auth_cap_must(core.auth.workspace_auth_gen("ws-lret") == 4, "lock persisted and bumped authGen 3 -> 4 after structured mesh/IoError retries")
 
@@ -1788,9 +1788,20 @@ test "auth_cap 12: SSE event:lock {workspace, head} retries on transient 500 & S
   let _ = rt.run_ready()
   auth_cap_must(cred_calls[0] == 1, "credential_refused attempted exactly once")
   auth_cap_must(!core.sync.has_pending_lock_refresh(), "credential_refused halted immediately with 0 retries despite 'timeout' text")
-  rt.advance(60000)
+  ac12_advance(rt, base_st, 60000)
   auth_cap_must(cred_calls[0] == 1, "0 extra retries after credential_refused over 60s")
   core.stop()
+}
+
+/// Time passed with the station's keepalives heard on its stream meanwhile (`STREAM_IDLE_MS` lets a silent one go).
+fn ac12_advance(rt : effect::Runtime, st : SimStation, ms : Int) -> Unit {
+  let mut left = ms
+  while left > 0 {
+    let step = if left > 20000 { 20000 } else { left }
+    st.push_sse(": keepalive\n\n")
+    rt.advance(step)
+    left -= step
+  }
 }
 
 /// A check kept in `--release` builds too.

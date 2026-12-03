@@ -656,3 +656,90 @@ test("room given back after letting go: auto_vacuum INCREMENTAL, free pages cut 
   assert.equal(num(sql.all("PRAGMA freelist_count")[0][0]), free - 256);
   sql.close();
 });
+
+// ── what the account's database keeps of each chat and its forgetting (`store`'s `cache_usage.pion` against
+// `kept-cache.ts` `cacheUsage` / `forgetChat`), on two databases filled alike, 12 seeds ──
+
+test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, titles' fields and what is left, whichever core", async () => {
+  const { KeptCacheStore } = await import("../../../client/core-ts/src/db/kept-cache.ts");
+  const { ensureFilesKept, ensureMdKept } = await import("../../../client/core-ts/src/db/schema.ts");
+  const tsCache = (sql) => {
+    const env = {
+      sql,
+      readOnly: false,
+      full: () => false,
+      failed: () => false,
+      write: (fn) => {
+        sql.exec("BEGIN");
+        try {
+          fn();
+          sql.exec("COMMIT");
+        } catch (e) {
+          sql.exec("ROLLBACK");
+          throw e;
+        }
+      },
+      tellLogChange: () => {},
+    };
+    const logs = {
+      clearLogCache: () => {},
+      forgetEntries: (station, thread) => {
+        sql.run("DELETE FROM entry WHERE station = ? AND thread = ?", [station, thread]);
+        sql.run("DELETE FROM letter WHERE station = ? AND thread = ?", [station, thread]);
+      },
+      tellLog: () => {},
+    };
+    const store = new KeptCacheStore(env, logs);
+    store.openLogBytes();
+    store.openMediaTables();
+    return store;
+  };
+  const dump = (sql) => Object.fromEntries(["entry", "letter", "transcript", "file_kept", "md_kept", "thread_member", "thread"].map((t) => [t, sql.all(`SELECT * FROM ${t} ORDER BY 1, 2, 3`).map((r) => r.map(num))]));
+  const TITLES = [{}, { title: "名" }, { autoTitle: 3 }, { surface: "chat", firstText: "x", channelName: null }, { channel: "D1", channelName: "dev" }, null, { title: ["no"] }];
+  for (let seed = 1; seed <= 12; seed++) {
+    const rng = makeRng(0xcac4e + seed);
+    const fill = (sql) => {
+      const r = makeRng(0xf111 + seed);
+      ensureFilesKept(sql);
+      ensureMdKept(sql);
+      for (const st of ["w/a", "w/b"]) {
+        for (let th = 1; th <= 5; th++) {
+          if (r.next() < 0.8) sql.run("INSERT INTO thread (station, id, listed, json) VALUES (?, ?, 1, ?)", [st, th, JSON.stringify(r.pick(TITLES))]);
+          for (let n = r.int(0, 4); n > 0; n--) sql.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", [st, th, r.int(1, 30), JSON.stringify({ text: "x".repeat(r.int(1, 90)) })]);
+          if (r.next() < 0.4) sql.run("INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES (?, ?, 1, '{}')", [st, th]);
+        }
+        for (let s = 1; s <= 6; s++) {
+          const key = `s${s}`;
+          for (let k = r.int(0, 2); k > 0; k--) sql.run("INSERT OR IGNORE INTO thread_member (station, session, thread) VALUES (?, ?, ?)", [st, key, r.int(1, 6)]);
+          for (let i = r.int(0, 3); i > 0; i--) sql.run("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)", [st, key, i, JSON.stringify({ t: "y".repeat(r.int(1, 70)) })]);
+          if (r.next() < 0.5) sql.run("INSERT OR REPLACE INTO file_kept (station, session, name, kind, type, size, used, bytes) VALUES (?, ?, ?, 'thumb', 'image/png', ?, 1, '')", [st, key, `f${r.int(1, 3)}`, r.int(1, 500)]);
+          if (r.next() < 0.5) sql.run("INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, ?, ?, 1, '[]')", [st, `k${r.int(1, 50)}`, r.pick([`s:${key}`, `t:${r.int(1, 6)}`, "t:x", "t:", "s:none"]), r.int(1, 300)]);
+        }
+      }
+      // (a station's counts half made: one counted, the other's to count)
+      if (r.next() < 0.5) sql.run("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES ('entry', 'w/a')");
+    };
+    const a = nodeSql(path.join(dir, `cache-ts-${seed}.db`));
+    const b = nodeSql(path.join(dir, `cache-pion-${seed}.db`));
+    await pion.open(a);
+    await pion.open(b);
+    fill(a);
+    fill(b);
+    const ts = tsCache(a);
+    const want = ts.cacheUsage().map((c) => ({ station: c.station, thread: c.thread, view: c.view, sessions: c.sessions, bytes: c.bytes }));
+    const got = await pion.call(b, "l5real.cache", { what: "usage" });
+    assert.deepEqual(got, want, `usage ${seed}`);
+    assert.deepEqual(dump(b), dump(a), `counting wrote alike ${seed}`);
+    for (let k = 0; k < 3; k++) {
+      const station = rng.pick(["w/a", "w/b", "w/z"]);
+      const thread = rng.int(1, 6);
+      const sessions = a.all("SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session", [station, thread]).map((r) => r[0]);
+      ts.forgetChat(station, thread);
+      assert.deepEqual(await pion.call(b, "l5real.cache", { what: "forget", station, thread }), sessions, `sessions ${seed} ${station} ${thread}`);
+      assert.deepEqual(dump(b), dump(a), `forgotten alike ${seed} ${station} ${thread}`);
+      assert.deepEqual(await pion.call(b, "l5real.cache", { what: "usage" }), ts.cacheUsage().map((c) => ({ station: c.station, thread: c.thread, view: c.view, sessions: c.sessions, bytes: c.bytes })), `usage after ${seed}`);
+    }
+    a.close();
+    b.close();
+  }
+});

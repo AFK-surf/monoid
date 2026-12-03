@@ -417,7 +417,7 @@ jobs:
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: "preview-linux-${{ matrix.arch }}", key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}" }
+        with: { mode: save, slot: "preview-linux-${{ matrix.arch }}", key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
       - name: The caches' keys, by what they hold
         if: always() && env.LINUX_UI != 'pion' && steps.start.outcome == 'success'
         run: |
@@ -1680,7 +1680,27 @@ jobs:
           echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 8 ))" >> "$GITHUB_ENV"
           [ "$GITHUB_REF" = refs/heads/main ] || echo "MBC_LIGHT_TESTS=stillfail/stillfail" >> "$GITHUB_ENV"
       - shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA
+        run: |
+          $t = Get-Date
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache")
+          if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits"
+          if (Test-Path $kits) { $paths += $kits }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+            if ($vs) {
+              $vsRoot = $vs.Trim()
+              if (Test-Path $vsRoot) { $paths += $vsRoot }
+            }
+          }
+          Add-MpPreference -ExclusionPath $paths
+          $rt = "exclusions-only"
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - run: |
           git config --global core.autocrlf false
           git config --global http.lowSpeedLimit 1024
@@ -1765,9 +1785,23 @@ jobs:
           (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline --reporter=append-only > "$RUNNER_TEMP/packages.log" 2>&1) || { cat "$RUNNER_TEMP/packages.log"; exit 1; }
       - name: The core's bytecode (Hermes) and the installer's two programs (x64's, which packs; ARM64's)
         run: |
-          bash apps/mbui/scripts/win.sh setup-bare
-          bash apps/mbui/scripts/win.sh reports-build
-          bash apps/mbui/scripts/win.sh core | awk 'length($0) <= 500'
+          # setup-bare (out/setup-bare*), reports-build (out/reports-arm64) and core (out/core, HBC_CACHE) write to
+          # disjoint directories, so run all three in parallel while the main ARM64 app builds in the background.
+          bash apps/mbui/scripts/win.sh setup-bare > "$RUNNER_TEMP/setup-bare.log" 2>&1 &
+          pid_setup=$!
+          bash apps/mbui/scripts/win.sh reports-build > "$RUNNER_TEMP/reports-build.log" 2>&1 &
+          pid_reports=$!
+          core_rc=0
+          bash apps/mbui/scripts/win.sh core | awk 'length($0) <= 500' || core_rc=$?
+          setup_rc=0
+          wait "$pid_setup" || setup_rc=$?
+          cat "$RUNNER_TEMP/setup-bare.log"
+          reports_rc=0
+          wait "$pid_reports" || reports_rc=$?
+          cat "$RUNNER_TEMP/reports-build.log"
+          [ "$core_rc" -eq 0 ] || exit "$core_rc"
+          [ "$setup_rc" -eq 0 ] || exit "$setup_rc"
+          [ "$reports_rc" -eq 0 ] || exit "$reports_rc"
       - name: Build (APP=stillfail, ARM64), its installer, every file checked for ARM64
         id: build
         run: |
@@ -1827,8 +1861,22 @@ jobs:
           name: mbui-windows-arm64-reports-${{ github.sha }}
           path: apps/mbui/out/reports-arm64/*.exe
           retention-days: 1
-      - if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success' && env.BUILD_KEY != '' && env.BUILD_KEY != steps.build-cache.outputs.cache-matched-key
+      # Only save the ~120 MB ARM64 build cache when >= 38 s remain before JOB_END; an unguarded save with 26 s left
+      # cancelled an already-published green job at the 5-minute cliff (main preview #47169216057, 144480909830).
+      - name: Room for ARM64 build cache save
+        id: build-save-room
+        if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success' && env.BUILD_KEY != '' && env.BUILD_KEY != steps.build-cache.outputs.cache-matched-key
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -ge 38 ]; then
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "ARM64 build cache not saved (${left} s left, 38 needed)"
+          fi
+      - if: steps.build-save-room.outputs.ok == '1'
         uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 1
         with:
           path: |
             libs/ui/out/win-arm64
@@ -1836,7 +1884,7 @@ jobs:
             libs/ui/out/webview2
           key: ${{ env.BUILD_KEY }}
       - name: The units, by what they hold
-        if: always() && steps.build.outcome != 'skipped'
+        if: always() && !cancelled() && steps.build.outcome != 'skipped'
         run: |
           B=$RUNNER_TEMP/build
           if [ "${{ steps.build.outcome }}" = success ]; then
@@ -1848,10 +1896,18 @@ jobs:
             find .ci/mbc-store -name '*.lock' -delete 2>/dev/null || true
             [ "$GITHUB_REF" = refs/heads/main ] || { echo "a branch's build that did not go through: its store not saved"; exit 0; }
           fi
+          left=$(( JOB_END - $(date +%s) ))
+          room=12; [ "${{ steps.build.outcome }}" != success ] || room=15
           echo "units: $(find .ci/mbc-store -mindepth 2 -maxdepth 2 -type d 2>/dev/null | wc -l)"
-          echo "STORE_KEY=mbui-win-arm64-store-${{ github.ref == 'refs/heads/main' && 'm' || 'b' }}-$(sh apps/mbui/scripts/held.sh .ci/mbc-store)" >> "$GITHUB_ENV"
-      - if: always() && env.STORE_KEY != '' && env.STORE_KEY != steps.store.outputs.cache-matched-key && env.STORE_KEY != steps.own.outputs.cache-matched-key
+          if [ "$left" -ge "$room" ]; then
+            echo "STORE_KEY=mbui-win-arm64-store-${{ github.ref == 'refs/heads/main' && 'm' || 'b' }}-$(sh apps/mbui/scripts/held.sh .ci/mbc-store)" >> "$GITHUB_ENV"
+          else
+            echo "ARM64 units store not saved (${left} s left, ${room} needed)"
+          fi
+      - if: always() && !cancelled() && env.STORE_KEY != '' && env.STORE_KEY != steps.store.outputs.cache-matched-key && env.STORE_KEY != steps.own.outputs.cache-matched-key
         uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 1
         with:
           path: .ci/mbc-store
           key: ${{ env.STORE_KEY }}

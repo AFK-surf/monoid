@@ -2782,3 +2782,24 @@ test "sessions_remote: critical low-disk relieve_with_k evicts <1h idle mirrors 
   assert(dropped_mirrors.length() == 1 && dropped_mirrors[0].ends_with("m_idle"))
   assert(closed_rooms.length() == 1 && closed_rooms[0] == room_dir)
 }
+
+test "station_file refusals say what to do next: a key to prepare or look for, the workspace a local file must be in" {
+  assert(
+    file_advice("unknown task", "B", "k1", "upload", "/w") ==
+    Some("unknown task \"k1\" on B: call station_task action=\"prepare\" with this key first (not in parallel with station_file) and wait for prepared: true"),
+  )
+  // A download is never told to prepare: that would only make an empty task.
+  assert(
+    file_advice("unknown task", "B", "k1", "download", "/w") ==
+    Some("unknown task \"k1\" on B: check that station, key, and session match the task whose output you want (station_task action=\"list\" shows this session's tasks on that station)"),
+  )
+  assert(file_advice("unknown remote task: k1", "rig", "k1", "upload", "/w") is Some(_))
+  assert(
+    file_advice("local file must be inside this session workspace", "B", "k1", "download", "/w") ==
+    Some("local file must be inside this session workspace (/w): name the file by a path in it, or relative to it"),
+  )
+  // Others as they were: a station_task refusal, a file not there, a workspace not known.
+  assert(file_advice("unknown task action", "B", "k1", "upload", "/w") is None)
+  assert(file_advice("ENOENT: no such file", "B", "k1", "upload", "/w") is None)
+  assert(file_advice("local file must be inside this session workspace", "B", "k1", "upload", "") is None)
+}

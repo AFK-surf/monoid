@@ -1600,12 +1600,42 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
     manual: true,
   });
   host.secureAsk = prevAsk;
-  extraCiphers = [];
-  await askCall(host, core, ui, 344, "password.sync", { workspace: "ws" });
   assert.equal(biometricAsks, asksBeforePreConfirm + 1);
   assert.equal(changedDuringApproval.ok?.filled, undefined);
   assert.ok(Array.isArray(changedDuringApproval.ok?.choices));
   assert.equal(fills.length, 6);
+
+  // Missing snapshot (e.g. evicted from the 512-entry cache) must require a fresh list even when
+  // the current username was shortened to match the displayed 256-byte prefix.
+  extraCiphers = [
+    {
+      id: "long-u",
+      type: 1,
+      organizationId: null,
+      deletedDate: null,
+      name: enc("Long User"),
+      login: { username: enc(prefix256), password: enc("pw-long"), uris: [] },
+    },
+  ];
+  await askCall(host, core, ui, 347, "password.sync", { workspace: "ws" });
+  const asksBeforeMissingSnap = biometricAsks;
+  const missingSnap = await ask(348, {
+    id: "si-evicted",
+    site: "https://nothing.test",
+    itemId: "long-u",
+    account: prefix256,
+    confirmed: true,
+    expect: "ws/st",
+    manual: true,
+    query: "Long User",
+  });
+  assert.equal(biometricAsks, asksBeforeMissingSnap, "must require fresh list when snapshot is missing");
+  assert.equal(missingSnap.ok?.filled, undefined);
+  assert.ok(Array.isArray(missingSnap.ok?.choices));
+  assert.equal(fills.length, 6);
+
+  extraCiphers = [];
+  await askCall(host, core, ui, 344, "password.sync", { workspace: "ws" });
 
   // Locked with a PIN: says to unlock where the plugin is (a PIN is not typed on the card)
   await askCall(host, core, ui, 16, "password.lock", { workspace: "ws" });

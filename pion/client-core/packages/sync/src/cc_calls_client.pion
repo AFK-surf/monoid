@@ -67,6 +67,8 @@ fn ClientCore::call_client_reports(self : ClientCore, id : Int64, params : base_
   self.client_reports.on = Some(param_bool(p, "on"))
   if !param_bool(p, "on") {
     self.client_reports.spans.clear()
+    // (what was counted is dropped: `useCounts.setOn(false)`)
+    self.use_counts.clear()
   }
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
 }

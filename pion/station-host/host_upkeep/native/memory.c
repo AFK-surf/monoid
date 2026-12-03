@@ -9,6 +9,9 @@
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach/mach.h>
+#include <net/if.h>
+#include <net/if_mib.h>
+#include <sys/socket.h>
 #include <sys/sysctl.h>
 #endif
 
@@ -71,4 +74,52 @@ void upkeep_read_memory(const char *meminfo, const char *psi, int64_t *avail,
         }
         fclose(f);
     }
+}
+
+// The bytes this machine took in and sent out on its networks so far, every interface but its loopback summed (the
+// resources' looks, process_watch.pion): macOS's 64-bit counts of each interface's MIB (IFDATA_GENERAL: getifaddrs'
+// `if_data` holds 32 bits, and NET_RT_IFLIST2's `if_msghdr2` is cut to them too for a process without entitlements,
+// both wrapped at 4 GiB), Linux's /proc/net/dev. 0 where read, -1 not.
+int upkeep_net_bytes(double *in, double *out) {
+    double rx = 0, tx = 0;
+#ifdef __APPLE__
+    int count = 0;
+    size_t size = sizeof count;
+    int cm[5] = {CTL_NET, PF_LINK, NETLINK_GENERIC, IFMIB_SYSTEM, IFMIB_IFCOUNT};
+    if (sysctl(cm, 5, &count, &size, NULL, 0) != 0) return -1;
+    // (interfaces by index, 1 to the highest; one gone meanwhile is left out)
+    for (int i = 1; i <= count; i++) {
+        struct ifmibdata d;
+        size_t dl = sizeof d;
+        int m[6] = {CTL_NET, PF_LINK, NETLINK_GENERIC, IFMIB_IFDATA, i, IFDATA_GENERAL};
+        if (sysctl(m, 6, &d, &dl, NULL, 0) != 0) continue;
+        if ((d.ifmd_flags & IFF_LOOPBACK) != 0) continue;
+        rx += (double)d.ifmd_data.ifi_ibytes;
+        tx += (double)d.ifmd_data.ifi_obytes;
+    }
+#else
+    FILE *f = open_ro_cloexec("/proc/net/dev");
+    if (!f) return -1;
+    char line[512];
+    int n = 0;
+    while (fgets(line, sizeof line, f)) {
+        // (two lines of heads, then `name: rx_bytes packets errs drop fifo frame compressed multicast tx_bytes ...`)
+        if (++n <= 2) continue;
+        char *colon = strchr(line, ':');
+        if (!colon) continue;
+        *colon = '\0';
+        char *name = line;
+        while (*name == ' ') name++;
+        if (strcmp(name, "lo") == 0) continue;
+        unsigned long long r = 0, t = 0, skip = 0;
+        if (sscanf(colon + 1, "%llu %llu %llu %llu %llu %llu %llu %llu %llu", &r, &skip, &skip, &skip, &skip, &skip, &skip, &skip, &t) == 9) {
+            rx += (double)r;
+            tx += (double)t;
+        }
+    }
+    fclose(f);
+#endif
+    *in = rx;
+    *out = tx;
+    return 0;
 }

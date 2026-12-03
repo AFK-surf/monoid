@@ -244,6 +244,41 @@ test "wide: adding a profile picks its provider from the core's groups, the mach
 }
 
 ///|
+/// The add page's machine logins (settings-new-profile-offers: Codex, GitHub Copilot, Kiro) as the profiles' list has
+/// them, a list card's row each: its name and its 使用此账号 on one line, the rows as close as an account's (none a card
+/// of its own with a button across its foot), on 小屏 by touch and 大屏 with a mouse, in Chinese and English.
+test "the add page lists the machine's own logins a row each, its button on its name's line" {
+  let names = ["Codex", "GitHub Copilot", "Kiro"]
+  for win in corner_windows.filter(w => w.0 == "phone" || w.0 == "wide") {
+    for lang in ["zh", "en"] {
+      let at = "\{win.0}-\{lang}"
+      let use_words = if lang == "zh" { "使用此账号" } else { "Use this account" }
+      let t = screen_in("settings-new-profile-offers", win, lang)
+      let words = t.words()
+      let buttons = words.filter(w => w.0 == use_words)
+      assert_eq(buttons.length(), names.length(), msg="\{at}: a button each")
+      let tops = names.map(fn(n) {
+        match words.search_by(w => w.0 == n) {
+          Some(i) => words[i]
+          None => @halt.saying("\{at}: \{n} not shown")
+        }
+      })
+      for i, n in tops {
+        // (its button on its name's line: the first's in the card's top end corner, the rest at their rows' ends)
+        let b = buttons[i]
+        assert_true((b.2 + b.4 / 2.0 - (n.2 + n.4 / 2.0)).abs() <= 8.0, msg="\{at}: \{n.0}'s button on its line")
+        if i > 0 {
+          // (a row each, as dense as an account's: never a card of its own with its button under it)
+          assert_true(n.2 - tops[i - 1].2 <= 80.0, msg="\{at}: \{n.0} \{n.2 - tops[i - 1].2} under the one before")
+        }
+      }
+      assert_true(t.query(Button, label=use_words) is Some(_), msg="\{at}: its button named")
+      assert_eq(t.squeeze_faults() + t.words_over_now() + t.fixed_outgrown(), [], msg=at)
+    }
+  }
+}
+
+///|
 test "wide: Command Code and Open Design are offered among the gateways with marks of their own" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="settings")

@@ -449,7 +449,20 @@ pub fn RemoteCtx::task_k(
                         }
                         let m = mirrors[found_idx]
                         if m.busy || syncing_now.contains(m.name) {
-                          k(effect::Exit::Failed(refusal("mirror is in use by a task or sync")))
+                          // Who holds it, so the agent knows what to wait for or stop.
+                          self.remote_now_k(fn(nex) {
+                            bind_k(nex, k, fn(now) {
+                              self.slot_busy_reason_k(workspace, room_peer, session, name, "", "", now, false, fn(bex) {
+                                bind_k(bex, k, fn(why_opt) {
+                                  let why = match why_opt {
+                                    Some(w) => w
+                                    None => "wait for it to finish (station_task action=\"mirrors\" shows whether it is busy)"
+                                  }
+                                  k(effect::Exit::Failed(refusal("mirror is in use by a task or sync: " + why)))
+                                })
+                              })
+                            })
+                          })
                           return
                         }
                         self.drop_mirror_k(workspace, room_peer, session, name, "requested", fn(dex : effect::Exit[Bool]) -> Unit {
@@ -1568,7 +1581,7 @@ fn RemoteCtx::task_existing_k(
   if method == "file.put" {
     match job {
       base_codec::Json::Null => ()
-      _ => { k(effect::Exit::Failed(refusal("inputs are immutable after a task starts"))); return }
+      _ => { k(effect::Exit::Failed(refusal("inputs are immutable after a task starts: prepare a new task key before uploading new inputs"))); return }
     }
     let name = sessions_core::text_of(request, "path")
     let mut cur_meta = meta

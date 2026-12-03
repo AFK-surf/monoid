@@ -913,6 +913,34 @@ test "1Password manual pick enforces exact origin with TOTP and --otp, and abort
   }
   signin_took(core3, "ws1/other-station", ask3)
   assert_eq(calls3.filter(fn(c) { c.0 == "signin.fill" }).length(), 0)
+  // If the item's username changed between confirm and `op item get`, reconfirm instead of sending silently
+  let calls4 : Array[(String, Json)] = []
+  let t4 = card_new(760.0, make_src(calls4), exact_post, begun=fn() {
+    signin_reset()
+    @sf.presenters_reset()
+    @ui.fake_op_runs.clear()
+    @ui.fake_op_pending.val = false
+    @ui.fake_op.val = Some(fn(args) {
+      if args.contains("list") {
+        (0, other_items, "")
+      } else {
+        (0, "{\"id\":\"op1\",\"fields\":[{\"id\":\"username\",\"purpose\":\"USERNAME\",\"value\":\"other-account\"},{\"id\":\"password\",\"purpose\":\"PASSWORD\",\"value\":\"s3cret\"}]}", "")
+      }
+    })
+  })
+  t4.run_for(@ui.move_most_ms)
+  signin_press(t4, "用 1Password 登录")
+  signin_press(t4, "手动选择条目")
+  signin_press(t4, "NPM Registry · kevin")
+  t4.click(Button, label="确认填入")
+  t4.run_for(@ui.move_most_ms)
+  assert_eq(calls4.filter(fn(c) { c.0 == "signin.fill" }).length(), 0)
+  assert_true(card_has(t4, "other-account"))
+  assert_true(t4.find("确认填入") is Some(_))
+  // Confirming the updated account sends it
+  t4.click(Button, label="确认填入")
+  t4.run_for(@ui.move_most_ms)
+  assert_eq(calls4.filter(fn(c) { c.0 == "signin.fill" }).length(), 1)
   @ui.fake_op.val = None
 }
 

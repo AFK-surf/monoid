@@ -4083,7 +4083,7 @@ test "profile available models panel toggles per-profile disabledModels instead 
 }
 
 ///|
-test "disabling a model on one profile updates its enabled count without affecting sibling profiles, and locks checkboxes while modelsSaving" {
+test "disabling a model on one profile updates its enabled count without affecting sibling profiles, and keeps checkboxes interactive while modelsSaving" {
   let t_cc = setting_tester(Profile("ws1/st1", "cc"), 1280.0)
   scrolled_to(t_cc, 1280.0, "可用模型")
   t_cc.tap_text("可用模型")
@@ -4101,7 +4101,7 @@ test "disabling a model on one profile updates its enabled count without affecti
   scrolled_to(t_cx, 1280.0, "可用模型")
   assert_true(t_cx.find("12 个模型") is Some(_), msg="sibling profile cx unaffected")
 
-  // While modelsSaving is in flight, checkboxes are disabled.
+  // While modelsSaving is reported for one model, other checkboxes remain enabled and interactive.
   let calls : Array[(String, Json)] = []
   let t_saving = setting_tester(Profile("ws1/st1", "cc"), 1280.0, over=fn(s) {
     fn as_saving(v : Json) -> Json {
@@ -4140,11 +4140,240 @@ test "disabling a model on one profile updates its enabled count without affecti
   scrolled_to(t_saving, 1280.0, "可用模型")
   t_saving.tap_text("可用模型")
   t_saving.run_for(@motion.presence_in_ms)
-  assert_true(t_saving.get(Checkbox, label="启用 Sonnet 5").disabled, msg="checkbox disabled while modelsSaving")
-  t_saving.click(Checkbox, label="启用 Sonnet 5")
+  assert_false(t_saving.get(Checkbox, label="启用 Sonnet 5").disabled, msg="saving model checkbox stays interactive")
+  assert_false(t_saving.get(Checkbox, label="启用 Opus 5.5").disabled, msg="sibling model checkbox stays interactive")
+  t_saving.click(Checkbox, label="启用 Opus 5.5")
   t_saving.frame()
-  assert_eq(calls.length(), 0, msg="clicking disabled checkbox sends no call")
+  assert_eq(calls.length(), 1, msg="clicking sibling checkbox dispatches profile.put immediately")
+  assert_eq(t_saving.get(Checkbox, label="启用 Opus 5.5").check, Some(@view.Check::Off))
   assert_eq(t_saving.audit(), [])
+}
+
+///|
+test "rapid model checkbox toggles do not block each other and coalesce in-flight profile.put writes" {
+  let calls : Array[(String, Json)] = []
+  let pending : Array[(String, Json, (Result[Json, Json]) -> Unit)] = []
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, over=fn(s) {
+    {
+      ..s,
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        if name == "profile.put" {
+          pending.push((name, params, fn(res) {
+            if res is Ok(_) {
+              (s.call)(name, params, done)
+            } else {
+              done(res)
+            }
+          }))
+        } else {
+          (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+  scrolled_to(t, 1280.0, "可用模型")
+  t.tap_text("可用模型")
+  t.run_for(@motion.presence_in_ms)
+  assert_true(t.find("3 / 3") is Some(_))
+  // First click starts PUT #1 (held in flight); all checkboxes remain enabled.
+  t.click(Checkbox, label="启用 Sonnet 5")
+  t.frame()
+  assert_eq(calls.length(), 1)
+  assert_eq(t.get(Checkbox, label="启用 Sonnet 5").check, Some(@view.Check::Off))
+  assert_false(t.get(Checkbox, label="启用 Opus 5.5").disabled, msg="Opus 5.5 not disabled while Sonnet 5 saves")
+  assert_false(t.get(Checkbox, label="启用 Haiku 5").disabled, msg="Haiku 5 not disabled while Sonnet 5 saves")
+  assert_true(t.find("2 / 3") is Some(_))
+  // Second and third clicks arrive before PUT #1 completes: UI updates immediately, coalesced into one follow-up.
+  t.click(Checkbox, label="启用 Opus 5.5")
+  t.frame()
+  t.click(Checkbox, label="启用 Haiku 5")
+  t.frame()
+  assert_eq(calls.length(), 1, msg="at most one profile.put in flight at a time")
+  assert_eq(t.get(Checkbox, label="启用 Opus 5.5").check, Some(@view.Check::Off))
+  assert_eq(t.get(Checkbox, label="启用 Haiku 5").check, Some(@view.Check::Off))
+  assert_true(t.find("0 / 3") is Some(_))
+  // Settle PUT #1 -> dispatches one coalesced PUT #2 with all three models disabled; checkboxes never flicker back.
+  let (_, _, finish1) = pending.remove(0)
+  finish1(Ok(obj([])))
+  t.frame()
+  assert_eq(calls.length(), 2, msg="single coalesced follow-up dispatched")
+  let body2 = calls[1].1.stringify()
+  assert_true(body2.contains("claude-sonnet-5") && body2.contains("claude-opus-5-5") && body2.contains("claude-haiku-5"), msg="coalesced body has all three: \{body2}")
+  assert_eq(t.get(Checkbox, label="启用 Sonnet 5").check, Some(@view.Check::Off))
+  assert_eq(t.get(Checkbox, label="启用 Opus 5.5").check, Some(@view.Check::Off))
+  assert_eq(t.get(Checkbox, label="启用 Haiku 5").check, Some(@view.Check::Off))
+  let (_, _, finish2) = pending.remove(0)
+  finish2(Ok(obj([])))
+  t.frame()
+  assert_eq(t.get(Checkbox, label="启用 Sonnet 5").check, Some(@view.Check::Off))
+  assert_eq(t.get(Checkbox, label="启用 Opus 5.5").check, Some(@view.Check::Off))
+  assert_eq(t.get(Checkbox, label="启用 Haiku 5").check, Some(@view.Check::Off))
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "two models named by hand taken off by their × before the first is saved: the second starts from the first taken off, never bringing it back" {
+  let calls : Array[(String, Json)] = []
+  let pending : Array[(Result[Json, Json]) -> Unit] = []
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, over=fn(s) {
+    fn named_two(v : Json) -> Json {
+      match v {
+        Object(o) if o.get("id") == Some(Json::string("cc")) && o.contains("available") => {
+          let p = o.copy()
+          let models = match o.get("models") {
+            Some(Array(a)) => a.copy()
+            _ => []
+          }
+          models.push("my-a")
+          models.push("my-b")
+          p["models"] = Json::array(models)
+          p["named"] = ["my-a", "my-b"]
+          p["added"] = ["my-a", "my-b"]
+          let names = match o.get("names") {
+            Some(Object(n)) => n.copy()
+            _ => Map([])
+          }
+          names["my-a"] = "My A"
+          names["my-b"] = "My B"
+          p["names"] = Json::object(names)
+          let series = match o.get("series") {
+            Some(Array(a)) => a.copy()
+            _ => []
+          }
+          series.push({ "name": "Mine", "models": ["my-a", "my-b"] })
+          p["series"] = Json::array(series)
+          Json::object(p)
+        }
+        Object(o) => {
+          let p = o.copy()
+          for k, x in o {
+            p[k] = named_two(x)
+          }
+          Json::object(p)
+        }
+        Array(a) => Json::array(a.map(named_two))
+        _ => v
+      }
+    }
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let v = s.topic(name, params).get().snapshot()
+        match v.value {
+          Some(x) => { ..v, value: Some(named_two(x)) }
+          None => v
+        }
+      },
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        if name == "profile.put" {
+          pending.push(done)
+        } else {
+          done(Ok(obj([])))
+        }
+      },
+    }
+  })
+  scrolled_to(t, 1280.0, "可用模型")
+  t.tap_text("可用模型")
+  t.run_for(@motion.presence_in_ms)
+  let models_of = fn(i : Int) -> Array[String] {
+    match calls[i].1 {
+      { "input": { "models": Array(a), .. }, .. } => a.map(fn(x) { if x is String(m) { m } else { "" } })
+      _ => ["(no models in \{calls[i].1.stringify()})"]
+    }
+  }
+  t.click(Button, label="移除 My A")
+  t.frame()
+  assert_eq(calls.length(), 1, msg="the first × writes at once")
+  assert_eq(models_of(0), ["my-b"])
+  // (the core has not pushed the first back yet: the profile still names both)
+  t.click(Button, label="移除 My B")
+  t.frame()
+  assert_eq(calls.length(), 1, msg="the second waits behind the first")
+  pending.remove(0)(Ok(obj([])))
+  t.frame()
+  assert_eq(calls.length(), 2, msg="then follows it")
+  assert_eq(models_of(1), [], msg="from the first taken off: \{calls[1].1.stringify()}")
+  pending.remove(0)(Ok(obj([])))
+  t.frame()
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "available models panel supports select-all, deselect-all, cherry-pick while saving, and error rollback" {
+  for (w, platform) in [(390.0, 2), (1280.0, 0)] {
+    let calls : Array[(String, Json)] = []
+    let pending : Array[(String, Json, (Result[Json, Json]) -> Unit)] = []
+    let t = setting_tester(Profile("ws1/st1", "cc"), w, platform~, over=fn(s) {
+      {
+        ..s,
+        call: fn(name, params, done) {
+          calls.push((name, params))
+          if name == "profile.put" {
+            pending.push((name, params, fn(res) {
+              if res is Ok(_) {
+                (s.call)(name, params, done)
+              } else {
+                done(res)
+              }
+            }))
+          } else {
+            (s.call)(name, params, done)
+          }
+        },
+      }
+    })
+    let at = "\{w} platform \{platform}"
+    scrolled_to(t, w, "可用模型")
+    t.tap_text("可用模型")
+    t.run_for(@motion.presence_in_ms)
+    // Initially 3 / 3 enabled: 全选 disabled, 全不选 enabled.
+    assert_true(t.get(Button, label="全选").disabled, msg="\{at}: select-all disabled when all enabled")
+    assert_false(t.get(Button, label="全不选").disabled, msg="\{at}: deselect-all enabled when all enabled")
+    assert_eq(t.audit(), [], msg="\{at}: initial audit")
+    // Click 全不选 -> all 3 uncheck immediately.
+    t.click(Button, label="全不选")
+    t.frame()
+    assert_eq(calls.length(), 1, msg="\{at}: deselect-all sends profile.put")
+    assert_eq(t.get(Checkbox, label="启用 Opus 5.5").check, Some(@view.Check::Off))
+    assert_eq(t.get(Checkbox, label="启用 Sonnet 5").check, Some(@view.Check::Off))
+    assert_eq(t.get(Checkbox, label="启用 Haiku 5").check, Some(@view.Check::Off))
+    assert_false(t.get(Button, label="全选").disabled, msg="\{at}: select-all enabled when none enabled")
+    assert_true(t.get(Button, label="全不选").disabled, msg="\{at}: deselect-all disabled when none enabled")
+    // Immediately re-enable Opus 5.5 while PUT #1 is still held.
+    t.click(Checkbox, label="启用 Opus 5.5")
+    t.frame()
+    assert_eq(t.get(Checkbox, label="启用 Opus 5.5").check, Some(@view.Check::On))
+    assert_false(t.get(Button, label="全选").disabled, msg="\{at}: select-all enabled when partially enabled")
+    assert_false(t.get(Button, label="全不选").disabled, msg="\{at}: deselect-all enabled when partially enabled")
+    assert_eq(calls.length(), 1, msg="\{at}: cherry-pick coalesced behind deselect-all")
+    // Settle PUT #1 -> sends PUT #2 with only Sonnet 5 & Haiku 5 disabled.
+    let (_, _, finish1) = pending.remove(0)
+    finish1(Ok(obj([])))
+    t.frame()
+    assert_eq(calls.length(), 2, msg="\{at}: coalesced cherry-pick dispatched")
+    let body2 = calls[1].1.stringify()
+    assert_false(body2.contains("claude-opus-5-5"), msg="\{at}: Opus 5.5 re-enabled in \{body2}")
+    assert_true(body2.contains("claude-sonnet-5") && body2.contains("claude-haiku-5"), msg="\{at}: remaining two disabled in \{body2}")
+    let (_, _, finish2) = pending.remove(0)
+    finish2(Ok(obj([])))
+    t.frame()
+    // Click 全选 -> re-enables all 3 models, then test rollback on failure.
+    t.click(Button, label="全选")
+    t.frame()
+    assert_eq(t.get(Checkbox, label="启用 Sonnet 5").check, Some(@view.Check::On))
+    assert_eq(t.get(Checkbox, label="启用 Haiku 5").check, Some(@view.Check::On))
+    let (_, _, finish3) = pending.remove(0)
+    finish3(Err(obj([("message", str("boom"))])))
+    t.frame()
+    // Rolled back to server state (only Opus 5.5 enabled).
+    assert_eq(t.get(Checkbox, label="启用 Opus 5.5").check, Some(@view.Check::On))
+    assert_eq(t.get(Checkbox, label="启用 Sonnet 5").check, Some(@view.Check::Off))
+    assert_eq(t.get(Checkbox, label="启用 Haiku 5").check, Some(@view.Check::Off))
+    assert_eq(t.audit(), [], msg="\{at}: final audit")
+  }
 }
 
 ///|
@@ -4184,6 +4413,8 @@ test "older station without profileDisabledModels disables model checkboxes and 
   t.tap_text("可用模型")
   t.run_for(@motion.presence_in_ms)
   assert_true(t.find("更新此 station 后可按账号启用或禁用模型") is Some(_), msg="update-station note shown")
+  assert_true(t.query(Button, label="全选") is None, msg="select-all hidden on older station")
+  assert_true(t.query(Button, label="全不选") is None, msg="deselect-all hidden on older station")
   assert_true(t.get(Checkbox, label="启用 Sonnet 5").disabled, msg="checkbox disabled on older station")
   t.click(Checkbox, label="启用 Sonnet 5")
   t.frame()

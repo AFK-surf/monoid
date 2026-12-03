@@ -931,8 +931,8 @@ pub fn handle_l3_op(
       sql::SqlResult::Ok(v) => out.push(("profiles", v))
       sql::SqlResult::Err(e) => return Some(err_resp("profiles: " + e.to_string()))
     }
-    match views::project_profiles_overview(fresh.db, ws, now_ms, present::fm_served) {
-      sql::SqlResult::Ok(v) => out.push(("profilesOverview", v))
+    match views::profiles_overview_items(fresh.db, ws, present::fm_served, decorate=Some(fn(p : base_codec::Json) -> base_codec::Json { present::present_profile(p, "zh") })) {
+      sql::SqlResult::Ok(items) => out.push(("profilesOverview", present::as_shaped("ProfilesOverviewView", present::profiles_overview(items, fn(_st : String) -> base_codec::Json { base_codec::Json::Null }, now_ms, 480))))
       sql::SqlResult::Err(e) => return Some(err_resp("profilesOverview: " + e.to_string()))
     }
     match views::project_models(fresh.db, ws, fresh.core.stars_held) {

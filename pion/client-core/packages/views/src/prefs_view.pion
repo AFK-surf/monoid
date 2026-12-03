@@ -206,6 +206,11 @@ pub fn project_prefs(
     ("fonts", store::font_chosen(fonts_kept)),
     ("typography", store::typography_of(typography_kept, fonts_kept)),
     ("faces", fonts_shown(fonts_kept, font_origin(font_origin_of), lang_val)),
+    ("keymap", keymap_view(base_codec::json_obj([
+      ("device", device_val),
+      ("keys", match prefs_m.get("keys") { Some(k) => k; None => base_codec::Json::Null }),
+      ("sendKey", match prefs_m.get("sendKey") { Some(k) => k; None => base_codec::Json::Null }),
+    ]), lang_val)),
     ("railView", build_rail_view(lang_val)),
     ("experimental", base_codec::json_obj([])),
     ("features", base_codec::json_obj([])),

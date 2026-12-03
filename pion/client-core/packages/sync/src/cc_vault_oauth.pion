@@ -64,7 +64,7 @@ fn ClientCore::vault_oauth_change_k[T](
   f : (Array[(String, vault_core::OauthPending)]) -> (Option[Array[(String, vault_core::OauthPending)]], T),
   k : (Result[T, protocol::CoreError]) -> Unit,
 ) -> Unit {
-  self.vault_turn_k("oauth", fn(end : () -> Unit) -> Unit {
+  self.vault_oauth_turn_k(fn(end : () -> Unit) -> Unit {
     let k = fn(r : Result[T, protocol::CoreError]) -> Unit {
       end()
       k(r)
@@ -87,7 +87,39 @@ fn ClientCore::vault_oauth_change_k[T](
         }
       }
     })
-  }, fn() -> Unit { k(Err(self.vault_stale())) })
+  })
+}
+
+/// One turn of `device/vault-oauth`'s at a time, the device's whatever account is mounted (never let go of with one:
+/// a read and write of one account's under way is waited for by the next account's).
+fn ClientCore::vault_oauth_turn_k(self : ClientCore, run : (() -> Unit) -> Unit) -> Unit {
+  if self.vault.oauth_busy {
+    self.vault.oauth_waiting.push(run)
+    return
+  }
+  self.vault.oauth_busy = true
+  self.vault_oauth_turn_run(run)
+}
+
+fn ClientCore::vault_oauth_turn_run(self : ClientCore, run : (() -> Unit) -> Unit) -> Unit {
+  let once = VaultLevel::{ left: 0, over: false }
+  run(fn() -> Unit {
+    if once.over {
+      return
+    }
+    once.over = true
+    if self.vault.oauth_waiting.length() == 0 {
+      self.vault.oauth_busy = false
+      return
+    }
+    let next = self.vault.oauth_waiting[0]
+    let rest = self.vault.oauth_waiting.copy()
+    self.vault.oauth_waiting.clear()
+    for i in 1..<rest.length() {
+      self.vault.oauth_waiting.push(rest[i])
+    }
+    self.vault_oauth_turn_run(next)
+  })
 }
 
 /// `vault.oauthBegin`: the service's sign-in page for the person, into `vault` (or for an agent's request to keep one,
@@ -129,7 +161,8 @@ fn ClientCore::vault_oauth_begin_k(self : ClientCore, ws : String, vault_id : St
       verifier,
       state,
       at: self.rt.now(),
-      extra: [],
+      // (whose sign-in it is: another account's on this device never completes it, `vault_oauth_mine`)
+      extra: [("sub", base_codec::json_str(self.membership.effective_sub()))],
     }))
     (Some(next), ())
   }, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
@@ -143,6 +176,19 @@ fn ClientCore::vault_oauth_begin_k(self : ClientCore, ws : String, vault_id : St
       }
     }
   })
+}
+
+/// Whether what began is this account's: begun by it, or kept by a core from before that said nobody.
+fn ClientCore::vault_oauth_mine(self : ClientCore, p : vault_core::OauthPending) -> Bool {
+  for e in p.extra {
+    if e.0 == "sub" {
+      return match e.1 {
+        base_codec::Json::Str(s) => s == self.membership.effective_sub()
+        _ => false
+      }
+    }
+  }
+  true
 }
 
 /// One form's `POST` to a service through the host (`host.fetch`): its status and body, or why it went nowhere.
@@ -161,12 +207,29 @@ fn ClientCore::vault_oauth_complete_k(self : ClientCore, ws : String, query : St
   let epoch = self.account_epoch
   let ws_cap = self.vault_ws_cap(ws)
   let ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) }
-  // (what began read and let go of in one turn: the nonce used once whatever comes of it)
+  // (what began read and let go of in one turn: the nonce used once whatever comes of it; the account or the
+  // workspace's vaults moved while it waited its turn, nothing written: what is kept may be another account's now)
   self.vault_oauth_change_k(fn(all : Array[(String, vault_core::OauthPending)]) -> (Option[Array[(String, vault_core::OauthPending)]], vault_core::OauthCame) {
-    let came = vault_core::oauth_came(query, ws, all, self.rt.now())
+    if !ok() {
+      return (None, vault_core::OauthCame::Refused("auth_stale", None))
+    }
+    // (another account's begun here is neither completed nor used up by this one: kept as it was)
+    let mine : Array[(String, vault_core::OauthPending)] = []
+    let others : Array[(String, vault_core::OauthPending)] = []
+    for p in all {
+      if self.vault_oauth_mine(p.1) { mine.push(p) } else { others.push(p) }
+    }
+    let with_others = fn(left : Array[(String, vault_core::OauthPending)]) -> Array[(String, vault_core::OauthPending)] {
+      let out = left.copy()
+      for o in others {
+        out.push(o)
+      }
+      out
+    }
+    let came = vault_core::oauth_came(query, ws, mine, self.rt.now())
     match came {
-      vault_core::OauthCame::Refused(_, left) => (left, came)
-      vault_core::OauthCame::Exchange(_, _, left) => (Some(left), came)
+      vault_core::OauthCame::Refused(_, left) => (match left { Some(l) => Some(with_others(l)); None => None }, came)
+      vault_core::OauthCame::Exchange(_, _, left) => (Some(with_others(left)), came)
     }
   }, fn(r : Result[vault_core::OauthCame, protocol::CoreError]) -> Unit {
     let came = match r {

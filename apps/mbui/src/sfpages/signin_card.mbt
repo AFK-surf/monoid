@@ -32,9 +32,11 @@ priv struct SignInRun {
   mut expect : String
   /// true when the login was manually picked without a URI match
   mut manual : Bool
-  /// station and origin confirmed by the user for a manual 1Password fill (abort if either changes before send)
+  /// station, origin, and login identity confirmed by the user for a manual 1Password fill
   mut confirmed_station : String
   mut confirmed_origin : String
+  mut confirmed_title : String
+  mut confirmed_username : String
   mut picked : String
   mut vault : String
   mut username : String
@@ -113,6 +115,8 @@ fn signin_run(id : String) -> SignInRun {
         manual: false,
         confirmed_station: "",
         confirmed_origin: "",
+        confirmed_title: "",
+        confirmed_username: "",
         picked: "",
         vault: "",
         username: "",
@@ -322,6 +326,8 @@ fn signin_stage_manual(ask : SignInAsk, l : @hostapi.PasswordLogin) -> Unit {
   r.manual = true
   r.confirmed_station = ""
   r.confirmed_origin = ""
+  r.confirmed_title = ""
+  r.confirmed_username = ""
   r.confirm_item.set(Some(l))
   signin_steps[ask.id] = "confirm_manual"
 }
@@ -343,6 +349,8 @@ fn signin_confirm_send(core : @settings.Core, station : String, ask : SignInAsk)
   r.confirm_item.set(None)
   r.confirmed_station = station
   r.confirmed_origin = ask.origin
+  r.confirmed_title = l.title
+  r.confirmed_username = l.username
   r.picked = l.id
   r.vault = l.vault
   signin_op(core, station, ask, op_item_get_args(l, fields=false), "getting")
@@ -355,6 +363,8 @@ fn signin_back_to_manual(ask : SignInAsk) -> Unit {
   r.confirm_item.set(None)
   r.confirmed_station = ""
   r.confirmed_origin = ""
+  r.confirmed_title = ""
+  r.confirmed_username = ""
   signin_steps[ask.id] = "choosing_manual"
 }
 
@@ -627,6 +637,16 @@ fn signin_took(core : @settings.Core, station : String, ask : SignInAsk) -> Unit
       let (username, password, code, has_otp) = @hostapi.login_secret(d.out)
       if username == "" && password == "" {
         signin_said(ask.id, @sf.t("android-misc.screen.fill.empty"))
+        return
+      }
+      if r.manual && r.source == "" && username != r.confirmed_username {
+        // Reconfirm when the read username differs from what the user confirmed.
+        signin_stage_manual(ask, @hostapi.PasswordLogin::{
+          id: r.picked,
+          title: r.confirmed_title,
+          username,
+          vault: r.vault,
+        })
         return
       }
       r.username = username

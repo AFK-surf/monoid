@@ -1336,9 +1336,8 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         const shownUsername = m.signinShownUsernames.get(shownKey(picked.id));
         if (
           truncatedUsername !== account ||
-          (shownUsername !== undefined
-            ? pickedUsername !== shownUsername
-            : truncatedUsername !== pickedUsername)
+          shownUsername === undefined ||
+          pickedUsername !== shownUsername
         ) {
           return manual ? listedManual(logins) : listed(logins);
         }

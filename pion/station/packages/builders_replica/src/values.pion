@@ -25,6 +25,9 @@ extern "C" fn sfc_dir_readable(path : Ptr) -> Int
 extern "C" fn sfc_is_file(path : Ptr) -> Int
 extern "C" fn sfc_file_stamp(path : Ptr, out_buf : Ptr, cap : Int) -> Int
 extern "C" fn sfc_file_fnv64(path : Ptr, out_hash : Ptr) -> Int
+extern "C" fn sfc_lstat(path : Ptr, out : Ptr) -> Int
+extern "C" fn sfc_listing(path : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn sfc_free(p : Ptr) -> Unit
 
 pub fn c_open(path : String, append : Bool) -> Int {
   let rc = sfc_open(path.as_cstr(), if append { 1 } else { 0 })
@@ -107,6 +110,18 @@ pub fn c_file_stamp(path : String) -> (Int, String) {
     return (-1, "")
   }
   (rc, slice_bytes(buf, 0, end))
+}
+
+fn i64_at(b : Bytes, at : Int) -> Int64 {
+  let mut v : Int64 = 0.to_int64()
+  for i in 0..<8 {
+    v = v | ((b[at + i].to_int().to_int64() & 0xFF.to_int64()) << (i * 8).to_int64())
+  }
+  v
+}
+
+fn f64_at(b : Bytes, at : Int) -> Double {
+  Double::from_bits(i64_at(b, at))
 }
 
 pub fn c_file_fnv64(path : String) -> Option[Int64] {
@@ -309,6 +324,36 @@ pub fn abs_double(d : Double) -> Double {
   if d < 0.0 { -d } else { d }
 }
 
+/// `js_json::js_compare`'s order (JS UTF-16 code units) without making either string's code units where ASCII decides
+/// it: up to the first byte that differs both strings decode alike, and two ASCII bytes there order as their units.
+/// Anything else (a non-ASCII byte there, or the longer string going on inside a character) is left to `js_compare`.
+pub fn utf16_compare(a : String, b : String) -> Int {
+  let na = a.length()
+  let nb = b.length()
+  let n = if na < nb { na } else { nb }
+  let mut i = 0
+  while i < n && a.code_unit_at(i) == b.code_unit_at(i) {
+    i = i + 1
+  }
+  if i == n {
+    if na == nb {
+      return 0
+    }
+    let next = if na < nb { b.code_unit_at(n) } else { a.code_unit_at(n) }
+    if (next & 0xC0) == 0x80 {
+      return js_json::js_compare(a, b)
+    }
+    return if na < nb { -1 } else { 1 }
+  }
+  let x = a.code_unit_at(i)
+  let y = b.code_unit_at(i)
+  if x < 0x80 && y < 0x80 {
+    if x < y { -1 } else { 1 }
+  } else {
+    js_json::js_compare(a, b)
+  }
+}
+
 /// Iterative bottom-up merge sort for `Array[String]` by JS UTF-16 code-unit order.
 pub fn sort_strings_utf16(arr : Array[String]) -> Unit {
   let n = arr.length()
@@ -329,7 +374,7 @@ pub fn sort_strings_utf16(arr : Array[String]) -> Unit {
       let mut j = mid
       let mut k = left
       while i < mid && j < right {
-        if js_json::js_compare(arr[i], arr[j]) <= 0 {
+        if utf16_compare(arr[i], arr[j]) <= 0 {
           tmp[k] = arr[i]
           i = i + 1
         } else {
@@ -377,7 +422,7 @@ pub fn sort_pairs_utf16(arr : Array[(String, String)]) -> Unit {
       let mut j = mid
       let mut k = left
       while i < mid && j < right {
-        if js_json::js_compare(arr[i].0, arr[j].0) <= 0 {
+        if utf16_compare(arr[i].0, arr[j].0) <= 0 {
           tmp[k] = arr[i]
           i = i + 1
         } else {
@@ -953,7 +998,47 @@ pub fn Files::root_of(self : Files, p : String) -> String {
   }
 }
 
+/// Whether `p` is an absolute POSIX path `nodepath::join` gives back as it is: no empty, `.` or `..` part, no
+/// trailing separator.
+fn posix_plain_absolute(p : String) -> Bool {
+  let n = p.length()
+  if n == 0 || p.code_unit_at(0) != 47 {
+    return false
+  }
+  if n == 1 {
+    return true
+  }
+  if p.code_unit_at(n - 1) == 47 {
+    return false
+  }
+  // Each part starts after a '/': none empty, '.' or '..'.
+  let mut i = 0
+  while i < n {
+    let a = if i + 1 < n { p.code_unit_at(i + 1) } else { 47 }
+    if a == 47 {
+      return false
+    }
+    if a == 46 {
+      let b = if i + 2 < n { p.code_unit_at(i + 2) } else { 47 }
+      if b == 47 {
+        return false
+      }
+      if b == 46 && (i + 3 >= n || p.code_unit_at(i + 3) == 47) {
+        return false
+      }
+    }
+    i = i + 1
+    while i < n && p.code_unit_at(i) != 47 {
+      i = i + 1
+    }
+  }
+  true
+}
+
 pub fn Files::resolve(self : Files, p : String) -> String {
+  if self.sep == "/" && posix_plain_absolute(p) {
+    return p
+  }
   let whole = if self.absolute(p) {
     self.join([p])
   } else {
@@ -1234,6 +1319,20 @@ pub fn Files::real_of(self : Files, path : String) -> String {
 }
 
 pub fn Files::lstat(self : Files, p : String) -> Option[(String, Double, Int, Double)] {
+  // Straight from the file system where the shell is this process's own (a sweep stats every transcript); the shell
+  // where it is not, where looks are counted, and where the native side cannot say it as the shell does (Windows).
+  if self.looked.is_none() && self.client.is_local() {
+    let out = Bytes::new(24)
+    let kind = sfc_lstat(p.as_cstr(), bytes_data_ptr(out))
+    let _ = p.length()
+    if kind == 0 {
+      return None
+    }
+    if kind > 0 {
+      let name = if kind == 1 { "file" } else if kind == 2 { "dir" } else if kind == 3 { "link" } else { "other" }
+      return Some((name, f64_at(out, 0), f64_at(out, 8).to_int(), f64_at(out, 16)))
+    }
+  }
   match self.call("fs.lstat", base_codec::json_obj([("path", base_codec::json_str(p))])) {
     Ok(v) => {
       match (
@@ -1255,7 +1354,43 @@ pub fn Files::lstat(self : Files, p : String) -> Option[(String, Double, Int, Do
   }
 }
 
+/// `Files::listing` read here (None: as the shell says null; Some(None): the shell must answer).
+fn Files::listing_here(self : Files, dir : String) -> Option[Option[Array[(String, String)]]] {
+  let cell = ptr_alloc(8.to_int64())
+  ptr_write_i64(cell, 0.to_int64(), 0.to_int64())
+  let p = sfc_listing(dir.as_cstr(), cell)
+  let _ = dir.length()
+  let n = ptr_read_i64(cell, 0.to_int64()).to_int()
+  sfc_free(cell)
+  if ptr_is_null(p) {
+    return if n == -2 { Some(None) } else { None }
+  }
+  let raw = if n > 0 { bytes_from_ptr(p, n) } else { Bytes::new(0) }
+  sfc_free(p)
+  let out : Array[(String, String)] = []
+  let mut i = 0
+  while i < n {
+    let k = raw[i].to_int() & 0xFF
+    let mut j = i + 1
+    while j < n && (raw[j].to_int() & 0xFF) != 0 {
+      j = j + 1
+    }
+    let kind = if k == 102 { "file" } else if k == 100 { "dir" } else if k == 108 { "link" } else { "other" }
+    out.push((raw.slice(i + 1, j).to_string(), kind))
+    i = j + 1
+  }
+  sort_pairs_utf16(out)
+  Some(Some(out))
+}
+
 pub fn Files::listing(self : Files, dir : String) -> Option[Array[(String, String)]] {
+  if self.looked.is_none() && self.client.is_local() {
+    match self.listing_here(dir) {
+      None => return None
+      Some(Some(out)) => return Some(out)
+      Some(None) => ()
+    }
+  }
   let args = base_codec::json_obj([
     ("path", base_codec::json_str(dir)),
     ("types", base_codec::json_bool(true)),
