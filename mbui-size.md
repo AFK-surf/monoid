@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ae061f581](https://github.com/AFK-surf/monoid/commit/ae061f581b1456b0892b756a6ddf8012a752b478) chore(pion-station): bump station-host and station | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
 | [7c02b03ba](https://github.com/AFK-surf/monoid/commit/7c02b03ba57d2a34183c4d3a7901caf92d7e9e53) perf(station): isolate memory disk walks on places | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
 | [e2a9700c2](https://github.com/AFK-surf/monoid/commit/e2a9700c2ca96e5a6c45fea6cd3b662c2daff4d4) fix(pion/station-host): drain self-written run/ wa | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
 | [f2d6da53a](https://github.com/AFK-surf/monoid/commit/f2d6da53a1b74d8024b0cc6e91943ae113b4aaa2) feat(station): start and stop a local Portato mode | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f1ed696b5](https://github.com/AFK-surf/monoid/commit/f1ed696b5b40cd25ba41cf1aa7639c1c8e05407d) test(pion/station-host): set SQLite busy timeout o | 0 | 0 | 0 | 31.89 |  | 35.95 | 72.67 | 124.6 | 121.29 |
 | [8b4c398c1](https://github.com/AFK-surf/monoid/commit/8b4c398c13bb7a298c649134b2555031b057b753) perf(ci): recalibrate scripts/core-slice.sh weight | 0 | 0 | 0 | 31.89 |  | 35.95 | 72.67 | 124.6 | 121.29 |
 | [070bc2d2f](https://github.com/AFK-surf/monoid/commit/070bc2d2fdb04f9dffc27554a4fb0cc9356a4269) fix(station): renew reply grants only for taken an | 0 | 0 | 0 | 31.89 |  | 35.95 | 72.67 | 124.6 | 121.29 |
-| [4c1b69ef7](https://github.com/AFK-surf/monoid/commit/4c1b69ef79f593b63e01467a1f059719b7d7be16) feat(pion-core): read agents' transcripts as shown | 0 | 0 | 0 | 31.89 |  | 35.95 | 72.67 | 124.6 | 121.29 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ae061f581](https://github.com/AFK-surf/monoid/commit/ae061f581b1456b0892b756a6ddf8012a752b478) chore(pion-station): bump station-host and station | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.15 |
 | [7c02b03ba](https://github.com/AFK-surf/monoid/commit/7c02b03ba57d2a34183c4d3a7901caf92d7e9e53) perf(station): isolate memory disk walks on places | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.23 |
 | [e2a9700c2](https://github.com/AFK-surf/monoid/commit/e2a9700c2ca96e5a6c45fea6cd3b662c2daff4d4) fix(pion/station-host): drain self-written run/ wa | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.11 |
 | [f2d6da53a](https://github.com/AFK-surf/monoid/commit/f2d6da53a1b74d8024b0cc6e91943ae113b4aaa2) feat(station): start and stop a local Portato mode | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 58.87 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f1ed696b5](https://github.com/AFK-surf/monoid/commit/f1ed696b5b40cd25ba41cf1aa7639c1c8e05407d) test(pion/station-host): set SQLite busy timeout o | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.18 |
 | [8b4c398c1](https://github.com/AFK-surf/monoid/commit/8b4c398c13bb7a298c649134b2555031b057b753) perf(ci): recalibrate scripts/core-slice.sh weight | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.15 |
 | [070bc2d2f](https://github.com/AFK-surf/monoid/commit/070bc2d2fdb04f9dffc27554a4fb0cc9356a4269) fix(station): renew reply grants only for taken an | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.18 |
-| [4c1b69ef7](https://github.com/AFK-surf/monoid/commit/4c1b69ef79f593b63e01467a1f059719b7d7be16) feat(pion-core): read agents' transcripts as shown | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.07 |
