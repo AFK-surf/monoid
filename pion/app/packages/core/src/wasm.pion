@@ -107,3 +107,11 @@ fn auth_redirect() -> String {
 fn auth_return_to() -> String {
   take_web_c_str(web_core_auth_return_to())
 }
+
+fn wire_byte_len(s : String) -> Int {
+  s.length()
+}
+
+fn wire_byte_at(s : String, i : Int) -> Int {
+  s.code_unit_at(i)
+}
