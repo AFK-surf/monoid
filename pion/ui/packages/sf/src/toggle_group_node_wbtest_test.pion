@@ -2,11 +2,11 @@
 // source: toggle_group_node_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "headless"
 import "mbt_compat"
@@ -62,16 +62,16 @@ fn tog2_on(t : ui::Tester) -> Array[String] {
 ///|
 test "toggle group, at most one on: read out a group of buttons, the one on pressed; a press on another turns it on and the one before off; a press on the one on turns it off; nothing the audit finds" {
   let k = tog2()
-  { let __mbt_aa_9363 = k.t.all(.Group, label="视图").length(); let __mbt_aa_9364 = 1; if !(__mbt_aa_9363 == __mbt_aa_9364) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:63") } }
-  { let __mbt_aa_9365 = tog2_on(k.t); let __mbt_aa_9366 = ["列表"]; if !(__mbt_aa_9365 == __mbt_aa_9366) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:64") } }
-  { let __mbt_aa_9367 = k.t.audit(); if !(__mbt_aa_9367 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:65") } }
+  { let __mbt_aa_9451 = k.t.all(.Group, label="视图").length(); let __mbt_aa_9452 = 1; if !(__mbt_aa_9451 == __mbt_aa_9452) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:63") } }
+  { let __mbt_aa_9453 = tog2_on(k.t); let __mbt_aa_9454 = ["列表"]; if !(__mbt_aa_9453 == __mbt_aa_9454) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:64") } }
+  { let __mbt_aa_9455 = k.t.audit(); if !(__mbt_aa_9455 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:65") } }
   k.t.click(.Button, label="分栏")
   k.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9368 = tog2_on(k.t); let __mbt_aa_9369 = ["分栏"]; if !(__mbt_aa_9368 == __mbt_aa_9369) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:68") } }
+  { let __mbt_aa_9456 = tog2_on(k.t); let __mbt_aa_9457 = ["分栏"]; if !(__mbt_aa_9456 == __mbt_aa_9457) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:68") } }
   k.t.click(.Button, label="分栏")
   k.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9370 = tog2_on(k.t); if !(__mbt_aa_9370 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:71") } }
-  { let __mbt_aa_9371 = k.told; let __mbt_aa_9372 = [("分栏", true), ("分栏", false)]; if !(__mbt_aa_9371 == __mbt_aa_9372) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:72") } }
+  { let __mbt_aa_9458 = tog2_on(k.t); if !(__mbt_aa_9458 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:71") } }
+  { let __mbt_aa_9459 = k.told; let __mbt_aa_9460 = [("分栏", true), ("分栏", false)]; if !(__mbt_aa_9459 == __mbt_aa_9460) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:72") } }
 }
 
 ///|
@@ -79,7 +79,7 @@ test "toggle group, each its own: a press on another turns it on beside the one 
   let k = tog2(kind=.Multiple)
   k.t.click(.Button, label="分栏")
   k.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9373 = tog2_on(k.t); let __mbt_aa_9374 = ["列表", "分栏"]; if !(__mbt_aa_9373 == __mbt_aa_9374) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:80") } }
+  { let __mbt_aa_9461 = tog2_on(k.t); let __mbt_aa_9462 = ["列表", "分栏"]; if !(__mbt_aa_9461 == __mbt_aa_9462) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:80") } }
 }
 
 ///|
@@ -97,24 +97,24 @@ test "toggle group keys: Tab stops once, on the one on; → ← Home End move al
   let end = at()
   k.t.key(ui::key_code_home)
   let home = at()
-  { let __mbt_aa_9375 = [first, right, round, end, home]; let __mbt_aa_9376 = ["列表", "分栏", "列表", "分栏", "列表"]; if !(__mbt_aa_9375 == __mbt_aa_9376) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:98") } }
-  { let __mbt_aa_9377 = k.told; if !(__mbt_aa_9377 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:99") } }
+  { let __mbt_aa_9463 = [first, right, round, end, home]; let __mbt_aa_9464 = ["列表", "分栏", "列表", "分栏", "列表"]; if !(__mbt_aa_9463 == __mbt_aa_9464) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:98") } }
+  { let __mbt_aa_9465 = k.told; if !(__mbt_aa_9465 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:99") } }
   k.t.key(ui::key_space)
   k.t.key(ui::key_code_right)
   k.t.enter()
   k.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9378 = tog2_on(k.t); let __mbt_aa_9379 = ["分栏"]; if !(__mbt_aa_9378 == __mbt_aa_9379) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:104") } }
+  { let __mbt_aa_9466 = tog2_on(k.t); let __mbt_aa_9467 = ["分栏"]; if !(__mbt_aa_9466 == __mbt_aa_9467) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:104") } }
   k.t.tab()
-  { let __mbt_aa_9380 = at(); let __mbt_aa_9381 = "别处"; if !(__mbt_aa_9380 == __mbt_aa_9381) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:106") } }
+  { let __mbt_aa_9468 = at(); let __mbt_aa_9469 = "别处"; if !(__mbt_aa_9468 == __mbt_aa_9469) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:106") } }
 }
 
 ///|
 test "toggle group, a disabled button: read out disabled, a press on it turns nothing" {
   let k = tog2()
-  { let __mbt_aa_9382 = k.t.get(.Button, label="树").disabled; if !(__mbt_aa_9382) { panic("assertion failed at toggle_group_node_wbtest.mbt:112: expected true") } }
+  { let __mbt_aa_9470 = k.t.get(.Button, label="树").disabled; if !(__mbt_aa_9470) { panic("assertion failed at toggle_group_node_wbtest.mbt:112: expected true") } }
   k.t.click(.Button, label="树")
   k.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9383 = k.told; if !(__mbt_aa_9383 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:115") } }
+  { let __mbt_aa_9471 = k.told; if !(__mbt_aa_9471 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:115") } }
 }
 
 ///|
@@ -127,11 +127,11 @@ test "toggle group, both shapes and sizes, words and icons alone, in a phone's w
           let b = k.t.get(.Button, label="列表").rect
           let h = if size is ToggleGroupSize::Compact { toggle_group_compact_h } else { toggle_group_h }
           let what = "\{if shape is ToggleGroupShape::Pill { "pill" } else { "rounded" }} \{mbt_compat::double_to_string(h)} \{icon_only} \{mbt_compat::double_to_string(w)}"
-          { let __mbt_aa_9384 = b.3; let __mbt_aa_9385 = h; let __mbt_aa_9386 : String = what; if !(__mbt_aa_9384 == __mbt_aa_9385) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:128" + ": " + __mbt_aa_9386) } }
+          { let __mbt_aa_9472 = b.3; let __mbt_aa_9473 = h; let __mbt_aa_9474 : String = what; if !(__mbt_aa_9472 == __mbt_aa_9473) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:128" + ": " + __mbt_aa_9474) } }
           if icon_only {
-            { let __mbt_aa_9387 = b.2; let __mbt_aa_9388 = h; let __mbt_aa_9389 : String = what; if !(__mbt_aa_9387 == __mbt_aa_9388) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:130" + ": " + __mbt_aa_9389) } }
+            { let __mbt_aa_9475 = b.2; let __mbt_aa_9476 = h; let __mbt_aa_9477 : String = what; if !(__mbt_aa_9475 == __mbt_aa_9476) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:130" + ": " + __mbt_aa_9477) } }
           }
-          { let __mbt_aa_9390 = k.t.audit(); let __mbt_aa_9391 : String = what; if !(__mbt_aa_9390 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:132" + ": " + __mbt_aa_9391) } }
+          { let __mbt_aa_9478 = k.t.audit(); let __mbt_aa_9479 : String = what; if !(__mbt_aa_9478 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:132" + ": " + __mbt_aa_9479) } }
         }
       }
     }
@@ -144,22 +144,22 @@ test "toggle_group_node: 1.0x keeps exact height, Regular keeps 28pt at 1.3x, 2.
     for size in [ToggleGroupSize::Compact, ToggleGroupSize::Regular] {
       let base_h = if size is ToggleGroupSize::Compact { toggle_group_compact_h } else { toggle_group_h }
       let k = tog2(shape=shape, size=size)
-      { let __mbt_aa_9392 = k.t.get(.Button, label="列表").rect.3; let __mbt_aa_9393 = base_h; let __mbt_aa_9394 : String = "1.0x \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((size).__mbt_debug_repr()))}"; if !(__mbt_aa_9392 == __mbt_aa_9393) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:145" + ": " + __mbt_aa_9394) } }
-      { let __mbt_aa_9395 = k.t.fixed_outgrown(); let __mbt_aa_9396 : String = "1.0x fixed_outgrown \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((size).__mbt_debug_repr()))}"; if !(__mbt_aa_9395 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:146" + ": " + __mbt_aa_9396) } }
-      { let __mbt_aa_9397 = k.t.squeeze_faults(); let __mbt_aa_9398 : String = "1.0x squeeze_faults \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((size).__mbt_debug_repr()))}"; if !(__mbt_aa_9397 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:147" + ": " + __mbt_aa_9398) } }
+      { let __mbt_aa_9480 = k.t.get(.Button, label="列表").rect.3; let __mbt_aa_9481 = base_h; let __mbt_aa_9482 : String = "1.0x \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((size).__mbt_debug_repr()))}"; if !(__mbt_aa_9480 == __mbt_aa_9481) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:145" + ": " + __mbt_aa_9482) } }
+      { let __mbt_aa_9483 = k.t.fixed_outgrown(); let __mbt_aa_9484 : String = "1.0x fixed_outgrown \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((size).__mbt_debug_repr()))}"; if !(__mbt_aa_9483 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:146" + ": " + __mbt_aa_9484) } }
+      { let __mbt_aa_9485 = k.t.squeeze_faults(); let __mbt_aa_9486 : String = "1.0x squeeze_faults \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((size).__mbt_debug_repr()))}"; if !(__mbt_aa_9485 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:147" + ": " + __mbt_aa_9486) } }
       k.t.set_font_scale(1.3)
       k.t.draw()
       if size is .Regular {
-        { let __mbt_aa_9399 = k.t.get(.Button, label="列表").rect.3; let __mbt_aa_9400 = base_h; let __mbt_aa_9401 : String = "1.3x Regular keeps 28pt \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))}"; if !(__mbt_aa_9399 == __mbt_aa_9400) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:151" + ": " + __mbt_aa_9401) } }
+        { let __mbt_aa_9487 = k.t.get(.Button, label="列表").rect.3; let __mbt_aa_9488 = base_h; let __mbt_aa_9489 : String = "1.3x Regular keeps 28pt \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))}"; if !(__mbt_aa_9487 == __mbt_aa_9488) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:151" + ": " + __mbt_aa_9489) } }
       }
-      { let __mbt_aa_9402 = k.t.fixed_outgrown(); let __mbt_aa_9403 : String = "1.3x fixed_outgrown \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((size).__mbt_debug_repr()))}"; if !(__mbt_aa_9402 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:153" + ": " + __mbt_aa_9403) } }
-      { let __mbt_aa_9404 = k.t.squeeze_faults(); let __mbt_aa_9405 : String = "1.3x squeeze_faults \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((size).__mbt_debug_repr()))}"; if !(__mbt_aa_9404 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:154" + ": " + __mbt_aa_9405) } }
+      { let __mbt_aa_9490 = k.t.fixed_outgrown(); let __mbt_aa_9491 : String = "1.3x fixed_outgrown \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((size).__mbt_debug_repr()))}"; if !(__mbt_aa_9490 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:153" + ": " + __mbt_aa_9491) } }
+      { let __mbt_aa_9492 = k.t.squeeze_faults(); let __mbt_aa_9493 : String = "1.3x squeeze_faults \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((size).__mbt_debug_repr()))}"; if !(__mbt_aa_9492 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:154" + ": " + __mbt_aa_9493) } }
       k.t.set_font_scale(2.0)
       k.t.draw()
       let h2 = k.t.get(.Button, label="列表").rect.3
-      { let __mbt_aa_9406 = h2 > base_h; let __mbt_aa_9407 : String = "2.0x height grew \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((size).__mbt_debug_repr()))}: \{mbt_compat::double_to_string(h2)}"; if !(__mbt_aa_9406) { panic("assertion failed at toggle_group_node_wbtest.mbt:158: " + __mbt_aa_9407) } }
-      { let __mbt_aa_9408 = k.t.fixed_outgrown(); let __mbt_aa_9409 : String = "2.0x fixed_outgrown \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((size).__mbt_debug_repr()))}"; if !(__mbt_aa_9408 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:159" + ": " + __mbt_aa_9409) } }
-      { let __mbt_aa_9410 = k.t.squeeze_faults(); let __mbt_aa_9411 : String = "2.0x squeeze_faults \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((size).__mbt_debug_repr()))}"; if !(__mbt_aa_9410 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:160" + ": " + __mbt_aa_9411) } }
+      { let __mbt_aa_9494 = h2 > base_h; let __mbt_aa_9495 : String = "2.0x height grew \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((size).__mbt_debug_repr()))}: \{mbt_compat::double_to_string(h2)}"; if !(__mbt_aa_9494) { panic("assertion failed at toggle_group_node_wbtest.mbt:158: " + __mbt_aa_9495) } }
+      { let __mbt_aa_9496 = k.t.fixed_outgrown(); let __mbt_aa_9497 : String = "2.0x fixed_outgrown \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((size).__mbt_debug_repr()))}"; if !(__mbt_aa_9496 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:159" + ": " + __mbt_aa_9497) } }
+      { let __mbt_aa_9498 = k.t.squeeze_faults(); let __mbt_aa_9499 : String = "2.0x squeeze_faults \{mbt_compat::mbt_debug_render(((shape).__mbt_debug_repr()))} \{mbt_compat::mbt_debug_render(((size).__mbt_debug_repr()))}"; if !(__mbt_aa_9498 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:160" + ": " + __mbt_aa_9499) } }
     }
   }
 }
@@ -185,32 +185,32 @@ test "toggle_group_node: smooth NodeWay highlight transition with laid == 0 and 
       found
     }
     let full_a = (lifted & 0xFFL).to_int()
-    { let __mbt_aa_9412 = lifted_alpha_in("列表"); let __mbt_aa_9413 = full_a; let __mbt_aa_9414 : String = "dark=\{dark}: rest active 列表 must have full lifted alpha"; if !(__mbt_aa_9412 == __mbt_aa_9413) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:186" + ": " + __mbt_aa_9414) } }
-    { let __mbt_aa_9415 = lifted_alpha_in("分栏"); let __mbt_aa_9416 = 0; let __mbt_aa_9417 : String = "dark=\{dark}: rest inactive 分栏 must have 0 ground alpha"; if !(__mbt_aa_9415 == __mbt_aa_9416) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:187" + ": " + __mbt_aa_9417) } }
+    { let __mbt_aa_9500 = lifted_alpha_in("列表"); let __mbt_aa_9501 = full_a; let __mbt_aa_9502 : String = "dark=\{dark}: rest active 列表 must have full lifted alpha"; if !(__mbt_aa_9500 == __mbt_aa_9501) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:186" + ": " + __mbt_aa_9502) } }
+    { let __mbt_aa_9503 = lifted_alpha_in("分栏"); let __mbt_aa_9504 = 0; let __mbt_aa_9505 : String = "dark=\{dark}: rest inactive 分栏 must have 0 ground alpha"; if !(__mbt_aa_9503 == __mbt_aa_9504) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:187" + ": " + __mbt_aa_9505) } }
     let active_r = k.t.get(.Button, label="列表").rect
     let active_insts = mbt_compat::arr_filter(k.t.drawn_instances(), fn(a) {
       a.length() > 6 && a[5] == 0.0 && (a[0] - active_r.0).abs() < 1.0 && (a[1] - active_r.1).abs() < 1.0 && (a[2] - active_r.2).abs() < 1.0 && (a[3] - active_r.3).abs() < 1.0
     })
-    { let __mbt_aa_9418 = active_insts.length() >= 1; let __mbt_aa_9419 : String = "dark=\{dark}: rest active toggle_group rect instance must be present"; if !(__mbt_aa_9418) { panic("assertion failed at toggle_group_node_wbtest.mbt:192: " + __mbt_aa_9419) } }
-    { let __mbt_aa_9420 = mbt_compat::arr_filter(active_insts, fn(a) { a[6] > 0.0 }).length(); let __mbt_aa_9421 = 0; let __mbt_aa_9422 : String = "dark=\{dark}: rest active toggle_group must draw zero border"; if !(__mbt_aa_9420 == __mbt_aa_9421) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:193" + ": " + __mbt_aa_9422) } }
-    { let __mbt_aa_9423 = mbt_compat::arr_filter(k.t.drawn_instances(), fn(a) { a.length() > 6 && a[5] == 2.0 }).length(); let __mbt_aa_9424 = 0; let __mbt_aa_9425 : String = "dark=\{dark}: rest active toggle_group must draw zero shadow"; if !(__mbt_aa_9423 == __mbt_aa_9424) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:194" + ": " + __mbt_aa_9425) } }
+    { let __mbt_aa_9506 = active_insts.length() >= 1; let __mbt_aa_9507 : String = "dark=\{dark}: rest active toggle_group rect instance must be present"; if !(__mbt_aa_9506) { panic("assertion failed at toggle_group_node_wbtest.mbt:192: " + __mbt_aa_9507) } }
+    { let __mbt_aa_9508 = mbt_compat::arr_filter(active_insts, fn(a) { a[6] > 0.0 }).length(); let __mbt_aa_9509 = 0; let __mbt_aa_9510 : String = "dark=\{dark}: rest active toggle_group must draw zero border"; if !(__mbt_aa_9508 == __mbt_aa_9509) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:193" + ": " + __mbt_aa_9510) } }
+    { let __mbt_aa_9511 = mbt_compat::arr_filter(k.t.drawn_instances(), fn(a) { a.length() > 6 && a[5] == 2.0 }).length(); let __mbt_aa_9512 = 0; let __mbt_aa_9513 : String = "dark=\{dark}: rest active toggle_group must draw zero shadow"; if !(__mbt_aa_9511 == __mbt_aa_9512) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:194" + ": " + __mbt_aa_9513) } }
 
     k.t.tree_frames_from_now()
     k.t.click(.Button, label="分栏")
     // Mid-transition (~70ms of 140ms): zero relayout, both old & new items strictly intermediate
     k.t.run_for(dur_ms / 2.0)
     for f in k.t.tree_frames() {
-      { let __mbt_aa_9426 = f.laid; let __mbt_aa_9427 = 0; let __mbt_aa_9428 : String = "toggle_group_node selection fade must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_9426 == __mbt_aa_9427) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:201" + ": " + __mbt_aa_9428) } }
+      { let __mbt_aa_9514 = f.laid; let __mbt_aa_9515 = 0; let __mbt_aa_9516 : String = "toggle_group_node selection fade must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_9514 == __mbt_aa_9515) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:201" + ": " + __mbt_aa_9516) } }
     }
     let mid_old = lifted_alpha_in("列表")
     let mid_new = lifted_alpha_in("分栏")
-    { let __mbt_aa_9429 = mid_old > 0 && mid_old < full_a; let __mbt_aa_9430 : String = "mid-transition old 列表 alpha must be strictly intermediate: \{mid_old} (full=\{full_a})"; if !(__mbt_aa_9429) { panic("assertion failed at toggle_group_node_wbtest.mbt:205: " + __mbt_aa_9430) } }
-    { let __mbt_aa_9431 = mid_new > 0 && mid_new < full_a; let __mbt_aa_9432 : String = "mid-transition new 分栏 alpha must be strictly intermediate: \{mid_new} (full=\{full_a})"; if !(__mbt_aa_9431) { panic("assertion failed at toggle_group_node_wbtest.mbt:206: " + __mbt_aa_9432) } }
-    { let __mbt_aa_9433 = k.t.audit(); if !(__mbt_aa_9433 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:207") } }
+    { let __mbt_aa_9517 = mid_old > 0 && mid_old < full_a; let __mbt_aa_9518 : String = "mid-transition old 列表 alpha must be strictly intermediate: \{mid_old} (full=\{full_a})"; if !(__mbt_aa_9517) { panic("assertion failed at toggle_group_node_wbtest.mbt:205: " + __mbt_aa_9518) } }
+    { let __mbt_aa_9519 = mid_new > 0 && mid_new < full_a; let __mbt_aa_9520 : String = "mid-transition new 分栏 alpha must be strictly intermediate: \{mid_new} (full=\{full_a})"; if !(__mbt_aa_9519) { panic("assertion failed at toggle_group_node_wbtest.mbt:206: " + __mbt_aa_9520) } }
+    { let __mbt_aa_9521 = k.t.audit(); if !(__mbt_aa_9521 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:207") } }
     k.t.run_for(ui::move_most_ms)
-    { let __mbt_aa_9434 = tog2_on(k.t); let __mbt_aa_9435 = ["分栏"]; if !(__mbt_aa_9434 == __mbt_aa_9435) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:209") } }
-    { let __mbt_aa_9436 = lifted_alpha_in("列表"); let __mbt_aa_9437 = 0; let __mbt_aa_9438 : String = "settled old 列表 must fade to 0"; if !(__mbt_aa_9436 == __mbt_aa_9437) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:210" + ": " + __mbt_aa_9438) } }
-    { let __mbt_aa_9439 = lifted_alpha_in("分栏"); let __mbt_aa_9440 = full_a; let __mbt_aa_9441 : String = "settled new 分栏 must reach full lifted alpha"; if !(__mbt_aa_9439 == __mbt_aa_9440) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:211" + ": " + __mbt_aa_9441) } }
+    { let __mbt_aa_9522 = tog2_on(k.t); let __mbt_aa_9523 = ["分栏"]; if !(__mbt_aa_9522 == __mbt_aa_9523) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:209") } }
+    { let __mbt_aa_9524 = lifted_alpha_in("列表"); let __mbt_aa_9525 = 0; let __mbt_aa_9526 : String = "settled old 列表 must fade to 0"; if !(__mbt_aa_9524 == __mbt_aa_9525) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:210" + ": " + __mbt_aa_9526) } }
+    { let __mbt_aa_9527 = lifted_alpha_in("分栏"); let __mbt_aa_9528 = full_a; let __mbt_aa_9529 : String = "settled new 分栏 must reach full lifted alpha"; if !(__mbt_aa_9527 == __mbt_aa_9528) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:211" + ": " + __mbt_aa_9529) } }
 
     // Deselect to empty in Single mode: mid-transition strictly intermediate, then fades to 0 with laid == 0
     k.t.tree_frames_from_now()
@@ -218,14 +218,14 @@ test "toggle_group_node: smooth NodeWay highlight transition with laid == 0 and 
     k.t.move_to(0.0, 0.0)
     k.t.run_for(dur_ms / 2.0)
     let mid_off = lifted_alpha_in("分栏")
-    { let __mbt_aa_9442 = mid_off > 0 && mid_off < full_a; let __mbt_aa_9443 : String = "mid-transition deselect 分栏 alpha must be strictly intermediate: \{mid_off}"; if !(__mbt_aa_9442) { panic("assertion failed at toggle_group_node_wbtest.mbt:219: " + __mbt_aa_9443) } }
+    { let __mbt_aa_9530 = mid_off > 0 && mid_off < full_a; let __mbt_aa_9531 : String = "mid-transition deselect 分栏 alpha must be strictly intermediate: \{mid_off}"; if !(__mbt_aa_9530) { panic("assertion failed at toggle_group_node_wbtest.mbt:219: " + __mbt_aa_9531) } }
     k.t.run_for(ui::move_most_ms)
     for f in k.t.tree_frames() {
-      { let __mbt_aa_9444 = f.laid; let __mbt_aa_9445 = 0; let __mbt_aa_9446 : String = "toggle_group_node empty fade-out must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_9444 == __mbt_aa_9445) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:222" + ": " + __mbt_aa_9446) } }
+      { let __mbt_aa_9532 = f.laid; let __mbt_aa_9533 = 0; let __mbt_aa_9534 : String = "toggle_group_node empty fade-out must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_9532 == __mbt_aa_9533) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:222" + ": " + __mbt_aa_9534) } }
     }
-    { let __mbt_aa_9447 = tog2_on(k.t); if !(__mbt_aa_9447 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:224") } }
-    { let __mbt_aa_9448 = lifted_alpha_in("分栏"); let __mbt_aa_9449 = 0; let __mbt_aa_9450 : String = "settled empty 分栏 must fade to 0"; if !(__mbt_aa_9448 == __mbt_aa_9449) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:225" + ": " + __mbt_aa_9450) } }
-    { let __mbt_aa_9451 = k.t.audit(); if !(__mbt_aa_9451 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:226") } }
+    { let __mbt_aa_9535 = tog2_on(k.t); if !(__mbt_aa_9535 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:224") } }
+    { let __mbt_aa_9536 = lifted_alpha_in("分栏"); let __mbt_aa_9537 = 0; let __mbt_aa_9538 : String = "settled empty 分栏 must fade to 0"; if !(__mbt_aa_9536 == __mbt_aa_9537) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:225" + ": " + __mbt_aa_9538) } }
+    { let __mbt_aa_9539 = k.t.audit(); if !(__mbt_aa_9539 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:226") } }
   }
   set_dark(Option::None)
 }

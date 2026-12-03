@@ -2,11 +2,11 @@
 // source: presenters_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "halt"
 import "mbt_compat"
@@ -35,15 +35,15 @@ test "an anchored panel animates both entering and leaving before its presenter 
   t.tap_text("打开")
   t.run_for(motion::pop_ms / 2.0)
   let entering = mbt_compat::opt_unwrap(seen())
-  { let __mbt_aa_6282 = entering > 0.0 && entering < 1.0; let __mbt_aa_6283 : String = "entering \{mbt_compat::double_to_string(entering)}"; if !(__mbt_aa_6282) { panic("assertion failed at presenters_wbtest.mbt:21: " + __mbt_aa_6283) } }
+  { let __mbt_aa_6370 = entering > 0.0 && entering < 1.0; let __mbt_aa_6371 : String = "entering \{mbt_compat::double_to_string(entering)}"; if !(__mbt_aa_6370) { panic("assertion failed at presenters_wbtest.mbt:21: " + __mbt_aa_6371) } }
   t.run_for(motion::pop_ms)
   close_presented()
   t.frame()
   t.run_for(motion::pop_out_ms / 2.0)
   let leaving = mbt_compat::opt_unwrap(seen())
-  { let __mbt_aa_6284 = leaving > 0.0 && leaving < 1.0; let __mbt_aa_6285 : String = "leaving \{mbt_compat::double_to_string(leaving)}"; if !(__mbt_aa_6284) { panic("assertion failed at presenters_wbtest.mbt:27: " + __mbt_aa_6285) } }
+  { let __mbt_aa_6372 = leaving > 0.0 && leaving < 1.0; let __mbt_aa_6373 : String = "leaving \{mbt_compat::double_to_string(leaving)}"; if !(__mbt_aa_6372) { panic("assertion failed at presenters_wbtest.mbt:27: " + __mbt_aa_6373) } }
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_6286 = seen() is None; if !(__mbt_aa_6286) { panic("assertion failed at presenters_wbtest.mbt:29: expected true") } }
+  { let __mbt_aa_6374 = seen() is None; if !(__mbt_aa_6374) { panic("assertion failed at presenters_wbtest.mbt:29: expected true") } }
 }
 
 ///|
@@ -154,10 +154,10 @@ test "a panel's long list draws its rows in the panel's arrangement" {
     })
     open_it(t)
     t.draw()
-    { let __mbt_aa_6287 = !seen.is_empty(); let __mbt_aa_6288 : String = "the list draws rows"; if !(__mbt_aa_6287) { panic("assertion failed at presenters_wbtest.mbt:143: " + __mbt_aa_6288) } }
+    { let __mbt_aa_6375 = !seen.is_empty(); let __mbt_aa_6376 : String = "the list draws rows"; if !(__mbt_aa_6375) { panic("assertion failed at presenters_wbtest.mbt:143: " + __mbt_aa_6376) } }
     let expected = if at == phone { Look::Narrow } else { Look::Wide }
     for arrangement in seen {
-      { let __mbt_aa_6289 = arrangement == expected; let __mbt_aa_6290 : String = "each row takes the panel's arrangement"; if !(__mbt_aa_6289) { panic("assertion failed at presenters_wbtest.mbt:146: " + __mbt_aa_6290) } }
+      { let __mbt_aa_6377 = arrangement == expected; let __mbt_aa_6378 : String = "each row takes the panel's arrangement"; if !(__mbt_aa_6377) { panic("assertion failed at presenters_wbtest.mbt:146: " + __mbt_aa_6378) } }
     }
   }
 }
@@ -185,8 +185,8 @@ test "a capped sheet lays out lists that arrive after it opens" {
   open_it(t)
   t.tap_text("显示列表")
   t.draw()
-  { let __mbt_aa_6291 = t.find("第一组") is Some(_); if !(__mbt_aa_6291) { panic("assertion failed at presenters_wbtest.mbt:174: expected true") } }
-  { let __mbt_aa_6292 = t.find("第二组") is Some(_); if !(__mbt_aa_6292) { panic("assertion failed at presenters_wbtest.mbt:175: expected true") } }
+  { let __mbt_aa_6379 = t.find("第一组") is Some(_); if !(__mbt_aa_6379) { panic("assertion failed at presenters_wbtest.mbt:174: expected true") } }
+  { let __mbt_aa_6380 = t.find("第二组") is Some(_); if !(__mbt_aa_6380) { panic("assertion failed at presenters_wbtest.mbt:175: expected true") } }
 }
 
 ///|
@@ -194,7 +194,7 @@ test "a capped sheet lays out lists that arrive after it opens" {
 fn where_is(t : ui::Tester, words : String) -> (Double, Double) {
   match t.find(words) {
     Some(at) => at
-    Option::None => { let __mbt_aa_6293 = "no \{words}"; panic("abort: fail at presenters_wbtest.mbt:183: " + __mbt_aa_6293) }
+    Option::None => { let __mbt_aa_6381 = "no \{words}"; panic("abort: fail at presenters_wbtest.mbt:183: " + __mbt_aa_6381) }
   }
 }
 
@@ -208,12 +208,12 @@ test "a menu with a finger at Small: a sheet from the foot; an item tapped close
   let said : Array[String] = []
   let t = presenting_tester(phone, fn(from) { menu(menu_items_of(said), from=beside_of(from)) }, button_at=.JEnd)
   open_it(t)
-  { let __mbt_aa_6294 = presented_how; if !(__mbt_aa_6294 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:201") } }
+  { let __mbt_aa_6382 = presented_how; if !(__mbt_aa_6382 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:201") } }
   // in the sheet's rows, low in the window
-  { let __mbt_aa_6295 = where_is(t, "重命名").1 > phone.2 / 2.0; if !(__mbt_aa_6295) { panic("assertion failed at presenters_wbtest.mbt:203: expected true") } }
+  { let __mbt_aa_6383 = where_is(t, "重命名").1 > phone.2 / 2.0; if !(__mbt_aa_6383) { panic("assertion failed at presenters_wbtest.mbt:203: expected true") } }
   t.tap_text("删掉")
-  { let __mbt_aa_6296 = said; let __mbt_aa_6297 = ["delete"]; if !(__mbt_aa_6296 == __mbt_aa_6297) { panic("assert_eq failed at presenters_wbtest.mbt:205") } }
-  { let __mbt_aa_6298 = !presenting(); if !(__mbt_aa_6298) { panic("assertion failed at presenters_wbtest.mbt:206: expected true") } }
+  { let __mbt_aa_6384 = said; let __mbt_aa_6385 = ["delete"]; if !(__mbt_aa_6384 == __mbt_aa_6385) { panic("assert_eq failed at presenters_wbtest.mbt:205") } }
+  { let __mbt_aa_6386 = !presenting(); if !(__mbt_aa_6386) { panic("assertion failed at presenters_wbtest.mbt:206: expected true") } }
 }
 
 ///|
@@ -222,17 +222,17 @@ test "a menu with a mouse at Large: beside what opened it; Escape closes it, an 
   let t = presenting_tester(desk, fn(from) { menu(menu_items_of(said), from=beside_of(from)) })
   let (_, by) = where_is(t, "打开")
   open_it(t)
-  { let __mbt_aa_6299 = presented_how; if !(__mbt_aa_6299 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:215") } }
+  { let __mbt_aa_6387 = presented_how; if !(__mbt_aa_6387 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:215") } }
   // under the button, not far
   let (_, y) = where_is(t, "重命名")
-  { let __mbt_aa_6300 = y > by && y < by + 80.0; if !(__mbt_aa_6300) { panic("assertion failed at presenters_wbtest.mbt:218: expected true") } }
-  { let __mbt_aa_6301 = t.key_named("esc"); if !(__mbt_aa_6301) { panic("assertion failed at presenters_wbtest.mbt:219: expected true") } }
-  { let __mbt_aa_6302 = !presenting(); if !(__mbt_aa_6302) { panic("assertion failed at presenters_wbtest.mbt:220: expected true") } }
-  { let __mbt_aa_6303 = said; if !(__mbt_aa_6303 == []) { panic("assert_eq failed at presenters_wbtest.mbt:221") } }
+  { let __mbt_aa_6388 = y > by && y < by + 80.0; if !(__mbt_aa_6388) { panic("assertion failed at presenters_wbtest.mbt:218: expected true") } }
+  { let __mbt_aa_6389 = t.key_named("esc"); if !(__mbt_aa_6389) { panic("assertion failed at presenters_wbtest.mbt:219: expected true") } }
+  { let __mbt_aa_6390 = !presenting(); if !(__mbt_aa_6390) { panic("assertion failed at presenters_wbtest.mbt:220: expected true") } }
+  { let __mbt_aa_6391 = said; if !(__mbt_aa_6391 == []) { panic("assert_eq failed at presenters_wbtest.mbt:221") } }
   open_it(t)
   t.tap_text("重命名")
-  { let __mbt_aa_6304 = said; let __mbt_aa_6305 = ["rename"]; if !(__mbt_aa_6304 == __mbt_aa_6305) { panic("assert_eq failed at presenters_wbtest.mbt:224") } }
-  { let __mbt_aa_6306 = !presenting(); if !(__mbt_aa_6306) { panic("assertion failed at presenters_wbtest.mbt:225: expected true") } }
+  { let __mbt_aa_6392 = said; let __mbt_aa_6393 = ["rename"]; if !(__mbt_aa_6392 == __mbt_aa_6393) { panic("assert_eq failed at presenters_wbtest.mbt:224") } }
+  { let __mbt_aa_6394 = !presenting(); if !(__mbt_aa_6394) { panic("assertion failed at presenters_wbtest.mbt:225: expected true") } }
 }
 
 ///|
@@ -241,7 +241,7 @@ test "a menu with a mouse at Large: beside what opened it; Escape closes it, an 
 fn inks_of(t : ui::Tester, words : String) -> Array[Int64] {
   let (x, y, w, h) = match t.rect_of(words) {
     Some(r) => r
-    Option::None => { let __mbt_aa_6307 = "no \{words}"; panic("abort: fail at presenters_wbtest.mbt:234: " + __mbt_aa_6307) }
+    Option::None => { let __mbt_aa_6395 = "no \{words}"; panic("abort: fail at presenters_wbtest.mbt:234: " + __mbt_aa_6395) }
   }
   let out = []
   for g in t.drawn_glyphs() {
@@ -270,9 +270,9 @@ test "a confirmation warning is red in both a sheet and a dialog" {
       let desc_web = ui::over(web_light.muted, alpha(web_light.text, 0.25))
       words_ink == [desc_light] || words_ink == [desc_web]
     }
-    { let __mbt_aa_6308 = warning_ink == [light_palette.red] || warning_ink == [web_light.red]; let __mbt_aa_6309 : String = "warning at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_6308) { panic("assertion failed at presenters_wbtest.mbt:263: " + __mbt_aa_6309) } }
-    { let __mbt_aa_6310 = desc_ok; let __mbt_aa_6311 : String = "description at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_6310) { panic("assertion failed at presenters_wbtest.mbt:264: " + __mbt_aa_6311) } }
-    { let __mbt_aa_6312 = words_ink != warning_ink; let __mbt_aa_6313 : String = "description differs from warning at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_6312) { panic("assertion failed at presenters_wbtest.mbt:265: " + __mbt_aa_6313) } }
+    { let __mbt_aa_6396 = warning_ink == [light_palette.red] || warning_ink == [web_light.red]; let __mbt_aa_6397 : String = "warning at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_6396) { panic("assertion failed at presenters_wbtest.mbt:263: " + __mbt_aa_6397) } }
+    { let __mbt_aa_6398 = desc_ok; let __mbt_aa_6399 : String = "description at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_6398) { panic("assertion failed at presenters_wbtest.mbt:264: " + __mbt_aa_6399) } }
+    { let __mbt_aa_6400 = words_ink != warning_ink; let __mbt_aa_6401 : String = "description differs from warning at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_6400) { panic("assertion failed at presenters_wbtest.mbt:265: " + __mbt_aa_6401) } }
   }
 }
 
@@ -293,8 +293,8 @@ test "a confirmation drawn in the window's tree shows its warning in red" {
   confirm("分享账号？", "其他 station 会发送请求", "分享账号", fn() { }, warning="请确认安全访问")
   t.run_for(ui::move_most_ms)
   t.draw()
-  { let __mbt_aa_6314 = inks_of(t, "请确认安全访问"); let __mbt_aa_6315 = [ui::tree_theme().color(ui::Color::Danger)]; if !(__mbt_aa_6314 == __mbt_aa_6315) { panic("assert_eq failed at presenters_wbtest.mbt:286") } }
-  { let __mbt_aa_6316 = inks_of(t, "其他 station 会发送请求"); let __mbt_aa_6317 = [overlay_muted_ink()]; if !(__mbt_aa_6316 == __mbt_aa_6317) { panic("assert_eq failed at presenters_wbtest.mbt:287") } }
+  { let __mbt_aa_6402 = inks_of(t, "请确认安全访问"); let __mbt_aa_6403 = [ui::tree_theme().color(ui::Color::Danger)]; if !(__mbt_aa_6402 == __mbt_aa_6403) { panic("assert_eq failed at presenters_wbtest.mbt:286") } }
+  { let __mbt_aa_6404 = inks_of(t, "其他 station 会发送请求"); let __mbt_aa_6405 = [overlay_muted_ink()]; if !(__mbt_aa_6404 == __mbt_aa_6405) { panic("assert_eq failed at presenters_wbtest.mbt:287") } }
 }
 
 ///|
@@ -306,13 +306,13 @@ test "a menu with a mouse at Large: an item not to be chosen now in the subtle i
   ]
   let t = presenting_tester(desk, fn(from) { menu(items, from=beside_of(from)) })
   open_it(t)
-  { let __mbt_aa_6318 = presented_how; if !(__mbt_aa_6318 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:299") } }
+  { let __mbt_aa_6406 = presented_how; if !(__mbt_aa_6406 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:299") } }
   let p = theme().p
-  { let __mbt_aa_6319 = inks_of(t, "启动"); let __mbt_aa_6320 = [p.subtle]; if !(__mbt_aa_6319 == __mbt_aa_6320) { panic("assert_eq failed at presenters_wbtest.mbt:301") } }
-  { let __mbt_aa_6321 = inks_of(t, "重命名"); let __mbt_aa_6322 = [p.text]; if !(__mbt_aa_6321 == __mbt_aa_6322) { panic("assert_eq failed at presenters_wbtest.mbt:302") } }
+  { let __mbt_aa_6407 = inks_of(t, "启动"); let __mbt_aa_6408 = [p.subtle]; if !(__mbt_aa_6407 == __mbt_aa_6408) { panic("assert_eq failed at presenters_wbtest.mbt:301") } }
+  { let __mbt_aa_6409 = inks_of(t, "重命名"); let __mbt_aa_6410 = [p.text]; if !(__mbt_aa_6409 == __mbt_aa_6410) { panic("assert_eq failed at presenters_wbtest.mbt:302") } }
   t.tap_text("启动")
-  { let __mbt_aa_6323 = said; if !(__mbt_aa_6323 == []) { panic("assert_eq failed at presenters_wbtest.mbt:304") } }
-  { let __mbt_aa_6324 = presenting(); if !(__mbt_aa_6324) { panic("assertion failed at presenters_wbtest.mbt:305: expected true") } }
+  { let __mbt_aa_6411 = said; if !(__mbt_aa_6411 == []) { panic("assert_eq failed at presenters_wbtest.mbt:304") } }
+  { let __mbt_aa_6412 = presenting(); if !(__mbt_aa_6412) { panic("assertion failed at presenters_wbtest.mbt:305: expected true") } }
 }
 
 ///|
@@ -327,12 +327,12 @@ test "a pick with a finger at Small: a sheet of the choices; one tapped is chose
   let chosen = mbt_compat::ref_new("c1")
   let t = presenting_tester(phone, fn(from) { pick("选一个", choices_of(3), chosen.v, fn(k) { chosen.v = k }, from=beside_of(from)) }, button_at=.JEnd)
   open_it(t)
-  { let __mbt_aa_6325 = presented_how; if !(__mbt_aa_6325 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:320") } }
-  { let __mbt_aa_6326 = t.find("选一个") is Some(_); if !(__mbt_aa_6326) { panic("assertion failed at presenters_wbtest.mbt:321: expected true") } }
-  { let __mbt_aa_6327 = t.find("最近用过") is Some(_); if !(__mbt_aa_6327) { panic("assertion failed at presenters_wbtest.mbt:322: expected true") } }
+  { let __mbt_aa_6413 = presented_how; if !(__mbt_aa_6413 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:320") } }
+  { let __mbt_aa_6414 = t.find("选一个") is Some(_); if !(__mbt_aa_6414) { panic("assertion failed at presenters_wbtest.mbt:321: expected true") } }
+  { let __mbt_aa_6415 = t.find("最近用过") is Some(_); if !(__mbt_aa_6415) { panic("assertion failed at presenters_wbtest.mbt:322: expected true") } }
   t.tap_text("第3项")
-  { let __mbt_aa_6328 = chosen.v; let __mbt_aa_6329 = "c3"; if !(__mbt_aa_6328 == __mbt_aa_6329) { panic("assert_eq failed at presenters_wbtest.mbt:324") } }
-  { let __mbt_aa_6330 = !presenting(); if !(__mbt_aa_6330) { panic("assertion failed at presenters_wbtest.mbt:325: expected true") } }
+  { let __mbt_aa_6416 = chosen.v; let __mbt_aa_6417 = "c3"; if !(__mbt_aa_6416 == __mbt_aa_6417) { panic("assert_eq failed at presenters_wbtest.mbt:324") } }
+  { let __mbt_aa_6418 = !presenting(); if !(__mbt_aa_6418) { panic("assertion failed at presenters_wbtest.mbt:325: expected true") } }
 }
 
 ///|
@@ -342,21 +342,21 @@ test "a long pick with a mouse at Large: its search over it finds by the words, 
     pick("选一个", choices_of(pick_search_from + 4), chosen.v, fn(k) { chosen.v = k }, from=beside_of(from))
   })
   open_it(t)
-  { let __mbt_aa_6331 = presented_how; if !(__mbt_aa_6331 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:335") } }
-  { let __mbt_aa_6332 = t.find("第2项") is Some(_); if !(__mbt_aa_6332) { panic("assertion failed at presenters_wbtest.mbt:336: expected true") } }
+  { let __mbt_aa_6419 = presented_how; if !(__mbt_aa_6419 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:335") } }
+  { let __mbt_aa_6420 = t.find("第2项") is Some(_); if !(__mbt_aa_6420) { panic("assertion failed at presenters_wbtest.mbt:336: expected true") } }
   t.type_text("第11")
   // (what no longer matches closing its room, gone once it has)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6333 = t.find("第2项") is Option::None; if !(__mbt_aa_6333) { panic("assertion failed at presenters_wbtest.mbt:340: expected true") } }
-  { let __mbt_aa_6334 = t.find("第11项") is Some(_); if !(__mbt_aa_6334) { panic("assertion failed at presenters_wbtest.mbt:341: expected true") } }
+  { let __mbt_aa_6421 = t.find("第2项") is Option::None; if !(__mbt_aa_6421) { panic("assertion failed at presenters_wbtest.mbt:340: expected true") } }
+  { let __mbt_aa_6422 = t.find("第11项") is Some(_); if !(__mbt_aa_6422) { panic("assertion failed at presenters_wbtest.mbt:341: expected true") } }
   t.type_text("x")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6335 = t.find("common.noMatch") is Some(_); if !(__mbt_aa_6335) { panic("assertion failed at presenters_wbtest.mbt:344: expected true") } }
+  { let __mbt_aa_6423 = t.find("common.noMatch") is Some(_); if !(__mbt_aa_6423) { panic("assertion failed at presenters_wbtest.mbt:344: expected true") } }
   t.backspace()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6336 = t.key_named("enter"); if !(__mbt_aa_6336) { panic("assertion failed at presenters_wbtest.mbt:347: expected true") } }
-  { let __mbt_aa_6337 = chosen.v; let __mbt_aa_6338 = "c11"; if !(__mbt_aa_6337 == __mbt_aa_6338) { panic("assert_eq failed at presenters_wbtest.mbt:348") } }
-  { let __mbt_aa_6339 = !presenting(); if !(__mbt_aa_6339) { panic("assertion failed at presenters_wbtest.mbt:349: expected true") } }
+  { let __mbt_aa_6424 = t.key_named("enter"); if !(__mbt_aa_6424) { panic("assertion failed at presenters_wbtest.mbt:347: expected true") } }
+  { let __mbt_aa_6425 = chosen.v; let __mbt_aa_6426 = "c11"; if !(__mbt_aa_6425 == __mbt_aa_6426) { panic("assert_eq failed at presenters_wbtest.mbt:348") } }
+  { let __mbt_aa_6427 = !presenting(); if !(__mbt_aa_6427) { panic("assertion failed at presenters_wbtest.mbt:349: expected true") } }
 }
 
 ///|
@@ -366,14 +366,14 @@ test "a long pick with a finger at Small: the search in its sheet finds by the w
     pick("选一个", choices_of(pick_search_from + 4), chosen.v, fn(k) { chosen.v = k }, from=beside_of(from))
   }, button_at=.JEnd)
   open_it(t)
-  { let __mbt_aa_6340 = presented_how; if !(__mbt_aa_6340 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:359") } }
+  { let __mbt_aa_6428 = presented_how; if !(__mbt_aa_6428 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:359") } }
   t.tap_text("common.search")
   t.type_text("第12")
   // (what is not found makes its way out: View::each's)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6341 = t.find("第3项") is Option::None; if !(__mbt_aa_6341) { panic("assertion failed at presenters_wbtest.mbt:364: expected true") } }
+  { let __mbt_aa_6429 = t.find("第3项") is Option::None; if !(__mbt_aa_6429) { panic("assertion failed at presenters_wbtest.mbt:364: expected true") } }
   t.tap_text("第12项")
-  { let __mbt_aa_6342 = chosen.v; let __mbt_aa_6343 = "c12"; if !(__mbt_aa_6342 == __mbt_aa_6343) { panic("assert_eq failed at presenters_wbtest.mbt:366") } }
+  { let __mbt_aa_6430 = chosen.v; let __mbt_aa_6431 = "c12"; if !(__mbt_aa_6430 == __mbt_aa_6431) { panic("assert_eq failed at presenters_wbtest.mbt:366") } }
 }
 
 ///|
@@ -389,14 +389,14 @@ test "a panel with a finger at Small: a sheet; back closes it" {
   let said : Array[String] = []
   let t = presenting_tester(phone, fn(from) { panel_nodes("面板", panel_body(), foot=ok_foot(said), from=from) }, button_at=.JEnd)
   open_it(t)
-  { let __mbt_aa_6344 = presented_how; if !(__mbt_aa_6344 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:382") } }
-  { let __mbt_aa_6345 = t.find("面板里的话") is Some(_); if !(__mbt_aa_6345) { panic("assertion failed at presenters_wbtest.mbt:383: expected true") } }
+  { let __mbt_aa_6432 = presented_how; if !(__mbt_aa_6432 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:382") } }
+  { let __mbt_aa_6433 = t.find("面板里的话") is Some(_); if !(__mbt_aa_6433) { panic("assertion failed at presenters_wbtest.mbt:383: expected true") } }
   t.back()
-  { let __mbt_aa_6346 = !presenting(); if !(__mbt_aa_6346) { panic("assertion failed at presenters_wbtest.mbt:385: expected true") } }
+  { let __mbt_aa_6434 = !presenting(); if !(__mbt_aa_6434) { panic("assertion failed at presenters_wbtest.mbt:385: expected true") } }
   open_it(t)
   t.tap_text("好的")
-  { let __mbt_aa_6347 = said; let __mbt_aa_6348 = ["ok"]; if !(__mbt_aa_6347 == __mbt_aa_6348) { panic("assert_eq failed at presenters_wbtest.mbt:388") } }
-  { let __mbt_aa_6349 = !presenting(); if !(__mbt_aa_6349) { panic("assertion failed at presenters_wbtest.mbt:389: expected true") } }
+  { let __mbt_aa_6435 = said; let __mbt_aa_6436 = ["ok"]; if !(__mbt_aa_6435 == __mbt_aa_6436) { panic("assert_eq failed at presenters_wbtest.mbt:388") } }
+  { let __mbt_aa_6437 = !presenting(); if !(__mbt_aa_6437) { panic("assertion failed at presenters_wbtest.mbt:389: expected true") } }
 }
 
 ///|
@@ -404,12 +404,12 @@ test "a panel with a mouse at Large: beside what opened it; a press outside clos
   let said : Array[String] = []
   let t = presenting_tester(desk, fn(from) { panel_nodes("面板", panel_body(), foot=ok_foot(said), from=from) })
   open_it(t)
-  { let __mbt_aa_6350 = presented_how; if !(__mbt_aa_6350 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:397") } }
+  { let __mbt_aa_6438 = presented_how; if !(__mbt_aa_6438 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:397") } }
   let (_, by) = where_is(t, "打开")
-  { let __mbt_aa_6351 = where_is(t, "面板").1 > by; if !(__mbt_aa_6351) { panic("assertion failed at presenters_wbtest.mbt:399: expected true") } }
+  { let __mbt_aa_6439 = where_is(t, "面板").1 > by; if !(__mbt_aa_6439) { panic("assertion failed at presenters_wbtest.mbt:399: expected true") } }
   t.tap(desk.1 - 40.0, desk.2 - 40.0)
-  { let __mbt_aa_6352 = !presenting(); if !(__mbt_aa_6352) { panic("assertion failed at presenters_wbtest.mbt:401: expected true") } }
-  { let __mbt_aa_6353 = said; if !(__mbt_aa_6353 == []) { panic("assert_eq failed at presenters_wbtest.mbt:402") } }
+  { let __mbt_aa_6440 = !presenting(); if !(__mbt_aa_6440) { panic("assertion failed at presenters_wbtest.mbt:401: expected true") } }
+  { let __mbt_aa_6441 = said; if !(__mbt_aa_6441 == []) { panic("assert_eq failed at presenters_wbtest.mbt:402") } }
 }
 
 ///|
@@ -436,11 +436,11 @@ fn ok_foot(said : Array[String]) -> (view::View, () -> Unit) -> Unit {
 
 ///|
 test "a sheet's action buttons keep their words whole, sharing the row or going onto another" {
-  for __mbt_for_6364 in [
+  for __mbt_for_6452 in [
     ("取消", "添加到此 workspace", false, false),
     ("取消", "添加到此 workspace", false, true),
     ("Doesn't match, deny", "Turn off security mode", true, false),
-  ] { let (first, second, separate, disabled) = __mbt_for_6364;
+  ] { let (first, second, separate, disabled) = __mbt_for_6452;
     let t = presenting_tester((2, 320.0, 844.0), fn(from) {
       panel_nodes("Actions", from=from, fn(v, _) { words_node(v, fn() { "Content" }, fn() { paragraph }, loc="src/controls/presenters_wbtest.mbt:435:48-435:101@ui") |> ignore }, foot=fn(v, _) {
         button_node(v, fn() { first }, fn() { }, loc="src/controls/presenters_wbtest.mbt:436:9-436:50@ui") |> ignore
@@ -448,14 +448,14 @@ test "a sheet's action buttons keep their words whole, sharing the row or going 
       })
     }, button_at=.JEnd)
     open_it(t)
-    { let __mbt_aa_6354 = t.lines_of(first); let __mbt_aa_6355 = [first]; let __mbt_aa_6356 : String = "first: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.lines_of(first); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6354 == __mbt_aa_6355) { panic("assert_eq failed at presenters_wbtest.mbt:441" + ": " + __mbt_aa_6356) } }
-    { let __mbt_aa_6357 = t.lines_of(second); let __mbt_aa_6358 = [second]; let __mbt_aa_6359 : String = "second: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.lines_of(second); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6357 == __mbt_aa_6358) { panic("assert_eq failed at presenters_wbtest.mbt:442" + ": " + __mbt_aa_6359) } }
+    { let __mbt_aa_6442 = t.lines_of(first); let __mbt_aa_6443 = [first]; let __mbt_aa_6444 : String = "first: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.lines_of(first); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6442 == __mbt_aa_6443) { panic("assert_eq failed at presenters_wbtest.mbt:441" + ": " + __mbt_aa_6444) } }
+    { let __mbt_aa_6445 = t.lines_of(second); let __mbt_aa_6446 = [second]; let __mbt_aa_6447 : String = "second: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.lines_of(second); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6445 == __mbt_aa_6446) { panic("assert_eq failed at presenters_wbtest.mbt:442" + ": " + __mbt_aa_6447) } }
     let a = mbt_compat::opt_unwrap(t.rect_of(first))
     let b = mbt_compat::opt_unwrap(t.rect_of(second))
     if separate {
-      { let __mbt_aa_6360 = b.1 >= a.1 + a.3; let __mbt_aa_6361 : String = "buttons overlap: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = a; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = b; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_6360) { panic("assertion failed at presenters_wbtest.mbt:446: " + __mbt_aa_6361) } }
+      { let __mbt_aa_6448 = b.1 >= a.1 + a.3; let __mbt_aa_6449 : String = "buttons overlap: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = a; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = b; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_6448) { panic("assertion failed at presenters_wbtest.mbt:446: " + __mbt_aa_6449) } }
     } else {
-      { let __mbt_aa_6362 = (a.1 - b.1).abs() < 1.0; let __mbt_aa_6363 : String = "the buttons fit side by side: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = a; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = b; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_6362) { panic("assertion failed at presenters_wbtest.mbt:448: " + __mbt_aa_6363) } }
+      { let __mbt_aa_6450 = (a.1 - b.1).abs() < 1.0; let __mbt_aa_6451 : String = "the buttons fit side by side: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = a; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = b; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_6450) { panic("assertion failed at presenters_wbtest.mbt:448: " + __mbt_aa_6451) } }
     }
   }
 }
@@ -465,7 +465,7 @@ test "a sheet's action buttons keep their words whole, sharing the row or going 
 fn drawn_span(t : ui::Tester, words : String) -> (Double, Double) {
   match mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.0 == words }) {
     Some((_, _, y, _, h, _)) => (y, y + h)
-    None => { let __mbt_aa_6365 = "\{words} not drawn"; panic("abort: fail at presenters_wbtest.mbt:458: " + __mbt_aa_6365) }
+    None => { let __mbt_aa_6453 = "\{words} not drawn"; panic("abort: fail at presenters_wbtest.mbt:458: " + __mbt_aa_6453) }
   }
 }
 
@@ -473,11 +473,11 @@ fn drawn_span(t : ui::Tester, words : String) -> (Double, Double) {
 test "a panel with a mouse beside what opened it, as tall as what it holds where that fits" {
   let t = presenting_tester(desk, fn(from) { panel_nodes("面板", lines_body(3), from=from, foot=ok_foot([])) })
   open_it(t)
-  { let __mbt_aa_6366 = presented_how; if !(__mbt_aa_6366 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:466") } }
+  { let __mbt_aa_6454 = presented_how; if !(__mbt_aa_6454 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:466") } }
   // its foot right under what it holds
   let (_, last) = drawn_span(t, "第3行")
   let (foot, _) = drawn_span(t, "好的")
-  { let __mbt_aa_6367 = foot > last && foot < last + 60.0; if !(__mbt_aa_6367) { panic("assertion failed at presenters_wbtest.mbt:470: expected true") } }
+  { let __mbt_aa_6455 = foot > last && foot < last + 60.0; if !(__mbt_aa_6455) { panic("assertion failed at presenters_wbtest.mbt:470: expected true") } }
 }
 
 ///|
@@ -487,7 +487,7 @@ test "a panel with a mouse opened at the window's foot, with the room over it: o
   let (_, by) = where_is(t, "打开")
   open_it(t)
   let (_, bottom) = drawn_span(t, "好的")
-  { let __mbt_aa_6368 = bottom < by; let __mbt_aa_6369 : String = "not over what opened it"; if !(__mbt_aa_6368) { panic("assertion failed at presenters_wbtest.mbt:480: " + __mbt_aa_6369) } }
+  { let __mbt_aa_6456 = bottom < by; let __mbt_aa_6457 : String = "not over what opened it"; if !(__mbt_aa_6456) { panic("assertion failed at presenters_wbtest.mbt:480: " + __mbt_aa_6457) } }
 }
 
 ///|
@@ -499,9 +499,9 @@ test "a panel with a mouse taller than the room on either side of what opened it
   // all of it in the window, over the button rather than shortened
   let (top, _) = drawn_span(t, "面板")
   let (_, bottom) = drawn_span(t, "好的")
-  { let __mbt_aa_6370 = top > 0.0 && bottom < mid.2; let __mbt_aa_6371 : String = "out of the window"; if !(__mbt_aa_6370) { panic("assertion failed at presenters_wbtest.mbt:492: " + __mbt_aa_6371) } }
-  { let __mbt_aa_6372 = top < by && bottom > by; let __mbt_aa_6373 : String = "not moved over what opened it"; if !(__mbt_aa_6372) { panic("assertion failed at presenters_wbtest.mbt:493: " + __mbt_aa_6373) } }
-  { let __mbt_aa_6374 = drawn_span(t, "第10行").1 < bottom; if !(__mbt_aa_6374) { panic("assertion failed at presenters_wbtest.mbt:494: expected true") } }
+  { let __mbt_aa_6458 = top > 0.0 && bottom < mid.2; let __mbt_aa_6459 : String = "out of the window"; if !(__mbt_aa_6458) { panic("assertion failed at presenters_wbtest.mbt:492: " + __mbt_aa_6459) } }
+  { let __mbt_aa_6460 = top < by && bottom > by; let __mbt_aa_6461 : String = "not moved over what opened it"; if !(__mbt_aa_6460) { panic("assertion failed at presenters_wbtest.mbt:493: " + __mbt_aa_6461) } }
+  { let __mbt_aa_6462 = drawn_span(t, "第10行").1 < bottom; if !(__mbt_aa_6462) { panic("assertion failed at presenters_wbtest.mbt:494: expected true") } }
 }
 
 ///|
@@ -510,21 +510,21 @@ test "a panel with a mouse taller than the window: as tall as the window lets it
   let short = (0, 1280.0, 320.0)
   let t = presenting_tester(short, fn(from) { panel_nodes("面板", lines_body(40), from=from, foot=ok_foot(said)) })
   open_it(t)
-  { let __mbt_aa_6375 = presented_how; if !(__mbt_aa_6375 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:503") } }
+  { let __mbt_aa_6463 = presented_how; if !(__mbt_aa_6463 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:503") } }
   let (top, _) = drawn_span(t, "面板")
   let (_, bottom) = drawn_span(t, "好的")
-  { let __mbt_aa_6376 = top > 0.0; let __mbt_aa_6377 : String = "its title out of the window"; if !(__mbt_aa_6376) { panic("assertion failed at presenters_wbtest.mbt:506: " + __mbt_aa_6377) } }
-  { let __mbt_aa_6378 = bottom < short.2; let __mbt_aa_6379 : String = "its foot out of the window"; if !(__mbt_aa_6378) { panic("assertion failed at presenters_wbtest.mbt:507: " + __mbt_aa_6379) } }
+  { let __mbt_aa_6464 = top > 0.0; let __mbt_aa_6465 : String = "its title out of the window"; if !(__mbt_aa_6464) { panic("assertion failed at presenters_wbtest.mbt:506: " + __mbt_aa_6465) } }
+  { let __mbt_aa_6466 = bottom < short.2; let __mbt_aa_6467 : String = "its foot out of the window"; if !(__mbt_aa_6466) { panic("assertion failed at presenters_wbtest.mbt:507: " + __mbt_aa_6467) } }
   // its last line under the foot until what it holds is scrolled, then over it
   let (foot, _) = drawn_span(t, "好的")
-  { let __mbt_aa_6380 = drawn_span(t, "第40行").0 > foot; if !(__mbt_aa_6380) { panic("assertion failed at presenters_wbtest.mbt:510: expected true") } }
+  { let __mbt_aa_6468 = drawn_span(t, "第40行").0 > foot; if !(__mbt_aa_6468) { panic("assertion failed at presenters_wbtest.mbt:510: expected true") } }
   let (lx, ly) = where_is(t, "第1行")
   t.wheel(lx, ly, 2000.0)
-  { let __mbt_aa_6381 = drawn_span(t, "第40行").1 < foot; let __mbt_aa_6382 : String = "what it holds not scrolled to its end"; if !(__mbt_aa_6381) { panic("assertion failed at presenters_wbtest.mbt:513: " + __mbt_aa_6382) } }
-  { let __mbt_aa_6383 = drawn_span(t, "面板").0 == top; let __mbt_aa_6384 : String = "its title scrolled with what it holds"; if !(__mbt_aa_6383) { panic("assertion failed at presenters_wbtest.mbt:514: " + __mbt_aa_6384) } }
+  { let __mbt_aa_6469 = drawn_span(t, "第40行").1 < foot; let __mbt_aa_6470 : String = "what it holds not scrolled to its end"; if !(__mbt_aa_6469) { panic("assertion failed at presenters_wbtest.mbt:513: " + __mbt_aa_6470) } }
+  { let __mbt_aa_6471 = drawn_span(t, "面板").0 == top; let __mbt_aa_6472 : String = "its title scrolled with what it holds"; if !(__mbt_aa_6471) { panic("assertion failed at presenters_wbtest.mbt:514: " + __mbt_aa_6472) } }
   t.tap_text("好的")
-  { let __mbt_aa_6385 = said; let __mbt_aa_6386 = ["ok"]; if !(__mbt_aa_6385 == __mbt_aa_6386) { panic("assert_eq failed at presenters_wbtest.mbt:516") } }
-  { let __mbt_aa_6387 = !presenting(); if !(__mbt_aa_6387) { panic("assertion failed at presenters_wbtest.mbt:517: expected true") } }
+  { let __mbt_aa_6473 = said; let __mbt_aa_6474 = ["ok"]; if !(__mbt_aa_6473 == __mbt_aa_6474) { panic("assert_eq failed at presenters_wbtest.mbt:516") } }
+  { let __mbt_aa_6475 = !presenting(); if !(__mbt_aa_6475) { panic("assertion failed at presenters_wbtest.mbt:517: expected true") } }
 }
 
 ///|
@@ -534,14 +534,14 @@ test "a confirm with a finger at Small: a sheet; its action does it, the cancel 
     confirm("归档这个对话？", "归档后仍可在归档里找到。", "确认归档", fn() { said.push("archived") }, danger=true, from=from)
   })
   open_it(t)
-  { let __mbt_aa_6388 = presented_how; if !(__mbt_aa_6388 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:527") } }
+  { let __mbt_aa_6476 = presented_how; if !(__mbt_aa_6476 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:527") } }
   t.tap_text("common.cancel")
-  { let __mbt_aa_6389 = said; if !(__mbt_aa_6389 == []) { panic("assert_eq failed at presenters_wbtest.mbt:529") } }
-  { let __mbt_aa_6390 = !presenting(); if !(__mbt_aa_6390) { panic("assertion failed at presenters_wbtest.mbt:530: expected true") } }
+  { let __mbt_aa_6477 = said; if !(__mbt_aa_6477 == []) { panic("assert_eq failed at presenters_wbtest.mbt:529") } }
+  { let __mbt_aa_6478 = !presenting(); if !(__mbt_aa_6478) { panic("assertion failed at presenters_wbtest.mbt:530: expected true") } }
   open_it(t)
   t.tap_text("确认归档")
-  { let __mbt_aa_6391 = said; let __mbt_aa_6392 = ["archived"]; if !(__mbt_aa_6391 == __mbt_aa_6392) { panic("assert_eq failed at presenters_wbtest.mbt:533") } }
-  { let __mbt_aa_6393 = !presenting(); if !(__mbt_aa_6393) { panic("assertion failed at presenters_wbtest.mbt:534: expected true") } }
+  { let __mbt_aa_6479 = said; let __mbt_aa_6480 = ["archived"]; if !(__mbt_aa_6479 == __mbt_aa_6480) { panic("assert_eq failed at presenters_wbtest.mbt:533") } }
+  { let __mbt_aa_6481 = !presenting(); if !(__mbt_aa_6481) { panic("assertion failed at presenters_wbtest.mbt:534: expected true") } }
 }
 
 ///|
@@ -551,15 +551,15 @@ test "a confirm with a mouse at Large: a dialog in the middle of the window; Esc
     confirm("归档这个对话？", "归档后仍可在归档里找到。", "确认归档", fn() { said.push("archived") }, from=from)
   })
   open_it(t)
-  { let __mbt_aa_6394 = presented_how; if !(__mbt_aa_6394 == [.AsDialog]) { panic("assert_eq failed at presenters_wbtest.mbt:544") } }
+  { let __mbt_aa_6482 = presented_how; if !(__mbt_aa_6482 == [.AsDialog]) { panic("assert_eq failed at presenters_wbtest.mbt:544") } }
   let (x, _) = where_is(t, "归档后仍可在归档里找到。")
-  { let __mbt_aa_6395 = x > desk.1 / 2.0 - confirm_w / 2.0 && x < desk.1 / 2.0 + confirm_w / 2.0; if !(__mbt_aa_6395) { panic("assertion failed at presenters_wbtest.mbt:546: expected true") } }
-  { let __mbt_aa_6396 = t.key_named("esc"); if !(__mbt_aa_6396) { panic("assertion failed at presenters_wbtest.mbt:547: expected true") } }
-  { let __mbt_aa_6397 = !presenting(); if !(__mbt_aa_6397) { panic("assertion failed at presenters_wbtest.mbt:548: expected true") } }
+  { let __mbt_aa_6483 = x > desk.1 / 2.0 - confirm_w / 2.0 && x < desk.1 / 2.0 + confirm_w / 2.0; if !(__mbt_aa_6483) { panic("assertion failed at presenters_wbtest.mbt:546: expected true") } }
+  { let __mbt_aa_6484 = t.key_named("esc"); if !(__mbt_aa_6484) { panic("assertion failed at presenters_wbtest.mbt:547: expected true") } }
+  { let __mbt_aa_6485 = !presenting(); if !(__mbt_aa_6485) { panic("assertion failed at presenters_wbtest.mbt:548: expected true") } }
   open_it(t)
   t.tap_text("确认归档")
-  { let __mbt_aa_6398 = said; let __mbt_aa_6399 = ["archived"]; if !(__mbt_aa_6398 == __mbt_aa_6399) { panic("assert_eq failed at presenters_wbtest.mbt:551") } }
-  { let __mbt_aa_6400 = !presenting(); if !(__mbt_aa_6400) { panic("assertion failed at presenters_wbtest.mbt:552: expected true") } }
+  { let __mbt_aa_6486 = said; let __mbt_aa_6487 = ["archived"]; if !(__mbt_aa_6486 == __mbt_aa_6487) { panic("assert_eq failed at presenters_wbtest.mbt:551") } }
+  { let __mbt_aa_6488 = !presenting(); if !(__mbt_aa_6488) { panic("assertion failed at presenters_wbtest.mbt:552: expected true") } }
 }
 
 ///|
@@ -569,14 +569,14 @@ test "a question with a finger at Small: a sheet with its line; its action, once
     ask("重命名", "保存", fn(line) { said.push(line) }, value="旧名字", from=from)
   })
   open_it(t)
-  { let __mbt_aa_6401 = presented_how; if !(__mbt_aa_6401 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:562") } }
+  { let __mbt_aa_6489 = presented_how; if !(__mbt_aa_6489 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:562") } }
   // the same line as it was: nothing to save
   t.tap_text("保存")
-  { let __mbt_aa_6402 = said; if !(__mbt_aa_6402 == []) { panic("assert_eq failed at presenters_wbtest.mbt:565") } }
+  { let __mbt_aa_6490 = said; if !(__mbt_aa_6490 == []) { panic("assert_eq failed at presenters_wbtest.mbt:565") } }
   t.type_text(" 新的 ")
   t.tap_text("保存")
-  { let __mbt_aa_6403 = said; let __mbt_aa_6404 = ["旧名字 新的"]; if !(__mbt_aa_6403 == __mbt_aa_6404) { panic("assert_eq failed at presenters_wbtest.mbt:568") } }
-  { let __mbt_aa_6405 = !presenting(); if !(__mbt_aa_6405) { panic("assertion failed at presenters_wbtest.mbt:569: expected true") } }
+  { let __mbt_aa_6491 = said; let __mbt_aa_6492 = ["旧名字 新的"]; if !(__mbt_aa_6491 == __mbt_aa_6492) { panic("assert_eq failed at presenters_wbtest.mbt:568") } }
+  { let __mbt_aa_6493 = !presenting(); if !(__mbt_aa_6493) { panic("assertion failed at presenters_wbtest.mbt:569: expected true") } }
 }
 
 ///|
@@ -584,13 +584,13 @@ test "a question with a mouse at Large: a dialog with its line; Enter says it" {
   let said : Array[String] = []
   let t = presenting_tester(desk, fn(from) { ask("重命名", "保存", fn(line) { said.push(line) }, placeholder="名字", from=from) })
   open_it(t)
-  { let __mbt_aa_6406 = presented_how; if !(__mbt_aa_6406 == [.AsDialog]) { panic("assert_eq failed at presenters_wbtest.mbt:577") } }
-  { let __mbt_aa_6407 = t.key_named("enter"); if !(__mbt_aa_6407) { panic("assertion failed at presenters_wbtest.mbt:578: expected true") } }
-  { let __mbt_aa_6408 = said; if !(__mbt_aa_6408 == []) { panic("assert_eq failed at presenters_wbtest.mbt:579") } }
+  { let __mbt_aa_6494 = presented_how; if !(__mbt_aa_6494 == [.AsDialog]) { panic("assert_eq failed at presenters_wbtest.mbt:577") } }
+  { let __mbt_aa_6495 = t.key_named("enter"); if !(__mbt_aa_6495) { panic("assertion failed at presenters_wbtest.mbt:578: expected true") } }
+  { let __mbt_aa_6496 = said; if !(__mbt_aa_6496 == []) { panic("assert_eq failed at presenters_wbtest.mbt:579") } }
   t.type_text("新名字")
-  { let __mbt_aa_6409 = t.key_named("enter"); if !(__mbt_aa_6409) { panic("assertion failed at presenters_wbtest.mbt:581: expected true") } }
-  { let __mbt_aa_6410 = said; let __mbt_aa_6411 = ["新名字"]; if !(__mbt_aa_6410 == __mbt_aa_6411) { panic("assert_eq failed at presenters_wbtest.mbt:582") } }
-  { let __mbt_aa_6412 = !presenting(); if !(__mbt_aa_6412) { panic("assertion failed at presenters_wbtest.mbt:583: expected true") } }
+  { let __mbt_aa_6497 = t.key_named("enter"); if !(__mbt_aa_6497) { panic("assertion failed at presenters_wbtest.mbt:581: expected true") } }
+  { let __mbt_aa_6498 = said; let __mbt_aa_6499 = ["新名字"]; if !(__mbt_aa_6498 == __mbt_aa_6499) { panic("assert_eq failed at presenters_wbtest.mbt:582") } }
+  { let __mbt_aa_6500 = !presenting(); if !(__mbt_aa_6500) { panic("assertion failed at presenters_wbtest.mbt:583: expected true") } }
 }
 
 ///|
@@ -603,8 +603,8 @@ test "a question commits an Android underlined composing word when its action is
     open_it(t)
     t.ime_state("hello", 5, 5, ca=0, cb=5)
     t.tap_text("保存")
-    { let __mbt_aa_6413 = said; let __mbt_aa_6414 = ["hello"]; if !(__mbt_aa_6413 == __mbt_aa_6414) { panic("assert_eq failed at presenters_wbtest.mbt:596") } }
-    { let __mbt_aa_6415 = !presenting(); if !(__mbt_aa_6415) { panic("assertion failed at presenters_wbtest.mbt:597: expected true") } }
+    { let __mbt_aa_6501 = said; let __mbt_aa_6502 = ["hello"]; if !(__mbt_aa_6501 == __mbt_aa_6502) { panic("assert_eq failed at presenters_wbtest.mbt:596") } }
+    { let __mbt_aa_6503 = !presenting(); if !(__mbt_aa_6503) { panic("assertion failed at presenters_wbtest.mbt:597: expected true") } }
   }
 }
 
@@ -620,12 +620,12 @@ test "one over another: a confirm from a menu's item comes when the menu has gon
   open_it(t)
   t.tap_text("删除它")
   t.run_for(presented_rest() - t.time())
-  { let __mbt_aa_6416 = presented_how; if !(__mbt_aa_6416 == [.AsSheet, .AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:613") } }
+  { let __mbt_aa_6504 = presented_how; if !(__mbt_aa_6504 == [.AsSheet, .AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:613") } }
   t.back()
-  { let __mbt_aa_6417 = presented_how; if !(__mbt_aa_6417 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:615") } }
+  { let __mbt_aa_6505 = presented_how; if !(__mbt_aa_6505 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:615") } }
   t.back()
-  { let __mbt_aa_6418 = !presenting(); if !(__mbt_aa_6418) { panic("assertion failed at presenters_wbtest.mbt:617: expected true") } }
-  { let __mbt_aa_6419 = said; if !(__mbt_aa_6419 == []) { panic("assert_eq failed at presenters_wbtest.mbt:618") } }
+  { let __mbt_aa_6506 = !presenting(); if !(__mbt_aa_6506) { panic("assertion failed at presenters_wbtest.mbt:617: expected true") } }
+  { let __mbt_aa_6507 = said; if !(__mbt_aa_6507 == []) { panic("assert_eq failed at presenters_wbtest.mbt:618") } }
 }
 
 ///|
@@ -688,33 +688,33 @@ fn panel_with_confirm(at : (Int, Double, Double), by_nothing? : Bool) -> ui::Tes
 test "one over another with a finger at Small: one scrim however many sheets, the one under pushed up out of the way and down again" {
   let t = panel_with_confirm(phone)
   open_it(t)
-  { let __mbt_aa_6420 = scrims_drawn(t, phone); let __mbt_aa_6421 = 1; if !(__mbt_aa_6420 == __mbt_aa_6421) { panic("assert_eq failed at presenters_wbtest.mbt:691") } }
+  { let __mbt_aa_6508 = scrims_drawn(t, phone); let __mbt_aa_6509 = 1; if !(__mbt_aa_6508 == __mbt_aa_6509) { panic("assert_eq failed at presenters_wbtest.mbt:691") } }
   let (_, y0) = mbt_compat::opt_unwrap(t.drawn_of("面板内容"))
   t.tap_text("删掉")
   t.run_for(presented_rest() - t.time())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6422 = presented_how; if !(__mbt_aa_6422 == [.AsSheet, .AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:696") } }
+  { let __mbt_aa_6510 = presented_how; if !(__mbt_aa_6510 == [.AsSheet, .AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:696") } }
   // (no darker for the second: the one under dims, the one over it not)
-  { let __mbt_aa_6423 = scrims_drawn(t, phone); let __mbt_aa_6424 = 1; if !(__mbt_aa_6423 == __mbt_aa_6424) { panic("assert_eq failed at presenters_wbtest.mbt:698") } }
+  { let __mbt_aa_6511 = scrims_drawn(t, phone); let __mbt_aa_6512 = 1; if !(__mbt_aa_6511 == __mbt_aa_6512) { panic("assert_eq failed at presenters_wbtest.mbt:698") } }
   // (the one under pushed up out of its way, whole over it, not laid under it: its words over the confirm's title)
   let (_, y1) = mbt_compat::opt_unwrap(t.drawn_of("面板内容"))
   let (_, title) = mbt_compat::opt_unwrap(t.drawn_of("删掉这个？"))
-  { let __mbt_aa_6425 = y1 < y0 - pushed_gap && y1 < title; let __mbt_aa_6426 : String = "\{mbt_compat::double_to_string(y0)} \{mbt_compat::double_to_string(y1)} \{mbt_compat::double_to_string(title)}"; if !(__mbt_aa_6425) { panic("assertion failed at presenters_wbtest.mbt:702: " + __mbt_aa_6426) } }
+  { let __mbt_aa_6513 = y1 < y0 - pushed_gap && y1 < title; let __mbt_aa_6514 : String = "\{mbt_compat::double_to_string(y0)} \{mbt_compat::double_to_string(y1)} \{mbt_compat::double_to_string(title)}"; if !(__mbt_aa_6513) { panic("assertion failed at presenters_wbtest.mbt:702: " + __mbt_aa_6514) } }
   // (the two not laid one over the other: the one under ends, foot and all, pushed_gap over the one over it)
   let sheets = mbt_compat::arr_filter(t.drawn_glass(), fn(g) { g.3 > 100.0 })
   mbt_compat::arr_sort_by_key(sheets, fn(g) { g.1 })
-  { let __mbt_aa_6427 = sheets.length(); let __mbt_aa_6428 = 2; let __mbt_aa_6429 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sheets; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.5).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6427 == __mbt_aa_6428) { panic("assert_eq failed at presenters_wbtest.mbt:706" + ": " + __mbt_aa_6429) } }
-  { let __mbt_aa_6430 = sheets[0].1 + sheets[0].3 + pushed_gap <= sheets[1].1 + 0.5; let __mbt_aa_6431 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sheets; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.5).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6430) { panic("assertion failed at presenters_wbtest.mbt:707: " + __mbt_aa_6431) } }
+  { let __mbt_aa_6515 = sheets.length(); let __mbt_aa_6516 = 2; let __mbt_aa_6517 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sheets; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.5).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6515 == __mbt_aa_6516) { panic("assert_eq failed at presenters_wbtest.mbt:706" + ": " + __mbt_aa_6517) } }
+  { let __mbt_aa_6518 = sheets[0].1 + sheets[0].3 + pushed_gap <= sheets[1].1 + 0.5; let __mbt_aa_6519 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sheets; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.5).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6518) { panic("assertion failed at presenters_wbtest.mbt:707: " + __mbt_aa_6519) } }
   // (the one under taking nothing while it is up: dimmed over itself as the window is, not the window twice)
-  { let __mbt_aa_6432 = mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == sheet_scrim && r.3 < phone.2 }); let __mbt_aa_6433 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { (r.4 & 0xFFL) < 0xFFL }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6432) { panic("assertion failed at presenters_wbtest.mbt:709: " + __mbt_aa_6433) } }
+  { let __mbt_aa_6520 = mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == sheet_scrim && r.3 < phone.2 }); let __mbt_aa_6521 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { (r.4 & 0xFFL) < 0xFFL }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6520) { panic("assertion failed at presenters_wbtest.mbt:709: " + __mbt_aa_6521) } }
   // (the one over it gone: the one under forward again, its scrim as it was all along)
   t.back()
   t.run_for(presented_rest() - t.time())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6434 = presented_how; if !(__mbt_aa_6434 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:717") } }
-  { let __mbt_aa_6435 = scrims_drawn(t, phone); let __mbt_aa_6436 = 1; if !(__mbt_aa_6435 == __mbt_aa_6436) { panic("assert_eq failed at presenters_wbtest.mbt:718") } }
+  { let __mbt_aa_6522 = presented_how; if !(__mbt_aa_6522 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:717") } }
+  { let __mbt_aa_6523 = scrims_drawn(t, phone); let __mbt_aa_6524 = 1; if !(__mbt_aa_6523 == __mbt_aa_6524) { panic("assert_eq failed at presenters_wbtest.mbt:718") } }
   let (_, y2) = mbt_compat::opt_unwrap(t.drawn_of("面板内容"))
-  { let __mbt_aa_6437 = (y2 - y0).abs() < 0.5; let __mbt_aa_6438 : String = "\{mbt_compat::double_to_string(y0)} \{mbt_compat::double_to_string(y2)}"; if !(__mbt_aa_6437) { panic("assertion failed at presenters_wbtest.mbt:720: " + __mbt_aa_6438) } }
+  { let __mbt_aa_6525 = (y2 - y0).abs() < 0.5; let __mbt_aa_6526 : String = "\{mbt_compat::double_to_string(y0)} \{mbt_compat::double_to_string(y2)}"; if !(__mbt_aa_6525) { panic("assertion failed at presenters_wbtest.mbt:720: " + __mbt_aa_6526) } }
 }
 
 ///|
@@ -724,7 +724,7 @@ fn one_sheet(t : ui::Tester) -> (Double, Double) {
   if sheets.length() == 1 {
 
     (sheets[0].1, sheets[0].3)
-  } else { { let __mbt_aa_6439 = "\{sheets.length()} sheets: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sheets; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.5).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at presenters_wbtest.mbt:727: " + __mbt_aa_6439) } }
+  } else { { let __mbt_aa_6527 = "\{sheets.length()} sheets: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sheets; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.5).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at presenters_wbtest.mbt:727: " + __mbt_aa_6527) } }
 }
 
 ///|
@@ -757,49 +757,49 @@ test "a menu's item that opens a menu, with a finger at Small: a level of the sa
   open_it(t)
   let (top0, _) = one_sheet(t)
   let dim = scrim_alpha(t, phone)
-  { let __mbt_aa_6440 = dim > 0L; if !(__mbt_aa_6440) { panic("assertion failed at presenters_wbtest.mbt:783: expected true") } }
+  { let __mbt_aa_6528 = dim > 0L; if !(__mbt_aa_6528) { panic("assertion failed at presenters_wbtest.mbt:783: expected true") } }
   t.tap_text("分享")
   // (the frame it was chosen in: the menu's sheet where it stood, the window as dim; nothing let go of)
-  { let __mbt_aa_6441 = presented_how; if !(__mbt_aa_6441 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:786") } }
-  { let __mbt_aa_6442 = (one_sheet(t).0 - top0).abs() < 0.5; let __mbt_aa_6443 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = one_sheet(t); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6442) { panic("assertion failed at presenters_wbtest.mbt:787: " + __mbt_aa_6443) } }
-  { let __mbt_aa_6444 = scrim_alpha(t, phone); let __mbt_aa_6445 = dim; if !(__mbt_aa_6444 == __mbt_aa_6445) { panic("assert_eq failed at presenters_wbtest.mbt:788") } }
+  { let __mbt_aa_6529 = presented_how; if !(__mbt_aa_6529 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:786") } }
+  { let __mbt_aa_6530 = (one_sheet(t).0 - top0).abs() < 0.5; let __mbt_aa_6531 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = one_sheet(t); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6530) { panic("assertion failed at presenters_wbtest.mbt:787: " + __mbt_aa_6531) } }
+  { let __mbt_aa_6532 = scrim_alpha(t, phone); let __mbt_aa_6533 = dim; if !(__mbt_aa_6532 == __mbt_aa_6533) { panic("assert_eq failed at presenters_wbtest.mbt:788") } }
   // (on its way to the level's height, shorter: down only, never two sheets, the window never brighter)
   let mut last = top0
   for _ in 0..<way_frames {
     t.run_for(ui::frame_period_default)
     let (top, _) = one_sheet(t)
-    { let __mbt_aa_6446 = scrim_alpha(t, phone); let __mbt_aa_6447 = dim; if !(__mbt_aa_6446 == __mbt_aa_6447) { panic("assert_eq failed at presenters_wbtest.mbt:794") } }
-    { let __mbt_aa_6448 = top >= last - 0.5; let __mbt_aa_6449 : String = "\{mbt_compat::double_to_string(top)} after \{mbt_compat::double_to_string(last)}"; if !(__mbt_aa_6448) { panic("assertion failed at presenters_wbtest.mbt:795: " + __mbt_aa_6449) } }
+    { let __mbt_aa_6534 = scrim_alpha(t, phone); let __mbt_aa_6535 = dim; if !(__mbt_aa_6534 == __mbt_aa_6535) { panic("assert_eq failed at presenters_wbtest.mbt:794") } }
+    { let __mbt_aa_6536 = top >= last - 0.5; let __mbt_aa_6537 : String = "\{mbt_compat::double_to_string(top)} after \{mbt_compat::double_to_string(last)}"; if !(__mbt_aa_6536) { panic("assertion failed at presenters_wbtest.mbt:795: " + __mbt_aa_6537) } }
     last = top
   }
-  { let __mbt_aa_6450 = last > top0 + 20.0; let __mbt_aa_6451 : String = "\{mbt_compat::double_to_string(last)} \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6450) { panic("assertion failed at presenters_wbtest.mbt:798: " + __mbt_aa_6451) } }
-  { let __mbt_aa_6452 = t.find("复制链接") is Some(_) && t.find("重命名") is Option::None; if !(__mbt_aa_6452) { panic("assertion failed at presenters_wbtest.mbt:799: expected true") } }
+  { let __mbt_aa_6538 = last > top0 + 20.0; let __mbt_aa_6539 : String = "\{mbt_compat::double_to_string(last)} \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6538) { panic("assertion failed at presenters_wbtest.mbt:798: " + __mbt_aa_6539) } }
+  { let __mbt_aa_6540 = t.find("复制链接") is Some(_) && t.find("重命名") is Option::None; if !(__mbt_aa_6540) { panic("assertion failed at presenters_wbtest.mbt:799: expected true") } }
   // (its title over its rows)
-  { let __mbt_aa_6453 = where_is(t, "分享").1 < where_is(t, "复制链接").1; if !(__mbt_aa_6453) { panic("assertion failed at presenters_wbtest.mbt:801: expected true") } }
-  { let __mbt_aa_6454 = said; if !(__mbt_aa_6454 == []) { panic("assert_eq failed at presenters_wbtest.mbt:802") } }
+  { let __mbt_aa_6541 = where_is(t, "分享").1 < where_is(t, "复制链接").1; if !(__mbt_aa_6541) { panic("assertion failed at presenters_wbtest.mbt:801: expected true") } }
+  { let __mbt_aa_6542 = said; if !(__mbt_aa_6542 == []) { panic("assert_eq failed at presenters_wbtest.mbt:802") } }
   // back: the menu again, as tall as it was; the level let go of, the menu not
   t.back()
-  { let __mbt_aa_6455 = presenting(); if !(__mbt_aa_6455) { panic("assertion failed at presenters_wbtest.mbt:805: expected true") } }
+  { let __mbt_aa_6543 = presenting(); if !(__mbt_aa_6543) { panic("assertion failed at presenters_wbtest.mbt:805: expected true") } }
   for _ in 0..<way_frames {
     t.run_for(ui::frame_period_default)
     one_sheet(t) |> ignore
-    { let __mbt_aa_6456 = scrim_alpha(t, phone); let __mbt_aa_6457 = dim; if !(__mbt_aa_6456 == __mbt_aa_6457) { panic("assert_eq failed at presenters_wbtest.mbt:809") } }
+    { let __mbt_aa_6544 = scrim_alpha(t, phone); let __mbt_aa_6545 = dim; if !(__mbt_aa_6544 == __mbt_aa_6545) { panic("assert_eq failed at presenters_wbtest.mbt:809") } }
   }
-  { let __mbt_aa_6458 = t.find("重命名") is Some(_) && t.find("复制链接") is Option::None; if !(__mbt_aa_6458) { panic("assertion failed at presenters_wbtest.mbt:811: expected true") } }
-  { let __mbt_aa_6459 = (one_sheet(t).0 - top0).abs() < 0.5; let __mbt_aa_6460 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = one_sheet(t); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6459) { panic("assertion failed at presenters_wbtest.mbt:812: " + __mbt_aa_6460) } }
-  { let __mbt_aa_6461 = said; let __mbt_aa_6462 = ["level gone"]; if !(__mbt_aa_6461 == __mbt_aa_6462) { panic("assert_eq failed at presenters_wbtest.mbt:813") } }
+  { let __mbt_aa_6546 = t.find("重命名") is Some(_) && t.find("复制链接") is Option::None; if !(__mbt_aa_6546) { panic("assertion failed at presenters_wbtest.mbt:811: expected true") } }
+  { let __mbt_aa_6547 = (one_sheet(t).0 - top0).abs() < 0.5; let __mbt_aa_6548 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = one_sheet(t); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6547) { panic("assertion failed at presenters_wbtest.mbt:812: " + __mbt_aa_6548) } }
+  { let __mbt_aa_6549 = said; let __mbt_aa_6550 = ["level gone"]; if !(__mbt_aa_6549 == __mbt_aa_6550) { panic("assert_eq failed at presenters_wbtest.mbt:813") } }
   t.back()
-  { let __mbt_aa_6463 = !presenting(); if !(__mbt_aa_6463) { panic("assertion failed at presenters_wbtest.mbt:815: expected true") } }
+  { let __mbt_aa_6551 = !presenting(); if !(__mbt_aa_6551) { panic("assertion failed at presenters_wbtest.mbt:815: expected true") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6464 = said; let __mbt_aa_6465 = ["level gone", "gone"]; if !(__mbt_aa_6464 == __mbt_aa_6465) { panic("assert_eq failed at presenters_wbtest.mbt:817") } }
+  { let __mbt_aa_6552 = said; let __mbt_aa_6553 = ["level gone", "gone"]; if !(__mbt_aa_6552 == __mbt_aa_6553) { panic("assert_eq failed at presenters_wbtest.mbt:817") } }
   // chosen in the level: done, all of it closed, nothing let go of unsaid
   open_it(t)
   t.tap_text("分享")
   t.run_for(ui::move_most_ms)
   t.tap_text("复制链接")
-  { let __mbt_aa_6466 = !presenting(); if !(__mbt_aa_6466) { panic("assertion failed at presenters_wbtest.mbt:823: expected true") } }
+  { let __mbt_aa_6554 = !presenting(); if !(__mbt_aa_6554) { panic("assertion failed at presenters_wbtest.mbt:823: expected true") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6467 = said; let __mbt_aa_6468 = ["level gone", "gone", "copy"]; if !(__mbt_aa_6467 == __mbt_aa_6468) { panic("assert_eq failed at presenters_wbtest.mbt:825") } }
+  { let __mbt_aa_6555 = said; let __mbt_aa_6556 = ["level gone", "gone", "copy"]; if !(__mbt_aa_6555 == __mbt_aa_6556) { panic("assert_eq failed at presenters_wbtest.mbt:825") } }
   // gone back to from the level, the menu chosen in as ever: what it does done, all of it closed
   open_it(t)
   t.tap_text("分享")
@@ -807,9 +807,9 @@ test "a menu's item that opens a menu, with a finger at Small: a level of the sa
   t.back()
   t.run_for(ui::move_most_ms)
   t.tap_text("归档")
-  { let __mbt_aa_6469 = !presenting(); if !(__mbt_aa_6469) { panic("assertion failed at presenters_wbtest.mbt:833: expected true") } }
+  { let __mbt_aa_6557 = !presenting(); if !(__mbt_aa_6557) { panic("assertion failed at presenters_wbtest.mbt:833: expected true") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6470 = said; let __mbt_aa_6471 = ["level gone", "gone", "copy", "level gone", "archive"]; if !(__mbt_aa_6470 == __mbt_aa_6471) { panic("assert_eq failed at presenters_wbtest.mbt:835") } }
+  { let __mbt_aa_6558 = said; let __mbt_aa_6559 = ["level gone", "gone", "copy", "level gone", "archive"]; if !(__mbt_aa_6558 == __mbt_aa_6559) { panic("assert_eq failed at presenters_wbtest.mbt:835") } }
 }
 
 ///|
@@ -819,11 +819,11 @@ test "a menu's item that opens a menu, with a mouse at Large: submenu pushes in 
   open_it(t)
   t.tap_text("分享")
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_6472 = presented_how; if !(__mbt_aa_6472 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:845") } }
-  { let __mbt_aa_6473 = t.find("复制链接") is Some(_); if !(__mbt_aa_6473) { panic("assertion failed at presenters_wbtest.mbt:846: expected true") } }
-  { let __mbt_aa_6474 = t.key_named("esc"); if !(__mbt_aa_6474) { panic("assertion failed at presenters_wbtest.mbt:847: expected true") } }
-  { let __mbt_aa_6475 = !presenting(); if !(__mbt_aa_6475) { panic("assertion failed at presenters_wbtest.mbt:848: expected true") } }
-  { let __mbt_aa_6476 = said; let __mbt_aa_6477 = ["level gone", "gone"]; if !(__mbt_aa_6476 == __mbt_aa_6477) { panic("assert_eq failed at presenters_wbtest.mbt:849") } }
+  { let __mbt_aa_6560 = presented_how; if !(__mbt_aa_6560 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:845") } }
+  { let __mbt_aa_6561 = t.find("复制链接") is Some(_); if !(__mbt_aa_6561) { panic("assertion failed at presenters_wbtest.mbt:846: expected true") } }
+  { let __mbt_aa_6562 = t.key_named("esc"); if !(__mbt_aa_6562) { panic("assertion failed at presenters_wbtest.mbt:847: expected true") } }
+  { let __mbt_aa_6563 = !presenting(); if !(__mbt_aa_6563) { panic("assertion failed at presenters_wbtest.mbt:848: expected true") } }
+  { let __mbt_aa_6564 = said; let __mbt_aa_6565 = ["level gone", "gone"]; if !(__mbt_aa_6564 == __mbt_aa_6565) { panic("assert_eq failed at presenters_wbtest.mbt:849") } }
 }
 
 ///|
@@ -846,21 +846,21 @@ test "a menu's item that opens a short pick, with a mouse at Large: a level of t
   t.tap_text("迁移")
   t.run_for(ui::move_most_ms)
   // (one popover, the pick a level of it: its choices with their values and notes, the menu's rows gone)
-  { let __mbt_aa_6478 = presented_how; if !(__mbt_aa_6478 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:892") } }
-  { let __mbt_aa_6479 = t.find("东京") is Some(_) && t.find("12 GB") is Some(_) && t.find("正在迁入另一个会话") is Some(_); if !(__mbt_aa_6479) { panic("assertion failed at presenters_wbtest.mbt:893: expected true") } }
-  { let __mbt_aa_6480 = t.find("重命名") is Option::None; if !(__mbt_aa_6480) { panic("assertion failed at presenters_wbtest.mbt:894: expected true") } }
+  { let __mbt_aa_6566 = presented_how; if !(__mbt_aa_6566 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:892") } }
+  { let __mbt_aa_6567 = t.find("东京") is Some(_) && t.find("12 GB") is Some(_) && t.find("正在迁入另一个会话") is Some(_); if !(__mbt_aa_6567) { panic("assertion failed at presenters_wbtest.mbt:893: expected true") } }
+  { let __mbt_aa_6568 = t.find("重命名") is Option::None; if !(__mbt_aa_6568) { panic("assertion failed at presenters_wbtest.mbt:894: expected true") } }
   // back: the menu again, the same popover
   t.back()
-  { let __mbt_aa_6481 = presenting(); if !(__mbt_aa_6481) { panic("assertion failed at presenters_wbtest.mbt:897: expected true") } }
+  { let __mbt_aa_6569 = presenting(); if !(__mbt_aa_6569) { panic("assertion failed at presenters_wbtest.mbt:897: expected true") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6482 = t.find("重命名") is Some(_) && t.find("东京") is Option::None; if !(__mbt_aa_6482) { panic("assertion failed at presenters_wbtest.mbt:899: expected true") } }
+  { let __mbt_aa_6570 = t.find("重命名") is Some(_) && t.find("东京") is Option::None; if !(__mbt_aa_6570) { panic("assertion failed at presenters_wbtest.mbt:899: expected true") } }
   // gone in again, one chosen: said, all of it closed
   t.tap_text("迁移")
   t.run_for(ui::move_most_ms)
   t.tap_text("东京")
-  { let __mbt_aa_6483 = !presenting(); if !(__mbt_aa_6483) { panic("assertion failed at presenters_wbtest.mbt:904: expected true") } }
+  { let __mbt_aa_6571 = !presenting(); if !(__mbt_aa_6571) { panic("assertion failed at presenters_wbtest.mbt:904: expected true") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6484 = said; let __mbt_aa_6485 = ["to tokyo"]; if !(__mbt_aa_6484 == __mbt_aa_6485) { panic("assert_eq failed at presenters_wbtest.mbt:906") } }
+  { let __mbt_aa_6572 = said; let __mbt_aa_6573 = ["to tokyo"]; if !(__mbt_aa_6572 == __mbt_aa_6573) { panic("assert_eq failed at presenters_wbtest.mbt:906") } }
 }
 
 ///|
@@ -874,20 +874,20 @@ test "a menu's item that opens a short pick, with a finger at Small: a page of t
   for _ in 0..<way_frames {
     t.run_for(ui::frame_period_default)
     one_sheet(t) |> ignore
-    { let __mbt_aa_6486 = scrim_alpha(t, phone); let __mbt_aa_6487 = dim; if !(__mbt_aa_6486 == __mbt_aa_6487) { panic("assert_eq failed at presenters_wbtest.mbt:920") } }
+    { let __mbt_aa_6574 = scrim_alpha(t, phone); let __mbt_aa_6575 = dim; if !(__mbt_aa_6574 == __mbt_aa_6575) { panic("assert_eq failed at presenters_wbtest.mbt:920") } }
   }
-  { let __mbt_aa_6488 = presented_how; if !(__mbt_aa_6488 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:922") } }
-  { let __mbt_aa_6489 = t.find("东京") is Some(_) && t.find("重命名") is Option::None; if !(__mbt_aa_6489) { panic("assertion failed at presenters_wbtest.mbt:923: expected true") } }
+  { let __mbt_aa_6576 = presented_how; if !(__mbt_aa_6576 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:922") } }
+  { let __mbt_aa_6577 = t.find("东京") is Some(_) && t.find("重命名") is Option::None; if !(__mbt_aa_6577) { panic("assertion failed at presenters_wbtest.mbt:923: expected true") } }
   t.back()
-  { let __mbt_aa_6490 = presenting(); if !(__mbt_aa_6490) { panic("assertion failed at presenters_wbtest.mbt:925: expected true") } }
+  { let __mbt_aa_6578 = presenting(); if !(__mbt_aa_6578) { panic("assertion failed at presenters_wbtest.mbt:925: expected true") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6491 = t.find("重命名") is Some(_) && t.find("东京") is Option::None; if !(__mbt_aa_6491) { panic("assertion failed at presenters_wbtest.mbt:927: expected true") } }
+  { let __mbt_aa_6579 = t.find("重命名") is Some(_) && t.find("东京") is Option::None; if !(__mbt_aa_6579) { panic("assertion failed at presenters_wbtest.mbt:927: expected true") } }
   t.tap_text("迁移")
   t.run_for(ui::move_most_ms)
   t.tap_text("东京")
-  { let __mbt_aa_6492 = !presenting(); if !(__mbt_aa_6492) { panic("assertion failed at presenters_wbtest.mbt:931: expected true") } }
+  { let __mbt_aa_6580 = !presenting(); if !(__mbt_aa_6580) { panic("assertion failed at presenters_wbtest.mbt:931: expected true") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6493 = said; let __mbt_aa_6494 = ["to tokyo"]; if !(__mbt_aa_6493 == __mbt_aa_6494) { panic("assert_eq failed at presenters_wbtest.mbt:933") } }
+  { let __mbt_aa_6581 = said; let __mbt_aa_6582 = ["to tokyo"]; if !(__mbt_aa_6581 == __mbt_aa_6582) { panic("assert_eq failed at presenters_wbtest.mbt:933") } }
 }
 
 ///|
@@ -901,39 +901,39 @@ test "what a sheet's item opens with a finger at Small: a sheet in its place, fr
     open_it(t)
     let (top0, _) = one_sheet(t)
     let dim = scrim_alpha(t, phone)
-    { let __mbt_aa_6495 = dim > 0L; if !(__mbt_aa_6495) { panic("assertion failed at presenters_wbtest.mbt:963: expected true") } }
+    { let __mbt_aa_6583 = dim > 0L; if !(__mbt_aa_6583) { panic("assertion failed at presenters_wbtest.mbt:963: expected true") } }
     t.tap_text(item)
     // (the frame it was chosen in: same sheet or replacement where the menu stood, the window as dim)
-    { let __mbt_aa_6496 = presented_how; let __mbt_aa_6497 : String = item; if !(__mbt_aa_6496 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:966" + ": " + __mbt_aa_6497) } }
-    { let __mbt_aa_6498 = (one_sheet(t).0 - top0).abs() < 0.5; let __mbt_aa_6499 : String = "\{item}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = one_sheet(t); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6498) { panic("assertion failed at presenters_wbtest.mbt:967: " + __mbt_aa_6499) } }
-    { let __mbt_aa_6500 = scrim_alpha(t, phone); let __mbt_aa_6501 = dim; let __mbt_aa_6502 : String = item; if !(__mbt_aa_6500 == __mbt_aa_6501) { panic("assert_eq failed at presenters_wbtest.mbt:968" + ": " + __mbt_aa_6502) } }
+    { let __mbt_aa_6584 = presented_how; let __mbt_aa_6585 : String = item; if !(__mbt_aa_6584 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:966" + ": " + __mbt_aa_6585) } }
+    { let __mbt_aa_6586 = (one_sheet(t).0 - top0).abs() < 0.5; let __mbt_aa_6587 : String = "\{item}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = one_sheet(t); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6586) { panic("assertion failed at presenters_wbtest.mbt:967: " + __mbt_aa_6587) } }
+    { let __mbt_aa_6588 = scrim_alpha(t, phone); let __mbt_aa_6589 = dim; let __mbt_aa_6590 : String = item; if !(__mbt_aa_6588 == __mbt_aa_6589) { panic("assert_eq failed at presenters_wbtest.mbt:968" + ": " + __mbt_aa_6590) } }
     if !same_sheet_page {
-      { let __mbt_aa_6503 = t.find(words) is Some(_) && t.find("归档") is Option::None; let __mbt_aa_6504 : String = item; if !(__mbt_aa_6503) { panic("assertion failed at presenters_wbtest.mbt:970: " + __mbt_aa_6504) } }
+      { let __mbt_aa_6591 = t.find(words) is Some(_) && t.find("归档") is Option::None; let __mbt_aa_6592 : String = item; if !(__mbt_aa_6591) { panic("assertion failed at presenters_wbtest.mbt:970: " + __mbt_aa_6592) } }
     }
     // (on its way to its own height, shorter: down only, never two sheets, the window never brighter)
     let mut last = top0
     for _ in 0..<way_frames {
       t.run_for(ui::frame_period_default)
       let (top, _) = one_sheet(t)
-      { let __mbt_aa_6505 = scrim_alpha(t, phone); let __mbt_aa_6506 = dim; let __mbt_aa_6507 : String = item; if !(__mbt_aa_6505 == __mbt_aa_6506) { panic("assert_eq failed at presenters_wbtest.mbt:977" + ": " + __mbt_aa_6507) } }
-      { let __mbt_aa_6508 = top >= last - 0.5; let __mbt_aa_6509 : String = "\{item}: \{mbt_compat::double_to_string(top)} after \{mbt_compat::double_to_string(last)}"; if !(__mbt_aa_6508) { panic("assertion failed at presenters_wbtest.mbt:978: " + __mbt_aa_6509) } }
+      { let __mbt_aa_6593 = scrim_alpha(t, phone); let __mbt_aa_6594 = dim; let __mbt_aa_6595 : String = item; if !(__mbt_aa_6593 == __mbt_aa_6594) { panic("assert_eq failed at presenters_wbtest.mbt:977" + ": " + __mbt_aa_6595) } }
+      { let __mbt_aa_6596 = top >= last - 0.5; let __mbt_aa_6597 : String = "\{item}: \{mbt_compat::double_to_string(top)} after \{mbt_compat::double_to_string(last)}"; if !(__mbt_aa_6596) { panic("assertion failed at presenters_wbtest.mbt:978: " + __mbt_aa_6597) } }
       last = top
     }
-    { let __mbt_aa_6510 = t.find(words) is Some(_) && t.find("归档") is Option::None; let __mbt_aa_6511 : String = item; if !(__mbt_aa_6510) { panic("assertion failed at presenters_wbtest.mbt:981: " + __mbt_aa_6511) } }
-    { let __mbt_aa_6512 = last > top0 + 20.0; let __mbt_aa_6513 : String = "\{item}: \{mbt_compat::double_to_string(last)} \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6512) { panic("assertion failed at presenters_wbtest.mbt:982: " + __mbt_aa_6513) } }
+    { let __mbt_aa_6598 = t.find(words) is Some(_) && t.find("归档") is Option::None; let __mbt_aa_6599 : String = item; if !(__mbt_aa_6598) { panic("assertion failed at presenters_wbtest.mbt:981: " + __mbt_aa_6599) } }
+    { let __mbt_aa_6600 = last > top0 + 20.0; let __mbt_aa_6601 : String = "\{item}: \{mbt_compat::double_to_string(last)} \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6600) { panic("assertion failed at presenters_wbtest.mbt:982: " + __mbt_aa_6601) } }
     // (as tall as what it holds: its action over the window's foot)
-    { let __mbt_aa_6514 = where_is(t, action).1 < phone.2; let __mbt_aa_6515 : String = item; if !(__mbt_aa_6514) { panic("assertion failed at presenters_wbtest.mbt:984: " + __mbt_aa_6515) } }
+    { let __mbt_aa_6602 = where_is(t, action).1 < phone.2; let __mbt_aa_6603 : String = item; if !(__mbt_aa_6602) { panic("assertion failed at presenters_wbtest.mbt:984: " + __mbt_aa_6603) } }
     t.back()
     if same_sheet_page {
-      { let __mbt_aa_6516 = presenting(); let __mbt_aa_6517 : String = "\{item}: back returns to menu page"; if !(__mbt_aa_6516) { panic("assertion failed at presenters_wbtest.mbt:987: " + __mbt_aa_6517) } }
+      { let __mbt_aa_6604 = presenting(); let __mbt_aa_6605 : String = "\{item}: back returns to menu page"; if !(__mbt_aa_6604) { panic("assertion failed at presenters_wbtest.mbt:987: " + __mbt_aa_6605) } }
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_6518 = t.find("归档") is Some(_); let __mbt_aa_6519 : String = "\{item}: menu items back after back"; if !(__mbt_aa_6518) { panic("assertion failed at presenters_wbtest.mbt:989: " + __mbt_aa_6519) } }
+      { let __mbt_aa_6606 = t.find("归档") is Some(_); let __mbt_aa_6607 : String = "\{item}: menu items back after back"; if !(__mbt_aa_6606) { panic("assertion failed at presenters_wbtest.mbt:989: " + __mbt_aa_6607) } }
       t.back()
     }
-    { let __mbt_aa_6520 = !presenting(); let __mbt_aa_6521 : String = item; if !(__mbt_aa_6520) { panic("assertion failed at presenters_wbtest.mbt:992: " + __mbt_aa_6521) } }
+    { let __mbt_aa_6608 = !presenting(); let __mbt_aa_6609 : String = item; if !(__mbt_aa_6608) { panic("assertion failed at presenters_wbtest.mbt:992: " + __mbt_aa_6609) } }
     t.run_for(ui::move_most_ms)
   }
-  { let __mbt_aa_6522 = said; if !(__mbt_aa_6522 == []) { panic("assert_eq failed at presenters_wbtest.mbt:995") } }
+  { let __mbt_aa_6610 = said; if !(__mbt_aa_6610 == []) { panic("assert_eq failed at presenters_wbtest.mbt:995") } }
 }
 
 ///|
@@ -963,54 +963,54 @@ test "a panel a panel's button opens as it closes, with a finger at Small: a ste
   open_it(t)
   let (top0, _) = one_sheet(t)
   let dim = scrim_alpha(t, phone)
-  { let __mbt_aa_6523 = dim > 0L; if !(__mbt_aa_6523) { panic("assertion failed at presenters_wbtest.mbt:1030: expected true") } }
+  { let __mbt_aa_6611 = dim > 0L; if !(__mbt_aa_6611) { panic("assertion failed at presenters_wbtest.mbt:1030: expected true") } }
   t.tap_text("看详情")
   // (the frame it was pressed in: the next where the first stood, the window as dim)
-  { let __mbt_aa_6524 = presented_how; if !(__mbt_aa_6524 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1033") } }
-  { let __mbt_aa_6525 = (one_sheet(t).0 - top0).abs() < 0.5; let __mbt_aa_6526 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = one_sheet(t); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6525) { panic("assertion failed at presenters_wbtest.mbt:1034: " + __mbt_aa_6526) } }
-  { let __mbt_aa_6527 = scrim_alpha(t, phone); let __mbt_aa_6528 = dim; if !(__mbt_aa_6527 == __mbt_aa_6528) { panic("assert_eq failed at presenters_wbtest.mbt:1035") } }
+  { let __mbt_aa_6612 = presented_how; if !(__mbt_aa_6612 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1033") } }
+  { let __mbt_aa_6613 = (one_sheet(t).0 - top0).abs() < 0.5; let __mbt_aa_6614 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = one_sheet(t); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6613) { panic("assertion failed at presenters_wbtest.mbt:1034: " + __mbt_aa_6614) } }
+  { let __mbt_aa_6615 = scrim_alpha(t, phone); let __mbt_aa_6616 = dim; if !(__mbt_aa_6615 == __mbt_aa_6616) { panic("assert_eq failed at presenters_wbtest.mbt:1035") } }
   // (a page of the same sheet: sliding in over the first, which slides off)
-  { let __mbt_aa_6529 = t.find("详情内容") is Some(_); if !(__mbt_aa_6529) { panic("assertion failed at presenters_wbtest.mbt:1037: expected true") } }
+  { let __mbt_aa_6617 = t.find("详情内容") is Some(_); if !(__mbt_aa_6617) { panic("assertion failed at presenters_wbtest.mbt:1037: expected true") } }
   for _ in 0..<way_frames {
     t.run_for(ui::frame_period_default)
     one_sheet(t) |> ignore
-    { let __mbt_aa_6530 = scrim_alpha(t, phone); let __mbt_aa_6531 = dim; if !(__mbt_aa_6530 == __mbt_aa_6531) { panic("assert_eq failed at presenters_wbtest.mbt:1041") } }
+    { let __mbt_aa_6618 = scrim_alpha(t, phone); let __mbt_aa_6619 = dim; if !(__mbt_aa_6618 == __mbt_aa_6619) { panic("assert_eq failed at presenters_wbtest.mbt:1041") } }
   }
-  { let __mbt_aa_6532 = t.find("信息内容") is Option::None; if !(__mbt_aa_6532) { panic("assertion failed at presenters_wbtest.mbt:1043: expected true") } }
+  { let __mbt_aa_6620 = t.find("信息内容") is Option::None; if !(__mbt_aa_6620) { panic("assertion failed at presenters_wbtest.mbt:1043: expected true") } }
   let (top1, _) = one_sheet(t)
-  { let __mbt_aa_6533 = top1 > top0 + 10.0; let __mbt_aa_6534 : String = "\{mbt_compat::double_to_string(top1)} \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6533) { panic("assertion failed at presenters_wbtest.mbt:1045: " + __mbt_aa_6534) } }
-  { let __mbt_aa_6535 = said; if !(__mbt_aa_6535 == []) { panic("assert_eq failed at presenters_wbtest.mbt:1046") } }
+  { let __mbt_aa_6621 = top1 > top0 + 10.0; let __mbt_aa_6622 : String = "\{mbt_compat::double_to_string(top1)} \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6621) { panic("assertion failed at presenters_wbtest.mbt:1045: " + __mbt_aa_6622) } }
+  { let __mbt_aa_6623 = said; if !(__mbt_aa_6623 == []) { panic("assert_eq failed at presenters_wbtest.mbt:1046") } }
   // back: the first again where this one stood, on to as tall as it was; this one let go of, the first not
   t.back()
-  { let __mbt_aa_6536 = presenting(); if !(__mbt_aa_6536) { panic("assertion failed at presenters_wbtest.mbt:1049: expected true") } }
-  { let __mbt_aa_6537 = t.find("信息内容") is Some(_); if !(__mbt_aa_6537) { panic("assertion failed at presenters_wbtest.mbt:1050: expected true") } }
-  { let __mbt_aa_6538 = (one_sheet(t).0 - top1).abs() < 0.5; let __mbt_aa_6539 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = one_sheet(t); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::double_to_string(top1)}"; if !(__mbt_aa_6538) { panic("assertion failed at presenters_wbtest.mbt:1051: " + __mbt_aa_6539) } }
-  { let __mbt_aa_6540 = scrim_alpha(t, phone); let __mbt_aa_6541 = dim; if !(__mbt_aa_6540 == __mbt_aa_6541) { panic("assert_eq failed at presenters_wbtest.mbt:1052") } }
+  { let __mbt_aa_6624 = presenting(); if !(__mbt_aa_6624) { panic("assertion failed at presenters_wbtest.mbt:1049: expected true") } }
+  { let __mbt_aa_6625 = t.find("信息内容") is Some(_); if !(__mbt_aa_6625) { panic("assertion failed at presenters_wbtest.mbt:1050: expected true") } }
+  { let __mbt_aa_6626 = (one_sheet(t).0 - top1).abs() < 0.5; let __mbt_aa_6627 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = one_sheet(t); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::double_to_string(top1)}"; if !(__mbt_aa_6626) { panic("assertion failed at presenters_wbtest.mbt:1051: " + __mbt_aa_6627) } }
+  { let __mbt_aa_6628 = scrim_alpha(t, phone); let __mbt_aa_6629 = dim; if !(__mbt_aa_6628 == __mbt_aa_6629) { panic("assert_eq failed at presenters_wbtest.mbt:1052") } }
   for _ in 0..<way_frames {
     t.run_for(ui::frame_period_default)
     one_sheet(t) |> ignore
-    { let __mbt_aa_6542 = scrim_alpha(t, phone); let __mbt_aa_6543 = dim; if !(__mbt_aa_6542 == __mbt_aa_6543) { panic("assert_eq failed at presenters_wbtest.mbt:1056") } }
+    { let __mbt_aa_6630 = scrim_alpha(t, phone); let __mbt_aa_6631 = dim; if !(__mbt_aa_6630 == __mbt_aa_6631) { panic("assert_eq failed at presenters_wbtest.mbt:1056") } }
   }
-  { let __mbt_aa_6544 = (one_sheet(t).0 - top0).abs() < 0.5; let __mbt_aa_6545 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = one_sheet(t); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6544) { panic("assertion failed at presenters_wbtest.mbt:1058: " + __mbt_aa_6545) } }
-  { let __mbt_aa_6546 = said; let __mbt_aa_6547 = ["detail gone"]; if !(__mbt_aa_6546 == __mbt_aa_6547) { panic("assert_eq failed at presenters_wbtest.mbt:1059") } }
+  { let __mbt_aa_6632 = (one_sheet(t).0 - top0).abs() < 0.5; let __mbt_aa_6633 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = one_sheet(t); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6632) { panic("assertion failed at presenters_wbtest.mbt:1058: " + __mbt_aa_6633) } }
+  { let __mbt_aa_6634 = said; let __mbt_aa_6635 = ["detail gone"]; if !(__mbt_aa_6634 == __mbt_aa_6635) { panic("assert_eq failed at presenters_wbtest.mbt:1059") } }
   // in again and back again, then back from the first: closed
   t.tap_text("看详情")
   t.run_for(ui::move_most_ms)
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6548 = t.find("信息内容") is Some(_); if !(__mbt_aa_6548) { panic("assertion failed at presenters_wbtest.mbt:1065: expected true") } }
+  { let __mbt_aa_6636 = t.find("信息内容") is Some(_); if !(__mbt_aa_6636) { panic("assertion failed at presenters_wbtest.mbt:1065: expected true") } }
   t.back()
-  { let __mbt_aa_6549 = !presenting(); if !(__mbt_aa_6549) { panic("assertion failed at presenters_wbtest.mbt:1067: expected true") } }
+  { let __mbt_aa_6637 = !presenting(); if !(__mbt_aa_6637) { panic("assertion failed at presenters_wbtest.mbt:1067: expected true") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6550 = said; let __mbt_aa_6551 = ["detail gone", "detail gone", "info gone"]; if !(__mbt_aa_6550 == __mbt_aa_6551) { panic("assert_eq failed at presenters_wbtest.mbt:1069") } }
+  { let __mbt_aa_6638 = said; let __mbt_aa_6639 = ["detail gone", "detail gone", "info gone"]; if !(__mbt_aa_6638 == __mbt_aa_6639) { panic("assert_eq failed at presenters_wbtest.mbt:1069") } }
   // a press outside the step further in: all of it closed
   open_it(t)
   t.tap_text("看详情")
   t.run_for(ui::move_most_ms)
   t.tap(phone.1 / 2.0, 40.0)
-  { let __mbt_aa_6552 = !presenting(); if !(__mbt_aa_6552) { panic("assertion failed at presenters_wbtest.mbt:1075: expected true") } }
+  { let __mbt_aa_6640 = !presenting(); if !(__mbt_aa_6640) { panic("assertion failed at presenters_wbtest.mbt:1075: expected true") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6553 = t.find("信息内容") is Option::None && t.find("详情内容") is Option::None; if !(__mbt_aa_6553) { panic("assertion failed at presenters_wbtest.mbt:1077: expected true") } }
+  { let __mbt_aa_6641 = t.find("信息内容") is Option::None && t.find("详情内容") is Option::None; if !(__mbt_aa_6641) { panic("assertion failed at presenters_wbtest.mbt:1077: expected true") } }
 }
 
 ///|
@@ -1020,30 +1020,30 @@ test "a panel a panel's button opens as it closes, with a mouse at Large: a step
   open_it(t)
   t.tap_text("看详情")
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_6554 = t.find("详情内容") is Some(_) && t.find("信息内容") is Option::None; if !(__mbt_aa_6554) { panic("assertion failed at presenters_wbtest.mbt:1087: expected true") } }
+  { let __mbt_aa_6642 = t.find("详情内容") is Some(_) && t.find("信息内容") is Option::None; if !(__mbt_aa_6642) { panic("assertion failed at presenters_wbtest.mbt:1087: expected true") } }
   // its back key, before its title: back to the first
   t.click(.Button, label="common.back")
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_6555 = presenting(); if !(__mbt_aa_6555) { panic("assertion failed at presenters_wbtest.mbt:1091: expected true") } }
-  { let __mbt_aa_6556 = t.find("信息内容") is Some(_) && t.find("详情内容") is Option::None; if !(__mbt_aa_6556) { panic("assertion failed at presenters_wbtest.mbt:1092: expected true") } }
-  { let __mbt_aa_6557 = said; let __mbt_aa_6558 = ["detail gone"]; if !(__mbt_aa_6557 == __mbt_aa_6558) { panic("assert_eq failed at presenters_wbtest.mbt:1093") } }
+  { let __mbt_aa_6643 = presenting(); if !(__mbt_aa_6643) { panic("assertion failed at presenters_wbtest.mbt:1091: expected true") } }
+  { let __mbt_aa_6644 = t.find("信息内容") is Some(_) && t.find("详情内容") is Option::None; if !(__mbt_aa_6644) { panic("assertion failed at presenters_wbtest.mbt:1092: expected true") } }
+  { let __mbt_aa_6645 = said; let __mbt_aa_6646 = ["detail gone"]; if !(__mbt_aa_6645 == __mbt_aa_6646) { panic("assert_eq failed at presenters_wbtest.mbt:1093") } }
   // (the first has none: nothing before it)
-  { let __mbt_aa_6559 = t.query(.Button, label="common.back") is Option::None; if !(__mbt_aa_6559) { panic("assertion failed at presenters_wbtest.mbt:1095: expected true") } }
+  { let __mbt_aa_6647 = t.query(.Button, label="common.back") is Option::None; if !(__mbt_aa_6647) { panic("assertion failed at presenters_wbtest.mbt:1095: expected true") } }
   // Escape: back to the first, then closed
   t.tap_text("看详情")
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_6560 = t.key_named("esc"); if !(__mbt_aa_6560) { panic("assertion failed at presenters_wbtest.mbt:1099: expected true") } }
+  { let __mbt_aa_6648 = t.key_named("esc"); if !(__mbt_aa_6648) { panic("assertion failed at presenters_wbtest.mbt:1099: expected true") } }
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_6561 = presenting() && t.find("信息内容") is Some(_); if !(__mbt_aa_6561) { panic("assertion failed at presenters_wbtest.mbt:1101: expected true") } }
-  { let __mbt_aa_6562 = t.key_named("esc"); if !(__mbt_aa_6562) { panic("assertion failed at presenters_wbtest.mbt:1102: expected true") } }
-  { let __mbt_aa_6563 = !presenting(); if !(__mbt_aa_6563) { panic("assertion failed at presenters_wbtest.mbt:1103: expected true") } }
-  { let __mbt_aa_6564 = said; let __mbt_aa_6565 = ["detail gone", "detail gone", "info gone"]; if !(__mbt_aa_6564 == __mbt_aa_6565) { panic("assert_eq failed at presenters_wbtest.mbt:1104") } }
+  { let __mbt_aa_6649 = presenting() && t.find("信息内容") is Some(_); if !(__mbt_aa_6649) { panic("assertion failed at presenters_wbtest.mbt:1101: expected true") } }
+  { let __mbt_aa_6650 = t.key_named("esc"); if !(__mbt_aa_6650) { panic("assertion failed at presenters_wbtest.mbt:1102: expected true") } }
+  { let __mbt_aa_6651 = !presenting(); if !(__mbt_aa_6651) { panic("assertion failed at presenters_wbtest.mbt:1103: expected true") } }
+  { let __mbt_aa_6652 = said; let __mbt_aa_6653 = ["detail gone", "detail gone", "info gone"]; if !(__mbt_aa_6652 == __mbt_aa_6653) { panic("assert_eq failed at presenters_wbtest.mbt:1104") } }
   // a press outside the step further in: all of it closed
   open_it(t)
   t.tap_text("看详情")
   t.run_for(motion::presence_in_ms)
   t.tap(8.0, 8.0)
-  { let __mbt_aa_6566 = !presenting(); if !(__mbt_aa_6566) { panic("assertion failed at presenters_wbtest.mbt:1110: expected true") } }
+  { let __mbt_aa_6654 = !presenting(); if !(__mbt_aa_6654) { panic("assertion failed at presenters_wbtest.mbt:1110: expected true") } }
 }
 
 ///|
@@ -1086,10 +1086,10 @@ test "with a finger at Small, whatever kind of sheet closes for whatever kind: t
       t.run_for(ui::move_most_ms + motion::sheet_scrim_ms)
       let at = named.v
       let first = mbt_compat::arr_filter(t.drawn_glass(), fn(g) { g.3 > 100.0 })
-      { let __mbt_aa_6567 = first.length(); let __mbt_aa_6568 = 1; let __mbt_aa_6569 : String = "\{at}: the first: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = first; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.5).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6567 == __mbt_aa_6568) { panic("assert_eq failed at presenters_wbtest.mbt:1175" + ": " + __mbt_aa_6569) } }
+      { let __mbt_aa_6655 = first.length(); let __mbt_aa_6656 = 1; let __mbt_aa_6657 : String = "\{at}: the first: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = first; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.5).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6655 == __mbt_aa_6656) { panic("assert_eq failed at presenters_wbtest.mbt:1175" + ": " + __mbt_aa_6657) } }
       let top0 = first[0].1
       let dim = scrim_alpha(t, phone)
-      { let __mbt_aa_6570 = dim > 0L; let __mbt_aa_6571 : String = at; if !(__mbt_aa_6570) { panic("assertion failed at presenters_wbtest.mbt:1178: " + __mbt_aa_6571) } }
+      { let __mbt_aa_6658 = dim > 0L; let __mbt_aa_6659 : String = at; if !(__mbt_aa_6658) { panic("assertion failed at presenters_wbtest.mbt:1178: " + __mbt_aa_6659) } }
       // (a question's action said once its line has words)
       if at.starts_with("a question") {
         t.type_text("一句")
@@ -1099,14 +1099,14 @@ test "with a finger at Small, whatever kind of sheet closes for whatever kind: t
       // first stood)
       for k in 0..<way_frames {
         let sheets = mbt_compat::arr_filter(t.drawn_glass(), fn(g) { g.3 > 100.0 })
-        { let __mbt_aa_6572 = sheets.length(); let __mbt_aa_6573 = 1; let __mbt_aa_6574 : String = "\{at}, frame \{k}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sheets; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.5).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6572 == __mbt_aa_6573) { panic("assert_eq failed at presenters_wbtest.mbt:1188" + ": " + __mbt_aa_6574) } }
-        { let __mbt_aa_6575 = scrim_alpha(t, phone); let __mbt_aa_6576 = dim; let __mbt_aa_6577 : String = "\{at}, frame \{k}"; if !(__mbt_aa_6575 == __mbt_aa_6576) { panic("assert_eq failed at presenters_wbtest.mbt:1189" + ": " + __mbt_aa_6577) } }
+        { let __mbt_aa_6660 = sheets.length(); let __mbt_aa_6661 = 1; let __mbt_aa_6662 : String = "\{at}, frame \{k}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sheets; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.5).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6660 == __mbt_aa_6661) { panic("assert_eq failed at presenters_wbtest.mbt:1188" + ": " + __mbt_aa_6662) } }
+        { let __mbt_aa_6663 = scrim_alpha(t, phone); let __mbt_aa_6664 = dim; let __mbt_aa_6665 : String = "\{at}, frame \{k}"; if !(__mbt_aa_6663 == __mbt_aa_6664) { panic("assert_eq failed at presenters_wbtest.mbt:1189" + ": " + __mbt_aa_6665) } }
         if k == 0 {
-          { let __mbt_aa_6578 = (sheets[0].1 - top0).abs() < 0.5; let __mbt_aa_6579 : String = "\{at}: \{mbt_compat::double_to_string(sheets[0].1)} where the first stood \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6578) { panic("assertion failed at presenters_wbtest.mbt:1191: " + __mbt_aa_6579) } }
+          { let __mbt_aa_6666 = (sheets[0].1 - top0).abs() < 0.5; let __mbt_aa_6667 : String = "\{at}: \{mbt_compat::double_to_string(sheets[0].1)} where the first stood \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_6666) { panic("assertion failed at presenters_wbtest.mbt:1191: " + __mbt_aa_6667) } }
         }
         t.run_for(ui::frame_period_default)
       }
-      { let __mbt_aa_6580 = t.find("完成") is Some(_); let __mbt_aa_6581 : String = at; if !(__mbt_aa_6580) { panic("assertion failed at presenters_wbtest.mbt:1195: " + __mbt_aa_6581) } }
+      { let __mbt_aa_6668 = t.find("完成") is Some(_); let __mbt_aa_6669 : String = at; if !(__mbt_aa_6668) { panic("assertion failed at presenters_wbtest.mbt:1195: " + __mbt_aa_6669) } }
       // closed, however many steps back that is
       for _ in 0..<3 {
         if presenting() {
@@ -1114,7 +1114,7 @@ test "with a finger at Small, whatever kind of sheet closes for whatever kind: t
           t.run_for(ui::move_most_ms + motion::sheet_scrim_ms)
         }
       }
-      { let __mbt_aa_6582 = !presenting(); let __mbt_aa_6583 : String = at; if !(__mbt_aa_6582) { panic("assertion failed at presenters_wbtest.mbt:1203: " + __mbt_aa_6583) } }
+      { let __mbt_aa_6670 = !presenting(); let __mbt_aa_6671 : String = at; if !(__mbt_aa_6670) { panic("assertion failed at presenters_wbtest.mbt:1203: " + __mbt_aa_6671) } }
     }
   }
 }
@@ -1123,19 +1123,19 @@ test "with a finger at Small, whatever kind of sheet closes for whatever kind: t
 test "one over another with a mouse at Large: a confirm over a dialog dims no darker" {
   let t = panel_with_confirm(desk, by_nothing=true)
   open_it(t)
-  { let __mbt_aa_6584 = presented_how; if !(__mbt_aa_6584 == [.AsDialog]) { panic("assert_eq failed at presenters_wbtest.mbt:1212") } }
-  { let __mbt_aa_6585 = scrims_drawn(t, desk); let __mbt_aa_6586 = 1; if !(__mbt_aa_6585 == __mbt_aa_6586) { panic("assert_eq failed at presenters_wbtest.mbt:1213") } }
+  { let __mbt_aa_6672 = presented_how; if !(__mbt_aa_6672 == [.AsDialog]) { panic("assert_eq failed at presenters_wbtest.mbt:1212") } }
+  { let __mbt_aa_6673 = scrims_drawn(t, desk); let __mbt_aa_6674 = 1; if !(__mbt_aa_6673 == __mbt_aa_6674) { panic("assert_eq failed at presenters_wbtest.mbt:1213") } }
   t.tap_text("删掉")
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_6587 = presented_how; if !(__mbt_aa_6587 == [.AsDialog, .AsDialog]) { panic("assert_eq failed at presenters_wbtest.mbt:1216") } }
-  { let __mbt_aa_6588 = scrims_drawn(t, desk); let __mbt_aa_6589 = 1; if !(__mbt_aa_6588 == __mbt_aa_6589) { panic("assert_eq failed at presenters_wbtest.mbt:1217") } }
+  { let __mbt_aa_6675 = presented_how; if !(__mbt_aa_6675 == [.AsDialog, .AsDialog]) { panic("assert_eq failed at presenters_wbtest.mbt:1216") } }
+  { let __mbt_aa_6676 = scrims_drawn(t, desk); let __mbt_aa_6677 = 1; if !(__mbt_aa_6676 == __mbt_aa_6677) { panic("assert_eq failed at presenters_wbtest.mbt:1217") } }
   // (the dialog under it taking nothing: dimmed over itself, as the window is)
   t.run_for(confirm_ground_ms)
-  { let __mbt_aa_6590 = veiled_drawn(t, desk); let __mbt_aa_6591 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.drawn_rects(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6590) { panic("assertion failed at presenters_wbtest.mbt:1220: " + __mbt_aa_6591) } }
+  { let __mbt_aa_6678 = veiled_drawn(t, desk); let __mbt_aa_6679 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.drawn_rects(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6678) { panic("assertion failed at presenters_wbtest.mbt:1220: " + __mbt_aa_6679) } }
   // (the confirm closed: the dialog's scrim as it was all along, none fading over it)
-  { let __mbt_aa_6592 = t.key_named("esc"); if !(__mbt_aa_6592) { panic("assertion failed at presenters_wbtest.mbt:1222: expected true") } }
+  { let __mbt_aa_6680 = t.key_named("esc"); if !(__mbt_aa_6680) { panic("assertion failed at presenters_wbtest.mbt:1222: expected true") } }
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_6593 = scrims_drawn(t, desk); let __mbt_aa_6594 = 1; if !(__mbt_aa_6593 == __mbt_aa_6594) { panic("assert_eq failed at presenters_wbtest.mbt:1224") } }
+  { let __mbt_aa_6681 = scrims_drawn(t, desk); let __mbt_aa_6682 = 1; if !(__mbt_aa_6681 == __mbt_aa_6682) { panic("assert_eq failed at presenters_wbtest.mbt:1224") } }
 }
 
 ///|
@@ -1143,17 +1143,17 @@ test "a panel opened by nothing with a mouse at Large: a dialog in the middle; E
   let said : Array[String] = []
   let t = presenting_tester(desk, dialog_panel(said))
   open_it(t)
-  { let __mbt_aa_6595 = presented_how; if !(__mbt_aa_6595 == [.AsDialog]) { panic("assert_eq failed at presenters_wbtest.mbt:1232") } }
-  { let __mbt_aa_6596 = t.find("每项都会加密保存") is Some(_); if !(__mbt_aa_6596) { panic("assertion failed at presenters_wbtest.mbt:1233: expected true") } }
+  { let __mbt_aa_6683 = presented_how; if !(__mbt_aa_6683 == [.AsDialog]) { panic("assert_eq failed at presenters_wbtest.mbt:1232") } }
+  { let __mbt_aa_6684 = t.find("每项都会加密保存") is Some(_); if !(__mbt_aa_6684) { panic("assertion failed at presenters_wbtest.mbt:1233: expected true") } }
   let (x, _) = where_is(t, "填好下面的内容")
-  { let __mbt_aa_6597 = x > desk.1 / 2.0 - dialog_w / 2.0 && x < desk.1 / 2.0 + dialog_w / 2.0; if !(__mbt_aa_6597) { panic("assertion failed at presenters_wbtest.mbt:1235: expected true") } }
-  { let __mbt_aa_6598 = t.key_named("esc"); if !(__mbt_aa_6598) { panic("assertion failed at presenters_wbtest.mbt:1236: expected true") } }
-  { let __mbt_aa_6599 = !presenting(); if !(__mbt_aa_6599) { panic("assertion failed at presenters_wbtest.mbt:1237: expected true") } }
-  { let __mbt_aa_6600 = said; let __mbt_aa_6601 = ["gone"]; if !(__mbt_aa_6600 == __mbt_aa_6601) { panic("assert_eq failed at presenters_wbtest.mbt:1238") } }
+  { let __mbt_aa_6685 = x > desk.1 / 2.0 - dialog_w / 2.0 && x < desk.1 / 2.0 + dialog_w / 2.0; if !(__mbt_aa_6685) { panic("assertion failed at presenters_wbtest.mbt:1235: expected true") } }
+  { let __mbt_aa_6686 = t.key_named("esc"); if !(__mbt_aa_6686) { panic("assertion failed at presenters_wbtest.mbt:1236: expected true") } }
+  { let __mbt_aa_6687 = !presenting(); if !(__mbt_aa_6687) { panic("assertion failed at presenters_wbtest.mbt:1237: expected true") } }
+  { let __mbt_aa_6688 = said; let __mbt_aa_6689 = ["gone"]; if !(__mbt_aa_6688 == __mbt_aa_6689) { panic("assert_eq failed at presenters_wbtest.mbt:1238") } }
   open_it(t)
   t.tap_text("确认添加")
-  { let __mbt_aa_6602 = !presenting(); if !(__mbt_aa_6602) { panic("assertion failed at presenters_wbtest.mbt:1241: expected true") } }
-  { let __mbt_aa_6603 = said; let __mbt_aa_6604 = ["gone", "added"]; if !(__mbt_aa_6603 == __mbt_aa_6604) { panic("assert_eq failed at presenters_wbtest.mbt:1242") } }
+  { let __mbt_aa_6690 = !presenting(); if !(__mbt_aa_6690) { panic("assertion failed at presenters_wbtest.mbt:1241: expected true") } }
+  { let __mbt_aa_6691 = said; let __mbt_aa_6692 = ["gone", "added"]; if !(__mbt_aa_6691 == __mbt_aa_6692) { panic("assert_eq failed at presenters_wbtest.mbt:1242") } }
 }
 
 ///|
@@ -1161,11 +1161,11 @@ test "a panel opened by nothing with a finger at Small: a sheet with its words a
   let said : Array[String] = []
   let t = presenting_tester(phone, dialog_panel(said))
   open_it(t)
-  { let __mbt_aa_6605 = presented_how; if !(__mbt_aa_6605 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1250") } }
-  { let __mbt_aa_6606 = t.find("每项都会加密保存") is Some(_); if !(__mbt_aa_6606) { panic("assertion failed at presenters_wbtest.mbt:1251: expected true") } }
+  { let __mbt_aa_6693 = presented_how; if !(__mbt_aa_6693 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1250") } }
+  { let __mbt_aa_6694 = t.find("每项都会加密保存") is Some(_); if !(__mbt_aa_6694) { panic("assertion failed at presenters_wbtest.mbt:1251: expected true") } }
   t.tap_text("确认添加")
-  { let __mbt_aa_6607 = said; let __mbt_aa_6608 = ["added"]; if !(__mbt_aa_6607 == __mbt_aa_6608) { panic("assert_eq failed at presenters_wbtest.mbt:1253") } }
-  { let __mbt_aa_6609 = !presenting(); if !(__mbt_aa_6609) { panic("assertion failed at presenters_wbtest.mbt:1254: expected true") } }
+  { let __mbt_aa_6695 = said; let __mbt_aa_6696 = ["added"]; if !(__mbt_aa_6695 == __mbt_aa_6696) { panic("assert_eq failed at presenters_wbtest.mbt:1253") } }
+  { let __mbt_aa_6697 = !presenting(); if !(__mbt_aa_6697) { panic("assertion failed at presenters_wbtest.mbt:1254: expected true") } }
 }
 
 ///|
@@ -1174,14 +1174,14 @@ test "a short pick with a mouse at Large: a menu of choices beside what opened i
   let t = presenting_tester(desk, fn(from) { pick("选一个", choices_of(3), chosen.v, fn(k) { chosen.v = k }, from=beside_of(from)) })
   let (_, by) = where_is(t, "打开")
   open_it(t)
-  { let __mbt_aa_6610 = presented_how; if !(__mbt_aa_6610 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1263") } }
+  { let __mbt_aa_6698 = presented_how; if !(__mbt_aa_6698 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1263") } }
   let (_, y) = where_is(t, "第1项")
-  { let __mbt_aa_6611 = y > by && y < by + 80.0; if !(__mbt_aa_6611) { panic("assertion failed at presenters_wbtest.mbt:1265: expected true") } }
+  { let __mbt_aa_6699 = y > by && y < by + 80.0; if !(__mbt_aa_6699) { panic("assertion failed at presenters_wbtest.mbt:1265: expected true") } }
   // its note at its end
-  { let __mbt_aa_6612 = t.find("最近用过") is Some(_); if !(__mbt_aa_6612) { panic("assertion failed at presenters_wbtest.mbt:1267: expected true") } }
+  { let __mbt_aa_6700 = t.find("最近用过") is Some(_); if !(__mbt_aa_6700) { panic("assertion failed at presenters_wbtest.mbt:1267: expected true") } }
   t.tap_text("第2项")
-  { let __mbt_aa_6613 = chosen.v; let __mbt_aa_6614 = "c2"; if !(__mbt_aa_6613 == __mbt_aa_6614) { panic("assert_eq failed at presenters_wbtest.mbt:1269") } }
-  { let __mbt_aa_6615 = !presenting(); if !(__mbt_aa_6615) { panic("assertion failed at presenters_wbtest.mbt:1270: expected true") } }
+  { let __mbt_aa_6701 = chosen.v; let __mbt_aa_6702 = "c2"; if !(__mbt_aa_6701 == __mbt_aa_6702) { panic("assert_eq failed at presenters_wbtest.mbt:1269") } }
+  { let __mbt_aa_6703 = !presenting(); if !(__mbt_aa_6703) { panic("assertion failed at presenters_wbtest.mbt:1270: expected true") } }
 }
 
 ///|
@@ -1196,13 +1196,13 @@ fn menu_rules_drawn(at : (Int, Double, Double), items : Array[Option[MenuItem]])
 test "a menu's lines: none at either end, never two together, whatever was given as None, as a sheet at Small and beside what opened it at Large" {
   let a = fn() { Some(menu_item_of("一", fn() { })) }
   let b = fn() { Some(menu_item_of("二", fn() { })) }
-  { let __mbt_aa_6616 = mbt_compat::arr_map(menu_clean_items([Option::None, a(), Option::None, Option::None, b(), Option::None]), fn(x) { x is Some(_) }); let __mbt_aa_6617 = [true, false, true]; if !(__mbt_aa_6616 == __mbt_aa_6617) { panic("assert_eq failed at presenters_wbtest.mbt:1285") } }
-  { let __mbt_aa_6618 = menu_clean_items([Option::None, Option::None]).length(); let __mbt_aa_6619 = 0; if !(__mbt_aa_6618 == __mbt_aa_6619) { panic("assert_eq failed at presenters_wbtest.mbt:1286") } }
+  { let __mbt_aa_6704 = mbt_compat::arr_map(menu_clean_items([Option::None, a(), Option::None, Option::None, b(), Option::None]), fn(x) { x is Some(_) }); let __mbt_aa_6705 = [true, false, true]; if !(__mbt_aa_6704 == __mbt_aa_6705) { panic("assert_eq failed at presenters_wbtest.mbt:1285") } }
+  { let __mbt_aa_6706 = menu_clean_items([Option::None, Option::None]).length(); let __mbt_aa_6707 = 0; if !(__mbt_aa_6706 == __mbt_aa_6707) { panic("assert_eq failed at presenters_wbtest.mbt:1286") } }
   for at in [phone, desk] {
     let none = menu_rules_drawn(at, [a(), b()])
     let one = menu_rules_drawn(at, [a(), Option::None, b()])
-    { let __mbt_aa_6620 = one; let __mbt_aa_6621 = none + 1; let __mbt_aa_6622 : String = "\{at.0}: a line between"; if !(__mbt_aa_6620 == __mbt_aa_6621) { panic("assert_eq failed at presenters_wbtest.mbt:1290" + ": " + __mbt_aa_6622) } }
-    { let __mbt_aa_6623 = menu_rules_drawn(at, [Option::None, a(), Option::None, Option::None, b(), Option::None]); let __mbt_aa_6624 = one; let __mbt_aa_6625 : String = "\{at.0}: still one, none at the ends"; if !(__mbt_aa_6623 == __mbt_aa_6624) { panic("assert_eq failed at presenters_wbtest.mbt:1291" + ": " + __mbt_aa_6625) } }
+    { let __mbt_aa_6708 = one; let __mbt_aa_6709 = none + 1; let __mbt_aa_6710 : String = "\{at.0}: a line between"; if !(__mbt_aa_6708 == __mbt_aa_6709) { panic("assert_eq failed at presenters_wbtest.mbt:1290" + ": " + __mbt_aa_6710) } }
+    { let __mbt_aa_6711 = menu_rules_drawn(at, [Option::None, a(), Option::None, Option::None, b(), Option::None]); let __mbt_aa_6712 = one; let __mbt_aa_6713 : String = "\{at.0}: still one, none at the ends"; if !(__mbt_aa_6711 == __mbt_aa_6712) { panic("assert_eq failed at presenters_wbtest.mbt:1291" + ": " + __mbt_aa_6713) } }
   }
 }
 
@@ -1211,29 +1211,29 @@ test "Small upper-half triggers open popovers only for short Menu/Pick, while Pa
   // upper-half short menu (<= 12 items) -> AsPopover without scrim
   let t_menu = presenting_tester(phone, fn(from) { menu(menu_items_of([]), from=beside_of(from)) }, button_at=.JStart)
   open_it(t_menu)
-  { let __mbt_aa_6626 = presented_how; if !(__mbt_aa_6626 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1300") } }
-  { let __mbt_aa_6627 = scrims_drawn(t_menu, phone); let __mbt_aa_6628 = 0; if !(__mbt_aa_6627 == __mbt_aa_6628) { panic("assert_eq failed at presenters_wbtest.mbt:1301") } }
-  { let __mbt_aa_6629 = where_is(t_menu, "重命名").1 < phone.2 / 2.0; if !(__mbt_aa_6629) { panic("assertion failed at presenters_wbtest.mbt:1302: expected true") } }
+  { let __mbt_aa_6714 = presented_how; if !(__mbt_aa_6714 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1300") } }
+  { let __mbt_aa_6715 = scrims_drawn(t_menu, phone); let __mbt_aa_6716 = 0; if !(__mbt_aa_6715 == __mbt_aa_6716) { panic("assert_eq failed at presenters_wbtest.mbt:1301") } }
+  { let __mbt_aa_6717 = where_is(t_menu, "重命名").1 < phone.2 / 2.0; if !(__mbt_aa_6717) { panic("assertion failed at presenters_wbtest.mbt:1302: expected true") } }
 
   // upper-half short pick (< pick_search_from) -> AsPopover without scrim
   let t_pick = presenting_tester(phone, fn(from) { pick("选一个", choices_of(3), "c1", fn(_) { }, from=beside_of(from)) }, button_at=.JStart)
   open_it(t_pick)
-  { let __mbt_aa_6630 = presented_how; if !(__mbt_aa_6630 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1311") } }
-  { let __mbt_aa_6631 = scrims_drawn(t_pick, phone); let __mbt_aa_6632 = 0; if !(__mbt_aa_6631 == __mbt_aa_6632) { panic("assert_eq failed at presenters_wbtest.mbt:1312") } }
-  { let __mbt_aa_6633 = where_is(t_pick, "第1项").1 < phone.2 / 2.0; if !(__mbt_aa_6633) { panic("assertion failed at presenters_wbtest.mbt:1313: expected true") } }
+  { let __mbt_aa_6718 = presented_how; if !(__mbt_aa_6718 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1311") } }
+  { let __mbt_aa_6719 = scrims_drawn(t_pick, phone); let __mbt_aa_6720 = 0; if !(__mbt_aa_6719 == __mbt_aa_6720) { panic("assert_eq failed at presenters_wbtest.mbt:1312") } }
+  { let __mbt_aa_6721 = where_is(t_pick, "第1项").1 < phone.2 / 2.0; if !(__mbt_aa_6721) { panic("assertion failed at presenters_wbtest.mbt:1313: expected true") } }
 
   // upper-half non-searchable pick with <= small_popover_menu_most items -> AsPopover without scrim
   let t_pick_nosearch = presenting_tester(phone, fn(from) { pick("选一个", choices_of(small_popover_menu_most), "c1", fn(_) { }, from=beside_of(from), search=false) }, button_at=.JStart)
   open_it(t_pick_nosearch)
-  { let __mbt_aa_6634 = presented_how; if !(__mbt_aa_6634 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1322") } }
-  { let __mbt_aa_6635 = scrims_drawn(t_pick_nosearch, phone); let __mbt_aa_6636 = 0; if !(__mbt_aa_6635 == __mbt_aa_6636) { panic("assert_eq failed at presenters_wbtest.mbt:1323") } }
+  { let __mbt_aa_6722 = presented_how; if !(__mbt_aa_6722 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1322") } }
+  { let __mbt_aa_6723 = scrims_drawn(t_pick_nosearch, phone); let __mbt_aa_6724 = 0; if !(__mbt_aa_6723 == __mbt_aa_6724) { panic("assert_eq failed at presenters_wbtest.mbt:1323") } }
 
   // upper-half explicit popover=true anchored panel -> AsPopover without scrim
   let t_panel_pop = presenting_tester(phone, fn(from) { panel_nodes("切换面板", panel_body(), from=from, popover=true) }, button_at=.JStart)
   open_it(t_panel_pop)
-  { let __mbt_aa_6637 = presented_how; if !(__mbt_aa_6637 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1332") } }
-  { let __mbt_aa_6638 = scrims_drawn(t_panel_pop, phone); let __mbt_aa_6639 = 0; if !(__mbt_aa_6638 == __mbt_aa_6639) { panic("assert_eq failed at presenters_wbtest.mbt:1333") } }
-  { let __mbt_aa_6640 = where_is(t_panel_pop, "面板里的话").1 < phone.2 / 2.0; if !(__mbt_aa_6640) { panic("assertion failed at presenters_wbtest.mbt:1334: expected true") } }
+  { let __mbt_aa_6725 = presented_how; if !(__mbt_aa_6725 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1332") } }
+  { let __mbt_aa_6726 = scrims_drawn(t_panel_pop, phone); let __mbt_aa_6727 = 0; if !(__mbt_aa_6726 == __mbt_aa_6727) { panic("assert_eq failed at presenters_wbtest.mbt:1333") } }
+  { let __mbt_aa_6728 = where_is(t_panel_pop, "面板里的话").1 < phone.2 / 2.0; if !(__mbt_aa_6728) { panic("assertion failed at presenters_wbtest.mbt:1334: expected true") } }
 
   // upper-half default Panels (popover=false), popover=true with unanchored/form/steps/grows,
   // long Menu (> 12), searchable long Pick (>= pick_search_from), non-searchable Pick (> 12), Confirm, Ask -> AsSheet with scrim
@@ -1245,20 +1245,20 @@ test "Small upper-half triggers open popovers only for short Menu/Pick, while Pa
     let (name, open) = item
     let t = presenting_tester(phone, open, button_at=.JStart)
     open_it(t)
-    { let __mbt_aa_6641 = presented_how; let __mbt_aa_6642 : String = name; if !(__mbt_aa_6641 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1359" + ": " + __mbt_aa_6642) } }
-    { let __mbt_aa_6643 = scrims_drawn(t, phone); let __mbt_aa_6644 = 1; let __mbt_aa_6645 : String = name; if !(__mbt_aa_6643 == __mbt_aa_6644) { panic("assert_eq failed at presenters_wbtest.mbt:1360" + ": " + __mbt_aa_6645) } }
+    { let __mbt_aa_6729 = presented_how; let __mbt_aa_6730 : String = name; if !(__mbt_aa_6729 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1359" + ": " + __mbt_aa_6730) } }
+    { let __mbt_aa_6731 = scrims_drawn(t, phone); let __mbt_aa_6732 = 1; let __mbt_aa_6733 : String = name; if !(__mbt_aa_6731 == __mbt_aa_6732) { panic("assert_eq failed at presenters_wbtest.mbt:1360" + ": " + __mbt_aa_6733) } }
   }
 
   // lower-half triggers (even short menu or popover=true panel) -> AsSheet
   let t_low = presenting_tester(phone, fn(from) { menu(menu_items_of([]), from=beside_of(from)) }, button_at=.JEnd)
   open_it(t_low)
-  { let __mbt_aa_6646 = presented_how; if !(__mbt_aa_6646 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1366") } }
-  { let __mbt_aa_6647 = scrims_drawn(t_low, phone); let __mbt_aa_6648 = 1; if !(__mbt_aa_6647 == __mbt_aa_6648) { panic("assert_eq failed at presenters_wbtest.mbt:1367") } }
+  { let __mbt_aa_6734 = presented_how; if !(__mbt_aa_6734 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1366") } }
+  { let __mbt_aa_6735 = scrims_drawn(t_low, phone); let __mbt_aa_6736 = 1; if !(__mbt_aa_6735 == __mbt_aa_6736) { panic("assert_eq failed at presenters_wbtest.mbt:1367") } }
 
   let t_low_panel = presenting_tester(phone, fn(from) { panel_nodes("底部切换", panel_body(), from=from, popover=true) }, button_at=.JEnd)
   open_it(t_low_panel)
-  { let __mbt_aa_6649 = presented_how; if !(__mbt_aa_6649 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1375") } }
-  { let __mbt_aa_6650 = scrims_drawn(t_low_panel, phone); let __mbt_aa_6651 = 1; if !(__mbt_aa_6650 == __mbt_aa_6651) { panic("assert_eq failed at presenters_wbtest.mbt:1376") } }
+  { let __mbt_aa_6737 = presented_how; if !(__mbt_aa_6737 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1375") } }
+  { let __mbt_aa_6738 = scrims_drawn(t_low_panel, phone); let __mbt_aa_6739 = 1; if !(__mbt_aa_6738 == __mbt_aa_6739) { panic("assert_eq failed at presenters_wbtest.mbt:1376") } }
 }
 
 ///|
@@ -1266,16 +1266,16 @@ test "Small narrow 320pt short popover and popover=true panel clamp width and hu
   let narrow = (2, 320.0, 568.0)
   let t_menu = presenting_tester(narrow, fn(from) { menu(menu_items_of([]), from=beside_of(from)) }, button_at=.JStart)
   open_it(t_menu)
-  { let __mbt_aa_6652 = presented_how; if !(__mbt_aa_6652 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1388") } }
+  { let __mbt_aa_6740 = presented_how; if !(__mbt_aa_6740 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1388") } }
   let (mx, my, mw, _) = mbt_compat::opt_unwrap(t_menu.rect_of("重命名"))
-  { let __mbt_aa_6653 = mx >= 0.0 && mx + mw <= narrow.1; let __mbt_aa_6654 : String = "clamped menu width: \{mbt_compat::double_to_string(mx)} + \{mbt_compat::double_to_string(mw)}"; if !(__mbt_aa_6653) { panic("assertion failed at presenters_wbtest.mbt:1390: " + __mbt_aa_6654) } }
-  { let __mbt_aa_6655 = my < narrow.2 / 2.0; let __mbt_aa_6656 : String = "menu in upper half: \{mbt_compat::double_to_string(my)}"; if !(__mbt_aa_6655) { panic("assertion failed at presenters_wbtest.mbt:1391: " + __mbt_aa_6656) } }
+  { let __mbt_aa_6741 = mx >= 0.0 && mx + mw <= narrow.1; let __mbt_aa_6742 : String = "clamped menu width: \{mbt_compat::double_to_string(mx)} + \{mbt_compat::double_to_string(mw)}"; if !(__mbt_aa_6741) { panic("assertion failed at presenters_wbtest.mbt:1390: " + __mbt_aa_6742) } }
+  { let __mbt_aa_6743 = my < narrow.2 / 2.0; let __mbt_aa_6744 : String = "menu in upper half: \{mbt_compat::double_to_string(my)}"; if !(__mbt_aa_6743) { panic("assertion failed at presenters_wbtest.mbt:1391: " + __mbt_aa_6744) } }
 
   let t_pick = presenting_tester(narrow, fn(from) { pick("选一个", choices_of(3), "c1", fn(_) { }, from=beside_of(from)) }, button_at=.JStart)
   open_it(t_pick)
-  { let __mbt_aa_6657 = presented_how; if !(__mbt_aa_6657 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1399") } }
+  { let __mbt_aa_6745 = presented_how; if !(__mbt_aa_6745 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1399") } }
   let (px, _, pw, _) = mbt_compat::opt_unwrap(t_pick.rect_of("第1项"))
-  { let __mbt_aa_6658 = px >= 0.0 && px + pw <= narrow.1; let __mbt_aa_6659 : String = "clamped pick width: \{mbt_compat::double_to_string(px)} + \{mbt_compat::double_to_string(pw)}"; if !(__mbt_aa_6658) { panic("assertion failed at presenters_wbtest.mbt:1401: " + __mbt_aa_6659) } }
+  { let __mbt_aa_6746 = px >= 0.0 && px + pw <= narrow.1; let __mbt_aa_6747 : String = "clamped pick width: \{mbt_compat::double_to_string(px)} + \{mbt_compat::double_to_string(pw)}"; if !(__mbt_aa_6746) { panic("assertion failed at presenters_wbtest.mbt:1401: " + __mbt_aa_6747) } }
 
   // popover=true panel clamped within 320pt viewport and tall=0.7 hugs=true fits 2 rows tightly
   let t_panel = presenting_tester(narrow, fn(from) {
@@ -1285,13 +1285,13 @@ test "Small narrow 320pt short popover and popover=true panel clamp width and hu
     })
   }, button_at=.JStart)
   open_it(t_panel)
-  { let __mbt_aa_6660 = presented_how; if !(__mbt_aa_6660 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1415") } }
+  { let __mbt_aa_6748 = presented_how; if !(__mbt_aa_6748 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1415") } }
   let (p1_x, p1_y, p1_w, _) = mbt_compat::opt_unwrap(t_panel.rect_of("第一项"))
   let (_, p2_y, _, p2_h) = mbt_compat::opt_unwrap(t_panel.rect_of("第二项"))
-  { let __mbt_aa_6661 = p1_x >= 0.0 && p1_x + p1_w <= narrow.1; let __mbt_aa_6662 : String = "clamped width: \{mbt_compat::double_to_string(p1_x)} + \{mbt_compat::double_to_string(p1_w)}"; if !(__mbt_aa_6661) { panic("assertion failed at presenters_wbtest.mbt:1418: " + __mbt_aa_6662) } }
-  { let __mbt_aa_6663 = p2_y + p2_h - p1_y < 160.0; let __mbt_aa_6664 : String = "hugs height"; if !(__mbt_aa_6663) { panic("assertion failed at presenters_wbtest.mbt:1419: " + __mbt_aa_6664) } }
+  { let __mbt_aa_6749 = p1_x >= 0.0 && p1_x + p1_w <= narrow.1; let __mbt_aa_6750 : String = "clamped width: \{mbt_compat::double_to_string(p1_x)} + \{mbt_compat::double_to_string(p1_w)}"; if !(__mbt_aa_6749) { panic("assertion failed at presenters_wbtest.mbt:1418: " + __mbt_aa_6750) } }
+  { let __mbt_aa_6751 = p2_y + p2_h - p1_y < 160.0; let __mbt_aa_6752 : String = "hugs height"; if !(__mbt_aa_6751) { panic("assertion failed at presenters_wbtest.mbt:1419: " + __mbt_aa_6752) } }
   let (_, panel_bot) = drawn_span(t_panel, "第二项")
-  { let __mbt_aa_6665 = panel_bot < narrow.2 * 0.55; let __mbt_aa_6666 : String = "popover hugs content rather than taking 0.7 of window"; if !(__mbt_aa_6665) { panic("assertion failed at presenters_wbtest.mbt:1421: " + __mbt_aa_6666) } }
+  { let __mbt_aa_6753 = panel_bot < narrow.2 * 0.55; let __mbt_aa_6754 : String = "popover hugs content rather than taking 0.7 of window"; if !(__mbt_aa_6753) { panic("assertion failed at presenters_wbtest.mbt:1421: " + __mbt_aa_6754) } }
 }
 
 ///|
@@ -1304,24 +1304,24 @@ test "Small sheet_node: tall=0.0 grows=true caps at sheet_most at rest, and tall
   // 1) tall=0.0, grows=true with very tall content: at rest (!dragging) capped at sheet_most (0.94 * h), never hits top (y=0)
   let t1 = presenting_tester(phone, fn(_) { panel_nodes("超长详情", tall_body, from=.Unanchored, grows=true) }, button_at=.JStart)
   open_it(t1)
-  { let __mbt_aa_6667 = presented_how; if !(__mbt_aa_6667 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1438") } }
+  { let __mbt_aa_6755 = presented_how; if !(__mbt_aa_6755 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1438") } }
   let dlg1 = t1.get(view::Role::Dialog)
   let cap1 = phone.2 * sheet_most
-  { let __mbt_aa_6668 = dlg1.rect.3 <= cap1 + 1.0; let __mbt_aa_6669 : String = "grows=true at rest should not exceed sheet_most (\{mbt_compat::double_to_string(cap1)}): got \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = dlg1.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_6668) { panic("assertion failed at presenters_wbtest.mbt:1441: " + __mbt_aa_6669) } }
-  { let __mbt_aa_6670 = dlg1.rect.1 >= phone.2 * (1.0 - sheet_most) - 1.0; let __mbt_aa_6671 : String = "grows=true at rest stays below top bar: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = dlg1.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_6670) { panic("assertion failed at presenters_wbtest.mbt:1442: " + __mbt_aa_6671) } }
+  { let __mbt_aa_6756 = dlg1.rect.3 <= cap1 + 1.0; let __mbt_aa_6757 : String = "grows=true at rest should not exceed sheet_most (\{mbt_compat::double_to_string(cap1)}): got \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = dlg1.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_6756) { panic("assertion failed at presenters_wbtest.mbt:1441: " + __mbt_aa_6757) } }
+  { let __mbt_aa_6758 = dlg1.rect.1 >= phone.2 * (1.0 - sheet_most) - 1.0; let __mbt_aa_6759 : String = "grows=true at rest stays below top bar: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = dlg1.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_6758) { panic("assertion failed at presenters_wbtest.mbt:1442: " + __mbt_aa_6759) } }
 
   // 2) tall=0.62, hugs=true, grows=true with very tall content: opens capped at 0.62 * h, dragging grabber up grows to sheet_most
   let t2 = presenting_tester(phone, fn(_) { panel_nodes("半高可扩展", tall_body, from=.Unanchored, tall=0.62, hugs=true, grows=true) }, button_at=.JStart)
   open_it(t2)
-  { let __mbt_aa_6672 = presented_how; if !(__mbt_aa_6672 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1451") } }
+  { let __mbt_aa_6760 = presented_how; if !(__mbt_aa_6760 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1451") } }
   let dlg2_init = t2.get(view::Role::Dialog)
-  { let __mbt_aa_6673 = dlg2_init.rect.3 <= phone.2 * 0.62 + 2.0; let __mbt_aa_6674 : String = "tall=0.62 hugs=true opens capped at 0.62: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = dlg2_init.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_6673) { panic("assertion failed at presenters_wbtest.mbt:1453: " + __mbt_aa_6674) } }
+  { let __mbt_aa_6761 = dlg2_init.rect.3 <= phone.2 * 0.62 + 2.0; let __mbt_aa_6762 : String = "tall=0.62 hugs=true opens capped at 0.62: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = dlg2_init.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_6761) { panic("assertion failed at presenters_wbtest.mbt:1453: " + __mbt_aa_6762) } }
   // drag the grabber upward to expand to sheet_most
   let grab_y = dlg2_init.rect.1 + 12.0
   t2.drag(phone.1 / 2.0, grab_y, phone.1 / 2.0, 60.0)
   t2.run_for(ui::move_most_ms)
   let dlg2_grown = t2.get(view::Role::Dialog)
-  { let __mbt_aa_6675 = dlg2_grown.rect.3 >= phone.2 * 0.9; let __mbt_aa_6676 : String = "dragging tall=0.62 hugs=true grows=true expands to sheet_most: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = dlg2_grown.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_6675) { panic("assertion failed at presenters_wbtest.mbt:1459: " + __mbt_aa_6676) } }
+  { let __mbt_aa_6763 = dlg2_grown.rect.3 >= phone.2 * 0.9; let __mbt_aa_6764 : String = "dragging tall=0.62 hugs=true grows=true expands to sheet_most: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = dlg2_grown.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_6763) { panic("assertion failed at presenters_wbtest.mbt:1459: " + __mbt_aa_6764) } }
 }
 
 ///|
@@ -1348,31 +1348,31 @@ test "Small sheet_node: a steps=true panel pushed into an existing sheet via pan
     })
   }, button_at=.JStart)
   open_it(t)
-  { let __mbt_aa_6677 = t.query(.Button, label="打开模型") is Some(_); if !(__mbt_aa_6677) { panic("assertion failed at presenters_wbtest.mbt:1507: expected true") } }
+  { let __mbt_aa_6765 = t.query(.Button, label="打开模型") is Some(_); if !(__mbt_aa_6765) { panic("assertion failed at presenters_wbtest.mbt:1507: expected true") } }
   t.click(.Button, label="打开模型")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6678 = t.query(.Button, label="全部模型") is Some(_); let __mbt_aa_6679 : String = "model page opened inside existing sheet"; if !(__mbt_aa_6678) { panic("assertion failed at presenters_wbtest.mbt:1510: " + __mbt_aa_6679) } }
+  { let __mbt_aa_6766 = t.query(.Button, label="全部模型") is Some(_); let __mbt_aa_6767 : String = "model page opened inside existing sheet"; if !(__mbt_aa_6766) { panic("assertion failed at presenters_wbtest.mbt:1510: " + __mbt_aa_6767) } }
   // Step 1 -> Step 2 (全部模型)
   t.click(.Button, label="全部模型")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6680 = t.query(.Button, label="Anthropic") is Some(_); let __mbt_aa_6681 : String = "全部模型 step opened inside chained sheet"; if !(__mbt_aa_6680) { panic("assertion failed at presenters_wbtest.mbt:1514: " + __mbt_aa_6681) } }
-  { let __mbt_aa_6682 = t.query(.Button, label="全部模型") is Option::None; let __mbt_aa_6683 : String = "previous page hidden while 全部模型 shows"; if !(__mbt_aa_6682) { panic("assertion failed at presenters_wbtest.mbt:1515: " + __mbt_aa_6683) } }
-  { let __mbt_aa_6684 = t.find("全部页脚") is Some(_); let __mbt_aa_6685 : String = "step 2 footer rendered"; if !(__mbt_aa_6684) { panic("assertion failed at presenters_wbtest.mbt:1516: " + __mbt_aa_6685) } }
+  { let __mbt_aa_6768 = t.query(.Button, label="Anthropic") is Some(_); let __mbt_aa_6769 : String = "全部模型 step opened inside chained sheet"; if !(__mbt_aa_6768) { panic("assertion failed at presenters_wbtest.mbt:1514: " + __mbt_aa_6769) } }
+  { let __mbt_aa_6770 = t.query(.Button, label="全部模型") is Option::None; let __mbt_aa_6771 : String = "previous page hidden while 全部模型 shows"; if !(__mbt_aa_6770) { panic("assertion failed at presenters_wbtest.mbt:1515: " + __mbt_aa_6771) } }
+  { let __mbt_aa_6772 = t.find("全部页脚") is Some(_); let __mbt_aa_6773 : String = "step 2 footer rendered"; if !(__mbt_aa_6772) { panic("assertion failed at presenters_wbtest.mbt:1516: " + __mbt_aa_6773) } }
   // Step 2 -> Step 3 (Anthropic)
   t.click(.Button, label="Anthropic")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6686 = t.find("Sonnet 5") is Some(_); let __mbt_aa_6687 : String = "maker step opened from 全部模型"; if !(__mbt_aa_6686) { panic("assertion failed at presenters_wbtest.mbt:1520: " + __mbt_aa_6687) } }
-  { let __mbt_aa_6688 = t.find("厂商页脚") is Some(_); let __mbt_aa_6689 : String = "step 3 footer rendered"; if !(__mbt_aa_6688) { panic("assertion failed at presenters_wbtest.mbt:1521: " + __mbt_aa_6689) } }
+  { let __mbt_aa_6774 = t.find("Sonnet 5") is Some(_); let __mbt_aa_6775 : String = "maker step opened from 全部模型"; if !(__mbt_aa_6774) { panic("assertion failed at presenters_wbtest.mbt:1520: " + __mbt_aa_6775) } }
+  { let __mbt_aa_6776 = t.find("厂商页脚") is Some(_); let __mbt_aa_6777 : String = "step 3 footer rendered"; if !(__mbt_aa_6776) { panic("assertion failed at presenters_wbtest.mbt:1521: " + __mbt_aa_6777) } }
   // Back unwinds step 3 -> step 2 -> step 1 -> outer sheet
   t.click(.Button, label="common.back")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6690 = t.query(.Button, label="Anthropic") is Some(_) && step3_left.v == 1; if !(__mbt_aa_6690) { panic("assertion failed at presenters_wbtest.mbt:1525: expected true") } }
+  { let __mbt_aa_6778 = t.query(.Button, label="Anthropic") is Some(_) && step3_left.v == 1; if !(__mbt_aa_6778) { panic("assertion failed at presenters_wbtest.mbt:1525: expected true") } }
   t.click(.Button, label="common.back")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6691 = t.query(.Button, label="全部模型") is Some(_) && step2_left.v == 1; if !(__mbt_aa_6691) { panic("assertion failed at presenters_wbtest.mbt:1528: expected true") } }
+  { let __mbt_aa_6779 = t.query(.Button, label="全部模型") is Some(_) && step2_left.v == 1; if !(__mbt_aa_6779) { panic("assertion failed at presenters_wbtest.mbt:1528: expected true") } }
   t.click(.Button, label="common.back")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6692 = t.query(.Button, label="打开模型") is Some(_); if !(__mbt_aa_6692) { panic("assertion failed at presenters_wbtest.mbt:1531: expected true") } }
+  { let __mbt_aa_6780 = t.query(.Button, label="打开模型") is Some(_); if !(__mbt_aa_6780) { panic("assertion failed at presenters_wbtest.mbt:1531: expected true") } }
 }
 
 ///|
@@ -1401,15 +1401,15 @@ test "Small sheet_node: last_presented returns the reused sheet serial after pan
   t.click(.Button, label="临时浮层")
   t.run_for(ui::move_most_ms)
   let tmp_serial = last_presented()
-  { let __mbt_aa_6693 = tmp_serial > base_serial; if !(__mbt_aa_6693) { panic("assertion failed at presenters_wbtest.mbt:1564: expected true") } }
+  { let __mbt_aa_6781 = tmp_serial > base_serial; if !(__mbt_aa_6781) { panic("assertion failed at presenters_wbtest.mbt:1564: expected true") } }
   t.click(.Button, label="关掉临时")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6694 = presented_open_of(tmp_serial); if __mbt_aa_6694 { panic("assertion failed at presenters_wbtest.mbt:1567: expected false") } }
-  { let __mbt_aa_6695 = presented_open_of(base_serial); if !(__mbt_aa_6695) { panic("assertion failed at presenters_wbtest.mbt:1568: expected true") } }
+  { let __mbt_aa_6782 = presented_open_of(tmp_serial); if __mbt_aa_6782 { panic("assertion failed at presenters_wbtest.mbt:1567: expected false") } }
+  { let __mbt_aa_6783 = presented_open_of(base_serial); if !(__mbt_aa_6783) { panic("assertion failed at presenters_wbtest.mbt:1568: expected true") } }
   t.click(.Button, label="下一步面板")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6696 = reused_serial.v; let __mbt_aa_6697 = base_serial; if !(__mbt_aa_6696 == __mbt_aa_6697) { panic("assert_eq failed at presenters_wbtest.mbt:1571") } }
-  { let __mbt_aa_6698 = presented_open_of(reused_serial.v); if !(__mbt_aa_6698) { panic("assertion failed at presenters_wbtest.mbt:1572: expected true") } }
+  { let __mbt_aa_6784 = reused_serial.v; let __mbt_aa_6785 = base_serial; if !(__mbt_aa_6784 == __mbt_aa_6785) { panic("assert_eq failed at presenters_wbtest.mbt:1571") } }
+  { let __mbt_aa_6786 = presented_open_of(reused_serial.v); if !(__mbt_aa_6786) { panic("assertion failed at presenters_wbtest.mbt:1572: expected true") } }
 }
 
 ///|
@@ -1431,68 +1431,68 @@ test "Large Menu -> Confirm: inline popover slide, no AsDialog/scrim, Dialog a11
   let menu_serial = last_presented()
   t.tap_text("删除")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6699 = presented_how; if !(__mbt_aa_6699 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1616") } }
-  { let __mbt_aa_6700 = last_presented(); let __mbt_aa_6701 = menu_serial; if !(__mbt_aa_6700 == __mbt_aa_6701) { panic("assert_eq failed at presenters_wbtest.mbt:1617") } }
-  { let __mbt_aa_6702 = scrim_alpha(t, desk); let __mbt_aa_6703 = 0L; if !(__mbt_aa_6702 == __mbt_aa_6703) { panic("assert_eq failed at presenters_wbtest.mbt:1618") } }
-  { let __mbt_aa_6704 = t.query(.MenuItem) is Option::None; let __mbt_aa_6705 : String = "old menu items hidden while confirm active"; if !(__mbt_aa_6704) { panic("assertion failed at presenters_wbtest.mbt:1619: " + __mbt_aa_6705) } }
+  { let __mbt_aa_6787 = presented_how; if !(__mbt_aa_6787 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1616") } }
+  { let __mbt_aa_6788 = last_presented(); let __mbt_aa_6789 = menu_serial; if !(__mbt_aa_6788 == __mbt_aa_6789) { panic("assert_eq failed at presenters_wbtest.mbt:1617") } }
+  { let __mbt_aa_6790 = scrim_alpha(t, desk); let __mbt_aa_6791 = 0L; if !(__mbt_aa_6790 == __mbt_aa_6791) { panic("assert_eq failed at presenters_wbtest.mbt:1618") } }
+  { let __mbt_aa_6792 = t.query(.MenuItem) is Option::None; let __mbt_aa_6793 : String = "old menu items hidden while confirm active"; if !(__mbt_aa_6792) { panic("assertion failed at presenters_wbtest.mbt:1619: " + __mbt_aa_6793) } }
   let dlg = t.get(view::Role::Dialog)
-  { let __mbt_aa_6706 = dlg.label; let __mbt_aa_6707 = "删除预设？"; if !(__mbt_aa_6706 == __mbt_aa_6707) { panic("assert_eq failed at presenters_wbtest.mbt:1621") } }
-  { let __mbt_aa_6708 = dlg.focused; let __mbt_aa_6709 : String = "danger confirm explicitly focuses Dialog container before Enter/Space"; if !(__mbt_aa_6708) { panic("assertion failed at presenters_wbtest.mbt:1622: " + __mbt_aa_6709) } }
+  { let __mbt_aa_6794 = dlg.label; let __mbt_aa_6795 = "删除预设？"; if !(__mbt_aa_6794 == __mbt_aa_6795) { panic("assert_eq failed at presenters_wbtest.mbt:1621") } }
+  { let __mbt_aa_6796 = dlg.focused; let __mbt_aa_6797 : String = "danger confirm explicitly focuses Dialog container before Enter/Space"; if !(__mbt_aa_6796) { panic("assertion failed at presenters_wbtest.mbt:1622: " + __mbt_aa_6797) } }
   // Enter and Space on danger confirm container must NOT trigger deletion
   t.key_named("enter") |> ignore
   t.key(ui::key_of_char(' '))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6710 = runs.v; let __mbt_aa_6711 = 0; let __mbt_aa_6712 : String = "danger confirm must not fire on Enter/Space from container"; if !(__mbt_aa_6710 == __mbt_aa_6711) { panic("assert_eq failed at presenters_wbtest.mbt:1627" + ": " + __mbt_aa_6712) } }
-  { let __mbt_aa_6713 = presenting(); let __mbt_aa_6714 : String = "danger confirm still open"; if !(__mbt_aa_6713) { panic("assertion failed at presenters_wbtest.mbt:1628: " + __mbt_aa_6714) } }
+  { let __mbt_aa_6798 = runs.v; let __mbt_aa_6799 = 0; let __mbt_aa_6800 : String = "danger confirm must not fire on Enter/Space from container"; if !(__mbt_aa_6798 == __mbt_aa_6799) { panic("assert_eq failed at presenters_wbtest.mbt:1627" + ": " + __mbt_aa_6800) } }
+  { let __mbt_aa_6801 = presenting(); let __mbt_aa_6802 : String = "danger confirm still open"; if !(__mbt_aa_6801) { panic("assertion failed at presenters_wbtest.mbt:1628: " + __mbt_aa_6802) } }
   // Tab / Shift+Tab cycles strictly among [< Back, Cancel, Action] without stopping on outer Dialog container
   t.key_named("tab") |> ignore
-  { let __mbt_aa_6715 = t.get(.Button, label=back_label).focused; let __mbt_aa_6716 : String = "first Tab lands on Back button"; if !(__mbt_aa_6715) { panic("assertion failed at presenters_wbtest.mbt:1631: " + __mbt_aa_6716) } }
+  { let __mbt_aa_6803 = t.get(.Button, label=back_label).focused; let __mbt_aa_6804 : String = "first Tab lands on Back button"; if !(__mbt_aa_6803) { panic("assertion failed at presenters_wbtest.mbt:1631: " + __mbt_aa_6804) } }
   t.key_named("tab") |> ignore
-  { let __mbt_aa_6717 = t.get(.Button, label=cancel_label).focused; let __mbt_aa_6718 : String = "second Tab lands on Cancel button"; if !(__mbt_aa_6717) { panic("assertion failed at presenters_wbtest.mbt:1633: " + __mbt_aa_6718) } }
+  { let __mbt_aa_6805 = t.get(.Button, label=cancel_label).focused; let __mbt_aa_6806 : String = "second Tab lands on Cancel button"; if !(__mbt_aa_6805) { panic("assertion failed at presenters_wbtest.mbt:1633: " + __mbt_aa_6806) } }
   t.key_named("tab") |> ignore
-  { let __mbt_aa_6719 = t.get(.Button, label="确认删除").focused; let __mbt_aa_6720 : String = "third Tab lands on Confirm button"; if !(__mbt_aa_6719) { panic("assertion failed at presenters_wbtest.mbt:1635: " + __mbt_aa_6720) } }
+  { let __mbt_aa_6807 = t.get(.Button, label="确认删除").focused; let __mbt_aa_6808 : String = "third Tab lands on Confirm button"; if !(__mbt_aa_6807) { panic("assertion failed at presenters_wbtest.mbt:1635: " + __mbt_aa_6808) } }
   t.key_named("tab") |> ignore
-  { let __mbt_aa_6721 = t.get(.Button, label=back_label).focused; let __mbt_aa_6722 : String = "Tab wraps directly to Back without stopping on outer container"; if !(__mbt_aa_6721) { panic("assertion failed at presenters_wbtest.mbt:1637: " + __mbt_aa_6722) } }
+  { let __mbt_aa_6809 = t.get(.Button, label=back_label).focused; let __mbt_aa_6810 : String = "Tab wraps directly to Back without stopping on outer container"; if !(__mbt_aa_6809) { panic("assertion failed at presenters_wbtest.mbt:1637: " + __mbt_aa_6810) } }
   t.key(ui::key_tab, mods=ui::mod_shift_key)
-  { let __mbt_aa_6723 = t.get(.Button, label="确认删除").focused; let __mbt_aa_6724 : String = "Shift+Tab wraps back to Confirm button"; if !(__mbt_aa_6723) { panic("assertion failed at presenters_wbtest.mbt:1639: " + __mbt_aa_6724) } }
+  { let __mbt_aa_6811 = t.get(.Button, label="确认删除").focused; let __mbt_aa_6812 : String = "Shift+Tab wraps back to Confirm button"; if !(__mbt_aa_6811) { panic("assertion failed at presenters_wbtest.mbt:1639: " + __mbt_aa_6812) } }
   // Back returns to menu; arrow keys and typeahead work again
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6725 = t.find("编辑") is Some(_) && t.find("删除预设？") is Option::None; if !(__mbt_aa_6725) { panic("assertion failed at presenters_wbtest.mbt:1643: expected true") } }
+  { let __mbt_aa_6813 = t.find("编辑") is Some(_) && t.find("删除预设？") is Option::None; if !(__mbt_aa_6813) { panic("assertion failed at presenters_wbtest.mbt:1643: expected true") } }
   t.key(ui::key_code_down)
-  { let __mbt_aa_6726 = t.get(.MenuItem, label="编辑").focused; let __mbt_aa_6727 : String = "Down arrow focuses first menu item after Back"; if !(__mbt_aa_6726) { panic("assertion failed at presenters_wbtest.mbt:1645: " + __mbt_aa_6727) } }
+  { let __mbt_aa_6814 = t.get(.MenuItem, label="编辑").focused; let __mbt_aa_6815 : String = "Down arrow focuses first menu item after Back"; if !(__mbt_aa_6814) { panic("assertion failed at presenters_wbtest.mbt:1645: " + __mbt_aa_6815) } }
   t.key(ui::key_code_down)
-  { let __mbt_aa_6728 = t.get(.MenuItem, label="删除").focused; let __mbt_aa_6729 : String = "Down arrow moves to second menu item"; if !(__mbt_aa_6728) { panic("assertion failed at presenters_wbtest.mbt:1647: " + __mbt_aa_6729) } }
+  { let __mbt_aa_6816 = t.get(.MenuItem, label="删除").focused; let __mbt_aa_6817 : String = "Down arrow moves to second menu item"; if !(__mbt_aa_6816) { panic("assertion failed at presenters_wbtest.mbt:1647: " + __mbt_aa_6817) } }
   t.key(ui::key_of_char('归'))
-  { let __mbt_aa_6730 = t.get(.MenuItem, label="归档").focused; let __mbt_aa_6731 : String = "typeahead works after returning from confirm"; if !(__mbt_aa_6730) { panic("assertion failed at presenters_wbtest.mbt:1649: " + __mbt_aa_6731) } }
+  { let __mbt_aa_6818 = t.get(.MenuItem, label="归档").focused; let __mbt_aa_6819 : String = "typeahead works after returning from confirm"; if !(__mbt_aa_6818) { panic("assertion failed at presenters_wbtest.mbt:1649: " + __mbt_aa_6819) } }
   // Re-enter danger confirm, click `<` back button
   t.tap_text("删除")
   t.run_for(ui::move_most_ms)
   t.click(.Button, label=back_label)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6732 = t.find("编辑") is Some(_); if !(__mbt_aa_6732) { panic("assertion failed at presenters_wbtest.mbt:1655: expected true") } }
+  { let __mbt_aa_6820 = t.find("编辑") is Some(_); if !(__mbt_aa_6820) { panic("assertion failed at presenters_wbtest.mbt:1655: expected true") } }
   // Re-enter danger confirm, Escape closes whole menu
   t.tap_text("删除")
   t.run_for(ui::move_most_ms)
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6733 = presenting(); if __mbt_aa_6733 { panic("assertion failed at presenters_wbtest.mbt:1661: expected false") } }
-  { let __mbt_aa_6734 = runs.v; let __mbt_aa_6735 = 0; if !(__mbt_aa_6734 == __mbt_aa_6735) { panic("assert_eq failed at presenters_wbtest.mbt:1662") } }
+  { let __mbt_aa_6821 = presenting(); if __mbt_aa_6821 { panic("assertion failed at presenters_wbtest.mbt:1661: expected false") } }
+  { let __mbt_aa_6822 = runs.v; let __mbt_aa_6823 = 0; if !(__mbt_aa_6822 == __mbt_aa_6823) { panic("assert_eq failed at presenters_wbtest.mbt:1662") } }
   // Re-open, enter danger confirm, Cmd+. closes whole menu
   open_it(t)
   t.tap_text("删除")
   t.run_for(ui::move_most_ms)
   t.key(ui::key_of_char('.'), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6736 = presenting(); if __mbt_aa_6736 { panic("assertion failed at presenters_wbtest.mbt:1669: expected false") } }
+  { let __mbt_aa_6824 = presenting(); if __mbt_aa_6824 { panic("assertion failed at presenters_wbtest.mbt:1669: expected false") } }
   // Re-open, enter danger confirm, click 取消 closes whole menu
   open_it(t)
   t.tap_text("删除")
   t.run_for(ui::move_most_ms)
   t.click(.Button, label=cancel_label)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6737 = presenting(); if __mbt_aa_6737 { panic("assertion failed at presenters_wbtest.mbt:1676: expected false") } }
-  { let __mbt_aa_6738 = runs.v; let __mbt_aa_6739 = 0; if !(__mbt_aa_6738 == __mbt_aa_6739) { panic("assert_eq failed at presenters_wbtest.mbt:1677") } }
+  { let __mbt_aa_6825 = presenting(); if __mbt_aa_6825 { panic("assertion failed at presenters_wbtest.mbt:1676: expected false") } }
+  { let __mbt_aa_6826 = runs.v; let __mbt_aa_6827 = 0; if !(__mbt_aa_6826 == __mbt_aa_6827) { panic("assert_eq failed at presenters_wbtest.mbt:1677") } }
   // Re-open, enter danger confirm, tap action twice rapidly at same coords: runs only once
   open_it(t)
   t.tap_text("删除")
@@ -1502,17 +1502,17 @@ test "Large Menu -> Confirm: inline popover slide, no AsDialog/scrim, Dialog a11
   t.tap(dx, dy)
   t.tap(dx, dy)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6740 = runs.v; let __mbt_aa_6741 = 1; let __mbt_aa_6742 : String = "confirm action executes at most once"; if !(__mbt_aa_6740 == __mbt_aa_6741) { panic("assert_eq failed at presenters_wbtest.mbt:1687" + ": " + __mbt_aa_6742) } }
-  { let __mbt_aa_6743 = presenting(); if __mbt_aa_6743 { panic("assertion failed at presenters_wbtest.mbt:1688: expected false") } }
+  { let __mbt_aa_6828 = runs.v; let __mbt_aa_6829 = 1; let __mbt_aa_6830 : String = "confirm action executes at most once"; if !(__mbt_aa_6828 == __mbt_aa_6829) { panic("assert_eq failed at presenters_wbtest.mbt:1687" + ": " + __mbt_aa_6830) } }
+  { let __mbt_aa_6831 = presenting(); if __mbt_aa_6831 { panic("assertion failed at presenters_wbtest.mbt:1688: expected false") } }
   // 2) Non-danger inline confirm: Enter triggers default action
   open_it(t)
   t.tap_text("归档")
   t.run_for(ui::move_most_ms)
   t.key_named("enter") |> ignore
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6744 = non_danger_runs.v; let __mbt_aa_6745 = 1; let __mbt_aa_6746 : String = "non-danger confirm triggers on Enter"; if !(__mbt_aa_6744 == __mbt_aa_6745) { panic("assert_eq failed at presenters_wbtest.mbt:1695" + ": " + __mbt_aa_6746) } }
-  { let __mbt_aa_6747 = presenting(); if __mbt_aa_6747 { panic("assertion failed at presenters_wbtest.mbt:1696: expected false") } }
-  { let __mbt_aa_6748 = t.audit(); if !(__mbt_aa_6748 == []) { panic("assert_eq failed at presenters_wbtest.mbt:1697") } }
+  { let __mbt_aa_6832 = non_danger_runs.v; let __mbt_aa_6833 = 1; let __mbt_aa_6834 : String = "non-danger confirm triggers on Enter"; if !(__mbt_aa_6832 == __mbt_aa_6833) { panic("assert_eq failed at presenters_wbtest.mbt:1695" + ": " + __mbt_aa_6834) } }
+  { let __mbt_aa_6835 = presenting(); if __mbt_aa_6835 { panic("assertion failed at presenters_wbtest.mbt:1696: expected false") } }
+  { let __mbt_aa_6836 = t.audit(); if !(__mbt_aa_6836 == []) { panic("assert_eq failed at presenters_wbtest.mbt:1697") } }
 }
 
 ///|
@@ -1530,15 +1530,15 @@ test "Menu -> Confirm lifecycle: run() opening another confirm does not reuse cl
   let s1 = last_presented()
   t1.tap_text("第一步")
   t1.run_for(ui::move_most_ms)
-  { let __mbt_aa_6749 = last_presented(); let __mbt_aa_6750 = s1; if !(__mbt_aa_6749 == __mbt_aa_6750) { panic("assert_eq failed at presenters_wbtest.mbt:1722") } }
+  { let __mbt_aa_6837 = last_presented(); let __mbt_aa_6838 = s1; if !(__mbt_aa_6837 == __mbt_aa_6838) { panic("assert_eq failed at presenters_wbtest.mbt:1722") } }
   t1.click(.Button, label="继续")
   t1.run_for(ui::move_most_ms)
-  { let __mbt_aa_6751 = last_presented() != s1; let __mbt_aa_6752 : String = "confirm run() must not reuse consumed menu"; if !(__mbt_aa_6751) { panic("assertion failed at presenters_wbtest.mbt:1725: " + __mbt_aa_6752) } }
-  { let __mbt_aa_6753 = presented_how; if !(__mbt_aa_6753 == [.AsDialog]) { panic("assert_eq failed at presenters_wbtest.mbt:1726") } }
+  { let __mbt_aa_6839 = last_presented() != s1; let __mbt_aa_6840 : String = "confirm run() must not reuse consumed menu"; if !(__mbt_aa_6839) { panic("assertion failed at presenters_wbtest.mbt:1725: " + __mbt_aa_6840) } }
+  { let __mbt_aa_6841 = presented_how; if !(__mbt_aa_6841 == [.AsDialog]) { panic("assert_eq failed at presenters_wbtest.mbt:1726") } }
   t1.click(.Button, label="完成")
   t1.run_for(ui::move_most_ms)
-  { let __mbt_aa_6754 = second_ran.v; let __mbt_aa_6755 = 1; if !(__mbt_aa_6754 == __mbt_aa_6755) { panic("assert_eq failed at presenters_wbtest.mbt:1729") } }
-  { let __mbt_aa_6756 = presenting(); if __mbt_aa_6756 { panic("assertion failed at presenters_wbtest.mbt:1730: expected false") } }
+  { let __mbt_aa_6842 = second_ran.v; let __mbt_aa_6843 = 1; if !(__mbt_aa_6842 == __mbt_aa_6843) { panic("assert_eq failed at presenters_wbtest.mbt:1729") } }
+  { let __mbt_aa_6844 = presenting(); if __mbt_aa_6844 { panic("assertion failed at presenters_wbtest.mbt:1730: expected false") } }
 
   // 2) ChoiceHeld delayed confirm pushes inline; stale ChoiceHeld after dismiss calls let_go()
   let held_ref : mbt_compat::Ref[Option[ChoiceHeld]] = mbt_compat::ref_new(Option::None)
@@ -1552,12 +1552,12 @@ test "Menu -> Confirm lifecycle: run() opening another confirm does not reuse cl
   let s2 = last_presented()
   t2.tap_text("异步检查")
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_6757 = held_ref.v is Some(_); if !(__mbt_aa_6757) { panic("assertion failed at presenters_wbtest.mbt:1751: expected true") } }
+  { let __mbt_aa_6845 = held_ref.v is Some(_); if !(__mbt_aa_6845) { panic("assertion failed at presenters_wbtest.mbt:1751: expected true") } }
   mbt_compat::opt_unwrap(held_ref.v).answer(fn() { true }, fn() { confirm("延迟确认", "异步结果需要确认", "确认", fn() { }) }, fn() { let_go_count.v += 1 })
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_6758 = last_presented(); let __mbt_aa_6759 = s2; let __mbt_aa_6760 : String = "ChoiceHeld delayed confirm pushes into held menu"; if !(__mbt_aa_6758 == __mbt_aa_6759) { panic("assert_eq failed at presenters_wbtest.mbt:1758" + ": " + __mbt_aa_6760) } }
-  { let __mbt_aa_6761 = presented_how; if !(__mbt_aa_6761 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1759") } }
-  { let __mbt_aa_6762 = t2.find("延迟确认") is Some(_); if !(__mbt_aa_6762) { panic("assertion failed at presenters_wbtest.mbt:1760: expected true") } }
+  { let __mbt_aa_6846 = last_presented(); let __mbt_aa_6847 = s2; let __mbt_aa_6848 : String = "ChoiceHeld delayed confirm pushes into held menu"; if !(__mbt_aa_6846 == __mbt_aa_6847) { panic("assert_eq failed at presenters_wbtest.mbt:1758" + ": " + __mbt_aa_6848) } }
+  { let __mbt_aa_6849 = presented_how; if !(__mbt_aa_6849 == [.AsPopover]) { panic("assert_eq failed at presenters_wbtest.mbt:1759") } }
+  { let __mbt_aa_6850 = t2.find("延迟确认") is Some(_); if !(__mbt_aa_6850) { panic("assertion failed at presenters_wbtest.mbt:1760: expected true") } }
   t2.key(ui::key_escape)
   t2.run_for(ui::move_most_ms)
   // Now dismiss while held -> late answer must call let_go
@@ -1569,8 +1569,8 @@ test "Menu -> Confirm lifecycle: run() opening another confirm does not reuse cl
   t2.run_for(ui::move_most_ms)
   stale.answer(fn() { true }, fn() { confirm("不应出现", "过期", "确认", fn() { }) }, fn() { let_go_count.v += 1 })
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_6763 = let_go_count.v; let __mbt_aa_6764 = 1; if !(__mbt_aa_6763 == __mbt_aa_6764) { panic("assert_eq failed at presenters_wbtest.mbt:1776") } }
-  { let __mbt_aa_6765 = presenting(); if __mbt_aa_6765 { panic("assertion failed at presenters_wbtest.mbt:1777: expected false") } }
+  { let __mbt_aa_6851 = let_go_count.v; let __mbt_aa_6852 = 1; if !(__mbt_aa_6851 == __mbt_aa_6852) { panic("assert_eq failed at presenters_wbtest.mbt:1776") } }
+  { let __mbt_aa_6853 = presenting(); if __mbt_aa_6853 { panic("assertion failed at presenters_wbtest.mbt:1777: expected false") } }
 
   // 3) Lower panel closing in the same event before confirm falls back to centered AsDialog
   let t3 = presenting_tester(desk, fn(from) {
@@ -1596,11 +1596,11 @@ test "Menu -> Confirm lifecycle: run() opening another confirm does not reuse cl
   t3.run_for(ui::move_most_ms)
   t3.tap_text("关面板再确认")
   t3.run_for(ui::move_most_ms)
-  { let __mbt_aa_6766 = presented_how; let __mbt_aa_6767 : String = "must fall back to AsDialog when lower panel closed in same event"; if !(__mbt_aa_6766 == [.AsDialog]) { panic("assert_eq failed at presenters_wbtest.mbt:1815" + ": " + __mbt_aa_6767) } }
-  { let __mbt_aa_6768 = t3.find("居中确认") is Some(_); if !(__mbt_aa_6768) { panic("assertion failed at presenters_wbtest.mbt:1816: expected true") } }
+  { let __mbt_aa_6854 = presented_how; let __mbt_aa_6855 : String = "must fall back to AsDialog when lower panel closed in same event"; if !(__mbt_aa_6854 == [.AsDialog]) { panic("assert_eq failed at presenters_wbtest.mbt:1815" + ": " + __mbt_aa_6855) } }
+  { let __mbt_aa_6856 = t3.find("居中确认") is Some(_); if !(__mbt_aa_6856) { panic("assertion failed at presenters_wbtest.mbt:1816: expected true") } }
   t3.key(ui::key_escape)
   t3.run_for(ui::move_most_ms)
-  { let __mbt_aa_6769 = presenting(); if __mbt_aa_6769 { panic("assertion failed at presenters_wbtest.mbt:1819: expected false") } }
+  { let __mbt_aa_6857 = presenting(); if __mbt_aa_6857 { panic("assertion failed at presenters_wbtest.mbt:1819: expected false") } }
 }
 
 ///|
@@ -1615,30 +1615,30 @@ test "Small Sheet Menu -> Confirm: Escape/Back returns to menu page, Cancel clos
   let s = last_presented()
   t.tap_text("删除")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6770 = last_presented(); let __mbt_aa_6771 = s; if !(__mbt_aa_6770 == __mbt_aa_6771) { panic("assert_eq failed at presenters_wbtest.mbt:1850") } }
-  { let __mbt_aa_6772 = presented_how; if !(__mbt_aa_6772 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1851") } }
-  { let __mbt_aa_6773 = t.find("删除项？") is Some(_); if !(__mbt_aa_6773) { panic("assertion failed at presenters_wbtest.mbt:1852: expected true") } }
+  { let __mbt_aa_6858 = last_presented(); let __mbt_aa_6859 = s; if !(__mbt_aa_6858 == __mbt_aa_6859) { panic("assert_eq failed at presenters_wbtest.mbt:1850") } }
+  { let __mbt_aa_6860 = presented_how; if !(__mbt_aa_6860 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1851") } }
+  { let __mbt_aa_6861 = t.find("删除项？") is Some(_); if !(__mbt_aa_6861) { panic("assertion failed at presenters_wbtest.mbt:1852: expected true") } }
   let sdlg = t.get(view::Role::Dialog)
-  { let __mbt_aa_6774 = sdlg.description.contains("无法恢复。"); let __mbt_aa_6775 : String = "Small confirm sheet Dialog exposes description: \{sdlg.description}"; if !(__mbt_aa_6774) { panic("assertion failed at presenters_wbtest.mbt:1854: " + __mbt_aa_6775) } }
+  { let __mbt_aa_6862 = sdlg.description.contains("无法恢复。"); let __mbt_aa_6863 : String = "Small confirm sheet Dialog exposes description: \{sdlg.description}"; if !(__mbt_aa_6862) { panic("assertion failed at presenters_wbtest.mbt:1854: " + __mbt_aa_6863) } }
   // Escape on Small sheet pops back to menu page
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6776 = presenting() && t.find("编辑") is Some(_); if !(__mbt_aa_6776) { panic("assertion failed at presenters_wbtest.mbt:1858: expected true") } }
+  { let __mbt_aa_6864 = presenting() && t.find("编辑") is Some(_); if !(__mbt_aa_6864) { panic("assertion failed at presenters_wbtest.mbt:1858: expected true") } }
   // Re-enter and click Cancel: closes whole menu sheet
   t.tap_text("删除")
   t.run_for(ui::move_most_ms)
   t.click(.Button, label=cancel_label)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6777 = presenting(); if __mbt_aa_6777 { panic("assertion failed at presenters_wbtest.mbt:1864: expected false") } }
-  { let __mbt_aa_6778 = ran.v; let __mbt_aa_6779 = 0; if !(__mbt_aa_6778 == __mbt_aa_6779) { panic("assert_eq failed at presenters_wbtest.mbt:1865") } }
+  { let __mbt_aa_6865 = presenting(); if __mbt_aa_6865 { panic("assertion failed at presenters_wbtest.mbt:1864: expected false") } }
+  { let __mbt_aa_6866 = ran.v; let __mbt_aa_6867 = 0; if !(__mbt_aa_6866 == __mbt_aa_6867) { panic("assert_eq failed at presenters_wbtest.mbt:1865") } }
   // Re-enter and confirm: runs once and closes
   open_it(t)
   t.tap_text("删除")
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="删除")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6780 = ran.v; let __mbt_aa_6781 = 1; if !(__mbt_aa_6780 == __mbt_aa_6781) { panic("assert_eq failed at presenters_wbtest.mbt:1872") } }
-  { let __mbt_aa_6782 = presenting(); if __mbt_aa_6782 { panic("assertion failed at presenters_wbtest.mbt:1873: expected false") } }
+  { let __mbt_aa_6868 = ran.v; let __mbt_aa_6869 = 1; if !(__mbt_aa_6868 == __mbt_aa_6869) { panic("assert_eq failed at presenters_wbtest.mbt:1872") } }
+  { let __mbt_aa_6870 = presenting(); if __mbt_aa_6870 { panic("assertion failed at presenters_wbtest.mbt:1873: expected false") } }
 }
 
 ///|
@@ -1655,20 +1655,20 @@ test "Nested Menu -> Submenu -> Confirm, Small Menu -> short Pick -> Confirm, Ch
     let s = last_presented()
     t.tap_text("更多")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_6783 = last_presented(); let __mbt_aa_6784 = s; if !(__mbt_aa_6783 == __mbt_aa_6784) { panic("assert_eq failed at presenters_wbtest.mbt:1917") } }
+    { let __mbt_aa_6871 = last_presented(); let __mbt_aa_6872 = s; if !(__mbt_aa_6871 == __mbt_aa_6872) { panic("assert_eq failed at presenters_wbtest.mbt:1917") } }
     t.tap_text("危险删除")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_6785 = last_presented(); let __mbt_aa_6786 = s; let __mbt_aa_6787 : String = "nested Menu -> Submenu -> Confirm keeps same serial"; if !(__mbt_aa_6785 == __mbt_aa_6786) { panic("assert_eq failed at presenters_wbtest.mbt:1920" + ": " + __mbt_aa_6787) } }
-    { let __mbt_aa_6788 = t.find("彻底删除？") is Some(_); if !(__mbt_aa_6788) { panic("assertion failed at presenters_wbtest.mbt:1921: expected true") } }
+    { let __mbt_aa_6873 = last_presented(); let __mbt_aa_6874 = s; let __mbt_aa_6875 : String = "nested Menu -> Submenu -> Confirm keeps same serial"; if !(__mbt_aa_6873 == __mbt_aa_6874) { panic("assert_eq failed at presenters_wbtest.mbt:1920" + ": " + __mbt_aa_6875) } }
+    { let __mbt_aa_6876 = t.find("彻底删除？") is Some(_); if !(__mbt_aa_6876) { panic("assertion failed at presenters_wbtest.mbt:1921: expected true") } }
     t.back()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_6789 = t.find("危险删除") is Some(_); let __mbt_aa_6790 : String = "first Back returns to submenu"; if !(__mbt_aa_6789) { panic("assertion failed at presenters_wbtest.mbt:1924: " + __mbt_aa_6790) } }
+    { let __mbt_aa_6877 = t.find("危险删除") is Some(_); let __mbt_aa_6878 : String = "first Back returns to submenu"; if !(__mbt_aa_6877) { panic("assertion failed at presenters_wbtest.mbt:1924: " + __mbt_aa_6878) } }
     t.back()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_6791 = t.find("更多") is Some(_); let __mbt_aa_6792 : String = "second Back returns to root menu"; if !(__mbt_aa_6791) { panic("assertion failed at presenters_wbtest.mbt:1927: " + __mbt_aa_6792) } }
+    { let __mbt_aa_6879 = t.find("更多") is Some(_); let __mbt_aa_6880 : String = "second Back returns to root menu"; if !(__mbt_aa_6879) { panic("assertion failed at presenters_wbtest.mbt:1927: " + __mbt_aa_6880) } }
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_6793 = presenting(); if __mbt_aa_6793 { panic("assertion failed at presenters_wbtest.mbt:1930: expected false") } }
+    { let __mbt_aa_6881 = presenting(); if __mbt_aa_6881 { panic("assertion failed at presenters_wbtest.mbt:1930: expected false") } }
   }
 
   // 2) Small Menu -> short Pick -> Confirm keeps same serial and supports step-by-step Back
@@ -1682,21 +1682,21 @@ test "Nested Menu -> Submenu -> Confirm, Small Menu -> short Pick -> Confirm, Ch
   let sp = last_presented()
   tp.tap_text("选择目标")
   tp.run_for(ui::move_most_ms)
-  { let __mbt_aa_6794 = last_presented(); let __mbt_aa_6795 = sp; if !(__mbt_aa_6794 == __mbt_aa_6795) { panic("assert_eq failed at presenters_wbtest.mbt:1965") } }
+  { let __mbt_aa_6882 = last_presented(); let __mbt_aa_6883 = sp; if !(__mbt_aa_6882 == __mbt_aa_6883) { panic("assert_eq failed at presenters_wbtest.mbt:1965") } }
   tp.tap_text("选项 B")
   tp.run_for(ui::move_most_ms)
-  { let __mbt_aa_6796 = last_presented(); let __mbt_aa_6797 = sp; let __mbt_aa_6798 : String = "Small Menu -> short Pick -> Confirm keeps same sheet serial"; if !(__mbt_aa_6796 == __mbt_aa_6797) { panic("assert_eq failed at presenters_wbtest.mbt:1968" + ": " + __mbt_aa_6798) } }
-  { let __mbt_aa_6799 = presented_how; if !(__mbt_aa_6799 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1969") } }
-  { let __mbt_aa_6800 = tp.find("确认「b」？") is Some(_); if !(__mbt_aa_6800) { panic("assertion failed at presenters_wbtest.mbt:1970: expected true") } }
+  { let __mbt_aa_6884 = last_presented(); let __mbt_aa_6885 = sp; let __mbt_aa_6886 : String = "Small Menu -> short Pick -> Confirm keeps same sheet serial"; if !(__mbt_aa_6884 == __mbt_aa_6885) { panic("assert_eq failed at presenters_wbtest.mbt:1968" + ": " + __mbt_aa_6886) } }
+  { let __mbt_aa_6887 = presented_how; if !(__mbt_aa_6887 == [.AsSheet]) { panic("assert_eq failed at presenters_wbtest.mbt:1969") } }
+  { let __mbt_aa_6888 = tp.find("确认「b」？") is Some(_); if !(__mbt_aa_6888) { panic("assertion failed at presenters_wbtest.mbt:1970: expected true") } }
   tp.back()
   tp.run_for(ui::move_most_ms)
-  { let __mbt_aa_6801 = tp.find("选项 B") is Some(_); let __mbt_aa_6802 : String = "Back from confirm returns to short Pick"; if !(__mbt_aa_6801) { panic("assertion failed at presenters_wbtest.mbt:1973: " + __mbt_aa_6802) } }
+  { let __mbt_aa_6889 = tp.find("选项 B") is Some(_); let __mbt_aa_6890 : String = "Back from confirm returns to short Pick"; if !(__mbt_aa_6889) { panic("assertion failed at presenters_wbtest.mbt:1973: " + __mbt_aa_6890) } }
   tp.back()
   tp.run_for(ui::move_most_ms)
-  { let __mbt_aa_6803 = tp.find("选择目标") is Some(_); let __mbt_aa_6804 : String = "Back from short Pick returns to root menu"; if !(__mbt_aa_6803) { panic("assertion failed at presenters_wbtest.mbt:1976: " + __mbt_aa_6804) } }
+  { let __mbt_aa_6891 = tp.find("选择目标") is Some(_); let __mbt_aa_6892 : String = "Back from short Pick returns to root menu"; if !(__mbt_aa_6891) { panic("assertion failed at presenters_wbtest.mbt:1976: " + __mbt_aa_6892) } }
   tp.key(ui::key_escape)
   tp.run_for(ui::move_most_ms)
-  { let __mbt_aa_6805 = presenting(); if __mbt_aa_6805 { panic("assertion failed at presenters_wbtest.mbt:1979: expected false") } }
+  { let __mbt_aa_6893 = presenting(); if __mbt_aa_6893 { panic("assertion failed at presenters_wbtest.mbt:1979: expected false") } }
 
   // 3) ChoiceHeld pop-during-wait invalidation on both Large and Small
   for tier in [desk, phone] {
@@ -1716,19 +1716,19 @@ test "Nested Menu -> Submenu -> Confirm, Small Menu -> short Pick -> Confirm, Ch
     tc.tap_text("异步操作")
     tc.run_for(ui::move_most_ms)
     let h = mbt_compat::opt_unwrap(held_ref.v)
-    { let __mbt_aa_6806 = h.still(); let __mbt_aa_6807 : String = "held before pop"; if !(__mbt_aa_6806) { panic("assertion failed at presenters_wbtest.mbt:2022: " + __mbt_aa_6807) } }
+    { let __mbt_aa_6894 = h.still(); let __mbt_aa_6895 : String = "held before pop"; if !(__mbt_aa_6894) { panic("assertion failed at presenters_wbtest.mbt:2022: " + __mbt_aa_6895) } }
     // User pops back to root menu while async request is still in flight
     tc.back()
     tc.run_for(ui::move_most_ms)
-    { let __mbt_aa_6808 = h.still(); let __mbt_aa_6809 : String = "ChoiceHeld invalidated immediately when popped back to parent level"; if __mbt_aa_6808 { panic("assertion failed at presenters_wbtest.mbt:2026: " + __mbt_aa_6809) } }
+    { let __mbt_aa_6896 = h.still(); let __mbt_aa_6897 : String = "ChoiceHeld invalidated immediately when popped back to parent level"; if __mbt_aa_6896 { panic("assertion failed at presenters_wbtest.mbt:2026: " + __mbt_aa_6897) } }
     h.answer(fn() { true }, fn() {
       pushed_n.v += 1
       confirm("不应串级", "过期", "好", fn() { })
     }, fn() { let_go_n.v += 1 })
     tc.run_for(ui::move_most_ms)
-    { let __mbt_aa_6810 = pushed_n.v; let __mbt_aa_6811 = 0; let __mbt_aa_6812 : String = "late answer must not push onto parent level"; if !(__mbt_aa_6810 == __mbt_aa_6811) { panic("assert_eq failed at presenters_wbtest.mbt:2036" + ": " + __mbt_aa_6812) } }
-    { let __mbt_aa_6813 = let_go_n.v; let __mbt_aa_6814 = 1; let __mbt_aa_6815 : String = "late answer runs let_go()"; if !(__mbt_aa_6813 == __mbt_aa_6814) { panic("assert_eq failed at presenters_wbtest.mbt:2037" + ": " + __mbt_aa_6815) } }
-    { let __mbt_aa_6816 = tc.find("不应串级") is Option::None; if !(__mbt_aa_6816) { panic("assertion failed at presenters_wbtest.mbt:2038: expected true") } }
+    { let __mbt_aa_6898 = pushed_n.v; let __mbt_aa_6899 = 0; let __mbt_aa_6900 : String = "late answer must not push onto parent level"; if !(__mbt_aa_6898 == __mbt_aa_6899) { panic("assert_eq failed at presenters_wbtest.mbt:2036" + ": " + __mbt_aa_6900) } }
+    { let __mbt_aa_6901 = let_go_n.v; let __mbt_aa_6902 = 1; let __mbt_aa_6903 : String = "late answer runs let_go()"; if !(__mbt_aa_6901 == __mbt_aa_6902) { panic("assert_eq failed at presenters_wbtest.mbt:2037" + ": " + __mbt_aa_6903) } }
+    { let __mbt_aa_6904 = tc.find("不应串级") is Option::None; if !(__mbt_aa_6904) { panic("assertion failed at presenters_wbtest.mbt:2038: expected true") } }
     tc.key(ui::key_escape)
     tc.run_for(ui::move_most_ms)
   }
@@ -1757,24 +1757,24 @@ test "Nested Menu -> Submenu -> Confirm, Small Menu -> short Pick -> Confirm, Ch
   let ir = tk.get(.TextField, label="输入框").rect
   tk.tap(ir.0 + 20.0, ir.1 + ir.3 / 2.0)
   tk.frame()
-  { let __mbt_aa_6817 = ui::field_has_focus(); let __mbt_aa_6818 : String = "real input_node initially focused"; if !(__mbt_aa_6817) { panic("assertion failed at presenters_wbtest.mbt:2080: " + __mbt_aa_6818) } }
+  { let __mbt_aa_6905 = ui::field_has_focus(); let __mbt_aa_6906 : String = "real input_node initially focused"; if !(__mbt_aa_6905) { panic("assertion failed at presenters_wbtest.mbt:2080: " + __mbt_aa_6906) } }
   let br = tk.get(.Button, label="更多").rect
   tk.tap(br.0 + br.2 / 2.0, br.1 + br.3 / 2.0)
   tk.run_for(ui::move_most_ms)
-  { let __mbt_aa_6819 = tk.find("删除") is Some(_); let __mbt_aa_6820 : String = "production menu opened via presented_nodes"; if !(__mbt_aa_6819) { panic("assertion failed at presenters_wbtest.mbt:2084: " + __mbt_aa_6820) } }
-  { let __mbt_aa_6821 = ui::field_has_focus(); let __mbt_aa_6822 : String = "production keep_field=true preserves input_node focus on menu open"; if !(__mbt_aa_6821) { panic("assertion failed at presenters_wbtest.mbt:2085: " + __mbt_aa_6822) } }
+  { let __mbt_aa_6907 = tk.find("删除") is Some(_); let __mbt_aa_6908 : String = "production menu opened via presented_nodes"; if !(__mbt_aa_6907) { panic("assertion failed at presenters_wbtest.mbt:2084: " + __mbt_aa_6908) } }
+  { let __mbt_aa_6909 = ui::field_has_focus(); let __mbt_aa_6910 : String = "production keep_field=true preserves input_node focus on menu open"; if !(__mbt_aa_6909) { panic("assertion failed at presenters_wbtest.mbt:2085: " + __mbt_aa_6910) } }
   tk.key(ui::key_code_down)
-  { let __mbt_aa_6823 = ui::field_has_focus(); let __mbt_aa_6824 : String = "freshly opened keep_field=true menu keeps focus in input_node on Down"; if !(__mbt_aa_6823) { panic("assertion failed at presenters_wbtest.mbt:2087: " + __mbt_aa_6824) } }
+  { let __mbt_aa_6911 = ui::field_has_focus(); let __mbt_aa_6912 : String = "freshly opened keep_field=true menu keeps focus in input_node on Down"; if !(__mbt_aa_6911) { panic("assertion failed at presenters_wbtest.mbt:2087: " + __mbt_aa_6912) } }
   tk.tap_text("删除")
   tk.run_for(ui::move_most_ms)
-  { let __mbt_aa_6825 = tk.find("确认？") is Some(_); let __mbt_aa_6826 : String = "tapping menu item pushed inline confirm"; if !(__mbt_aa_6825) { panic("assertion failed at presenters_wbtest.mbt:2090: " + __mbt_aa_6826) } }
-  { let __mbt_aa_6827 = ui::field_has_focus(); let __mbt_aa_6828 : String = "keep_field=true preserves input_node focus on entering confirm"; if !(__mbt_aa_6827) { panic("assertion failed at presenters_wbtest.mbt:2091: " + __mbt_aa_6828) } }
+  { let __mbt_aa_6913 = tk.find("确认？") is Some(_); let __mbt_aa_6914 : String = "tapping menu item pushed inline confirm"; if !(__mbt_aa_6913) { panic("assertion failed at presenters_wbtest.mbt:2090: " + __mbt_aa_6914) } }
+  { let __mbt_aa_6915 = ui::field_has_focus(); let __mbt_aa_6916 : String = "keep_field=true preserves input_node focus on entering confirm"; if !(__mbt_aa_6915) { panic("assertion failed at presenters_wbtest.mbt:2091: " + __mbt_aa_6916) } }
   tk.back()
   tk.run_for(ui::move_most_ms)
-  { let __mbt_aa_6829 = tk.find("删除") is Some(_); let __mbt_aa_6830 : String = "Back returned to root menu"; if !(__mbt_aa_6829) { panic("assertion failed at presenters_wbtest.mbt:2094: " + __mbt_aa_6830) } }
-  { let __mbt_aa_6831 = ui::field_has_focus(); let __mbt_aa_6832 : String = "keep_field=true preserves input_node focus on returning to menu"; if !(__mbt_aa_6831) { panic("assertion failed at presenters_wbtest.mbt:2095: " + __mbt_aa_6832) } }
+  { let __mbt_aa_6917 = tk.find("删除") is Some(_); let __mbt_aa_6918 : String = "Back returned to root menu"; if !(__mbt_aa_6917) { panic("assertion failed at presenters_wbtest.mbt:2094: " + __mbt_aa_6918) } }
+  { let __mbt_aa_6919 = ui::field_has_focus(); let __mbt_aa_6920 : String = "keep_field=true preserves input_node focus on returning to menu"; if !(__mbt_aa_6919) { panic("assertion failed at presenters_wbtest.mbt:2095: " + __mbt_aa_6920) } }
   tk.key(ui::key_code_down)
-  { let __mbt_aa_6833 = ui::field_has_focus(); let __mbt_aa_6834 : String = "after Back, keep_field=true matches freshly opened Down behavior"; if !(__mbt_aa_6833) { panic("assertion failed at presenters_wbtest.mbt:2097: " + __mbt_aa_6834) } }
+  { let __mbt_aa_6921 = ui::field_has_focus(); let __mbt_aa_6922 : String = "after Back, keep_field=true matches freshly opened Down behavior"; if !(__mbt_aa_6921) { panic("assertion failed at presenters_wbtest.mbt:2097: " + __mbt_aa_6922) } }
   // Once focus moves into a menu item via Tab, Down navigates normally to the next item
   for _ in 0..<6 {
     if tk.get(.MenuItem, label="编辑").focused {
@@ -1782,9 +1782,9 @@ test "Nested Menu -> Submenu -> Confirm, Small Menu -> short Pick -> Confirm, Ch
     }
     tk.tab()
   }
-  { let __mbt_aa_6835 = tk.get(.MenuItem, label="编辑").focused; let __mbt_aa_6836 : String = "Tab can focus menu item 编辑"; if !(__mbt_aa_6835) { panic("assertion failed at presenters_wbtest.mbt:2105: " + __mbt_aa_6836) } }
+  { let __mbt_aa_6923 = tk.get(.MenuItem, label="编辑").focused; let __mbt_aa_6924 : String = "Tab can focus menu item 编辑"; if !(__mbt_aa_6923) { panic("assertion failed at presenters_wbtest.mbt:2105: " + __mbt_aa_6924) } }
   tk.key(ui::key_code_down)
-  { let __mbt_aa_6837 = tk.get(.MenuItem, label="删除").focused; let __mbt_aa_6838 : String = "Down navigates from 编辑 to 删除 once menu item is focused"; if !(__mbt_aa_6837) { panic("assertion failed at presenters_wbtest.mbt:2107: " + __mbt_aa_6838) } }
+  { let __mbt_aa_6925 = tk.get(.MenuItem, label="删除").focused; let __mbt_aa_6926 : String = "Down navigates from 编辑 to 删除 once menu item is focused"; if !(__mbt_aa_6925) { panic("assertion failed at presenters_wbtest.mbt:2107: " + __mbt_aa_6926) } }
   tk.key(ui::key_escape)
   tk.run_for(ui::move_most_ms)
 }

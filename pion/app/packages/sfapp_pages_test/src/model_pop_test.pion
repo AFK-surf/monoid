@@ -2,8 +2,8 @@
 // source: model_pop_test.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
@@ -169,7 +169,7 @@ test "a model panel with none of this station's says so, and still shows those a
 test "wide, short names: the model's panel as wide as what it holds, not as wide as it may be" {
   let t = model_pop("newchat-model")
   let (px, _, pw, _) = t.get(view::Role::Dialog).rect
-  let effort = t.get(.Radio, label="高").rect
+  let effort = t.get(.Radio, label="High").rect
   // (what it holds narrow, its foot the widest of it: far narrower than the most it may be)
   { let __mbt_aa_2772 = pw < 2.0 * sfpages::triple_models_least; let __mbt_aa_2773 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.get(view::Role::Dialog).rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_2772) { panic("assertion failed at model_pop_test.mbt:149: " + __mbt_aa_2773) } }
   { let __mbt_aa_2774 = effort.0 + effort.2 <= px + pw - sf::panel_pad; let __mbt_aa_2775 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.get(view::Role::Dialog).rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = effort; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_2774) { panic("assertion failed at model_pop_test.mbt:150: " + __mbt_aa_2775) } }
@@ -197,7 +197,7 @@ test "choosing a frequent model fades the model words with the panel" {
   let before = mbt_compat::arr_filter(t.drawn_glyphs(), in_heading)
   { let __mbt_aa_2780 = !before.is_empty(); let __mbt_aa_2781 : String = "those used most are titled"; if !(__mbt_aa_2780) { panic("assertion failed at model_pop_test.mbt:173: " + __mbt_aa_2781) } }
   let ink = mbt_compat::opt_unwrap(mbt_compat::arr_last(before)).2
-  t.click(.Button, label="GPT-6 Astra · 中")
+  t.click(.Button, label="GPT-6 Astra · Medium")
   t.run_for(motion::pop_out_ms / 2.0)
   let faded = mbt_compat::arr_filter(t.drawn_instances(), fn(a) {
     a.length() > 15 && a[5] == 6.0 &&
@@ -227,7 +227,7 @@ test "a model choice shows the speed fallback reported by the core" {
   }, call_bytes: __mbt_su_b_2791.call_bytes, read_bytes: __mbt_su_b_2791.read_bytes, read_going: __mbt_su_b_2791.read_going, stream: __mbt_su_b_2791.stream, cancel: __mbt_su_b_2791.cancel, sign_in: __mbt_su_b_2791.sign_in, signing_in: __mbt_su_b_2791.signing_in, sign_in_step: __mbt_su_b_2791.sign_in_step, picture: __mbt_su_b_2791.picture, picture_waits: __mbt_su_b_2791.picture_waits, fatal: __mbt_su_b_2791.fatal, file: __mbt_su_b_2791.file, poster: __mbt_su_b_2791.poster, draft_picture: __mbt_su_b_2791.draft_picture, images: __mbt_su_b_2791.images, now: __mbt_su_b_2791.now, leave: __mbt_su_b_2791.leave, release: __mbt_su_b_2791.release, refresh: __mbt_su_b_2791.refresh, read_only: __mbt_su_b_2791.read_only, reads_ahead: __mbt_su_b_2791.reads_ahead, asks_devices: __mbt_su_b_2791.asks_devices, asks_outline: __mbt_su_b_2791.asks_outline, switches_ahead: __mbt_su_b_2791.switches_ahead, asks_station_updates: __mbt_su_b_2791.asks_station_updates, asks_station_move: __mbt_su_b_2791.asks_station_move, asks_station_workspaces: __mbt_su_b_2791.asks_station_workspaces, asks_terminals: __mbt_su_b_2791.asks_terminals, asks_agent_rates: __mbt_su_b_2791.asks_agent_rates, swr_views: __mbt_su_b_2791.swr_views, gates_opens: __mbt_su_b_2791.gates_opens } }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/model_pop_test.mbt:206:11-206:101@stillfail")
   t.run_for(sfapptest::squeeze_opening)
-  t.click(.Button, label="GPT-6 Astra · 中")
+  t.click(.Button, label="GPT-6 Astra · Medium")
   t.run_for(sfapptest::squeeze_opening)
   { let __mbt_aa_2792 = t.find("Ultrafast 不可用，已改用标准速度。") is Some(_); if !(__mbt_aa_2792) { panic("assertion failed at model_pop_test.mbt:210: expected true") } }
 }
@@ -241,7 +241,7 @@ test "a frequent model with a different runtime is applied as its panel leaves w
   let row = words("SWE-2")
   let other = words("DeepSeek V4.1 Flash")
   { let __mbt_aa_2793 = t.find("DeepSeek Harness") is Some(_); if !(__mbt_aa_2793) { panic("assertion failed at model_pop_test.mbt:221: expected true") } }
-  t.click(.Button, label="GPT-6 Astra · 中")
+  t.click(.Button, label="GPT-6 Astra · Medium")
   { let __mbt_aa_2794 = sffixture::new_fix.model; let __mbt_aa_2795 = "gpt-6-astra"; if !(__mbt_aa_2794 == __mbt_aa_2795) { panic("assert_eq failed at model_pop_test.mbt:223") } }
   { let __mbt_aa_2796 = t.find("常用搭配"); let __mbt_aa_2797 = Some(before); let __mbt_aa_2798 : String = "the model rows stay where they were as the panel starts to close"; if !(__mbt_aa_2796 == __mbt_aa_2797) { panic("assert_eq failed at model_pop_test.mbt:224" + ": " + __mbt_aa_2798) } }
   { let __mbt_aa_2799 = t.find("DeepSeek Harness") is Some(_); let __mbt_aa_2800 : String = "the leaving panel keeps the runtime that was shown"; if !(__mbt_aa_2799) { panic("assertion failed at model_pop_test.mbt:225: " + __mbt_aa_2800) } }
@@ -347,11 +347,11 @@ test "wide, crowded, the panel gone up from its control: the configuration used 
   let calls = []
   let t = model_pop_calls("newchat-crowded-model", calls)
   t.run_for(ui::move_most_ms)
-  let first = t.get(.Button, label="GPT-6 Astra · 中").rect
+  let first = t.get(.Button, label="GPT-6 Astra · Medium").rect
   let foot = t.get(.Button, label="DeepSeek Harness").rect
   { let __mbt_aa_2817 = wholly_in_view(t, first); let __mbt_aa_2818 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = first; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_2817) { panic("assertion failed at model_pop_test.mbt:336: " + __mbt_aa_2818) } }
   { let __mbt_aa_2819 = first.1 + first.3 <= foot.1; let __mbt_aa_2820 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = first; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} over the foot's \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = foot; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_2819) { panic("assertion failed at model_pop_test.mbt:337: " + __mbt_aa_2820) } }
-  t.click(.Button, label="GPT-6 Astra · 中")
+  t.click(.Button, label="GPT-6 Astra · Medium")
   t.run_for(motion::presence_in_ms)
   let saves = mbt_compat::arr_filter(calls, fn(c) { c.0 == "pick.save" })
   { let __mbt_aa_2821 = saves.length(); let __mbt_aa_2822 = 1; let __mbt_aa_2823 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = saves; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_repr_from_json(__mbt_dbg_t_1.1)]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_2821 == __mbt_aa_2822) { panic("assert_eq failed at model_pop_test.mbt:341" + ": " + __mbt_aa_2823) } }
@@ -420,9 +420,9 @@ test "wide, few models: the configurations used most under 常用搭配, one mod
   let calls = []
   let t = model_pop_calls("newchat-model", calls, liked=["claude-sonnet-5"])
   let head = mbt_compat::opt_unwrap(t.find("常用搭配"))
-  let combos = mbt_compat::arr_map(["Opus 5.5 · 高", "GPT-6 · 中", "Opus 5.5 · 高 · 300K", "Sonnet 5 · 低"], fn(l) { (l, t.get(.Button, label=l).rect) })
+  let combos = mbt_compat::arr_map(["Opus 5.5 · High", "GPT-6 · Medium", "Opus 5.5 · High · 300K", "Sonnet 5 · Low"], fn(l) { (l, t.get(.Button, label=l).rect) })
   let models = mbt_compat::arr_map(["Opus 5.5", "GPT-6", "Sonnet 5"], fn(l) { (l, t.get(.Button, label=l).rect) })
-  let effort = t.get(.Radio, label="高").rect
+  let effort = t.get(.Radio, label="High").rect
   // (three models: no way to all of them a step further)
   { let __mbt_aa_2839 = t.query(.Button, label="全部模型") is Option::None; if !(__mbt_aa_2839) { panic("assertion failed at model_pop_test.mbt:417: expected true") } }
   for c in combos {
@@ -444,9 +444,9 @@ test "wide, few models: the configurations used most under 常用搭配, one mod
   let weight = fn(r : (Double, Double, Double, Double)) { mbt_compat::opt_map(words_in(t, r, "Opus 5.5"), fn(b) { b.weight }).unwrap_or(0) }
   { let __mbt_aa_2853 = weight(on) > weight(off); let __mbt_aa_2854 : String = "\{weight(on)} \{weight(off)}"; if !(__mbt_aa_2853) { panic("assertion failed at model_pop_test.mbt:435: " + __mbt_aa_2854) } }
   // how it runs in its capsule after its name
-  { let __mbt_aa_2855 = words_in(t, off, "高 · 300K") is Some(_); let __mbt_aa_2856 : String = "Opus 5.5's 高 · 300K"; if !(__mbt_aa_2855) { panic("assertion failed at model_pop_test.mbt:437: " + __mbt_aa_2856) } }
+  { let __mbt_aa_2855 = words_in(t, off, "High · 300K") is Some(_); let __mbt_aa_2856 : String = "Opus 5.5's High · 300K"; if !(__mbt_aa_2855) { panic("assertion failed at model_pop_test.mbt:437: " + __mbt_aa_2856) } }
   // pressed: all of it made what it runs on in one save, the panel closed
-  t.click(.Button, label="Opus 5.5 · 高 · 300K")
+  t.click(.Button, label="Opus 5.5 · High · 300K")
   t.run_for(motion::presence_in_ms)
   { let __mbt_aa_2857 = t.query(view::Role::Dialog) is Option::None; let __mbt_aa_2858 : String = "its panel closed"; if !(__mbt_aa_2857) { panic("assertion failed at model_pop_test.mbt:441: " + __mbt_aa_2858) } }
   let saves = mbt_compat::arr_filter(calls, fn(c) { c.0 == "pick.save" })
@@ -466,7 +466,7 @@ test "wide, few models: each configuration used most has what takes it out where
   let held = page_faults("newchat")
   let calls = []
   let t = model_pop_calls("newchat-model", calls, liked=["claude-sonnet-5"])
-  let combos = ["Opus 5.5 · 高", "GPT-6 · 中", "Opus 5.5 · 高 · 300K", "Sonnet 5 · 低"]
+  let combos = ["Opus 5.5 · High", "GPT-6 · Medium", "Opus 5.5 · High · 300K", "Sonnet 5 · Low"]
   let rects = mbt_compat::arr_map(combos, fn(l) { t.get(.Button, label=l).rect })
   for i, l in combos {
     let forget = t.get(.Button, label="从常用搭配移除 " + l).rect
@@ -474,7 +474,7 @@ test "wide, few models: each configuration used most has what takes it out where
     { let __mbt_aa_2873 = forget.1 >= rects[i].1 - 1.0 && forget.1 + forget.3 <= rects[i].1 + rects[i].3 + 1.0 && forget.0 >= rects[i].0 + rects[i].2; let __mbt_aa_2874 : String = "\{l}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = forget; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} beside \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = rects[i]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_2873) { panic("assertion failed at model_pop_test.mbt:464: " + __mbt_aa_2874) } }
   }
   { let __mbt_aa_2875 = mbt_compat::arr_filter(t.audit(), fn(f) { !held.contains(f) }); if !(__mbt_aa_2875 == []) { panic("assert_eq failed at model_pop_test.mbt:469") } }
-  t.click(.Button, label="从常用搭配移除 GPT-6 · 中")
+  t.click(.Button, label="从常用搭配移除 GPT-6 · Medium")
   t.run_for(ui::move_most_ms)
   let forgets = mbt_compat::arr_filter(calls, fn(c) { c.0 == "pick.forget" })
   { let __mbt_aa_2876 = forgets.length(); let __mbt_aa_2877 = 1; let __mbt_aa_2878 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = forgets; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_repr_from_json(__mbt_dbg_t_1.1)]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_2876 == __mbt_aa_2877) { panic("assert_eq failed at model_pop_test.mbt:473" + ": " + __mbt_aa_2878) } }
@@ -483,8 +483,8 @@ test "wide, few models: each configuration used most has what takes it out where
   { let __mbt_aa_2881 = (settings::field(p, "fast"), settings::field(p, "context")); let __mbt_aa_2882 = (Some(mbt_compat::MbtJson::Null), Some(mbt_compat::MbtJson::Null)); if !(__mbt_aa_2881 == __mbt_aa_2882) { panic("assert_eq failed at model_pop_test.mbt:476") } }
   { let __mbt_aa_2883 = t.query(view::Role::Dialog) is Some(_); let __mbt_aa_2884 : String = "the panel closed"; if !(__mbt_aa_2883) { panic("assertion failed at model_pop_test.mbt:477: " + __mbt_aa_2884) } }
   // (taken out: gone from the panel, its words too, the next used most come in its place, the rest there)
-  { let __mbt_aa_2885 = t.query(.Button, label="从常用搭配移除 GPT-6 · 中") is Option::None && t.query(.Button, label="GPT-6 · 中") is Option::None; if !(__mbt_aa_2885) { panic("assertion failed at model_pop_test.mbt:479: expected true") } }
-  { let __mbt_aa_2886 = t.query(.Button, label="GPT-6 · 高") is Some(_); let __mbt_aa_2887 : String = "none in its place"; if !(__mbt_aa_2886) { panic("assertion failed at model_pop_test.mbt:480: " + __mbt_aa_2887) } }
+  { let __mbt_aa_2885 = t.query(.Button, label="从常用搭配移除 GPT-6 · Medium") is Option::None && t.query(.Button, label="GPT-6 · Medium") is Option::None; if !(__mbt_aa_2885) { panic("assertion failed at model_pop_test.mbt:479: expected true") } }
+  { let __mbt_aa_2886 = t.query(.Button, label="GPT-6 · High") is Some(_); let __mbt_aa_2887 : String = "none in its place"; if !(__mbt_aa_2886) { panic("assertion failed at model_pop_test.mbt:480: " + __mbt_aa_2887) } }
   for i, l in combos {
     if i != 1 {
       { let __mbt_aa_2888 = t.query(.Button, label=l) is Some(_); let __mbt_aa_2889 : String = "\{l} gone"; if !(__mbt_aa_2888) { panic("assertion failed at model_pop_test.mbt:483: " + __mbt_aa_2889) } }
@@ -493,13 +493,13 @@ test "wide, few models: each configuration used most has what takes it out where
   { let __mbt_aa_2890 = t.query(.Button, label="喜欢 Sonnet 5") is Some(_); if !(__mbt_aa_2890) { panic("assertion failed at model_pop_test.mbt:486: expected true") } }
   { let __mbt_aa_2891 = mbt_compat::arr_filter(t.audit(), fn(f) { !held.contains(f) }); if !(__mbt_aa_2891 == []) { panic("assert_eq failed at model_pop_test.mbt:487") } }
   // the rest taken out: no configuration, nor their name, the panel still open; the starred and the rest there
-  for l in ["Opus 5.5 · 高", "Opus 5.5 · 高 · 300K", "Sonnet 5 · 低", "GPT-6 · 高"] {
+  for l in ["Opus 5.5 · High", "Opus 5.5 · High · 300K", "Sonnet 5 · Low", "GPT-6 · High"] {
     t.click(.Button, label="从常用搭配移除 " + l)
     t.run_for(ui::move_most_ms)
   }
   { let __mbt_aa_2892 = t.query(view::Role::Dialog) is Some(_); let __mbt_aa_2893 : String = "the panel closed"; if !(__mbt_aa_2892) { panic("assertion failed at model_pop_test.mbt:493: " + __mbt_aa_2893) } }
   { let __mbt_aa_2894 = t.find("常用搭配") is Option::None; let __mbt_aa_2895 : String = "常用搭配 with none under it"; if !(__mbt_aa_2894) { panic("assertion failed at model_pop_test.mbt:494: " + __mbt_aa_2895) } }
-  for l in ({ let __mbt_sp_2896 = []; for __mbt_spe_2897 in combos { __mbt_sp_2896.push(__mbt_spe_2897) }; __mbt_sp_2896.push("GPT-6 · 高"); __mbt_sp_2896 }) {
+  for l in ({ let __mbt_sp_2896 = []; for __mbt_spe_2897 in combos { __mbt_sp_2896.push(__mbt_spe_2897) }; __mbt_sp_2896.push("GPT-6 · High"); __mbt_sp_2896 }) {
     { let __mbt_aa_2898 = t.query(.Button, label=l) is Option::None; let __mbt_aa_2899 : String = "\{l} still there"; if !(__mbt_aa_2898) { panic("assertion failed at model_pop_test.mbt:496: " + __mbt_aa_2899) } }
   }
   { let __mbt_aa_2900 = t.query(.Button, label="Sonnet 5") is Some(_) && t.query(.Button, label="喜欢 Sonnet 5") is Some(_); if !(__mbt_aa_2900) { panic("assertion failed at model_pop_test.mbt:498: expected true") } }
@@ -510,12 +510,12 @@ test "wide, few models: the configuration it runs on pressed sends nothing; anot
   let held = page_faults("newchat")
   let calls = []
   let t = model_pop_calls("newchat-model", calls)
-  t.click(.Button, label="Opus 5.5 · 高")
+  t.click(.Button, label="Opus 5.5 · High")
   t.run_for(motion::presence_in_ms)
   { let __mbt_aa_2901 = t.query(view::Role::Dialog) is Option::None; let __mbt_aa_2902 : String = "its panel closed"; if !(__mbt_aa_2901) { panic("assertion failed at model_pop_test.mbt:508: " + __mbt_aa_2902) } }
   { let __mbt_aa_2903 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "pick.save" }).length(); let __mbt_aa_2904 = 0; let __mbt_aa_2905 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = calls; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_repr_from_json(__mbt_dbg_t_1.1)]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_2903 == __mbt_aa_2904) { panic("assert_eq failed at model_pop_test.mbt:509" + ": " + __mbt_aa_2905) } }
   let t = model_pop_calls("newchat-model", calls)
-  t.click(.Button, label="GPT-6 · 中")
+  t.click(.Button, label="GPT-6 · Medium")
   t.run_for(motion::presence_in_ms)
   { let __mbt_aa_2906 = (sffixture::new_fix.model, sffixture::new_fix.runtime, sffixture::new_fix.effort, sffixture::new_fix.context); let __mbt_aa_2907 = ("gpt-6", "codex", "medium", ""); if !(__mbt_aa_2906 == __mbt_aa_2907) { panic("assert_eq failed at model_pop_test.mbt:513") } }
   let p = Some(mbt_compat::arr_filter(calls, fn(c) { c.0 == "pick.save" })[0].1)
@@ -576,7 +576,7 @@ test "wide, all models: the open panel makes room for a model and how it runs on
   let panel = t.get(view::Role::Dialog).rect
   let model = t.get(.Button, label="GPT-6 Astra").rect
   let name = sfapptest::words_whole(t, "GPT-6 Astra", model)
-  let runtime = sfapptest::words_whole(t, "Codex · 中 · Ultrafast · 1.1M", model)
+  let runtime = sfapptest::words_whole(t, "Codex · Medium · Ultrafast · 1.1M", model)
   { let __mbt_aa_2930 = name is Some(n) && runtime is Some(r) && (n.1 - r.1).abs() < 4.0; let __mbt_aa_2931 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (model, name, runtime); mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, match (__mbt_dbg_t_0.1) { Some(__mbt_dbg_o_2) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_3 = __mbt_dbg_o_2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.3))]) }), None => mbt_compat::mbt_debug_none() }, match (__mbt_dbg_t_0.2) { Some(__mbt_dbg_o_3) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_4 = __mbt_dbg_o_3; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.3))]) }), None => mbt_compat::mbt_debug_none() }]) })}"; if !(__mbt_aa_2930) { panic("assertion failed at model_pop_test.mbt:573: " + __mbt_aa_2931) } }
   { let __mbt_aa_2932 = panel.0 >= 0.0 && panel.0 + panel.2 <= 1280.0 && panel.2 < 960.0; let __mbt_aa_2933 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = panel; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_2932) { panic("assertion failed at model_pop_test.mbt:574: " + __mbt_aa_2933) } }
 }
@@ -588,7 +588,7 @@ test "wide, many models and Codex's efforts and speeds: the models, how hard it 
   let all = t.get(.Button, label="SWE-2").rect
   // how hard it thinks, its levels one under another at the panel's right, beside the models (2026-11-02 用户「思考深度
   // 放在整个面板的右边」「模型跟思考深度的并排的」)
-  let levels = mbt_compat::arr_map(["最低", "低", "中", "高", "很高", "最高", "Ultra"], fn(l) { t.get(.Radio, label=l).rect })
+  let levels = mbt_compat::arr_map(["Minimal", "Low", "Medium", "High", "Extra high", "Max", "Ultra"], fn(l) { t.get(.Radio, label=l).rect })
   for i, r in levels {
     { let __mbt_aa_2934 = r.0 == levels[0].0 && r.0 >= all.0 + all.2; let __mbt_aa_2935 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = levels; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}, beside \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = all; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_2934) { panic("assertion failed at model_pop_test.mbt:586: " + __mbt_aa_2935) } }
     { let __mbt_aa_2936 = i == 0 || r.1 > levels[i - 1].1; let __mbt_aa_2937 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = levels; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_2936) { panic("assertion failed at model_pop_test.mbt:587: " + __mbt_aa_2937) } }
@@ -611,7 +611,7 @@ test "wide, many models and Codex's efforts and speeds: the models, how hard it 
 test "wide: how hard it thinks picked in the panel is made what it runs on at once, the panel open as wide as it opened" {
   let t = model_pop("newchat-crowded-model")
   let opened = t.get(view::Role::Dialog).rect
-  for __mbt_for_2953 in [("低", "low"), ("最高", "max")] { let (label, effort) = __mbt_for_2953;
+  for __mbt_for_2953 in [("Low", "low"), ("Max", "max")] { let (label, effort) = __mbt_for_2953;
     t.click(.Radio, label=label)
     t.run_for(sfapptest::squeeze_opening)
     { let __mbt_aa_2949 = sffixture::new_fix.effort; let __mbt_aa_2950 = effort; if !(__mbt_aa_2949 == __mbt_aa_2950) { panic("assert_eq failed at model_pop_test.mbt:610") } }
@@ -624,7 +624,7 @@ test "wide: how hard it thinks picked in the panel is made what it runs on at on
 test "wide: how much context sits in the right column under effort; one click applies it at once" {
   let t = model_pop("newchat-model")
   let (px, py, pw, ph) = t.get(view::Role::Dialog).rect
-  let high = t.get(.Radio, label="高").rect
+  let high = t.get(.Radio, label="High").rect
   let context = t.get(.Radio, label="完整 · 1M").rect
   { let __mbt_aa_2954 = context.0 == high.0 && context.1 > high.1 + high.3 && context.1 + context.3 <= py + ph && context.0 + context.2 <= px + pw; let __mbt_aa_2955 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = context; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, effort \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = high; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, the panel \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (px, py, pw, ph); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_2954) { panic("assertion failed at model_pop_test.mbt:622: " + __mbt_aa_2955) } }
   { let __mbt_aa_2956 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.0 == "上下文" }); let __mbt_aa_2957 : String = "no name before it"; if !(__mbt_aa_2956) { panic("assertion failed at model_pop_test.mbt:623: " + __mbt_aa_2957) } }
@@ -647,7 +647,7 @@ test "wide: Devin's sidekick at the foot opens a secondary model-by-effort panel
       match snap.value {
         Some(mbt_compat::MbtJson::Object(o)) => {
           let m = o.copy()
-          m.set("sidekicks", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("")), ("text", mbt_compat::MbtJson::String("无")), ("model", mbt_compat::MbtJson::String("claude-opus-5-5"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("swe-2-medium")), ("text", mbt_compat::MbtJson::String("SWE-2 · 中")), ("model", mbt_compat::MbtJson::String("fusion-claude-opus-5-5-sidekick-swe-2-medium")), ("maker", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("devin")), ("name", mbt_compat::MbtJson::String("Cognition"))])))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("swe-2-high")), ("text", mbt_compat::MbtJson::String("SWE-2 · 高")), ("model", mbt_compat::MbtJson::String("fusion-claude-opus-5-5-sidekick-swe-2-high")), ("maker", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("devin")), ("name", mbt_compat::MbtJson::String("Cognition"))])))]))]))
+          m.set("sidekicks", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("")), ("text", mbt_compat::MbtJson::String("无")), ("model", mbt_compat::MbtJson::String("claude-opus-5-5"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("swe-2-medium")), ("text", mbt_compat::MbtJson::String("SWE-2 · Medium")), ("model", mbt_compat::MbtJson::String("fusion-claude-opus-5-5-sidekick-swe-2-medium")), ("maker", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("devin")), ("name", mbt_compat::MbtJson::String("Cognition"))])))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("swe-2-high")), ("text", mbt_compat::MbtJson::String("SWE-2 · High")), ("model", mbt_compat::MbtJson::String("fusion-claude-opus-5-5-sidekick-swe-2-high")), ("maker", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("devin")), ("name", mbt_compat::MbtJson::String("Cognition"))])))]))]))
           m.set("sidekickNow", mbt_compat::MbtJson::String(if sffixture::new_fix.model == "fusion-claude-opus-5-5-sidekick-swe-2-medium" {
             "swe-2-medium"
           } else if sffixture::new_fix.model == "fusion-claude-opus-5-5-sidekick-swe-2-high" {
@@ -666,7 +666,7 @@ test "wide: Devin's sidekick at the foot opens a secondary model-by-effort panel
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/model_pop_test.mbt:668:11-668:101@stillfail")
   t.run_for(sfapptest::squeeze_opening)
   let (px, py, pw, ph) = t.get(view::Role::Dialog).rect
-  let high = t.get(.Radio, label="高").rect
+  let high = t.get(.Radio, label="High").rect
   let sidekick = t.get(.Button, label="无").rect
   { let __mbt_aa_2965 = sidekick.1 > high.1 + high.3 && sidekick.1 + sidekick.3 <= py + ph && sidekick.0 + sidekick.2 <= px + pw; let __mbt_aa_2966 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = sidekick; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, the panel \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (px, py, pw, ph); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_2965) { panic("assertion failed at model_pop_test.mbt:673: " + __mbt_aa_2966) } }
   { let __mbt_aa_2967 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.0 == "副模型" }); let __mbt_aa_2968 : String = "no name before it"; if !(__mbt_aa_2967) { panic("assertion failed at model_pop_test.mbt:674: " + __mbt_aa_2968) } }
@@ -677,15 +677,15 @@ test "wide: Devin's sidekick at the foot opens a secondary model-by-effort panel
   t.click(.Button, label="SWE-2")
   t.run_for(sfapptest::squeeze_opening)
   { let __mbt_aa_2971 = (sffixture::new_fix.model, sffixture::new_fix.runtime); let __mbt_aa_2972 = ("fusion-claude-opus-5-5-sidekick-swe-2-medium", "devin"); if !(__mbt_aa_2971 == __mbt_aa_2972) { panic("assert_eq failed at model_pop_test.mbt:681") } }
-  { let __mbt_aa_2973 = t.get(.Radio, label="中").check; if !(__mbt_aa_2973 == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:682") } }
-  { let __mbt_aa_2974 = t.get(.Radio, label="高").check; if !(__mbt_aa_2974 == Some(.Off)) { panic("assert_eq failed at model_pop_test.mbt:683") } }
-  t.click(.Radio, label="高")
+  { let __mbt_aa_2973 = t.get(.Radio, label="Medium").check; if !(__mbt_aa_2973 == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:682") } }
+  { let __mbt_aa_2974 = t.get(.Radio, label="High").check; if !(__mbt_aa_2974 == Some(.Off)) { panic("assert_eq failed at model_pop_test.mbt:683") } }
+  t.click(.Radio, label="High")
   t.run_for(sfapptest::squeeze_opening)
   { let __mbt_aa_2975 = (sffixture::new_fix.model, sffixture::new_fix.runtime); let __mbt_aa_2976 = ("fusion-claude-opus-5-5-sidekick-swe-2-high", "devin"); if !(__mbt_aa_2975 == __mbt_aa_2976) { panic("assert_eq failed at model_pop_test.mbt:686") } }
-  { let __mbt_aa_2977 = t.get(.Radio, label="高").check; if !(__mbt_aa_2977 == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:687") } }
+  { let __mbt_aa_2977 = t.get(.Radio, label="High").check; if !(__mbt_aa_2977 == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:687") } }
   t.click(.Button, label="副模型")
   t.run_for(sfapptest::squeeze_opening)
-  { let __mbt_aa_2978 = t.query(.Button, label="SWE-2 · 高") is Some(_); let __mbt_aa_2979 : String = "the foot says the updated sidekick effort"; if !(__mbt_aa_2978) { panic("assertion failed at model_pop_test.mbt:690: " + __mbt_aa_2979) } }
+  { let __mbt_aa_2978 = t.query(.Button, label="SWE-2 · High") is Some(_); let __mbt_aa_2979 : String = "the foot says the updated sidekick effort"; if !(__mbt_aa_2978) { panic("assertion failed at model_pop_test.mbt:690: " + __mbt_aa_2979) } }
 }
 ///|
 test "the model control says its speed on small and large screens with larger words" {
@@ -787,7 +787,7 @@ test "a model row's usualText and a frequent combination's configuration share t
     let flat_runs = flat.text_runs()
     // (opening upward puts the flat model list above 常用搭配: the first GPT-6 is the model row, the last its combo row)
     let gpt = mbt_compat::arr_filter(flat_runs, fn(r) { r.text == "GPT-6" })[0]
-    let gpt_usual = mbt_compat::arr_filter(flat_runs, fn(r) { r.x0 > gpt.x1 && (r.top - gpt.top).abs() < 10.0 && r.text == "中" })
+    let gpt_usual = mbt_compat::arr_filter(flat_runs, fn(r) { r.x0 > gpt.x1 && (r.top - gpt.top).abs() < 10.0 && r.text == "Medium" })
     { let __mbt_aa_3015 = !gpt_usual.is_empty(); let __mbt_aa_3016 : String = "missing usualText beside GPT-6 at scale \{mbt_compat::double_to_string(scale)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = flat_runs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_3015) { panic("assertion failed at model_pop_test.mbt:791: " + __mbt_aa_3016) } }
     { let __mbt_aa_3017 = (gpt.base - gpt_usual[0].base).abs() < 0.01; let __mbt_aa_3018 : String = "GPT-6 baseline \{mbt_compat::double_to_string(gpt.base)} vs \{gpt_usual[0].text} baseline \{mbt_compat::double_to_string(gpt_usual[0].base)} at scale \{mbt_compat::double_to_string(scale)}"; if !(__mbt_aa_3017) { panic("assertion failed at model_pop_test.mbt:792: " + __mbt_aa_3018) } }
     let combo = mbt_compat::opt_unwrap(mbt_compat::arr_last(mbt_compat::arr_filter(flat_runs, fn(r) { r.text == "GPT-6" })))
@@ -811,7 +811,7 @@ test "a model row's usualText and a frequent combination's configuration share t
 ///|
 test "wide, first level: when a frequent combination is selected, no duplicate current model row appears above 常用搭配" {
   let t = model_pop("newchat-providers-model")
-  { let __mbt_aa_3027 = t.query(.Button, label="DeepSeek V4.1 Flash · DSH · 高") is Some(_); if !(__mbt_aa_3027) { panic("assertion failed at model_pop_test.mbt:823: expected true") } }
+  { let __mbt_aa_3027 = t.query(.Button, label="DeepSeek V4.1 Flash · DSH · High") is Some(_); if !(__mbt_aa_3027) { panic("assertion failed at model_pop_test.mbt:823: expected true") } }
   { let __mbt_aa_3028 = t.query(.Button, label="DeepSeek V4.1 Flash") is Option::None; let __mbt_aa_3029 : String = "current model duplicated above 常用搭配"; if !(__mbt_aa_3028) { panic("assertion failed at model_pop_test.mbt:824: " + __mbt_aa_3029) } }
   // natural height: panel stays compact instead of stretching to a fixed 360pt list void
   let (_, _, _, ph) = t.get(view::Role::Dialog).rect

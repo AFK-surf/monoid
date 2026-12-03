@@ -2,11 +2,11 @@
 // source: send_button_node_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
 import "signals"
@@ -54,23 +54,23 @@ fn send_drawn_icon(t : ui::Tester) -> String {
 test "send: a changed icon follows its action without drawing its accessible name" {
   let icon = signals::signal("plus")
   let t = send_tester(signals::signal(true), signals::signal(false), mbt_compat::ref_new(0), icon_now=fn() { icon.get() })
-  { let __mbt_aa_8140 = send_drawn_icon(t); let __mbt_aa_8141 = "/icon/plus/"; if !(__mbt_aa_8140 == __mbt_aa_8141) { panic("assert_eq failed at send_button_node_wbtest.mbt:45") } }
-  { let __mbt_aa_8142 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.0 == "发送" }); if __mbt_aa_8142 { panic("assertion failed at send_button_node_wbtest.mbt:46: expected false") } }
+  { let __mbt_aa_8228 = send_drawn_icon(t); let __mbt_aa_8229 = "/icon/plus/"; if !(__mbt_aa_8228 == __mbt_aa_8229) { panic("assert_eq failed at send_button_node_wbtest.mbt:45") } }
+  { let __mbt_aa_8230 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.0 == "发送" }); if __mbt_aa_8230 { panic("assertion failed at send_button_node_wbtest.mbt:46: expected false") } }
   icon.set("arrow-up")
   t.draw()
-  { let __mbt_aa_8143 = send_drawn_icon(t); let __mbt_aa_8144 = "/icon/arrow-up/"; if !(__mbt_aa_8143 == __mbt_aa_8144) { panic("assert_eq failed at send_button_node_wbtest.mbt:49") } }
-  { let __mbt_aa_8145 = t.query(.Button, label="发送") is Some(_); if !(__mbt_aa_8145) { panic("assertion failed at send_button_node_wbtest.mbt:50: expected true") } }
-  { let __mbt_aa_8146 = t.audit(); if !(__mbt_aa_8146 == []) { panic("assert_eq failed at send_button_node_wbtest.mbt:51") } }
+  { let __mbt_aa_8231 = send_drawn_icon(t); let __mbt_aa_8232 = "/icon/arrow-up/"; if !(__mbt_aa_8231 == __mbt_aa_8232) { panic("assert_eq failed at send_button_node_wbtest.mbt:49") } }
+  { let __mbt_aa_8233 = t.query(.Button, label="发送") is Some(_); if !(__mbt_aa_8233) { panic("assertion failed at send_button_node_wbtest.mbt:50: expected true") } }
+  { let __mbt_aa_8234 = t.audit(); if !(__mbt_aa_8234 == []) { panic("assert_eq failed at send_button_node_wbtest.mbt:51") } }
 }
 
 ///|
 /// The send's ground as drawn now.
 fn send_drawn_ground(t : ui::Tester) -> Int64 {
   let fills = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { (r.4 & 0xFFL) != 0L })
-  match ({ let __mbt_ap_8148 = fills; let __mbt_ln_8149 = __mbt_ap_8148.length(); if __mbt_ln_8149 >= 1 { let last = __mbt_ap_8148[__mbt_ln_8149 - 1]; Option::Some({
+  match ({ let __mbt_ap_8236 = fills; let __mbt_ln_8237 = __mbt_ap_8236.length(); if __mbt_ln_8237 >= 1 { let last = __mbt_ap_8236[__mbt_ln_8237 - 1]; Option::Some({
 
     last.4
-  }) } else { Option::None } }) { Option::Some(__mbt_gv_8150) => __mbt_gv_8150, Option::None => { { let __mbt_aa_8147 = "no ground drawn"; panic("abort: fail at send_button_node_wbtest.mbt:58: " + __mbt_aa_8147) } } }
+  }) } else { Option::None } }) { Option::Some(__mbt_gv_8238) => __mbt_gv_8238, Option::None => { { let __mbt_aa_8235 = "no ground drawn"; panic("abort: fail at send_button_node_wbtest.mbt:58: " + __mbt_aa_8235) } } }
 }
 
 ///|
@@ -81,13 +81,13 @@ test "send: pressed only while it can go, read out disabled while not" {
   let t = send_tester(ready, starting, pressed)
   t.try_click(.Button, label="发送") |> ignore
   t.draw()
-  { let __mbt_aa_8151 = pressed.v; let __mbt_aa_8152 = 0; if !(__mbt_aa_8151 == __mbt_aa_8152) { panic("assert_eq failed at send_button_node_wbtest.mbt:70") } }
-  { let __mbt_aa_8153 = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.role == view::Role::Button && s.disabled }); if !(__mbt_aa_8153) { panic("assertion failed at send_button_node_wbtest.mbt:71: expected true") } }
+  { let __mbt_aa_8239 = pressed.v; let __mbt_aa_8240 = 0; if !(__mbt_aa_8239 == __mbt_aa_8240) { panic("assert_eq failed at send_button_node_wbtest.mbt:70") } }
+  { let __mbt_aa_8241 = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.role == view::Role::Button && s.disabled }); if !(__mbt_aa_8241) { panic("assertion failed at send_button_node_wbtest.mbt:71: expected true") } }
   ready.set(true)
   t.run_for(dur_ms + 30.0)
   t.click(.Button, label="发送")
   t.draw()
-  { let __mbt_aa_8154 = pressed.v; let __mbt_aa_8155 = 1; if !(__mbt_aa_8154 == __mbt_aa_8155) { panic("assert_eq failed at send_button_node_wbtest.mbt:76") } }
+  { let __mbt_aa_8242 = pressed.v; let __mbt_aa_8243 = 1; if !(__mbt_aa_8242 == __mbt_aa_8243) { panic("assert_eq failed at send_button_node_wbtest.mbt:76") } }
 }
 
 ///|
@@ -96,13 +96,13 @@ test "send: its ground the old send's at rest each way, eased from one to the ot
   let starting = signals::signal(false, same=fn(a, b) { a == b })
   let t = send_tester(ready, starting, mbt_compat::ref_new(0))
   let off = send_drawn_ground(t)
-  { let __mbt_aa_8156 = off; let __mbt_aa_8157 = send_ground(0.0, 0.0); if !(__mbt_aa_8156 == __mbt_aa_8157) { panic("assert_eq failed at send_button_node_wbtest.mbt:85") } }
+  { let __mbt_aa_8244 = off; let __mbt_aa_8245 = send_ground(0.0, 0.0); if !(__mbt_aa_8244 == __mbt_aa_8245) { panic("assert_eq failed at send_button_node_wbtest.mbt:85") } }
   ready.set(true)
   t.run_for(dur_ms / 2.0)
   let half = send_drawn_ground(t)
-  { let __mbt_aa_8158 = half != off && half != send_ground(1.0, 0.0); let __mbt_aa_8159 : String = "half way: \{half}"; if !(__mbt_aa_8158) { panic("assertion failed at send_button_node_wbtest.mbt:89: " + __mbt_aa_8159) } }
+  { let __mbt_aa_8246 = half != off && half != send_ground(1.0, 0.0); let __mbt_aa_8247 : String = "half way: \{half}"; if !(__mbt_aa_8246) { panic("assertion failed at send_button_node_wbtest.mbt:89: " + __mbt_aa_8247) } }
   t.run_for(dur_ms)
-  { let __mbt_aa_8160 = send_drawn_ground(t); let __mbt_aa_8161 = send_ground(1.0, 0.0); if !(__mbt_aa_8160 == __mbt_aa_8161) { panic("assert_eq failed at send_button_node_wbtest.mbt:91") } }
+  { let __mbt_aa_8248 = send_drawn_ground(t); let __mbt_aa_8249 = send_ground(1.0, 0.0); if !(__mbt_aa_8248 == __mbt_aa_8249) { panic("assert_eq failed at send_button_node_wbtest.mbt:91") } }
 }
 
 ///|
@@ -114,7 +114,7 @@ fn send_middle_made(t : ui::Tester) -> String {
       let (x, y, w, h) = b.rect
       t.sources_at(x + w / 2.0, y + h / 2.0)
     }
-    _ => { { let __mbt_aa_8162 = "no send"; panic("abort: fail at send_button_node_wbtest.mbt:97: " + __mbt_aa_8162) } }
+    _ => { { let __mbt_aa_8250 = "no send"; panic("abort: fail at send_button_node_wbtest.mbt:97: " + __mbt_aa_8250) } }
   }
 }
 
@@ -123,11 +123,11 @@ test "send: a ring turning in place of its arrow while a new chat is made, the a
   let ready = signals::signal(true, same=fn(a, b) { a == b })
   let starting = signals::signal(false, same=fn(a, b) { a == b })
   let t = send_tester(ready, starting, mbt_compat::ref_new(0))
-  { let __mbt_aa_8163 = send_middle_made(t).contains("ui/src/controls/tool_node.mbt"); let __mbt_aa_8164 : String = "no arrow: \{send_middle_made(t)}"; if !(__mbt_aa_8163) { panic("assertion failed at send_button_node_wbtest.mbt:107: " + __mbt_aa_8164) } }
+  { let __mbt_aa_8251 = send_middle_made(t).contains("ui/src/controls/tool_node.mbt"); let __mbt_aa_8252 : String = "no arrow: \{send_middle_made(t)}"; if !(__mbt_aa_8251) { panic("assertion failed at send_button_node_wbtest.mbt:107: " + __mbt_aa_8252) } }
   starting.set(true)
   t.draw()
-  { let __mbt_aa_8165 = send_middle_made(t).contains("ui/src/controls/waiting.mbt"); let __mbt_aa_8166 : String = "no ring: \{send_middle_made(t)}"; if !(__mbt_aa_8165) { panic("assertion failed at send_button_node_wbtest.mbt:110: " + __mbt_aa_8166) } }
+  { let __mbt_aa_8253 = send_middle_made(t).contains("ui/src/controls/waiting.mbt"); let __mbt_aa_8254 : String = "no ring: \{send_middle_made(t)}"; if !(__mbt_aa_8253) { panic("assertion failed at send_button_node_wbtest.mbt:110: " + __mbt_aa_8254) } }
   starting.set(false)
   t.draw()
-  { let __mbt_aa_8167 = send_middle_made(t).contains("ui/src/controls/tool_node.mbt"); let __mbt_aa_8168 : String = "the arrow not back: \{send_middle_made(t)}"; if !(__mbt_aa_8167) { panic("assertion failed at send_button_node_wbtest.mbt:113: " + __mbt_aa_8168) } }
+  { let __mbt_aa_8255 = send_middle_made(t).contains("ui/src/controls/tool_node.mbt"); let __mbt_aa_8256 : String = "the arrow not back: \{send_middle_made(t)}"; if !(__mbt_aa_8255) { panic("assertion failed at send_button_node_wbtest.mbt:113: " + __mbt_aa_8256) } }
 }
