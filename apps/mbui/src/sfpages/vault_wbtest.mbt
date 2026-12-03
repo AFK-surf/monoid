@@ -328,7 +328,7 @@ test "after personal-lock replace on a fresh device (canRecoverReplaced): offers
       ("vaults", Json::array([])),
     ]),
   )
-  assert_true(vault_first_keys("ws1", Some(replaced)) == Some(["recover-replaced", "off-beside"]))
+  assert_true(vault_first_keys("ws1", Some(replaced)) == Some(["recover-replaced"]))
   let with_ws_vault = Json::object(
     Map::from_array([
       ("available", Json::boolean(true)),
@@ -361,6 +361,7 @@ test "after personal-lock replace on a fresh device (canRecoverReplaced): offers
     for words in ["发现旧受信任设备的个人密钥库", "使用恢复码", "开启密钥库"] {
       assert_true(t.find(words) is Some(_), msg="\{at}: \{words}")
     }
+    assert_true(t.find("密钥库未开启") is None, msg="\{at}: single recovery card replaces off-beside card")
     for drawn in t.words() {
       assert_true(!drawn.0.contains("个人锁") && !drawn.0.contains("共享调试"), msg="\{at}: \{drawn.0}")
     }

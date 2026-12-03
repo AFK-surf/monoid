@@ -230,7 +230,14 @@ fn vault_pending_recovery_node(b : @view.View, core : Core, ws : () -> String, v
   })
 }
 
-fn vault_recover_replaced_node(b : @view.View, core : Core, ws : () -> String) -> Unit {
+fn vault_recover_replaced_node(
+  b : @view.View,
+  core : Core,
+  here : () -> Here,
+  view : () -> @settings.Read,
+  with_setup? : Bool = false,
+) -> Unit {
+  let ws = fn() { here().workspace }
   @sf.page_card_node(b, footed=true, fn(k) {
     @sf.card_lines_node(
       k,
@@ -247,6 +254,17 @@ fn vault_recover_replaced_node(b : @view.View, core : Core, ws : () -> String) -
         card_words=true,
       )
       |> ignore
+      if with_setup {
+        @sf.button_node(
+          f,
+          fn() { @sf.t("android-settings.vault.turnOn") },
+          fn() { vault_setup_confirm(core, @signals.untracked(here), @signals.untracked(view).value, create_only=false) },
+          tone=Plain,
+          busy=fn() { is_doing(core, ["vault.setup"], [("workspace", ws())]) },
+          card_words=true,
+        )
+        |> ignore
+      }
     })
   })
 }
@@ -328,7 +346,7 @@ fn vault_library_block(
   match key {
     "pending-recovery" => vault_pending_recovery_node(b, core, ws, v)
     "recovery-lost" => @sf.page_card_node(b, fn(k) { @sf.card_lines_node(k, fn() { @sf.t("web-pages.vault.recoveryLost") }) })
-    "recover-replaced" => vault_recover_replaced_node(b, core, ws)
+    "recover-replaced" => vault_recover_replaced_node(b, core, here, fn() { { value: v(), error: None, version: 0 } })
     "requests" => {
       let requests = fn() { items(v(), "requests") }
       // (how many beside its title: sec_section's, 待批准 · 1 narrow, the accent's count beside it wide)
@@ -1468,7 +1486,7 @@ fn vault_first_keys(ws : String, v : Json?, include_discover? : Bool = false) ->
     // person has no vaults yet: keep showing 开启 so applying to join never flips the personal section into 暂无密钥 /
     // 全部密钥 / 已加密; on 密钥, discoverable workspace vaults appear below 开启 so unjoined members can apply or cancel)
     Some(_) if (!flag(v, "setUp") || (has(v, "hasRecovery") && !flag(v, "hasRecovery"))) && items(v, "vaults").is_empty() => {
-      let base = if flag(v, "canRecoverReplaced") { ["recover-replaced", "off-beside"] } else { ["off"] }
+      let base = if flag(v, "canRecoverReplaced") { ["recover-replaced"] } else { ["off"] }
       let out = with_pending(base)
       if include_discover {
         for row in items(v, "availableWorkspaceVaults") {
@@ -1501,7 +1519,7 @@ fn vault_first_node(
   match key {
     "words" => vault_words_node(b, core, ws)
     "pending-recovery" => vault_pending_recovery_node(b, core, ws, fn() { view().value })
-    "recover-replaced" => vault_recover_replaced_node(b, core, ws)
+    "recover-replaced" => vault_recover_replaced_node(b, core, here, view, with_setup=true)
     "waiting" =>
       @sf.waiting_node(b, fn(s) { shown(s, core.quiet(), Some(vaults_sample())) }, error=fn() {
         match view().error {
@@ -1554,7 +1572,7 @@ fn vault_personal_node(b : @view.View, core : Core, here : () -> Here) -> Unit {
 /// the card as the lesser way ("off-beside"): a station saying ever new geneses of its own never holds a vault back.
 /// The last 这不是我的 to be undone (`elsewhereUndoText`): its card ("elsewhere-undo") after the notice's, or first.
 fn vault_told_keys(v : Json?, keys : Array[String], library : Bool) -> Array[String] {
-  if !flag(v, "canSign") || !(library || keys.contains("off") || keys.contains("off-beside")) {
+  if !flag(v, "canSign") || !(library || keys.contains("off") || keys.contains("recover-replaced")) {
     return keys
   }
   let undo = if text(v, "elsewhereUndoText") != "" { ["elsewhere-undo"] } else { [] }
