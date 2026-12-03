@@ -43,7 +43,10 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
   concurrent writers on the same filesystem (`st_dev`) and fails closed if `disk_of_json`/`lstat_raw` fails. Early
   refusals, disk-budget breaches, write failures, handover drops (`SpoolGate::set(..., false)`/`reset` firing the
   in-flight stream's `CancelToken`), and peer membership revocations (`peer_exchanges_check`) abort immediately without
-  draining EOF, cleaning up `.part` files, fds, gate watches, and reserved budget. Only an admitted file's bytes move a
+  draining EOF, cleaning up `.part` files, fds, gate watches, and reserved budget (in mixed-version runs, a legacy
+  pre-duplex Pion sender that only reads after `Finish` may hit flow-control timeout on early rejection until upgraded;
+  current Pion and Node `peer.ts:534` senders read concurrently and receive the structured error immediately). Only an
+  admitted file's bytes move a
   read's deadline on (a head, a body in memory or refused bytes keep their 30 s); a stop answers every ask still queued
   and closes its file. Never hold a file's bytes whole in the plane. `station_sys.c` is compiled in this package alone,
   the lowest of the workspace's packages that uses `station_sys`: one above that lists it again links it twice.

@@ -631,17 +631,61 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
   }
   for id in self.net.active.keys() {
     let q = match self.net.active.get(id) { Some(v) => v; None => continue }
+    if q.stage is Reply || q.stage is ReplyBody || q.stage is End || q.stage is Handle { continue }
     if !revoked(q) { continue }
     q.cancel_reason = "peer membership changed"
     host_runtime::cancel(q.cancel)
+    // Retain a late-connect slot until completion so its arriving native handle is always closed.
+    if q.stage is Connect && q.connection < 0L {
+      q.let_go()
+      match q.answer { Some(reply) => { q.answer = None; deliver(reply, Err("peer membership changed")) }; None => () }
+      continue
+    }
     self.remove_active(q)
     if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
     self.end_exchange(q, Err("peer membership changed"))
   }
-  for token in self.net.waiting.keys() {
-    let q = match self.net.waiting.get(token) { Some(v) => v; None => continue }
-    if !revoked(q) { continue }
-    q.cancel_reason = "peer membership changed"
-    host_runtime::cancel(q.cancel)
+}
+
+fn Plane::active_tick(self : Plane, now : Int64) -> Unit {
+  let net = self.net
+  for id in net.active.keys() {
+    let q = match net.active.get(id) { Some(v) => v; None => continue }
+    if host_runtime::cancelled(q.cancel) {
+      // Exchanges already replying/finishing keep progressing to `End` (bounded by `q.deadline` below).
+      if q.stage is Reply || q.stage is ReplyBody || q.stage is End || q.stage is Handle {
+        if q.deadline <= now {
+          self.remove_active(q)
+          self.end_unreached(q, "peer request timed out")
+        }
+        continue
+      }
+      // Retain a late-connect slot until completion so its native handle is always closed.
+      if q.stage is Connect && q.connection < 0L {
+        let why = if q.cancel_reason != "" { q.cancel_reason } else { "stream cancelled" }
+        q.let_go()
+        match q.answer { Some(reply) => { q.answer = None; deliver(reply, Err(why)) }; None => () }
+        continue
+      }
+      self.remove_active(q)
+      q.let_go()
+      let why = if q.cancel_reason != "" { q.cancel_reason } else { "not taken here: not begun, or no longer coming" }
+      if q.answer.is_none() && q.listed.is_none() && q.stream >= 0L {
+        self.reply(q, station_mesh::encode_peer_answer_err(why, true), None)
+      } else {
+        if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
+        self.end_exchange(q, Err(why))
+      }
+      continue
+    }
+    if q.deadline > now { continue }
+    // A late connect resolves to a new native handle. Retain its slot until
+    // completion so the handle is always closed and retries remain bounded.
+    if q.stage is Connect && q.connection < 0L {
+      match q.answer { Some(reply) => { q.answer = None; reply.tell_unreached("the other station did not answer: its connection timed out") }; None => () }
+      continue
+    }
+    self.remove_active(q)
+    self.end_unreached(q, "peer request timed out")
   }
 }
