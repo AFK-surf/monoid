@@ -361,7 +361,7 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   const put = await ask(door, `/parts/peer/move.vault.put?from=${peer}`, { body: { method: "move.vault.put", workspace: "w1", ws: "w1", owner: "u2", plain: [plain], vault: kept, items: [item] } });
   assert.equal(put.status, 200, put.body);
   const counted = () => {
-    const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     try {
       const n = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
       return [n("SELECT count(*) AS n FROM vault_plain WHERE id = 'p2'"), n("SELECT count(*) AS n FROM vaults WHERE id = 'v2'"), n("SELECT count(*) AS n FROM vault_items WHERE id = 'i2'")];
@@ -378,7 +378,7 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   const asked = await ask(door, "/parts/hub/store.sessionChat", { body: ["s1"] });
   assert.equal(asked.status, 200, asked.body);
   await given("the session's chat names prepared by the copy index", () => {
-    const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     try {
       return (db.prepare("SELECT complete FROM session_chat_scopes WHERE session = 's1'").get() as { complete: number } | undefined)?.complete === 1;
     } finally {

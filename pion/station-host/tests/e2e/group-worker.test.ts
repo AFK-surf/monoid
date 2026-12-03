@@ -977,10 +977,11 @@ setTimeout(main, 120);
       mkdirSync(r5Ws, { recursive: true });
       const r5Token = randomBytes(16).toString("hex");
       const r5Db = new DatabaseSync(join(r5Data, "stillfail.db"), { timeout: 5000 });
+      let tRow!: { id: number };
       try {
         const nowMs = Date.now();
         r5Db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES('s_r5','grp-r5','thread','sp_r5','ada','claude','cc',NULL,NULL,?,?,?,?,'ws_home')").run(r5Ws, r5Token, nowMs, nowMs);
-        const tRow = r5Db.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('group:grp-r5','sp_r5','sp_r5','sp_r5','ada',?,'s_r5') RETURNING id").get(nowMs) as { id: number };
+        tRow = r5Db.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('group:grp-r5','sp_r5','sp_r5','sp_r5','ada',?,'s_r5') RETURNING id").get(nowMs) as { id: number };
         r5Db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,'s_r5','grp-r5',?)").run(tRow.id, nowMs);
       } finally {
         r5Db.close();
