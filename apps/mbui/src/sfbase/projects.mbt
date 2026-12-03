@@ -29,7 +29,7 @@ pub(all) enum ProjectFilter {
 }
 
 ///|
-/// Unified chat list query combining list tab filter, optional project grouping, and optional project/tag filters.
+/// Unified chat list query combining list tab filter, optional project grouping, and optional unread/project/tag filters.
 #derive(Eq)
 pub(all) struct ListQuery {
   /// "all" | "mine" | "watching" | "hidden"
@@ -38,12 +38,13 @@ pub(all) struct ListQuery {
   group_by : String
   project : ProjectFilter
   tag : String?
+  unread : Bool
 }
 
 ///|
 /// Default time-mode unfiltered list query for `filter`.
 pub fn default_list_query(filter : String) -> ListQuery {
-  { filter, group_by: "", project: All, tag: None }
+  { filter, group_by: "", project: All, tag: None, unread: false }
 }
 
 ///|
@@ -99,6 +100,10 @@ let project_filters : Map[String, ProjectFilter] = Map([])
 ///|
 // kept across runs: cleared by projects_reset (pages.mbt reset)
 let tag_filters : Map[String, String] = Map([])
+
+///|
+// kept across runs: cleared by projects_reset (pages.mbt reset)
+let unread_filters : Map[String, Bool] = Map([])
 
 ///|
 /// Serialized per-workspace group collapse state (`prefs.groupCollapsed[ws]`), matching `client/core-ts/src/prefs.ts`:
@@ -157,6 +162,7 @@ pub fn projects_reset() -> Unit {
   list_group_gen_seq.val = 0
   project_filters.clear()
   tag_filters.clear()
+  unread_filters.clear()
   group_collapse_overrides.clear()
   group_collapse_inflight.clear()
   group_collapse_queued.clear()
@@ -327,10 +333,30 @@ pub fn set_tag_filter(ws : String, tag : String?) -> Unit {
 }
 
 ///|
+pub fn unread_filter_of(ws : String) -> Bool {
+  projects_filter_tick.get() |> ignore
+  unread_filters.get(ws).unwrap_or(false)
+}
+
+///|
+pub fn set_unread_filter(ws : String, on : Bool) -> Unit {
+  if unread_filters.get(ws).unwrap_or(false) == on {
+    return
+  }
+  if on {
+    unread_filters[ws] = true
+  } else {
+    unread_filters.remove(ws)
+  }
+  bump_filter_tick()
+}
+
+///|
 pub fn clear_list_filters(ws : String) -> Unit {
-  let changed = project_filters.contains(ws) || tag_filters.contains(ws)
+  let changed = project_filters.contains(ws) || tag_filters.contains(ws) || unread_filters.contains(ws)
   project_filters.remove(ws)
   tag_filters.remove(ws)
+  unread_filters.remove(ws)
   if changed {
     bump_filter_tick()
   }
@@ -339,7 +365,7 @@ pub fn clear_list_filters(ws : String) -> Unit {
 ///|
 pub fn has_active_list_filters(ws : String) -> Bool {
   projects_filter_tick.get() |> ignore
-  project_filters.get(ws).unwrap_or(All) != All || tag_filters.contains(ws)
+  project_filters.get(ws).unwrap_or(All) != All || tag_filters.contains(ws) || unread_filters.get(ws).unwrap_or(false)
 }
 
 ///|
@@ -359,6 +385,7 @@ pub fn pane_list_query(src : Source, ws : String, filter : String) -> ListQuery 
     group_by,
     project: pf,
     tag: tag_filter_of(ws),
+    unread: unread_filter_of(ws),
   }
 }
 
@@ -375,7 +402,7 @@ pub fn pane_scroll_key(src : Source, ws : String, filter : String) -> String {
 }
 
 ///|
-/// Active `ListQuery` for workspace `ws`'s board view (inherits project/tag filters without `groupBy`).
+/// Active `ListQuery` for workspace `ws`'s board view (inherits unread/project/tag filters without `groupBy`).
 pub fn board_list_query(src : Source, ws : String) -> ListQuery {
   let filter = board_filter_of(src, ws)
   if projects_cap(src, ws) != On {
@@ -386,6 +413,7 @@ pub fn board_list_query(src : Source, ws : String) -> ListQuery {
     group_by: "",
     project: project_filter_of(ws),
     tag: tag_filter_of(ws),
+    unread: unread_filter_of(ws),
   }
 }
 

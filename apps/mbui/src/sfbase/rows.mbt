@@ -80,6 +80,9 @@ pub fn chats_params_query(scope : String, q : ListQuery) -> Map[String, Json] {
     Some(t) if t != "" => params["tag"] = Json::string(t)
     _ => ()
   }
+  if q.unread {
+    params["unread"] = Json::boolean(true)
+  }
   params
 }
 
@@ -92,7 +95,8 @@ pub fn chats_query_cache_key(scope : String, q : ListQuery) -> String {
     Named(n) => "p:" + n
   }
   let tf = q.tag.unwrap_or("")
-  scope + "\u{1}" + q.filter + "\u{1}" + q.group_by + "\u{1}" + pf + "\u{1}" + tf
+  let uf = if q.unread { "\u{1}r" } else { "" }
+  scope + "\u{1}" + q.filter + "\u{1}" + q.group_by + "\u{1}" + pf + "\u{1}" + tf + uf
 }
 
 ///|

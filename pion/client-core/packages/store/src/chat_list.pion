@@ -58,6 +58,17 @@ pub fn sql_chat_window() -> String {
   "ORDER BY c.pinned_at DESC, c.last_active DESC, instr(?1, char(1) || c.station || char(1)), c.ord, c.id LIMIT ?7"
 }
 
+pub fn sql_chat_unread_window() -> String {
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord " +
+  "FROM chat AS c INDEXED BY chat_unread " +
+  "WHERE c.archived = 0 AND c.unread = 1 AND instr(?1, char(1) || c.station || char(1)) > 0 " +
+  "AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) " +
+  "AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1) " +
+  "AND (?5 = '' OR c.thread IS NULL OR instr(?5, char(1) || c.station || char(2) || c.thread || char(1)) = 0) " +
+  "AND (?6 = '' OR c.session IS NULL OR instr(?6, char(1) || c.station || char(2) || c.session || char(1)) = 0) " +
+  "ORDER BY c.pinned_at DESC, c.last_active DESC, instr(?1, char(1) || c.station || char(1)), c.ord, c.id LIMIT ?7"
+}
+
 pub fn sql_chat_by_key() -> String {
   "SELECT station, archived, id, json FROM chat WHERE station = ? AND archived = ? AND id = ?"
 }
@@ -232,8 +243,8 @@ pub struct ThreadRecord {
   pub json : String
 }
 
-/// Query the first `limit` listed chats across `stations` via the `chat_recent` index.
-pub fn query_chat_window(db : sql::Sql, q : ChatWindowQuery) -> sql::SqlResult[Array[ChatWindowRow]] {
+/// Query the first `limit` listed chats across `stations` via `chat_recent` (or `chat_unread` when `unread_only` is true).
+pub fn query_chat_window(db : sql::Sql, q : ChatWindowQuery, unread_only : Bool = false) -> sql::SqlResult[Array[ChatWindowRow]] {
   if q.stations.length() == 0 || q.limit <= 0 {
     return sql::SqlResult::Ok([])
   }
@@ -246,7 +257,8 @@ pub fn query_chat_window(db : sql::Sql, q : ChatWindowQuery) -> sql::SqlResult[A
     base_codec::json_str(keyed_apart(q.apart_sessions)),
     base_codec::json_int(q.limit),
   ]
-  match db.all(sql_chat_window(), params=params) {
+  let stmt = if unread_only { sql_chat_unread_window() } else { sql_chat_window() }
+  match db.all(stmt, params=params) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       let out : Array[ChatWindowRow] = []
