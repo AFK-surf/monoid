@@ -485,7 +485,10 @@ jobs:
       - if: steps.made.outputs.made == '1'
         uses: actions/cache/restore@v4
         with:
-          path: libs/ui/out/win-arm64
+          path: |
+            libs/ui/out/win-arm64
+            libs/ui/out/mbc/win-arm64
+            libs/ui/out/webview2
           key: mbui-win-arm64-build-${{ needs.plan.outputs.sha }}
           restore-keys: mbui-win-arm64-build-
       - if: steps.made.outputs.made == '1'
