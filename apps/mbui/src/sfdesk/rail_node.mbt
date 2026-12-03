@@ -5,10 +5,10 @@
 //   - its top row the window's title bar where the window's buttons are in the app's top row (dragging the window);
 //   - its places (rail_place_node), scrolling where the window is short: each a ground under its icon (the pointer's
 //     ground eased in as it comes on, the lit place's), what waits in it hung on its corner, its tip, pressed its place,
-//     right clicked the rail's menu, moved by a drag while the rail is changed (or with ⌘ held), outlined with its −
-//     while it is;
-//   - at its foot what comes and goes (rail_transfers_node), the workspaces under the ＋ (rail_workspaces_node), and
-//     settings.
+//     right clicked the rail's menu, moved to another place in it by the hand (rail_reorder.mbt: a mouse's drag while the
+//     rail is changed or with ⌘ held, a finger's after a long press), outlined with its − while it is changed;
+//   - at its foot what comes and goes (rail_transfers_node), the workspaces under the ＋ (rail_workspaces_node: put in
+//     another order by the hand as its places are), and settings.
 //
 // What opens from it stays the old frame's (rail_overlays): the rail's menu beside the place it was asked on, where that
 // was as it was asked (rail_menu_from); 待处理's panel beside the bell, the ＋'s menu beside the ＋ and the list of what
@@ -207,6 +207,22 @@ fn rail_node(
         body.box(fn(col) {
           @sf.style_node(col, fn() { rail_places_col })
           col.padding(Is((rail_ground_in, 0.0, rail_ground_in, 0.0))) |> ignore
+          // (its places put in another order by the hand, kept as the rail: rail_keep)
+          let order = fn() {
+            match ws() {
+              Some(w) => rail_items(src, w.id)
+              None => []
+            }
+          }
+          let moved = RailReorder::new(col, cap, places, order, pitch=rail_pitch, side=rail_item_side, save=fn(place, to, done) {
+            guard @signals.untracked(ws) is Some(w) else { return done(false) }
+            let next = rail_items(src, w.id).filter(fn(x) { x != place })
+            next.insert(to, place)
+            rail_keep(src, w.id, next, answered=fn(r) {
+              @sfbase.answer_unread(r)
+              done(r is Ok(_))
+            })
+          })
           col.each(
             fn() {
               match ws() {
@@ -217,7 +233,7 @@ fn rail_node(
             fn(e) { (if e.0 { "1:" } else { "0:" }) + e.1 },
             fn(item, entry) {
               let (added, place) = entry.untracked()
-              rail_place_node(item, src, tips, place, added, at, under?, glass?=rail_glass)
+              rail_place_node(item, src, tips, moved, place, added, at, under?, glass?=rail_glass)
             },
           )
         })
@@ -295,8 +311,12 @@ priv struct RailKey {
 /// A key of the rail in `parent`: its 38 to press, its ground 30 square under its icon (`square`: the 30 square alone,
 /// a workspace's, its own to press), round as the rail's grounds are (`at`); the pointer's ground eased in as it comes
 /// on it, and while `rest` says so at rest, the lit one's while `on` (where `on` lights it: `lit`), its icon's ink with
-/// them (140 ms, lit while `on`); read out as a button saying `label`, beside it on hover its tip in `tips`. Pressed,
-/// `press`. What it draws in its ground by `body`. Its node.
+/// them (140 ms, lit while `on`); read out as a button saying `label`, beside it on hover its tip in `tips` (none while
+/// a key of the rail is lifted to be moved, nor after till the hand leaves it). Pressed, `press`. What it draws in its
+/// ground by `body`; over all of it while the hand is a finger, what `cover` makes (a list's hold that lifts it:
+/// RailReorder::cover). While
+/// `solid` says so (lifted over the others, or gliding into its slot over them), its ground on what the rail stands on,
+/// whole: what it passes over not seen through it. Its node.
 fn rail_key_node(
   parent : @view.View,
   tips : @sf.TipLayer,
@@ -310,6 +330,9 @@ fn rail_key_node(
   square? : Bool = false,
   rest? : () -> Bool = fn() { false },
   lit? : Bool = true,
+  cover? : (@view.View) -> Unit,
+  cover_on? : () -> Bool = fn() { true },
+  solid? : () -> Bool = fn() { false },
 ) -> @view.View {
   // (the library's block pressed as a whole, @headless.button's: read out a button, Enter and Space pressing it, its
   // focus ring round it)
@@ -329,7 +352,7 @@ fn rail_key_node(
     }
     let ink = @motion.hover_fade(item, fn() { on() || (able() && @sf.lit_node(item)) }, duration_ms=@sf.dur_ms)
     if tipped {
-      @sf.tip_node(tips, item, label, side=Right) |> ignore
+      @sf.tip_node(tips, item, label, side=Right, pressed=fn() { item.pressed() || wide.rail_drag.get() != "" }) |> ignore
     }
     let grounded = fn(sq : @view.View) {
       rail_round_node(sq, at)
@@ -340,10 +363,15 @@ fn rail_key_node(
         let lit = if wide.closed.get() { @sf.alpha(t.p.text, lit_in_bar) } else { t.p.selected }
         let h = dmax(hover(), if rest() { 1.0 } else { 0.0 })
         let o = chosen()
-        if h <= 0.0 && o <= 0.0 {
+        let g = if h <= 0.0 && o <= 0.0 {
           0L
         } else {
           @sf.over(@sf.alpha(t.p.hover, h * (1.0 - o)), @sf.alpha(lit, o))
+        }
+        if solid() {
+          @sf.over(at().under, g)
+        } else {
+          g
         }
       }))
       |> ignore
@@ -363,6 +391,21 @@ fn rail_key_node(
         grounded(sq)
       })
       |> ignore
+    }
+    // (the cover there while the hand is a finger, what a long press is a finger's: as large as the key and half the
+    // gap round it, its neighbour's meeting it)
+    match cover {
+      Some(f) =>
+        item.show(fn() { !@sf.pointer_rests() && cover_on() }, fn(c) {
+          let side = (if square { rail_sq_side } else { rail_item_side }) + rail_gap
+          c
+          .over(Is(true), edges=(Some(-rail_gap / 2.0), Some(-rail_gap / 2.0), None, None))
+          .width(Is(Some(side)))
+          .height(Is(Some(side)))
+          |> ignore
+          f(c)
+        })
+      None => ()
     }
   })
 }
@@ -440,14 +483,16 @@ fn rail_dot_node(ring : @view.View) -> Unit {
 ///|
 /// One place of the rail in `item`, where `at` says the rail is drawn: its icon (the stations' their glyph), what waits on
 /// it hung on its corner (a list's rows' mark while the sidebar is folded; 待处理's red dot); pressed, its page (the
-/// lit place pressed again: its sidebar folded or opened); right clicked, the rail's menu beside it; dragged up or down
-/// while the rail is changed or with ⌘ held as it was pressed, to another place in the rail; while the rail is changed,
-/// outlined, its − at its top left corner. Its tip, or 对话's and 用量's card as the pointer rests on it. `added`: the
-/// place in view added at the places' foot (rail_shown_entries), not dragged.
+/// lit place pressed again: its sidebar folded or opened); right clicked, the rail's menu beside it; moved up or down by
+/// the hand to another place in the rail (`moved`'s: a mouse's drag while the rail is changed or with ⌘ held as it was
+/// pressed, a finger's after a long press); while the rail is changed, outlined, its − at its top left corner. Its tip,
+/// or 对话's and 用量's card as the pointer rests on it. `added`: the place in view added at the places' foot
+/// (rail_shown_entries), not moved.
 fn rail_place_node(
   item : @view.View,
   src : Source,
   tips : @sf.TipLayer,
+  moved : RailReorder,
   place : String,
   added : Bool,
   at : () -> RailAt,
@@ -456,67 +501,8 @@ fn rail_place_node(
 ) -> Unit {
   let ws = fn() { @sfbase.workspace_in_view(src).0 }
   let t = fn() { @sf.theme() }
-  // (as its key went down, whether ⌘ was held; how far the hold had gone as this place took it over from its key: each
-  // said at that event)
+  // (as its key went down, whether ⌘ was held: said at that event)
   let cmd_down = Ref(false)
-  let claimed = Ref(false)
-  let claimed_dy = Ref(0.0)
-  item
-  // moved with its drag
-  .offset(By(fn() {
-    match wide.rail_drag.get() {
-      Some((p, _, dy)) if !added && p == place && dy.abs() > rail_slop => (0.0, dy)
-      _ => (0.0, 0.0)
-    }
-  }))
-  // dragged up or down past the slop while the rail is changed or with ⌘ held as it was pressed: the hold taken over
-  // from its key (whose press is called off), to another place in the rail, the others as they were until let go (not
-  // the one in view added at their foot: not the rail's, not moved)
-  .claims(fn(_, dy) {
-    let takes = !added && dy.abs() > rail_slop && (wide.editing.untracked() || cmd_down.val)
-    if takes {
-      claimed.val = true
-      claimed_dy.val = dy
-    }
-    takes
-  })
-  .on_drag(fn(d) {
-    match d.kind {
-      Down => {
-        let y0 = d.wy - claimed_dy.val
-        wide.rail_drag.set(Some((place, y0, d.wy - y0)))
-      }
-      Moved =>
-        match wide.rail_drag.get() {
-          Some((p, y0, _)) if p == place => wide.rail_drag.set(Some((p, y0, d.wy - y0)))
-          _ => ()
-        }
-      Up =>
-        match wide.rail_drag.get() {
-          Some((p, y0, _)) if p == place => {
-            // let go: its place by how far it went
-            let dy = d.wy - y0
-            wide.rail_drag.set(None)
-            guard ws() is Some(w) else { return }
-            let places = rail_items(src, w.id)
-            let from = places.search(place).unwrap_or(0)
-            let to = dmax(0.0, dmin((places.length() - 1).to_double(), from.to_double() + (dy / rail_pitch).round())).to_int()
-            if to != from {
-              let next = places.filter(fn(x) { x != place })
-              next.insert(to, place)
-              rail_keep(src, w.id, next)
-            }
-          }
-          _ => ()
-        }
-      Off =>
-        match wide.rail_drag.get() {
-          Some((p, _, _)) if p == place => wide.rail_drag.set(None)
-          _ => ()
-        }
-    }
-  })
-  |> ignore
   rail_drawn[place] = item
   item.owns(fn() {
     match rail_drawn.get(place) {
@@ -595,7 +581,12 @@ fn rail_place_node(
       None => false
     }
   }
-  let key = rail_key_node(item, tips, at, on, label, press, fn(k) {
+  let cover = if added { None } else { Some(fn(c : @view.View) { moved.cover(place, c) }) }
+  let key = rail_key_node(item, tips, at, on, label, press, rest=fn() { moved.lifted(place) }, cover?, cover_on=fn() {
+    wide.editing.get()
+  }, solid=fn() {
+    moved.solid(place)
+  }, fn(k) {
     if place == "stations" {
       // the stations at a glance (20)
       @sf.station_glyph_node(
@@ -624,22 +615,21 @@ fn rail_place_node(
       rail_hung_node(m, at, fn() { 1.0 }, rail_dot_node, under?, glass?)
     })
   })
+  // dragged up or down past the slop by a mouse while the rail is changed or with ⌘ held as it was pressed, or by a
+  // finger while the rail is changed (at once, or once a long press lifted it; else a finger's long press is the
+  // tree's, its menu): to another place in the rail (not the one in view added at their foot: not the rail's, not
+  // moved)
+  if !added {
+    moved.row(place, item, key, item, fn() { wide.editing.untracked() || cmd_down.val }, at_once=fn() {
+      wide.editing.untracked()
+    })
+  }
   // right clicked, the rail's menu beside it (its key's: the node a press there finds)
   key.on_menu(fn(_) { wide.rail_menu.set(Some((place, Some(item.placed_window_now())))) }) |> ignore
-  // (as its key goes down, said at that event: pressed while the rail is changed or with ⌘ held, its drag begun, not
-  // moved yet (where from, as the hold is taken over past the slop); let go or called off with none taken over, over)
+  // (as its key goes down, said at that event: whether ⌘ is held)
   key.reacts(fn() { key.pressed() }, fn(down) {
     if down {
       cmd_down.val = (@ui.mods_held() & @ui.mod_cmd) != 0
-      claimed.val = false
-      if !added && (wide.editing.untracked() || cmd_down.val) {
-        wide.rail_drag.set(Some((place, 0.0, 0.0)))
-      }
-    } else if !claimed.val {
-      match wide.rail_drag.untracked() {
-        Some((p, _, _)) if p == place => wide.rail_drag.set(None)
-        _ => ()
-      }
     }
   })
   // while the rail is changed: outlined, dashed, its − at its top left corner (taking it out, while another is left)
@@ -829,8 +819,6 @@ fn rail_workspaces_node(
       body.box(fn(col) {
         @sf.style_node(col, fn() { rail_ws_list })
         col.padding(Is((rail_ground_in + rail_ground_in, rail_ground_in, rail_ground_in, rail_ground_in))) |> ignore
-        let rows : Map[String, @view.View] = Map([])
-        let dragging = @signals.signal("", same=fn(a, b) { a == b })
         // the ＋
         let add = rail_key_node(
           col,
@@ -869,6 +857,11 @@ fn rail_workspaces_node(
         // comes to be in view or stops)
         let by_id = col.keyed_by(fn() { @sfbase.workspace_in_view(src).1 }, fn(x) { x.id })
         let here_is = col.selected(fn() { ws().map(fn(w) { w.id }) })
+        // (put in another order by the hand, kept per device: @sfbase.move_workspace, into the slot of the one there)
+        let moved = RailReorder::new(col, cap, list, fn() { by_id.keys() }, pitch=rail_ws_pitch, side=rail_sq_side, save=fn(id, to, done) {
+          guard @signals.untracked(fn() { by_id.keys() }).get(to) is Some(onto) else { return done(false) }
+          @sfbase.move_workspace(src, id, onto, done~)
+        })
         col.each(
           fn() { by_id.keys() },
           fn(id) { id },
@@ -900,6 +893,9 @@ fn rail_workspaces_node(
               },
               square=true,
               lit=false,
+              rest=fn() { moved.lifted(id) },
+              cover=fn(c) { moved.cover(id, c) },
+              solid=fn() { moved.solid(id) },
               fn(k) {
                 // a letter's square or a mark: bare at rest as the switcher's rows have it, pointed at only the rail's
                 // hover ground, no hairline ring round it (as every other key of the rail)
@@ -936,7 +932,7 @@ fn rail_workspaces_node(
                 })
               },
             )
-            workspace_drag(row, key, src, id, rows, cap, list, dragging)
+            moved.row(id, row, key, key, fn() { true })
             // A workspace has no place to remove, but the rail's menu still opens beside the workspace asked on.
             key.on_menu(fn(_) { wide.rail_menu.set(Some(("", Some(key.placed_window_now())))) }) |> ignore
           },
@@ -981,6 +977,10 @@ let rail_letter : @ui.TextStyle = @ui.text_style(size=Ui, weight=Semibold, color
 /// The workspaces' column: 6 between.
 // kept across runs: a value (no field of it changes)
 let rail_ws_list : @ui.Style = @ui.css("gap=S1_5")
+
+///|
+/// A workspace's square to the next: its 30 and the 6 between (rail_ws_list's gap).
+let rail_ws_pitch : Double = rail_sq_side + @ui.Space::S1_5.px()
 
 ///|
 /// The bar at the left of the workspace in view: 8 down its square, 6 out past it, 3 by 14, its corner 2.

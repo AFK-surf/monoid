@@ -479,8 +479,13 @@ fn rail_go_told(src : Source, w : Workspace, place : String, tell : (String, () 
 ///|
 /// The rail kept (`prefs.set {rails: {workspace: [...]}}`, on this device); while 实验性功能's 对话列表看板视图 is on, 看板's
 /// place apart (board_rail_key: where it stands among the rest, "closed" where it is not in `items`, nothing where it
-/// stands where it starts), in the same change.
-fn rail_keep(src : Source, ws : String, items : Array[String]) -> Unit {
+/// stands where it starts), in the same change; its answer told to `answered`.
+fn rail_keep(
+  src : Source,
+  ws : String,
+  items : Array[String],
+  answered? : (Result[Json, Json]) -> Unit = @sfbase.answer_unread,
+) -> Unit {
   let rest = items.filter(fn(i) { i != "board" })
   let said : Map[String, Json] = { "rails": Json::object(Map::from_array([(ws, Json::array(rest.map(fn(i) { Json::string(i) })))])) }
   if @sfbase.board_feature.get() {
@@ -491,7 +496,7 @@ fn rail_keep(src : Source, ws : String, items : Array[String]) -> Unit {
     }
     said["sidebars"] = Json::object(Map::from_array([(board_rail_key(ws), at)]))
   }
-  (src.call)("prefs.set", Json::object(said), @sfbase.answer_unread)
+  (src.call)("prefs.set", Json::object(said), answered)
 }
 
 ///|

@@ -1,0 +1,543 @@
+// The rail's lists put in another order by the hand (sfdesk's rail_reorder.mbt), each frame: the key held drawn where
+// the hand has it from where it went down, within its list and what scrolls it; those it passes making way without a
+// step; let go, gliding into its slot, the order kept, nothing jumping as the order comes back; a finger's long press
+// lifting it (felt), a finger's swipe scrolling, a finger held and let go asking for its menu; no tip meanwhile.
+
+///|
+/// The key named `label`'s middle as it is drawn now.
+fn rr_mid(t : @ui.Tester, label : String) -> (Double, Double) {
+  let (x, y, w, h) = t.query(Button, label~).unwrap().rect
+  (x + w / 2.0, y + h / 2.0)
+}
+
+///|
+/// Whether a frame may step what makes way or glides this far, at most (points): what the spring moves in a 60 fps frame
+/// at its fastest, over a slot (rows making way: @motion.move_damped), with room. A frame `dt` ms long at another rate
+/// may step as much more or less (rr_step).
+let rr_step_most : Double = 8.0
+
+///|
+/// A step of `d` points in a frame `dt` ms long, as much as it would be in a 60 fps frame at that speed (what
+/// rr_step_most bounds).
+fn rr_step(d : Double, dt : Double) -> Double {
+  if dt <= 0.0 {
+    d
+  } else {
+    d * (1000.0 / 60.0) / dt
+  }
+}
+
+///|
+/// A frame drawn on `t`: how long it was (ms).
+fn rr_frame(t : @ui.Tester) -> Double {
+  let t0 = t.time()
+  t.frame()
+  t.time() - t0
+}
+
+///|
+/// Whether key `held` is drawn over key `under` where they overlap, read off the last frame's instances: its ground
+/// drawn after the other's ground and all drawn after that before the next ground (the other's mark, letter or icon)
+/// (true where they do not overlap).
+fn rr_drawn_over(t : @ui.Tester, held : String, under : String) -> Bool {
+  let ground = fn(label : String) {
+    let (kx, ky, kw, kh) = t.query(Button, label~).unwrap().rect
+    let side = if kw > 34.0 { 30.0 * kw / 38.0 } else { kw }
+    (kx + (kw - side) / 2.0, ky + (kh - side) / 2.0, side)
+  }
+  let (hx, hy, hs) = ground(held)
+  let (ux, uy, us) = ground(under)
+  if hy + hs <= uy + 1.0 || uy + us <= hy + 1.0 {
+    return true
+  }
+  let ins = t.drawn_instances()
+  let is_ground = fn(a : Array[Double]) { a[5].to_int() == 0 && a[11] > 0.01 }
+  let at = fn(gx : Double, gy : Double, side : Double) {
+    let mut found = -1
+    for i, a in ins {
+      if is_ground(a) &&
+        (a[0] - gx).abs() < 1.0 &&
+        (a[1] - gy).abs() < 1.0 &&
+        (a[2] - side).abs() < 1.0 &&
+        (a[3] - side).abs() < 1.0 {
+        found = i
+      }
+    }
+    found
+  }
+  let h0 = at(hx, hy, hs)
+  let u0 = at(ux, uy, us)
+  if h0 < 0 || u0 < 0 {
+    return false
+  }
+  // (the other's own: from its ground to the next ground drawn)
+  let mut u1 = ins.length()
+  for i in (u0 + 1)..<ins.length() {
+    if is_ground(ins[i]) {
+      u1 = i
+      break
+    }
+  }
+  h0 >= u1
+}
+
+///|
+/// Every drawn piece of the key named `label` as it is drawn now (its ground, its letter, mark or icon, its bar) cut by
+/// what clips it: what was cut, else "". Its ground is the 30 square in its middle (a place's 38 key round it, what
+/// the rail being changed draws round that its own, cut as ever at the list's ends).
+fn rr_cut(t : @ui.Tester, label : String) -> String {
+  let (kx, ky, kw, kh) = t.query(Button, label~).unwrap().rect
+  // (its ground as drawn now: as much larger than 30 as the key is than it was laid out)
+  let side = if kw > 34.0 { 30.0 * kw / 38.0 } else { kw }
+  let (gx, gy) = (kx + (kw - side) / 2.0, ky + (kh - side) / 2.0)
+  let mut cut = ""
+  for a in t.drawn_instances() {
+    let (x, y, w, h) = (a[0], a[1], a[2], a[3])
+    if a[5].to_int() == 12 || w <= 0.0 || h <= 0.0 || a[11] <= 0.01 {
+      continue
+    }
+    // (within its ground as it is drawn, or its bar beside it: what is its)
+    if x < gx - rail_bar_room - 0.5 || x + w > gx + side + 0.5 || y < gy - 0.5 || y + h > gy + side + 0.5 {
+      continue
+    }
+    let (c0, c1, c2, c3) = (a[16], a[17], a[18], a[19])
+    if x < c0 - 0.01 || y < c1 - 0.01 || x + w > c2 + 0.01 || y + h > c3 + 0.01 {
+      cut = cut + " (\{x},\{y} \{w}x\{h}) by (\{c0},\{c1},\{c2},\{c3})"
+    }
+  }
+  cut
+}
+
+///|
+/// How far out of its key's left the bar of the workspace in view is drawn (sfdesk's rail_bar_out and its width).
+let rail_bar_room : Double = 10.0
+
+///|
+/// How far the hand goes before a key is taken from it (sfdesk's rail_slop).
+let rr_slop : Double = 4.0
+
+///|
+/// A wide window `w` by `h` (on `platform`), held by a finger or the mouse, the rail at rest.
+fn rr_tester(calls : Array[Made], w : Double, h : Double, platform : Int, finger : Bool) -> @ui.Tester {
+  let t = wide_tester(calls, w~, h~, platform~)
+  t.host_says_finger(Some(finger))
+  t.run_for(@ui.move_most_ms)
+  t
+}
+
+///|
+/// What a drag along a list said each frame, and of the list's other keys how far each frame stepped them at most.
+priv struct RrSeen {
+  // (the key held: its middle each frame and where the hand had it)
+  mut most_off : Double
+  mut most_step : Double
+  mut cuts : String
+  // (frames it was taken by the hand but not drawn lifted)
+  mut unlifted : Int
+  // (frames it was drawn under one of the others it overlapped)
+  mut under : Int
+}
+
+///|
+/// Held by the hand at the middle of `label` (a finger: held still a long press first; a mouse: pointed at first), moved
+/// along `path` (from where it went down, a step a frame), let go at its end and drawn till it rests: each frame the key
+/// drawn where the hand has it (clamped to `lo` … `hi`, the middles of the list's first and last slots, once it is
+/// taken: past the slop, or lifted), the others (`others`) stepping no more than a spring does, nothing of the key cut.
+fn rr_drag(
+  t : @ui.Tester,
+  label : String,
+  others : Array[String],
+  path : Array[(Double, Double)],
+  lo : Double,
+  hi : Double,
+  finger : Bool,
+) -> RrSeen {
+  let (sx, sy) = rr_mid(t, label)
+  let seen : RrSeen = { most_off: 0.0, most_step: 0.0, cuts: "", unlifted: 0, under: 0 }
+  let before = Map::from_array(others.map(fn(o) { (o, rr_mid(t, o).1) }))
+  let step = fn(dt : Double) {
+    for o in others {
+      let y = rr_mid(t, o).1
+      let d = rr_step((y - before.get(o).unwrap()).abs(), dt)
+      if d > seen.most_step {
+        seen.most_step = d
+      }
+      before[o] = y
+      if @sfdesk.wide.rail_drag.get() != "" && !rr_drawn_over(t, label, o) {
+        seen.under = seen.under + 1
+      }
+    }
+    let c = rr_cut(t, label)
+    if c != "" {
+      seen.cuts = seen.cuts + " [\{label}" + c + "]"
+    }
+  }
+  if finger {
+    t.touch_at(0, sx, sy, t.time())
+    t.run_for(@ui.long_press_ms + 1.0)
+  } else {
+    t.move_to(sx, sy)
+    t.frame()
+    t.touch_at(0, sx, sy, t.time())
+    t.frame()
+  }
+  // (taken past the slop: a mouse's drag, or a finger's once it lifted it; till then where it is)
+  let mut taken = false
+  let mut last = (sx, sy)
+  for d in path {
+    let (px, py) = (sx + d.0, sy + d.1)
+    if d.0.abs() > rr_slop || d.1.abs() > rr_slop {
+      taken = true
+    }
+    t.touch_at(1, px, py, t.time())
+    let dt = rr_frame(t)
+    last = (px, py)
+    let want = if taken { dmax(lo, dmin(hi, py)) } else { sy }
+    let off = (rr_mid(t, label).1 - want).abs()
+    if off > seen.most_off {
+      seen.most_off = off
+    }
+    if taken && @sfdesk.wide.rail_drag.get() == "" {
+      seen.unlifted = seen.unlifted + 1
+    }
+    step(dt)
+  }
+  t.touch_at(2, last.0, last.1, t.time())
+  let others_and_it = others.copy()
+  others_and_it.push(label)
+  let at = Map::from_array(others_and_it.map(fn(o) { (o, rr_mid(t, o).1) }))
+  let t0 = t.time()
+  while t.time() - t0 < @ui.move_most_ms + 100.0 {
+    let dt = rr_frame(t)
+    for o in others_and_it {
+      let y = rr_mid(t, o).1
+      let d = rr_step((y - at.get(o).unwrap()).abs(), dt)
+      if d > seen.most_step {
+        seen.most_step = d
+      }
+      at[o] = y
+    }
+    let c = rr_cut(t, label)
+    if c != "" {
+      seen.cuts = seen.cuts + " [let go: \{label}" + c + "]"
+    }
+  }
+  t.run_for(@ui.move_most_ms)
+  seen
+}
+
+///|
+/// A path from `from` to `to`, `steps` steps.
+fn rr_line(from : (Double, Double), to : (Double, Double), steps : Int) -> Array[(Double, Double)] {
+  Array::makei(steps, fn(i) {
+    let f = (i + 1).to_double() / steps.to_double()
+    (from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f)
+  })
+}
+
+///|
+/// The workspaces' order the last prefs.set said, if one did.
+fn rr_ws_order(calls : Array[Made]) -> Array[String]? {
+  let said = named(calls, "prefs.set").filter(fn(c) { field(Some(c.params), "workspaceOrder") is Some(_) })
+  match said.last() {
+    Some(c) =>
+      Some(
+        items(Some(c.params), "workspaceOrder").map(fn(j) {
+          match j {
+            String(p) => p
+            _ => ""
+          }
+        }),
+      )
+    None => None
+  }
+}
+
+///|
+test "a workspace dragged by a mouse (1280x800) or a finger after a long press (an iPad, 1024x768): drawn where the hand has it, within its list, past the ＋ and the foot and across, never cut; let go, glides into the slot it went to, nothing jumping" {
+  for cfg in [(1280.0, 800.0, 0, false), (1024.0, 768.0, 1, true), (1366.0, 1024.0, 1, true)] {
+    let (w, h, platform, finger) = cfg
+    let calls : Array[Made] = []
+    let t = rr_tester(calls, w, h, platform, finger)
+    let lo = rr_mid(t, "星火工作室").1
+    let hi = rr_mid(t, "个人").1
+    // up past the ＋ and over, down past the foot, across both ways, back up a slot
+    let path = rr_line((0.0, 0.0), (0.0, -100.0), 40)
+    path.append(rr_line((0.0, -100.0), (0.0, 80.0), 40))
+    path.append(rr_line((0.0, 80.0), (60.0, 0.0), 12))
+    path.append(rr_line((60.0, 0.0), (-60.0, -10.0), 12))
+    path.append(rr_line((-60.0, -10.0), (0.0, hi - lo - 6.0), 10))
+    path.append(rr_line((0.0, hi - lo - 6.0), (0.0, lo - hi), 12))
+    let seen = rr_drag(t, "个人", ["星火工作室"], path, lo, hi, finger)
+    let tag = "\{w}x\{h} finger=\{finger}"
+    assert_true(seen.most_off < 0.01, msg="\{tag}: the key held off the hand by \{seen.most_off}")
+    assert_true(seen.most_step <= rr_step_most, msg="\{tag}: a key stepped \{seen.most_step} in a frame")
+    assert_eq(seen.cuts, "", msg="\{tag}: cut")
+    assert_eq(seen.unlifted, 0, msg="\{tag}: lifted all the way")
+    assert_eq(seen.under, 0, msg="\{tag}: drawn over those it overlaps")
+    assert_true(rr_ws_order(calls) is Some(_), msg="\{tag}: kept")
+    assert_true(rr_mid(t, "个人").1 < rr_mid(t, "星火工作室").1, msg="\{tag}: moved")
+    assert_eq(rr_mid(t, "个人").1, lo, msg="\{tag}: in the first slot")
+    assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="\{tag}: set down")
+  }
+}
+
+///|
+test "places dragged while the rail is changed: let go between two slots, past the first or past the last, each lands in the nearest slot, those passed made way" {
+  let calls : Array[Made] = []
+  let t = rr_tester(calls, 1280.0, 800.0, 0, false)
+  @sfdesk.wide.editing.set(true)
+  t.run_for(@ui.move_most_ms)
+  let names = ["待处理", "对话", "文件", "远程", "Station：Station", "Profile", "连接", "用量"]
+  let lo = rr_mid(t, names[0]).1
+  let hi = rr_mid(t, names[names.length() - 1]).1
+  let kept = fn() {
+    let said = named(calls, "prefs.set").filter(fn(c) { field(Some(c.params), "rails") is Some(_) })
+    match said.last() {
+      Some(c) =>
+        items(field(Some(c.params), "rails"), "ws1").map(fn(j) {
+          match j {
+            String(p) => p
+            _ => ""
+          }
+        })
+      None => []
+    }
+  }
+  // 文件 down a slot and most of the gap after it (1.45 slots): the next slot
+  let others = names.filter(fn(n) { n != "文件" })
+  let seen = rr_drag(t, "文件", others, rr_line((0.0, 0.0), (0.0, @sfdesk.rail_pitch * 1.45), 16), lo, hi, false)
+  assert_true(seen.most_off < 0.01 && seen.most_step <= rr_step_most && seen.cuts == "" && seen.under == 0, msg="\{Repr(seen.most_off)} \{Repr(seen.most_step)} \{seen.cuts} under \{seen.under}")
+  assert_eq(kept().search("files"), Some(3), msg="into the gap: \{Repr(kept())}")
+  // 文件 (now 4th) up far past the first: the first slot
+  let seen = rr_drag(t, "文件", others, rr_line((0.0, 0.0), (0.0, -400.0), 24), lo, hi, false)
+  assert_true(seen.most_off < 0.01 && seen.most_step <= rr_step_most && seen.cuts == "" && seen.under == 0, msg="\{Repr(seen.most_off)} \{Repr(seen.most_step)} \{seen.cuts} under \{seen.under}")
+  assert_eq(kept().search("files"), Some(0), msg="past the first: \{Repr(kept())}")
+  // and down far past the last: the last slot
+  let seen = rr_drag(t, "文件", others, rr_line((0.0, 0.0), (0.0, 600.0), 24), lo, hi, false)
+  assert_true(seen.most_off < 0.01 && seen.most_step <= rr_step_most && seen.cuts == "" && seen.under == 0, msg="\{Repr(seen.most_off)} \{Repr(seen.most_step)} \{seen.cuts} under \{seen.under}")
+  assert_eq(kept().search("files"), Some(7), msg="past the last: \{Repr(kept())}")
+  assert_eq(rr_mid(t, "文件").1, hi, msg="drawn in the last slot")
+  @sfdesk.wide.editing.set(false)
+}
+
+///|
+test "a place held by a finger a long press and moved a slot down while the rail is changed (an iPad): lifted, felt, moved there; one let go without moving: its menu, no move; the rail not being changed, a finger's long press its menu at once, as ever" {
+  let calls : Array[Made] = []
+  let t = rr_tester(calls, 1024.0, 768.0, 1, true)
+  @sfdesk.wide.editing.set(true)
+  t.run_for(@ui.move_most_ms)
+  let names = ["待处理", "对话", "文件", "远程", "Station：Station", "Profile", "连接", "用量"]
+  let lo = rr_mid(t, names[0]).1
+  let hi = rr_mid(t, names[names.length() - 1]).1
+  let others = names.filter(fn(n) { n != "文件" })
+  let seen = rr_drag(t, "文件", others, rr_line((0.0, 0.0), (0.0, @sfdesk.rail_pitch), 12), lo, hi, true)
+  assert_true(seen.most_off < 0.01 && seen.most_step <= rr_step_most && seen.cuts == "" && seen.under == 0, msg="\{Repr(seen.most_off)} \{Repr(seen.most_step)} \{seen.cuts} under \{seen.under}")
+  assert_true(t.haptics().contains(LongPress), msg="felt as it lifted")
+  let said = named(calls, "prefs.set").filter(fn(c) { field(Some(c.params), "rails") is Some(_) })
+  assert_eq(said.length(), 1)
+  assert_eq(items(field(Some(said[0].params), "rails"), "ws1")[3], Json::string("files"))
+  assert_true(@sfdesk.wide.rail_menu.get() is None, msg="no menu for a move")
+  // held still and let go: its menu, as a right click there
+  let (x, y) = rr_mid(t, "远程")
+  t.touch_at(0, x, y, t.time())
+  t.run_for(@ui.long_press_ms + 1.0)
+  assert_eq(@sfdesk.wide.rail_drag.get(), "remote", msg="lifted")
+  assert_true(@sfdesk.wide.rail_menu.get() is None, msg="no menu while held")
+  t.touch_at(2, x, y, t.time())
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sfdesk.wide.rail_menu.get() is Some(("remote", _)), msg="its menu once let go")
+  assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="set down")
+  assert_eq(named(calls, "prefs.set").filter(fn(c) { field(Some(c.params), "rails") is Some(_) }).length(), 1)
+  // the rail not being changed: a finger's long press on a place is the tree's, its menu while it is held, nothing lifted
+  @sfdesk.wide.rail_menu.set(None)
+  @sfdesk.wide.editing.set(false)
+  t.run_for(@ui.move_most_ms)
+  let (x, y) = rr_mid(t, "文件")
+  t.touch_at(0, x, y, t.time())
+  t.run_for(@ui.long_press_ms + 50.0)
+  assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="not lifted outside the rail being changed")
+  assert_true(@sfdesk.wide.rail_menu.get() is Some(("files", _)), msg="its menu at the hold")
+  t.touch_at(2, x, y, t.time())
+  t.run_for(@ui.move_most_ms)
+  assert_eq(named(calls, "prefs.set").filter(fn(c) { field(Some(c.params), "rails") is Some(_) }).length(), 1)
+}
+
+///|
+test "a workspace a finger swipes at once (an iPad): not lifted, not moved, no menu; a mouse's slow click on one: its press" {
+  let calls : Array[Made] = []
+  let t = rr_tester(calls, 1024.0, 768.0, 1, true)
+  let (sx, sy) = rr_mid(t, "个人")
+  t.touch_at(0, sx, sy, t.time())
+  t.frame()
+  for d in rr_line((0.0, 0.0), (0.0, -40.0), 8) {
+    t.touch_at(1, sx, sy + d.1, t.time())
+    t.frame()
+    assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="not lifted by a swipe")
+  }
+  t.touch_at(2, sx, sy - 40.0, t.time())
+  t.run_for(@ui.move_most_ms)
+  assert_true(rr_ws_order(calls) is None, msg="a swipe moved nothing")
+  assert_true(@sfdesk.wide.rail_menu.get() is None)
+  assert_true(rr_mid(t, "个人").1 > rr_mid(t, "星火工作室").1)
+  // a mouse held still on 个人 longer than a long press and let go on it: pressed (switched to it), not lifted
+  t.host_says_finger(Some(false))
+  t.move_to(sx, sy)
+  t.frame()
+  let picked = app.picked.get()
+  t.touch_at(0, sx, sy, t.time())
+  t.run_for(@ui.long_press_ms + 100.0)
+  assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="a mouse lifts nothing by holding")
+  t.touch_at(2, sx, sy, t.time())
+  t.run_for(@ui.move_most_ms)
+  assert_true(app.picked.get() != picked, msg="pressed: switched to it")
+}
+
+///|
+test "no tip of the rail while a key is dragged, nor on it after it is let go till the pointer leaves it" {
+  let calls : Array[Made] = []
+  let t = rr_tester(calls, 1280.0, 800.0, 0, false)
+  let tip_of = fn() { t.words().iter().any(fn(w) { w.0.has_prefix("个人") }) }
+  let (sx, sy) = rr_mid(t, "个人")
+  t.move_to(sx, sy)
+  t.run_for(@sf.tip_delay_ms * 2.0)
+  assert_true(tip_of(), msg="its tip at rest, pointed at")
+  t.touch_at(0, sx, sy, t.time())
+  t.frame()
+  for d in rr_line((0.0, 0.0), (0.0, -36.0), 12) {
+    t.touch_at(1, sx, sy + d.1, t.time())
+    t.frame()
+  }
+  t.run_for(@sf.tip_delay_ms * 2.0)
+  assert_false(tip_of(), msg="no tip while dragged")
+  t.touch_at(2, sx, sy - 36.0, t.time())
+  t.run_for(@sf.tip_delay_ms * 2.0)
+  assert_false(tip_of(), msg="no tip after it is let go, the pointer still on it")
+}
+
+///|
+/// wide_tester's window (1280x800, a mouse), its prefs.set answered only as `answer` is told to (each held there till
+/// then: `true` the core's answer, `false` a refusal).
+fn rr_held_tester(calls : Array[Made], held : Array[(Bool) -> Unit]) -> @ui.Tester {
+  new_run()
+  let base = fixture("home")
+  let src : Source = {
+    ..base,
+    call: fn(name, params, done) {
+      calls.push({ name, params, bytes: None, done })
+      if name == "prefs.set" {
+        held.push(fn(ok) {
+          if ok {
+            (base.call)(name, params, done)
+          } else {
+            done(Err(Json::string("refused")))
+          }
+        })
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0)
+  t.host_says_finger(Some(false))
+  t.run_for(@ui.move_most_ms)
+  t
+}
+
+///|
+/// 个人 dragged a slot up by the mouse and let go on `t`, then drawn `frames` frames: how far a frame stepped either
+/// key at most (`answer` told at the fourth of them).
+fn rr_up_and_answer(t : @ui.Tester, held : Array[(Bool) -> Unit], ok : Bool) -> Double {
+  let (sx, sy) = rr_mid(t, "个人")
+  t.move_to(sx, sy)
+  t.frame()
+  t.touch_at(0, sx, sy, t.time())
+  t.frame()
+  for d in rr_line((0.0, 0.0), (0.0, -36.0), 12) {
+    t.touch_at(1, sx, sy + d.1, t.time())
+    t.frame()
+  }
+  t.touch_at(2, sx, sy - 36.0, t.time())
+  let at = Map::from_array(["个人", "星火工作室"].map(fn(o) { (o, rr_mid(t, o).1) }))
+  let mut most = 0.0
+  for i in 0..<40 {
+    if i == 4 {
+      for h in held {
+        h(ok)
+      }
+      held.clear()
+    }
+    let dt = rr_frame(t)
+    for o in ["个人", "星火工作室"] {
+      let y = rr_mid(t, o).1
+      most = dmax(most, rr_step((y - at.get(o).unwrap()).abs(), dt))
+      at[o] = y
+    }
+  }
+  t.run_for(@ui.move_most_ms)
+  most
+}
+
+///|
+test "the order kept comes back a few frames after the key is let go: nothing jumps as it comes; not kept, each glides back" {
+  let calls : Array[Made] = []
+  let held : Array[(Bool) -> Unit] = []
+  let t = rr_held_tester(calls, held)
+  let (top, foot) = (rr_mid(t, "星火工作室").1, rr_mid(t, "个人").1)
+  let most = rr_up_and_answer(t, held, true)
+  assert_true(most <= rr_step_most, msg="a key stepped \{most} as the order came back")
+  assert_eq((rr_mid(t, "个人").1, rr_mid(t, "星火工作室").1), (top, foot), msg="moved")
+  // and back down, refused: back where they were, gliding
+  let calls : Array[Made] = []
+  let held : Array[(Bool) -> Unit] = []
+  let t = rr_held_tester(calls, held)
+  let most = rr_up_and_answer(t, held, false)
+  assert_true(most <= rr_step_most, msg="a key stepped \{most} as the refusal came")
+  assert_eq((rr_mid(t, "个人").1, rr_mid(t, "星火工作室").1), (foot, top), msg="back")
+}
+
+///|
+test "a short window (1280x420): a workspace dragged past the foot of its list is held at the edge of what shows of it, never cut, the list scrolled on under it; let go, the last slot" {
+  let calls : Array[Made] = []
+  let t = rr_tester(calls, 1280.0, 420.0, 0, false)
+  let (sx, sy) = rr_mid(t, "星火工作室")
+  let foot_before = rr_mid(t, "个人").1
+  t.move_to(sx, sy)
+  t.frame()
+  t.touch_at(0, sx, sy, t.time())
+  t.frame()
+  let mut cuts = ""
+  let mut under = 0
+  let held_at = fn(d : (Double, Double)) {
+    t.touch_at(1, sx + d.0, sy + d.1, t.time())
+    t.frame() |> ignore
+    cuts = cuts + rr_cut(t, "星火工作室")
+    if !rr_drawn_over(t, "星火工作室", "个人") {
+      under = under + 1
+    }
+  }
+  for d in rr_line((0.0, 0.0), (0.0, 120.0), 20) {
+    held_at(d)
+  }
+  // (held past the foot a third of a second, at whatever rate: the list scrolled on meanwhile)
+  let t1 = t.time()
+  while t.time() - t1 < 333.0 {
+    held_at((0.0, 120.0))
+  }
+  for d in rr_line((0.0, 120.0), (40.0, 100.0), 6) {
+    held_at(d)
+  }
+  assert_eq(under, 0, msg="drawn under 个人 where it overlapped it")
+  assert_eq(cuts, "", msg="cut while held past the foot: \{cuts}")
+  assert_true(rr_mid(t, "个人").1 < foot_before, msg="the list scrolled on under it")
+  t.touch_at(2, sx + 40.0, sy + 100.0, t.time())
+  let t2 = t.time()
+  while t.time() - t2 < 500.0 {
+    t.frame()
+    cuts = cuts + rr_cut(t, "星火工作室")
+  }
+  assert_eq(cuts, "", msg="cut as it was let go")
+  t.run_for(@ui.move_most_ms)
+  assert_true(rr_mid(t, "星火工作室").1 > rr_mid(t, "个人").1, msg="the last slot")
+  assert_true(rr_ws_order(calls) is Some(_))
+}

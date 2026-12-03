@@ -556,9 +556,11 @@ fn ordered_workspaces(all : Array[Workspace], prefs : Json?) -> Array[Workspace]
 }
 
 ///|
-pub fn move_workspace(src : Source, id : String, onto : String) -> Unit {
+/// Workspace `id` put where `onto` is in this device's order of them (prefs' workspaceOrder), the rest kept as they
+/// were; told to `done` whether it was kept.
+pub fn move_workspace(src : Source, id : String, onto : String, done? : (Bool) -> Unit = fn(_) {  }) -> Unit {
   let all = workspaces_of(src.topic("workspaces", {}).get().value).0
-  guard all.iter().any(fn(w) { w.id == id }) && all.iter().any(fn(w) { w.id == onto }) else { return }
+  guard all.iter().any(fn(w) { w.id == id }) && all.iter().any(fn(w) { w.id == onto }) else { return done(false) }
   // Keep the slots of accounts that have not answered yet when another account is reordered.
   let order : Array[String] = []
   for entry in items(src.topic("prefs", {}).get().value, "workspaceOrder") {
@@ -567,11 +569,12 @@ pub fn move_workspace(src : Source, id : String, onto : String) -> Unit {
   for w in all {
     if !order.contains(w.id) { order.push(w.id) }
   }
-  guard order.search(id) is Some(from) && order.search(onto) is Some(to) && from != to else { return }
+  guard order.search(id) is Some(from) && order.search(onto) is Some(to) && from != to else { return done(false) }
   let next = order.filter(fn(key) { key != id })
   next.insert(to, id)
   (src.call)("prefs.set", { "workspaceOrder": Json::array(next.map(fn(w) { Json::string(w) })) }, fn(result) {
     if result is Err(e) { toast_later(@sf.t("android-chat.save.failed", args=[("error", error_words(e))])) }
+    done(result is Ok(_))
   })
 }
 

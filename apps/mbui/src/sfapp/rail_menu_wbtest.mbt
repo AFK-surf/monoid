@@ -186,7 +186,7 @@ test "dragging a workspace reorders only when dropped on another workspace" {
 }
 
 ///|
-test "touch drags over a rail workspace do not reorder and mouse drags stay lit through the start point" {
+test "a finger swiping a rail workspace at once does not reorder it, and a mouse drag passing back over its start point stays lifted" {
   let calls : Array[Made] = []
   let t = wide_tester(calls)
   t.host_says_finger(Some(true))
@@ -195,12 +195,15 @@ test "touch drags over a rail workspace do not reorder and mouse drags stay lit 
     let (x, y, w, h) = t.query(Button, label~).unwrap().rect
     (x + w / 2.0, y + h / 2.0)
   }
+  // (a finger moved at once, no long press first: no lift, no reorder, whatever frames come between)
   let (tx, ty) = center("个人")
   let (tdx, tdy) = center("星火工作室")
   t.touch_at(0, tx, ty, t.time())
   t.frame()
-  t.touch_at(1, tx, ty - 10.0, t.time())
-  t.frame()
+  for d in [-3.0, -6.0, -10.0, -14.0, -20.0, -28.0] {
+    t.touch_at(1, tx, ty + d, t.time())
+    t.frame()
+  }
   t.touch_at(1, tdx, tdy, t.time())
   t.frame()
   t.touch_at(2, tdx, tdy, t.time())
@@ -208,26 +211,24 @@ test "touch drags over a rail workspace do not reorder and mouse drags stay lit 
   assert_true(center("个人").1 > center("星火工作室").1, msg="touch drag must not reorder workspaces")
   assert_false(named(calls, "prefs.set").iter().any(fn(c) { field(Some(c.params), "workspaceOrder") is Some(_) }))
 
-  // With a mouse, dragging past slop and passing back over the exact start point keeps the active drag opacity.
+  // With a mouse, dragging past slop and passing back over the exact start point keeps it lifted.
   t.host_says_finger(Some(false))
-  let (x, y, w, h) = t.query(Button, label="个人").unwrap().rect
-  let (sx, sy) = (x + w / 2.0, y + h / 2.0)
+  let (sx, sy) = center("个人")
   let (dx, dy) = center("星火工作室")
   t.move_to(sx, sy)
   t.frame()
   t.touch_at(0, sx, sy, t.time())
   t.frame()
-  t.touch_at(1, sx, sy - 10.0, t.time())
-  t.frame()
-  t.touch_at(1, sx, sy, t.time())
-  t.frame()
-  let dimmed_at_origin = t.drawn_order().iter().any(fn(inst) {
-    let (_, ix, iy, iw, ih, opacity) = inst
-    opacity > 0.1 && opacity < 0.9 && ix + iw > x && ix < x + w && iy + ih > y && iy < y + h
-  })
-  assert_true(dimmed_at_origin, msg="dragged workspace keeps drag opacity when passing back over its start point")
-  t.touch_at(1, dx, dy, t.time())
-  t.frame()
+  for d in [-3.0, -6.0, -10.0, -6.0, -3.0, 0.0] {
+    t.touch_at(1, sx, sy + d, t.time())
+    t.frame()
+  }
+  assert_eq(@sfdesk.wide.rail_drag.get() != "", true, msg="dragged workspace stays lifted over its start point")
+  assert_true((center("个人").1 - sy).abs() < 0.01, msg="drawn where the pointer is, its start point")
+  for d in [-10.0, -20.0, -30.0, dy - sy] {
+    t.touch_at(1, sx, sy + d, t.time())
+    t.frame()
+  }
   t.touch_at(2, dx, dy, t.time())
   t.run_for(@ui.move_most_ms)
   assert_true(center("个人").1 < center("星火工作室").1, msg="completing mouse drag after returning to start reorders workspaces")

@@ -1867,6 +1867,7 @@ pub fn View::default_press(Self, Live[Bool]) -> Self
 pub fn View::drawn_as(Self, Live[String], loc~ : SourceLoc) -> Self
 pub fn View::drawn_at(Self) -> Double
 pub fn View::drawn_clear_of(Self, Self) -> Self
+pub fn View::drawn_over_in(Self, Self, Live[Bool]) -> Self
 #callsite(autofill(loc))
 pub fn View::drawn_off(Self, Live[(Double, Double)], exact? : Bool, loc~ : SourceLoc) -> Self
 pub fn View::drawn_past(Self, Double) -> Bool

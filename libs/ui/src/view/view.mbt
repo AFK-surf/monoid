@@ -20679,6 +20679,28 @@ pub fn Tree::raised_blocks(self : Tree) -> Array[(NodeId, NodeId)] {
 }
 
 ///|
+/// Drawn over the rest of what `list` (a node holding it) draws while `on` holds: a key lifted out of its list and
+/// moved over its neighbours. The paint's order alone, as a page's list's block on its way whole (Tree::raised_blocks):
+/// cut as where it is; found by a press, read out and gone to by Tab where it is in the tree. Let go, as it was.
+pub fn View::drawn_over_in(self : View, list : View, on : Live[Bool]) -> View {
+  let id = self.id()
+  let set = fn(v : Bool) {
+    let was = self.tree.list_raised.get(list.at).unwrap_or([])
+    let now = was.filter(fn(b) { b != id })
+    if v && self.tree.alive_id(id) {
+      now.push(id)
+    }
+    self.tree.raise_in_list(list.at, now)
+  }
+  match on {
+    Is(v) => set(v)
+    By(f) => self.reacts(f, set)
+  }
+  self.owns(fn() { set(false) }) |> ignore
+  self
+}
+
+///|
 /// Blocks `bs` of the page's list at node `list` drawn over the rest of it (none where empty): the list's own.
 fn Tree::raise_in_list(self : Tree, list : Int, bs : Array[NodeId]) -> Unit {
   let was = self.list_raised.get(list).unwrap_or([])

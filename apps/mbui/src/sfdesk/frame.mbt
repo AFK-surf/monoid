@@ -68,11 +68,11 @@ pub(all) struct WideFrame {
   mut bar_mr : Double
   /// the chat last opened here by the frame (the core's last chat taken once per workspace)
   landed : @signals.Signal[String]
-  /// the rail's menu (from its right click): the place right clicked ("" the rail), where; a place dragged to another
-  /// place in it: which, where the pointer went down, how far it went; the rail being changed (自定义侧边条); the ＋'s
-  /// menu over the workspaces open
+  /// the rail's menu (from its right click): the place right clicked ("" the rail), where; the key of the rail lifted
+  /// by the hand to be put elsewhere in its list (a place's or a workspace's: rail_reorder.mbt; "" none); the rail being
+  /// changed (自定义侧边条); the ＋'s menu over the workspaces open
   rail_menu : @signals.Signal[(String, (Double, Double, Double, Double)?)?]
-  rail_drag : @signals.Signal[(String, Double, Double)?]
+  rail_drag : @signals.Signal[String]
   editing : @signals.Signal[Bool]
   /// 待处理's panel, the services' panel from the lists' foot, ⌘/'s shortcuts open
   attention_open : @signals.Signal[Bool]
@@ -136,7 +136,7 @@ pub let wide : WideFrame = {
   bar_mr: 0.0,
   landed: @signals.signal("", same=fn(a, b) { a == b }),
   rail_menu: @signals.signal(None, same=fn(a, b) { a == b }),
-  rail_drag: @signals.signal(None, same=fn(a, b) { a == b }),
+  rail_drag: @signals.signal("", same=fn(a, b) { a == b }),
   editing: @signals.signal(false, same=fn(a, b) { a == b }),
   attention_open: @signals.signal(false, same=fn(a, b) { a == b }),
   jobs_open: @signals.signal(false, same=fn(a, b) { a == b }),
@@ -221,7 +221,7 @@ fn wide_reset() -> Unit {
   wide.rail_menu.set(None)
   rail_menus_reset()
   attention_shown.val = 0
-  wide.rail_drag.set(None)
+  wide.rail_drag.set("")
   attention_from.val = None
   transfers_from.val = None
   wide.editing.set(false)
