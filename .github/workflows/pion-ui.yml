@@ -1564,12 +1564,30 @@ jobs:
   pion-app-host-windows:
     runs-on: windows-latest
     timeout-minutes: 3
+    env:
+      PION_CACHE_MAX_MB: "1024"
     defaults:
       run:
         shell: bash
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Exclude workspace, temp, Pion cache and VS LLVM from Defender real-time scan
+        shell: pwsh
+        run: |
+          $t = Get-Date
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", $env:LOCALAPPDATA)
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+            if ($vs) {
+              $llvm = Join-Path $vs.Trim() "VC\Tools\Llvm\x64\bin"
+              if (Test-Path $llvm) { $paths += $llvm }
+            }
+          }
+          Add-MpPreference -ExclusionPath $paths
+          "Defender exclusions added in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
 
       - uses: actions/checkout@v5
         with:
@@ -1589,6 +1607,7 @@ jobs:
       - name: Read pinned mbt2pion commit from manifest.toml
         id: pin
         run: |
+          set -euo pipefail
           sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
           seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
           test "${#sha}" -eq 40
@@ -1598,6 +1617,12 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
+          src_hash="$(git rev-parse \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:apps/mbui/src/host HEAD:apps/mbui/src/sfcore/apple_product.h \
+            HEAD:libs/ui/src/host/mini_json.h HEAD:libs/ui/src/host/post_api.h | sha256sum | cut -c1-12)"
+          test "${#src_hash}" -eq 12
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Windows Pion toolchain
         id: toolchain-cache
@@ -1618,10 +1643,12 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-host-win-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
+            pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-host-win-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-host-win-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-host-win-x64-v1-
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -1772,14 +1799,29 @@ jobs:
           fi
           echo "Phase Windows x64 gate: $(( $(date +%s) - T0 ))s"
 
-      - name: Save host-build CAS (main / workflow_dispatch)
+      - name: Check time budget and prune CAS before saving
+        id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        run: |
+          left=$(( JOB_START_EPOCH + 172 - $(date +%s) ))
+          if [ "$left" -ge 20 ] && [ -d ~/.cache/pion/cas ]; then
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
+              ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+            echo "Saving pruned CAS ($(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)) with ${left}s left"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping CAS save (${left}s left, 20s reserve required)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save host-build CAS (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-host-win-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
       - name: Save Pion git checkouts (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
@@ -1811,12 +1853,30 @@ jobs:
   pion-app-host-windows-arm64:
     runs-on: windows-latest
     timeout-minutes: 3
+    env:
+      PION_CACHE_MAX_MB: "1024"
     defaults:
       run:
         shell: bash
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Exclude workspace, temp, Pion cache and VS LLVM from Defender real-time scan
+        shell: pwsh
+        run: |
+          $t = Get-Date
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", $env:LOCALAPPDATA)
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+            if ($vs) {
+              $llvm = Join-Path $vs.Trim() "VC\Tools\Llvm\x64\bin"
+              if (Test-Path $llvm) { $paths += $llvm }
+            }
+          }
+          Add-MpPreference -ExclusionPath $paths
+          "Defender exclusions added in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
 
       - uses: actions/checkout@v5
         with:
@@ -1836,6 +1896,7 @@ jobs:
       - name: Read pinned mbt2pion commit from manifest.toml
         id: pin
         run: |
+          set -euo pipefail
           sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
           seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
           test "${#sha}" -eq 40
@@ -1845,6 +1906,12 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
+          src_hash="$(git rev-parse \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:apps/mbui/src/host HEAD:apps/mbui/src/sfcore/apple_product.h \
+            HEAD:libs/ui/src/host/mini_json.h HEAD:libs/ui/src/host/post_api.h | sha256sum | cut -c1-12)"
+          test "${#src_hash}" -eq 12
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Windows Pion toolchain
         id: toolchain-cache
@@ -1865,10 +1932,12 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-host-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
+            pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-host-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-host-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-host-win-arm64-v1-
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -1975,14 +2044,29 @@ jobs:
           [ "$RC" -eq 0 ] || { echo "::error::Windows ARM64 host gate failed ($RC)"; exit 1; }
           echo "Phase Windows ARM64 gate: $(( $(date +%s) - T0 ))s"
 
-      - name: Save host-build CAS (main / workflow_dispatch)
+      - name: Check time budget and prune CAS before saving
+        id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        run: |
+          left=$(( JOB_START_EPOCH + 172 - $(date +%s) ))
+          if [ "$left" -ge 20 ] && [ -d ~/.cache/pion/cas ]; then
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
+              ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+            echo "Saving pruned CAS ($(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)) with ${left}s left"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping CAS save (${left}s left, 20s reserve required)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save host-build CAS (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-host-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1996,12 +2080,30 @@ jobs:
   pion-app-ui-windows-arm64:
     runs-on: windows-latest
     timeout-minutes: 3
+    env:
+      PION_CACHE_MAX_MB: "1024"
     defaults:
       run:
         shell: bash
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Exclude workspace, temp, Pion cache and VS LLVM from Defender real-time scan
+        shell: pwsh
+        run: |
+          $t = Get-Date
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", $env:LOCALAPPDATA)
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+            if ($vs) {
+              $llvm = Join-Path $vs.Trim() "VC\Tools\Llvm\x64\bin"
+              if (Test-Path $llvm) { $paths += $llvm }
+            }
+          }
+          Add-MpPreference -ExclusionPath $paths
+          "Defender exclusions added in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
 
       - uses: actions/checkout@v5
         with:
@@ -2021,6 +2123,7 @@ jobs:
       - name: Read pinned mbt2pion commit from manifest.toml
         id: pin
         run: |
+          set -euo pipefail
           sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
           seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
           test "${#sha}" -eq 40
@@ -2030,6 +2133,12 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
+          src_hash="$(git rev-parse \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/base HEAD:pion/rules \
+            HEAD:apps/mbui/src/host HEAD:apps/mbui/src/sfcore/apple_product.h \
+            HEAD:libs/ui/src/host/mini_json.h HEAD:libs/ui/src/host/post_api.h | sha256sum | cut -c1-12)"
+          test "${#src_hash}" -eq 12
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Windows Pion toolchain
         id: toolchain-cache
@@ -2050,10 +2159,12 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-ui-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-ui-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
+            pion-ui-cas-ui-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-ui-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-ui-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-ui-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-ui-win-arm64-v1-
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -2170,14 +2281,29 @@ jobs:
           [ "$RC" -eq 0 ] || { echo "::error::STILLFAIL_UI=pion Windows ARM64 link failed ($RC)"; exit 1; }
           echo "Phase Windows ARM64 gate: $(( $(date +%s) - T0 ))s"
 
-      - name: Save host-build CAS (main / workflow_dispatch)
+      - name: Check time budget and prune CAS before saving
+        id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        run: |
+          left=$(( JOB_START_EPOCH + 172 - $(date +%s) ))
+          if [ "$left" -ge 20 ] && [ -d ~/.cache/pion/cas ]; then
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
+              ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+            echo "Saving pruned CAS ($(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)) with ${left}s left"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping CAS save (${left}s left, 20s reserve required)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save host-build CAS (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-ui-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-ui-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
