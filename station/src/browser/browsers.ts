@@ -45,6 +45,45 @@ export type TakenOut = (session: string, request: string, cookies: string, works
 /// context.
 type Kept = { ws: string; contexts: Record<string, string>; signedIn?: Record<string, SignedIn[]> };
 
+function parseKept(v: unknown): Kept | null {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  if (typeof o.ws !== "string") return null;
+  if (o.contexts === null || typeof o.contexts !== "object" || Array.isArray(o.contexts)) return null;
+  const contexts: Record<string, string> = {};
+  for (const [k, val] of Object.entries(o.contexts as Record<string, unknown>)) {
+    if (typeof val !== "string" || val === "") return null;
+    contexts[k] = val;
+  }
+  if (o.signedIn === undefined) return { ws: o.ws, contexts };
+  if (o.signedIn === null || typeof o.signedIn !== "object" || Array.isArray(o.signedIn)) return null;
+  const signedIn: Record<string, SignedIn[]> = {};
+  for (const [session, rawList] of Object.entries(o.signedIn as Record<string, unknown>)) {
+    if (!Array.isArray(rawList)) return null;
+    const list: SignedIn[] = [];
+    for (const item of rawList) {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) return null;
+      const x = item as Record<string, unknown>;
+      if (typeof x.request !== "string" || x.request === "") return null;
+      if (!Array.isArray(x.sites) || !x.sites.every((s) => typeof s === "string" && s !== "")) return null;
+      if (typeof x.until !== "number" || !Number.isFinite(x.until)) return null;
+      if (x.workspace !== undefined && typeof x.workspace !== "string") return null;
+      if (x.engine !== undefined && x.engine !== "chrome" && x.engine !== "farview") return null;
+      if (x.revoked !== undefined && x.revoked !== true) return null;
+      list.push({
+        request: x.request,
+        sites: [...(x.sites as string[])],
+        until: x.until,
+        ...(x.workspace === undefined ? {} : { workspace: x.workspace }),
+        ...(x.engine === undefined ? {} : { engine: x.engine }),
+        ...(x.revoked === true ? { revoked: true as const } : {}),
+      });
+    }
+    signedIn[session] = list;
+  }
+  return { ws: o.ws, contexts, signedIn };
+}
+
 export class Browsers {
   /// The station's one Chrome; its default context the station's own.
   readonly station: StationBrowser;
@@ -135,7 +174,7 @@ export class Browsers {
     if (this.#readError === null) return;
     const kept = this.#read();
     if (this.#readError !== null) {
-      throw new Error(`the browser sign-in ledger (contexts.json) could not be read: ${this.#readError}`);
+      throw new Error(`the browser sign-in ledger (contexts.json) could not be read (${this.#readError}); check file permissions or remove the damaged contexts.json after clearing browser profiles and retry`);
     }
     if (kept !== null) {
       this.#applyKept(kept);
@@ -565,18 +604,31 @@ export class Browsers {
   }
 
   /// The passkeys of a sign-in still granted put into `session`'s chat's context again (its cookies are there still), if
-  /// the browser runs with it.
-  async passkeysIn(session: string, d: { sites: string[]; cookies: string }): Promise<void> {
+  /// the browser runs with it. When `request` is supplied, only installs passkeys if `(session, request, engine)` is
+  /// actively tracked in `#signedIn` (never creating untracked passkeys for failed/unregistered/revoked grants).
+  async passkeysIn(session: string, d: { request?: string; sites: string[]; cookies: string }): Promise<void> {
     const passkeys = sitePasskeys(stateOf(d.cookies).passkeys, d.sites);
-    const fv = this.#fv(session);
-    if (fv !== null) {
-      // (its profile keeps them on disk: put in again only where its tab runs, no host started for it)
-      if (passkeys.length > 0 && fv.status(session).running) await fv.putPasskeys(session, passkeys);
-      return;
-    }
-    const ctx = this.#contexts.get(session);
-    if (ctx === undefined || passkeys.length === 0 || !this.station.status().running) return;
-    await (await this.station.passkeys()).put(ctx, passkeys);
+    if (passkeys.length === 0) return;
+    await this.#serialize(session, async () => {
+      if (this.#readError !== null || this.#isolated.has(session)) return;
+      const fv = this.#fv(session);
+      const engine: "chrome" | "farview" = fv !== null ? "farview" : "chrome";
+      if (d.request !== undefined) {
+        const now = this.#fibers.now() / 1000;
+        const tracked = (this.#signedIn.get(session) ?? []).some(
+          (x) => x.request === d.request && !this.#isDirty(x, now) && this.#matchesEngine(x, engine),
+        );
+        if (!tracked) return;
+      }
+      if (fv !== null) {
+        // (its profile keeps them on disk: put in again only where its tab runs, no host started for it)
+        if (fv.status(session).running) await fv.putPasskeys(session, passkeys);
+        return;
+      }
+      const ctx = this.#contexts.get(session);
+      if (ctx === undefined || !this.station.status().running) return;
+      await (await this.station.passkeys()).put(ctx, passkeys);
+    });
   }
 
   /// The session whose chat's context `ctx` is.
@@ -841,6 +893,12 @@ export class Browsers {
       return;
     }
     const activeEngine: "chrome" | "farview" = this.#fv(session) !== null ? "farview" : "chrome";
+    const multiEngineRequests = new Set<string>();
+    const seenRequests = new Set<string>();
+    for (const x of all) {
+      if (seenRequests.has(x.request)) multiEngineRequests.add(x.request);
+      else seenRequests.add(x.request);
+    }
     const chromeDirty = opts?.engine === "farview" ? [] : dirty.filter((x) => this.#matchesEngine(x, "chrome"));
     const farviewDirty = opts?.engine === "chrome" ? [] : dirty.filter((x) => this.#matchesEngine(x, "farview"));
     let failed: unknown = null;
@@ -869,7 +927,8 @@ export class Browsers {
                 x.revoked ? "a revoked sign-in taken out of a chat's context" : "a sign-in taken out of a chat's context as its grant ended",
                 { session, request: x.request, sites: x.sites },
               );
-              if (!x.revoked && activeEngine === "chrome" && (cookies.length > 0 || passkeys.length > 0)) {
+              const renewChrome = !multiEngineRequests.has(x.request) || activeEngine === "chrome";
+              if (!x.revoked && renewChrome && (cookies.length > 0 || passkeys.length > 0)) {
                 this.#takenOut(session, x.request, keptOf({ cookies, passkeys }), x.workspace);
               }
             }
@@ -917,7 +976,8 @@ export class Browsers {
             x.revoked ? "a revoked sign-in taken out of a chat's Farview" : "a sign-in taken out of a chat's Farview as its grant ended",
             { session, request: x.request, sites: x.sites },
           );
-          if (!x.revoked && activeEngine === "farview" && (res.cookies.length > 0 || res.passkeys.length > 0)) {
+          const renewFarview = !multiEngineRequests.has(x.request) || activeEngine === "farview";
+          if (!x.revoked && renewFarview && (res.cookies.length > 0 || res.passkeys.length > 0)) {
             this.#takenOut(session, x.request, keptOf({ cookies: res.cookies, passkeys: res.passkeys }), x.workspace);
           }
         } catch (err) {
@@ -956,10 +1016,10 @@ export class Browsers {
   #read(): Kept | null {
     try {
       const raw = readFileSync(join(this.#dir, "contexts.json"), "utf8"); // sync: once, as it is made (or retried on recovery)
-      const v = JSON.parse(raw);
-      if (typeof v?.ws === "string" && v.contexts && typeof v.contexts === "object" && !Array.isArray(v.contexts)) {
+      const parsed = parseKept(JSON.parse(raw));
+      if (parsed !== null) {
         this.#readError = null;
-        return v;
+        return parsed;
       }
       this.#readError = "invalid contexts.json structure";
       log.warn("browser", "contexts.json is malformed; failing closed until readable", { dir: this.#dir });
