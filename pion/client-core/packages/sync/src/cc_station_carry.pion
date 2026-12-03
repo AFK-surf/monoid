@@ -394,4 +394,7 @@ fn ClientCore::station_choices_opened(self : ClientCore, st : String) -> Unit {
   if self.stars_owed_to(st) {
     self.carry_stars(st)
   }
+  if self.preset_projects_owed_to(st) {
+    self.carry_preset_projects(st)
+  }
 }

@@ -94,6 +94,19 @@ test "present_connect: a connect's state and how it runs, in words" {
     "{\"statusText\":\"Error\",\"presence\":\"error\",\"modeText\":\"Single session · all messages\",\"modeShort\":\"Single session\",\"modeLabel\":\"One shared session\",\"modeSentence\":\"Every group and chat it is in shares one session. Suited to an always-on assistant. Every message it sees goes into the session.\",\"placeText\":\"Group\"}",
     "a group connect, one session for all",
   )
+  // (a Comma connect's Workers on a run of their own or as its bind says, where its station says it; none said else)
+  pst_has(
+    present_connect(pst_parse("{\"kind\":\"comma\",\"workerBind\":{\"runtime\":\"codex\"}}"), "en"),
+    "{\"workerBindOn\":true}",
+    "Comma, Workers on their own",
+  )
+  pst_has(
+    present_connect(pst_parse("{\"kind\":\"comma\",\"workerBind\":null}"), "en"),
+    "{\"workerBindOn\":false}",
+    "Comma, Workers as bind says",
+  )
+  pst_must(cj_get(present_connect(pst_parse("{\"kind\":\"comma\"}"), "en"), "workerBindOn").is_none(), "a station from before says none")
+  pst_must(cj_get(present_connect(pst_parse("{\"kind\":\"slack\",\"workerBind\":null}"), "en"), "workerBindOn").is_none(), "a Slack connect has no Workers")
 }
 
 test "present_times: a quota's windows as drawn, its credits and resets in words, its times stamped" {

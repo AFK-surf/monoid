@@ -153,13 +153,20 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     const states = [...d.hub.processes()].filter(([key]) => sees(viewer, d.store.sessionWs(key) ?? null)).map(([, state]) => state);
     const connects = visibleConnects.map((c: any) => {
       const mode = c.mode ?? "multi-session";
-      const runtime = c.bind?.runtime;
       const nonEmpty = (v: unknown) => (typeof v === "string" && v !== "" ? v : null);
       const kind = typeof c.kind === "string" && c.kind !== "" ? c.kind : "slack";
-      const bindProfiles: string[] = Array.isArray(c.bind?.profiles)
-        ? [...new Set<string>(c.bind.profiles.filter((x: unknown): x is string => typeof x === "string" && x.trim() !== "").map((x: string) => x.trim()))]
-        : [];
-      const singleProfile = nonEmpty(c.bind?.profile) ?? (bindProfiles.length === 1 ? bindProfiles[0]! : null);
+      const shownBind = (bind: any) => {
+        const bindProfiles: string[] = Array.isArray(bind?.profiles)
+          ? [...new Set<string>(bind.profiles.filter((x: unknown): x is string => typeof x === "string" && x.trim() !== "").map((x: string) => x.trim()))]
+          : [];
+        return {
+          runtime: bind?.runtime,
+          model: nonEmpty(bind?.model),
+          effort: nonEmpty(bind?.effort),
+          profile: nonEmpty(bind?.profile) ?? (bindProfiles.length === 1 ? bindProfiles[0]! : null),
+          ...(bindProfiles.length > 1 ? { profiles: bindProfiles } : {}),
+        };
+      };
       const startsOnAuto = c.autoStation === true;
       const startsOn = startsOnAuto ? null : nonEmpty(c.station);
       const rawStartsOnStations: string[] = !startsOnAuto && Array.isArray(c.stations)
@@ -176,13 +183,10 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
         kind,
         mode,
         requireMention: mode === "multi-session" ? true : (c.requireMention ?? true),
-        bind: {
-          runtime,
-          model: nonEmpty(c.bind?.model),
-          effort: nonEmpty(c.bind?.effort),
-          profile: singleProfile,
-          ...(bindProfiles.length > 1 ? { profiles: bindProfiles } : {}),
-        },
+        bind: shownBind(c.bind),
+        // A Comma connect's Workers' own run, null while they run as `bind` says: said of every Comma connect, so a
+        // station from before (none said) is told apart by the key alone.
+        ...(kind === "comma" ? { workerBind: c.workerBind !== null && typeof c.workerBind === "object" ? shownBind(c.workerBind) : null } : {}),
         // Every connect has Slack's tokens for the pages (masked: connects/part.ts; none for another kind's).
         slack: { appToken: "", botToken: "" },
         connection: c.enabled === false ? { state: "disabled" } : { state: "starting" },

@@ -1359,7 +1359,8 @@ export class Store {
   insertSession(s: NewSession): void {
     s = { ...s, connect: ownName(s.connect) };
     const list = s.profiles !== undefined ? (s.profiles && s.profiles.length > 0 ? s.profiles : null) : (s.profilePinned ? [s.profile] : null);
-    const pinned = list !== null ? list.length === 1 : (s.profilePinned ?? false);
+    // Pinned to a pool of one unless told it is not (a session on another account, borrowed while that one was off).
+    const pinned = list !== null ? list.length === 1 && s.profilePinned !== false : (s.profilePinned ?? false);
     const sub = typeof s.createdBySub === "string" && s.createdBySub.trim() !== "" ? s.createdBySub.trim() : null;
     const emailLower = typeof s.createdBy === "string" && s.createdBy.trim() !== "" ? s.createdBy.trim().toLowerCase() : null;
     this.#with((changes) => {

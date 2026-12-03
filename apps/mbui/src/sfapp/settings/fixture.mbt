@@ -680,6 +680,32 @@ let fx_connect_stations : Map[String, Array[String]] = Map([])
 let fx_connect_auto : Map[String, Bool] = Map([])
 
 ///|
+// kept across runs: the model the Comma connect's Workers run on of their own ("": the connect's, `workerBindOn`
+// false; settings-connect-comma); fixture_reset clears it
+let fx_worker_model : Ref[String] = Ref("")
+
+///|
+/// The model the Comma connect's Workers run on of their own, "" while they follow the connect's (its `connect-worker:`
+/// pick, sffixture's).
+pub fn fixture_worker_model() -> String {
+  fx_worker_model.val
+}
+
+///|
+// kept across runs: whether the station runs no runtime with a model on (its connect pages say none runs there);
+// fixture_reset clears it
+let fx_runs_none : Ref[Bool] = Ref(false)
+
+///|
+/// The station left with no runtime it runs a model on while the Comma connect's Workers keep `model` of their own:
+/// what its connect page shows then.
+pub fn fixture_runs_none(model : String) -> Unit {
+  fx_runs_none.val = true
+  fx_worker_model.val = model
+  fx_changed()
+}
+
+///|
 // kept across runs: fixture per-workspace Git commit identity (`workspaceWays.gitIdentity`); fixture_reset resets it
 let fx_git_identities : Map[String, (String, String)] = {
   "ws1": ("Lin", "lin@spark.example.com"),
@@ -723,6 +749,8 @@ fn fixture_reset() -> Unit {
   fx.names.clear()
   fx_connect_stations.clear()
   fx_connect_auto.clear()
+  fx_worker_model.val = ""
+  fx_runs_none.val = false
   rigs_fixture_reset()
   move_fixture_reset()
   devices_fixture_reset()
@@ -2947,6 +2975,9 @@ fn fx_connect_as(kind : String) -> Json {
       o.remove("slack")
       o["sessions"] = Json::number(0.0)
       o["placeText"] = str(if feishu { tr("web-pages.connect.feishu.name") } else if group { "Group" } else { "Comma" })
+      if kind == "comma" {
+        o["workerBindOn"] = Json::boolean(fx_worker_model.val != "")
+      }
       if group {
         o["group"] = obj([
           ("server", str("3f9a1c0e7b2d4a6f8e1c3b5d7a9f0e2c4b6d8a0f1e3c5b7d9a2f4e6c8b0d1a3f")),
@@ -3347,7 +3378,14 @@ fn fx_station(address : String) -> Json {
       ("unprotected", Json::boolean(fx_unprotected.val)),
       ("protect", Json::boolean(fx_unprotected.val && (!fx.willow_away || fx_unprotected_blocked.val))),
       // the runtimes it runs, each with its models (its page's: the connect page asks whether one runs on its runtime)
-      ("runtimes", [obj([("runtime", str("claude")), ("models", [str("claude-opus-5-5"), str("claude-sonnet-5")])])]),
+      (
+        "runtimes",
+        if fx_runs_none.val {
+          Json::array([])
+        } else {
+          [obj([("runtime", str("claude")), ("models", [str("claude-opus-5-5"), str("claude-sonnet-5")])])]
+        },
+      ),
       // what its profiles have turned on (Claude 主账号's: Opus 5.5 and Sonnet 5, on claude)
       (
         "models",
@@ -5319,7 +5357,8 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
                     _ => fx_connect("k1", "星火助手", "online", "在线", "multi-session")
                   },
                 ),
-                ("runtimeChanges", Json::boolean(mode == "settings-connect-switch")),
+                // (a station that takes a Comma connect's Workers' own model lets its runtime change too)
+                ("runtimeChanges", Json::boolean(mode == "settings-connect-switch" || mode == "settings-connect-comma")),
                 (
                   "sessions",
                   if mode == "settings-connect-comma" || mode == "settings-connect-feishu" || mode == "settings-connect-group" || fx_group_made.val {
@@ -6601,6 +6640,23 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
       fx_connect_step.val = "groupDone"
       fx_changed()
       Some(Ok(obj([("id", str("k1"))])))
+    }
+    // the Comma connect's Workers' model picked in one step (as the core saves it: their own, or picked back to the
+    // connect's Opus 5.5, following it again)
+    "pick.save" if text(p, "of").has_prefix("connect-worker:") => {
+      let model = text(p, "model")
+      if model != "" {
+        fx_worker_model.val = if model == "claude-opus-5-5" { "" } else { model }
+      }
+      fx_changed()
+      Some(Ok(obj([("saved", Json::boolean(true))])))
+    }
+    "pick.set" if text(p, "of").has_prefix("connect-worker:") => Some(Ok(obj([])))
+    // its × (`workerBind: null`): back on the Router's
+    "connect.put" if field(field(p, "input"), "workerBind") is Some(Null) => {
+      fx_worker_model.val = ""
+      fx_changed()
+      Some(Ok(obj([])))
     }
     "connect.put" if has(field(p, "input"), "autoStation") || has(field(p, "input"), "stations") => {
       let id = text(p, "id")

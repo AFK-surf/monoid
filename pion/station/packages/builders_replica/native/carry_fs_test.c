@@ -337,6 +337,28 @@ int main(void) {
         REQUIRE(sfc_lstat(p_link, out) == 1); // a hard link
         REQUIRE(sfc_lstat(p_dangling, out) == 3);
         REQUIRE(sfc_lstat(p_sub, out) == 2);
+        // Nothing there (0) apart from not known (-1): a file under a file is not there, one under a directory that
+        // may be read but not searched (0444) cannot be told.
+        char p_under_file[600];
+        snprintf(p_under_file, sizeof(p_under_file), "%s/x", p_file);
+        REQUIRE(sfc_lstat(p_under_file, out) == 0);
+        char p_locked[512];
+        char p_locked_file[600];
+        snprintf(p_locked, sizeof(p_locked), "%s/locked", root);
+        snprintf(p_locked_file, sizeof(p_locked_file), "%s/c", p_locked);
+        REQUIRE(mkdir(p_locked, 0755) == 0);
+        int32_t lfd = sfc_open(p_locked_file, 0);
+        REQUIRE(lfd >= 0);
+        REQUIRE(sfc_close(lfd) == 0);
+        REQUIRE(chmod(p_locked, 0444) == 0);
+        if (geteuid() != 0) {
+            REQUIRE(sfc_lstat(p_locked_file, out) == -1);
+            REQUIRE(sfc_missing(p_locked_file, 0) == 0);
+        }
+        REQUIRE(chmod(p_locked, 0755) == 0);
+        REQUIRE(sfc_lstat(p_locked_file, out) == 1);
+        REQUIRE(unlink(p_locked_file) == 0);
+        REQUIRE(rmdir(p_locked) == 0);
     }
 
     // 12. sfc_listing: every entry once with its kind (links not followed), none of "." and "..", NULL for no dir.

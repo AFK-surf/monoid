@@ -397,6 +397,7 @@ pub fn model_triple_node(
   bound? : () -> Bool = fn() { false },
   on_bound? : (@sf.Beside) -> Unit,
   ask_open? : Bool = false,
+  instead? : () -> String = fn() { "" },
 ) -> Unit {
   let me = station + "\u{1}" + of
   let dkey = "pick.save/" + station + "/" + of
@@ -409,6 +410,8 @@ pub fn model_triple_node(
   }
   // (a face is drawn only of a control that runs on a model: there are models to pick)
   let offers = fn() { face is Some(_) || items(v(), "options").length() > 0 || triple_other_stations(v()) }
+  // (`instead`: words said in place of what it runs, as long as they are there; picked as ever)
+  let full = fn() { offers() && instead() == "" }
   let (name_look, words_look, muted_look) = if small {
     (triple_name_xs, triple_words_xs, triple_muted_xs)
   } else {
@@ -484,6 +487,7 @@ pub fn model_triple_node(
       // between, as the old one's row says them)
       let said_label = fn() {
         guard offers() else { return @sf.t("web-main.model.none") }
+        guard instead() == "" else { return instead() }
         let model = text(value(), "model")
         let name = if model == "" {
           @sf.t("web-main.model.pick")
@@ -542,11 +546,12 @@ pub fn model_triple_node(
       let r = b
       // (none to pick: said so)
       r.show(fn() { !offers() }, fn(n) { @sf.words_node(n, fn() { @sf.t("web-main.model.none") }, fn() { muted_look }) |> ignore })
-      r.show(offers, fn(m) {
+      r.show(fn() { offers() && instead() != "" }, fn(n) { @sf.words_node(n, instead, fn() { muted_look }) |> ignore })
+      r.show(full, fn(m) {
         m.pick(fn() { (text(field(vo(), "maker"), "id"), runtime()) }, fn(k, x) { @sf.maker_mark_node(k, x.0, x.1, 14.0) |> ignore })
       })
       // (within the room it has, the most it can say: model_triple's; the model never, its name stepping to short before effort drops and cut short last)
-      r.show(offers, fn(nm) {
+      r.show(full, fn(nm) {
         // (what may be left out leaving for it first, its name cut short only then: View::fit_whole, its own and its
         // words')
         nm.row(Is(true)).fits(Is(true)).shrink(Is(1.0)).min_width(Is(Some(0.0))).fit_whole(Is(true)) |> ignore
@@ -583,11 +588,11 @@ pub fn model_triple_node(
           fit_whole=true,
         )
       })
-        part(r, triple_drop_runtime, fn() { offers() && !flag(v(), "runtimeFixed") && (flag(v(), "showRuntime") || items(vo(), "runtimes").length() > 1) }, fn(x) {
+        part(r, triple_drop_runtime, fn() { full() && !flag(v(), "runtimeFixed") && (flag(v(), "showRuntime") || items(vo(), "runtimes").length() > 1) }, fn(x) {
           dot(x)
           @sf.words_node(x, fn() { @settings.runtime_short(runtime()) }, fn() { words_look }) |> ignore
         })
-        part(r, triple_drop_effort, fn() { offers() && (text(value(), "effort") != "" || items(v(), "efforts").length() > 0) }, fn(x) {
+        part(r, triple_drop_effort, fn() { full() && (text(value(), "effort") != "" || items(v(), "efforts").length() > 0) }, fn(x) {
           dot(x)
           @sf.words_node(x, fn() {
             let effort = text(value(), "effort")
@@ -599,7 +604,7 @@ pub fn model_triple_node(
           }, fn() { words_look })
           |> ignore
         })
-        part(r, triple_drop_speed, fn() { offers() && text(v(), "fastText") != "" }, fn(x) {
+        part(r, triple_drop_speed, fn() { full() && text(v(), "fastText") != "" }, fn(x) {
           // (set off by a dot as the other parts are, the icon as the speed's words were)
           dot(x)
           x.pick(fn() { text(v(), "fastText") }, fn(mark, speed) {
@@ -614,11 +619,11 @@ pub fn model_triple_node(
         // (who runs it: its mark where it has one, then its name, then its allowance's chips: model_triple's)
         let profile = fn() { field(account(), "profile") }
         let marked = fn() { profile() is Some(Object(_)) }
-        part(r, triple_drop_account, fn() { offers() && account() is Some(Object(_)) && marked() }, fn(x) {
+        part(r, triple_drop_account, fn() { full() && account() is Some(Object(_)) && marked() }, fn(x) {
           dot(x)
           x.pick(fn() { (text(profile(), "mark"), runtime()) }, fn(m, k) { @sf.maker_mark_node(m, k.0, k.1, 14.0) |> ignore })
         })
-        r.show(fn() { offers() && account() is Some(Object(_)) }, fn(x) {
+        r.show(fn() { full() && account() is Some(Object(_)) }, fn(x) {
           @sf.style_node(x, fn() { if marked() { triple_alone } else { triple_part } }, in_row=true)
           x.drops(Is(triple_drop_name)) |> ignore
           x.show(fn() { !marked() }, dot)
@@ -631,7 +636,7 @@ pub fn model_triple_node(
           })
           |> ignore
         })
-        part(r, triple_drop_account, fn() { offers() && account() is Some(Object(_)) && marked() }, fn(x) {
+        part(r, triple_drop_account, fn() { full() && account() is Some(Object(_)) && marked() }, fn(x) {
           @sfbase.quota_chips_node(x, fn() { field(profile(), "quota") }, small=true)
         })
       // what was picked on its way: a ring in place of the chevron

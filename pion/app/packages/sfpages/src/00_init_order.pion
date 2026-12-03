@@ -1412,34 +1412,34 @@ let sent_discard_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 // origin: connect.mbt:275:1:40:59
 let cd_switching : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
-// origin: connect.mbt:1315:1:31:31
+// origin: connect.mbt:1347:1:31:31
 let cd_sessions_shown : Int = 5
 
-// origin: connect.mbt:1320:1:43:62
+// origin: connect.mbt:1352:1:43:62
 let cd_all_sessions : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
-// origin: connect.mbt:1445:1:24:24
+// origin: connect.mbt:1477:1:24:24
 let cd_icon : Double = 14.0
 
-// origin: connect.mbt:1450:1:28:28
+// origin: connect.mbt:1482:1:28:28
 let cd_amber : ui::Style = ui::css("w=Full px=S3_5 py=S3 radius=Xl1_5")
 
-// origin: connect.mbt:1454:1:38:38
+// origin: connect.mbt:1486:1:38:38
 let cd_amber_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Semibold, color=.WarnInk, w=ui::Len::Full)
 
-// origin: connect.mbt:1458:1:30:30
+// origin: connect.mbt:1490:1:30:30
 let cd_effects : ui::Style = ui::css("w=Full pt=S1_5 gap=S1")
 
-// origin: connect.mbt:1462:1:29:29
+// origin: connect.mbt:1494:1:29:29
 let cd_effect : ui::Style = ui::css("row w=Full gap=S2 align=AStart")
 
-// origin: connect.mbt:1466:1:35:35
+// origin: connect.mbt:1498:1:35:35
 let cd_effect_words : ui::Style = ui::style(w=sf::grow)
 
-// origin: connect.mbt:1470:1:33:33
+// origin: connect.mbt:1502:1:33:33
 let cd_bullet : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, wrap=false)
 
-// origin: connect.mbt:1475:1:32:32
+// origin: connect.mbt:1507:1:32:32
 let cd_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, w=ui::Len::Full)
 
 // origin: connects.mbt:1002:1:44:63
@@ -4376,286 +4376,286 @@ let triple_ahead : TripleAhead = TripleAhead::{ lease: Option::None, of: "", wai
 // origin: model_triple.mbt:199:1:30:30
 let triple_end : ui::Style = ui::style(row=true, w=sf::grow, gap=.S1_5, align=.ACenter, justify=.JEnd)
 
-// origin: model_triple.mbt:2967:1:33:33
+// origin: model_triple.mbt:2972:1:33:33
 let triple_pick_mark : Double = 14.0
 
-// origin: model_triple.mbt:2970:1:36:36
+// origin: model_triple.mbt:2975:1:36:36
 let triple_pick_chevron : Double = 12.0
 
-// origin: model_triple.mbt:3304:1:26:26
+// origin: model_triple.mbt:3309:1:26:26
 let confirm_w : Double = 420.0
 
-// origin: model_triple.mbt:3309:1:31:31
+// origin: model_triple.mbt:3314:1:31:31
 let triple_part : ui::Style = ui::css("row gap=S1_5 align=ACenter")
 
-// origin: model_triple.mbt:3314:1:32:32
+// origin: model_triple.mbt:3319:1:32:32
 let triple_alone : ui::Style = ui::css("row align=ACenter")
 
-// origin: model_triple.mbt:3319:1:30:30
+// origin: model_triple.mbt:3324:1:30:30
 let triple_drop_name : Int = 1
 
-// origin: model_triple.mbt:3322:1:33:33
+// origin: model_triple.mbt:3327:1:33:33
 let triple_drop_account : Int = 2
 
-// origin: model_triple.mbt:3325:1:37:37
+// origin: model_triple.mbt:3330:1:37:37
 let triple_drop_model_short : Int = 3
 
-// origin: model_triple.mbt:3328:1:32:32
+// origin: model_triple.mbt:3333:1:32:32
 let triple_drop_effort : Int = 4
 
-// origin: model_triple.mbt:3331:1:33:33
+// origin: model_triple.mbt:3336:1:33:33
 let triple_drop_runtime : Int = 5
 
-// origin: model_triple.mbt:3335:1:31:31
+// origin: model_triple.mbt:3340:1:31:31
 let triple_drop_speed : Int = 6
 
-// origin: model_triple.mbt:3342:1:32:32
+// origin: model_triple.mbt:3347:1:32:32
 let triple_style : ui::Style = ui::css("row h=S7 px=S2_5 gap=S1_5 align=ACenter radius=Full hovered{bg=Hover}")
 
-// origin: model_triple.mbt:3346:1:27:27
+// origin: model_triple.mbt:3351:1:27:27
 let triple_gap : Double = 6.0
 
-// origin: model_triple.mbt:3350:1:36:36
+// origin: model_triple.mbt:3355:1:36:36
 let triple_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false)
 
-// origin: model_triple.mbt:3354:1:37:37
+// origin: model_triple.mbt:3359:1:37:37
 let triple_picked : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false)
 
-// origin: model_triple.mbt:3358:1:36:36
+// origin: model_triple.mbt:3363:1:36:36
 let triple_muted : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
 
-// origin: model_triple.mbt:3363:1:42:42
+// origin: model_triple.mbt:3368:1:42:42
 let triple_muted_lines : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=ui::Len::Full)
 
-// origin: model_triple.mbt:3369:1:37:37
+// origin: model_triple.mbt:3374:1:37:37
 let triple_scope_head : ui::Style = ui::css("row w=Full pb=S2 gap=S2 align=ACenter")
 
-// origin: model_triple.mbt:3373:1:39:39
+// origin: model_triple.mbt:3378:1:39:39
 let triple_scope_choice : ui::Style = ui::css("row")
 
-// origin: model_triple.mbt:3377:1:36:36
+// origin: model_triple.mbt:3382:1:36:36
 let triple_amber : ui::TextStyle = ui::text_style(size=.Ui, color=.WarnInk, wrap=false)
 
-// origin: model_triple.mbt:3381:1:34:34
+// origin: model_triple.mbt:3386:1:34:34
 let triple_red : ui::TextStyle = ui::text_style(size=.Ui, color=.Danger, wrap=false)
 
-// origin: model_triple.mbt:3385:1:39:39
+// origin: model_triple.mbt:3390:1:39:39
 let triple_amber_sm : ui::TextStyle = ui::text_style(size=.Meta, color=.WarnInk)
 
-// origin: model_triple.mbt:3389:1:35:35
+// origin: model_triple.mbt:3394:1:35:35
 let triple_note : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
 
-// origin: model_triple.mbt:3395:1:35:35
+// origin: model_triple.mbt:3400:1:35:35
 let triple_head : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false)
 
-// origin: model_triple.mbt:3399:1:33:33
+// origin: model_triple.mbt:3404:1:33:33
 let triple_search : ui::Style = ui::css("w=Full pb=S2")
 
-// origin: model_triple.mbt:3405:5:37:37
+// origin: model_triple.mbt:3410:5:37:37
 pub let triple_rule_h : ui::Style = sf::rule_line
 
-// origin: model_triple.mbt:3408:5:40:40
+// origin: model_triple.mbt:3413:5:40:40
 pub let triple_models_least : Double = 200.0
 
-// origin: model_triple.mbt:3413:1:31:31
+// origin: model_triple.mbt:3418:1:31:31
 let triple_rows : ui::Style = ui::css("w=Full gap=SPx")
 
-// origin: model_triple.mbt:3418:1:37:37
+// origin: model_triple.mbt:3423:1:37:37
 let triple_first_rows : ui::Style = ui::css("w=Full")
 
-// origin: model_triple.mbt:3424:1:36:36
+// origin: model_triple.mbt:3429:1:36:36
 let triple_first_gap : ui::Style = ui::css("w=Full h=SPx")
 
-// origin: model_triple.mbt:3430:1:39:39
+// origin: model_triple.mbt:3435:1:39:39
 let triple_option_style : ui::Style = ui::css((
   #|row w=Full px=S2_5 py=S1 gap=S1_5 align=ACenter hovered{bg=Hover}
 )).then(ui::style(radius=sf::panel_in))
 
-// origin: model_triple.mbt:3437:1:36:36
+// origin: model_triple.mbt:3442:1:36:36
 let triple_option_on : ui::Style = ui::css((
   #|row w=Full px=S2_5 py=S1 gap=S1_5 align=ACenter bg=Hover
 )).then(ui::style(radius=sf::panel_in))
 
-// origin: model_triple.mbt:3445:1:39:39
+// origin: model_triple.mbt:3450:1:39:39
 let triple_row_name : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, w=ui::Len::Full, max_lines=2)
 
-// origin: model_triple.mbt:3449:1:41:41
+// origin: model_triple.mbt:3454:1:41:41
 let triple_row_picked : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, w=ui::Len::Full, max_lines=2)
 
-// origin: model_triple.mbt:3454:1:38:38
+// origin: model_triple.mbt:3459:1:38:38
 let triple_name_column : ui::Style = ui::css("min_w=SPx gap=SPx")
 
-// origin: model_triple.mbt:3459:1:37:37
+// origin: model_triple.mbt:3464:1:37:37
 let triple_check_room : ui::Style = ui::css("w=S3_5")
 
-// origin: model_triple.mbt:3465:1:33:33
+// origin: model_triple.mbt:3470:1:33:33
 let triple_liking : ui::Style = ui::css("row w=Full gap=SPx align=AFirstLine")
 
-// origin: model_triple.mbt:3470:1:33:33
+// origin: model_triple.mbt:3475:1:33:33
 let triple_browse : ui::Style = ui::css("row w=Full gap=S1_5")
 
-// origin: model_triple.mbt:3474:1:39:39
+// origin: model_triple.mbt:3479:1:39:39
 let triple_kinds_column : ui::Style = ui::css("w=S40")
 
-// origin: model_triple.mbt:3478:1:40:40
+// origin: model_triple.mbt:3483:1:40:40
 let triple_models_column : ui::Style = ui::style(w=sf::grow)
 
-// origin: model_triple.mbt:3482:1:34:34
+// origin: model_triple.mbt:3487:1:34:34
 let triple_rule_thick : Double = sf::rule_w
 
-// origin: model_triple.mbt:3487:1:39:39
+// origin: model_triple.mbt:3492:1:39:39
 let triple_panel_rule_h : ui::Style = sf::rule_line
 
-// origin: model_triple.mbt:3492:1:33:33
+// origin: model_triple.mbt:3497:1:33:33
 let triple_rule_v : ui::Style = sf::rule_down
 
-// origin: model_triple.mbt:3497:1:39:39
+// origin: model_triple.mbt:3502:1:39:39
 let triple_side_by_side : ui::Style = ui::css("row w=Full gap=S2")
 
-// origin: model_triple.mbt:3501:1:36:36
-// origin-probes: mbt_div_probe=3501:77
+// origin: model_triple.mbt:3506:1:36:36
+// origin-probes: mbt_div_probe=3506:77
 let triple_between_rule : Double = (ui::Space::S2.px() + triple_rule_thick) / 2.0
 
-// origin: model_triple.mbt:3507:1:33:33
-// origin-probes: mbt_div_probe=3507:74
+// origin: model_triple.mbt:3512:1:33:33
+// origin-probes: mbt_div_probe=3512:74
 let triple_rule_side : Double = (ui::Space::S2.px() - triple_rule_thick) / 2.0
 
-// origin: model_triple.mbt:3512:1:40:40
+// origin: model_triple.mbt:3517:1:40:40
 let triple_effort_column : ui::Style = ui::css("gap=SPx")
 
-// origin: model_triple.mbt:3517:1:36:36
+// origin: model_triple.mbt:3522:1:36:36
 let triple_kind_mark : ui::Style = ui::css("w=S3_5 align=ACenter justify=JCenter")
 
-// origin: model_triple.mbt:3522:1:36:36
+// origin: model_triple.mbt:3527:1:36:36
 let triple_usual : ui::TextStyle = ui::text_style(size=.Xs2, color=.Muted, wrap=false, w=.Cut)
 
-// origin: model_triple.mbt:3527:1:37:37
+// origin: model_triple.mbt:3532:1:37:37
 let triple_usual_room : ui::Style = ui::css("row")
 
-// origin: model_triple.mbt:3533:1:42:42
+// origin: model_triple.mbt:3538:1:42:42
 let triple_model_name_line : ui::Style = ui::css("row gap=S1_5 align=AStart")
 
-// origin: model_triple.mbt:3538:1:36:36
+// origin: model_triple.mbt:3543:1:36:36
 let triple_name_line : ui::Style = ui::css("row gap=S1_5 align=ACenter")
 
-// origin: model_triple.mbt:3542:1:32:32
+// origin: model_triple.mbt:3547:1:32:32
 let triple_empty : ui::Style = ui::css("px=S2_5 py=S2")
 
-// origin: model_triple.mbt:3546:1:42:42
+// origin: model_triple.mbt:3551:1:42:42
 let triple_borrow_note : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=true, w=sf::grow)
 
-// origin: model_triple.mbt:3550:1:33:33
+// origin: model_triple.mbt:3555:1:33:33
 let triple_borrow : ui::Style = ui::css("w=Full px=S2_5 py=S1_5")
 
-// origin: model_triple.mbt:3554:1:41:41
+// origin: model_triple.mbt:3559:1:41:41
 let triple_safe_mode_wrap : ui::Style = ui::css("w=Full px=S1_5 pt=S1_5 pb=S1")
 
-// origin: model_triple.mbt:3558:1:35:35
+// origin: model_triple.mbt:3563:1:35:35
 let triple_who_room : ui::Style = ui::style(row=true, w=sf::grow, align=.ACenter, justify=.JStart, gap=.S2)
 
-// origin: model_triple.mbt:3564:1:36:36
+// origin: model_triple.mbt:3569:1:36:36
 let triple_mode_room : ui::Style = triple_who_room.then(ui::css("justify=JBetween"))
 
-// origin: model_triple.mbt:3569:1:38:38
+// origin: model_triple.mbt:3574:1:38:38
 let triple_to_all_rule : ui::Style = ui::css("w=Full py=S1_5")
 
-// origin: model_triple.mbt:3574:1:37:37
+// origin: model_triple.mbt:3579:1:37:37
 let triple_param_rule : ui::Style = ui::css("w=Full py=S1_5")
 
-// origin: model_triple.mbt:3580:1:41:41
+// origin: model_triple.mbt:3585:1:41:41
 let triple_param_head_box : ui::Style = ui::css("w=Full px=S4 pt=S1_5 pb=S1")
 
-// origin: model_triple.mbt:3599:1:40:40
+// origin: model_triple.mbt:3604:1:40:40
 let triple_browse_rule_h : ui::Style = ui::css("w=Full py=S1_5")
 
-// origin: model_triple.mbt:3603:1:42:42
+// origin: model_triple.mbt:3608:1:42:42
 let triple_param_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Semibold, color=.Fg, wrap=false)
 
-// origin: model_triple.mbt:3614:1:35:35
+// origin: model_triple.mbt:3619:1:35:35
 let triple_who_look : ui::Style = ui::css("row px=S3 gap=S1 align=ACenter radius=Full bg=Tint hovered{bg=TintStrong}")
 
-// origin: model_triple.mbt:3619:1:34:34
+// origin: model_triple.mbt:3624:1:34:34
 let triple_who_hot : ui::Style = ui::css("row px=S3 gap=S1 align=ACenter radius=Full bg=TintStrong")
 
-// origin: model_triple.mbt:3623:1:39:39
+// origin: model_triple.mbt:3628:1:39:39
 let triple_who_lead : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, wrap=false)
 
-// origin: model_triple.mbt:3627:1:39:39
+// origin: model_triple.mbt:3632:1:39:39
 let triple_who_name : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
 
-// origin: model_triple.mbt:3631:1:40:40
+// origin: model_triple.mbt:3636:1:40:40
 let triple_who_amber : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.WarnInk, wrap=false, w=.Cut)
 
-// origin: model_triple.mbt:3635:1:38:38
+// origin: model_triple.mbt:3640:1:38:38
 let triple_who_red : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Danger, wrap=false, w=.Cut)
 
-// origin: model_triple.mbt:3639:1:38:38
+// origin: model_triple.mbt:3644:1:38:38
 let triple_dropped_box : ui::Style = ui::css("w=Full pb=S1_5")
 
-// origin: model_triple.mbt:3643:1:36:36
+// origin: model_triple.mbt:3648:1:36:36
 let confirm_line : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
 
-// origin: model_triple.mbt:3647:1:32:32
+// origin: model_triple.mbt:3652:1:32:32
 let confirm_foot : ui::Style = ui::css("row w=Full pt=S3 gap=S2 align=ACenter justify=JEnd")
 
-// origin: model_triple.mbt:3651:1:30:30
+// origin: model_triple.mbt:3656:1:30:30
 let triple_list_h : Double = 360.0
 
-// origin: model_triple.mbt:3656:1:31:31
+// origin: model_triple.mbt:3661:1:31:31
 let triple_up_need : Double = triple_list_h + 140.0
 
-// origin: model_triple.mbt:3660:1:31:31
+// origin: model_triple.mbt:3665:1:31:31
 let triple_no_kind : String = "\u{1}"
 
-// origin: model_triple.mbt:3664:1:30:30
+// origin: model_triple.mbt:3669:1:30:30
 let triple_flat_most : Int = 12
 
-// origin: model_triple.mbt:3668:1:34:34
+// origin: model_triple.mbt:3673:1:34:34
 let triple_sheet_rows : Double = 11.5
 
-// origin: model_triple.mbt:3673:1:32:32
+// origin: model_triple.mbt:3678:1:32:32
 let triple_apart : ui::Style = ui::css("w=Full h=S2")
 
-// origin: model_triple.mbt:3679:1:31:31
+// origin: model_triple.mbt:3684:1:31:31
 let triple_room : ui::Style = ui::css("w=Full gap=SPx")
 
-// origin: model_triple.mbt:3684:1:39:39
+// origin: model_triple.mbt:3689:1:39:39
 let triple_effort_block : ui::Style = ui::css("row w=Full pl=S2_5 gap=S3 align=ACenter")
 
-// origin: model_triple.mbt:3688:1:34:34
+// origin: model_triple.mbt:3693:1:34:34
 let triple_accounts_w : Double = 340.0
 
-// origin: model_triple.mbt:3692:1:40:40
+// origin: model_triple.mbt:3697:1:40:40
 let triple_accounts_rule : ui::Style = ui::css("w=Full py=S1")
 
-// origin: model_triple.mbt:3697:1:31:31
+// origin: model_triple.mbt:3702:1:31:31
 let triple_panel_w : Double = 520.0
 
-// origin: model_triple.mbt:3701:1:36:36
+// origin: model_triple.mbt:3706:1:36:36
 let triple_panel_w_many : Double = 660.0
 
-// origin: model_triple.mbt:3705:1:35:35
+// origin: model_triple.mbt:3710:1:35:35
 let triple_head_box : ui::Style = ui::css("px=S2_5 pt=S1 pb=S1_5")
 
-// origin: model_triple.mbt:3710:1:32:32
+// origin: model_triple.mbt:3715:1:32:32
 let triple_small : ui::Style = ui::css("row h=S7 px=S2 gap=S1_5 align=ACenter radius=Full hovered{bg=Hover}")
 
-// origin: model_triple.mbt:3714:5:43:43
+// origin: model_triple.mbt:3719:5:43:43
 pub let triple_words_xs : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=false)
 
-// origin: model_triple.mbt:3719:1:35:35
+// origin: model_triple.mbt:3724:1:35:35
 let triple_name : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut)
 
-// origin: model_triple.mbt:3723:1:38:38
+// origin: model_triple.mbt:3728:1:38:38
 let triple_name_xs : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=false, w=.Cut)
 
-// origin: model_triple.mbt:3727:5:43:43
+// origin: model_triple.mbt:3732:5:43:43
 pub let triple_muted_xs : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
 
-// origin: model_triple.mbt:3745:1:32:32
+// origin: model_triple.mbt:3750:1:32:32
 let triple_wrap_gap : Double = 4.0
 
-// origin: model_triple.mbt:3749:1:33:33
+// origin: model_triple.mbt:3754:1:33:33
 let triple_mark_room : Double = 14.0 + ui::Space::S1_5.px()
 
 // origin: new_chat.mbt:32:5:36:36
