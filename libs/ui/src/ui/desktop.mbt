@@ -375,10 +375,10 @@ priv struct Picked {
   mut handle : Int
   mut grab_x : Double
   mut grab_y : Double
-  /// whole-scope Select All (⌘A / Ctrl+A): every words_runs node in this scope highlights full text (including rows
-  /// scrolled in later), and `all_text` (when set for virtualized documents) supplies the full clipboard text
-  mut all_scope : @view.NodeId?
-  mut all_text : (() -> String)?
+  /// a document picked whole (⌘A, Edit › Select All: tree_select_all): its scope (words_picked, every paragraph of it
+  /// drawn picked, rows scrolled in later too) and what is copied of it (words_select_all's, its words and their HTML,
+  /// as it was when it was picked)
+  mut all : (@view.NodeId, String, String)?
 }
 
 ///|
@@ -399,8 +399,7 @@ let picked : Picked = {
   handle: 0,
   grab_x: 0.0,
   grab_y: 0.0,
-  all_scope: None,
-  all_text: None,
+  all: None,
 }
 
 ///|
@@ -1006,9 +1005,8 @@ fn tsv_cell_escape(s : String) -> String {
 /// table selections serialize as TSV (tabs between columns, padding skipped empty columns, quoting cells containing
 /// tabs/newlines/quotes), while single-cell selections output the raw substring.
 fn selected_words() -> String {
-  match (picked.all_scope, picked.all_text) {
-    (Some(scope_id), Some(get_all)) if tree_scope_live(scope_id) => return get_all()
-    _ => ()
+  if picked.all is Some((_, words, _)) {
+    return words
   }
   let spans : Array[SelSpan] = []
   picked.spans.each(fn(k, s) {
@@ -1021,30 +1019,37 @@ fn selected_words() -> String {
     return ""
   }
   spans.sort_by(fn(p, q) { order_cmp(p.at, q.at) })
-  if spans.length() == 1 {
-    let s = spans[0]
-    return s.text.clamped_view(start=s.a, end=s.b).to_owned()
+  copied_words(spans.map(fn(s) { (s.shape, s.text.clamped_view(start=s.a, end=s.b).to_owned()) }))
+}
+
+///|
+/// Paragraphs' words (what each is, the words of it copied) in the page's order as they are copied, each on a line of
+/// its own: those of a table's cells as TSV (tabs between columns, skipped empty columns padded, cells holding tabs,
+/// line ends or quotes quoted; one cell's paragraphs one cell), one cell's alone as they are.
+fn copied_words(parts : Array[(WordsShape?, String)]) -> String {
+  if parts.length() == 1 {
+    return parts[0].1
   }
-  // Check whether any span is a table cell; if not, keep the fast newline join.
+  // Check whether any part is a table cell; if not, keep the fast newline join.
   let mut has_cell = false
-  for s in spans {
-    if s.shape is Some(Cell(_, _, _, _)) {
+  for p in parts {
+    if p.0 is Some(Cell(_, _, _, _)) {
       has_cell = true
       break
     }
   }
   if !has_cell {
-    return spans.map(fn(s) { s.text.clamped_view(start=s.a, end=s.b).to_owned() }).join("\n")
+    return parts.map(fn(p) { p.1 }).join("\n")
   }
-  // Group consecutive spans belonging to the exact same (table_id, row, col) cell.
+  // Group consecutive parts belonging to the exact same (table_id, row, col) cell.
   let grouped : Array[(WordsShape?, String)] = []
-  for s in spans {
-    let piece = s.text.clamped_view(start=s.a, end=s.b).to_owned()
-    match (grouped.last(), s.shape) {
+  for p in parts {
+    let (shape, piece) = p
+    match (grouped.last(), shape) {
       (Some((Some(Cell(ptid, prow, pcol, phead)), prev)), Some(Cell(tid, row, col, _))) if ptid == tid &&
         prow == row &&
         pcol == col => grouped[grouped.length() - 1] = (Some(Cell(ptid, prow, pcol, phead)), prev + "\n" + piece)
-      _ => grouped.push((s.shape, piece))
+      _ => grouped.push((shape, piece))
     }
   }
   if grouped.length() == 1 {
@@ -1089,6 +1094,14 @@ fn selected_words() -> String {
 ///|
 /// Nothing picked with the pointer.
 fn select_none() -> Unit {
+  picked_reset()
+  picked_told()
+}
+
+///|
+/// Nothing picked with the pointer, not told yet (picked_told): what picks anew starts from (select_none,
+/// tree_select_all).
+fn picked_reset() -> Unit {
   picked.from = no_spot
   picked.to = no_spot
   picked.spans.clear()
@@ -1097,11 +1110,9 @@ fn select_none() -> Unit {
   picked.finger = false
   picked.island = None
   picked.snap = false
-  picked.all_scope = None
-  picked.all_text = None
+  picked.all = None
   finger_let_go()
   select_edge_stop()
-  picked_told()
 }
 
 ///|
@@ -1792,8 +1803,7 @@ fn Ctx::select_press(self : Ctx, x : Double, y : Double, clicks : Int, mods? : I
     picked.dragging = true
     picked.word = None
     picked.snap = false
-    picked.all_scope = None
-    picked.all_text = None
+    picked.all = None
     self.select_to(x, y)
     picked.list = outer_scroll(self, x, y)
     picked.across = across_scroll(self, x, y)

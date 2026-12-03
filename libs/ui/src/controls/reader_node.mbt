@@ -459,7 +459,8 @@ fn reader_column_node(
     col.box(fn(l) {
       l.over(Is(true)) |> ignore
       @ui.words_picked(l)
-      @ui.words_select_all(l, fn() { book.text })
+      // (picked whole by ⌘A, copied as a drag over all of it copies it: reader_copied)
+      @ui.words_select_all(l, fn() { reader_copied(book, style().indent) }, has_text=fn() { book.chunks.length() > 0 })
       l
       .on_key(fn(k) {
         if k.code == @ui.key_escape && k.mods == 0 && r.panel.untracked() == NoPanel && @ui.picked_words_in(l) != "" {

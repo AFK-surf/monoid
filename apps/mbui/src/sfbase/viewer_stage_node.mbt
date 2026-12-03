@@ -432,7 +432,7 @@ fn text_stage_node(parent : @view.View, stage : @view.View, src : Source, vw : V
   let told = @signals.signal(0)
   lines_stage_node(parent, stage, src, vw, kind, width, fn() { lines.length() }, fn(k) { lines[k] }, fn(k) { colored.get().get(k) }, fn() {
     cut
-  }, told)
+  }, told, (fn() { words }, fn() { words != "" }))
 }
 
 ///|
@@ -454,6 +454,7 @@ fn lines_stage_node(
   colored : (Int) -> Array[@ui.Run]?,
   cut : () -> String?,
   told : @signals.Signal[Int],
+  whole : (() -> String, () -> Bool),
   near? : (Double, () -> Bool, () -> Unit),
 ) -> Unit {
   let code = kind != KText && kind != KCsv
@@ -492,21 +493,8 @@ fn lines_stage_node(
   }
   let shell = parent.box(fn(r) { r.over(Is(true)).row(Is(true)) |> ignore })
   let holds = shell.box(fn(h) { h.grow(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))) |> ignore })
-  @ui.words_select_all(
-    holds,
-    fn() {
-      let n = @signals.untracked(count)
-      let sb = StringBuilder()
-      for k in 0..<n {
-        if k > 0 {
-          sb.write_char('\n')
-        }
-        sb.write_string(line(k))
-      }
-      sb.to_string()
-    },
-    has_text=fn() { @signals.untracked(count) > 0 },
-  )
+  // (picked whole by ⌘A, as `whole` says it is there: Viewer's select all)
+  @ui.words_select_all(holds, fn() { ((whole.0)(), "") }, has_text=whole.1)
   shell.box(fn(g) { g.width(By(fn() { Some(side_room()) })) |> ignore }) |> ignore
   holds.scrolls_window(
     @view.Scroll::list(),
@@ -722,11 +710,32 @@ fn flow_stage_node(parent : @view.View, stage : @view.View, src : Source, vw : V
       }
     },
     told,
+    // (picked whole only once read through: what has come of it is not all of it, flow_whole_text)
+    (fn() { flow_whole_text(f) }, fn() { f.whole() && f.failed.get() is None && (f.lines.length() > 0 || f.tail != "") }),
     near=(flow_near, fn() {
       f.parts.get() |> ignore
       !f.reading && !f.whole() && f.failed.get() is None
     }, fn() { vw.read_on(src) }),
   )
+}
+
+///|
+/// All the words of flow `f` read through, its lines and the last one, as its stage shows them (flow_stage_node).
+fn flow_whole_text(f : Flow) -> String {
+  let sb = StringBuilder()
+  for k, l in f.lines {
+    if k > 0 {
+      sb.write_char('\n')
+    }
+    sb.write_string(l)
+  }
+  if f.tail != "" {
+    if f.lines.length() > 0 {
+      sb.write_char('\n')
+    }
+    sb.write_string(f.tail)
+  }
+  sb.to_string()
 }
 
 ///|

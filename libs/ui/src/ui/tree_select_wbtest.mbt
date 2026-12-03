@@ -899,7 +899,7 @@ test "words_select_all: Cmd/Ctrl+A selects whole virtualized document, highlight
     root.box(fn(page) {
       page.width(Is(Some(400.0))).height(Is(Some(140.0))) |> ignore
       words_picked(page)
-      words_select_all(page, fn() { full_text })
+      words_select_all(page, fn() { (full_text, "") })
       page.scrolls_window(s, fn() { keys }, est=24.0, place~, fn(row, i) {
         row.row(Is(true)).height(Is(Some(24.0))) |> ignore
         row.box(fn(g) {
@@ -962,8 +962,222 @@ test "words_select_all: Cmd/Ctrl+A selects whole virtualized document, highlight
   }
 }
 
+
 ///|
-test "words_select_all: focused field wins Cmd+A; clicking document text or margin blurs outside field; modal blocks obscured document" {
+test "words_select_all works with hardware keyboard when pointing is Finger (e.g. iPad)" {
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=200.0, platform=2, pointing=Finger)
+  t.check_looks(false)
+  let look : @view.WordsLook = { size: 15.0, weight: 400, line: 22.0, wrap: true, tracking: @view.letters_own, balance: false, max_lines: 0 }
+  set_view_app(fn(root) {
+    root.box(fn(doc) {
+      doc.width(Is(Some(400.0))).height(Is(Some(200.0))) |> ignore
+      words_picked(doc)
+      words_select_all(doc, fn() { ("tablet document body", "") })
+      doc.box(fn(p) { p.words_runs(Is([plain("tablet document body")]), ink=0x333333FFL, look~) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), "tablet document body")
+  t.key(key_code_copy, mods=mod_cmd)
+  assert_eq(t.clipboard(), "tablet document body")
+}
+
+///|
+/// A page of `n` rows of words (`line i payload`), a list that makes only those near what shows, in a scope of its own
+/// (words_picked) `w` wide at `x`; said a document picked whole by ⌘A (words_select_all) where `all` is given, `has`
+/// saying whether all of it is there. Its rows' words nodes by row in `nodes`.
+fn select_all_doc(
+  parent : @view.View,
+  place : @view.ListPlace[Int],
+  nodes : Map[Int, @view.View],
+  n~ : Int = 40,
+  w~ : Double = 400.0,
+  all~ : (() -> (String, String))? = None,
+  has~ : () -> Bool = fn() { true },
+  name~ : String = "line",
+) -> Unit {
+  let keys = Array::makei(n, fn(i) { i })
+  let look : @view.WordsLook = { size: 15.0, weight: 400, line: 22.0, wrap: false, tracking: @view.letters_own, balance: false, max_lines: 0 }
+  parent.box(fn(page) {
+    page.width(Is(Some(w))).height(Is(Some(140.0))) |> ignore
+    words_picked(page, apart=true)
+    match all {
+      Some(f) => words_select_all(page, f, has_text=has)
+      None => ()
+    }
+    page.scrolls_window(@view.Scroll::list(), fn() { keys }, est=24.0, place~, fn(row, i) {
+      row.height(Is(Some(24.0))) |> ignore
+      row.box(fn(b) {
+        b.words_runs(Is([plain("\{name} \{i} payload")]), ink=0x333333FFL, look~) |> ignore
+        nodes[i] = b
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  |> ignore
+}
+
+///|
+/// All of the rows select_all_doc makes, as a drag over all of them copies them.
+fn select_all_doc_text(n? : Int = 40, name? : String = "line") -> String {
+  Array::makei(n, fn(i) { "\{name} \{i} payload" }).join("\n")
+}
+
+///|
+test "words_select_all: a scope said no document (a chat's) picks nothing more by ⌘A, its rows never lit; a document beside it is picked only where the last press was not in that scope" {
+  let t = Tester::new(fn(_c) {  }, w=800.0, h=140.0)
+  t.check_looks(false)
+  let chat_place : @view.ListPlace[Int] = @view.ListPlace::new()
+  let chat_nodes : Map[Int, @view.View] = Map([])
+  let doc_place : @view.ListPlace[Int] = @view.ListPlace::new()
+  let doc_nodes : Map[Int, @view.View] = Map([])
+  let whole = select_all_doc_text(name="doc")
+  set_view_app(fn(root) {
+    root.box(fn(row) {
+      row.row(Is(true)) |> ignore
+      select_all_doc(row, chat_place, chat_nodes, name="chat")
+      select_all_doc(row, doc_place, doc_nodes, all=Some(fn() { (whole, "") }), name="doc")
+    })
+    |> ignore
+  })
+  t.draw()
+  // a press on the chat's words: ⌘A picks nothing, Edit › Select All not offered, as before
+  let (x, y, _, h) = t.rect_of("chat 0 payload").unwrap()
+  t.tap(x + 4.0, y + h / 2.0)
+  t.draw()
+  assert_eq(t.edit_can() & @hostapi.text_menu_select_all, 0, msg="Select All not offered over a chat's words")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_false(picked_is_all())
+  assert_eq(t.ctx().selected_text(), "")
+  chat_place.bring(25)
+  t.draw()
+  for i, node in chat_nodes {
+    if !node.shown_nowhere() {
+      assert_eq(node.runs_picked_now(), (0, 0), msg="chat row \{i} not lit")
+    }
+  }
+  // a press in the document: ⌘A picks all of it, the chat's rows still not lit
+  let (x, y, _, h) = t.rect_of("doc 0 payload").unwrap()
+  t.tap(x + 4.0, y + h / 2.0)
+  t.draw()
+  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0)
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_true(picked_is_all())
+  assert_eq(t.ctx().selected_text(), whole)
+  for i, node in chat_nodes {
+    if !node.shown_nowhere() {
+      assert_eq(node.runs_picked_now(), (0, 0), msg="chat row \{i} not lit by the document's select all")
+    }
+  }
+}
+
+///|
+test "words_select_all: what is copied is asked once, as ⌘A picks it; never as frames are drawn, the wheel turns or the menu is told" {
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=140.0)
+  t.check_looks(false)
+  let place : @view.ListPlace[Int] = @view.ListPlace::new()
+  let nodes : Map[Int, @view.View] = Map([])
+  let calls = Ref(0)
+  let whole = select_all_doc_text()
+  set_view_app(fn(root) {
+    select_all_doc(root, place, nodes, all=Some(fn() {
+      calls.val = calls.val + 1
+      (whole, "<p>doc</p>")
+    }))
+  })
+  t.draw()
+  for _ in 0..<10 {
+    t.wheel(200.0, 70.0, 12.0)
+  }
+  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0)
+  assert_eq(calls.val, 0, msg="not asked while nothing is picked")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_eq(calls.val, 1, msg="asked once by ⌘A")
+  for _ in 0..<10 {
+    t.wheel(200.0, 70.0, 12.0)
+  }
+  t.run_for(move_most_ms)
+  t.key(key_code_copy, mods=mod_cmd)
+  assert_eq(t.clipboard(), whole)
+  assert_eq(t.clipboard_html(), "<p>doc</p>", msg="its HTML beside its words")
+  assert_eq(calls.val, 1, msg="never asked again: frames, wheel, menu, copy")
+}
+
+///|
+test "words_select_all: a document not all there (read in parts) offers no Select All and ⌘A picks nothing; once all there, both" {
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=140.0)
+  t.check_looks(false)
+  let place : @view.ListPlace[Int] = @view.ListPlace::new()
+  let nodes : Map[Int, @view.View] = Map([])
+  let read = Ref(false)
+  let whole = select_all_doc_text()
+  set_view_app(fn(root) { select_all_doc(root, place, nodes, all=Some(fn() { (whole, "") }), has=fn() { read.val }) })
+  t.draw()
+  assert_eq(t.edit_can() & @hostapi.text_menu_select_all, 0, msg="not offered till read through")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_false(picked_is_all())
+  assert_eq(t.ctx().selected_text(), "")
+  for i, node in nodes {
+    if !node.shown_nowhere() {
+      assert_eq(node.runs_picked_now(), (0, 0), msg="row \{i} not lit")
+    }
+  }
+  read.val = true
+  t.draw()
+  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0, msg="offered once read through")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_true(picked_is_all())
+  assert_eq(t.ctx().selected_text(), whole)
+}
+
+///|
+test "words_select_all: of two documents, ⌘A picks the one the last press went down in, else the one the mouse is over, else the frontmost (the later)" {
+  let t = Tester::new(fn(_c) {  }, w=800.0, h=140.0)
+  t.check_looks(false)
+  let lp : @view.ListPlace[Int] = @view.ListPlace::new()
+  let rp : @view.ListPlace[Int] = @view.ListPlace::new()
+  let ln : Map[Int, @view.View] = Map([])
+  let rn : Map[Int, @view.View] = Map([])
+  let left = select_all_doc_text(n=3, name="left")
+  let right = select_all_doc_text(n=3, name="right")
+  set_view_app(fn(root) {
+    root.box(fn(row) {
+      row.row(Is(true)) |> ignore
+      select_all_doc(row, lp, ln, n=3, all=Some(fn() { (left, "") }), name="left")
+      select_all_doc(row, rp, rn, n=3, all=Some(fn() { (right, "") }), name="right")
+    })
+    |> ignore
+  })
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), right, msg="nothing pressed, the mouse nowhere: the later")
+  t.key(key_escape)
+  t.move_to(100.0, 120.0)
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), left, msg="the one the mouse is over")
+  t.key(key_escape)
+  t.tap(100.0, 120.0)
+  t.move_to(700.0, 120.0)
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), left, msg="the one the last press went down in, wherever the mouse is now")
+}
+
+///|
+test "words_select_all: a press that picks in a document keeps a field's focus outside it (as before), and ⌘A then is the field's; let go, the document's; a modal over it, none" {
   let f = Field::new(text="composer draft")
   let modal = @signals.signal(false)
   let t = Tester::new(fn(_c) {  }, w=500.0, h=200.0)
@@ -981,7 +1195,7 @@ test "words_select_all: focused field wins Cmd+A; clicking document text or marg
       row.box(fn(doc) {
         doc.width(Is(Some(280.0))).height(Is(Some(200.0))).padding(Is((20.0, 20.0, 20.0, 20.0))) |> ignore
         words_picked(doc, apart=true)
-        words_select_all(doc, fn() { "alpha line\nbeta line" })
+        words_select_all(doc, fn() { ("alpha line\nbeta line", "") })
         doc.box(fn(p) { p.words_runs(Is([plain("alpha line\nbeta line")]), ink=0x333333FFL, look~) |> ignore }) |> ignore
       })
       |> ignore
@@ -990,29 +1204,34 @@ test "words_select_all: focused field wins Cmd+A; clicking document text or marg
     root.box(fn(m) { m.over(Is(true)).modal(By(fn() { modal.get() })) |> ignore }) |> ignore
   })
   t.draw()
-  // Focus field: Cmd+A selects the field text, not the side-panel document.
   f.focus()
   t.draw()
   t.key(key_code_select_all, mods=mod_cmd)
   t.draw()
   assert_eq(f.selection(), (0, 14))
   assert_eq(t.ctx().selected_text(), "")
-  // Click on the document's blank margin: blurs the field so Ctrl+A selects the document.
+  // words of the document picked with the mouse: the field keeps its focus, what is picked is the document's
+  let (dx, dy, dw, _) = t.rect_of("alpha line").unwrap()
+  // (on its first line, 22 high)
+  t.drag(dx + 1.0, dy + 11.0, dx + dw - 1.0, dy + 11.0)
+  t.frame()
+  assert_true(t.ctx().field_focused(), msg="the field keeps its focus")
+  assert_eq(t.ctx().selected_text(), "alpha line")
+  // the document's room round its words pressed: the field keeps it too
   t.tap(480.0, 180.0)
   t.draw()
-  t.key(key_code_select_all, mods=mod_ctrl)
+  assert_true(t.ctx().field_focused(), msg="the field keeps its focus through a press beside the words")
+  t.key(key_code_select_all, mods=mod_cmd)
   t.draw()
-  assert_eq(t.ctx().selected_text(), "alpha line\nbeta line")
-  // Re-focus field, then click directly on text inside the document: also blurs the field so Cmd+A selects the document.
-  f.focus()
-  t.draw()
-  let (dx, dy, _, dh) = t.rect_of("alpha line").unwrap()
-  t.tap(dx + 4.0, dy + dh / 2.0)
+  assert_eq(f.selection(), (0, 14), msg="⌘A the field's while it has the keys")
+  assert_false(picked_is_all())
+  // the field let go of: ⌘A the document's
+  t.ctx().blur()
   t.draw()
   t.key(key_code_select_all, mods=mod_cmd)
   t.draw()
   assert_eq(t.ctx().selected_text(), "alpha line\nbeta line")
-  // Modal over the document blocks Select All and disables edit_can Select All.
+  // a modal over the document: none, and not offered
   t.key(key_escape)
   t.draw()
   modal.set(true)
@@ -1024,23 +1243,54 @@ test "words_select_all: focused field wins Cmd+A; clicking document text or marg
 }
 
 ///|
-test "words_select_all works with hardware keyboard when pointing is Finger (e.g. iPad)" {
-  let t = Tester::new(fn(_c) {  }, w=400.0, h=200.0, platform=2, pointing=Finger)
+test "words_select_all: a finger's select all over words it picked in a document picks all of it, its rows out of sight too, its handles on" {
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=140.0, platform=2, pointing=Finger)
   t.check_looks(false)
-  let look : @view.WordsLook = { size: 15.0, weight: 400, line: 22.0, wrap: true, tracking: @view.letters_own, balance: false, max_lines: 0 }
-  set_view_app(fn(root) {
-    root.box(fn(doc) {
-      doc.width(Is(Some(400.0))).height(Is(Some(200.0))) |> ignore
-      words_picked(doc)
-      words_select_all(doc, fn() { "tablet document body" })
-      doc.box(fn(p) { p.words_runs(Is([plain("tablet document body")]), ink=0x333333FFL, look~) |> ignore }) |> ignore
-    })
-    |> ignore
-  })
+  let place : @view.ListPlace[Int] = @view.ListPlace::new()
+  let nodes : Map[Int, @view.View] = Map([])
+  let whole = select_all_doc_text()
+  set_view_app(fn(root) { select_all_doc(root, place, nodes, all=Some(fn() { (whole, "") })) })
   t.draw()
-  t.key(key_code_select_all, mods=mod_cmd)
+  let (x, y, _, h) = t.rect_of("line 1 payload").unwrap()
+  t.press_at(x + 4.0, y + h / 2.0)
   t.draw()
-  assert_eq(t.ctx().selected_text(), "tablet document body")
-  t.key(key_code_copy, mods=mod_cmd)
-  assert_eq(t.clipboard(), "tablet document body")
+  t.run_for(long_press_ms)
+  t.release(x + 4.0, y + h / 2.0)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), "line")
+  // the system's menu's select all
+  t.key(key_select_all)
+  t.draw()
+  assert_true(picked_is_all())
+  assert_true(t.ctx().selection_by_finger(), msg="still a finger's: its handles and menu")
+  assert_eq(t.text_menu().5 & @hostapi.text_menu_select_all, 0, msg="its menu offers no select all over all of it")
+  assert_eq(t.ctx().selected_text(), whole)
+  place.bring(30)
+  t.draw()
+  for i, node in nodes {
+    if !node.shown_nowhere() {
+      assert_true(node.runs_picked_now().1 > 0, msg="row \{i} lit")
+    }
+  }
+}
+
+///|
+test "words_copied: paragraphs copied whole as a drag over them copies them: on lines of their own, a table's cells as TSV, their HTML by their shapes" {
+  let item = @view.NodeId::{ at: -1, gen: -1 }
+  let parts : Array[WordsCopied] = [
+    { shape: Some(Heading(1)), runs: [plain("Title")], text: "Title" },
+    { shape: Some(Item(1, 0, item)), runs: [plain("one")], text: "one" },
+    { shape: None, runs: [], text: "" },
+    { shape: None, runs: [span("bold", bold=true), plain(" end")], text: "bold end" },
+    { shape: Some(Cell(1, 0, 0, true)), runs: [plain("a")], text: "a" },
+    { shape: Some(Cell(1, 0, 1, true)), runs: [plain("b")], text: "b" },
+    { shape: Some(Cell(1, 1, 0, false)), runs: [plain("c")], text: "c" },
+  ]
+  let (words, html) = words_copied(parts)
+  assert_eq(words, "Title\none\nbold end\na\tb\nc")
+  assert_eq(
+    html,
+    "<h1>Title</h1><ul><li>one</li></ul><p><strong>bold</strong> end</p><table><tr><th>a</th><th>b</th></tr><tr><td>c</td></tr></table>",
+  )
+  assert_eq(words_copied([{ shape: None, runs: [plain("plain")], text: "plain" }]), ("plain", ""))
 }

@@ -263,3 +263,29 @@ test "code viewer: Cmd+A selects all code without line numbers, copies full text
   assert_eq(v.lines_marks.note.selection(), (0, 9), msg="Cmd+A selects focused note field")
   assert_eq(t.ctx().selected_text(), "")
 }
+
+///|
+test "a long log read in parts: Select All neither offered nor done till it is read through, then all of it" {
+  let t = named_tester("logs/build.log")
+  assert_false(t.ctx().field_focused())
+  assert_eq(t.edit_can() & @hostapi.text_menu_select_all, 0, msg="not offered while parts are still to come")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  assert_false(@ui.picked_is_all())
+  assert_eq(t.ctx().selected_text(), "")
+  // read on to its end
+  for _ in 0..<600 {
+    if (t.edit_can() & @hostapi.text_menu_select_all) != 0 {
+      break
+    }
+    t.wheel(195.0, 400.0, 3000.0)
+  }
+  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0, msg="offered once read through")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  assert_true(@ui.picked_is_all())
+  let lines = t.ctx().selected_text().split("\n").map(fn(l) { l.to_owned() }).to_array()
+  assert_eq(lines.length(), 12000)
+  assert_eq(lines[0], "[build] 第 1 行：编译 src/module_1.mbt 完成，用时 1 ms")
+  assert_eq(lines[11999], "[build] 第 12000 行：编译 src/module_69.mbt 完成，用时 1 ms")
+}
