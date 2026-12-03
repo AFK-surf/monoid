@@ -38,6 +38,50 @@ test "OpenCode's mark as a node: its frame, half as wide as its size and two thi
 }
 
 ///|
+test "provider_maker maps GitHub Copilot to the github maker for both api-provider and subscription profiles" {
+  assert_eq(provider_maker("copilot", "api-provider", "copilot"), "github")
+  assert_eq(provider_maker("copilot", "subscription", ""), "github")
+  assert_eq(provider_maker("kiro", "api-provider", "kiro"), "kiro")
+  assert_eq(provider_maker("kiro", "subscription", ""), "kiro")
+}
+
+///|
+test "provider_logo_node draws the registered github mark for GitHub Copilot instead of falling back to plug" {
+  let prev = drawables.val
+  register_drawables({
+    "maker_github": {
+      w: 24.0,
+      h: 24.0,
+      layers: [
+        {
+          d: "M 0 0 H 24 V 24 H 0 Z",
+          fill: 0x000000FFL,
+          stroke: 0x00000000L,
+          width: 0.0,
+          even_odd: false,
+          sx: 1.0,
+          sy: 1.0,
+          tx: 0.0,
+          ty: 0.0,
+        },
+      ],
+    },
+  })
+  for pair in [("api-provider", "copilot"), ("subscription", "")] {
+    let (kind, mark) = pair
+    let t = @ui.Tester::new(fn(c) { begin(c) |> ignore }, w=64.0, h=64.0, platform=0)
+    @ui.set_view_app(fn(root) {
+      @ui.set_tree_theme(ui_theme_now)
+      provider_logo_node(root, "copilot", kind, 24.0, mark) |> ignore
+    })
+    t.draw()
+    // maker_github renders via drawable_node (textured image quad), while the plug fallback draws stroked lines.
+    assert_true(t.drawn_lines().is_empty(), msg="kind=\{kind} mark=\{mark} fell back to plug icon")
+  }
+  drawables.val = prev
+}
+
+///|
 /// The edge drawn round (x, y) (its width, its colour RRGGBBAA), of the least rect drawn there with one: none, (0, 0).
 fn edge_round(t : @ui.Tester, x : Double, y : Double) -> (Double, Int64) {
   let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
