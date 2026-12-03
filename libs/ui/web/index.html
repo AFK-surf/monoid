@@ -13,8 +13,8 @@
        user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   /* receives the input method; sits at the caret, invisible */
   #ime { position: fixed; left: 0; top: 0; width: 2px; height: 20px; opacity: 0; padding: 0; border: 0;
-         resize: none; overflow: hidden; font-size: 16px; caret-color: transparent; color: transparent;
-         background: transparent; outline: none; }
+         resize: none; white-space: pre; overflow-wrap: normal; overflow: hidden; font-size: 16px; tab-size: 8;
+         pointer-events: none; caret-color: transparent; color: transparent; background: transparent; outline: none; }
 
   /* What shows where this browser gives no WebGL 2 (hardware acceleration turned off, a browser too old): the app
      draws with it, so it is never loaded there; the page says how to turn it on instead, in plain HTML, the app not

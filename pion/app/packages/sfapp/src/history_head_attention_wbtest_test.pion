@@ -2,8 +2,8 @@
 // source: history_head_attention_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 041c1726f922de3148ec8cb31b7a1d8fcb8f1ca010802e831ded56df96adad6a
@@ -25,7 +25,7 @@ test "wide: a long account attention note beside an agent's history's control sh
   let base = sffixture::fixture("chat")
   let full = "「Google AI Pro · hisenxpress@gmail.com」需要重新登录"
   let note : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("account")), ("text", mbt_compat::MbtJson::String(full))]))
-  let src : sfbase::Source = { let __mbt_su_b_14174 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_14182 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     match (name, got.value) {
       ("chat", v) if (match v { Some(.Object(chat)) => true, _ => false }) => match v { Some(.Object(chat)) => {
@@ -41,11 +41,11 @@ test "wide: a long account attention note beside an agent's history's control sh
         })
         let chat = chat.copy()
         chat.set("agents", mbt_compat::MbtJson::Array(agents))
-        { let __mbt_su_b_14175 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(chat)), error: __mbt_su_b_14175.error, version: __mbt_su_b_14175.version } }
+        { let __mbt_su_b_14183 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(chat)), error: __mbt_su_b_14183.error, version: __mbt_su_b_14183.version } }
       }, _ => panic("unreachable") }
       _ => got
     }
-  }, topic_key: __mbt_su_b_14174.topic_key, topic_keyed: __mbt_su_b_14174.topic_keyed, topic_scope: __mbt_su_b_14174.topic_scope, topic_alive: __mbt_su_b_14174.topic_alive, topic_lease_own: __mbt_su_b_14174.topic_lease_own, waits: __mbt_su_b_14174.waits, generation: __mbt_su_b_14174.generation, call: __mbt_su_b_14174.call, call_bytes: __mbt_su_b_14174.call_bytes, read_bytes: __mbt_su_b_14174.read_bytes, read_going: __mbt_su_b_14174.read_going, stream: __mbt_su_b_14174.stream, cancel: __mbt_su_b_14174.cancel, sign_in: __mbt_su_b_14174.sign_in, signing_in: __mbt_su_b_14174.signing_in, sign_in_step: __mbt_su_b_14174.sign_in_step, picture: __mbt_su_b_14174.picture, picture_waits: __mbt_su_b_14174.picture_waits, fatal: __mbt_su_b_14174.fatal, file: __mbt_su_b_14174.file, poster: __mbt_su_b_14174.poster, draft_picture: __mbt_su_b_14174.draft_picture, images: __mbt_su_b_14174.images, now: __mbt_su_b_14174.now, leave: __mbt_su_b_14174.leave, release: __mbt_su_b_14174.release, refresh: __mbt_su_b_14174.refresh, read_only: __mbt_su_b_14174.read_only, reads_ahead: __mbt_su_b_14174.reads_ahead, asks_devices: __mbt_su_b_14174.asks_devices, asks_outline: __mbt_su_b_14174.asks_outline, switches_ahead: __mbt_su_b_14174.switches_ahead, asks_station_updates: __mbt_su_b_14174.asks_station_updates, asks_station_move: __mbt_su_b_14174.asks_station_move, asks_station_workspaces: __mbt_su_b_14174.asks_station_workspaces, asks_terminals: __mbt_su_b_14174.asks_terminals, asks_agent_rates: __mbt_su_b_14174.asks_agent_rates, swr_views: __mbt_su_b_14174.swr_views, gates_opens: __mbt_su_b_14174.gates_opens } }
+  }, topic_key: __mbt_su_b_14182.topic_key, topic_keyed: __mbt_su_b_14182.topic_keyed, topic_scope: __mbt_su_b_14182.topic_scope, topic_alive: __mbt_su_b_14182.topic_alive, topic_lease_own: __mbt_su_b_14182.topic_lease_own, waits: __mbt_su_b_14182.waits, generation: __mbt_su_b_14182.generation, call: __mbt_su_b_14182.call, call_bytes: __mbt_su_b_14182.call_bytes, read_bytes: __mbt_su_b_14182.read_bytes, read_going: __mbt_su_b_14182.read_going, stream: __mbt_su_b_14182.stream, cancel: __mbt_su_b_14182.cancel, sign_in: __mbt_su_b_14182.sign_in, signing_in: __mbt_su_b_14182.signing_in, sign_in_step: __mbt_su_b_14182.sign_in_step, picture: __mbt_su_b_14182.picture, picture_waits: __mbt_su_b_14182.picture_waits, fatal: __mbt_su_b_14182.fatal, file: __mbt_su_b_14182.file, poster: __mbt_su_b_14182.poster, draft_picture: __mbt_su_b_14182.draft_picture, images: __mbt_su_b_14182.images, now: __mbt_su_b_14182.now, leave: __mbt_su_b_14182.leave, release: __mbt_su_b_14182.release, refresh: __mbt_su_b_14182.refresh, read_only: __mbt_su_b_14182.read_only, reads_ahead: __mbt_su_b_14182.reads_ahead, asks_devices: __mbt_su_b_14182.asks_devices, asks_outline: __mbt_su_b_14182.asks_outline, switches_ahead: __mbt_su_b_14182.switches_ahead, asks_station_updates: __mbt_su_b_14182.asks_station_updates, asks_station_move: __mbt_su_b_14182.asks_station_move, asks_station_workspaces: __mbt_su_b_14182.asks_station_workspaces, asks_terminals: __mbt_su_b_14182.asks_terminals, asks_agent_rates: __mbt_su_b_14182.asks_agent_rates, swr_views: __mbt_su_b_14182.swr_views, gates_opens: __mbt_su_b_14182.gates_opens } }
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/history_head_attention_wbtest.mbt:37:11-37:101@stillfail")
@@ -72,11 +72,11 @@ test "wide: a long account attention note beside an agent's history's control sh
 
     let (mx, my, mw, mh) = model_btn.rect
     // Model button keeps room for its icon, name, and chevron instead of collapsing to padding.
-    { let __mbt_aa_14176 = mw >= 70.0; let __mbt_aa_14177 : String = "w=\{mbt_compat::double_to_string(w)}: model button crushed to \{mbt_compat::double_to_string(mw)} (\{model_btn.label})"; if !(__mbt_aa_14176) { panic("assertion failed at history_head_attention_wbtest.mbt:61: " + __mbt_aa_14177) } }
+    { let __mbt_aa_14184 = mw >= 70.0; let __mbt_aa_14185 : String = "w=\{mbt_compat::double_to_string(w)}: model button crushed to \{mbt_compat::double_to_string(mw)} (\{model_btn.label})"; if !(__mbt_aa_14184) { panic("assertion failed at history_head_attention_wbtest.mbt:61: " + __mbt_aa_14185) } }
     let model_words = mbt_compat::arr_filter(t
       .text_runs(), fn(run) { run.base > my && run.base < my + mh && run.x0 >= mx - 0.5 && run.x1 <= mx + mw + 0.5 })
 
-    { let __mbt_aa_14178 = model_words.length() > 0; let __mbt_aa_14179 : String = "w=\{mbt_compat::double_to_string(w)}: no model name drawn inside \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = model_btn.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_14178) { panic("assertion failed at history_head_attention_wbtest.mbt:65: " + __mbt_aa_14179) } }
+    { let __mbt_aa_14186 = model_words.length() > 0; let __mbt_aa_14187 : String = "w=\{mbt_compat::double_to_string(w)}: no model name drawn inside \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = model_btn.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_14186) { panic("assertion failed at history_head_attention_wbtest.mbt:65: " + __mbt_aa_14187) } }
     // The red account warning starts after the model button and stays before 只看收发.
     let warn_boxes = mbt_compat::arr_filter(t
       .words(), fn(item) {
@@ -88,15 +88,15 @@ test "wide: a long account attention note beside an agent's history's control sh
         item.0.contains("Google")
     })
 
-    { let __mbt_aa_14180 = warn_boxes.length() > 0; let __mbt_aa_14181 : String = "w=\{mbt_compat::double_to_string(w)}: warning missing"; if !(__mbt_aa_14180) { panic("assertion failed at history_head_attention_wbtest.mbt:77: " + __mbt_aa_14181) } }
+    { let __mbt_aa_14188 = warn_boxes.length() > 0; let __mbt_aa_14189 : String = "w=\{mbt_compat::double_to_string(w)}: warning missing"; if !(__mbt_aa_14188) { panic("assertion failed at history_head_attention_wbtest.mbt:77: " + __mbt_aa_14189) } }
     let (_, wx, _, ww, _, _) = warn_boxes[0]
-    { let __mbt_aa_14182 = wx >= mx + mw - 0.5; let __mbt_aa_14183 : String = "w=\{mbt_compat::double_to_string(w)}: warning overlaps model button (btn right=\{mbt_compat::double_to_string(mx + mw)}, warn x=\{mbt_compat::double_to_string(wx)})"; if !(__mbt_aa_14182) { panic("assertion failed at history_head_attention_wbtest.mbt:79: " + __mbt_aa_14183) } }
-    { let __mbt_aa_14184 = wx + ww <= only_io.0 + 0.5; let __mbt_aa_14185 : String = "w=\{mbt_compat::double_to_string(w)}: warning overlaps 只看收发 (warn right=\{mbt_compat::double_to_string(wx + ww)}, io x=\{mbt_compat::double_to_string(only_io.0)})"; if !(__mbt_aa_14184) { panic("assertion failed at history_head_attention_wbtest.mbt:83: " + __mbt_aa_14185) } }
+    { let __mbt_aa_14190 = wx >= mx + mw - 0.5; let __mbt_aa_14191 : String = "w=\{mbt_compat::double_to_string(w)}: warning overlaps model button (btn right=\{mbt_compat::double_to_string(mx + mw)}, warn x=\{mbt_compat::double_to_string(wx)})"; if !(__mbt_aa_14190) { panic("assertion failed at history_head_attention_wbtest.mbt:79: " + __mbt_aa_14191) } }
+    { let __mbt_aa_14192 = wx + ww <= only_io.0 + 0.5; let __mbt_aa_14193 : String = "w=\{mbt_compat::double_to_string(w)}: warning overlaps 只看收发 (warn right=\{mbt_compat::double_to_string(wx + ww)}, io x=\{mbt_compat::double_to_string(only_io.0)})"; if !(__mbt_aa_14192) { panic("assertion failed at history_head_attention_wbtest.mbt:83: " + __mbt_aa_14193) } }
   }
   // At narrow desktop width (1100), hovering the truncated warning reveals the full text in a tooltip.
   t.resize(1100.0, 800.0)
   t.frame()
-  { let __mbt_aa_14186 = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") }); if !(__mbt_aa_14186 == []) { panic("assert_eq failed at history_head_attention_wbtest.mbt:91") } }
+  { let __mbt_aa_14194 = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") }); if !(__mbt_aa_14194 == []) { panic("assert_eq failed at history_head_attention_wbtest.mbt:91") } }
   let only_io = t.get(.Button, label="只看收发").rect
   let head_y = only_io.1 + only_io.3 / 2.0
   let (_, wx, _, ww, _, _) = mbt_compat::arr_filter(t
@@ -104,10 +104,10 @@ test "wide: a long account attention note beside an agent's history's control sh
       item.5 > 0.5 && item.2 < head_y && item.2 + item.4 > head_y && item.0.contains("Google")
   })[0]
 
-  { let __mbt_aa_14187 = mbt_compat::arr_iter(t.lines_of("Google")).any(fn(l) { l.ends_with("…") }); let __mbt_aa_14188 : String = "warning should ellipsize at 1100"; if !(__mbt_aa_14187) { panic("assertion failed at history_head_attention_wbtest.mbt:99: " + __mbt_aa_14188) } }
+  { let __mbt_aa_14195 = mbt_compat::arr_iter(t.lines_of("Google")).any(fn(l) { l.ends_with("…") }); let __mbt_aa_14196 : String = "warning should ellipsize at 1100"; if !(__mbt_aa_14195) { panic("assertion failed at history_head_attention_wbtest.mbt:99: " + __mbt_aa_14196) } }
   t.move_to(wx + ww / 2.0, head_y)
   t.run_for(sf::tip_delay_ms + ui::move_most_ms)
-  { let __mbt_aa_14189 = mbt_compat::arr_filter(t.words(), fn(item) { item.0 == full && item.5 > 0.5 }).length() >= 2; let __mbt_aa_14190 : String = "tooltip should show full warning text, saw: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_filter(t.words(), fn(item) { item.0.contains("Google") }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_14189) { panic("assertion failed at history_head_attention_wbtest.mbt:102: " + __mbt_aa_14190) } }
+  { let __mbt_aa_14197 = mbt_compat::arr_filter(t.words(), fn(item) { item.0 == full && item.5 > 0.5 }).length() >= 2; let __mbt_aa_14198 : String = "tooltip should show full warning text, saw: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_filter(t.words(), fn(item) { item.0.contains("Google") }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_14197) { panic("assertion failed at history_head_attention_wbtest.mbt:102: " + __mbt_aa_14198) } }
 }
 
 ///|
@@ -116,7 +116,7 @@ test "wide: a quota chip and a long account warning together keep the quota figu
   let base = sffixture::fixture("chat")
   let quota_note : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("quota")), ("text", mbt_compat::MbtJson::String("每周额度剩 23%")), ("quota", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("left", mbt_compat::MbtJson::Number(Double::from_bits(0x4037000000000000UL.reinterpret_as_int64()), Option::None)), ("mark", mbt_compat::MbtJson::String("W")), ("level", mbt_compat::MbtJson::String("amber"))])))]))
   let account_note : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("account")), ("text", mbt_compat::MbtJson::String("「Google AI Pro · hisenxpress@gmail.com」需要重新登录"))]))
-  let src : sfbase::Source = { let __mbt_su_b_14191 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_14199 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     match (name, got.value) {
       ("chat", v) if (match v { Some(.Object(chat)) => true, _ => false }) => match v { Some(.Object(chat)) => {
@@ -132,11 +132,11 @@ test "wide: a quota chip and a long account warning together keep the quota figu
         })
         let chat = chat.copy()
         chat.set("agents", mbt_compat::MbtJson::Array(agents))
-        { let __mbt_su_b_14192 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(chat)), error: __mbt_su_b_14192.error, version: __mbt_su_b_14192.version } }
+        { let __mbt_su_b_14200 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(chat)), error: __mbt_su_b_14200.error, version: __mbt_su_b_14200.version } }
       }, _ => panic("unreachable") }
       _ => got
     }
-  }, topic_key: __mbt_su_b_14191.topic_key, topic_keyed: __mbt_su_b_14191.topic_keyed, topic_scope: __mbt_su_b_14191.topic_scope, topic_alive: __mbt_su_b_14191.topic_alive, topic_lease_own: __mbt_su_b_14191.topic_lease_own, waits: __mbt_su_b_14191.waits, generation: __mbt_su_b_14191.generation, call: __mbt_su_b_14191.call, call_bytes: __mbt_su_b_14191.call_bytes, read_bytes: __mbt_su_b_14191.read_bytes, read_going: __mbt_su_b_14191.read_going, stream: __mbt_su_b_14191.stream, cancel: __mbt_su_b_14191.cancel, sign_in: __mbt_su_b_14191.sign_in, signing_in: __mbt_su_b_14191.signing_in, sign_in_step: __mbt_su_b_14191.sign_in_step, picture: __mbt_su_b_14191.picture, picture_waits: __mbt_su_b_14191.picture_waits, fatal: __mbt_su_b_14191.fatal, file: __mbt_su_b_14191.file, poster: __mbt_su_b_14191.poster, draft_picture: __mbt_su_b_14191.draft_picture, images: __mbt_su_b_14191.images, now: __mbt_su_b_14191.now, leave: __mbt_su_b_14191.leave, release: __mbt_su_b_14191.release, refresh: __mbt_su_b_14191.refresh, read_only: __mbt_su_b_14191.read_only, reads_ahead: __mbt_su_b_14191.reads_ahead, asks_devices: __mbt_su_b_14191.asks_devices, asks_outline: __mbt_su_b_14191.asks_outline, switches_ahead: __mbt_su_b_14191.switches_ahead, asks_station_updates: __mbt_su_b_14191.asks_station_updates, asks_station_move: __mbt_su_b_14191.asks_station_move, asks_station_workspaces: __mbt_su_b_14191.asks_station_workspaces, asks_terminals: __mbt_su_b_14191.asks_terminals, asks_agent_rates: __mbt_su_b_14191.asks_agent_rates, swr_views: __mbt_su_b_14191.swr_views, gates_opens: __mbt_su_b_14191.gates_opens } }
+  }, topic_key: __mbt_su_b_14199.topic_key, topic_keyed: __mbt_su_b_14199.topic_keyed, topic_scope: __mbt_su_b_14199.topic_scope, topic_alive: __mbt_su_b_14199.topic_alive, topic_lease_own: __mbt_su_b_14199.topic_lease_own, waits: __mbt_su_b_14199.waits, generation: __mbt_su_b_14199.generation, call: __mbt_su_b_14199.call, call_bytes: __mbt_su_b_14199.call_bytes, read_bytes: __mbt_su_b_14199.read_bytes, read_going: __mbt_su_b_14199.read_going, stream: __mbt_su_b_14199.stream, cancel: __mbt_su_b_14199.cancel, sign_in: __mbt_su_b_14199.sign_in, signing_in: __mbt_su_b_14199.signing_in, sign_in_step: __mbt_su_b_14199.sign_in_step, picture: __mbt_su_b_14199.picture, picture_waits: __mbt_su_b_14199.picture_waits, fatal: __mbt_su_b_14199.fatal, file: __mbt_su_b_14199.file, poster: __mbt_su_b_14199.poster, draft_picture: __mbt_su_b_14199.draft_picture, images: __mbt_su_b_14199.images, now: __mbt_su_b_14199.now, leave: __mbt_su_b_14199.leave, release: __mbt_su_b_14199.release, refresh: __mbt_su_b_14199.refresh, read_only: __mbt_su_b_14199.read_only, reads_ahead: __mbt_su_b_14199.reads_ahead, asks_devices: __mbt_su_b_14199.asks_devices, asks_outline: __mbt_su_b_14199.asks_outline, switches_ahead: __mbt_su_b_14199.switches_ahead, asks_station_updates: __mbt_su_b_14199.asks_station_updates, asks_station_move: __mbt_su_b_14199.asks_station_move, asks_station_workspaces: __mbt_su_b_14199.asks_station_workspaces, asks_terminals: __mbt_su_b_14199.asks_terminals, asks_agent_rates: __mbt_su_b_14199.asks_agent_rates, swr_views: __mbt_su_b_14199.swr_views, gates_opens: __mbt_su_b_14199.gates_opens } }
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1600.0, h=800.0, platform=0, loc="src/sfapp/history_head_attention_wbtest.mbt:144:11-144:101@stillfail")
@@ -149,7 +149,7 @@ test "wide: a quota chip and a long account warning together keep the quota figu
     t.resize(w, 800.0)
     t.frame()
     let now = figure()
-    { let __mbt_aa_14193 = now.length() == 1 && now[0].3 >= whole - 0.5; let __mbt_aa_14194 : String = "w=\{mbt_compat::double_to_string(w)}: quota cut \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = now; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} (whole=\{mbt_compat::double_to_string(whole)})"; if !(__mbt_aa_14193) { panic("assertion failed at history_head_attention_wbtest.mbt:154: " + __mbt_aa_14194) } }
+    { let __mbt_aa_14201 = now.length() == 1 && now[0].3 >= whole - 0.5; let __mbt_aa_14202 : String = "w=\{mbt_compat::double_to_string(w)}: quota cut \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = now; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} (whole=\{mbt_compat::double_to_string(whole)})"; if !(__mbt_aa_14201) { panic("assertion failed at history_head_attention_wbtest.mbt:154: " + __mbt_aa_14202) } }
     let only_io = t.get(.Button, label="只看收发").rect
     let head_y = only_io.1 + only_io.3 / 2.0
 
@@ -165,7 +165,7 @@ test "wide: a quota chip and a long account warning together keep the quota figu
       s.rect.0 > w / 2.0
     }))
 
-    { let __mbt_aa_14195 = model_btn.rect.2 >= 70.0; let __mbt_aa_14196 : String = "w=\{mbt_compat::double_to_string(w)}: model button crushed to \{mbt_compat::double_to_string(model_btn.rect.2)}"; if !(__mbt_aa_14195) { panic("assertion failed at history_head_attention_wbtest.mbt:170: " + __mbt_aa_14196) } }
-    { let __mbt_aa_14197 = now[0].1 >= model_btn.rect.0 + model_btn.rect.2 - 0.5; let __mbt_aa_14198 : String = "w=\{mbt_compat::double_to_string(w)}: quota overlaps model button"; if !(__mbt_aa_14197) { panic("assertion failed at history_head_attention_wbtest.mbt:171: " + __mbt_aa_14198) } }
+    { let __mbt_aa_14203 = model_btn.rect.2 >= 70.0; let __mbt_aa_14204 : String = "w=\{mbt_compat::double_to_string(w)}: model button crushed to \{mbt_compat::double_to_string(model_btn.rect.2)}"; if !(__mbt_aa_14203) { panic("assertion failed at history_head_attention_wbtest.mbt:170: " + __mbt_aa_14204) } }
+    { let __mbt_aa_14205 = now[0].1 >= model_btn.rect.0 + model_btn.rect.2 - 0.5; let __mbt_aa_14206 : String = "w=\{mbt_compat::double_to_string(w)}: quota overlaps model button"; if !(__mbt_aa_14205) { panic("assertion failed at history_head_attention_wbtest.mbt:171: " + __mbt_aa_14206) } }
   }
 }

@@ -293,7 +293,7 @@ function renderStudioAppHtml(studioAppDir, opts = {}) {
   html[data-dark="1"], html[data-dark="1"] body { background: #191918; }
   #c { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
   #ime { position: fixed; left: 0; top: 0; width: 2px; height: 20px; opacity: 0; padding: 0; border: 0;
-         resize: none; overflow: hidden; font-size: 16px; caret-color: transparent; color: transparent;
+         resize: none; white-space: pre; overflow-wrap: normal; overflow: hidden; font-size: 16px; tab-size: 8; pointer-events: none; caret-color: transparent; color: transparent;
          background: transparent; outline: none; }
   #nogl { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px;
           font: 400 14px/1.6 system-ui, sans-serif; color: #171717; background: #F6F5F1; }

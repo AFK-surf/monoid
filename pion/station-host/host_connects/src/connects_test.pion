@@ -10,8 +10,8 @@ import "screens_proto"
 import "signin_proto"
 import "terminals_proto"
 
-extern "C" fn hc_symlink(target : Ptr, linkpath : Ptr) -> Int
 extern "C" fn hc_mkdir_p(path : Ptr) -> Int
+extern "C" fn hc_symlink(target : Ptr, linkpath : Ptr) -> Int
 extern "C" fn hc_write_raw(path : Ptr, data : Ptr, len : Int) -> Int
 extern "C" fn getpid() -> Int
 extern "C" fn pipe(fds : Ptr) -> Int

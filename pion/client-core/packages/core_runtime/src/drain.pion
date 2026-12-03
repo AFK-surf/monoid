@@ -89,6 +89,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     let mut refresh_marks = false
     let mut refresh_lock = false
     let mut refresh_jobs = false
+    let mut refresh_live = false
     let changed_chat_keys : Array[(String, String)] = []
     let mut all_chats_dirty = false
     for i in 0..<evs.length() {
@@ -110,6 +111,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           }
           sess.station_online.set(st, connected)
           sess.core.note_station_link(st, state)
+          // (a history and its transcript say whether their station is reached: `offline`)
+          refresh_live = true
           all_chats_dirty = true
           refresh_chats = true
           refresh_chat = true
@@ -154,6 +157,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           refresh_chat = true
         } else if kind == "overview" {
           refresh_stations = true
+          // (a history reads its station's overview: its connect's bot, the Slack people, the workspaces)
+          refresh_live = true
           // (a chat's notices are said with its station's overview: `feedback`, `continueFailed`, `updates`)
           refresh_chat = true
         } else if kind == "pending_chat" || kind == "pending_made" {
@@ -175,6 +180,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         sync::CoreEvent::JobChanged(_, _, _) => {
           refresh_jobs = true
         }
+        // (a session's summary: how far its transcript goes, its detail read again where shown and its turns moved)
+        sync::CoreEvent::SessionChanged(st, key, _) => sess.core.transcript_session_changed(st, key)
         sync::CoreEvent::LockUpdated(_, _, _, _) => {
           refresh_lock = true
         }
@@ -197,6 +204,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "projects")
       emit_topic_refresh(sess, "project")
       emit_topic_refresh(sess, "tags")
+    }
+    // (an agent's card reads its chat's row and its station's overview: `views.ts` `agentCard`)
+    if refresh_chats || refresh_stations {
+      emit_topic_refresh(sess, "agentCard")
     }
     if refresh_stations {
       emit_topic_refresh(sess, "stations")
@@ -224,6 +235,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "lock")
       emit_topic_refresh(sess, "vaults")
       sess.core.adb_lock_changed()
+    }
+    if refresh_live {
+      emit_topic_refresh(sess, "live")
+      emit_topic_refresh(sess, "history")
     }
     if refresh_jobs {
       emit_topic_refresh(sess, "chatJobs")
@@ -263,6 +278,24 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   // this phone's adb (`adb.ts` `touched`): the grants a station said, the switch, the person's own lock under it
   if pair_lock {
     sess.core.adb_lock_changed()
+  }
+  // a station's machine said, how it is reached read anew, or one gone silent (`cc_station_host.pion`)
+  if sess.core.take_host_touched() {
+    emit_topic_refresh(sess, "host")
+    emit_topic_refresh(sess, "way")
+    emit_topic_refresh(sess, "station")
+  }
+  // a transcript read or told, a live view, a session's detail or a station's sessions changed (`cc_transcript.pion`)
+  let (sessions_touched, stations_listed) = sess.core.take_transcripts_touched()
+  if sessions_touched.length() > 0 {
+    emit_topic_refresh(sess, "live")
+    emit_topic_refresh(sess, "history")
+    emit_topic_refresh(sess, "session")
+    emit_topic_refresh(sess, "agentCard")
+  }
+  if stations_listed {
+    emit_topic_refresh(sess, "sessions")
+    emit_topic_refresh(sess, "agentCard")
   }
   if sess.core.take_adb_touched() {
     emit_topic_refresh(sess, "adbShare")

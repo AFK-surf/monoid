@@ -1235,9 +1235,9 @@ export class CodexDriver implements AgentDriver {
       // since its working directory may add servers absent from this host-level inventory.
       try {
         const servers = await mcpInventory(host);
-        // Codex lists its synthetic apps server without a transport. The apps feature flag removes it
-        // from the new thread. A configured server with the same name still goes through the scoped check.
-        const configured = servers.filter((s) => s.name !== "codex_apps" || s.runtimeStatus != null);
+        // Disabling plugins and apps removes their synthetic servers. Adding an entry for one creates a
+        // server with no transport. The inventory check below still verifies the thread before its first prompt.
+        const configured = servers.filter((s) => !s.pluginId && (s.name !== "codex_apps" || s.runtimeStatus != null));
         config.mcp_servers = Object.fromEntries(configured.map((s) => [s.name, { enabled: false }]));
       } catch {
         throw new Error("cannot open a text-only Codex session");
@@ -1477,14 +1477,16 @@ async function modelsOf(host: Host): Promise<ModelCatalog> {
   return catalog;
 }
 
-/// Names and runtime states only: unlike config/read this does not return configured MCP credentials.
-async function mcpInventory(host: Host, threadId?: string): Promise<{ name: string; runtimeStatus: unknown }[]> {
-  const servers: { name: string; runtimeStatus: unknown }[] = [];
+type McpInventoryEntry = { name: string; runtimeStatus: unknown; pluginId?: string | null };
+
+/// Read server identities and activation state without reading configured MCP credentials.
+async function mcpInventory(host: Host, threadId?: string): Promise<McpInventoryEntry[]> {
+  const servers: McpInventoryEntry[] = [];
   let cursor: string | null = null;
   do {
     const inventory = await host.request("mcpServerStatus/list", { ...(threadId === undefined ? {} : { threadId }), cursor, detail: "toolsAndAuthOnly" });
     if (!Array.isArray(inventory?.data) || inventory.data.some((s: Json) => typeof s?.name !== "string")) throw new Error("invalid MCP inventory");
-    servers.push(...inventory.data.map((s: Json) => ({ name: s.name, runtimeStatus: s.runtimeStatus })));
+    servers.push(...inventory.data.map((s: Json) => ({ name: s.name, runtimeStatus: s.runtimeStatus, pluginId: s.pluginId })));
     cursor = typeof inventory.nextCursor === "string" ? inventory.nextCursor : null;
   } while (cursor !== null);
   return servers;

@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_http"
 import "host_runtime"
+import "host_shim"
 import "host_upkeep"
 import "http"
 import "json"
@@ -22,6 +23,7 @@ pub enum Command {
   PutDecisionPolicy(Option[String], String)
   GetOverview(Option[String])
   PutConnect(String, String)
+  DeleteConnect(String)
   ListPresets
   CreatePreset(String)
   UpdatePreset(String, String)
@@ -50,9 +52,11 @@ pub enum Request {
   Http(Command, host_http::Pending)
   ConnectInbound(host_connects::ConnectInboundEvent)
   CommaRpc(host_connects::CommaInboundRpc)
+  GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
   PostProgress(String, Bool)
   PublishOverview
+  DeleteConnectFinish(host_http::Pending)
   // Real actor-side rig downgrade stop: (due_workspaces_csv, home_ws, rig_only, persons_by_ws_json, reply)
   RigDowngrade(String, String, Bool, String, Channel[Result[Unit, String]])
   RuntimeId(String,String,String)
@@ -94,7 +98,7 @@ fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done 
   if box.send(Request::Http(command, done)) { wake() } else { let _ = done.send(host_http::Reply::{ status: 503, body: "station is stopping" }) }
 }
 
-pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None) -> Unit {
+pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, data : String = "") -> Unit {
   routes.add("POST","/mcp",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
@@ -114,6 +118,12 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       host_http::Handler::Respond(call(box,Command::Entries(req.path.split("/")[3])))
     }))
     routes.get("/admin-api/events",host_http::Route::SessionEvents)
+    if data != "" {
+      routes.add("POST","/admin-api/uploads",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let name = query_param(req.raw_path,"name").unwrap_or("file")
+        host_http::Handler::Upload(MAX_UPLOAD,fn(body : String) -> host_http::Reply { save_upload(data,name,body,host_shim::wall_ms()) })
+      }))
+    }
     routes.pattern("POST","/admin-api/sessions/:key/compact",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { call(box,Command::Compact(key)) })
@@ -190,6 +200,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.pattern("PUT","/admin-api/connects/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PutConnect(id, text), done) })
+    }))
+    routes.pattern("DELETE","/admin-api/connects/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::DeleteConnect(id), done) })
     }))
     routes.get("/admin-api/presets",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::ListPresets, done) })

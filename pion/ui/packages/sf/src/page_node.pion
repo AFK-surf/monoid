@@ -2,11 +2,11 @@
 // source: page_node.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "glass"
 import "headless"
@@ -831,9 +831,6 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
 // moved to 00_init_order.pion: pg_back_pill_h
 
 ///|
-// moved to 00_init_order.pion: pg_back_pill_y
-
-///|
 // moved to 00_init_order.pion: pg_back_top
 
 ///|
@@ -904,19 +901,22 @@ fn page_foot(foot : view::View) -> Double {
 // moved to 00_init_order.pion: pg_lead_foot
 
 ///|
-/// Floating 40pt circular liquid glass back button for pushed narrow sub-pages (`narrow_page_node`,
-/// `skeleton_page_head`), matching iOS 26/27 single-row floating bars while keeping `Link` semantics and the back
-/// target's accessible label.
+/// Floating 40pt circular liquid glass back or dismiss button for pushed/modal narrow sub-pages (`narrow_page_node`,
+/// `skeleton_page_head`, `nav_bar_node`), matching iOS 26/27 single-row floating bars while keeping `Link` semantics
+/// and the target's accessible label. `dismiss=true` draws `close` (✕) for rising modal sheets (e.g. New Chat) instead
+/// of `chevron-left` (<).
 
-fn nav_back_circle_node(parent : view::View, label : () -> String, back : () -> Unit, loc~ : String = "") -> Unit {
+fn nav_back_circle_node(parent : view::View, label : () -> String, back : () -> Unit, dismiss? : Bool, loc~ : String = "") -> Unit {
+  let dismiss = match dismiss { Some(__mbt_v) => __mbt_v, None => false }
+
   bar_pill_group_node(loc=loc, parent, height=pg_back_pill_h, pad=0.0, gap=0.0, adaptive=true, fn(pill) {
     pill.box(made_for=loc, fn(b) {
       b
-      .width(.Is(Some(pg_back_pill_h)), loc="src/controls/page_node.mbt:1003:7-1004:39@ui")
-      .height(.Is(Some(pg_back_pill_h)), loc="src/controls/page_node.mbt:1003:7-1005:40@ui")
-      .radius(.Is(pg_back_pill_h / 2.0), loc="src/controls/page_node.mbt:1003:7-1006:40@ui")
-      .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1003:7-1007:34@ui")
-      .lies_along(.Is(.Middle), loc="src/controls/page_node.mbt:1003:7-1008:30@ui")
+      .width(.Is(Some(pg_back_pill_h)), loc="src/controls/page_node.mbt:1002:7-1003:39@ui")
+      .height(.Is(Some(pg_back_pill_h)), loc="src/controls/page_node.mbt:1002:7-1004:40@ui")
+      .radius(.Is(pg_back_pill_h / 2.0), loc="src/controls/page_node.mbt:1002:7-1005:40@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1002:7-1006:34@ui")
+      .lies_along(.Is(.Middle), loc="src/controls/page_node.mbt:1002:7-1007:30@ui")
       |> ignore
       hover_ground_node(b, color=fn() {
         if b.pressed() {
@@ -925,69 +925,22 @@ fn nav_back_circle_node(parent : view::View, label : () -> String, back : () -> 
           glass::liquid_pill_hover_ink(solid=b.glass_solid())
         }
       })
-      pressed_node(b, back, .Is(pg_back_pill_h / 2.0), view::Role::Link, label, loc="src/controls/page_node.mbt:1020:7-1020:67@ui")
-      b.focus_ring(.Is(Some((-1.5, -1.5, 0L))), loc="src/controls/page_node.mbt:1021:7-1021:47@ui") |> ignore
+      pressed_node(b, back, .Is(pg_back_pill_h / 2.0), view::Role::Link, label, loc="src/controls/page_node.mbt:1019:7-1019:67@ui")
+      b.focus_ring(.Is(Some((-1.5, -1.5, 0L))), loc="src/controls/page_node.mbt:1020:7-1020:47@ui") |> ignore
       bind_pill_press(b)
-      icon_node(b, "chevron-left", nav_back_icon, .By(fn() { theme().p.text }), weighed=true, loc="src/controls/page_node.mbt:1023:7-1023:93@ui") |> ignore
-    }, loc="src/controls/page_node.mbt:1002:5-1024:7@ui")
+      icon_node(b, if dismiss { "close" } else { "chevron-left" }, if dismiss { nav_dismiss_icon } else { nav_back_icon }, .By(fn() { theme().p.text }), weighed=true, loc="src/controls/page_node.mbt:1022:7-1028:8@ui")
+      |> ignore
+    }, loc="src/controls/page_node.mbt:1001:5-1030:7@ui")
     |> ignore
   })
   |> ignore
 }
 
 ///|
-/// Floating single-layer liquid glass back capsule for `nav_bar_node`: 40pt min-height pill with chevron-left and back
-/// label.
-
-fn nav_back_pill_node(parent : view::View, label : () -> String, back : () -> Unit, most? : () -> Double, loc~ : String = "") -> Unit {
-  parent.box(made_for=loc, fn(b) {
-    b
-    .row(.Is(true), loc="src/controls/page_node.mbt:1042:5-1043:19@ui")
-    .fits(.Is(true), loc="src/controls/page_node.mbt:1042:5-1044:20@ui")
-    .min_width(.Is(Some(pg_back_pill_h)), loc="src/controls/page_node.mbt:1042:5-1045:41@ui")
-    .padding(.Is((9.0, pg_back_pill_y, 9.0, pg_back_pill_y)), loc="src/controls/page_node.mbt:1042:5-1046:61@ui")
-    .gap(.Is(0.0), loc="src/controls/page_node.mbt:1042:5-1047:18@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1042:5-1048:32@ui")
-    .lies_along(.Is(.Middle), loc="src/controls/page_node.mbt:1042:5-1049:28@ui")
-    |> ignore
-    glass_capsule_node(b, min_height=Some(pg_back_pill_h), radius=Some(pg_back_pill_h / 2.0), sharing=true, interactive=true) |> ignore
-    hover_ground_node(b, color=fn() {
-      if b.pressed() {
-        if b.glass_solid() {
-          bar_pill_press_ink(solid=true)
-        } else {
-          0xFFFFFF2EL
-        }
-      } else {
-        ui::tree_theme().color(.Hover)
-      }
-    })
-    pressed_node(b, back, .Is(pg_back_pill_h / 2.0), view::Role::Link, label, loc="src/controls/page_node.mbt:1066:5-1066:65@ui")
-    icon_node(b, "chevron-left", nav_back_icon, .By(fn() { theme().p.accent_text }), loc="src/controls/page_node.mbt:1067:5-1067:84@ui") |> ignore
-    match most {
-      Some(m) =>
-      b.box(fn(r) {
-        r.row(.Is(true), loc="src/controls/page_node.mbt:1071:11-1071:26@ui").fits(.Is(true), loc="src/controls/page_node.mbt:1071:11-1071:41@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1071:11-1071:66@ui").max_width(.By(fn() { Some(m()) }), loc="src/controls/page_node.mbt:1071:11-1071:100@ui") |> ignore
-        r.box(fn(w) {
-          w.drops(.Is(1), loc="src/controls/page_node.mbt:1073:13-1073:27@ui").padding(.Is((2.0, 0.0, 5.0, 0.0)), loc="src/controls/page_node.mbt:1073:13-1073:61@ui") |> ignore
-          styled_words(w, label, fn() { nav_back_words }) |> ignore
-        }, loc="src/controls/page_node.mbt:1072:11-1075:13@ui")
-        |> ignore
-      }, loc="src/controls/page_node.mbt:1070:9-1077:11@ui")
-      |> ignore
-      Option::None =>
-      b.box(fn(w) {
-        w.drops(.Is(1), loc="src/controls/page_node.mbt:1081:11-1081:25@ui").padding(.Is((2.0, 0.0, 5.0, 0.0)), loc="src/controls/page_node.mbt:1081:11-1081:59@ui") |> ignore
-        styled_words(w, label, fn() { nav_back_words }) |> ignore
-      }, loc="src/controls/page_node.mbt:1080:9-1083:11@ui")
-      |> ignore
-    }
-  }, loc="src/controls/page_node.mbt:1041:3-1086:5@ui")
-  |> ignore
-}
+// moved to 00_init_order.pion: nav_back_icon
 
 ///|
-// moved to 00_init_order.pion: nav_back_icon
+// moved to 00_init_order.pion: nav_dismiss_icon
 
 ///|
 /// A heading over a group (heading's, narrow: SectionHeader, 12 in, its words strong, 14 over it and 6 under). `ends`:
@@ -999,49 +952,49 @@ fn nav_back_pill_node(parent : view::View, label : () -> String, back : () -> Un
 pub fn heading_node(parent : view::View, title : () -> String, ends? : (view::View) -> Unit, lead? : (view::View) -> Unit, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(l) {
     // (what is at its end on its title's first line, as high as that line: never across a title gone on in lines)
-    l.row(.Is(true), loc="src/controls/page_node.mbt:1109:5-1109:20@ui").padding(.Is((12.0, 14.0, 8.0, title_card_narrow)), loc="src/controls/page_node.mbt:1109:5-1109:70@ui").gap(.Is(8.0), loc="src/controls/page_node.mbt:1109:5-1109:83@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/page_node.mbt:1109:5-1109:109@ui") |> ignore
+    l.row(.Is(true), loc="src/controls/page_node.mbt:1058:5-1058:20@ui").padding(.Is((12.0, 14.0, 8.0, title_card_narrow)), loc="src/controls/page_node.mbt:1058:5-1058:70@ui").gap(.Is(8.0), loc="src/controls/page_node.mbt:1058:5-1058:83@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/page_node.mbt:1058:5-1058:109@ui") |> ignore
     if ends is Some(_) {
       // (where its title and what is at its end have not the room for both on one line, the title whole on its own and
       // what is at its end on a line of its own under it, at its end: a title is never broken for what shares its row)
-      l.wraps(.Is(Some(heading_ends_lines)), loc="src/controls/page_node.mbt:1113:7-1113:44@ui").lies_along(.Is(view::Lies::End), loc="src/controls/page_node.mbt:1113:7-1113:64@ui") |> ignore
+      l.wraps(.Is(Some(heading_ends_lines)), loc="src/controls/page_node.mbt:1062:7-1062:44@ui").lies_along(.Is(view::Lies::End), loc="src/controls/page_node.mbt:1062:7-1062:64@ui") |> ignore
     }
     l.box(fn(w) {
       if ends is Some(_) {
-        w.grow(.Is(1.0), loc="src/controls/page_node.mbt:1117:9-1117:24@ui").shrink(.Is(1.0), loc="src/controls/page_node.mbt:1117:9-1117:40@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1117:9-1117:65@ui") |> ignore
+        w.grow(.Is(1.0), loc="src/controls/page_node.mbt:1066:9-1066:24@ui").shrink(.Is(1.0), loc="src/controls/page_node.mbt:1066:9-1066:40@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1066:9-1066:65@ui") |> ignore
       }
       match lead {
         Some(make) => {
-          w.row(.Is(true), loc="src/controls/page_node.mbt:1121:11-1121:26@ui").gap(.Is(heading_lead_gap), loc="src/controls/page_node.mbt:1121:11-1121:52@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1121:11-1121:79@ui") |> ignore
+          w.row(.Is(true), loc="src/controls/page_node.mbt:1070:11-1070:26@ui").gap(.Is(heading_lead_gap), loc="src/controls/page_node.mbt:1070:11-1070:52@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1070:11-1070:79@ui") |> ignore
           w.box(fn(m) {
-            m.row(.Is(true), loc="src/controls/page_node.mbt:1123:13-1123:28@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1123:13-1123:55@ui") |> ignore
+            m.row(.Is(true), loc="src/controls/page_node.mbt:1072:13-1072:28@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1072:13-1072:55@ui") |> ignore
             make(m)
-          }, loc="src/controls/page_node.mbt:1122:11-1125:13@ui")
+          }, loc="src/controls/page_node.mbt:1071:11-1074:13@ui")
           |> ignore
           w.box(fn(t) {
-            t.shrink(.Is(1.0), loc="src/controls/page_node.mbt:1128:13-1128:30@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1128:13-1128:55@ui") |> ignore
+            t.shrink(.Is(1.0), loc="src/controls/page_node.mbt:1077:13-1077:30@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1077:13-1077:55@ui") |> ignore
             styled_words(t, title, fn() { pg_heading }) |> ignore
-          }, loc="src/controls/page_node.mbt:1127:11-1130:13@ui")
+          }, loc="src/controls/page_node.mbt:1076:11-1079:13@ui")
           |> ignore
         }
         Option::None => styled_words(w, title, fn() { pg_heading }) |> ignore
       }
-    }, loc="src/controls/page_node.mbt:1115:5-1135:7@ui")
+    }, loc="src/controls/page_node.mbt:1064:5-1084:7@ui")
     |> ignore
     match ends {
       Some(make) =>
       l.box(fn(e) {
         e
-        .row(.Is(true), loc="src/controls/page_node.mbt:1140:11-1141:25@ui")
-        .gap(.Is(8.0), loc="src/controls/page_node.mbt:1140:11-1142:24@ui")
-        .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1140:11-1143:38@ui")
-        .height(.By(fn() { Some(node_sp(e, ui::tree_theme().text_size(.Body).1)) }), loc="src/controls/page_node.mbt:1140:11-1144:85@ui")
+        .row(.Is(true), loc="src/controls/page_node.mbt:1089:11-1090:25@ui")
+        .gap(.Is(8.0), loc="src/controls/page_node.mbt:1089:11-1091:24@ui")
+        .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1089:11-1092:38@ui")
+        .height(.By(fn() { Some(node_sp(e, ui::tree_theme().text_size(.Body).1)) }), loc="src/controls/page_node.mbt:1089:11-1093:85@ui")
         |> ignore
         make(e)
-      }, loc="src/controls/page_node.mbt:1139:9-1147:11@ui")
+      }, loc="src/controls/page_node.mbt:1088:9-1096:11@ui")
       |> ignore
       Option::None => ()
     }
-  }, loc="src/controls/page_node.mbt:1107:3-1151:5@ui")
+  }, loc="src/controls/page_node.mbt:1056:3-1100:5@ui")
   |> ignore
 }
 
@@ -1070,9 +1023,9 @@ pub fn line_end_node(parent : view::View, make : (view::View) -> Unit, loc~ : St
 fn line_end_while_node(parent : view::View, on : () -> Bool, make : (view::View) -> Unit, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(l) {
     l
-    .row(.Is(true), loc="src/controls/page_node.mbt:1179:5-1180:19@ui")
-    .gap(.Is(12.0), loc="src/controls/page_node.mbt:1179:5-1181:19@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1179:5-1182:32@ui")
+    .row(.Is(true), loc="src/controls/page_node.mbt:1128:5-1129:19@ui")
+    .gap(.Is(12.0), loc="src/controls/page_node.mbt:1128:5-1130:19@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1128:5-1131:32@ui")
     .height(.By(fn() {
       guard on() else { return Option::None }
       let th = ui::tree_theme()
@@ -1083,10 +1036,10 @@ fn line_end_while_node(parent : view::View, on : () -> Bool, make : (view::View)
         th.leading(.L6).unwrap_or(th.text_size(.Ui).1)
       }
       Some(node_sp(l, line))
-    }), loc="src/controls/page_node.mbt:1179:5-1193:8@ui")
+    }), loc="src/controls/page_node.mbt:1128:5-1142:8@ui")
     |> ignore
     make(l)
-  }, loc="src/controls/page_node.mbt:1178:3-1196:5@ui")
+  }, loc="src/controls/page_node.mbt:1127:3-1145:5@ui")
   |> ignore
 }
 
@@ -1116,35 +1069,35 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
   let at = part_of(parent)
   if parent.lent(panel_in_lent) is Some(p) && !p.small {
     parent.box(made_for=loc, fn(k) {
-      style_node(k, fn() { panel_card_group.then(panel_card_rows).then(panel_card_out_node(k)) }, loc="src/controls/page_node.mbt:1224:7-1224:98@ui")
-      k.lends(on_card_lent, true).lends(part_at, { let __mbt_su_b_4365 : PartAt = at; PartAt::{ look: __mbt_su_b_4365.look, section: __mbt_su_b_4365.section, list: at.look is Look::Wide, card: false } }) |> ignore
+      style_node(k, fn() { panel_card_group.then(panel_card_rows).then(panel_card_out_node(k)) }, loc="src/controls/page_node.mbt:1173:7-1173:98@ui")
+      k.lends(on_card_lent, true).lends(part_at, { let __mbt_su_b_4449 : PartAt = at; PartAt::{ look: __mbt_su_b_4449.look, section: __mbt_su_b_4449.section, list: at.look is Look::Wide, card: false } }) |> ignore
       corner_card_node(k, fn() { dialog_card_corner }, inset=fn() { corner_inset })
       rows(k)
-    }, loc="src/controls/page_node.mbt:1223:5-1228:7@ui")
+    }, loc="src/controls/page_node.mbt:1172:5-1177:7@ui")
     |> ignore
     return
   }
   if at.look is Look::Wide {
-    wide_group_node(parent, at, rows, card, loc="src/controls/page_node.mbt:1233:5-1233:44@ui")
+    wide_group_node(parent, at, rows, card, loc="src/controls/page_node.mbt:1182:5-1182:44@ui")
     return
   }
   // (in a panel of its own: a card of the panel's, its rows the ladder's inset in, a card's corner)
   let (pad, corner) = if in_pane_node(parent) { (corner_inset, card_corner) } else { (list_pad, list_card_corner) }
   parent.box(made_for=loc, fn(room) {
-    room.padding(.Is((0.0, 0.0, 0.0, 10.0)), loc="src/controls/page_node.mbt:1239:5-1239:44@ui") |> ignore
+    room.padding(.Is((0.0, 0.0, 0.0, 10.0)), loc="src/controls/page_node.mbt:1188:5-1188:44@ui") |> ignore
     room.box(fn(card) {
       card
-      .padding(.Is((pad, pad, pad, pad)), loc="src/controls/page_node.mbt:1241:7-1242:41@ui")
-      .radius(.Is(corner), loc="src/controls/page_node.mbt:1241:7-1243:26@ui")
-      .ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/page_node.mbt:1241:7-1244:57@ui")
-      .clips(.Is(true), loc="src/controls/page_node.mbt:1241:7-1245:23@ui")
+      .padding(.Is((pad, pad, pad, pad)), loc="src/controls/page_node.mbt:1190:7-1191:41@ui")
+      .radius(.Is(corner), loc="src/controls/page_node.mbt:1190:7-1192:26@ui")
+      .ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/page_node.mbt:1190:7-1193:57@ui")
+      .clips(.Is(true), loc="src/controls/page_node.mbt:1190:7-1194:23@ui")
       .lends(on_card_lent, true)
       |> ignore
       corner_card_node(card, fn() { corner }, inset=fn() { pad })
       rows(card)
-    }, loc="src/controls/page_node.mbt:1240:5-1250:7@ui")
+    }, loc="src/controls/page_node.mbt:1189:5-1199:7@ui")
     |> ignore
-  }, loc="src/controls/page_node.mbt:1238:3-1252:5@ui")
+  }, loc="src/controls/page_node.mbt:1187:3-1201:5@ui")
   |> ignore
 }
 
@@ -1277,7 +1230,7 @@ pub fn link_row_opens_node(parent : view::View, title : () -> String, opens : (v
 ///|
 /// link_row_node's and link_row_opens_node's one making: `pressed_by`, what is done as the row (given it) is pressed.
 
-fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::View) -> () -> Unit, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (view::View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (view::View) -> Unit, title_after_shown? : () -> Bool, folds? : () -> Bool, tail? : (view::View) -> Unit, tail_shown? : () -> Bool, control? : (view::View) -> Unit, adds? : Bool, wide_title? : () -> ui::TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, busy? : () -> Bool, loc~ : String = "") -> Unit {
+fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::View) -> () -> Unit, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (view::View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (view::View) -> Unit, title_after_shown? : () -> Bool, title_after_baseline? : Bool, folds? : () -> Bool, tail? : (view::View) -> Unit, tail_shown? : () -> Bool, control? : (view::View) -> Unit, adds? : Bool, wide_title? : () -> ui::TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, busy? : () -> Bool, loc~ : String = "") -> Unit {
   let value = match value { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
   let value_bad = match value_bad { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let value_warn = match value_warn { Some(__mbt_v) => __mbt_v, None => fn() { false } }
@@ -1298,6 +1251,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
   let note_cut = match note_cut { Some(__mbt_v) => __mbt_v, None => false }
   let note_own_width = match note_own_width { Some(__mbt_v) => __mbt_v, None => false }
   let title_after_shown = match title_after_shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let title_after_baseline = match title_after_baseline { Some(__mbt_v) => __mbt_v, None => false }
   let tail_shown = match tail_shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
   let adds = match adds { Some(__mbt_v) => __mbt_v, None => false }
   let title_cut = match title_cut { Some(__mbt_v) => __mbt_v, None => false }
@@ -1309,7 +1263,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
   // (`busy`: a spinner after what it says where nothing else is there, pressed none, lit none)
   let off = busy.unwrap_or(fn() { false })
   let (tail, tail_shown) = match (busy, tail) {
-    (Some(b), None) => (Some(fn(s : view::View) { spinner_node(s, size=link_row_spin, loc="src/controls/page_node.mbt:1533:51-1533:86@ui") |> ignore }), b)
+    (Some(b), None) => (Some(fn(s : view::View) { spinner_node(s, size=link_row_spin, loc="src/controls/page_node.mbt:1483:51-1483:86@ui") |> ignore }), b)
     _ => (tail, tail_shown)
   }
   // (one that adds: one that acts, after a ＋ in the link's ink, link_row's `adds`)
@@ -1350,7 +1304,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
     // the control leaves them less, and the row laid out across its middle, as a face's)
     let by_side = control is Some(_) && native_input() is .Finger
     let note_cut = fn() { note_cut || (by_side && under()) }
-    wide_link_row_node(parent, title, pressed_by, value, value_bad, value_dot, note, trouble, strong, danger, value_look, note_look, lead, face || by_side, by_side, lead_ink, goes, ends, mark, acts, below, below_open, note_cut, title_after, title_after_shown, folds, tail, tail_shown, control, wide_title, title_cut, value_cut, chevron_room, lines_from_lead=lines_from_lead, title_masked?=title_masked, busy=off, loc="src/controls/page_node.mbt:1574:5-1579:6@ui")
+    wide_link_row_node(parent, title, pressed_by, value, value_bad, value_dot, note, trouble, strong, danger, value_look, note_look, lead, face || by_side, by_side, lead_ink, goes, ends, mark, acts, below, below_open, note_cut, title_after, title_after_shown, folds, tail, tail_shown, control, wide_title, title_cut, value_cut, chevron_room, lines_from_lead=lines_from_lead, title_masked?=title_masked, title_after_baseline=title_after_baseline, busy=off, loc="src/controls/page_node.mbt:1524:5-1529:6@ui")
     return
   }
   let note_cut_now = fn() { note_cut }
@@ -1374,23 +1328,23 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
   }
   parent.box(made_for=loc, fn(r) {
     r
-    .row(.Is(true), loc="src/controls/page_node.mbt:1602:5-1603:19@ui")
-    .gap(.Is(12.0), loc="src/controls/page_node.mbt:1602:5-1604:19@ui")
-    .margin(.Is((-out, 0.0, -out, 0.0)), loc="src/controls/page_node.mbt:1602:5-1605:40@ui")
+    .row(.Is(true), loc="src/controls/page_node.mbt:1552:5-1553:19@ui")
+    .gap(.Is(12.0), loc="src/controls/page_node.mbt:1552:5-1554:19@ui")
+    .margin(.Is((-out, 0.0, -out, 0.0)), loc="src/controls/page_node.mbt:1552:5-1555:40@ui")
     // (a tile leading it: the row as tall as the tile and the ladder's inset over and under it, or its words and theirs,
     // both across its middle; at its top, a tile shorter than its words stood off the row's middle, the user,
     // 2026-11-08: 「workspace 怎么不居中」)
-    .padding(.Is(if lead is .LeadTile(_) { (side, corner_inset, side, corner_inset) } else { (side, text_in, side, text_in) }), loc="src/controls/page_node.mbt:1602:5-1609:126@ui")
-    .radius(.Is(corner), loc="src/controls/page_node.mbt:1602:5-1610:24@ui")
-    .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.mbt:1602:5-1611:56@ui")
-    .lines_up(.By(fn() { Some(if under() && !(lead is .LeadTile(_)) && !face { view::Along::Start } else { .Middle }) }), loc="src/controls/page_node.mbt:1602:5-1612:106@ui")
+    .padding(.Is(if lead is .LeadTile(_) { (side, corner_inset, side, corner_inset) } else { (side, text_in, side, text_in) }), loc="src/controls/page_node.mbt:1552:5-1559:126@ui")
+    .radius(.Is(corner), loc="src/controls/page_node.mbt:1552:5-1560:24@ui")
+    .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.mbt:1552:5-1561:56@ui")
+    .lines_up(.By(fn() { Some(if under() && !(lead is .LeadTile(_)) && !face { view::Along::Start } else { .Middle }) }), loc="src/controls/page_node.mbt:1552:5-1562:106@ui")
     |> ignore
     if goes {
       hover_ground_node(r, on=fn() { !off() })
       // (busy: pressed none)
       // Install the row's tap and ripple before an opener sets its drag handler.
       let mut pressed = fn() { }
-      pressed_node(r, fn() { if !off() { pressed() } }, .Is(corner), view::Role::Link, title, loc="src/controls/page_node.mbt:1619:7-1619:81@ui")
+      pressed_node(r, fn() { if !off() { pressed() } }, .Is(corner), view::Role::Link, title, loc="src/controls/page_node.mbt:1569:7-1569:81@ui")
       pressed = pressed_by(r)
       // (bound only where it can be busy: every other row's press as pressed_node's, nothing more bound)
       if busy is Some(_) {
@@ -1406,8 +1360,8 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
         // (as tall as its first line is drawn at least, the system's size of words applied as it changes, the icon in
         // its middle up and down: row_lead's)
         l
-        .row(.Is(true), loc="src/controls/page_node.mbt:1634:9-1635:23@ui")
-        .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1634:9-1636:36@ui")
+        .row(.Is(true), loc="src/controls/page_node.mbt:1584:9-1585:23@ui")
+        .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1584:9-1586:36@ui")
         .min_height(.By(fn() {
           if under() {
             l.words_redone() |> ignore
@@ -1415,31 +1369,31 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
           } else {
             Option::None
           }
-        }), loc="src/controls/page_node.mbt:1634:9-1644:12@ui")
+        }), loc="src/controls/page_node.mbt:1584:9-1594:12@ui")
         |> ignore
         match lead {
-          .LeadIcon(name) => icon_node(l, name, row_icon, .By(lead_ink), loc="src/controls/page_node.mbt:1647:29-1647:71@ui") |> ignore
+          .LeadIcon(name) => icon_node(l, name, row_icon, .By(lead_ink), loc="src/controls/page_node.mbt:1597:29-1597:71@ui") |> ignore
           .LeadLine(f) => f(l)
           _ => ()
         }
-      }, loc="src/controls/page_node.mbt:1631:7-1651:9@ui")
+      }, loc="src/controls/page_node.mbt:1581:7-1601:9@ui")
       |> ignore
     }
     match lead {
       .NoLead => ()
       .LeadIcon(_) | .LeadLine(_) => if !lines_from_lead { lead_line(r) }
-      .LeadMade(f) => r.box(fn(l) { f(l) }, loc="src/controls/page_node.mbt:1657:22-1657:43@ui") |> ignore
-      .LeadTile(f) => r.box(fn(l) { l.margin(.Is((corner_inset - text_in, 0.0, 0.0, 0.0)), loc="src/controls/page_node.mbt:1658:36-1658:89@ui") |> ignore; f(l) }, loc="src/controls/page_node.mbt:1658:22-1658:108@ui") |> ignore
+      .LeadMade(f) => r.box(fn(l) { f(l) }, loc="src/controls/page_node.mbt:1607:22-1607:43@ui") |> ignore
+      .LeadTile(f) => r.box(fn(l) { l.margin(.Is((corner_inset - text_in, 0.0, 0.0, 0.0)), loc="src/controls/page_node.mbt:1608:36-1608:89@ui") |> ignore; f(l) }, loc="src/controls/page_node.mbt:1608:22-1608:108@ui") |> ignore
     }
     // its words: its title (as wide as the row leaves it) and what it says, then its chevron; its note under them, and
     // what is below
     r.box(fn(words) {
       // (as wide as the row leaves it, narrower where what it holds is wider: its words wrapped there, as a row's are)
-      words.grow(.Is(1.0), loc="src/controls/page_node.mbt:1664:7-1664:26@ui").shrink(.Is(1.0), loc="src/controls/page_node.mbt:1664:7-1664:42@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1664:7-1664:67@ui") |> ignore
+      words.grow(.Is(1.0), loc="src/controls/page_node.mbt:1614:7-1614:26@ui").shrink(.Is(1.0), loc="src/controls/page_node.mbt:1614:7-1614:42@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1614:7-1614:67@ui") |> ignore
       // (`lines_from_lead`: its lead and the lines under it out to the ladder's inset from the row's side, one edge with
       // what is below them, small blocks concentric in its corner: #6417's mark_out, the user, 2026-11-14)
       if lines_from_lead && (match lead { .LeadIcon(_) | .LeadLine(_) => true, _ => false }) {
-        words.margin(.Is((corner_inset - side, 0.0, 0.0, 0.0)), loc="src/controls/page_node.mbt:1668:9-1668:63@ui") |> ignore
+        words.margin(.Is((corner_inset - side, 0.0, 0.0, 0.0)), loc="src/controls/page_node.mbt:1618:9-1618:63@ui") |> ignore
       }
       words.box(fn(first) {
         // (where what it says may go under its title, its first line may be two: what is after them stands on the
@@ -1453,119 +1407,124 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
             (0.0, 0.0, 0.0, 0.0)
           }
         }
-        first.row(.Is(true), loc="src/controls/page_node.mbt:1682:9-1682:28@ui").gap(.Is(12.0), loc="src/controls/page_node.mbt:1682:9-1682:42@ui").lines_up(.By(fn() { Some(if may_wrap() { view::Along::Start } else { .Middle }) }), loc="src/controls/page_node.mbt:1682:9-1682:111@ui") |> ignore
+        first.row(.Is(true), loc="src/controls/page_node.mbt:1632:9-1632:28@ui").gap(.Is(12.0), loc="src/controls/page_node.mbt:1632:9-1632:42@ui").lines_up(.By(fn() { Some(if may_wrap() { view::Along::Start } else { .Middle }) }), loc="src/controls/page_node.mbt:1632:9-1632:111@ui") |> ignore
         // its title and what it says (in a line of their own with its lead, 6 from it, where the lead leads its first
         // line: `lines_from_lead`, #6417's mark from its name)
         let title_line = fn(at : view::View) {
           at.box(fn(tv) {
             tv
-            .grow(.Is(1.0), loc="src/controls/page_node.mbt:1687:13-1688:27@ui")
-            .shrink(.Is(1.0), loc="src/controls/page_node.mbt:1687:13-1689:29@ui")
-            .min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1687:13-1690:38@ui")
-            .row(.Is(true), loc="src/controls/page_node.mbt:1687:13-1691:27@ui")
-            .gap(.Is(12.0), loc="src/controls/page_node.mbt:1687:13-1692:27@ui")
-            .wraps(.By(fn() { if under() && value() != "" { Some(0.0) } else { Option::None } }), loc="src/controls/page_node.mbt:1687:13-1693:89@ui")
-            .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1687:13-1694:40@ui")
+            .grow(.Is(1.0), loc="src/controls/page_node.mbt:1637:13-1638:27@ui")
+            .shrink(.Is(1.0), loc="src/controls/page_node.mbt:1637:13-1639:29@ui")
+            .min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1637:13-1640:38@ui")
+            .row(.Is(true), loc="src/controls/page_node.mbt:1637:13-1641:27@ui")
+            .gap(.Is(12.0), loc="src/controls/page_node.mbt:1637:13-1642:27@ui")
+            .wraps(.By(fn() { if under() && value() != "" { Some(0.0) } else { Option::None } }), loc="src/controls/page_node.mbt:1637:13-1643:89@ui")
+            .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1637:13-1644:40@ui")
             |> ignore
             tv.box(fn(t) {
               // (giving way to what it says where the line has not the room, cut short, as link_row's title in a row does;
               // beside what it says, its words' own (pg_row_title_in), the line's room left between them: its line's ends
               // the title's and what it says')
-              t.grow(.Is(1.0), loc="src/controls/page_node.mbt:1700:15-1700:30@ui").shrink(.Is(1.0), loc="src/controls/page_node.mbt:1700:15-1700:46@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1700:15-1700:71@ui") |> ignore
+              t.grow(.Is(1.0), loc="src/controls/page_node.mbt:1650:15-1650:30@ui").shrink(.Is(1.0), loc="src/controls/page_node.mbt:1650:15-1650:46@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1650:15-1650:71@ui") |> ignore
               let plain = fn() { if under() && value() != "" { titled_in } else { titled } }
-              // (what follows its title on its line while it is said, 8 apart across their middle: the title cut short
-              // where the line leaves it less, link_row's title_line; its title the same words all along)
+              // (what follows its title on its line while it is said, 8 apart: bare-text tags share the title's first-line
+              // baseline where `title_after_baseline` says, filled pills stay centred across the row's middle; the title
+              // cut short where the line leaves it less, link_row's title_line)
               let after_now = fn() { title_after is Some(_) && title_after_shown() }
-              t.row(.Is(true), loc="src/controls/page_node.mbt:1705:15-1705:30@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1705:15-1705:57@ui").fits(.Is(title_after is Some(_)), loc="src/controls/page_node.mbt:1705:15-1705:90@ui") |> ignore
+              if title_after_baseline && title_after is Some(_) {
+                t.row(.Is(true), loc="src/controls/page_node.mbt:1657:17-1657:32@ui").lines_up_baseline(.Is(true), loc="src/controls/page_node.mbt:1657:17-1657:60@ui").fits(.Is(true), loc="src/controls/page_node.mbt:1657:17-1657:75@ui") |> ignore
+              } else {
+                t.row(.Is(true), loc="src/controls/page_node.mbt:1659:17-1659:32@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1659:17-1659:59@ui").fits(.Is(title_after is Some(_)), loc="src/controls/page_node.mbt:1659:17-1659:92@ui") |> ignore
+              }
               // (hidden by dots where it says so: a picture shared, masked_words_box)
               masked_words_box(t, title_masked, fn(w) {
-                w.shrink(.Is(1.0), loc="src/controls/page_node.mbt:1708:17-1708:34@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1708:17-1708:59@ui") |> ignore
+                w.shrink(.Is(1.0), loc="src/controls/page_node.mbt:1663:17-1663:34@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1663:17-1663:59@ui") |> ignore
                 styled_words(w, title, fn() {
                   if after_now() || (note_cut_now() && value() == "") || title_cut { plain().then(cut_words) } else { plain() }
                 })
                 |> ignore
                 if acts {
-                  w.ink(.By(fn() { link_ink() }), loc="src/controls/page_node.mbt:1714:19-1714:49@ui") |> ignore
+                  w.ink(.By(fn() { link_ink() }), loc="src/controls/page_node.mbt:1669:19-1669:49@ui") |> ignore
                 }
-              }, loc="src/controls/page_node.mbt:1707:15-1716:17@ui")
+              }, loc="src/controls/page_node.mbt:1662:15-1671:17@ui")
               match title_after {
                 Some(after) =>
                 t.show(title_after_shown, fn(a) {
-                  a.margin(.Is((8.0, 0.0, 0.0, 0.0)), loc="src/controls/page_node.mbt:1720:21-1720:55@ui") |> ignore
+                  a.margin(.Is((8.0, 0.0, 0.0, 0.0)), loc="src/controls/page_node.mbt:1675:21-1675:55@ui") |> ignore
                   after(a)
-                }, loc="src/controls/page_node.mbt:1719:19-1722:21@ui")
+                }, loc="src/controls/page_node.mbt:1674:19-1677:21@ui")
                 Option::None => ()
               }
-            }, loc="src/controls/page_node.mbt:1696:13-1725:15@ui")
+            }, loc="src/controls/page_node.mbt:1646:13-1680:15@ui")
             |> ignore
             tv.show(fn() { value() != "" }, fn(said) {
-              said.row(.Is(true), loc="src/controls/page_node.mbt:1728:15-1728:33@ui").gap(.Is(6.0), loc="src/controls/page_node.mbt:1728:15-1728:46@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1728:15-1728:73@ui") |> ignore
-              said.show(value_dot, fn(d) { state_dot_node(d, fn() { "error" }, in_node=true, loc="src/controls/page_node.mbt:1729:44-1729:93@ui") }, loc="src/controls/page_node.mbt:1729:15-1729:96@ui")
+              said.row(.Is(true), loc="src/controls/page_node.mbt:1683:15-1683:33@ui").gap(.Is(6.0), loc="src/controls/page_node.mbt:1683:15-1683:46@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1683:15-1683:73@ui") |> ignore
+              said.show(value_dot, fn(d) { state_dot_node(d, fn() { "error" }, in_node=true, loc="src/controls/page_node.mbt:1684:44-1684:93@ui") }, loc="src/controls/page_node.mbt:1684:15-1684:96@ui")
               if value_cut || value_wraps {
-                said.shrink(.Is(1.0), loc="src/controls/page_node.mbt:1731:17-1731:37@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1731:17-1731:62@ui") |> ignore
+                said.shrink(.Is(1.0), loc="src/controls/page_node.mbt:1686:17-1686:37@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1686:17-1686:62@ui") |> ignore
               }
               said.box(fn(w) {
                 // (`value_wraps`: on a line of its own under the title, as narrow as that line and onto the next where
                 // it has not the room, its words whole)
                 if value_wraps {
-                  w.shrink(.Is(1.0), loc="src/controls/page_node.mbt:1737:19-1737:36@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1737:19-1737:61@ui") |> ignore
+                  w.shrink(.Is(1.0), loc="src/controls/page_node.mbt:1692:19-1692:36@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1692:19-1692:61@ui") |> ignore
                 }
                 styled_words(w, value, fn() {
                   let look = value_look(if value_bad() { pg_value.then(bad) } else { pg_value })
                   if value_cut { look.then(cut_words) } else if value_wraps { look.then(value_wrapped) } else { look }
                 })
                 |> ignore
-              }, loc="src/controls/page_node.mbt:1733:15-1744:17@ui")
+              }, loc="src/controls/page_node.mbt:1688:15-1699:17@ui")
               |> ignore
-            }, loc="src/controls/page_node.mbt:1727:13-1746:15@ui")
-          }, loc="src/controls/page_node.mbt:1686:11-1747:13@ui")
+            }, loc="src/controls/page_node.mbt:1682:13-1701:15@ui")
+          }, loc="src/controls/page_node.mbt:1636:11-1702:13@ui")
           |> ignore
         }
         if lines_from_lead && (match lead { .LeadIcon(_) | .LeadLine(_) => true, _ => false }) {
           first.box(fn(own) {
-            own.row(.Is(true), loc="src/controls/page_node.mbt:1752:13-1752:30@ui").gap(.Is(lead_from_title), loc="src/controls/page_node.mbt:1752:13-1752:55@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1752:13-1752:82@ui").grow(.Is(1.0), loc="src/controls/page_node.mbt:1752:13-1752:96@ui").shrink(.Is(1.0), loc="src/controls/page_node.mbt:1752:13-1752:112@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1752:13-1752:137@ui") |> ignore
+            own.row(.Is(true), loc="src/controls/page_node.mbt:1707:13-1707:30@ui").gap(.Is(lead_from_title), loc="src/controls/page_node.mbt:1707:13-1707:55@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1707:13-1707:82@ui").grow(.Is(1.0), loc="src/controls/page_node.mbt:1707:13-1707:96@ui").shrink(.Is(1.0), loc="src/controls/page_node.mbt:1707:13-1707:112@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1707:13-1707:137@ui") |> ignore
             lead_line(own)
             title_line(own)
-          }, loc="src/controls/page_node.mbt:1751:11-1755:13@ui")
+          }, loc="src/controls/page_node.mbt:1706:11-1710:13@ui")
           |> ignore
         } else {
           title_line(first)
         }
         row_tail_node(first, tail, tail_shown, tall=fn() { if may_wrap() { Some(line()) } else { Option::None } })
         if ends {
-          icon_node(first, mark(), pg_chevron, .By(fn() { theme().p.subtle }), name_now=mark, loc="src/controls/page_node.mbt:1762:11-1762:93@ui").margin(.By(fn() { on_line(pg_chevron) }), loc="src/controls/page_node.mbt:1762:11-1762:134@ui")
+          icon_node(first, mark(), pg_chevron, .By(fn() { theme().p.subtle }), name_now=mark, loc="src/controls/page_node.mbt:1717:11-1717:93@ui").margin(.By(fn() { on_line(pg_chevron) }), loc="src/controls/page_node.mbt:1717:11-1717:134@ui")
           |> ignore
         } else if chevron_room {
-          first.box(fn(e) { e.width(.Is(Some(pg_chevron)), loc="src/controls/page_node.mbt:1765:29-1765:58@ui").height(.Is(Some(pg_chevron)), loc="src/controls/page_node.mbt:1765:29-1765:87@ui").margin(.By(fn() { on_line(pg_chevron) }), loc="src/controls/page_node.mbt:1765:29-1765:128@ui") |> ignore }, loc="src/controls/page_node.mbt:1765:11-1765:141@ui")
+          first.box(fn(e) { e.width(.Is(Some(pg_chevron)), loc="src/controls/page_node.mbt:1720:29-1720:58@ui").height(.Is(Some(pg_chevron)), loc="src/controls/page_node.mbt:1720:29-1720:87@ui").margin(.By(fn() { on_line(pg_chevron) }), loc="src/controls/page_node.mbt:1720:29-1720:128@ui") |> ignore }, loc="src/controls/page_node.mbt:1720:11-1720:141@ui")
           |> ignore
         }
         // (what is done here, at its end: on its first line where lines are under it, as high as that line)
         row_control_node(first, control, under, false, false)
-      }, loc="src/controls/page_node.mbt:1670:7-1770:9@ui")
+      }, loc="src/controls/page_node.mbt:1620:7-1725:9@ui")
       |> ignore
       words.show(fn() { note() != "" }, fn(n) {
         // (`note_own_width`, one line cut short: as wide as its words, the row's width at most, cut there (an old view's
         // line of words its own width), so nothing at the row's end over it is over its box)
         if note_own_width {
-          n.row(.Is(true), loc="src/controls/page_node.mbt:1776:11-1776:26@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1776:11-1776:51@ui") |> ignore
+          n.row(.Is(true), loc="src/controls/page_node.mbt:1731:11-1731:26@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1731:11-1731:51@ui") |> ignore
           n.box(fn(w) {
-            w.shrink(.Is(1.0), loc="src/controls/page_node.mbt:1778:13-1778:30@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1778:13-1778:55@ui") |> ignore
+            w.shrink(.Is(1.0), loc="src/controls/page_node.mbt:1733:13-1733:30@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:1733:13-1733:55@ui") |> ignore
             styled_words(w, note, fn() { note_look(pg_link_note.then(cut_words)) }) |> ignore
-          }, loc="src/controls/page_node.mbt:1777:11-1780:13@ui")
+          }, loc="src/controls/page_node.mbt:1732:11-1735:13@ui")
           |> ignore
         } else {
           styled_words(n, note, fn() { note_look(if note_cut_now() { pg_link_note.then(cut_words) } else { pg_link_note }) }) |> ignore
         }
-      }, loc="src/controls/page_node.mbt:1772:7-1785:9@ui")
+      }, loc="src/controls/page_node.mbt:1727:7-1740:9@ui")
       // (what is wrong, in red under it: link_row's `trouble`)
-      words.show(fn() { trouble() != "" }, fn(n) { styled_words(n, trouble, fn() { pg_link_note.then(bad) }) |> ignore }, loc="src/controls/page_node.mbt:1787:7-1787:122@ui")
+      words.show(fn() { trouble() != "" }, fn(n) { styled_words(n, trouble, fn() { pg_link_note.then(bad) }) |> ignore }, loc="src/controls/page_node.mbt:1742:7-1742:122@ui")
       match below {
         Some(f) => row_below_node(words, f, below_open)
         Option::None => ()
       }
-    }, loc="src/controls/page_node.mbt:1662:5-1792:7@ui")
+    }, loc="src/controls/page_node.mbt:1612:5-1747:7@ui")
     |> ignore
-  }, loc="src/controls/page_node.mbt:1601:3-1794:5@ui")
+  }, loc="src/controls/page_node.mbt:1551:3-1749:5@ui")
   |> ignore
 }
 
@@ -1583,9 +1542,9 @@ fn row_tail_node(first : view::View, tail : Option[(view::View) -> Unit], shown 
     Some(f) =>
     first.show(shown, fn(e) {
       // (`tall`: as tall as its line at least, where it stands on the first of two)
-      e.row(.Is(true), loc="src/controls/page_node.mbt:1815:9-1815:24@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1815:9-1815:51@ui").min_height(.By(tall), loc="src/controls/page_node.mbt:1815:9-1815:72@ui") |> ignore
+      e.row(.Is(true), loc="src/controls/page_node.mbt:1770:9-1770:24@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1770:9-1770:51@ui").min_height(.By(tall), loc="src/controls/page_node.mbt:1770:9-1770:72@ui") |> ignore
       f(e)
-    }, loc="src/controls/page_node.mbt:1813:7-1817:9@ui")
+    }, loc="src/controls/page_node.mbt:1768:7-1772:9@ui")
     Option::None => ()
   }
 }
@@ -1599,19 +1558,19 @@ fn row_control_node(at : view::View, control : Option[(view::View) -> Unit], und
   guard control is Some(make) else { return }
   if by_row {
     at.show(fn() { by_side && under() }, fn(e) {
-      e.row(.Is(true), loc="src/controls/page_node.mbt:1831:7-1831:22@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1831:7-1831:49@ui") |> ignore
+      e.row(.Is(true), loc="src/controls/page_node.mbt:1786:7-1786:22@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1786:7-1786:49@ui") |> ignore
       make(e)
-    }, loc="src/controls/page_node.mbt:1830:5-1833:7@ui")
+    }, loc="src/controls/page_node.mbt:1785:5-1788:7@ui")
     return
   }
   at.pick(fn() { if by_side && under() { 0 } else if under() { 1 } else { 2 } }, fn(e, k) {
-    e.row(.Is(true), loc="src/controls/page_node.mbt:1837:5-1837:20@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1837:5-1837:47@ui") |> ignore
+    e.row(.Is(true), loc="src/controls/page_node.mbt:1792:5-1792:20@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1792:5-1792:47@ui") |> ignore
     match k {
-      1 => line_end_node(e, make, loc="src/controls/page_node.mbt:1839:12-1839:34@ui")
+      1 => line_end_node(e, make, loc="src/controls/page_node.mbt:1794:12-1794:34@ui")
       2 => make(e)
       _ => ()
     }
-  }, loc="src/controls/page_node.mbt:1836:3-1843:5@ui")
+  }, loc="src/controls/page_node.mbt:1791:3-1798:5@ui")
 }
 
 ///|
@@ -1629,7 +1588,7 @@ pub fn row_end_button_node(parent : view::View, label : () -> String, press : ()
   let busy = match busy { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
 
-  button_node(loc=loc, parent, label, press, tone=tone, busy=busy, disabled=disabled).margin(.Is((0.0, 0.0, -button_padx, 0.0)), loc="src/controls/page_node.mbt:1865:3-1865:109@ui")
+  button_node(loc=loc, parent, label, press, tone=tone, busy=busy, disabled=disabled).margin(.Is((0.0, 0.0, -button_padx, 0.0)), loc="src/controls/page_node.mbt:1820:3-1820:109@ui")
 }
 
 ///|
@@ -1703,14 +1662,14 @@ pub fn row_corner_key_look(k : view::View, w : Double) -> () -> Double {
     }
   }
   k
-  .width(.By(fn() { Some(w + grown().1) }), loc="src/controls/page_node.mbt:1936:3-1937:43@ui")
-  .height(.By(fn() { Some(line() + 2.0 * grown().0) }), loc="src/controls/page_node.mbt:1936:3-1938:55@ui")
+  .width(.By(fn() { Some(w + grown().1) }), loc="src/controls/page_node.mbt:1891:3-1892:43@ui")
+  .height(.By(fn() { Some(line() + 2.0 * grown().0) }), loc="src/controls/page_node.mbt:1891:3-1893:55@ui")
   .margin(.By(fn() {
     let (o, e, _) = grown()
     (0.0, -o, -e, -o)
-  }), loc="src/controls/page_node.mbt:1936:3-1942:6@ui")
-  .padding(.By(fn() { (0.0, 0.0, grown().1, 0.0) }), loc="src/controls/page_node.mbt:1936:3-1943:52@ui")
-  .radius(.By(fn() { grown().2 }), loc="src/controls/page_node.mbt:1936:3-1944:34@ui")
+  }), loc="src/controls/page_node.mbt:1891:3-1897:6@ui")
+  .padding(.By(fn() { (0.0, 0.0, grown().1, 0.0) }), loc="src/controls/page_node.mbt:1891:3-1898:52@ui")
+  .radius(.By(fn() { grown().2 }), loc="src/controls/page_node.mbt:1891:3-1899:34@ui")
   |> ignore
   fn() { grown().2 }
 }
@@ -1767,25 +1726,25 @@ pub fn row_corner_button_node(parent : view::View, label : () -> String, press :
     }
   }
   b
-  .height(.By(fn() { Some(button_height() + 2.0 * grown()) }), loc="src/controls/page_node.mbt:2004:3-2005:62@ui")
-  .margin(.By(fn() { (0.0, -grown(), -reach(), -grown()) }), loc="src/controls/page_node.mbt:2004:3-2006:60@ui")
+  .height(.By(fn() { Some(button_height() + 2.0 * grown()) }), loc="src/controls/page_node.mbt:1959:3-1960:62@ui")
+  .margin(.By(fn() { (0.0, -grown(), -reach(), -grown()) }), loc="src/controls/page_node.mbt:1959:3-1961:60@ui")
   .padding(.By(fn() {
     let x = reach()
     (x, 0.0, x, 0.0)
-  }), loc="src/controls/page_node.mbt:2004:3-2010:6@ui")
+  }), loc="src/controls/page_node.mbt:1959:3-1965:6@ui")
   .radius(.By(fn() {
     match stands() {
       Some((_, r)) => r
       Option::None => button_height() / 2.0
     }
-  }), loc="src/controls/page_node.mbt:2004:3-2016:6@ui")
+  }), loc="src/controls/page_node.mbt:1959:3-1971:6@ui")
 }
 
 ///|
 /// A row that `folds` what follows it read out as open or not, as it says (link_row's `expanded`), named `title`.
 fn row_folds_said(r : view::View, title : () -> String, folds : Option[() -> Bool]) -> Unit {
   match folds {
-    Some(open) => r.says(.By(fn() { Some(view::said(view::Role::Link, label=title(), expanded=open())) }), loc="src/controls/page_node.mbt:2023:19-2023:94@ui") |> ignore
+    Some(open) => r.says(.By(fn() { Some(view::said(view::Role::Link, label=title(), expanded=open())) }), loc="src/controls/page_node.mbt:1978:19-1978:94@ui") |> ignore
     Option::None => ()
   }
 }
@@ -1796,13 +1755,13 @@ fn row_folds_said(r : view::View, title : () -> String, folds : Option[() -> Boo
 fn row_below_node(words : view::View, make : (view::View) -> Unit, open : () -> Double) -> Unit {
   words.show(fn() { open() > 0.0 }, fn(room) {
     // (cut by nothing of its own as it opens, as @motion.reveal's room is not: by the card it is on)
-    room.opens(.By(fn() { Some(dmin(1.0, open())) }), loc="src/controls/page_node.mbt:2034:5-2034:53@ui") |> ignore
+    room.opens(.By(fn() { Some(dmin(1.0, open())) }), loc="src/controls/page_node.mbt:1989:5-1989:53@ui") |> ignore
     room.box(fn(b) {
-      b.row(.Is(true), loc="src/controls/page_node.mbt:2036:7-2036:22@ui").padding(.Is((0.0, 6.0, 0.0, 0.0)), loc="src/controls/page_node.mbt:2036:7-2036:56@ui").gap(.Is(6.0), loc="src/controls/page_node.mbt:2036:7-2036:69@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2036:7-2036:96@ui") |> ignore
+      b.row(.Is(true), loc="src/controls/page_node.mbt:1991:7-1991:22@ui").padding(.Is((0.0, 6.0, 0.0, 0.0)), loc="src/controls/page_node.mbt:1991:7-1991:56@ui").gap(.Is(6.0), loc="src/controls/page_node.mbt:1991:7-1991:69@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:1991:7-1991:96@ui") |> ignore
       make(b)
-    }, loc="src/controls/page_node.mbt:2035:5-2038:7@ui")
+    }, loc="src/controls/page_node.mbt:1990:5-1993:7@ui")
     |> ignore
-  }, loc="src/controls/page_node.mbt:2032:3-2040:5@ui")
+  }, loc="src/controls/page_node.mbt:1987:3-1995:5@ui")
 }
 
 ///|
@@ -1856,11 +1815,11 @@ pub fn switch_node(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, 
   parent.box(made_for=loc, fn(at) {
     let out = fn() { dmax(0.0, (theme().items.least - sw_w) / 2.0) }
     at
-    .row(.Is(true), loc="src/controls/page_node.mbt:2098:5-2099:19@ui")
-    .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.mbt:2098:5-2100:56@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2098:5-2101:32@ui")
-    .padding(.By(fn() { (out(), 0.0, out(), 0.0) }), loc="src/controls/page_node.mbt:2098:5-2102:52@ui")
-    .margin(.By(fn() { (-out(), 0.0, -out(), 0.0) }), loc="src/controls/page_node.mbt:2098:5-2103:53@ui")
+    .row(.Is(true), loc="src/controls/page_node.mbt:2053:5-2054:19@ui")
+    .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.mbt:2053:5-2055:56@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2053:5-2056:32@ui")
+    .padding(.By(fn() { (out(), 0.0, out(), 0.0) }), loc="src/controls/page_node.mbt:2053:5-2057:52@ui")
+    .margin(.By(fn() { (-out(), 0.0, -out(), 0.0) }), loc="src/controls/page_node.mbt:2053:5-2058:53@ui")
     |> ignore
     let felt = fn(to : Bool) {
       if ui::pointing() is .Finger {
@@ -1870,7 +1829,7 @@ pub fn switch_node(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, 
     }
     glass::liquid_toggle_node(at, on, felt, label, disabled=disabled, width=sw_w, height=sw_h, track_color=track_glass_ink, on_color=fn() { theme().p.accent }, controlled=controlled, loc=loc)
     |> ignore
-  }, loc="src/controls/page_node.mbt:2096:3-2125:5@ui")
+  }, loc="src/controls/page_node.mbt:2051:3-2080:5@ui")
   |> ignore
 }
 
@@ -1889,60 +1848,60 @@ pub fn control_row_node(parent : view::View, title : () -> String, control : (vi
   if look_node(parent) is Look::Wide {
     // (among a card's words, its title as strong as a setting's: switch_row's wide)
     if in_words {
-      wide_control_row_node(parent, title, note, lead, control, looks=(fn() { setting_title() }, fn() { if in_overlay { field_hint_overlay } else { theme().rows.note } }), first_line=true, first_line_while=noted, loc="src/controls/page_node.mbt:2149:7-2158:8@ui")
+      wide_control_row_node(parent, title, note, lead, control, looks=(fn() { setting_title() }, fn() { if in_overlay { field_hint_overlay } else { theme().rows.note } }), first_line=true, first_line_while=noted, loc="src/controls/page_node.mbt:2104:7-2113:8@ui")
     } else {
-      wide_control_row_node(parent, title, note, lead, control, first_line=true, first_line_while=noted, loc="src/controls/page_node.mbt:2160:7-2160:105@ui")
+      wide_control_row_node(parent, title, note, lead, control, first_line=true, first_line_while=noted, loc="src/controls/page_node.mbt:2115:7-2115:105@ui")
     }
     return
   }
   // (narrow, among a card's words: a row of words with its control, no row's ground or room of its own, switch_row's
   // in_words)
   if in_words {
-    wide_control_row_node(parent, title, note, lead, control, looks=(fn() { pg_switch_title }, fn() { (if in_overlay { field_hint_overlay } else { meta }).then(full_words) }), first_line=true, first_line_while=noted, loc="src/controls/page_node.mbt:2167:5-2176:6@ui")
+    wide_control_row_node(parent, title, note, lead, control, looks=(fn() { pg_switch_title }, fn() { (if in_overlay { field_hint_overlay } else { meta }).then(full_words) }), first_line=true, first_line_while=noted, loc="src/controls/page_node.mbt:2122:5-2131:6@ui")
     return
   }
   parent.box(made_for=loc, fn(r) {
     r
     // (at its end as far in as holds a switch on its title's line out of the row's and the card's corners, every
     // switch of a card at one edge)
-    .padding(.Is((text_in, text_in, dmax(text_in, group_corner - list_pad), text_in)), loc="src/controls/page_node.mbt:2180:5-2183:86@ui")
-    .radius(.Is(paint::concentric(group_corner, list_pad)), loc="src/controls/page_node.mbt:2180:5-2184:59@ui")
-    .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.mbt:2180:5-2185:56@ui")
-    .lies_along(.Is(.Middle), loc="src/controls/page_node.mbt:2180:5-2186:28@ui")
+    .padding(.Is((text_in, text_in, dmax(text_in, group_corner - list_pad), text_in)), loc="src/controls/page_node.mbt:2135:5-2138:86@ui")
+    .radius(.Is(paint::concentric(group_corner, list_pad)), loc="src/controls/page_node.mbt:2135:5-2139:59@ui")
+    .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.mbt:2135:5-2140:56@ui")
+    .lies_along(.Is(.Middle), loc="src/controls/page_node.mbt:2135:5-2141:28@ui")
     |> ignore
     r.box(fn(head) {
       head
-      .row(.Is(true), loc="src/controls/page_node.mbt:2189:7-2190:21@ui")
-      .wraps(.Is(Some(6.0)), loc="src/controls/page_node.mbt:2189:7-2191:28@ui")
-      .gap(.Is(12.0), loc="src/controls/page_node.mbt:2189:7-2192:21@ui")
-      .lies_along(.Is(view::Lies::End), loc="src/controls/page_node.mbt:2189:7-2193:27@ui")
-      .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2189:7-2194:34@ui")
+      .row(.Is(true), loc="src/controls/page_node.mbt:2144:7-2145:21@ui")
+      .wraps(.Is(Some(6.0)), loc="src/controls/page_node.mbt:2144:7-2146:28@ui")
+      .gap(.Is(12.0), loc="src/controls/page_node.mbt:2144:7-2147:21@ui")
+      .lies_along(.Is(view::Lies::End), loc="src/controls/page_node.mbt:2144:7-2148:27@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2144:7-2149:34@ui")
       |> ignore
-      led_title_node(head, title, fn() { pg_switch_title }, lead, loc="src/controls/page_node.mbt:2196:7-2196:66@ui").grow(.Is(1.0), loc="src/controls/page_node.mbt:2196:7-2196:80@ui") |> ignore
+      led_title_node(head, title, fn() { pg_switch_title }, lead, loc="src/controls/page_node.mbt:2151:7-2151:66@ui").grow(.Is(1.0), loc="src/controls/page_node.mbt:2151:7-2151:80@ui") |> ignore
       head.box(fn(end) {
         end
-        .row(.Is(true), loc="src/controls/page_node.mbt:2198:9-2199:23@ui")
-        .gap(.Is(8.0), loc="src/controls/page_node.mbt:2198:9-2200:22@ui")
-        .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2198:9-2201:36@ui")
-        .shrink(.Is(0.0), loc="src/controls/page_node.mbt:2198:9-2202:25@ui")
+        .row(.Is(true), loc="src/controls/page_node.mbt:2153:9-2154:23@ui")
+        .gap(.Is(8.0), loc="src/controls/page_node.mbt:2153:9-2155:22@ui")
+        .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2153:9-2156:36@ui")
+        .shrink(.Is(0.0), loc="src/controls/page_node.mbt:2153:9-2157:25@ui")
         .height(.By(fn() {
           guard noted() else { return Option::None }
           end.words_redone() |> ignore
           let line = node_sp(end, ui::tree_theme().text_size(.Body).1)
           let track = switch_size(.Narrow).1
           Some(dmax(line, track))
-        }), loc="src/controls/page_node.mbt:2198:9-2209:12@ui")
+        }), loc="src/controls/page_node.mbt:2153:9-2164:12@ui")
         |> ignore
         control(end)
-      }, loc="src/controls/page_node.mbt:2197:7-2212:9@ui")
+      }, loc="src/controls/page_node.mbt:2152:7-2167:9@ui")
       |> ignore
-    }, loc="src/controls/page_node.mbt:2188:5-2214:7@ui")
+    }, loc="src/controls/page_node.mbt:2143:5-2169:7@ui")
     |> ignore
     r.show(noted, fn(n) {
-      n.margin(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/controls/page_node.mbt:2217:7-2217:41@ui") |> ignore
+      n.margin(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/controls/page_node.mbt:2172:7-2172:41@ui") |> ignore
       styled_words(n, note, fn() { switch_row_note }) |> ignore
-    }, loc="src/controls/page_node.mbt:2216:5-2219:7@ui")
-  }, loc="src/controls/page_node.mbt:2179:3-2220:5@ui")
+    }, loc="src/controls/page_node.mbt:2171:5-2174:7@ui")
+  }, loc="src/controls/page_node.mbt:2134:3-2175:5@ui")
   |> ignore
 }
 
@@ -1960,8 +1919,8 @@ pub fn switch_row_node(parent : view::View, title : () -> String, on : () -> Boo
   let busy = match busy { Some(__mbt_v) => __mbt_v, None => fn() { false } }
 
   let control = fn(r : view::View) {
-    r.show(busy, fn(s) { spinner_node(s, size=spinner_size, loc="src/controls/page_node.mbt:2244:26-2244:60@ui") |> ignore }, loc="src/controls/page_node.mbt:2244:5-2244:73@ui")
-    switch_node(r, on, turn, title, disabled=fn() { disabled() || busy() }, loc="src/controls/page_node.mbt:2245:5-2245:76@ui")
+    r.show(busy, fn(s) { spinner_node(s, size=spinner_size, loc="src/controls/page_node.mbt:2199:26-2199:60@ui") |> ignore }, loc="src/controls/page_node.mbt:2199:5-2199:73@ui")
+    switch_node(r, on, turn, title, disabled=fn() { disabled() || busy() }, loc="src/controls/page_node.mbt:2200:5-2200:76@ui")
   }
   control_row_node(parent, title, control, note=note, lead?=lead, in_words=in_words, loc=loc)
 }
@@ -1973,11 +1932,11 @@ fn led_title_node(parent : view::View, title : () -> String, look : () -> ui::Te
   match lead {
     Some(make) =>
     parent.box(made_for=loc, fn(l) {
-      l.row(.Is(true), loc="src/controls/page_node.mbt:2263:9-2263:24@ui").gap(.Is(led_title_gap), loc="src/controls/page_node.mbt:2263:9-2263:47@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2263:9-2263:74@ui") |> ignore
+      l.row(.Is(true), loc="src/controls/page_node.mbt:2218:9-2218:24@ui").gap(.Is(led_title_gap), loc="src/controls/page_node.mbt:2218:9-2218:47@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2218:9-2218:74@ui") |> ignore
       make(l)
-      words_node(l, title, look, loc="src/controls/page_node.mbt:2265:9-2265:35@ui") |> ignore
-    }, loc="src/controls/page_node.mbt:2262:7-2266:9@ui")
-    Option::None => words_node(parent, title, look, loc="src/controls/page_node.mbt:2267:13-2267:44@ui")
+      words_node(l, title, look, loc="src/controls/page_node.mbt:2220:9-2220:35@ui") |> ignore
+    }, loc="src/controls/page_node.mbt:2217:7-2221:9@ui")
+    Option::None => words_node(parent, title, look, loc="src/controls/page_node.mbt:2222:13-2222:44@ui")
   }
 }
 
@@ -1999,12 +1958,12 @@ pub fn block_node(parent : view::View, make : (view::View) -> Unit, loc~ : Strin
     (0.0, 0.0, 0.0, 0.0)
   }
   parent.box(made_for=loc, fn(b) {
-    b.gap(.Is(block_gap), loc="src/controls/page_node.mbt:2289:5-2289:25@ui").padding(.Is(room), loc="src/controls/page_node.mbt:2289:5-2289:43@ui") |> ignore
+    b.gap(.Is(block_gap), loc="src/controls/page_node.mbt:2244:5-2244:25@ui").padding(.Is(room), loc="src/controls/page_node.mbt:2244:5-2244:43@ui") |> ignore
     if listed {
-      b.lies_along(.Is(.Middle), loc="src/controls/page_node.mbt:2291:7-2291:31@ui").min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.mbt:2291:7-2291:82@ui") |> ignore
+      b.lies_along(.Is(.Middle), loc="src/controls/page_node.mbt:2246:7-2246:31@ui").min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.mbt:2246:7-2246:82@ui") |> ignore
     }
     make(b)
-  }, loc="src/controls/page_node.mbt:2288:3-2294:5@ui")
+  }, loc="src/controls/page_node.mbt:2243:3-2249:5@ui")
   |> ignore
 }
 
@@ -2030,9 +1989,9 @@ pub fn page_block(parent : view::View, make : (view::View) -> Unit, loc~ : Strin
   // (in a panel of its own (pane_lent): its cards the panel's, `panel_card_in` from its sides, as pg_room_now has them)
   let side = if in_pane_node(parent) { panel_card_in } else { pg_room_in }
   parent.box(made_for=loc, fn(room) {
-    room.padding(.Is((side, 0.0, side, 0.0)), loc="src/controls/page_node.mbt:2320:5-2320:45@ui") |> ignore
+    room.padding(.Is((side, 0.0, side, 0.0)), loc="src/controls/page_node.mbt:2275:5-2275:45@ui") |> ignore
     make(room)
-  }, loc="src/controls/page_node.mbt:2319:3-2322:5@ui")
+  }, loc="src/controls/page_node.mbt:2274:3-2277:5@ui")
   |> ignore
 }
 
@@ -2047,16 +2006,16 @@ pub fn page_note_node(parent : view::View, words : () -> String, bad? : () -> Bo
   match look_node(parent) {
     .Narrow =>
     parent.box(made_for=loc, fn(n) {
-      n.padding(.Is((pg_note_x, pg_note_top, pg_note_x, pg_note_foot)), loc="src/controls/page_node.mbt:2340:9-2340:73@ui") |> ignore
-      n.box(fn(w) { styled_words(w, words, fn() { if bad() { pg_note_bad } else { pg_note } }) |> ignore }, loc="src/controls/page_node.mbt:2341:9-2341:110@ui") |> ignore
-    }, loc="src/controls/page_node.mbt:2339:7-2342:9@ui")
+      n.padding(.Is((pg_note_x, pg_note_top, pg_note_x, pg_note_foot)), loc="src/controls/page_node.mbt:2295:9-2295:73@ui") |> ignore
+      n.box(fn(w) { styled_words(w, words, fn() { if bad() { pg_note_bad } else { pg_note } }) |> ignore }, loc="src/controls/page_node.mbt:2296:9-2296:110@ui") |> ignore
+    }, loc="src/controls/page_node.mbt:2294:7-2297:9@ui")
     |> ignore
     Look::Wide =>
     parent.box(fn(n) {
-      n.padding(.Is((0.0, pg_note_top, 0.0, 0.0)), loc="src/controls/page_node.mbt:2346:9-2346:52@ui").max_width(.Is(Some(desk_hint_most)), loc="src/controls/page_node.mbt:2346:9-2346:88@ui") |> ignore
-      n.box(fn(w) { styled_words(w, words, fn() { if bad() { desk_note_bad } else { desk_hint_words } }) |> ignore }, loc="src/controls/page_node.mbt:2347:9-2347:120@ui")
+      n.padding(.Is((0.0, pg_note_top, 0.0, 0.0)), loc="src/controls/page_node.mbt:2301:9-2301:52@ui").max_width(.Is(Some(desk_hint_most)), loc="src/controls/page_node.mbt:2301:9-2301:88@ui") |> ignore
+      n.box(fn(w) { styled_words(w, words, fn() { if bad() { desk_note_bad } else { desk_hint_words } }) |> ignore }, loc="src/controls/page_node.mbt:2302:9-2302:120@ui")
       |> ignore
-    }, loc="src/controls/page_node.mbt:2345:7-2349:9@ui")
+    }, loc="src/controls/page_node.mbt:2300:7-2304:9@ui")
     |> ignore
   }
 }
@@ -2094,27 +2053,27 @@ pub fn page_choice_node(parent : view::View, labels : () -> Array[String], chose
     // a section does where it is in none: page_choice's wide_alone)
     let make = fn(p : view::View) {
       p.box(fn(row) {
-        row.row(.Is(true), loc="src/controls/page_node.mbt:2393:9-2393:26@ui") |> ignore
-        seg_node(row, labels, chosen, choose, item_w=item_w, loc="src/controls/page_node.mbt:2394:9-2394:55@ui") |> ignore
-      }, loc="src/controls/page_node.mbt:2392:7-2395:9@ui")
+        row.row(.Is(true), loc="src/controls/page_node.mbt:2348:9-2348:26@ui") |> ignore
+        seg_node(row, labels, chosen, choose, item_w=item_w, loc="src/controls/page_node.mbt:2349:9-2349:55@ui") |> ignore
+      }, loc="src/controls/page_node.mbt:2347:7-2350:9@ui")
       |> ignore
     }
     if at.section {
       make(parent)
     } else {
       parent.box(made_for=loc, fn(r) {
-        r.padding(.Is((0.0, 0.0, 0.0, section_foot)), loc="src/controls/page_node.mbt:2402:9-2402:53@ui") |> ignore
+        r.padding(.Is((0.0, 0.0, 0.0, section_foot)), loc="src/controls/page_node.mbt:2357:9-2357:53@ui") |> ignore
         make(r)
-      }, loc="src/controls/page_node.mbt:2401:7-2404:9@ui")
+      }, loc="src/controls/page_node.mbt:2356:7-2359:9@ui")
       |> ignore
     }
     return
   }
   parent.box(fn(b) {
-    b.padding(.Is((0.0, 0.0, 0.0, pg_choice_foot)), loc="src/controls/page_node.mbt:2410:5-2410:51@ui") |> ignore
+    b.padding(.Is((0.0, 0.0, 0.0, pg_choice_foot)), loc="src/controls/page_node.mbt:2365:5-2365:51@ui") |> ignore
     // (a narrow page's: Seg filling the page's room, as segmented's on a narrow page; `item_w` a wide page's alone)
-    seg_fill_node(b, labels, chosen, choose, thumb?=thumb, loc="src/controls/page_node.mbt:2412:5-2412:53@ui") |> ignore
-  }, loc="src/controls/page_node.mbt:2409:3-2413:5@ui")
+    seg_fill_node(b, labels, chosen, choose, thumb?=thumb, loc="src/controls/page_node.mbt:2367:5-2367:53@ui") |> ignore
+  }, loc="src/controls/page_node.mbt:2364:3-2368:5@ui")
   |> ignore
 }
 
@@ -2132,20 +2091,20 @@ pub fn tap_text_node(parent : view::View, label : () -> String, press : () -> Un
   parent.box(made_for=loc, fn(b) {
     // (its ripple's room round its words, taking none of the line's: tap_text's press_out)
     b
-    .row(.Is(true), loc="src/controls/page_node.mbt:2434:5-2435:19@ui")
-    .padding(.Is((tap_out, tap_out / 2.0, tap_out, tap_out / 2.0)), loc="src/controls/page_node.mbt:2434:5-2436:67@ui")
-    .margin(.Is((-tap_out, -tap_out / 2.0, -tap_out, -tap_out / 2.0)), loc="src/controls/page_node.mbt:2434:5-2437:70@ui")
+    .row(.Is(true), loc="src/controls/page_node.mbt:2389:5-2390:19@ui")
+    .padding(.Is((tap_out, tap_out / 2.0, tap_out, tap_out / 2.0)), loc="src/controls/page_node.mbt:2389:5-2391:67@ui")
+    .margin(.Is((-tap_out, -tap_out / 2.0, -tap_out, -tap_out / 2.0)), loc="src/controls/page_node.mbt:2389:5-2392:70@ui")
     |> ignore
-    pressed_node(b, press, .Is(tap_corner), view::Role::Link, label, loc="src/controls/page_node.mbt:2439:5-2439:56@ui")
+    pressed_node(b, press, .Is(tap_corner), view::Role::Link, label, loc="src/controls/page_node.mbt:2394:5-2394:56@ui")
     b.box(fn(w) {
       w
-      .words(.By(label), loc="src/controls/page_node.mbt:2441:7-2442:24@ui")
-      .words_look(.Is(view::WordsLook::{ size: size, weight: 400, line: size * 1.4, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }), loc="src/controls/page_node.mbt:2441:7-2443:135@ui")
-      .ink(.By(fn() { link_ink() }), loc="src/controls/page_node.mbt:2441:7-2444:36@ui")
+      .words(.By(label), loc="src/controls/page_node.mbt:2396:7-2397:24@ui")
+      .words_look(.Is(view::WordsLook::{ size: size, weight: 400, line: size * 1.4, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }), loc="src/controls/page_node.mbt:2396:7-2398:135@ui")
+      .ink(.By(fn() { link_ink() }), loc="src/controls/page_node.mbt:2396:7-2399:36@ui")
       |> ignore
-    }, loc="src/controls/page_node.mbt:2440:5-2446:7@ui")
+    }, loc="src/controls/page_node.mbt:2395:5-2401:7@ui")
     |> ignore
-  }, loc="src/controls/page_node.mbt:2432:3-2448:5@ui")
+  }, loc="src/controls/page_node.mbt:2387:3-2403:5@ui")
   |> ignore
 }
 
@@ -2179,20 +2138,20 @@ pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? 
   let card = fn(v : view::View) {
     v.box(fn(k) {
       k
-      .padding(.Is((card_pad, card_pad, card_pad, if footed { card_foot_in(button_height()) } else { card_pad })), loc="src/controls/page_node.mbt:2484:7-2485:114@ui")
-      .gap(.Is(page_card_gap), loc="src/controls/page_node.mbt:2484:7-2486:30@ui")
-      .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/controls/page_node.mbt:2484:7-2487:57@ui")
+      .padding(.Is((card_pad, card_pad, card_pad, if footed { card_foot_in(button_height()) } else { card_pad })), loc="src/controls/page_node.mbt:2439:7-2440:114@ui")
+      .gap(.Is(page_card_gap), loc="src/controls/page_node.mbt:2439:7-2441:30@ui")
+      .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/controls/page_node.mbt:2439:7-2442:57@ui")
       .lends(part_at, PartAt::{ ..at, list: false, card: true })
       |> ignore
       if glass {
         panel_surface_decorate(k, solid=panel_ground, clips=false) |> ignore
         floating_host_lend(k)
       } else {
-        k.ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/page_node.mbt:2494:9-2494:60@ui") |> ignore
+        k.ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/page_node.mbt:2449:9-2449:60@ui") |> ignore
       }
       corner_card_node(k, fn() { ui::tree_theme().corner(.Xl3) }, inset=fn() { card_pad })
       body(k)
-    }, loc="src/controls/page_node.mbt:2483:5-2498:7@ui")
+    }, loc="src/controls/page_node.mbt:2438:5-2453:7@ui")
     |> ignore
   }
   if layered || (layered_narrow && at.look is .Narrow) || (at.look is Look::Wide && at.section) {
@@ -2200,9 +2159,9 @@ pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? 
   } else {
     // (narrow, 10 under it; wide, alone on the page, a section's 28 (wide_alone's))
     parent.box(made_for=loc, fn(room) {
-      room.padding(.Is((0.0, 0.0, 0.0, if at.look is Look::Wide { section_foot } else { page_card_foot })), loc="src/controls/page_node.mbt:2506:7-2506:101@ui") |> ignore
+      room.padding(.Is((0.0, 0.0, 0.0, if at.look is Look::Wide { section_foot } else { page_card_foot })), loc="src/controls/page_node.mbt:2461:7-2461:101@ui") |> ignore
       card(room)
-    }, loc="src/controls/page_node.mbt:2505:5-2508:7@ui")
+    }, loc="src/controls/page_node.mbt:2460:5-2463:7@ui")
     |> ignore
   }
 }
@@ -2218,12 +2177,12 @@ pub fn card_lines_node(parent : view::View, title : () -> String, words? : () ->
   let bad = match bad { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
 
   parent.box(made_for=loc, fn(l) {
-    l.min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:2527:5-2527:31@ui").gap(.Is(card_lines_gap), loc="src/controls/page_node.mbt:2527:5-2527:55@ui") |> ignore
+    l.min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:2482:5-2482:31@ui").gap(.Is(card_lines_gap), loc="src/controls/page_node.mbt:2482:5-2482:55@ui") |> ignore
     for line in [(title, desk_strong), (words, desk_words), (note, desk_muted), (bad, desk_note_bad)] {
       let (said, look) = line
-      l.show(fn() { said() != "" }, fn(w) { styled_words(w, said, fn() { look }) |> ignore }, loc="src/controls/page_node.mbt:2530:7-2530:94@ui")
+      l.show(fn() { said() != "" }, fn(w) { styled_words(w, said, fn() { look }) |> ignore }, loc="src/controls/page_node.mbt:2485:7-2485:94@ui")
     }
-  }, loc="src/controls/page_node.mbt:2526:3-2532:5@ui")
+  }, loc="src/controls/page_node.mbt:2481:3-2487:5@ui")
   |> ignore
 }
 
@@ -2242,17 +2201,17 @@ pub fn card_foot_node(parent : view::View, make : (view::View) -> Unit, at_end? 
   parent.box(made_for=loc, fn(f) {
     let out = card_foot_in(button_height()) - card_pad
     f
-    .row(.Is(true), loc="src/controls/page_node.mbt:2553:5-2554:19@ui")
-    .gap(.Is(card_foot_gap), loc="src/controls/page_node.mbt:2553:5-2555:28@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2553:5-2556:32@ui")
-    .wraps(.By(fn() { Some(ask_foot_lines()) }), reverse=!at_end, loc="src/controls/page_node.mbt:2553:5-2557:65@ui")
-    .margin(.Is((out, 0.0, out, 0.0)), loc="src/controls/page_node.mbt:2553:5-2558:38@ui")
+    .row(.Is(true), loc="src/controls/page_node.mbt:2508:5-2509:19@ui")
+    .gap(.Is(card_foot_gap), loc="src/controls/page_node.mbt:2508:5-2510:28@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2508:5-2511:32@ui")
+    .wraps(.By(fn() { Some(ask_foot_lines()) }), reverse=!at_end, loc="src/controls/page_node.mbt:2508:5-2512:65@ui")
+    .margin(.Is((out, 0.0, out, 0.0)), loc="src/controls/page_node.mbt:2508:5-2513:38@ui")
     |> ignore
     if at_end {
-      f.lies_along(.Is(view::Lies::End), loc="src/controls/page_node.mbt:2561:7-2561:28@ui") |> ignore
+      f.lies_along(.Is(view::Lies::End), loc="src/controls/page_node.mbt:2516:7-2516:28@ui") |> ignore
     }
     make(f)
-  }, loc="src/controls/page_node.mbt:2551:3-2564:5@ui")
+  }, loc="src/controls/page_node.mbt:2506:3-2519:5@ui")
   |> ignore
 }
 
@@ -2272,7 +2231,7 @@ pub fn card_foot_node(parent : view::View, make : (view::View) -> Unit, at_end? 
 /// they are said: the node.
 
 pub fn words_node(parent : view::View, words : () -> String, style : () -> ui::TextStyle, loc~ : String = "") -> view::View {
-  parent.box(made_for=loc, fn(w) { styled_words(w, words, style) |> ignore }, loc="src/controls/page_node.mbt:2590:3-2590:78@ui")
+  parent.box(made_for=loc, fn(w) { styled_words(w, words, style) |> ignore }, loc="src/controls/page_node.mbt:2545:3-2545:78@ui")
 }
 
 ///|
@@ -2280,7 +2239,39 @@ pub fn words_node(parent : view::View, words : () -> String, style : () -> ui::T
 /// read rather than pressed. The node.
 
 pub fn read_words_node(parent : view::View, words : () -> String, style : () -> ui::TextStyle, loc~ : String = "") -> view::View {
-  parent.box(made_for=loc, fn(w) { styled_look(w.words_runs(.By(fn() { [text::span(words())] }), loc="src/controls/page_node.mbt:2603:48-2603:96@ui"), style) |> ignore }, loc="src/controls/page_node.mbt:2603:3-2603:117@ui")
+  parent.box(made_for=loc, fn(w) { styled_look(w.words_runs(.By(fn() { [text::span(words())] }), loc="src/controls/page_node.mbt:2558:48-2558:96@ui"), style) |> ignore }, loc="src/controls/page_node.mbt:2558:3-2558:117@ui")
+}
+
+///|
+fn round_key_node_by(parent : view::View, icon : String, label : () -> String, press : (view::View) -> Unit, side : Double, icon_size : Double, ink : () -> Int64, opener : Option[Opener], icon_now : Option[() -> String], loc : String) -> view::View {
+  let look = fn(k : view::View, go : () -> Unit) {
+    k
+    .width(.Is(Some(side)), loc="src/controls/page_node.mbt:2575:5-2576:27@ui")
+    .height(.Is(Some(side)), loc="src/controls/page_node.mbt:2575:5-2577:28@ui")
+    .radius(.Is(side / 2.0), loc="src/controls/page_node.mbt:2575:5-2578:28@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2575:5-2579:32@ui")
+    .lies_along(.Is(.Middle), loc="src/controls/page_node.mbt:2575:5-2580:28@ui")
+    |> ignore
+    if glass::in_liquid_pill(k) {
+      k.focus_ring(.Is(Some((-1.5, -1.5, 0L))), loc="src/controls/page_node.mbt:2583:7-2583:47@ui") |> ignore
+      hover_ground_node(k, color=fn() { glass::liquid_pill_hover_ink(solid=k.glass_solid()) })
+    } else {
+      hover_ground_node(k)
+    }
+    rippled_look(loc=loc, k, .Is(side / 2.0), go, ink=fn() { bar_pill_press_ink(solid=k.glass_solid()) }, pointer=true)
+    bind_pill_press(k)
+    icon_node(k, icon, icon_size, .By(ink), name_now?=icon_now, weighed=true, loc="src/controls/page_node.mbt:2590:5-2590:77@ui") |> ignore
+  }
+  match opener {
+    Some(o) =>
+    headless::disclosure(made_for=loc, parent, label, fn() { o.open() }, fn(k) { view::transition(fn() { press(k) }) }, fn(k, d) {
+      look(k, fn() { d.press() })
+    }, loc="src/controls/page_node.mbt:2594:7-2596:9@ui")
+    Option::None =>
+    headless::button(made_for=loc, parent, label, press, fn(k, b) {
+      look(k, fn() { b.press() })
+    }, loc="src/controls/page_node.mbt:2598:7-2600:9@ui")
+  }
 }
 
 ///|
@@ -2293,36 +2284,19 @@ pub fn round_key_node(parent : view::View, icon : String, label : () -> String, 
   let icon_size = match icon_size { Some(__mbt_v) => __mbt_v, None => 22.0 }
   let ink = match ink { Some(__mbt_v) => __mbt_v, None => fn() { theme().p.text } }
 
-  let look = fn(k : view::View, go : () -> Unit) {
-    k
-    .width(.Is(Some(side)), loc="src/controls/page_node.mbt:2624:5-2625:27@ui")
-    .height(.Is(Some(side)), loc="src/controls/page_node.mbt:2624:5-2626:28@ui")
-    .radius(.Is(side / 2.0), loc="src/controls/page_node.mbt:2624:5-2627:28@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2624:5-2628:32@ui")
-    .lies_along(.Is(.Middle), loc="src/controls/page_node.mbt:2624:5-2629:28@ui")
-    |> ignore
-    if glass::in_liquid_pill(k) {
-      k.focus_ring(.Is(Some((-1.5, -1.5, 0L))), loc="src/controls/page_node.mbt:2632:7-2632:47@ui") |> ignore
-      hover_ground_node(k, color=fn() { glass::liquid_pill_hover_ink(solid=k.glass_solid()) })
-    } else {
-      hover_ground_node(k)
-    }
-    rippled_look(loc=loc, k, .Is(side / 2.0), go, ink=fn() { bar_pill_press_ink(solid=k.glass_solid()) }, pointer=true)
-    bind_pill_press(k)
-    icon_node(k, icon, icon_size, .By(ink), name_now?=icon_now, weighed=true, loc="src/controls/page_node.mbt:2639:5-2639:77@ui") |> ignore
-  }
-  match opener {
-    Some(o) =>
-    headless::disclosure(made_for=loc, parent, label, fn() { o.open() }, fn(_) { view::transition(press) }, fn(k, d) {
-      look(k, fn() { d.press() })
-    }, loc="src/controls/page_node.mbt:2643:7-2645:9@ui")
-    |> ignore
-    Option::None =>
-    headless::button(made_for=loc, parent, label, fn(_) { press() }, fn(k, b) {
-      look(k, fn() { b.press() })
-    }, loc="src/controls/page_node.mbt:2648:7-2650:9@ui")
-    |> ignore
-  }
+  round_key_node_by(parent, icon, label, fn(_) { press() }, side, icon_size, ink, opener, icon_now, loc) |> ignore
+}
+
+///|
+/// `round_key_node` whose press handler receives the button node itself and returns that button view, so anchored menus
+/// and `menu_drag_button` attach directly to the button without an extra interactive wrapper that would clamp hit room.
+
+pub fn round_key_opens_node(parent : view::View, icon : String, label : () -> String, open : (view::View) -> Unit, side? : Double, icon_size? : Double, ink? : () -> Int64, opener? : Opener, loc~ : String = "") -> view::View {
+  let side = match side { Some(__mbt_v) => __mbt_v, None => 34.0 }
+  let icon_size = match icon_size { Some(__mbt_v) => __mbt_v, None => 22.0 }
+  let ink = match ink { Some(__mbt_v) => __mbt_v, None => fn() { theme().p.text } }
+
+  round_key_node_by(parent, icon, label, open, side, icon_size, ink, opener, Option::None, loc)
 }
 
 ///|
@@ -2334,16 +2308,16 @@ pub fn disc_key_node(parent : view::View, label : () -> String, press : () -> Un
   // (the headless button's, its ripple round_key_node's: rippled_look)
   headless::button(made_for=loc, parent, label, fn(_) { press() }, fn(k, b) {
     k
-    .width(.Is(Some(side)), loc="src/controls/page_node.mbt:2671:5-2672:27@ui")
-    .height(.Is(Some(side)), loc="src/controls/page_node.mbt:2671:5-2673:28@ui")
-    .radius(.Is(side / 2.0), loc="src/controls/page_node.mbt:2671:5-2674:28@ui")
-    .ground(.By(ground), loc="src/controls/page_node.mbt:2671:5-2675:24@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2671:5-2676:32@ui")
-    .lies_along(.Is(.Middle), loc="src/controls/page_node.mbt:2671:5-2677:28@ui")
+    .width(.Is(Some(side)), loc="src/controls/page_node.mbt:2658:5-2659:27@ui")
+    .height(.Is(Some(side)), loc="src/controls/page_node.mbt:2658:5-2660:28@ui")
+    .radius(.Is(side / 2.0), loc="src/controls/page_node.mbt:2658:5-2661:28@ui")
+    .ground(.By(ground), loc="src/controls/page_node.mbt:2658:5-2662:24@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2658:5-2663:32@ui")
+    .lies_along(.Is(.Middle), loc="src/controls/page_node.mbt:2658:5-2664:28@ui")
     |> ignore
     rippled_look(loc=loc, k, .Is(side / 2.0), fn() { b.press() })
     inside(k)
-  }, loc="src/controls/page_node.mbt:2670:3-2681:5@ui")
+  }, loc="src/controls/page_node.mbt:2657:3-2668:5@ui")
   |> ignore
 }
 
@@ -2356,13 +2330,13 @@ pub fn top_bar_title_node(parent : view::View, words : () -> String, look? : vie
 
   parent.box(made_for=loc, fn(w) {
     w
-    .words(.By(words), loc="src/controls/page_node.mbt:2696:5-2697:22@ui")
-    .words_look(.Is(look), loc="src/controls/page_node.mbt:2696:5-2698:26@ui")
-    .ink(.By(fn() { ui::tree_theme().color(.Fg) }), loc="src/controls/page_node.mbt:2696:5-2699:50@ui")
-    .cuts(.Is(true), loc="src/controls/page_node.mbt:2696:5-2700:20@ui")
-    .min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:2696:5-2701:30@ui")
+    .words(.By(words), loc="src/controls/page_node.mbt:2683:5-2684:22@ui")
+    .words_look(.Is(look), loc="src/controls/page_node.mbt:2683:5-2685:26@ui")
+    .ink(.By(fn() { ui::tree_theme().color(.Fg) }), loc="src/controls/page_node.mbt:2683:5-2686:50@ui")
+    .cuts(.Is(true), loc="src/controls/page_node.mbt:2683:5-2687:20@ui")
+    .min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:2683:5-2688:30@ui")
     |> ignore
-  }, loc="src/controls/page_node.mbt:2695:3-2703:5@ui")
+  }, loc="src/controls/page_node.mbt:2682:3-2690:5@ui")
 }
 
 ///|
@@ -2382,19 +2356,19 @@ pub fn corner_row_node(parent : view::View, words : () -> String, end : (view::V
   let ends = if wide && pane { card_pad - wide_row_over } else { pad }
   parent.box(made_for=loc, fn(row) {
     row
-    .row(.Is(true), loc="src/controls/page_node.mbt:2722:5-2723:19@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2722:5-2724:32@ui")
-    .min_height(.Is(Some(button_height())), loc="src/controls/page_node.mbt:2722:5-2725:43@ui")
-    .gap(.Is(text_in), loc="src/controls/page_node.mbt:2722:5-2726:22@ui")
-    .padding(.Is((dmax(0.0, text_in + list_pad - ends), extra, 0.0, extra)), loc="src/controls/page_node.mbt:2722:5-2727:76@ui")
+    .row(.Is(true), loc="src/controls/page_node.mbt:2709:5-2710:19@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2709:5-2711:32@ui")
+    .min_height(.Is(Some(button_height())), loc="src/controls/page_node.mbt:2709:5-2712:43@ui")
+    .gap(.Is(text_in), loc="src/controls/page_node.mbt:2709:5-2713:22@ui")
+    .padding(.Is((dmax(0.0, text_in + list_pad - ends), extra, 0.0, extra)), loc="src/controls/page_node.mbt:2709:5-2714:76@ui")
     |> ignore
-    words_node(row, words, fn() { pg_row_title }, loc="src/controls/page_node.mbt:2729:5-2729:50@ui").grow(.Is(1.0), loc="src/controls/page_node.mbt:2729:5-2729:64@ui").shrink(.Is(1.0), loc="src/controls/page_node.mbt:2729:5-2729:80@ui") |> ignore
+    words_node(row, words, fn() { pg_row_title }, loc="src/controls/page_node.mbt:2716:5-2716:50@ui").grow(.Is(1.0), loc="src/controls/page_node.mbt:2716:5-2716:64@ui").shrink(.Is(1.0), loc="src/controls/page_node.mbt:2716:5-2716:80@ui") |> ignore
     row.box(fn(e) {
-      e.margin(.Is((0.0, 0.0, want - ends, 0.0)), loc="src/controls/page_node.mbt:2731:7-2731:49@ui") |> ignore
+      e.margin(.Is((0.0, 0.0, want - ends, 0.0)), loc="src/controls/page_node.mbt:2718:7-2718:49@ui") |> ignore
       end(e)
-    }, loc="src/controls/page_node.mbt:2730:5-2733:7@ui")
+    }, loc="src/controls/page_node.mbt:2717:5-2720:7@ui")
     |> ignore
-  }, loc="src/controls/page_node.mbt:2721:3-2735:5@ui")
+  }, loc="src/controls/page_node.mbt:2708:3-2722:5@ui")
   |> ignore
 }
 
@@ -2406,14 +2380,14 @@ pub fn corner_row_node(parent : view::View, words : () -> String, end : (view::V
 pub fn figure_words_node(parent : view::View, figure : (view::View) -> Unit, words : (view::View) -> Unit, loc~ : String = "") -> Unit {
   let narrow = look_node(parent) is .Narrow
   parent.box(made_for=loc, fn(b) {
-    style_node(b, fn() { if narrow { figure_under } else { figure_beside } }, loc="src/controls/page_node.mbt:2752:5-2752:78@ui")
+    style_node(b, fn() { if narrow { figure_under } else { figure_beside } }, loc="src/controls/page_node.mbt:2739:5-2739:78@ui")
     figure(b)
     b.box(fn(w) {
-      style_node(w, fn() { if narrow { figure_words_under } else { figure_words_beside } }, in_row=!narrow, loc="src/controls/page_node.mbt:2755:7-2755:108@ui")
+      style_node(w, fn() { if narrow { figure_words_under } else { figure_words_beside } }, in_row=!narrow, loc="src/controls/page_node.mbt:2742:7-2742:108@ui")
       words(w)
-    }, loc="src/controls/page_node.mbt:2754:5-2757:7@ui")
+    }, loc="src/controls/page_node.mbt:2741:5-2744:7@ui")
     |> ignore
-  }, loc="src/controls/page_node.mbt:2751:3-2759:5@ui")
+  }, loc="src/controls/page_node.mbt:2738:3-2746:5@ui")
   |> ignore
 }
 
@@ -2426,9 +2400,9 @@ pub fn figure_words_node(parent : view::View, figure : (view::View) -> Unit, wor
 pub fn first_line_node(parent : view::View, size : ui::TextSize, make : (view::View) -> Unit, leading? : ui::Leading, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(l) {
     l
-    .shrink(.Is(0.0), loc="src/controls/page_node.mbt:2777:5-2778:21@ui")
-    .lies_along(.Is(.Middle), loc="src/controls/page_node.mbt:2777:5-2779:28@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2777:5-2780:32@ui")
+    .shrink(.Is(0.0), loc="src/controls/page_node.mbt:2764:5-2765:21@ui")
+    .lies_along(.Is(.Middle), loc="src/controls/page_node.mbt:2764:5-2766:28@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2764:5-2767:32@ui")
     .height(.By(fn() {
       l.words_redone() |> ignore
       let th = ui::tree_theme()
@@ -2437,10 +2411,10 @@ pub fn first_line_node(parent : view::View, size : ui::TextSize, make : (view::V
         Option::None => th.text_size(size).1
       }
       Some(node_sp(l, line))
-    }), loc="src/controls/page_node.mbt:2777:5-2789:8@ui")
+    }), loc="src/controls/page_node.mbt:2764:5-2776:8@ui")
     |> ignore
     make(l)
-  }, loc="src/controls/page_node.mbt:2776:3-2792:5@ui")
+  }, loc="src/controls/page_node.mbt:2763:3-2779:5@ui")
 }
 
 ///|
@@ -2498,7 +2472,7 @@ pub fn pg_blocks_read[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](was : m
     }
   }
   let mut went = false
-  { let __mbt_sit_2537 = (was.v).iter(); while true { match (__mbt_sit_2537.next)() { Some(k) => {
+  { let __mbt_sit_2511 = (was.v).iter(); while true { match (__mbt_sit_2511.next)() { Some(k) => {
     if !seen.contains(k) {
       went = true
     }
@@ -2519,10 +2493,10 @@ pub fn list_rows_node(parent : view::View, make : (view::View) -> Unit, loc~ : S
   let wide = look_node(parent) is Look::Wide
   parent.box(made_for=loc, fn(r) {
     if wide {
-      r.gap(.Is(desk_list_gap), loc="src/controls/page_node.mbt:2882:7-2882:31@ui") |> ignore
+      r.gap(.Is(desk_list_gap), loc="src/controls/page_node.mbt:2869:7-2869:31@ui") |> ignore
     }
     make(r)
-  }, loc="src/controls/page_node.mbt:2880:3-2885:5@ui")
+  }, loc="src/controls/page_node.mbt:2867:3-2872:5@ui")
   |> ignore
 }
 
@@ -2538,26 +2512,26 @@ pub fn list_row_face_node(parent : view::View, mark : (view::View) -> Unit, titl
   let over = if wide { wide_row_over } else { text_in }
   parent.box(made_for=loc, fn(face) {
     face
-    .row(.Is(true), loc="src/controls/page_node.mbt:2904:5-2905:19@ui")
-    .grow(.Is(1.0), loc="src/controls/page_node.mbt:2904:5-2906:19@ui")
-    .shrink(.Is(1.0), loc="src/controls/page_node.mbt:2904:5-2907:21@ui")
-    .min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:2904:5-2908:30@ui")
-    .padding(.Is((text_in, over, 12.0, over)), loc="src/controls/page_node.mbt:2904:5-2909:46@ui")
-    .gap(.Is(12.0), loc="src/controls/page_node.mbt:2904:5-2910:19@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2904:5-2911:32@ui")
+    .row(.Is(true), loc="src/controls/page_node.mbt:2891:5-2892:19@ui")
+    .grow(.Is(1.0), loc="src/controls/page_node.mbt:2891:5-2893:19@ui")
+    .shrink(.Is(1.0), loc="src/controls/page_node.mbt:2891:5-2894:21@ui")
+    .min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:2891:5-2895:30@ui")
+    .padding(.Is((text_in, over, 12.0, over)), loc="src/controls/page_node.mbt:2891:5-2896:46@ui")
+    .gap(.Is(12.0), loc="src/controls/page_node.mbt:2891:5-2897:19@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2891:5-2898:32@ui")
     |> ignore
     make(face)
     face.box(fn(m) {
-      m.width(.Is(Some(20.0)), loc="src/controls/page_node.mbt:2915:7-2915:30@ui").height(.Is(Some(24.0)), loc="src/controls/page_node.mbt:2915:7-2915:53@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2915:7-2915:80@ui").lies_along(.Is(.Middle), loc="src/controls/page_node.mbt:2915:7-2915:103@ui") |> ignore
+      m.width(.Is(Some(20.0)), loc="src/controls/page_node.mbt:2902:7-2902:30@ui").height(.Is(Some(24.0)), loc="src/controls/page_node.mbt:2902:7-2902:53@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.mbt:2902:7-2902:80@ui").lies_along(.Is(.Middle), loc="src/controls/page_node.mbt:2902:7-2902:103@ui") |> ignore
       mark(m)
-    }, loc="src/controls/page_node.mbt:2914:5-2917:7@ui")
+    }, loc="src/controls/page_node.mbt:2901:5-2904:7@ui")
     |> ignore
     face.box(fn(w) {
-      w.grow(.Is(1.0), loc="src/controls/page_node.mbt:2920:7-2920:22@ui").shrink(.Is(1.0), loc="src/controls/page_node.mbt:2920:7-2920:38@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:2920:7-2920:63@ui") |> ignore
-      words_node(w, title, fn() { if wide { desk_list_title } else { pg_row_title } }, loc="src/controls/page_node.mbt:2921:7-2921:87@ui") |> ignore
-    }, loc="src/controls/page_node.mbt:2919:5-2922:7@ui")
+      w.grow(.Is(1.0), loc="src/controls/page_node.mbt:2907:7-2907:22@ui").shrink(.Is(1.0), loc="src/controls/page_node.mbt:2907:7-2907:38@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.mbt:2907:7-2907:63@ui") |> ignore
+      words_node(w, title, fn() { if wide { desk_list_title } else { pg_row_title } }, loc="src/controls/page_node.mbt:2908:7-2908:87@ui") |> ignore
+    }, loc="src/controls/page_node.mbt:2906:5-2909:7@ui")
     |> ignore
-  }, loc="src/controls/page_node.mbt:2903:3-2924:5@ui")
+  }, loc="src/controls/page_node.mbt:2890:3-2911:5@ui")
   |> ignore
 }
 
@@ -2580,9 +2554,9 @@ pub fn page_gutter_node(parent : view::View, body : (view::View) -> Unit, loc~ :
     Look::Wide => body(parent)
     .Narrow =>
     parent.box(made_for=loc, fn(g) {
-      style_node(g, fn() { pg_card_room }, loc="src/controls/page_node.mbt:2955:9-2955:45@ui")
+      style_node(g, fn() { pg_card_room }, loc="src/controls/page_node.mbt:2942:9-2942:45@ui")
       body(g)
-    }, loc="src/controls/page_node.mbt:2954:7-2957:9@ui")
+    }, loc="src/controls/page_node.mbt:2941:7-2944:9@ui")
     |> ignore
   }
 }
@@ -2625,9 +2599,9 @@ pub fn page_action_opens_node(parent : view::View, icon : String, label : () -> 
 pub fn page_filter_room_node(parent : view::View, body : (view::View) -> Unit, loc~ : String = "") -> Unit {
   let wide = look_node(parent) is Look::Wide
   parent.box(made_for=loc, fn(f) {
-    style_node(f, fn() { if wide { pg_filter_room_wide } else { pg_filter_room_narrow } }, loc="src/controls/page_node.mbt:3010:5-3010:91@ui")
+    style_node(f, fn() { if wide { pg_filter_room_wide } else { pg_filter_room_narrow } }, loc="src/controls/page_node.mbt:2997:5-2997:91@ui")
     body(f)
-  }, loc="src/controls/page_node.mbt:3009:3-3012:5@ui")
+  }, loc="src/controls/page_node.mbt:2996:3-2999:5@ui")
   |> ignore
 }
 
@@ -2637,9 +2611,9 @@ pub fn page_filter_room_node(parent : view::View, body : (view::View) -> Unit, l
 pub fn page_empty_room_node(parent : view::View, body : (view::View) -> Unit, loc~ : String = "") -> Unit {
   let wide = look_node(parent) is Look::Wide
   parent.box(made_for=loc, fn(n) {
-    style_node(n, fn() { if wide { pg_empty_room_wide } else { pg_filter_room_narrow } }, loc="src/controls/page_node.mbt:3026:5-3026:90@ui")
+    style_node(n, fn() { if wide { pg_empty_room_wide } else { pg_filter_room_narrow } }, loc="src/controls/page_node.mbt:3013:5-3013:90@ui")
     body(n)
-  }, loc="src/controls/page_node.mbt:3025:3-3028:5@ui")
+  }, loc="src/controls/page_node.mbt:3012:3-3015:5@ui")
   |> ignore
 }
 
@@ -2649,9 +2623,9 @@ pub fn page_empty_room_node(parent : view::View, body : (view::View) -> Unit, lo
 pub fn quiet_heading_node(parent : view::View, title : () -> String, loc~ : String = "") -> Unit {
   if look_node(parent) is Look::Wide {
     parent.box(made_for=loc, fn(t) {
-      style_node(t, fn() { pg_quiet_room_wide }, loc="src/controls/page_node.mbt:3042:7-3042:49@ui")
-      words_node(t, title, fn() { pg_quiet_heading_text }, loc="src/controls/page_node.mbt:3043:7-3043:59@ui") |> ignore
-    }, loc="src/controls/page_node.mbt:3041:5-3044:7@ui")
+      style_node(t, fn() { pg_quiet_room_wide }, loc="src/controls/page_node.mbt:3029:7-3029:49@ui")
+      words_node(t, title, fn() { pg_quiet_heading_text }, loc="src/controls/page_node.mbt:3030:7-3030:59@ui") |> ignore
+    }, loc="src/controls/page_node.mbt:3028:5-3031:7@ui")
     |> ignore
   } else {
     heading_node(loc=loc, parent, title)
@@ -2663,7 +2637,7 @@ pub fn quiet_heading_node(parent : view::View, title : () -> String, loc~ : Stri
 /// in the wide arrangement.
 pub fn row_end_facts_node(parent : view::View, facts : (view::View) -> Unit) -> Unit {
   let wide = look_node(parent) is Look::Wide
-  parent.gap(.Is(12.0), loc="src/controls/page_node.mbt:3059:3-3059:23@ui").fits(.Is(wide), loc="src/controls/page_node.mbt:3059:3-3059:38@ui") |> ignore
+  parent.gap(.Is(12.0), loc="src/controls/page_node.mbt:3046:3-3046:23@ui").fits(.Is(wide), loc="src/controls/page_node.mbt:3046:3-3046:38@ui") |> ignore
   if wide {
     facts(parent)
   }
@@ -2696,10 +2670,10 @@ pub fn page_foot_bar_node(parent : view::View, body : (view::View) -> Unit, wrap
 
   let wide = look_node(parent) is Look::Wide
   parent.box(made_for=loc, fn(f) {
-    style_node(f, fn() { if wide { pg_foot_bar_wide } else { pg_foot_bar_narrow } }, loc="src/controls/page_node.mbt:3100:5-3100:85@ui")
-    f.wraps(.Is(Some(wrap_gap)), loc="src/controls/page_node.mbt:3101:5-3101:32@ui") |> ignore
+    style_node(f, fn() { if wide { pg_foot_bar_wide } else { pg_foot_bar_narrow } }, loc="src/controls/page_node.mbt:3087:5-3087:85@ui")
+    f.wraps(.Is(Some(wrap_gap)), loc="src/controls/page_node.mbt:3088:5-3088:32@ui") |> ignore
     body(f)
-  }, loc="src/controls/page_node.mbt:3099:3-3103:5@ui")
+  }, loc="src/controls/page_node.mbt:3086:3-3090:5@ui")
   |> ignore
 }
 
@@ -2746,27 +2720,27 @@ pub fn said_line_node(parent : view::View, title : () -> String, icon : () -> St
 
   let wide = look_node(parent) is Look::Wide
   parent.box(made_for=loc, fn(r) {
-    style_node(r, fn() { if wide { said_line_row_wide } else { said_line_row_narrow } }, loc="src/controls/page_node.mbt:3157:5-3157:89@ui")
+    style_node(r, fn() { if wide { said_line_row_wide } else { said_line_row_narrow } }, loc="src/controls/page_node.mbt:3144:5-3144:89@ui")
     let mark = fn(m : view::View) {
-      icon_node(m, signals::untracked(icon), said_line_glyph, .By(ink), name_now=icon, loc="src/controls/page_node.mbt:3159:7-3159:86@ui") |> ignore
+      icon_node(m, signals::untracked(icon), said_line_glyph, .By(ink), name_now=icon, loc="src/controls/page_node.mbt:3146:7-3146:86@ui") |> ignore
     }
     if wide {
-      first_line_node(r, .Ui, leading=.L6, mark, loc="src/controls/page_node.mbt:3162:7-3162:47@ui") |> ignore
+      first_line_node(r, .Ui, leading=.L6, mark, loc="src/controls/page_node.mbt:3149:7-3149:47@ui") |> ignore
     } else {
-      first_line_node(r, .Body, mark, loc="src/controls/page_node.mbt:3164:7-3164:37@ui") |> ignore
+      first_line_node(r, .Body, mark, loc="src/controls/page_node.mbt:3151:7-3151:37@ui") |> ignore
     }
     r.box(fn(t) {
-      style_node(t, fn() { said_line_words }, in_row=true, loc="src/controls/page_node.mbt:3167:7-3167:59@ui")
-      words_node(t, title, fn() { if wide { said_line_ui } else { said_line_body } }, loc="src/controls/page_node.mbt:3168:7-3168:86@ui") |> ignore
+      style_node(t, fn() { said_line_words }, in_row=true, loc="src/controls/page_node.mbt:3154:7-3154:59@ui")
+      words_node(t, title, fn() { if wide { said_line_ui } else { said_line_body } }, loc="src/controls/page_node.mbt:3155:7-3155:86@ui") |> ignore
       t.show(fn() { note() != "" }, fn(w) {
-        words_node(w, note, fn() { if wide { said_line_why } else { pg_link_note } }, loc="src/controls/page_node.mbt:3170:9-3170:86@ui") |> ignore
-      }, loc="src/controls/page_node.mbt:3169:7-3171:9@ui")
+        words_node(w, note, fn() { if wide { said_line_why } else { pg_link_note } }, loc="src/controls/page_node.mbt:3157:9-3157:86@ui") |> ignore
+      }, loc="src/controls/page_node.mbt:3156:7-3158:9@ui")
       t.show(acts_shown, fn(ab) {
-        style_node(ab, fn() { said_line_acts }, loc="src/controls/page_node.mbt:3173:9-3173:48@ui")
+        style_node(ab, fn() { said_line_acts }, loc="src/controls/page_node.mbt:3160:9-3160:48@ui")
         acts(ab)
-      }, loc="src/controls/page_node.mbt:3172:7-3175:9@ui")
-    }, loc="src/controls/page_node.mbt:3166:5-3176:7@ui")
+      }, loc="src/controls/page_node.mbt:3159:7-3162:9@ui")
+    }, loc="src/controls/page_node.mbt:3153:5-3163:7@ui")
     |> ignore
-  }, loc="src/controls/page_node.mbt:3156:3-3178:5@ui")
+  }, loc="src/controls/page_node.mbt:3143:3-3165:5@ui")
   |> ignore
 }

@@ -2,11 +2,11 @@
 // source: menu_title_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "ui"
 import "view"
@@ -39,8 +39,8 @@ fn titled_menu_tester(items : Array[Option[MenuItem]]) -> ui::Tester {
 test "a menu's title: over a heading of its own first, not drawn; over a row, drawn; its name either way" {
   let row = Some(menu_item_of("Willow 的桌面", fn() { }, icon="monitor"))
   let headed = titled_menu_tester([Some(menu_item_of("屏幕", fn() { }, heading=true)), row])
-  { let __mbt_aa_3772 = (headed.find("远程") is Option::None, headed.find("屏幕") is Some(_)); let __mbt_aa_3773 = (true, true); if !(__mbt_aa_3772 == __mbt_aa_3773) { panic("assert_eq failed at menu_title_wbtest.mbt:29") } }
-  { let __mbt_aa_3774 = headed.query(view::Role::Menu, label="远程") is Some(_); if !(__mbt_aa_3774) { panic("assertion failed at menu_title_wbtest.mbt:30: expected true") } }
+  { let __mbt_aa_3829 = (headed.find("远程") is Option::None, headed.find("屏幕") is Some(_)); let __mbt_aa_3830 = (true, true); if !(__mbt_aa_3829 == __mbt_aa_3830) { panic("assert_eq failed at menu_title_wbtest.mbt:29") } }
+  { let __mbt_aa_3831 = headed.query(view::Role::Menu, label="远程") is Some(_); if !(__mbt_aa_3831) { panic("assertion failed at menu_title_wbtest.mbt:30: expected true") } }
   let plain = titled_menu_tester([row])
-  { let __mbt_aa_3775 = plain.find("远程") is Some(_); if !(__mbt_aa_3775) { panic("assertion failed at menu_title_wbtest.mbt:32: expected true") } }
+  { let __mbt_aa_3832 = plain.find("远程") is Some(_); if !(__mbt_aa_3832) { panic("assertion failed at menu_title_wbtest.mbt:32: expected true") } }
 }

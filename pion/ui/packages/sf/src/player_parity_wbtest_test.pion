@@ -2,11 +2,11 @@
 // source: player_parity_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
 import "player"
@@ -67,7 +67,7 @@ fn both[T : Eq](what : String, made : (Bool) -> (ui::Tester, player::Media), ste
   let (t, m) = made(true)
   let new = step(t, m)?
   set_words(prev)
-  { let __mbt_aa_5153 = new == old; let __mbt_aa_5154 : String = "\{what}: the window's tree's player \{({ let _ = new; "<opaque>" })}, the old one's \{({ let _ = old; "<opaque>" })}"; if !(__mbt_aa_5153) { return Err(Failure("assertion failed at player_parity_wbtest.mbt:75" + ": " + __mbt_aa_5154)) } }
+  { let __mbt_aa_5241 = new == old; let __mbt_aa_5242 : String = "\{what}: the window's tree's player \{({ let _ = new; "<opaque>" })}, the old one's \{({ let _ = old; "<opaque>" })}"; if !(__mbt_aa_5241) { return Err(Failure("assertion failed at player_parity_wbtest.mbt:75" + ": " + __mbt_aa_5242)) } }
   new
 }) }
 
@@ -86,7 +86,7 @@ test "both players, a phone's: opened, played; the film edge to edge in the midd
     (told(t, 1), hole)
 
   }) }) { Ok(__mbt_ok_35) => __mbt_ok_35, Err(__mbt_err_36) => panic((__mbt_err_36).to_string()) })
-  { let __mbt_aa_5155 = seen.0 && (seen.1).0 == 3900.0; let __mbt_aa_5156 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = seen; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2))]) }]) })}"; if !(__mbt_aa_5155) { panic("assertion failed at player_parity_wbtest.mbt:94: " + __mbt_aa_5156) } }
+  { let __mbt_aa_5243 = seen.0 && (seen.1).0 == 3900.0; let __mbt_aa_5244 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = seen; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2))]) }]) })}"; if !(__mbt_aa_5243) { panic("assertion failed at player_parity_wbtest.mbt:94: " + __mbt_aa_5244) } }
 }
 
 ///|
@@ -102,7 +102,7 @@ test "both players, a phone's and a desktop's: played, left alone however long, 
       t.query(.Slider, label="web-pages.drive.player.position") is Some(_)
 
     }) }) { Ok(__mbt_ok_37) => __mbt_ok_37, Err(__mbt_err_38) => panic((__mbt_err_38).to_string()) })
-    { let __mbt_aa_5157 = seen; let __mbt_aa_5158 : String = "narrow \{narrow}: controls stayed"; if !(__mbt_aa_5157) { panic("assertion failed at player_parity_wbtest.mbt:110: " + __mbt_aa_5158) } }
+    { let __mbt_aa_5245 = seen; let __mbt_aa_5246 : String = "narrow \{narrow}: controls stayed"; if !(__mbt_aa_5245) { panic("assertion failed at player_parity_wbtest.mbt:110: " + __mbt_aa_5246) } }
   }
 }
 
@@ -135,7 +135,7 @@ test "both players, a phone's: held still it plays at 2× until let go, then as 
     (held, t.find("2× 播放中") is Some(_), told(t, 4, value="1"))
 
   }) }) { Ok(__mbt_ok_41) => __mbt_ok_41, Err(__mbt_err_42) => panic((__mbt_err_42).to_string()) })
-  { let __mbt_aa_5159 = seen; let __mbt_aa_5160 = ((true, true), false, true); if !(__mbt_aa_5159 == __mbt_aa_5160) { panic("assert_eq failed at player_parity_wbtest.mbt:143") } }
+  { let __mbt_aa_5247 = seen; let __mbt_aa_5248 = ((true, true), false, true); if !(__mbt_aa_5247 == __mbt_aa_5248) { panic("assert_eq failed at player_parity_wbtest.mbt:143") } }
 }
 
 ///|
@@ -146,7 +146,7 @@ test "both players, a phone's: a finger down the film takes it away with it; one
     told(t, 3)
 
   }) }) { Ok(__mbt_ok_43) => __mbt_ok_43, Err(__mbt_err_44) => panic((__mbt_err_44).to_string()) })
-  { let __mbt_aa_5161 = seen; if !(__mbt_aa_5161) { panic("assertion failed at player_parity_wbtest.mbt:154: expected true") } }
+  { let __mbt_aa_5249 = seen; if !(__mbt_aa_5249) { panic("assertion failed at player_parity_wbtest.mbt:154: expected true") } }
   let backs : Array[Int] = []
   let backs_new : Array[Int] = []
   let (t, _) = either_player(false, true, "a.mp4", backs)
@@ -156,7 +156,7 @@ test "both players, a phone's: a finger down the film takes it away with it; one
   u.draw()
   u.drag(195.0, 300.0, 195.0, 500.0)
   u.run_for(ui::move_most_ms)
-  { let __mbt_aa_5162 = backs_new.length(); let __mbt_aa_5163 = backs.length(); if !(__mbt_aa_5162 == __mbt_aa_5163) { panic("assert_eq failed at player_parity_wbtest.mbt:164") } }
+  { let __mbt_aa_5250 = backs_new.length(); let __mbt_aa_5251 = backs.length(); if !(__mbt_aa_5250 == __mbt_aa_5251) { panic("assert_eq failed at player_parity_wbtest.mbt:164") } }
 }
 
 ///|
@@ -166,7 +166,7 @@ test "both players, a phone's: a finger's shake as it taps (5 across, 5 down) no
     let before = t.views().length()
     t.drag(195.0, 300.0, 200.0, 305.0)
     t.draw()
-    mbt_compat::arr_iter(({ let __mbt_sl_5164 = t.views(); mbt_compat::array_slice_clamp(__mbt_sl_5164, before, __mbt_sl_5164.length()) })).any(fn(l) { l.contains(" 3 ") || l.contains(" 9 ") || l.contains(" 11 ") })
+    mbt_compat::arr_iter(({ let __mbt_sl_5252 = t.views(); mbt_compat::array_slice_clamp(__mbt_sl_5252, before, __mbt_sl_5252.length()) })).any(fn(l) { l.contains(" 3 ") || l.contains(" 9 ") || l.contains(" 11 ") })
 
   }) }) { Ok(__mbt_ok_45) => __mbt_ok_45, Err(__mbt_err_46) => panic((__mbt_err_46).to_string()) })
   |> ignore
@@ -192,7 +192,7 @@ test "both players, a desktop's: a pointer click alone never plays or pauses; a 
     (one, plays() - before)
 
   }) }) { Ok(__mbt_ok_47) => __mbt_ok_47, Err(__mbt_err_48) => panic((__mbt_err_48).to_string()) })
-  { let __mbt_aa_5165 = seen; let __mbt_aa_5166 = (0, 1); if !(__mbt_aa_5165 == __mbt_aa_5166) { panic("assert_eq failed at player_parity_wbtest.mbt:200") } }
+  { let __mbt_aa_5253 = seen; let __mbt_aa_5254 = (0, 1); if !(__mbt_aa_5253 == __mbt_aa_5254) { panic("assert_eq failed at player_parity_wbtest.mbt:200") } }
 }
 
 ///|
@@ -207,7 +207,7 @@ test "both players, a desktop's: its speeds a menu, 0.25× picked" {
     (shown, told(tt, 4, value="0.25"))
 
   }) }) { Ok(__mbt_ok_49) => __mbt_ok_49, Err(__mbt_err_50) => panic((__mbt_err_50).to_string()) })
-  { let __mbt_aa_5167 = seen; let __mbt_aa_5168 = (true, true); if !(__mbt_aa_5167 == __mbt_aa_5168) { panic("assert_eq failed at player_parity_wbtest.mbt:215") } }
+  { let __mbt_aa_5255 = seen; let __mbt_aa_5256 = (true, true); if !(__mbt_aa_5255 == __mbt_aa_5256) { panic("assert_eq failed at player_parity_wbtest.mbt:215") } }
 }
 
 ///|
@@ -219,7 +219,7 @@ test "both players, a desktop's: the bar says the film's size, length and rate a
     t.find("1280×720 · 0:13 · 30 fps") is Some(_)
 
   }) }) { Ok(__mbt_ok_51) => __mbt_ok_51, Err(__mbt_err_52) => panic((__mbt_err_52).to_string()) })
-  { let __mbt_aa_5169 = seen; if !(__mbt_aa_5169) { panic("assertion failed at player_parity_wbtest.mbt:227: expected true") } }
+  { let __mbt_aa_5257 = seen; if !(__mbt_aa_5257) { panic("assertion failed at player_parity_wbtest.mbt:227: expected true") } }
 }
 
 ///|
@@ -232,39 +232,39 @@ test "both players, a desktop's: at its end, its host still saying it plays, its
     let before = tt.views().length()
     tt.click(.Button, label=t("web-main.video.playKey"))
     tt.draw()
-    let told = ({ let __mbt_sl_5170 = tt.views(); mbt_compat::array_slice_clamp(__mbt_sl_5170, before, __mbt_sl_5170.length()) })
+    let told = ({ let __mbt_sl_5258 = tt.views(); mbt_compat::array_slice_clamp(__mbt_sl_5258, before, __mbt_sl_5258.length()) })
     (told.contains("control 1 3 0"), mbt_compat::arr_iter(told).any(fn(l) { l.starts_with("control 1 2") }))
 
   }) }) { Ok(__mbt_ok_53) => __mbt_ok_53, Err(__mbt_err_54) => panic((__mbt_err_54).to_string()) })
-  { let __mbt_aa_5171 = seen; let __mbt_aa_5172 = (true, false); if !(__mbt_aa_5171 == __mbt_aa_5172) { panic("assert_eq failed at player_parity_wbtest.mbt:244") } }
+  { let __mbt_aa_5259 = seen; let __mbt_aa_5260 = (true, false); if !(__mbt_aa_5259 == __mbt_aa_5260) { panic("assert_eq failed at player_parity_wbtest.mbt:244") } }
 }
 
 ///|
 test "a player waiting for its first frame shows the action its play key will take" {
   let (tt, _) = either_player(true, false, "a.webm", [], finish=false)
-  { let __mbt_aa_5173 = tt.view_said("{\"info\":{\"view\":1,\"state\":0,\"at\":[13000,0,1,1280,900,1000,0,1,9000,0]}}"); if !(__mbt_aa_5173) { panic("assertion failed at player_parity_wbtest.mbt:250: expected true") } }
+  { let __mbt_aa_5261 = tt.view_said("{\"info\":{\"view\":1,\"state\":0,\"at\":[13000,0,1,1280,900,1000,0,1,9000,0]}}"); if !(__mbt_aa_5261) { panic("assertion failed at player_parity_wbtest.mbt:250: expected true") } }
   tt.draw()
   tt.run_for(ui::move_most_ms)
   let before = tt.views().length()
   tt.click(.Button, label=t("web-main.video.pauseKey"))
   tt.draw()
-  let told = ({ let __mbt_sl_5174 = tt.views(); mbt_compat::array_slice_clamp(__mbt_sl_5174, before, __mbt_sl_5174.length()) })
-  { let __mbt_aa_5175 = mbt_compat::arr_iter(told).any(fn(l) { l.starts_with("control 1 2") }); if !(__mbt_aa_5175) { panic("assertion failed at player_parity_wbtest.mbt:257: expected true") } }
-  { let __mbt_aa_5176 = tt.view_said("{\"info\":{\"view\":1,\"state\":0,\"at\":[13000,0,0,1280,900,1000,0,0,9000,0]}}"); if !(__mbt_aa_5176) { panic("assertion failed at player_parity_wbtest.mbt:258: expected true") } }
+  let told = ({ let __mbt_sl_5262 = tt.views(); mbt_compat::array_slice_clamp(__mbt_sl_5262, before, __mbt_sl_5262.length()) })
+  { let __mbt_aa_5263 = mbt_compat::arr_iter(told).any(fn(l) { l.starts_with("control 1 2") }); if !(__mbt_aa_5263) { panic("assertion failed at player_parity_wbtest.mbt:257: expected true") } }
+  { let __mbt_aa_5264 = tt.view_said("{\"info\":{\"view\":1,\"state\":0,\"at\":[13000,0,0,1280,900,1000,0,0,9000,0]}}"); if !(__mbt_aa_5264) { panic("assertion failed at player_parity_wbtest.mbt:258: expected true") } }
   tt.draw()
   let before = tt.views().length()
   tt.click(.Button, label=t("web-main.video.playKey"))
   tt.draw()
-  let told = ({ let __mbt_sl_5177 = tt.views(); mbt_compat::array_slice_clamp(__mbt_sl_5177, before, __mbt_sl_5177.length()) })
-  { let __mbt_aa_5178 = mbt_compat::arr_iter(told).any(fn(l) { l.starts_with("control 1 1") }); if !(__mbt_aa_5178) { panic("assertion failed at player_parity_wbtest.mbt:264: expected true") } }
+  let told = ({ let __mbt_sl_5265 = tt.views(); mbt_compat::array_slice_clamp(__mbt_sl_5265, before, __mbt_sl_5265.length()) })
+  { let __mbt_aa_5266 = mbt_compat::arr_iter(told).any(fn(l) { l.starts_with("control 1 1") }); if !(__mbt_aa_5266) { panic("assertion failed at player_parity_wbtest.mbt:264: expected true") } }
   // A host may say it is waiting on bytes while its clock is not moving.
-  { let __mbt_aa_5179 = tt.view_said("{\"info\":{\"view\":1,\"state\":1,\"at\":[13000,2000,0,1280,900,1000,1,1,9000,0]}}"); if !(__mbt_aa_5179) { panic("assertion failed at player_parity_wbtest.mbt:266: expected true") } }
+  { let __mbt_aa_5267 = tt.view_said("{\"info\":{\"view\":1,\"state\":1,\"at\":[13000,2000,0,1280,900,1000,1,1,9000,0]}}"); if !(__mbt_aa_5267) { panic("assertion failed at player_parity_wbtest.mbt:266: expected true") } }
   tt.draw()
   let before = tt.views().length()
   tt.click(.Button, label=t("web-main.video.pauseKey"))
   tt.draw()
-  let told = ({ let __mbt_sl_5180 = tt.views(); mbt_compat::array_slice_clamp(__mbt_sl_5180, before, __mbt_sl_5180.length()) })
-  { let __mbt_aa_5181 = mbt_compat::arr_iter(told).any(fn(l) { l.starts_with("control 1 2") }); if !(__mbt_aa_5181) { panic("assertion failed at player_parity_wbtest.mbt:272: expected true") } }
+  let told = ({ let __mbt_sl_5268 = tt.views(); mbt_compat::array_slice_clamp(__mbt_sl_5268, before, __mbt_sl_5268.length()) })
+  { let __mbt_aa_5269 = mbt_compat::arr_iter(told).any(fn(l) { l.starts_with("control 1 2") }); if !(__mbt_aa_5269) { panic("assertion failed at player_parity_wbtest.mbt:272: expected true") } }
 }
 
 ///|
@@ -285,7 +285,7 @@ test "both players, a desktop's on a narrow stage: its ⋯ lists the speeds only
         tt.click(.Button, label=more) |> ignore
         tt.run_for(ui::move_most_ms)
         let listed = tt.find("0.25×") is Some(_)
-        { let __mbt_aa_5182 = listed; let __mbt_aa_5183 = !in_row; let __mbt_aa_5184 : String = "node \{node}, \{mbt_compat::double_to_string(w)} wide: its speed in its row \{in_row}, in its ⋯ \{listed}"; if !(__mbt_aa_5182 == __mbt_aa_5183) { panic("assert_eq failed at player_parity_wbtest.mbt:293" + ": " + __mbt_aa_5184) } }
+        { let __mbt_aa_5270 = listed; let __mbt_aa_5271 = !in_row; let __mbt_aa_5272 : String = "node \{node}, \{mbt_compat::double_to_string(w)} wide: its speed in its row \{in_row}, in its ⋯ \{listed}"; if !(__mbt_aa_5270 == __mbt_aa_5271) { panic("assert_eq failed at player_parity_wbtest.mbt:293" + ": " + __mbt_aa_5272) } }
         if in_row {
           kept[if node { 1 } else { 0 }] += 1
         }

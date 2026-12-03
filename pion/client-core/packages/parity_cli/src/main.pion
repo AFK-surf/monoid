@@ -154,6 +154,14 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, wor
     Some(r) => return r
     None => ()
   }
+  match handle_l3_brief_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_l3_history_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
   match handle_l3_station_op(op, args, sess) {
     Some(r) => return r
     None => ()

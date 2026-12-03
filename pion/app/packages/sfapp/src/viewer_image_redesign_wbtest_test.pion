@@ -2,8 +2,8 @@
 // source: viewer_image_redesign_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 041c1726f922de3148ec8cb31b7a1d8fcb8f1ca010802e831ded56df96adad6a
@@ -57,12 +57,12 @@ fn open_settled_desk_image(what : String, w? : Double, h? : Double) -> (ui::Test
 test "Track P: settled image viewer passes assert_idle with bars shown, and never fades them by itself" {
   let (t, v) = open_settled_desk_image("image")
   t.assert_idle()
-  { let __mbt_aa_30812 = v.bars_shown(); let __mbt_aa_30813 : String = "settled entry: bars shown"; if !(__mbt_aa_30812) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:41: " + __mbt_aa_30813) } }
+  { let __mbt_aa_30827 = v.bars_shown(); let __mbt_aa_30828 : String = "settled entry: bars shown"; if !(__mbt_aa_30827) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:41: " + __mbt_aa_30828) } }
   t.move_to(640.0, 400.0)
   t.draw()
   t.run_for(hand_rest_ms)
   t.assert_idle()
-  { let __mbt_aa_30814 = v.bars_shown(); let __mbt_aa_30815 : String = "after a long rest: bars still shown"; if !(__mbt_aa_30814) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:46: " + __mbt_aa_30815) } }
+  { let __mbt_aa_30829 = v.bars_shown(); let __mbt_aa_30830 : String = "after a long rest: bars still shown"; if !(__mbt_aa_30829) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:46: " + __mbt_aa_30830) } }
 }
 
 ///|
@@ -74,14 +74,14 @@ test "Track P: desktop locks (menu, bar focus, image loading, screen reader) hol
   let (rx, ry, rw, rh) = mbt_compat::opt_unwrap(v.zoom.rect_at(t.time()))
   t.right_click(rx + rw / 2.0, ry + rh / 2.0)
   t.run_for(sf::presented_rest() - t.time())
-  { let __mbt_aa_30816 = v.menu_open && v.bars_shown(); let __mbt_aa_30817 : String = "menu open locks bars"; if !(__mbt_aa_30816) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:58: " + __mbt_aa_30817) } }
+  { let __mbt_aa_30831 = v.menu_open && v.bars_shown(); let __mbt_aa_30832 : String = "menu open locks bars"; if !(__mbt_aa_30831) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:58: " + __mbt_aa_30832) } }
   t.run_for(hand_rest_ms)
-  { let __mbt_aa_30818 = v.bars_shown(); let __mbt_aa_30819 : String = "a long rest while menu open: still shown"; if !(__mbt_aa_30818) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:60: " + __mbt_aa_30819) } }
+  { let __mbt_aa_30833 = v.bars_shown(); let __mbt_aa_30834 : String = "a long rest while menu open: still shown"; if !(__mbt_aa_30833) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:60: " + __mbt_aa_30834) } }
   t.key(ui::key_escape)
   t.run_for(sf::presented_rest() - t.time() + 10.0)
-  { let __mbt_aa_30820 = !v.menu_open; let __mbt_aa_30821 : String = "Esc closes menu"; if !(__mbt_aa_30820) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:63: " + __mbt_aa_30821) } }
+  { let __mbt_aa_30835 = !v.menu_open; let __mbt_aa_30836 : String = "Esc closes menu"; if !(__mbt_aa_30835) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:63: " + __mbt_aa_30836) } }
   t.run_for(hand_rest_ms)
-  { let __mbt_aa_30822 = v.bars_shown(); let __mbt_aa_30823 : String = "a long rest after menu close: still shown"; if !(__mbt_aa_30822) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:65: " + __mbt_aa_30823) } }
+  { let __mbt_aa_30837 = v.bars_shown(); let __mbt_aa_30838 : String = "a long rest after menu close: still shown"; if !(__mbt_aa_30837) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:65: " + __mbt_aa_30838) } }
 
   // 2. Bar keyboard focus lock
   let (t, v) = open_settled_desk_image("image")
@@ -91,14 +91,14 @@ test "Track P: desktop locks (menu, bar focus, image loading, screen reader) hol
     t.draw()
     tabs += 1
   }
-  { let __mbt_aa_30824 = v.bar_focused; let __mbt_aa_30825 : String = "Tab moved focus into top bar"; if !(__mbt_aa_30824) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:75: " + __mbt_aa_30825) } }
+  { let __mbt_aa_30839 = v.bar_focused; let __mbt_aa_30840 : String = "Tab moved focus into top bar"; if !(__mbt_aa_30839) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:75: " + __mbt_aa_30840) } }
   t.run_for(hand_rest_ms)
-  { let __mbt_aa_30826 = v.bars_shown(); let __mbt_aa_30827 : String = "a long rest while bar focused: still shown"; if !(__mbt_aa_30826) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:77: " + __mbt_aa_30827) } }
+  { let __mbt_aa_30841 = v.bars_shown(); let __mbt_aa_30842 : String = "a long rest while bar focused: still shown"; if !(__mbt_aa_30841) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:77: " + __mbt_aa_30842) } }
   mbt_compat::opt_unwrap(ui::view_tree()).focus_to(Option::None) |> ignore
   t.draw()
-  { let __mbt_aa_30828 = !v.bar_focused; let __mbt_aa_30829 : String = "focus left bar"; if !(__mbt_aa_30828) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:80: " + __mbt_aa_30829) } }
+  { let __mbt_aa_30843 = !v.bar_focused; let __mbt_aa_30844 : String = "focus left bar"; if !(__mbt_aa_30843) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:80: " + __mbt_aa_30844) } }
   t.run_for(hand_rest_ms)
-  { let __mbt_aa_30830 = v.bars_shown(); let __mbt_aa_30831 : String = "a long rest after focus left bar: still shown"; if !(__mbt_aa_30830) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:82: " + __mbt_aa_30831) } }
+  { let __mbt_aa_30845 = v.bars_shown(); let __mbt_aa_30846 : String = "a long rest after focus left bar: still shown"; if !(__mbt_aa_30845) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:82: " + __mbt_aa_30846) } }
 
   // 3. Image loading lock
   let (t, v) = open_settled_desk_image("image")
@@ -106,15 +106,15 @@ test "Track P: desktop locks (menu, bar focus, image loading, screen reader) hol
   v.fetching.set(true)
   v.bytes.set(Option::None)
   t.draw()
-  { let __mbt_aa_30832 = v.image_loading() && v.bars_shown(); let __mbt_aa_30833 : String = "loading locks bars"; if !(__mbt_aa_30832) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:90: " + __mbt_aa_30833) } }
+  { let __mbt_aa_30847 = v.image_loading() && v.bars_shown(); let __mbt_aa_30848 : String = "loading locks bars"; if !(__mbt_aa_30847) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:90: " + __mbt_aa_30848) } }
   t.run_for(hand_rest_ms)
-  { let __mbt_aa_30834 = v.bars_shown(); let __mbt_aa_30835 : String = "a long rest while loading: still shown"; if !(__mbt_aa_30834) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:92: " + __mbt_aa_30835) } }
+  { let __mbt_aa_30849 = v.bars_shown(); let __mbt_aa_30850 : String = "a long rest while loading: still shown"; if !(__mbt_aa_30849) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:92: " + __mbt_aa_30850) } }
   v.bytes.set(saved_bytes)
   v.fetching.set(false)
   t.draw()
-  { let __mbt_aa_30836 = !v.image_loading(); let __mbt_aa_30837 : String = "loading finished"; if !(__mbt_aa_30836) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:96: " + __mbt_aa_30837) } }
+  { let __mbt_aa_30851 = !v.image_loading(); let __mbt_aa_30852 : String = "loading finished"; if !(__mbt_aa_30851) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:96: " + __mbt_aa_30852) } }
   t.run_for(hand_rest_ms)
-  { let __mbt_aa_30838 = v.bars_shown(); let __mbt_aa_30839 : String = "a long rest after load finished: still shown"; if !(__mbt_aa_30838) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:98: " + __mbt_aa_30839) } }
+  { let __mbt_aa_30853 = v.bars_shown(); let __mbt_aa_30854 : String = "a long rest after load finished: still shown"; if !(__mbt_aa_30853) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:98: " + __mbt_aa_30854) } }
 
   // 4. Plain a11y_on does NOT lock the bars (a click on the picture hides them); screen_reader_on wakes & locks bars +
   // arrows, and clearing it leaves them as the click did
@@ -126,16 +126,16 @@ test "Track P: desktop locks (menu, bar focus, image loading, screen reader) hol
   let (prx, pry, prw, prh) = mbt_compat::opt_unwrap(v.zoom.rect_at(t.time()))
   t.tap(prx + prw / 2.0, pry + prh / 2.0)
   t.draw()
-  { let __mbt_aa_30840 = !v.bars_shown() && !v.step_shown(1); let __mbt_aa_30841 : String = "plain set_a11y(true) does NOT keep a click from hiding them"; if !(__mbt_aa_30840) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:110: " + __mbt_aa_30841) } }
+  { let __mbt_aa_30855 = !v.bars_shown() && !v.step_shown(1); let __mbt_aa_30856 : String = "plain set_a11y(true) does NOT keep a click from hiding them"; if !(__mbt_aa_30855) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:110: " + __mbt_aa_30856) } }
   t.set_a11y(false)
   t.set_screen_reader(true)
   t.draw()
-  { let __mbt_aa_30842 = v.bars_shown() && v.step_shown(1); let __mbt_aa_30843 : String = "set_screen_reader(true) actively wakes and locks bars and arrows"; if !(__mbt_aa_30842) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:114: " + __mbt_aa_30843) } }
+  { let __mbt_aa_30857 = v.bars_shown() && v.step_shown(1); let __mbt_aa_30858 : String = "set_screen_reader(true) actively wakes and locks bars and arrows"; if !(__mbt_aa_30857) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:114: " + __mbt_aa_30858) } }
   t.run_for(hand_rest_ms)
-  { let __mbt_aa_30844 = v.bars_shown() && v.step_shown(1); let __mbt_aa_30845 : String = "screen_reader_on holds bars and arrows"; if !(__mbt_aa_30844) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:116: " + __mbt_aa_30845) } }
+  { let __mbt_aa_30859 = v.bars_shown() && v.step_shown(1); let __mbt_aa_30860 : String = "screen_reader_on holds bars and arrows"; if !(__mbt_aa_30859) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:116: " + __mbt_aa_30860) } }
   t.set_screen_reader(false)
   t.draw()
-  { let __mbt_aa_30846 = !v.bars_shown(); let __mbt_aa_30847 : String = "set_screen_reader(false): back to hidden, as the click left them"; if !(__mbt_aa_30846) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:119: " + __mbt_aa_30847) } }
+  { let __mbt_aa_30861 = !v.bars_shown(); let __mbt_aa_30862 : String = "set_screen_reader(false): back to hidden, as the click left them"; if !(__mbt_aa_30861) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:119: " + __mbt_aa_30862) } }
 
   // 5. Tab specifically focuses viewer_bar_node's back button (watched via viewer_bar_watch_back) and holds the bars
   let (t_back, v_back) = open_settled_desk_image("image")
@@ -149,10 +149,10 @@ test "Track P: desktop locks (menu, bar focus, image loading, screen reader) hol
     back_focused = mbt_compat::arr_iter(t_back.all(.Button, label="整理发布清单")).any(fn(b) { b.focused })
     step_tabs += 1
   }
-  { let __mbt_aa_30848 = back_focused; let __mbt_aa_30849 : String = "Tab specifically focused viewer_bar_node back button"; if !(__mbt_aa_30848) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:133: " + __mbt_aa_30849) } }
-  { let __mbt_aa_30850 = v_back.bar_focused && v_back.bars_shown(); let __mbt_aa_30851 : String = "back button focus sets bar_focused"; if !(__mbt_aa_30850) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:134: " + __mbt_aa_30851) } }
+  { let __mbt_aa_30863 = back_focused; let __mbt_aa_30864 : String = "Tab specifically focused viewer_bar_node back button"; if !(__mbt_aa_30863) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:133: " + __mbt_aa_30864) } }
+  { let __mbt_aa_30865 = v_back.bar_focused && v_back.bars_shown(); let __mbt_aa_30866 : String = "back button focus sets bar_focused"; if !(__mbt_aa_30865) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:134: " + __mbt_aa_30866) } }
   t_back.run_for(hand_rest_ms)
-  { let __mbt_aa_30852 = v_back.bar_focused && v_back.bars_shown(); let __mbt_aa_30853 : String = "back button focus holds bars"; if !(__mbt_aa_30852) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:136: " + __mbt_aa_30853) } }
+  { let __mbt_aa_30867 = v_back.bar_focused && v_back.bars_shown(); let __mbt_aa_30868 : String = "back button focus holds bars"; if !(__mbt_aa_30867) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:136: " + __mbt_aa_30868) } }
 }
 
 ///|
@@ -160,20 +160,20 @@ test "Track P: stepping to another image keeps the bars, and leaving the window 
   let (t, v1) = open_settled_desk_image("step")
   t.move_to(640.0, 400.0)
   t.draw()
-  { let __mbt_aa_30854 = v1.bars_shown(); if !(__mbt_aa_30854) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:144: expected true") } }
+  { let __mbt_aa_30869 = v1.bars_shown(); if !(__mbt_aa_30869) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:144: expected true") } }
   // A while later, step to next image
   t.run_for(idle_margin_ms)
   t.key(ui::key_code_right)
   t.draw()
   let v2 = mbt_compat::opt_unwrap(sfbase::viewer.get())
-  { let __mbt_aa_30855 = v2.file.name != v1.file.name; let __mbt_aa_30856 : String = "stepped to next image"; if !(__mbt_aa_30855) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:150: " + __mbt_aa_30856) } }
-  { let __mbt_aa_30857 = v2.bars_shown(); let __mbt_aa_30858 : String = "v2 starts with bars shown"; if !(__mbt_aa_30857) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:151: " + __mbt_aa_30858) } }
+  { let __mbt_aa_30870 = v2.file.name != v1.file.name; let __mbt_aa_30871 : String = "stepped to next image"; if !(__mbt_aa_30870) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:150: " + __mbt_aa_30871) } }
+  { let __mbt_aa_30872 = v2.bars_shown(); let __mbt_aa_30873 : String = "v2 starts with bars shown"; if !(__mbt_aa_30872) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:151: " + __mbt_aa_30873) } }
   t.run_for(hand_rest_ms)
-  { let __mbt_aa_30859 = v2.bars_shown(); let __mbt_aa_30860 : String = "v2 keeps bars shown after a long rest"; if !(__mbt_aa_30859) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:153: " + __mbt_aa_30860) } }
+  { let __mbt_aa_30874 = v2.bars_shown(); let __mbt_aa_30875 : String = "v2 keeps bars shown after a long rest"; if !(__mbt_aa_30874) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:153: " + __mbt_aa_30875) } }
   // Leaving the window keeps them
   t.move_to(-1.0, -1.0)
   t.draw()
-  { let __mbt_aa_30861 = v2.bars_shown(); let __mbt_aa_30862 : String = "pointer leaving window keeps them"; if !(__mbt_aa_30861) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:157: " + __mbt_aa_30862) } }
+  { let __mbt_aa_30876 = v2.bars_shown(); let __mbt_aa_30877 : String = "pointer leaving window keeps them"; if !(__mbt_aa_30876) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:157: " + __mbt_aa_30877) } }
 }
 
 ///|
@@ -190,18 +190,18 @@ test "Track P: 84pt left/right hot zones light only their own arrow, zoomed & ma
   t.draw()
   v.toggle()
   t.run_for(sf::sleep_ms + sf::viewer_bar_ms)
-  { let __mbt_aa_30863 = !v.bars_shown(); let __mbt_aa_30864 : String = "bars faded"; if !(__mbt_aa_30863) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:174: " + __mbt_aa_30864) } }
-  { let __mbt_aa_30865 = t.all(.Button, label=prev_label).length(); let __mbt_aa_30866 = 0; let __mbt_aa_30867 : String = "faded: prev unreachable"; if !(__mbt_aa_30865 == __mbt_aa_30866) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:175" + ": " + __mbt_aa_30867) } }
-  { let __mbt_aa_30868 = t.all(.Button, label=next_label).length(); let __mbt_aa_30869 = 0; let __mbt_aa_30870 : String = "faded: next unreachable"; if !(__mbt_aa_30868 == __mbt_aa_30869) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:176" + ": " + __mbt_aa_30870) } }
+  { let __mbt_aa_30878 = !v.bars_shown(); let __mbt_aa_30879 : String = "bars faded"; if !(__mbt_aa_30878) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:174: " + __mbt_aa_30879) } }
+  { let __mbt_aa_30880 = t.all(.Button, label=prev_label).length(); let __mbt_aa_30881 = 0; let __mbt_aa_30882 : String = "faded: prev unreachable"; if !(__mbt_aa_30880 == __mbt_aa_30881) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:175" + ": " + __mbt_aa_30882) } }
+  { let __mbt_aa_30883 = t.all(.Button, label=next_label).length(); let __mbt_aa_30884 = 0; let __mbt_aa_30885 : String = "faded: next unreachable"; if !(__mbt_aa_30883 == __mbt_aa_30884) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:176" + ": " + __mbt_aa_30885) } }
 
   // Move pointer into left 84pt zone: only left arrow wakes; top bar stays hidden; right arrow unreachable
   t.move_to(24.0, 400.0)
   t.run_for(sf::wake_ms)
-  { let __mbt_aa_30871 = !v.bars_shown(); let __mbt_aa_30872 : String = "left 84pt zone does NOT wake top bar"; if !(__mbt_aa_30871) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:181: " + __mbt_aa_30872) } }
-  { let __mbt_aa_30873 = v.step_shown(-1); let __mbt_aa_30874 : String = "left 84pt zone lights left arrow"; if !(__mbt_aa_30873) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:182: " + __mbt_aa_30874) } }
-  { let __mbt_aa_30875 = !v.step_shown(1); let __mbt_aa_30876 : String = "left 84pt zone does NOT light right arrow"; if !(__mbt_aa_30875) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:183: " + __mbt_aa_30876) } }
-  { let __mbt_aa_30877 = t.all(.Button, label=prev_label).length(); let __mbt_aa_30878 = 1; let __mbt_aa_30879 : String = "left arrow reachable"; if !(__mbt_aa_30877 == __mbt_aa_30878) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:184" + ": " + __mbt_aa_30879) } }
-  { let __mbt_aa_30880 = t.all(.Button, label=next_label).length(); let __mbt_aa_30881 = 0; let __mbt_aa_30882 : String = "right arrow hidden and unreachable"; if !(__mbt_aa_30880 == __mbt_aa_30881) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:185" + ": " + __mbt_aa_30882) } }
+  { let __mbt_aa_30886 = !v.bars_shown(); let __mbt_aa_30887 : String = "left 84pt zone does NOT wake top bar"; if !(__mbt_aa_30886) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:181: " + __mbt_aa_30887) } }
+  { let __mbt_aa_30888 = v.step_shown(-1); let __mbt_aa_30889 : String = "left 84pt zone lights left arrow"; if !(__mbt_aa_30888) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:182: " + __mbt_aa_30889) } }
+  { let __mbt_aa_30890 = !v.step_shown(1); let __mbt_aa_30891 : String = "left 84pt zone does NOT light right arrow"; if !(__mbt_aa_30890) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:183: " + __mbt_aa_30891) } }
+  { let __mbt_aa_30892 = t.all(.Button, label=prev_label).length(); let __mbt_aa_30893 = 1; let __mbt_aa_30894 : String = "left arrow reachable"; if !(__mbt_aa_30892 == __mbt_aa_30893) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:184" + ": " + __mbt_aa_30894) } }
+  { let __mbt_aa_30895 = t.all(.Button, label=next_label).length(); let __mbt_aa_30896 = 0; let __mbt_aa_30897 : String = "right arrow hidden and unreachable"; if !(__mbt_aa_30895 == __mbt_aa_30896) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:185" + ": " + __mbt_aa_30897) } }
 
   // Move pointer into right 84pt zone: symmetric (if v has a next neighbor, verify symmetry; else open first image)
   let t2 = preview_tester("step", w=1280.0, platform=0)
@@ -212,28 +212,28 @@ test "Track P: 84pt left/right hot zones light only their own arrow, zoomed & ma
   t2.run_for(sf::sleep_ms + sf::viewer_bar_ms)
   t2.move_to(1280.0 - 24.0, 400.0)
   t2.run_for(sf::wake_ms)
-  { let __mbt_aa_30883 = !v2.bars_shown(); let __mbt_aa_30884 : String = "right 84pt zone does NOT wake top bar"; if !(__mbt_aa_30883) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:196: " + __mbt_aa_30884) } }
-  { let __mbt_aa_30885 = v2.step_shown(1); let __mbt_aa_30886 : String = "right 84pt zone lights right arrow"; if !(__mbt_aa_30885) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:197: " + __mbt_aa_30886) } }
-  { let __mbt_aa_30887 = !v2.step_shown(-1); let __mbt_aa_30888 : String = "right 84pt zone does NOT light left arrow"; if !(__mbt_aa_30887) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:198: " + __mbt_aa_30888) } }
-  { let __mbt_aa_30889 = t2.all(.Button, label=next_label).length(); let __mbt_aa_30890 = 1; let __mbt_aa_30891 : String = "right arrow reachable"; if !(__mbt_aa_30889 == __mbt_aa_30890) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:199" + ": " + __mbt_aa_30891) } }
-  { let __mbt_aa_30892 = t2.all(.Button, label=prev_label).length(); let __mbt_aa_30893 = 0; let __mbt_aa_30894 : String = "left arrow unreachable"; if !(__mbt_aa_30892 == __mbt_aa_30893) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:200" + ": " + __mbt_aa_30894) } }
+  { let __mbt_aa_30898 = !v2.bars_shown(); let __mbt_aa_30899 : String = "right 84pt zone does NOT wake top bar"; if !(__mbt_aa_30898) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:196: " + __mbt_aa_30899) } }
+  { let __mbt_aa_30900 = v2.step_shown(1); let __mbt_aa_30901 : String = "right 84pt zone lights right arrow"; if !(__mbt_aa_30900) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:197: " + __mbt_aa_30901) } }
+  { let __mbt_aa_30902 = !v2.step_shown(-1); let __mbt_aa_30903 : String = "right 84pt zone does NOT light left arrow"; if !(__mbt_aa_30902) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:198: " + __mbt_aa_30903) } }
+  { let __mbt_aa_30904 = t2.all(.Button, label=next_label).length(); let __mbt_aa_30905 = 1; let __mbt_aa_30906 : String = "right arrow reachable"; if !(__mbt_aa_30904 == __mbt_aa_30905) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:199" + ": " + __mbt_aa_30906) } }
+  { let __mbt_aa_30907 = t2.all(.Button, label=prev_label).length(); let __mbt_aa_30908 = 0; let __mbt_aa_30909 : String = "left arrow unreachable"; if !(__mbt_aa_30907 == __mbt_aa_30908) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:200" + ": " + __mbt_aa_30909) } }
 
   // Zoomed state hard-suppresses arrows even when pointer is in right 84pt zone
   let (rx, ry, rw, rh) = mbt_compat::opt_unwrap(v2.zoom.rect_at(t2.time()))
   t2.tap(rx + rw / 2.0, ry + rh / 2.0)
   t2.tap(rx + rw / 2.0, ry + rh / 2.0)
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_30895 = v2.zoom.zoomed_at(t2.time()); let __mbt_aa_30896 : String = "zoomed in"; if !(__mbt_aa_30895) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:207: " + __mbt_aa_30896) } }
+  { let __mbt_aa_30910 = v2.zoom.zoomed_at(t2.time()); let __mbt_aa_30911 : String = "zoomed in"; if !(__mbt_aa_30910) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:207: " + __mbt_aa_30911) } }
   t2.move_to(1280.0 - 24.0, 400.0)
   t2.run_for(sf::wake_ms + sf::sleep_ms)
-  { let __mbt_aa_30897 = t2.all(.Button, label=next_label).length(); let __mbt_aa_30898 = 0; let __mbt_aa_30899 : String = "zoomed: arrows hard-suppressed"; if !(__mbt_aa_30897 == __mbt_aa_30898) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:210" + ": " + __mbt_aa_30899) } }
+  { let __mbt_aa_30912 = t2.all(.Button, label=next_label).length(); let __mbt_aa_30913 = 0; let __mbt_aa_30914 : String = "zoomed: arrows hard-suppressed"; if !(__mbt_aa_30912 == __mbt_aa_30913) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:210" + ": " + __mbt_aa_30914) } }
 
   // Reset zoom, enter marking: arrows hard-suppressed
   v2.zoom.reset(at=t2.time())
   t2.run_for(ui::move_most_ms)
   sfbase::marks_start()
   t2.run_for(sf::sleep_ms + sf::wake_ms)
-  { let __mbt_aa_30900 = t2.all(.Button, label=next_label).length(); let __mbt_aa_30901 = 0; let __mbt_aa_30902 : String = "marking: arrows hard-suppressed"; if !(__mbt_aa_30900 == __mbt_aa_30901) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:217" + ": " + __mbt_aa_30902) } }
+  { let __mbt_aa_30915 = t2.all(.Button, label=next_label).length(); let __mbt_aa_30916 = 0; let __mbt_aa_30917 : String = "marking: arrows hard-suppressed"; if !(__mbt_aa_30915 == __mbt_aa_30916) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:217" + ": " + __mbt_aa_30917) } }
   sfbase::marks_leave()
 }
 
@@ -245,17 +245,17 @@ test "Track P: tall image entering and leaving marking keeps exact drawn rect an
   t.run_for(ui::move_most_ms)
   let main_src = "mem:preview/" + v.id()
   let before_drawn = drawn_of(t, main_src)
-  { let __mbt_aa_30903 = before_drawn.length(); let __mbt_aa_30904 = 1; let __mbt_aa_30905 : String = "image drawn once before marking"; if !(__mbt_aa_30903 == __mbt_aa_30904) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:229" + ": " + __mbt_aa_30905) } }
+  { let __mbt_aa_30918 = before_drawn.length(); let __mbt_aa_30919 = 1; let __mbt_aa_30920 : String = "image drawn once before marking"; if !(__mbt_aa_30918 == __mbt_aa_30919) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:229" + ": " + __mbt_aa_30920) } }
   let r0 = before_drawn[0]
 
   // Enter marking
   pressed(t, .Button, sf::t("web-main.annotate.image"))
-  { let __mbt_aa_30906 = sfbase::marking.on; let __mbt_aa_30907 : String = "marking entered"; if !(__mbt_aa_30906) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:234: " + __mbt_aa_30907) } }
+  { let __mbt_aa_30921 = sfbase::marking.on; let __mbt_aa_30922 : String = "marking entered"; if !(__mbt_aa_30921) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:234: " + __mbt_aa_30922) } }
   t.run_for(ui::move_most_ms)
   let during_drawn = drawn_of(t, main_src)
-  { let __mbt_aa_30908 = during_drawn.length(); let __mbt_aa_30909 = 1; let __mbt_aa_30910 : String = "image drawn once during marking"; if !(__mbt_aa_30908 == __mbt_aa_30909) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:237" + ": " + __mbt_aa_30910) } }
+  { let __mbt_aa_30923 = during_drawn.length(); let __mbt_aa_30924 = 1; let __mbt_aa_30925 : String = "image drawn once during marking"; if !(__mbt_aa_30923 == __mbt_aa_30924) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:237" + ": " + __mbt_aa_30925) } }
   let r1 = during_drawn[0]
-  { let __mbt_aa_30911 = r1; let __mbt_aa_30912 = r0; let __mbt_aa_30913 : String = "actual drawn rect zero-jump on entering marking: before=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = r0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} during=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = r1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_30911 == __mbt_aa_30912) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:239" + ": " + __mbt_aa_30913) } }
+  { let __mbt_aa_30926 = r1; let __mbt_aa_30927 = r0; let __mbt_aa_30928 : String = "actual drawn rect zero-jump on entering marking: before=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = r0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} during=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = r1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_30926 == __mbt_aa_30927) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:239" + ": " + __mbt_aa_30928) } }
 
   // Place a real numbered box mark on the image and verify its actual drawn pin coordinate matches the pre-marking image geometry
   let box_x0 = r0.0 + r0.2 * 0.25
@@ -273,26 +273,26 @@ test "Track P: tall image entering and leaving marking keeps exact drawn rect an
   let pin_rect = t.get(.Button, label=pin_label).rect
   let tip_x = pin_rect.0 + 2.0
   let tip_y = pin_rect.1 + 22.0
-  { let __mbt_aa_30914 = (tip_x - box_x0).abs() <= 1.5 && (tip_y - box_y0).abs() <= 1.5; let __mbt_aa_30915 : String = "pin '1' tip (\{mbt_compat::double_to_string(tip_x)}, \{mbt_compat::double_to_string(tip_y)}) matches box drag anchor (\{mbt_compat::double_to_string(box_x0)}, \{mbt_compat::double_to_string(box_y0)})"; if !(__mbt_aa_30914) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:257: " + __mbt_aa_30915) } }
+  { let __mbt_aa_30929 = (tip_x - box_x0).abs() <= 1.5 && (tip_y - box_y0).abs() <= 1.5; let __mbt_aa_30930 : String = "pin '1' tip (\{mbt_compat::double_to_string(tip_x)}, \{mbt_compat::double_to_string(tip_y)}) matches box drag anchor (\{mbt_compat::double_to_string(box_x0)}, \{mbt_compat::double_to_string(box_y0)})"; if !(__mbt_aa_30929) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:257: " + __mbt_aa_30930) } }
   let r_with_pin = drawn_of(t, main_src)[0]
-  { let __mbt_aa_30916 = r_with_pin; let __mbt_aa_30917 = r0; let __mbt_aa_30918 : String = "image drawn rect still strictly zero-jump after placing real pin mark"; if !(__mbt_aa_30916 == __mbt_aa_30917) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:262" + ": " + __mbt_aa_30918) } }
+  { let __mbt_aa_30931 = r_with_pin; let __mbt_aa_30932 = r0; let __mbt_aa_30933 : String = "image drawn rect still strictly zero-jump after placing real pin mark"; if !(__mbt_aa_30931 == __mbt_aa_30932) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:262" + ": " + __mbt_aa_30933) } }
 
   // Zoom to 2x while marking and verify pan clearance lets bottom edge move above bottom marking dock and top edge below top bar
   let zoom_2x = v.zoom.fit() * 2.0
   v.zoom.zoom_to(zoom_2x, r0.0 + r0.2 / 2.0, r0.1 + r0.3 / 2.0, false, at=t.time())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_30919 = v.zoom.zoomed_at(t.time()); let __mbt_aa_30920 : String = "zoomed to 2x in marking"; if !(__mbt_aa_30919) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:268: " + __mbt_aa_30920) } }
+  { let __mbt_aa_30934 = v.zoom.zoomed_at(t.time()); let __mbt_aa_30935 : String = "zoomed to 2x in marking"; if !(__mbt_aa_30934) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:268: " + __mbt_aa_30935) } }
   // Pan far up (negative dy) to bring image bottom edge above the bottom marking dock
   v.zoom.pan(0.0, -2000.0, at=t.time())
   t.draw()
   let r_pan_bottom = mbt_compat::opt_unwrap(v.zoom.rect_at(t.time()))
   let stage_h = v.zoom.bh
-  { let __mbt_aa_30921 = r_pan_bottom.1 + r_pan_bottom.3 < stage_h - 40.0; let __mbt_aa_30922 : String = "zoomed pan in marking clears bottom dock: bottom=\{mbt_compat::double_to_string(r_pan_bottom.1 + r_pan_bottom.3)} stage_h=\{mbt_compat::double_to_string(stage_h)}"; if !(__mbt_aa_30921) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:274: " + __mbt_aa_30922) } }
+  { let __mbt_aa_30936 = r_pan_bottom.1 + r_pan_bottom.3 < stage_h - 40.0; let __mbt_aa_30937 : String = "zoomed pan in marking clears bottom dock: bottom=\{mbt_compat::double_to_string(r_pan_bottom.1 + r_pan_bottom.3)} stage_h=\{mbt_compat::double_to_string(stage_h)}"; if !(__mbt_aa_30936) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:274: " + __mbt_aa_30937) } }
   // Pan far down (positive dy) to bring image top edge below the top bar
   v.zoom.pan(0.0, 4000.0, at=t.time())
   t.draw()
   let r_pan_top = mbt_compat::opt_unwrap(v.zoom.rect_at(t.time()))
-  { let __mbt_aa_30923 = r_pan_top.1 >= sf::viewer_bar_h; let __mbt_aa_30924 : String = "zoomed pan in marking clears top bar: top=\{mbt_compat::double_to_string(r_pan_top.1)} bar_h=\{mbt_compat::double_to_string(sf::viewer_bar_h)}"; if !(__mbt_aa_30923) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:282: " + __mbt_aa_30924) } }
+  { let __mbt_aa_30938 = r_pan_top.1 >= sf::viewer_bar_h; let __mbt_aa_30939 : String = "zoomed pan in marking clears top bar: top=\{mbt_compat::double_to_string(r_pan_top.1)} bar_h=\{mbt_compat::double_to_string(sf::viewer_bar_h)}"; if !(__mbt_aa_30938) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:282: " + __mbt_aa_30939) } }
 
   // Reset zoom and verify the same pin '1' tip stays on the exact same anchor coordinate, then leave marking
   v.zoom.reset(at=t.time())
@@ -300,13 +300,13 @@ test "Track P: tall image entering and leaving marking keeps exact drawn rect an
   let pin_rect_after = t.get(.Button, label=pin_label).rect
   let tip_x_after = pin_rect_after.0 + 2.0
   let tip_y_after = pin_rect_after.1 + 22.0
-  { let __mbt_aa_30925 = (tip_x_after - tip_x).abs() <= 0.5 && (tip_y_after - tip_y).abs() <= 0.5; let __mbt_aa_30926 : String = "pin '1' tip unchanged after 2x zoom & reset: (\{mbt_compat::double_to_string(tip_x)}, \{mbt_compat::double_to_string(tip_y)}) vs (\{mbt_compat::double_to_string(tip_x_after)}, \{mbt_compat::double_to_string(tip_y_after)})"; if !(__mbt_aa_30925) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:293: " + __mbt_aa_30926) } }
+  { let __mbt_aa_30940 = (tip_x_after - tip_x).abs() <= 0.5 && (tip_y_after - tip_y).abs() <= 0.5; let __mbt_aa_30941 : String = "pin '1' tip unchanged after 2x zoom & reset: (\{mbt_compat::double_to_string(tip_x)}, \{mbt_compat::double_to_string(tip_y)}) vs (\{mbt_compat::double_to_string(tip_x_after)}, \{mbt_compat::double_to_string(tip_y_after)})"; if !(__mbt_aa_30940) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:293: " + __mbt_aa_30941) } }
   t.key(ui::key_escape)
-  { let __mbt_aa_30927 = !sfbase::marking.on; let __mbt_aa_30928 : String = "marking left"; if !(__mbt_aa_30927) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:298: " + __mbt_aa_30928) } }
+  { let __mbt_aa_30942 = !sfbase::marking.on; let __mbt_aa_30943 : String = "marking left"; if !(__mbt_aa_30942) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:298: " + __mbt_aa_30943) } }
   t.run_for(ui::move_most_ms)
   let after_drawn = drawn_of(t, main_src)
-  { let __mbt_aa_30929 = after_drawn.length(); let __mbt_aa_30930 = 1; let __mbt_aa_30931 : String = "image drawn once after leaving marking"; if !(__mbt_aa_30929 == __mbt_aa_30930) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:301" + ": " + __mbt_aa_30931) } }
-  { let __mbt_aa_30932 = after_drawn[0]; let __mbt_aa_30933 = r0; let __mbt_aa_30934 : String = "actual drawn rect zero-jump on leaving marking"; if !(__mbt_aa_30932 == __mbt_aa_30933) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:302" + ": " + __mbt_aa_30934) } }
+  { let __mbt_aa_30944 = after_drawn.length(); let __mbt_aa_30945 = 1; let __mbt_aa_30946 : String = "image drawn once after leaving marking"; if !(__mbt_aa_30944 == __mbt_aa_30945) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:301" + ": " + __mbt_aa_30946) } }
+  { let __mbt_aa_30947 = after_drawn[0]; let __mbt_aa_30948 = r0; let __mbt_aa_30949 : String = "actual drawn rect zero-jump on leaving marking"; if !(__mbt_aa_30947 == __mbt_aa_30948) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:302" + ": " + __mbt_aa_30949) } }
 
   // Keyboard lift avoidance preserved while writing low on the picture (assert actual drawn edit box bottom <= visible height)
   let t_kb = preview_tester("image", w=390.0, platform=2)
@@ -319,18 +319,18 @@ test "Track P: tall image entering and leaving marking keeps exact drawn rect an
   let (x, y, w, h) = mbt_compat::opt_unwrap(v_kb.zoom.rect_at(t_kb.time()))
   t_kb.touch(0, x + w / 2.0, y + h * 0.95)
   t_kb.touch(2, x + w / 2.0, y + h * 0.95)
-  { let __mbt_aa_30935 = sfbase::marking.writing is Some(_); let __mbt_aa_30936 : String = "started writing low on tall image"; if !(__mbt_aa_30935) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:315: " + __mbt_aa_30936) } }
+  { let __mbt_aa_30950 = sfbase::marking.writing is Some(_); let __mbt_aa_30951 : String = "started writing low on tall image"; if !(__mbt_aa_30950) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:315: " + __mbt_aa_30951) } }
   let kb_h = 340.0
   let visible_h = 844.0 - kb_h
   t_kb.set_ime_inset(kb_h)
   t_kb.resize_next(390.0, visible_h)
   t_kb.draw()
   t_kb.run_for(ui::move_most_ms)
-  { let __mbt_aa_30937 = v_kb.lift.target() > 0.0; let __mbt_aa_30938 : String = "keyboard still lifts tall image so edited mark stays visible"; if !(__mbt_aa_30937) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:322: " + __mbt_aa_30938) } }
+  { let __mbt_aa_30952 = v_kb.lift.target() > 0.0; let __mbt_aa_30953 : String = "keyboard still lifts tall image so edited mark stays visible"; if !(__mbt_aa_30952) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:322: " + __mbt_aa_30953) } }
   let fields = t_kb.all(.TextField)
-  { let __mbt_aa_30939 = fields.length() >= 1; let __mbt_aa_30940 : String = "writing TextField is rendered"; if !(__mbt_aa_30939) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:324: " + __mbt_aa_30940) } }
+  { let __mbt_aa_30954 = fields.length() >= 1; let __mbt_aa_30955 : String = "writing TextField is rendered"; if !(__mbt_aa_30954) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:324: " + __mbt_aa_30955) } }
   let (_, fy, _, fh) = fields[0].rect
-  { let __mbt_aa_30941 = fy + fh <= visible_h; let __mbt_aa_30942 : String = "writing edit box bottom (\{mbt_compat::double_to_string(fy + fh)}) stays above IME keyboard (\{mbt_compat::double_to_string(visible_h)})"; if !(__mbt_aa_30941) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:326: " + __mbt_aa_30942) } }
+  { let __mbt_aa_30956 = fy + fh <= visible_h; let __mbt_aa_30957 : String = "writing edit box bottom (\{mbt_compat::double_to_string(fy + fh)}) stays above IME keyboard (\{mbt_compat::double_to_string(visible_h)})"; if !(__mbt_aa_30956) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:326: " + __mbt_aa_30957) } }
   sfbase::marks_leave()
 }
 
@@ -345,10 +345,10 @@ test "Track P: desktop click boundaries (blank closes, 84pt zone blank & unknown
   // Click in right 84pt zone at y=150 (blank space away from the middle arrow button)
   t.tap(1280.0 - 30.0, 150.0)
   t.run_for(ui::double_click_ms + 50.0)
-  { let __mbt_aa_30943 = sfbase::viewer.get() is Some(_); let __mbt_aa_30944 : String = "blank click in active right 84pt hot zone must NOT close"; if !(__mbt_aa_30943) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:341: " + __mbt_aa_30944) } }
+  { let __mbt_aa_30958 = sfbase::viewer.get() is Some(_); let __mbt_aa_30959 : String = "blank click in active right 84pt hot zone must NOT close"; if !(__mbt_aa_30958) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:341: " + __mbt_aa_30959) } }
   // Click in blank space outside picture and outside active hot zones closes immediately
   t.tap(150.0, 700.0)
-  { let __mbt_aa_30945 = sfbase::viewer.get() is Option::None; let __mbt_aa_30946 : String = "blank click outside picture and hot zones closes immediately"; if !(__mbt_aa_30945) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:344: " + __mbt_aa_30946) } }
+  { let __mbt_aa_30960 = sfbase::viewer.get() is Option::None; let __mbt_aa_30961 : String = "blank click outside picture and hot zones closes immediately"; if !(__mbt_aa_30960) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:344: " + __mbt_aa_30961) } }
 
   // 2. Unknown natural size never mis-closes on blank click
   let (t2, v2) = open_settled_desk_image("image")
@@ -356,7 +356,7 @@ test "Track P: desktop click boundaries (blank closes, 84pt zone blank & unknown
   t2.draw()
   t2.tap(150.0, 700.0)
   t2.run_for(ui::double_click_ms + 50.0)
-  { let __mbt_aa_30947 = sfbase::viewer.get() is Some(_); let __mbt_aa_30948 : String = "unknown natural size must NOT mis-close on click"; if !(__mbt_aa_30947) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:352: " + __mbt_aa_30948) } }
+  { let __mbt_aa_30962 = sfbase::viewer.get() is Some(_); let __mbt_aa_30963 : String = "unknown natural size must NOT mis-close on click"; if !(__mbt_aa_30962) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:352: " + __mbt_aa_30963) } }
 
   // 3. Manual hidden anti-rebound: clicking picture hides bars/arrows and sets manual_hidden; still cursor in hot zone
   // or top zone does not bounce them back until a real pointer move arrives
@@ -367,26 +367,26 @@ test "Track P: desktop click boundaries (blank closes, 84pt zone blank & unknown
   let (r3x, r3y, r3w, r3h) = mbt_compat::opt_unwrap(v3.zoom.rect_at(t3.time()))
   let click_x = r3x + r3w - 10.0
   let click_y = r3y + r3h * 0.25
-  { let __mbt_aa_30949 = click_x >= 1280.0 - sfbase::viewer_step_zone_w; let __mbt_aa_30950 : String = "click point is inside both picture and right 84pt hot zone"; if !(__mbt_aa_30949) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:363: " + __mbt_aa_30950) } }
+  { let __mbt_aa_30964 = click_x >= 1280.0 - sfbase::viewer_step_zone_w; let __mbt_aa_30965 : String = "click point is inside both picture and right 84pt hot zone"; if !(__mbt_aa_30964) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:363: " + __mbt_aa_30965) } }
   t3.move_to(640.0, 400.0)
   t3.draw()
   t3.move_to(click_x, click_y)
   t3.draw()
-  { let __mbt_aa_30951 = v3.bars_shown() && v3.near_right; let __mbt_aa_30952 : String = "bars shown and cursor in right hot zone over picture"; if !(__mbt_aa_30951) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:368: " + __mbt_aa_30952) } }
+  { let __mbt_aa_30966 = v3.bars_shown() && v3.near_right; let __mbt_aa_30967 : String = "bars shown and cursor in right hot zone over picture"; if !(__mbt_aa_30966) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:368: " + __mbt_aa_30967) } }
   t3.tap(click_x, click_y)
   t3.run_for(ui::double_click_ms + sf::sleep_ms + sf::viewer_bar_ms)
-  { let __mbt_aa_30953 = sfbase::viewer.get() is Some(_); let __mbt_aa_30954 : String = "click on full-bleed picture does not close"; if !(__mbt_aa_30953) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:371: " + __mbt_aa_30954) } }
-  { let __mbt_aa_30955 = v3.manual_hidden; let __mbt_aa_30956 : String = "manual_hidden set"; if !(__mbt_aa_30955) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:372: " + __mbt_aa_30956) } }
-  { let __mbt_aa_30957 = !v3.bars_shown(); let __mbt_aa_30958 : String = "bars stay hidden after manual hide"; if !(__mbt_aa_30957) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:373: " + __mbt_aa_30958) } }
-  { let __mbt_aa_30959 = !v3.step_shown(1); let __mbt_aa_30960 : String = "right arrow does NOT rebound on still cursor in near_right"; if !(__mbt_aa_30959) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:374: " + __mbt_aa_30960) } }
+  { let __mbt_aa_30968 = sfbase::viewer.get() is Some(_); let __mbt_aa_30969 : String = "click on full-bleed picture does not close"; if !(__mbt_aa_30968) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:371: " + __mbt_aa_30969) } }
+  { let __mbt_aa_30970 = v3.manual_hidden; let __mbt_aa_30971 : String = "manual_hidden set"; if !(__mbt_aa_30970) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:372: " + __mbt_aa_30971) } }
+  { let __mbt_aa_30972 = !v3.bars_shown(); let __mbt_aa_30973 : String = "bars stay hidden after manual hide"; if !(__mbt_aa_30972) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:373: " + __mbt_aa_30973) } }
+  { let __mbt_aa_30974 = !v3.step_shown(1); let __mbt_aa_30975 : String = "right arrow does NOT rebound on still cursor in near_right"; if !(__mbt_aa_30974) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:374: " + __mbt_aa_30975) } }
   // Real pointer move inside right hot zone clears manual_hidden and lights only right arrow (bars stay hidden)
   t3.move_to(click_x - 2.0, click_y)
   t3.run_for(sf::wake_ms)
-  { let __mbt_aa_30961 = !v3.manual_hidden && v3.step_shown(1); let __mbt_aa_30962 : String = "real pointer move clears manual_hidden and lights right arrow"; if !(__mbt_aa_30961) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:378: " + __mbt_aa_30962) } }
-  { let __mbt_aa_30963 = !v3.bars_shown(); let __mbt_aa_30964 : String = "bars remain hidden while cursor is only in right 84pt zone"; if !(__mbt_aa_30963) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:379: " + __mbt_aa_30964) } }
+  { let __mbt_aa_30976 = !v3.manual_hidden && v3.step_shown(1); let __mbt_aa_30977 : String = "real pointer move clears manual_hidden and lights right arrow"; if !(__mbt_aa_30976) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:378: " + __mbt_aa_30977) } }
+  { let __mbt_aa_30978 = !v3.bars_shown(); let __mbt_aa_30979 : String = "bars remain hidden while cursor is only in right 84pt zone"; if !(__mbt_aa_30978) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:379: " + __mbt_aa_30979) } }
   // Esc closes full-bleed picture even when bars are hidden
   t3.key(ui::key_escape)
-  { let __mbt_aa_30965 = sfbase::viewer.get() is Option::None; let __mbt_aa_30966 : String = "Esc closes full-bleed picture when bars are hidden"; if !(__mbt_aa_30965) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:382: " + __mbt_aa_30966) } }
+  { let __mbt_aa_30980 = sfbase::viewer.get() is Option::None; let __mbt_aa_30981 : String = "Esc closes full-bleed picture when bars are hidden"; if !(__mbt_aa_30980) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:382: " + __mbt_aa_30981) } }
 }
 
 ///|
@@ -394,20 +394,20 @@ test "Track P: touch single tap inside or outside picture toggles bars (includin
   // Phone touch (platform=2): tap blank space toggles bars instead of mis-closing
   let t = preview_tester("image", w=390.0, platform=2)
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
-  { let __mbt_aa_30967 = v.bars_shown(); let __mbt_aa_30968 : String = "touch starts with bars shown"; if !(__mbt_aa_30967) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:390: " + __mbt_aa_30968) } }
+  { let __mbt_aa_30982 = v.bars_shown(); let __mbt_aa_30983 : String = "touch starts with bars shown"; if !(__mbt_aa_30982) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:390: " + __mbt_aa_30983) } }
   // Tap blank space above/below fitted 600x400 image (at y=120)
   t.tap(195.0, 120.0)
   t.run_for(ui::double_tap_ms + 50.0)
-  { let __mbt_aa_30969 = sfbase::viewer.get() is Some(_); let __mbt_aa_30970 : String = "touch tap on blank space must NOT close"; if !(__mbt_aa_30969) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:394: " + __mbt_aa_30970) } }
-  { let __mbt_aa_30971 = !v.bars_shown(); let __mbt_aa_30972 : String = "touch tap on blank space toggles bars hidden"; if !(__mbt_aa_30971) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:395: " + __mbt_aa_30972) } }
+  { let __mbt_aa_30984 = sfbase::viewer.get() is Some(_); let __mbt_aa_30985 : String = "touch tap on blank space must NOT close"; if !(__mbt_aa_30984) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:394: " + __mbt_aa_30985) } }
+  { let __mbt_aa_30986 = !v.bars_shown(); let __mbt_aa_30987 : String = "touch tap on blank space toggles bars hidden"; if !(__mbt_aa_30986) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:395: " + __mbt_aa_30987) } }
   // Tap on picture toggles bars back on
   t.tap(195.0, 422.0)
   t.run_for(ui::double_tap_ms + 50.0)
-  { let __mbt_aa_30973 = sfbase::viewer.get() is Some(_) && v.bars_shown(); let __mbt_aa_30974 : String = "touch tap on picture toggles bars back on"; if !(__mbt_aa_30973) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:399: " + __mbt_aa_30974) } }
+  { let __mbt_aa_30988 = sfbase::viewer.get() is Some(_) && v.bars_shown(); let __mbt_aa_30989 : String = "touch tap on picture toggles bars back on"; if !(__mbt_aa_30988) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:399: " + __mbt_aa_30989) } }
 
   // Drag down closes
   t.drag(195.0, 422.0, 195.0, 622.0)
-  { let __mbt_aa_30975 = sfbase::viewer.get() is Option::None; let __mbt_aa_30976 : String = "touch drag down closes preview"; if !(__mbt_aa_30975) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:403: " + __mbt_aa_30976) } }
+  { let __mbt_aa_30990 = sfbase::viewer.get() is Option::None; let __mbt_aa_30991 : String = "touch drag down closes preview"; if !(__mbt_aa_30990) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:403: " + __mbt_aa_30991) } }
 }
 
 ///|
@@ -415,14 +415,14 @@ test "Track P R1: crossing wide/narrow breakpoint keeps the bars on the same Vie
   let (t, v) = open_settled_desk_image("image", w=1280.0)
   t.move_to(640.0, 400.0)
   t.draw()
-  { let __mbt_aa_30977 = v.bars_shown(); let __mbt_aa_30978 : String = "bars shown before breakpoint resize"; if !(__mbt_aa_30977) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:411: " + __mbt_aa_30978) } }
+  { let __mbt_aa_30992 = v.bars_shown(); let __mbt_aa_30993 : String = "bars shown before breakpoint resize"; if !(__mbt_aa_30992) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:411: " + __mbt_aa_30993) } }
   t.run_for(idle_margin_ms)
   t.resize_next(480.0, 800.0)
   t.draw()
-  { let __mbt_aa_30979 = physical_equal(mbt_compat::opt_unwrap(sfbase::viewer.get()), v); let __mbt_aa_30980 : String = "same Viewer preserved across breakpoint"; if !(__mbt_aa_30979) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:415: " + __mbt_aa_30980) } }
-  { let __mbt_aa_30981 = v.bars_shown(); let __mbt_aa_30982 : String = "bars still shown right after crossing breakpoint"; if !(__mbt_aa_30981) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:416: " + __mbt_aa_30982) } }
+  { let __mbt_aa_30994 = physical_equal(mbt_compat::opt_unwrap(sfbase::viewer.get()), v); let __mbt_aa_30995 : String = "same Viewer preserved across breakpoint"; if !(__mbt_aa_30994) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:415: " + __mbt_aa_30995) } }
+  { let __mbt_aa_30996 = v.bars_shown(); let __mbt_aa_30997 : String = "bars still shown right after crossing breakpoint"; if !(__mbt_aa_30996) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:416: " + __mbt_aa_30997) } }
   t.run_for(hand_rest_ms)
-  { let __mbt_aa_30983 = v.bars_shown(); let __mbt_aa_30984 : String = "still shown after a long rest"; if !(__mbt_aa_30983) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:418: " + __mbt_aa_30984) } }
+  { let __mbt_aa_30998 = v.bars_shown(); let __mbt_aa_30999 : String = "still shown after a long rest"; if !(__mbt_aa_30998) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:418: " + __mbt_aa_30999) } }
 }
 
 ///|
@@ -433,27 +433,27 @@ test "Track P R1: Tab wakes a top bar a click hid" {
   t.draw()
   t.tap(rx + rw / 2.0, ry + rh / 2.0)
   t.run_for(sf::viewer_bar_ms)
-  { let __mbt_aa_30985 = !v.bars_shown(); let __mbt_aa_30986 : String = "bars hidden by a click"; if !(__mbt_aa_30985) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:429: " + __mbt_aa_30986) } }
+  { let __mbt_aa_31000 = !v.bars_shown(); let __mbt_aa_31001 : String = "bars hidden by a click"; if !(__mbt_aa_31000) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:429: " + __mbt_aa_31001) } }
   // Tab from hidden state wakes top bar immediately
   t.key(ui::key_tab)
   t.draw()
-  { let __mbt_aa_30987 = v.bars_shown(); let __mbt_aa_30988 : String = "Tab immediately wakes hidden top bar"; if !(__mbt_aa_30987) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:433: " + __mbt_aa_30988) } }
+  { let __mbt_aa_31002 = v.bars_shown(); let __mbt_aa_31003 : String = "Tab immediately wakes hidden top bar"; if !(__mbt_aa_31002) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:433: " + __mbt_aa_31003) } }
 }
 
 ///|
 test "Track P R1: non-image preview click hide in narrow desktop window does not block top-edge hover wake" {
   let t = preview_tester("code", w=480.0, platform=0)
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
-  { let __mbt_aa_30989 = v.bars_shown(); let __mbt_aa_30990 : String = "non-image preview starts with bar shown"; if !(__mbt_aa_30989) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:440: " + __mbt_aa_30990) } }
+  { let __mbt_aa_31004 = v.bars_shown(); let __mbt_aa_31005 : String = "non-image preview starts with bar shown"; if !(__mbt_aa_31004) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:440: " + __mbt_aa_31005) } }
   // Click stage to hide floating bar in narrow desktop window
   t.tap(240.0, 400.0)
   t.draw()
-  { let __mbt_aa_30991 = !v.bars_shown(); let __mbt_aa_30992 : String = "stage tap hid bar"; if !(__mbt_aa_30991) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:444: " + __mbt_aa_30992) } }
-  { let __mbt_aa_30993 = !v.manual_hidden; let __mbt_aa_30994 : String = "non-image preview never sets image-only manual_hidden"; if !(__mbt_aa_30993) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:445: " + __mbt_aa_30994) } }
+  { let __mbt_aa_31006 = !v.bars_shown(); let __mbt_aa_31007 : String = "stage tap hid bar"; if !(__mbt_aa_31006) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:444: " + __mbt_aa_31007) } }
+  { let __mbt_aa_31008 = !v.manual_hidden; let __mbt_aa_31009 : String = "non-image preview never sets image-only manual_hidden"; if !(__mbt_aa_31008) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:445: " + __mbt_aa_31009) } }
   // Moving pointer to top edge wakes the bar
   t.move_to(240.0, 12.0)
   t.draw()
-  { let __mbt_aa_30995 = v.bars_shown(); let __mbt_aa_30996 : String = "top-edge hover wakes non-image preview bar cleanly"; if !(__mbt_aa_30995) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:449: " + __mbt_aa_30996) } }
+  { let __mbt_aa_31010 = v.bars_shown(); let __mbt_aa_31011 : String = "top-edge hover wakes non-image preview bar cleanly"; if !(__mbt_aa_31010) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:449: " + __mbt_aa_31011) } }
 }
 
 ///|
@@ -465,17 +465,17 @@ test "Track P R2: crossing breakpoint mid trackpad pull resets stale pull_y so a
   // Trackpad pull down 60pt (below 100pt close threshold)
   t.wheel_with(cx, cy, 0.0, -60.0, 0)
   t.draw()
-  { let __mbt_aa_30997 = sfbase::viewer.get() is Some(_); let __mbt_aa_30998 : String = "60pt pull keeps viewer open"; if !(__mbt_aa_30997) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:461: " + __mbt_aa_30998) } }
+  { let __mbt_aa_31012 = sfbase::viewer.get() is Some(_); let __mbt_aa_31013 : String = "60pt pull keeps viewer open"; if !(__mbt_aa_31012) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:461: " + __mbt_aa_31013) } }
   // Within 160ms rebound window, resize across wide -> narrow breakpoint on same Viewer
   t.run_for(wheel_half_rest_ms)
   t.resize_next(480.0, 800.0)
   t.draw()
-  { let __mbt_aa_30999 = sfbase::viewer.get() is Some(_); let __mbt_aa_31000 : String = "still open after breakpoint resize"; if !(__mbt_aa_30999) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:466: " + __mbt_aa_31000) } }
+  { let __mbt_aa_31014 = sfbase::viewer.get() is Some(_); let __mbt_aa_31015 : String = "still open after breakpoint resize"; if !(__mbt_aa_31014) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:466: " + __mbt_aa_31015) } }
   // Rest past 160ms, then pull down 40pt: must NOT accumulate with stale 60pt to close
   t.run_for(wheel_past_rest_ms)
   t.wheel_with(240.0, 400.0, 0.0, -40.0, 0)
   t.draw()
-  { let __mbt_aa_31001 = sfbase::viewer.get() is Some(_); let __mbt_aa_31002 : String = "later 40pt pull after breakpoint does not accumulate stale 60pt or mis-close"; if !(__mbt_aa_31001) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:471: " + __mbt_aa_31002) } }
+  { let __mbt_aa_31016 = sfbase::viewer.get() is Some(_); let __mbt_aa_31017 : String = "later 40pt pull after breakpoint does not accumulate stale 60pt or mis-close"; if !(__mbt_aa_31016) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:471: " + __mbt_aa_31017) } }
 }
 
 ///|
@@ -488,16 +488,16 @@ test "Track P R2: pointer leaving window right after a click woke the bars keeps
   // Hide bars and arrows by a click, past a double click's time so the next is no second
   t.tap(cx, cy)
   t.run_for(ui::double_click_ms + sf::viewer_bar_ms + sf::sleep_ms)
-  { let __mbt_aa_31003 = !v.bars_shown() && !v.step_shown(1); let __mbt_aa_31004 : String = "bars and arrows hidden"; if !(__mbt_aa_31003) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:484: " + __mbt_aa_31004) } }
+  { let __mbt_aa_31018 = !v.bars_shown() && !v.step_shown(1); let __mbt_aa_31019 : String = "bars and arrows hidden"; if !(__mbt_aa_31018) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:484: " + __mbt_aa_31019) } }
   // Click picture to wake bars (at once), then leave window right after
   t.tap(cx, cy)
   t.draw()
-  { let __mbt_aa_31005 = v.bars_shown(); let __mbt_aa_31006 : String = "click wakes bars at once"; if !(__mbt_aa_31005) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:488: " + __mbt_aa_31006) } }
+  { let __mbt_aa_31020 = v.bars_shown(); let __mbt_aa_31021 : String = "click wakes bars at once"; if !(__mbt_aa_31020) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:488: " + __mbt_aa_31021) } }
   t.run_for(twice_mid_ms)
   t.move_to(-1.0, -1.0)
   t.draw()
   t.run_for(ui::double_click_ms + idle_margin_ms)
-  { let __mbt_aa_31007 = v.bars_shown() && v.step_shown(1); let __mbt_aa_31008 : String = "bars and arrows kept after leaving window"; if !(__mbt_aa_31007) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:493: " + __mbt_aa_31008) } }
+  { let __mbt_aa_31022 = v.bars_shown() && v.step_shown(1); let __mbt_aa_31023 : String = "bars and arrows kept after leaving window"; if !(__mbt_aa_31022) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:493: " + __mbt_aa_31023) } }
 }
 
 ///|
@@ -509,12 +509,12 @@ test "Track P R2: Zoom pan_under_bars allows panning out of asymmetric bottom do
   z.zoom_to(1.6, 500.0, 400.0, false, at=10.0)
   z.pan_under_bars(50.0, 100.0, at=20.0)
   let r0 = mbt_compat::opt_unwrap(z.rect_at(20.0))
-  { let __mbt_aa_31009 = (r0.1 - 80.0).abs() <= 0.5; let __mbt_aa_31010 : String = "entering asymmetric pan_under_bars causes zero jump: y=\{mbt_compat::double_to_string(r0.1)}"; if !(__mbt_aa_31009) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:505: " + __mbt_aa_31010) } }
+  { let __mbt_aa_31024 = (r0.1 - 80.0).abs() <= 0.5; let __mbt_aa_31025 : String = "entering asymmetric pan_under_bars causes zero jump: y=\{mbt_compat::double_to_string(r0.1)}"; if !(__mbt_aa_31024) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:505: " + __mbt_aa_31025) } }
   // Pan up to clear bottom dock (y <= 700) without crossing top bar (y >= 50)
   z.pan(0.0, -100.0, at=30.0)
   let r1 = mbt_compat::opt_unwrap(z.rect_at(30.0))
-  { let __mbt_aa_31011 = r1.1 + r1.3 <= 700.0 + 0.5; let __mbt_aa_31012 : String = "bottom clears 100pt dock: bottom=\{mbt_compat::double_to_string(r1.1 + r1.3)}"; if !(__mbt_aa_31011) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:509: " + __mbt_aa_31012) } }
-  { let __mbt_aa_31013 = r1.1 >= 50.0 - 0.5; let __mbt_aa_31014 : String = "top clears 50pt bar: top=\{mbt_compat::double_to_string(r1.1)}"; if !(__mbt_aa_31013) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:510: " + __mbt_aa_31014) } }
+  { let __mbt_aa_31026 = r1.1 + r1.3 <= 700.0 + 0.5; let __mbt_aa_31027 : String = "bottom clears 100pt dock: bottom=\{mbt_compat::double_to_string(r1.1 + r1.3)}"; if !(__mbt_aa_31026) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:509: " + __mbt_aa_31027) } }
+  { let __mbt_aa_31028 = r1.1 >= 50.0 - 0.5; let __mbt_aa_31029 : String = "top clears 50pt bar: top=\{mbt_compat::double_to_string(r1.1)}"; if !(__mbt_aa_31028) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:510: " + __mbt_aa_31029) } }
 }
 
 ///|
@@ -526,13 +526,13 @@ test "Track P R3: a click hiding them, then switching to touch, a single tap wak
   t.draw()
   t.tap(cx, cy)
   t.run_for(ui::double_click_ms + idle_margin_ms)
-  { let __mbt_aa_31015 = !v.bars_shown() && !v.step_shown(1); let __mbt_aa_31016 : String = "a click hides bars and arrows"; if !(__mbt_aa_31015) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:522: " + __mbt_aa_31016) } }
+  { let __mbt_aa_31030 = !v.bars_shown() && !v.step_shown(1); let __mbt_aa_31031 : String = "a click hides bars and arrows"; if !(__mbt_aa_31030) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:522: " + __mbt_aa_31031) } }
   // Switch live pointing to touch and single tap picture center
   t.host_says_finger(Some(true))
   t.draw()
   t.tap(cx, cy)
   t.run_for(ui::double_tap_ms + idle_margin_ms)
-  { let __mbt_aa_31017 = v.bars_shown() && v.step_shown(1); let __mbt_aa_31018 : String = "touch tap wakes bars and available arrows"; if !(__mbt_aa_31017) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:528: " + __mbt_aa_31018) } }
+  { let __mbt_aa_31032 = v.bars_shown() && v.step_shown(1); let __mbt_aa_31033 : String = "touch tap wakes bars and available arrows"; if !(__mbt_aa_31032) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:528: " + __mbt_aa_31033) } }
 }
 
 ///|
@@ -550,15 +550,15 @@ test "Track P R3: crossing breakpoint mid horizontal trackpad paging recenters i
   t.resize_next(480.0, 800.0)
   t.draw()
   t.run_for(wheel_past_rest_ms)
-  { let __mbt_aa_31019 = mbt_compat::opt_unwrap(sfbase::viewer.get()).id(); let __mbt_aa_31020 = id0; let __mbt_aa_31021 : String = "breakpoint mid-paging does not switch image"; if !(__mbt_aa_31019 == __mbt_aa_31020) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:546" + ": " + __mbt_aa_31021) } }
+  { let __mbt_aa_31034 = mbt_compat::opt_unwrap(sfbase::viewer.get()).id(); let __mbt_aa_31035 = id0; let __mbt_aa_31036 : String = "breakpoint mid-paging does not switch image"; if !(__mbt_aa_31034 == __mbt_aa_31035) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:546" + ": " + __mbt_aa_31036) } }
   let drawn = drawn_of(t, main_src)
-  { let __mbt_aa_31022 = drawn.length(); let __mbt_aa_31023 = 1; let __mbt_aa_31024 : String = "image drawn once on narrow stage"; if !(__mbt_aa_31022 == __mbt_aa_31023) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:548" + ": " + __mbt_aa_31024) } }
+  { let __mbt_aa_31037 = drawn.length(); let __mbt_aa_31038 = 1; let __mbt_aa_31039 : String = "image drawn once on narrow stage"; if !(__mbt_aa_31037 == __mbt_aa_31038) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:548" + ": " + __mbt_aa_31039) } }
   let drawn_cx = drawn[0].0 + drawn[0].2 / 2.0
-  { let __mbt_aa_31025 = (drawn_cx - 240.0).abs() <= 1.0; let __mbt_aa_31026 : String = "image x recentered on 480pt stage: cx=\{mbt_compat::double_to_string(drawn_cx)}"; if !(__mbt_aa_31025) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:550: " + __mbt_aa_31026) } }
+  { let __mbt_aa_31040 = (drawn_cx - 240.0).abs() <= 1.0; let __mbt_aa_31041 : String = "image x recentered on 480pt stage: cx=\{mbt_compat::double_to_string(drawn_cx)}"; if !(__mbt_aa_31040) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:550: " + __mbt_aa_31041) } }
   // Subsequent horizontal swipe steps cleanly to next image
   t.drag(380.0, 400.0, 80.0, 400.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31027 = mbt_compat::opt_unwrap(sfbase::viewer.get()).id() != id0; let __mbt_aa_31028 : String = "subsequent swipe steps to next image cleanly"; if !(__mbt_aa_31027) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:554: " + __mbt_aa_31028) } }
+  { let __mbt_aa_31042 = mbt_compat::opt_unwrap(sfbase::viewer.get()).id() != id0; let __mbt_aa_31043 : String = "subsequent swipe steps to next image cleanly"; if !(__mbt_aa_31042) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:554: " + __mbt_aa_31043) } }
 }
 
 ///|
@@ -568,61 +568,61 @@ test "Track P R4: a tap shows or hides the bars and the ways beside at once, no 
   t.run_for(ui::move_most_ms)
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
   let next = sf::t("web-main.preview.nextKey")
-  { let __mbt_aa_31029 = v.bars_shown() && t.all(.Button, label=next).length() == 1; let __mbt_aa_31030 : String = "starts with bars and the way after shown"; if !(__mbt_aa_31029) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:564: " + __mbt_aa_31030) } }
+  { let __mbt_aa_31044 = v.bars_shown() && t.all(.Button, label=next).length() == 1; let __mbt_aa_31045 : String = "starts with bars and the way after shown"; if !(__mbt_aa_31044) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:564: " + __mbt_aa_31045) } }
   // (the head's words seen along the top, as drawn)
   let head_seen = fn() { mbt_compat::arr_iter(t.glyphs_seen()).any(fn(g) { g.1 < 80.0 }) }
-  { let __mbt_aa_31031 = head_seen(); let __mbt_aa_31032 : String = "starts with the head seen"; if !(__mbt_aa_31031) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:567: " + __mbt_aa_31032) } }
+  { let __mbt_aa_31046 = head_seen(); let __mbt_aa_31047 : String = "starts with the head seen"; if !(__mbt_aa_31046) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:567: " + __mbt_aa_31047) } }
   t.tap(195.0, 422.0)
   t.draw()
-  { let __mbt_aa_31033 = !v.bars_shown(); let __mbt_aa_31034 : String = "one tap: bars hidden at once"; if !(__mbt_aa_31033) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:570: " + __mbt_aa_31034) } }
-  { let __mbt_aa_31035 = !head_seen(); let __mbt_aa_31036 : String = "one tap: the head drawn gone at once"; if !(__mbt_aa_31035) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:571: " + __mbt_aa_31036) } }
-  { let __mbt_aa_31037 = t.all(.Button, label=next).length(); let __mbt_aa_31038 = 0; let __mbt_aa_31039 : String = "one tap: the way after gone at once, no fade taking a press"; if !(__mbt_aa_31037 == __mbt_aa_31038) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:572" + ": " + __mbt_aa_31039) } }
+  { let __mbt_aa_31048 = !v.bars_shown(); let __mbt_aa_31049 : String = "one tap: bars hidden at once"; if !(__mbt_aa_31048) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:570: " + __mbt_aa_31049) } }
+  { let __mbt_aa_31050 = !head_seen(); let __mbt_aa_31051 : String = "one tap: the head drawn gone at once"; if !(__mbt_aa_31050) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:571: " + __mbt_aa_31051) } }
+  { let __mbt_aa_31052 = t.all(.Button, label=next).length(); let __mbt_aa_31053 = 0; let __mbt_aa_31054 : String = "one tap: the way after gone at once, no fade taking a press"; if !(__mbt_aa_31052 == __mbt_aa_31053) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:572" + ": " + __mbt_aa_31054) } }
   t.run_for(ui::double_tap_ms * 2.0)
-  { let __mbt_aa_31040 = !v.zoom.zoomed_at(t.time()) && !v.bars_shown(); let __mbt_aa_31041 : String = "one tap: no zoom, still hidden"; if !(__mbt_aa_31040) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:574: " + __mbt_aa_31041) } }
+  { let __mbt_aa_31055 = !v.zoom.zoomed_at(t.time()) && !v.bars_shown(); let __mbt_aa_31056 : String = "one tap: no zoom, still hidden"; if !(__mbt_aa_31055) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:574: " + __mbt_aa_31056) } }
   t.tap(195.0, 422.0)
   t.draw()
-  { let __mbt_aa_31042 = v.bars_shown(); let __mbt_aa_31043 : String = "another tap: bars back at once"; if !(__mbt_aa_31042) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:577: " + __mbt_aa_31043) } }
-  { let __mbt_aa_31044 = head_seen(); let __mbt_aa_31045 : String = "another tap: the head drawn back at once"; if !(__mbt_aa_31044) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:578: " + __mbt_aa_31045) } }
-  { let __mbt_aa_31046 = t.all(.Button, label=next).length(); let __mbt_aa_31047 = 1; let __mbt_aa_31048 : String = "another tap: the way after back at once"; if !(__mbt_aa_31046 == __mbt_aa_31047) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:579" + ": " + __mbt_aa_31048) } }
+  { let __mbt_aa_31057 = v.bars_shown(); let __mbt_aa_31058 : String = "another tap: bars back at once"; if !(__mbt_aa_31057) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:577: " + __mbt_aa_31058) } }
+  { let __mbt_aa_31059 = head_seen(); let __mbt_aa_31060 : String = "another tap: the head drawn back at once"; if !(__mbt_aa_31059) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:578: " + __mbt_aa_31060) } }
+  { let __mbt_aa_31061 = t.all(.Button, label=next).length(); let __mbt_aa_31062 = 1; let __mbt_aa_31063 : String = "another tap: the way after back at once"; if !(__mbt_aa_31061 == __mbt_aa_31062) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:579" + ": " + __mbt_aa_31063) } }
   // Two taps: the first's toggle stands, the second zooms
   t.run_for(ui::double_tap_ms * 2.0)
   t.tap(195.0, 422.0)
   t.tap(195.0, 422.0)
   t.run_for(ui::double_tap_ms * 2.0)
-  { let __mbt_aa_31049 = sfbase::viewer.get() is Some(_) && v.zoom.zoomed_at(t.time()); let __mbt_aa_31050 : String = "two taps: zoomed in"; if !(__mbt_aa_31049) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:585: " + __mbt_aa_31050) } }
+  { let __mbt_aa_31064 = sfbase::viewer.get() is Some(_) && v.zoom.zoomed_at(t.time()); let __mbt_aa_31065 : String = "two taps: zoomed in"; if !(__mbt_aa_31064) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:585: " + __mbt_aa_31065) } }
   // Desktop: a click on the picture hides the bar at once, another shows it, and nothing fades it by itself
   let (td, vd) = open_settled_desk_image("image")
   let (rx, ry, rw, rh) = mbt_compat::opt_unwrap(vd.zoom.rect_at(td.time()))
   let (cx, cy) = (rx + rw / 2.0, ry + rh / 2.0)
   td.move_to(cx, cy)
   td.draw()
-  { let __mbt_aa_31051 = vd.bars_shown(); let __mbt_aa_31052 : String = "desktop: bars shown before click"; if !(__mbt_aa_31051) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:592: " + __mbt_aa_31052) } }
+  { let __mbt_aa_31066 = vd.bars_shown(); let __mbt_aa_31067 : String = "desktop: bars shown before click"; if !(__mbt_aa_31066) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:592: " + __mbt_aa_31067) } }
   let bar_seen = fn() { !td.locate("icon:download").is_empty() }
-  { let __mbt_aa_31053 = bar_seen(); let __mbt_aa_31054 : String = "desktop: the bar's tools drawn before click"; if !(__mbt_aa_31053) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:594: " + __mbt_aa_31054) } }
+  { let __mbt_aa_31068 = bar_seen(); let __mbt_aa_31069 : String = "desktop: the bar's tools drawn before click"; if !(__mbt_aa_31068) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:594: " + __mbt_aa_31069) } }
   td.tap(cx, cy)
   td.draw()
-  { let __mbt_aa_31055 = !vd.bars_shown(); let __mbt_aa_31056 : String = "desktop: click hides bars at once"; if !(__mbt_aa_31055) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:597: " + __mbt_aa_31056) } }
-  { let __mbt_aa_31057 = !bar_seen(); let __mbt_aa_31058 : String = "desktop: the bar drawn gone at once"; if !(__mbt_aa_31057) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:598: " + __mbt_aa_31058) } }
+  { let __mbt_aa_31070 = !vd.bars_shown(); let __mbt_aa_31071 : String = "desktop: click hides bars at once"; if !(__mbt_aa_31070) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:597: " + __mbt_aa_31071) } }
+  { let __mbt_aa_31072 = !bar_seen(); let __mbt_aa_31073 : String = "desktop: the bar drawn gone at once"; if !(__mbt_aa_31072) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:598: " + __mbt_aa_31073) } }
   td.run_for(hand_rest_ms)
-  { let __mbt_aa_31059 = !vd.bars_shown(); let __mbt_aa_31060 : String = "desktop: stays hidden (manual_hidden), no rebound"; if !(__mbt_aa_31059) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:600: " + __mbt_aa_31060) } }
+  { let __mbt_aa_31074 = !vd.bars_shown(); let __mbt_aa_31075 : String = "desktop: stays hidden (manual_hidden), no rebound"; if !(__mbt_aa_31074) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:600: " + __mbt_aa_31075) } }
   // The pointer moving over the picture: still hidden (only a click shows them)
   td.move_to(cx - 40.0, cy + 20.0)
   td.move_to(cx + 40.0, cy - 20.0)
   td.draw()
-  { let __mbt_aa_31061 = !vd.bars_shown(); let __mbt_aa_31062 : String = "desktop: the pointer moving over the picture never shows them"; if !(__mbt_aa_31061) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:605: " + __mbt_aa_31062) } }
+  { let __mbt_aa_31076 = !vd.bars_shown(); let __mbt_aa_31077 : String = "desktop: the pointer moving over the picture never shows them"; if !(__mbt_aa_31076) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:605: " + __mbt_aa_31077) } }
   // Its menu opened and closed: the bars as the click left them
   td.right_click(cx, cy)
   td.run_for(sf::presented_rest() - td.time())
-  { let __mbt_aa_31063 = vd.menu_open && vd.bars_shown(); let __mbt_aa_31064 : String = "desktop: the menu holds the bars while open"; if !(__mbt_aa_31063) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:609: " + __mbt_aa_31064) } }
+  { let __mbt_aa_31078 = vd.menu_open && vd.bars_shown(); let __mbt_aa_31079 : String = "desktop: the menu holds the bars while open"; if !(__mbt_aa_31078) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:609: " + __mbt_aa_31079) } }
   td.key(ui::key_escape)
   td.run_for(sf::presented_rest() - td.time() + idle_margin_ms)
-  { let __mbt_aa_31065 = !vd.menu_open && !vd.bars_shown(); let __mbt_aa_31066 : String = "desktop: menu closed: back to hidden"; if !(__mbt_aa_31065) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:612: " + __mbt_aa_31066) } }
+  { let __mbt_aa_31080 = !vd.menu_open && !vd.bars_shown(); let __mbt_aa_31081 : String = "desktop: menu closed: back to hidden"; if !(__mbt_aa_31080) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:612: " + __mbt_aa_31081) } }
   td.tap(cx, cy)
   td.draw()
-  { let __mbt_aa_31067 = vd.bars_shown(); let __mbt_aa_31068 : String = "desktop: another click shows bars at once"; if !(__mbt_aa_31067) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:615: " + __mbt_aa_31068) } }
-  { let __mbt_aa_31069 = bar_seen(); let __mbt_aa_31070 : String = "desktop: the bar drawn back at once"; if !(__mbt_aa_31069) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:616: " + __mbt_aa_31070) } }
+  { let __mbt_aa_31082 = vd.bars_shown(); let __mbt_aa_31083 : String = "desktop: another click shows bars at once"; if !(__mbt_aa_31082) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:615: " + __mbt_aa_31083) } }
+  { let __mbt_aa_31084 = bar_seen(); let __mbt_aa_31085 : String = "desktop: the bar drawn back at once"; if !(__mbt_aa_31084) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:616: " + __mbt_aa_31085) } }
   td.run_for(hand_rest_ms)
-  { let __mbt_aa_31071 = vd.bars_shown(); let __mbt_aa_31072 : String = "desktop: a long rest after the showing click: still shown"; if !(__mbt_aa_31071) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:618: " + __mbt_aa_31072) } }
+  { let __mbt_aa_31086 = vd.bars_shown(); let __mbt_aa_31087 : String = "desktop: a long rest after the showing click: still shown"; if !(__mbt_aa_31086) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:618: " + __mbt_aa_31087) } }
 }
 
 ///|
@@ -632,94 +632,94 @@ test "Track P R4: a click on a bar's button sets no focus lock: a click on the p
   let (bx, by, bw, bh) = copy_btn.rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.draw()
-  { let __mbt_aa_31073 = !v.bar_focused; let __mbt_aa_31074 : String = "pointer click on bar button does not set the bar's focus lock"; if !(__mbt_aa_31073) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:628: " + __mbt_aa_31074) } }
+  { let __mbt_aa_31088 = !v.bar_focused; let __mbt_aa_31089 : String = "pointer click on bar button does not set the bar's focus lock"; if !(__mbt_aa_31088) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:628: " + __mbt_aa_31089) } }
   let (rx, ry, rw, rh) = mbt_compat::opt_unwrap(v.zoom.rect_at(t.time()))
   t.move_to(rx + rw / 2.0, ry + rh / 2.0)
   t.run_for(ui::double_click_ms + idle_margin_ms)
   t.tap(rx + rw / 2.0, ry + rh / 2.0)
   t.draw()
-  { let __mbt_aa_31075 = !v.bars_shown(); let __mbt_aa_31076 : String = "a click on the picture hides the bars"; if !(__mbt_aa_31075) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:634: " + __mbt_aa_31076) } }
+  { let __mbt_aa_31090 = !v.bars_shown(); let __mbt_aa_31091 : String = "a click on the picture hides the bars"; if !(__mbt_aa_31090) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:634: " + __mbt_aa_31091) } }
 }
 
 ///|
 test "viewer bar redesign: wide image hides center title pill, shows compact counter beside back for multi-image, and exposes anchored file info popover" {
   // 1. Single image: no title or meta drawn in the top bar, center stays unobstructed, screen reader still gets filename
   let (t, v) = open_settled_desk_image("image")
-  { let __mbt_aa_31077 = t.find(v.file.name) is Option::None; let __mbt_aa_31078 : String = "single image bar must not draw filename in top bar"; if !(__mbt_aa_31077) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:641: " + __mbt_aa_31078) } }
-  { let __mbt_aa_31079 = t.query(.Image, label=v.file.name) is Some(_); let __mbt_aa_31080 : String = "single image stage keeps accessible filename for screen readers"; if !(__mbt_aa_31079) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:642: " + __mbt_aa_31080) } }
+  { let __mbt_aa_31092 = t.find(v.file.name) is Option::None; let __mbt_aa_31093 : String = "single image bar must not draw filename in top bar"; if !(__mbt_aa_31092) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:641: " + __mbt_aa_31093) } }
+  { let __mbt_aa_31094 = t.query(.Image, label=v.file.name) is Some(_); let __mbt_aa_31095 : String = "single image stage keeps accessible filename for screen readers"; if !(__mbt_aa_31094) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:642: " + __mbt_aa_31095) } }
   let info_label = sf::t("web-main.preview.info")
   let info_btn = t.get(.Button, label=info_label)
-  { let __mbt_aa_31081 = t.audit(); if !(__mbt_aa_31081 == []) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:645") } }
+  { let __mbt_aa_31096 = t.audit(); if !(__mbt_aa_31096 == []) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:645") } }
 
   // Clicking ⓘ opens the anchored file-info popover with full filename, dimensions, size, format, and copyable path, locking bars
   let (ix, iy, iw, ih) = info_btn.rect
   t.tap(ix + iw / 2.0, iy + ih / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31082 = v.bars_locked() && v.bars_shown(); let __mbt_aa_31083 : String = "open file-info popover locks top bars"; if !(__mbt_aa_31082) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:651: " + __mbt_aa_31083) } }
-  { let __mbt_aa_31084 = t.find(info_label) is Some(_); let __mbt_aa_31085 : String = "popover shows fixed title 文件信息"; if !(__mbt_aa_31084) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:652: " + __mbt_aa_31085) } }
-  { let __mbt_aa_31086 = t.find(v.file.name) is Some(_); let __mbt_aa_31087 : String = "popover shows full filename"; if !(__mbt_aa_31086) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:653: " + __mbt_aa_31087) } }
-  { let __mbt_aa_31088 = t.find("600 × 400") is Some(_); let __mbt_aa_31089 : String = "popover shows image dimensions"; if !(__mbt_aa_31088) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:654: " + __mbt_aa_31089) } }
-  { let __mbt_aa_31090 = t.find("PNG") is Some(_); let __mbt_aa_31091 : String = "popover shows uppercase format"; if !(__mbt_aa_31090) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:655: " + __mbt_aa_31091) } }
-  { let __mbt_aa_31092 = t.find(v.file.path) is Some(_); let __mbt_aa_31093 : String = "popover shows file path"; if !(__mbt_aa_31092) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:656: " + __mbt_aa_31093) } }
-  { let __mbt_aa_31094 = t.audit(); if !(__mbt_aa_31094 == []) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:657") } }
+  { let __mbt_aa_31097 = v.bars_locked() && v.bars_shown(); let __mbt_aa_31098 : String = "open file-info popover locks top bars"; if !(__mbt_aa_31097) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:651: " + __mbt_aa_31098) } }
+  { let __mbt_aa_31099 = t.find(info_label) is Some(_); let __mbt_aa_31100 : String = "popover shows fixed title 文件信息"; if !(__mbt_aa_31099) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:652: " + __mbt_aa_31100) } }
+  { let __mbt_aa_31101 = t.find(v.file.name) is Some(_); let __mbt_aa_31102 : String = "popover shows full filename"; if !(__mbt_aa_31101) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:653: " + __mbt_aa_31102) } }
+  { let __mbt_aa_31103 = t.find("600 × 400") is Some(_); let __mbt_aa_31104 : String = "popover shows image dimensions"; if !(__mbt_aa_31103) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:654: " + __mbt_aa_31104) } }
+  { let __mbt_aa_31105 = t.find("PNG") is Some(_); let __mbt_aa_31106 : String = "popover shows uppercase format"; if !(__mbt_aa_31105) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:655: " + __mbt_aa_31106) } }
+  { let __mbt_aa_31107 = t.find(v.file.path) is Some(_); let __mbt_aa_31108 : String = "popover shows file path"; if !(__mbt_aa_31107) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:656: " + __mbt_aa_31108) } }
+  { let __mbt_aa_31109 = t.audit(); if !(__mbt_aa_31109 == []) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:657") } }
 
   // Clicking the path row copies path to clipboard
   let copy_path_btn = t.get(.Button, label=sf::t("web-main.preview.copyPath"))
   let (px, py, pw, ph) = copy_path_btn.rect
   t.tap(px + pw / 2.0, py + ph / 2.0)
   t.draw()
-  { let __mbt_aa_31095 = t.clipboard(); let __mbt_aa_31096 = v.file.path; if !(__mbt_aa_31095 == __mbt_aa_31096) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:664") } }
+  { let __mbt_aa_31110 = t.clipboard(); let __mbt_aa_31111 = v.file.path; if !(__mbt_aa_31110 == __mbt_aa_31111) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:664") } }
 
   // Esc dismisses the popover and releases the bar lock (without closing the viewer)
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31097 = sfbase::viewer.get() is Some(_); let __mbt_aa_31098 : String = "Esc closes file-info popover without closing the viewer"; if !(__mbt_aa_31097) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:669: " + __mbt_aa_31098) } }
-  { let __mbt_aa_31099 = t.find(v.file.name) is Option::None; let __mbt_aa_31100 : String = "Esc closes file-info popover"; if !(__mbt_aa_31099) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:670: " + __mbt_aa_31100) } }
-  { let __mbt_aa_31101 = !v.bars_locked(); let __mbt_aa_31102 : String = "closing file-info popover releases bar lock"; if !(__mbt_aa_31101) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:671: " + __mbt_aa_31102) } }
+  { let __mbt_aa_31112 = sfbase::viewer.get() is Some(_); let __mbt_aa_31113 : String = "Esc closes file-info popover without closing the viewer"; if !(__mbt_aa_31112) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:669: " + __mbt_aa_31113) } }
+  { let __mbt_aa_31114 = t.find(v.file.name) is Option::None; let __mbt_aa_31115 : String = "Esc closes file-info popover"; if !(__mbt_aa_31114) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:670: " + __mbt_aa_31115) } }
+  { let __mbt_aa_31116 = !v.bars_locked(); let __mbt_aa_31117 : String = "closing file-info popover releases bar lock"; if !(__mbt_aa_31116) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:671: " + __mbt_aa_31117) } }
 
   // Re-opening ⓘ and clicking ⓘ a second time closes only the info popover cleanly
   let info_btn2 = t.get(.Button, label=info_label)
   let (i2x, i2y, i2w, i2h) = info_btn2.rect
   t.tap(i2x + i2w / 2.0, i2y + i2h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31103 = v.bars_locked() && t.find(v.file.name) is Some(_); let __mbt_aa_31104 : String = "second open shows popover"; if !(__mbt_aa_31103) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:678: " + __mbt_aa_31104) } }
+  { let __mbt_aa_31118 = v.bars_locked() && t.find(v.file.name) is Some(_); let __mbt_aa_31119 : String = "second open shows popover"; if !(__mbt_aa_31118) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:678: " + __mbt_aa_31119) } }
   t.tap(i2x + i2w / 2.0, i2y + i2h / 2.0)
   t.move_to(640.0, 400.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31105 = sfbase::viewer.get() is Some(_); let __mbt_aa_31106 : String = "toggling ⓘ off keeps viewer open"; if !(__mbt_aa_31105) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:682: " + __mbt_aa_31106) } }
-  { let __mbt_aa_31107 = t.find(v.file.name) is Option::None && t.find(info_label) is Option::None; let __mbt_aa_31108 : String = "toggling ⓘ off closes popover"; if !(__mbt_aa_31107) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:683: " + __mbt_aa_31108) } }
-  { let __mbt_aa_31109 = !v.bars_locked(); let __mbt_aa_31110 : String = "toggling ⓘ off unlocks bars once pointer leaves top bar"; if !(__mbt_aa_31109) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:684: " + __mbt_aa_31110) } }
+  { let __mbt_aa_31120 = sfbase::viewer.get() is Some(_); let __mbt_aa_31121 : String = "toggling ⓘ off keeps viewer open"; if !(__mbt_aa_31120) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:682: " + __mbt_aa_31121) } }
+  { let __mbt_aa_31122 = t.find(v.file.name) is Option::None && t.find(info_label) is Option::None; let __mbt_aa_31123 : String = "toggling ⓘ off closes popover"; if !(__mbt_aa_31122) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:683: " + __mbt_aa_31123) } }
+  { let __mbt_aa_31124 = !v.bars_locked(); let __mbt_aa_31125 : String = "toggling ⓘ off unlocks bars once pointer leaves top bar"; if !(__mbt_aa_31124) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:684: " + __mbt_aa_31125) } }
 
   // Programmatic close_now() while file-info popover is open closes the popover cleanly with no dangling overlay
   t.tap(i2x + i2w / 2.0, i2y + i2h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31111 = t.find(v.file.name) is Some(_); let __mbt_aa_31112 : String = "popover open before close_now"; if !(__mbt_aa_31111) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:689: " + __mbt_aa_31112) } }
+  { let __mbt_aa_31126 = t.find(v.file.name) is Some(_); let __mbt_aa_31127 : String = "popover open before close_now"; if !(__mbt_aa_31126) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:689: " + __mbt_aa_31127) } }
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::close_now() })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_31113 = sfbase::viewer.get() is Option::None && t.find(v.file.name) is Option::None && t.find(info_label) is Option::None; let __mbt_aa_31114 : String = "close_now dismisses dangling file-info popover"; if !(__mbt_aa_31113) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:692: " + __mbt_aa_31114) } }
+  { let __mbt_aa_31128 = sfbase::viewer.get() is Option::None && t.find(v.file.name) is Option::None && t.find(info_label) is Option::None; let __mbt_aa_31129 : String = "close_now dismisses dangling file-info popover"; if !(__mbt_aa_31128) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:692: " + __mbt_aa_31129) } }
 
   // 2. Multi-image ("step"): bar shows compact counter beside back button, never puts filename in center, and stepping auto-closes file-info popover
   let (tl, vl) = open_settled_desk_image("step")
-  { let __mbt_aa_31115 = tl.find(vl.file.name) is Option::None; let __mbt_aa_31116 : String = "multi-image bar hides long filename from top bar"; if !(__mbt_aa_31115) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:696: " + __mbt_aa_31116) } }
+  { let __mbt_aa_31130 = tl.find(vl.file.name) is Option::None; let __mbt_aa_31131 : String = "multi-image bar hides long filename from top bar"; if !(__mbt_aa_31130) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:696: " + __mbt_aa_31131) } }
   let place = sfbase::vf_place(vl, mbt_compat::opt_unwrap(preview_src.v))
-  { let __mbt_aa_31117 = place != ""; let __mbt_aa_31118 : String = "multi-image fixture has non-empty place counter"; if !(__mbt_aa_31117) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:698: " + __mbt_aa_31118) } }
+  { let __mbt_aa_31132 = place != ""; let __mbt_aa_31133 : String = "multi-image fixture has non-empty place counter"; if !(__mbt_aa_31132) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:698: " + __mbt_aa_31133) } }
   let (cx, _, cw, _) = mbt_compat::opt_unwrap(tl.rect_of(place))
   let back_rect = tl.get(.Button, label=vl.desk_back(mbt_compat::opt_unwrap(preview_src.v))).rect
-  { let __mbt_aa_31119 = cx > back_rect.0 + back_rect.2 && cx + cw < 420.0; let __mbt_aa_31120 : String = "counter pill sits compactly beside back button with center open: counter=(\{mbt_compat::double_to_string(cx)},\{mbt_compat::double_to_string(cw)}) back=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = back_rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_31119) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:701: " + __mbt_aa_31120) } }
+  { let __mbt_aa_31134 = cx > back_rect.0 + back_rect.2 && cx + cw < 420.0; let __mbt_aa_31135 : String = "counter pill sits compactly beside back button with center open: counter=(\{mbt_compat::double_to_string(cx)},\{mbt_compat::double_to_string(cw)}) back=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = back_rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_31134) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:701: " + __mbt_aa_31135) } }
   // Opening ⓘ then stepping to the adjacent image via v.go auto-closes the old viewer's popover
   let info_l = tl.get(.Button, label=info_label).rect
   tl.tap(info_l.0 + info_l.2 / 2.0, info_l.1 + info_l.3 / 2.0)
   tl.move_to(640.0, 400.0)
   tl.run_for(ui::move_most_ms)
   let info_panel_serial = sf::last_presented()
-  { let __mbt_aa_31121 = vl.bars_locked() && tl.find(vl.file.name) is Some(_) && sf::presented_open_of(info_panel_serial); let __mbt_aa_31122 : String = "multi-image popover opens"; if !(__mbt_aa_31121) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:711: " + __mbt_aa_31122) } }
+  { let __mbt_aa_31136 = vl.bars_locked() && tl.find(vl.file.name) is Some(_) && sf::presented_open_of(info_panel_serial); let __mbt_aa_31137 : String = "multi-image popover opens"; if !(__mbt_aa_31136) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:711: " + __mbt_aa_31137) } }
   mbt_compat::opt_unwrap(ui::view_tree()).event(tl.time(), fn() { vl.go(ui::current(), mbt_compat::opt_unwrap(preview_src.v), 1, 0.0) })
   tl.run_for(ui::move_most_ms)
   let vl2 = mbt_compat::opt_unwrap(sfbase::viewer.get())
-  { let __mbt_aa_31123 = vl2.serial != vl.serial; let __mbt_aa_31124 : String = "stepping moved to next image viewer"; if !(__mbt_aa_31123) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:715: " + __mbt_aa_31124) } }
-  { let __mbt_aa_31125 = !sf::presented_open_of(info_panel_serial) && tl.find(vl.file.name) is Option::None && tl.find(info_label) is Option::None; let __mbt_aa_31126 : String = "stepping auto-closes previous image's file-info popover"; if !(__mbt_aa_31125) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:716: " + __mbt_aa_31126) } }
-  { let __mbt_aa_31127 = !vl2.bars_locked(); let __mbt_aa_31128 : String = "new image viewer does not inherit stale info popover lock"; if !(__mbt_aa_31127) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:717: " + __mbt_aa_31128) } }
-  { let __mbt_aa_31129 = tl.audit(); if !(__mbt_aa_31129 == []) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:718") } }
+  { let __mbt_aa_31138 = vl2.serial != vl.serial; let __mbt_aa_31139 : String = "stepping moved to next image viewer"; if !(__mbt_aa_31138) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:715: " + __mbt_aa_31139) } }
+  { let __mbt_aa_31140 = !sf::presented_open_of(info_panel_serial) && tl.find(vl.file.name) is Option::None && tl.find(info_label) is Option::None; let __mbt_aa_31141 : String = "stepping auto-closes previous image's file-info popover"; if !(__mbt_aa_31140) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:716: " + __mbt_aa_31141) } }
+  { let __mbt_aa_31142 = !vl2.bars_locked(); let __mbt_aa_31143 : String = "new image viewer does not inherit stale info popover lock"; if !(__mbt_aa_31142) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:717: " + __mbt_aa_31143) } }
+  { let __mbt_aa_31144 = tl.audit(); if !(__mbt_aa_31144 == []) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:718") } }
 
   // 3. Non-image code viewer: left-aligned frameless title beside back button + ⓘ file-info popover
   let tc = preview_tester("code", w=1280.0, platform=0)
@@ -727,7 +727,7 @@ test "viewer bar redesign: wide image hides center title pill, shows compact cou
   let vc = mbt_compat::opt_unwrap(sfbase::viewer.get())
   let back_c = tc.get(.Button, label=vc.desk_back(mbt_compat::opt_unwrap(preview_src.v))).rect
   let (tx, _, _, _) = mbt_compat::opt_unwrap(tc.rect_of("list.ts"))
-  { let __mbt_aa_31130 = tx > back_c.0 + back_c.2 && tx < back_c.0 + back_c.2 + 40.0; let __mbt_aa_31131 : String = "code viewer title sits left-aligned beside back button: tx=\{mbt_compat::double_to_string(tx)} back=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = back_c; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_31130) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:726: " + __mbt_aa_31131) } }
-  { let __mbt_aa_31132 = tc.query(.Button, label=info_label) is Some(_); let __mbt_aa_31133 : String = "code viewer exposes 文件信息 button"; if !(__mbt_aa_31132) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:730: " + __mbt_aa_31133) } }
-  { let __mbt_aa_31134 = tc.audit(); if !(__mbt_aa_31134 == []) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:731") } }
+  { let __mbt_aa_31145 = tx > back_c.0 + back_c.2 && tx < back_c.0 + back_c.2 + 40.0; let __mbt_aa_31146 : String = "code viewer title sits left-aligned beside back button: tx=\{mbt_compat::double_to_string(tx)} back=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = back_c; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_31145) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:726: " + __mbt_aa_31146) } }
+  { let __mbt_aa_31147 = tc.query(.Button, label=info_label) is Some(_); let __mbt_aa_31148 : String = "code viewer exposes 文件信息 button"; if !(__mbt_aa_31147) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:730: " + __mbt_aa_31148) } }
+  { let __mbt_aa_31149 = tc.audit(); if !(__mbt_aa_31149 == []) { panic("assert_eq failed at viewer_image_redesign_wbtest.mbt:731") } }
 }

@@ -24,6 +24,11 @@ const exists = (path) => access(path).then(() => true, () => false);
 const zsh = ["/bin/zsh","/usr/bin/zsh"].find((p) => existsSync(p)) ?? "";
 const run = (root, ...args) => exec(binary, args, { env: { ...process.env, TMPDIR: root }, timeout: 20000 });
 
+test("the copies kept of other stations: heads only over what is here, files by hash, a corrupt head keeps every file", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "copies", root);
+});
+
 test("delivery journal, pressure gate and cancellable retry", async (t) => {
   const root = await sandbox(t);
   await run(root, root);

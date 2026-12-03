@@ -2,11 +2,11 @@
 // source: words_links_node_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
 import "signals"
@@ -84,20 +84,20 @@ test "words with no link make no binding and no node for links, not even the roo
   let t = wl_rig(signals::signal(wl_plain()), true, [], mbt_compat::ref_new(Option::None))
   let (nodes, bindings) = wl_counts()
   // (nothing beside the words: their cards' box made only as a link comes)
-  { let __mbt_aa_10069 = (nodes, bindings); let __mbt_aa_10070 = (bare_nodes, bare_bindings); if !(__mbt_aa_10069 == __mbt_aa_10070) { panic("assert_eq failed at words_links_node_wbtest.mbt:76") } }
+  { let __mbt_aa_10157 = (nodes, bindings); let __mbt_aa_10158 = (bare_nodes, bare_bindings); if !(__mbt_aa_10157 == __mbt_aa_10158) { panic("assert_eq failed at words_links_node_wbtest.mbt:76") } }
   match t.run_rects("先看这里") {
-    __mbt_ap_10071 if __mbt_ap_10071.length() >= 1 && (match __mbt_ap_10071[0] { r => true, _ => false }) => match __mbt_ap_10071[0] { r => t.move_to(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0), _ => panic("unreachable") }
-    __mbt_ap_10073 if __mbt_ap_10073.length() == 0 => { let __mbt_aa_10072 = "no words drawn"; panic("abort: fail at words_links_node_wbtest.mbt:79: " + __mbt_aa_10072) }
+    __mbt_ap_10159 if __mbt_ap_10159.length() >= 1 && (match __mbt_ap_10159[0] { r => true, _ => false }) => match __mbt_ap_10159[0] { r => t.move_to(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0), _ => panic("unreachable") }
+    __mbt_ap_10161 if __mbt_ap_10161.length() == 0 => { let __mbt_aa_10160 = "no words drawn"; panic("abort: fail at words_links_node_wbtest.mbt:79: " + __mbt_aa_10160) }
     _ => panic("unreachable")
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_10074 = t.cursor() is view::Cursor::Arrow; let __mbt_aa_10075 : String = "the arrow over words with no link"; if !(__mbt_aa_10074) { panic("assertion failed at words_links_node_wbtest.mbt:82: " + __mbt_aa_10075) } }
+  { let __mbt_aa_10162 = t.cursor() is view::Cursor::Arrow; let __mbt_aa_10163 : String = "the arrow over words with no link"; if !(__mbt_aa_10162) { panic("assertion failed at words_links_node_wbtest.mbt:82: " + __mbt_aa_10163) } }
   let faults = t.audit()
-  { let __mbt_aa_10076 = faults.is_empty(); let __mbt_aa_10077 : String = faults.join(" | "); if !(__mbt_aa_10076) { panic("assertion failed at words_links_node_wbtest.mbt:84: " + __mbt_aa_10077) } }
+  { let __mbt_aa_10164 = faults.is_empty(); let __mbt_aa_10165 : String = faults.join(" | "); if !(__mbt_aa_10164) { panic("assertion failed at words_links_node_wbtest.mbt:84: " + __mbt_aa_10165) } }
   let l = wl_rig(signals::signal(wl_linked()), true, [], mbt_compat::ref_new(Option::None))
   let (linked_nodes, linked_bindings) = wl_counts()
   ignore(l)
-  { let __mbt_aa_10078 = linked_nodes > nodes && linked_bindings > bindings; let __mbt_aa_10079 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (linked_nodes, linked_bindings, nodes, bindings); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if !(__mbt_aa_10078) { panic("assertion failed at words_links_node_wbtest.mbt:88: " + __mbt_aa_10079) } }
+  { let __mbt_aa_10166 = linked_nodes > nodes && linked_bindings > bindings; let __mbt_aa_10167 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (linked_nodes, linked_bindings, nodes, bindings); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if !(__mbt_aa_10166) { panic("assertion failed at words_links_node_wbtest.mbt:88: " + __mbt_aa_10167) } }
 }
 
 ///|
@@ -111,28 +111,28 @@ test "a link come into words with none (updated in place): pressed, its card sho
   runs.set(wl_linked())
   t.run_for(ui::move_most_ms)
   let words = mbt_compat::opt_unwrap(node.v)
-  { let __mbt_aa_10080 = words.alive() && words.id() == was; let __mbt_aa_10081 : String = "the same words' node"; if !(__mbt_aa_10080) { panic("assertion failed at words_links_node_wbtest.mbt:102: " + __mbt_aa_10081) } }
+  { let __mbt_aa_10168 = words.alive() && words.id() == was; let __mbt_aa_10169 : String = "the same words' node"; if !(__mbt_aa_10168) { panic("assertion failed at words_links_node_wbtest.mbt:102: " + __mbt_aa_10169) } }
   let (now_nodes, now_bindings) = wl_counts()
-  { let __mbt_aa_10082 = now_nodes > nodes && now_bindings > bindings; let __mbt_aa_10083 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (now_nodes, now_bindings, nodes, bindings); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if !(__mbt_aa_10082) { panic("assertion failed at words_links_node_wbtest.mbt:104: " + __mbt_aa_10083) } }
+  { let __mbt_aa_10170 = now_nodes > nodes && now_bindings > bindings; let __mbt_aa_10171 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (now_nodes, now_bindings, nodes, bindings); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if !(__mbt_aa_10170) { panic("assertion failed at words_links_node_wbtest.mbt:104: " + __mbt_aa_10171) } }
   let (px, py, pw, ph) = match t.run_rects("甲的链接") {
-    __mbt_ap_10084 if __mbt_ap_10084.length() >= 1 && (match __mbt_ap_10084[0] { r => true, _ => false }) => match __mbt_ap_10084[0] { r => r, _ => panic("unreachable") }
-    __mbt_ap_10086 if __mbt_ap_10086.length() == 0 => { let __mbt_aa_10085 = "no link drawn"; panic("abort: fail at words_links_node_wbtest.mbt:107: " + __mbt_aa_10085) }
+    __mbt_ap_10172 if __mbt_ap_10172.length() >= 1 && (match __mbt_ap_10172[0] { r => true, _ => false }) => match __mbt_ap_10172[0] { r => r, _ => panic("unreachable") }
+    __mbt_ap_10174 if __mbt_ap_10174.length() == 0 => { let __mbt_aa_10173 = "no link drawn"; panic("abort: fail at words_links_node_wbtest.mbt:107: " + __mbt_aa_10173) }
     _ => panic("unreachable")
   }
   t.move_to(px + pw / 2.0, py + ph / 2.0)
   t.run_for(hover_card_open_ms + hover_card_in_ms + 20.0)
-  { let __mbt_aa_10087 = t.cursor() is view::Cursor::Hand; let __mbt_aa_10088 : String = "the hand over the link"; if !(__mbt_aa_10087) { panic("assertion failed at words_links_node_wbtest.mbt:111: " + __mbt_aa_10088) } }
+  { let __mbt_aa_10175 = t.cursor() is view::Cursor::Hand; let __mbt_aa_10176 : String = "the hand over the link"; if !(__mbt_aa_10175) { panic("assertion failed at words_links_node_wbtest.mbt:111: " + __mbt_aa_10176) } }
   match t.rect_of("甲的链接的卡") {
-    Some((x, y, _, _)) => { let __mbt_aa_10089 = x > px && x < px + 40.0 && y > py + ph; let __mbt_aa_10090 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y, px, py, ph); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4))]) })}"; if !(__mbt_aa_10089) { panic("assertion failed at words_links_node_wbtest.mbt:113: " + __mbt_aa_10090) } }
-    Option::None => { let __mbt_aa_10091 = "its card not drawn"; panic("abort: fail at words_links_node_wbtest.mbt:114: " + __mbt_aa_10091) }
+    Some((x, y, _, _)) => { let __mbt_aa_10177 = x > px && x < px + 40.0 && y > py + ph; let __mbt_aa_10178 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y, px, py, ph); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4))]) })}"; if !(__mbt_aa_10177) { panic("assertion failed at words_links_node_wbtest.mbt:113: " + __mbt_aa_10178) } }
+    Option::None => { let __mbt_aa_10179 = "its card not drawn"; panic("abort: fail at words_links_node_wbtest.mbt:114: " + __mbt_aa_10179) }
   }
   t.move_to(760.0, 480.0)
   t.run_for(hover_card_close_ms + hover_card_out_ms + 40.0)
   t.tap(px + pw / 2.0, py + ph / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_10092 = tapped.contains("a"); let __mbt_aa_10093 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = tapped; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_10092) { panic("assertion failed at words_links_node_wbtest.mbt:120: " + __mbt_aa_10093) } }
+  { let __mbt_aa_10180 = tapped.contains("a"); let __mbt_aa_10181 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = tapped; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_10180) { panic("assertion failed at words_links_node_wbtest.mbt:120: " + __mbt_aa_10181) } }
   let faults = t.audit()
-  { let __mbt_aa_10094 = faults.is_empty(); let __mbt_aa_10095 : String = faults.join(" | "); if !(__mbt_aa_10094) { panic("assertion failed at words_links_node_wbtest.mbt:122: " + __mbt_aa_10095) } }
+  { let __mbt_aa_10182 = faults.is_empty(); let __mbt_aa_10183 : String = faults.join(" | "); if !(__mbt_aa_10182) { panic("assertion failed at words_links_node_wbtest.mbt:122: " + __mbt_aa_10183) } }
 }
 
 ///|
@@ -176,11 +176,11 @@ fn wl_markdown_counts(linked : Bool, cards : Bool) -> (Int, Int) {
 test "Markdown with no link: its links' cards make no binding and no node; with one, its own made beside its words" {
   let bare = wl_markdown_counts(false, false)
   let carded = wl_markdown_counts(false, true)
-  { let __mbt_aa_10096 = bare.0 > 0; let __mbt_aa_10097 : String = "audited: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = bare; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })}"; if !(__mbt_aa_10096) { panic("assertion failed at words_links_node_wbtest.mbt:170: " + __mbt_aa_10097) } }
+  { let __mbt_aa_10184 = bare.0 > 0; let __mbt_aa_10185 : String = "audited: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = bare; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })}"; if !(__mbt_aa_10184) { panic("assertion failed at words_links_node_wbtest.mbt:170: " + __mbt_aa_10185) } }
   // (two paragraphs and two items' words, none with a link: nothing made for their cards)
-  { let __mbt_aa_10098 = carded; let __mbt_aa_10099 = bare; if !(__mbt_aa_10098 == __mbt_aa_10099) { panic("assert_eq failed at words_links_node_wbtest.mbt:172") } }
+  { let __mbt_aa_10186 = carded; let __mbt_aa_10187 = bare; if !(__mbt_aa_10186 == __mbt_aa_10187) { panic("assert_eq failed at words_links_node_wbtest.mbt:172") } }
   let linked_bare = wl_markdown_counts(true, false)
   let linked_carded = wl_markdown_counts(true, true)
   // (the linked paragraph's cards' box and its list of them, no other paragraph's)
-  { let __mbt_aa_10100 = linked_carded.0 > linked_bare.0; let __mbt_aa_10101 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (linked_carded, linked_bare); mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_2.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_2.1).to_string())]) }]) })}"; if !(__mbt_aa_10100) { panic("assertion failed at words_links_node_wbtest.mbt:176: " + __mbt_aa_10101) } }
+  { let __mbt_aa_10188 = linked_carded.0 > linked_bare.0; let __mbt_aa_10189 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (linked_carded, linked_bare); mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_2.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_2.1).to_string())]) }]) })}"; if !(__mbt_aa_10188) { panic("assertion failed at words_links_node_wbtest.mbt:176: " + __mbt_aa_10189) } }
 }

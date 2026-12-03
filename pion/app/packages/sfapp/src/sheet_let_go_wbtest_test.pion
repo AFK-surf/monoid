@@ -2,8 +2,8 @@
 // source: sheet_let_go_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 041c1726f922de3148ec8cb31b7a1d8fcb8f1ca010802e831ded56df96adad6a
@@ -68,20 +68,20 @@ fn sheet_let_go(dy : Double) -> (ui::Tester, Double, Double) {
 test "a sheet of the tree's let go drawn up short of 94% of the window: on up at the finger's speed, at rest at 94%" {
   // (675.2 tall drawn 110 up: 785.2, nearer 94% (793.4) than 55%)
   let (t, held, after) = sheet_let_go(-110.0)
-  { let __mbt_aa_26239 = (held + 11.0).abs() < 0.5; let __mbt_aa_26240 : String = "the finger's last move: \{mbt_compat::double_to_string(held)}"; if !(__mbt_aa_26239) { panic("assertion failed at sheet_let_go_wbtest.mbt:56: " + __mbt_aa_26240) } }
-  { let __mbt_aa_26241 = after / held >= 0.6 && after / held <= 1.5; let __mbt_aa_26242 : String = "the frame after it was let go: \{mbt_compat::double_to_string(after)} (the finger's \{mbt_compat::double_to_string(held)})"; if !(__mbt_aa_26241) { panic("assertion failed at sheet_let_go_wbtest.mbt:57: " + __mbt_aa_26242) } }
+  { let __mbt_aa_26254 = (held + 11.0).abs() < 0.5; let __mbt_aa_26255 : String = "the finger's last move: \{mbt_compat::double_to_string(held)}"; if !(__mbt_aa_26254) { panic("assertion failed at sheet_let_go_wbtest.mbt:56: " + __mbt_aa_26255) } }
+  { let __mbt_aa_26256 = after / held >= 0.6 && after / held <= 1.5; let __mbt_aa_26257 : String = "the frame after it was let go: \{mbt_compat::double_to_string(after)} (the finger's \{mbt_compat::double_to_string(held)})"; if !(__mbt_aa_26256) { panic("assertion failed at sheet_let_go_wbtest.mbt:57: " + __mbt_aa_26257) } }
   t.run_for(sheet_way_ms(t))
-  { let __mbt_aa_26243 = (let_go_dialog(t).3 - 844.0 * 0.94).abs() < 1.0; let __mbt_aa_26244 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = let_go_dialog(t); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_26243) { panic("assertion failed at sheet_let_go_wbtest.mbt:59: " + __mbt_aa_26244) } }
+  { let __mbt_aa_26258 = (let_go_dialog(t).3 - 844.0 * 0.94).abs() < 1.0; let __mbt_aa_26259 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = let_go_dialog(t); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_26258) { panic("assertion failed at sheet_let_go_wbtest.mbt:59: " + __mbt_aa_26259) } }
 }
 
 ///|
 test "a sheet of the tree's let go drawn down under 30% of the window: away at the finger's speed, closed" {
   // (675.2 tall drawn 450 down: 225.2, under 30% (253.2))
   let (t, held, after) = sheet_let_go(450.0)
-  { let __mbt_aa_26245 = (held - 45.0).abs() < 0.5; let __mbt_aa_26246 : String = "the finger's last move: \{mbt_compat::double_to_string(held)}"; if !(__mbt_aa_26245) { panic("assertion failed at sheet_let_go_wbtest.mbt:66: " + __mbt_aa_26246) } }
-  { let __mbt_aa_26247 = after / held >= 0.6 && after / held <= 1.5; let __mbt_aa_26248 : String = "the frame after it was let go: \{mbt_compat::double_to_string(after)} (the finger's \{mbt_compat::double_to_string(held)})"; if !(__mbt_aa_26247) { panic("assertion failed at sheet_let_go_wbtest.mbt:67: " + __mbt_aa_26248) } }
+  { let __mbt_aa_26260 = (held - 45.0).abs() < 0.5; let __mbt_aa_26261 : String = "the finger's last move: \{mbt_compat::double_to_string(held)}"; if !(__mbt_aa_26260) { panic("assertion failed at sheet_let_go_wbtest.mbt:66: " + __mbt_aa_26261) } }
+  { let __mbt_aa_26262 = after / held >= 0.6 && after / held <= 1.5; let __mbt_aa_26263 : String = "the frame after it was let go: \{mbt_compat::double_to_string(after)} (the finger's \{mbt_compat::double_to_string(held)})"; if !(__mbt_aa_26262) { panic("assertion failed at sheet_let_go_wbtest.mbt:67: " + __mbt_aa_26263) } }
   t.run_for(sheet_way_ms(t))
-  { let __mbt_aa_26249 = sf::presenting(); let __mbt_aa_26250 : String = "closed"; if __mbt_aa_26249 { panic("assertion failed at sheet_let_go_wbtest.mbt:69: " + __mbt_aa_26250) } }
+  { let __mbt_aa_26264 = sf::presenting(); let __mbt_aa_26265 : String = "closed"; if __mbt_aa_26264 { panic("assertion failed at sheet_let_go_wbtest.mbt:69: " + __mbt_aa_26265) } }
 }
 
 ///|
@@ -90,8 +90,8 @@ test "a sheet of the tree's said to a screen reader as a dialog as tall as it is
   open_things(src, r, 7.0)
   t.run_for(sheet_way_ms(t))
   let (x, y, w, h) = let_go_dialog(t)
-  { let __mbt_aa_26251 = (x, w); let __mbt_aa_26252 = (0.0, 390.0); if !(__mbt_aa_26251 == __mbt_aa_26252) { panic("assert_eq failed at sheet_let_go_wbtest.mbt:78") } }
-  { let __mbt_aa_26253 = (h - 844.0 * things_share).abs() < 0.5 && (y + h - 844.0).abs() < 0.5; let __mbt_aa_26254 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y, w, h); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_26253) { panic("assertion failed at sheet_let_go_wbtest.mbt:79: " + __mbt_aa_26254) } }
+  { let __mbt_aa_26266 = (x, w); let __mbt_aa_26267 = (0.0, 390.0); if !(__mbt_aa_26266 == __mbt_aa_26267) { panic("assert_eq failed at sheet_let_go_wbtest.mbt:78") } }
+  { let __mbt_aa_26268 = (h - 844.0 * things_share).abs() < 0.5 && (y + h - 844.0).abs() < 0.5; let __mbt_aa_26269 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y, w, h); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_26268) { panic("assertion failed at sheet_let_go_wbtest.mbt:79: " + __mbt_aa_26269) } }
 }
 
 ///|
@@ -112,15 +112,15 @@ fn things_let_go(dy : Double, steps : Int) -> (Bool, Double) {
 test "a sheet of the tree's that grows let go above 30% of the window: closed flicked down, at 55% let go slowly" {
   // (drawn 380 down: 295.2, 35%; in 4 moves a frame apart, 5.7 points a ms: flicked, no detent under it, closed)
   let (open, _) = things_let_go(380.0, 4)
-  { let __mbt_aa_26255 = open; let __mbt_aa_26256 : String = "flicked down to 35%: closed"; if __mbt_aa_26255 { panic("assertion failed at sheet_let_go_wbtest.mbt:100: " + __mbt_aa_26256) } }
+  { let __mbt_aa_26270 = open; let __mbt_aa_26271 : String = "flicked down to 35%: closed"; if __mbt_aa_26270 { panic("assertion failed at sheet_let_go_wbtest.mbt:100: " + __mbt_aa_26271) } }
   // (in 60, 0.38 points a ms: landing at 34%, the nearest detent 55%)
   let (open, tall) = things_let_go(380.0, 60)
-  { let __mbt_aa_26257 = open && (tall - (844.0 * 0.55 - 6.0)).abs() < 1.0; let __mbt_aa_26258 : String = "let go slowly at 35%: at 55% (\{open}, \{mbt_compat::double_to_string(tall)})"; if !(__mbt_aa_26257) { panic("assertion failed at sheet_let_go_wbtest.mbt:103: " + __mbt_aa_26258) } }
+  { let __mbt_aa_26272 = open && (tall - (844.0 * 0.55 - 6.0)).abs() < 1.0; let __mbt_aa_26273 : String = "let go slowly at 35%: at 55% (\{open}, \{mbt_compat::double_to_string(tall)})"; if !(__mbt_aa_26272) { panic("assertion failed at sheet_let_go_wbtest.mbt:103: " + __mbt_aa_26273) } }
   // (either side of 30% slowly: 400 and 460 down in 80 moves, landing at 32% and 25%)
   let (open, _) = things_let_go(400.0, 80)
-  { let __mbt_aa_26259 = open; let __mbt_aa_26260 : String = "let go slowly at 33%: open"; if !(__mbt_aa_26259) { panic("assertion failed at sheet_let_go_wbtest.mbt:106: " + __mbt_aa_26260) } }
+  { let __mbt_aa_26274 = open; let __mbt_aa_26275 : String = "let go slowly at 33%: open"; if !(__mbt_aa_26274) { panic("assertion failed at sheet_let_go_wbtest.mbt:106: " + __mbt_aa_26275) } }
   let (open, _) = things_let_go(460.0, 80)
-  { let __mbt_aa_26261 = open; let __mbt_aa_26262 : String = "let go slowly at 25%: closed"; if __mbt_aa_26261 { panic("assertion failed at sheet_let_go_wbtest.mbt:108: " + __mbt_aa_26262) } }
+  { let __mbt_aa_26276 = open; let __mbt_aa_26277 : String = "let go slowly at 25%: closed"; if __mbt_aa_26276 { panic("assertion failed at sheet_let_go_wbtest.mbt:108: " + __mbt_aa_26277) } }
 }
 
 ///|

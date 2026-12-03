@@ -1,8 +1,7 @@
 // One station's page (the `station` topic, `StationView`) and one part of its overview (the `stationPart` topic), 1:1
 // with `client/core-ts/src/views/views.ts` `#stationsOf(scope, "page", station)` and its `stationPart` case, of what
-// the core gives them (`StationPageIn`). What this core does not read is given as none: the machine's own readings
-// (`host`, which `/events` is never asked for here: no `host=1`, no `host` event taken) and how this device reaches it
-// (`way`); so no host line is said, and silence is never judged of a reading never asked for (`silent` stays false).
+// the core gives them (`StationPageIn`): its machine as its stream said it last (`host`, through `Host`'s shape), how
+// this device reaches it (`way`, in words) and whether it went silent (`views.ts` `#hostless`, held by the core).
 
 import "base_codec"
 import "i18n"
@@ -23,6 +22,15 @@ pub struct StationPageIn {
   mine : Bool
   in_beta : Bool
   home : Option[String]
+  /// Its machine as `present_host` makes it, through `Host`'s shape (null: none said, or none this core can read).
+  host : base_codec::Json
+  /// A reading was said that this core cannot read (`isObject(hostRaw) && host === null`).
+  host_unreadable : Bool
+  /// How this device reaches it, as `present_way` says it (null before it was read).
+  way : base_codec::Json
+  /// Whether it went silent, given whether what it says cannot be read here (`#stationsOf`'s `silent`, of a station up
+  /// with no reading).
+  silent : (Bool) -> Bool
 }
 
 /// `views.ts` `down`: whether a link is taken for down.
@@ -48,8 +56,8 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock) -> base_codec:
     Some(o) => overview_shown(o, c, s.address)
     None => base_codec::Json::Null
   }
-  let unreadable = read.is_some() && cj_none(shown)
-  let overview : Option[base_codec::Json] = if unreadable { None } else { read }
+  let unreadable = (read.is_some() && cj_none(shown)) || input.host_unreadable
+  let overview : Option[base_codec::Json] = if read.is_some() && cj_none(shown) { None } else { read }
   let cause = input.link_cause
   let lock_blocked = !s.online && cause == Some("lock")
   let summary = if !s.online && cause == Some("updating") {
@@ -67,6 +75,22 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock) -> base_codec:
     }
   } else if unreadable {
     i18n::tr(lang, "core-views.station.incompatible_short")
+  } else if !cj_none(input.host) {
+    let running = match overview {
+      Some(o) => match pt_u64(cj_get(cj_at(o, "counts"), "running")) { Some(n) => n; None => 0.0 }
+      None => 0.0
+    }
+    let what = match cj_text(input.host, "identity") {
+      Some(t) => t
+      None => match cj_text(input.host, "os") { Some(t) => t; None => "" }
+    }
+    // (what its agents do first: a narrow card cuts the line short at its end)
+    let doing = if running > 0.0 {
+      i18n::tr(lang, "core-views.station.running", args=[("n", ch_num_text(running))])
+    } else {
+      i18n::tr(lang, "core-views.station.idle")
+    }
+    doing + " · " + what
   } else {
     i18n::tr(lang, "core-views.station.connecting")
   }
@@ -77,7 +101,8 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock) -> base_codec:
     None => 0.0
   }
   let (state_text, state_busy) = station_state(s.online, blocked.is_some() || cause == Some("updating"), summary, last_seen, read.is_some(), running, c)
-  let problems = station_problems(s.online, false, blocked, last_seen.is_some(), cause == Some("updating"), unreadable, cause, c)
+  let silent = (input.silent)(unreadable)
+  let problems = station_problems(s.online, silent, blocked, last_seen.is_some(), cause == Some("updating"), unreadable, cause, c)
   let out : Array[(String, base_codec::Json)] = [
     ("station", base_codec::json_str(s.address)),
     ("id", base_codec::json_str(s.id)),
@@ -90,6 +115,9 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock) -> base_codec:
   match s.icon {
     Some(i) => out.push(("icon", base_codec::json_str(i)))
     None => ()
+  }
+  if s.os_icon {
+    out.push(("osIcon", base_codec::json_bool(true)))
   }
   out.push(("summary", base_codec::json_str(summary)))
   out.push(("online", base_codec::json_bool(s.online)))
@@ -137,8 +165,8 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock) -> base_codec:
   out.push(("profileGroups", groups))
   out.push(("profileStates", states))
   out.push(("betaOffered", base_codec::json_bool(match overview { Some(o) => beta_offered(o, input.in_beta); None => false })))
-  out.push(("host", base_codec::Json::Null))
-  out.push(("way", base_codec::Json::Null))
+  out.push(("host", input.host))
+  out.push(("way", input.way))
   if s.joined {
     out.push(("joined", base_codec::json_bool(true)))
     out.push(("home", cj_opt_str(input.home)))

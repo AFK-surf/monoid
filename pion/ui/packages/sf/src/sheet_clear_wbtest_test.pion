@@ -2,11 +2,11 @@
 // source: sheet_clear_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "hostapi"
 import "mbt_compat"
@@ -41,12 +41,12 @@ test "a sheet from the foot, the old frame's (a confirm) and the window's tree's
       tt.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":21,\"left\":\{mbt_compat::double_to_string(left)},\"right\":\{mbt_compat::double_to_string(right)}}}")
       tt.run_for(ui::move_most_ms)
       open_it(tt)
-      { let __mbt_aa_8169 = presented_how; if !(__mbt_aa_8169 == [.AsSheet]) { panic("assert_eq failed at sheet_clear_wbtest.mbt:30") } }
+      { let __mbt_aa_8257 = presented_how; if !(__mbt_aa_8257 == [.AsSheet]) { panic("assert_eq failed at sheet_clear_wbtest.mbt:30") } }
       let msg = "bars \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = bars; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}, of nodes \{nodes}"
       let seen = if nodes { [long] } else { [long, "确认归档", t("common.cancel")] }
       for words in seen {
         let (l, r) = sides_of(tt, words)
-        { let __mbt_aa_8170 = l >= left - 0.5 && r <= w - right + 0.5; let __mbt_aa_8171 : String = "\{msg}: \{words} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (l, r); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_8170) { panic("assertion failed at sheet_clear_wbtest.mbt:35: " + __mbt_aa_8171) } }
+        { let __mbt_aa_8258 = l >= left - 0.5 && r <= w - right + 0.5; let __mbt_aa_8259 : String = "\{msg}: \{words} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (l, r); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_8258) { panic("assertion failed at sheet_clear_wbtest.mbt:35: " + __mbt_aa_8259) } }
       }
     }
   }

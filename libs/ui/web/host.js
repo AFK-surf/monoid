@@ -7511,24 +7511,80 @@
   };
 
   // ---- input ----
-  let imeActive = false, composing = false;
+  let imeActive = false, composing = false, compHasData = false;
+  // Last applied caret anchor [x, y, h] and [x, y, h] deferred while composing so the browser's
+  // OS IME candidate window stays anchored where composition started instead of chasing the
+  // moving end of the preedit on every frame.
+  let imeX = 0, imeY = 0, imeH = 20, imePendingPos = null;
+  let imeMeasureCtx = null;
+  function measureImePrefix(el) {
+    const start = Math.min(el.selectionStart || 0, el.selectionEnd || 0);
+    const val = el.value || '';
+    const lineStart = val.lastIndexOf('\n', start - 1) + 1;
+    const prefix = val.slice(lineStart, start);
+    if (!prefix) return 0;
+    try {
+      const cs = hostWin.getComputedStyle?.(el);
+      const f = cs
+        ? (cs.font || `${cs.fontStyle || 'normal'} ${cs.fontWeight || '400'} ${cs.fontSize || '16px'} ${cs.fontFamily || 'sans-serif'}`)
+        : '16px sans-serif';
+      if (!imeMeasureCtx) imeMeasureCtx = doc.createElement('canvas')?.getContext?.('2d') || null;
+      if (imeMeasureCtx && typeof imeMeasureCtx.measureText === 'function') {
+        imeMeasureCtx.font = f;
+        // Canvas measureText treats '\t' as a single space; expand to CSS tab-size: 8 stops.
+        let expanded = prefix;
+        if (prefix.includes('\t')) {
+          expanded = '';
+          for (const ch of prefix) expanded += ch === '\t' ? ' '.repeat(8 - (expanded.length % 8)) : ch;
+        }
+        return Math.round(imeMeasureCtx.measureText(expanded).width);
+      }
+    } catch {}
+    return el.scrollLeft || 0;
+  }
   // what the textarea held after the last edit of it (setIme's, or one the input event below has told the app of)
   let taHad = '';
   H.setIme = (active, x, y, w, h, text, s, e) => {
     imeActive = active;
-    ta.style.left = `${x}px`;
-    ta.style.top = `${y}px`;
-    ta.style.height = `${h}px`;
+    if (active && composing && doc.activeElement === ta) {
+      imePendingPos = [x, y, h];
+    } else {
+      imePendingPos = null;
+      imeX = x;
+      imeY = y;
+      imeH = h;
+      if (ta.style.width) ta.style.width = '';
+      ta.style.left = `${x}px`;
+      ta.style.top = `${y}px`;
+      ta.style.height = `${h}px`;
+    }
     // the field's words and selection in the input method's own field, as the other hosts give theirs (the Mac's
     // NSTextInputClient, Android's InputConnection): an input method reads what is before the caret (WeChat's puts a
     // space between Chinese and Latin by it); left alone while it composes
     if (active && !composing) {
+      const changed = ta.value !== text || ta.selectionStart !== s || ta.selectionEnd !== e;
       if (ta.value !== text) ta.value = text;
       if (ta.selectionStart !== s || ta.selectionEnd !== e) ta.setSelectionRange(s, e);
+      // pre-scroll the hidden field to the caret so the first IME keystroke does not snap scrollTop/scrollLeft
+      if (changed && typeof ta.scrollWidth === 'number') {
+        if (s === 0 && e === 0) {
+          ta.scrollTop = 0;
+          ta.scrollLeft = 0;
+        } else if (s === text.length && e === text.length) {
+          ta.scrollTop = ta.scrollHeight;
+          ta.scrollLeft = ta.scrollWidth;
+        }
+      }
       taHad = text;
     }
+    if (!active) {
+      composing = false;
+      compHasData = false;
+      imePendingPos = null;
+      if (ta && ta.style) ta.style.width = '';
+      if (doc.activeElement === ta) ta.blur();
+    }
     if (active && doc.activeElement !== ta) ta.focus({ preventScroll: true });
-    if (!active && doc.activeElement === ta) ta.blur();
   };
 
   // The input method's keyboard for the field about to type (@hostapi.ime_action, said before setIme: 0 none, 1 a
@@ -7557,6 +7613,10 @@
       else ta.removeAttribute(name);
     }
     if (doc.activeElement === ta) {
+      composing = false;
+      compHasData = false;
+      imePendingPos = null;
+      if (ta && ta.style) ta.style.width = '';
       imeRefocus = true;
       ta.blur();
       imeRefocus = false;
@@ -7806,10 +7866,45 @@
     on(ta, 'paste', pasted);
     // (with no field focused, what is pasted goes to the page: a chat's ⌘V of a picture with the composer not focused)
     on(win, 'paste', (e) => { if (e.target !== ta) pasted(e); });
-    on(ta, 'compositionstart', () => { composing = true; });
-    on(ta, 'compositionupdate', (e) => cb.text(1, e.data || '', (e.data || '').length, 0));
+    on(ta, 'compositionstart', () => {
+      composing = true;
+      compHasData = false;
+      imePendingPos = null;
+      // Expand width during composition and shift left by the prefix width on the caret's line
+      // so scrollLeft stays 0 as the preedit grows; otherwise a 2px textarea scrolls horizontally
+      // on every keystroke and pulls the browser's marked-text anchor rect left.
+      const px = measureImePrefix(ta);
+      const w = Math.max(ta.scrollWidth || 0, px) + 1024;
+      ta.style.left = `${imeX - px}px`;
+      ta.style.width = `${w}px`;
+      ta.scrollLeft = 0;
+    });
+    on(ta, 'compositionupdate', (e) => {
+      const data = e.data || '';
+      if (data) compHasData = true;
+      cb.text(1, data, data.length, 0);
+    });
     on(ta, 'compositionend', (e) => {
+      const hadData = compHasData;
       composing = false;
+      compHasData = false;
+      const pending = imePendingPos;
+      imePendingPos = null;
+      ta.style.width = '';
+      // Flush deferred position on commit (or empty-preedit end) so back-to-back compositions
+      // starting before the next rAF (e.g. Hangul) anchor at the new caret; on cancel of a
+      // non-empty preedit, restore the pre-composition anchor instead of jumping to preedit end.
+      if (pending && (e.data || !hadData)) {
+        const [px, py, ph] = pending;
+        imeX = px;
+        imeY = py;
+        imeH = ph;
+        ta.style.left = `${px}px`;
+        ta.style.top = `${py}px`;
+        ta.style.height = `${ph}px`;
+      } else {
+        ta.style.left = `${imeX}px`;
+      }
       taHad = ta.value;
       cb.text(1, '', 0, 0);
       if (e.data) cb.text(0, e.data, 0, 0);
@@ -8624,6 +8719,12 @@
     document.title = title;
     canvas = document.getElementById('c');
     ta = document.getElementById('ime');
+    if (ta && ta.style) {
+      ta.style.whiteSpace = 'pre';
+      ta.style.overflowWrap = 'normal';
+      ta.style.pointerEvents = 'none';
+      ta.style.tabSize = '8';
+    }
     canvas.addEventListener('webglcontextlost', contextLost);
     canvas.addEventListener('webglcontextrestored', () => inWin(0, contextRestored));
     setupGL();
@@ -8675,7 +8776,7 @@
       cssW, cssH, dpr, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, glassSlots, glassSlotsClock, adTex, adFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastF32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
-      segsTex, segsRows, segsHad, segsHadRows, uploadedFor, imeActive, composing, taHad, imeKind, viewLayer,
+      segsTex, segsRows, segsHad, segsHadRows, uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
     });
   }
@@ -8686,7 +8787,7 @@
       cssW, cssH, dpr, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, glassSlots, glassSlotsClock, adTex, adFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastF32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
-      segsTex, segsRows, segsHad, segsHadRows, uploadedFor, imeActive, composing, taHad, imeKind, viewLayer,
+      segsTex, segsRows, segsHad, segsHadRows, uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
     } = s);
   }
@@ -8966,7 +9067,7 @@
       'canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:block;user-select:none;' +
       '-webkit-user-select:none;-webkit-touch-callout:none;z-index:1}' +
       'textarea{position:fixed;left:0;top:0;width:2px;height:20px;opacity:0;padding:0;border:0;resize:none;' +
-      'overflow:hidden;font-size:16px;caret-color:transparent;color:transparent;background:transparent;outline:none}';
+      'white-space:pre;overflow-wrap:normal;overflow:hidden;font-size:16px;tab-size:8;pointer-events:none;caret-color:transparent;color:transparent;background:transparent;outline:none}';
     (cdoc.head || cdoc.documentElement).appendChild(style);
     const ccanvas = cdoc.createElement('canvas'), cta = cdoc.createElement('textarea');
     const pageTa = winActive === 0 ? ta : page.ta;
@@ -8989,7 +9090,7 @@
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastF32: null,
       cv: null, cvOk: false, target: null, dirty: [],
       dirtyWhole: false, dirtyTold: false, missing: false, drewMissing: false, cutOn: false, segsTex: null,
-      segsRows: 0, segsHad: null, segsHadRows: 0, uploadedFor: -1, imeActive: false, composing: false, taHad: '',
+      segsRows: 0, segsHad: null, segsHadRows: 0, uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taHad: '',
       imeKind: 0, viewLayer: null, under: null, coverBoxes: [], takePresses: null, doc: cdoc, hostWin: child,
       glassIdle: 0,
     };

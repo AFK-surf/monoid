@@ -2,11 +2,11 @@
 // source: pick_node.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "headless"
 import "mbt_compat"
@@ -269,7 +269,7 @@ fn pick_row_node(cb : headless::Combobox[String], b : view::View, x : Choice, on
           // (its line the theme's for words of no line of their own, as menu_item's note at its end has it)
           .words(.Is(x.value), look={
             let l = toast_words_look(.Meta, .L5, 400, false)
-            { let __mbt_su_b_4917 : view::WordsLook = l; view::WordsLook::{ size: __mbt_su_b_4917.size, weight: __mbt_su_b_4917.weight, line: ui::tree_theme().text_line * l.size, wrap: __mbt_su_b_4917.wrap, tracking: __mbt_su_b_4917.tracking, balance: __mbt_su_b_4917.balance, max_lines: __mbt_su_b_4917.max_lines, tabular: __mbt_su_b_4917.tabular, diagonal_fractions: __mbt_su_b_4917.diagonal_fractions } }
+            { let __mbt_su_b_5005 : view::WordsLook = l; view::WordsLook::{ size: __mbt_su_b_5005.size, weight: __mbt_su_b_5005.weight, line: ui::tree_theme().text_line * l.size, wrap: __mbt_su_b_5005.wrap, tracking: __mbt_su_b_5005.tracking, balance: __mbt_su_b_5005.balance, max_lines: __mbt_su_b_5005.max_lines, tabular: __mbt_su_b_5005.tabular, diagonal_fractions: __mbt_su_b_5005.diagonal_fractions } }
           }, loc="src/controls/pick_node.mbt:316:11-321:13@ui")
           .ink(.By(fn() { library_theme().p.muted }), loc="src/controls/pick_node.mbt:316:11-322:53@ui")
           |> ignore
