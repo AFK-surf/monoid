@@ -91,10 +91,17 @@ pub fn ed25519_key_id(seed : Bytes) -> Option[String] {
   }
 }
 
-/// Whether `sig` is a signature's shape as an ask or a join says it (`sigShapeOk`): exactly `{key, alg, sig}`; Ed25519
-/// by `ed25519:<64 hex>` and 128 hex, or ES256 by `p256:` and base64url, its signature base64url.
+/// Whether `sig` is a signature's shape as an ask or a join says it (`sigShapeOk`): exactly `{key, alg, sig}`, of
+/// `record_sig_shape_ok`'s shape.
 pub fn sig_shape_ok(sig : form::Json) -> Bool {
-  if !exact_keys(sig, ["key", "alg", "sig"]) {
+  exact_keys(sig, ["key", "alg", "sig"]) && record_sig_shape_ok(sig)
+}
+
+/// Whether `sig` is a signature's shape as a vault's or an item's version keeps it (the rules' `sig_shape`, its
+/// encodings as `sigOver` reads them): Ed25519 by `ed25519:<64 hex>` and 128 hex, or ES256 by `p256:` and base64url, its
+/// signature base64url; any other field beside them kept as it is.
+pub fn record_sig_shape_ok(sig : form::Json) -> Bool {
+  if !is_obj(sig) {
     return false
   }
   let key = match field_str(sig, "key") {

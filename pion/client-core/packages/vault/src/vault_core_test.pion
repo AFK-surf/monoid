@@ -918,3 +918,82 @@ test "the settings' row and a file's content in words" {
   vc_must(vault_kind_text("en", Some("nope")) == "" && vault_mode_text("en", "odd") == "odd", "unknown")
   vc_must(vault_shut_fields("en", Some("login")).length() == 2, "a login's two fields shut")
 }
+
+test "a kept version whose sig carries a field more, as the rules take it, is read and written back as it was" {
+  let lock = ask_lock(true, "app")
+  let vrec = parse(
+    "{\"v\":1,\"ws\":\"ws1\",\"id\":\"" + vault_good + "\",\"seq\":0,\"owner\":\"lin@example.com\",\"name\":\"V\",\"members\":[\"lin@example.com\"],\"epoch\":3,\"keys\":[],\"at\":5}",
+  )
+  let signed = match sign_record(signer_seed(), tag_vault, vrec) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let sig = match form::json_field(Some(signed), "sig") {
+    Some(s) => s
+    None => panic("sig")
+  }
+  let noted_sig = match sig {
+    form::Json::Obj(fs) => {
+      let out : Array[(String, form::Json)] = []
+      for f in fs {
+        out.push(f)
+      }
+      out.push(("formatNote", form::Json::Str("later")))
+      form::Json::Obj(out)
+    }
+    _ => panic("obj")
+  }
+  let noted = with_field(signed, "sig", noted_sig)
+  let why = vault::vault_ok(lock, None, noted, false, vault_crypto())
+  vc_must(why.is_none(), "the rules take it: " + match why { Some(w) => w; None => "" })
+  let text = form::json_stringify(noted)
+  let kept = "{\"vaults\":{\"" + vault_good + "\":" + text + "},\"reanchorBefore\":{\"" + vault_good + "\":{\"3\":" + text + "}}}"
+  match held_of("ws1", Some(kept)) {
+    Ok(h) => vc_must(h.text() == kept, "written back as it was: " + h.text())
+    Err(e) => panic(e.to_string())
+  }
+  // an item likewise
+  let irec = parse(
+    "{\"v\":1,\"ws\":\"ws1\",\"vault\":\"" + vault_good + "\",\"id\":\"i1\",\"version\":1,\"epoch\":3,\"ct\":\"AA\",\"at\":5}",
+  )
+  let isigned = match sign_record(signer_seed(), tag_item, irec) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let inoted = with_field(isigned, "sig", match form::json_field(Some(isigned), "sig") {
+    Some(form::Json::Obj(fs)) => {
+      let out : Array[(String, form::Json)] = []
+      for f in fs {
+        out.push(f)
+      }
+      out.push(("formatNote", form::Json::Num(2.0)))
+      form::Json::Obj(out)
+    }
+    _ => panic("sig")
+  })
+  let itext = "{\"i1\":" + form::json_stringify(inoted) + "}"
+  match items_of("ws1", vault_good, Some(itext)) {
+    Ok(xs) => vc_must(xs.length() == 1 && base_codec::json_stringify(base_codec::json_obj(xs)) == itext, "item written back as it was")
+    Err(e) => panic(e.to_string())
+  }
+  // still refused: a sig with a field missing, another alg, a key or signature of another encoding, empty
+  let s = form::json_stringify(noted_sig)
+  for bad_sig in [
+    "{}", "{\"key\":\"" + signer_id() + "\",\"alg\":\"Ed25519\"}", swap_text(s, "\"Ed25519\"", "\"RS256\""), swap_text(s, signer_id(), "ed25519:" + rep("AB", 32)),
+    swap_text(s, "\"alg\":\"Ed25519\"", "\"alg\":\"ES256\""),
+  ] {
+    let t = swap_text(text, s, bad_sig)
+    vc_must(held_of("ws1", Some("{\"vaults\":{\"" + vault_good + "\":" + t + "}}")).is_err(), "sig refused: " + bad_sig)
+  }
+  // an epoch kept by the key `String(epoch)` says, whatever its own text
+  for pair in [("3", "3"), ("3", "3.0"), ("3", "3e0")] {
+    let (key, epoch) = pair
+    let t = swap_text(text, "\"epoch\":3", "\"epoch\":" + epoch)
+    vc_must(held_of("ws1", Some("{\"before\":{\"" + vault_good + "\":{\"" + key + "\":" + t + "}}}")).is_ok(), "epoch " + epoch + " under " + key)
+  }
+  for pair in [("3.0", "3.0"), ("3", "3.5"), ("03", "3"), ("-1", "-1"), ("4", "3")] {
+    let (key, epoch) = pair
+    let t = swap_text(text, "\"epoch\":3", "\"epoch\":" + epoch)
+    vc_must(held_of("ws1", Some("{\"before\":{\"" + vault_good + "\":{\"" + key + "\":" + t + "}}}")).is_err(), "epoch " + epoch + " refused under " + key)
+  }
+}

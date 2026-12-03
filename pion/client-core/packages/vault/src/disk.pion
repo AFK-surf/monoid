@@ -204,10 +204,11 @@ fn bj_v1(j : base_codec::Json) -> Bool {
   }
 }
 
-/// Whether `j`'s `sig` is a signature's shape (`sigShapeOk`: exactly `{key, alg, sig}`, Ed25519 or ES256).
+/// Whether `j`'s `sig` is a signature's shape as a kept version's is (`record_sig_shape_ok`: its key, alg and signature
+/// as the rules' `sig_shape` asks, any field beside them kept).
 fn bj_sig_ok(j : base_codec::Json) -> Bool {
   match bj_get(j, "sig") {
-    Some(sig) => sig_shape_ok(bj_to_form(sig))
+    Some(sig) => record_sig_shape_ok(bj_to_form(sig))
     None => false
   }
 }
@@ -506,11 +507,13 @@ fn vaults_by_epoch_ok(ws : String, v : base_codec::Json) -> Bool {
         match f.1 {
           base_codec::Json::Obj(eps) => {
             for e in eps {
+              // (its epoch a whole number its key names as `String(epoch)` does, whatever its own text: `3`, `3.0`, `3e0`)
               let epoch_said = match bj_get(e.1, "epoch") {
-                Some(base_codec::Json::Num(_, repr)) => repr
+                Some(base_codec::Json::Num(d, _)) =>
+                if d == d.floor() && d >= 0.0 && d <= 9007199254740991.0 { d.to_int64().to_string() } else { "" }
                 _ => ""
               }
-              if !vault_leaf_ok(ws, f.0, e.1) || epoch_said != e.0 {
+              if !vault_leaf_ok(ws, f.0, e.1) || epoch_said == "" || epoch_said != e.0 {
                 return false
               }
             }
