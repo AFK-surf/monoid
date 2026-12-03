@@ -61,8 +61,8 @@ fn lock_sync_key(ws : String, peer : String) -> String { ws + "|" + peer }
 fn off_eligible(store : station_cloud::CloudStore, self_id : String, ws : String, id : String) -> Option[base_codec::Json] {
   if !store.peers_current || store.removed() { return None }
   let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
-  let off = match store.lock_off(ws=ws_opt) {
-    Some(o) if o.entries.length() > 0 => o
+  let off = match store.lock_off_checked(ws=ws_opt) {
+    Ok(Some(o)) if o.entries.length() > 0 => o
     _ => return None
   }
   let named = stations_of_off(off)
@@ -232,7 +232,7 @@ fn handle_peer_lock_rpc_in_store(
   let on_offer = fn(raw_entries : Array[base_codec::Json]) -> Result[station_mesh::LockWriteResult, String] {
     let entries = parse_entries(raw_entries)?
     if store.chain(ws=ws_opt) is None {
-      let off = match store.lock_off(ws=ws_opt) {
+      let off = match store.lock_off_checked(ws=ws_opt)? {
         Some(o) if o.entries.length() > 0 => o
         _ => return Err("this station has no workspace lock")
       }
@@ -340,6 +340,30 @@ fn Plane::lock_sync_done(self : Plane, ws : String, peer : String, kept_fp : Str
   self.lock_sync.level.set(k, kept_fp)
 }
 
+// Whether what this station kept of `ws`'s lock cannot be read now: its `.off` unreadable or broken (a lock read
+// as broken while it is answers `Err` there too).
+fn lock_unreadable(store : station_cloud::CloudStore, ws_opt : Option[String]) -> Bool {
+  store.lock_off_checked(ws=ws_opt).is_err()
+}
+
+// A workspace whose lock cannot be read now: nothing is asked of its peers, but each one on its roster keeps a
+// retry, due again with backoff, so the exchange runs by itself once the disk reads again (no other event needed).
+fn Plane::lock_sync_hold(self : Plane, ws : String, peers : Array[base_codec::Json], active_keys : Map[String, Bool], now : Int64) -> Unit {
+  for p in peers {
+    let pid = station_common::json_str_field(p, "id").unwrap_or("")
+    if pid.length() == 0 || pid == self.client.key.id { continue }
+    let k = lock_sync_key(ws, pid)
+    active_keys.set(k, true)
+    let _ = self.lock_sync.level.remove(k)
+    if self.lock_sync.inflight.contains(k) { continue }
+    match self.lock_sync.retries.get(k) {
+      Some((_, due_at)) if now < due_at => continue
+      _ => ()
+    }
+    self.lock_sync_fail(ws, pid, now)
+  }
+}
+
 // P1-3 + P1-5 + P2-2: Reconcile pinned workspaces AND locally-disabled (`lock_off`) workspaces
 // (including joined workspaces left out of `memberships()`), pre-draining `replies` and capping
 // global in-flight requests to `LOCK_SYNC_MAX_INFLIGHT` (32 << 128).
@@ -358,7 +382,9 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   match store.state {
     Some(st) => {
       for j in st.joined {
-        if j.workspace != st.workspace && !seen_ws.contains(j.workspace) && store.lock_off(ws=Some(j.workspace)) is Some(_) {
+        // A joined workspace whose `.off` cannot be read now stays a target: its peers' retries are kept.
+        let off_or_unread = match store.lock_off_checked(ws=Some(j.workspace)) { Ok(None) => false; _ => true }
+        if j.workspace != st.workspace && !seen_ws.contains(j.workspace) && off_or_unread {
           targets.push((j.workspace, Some(j.workspace), j.peers))
           seen_ws.set(j.workspace, true)
         }
@@ -370,6 +396,10 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   let mut capped = false
   for tgt in targets {
     let (ws, ws_opt, peers) = tgt
+    if lock_unreadable(store, ws_opt) {
+      self.lock_sync_hold(ws, peers, active_keys, now)
+      continue
+    }
     match store.chain(ws=ws_opt) {
       Some(kl) => {
         let kept_fp = match lock_kept_fingerprint(store, ws_opt) { Some(fp) => fp; None => continue }
@@ -405,7 +435,7 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
       }
       None => {
         // P1-3: `offerOff` outbound path for a lock turned off here (`lock-sync.ts:105, 205-211`).
-        let off = match store.lock_off(ws=ws_opt) { Some(o) if o.entries.length() > 0 => o; _ => continue }
+        let off = match store.lock_off_checked(ws=ws_opt) { Ok(Some(o)) if o.entries.length() > 0 => o; _ => continue }
         let named = stations_of_off(off)
         if !named.contains(self.client.key.id) { continue }
         let word = match lock_off_fingerprint(off) { Some(w) => w; None => continue }
@@ -570,7 +600,12 @@ fn Plane::drain_lock_sync_replies(self : Plane, now : Int64, secs : Int64) -> Un
           }
           LockSyncPhase::Put => { self.lock_sync_done(ws, peer, pend.kept_fp); any_freed = true }
           LockSyncPhase::OffKept => {
-            let off = match store.lock_off(ws=ws_opt) { Some(o) if o.entries.length() > 0 => o; _ => { self.lock_sync_done(ws, peer, pend.kept_fp); any_freed = true; continue } }
+            let off = match store.lock_off_checked(ws=ws_opt) {
+              Ok(Some(o)) if o.entries.length() > 0 => o
+              Ok(_) => { self.lock_sync_done(ws, peer, pend.kept_fp); any_freed = true; continue }
+              // `.off` unreadable now: what the peer lacks is unknown, so the exchange is due again, never done.
+              Err(_) => { self.lock_sync_fail(ws, peer, now); any_freed = true; continue }
+            }
             let genesis = station_cloud::hash_of_entry(off.entries[0])
             let their_seq = station_common::json_int_field(j, "seq").unwrap_or(-1)
             let their_gen = station_common::json_str_field(j, "genesis").unwrap_or("")
