@@ -565,3 +565,34 @@ test "own lock r6: the account gone while this device's signer is made lets the 
   ol_must(w.h.writes.join(" ").contains("forget " + key), "its key forgotten: " + w.h.writes.join(" "))
   ol_must(w.h.seeds.length() == 0, "no seed left in hand")
 }
+
+test "own lock r7: a workspace's view whose stations are not of the shape written is no workspace whose stations went" {
+  let w = ol_world("ol-r7-shape", false)
+  let ws2 = "ws-shape"
+  let put = fn(raw : String) -> Unit {
+    let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(ws2), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  }
+  put("{\"id\":\"" + ws2 + "\",\"name\":\"W\",\"stations\":[{\"id\":\"st-gone\"}]}")
+  match store::put_workspace_pref(w.core.db, ws2, "lock", "{\"head\":null,\"entries\":[]}") { _ => () }
+  w.core.lock_read_part(ws2).heads.set("st-gone", Some(LockHeadSaid::{ seq: 1, hash: "ab", genesis: "cd" }))
+  let broken = [
+    "{\"id\":\"" + ws2 + "\",\"name\":\"W\",\"stations\":\"broken\"}",
+    "{\"id\":\"" + ws2 + "\",\"name\":\"W\"}",
+    "{\"id\":\"" + ws2 + "\",\"name\":\"W\",\"stations\":[1]}",
+    "{\"id\":\"" + ws2 + "\",\"name\":\"W\",\"stations\":[{\"name\":\"no id\"}]}",
+    "{\"id\":\"" + ws2 + "\",\"name\":\"W\",\"stations\":[{\"id\":\"\"}]}",
+    "[]",
+  ]
+  for i in 0..<broken.length() {
+    put(broken[i])
+    ol_must(w.core.lock_head_unheld(ws2) && !w.core.own_lock_known(ws2), "not of its shape, still held back: " + broken[i])
+    w.core.read_lock_once_k(ws2, ["st-other"], fn(_ : LockReadOut) -> Unit { () })
+    let _ = w.rt.run_ready()
+    w.rt.advance(LOCK_TAKEN_MS + 1)
+    let _ = w.rt.run_ready()
+    ol_must(match w.core.lock_read_part(ws2).heads.get("st-gone") { Some(Some(_)) => true; _ => false }, "what it said kept: " + broken[i])
+  }
+  // (a view that says none: gone)
+  put("{\"id\":\"" + ws2 + "\",\"name\":\"W\",\"stations\":[]}")
+  ol_must(!w.core.lock_head_unheld(ws2) && w.core.own_lock_known(ws2), "none of its stations now: known none")
+}

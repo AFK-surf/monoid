@@ -131,7 +131,7 @@ test "personal lock R5: a restart's new root whose write fails is taken back and
   lw_must(kept.length() == writes + 1, "its write tried")
   lw_must(core.person_lock_root() == lw_hash(old), "taken back to the root before")
   match core.lock_writes.person_writes.get("u-alice") {
-    Some(pw) => lw_must(pw.kept && pw.latest.length() == 0 && pw.pending_genesis.is_none(), "nothing left to be written")
+    Some(pw) => lw_must(pw.kept && pw.latest.length() == 0 && pw.replace_from.is_none() && !pw.drop_on_fail, "nothing left to be written")
     None => panic("no write kept")
   }
   // (a later word of the cloud's of the root before: the new root never written)
@@ -223,4 +223,59 @@ test "personal lock R6: a restart's new root written while the account was away 
   (held[0])(true)
   let _ = rt.run_ready()
   lw_must(core.person_lock_root() == lw_hash(third), "nothing taken from it")
+}
+
+test "personal lock R7: what goes on from a restart's new root before it is written keeps the old root it replaces, never written back" {
+  let rt = effect::Runtime::new()
+  let mine = lw_seed(712)
+  let h = PlHost::new(mine)
+  let kept : Array[(String, Int)] = []
+  let st = LwStation::new(rt)
+  let core = pl_core(rt, "pl-r7-ext", h, st, kept)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let old = pl_genesis(lw_seed(713), None)
+  pl_pin(core, [old])
+  let held : Array[(Bool) -> Unit] = []
+  let written : Array[Array[base_codec::Json]] = []
+  core.set_on_person_lock_pinned(fn(_s : String, es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+    written.push(es)
+    held.push(done)
+  })
+  let _ = lw_call(core, 95, "lock.restartOwn", "{\"workspace\":\"" + LW_WS + "\"}")
+  cloud.reply(200, base_codec::json_obj([]))
+  st.reply_any(200, "{}")
+  lw_must(held.length() == 1, "the new root's write out")
+  let n = codec_to_form(written[0][0])
+  let n_root = lw_hash(n)
+  // (the cloud's word of it going on, as its write waits)
+  let ext = lw_person_add(mine, "u-alice", 1, n_root, lw_seed(714))
+  let (_, changed) = core.load_person_lock_json_inner(lw_codec([n, ext]), "u-alice", false)
+  lw_must(changed, "gone on")
+  core.keep_person_lock_pinned("u-alice")
+  // (another account mounted and this one again: the disk still keeps the old root)
+  core.account_epoch += 1L
+  core.person_lock_entries = []
+  core.person_lock_aside = []
+  let _ = core.load_person_lock_json(lw_codec([old]), "u-alice")
+  lw_must(core.person_lock_root() == lw_hash(old), "the old root read back")
+  // (both writes hold)
+  (held[0])(true)
+  let _ = rt.run_ready()
+  let mut i = 1
+  while i < held.length() {
+    (held[i])(true)
+    let _ = rt.run_ready()
+    i += 1
+  }
+  lw_must(core.person_lock_root() == n_root && core.person_lock_entries.length() == 2, "the new root gone on, in place of the old: " + core.person_lock_entries.length().to_string())
+  for j in 0..<written.length() {
+    lw_must(lock_entry_hash(codec_to_form(written[j][0]), native_lock_crypto()) == n_root, "the old root never written back")
+  }
+  let last = written[written.length() - 1]
+  lw_must(last.length() == 2, "kept as gone on")
+  core.person_lock_entries = []
+  core.person_lock_aside = []
+  let _ = core.load_person_lock_json(base_codec::json_arr(last), "u-alice")
+  lw_must(core.person_lock_root() == n_root && core.person_lock_entries.length() == 2, "read back as gone on")
 }

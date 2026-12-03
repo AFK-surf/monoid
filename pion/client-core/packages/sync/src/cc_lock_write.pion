@@ -152,10 +152,13 @@ struct PersonWrite {
   waiting : Array[(Bool) -> Unit]
   // the latest is the lock let go of (`forget`), written as none: a disk read after it never pins what it kept again
   mut deleting : Bool
-  // the latest is a pin taken back where its write fails (`personal_pin_k`, `rollbackPendingGenesis`), by the root it
-  // goes in place of ("" for a first pin): adopted by no mount before its write holds, then only where the account
-  // mounted still pins that root; not written again where it fails, whichever account is mounted, nothing of it left
-  mut pending_genesis : Option[String]
+  // the root a pin not written yet goes in place of ("" for a first pin, `rollbackPendingGenesis`), kept through what
+  // goes on from that pin on the same root: what waits here is adopted by no mount before it is written, then only
+  // where the account mounted still pins that root, put in its place, never merged with it
+  mut replace_from : Option[String]
+  // the latest is that pin itself, taken back where its write fails (`personal_pin_k`): not written again then,
+  // whichever account is mounted, nothing of it left
+  mut drop_on_fail : Bool
 }
 
 /// What a lock write was asked under: the account (`epoch`, `sub`) and the workspace's authorization as it stood
