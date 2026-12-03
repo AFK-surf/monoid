@@ -149,8 +149,10 @@ pub(all) struct Reading {
   started : @signals.Signal[Bool]
   /// where the top of the screen is: a block, and how far down it (a share of its height)
   place : @signals.Signal[(Int, Double)]
-  /// a phone's bars shown
+  /// a phone's bars shown, and the card of them at its foot while it is made (reader_narrow_chrome: what goes over the
+  /// words at their foot, as a whole file's pick bar does, stands above it)
   chrome : @signals.Signal[Bool]
+  mut foot_card : @view.NodeId?
   panel : @signals.Signal[ReaderPanel]
   query : @signals.Signal[String]
   /// what the search is typed into (its editor's Field: given the focus as the search's panel opens)
@@ -208,6 +210,7 @@ pub fn reading_for(key : String) -> Reading {
         started: @signals.signal(false),
         place: @signals.signal((0, 0.0)),
         chrome: @signals.signal(false),
+        foot_card: None,
         panel: @signals.signal(NoPanel),
         query: @signals.signal(""),
         search: @ui.Field::new(),

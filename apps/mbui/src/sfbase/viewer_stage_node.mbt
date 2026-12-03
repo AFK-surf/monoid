@@ -143,7 +143,7 @@ doc_notes_side(width(), vw.md_notes().length())
             )
             |> ignore
             if notes {
-              md_pick_bar_node(n, vw)
+              md_pick_bar_node(n, vw, side)
               // (its foot clear of the reader's phone bars: away while they show, a note's card taking them away)
               doc_notes_foot_node(p, vw.md_doc_notes(), side, hidden=fn() { (vw.md_marks.bars_on)() })
               doc_notes_side_node(p, vw.md_doc_notes(), side, fn() { md_side_top }, fn() { md_side_foot })
@@ -675,7 +675,7 @@ fn text_stage_node(parent : @view.View, stage : @view.View, src : Source, vw : V
   let told = @signals.signal(0)
   lines_stage_node(parent, stage, src, vw, kind, width, fn() { lines.length() }, fn(k) { lines[k] }, fn(k) { colored.get().get(k) }, fn() {
     cut
-  }, told)
+  }, told, (fn() { words }, fn() { words != "" }, None))
 }
 
 ///|
@@ -697,6 +697,7 @@ fn lines_stage_node(
   colored : (Int) -> Array[@ui.Run]?,
   cut : () -> String?,
   told : @signals.Signal[Int],
+  whole : (() -> String, () -> Bool, @ui.ReadOn?),
   near? : (Double, () -> Bool, () -> Unit),
 ) -> Unit {
   let code = kind != KText && kind != KCsv
@@ -735,6 +736,8 @@ fn lines_stage_node(
   }
   let shell = parent.box(fn(r) { r.over(Is(true)).row(Is(true)) |> ignore })
   let holds = shell.box(fn(h) { h.grow(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))) |> ignore })
+  // (picked whole by ⌘A, as `whole` says it is there, reading on till it is where it says how)
+  @ui.words_select_all(holds, fn() { ((whole.0)(), "") }, has_text=whole.1, read_on?=whole.2)
   shell.box(fn(g) { g.width(By(fn() { Some(side_room()) })) |> ignore }) |> ignore
   holds.scrolls_window(
     @view.Scroll::list(),
@@ -866,7 +869,7 @@ fn lines_stage_node(
     foot=fn(f) { f.height(By(fn() { Some(if small() { plain_small_foot } else { desk_text_foot }) })) |> ignore },
   )
   |> ignore
-  lines_pick_bar_node(stage, vw)
+  lines_pick_bar_node(stage, vw, side)
   doc_notes_foot_node(parent, vw.lines_doc_notes(), side)
   doc_notes_side_node(
     parent,
@@ -950,11 +953,46 @@ fn flow_stage_node(parent : @view.View, stage : @view.View, src : Source, vw : V
       }
     },
     told,
+    // (picked whole only once read through, ⌘A reading on to its end, where it is no bigger than show_limit: what has
+    // come of it is not all of it, Flow::whole_text)
+    (
+      fn() { f.whole_text() },
+      fn() { f.whole() && f.whole_pickable() && (f.lines.length() > 0 || f.tail != "") },
+      Some({ come: fn() { f.parts.get() }, can: fn() { f.whole_pickable() }, read: fn() { vw.read_on(src) } }),
+    ),
     near=(flow_near, fn() {
       f.parts.get() |> ignore
       !f.reading && !f.whole() && f.failed.get() is None
     }, fn() { vw.read_on(src) }),
   )
+  // (⌘A reading on to its end to pick all of it: said so at the stage's foot, where it is read, till it is; its reading
+  // failing meanwhile, that said there instead, where the person looks, till the next press or ⌘A)
+  let failed_here = fn() {
+    if @ui.picked_all_failed(stage) {
+      f.failed.get()
+    } else {
+      None
+    }
+  }
+  parent.show(fn() { @ui.picked_all_waits(stage) || failed_here() is Some(_) }, fn(l) {
+    l.over(Is(true)).lines_up(Is(Some(Middle))) |> ignore
+    l.box(fn(g) { g.grow(Is(1.0)) |> ignore }) |> ignore
+    l.box(fn(r) {
+      r.padding(Is((12.0, 0.0, 12.0, 16.0))) |> ignore
+      // (on the page's own ground: the lines under it never seen through its tint)
+      r.box(fn(o) {
+        o.ground(By(fn() { @sf.theme().p.canvas })) |> ignore
+        cut_line_node(o, fn() {
+          match failed_here() {
+            Some(e) => @sf.t("web-main.preview.loadFailed", args=[("error", e)])
+            None => @sf.t("web-main.preview.loadingLabel")
+          }
+        })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
 }
 
 ///|

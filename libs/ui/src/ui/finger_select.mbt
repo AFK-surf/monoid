@@ -242,7 +242,8 @@ fn Ctx::finger_tapped(_self : Ctx, target : Int) -> Unit {
 
 ///|
 /// Where the system's floating text menu goes over what a finger picked (the box round its lines as drawn, in the
-/// window) and what it offers (copy; select all), once the finger has let it go; None else.
+/// window) and what it offers (copy; select all, but over a document picked whole), once the finger has let it go;
+/// None else.
 fn finger_menu() -> (Double, Double, Double, Double, Int)? {
   if !picked.finger || picked.dragging || selected_words() == "" {
     return None
@@ -253,6 +254,18 @@ fn finger_menu() -> (Double, Double, Double, Double, Int)? {
   }
   // (and the app's own items where what holds the words it ends in offers some: picked_menu)
   let own = if picked_menu_own().is_empty() { 0 } else { @hostapi.text_menu_own_item }
+  // (a document picked whole: over what of it is seen, its select all not offered again: tree_select_all)
+  match (picked.all, view_app.val) {
+    (Some((scope, _, _)), Some(tree)) =>
+      return match tree.view_of(scope) {
+        Some(v) if !v.shown_nowhere() => {
+          let (x0, y0, x1, y1) = tree_seen_box(tree, v)
+          Some((x0, y0, x1 - x0, y1 - y0, @hostapi.text_menu_copy | own))
+        }
+        _ => None
+      }
+    _ => ()
+  }
   match g().selection_box() {
     Some((x, y, w, h)) => Some((x, y, w, h, @hostapi.text_menu_copy | @hostapi.text_menu_select_all | own))
     None => None

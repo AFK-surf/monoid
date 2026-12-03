@@ -870,3 +870,58 @@ test "an @ in plain words, or one ending another link, still breaks before the w
   ]).0
   assert_true(other.length() > 0)
 }
+
+///|
+test "reader_copied: a Markdown book picked whole copies what a drag over all of it copies, words and HTML, every kind of block" {
+  let s = fn(x : String) { Json::string(x) }
+  let cell = fn(name : String, x : String) { Json::array([s(name), Json::array([s(x)])]) }
+  let tr = fn(cells : Array[Json]) { Json::array([s("tr"), Json::array(cells)]) }
+  let table = Json::array([
+    s("table"),
+    Json::array([tr([cell("th", "名"), cell("th", "值")]), tr([cell("td", "甲"), cell("td", "一")])]),
+    Json::object({ "align": Json::array([Json::null(), Json::null()]), "md": s(""), "csv": s("") }),
+  ])
+  let nodes = match mn_tree() {
+    Array(a) => a.copy()
+    _ => []
+  }
+  // (a table before its last paragraph: every kind of block the reader draws)
+  nodes.insert(nodes.length() - 1, table)
+  let book : Book = {
+    title: "mn",
+    id: 0,
+    text: mn_text,
+    chunks: [mn_text],
+    starts: [0],
+    parts: [nodes],
+    length: mn_text.length(),
+    chapters: [],
+    heads: Map([]),
+    encoding: "utf-8",
+    truncated: false,
+    markdown: true,
+  }
+  let t = @ui.Tester::new(fn(c) { begin(c) |> ignore }, w=800.0, h=1200.0)
+  @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(ui_theme_now)
+    root.lines_up(Is(None)) |> ignore
+    root.box(fn(b) {
+      b.padding(Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+      @ui.words_picked(b)
+      markdown_node(b, fn() { mn_text }, nodes=fn() { nodes }, document=true) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  t.draw()
+  let (x0, y0, _, h0) = t.rect_of("今天的进度").unwrap()
+  let (x1, y1, w1, h1) = t.rect_of("最后一段。").unwrap()
+  t.drag(x0 + 1.0, y0 + h0 / 2.0, x1 + w1 - 1.0, y1 + h1 / 2.0)
+  t.frame()
+  t.key(@ui.key_code_copy, mods=@ui.mod_cmd)
+  let dragged = (t.clipboard(), t.clipboard_html())
+  for kind in ["<h2>", "<strong>", "<em>", "<a href=", "<ul>", "<ol>", "<code>", "<blockquote>", "<pre>", "<table>"] {
+    assert_true(dragged.1.contains(kind), msg="the drag's HTML has \{kind}: \{dragged.1}")
+  }
+  assert_eq(reader_copied(book, false), dragged)
+}
