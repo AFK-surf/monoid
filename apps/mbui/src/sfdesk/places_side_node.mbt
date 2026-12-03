@@ -44,7 +44,8 @@ fn stations_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
       }
       let rigs = @settings.rigs_listed(core, here())
       if listed.length() > 0 || rigs.length() > 0 {
-        out.push({ key: "ov", data: None, more: false })
+        // (a card as the stations' are: 6 above the first of them, a run of its own, with the room of its one line kept)
+        out.push({ key: "ov", data: None, more: listed.length() > 0 })
       }
       for i, st in listed {
         let prefix = if @settings.is_this_machine(Some(st)) { "m/" } else { "s/" }
@@ -112,6 +113,7 @@ fn stations_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
               @sf.list_row_line_node(k, fn(r) { @sf.nav_meta_node(r, fn() { summed.get() }) })
             })
           },
+          keep_lines=1,
           more~,
         )
       } else if made_as == 0 {
