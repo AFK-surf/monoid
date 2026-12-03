@@ -1411,6 +1411,8 @@ fn upsert_connect_in_config(
   cfg_opt : Option[station_ops::ConfigFile],
   cfg_open_err : Option[station_ops::ConfigError],
   hooks : WholeApiRuntimeHooks,
+  discovered_models~ : Map[String, Array[String]] = Map::new(),
+  allowed_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Result[base_codec::Json, station_api::ApiError] {
   let ops_lang = api_lang_to_ops(req.lang)
   let mut saved_redacted = base_codec::json_obj([])
@@ -1446,7 +1448,8 @@ fn upsert_connect_in_config(
       Some(ex) => base_codec::json_get(ex, "bind")
       None => None
     }
-    let accounts = parse_profiles_from_config(raw, "", "/")
+    // The models each account runs as the station found them (`profile_status`), as Node's `hub.config()` has them.
+    let accounts = parse_profiles_from_config(raw, "", "/", discovered_models=discovered_models, allowed_models=allowed_models)
     let raw_profiles = jarr_field(raw, "profiles")
     let bind_next = connect_bind_next(base_codec::json_get(body, "bind"), old_bind, None, accounts, raw_profiles, ops_lang)?
     // Security invariant (`connects.ts:271-276`): NEVER read `bind.cwd` from the HTTP request body;
@@ -1721,9 +1724,11 @@ fn dispatch_connects_and_workspaces_op(
   cfg_opt : Option[station_ops::ConfigFile],
   cfg_open_err : Option[station_ops::ConfigError],
   hooks : WholeApiRuntimeHooks,
+  discovered_models~ : Map[String, Array[String]] = Map::new(),
+  allowed_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Option[Result[base_codec::Json, station_api::ApiError]] {
   if op == "connects.put" && params.length() >= 1 {
-    return Some(upsert_connect_in_config(req, params[0], body, "slack", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks))
+    return Some(upsert_connect_in_config(req, params[0], body, "slack", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks, discovered_models~, allowed_models~))
   }
   if op == "connects.delete" && params.length() >= 1 {
     if !req.viewer.manages_station() {
@@ -1778,7 +1783,7 @@ fn dispatch_connects_and_workspaces_op(
     }
     let id = unique_connect_id(admin_slug(base_name, "slack"), read_config_raw(cfg_opt))
     let body_with_kind = json_obj_set(body, "kind", Some(base_codec::json_str("slack")))
-    return Some(upsert_connect_in_config(req, id, body_with_kind, "slack", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks))
+    return Some(upsert_connect_in_config(req, id, body_with_kind, "slack", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks, discovered_models~, allowed_models~))
   }
   if op == "feishu.connects.post" {
     if !req.viewer.manages_station() {
@@ -1799,7 +1804,7 @@ fn dispatch_connects_and_workspaces_op(
     }
     let id = unique_connect_id(admin_slug(base_name, "feishu"), read_config_raw(cfg_opt))
     let body_with_kind = json_obj_set(body, "kind", Some(base_codec::json_str("feishu")))
-    return Some(upsert_connect_in_config(req, id, body_with_kind, "feishu", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks))
+    return Some(upsert_connect_in_config(req, id, body_with_kind, "feishu", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks, discovered_models~, allowed_models~))
   }
   if op == "comma.connects.create" {
     return Some(
@@ -1810,6 +1815,8 @@ fn dispatch_connects_and_workspaces_op(
         cfg_opt,
         cfg_open_err,
         hooks,
+        discovered_models~,
+        allowed_models~,
       ),
     )
   }
@@ -3046,7 +3053,12 @@ pub fn dispatch_admin_ops(
     Some(r) => return Some(r)
     None => ()
   }
-  match dispatch_connects_and_workspaces_op(op, req, params, body, auth_policy, cfg_opt, cfg_open_err, hooks) {
+  // A connect's bind is checked against the models its accounts were found to run (`profile_status`).
+  let (discovered_models, allowed_models) = match hooks.profile_status_models {
+    Some(f) if op == "connects.put" || op == "slack.connects.create" || op == "feishu.connects.post" || op == "comma.connects.create" => f()
+    _ => (Map::new(), Map::new())
+  }
+  match dispatch_connects_and_workspaces_op(op, req, params, body, auth_policy, cfg_opt, cfg_open_err, hooks, discovered_models~, allowed_models~) {
     Some(r) => return Some(r)
     None => ()
   }

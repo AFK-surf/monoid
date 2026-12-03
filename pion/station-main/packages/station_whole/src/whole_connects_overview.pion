@@ -232,6 +232,8 @@ fn handle_comma_connects_create(
   cfg_opt : Option[station_ops::ConfigFile],
   cfg_open_err : Option[station_ops::ConfigError],
   hooks : WholeApiRuntimeHooks,
+  discovered_models~ : Map[String, Array[String]] = Map::new(),
+  allowed_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Result[base_codec::Json, station_api::ApiError] {
   if !req.viewer.manages_station() {
     return Err(api_forbid("only workspace owners and admins can create Comma connects"))
@@ -257,7 +259,7 @@ fn handle_comma_connects_create(
       ]),
     ),
   ])
-  upsert_connect_in_config(req, id, cbody, "comma", home_workspace, cfg_opt, cfg_open_err, hooks)
+  upsert_connect_in_config(req, id, cbody, "comma", home_workspace, cfg_opt, cfg_open_err, hooks, discovered_models~, allowed_models~)
 }
 
 fn handle_feishu_connects_secret_put(
