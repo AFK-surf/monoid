@@ -2782,3 +2782,20 @@ test "sessions_remote: critical low-disk relieve_with_k evicts <1h idle mirrors 
   assert(dropped_mirrors.length() == 1 && dropped_mirrors[0].ends_with("m_idle"))
   assert(closed_rooms.length() == 1 && closed_rooms[0] == room_dir)
 }
+
+test "station_file refusals say what to do next: a key to prepare first, the workspace a local file must be in" {
+  let unknown = file_advice("unknown task", "B", "k1", "/w")
+  assert(
+    unknown ==
+    Some("unknown task \"k1\" on B: call station_task action=\"prepare\" with this key first (not in parallel with station_file) and wait for prepared: true"),
+  )
+  assert(file_advice("unknown remote task: k1", "rig", "k1", "/w") is Some(_))
+  assert(
+    file_advice("local file must be inside this session workspace", "B", "k1", "/w") ==
+    Some("local file must be inside this session workspace (/w): name the file by a path in it, or relative to it"),
+  )
+  // Others as they were: a station_task refusal, a file not there, a workspace not known.
+  assert(file_advice("unknown task action", "B", "k1", "/w") is None)
+  assert(file_advice("ENOENT: no such file", "B", "k1", "/w") is None)
+  assert(file_advice("local file must be inside this session workspace", "B", "k1", "") is None)
+}

@@ -553,15 +553,45 @@ function codexTimeline(r: Json, state: ReadState, out: TimelineEntry[]) {
     return;
   }
   if (kind === "function_call_output" || kind === "custom_tool_call_output") {
-    const text = toText(get(p, "output") ?? null);
-    const said = text.indexOf("Process exited with code ");
-    const failed = said >= 0 && /^[1-9]/.test(text.slice(said + 25));
+    const output = get(p, "output") ?? null;
+    const text = toText(output);
+    const failed = codexFailed(output, text);
     out.push(result(!failed, callId, clip(text)));
     const count = callId === undefined ? 0 : (state.inner.get(callId) ?? 0);
     // Done with: what is kept between lines (and at every mark, read/transcripts.ts) is the scripts still running.
     if (callId !== undefined) state.inner.delete(callId);
     for (let i = 0; i < count; i++) out.push({ ...result(!failed, `${callId ?? ""}#${i}`, ""), inScript: true });
   }
+}
+
+/// Whether a Codex tool's output (`text`, its words) says it failed, by what Codex itself writes, never by words a command
+/// printed: a command's exit code (`Process exited with code 1`); code mode's script that failed or ran out of time
+/// (`Script failed`, `Script timed out` heading its output); a call Codex could not make (`tool call error: `); or, in a
+/// script's output, a call's result the script printed whole (an item that is nothing but its JSON): a command's (an
+/// `exit_code` beside its `chunk_id`) that did not exit 0, an MCP tool's (`isError` beside its `content`), each as is or
+/// as `Promise.allSettled` gives it (`{"status":"fulfilled","value":…}`), or a call `Promise.allSettled` says was rejected.
+function codexFailed(output: Json, text: string): boolean {
+  const said = text.indexOf("Process exited with code ");
+  if (said >= 0 && /^[1-9]/.test(text.slice(said + 25))) return true;
+  if (text.startsWith("Script failed\n") || text.startsWith("Script timed out\n") || text.startsWith("tool call error: ")) return true;
+  if (!Array.isArray(output) || output.length < 2) return false;
+  const head = get(output[0], "text");
+  if (!isStr(head) || !head.startsWith("Script ")) return false;
+  return output.slice(1).some((item) => {
+    const printed = get(item, "text");
+    if (get(item, "type") !== "input_text" || !isStr(printed) || !printed.startsWith("{")) return false;
+    let v: Json;
+    try {
+      v = JSON.parse(printed);
+    } catch {
+      return false;
+    }
+    if (get(v, "status") === "rejected" && get(v, "reason") !== undefined) return true;
+    const value = get(v, "status") === "fulfilled" ? get(v, "value") : v;
+    const code = get(value, "exit_code");
+    if (isStr(get(value, "chunk_id")) && typeof code === "number" && code !== 0) return true;
+    return get(value, "isError") === true && Array.isArray(get(value, "content"));
+  });
 }
 
 // ---- code mode's scripts ----

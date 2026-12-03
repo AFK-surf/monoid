@@ -867,20 +867,7 @@ fn codex_entry(r : js_json::JValue, state : ReadState, out : Array[Entry]) -> Un
       None => js_json::JValue::Null
     }
     let text = to_text(out_val)
-    let mark = "Process exited with code "
-    let failed = match str_find_bytes(text, mark) {
-      Some(pos) => {
-        let raw = text.to_bytes()
-        let next = pos + mark.to_bytes().length()
-        if next < raw.length() {
-          let c = raw[next].to_int() & 0xFF
-          c >= 49 && c <= 57
-        } else {
-          false
-        }
-      }
-      None => false
-    }
+    let failed = codex_failed(out_val, text)
     out.push(make_entry(at, "tool_result", clip(text), ok=Some(!failed), call_id=call_id))
     let count = match call_id {
       Some(id) => {
@@ -1367,4 +1354,117 @@ pub fn entry_json(e : Entry, briefed : Bool) -> base_codec::Json {
     fields.push(("inScript", base_codec::json_bool(true)))
   }
   base_codec::json_obj(fields)
+}
+
+/// transcript.ts `codexFailed`: whether a Codex tool's output says it failed, by what Codex itself writes (an exit code,
+/// a script that failed or ran out of time, a call it could not make, a call's result a script printed whole), never by
+/// words a command printed.
+fn codex_failed(output : js_json::JValue, text : String) -> Bool {
+  let mark = "Process exited with code "
+  match str_find_bytes(text, mark) {
+    Some(pos) => {
+      let raw = text.to_bytes()
+      let next = pos + mark.to_bytes().length()
+      if next < raw.length() {
+        let c = raw[next].to_int() & 0xFF
+        if c >= 49 && c <= 57 {
+          return true
+        }
+      }
+    }
+    None => ()
+  }
+  if text.starts_with("Script failed\n") ||
+  text.starts_with("Script timed out\n") ||
+  text.starts_with("tool call error: ") {
+    return true
+  }
+  let items = match output {
+    js_json::JValue::Arr(xs) => xs
+    _ => return false
+  }
+  if items.length() < 2 {
+    return false
+  }
+  match last_field(items[0], "text") {
+    Some(js_json::JValue::Str(u)) => {
+      if !js_json::sanitize_str(u).starts_with("Script ") {
+        return false
+      }
+    }
+    _ => return false
+  }
+  for i in 1..<items.length() {
+    if printed_failure(items[i]) {
+      return true
+    }
+  }
+  false
+}
+
+/// A script's output item that is nothing but a failed call's result, printed whole (transcript.ts `codexFailed`).
+fn printed_failure(item : js_json::JValue) -> Bool {
+  match last_field(item, "type") {
+    Some(js_json::JValue::Str(t)) => {
+      if js_json::sanitize_str(t) != "input_text" {
+        return false
+      }
+    }
+    _ => return false
+  }
+  let units = match last_field(item, "text") {
+    Some(js_json::JValue::Str(u)) => u
+    _ => return false
+  }
+  if units.length() == 0 || units[0] != 123 {
+    return false
+  }
+  let v = match js_json::parse_units(units) {
+    Ok(v) => v
+    Err(_) => return false
+  }
+  let status = match last_field(v, "status") {
+    Some(js_json::JValue::Str(s)) => js_json::sanitize_str(s)
+    _ => ""
+  }
+  if status == "rejected" && last_field(v, "reason") is Some(_) {
+    return true
+  }
+  let value = if status == "fulfilled" {
+    match last_field(v, "value") {
+      Some(x) => x
+      None => return false
+    }
+  } else {
+    v
+  }
+  let ran = match (last_field(value, "chunk_id"), last_field(value, "exit_code")) {
+    (Some(js_json::JValue::Str(_)), Some(js_json::JValue::Num(code))) => code != 0.0
+    _ => false
+  }
+  if ran {
+    return true
+  }
+  match (last_field(value, "isError"), last_field(value, "content")) {
+    (Some(js_json::JValue::Bool(true)), Some(js_json::JValue::Arr(_))) => true
+    _ => false
+  }
+}
+
+/// An object's field as `JSON.parse` keeps it: the last of a name given twice.
+fn last_field(v : js_json::JValue, key : String) -> Option[js_json::JValue] {
+  match v {
+    js_json::JValue::Obj(entries) => {
+      let k = js_json::utf16_units(key)
+      let mut found : Option[js_json::JValue] = None
+      for i in 0..<entries.length() {
+        let (name, x) = entries[i]
+        if name == k {
+          found = Some(x)
+        }
+      }
+      found
+    }
+    _ => None
+  }
 }
