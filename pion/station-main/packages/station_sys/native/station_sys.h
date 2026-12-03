@@ -291,6 +291,14 @@ void *sts_read_under_nofollow(
     int64_t len,
     int64_t *out_len,
     int64_t *out_size);
+// `sts_read_under_nofollow` refusing an owner-only file (`st_mode & 0077 == 0`) by the opened descriptor's `fstat`.
+void *sts_read_public_under_nofollow(
+    const char *root,
+    const char *rel,
+    int64_t offset,
+    int64_t len,
+    int64_t *out_len,
+    int64_t *out_size);
 int32_t sts_write_under_nofollow(
     const char *root,
     const char *rel,

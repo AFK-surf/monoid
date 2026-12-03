@@ -728,7 +728,8 @@ test "skill_read finds a file named in another case or without .md, and a missin
 }
 
 /// A disk for `skill_read` (`SkillFs`) as the native primitives see it: a listing or a read under a root refuses a
-/// link on the way (the root itself included), and a listing tells each entry's own kind, a link as `link`.
+/// link on the way (the root itself included), a listing tells each entry's own kind, a link as `link`, and a read
+/// refuses an owner-only file.
 fn fake_skill_fs(nodes : Map[String, (String, String, Int)]) -> SkillFs {
   // The path of `rel` under `root`, where neither `root` nor any part of `rel` is a link.
   let under = fn(root : String, rel : String) -> Option[String] {
@@ -776,7 +777,7 @@ fn fake_skill_fs(nodes : Map[String, (String, String, Int)]) -> SkillFs {
     read: fn(root : String, rel : String) -> Option[String] {
       match under(root, rel) {
         Some(p) => match nodes.get(p) {
-          Some((kind, text, _)) if kind == "file" => Some(text)
+          Some((kind, text, mode)) if kind == "file" && !station_replica::is_private_mode(mode) => Some(text)
           _ => None
         }
         None => None
@@ -851,5 +852,32 @@ test "skill_read falls back file by file to the station's own skill, and lists t
   match skill_read_nofollow(fs, "/h", "", "/a", "stillfail-chats", "../SKILL.md") {
     Ok(_) => panic("a path is refused")
     Err(e) => wps_assert(e == "file must be a listed Markdown filename", "path: " + e)
+  }
+}
+
+test "skill_read reads no file made owner-only after it was listed" {
+  let disk = skill_disk()
+  disk.set("/a/skills/stillfail-chats/cards.md", ("file", "own cards", 384))
+  let real = fake_skill_fs(disk)
+  // Listed as it was (shared), read as it is now (owner-only).
+  let stale = SkillFs::{
+    list_under: fn(root : String, rel : String) -> Option[Array[(String, String, Int)]] {
+      match (real.list_under)(root, rel) {
+        Some(entries) => {
+          let out : Array[(String, String, Int)] = []
+          for i in 0..<entries.length() {
+            let (n, kind, _) = entries[i]
+            out.push((n, kind, 420))
+          }
+          Some(out)
+        }
+        None => None
+      }
+    },
+    read: real.read,
+  }
+  match skill_read_nofollow(stale, "/h", "", "/a", "stillfail-chats", "cards.md") {
+    Ok(t) => panic("a file made private after its listing is not read: " + t)
+    Err(e) => wps_assert(e.starts_with("No file \"cards.md\""), "refused: " + e)
   }
 }

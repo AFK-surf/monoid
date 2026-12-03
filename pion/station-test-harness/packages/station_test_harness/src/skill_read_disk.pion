@@ -70,6 +70,23 @@ fn skill_read_on(root : String) -> Result[Unit, String] {
       return Err("missing file: " + e)
     }
   }
+  // An owner-only file is not read as a shared one, wherever its listing said otherwise; the general read still reads it.
+  let mine_only = home + "/skills/stillfail-chats/notes.md"
+  if !station_sys::write_file_atomic(mine_only, "owner only".to_bytes(), mode=384) {
+    return Err("write " + mine_only)
+  }
+  match station_sys::read_public_under_nofollow(home, "skills/stillfail-chats/notes.md", 0L, 64L) {
+    Some(_) => return Err("read_public_under_nofollow read an owner-only file")
+    None => ()
+  }
+  match station_sys::read_under_nofollow(home, "skills/stillfail-chats/notes.md", 0L, 64L) {
+    Some((b, _)) => if b.to_string() != "owner only" { return Err("read_under_nofollow: " + b.to_string()) }
+    None => return Err("read_under_nofollow refused an owner-only file")
+  }
+  match station_whole::skill_read_nofollow(fs, home, "", assets, "stillfail-chats", "notes.md") {
+    Ok(t) => return Err("skill_read read an owner-only file: " + t)
+    Err(e) => if e.contains("owner only") { return Err("told its text: " + e) }
+  }
   // A linked skills directory: its skills' names stay untold too.
   let _ = station_sys::mkdir_p(root + "/elsewhere/skills/mine")
   skill_disk_file(root + "/elsewhere/skills/mine/SKILL.md", "x")?

@@ -2501,7 +2501,8 @@ pub struct SkillFs {
   /// The entries `(name, kind, mode)` of the directory at `rel` under `root`, listed on one descriptor reached with no
   /// link on the way (`station_sys::read_dir_under_nofollow`); `None` where a part is a link or no directory.
   list_under : (String, String) -> Option[Array[(String, String, Int)]]
-  /// The text at `rel` under `root`, refused where a part of `rel` is a link (`read_under_nofollow`).
+  /// The text at `rel` under `root`, refused where a part of `rel` is a link or the file is owner-only, as the
+  /// descriptor it read says (`read_public_under_nofollow`): a file made private after it was listed is not read.
   read : (String, String) -> Option[String]
 }
 
@@ -2511,7 +2512,7 @@ pub fn os_skill_fs() -> SkillFs {
       station_sys::read_dir_under_nofollow(root, rel)
     },
     read: fn(root : String, rel : String) -> Option[String] {
-      match station_sys::read_under_nofollow(root, rel, 0L, PEER_MEMORY_FILE_MOST.to_int64()) {
+      match station_sys::read_public_under_nofollow(root, rel, 0L, PEER_MEMORY_FILE_MOST.to_int64()) {
         Some((b, _)) => Some(b.to_string())
         None => None
       }
@@ -2534,8 +2535,8 @@ fn lists_public_file(entries : Array[(String, String, Int)], name : String) -> B
 fn listed_references(entries : Array[(String, String, Int)]) -> Array[String] {
   let files : Array[String] = []
   for i in 0..<entries.length() {
-    let (n, _, _) = entries[i]
-    if n != "SKILL.md" && n.ends_with(".md") && is_safe_skill_component(n) && lists_public_file(entries, n) {
+    let (n, kind, mode) = entries[i]
+    if n != "SKILL.md" && n.ends_with(".md") && kind == "file" && !station_replica::is_private_mode(mode) && is_safe_skill_component(n) {
       files.push(n)
     }
   }

@@ -200,6 +200,14 @@ extern "C" fn sts_psi_pressure(out_len : Ptr) -> Ptr
 extern "C" fn sts_network_interfaces(out_len : Ptr) -> Ptr
 extern "C" fn sts_active_workers() -> Int
 extern "C" fn sts_read_dir_under_nofollow(root : Ptr, rel : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn sts_read_public_under_nofollow(
+  root : Ptr,
+  rel : Ptr,
+  offset : Int64,
+  len : Int64,
+  out_len : Ptr,
+  out_size : Ptr,
+) -> Ptr
 extern "C" fn sts_read_under_nofollow(
   root : Ptr,
   rel : Ptr,
@@ -912,11 +920,36 @@ pub fn read_under_nofollow(
   offset : Int64,
   len : Int64,
 ) -> Option[(Bytes, Int64)] {
+  read_under_nofollow_as(root, rel, offset, len, false)
+}
+
+/// `read_under_nofollow` refusing an owner-only file (`mode & 0o077 == 0`), as the descriptor it opened says (Windows,
+/// with no mode bits: as `read_under_nofollow`): for what is shared, such as skills.
+pub fn read_public_under_nofollow(
+  root : String,
+  rel : String,
+  offset : Int64,
+  len : Int64,
+) -> Option[(Bytes, Int64)] {
+  read_under_nofollow_as(root, rel, offset, len, true)
+}
+
+fn read_under_nofollow_as(
+  root : String,
+  rel : String,
+  offset : Int64,
+  len : Int64,
+  public : Bool,
+) -> Option[(Bytes, Int64)] {
   let out_len = ptr_alloc(8.to_int64())
   let out_size = ptr_alloc(8.to_int64())
   ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
   ptr_write_i64(out_size, 0.to_int64(), 0.to_int64())
-  let p = sts_read_under_nofollow(root.as_cstr(), rel.as_cstr(), offset, len, out_len, out_size)
+  let p = if public {
+    sts_read_public_under_nofollow(root.as_cstr(), rel.as_cstr(), offset, len, out_len, out_size)
+  } else {
+    sts_read_under_nofollow(root.as_cstr(), rel.as_cstr(), offset, len, out_len, out_size)
+  }
   let _ = root.length()
   let _ = rel.length()
   let n = ptr_read_i64(out_len, 0.to_int64())

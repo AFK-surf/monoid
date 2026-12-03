@@ -2101,6 +2101,32 @@ mod imp {
         out_len: *mut i64,
         out_size: *mut i64,
     ) -> *mut c_void {
+        read_under_nofollow_impl(root, rel, offset, len, out_len, out_size, false)
+    }
+
+    /// `sts_read_under_nofollow` refusing an owner-only file (no group or other bits), as the descriptor it opened says:
+    /// what is shared (skills) is never read from a file made private after it was listed.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sts_read_public_under_nofollow(
+        root: *const c_char,
+        rel: *const c_char,
+        offset: i64,
+        len: i64,
+        out_len: *mut i64,
+        out_size: *mut i64,
+    ) -> *mut c_void {
+        read_under_nofollow_impl(root, rel, offset, len, out_len, out_size, true)
+    }
+
+    unsafe fn read_under_nofollow_impl(
+        root: *const c_char,
+        rel: *const c_char,
+        offset: i64,
+        len: i64,
+        out_len: *mut i64,
+        out_size: *mut i64,
+        refuse_private: bool,
+    ) -> *mut c_void {
         set(out_len, 0);
         set(out_size, 0);
         if offset < 0 || len < 0 {
@@ -2122,7 +2148,7 @@ mod imp {
         let Ok(st) = fstat_fd(fd.0) else {
             return null_mut();
         };
-        if !is_reg(st.st_mode) {
+        if !is_reg(st.st_mode) || (refuse_private && (st.st_mode & 0o077) == 0) {
             return null_mut();
         }
         let fsz = st.st_size as i64;
@@ -4959,6 +4985,19 @@ mod imp {
         }
         FindClose(fh);
         c_alloc_bytes(&out, out_len)
+    }
+
+    /// Windows has no mode bits: the same nofollow, reparse-point refusing read.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sts_read_public_under_nofollow(
+        root: *const c_char,
+        rel: *const c_char,
+        offset: i64,
+        len: i64,
+        out_len: *mut i64,
+        out_size: *mut i64,
+    ) -> *mut c_void {
+        sts_read_under_nofollow(root, rel, offset, len, out_len, out_size)
     }
 
     #[unsafe(no_mangle)]
