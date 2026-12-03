@@ -215,6 +215,82 @@ fn validate_cloud_entry_config(w : World, data_dir : String, cache : CloudEntryC
   }
 }
 
+/// Dedicated per-process stdin writer thread: sole owner of `pt_proc_write` and `pt_proc_close_stdin`.
+/// Decoupled from stdout/stderr/wait so a full pipe never deadlocks `cat` or delays `SIGKILL` escalation.
+fn run_presence_stdin_writer(
+  h : Int64,
+  stdin_mu : Mutex[StdinBox],
+  stdin_wake : RosterLatch,
+  stdin_done : AtomicInt,
+  stdin_stop : AtomicInt,
+) -> Unit {
+  while true {
+    let mut chunk_opt : Option[String] = None
+    let mut should_close = false
+    {
+      let box = stdin_mu.lock()
+      if box.stop || box.closed {
+        should_close = true
+        if !box.closed {
+          stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: box.stop, killed: box.killed, closed: true })
+        }
+      } else {
+        let (head_opt, tail) = imm_pop(box.chunks)
+        match head_opt {
+          Some(c) => {
+            chunk_opt = Some(c)
+            stdin_mu.set(StdinBox::{ ..box, chunks: tail })
+          }
+          None => if box.eof {
+            should_close = true
+            stdin_mu.set(StdinBox::{ ..box, closed: true })
+          }
+        }
+      }
+      stdin_mu.unlock()
+    }
+    if should_close {
+      pt_proc_close_stdin(h)
+      break
+    }
+    match chunk_opt {
+      Some(s) => {
+        let raw = s.to_bytes()
+        let n = raw.length()
+        let ok = pt_write_all(h, raw, stdin_stop)
+        let box = stdin_mu.lock()
+        let next_q = if box.queued_bytes > n { box.queued_bytes - n } else { 0 }
+        if !ok {
+          stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: box.stop, killed: box.killed, closed: true })
+          stdin_mu.unlock()
+          pt_proc_close_stdin(h)
+          break
+        } else {
+          stdin_mu.set(StdinBox::{ ..box, queued_bytes: next_q })
+          stdin_mu.unlock()
+        }
+      }
+      None => {
+        let _ = stdin_wake.wait_timeout(15L)
+      }
+    }
+  }
+  stdin_done.store(1)
+}
+
+fn drain_proc_stream_nonblocking(h : Int64, stream : Int, out_mu : Mutex[OutSnap]) -> Unit {
+  for _ in 0..<32 {
+    match pt_read_stream(h, stream, 16384, 0) {
+      Ok(Data(chunk)) if chunk.length() > 0 => {
+        let snap = out_mu.lock()
+        out_mu.set(out_snap_push(snap, chunk.to_string()))
+        out_mu.unlock()
+      }
+      _ => break
+    }
+  }
+}
+
 fn run_presence_proc_worker(
   w : World,
   cmd : String,
@@ -227,175 +303,124 @@ fn run_presence_proc_worker(
   out_mu : Mutex[OutSnap],
   kill_mu : Mutex[Bool],
 ) -> Unit {
-  let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd }
-  for i in 0..<env_keys.length() {
-    opts.env_set.set(env_keys[i], env_vals[i])
-  }
-  let child = match proc::child_spawn(w, ["/bin/sh", "-c", cmd], move opts) {
-    Ok(c) => c
+  let h = match pt_spawn_sh(cmd, cwd, env_keys, env_vals) {
+    Ok(v) => v
     Err(e) => {
       let _ = started.send(Err(e))
       return
     }
   }
-  let pid = proc::child_pid(child)
+  let pid = pt_proc_pid(h)
   let _ = started.send(Ok(pid))
-  let mut stdout_eof = false
-  let mut stderr_eof = false
-  let mut stdin_closed = false
-  let mut stop_sent_at = 0L
-  while true {
-    // 1. Check stop / drain one queued stdin chunk
-    let mut chunk_to_write : Option[String] = None
-    let mut close_stdin_now = false
-    let mut stop_now = false
-    let mut killed_now = false
-    {
-      let box = stdin_mu.lock()
-      if box.stop {
-        stop_now = true
-        killed_now = box.killed
-        if !box.closed {
-          stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: true, killed: box.killed, closed: true })
-        }
-      } else if !stdin_closed {
-        let (head_opt, tail) = imm_pop(box.chunks)
-        match head_opt {
-          Some(c) => {
-            chunk_to_write = Some(c)
-            stdin_mu.set(StdinBox::{ ..box, chunks: tail })
-          }
-          None => if box.eof {
-            close_stdin_now = true
-            stdin_mu.set(StdinBox::{ ..box, closed: true })
-          }
-        }
-      }
-      stdin_mu.unlock()
-    }
-    if stop_now {
-      if !stdin_closed {
-        stdin_closed = true
-        proc::child_close_stdin(w, child)
-      }
-      let now_ms = clock_monotonic_us() / 1000L
-      if killed_now {
-        signal_proc_group_guarded(pid, kill_mu, station_sys::SIG_KILL)
-        let _ = proc::child_kill_tree(w, child)
-      } else if stop_sent_at == 0L {
-        stop_sent_at = now_ms
-        signal_proc_group_guarded(pid, kill_mu, station_sys::SIG_TERM)
-      } else if now_ms - stop_sent_at >= 200L {
-        signal_proc_group_guarded(pid, kill_mu, station_sys::SIG_KILL)
-        let _ = proc::child_kill_tree(w, child)
-      }
-    } else if close_stdin_now {
-      stdin_closed = true
-      proc::child_close_stdin(w, child)
-    } else {
-      match chunk_to_write {
-        Some(s) => {
-          let raw = s.to_bytes()
-          let n = raw.length()
-          let ok = match proc::child_write_stdin(w, child, raw) {
-            Ok(written) => written == n
-            Err(_) => false
-          }
-          let box = stdin_mu.lock()
-          let next_q = if box.queued_bytes > n { box.queued_bytes - n } else { 0 }
-          if !ok {
-            stdin_closed = true
-            stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: box.stop, killed: box.killed, closed: true })
-            stdin_mu.unlock()
-            proc::child_close_stdin(w, child)
-          } else {
-            stdin_mu.set(StdinBox::{ ..box, queued_bytes: next_q })
-            stdin_mu.unlock()
-          }
-        }
-        None => ()
-      }
-    }
-    // 2. Continuously drain stdout / stderr into bounded 4 MiB ring buffer (never blocks!)
-    if !stdout_eof {
-      match proc::child_read_stdout_timeout(w, child, 16384, 15) {
-        Ok(Data(chunk)) if chunk.length() > 0 => {
-          let snap = out_mu.lock()
-          out_mu.set(out_snap_push(snap, chunk.to_string()))
-          out_mu.unlock()
-        }
-        Ok(Data(_)) | Ok(Timeout) => ()
-        Ok(Eof) | Err(_) => { stdout_eof = true }
-      }
-    }
-    if !stderr_eof {
-      match proc::child_read_stderr_timeout(w, child, 16384, if stdout_eof { 15 } else { 0 }) {
-        Ok(Data(chunk)) if chunk.length() > 0 => {
-          let snap = out_mu.lock()
-          out_mu.set(out_snap_push(snap, chunk.to_string()))
-          out_mu.unlock()
-        }
-        Ok(Data(_)) | Ok(Timeout) => ()
-        Ok(Eof) | Err(_) => { stderr_eof = true }
-      }
-    }
-    // 3. Check process exit
-    match proc::child_try_wait(w, child) {
-      Ok(Some(status)) => {
-        for _ in 0..<8 {
-          match proc::child_read_stdout_timeout(w, child, 16384, 0) {
-            Ok(Data(chunk)) if chunk.length() > 0 => {
-              let snap = out_mu.lock()
-              out_mu.set(out_snap_push(snap, chunk.to_string()))
-              out_mu.unlock()
-            }
-            _ => break
-          }
-        }
-        for _ in 0..<8 {
-          match proc::child_read_stderr_timeout(w, child, 16384, 0) {
-            Ok(Data(chunk)) if chunk.length() > 0 => {
-              let snap = out_mu.lock()
-              out_mu.set(out_snap_push(snap, chunk.to_string()))
-              out_mu.unlock()
-            }
-            _ => break
-          }
-        }
-        let code = match status {
-          proc::ExitStatus::Exited(c) => c
-          proc::ExitStatus::Signaled(sig) => 128 + sig
-        }
-        let snap = out_mu.lock()
-        out_mu.set(OutSnap::{ ..snap, exited: true, exit_code: Some(code) })
-        out_mu.unlock()
+  let stdin_done = AtomicInt::new(0)
+  let stdin_stop = AtomicInt::new(0)
+  scope(w, fn(inner : Scope) -> Unit {
+    spawn(inner, fn() -> Unit {
+      run_presence_stdin_writer(h, stdin_mu, stdin_wake, stdin_done, stdin_stop)
+    })
+    let mut stdout_eof = false
+    let mut stderr_eof = false
+    let mut stop_sent_at = 0L
+    while true {
+      // 1. Check stop / killed and run 200 ms SIGTERM -> SIGKILL escalation (never blocked on stdin!)
+      let mut stop_now = false
+      let mut killed_now = false
+      {
         let box = stdin_mu.lock()
-        stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: box.stop, killed: box.killed, closed: true })
+        stop_now = box.stop
+        killed_now = box.killed
         stdin_mu.unlock()
-        break
       }
-      Ok(None) => {
-        if stdout_eof && stderr_eof {
-          // timer: wait briefly on stdin wake or exit poll after both pipes reached EOF
-          let _ = stdin_wake.wait_timeout(20L)
+      if stop_now {
+        stdin_stop.store(1)
+        stdin_wake.notify()
+        let now_ms = clock_monotonic_us() / 1000L
+        if killed_now {
+          signal_proc_group_guarded(pid, kill_mu, station_sys::SIG_KILL)
+          pt_signal_tree_force(h)
+        } else if stop_sent_at == 0L {
+          stop_sent_at = now_ms
+          signal_proc_group_guarded(pid, kill_mu, station_sys::SIG_TERM)
+        } else if now_ms - stop_sent_at >= 200L {
+          signal_proc_group_guarded(pid, kill_mu, station_sys::SIG_KILL)
+          pt_signal_tree_force(h)
         }
       }
-      Err(_) => {
-        let snap = out_mu.lock()
-        out_mu.set(OutSnap::{ ..snap, exited: true })
-        out_mu.unlock()
-        break
+      // 2. Continuously drain stdout / stderr into bounded 4 MiB ring buffer (never blocks!)
+      if !stdout_eof {
+        match pt_read_stream(h, 0, 16384, 15) {
+          Ok(Data(chunk)) if chunk.length() > 0 => {
+            let snap = out_mu.lock()
+            out_mu.set(out_snap_push(snap, chunk.to_string()))
+            out_mu.unlock()
+          }
+          Ok(Data(_)) | Ok(Timeout) => ()
+          Ok(Eof) | Err(_) => { stdout_eof = true }
+        }
+      }
+      if !stderr_eof {
+        match pt_read_stream(h, 1, 16384, if stdout_eof { 15 } else { 0 }) {
+          Ok(Data(chunk)) if chunk.length() > 0 => {
+            let snap = out_mu.lock()
+            out_mu.set(out_snap_push(snap, chunk.to_string()))
+            out_mu.unlock()
+          }
+          Ok(Data(_)) | Ok(Timeout) => ()
+          Ok(Eof) | Err(_) => { stderr_eof = true }
+        }
+      }
+      // 3. Non-blocking wait INSIDE `kill_mu` so `reaped` flips atomically on reap (zero PID-reuse window).
+      let _ = kill_mu.lock()
+      let wait_res = pt_try_wait(h)
+      match wait_res {
+        Ok(Some(status)) => {
+          kill_mu.set(true)
+          kill_mu.unlock()
+          drain_proc_stream_nonblocking(h, 0, out_mu)
+          drain_proc_stream_nonblocking(h, 1, out_mu)
+          let code = match status {
+            proc::ExitStatus::Exited(c) => c
+            proc::ExitStatus::Signaled(sig) => 128 + sig
+          }
+          let snap = out_mu.lock()
+          out_mu.set(OutSnap::{ ..snap, exited: true, exit_code: Some(code) })
+          out_mu.unlock()
+          let box = stdin_mu.lock()
+          stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: box.stop, killed: box.killed, closed: true })
+          stdin_mu.unlock()
+          stdin_stop.store(1)
+          stdin_wake.notify()
+          break
+        }
+        Ok(None) => {
+          kill_mu.unlock()
+          if stdout_eof && stderr_eof {
+            let _ = usleep(15000)
+          }
+        }
+        Err(_) => {
+          kill_mu.set(true)
+          kill_mu.unlock()
+          let snap = out_mu.lock()
+          out_mu.set(OutSnap::{ ..snap, exited: true })
+          out_mu.unlock()
+          stdin_stop.store(1)
+          stdin_wake.notify()
+          break
+        }
       }
     }
-  }
-  // Mark reaped under `kill_mu` BEFORE `child_wait` so no external caller can signal a reused PID.
-  let _ = kill_mu.lock()
-  kill_mu.set(true)
-  kill_mu.unlock()
-  let _ = proc::child_kill_tree(w, child)
-  proc::child_close_stdin(w, child)
-  let _ = proc::child_wait(w, child)
-  proc::child_close(w, child)
+    // Wait briefly for stdin writer to exit; if a grandchild holds stdin open, kill its process group so write gets EPIPE.
+    for _ in 0..<10 {
+      if stdin_done.load() != 0 { break }
+      let _ = usleep(5000)
+    }
+    if stdin_done.load() == 0 {
+      let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, true)
+    }
+  })
+  // Only close the proc handle AFTER `scope(inner)` has joined `run_presence_stdin_writer`.
+  pt_proc_close(h)
 }
 
 fn proc_out_status(p : KeptPresenceProc) -> (Bool, Option[Int]) {
@@ -580,15 +605,27 @@ fn PresenceTools::dispatch_process_op(
       Some(v) => v
       None => return Some(station_devices::dt_err("not_found", "unknown process " + pid_str))
     }
+    let (ex, _) = proc_out_status(p)
+    if ex {
+      return Some(station_devices::dt_ok(base_codec::json_obj([
+        ("process_id", base_codec::json_str(pid_str)),
+        ("exited", base_codec::json_bool(true)),
+        ("stopped", base_codec::json_bool(true)),
+      ])))
+    }
     {
       let _ = p.stdin_mu.lock()
       p.stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: true, killed: false, closed: true })
       p.stdin_mu.unlock()
     }
-    // Immediate SIGTERM to process group unblocks any stalled stdin write; worker escalates to SIGKILL after 200 ms.
+    // Immediate SIGTERM to process group; worker escalates to SIGKILL after 200 ms.
     signal_proc_group_guarded(p.pid, p.kill_mu, station_sys::SIG_TERM)
     p.stdin_wake.notify()
-    return Some(station_devices::dt_ok(base_codec::json_obj([("stopped", base_codec::json_bool(true))])))
+    return Some(station_devices::dt_ok(base_codec::json_obj([
+      ("process_id", base_codec::json_str(pid_str)),
+      ("exited", base_codec::json_bool(false)),
+      ("stopped", base_codec::json_bool(true)),
+    ])))
   }
   if op == "process.tail" {
     let pid_str = match station_common::json_str_field(args, "process_id") {

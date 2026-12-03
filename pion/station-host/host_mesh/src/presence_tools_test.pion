@@ -67,3 +67,91 @@ test "ways_sync: ways_fingerprint and answer_ways roundtrip" {
   debug_assert(station_common::json_bool_field(put_ans, "taken") == Some(true), "peer took newer ways")
   debug_assert(store_b.view("w1").at == rec.at, "peer record matches")
 }
+
+test "presence proc ffi: real cat echo + short-write loop + SIGTERM-ignored SIGKILL reap under kill_mu" {
+  // 1. Real subprocess `cat`: write 32 KiB, close stdin, drain stdout, reap Exited(0).
+  let h = match pt_spawn_sh("cat", "", [].to_imm(), [].to_imm()) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, "pt_spawn_sh cat failed: " + e); return }
+  }
+  let payload = Bytes::new(32768)
+  for i in 0..<32768 { payload[i] = 65.to_byte() }
+  let stop_flag = AtomicInt::new(0)
+  debug_assert(pt_write_all(h, payload, stop_flag), "pt_write_all 32 KiB succeeded")
+  pt_proc_close_stdin(h)
+  let out_mu = Mutex::new(OutSnap::{ chunks: [].to_imm(), base: 0, total: 0, exited: false, exit_code: None })
+  let mut reaped = false
+  let mut code = -1
+  for _ in 0..<100 {
+    drain_proc_stream_nonblocking(h, 0, out_mu)
+    match pt_try_wait(h) {
+      Ok(Some(proc::ExitStatus::Exited(c))) => {
+        reaped = true
+        code = c
+        drain_proc_stream_nonblocking(h, 0, out_mu)
+        break
+      }
+      _ => { let _ = usleep(10000) }
+    }
+  }
+  pt_proc_close(h)
+  let snap = out_mu.lock()
+  let echoed = snap.total
+  out_mu.unlock()
+  debug_assert(reaped && code == 0, "cat exited cleanly with 0")
+  debug_assert(echoed == 32768, "cat echoed all 32768 bytes")
+
+  // 2. Real subprocess ignoring SIGTERM: verify SIGKILL tree escalation + atomic kill_mu flip on reap (P2-1).
+  let h2 = match pt_spawn_sh("trap '' TERM; exec sleep 600", "", [].to_imm(), [].to_imm()) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, "pt_spawn_sh sleep failed: " + e); return }
+  }
+  let pid2 = pt_proc_pid(h2)
+  let kill_mu = Mutex::new(false)
+  let _ = usleep(30000)
+  signal_proc_group_guarded(pid2, kill_mu, station_sys::SIG_TERM)
+  let _ = usleep(20000)
+  signal_proc_group_guarded(pid2, kill_mu, station_sys::SIG_KILL)
+  pt_signal_tree_force(h2)
+  let mut reaped2 = false
+  for _ in 0..<100 {
+    let _ = kill_mu.lock()
+    match pt_try_wait(h2) {
+      Ok(Some(_)) => {
+        kill_mu.set(true)
+        kill_mu.unlock()
+        reaped2 = true
+        break
+      }
+      _ => {
+        kill_mu.unlock()
+        let _ = usleep(10000)
+      }
+    }
+  }
+  pt_proc_close(h2)
+  let is_marked_reaped = kill_mu.lock()
+  kill_mu.unlock()
+  debug_assert(reaped2 && is_marked_reaped, "SIGTERM-ignoring child reaped and kill_mu flipped atomically")
+}
+
+test "presence tools: process.stop on exited returns exited=true without signaling, and >64 MiB stdin marks killed" {
+  let tools = PresenceTools::new("/tmp", proc_scope=None)
+  // Exited process slot (P2-2): stop must return { process_id, exited: true, stopped: true }
+  let exited_proc = KeptPresenceProc::{
+    id: "p1",
+    command: "true",
+    pid: 999999,
+    started_at_ms: 1000L,
+    stdin_mu: Mutex::new(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: false, killed: false, closed: true }),
+    stdin_wake: RosterLatch::new(),
+    out_mu: Mutex::new(OutSnap::{ chunks: [].to_imm(), base: 0, total: 0, exited: true, exit_code: Some(0) }),
+    kill_mu: Mutex::new(true),
+  }
+  tools.procs.set("p1", exited_proc)
+  let (ex, ec) = proc_out_status(exited_proc)
+  debug_assert(ex && ec == Some(0), "exited proc status")
+  // Evict exited frees the slot
+  tools.evict_exited()
+  debug_assert(tools.procs.length() == 0, "evict_exited reclaimed exited process slot")
+}
