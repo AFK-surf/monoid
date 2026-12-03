@@ -207,6 +207,7 @@ fn ClientCore::adb_sign_k(
   bodies : Array[Array[(String, base_codec::Json)]],
   reason : String,
   k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit,
+  may : () -> Option[protocol::CoreError] = fn() -> Option[protocol::CoreError] { None },
 ) -> Unit {
   let host = match self.lock_writes.personal_host {
     Some(h) => h
@@ -232,51 +233,85 @@ fn ClientCore::adb_sign_k(
       finish(Err(signed_out_error(self.lang)))
       return
     }
-    self.personal_sign_again_k(fence, handle, fn() -> Unit { self.personal_add_approved_k(fence, handle, fn() -> Unit {
-      if self.personal_fence_broken(fence).is_some() {
-        finish(Err(signed_out_error(self.lang)))
+    // (what the caller asked under gone while the person was asked: nothing said again, put on or signed)
+    match may() {
+      Some(e) => {
+        finish(Err(e))
         return
       }
-      // (taken off the lock, or the lock begun anew elsewhere, while the person was asked: nothing signed)
-      match self.adb_sign_refused(false) {
+      None => ()
+    }
+    // (looked at again between each step the seed in hand takes: gone, nothing more said, put on or signed)
+    let stopped = fn() -> Bool {
+      match may() {
         Some(e) => {
           finish(Err(e))
+          true
+        }
+        None => false
+      }
+    }
+    let holds = fn() -> Bool { may().is_none() }
+    self.personal_sign_again_k(fence, handle, may=holds, fn() -> Unit {
+      if stopped() {
+        return
+      }
+      self.personal_restate_k(fence, handle, may=holds, fn() -> Unit {
+        if stopped() {
           return
         }
-        None => ()
-      }
-      let my = match self.personal_key() {
-        Some(x) => x
-        None => {
-          finish(Err(self.personal_no_key_err()))
-          return
-        }
-      }
-      let out : Array[base_codec::Json] = []
-      for i in 0..<bodies.length() {
-        let fields : Array[(String, base_codec::Json)] = [("v", base_codec::json_int(1)), ("sub", base_codec::json_str(fence.sub))]
-        for j in 0..<bodies[i].length() {
-          fields.push(bodies[i][j])
-        }
-        let whole = base_codec::json_obj(fields)
-        let signature = match adb_signed_bytes(tag, whole) {
-          Some(bytes) => (host.sign)(handle, bytes)
-          None => None
-        }
-        match signature {
-          Some(sig) =>
-          out.push(base_codec::json_obj([
-            ("body", whole),
-            ("sig", base_codec::json_obj([("key", base_codec::json_str(my)), ("sig", base_codec::json_str(base_codec::hex_encode(sig)))])),
-          ]))
-          None => {
-            finish(Err(self.personal_no_key_err()))
+        self.personal_add_approved_k(fence, handle, may=holds, fn() -> Unit {
+          if self.personal_fence_broken(fence).is_some() {
+            finish(Err(signed_out_error(self.lang)))
             return
           }
-        }
-      }
-      finish(Ok(out))
-    }) })
+          // (taken off the lock, or the lock begun anew elsewhere, while the person was asked: nothing signed)
+          match self.adb_sign_refused(false) {
+            Some(e) => {
+              finish(Err(e))
+              return
+            }
+            None => ()
+          }
+          let my = match self.personal_key() {
+            Some(x) => x
+            None => {
+              finish(Err(self.personal_no_key_err()))
+              return
+            }
+          }
+          match may() {
+            Some(e) => {
+              finish(Err(e))
+              return
+            }
+            None => ()
+          }
+          let out : Array[base_codec::Json] = []
+          for i in 0..<bodies.length() {
+            let fields : Array[(String, base_codec::Json)] = [("v", base_codec::json_int(1)), ("sub", base_codec::json_str(fence.sub))]
+            for j in 0..<bodies[i].length() {
+              fields.push(bodies[i][j])
+            }
+            let whole = base_codec::json_obj(fields)
+            let signature = match adb_signed_bytes(tag, whole) {
+              Some(bytes) => (host.sign)(handle, bytes)
+              None => None
+            }
+            match signature {
+              Some(sig) =>
+              out.push(base_codec::json_obj([
+                ("body", whole),
+                ("sig", base_codec::json_obj([("key", base_codec::json_str(my)), ("sig", base_codec::json_str(base_codec::hex_encode(sig)))])),
+              ]))
+              None => {
+                finish(Err(self.personal_no_key_err()))
+                return
+              }
+            }
+          }
+          finish(Ok(out))
+        }) }) })
   })
 }
 
