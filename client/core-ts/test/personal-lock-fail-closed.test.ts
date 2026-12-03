@@ -16,6 +16,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { Effect } from "effect";
 import "../src/i18n.ts";
 import { STORAGE_KEY } from "../src/accounts.ts";
+import { conform } from "../src/conform.ts";
 import { type Entry, entryHash, next } from "../src/lock.ts";
 import {
   PERSON_CHAIN_CANDIDATES_MAX,
@@ -36,7 +37,7 @@ import {
 import { signerKnown } from "../src/views/lock.ts";
 import { account, call } from "./helpers.ts";
 import { withoutMesh } from "./lock-rig.ts";
-import { started, stationReplies, status } from "./station-fixture.ts";
+import { started, stationLater, stationReplies, status } from "./station-fixture.ts";
 // @ts-ignore: MoonBit JS build, untyped
 import * as rules from "../../../rules/js/rules.js";
 
@@ -410,11 +411,16 @@ test("P1-1 & P1-3: single legacy station replacement parity, two disagreeing leg
   ];
 
   // Case A: single legacy station replaces Bob's root A -> unrelated root B (legacy parity with main)
+  // Strengthened (Round 2 P1-6): verify selected root AND wrapped recipient box/key, plus lagging legacy station
+  // must NOT roll back cached B when B has a newer valid BoxCert.
+  const bobBoxA = sign({ v: 1 as const, ws: "ws", device: "b1".repeat(32), box: boxPublic(fill(61)), at: 1000 }, TAG.box, bobSignerA);
+  const bobBoxB = sign({ v: 1 as const, ws: "ws", device: "b2".repeat(32), box: boxPublic(fill(62)), at: 2000 }, TAG.box, bobSignerB);
   const stLegacy = makeFakeStation({
     upgraded: false,
     roles: { "u-alice": "owner", "u-bob": "member" },
     chains: { "u-alice": aliceChain, "u-bob": bobChainA },
   });
+  stLegacy.boxes.set(`${bobBoxA.device}\0${bobBoxA.sig.key}`, bobBoxA);
   const alice1 = await bootMember({
     sub: "u-alice",
     email: "alice@x.com",
@@ -431,9 +437,41 @@ test("P1-1 & P1-3: single legacy station replacement parity, two disagreeing leg
     const v1 = await alice1.sync();
     assert.equal(v1.memberConflicts?.length ?? 0, 0);
 
+    // Replace Bob's root A -> B with newer BoxCert bobBoxB: legacy station selects B and wraps shared vault to bobBoxB
     stLegacy.state.chains["u-bob"] = bobChainB;
+    stLegacy.boxes.set(`${bobBoxB.device}\0${bobBoxB.sig.key}`, bobBoxB);
     const v2 = await alice1.sync();
     assert.equal(v2.memberConflicts?.length ?? 0, 0, "single legacy station replacement must not false-conflict");
+    const heldAfterB = alice1.core.inner.data.record("vault", "ws") as any;
+    assert.equal(
+      entryHash(heldAfterB.memberChains["u-bob"][0]),
+      entryHash(bobChainB[0]!),
+      "single legacy station replacement must select root B",
+    );
+    const sharedB = await alice1.ask("vault.create", { name: "Shared-B", scope: "workspace", members: ["u-alice", "u-bob"] });
+    const storedB = stLegacy.vaults.get(sharedB.id);
+    assert.ok(storedB, "shared vault must be published to legacy station");
+    assert.equal(
+      storedB.keys.some((k) => k.cert.device === bobBoxB.device && k.cert.box === bobBoxB.box),
+      true,
+      "shared vault must wrap to Bob's new BoxCert B",
+    );
+    assert.equal(
+      storedB.keys.some((k) => k.cert.device === bobBoxA.device),
+      false,
+      "shared vault must NOT wrap to Bob's old BoxCert A",
+    );
+
+    // Now a lagging legacy station reports older chain A while newer bobBoxB is still valid under B -> must NOT roll back cached B to A!
+    stLegacy.state.chains["u-bob"] = bobChainA;
+    const v3 = await alice1.sync();
+    assert.equal(v3.memberConflicts?.length ?? 0, 0);
+    const heldAfterLag = alice1.core.inner.data.record("vault", "ws") as any;
+    assert.equal(
+      entryHash(heldAfterLag.memberChains["u-bob"][0]),
+      entryHash(bobChainB[0]!),
+      "lagging legacy station must NOT roll back cached B when B has newer valid BoxCert evidence",
+    );
   } finally {
     alice1.core.close();
   }
@@ -575,11 +613,16 @@ test("P1-2 & P2-3: handoverForApproved stamps genesis and filterHandedForWrite s
     const newDevBoxPriv = fill(38);
     const newDevBoxPub = boxPublic(newDevBoxPriv);
     const newDevPersonalKey = edKey(fill(39));
-    const aliceHead0 = { seq: 0, hash: entryHash(aliceChain[0]!), genesis: entryHash(aliceChain[0]!) };
+    const liveAliceBase = alice.core.inner.adb.personal().entriesWithPending("u-alice");
+    const aliceHead = {
+      seq: liveAliceBase.length - 1,
+      hash: entryHash(liveAliceBase[liveAliceBase.length - 1]!),
+      genesis: entryHash(liveAliceBase[0]!),
+    };
     const aliceChainWithNewDev = [
-      ...aliceChain,
+      ...liveAliceBase,
       lockEntry(
-        next(aliceChain[0]!.ws, aliceHead0, 1500, "device", {
+        next(liveAliceBase[0]!.ws, aliceHead, 1500, "device", {
           key: newDevPersonalKey.id,
           id: newDevId,
           label: "Alice-2",
@@ -593,8 +636,7 @@ test("P1-2 & P2-3: handoverForApproved stamps genesis and filterHandedForWrite s
       TAG.box,
       newDevSigner,
     );
-    // Update Alice's live personal chain to include the approved device
-    alice.host.store(`personal-lock-${hex(utf8("u-alice"))}`, aliceChainWithNewDev);
+    // Update Alice's live personal chain on the station (offline-pending locally in `approvedChains`)
     st.state.chains["u-alice"] = aliceChainWithNewDev;
     await alice.sync();
 
@@ -732,5 +774,361 @@ test("P1-4 & P2-1: pre-upgrade unprovenanced offline envelope revalidates & publ
     assert.equal(st.vaults.has(vaultId), false, "stale-genesis unpublished envelope must fail closed and not publish");
   } finally {
     alice.core.close();
+  }
+});
+
+test("Round 2 P1-1 & P1-2: filterHandedForWrite honors live revocation after pendingChain and handover preserves unconfirmed provenance", async () => {
+  const aliceSeed = fill(71);
+  const aliceSignerSeed = fill(72);
+  const aliceDev = "a7".repeat(32);
+  let cloudAliceChain = makePersonalChain("u-alice", aliceDev, aliceSeed, edKey(aliceSignerSeed).id, 1000);
+
+  const st = makeFakeStation({
+    upgraded: true,
+    roles: { "u-alice": "owner" },
+    chains: { "u-alice": cloudAliceChain },
+  });
+  const wsMembers = [{ sub: "u-alice", email: "alice@x.com", name: "Alice", role: "owner" }];
+  const alice = await bootMember({
+    sub: "u-alice",
+    email: "alice@x.com",
+    name: "Alice",
+    devId: aliceDev,
+    personalSeed: aliceSeed,
+    signerSeed: aliceSignerSeed,
+    chain: cloudAliceChain,
+    stations: [{ id: "st", name: "St1", st }],
+    wsMembers,
+  });
+  // Allow personal-lock refresh to read updated cloudAliceChain
+  stationReplies(alice.host, (req) => {
+    if (req.url.includes("/v1/me/personal-lock")) return { entries: cloudAliceChain };
+    return st.replyFor("u-alice")(req);
+  });
+
+  try {
+    await alice.ask("vault.setup", {});
+    await alice.sync();
+
+    const newDevId = "c7".repeat(32);
+    const newDevSigner = edKey(fill(73));
+    const newDevPersonal = edKey(fill(74));
+    const newDevBoxPub = boxPublic(fill(75));
+    const newDevCert = sign(
+      { v: 1 as const, ws: "ws", device: newDevId, box: newDevBoxPub, at: 1500 },
+      TAG.box,
+      newDevSigner,
+    );
+
+    const liveBase = alice.core.inner.adb.personal().entriesWithPending("u-alice");
+    const addHead = {
+      seq: liveBase.length - 1,
+      hash: entryHash(liveBase[liveBase.length - 1]!),
+      genesis: entryHash(liveBase[0]!),
+    };
+    const chainWithNewDev = [
+      ...liveBase,
+      lockEntry(
+        next(liveBase[0]!.ws, addHead, 1500, "device", {
+          key: newDevPersonal.id,
+          id: newDevId,
+          label: "Alice-New",
+          sign_key: newDevSigner.id,
+        }),
+        edKey(aliceSeed),
+      ),
+    ];
+
+    const handed = await Effect.runPromise(
+      handoverForApproved(alice.core.inner, {
+        device: newDevId,
+        signKey: newDevSigner.id,
+        subs: ["u-alice"],
+        workspaces: ["ws"],
+        boxCerts: { ws: newDevCert },
+        boxPriv: alice.host.secure.get(BOX_KEY)?.value ?? null,
+        chains: { "u-alice": chainWithNewDev },
+      }),
+    );
+    const handedVaults = handed.filter((h) => h.vault !== undefined);
+    assert.ok(handedVaults.length >= 1, "expected handed personal vault");
+
+    // Round 2 P1-2: if the vault already contains `newDevCert` (early return in handover) AND is unconfirmed with
+    // stale or missing `unpublishedGenesis`, handover MUST NOT stamp the current live genesis onto it!
+    const vaultId = handedVaults[0]!.vault!.id;
+    const rawHeld = structuredClone(alice.core.inner.data.record("vault", "ws") as any);
+    delete rawHeld.confirmed?.[vaultId];
+    delete rawHeld.on?.[vaultId];
+    rawHeld.unpublishedGenesis = {
+      [vaultId]: { seq: handedVaults[0]!.vault!.seq, sig: handedVaults[0]!.vault!.sig.sig, genesis: "ee".repeat(32) },
+    };
+    alice.core.inner.data.put("vault", "ws", rawHeld);
+
+    const handedStaleExisting = await Effect.runPromise(
+      handoverForApproved(alice.core.inner, {
+        device: newDevId,
+        signKey: newDevSigner.id,
+        subs: ["u-alice"],
+        workspaces: ["ws"],
+        boxCerts: { ws: newDevCert },
+        boxPriv: alice.host.secure.get(BOX_KEY)?.value ?? null,
+        chains: { "u-alice": chainWithNewDev },
+      }),
+    );
+    const staleEntry = handedStaleExisting.find((h) => h.vault?.id === vaultId);
+    assert.ok(staleEntry, "early-return entry should be present before filter");
+    assert.equal(staleEntry.genesis, "ee".repeat(32), "P1-2: must preserve stale unpublishedGenesis, never overwrite with current genesis");
+    const filteredStale = filterHandedForWrite(alice.core.inner, handedStaleExisting, { "u-alice": chainWithNewDev });
+    assert.equal(filteredStale.some((h) => h.vault?.id === vaultId), false, "P1-2: stale-genesis early-return vault must be stripped");
+
+    // Also test missing provenance (no confirmed, no unpublishedGenesis) -> genesis must be omitted & stripped
+    const rawHeldMissing = structuredClone(alice.core.inner.data.record("vault", "ws") as any);
+    delete rawHeldMissing.confirmed?.[vaultId];
+    delete rawHeldMissing.on?.[vaultId];
+    delete rawHeldMissing.unpublishedGenesis?.[vaultId];
+    alice.core.inner.data.put("vault", "ws", rawHeldMissing);
+
+    const handedUnprov = await Effect.runPromise(
+      handoverForApproved(alice.core.inner, {
+        device: newDevId,
+        signKey: newDevSigner.id,
+        subs: ["u-alice"],
+        workspaces: ["ws"],
+        boxCerts: { ws: newDevCert },
+        boxPriv: alice.host.secure.get(BOX_KEY)?.value ?? null,
+        chains: { "u-alice": chainWithNewDev },
+      }),
+    );
+    const unprovEntry = handedUnprov.find((h) => h.vault?.id === vaultId);
+    assert.ok(unprovEntry);
+    assert.equal(unprovEntry.genesis, undefined, "P1-2: unprovenanced unconfirmed existing vault must NOT get current genesis stamped");
+    const filteredUnprov = filterHandedForWrite(alice.core.inner, handedUnprov, { "u-alice": chainWithNewDev });
+    assert.equal(filteredUnprov.some((h) => h.vault?.id === vaultId), false, "P1-2: unprovenanced unconfirmed vault must be stripped");
+
+    // Round 2 P1-1: live personal chain advances past `chainWithNewDev` to REVOKE `newDevId`.
+    // `filterHandedForWrite` MUST evaluate against the live chain (NOT the stale saved `pendingChain`) and strip the vault!
+    const revHead = {
+      seq: chainWithNewDev.length - 1,
+      hash: entryHash(chainWithNewDev[chainWithNewDev.length - 1]!),
+      genesis: entryHash(chainWithNewDev[0]!),
+    };
+    const chainRevokedNewDev = [
+      ...chainWithNewDev,
+      lockEntry(next(liveBase[0]!.ws, revHead, 1600, "device.remove", { key: newDevPersonal.id }), edKey(aliceSeed)),
+    ];
+    cloudAliceChain = chainRevokedNewDev;
+    st.state.chains["u-alice"] = chainRevokedNewDev;
+    await alice.core.inner.runner.run(Effect.ignore(alice.core.inner.adb.personal().refresh("u-alice")));
+    await alice.host.time.pass(100);
+    assert.equal(
+      alice.core.inner.adb.personal().entriesWithPending("u-alice").length,
+      chainRevokedNewDev.length,
+      "live personal lock should advance to include revocation",
+    );
+
+    const revokedOut = filterHandedForWrite(alice.core.inner, handed, { "u-alice": chainWithNewDev });
+    assert.equal(
+      revokedOut.filter((h) => h.vault !== undefined).length,
+      0,
+      "P1-1: once live chain advances and revokes newDev, saved pendingChain must NOT override live removal",
+    );
+    assert.ok(revokedOut.every((h) => h.cert !== undefined), "cert should remain when vault is stripped");
+  } finally {
+    alice.core.close();
+  }
+});
+
+test("Round 2 P1-3, P1-4, P1-5 & P2-7: live PUT/spread/askLatest guards, immediate boxes apply under slow asks, sticky incomplete conflict, and VaultsView shape", async () => {
+  const aliceSeed = fill(81);
+  const aliceSignerSeed = fill(82);
+  const aliceDev = "a8".repeat(32);
+  const aliceChain = makePersonalChain("u-alice", aliceDev, aliceSeed, edKey(aliceSignerSeed).id, 1000);
+
+  const bobSeedA = fill(83);
+  const bobSignerSeedA = fill(84);
+  const bobDevA = "b8".repeat(32);
+  const bobChainA = makePersonalChain("u-bob", bobDevA, bobSeedA, edKey(bobSignerSeedA).id, 1000);
+  const bobChainB = makePersonalChain("u-bob", "b9".repeat(32), bobSeedA, edKey(fill(86)).id, 1005);
+  const bobChainBSup = makePersonalChain("u-bob", bobDevA, bobSeedA, edKey(bobSignerSeedA).id, 2000, [
+    entryHash(bobChainA[0]!),
+    entryHash(bobChainB[0]!),
+  ]);
+
+  const st = makeFakeStation({
+    upgraded: true,
+    roles: { "u-alice": "owner", "u-bob": "member" },
+    chains: { "u-alice": aliceChain, "u-bob": bobChainA },
+  });
+  const wsMembers = [
+    { sub: "u-alice", email: "alice@x.com", name: "Alice", role: "owner" },
+    { sub: "u-bob", email: "bob@x.com", name: "Bob", role: "member" },
+  ];
+  const bob = await bootMember({
+    sub: "u-bob",
+    email: "bob@x.com",
+    name: "Bob",
+    devId: bobDevA,
+    personalSeed: bobSeedA,
+    signerSeed: bobSignerSeedA,
+    chain: bobChainA,
+    stations: [{ id: "st", name: "St1", st }],
+    wsMembers,
+  });
+  const alice = await bootMember({
+    sub: "u-alice",
+    email: "alice@x.com",
+    name: "Alice",
+    devId: aliceDev,
+    personalSeed: aliceSeed,
+    signerSeed: aliceSignerSeed,
+    chain: aliceChain,
+    stations: [{ id: "st", name: "St1", st }],
+    wsMembers,
+  });
+
+  try {
+    await bob.ask("vault.setup", {});
+    await alice.ask("vault.setup", {});
+    await alice.sync();
+
+    // --- Round 2 P1-4 & P2-7: GET /vault/boxes applies immediately even while GET /vault/asks hangs,
+    //     and VaultsView conforms to shape with `memberConflicts` preserved ---
+    let releaseAsks: (() => void) | null = null;
+    const asksGate = new Promise<void>((resolve) => {
+      releaseAsks = resolve;
+    });
+    st.state.conflicts["u-bob"] = [bobChainA, bobChainB];
+    stationLater(alice.host, (req) => {
+      if (req.url.includes("/vault/asks")) {
+        return asksGate.then(() => ({ status: 200, headers: [["content-type", "application/json"]], body: utf8(JSON.stringify({ asks: [] })) }));
+      }
+      return undefined;
+    });
+
+    // Trigger station read without waiting for /vault/asks to resolve
+    for (const a of alice.core.inner.stations.also) {
+      alice.core.inner.runner.fork(Effect.ignore(a.read("ws/st")));
+    }
+    await alice.host.time.pass(100);
+
+    const viewMidSync = vaultsView(alice.core.inner, "ws") as any;
+    assert.equal(viewMidSync.memberConflicts?.length, 1, "P1-4: member conflict from GET /vault/boxes must apply before slow GET /vault/asks resolves");
+    assert.equal(viewMidSync.memberConflicts[0].sub, "u-bob");
+
+    // P2-7: shape conformance preserves memberConflicts
+    const conformed = conform("VaultsView", viewMidSync);
+    assert.ok("ok" in conformed, `VaultsView must conform to shape: ${JSON.stringify(conformed)}`);
+    assert.equal((conformed.ok as any).memberConflicts?.length, 1, "P2-7: VaultsView shape must preserve memberConflicts");
+    assert.equal((conformed.ok as any).memberConflicts[0].sub, "u-bob");
+
+    // Creating a workspace vault with Bob must already be blocked before /vault/asks returns
+    const createBlocked = await alice.askErr("vault.create", { name: "Blocked-MidSync", scope: "workspace", members: ["u-alice", "u-bob"] });
+    assert.equal(createBlocked.code, "vault_member_conflict", "P1-4: vault.create must already fail closed while /vault/asks is still pending");
+
+    // Release slow /vault/asks and clear stationLater
+    releaseAsks!();
+    await alice.host.time.pass(200);
+    stationLater(alice.host, () => undefined);
+
+    // Clear conflict temporarily via signed supersedes so Alice can create a shared workspace vault with Bob
+    delete st.state.conflicts["u-bob"];
+    st.state.chains["u-bob"] = bobChainBSup;
+    await alice.sync();
+    const shared = await alice.ask("vault.create", { name: "Team", scope: "workspace", members: ["u-alice", "u-bob"] });
+    assert.ok(st.vaults.has(shared.id));
+
+    // Now put Bob back into conflict so askLatest & spread guards are tested on `shared`
+    const bobChainC0 = makePersonalChain("u-bob", "ba".repeat(32), bobSeedA, edKey(fill(88)).id, 2100);
+    st.state.conflicts["u-bob"] = [bobChainBSup, bobChainC0];
+    await alice.sync();
+
+    // --- Round 2 P1-3: askLatest & spread never send conflicted shared vault ---
+    const latestHeldIds: string[] = [];
+    const copyPutIds: string[] = [];
+    let failFirstPutVault = false;
+    let putVaultCount = 0;
+    const baseReply = st.replyFor("u-alice");
+    stationReplies(alice.host, (req) => {
+      if (req.url.includes("/v1/me/personal-lock")) return { entries: aliceChain };
+      if (req.method === "POST" && req.url.includes("/vault/vaults/latest")) {
+        const body = JSON.parse(new TextDecoder().decode(req.body!));
+        for (const v of body.held ?? []) latestHeldIds.push(v.id);
+      }
+      if (req.method === "PUT" && req.url.includes("/vault/vaults?copy=1")) {
+        const body = JSON.parse(new TextDecoder().decode(req.body!));
+        copyPutIds.push(body.id);
+      }
+      if (req.method === "PUT" && req.url.endsWith("/vault/vaults")) {
+        putVaultCount++;
+        if (failFirstPutVault && putVaultCount === 1) {
+          // Inject Bob conflict on station + locally before the retry attempt runs
+          st.state.conflicts["u-bob"] = [bobChainBSup, bobChainC0];
+          const hNow = structuredClone(alice.core.inner.data.record("vault", "ws") as any);
+          hNow.memberConflicts = { "u-bob": { roots: [entryHash(bobChainBSup[0]!), entryHash(bobChainC0[0]!)], stations: ["st"] } };
+          hNow.memberConflictsByStation = { "u-bob": { st: true } };
+          alice.core.inner.data.put("vault", "ws", hNow);
+          return status(503, { error: "transient" });
+        }
+      }
+      return baseReply(req);
+    });
+
+    // Remove shared vault from station so spread/askLatest would otherwise push it
+    st.vaults.delete(shared.id);
+    await alice.sync();
+    assert.equal(latestHeldIds.includes(shared.id), false, "P1-3: askLatest must not include conflicted shared vault");
+    assert.equal(copyPutIds.includes(shared.id), false, "P1-3: spread must not PUT conflicted shared vault");
+    assert.equal(st.vaults.has(shared.id), false, "P1-3: conflicted shared vault must not land on station");
+
+    // Clear Bob conflict via signed supersedes (superseding C0 too), then verify #putVault retry guard aborts on mid-flight conflict!
+    const bobChainClean = makePersonalChain("u-bob", bobDevA, bobSeedA, edKey(bobSignerSeedA).id, 2500, [
+      entryHash(bobChainBSup[0]!),
+      entryHash(bobChainC0[0]!),
+    ]);
+    delete st.state.conflicts["u-bob"];
+    st.state.chains["u-bob"] = bobChainClean;
+    const viewClean = await alice.sync();
+    assert.equal(viewClean.memberConflicts?.length ?? 0, 0);
+
+    // Update shared vault (`vault.setLasts` -> triggers PUT /vault/vaults), intercepting the first PUT with 503 + mid-flight conflict
+    failFirstPutVault = true;
+    putVaultCount = 0;
+    const retryErr = await alice.askErr("vault.setLasts", { vault: shared.id, lasts: "hour" });
+    assert.equal(putVaultCount, 1, "P1-3: #putVault must NOT retry PUT /vault/vaults after member enters conflict mid-flight");
+    assert.equal(retryErr.code, "vault_member_conflict", "P1-3: aborted mid-flight write must fail closed with vault_member_conflict");
+    failFirstPutVault = false;
+
+    // --- Round 2 P1-5: incomplete conflict cannot be cleared by omission or replaying unchanged chain ---
+    // First resolve cleanly on bobChainClean so Alice pins bobChainClean
+    delete st.state.conflicts["u-bob"];
+    st.state.incomplete = [];
+    st.state.chains["u-bob"] = bobChainClean;
+    const vPinned = await alice.sync();
+    assert.equal(vPinned.memberConflicts?.length ?? 0, 0);
+
+    // Station reports incomplete for Bob (hiding unknown rival)
+    st.state.incomplete = ["u-bob"];
+    const vInc = await alice.sync();
+    assert.equal(vInc.memberConflicts?.length, 1, "P1-5: incomplete must flag conflict");
+
+    // Compromised station omits Bob completely (no chains['u-bob'], no incomplete) -> MUST stay conflicted!
+    st.state.incomplete = [];
+    delete st.state.chains["u-bob"];
+    const vOmit = await alice.sync();
+    assert.equal(vOmit.memberConflicts?.length, 1, "P1-5: omitting member after incomplete must NOT clear conflict");
+
+    // Compromised station replays unchanged bobChainClean without new signed resolution -> MUST stay conflicted!
+    st.state.chains["u-bob"] = bobChainClean;
+    const vReplay = await alice.sync();
+    assert.equal(vReplay.memberConflicts?.length, 1, "P1-5: replaying unchanged chain after incomplete must NOT clear conflict");
+
+    // Only a fresh signed resolution (new supersedes entry) clears the sticky incomplete flag
+    const bobChainC = makePersonalChain("u-bob", bobDevA, bobSeedA, edKey(bobSignerSeedA).id, 3000, [entryHash(bobChainClean[0]!)]);
+    st.state.chains["u-bob"] = bobChainC;
+    const vResolved = await alice.sync();
+    assert.equal(vResolved.memberConflicts?.length ?? 0, 0, "P1-5: fresh signed supersedes must clear sticky incomplete conflict");
+  } finally {
+    alice.core.close();
+    bob.core.close();
   }
 });

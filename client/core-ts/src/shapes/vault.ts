@@ -152,6 +152,15 @@ export const VAULT_SHAPES: Record<string, Shape> = {
     ["name", "String", { said: true }],
     ["code", "String", { doc: "Why it holds no vault: `vault_needs_lock` (it has not pinned the lock), `http_404` (too old)." }],
   ], { doc: "A station of the workspace that holds no vault." }),
+  VaultMemberConflict: struct([
+    ["sub", "String"],
+    ["name", "String", { said: true }],
+    ["email", opt("String"), { said: true }],
+    ["roots", vec("String")],
+    ["stations", vec("String")],
+    ["stationNames", vec("String"), { said: true }],
+    ["incomplete", opt("bool")],
+  ], { doc: "An unresolved teammate personal-lock conflict pausing automatic key sharing to that teammate." }),
   VaultTofuCandidate: struct([
     ["genesis", "String"],
     ["head", "String"],
@@ -193,6 +202,7 @@ export const VAULT_SHAPES: Record<string, Shape> = {
     ["setupPending", opt("String"), { doc: "In-progress TOFU setup or pending recovery state for this account: `resume` (unfinished in this workspace), `other_workspace` (unfinished in another workspace), `confirm_recovery` (vault committed, recovery words awaiting explicit save confirmation), or `confirm_recovery_unverified` (planned vault interrupted by lock change; delivery unconfirmed, words available to back up or clear)." }],
     ["recoveryLost", opt("bool"), { doc: "True when an active personal vault of this person currently has no recovery key wrap (e.g. a device was revoked and rekeyed before the creator published its recovery cert)." }],
     ["canRecoverReplaced", opt("bool"), { doc: "True outside safe mode when stations hold an untrusted personal vault of this person signed under a prior personal-lock root attested by recovery_pub (or an already re-anchored vault with unfinished earlier-epoch items) that can be recovered using the 24 recovery words." }],
+    ["memberConflicts", opt(vec("VaultMemberConflict")), { doc: "Unresolved teammate personal-lock conflicts pausing automatic key sharing to those teammates." }],
   ], { doc: "The workspace's vaults as the viewer sees them (the `vaults` topic; client/core-ts/src/views/vault.ts)." }),
   VaultKeyAsk: struct([
     ["workspace", "String"],

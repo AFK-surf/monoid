@@ -1231,9 +1231,15 @@ test("R4 (Astra P1-1/P1-2/P1-5/P1-7): colliding members converge without seq osc
       boxes: Record<string, BoxCert>;
       extraBoxes?: Record<string, Record<string, BoxCert>>;
       memberChains?: Record<string, Entry[]>;
+      memberChainsByStation?: Record<string, Record<string, Entry[]>>;
+      memberPinnedRoots?: Record<string, string[]>;
+      memberVerifiedRoots?: Record<string, Record<string, Entry[]>>;
       memberRoles?: Record<string, string>;
     };
     if (heldBeforeProm.memberChains) delete heldBeforeProm.memberChains.bob;
+    if (heldBeforeProm.memberChainsByStation) delete heldBeforeProm.memberChainsByStation.bob;
+    if (heldBeforeProm.memberPinnedRoots) delete heldBeforeProm.memberPinnedRoots.bob;
+    if (heldBeforeProm.memberVerifiedRoots) delete heldBeforeProm.memberVerifiedRoots.bob;
     if (heldBeforeProm.memberRoles) delete heldBeforeProm.memberRoles.bob;
     // Place Bob's now-revoked cert in primary `boxes[aliceDev2]` and Alice's old `alice2Cert` in `extraBoxes[aliceDev2]`
     // (the exact state Astra R4 P1-4 identified right before a colliding member leaves).

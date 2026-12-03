@@ -1693,6 +1693,9 @@ pub let said_paths : Map[String, Array[String]] = {
     "elsewhereNoteText",
     "elsewhereUndoText",
     "tofuCandidate.initiatorLabel",
+    "memberConflicts.*.name",
+    "memberConflicts.*.email",
+    "memberConflicts.*.stationNames.*",
   ],
   "workspaceMarks": [
     "workspaces.*.workspaceName",
