@@ -608,7 +608,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     self.set_state(ConnectionState::Connecting)
   }
   let headers : Array[(String, String)] = [("accept", "text/event-stream")]
-  let path = events_path(self.wants_host, self.last_event_id)
+  let path = events_path(self.wants_host, self.wants_open, self.last_event_id)
   let my_epoch = self.stream_epoch
   let stream_account_epoch = self.current_account_epoch()
   let stream_link_uid_box : Array[Int] = [self.current_serving_link_uid()]
@@ -745,11 +745,21 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
 }
 
 /// The stream's path (`link.ts` `#path`): the station's own events (`station/src/api/routes/events.ts`), its
-/// machine's readings where they are wanted (`host=1`), from the last event heard (`since=`).
-pub fn events_path(host : Bool, since : Option[String]) -> String {
+/// machine's readings where they are wanted (`host=1`), the live events of the sessions shown alone (`spare=1` and
+/// each `open=`), from the last event heard (`since=`).
+pub fn events_path(host : Bool, open : Option[Array[String]], since : Option[String]) -> String {
   let query : Array[String] = []
   if host {
     query.push("host=1")
+  }
+  match open {
+    Some(keys) => {
+      query.push("spare=1")
+      for k in keys {
+        query.push("open=" + encode_uri_component(k))
+      }
+    }
+    None => ()
   }
   match since {
     Some(eid) => query.push("since=" + encode_uri_component(eid))
@@ -790,6 +800,42 @@ pub fn StationEvents::set_wants_host(self : StationEvents, rt : effect::Runtime,
     return
   }
   self.wants_host = want
+  self.wants_moved(rt)
+}
+
+/// The sessions whose live events the stream asks for alone changed (`#wanted`'s `open`), taken over as
+/// `set_wants_host` takes a change over.
+pub fn StationEvents::set_wants_open(self : StationEvents, rt : effect::Runtime, open : Option[Array[String]]) -> Unit {
+  let same = match (self.wants_open, open) {
+    (None, None) => true
+    (Some(a), Some(b)) => {
+      let mut eq = a.length() == b.length()
+      if eq {
+        for i in 0..<a.length() {
+          if a[i] != b[i] {
+            eq = false
+          }
+        }
+      }
+      eq
+    }
+    _ => false
+  }
+  if same {
+    return
+  }
+  self.wants_open = open
+  self.wants_moved(rt)
+}
+
+/// The sessions whose live events the stream asks for alone (`spare=1&open=…`); none: every session's.
+pub fn StationEvents::wants_open(self : StationEvents) -> Option[Array[String]] {
+  self.wants_open
+}
+
+/// What the stream is opened for changed: one running is taken over by a new one (quietly where it was heard within
+/// `STREAM_QUIET_MS`), one not running asks so as it opens.
+fn StationEvents::wants_moved(self : StationEvents, rt : effect::Runtime) -> Unit {
   if self.stopped || self.paused_for_admission || self.stream_fiber.is_none() {
     return
   }

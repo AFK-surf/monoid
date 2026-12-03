@@ -56,7 +56,7 @@ pub fn handle_l3_brief_op(op : String, args : base_codec::Json) -> Option[String
     ])))
   }
   if op == "activity.words" {
-    let known = present::ActKnown::{ stations: pb_pairs(get_json(args, "stations")), tasks: pb_pairs(get_json(args, "tasks")) }
+    let known = present::act_known(pb_pairs(get_json(args, "stations")), pb_pairs(get_json(args, "tasks")))
     let calls = match get_json(args, "calls") {
       base_codec::Json::Arr(xs) => xs
       _ => []
