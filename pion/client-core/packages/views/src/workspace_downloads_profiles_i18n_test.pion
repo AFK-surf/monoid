@@ -123,7 +123,9 @@ fn g5_vault_status(lang : String, set_up : Bool) -> String {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  fake.account_docs.set("vaults:ws-1", "{\"vaults\":[{\"id\":\"v1\",\"name\":\"V\",\"items\":3}],\"requests\":[],\"refused\":[]}")
+  // (`vault-words.ts` `statusWords`: the items of the vaults listed, else off, whether or not this device is set up)
+  let listed = if set_up { "[{\"id\":\"v1\",\"name\":\"V\",\"items\":3}]" } else { "[]" }
+  fake.account_docs.set("vaults:ws-1", "{\"vaults\":" + listed + ",\"requests\":[],\"refused\":[]}")
   let sm = project_safe_mode(None, SafeModeInput::{
     available: true,
     viewer_sub: "u1",

@@ -29,6 +29,7 @@ pub struct ClosedCard {
 pub struct DevicesStore {
   pub db : sqlite_ffi::Db
   pub home_workspace : String
+  pub mut station_id : String
 }
 
 fn sql_err(e : sqlite_ffi::SqliteError) -> String {
@@ -91,12 +92,12 @@ pub fn is_phone_grant_live(rec : grant_proto::PhoneRequestRecord, now_ms : Int64
   }
 }
 
-pub fn DevicesStore::open(path : String, home_workspace : String) -> Result[DevicesStore, String] {
+pub fn DevicesStore::open(path : String, home_workspace : String, station_id : String = "") -> Result[DevicesStore, String] {
   let db = match sqlite_ffi::Db::open(path, sqlite_ffi::default_rw_flags(), 5000) {
     Ok(d) => d
     Err(e) => return Err(sql_err(e))
   }
-  let store = DevicesStore::{ db: db, home_workspace: home_workspace }
+  let store = DevicesStore::{ db: db, home_workspace: home_workspace, station_id: station_id }
   match store.init_schema() {
     Ok(_) => Ok(store)
     Err(e) => {
@@ -273,11 +274,12 @@ pub fn DevicesStore::session_workspace(self : DevicesStore, session_key : String
 }
 
 fn insert_pending_phone_in_tx(db : sqlite_ffi::Db, req : grant_proto::PhoneRequestRecord) -> Result[Unit, String] {
+  let owner_lc = ascii_lower(req.owner)
   let pending_req = grant_proto::PhoneRequestRecord::{
     id: req.id,
     session: req.session,
     chat: req.chat,
-    owner: req.owner,
+    owner: owner_lc,
     reason: req.reason,
     at: req.at,
     status: grant_proto::GrantStatus::Pending,
@@ -287,6 +289,7 @@ fn insert_pending_phone_in_tx(db : sqlite_ffi::Db, req : grant_proto::PhoneReque
     card_ts: req.card_ts,
     why: None,
     last_used_at: None,
+    signed: req.signed,
     link: req.link,
     told_link: req.told_link,
   }
@@ -402,6 +405,7 @@ pub fn DevicesStore::touch_phone_grant(self : DevicesStore, id : String, now_ms 
       card_ts: rec.card_ts,
       why: rec.why,
       last_used_at: Some(now_ms),
+      signed: rec.signed,
       link: rec.link,
       told_link: rec.told_link,
     }
@@ -509,7 +513,7 @@ pub fn DevicesStore::load_live_phone_grants(
     Ok(s) => s
     Err(e) => return Err(sql_err(e))
   }
-  let _ = stmt.bind_text(1, owner)
+  let _ = stmt.bind_text(1, ascii_lower(owner))
   let out : Array[grant_proto::PhoneRequestRecord] = []
   while true {
     let rc = stmt.step()

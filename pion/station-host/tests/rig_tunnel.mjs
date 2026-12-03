@@ -766,20 +766,81 @@ test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace 
   const nowSecs = Math.floor(Date.now() / 1000);
   const devHome = "8888888888888888";
   const devJoined = "9999999999999999";
-  const peerId = "peer-mig-station";
+  const peerId = "a".repeat(64);
 
-  // Pre-seed SQLite `stillfail.db` with legacy bare `request_id` rows:
+  const rigSelf = { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis };
+  const peersList = [{ id: rigId, name: "mig-rig", ips: [rigAddr] }];
+  const state = {
+    workspace: "ws-home",
+    workspace_name: "Home",
+    name: "mig-rig",
+    peers: peersList,
+    relay_urls: [],
+    relay_url: "",
+    revocations: [],
+    grant_keys: null,
+    rig: rigSelf,
+    joined: [{ workspace: "ws-joined", workspace_name: "Joined", peers: peersList, rig: rigSelf }],
+  };
+
+  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const wss = new WebSocketServer({ server: httpServer });
+  wss.on("connection", (ws) => {
+    ws.send(JSON.stringify({
+      type: "state",
+      ...state,
+      workspaces: [
+        { workspace: "ws-home", peers: peersList, rig: rigSelf },
+        { workspace: "ws-joined", peers: peersList, rig: rigSelf },
+      ],
+    }));
+    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+  });
+  httpServer.listen(0, "127.0.0.1");
+  await once(httpServer, "listening");
+  const origin = "http://127.0.0.1:" + httpServer.address().port;
+  await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...state }));
+
+  const spawnMig = () => spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
+    env: {
+      ...process.env,
+      STILLFAIL_LOCAL_ADMIN: "1",
+      STILLFAIL_NO_DISCOVERY: "1",
+      STILLFAIL_MESH_BIND_ADDR: rigAddr,
+    },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+
+  // Bootstrap real station SQLite schema (`stillfail.db` at current user_version) first, then seed legacy bare rows.
+  const boot = spawnMig();
+  const bootEnded = once(boot, "exit");
+  await until(async () => JSON.parse(await readFile(join(rigDir, "run/mcp.json"), "utf8")).port);
+  boot.kill("SIGTERM");
+  assert.deepEqual(await bootEnded, [0, null]);
+
+  // Seed legacy bare `request_id` rows into `stillfail.db`:
   // 1. `req-mig-owned`: uniquely owned by `ws-home` in `rig_requests` (newer `last_used_at = nowSecs - 30`).
   // 2. `req-mig-unowned`: NO row in `rig_requests` (owner cannot be determined; newer `last_used_at = nowSecs - 20`).
-  const db = new DatabaseSync(join(rigDir, "stillfail.db"));
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS rig_requests (id TEXT PRIMARY KEY, ws TEXT NOT NULL, session TEXT NOT NULL, rig TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS rig_grant_usage (request_id TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL);
-  `);
   const ownedUsedSecs = nowSecs - 30;
   const unownedUsedSecs = nowSecs - 20;
+  const ownedReqBody = JSON.stringify({
+    id: "req-mig-owned",
+    ws: "ws-home",
+    session: "s1",
+    chat: "CHAT/s1",
+    station: peerId,
+    rig: rigId,
+    owner: "user-lin",
+    reason: "legacy migration",
+    timeout: { kind: "idle", seconds: 3600 },
+    status: "ended",
+    at: nowSecs - 3000,
+    exp: nowSecs + 7200,
+    device: devHome,
+  });
+  const db = new DatabaseSync(join(rigDir, "stillfail.db"));
   db.prepare("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .run("req-mig-owned", "ws-home", "s1", rigId, "user-lin", "granted", "{}");
+    .run("req-mig-owned", "ws-home", "s1", rigId, "user-lin", "ended", ownedReqBody);
   db.prepare("INSERT INTO rig_grant_usage (request_id, last_used_at) VALUES (?, ?)").run("req-mig-owned", ownedUsedSecs);
   db.prepare("INSERT INTO rig_grant_usage (request_id, last_used_at) VALUES (?, ?)").run("req-mig-unowned", unownedUsedSecs);
   db.close();
@@ -817,41 +878,7 @@ test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace 
     },
   }));
 
-  const rigSelf = { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis };
-  const peersList = [{ id: rigId, name: "mig-rig", ips: [rigAddr] }];
-  const state = {
-    workspace: "ws-home",
-    workspace_name: "Home",
-    name: "mig-rig",
-    peers: peersList,
-    relay_urls: [],
-    relay_url: "",
-    revocations: [],
-    grant_keys: null,
-    rig: rigSelf,
-    joined: [{ workspace: "ws-joined", workspace_name: "Joined", peers: peersList, rig: rigSelf }],
-  };
-
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
-  const wss = new WebSocketServer({ server: httpServer });
-  wss.on("connection", (ws) => {
-    ws.send(JSON.stringify({ type: "state", ...state, workspaces: [] }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
-  });
-  httpServer.listen(0, "127.0.0.1");
-  await once(httpServer, "listening");
-  const origin = "http://127.0.0.1:" + httpServer.address().port;
-  await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...state }));
-
-  const child = spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
-    env: {
-      ...process.env,
-      STILLFAIL_LOCAL_ADMIN: "1",
-      STILLFAIL_NO_DISCOVERY: "1",
-      STILLFAIL_MESH_BIND_ADDR: rigAddr,
-    },
-    stdio: ["ignore", "ignore", "inherit"],
-  });
+  const child = spawnMig();
   const ended = once(child, "exit");
 
   try {

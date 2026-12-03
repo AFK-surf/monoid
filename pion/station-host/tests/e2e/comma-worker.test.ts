@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { arch, platform, tmpdir } from "node:os";
@@ -261,7 +261,8 @@ test("Comma WS Worker full Node parity on real Pion ELF (handshake, cursors, mem
     fakeClaude,
     `#!/usr/bin/env node
 const fs = require("node:fs");
-fs.writeFileSync(${JSON.stringify(capturedArgsFile)}, JSON.stringify(process.argv.slice(2)));
+// (a turn's argv alone: the station's own probes, \`claude auth status\`, run it too)
+if (process.argv.includes("-p")) fs.writeFileSync(${JSON.stringify(capturedArgsFile)}, JSON.stringify(process.argv.slice(2)));
 // Read one line from stdin and emit a minimal Claude stream-json result after calling chat_state all_done if MCP config exists.
 let cfgPath = "";
 for (let i = 0; i < process.argv.length - 1; i++) {
@@ -790,6 +791,18 @@ setTimeout(main, 120);
     await waitFor("first stale-test connect", () => fake.connectCount >= countBeforeStale + 1);
     await waitFor("stale half-open socket auto-reconnect", () => fake.connectCount >= countBeforeStale + 2, 5000);
   } finally {
-    await stopHost(host.child); await fake.close(); rmSync(dir, { recursive: true, force: true });
+    await stopHost(host.child); await fake.close();
+    // (a stopping host leaves its agents' runners for the next to take up: what it left ended by what their files say)
+    const runners = join(data, "run", "runners");
+    if (existsSync(runners)) {
+      for (const f of readdirSync(runners).filter((n) => n.endsWith(".json"))) {
+        try {
+          const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
+          if (typeof info.pgid === "number") try { process.kill(-info.pgid, "SIGKILL"); } catch {}
+          if (typeof info.runner === "number") try { process.kill(info.runner, "SIGKILL"); } catch {}
+        } catch {}
+      }
+    }
+    rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -30,8 +30,16 @@ fn opt(args : Array[String], key : String) -> Option[String] {
 fn error(w : World, msg : String) -> Int { io_eprintln(w, msg); 1 }
 
 pub fn main(w : World) -> Int {
-  let _ = host_local_mode()
   let args = world_args(w)
+  // (a sandbox's bridge, which is not the station: what it brings back is made under the umask it was given, as the
+  // bridge's Node makes it; the station's own files are this host's alone)
+  if args.length() >= 4 && args[2] == "host" {
+    let script = args[1].replace("\\", "/")
+    if script.ends_with("/sandbox-bridge.mjs") || script == "sandbox-bridge.mjs" {
+      return host_sessions::run_sandbox_bridge(w, args[1], args[3])
+    }
+  }
+  let _ = host_local_mode()
   if args.length()==2 && args[1]=="--version" {
     io_println(w,"stillfail-station-pion "+version(w,args)+" roles:whole commands:admin,channel,enroll,heap,id,status")
     return 0

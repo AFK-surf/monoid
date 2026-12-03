@@ -18,14 +18,22 @@ answers through `Handler::Later`, never by blocking it.
 
 Members' devices reach the station only through host_mesh's member door: a business package serves the
 `MemberAsk`s it is handed (host_sessions: chats, the vault's routes) for the `Viewer` they carry, within that
-viewer's workspace. MCP calls that block (a grant's command, a station looked up, an answer another actor gives)
+viewer's workspace. Full-duplex member streams (`head.terminal`, `head.adb`) are classified on the first head line
+and dispatched via `DuplexQueue[MemberDuplexOpen]`; Phone `op: "share"` hands private `AF_UNIX` `socketpair(2)`
+endpoints directly from the authorized `host_devices` actor to reverse QUIC bi-streams (`ReverseBiOpener::open` on
+`door.conn`, zero bare TCP listener), persists signed `adb_revokes` in SQLite (256/owner cap, surviving restart),
+cuts in-flight tunnels immediately on revoke, and publishes `adb-grant`/`adb-revoke` events to `host_sessions` via
+non-blocking `DeviceEventsQueue`. MCP calls that block (a grant's command, a station looked up, an answer another actor gives)
 run on host_sessions' fixed pools (`WaitPool`), refused once full, never a thread a call.
 
-host_sessions serves members' event streams (`member_events.pion`, the log in host_http's `event_log.pion`) and keeps
-the `<data>/run/events.json` handover in Node's format both ways: what it does not make (overviews, the chat list as told) is
-handed on as it came. It runs the machine's logins (`logins.pion`, the `login` tool and `login.call`/`login.told`
-between stations). At a handover it leaves agents' runners running and takes up those it finds (`warm.pion`
-`left_runner`), and adopts jobs the store lists as running.
+host_sessions serves members' event streams (`member_events.pion`, the log in host_http's `event_log.pion`), including
+local-admin `GET /admin-api/events` (via hijack) and `PUT /admin-api/threads/:id/title`, and keeps the
+`<data>/run/events.json` handover in Node's format both ways: what it does not make (overviews, the chat list as told) is
+handed on as it came. It runs the machine's CLI logins (`logins.pion`, the `login` tool and `login.call`/`login.told`
+between stations), admin profile sign-ins (`profile_logins.pion`: `POST /admin-api/logins`, `DELETE /admin-api/logins/:id`,
+`overview.logins`), and machine-login profiles (`host_upkeep::MachineLogins::overview_json`/`refresh_now`,
+`POST /admin-api/profiles/machine`). At a handover it leaves agents' runners running and takes up those it finds
+(`warm.pion` `left_runner`), and adopts jobs the store lists as running.
 
 Profiles shared between stations are host_upkeep's share actor (`share*.pion`, its own thread): it serves `share.*`
 over `PlaneInbox::serve`, tells borrowers on the plane's roster watch, keeps `<data>/share/state.json` and the borrowed
@@ -99,8 +107,12 @@ a hand-over carries every transcript of a chat whichever home wrote it; a file t
 never taken for another.
 
 Sessions drives the SessionsApp's `#remote` and `#jobs` programs (station_task,
-station_file) through station_sessions_host's hosts; their asks are answered in
-host_sessions over host_mesh and the station's `JobManager` records.
+station_file, `bring_back`) through station_sessions_host's hosts; their asks are answered in
+host_sessions over host_mesh (and in-process for `self`/local `sandbox:*` targets) and the station's `JobManager`
+records. Configured l4es sandboxes (`sandbox.pion`) appear in `station_list` (`host_mesh/src/directory.pion`, with
+`here.version`) and run through the host's own sandbox bridge (`sandbox_bridge.pion`, invoked as
+`<exe> <...>/sandbox-bridge.mjs host '<json>'`). Peer admission in `host_mesh` follows `peers_current` (allowing
+offline `cloud.json` static peers when the control plane is unreachable).
 
 Rig device tunnels run over `host_mesh`'s multi-stream `stillfail/http/1` acceptor (`forward_plane.pion`, keeping the control connection accept loop alive and reclaiming single streams via `DuplexQueue` + `front_link` dual-FIN without closing the parent connection), authorized strictly by authenticated mesh peer station ID into `host_devices` (`rig_cloud.pion` + `rig_handlers.pion`). `host_devices` aligns 1:1 with Node `<data>/mesh/cloud.json` (`rig` + `joined[].rig`) and `<data>/rig/grants.json` (Ed25519-signed devices defaulting to `open: false`, signed `settings`/`deviceSettings`, `scopedGrants`/`scopedRevoked`), partitions rigs strictly by `(workspace, station)`, keeps `probe: true` zero-dial without renewing `last-used`, and cuts active tunnels immediately on `reload_rig_grants`, revocation, device detach/rebind, or workspace leave (`run_rig_cloud_sync_watcher` + `peer_duplex_check`).
 

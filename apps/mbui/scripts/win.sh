@@ -43,6 +43,12 @@ case $ARCH in
   arm64) WIN_OUT=out/win-arm64 SETUP_OUT=out/setup-arm64 MACHINE='AA64 machine (ARM64)' ;;
   *) echo "win.sh: MBUI_WIN_ARCH is x64 or arm64, not $ARCH" >&2; exit 1 ;;
 esac
+# (STILLFAIL_UI=pion, below, refused before anything is fetched or built for it: pionc's only Windows target is amd64_win,
+# so the pure-Pion UI has no ARM64 library to link; ARM64's app stays mbui's until pionc can target ARM64 Windows)
+if [ "${STILLFAIL_UI:-mbui}" = pion ]; then
+  [ "$APP" = stillfail ] || { echo "win.sh: STILLFAIL_UI=pion builds APP=stillfail alone" >&2; exit 1; }
+  [ "$ARCH" = x64 ] || { echo "win.sh: STILLFAIL_UI=pion builds for x64 alone (pionc has no ARM64 Windows target); MBUI_WIN_ARCH=arm64 builds mbui's UI" >&2; exit 1; }
+fi
 if [ -z "${MBUI_IN_WIN_SH:-}" ] && [ "$APP" = stillfail ]; then
   engine=$(cd "$SF_SRC" && node scripts/native.ts path engine win32-$ARCH) || exit 1
   shell=$(cd "$SF_SRC" && node scripts/native.ts path shell win32-$ARCH) || exit 1
@@ -350,8 +356,6 @@ app_cmd() {
 case ${STILLFAIL_UI:-mbui} in
   mbui) ;;
   pion)
-    [ "$APP" = stillfail ] || { echo "win.sh: STILLFAIL_UI=pion builds APP=stillfail alone" >&2; exit 1; }
-    [ "$ARCH" = x64 ] || { echo "win.sh: STILLFAIL_UI=pion builds for x64 alone" >&2; exit 1; }
     dir=$A/out/pion-ui/windows
     case ${1:-build} in
       build)

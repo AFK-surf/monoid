@@ -163,7 +163,13 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
               for ev in live.feed(parsed,fn() -> Double { clock_now_ms(w).to_double() }) {
                 let raw_event = js_json::stringify(ev)
                 let event = match credential.token { Some(t) if t!="" => raw_event.replace(t,"[redacted]"); _ => raw_event }
-                if !input.events.send(host_http::Publication::{name:"live",data:"{\"session\":"+base_codec::json_stringify(base_codec::json_str(input.key))+",\"event\":"+event+"}"}) { return Err("station stopped") }
+                let key_json = base_codec::json_stringify(base_codec::json_str(input.key))
+                let payload = "{\"session\":"+key_json+",\"event\":"+event+"}"
+                // (a stream following the session is told it as events.ts `live` tells a step: sessions/live.ts
+                // `{type:"step",event}` with its `key` beside, which the core's sync.ts reads it by)
+                let step = "{\"type\":\"step\",\"event\":"+event+",\"key\":"+key_json+"}"
+                let _ = input.report(Request::LiveEvent(own_str(input.key), own_str(step)))
+                if !input.events.send(host_http::Publication::{name:"live",data:payload}) { return Err("station stopped") }
               }
             }
             _ => ()

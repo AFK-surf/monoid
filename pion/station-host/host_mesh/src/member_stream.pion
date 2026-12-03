@@ -246,9 +246,14 @@ pub fn[T] DuplexQueue::close(self : DuplexQueue[T]) -> Unit {
 pub enum MemberDuplexKind {
   Terminal
   PeerRig
+  Phone
 }
 
 pub fn classify_member_duplex(head : base_codec::Json) -> Option[MemberDuplexKind] {
+  match base_codec::json_get(head, "adb") {
+    Some(Obj(_)) => return Some(MemberDuplexKind::Phone)
+    _ => ()
+  }
   match base_codec::json_get(head, "terminal") {
     Some(Obj(_)) => return Some(MemberDuplexKind::Terminal)
     _ => ()
@@ -292,6 +297,12 @@ pub fn authorize_member_duplex(kind : MemberDuplexKind, viewer : Viewer, method 
       Ok(())
     }
     MemberDuplexKind::PeerRig => Err((404, "not found"))
+    MemberDuplexKind::Phone => {
+      if viewer.read_only() {
+        return Err((403, "read-only members cannot lend or use phones"))
+      }
+      Ok(())
+    }
   }
 }
 

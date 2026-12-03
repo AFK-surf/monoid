@@ -7,6 +7,7 @@ import "base_codec"
 import "i18n"
 import "sql"
 import "store"
+import "vault_core"
 
 fn account_view_obj(sub : String, email : String, name : String, picture : String) -> base_codec::Json {
   base_codec::json_obj([
@@ -413,7 +414,10 @@ fn push_opt_device_rows(
   }
 }
 
-/// Project `vaults` topic (`VaultsView`, strictly conforming to `shapes/vault.ts` and Law C).
+/// Project `vaults` topic (`VaultsView`, strictly conforming to `shapes/vault.ts` and Law C; `sync` puts it through
+/// `present::as_shaped("VaultsView", …)` before it goes out). `canRecoverReplaced` is not said here yet: its shape is in
+/// place, and it is worked out of the re-anchoring candidates (`views/vault.ts` `hasUnfinishedReanchor`, the prior
+/// roots' untrusted vaults) as Core Wave 6D lands them.
 /// Guarantees:
 /// - `vaults.locked == safe_mode.locked`
 /// - When `safe_mode.locked && available`: `vaults.canSign == safe_mode.signs`,
@@ -435,7 +439,6 @@ pub fn project_vaults(
 
   let raw_vaults = j_arr(doc_raw, "vaults")
   let vaults_out : Array[base_codec::Json] = []
-  let mut total_items = 0
   let mut has_workspace_vault = false
   for i in 0..<raw_vaults.length() {
     let v = raw_vaults[i]
@@ -450,7 +453,6 @@ pub fn project_vaults(
       Some(n) => n
       None => 0
     }
-    total_items += items_n
     // Conform to `VaultRow` strictly (strip encrypted key blobs / raw ciphertexts / private fields).
     let vf : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(j_str(v, "id"))),
@@ -493,14 +495,12 @@ pub fn project_vaults(
     None
   }
 
-  let status_bad = requests_out.length() > 0
-  let status_text = if status_bad {
-    i18n::tr(lang, "core-views.vault.waiting", [("n", requests_out.length().to_string())])
-  } else if set_up {
-    i18n::tr(lang, "core-views.vault.count", [("n", total_items.to_string())])
-  } else {
-    i18n::tr(lang, "core-views.vault.off")
+  // (`vault-words.ts` `statusWords`: by the vaults listed, not by whether this device is set up)
+  let item_counts : Array[Option[Int]] = []
+  for i in 0..<raw_vaults.length() {
+    item_counts.push(j_opt_int(raw_vaults[i], "items"))
   }
+  let (status_text, status_bad) = vault_core::vault_status_words(lang, item_counts, requests_out.length())
 
   let out : Array[(String, base_codec::Json)] = [
     ("available", base_codec::json_bool(available)),

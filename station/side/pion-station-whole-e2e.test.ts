@@ -6271,3 +6271,89 @@ test("W17G-2: /admin/api path normalization and production readops_* parity (ent
   const unnamedShared = sharedAfterUnnamed.find((r) => r.thread === unnamedCreated.id);
   assert.equal(unnamedShared?.clientKey, "ck-w17g2-unnamed", `ask.clientKeys must propagate clientKey on shared chat row: ${JSON.stringify(unnamedShared)}`);
 });
+
+test("Admin zstd: answers go compressed to a device that asks (whole JSON, small ones plain, /events flushed event by event)", { skip: process.platform === "win32", timeout: 60_000 }, async (t) => {
+  const { createZstdDecompress, zstdDecompressSync } = await import("node:zlib");
+  const addon = resolveMeshAddon();
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const dir = freshDir("zstd");
+  const data = join(dir, "data");
+  const drive = join(dir, "drive");
+  const ws = "ws-zstd";
+  const stSeed = randomBytes(32);
+  const probe = await addon.bind({ secretKey: stSeed, alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stId = probe.id();
+  await probe.close();
+  const epOwner = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  endpoints.push(epOwner);
+  seedWholeDataDir(data, stSeed, stId, epOwner.id(), drive, ws, grantKeys, "http://127.0.0.1:1");
+  const wd = startWholeDaemon(bin, data);
+  t.after(async () => {
+    try { wd.sendCtrl({ op: "stop" }); } catch {}
+    await wd.waitExit(5_000);
+  });
+  await until("zstd daemon ready", () => wd.messages.find((m) => m.ready === true));
+  const meshAddr = await until("zstd mesh bound", () => wd.meshAddr());
+  const jwt = signMemberJwt({ ws, device: epOwner.id(), sub: "sub-owner", email: "lin@example.com", name: "Lin", role: "owner" });
+  const { conn, helloReply } = await openAdminConn(epOwner, stId, meshAddr, jwt);
+  t.after(async () => { try { await conn.close(0, "done"); } catch {} });
+  assert.equal(helloReply?.ok, true, JSON.stringify(helloReply));
+
+  // A whole JSON answer: compressed, no length said, the same JSON once taken apart; asked for nothing, as it was.
+  const plain = await adminCall(conn, "GET", "/status");
+  assert.equal(plain.status, 200);
+  assert.equal(plain.headers["content-encoding"], undefined);
+  assert.ok(plain.body.length >= 512, `GET /status must be big enough to compress: ${plain.body.length} B`);
+  const packed = await adminCall(conn, "GET", "/status", { "Accept-Encoding": "gzip, zstd" });
+  assert.equal(packed.status, 200);
+  assert.equal(packed.headers["content-encoding"], "zstd", JSON.stringify(packed.headers));
+  assert.equal(packed.headers["content-length"], undefined);
+  assert.ok(packed.body.length < plain.body.length, `${packed.body.length} B compressed vs ${plain.body.length} B`);
+  const unpacked = JSON.parse(zstdDecompressSync(packed.body).toString("utf8"));
+  assert.equal(unpacked.station, stId);
+  assert.equal(unpacked.workspace, ws);
+
+  // A small answer goes as it is.
+  const small = await adminCall(conn, "GET", "/threads/987654/entries", { "accept-encoding": "zstd" });
+  assert.ok(small.body.length < 512, `small answer: ${small.body.length} B`);
+  assert.equal(small.headers["content-encoding"], undefined);
+  JSON.parse(small.body.toString("utf8"));
+
+  const sessCreate = await adminCall(conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ key: "sess-zstd-1", title: "zstd" })));
+  assert.equal(sessCreate.status, 200, sessCreate.body.toString("utf8"));
+  const created = JSON.parse(sessCreate.body.toString("utf8"));
+  const threadId = Number(typeof created.thread === "object" ? created.thread?.id : created.thread);
+  assert.ok(threadId > 0, sessCreate.body.toString("utf8"));
+
+  // The event stream: compressed from its first byte, every event out whole as it comes (the stream stays open).
+  const sse = await conn.openBi();
+  await writeLine(sse, { method: "GET", path: "/events", headers: { "accept-encoding": "zstd" } });
+  const sseReader = new Reader(sse);
+  const sseHead = await sseReader.line();
+  assert.equal(sseHead.status, 200);
+  assert.equal(sseHead.headers["content-encoding"], "zstd", JSON.stringify(sseHead.headers));
+  assert.equal(sseHead.headers["content-length"], undefined);
+  const z = createZstdDecompress();
+  let text = "";
+  z.on("data", (b: Buffer) => { text += b.toString("utf8"); });
+  if (sseReader.carry.length > 0) z.write(sseReader.carry);
+  const readUntil = async (needle: string, timeoutMs = 8_000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!text.includes(needle) && Date.now() < deadline) {
+      const c = await Promise.race([
+        sse.read(),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`timeout waiting for '${needle}'; got:\n${text}`)), Math.max(100, deadline - Date.now()))),
+      ]);
+      assert.notEqual(c, null, `event stream ended before '${needle}'`);
+      await new Promise<void>((resolve) => z.write(c!, () => resolve()));
+      await new Promise((r) => setImmediate(r));
+    }
+    assert.ok(text.includes(needle), `missing '${needle}' in:\n${text}`);
+  };
+  await readUntil("event: ");
+  const post = await adminCall(conn, "POST", `/threads/${threadId}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "live-zstd-ping" })));
+  assert.equal(post.status, 200, post.body.toString("utf8"));
+  await readUntil("live-zstd-ping");
+  await sse.finish();
+  z.destroy();
+});

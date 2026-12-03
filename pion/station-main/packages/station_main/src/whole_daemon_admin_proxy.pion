@@ -124,6 +124,8 @@ enum AdminStreamMode {
   /// A read handed to the read workers; their answer comes through the pool's doorbell.
   WaitingRead
   SendingBody(AdminBodySendingState)
+  /// A whole answer waiting for its `zstd.compress` (`admin_zstd.pion`).
+  CompressingBody(AdminCompressState)
   SseStreaming(Int)
   Done
 }
@@ -459,6 +461,10 @@ struct AdminStreamState {
   mut mode : AdminStreamMode
   mut rx_buf : Bytes
   mut last_sse_ping_ms : Int64
+  /// The request asked for its answer in zstd (`admin_asks_zstd`).
+  mut wants_zstd : Bool
+  /// The event stream's encoder while it goes compressed.
+  mut sse_zstd : Option[AdminSseZstd]
 }
 
 enum ProxyStreamMode {

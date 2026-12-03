@@ -24,9 +24,10 @@ final class AdbCore {
     static native void send(String json);
 
     /**
-     * Set by android_core.c once it has registered {@link #send}: before then (the process just started, the core's
-     * library not loaded yet) nothing is sent, and the caller is told the core is not running, as it retries
-     * (AdbShare.followSwitch) or answers so, instead of the runtime's UnsatisfiedLinkError for a native not yet bound.
+     * Set by android_core.c once it has registered {@link #send} and its core runs (cleared as the core stops): before
+     * then (the process just started, the core's library not loaded yet, or its engine not started) nothing is sent,
+     * and the caller is told the core is not running, as it retries (AdbShare.followSwitch) or answers so, instead of
+     * the runtime's UnsatisfiedLinkError for a native not yet bound or a call no engine takes.
      */
     static volatile boolean bound;
 

@@ -26,21 +26,27 @@ struct ActivePhone {
   owner_name : String
   device_name : String
   android : String
+  package_name : String
+  pair_open : Bool
   serial : String
   listen_port : Int
   transport_host : String
   transport_port : Int
+  reverse_handoff : Option[Channel[ReverseTunnelHandoff]]
   mut state : adb_proto::AdbStateEvent
   state_wake : host_runtime::Mailbox[Int]
   state_queue : Mutex[Array[String]]
   token : host_runtime::CancelToken
   alive : AtomicInt
-  tunnel_tokens : Mutex[Array[(String, host_runtime::CancelToken)]]
+  tunnel_tokens : Mutex[Array[(String, String, host_runtime::CancelToken)]]
 }
 
 struct ActiveDoor {
   grant_id : String
   port : Int
+  mut adb_server_port : Int
+  mut adb_server_pid : Int
+  mut adb_door_token : Option[host_runtime::CancelToken]
   token : host_runtime::CancelToken
   tunnel_tokens : Array[host_runtime::CancelToken]
 }
@@ -53,6 +59,16 @@ struct ActiveSend {
 enum DeviceCommand {
   // ADB / Phone
   SharePhone(Int, String, String, String, String, String, Int, Channel[Result[SharePhoneResult, String]])
+  SharePhoneReverse(Int, String, String, String, String, Channel[ReverseTunnelHandoff], Channel[Result[SharePhoneResult, String]])
+  OpenPhoneReverseTunnel(String, String, String, String, String, Bool, Option[host_runtime::CancelToken], Int64, Channel[Result[(Int, host_runtime::CancelToken, Channel[Result[Unit, String]]), String]])
+  ResolveAuthorizedPhone(String, String, String, Channel[Result[(String, String), String]])
+  PhoneControlOp(String, String, String, String, Channel[PhoneControlReply])
+  QueryPhoneControlMeta(String, String, Channel[Result[(Bool, String), String]])
+  SetStationId(String)
+  TouchPhoneGrant(String)
+  ReleaseDoorTunnel(String, host_runtime::CancelToken)
+  ClearGrantAdbServer(String, Int)
+  SubscribeDeviceEvents(DeviceEventsQueue)
   PushPhoneState(String, String, String, Channel[Result[Unit, String]])
   UnsharePhone(String, Channel[Result[Unit, String]])
   NotifyPhoneTransportClosed(String, Int64, Int, Channel[Result[Unit, String]])
@@ -62,9 +78,9 @@ enum DeviceCommand {
   ListPhoneGrantsJson(String, String, Channel[String])
 
   // Phone grants, grant server PIDs & doors
-  AskPhoneGrant(grant_proto::PhoneRequestRecord, Channel[Result[grant_proto::PhoneRequestRecord, String]])
+  AskPhoneGrant(String, Channel[Result[String, String]])
   AskPhoneGrantForMcp(String, String, String, String, String, Int64, Channel[Result[String, String]])
-  DecidePhoneGrant(grant_proto::PhoneDecideRequest, Channel[Result[grant_proto::PhoneRequestRecord, String]])
+  DecidePhoneGrant(grant_proto::PhoneDecideRequest, Channel[Result[String, String]])
   RevokePhoneGrant(String, String, String, Channel[Result[Unit, String]])
   RegisterGrantServerPid(String, Int, Channel[Result[Unit, String]])
   OpenGrantDoor(String, String, Int, String, Channel[Result[Int, String]])
@@ -217,9 +233,10 @@ pub fn DevicesService::list_phone_grants_json(self : DevicesService, owner_email
 }
 
 pub fn DevicesService::ask_phone_grant(self : DevicesService, req : grant_proto::PhoneRequestRecord) -> Result[grant_proto::PhoneRequestRecord, String] {
-  let reply : Channel[Result[grant_proto::PhoneRequestRecord, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::AskPhoneGrant(req, reply)) { return Err("devices actor stopped") }
-  reply.recv().unwrap_or(Err("devices actor stopped"))
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::AskPhoneGrant(req.to_json(), reply)) { return Err("devices actor stopped") }
+  let raw = reply.recv().unwrap_or(Err("devices actor stopped"))?
+  grant_proto::PhoneRequestRecord::from_json(raw)
 }
 
 pub fn DevicesService::ask_phone_grant_json(self : DevicesService, raw : String) -> Result[String, String] {
@@ -228,9 +245,10 @@ pub fn DevicesService::ask_phone_grant_json(self : DevicesService, raw : String)
 }
 
 pub fn DevicesService::decide_phone_grant(self : DevicesService, req : grant_proto::PhoneDecideRequest) -> Result[grant_proto::PhoneRequestRecord, String] {
-  let reply : Channel[Result[grant_proto::PhoneRequestRecord, String]] = Channel::new(1)
+  let reply : Channel[Result[String, String]] = Channel::new(1)
   if !self.mailbox.send(DeviceCommand::DecidePhoneGrant(req, reply)) { return Err("devices actor stopped") }
-  reply.recv().unwrap_or(Err("devices actor stopped"))
+  let raw = reply.recv().unwrap_or(Err("devices actor stopped"))?
+  grant_proto::PhoneRequestRecord::from_json(raw)
 }
 
 pub fn DevicesService::decide_phone_grant_json(self : DevicesService, raw : String) -> Result[String, String] {
@@ -613,10 +631,17 @@ pub fn DevicesService::post_mode(self : DevicesService, req : rig_proto::ModeSwi
 
 fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
   match cmd {
-    DeviceCommand::SharePhone(conn_fd, _, _, _, _, _, _, reply) => {
-      tcp_close(w, conn_fd)
-      let _ = reply.send(Err(reason))
-    }
+    DeviceCommand::SharePhone(conn_fd, _, _, _, _, _, _, reply) => { tcp_close(w, conn_fd); let _ = reply.send(Err(reason)) }
+    DeviceCommand::SharePhoneReverse(conn_fd, _, _, _, _, ch, reply) => { tcp_close(w, conn_fd); ch.close(); let _ = reply.send(Err(reason)) }
+    DeviceCommand::OpenPhoneReverseTunnel(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ResolveAuthorizedPhone(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::PhoneControlOp(_, _, _, _, reply) => { let _ = reply.send(PhoneControlReply::{ status: 503, body: phone_msg_json(reason) }) }
+    DeviceCommand::QueryPhoneControlMeta(_, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::SetStationId(_) => ()
+    DeviceCommand::TouchPhoneGrant(_) => ()
+    DeviceCommand::ReleaseDoorTunnel(_, _) => ()
+    DeviceCommand::ClearGrantAdbServer(_, _) => ()
+    DeviceCommand::SubscribeDeviceEvents(_) => ()
     DeviceCommand::PushPhoneState(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::UnsharePhone(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::NotifyPhoneTransportClosed(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
@@ -695,17 +720,18 @@ fn run_devices_actor(
   let sends : Map[String, ActiveSend] = Map::new()
   let rigs : Map[String, RigState] = Map::new()
   let rig_tunnels : Map[Int64, ActiveRigTunnel] = Map::new()
+  let event_subs : Array[DeviceEventsQueue] = []
   let mut next_id : Int64 = 1L
 
+  if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(clock_now_ms(w)) }
   let _ = ready.send(Ok(()))
-
   scope(w, fn(s : Scope) -> Unit {
+    let mut has_active_tunnels = false
     while !host_runtime::cancelled(token) {
-      let wait_ms = next_rig_expiry_wait_ms(rigs, rig_tunnels, clock_now_ms(w))
-      let batch = match reactor.wait(w, wait_ms) {
-        Ok(b) => b
-        Err(_) => break
-      }
+      let rig_wait = next_rig_expiry_wait_ms(rigs, rig_tunnels, clock_now_ms(w))
+      let phone_wait = if has_active_tunnels { 250 } else { 1000 }
+      let wait_ms = if rig_wait < phone_wait { rig_wait } else { phone_wait }
+      let batch = match reactor.wait(w, wait_ms) { Ok(b) => b; Err(_) => break }
       let mut stop = false
       for ev in batch {
         match ev {
@@ -717,7 +743,7 @@ fn run_devices_actor(
                 None => break
                 Some(cmd) => {
                   next_id = next_id + 1L
-                  handle_command(w, s, cfg, store, mailbox, token, phones, retired_phones, doors, grant_server_pids, sends, rigs, rig_tunnels, next_id, cmd)
+                  handle_command(w, s, cfg, store, mailbox, token, phones, retired_phones, doors, grant_server_pids, sends, rigs, rig_tunnels, event_subs, next_id, cmd)
                 }
               }
             }
@@ -726,26 +752,20 @@ fn run_devices_actor(
         if stop { break }
       }
       if stop { break }
+      let t_ms = clock_now_ms(w)
       if rig_tunnels.length() > 0 {
-        let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, clock_now_ms(w) / 1000L)
+        let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, t_ms / 1000L)
       }
+      if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(t_ms) }
+      has_active_tunnels = sweep_expired_phone_tunnels(store, doors, phones, event_subs, t_ms, t_ms / 1000L)
     }
-    // Close mailbox & drain EVERY remaining command directly from the underlying channel via `try_recv()`
-    // BEFORE joining workers, preventing listener/door workers from deadlocking on `reply.recv()`.
     mailbox.stop()
     while true {
-      match mailbox.try_recv() {
-        Ok(Some(cmd)) => reject_command(w, cmd, "devices actor shutting down")
-        Ok(None) => break
-        Err(_) => break
-      }
+      match mailbox.try_recv() { Ok(Some(cmd)) => reject_command(w, cmd, "devices actor shutting down"); _ => break }
     }
     for k in phones.keys() {
       match phones.get(k) {
-        Some(ph) => {
-          host_runtime::cancel(ph.token)
-          ph.state_wake.stop()
-        }
+        Some(ph) => { host_runtime::cancel(ph.token); ph.state_wake.stop(); match ph.reverse_handoff { Some(ch) => ch.close(); None => () } }
         None => ()
       }
     }
@@ -753,23 +773,14 @@ fn run_devices_actor(
       match doors.get(k) {
         Some(d) => {
           host_runtime::cancel(d.token)
+          match d.adb_door_token { Some(t) => host_runtime::cancel(t); None => () }
           for ct in d.tunnel_tokens { host_runtime::cancel(ct) }
         }
         None => ()
       }
     }
-    for k in sends.keys() {
-      match sends.get(k) {
-        Some(st) => host_runtime::cancel(st.token)
-        None => ()
-      }
-    }
-    for k in rig_tunnels.keys() {
-      match rig_tunnels.get(k) {
-        Some(t) => host_runtime::cancel(t.token)
-        None => ()
-      }
-    }
+    for k in sends.keys() { match sends.get(k) { Some(st) => host_runtime::cancel(st.token); None => () } }
+    for k in rig_tunnels.keys() { match rig_tunnels.get(k) { Some(t) => host_runtime::cancel(t.token); None => () } }
   })
 
   for k in phones.keys() {
