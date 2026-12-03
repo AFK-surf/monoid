@@ -4607,3 +4607,776 @@ test "d123: multi-profile auth failover chain p1 -> p2 -> p3 still succeeds" {
   assert_run(is_some(a.turn), "turn running on p3")
   assert_run_rt_clean(s.actors.host.rt)
 }
+
+test "stall_retry: before output resends original prompt, after output prompts GO_ON_AFTER_STALL, and resets on completion" {
+  let s = r2_new()
+  let mut pending_left = true
+  let mut open_calls = 0
+  let mut notices = 0
+  let responder = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.held" || f == "store.getSession" || f == "agent.holding" || f == "deps.coldAfresh" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "agent.busy" {
+      return Some(Ok(sessions_core::jbool(is_some(get_actor(s.actors, "s1").turn))))
+    }
+    if f == "store.hasPending" {
+      return Some(Ok(sessions_core::jbool(pending_left)))
+    }
+    if f == "node.pendingAndFormat" {
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            (
+              "pending",
+              base_codec::json_arr([
+                base_codec::json_obj([
+                  ("handed", sessions_core::jstr("m1")),
+                  ("authorKind", sessions_core::jstr("person")),
+                  ("thread", sessions_core::jstr("th1")),
+                  ("surface", sessions_core::jstr("stillfail")),
+                ]),
+              ]),
+            ),
+            ("text", sessions_core::jstr("ORIG_STALL_PROMPT")),
+            ("widgets", base_codec::json_arr([])),
+          ]),
+        ),
+      )
+    }
+    if f == "store.markDelivered" {
+      pending_left = false
+      return Some(Ok(sessions_core::jint(1)))
+    }
+    if f == "node.open" {
+      open_calls = open_calls + 1
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            ("handle", sessions_core::jint(open_calls)),
+            ("generation", sessions_core::jint(open_calls)),
+            ("runtime", sessions_core::jstr("agy")),
+            ("profile", sessions_core::jstr("ag1")),
+            ("identity", base_codec::json_obj([])),
+          ]),
+        ),
+      )
+    }
+    if f == "node.withChoices" {
+      return Some(Ok(base_codec::json_obj([("text", args[0]), ("told", base_codec::json_null())])))
+    }
+    if f == "node.prompt" || f == "node.timed" {
+      return Some(Ok(args[0]))
+    }
+    if f == "node.words" {
+      if args.length() >= 1 && opt_str_is(sessions_core::str_of(Some(args[0])), "GO_ON_AFTER_STALL") {
+        return Some(Ok(sessions_core::jstr("GO_ON_AFTER_STALL_WORDS")))
+      }
+      return Some(Ok(sessions_core::jstr("OTHER_WORDS")))
+    }
+    if f == "node.notice" {
+      notices = notices + 1
+      return Some(Ok(base_codec::json_null()))
+    }
+    if f == "node.uuid" {
+      return Some(Ok(sessions_core::jstr("turn-stall-" + open_calls.to_string())))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+
+  // Start initial turn
+  s.actors.heard("{\"call\":1,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":1000}", s.disp)
+  s.drive(responder)
+  assert_run(open_calls == 1, "initial agy open")
+
+  // Case 1: stall BEFORE any model output (only phase event or none) -> resends original prompt without failure notice
+  s.actors.heard(
+    "{\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"Antigravity CLI heard nothing from its model for 4 minutes with no tool running: its process was ended\",\"stalled\":true}},\"generation\":1,\"actor\":\"s1\",\"read\":null,\"now\":250000}",
+    s.disp,
+  )
+  s.drive(responder)
+  let a = get_actor(s.actors, "s1")
+  assert_run(open_calls == 2, "zero-output stall opens fresh process")
+  assert_run(a.stall_retries == 1, "stall_retries incremented to 1")
+  assert_run(notices == 0, "no failure notice posted on auto-retry")
+  assert_run(d103_count(s, "agent.prompt") == 2 && d103_prompted(s, ["ORIG_STALL_PROMPT"]), "zero-output stall resends original prompt")
+
+  // Case 2: model emits live output on retry #1, then stalls mid-turn -> prompts GO_ON_AFTER_STALL
+  s.actors.heard(
+    "{\"event\":{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"txt:1\",\"field\":\"text\",\"text\":\"working\"}},\"generation\":2,\"actor\":\"s1\",\"now\":255000}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(a.turn_had_output, "delta marks turn_had_output")
+  s.actors.heard(
+    "{\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"Antigravity CLI heard nothing from its model for 4 minutes with no tool running: its process was ended\",\"stalled\":true}},\"generation\":2,\"actor\":\"s1\",\"read\":null,\"now\":500000}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(open_calls == 3, "mid-turn stall opens process #3")
+  assert_run(a.stall_retries == 2, "stall_retries incremented to 2")
+  assert_run(notices == 0, "still no failure notice posted on retry #2")
+  assert_run(d103_count(s, "agent.prompt") == 3 && d103_prompted(s, ["GO_ON_AFTER_STALL_WORDS"]), "mid-turn stall prompts GO_ON_AFTER_STALL")
+
+  // Successful completion resets stall_retries to 0
+  match a.turn {
+    Some(t) => t.declared = Some(base_codec::json_obj([("kind", sessions_core::jstr("all_done"))]))
+    None => panic("expected active turn on retry #2")
+  }
+  s.actors.heard(
+    "{\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"completed\"}},\"generation\":3,\"actor\":\"s1\",\"read\":null,\"now\":505000}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(a.stall_retries == 0, "completed turn resets stall_retries to 0")
+  assert_run(s.actors.current.gen.counters.active == 0, "active == 0")
+  assert_run_rt_clean(s.actors.host.rt)
+}
+
+test "stall_retry: exhausts STALL_RETRY_MOST and posts failure notice; non-stalled network failure does not auto-retry" {
+  let s = r2_new()
+  let mut pending_left = true
+  let mut open_calls = 0
+  let mut notices = 0
+  let responder = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.held" || f == "store.getSession" || f == "agent.holding" || f == "deps.coldAfresh" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "agent.busy" {
+      return Some(Ok(sessions_core::jbool(is_some(get_actor(s.actors, "s1").turn))))
+    }
+    if f == "store.hasPending" {
+      return Some(Ok(sessions_core::jbool(pending_left)))
+    }
+    if f == "node.pendingAndFormat" {
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            (
+              "pending",
+              base_codec::json_arr([
+                base_codec::json_obj([
+                  ("handed", sessions_core::jstr("m1")),
+                  ("authorKind", sessions_core::jstr("person")),
+                  ("thread", sessions_core::jstr("th1")),
+                  ("surface", sessions_core::jstr("stillfail")),
+                ]),
+              ]),
+            ),
+            ("text", sessions_core::jstr("TRY_WORK")),
+            ("widgets", base_codec::json_arr([])),
+          ]),
+        ),
+      )
+    }
+    if f == "store.markDelivered" {
+      pending_left = false
+      return Some(Ok(sessions_core::jint(1)))
+    }
+    if f == "node.open" {
+      open_calls = open_calls + 1
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            ("handle", sessions_core::jint(open_calls)),
+            ("generation", sessions_core::jint(open_calls)),
+            ("runtime", sessions_core::jstr("agy")),
+            ("profile", sessions_core::jstr("ag1")),
+            ("identity", base_codec::json_obj([])),
+          ]),
+        ),
+      )
+    }
+    if f == "node.withChoices" {
+      return Some(Ok(base_codec::json_obj([("text", args[0]), ("told", base_codec::json_null())])))
+    }
+    if f == "node.prompt" || f == "node.timed" {
+      return Some(Ok(args[0]))
+    }
+    if f == "node.words" {
+      return Some(Ok(sessions_core::jstr("FAILURE_OR_GO_ON")))
+    }
+    if f == "node.notice" {
+      notices = notices + 1
+      return Some(Ok(base_codec::json_null()))
+    }
+    if f == "node.uuid" {
+      return Some(Ok(sessions_core::jstr("turn-exh-" + open_calls.to_string())))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+
+  s.actors.heard("{\"call\":1,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":1000}", s.disp)
+  s.drive(responder)
+  assert_run(open_calls == 1, "initial open")
+
+  // Stall #1 -> retry #1 (open 2)
+  s.actors.heard(
+    "{\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}},\"generation\":1,\"actor\":\"s1\",\"read\":null,\"now\":2000}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(open_calls == 2 && notices == 0, "stall #1 retries silently")
+
+  // Stall #2 -> retry #2 (open 3)
+  s.actors.heard(
+    "{\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}},\"generation\":2,\"actor\":\"s1\",\"read\":null,\"now\":3000}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(open_calls == 3 && notices == 0, "stall #2 retries silently")
+
+  // Stall #3 -> retries exhausted -> stops retrying, resets counter, posts failure notice
+  s.actors.heard(
+    "{\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}},\"generation\":3,\"actor\":\"s1\",\"read\":null,\"now\":4000}",
+    s.disp,
+  )
+  s.drive(responder)
+  let a = get_actor(s.actors, "s1")
+  assert_run(open_calls == 3, "stall #3 must not open a 4th process")
+  assert_run(notices == 1, "stall #3 posts failure notice")
+  assert_run(a.stall_retries == 0, "exhausted stall resets stall_retries to 0")
+  assert_run(!is_some(a.turn), "no turn active after stall exhaustion")
+
+  // Process exit delivers closed right after turnEnded in OwnProcessSession.exited()
+  s.actors.heard("{\"event\":{\"type\":\"closed\"},\"generation\":3,\"actor\":\"s1\",\"now\":4010}", s.disp)
+  s.drive(responder)
+
+  // Non-stalled network failure must NOT auto-retry
+  pending_left = true
+  s.actors.heard("{\"call\":2,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":5000}", s.disp)
+  s.drive(responder)
+  assert_run(open_calls == 4, "fresh turn opened")
+  s.actors.heard(
+    "{\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"connection reset\"}},\"generation\":4,\"actor\":\"s1\",\"read\":null,\"now\":6000}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(open_calls == 4, "non-stalled network error does not auto-retry")
+  assert_run(notices == 2, "non-stalled network error posts failure notice immediately")
+  assert_run(s.actors.current.gen.counters.active == 0, "active == 0")
+  assert_run_rt_clean(s.actors.host.rt)
+}
+
+test "stall_retry: loadReplay rolls back ghost steps, tool progress resets streak up to STALL_RETRY_TOTAL_MOST, overload isolated" {
+  let s = r2_new()
+  let mut pending_left = true
+  let mut open_calls = 0
+  let mut notices = 0
+  let prompt_resends : Array[Bool] = []
+  let responder = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.held" || f == "store.getSession" || f == "agent.holding" || f == "deps.coldAfresh" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "agent.busy" {
+      return Some(Ok(sessions_core::jbool(is_some(get_actor(s.actors, "s1").turn))))
+    }
+    if f == "agent.prompt" {
+      let is_resend = args.length() >= 3 && is_opt_json_true(sessions_core::jget(args[2], "resend"))
+      prompt_resends.push(is_resend)
+      return Some(Ok(base_codec::json_null()))
+    }
+    if f == "store.hasPending" {
+      return Some(Ok(sessions_core::jbool(pending_left)))
+    }
+    if f == "node.pendingAndFormat" {
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            (
+              "pending",
+              base_codec::json_arr([
+                base_codec::json_obj([
+                  ("handed", sessions_core::jstr("m1")),
+                  ("authorKind", sessions_core::jstr("person")),
+                  ("thread", sessions_core::jstr("th1")),
+                  ("surface", sessions_core::jstr("stillfail")),
+                ]),
+              ]),
+            ),
+            ("text", sessions_core::jstr("LONG_TASK_PROMPT")),
+            ("widgets", base_codec::json_arr([])),
+          ]),
+        ),
+      )
+    }
+    if f == "store.markDelivered" {
+      pending_left = false
+      return Some(Ok(sessions_core::jint(1)))
+    }
+    if f == "node.requeue" {
+      return Some(Ok(sessions_core::jint(0)))
+    }
+    if f == "node.withChoices" {
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            ("text", args[0]),
+            ("told", base_codec::json_null()),
+          ]),
+        ),
+      )
+    }
+    if f == "node.words" {
+      return Some(Ok(sessions_core::jstr("WORD:" + sessions_core::str_of(Some(args[0])).unwrap_or(""))))
+    }
+    if f == "node.open" {
+      open_calls = open_calls + 1
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            ("handle", sessions_core::jint(200 + open_calls)),
+            ("generation", sessions_core::jint(open_calls)),
+            ("runtime", sessions_core::jstr("agy")),
+            ("profile", sessions_core::jstr("p1")),
+            ("identity", base_codec::json_obj([])),
+          ]),
+        ),
+      )
+    }
+    if f == "node.uuid" {
+      return Some(Ok(sessions_core::jstr("turn-prog-" + open_calls.to_string())))
+    }
+    if f == "node.notice" {
+      notices = notices + 1
+      return Some(Ok(base_codec::json_null()))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+
+  // Kick initial turn (generation 1)
+  s.actors.heard("{\"call\":1,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":1000}", s.disp)
+  s.drive(responder)
+  let a = get_actor(s.actors, "s1")
+  assert_run(open_calls == 1 && is_some(a.turn), "initial turn started")
+  assert_run(prompt_resends.length() == 1 && !prompt_resends[0], "initial prompt is not a resend")
+
+  // Four isolated stalls, each followed by:
+  // 1) a ghost replay confirmed by `loadReplay` (rolls back turn_had_output, tools_count, stall_retries)
+  // 2) a real tool start + end (resets stall_retries to 0 while keeping stall_reopens)
+  let mut gen = 1
+  for i in 1..<5 {
+    let ts = i * 10000
+    s.actors.heard(
+      "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":" + ts.to_string() + ",\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}}}",
+      s.disp,
+    )
+    s.drive(responder)
+    gen = gen + 1
+    assert_run(
+      a.stall_retries == 1 && a.stall_reopens == i && is_some(a.turn),
+      "stall " + i.to_string() + " reopened with stall_retries=1 and stall_reopens=" + i.to_string(),
+    )
+    if i == 1 {
+      assert_run(prompt_resends[prompt_resends.length() - 1], "zero-output stall reopen passes resend=true")
+    } else {
+      assert_run(!prompt_resends[prompt_resends.length() - 1], "mid-turn GO_ON_AFTER_STALL reopen does not set resend=true")
+    }
+    // Ghost history replay tool start + end, followed by confirmed loadReplay event:
+    let gtid = "ghost-" + i.to_string()
+    s.actors.heard(
+      "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":" + (ts + 200).to_string() + ",\"event\":{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"step\":\"tool\",\"id\":\"" + gtid + "\",\"tool\":\"view_file\"}}}",
+      s.disp,
+    )
+    s.actors.heard(
+      "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":" + (ts + 300).to_string() + ",\"event\":{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"" + gtid + "\"}}}",
+      s.disp,
+    )
+    s.actors.heard(
+      "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":" + (ts + 350).to_string() + ",\"event\":{\"type\":\"loadReplay\",\"id\":\"prompt:g" + i.to_string() + "\"}}",
+      s.disp,
+    )
+    s.drive(responder)
+    let tools_after_replay = match a.turn {
+      Some(t) => t.tools_count
+      None => -1
+    }
+    assert_run(
+      a.stall_retries == 1 && !a.turn_had_output && tools_after_replay == 0,
+      "confirmed loadReplay rolls back stall_retries, turn_had_output, and tools_count",
+    )
+
+    // Real tool start + end resets stall_retries to 0, while preserving stall_reopens.
+    let tid = "tool-" + i.to_string()
+    s.actors.heard(
+      "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":" + (ts + 1000).to_string() + ",\"event\":{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"step\":\"tool\",\"id\":\"" + tid + "\",\"tool\":\"bash\"}}}",
+      s.disp,
+    )
+    s.drive(responder)
+    assert_run(a.stall_retries == 1 && a.turn_had_output, "real tool start marks turn_had_output without resetting stall_retries")
+    s.actors.heard(
+      "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":" + (ts + 2000).to_string() + ",\"event\":{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"" + tid + "\"}}}",
+      s.disp,
+    )
+    s.drive(responder)
+    assert_run(
+      a.stall_retries == 0 && a.stall_reopens == i,
+      "real tool completion resets stall_retries to 0 while keeping stall_reopens=" + i.to_string(),
+    )
+  }
+  assert_run(notices == 0, "no failure notice while within STALL_RETRY_TOTAL_MOST (4)")
+
+  // 5th stall hits STALL_RETRY_TOTAL_MOST (4) even though stall_retries was reset to 0 by tool progress!
+  s.actors.heard(
+    "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":50000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}}}",
+    s.disp,
+  )
+  s.drive(responder)
+  s.actors.heard("{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":50001,\"event\":{\"type\":\"closed\"}}", s.disp)
+  s.drive(responder)
+  assert_run(
+    notices == 1 && a.stall_retries == 0 && a.stall_reopens == 0 && !is_some(a.turn),
+    "5th stall exhausts STALL_RETRY_TOTAL_MOST (4) even with tool progress and posts notice",
+  )
+
+  // Fresh prompt chain: verify overload and stall do not reset each other.
+  pending_left = true
+  s.actors.heard("{\"call\":2,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":60000}", s.disp)
+  s.drive(responder)
+  gen = gen + 1
+  assert_run(is_some(a.turn) && a.stall_retries == 0 && a.stall_reopens == 0, "fresh chain started")
+
+  s.actors.heard(
+    "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":61000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}}}",
+    s.disp,
+  )
+  s.drive(responder)
+  gen = gen + 1
+  assert_run(a.stall_retries == 1 && a.stall_reopens == 1 && a.overloads == 0, "first stall sets stall_retries=1")
+
+  s.actors.heard(
+    "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":62000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"overloaded\",\"message\":\"529\"}}}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(
+    a.overloads == 1 && a.stall_retries == 1 && a.stall_reopens == 1 && !is_some(a.turn),
+    "overload preserves stall_retries and stall_reopens while waiting to retry",
+  )
+
+  pending_left = true
+  s.actors.heard("{\"call\":3,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":80000}", s.disp)
+  s.drive(responder)
+  assert_run(
+    a.overloads == 1 && a.stall_retries == 1 && a.stall_reopens == 1 && is_some(a.turn),
+    "retry turn after overload preserves stall counters",
+  )
+
+  s.actors.heard(
+    "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":85000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}}}",
+    s.disp,
+  )
+  s.drive(responder)
+  gen = gen + 1
+  assert_run(a.stall_retries == 2 && a.stall_reopens == 2 && a.overloads == 1, "second stall preserves overloads and reaches cap 2")
+
+  let before_exhaust = notices
+  s.actors.heard(
+    "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":90000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}}}",
+    s.disp,
+  )
+  s.drive(responder)
+  s.actors.heard("{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":90001,\"event\":{\"type\":\"closed\"}}", s.disp)
+  s.drive(responder)
+  assert_run(
+    notices == before_exhaust + 1 && a.stall_retries == 0 && a.stall_reopens == 0 && a.overloads == 0 && !is_some(a.turn),
+    "exhausted after alternating overload+stall without infinite loop",
+  )
+  assert_run_rt_clean(s.actors.host.rt)
+}
+
+test "stall_retry: snapshot and adopt carry stall counters and zero-output resend state across handover" {
+  // Part A: 4 reopens used before handover -> adopted mid-turn -> 5th stall exhausts STALL_RETRY_TOTAL_MOST without opening process 6.
+  let s1 = r2_new()
+  let mut pending_left = true
+  let mut open_calls = 0
+  let mut notices = 0
+  let responder1 = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.held" || f == "store.getSession" || f == "agent.holding" || f == "deps.coldAfresh" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "agent.busy" {
+      return Some(Ok(sessions_core::jbool(is_some(get_actor(s1.actors, "s1").turn))))
+    }
+    if f == "store.hasPending" {
+      return Some(Ok(sessions_core::jbool(pending_left)))
+    }
+    if f == "node.pendingAndFormat" {
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            (
+              "pending",
+              base_codec::json_arr([
+                base_codec::json_obj([
+                  ("handed", sessions_core::jstr("m1")),
+                  ("authorKind", sessions_core::jstr("person")),
+                  ("thread", sessions_core::jstr("th1")),
+                  ("surface", sessions_core::jstr("stillfail")),
+                ]),
+              ]),
+            ),
+            ("text", sessions_core::jstr("HANDOVER_PROMPT")),
+            ("widgets", base_codec::json_arr([])),
+          ]),
+        ),
+      )
+    }
+    if f == "store.markDelivered" {
+      pending_left = false
+      return Some(Ok(sessions_core::jint(1)))
+    }
+    if f == "node.requeue" {
+      return Some(Ok(sessions_core::jint(0)))
+    }
+    if f == "node.withChoices" {
+      return Some(Ok(base_codec::json_obj([("text", args[0]), ("told", base_codec::json_null())])))
+    }
+    if f == "node.words" {
+      return Some(Ok(sessions_core::jstr("WORD:" + sessions_core::str_of(Some(args[0])).unwrap_or(""))))
+    }
+    if f == "node.open" {
+      open_calls = open_calls + 1
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            ("handle", sessions_core::jint(300 + open_calls)),
+            ("generation", sessions_core::jint(open_calls)),
+            ("runtime", sessions_core::jstr("agy")),
+            ("profile", sessions_core::jstr("p1")),
+            ("identity", base_codec::json_obj([])),
+          ]),
+        ),
+      )
+    }
+    if f == "node.uuid" {
+      return Some(Ok(sessions_core::jstr("turn-ho-" + open_calls.to_string())))
+    }
+    if f == "node.notice" {
+      notices = notices + 1
+      return Some(Ok(base_codec::json_null()))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+
+  s1.actors.heard("{\"call\":1,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":1000}", s1.disp)
+  s1.drive(responder1)
+  let a1 = get_actor(s1.actors, "s1")
+  let mut gen = 1
+  for i in 1..<5 {
+    let ts = i * 10000
+    s1.actors.heard(
+      "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":" + ts.to_string() + ",\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}}}",
+      s1.disp,
+    )
+    s1.drive(responder1)
+    gen = gen + 1
+    let tid = "ht-" + i.to_string()
+    s1.actors.heard(
+      "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":" + (ts + 1000).to_string() + ",\"event\":{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"step\":\"tool\",\"id\":\"" + tid + "\",\"tool\":\"bash\"}}}",
+      s1.disp,
+    )
+    s1.actors.heard(
+      "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":" + (ts + 2000).to_string() + ",\"event\":{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"" + tid + "\"}}}",
+      s1.disp,
+    )
+    s1.drive(responder1)
+  }
+  assert_run(open_calls == 5 && a1.stall_reopens == 4 && a1.stall_retries == 0, "4 reopens used before handover")
+  let snap1 = s1.actors.current.snapshot(a1)
+
+  // Adopt into a fresh station after handover
+  let s2 = r2_new()
+  let mut open_calls2 = 0
+  let mut notices2 = 0
+  let responder2 = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.held" || f == "store.getSession" || f == "agent.holding" || f == "deps.coldAfresh" || f == "store.hasPending" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "agent.busy" {
+      return Some(Ok(sessions_core::jbool(is_some(get_actor(s2.actors, "s1").turn))))
+    }
+    if f == "node.open" {
+      open_calls2 = open_calls2 + 1
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            ("handle", sessions_core::jint(400 + open_calls2)),
+            ("generation", sessions_core::jint(10 + open_calls2)),
+            ("runtime", sessions_core::jstr("agy")),
+            ("profile", sessions_core::jstr("p1")),
+            ("identity", base_codec::json_obj([])),
+          ]),
+        ),
+      )
+    }
+    if f == "node.notice" {
+      notices2 = notices2 + 1
+      return Some(Ok(base_codec::json_null()))
+    }
+    let _ = args
+    Some(Ok(base_codec::json_null()))
+  }
+  let a2 = s2.actors.actor("s1", "agy")
+  s2.actors.current.adopt(
+    a2,
+    snap1,
+    base_codec::json_obj([("handle", sessions_core::jint(305)), ("generation", sessions_core::jint(5))]),
+    sessions_core::jstr("p1"),
+    base_codec::json_obj([]),
+  )
+  assert_run(a2.stall_reopens == 4 && a2.stall_retries == 0 && a2.turn_had_output, "adopted preserves stall_reopens=4")
+  s2.actors.heard(
+    "{\"actor\":\"s1\",\"generation\":5,\"now\":50000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}}}",
+    s2.disp,
+  )
+  s2.drive(responder2)
+  assert_run(
+    open_calls2 == 0 && notices2 == 1 && a2.stall_reopens == 0 && !is_some(a2.turn),
+    "5th stall after handover hits STALL_RETRY_TOTAL_MOST without opening process 6",
+  )
+
+  // Part B: zero-output mid-turn handover preserves turn_had_output=false and turn_text so next stall resends original prompt with resend=true.
+  let s3 = r2_new()
+  let mut pending3 = true
+  let mut opens3 = 0
+  let prompts3 : Array[(String, Bool)] = []
+  let responder3 = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.held" || f == "store.getSession" || f == "agent.holding" || f == "deps.coldAfresh" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "agent.busy" {
+      return Some(Ok(sessions_core::jbool(is_some(get_actor(s3.actors, "s3").turn))))
+    }
+    if f == "store.hasPending" {
+      return Some(Ok(sessions_core::jbool(pending3)))
+    }
+    if f == "node.pendingAndFormat" {
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            (
+              "pending",
+              base_codec::json_arr([
+                base_codec::json_obj([
+                  ("handed", sessions_core::jstr("m3")),
+                  ("authorKind", sessions_core::jstr("person")),
+                  ("thread", sessions_core::jstr("th3")),
+                  ("surface", sessions_core::jstr("stillfail")),
+                ]),
+              ]),
+            ),
+            ("text", sessions_core::jstr("ZERO_OUT_HANDOVER")),
+            ("widgets", base_codec::json_arr([])),
+          ]),
+        ),
+      )
+    }
+    if f == "store.markDelivered" {
+      pending3 = false
+      return Some(Ok(sessions_core::jint(1)))
+    }
+    if f == "node.requeue" {
+      return Some(Ok(sessions_core::jint(0)))
+    }
+    if f == "node.withChoices" {
+      return Some(Ok(base_codec::json_obj([("text", args[0]), ("told", base_codec::json_null())])))
+    }
+    if f == "node.words" {
+      return Some(Ok(sessions_core::jstr("WORD:" + sessions_core::str_of(Some(args[0])).unwrap_or(""))))
+    }
+    if f == "node.open" {
+      opens3 = opens3 + 1
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            ("handle", sessions_core::jint(500 + opens3)),
+            ("generation", sessions_core::jint(opens3)),
+            ("runtime", sessions_core::jstr("agy")),
+            ("profile", sessions_core::jstr("p1")),
+            ("identity", base_codec::json_obj([])),
+          ]),
+        ),
+      )
+    }
+    if f == "node.uuid" {
+      return Some(Ok(sessions_core::jstr("turn-zho-" + opens3.to_string())))
+    }
+    if f == "agent.prompt" {
+      let txt = sessions_core::str_of(Some(args[1])).unwrap_or("")
+      let rs = args.length() >= 3 && is_opt_json_true(sessions_core::jget(args[2], "resend"))
+      prompts3.push((txt, rs))
+      return Some(Ok(base_codec::json_null()))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+  s3.actors.heard("{\"call\":1,\"actor\":\"s3\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":1000}", s3.disp)
+  s3.drive(responder3)
+  let a3 = get_actor(s3.actors, "s3")
+  assert_run(!a3.turn_had_output && a3.turn_text == "ZERO_OUT_HANDOVER", "zero-output before handover")
+  let snap3 = s3.actors.current.snapshot(a3)
+
+  let s4 = r2_new()
+  let mut opens4 = 0
+  let prompts4 : Array[(String, Bool)] = []
+  let responder4 = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.held" || f == "store.getSession" || f == "agent.holding" || f == "deps.coldAfresh" || f == "store.hasPending" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "agent.busy" {
+      return Some(Ok(sessions_core::jbool(is_some(get_actor(s4.actors, "s3").turn))))
+    }
+    if f == "node.requeue" {
+      return Some(Ok(sessions_core::jint(0)))
+    }
+    if f == "node.withChoices" {
+      return Some(Ok(base_codec::json_obj([("text", args[0]), ("told", base_codec::json_null())])))
+    }
+    if f == "node.open" {
+      opens4 = opens4 + 1
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            ("handle", sessions_core::jint(600 + opens4)),
+            ("generation", sessions_core::jint(10 + opens4)),
+            ("runtime", sessions_core::jstr("agy")),
+            ("profile", sessions_core::jstr("p1")),
+            ("identity", base_codec::json_obj([])),
+          ]),
+        ),
+      )
+    }
+    if f == "node.uuid" {
+      return Some(Ok(sessions_core::jstr("turn-zho-after-" + opens4.to_string())))
+    }
+    if f == "agent.prompt" {
+      let txt = sessions_core::str_of(Some(args[1])).unwrap_or("")
+      let rs = args.length() >= 3 && is_opt_json_true(sessions_core::jget(args[2], "resend"))
+      prompts4.push((txt, rs))
+      return Some(Ok(base_codec::json_null()))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+  let a4 = s4.actors.actor("s3", "agy")
+  s4.actors.current.adopt(
+    a4,
+    snap3,
+    base_codec::json_obj([("handle", sessions_core::jint(501)), ("generation", sessions_core::jint(1))]),
+    sessions_core::jstr("p1"),
+    base_codec::json_obj([]),
+  )
+  assert_run(!a4.turn_had_output && a4.turn_text == "ZERO_OUT_HANDOVER", "adopted preserves zero-output state and turn_text")
+  s4.actors.heard(
+    "{\"actor\":\"s3\",\"generation\":1,\"now\":5000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}}}",
+    s4.disp,
+  )
+  s4.drive(responder4)
+  assert_run(
+    opens4 == 1 && prompts4.length() == 1 && prompts4[0].0 == "ZERO_OUT_HANDOVER" && prompts4[0].1,
+    "zero-output stall after handover resends original prompt with resend=true",
+  )
+  assert_run_rt_clean(s1.actors.host.rt)
+  assert_run_rt_clean(s2.actors.host.rt)
+  assert_run_rt_clean(s3.actors.host.rt)
+  assert_run_rt_clean(s4.actors.host.rt)
+}

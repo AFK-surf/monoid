@@ -307,3 +307,172 @@ test "button_node with across and ends_give centers icon and words cleanly withi
   assert_true(save_w.0 >= save_btn.0 && save_w.0 + save_w.2 <= save_btn.0 + save_btn.2 + 0.5)
   assert_eq(t.audit(), [])
 }
+
+
+///|
+test "button_node keeps content centered inside its drawn pill on every frame across alignments" {
+  let layouts : Array[(String, @view.Along, Bool)] = [
+    ("right", End, false),
+    ("left", Start, false),
+    ("center", Middle, false),
+    ("across", Start, true),
+  ]
+  for lay in layouts {
+    let (name, align, across) = lay
+    let label = @signals.signal("复制这张长图片")
+    let t = @ui.Tester::new(fn(_c) {  }, w=400.0, h=140.0)
+    t.check_looks(false)
+    @ui.set_view_app(fn(root) {
+      @ui.set_tree_theme(ui_theme_now)
+      root.box(fn(col) {
+        col.width(Is(Some(360.0))).padding(Is((20.0, 20.0, 20.0, 20.0))).lines_up(Is(Some(align))) |> ignore
+        button_node(col, fn() { label.get() }, fn() {  }, tone=Primary, icon="copy", across~) |> ignore
+      })
+      |> ignore
+    })
+    t.draw()
+    t.run_for(@ui.move_most_ms)
+    label.set("已复制")
+    t.frame()
+    for step in 0..<10 {
+      if step > 0 {
+        t.run_for(@ui.move_most_ms / 10.0)
+      }
+      let rs = t.drawn_rects().filter(fn(r) { (r.3 - button_height()).abs() < 0.5 })
+      assert_true(rs.length() >= 1, msg="\{name} step \{step}: button ground not drawn")
+      let pill = rs[0]
+      let pill_cx = pill.0 + pill.2 / 2.0
+      let w = t.rect_of("已复制").unwrap()
+      let mx = button_mark_x(t)
+      assert_true(mx < 1.0e8, msg="\{name} step \{step}: icon not drawn")
+      let content_cx = (mx + (w.0 + w.2)) / 2.0
+      assert_true(
+        (content_cx - pill_cx).abs() <= 2.5,
+        msg="\{name} step \{step}: content off-center in drawn pill (content_cx=\{content_cx}, pill_cx=\{pill_cx}, delta=\{content_cx - pill_cx})",
+      )
+    }
+  }
+}
+
+
+///|
+test "button_node stays strictly centered inside its drawn pill through mid-flight label reversal" {
+  let layouts : Array[(String, @view.Along, Bool)] = [
+    ("right", End, false),
+    ("left", Start, false),
+    ("center", Middle, false),
+    ("across", Start, true),
+  ]
+  for lay in layouts {
+    let (name, align, across) = lay
+    let label = @signals.signal("复制这张长图片")
+    let t = @ui.Tester::new(fn(_c) {  }, w=440.0, h=140.0)
+    t.check_looks(false)
+    @ui.set_view_app(fn(root) {
+      @ui.set_tree_theme(ui_theme_now)
+      root.box(fn(col) {
+        col.width(Is(Some(400.0))).padding(Is((20.0, 20.0, 20.0, 20.0))).lines_up(Is(Some(align))) |> ignore
+        button_node(col, fn() { label.get() }, fn() {  }, tone=Primary, icon="copy", across~) |> ignore
+      })
+      |> ignore
+    })
+    t.draw()
+    t.run_for(@ui.move_most_ms)
+    label.set("已复制")
+    t.frame()
+    t.run_for(@ui.move_most_ms * 0.3)
+    label.set("复制这张长图片并保存")
+    t.frame()
+    for step in 0..<10 {
+      if step > 0 {
+        t.run_for(@ui.move_most_ms / 10.0)
+      }
+      let rs = t.drawn_rects().filter(fn(r) { (r.3 - button_height()).abs() < 0.5 })
+      assert_true(rs.length() >= 1, msg="\{name} reversal step \{step}: button ground not drawn")
+      let pill = rs[0]
+      let pill_cx = pill.0 + pill.2 / 2.0
+      let w = t.rect_of("复制这张长图片并保存").unwrap()
+      let mx = button_mark_x(t)
+      assert_true(mx < 1.0e8, msg="\{name} reversal step \{step}: icon not drawn")
+      let content_cx = (mx + (w.0 + w.2)) / 2.0
+      assert_true(
+        (content_cx - pill_cx).abs() <= 1.5,
+        msg="\{name} reversal step \{step}: off-center (content_cx=\{content_cx}, pill_cx=\{pill_cx}, delta=\{content_cx - pill_cx})",
+      )
+    }
+  }
+}
+
+///|
+test "panel_button_node keeps words centered inside its drawn pill on shrink and grow" {
+  let label = @signals.signal("复制分享链接")
+  let t = @ui.Tester::new(fn(_c) {  }, w=320.0, h=100.0)
+  t.check_looks(false)
+  @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(ui_theme_now)
+    root.box(fn(col) {
+      col.width(Is(Some(280.0))).padding(Is((20.0, 20.0, 20.0, 20.0))).lines_up(Is(Some(End))) |> ignore
+      panel_button_node(col, fn() { label.get() }, fn() {  }, tone=Filled) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  t.run_for(@ui.move_most_ms)
+  for target in ["已复制", "复制分享链接并打开"] {
+    label.set(target)
+    t.frame()
+    for step in 0..<8 {
+      if step > 0 {
+        t.run_for(@ui.move_most_ms / 8.0)
+      }
+      let rs = t.drawn_rects().filter(fn(r) { (r.3 - 24.0).abs() < 0.5 })
+      assert_true(rs.length() >= 1, msg="\{target} step \{step}: panel_button ground not drawn")
+      let pill = rs[0]
+      let pill_cx = pill.0 + pill.2 / 2.0
+      let w = t.rect_of(target).unwrap()
+      let words_cx = w.0 + w.2 / 2.0
+      assert_true(
+        (words_cx - pill_cx).abs() <= 1.5,
+        msg="\{target} step \{step}: off-center (words_cx=\{words_cx}, pill_cx=\{pill_cx}, delta=\{words_cx - pill_cx})",
+      )
+    }
+  }
+}
+
+///|
+test "hold_button_node keeps words centered inside its drawn pill when turning to undo and back" {
+  let hold_ms = hold_test_ms
+  let undo_ms = undo_test_ms
+  let t = @ui.Tester::new(fn(_c) {  }, w=320.0, h=100.0)
+  t.check_looks(false)
+  @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(ui_theme_now)
+    root.box(fn(col) {
+      col.width(Is(Some(280.0))).padding(Is((20.0, 20.0, 20.0, 20.0))).lines_up(Is(Some(End))) |> ignore
+      hold_button_node(col, fn() { "长按删除工作区" }, fn() {  }, hold_ms~, undo=(fn() {  }, undo_ms), undo_label=fn() { "撤销" }) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  t.run_for(@ui.move_most_ms)
+  let r = t.get(Button, label="长按删除工作区").rect
+  t.press_at(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+  t.run_for(hold_ms + a_ms)
+  t.release(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+  t.frame()
+  for step in 0..<8 {
+    if step > 0 {
+      t.run_for(@ui.move_most_ms / 8.0)
+    }
+    let rs = t.drawn_rects().filter(fn(rc) { (rc.3 - button_height()).abs() < 0.5 })
+    assert_true(rs.length() >= 1, msg="undo step \{step}: hold_button ground not drawn")
+    let pill = rs[0]
+    let pill_cx = pill.0 + pill.2 / 2.0
+    let w = t.rect_of("撤销").unwrap()
+    let words_cx = w.0 + w.2 / 2.0
+    assert_true(
+      (words_cx - pill_cx).abs() <= 1.5,
+      msg="undo step \{step}: off-center (words_cx=\{words_cx}, pill_cx=\{pill_cx}, delta=\{words_cx - pill_cx})",
+    )
+  }
+}

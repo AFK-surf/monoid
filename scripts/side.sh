@@ -26,12 +26,28 @@ for part in $parts; do
     # The full Pion station E2E and scale files run separately under `station-pion` and `pion-scale` below so side-mac stays within its budget.
     # Keep the native parts list in sync with `station/package.json` `test:side`.
     station) (
-      cd station && set --
-      for f in side/*.test.ts; do
-        case $f in side/pion-station-*.test.ts|side/pion-scale-gate.test.ts) ;; *) set -- "$@" "$f" ;; esac
-      done
-      node ../scripts/native.ts run mesh runner archive-rs pion-reader iroh-relay mesh-relay -- \
-        node --import ./test/setup-env.mjs --test --test-concurrency=1 "$@"
+      cd station
+      # Non-screen side tests each use isolated temp dirs and ephemeral ports, so run them concurrently
+      # to keep `side-mac` well under its 10-minute budget even when iOS Simulator rendering spikes under load;
+      # keep `side/screen-*.test.ts` serial because they share `SIM_SHARED_UDID`, `SIM_DUO_UDID`, and the desktop screen.
+      node ../scripts/native.ts run mesh runner archive-rs pion-reader iroh-relay mesh-relay -- sh -c '
+        rc=0
+        set --
+        for f in side/*.test.ts; do
+          case $f in side/pion-station-*.test.ts|side/pion-scale-gate.test.ts|side/screen-*.test.ts) ;; *) set -- "$@" "$f" ;; esac
+        done
+        if [ $# -gt 0 ]; then
+          node --import ./test/setup-env.mjs --test --test-concurrency="${STILLFAIL_SIDE_STATION_JOBS:-4}" "$@" || rc=1
+        fi
+        set --
+        for f in side/screen-*.test.ts; do
+          [ -e "$f" ] && set -- "$@" "$f"
+        done
+        if [ $# -gt 0 ]; then
+          node --import ./test/setup-env.mjs --test --test-concurrency=1 "$@" || rc=1
+        fi
+        exit $rc
+      '
     ) || status=1 ;;
     # The full Pion station's real-machine E2E suite (station/side/pion-station-*.test.ts), using the prebuilt
     # `station-pion` and `pion-reader` binaries via scripts/native.ts instead of resolving/building per test file.

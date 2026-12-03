@@ -51,6 +51,15 @@ another, or of the login before, is dropped by its ticket and the login's genera
 used up or usable again raises its share's version (host_upkeep `share_status.pion`) so every copy asks its host again
 at once.
 
+Comma's copy of the workspace (station/src/comma/stats.ts, peer.ts) is host_sessions' index keeper
+(`comma_indexes.pion`, its own thread): the Stats and Task indexes in `<data>/comma-indexes/<sha256 of the workspace>.db`
+with Node's tables, meta keys and prune trigger (`comma_index_db.pion`, so a hand-over between the engines keeps Comma's
+epoch), built on a thread of a build's own from this station's `outflowUsage`/`outflowChats` and each roster station's
+`outflow.read` (refused whole when the roster is not current, as Node's), rows made field by field in Node's order
+(`comma_index_rows.pion`); it answers other stations' `outflow.read` of usage and chats off the sessions actor and tells
+them `comma.changed` with this station's reads (`comma_activity.pion`, `OwnerActivity`). host_connects' Comma worker
+pages both indexes to Comma (`comma_index_io.pion`) through `CommaBridge.index_in`; with no keeper running none is sent.
+
 Profiles shared between stations are host_upkeep's share actor (`share*.pion`, its own thread): it serves `share.*`
 over `PlaneInbox::serve`, tells borrowers on the plane's roster watch, keeps `<data>/share/state.json` and the borrowed
 copies in `config.json` in Node's format, and lends a subscription's login for each process a borrower starts

@@ -58,6 +58,21 @@ pub fn LockBodies::has(self : LockBodies, h : String) -> Bool {
   self.bodies.contains(h)
 }
 
+/// Restore in-memory bodies cache from a prior JSON snapshot (or clear when `None`) after a
+/// rolled-back multi-file commit so in-process retries never observe uncommitted bodies.
+pub fn LockBodies::restore_from_json(self : LockBodies, raw_json : Option[String]) -> Unit {
+  let next : Map[String, form::Json] = Map::new()
+  match raw_json {
+    Some(text) => {
+      let parsed = LockBodies::from_json(self.path, text)
+      for kv in parsed.all_entries() { next.set(kv.0, kv.1) }
+    }
+    None => ()
+  }
+  self.bodies = next
+  self.version = self.version + 1
+}
+
 pub fn LockBodies::get(self : LockBodies, h : String) -> Option[form::Json] {
   self.bodies.get(h)
 }

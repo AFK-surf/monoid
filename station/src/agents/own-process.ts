@@ -273,7 +273,7 @@ export abstract class OwnProcessSession<T extends TurnState = TurnState> impleme
 
   /// A line of its output the program gives Node to read: an answer to a request of ours, or one of the runtime's.
   protected abstract heard(line: string): void;
-  abstract prompt(text: string): Promise<void>;
+  abstract prompt(text: string, options?: { resend?: boolean }): Promise<void>;
   abstract steer(text: string): Promise<boolean>;
   /// Asks the runtime to stop its running turn, its own way (the program is told first, `abort`).
   protected abstract cancel(): void;

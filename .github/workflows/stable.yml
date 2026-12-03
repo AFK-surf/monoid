@@ -801,6 +801,8 @@ jobs:
             # revisions released)
             if ! k=$(node scripts/native.ts key "${want%%:*}" "${want#*:}" 2> "$RUNNER_TEMP/key.err"); then
               if grep -q "no such part: ${want%%:*} " "$RUNNER_TEMP/key.err"; then echo "$want: not a part of this revision"; continue; fi
+              # (nor a target of it, as win32-arm64 before its station was)
+              if grep -q "^native: ${want%%:*} has no target ${want#*:} " "$RUNNER_TEMP/key.err"; then echo "$want: not a target of this revision"; continue; fi
               cat "$RUNNER_TEMP/key.err" >&2; exit 1
             fi
             name="${want%%:*}-${want#*:}-$k.tar.gz"
@@ -867,6 +869,17 @@ jobs:
       WANT: reader:win32-x64 pion-reader:win32-x64 station-pion:win32-x64
     steps: *station-natives-linux-steps
 
+  # Windows on ARM64's (cross-built on Linux as x64's are), apart: its static shell and readers are as heavy as arm64's.
+  station-natives-win-arm64:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # the release native-artifacts' assets
+    env:
+      WANT: pion-reader:win32-arm64 station-pion:win32-arm64 launcher:win32-arm64 mesh:win32-arm64 runner:win32-arm64 rescue:win32-arm64 screen:win32-arm64 agent-desktop:win32-arm64
+    steps: *station-natives-linux-steps
+
   station-natives-mac:
     needs: plan
     runs-on: [self-hosted, macos-ci]
@@ -913,10 +926,10 @@ jobs:
   # a cut run left new packages beside the old station.json for 20 minutes). Its native parts only fetched
   # (station-natives-*).
   station:
-    needs: [plan, web, station-natives-linux, station-natives-linux-arm64, station-natives-win, station-natives-mac]
+    needs: [plan, web, station-natives-linux, station-natives-linux-arm64, station-natives-win, station-natives-win-arm64, station-natives-mac]
     # web needs mbui-web, skipped when web=artifact; without this, the default success() over a skipped ancestor skips
     # this job and everything after it (0.1.8278, 2026-11-12).
-    if: ${{ !cancelled() && needs.web.result == 'success' && needs.station-natives-linux.result == 'success' && needs.station-natives-linux-arm64.result == 'success' && needs.station-natives-win.result == 'success' && needs.station-natives-mac.result == 'success' }}
+    if: ${{ !cancelled() && needs.web.result == 'success' && needs.station-natives-linux.result == 'success' && needs.station-natives-linux-arm64.result == 'success' && needs.station-natives-win.result == 'success' && needs.station-natives-win-arm64.result == 'success' && needs.station-natives-mac.result == 'success' }}
     runs-on: macos-26
     environment: production
     timeout-minutes: 5
@@ -935,7 +948,7 @@ jobs:
         with:
           path: ~/Library/Caches/stillfail-build/station-ts/node
           key: station-node-dist-${{ hashFiles('.node-version') }}
-      - name: Build the stable station's release (darwin-arm64, linux-x64, linux-arm64, win32-x64) into a directory
+      - name: Build the stable station's release (each platform its revision's scripts/release.sh names) into a directory
         env:
           GH_TOKEN: ${{ github.token }}
           POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
@@ -978,7 +991,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [darwin-arm64, linux-x64, linux-arm64, win32-x64]
+        platform: [darwin-arm64, linux-x64, linux-arm64, win32-x64, win32-arm64]
     env:
       PLATFORM: ${{ matrix.platform }}
       HANDED: ${{ needs.station.outputs.hand }}

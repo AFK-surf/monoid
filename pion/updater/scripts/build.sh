@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build standalone native `stillfail-updater` binary (`pion/updater/packages/updater_cli`).
-# Supports: darwin-arm64, linux-x64 (glibc 2.28), linux-arm64 (glibc 2.28), win32-x64 (MinGW GNU).
+# Supports: darwin-arm64, linux-x64 (glibc 2.28), linux-arm64 (glibc 2.28), win32-x64 and win32-arm64 (MinGW GNU).
 # Zero dependency on libstillfail_shell.a, Node, or SQLite.
 #
 # Usage:
@@ -20,7 +20,7 @@ esac
 
 target="${1:-$default_target}"
 default_ext=""
-[ "$target" = "win32-x64" ] && default_ext=".exe"
+case "$target" in win32-*) default_ext=".exe" ;; esac
 out="${2:-$UPDATER_DIR/_build/stillfail-updater-$target$default_ext}"
 
 # Reuse pion/station's single pinned pionc toolchain.
@@ -138,8 +138,15 @@ case "$target" in
     cc_extra=(-fno-sanitize=undefined -ffunction-sections -fdata-sections)
     libs=(-lwinhttp -lbcrypt -luserenv -lshell32 -lws2_32 -ladvapi32 -lkernel32 -lntdll -Wl,--gc-sections -s)
     ;;
+  win32-arm64)
+    zig_exe="$(ensure_zig)"
+    qbe_target="arm64_win"
+    cc=("$zig_exe" cc -target aarch64-windows-gnu)
+    cc_extra=(-fno-sanitize=undefined -ffunction-sections -fdata-sections)
+    libs=(-lwinhttp -lbcrypt -luserenv -lshell32 -lws2_32 -ladvapi32 -lkernel32 -lntdll -Wl,--gc-sections -s)
+    ;;
   *)
-    echo "build.sh: unsupported target '$target' (expected darwin-arm64, linux-x64, linux-arm64, win32-x64)" >&2
+    echo "build.sh: unsupported target '$target' (expected darwin-arm64, linux-x64, linux-arm64, win32-x64, win32-arm64)" >&2
     exit 2
     ;;
 esac
@@ -153,6 +160,9 @@ chmod +x "$work/target-cc.sh"
 env CC="$work/target-cc.sh" "$PIONC" build --release --target "$qbe_target" \
   --emit-staticlib "$work/libupdater_cli.a" \
   "$UPDATER_DIR/packages/updater_cli"
+# pionc writes arm64_win's static library with no archive symbol map (its COFF ARM64 members go unindexed), and lld then
+# takes MinGW's own main (crtexewin's, which calls WinMain) for the program's: indexed here.
+if [ "$target" = "win32-arm64" ]; then "$zig_exe" ranlib "$work/libupdater_cli.a"; fi
 
 rt_extra=()
 if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then
@@ -166,7 +176,8 @@ fi
 
 objs=("$work/libupdater_cli.a" "$work/pion_rt.o" "$work/updater_sys.o")
 
-if [ "$target" = "win32-x64" ]; then
+case "$target" in win32-*) is_win=1 ;; *) is_win=0 ;; esac
+if [ "$is_win" = 1 ]; then
   "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
     -c "$SYS_NATIVE/updater_sys_win.c" -o "$work/updater_sys_win.o"
   objs+=("$work/updater_sys_win.o")

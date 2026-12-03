@@ -185,8 +185,17 @@ fn sheet_node(
       // (what its fields offer made in it: offers_layer_lent)
       offers_layer_lend(layer)
       // (how far its scrim is in; how far below its place it is, in its own heights; how far a finger has its top down)
-      // (in another's place: its scrim whole from the first, where that one stood, not below)
-      let dim = @motion.NodeWay::new(if in_place is Some(_) { 1.0 } else { 0.0 })
+      // (in another's place: its scrim whole from the first, where that one stood, not below; in a bare sheet's, or
+      // bare in another's (none tall: presenters' present), no scrim was there to take on, so its own fades in)
+      let dim = @motion.NodeWay::new(
+        match in_place {
+          Some(stood) if stood > 0.0 => 1.0
+          _ => 0.0
+        },
+      )
+      // (in another's place, the page's foot hidden from the first, as it was under that one, till it closes: what the
+      // page's foot is hidden by is the more of this and its scrim, sheet_foot_covers)
+      let foot_held = @motion.NodeWay::new(if in_place is Some(_) { 1.0 } else { 0.0 })
       let below = SheetRise::new()
       // (bare: where it is laid out from the first, nothing of it rising)
       below.risen = bare
@@ -329,7 +338,7 @@ fn sheet_node(
         if vanished() {
           0.0
         } else {
-          dim.shown(v) * drag_dim_factor_on(v)
+          dmax(dim.shown(v), foot_held.shown(v)) * drag_dim_factor_on(v)
         }
       }
       sheet_foot_ver.val.set(sheet_foot_ver.val.untracked() + 1)
@@ -602,10 +611,14 @@ fn sheet_node(
       layer.reacts(fn() { layer.leaving() }, fn(going) {
         if going {
           gate.stop()
-          // (bare: its scrim gone as what it holds goes, nothing of it sinking: floating_sheet_leave_ms)
-          dim.go_ms(layer, 0.0, if bare { floating_sheet_leave_ms } else { @motion.sheet_scrim_ms }, ease=Out)
+          // (its scrim's way out, what the page's foot comes back by (sheet_foot_covers); bare, it draws no scrim, but the
+          // page's foot still comes back as what it holds goes: floating_sheet_leave_ms)
+          let leave_ms = if bare { floating_sheet_leave_ms } else { @motion.sheet_scrim_ms }
+          dim.go_ms(layer, 0.0, leave_ms, ease=Out)
+          foot_held.go_ms(layer, 0.0, leave_ms, ease=Out)
           floating.risen.set(false)
-          // (closed on its way from as tall as it stood: it sinks away from where it is seen then, as fast as it went)
+          // (closed on its way from as tall as it stood: it sinks away from where it is seen then, as fast as it went;
+          // bare, nothing of it sinks: what it holds goes back by itself)
           let carried_off = carried()
           let inset = if had_ime.val { @signals.untracked(fn() { layer.keyboard_inset() }) } else { 0.0 }
           let off = (carried_off.0 - inset, carried_off.1)
@@ -621,6 +634,8 @@ fn sheet_node(
             }
             // (how tall it rises, for a sheet under it to step back out of its way: covered_by's there)
             rises(own_now())
+            // (its scrim's way in, what the page's foot fades out by (sheet_foot_covers), bare too though it draws no
+            // scrim; bare, nothing of it rising: what it holds comes in by itself, floating.risen)
             dim.go_ms(layer, 1.0, @motion.sheet_scrim_ms, ease=Out)
             if !bare {
               below.go(sheet_box, layer, 0.0, reach.untracked(), late=false)
@@ -832,11 +847,11 @@ fn sheet_node(
       // the sheet)
       .scrim_under()
       .margin(By(fn() { (0.0, 0.0, 0.0, -ime_under()) }))
-      .ground(By(fn() {
-        let dimmed = if vanished() || !dims() { 0.0 } else { live_dim() }
-        @ui.alpha(sheet_scrim, if bare { floating_sheet_scrim * dimmed } else { dimmed })
-      }))
       |> ignore
+      // (bare: none, the page under what it holds as it is)
+      if !bare {
+        layer.ground(By(fn() { @ui.alpha(sheet_scrim, if vanished() || !dims() { 0.0 } else { live_dim() }) })) |> ignore
+      }
       // (the room over it: what a press closes it on)
       layer.box(fn(s) { s.grow(Is(1.0)) |> ignore }) |> ignore
       gate.collect(fn() {
@@ -951,7 +966,7 @@ fn sheet_node(
             let v = way.untracked()
             e = dmax(e, v.2 + v.3)
           }
-          for x in [dim, back, tall, recede, float_way] {
+          for x in [dim, foot_held, back, tall, recede, float_way] {
             e = dmax(e, x.end())
           }
           // (bare, closed: each of what it holds on its own way out, floating_sheet_moves; on their way in they are
@@ -1117,10 +1132,10 @@ fn sheet_node(
                   Down => ()
                   Moved => tall_held.set(Some(now))
                   Up | Off => {
-                    let cur_dim = @signals.untracked(fn() {
+                    let (cur_dim, cur_foot) = @signals.untracked(fn() {
                       let lo = sheet_grows_to[0] * win_h()
                       let f = if lo > 0.0 { dclamp(now / lo, 0.0, 1.0) } else { 1.0 }
-                      dim.value_at(layer.cause_at()) * f
+                      (dim.value_at(layer.cause_at()) * f, foot_held.value_at(layer.cause_at()) * f)
                     })
                     tall_held.set(None)
                     let at = if d.kind == Up && dy.abs() < @ui.touch_slop() { from_h.val } else { now }
@@ -1133,8 +1148,10 @@ fn sheet_node(
                         tall.go(sheet, if at > (lo + hi) / 2.0 * total { lo * total } else { hi * total }, @motion.moved())
                       }
                     } else if @motion.sheet_goes_to(sheet_grows_to, at, speed, total, sheet_close_below) is None {
-                      // (hand the live scrim alpha to `dim` before leaving fades it to 0, avoiding a jump back to 1)
+                      // (hand the live scrim alpha to `dim`, and how hidden the page's foot is to `foot_held`, before
+                      // leaving fades them to 0, avoiding a jump back to 1)
                       dim.put(cur_dim)
+                      foot_held.put(cur_foot)
                       // (sinking away from where it is, as fast as it was going down)
                       let_go_speed.val = Some(dmax(0.0, speed))
                       cancel()
@@ -1153,15 +1170,18 @@ fn sheet_node(
                   Down => held.set(Some(0.0))
                   Moved => held.set(Some(down))
                   Up | Off => {
-                    let cur_dim = @signals.untracked(fn() {
+                    let (cur_dim, cur_foot) = @signals.untracked(fn() {
                       let own = dmax(drawn.val.1, sheet_drag_close)
-                      dim.value_at(layer.cause_at()) * dclamp(1.0 - down / own, 0.0, 1.0)
+                      let f = dclamp(1.0 - down / own, 0.0, 1.0)
+                      (dim.value_at(layer.cause_at()) * f, foot_held.value_at(layer.cause_at()) * f)
                     })
                     held.set(None)
                     back.put(down)
                     if d.kind == Up && @motion.sheet_drag_closes(down, speed, sheet_drag_close) {
-                      // (hand the live scrim alpha to `dim` before leaving fades it to 0, avoiding a jump back to 1)
+                      // (hand the live scrim alpha to `dim`, and how hidden the page's foot is to `foot_held`, before
+                      // leaving fades them to 0, avoiding a jump back to 1)
                       dim.put(cur_dim)
+                      foot_held.put(cur_foot)
                       // (closed from where it is: it sinks away from there, as fast as it was going down)
                       let_go_speed.val = Some(dmax(0.0, speed))
                       cancel()

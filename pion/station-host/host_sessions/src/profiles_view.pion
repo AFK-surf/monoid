@@ -55,7 +55,13 @@ fn connects_used_by(p : base_codec::Json, models : Array[base_codec::Json], conn
   let runtime = field(p,"runtime")
   let runtimes = match prop(p,"runtimes") { Arr(rs) if rs.length() > 0 => string_items(base_codec::json_arr(rs)); _ => if runtime != "" { [runtime] } else { [] } }
   let named = field(p,"model")
-  let prof = station_drivers::Profile::{..station_drivers::Profile::default(field(p,"id"),station_drivers::runtime_kind_from_str(runtime),""),models:string_items(base_codec::json_arr(models)),disabled_models:string_items(prop(p,"disabledModels")),model:if named == "" { None } else { Some(named) }}
+  // (the profile as config.ts normalizes it: the models it runs and its own default without the disabled ones, so one
+  // whose every model is disabled serves no connect bound to none)
+  let base = station_drivers::Profile::{..station_drivers::Profile::default(field(p,"id"),station_drivers::runtime_kind_from_str(runtime),""),disabled_models:string_items(prop(p,"disabledModels"))}
+  let runs : Array[String] = []
+  for m in string_items(base_codec::json_arr(models)) { if !station_drivers::profile_model_disabled_for(base,runtime,m) { runs.push(m) } }
+  let own = if named == "" || station_drivers::profile_model_disabled_for(base,runtime,named) { None } else { Some(named) }
+  let prof = station_drivers::Profile::{..base,models:runs,model:own}
   let out : Array[base_codec::Json] = []
   for c in connects {
     let bind = prop(c,"bind")

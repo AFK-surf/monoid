@@ -21,7 +21,8 @@ fn acp_exchange(w : World, child : proc::Child, spec : station_drivers::DriverLa
   let params = base_codec::json_obj([("protocolVersion",base_codec::json_int(1)),("clientCapabilities",base_codec::json_obj([]))])
   acp_call(w,child,1,"initialize",params)?
   let parts = pieces::Pieces::new()
-  let stall = station_drivers::AcpTurnGuard::new(station_drivers::RuntimeKind::Agy)
+  // host_sessions has no stall reopen loop yet; keep the 15-minute ceiling here until it does.
+  let stall = station_drivers::AcpTurnGuard::with_stall_ms(station_drivers::RuntimeKind::Agy, station_drivers::ACP_STALL_MS)
   stall.stop.busy = true
   let _ = stall.arm_stall(clock_monotonic_us()/1000L)
   let mut session = input.resume

@@ -132,8 +132,9 @@ test("the releases bucket serves the station's releases and the apps' builds, an
   assert.equal(releaseType("rescue/stillfail-rescue-0.1.12345-linux-arm64"), "application/octet-stream");
   assert.equal(releaseType("rescue/stillfail-rescue-0.1.12345-darwin-arm64"), "application/octet-stream");
   assert.equal(releaseType("rescue/stillfail-rescue-0.1.12345-win32-x64.exe"), "application/vnd.microsoft.portable-executable");
+  assert.equal(releaseType("rescue/stillfail-rescue-0.1.12345-win32-arm64.exe"), "application/vnd.microsoft.portable-executable");
   assert.equal(sharedRelease("rescue/stillfail-rescue-0.1.12345-linux-x64"), true);
-  for (const bad of ["rescue/../station.json", "rescue/stillfail-rescue-0.1.12345-win32-x64", "rescue/other-linux-x64"]) {
+  for (const bad of ["rescue/../station.json", "rescue/stillfail-rescue-0.1.12345-win32-x64", "rescue/stillfail-rescue-0.1.12345-win32-arm64", "rescue/stillfail-rescue-0.1.12345-win32-x86.exe", "rescue/other-linux-x64"]) {
     assert.equal(releaseType(bad), null, bad);
   }
 });
@@ -1605,5 +1606,26 @@ test("install.lock reclaims stale locks on boot_id or process-signature mismatch
     assert.equal(existsSync(lockDir), false, "lock dir cleaned up on exit");
   } finally {
     m.done();
+  }
+});
+
+// Windows on ARM64's station (scripts/release.sh win32-arm64): its release, the test channel's, its Node (nodejs.org's
+// ARM64 zip), each served as x64's are, and still.fail's for another cloud to read.
+test("Windows on ARM64's station release, its kept archives and deltas, and its Node are served as x64's", () => {
+  const sha = "0123456789abcdef".repeat(4);
+  const zips = [
+    "stillfail-station-win32-arm64.zip", "beta/stillfail-station-win32-arm64.zip",
+    `station/archive/stable/8100-${sha}-win32-arm64.zip`, `station/archive/beta/8100-${sha}-win32-arm64.zip`,
+    "node/node-v24.22.1-win-arm64.zip",
+  ];
+  for (const file of zips) {
+    assert.equal(releaseType(file), "application/zip", file);
+    assert.ok(sharedRelease(file), `${file}: still.fail's`);
+  }
+  assert.equal(releaseType(`station/archive/beta/8164-${sha}-win32-arm64.from-8163-${sha.slice(0, 16)}.delta`), "application/octet-stream");
+  assert.equal(releaseType("node/node-v24.22.1-win-arm64.zip.sha256"), "text/plain; charset=utf-8");
+  for (const bad of ["stillfail-station-win32-arm64.tar.gz", "beta/stillfail-station-win32-x86.zip", "node/node-v24.22.1-win-x86.zip",
+    `station/archive/beta/8164-${sha}-win32-arm64.tar.gz`, "stillfail-station-win32-ia32.zip"]) {
+    assert.equal(releaseType(bad), null, bad);
   }
 });
