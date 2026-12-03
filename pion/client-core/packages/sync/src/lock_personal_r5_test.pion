@@ -1159,10 +1159,17 @@ fn r15_restart_after_forget(v : Int) -> Unit {
     (h.held[0])()
   }
   let _ = rt.run_ready()
-  match h.kv.get(gkey) {
-    Some(t) => lw_must(n.length() == 0 || t == n, "the new root's genesis, as it was kept")
+  let kept_n = match h.kv.get(gkey) {
+    Some(t) => t
     None => panic("the new root's genesis let go of by forget")
   }
+  // (the genesis on the disk is the restart's own, as it was put, byte for byte)
+  let put_n = match core.lock_writes.personal.cloud_genesis {
+    Some((rep, g)) => base_codec::json_stringify(base_codec::json_obj([("replace", match rep { Some(r) => base_codec::json_str(r); None => base_codec::json_null() }), ("entry", g)]))
+    None => panic("the restart's genesis not held")
+  }
+  lw_must(kept_n == put_n && (v == 2 || kept_n == n), "the new root's genesis, as it was put")
+  lw_must(got == [true], "forget told once, done")
   if v == 2 {
     let mut i = -1
     let mut j = -1
@@ -1177,4 +1184,83 @@ fn r15_restart_after_forget(v : Int) -> Unit {
     lw_must(i >= 0 && j > i, "the deletion out before the new genesis")
   }
   let _ = cloud
+}
+
+test "personal lock R16: forget's genesis let go of though a restart's put after it failed" {
+  let rt = effect::Runtime::new()
+  let h = PlHost::new(lw_seed(1612))
+  let kept : Array[(String, Int)] = []
+  let st = LwStation::new(rt)
+  let (core, _) = r13_forget_core(rt, "pl-r16-put-failed", h, st, kept)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let gkey = personal_genesis_key("u-alice")
+  let held : Array[(Bool) -> Unit] = []
+  core.set_on_person_lock_pinned(fn(_s : String, es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+    kept.push(("u-alice", es.length()))
+    held.push(done)
+  })
+  let got : Array[Bool] = []
+  core.personal_forget_k(core.personal_fence(), "forget", fn(r : Result[Unit, protocol::CoreError]) -> Unit { got.push(r is Ok(_)) })
+  let _ = rt.run_ready()
+  lw_must(held.length() == 1, "the deletion out")
+  // (begun anew meanwhile, its genesis's write failing)
+  core.lock_writes.personal.seen = [form_to_codec(pl_genesis(lw_seed(1613), None))]
+  h.fail_writes.push(gkey)
+  let _ = lw_call(core, 1601, "lock.restartOwn", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  lw_must(lw_err(lw_frame(lw_frames(core), 1601)) == "storage", "the restart refused, nothing kept")
+  // (what the disk keeps of the genesis before, still there)
+  h.kv.set(gkey, "{}")
+  (held[0])(true)
+  let _ = rt.run_ready()
+  lw_must(got == [true], "forgotten")
+  lw_must(!h.kv.contains(gkey), "the genesis kept before let go of")
+  let _ = cloud
+}
+
+test "personal lock R16: a begin under way as the lock is forgotten goes no further" {
+  // (v = 0: its genesis's write out as it is forgotten; v = 1: the cloud asked as it is forgotten)
+  for v in 0..<2 {
+    r16_begin_then_forget(v)
+  }
+}
+
+fn r16_begin_then_forget(v : Int) -> Unit {
+  let rt = effect::Runtime::new()
+  let h = PlHost::new(lw_seed(1622))
+  let kept : Array[(String, Int)] = []
+  let st = LwStation::new(rt)
+  let (core, _) = r13_forget_core(rt, "pl-r16-begin-forget-" + v.to_string(), h, st, kept)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let gkey = personal_genesis_key("u-alice")
+  if v == 0 {
+    h.hold.push(gkey)
+  }
+  let _ = lw_call(core, 1621, "lock.restartOwn", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  if v == 0 {
+    lw_must(h.held.length() == 1 && cloud.asked.length() == 0, "its genesis's write out, the cloud not asked")
+  } else {
+    lw_must(cloud.asked.length() == 1 && h.kv.contains(gkey), "its genesis kept, the cloud asked")
+  }
+  let pinned_before = core.person_lock_entries.length()
+  let got : Array[Bool] = []
+  core.personal_forget_k(core.personal_fence(), "forget", fn(r : Result[Unit, protocol::CoreError]) -> Unit { got.push(r is Ok(_)) })
+  let _ = rt.run_ready()
+  if v == 0 {
+    h.hold.clear()
+    (h.held[0])()
+    let _ = rt.run_ready()
+    lw_must(cloud.asked.length() == 0, "the cloud never asked")
+  } else {
+    cloud.reply(200, base_codec::json_obj([]))
+  }
+  let _ = rt.run_ready()
+  lw_must(got == [true], "forgotten")
+  lw_must(lw_err(lw_frame(lw_frames(core), 1621)) == "personal_begun", "the begin goes no further")
+  lw_must(core.lock_writes.personal.cloud_genesis is None, "its genesis not held")
+  lw_must(core.person_lock_entries.length() == 0 && pinned_before >= 1, "nothing pinned")
+  lw_must(!h.kv.contains(gkey), "its genesis let go of on the disk")
 }

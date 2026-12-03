@@ -64,6 +64,8 @@ struct PersonalState {
   left : Array[String]
   /// A genesis being signed now, in place of the root it names (`#beginning`).
   mut beginning : Option[Option[String]]
+  /// How many times the lock was forgotten here (`forget`): a begin or a genesis put asked before one goes no further.
+  mut forgets : Int
   /// A genesis of this device's whose fate is not known (`#doubted`).
   mut doubted : Option[Int]
   /// The root of the chain seen as a genesis of this device's landed (`#seenAsLanded`).
@@ -118,6 +120,7 @@ fn PersonalState::new() -> PersonalState {
     cloud_seen: [],
     left: [],
     beginning: None,
+    forgets: 0,
     doubted: None,
     seen_as_landed: None,
     turn: LockTurn::{ busy: false, queue: [] },
@@ -970,6 +973,7 @@ fn ClientCore::personal_put_genesis_k(
     ("replace", match replace { Some(r) => base_codec::json_str(r); None => base_codec::json_null() }),
     ("entry", form_to_codec(entry)),
   ])
+  let forgets = self.lock_writes.personal.forgets
   self.personal_genesis_write_k(fence.sub, Some(doc), None, fn(r : Result[Unit, String]) -> Unit {
     match self.personal_fence_broken(fence) {
       Some(e) => {
@@ -977,6 +981,11 @@ fn ClientCore::personal_put_genesis_k(
         return
       }
       None => ()
+    }
+    // (the lock forgotten meanwhile: this genesis is no word of the person's any more, never held again)
+    if self.lock_writes.personal.forgets != forgets {
+      k(Err(self.personal_begun_err()))
+      return
     }
     match r {
       Ok(_) => {

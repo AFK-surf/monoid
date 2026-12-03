@@ -315,30 +315,33 @@ fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWri
   })
 }
 
-/// The genesis kept of a person (`genesisAs`) written, one write at a time in the order asked: a genesis put counts
-/// at once (`gen`), and a deletion asked under an older count (`only_if_gen`) is let be, never letting go of a genesis
-/// kept after it was asked.
+/// The genesis kept of a person (`genesisAs`) written, one write at a time in the order asked: a genesis put numbered
+/// as it is asked, and a deletion asked under an older number (`only_if_gen`) let be only where a genesis put after it
+/// was written, never letting go of that one nor keeping one whose write failed.
 fn ClientCore::personal_genesis_write_k(self : ClientCore, sub : String, v : Option[base_codec::Json], only_if_gen : Option[Int], k : (Result[Unit, String]) -> Unit) -> Unit {
   let g = self.person_genesis_of(sub)
-  if v is Some(_) {
-    g.gen += 1
+  let put_id = if v is Some(_) {
+    g.next_id += 1
+    g.next_id
+  } else {
+    0
   }
-  g.queue.push((v, only_if_gen, k))
+  g.queue.push((v, only_if_gen, put_id, k))
   if !g.writing {
     self.flush_person_genesis(sub, g)
   }
 }
 
-/// How many genesis puts were asked of a person so far: what a deletion asked now is asked under.
+/// The genesis puts asked of a person so far: what a deletion asked now is asked under.
 fn ClientCore::person_genesis_gen(self : ClientCore, sub : String) -> Int {
-  self.person_genesis_of(sub).gen
+  self.person_genesis_of(sub).next_id
 }
 
 fn ClientCore::person_genesis_of(self : ClientCore, sub : String) -> PersonGenesisWrite {
   match self.lock_writes.person_genesis.get(sub) {
     Some(g) => g
     None => {
-      let g = PersonGenesisWrite::{ gen: 0, writing: false, queue: [] }
+      let g = PersonGenesisWrite::{ next_id: 0, last_ok_id: 0, writing: false, queue: [] }
       self.lock_writes.person_genesis.set(sub, g)
       g
     }
@@ -347,15 +350,15 @@ fn ClientCore::person_genesis_of(self : ClientCore, sub : String) -> PersonGenes
 
 fn ClientCore::flush_person_genesis(self : ClientCore, sub : String, g : PersonGenesisWrite) -> Unit {
   while !g.writing && g.queue.length() > 0 {
-    let (v, only_if_gen, k) = g.queue[0]
+    let (v, only_if_gen, put_id, k) = g.queue[0]
     let left = g.queue.copy()
     g.queue.clear()
     for i in 1..<left.length() {
       g.queue.push(left[i])
     }
     match only_if_gen {
-      Some(want) => if g.gen != want {
-        // (a genesis put since it was asked: let be)
+      Some(up_to) => if g.last_ok_id > up_to {
+        // (a genesis put after it was asked is written: let be)
         k(Ok(()))
         continue
       }
@@ -364,6 +367,9 @@ fn ClientCore::flush_person_genesis(self : ClientCore, sub : String, g : PersonG
     g.writing = true
     self.personal_write(personal_genesis_key(sub), v, fn(r : Result[Unit, String]) -> Unit {
       g.writing = false
+      if put_id > 0 && r is Ok(_) {
+        g.last_ok_id = put_id
+      }
       k(r)
       if !g.writing {
         self.flush_person_genesis(sub, g)

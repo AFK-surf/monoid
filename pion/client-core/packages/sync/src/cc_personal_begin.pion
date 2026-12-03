@@ -237,7 +237,10 @@ fn ClientCore::personal_sign_genesis_k(
     let left = deadline - self.rt.now()
     if left <= 0L { 0 } else if left > CLOUD_WRITE_MS.to_int64() { CLOUD_WRITE_MS } else { left.to_int() }
   }
-  let may = fn() -> Bool { self.rt.now() < deadline && self.personal_fence_broken(fence).is_none() }
+  // (the lock forgotten here meanwhile: this begin goes no further, nothing sent, nothing pinned)
+  let forgets = st.forgets
+  let forgotten = fn() -> Bool { st.forgets != forgets }
+  let may = fn() -> Bool { self.rt.now() < deadline && self.personal_fence_broken(fence).is_none() && !forgotten() }
   // (refused for good: nothing is begun here any more; what the cloud keeps decided on at once)
   let reject = fn() -> Unit {
     self.personal_clear_genesis(fence)
@@ -271,6 +274,10 @@ fn ClientCore::personal_sign_genesis_k(
   let landed = fn() -> Unit {
     if self.personal_fence_broken(fence).is_some() {
       k(Err(signed_out_error(self.lang)))
+      return
+    }
+    if forgotten() {
+      k(Err(self.personal_begun_err()))
       return
     }
     // (in place of the root pinned as it was signed; another pinned since by an act of the person's is that act's)
@@ -307,6 +314,10 @@ fn ClientCore::personal_sign_genesis_k(
         k(Err(signed_out_error(self.lang)))
         return
       }
+      if forgotten() {
+        k(Err(self.personal_begun_err()))
+        return
+      }
       // (`refusalOf`: a full one first, else a `409`; either is the begin's refusal)
       match b.refusal() {
         Some(err) => {
@@ -335,6 +346,10 @@ fn ClientCore::personal_sign_genesis_k(
     post_cloud[0](target, 0, fn(step : CloudLockStep) -> Unit {
       if self.personal_fence_broken(fence).is_some() {
         k(Err(signed_out_error(self.lang)))
+        return
+      }
+      if forgotten() {
+        k(Err(self.personal_begun_err()))
         return
       }
       match step {
@@ -648,6 +663,9 @@ fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reaso
     self.refresh_all_moved_effective()
     st.pins += 1
     st.cloud_genesis = None
+    // (a begin under way goes no further: what it kept or sends is no word of the person's)
+    st.forgets += 1
+    st.beginning = None
     let forget_gen = self.person_genesis_gen(sub)
     // (the seed a quiet begin kept for that genesis let go of with it, where `DeviceIdentity` keeps it)
     match self.lock_writes.personal_host {
