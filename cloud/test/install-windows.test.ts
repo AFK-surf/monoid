@@ -411,7 +411,7 @@ test("the Windows installer takes the machine's own architecture, x64's or ARM64
 test("the Windows installer's architecture: the machine's, STILLFAIL_ARCH's, or on an update the installed launcher's", { skip: !powershell && "no PowerShell" }, () => {
   const script = windowsInstallScript("https://ember.test", "stable", "en");
   const from = script.indexOf("$app = Join-Path $data 'app'");
-  const to = script.indexOf("\n", script.indexOf("$nodeArch = "));
+  const to = script.indexOf("\n", script.indexOf("$wantMachine = "));
   assert.ok(from > 0 && to > from);
   const block = script.slice(from, to);
   const dir = mkdtempSync(join(tmpdir(), "arch-"));
