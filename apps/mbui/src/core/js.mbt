@@ -63,3 +63,13 @@ extern "js" fn auth_redirect() -> String =
 /// Where a sign-in comes back to once it is in: this page.
 extern "js" fn auth_return_to() -> String =
   #|() => (typeof location !== "undefined" ? location.pathname + location.search : "/")
+
+///|
+fn wire_byte_len(s : String) -> Int {
+  s.length()
+}
+
+///|
+fn wire_byte_at(s : String, i : Int) -> Int {
+  s.unsafe_get(i).to_int()
+}

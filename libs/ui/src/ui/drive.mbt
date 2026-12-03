@@ -42,7 +42,8 @@
 //   hover TEXT                  the pointer moved onto the lowest TEXT, where the frame has it
 //   rightclick TEXT             a secondary click (a context menu's) on the lowest TEXT, where the frame has it
 //   key NAME                    a key, with what is held before it: esc, tab, enter, space, up, down, left, right,
-//                               home, end, pageup, pagedown, backspace, a character; cmd+ (⌘ on macOS, Ctrl
+//                               home, end, pageup, pagedown, backspace, selectall (the system's Select All), a
+//                               character; cmd+ (⌘ on macOS, Ctrl
 //                               elsewhere), ctrl+, alt+, shift+ (cmd+k, shift+enter, alt+down)
 //   mods MODS                   only modifiers pressed, no other key (the host's code 0): cmd, ctrl, alt, shift joined
 //                               by + as wheel's MODS (cmd+ as a key's), or none to release them all; later key steps
@@ -2086,6 +2087,8 @@ fn key_named(name : String) -> (Int, Int)? {
     "pagedown" => key_page_down
     "backspace" => key_backspace
     "delete" => key_delete
+    // (the system's Select All: an Edit menu's item, a text menu's, ⌘A where the host takes it so)
+    "selectall" => key_select_all
     s if s.length() == 1 => {
       let mut code = -1
       for ch in s {

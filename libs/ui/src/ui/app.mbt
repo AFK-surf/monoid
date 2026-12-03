@@ -2615,9 +2615,25 @@ fn key_in(code : Int, mods : Int) -> Unit {
     }
     return
   }
-  // the system's menu's select all over words a finger picked: all of what they are in (finger_select.mbt)
+  // the system's menu's select all over words a finger picked: all of what they are in (finger_select.mbt), all of a
+  // document picked whole where they are a document's (words_select_all), as ⌘A picks it
   if code == key_select_all && picked.finger && !field_picks(c) {
-    c.finger_select_all()
+    match picked.layer {
+      // (a document's: all of it or nothing, never the paragraphs laid out taken for all of it)
+      TreeScope(_, within) if select_all_scopes.contains(within) => tree_select_all(within, finger=true) |> ignore
+      _ => c.finger_select_all()
+    }
+    return
+  }
+  // ⌘A (Ctrl+A, Edit › Select All) where no text field has the keys (a field that has them, its own, as ever): a
+  // document picked whole (tree_select_all_target)
+  if code == key_select_all &&
+    (mods & (mod_shift_key | mod_alt)) == 0 &&
+    !c.editors.contains(focus) &&
+    view_app.val is Some(tree) &&
+    tree_select_all_target(tree) is Some(within) &&
+    tree_select_all(within) {
+    h_request_frame()
     return
   }
   match (c.editors.get(focus), step) {

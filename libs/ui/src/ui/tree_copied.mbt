@@ -42,9 +42,33 @@ priv struct CopiedPart {
 }
 
 ///|
+/// A paragraph of a document as a drag over it copies it, worked out of the document, none of it laid out (what a
+/// document picked whole copies: words_select_all, words_copied): what it is (none: a paragraph, words_shaped's), its
+/// words in pieces (as its node's runs), its words.
+pub(all) struct WordsCopied {
+  shape : WordsShape?
+  runs : Array[@text.Run]
+  text : String
+}
+
+///|
+/// Paragraphs `parts`, in their order, copied whole as a drag over all of them copies them: their words
+/// (selected_words') and their HTML (picked_html's, "" where none has a shape or a style); those with no words, as
+/// what is picked of none, left out.
+pub fn words_copied(parts : Array[WordsCopied]) -> (String, String) {
+  let parts = parts.filter(fn(p) { p.text != "" })
+  let words = copied_words(parts.map(fn(p) { (p.shape, p.text) }))
+  let html = copied_html(parts.map(fn(p) { { shape: p.shape, runs: p.runs, text: p.text, a: 0, b: p.text.length() } }))
+  (words, html)
+}
+
+///|
 /// What is picked with the pointer of the window's tree's words as HTML (copied_html), each paragraph's shape what the
 /// part showing it says (words_shaped) and its pieces its runs'; "" where none of it is shaped.
 fn picked_html() -> String {
+  if picked.all is Some((_, _, html)) {
+    return html
+  }
   guard picked_in_order() is Some((spans, _)) else { return "" }
   let parts : Array[CopiedPart] = []
   for e in spans {

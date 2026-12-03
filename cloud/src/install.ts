@@ -233,8 +233,11 @@ wsl=""
 [ "$os" = Linux ] && grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null && wsl=yes
 app="$data/app"
 unit_dir="\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-# Whether this Linux has a systemd for the user to run services in (not a container's, not another init).
-user_systemd() { command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; }
+# Whether this install manages an OS service (launchd on macOS, user systemd on Linux).
+# In still.fail's container (STILLFAIL_CONTAINER set), the container's entrypoint supervises both the station and
+# rescue, so neither service manager is queried or touched even when launchctl or systemctl is on PATH.
+use_launchd() { [ -z "\${STILLFAIL_CONTAINER:-}" ] && [ "$os" = Darwin ]; }
+user_systemd() { [ -z "\${STILLFAIL_CONTAINER:-}" ] && [ "$os" != Darwin ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; }
 # Paths and PATH are XML text in a plist: an ampersand or angle bracket in either must survive launchd's parser.
 xml() { printf '%s' "$1" | sed -e 's/&/\\&amp;/g' -e 's/</\\&lt;/g' -e 's/>/\\&gt;/g'; }
 # One service runs a data directory, whichever cloud updates it. A data directory of its own (Monoid Machine's
@@ -243,9 +246,9 @@ xml() { printf '%s' "$1" | sed -e 's/&/\\&amp;/g' -e 's/</\\&lt;/g' -e 's/>/\\&g
 # its lock in turn. The products' own homes (~/.stillfail, ~/.monoid) are each their product's. Any other product's
 # service found running this data is a duplicate, taken away below.
 svc_dup=""
-[ "$os" != Darwin ] && user_systemd && svc_dup=yes
+user_systemd && svc_dup=yes
 owns() {
-  if [ "$os" = Darwin ]; then
+  if use_launchd; then
     grep -qF "<key>STILLFAIL_DATA</key><string>$(xml "$data")</string>" "$HOME/Library/LaunchAgents/$2.station.plist" 2>/dev/null
   else
     [ -n "$svc_dup" ] && grep -qxF "Environment=STILLFAIL_DATA=$data" "$unit_dir/$1-station.service" 2>/dev/null
@@ -286,7 +289,7 @@ writable() {
 }
 writable "$data"
 writable "$HOME/.local/bin"
-if [ "$os" = Darwin ]; then writable "$(dirname "$plist")"; elif user_systemd; then writable "$unit_dir"; fi
+if use_launchd; then writable "$(dirname "$plist")"; elif user_systemd; then writable "$unit_dir"; fi
 if [ -n "$unwritable" ]; then
   owner=$(ls -ld "$unwritable" | awk '{print $3}')
   me=$(id -un)
@@ -436,7 +439,7 @@ prune_node() {
 # In WSL, none of Windows' (a Windows npm's \`claude\` there would run Windows' Node).
 agent_path=$(printf '%s' "$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH:/usr/bin:/bin" | tr ':' '\n' | awk -v wsl="$wsl" 'NF && !(wsl && index($0, "/mnt/") == 1) && !seen[$0]++' | paste -sd: -)
 # The service's definition, as this release has it: written below, and compared with the one running now.
-if [ "$os" = Darwin ]; then
+if use_launchd; then
   service_file="$plist"
   cat > "$tmp/service" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -593,7 +596,7 @@ ensure_rescue() {
     fi
   fi
   [ -x "$rescue_bin" ] || return 0
-  if [ "$os" = Darwin ]; then
+  if use_launchd; then
     mkdir -p "$(dirname "$rescue_plist")"
     cat > "$tmp/rescue.plist" <<RPLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -767,7 +770,7 @@ fi
 if [ -z "$handed" ]; then
 step restart
 # One running at a time: the old one stops before the new one takes its place.
-if [ "$os" = Darwin ]; then
+if use_launchd; then
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   # bootout returns before the service is gone; bootstrapping it again before then fails.
   for _ in 1 2 3 4 5 6 7 8 9 10; do launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break; sleep 1; done
@@ -787,7 +790,7 @@ fi
 # Another product's service for this same data, and its command linked to this release: taken away for good.
 for dp_pair in $dup_products; do
   dp=\${dp_pair%%:*} dr=\${dp_pair#*:}
-  if [ "$os" = Darwin ]; then
+  if use_launchd; then
     launchctl bootout "gui/$(id -u)/$dr.station" 2>/dev/null || true
     for _ in 1 2 3 4 5 6 7 8 9 10; do launchctl print "gui/$(id -u)/$dr.station" >/dev/null 2>&1 || break; sleep 1; done
     launchctl enable "gui/$(id -u)/$dr.station" 2>/dev/null || true
@@ -815,7 +818,7 @@ fi
 
 if [ -n "$handed" ]; then
   ensure_rescue
-elif [ "$os" = Darwin ]; then
+elif use_launchd; then
   mkdir -p "$(dirname "$plist")"
   cp "$tmp/service" "$plist"
   started=""

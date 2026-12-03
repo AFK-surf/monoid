@@ -137,10 +137,13 @@ fn Viewer::lines_draft(self : Viewer) -> (Source, Writing)? {
 /// What is picked in the code/text stage's words, once the pointer has let it go: what @ui says of it and the first and
 /// last 60-line row indices it spans; none where it is not wholly this stage's lines.
 fn Viewer::lines_picked(self : Viewer) -> (@ui.WordsPicked, Int, Int)? {
-  ignore(self)
-  guard @ui.picked_now() is Some(p) && p.strays == 0 && p.of.length() > 0 && p.text.trim(chars=" \n\t") != "" else {
-    return None
+  guard @ui.picked_now() is Some(p) && p.strays == 0 && p.text.trim(chars=" \n\t") != "" else { return None }
+  // (the file picked whole: all of its rows, of none of its paragraphs)
+  if @ui.picked_is_all() {
+    let n = (self.lines_marks.count)()
+    return Some((p, 0, md_max(0, (n + lines_per_row - 1) / lines_per_row - 1)))
   }
+  guard p.of.length() > 0 else { return None }
   let mut lo = -1
   let mut hi = -1
   for of in p.of {
@@ -180,11 +183,23 @@ pub fn Viewer::lines_notes(self : Viewer) -> Array[LinesMark] {
 }
 
 ///|
+/// The 1-based lines what `p` says is picked (in rows `from_row`..=`to_row`) is on: all of them where the file is picked
+/// whole (@ui.picked_is_all), else lines_span_of's.
+fn lines_picked_span(m : LinesMarks, p : @ui.WordsPicked, from_row : Int, to_row : Int) -> (Int, Int) {
+  let n = (m.count)()
+  if @ui.picked_is_all() {
+    (1, md_max(1, n))
+  } else {
+    lines_span_of(n, m.line_at, from_row, p.first_at, to_row, p.last_at)
+  }
+}
+
+///|
 /// What `p` says is picked (in rows `from_row`..=`to_row`) quoted into the draft at once with its 1-based line range,
 /// and let go.
 fn Viewer::lines_quote_picked(self : Viewer, p : @ui.WordsPicked, from_row : Int, to_row : Int) -> Unit {
   let words = p.text.trim(chars="\r\n").to_owned()
-  let lines = lines_span_of((self.lines_marks.count)(), self.lines_marks.line_at, from_row, p.first_at, to_row, p.last_at)
+  let lines = lines_picked_span(self.lines_marks, p, from_row, to_row)
   @ui.picked_let_go()
   self.md_give([md_quote(self.file.name, lines, "", words, "")])
 }
@@ -199,7 +214,7 @@ fn Viewer::lines_mark_picked(self : Viewer, p : @ui.WordsPicked, from_row : Int,
   }
   self.lines_note_done()
   let words = p.text.trim(chars="\r\n").to_owned()
-  let lines = lines_span_of((m.count)(), m.line_at, from_row, p.first_at, to_row, p.last_at)
+  let lines = lines_picked_span(m, p, from_row, to_row)
   let (whose, said, _) = md_quote(self.file.name, lines, "", words, "")
   let mark = self.lines_mark_whose() + lines_mark_of(lines)
   writing_quote(src, w, {
@@ -408,14 +423,17 @@ fn Viewer::lines_doc_notes(self : Viewer) -> DocNotes {
 ///|
 /// Over words picked in the code/text stage (`stage` holds `@ui.words_picked`), show 引用, 批注 (where the viewer has
 /// a chat draft) and 复制 right beside where the selection ends.
-fn lines_pick_bar_node(stage : @view.View, vw : Viewer) -> Unit {
+/// `notes_side`: whether its notes stand beside it.
+fn lines_pick_bar_node(stage : @view.View, vw : Viewer, notes_side : () -> Bool) -> Unit {
   @ui.picked_bar(stage) |> ignore
   let host = match (@sf.window_tips().layer)() {
     Some(l) => l.box(fn(h) { h.over(Is(true)) |> ignore }).lives_with(stage)
     None => stage
   }
-  host.pick(fn() { vw.lines_picked().map(fn(q) { (q.0.made, q.0.ends_in) }) }, fn(holds, made) {
-    guard made is Some(_) && @signals.untracked(fn() { vw.lines_picked() }) is Some((p, from_row, to_row)) else { return }
+  // (what is picked in this stage's words alone: another document's picked whole is not this one's)
+  let mine = fn() { vw.lines_picked().filter(fn(q) { @ui.picked_now_in(stage) is Some(o) && o.made == q.0.made }) }
+  host.pick(fn() { mine().map(fn(q) { (q.0.made, q.0.ends_in) }) }, fn(holds, made) {
+    guard made is Some(_) && @signals.untracked(mine) is Some((p, from_row, to_row)) else { return }
     guard @ui.view_tree().bind(fn(tree) { tree.view_of(p.ends_in) }) is Some(end) && !end.shown_nowhere() else { return }
     let items : Array[@sf.PickBarItem] = []
     if vw.draft_key() != "" {
@@ -445,7 +463,22 @@ fn lines_pick_bar_node(stage : @view.View, vw : Viewer) -> Unit {
     })
     holds.box(fn(b) {
       @ui.keeps_picked(b)
-      .beside(p.ends_in, side=Top, offset=md_pick_bar_over, piece=@ui.picked_end_piece(p), while_seen=true)
+      // (a whole file's: at the foot of what is seen of it, above the notes' bar where they stand at its foot, not
+      // beside it: notes_side)
+      .beside(
+        p.ends_in,
+        side=Top,
+        offset=md_pick_bar_over +
+          (if @ui.picked_is_all() &&
+            @signals.untracked(fn() { vw.lines_notes() }).length() > 0 &&
+            !@signals.untracked(notes_side) {
+            doc_notes_foot_room
+          } else {
+            0.0
+          }),
+        piece=@ui.picked_end_piece(p),
+        while_seen=true,
+      )
       |> ignore
       @sf.pick_bar_node(b, items) |> ignore
     })

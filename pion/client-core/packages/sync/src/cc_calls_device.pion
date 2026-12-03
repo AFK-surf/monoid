@@ -75,6 +75,68 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
   }
 }
 
+/// `keys.set {action?, keys?}` (`keymap.ts` `change`): an action's keys (none: its own again), each taken from any other
+/// action that had it, said so; no action, every action's own again. Answers `{moved, said}`.
+fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let invalid = fn(error : String) -> Option[protocol::CoreEvent] {
+    Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", error)]))))
+  }
+  let action = match base_codec::json_get(params, "action") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(a)) => Some(a)
+    _ => return invalid("action")
+  }
+  let said = match base_codec::json_get(params, "keys") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Arr(xs)) => {
+      let out : Array[String] = []
+      for x in xs {
+        match x { base_codec::Json::Str(s) => out.push(s); _ => return invalid("keys") }
+      }
+      Some(out)
+    }
+    _ => return invalid("keys")
+  }
+  match action {
+    Some(a) => if store::key_action(a).is_none() { return invalid("action: " + a) }
+    None => if said.is_some() { return invalid("action") }
+  }
+  let keys = match said {
+    Some(xs) => {
+      let out : Array[String] = []
+      for x in xs {
+        // (each once, as `keys.set` reads them: `new Set(keys)`)
+        match store::key_binding(x) { Some(b) => if !out.contains(b) { out.push(b) }; None => return invalid("keys: " + x) }
+      }
+      Some(out)
+    }
+    None => None
+  }
+  let prefs = match store::get_device_prefs(self.db) {
+    sql::SqlResult::Ok(p) => p
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e.to_string() }))
+  }
+  let (patch, moved, words) = views::keymap_change(prefs, action, keys, self.lang)
+  match store::set_device_prefs(self.db, base_codec::json_obj([("keys", patch)]), false, self.rt.now()) {
+    Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: msg }))
+    Ok(next_prefs) => match self.on_prefs_saved {
+      Some(hook) => match hook(next_prefs) {
+        Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
+        Ok(_) => ()
+      }
+      None => ()
+    }
+  }
+  let moved_j : Array[base_codec::Json] = []
+  for m in moved {
+    moved_j.push(base_codec::json_str(m))
+  }
+  Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
+    ("moved", base_codec::json_arr(moved_j)),
+    ("said", match words { Some(w) => base_codec::json_str(w); None => base_codec::Json::Null }),
+  ]), None))
+}
+
 /// `client.device`.
 fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   // 1:1 with `client/core-ts/src/prefs.ts:518-560` (`device`)

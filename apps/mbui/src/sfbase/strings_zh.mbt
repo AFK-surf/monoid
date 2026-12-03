@@ -175,6 +175,7 @@ let zh : Map[String, String] = {
   "android-chat.marks.write": "输入文字",
   "android-chat.md.note.line": "第 {line} 行",
   "android-chat.md.note.lines": "第 {from}–{to} 行",
+  "android-chat.md.quote.cut": "引用太长：草稿里只放了前 {count} 个字，引用仍标明全部行号",
   "android-chat.md.quote.line": "{name} 第 {line} 行",
   "android-chat.md.quote.lines": "{name} 第 {from}–{to} 行",
   "android-chat.new.account": "账号",

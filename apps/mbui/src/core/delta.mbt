@@ -831,21 +831,21 @@ fn index_of(seg : Json) -> Int? {
 /// Parse an ECMAScript canonical array index property name (`"0"` or non-zero-leading decimal integer in
 /// `[0, 2^32 - 2]`, per ES2015 `OrdinaryOwnPropertyKeys`), returning `None` for all other strings.
 fn js_array_index(s : String) -> Int64? {
-  let len = s.length()
+  let len = wire_byte_len(s)
   if len == 0 || len > 10 {
     return None
   }
   if len == 1 {
-    let c = s.code_unit_at(0).to_int()
+    let c = wire_byte_at(s, 0)
     return if c >= 48 && c <= 57 { Some((c - 48).to_int64()) } else { None }
   }
-  let c0 = s.code_unit_at(0).to_int()
+  let c0 = wire_byte_at(s, 0)
   if c0 < 49 || c0 > 57 {
     return None
   }
   let mut v : Int64 = (c0 - 48).to_int64()
   for i = 1; i < len; i = i + 1 {
-    let c = s.code_unit_at(i).to_int()
+    let c = wire_byte_at(s, i)
     if c < 48 || c > 57 {
       return None
     }

@@ -23,12 +23,12 @@ import "mbt_compat"
 ///|
 /// Whether `k` reads as a field's name (letters alone, 24 at most): another key is one of a map's.
 fn field_name(k : String) -> Bool {
-  let n = mbt_compat::utf16_len(k)
+  let n = wire_byte_len(k)
   if n == 0 || n > 24 {
     return false
   }
   for i in 0..<n {
-    let ch = mbt_compat::utf16_code_unit_at(k, i).to_int()
+    let ch = wire_byte_at(k, i)
     if !((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)) {
       return false
     }

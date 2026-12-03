@@ -219,3 +219,128 @@ test "a phone: a tap on the words finishes the note being written; the reader's 
   t.run_for(@ui.move_most_ms)
   assert_true(t.find("1 条标注") is Some(_), msg="the foot back as they go")
 }
+
+///|
+test "Markdown viewer: Cmd+A copies what a drag over all of it copies (its words as drawn and their HTML); Esc lets it go before closing; Cmd+F's field keeps Cmd+A" {
+  let (t, v) = md_marks_tester()
+  t.run_for(@sf.reader_place_ms)
+  t.draw()
+  // (what a drag from its first words to its last copies: the reference)
+  let (x0, y0, _, h0) = md_words_at(t, "发布前要做的")
+  let (x1, y1, w1, h1) = md_words_at(t, "会把新截图和旧的比一遍。")
+  t.drag(x0 + 1.0, y0 + h0 / 2.0, x1 + w1 - 1.0, y1 + h1 / 2.0)
+  t.frame()
+  t.key(@ui.key_code_copy, mods=@ui.mod_cmd)
+  let dragged = t.clipboard()
+  let dragged_html = t.clipboard_html()
+  assert_true(dragged.has_prefix("发布前要做的\n版本号和更新说明"), msg="drawn words, not the source: \{dragged}")
+  assert_true(dragged_html.has_prefix("<h1>发布前要做的</h1>"), msg="as HTML: \{dragged_html}")
+  t.key(@ui.key_escape)
+  t.draw()
+  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0, msg="Select All enabled in Markdown reader")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  assert_true(@ui.picked_is_all())
+  assert_eq(t.ctx().selected_text(), dragged)
+  t.key(@ui.key_code_copy, mods=@ui.mod_cmd)
+  assert_eq(t.clipboard(), dragged)
+  assert_eq(t.clipboard_html(), dragged_html)
+  // First Escape clears selection without closing the viewer.
+  t.key(@ui.key_escape)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), "")
+  assert_true(viewer.get() is Some(_), msg="first Escape clears selection")
+  // Open Find (Cmd+F), type a query, press Cmd+A: selects the search input, not the document.
+  t.key(@ui.key_of_char('f'), mods=@ui.mod_cmd)
+  t.draw()
+  t.type_text("截图")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  let r = @sf.reading_for(v.read_key())
+  assert_eq(r.search.selection(), (0, 2), msg="Cmd+A selects search box text")
+  assert_eq(t.ctx().selected_text(), "")
+}
+
+///|
+test "Markdown viewer: 引用 over all of it picked by Cmd+A quotes its words as drawn, as the whole file's lines" {
+  let (t, _) = md_marks_tester()
+  t.run_for(@sf.reader_place_ms)
+  t.draw()
+  let (x0, y0, _, h0) = md_words_at(t, "发布前要做的")
+  let (x1, y1, w1, h1) = md_words_at(t, "会把新截图和旧的比一遍。")
+  t.drag(x0 + 1.0, y0 + h0 / 2.0, x1 + w1 - 1.0, y1 + h1 / 2.0)
+  t.frame()
+  let dragged = t.ctx().selected_text()
+  t.key(@ui.key_escape)
+  t.draw()
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  t.tap_text("引用")
+  t.draw()
+  let quotes = md_draft_quotes()
+  assert_eq(quotes.length(), 1)
+  assert_eq(text(Some(quotes[0]), "author"), "说明.md 第 1–9 行")
+  assert_eq(text(Some(quotes[0]), "text"), dragged)
+}
+
+///|
+test "Markdown viewer: 批注 over all of it picked by Cmd+A keeps a note of the whole file, its every block marked" {
+  let (t, v) = md_marks_tester()
+  t.run_for(@sf.reader_place_ms)
+  t.draw()
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  assert_true(@ui.picked_is_all())
+  t.tap_text("批注")
+  t.draw()
+  assert_eq(v.md_notes().map(fn(x) { x.lines }), [(1, 9)], msg="the whole file's lines")
+  guard @sf.reading_for(v.read_key()).book.get() is Some(book) else { fail("no book") }
+  assert_eq(v.md_notes().map(fn(x) { x.blocks }), [(0, book.chunks.length() - 1)], msg="all of its blocks")
+  for k in 0..<book.chunks.length() {
+    assert_true(v.md_lits(k).length() > 0, msg="block \{k} marked")
+  }
+}
+
+///|
+test "a phone: all of the file picked by Cmd+A has its bar above the notes' foot, never over it" {
+  let t = preview_tester("md", platform=2)
+  t.run_for(@ui.move_most_ms)
+  let v = viewer.get().unwrap()
+  let (x, y, _, h) = md_words_at(t, "安卓和 mac 的包都签名")
+  t.press_at(x + 4.0, y + h / 2.0)
+  t.run_for(@ui.long_press_ms + md_hold_extra_ms)
+  t.release(x + 4.0, y + h / 2.0)
+  t.frame()
+  t.tap_text("批注")
+  t.type_text("这里")
+  let (sx, sy, _, _) = md_words_at(t, "会把新截图和旧的比一遍")
+  t.tap(sx + 4.0, sy + 120.0)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(v.md_marks.writing.get(), "")
+  guard t.rect_of("1 条标注") is Some((_, fy, _, _)) else { fail("the notes' foot not shown") }
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.run_for(@ui.move_most_ms)
+  assert_true(@ui.picked_is_all())
+  guard t.query(Button, label="引用") is Some(b) else { fail("no bar over all of it") }
+  let (_, by, _, bh) = b.rect
+  assert_true(by + bh <= fy, msg="the bar (\{by}..\{by + bh}) above the notes' foot (\{fy})")
+  assert_true(t.find("1 条标注") is Some(_), msg="the foot still there")
+}
+
+///|
+test "a phone: all of the file picked by Cmd+A has its bar above the reader's own controls at its foot while they show" {
+  let t = preview_tester("md", platform=2)
+  t.run_for(@ui.move_most_ms)
+  // (a tap on the text: the reader's bars, its controls at its foot)
+  let (sx, sy, _, _) = md_words_at(t, "会把新截图和旧的比一遍")
+  t.tap(sx + 4.0, sy + 120.0)
+  t.run_for(@ui.move_most_ms)
+  guard t.query(Button, label="上一章") is Some(layout) else { fail("the reader's controls not shown") }
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.run_for(@ui.move_most_ms)
+  assert_true(@ui.picked_is_all())
+  guard t.query(Button, label="复制") is Some(copy) else { fail("no bar over all of it") }
+  let (_, cy, _, ch) = copy.rect
+  let (_, ly, _, _) = layout.rect
+  assert_true(cy + ch <= ly, msg="the bar (\{cy}..\{cy + ch}) above the reader's controls (\{ly})")
+}

@@ -1,6 +1,7 @@
 // Composer, draft, place, markdown and link calls.
 
 import "base_codec"
+import "i18n"
 import "protocol"
 import "store"
 import "views"
@@ -284,8 +285,26 @@ fn ClientCore::call_composer_take(self : ClientCore, req : protocol::CoreRequest
     }
     None => false
   }
-  return Some(protocol::CoreEvent::Ok(id, self.composers.take(key, station=st_opt, lang=self.lang, station_down=down), None))
+  // (`text`: words of their own sent in place of the draft's, a message of the composer's history as it shows: #10051)
+  let words = match base_codec::json_get(params, "text") {
+    Some(base_codec::Json::Str(w)) => Some(w)
+    _ => None
+  }
+  return Some(protocol::CoreEvent::Ok(id, self.composers.take(key, station=st_opt, lang=self.lang, station_down=down, words=words), None))
   self.router.handle(req)
+}
+
+/// `composer.recall {key, edits?}` (#10051): what the composer's history changed, kept with the draft.
+fn ClientCore::call_composer_recall(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let key = match base_codec::json_get(params, "key") {
+    Some(base_codec::Json::Str(k)) => if k != "" { k } else { return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.missing", [("field", "key")])))) }
+    _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.missing", [("field", "key")]))))
+  }
+  let edits = match base_codec::json_get(params, "edits") {
+    Some(base_codec::Json::Obj(fs)) => Some(recall_of(Some(base_codec::Json::Obj(fs))))
+    _ => None
+  }
+  Some(protocol::CoreEvent::Ok(id, self.composers.recall(key, edits), None))
 }
 
 /// `composer.add`.
@@ -304,7 +323,7 @@ fn ClientCore::call_composer_add(self : ClientCore, req : protocol::CoreRequest,
   }
   // (a new chat's, or one added while its station is down, waits here: `#waitsFor`)
   let wait = self.composer_waits_for(key, st)
-  let sources : Array[(String, Bytes)] = []
+  let sources : Array[(String, Bytes, String)] = []
   match self.composers.add(key, st, files, bytes=bytes, wait=wait, sources=sources, lang=self.lang) {
     Ok(v) => {
       self.composer_added(key, st, sources, wait)
