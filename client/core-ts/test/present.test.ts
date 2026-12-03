@@ -395,8 +395,8 @@ test("a_profile_on_a_server_its_station_starts_says_the_servers_state_and_nothin
   // Cold (and any other profile): its check's words, green, which its row leaves out.
   assert.deepEqual(on(undefined), ["可用", "green"]);
   assert.deepEqual(on({ state: "cold" }), ["可用", "green"]);
-  assert.deepEqual(on({ state: "starting" }), ["启动中", "blue"]);
-  assert.deepEqual(on({ state: "using" }), ["使用中", "blue"]);
+  assert.deepEqual(on({ state: "starting" }), ["启动中", "neutral"]);
+  assert.deepEqual(on({ state: "using" }), ["使用中", "neutral"]);
   assert.deepEqual(on({ state: "warm" }), ["待命", "neutral"]);
   assert.deepEqual(on({ state: "failed", error: "这台机器没装 Portato" }), ["启动失败：这台机器没装 Portato", "red"]);
   assert.deepEqual(on({ state: "failed" }), ["启动失败", "red"]);

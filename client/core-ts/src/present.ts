@@ -1098,8 +1098,8 @@ export function profileName(p: J): string {
 /// its check's (which asks nothing of a server not running). None while nothing of it runs, or for any other profile.
 function servingText(serving: unknown): [string, string] | null {
   const state = get(serving, "state");
-  if (state === "starting") return [t("core-views.present.profile.serving.starting"), "blue"];
-  if (state === "using") return [t("core-views.present.profile.serving.using"), "blue"];
+  if (state === "starting") return [t("core-views.present.profile.serving.starting"), "neutral"];
+  if (state === "using") return [t("core-views.present.profile.serving.using"), "neutral"];
   if (state === "warm") return [t("core-views.present.profile.serving.warm"), "neutral"];
   if (state !== "failed") return null;
   const error = get(serving, "error");
