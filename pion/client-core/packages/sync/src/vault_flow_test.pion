@@ -50,6 +50,8 @@ struct VtStation {
   mut refuse_items : Bool
   // (a certificate's and a key ask's receipt given back with its fields in another order)
   mut reorder : Bool
+  // (what a key ask's write is answered with next, in order, in place of its own receipt)
+  ask_said : Array[(Int, base_codec::Json)]
 }
 
 fn VtStation::new() -> VtStation {
@@ -76,6 +78,7 @@ fn VtStation::new() -> VtStation {
     gone: false,
     refuse_items: false,
     reorder: false,
+    ask_said: [],
   }
 }
 
@@ -181,6 +184,15 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
     }
     ("GET", "/vault/asks") => vt_reply(200, base_codec::json_obj([("asks", base_codec::json_arr(self.asks))]))
     ("PUT", "/vault/asks") => {
+      if self.ask_said.length() > 0 {
+        let said = self.ask_said[0]
+        let rest = self.ask_said.copy()
+        self.ask_said.clear()
+        for i in 1..<rest.length() {
+          self.ask_said.push(rest[i])
+        }
+        return vt_reply(said.0, said.1)
+      }
       self.asks.push(body)
       vt_reply(200, base_codec::json_obj([("ask", if self.reorder { vt_reordered(body) } else { body })]))
     }
@@ -385,6 +397,15 @@ fn VtHost::host(self : VtHost) -> VaultHost {
       }
       self.secure.set(key, c)
       k(Ok(()))
+    },
+    secure_delete: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      match self.fail_set {
+        Some(w) => k(Err(w))
+        None => {
+          self.secure.remove(key)
+          k(Ok(()))
+        }
+      }
     },
     random: fn(n : Int) -> Bytes {
       self.drawn += 1
@@ -841,7 +862,7 @@ test "vault: calls of later waves refused as unknown; a vault's prompts and brow
   let st = VtStation::new()
   let h = VtHost::new()
   let core = vt_core(rt, "vt-misc", st, h)
-  for name in ["vault.setup", "vault.recover", "vault.setupPreview", "vault.acceptTofu", "vault.withdraw"] {
+  for name in ["vault.setupPreview", "vault.acceptTofu", "vault.rejectTofu", "vault.withdraw"] {
     let a = vt_call(core, 1, name, "{" + vt_ws() + "}")
     vt_must(vt_code(a) == "unknown_call", name + ": " + base_codec::json_stringify(a))
   }

@@ -69,11 +69,11 @@ test "vault 6B-2 R2: an item a rekey did not write again is carried on as it is 
     }
   }
   let my_box = match core.vault.box { Some(Some(b)) => Some(b); _ => None }
-  match vault_cross_readable(lock, h0, v, device, my_box, i) {
-    Some(of) => vt_must(vj_num(of, "epoch") == 0L, "read under epoch 0: " + base_codec::json_stringify(of))
+  match core.vault_cross_readable(LW_WS, lock, h0, v, device, my_box, i) {
+    Some((of, _)) => vt_must(vj_num(of, "epoch") == 0L, "read under epoch 0: " + base_codec::json_stringify(of))
     None => panic("an item under the key before not readable")
   }
-  vt_must(vault_cross_readable(lock, h0, v, device, None, i).is_none(), "no box key: none")
+  vt_must(core.vault_cross_readable(LW_WS, lock, h0, v, device, None, i).is_none(), "no box key: none")
   // (the station takes writes again; the keys let go of; opening it carries it on first, the person asked once)
   st.refuse_items = false
   let _ = vt_call(core, 63, "vault.lock", "{" + vt_ws() + "}")
@@ -239,7 +239,7 @@ test "vault 6B-2 R2: a station's receipt of a key ask in another order is the sa
   ])
   let signed = match core.vault_sign(ask, vault_core::tag_ask) { Ok(s) => s; Err(e) => panic(e.message) }
   let out : Array[Result[Array[String], protocol::CoreError]] = []
-  core.vault_publish_ask_k(LW_WS, signed, fn() -> Bool { true }, fn(r : Result[Array[String], protocol::CoreError]) -> Unit { out.push(r) })
+  core.vault_publish_ask_try_k(LW_WS, signed, w6_attempt(core, "v_x", None, 0), fn() -> Bool { true }, fn(r : Result[Array[String], protocol::CoreError]) -> Unit { out.push(r) })
   let _ = rt.run_ready()
   vt_must(out.length() == 1, "answered")
   match out[0] {

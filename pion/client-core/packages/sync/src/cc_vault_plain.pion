@@ -257,7 +257,8 @@ fn ClientCore::vault_unseal_own_k(self : ClientCore, ws : String, k : (Result[Ar
   let todo : Array[base_codec::Json] = []
   for f in h.map("vaults") {
     let v = f.1
-    if vj_true(v, "deleted") || vault_is_ws(v) || vj_text(v, "owner") != sub || !vault_trusted(lock, v) {
+    // (read: one waiting to be keyed anew too, its items checked against the lock that took it, `readAs`)
+    if vj_true(v, "deleted") || vault_is_ws(v) || vj_text(v, "owner") != sub || self.vault_read_as(ws, lock, v, Some(device)).is_none() {
       continue
     }
     let mut keyed = false
@@ -301,8 +302,9 @@ fn ClientCore::vault_unseal_own_k(self : ClientCore, ws : String, k : (Result[Ar
       match r {
         Err(e) => k(Err(e))
         Ok(key) => {
+          let as_ = match self.vault_read_as(ws, lock, v, Some(device)) { Some(l) => l; None => lock }
           for i in items {
-            if vault_item_trusted(lock, v, i) {
+            if vault_item_trusted(as_, v, i) {
               match self.vault_open_with(ws, vid, i, key) {
                 // (which item it is, of which vault, at which version and signature, for a move to know the very
                 // copy it would delete over)

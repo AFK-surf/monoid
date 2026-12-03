@@ -81,18 +81,26 @@ fn key_is(d : vault::Device, key : String) -> Bool {
   }
 }
 
+/// Whether a key ask's `to` is one (`askOk`, `run`'s `ask`): a member's subject, not empty, at most 200 UTF-16 units.
+pub fn ask_to_ok(to : Option[String]) -> Bool {
+  match to {
+    Some(t) => t.length() > 0 && js_length(t) <= 200
+    None => false
+  }
+}
+
 /// Why a per-vault key ask is not one for `lock`, or none where it is (`askOk`): exactly
-/// `{v: 1, ws, vault, device, box, at, sig}`, signed under `stillfail-vault-ask/1` by the device's own key (`ever`:
+/// `{v: 1, ws, vault, device, box, to?, at, sig}`, signed under `stillfail-vault-ask/1` by the device's own key (`ever`:
 /// or one it had).
 pub fn ask_ok(lock : vault::LockView, raw : form::Json, ever : Bool) -> Option[String] {
   if !is_obj(raw) {
     return Some("a key ask is an object")
   }
-  if !exact_keys(raw, ["v", "ws", "vault", "device", "box", "at", "sig"]) {
-    return Some("a key ask is {v: 1, ws, vault, device, box, at, sig}")
+  if !exact_keys(raw, ["v", "ws", "vault", "device", "box", "at", "sig"]) && !exact_keys(raw, ["v", "ws", "vault", "device", "box", "to", "at", "sig"]) {
+    return Some("a key ask is {v: 1, ws, vault, device, box, to?, at, sig}")
   }
   if !is_v1(raw) || field_str(raw, "ws") != Some(lock.ws) {
-    return Some("a key ask is {v: 1, ws, vault, device, box, at, sig} of this workspace")
+    return Some("a key ask is {v: 1, ws, vault, device, box, to?, at, sig} of this workspace")
   }
   match field_str(raw, "vault") {
     Some(v) => if !is_vault_id(v) { return Some("a key ask's vault is v_<ULID>") }
@@ -105,6 +113,9 @@ pub fn ask_ok(lock : vault::LockView, raw : form::Json, ever : Bool) -> Option[S
   match field_str(raw, "box") {
     Some(b) => if !is_box_text(b) { return Some("a key ask's box is an x25519 key") }
     None => return Some("a key ask's box is an x25519 key")
+  }
+  if form::json_field(Some(raw), "to").is_some() && !ask_to_ok(field_str(raw, "to")) {
+    return Some("a key ask's to is invalid")
   }
   if !whole_at(raw, "at") {
     return Some("a key ask's at is a whole number")

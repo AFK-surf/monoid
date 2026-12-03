@@ -261,6 +261,7 @@ fn ClientCore::vault_took_station(
   joins : Option[VaultJoinsRead],
 ) -> Unit {
   let boxes = vj_arr(base_codec::json_get(bx, "boxes"))
+  self.vault.read_ok.set(address, (match self.vault.read_ok.get(address) { Some(n) => n; None => 0 }) + 1)
   let lock = match self.vault_lock_of(ws) { Ok(l) => Some(l); Err(_) => None }
   let sub = self.membership.effective_sub()
   // (the members' chains and roles first, so their certificates and workspace vaults check out on this very read)
@@ -406,6 +407,12 @@ fn ClientCore::vault_took_station(
     }
     None => self.vault_spread_all(ws)
   }
+  // (members' devices set up meanwhile: given the keys unsealed here; items left under an earlier key, a keying anew
+  // stopped half-way: written again under the vault's where the keys are unsealed here still)
+  if boxes.length() > 0 {
+    self.vault_give_kept_soon(ws)
+  }
+  self.vault_carry_kept_soon(ws)
 }
 
 /// The requests a station keeps put in place of those it was said to keep (`asked`), none answered here meanwhile.

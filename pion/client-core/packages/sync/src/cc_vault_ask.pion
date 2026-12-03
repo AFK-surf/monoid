@@ -176,8 +176,9 @@ fn ClientCore::vault_next_box_at_k(self : ClientCore, ws : String, device : Stri
 }
 
 /// `vault.ask`: this device asking for the key of `vault_id` (or, said of none, the one vault of the person's it has
-/// no key to), set up first where its person's vault is on another of their devices; how many stations took it.
-fn ClientCore::vault_ask_k(self : ClientCore, ws : String, vault_id : Option[String], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+/// no key to), set up first where its person's vault is on another of their devices; how many stations took it. With
+/// `to`, only that managing member's keyed devices are asked (#9990).
+fn ClientCore::vault_ask_k(self : ClientCore, ws : String, vault_id : Option[String], to : Option[String], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   // (the account and its workspace's standing taken as it is asked, before it waits its turn: what it sends, it
   // sends only while they stand)
   let epoch = self.account_epoch
@@ -204,7 +205,7 @@ fn ClientCore::vault_ask_k(self : ClientCore, ws : String, vault_id : Option[Str
       match self.vault_held(ws) {
         Ok(x) =>
         match VaultHeldEdit::of(x).get_in("vaults", id) {
-          Some(v) => if !vj_true(v, "deleted") && vault_members(v).contains(sub) && vault_trusted(lock, v) { Some(v) } else { None }
+          Some(v) => if !vj_true(v, "deleted") && vault_members(v).contains(sub) && self.vault_read_as(ws, lock, v, Some(device)).is_some() { Some(v) } else { None }
           None => None
         }
         Err(_) => None
@@ -273,29 +274,70 @@ fn ClientCore::vault_ask_k(self : ClientCore, ws : String, vault_id : Option[Str
         return
       }
       let vid = vj_text(v, "id")
-      let prev = match self.vault_held(ws) {
-        Ok(x) => vault_verified_ask_at(lock, VaultHeldEdit::of(x), vid, device, sub)
-        Err(_) => -1L
+      let gen_key = ws + "/" + vid
+      let workspace_scope = vj_field(v, "scope") == Some("workspace")
+      let mark_fallback = fn(code : String) -> Unit {
+        if to.is_some() && workspace_scope && (code == "vault_station_old" || code == "vault_ask_unconfirmed" || code == "vault_ask_target_invalid") {
+          if !self.vault.ask_fallback.contains(gen_key) {
+            self.vault.ask_fallback.push(gen_key)
+            self.vault_touched(ws)
+          }
+        }
       }
+      let held_now = match self.vault_held(ws) {
+        Ok(x) => VaultHeldEdit::of(x)
+        Err(e) => {
+          k(Err(e))
+          return
+        }
+      }
+      match to {
+        Some(t) => if !vault_approvers_of(lock, self.vault_certs(held_now, lock), v, Some((sub, device))).contains(t) {
+          mark_fallback("vault_ask_target_invalid")
+          k(Err(vault_err("vault_ask_target_invalid", i18n::tr(self.lang, "core-misc.vault.askTargetInvalid", []))))
+          return
+        }
+        None => ()
+      }
+      let my_gen = (match self.vault.ask_gen.get(gen_key) { Some(g) => g; None => 0 }) + 1
+      self.vault.ask_gen.set(gen_key, my_gen)
+      let prev = vault_verified_ask_at(lock, held_now, vid, device, sub)
       let now = self.vault_now_s()
       let at = if prev + 1L > now { prev + 1L } else { now }
-      let rec = base_codec::json_obj([
-        ("v", base_codec::json_int(1)),
-        ("ws", base_codec::json_str(ws)),
-        ("vault", base_codec::json_str(vid)),
-        ("device", base_codec::json_str(device)),
-        ("box", base_codec::json_str(pub_key)),
-        ("at", base_codec::json_int64(at)),
-      ])
-      match self.vault_sign(rec, vault_core::tag_ask) {
+      let make = fn(ask_at : Int64) -> Result[base_codec::Json, protocol::CoreError] {
+        let fields = [
+          ("v", base_codec::json_int(1)),
+          ("ws", base_codec::json_str(ws)),
+          ("vault", base_codec::json_str(vid)),
+          ("device", base_codec::json_str(device)),
+          ("box", base_codec::json_str(pub_key)),
+        ]
+        match to {
+          Some(t) => fields.push(("to", base_codec::json_str(t)))
+          None => ()
+        }
+        fields.push(("at", base_codec::json_int64(ask_at)))
+        self.vault_sign(base_codec::json_obj(fields), vault_core::tag_ask)
+      }
+      match make(at) {
         Err(e) => k(Err(e))
-        Ok(signed) =>
-        self.vault_publish_ask_k(ws, signed, ok, fn(r : Result[Array[String], protocol::CoreError]) -> Unit {
-          match r {
-            Ok(st) => k(Ok(base_codec::json_obj([("asked", base_codec::json_int(st.length()))])))
-            Err(e) => k(Err(e))
-          }
-        })
+        Ok(signed) => {
+          let attempt = VaultAskAttempt::{ resign: make, gen_key: gen_key, ask_gen: my_gen, bumped: [], confirmed: false, max_conflict_at: -1L, last_sent_at: at, converge_queued: false }
+          self.vault_publish_ask_try_k(ws, signed, attempt, ok, fn(r : Result[Array[String], protocol::CoreError]) -> Unit {
+            match r {
+              Ok(st) => {
+                if to.is_none() && self.vault_ask_fallback_drop(gen_key) {
+                  self.vault_touched(ws)
+                }
+                k(Ok(base_codec::json_obj([("asked", base_codec::json_int(st.length()))])))
+              }
+              Err(e) => {
+                mark_fallback(e.code)
+                k(Err(e))
+              }
+            }
+          })
+        }
       }
     }
     let here = match self.vault_held(ws) {
@@ -343,6 +385,43 @@ fn ClientCore::vault_ask_k(self : ClientCore, ws : String, vault_id : Option[Str
   }, fn() -> Unit { k(Err(self.vault_stale())) })
 }
 
+/// `<ws>/<vault>` let go of from `askFallback`; whether it was there.
+fn ClientCore::vault_ask_fallback_drop(self : ClientCore, key : String) -> Bool {
+  if !self.vault.ask_fallback.contains(key) {
+    return false
+  }
+  let kept : Array[String] = []
+  for x in self.vault.ask_fallback {
+    if x != key {
+      kept.push(x)
+    }
+  }
+  self.vault.ask_fallback.clear()
+  for x in kept {
+    self.vault.ask_fallback.push(x)
+  }
+  true
+}
+
+/// The managing members of `v` with a device the lock vouches for whose certificate a key of `v` is sealed to
+/// (`approversOfVault`): those `vaultAsks` prompts; the asking device itself (`exclude`) never one of them.
+fn vault_approvers_of(lock : vault::LockView, vouched : Array[(base_codec::Json, String)], v : base_codec::Json, exclude : Option[(String, String)]) -> Array[String] {
+  let out : Array[String] = []
+  for c in vouched {
+    if !vault_can_manage(lock, v, c.1) {
+      continue
+    }
+    match exclude {
+      Some((xs, xd)) => if c.1 == xs && vj_field(c.0, "device") == Some(xd) { continue }
+      None => ()
+    }
+    if vault_keyed_to(v, vj_text(c.0, "device"), vj_text(c.0, "box")) && !out.contains(c.1) {
+      out.push(c.1)
+    }
+  }
+  out
+}
+
 /// Whether the person's vault is on another of their devices while this one is not set up (`onElsewhere`).
 fn ClientCore::vault_on_elsewhere(self : ClientCore, ws : String, lock : vault::LockView, device : String, sub : String) -> Bool {
   let h = match self.vault_held(ws) {
@@ -355,43 +434,137 @@ fn ClientCore::vault_on_elsewhere(self : ClientCore, ws : String, lock : vault::
     }
   }
   for f in h.map("vaults") {
-    if !vj_true(f.1, "deleted") && vault_members(f.1).contains(sub) && vault_trusted(lock, f.1) {
+    if !vj_true(f.1, "deleted") && vault_members(f.1).contains(sub) && (vault_trusted(lock, f.1) || self.vault_waiting_as(ws, lock, f.1).is_some()) {
       return true
     }
   }
   false
 }
 
-/// A key ask sent to every station (`#publishAsk`) and held once one took it: what each holds of it put with it.
-fn ClientCore::vault_publish_ask_k(self : ClientCore, ws : String, rec : base_codec::Json, may : () -> Bool, k : (Result[Array[String], protocol::CoreError]) -> Unit) -> Unit {
+/// One person's choice of a key ask, through every station asked for it (`#publishAsk`'s `attempt`): how to sign it
+/// again at a later `at`, the choice it is (`askGen`), the stations whose conflict already moved it on once (`bumped`),
+/// whether any took it, the latest conflict and the latest sent, and whether a convergence waits its turn.
+struct VaultAskAttempt {
+  resign : (Int64) -> Result[base_codec::Json, protocol::CoreError]
+  gen_key : String
+  ask_gen : Int
+  bumped : Array[String]
+  mut confirmed : Bool
+  mut max_conflict_at : Int64
+  mut last_sent_at : Int64
+  mut converge_queued : Bool
+}
+
+/// The `at` a convergence signs at: past what was sent, the latest conflict and what this device's key asked of it here.
+fn ClientCore::vault_ask_converge_at(self : ClientCore, ws : String, rec : base_codec::Json, a : VaultAskAttempt) -> Int64 {
+  let mut most = a.max_conflict_at
+  match self.vault_held(ws) {
+    Ok(x) => {
+      for held in vault_asks_for(VaultHeldEdit::of(x), vj_text(rec, "vault"), vj_text(rec, "device")) {
+        if vj_sig_key(held) == vj_sig_key(rec) && vj_num(held, "at") > most {
+          most = vj_num(held, "at")
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  let mut at = a.last_sent_at + 1L
+  if a.max_conflict_at + 1L > at {
+    at = a.max_conflict_at + 1L
+  }
+  if most + 1L > at {
+    at = most + 1L
+  }
+  at
+}
+
+/// One round of `#publishAsk`: a station that kept an ask of this device's key to another member at or after this one
+/// moves the choice on once (each station once a choice), signed again and sent again in this call where it came
+/// before the round ended, else after it in a turn of its own, only where some station took the choice already.
+fn ClientCore::vault_publish_ask_try_k(self : ClientCore, ws : String, rec : base_codec::Json, attempt : VaultAskAttempt, may : () -> Bool, k : (Result[Array[String], protocol::CoreError]) -> Unit) -> Unit {
   let stations = self.vault_station_ids(ws)
   if stations.length() == 0 {
     k(Err(vault_err("vault_ask_unsent", i18n::tr(self.lang, "core-misc.vault.askNoStation", []))))
     return
   }
+  if vj_num(rec, "at") > attempt.last_sent_at {
+    attempt.last_sent_at = vj_num(rec, "at")
+  }
   let want = vault_canonical(rec)
+  let to = vj_field(rec, "to")
+  let current = fn() -> Bool {
+    match self.vault.ask_gen.get(attempt.gen_key) {
+      Some(g) => g == attempt.ask_gen
+      None => false
+    }
+  }
+  // (`settled` once the round's answer was taken; `fresh` a conflict that came within it)
+  let round = [false, false]
   self.vault_fan_k(stations, fn(s : String, got : (VaultSaid) -> Unit) -> Unit {
     self.vault_ask_one(ws, s, "PUT", "/vault/asks", rec, may, fn(r : VaultSaid) -> Unit {
       match r {
         VaultSaid::Took(st, said) => {
           let ret = match base_codec::json_get(said, "ask") {
             Some(a) => if vj_is_obj(Some(a)) { a } else { base_codec::json_null() }
-            None => base_codec::json_null()
+            None => {
+              got(VaultSaid::Refused(st, 0, vault_err("vault_ask_unconfirmed", "station omitted key ask receipt")))
+              return
+            }
+          }
+          if !vj_is_obj(Some(ret)) {
+            got(VaultSaid::Refused(st, 0, vault_err("vault_ask_unconfirmed", "station omitted key ask receipt")))
+            return
+          }
+          let ret_to = base_codec::json_get(ret, "to")
+          let ret_to_ok = match ret_to {
+            None => true
+            Some(base_codec::Json::Str(t)) => vault_core::ask_to_ok(Some(t))
+            Some(_) => false
           }
           let exact = want.is_some() && vault_canonical(ret) == want
-          let newer = vj_num(ret, "v") == 1L && vj_field(ret, "ws") == vj_field(rec, "ws") && vj_field(ret, "vault") == vj_field(rec, "vault") &&
-          vj_field(ret, "device") == vj_field(rec, "device") && vj_sig_key(ret) == vj_sig_key(rec) && vj_num(ret, "at") > vj_num(rec, "at") &&
-          vj_field(ret, "box") == vj_field(rec, "box") && vault_core::signed_ok(codec_to_form(ret), vault_core::tag_ask)
-          if exact || newer {
+          let same_slot = vj_num(ret, "v") == 1L && vj_field(ret, "ws") == vj_field(rec, "ws") && vj_field(ret, "vault") == vj_field(rec, "vault") &&
+          vj_field(ret, "device") == vj_field(rec, "device") && vj_sig_key(ret) == vj_sig_key(rec) && vj_field(ret, "box") == vj_field(rec, "box") &&
+          ret_to_ok && vault_core::signed_ok(codec_to_form(ret), vault_core::tag_ask)
+          let same_to = vj_field(ret, "to") == to && (ret_to.is_none() == to.is_none())
+          let ret_at = if vj_has_num(ret, "at") { vj_num(ret, "at") } else { -1L }
+          if exact || (same_slot && ret_at > vj_num(rec, "at") && same_to) {
             got(VaultSaid::Took(st, ret))
-          } else {
-            got(VaultSaid::Refused(st, 0, vault_err("vault_ask_unconfirmed", "station kept a different key ask")))
+            return
           }
+          if same_slot && ret_at >= vj_num(rec, "at") && !same_to && may() {
+            let fit = self.vault_fits(ws)
+            let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit { vault_merge_ask(h, ret, fit) })
+            let mark = if round[0] { attempt.last_sent_at } else { vj_num(rec, "at") }
+            if ret_at >= mark && current() && !attempt.bumped.contains(st) {
+              attempt.bumped.push(st)
+              if ret_at > attempt.max_conflict_at {
+                attempt.max_conflict_at = ret_at
+              }
+              if !round[0] {
+                round[1] = true
+              } else if attempt.confirmed {
+                self.vault_ask_converge(ws, rec, attempt, may, current)
+              }
+            }
+          }
+          got(VaultSaid::Refused(st, 0, vault_err("vault_ask_unconfirmed", "station kept a different key ask")))
         }
         other => got(other)
       }
     })
   }, fn(all : Array[VaultSaid]) -> Unit {
+    round[0] = true
+    if round[1] {
+      if !may() {
+        k(Err(self.vault_stale()))
+        return
+      }
+      match (attempt.resign)(self.vault_ask_converge_at(ws, rec, attempt)) {
+        Ok(next) => self.vault_publish_ask_try_k(ws, next, attempt, may, k)
+        Err(e) => k(Err(e))
+      }
+      return
+    }
     let took : Array[(String, base_codec::Json)] = []
     for r in all {
       match r {
@@ -400,9 +573,10 @@ fn ClientCore::vault_publish_ask_k(self : ClientCore, ws : String, rec : base_co
       }
     }
     if took.length() == 0 {
-      k(Err(self.vault_none_took(vault_refusals(all), "core-misc.vault.askStationOld", "core-misc.vault.askRefused", "core-misc.vault.askNoStation", false)))
+      k(Err(self.vault_none_took(vault_refusals(all), "core-misc.vault.askStationOld", "core-misc.vault.askRefused", "core-misc.vault.askNoStation", false, ask=Some(to.is_some()))))
       return
     }
+    attempt.confirmed = true
     let fit = self.vault_fits(ws)
     let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
       vault_merge_ask(h, rec, fit)
@@ -416,6 +590,27 @@ fn ClientCore::vault_publish_ask_k(self : ClientCore, ws : String, rec : base_co
     }
     k(Ok(ids))
   })
+}
+
+/// A late conflict after the choice was taken (`scheduleConverge`): one convergence queued at a time, in the
+/// workspace's certifying turn, signed again and sent only while the choice is still the latest and what it was asked
+/// under stands.
+fn ClientCore::vault_ask_converge(self : ClientCore, ws : String, rec : base_codec::Json, attempt : VaultAskAttempt, may : () -> Bool, current : () -> Bool) -> Unit {
+  if attempt.converge_queued || !attempt.confirmed || !current() {
+    return
+  }
+  attempt.converge_queued = true
+  self.vault_certifying_k(ws, fn(end : () -> Unit) -> Unit {
+    attempt.converge_queued = false
+    if !current() || !attempt.confirmed || !may() || attempt.max_conflict_at < attempt.last_sent_at {
+      end()
+      return
+    }
+    match (attempt.resign)(self.vault_ask_converge_at(ws, rec, attempt)) {
+      Ok(next) => self.vault_publish_ask_try_k(ws, next, attempt, may, fn(_ : Result[Array[String], protocol::CoreError]) -> Unit { end() })
+      Err(_) => end()
+    }
+  }, fn() -> Unit { attempt.converge_queued = false })
 }
 
 /// `vault.hidePrompt`: a device's prompt for a vault's key put away here until it asks again later than the one shown

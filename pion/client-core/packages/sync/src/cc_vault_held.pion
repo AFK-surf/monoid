@@ -35,6 +35,8 @@ pub struct VaultHost {
   /// The secret kept for the person under a key, the person asked with `reason`: none where nothing is.
   secure_get : (String, String, (Result[Option[Bytes], String]) -> Unit) -> Unit
   secure_set : (String, Bytes, (Result[Unit, String]) -> Unit) -> Unit
+  /// The secret kept for the person under a key let go of (`secureDelete`): recovery words saved or let go.
+  secure_delete : (String, (Result[Unit, String]) -> Unit) -> Unit
   random : (Int) -> Bytes
   /// A request to a service out on the net (`host.fetch`: a sign-in's code changed for its token): its status and
   /// body, or why it went nowhere.
@@ -95,10 +97,22 @@ struct VaultMem {
   /// `device/vault-oauth`'s turns, the device's (`vault_oauth_turn_k`): one under way, and those waiting.
   mut oauth_busy : Bool
   oauth_waiting : Array[(() -> Unit) -> Unit]
+  /// `<ws>/<vault>` to how many times this device asked for its key (`askGen`): a late conflict of an older choice never
+  /// overwrites a newer one.
+  ask_gen : Map[String, Int]
+  /// `<ws>/<vault>` of the workspace vaults whose ask of one approver failed as a station from before or a conflict
+  /// would (`askFallback`): the page keeps asking everyone beside it until that is taken or the vault keyed here.
+  ask_fallback : Array[String]
+  /// How many times each `(sub, ws)`'s recovery state was written this run (`recoveryStateGen`).
+  rec_gen : Map[String, Int]
+  /// The recovery words waiting to be saved, by person, as last read (`#tofuRecoveryKeeps`).
+  keeps : Map[String, Array[vault_core::RecoveryKeep]]
+  /// How many times each station's vaults were read whole this run (`readStationChecked`'s true).
+  read_ok : Map[String, Int]
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), oauth_busy: false, oauth_waiting: [] }
+  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), oauth_busy: false, oauth_waiting: [], ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new() }
 }
 
 /// Give the core its host for the vault (once, as the session starts): this app keeps keys from then on.

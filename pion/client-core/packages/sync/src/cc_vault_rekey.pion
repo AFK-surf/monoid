@@ -585,7 +585,12 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
             done(Ok(()))
             return
           }
-          self.vault_carry_now_k(ws, id, [(vj_num(v, "epoch"), old), (next_epoch, key)], cap, epoch, fn(_n : Int) -> Unit { done(Ok(())) })
+          self.vault_carry_now_k(ws, id, [(vj_num(v, "epoch"), old), (next_epoch, key)], cap, epoch, fn(_n : Int) -> Unit {
+            // (a device that came back meanwhile, looked at against the version before: given the new key after this,
+            // as it waits its turn)
+            self.vault_give_kept_soon(ws)
+            done(Ok(()))
+          })
         }
       }
     })
