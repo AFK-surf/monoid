@@ -27,6 +27,7 @@ struct WaysSyncState {
   replies : Channel[PeerReply]
   mut serial : Int64
   mut dirty : Bool
+  mut rescan_on_free : Bool
   mut draining : Bool
   level : Map[String, String]
   inflight : Map[String, Bool]
@@ -52,6 +53,7 @@ fn WaysSyncState::new() -> WaysSyncState {
     replies: Channel::new(128),
     serial: 0L,
     dirty: true,
+    rescan_on_free: false,
     draining: false,
     level: Map::new(),
     inflight: Map::new(),
@@ -279,6 +281,7 @@ fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   let store = self.client.store
   if !store.peers_current || store.removed() {
     self.ways_sync.dirty = false
+    self.ways_sync.rescan_on_free = false
     return
   }
   let listed = store.memberships(secs.to_double())
@@ -325,7 +328,8 @@ fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
     for k in self.ways_sync.retries.keys() { if !active_keys.contains(k) { drop_retries.push(k) } }
     for k in drop_retries { let _ = self.ways_sync.retries.remove(k) }
   }
-  self.ways_sync.dirty = capped || deferred
+  self.ways_sync.rescan_on_free = deferred
+  self.ways_sync.dirty = capped
 }
 
 fn Plane::sync_ways_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
@@ -432,5 +436,8 @@ fn Plane::drain_ways_sync_replies(self : Plane, now : Int64, secs : Int64) -> Un
     }
   }
   self.ways_sync.draining = false
-  if any_freed && self.ways_sync.dirty { self.sync_ways_look(now, secs) }
+  if any_freed && (self.ways_sync.dirty || self.ways_sync.rescan_on_free) {
+    self.ways_sync.rescan_on_free = false
+    self.sync_ways_look(now, secs)
+  }
 }
