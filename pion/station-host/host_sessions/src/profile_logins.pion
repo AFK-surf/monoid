@@ -11,6 +11,7 @@ import "station_sys"
 
 let PROFILE_LOGIN_EVENTS : Int64 = 137438953472L
 let PROFILE_LOGIN_TIMEOUT_MS : Int64 = 900000L
+let PROFILE_LOGIN_OUTPUT_MAX : Int = 16384
 
 struct ProfileLogin {
   id : String
@@ -138,6 +139,87 @@ fn find_device_url(output : String, site : String) -> Option[String] {
     i = end + 1
   }
   None
+}
+
+// Keeps the last `max` bytes of `s` without splitting a UTF-8 code point
+// (aligned with `station/src/accounts/login.ts:1100` bounded output buffer).
+fn tail_utf8_bytes(s : String, max : Int) -> String {
+  if s.length() <= max { return s }
+  let mut start = s.length() - max
+  while start < s.length() && (s.code_unit_at(start) & 0xC0) == 0x80 { start += 1 }
+  s.slice(start, s.length())
+}
+
+// Strips ANSI CSI escape sequences (`\x1b[...<letter>`) so URLs and prompts parse cleanly.
+fn strip_ansi_csi(s : String) -> String {
+  if !s.contains("\x1b") { return s }
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    if c == 27 && i + 1 < s.length() && s.code_unit_at(i + 1) == 91 {
+      i += 2
+      while i < s.length() {
+        let ch = s.code_unit_at(i)
+        i += 1
+        if ch >= 64 && ch <= 126 { break }
+      }
+      continue
+    }
+    sb.write_string(s.slice(i, i + 1))
+    i += 1
+  }
+  sb.to_string()
+}
+
+// Matches `station/src/accounts/login.ts:1267-1273` Claude authorize URL extraction.
+fn find_claude_auth_url(output : String) -> Option[String] {
+  let mut i = 0
+  while i < output.length() {
+    let rest = output.slice(i, output.length())
+    let at = rest.index_of("https://")
+    if at < 0 { break }
+    let start = i + at
+    let mut end = start
+    while end < output.length() {
+      let c = output.code_unit_at(end)
+      if c <= 32 || c == 34 || c == 39 || c == 60 || c == 62 || c == 41 { break }
+      end += 1
+    }
+    let u = output.slice(start, end)
+    if u.contains("/oauth/authorize?") && !u.ends_with("?") { return Some(u) }
+    i = end + 1
+  }
+  None
+}
+
+// Validates and normalizes a pasted Claude OAuth code or callback URL into `code#state`
+// (matching `station/src/accounts/login.ts:1315-1341` `claudeCodeOf`).
+fn claude_code_of(raw : String, auth_url : Option[String]) -> Result[String, String] {
+  let clean = raw.trim()
+  if clean == "" { return Err("code is required") }
+  let expected = match auth_url {
+    Some(u) => query_param(u, "state").unwrap_or("").trim()
+    None => ""
+  }
+  let lower = station_common::ascii_lower(clean)
+  let mut code = ""
+  let mut state = ""
+  if lower.starts_with("http://") || lower.starts_with("https://") {
+    let q_at = clean.index_of("?")
+    let path_part = if q_at >= 0 { clean.slice(0, q_at) } else { clean }
+    let is_authorize = path_part.ends_with("/authorize") || path_part.ends_with("/authorize/")
+    code = if is_authorize { "" } else { query_param(clean, "code").unwrap_or("").trim() }
+    state = query_param(clean, "state").unwrap_or("").trim()
+  } else {
+    let parts = clean.split("#")
+    if parts.length() != 2 { return Err("paste the full code#state value shown after signing in") }
+    code = parts[0].trim()
+    state = parts[1].trim()
+  }
+  if code == "" || state == "" { return Err("paste the full code#state value shown after signing in") }
+  if expected != "" && state != expected { return Err("code state does not match this sign-in") }
+  Ok(code + "#" + state)
 }
 
 fn slugify_profile_id(raw : String, max_len : Int) -> String {
@@ -303,6 +385,78 @@ fn ProfileLogins::drop_login(self : ProfileLogins, id : String) -> host_http::Re
   reply(200, "{\"ok\":true}")
 }
 
+// `POST /admin-api/logins/:id/code` (matching `station/src/accounts/login.ts:807` `submitCode`).
+// Returns `(reply, changed)`.
+fn ProfileLogins::submit_code(self : ProfileLogins, id : String, body : String) -> (host_http::Reply, Bool) {
+  let p = match self.pending.get(id) {
+    Some(x) => x
+    None => return (reply(404, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("no route POST /logins/" + id + "/code"))]))), false)
+  }
+  let parsed = match base_codec::json_parse(body) {
+    Ok(v) => v
+    Err(_) => return (reply(400, "{\"error\":\"invalid JSON\"}"), false)
+  }
+  if p.state != "needs_code" {
+    return (reply(400, "{\"error\":\"sign-in is not waiting for a code\"}"), false)
+  }
+  let trimmed = field(parsed, "code").trim()
+  if trimmed == "" {
+    return (reply(400, "{\"error\":\"code is required\"}"), false)
+  }
+  let clean = if p.runtime == "claude" {
+    match claude_code_of(trimmed, p.url) {
+      Ok(v) => v
+      Err(e) => return (reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))), false)
+    }
+  } else {
+    trimmed
+  }
+  p.state = "verifying"
+  match p.child {
+    Some(ch) => { let _ = ch.write_stdin((clean + "\n").to_bytes()) }
+    None => ()
+  }
+  (reply(200, base_codec::json_stringify(base_codec::json_obj([("job", profile_login_job_json(p))]))), true)
+}
+
+fn is_active_login_state(state : String) -> Bool {
+  state != "done" && state != "failed" && state != "cancelled"
+}
+
+fn ProfileLogins::delay(self : ProfileLogins, now : Int64) -> Int64 {
+  let mut best = -1L
+  for id in self.pending.keys() {
+    let p = self.pending[id]
+    if !is_active_login_state(p.state) { continue }
+    let rem = if p.expires_at <= now { 0L } else { p.expires_at - now }
+    if best < 0L || rem < best { best = rem }
+  }
+  best
+}
+
+// Expires any pending sign-in past `expires_at` (15 min, matching `station/src/accounts/login.ts:441`).
+fn ProfileLogins::tick(self : ProfileLogins, now : Int64) -> Bool {
+  let mut changed = false
+  for id in self.pending.keys() {
+    let p = self.pending[id]
+    if !is_active_login_state(p.state) || now < p.expires_at { continue }
+    let _ = self.events.remove(p.event_id)
+    match p.child {
+      Some(ch) => {
+        let _ = ch.kill(station_sys::SIG_KILL, true)
+        ch.close()
+        p.child = None
+      }
+      None => ()
+    }
+    p.state = "failed"
+    p.error = Some("sign-in timed out")
+    if p.created.is_none() { let _ = (station_jobs::sys_fs().remove_dir_all)(p.home) }
+    changed = true
+  }
+  changed
+}
+
 fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin) -> Unit {
   if p.created.is_some() || p.create_error.is_some() { return }
   let email : Option[String] = if p.runtime == "codex" {
@@ -355,17 +509,29 @@ fn ProfileLogins::on_sys(self : ProfileLogins, w : World, event_id : Int64, byte
   let mut changed = false
   match station_sys::decode_sys_event(bytes) {
     Some(ProcStdout(b)) | Some(ProcStderr(b)) => {
-      p.output = p.output + b.to_string()
-      if p.state == "starting" && (p.runtime == "codex" || p.runtime == "grok") {
-        let site = if p.runtime == "grok" { "https://accounts.x.ai/" } else { "https://auth.openai.com/" }
-        match (find_device_url(p.output, site), parse_device_code(p.output)) {
-          (Some(u), Some(code)) => {
-            p.url = Some(u)
-            p.user_code = Some(code)
-            p.state = "needs_approval"
-            changed = true
+      p.output = tail_utf8_bytes(p.output + b.to_string(), PROFILE_LOGIN_OUTPUT_MAX)
+      if p.state == "starting" {
+        let clean = strip_ansi_csi(p.output)
+        if p.runtime == "claude" {
+          match find_claude_auth_url(clean) {
+            Some(u) if station_common::ascii_lower(clean).contains("paste code") => {
+              p.url = Some(u)
+              p.state = "needs_code"
+              changed = true
+            }
+            _ => ()
           }
-          _ => ()
+        } else if p.runtime == "codex" || p.runtime == "grok" {
+          let site = if p.runtime == "grok" { "https://accounts.x.ai/" } else { "https://auth.openai.com/" }
+          match (find_device_url(clean, site), parse_device_code(clean)) {
+            (Some(u), Some(code)) => {
+              p.url = Some(u)
+              p.user_code = Some(code)
+              p.state = "needs_approval"
+              changed = true
+            }
+            _ => ()
+          }
         }
       }
     }

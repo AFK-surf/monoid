@@ -77,6 +77,7 @@ fn open_remoting(w : World, engine : SessionEngine, data : String, assets : Stri
   let argv = world_args(w)
   let exe = if argv.length() > 0 { argv[0] } else { "" }
   let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:Channel::new(128),peer_out:Channel::new(128),members_in:Channel::new(64),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:false,hosts:None,vault:None,logins:open_logins(data),events:open_member_events(data,db,previous_pid(data))}
+  hydrate_job_sandboxes(db, r.job_sandboxes)
   let transport = engine.tr.as_transport()
   let actors = station_sessions_host::ActorsHost::new(transport,remote_now)
   let jobs_host = station_sessions_host::JobsHost::new(actors,r.jobs_ports(),clock_now=Some(remote_now))

@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_runtime"
 import "station_common"
+import "station_sys"
 import "sql_db"
 
 // Who this machine's own Claude Code and Codex are signed in as (station/src/accounts/machine.ts `MachineLogins`, and
@@ -187,10 +188,15 @@ pub fn codex_auth_email_plan(w : World, codex_home : String) -> (Option[String],
   (email, plan, true)
 }
 
-fn claude_creds_usable(w : World) -> Bool {
-  let home = env_get(w, "HOME").unwrap_or("")
-  if home == "" { return false }
-  let raw = match fs_read(w, home + "/.claude/.credentials.json") { Ok(s) => s; Err(_) => return false }
+let CLAUDE_KEYCHAIN_ITEM : String = "Claude Code-credentials"
+
+enum KeychainRead {
+  Found(String)
+  Missing
+  Unreadable
+}
+
+fn parse_claude_creds_json(raw : String) -> Bool {
   match base_codec::json_parse(raw) {
     Ok(j) => match base_codec::json_get(j, "claudeAiOauth") {
       Some(oauth) => match base_codec::json_get(oauth, "accessToken") { Some(Str(s)) if s != "" => true; _ => false }
@@ -198,6 +204,57 @@ fn claude_creds_usable(w : World) -> Bool {
     }
     Err(_) => false
   }
+}
+
+fn parse_keychain_output(text : String) -> KeychainRead {
+  let nl = text.index_of("\n")
+  if nl < 0 { return KeychainRead::Unreadable }
+  let rc = text.slice(0, nl).trim()
+  let body = text.slice(nl + 1, text.length())
+  if rc == "0" { KeychainRead::Found(body) }
+  else if rc == "44" { KeychainRead::Missing }
+  else { KeychainRead::Unreadable }
+}
+
+// Reads Claude Code's macOS Keychain item (`station/src/agents/machine-logins.ts` `readClaudeKeychain`).
+// Only errSecItemNotFound (exit 44) permits falling back to `.credentials.json`.
+fn read_claude_keychain(w : World, t : host_runtime::CancelToken, path : String) -> KeychainRead {
+  let script = "out=$(security find-generic-password -w -s '" + CLAUDE_KEYCHAIN_ITEM + "' 2>/dev/null); rc=$?; printf '%d\\n%s' \"$rc\" \"$out\""
+  let args : Array[String] = if path != "" {
+    ["env", "PATH=" + path, "/bin/sh", "-c", script]
+  } else {
+    ["/bin/sh", "-c", script]
+  }
+  match command(w, t, args, 10000) {
+    Err(_) => KeychainRead::Unreadable
+    Ok(text) => parse_keychain_output(text)
+  }
+}
+
+fn decide_claude_creds(os : String, read_kc : () -> KeychainRead, read_file : () -> Option[String]) -> Bool {
+  if os == "darwin" {
+    match read_kc() {
+      Found(text) => return parse_claude_creds_json(text)
+      Unreadable => return false
+      Missing => ()
+    }
+  }
+  match read_file() {
+    Some(raw) => parse_claude_creds_json(raw)
+    None => false
+  }
+}
+
+fn claude_creds_usable_for(w : World, t : host_runtime::CancelToken, os : String, path : String) -> Bool {
+  decide_claude_creds(
+    os,
+    fn() -> KeychainRead { read_claude_keychain(w, t, path) },
+    fn() -> Option[String] {
+      let home = env_get(w, "HOME").unwrap_or("")
+      if home == "" { return None }
+      match fs_read(w, home + "/.claude/.credentials.json") { Ok(s) => Some(s); Err(_) => None }
+    },
+  )
 }
 
 // Last machine logins reading for `GET /admin-api/overview` (non-blocking; triggers background refresh if stale).
@@ -258,7 +315,7 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
           if !jtrue(j,"loggedIn") { return (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out")) }
           let email : Option[String] = match base_codec::json_get(j, "email") { Some(Str(s)) if s != "" => Some(s); _ => None }
           let plan : Option[String] = match base_codec::json_get(j, "subscriptionType") { Some(Str(s)) if s != "" => Some(s); _ => None }
-          let usable = claude_creds_usable(w)
+          let usable = claude_creds_usable_for(w, t, station_sys::os_name(), path)
           let line = match email { Some(e) => label + " signed in as " + e; None => label + " signed in" }
           (true, machine_login_json(runtime, true, true, email, plan, usable, line))
         }

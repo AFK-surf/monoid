@@ -45,6 +45,7 @@ pub enum Command {
   SignInAction(String, String, String, String)
   PostLogin(String)
   DeleteLogin(String)
+  SubmitLoginCode(String, String)
   PostMachineProfile(String)
 }
 
@@ -90,6 +91,8 @@ pub enum Request {
   // Local-admin HTTP SSE stream opened/closed on `/admin-api/events`.
   LocalEventsOpen(String, Option[String], host_runtime::Mailbox[String], Channel[Int64])
   LocalEventsGone(Int64)
+  LiveEvent(String, String)
+  MachineProfileFinish(String, String, host_http::Pending)
 }
 
 fn call(box : host_runtime::Mailbox[Request], command : Command) -> host_http::Reply {
@@ -216,6 +219,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.pattern("DELETE","/admin-api/logins/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::DeleteLogin(id), done) })
+    }))
+    routes.pattern("POST","/admin-api/logins/:id/code",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::SubmitLoginCode(id, text), done) })
     }))
     routes.add("POST","/admin-api/profiles/machine",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PostMachineProfile(text), done) })

@@ -207,11 +207,41 @@ fn admin_get_overview_full(
   reply(200, base_codec::json_stringify(build_overview_json(w, db, data, ws, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins)))
 }
 
-fn admin_post_machine_profile(
+fn admin_post_machine_profile_validate(
+  w : World,
+  data : String,
+  body : String,
+  machine_logins : Option[host_upkeep::MachineLogins],
+) -> Result[(String, host_upkeep::MachineLogins), host_http::Reply] {
+  let parsed = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return Err(reply(400, "{\"error\":\"invalid JSON\"}")) }
+  let runtime = field(parsed, "runtime").trim()
+  if runtime != "claude" && runtime != "codex" {
+    return Err(reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown runtime " + runtime))]))))
+  }
+  let id = "machine-" + runtime
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  match base_codec::json_get(cfg, "profiles") {
+    Some(Arr(ps)) => {
+      for p in ps {
+        if field(p, "id") == id {
+          return Err(reply(409, "{\"error\":\"machine login already used\"}"))
+        }
+      }
+    }
+    _ => ()
+  }
+  match machine_logins {
+    Some(m) => Ok((runtime, m))
+    None => Err(reply(400, "{\"error\":\"machine logins unavailable\"}"))
+  }
+}
+
+fn admin_post_machine_profile_finish(
   w : World,
   db : sql_db::Db,
   data : String,
-  body : String,
+  runtime : String,
+  list_json : String,
   connects : Option[host_connects::ConnectsHandle],
   owner : TurnOwner,
   admin : host_runtime::Mailbox[host_http::Publication],
@@ -220,11 +250,6 @@ fn admin_post_machine_profile(
   profile_logins : Option[ProfileLogins],
   machine_logins : Option[host_upkeep::MachineLogins],
 ) -> host_http::Reply {
-  let parsed = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return reply(400, "{\"error\":\"invalid JSON\"}") }
-  let runtime = field(parsed, "runtime").trim()
-  if runtime != "claude" && runtime != "codex" {
-    return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown runtime " + runtime))])))
-  }
   let id = "machine-" + runtime
   let cfg = base_codec::json_obj(read_config_obj(w, data))
   match base_codec::json_get(cfg, "profiles") {
@@ -237,8 +262,10 @@ fn admin_post_machine_profile(
     }
     _ => ()
   }
-  let ml = match machine_logins { Some(m) => m; None => return reply(400, "{\"error\":\"machine logins unavailable\"}") }
-  let list = ml.refresh_now(w)
+  let list : Array[base_codec::Json] = match base_codec::json_parse(list_json) {
+    Ok(Arr(items)) => items
+    _ => []
+  }
   let mut found : Option[base_codec::Json] = None
   for item in list {
     if field(item, "runtime") == runtime { found = Some(item); break }

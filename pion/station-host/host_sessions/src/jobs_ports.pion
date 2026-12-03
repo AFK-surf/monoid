@@ -34,8 +34,8 @@ fn opt_int(v : Option[Int]) -> base_codec::Json { match v { Some(n) => base_code
 fn opt_i64(v : Option[Int64]) -> base_codec::Json { match v { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() } }
 
 // A job as the store's row reads (store/rows.ts `JOB`).
-fn job_row(j : station_jobs::JobRecord) -> base_codec::Json {
-  base_codec::json_obj([
+fn job_row_with(j : station_jobs::JobRecord, sandbox : Option[base_codec::Json]) -> base_codec::Json {
+  let fields : Array[(String,base_codec::Json)] = [
     ("id",base_codec::json_str(j.id)),("sessionKey",base_codec::json_str(j.session)),("session",base_codec::json_str(j.session)),
     ("name",base_codec::json_str(j.name)),("command",base_codec::json_str(j.command)),("cwd",base_codec::json_str(j.cwd)),
     ("port",opt_int(j.port)),("token",base_codec::json_str(j.token)),("state",base_codec::json_str(state_name(j.state))),
@@ -43,15 +43,70 @@ fn job_row(j : station_jobs::JobRecord) -> base_codec::Json {
     ("endedAt",opt_i64(j.ended_at)),("restarts",base_codec::json_int(j.restarts)),("log",base_codec::json_str(j.log_path)),
     ("watch",base_codec::json_bool(j.watch)),("queued",base_codec::json_bool(j.queued)),("screen",base_codec::json_bool(j.screen)),
     ("small",base_codec::json_bool(j.small)),("ranAt",opt_i64(j.ran_at)),
-  ])
+  ]
+  match sandbox { Some(sb) => fields.push(("sandbox", sb)); None => () }
+  base_codec::json_obj(fields)
+}
+
+fn job_row(j : station_jobs::JobRecord) -> base_codec::Json { job_row_with(j, None) }
+
+// Persisted sandbox target for a job (`jobs.size` JSON column, matching `station/src/store/rows.ts:793`).
+// Fail-closed: any DB read error or malformed JSON object returns `Err` so a sandboxed job never falls back to host.
+fn load_job_sandbox(db : sql_db::Db, cache : Map[String,base_codec::Json], id : String) -> Result[Option[base_codec::Json], String] {
+  match cache.get(id) {
+    Some(place) => return Ok(Some(place))
+    None => ()
+  }
+  match db.first("SELECT size FROM jobs WHERE id=?1 LIMIT 1", [base_codec::json_str(id)]) {
+    Err(e) => Err("cannot read job sandbox target: " + e.message)
+    Ok(None) => Ok(None)
+    Ok(Some(row)) => {
+      let raw = text_column(row, "size")
+      if raw == "" { return Ok(None) }
+      if raw.starts_with("{") {
+        match base_codec::json_parse(raw) {
+          Ok(Obj(fs)) => {
+            let obj = base_codec::json_obj(fs)
+            cache.set(id, obj)
+            Ok(Some(obj))
+          }
+          _ => Err("corrupt sandbox target for job " + id)
+        }
+      } else {
+        Ok(None)
+      }
+    }
+  }
+}
+
+fn hydrate_job_sandboxes(db : sql_db::Db, cache : Map[String,base_codec::Json]) -> Unit {
+  match db.all("SELECT id, size FROM jobs WHERE size IS NOT NULL AND size LIKE '{%'", []) {
+    Ok(rows) => {
+      for row in rows {
+        let id = text_column(row, "id")
+        let raw = text_column(row, "size")
+        if id == "" || raw == "" { continue }
+        match base_codec::json_parse(raw) {
+          Ok(Obj(fs)) => cache.set(id, base_codec::json_obj(fs))
+          _ => ()
+        }
+      }
+    }
+    Err(_) => ()
+  }
+}
+
+fn Remoting::job_row_for(self : Remoting, j : station_jobs::JobRecord) -> base_codec::Json {
+  let sb = match load_job_sandbox(self.db, self.job_sandboxes, j.id) { Ok(v) => v; Err(_) => None }
+  job_row_with(j, sb)
 }
 
 // The jobs up (store/rows.ts `JOBS_UP`): running ones, and services that exited.
-fn jobs_up(jobs : station_jobs::JobManager) -> base_codec::Json {
+fn Remoting::jobs_up(self : Remoting) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
-  for j in jobs.list(None) {
+  for j in self.jobs.list(None) {
     let s = state_name(j.state)
-    if s=="running" || (s=="exited" && j.port.is_some()) { out.push(job_row(j)) }
+    if s=="running" || (s=="exited" && j.port.is_some()) { out.push(self.job_row_for(j)) }
   }
   base_codec::json_arr(out)
 }
@@ -61,8 +116,8 @@ fn Remoting::persist(self : Remoting, j : station_jobs::JobRecord) -> Unit { (se
 fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
   match op {
     "now" => reply(Ok(base_codec::json_int64(remote_now())))
-    "getJob" => reply(Ok(match self.jobs.get(arg_str(args,0)) { Some(j) => job_row(j); None => base_codec::json_null() }))
-    "jobsUp" => reply(Ok(jobs_up(self.jobs)))
+    "getJob" => reply(Ok(match self.jobs.get(arg_str(args,0)) { Some(j) => self.job_row_for(j); None => base_codec::json_null() }))
+    "jobsUp" => reply(Ok(self.jobs_up()))
     "jobEnded" => {
       match self.jobs.get(arg_str(args,0)) {
         Some(j) => {
@@ -199,32 +254,71 @@ fn Remoting::new_job(self : Remoting, args : Array[base_codec::Json], reply : (R
     ran_at:if queued { None } else { Some(now) },notices:[],next_restart_at:None,stop_deadline_at:None,
   }
   match station_store::insert_job(self.db,saved_job(j)) { Err(e) => { reply(Err(rpc_err(e.message))); return }; Ok(_) => () }
-  match arg(args,8) { Obj(_) => self.job_sandboxes.set(id,arg(args,8)); _ => () }
+  let sandbox_arg = match arg(args,8) {
+    Obj(fs) => {
+      let obj = base_codec::json_obj(fs)
+      let sb_json = base_codec::json_stringify(obj)
+      match self.db.run("UPDATE jobs SET size=?1 WHERE id=?2", [base_codec::json_str(sb_json), base_codec::json_str(id)]) {
+        Err(e) => { reply(Err(rpc_err(e.message))); return }
+        Ok(_) => ()
+      }
+      self.job_sandboxes.set(id, obj)
+      Some(obj)
+    }
+    _ => None
+  }
   self.jobs.jobs.set(id,j)
   self.jobs.job_ids.push(id)
   self.jobs.token_to_job.set(token,id)
-  reply(Ok(job_row(j)))
+  reply(Ok(job_row_with(j, sandbox_arg)))
+}
+
+// Resolves the shell command for a job. Fail-closed for sandboxed jobs: if the persisted sandbox target is
+// missing from `config.json` (or malformed), returns `Err` instead of falling back to host execution.
+fn resolve_job_spawn_command(
+  data : String,
+  exe : String,
+  bridge : String,
+  door : Int,
+  exit_file : String,
+  j : station_jobs::JobRecord,
+  sandbox_place : Option[base_codec::Json],
+) -> Result[String, String] {
+  match sandbox_place {
+    None => Ok(j.command)
+    Some(place) => {
+      let sb_name = field(place, "sandbox")
+      if sb_name == "" {
+        return Err("no sandbox specified for job " + j.id)
+      }
+      match find_sandbox(data, sb_name) {
+        Some(cfg) => {
+          let ports : Array[Int] = if door > 0 { [door] } else { [] }
+          Ok(build_sandbox_command(data, exe, bridge, cfg, place, j.command, j.cwd, ports, exit_file + ".lost"))
+        }
+        None => Err("no sandbox " + sb_name + " in this station's config.json any more")
+      }
+    }
+  }
 }
 
 // `node.spawn(id, restarted, extra)`: the job's command under its shell, which appends to its log and writes
 // its exit file; its process group's id.
 fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
   let j = match self.jobs.get(id) { Some(j) => j; None => { reply(Err(rpc_err("job not found: "+id))); return } }
+  let sandbox_place = match load_job_sandbox(self.db, self.job_sandboxes, id) {
+    Ok(p) => p
+    Err(e) => { reply(Err(rpc_err(e))); return }
+  }
   let exit = self.jobs.prepare_job_files(j)
+  let cmd = match resolve_job_spawn_command(self.data, self.exe, self.assets + "/sandbox-bridge.mjs", self.door, exit, j, sandbox_place) {
+    Ok(c) => c
+    Err(e) => { reply(Err(rpc_err(e))); return }
+  }
   let env = self.jobs.build_env(j)
   match extra { Obj(items) => { for kv in items { let (k,v) = kv; match v { Str(s) => env.push(k+"="+s); _ => () } } }; _ => () }
   self.next_proc += 1L
   let event = PROC_BASE+self.next_proc
-  let cmd = match self.job_sandboxes.get(id) {
-    Some(place) => match find_sandbox(self.data, field(place, "sandbox")) {
-      Some(cfg) => {
-        let ports : Array[Int] = if self.door > 0 { [self.door] } else { [] }
-        build_sandbox_command(self.data, self.exe, self.assets + "/sandbox-bridge.mjs", cfg, place, j.command, j.cwd, ports, exit + ".lost")
-      }
-      None => j.command
-    }
-    None => j.command
-  }
   let opts = station_sys::SpawnOptions::{program:"/bin/sh",args:station_jobs::lasting_job_args(cmd,exit,j.log_path),env:Some(env),cwd:j.cwd,new_pgid:true,strip_malloc_space_efficient:true,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false}
   match station_sys::proc_spawn(event,opts) {
     Err(e) => reply(Err(rpc_err("spawn job failed: "+e)))

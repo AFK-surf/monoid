@@ -1,0 +1,205 @@
+test "r2 p1-1: sandbox job target persists in SQLite and fails closed when sandbox config is missing" {
+  let root = "/tmp/sf-r2-p1-1-" + station_sys::random_hex(6).unwrap_or("t")
+  let _ = station_sys::mkdir_p(root)
+  let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
+  let j = station_jobs::JobRecord::{
+    id: "job_sbx1",
+    session: "s1",
+    name: "sbx",
+    command: "echo SHOULD_NOT_RUN_ON_HOST",
+    cwd: root,
+    port: None,
+    token: "tok1",
+    state: station_jobs::JobState::Running,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: None,
+    started_at: 1000L,
+    ended_at: None,
+    restarts: 0,
+    log_path: root + "/job.log",
+    watch: false,
+    queued: true,
+    screen: false,
+    small: false,
+    ran_at: None,
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+  match station_store::insert_job(db, saved_job(j)) { Ok(_) => (); Err(e) => panic(e.message) }
+  let place = base_codec::json_obj([
+    ("sandbox", base_codec::json_str("missing-sbx")),
+    ("workspace", base_codec::json_str("ws1")),
+  ])
+  match db.run("UPDATE jobs SET size=?1 WHERE id=?2", [base_codec::json_str(base_codec::json_stringify(place)), base_codec::json_str(j.id)]) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  // Fresh empty in-memory cache (simulating restart / recovery / retry):
+  let cache : Map[String, base_codec::Json] = Map::new()
+  let loaded = match load_job_sandbox(db, cache, j.id) {
+    Ok(Some(v)) => v
+    Ok(None) => panic("expected persisted sandbox target")
+    Err(e) => panic(e)
+  }
+  debug_assert(field(loaded, "sandbox") == "missing-sbx", "sandbox name recovered from SQLite")
+  // Missing sandbox in config.json must fail closed, never returning j.command:
+  match resolve_job_spawn_command(root, "/bin/false", root + "/sandbox-bridge.mjs", 0, root + "/exit", j, Some(loaded)) {
+    Ok(cmd) => panic("expected fail-closed refusal, got command: " + cmd)
+    Err(e) => debug_assert(e.contains("missing-sbx"), "refusal names missing sandbox: " + e)
+  }
+  // Corrupt JSON in jobs.size must also fail closed:
+  match db.run("UPDATE jobs SET size=?1 WHERE id=?2", [base_codec::json_str("{not-json"), base_codec::json_str(j.id)]) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let cache2 : Map[String, base_codec::Json] = Map::new()
+  match load_job_sandbox(db, cache2, j.id) {
+    Ok(_) => panic("corrupt sandbox JSON must fail closed")
+    Err(_) => ()
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "r2 p1-2: bring_back_target_path rejects symlinked station-back without creating dirs" {
+  let root = "/tmp/sf-r2-p1-2-" + station_sys::random_hex(6).unwrap_or("t")
+  let work = root + "/ws"
+  let outside = root + "/outside"
+  let _ = station_sys::mkdir_p(work)
+  let _ = station_sys::mkdir_p(outside)
+  debug_assert(station_sys::symlink(outside, work + "/station-back"), "create symlinked station-back")
+  match bring_back_target_path(work, "k1", "out.txt") {
+    Ok(p) => panic("symlinked station-back must be rejected, got: " + p)
+    Err(e) => debug_assert(e.contains("symbolic link"), "symlink error: " + e)
+  }
+  match bring_back_target_path(work, "k1", "changes.patch") {
+    Ok(p) => panic("symlinked station-back for patch must be rejected, got: " + p)
+    Err(e) => debug_assert(e.contains("symbolic link"), "symlink error: " + e)
+  }
+  debug_assert(station_sys::lstat_raw(outside + "/k1").is_none(), "no directory created through symlink")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "r2 p1-3: MemberEvents::tell_live delivers only to matching local ?live=<session> streams" {
+  let root = "/tmp/sf-r2-p1-3-" + station_sys::random_hex(6).unwrap_or("t")
+  let _ = station_sys::mkdir_p(root)
+  let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
+  let ev = open_member_events(root, db, None)
+  let m1_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let m1 = match m1_r { Ok(m) => m; Err(e) => panic(e) }
+  let m2_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let m2 = match m2_r { Ok(m) => m; Err(e) => panic(e) }
+  let m3_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let m3 = match m3_r { Ok(m) => m; Err(e) => panic(e) }
+  let t1 = ev.open_local("live=sess-a", None, m1)
+  let t2 = ev.open_local("live=sess-b", None, m2)
+  let t3 = ev.open_local("", None, m3)
+  debug_assert(t1 > 0L && t2 > 0L && t3 > 0L, "all three local SSE clients opened")
+  // Drain initial headers:
+  let _ = m1.try_recv()
+  let _ = m2.try_recv()
+  let _ = m3.try_recv()
+  let payload = "{\"session\":\"sess-a\",\"event\":{\"type\":\"delta\",\"text\":\"hello\"}}"
+  ev.tell_live("sess-a", payload)
+  match m1.try_recv() {
+    Ok(Some(chunk)) => debug_assert(chunk.contains("event: live\n") && chunk.contains(payload), "sess-a received live event")
+    _ => panic("expected live event on sess-a stream")
+  }
+  match m2.try_recv() {
+    Ok(Some(chunk)) => panic("sess-b should not receive sess-a live event: " + chunk)
+    _ => ()
+  }
+  match m3.try_recv() {
+    Ok(Some(chunk)) => panic("non-live stream should not receive live event: " + chunk)
+    _ => ()
+  }
+  ev.gone_local(t1)
+  ev.gone_local(t2)
+  ev.gone_local(t3)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "r2 p1-4 & p2-2: claude auth URL, claude_code_of, output cap, and 15m timeout expiry" {
+  let raw_out = "\x1b[32mOpen https://claude.ai/oauth/authorize?client_id=c1&state=st42\x1b[0m\nPaste code here if prompted > "
+  let clean = strip_ansi_csi(raw_out)
+  debug_assert(
+    find_claude_auth_url(clean) == Some("https://claude.ai/oauth/authorize?client_id=c1&state=st42"),
+    "extracts Claude OAuth authorize URL",
+  )
+  debug_assert(
+    claude_code_of("abc123#st42", Some("https://claude.ai/oauth/authorize?client_id=c1&state=st42")) == Ok("abc123#st42"),
+    "accepts code#state",
+  )
+  debug_assert(
+    claude_code_of("https://console.anthropic.com/oauth/code/callback?code=xyz9&state=st42", Some("https://claude.ai/oauth/authorize?client_id=c1&state=st42")) == Ok("xyz9#st42"),
+    "accepts callback URL",
+  )
+  debug_assert(
+    claude_code_of("https://claude.ai/oauth/authorize?code=true&state=st42", Some("https://claude.ai/oauth/authorize?client_id=c1&state=st42")).is_err(),
+    "rejects authorize URL pasted back",
+  )
+  debug_assert(
+    claude_code_of("abc123#wrong", Some("https://claude.ai/oauth/authorize?client_id=c1&state=st42")).is_err(),
+    "rejects mismatched state",
+  )
+  debug_assert(
+    claude_code_of("nohash", Some("https://claude.ai/oauth/authorize?client_id=c1&state=st42")).is_err(),
+    "rejects incomplete code",
+  )
+  // P2-2: output cap preserves valid UTF-8 tail <= 16384 bytes
+  let sb = StringBuilder::new()
+  for _ in 0..<7000 { sb.write_string("汉") }
+  let capped = tail_utf8_bytes(sb.to_string(), PROFILE_LOGIN_OUTPUT_MAX)
+  debug_assert(capped.length() <= PROFILE_LOGIN_OUTPUT_MAX && capped.length() > 16000, "capped near 16KiB")
+  debug_assert((capped.code_unit_at(0) & 0xC0) != 0x80, "does not split leading UTF-8 char")
+  // P2-2: 15-minute expiry timer
+  let pl = open_profile_logins("/tmp/sf-r2-p2-2-unused")
+  let p = ProfileLogin::{
+    id: "login-exp",
+    runtime: "claude",
+    home: "/tmp/sf-r2-p2-2-unused/homes/login-exp",
+    state: "needs_code",
+    url: Some("https://claude.ai/oauth/authorize?state=s1"),
+    user_code: None,
+    error: None,
+    started_at: 1000L,
+    expires_at: 1000L + PROFILE_LOGIN_TIMEOUT_MS,
+    created: None,
+    create_error: None,
+    child: None,
+    event_id: PROFILE_LOGIN_EVENTS,
+    out_eof: false,
+    err_eof: false,
+    exited: false,
+    exit_code: None,
+    output: "",
+  }
+  pl.pending.set(p.id, p)
+  debug_assert(pl.delay(1000L) == PROFILE_LOGIN_TIMEOUT_MS, "delay reports 15m remaining")
+  debug_assert(!pl.tick(1000L + PROFILE_LOGIN_TIMEOUT_MS - 1L), "not expired 1ms before deadline")
+  debug_assert(pl.tick(1000L + PROFILE_LOGIN_TIMEOUT_MS), "expires at deadline")
+  debug_assert(p.state == "failed" && p.error == Some("sign-in timed out"), "marked failed on timeout")
+  debug_assert(pl.delay(2000000L) == -1L, "no active delay after timeout")
+}
+
+test "r2 p1-7: git_blob_sha1 matches canonical Git blob object hash" {
+  // Known git hash-object for "hello\n": ce013625030ba8dba906f756967f9e9ca394464a
+  debug_assert(
+    git_blob_sha1("hello\n".to_bytes()) == "ce013625030ba8dba906f756967f9e9ca394464a",
+    "git blob sha1 matches git hash-object",
+  )
+}
+
+test "r2 p2-3: PUT thread title truncates at 80 Unicode code points (81 Chinese chars)" {
+  let sb = StringBuilder::new()
+  for _ in 0..<81 { sb.write_string("汉") }
+  let eighty_one = sb.to_string()
+  let cut = head_chars(eighty_one, 80)
+  debug_assert(cut.length() == 240, "80 Chinese chars = 240 UTF-8 bytes, got " + cut.length().to_string())
+  debug_assert(eighty_one.starts_with(cut), "prefix matches")
+}

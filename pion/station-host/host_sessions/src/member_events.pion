@@ -166,6 +166,18 @@ fn MemberEvents::tell_overview(self : MemberEvents, payload : String) -> Unit {
   }
 }
 
+fn MemberEvents::tell_live(self : MemberEvents, session : String, payload : String) -> Unit {
+  if self.local_clients.length() == 0 { return }
+  let chunk = "event: live\ndata: " + payload + "\n\n"
+  for token in self.local_clients.keys() {
+    let c = self.local_clients[token]
+    match c.live {
+      Some(want) if want == session => { let _ = c.out.send(chunk) }
+      _ => ()
+    }
+  }
+}
+
 // A stream gone (the plane told it).
 fn MemberEvents::gone(self : MemberEvents, token : Int64) -> Unit {
   if self.clients.contains(token) { let _ = self.clients.remove(token); self.listened = events_now() }

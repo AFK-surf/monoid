@@ -42,7 +42,7 @@ fn set_thread_title(db : sql_db::Db, remoting : Remoting, thread : String, body 
   let title_val : base_codec::Json = match base_codec::json_get(parsed,"title") {
     None | Some(Null) => base_codec::json_null()
     Some(Str(s)) => {
-      let t = s.trim()
+      let t = head_chars(s.trim(), 80)
       if t == "" { base_codec::json_null() } else { base_codec::json_str(t) }
     }
     _ => return reply(400,"{\"error\":\"title must be a string\"}")
