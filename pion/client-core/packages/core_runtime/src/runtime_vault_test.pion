@@ -396,3 +396,43 @@ test "runtime vault: prefs.set whose account went while it waited its turn takes
   rv_must(!rv_text(kept, "device/prefs").contains("\"ja\""), "nothing written to the host: " + rv_text(kept, "device/prefs"))
   rv_must(rv_db_prefs(sess) == before && sess.prefs.get("language") is None, "nothing taken")
 }
+
+test "runtime vault: prefs.set whose account went while its own read of device/prefs was out writes nothing to the host" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  wire_prefs_saved(sess)
+  let kept : Map[String, Bytes] = Map::new()
+  kept.set("device/prefs", "{\"vaultOauth\":{\"n\":{}}}".to_bytes())
+  let host_before = rv_text(kept, "device/prefs")
+  let db_before = rv_db_prefs(sess)
+  send(h, sess, "{\"id\":87,\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}")
+  let _ = drain_and_emit(sess)
+  // (its own read out; the account goes before it is answered)
+  let read = match h.take_storage_get("device/prefs") { Some(c) => c; None => panic("no read of its own") }
+  sess.core.account_epoch += 1L
+  h.sh.answer(read.id, base_codec::json_obj([]), bytes=Some(host_before.to_bytes()))
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  rv_must(h.storage_set_text("device/prefs").is_none(), "no write of device/prefs sent")
+  rv_serve(h, sess, kept)
+  rv_must(rv_text(kept, "device/prefs") == host_before, "the host's table as it was")
+  rv_must(rv_db_prefs(sess) == db_before && sess.prefs.get("language") is None, "the database and the runtime's prefs as they were")
+}
+
+test "runtime vault: client.device while a prefs.set is on its way: its words put on what that one wrote, both kept host and database alike" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  wire_prefs_saved(sess)
+  let kept : Map[String, Bytes] = Map::new()
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":88,\"call\":\"prefs.set\",\"params\":{\"fillOff\":true}}")
+  let _ = drain_and_emit(sess)
+  send(h, sess, "{\"id\":89,\"call\":\"client.device\",\"params\":{\"app\":\"desktop\",\"build\":\"0.1.1300\",\"machine\":\"Studio\"}}")
+  let _ = drain_and_emit(sess)
+  rv_serve(h, sess, kept)
+  rv_must(emitted("\"id\":88,\"ok\"") == 1, "the prefs.set answered: " + emitted_text())
+  let t = rv_text(kept, "device/prefs")
+  let d = rv_db_prefs(sess)
+  rv_must(t.contains("\"fillOff\":true") && t.contains("\"app\":\"desktop\""), "the host's table keeps both: " + t)
+  rv_must(d.contains("\"fillOff\":true") && d.contains("\"app\":\"desktop\""), "the database keeps both: " + d)
+}

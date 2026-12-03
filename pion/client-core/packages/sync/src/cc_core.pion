@@ -232,7 +232,7 @@ pub struct ClientCore {
   mut on_prefs_saved : Option[(base_codec::Json) -> Result[Unit, String]]
   // the host's own write of `prefs.set` that answers as it is written (`set_on_prefs_saved_k`), and whether one
   // answered since the runtime last asked (`take_prefs_touched`)
-  mut on_prefs_saved_k : Option[(() -> Result[base_codec::Json, protocol::CoreError], (Result[base_codec::Json, protocol::CoreError]) -> Bool) -> Unit]
+  mut on_prefs_saved_k : Option[(() -> Result[base_codec::Json, protocol::CoreError], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Bool) -> Unit]
   mut prefs_touched : Bool
   // and whether one of them moved the workspaces followed or the one in view (`take_prefs_relink`)
   mut prefs_relink : Bool

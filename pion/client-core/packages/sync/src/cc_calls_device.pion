@@ -103,7 +103,7 @@ fn ClientCore::prefs_set_k(self : ClientCore, id : Int64, params : base_codec::J
           Err(msg) => Err(protocol::CoreError::{ code: "bad_params", message: msg })
         }
       }
-      hook(make, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Bool {
+      hook(make, fn() -> Bool { self.account_epoch == epoch }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Bool {
         match r {
           Err(e) => {
             k(protocol::CoreEvent::Err(id, e))
@@ -222,14 +222,17 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
     sql::SqlResult::Ok(j) => j
     sql::SqlResult::Err(_) => base_codec::json_obj([])
   }
-  let eff_lang = match proto_str(cur_prefs, "language") {
-    Some(l) => store::from_locale_lang(l)
-    None => if locale.length() > 0 {
-      store::from_locale_lang(locale)
-    } else {
-      self.lang
+  let lang_of = fn(prefs : base_codec::Json) -> String {
+    match proto_str(prefs, "language") {
+      Some(l) => store::from_locale_lang(l)
+      None => if locale.length() > 0 {
+        store::from_locale_lang(locale)
+      } else {
+        self.lang
+      }
     }
   }
+  let eff_lang = lang_of(cur_prefs)
   self.lang = eff_lang
   let brand = if client_name.length() > 0 { client_name } else { "still.fail" }
   let more_str = fn(s : String) -> String { if s.length() == 0 { "" } else { " · " + s } }
@@ -261,14 +264,12 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   if client_name.length() > 0 {
     told_fields.push(("client", base_codec::json_str(client_name)))
   }
-  let next_prefs = j_set_field(
-    j_set_field(cur_prefs, "device", base_codec::json_obj(told_fields)),
-    "lang",
-    base_codec::json_str(eff_lang),
-  )
-  let _ = store::put_account_doc(self.db, "prefs", base_codec::json_stringify(next_prefs))
+  let with_device = fn(prefs : base_codec::Json) -> base_codec::Json {
+    j_set_field(j_set_field(prefs, "device", base_codec::json_obj(told_fields)), "lang", base_codec::json_str(lang_of(prefs)))
+  }
   match (self.on_prefs_saved_k, self.on_prefs_saved) {
-    // (in the table's turn, the account's prefs as they are as it comes: this device's words among them)
+    // (in the table's turn: this device's words put on the account's prefs as they are as it comes, written to the
+    // host's table, then held in the account's database)
     (Some(hook), _) => {
       let epoch = self.account_epoch
       hook(fn() -> Result[base_codec::Json, protocol::CoreError] {
@@ -276,13 +277,29 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
           return Err(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale", []) })
         }
         match store::get_device_prefs(self.db) {
-          sql::SqlResult::Ok(j) => Ok(j)
+          sql::SqlResult::Ok(j) => Ok(with_device(j))
           sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "storage_error", message: "sql_error:" + e.to_string() })
         }
-      }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Bool { r is Ok(_) && self.account_epoch == epoch })
+      }, fn() -> Bool { self.account_epoch == epoch }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Bool {
+        match r {
+          Ok(next_prefs) =>
+          self.account_epoch == epoch &&
+          (match store::put_account_doc(self.db, "prefs", base_codec::json_stringify(next_prefs)) {
+            sql::SqlResult::Ok(_) => true
+            sql::SqlResult::Err(_) => false
+          })
+          Err(_) => false
+        }
+      })
     }
-    (None, Some(hook)) => { let _ = hook(next_prefs) }
-    _ => ()
+    (None, Some(hook)) => {
+      let next_prefs = with_device(cur_prefs)
+      let _ = store::put_account_doc(self.db, "prefs", base_codec::json_stringify(next_prefs))
+      let _ = hook(next_prefs)
+    }
+    _ => {
+      let _ = store::put_account_doc(self.db, "prefs", base_codec::json_stringify(with_device(cur_prefs)))
+    }
   }
   // (an app of its own names itself: its builds are not the product's beta feed, `brand.setOwnApp`; and the changelog
   // takes what the device is, `hooks.device`)

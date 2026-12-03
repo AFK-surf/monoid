@@ -215,30 +215,52 @@ fn device_prefs_next(sh : shell::Shell, keep : DevicePrefsKeep) -> Unit {
 
 /// `device/prefs` read, `key` set to `value`, written whole (inside a turn): refused, nothing written, where the table
 /// is there and cannot be read or is not an object.
-fn device_prefs_put_k(sh : shell::Shell, key : String, value : base_codec::Json, done : (Result[Unit, String]) -> Unit) -> Unit {
+fn device_prefs_put_k(
+  sh : shell::Shell,
+  key : String,
+  value : base_codec::Json,
+  may : () -> Bool,
+  done : (Result[Unit, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let refused = fn(msg : String) -> Unit { done(Err(protocol::CoreError::{ code: "storage_error", message: msg })) }
   read_storage_json_state_k(sh, "device/prefs", fn(r : sync::HostStorageRead) -> Unit {
     let table : Array[(String, base_codec::Json)] = match r {
       sync::HostStorageRead::Absent => []
       sync::HostStorageRead::Found(base_codec::Json::Obj(fs)) => fs.copy()
       sync::HostStorageRead::Found(_) => {
-        done(Err("device/prefs is not an object: not written over"))
+        refused("device/prefs is not an object: not written over")
         return
       }
       sync::HostStorageRead::ReadError(e) => {
-        done(Err("device/prefs could not be read: " + e))
+        refused("device/prefs could not be read: " + e)
         return
       }
     }
+    // (what it was asked under gone while the table was read: nothing written)
+    if !may() {
+      done(Err(protocol::CoreError::{ code: "auth_stale", message: "the account moved while device/prefs was read" }))
+      return
+    }
     base_codec::json_obj_set(table, key, value)
-    write_storage_json_k(sh, "device/prefs", base_codec::json_obj(table), done)
+    write_storage_json_k(sh, "device/prefs", base_codec::json_obj(table), fn(w : Result[Unit, String]) -> Unit {
+      match w {
+        Ok(_) => done(Ok(()))
+        Err(e) => refused(e)
+      }
+    })
   })
 }
 
 /// One key of `device/prefs` written in the table's turn (a vault's sign-in's `vaultOauth`).
 fn merge_device_prefs_k(sh : shell::Shell, keep : DevicePrefsKeep, key : String, value : base_codec::Json, k : (Result[Unit, String]) -> Unit) -> Unit {
   device_prefs_turn(sh, keep, fn(release : () -> Unit) -> Unit {
-    device_prefs_put_k(sh, key, value, fn(r : Result[Unit, String]) -> Unit {
-      k(r)
+    device_prefs_put_k(sh, key, value, fn() -> Bool { true }, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+      k(
+        match r {
+          Ok(_) => Ok(())
+          Err(e) => Err(e.message)
+        },
+      )
       release()
     })
   })
@@ -248,7 +270,11 @@ fn merge_device_prefs_k(sh : shell::Shell, keep : DevicePrefsKeep, key : String,
 /// made by the core as the turn comes (`make`: of the account's prefs as they are then), the core told how it went
 /// (`k`: true once it holds them too), the runtime's prefs taken only then.
 fn wire_prefs_saved(sess : RuntimeSession) -> Unit {
-  sess.core.set_on_prefs_saved_k(fn(make : () -> Result[base_codec::Json, protocol::CoreError], k : (Result[base_codec::Json, protocol::CoreError]) -> Bool) -> Unit {
+  sess.core.set_on_prefs_saved_k(fn(
+    make : () -> Result[base_codec::Json, protocol::CoreError],
+    may : () -> Bool,
+    k : (Result[base_codec::Json, protocol::CoreError]) -> Bool,
+  ) -> Unit {
     device_prefs_turn(sess.sh, sess.prefs_keep, fn(release : () -> Unit) -> Unit {
       let next_prefs = match make() {
         Ok(j) => j
@@ -259,10 +285,10 @@ fn wire_prefs_saved(sess : RuntimeSession) -> Unit {
           return
         }
       }
-      device_prefs_put_k(sess.sh, "device", next_prefs, fn(r : Result[Unit, String]) -> Unit {
+      device_prefs_put_k(sess.sh, "device", next_prefs, may, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
         let held = match r {
           Ok(_) => k(Ok(next_prefs))
-          Err(msg) => k(Err(protocol::CoreError::{ code: "storage_error", message: msg }))
+          Err(e) => k(Err(e))
         }
         if held {
           match next_prefs {

@@ -570,11 +570,12 @@ pub fn ClientCore::current_doing_inputs(self : ClientCore) -> Array[views::Doing
 }
 
 /// The host's write of the device's prefs in a turn of its own (in place of `set_on_prefs_saved`): as the turn
-/// comes it asks what to write (`make`, of the account's prefs as they are then), writes it, and says how it went
+/// comes it asks what to write (`make`, of the account's prefs as they are then), writes it only while `may` holds
+/// as the table was read, and says how it went
 /// (`k`, answered true once the account holds it too). `prefs.set` and `client.device` both go by it.
 pub fn ClientCore::set_on_prefs_saved_k(
   self : ClientCore,
-  hook : (() -> Result[base_codec::Json, protocol::CoreError], (Result[base_codec::Json, protocol::CoreError]) -> Bool) -> Unit,
+  hook : (() -> Result[base_codec::Json, protocol::CoreError], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Bool) -> Unit,
 ) -> Unit {
   self.on_prefs_saved_k = Some(hook)
 }
