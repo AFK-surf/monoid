@@ -1712,6 +1712,11 @@ pub fn fixture_page(mode : String) -> String {
     }
     // (safe mode off, to an owner whose device is on their own lock: 开启安全模式 at the card's foot)
     "settings-security-off-owner" => fx.vault_own = "off"
+    // (safe mode off, device still needs a one-time signer verification: confirm-signer card above safe-mode-off)
+    "settings-security-off-confirm" => {
+      fx.vault_own = "off"
+      fx.lock_case = "confirm"
+    }
     "settings-security-own-off-replaced" => {
       fx.vault_own = "outside"
       fx.lock_case = "own-off"
@@ -1796,7 +1801,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-local-fonts" | "settings-fonts-advanced" => "fonts"
     "settings-security-join" | "settings-security-off" | "settings-security-protecting" | "settings-security-pending"
     | "settings-security-confirm" | "settings-security-root" | "settings-security-root-off" | "settings-security-again"
-    | "settings-security-own-outside" | "settings-security-own-off" | "settings-security-own-off-replaced" | "settings-security-off-owner" => "security"
+    | "settings-security-own-outside" | "settings-security-own-off" | "settings-security-own-off-replaced" | "settings-security-off-owner" | "settings-security-off-confirm" => "security"
     m if m.has_prefix("settings-security-upgrade-") => "security"
     "settings-stations-tasks" | "settings-stations-tasks-outside" | "settings-stations-tasks-theirs" | "settings-stations-tasks-doing" | "settings-stations-devices" => "stations"
     "settings-station-devices" => "station:ws1/st1"

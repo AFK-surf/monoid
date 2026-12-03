@@ -30,7 +30,10 @@ import { HostWire, type RequestHead, type StationWire } from "../src/station/wir
 import { FakeHost } from "../src/testing.ts";
 import type { HttpRequest } from "../src/host.ts";
 import { hex, utf8 } from "../src/util.ts";
-import { type BoxCert, type Item, type Request, type Vault, TAG, boxPublic, sign, signedOk } from "../src/vault/crypto.ts";
+import {
+  type BoxCert, type Item, type Request, type Vault, TAG,
+  boxPublic, keyContext, recoveryPair, recoveryWsTag, sealWith, sign, signPersonRecoveryPub, signPersonSucceed, signedOk, toWords,
+} from "../src/vault/crypto.ts";
 import {
   BOX_KEY, filterHandedForWrite, handoverForApproved, vaultCome, vaultsView,
 } from "../src/views/vault.ts";
@@ -64,6 +67,11 @@ function lockEntry(e: ReturnType<typeof next>, by: ReturnType<typeof edKey>): En
   };
 }
 
+function headOf(chain: readonly Entry[]) {
+  const last = chain[chain.length - 1]!;
+  return { seq: last.seq, hash: entryHash(last), genesis: entryHash(chain[0]!) };
+}
+
 function makePersonalChain(
   sub: string,
   devId: string,
@@ -89,6 +97,7 @@ function makeFakeStation(opts: {
   const items = new Map<string, Item>();
   const boxes = new Map<string, BoxCert>();
   const asks = new Map<string, any>();
+  const joins = new Map<string, any>();
   const requests: Request[] = [];
   const plain = new Map<string, any>();
 
@@ -102,6 +111,11 @@ function makeFakeStation(opts: {
 
   const replyFor = (viewerSub: string) => (req: HttpRequest): unknown => {
     const path = req.url.replace(/^https:\/\/[^/]+\/admin\/api/, "");
+    if (path === "/lock/person" && req.method === "POST") {
+      const b = req.body && req.body.length > 0 ? JSON.parse(new TextDecoder().decode(req.body)) : null;
+      if (Array.isArray(b?.chain) && b.chain.length > 0) state.chains[viewerSub] = b.chain;
+      return { ok: true };
+    }
     if (!path.startsWith("/vault/")) return undefined;
     const body = req.body && req.body.length > 0 ? JSON.parse(new TextDecoder().decode(req.body)) : null;
     const [route, query] = path.split("?");
@@ -165,12 +179,14 @@ function makeFakeStation(opts: {
         if (!signedOk(body, TAG.ask)) return status(400, { error: "signature", code: "vault_invalid" });
         asks.set(`${body.vault}\0${body.device}\0${body.sig?.key ?? ""}`, body);
         return { ask: body };
+      case "GET /vault/joins":
+        return { joins: [...joins.values()] };
       default:
         return undefined;
     }
   };
 
-  return { state, vaults, items, boxes, asks, replyFor };
+  return { state, vaults, items, boxes, asks, joins, replyFor };
 }
 
 let seqNo = 0;
@@ -514,10 +530,42 @@ test("P1-1 & P1-3: single legacy station replacement parity, two disagreeing leg
     const rpcMissing = await alice2.askErr("vault.confirmMemberLock", { sub: "u-bob", genesis: entryHash(bobChainB[0]!) });
     assert.equal(rpcMissing.code, "unknown_call", "vault.confirmMemberLock RPC must not exist");
 
-    // Once Bob publishes signed supersedes naming rootA on st2, conflict clears automatically with zero teammate confirm step
+    // Round 3 P1-5: a chain that supersedes ONLY rootA (leaving observed rootB unsuperseded) OR omitting Bob on st2
+    // must STILL fail closed on legacy stations once the multi-root conflict was observed.
     stLeg2.state.chains["u-bob"] = bobChainBSup;
+    const viewPartial = await alice2.sync();
+    assert.equal(viewPartial.memberConflicts?.length, 1, "P1-5: partial supersedes (A only, not B) must stay conflicted");
+    delete stLeg2.state.chains["u-bob"];
+    const viewOmitted = await alice2.sync();
+    assert.equal(viewOmitted.memberConflicts?.length, 1, "P1-5: omitting member on one legacy station must NOT clear observed two-root conflict");
+
+    // Once Bob publishes signed supersedes naming BOTH rootA (signed by bobSeedA) and rootB (signed by bobSeedB),
+    // the conflict clears automatically with zero teammate confirm step.
+    const bobPkA = edKey(bobSeedA);
+    const bobPkB = edKey(bobSeedB);
+    const addBobB = lockEntry(
+      next("person:u-bob", headOf(bobChainBSup), 2001, "device", {
+        key: bobPkB.id,
+        id: "b2".repeat(32),
+        label: "u-bob-dev-b",
+        sign_key: bobSignerB.id,
+      }),
+      bobPkA,
+    );
+    const supBobB = lockEntry(
+      next("person:u-bob", headOf([...bobChainBSup, addBobB]), 2002, "device", {
+        key: bobPkB.id,
+        id: "b2".repeat(32),
+        label: "u-bob-dev-b",
+        sign_key: bobSignerB.id,
+        supersedes: [entryHash(bobChainB[0]!)],
+      }),
+      bobPkB,
+    );
+    const bobChainResolveAB = [...bobChainBSup, addBobB, supBobB];
+    stLeg2.state.chains["u-bob"] = bobChainResolveAB;
     const viewResolved = await alice2.sync();
-    assert.equal(viewResolved.memberConflicts?.length ?? 0, 0, "signed supersedes from Bob must resolve conflict automatically");
+    assert.equal(viewResolved.memberConflicts?.length ?? 0, 0, "signed supersedes from Bob naming both A and B must resolve conflict automatically");
   } finally {
     alice2.core.close();
   }
@@ -1122,13 +1170,518 @@ test("Round 2 P1-3, P1-4, P1-5 & P2-7: live PUT/spread/askLatest guards, immedia
     const vReplay = await alice.sync();
     assert.equal(vReplay.memberConflicts?.length, 1, "P1-5: replaying unchanged chain after incomplete must NOT clear conflict");
 
-    // Only a fresh signed resolution (new supersedes entry) clears the sticky incomplete flag
+    // Round 3 P1-1: rotating strictly between already-known roots (bobChainClean -> bobChainC superseding only
+    // bobChainClean) must NOT clear sticky incomplete while an unknown external rival may remain!
     const bobChainC = makePersonalChain("u-bob", bobDevA, bobSeedA, edKey(bobSignerSeedA).id, 3000, [entryHash(bobChainClean[0]!)]);
     st.state.chains["u-bob"] = bobChainC;
+    const vKnownRotation = await alice.sync();
+    assert.equal(vKnownRotation.memberConflicts?.length, 1, "P1-1: rotation between known roots must NOT clear sticky incomplete");
+
+    // Only a fresh signed resolution naming an external rival root outside incSnap.roots clears sticky incomplete.
+    const unknownRivalRoot = "aa".repeat(32);
+    const bobChainResolveExt = makePersonalChain("u-bob", bobDevA, bobSeedA, edKey(bobSignerSeedA).id, 3100, [
+      entryHash(bobChainClean[0]!),
+      entryHash(bobChainC[0]!),
+      unknownRivalRoot,
+    ]);
+    st.state.chains["u-bob"] = bobChainResolveExt;
     const vResolved = await alice.sync();
-    assert.equal(vResolved.memberConflicts?.length ?? 0, 0, "P1-5: fresh signed supersedes must clear sticky incomplete conflict");
+    assert.equal(vResolved.memberConflicts?.length ?? 0, 0, "P1-1: fresh signed supersedes targeting an external root must clear sticky incomplete");
   } finally {
     alice.core.close();
     bob.core.close();
+  }
+});
+
+test("Round 3 P1-1 & P1-2: fresh-client sticky incomplete requires signed external resolution and fold-verified 6C-2 device-body recovery_succeeds clears incomplete", async () => {
+  const aliceSeed = fill(111);
+  const aliceSignerSeed = fill(112);
+  const aliceChain = makePersonalChain("u-alice", "a7".repeat(32), aliceSeed, edKey(aliceSignerSeed).id, 1000);
+
+  const wsTag = recoveryWsTag("u-bob", "ws");
+  const bobRecSeed = fill(113);
+  const bobRecPub = edKey(bobRecSeed).id;
+  const wrongRecSeed = fill(114);
+  const wrongRecPub = edKey(wrongRecSeed).id;
+
+  const bobSeed1 = fill(115);
+  const bobPk1 = edKey(bobSeed1);
+  const bobSigner1 = edKey(fill(116));
+  const bobGen1 = makePersonalChain("u-bob", "b7".repeat(32), bobSeed1, bobSigner1.id, 1000)[0]!;
+  const root1 = entryHash(bobGen1);
+  const bobChain1: Entry[] = [
+    bobGen1,
+    lockEntry(
+      next("person:u-bob", headOf([bobGen1]), 1005, "device", {
+        key: bobPk1.id,
+        id: "b7".repeat(32),
+        label: "u-bob-dev",
+        sign_key: bobSigner1.id,
+        recovery_pub: { t: wsTag, pub: bobRecPub, sig: signPersonRecoveryPub(bobRecSeed, "u-bob", wsTag, root1) },
+      }),
+      bobPk1,
+    ),
+  ];
+
+  const wsMembers = [
+    { sub: "u-alice", email: "alice@x.com", name: "Alice", role: "owner" },
+    { sub: "u-bob", email: "bob@x.com", name: "Bob", role: "member" },
+  ];
+
+  // Subcase A (P1-1): fresh client (`incSnap.roots = []`) gets `incomplete: ["u-bob"]` with no chain.
+  // Station dropping `incomplete` and serving a plain chain MUST remain conflicted; signed supersedes clears it.
+  const stFresh = makeFakeStation({
+    upgraded: true,
+    roles: { "u-alice": "owner", "u-bob": "member" },
+    chains: { "u-alice": aliceChain },
+    incomplete: ["u-bob"],
+  });
+  const aliceFresh = await bootMember({
+    sub: "u-alice",
+    email: "alice@x.com",
+    name: "Alice",
+    devId: "a7".repeat(32),
+    personalSeed: aliceSeed,
+    signerSeed: aliceSignerSeed,
+    chain: aliceChain,
+    stations: [{ id: "st", name: "Upgraded-Fresh", st: stFresh }],
+    wsMembers,
+  });
+  try {
+    const v1 = await aliceFresh.sync();
+    assert.equal(v1.memberConflicts?.length, 1, "P1-1 fresh: initial incomplete must flag conflict");
+
+    // Compromised station drops `incomplete` and serves plain chain with no resolution edge -> MUST stay conflicted!
+    stFresh.state.incomplete = [];
+    stFresh.state.chains["u-bob"] = bobChain1;
+    const v2 = await aliceFresh.sync();
+    assert.equal(v2.memberConflicts?.length, 1, "P1-1 fresh: plain chain without signed resolution must NOT clear sticky incomplete");
+
+    // Superseding ONLY the already-observed root1 (no external rival) must still NOT clear sticky incomplete.
+    const bobChainKnownOnly = makePersonalChain("u-bob", "b7".repeat(32), bobSeed1, bobSigner1.id, 1400, [entryHash(bobChain1[0]!)]);
+    stFresh.state.chains["u-bob"] = bobChainKnownOnly;
+    const v2b = await aliceFresh.sync();
+    assert.equal(v2b.memberConflicts?.length, 1, "P1-1 fresh: superseding only already-observed root1 must NOT clear sticky incomplete");
+
+    // Genuine chain carrying verified supersedes edges targeting observed roots AND external hidden rival clears sticky incomplete.
+    const hiddenRoot = "bb".repeat(32);
+    const bobChainFreshResolved = makePersonalChain("u-bob", "b7".repeat(32), bobSeed1, bobSigner1.id, 1500, [
+      entryHash(bobChain1[0]!),
+      entryHash(bobChainKnownOnly[0]!),
+      hiddenRoot,
+    ]);
+    stFresh.state.chains["u-bob"] = bobChainFreshResolved;
+    const v3 = await aliceFresh.sync();
+    assert.equal(v3.memberConflicts?.length ?? 0, 0, "P1-1 fresh: signed supersedes targeting observed + external root must clear sticky incomplete");
+  } finally {
+    aliceFresh.core.close();
+  }
+
+  // Subcase B (P1-2): pinned client receives `incomplete`, then genuine 6C-2 24-word recovery (`device`-body
+  // `recovery_succeeds` verified by `person_fold_js`) resolves both the pinned root and external rival!
+  const hiddenRival = "cc".repeat(32);
+  const stRec = makeFakeStation({
+    upgraded: true,
+    roles: { "u-alice": "owner", "u-bob": "member" },
+    chains: { "u-alice": aliceChain, "u-bob": bobChain1 },
+  });
+  const aliceRec = await bootMember({
+    sub: "u-alice",
+    email: "alice@x.com",
+    name: "Alice",
+    devId: "a7".repeat(32),
+    personalSeed: aliceSeed,
+    signerSeed: aliceSignerSeed,
+    chain: aliceChain,
+    stations: [{ id: "st", name: "Upgraded-Rec", st: stRec }],
+    wsMembers,
+  });
+  try {
+    const vPinned = await aliceRec.sync();
+    assert.equal(vPinned.memberConflicts?.length ?? 0, 0);
+
+    stRec.state.incomplete = ["u-bob"];
+    const vInc = await aliceRec.sync();
+    assert.equal(vInc.memberConflicts?.length, 1);
+
+    // Valid 6C-2 recovery targeting ONLY known root1 (no external rival) must stay conflicted (P1-1)!
+    stRec.state.incomplete = [];
+    const bobSeed2 = fill(119);
+    const bobPk2 = edKey(bobSeed2);
+    const bobSigner2 = edKey(fill(120));
+    const bobGen2 = makePersonalChain("u-bob", "b9".repeat(32), bobSeed2, bobSigner2.id, 2500)[0]!;
+    const root2 = entryHash(bobGen2);
+    const bobChainRecKnownOnly: Entry[] = [
+      bobGen2,
+      lockEntry(
+        next("person:u-bob", headOf([bobGen2]), 2505, "device", {
+          key: bobPk2.id,
+          id: "b9".repeat(32),
+          label: "u-bob-rec2",
+          sign_key: bobSigner2.id,
+          recovery_pub: { t: wsTag, pub: bobRecPub, sig: signPersonRecoveryPub(bobRecSeed, "u-bob", wsTag, root2) },
+          recovery_succeeds: {
+            t: wsTag,
+            roots: [{ root: root1, sig: signPersonSucceed(bobRecSeed, "u-bob", wsTag, root1, root2) }],
+          },
+        }),
+        bobPk2,
+      ),
+    ];
+    stRec.state.chains["u-bob"] = bobChainRecKnownOnly;
+    const vRecKnownOnly = await aliceRec.sync();
+    assert.equal(vRecKnownOnly.memberConflicts?.length, 1, "P1-1/P1-2: recovery_succeeds targeting only known root must stay conflicted");
+
+    // Genuine 6C-2 recovery on a `device` entry naming BOTH known root1 and external rival clears sticky incomplete!
+    const bobChainRecFull: Entry[] = [
+      ...bobChainRecKnownOnly,
+      lockEntry(
+        next("person:u-bob", headOf(bobChainRecKnownOnly), 2510, "device", {
+          key: bobPk2.id,
+          id: "b9".repeat(32),
+          label: "u-bob-rec2",
+          sign_key: bobSigner2.id,
+          recovery_succeeds: {
+            t: wsTag,
+            roots: [
+              { root: root1, sig: signPersonSucceed(bobRecSeed, "u-bob", wsTag, root1, root2) },
+              { root: hiddenRival, sig: signPersonSucceed(bobRecSeed, "u-bob", wsTag, hiddenRival, root2) },
+            ],
+          },
+        }),
+        bobPk2,
+      ),
+    ];
+    stRec.state.chains["u-bob"] = bobChainRecFull;
+    const vRecResolved = await aliceRec.sync();
+    assert.equal(vRecResolved.memberConflicts?.length ?? 0, 0, "P1-2: fold-verified device-body recovery_succeeds targeting external rival must clear sticky incomplete");
+    const heldAfter = aliceRec.core.inner.data.record("vault", "ws") as any;
+    assert.equal(entryHash(heldAfter.memberChains["u-bob"][0]), root2, "P1-2: resolved chain must select recovered root2");
+  } finally {
+    aliceRec.core.close();
+  }
+
+  // Subcase C (P1-2 forged): forged chain under a DIFFERENT recovery key targeting root1 + external rival MUST stay conflicted.
+  const stForged = makeFakeStation({
+    upgraded: true,
+    roles: { "u-alice": "owner", "u-bob": "member" },
+    chains: { "u-alice": aliceChain, "u-bob": bobChain1 },
+  });
+  const aliceForged = await bootMember({
+    sub: "u-alice",
+    email: "alice@x.com",
+    name: "Alice",
+    devId: "a8".repeat(32),
+    personalSeed: aliceSeed,
+    signerSeed: aliceSignerSeed,
+    chain: aliceChain,
+    stations: [{ id: "st", name: "Upgraded-Forged", st: stForged }],
+    wsMembers,
+  });
+  try {
+    await aliceForged.sync();
+    stForged.state.incomplete = ["u-bob"];
+    await aliceForged.sync();
+    const forgedSeed = fill(117);
+    const forgedPk = edKey(forgedSeed);
+    const forgedGen = makePersonalChain("u-bob", "b8".repeat(32), forgedSeed, edKey(fill(118)).id, 2000)[0]!;
+    const forgedRoot = entryHash(forgedGen);
+    const forgedChain: Entry[] = [
+      forgedGen,
+      lockEntry(
+        next("person:u-bob", headOf([forgedGen]), 2005, "device", {
+          key: forgedPk.id,
+          id: "b8".repeat(32),
+          label: "u-bob-forged",
+          sign_key: edKey(fill(118)).id,
+          recovery_pub: { t: wsTag, pub: wrongRecPub, sig: signPersonRecoveryPub(wrongRecSeed, "u-bob", wsTag, forgedRoot) },
+          recovery_succeeds: {
+            t: wsTag,
+            roots: [
+              { root: root1, sig: signPersonSucceed(wrongRecSeed, "u-bob", wsTag, root1, forgedRoot) },
+              { root: hiddenRival, sig: signPersonSucceed(wrongRecSeed, "u-bob", wsTag, hiddenRival, forgedRoot) },
+            ],
+          },
+        }),
+        forgedPk,
+      ),
+    ];
+    stForged.state.incomplete = [];
+    stForged.state.chains["u-bob"] = forgedChain;
+    const vForged = await aliceForged.sync();
+    assert.equal(vForged.memberConflicts?.length, 1, "P1-2: recovery_succeeds with mismatched recoveryPub must stay conflicted");
+  } finally {
+    aliceForged.core.close();
+  }
+});
+
+test("Round 3 P1-3: recovery send guard drops removed members and rebuilds stale recipient boxes (including mid-flight rotation)", async () => {
+  const aliceSeed = fill(131);
+  const aliceSignerSeed = fill(132);
+  const aliceSigner = edKey(aliceSignerSeed);
+  const aliceDev = "a8".repeat(32);
+  const aliceChain = makePersonalChain("u-alice", aliceDev, aliceSeed, aliceSigner.id, 1000);
+
+  const bobSeed = fill(133);
+  const bobSigner = edKey(fill(134));
+  const bobDev = "b8".repeat(32);
+  const bobChain = makePersonalChain("u-bob", bobDev, bobSeed, bobSigner.id, 1000);
+
+  const carolSeed = fill(135);
+  const carolSigner = edKey(fill(136));
+  const carolDev = "c8".repeat(32);
+  const carolChain = makePersonalChain("u-carol", carolDev, carolSeed, carolSigner.id, 1000);
+
+  const bobBoxOld = sign({ v: 1 as const, ws: "ws", device: bobDev, box: boxPublic(fill(141)), at: 1000 }, TAG.box, bobSigner);
+  const bobBoxMid = sign({ v: 1 as const, ws: "ws", device: bobDev, box: boxPublic(fill(142)), at: 2000 }, TAG.box, bobSigner);
+  const bobBoxLatest = sign({ v: 1 as const, ws: "ws", device: bobDev, box: boxPublic(fill(143)), at: 3000 }, TAG.box, bobSigner);
+  const carolBox = sign({ v: 1 as const, ws: "ws", device: carolDev, box: boxPublic(fill(144)), at: 1000 }, TAG.box, carolSigner);
+
+  const st = makeFakeStation({
+    upgraded: true,
+    roles: { "u-alice": "owner", "u-bob": "member", "u-carol": "member" },
+    chains: { "u-alice": aliceChain, "u-bob": bobChain, "u-carol": carolChain },
+  });
+  st.boxes.set(`${bobBoxOld.device}\0${bobBoxOld.sig.key}`, bobBoxOld);
+  st.boxes.set(`${carolBox.device}\0${carolBox.sig.key}`, carolBox);
+
+  const wsMembers = [
+    { sub: "u-alice", email: "alice@x.com", name: "Alice", role: "owner" },
+    { sub: "u-bob", email: "bob@x.com", name: "Bob", role: "member" },
+    { sub: "u-carol", email: "carol@x.com", name: "Carol", role: "member" },
+  ];
+
+  const alice = await bootMember({
+    sub: "u-alice",
+    email: "alice@x.com",
+    name: "Alice",
+    devId: aliceDev,
+    personalSeed: aliceSeed,
+    signerSeed: aliceSignerSeed,
+    chain: aliceChain,
+    stations: [{ id: "st", name: "S1", st }],
+    wsMembers,
+  });
+  try {
+    // Seed a personal vault on the station (not wrapped to Alice's current device, so Alice cannot open it from
+    // memory or device box during `alice.sync()`). Its `keys` hold Bob's stale `bobBoxOld` + Carol's `carolBox`;
+    // `vault.recover` opens it via the 24-word recovery wrap and enters the ordinary recovery-update `#putVault` path.
+    const vaultId = "v_01M4871Y94D6DTY4MVJVG7D9K5";
+    const entropy = fill(145);
+    const words = toWords(entropy);
+    const { pub: recPub } = recoveryPair(entropy);
+    const vaultKey = fill(146);
+    const ctx = keyContext("ws", vaultId, 0);
+    const aliceOldBox = sign({ v: 1 as const, ws: "ws", device: aliceDev, box: boxPublic(fill(140)), at: 900 }, TAG.box, aliceSigner);
+    const seededVault: Vault = sign(
+      {
+        v: 1 as const,
+        ws: "ws",
+        id: vaultId,
+        name: "Personal-Recover",
+        owner: "u-alice",
+        seq: 0,
+        epoch: 0,
+        members: ["u-alice", "u-bob", "u-carol"],
+        keys: [
+          { cert: aliceOldBox, wrapped: sealWith(aliceOldBox.box, vaultKey, ctx, fill(144)) },
+          { cert: bobBoxOld, wrapped: sealWith(bobBoxOld.box, vaultKey, ctx, fill(147)) },
+          { cert: carolBox, wrapped: sealWith(carolBox.box, vaultKey, ctx, fill(148)) },
+        ],
+        recovery: sealWith(recPub, vaultKey, ctx, fill(149)),
+        recoveryPub: recPub,
+        recoveryEpoch: 0,
+        at: 1100,
+      },
+      TAG.vault,
+      aliceSigner,
+    );
+    st.vaults.set(vaultId, seededVault);
+
+    // Before recovery: Bob rotates his box (`bobBoxOld -> bobBoxMid`). Carol stays on station initially so `seededVault`
+    // is trusted and enters the ordinary recovery-update `#putVault` path; then during the first PUT (503) we BOTH
+    // rotate Bob (`bobBoxMid -> bobBoxLatest`) AND remove Carol from the station + held state so `#putVault` catches
+    // the stale box & removed member and `recover()` rebuilds cleanly without Carol or stale boxes!
+    st.boxes.set(`${bobBoxMid.device}\0${bobBoxMid.sig.key}`, bobBoxMid);
+    await alice.sync();
+
+    const baseReply = st.replyFor("u-alice");
+    const putVaultPayloads: Vault[] = [];
+    let rotatedMidFlight = false;
+    stationReplies(alice.host, (req) => {
+      if (req.url.includes("/v1/me/personal-lock")) return { entries: aliceChain };
+      if (req.method === "PUT" && req.url.endsWith("/vault/vaults")) {
+        const body = JSON.parse(new TextDecoder().decode(req.body!)) as Vault;
+        putVaultPayloads.push(body);
+        if (!rotatedMidFlight && body.id === vaultId) {
+          rotatedMidFlight = true;
+          st.boxes.set(`${bobBoxLatest.device}\0${bobBoxLatest.sig.key}`, bobBoxLatest);
+          delete st.state.roles["u-carol"];
+          delete st.state.chains["u-carol"];
+          st.boxes.delete(`${carolBox.device}\0${carolBox.sig.key}`);
+          alice.core.inner.data.put("vault", "ws", (() => {
+            const cur = alice.core.inner.data.record("vault", "ws") as any;
+            const nextBoxes = { ...(cur.boxes ?? {}), [bobDev]: bobBoxLatest };
+            delete nextBoxes[carolDev];
+            const nextRoles = { ...(cur.memberRoles ?? {}) };
+            delete nextRoles["u-carol"];
+            const nextChains = { ...(cur.memberChains ?? {}) };
+            delete nextChains["u-carol"];
+            return { ...cur, boxes: nextBoxes, memberRoles: nextRoles, memberChains: nextChains };
+          })());
+          const wsShared = alice.core.inner.data.shared({ topic: "workspace", workspace: "ws" }) as any;
+          if (wsShared && Array.isArray(wsShared.members)) {
+            alice.core.inner.data.set({ topic: "workspace", workspace: "ws" }, {
+              ...wsShared,
+              members: wsShared.members.filter((m: any) => m?.sub !== "u-carol"),
+            });
+          }
+          return status(503, { error: "transient" });
+        }
+      }
+      return baseReply(req);
+    });
+
+    const res = await alice.ask("vault.recover", { words });
+    assert.equal(res.recovered, 1, "P1-3: recovery must succeed after rebuilding wraps against live boxes");
+
+    // Attempt 1 must already have replaced stale `bobBoxOld` with `bobBoxMid`. After mid-flight rotation + Carol
+    // removal on 503, `#putVault` must reject retry with `auth_stale` (never re-sending stale `bobBoxMid` or removed
+    // Carol) and `recover()` rebuilds once to commit `bobBoxLatest` with Carol pruned.
+    assert.equal(putVaultPayloads.length, 2, "P1-3: first PUT fails transiently -> #putVault rejects stale retry -> recover rebuilds once");
+    assert.equal(
+      putVaultPayloads[0]!.keys.some((k) => k.cert.box === bobBoxMid.box),
+      true,
+      "P1-3: first attempt must already have replaced stale bobBoxOld with bobBoxMid",
+    );
+    for (const p of putVaultPayloads) {
+      assert.equal(p.keys.some((k) => k.cert.box === bobBoxOld.box), false, "P1-3: stale bobBoxOld must never be sent");
+    }
+    const stored = st.vaults.get(vaultId);
+    assert.ok(stored, "P1-3: recovered vault must be committed on station");
+    assert.equal(stored.keys.some((k) => k.cert.box === bobBoxLatest.box), true, "P1-3: committed vault must wrap to rotated bobBoxLatest");
+    assert.equal(stored.keys.some((k) => k.cert.box === bobBoxMid.box), false, "P1-3: stale bobBoxMid must not be committed");
+    assert.equal(stored.keys.some((k) => k.cert.device === carolDev), false, "P1-3: removed Carol cert must not be committed");
+    assert.equal(stored.members.includes("u-carol"), false, "P1-3: removed Carol must be pruned from members");
+  } finally {
+    alice.core.close();
+  }
+});
+
+test("Round 3 P1-4: legacy pickLegacyMemberChain honors recorded former sign_keys and readJoins passes refreshedBoxes", async () => {
+  const aliceSeed = fill(151);
+  const aliceSignerSeed = fill(152);
+  const aliceChain = makePersonalChain("u-alice", "a9".repeat(32), aliceSeed, edKey(aliceSignerSeed).id, 1000);
+
+  // Bob's chain A rotates sign_key from bobSignerOld -> bobSignerNew, leaving bobSignerOld in lock.signKeys!
+  const bobSeedA = fill(153);
+  const bobPkA = edKey(bobSeedA);
+  const bobSignerOld = edKey(fill(154));
+  const bobSignerNew = edKey(fill(155));
+  const bobGenA = makePersonalChain("u-bob", "b9".repeat(32), bobSeedA, bobSignerOld.id, 1000)[0]!;
+  const bobChainA: Entry[] = [
+    bobGenA,
+    lockEntry(
+      next("person:u-bob", headOf([bobGenA]), 1010, "device", {
+        key: bobPkA.id,
+        id: "b9".repeat(32),
+        label: "u-bob-dev",
+        sign_key: bobSignerNew.id,
+      }),
+      bobPkA,
+    ),
+  ];
+
+  // Unrelated chain B with a newer `at` (2000 > 1010), no matching vault signer.
+  const bobSeedB = fill(156);
+  const bobSignerB = edKey(fill(157));
+  const bobChainB = makePersonalChain("u-bob", "ba".repeat(32), bobSeedB, bobSignerB.id, 2000);
+
+  const stLegacy = makeFakeStation({
+    upgraded: false,
+    roles: { "u-alice": "owner", "u-bob": "member" },
+    chains: { "u-alice": aliceChain, "u-bob": bobChainA },
+  });
+  // Active vault owned by Bob and signed by Bob's RECORDED FORMER sign_key (`bobSignerOld`).
+  const bobOldVault: Vault = sign(
+    {
+      v: 1 as const,
+      ws: "ws",
+      id: "v-bob-former-signer",
+      seq: 0,
+      owner: "u-bob",
+      name: "Bob-Shared",
+      members: ["u-alice", "u-bob"],
+      epoch: 0,
+      keys: [],
+      at: 1005,
+    },
+    TAG.vault,
+    bobSignerOld,
+  );
+  stLegacy.vaults.set(bobOldVault.id, bobOldVault);
+
+  const wsMembers = [
+    { sub: "u-alice", email: "alice@x.com", name: "Alice", role: "owner" },
+    { sub: "u-bob", email: "bob@x.com", name: "Bob", role: "member" },
+  ];
+  const alice = await bootMember({
+    sub: "u-alice",
+    email: "alice@x.com",
+    name: "Alice",
+    devId: "a9".repeat(32),
+    personalSeed: aliceSeed,
+    signerSeed: aliceSignerSeed,
+    chain: aliceChain,
+    stations: [{ id: "st", name: "Legacy-P1-4", st: stLegacy }],
+    wsMembers,
+  });
+  try {
+    await alice.sync();
+    // Legacy station switches to newer bobChainB (at=2000 > 1010): pickLegacyMemberChain MUST keep bobChainA because
+    // bobOldVault is signed by bobSignerOld, a recorded former sign_key on bobChainA!
+    stLegacy.state.chains["u-bob"] = bobChainB;
+    const v1 = await alice.sync();
+    assert.equal(v1.memberConflicts?.length ?? 0, 0);
+    const held1 = alice.core.inner.data.record("vault", "ws") as any;
+    assert.equal(
+      entryHash(held1.memberChains["u-bob"][0]),
+      entryHash(bobChainA[0]!),
+      "P1-4: recorded former sign_key on an active vault must break legacy ties in favor of bobChainA",
+    );
+
+    // Now test `readJoins` passing `refreshedBoxes`: remove bobOldVault so BoxCert evidence decides, serve bobChainB
+    // + newer bobBoxB ONLY through a `vault-joins-changed` refresh (with bobChainB at an OLDER `at=900` than bobChainA's
+    // `at=1010` so BoxCert evidence is the ONLY way bobChainB wins!).
+    stLegacy.vaults.delete(bobOldVault.id);
+    const heldBeforeJoins = alice.core.inner.data.record("vault", "ws") as any;
+    const vaultsWithoutOld = { ...(heldBeforeJoins.vaults ?? {}) };
+    delete vaultsWithoutOld[bobOldVault.id];
+    alice.core.inner.data.put("vault", "ws", { ...heldBeforeJoins, vaults: vaultsWithoutOld });
+    const bobChainBOlder = makePersonalChain("u-bob", "ba".repeat(32), bobSeedB, bobSignerB.id, 900);
+    const bobBoxBOlder = sign({ v: 1 as const, ws: "ws", device: "ba".repeat(32), box: boxPublic(fill(158)), at: 5000 }, TAG.box, bobSignerB);
+    stLegacy.state.chains["u-bob"] = bobChainBOlder;
+    stLegacy.boxes.set(`${bobBoxBOlder.device}\0${bobBoxBOlder.sig.key}`, bobBoxBOlder);
+    // Add an unverified join request signed by bobSignerB so `readJoins` triggers its `GET /vault/boxes` refresh
+    // (`joins.some((j) => !fit.join(j))`) and passes `refreshedBoxes` into `ingestMemberBoxes`.
+    const bobJoin = sign(
+      { v: 1 as const, ws: "ws", vault: "v-join-trigger", sub: "u-bob", at: 5001, seq: 1 },
+      TAG.join,
+      bobSignerB,
+    );
+    stLegacy.joins.set("v-join-trigger/u-bob", bobJoin);
+    // Trigger `vault-joins-changed` (which runs `readJoins` -> `GET /vault/boxes` -> `ingestMemberBoxes(..., refreshedBoxes)`).
+    for (const a of alice.core.inner.stations.also) {
+      a.event("ws/st", "vault-joins-changed", { vault: "v-join-trigger" });
+    }
+    await alice.host.time.pass(600);
+    const heldAfterJoins = alice.core.inner.data.record("vault", "ws") as any;
+    assert.equal(
+      entryHash(heldAfterJoins.memberChains["u-bob"][0]),
+      entryHash(bobChainBOlder[0]!),
+      "P1-4: readJoins must pass refreshedBoxes into ingestMemberBoxes so newer BoxCert selects bobChainBOlder",
+    );
+  } finally {
+    alice.core.close();
   }
 });
