@@ -169,7 +169,8 @@ fn stories_overlays(tips : @sf.TipLayer) -> Array[Story] {
                     })
                     let (list_style, row_style) = @sf.dialog_rows_node(body, 44.0)
                     body.box(fn(list) {
-                      @sf.style_node(list, fn() { list_style })
+                      // `dialog_foot_rows_node` sits directly below `list`, so drop the bottom bleed that assumes `list` is last.
+                      @sf.style_node(list, fn() { list_style.then(@ui.style(mb=S0)) })
                       for it in [("tokyo", "东京 · Mac Studio"), ("office", "办公室 · Mac mini"), ("cloud", "云端沙箱")] {
                         let (k, name) = it
                         list.box(fn(row) {
@@ -508,7 +509,7 @@ fn stories_overlays(tips : @sf.TipLayer) -> Array[Story] {
               @sf.button_opens_node(r, fn() { "工作站概况" }, icon="server", fn(b) {
                 @sf.panel_nodes(
                   "tokyo-mac-studio-0",
-                  fn(body, close) {
+                  fn(body, _) {
                     body.box(fn(k) {
                       @sf.style_node(k, fn() { @sf.panel_card_out_node(k) })
                       k.gap(Is(4.0)).padding(Is((12.0, 12.0, 12.0, 12.0))).ground(By(fn() { @sf.theme().p.card })) |> ignore
@@ -516,15 +517,13 @@ fn stories_overlays(tips : @sf.TipLayer) -> Array[Story] {
                       @sf.words_node(k, fn() { "内存剩 34 GB，磁盘剩 137 GB" }, fn() { @sf.caption }) |> ignore
                     })
                     |> ignore
-                    body.box(fn(row) {
-                      row.row(Is(true)).gap(Is(8.0)) |> ignore
-                      let copy = @sf.button_node(row, fn() { "复制地址" }, fn() {
-                        said.set("已复制地址")
-                        close()
-                      }, icon="copy")
-                      @sf.panel_tip_node(copy, fn() { "复制这个工作站在网络里的地址" })
-                    })
-                    |> ignore
+                  },
+                  foot=fn(f, close) {
+                    let copy = @sf.button_node(f, fn() { "复制地址" }, fn() {
+                      said.set("已复制地址")
+                      close()
+                    }, icon="copy")
+                    @sf.panel_tip_node(copy, fn() { "复制这个工作站在网络里的地址" })
                   },
                   description="东京办公室的构建机",
                   from=@sf.Anchor::Node(b),

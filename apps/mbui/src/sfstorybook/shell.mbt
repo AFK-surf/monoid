@@ -337,6 +337,9 @@ fn bar_node(
       @sf.seg_node(w, fn() { widths.map(fn(w) { w.0 }) }, fn() { width.get() }, fn(i) { width.set(i) }, said="宽度") |> ignore
     })
     bar.show(env_worded, at_once=true, fn(e) {
+      // (env.words() changes with font_scale / pointing / language: snap with the rest of the bar so its reshape never
+      // trails over the width seg beside it)
+      e.transitions_only() |> ignore
       @sf.button_opens_node(e, fn() { env.words() }, fn(opener) { env_open(opener, env) }, tone=Ghost, icon="devices")
       |> ignore
     })

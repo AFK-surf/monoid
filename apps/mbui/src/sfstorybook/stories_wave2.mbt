@@ -300,7 +300,7 @@ fn stories_wave2(_tips : @sf.TipLayer) -> Array[Story] {
               @sf.button_opens_node(r, fn() { "面板设置" }, icon="sliders", fn(b) {
                 @sf.panel_nodes(
                   "同步偏好",
-                  fn(body, close) {
+                  fn(body, _) {
                     @sf.panel_group_node(body, fn() { "同步选项" }, fn(g) {
                       @sf.panel_switch_row_node(
                         g,
@@ -317,19 +317,17 @@ fn stories_wave2(_tips : @sf.TipLayer) -> Array[Story] {
                       )
                     })
                     @sf.panel_note_node(body, fn() { "关闭自动同步后，仅在手动刷新时拉取远端变更。" })
-                    body.box(fn(actions) {
-                      actions.row(Is(true)).wraps(Is(Some(8.0))).gap(Is(8.0)).padding(Is((6.0, 4.0, 6.0, 6.0))) |> ignore
-                      @sf.panel_button_node(actions, fn() { "立即同步" }, fn() {
-                        said.set("已触发立即同步")
-                        close()
-                      }, tone=Filled)
-                      |> ignore
-                      @sf.panel_button_node(actions, fn() { "恢复默认" }, fn() {
-                        auto_sync.set(true)
-                        wifi_only.set(false)
-                        said.set("已恢复默认")
-                      }, tone=Quiet)
-                      |> ignore
+                  },
+                  foot=fn(f, close) {
+                    @sf.button_node(f, fn() { "立即同步" }, fn() {
+                      said.set("已触发立即同步")
+                      close()
+                    }, tone=Primary)
+                    |> ignore
+                    @sf.button_node(f, fn() { "恢复默认" }, fn() {
+                      auto_sync.set(true)
+                      wifi_only.set(false)
+                      said.set("已恢复默认")
                     })
                     |> ignore
                   },
