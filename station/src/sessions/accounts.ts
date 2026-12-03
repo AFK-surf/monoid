@@ -737,8 +737,11 @@ export class Accounts {
     }
     if (candidates.length === 0) throw new Error(`session ${key}: no profile runs ${row.runtime}`);
     const next = this.pick(among, row.model, false, key, excludeCapped);
-    if (next.id !== row.profile || keptProfiles !== (row.profiles ?? null)) {
-      store.setSessionProfile(key, next.id, false, keptProfiles);
+    // The pool it is kept to stays its own while none of it runs (another borrowed meanwhile), so it is taken back onto
+    // it once one does (`poolFor` gives it that one first).
+    const keptNow = keptProfiles ?? (row.profiles && row.profiles.length > 0 ? row.profiles : null);
+    if (next.id !== row.profile || keptNow !== (row.profiles ?? null)) {
+      store.setSessionProfile(key, next.id, false, keptNow);
       if (next.id !== row.profile) {
         log.info("hub", "session taken on by another profile", { session: key, from: row.profile, to: next.id, why });
         if (!quiet) {

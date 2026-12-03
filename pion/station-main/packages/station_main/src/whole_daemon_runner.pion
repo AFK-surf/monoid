@@ -2417,6 +2417,23 @@ pub fn resolve_authorized_profile(
               _ => "profile " + pid + " has all models disabled"
             })
           }
+          // On one outside its pool (borrowed while none of it ran): back onto the pool once one of it runs its runtime
+          // and model here (Node `Accounts.runOn` by `poolFor`), its runtime, model and effort as they are.
+          if !profile_pinned && among.length() > 0 && !station_common::str_array_contains(among, pid) {
+            match station_whole::pick_profile_id_from_config(
+              cfg_raw, "", rt_str, disabled_rts, ws_o, home_o, model,
+              data_dir, sep, now_ms, discovered_models=discovered_models, allowed_models=allowed_models, among=among,
+            ) {
+              Ok(back) if station_common::str_array_contains(among, back) =>
+              return resolve_authorized_profile(
+                cfg_raw, back, runtime_kind, session_ws, home_ws, data_dir, sep,
+                model=model, now_ms=now_ms, discovered_models=discovered_models,
+                allowed_models=allowed_models, profile_pinned=true, host_workspaces=host_workspaces,
+                revoked_borrowed=revoked_borrowed,
+              )
+              _ => ()
+            }
+          }
           return Ok(prof)
         }
       }

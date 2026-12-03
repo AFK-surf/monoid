@@ -194,3 +194,36 @@ test("auth failure triggers recheck to failed and auth_retry switches to a healt
     await r.close();
   }
 });
+
+test("a session kept to a pool none of which runs borrows another and keeps its pool, back onto it once one runs again", async () => {
+  const r = new Rig({});
+  try {
+    const m = message();
+    await r.accept(m);
+    await settle();
+    const agent = r.claude.last();
+    const key = agent.options.route;
+    await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "done", kind: "all_done", done: "The requested change is checked." });
+    agent.complete();
+    await settle();
+    const on = (ids: string[]) =>
+      r.edit((raw) => {
+        for (const p of raw.profiles) if (["cc", "A", "B", "C"].includes(p.id)) p.enabled = ids.includes(p.id);
+      });
+    r.edit((raw) => {
+      raw.profiles[0].models = ["opus", "sonnet"];
+      for (const id of ["A", "B", "C"]) raw.profiles.push({ ...raw.profiles[0], id, name: id, home: `homes/${id}` });
+    });
+    r.store.setSessionProfile(key, "A", false, ["A", "B"]);
+    // A and B off: on C, borrowed, its pool kept
+    on(["C"]);
+    assert.equal(r.hub.accounts.runOn(key).id, "C");
+    assert.deepEqual(r.session(key).profiles, ["A", "B"], "its pool kept while borrowing");
+    // B back: onto B
+    on(["B", "C"]);
+    assert.equal(r.hub.accounts.runOn(key).id, "B");
+    assert.deepEqual(r.session(key).profiles, ["A", "B"]);
+  } finally {
+    await r.close();
+  }
+});

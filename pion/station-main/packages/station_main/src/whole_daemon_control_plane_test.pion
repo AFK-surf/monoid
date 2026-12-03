@@ -648,3 +648,26 @@ test "cmft_v2: a session of pool [A,B] whose A is turned off is launched on B, i
     Ok(p) => panic("a pinned session moved to " + p.id)
   }
 }
+
+test "cmft_v2: a session on C, borrowed while its pool [A,B] ran nothing, is launched back on B once B runs again" {
+  let cfg = fn(b_on : Bool) -> base_codec::Json {
+    let b = if b_on { "true" } else { "false" }
+    cp_t_json(
+      "{\"profiles\":[" +
+      "{\"id\":\"A\",\"runtime\":\"claude\",\"enabled\":false,\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5\"]}," +
+      "{\"id\":\"B\",\"runtime\":\"claude\",\"enabled\":" + b + ",\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5\"]}," +
+      "{\"id\":\"C\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5\"]}]}",
+    )
+  }
+  let launch = fn(c : base_codec::Json) -> String {
+    match resolve_authorized_profile(
+      c, "C", station_drivers::RuntimeKind::Claude, "ws-1", "ws-1", "/data", "/",
+      model=Some("claude-sonnet-5"), among=["A", "B"],
+    ) {
+      Ok(p) => p.id
+      Err(e) => panic("refused: " + e)
+    }
+  }
+  cp_t_assert(launch(cfg(false)) == "C", "A and B off: stays on C")
+  cp_t_assert(launch(cfg(true)) == "B", "B back: back on B")
+}
