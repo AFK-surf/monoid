@@ -189,7 +189,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
         // a begin lets go of older ones of its chats)
         let id = match base_codec::json_parse(req.request) { Ok(j) => field(j,"id"); Err(_) => "" }
         if method == "handover.begin" { gate.reset(host_upkeep::hand_ins_taking(w,data)) }
-        else if id != "" {
+        else if host_upkeep::valid_handover_id(id) {
           match host_upkeep::hand_in_taking(w,data,id) { Some((o,ws,t)) => gate.set(o,ws,id,t); None => gate.set(req.peer,req.workspace,id,false) }
         }
         match r { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }

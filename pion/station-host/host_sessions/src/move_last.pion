@@ -79,9 +79,10 @@ fn turn_kept(data : String, ws : String, last : base_codec::Json) -> Result[Unit
   let all = kept_lasts(data)
   base_codec::json_obj_set(all,ws,last_items(last,need_of))
   let _ = station_sys::mkdir_p(data + "/move")
-  let r = host_upkeep::write_private(last_file(data),base_codec::json_stringify(base_codec::json_obj(all)))
+  host_upkeep::write_private(last_file(data),base_codec::json_stringify(base_codec::json_obj(all)))?
+  // (taken out only once its end is kept: a last.json that could not be written leaves the turn to be read again)
   let _ = station_sys::unlink(turn_file(data))
-  r
+  Ok(())
 }
 
 // As the station starts (`now`): a turn under way as it stopped kept as cut (`restarted`); a `turn.json` an earlier

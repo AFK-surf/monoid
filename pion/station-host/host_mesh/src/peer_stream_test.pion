@@ -98,10 +98,17 @@ test "a gate takes only what its part opened, by station, workspace and id" {
   debug_assert(g.admits("st","w1","h-3") && !g.admits("st","w1","h-1"), "reset")
 }
 
-test "a request's read keeps its deadline moving while bytes come, and not while none do" {
+test "a request's read keeps its deadline moving while a taken file's bytes come, and not for a head, nothing or bytes refused" {
+  let root = spool_scratch("deadline")
   let q = exchange_for("st","w1",Bytes::new(0),None,None,None,1L,Read,30000L)
-  debug_assert(q.came(Some("{\"workspace\":\"w1\",\"request\":{},\"bytes\":true}\n".to_bytes()),20000L).is_ok(), "head")
-  debug_assert(q.deadline == 50000L, "moved by the head")
+  debug_assert(q.came(Some("{\"workspace\":\"w1\",".to_bytes()),10000L).is_ok() && q.deadline == 30000L, "a head coming: not moved")
+  debug_assert(q.came(Some("\"request\":{},\"bytes\":true}\n".to_bytes()),20000L).is_ok() && q.deadline == 30000L, "a head whole: not moved")
+  // (refused: what comes is let go and moves nothing, so the request ends in its 30 s)
+  let r = exchange_for("st","w1",Bytes::new(0),None,None,None,1L,Read,30000L)
+  debug_assert(r.came(Some("{\"workspace\":\"w1\",\"request\":{},\"bytes\":true}\n".to_bytes()),1000L).is_ok(), "its head")
+  r.frame.spool = Some(spool_refused(root,"not taken here"))
+  debug_assert(r.came(Some(Bytes::new(65536)),20000L).is_ok() && r.deadline == 30000L, "bytes refused: not moved")
+  q.frame.spool = Some(spool_open(root,TEST_SPOOL,-11L,1000L,floor=0L))
   // (a transfer far past 30 s that keeps moving: never cut)
   let mut now = 20000L
   for _ in 0..<10 { now = now + 25000L; debug_assert(q.came(Some(Bytes::new(65536)),now).is_ok(), "a piece"); debug_assert(q.deadline == now + ANSWER_MS, "moved") }
@@ -109,6 +116,21 @@ test "a request's read keeps its deadline moving while bytes come, and not while
   let before = q.deadline
   debug_assert(q.came(Some(Bytes::new(0)),now + 29000L).is_ok() && q.deadline == before, "not moved by nothing")
   debug_assert(q.came(None,now + 29500L).is_ok() && q.frame.eof && q.deadline == before, "its end")
+  match q.frame.spool { Some(s) => s.discard(); None => () }
+}
+
+test "a spool that would leave its disk under its floor is refused at once, nothing of it kept" {
+  let root = spool_scratch("floor")
+  // (a floor no disk has room above)
+  let s = spool_open(root,TEST_SPOOL,-12L,1000L,floor=9223372036854775807L)
+  debug_assert(s.error.contains("free"), "refused as it opens: " + s.error)
+  s.put("bytes".to_bytes())
+  debug_assert(s.finish().error.contains("free") && station_sys::read_dir(root + "/" + TEST_SPOOL).unwrap_or(["?"]).length() == 0, "nothing kept")
+  // (room above it: taken, looked at again as it grows)
+  let t = spool_open(root,TEST_SPOOL,-13L,1000L,floor=0L)
+  t.put(Bytes::new(65536))
+  debug_assert(t.error == "" && t.looked == 0L, "taken")
+  t.discard()
 }
 
 test "an ask with a file still queued as the plane stops is told so, its file closed" {

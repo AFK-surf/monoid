@@ -235,6 +235,8 @@ pub let HANDOVER_SPOOL : String = "replica/handover/spool"
 // Whether hand-over `id` here takes files now (begun, coming or shown): its station and workspace; None when it has no
 // record here.
 pub fn hand_in_taking(w : World, data : String, id : String) -> Option[(String,String,Bool)] {
+  // (only a hand-over's id names a record: never a path made of what a request said)
+  if !valid_handover_id(id) { return None }
   match read_meta(w,data,id) {
     Some(m) => Some((jstr(m,"origin"),jstr(m,"ws"),jstr(m,"step") == "coming" || jstr(m,"step") == "shown"))
     None => None

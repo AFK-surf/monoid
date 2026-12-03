@@ -18,6 +18,11 @@ import "station_sys"
 let FILE_PIECE : Int64 = 262144L
 // The most a spooled request may carry: past it, refused (the hand-over said its room before; this is its backstop).
 let SPOOL_MOST : Int64 = 68719476736L
+// What a spool leaves free on its disk at the least (handover.ts HEADROOM: a full disk fails all else the station
+// writes), looked at as it opens and again each SPOOL_LOOK bytes it writes, so hand-overs coming at once stop short of it
+// together.
+let SPOOL_FLOOR : Int64 = 1073741824L
+let SPOOL_LOOK : Int64 = 16777216L
 // How long an asker of a file waits for its answer at the most: the plane answers it within its own deadlines (each
 // piece taken within 30 s, the answer within 30 s after the last; a stop answers what is queued), so this only stands
 // for a plane gone.
@@ -76,23 +81,43 @@ struct Spool {
   rel : String
   root : String
   mut size : Int64
+  // What it had written when it last looked at its disk's free room, and what it leaves free there.
+  mut looked : Int64
+  floor : Int64
   hash : crypto::Sha256
   // Why it is not taken (not admitted, its file not made or not written): said to its part once the request came whole.
   mut error : String
 }
 
-fn spool_open(root : String, dir : String, serial : Int64, wall : Int64) -> Spool {
+fn spool_open(root : String, dir : String, serial : Int64, wall : Int64, floor : Int64=SPOOL_FLOOR) -> Spool {
   let name = wall.to_string() + "-" + (if serial < 0L { -serial } else { serial }).to_string() + ".part"
   let rel = dir + "/" + name
   match station_sys::create_excl_open_under_nofollow(root,rel) {
-    Ok(h) => Spool::{handle:h,path:root + "/" + rel,rel:rel,root:root,size:0L,hash:crypto::Sha256::new(),error:""}
+    Ok(h) => {
+      let s = Spool::{handle:h,path:root + "/" + rel,rel:rel,root:root,size:0L,looked:0L,floor:floor,hash:crypto::Sha256::new(),error:""}
+      s.look()
+      s
+    }
     Err(rc) => spool_refused(root,"this station cannot take a file now (" + rc.to_string() + ")")
   }
 }
 
 // Bytes nothing of which is written, `why` said once all came.
 fn spool_refused(root : String, why : String) -> Spool {
-  Spool::{handle:0L,path:"",rel:"",root:root,size:0L,hash:crypto::Sha256::new(),error:why}
+  Spool::{handle:0L,path:"",rel:"",root:root,size:0L,looked:0L,floor:SPOOL_FLOOR,hash:crypto::Sha256::new(),error:why}
+}
+
+// Its disk's free room looked at: under its floor, refused there and then, nothing of it kept (a disk whose room
+// cannot be read is written on, as a write that fails says so).
+fn Spool::look(self : Spool) -> Unit {
+  self.looked = self.size
+  let free = match station_sys::disk_of_json(self.root + "/" + self.rel) {
+    Some(t) => match base_codec::json_parse(t) { Ok(j) => match base_codec::json_get(j,"free") { Some(Num(n,_)) => n; _ => return }; Err(_) => return }
+    None => return
+  }
+  if free < self.floor.to_double() {
+    self.fail("this station's disk has less than " + (self.floor / 1048576L).to_string() + " MiB free: it takes no more files now")
+  }
 }
 
 fn Spool::put(self : Spool, chunk : Bytes) -> Unit {
@@ -102,7 +127,11 @@ fn Spool::put(self : Spool, chunk : Bytes) -> Unit {
     return
   }
   match station_sys::file_pwrite(self.handle,self.size,chunk) {
-    Ok(_) => { self.size = self.size + chunk.length().to_int64(); self.hash.update(chunk) }
+    Ok(_) => {
+      self.size = self.size + chunk.length().to_int64()
+      self.hash.update(chunk)
+      if self.size - self.looked >= SPOOL_LOOK { self.look() }
+    }
     Err(rc) => self.fail("this station could not write what came (" + rc.to_string() + ")")
   }
 }
@@ -207,13 +236,15 @@ fn Plane::send_piece(self : Plane, q : Exchange, now : Int64) -> Unit {
   self.end_exchange(q,Err(why))
 }
 
-// What a read of a stream gave (`None`: its end): taken in, and the read's deadline moved on by any bytes that came,
-// so a long transfer that keeps moving is never cut (peer.ts `IDLE_MS`), one that stops is.
+// What a read of a stream gave (`None`: its end): taken in. Only bytes its part's spool admitted and keeps move the
+// read's deadline on, so a long transfer of a file that keeps moving is never cut (peer.ts `IDLE_MS`); a head, a body
+// held in memory or bytes refused keep the 30 s they had (peer.ts `headReadMs`), so a station cannot hold a request
+// open by trickling what is not taken.
 fn Exchange::came(self : Exchange, bytes : Option[Bytes], now : Int64) -> Result[Unit,String] {
   match bytes {
     Some(b) => {
       self.frame.feed(b)?
-      if b.length() > 0 { self.deadline = now + ANSWER_MS }
+      match self.frame.spool { Some(s) if s.error == "" && b.length() > 0 => self.deadline = now + ANSWER_MS; _ => () }
     }
     None => self.frame.eof = true
   }
