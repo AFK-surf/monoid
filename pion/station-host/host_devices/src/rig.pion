@@ -67,6 +67,19 @@ pub fn RigState::attach_device(self : RigState, spec : rig_proto::RigDeviceSpec)
   self.rev = self.rev + 1L
 }
 
+pub fn RigState::detach_device(self : RigState, device_id : String) -> Bool {
+  match self.devices.get(device_id) {
+    None => false
+    Some(_) => {
+      let prev_v = self.device_versions.get(device_id).unwrap_or(0L)
+      self.device_versions.set(device_id, prev_v + 1L)
+      let _ = self.devices.remove(device_id)
+      self.rev = self.rev + 1L
+      true
+    }
+  }
+}
+
 pub fn RigState::device_version(self : RigState, device_id : String) -> Int64 {
   self.device_versions.get(device_id).unwrap_or(0L)
 }
@@ -288,6 +301,8 @@ pub fn build_rig_summary(rig : RigState, now_secs : Int64) -> rig_proto::RigSumm
 }
 
 // Bridges an already-dialed target fd and client fd via `host_runtime::Stream` + `io_copy_duplex` + `CancelToken`.
+// On copy error or timeout, cancels `tunnel_token` BEFORE closing `client_fd` so any upstream duplex pump
+// observes cancellation (and propagates QUIC reset) rather than mistaking the closed fd for a clean FIN.
 pub fn bridge_rig_device_tunnel(
   w : World,
   client_fd : Int,
@@ -302,6 +317,9 @@ pub fn bridge_rig_device_tunnel(
     host_runtime::Stream::new(target_fd),
     timeout_ms,
   )
+  if res.is_err() {
+    host_runtime::cancel(tunnel_token)
+  }
   tcp_close(w, client_fd)
   tcp_close(w, target_fd)
   res

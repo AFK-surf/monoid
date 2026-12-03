@@ -119,6 +119,25 @@ fn handle_command(
       sb.write_string("]")
       let _ = reply.send(sb.to_string())
     }
+    DeviceCommand::ListPhoneGrantsJson(owner_email, workspace, reply) => {
+      let sb = StringBuilder()
+      sb.write_string("{\"grants\":[")
+      let mut idx = 0
+      match store.load_live_phone_grants(owner_email, now_ms) {
+        Ok(gs) => {
+          for g in gs {
+            if store.session_workspace(g.session) == Ok(Some(workspace)) {
+              if idx > 0 { sb.write_string(",") }
+              sb.write_string(g.to_json())
+              idx = idx + 1
+            }
+          }
+        }
+        Err(_) => ()
+      }
+      sb.write_string("],\"revokes\":[],\"lasts\":\"chat\",\"signs\":true}")
+      let _ = reply.send(sb.to_string())
+    }
     DeviceCommand::AskPhoneGrantForMcp(session, workspace, requester, device, reason, at_ms, reply) => {
       handle_ask_phone_grant_for_mcp(store, phones, seq, session, workspace, requester, device, reason, at_ms, reply)
     }
@@ -196,26 +215,16 @@ fn handle_command(
       }
     }
     DeviceCommand::AttachRigDevice(rig_id, spec, reply) => {
-      match rigs.get(rig_id) {
-        None => { let _ = reply.send(Err("unknown rig: " + rig_id)) }
-        Some(rig) => {
-          rig.attach_device(spec)
-          let _ = reply.send(Ok(()))
-        }
-      }
+      handle_attach_rig_device(rigs, rig_tunnels, now_secs, rig_id, spec, reply)
+    }
+    DeviceCommand::DetachRigDevice(rig_id, device_id, reply) => {
+      handle_detach_rig_device(rigs, rig_tunnels, rig_id, device_id, reply)
     }
     DeviceCommand::SetRigHeld(rig_id, held, reply) => {
-      match rigs.get(rig_id) {
-        None => { let _ = reply.send(Err("unknown rig: " + rig_id)) }
-        Some(rig) => {
-          rig.held = held
-          rig.rev = rig.rev + 1L
-          let _ = reply.send(Ok(()))
-        }
-      }
+      handle_set_rig_held(rigs, rig_tunnels, rig_id, held, reply)
     }
     DeviceCommand::ReloadRigGrants(rig_id, reply) => {
-      handle_reload_rig_grants(w, cfg, store, rigs, now_secs, rig_id, reply)
+      handle_reload_rig_grants(w, cfg, store, rigs, rig_tunnels, now_secs, rig_id, reply)
     }
     DeviceCommand::GetRigs(workspace, reply) => {
       handle_get_rigs(rigs, now_secs, workspace, reply)
@@ -238,8 +247,8 @@ fn handle_command(
     DeviceCommand::PrepareRigTunnel(workspace, rig_id, station, session, device_id, reply) => {
       handle_prepare_rig_tunnel(store, rigs, now_secs, workspace, rig_id, station, session, device_id, reply)
     }
-    DeviceCommand::AttachRigTunnel(workspace, rig_id, station, session, device_id, exp_host, exp_port, exp_ver, client_fd, target_fd, timeout_ms, reply) => {
-      handle_attach_rig_tunnel(w, s, store, rigs, rig_tunnels, seq, now_secs, workspace, rig_id, station, session, device_id, exp_host, exp_port, exp_ver, client_fd, target_fd, timeout_ms, reply)
+    DeviceCommand::AttachRigTunnel(workspace, rig_id, station, session, device_id, exp_host, exp_port, exp_ver, client_fd, target_fd, timeout_ms, ext_tok, reply) => {
+      handle_attach_rig_tunnel(w, s, store, rigs, rig_tunnels, seq, now_secs, workspace, rig_id, station, session, device_id, exp_host, exp_port, exp_ver, client_fd, target_fd, timeout_ms, ext_tok, reply)
     }
     DeviceCommand::PostMode(req, reply) => {
       handle_post_mode(rigs, rig_tunnels, req, reply)

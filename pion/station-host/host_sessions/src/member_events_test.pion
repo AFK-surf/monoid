@@ -92,3 +92,25 @@ test "a stream coming back is told again only what was for its workspace; what w
 }
 
 fn to2(fields : Array[(String, base_codec::Json)]) -> base_codec::Json { base_codec::json_obj(fields) }
+
+test "R12 P1: terminals SSE event is workspace-scoped and never leaks across workspaces" {
+  let dir = scratch("events-terminals")
+  let db = events_db(dir)
+  let m = open_member_events(dir, db, None)
+  let before = m.log.at()
+  let ws1_to = to([("workspace", base_codec::json_str("w1"))])
+  let payload = to([("terminals", base_codec::json_arr([to([("id", base_codec::json_str("term-1")), ("cols", base_codec::json_int(100)), ("rows", base_codec::json_int(30)), ("typing", base_codec::json_str("Alice")), ("looking", base_codec::json_arr([base_codec::json_str("Bob")]))])]))])
+  m.tell("terminals", payload, ws1_to, Some("terminals\u{0}w1"))
+  let v1 = viewer_of("w1", true, "member")
+  let v2 = viewer_of("w2", false, "member")
+  debug_assert(m.reaches(v1, "", ws1_to), "w1 viewer receives w1 terminals event")
+  debug_assert(!m.reaches(v2, "", ws1_to), "w2 viewer must never receive w1 terminals event")
+  let mut w1_replayed = false
+  let mut w2_replayed = false
+  for e in m.log.after(before) {
+    if m.replays(v1, "", e) && e.text.contains("event: terminals\n") && e.text.contains("\"cols\":100") { w1_replayed = true }
+    if m.replays(v2, "", e) && e.text.contains("event: terminals\n") { w2_replayed = true }
+  }
+  debug_assert(w1_replayed && !w2_replayed, "terminals SSE replay is strictly workspace-isolated")
+  db.close()
+}

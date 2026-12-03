@@ -92,6 +92,21 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
       }
     })
+    let term_ev = host_connects::TerminalEventsQueue::new()
+    match connects {
+      Some(c) => {
+        c.subscribe_terminal_events(term_ev)
+        spawn(s, fn() -> Unit {
+          while true {
+            match term_ev.wait() {
+              None => break
+              Some(_) => wake()
+            }
+          }
+        })
+      }
+      None => ()
+    }
     let comma_rpc_in = comma_bridge.rpc_in
     spawn(s, fn() -> Unit {
       while true {
@@ -140,6 +155,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         last_auto = now_tick
         autoarchive_pass(w, db, jobs, owner, data, now_tick)
       }
+      for item in term_ev.drain() {
+        let (ws, body) = item
+        let data_j = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_obj([("terminals", base_codec::json_arr([]))]) }
+        remoting.events.tell("terminals", data_j, base_codec::json_obj([("workspace", base_codec::json_str(ws))]), Some("terminals\u{0}" + ws))
+      }
       let warm = trim_warm(w,owner)
       let due = remoting.delay(remote_now())
       let mut wait_ms = schedule.delay(jobs,now_tick,if due>=0L && (warm<0L || due<warm) { due } else { warm })
@@ -158,7 +178,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               _ => break
             }
             if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) { remoting.events.open(ask); continue }
-            let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,moves,ask) { Some(r) => r; None => continue }
+            let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask) { Some(r) => r; None => continue }
             // (what an archived session forwarded closed before it is answered: told the plane first, in order)
             for key in owner.archived { remoting.archived(key) }
             owner.archived.clear()
@@ -466,6 +486,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     group_shell.req_tx.close()
     group_router.close_all()
     overview_dirty.close()
+    term_ev.close()
     connects_reload.close()
     counter.wake.close()
     counter.done.close()

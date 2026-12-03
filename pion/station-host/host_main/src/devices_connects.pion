@@ -1,7 +1,11 @@
+import "base_codec"
 import "host_connects"
 import "host_devices"
 import "host_http"
+import "host_mesh"
+import "host_runtime"
 import "json"
+import "sql_db"
 
 fn home_workspace_id(w : World, data : String) -> String {
   match state_file(w, data + "/mesh/cloud.json") {
@@ -17,11 +21,39 @@ fn json_err(status : Int, msg : String) -> host_http::Reply {
   }
 }
 
+// Matches `station/src/features.ts` + `station/src/updates/versions.ts`:
+// `config.json.updateChannel` (trimmed) -> `<app>/CHANNEL` (trimmed) -> `"stable"`;
+// terminal feature is offered iff `"beta"`.
+fn is_beta_channel_value(raw : String) -> Option[Bool] {
+  let ch = raw.trim()
+  if ch == "beta" { return Some(true) }
+  if ch == "stable" { return Some(false) }
+  None
+}
+
+fn terminal_offered(w : World, data : String, app : String) -> Bool {
+  match state_file(w, data + "/config.json") {
+    Ok(doc) => match is_beta_channel_value(string_field(doc, "updateChannel")) {
+      Some(b) => return b
+      None => ()
+    }
+    Err(_) => ()
+  }
+  match fs_read(w, app + "/CHANNEL") {
+    Ok(raw) => raw.trim() == "beta"
+    Err(_) => false
+  }
+}
+
+test "terminal_offered channel parsing trims whitespace and defaults closed" {
+  debug_assert(is_beta_channel_value("beta") == Some(true), "plain beta")
+  debug_assert(is_beta_channel_value("  beta \n") == Some(true), "trimmed beta")
+  debug_assert(is_beta_channel_value(" stable\t") == Some(false), "trimmed stable")
+  debug_assert(is_beta_channel_value("") == None, "empty falls back")
+  debug_assert(is_beta_channel_value("canary") == None, "unknown falls back")
+}
+
 // Mounts read-only local inventory routes on the loopback admin door.
-// Member-authenticated write, approval, Drive, and terminal Hijack routes
-// (`host_connects::ConnectsRoutes::register`) require verified member identity
-// from `stillfail/admin/1` and are intentionally not mounted on the
-// unauthenticated loopback door.
 fn register_devices_connects(
   w : World,
   routes : host_http::Routes,
@@ -56,4 +88,133 @@ fn register_devices_connects(
   routes.get("/admin-api/screens", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     host_http::Handler::Respond(parts_json_ok(screens_list_json(connects)))
   }))
+}
+
+// Matches `station/src/terminals/module.ts:65`:
+// `const row = store.getSession(chat); return row ? (row.cwd ?? row.workspace) : undefined;`
+fn resolve_session_chat_dir(data : String, chat_key : String) -> Option[String] {
+  if data == "" || chat_key == "" { return None }
+  let db = match sql_db::Db::attach(data + "/stillfail.db") {
+    Ok(d) => d
+    Err(_) => return None
+  }
+  let res = match db.first("SELECT cwd, workspace FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(chat_key)]) {
+    Ok(Some(r)) => {
+      let cwd = match r.get("cwd") { Some(Str(s)) if s != "" => Some(s); _ => None }
+      match cwd {
+        Some(c) => Some(c)
+        None => match r.get("workspace") { Some(Str(s)) if s != "" => Some(s); _ => None }
+      }
+    }
+    _ => None
+  }
+  db.close()
+  res
+}
+
+extern "C" fn mkdir(path : Ptr, mode : Int) -> Int
+extern "C" fn unlink(path : Ptr) -> Int
+extern "C" fn rmdir(path : Ptr) -> Int
+
+test "resolve_session_chat_dir reads cwd ?? workspace from SQLite sessions table" {
+  let dir = "/tmp/stillfail-test-chat-dir-" + clock_monotonic_us().to_string()
+  let _ = mkdir(dir.as_cstr(), 493)
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) {
+    Ok(d) => d
+    Err(e) => { debug_assert(false, "create db failed: " + e.message); return }
+  }
+  let _ = db.exec(
+    "CREATE TABLE sessions (key TEXT PRIMARY KEY, cwd TEXT, workspace TEXT);" +
+    "INSERT INTO sessions (key, cwd, workspace) VALUES ('chat:c-both', '/work/repo', '/data/ws-both');" +
+    "INSERT INTO sessions (key, cwd, workspace) VALUES ('chat:c-ws-only', NULL, '/data/ws-only');" +
+    "INSERT INTO sessions (key, cwd, workspace) VALUES ('chat:c-empty-cwd', '', '/data/ws-empty-cwd');" +
+    "INSERT INTO sessions (key, cwd, workspace) VALUES ('chat:c-none', NULL, '');"
+  )
+  db.close()
+  debug_assert(resolve_session_chat_dir(dir, "chat:c-both") == Some("/work/repo"), "prefers non-empty cwd")
+  debug_assert(resolve_session_chat_dir(dir, "chat:c-ws-only") == Some("/data/ws-only"), "falls back to workspace on NULL cwd")
+  debug_assert(resolve_session_chat_dir(dir, "chat:c-empty-cwd") == Some("/data/ws-empty-cwd"), "falls back to workspace on empty cwd")
+  debug_assert(resolve_session_chat_dir(dir, "chat:c-none") == None, "returns None when both empty")
+  debug_assert(resolve_session_chat_dir(dir, "chat:c-missing") == None, "returns None for unknown session key")
+  let _ = unlink(db_path.as_cstr())
+  let _ = unlink((db_path + "-wal").as_cstr())
+  let _ = unlink((db_path + "-shm").as_cstr())
+  let _ = rmdir(dir.as_cstr())
+}
+
+fn handle_member_duplex_open(
+  w : World,
+  data : String,
+  app : String,
+  connects : host_connects::ConnectsHandle,
+  open : host_mesh::MemberDuplexOpen,
+) -> Unit {
+  match open.kind {
+    host_mesh::MemberDuplexKind::Terminal => {
+      if host_runtime::cancelled(open.cancel) {
+        open.release_aborted(w)
+        return
+      }
+      let term_id = host_mesh::terminal_id_from_path(open.path).unwrap_or("new")
+      let offered = terminal_offered(w, data, app)
+      if term_id == "new" && !offered {
+        open.reply_error(w, 404, "no route: terminals are opened on stations updated on the test channel alone")
+        return
+      }
+      let viewer_name = if open.viewer.name != "" { open.viewer.name } else { open.viewer.email }
+      let term_viewer = host_connects::TerminalViewer::{
+        name: viewer_name,
+        email: open.viewer.email,
+        workspace: open.viewer.workspace,
+        read_only: open.viewer.read_only(),
+      }
+      let (mesh_fd, app_fd) = match host_mesh::open_duplex_socketpair() {
+        Ok(pair) => pair
+        Err(e) => { open.reply_error(w, 503, e); return }
+      }
+      let pty_cmd = env_get(w, "STILLFAIL_TERMINAL_CMD").unwrap_or("")
+      let initial = (open.head_json + "\n" + open.carry).to_bytes()
+      let cancel = open.cancel
+      let c_handle = connects.clone()
+      let chat_data = data
+      scope(w, fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit {
+          let resolve_chat_dir = fn(cid : String) -> Option[String] {
+            resolve_session_chat_dir(chat_data, cid)
+          }
+          let _ = (move c_handle).serve_terminal_view(
+            w, app_fd, term_id, term_viewer, pty_cmd, cancel, 30000, offered=offered, initial_bytes=move initial, chat_dir=resolve_chat_dir,
+          )
+          tcp_close(w, app_fd)
+        })
+        let _ = open.pump_socket(w, mesh_fd, close_on_app_eof=true)
+        host_runtime::cancel(cancel)
+      })
+    }
+  }
+}
+
+fn run_member_duplex_dispatcher(
+  w : World,
+  data : String,
+  app : String,
+  connects : host_connects::ConnectsHandle,
+  queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen],
+) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    while true {
+      match queue.recv() {
+        None => break
+        Some(open) => {
+          let c = connects.clone()
+          let q = queue
+          spawn(s, fn() -> Unit {
+            handle_member_duplex_open(w, data, app, move c, move open)
+            q.done_worker()
+          })
+        }
+      }
+    }
+  })
 }
