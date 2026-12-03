@@ -236,3 +236,45 @@ test "as many jobs over as are kept written: they are let go of past what is kep
   jk_must(core.jobs_kept.count.count(false) == 0, "counted anew from its start: " + core.jobs_kept.count.count(false).to_string())
   jk_must(sim_db.ran.contains("SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIMIT 1 OFFSET ?"), "looked at by rowid, no index")
 }
+
+test "a letting go of an account before never clears another's, nor holds the next account's back" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let (core, _station) = jk_core(rt, sim_db, st)
+  let _ = rt.run_ready()
+  core.jobs_kept.count.wrote(store::CLOSED_JOBS_KEPT)
+  jk_must(core.jobs_pruning(), "begun")
+  // the account let go of before its task ran: the next one's begins at once
+  core.jobs_kept.clear()
+  jk_must(!core.jobs_pruning(), "the account's let go of with it")
+  core.jobs_kept.count.wrote(store::CLOSED_JOBS_KEPT)
+  jk_must(core.jobs_pruning(), "the next one's begun")
+  let _ = rt.run_ready()
+  jk_must(!core.jobs_pruning(), "each done in its own turn")
+}
+
+test "a station's no said under an authorization before counts for nothing: the card is read again" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let (core, station) = jk_core(rt, sim_db, st)
+  let _ = jk_sub(core, 60, station, "g1")
+  let _ = rt.run_ready()
+  st.answer("GET", "/jobs/g1", 403, "{\"error\":\"not yours\"}")
+  let _ = rt.run_ready()
+  jk_must(jk_now(core, station, "g1").starts_with("err:"), "refused")
+  let _ = core.auth.bump_workspace(CH_WS)
+  jk_must(jk_now(core, station, "g1") == "waiting", "an old refusal not said: " + jk_now(core, station, "g1"))
+  core.job_unheld(station, Some("g1"))
+  let _ = rt.run_ready()
+  jk_must(st.count("GET", "/jobs/g1") == 2, "read again under this authorization")
+  // its link let go of: what was said of it goes with it
+  st.answer("GET", "/jobs/g1", 403, "{\"error\":\"not yours\"}")
+  let _ = rt.run_ready()
+  core.jobs_kept.let_go_link(station)
+  jk_must(core.jobs_kept.errors.length() == 0 && !core.job_asked(station, "g1"), "let go of with its link")
+  // its station down: the card says so at once
+  core.note_station_link(station, ConnectionState::Disconnected("gone"))
+  jk_must(jk_now(core, station, "g1").starts_with("err:offline"), "down: " + jk_now(core, station, "g1"))
+}

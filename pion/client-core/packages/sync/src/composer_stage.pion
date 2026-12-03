@@ -111,6 +111,168 @@ fn ComposerManager::mode_file(self : ComposerManager, key : String, id : String)
 
 /// The size read of a file of any composer (`sizeOf`).
 fn ComposerManager::size_of(self : ComposerManager, id : String) -> Option[(Int, Int)] {
+  match self.file_of(id) {
+    Some(f) => match (f.width, f.height) {
+      (Some(w), Some(h)) => Some((w, h))
+      _ => None
+    }
+    None => None
+  }
+}
+
+/// Where file `f` is in its station's drive, where it is sent as a file (`mode: "file"`, `FileIn.drive`).
+fn drive_of(f : ComposerFile) -> Option[(ComposerRef, ComposerDrive)] {
+  match f.ref_ {
+    Some(r) => if r.mode == "file" {
+      match r.drive {
+        Some(d) => Some((r, d))
+        None => None
+      }
+    } else {
+      None
+    }
+    None => None
+  }
+}
+
+/// The files of composer `key` sent as files from their station's drive and not up yet: each set going to `st`
+/// (`#upload`'s `driveStage`), once (one going up, up, or failed is not staged again here: `#uploads.has(id)`); where
+/// the draft waits (`wait`: a new chat's, or its station down), waiting with it instead (`waits: true`), staged as its
+/// station is reached or its message names it (`composer_go`).
+fn ClientCore::composer_stage_due(self : ClientCore, key : String, st : String, wait : Bool) -> Unit {
+  let s = self.composers.state_for(key)
+  let mut waiting = false
+  for j in 0..<s.files.length() {
+    let f = s.files[j]
+    if f.done.is_some() || f.error.is_some() || f.waits || self.composer_uploads.uploads.get(f.id).is_some() {
+      continue
+    }
+    match drive_of(f) {
+      Some((r, d)) => if wait {
+        s.files[j] = file_with(f, f.sent, f.done, f.error, true)
+        waiting = true
+      } else {
+        let _ = self.composer_stage(st, f, r, d)
+      }
+      None => ()
+    }
+  }
+  if waiting {
+    let _ = self.composers.changed(key, s, count=true)
+    self.composer_told([key])
+  }
+}
+
+/// `#upload` of a drive's file: one of station `st`'s drive staged among its uploads (`POST /drive/stage`), a standard
+/// upload of `composer_uploads` (its turn, who waits for it, let go of with its station or its message): its card
+/// `sent` its size and `done` the station's answer once it is; one of another station's drive refused here (it would be
+/// read a part at a time from there), a station from before staging (`no route`) said so, a refusal said as it is;
+/// its station not reached and down, waiting again (`#defer`), staged again as it is reached.
+fn ClientCore::composer_stage(self : ClientCore, st : String, f : ComposerFile, r : ComposerRef, d : ComposerDrive) -> ComposerUpload {
+  let id = f.id
+  self.composer_uploads.turn += 1
+  let turn = self.composer_uploads.turn
+  let upload = ComposerUpload::{ station: st, name: f.name, size: f.size, bytes: None, turn, done: None, error: None, waiters: [] }
+  self.composer_uploads.uploads.set(id, upload)
+  let epoch = self.account_epoch
+  // (staged again since, or let go of: what this one does says nothing of the file)
+  let replaced = fn() -> Bool {
+    match self.composer_uploads.uploads.get(id) {
+      Some(u) => u.turn != turn
+      None => true
+    }
+  }
+  let stands = fn() -> Bool { self.account_epoch == epoch && !replaced() && self.write_refused(st).is_none() }
+  let change = fn(c : (ComposerFile) -> ComposerFile) -> Unit {
+    if stands() {
+      self.composer_told(self.composers.patch_file(id, c))
+    }
+  }
+  let finish = fn(out : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    let waiting = upload.waiters.copy()
+    upload.waiters.clear()
+    for w in waiting {
+      w(out)
+    }
+  }
+  let failed = fn(e : protocol::CoreError, unreached : Bool) -> Unit {
+    upload.error = Some(e)
+    if !stands() {
+      finish(Err(e))
+      return
+    }
+    if unreached && self.station_down(st) {
+      // (its station went down: waiting again, staged once it is reached, `#defer`)
+      self.composer_told(self.composers.patch_file(id, fn(x : ComposerFile) -> ComposerFile { file_with(x, None, x.done, None, true) }))
+      self.composer_uploads.uploads.remove(id)
+      self.composer_uploads.sent.remove(id)
+      finish(Err(e))
+      return
+    }
+    let words = if e.message.length() > 0 { e.message } else { i18n::tr(self.lang, "core-misc.composer.upload_failed") }
+    change(fn(x : ComposerFile) -> ComposerFile { file_with(x, x.sent, x.done, Some(words), x.waits) })
+    finish(Err(e))
+  }
+  match d.station {
+    Some(from) => if from != st {
+      failed(protocol::CoreError::{ code: "upload", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }, false)
+      return upload
+    }
+    None => ()
+  }
+  match self.write_refused(st) {
+    Some(e) => {
+      failed(e, false)
+      return upload
+    }
+    None => ()
+  }
+  let tr = match self.station_transport_of(st) {
+    Some(t) => t
+    None => {
+      failed(protocol::CoreError::{ code: "mesh", message: i18n::tr(self.lang, "core-misc.call.waitingStation") }, true)
+      return upload
+    }
+  }
+  let fs : Array[(String, base_codec::Json)] = [("root", base_codec::json_str(d.root)), ("path", base_codec::json_str(d.path))]
+  if r.dir {
+    fs.push(("zip", base_codec::json_bool(true)))
+  }
+  let body = base_codec::json_stringify(base_codec::json_obj(fs)).to_bytes()
+  let _ = self.rt.fork_quiet_named("drive-stage:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("POST", "/drive/stage", [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+      fk(effect::Exit::Succeeded(()))
+      match ex {
+        effect::Exit::Succeeded(reply) => {
+          let said = match base_codec::json_parse(bytes_to_str(reply.body)) {
+            base_codec::JsonParseResult::Ok(j) => j
+            _ => base_codec::json_obj([])
+          }
+          if reply.status >= 200 && reply.status < 300 {
+            if !stands() {
+              let e = protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }
+              upload.error = Some(e)
+              finish(Err(e))
+              return
+            }
+            upload.done = Some(said)
+            change(fn(x : ComposerFile) -> ComposerFile { file_with(x, Some(x.size), Some(said), None, false) })
+            finish(Ok(said))
+          } else if reply.status == 404 && bytes_to_str(reply.body).contains("no route") {
+            failed(protocol::CoreError::{ code: "unsupported", message: i18n::tr(self.lang, "station.core.driveOldStation") }, false)
+          } else {
+            failed(self.station_refusal(reply.status, said), false)
+          }
+        }
+        _ => failed(protocol::CoreError::{ code: "mesh", message: "" }, true)
+      }
+    })
+  })
+  upload
+}
+
+/// A file of any composer by its id (`#held` of `uploaded`'s): where a message names one this core has not set going.
+fn ComposerManager::file_of(self : ComposerManager, id : String) -> Option[ComposerFile] {
   for k in self.state_order {
     match self.states.get(k) {
       Some(s) => {
@@ -125,10 +287,7 @@ fn ComposerManager::size_of(self : ComposerManager, id : String) -> Option[(Int,
         }
         for f in all {
           if f.id == id {
-            match (f.width, f.height) {
-              (Some(w), Some(h)) => return Some((w, h))
-              _ => ()
-            }
+            return Some(f)
           }
         }
       }
@@ -136,88 +295,6 @@ fn ComposerManager::size_of(self : ComposerManager, id : String) -> Option[(Int,
     }
   }
   None
-}
-
-/// The files of composer `key` sent as files from their station's drive and not up yet: each set going to `st`
-/// (`#upload`'s `driveStage`), once.
-fn ClientCore::composer_stage_due(self : ClientCore, key : String, st : String) -> Unit {
-  let s = self.composers.state_for(key)
-  for f in s.files.copy() {
-    match f.ref_ {
-      // (once: one going up, up, or failed is not staged again here, `#uploads.has(id)`)
-      Some(r) => if r.mode == "file" && f.done.is_none() && f.error.is_none() && !f.waits && self.composer_uploads.uploads.get(f.id).is_none() && self.composer_uploads.staging.get(f.id).is_none() {
-        match r.drive {
-          Some(d) => self.composer_stage(st, f.id, r, d)
-          None => ()
-        }
-      }
-      None => ()
-    }
-  }
-}
-
-/// `#upload` of a drive's file: one of station `st`'s drive staged among its uploads (`POST /drive/stage`), its card
-/// `sent` its size and `done` the station's answer once it is; one of another station's drive refused here (it would be
-/// read a part at a time from there), a station from before staging (`no route`) said so, a refusal said as it is.
-fn ClientCore::composer_stage(self : ClientCore, st : String, id : String, r : ComposerRef, d : ComposerDrive) -> Unit {
-  let change = fn(f : (ComposerFile) -> ComposerFile) -> Unit { self.composer_told(self.composers.patch_file(id, f)) }
-  let failed = fn(words : String) -> Unit {
-    change(fn(f : ComposerFile) -> ComposerFile { file_with_ref(f, ref_moded(r, "file"), f.sent, f.done, Some(words)) })
-  }
-  match d.station {
-    Some(from) => if from != st {
-      failed(i18n::tr(self.lang, "core-misc.composer.upload_failed"))
-      return
-    }
-    None => ()
-  }
-  match self.write_refused(st) {
-    Some(e) => {
-      failed(e.message)
-      return
-    }
-    None => ()
-  }
-  let tr = match self.station_transport_of(st) {
-    Some(t) => t
-    None => {
-      failed(i18n::tr(self.lang, "core-misc.composer.upload_failed"))
-      return
-    }
-  }
-  let epoch = self.account_epoch
-  let fs : Array[(String, base_codec::Json)] = [("root", base_codec::json_str(d.root)), ("path", base_codec::json_str(d.path))]
-  if r.dir {
-    fs.push(("zip", base_codec::json_bool(true)))
-  }
-  let body = base_codec::json_stringify(base_codec::json_obj(fs)).to_bytes()
-  self.composer_uploads.staging.set(id, true)
-  let _ = self.rt.fork_quiet_named("drive-stage:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (tr.request_k)("POST", "/drive/stage", [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
-      fk(effect::Exit::Succeeded(()))
-      let mine = self.composer_uploads.staging.get(id).is_some()
-      self.composer_uploads.staging.remove(id)
-      if self.account_epoch != epoch || !mine || self.write_refused(st).is_some() {
-        return
-      }
-      match ex {
-        effect::Exit::Succeeded(reply) => {
-          let said = match base_codec::json_parse(bytes_to_str(reply.body)) {
-            base_codec::JsonParseResult::Ok(j) => j
-            _ => base_codec::json_obj([])
-          }
-          if reply.status >= 200 && reply.status < 300 {
-            change(fn(f : ComposerFile) -> ComposerFile { file_with_ref(f, ref_moded(r, "file"), Some(f.size), Some(said), None) })
-          } else if reply.status == 404 && bytes_to_str(reply.body).contains("no route") {
-            failed(i18n::tr(self.lang, "station.core.driveOldStation"))
-          } else {
-            failed(self.station_refusal(reply.status, said).message)
-          }
-        }
-        _ => failed(i18n::tr(self.lang, "core-misc.composer.upload_failed"))
-      }
-    })
-  })
 }
 
 /// How far a file has gone (`went`): said on the outbox's rows of the messages that wait for it, and kept for one sent

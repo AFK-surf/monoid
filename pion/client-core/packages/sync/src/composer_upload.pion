@@ -10,8 +10,8 @@
 // sent before its files are up waits for them (`composer_uploaded_k`, the outbox's `dispatch_uploads`); after a
 // restart its files go up from what was kept of them (`composer_from_kept_k`). Every answer is taken only under the
 // account it was asked under (`account_epoch`) and while its station may be read and written; all of it the
-// account's, a station's let go of with it. Not here: a station's drive file sent as a file (`ref.mode: "file"`,
-// `driveStage`), a picture's size read as it goes, the outbox row's own progress (`uploadChanged`).
+// account's, a station's let go of with it. A station's drive file sent as a file goes the same ways, staged at its
+// station instead (`composer_stage.pion`).
 
 import "base_codec"
 import "effect"
@@ -47,19 +47,16 @@ struct ComposerUploads {
   mut turn : Int
   // how far each has gone, by upload id (`#sent`: a message sent part way through starts from there)
   sent : Map[String, Int64]
-  // the drive files being staged at their station, by upload id (composer_stage.pion)
-  staging : Map[String, Bool]
 }
 
 fn ComposerUploads::new() -> ComposerUploads {
-  ComposerUploads::{ uploads: Map::new(), sources: Map::new(), turn: 0, sent: Map::new(), staging: Map::new() }
+  ComposerUploads::{ uploads: Map::new(), sources: Map::new(), turn: 0, sent: Map::new() }
 }
 
 fn ComposerUploads::clear(self : ComposerUploads) -> Unit {
   self.uploads.clear()
   self.sources.clear()
   self.sent.clear()
-  self.staging.clear()
 }
 
 /// A station let go of: its files going up and waiting for it go with it.
@@ -67,14 +64,20 @@ fn ComposerUploads::drop_stations(self : ComposerUploads, stations : Array[Strin
   let ids = self.uploads.keys()
   for i in 0..<ids.length() {
     match self.uploads.get(ids[i]) {
-      Some(u) => if stations.contains(u.station) { self.uploads.remove(ids[i]) }
+      Some(u) => if stations.contains(u.station) {
+        self.uploads.remove(ids[i])
+        self.sent.remove(ids[i])
+      }
       None => ()
     }
   }
   let src = self.sources.keys()
   for i in 0..<src.length() {
     match self.sources.get(src[i]) {
-      Some(s) => if stations.contains(s.station) { self.sources.remove(src[i]) }
+      Some(s) => if stations.contains(s.station) {
+        self.sources.remove(src[i])
+        self.sent.remove(src[i])
+      }
       None => ()
     }
   }
@@ -210,10 +213,8 @@ fn ClientCore::composer_added(self : ClientCore, key : String, st : String, sour
       }
     }
   }
-  // (a station's drive files sent as files: staged there, composer_stage.pion)
-  if !wait {
-    self.composer_stage_due(key, st)
-  }
+  // (a station's drive files sent as files: staged there, or waiting with the draft, composer_stage.pion)
+  self.composer_stage_due(key, st, wait)
 }
 
 /// A file kept whole on the device while it is in a draft or its message waits (`#keepWhole`), with what it is
@@ -310,6 +311,7 @@ fn ClientCore::composer_upload(self : ClientCore, st : String, id : String, name
       }
       self.composer_told(self.composers.patch_file(id, fn(f : ComposerFile) -> ComposerFile { file_with(f, None, f.done, None, true) }))
       self.composer_uploads.uploads.remove(id)
+      self.composer_uploads.sent.remove(id)
       finish(Err(e))
       return
     }
@@ -383,6 +385,14 @@ fn composer_wait(u : ComposerUpload, got : (Result[base_codec::Json, protocol::C
 
 /// A waiting file set going up to `st` from what is held of it: its bytes here, else those kept on the device.
 fn ClientCore::composer_go(self : ClientCore, st : String, f : ComposerFile) -> Unit {
+  // (one of a station's drive, sent as a file: staged there)
+  match drive_of(f) {
+    Some((r, d)) => {
+      let _ = self.composer_stage(st, f, r, d)
+      return
+    }
+    None => ()
+  }
   match self.composer_uploads.sources.get(f.id) {
     Some(src) => {
       let _ = self.composer_upload(st, f.id, src.name, src.bytes)
@@ -432,6 +442,17 @@ fn ClientCore::composer_toward(self : ClientCore, key : String, st : String) -> 
       }
       continue
     }
+    match (self.composer_uploads.uploads.get(f.id), drive_of(f)) {
+      // (one of a drive staged at another station: staged where it goes now, refused where it is not that drive's)
+      (Some(u), Some((r, d))) => if u.station != st {
+        s.files[j] = file_with(f, None, None, None, false)
+        let _ = self.composer_stage(st, f, r, d)
+      }
+      (None, Some((r, d))) => if f.done.is_none() && f.error.is_none() {
+        let _ = self.composer_stage(st, f, r, d)
+      }
+      _ => ()
+    }
     match (self.composer_uploads.uploads.get(f.id), self.composer_uploads.sources.get(f.id)) {
       (Some(u), Some(src)) => if u.station != st {
         s.files[j] = file_with(f, None, None, None, false)
@@ -473,7 +494,15 @@ pub fn ClientCore::composer_uploaded_k(
       None =>
       match self.composer_uploads.sources.get(id) {
         Some(src) => Some(self.composer_upload(st, id, src.name, src.bytes))
-        None => None
+        // (one of a station's drive sent as a file, not set going yet: staged where its message goes)
+        None =>
+        match self.composers.file_of(id) {
+          Some(f) => match drive_of(f) {
+            Some((r, d)) => Some(self.composer_stage(st, f, r, d))
+            None => None
+          }
+          None => None
+        }
       }
     }
     match held {
@@ -482,6 +511,14 @@ pub fn ClientCore::composer_uploaded_k(
       } else if retry && u.done.is_none() && u.error.is_some() && u.bytes.is_some() {
         match u.bytes {
           Some(b) => composer_wait(self.composer_upload(st, id, name, b), got)
+          None => composer_wait(u, got)
+        }
+      } else if retry && u.done.is_none() && u.error.is_some() {
+        match self.composers.file_of(id) {
+          Some(f) => match drive_of(f) {
+            Some((r, d)) => composer_wait(self.composer_stage(st, f, r, d), got)
+            None => composer_wait(u, got)
+          }
           None => composer_wait(u, got)
         }
       } else {
@@ -549,7 +586,9 @@ pub fn ClientCore::composer_retry(self : ClientCore, key : String, id : String) 
   let s = self.composers.state_for(key)
   let (station, name, bytes) = match self.composer_uploads.uploads.get(id) {
     Some(u) => match (u.error, u.bytes) {
-      (Some(_), Some(b)) => (u.station, u.name, b)
+      (Some(_), Some(b)) => (u.station, u.name, Some(b))
+      // (one of a station's drive: staged again)
+      (Some(_), None) => (u.station, u.name, None)
       _ => return s.version
     }
     None => return s.version
@@ -565,7 +604,21 @@ pub fn ClientCore::composer_retry(self : ClientCore, key : String, id : String) 
     return s.version
   }
   let v = self.composers.changed(key, s, count=true)
-  let _ = self.composer_upload(station, id, name, bytes)
+  match bytes {
+    Some(b) => {
+      let _ = self.composer_upload(station, id, name, b)
+    }
+    None =>
+    match self.composers.file_of(id) {
+      Some(f) => match drive_of(f) {
+        Some((r, d)) => {
+          let _ = self.composer_stage(station, f, r, d)
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
   v
 }
 
@@ -575,6 +628,7 @@ pub fn ClientCore::composer_release(self : ClientCore, ids : Array[String]) -> U
     // (one still going up goes no further: what it does says nothing of the file any more)
     self.composer_uploads.uploads.remove(ids[i])
     self.composer_uploads.sources.remove(ids[i])
+    self.composer_uploads.sent.remove(ids[i])
     self.drive_kept.drop_upload_k(ids[i], fn() -> Unit { () })
   }
 }

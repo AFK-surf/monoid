@@ -389,7 +389,10 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
         listed(false)
       }
     }
-  }, on_drop=fn() -> Unit { listed(false) })
+  }, on_drop=fn() -> Unit {
+    heard("threads", false)
+    listed(false)
+  })
   if !sent {
     heard("threads", false)
     listed(false)

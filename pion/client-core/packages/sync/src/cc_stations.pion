@@ -553,6 +553,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.jobs_kept.drop_stations([station])
   self.marks_let_go(station)
   self.screens.let_go_link(station)
+  self.jobs_kept.let_go_link(station)
   self.machine_logins.let_go_link(station)
   if station == self.station {
     self.events.stop()

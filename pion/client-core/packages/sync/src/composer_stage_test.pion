@@ -185,3 +185,87 @@ test "a folder sent as a file goes zipped; a station from before staging and a r
   let m = cg_call(core, "{\"id\":6,\"call\":\"composer.mode\",\"params\":{\"key\":\"" + key + "\",\"id\":\"d5\",\"mode\":\"file\"}}")
   cg_must(m.contains("not yet wired"), "switched with no drive: refused: " + m)
 }
+
+/// What a message's files came to at `st` (`uploaded`): none yet while one is on its way.
+fn cg_uploaded(core : ClientCore, st : String, ids : Array[(String, String)], retry : Bool) -> Array[String] {
+  let out : Array[String] = []
+  core.composer_uploaded_k(st, ids, retry, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+    match r {
+      Ok(files) => out.push("ok:" + base_codec::json_stringify(base_codec::json_arr(files)))
+      Err(e) => out.push("err:" + e.message)
+    }
+  })
+  out
+}
+
+test "a message sent while its drive file is being staged waits for it, and goes with what its station made of it" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let station = ch_st("st1")
+  let key = station + ":c-1"
+  core.note_station_link(station, ConnectionState::Connected)
+  let _ = cg_ref_add(core, 1, key, station, "d1", "file", ",\"drive\":{\"root\":\"home\",\"path\":\"report.pdf\"}")
+  let _ = rt.run_ready()
+  cg_must(st.count("POST", "/drive/stage") == 1, "staged as added")
+  let got = cg_uploaded(core, station, [("d1", "report.pdf")], false)
+  let _ = rt.run_ready()
+  cg_must(got.length() == 0, "waits while it is staged, never said missing: " + got.join(" "))
+  // switched to a path and back meanwhile: staged once, what came of it kept
+  let _ = cg_call(core, "{\"id\":2,\"call\":\"composer.mode\",\"params\":{\"key\":\"" + key + "\",\"id\":\"d1\",\"mode\":\"path\"}}")
+  let _ = cg_call(core, "{\"id\":3,\"call\":\"composer.mode\",\"params\":{\"key\":\"" + key + "\",\"id\":\"d1\",\"mode\":\"file\",\"station\":\"" + station + "\"}}")
+  let _ = rt.run_ready()
+  cg_must(st.count("POST", "/drive/stage") == 1, "not staged twice")
+  st.answer("POST", "/drive/stage", 200, "{\"path\":\"/srv/w/uploads/report.pdf\",\"name\":\"report.pdf\"}")
+  let _ = rt.run_ready()
+  cg_must(got.length() == 1 && got[0].contains("/srv/w/uploads/report.pdf"), "the message goes with it: " + got.join(" "))
+  cg_must(cg_file(core, key, "d1").done.is_some(), "up")
+  // let go of with its message
+  core.composer_went("d1", 5L)
+  core.composer_release(["d1"])
+  cg_must(core.composer_uploads.uploads.get("d1").is_none() && core.composer_uploads.sent.get("d1").is_none(), "nothing of it kept")
+}
+
+test "a new chat's drive file waits with its draft and is staged where its message goes" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let station = ch_st("st1")
+  let key = "new:" + station
+  core.note_station_link(station, ConnectionState::Connected)
+  let _ = cg_ref_add(core, 1, key, station, "n1", "file", ",\"drive\":{\"root\":\"home\",\"path\":\"a.txt\"}")
+  let _ = rt.run_ready()
+  cg_must(st.count("POST", "/drive/stage") == 0 && cg_file(core, key, "n1").waits, "waits with its draft")
+  let got = cg_uploaded(core, station, [("n1", "report.pdf")], false)
+  let _ = rt.run_ready()
+  cg_must(st.count("POST", "/drive/stage") == 1, "staged as its message names its station")
+  st.answer("POST", "/drive/stage", 200, "{\"path\":\"/srv/w/uploads/a.txt\"}")
+  let _ = rt.run_ready()
+  cg_must(got.length() == 1 && got[0].starts_with("ok:"), "taken by its message: " + got.join(" "))
+}
+
+test "a drive file added while its station is down waits, and is staged as the station is reached again" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let station = ch_st("st1")
+  let key = station + ":c-1"
+  core.note_station_link(station, ConnectionState::Connected)
+  core.note_station_link(station, ConnectionState::Disconnected("gone"))
+  let _ = cg_ref_add(core, 1, key, station, "w1", "file", ",\"drive\":{\"root\":\"home\",\"path\":\"a.txt\"}")
+  let _ = rt.run_ready()
+  cg_must(st.count("POST", "/drive/stage") == 0 && cg_file(core, key, "w1").waits, "waits for its station")
+  core.note_station_link(station, ConnectionState::Connected)
+  let _ = rt.run_ready()
+  cg_must(st.count("POST", "/drive/stage") == 1, "staged as it is reached")
+  // refused, then sent again by composer.retry
+  st.answer("POST", "/drive/stage", 403, "{\"error\":\"no\"}")
+  let _ = rt.run_ready()
+  cg_must(cg_file(core, key, "w1").error.is_some(), "its refusal said")
+  let _ = core.composer_retry(key, "w1")
+  let _ = rt.run_ready()
+  cg_must(st.count("POST", "/drive/stage") == 2 && cg_file(core, key, "w1").error.is_none(), "staged again")
+}

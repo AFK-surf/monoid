@@ -26,8 +26,9 @@ pub struct JobsKeptState {
   mut steps : Int
   // the cards being read (`jobsAsked`), by `<station>\n<id>`
   asked : Map[String, Bool]
-  // what a card's read last came to (`link.errors`): its station's status, or none where it was not answered
-  errors : Map[String, (Option[Int], protocol::CoreError)]
+  // what a card's read last came to (`link.errors`): its station's status, or none where it was not answered, and the
+  // `authGen` it came in (one of another counts for nothing)
+  errors : Map[String, (Option[Int], protocol::CoreError, Int)]
   mut epoch : Int64
   station_epochs : Map[String, Int64]
 }
@@ -47,6 +48,8 @@ pub fn JobsKeptState::new() -> JobsKeptState {
 /// The account let go of: what its database counted, its cards' reads and their answers.
 pub fn JobsKeptState::clear(self : JobsKeptState) -> Unit {
   let _ = self.count.count(true)
+  // (a letting go of the account before is over: its own task sees its turn moved and writes nothing more)
+  self.pruning = false
   self.asked.clear()
   self.errors.clear()
   self.epoch += 1L
@@ -71,6 +74,21 @@ pub fn JobsKeptState::drop_stations(self : JobsKeptState, stations : Array[Strin
   }
 }
 
+/// A station's link let go of (its stream gone, `link.errors` and `jobsAsked` with the link): its cards' answers and
+/// reads with it.
+pub fn JobsKeptState::let_go_link(self : JobsKeptState, st : String) -> Unit {
+  self.drop_stations([st])
+}
+
+/// Whether two addresses name the same station (a bare id taken in the workspace in view).
+fn ClientCore::job_station_is(self : ClientCore, a : String, b : String) -> Bool {
+  if a == b {
+    return true
+  }
+  let ca = self.membership.canonicalize(a, fallback_ws=self.workspace)
+  ca.length() > 0 && ca == self.membership.canonicalize(b, fallback_ws=self.workspace)
+}
+
 fn jk_key(st : String, id : String) -> String {
   st + "\n" + id
 }
@@ -87,14 +105,10 @@ fn ClientCore::wire_jobs_kept(self : ClientCore, events : StationEvents) -> Unit
 /// `jobShown`: whether a job's own topic is shown now: what of it is held stays, and one over its station tells of is
 /// written.
 pub fn ClientCore::job_shown(self : ClientCore, st : String, id : String) -> Bool {
-  let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
   for sub in self.router.active_subs_snapshot() {
     let t = sub.1
-    if t.name == "job" && topic_text(t, "id") == id {
-      let s = topic_text(t, "station")
-      if s == st || (canon.length() > 0 && self.membership.canonicalize(s, fallback_ws=self.workspace) == canon) {
-        return true
-      }
+    if t.name == "job" && topic_text(t, "id") == id && self.job_station_is(topic_text(t, "station"), st) {
+      return true
     }
   }
   false
@@ -124,12 +138,29 @@ pub fn ClientCore::jobs_prune(self : ClientCore) -> Unit {
   let gone : Array[Bool] = [false]
   let current = fn() -> Bool { self.account_epoch == epoch && self.jobs_kept.epoch == turn }
   let _ = self.rt.fork_quiet_named("jobs-prune", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // (the room given back after, a step a turn while more is left (`#giveBackRoom`); its flag let go of only while its
+    // account's turn stands: another's letting go may be under way by then)
+    let mut give_back : () -> Unit = fn() -> Unit { () }
+    give_back = fn() -> Unit {
+      effect::pause_k(fn(_ex : effect::Exit[Unit]) -> Unit {
+        if current() && store::give_back_room_step(db, store::ROOM_BACK_PAGES, 1L) {
+          give_back()
+        } else {
+          fk(effect::Exit::Succeeded(()))
+        }
+      })
+    }
     let finish = fn() -> Unit {
-      self.jobs_kept.pruning = false
-      if gone[0] && current() && store::freelist_pages(db) >= store::ROOM_BACK_PAGES.to_int64() {
-        let _ = store::give_back_room_step(db, store::ROOM_BACK_PAGES, store::ROOM_BACK_PAGES.to_int64())
+      if !current() {
+        fk(effect::Exit::Succeeded(()))
+        return
       }
-      fk(effect::Exit::Succeeded(()))
+      self.jobs_kept.pruning = false
+      if gone[0] && store::freelist_pages(db) >= store::ROOM_BACK_PAGES.to_int64() {
+        give_back()
+      } else {
+        fk(effect::Exit::Succeeded(()))
+      }
     }
     let mut step : (Int64) -> Unit = fn(_a : Int64) -> Unit { () }
     step = fn(after : Int64) -> Unit {
@@ -179,7 +210,7 @@ pub fn ClientCore::job_unheld(self : ClientCore, st : String, id : Option[String
     None => {
       for sub in self.router.active_subs_snapshot() {
         let t = sub.1
-        if t.name == "job" && topic_text(t, "station") == st {
+        if t.name == "job" && self.job_station_is(topic_text(t, "station"), st) {
           let j = topic_text(t, "id")
           if j.length() > 0 && !ids.contains(j) {
             ids.push(j)
@@ -191,7 +222,7 @@ pub fn ClientCore::job_unheld(self : ClientCore, st : String, id : Option[String
   for j in ids {
     let key = jk_key(st, j)
     let refused = match self.jobs_kept.errors.get(key) {
-      Some((Some(s), _)) => s >= 400 && s < 500
+      Some((Some(s), _, gen)) => s >= 400 && s < 500 && gen == self.station_gen(st)
       _ => false
     }
     if store::job_held(self.db, st, j).is_some() || refused || self.jobs_kept.asked.get(key).is_some() {
@@ -232,7 +263,7 @@ fn ClientCore::job_ask(self : ClientCore, st : String, id : String, attempt : In
         self.job_again(st, id, attempt, stands)
       } else {
         if store::job_held(self.db, st, id).is_none() {
-          self.jobs_kept.errors.set(key, (Some(status), self.station_refusal(status, body)))
+          self.jobs_kept.errors.set(key, (Some(status), self.station_refusal(status, body), self.station_gen(st)))
         }
         over()
       }
@@ -240,7 +271,7 @@ fn ClientCore::job_ask(self : ClientCore, st : String, id : String, attempt : In
         self.job_again(st, id, attempt, stands)
       } else {
         if store::job_held(self.db, st, id).is_none() {
-          self.jobs_kept.errors.set(key, (None, protocol::CoreError::{ code: "offline", message: why }))
+          self.jobs_kept.errors.set(key, (None, protocol::CoreError::{ code: "offline", message: why }, self.station_gen(st)))
         }
         over()
       }
@@ -270,7 +301,15 @@ fn ClientCore::job_again(self : ClientCore, st : String, id : String, attempt : 
 
 /// The cards of job `id` of station `st` told again.
 fn ClientCore::job_told(self : ClientCore, st : String, id : String) -> Unit {
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "job" && topic_text(t, "id") == id && topic_text(t, "station") == st })
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "job" && topic_text(t, "id") == id && self.job_station_is(topic_text(t, "station"), st) })
+}
+
+/// A station's link moved (up, down, let go of): its cards with nothing held told again, a card waiting on it saying it
+/// is down at once (`topics.ts` `LINKED`'s `job`).
+pub fn ClientCore::jobs_link_moved(self : ClientCore, st : String) -> Unit {
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    t.name == "job" && self.job_station_is(topic_text(t, "station"), st) && store::job_held(self.db, st, topic_text(t, "id")).is_none()
+  })
 }
 
 /// The `job` topic (`topics.ts` `compute`'s `job`): what is held of it; nothing held, a station not listed or down says
@@ -289,7 +328,11 @@ fn ClientCore::evaluate_job_topic(self : ClientCore, id : Int64, topic : protoco
   }
   let name = self.station_display_name(st)
   let gone = protocol::CoreError::{ code: "not_found", message: i18n::tr(self.lang, "core-views.station.job_gone", [("name", name)]) }
-  let said = self.jobs_kept.errors.get(jk_key(st, jid))
+  // (what was said in an authorization before counts for nothing now)
+  let said = match self.jobs_kept.errors.get(jk_key(st, jid)) {
+    Some((s, e, gen)) => if gen == self.station_gen(st) { Some((s, e)) } else { None }
+    None => None
+  }
   match said {
     Some((Some(404), _)) => return Some(protocol::CoreEvent::Err(id, gone))
     _ => ()
