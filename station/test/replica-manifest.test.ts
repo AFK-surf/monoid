@@ -3,6 +3,7 @@
 // FolderPlace closure validation, S3Place manifest protection & `hasUnverifiedHead`,
 // `handOver`/`holdsAllLogical` partial rejection & logical equivalence, `restore`, manifest GC,
 // and `Known` manifest cache without skipping chat attachment `oldFiles` or pending `drop()` pages.
+import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -2208,4 +2209,47 @@ test("27. R7: warm-cached FolderPlace.put('head') re-verifies existing manifest 
     Buffer.from("do"),
     "generic S3Place.drop() without allowCurrentGenTranscripts still protects live manifest chunk cDstOnly",
   );
+});
+
+test("Copies tells its export no transcripts are wanted until an S3 target wants them, then packs them", async () => {
+  const s = makeTranscriptStation("no-tr-wanted");
+  const mock = new MiniS3Server();
+  await mock.start();
+  closing.push(() => mock.stop());
+  const origin = sid("a");
+  const fibers = new Fibers("no-tr-wanted");
+  closing.push(() => fibers.close());
+  const runner = new InlineRunner({ db: s.db, replica: join(s.data, "replica"), dataDir: s.data, origin, now: () => 1_700_000_000_000, chunkBytes: 1024 });
+  closing.push(() => runner.close());
+  let s3: NormalizedS3Target[] = [];
+  const copies = new Copies({
+    data: s.data,
+    here: () => origin,
+    places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "src" }] }),
+    roster: () => [{ id: origin, name: "src" }],
+    ask: async () => { throw new Error("unused"); },
+    runner,
+    fibers,
+    restart: async () => null,
+    changed: () => {},
+    backup: () => ({ mode: "manual", stations: [], acceptOthers: true, s3 }),
+  });
+  closing.push(() => copies.close());
+  const ownTf = () => {
+    const state = new DatabaseSync(join(s.data, "replica", "export.db"), { readOnly: true });
+    try {
+      return (state.prepare("SELECT count(*) AS n FROM transcript_files").get() as { n: number }).n;
+    } finally {
+      state.close();
+    }
+  };
+  await copies.placesChanged();
+  await copies.settle();
+  assert.equal(ownTf(), 0, "no transcript packed while no place wants them");
+  s3 = [{ ...mock.target("44".repeat(32), true), id: "s3-tr", name: "tr", prefix: "tr" }];
+  copies.configChanged();
+  await copies.settle();
+  assert.ok(ownTf() > 0, "packed once an S3 target wants them");
+  const held = await new S3Place(s3[0]!).held(HOME, origin);
+  assert.ok(held.files.length > 0, "and sent to it");
 });
