@@ -7,9 +7,10 @@ import { createHash, generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { type GrantBody, type Timeout, latest, signedBytes } from "../../client/core-ts/src/rig-form.ts";
+import { NOT_GIVEN } from "../src/cloud/state.ts";
 import { Refused as PeerRefused } from "../src/mesh/bus.ts";
 import { Fibers } from "../src/ops/fibers.ts";
-import { CARRY_FOR_MS, CARRY_RETRY_MS, RigOutbox, carrying } from "../src/rigs/carry.ts";
+import { CARRY_FOR_MS, CARRY_RETRY_MS, RigOutbox, carrying, isTransientRigRefusal } from "../src/rigs/carry.ts";
 import { Refused, type RigRequest, RigRequests, said } from "../src/rigs/requests.ts";
 import { STILLFAIL_SURFACE, type Json } from "../src/store/store.ts";
 import { settle, testClock } from "./hub-fakes.ts";
@@ -27,10 +28,11 @@ function world() {
   /// What reached the rig, in order (`rig.grant` and what its person signed), and whether it answers now.
   const reached: string[] = [];
   const asked: string[] = [];
-  let up: boolean | "refuses" = false;
+  let up: boolean | "refuses" | "waiting" = false;
   const ask = async (_rig: string, request: Json): Promise<Json> => {
     asked.push(request.method);
     if (up === "refuses") throw new PeerRefused("signed by a key that is not on this rig's person's own lock");
+    if (up === "waiting") throw new PeerRefused(NOT_GIVEN);
     if (!up) throw new Error("the other station's connection was gone: the request got no answer from it");
     reached.push(request.method);
     return { ok: true };
@@ -59,7 +61,7 @@ function world() {
       try {
         await ask(r.rig, { method: "rig.grant" });
       } catch (error) {
-        if (error instanceof PeerRefused) throw new Refused(error.message);
+        if (error instanceof PeerRefused && !isTransientRigRefusal(error.message)) throw new Refused(error.message);
         throw error;
       }
       return { until: r.signed!.body.exp };
@@ -87,7 +89,7 @@ function world() {
     await clock.adjust(ms);
     await settle(5);
   };
-  return { clock, time, requests, outbox, carry, told, reached, asked, approved, pass, rigUp: (yes: boolean | "refuses") => void (up = yes) };
+  return { clock, time, requests, outbox, carry, told, reached, asked, approved, pass, rigUp: (yes: boolean | "refuses" | "waiting") => void (up = yes) };
 }
 
 test("a grant whose one try failed is brought again with a backoff, the rig on and silent, and no timer is left after", async () => {
@@ -172,7 +174,7 @@ test("what its person signed (rig_outbox) is brought again with a backoff, in or
   w.rigUp(true);
   await w.clock.begun(1);
   await w.pass(CARRY_RETRY_MS[0]);
-  assert.deepEqual(w.reached, ["rig.revoke", "rig.device", "rig.added", "rig.settings", "rig.grant"]);
+  assert.deepEqual(w.reached, ["rig.added", "rig.revoke", "rig.device", "rig.settings", "rig.grant"]);
   assert.equal(w.outbox.has(WS, RIG.id), false);
   assert.equal(w.requests.get(id)!.delivered, true);
   assert.equal(w.carry.armed(), 0);
@@ -215,4 +217,50 @@ test("a grant the rig refuses as it is brought again ends refused, and nothing i
   assert.match(w.told.at(-1)!, /was refused/);
   assert.equal(w.carry.armed(), 0);
   await w.time.close();
+});
+
+test("transient waiting/startup refusals keep rig_outbox rows and grants queued for retry instead of dropping them", async () => {
+  const w = world();
+  w.rigUp("waiting");
+  const id = await w.approved();
+  w.outbox.queue(WS, RIG.id, "added", { signed: "a" });
+  w.outbox.queue(WS, RIG.id, "settings", { signed: "s1" });
+  assert.equal(await w.outbox.flush(WS, RIG.id), false, "NOT_GIVEN does not drop rig_outbox rows");
+  assert.equal(w.outbox.has(WS, RIG.id), true, "rig_outbox row retained after NOT_GIVEN");
+  assert.deepEqual([w.requests.get(id)!.status, w.requests.get(id)!.delivered], ["granted", false], "grant stays granted, not denied");
+  assert.equal(w.carry.armed(), 1, "retry backoff armed");
+  w.rigUp(true);
+  await w.clock.begun(1);
+  await w.pass(CARRY_RETRY_MS[0]);
+  assert.deepEqual(w.reached, ["rig.added", "rig.settings", "rig.grant"]);
+  assert.equal(w.outbox.has(WS, RIG.id), false);
+  assert.equal(w.requests.get(id)!.delivered, true);
+  assert.equal(w.carry.armed(), 0);
+  await w.time.close();
+});
+
+test("rig_outbox delivers queued added ahead of earlier settings so rig-pinning is never head-of-line blocked", async () => {
+  const db = new DatabaseSync(":memory:");
+  const delivered: string[] = [];
+  let pinned = false;
+  const outbox = new RigOutbox(
+    db,
+    async (_rig, request) => {
+      if (request.method === "rig.added") {
+        delivered.push("rig.added");
+        pinned = true;
+        return { ok: true };
+      }
+      if (!pinned) throw new PeerRefused(NOT_GIVEN);
+      delivered.push(String(request.method));
+      return { ok: true };
+    },
+    () => {},
+  );
+  // Queue settings BEFORE added while rig is still in rig-pinning (refuses settings with NOT_GIVEN).
+  outbox.queue(WS, RIG.id, "settings", { signed: "s1" });
+  outbox.queue(WS, RIG.id, "added", { signed: "a1" });
+  assert.equal(await outbox.flush(WS, RIG.id), true, "added is flushed first, unblocking settings immediately");
+  assert.deepEqual(delivered, ["rig.added", "rig.settings"]);
+  assert.equal(outbox.has(WS, RIG.id), false);
 });

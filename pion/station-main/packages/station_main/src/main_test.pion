@@ -234,6 +234,8 @@ test "dispatch_rig_peer_rpc enforces handover hold, UNGATED allowlist, and grant
       },
     ],
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
 
   let fs = test_noop_fs()
@@ -520,6 +522,8 @@ test "vault.capabilities is honest and vault.run fails closed on unsupported del
       },
     ],
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
   let fs = test_noop_fs()
   let now_ms = 1700000000000L
@@ -2063,7 +2067,7 @@ fn format_hub_json(pid : Int) -> String {
 
 fn default_rig_dispatch_hooks() -> RigDispatchHooks {
   RigDispatchHooks::{
-    on_lock_sync: fn(_ws : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    on_lock_sync: fn(_ws : String, _peer : String, req : base_codec::Json, _bootstrap : Bool) -> Result[base_codec::Json, String] {
       station_mesh::answer_lock(
         0,
         None,
@@ -2450,6 +2454,8 @@ test "wave1_rig_sync_commit_persists_submodules_and_rejects_stale_commit" {
       },
     ],
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
   let jm = station_jobs::JobManager::new(
     "/rig-pool-data",

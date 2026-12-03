@@ -596,6 +596,9 @@ pub struct DaemonRoleHooks {
   /// Handle an authenticated inbound peer RPC (`sid`, `line`, `bin_opt`, `auth`, `v2_bytes`, `is_front`).
   /// Only invoked after `daemon_core` verifies `auth` via `authenticate_peer_rpc` (fail-closed).
   pub on_peer_rpc : (DaemonCtx, Int64, String, Option[Bytes], PeerAuthInfo, Bool, Bool) -> Unit
+  /// Optional hook invoked when an unvouched control-plane-listed rig attempts to reach this full station
+  /// (inbound RPC stays refused fail-closed; whole daemon re-probes `rig.proof`).
+  pub on_unvouched_rig : Option[(DaemonCtx, String, String) -> Unit]
   /// Inspect an authenticated `PEER_BYTES_ALPN` header line with `"bytes": true` to opt into
   /// streaming upload or set the buffered binary cap (`sid`, `line`, `auth`, `v2_bytes`).
   pub on_stream_start : (DaemonCtx, Int64, String, PeerAuthInfo, Bool) -> StreamStartAction

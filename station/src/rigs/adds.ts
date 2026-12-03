@@ -15,6 +15,7 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS rig_adds (
   ws TEXT NOT NULL,
   rig TEXT NOT NULL,
   body TEXT NOT NULL,
+  pin TEXT,
   PRIMARY KEY (ws, rig)
 );`;
 
@@ -52,6 +53,12 @@ export class RigAdds {
     this.#chain = o.chain;
     this.#now = o.now;
     this.#db.exec(SCHEMA);
+    // Forward-only migration for existing DBs created before `pin` was stored alongside `body`.
+    try {
+      this.#db.exec("ALTER TABLE rig_adds ADD COLUMN pin TEXT");
+    } catch {
+      // already present
+    }
   }
 
   #keys(genesis: string, sub: string): Set<string> {
@@ -74,16 +81,47 @@ export class RigAdds {
     }
   }
 
+  getPin(ws: string, rig: string): Signed<AddBody> | null {
+    const row = this.#db.prepare("SELECT pin FROM rig_adds WHERE ws = ? AND rig = ?").get(ws, rig) as { pin: string | null } | undefined;
+    if (!row?.pin) return null;
+    try {
+      return JSON.parse(row.pin);
+    } catch {
+      return null;
+    }
+  }
+
   /// Why `signed` is not taken for `rig` in `ws` now, or null: kept, the rig one of the workspace's from now on.
-  take(ws: string, rig: Rig, signed: unknown): string | null {
+  take(ws: string, rig: Rig, signed: unknown, pin: unknown = null): string | null {
     const lock = this.#cloud.locked(ws === this.#cloud.home() ? null : ws)?.state ?? null;
     if (lock === null) return "this workspace is not in security mode here: its rigs are the control plane's to say";
     const why = addRefusal(signed, ws, rig, lock, (genesis, sub) => this.#keys(genesis, sub), this.#now());
     if (why !== null) return why;
-    this.#db.prepare("INSERT INTO rig_adds (ws, rig, body) VALUES (?, ?, ?) ON CONFLICT (ws, rig) DO UPDATE SET body = excluded.body").run(ws, rig.id, JSON.stringify(signed));
+    const pinJson = pin !== undefined && pin !== null && wellFormed("add", pin) ? JSON.stringify(pin) : null;
+    this.#db.prepare(
+      "INSERT INTO rig_adds (ws, rig, body, pin) VALUES (?, ?, ?, ?) ON CONFLICT (ws, rig) DO UPDATE SET body = excluded.body, pin = COALESCE(excluded.pin, rig_adds.pin)",
+    ).run(ws, rig.id, JSON.stringify(signed), pinJson);
     this.#checked.delete(`${ws}\0${rig.id}`);
     this.#cloud.rigsChanged?.();
     return null;
+  }
+
+  /// Remove a stored `rig_adds` entry if it still matches `signed` (and when `onlyWithoutPin` is true, also has
+  /// `pin IS NULL`): used strictly when an upgraded unpinned rig returns `RIG_ADD_NEEDS_PIN` for a pin-less legacy
+  /// `rig.added`, so `vouched` flips back to `false` without racing against a newer re-vouch or pin addition.
+  dropIfMatches(ws: string, rig: string, signed: unknown, onlyWithoutPin = false): boolean {
+    if (signed === undefined || signed === null) return false;
+    const row = this.#db.prepare("SELECT body, pin FROM rig_adds WHERE ws = ? AND rig = ?").get(ws, rig) as { body: string; pin: string | null } | undefined;
+    if (row === undefined || row.body !== JSON.stringify(signed)) return false;
+    if (onlyWithoutPin && row.pin !== null) return false;
+    const sql = onlyWithoutPin
+      ? "DELETE FROM rig_adds WHERE ws = ? AND rig = ? AND pin IS NULL"
+      : "DELETE FROM rig_adds WHERE ws = ? AND rig = ?";
+    const res = this.#db.prepare(sql).run(ws, rig);
+    if (res.changes === 0) return false;
+    this.#checked.delete(`${ws}\0${rig}`);
+    this.#cloud.rigsChanged?.();
+    return true;
   }
 
   /// Whether `rig` is one of `ws`'s by what its person signed, as the lock stands now (a member taken out of the lock,

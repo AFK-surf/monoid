@@ -68,6 +68,50 @@ fn persist_rig_full_pending(
   }
 }
 
+/// Build a shared workspace-lock verifier for `RigGrants::set_verify_add` (used by both mixed-mode and pure rigs
+/// to promote pending dual-signature outer `rig.added` proofs once the workspace lock is pinned and synced).
+fn make_rig_verify_add_fn(
+  cloud : station_cloud::CloudStore,
+  now_ms_fn : () -> Int64,
+  crypto : station_rig::RigCrypto,
+) -> (String, form::Json) -> Option[Bool] {
+  fn(ws : String, signed_json : form::Json) -> Option[Bool] {
+    if cloud.removed() {
+      return Some(false)
+    }
+    let (st_id, rig_owner) = match (cloud.state, cloud.rig_in(ws)) {
+      (Some(st), Some(r)) => (st.station, r.owner)
+      _ => return Some(false)
+    }
+    let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
+    let now_s_i64 = now_ms_fn() / 1000L
+    let eff = match cloud.locked(now_s_i64.to_double(), ws=ws_opt) {
+      Some(e) => e
+      None => return None
+    }
+    if eff.waiting {
+      return None
+    }
+    let lock_state = match eff.state {
+      Some(ls) => ls
+      None => return None
+    }
+    let person_has_key = fn(genesis : String, sub : String, key_id : String) -> Bool {
+      for i in 0..<cloud.person_chains.length() {
+        if cloud.person_chains[i].0 == genesis {
+          match station_rules_bridge::person_fold(cloud.person_chains[i].1, sub, verify_fn=cloud.verify_fn) {
+            Ok(pf) => return pf.devices.contains(key_id)
+            Err(_) => return false
+          }
+        }
+      }
+      false
+    }
+    let why = station_rig::add_refusal(signed_json, ws, st_id, rig_owner, lock_state, person_has_key, now_s_i64, crypto)
+    Some(why is None)
+  }
+}
+
 /// Wire real `rig.added`, `rig.full`, `rig.join` persistence hooks AND live per-workspace
 /// `CloudStore` rig membership resolvers (`owner` = `sub`, `person` = personal lock, dynamic
 /// `is_rig_workspace` so `rig.full` immediately lifts rig restrictions without restart) into
@@ -82,6 +126,7 @@ fn wire_whole_rig_persistence(
   recheck_dirty : Option[Array[Bool]] = None,
 ) -> Unit {
   let mut write_seq = 0
+  core.rig.grants.set_verify_add(make_rig_verify_add_fn(cloud, core.clock_ms, core.rig.grants.deps.crypto))
   match recheck_dirty {
     Some(flag) => {
       core.rig.grants.deps.ended = fn(_e : station_rig::Ended) -> Unit { flag[0] = true }
