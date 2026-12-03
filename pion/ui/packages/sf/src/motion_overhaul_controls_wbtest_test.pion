@@ -2,11 +2,11 @@
 // source: motion_overhaul_controls_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "glass"
 import "mbt_compat"
@@ -67,23 +67,23 @@ test "Segmented mouse slow click (300ms) commits with 0 lens; drag-away from uns
   // 1. Slow click (300ms) on unselected "B" -> 0 lens, commits 1 on release.
   t.press_at(rb.0 + rb.2 / 2.0, rb.1 + rb.3 / 2.0)
   t.run_for(ctrl_slow_click_ms)
-  { let __mbt_aa_3829 = t.drawn_glass().length(); let __mbt_aa_3830 = 0; let __mbt_aa_3831 : String = "300ms hold on unselected must keep 0 glass"; if !(__mbt_aa_3829 == __mbt_aa_3830) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:63" + ": " + __mbt_aa_3831) } }
+  { let __mbt_aa_3886 = t.drawn_glass().length(); let __mbt_aa_3887 = 0; let __mbt_aa_3888 : String = "300ms hold on unselected must keep 0 glass"; if !(__mbt_aa_3886 == __mbt_aa_3887) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:63" + ": " + __mbt_aa_3888) } }
   t.release(rb.0 + rb.2 / 2.0, rb.1 + rb.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3832 = chosen.get(); let __mbt_aa_3833 = 1; if !(__mbt_aa_3832 == __mbt_aa_3833) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:66") } }
-  { let __mbt_aa_3834 = commits; let __mbt_aa_3835 = [1]; if !(__mbt_aa_3834 == __mbt_aa_3835) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:67") } }
-  { let __mbt_aa_3836 = t.drawn_glass().length(); let __mbt_aa_3837 = 0; if !(__mbt_aa_3836 == __mbt_aa_3837) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:68") } }
+  { let __mbt_aa_3889 = chosen.get(); let __mbt_aa_3890 = 1; if !(__mbt_aa_3889 == __mbt_aa_3890) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:66") } }
+  { let __mbt_aa_3891 = commits; let __mbt_aa_3892 = [1]; if !(__mbt_aa_3891 == __mbt_aa_3892) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:67") } }
+  { let __mbt_aa_3893 = t.drawn_glass().length(); let __mbt_aa_3894 = 0; if !(__mbt_aa_3893 == __mbt_aa_3894) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:68") } }
   t.assert_idle()
   // 2. Press unselected "C" and drag away outside -> 0 lens, 0 commit.
   t.press_at(rc.0 + rc.2 / 2.0, rc.1 + rc.3 / 2.0)
   t.run_for(ctrl_drag_hold_ms)
   t.move_to(rc.0 + rc.2 / 2.0, rc.1 + 80.0)
   t.run_for(ctrl_short_hold_ms)
-  { let __mbt_aa_3838 = t.drawn_glass().length(); let __mbt_aa_3839 = 0; if !(__mbt_aa_3838 == __mbt_aa_3839) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:75") } }
+  { let __mbt_aa_3895 = t.drawn_glass().length(); let __mbt_aa_3896 = 0; if !(__mbt_aa_3895 == __mbt_aa_3896) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:75") } }
   t.release(rc.0 + rc.2 / 2.0, rc.1 + 80.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3840 = chosen.get(); let __mbt_aa_3841 = 1; let __mbt_aa_3842 : String = "drag-away from unselected must not change chosen"; if !(__mbt_aa_3840 == __mbt_aa_3841) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:78" + ": " + __mbt_aa_3842) } }
-  { let __mbt_aa_3843 = commits; let __mbt_aa_3844 = [1]; let __mbt_aa_3845 : String = "drag-away from unselected must not call choose"; if !(__mbt_aa_3843 == __mbt_aa_3844) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:79" + ": " + __mbt_aa_3845) } }
+  { let __mbt_aa_3897 = chosen.get(); let __mbt_aa_3898 = 1; let __mbt_aa_3899 : String = "drag-away from unselected must not change chosen"; if !(__mbt_aa_3897 == __mbt_aa_3898) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:78" + ": " + __mbt_aa_3899) } }
+  { let __mbt_aa_3900 = commits; let __mbt_aa_3901 = [1]; let __mbt_aa_3902 : String = "drag-away from unselected must not call choose"; if !(__mbt_aa_3900 == __mbt_aa_3901) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:79" + ": " + __mbt_aa_3902) } }
   t.assert_idle()
   set_dark(Option::None)
 }
@@ -115,7 +115,7 @@ test "Segmented option mutation during hold (same-length reorder & resize) silen
   t.draw()
   t.release(r2.0 + r2.2 / 2.0, r2.1 + r2.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3846 = commits; let __mbt_aa_3847 : String = "same-length reorder during hold must cancel with 0 commit"; if !(__mbt_aa_3846 == []) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:120" + ": " + __mbt_aa_3847) } }
+  { let __mbt_aa_3903 = commits; let __mbt_aa_3904 : String = "same-length reorder during hold must cancel with 0 commit"; if !(__mbt_aa_3903 == []) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:120" + ": " + __mbt_aa_3904) } }
   // Length change while holding selected "One" -> 0 commit
   let r0 = t.get(.Radio, label="One").rect
   t.press_at(r0.0 + r0.2 / 2.0, r0.1 + r0.3 / 2.0)
@@ -124,8 +124,8 @@ test "Segmented option mutation during hold (same-length reorder & resize) silen
   t.draw()
   t.release(r0.0 + r0.2 / 2.0, r0.1 + r0.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3848 = commits; let __mbt_aa_3849 : String = "resize during hold must cancel with 0 commit"; if !(__mbt_aa_3848 == []) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:129" + ": " + __mbt_aa_3849) } }
-  { let __mbt_aa_3850 = t.drawn_glass().length(); let __mbt_aa_3851 = 0; if !(__mbt_aa_3850 == __mbt_aa_3851) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:130") } }
+  { let __mbt_aa_3905 = commits; let __mbt_aa_3906 : String = "resize during hold must cancel with 0 commit"; if !(__mbt_aa_3905 == []) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:129" + ": " + __mbt_aa_3906) } }
+  { let __mbt_aa_3907 = t.drawn_glass().length(); let __mbt_aa_3908 = 0; if !(__mbt_aa_3907 == __mbt_aa_3908) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:130") } }
   t.assert_idle()
   set_dark(Option::None)
 }
@@ -161,32 +161,32 @@ test "Segmented selected-item axis lock: vertical lock ignores later horizontal 
   t.run_for(ctrl_frame_ms)
   t.release(c2x, c0y + 24.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3852 = commits; let __mbt_aa_3853 : String = "vertical-locked drag ending over Gamma must commit 0"; if !(__mbt_aa_3852 == []) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:175" + ": " + __mbt_aa_3853) } }
-  { let __mbt_aa_3854 = chosen.get(); let __mbt_aa_3855 = 0; if !(__mbt_aa_3854 == __mbt_aa_3855) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:176") } }
-  { let __mbt_aa_3856 = t.drawn_glass().length(); let __mbt_aa_3857 = 0; if !(__mbt_aa_3856 == __mbt_aa_3857) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:177") } }
+  { let __mbt_aa_3909 = commits; let __mbt_aa_3910 : String = "vertical-locked drag ending over Gamma must commit 0"; if !(__mbt_aa_3909 == []) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:175" + ": " + __mbt_aa_3910) } }
+  { let __mbt_aa_3911 = chosen.get(); let __mbt_aa_3912 = 0; if !(__mbt_aa_3911 == __mbt_aa_3912) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:176") } }
+  { let __mbt_aa_3913 = t.drawn_glass().length(); let __mbt_aa_3914 = 0; if !(__mbt_aa_3913 == __mbt_aa_3914) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:177") } }
   // 2. Horizontal touch drag from Alpha to Gamma, then touch cancel (Off) -> 0 commit and 0 glass
   t.touch(0, c0x, c0y)
   t.touch(1, c2x, c0y)
   t.run_for(ctrl_two_frames_ms)
   t.touch(3, c2x, c0y)
   t.run_for(2.0 * ui::move_most_ms)
-  { let __mbt_aa_3858 = commits; let __mbt_aa_3859 : String = "Off must always commit 0"; if !(__mbt_aa_3858 == []) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:184" + ": " + __mbt_aa_3859) } }
-  { let __mbt_aa_3860 = chosen.get(); let __mbt_aa_3861 = 0; if !(__mbt_aa_3860 == __mbt_aa_3861) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:185") } }
-  { let __mbt_aa_3862 = t.drawn_glass().length(); let __mbt_aa_3863 = 0; if !(__mbt_aa_3862 == __mbt_aa_3863) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:186") } }
+  { let __mbt_aa_3915 = commits; let __mbt_aa_3916 : String = "Off must always commit 0"; if !(__mbt_aa_3915 == []) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:184" + ": " + __mbt_aa_3916) } }
+  { let __mbt_aa_3917 = chosen.get(); let __mbt_aa_3918 = 0; if !(__mbt_aa_3917 == __mbt_aa_3918) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:185") } }
+  { let __mbt_aa_3919 = t.drawn_glass().length(); let __mbt_aa_3920 = 0; if !(__mbt_aa_3919 == __mbt_aa_3920) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:186") } }
   // 3. No-Moved vertical Up-only over slop inside item (Mouse on selected) -> 0 commit
   let dy_in = 10.0
-  { let __mbt_aa_3864 = dy_in > ui::touch_slop() && dy_in < r0.3 / 2.0; let __mbt_aa_3865 : String = "vertical Up-only offset must exceed slop while staying inside item"; if !(__mbt_aa_3864) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:189: " + __mbt_aa_3865) } }
+  { let __mbt_aa_3921 = dy_in > ui::touch_slop() && dy_in < r0.3 / 2.0; let __mbt_aa_3922 : String = "vertical Up-only offset must exceed slop while staying inside item"; if !(__mbt_aa_3921) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:189: " + __mbt_aa_3922) } }
   t.press_at(c0x, c0y)
   t.release(c0x, c0y + dy_in)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3866 = commits; let __mbt_aa_3867 : String = "mouse vertical Up-only on selected must commit 0"; if !(__mbt_aa_3866 == []) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:193" + ": " + __mbt_aa_3867) } }
+  { let __mbt_aa_3923 = commits; let __mbt_aa_3924 : String = "mouse vertical Up-only on selected must commit 0"; if !(__mbt_aa_3923 == []) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:193" + ": " + __mbt_aa_3924) } }
   // 4. No-Moved horizontal Up-only over slop (Mouse on selected) -> commits 1x by Up.x
   t.press_at(c0x, c0y)
   t.release(c2x, c0y)
   t.run_for(2.0 * ui::move_most_ms)
-  { let __mbt_aa_3868 = commits; let __mbt_aa_3869 = [2]; let __mbt_aa_3870 : String = "mouse horizontal Up-only on selected must commit by Up.x"; if !(__mbt_aa_3868 == __mbt_aa_3869) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:198" + ": " + __mbt_aa_3870) } }
-  { let __mbt_aa_3871 = chosen.get(); let __mbt_aa_3872 = 2; if !(__mbt_aa_3871 == __mbt_aa_3872) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:199") } }
-  { let __mbt_aa_3873 = t.drawn_glass().length(); let __mbt_aa_3874 = 0; if !(__mbt_aa_3873 == __mbt_aa_3874) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:200") } }
+  { let __mbt_aa_3925 = commits; let __mbt_aa_3926 = [2]; let __mbt_aa_3927 : String = "mouse horizontal Up-only on selected must commit by Up.x"; if !(__mbt_aa_3925 == __mbt_aa_3926) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:198" + ": " + __mbt_aa_3927) } }
+  { let __mbt_aa_3928 = chosen.get(); let __mbt_aa_3929 = 2; if !(__mbt_aa_3928 == __mbt_aa_3929) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:199") } }
+  { let __mbt_aa_3930 = t.drawn_glass().length(); let __mbt_aa_3931 = 0; if !(__mbt_aa_3930 == __mbt_aa_3931) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:200") } }
   t.assert_idle()
   // 5. Finger-mode no-Moved vertical Up-only over slop INSIDE unselected item -> 0 commit; horizontal Up-only -> commits 1x
   let f_chosen = signals::signal(0)
@@ -209,18 +209,18 @@ test "Segmented selected-item axis lock: vertical lock ignores later horizontal 
   let fr2 = tf.get(.Radio, label="Gamma").rect
   let fc1x = fr1.0 + fr1.2 / 2.0
   let fc1y = fr1.1 + fr1.3 / 2.0
-  { let __mbt_aa_3875 = dy_in > ui::touch_slop() && dy_in < fr1.3 / 2.0; let __mbt_aa_3876 : String = "finger vertical Up-only offset must exceed slop while staying inside item"; if !(__mbt_aa_3875) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:232: " + __mbt_aa_3876) } }
+  { let __mbt_aa_3932 = dy_in > ui::touch_slop() && dy_in < fr1.3 / 2.0; let __mbt_aa_3933 : String = "finger vertical Up-only offset must exceed slop while staying inside item"; if !(__mbt_aa_3932) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:232: " + __mbt_aa_3933) } }
   tf.touch(0, fc1x, fc1y)
   tf.touch(2, fc1x, fc1y + dy_in)
   tf.run_for(ui::move_most_ms)
-  { let __mbt_aa_3877 = f_commits; let __mbt_aa_3878 : String = "finger vertical Up-only over slop inside unselected item must commit 0"; if !(__mbt_aa_3877 == []) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:236" + ": " + __mbt_aa_3878) } }
-  { let __mbt_aa_3879 = f_chosen.get(); let __mbt_aa_3880 = 0; if !(__mbt_aa_3879 == __mbt_aa_3880) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:237") } }
+  { let __mbt_aa_3934 = f_commits; let __mbt_aa_3935 : String = "finger vertical Up-only over slop inside unselected item must commit 0"; if !(__mbt_aa_3934 == []) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:236" + ": " + __mbt_aa_3935) } }
+  { let __mbt_aa_3936 = f_chosen.get(); let __mbt_aa_3937 = 0; if !(__mbt_aa_3936 == __mbt_aa_3937) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:237") } }
   tf.touch(0, fr0.0 + fr0.2 / 2.0, fc1y)
   tf.touch(2, fr2.0 + fr2.2 / 2.0, fc1y)
   tf.run_for(2.0 * ui::move_most_ms)
-  { let __mbt_aa_3881 = f_commits; let __mbt_aa_3882 = [2]; let __mbt_aa_3883 : String = "finger horizontal Up-only must commit by Up.x"; if !(__mbt_aa_3881 == __mbt_aa_3882) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:241" + ": " + __mbt_aa_3883) } }
-  { let __mbt_aa_3884 = f_chosen.get(); let __mbt_aa_3885 = 2; if !(__mbt_aa_3884 == __mbt_aa_3885) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:242") } }
-  { let __mbt_aa_3886 = tf.drawn_glass().length(); let __mbt_aa_3887 = 0; if !(__mbt_aa_3886 == __mbt_aa_3887) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:243") } }
+  { let __mbt_aa_3938 = f_commits; let __mbt_aa_3939 = [2]; let __mbt_aa_3940 : String = "finger horizontal Up-only must commit by Up.x"; if !(__mbt_aa_3938 == __mbt_aa_3939) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:241" + ": " + __mbt_aa_3940) } }
+  { let __mbt_aa_3941 = f_chosen.get(); let __mbt_aa_3942 = 2; if !(__mbt_aa_3941 == __mbt_aa_3942) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:242") } }
+  { let __mbt_aa_3943 = tf.drawn_glass().length(); let __mbt_aa_3944 = 0; if !(__mbt_aa_3943 == __mbt_aa_3944) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:243") } }
   tf.assert_idle()
   set_dark(Option::None)
 }
@@ -244,11 +244,11 @@ test "Segmented hide-without-destroy (shown=false), mid-lens unmount, default re
   let rx = tv.get(view::Role::Tab, label="X").rect
   tv.press_at(rx.0 + rx.2 / 2.0, rx.1 + rx.3 / 2.0)
   tv.run_for(ctrl_over_hold_ms + part_whole_ms)
-  { let __mbt_aa_3888 = tv.drawn_glass().length(); let __mbt_aa_3889 = 1; let __mbt_aa_3890 : String = "holding selected X must lift lens"; if !(__mbt_aa_3888 == __mbt_aa_3889) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:279" + ": " + __mbt_aa_3890) } }
+  { let __mbt_aa_3945 = tv.drawn_glass().length(); let __mbt_aa_3946 = 1; let __mbt_aa_3947 : String = "holding selected X must lift lens"; if !(__mbt_aa_3945 == __mbt_aa_3946) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:279" + ": " + __mbt_aa_3947) } }
   vis.set(false)
   tv.draw()
   tv.run_for(2.0 * ui::move_most_ms)
-  { let __mbt_aa_3891 = tv.drawn_glass().length(); let __mbt_aa_3892 = 0; let __mbt_aa_3893 : String = "shown=false mid-lens must clear lens"; if !(__mbt_aa_3891 == __mbt_aa_3892) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:283" + ": " + __mbt_aa_3893) } }
+  { let __mbt_aa_3948 = tv.drawn_glass().length(); let __mbt_aa_3949 = 0; let __mbt_aa_3950 : String = "shown=false mid-lens must clear lens"; if !(__mbt_aa_3948 == __mbt_aa_3949) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:283" + ": " + __mbt_aa_3950) } }
   tv.assert_idle()
 
   // 2. Default (non-shared) SegThumb sync reject + mid-lens callback unmount (mode=2)
@@ -279,22 +279,22 @@ test "Segmented hide-without-destroy (shown=false), mid-lens unmount, default re
     td.run_for(ctrl_frame_ms)
     let lifted = ui::tree_theme().lifted
     let pills = mbt_compat::arr_filter(td.drawn_rects(), fn(r) { r.4 == lifted && (r.1 - rd0.1).abs() < 8.0 && r.2 > 40.0 })
-    { let __mbt_aa_3894 = pills.length() >= 1; let __mbt_aa_3895 : String = "default SegThumb sync reject must keep solid thumb visible"; if !(__mbt_aa_3894) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:323: " + __mbt_aa_3895) } }
+    { let __mbt_aa_3951 = pills.length() >= 1; let __mbt_aa_3952 : String = "default SegThumb sync reject must keep solid thumb visible"; if !(__mbt_aa_3951) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:323: " + __mbt_aa_3952) } }
     let cx = pills[0].0 + pills[0].2 / 2.0
-    { let __mbt_aa_3896 = (cx - rd0_cx).abs() < 3.0; let __mbt_aa_3897 : String = "default SegThumb sync reject must keep thumb centered at D0 (\{mbt_compat::double_to_string(rd0_cx)}), got \{mbt_compat::double_to_string(cx)}"; if !(__mbt_aa_3896) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:325: " + __mbt_aa_3897) } }
+    { let __mbt_aa_3953 = (cx - rd0_cx).abs() < 3.0; let __mbt_aa_3954 : String = "default SegThumb sync reject must keep thumb centered at D0 (\{mbt_compat::double_to_string(rd0_cx)}), got \{mbt_compat::double_to_string(cx)}"; if !(__mbt_aa_3953) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:325: " + __mbt_aa_3954) } }
   }
   td.run_for(ui::move_most_ms)
-  { let __mbt_aa_3898 = chosen_def.get(); let __mbt_aa_3899 = 0; let __mbt_aa_3900 : String = "default SegThumb sync reject must keep 0"; if !(__mbt_aa_3898 == __mbt_aa_3899) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:328" + ": " + __mbt_aa_3900) } }
-  { let __mbt_aa_3901 = td.drawn_glass().length(); let __mbt_aa_3902 = 0; if !(__mbt_aa_3901 == __mbt_aa_3902) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:329") } }
+  { let __mbt_aa_3955 = chosen_def.get(); let __mbt_aa_3956 = 0; let __mbt_aa_3957 : String = "default SegThumb sync reject must keep 0"; if !(__mbt_aa_3955 == __mbt_aa_3956) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:328" + ": " + __mbt_aa_3957) } }
+  { let __mbt_aa_3958 = td.drawn_glass().length(); let __mbt_aa_3959 = 0; if !(__mbt_aa_3958 == __mbt_aa_3959) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:329") } }
   // Mid-lens drag release triggers sync unmount -> must settle cleanly with 0 glass & idle
   unmount_on_cb.set(true)
   td.press_at(rd0.0 + rd0.2 / 2.0, rd0.1 + rd0.3 / 2.0)
   td.run_for(ctrl_over_hold_ms + part_whole_ms)
-  { let __mbt_aa_3903 = td.drawn_glass().length(); let __mbt_aa_3904 = 1; if !(__mbt_aa_3903 == __mbt_aa_3904) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:334") } }
+  { let __mbt_aa_3960 = td.drawn_glass().length(); let __mbt_aa_3961 = 1; if !(__mbt_aa_3960 == __mbt_aa_3961) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:334") } }
   td.move_to(rd1.0 + rd1.2 / 2.0, rd1.1 + rd1.3 / 2.0)
   td.release(rd1.0 + rd1.2 / 2.0, rd1.1 + rd1.3 / 2.0)
   td.run_for(2.0 * ui::move_most_ms)
-  { let __mbt_aa_3905 = td.drawn_glass().length(); let __mbt_aa_3906 = 0; let __mbt_aa_3907 : String = "callback unmount mid-lens must leave 0 glass"; if !(__mbt_aa_3905 == __mbt_aa_3906) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:338" + ": " + __mbt_aa_3907) } }
+  { let __mbt_aa_3962 = td.drawn_glass().length(); let __mbt_aa_3963 = 0; let __mbt_aa_3964 : String = "callback unmount mid-lens must leave 0 glass"; if !(__mbt_aa_3962 == __mbt_aa_3963) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:338" + ": " + __mbt_aa_3964) } }
   td.assert_idle()
 
   // 3. Shared SegThumb A/B isolation: different option counts & selected values;
@@ -329,32 +329,32 @@ test "Segmented hide-without-destroy (shown=false), mid-lens unmount, default re
   tab.run_for(ctrl_over_hold_ms + part_whole_ms)
   tab.move_to(rb3_cx, rb3.1 + rb3.3 / 2.0)
   tab.run_for(ui::move_most_ms)
-  { let __mbt_aa_3908 = tab.drawn_glass().length(); let __mbt_aa_3909 = 1; let __mbt_aa_3910 : String = "B must hold active lens before A changes"; if !(__mbt_aa_3908 == __mbt_aa_3909) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:376" + ": " + __mbt_aa_3910) } }
+  { let __mbt_aa_3965 = tab.drawn_glass().length(); let __mbt_aa_3966 = 1; let __mbt_aa_3967 : String = "B must hold active lens before A changes"; if !(__mbt_aa_3965 == __mbt_aa_3966) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:376" + ": " + __mbt_aa_3967) } }
   let lens_b_before = mbt_compat::arr_filter(tab.drawn_instances(), fn(i) { i[5] == 6.0 })
-  { let __mbt_aa_3911 = lens_b_before.length(); let __mbt_aa_3912 = 1; if !(__mbt_aa_3911 == __mbt_aa_3912) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:378") } }
+  { let __mbt_aa_3968 = lens_b_before.length(); let __mbt_aa_3969 = 1; if !(__mbt_aa_3968 == __mbt_aa_3969) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:378") } }
   // Mutate A's selected AND shrink A's labels length while B is actively dragging at index 3
   chosen_a.set(1)
   labels_a.set(["A0", "A1"])
   for _ in 0..<4 {
     tab.run_for(ctrl_frame_ms)
     let lb = mbt_compat::arr_filter(tab.drawn_instances(), fn(i) { i[5] == 6.0 })
-    { let __mbt_aa_3913 = lb.length(); let __mbt_aa_3914 = 1; let __mbt_aa_3915 : String = "A selected/labels update must NOT drop B's active lens"; if !(__mbt_aa_3913 == __mbt_aa_3914) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:385" + ": " + __mbt_aa_3915) } }
+    { let __mbt_aa_3970 = lb.length(); let __mbt_aa_3971 = 1; let __mbt_aa_3972 : String = "A selected/labels update must NOT drop B's active lens"; if !(__mbt_aa_3970 == __mbt_aa_3971) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:385" + ": " + __mbt_aa_3972) } }
     let cx = lb[0][0] + lb[0][2] / 2.0
-    { let __mbt_aa_3916 = (cx - rb3_cx).abs() < 12.0; let __mbt_aa_3917 : String = "A selected/labels update must NOT pull B's lens away from B3 (\{mbt_compat::double_to_string(rb3_cx)}), got \{mbt_compat::double_to_string(cx)}"; if !(__mbt_aa_3916) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:387: " + __mbt_aa_3917) } }
+    { let __mbt_aa_3973 = (cx - rb3_cx).abs() < 12.0; let __mbt_aa_3974 : String = "A selected/labels update must NOT pull B's lens away from B3 (\{mbt_compat::double_to_string(rb3_cx)}), got \{mbt_compat::double_to_string(cx)}"; if !(__mbt_aa_3973) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:387: " + __mbt_aa_3974) } }
   }
   // Unmount A while B is still actively dragging -> B's lens and position must stay completely intact!
   show_a.set(false)
   for _ in 0..<4 {
     tab.run_for(ctrl_frame_ms)
     let lb = mbt_compat::arr_filter(tab.drawn_instances(), fn(i) { i[5] == 6.0 })
-    { let __mbt_aa_3918 = lb.length(); let __mbt_aa_3919 = 1; let __mbt_aa_3920 : String = "unmounting unrelated GroupA must NOT drop GroupB's active lens"; if !(__mbt_aa_3918 == __mbt_aa_3919) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:394" + ": " + __mbt_aa_3920) } }
+    { let __mbt_aa_3975 = lb.length(); let __mbt_aa_3976 = 1; let __mbt_aa_3977 : String = "unmounting unrelated GroupA must NOT drop GroupB's active lens"; if !(__mbt_aa_3975 == __mbt_aa_3976) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:394" + ": " + __mbt_aa_3977) } }
     let cx = lb[0][0] + lb[0][2] / 2.0
-    { let __mbt_aa_3921 = (cx - rb3_cx).abs() < 12.0; let __mbt_aa_3922 : String = "unmounting A must NOT pull B's lens away from B3 (\{mbt_compat::double_to_string(rb3_cx)}), got \{mbt_compat::double_to_string(cx)}"; if !(__mbt_aa_3921) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:396: " + __mbt_aa_3922) } }
+    { let __mbt_aa_3978 = (cx - rb3_cx).abs() < 12.0; let __mbt_aa_3979 : String = "unmounting A must NOT pull B's lens away from B3 (\{mbt_compat::double_to_string(rb3_cx)}), got \{mbt_compat::double_to_string(cx)}"; if !(__mbt_aa_3978) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:396: " + __mbt_aa_3979) } }
   }
   tab.release(rb3_cx, rb3.1 + rb3.3 / 2.0)
   tab.run_for(2.0 * ui::move_most_ms)
-  { let __mbt_aa_3923 = chosen_b.get(); let __mbt_aa_3924 = 3; let __mbt_aa_3925 : String = "GroupB drag release after GroupA update+unmount must still commit 3"; if !(__mbt_aa_3923 == __mbt_aa_3924) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:400" + ": " + __mbt_aa_3925) } }
-  { let __mbt_aa_3926 = tab.drawn_glass().length(); let __mbt_aa_3927 = 0; if !(__mbt_aa_3926 == __mbt_aa_3927) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:401") } }
+  { let __mbt_aa_3980 = chosen_b.get(); let __mbt_aa_3981 = 3; let __mbt_aa_3982 : String = "GroupB drag release after GroupA update+unmount must still commit 3"; if !(__mbt_aa_3980 == __mbt_aa_3981) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:400" + ": " + __mbt_aa_3982) } }
+  { let __mbt_aa_3983 = tab.drawn_glass().length(); let __mbt_aa_3984 = 0; if !(__mbt_aa_3983 == __mbt_aa_3984) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:401") } }
   tab.assert_idle()
 
   // 4. Shared SegThumb A/B isolation under reduced_motion=true and glass_solid=true (no-lens drag path):
@@ -401,11 +401,11 @@ test "Segmented hide-without-destroy (shown=false), mid-lens unmount, default re
         let cur_rb3 = tab2.get(.Radio, label="B3").rect
         let lifted = ui::tree_theme().lifted
         let pills = mbt_compat::arr_filter(tab2.drawn_rects(), fn(r) { r.4 == lifted && (r.1 - cur_rb3.1).abs() < 8.0 && r.2 > 20.0 })
-        { let __mbt_aa_3928 = pills.length() >= 1; let __mbt_aa_3929 : String = "solid=\{use_solid} GroupB solid capsule must stay visible"; if !(__mbt_aa_3928) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:451: " + __mbt_aa_3929) } }
+        { let __mbt_aa_3985 = pills.length() >= 1; let __mbt_aa_3986 : String = "solid=\{use_solid} GroupB solid capsule must stay visible"; if !(__mbt_aa_3985) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:451: " + __mbt_aa_3986) } }
         pills[0].0 + pills[0].2 / 2.0
       } else {
         let lenses = mbt_compat::arr_filter(tab2.drawn_instances(), fn(i) { i[5] == 6.0 })
-        { let __mbt_aa_3930 = lenses.length(); let __mbt_aa_3931 = 1; let __mbt_aa_3932 : String = "reduced_motion GroupB must keep 1 clear lens during drag"; if !(__mbt_aa_3930 == __mbt_aa_3931) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:455" + ": " + __mbt_aa_3932) } }
+        { let __mbt_aa_3987 = lenses.length(); let __mbt_aa_3988 = 1; let __mbt_aa_3989 : String = "reduced_motion GroupB must keep 1 clear lens during drag"; if !(__mbt_aa_3987 == __mbt_aa_3988) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:455" + ": " + __mbt_aa_3989) } }
         lenses[0][0] + lenses[0][2] / 2.0
       }
     }
@@ -414,41 +414,41 @@ test "Segmented hide-without-destroy (shown=false), mid-lens unmount, default re
     tab2.run_for(ctrl_over_hold_ms + part_whole_ms)
     tab2.move_to(rb3_2_cx, rb3_2.1 + rb3_2.3 / 2.0)
     tab2.run_for(ui::move_most_ms)
-    { let __mbt_aa_3933 = tab2.drawn_glass().length(); let __mbt_aa_3934 = expected_drag_glass; let __mbt_aa_3935 : String = "solid=\{use_solid} drag glass count"; if !(__mbt_aa_3933 == __mbt_aa_3934) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:464" + ": " + __mbt_aa_3935) } }
-    { let __mbt_aa_3936 = (b_thumb_cx() - rb3_2_cx).abs() < 12.0; let __mbt_aa_3937 : String = "solid=\{use_solid} B thumb must be at B3 before A mutates"; if !(__mbt_aa_3936) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:465: " + __mbt_aa_3937) } }
+    { let __mbt_aa_3990 = tab2.drawn_glass().length(); let __mbt_aa_3991 = expected_drag_glass; let __mbt_aa_3992 : String = "solid=\{use_solid} drag glass count"; if !(__mbt_aa_3990 == __mbt_aa_3991) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:464" + ": " + __mbt_aa_3992) } }
+    { let __mbt_aa_3993 = (b_thumb_cx() - rb3_2_cx).abs() < 12.0; let __mbt_aa_3994 : String = "solid=\{use_solid} B thumb must be at B3 before A mutates"; if !(__mbt_aa_3993) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:465: " + __mbt_aa_3994) } }
     chosen_a2.set(1)
     labels_a2.set(["A0", "A1"])
     for _ in 0..<4 {
       tab2.run_for(ctrl_frame_ms)
-      { let __mbt_aa_3938 = tab2.drawn_glass().length(); let __mbt_aa_3939 = expected_drag_glass; let __mbt_aa_3940 : String = "solid=\{use_solid} glass count while A mutates"; if !(__mbt_aa_3938 == __mbt_aa_3939) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:470" + ": " + __mbt_aa_3940) } }
+      { let __mbt_aa_3995 = tab2.drawn_glass().length(); let __mbt_aa_3996 = expected_drag_glass; let __mbt_aa_3997 : String = "solid=\{use_solid} glass count while A mutates"; if !(__mbt_aa_3995 == __mbt_aa_3996) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:470" + ": " + __mbt_aa_3997) } }
       let cx = b_thumb_cx()
-      { let __mbt_aa_3941 = (cx - rb3_2_cx).abs() < 12.0; let __mbt_aa_3942 : String = "solid=\{use_solid} A update must NOT pull B thumb away from B3 (\{mbt_compat::double_to_string(rb3_2_cx)}), got \{mbt_compat::double_to_string(cx)}"; if !(__mbt_aa_3941) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:472: " + __mbt_aa_3942) } }
+      { let __mbt_aa_3998 = (cx - rb3_2_cx).abs() < 12.0; let __mbt_aa_3999 : String = "solid=\{use_solid} A update must NOT pull B thumb away from B3 (\{mbt_compat::double_to_string(rb3_2_cx)}), got \{mbt_compat::double_to_string(cx)}"; if !(__mbt_aa_3998) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:472: " + __mbt_aa_3999) } }
     }
     show_a2.set(false)
     for _ in 0..<4 {
       tab2.run_for(ctrl_frame_ms)
-      { let __mbt_aa_3943 = tab2.drawn_glass().length(); let __mbt_aa_3944 = expected_drag_glass; let __mbt_aa_3945 : String = "solid=\{use_solid} glass count while A unmounts"; if !(__mbt_aa_3943 == __mbt_aa_3944) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:477" + ": " + __mbt_aa_3945) } }
+      { let __mbt_aa_4000 = tab2.drawn_glass().length(); let __mbt_aa_4001 = expected_drag_glass; let __mbt_aa_4002 : String = "solid=\{use_solid} glass count while A unmounts"; if !(__mbt_aa_4000 == __mbt_aa_4001) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:477" + ": " + __mbt_aa_4002) } }
       let cx = b_thumb_cx()
-      { let __mbt_aa_3946 = (cx - rb3_2_cx).abs() < 12.0; let __mbt_aa_3947 : String = "solid=\{use_solid} A unmount must NOT pull B thumb away from B3 (\{mbt_compat::double_to_string(rb3_2_cx)}), got \{mbt_compat::double_to_string(cx)}"; if !(__mbt_aa_3946) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:479: " + __mbt_aa_3947) } }
+      { let __mbt_aa_4003 = (cx - rb3_2_cx).abs() < 12.0; let __mbt_aa_4004 : String = "solid=\{use_solid} A unmount must NOT pull B thumb away from B3 (\{mbt_compat::double_to_string(rb3_2_cx)}), got \{mbt_compat::double_to_string(cx)}"; if !(__mbt_aa_4003) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:479: " + __mbt_aa_4004) } }
     }
     // Mount a brand-new 2-item GroupA_new while B is actively dragging at index 3 -> must NOT overwrite bounds or target!
     show_a_new.set(true)
     for _ in 0..<4 {
       tab2.run_for(ctrl_frame_ms)
-      { let __mbt_aa_3948 = tab2.drawn_glass().length(); let __mbt_aa_3949 = expected_drag_glass; let __mbt_aa_3950 : String = "solid=\{use_solid} glass count when A_new mounts"; if !(__mbt_aa_3948 == __mbt_aa_3949) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:485" + ": " + __mbt_aa_3950) } }
+      { let __mbt_aa_4005 = tab2.drawn_glass().length(); let __mbt_aa_4006 = expected_drag_glass; let __mbt_aa_4007 : String = "solid=\{use_solid} glass count when A_new mounts"; if !(__mbt_aa_4005 == __mbt_aa_4006) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:485" + ": " + __mbt_aa_4007) } }
       let cx = b_thumb_cx()
-      { let __mbt_aa_3951 = (cx - rb3_2_cx).abs() < 12.0; let __mbt_aa_3952 : String = "solid=\{use_solid} mounting A_new must NOT pull B thumb away from B3 (\{mbt_compat::double_to_string(rb3_2_cx)}), got \{mbt_compat::double_to_string(cx)}"; if !(__mbt_aa_3951) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:487: " + __mbt_aa_3952) } }
+      { let __mbt_aa_4008 = (cx - rb3_2_cx).abs() < 12.0; let __mbt_aa_4009 : String = "solid=\{use_solid} mounting A_new must NOT pull B thumb away from B3 (\{mbt_compat::double_to_string(rb3_2_cx)}), got \{mbt_compat::double_to_string(cx)}"; if !(__mbt_aa_4008) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:487: " + __mbt_aa_4009) } }
     }
     let cur_rb3_end = tab2.get(.Radio, label="B3").rect
     tab2.release(rb3_2_cx, cur_rb3_end.1 + cur_rb3_end.3 / 2.0)
     tab2.run_for(2.0 * ui::move_most_ms)
-    { let __mbt_aa_3953 = chosen_b2.get(); let __mbt_aa_3954 = 3; let __mbt_aa_3955 : String = "solid=\{use_solid} GroupB release after GroupA update+unmount+mount must commit 3"; if !(__mbt_aa_3953 == __mbt_aa_3954) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:492" + ": " + __mbt_aa_3955) } }
+    { let __mbt_aa_4010 = chosen_b2.get(); let __mbt_aa_4011 = 3; let __mbt_aa_4012 : String = "solid=\{use_solid} GroupB release after GroupA update+unmount+mount must commit 3"; if !(__mbt_aa_4010 == __mbt_aa_4011) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:492" + ": " + __mbt_aa_4012) } }
     let lifted_after = ui::tree_theme().lifted
     let pills_after = mbt_compat::arr_filter(tab2.drawn_rects(), fn(r) { r.4 == lifted_after && (r.1 - cur_rb3_end.1).abs() < 8.0 && r.2 > 20.0 })
-    { let __mbt_aa_3956 = pills_after.length() >= 1; let __mbt_aa_3957 : String = "solid=\{use_solid} GroupB solid capsule must be visible after release"; if !(__mbt_aa_3956) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:495: " + __mbt_aa_3957) } }
+    { let __mbt_aa_4013 = pills_after.length() >= 1; let __mbt_aa_4014 : String = "solid=\{use_solid} GroupB solid capsule must be visible after release"; if !(__mbt_aa_4013) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:495: " + __mbt_aa_4014) } }
     let cx_after_rel = pills_after[0].0 + pills_after[0].2 / 2.0
-    { let __mbt_aa_3958 = (cx_after_rel - rb3_2_cx).abs() < 3.0; let __mbt_aa_3959 : String = "solid=\{use_solid} GroupA_new must NOT steal dd after GroupB release: got \{mbt_compat::double_to_string(cx_after_rel)} vs \{mbt_compat::double_to_string(rb3_2_cx)}"; if !(__mbt_aa_3958) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:497: " + __mbt_aa_3959) } }
-    { let __mbt_aa_3960 = tab2.drawn_glass().length(); let __mbt_aa_3961 = 0; if !(__mbt_aa_3960 == __mbt_aa_3961) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:498") } }
+    { let __mbt_aa_4015 = (cx_after_rel - rb3_2_cx).abs() < 3.0; let __mbt_aa_4016 : String = "solid=\{use_solid} GroupA_new must NOT steal dd after GroupB release: got \{mbt_compat::double_to_string(cx_after_rel)} vs \{mbt_compat::double_to_string(rb3_2_cx)}"; if !(__mbt_aa_4015) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:497: " + __mbt_aa_4016) } }
+    { let __mbt_aa_4017 = tab2.drawn_glass().length(); let __mbt_aa_4018 = 0; if !(__mbt_aa_4017 == __mbt_aa_4018) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:498") } }
     tab2.assert_idle()
     ui::set_glass_solid(Option::None)
     tab2.set_reduce_motion(false)
@@ -485,9 +485,9 @@ test "Segmented hide-without-destroy (shown=false), mid-lens unmount, default re
   let rk3_cx = rk3.0 + rk3.2 / 2.0
   let lifted_h = ui::tree_theme().lifted
   let pills_h = mbt_compat::arr_filter(tah.drawn_rects(), fn(r) { r.4 == lifted_h && (r.1 - rk3.1).abs() < 8.0 && r.2 > 20.0 })
-  { let __mbt_aa_3962 = pills_h.length() >= 1; let __mbt_aa_3963 : String = "GroupB solid capsule must be visible after GroupA sync hide"; if !(__mbt_aa_3962) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:557: " + __mbt_aa_3963) } }
+  { let __mbt_aa_4019 = pills_h.length() >= 1; let __mbt_aa_4020 : String = "GroupB solid capsule must be visible after GroupA sync hide"; if !(__mbt_aa_4019) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:557: " + __mbt_aa_4020) } }
   let cx_h = pills_h[0].0 + pills_h[0].2 / 2.0
-  { let __mbt_aa_3964 = (cx_h - rk3_cx).abs() < 3.0; let __mbt_aa_3965 : String = "GroupB capsule must land on K3 (\{mbt_compat::double_to_string(rk3_cx)}) after GroupA sync hide, got \{mbt_compat::double_to_string(cx_h)}"; if !(__mbt_aa_3964) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:559: " + __mbt_aa_3965) } }
+  { let __mbt_aa_4021 = (cx_h - rk3_cx).abs() < 3.0; let __mbt_aa_4022 : String = "GroupB capsule must land on K3 (\{mbt_compat::double_to_string(rk3_cx)}) after GroupA sync hide, got \{mbt_compat::double_to_string(cx_h)}"; if !(__mbt_aa_4021) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:559: " + __mbt_aa_4022) } }
   tah.assert_idle()
 
   // 6. Shared SegThumb: while GroupA holds H1, external chosen_bh.set(3) arrives on GroupB;
@@ -524,9 +524,9 @@ test "Segmented hide-without-destroy (shown=false), mid-lens unmount, default re
   let rk3_2_cx = rk3_2.0 + rk3_2.2 / 2.0
   let lifted_h2 = ui::tree_theme().lifted
   let pills_h2 = mbt_compat::arr_filter(tah2.drawn_rects(), fn(r) { r.4 == lifted_h2 && (r.1 - rk3_2.1).abs() < 8.0 && r.2 > 20.0 })
-  { let __mbt_aa_3966 = pills_h2.length() >= 1; let __mbt_aa_3967 : String = "GroupB solid capsule must be visible after deferred sync replay"; if !(__mbt_aa_3966) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:618: " + __mbt_aa_3967) } }
+  { let __mbt_aa_4023 = pills_h2.length() >= 1; let __mbt_aa_4024 : String = "GroupB solid capsule must be visible after deferred sync replay"; if !(__mbt_aa_4023) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:618: " + __mbt_aa_4024) } }
   let cx_h2 = pills_h2[0].0 + pills_h2[0].2 / 2.0
-  { let __mbt_aa_3968 = (cx_h2 - rk3_2_cx).abs() < 3.0; let __mbt_aa_3969 : String = "GroupB capsule must replay deferred sync to K3 (\{mbt_compat::double_to_string(rk3_2_cx)}) after GroupA release+hide, got \{mbt_compat::double_to_string(cx_h2)}"; if !(__mbt_aa_3968) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:620: " + __mbt_aa_3969) } }
+  { let __mbt_aa_4025 = (cx_h2 - rk3_2_cx).abs() < 3.0; let __mbt_aa_4026 : String = "GroupB capsule must replay deferred sync to K3 (\{mbt_compat::double_to_string(rk3_2_cx)}) after GroupA release+hide, got \{mbt_compat::double_to_string(cx_h2)}"; if !(__mbt_aa_4025) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:620: " + __mbt_aa_4026) } }
   tah2.assert_idle()
 
   // 7. Shared SegThumb: GroupB starts hidden (shown_b=false, alive); while GroupA holds H1, external chosen_b.set(3)
@@ -566,19 +566,19 @@ test "Segmented hide-without-destroy (shown=false), mid-lens unmount, default re
   let rk3_3_cx = rk3_3.0 + rk3_3.2 / 2.0
   let lifted_h3 = ui::tree_theme().lifted
   let pills_h3 = mbt_compat::arr_filter(tah3.drawn_rects(), fn(r) { r.4 == lifted_h3 && (r.1 - rk3_3.1).abs() < 8.0 && r.2 > 20.0 })
-  { let __mbt_aa_3970 = pills_h3.length() >= 1; let __mbt_aa_3971 : String = "GroupB solid capsule must be visible after becoming shown=true"; if !(__mbt_aa_3970) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:683: " + __mbt_aa_3971) } }
+  { let __mbt_aa_4027 = pills_h3.length() >= 1; let __mbt_aa_4028 : String = "GroupB solid capsule must be visible after becoming shown=true"; if !(__mbt_aa_4027) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:683: " + __mbt_aa_4028) } }
   let cx_h3 = pills_h3[0].0 + pills_h3[0].2 / 2.0
-  { let __mbt_aa_3972 = (cx_h3 - rk3_3_cx).abs() < 3.0; let __mbt_aa_3973 : String = "GroupB capsule must replay deferred sync to K3 (\{mbt_compat::double_to_string(rk3_3_cx)}) on shown=true, got \{mbt_compat::double_to_string(cx_h3)}"; if !(__mbt_aa_3972) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:685: " + __mbt_aa_3973) } }
+  { let __mbt_aa_4029 = (cx_h3 - rk3_3_cx).abs() < 3.0; let __mbt_aa_4030 : String = "GroupB capsule must replay deferred sync to K3 (\{mbt_compat::double_to_string(rk3_3_cx)}) on shown=true, got \{mbt_compat::double_to_string(cx_h3)}"; if !(__mbt_aa_4029) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:685: " + __mbt_aa_4030) } }
   tah3.assert_idle()
   // While GroupA is hidden (shown_ah3=false) but still alive, externally changing GroupA's selected back to H0
   // must NOT hijack shared dd or pull GroupB's capsule away from K3!
   chosen_ah3.set(0)
   tah3.run_for(2.0 * ui::move_most_ms)
-  { let __mbt_aa_3974 = chosen_bh3.get(); let __mbt_aa_3975 = 3; let __mbt_aa_3976 : String = "GroupB selected must remain 3 after hidden GroupA updates"; if !(__mbt_aa_3974 == __mbt_aa_3975) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:691" + ": " + __mbt_aa_3976) } }
+  { let __mbt_aa_4031 = chosen_bh3.get(); let __mbt_aa_4032 = 3; let __mbt_aa_4033 : String = "GroupB selected must remain 3 after hidden GroupA updates"; if !(__mbt_aa_4031 == __mbt_aa_4032) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:691" + ": " + __mbt_aa_4033) } }
   let pills_h3_after = mbt_compat::arr_filter(tah3.drawn_rects(), fn(r) { r.4 == lifted_h3 && (r.1 - rk3_3.1).abs() < 8.0 && r.2 > 20.0 })
-  { let __mbt_aa_3977 = pills_h3_after.length() >= 1; let __mbt_aa_3978 : String = "GroupB solid capsule must stay visible after hidden GroupA updates"; if !(__mbt_aa_3977) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:693: " + __mbt_aa_3978) } }
+  { let __mbt_aa_4034 = pills_h3_after.length() >= 1; let __mbt_aa_4035 : String = "GroupB solid capsule must stay visible after hidden GroupA updates"; if !(__mbt_aa_4034) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:693: " + __mbt_aa_4035) } }
   let cx_h3_after = pills_h3_after[0].0 + pills_h3_after[0].2 / 2.0
-  { let __mbt_aa_3979 = (cx_h3_after - rk3_3_cx).abs() < 3.0; let __mbt_aa_3980 : String = "hidden GroupA selected update must NOT pull GroupB capsule away from K3 (\{mbt_compat::double_to_string(rk3_3_cx)}), got \{mbt_compat::double_to_string(cx_h3_after)}"; if !(__mbt_aa_3979) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:695: " + __mbt_aa_3980) } }
+  { let __mbt_aa_4036 = (cx_h3_after - rk3_3_cx).abs() < 3.0; let __mbt_aa_4037 : String = "hidden GroupA selected update must NOT pull GroupB capsule away from K3 (\{mbt_compat::double_to_string(rk3_3_cx)}), got \{mbt_compat::double_to_string(cx_h3_after)}"; if !(__mbt_aa_4036) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:695: " + __mbt_aa_4037) } }
   tah3.assert_idle()
   // Round-trip B -> A -> B with no change to B's selection while hidden: B must immediately snap back to K3!
   shown_bh3.set(false)
@@ -590,11 +590,11 @@ test "Segmented hide-without-destroy (shown=false), mid-lens unmount, default re
   tah3.draw()
   shown_bh3.set(true)
   tah3.draw()
-  { let __mbt_aa_3981 = chosen_bh3.get(); let __mbt_aa_3982 = 3; if !(__mbt_aa_3981 == __mbt_aa_3982) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:707") } }
+  { let __mbt_aa_4038 = chosen_bh3.get(); let __mbt_aa_4039 = 3; if !(__mbt_aa_4038 == __mbt_aa_4039) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:707") } }
   let pills_rt = mbt_compat::arr_filter(tah3.drawn_rects(), fn(r) { r.4 == lifted_h3 && (r.1 - rk3_3.1).abs() < 8.0 && r.2 > 20.0 })
-  { let __mbt_aa_3983 = pills_rt.length() >= 1; let __mbt_aa_3984 : String = "GroupB solid capsule must be visible immediately on round-trip restore"; if !(__mbt_aa_3983) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:709: " + __mbt_aa_3984) } }
+  { let __mbt_aa_4040 = pills_rt.length() >= 1; let __mbt_aa_4041 : String = "GroupB solid capsule must be visible immediately on round-trip restore"; if !(__mbt_aa_4040) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:709: " + __mbt_aa_4041) } }
   let cx_rt = pills_rt[0].0 + pills_rt[0].2 / 2.0
-  { let __mbt_aa_3985 = (cx_rt - rk3_3_cx).abs() < 3.0; let __mbt_aa_3986 : String = "B shown again (frame 0, 0-motion): capsule=\{mbt_compat::double_to_string(cx_rt)}, K3=\{mbt_compat::double_to_string(rk3_3_cx)}"; if !(__mbt_aa_3985) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:711: " + __mbt_aa_3986) } }
+  { let __mbt_aa_4042 = (cx_rt - rk3_3_cx).abs() < 3.0; let __mbt_aa_4043 : String = "B shown again (frame 0, 0-motion): capsule=\{mbt_compat::double_to_string(cx_rt)}, K3=\{mbt_compat::double_to_string(rk3_3_cx)}"; if !(__mbt_aa_4042) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:711: " + __mbt_aa_4043) } }
   tah3.assert_idle()
   // Same-batch round-trip where receiver (shown_bh3=true) is notified BEFORE releasing host (shown_ah3=false):
   shown_bh3.set(false)
@@ -607,11 +607,11 @@ test "Segmented hide-without-destroy (shown=false), mid-lens unmount, default re
   shown_ah3.set(false)
   signals::end_batch()
   tah3.draw()
-  { let __mbt_aa_3987 = chosen_bh3.get(); let __mbt_aa_3988 = 3; if !(__mbt_aa_3987 == __mbt_aa_3988) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:724") } }
+  { let __mbt_aa_4044 = chosen_bh3.get(); let __mbt_aa_4045 = 3; if !(__mbt_aa_4044 == __mbt_aa_4045) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:724") } }
   let pills_rt_batch = mbt_compat::arr_filter(tah3.drawn_rects(), fn(r) { r.4 == lifted_h3 && (r.1 - rk3_3.1).abs() < 8.0 && r.2 > 20.0 })
-  { let __mbt_aa_3989 = pills_rt_batch.length() >= 1; let __mbt_aa_3990 : String = "GroupB solid capsule must be visible immediately on same-batch receiver-first restore"; if !(__mbt_aa_3989) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:726: " + __mbt_aa_3990) } }
+  { let __mbt_aa_4046 = pills_rt_batch.length() >= 1; let __mbt_aa_4047 : String = "GroupB solid capsule must be visible immediately on same-batch receiver-first restore"; if !(__mbt_aa_4046) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:726: " + __mbt_aa_4047) } }
   let cx_rt_batch = pills_rt_batch[0].0 + pills_rt_batch[0].2 / 2.0
-  { let __mbt_aa_3991 = (cx_rt_batch - rk3_3_cx).abs() < 3.0; let __mbt_aa_3992 : String = "same-batch receiver-first restore (frame 0, 0-motion): capsule=\{mbt_compat::double_to_string(cx_rt_batch)}, K3=\{mbt_compat::double_to_string(rk3_3_cx)}"; if !(__mbt_aa_3991) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:728: " + __mbt_aa_3992) } }
+  { let __mbt_aa_4048 = (cx_rt_batch - rk3_3_cx).abs() < 3.0; let __mbt_aa_4049 : String = "same-batch receiver-first restore (frame 0, 0-motion): capsule=\{mbt_compat::double_to_string(cx_rt_batch)}, K3=\{mbt_compat::double_to_string(rk3_3_cx)}"; if !(__mbt_aa_4048) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:728: " + __mbt_aa_4049) } }
   tah3.assert_idle()
 
   // 8. Real seg_fill_node narrow-menu -> select in menu -> widen back to segmented:
@@ -631,7 +631,7 @@ test "Segmented hide-without-destroy (shown=false), mid-lens unmount, default re
   // Shrink into narrow menu mode (seg hidden, menu shown) -> update chosen to 2 -> widen back to segmented.
   room_w.set(120.0)
   tmw.draw()
-  { let __mbt_aa_3993 = tmw.find("Maximum") is Option::None && tmw.find("Balanced") is Option::None && tmw.find("Standard") is Some(_); let __mbt_aa_3994 : String = "narrow room_w=120 must switch seg_fill_node into menu mode (hiding unselected Radio labels)"; if !(__mbt_aa_3993) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:751: " + __mbt_aa_3994) } }
+  { let __mbt_aa_4050 = tmw.find("Maximum") is Option::None && tmw.find("Balanced") is Option::None && tmw.find("Standard") is Some(_); let __mbt_aa_4051 : String = "narrow room_w=120 must switch seg_fill_node into menu mode (hiding unselected Radio labels)"; if !(__mbt_aa_4050) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:751: " + __mbt_aa_4051) } }
   chosen_mw.set(2)
   tmw.draw()
   room_w.set(420.0)
@@ -640,14 +640,14 @@ test "Segmented hide-without-destroy (shown=false), mid-lens unmount, default re
   let rmax_cx = rmax.0 + rmax.2 / 2.0
   let lifted_mw = ui::tree_theme().lifted
   let mw_pills0 = mbt_compat::arr_filter(tmw.drawn_rects(), fn(r) { r.4 == lifted_mw && (r.1 - rmax.1).abs() < 8.0 && r.2 > 20.0 })
-  { let __mbt_aa_3995 = mw_pills0.length() >= 1; let __mbt_aa_3996 : String = "seg_fill_node restore frame 0 must draw solid capsule"; if !(__mbt_aa_3995) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:760: " + __mbt_aa_3996) } }
+  { let __mbt_aa_4052 = mw_pills0.length() >= 1; let __mbt_aa_4053 : String = "seg_fill_node restore frame 0 must draw solid capsule"; if !(__mbt_aa_4052) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:760: " + __mbt_aa_4053) } }
   let mw_cx0 = mw_pills0[0].0 + mw_pills0[0].2 / 2.0
-  { let __mbt_aa_3997 = (mw_cx0 - rmax_cx).abs() < 3.0; let __mbt_aa_3998 : String = "seg_fill_node restore frame 0 must sit on Maximum (\{mbt_compat::double_to_string(rmax_cx)}) with 0 animation, got \{mbt_compat::double_to_string(mw_cx0)}"; if !(__mbt_aa_3997) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:762: " + __mbt_aa_3998) } }
+  { let __mbt_aa_4054 = (mw_cx0 - rmax_cx).abs() < 3.0; let __mbt_aa_4055 : String = "seg_fill_node restore frame 0 must sit on Maximum (\{mbt_compat::double_to_string(rmax_cx)}) with 0 animation, got \{mbt_compat::double_to_string(mw_cx0)}"; if !(__mbt_aa_4054) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:762: " + __mbt_aa_4055) } }
   tmw.assert_idle()
   for _ in 0..<4 {
     tmw.run_for(ctrl_frame_ms)
     let p = mbt_compat::arr_filter(tmw.drawn_rects(), fn(r) { r.4 == lifted_mw && (r.1 - rmax.1).abs() < 8.0 && r.2 > 20.0 })
-    { let __mbt_aa_3999 = ((p[0].0 + p[0].2 / 2.0) - mw_cx0).abs() < 0.01; let __mbt_aa_4000 : String = "seg_fill_node restore must not animate across frames"; if !(__mbt_aa_3999) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:767: " + __mbt_aa_4000) } }
+    { let __mbt_aa_4056 = ((p[0].0 + p[0].2 / 2.0) - mw_cx0).abs() < 0.01; let __mbt_aa_4057 : String = "seg_fill_node restore must not animate across frames"; if !(__mbt_aa_4056) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:767: " + __mbt_aa_4057) } }
   }
   tmw.assert_idle()
   set_dark(Option::None)
@@ -671,18 +671,18 @@ test "Bare async Segmented tap (200ms delayed chosen.set): thumb holds still unt
   let thumb_cx = fn() {
     let lifted = ui::tree_theme().lifted
     let rs = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.4 == lifted && r.2 > 10.0 && r.3 > 10.0 })
-    { let __mbt_aa_4001 = rs.length(); let __mbt_aa_4002 = 1; if !(__mbt_aa_4001 == __mbt_aa_4002) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:800") } }
+    { let __mbt_aa_4058 = rs.length(); let __mbt_aa_4059 = 1; if !(__mbt_aa_4058 == __mbt_aa_4059) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:800") } }
     rs[0].0 + rs[0].2 / 2.0
   }
   let start_cx = thumb_cx()
   let r2 = t.get(.Radio, label="30").rect
   t.tap(r2.0 + r2.2 / 2.0, r2.1 + r2.3 / 2.0)
-  { let __mbt_aa_4003 = pending.v; if !(__mbt_aa_4003 == Some(2)) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:806") } }
+  { let __mbt_aa_4060 = pending.v; if !(__mbt_aa_4060 == Some(2)) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:806") } }
   // During 200ms before authority confirms, thumb center must remain rock steady at start_cx (0 glass).
   for _ in 0..<12 {
     t.run_for(ctrl_frame_ms)
-    { let __mbt_aa_4004 = t.drawn_glass().length(); let __mbt_aa_4005 = 0; if !(__mbt_aa_4004 == __mbt_aa_4005) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:810") } }
-    { let __mbt_aa_4006 = (thumb_cx() - start_cx).abs() < 0.5; let __mbt_aa_4007 : String = "bare async thumb must stay still before confirmation"; if !(__mbt_aa_4006) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:811: " + __mbt_aa_4007) } }
+    { let __mbt_aa_4061 = t.drawn_glass().length(); let __mbt_aa_4062 = 0; if !(__mbt_aa_4061 == __mbt_aa_4062) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:810") } }
+    { let __mbt_aa_4063 = (thumb_cx() - start_cx).abs() < 0.5; let __mbt_aa_4064 : String = "bare async thumb must stay still before confirmation"; if !(__mbt_aa_4063) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:811: " + __mbt_aa_4064) } }
   }
   // Confirm -> slides monotonically toward 30 without any backward jump.
   chosen.set(2)
@@ -690,11 +690,11 @@ test "Bare async Segmented tap (200ms delayed chosen.set): thumb holds still unt
   for _ in 0..<15 {
     t.run_for(ctrl_frame_ms)
     let cur = thumb_cx()
-    { let __mbt_aa_4008 = cur >= prev - 0.1; let __mbt_aa_4009 : String = "confirmed async thumb must slide monotonically: \{mbt_compat::double_to_string(cur)} < \{mbt_compat::double_to_string(prev)}"; if !(__mbt_aa_4008) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:819: " + __mbt_aa_4009) } }
+    { let __mbt_aa_4065 = cur >= prev - 0.1; let __mbt_aa_4066 : String = "confirmed async thumb must slide monotonically: \{mbt_compat::double_to_string(cur)} < \{mbt_compat::double_to_string(prev)}"; if !(__mbt_aa_4065) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:819: " + __mbt_aa_4066) } }
     prev = cur
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4010 = (thumb_cx() - (r2.0 + r2.2 / 2.0)).abs() < 2.0; if !(__mbt_aa_4010) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:823: expected true") } }
+  { let __mbt_aa_4067 = (thumb_cx() - (r2.0 + r2.2 / 2.0)).abs() < 2.0; if !(__mbt_aa_4067) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:823: expected true") } }
   t.assert_idle()
   set_dark(Option::None)
 }
@@ -724,7 +724,7 @@ test "Mid-lens toggle of reduced_motion and glass_solid cleans up on frame 0 aft
         t.press_at(r0.0 + r0.2 / 2.0, r0.1 + r0.3 / 2.0)
       }
       t.run_for(ctrl_over_hold_ms + part_whole_ms)
-      { let __mbt_aa_4011 = t.drawn_glass().length(); let __mbt_aa_4012 = 1; if !(__mbt_aa_4011 == __mbt_aa_4012) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:864") } }
+      { let __mbt_aa_4068 = t.drawn_glass().length(); let __mbt_aa_4069 = 1; if !(__mbt_aa_4068 == __mbt_aa_4069) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:864") } }
       if toggle_solid {
         ui::set_glass_solid(Some(true))
       } else {
@@ -741,7 +741,7 @@ test "Mid-lens toggle of reduced_motion and glass_solid cleans up on frame 0 aft
       ui::set_glass_solid(Option::None)
       t.set_reduce_motion(false)
       t.draw()
-      { let __mbt_aa_4013 = t.drawn_glass().length(); let __mbt_aa_4014 = 0; let __mbt_aa_4015 : String = "Seg restore frame 0 (solid=\{toggle_solid} off=\{use_off}) must be 0 glass"; if !(__mbt_aa_4013 == __mbt_aa_4014) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:881" + ": " + __mbt_aa_4015) } }
+      { let __mbt_aa_4070 = t.drawn_glass().length(); let __mbt_aa_4071 = 0; let __mbt_aa_4072 : String = "Seg restore frame 0 (solid=\{toggle_solid} off=\{use_off}) must be 0 glass"; if !(__mbt_aa_4070 == __mbt_aa_4071) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:881" + ": " + __mbt_aa_4072) } }
       t.run_for(ui::move_most_ms)
       t.assert_idle()
 
@@ -759,7 +759,7 @@ test "Mid-lens toggle of reduced_motion and glass_solid cleans up on frame 0 aft
       let rsw = ts.get(.Switch, label="MidSw").rect
       ts.touch(0, rsw.0 + 12.0, rsw.1 + rsw.3 / 2.0)
       ts.run_for(part_whole_ms)
-      { let __mbt_aa_4016 = ts.drawn_glass().length(); let __mbt_aa_4017 = 1; if !(__mbt_aa_4016 == __mbt_aa_4017) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:902") } }
+      { let __mbt_aa_4073 = ts.drawn_glass().length(); let __mbt_aa_4074 = 1; if !(__mbt_aa_4073 == __mbt_aa_4074) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:902") } }
       if toggle_solid {
         ui::set_glass_solid(Some(true))
       } else {
@@ -774,7 +774,7 @@ test "Mid-lens toggle of reduced_motion and glass_solid cleans up on frame 0 aft
       ui::set_glass_solid(Option::None)
       ts.set_reduce_motion(false)
       ts.draw()
-      { let __mbt_aa_4018 = ts.drawn_glass().length(); let __mbt_aa_4019 = 0; let __mbt_aa_4020 : String = "Switch restore frame 0 (solid=\{toggle_solid} off=\{use_off}) must be 0 glass"; if !(__mbt_aa_4018 == __mbt_aa_4019) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:917" + ": " + __mbt_aa_4020) } }
+      { let __mbt_aa_4075 = ts.drawn_glass().length(); let __mbt_aa_4076 = 0; let __mbt_aa_4077 : String = "Switch restore frame 0 (solid=\{toggle_solid} off=\{use_off}) must be 0 glass"; if !(__mbt_aa_4075 == __mbt_aa_4076) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:917" + ": " + __mbt_aa_4077) } }
       ts.run_for(ui::move_most_ms)
       ts.assert_idle()
 
@@ -798,7 +798,7 @@ test "Mid-lens toggle of reduced_motion and glass_solid cleans up on frame 0 aft
         tl.press_at(rsl.0 + 24.0, rsl.1 + rsl.3 / 2.0)
       }
       tl.run_for(part_whole_ms)
-      { let __mbt_aa_4021 = tl.drawn_glass().length(); let __mbt_aa_4022 = 1; if !(__mbt_aa_4021 == __mbt_aa_4022) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:952") } }
+      { let __mbt_aa_4078 = tl.drawn_glass().length(); let __mbt_aa_4079 = 1; if !(__mbt_aa_4078 == __mbt_aa_4079) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:952") } }
       if toggle_solid {
         ui::set_glass_solid(Some(true))
       } else {
@@ -814,7 +814,7 @@ test "Mid-lens toggle of reduced_motion and glass_solid cleans up on frame 0 aft
       ui::set_glass_solid(Option::None)
       tl.set_reduce_motion(false)
       tl.draw()
-      { let __mbt_aa_4023 = tl.drawn_glass().length(); let __mbt_aa_4024 = 0; let __mbt_aa_4025 : String = "Slider restore frame 0 (solid=\{toggle_solid} off=\{use_off}) must be 0 glass"; if !(__mbt_aa_4023 == __mbt_aa_4024) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:968" + ": " + __mbt_aa_4025) } }
+      { let __mbt_aa_4080 = tl.drawn_glass().length(); let __mbt_aa_4081 = 0; let __mbt_aa_4082 : String = "Slider restore frame 0 (solid=\{toggle_solid} off=\{use_off}) must be 0 glass"; if !(__mbt_aa_4080 == __mbt_aa_4081) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:968" + ": " + __mbt_aa_4082) } }
       tl.run_for(ui::move_most_ms)
       tl.assert_idle()
     }
@@ -851,7 +851,7 @@ test "tabs_node(Pill) #8553 mouse & finger reject/redirect, axis lock, Up-only, 
   let pill_cx = fn() { if false { return Err(MbtFailure::Failure("")) }; Ok({
     let raised = theme().p.raised
     let rs = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.4 == raised && r.2 > 20.0 && r.3 > 16.0 })
-    { let __mbt_aa_4026 = rs.length() >= 1; if !(__mbt_aa_4026) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1015: expected true") } }
+    { let __mbt_aa_4083 = rs.length() >= 1; if !(__mbt_aa_4083) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1015: expected true") } }
     rs[0].0 + rs[0].2 / 2.0
 
   }) }
@@ -861,37 +861,37 @@ test "tabs_node(Pill) #8553 mouse & finger reject/redirect, axis lock, Up-only, 
   // 1. Mouse & Finger short-tap #8553 sync reject & redirect
   t.tap(rc.0 + rc.2 / 2.0, rc.1 + rc.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4027 = chosen.get(); let __mbt_aa_4028 = "a"; if !(__mbt_aa_4027 == __mbt_aa_4028) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1025") } }
-  { let __mbt_aa_4029 = t.find("panel:a") is Some(_); if !(__mbt_aa_4029) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1026: expected true") } }
-  { let __mbt_aa_4030 = t.get(view::Role::Tab, label="Alpha").selected; if !(__mbt_aa_4030 == Some(true)) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1027") } }
-  { let __mbt_aa_4031 = ((match pill_cx() { Ok(__mbt_ok_23) => __mbt_ok_23, Err(__mbt_err_24) => panic((__mbt_err_24).to_string()) }) - (ra.0 + ra.2 / 2.0)).abs() < 3.0; if !(__mbt_aa_4031) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1028: expected true") } }
-  { let __mbt_aa_4032 = t.drawn_glass().length(); let __mbt_aa_4033 = 0; if !(__mbt_aa_4032 == __mbt_aa_4033) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1029") } }
+  { let __mbt_aa_4084 = chosen.get(); let __mbt_aa_4085 = "a"; if !(__mbt_aa_4084 == __mbt_aa_4085) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1025") } }
+  { let __mbt_aa_4086 = t.find("panel:a") is Some(_); if !(__mbt_aa_4086) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1026: expected true") } }
+  { let __mbt_aa_4087 = t.get(view::Role::Tab, label="Alpha").selected; if !(__mbt_aa_4087 == Some(true)) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1027") } }
+  { let __mbt_aa_4088 = ((match pill_cx() { Ok(__mbt_ok_23) => __mbt_ok_23, Err(__mbt_err_24) => panic((__mbt_err_24).to_string()) }) - (ra.0 + ra.2 / 2.0)).abs() < 3.0; if !(__mbt_aa_4088) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1028: expected true") } }
+  { let __mbt_aa_4089 = t.drawn_glass().length(); let __mbt_aa_4090 = 0; if !(__mbt_aa_4089 == __mbt_aa_4090) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1029") } }
   // Finger short-tap reject
   t.touch(0, rc.0 + rc.2 / 2.0, rc.1 + rc.3 / 2.0)
   t.touch(2, rc.0 + rc.2 / 2.0, rc.1 + rc.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4034 = chosen.get(); let __mbt_aa_4035 = "a"; if !(__mbt_aa_4034 == __mbt_aa_4035) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1034") } }
-  { let __mbt_aa_4036 = t.get(view::Role::Tab, label="Alpha").selected; if !(__mbt_aa_4036 == Some(true)) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1035") } }
+  { let __mbt_aa_4091 = chosen.get(); let __mbt_aa_4092 = "a"; if !(__mbt_aa_4091 == __mbt_aa_4092) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1034") } }
+  { let __mbt_aa_4093 = t.get(view::Role::Tab, label="Alpha").selected; if !(__mbt_aa_4093 == Some(true)) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1035") } }
   // Finger short-tap redirect to "b"
   mode.set(1)
   t.touch(0, rc.0 + rc.2 / 2.0, rc.1 + rc.3 / 2.0)
   t.touch(2, rc.0 + rc.2 / 2.0, rc.1 + rc.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4037 = chosen.get(); let __mbt_aa_4038 = "b"; if !(__mbt_aa_4037 == __mbt_aa_4038) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1041") } }
-  { let __mbt_aa_4039 = t.find("panel:b") is Some(_); if !(__mbt_aa_4039) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1042: expected true") } }
-  { let __mbt_aa_4040 = t.get(view::Role::Tab, label="Beta").selected; if !(__mbt_aa_4040 == Some(true)) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1043") } }
-  { let __mbt_aa_4041 = ((match pill_cx() { Ok(__mbt_ok_25) => __mbt_ok_25, Err(__mbt_err_26) => panic((__mbt_err_26).to_string()) }) - (rb.0 + rb.2 / 2.0)).abs() < 3.0; if !(__mbt_aa_4041) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1044: expected true") } }
+  { let __mbt_aa_4094 = chosen.get(); let __mbt_aa_4095 = "b"; if !(__mbt_aa_4094 == __mbt_aa_4095) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1041") } }
+  { let __mbt_aa_4096 = t.find("panel:b") is Some(_); if !(__mbt_aa_4096) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1042: expected true") } }
+  { let __mbt_aa_4097 = t.get(view::Role::Tab, label="Beta").selected; if !(__mbt_aa_4097 == Some(true)) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1043") } }
+  { let __mbt_aa_4098 = ((match pill_cx() { Ok(__mbt_ok_25) => __mbt_ok_25, Err(__mbt_err_26) => panic((__mbt_err_26).to_string()) }) - (rb.0 + rb.2 / 2.0)).abs() < 3.0; if !(__mbt_aa_4098) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1044: expected true") } }
   // 2. Manual keyboard mode: ArrowRight moves focus without changing chosen; Space activates.
   mode.set(2)
   t.key(ui::key_tab)
   t.draw()
   t.key(ui::key_code_right)
   t.run_for(ctrl_two_frames_ms)
-  { let __mbt_aa_4042 = chosen.get(); let __mbt_aa_4043 = "b"; let __mbt_aa_4044 : String = "manual tabs ArrowRight must not auto-select"; if !(__mbt_aa_4042 == __mbt_aa_4043) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1051" + ": " + __mbt_aa_4044) } }
+  { let __mbt_aa_4099 = chosen.get(); let __mbt_aa_4100 = "b"; let __mbt_aa_4101 : String = "manual tabs ArrowRight must not auto-select"; if !(__mbt_aa_4099 == __mbt_aa_4100) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1051" + ": " + __mbt_aa_4101) } }
   t.key(ui::key_space)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4045 = chosen.get(); let __mbt_aa_4046 = "c"; let __mbt_aa_4047 : String = "manual tabs Space must activate focused tab"; if !(__mbt_aa_4045 == __mbt_aa_4046) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1054" + ": " + __mbt_aa_4047) } }
-  { let __mbt_aa_4048 = t.drawn_glass().length(); let __mbt_aa_4049 = 0; if !(__mbt_aa_4048 == __mbt_aa_4049) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1055") } }
+  { let __mbt_aa_4102 = chosen.get(); let __mbt_aa_4103 = "c"; let __mbt_aa_4104 : String = "manual tabs Space must activate focused tab"; if !(__mbt_aa_4102 == __mbt_aa_4103) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1054" + ": " + __mbt_aa_4104) } }
+  { let __mbt_aa_4105 = t.drawn_glass().length(); let __mbt_aa_4106 = 0; if !(__mbt_aa_4105 == __mbt_aa_4106) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1055") } }
   // 3. Mouse selected-item axis lock & Finger/Mouse Up-only
   let c0 = commits.length()
   let cy = rc.1 + rc.3 / 2.0
@@ -901,19 +901,19 @@ test "tabs_node(Pill) #8553 mouse & finger reject/redirect, axis lock, Up-only, 
   t.move_to(ra.0 + ra.2 / 2.0, cy + 24.0)
   t.release(ra.0 + ra.2 / 2.0, cy + 24.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4050 = commits.length(); let __mbt_aa_4051 = c0; let __mbt_aa_4052 : String = "tabs vertical-locked drag must commit 0"; if !(__mbt_aa_4050 == __mbt_aa_4051) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1065" + ": " + __mbt_aa_4052) } }
+  { let __mbt_aa_4107 = commits.length(); let __mbt_aa_4108 = c0; let __mbt_aa_4109 : String = "tabs vertical-locked drag must commit 0"; if !(__mbt_aa_4107 == __mbt_aa_4108) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1065" + ": " + __mbt_aa_4109) } }
   // Mouse vertical Up-only over slop on selected -> 0 commit
   let mdy = 10.0
-  { let __mbt_aa_4053 = mdy > ui::touch_slop() && mdy < rc.3 / 2.0; if !(__mbt_aa_4053) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1068: expected true") } }
+  { let __mbt_aa_4110 = mdy > ui::touch_slop() && mdy < rc.3 / 2.0; if !(__mbt_aa_4110) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1068: expected true") } }
   t.press_at(rc.0 + rc.2 / 2.0, cy)
   t.release(rc.0 + rc.2 / 2.0, cy + mdy)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4054 = commits.length(); let __mbt_aa_4055 = c0; let __mbt_aa_4056 : String = "tabs mouse vertical Up-only on selected must commit 0"; if !(__mbt_aa_4054 == __mbt_aa_4055) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1072" + ": " + __mbt_aa_4056) } }
+  { let __mbt_aa_4111 = commits.length(); let __mbt_aa_4112 = c0; let __mbt_aa_4113 : String = "tabs mouse vertical Up-only on selected must commit 0"; if !(__mbt_aa_4111 == __mbt_aa_4112) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1072" + ": " + __mbt_aa_4113) } }
   // Horizontal Up-only on selected -> commits by Up.x
   t.press_at(rc.0 + rc.2 / 2.0, cy)
   t.release(ra.0 + ra.2 / 2.0, cy)
   t.run_for(2.0 * ui::move_most_ms)
-  { let __mbt_aa_4057 = chosen.get(); let __mbt_aa_4058 = "a"; let __mbt_aa_4059 : String = "tabs mouse horizontal Up-only must commit Alpha"; if !(__mbt_aa_4057 == __mbt_aa_4058) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1077" + ": " + __mbt_aa_4059) } }
+  { let __mbt_aa_4114 = chosen.get(); let __mbt_aa_4115 = "a"; let __mbt_aa_4116 : String = "tabs mouse horizontal Up-only must commit Alpha"; if !(__mbt_aa_4114 == __mbt_aa_4115) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1077" + ": " + __mbt_aa_4116) } }
   // 4. In-place array reorder [a,b,c] -> [a,c,b] during hold -> 0 commit
   let c1 = commits.length()
   t.press_at(rb.0 + rb.2 / 2.0, cy)
@@ -923,8 +923,8 @@ test "tabs_node(Pill) #8553 mouse & finger reject/redirect, axis lock, Up-only, 
   tab_arr[2] = tmp
   t.release(rb.0 + rb.2 / 2.0, cy)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4060 = commits.length(); let __mbt_aa_4061 = c1; let __mbt_aa_4062 : String = "in-place tabs reorder during hold must commit 0"; if !(__mbt_aa_4060 == __mbt_aa_4061) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1087" + ": " + __mbt_aa_4062) } }
-  { let __mbt_aa_4063 = t.drawn_glass().length(); let __mbt_aa_4064 = 0; if !(__mbt_aa_4063 == __mbt_aa_4064) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1088") } }
+  { let __mbt_aa_4117 = commits.length(); let __mbt_aa_4118 = c1; let __mbt_aa_4119 : String = "in-place tabs reorder during hold must commit 0"; if !(__mbt_aa_4117 == __mbt_aa_4118) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1087" + ": " + __mbt_aa_4119) } }
+  { let __mbt_aa_4120 = t.drawn_glass().length(); let __mbt_aa_4121 = 0; if !(__mbt_aa_4120 == __mbt_aa_4121) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1088") } }
   t.assert_idle()
 
   // 4b. Finger-mode tabs_node(Pill): vertical Up-only over slop INSIDE unselected item -> 0 commit
@@ -947,19 +947,19 @@ test "tabs_node(Pill) #8553 mouse & finger reject/redirect, axis lock, Up-only, 
   let frb = ttf.get(view::Role::Tab, label="Beta").rect
   let frc = ttf.get(view::Role::Tab, label="Gamma").rect
   let fdy = 10.0
-  { let __mbt_aa_4065 = fdy > ui::touch_slop() && fdy < frb.3 / 2.0; let __mbt_aa_4066 : String = "tabs finger vertical Up-only offset must exceed slop while staying inside item"; if !(__mbt_aa_4065) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1122: " + __mbt_aa_4066) } }
+  { let __mbt_aa_4122 = fdy > ui::touch_slop() && fdy < frb.3 / 2.0; let __mbt_aa_4123 : String = "tabs finger vertical Up-only offset must exceed slop while staying inside item"; if !(__mbt_aa_4122) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1122: " + __mbt_aa_4123) } }
   ttf.touch(0, frb.0 + frb.2 / 2.0, frb.1 + frb.3 / 2.0)
   ttf.touch(2, frb.0 + frb.2 / 2.0, frb.1 + frb.3 / 2.0 + fdy)
   ttf.run_for(ui::move_most_ms)
-  { let __mbt_aa_4067 = f_tab_commits; let __mbt_aa_4068 : String = "tabs finger vertical Up-only over slop inside unselected item must commit 0"; if !(__mbt_aa_4067 == []) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1126" + ": " + __mbt_aa_4068) } }
-  { let __mbt_aa_4069 = f_tab_chosen.get(); let __mbt_aa_4070 = "a"; if !(__mbt_aa_4069 == __mbt_aa_4070) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1127") } }
+  { let __mbt_aa_4124 = f_tab_commits; let __mbt_aa_4125 : String = "tabs finger vertical Up-only over slop inside unselected item must commit 0"; if !(__mbt_aa_4124 == []) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1126" + ": " + __mbt_aa_4125) } }
+  { let __mbt_aa_4126 = f_tab_chosen.get(); let __mbt_aa_4127 = "a"; if !(__mbt_aa_4126 == __mbt_aa_4127) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1127") } }
   // Finger horizontal Up-only over slop -> commits by Up.x
   ttf.touch(0, fra.0 + fra.2 / 2.0, fra.1 + fra.3 / 2.0)
   ttf.touch(2, frc.0 + frc.2 / 2.0, frc.1 + frc.3 / 2.0)
   ttf.run_for(2.0 * ui::move_most_ms)
-  { let __mbt_aa_4071 = f_tab_commits; let __mbt_aa_4072 = ["c"]; let __mbt_aa_4073 : String = "tabs finger horizontal Up-only must commit Gamma by Up.x"; if !(__mbt_aa_4071 == __mbt_aa_4072) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1132" + ": " + __mbt_aa_4073) } }
-  { let __mbt_aa_4074 = f_tab_chosen.get(); let __mbt_aa_4075 = "c"; if !(__mbt_aa_4074 == __mbt_aa_4075) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1133") } }
-  { let __mbt_aa_4076 = ttf.drawn_glass().length(); let __mbt_aa_4077 = 0; if !(__mbt_aa_4076 == __mbt_aa_4077) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1134") } }
+  { let __mbt_aa_4128 = f_tab_commits; let __mbt_aa_4129 = ["c"]; let __mbt_aa_4130 : String = "tabs finger horizontal Up-only must commit Gamma by Up.x"; if !(__mbt_aa_4128 == __mbt_aa_4129) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1132" + ": " + __mbt_aa_4130) } }
+  { let __mbt_aa_4131 = f_tab_chosen.get(); let __mbt_aa_4132 = "c"; if !(__mbt_aa_4131 == __mbt_aa_4132) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1133") } }
+  { let __mbt_aa_4133 = ttf.drawn_glass().length(); let __mbt_aa_4134 = 0; if !(__mbt_aa_4133 == __mbt_aa_4134) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1134") } }
   ttf.assert_idle()
 
   // 5. Real stops_node long-label (>=90pt wide thumb) multi-frame fast drag: lens width <= cur_tw + 20pt
@@ -979,7 +979,7 @@ test "tabs_node(Pill) #8553 mouse & finger reject/redirect, axis lock, Up-only, 
   let rsl = ts.get(.Slider, label="LongStops").rect
   let rest_thumbs = mbt_compat::arr_filter(ts.drawn_instances(), fn(i) { i[5] == 0.0 && i[2] >= 90.0 && i[3] >= 20.0 && i[3] <= 40.0 })
   let rest_w = mbt_compat::arr_fold(rest_thumbs, 0.0, fn(acc, inst) { if inst[2] > acc { inst[2] } else { acc } })
-  { let __mbt_aa_4078 = rest_w >= 90.0; let __mbt_aa_4079 : String = "long-label stops_node thumb must be >= 90pt, got \{mbt_compat::double_to_string(rest_w)}"; if !(__mbt_aa_4078) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1164: " + __mbt_aa_4079) } }
+  { let __mbt_aa_4135 = rest_w >= 90.0; let __mbt_aa_4136 : String = "long-label stops_node thumb must be >= 90pt, got \{mbt_compat::double_to_string(rest_w)}"; if !(__mbt_aa_4135) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1164: " + __mbt_aa_4136) } }
   let sly = rsl.1 + rsl.3 / 2.0
   ts.press_at(rsl.0 + 40.0, sly)
   ts.run_for(part_whole_ms)
@@ -988,8 +988,8 @@ test "tabs_node(Pill) #8553 mouse & finger reject/redirect, axis lock, Up-only, 
   ts.move_to(rsl.0 + rsl.2 - 30.0, sly)
   ts.run_for(ctrl_two_frames_ms)
   let sl_lenses = mbt_compat::arr_filter(ts.drawn_instances(), fn(i) { i[5] == 6.0 })
-  { let __mbt_aa_4080 = sl_lenses.length(); let __mbt_aa_4081 = 1; let __mbt_aa_4082 : String = "stops_node fast drag must draw 1 glass lens"; if !(__mbt_aa_4080 == __mbt_aa_4081) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1173" + ": " + __mbt_aa_4082) } }
-  { let __mbt_aa_4083 = sl_lenses[0][2] <= rest_w + 20.5; let __mbt_aa_4084 : String = "wide stops_node lens (\{mbt_compat::double_to_string(sl_lenses[0][2])}) must be capped <= rest_w+20 (\{mbt_compat::double_to_string(rest_w + 20.0)})"; if !(__mbt_aa_4083) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1174: " + __mbt_aa_4084) } }
+  { let __mbt_aa_4137 = sl_lenses.length(); let __mbt_aa_4138 = 1; let __mbt_aa_4139 : String = "stops_node fast drag must draw 1 glass lens"; if !(__mbt_aa_4137 == __mbt_aa_4138) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1173" + ": " + __mbt_aa_4139) } }
+  { let __mbt_aa_4140 = sl_lenses[0][2] <= rest_w + 20.5; let __mbt_aa_4141 : String = "wide stops_node lens (\{mbt_compat::double_to_string(sl_lenses[0][2])}) must be capped <= rest_w+20 (\{mbt_compat::double_to_string(rest_w + 20.0)})"; if !(__mbt_aa_4140) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1174: " + __mbt_aa_4141) } }
   ts.release(rsl.0 + rsl.2 - 30.0, sly)
   ts.run_for(2.0 * ui::move_most_ms)
   ts.assert_idle()
@@ -1033,19 +1033,19 @@ test "shared SegThumb: receiver-first reveal with same-batch labels change" {
   let rk3_3_cx = rk3_3.0 + rk3_3.2 / 2.0
   let lifted_h3 = ui::tree_theme().lifted
   let pills_h3 = mbt_compat::arr_filter(tah3.drawn_rects(), fn(r) { r.4 == lifted_h3 && (r.1 - rk3_3.1).abs() < 8.0 && r.2 > 20.0 })
-  { let __mbt_aa_4085 = pills_h3.length() >= 1; let __mbt_aa_4086 : String = "GroupB solid capsule must be visible after becoming shown=true"; if !(__mbt_aa_4085) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1241: " + __mbt_aa_4086) } }
+  { let __mbt_aa_4142 = pills_h3.length() >= 1; let __mbt_aa_4143 : String = "GroupB solid capsule must be visible after becoming shown=true"; if !(__mbt_aa_4142) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1241: " + __mbt_aa_4143) } }
   let cx_h3 = pills_h3[0].0 + pills_h3[0].2 / 2.0
-  { let __mbt_aa_4087 = (cx_h3 - rk3_3_cx).abs() < 3.0; let __mbt_aa_4088 : String = "GroupB capsule must replay deferred sync to K3 (\{mbt_compat::double_to_string(rk3_3_cx)}) on shown=true, got \{mbt_compat::double_to_string(cx_h3)}"; if !(__mbt_aa_4087) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1243: " + __mbt_aa_4088) } }
+  { let __mbt_aa_4144 = (cx_h3 - rk3_3_cx).abs() < 3.0; let __mbt_aa_4145 : String = "GroupB capsule must replay deferred sync to K3 (\{mbt_compat::double_to_string(rk3_3_cx)}) on shown=true, got \{mbt_compat::double_to_string(cx_h3)}"; if !(__mbt_aa_4144) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1243: " + __mbt_aa_4145) } }
   tah3.assert_idle()
   // While GroupA is hidden (shown_ah3=false) but still alive, externally changing GroupA's selected back to H0
   // must NOT hijack shared dd or pull GroupB's capsule away from K3!
   chosen_ah3.set(0)
   tah3.run_for(2.0 * ui::move_most_ms)
-  { let __mbt_aa_4089 = chosen_bh3.get(); let __mbt_aa_4090 = 3; let __mbt_aa_4091 : String = "GroupB selected must remain 3 after hidden GroupA updates"; if !(__mbt_aa_4089 == __mbt_aa_4090) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1249" + ": " + __mbt_aa_4091) } }
+  { let __mbt_aa_4146 = chosen_bh3.get(); let __mbt_aa_4147 = 3; let __mbt_aa_4148 : String = "GroupB selected must remain 3 after hidden GroupA updates"; if !(__mbt_aa_4146 == __mbt_aa_4147) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1249" + ": " + __mbt_aa_4148) } }
   let pills_h3_after = mbt_compat::arr_filter(tah3.drawn_rects(), fn(r) { r.4 == lifted_h3 && (r.1 - rk3_3.1).abs() < 8.0 && r.2 > 20.0 })
-  { let __mbt_aa_4092 = pills_h3_after.length() >= 1; let __mbt_aa_4093 : String = "GroupB solid capsule must stay visible after hidden GroupA updates"; if !(__mbt_aa_4092) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1251: " + __mbt_aa_4093) } }
+  { let __mbt_aa_4149 = pills_h3_after.length() >= 1; let __mbt_aa_4150 : String = "GroupB solid capsule must stay visible after hidden GroupA updates"; if !(__mbt_aa_4149) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1251: " + __mbt_aa_4150) } }
   let cx_h3_after = pills_h3_after[0].0 + pills_h3_after[0].2 / 2.0
-  { let __mbt_aa_4094 = (cx_h3_after - rk3_3_cx).abs() < 3.0; let __mbt_aa_4095 : String = "hidden GroupA selected update must NOT pull GroupB capsule away from K3 (\{mbt_compat::double_to_string(rk3_3_cx)}), got \{mbt_compat::double_to_string(cx_h3_after)}"; if !(__mbt_aa_4094) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1253: " + __mbt_aa_4095) } }
+  { let __mbt_aa_4151 = (cx_h3_after - rk3_3_cx).abs() < 3.0; let __mbt_aa_4152 : String = "hidden GroupA selected update must NOT pull GroupB capsule away from K3 (\{mbt_compat::double_to_string(rk3_3_cx)}), got \{mbt_compat::double_to_string(cx_h3_after)}"; if !(__mbt_aa_4151) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1253: " + __mbt_aa_4152) } }
   tah3.assert_idle()
   // Round-trip B -> A -> B with no change to B's selection while hidden: B must immediately snap back to K3!
   shown_bh3.set(false)
@@ -1067,7 +1067,7 @@ test "shared SegThumb: receiver-first reveal with same-batch labels change" {
   tah3.assert_idle()
   let still = mbt_compat::arr_filter(tah3.drawn_rects(), fn(r) { r.4 == lifted_h3 && (r.1 - rr.1).abs() < 8.0 && r.2 > 20.0 })
   let end_x = still[0].0 + still[0].2 / 2.0
-  { let __mbt_aa_4096 = (cx - target).abs() < 3.0 && (end_x - target).abs() < 3.0; let __mbt_aa_4097 : String = "K3=\{mbt_compat::double_to_string(target)}, reveal frame=\{mbt_compat::double_to_string(cx)}, idle=\{mbt_compat::double_to_string(end_x)}"; if !(__mbt_aa_4096) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1275: " + __mbt_aa_4097) } }
+  { let __mbt_aa_4153 = (cx - target).abs() < 3.0 && (end_x - target).abs() < 3.0; let __mbt_aa_4154 : String = "K3=\{mbt_compat::double_to_string(target)}, reveal frame=\{mbt_compat::double_to_string(cx)}, idle=\{mbt_compat::double_to_string(end_x)}"; if !(__mbt_aa_4153) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1275: " + __mbt_aa_4154) } }
 }
 
 ///|
@@ -1107,19 +1107,19 @@ test "shared SegThumb: receiver-first reveal with same-batch selection change" {
   let rk3_3_cx = rk3_3.0 + rk3_3.2 / 2.0
   let lifted_h3 = ui::tree_theme().lifted
   let pills_h3 = mbt_compat::arr_filter(tah3.drawn_rects(), fn(r) { r.4 == lifted_h3 && (r.1 - rk3_3.1).abs() < 8.0 && r.2 > 20.0 })
-  { let __mbt_aa_4098 = pills_h3.length() >= 1; let __mbt_aa_4099 : String = "GroupB solid capsule must be visible after becoming shown=true"; if !(__mbt_aa_4098) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1338: " + __mbt_aa_4099) } }
+  { let __mbt_aa_4155 = pills_h3.length() >= 1; let __mbt_aa_4156 : String = "GroupB solid capsule must be visible after becoming shown=true"; if !(__mbt_aa_4155) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1338: " + __mbt_aa_4156) } }
   let cx_h3 = pills_h3[0].0 + pills_h3[0].2 / 2.0
-  { let __mbt_aa_4100 = (cx_h3 - rk3_3_cx).abs() < 3.0; let __mbt_aa_4101 : String = "GroupB capsule must replay deferred sync to K3 (\{mbt_compat::double_to_string(rk3_3_cx)}) on shown=true, got \{mbt_compat::double_to_string(cx_h3)}"; if !(__mbt_aa_4100) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1340: " + __mbt_aa_4101) } }
+  { let __mbt_aa_4157 = (cx_h3 - rk3_3_cx).abs() < 3.0; let __mbt_aa_4158 : String = "GroupB capsule must replay deferred sync to K3 (\{mbt_compat::double_to_string(rk3_3_cx)}) on shown=true, got \{mbt_compat::double_to_string(cx_h3)}"; if !(__mbt_aa_4157) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1340: " + __mbt_aa_4158) } }
   tah3.assert_idle()
   // While GroupA is hidden (shown_ah3=false) but still alive, externally changing GroupA's selected back to H0
   // must NOT hijack shared dd or pull GroupB's capsule away from K3!
   chosen_ah3.set(0)
   tah3.run_for(2.0 * ui::move_most_ms)
-  { let __mbt_aa_4102 = chosen_bh3.get(); let __mbt_aa_4103 = 3; let __mbt_aa_4104 : String = "GroupB selected must remain 3 after hidden GroupA updates"; if !(__mbt_aa_4102 == __mbt_aa_4103) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1346" + ": " + __mbt_aa_4104) } }
+  { let __mbt_aa_4159 = chosen_bh3.get(); let __mbt_aa_4160 = 3; let __mbt_aa_4161 : String = "GroupB selected must remain 3 after hidden GroupA updates"; if !(__mbt_aa_4159 == __mbt_aa_4160) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1346" + ": " + __mbt_aa_4161) } }
   let pills_h3_after = mbt_compat::arr_filter(tah3.drawn_rects(), fn(r) { r.4 == lifted_h3 && (r.1 - rk3_3.1).abs() < 8.0 && r.2 > 20.0 })
-  { let __mbt_aa_4105 = pills_h3_after.length() >= 1; let __mbt_aa_4106 : String = "GroupB solid capsule must stay visible after hidden GroupA updates"; if !(__mbt_aa_4105) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1348: " + __mbt_aa_4106) } }
+  { let __mbt_aa_4162 = pills_h3_after.length() >= 1; let __mbt_aa_4163 : String = "GroupB solid capsule must stay visible after hidden GroupA updates"; if !(__mbt_aa_4162) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1348: " + __mbt_aa_4163) } }
   let cx_h3_after = pills_h3_after[0].0 + pills_h3_after[0].2 / 2.0
-  { let __mbt_aa_4107 = (cx_h3_after - rk3_3_cx).abs() < 3.0; let __mbt_aa_4108 : String = "hidden GroupA selected update must NOT pull GroupB capsule away from K3 (\{mbt_compat::double_to_string(rk3_3_cx)}), got \{mbt_compat::double_to_string(cx_h3_after)}"; if !(__mbt_aa_4107) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1350: " + __mbt_aa_4108) } }
+  { let __mbt_aa_4164 = (cx_h3_after - rk3_3_cx).abs() < 3.0; let __mbt_aa_4165 : String = "hidden GroupA selected update must NOT pull GroupB capsule away from K3 (\{mbt_compat::double_to_string(rk3_3_cx)}), got \{mbt_compat::double_to_string(cx_h3_after)}"; if !(__mbt_aa_4164) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1350: " + __mbt_aa_4165) } }
   tah3.assert_idle()
   // Round-trip B -> A -> B with no change to B's selection while hidden: B must immediately snap back to K3!
   shown_bh3.set(false)
@@ -1141,5 +1141,5 @@ test "shared SegThumb: receiver-first reveal with same-batch selection change" {
   tah3.assert_idle()
   let still = mbt_compat::arr_filter(tah3.drawn_rects(), fn(r) { r.4 == lifted_h3 && (r.1 - rr.1).abs() < 8.0 && r.2 > 20.0 })
   let end_x = still[0].0 + still[0].2 / 2.0
-  { let __mbt_aa_4109 = (cx - target).abs() < 3.0 && (end_x - target).abs() < 3.0; let __mbt_aa_4110 : String = "K2=\{mbt_compat::double_to_string(target)}, reveal frame=\{mbt_compat::double_to_string(cx)}, idle=\{mbt_compat::double_to_string(end_x)}"; if !(__mbt_aa_4109) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1372: " + __mbt_aa_4110) } }
+  { let __mbt_aa_4166 = (cx - target).abs() < 3.0 && (end_x - target).abs() < 3.0; let __mbt_aa_4167 : String = "K2=\{mbt_compat::double_to_string(target)}, reveal frame=\{mbt_compat::double_to_string(cx)}, idle=\{mbt_compat::double_to_string(end_x)}"; if !(__mbt_aa_4166) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1372: " + __mbt_aa_4167) } }
 }

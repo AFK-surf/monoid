@@ -212,12 +212,19 @@ fn admin_put_connect(
     Ok(Obj(fs)) => base_codec::json_obj(fs)
     _ => return reply(400, "{\"error\":\"invalid JSON\"}")
   }
-  let prev_group_sig = {
+  let (prev_is_group, prev_group_enabled, prev_group_sig) = {
+    let mut is_g = false
+    let mut en = false
     let mut s = ""
     for c in host_connects::read_connects_config_path(data) {
-      if c.id == connect_id && c.kind == "group" { s = host_connects::group_scope_signature(data, c); break }
+      if c.id == connect_id && c.kind == "group" {
+        is_g = true
+        en = c.enabled
+        s = host_connects::group_scope_signature(data, c)
+        break
+      }
     }
-    s
+    (is_g, en, s)
   }
   match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     host_connects::apply_connect_config_patch(fields, connect_id, patch)
@@ -238,16 +245,28 @@ fn admin_put_connect(
   }
   || base_codec::json_get(patch, "workspace").is_some()
   if clear_auth { owner.comma_bridge.clear_auth_failed(connect_id) }
-  let next_group_sig = {
-    let mut s = ""
+  let next_group_opt : Option[host_connects::LiveConnectConfig] = {
+    let mut found : Option[host_connects::LiveConnectConfig] = None
     for c in host_connects::read_connects_config_path(data) {
-      if c.id == connect_id && c.kind == "group" { s = host_connects::group_scope_signature(data, c); break }
+      if c.id == connect_id && c.kind == "group" { found = Some(c); break }
     }
-    s
+    found
   }
-  let disabled_now = match base_codec::json_get(patch, "enabled") { Some(Bool(false)) => true; _ => false }
-  if disabled_now || (next_group_sig != "" && next_group_sig != prev_group_sig) {
-    owner.group_bridge.clear_auth_failed(connect_id)
+  match next_group_opt {
+    Some(ng) => {
+      let next_group_sig = host_connects::group_scope_signature(data, ng)
+      let disabled_now = prev_is_group && prev_group_enabled && !ng.enabled
+      let enabled_now = prev_is_group && !prev_group_enabled && ng.enabled
+      let sig_changed = next_group_sig != prev_group_sig
+      if disabled_now || sig_changed {
+        owner.group_bridge.clear_auth_failed(connect_id)
+        let _ = owner.group_bridge.begin_disconnect(connect_id)
+      }
+      if disabled_now || enabled_now || sig_changed {
+        match connects { Some(h) => h.register_group_status(ng); None => () }
+      }
+    }
+    None => ()
   }
   publish_overview(w, db, data, connects, owner, admin, events)
   admin_get_overview_full(w, db, data, None, connects, owner)

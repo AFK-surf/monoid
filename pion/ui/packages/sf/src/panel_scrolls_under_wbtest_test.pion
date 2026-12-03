@@ -2,11 +2,11 @@
 // source: panel_scrolls_under_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
 import "ui"
@@ -43,35 +43,35 @@ fn scrolls_under_rig(scrolls_under : Bool) -> (ui::Tester, () -> Double) {
 ///|
 test "a panel that leaves the page to scroll: the wheel over the page moves it, the panel staying open" {
   let (t, list) = scrolls_under_rig(true)
-  { let __mbt_aa_4803 = presented_drawn(); let __mbt_aa_4804 : String = "open"; if !(__mbt_aa_4803) { panic("assertion failed at panel_scrolls_under_wbtest.mbt:38: " + __mbt_aa_4804) } }
+  { let __mbt_aa_4891 = presented_drawn(); let __mbt_aa_4892 : String = "open"; if !(__mbt_aa_4891) { panic("assertion failed at panel_scrolls_under_wbtest.mbt:38: " + __mbt_aa_4892) } }
   t.wheel(600.0, 400.0, 120.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4805 = list(); let __mbt_aa_4806 = 120.0; let __mbt_aa_4807 : String = "the page under it moved"; if !(__mbt_aa_4805 == __mbt_aa_4806) { panic("assert_eq failed at panel_scrolls_under_wbtest.mbt:41" + ": " + __mbt_aa_4807) } }
-  { let __mbt_aa_4808 = presented_drawn(); let __mbt_aa_4809 : String = "the panel stays open"; if !(__mbt_aa_4808) { panic("assertion failed at panel_scrolls_under_wbtest.mbt:42: " + __mbt_aa_4809) } }
+  { let __mbt_aa_4893 = list(); let __mbt_aa_4894 = 120.0; let __mbt_aa_4895 : String = "the page under it moved"; if !(__mbt_aa_4893 == __mbt_aa_4894) { panic("assert_eq failed at panel_scrolls_under_wbtest.mbt:41" + ": " + __mbt_aa_4895) } }
+  { let __mbt_aa_4896 = presented_drawn(); let __mbt_aa_4897 : String = "the panel stays open"; if !(__mbt_aa_4896) { panic("assertion failed at panel_scrolls_under_wbtest.mbt:42: " + __mbt_aa_4897) } }
   // (a wheel on the panel, nothing in it moving by it: on to the page under it too)
   match mbt_compat::arr_last(mbt_compat::arr_filter(t.words(), fn(x) { x.0 == "面板里的话" })) {
     Some(w) => {
 
       t.wheel(w.1 + w.3 / 2.0, w.2 + w.4 / 2.0, 120.0)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_4811 = list(); let __mbt_aa_4812 = 240.0; let __mbt_aa_4813 : String = "on the panel: the page under it moved"; if !(__mbt_aa_4811 == __mbt_aa_4812) { panic("assert_eq failed at panel_scrolls_under_wbtest.mbt:47" + ": " + __mbt_aa_4813) } }
+      { let __mbt_aa_4899 = list(); let __mbt_aa_4900 = 240.0; let __mbt_aa_4901 : String = "on the panel: the page under it moved"; if !(__mbt_aa_4899 == __mbt_aa_4900) { panic("assert_eq failed at panel_scrolls_under_wbtest.mbt:47" + ": " + __mbt_aa_4901) } }
       // (a press outside it closes it, as ever)
       t.tap(600.0, 400.0)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_4814 = presented_drawn(); let __mbt_aa_4815 : String = "closed by a press outside"; if __mbt_aa_4814 { panic("assertion failed at panel_scrolls_under_wbtest.mbt:51: " + __mbt_aa_4815) } }
+      { let __mbt_aa_4902 = presented_drawn(); let __mbt_aa_4903 : String = "closed by a press outside"; if __mbt_aa_4902 { panic("assertion failed at panel_scrolls_under_wbtest.mbt:51: " + __mbt_aa_4903) } }
       presenters_reset()
     }
-    _ => { { let __mbt_aa_4810 = "no words"; panic("abort: fail at panel_scrolls_under_wbtest.mbt:44: " + __mbt_aa_4810) } }
+    _ => { { let __mbt_aa_4898 = "no words"; panic("abort: fail at panel_scrolls_under_wbtest.mbt:44: " + __mbt_aa_4898) } }
   }
 }
 
 ///|
 test "a panel as ever keeps the wheel from the page under its modal layer" {
   let (t, list) = scrolls_under_rig(false)
-  { let __mbt_aa_4816 = presented_drawn(); let __mbt_aa_4817 : String = "open"; if !(__mbt_aa_4816) { panic("assertion failed at panel_scrolls_under_wbtest.mbt:58: " + __mbt_aa_4817) } }
+  { let __mbt_aa_4904 = presented_drawn(); let __mbt_aa_4905 : String = "open"; if !(__mbt_aa_4904) { panic("assertion failed at panel_scrolls_under_wbtest.mbt:58: " + __mbt_aa_4905) } }
   t.wheel(600.0, 400.0, 120.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4818 = list(); let __mbt_aa_4819 = 0.0; let __mbt_aa_4820 : String = "kept from input"; if !(__mbt_aa_4818 == __mbt_aa_4819) { panic("assert_eq failed at panel_scrolls_under_wbtest.mbt:61" + ": " + __mbt_aa_4820) } }
+  { let __mbt_aa_4906 = list(); let __mbt_aa_4907 = 0.0; let __mbt_aa_4908 : String = "kept from input"; if !(__mbt_aa_4906 == __mbt_aa_4907) { panic("assert_eq failed at panel_scrolls_under_wbtest.mbt:61" + ": " + __mbt_aa_4908) } }
   close_all_presented()
   t.run_for(ui::move_most_ms)
   presenters_reset()

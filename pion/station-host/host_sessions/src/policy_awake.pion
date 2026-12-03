@@ -375,10 +375,10 @@ fn autoarchive_pass(w : World, db : sql_db::Db, jobs : station_jobs::JobManager,
       }
     }
     if has_up_job { continue }
-    let _ = db.run(
+    match db.run(
       "UPDATE sessions SET archived_at=?1, archived_by='auto' WHERE key=?2 AND archived_at IS NULL",
       [base_codec::json_int64(now), base_codec::json_str(key)],
-    )
+    ) { Ok(n) if n > 0 => told_session(owner, key); _ => () }
   }
 }
 

@@ -211,3 +211,39 @@ test "group bridge pending_delete flag is idempotent for worker exit finalizer" 
   debug_assert(bridge.take_pending_delete("g1"), "first take returns true")
   debug_assert(!bridge.take_pending_delete("g1"), "second take is idempotent false")
 }
+
+test "group bridge close_and_unregister_worker clears stop and ended before respawn" {
+  let bridge = GroupBridge::new()
+  let ch1 : Channel[GroupOutboundCmd] = Channel::new(4)
+  let stop1 = host_runtime::CancelToken::new()
+  let ended1 : Channel[Bool] = Channel::new(1)
+  bridge.register_worker("g1", ch1, stop1, ended1)
+  debug_assert(bridge.has_worker("g1"), "worker 1 registered")
+  let got1 = bridge.begin_disconnect("g1")
+  debug_assert(got1.is_some(), "begin_disconnect returns ended1")
+  debug_assert(host_runtime::cancelled(stop1), "begin_disconnect cancels stop1")
+  bridge.close_and_unregister_worker("g1")
+  debug_assert(!bridge.has_worker("g1"), "worker 1 unregistered")
+  debug_assert(bridge.begin_disconnect("g1").is_none(), "stop/ended cleared atomically with worker")
+  // Respawned worker 2 registers its own stop2/ended2; worker 1 signalling its own ended1 must not touch ended2.
+  let ch2 : Channel[GroupOutboundCmd] = Channel::new(4)
+  let stop2 = host_runtime::CancelToken::new()
+  let ended2 : Channel[Bool] = Channel::new(1)
+  bridge.register_worker("g1", ch2, stop2, ended2)
+  let _ = ended1.send(true)
+  match got1 {
+    Some(ch) => match ch.try_recv() {
+      Ok(Some(true)) => ()
+      _ => debug_assert(false, "ended1 delivered to caller")
+    }
+    None => debug_assert(false, "missing ended1")
+  }
+  match ended2.try_recv() {
+    Err(_) => ()
+    _ => debug_assert(false, "worker 2 ended2 untouched")
+  }
+  debug_assert(!host_runtime::cancelled(stop2), "worker 2 stop2 untouched")
+  let v0 = bridge.reconcile_ver.load()
+  bridge.reconcile_connects()
+  debug_assert(bridge.reconcile_ver.load() == v0 + 1, "reconcile_connects increments version")
+}

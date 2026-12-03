@@ -314,6 +314,11 @@ pub fn ConnectsHandle::register_channel(
   if self.box.send(ConnectsCmd::RegisterChannel(id, kind, enabled, bot_token, base_url, ch)) { let _ = ch.recv() }
 }
 
+pub fn ConnectsHandle::register_group_status(self : ConnectsHandle, cfg : LiveConnectConfig) -> Unit {
+  let key = if group_has_credentials(cfg) { cfg.group_key } else { "" }
+  self.register_channel(cfg.id, connects_proto::ConnectKind::Group, cfg.enabled, key, cfg.group_server)
+}
+
 // A connect no longer this station's (moved away or deleted): no longer listed.
 pub fn ConnectsHandle::unregister_channel(self : ConnectsHandle, id : String) -> Unit {
   let ch : Channel[Unit] = Channel::new(1)

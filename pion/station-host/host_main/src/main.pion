@@ -88,7 +88,7 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
         let path = dir + "/status.sock"
         let status = host_status_listener(path.as_cstr())
         let app_dir = opt(args,"--app").unwrap_or(".")
-        let reader = reader_of(w,app_dir)
+        let reader = export_program(w,reader_of(w,app_dir),args[0])
         let served = if status < 0 { Err("cannot open status socket") } else {
           serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader,app_dir+"/station",app_dir)
         }
@@ -151,7 +151,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let session_ready : Channel[Bool] = Channel::new(1)
   let local_admin = env_get(w,"STILLFAIL_LOCAL_ADMIN") == Some("1")
   let parts = env_get(w,"STILLFAIL_PARTS_DOOR") == Some("1")
-  let exporter = ExporterHandle::new(fs_exists(w, reader))
+  let exporter = ExporterHandle::new(true)
   let admin_events = boxes[1]
   let session_events = boxes[0]
   let upkeep = actors.upkeep
@@ -174,11 +174,23 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   scope(w, fn(owners : Scope) -> Unit {
     admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token)
     let share = host_upkeep::ShareHandle::start(w,owners,data,plane)
+    // (the copies' asks of the export, run by the export's actor once it runs: replica.pion)
+    let exports : Channel[host_upkeep::ExportAsk] = Channel::new(16)
+    let copies = host_upkeep::CopiesHandle::start(w,owners,data,plane,exports)
+    let export_cmds = exporter.cmds
+    spawn(owners, fn() -> Unit {
+      while true {
+        match exports.recv() {
+          Some(ask) => { if !export_cmds.send(Ask(ask.line,ask.reply)) { let _ = ask.reply.send(Err("replica exporter stopped")) } }
+          None => break
+        }
+      }
+    })
     let moves = host_sessions::MoveHandle::start(w,owners,data,plane,sessions,share=Some(share))
     let sess_devices = devices.clone()
     let sess_connects = connects.clone()
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),on_rig_yield=Some(token)) {
+      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -206,7 +218,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             }
             let routes = host_http::Routes::new()
             if i == 0 {
-              host_sessions::register(routes,sessions,local_admin,share=Some(share),moves=Some(moves))
+              host_sessions::register(routes,sessions,local_admin,share=Some(share),moves=Some(moves),data=data)
               host_mesh::register_peer_door(routes,plane)
               register_preview(w,routes,data,local_admin)
               register_host_routes(w,routes,data,local_admin,parts)
@@ -251,6 +263,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     } else { failed.store(1) }
     plane.input.close()
     share.stop()
+    copies.stop()
+    exports.close()
     moves.stop()
     admin_pool.stop()
     host_runtime::cancel(session_stop)

@@ -601,14 +601,46 @@ fn person_json(p : lock::Person) -> form::Json {
     ]))
     wi = wi + 1
   }
-  form::Json::Obj([
+  let out : Array[(String, form::Json)] = [
     ("sub", form::Json::Str(p.sub)),
     ("genesis", form::Json::Str(p.genesis)),
     ("head", form::Json::Str(p.head)),
     ("seq", form::Json::Num(p.seq)),
     ("devices", form::Json::Arr(j_devs)),
     ("webs", form::Json::Arr(j_webs)),
-  ])
+  ]
+  if p.recovery_pubs.length() > 0 {
+    let rps : Array[(String, form::Json)] = []
+    let entries = p.recovery_pubs.entries()
+    let mut ri = 0
+    while ri < entries.length() {
+      let (k, v) = entries[ri]
+      rps.push((k, form::Json::Str(v)))
+      ri = ri + 1
+    }
+    out.push(("recovery_pubs", form::Json::Obj(rps)))
+  }
+  if p.recovery_succeeds.length() > 0 {
+    let rss : Array[(String, form::Json)] = []
+    let entries = p.recovery_succeeds.entries()
+    let mut ri = 0
+    while ri < entries.length() {
+      let (k, xs) = entries[ri]
+      let arr : Array[form::Json] = []
+      let mut xi = 0
+      while xi < xs.length() {
+        arr.push(form::Json::Obj([
+          ("root", form::Json::Str(xs[xi].root)),
+          ("at", form::Json::Num(xs[xi].at)),
+        ]))
+        xi = xi + 1
+      }
+      rss.push((k, form::Json::Arr(arr)))
+      ri = ri + 1
+    }
+    out.push(("recovery_succeeds", form::Json::Obj(rss)))
+  }
+  form::Json::Obj(out)
 }
 
 fn chain_json(ch : lock::Chain) -> form::Json {

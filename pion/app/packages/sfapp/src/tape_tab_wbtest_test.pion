@@ -2,8 +2,8 @@
 // source: tape_tab_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 041c1726f922de3148ec8cb31b7a1d8fcb8f1ca010802e831ded56df96adad6a
@@ -65,22 +65,22 @@ fn in_window(r : (Double, Double, Double, Double), w : Double, h : Double) -> Bo
 test "中屏 with a keyboard, the page brought over the sidebar: Tab goes round only what is in the window, none of the rail's; nothing past the window's left edge read out" {
   let t = tape_chat(0, 720.0, 800.0)
   page_over(t, 720.0)
-  { let __mbt_aa_28639 = sfdesk::wide.tape_at.get(); let __mbt_aa_28640 = sfdesk::TapePane::Page; if !(__mbt_aa_28639 == __mbt_aa_28640) { panic("assert_eq failed at tape_tab_wbtest.mbt:54") } }
+  { let __mbt_aa_28654 = sfdesk::wide.tape_at.get(); let __mbt_aa_28655 = sfdesk::TapePane::Page; if !(__mbt_aa_28654 == __mbt_aa_28655) { panic("assert_eq failed at tape_tab_wbtest.mbt:54") } }
   // (the composer with the focus, as it asked it as the chat opened beside the sidebar: kept asked till the page is in
   // use, given it then)
-  { let __mbt_aa_28641 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); if !(__mbt_aa_28641 == Some("发消息")) { panic("assert_eq failed at tape_tab_wbtest.mbt:57") } }
+  { let __mbt_aa_28656 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); if !(__mbt_aa_28656 == Some("发消息")) { panic("assert_eq failed at tape_tab_wbtest.mbt:57") } }
   let stops = tab_round(t, 60)
-  { let __mbt_aa_28642 = stops.length() > 0; if !(__mbt_aa_28642) { panic("assertion failed at tape_tab_wbtest.mbt:59: expected true") } }
+  { let __mbt_aa_28657 = stops.length() > 0; if !(__mbt_aa_28657) { panic("assertion failed at tape_tab_wbtest.mbt:59: expected true") } }
   for s in stops {
-    { let __mbt_aa_28643 = in_window(s.1, 720.0, 800.0); let __mbt_aa_28644 : String = "Tab's stop \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })} is not in the window; all of them: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28643) { panic("assertion failed at tape_tab_wbtest.mbt:61: " + __mbt_aa_28644) } }
-    { let __mbt_aa_28645 = tab_rail.contains(s.0); let __mbt_aa_28646 : String = "Tab's stop \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })} is the rail's; all of them: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if __mbt_aa_28645 { panic("assertion failed at tape_tab_wbtest.mbt:62: " + __mbt_aa_28646) } }
+    { let __mbt_aa_28658 = in_window(s.1, 720.0, 800.0); let __mbt_aa_28659 : String = "Tab's stop \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })} is not in the window; all of them: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28658) { panic("assertion failed at tape_tab_wbtest.mbt:61: " + __mbt_aa_28659) } }
+    { let __mbt_aa_28660 = tab_rail.contains(s.0); let __mbt_aa_28661 : String = "Tab's stop \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })} is the rail's; all of them: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if __mbt_aa_28660 { panic("assertion failed at tape_tab_wbtest.mbt:62: " + __mbt_aa_28661) } }
   }
   // (a screen reader: nothing laid out wholly past the window's left edge read out, the rail's none of it)
   for s in t.semantics() {
     let (x, _, w, _) = s.rect
     if !s.hidden {
-      { let __mbt_aa_28647 = w > 0.0 && x + w <= 0.0; let __mbt_aa_28648 : String = "read out past the window's left edge: \{s.describe()} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if __mbt_aa_28647 { panic("assertion failed at tape_tab_wbtest.mbt:68: " + __mbt_aa_28648) } }
-      { let __mbt_aa_28649 = tab_rail.contains(s.label); let __mbt_aa_28650 : String = "the rail's read out: \{s.describe()} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if __mbt_aa_28649 { panic("assertion failed at tape_tab_wbtest.mbt:69: " + __mbt_aa_28650) } }
+      { let __mbt_aa_28662 = w > 0.0 && x + w <= 0.0; let __mbt_aa_28663 : String = "read out past the window's left edge: \{s.describe()} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if __mbt_aa_28662 { panic("assertion failed at tape_tab_wbtest.mbt:68: " + __mbt_aa_28663) } }
+      { let __mbt_aa_28664 = tab_rail.contains(s.label); let __mbt_aa_28665 : String = "the rail's read out: \{s.describe()} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if __mbt_aa_28664 { panic("assertion failed at tape_tab_wbtest.mbt:69: " + __mbt_aa_28665) } }
     }
   }
 }
@@ -88,33 +88,33 @@ test "中屏 with a keyboard, the page brought over the sidebar: Tab goes round 
 ///|
 test "中屏 with a keyboard, the sidebar in use: the rail's places gone to by Tab and read out, where they are in the window; nothing of the page beside it gone to or read out" {
   let t = tape_chat(0, 720.0, 800.0)
-  { let __mbt_aa_28651 = sfdesk::wide.tape_at.get(); let __mbt_aa_28652 = sfdesk::TapePane::Side; if !(__mbt_aa_28651 == __mbt_aa_28652) { panic("assert_eq failed at tape_tab_wbtest.mbt:77") } }
+  { let __mbt_aa_28666 = sfdesk::wide.tape_at.get(); let __mbt_aa_28667 = sfdesk::TapePane::Side; if !(__mbt_aa_28666 == __mbt_aa_28667) { panic("assert_eq failed at tape_tab_wbtest.mbt:77") } }
   // (where the page's panel begins: what shows of it, at the window's right)
   let col = sfdesk::tape_col_now(t.time())
-  { let __mbt_aa_28653 = col < 720.0; let __mbt_aa_28654 : String = "the page shows at \{mbt_compat::double_to_string(col)}"; if !(__mbt_aa_28653) { panic("assertion failed at tape_tab_wbtest.mbt:80: " + __mbt_aa_28654) } }
+  { let __mbt_aa_28668 = col < 720.0; let __mbt_aa_28669 : String = "the page shows at \{mbt_compat::double_to_string(col)}"; if !(__mbt_aa_28668) { panic("assertion failed at tape_tab_wbtest.mbt:80: " + __mbt_aa_28669) } }
   let stops = tab_round(t, 80)
   for r in tab_rail {
     match mbt_compat::arr_search_by(stops, fn(s) { s.0 == r }) {
-      Some(i) => { let __mbt_aa_28655 = in_window(stops[i].1, 720.0, 800.0); let __mbt_aa_28656 : String = "\{r} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = stops[i]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })}"; if !(__mbt_aa_28655) { panic("assertion failed at tape_tab_wbtest.mbt:84: " + __mbt_aa_28656) } }
-      None => { let __mbt_aa_28657 = "\{r} gone to by no Tab: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at tape_tab_wbtest.mbt:85: " + __mbt_aa_28657) }
+      Some(i) => { let __mbt_aa_28670 = in_window(stops[i].1, 720.0, 800.0); let __mbt_aa_28671 : String = "\{r} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = stops[i]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })}"; if !(__mbt_aa_28670) { panic("assertion failed at tape_tab_wbtest.mbt:84: " + __mbt_aa_28671) } }
+      None => { let __mbt_aa_28672 = "\{r} gone to by no Tab: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at tape_tab_wbtest.mbt:85: " + __mbt_aa_28672) }
     }
-    { let __mbt_aa_28658 = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.label == r && !s.hidden }); let __mbt_aa_28659 : String = "\{r} read out"; if !(__mbt_aa_28658) { panic("assertion failed at tape_tab_wbtest.mbt:87: " + __mbt_aa_28659) } }
+    { let __mbt_aa_28673 = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.label == r && !s.hidden }); let __mbt_aa_28674 : String = "\{r} read out"; if !(__mbt_aa_28673) { panic("assertion failed at tape_tab_wbtest.mbt:87: " + __mbt_aa_28674) } }
   }
   for s in stops {
-    { let __mbt_aa_28660 = in_window(s.1, 720.0, 800.0); let __mbt_aa_28661 : String = "Tab's stop \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })} is not in the window; all of them: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28660) { panic("assertion failed at tape_tab_wbtest.mbt:90: " + __mbt_aa_28661) } }
+    { let __mbt_aa_28675 = in_window(s.1, 720.0, 800.0); let __mbt_aa_28676 : String = "Tab's stop \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })} is not in the window; all of them: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28675) { panic("assertion failed at tape_tab_wbtest.mbt:90: " + __mbt_aa_28676) } }
     let (x, _, _, _) = s.1
     // (what shows of the page is the tape's stop that brings it over: the next test)
     if s.0 == "收起侧边栏" {
       continue
     }
-    { let __mbt_aa_28662 = x < col; let __mbt_aa_28663 : String = "Tab's stop \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })} is the page's, behind the sidebar; all of them: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28662) { panic("assertion failed at tape_tab_wbtest.mbt:96: " + __mbt_aa_28663) } }
-    { let __mbt_aa_28664 = tab_page.contains(s.0) || tab_composer.contains(s.0); let __mbt_aa_28665 : String = "Tab's stop \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })} is the page's; all of them: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if __mbt_aa_28664 { panic("assertion failed at tape_tab_wbtest.mbt:97: " + __mbt_aa_28665) } }
+    { let __mbt_aa_28677 = x < col; let __mbt_aa_28678 : String = "Tab's stop \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })} is the page's, behind the sidebar; all of them: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28677) { panic("assertion failed at tape_tab_wbtest.mbt:96: " + __mbt_aa_28678) } }
+    { let __mbt_aa_28679 = tab_page.contains(s.0) || tab_composer.contains(s.0); let __mbt_aa_28680 : String = "Tab's stop \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })} is the page's; all of them: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if __mbt_aa_28679 { panic("assertion failed at tape_tab_wbtest.mbt:97: " + __mbt_aa_28680) } }
   }
   // (a screen reader: nothing of the page read out as able to take the focus, nor having it, but what brings it over)
   for s in t.semantics() {
     let (x, _, w, _) = s.rect
     if w > 0.0 && x >= col && s.label != "收起侧边栏" && (s.focused || s.actions.contains(.Focus)) {
-      { let __mbt_aa_28666 = "the page's read out as taking the focus behind the sidebar: \{s.describe()} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = s.actions; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at tape_tab_wbtest.mbt:103: " + __mbt_aa_28666) }
+      { let __mbt_aa_28681 = "the page's read out as taking the focus behind the sidebar: \{s.describe()} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = s.actions; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at tape_tab_wbtest.mbt:103: " + __mbt_aa_28681) }
     }
   }
 }
@@ -123,14 +123,14 @@ test "中屏 with a keyboard, the sidebar in use: the rail's places gone to by T
 test "中屏 with a keyboard, the page brought over: its composer with the focus, its bar's buttons gone to by Tab and read out" {
   let t = tape_chat(0, 720.0, 800.0)
   page_over(t, 720.0)
-  { let __mbt_aa_28667 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); if !(__mbt_aa_28667 == Some("发消息")) { panic("assert_eq failed at tape_tab_wbtest.mbt:112") } }
+  { let __mbt_aa_28682 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); if !(__mbt_aa_28682 == Some("发消息")) { panic("assert_eq failed at tape_tab_wbtest.mbt:112") } }
   let stops = tab_round(t, 60)
   for r in tab_page {
     match mbt_compat::arr_search_by(stops, fn(s) { s.0 == r }) {
-      Some(i) => { let __mbt_aa_28668 = in_window(stops[i].1, 720.0, 800.0); let __mbt_aa_28669 : String = "\{r} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = stops[i]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })}"; if !(__mbt_aa_28668) { panic("assertion failed at tape_tab_wbtest.mbt:116: " + __mbt_aa_28669) } }
-      None => { let __mbt_aa_28670 = "\{r} gone to by no Tab: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at tape_tab_wbtest.mbt:117: " + __mbt_aa_28670) }
+      Some(i) => { let __mbt_aa_28683 = in_window(stops[i].1, 720.0, 800.0); let __mbt_aa_28684 : String = "\{r} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = stops[i]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })}"; if !(__mbt_aa_28683) { panic("assertion failed at tape_tab_wbtest.mbt:116: " + __mbt_aa_28684) } }
+      None => { let __mbt_aa_28685 = "\{r} gone to by no Tab: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at tape_tab_wbtest.mbt:117: " + __mbt_aa_28685) }
     }
-    { let __mbt_aa_28671 = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.label == r && !s.hidden }); let __mbt_aa_28672 : String = "\{r} read out"; if !(__mbt_aa_28671) { panic("assertion failed at tape_tab_wbtest.mbt:119: " + __mbt_aa_28672) } }
+    { let __mbt_aa_28686 = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.label == r && !s.hidden }); let __mbt_aa_28687 : String = "\{r} read out"; if !(__mbt_aa_28686) { panic("assertion failed at tape_tab_wbtest.mbt:119: " + __mbt_aa_28687) } }
   }
 }
 
@@ -138,73 +138,73 @@ test "中屏 with a keyboard, the page brought over: its composer with the focus
 test "中屏 with a keyboard: the composer with the focus as the sidebar is asked over lets it go at that moment; the page asked back, its own take it from that moment" {
   let t = tape_chat(0, 720.0, 800.0)
   page_over(t, 720.0)
-  { let __mbt_aa_28673 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); if !(__mbt_aa_28673 == Some("发消息")) { panic("assert_eq failed at tape_tab_wbtest.mbt:127") } }
+  { let __mbt_aa_28688 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); if !(__mbt_aa_28688 == Some("发消息")) { panic("assert_eq failed at tape_tab_wbtest.mbt:127") } }
   let side = covers_said(t, "展开侧边栏")
-  { let __mbt_aa_28674 = side.length(); let __mbt_aa_28675 = 1; if !(__mbt_aa_28674 == __mbt_aa_28675) { panic("assert_eq failed at tape_tab_wbtest.mbt:129") } }
+  { let __mbt_aa_28689 = side.length(); let __mbt_aa_28690 = 1; if !(__mbt_aa_28689 == __mbt_aa_28690) { panic("assert_eq failed at tape_tab_wbtest.mbt:129") } }
   t.advance(between_frames_ms)
   t.ctx().ask_action(side[0], .Activate)
-  { let __mbt_aa_28676 = sfdesk::wide.tape_at.get(); let __mbt_aa_28677 = sfdesk::TapePane::Side; if !(__mbt_aa_28676 == __mbt_aa_28677) { panic("assert_eq failed at tape_tab_wbtest.mbt:132") } }
-  { let __mbt_aa_28678 = tab_composer.contains(mbt_compat::opt_map(t.focused(), fn(s) { s.label }).unwrap_or("")); let __mbt_aa_28679 : String = "the focus kept: \{t.focus_said()}"; if __mbt_aa_28678 { panic("assertion failed at tape_tab_wbtest.mbt:133: " + __mbt_aa_28679) } }
+  { let __mbt_aa_28691 = sfdesk::wide.tape_at.get(); let __mbt_aa_28692 = sfdesk::TapePane::Side; if !(__mbt_aa_28691 == __mbt_aa_28692) { panic("assert_eq failed at tape_tab_wbtest.mbt:132") } }
+  { let __mbt_aa_28693 = tab_composer.contains(mbt_compat::opt_map(t.focused(), fn(s) { s.label }).unwrap_or("")); let __mbt_aa_28694 : String = "the focus kept: \{t.focus_said()}"; if __mbt_aa_28693 { panic("assertion failed at tape_tab_wbtest.mbt:133: " + __mbt_aa_28694) } }
   for r in tab_page {
-    { let __mbt_aa_28680 = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.label == r && s.actions.contains(.Focus) }); let __mbt_aa_28681 : String = "\{r} read out as taking the focus as the sidebar is asked over"; if __mbt_aa_28680 { panic("assertion failed at tape_tab_wbtest.mbt:135: " + __mbt_aa_28681) } }
+    { let __mbt_aa_28695 = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.label == r && s.actions.contains(.Focus) }); let __mbt_aa_28696 : String = "\{r} read out as taking the focus as the sidebar is asked over"; if __mbt_aa_28695 { panic("assertion failed at tape_tab_wbtest.mbt:135: " + __mbt_aa_28696) } }
   }
   t.run_for(ui::move_most_ms)
   // the page asked back: its own read out and taking presses at that moment
   let page = covers_said(t, "收起侧边栏")
-  { let __mbt_aa_28682 = page.length(); let __mbt_aa_28683 = 1; if !(__mbt_aa_28682 == __mbt_aa_28683) { panic("assert_eq failed at tape_tab_wbtest.mbt:140") } }
+  { let __mbt_aa_28697 = page.length(); let __mbt_aa_28698 = 1; if !(__mbt_aa_28697 == __mbt_aa_28698) { panic("assert_eq failed at tape_tab_wbtest.mbt:140") } }
   t.advance(between_frames_ms)
   t.ctx().ask_action(page[0], .Activate)
-  { let __mbt_aa_28684 = sfdesk::wide.tape_at.get(); let __mbt_aa_28685 = sfdesk::TapePane::Page; if !(__mbt_aa_28684 == __mbt_aa_28685) { panic("assert_eq failed at tape_tab_wbtest.mbt:143") } }
+  { let __mbt_aa_28699 = sfdesk::wide.tape_at.get(); let __mbt_aa_28700 = sfdesk::TapePane::Page; if !(__mbt_aa_28699 == __mbt_aa_28700) { panic("assert_eq failed at tape_tab_wbtest.mbt:143") } }
   // (the bar's, the tree's: at that moment)
   for r in tab_page {
     let said = mbt_compat::arr_filter(t.semantics(), fn(s) { s.label == r && s.actions.contains(.Focus) })
-    { let __mbt_aa_28686 = said.length() > 0; let __mbt_aa_28687 : String = "\{r} as the page is asked back: not read out as taking the focus"; if !(__mbt_aa_28686) { panic("assertion failed at tape_tab_wbtest.mbt:147: " + __mbt_aa_28687) } }
+    { let __mbt_aa_28701 = said.length() > 0; let __mbt_aa_28702 : String = "\{r} as the page is asked back: not read out as taking the focus"; if !(__mbt_aa_28701) { panic("assertion failed at tape_tab_wbtest.mbt:147: " + __mbt_aa_28702) } }
   }
 }
 
 ///|
 test "大屏 with a keyboard: the rail's places gone to by Tab and read out, as ever" {
   let t = tape_chat(0, 1200.0, 800.0)
-  { let __mbt_aa_28688 = sfdesk::wide.tape.get(); if __mbt_aa_28688 { panic("assertion failed at tape_tab_wbtest.mbt:154: expected false") } }
+  { let __mbt_aa_28703 = sfdesk::wide.tape.get(); if __mbt_aa_28703 { panic("assertion failed at tape_tab_wbtest.mbt:154: expected false") } }
   let stops = tab_round(t, 80)
   for r in tab_rail {
     match mbt_compat::arr_search_by(stops, fn(s) { s.0 == r }) {
-      Some(i) => { let __mbt_aa_28689 = in_window(stops[i].1, 1200.0, 800.0); let __mbt_aa_28690 : String = "\{r} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = stops[i]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })}"; if !(__mbt_aa_28689) { panic("assertion failed at tape_tab_wbtest.mbt:158: " + __mbt_aa_28690) } }
-      None => { let __mbt_aa_28691 = "\{r} gone to by no Tab: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at tape_tab_wbtest.mbt:159: " + __mbt_aa_28691) }
+      Some(i) => { let __mbt_aa_28704 = in_window(stops[i].1, 1200.0, 800.0); let __mbt_aa_28705 : String = "\{r} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = stops[i]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })}"; if !(__mbt_aa_28704) { panic("assertion failed at tape_tab_wbtest.mbt:158: " + __mbt_aa_28705) } }
+      None => { let __mbt_aa_28706 = "\{r} gone to by no Tab: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at tape_tab_wbtest.mbt:159: " + __mbt_aa_28706) }
     }
-    { let __mbt_aa_28692 = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.label == r && !s.hidden }); let __mbt_aa_28693 : String = "\{r} read out"; if !(__mbt_aa_28692) { panic("assertion failed at tape_tab_wbtest.mbt:161: " + __mbt_aa_28693) } }
+    { let __mbt_aa_28707 = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.label == r && !s.hidden }); let __mbt_aa_28708 : String = "\{r} read out"; if !(__mbt_aa_28707) { panic("assertion failed at tape_tab_wbtest.mbt:161: " + __mbt_aa_28708) } }
   }
 }
 
 ///|
 test "中屏 with a keyboard: the rail's place with the focus as the page is asked over lets it go at that moment, none of the rail's able to take it as the tape goes; the sidebar asked back, the rail's take it from that moment" {
   let t = tape_chat(0, 720.0, 800.0)
-  { let __mbt_aa_28694 = sfdesk::wide.tape_at.get(); let __mbt_aa_28695 = sfdesk::TapePane::Side; if !(__mbt_aa_28694 == __mbt_aa_28695) { panic("assert_eq failed at tape_tab_wbtest.mbt:168") } }
+  { let __mbt_aa_28709 = sfdesk::wide.tape_at.get(); let __mbt_aa_28710 = sfdesk::TapePane::Side; if !(__mbt_aa_28709 == __mbt_aa_28710) { panic("assert_eq failed at tape_tab_wbtest.mbt:168") } }
   t.act(.Button, .Focus, label="待处理")
-  { let __mbt_aa_28696 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); if !(__mbt_aa_28696 == Some("待处理")) { panic("assert_eq failed at tape_tab_wbtest.mbt:170") } }
+  { let __mbt_aa_28711 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); if !(__mbt_aa_28711 == Some("待处理")) { panic("assert_eq failed at tape_tab_wbtest.mbt:170") } }
   // the page asked over by a screen reader's press of its cover, between frames: at that moment, no frame drawn since
   let page = covers_said(t, "收起侧边栏")
-  { let __mbt_aa_28697 = page.length(); let __mbt_aa_28698 = 1; if !(__mbt_aa_28697 == __mbt_aa_28698) { panic("assert_eq failed at tape_tab_wbtest.mbt:173") } }
+  { let __mbt_aa_28712 = page.length(); let __mbt_aa_28713 = 1; if !(__mbt_aa_28712 == __mbt_aa_28713) { panic("assert_eq failed at tape_tab_wbtest.mbt:173") } }
   t.advance(between_frames_ms)
   t.ctx().ask_action(page[0], .Activate)
-  { let __mbt_aa_28699 = sfdesk::wide.tape_at.get(); let __mbt_aa_28700 = sfdesk::TapePane::Page; if !(__mbt_aa_28699 == __mbt_aa_28700) { panic("assert_eq failed at tape_tab_wbtest.mbt:176") } }
-  { let __mbt_aa_28701 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }) == Some("待处理"); let __mbt_aa_28702 : String = "the focus kept: \{t.focus_said()}"; if __mbt_aa_28701 { panic("assertion failed at tape_tab_wbtest.mbt:177: " + __mbt_aa_28702) } }
+  { let __mbt_aa_28714 = sfdesk::wide.tape_at.get(); let __mbt_aa_28715 = sfdesk::TapePane::Page; if !(__mbt_aa_28714 == __mbt_aa_28715) { panic("assert_eq failed at tape_tab_wbtest.mbt:176") } }
+  { let __mbt_aa_28716 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }) == Some("待处理"); let __mbt_aa_28717 : String = "the focus kept: \{t.focus_said()}"; if __mbt_aa_28716 { panic("assertion failed at tape_tab_wbtest.mbt:177: " + __mbt_aa_28717) } }
   // (as the tape goes, none of the rail's able to take the focus; no Tab pressed here: the page's bar, coming with it,
   // is past the window's right edge at this moment, where the Tester stops a key that moves the focus onto it,
   // tester_focus_off.mbt)
   for r in tab_rail {
-    { let __mbt_aa_28703 = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.label == r && s.actions.contains(.Focus) }); let __mbt_aa_28704 : String = "\{r} able to take the focus as the tape goes"; if __mbt_aa_28703 { panic("assertion failed at tape_tab_wbtest.mbt:182: " + __mbt_aa_28704) } }
+    { let __mbt_aa_28718 = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.label == r && s.actions.contains(.Focus) }); let __mbt_aa_28719 : String = "\{r} able to take the focus as the tape goes"; if __mbt_aa_28718 { panic("assertion failed at tape_tab_wbtest.mbt:182: " + __mbt_aa_28719) } }
   }
   t.run_for(ui::move_most_ms)
   // the sidebar asked back by its cover's press: the rail's take the focus at that moment, read out
   let side = covers_said(t, "展开侧边栏")
-  { let __mbt_aa_28705 = side.length(); let __mbt_aa_28706 = 1; if !(__mbt_aa_28705 == __mbt_aa_28706) { panic("assert_eq failed at tape_tab_wbtest.mbt:187") } }
+  { let __mbt_aa_28720 = side.length(); let __mbt_aa_28721 = 1; if !(__mbt_aa_28720 == __mbt_aa_28721) { panic("assert_eq failed at tape_tab_wbtest.mbt:187") } }
   t.advance(between_frames_ms)
   t.ctx().ask_action(side[0], .Activate)
-  { let __mbt_aa_28707 = sfdesk::wide.tape_at.get(); let __mbt_aa_28708 = sfdesk::TapePane::Side; if !(__mbt_aa_28707 == __mbt_aa_28708) { panic("assert_eq failed at tape_tab_wbtest.mbt:190") } }
+  { let __mbt_aa_28722 = sfdesk::wide.tape_at.get(); let __mbt_aa_28723 = sfdesk::TapePane::Side; if !(__mbt_aa_28722 == __mbt_aa_28723) { panic("assert_eq failed at tape_tab_wbtest.mbt:190") } }
   for r in tab_rail {
     let said = mbt_compat::arr_filter(t.semantics(), fn(s) { s.label == r && !s.hidden && s.actions.contains(.Focus) })
-    { let __mbt_aa_28709 = said.length() > 0; let __mbt_aa_28710 : String = "\{r} as the sidebar is asked back: not read out as taking the focus"; if !(__mbt_aa_28709) { panic("assertion failed at tape_tab_wbtest.mbt:193: " + __mbt_aa_28710) } }
+    { let __mbt_aa_28724 = said.length() > 0; let __mbt_aa_28725 : String = "\{r} as the sidebar is asked back: not read out as taking the focus"; if !(__mbt_aa_28724) { panic("assertion failed at tape_tab_wbtest.mbt:193: " + __mbt_aa_28725) } }
   }
   // (no frame at rest drawn with a rail's place holding the focus: its ring breaks the corner rule there, on the
   // window too, a fault of its own not this file's (rt1-2): "a box in 「星 个」 (at 19,33 30×30, node 205) (corner 15) in
@@ -212,28 +212,28 @@ test "中屏 with a keyboard: the rail's place with the focus as the page is ask
   t.run_for(ui::move_most_ms)
   let stops = tab_round(t, 80)
   for r in tab_rail {
-    { let __mbt_aa_28711 = mbt_compat::arr_iter(stops).any(fn(s) { s.0 == r }); let __mbt_aa_28712 : String = "\{r} gone to by no Tab: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28711) { panic("assertion failed at tape_tab_wbtest.mbt:201: " + __mbt_aa_28712) } }
+    { let __mbt_aa_28726 = mbt_compat::arr_iter(stops).any(fn(s) { s.0 == r }); let __mbt_aa_28727 : String = "\{r} gone to by no Tab: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28726) { panic("assertion failed at tape_tab_wbtest.mbt:201: " + __mbt_aa_28727) } }
   }
 }
 
 ///|
 test "中屏 with a finger: what shows of the page tapped brings it over, what shows of the sidebar tapped brings it back, nothing under either pressed" {
   let t = tape_chat(2, 750.0, 830.0, width="medium", height="medium")
-  { let __mbt_aa_28713 = sfdesk::wide.tape_at.get(); let __mbt_aa_28714 = sfdesk::TapePane::Side; if !(__mbt_aa_28713 == __mbt_aa_28714) { panic("assert_eq failed at tape_tab_wbtest.mbt:208") } }
-  { let __mbt_aa_28715 = on_first_chat(); if !(__mbt_aa_28715) { panic("assertion failed at tape_tab_wbtest.mbt:209: expected true") } }
+  { let __mbt_aa_28728 = sfdesk::wide.tape_at.get(); let __mbt_aa_28729 = sfdesk::TapePane::Side; if !(__mbt_aa_28728 == __mbt_aa_28729) { panic("assert_eq failed at tape_tab_wbtest.mbt:208") } }
+  { let __mbt_aa_28730 = on_first_chat(); if !(__mbt_aa_28730) { panic("assertion failed at tape_tab_wbtest.mbt:209: expected true") } }
   page_over(t, 750.0)
-  { let __mbt_aa_28716 = sfdesk::wide.tape_at.get(); let __mbt_aa_28717 = sfdesk::TapePane::Page; if !(__mbt_aa_28716 == __mbt_aa_28717) { panic("assert_eq failed at tape_tab_wbtest.mbt:211") } }
-  { let __mbt_aa_28718 = on_first_chat(); if !(__mbt_aa_28718) { panic("assertion failed at tape_tab_wbtest.mbt:212: expected true") } }
+  { let __mbt_aa_28731 = sfdesk::wide.tape_at.get(); let __mbt_aa_28732 = sfdesk::TapePane::Page; if !(__mbt_aa_28731 == __mbt_aa_28732) { panic("assert_eq failed at tape_tab_wbtest.mbt:211") } }
+  { let __mbt_aa_28733 = on_first_chat(); if !(__mbt_aa_28733) { panic("assertion failed at tape_tab_wbtest.mbt:212: expected true") } }
   t.tap(sfdesk::tape_shows / 2.0, 400.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28719 = sfdesk::wide.tape_at.get(); let __mbt_aa_28720 = sfdesk::TapePane::Side; if !(__mbt_aa_28719 == __mbt_aa_28720) { panic("assert_eq failed at tape_tab_wbtest.mbt:215") } }
-  { let __mbt_aa_28721 = on_first_chat(); let __mbt_aa_28722 : String = "what was under the sidebar's strip pressed"; if !(__mbt_aa_28721) { panic("assertion failed at tape_tab_wbtest.mbt:216: " + __mbt_aa_28722) } }
+  { let __mbt_aa_28734 = sfdesk::wide.tape_at.get(); let __mbt_aa_28735 = sfdesk::TapePane::Side; if !(__mbt_aa_28734 == __mbt_aa_28735) { panic("assert_eq failed at tape_tab_wbtest.mbt:215") } }
+  { let __mbt_aa_28736 = on_first_chat(); let __mbt_aa_28737 : String = "what was under the sidebar's strip pressed"; if !(__mbt_aa_28736) { panic("assertion failed at tape_tab_wbtest.mbt:216: " + __mbt_aa_28737) } }
 }
 
 ///|
 test "中屏 with a keyboard, the sidebar in use: what shows of the page is a stop of Tab's after the sidebar's own, in the window; Enter brings the page over, the composer with the focus; ⌘[ the sidebar back, the focus none, Tab's first stop the sidebar's" {
   let t = tape_chat(0, 720.0, 800.0)
-  { let __mbt_aa_28723 = sfdesk::wide.tape_at.get(); let __mbt_aa_28724 = sfdesk::TapePane::Side; if !(__mbt_aa_28723 == __mbt_aa_28724) { panic("assert_eq failed at tape_tab_wbtest.mbt:222") } }
+  { let __mbt_aa_28738 = sfdesk::wide.tape_at.get(); let __mbt_aa_28739 = sfdesk::TapePane::Side; if !(__mbt_aa_28738 == __mbt_aa_28739) { panic("assert_eq failed at tape_tab_wbtest.mbt:222") } }
   // (one round: from the first stop Tab came to, the focus none at first, to it again)
   let all = tab_round(t, 80)
   let stops = []
@@ -247,40 +247,40 @@ test "中屏 with a keyboard, the sidebar in use: what shows of the page is a st
   match at {
     Some(k) => {
 
-      { let __mbt_aa_28726 = in_window(stops[k].1, 720.0, 800.0); let __mbt_aa_28727 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = stops[k]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })}"; if !(__mbt_aa_28726) { panic("assertion failed at tape_tab_wbtest.mbt:234: " + __mbt_aa_28727) } }
+      { let __mbt_aa_28741 = in_window(stops[k].1, 720.0, 800.0); let __mbt_aa_28742 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = stops[k]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })}"; if !(__mbt_aa_28741) { panic("assertion failed at tape_tab_wbtest.mbt:234: " + __mbt_aa_28742) } }
       // (after the sidebar's own: the last of them before it, none of theirs after it in the round)
       let col = sfdesk::tape_col_now(t.time())
       for i, s in stops {
         let (x, _, _, _) = s.1
         if i > k && x < col {
-          { let __mbt_aa_28728 = "the sidebar's \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })} after 收起侧边栏 in the round: \{""}"; panic("abort: fail at tape_tab_wbtest.mbt:240: " + __mbt_aa_28728) }
+          { let __mbt_aa_28743 = "the sidebar's \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }]) })} after 收起侧边栏 in the round: \{""}"; panic("abort: fail at tape_tab_wbtest.mbt:240: " + __mbt_aa_28743) }
         }
       }
-      { let __mbt_aa_28729 = mbt_compat::arr_iter(mbt_compat::array_slice_clamp(stops, 0, k)).any(fn(s) { s.0 == "新建对话" }); let __mbt_aa_28730 : String = "the sidebar's before it: \{""}"; if !(__mbt_aa_28729) { panic("assertion failed at tape_tab_wbtest.mbt:243: " + __mbt_aa_28730) } }
+      { let __mbt_aa_28744 = mbt_compat::arr_iter(mbt_compat::array_slice_clamp(stops, 0, k)).any(fn(s) { s.0 == "新建对话" }); let __mbt_aa_28745 : String = "the sidebar's before it: \{""}"; if !(__mbt_aa_28744) { panic("assertion failed at tape_tab_wbtest.mbt:243: " + __mbt_aa_28745) } }
       // (gone to again, Enter: the page over, its composer with the focus, in the window)
       while mbt_compat::opt_map(t.focused(), fn(s) { s.label }) != Some("收起侧边栏") {
         t.tab()
       }
       t.enter()
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_28731 = sfdesk::wide.tape_at.get(); let __mbt_aa_28732 = sfdesk::TapePane::Page; if !(__mbt_aa_28731 == __mbt_aa_28732) { panic("assert_eq failed at tape_tab_wbtest.mbt:250") } }
-      { let __mbt_aa_28733 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_28734 : String = "the focus: \{t.focus_said()}"; if !(__mbt_aa_28733 == Some("发消息")) { panic("assert_eq failed at tape_tab_wbtest.mbt:251" + ": " + __mbt_aa_28734) } }
-      { let __mbt_aa_28735 = in_window(mbt_compat::opt_unwrap(t.focused()).rect, 720.0, 800.0); let __mbt_aa_28736 : String = "the composer: \{t.focus_said()}"; if !(__mbt_aa_28735) { panic("assertion failed at tape_tab_wbtest.mbt:252: " + __mbt_aa_28736) } }
+      { let __mbt_aa_28746 = sfdesk::wide.tape_at.get(); let __mbt_aa_28747 = sfdesk::TapePane::Page; if !(__mbt_aa_28746 == __mbt_aa_28747) { panic("assert_eq failed at tape_tab_wbtest.mbt:250") } }
+      { let __mbt_aa_28748 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_28749 : String = "the focus: \{t.focus_said()}"; if !(__mbt_aa_28748 == Some("发消息")) { panic("assert_eq failed at tape_tab_wbtest.mbt:251" + ": " + __mbt_aa_28749) } }
+      { let __mbt_aa_28750 = in_window(mbt_compat::opt_unwrap(t.focused()).rect, 720.0, 800.0); let __mbt_aa_28751 : String = "the composer: \{t.focus_said()}"; if !(__mbt_aa_28750) { panic("assertion failed at tape_tab_wbtest.mbt:252: " + __mbt_aa_28751) } }
       // ⌘[: the sidebar back, the focus none; Tab's first stop the sidebar's, in the window
       t.key_named("cmd+[") |> ignore
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_28737 = sfdesk::wide.tape_at.get(); let __mbt_aa_28738 = sfdesk::TapePane::Side; if !(__mbt_aa_28737 == __mbt_aa_28738) { panic("assert_eq failed at tape_tab_wbtest.mbt:256") } }
-      { let __mbt_aa_28739 = t.focus_said(); let __mbt_aa_28740 = "none"; if !(__mbt_aa_28739 == __mbt_aa_28740) { panic("assert_eq failed at tape_tab_wbtest.mbt:257") } }
+      { let __mbt_aa_28752 = sfdesk::wide.tape_at.get(); let __mbt_aa_28753 = sfdesk::TapePane::Side; if !(__mbt_aa_28752 == __mbt_aa_28753) { panic("assert_eq failed at tape_tab_wbtest.mbt:256") } }
+      { let __mbt_aa_28754 = t.focus_said(); let __mbt_aa_28755 = "none"; if !(__mbt_aa_28754 == __mbt_aa_28755) { panic("assert_eq failed at tape_tab_wbtest.mbt:257") } }
       t.tab()
       match t.focused() {
         Some(s) => {
           let (x, _, _, _) = s.rect
-          { let __mbt_aa_28741 = in_window(s.rect, 720.0, 800.0) && x < sfdesk::tape_col_now(t.time()); let __mbt_aa_28742 : String = "Tab's first stop: \{t.focus_said()}"; if !(__mbt_aa_28741) { panic("assertion failed at tape_tab_wbtest.mbt:262: " + __mbt_aa_28742) } }
+          { let __mbt_aa_28756 = in_window(s.rect, 720.0, 800.0) && x < sfdesk::tape_col_now(t.time()); let __mbt_aa_28757 : String = "Tab's first stop: \{t.focus_said()}"; if !(__mbt_aa_28756) { panic("assertion failed at tape_tab_wbtest.mbt:262: " + __mbt_aa_28757) } }
         }
-        Option::None => { let __mbt_aa_28743 = "Tab went to nothing"; panic("abort: fail at tape_tab_wbtest.mbt:264: " + __mbt_aa_28743) }
+        Option::None => { let __mbt_aa_28758 = "Tab went to nothing"; panic("abort: fail at tape_tab_wbtest.mbt:264: " + __mbt_aa_28758) }
       }
     }
-    _ => { { let __mbt_aa_28725 = "收起侧边栏 gone to by no Tab: \{""}"; panic("abort: fail at tape_tab_wbtest.mbt:233: " + __mbt_aa_28725) } }
+    _ => { { let __mbt_aa_28740 = "收起侧边栏 gone to by no Tab: \{""}"; panic("abort: fail at tape_tab_wbtest.mbt:233: " + __mbt_aa_28740) } }
   }
 }
 
@@ -290,23 +290,23 @@ test "中屏 with a keyboard, the page in use: ⌥↓ the chat after it in the p
   page_over(t, 720.0)
   t.key_named("alt+down") |> ignore
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28744 = sfdesk::wide.tape_at.get(); let __mbt_aa_28745 = sfdesk::TapePane::Page; if !(__mbt_aa_28744 == __mbt_aa_28745) { panic("assert_eq failed at tape_tab_wbtest.mbt:274") } }
-  { let __mbt_aa_28746 = on_first_chat(); let __mbt_aa_28747 : String = "the chat after it not opened"; if __mbt_aa_28746 { panic("assertion failed at tape_tab_wbtest.mbt:275: " + __mbt_aa_28747) } }
-  { let __mbt_aa_28748 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_28749 : String = "the focus: \{t.focus_said()}"; if !(__mbt_aa_28748 == Some("发消息")) { panic("assert_eq failed at tape_tab_wbtest.mbt:276" + ": " + __mbt_aa_28749) } }
+  { let __mbt_aa_28759 = sfdesk::wide.tape_at.get(); let __mbt_aa_28760 = sfdesk::TapePane::Page; if !(__mbt_aa_28759 == __mbt_aa_28760) { panic("assert_eq failed at tape_tab_wbtest.mbt:274") } }
+  { let __mbt_aa_28761 = on_first_chat(); let __mbt_aa_28762 : String = "the chat after it not opened"; if __mbt_aa_28761 { panic("assertion failed at tape_tab_wbtest.mbt:275: " + __mbt_aa_28762) } }
+  { let __mbt_aa_28763 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_28764 : String = "the focus: \{t.focus_said()}"; if !(__mbt_aa_28763 == Some("发消息")) { panic("assert_eq failed at tape_tab_wbtest.mbt:276" + ": " + __mbt_aa_28764) } }
 }
 
 ///|
 test "中屏 with a keyboard, the sidebar in use, a chat open: Space (按空格输入) brings the page over at that moment, its composer with the focus, in the window; nothing of the sidebar keeps it" {
   let t = tape_chat(0, 720.0, 800.0)
-  { let __mbt_aa_28750 = sfdesk::wide.tape_at.get(); let __mbt_aa_28751 = sfdesk::TapePane::Side; if !(__mbt_aa_28750 == __mbt_aa_28751) { panic("assert_eq failed at tape_tab_wbtest.mbt:282") } }
+  { let __mbt_aa_28765 = sfdesk::wide.tape_at.get(); let __mbt_aa_28766 = sfdesk::TapePane::Side; if !(__mbt_aa_28765 == __mbt_aa_28766) { panic("assert_eq failed at tape_tab_wbtest.mbt:282") } }
   t.key(ui::key_space)
-  { let __mbt_aa_28752 = sfdesk::wide.tape_at.get(); let __mbt_aa_28753 = sfdesk::TapePane::Page; if !(__mbt_aa_28752 == __mbt_aa_28753) { panic("assert_eq failed at tape_tab_wbtest.mbt:284") } }
+  { let __mbt_aa_28767 = sfdesk::wide.tape_at.get(); let __mbt_aa_28768 = sfdesk::TapePane::Page; if !(__mbt_aa_28767 == __mbt_aa_28768) { panic("assert_eq failed at tape_tab_wbtest.mbt:284") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28754 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_28755 : String = "the focus: \{t.focus_said()}"; if !(__mbt_aa_28754 == Some("发消息")) { panic("assert_eq failed at tape_tab_wbtest.mbt:286" + ": " + __mbt_aa_28755) } }
-  { let __mbt_aa_28756 = in_window(mbt_compat::opt_unwrap(t.focused()).rect, 720.0, 800.0); let __mbt_aa_28757 : String = "the composer: \{t.focus_said()}"; if !(__mbt_aa_28756) { panic("assertion failed at tape_tab_wbtest.mbt:287: " + __mbt_aa_28757) } }
+  { let __mbt_aa_28769 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_28770 : String = "the focus: \{t.focus_said()}"; if !(__mbt_aa_28769 == Some("发消息")) { panic("assert_eq failed at tape_tab_wbtest.mbt:286" + ": " + __mbt_aa_28770) } }
+  { let __mbt_aa_28771 = in_window(mbt_compat::opt_unwrap(t.focused()).rect, 720.0, 800.0); let __mbt_aa_28772 : String = "the composer: \{t.focus_said()}"; if !(__mbt_aa_28771) { panic("assertion failed at tape_tab_wbtest.mbt:287: " + __mbt_aa_28772) } }
   for s in t.semantics() {
     if s.focused && s.label != "发消息" {
-      { let __mbt_aa_28758 = "the focus kept by \{s.describe()} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; panic("abort: fail at tape_tab_wbtest.mbt:290: " + __mbt_aa_28758) }
+      { let __mbt_aa_28773 = "the focus kept by \{s.describe()} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; panic("abort: fail at tape_tab_wbtest.mbt:290: " + __mbt_aa_28773) }
     }
   }
 }
@@ -314,20 +314,20 @@ test "中屏 with a keyboard, the sidebar in use, a chat open: Space (按空格�
 ///|
 test "中屏 with a keyboard, the sidebar in use and a sidebar control focused: Space cannot focus the composer, so 按空格输入 is hidden" {
   let t = tape_chat(0, 720.0, 800.0)
-  { let __mbt_aa_28759 = sfdesk::wide.tape_at.get(); let __mbt_aa_28760 = sfdesk::TapePane::Side; if !(__mbt_aa_28759 == __mbt_aa_28760) { panic("assert_eq failed at tape_tab_wbtest.mbt:298") } }
-  { let __mbt_aa_28761 = t.find("按空格输入") is Some(_); let __mbt_aa_28762 : String = "unfocused sidebar: 按空格输入 shown"; if !(__mbt_aa_28761) { panic("assertion failed at tape_tab_wbtest.mbt:299: " + __mbt_aa_28762) } }
+  { let __mbt_aa_28774 = sfdesk::wide.tape_at.get(); let __mbt_aa_28775 = sfdesk::TapePane::Side; if !(__mbt_aa_28774 == __mbt_aa_28775) { panic("assert_eq failed at tape_tab_wbtest.mbt:298") } }
+  { let __mbt_aa_28776 = t.find("按空格输入") is Some(_); let __mbt_aa_28777 : String = "unfocused sidebar: 按空格输入 shown"; if !(__mbt_aa_28776) { panic("assertion failed at tape_tab_wbtest.mbt:299: " + __mbt_aa_28777) } }
   t.act(.Button, .Focus, label="待处理")
   t.draw()
-  { let __mbt_aa_28763 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_28764 : String = "a sidebar control has focus"; if !(__mbt_aa_28763 == Some("待处理")) { panic("assert_eq failed at tape_tab_wbtest.mbt:302" + ": " + __mbt_aa_28764) } }
-  { let __mbt_aa_28765 = t.find("按空格输入") is Option::None; let __mbt_aa_28766 : String = "with sidebar control focused, 按空格输入 must be hidden"; if !(__mbt_aa_28765) { panic("assertion failed at tape_tab_wbtest.mbt:303: " + __mbt_aa_28766) } }
+  { let __mbt_aa_28778 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_28779 : String = "a sidebar control has focus"; if !(__mbt_aa_28778 == Some("待处理")) { panic("assert_eq failed at tape_tab_wbtest.mbt:302" + ": " + __mbt_aa_28779) } }
+  { let __mbt_aa_28780 = t.find("按空格输入") is Option::None; let __mbt_aa_28781 : String = "with sidebar control focused, 按空格输入 must be hidden"; if !(__mbt_aa_28780) { panic("assertion failed at tape_tab_wbtest.mbt:303: " + __mbt_aa_28781) } }
   t.ctx().blur()
   t.draw()
-  { let __mbt_aa_28767 = t.find("按空格输入") is Some(_); let __mbt_aa_28768 : String = "after blur, 按空格输入 returns"; if !(__mbt_aa_28767) { panic("assertion failed at tape_tab_wbtest.mbt:306: " + __mbt_aa_28768) } }
+  { let __mbt_aa_28782 = t.find("按空格输入") is Some(_); let __mbt_aa_28783 : String = "after blur, 按空格输入 returns"; if !(__mbt_aa_28782) { panic("assertion failed at tape_tab_wbtest.mbt:306: " + __mbt_aa_28783) } }
   // Re-focusing the sidebar control hides 按空格输入 again, and pressing Space activates that control instead of the composer.
   t.act(.Button, .Focus, label="待处理")
   t.draw()
-  { let __mbt_aa_28769 = t.find("按空格输入") is Option::None; let __mbt_aa_28770 : String = "hidden again when sidebar control regains focus"; if !(__mbt_aa_28769) { panic("assertion failed at tape_tab_wbtest.mbt:310: " + __mbt_aa_28770) } }
+  { let __mbt_aa_28784 = t.find("按空格输入") is Option::None; let __mbt_aa_28785 : String = "hidden again when sidebar control regains focus"; if !(__mbt_aa_28784) { panic("assertion failed at tape_tab_wbtest.mbt:310: " + __mbt_aa_28785) } }
   t.key(ui::key_space)
   t.draw()
-  { let __mbt_aa_28771 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }) != Some("发消息"); let __mbt_aa_28772 : String = "Space did not focus composer"; if !(__mbt_aa_28771) { panic("assertion failed at tape_tab_wbtest.mbt:313: " + __mbt_aa_28772) } }
+  { let __mbt_aa_28786 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }) != Some("发消息"); let __mbt_aa_28787 : String = "Space did not focus composer"; if !(__mbt_aa_28786) { panic("assertion failed at tape_tab_wbtest.mbt:313: " + __mbt_aa_28787) } }
 }

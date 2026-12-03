@@ -2,8 +2,8 @@
 // source: experimental_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 041c1726f922de3148ec8cb31b7a1d8fcb8f1ca010802e831ded56df96adad6a
@@ -67,7 +67,7 @@ fn exp_top(t : ui::Tester, w : String) -> Double {
 
       y
     }
-    _ => { { let __mbt_aa_12902 = "no \{w} drawn: " + mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); panic("abort: fail at experimental_wbtest.mbt:45: " + __mbt_aa_12902) } }
+    _ => { { let __mbt_aa_12910 = "no \{w} drawn: " + mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); panic("abort: fail at experimental_wbtest.mbt:45: " + __mbt_aa_12910) } }
   }
 }
 
@@ -84,13 +84,13 @@ test "设置: 实验性功能 the device's last row, under 本机缓存 and over
       exp_at("settings-home", 390.0, 2400.0, platform=2)
     }
     let at = if large { "large" } else { "small" }
-    { let __mbt_aa_12903 = exp_top(t, "本机缓存") < exp_top(t, "实验性功能"); let __mbt_aa_12904 : String = "\{at}: under 本机缓存"; if !(__mbt_aa_12903) { panic("assertion failed at experimental_wbtest.mbt:62: " + __mbt_aa_12904) } }
-    { let __mbt_aa_12905 = exp_top(t, "实验性功能") < exp_top(t, "关于"); let __mbt_aa_12906 : String = "\{at}: over 关于"; if !(__mbt_aa_12905) { panic("assertion failed at experimental_wbtest.mbt:63: " + __mbt_aa_12906) } }
-    { let __mbt_aa_12907 = t.find("已开 2 项") is Option::None && t.find("已开 1 项") is Option::None; let __mbt_aa_12908 : String = "\{at}: none on, no count"; if !(__mbt_aa_12907) { panic("assertion failed at experimental_wbtest.mbt:64: " + __mbt_aa_12908) } }
+    { let __mbt_aa_12911 = exp_top(t, "本机缓存") < exp_top(t, "实验性功能"); let __mbt_aa_12912 : String = "\{at}: under 本机缓存"; if !(__mbt_aa_12911) { panic("assertion failed at experimental_wbtest.mbt:62: " + __mbt_aa_12912) } }
+    { let __mbt_aa_12913 = exp_top(t, "实验性功能") < exp_top(t, "关于"); let __mbt_aa_12914 : String = "\{at}: over 关于"; if !(__mbt_aa_12913) { panic("assertion failed at experimental_wbtest.mbt:63: " + __mbt_aa_12914) } }
+    { let __mbt_aa_12915 = t.find("已开 2 项") is Option::None && t.find("已开 1 项") is Option::None; let __mbt_aa_12916 : String = "\{at}: none on, no count"; if !(__mbt_aa_12915) { panic("assertion failed at experimental_wbtest.mbt:64: " + __mbt_aa_12916) } }
     exp_set(t, src, ["board", "selectionIntent"], true)
-    { let __mbt_aa_12909 = t.find("已开 2 项") is Some(_); let __mbt_aa_12910 : String = "\{at}: two on"; if !(__mbt_aa_12909) { panic("assertion failed at experimental_wbtest.mbt:66: " + __mbt_aa_12910) } }
+    { let __mbt_aa_12917 = t.find("已开 2 项") is Some(_); let __mbt_aa_12918 : String = "\{at}: two on"; if !(__mbt_aa_12917) { panic("assertion failed at experimental_wbtest.mbt:66: " + __mbt_aa_12918) } }
     exp_set(t, src, ["board"], false)
-    { let __mbt_aa_12911 = t.find("已开 1 项") is Some(_); let __mbt_aa_12912 : String = "\{at}: one on"; if !(__mbt_aa_12911) { panic("assertion failed at experimental_wbtest.mbt:68: " + __mbt_aa_12912) } }
+    { let __mbt_aa_12919 = t.find("已开 1 项") is Some(_); let __mbt_aa_12920 : String = "\{at}: one on"; if !(__mbt_aa_12919) { panic("assertion failed at experimental_wbtest.mbt:68: " + __mbt_aa_12920) } }
   }
 }
 
@@ -102,23 +102,23 @@ test "实验性功能's page: its switches, each off by default and on and off a
     let at = "\{mbt_compat::double_to_string(w)}"
     let kept = fn(id : String) { settings::field(settings::field(src.topic("prefs", mbt_compat::ordered_map_new()).get().value, "experimental"), id) is Some(mbt_compat::MbtJson::True) }
     for label in ["对话列表看板视图", "戳一下", "按住 ⌘/Ctrl 点击引用文本"] {
-      { let __mbt_aa_12913 = t.query(.Switch, label=label) is Some(_); let __mbt_aa_12914 : String = "\{at}: \{label}"; if !(__mbt_aa_12913) { panic("assertion failed at experimental_wbtest.mbt:80: " + __mbt_aa_12914) } }
+      { let __mbt_aa_12921 = t.query(.Switch, label=label) is Some(_); let __mbt_aa_12922 : String = "\{at}: \{label}"; if !(__mbt_aa_12921) { panic("assertion failed at experimental_wbtest.mbt:80: " + __mbt_aa_12922) } }
     }
     // (those three alone: the new chat page, its composer and the new-chat page are the only ones, no switch of their own)
-    { let __mbt_aa_12915 = t.all(.Switch).length(); let __mbt_aa_12916 = 3; let __mbt_aa_12917 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.all(.Switch), fn(n) { n.label }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12915 == __mbt_aa_12916) { panic("assert_eq failed at experimental_wbtest.mbt:83" + ": " + __mbt_aa_12917) } }
-    { let __mbt_aa_12918 = t.query(.Switch, label="试用新对话页") is Option::None; let __mbt_aa_12919 : String = "\{at}: no 试用新对话页"; if !(__mbt_aa_12918) { panic("assertion failed at experimental_wbtest.mbt:84: " + __mbt_aa_12919) } }
-    { let __mbt_aa_12920 = t.query(.Switch, label="试用新输入框") is Option::None; let __mbt_aa_12921 : String = "\{at}: no 试用新输入框"; if !(__mbt_aa_12920) { panic("assertion failed at experimental_wbtest.mbt:85: " + __mbt_aa_12921) } }
-    { let __mbt_aa_12922 = !kept("board") && !kept("selectionIntent") && !kept("cmdQuote"); let __mbt_aa_12923 : String = "\{at}: all off by default"; if !(__mbt_aa_12922) { panic("assertion failed at experimental_wbtest.mbt:86: " + __mbt_aa_12923) } }
+    { let __mbt_aa_12923 = t.all(.Switch).length(); let __mbt_aa_12924 = 3; let __mbt_aa_12925 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.all(.Switch), fn(n) { n.label }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12923 == __mbt_aa_12924) { panic("assert_eq failed at experimental_wbtest.mbt:83" + ": " + __mbt_aa_12925) } }
+    { let __mbt_aa_12926 = t.query(.Switch, label="试用新对话页") is Option::None; let __mbt_aa_12927 : String = "\{at}: no 试用新对话页"; if !(__mbt_aa_12926) { panic("assertion failed at experimental_wbtest.mbt:84: " + __mbt_aa_12927) } }
+    { let __mbt_aa_12928 = t.query(.Switch, label="试用新输入框") is Option::None; let __mbt_aa_12929 : String = "\{at}: no 试用新输入框"; if !(__mbt_aa_12928) { panic("assertion failed at experimental_wbtest.mbt:85: " + __mbt_aa_12929) } }
+    { let __mbt_aa_12930 = !kept("board") && !kept("selectionIntent") && !kept("cmdQuote"); let __mbt_aa_12931 : String = "\{at}: all off by default"; if !(__mbt_aa_12930) { panic("assertion failed at experimental_wbtest.mbt:86: " + __mbt_aa_12931) } }
     // (but the wide frame's own: the sidebar's edge over what its pane shows by 6, sfdesk/pane_view.mbt's, as
     // station_move_wbtest's move_audit has it)
     let faults = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.mbt:") })
-    { let __mbt_aa_12924 = faults.is_empty(); let __mbt_aa_12925 : String = "\{at}: " + faults.join("\n"); if !(__mbt_aa_12924) { panic("assertion failed at experimental_wbtest.mbt:90: " + __mbt_aa_12925) } }
+    { let __mbt_aa_12932 = faults.is_empty(); let __mbt_aa_12933 : String = "\{at}: " + faults.join("\n"); if !(__mbt_aa_12932) { panic("assertion failed at experimental_wbtest.mbt:90: " + __mbt_aa_12933) } }
     t.click(.Switch, label="对话列表看板视图")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_12926 = kept("board"); let __mbt_aa_12927 : String = "\{at}: 看板 on"; if !(__mbt_aa_12926) { panic("assertion failed at experimental_wbtest.mbt:93: " + __mbt_aa_12927) } }
+    { let __mbt_aa_12934 = kept("board"); let __mbt_aa_12935 : String = "\{at}: 看板 on"; if !(__mbt_aa_12934) { panic("assertion failed at experimental_wbtest.mbt:93: " + __mbt_aa_12935) } }
     t.click(.Switch, label="对话列表看板视图")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_12928 = kept("board"); let __mbt_aa_12929 : String = "\{at}: 看板 off again"; if __mbt_aa_12928 { panic("assertion failed at experimental_wbtest.mbt:96: " + __mbt_aa_12929) } }
+    { let __mbt_aa_12936 = kept("board"); let __mbt_aa_12937 : String = "\{at}: 看板 off again"; if __mbt_aa_12936 { panic("assertion failed at experimental_wbtest.mbt:96: " + __mbt_aa_12937) } }
   }
 }
 
@@ -130,17 +130,17 @@ test "settings search finds each experimental switch by its words, on 实验性�
     t.type_text(words)
     // (what the change brings or takes away makes its way, the list's: looked at once that is over)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_12930 = t.find(words) is Some(_); let __mbt_aa_12931 : String = words; if !(__mbt_aa_12930) { panic("assertion failed at experimental_wbtest.mbt:108: " + __mbt_aa_12931) } }
+    { let __mbt_aa_12938 = t.find(words) is Some(_); let __mbt_aa_12939 : String = words; if !(__mbt_aa_12938) { panic("assertion failed at experimental_wbtest.mbt:108: " + __mbt_aa_12939) } }
     t.tap_text(words)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_12932 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Experimental); let __mbt_aa_12933 : String = words; if !(__mbt_aa_12932) { panic("assertion failed at experimental_wbtest.mbt:111: " + __mbt_aa_12933) } }
+    { let __mbt_aa_12940 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Experimental); let __mbt_aa_12941 : String = words; if !(__mbt_aa_12940) { panic("assertion failed at experimental_wbtest.mbt:111: " + __mbt_aa_12941) } }
   }
   let (t, _) = exp_at("settings-appearance", 390.0, 2400.0, platform=2)
-  { let __mbt_aa_12934 = t.find("主题") is Some(_); let __mbt_aa_12935 : String = "外观"; if !(__mbt_aa_12934) { panic("assertion failed at experimental_wbtest.mbt:114: " + __mbt_aa_12935) } }
-  { let __mbt_aa_12936 = t.find("试用新对话页") is Option::None; let __mbt_aa_12937 : String = "外观 without it"; if !(__mbt_aa_12936) { panic("assertion failed at experimental_wbtest.mbt:115: " + __mbt_aa_12937) } }
+  { let __mbt_aa_12942 = t.find("主题") is Some(_); let __mbt_aa_12943 : String = "外观"; if !(__mbt_aa_12942) { panic("assertion failed at experimental_wbtest.mbt:114: " + __mbt_aa_12943) } }
+  { let __mbt_aa_12944 = t.find("试用新对话页") is Option::None; let __mbt_aa_12945 : String = "外观 without it"; if !(__mbt_aa_12944) { panic("assertion failed at experimental_wbtest.mbt:115: " + __mbt_aa_12945) } }
   let (t, _) = exp_at("settings-experimental", 390.0, 2400.0, platform=2)
-  { let __mbt_aa_12938 = t.find("对话列表看板视图") is Some(_); let __mbt_aa_12939 : String = "实验性功能"; if !(__mbt_aa_12938) { panic("assertion failed at experimental_wbtest.mbt:117: " + __mbt_aa_12939) } }
-  { let __mbt_aa_12940 = t.find("试用新对话页") is Option::None; let __mbt_aa_12941 : String = "实验性功能 without it"; if !(__mbt_aa_12940) { panic("assertion failed at experimental_wbtest.mbt:118: " + __mbt_aa_12941) } }
+  { let __mbt_aa_12946 = t.find("对话列表看板视图") is Some(_); let __mbt_aa_12947 : String = "实验性功能"; if !(__mbt_aa_12946) { panic("assertion failed at experimental_wbtest.mbt:117: " + __mbt_aa_12947) } }
+  { let __mbt_aa_12948 = t.find("试用新对话页") is Option::None; let __mbt_aa_12949 : String = "实验性功能 without it"; if !(__mbt_aa_12948) { panic("assertion failed at experimental_wbtest.mbt:118: " + __mbt_aa_12949) } }
 }
 
 ///|
@@ -149,7 +149,7 @@ test "看板 off by default on 小屏, 中屏 and 大屏: no key to it (none in 
     let (w, h, platform) = win
     let (t, src) = exp_at("home", w, h, platform=platform)
     let at = "\{mbt_compat::double_to_string(w)}"
-    { let __mbt_aa_12942 = t.query(.Button, label="看板") is Option::None; let __mbt_aa_12943 : String = "\{at}: no 看板 by default"; if !(__mbt_aa_12942) { panic("assertion failed at experimental_wbtest.mbt:127: " + __mbt_aa_12943) } }
+    { let __mbt_aa_12950 = t.query(.Button, label="看板") is Option::None; let __mbt_aa_12951 : String = "\{at}: no 看板 by default"; if !(__mbt_aa_12950) { panic("assertion failed at experimental_wbtest.mbt:127: " + __mbt_aa_12951) } }
     // (on 小屏 by its switch in 实验性功能; on the wide frames as the core keeps the switch pressed there, the settings
     // there a page of the pane's of their own: exp_pressed's)
     let turn = fn(on : Bool) {
@@ -160,28 +160,28 @@ test "看板 off by default on 小屏, 中屏 and 大屏: no key to it (none in 
       }
     }
     turn(true)
-    { let __mbt_aa_12944 = t.query(.Button, label="看板") is Some(_); let __mbt_aa_12945 : String = "\{at}: 看板 once on: " + mbt_compat::arr_map(t.semantics(), fn(n) { n.label }).join("|"); if !(__mbt_aa_12944) { panic("assertion failed at experimental_wbtest.mbt:138: " + __mbt_aa_12945) } }
+    { let __mbt_aa_12952 = t.query(.Button, label="看板") is Some(_); let __mbt_aa_12953 : String = "\{at}: 看板 once on: " + mbt_compat::arr_map(t.semantics(), fn(n) { n.label }).join("|"); if !(__mbt_aa_12952) { panic("assertion failed at experimental_wbtest.mbt:138: " + __mbt_aa_12953) } }
     t.click(.Button, label="看板")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_12946 = sfbase::board_on_now(src); let __mbt_aa_12947 : String = "\{at}: on the board"; if !(__mbt_aa_12946) { panic("assertion failed at experimental_wbtest.mbt:141: " + __mbt_aa_12947) } }
+    { let __mbt_aa_12954 = sfbase::board_on_now(src); let __mbt_aa_12955 : String = "\{at}: on the board"; if !(__mbt_aa_12954) { panic("assertion failed at experimental_wbtest.mbt:141: " + __mbt_aa_12955) } }
     // (小屏: Home's own 列表; 中屏 and 大屏: the rail's 对话 and 看板, no 列表 in the board's bar; on the tape (中屏) the
     // rail is the sidebar's, beside the board's panel brought over)
     if platform == 2 {
-      { let __mbt_aa_12948 = t.query(.Button, label="列表") is Some(_); let __mbt_aa_12949 : String = "\{at}: its way back to the list"; if !(__mbt_aa_12948) { panic("assertion failed at experimental_wbtest.mbt:145: " + __mbt_aa_12949) } }
+      { let __mbt_aa_12956 = t.query(.Button, label="列表") is Some(_); let __mbt_aa_12957 : String = "\{at}: its way back to the list"; if !(__mbt_aa_12956) { panic("assertion failed at experimental_wbtest.mbt:145: " + __mbt_aa_12957) } }
     } else {
-      { let __mbt_aa_12950 = t.query(.Button, label="列表") is Option::None; let __mbt_aa_12951 : String = "\{at}: no 列表"; if !(__mbt_aa_12950) { panic("assertion failed at experimental_wbtest.mbt:147: " + __mbt_aa_12951) } }
-      { let __mbt_aa_12952 = sfdesk::lit_place(); let __mbt_aa_12953 = "board"; if !(__mbt_aa_12952 == __mbt_aa_12953) { panic("assert_eq failed at experimental_wbtest.mbt:148") } }
+      { let __mbt_aa_12958 = t.query(.Button, label="列表") is Option::None; let __mbt_aa_12959 : String = "\{at}: no 列表"; if !(__mbt_aa_12958) { panic("assertion failed at experimental_wbtest.mbt:147: " + __mbt_aa_12959) } }
+      { let __mbt_aa_12960 = sfdesk::lit_place(); let __mbt_aa_12961 = "board"; if !(__mbt_aa_12960 == __mbt_aa_12961) { panic("assert_eq failed at experimental_wbtest.mbt:148") } }
       if !sfdesk::wide.tape.get() {
-        { let __mbt_aa_12954 = t.query(.Button, label="对话") is Some(_) && t.query(.Button, label="看板") is Some(_); let __mbt_aa_12955 : String = "\{at}: the rail's"; if !(__mbt_aa_12954) { panic("assertion failed at experimental_wbtest.mbt:150: " + __mbt_aa_12955) } }
+        { let __mbt_aa_12962 = t.query(.Button, label="对话") is Some(_) && t.query(.Button, label="看板") is Some(_); let __mbt_aa_12963 : String = "\{at}: the rail's"; if !(__mbt_aa_12962) { panic("assertion failed at experimental_wbtest.mbt:150: " + __mbt_aa_12963) } }
       }
     }
     // turned off while it shows: the list again, with nothing pressed
     turn(false)
-    { let __mbt_aa_12956 = sfbase::board_on_now(src); let __mbt_aa_12957 : String = "\{at}: off: not the board"; if __mbt_aa_12956 { panic("assertion failed at experimental_wbtest.mbt:155: " + __mbt_aa_12957) } }
-    { let __mbt_aa_12958 = t.query(.Button, label="看板") is Option::None && t.query(.Button, label="列表") is Option::None; let __mbt_aa_12959 : String = "\{at}: no key either way"; if !(__mbt_aa_12958) { panic("assertion failed at experimental_wbtest.mbt:156: " + __mbt_aa_12959) } }
-    { let __mbt_aa_12960 = t.find("整理发布清单") is Some(_); let __mbt_aa_12961 : String = "\{at}: the chats' list shown"; if !(__mbt_aa_12960) { panic("assertion failed at experimental_wbtest.mbt:157: " + __mbt_aa_12961) } }
+    { let __mbt_aa_12964 = sfbase::board_on_now(src); let __mbt_aa_12965 : String = "\{at}: off: not the board"; if __mbt_aa_12964 { panic("assertion failed at experimental_wbtest.mbt:155: " + __mbt_aa_12965) } }
+    { let __mbt_aa_12966 = t.query(.Button, label="看板") is Option::None && t.query(.Button, label="列表") is Option::None; let __mbt_aa_12967 : String = "\{at}: no key either way"; if !(__mbt_aa_12966) { panic("assertion failed at experimental_wbtest.mbt:156: " + __mbt_aa_12967) } }
+    { let __mbt_aa_12968 = t.find("整理发布清单") is Some(_); let __mbt_aa_12969 : String = "\{at}: the chats' list shown"; if !(__mbt_aa_12968) { panic("assertion failed at experimental_wbtest.mbt:157: " + __mbt_aa_12969) } }
     let faults = board_faults(t)
-    { let __mbt_aa_12962 = faults.is_empty(); let __mbt_aa_12963 : String = "\{at}: " + faults.join("\n"); if !(__mbt_aa_12962) { panic("assertion failed at experimental_wbtest.mbt:159: " + __mbt_aa_12963) } }
+    { let __mbt_aa_12970 = faults.is_empty(); let __mbt_aa_12971 : String = "\{at}: " + faults.join("\n"); if !(__mbt_aa_12970) { panic("assertion failed at experimental_wbtest.mbt:159: " + __mbt_aa_12971) } }
   }
 }
 
@@ -189,21 +189,21 @@ test "看板 off by default on 小屏, 中屏 and 大屏: no key to it (none in 
 test "a stable station: its page has no terminals (屏幕与浏览器), the test channel's has them; both ⋯ offer 迁移到另一台 station (moving graduated)" {
   let calls : Array[Made] = []
   let t = move_tester(calls, "settings-station-terminals")
-  { let __mbt_aa_12964 = t.find("屏幕、浏览器与终端") is Some(_); let __mbt_aa_12965 : String = "beta: " + move_all_words(t); if !(__mbt_aa_12964) { panic("assertion failed at experimental_wbtest.mbt:167: " + __mbt_aa_12965) } }
+  { let __mbt_aa_12972 = t.find("屏幕、浏览器与终端") is Some(_); let __mbt_aa_12973 : String = "beta: " + move_all_words(t); if !(__mbt_aa_12972) { panic("assertion failed at experimental_wbtest.mbt:167: " + __mbt_aa_12973) } }
   let t = move_tester(calls, "settings-station-terminals-stable")
-  { let __mbt_aa_12966 = t.find("屏幕与浏览器") is Some(_); let __mbt_aa_12967 : String = "stable: " + move_all_words(t); if !(__mbt_aa_12966) { panic("assertion failed at experimental_wbtest.mbt:169: " + __mbt_aa_12967) } }
-  { let __mbt_aa_12968 = t.find("屏幕、浏览器与终端") is Option::None; let __mbt_aa_12969 : String = "stable: " + move_all_words(t); if !(__mbt_aa_12968) { panic("assertion failed at experimental_wbtest.mbt:170: " + __mbt_aa_12969) } }
+  { let __mbt_aa_12974 = t.find("屏幕与浏览器") is Some(_); let __mbt_aa_12975 : String = "stable: " + move_all_words(t); if !(__mbt_aa_12974) { panic("assertion failed at experimental_wbtest.mbt:169: " + __mbt_aa_12975) } }
+  { let __mbt_aa_12976 = t.find("屏幕、浏览器与终端") is Option::None; let __mbt_aa_12977 : String = "stable: " + move_all_words(t); if !(__mbt_aa_12976) { panic("assertion failed at experimental_wbtest.mbt:170: " + __mbt_aa_12977) } }
   // 迁移: its ⋯'s 迁移到另一台 station, on either channel (its overview's `move.offered`; its page's row is what a move left
   // there: station_move_wbtest's)
   let t = move_tester(calls, "settings-station-move-offered")
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12970 = move_said(t, "迁移到另一台 station"); let __mbt_aa_12971 : String = "beta: " + move_all_words(t); if !(__mbt_aa_12970) { panic("assertion failed at experimental_wbtest.mbt:176: " + __mbt_aa_12971) } }
+  { let __mbt_aa_12978 = move_said(t, "迁移到另一台 station"); let __mbt_aa_12979 : String = "beta: " + move_all_words(t); if !(__mbt_aa_12978) { panic("assertion failed at experimental_wbtest.mbt:176: " + __mbt_aa_12979) } }
   let t = move_tester(calls, "settings-station-move-offered-stable")
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12972 = move_said(t, "迁移到另一台 station"); let __mbt_aa_12973 : String = "stable: " + move_all_words(t); if !(__mbt_aa_12972) { panic("assertion failed at experimental_wbtest.mbt:180: " + __mbt_aa_12973) } }
-  { let __mbt_aa_12974 = move_said(t, "从 workspace 移除"); let __mbt_aa_12975 : String = "stable: its ⋯ as ever: " + move_all_words(t); if !(__mbt_aa_12974) { panic("assertion failed at experimental_wbtest.mbt:181: " + __mbt_aa_12975) } }
+  { let __mbt_aa_12980 = move_said(t, "迁移到另一台 station"); let __mbt_aa_12981 : String = "stable: " + move_all_words(t); if !(__mbt_aa_12980) { panic("assertion failed at experimental_wbtest.mbt:180: " + __mbt_aa_12981) } }
+  { let __mbt_aa_12982 = move_said(t, "从 workspace 移除"); let __mbt_aa_12983 : String = "stable: its ⋯ as ever: " + move_all_words(t); if !(__mbt_aa_12982) { panic("assertion failed at experimental_wbtest.mbt:181: " + __mbt_aa_12983) } }
 }
 
 ///|
@@ -213,31 +213,31 @@ test "a station's terminals are as the station's channel says, never the app's, 
   let t = move_tester(calls, "settings-station-terminals-stable")
   settings::fixture_station_channel(true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12976 = t.find("屏幕、浏览器与终端") is Some(_); let __mbt_aa_12977 : String = "stable app, beta station: " + move_all_words(t); if !(__mbt_aa_12976) { panic("assertion failed at experimental_wbtest.mbt:191: " + __mbt_aa_12977) } }
+  { let __mbt_aa_12984 = t.find("屏幕、浏览器与终端") is Some(_); let __mbt_aa_12985 : String = "stable app, beta station: " + move_all_words(t); if !(__mbt_aa_12984) { panic("assertion failed at experimental_wbtest.mbt:191: " + __mbt_aa_12985) } }
   let t = move_tester(calls, "settings-station-move-offered-stable")
   settings::fixture_station_channel(true)
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12978 = move_said(t, "迁移到另一台 station"); let __mbt_aa_12979 : String = "stable app, beta station: " + move_all_words(t); if !(__mbt_aa_12978) { panic("assertion failed at experimental_wbtest.mbt:197: " + __mbt_aa_12979) } }
+  { let __mbt_aa_12986 = move_said(t, "迁移到另一台 station"); let __mbt_aa_12987 : String = "stable app, beta station: " + move_all_words(t); if !(__mbt_aa_12986) { panic("assertion failed at experimental_wbtest.mbt:197: " + __mbt_aa_12987) } }
   // the app on the test channel, Willow on stable
   let t = move_tester(calls, "settings-station-terminals")
   settings::fixture_station_channel(false)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12980 = t.find("屏幕与浏览器") is Some(_) && t.find("屏幕、浏览器与终端") is Option::None; let __mbt_aa_12981 : String = "beta app, stable station: " + move_all_words(t); if !(__mbt_aa_12980) { panic("assertion failed at experimental_wbtest.mbt:202: " + __mbt_aa_12981) } }
+  { let __mbt_aa_12988 = t.find("屏幕与浏览器") is Some(_) && t.find("屏幕、浏览器与终端") is Option::None; let __mbt_aa_12989 : String = "beta app, stable station: " + move_all_words(t); if !(__mbt_aa_12988) { panic("assertion failed at experimental_wbtest.mbt:202: " + __mbt_aa_12989) } }
   let t = move_tester(calls, "settings-station-move-offered")
   settings::fixture_station_channel(false)
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12982 = move_said(t, "迁移到另一台 station"); let __mbt_aa_12983 : String = "beta app, stable station: " + move_all_words(t); if !(__mbt_aa_12982) { panic("assertion failed at experimental_wbtest.mbt:208: " + __mbt_aa_12983) } }
+  { let __mbt_aa_12990 = move_said(t, "迁移到另一台 station"); let __mbt_aa_12991 : String = "beta app, stable station: " + move_all_words(t); if !(__mbt_aa_12990) { panic("assertion failed at experimental_wbtest.mbt:208: " + __mbt_aa_12991) } }
 }
 
 ///|
 test "a stable app's 实验性功能: 对话列表看板视图 present, graduated/removed switches absent" {
   let (t, _) = exp_at("settings-experimental-stable", 390.0, 844.0, platform=2)
-  { let __mbt_aa_12984 = t.query(.Switch, label="对话列表看板视图") is Some(_); let __mbt_aa_12985 : String = "stable: " + mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_12984) { panic("assertion failed at experimental_wbtest.mbt:214: " + __mbt_aa_12985) } }
-  { let __mbt_aa_12986 = t.query(.Switch, label="试用新对话页") is Option::None; let __mbt_aa_12987 : String = "stable: no 试用新对话页"; if !(__mbt_aa_12986) { panic("assertion failed at experimental_wbtest.mbt:215: " + __mbt_aa_12987) } }
+  { let __mbt_aa_12992 = t.query(.Switch, label="对话列表看板视图") is Some(_); let __mbt_aa_12993 : String = "stable: " + mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_12992) { panic("assertion failed at experimental_wbtest.mbt:214: " + __mbt_aa_12993) } }
+  { let __mbt_aa_12994 = t.query(.Switch, label="试用新对话页") is Option::None; let __mbt_aa_12995 : String = "stable: no 试用新对话页"; if !(__mbt_aa_12994) { panic("assertion failed at experimental_wbtest.mbt:215: " + __mbt_aa_12995) } }
 }
 
 ///|
@@ -249,7 +249,7 @@ test "中屏 and 大屏: 看板 turned off from 实验性功能 while the board 
     exp_set(t, src, ["board"], true)
     t.click(.Button, label="看板")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_12988 = sfbase::board_on_now(src); let __mbt_aa_12989 : String = "\{at}: on the board"; if !(__mbt_aa_12988) { panic("assertion failed at experimental_wbtest.mbt:227: " + __mbt_aa_12989) } }
+    { let __mbt_aa_12996 = sfbase::board_on_now(src); let __mbt_aa_12997 : String = "\{at}: on the board"; if !(__mbt_aa_12996) { panic("assertion failed at experimental_wbtest.mbt:227: " + __mbt_aa_12997) } }
     sfbase::app.nav.push(sfbase::Page::Settings)
     sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::Experimental))
     t.draw()
@@ -257,9 +257,9 @@ test "中屏 and 大屏: 看板 turned off from 实验性功能 while the board 
     let panel = sfdesk::wide.tape_at.get()
     t.click(.Switch, label="对话列表看板视图")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_12990 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Experimental); let __mbt_aa_12991 : String = "\{at}: still on 实验性功能"; if !(__mbt_aa_12990) { panic("assertion failed at experimental_wbtest.mbt:235: " + __mbt_aa_12991) } }
-    { let __mbt_aa_12992 = sfdesk::wide.tape_at.get() == panel; let __mbt_aa_12993 : String = "\{at}: the tape's panel where it was"; if !(__mbt_aa_12992) { panic("assertion failed at experimental_wbtest.mbt:236: " + __mbt_aa_12993) } }
-    { let __mbt_aa_12994 = sfbase::board_on_now(src); let __mbt_aa_12995 : String = "\{at}: the board off"; if __mbt_aa_12994 { panic("assertion failed at experimental_wbtest.mbt:237: " + __mbt_aa_12995) } }
+    { let __mbt_aa_12998 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Experimental); let __mbt_aa_12999 : String = "\{at}: still on 实验性功能"; if !(__mbt_aa_12998) { panic("assertion failed at experimental_wbtest.mbt:235: " + __mbt_aa_12999) } }
+    { let __mbt_aa_13000 = sfdesk::wide.tape_at.get() == panel; let __mbt_aa_13001 : String = "\{at}: the tape's panel where it was"; if !(__mbt_aa_13000) { panic("assertion failed at experimental_wbtest.mbt:236: " + __mbt_aa_13001) } }
+    { let __mbt_aa_13002 = sfbase::board_on_now(src); let __mbt_aa_13003 : String = "\{at}: the board off"; if __mbt_aa_13002 { panic("assertion failed at experimental_wbtest.mbt:237: " + __mbt_aa_13003) } }
     // back to the chats (返回会话 where the settings have it beside them, else the stack's back)
     match t.query(.Button, label="返回会话") {
       Some(_) => t.click(view::Role::Button, label="返回会话")
@@ -269,9 +269,9 @@ test "中屏 and 大屏: 看板 turned off from 实验性功能 while the board 
       }
     }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_12996 = sfbase::board_on_now(src); let __mbt_aa_12997 : String = "\{at}: back, not the board"; if __mbt_aa_12996 { panic("assertion failed at experimental_wbtest.mbt:247: " + __mbt_aa_12997) } }
-    { let __mbt_aa_12998 = t.query(.Button, label="看板") is Option::None && t.query(.Button, label="列表") is Option::None; let __mbt_aa_12999 : String = "\{at}: no key either way"; if !(__mbt_aa_12998) { panic("assertion failed at experimental_wbtest.mbt:248: " + __mbt_aa_12999) } }
-    { let __mbt_aa_13000 = t.find("整理发布清单") is Some(_); let __mbt_aa_13001 : String = "\{at}: the chats' list"; if !(__mbt_aa_13000) { panic("assertion failed at experimental_wbtest.mbt:249: " + __mbt_aa_13001) } }
+    { let __mbt_aa_13004 = sfbase::board_on_now(src); let __mbt_aa_13005 : String = "\{at}: back, not the board"; if __mbt_aa_13004 { panic("assertion failed at experimental_wbtest.mbt:247: " + __mbt_aa_13005) } }
+    { let __mbt_aa_13006 = t.query(.Button, label="看板") is Option::None && t.query(.Button, label="列表") is Option::None; let __mbt_aa_13007 : String = "\{at}: no key either way"; if !(__mbt_aa_13006) { panic("assertion failed at experimental_wbtest.mbt:248: " + __mbt_aa_13007) } }
+    { let __mbt_aa_13008 = t.find("整理发布清单") is Some(_); let __mbt_aa_13009 : String = "\{at}: the chats' list"; if !(__mbt_aa_13008) { panic("assertion failed at experimental_wbtest.mbt:249: " + __mbt_aa_13009) } }
   }
 }
 
@@ -281,17 +281,17 @@ test "设置: no 实验性功能 row where the core says the channel shows none 
     let (w, h, platform) = win
     new_run()
     let base = sffixture::fixture("settings-home")
-    let src : sfbase::Source = { let __mbt_su_b_13002 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    let src : sfbase::Source = { let __mbt_su_b_13010 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let got = base.topic(name, params).get().snapshot()
       match (name, got.value) {
         ("prefs", Some(.Object(m))) => {
           let m = m.copy()
           m.set("experimentalItems", mbt_compat::MbtJson::Array([]))
-          { let __mbt_su_b_13003 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_13003.error, version: __mbt_su_b_13003.version } }
+          { let __mbt_su_b_13011 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_13011.error, version: __mbt_su_b_13011.version } }
         }
         _ => got
       }
-    }, topic_key: __mbt_su_b_13002.topic_key, topic_keyed: __mbt_su_b_13002.topic_keyed, topic_scope: __mbt_su_b_13002.topic_scope, topic_alive: __mbt_su_b_13002.topic_alive, topic_lease_own: __mbt_su_b_13002.topic_lease_own, waits: __mbt_su_b_13002.waits, generation: __mbt_su_b_13002.generation, call: __mbt_su_b_13002.call, call_bytes: __mbt_su_b_13002.call_bytes, read_bytes: __mbt_su_b_13002.read_bytes, read_going: __mbt_su_b_13002.read_going, stream: __mbt_su_b_13002.stream, cancel: __mbt_su_b_13002.cancel, sign_in: __mbt_su_b_13002.sign_in, signing_in: __mbt_su_b_13002.signing_in, sign_in_step: __mbt_su_b_13002.sign_in_step, picture: __mbt_su_b_13002.picture, picture_waits: __mbt_su_b_13002.picture_waits, fatal: __mbt_su_b_13002.fatal, file: __mbt_su_b_13002.file, poster: __mbt_su_b_13002.poster, draft_picture: __mbt_su_b_13002.draft_picture, images: __mbt_su_b_13002.images, now: __mbt_su_b_13002.now, leave: __mbt_su_b_13002.leave, release: __mbt_su_b_13002.release, refresh: __mbt_su_b_13002.refresh, read_only: __mbt_su_b_13002.read_only, reads_ahead: __mbt_su_b_13002.reads_ahead, asks_devices: __mbt_su_b_13002.asks_devices, asks_outline: __mbt_su_b_13002.asks_outline, switches_ahead: __mbt_su_b_13002.switches_ahead, asks_station_updates: __mbt_su_b_13002.asks_station_updates, asks_station_move: __mbt_su_b_13002.asks_station_move, asks_station_workspaces: __mbt_su_b_13002.asks_station_workspaces, asks_terminals: __mbt_su_b_13002.asks_terminals, asks_agent_rates: __mbt_su_b_13002.asks_agent_rates, swr_views: __mbt_su_b_13002.swr_views, gates_opens: __mbt_su_b_13002.gates_opens } }
+    }, topic_key: __mbt_su_b_13010.topic_key, topic_keyed: __mbt_su_b_13010.topic_keyed, topic_scope: __mbt_su_b_13010.topic_scope, topic_alive: __mbt_su_b_13010.topic_alive, topic_lease_own: __mbt_su_b_13010.topic_lease_own, waits: __mbt_su_b_13010.waits, generation: __mbt_su_b_13010.generation, call: __mbt_su_b_13010.call, call_bytes: __mbt_su_b_13010.call_bytes, read_bytes: __mbt_su_b_13010.read_bytes, read_going: __mbt_su_b_13010.read_going, stream: __mbt_su_b_13010.stream, cancel: __mbt_su_b_13010.cancel, sign_in: __mbt_su_b_13010.sign_in, signing_in: __mbt_su_b_13010.signing_in, sign_in_step: __mbt_su_b_13010.sign_in_step, picture: __mbt_su_b_13010.picture, picture_waits: __mbt_su_b_13010.picture_waits, fatal: __mbt_su_b_13010.fatal, file: __mbt_su_b_13010.file, poster: __mbt_su_b_13010.poster, draft_picture: __mbt_su_b_13010.draft_picture, images: __mbt_su_b_13010.images, now: __mbt_su_b_13010.now, leave: __mbt_su_b_13010.leave, release: __mbt_su_b_13010.release, refresh: __mbt_su_b_13010.refresh, read_only: __mbt_su_b_13010.read_only, reads_ahead: __mbt_su_b_13010.reads_ahead, asks_devices: __mbt_su_b_13010.asks_devices, asks_outline: __mbt_su_b_13010.asks_outline, switches_ahead: __mbt_su_b_13010.switches_ahead, asks_station_updates: __mbt_su_b_13010.asks_station_updates, asks_station_move: __mbt_su_b_13010.asks_station_move, asks_station_workspaces: __mbt_su_b_13010.asks_station_workspaces, asks_terminals: __mbt_su_b_13010.asks_terminals, asks_agent_rates: __mbt_su_b_13010.asks_agent_rates, swr_views: __mbt_su_b_13010.swr_views, gates_opens: __mbt_su_b_13010.gates_opens } }
     open_fixture_over("settings-home", src)
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/experimental_wbtest.mbt:274:13-274:91@stillfail")
     t.run_for(ui::move_most_ms)
@@ -300,8 +300,8 @@ test "设置: no 实验性功能 row where the core says the channel shows none 
       t.draw()
       t.run_for(ui::move_most_ms)
     }
-    { let __mbt_aa_13004 = t.find("本机缓存") is Some(_); let __mbt_aa_13005 : String = "\{mbt_compat::double_to_string(w)}: the device's rows"; if !(__mbt_aa_13004) { panic("assertion failed at experimental_wbtest.mbt:281: " + __mbt_aa_13005) } }
-    { let __mbt_aa_13006 = t.find("实验性功能") is Option::None; let __mbt_aa_13007 : String = "\{mbt_compat::double_to_string(w)}: no 实验性功能 row"; if !(__mbt_aa_13006) { panic("assertion failed at experimental_wbtest.mbt:282: " + __mbt_aa_13007) } }
+    { let __mbt_aa_13012 = t.find("本机缓存") is Some(_); let __mbt_aa_13013 : String = "\{mbt_compat::double_to_string(w)}: the device's rows"; if !(__mbt_aa_13012) { panic("assertion failed at experimental_wbtest.mbt:281: " + __mbt_aa_13013) } }
+    { let __mbt_aa_13014 = t.find("实验性功能") is Option::None; let __mbt_aa_13015 : String = "\{mbt_compat::double_to_string(w)}: no 实验性功能 row"; if !(__mbt_aa_13014) { panic("assertion failed at experimental_wbtest.mbt:282: " + __mbt_aa_13015) } }
   }
 }
 
@@ -309,11 +309,11 @@ test "设置: no 实验性功能 row where the core says the channel shows none 
 test "迁移's page opened by its route stays on a stable station as on the test channel's (moving graduated)" {
   let calls : Array[Made] = []
   let t = move_tester(calls, "settings-station-move")
-  { let __mbt_aa_13008 = sfbase::app.nav.top() is .Setting(.StationMove(_)); let __mbt_aa_13009 : String = "beta: 迁移's page"; if !(__mbt_aa_13008) { panic("assertion failed at experimental_wbtest.mbt:290: " + __mbt_aa_13009) } }
-  { let __mbt_aa_13010 = move_said(t, "迁到"); let __mbt_aa_13011 : String = "beta: " + move_all_words(t); if !(__mbt_aa_13010) { panic("assertion failed at experimental_wbtest.mbt:291: " + __mbt_aa_13011) } }
+  { let __mbt_aa_13016 = sfbase::app.nav.top() is .Setting(.StationMove(_)); let __mbt_aa_13017 : String = "beta: 迁移's page"; if !(__mbt_aa_13016) { panic("assertion failed at experimental_wbtest.mbt:290: " + __mbt_aa_13017) } }
+  { let __mbt_aa_13018 = move_said(t, "迁到"); let __mbt_aa_13019 : String = "beta: " + move_all_words(t); if !(__mbt_aa_13018) { panic("assertion failed at experimental_wbtest.mbt:291: " + __mbt_aa_13019) } }
   let t = move_tester(calls, "settings-station-move-stable")
-  { let __mbt_aa_13012 = sfbase::app.nav.top() is .Setting(.StationMove(_)); let __mbt_aa_13013 : String = "stable: 迁移's page"; if !(__mbt_aa_13012) { panic("assertion failed at experimental_wbtest.mbt:293: " + __mbt_aa_13013) } }
-  { let __mbt_aa_13014 = move_said(t, "迁到"); let __mbt_aa_13015 : String = "stable: " + move_all_words(t); if !(__mbt_aa_13014) { panic("assertion failed at experimental_wbtest.mbt:294: " + __mbt_aa_13015) } }
+  { let __mbt_aa_13020 = sfbase::app.nav.top() is .Setting(.StationMove(_)); let __mbt_aa_13021 : String = "stable: 迁移's page"; if !(__mbt_aa_13020) { panic("assertion failed at experimental_wbtest.mbt:293: " + __mbt_aa_13021) } }
+  { let __mbt_aa_13022 = move_said(t, "迁到"); let __mbt_aa_13023 : String = "stable: " + move_all_words(t); if !(__mbt_aa_13022) { panic("assertion failed at experimental_wbtest.mbt:294: " + __mbt_aa_13023) } }
 }
 
 ///|
@@ -332,8 +332,8 @@ test "a station's ⋯: one line, over what takes it away, never two, on the test
       let before = exp_rules(t)
       t.click(.Button, label="更多")
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_13016 = move_said(t, "从 workspace 移除"); let __mbt_aa_13017 : String = "\{mode} \{mbt_compat::double_to_string(w)}: " + move_all_words(t); if !(__mbt_aa_13016) { panic("assertion failed at experimental_wbtest.mbt:313: " + __mbt_aa_13017) } }
-      { let __mbt_aa_13018 = exp_rules(t) - before; let __mbt_aa_13019 = 1; let __mbt_aa_13020 : String = "\{mode} \{mbt_compat::double_to_string(w)}: one line in its menu"; if !(__mbt_aa_13018 == __mbt_aa_13019) { panic("assert_eq failed at experimental_wbtest.mbt:314" + ": " + __mbt_aa_13020) } }
+      { let __mbt_aa_13024 = move_said(t, "从 workspace 移除"); let __mbt_aa_13025 : String = "\{mode} \{mbt_compat::double_to_string(w)}: " + move_all_words(t); if !(__mbt_aa_13024) { panic("assertion failed at experimental_wbtest.mbt:313: " + __mbt_aa_13025) } }
+      { let __mbt_aa_13026 = exp_rules(t) - before; let __mbt_aa_13027 = 1; let __mbt_aa_13028 : String = "\{mode} \{mbt_compat::double_to_string(w)}: one line in its menu"; if !(__mbt_aa_13026 == __mbt_aa_13027) { panic("assert_eq failed at experimental_wbtest.mbt:314" + ": " + __mbt_aa_13028) } }
     }
   }
 }
@@ -345,9 +345,9 @@ test "实验性功能 agyFileInput: outer link row opens workspace picker dialog
     let (t, _src) = exp_at("settings-experimental", w, h, platform=platform)
     let at = "\{mbt_compat::double_to_string(w)}"
     // Outer page keeps only the 3 per-device switches; agyFileInput is a link row showing status summary.
-    { let __mbt_aa_13021 = t.all(.Switch).length(); let __mbt_aa_13022 = 3; let __mbt_aa_13023 : String = "\{at}: outer switches"; if !(__mbt_aa_13021 == __mbt_aa_13022) { panic("assert_eq failed at experimental_wbtest.mbt:326" + ": " + __mbt_aa_13023) } }
-    { let __mbt_aa_13024 = t.find("Antigravity 消息走文件读取") is Some(_); let __mbt_aa_13025 : String = "\{at}: row title"; if !(__mbt_aa_13024) { panic("assertion failed at experimental_wbtest.mbt:327: " + __mbt_aa_13025) } }
-    { let __mbt_aa_13026 = t.find("未开启") is Some(_); let __mbt_aa_13027 : String = "\{at}: initially off"; if !(__mbt_aa_13026) { panic("assertion failed at experimental_wbtest.mbt:328: " + __mbt_aa_13027) } }
+    { let __mbt_aa_13029 = t.all(.Switch).length(); let __mbt_aa_13030 = 3; let __mbt_aa_13031 : String = "\{at}: outer switches"; if !(__mbt_aa_13029 == __mbt_aa_13030) { panic("assert_eq failed at experimental_wbtest.mbt:326" + ": " + __mbt_aa_13031) } }
+    { let __mbt_aa_13032 = t.find("Antigravity 消息走文件读取") is Some(_); let __mbt_aa_13033 : String = "\{at}: row title"; if !(__mbt_aa_13032) { panic("assertion failed at experimental_wbtest.mbt:327: " + __mbt_aa_13033) } }
+    { let __mbt_aa_13034 = t.find("未开启") is Some(_); let __mbt_aa_13035 : String = "\{at}: initially off"; if !(__mbt_aa_13034) { panic("assertion failed at experimental_wbtest.mbt:328: " + __mbt_aa_13035) } }
 
     // Tap the link row (or its value on narrow) to open the workspace picker dialog.
     if w < 700.0 {
@@ -356,33 +356,33 @@ test "实验性功能 agyFileInput: outer link row opens workspace picker dialog
       t.tap_text("Antigravity 消息走文件读取")
     }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_13028 = t.find("全部 workspace") is Some(_); let __mbt_aa_13029 : String = "\{at}: dialog all row"; if !(__mbt_aa_13028) { panic("assertion failed at experimental_wbtest.mbt:337: " + __mbt_aa_13029) } }
-    { let __mbt_aa_13030 = t.find("按 workspace 选择") is Some(_); let __mbt_aa_13031 : String = "\{at}: dialog section"; if !(__mbt_aa_13030) { panic("assertion failed at experimental_wbtest.mbt:338: " + __mbt_aa_13031) } }
-    { let __mbt_aa_13032 = t.find("星火工作室") is Some(_); let __mbt_aa_13033 : String = "\{at}: ws1 row"; if !(__mbt_aa_13032) { panic("assertion failed at experimental_wbtest.mbt:339: " + __mbt_aa_13033) } }
-    { let __mbt_aa_13034 = t.find("个人") is Some(_); let __mbt_aa_13035 : String = "\{at}: ws2 row"; if !(__mbt_aa_13034) { panic("assertion failed at experimental_wbtest.mbt:340: " + __mbt_aa_13035) } }
+    { let __mbt_aa_13036 = t.find("全部 workspace") is Some(_); let __mbt_aa_13037 : String = "\{at}: dialog all row"; if !(__mbt_aa_13036) { panic("assertion failed at experimental_wbtest.mbt:337: " + __mbt_aa_13037) } }
+    { let __mbt_aa_13038 = t.find("按 workspace 选择") is Some(_); let __mbt_aa_13039 : String = "\{at}: dialog section"; if !(__mbt_aa_13038) { panic("assertion failed at experimental_wbtest.mbt:338: " + __mbt_aa_13039) } }
+    { let __mbt_aa_13040 = t.find("星火工作室") is Some(_); let __mbt_aa_13041 : String = "\{at}: ws1 row"; if !(__mbt_aa_13040) { panic("assertion failed at experimental_wbtest.mbt:339: " + __mbt_aa_13041) } }
+    { let __mbt_aa_13042 = t.find("个人") is Some(_); let __mbt_aa_13043 : String = "\{at}: ws2 row"; if !(__mbt_aa_13042) { panic("assertion failed at experimental_wbtest.mbt:340: " + __mbt_aa_13043) } }
     let faults = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.mbt:") })
-    { let __mbt_aa_13036 = faults.is_empty(); let __mbt_aa_13037 : String = "\{at} dialog audit: " + faults.join("\n"); if !(__mbt_aa_13036) { panic("assertion failed at experimental_wbtest.mbt:342: " + __mbt_aa_13037) } }
+    { let __mbt_aa_13044 = faults.is_empty(); let __mbt_aa_13045 : String = "\{at} dialog audit: " + faults.join("\n"); if !(__mbt_aa_13044) { panic("assertion failed at experimental_wbtest.mbt:342: " + __mbt_aa_13045) } }
 
     // Toggle ws1 on -> summary becomes 已开 1/2 个, 全部 workspace still Off.
     t.click(.Switch, label="星火工作室")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_13038 = t.get(.Switch, label="星火工作室").check; let __mbt_aa_13039 : String = "\{at}: ws1 on"; if !(__mbt_aa_13038 == Some(.On)) { panic("assert_eq failed at experimental_wbtest.mbt:347" + ": " + __mbt_aa_13039) } }
-    { let __mbt_aa_13040 = t.get(.Switch, label="个人").check; let __mbt_aa_13041 : String = "\{at}: ws2 still off"; if !(__mbt_aa_13040 == Some(.Off)) { panic("assert_eq failed at experimental_wbtest.mbt:348" + ": " + __mbt_aa_13041) } }
-    { let __mbt_aa_13042 = t.get(.Switch, label="全部 workspace").check; let __mbt_aa_13043 : String = "\{at}: all still off"; if !(__mbt_aa_13042 == Some(.Off)) { panic("assert_eq failed at experimental_wbtest.mbt:349" + ": " + __mbt_aa_13043) } }
+    { let __mbt_aa_13046 = t.get(.Switch, label="星火工作室").check; let __mbt_aa_13047 : String = "\{at}: ws1 on"; if !(__mbt_aa_13046 == Some(.On)) { panic("assert_eq failed at experimental_wbtest.mbt:347" + ": " + __mbt_aa_13047) } }
+    { let __mbt_aa_13048 = t.get(.Switch, label="个人").check; let __mbt_aa_13049 : String = "\{at}: ws2 still off"; if !(__mbt_aa_13048 == Some(.Off)) { panic("assert_eq failed at experimental_wbtest.mbt:348" + ": " + __mbt_aa_13049) } }
+    { let __mbt_aa_13050 = t.get(.Switch, label="全部 workspace").check; let __mbt_aa_13051 : String = "\{at}: all still off"; if !(__mbt_aa_13050 == Some(.Off)) { panic("assert_eq failed at experimental_wbtest.mbt:349" + ": " + __mbt_aa_13051) } }
 
     // Toggle 全部 workspace on -> both ws1 and ws2 become On.
     t.click(.Switch, label="全部 workspace")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_13044 = t.get(.Switch, label="星火工作室").check; let __mbt_aa_13045 : String = "\{at}: all->ws1 on"; if !(__mbt_aa_13044 == Some(.On)) { panic("assert_eq failed at experimental_wbtest.mbt:354" + ": " + __mbt_aa_13045) } }
-    { let __mbt_aa_13046 = t.get(.Switch, label="个人").check; let __mbt_aa_13047 : String = "\{at}: all->ws2 on"; if !(__mbt_aa_13046 == Some(.On)) { panic("assert_eq failed at experimental_wbtest.mbt:355" + ": " + __mbt_aa_13047) } }
-    { let __mbt_aa_13048 = t.get(.Switch, label="全部 workspace").check; let __mbt_aa_13049 : String = "\{at}: all on"; if !(__mbt_aa_13048 == Some(.On)) { panic("assert_eq failed at experimental_wbtest.mbt:356" + ": " + __mbt_aa_13049) } }
+    { let __mbt_aa_13052 = t.get(.Switch, label="星火工作室").check; let __mbt_aa_13053 : String = "\{at}: all->ws1 on"; if !(__mbt_aa_13052 == Some(.On)) { panic("assert_eq failed at experimental_wbtest.mbt:354" + ": " + __mbt_aa_13053) } }
+    { let __mbt_aa_13054 = t.get(.Switch, label="个人").check; let __mbt_aa_13055 : String = "\{at}: all->ws2 on"; if !(__mbt_aa_13054 == Some(.On)) { panic("assert_eq failed at experimental_wbtest.mbt:355" + ": " + __mbt_aa_13055) } }
+    { let __mbt_aa_13056 = t.get(.Switch, label="全部 workspace").check; let __mbt_aa_13057 : String = "\{at}: all on"; if !(__mbt_aa_13056 == Some(.On)) { panic("assert_eq failed at experimental_wbtest.mbt:356" + ": " + __mbt_aa_13057) } }
 
     // Toggle 全部 workspace off -> both become Off again.
     t.click(.Switch, label="全部 workspace")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_13050 = t.get(.Switch, label="星火工作室").check; let __mbt_aa_13051 : String = "\{at}: all->ws1 off"; if !(__mbt_aa_13050 == Some(.Off)) { panic("assert_eq failed at experimental_wbtest.mbt:361" + ": " + __mbt_aa_13051) } }
-    { let __mbt_aa_13052 = t.get(.Switch, label="个人").check; let __mbt_aa_13053 : String = "\{at}: all->ws2 off"; if !(__mbt_aa_13052 == Some(.Off)) { panic("assert_eq failed at experimental_wbtest.mbt:362" + ": " + __mbt_aa_13053) } }
-    { let __mbt_aa_13054 = t.get(.Switch, label="全部 workspace").check; let __mbt_aa_13055 : String = "\{at}: all off"; if !(__mbt_aa_13054 == Some(.Off)) { panic("assert_eq failed at experimental_wbtest.mbt:363" + ": " + __mbt_aa_13055) } }
+    { let __mbt_aa_13058 = t.get(.Switch, label="星火工作室").check; let __mbt_aa_13059 : String = "\{at}: all->ws1 off"; if !(__mbt_aa_13058 == Some(.Off)) { panic("assert_eq failed at experimental_wbtest.mbt:361" + ": " + __mbt_aa_13059) } }
+    { let __mbt_aa_13060 = t.get(.Switch, label="个人").check; let __mbt_aa_13061 : String = "\{at}: all->ws2 off"; if !(__mbt_aa_13060 == Some(.Off)) { panic("assert_eq failed at experimental_wbtest.mbt:362" + ": " + __mbt_aa_13061) } }
+    { let __mbt_aa_13062 = t.get(.Switch, label="全部 workspace").check; let __mbt_aa_13063 : String = "\{at}: all off"; if !(__mbt_aa_13062 == Some(.Off)) { panic("assert_eq failed at experimental_wbtest.mbt:363" + ": " + __mbt_aa_13063) } }
   }
 
   // Settings search finds Antigravity file input and routes to Experimental.
@@ -390,10 +390,10 @@ test "实验性功能 agyFileInput: outer link row opens workspace picker dialog
   ts.tap_text("搜索设置")
   ts.type_text("Antigravity")
   ts.run_for(ui::move_most_ms)
-  { let __mbt_aa_13056 = ts.find("Antigravity 消息走文件读取") is Some(_); let __mbt_aa_13057 : String = "search hit"; if !(__mbt_aa_13056) { panic("assertion failed at experimental_wbtest.mbt:371: " + __mbt_aa_13057) } }
+  { let __mbt_aa_13064 = ts.find("Antigravity 消息走文件读取") is Some(_); let __mbt_aa_13065 : String = "search hit"; if !(__mbt_aa_13064) { panic("assertion failed at experimental_wbtest.mbt:371: " + __mbt_aa_13065) } }
   ts.tap_text("Antigravity 消息走文件读取")
   ts.run_for(ui::move_most_ms)
-  { let __mbt_aa_13058 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Experimental); let __mbt_aa_13059 : String = "search opens Experimental"; if !(__mbt_aa_13058) { panic("assertion failed at experimental_wbtest.mbt:374: " + __mbt_aa_13059) } }
+  { let __mbt_aa_13066 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Experimental); let __mbt_aa_13067 : String = "search opens Experimental"; if !(__mbt_aa_13066) { panic("assertion failed at experimental_wbtest.mbt:374: " + __mbt_aa_13067) } }
 }
 
 ///|
@@ -401,7 +401,7 @@ test "实验性功能 agyFileInput: non-manager workspace row is read-only disab
   new_run()
   let base = sffixture::fixture("settings-experimental")
   let calls : Array[(String, mbt_compat::MbtJson)] = []
-  let src : sfbase::Source = { let __mbt_su_b_13060 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_13068 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let snap = base.topic(name, params).get().snapshot()
     if name == "workspace" {
       match snap.value {
@@ -411,17 +411,17 @@ test "实验性功能 agyFileInput: non-manager workspace row is read-only disab
             next.set(k, v)
           }, None => break } } }
           next.set("role", mbt_compat::MbtJson::String("member"))
-          { let __mbt_su_b_13061 : sfbase::Topic = snap; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(next)), error: __mbt_su_b_13061.error, version: __mbt_su_b_13061.version } }
+          { let __mbt_su_b_13069 : sfbase::Topic = snap; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(next)), error: __mbt_su_b_13069.error, version: __mbt_su_b_13069.version } }
         }
         _ => snap
       }
     } else {
       snap
     }
-  }, topic_key: __mbt_su_b_13060.topic_key, topic_keyed: __mbt_su_b_13060.topic_keyed, topic_scope: __mbt_su_b_13060.topic_scope, topic_alive: __mbt_su_b_13060.topic_alive, topic_lease_own: __mbt_su_b_13060.topic_lease_own, waits: __mbt_su_b_13060.waits, generation: __mbt_su_b_13060.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_13068.topic_key, topic_keyed: __mbt_su_b_13068.topic_keyed, topic_scope: __mbt_su_b_13068.topic_scope, topic_alive: __mbt_su_b_13068.topic_alive, topic_lease_own: __mbt_su_b_13068.topic_lease_own, waits: __mbt_su_b_13068.waits, generation: __mbt_su_b_13068.generation, call: fn(name, params, done) {
     calls.push((name, params))
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_13060.call_bytes, read_bytes: __mbt_su_b_13060.read_bytes, read_going: __mbt_su_b_13060.read_going, stream: __mbt_su_b_13060.stream, cancel: __mbt_su_b_13060.cancel, sign_in: __mbt_su_b_13060.sign_in, signing_in: __mbt_su_b_13060.signing_in, sign_in_step: __mbt_su_b_13060.sign_in_step, picture: __mbt_su_b_13060.picture, picture_waits: __mbt_su_b_13060.picture_waits, fatal: __mbt_su_b_13060.fatal, file: __mbt_su_b_13060.file, poster: __mbt_su_b_13060.poster, draft_picture: __mbt_su_b_13060.draft_picture, images: __mbt_su_b_13060.images, now: __mbt_su_b_13060.now, leave: __mbt_su_b_13060.leave, release: __mbt_su_b_13060.release, refresh: __mbt_su_b_13060.refresh, read_only: __mbt_su_b_13060.read_only, reads_ahead: __mbt_su_b_13060.reads_ahead, asks_devices: __mbt_su_b_13060.asks_devices, asks_outline: __mbt_su_b_13060.asks_outline, switches_ahead: __mbt_su_b_13060.switches_ahead, asks_station_updates: __mbt_su_b_13060.asks_station_updates, asks_station_move: __mbt_su_b_13060.asks_station_move, asks_station_workspaces: __mbt_su_b_13060.asks_station_workspaces, asks_terminals: __mbt_su_b_13060.asks_terminals, asks_agent_rates: __mbt_su_b_13060.asks_agent_rates, swr_views: __mbt_su_b_13060.swr_views, gates_opens: __mbt_su_b_13060.gates_opens } }
+  }, call_bytes: __mbt_su_b_13068.call_bytes, read_bytes: __mbt_su_b_13068.read_bytes, read_going: __mbt_su_b_13068.read_going, stream: __mbt_su_b_13068.stream, cancel: __mbt_su_b_13068.cancel, sign_in: __mbt_su_b_13068.sign_in, signing_in: __mbt_su_b_13068.signing_in, sign_in_step: __mbt_su_b_13068.sign_in_step, picture: __mbt_su_b_13068.picture, picture_waits: __mbt_su_b_13068.picture_waits, fatal: __mbt_su_b_13068.fatal, file: __mbt_su_b_13068.file, poster: __mbt_su_b_13068.poster, draft_picture: __mbt_su_b_13068.draft_picture, images: __mbt_su_b_13068.images, now: __mbt_su_b_13068.now, leave: __mbt_su_b_13068.leave, release: __mbt_su_b_13068.release, refresh: __mbt_su_b_13068.refresh, read_only: __mbt_su_b_13068.read_only, reads_ahead: __mbt_su_b_13068.reads_ahead, asks_devices: __mbt_su_b_13068.asks_devices, asks_outline: __mbt_su_b_13068.asks_outline, switches_ahead: __mbt_su_b_13068.switches_ahead, asks_station_updates: __mbt_su_b_13068.asks_station_updates, asks_station_move: __mbt_su_b_13068.asks_station_move, asks_station_workspaces: __mbt_su_b_13068.asks_station_workspaces, asks_terminals: __mbt_su_b_13068.asks_terminals, asks_agent_rates: __mbt_su_b_13068.asks_agent_rates, swr_views: __mbt_su_b_13068.swr_views, gates_opens: __mbt_su_b_13068.gates_opens } }
   open_fixture_over("settings-experimental", src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/experimental_wbtest.mbt:408:11-408:100@stillfail")
   t.run_for(ui::move_most_ms)
@@ -429,10 +429,10 @@ test "实验性功能 agyFileInput: non-manager workspace row is read-only disab
   t.run_for(ui::move_most_ms)
   let all_sw = t.get(.Switch, label="全部 workspace")
   let ws1_sw = t.get(.Switch, label="星火工作室")
-  { let __mbt_aa_13062 = all_sw.disabled; let __mbt_aa_13063 : String = "all disabled for member"; if !(__mbt_aa_13062) { panic("assertion failed at experimental_wbtest.mbt:414: " + __mbt_aa_13063) } }
-  { let __mbt_aa_13064 = ws1_sw.disabled; let __mbt_aa_13065 : String = "ws1 disabled for member"; if !(__mbt_aa_13064) { panic("assertion failed at experimental_wbtest.mbt:415: " + __mbt_aa_13065) } }
-  { let __mbt_aa_13066 = t.find("仅管理员可修改") is Some(_); let __mbt_aa_13067 : String = "readOnly note shown"; if !(__mbt_aa_13066) { panic("assertion failed at experimental_wbtest.mbt:416: " + __mbt_aa_13067) } }
+  { let __mbt_aa_13070 = all_sw.disabled; let __mbt_aa_13071 : String = "all disabled for member"; if !(__mbt_aa_13070) { panic("assertion failed at experimental_wbtest.mbt:414: " + __mbt_aa_13071) } }
+  { let __mbt_aa_13072 = ws1_sw.disabled; let __mbt_aa_13073 : String = "ws1 disabled for member"; if !(__mbt_aa_13072) { panic("assertion failed at experimental_wbtest.mbt:415: " + __mbt_aa_13073) } }
+  { let __mbt_aa_13074 = t.find("仅管理员可修改") is Some(_); let __mbt_aa_13075 : String = "readOnly note shown"; if !(__mbt_aa_13074) { panic("assertion failed at experimental_wbtest.mbt:416: " + __mbt_aa_13075) } }
   t.click(.Switch, label="星火工作室")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13068 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "workspaceSettings.set" }).length(); let __mbt_aa_13069 = 0; let __mbt_aa_13070 : String = "no set call for member"; if !(__mbt_aa_13068 == __mbt_aa_13069) { panic("assert_eq failed at experimental_wbtest.mbt:419" + ": " + __mbt_aa_13070) } }
+  { let __mbt_aa_13076 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "workspaceSettings.set" }).length(); let __mbt_aa_13077 = 0; let __mbt_aa_13078 : String = "no set call for member"; if !(__mbt_aa_13076 == __mbt_aa_13077) { panic("assert_eq failed at experimental_wbtest.mbt:419" + ": " + __mbt_aa_13078) } }
 }

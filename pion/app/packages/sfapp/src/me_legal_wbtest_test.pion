@@ -2,8 +2,8 @@
 // source: me_legal_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 041c1726f922de3148ec8cb31b7a1d8fcb8f1ca010802e831ded56df96adad6a
@@ -17,11 +17,11 @@ import "ui"
 test "the account: 注销账号 at its foot asks first, saying what goes" {
   let t = settings_tester("me")
   shown_on_page(t, "注销账号")
-  { let __mbt_aa_16517 = !sf::presenting(); if !(__mbt_aa_16517) { panic("assertion failed at me_legal_wbtest.mbt:7: expected true") } }
+  { let __mbt_aa_16525 = !sf::presenting(); if !(__mbt_aa_16525) { panic("assertion failed at me_legal_wbtest.mbt:7: expected true") } }
   t.tap_text("注销账号")
   t.frame()
-  { let __mbt_aa_16518 = sf::presenting(); let __mbt_aa_16519 : String = "asked first"; if !(__mbt_aa_16518) { panic("assertion failed at me_legal_wbtest.mbt:10: " + __mbt_aa_16519) } }
-  { let __mbt_aa_16520 = t.find("注销后无法恢复") is Some(_); if !(__mbt_aa_16520) { panic("assertion failed at me_legal_wbtest.mbt:11: expected true") } }
+  { let __mbt_aa_16526 = sf::presenting(); let __mbt_aa_16527 : String = "asked first"; if !(__mbt_aa_16526) { panic("assertion failed at me_legal_wbtest.mbt:10: " + __mbt_aa_16527) } }
+  { let __mbt_aa_16528 = t.find("注销后无法恢复") is Some(_); if !(__mbt_aa_16528) { panic("assertion failed at me_legal_wbtest.mbt:11: expected true") } }
 }
 
 ///|
@@ -29,9 +29,9 @@ test "关于: 服务条款 and 隐私政策 open still.fail's pages" {
   let t = settings_tester("about")
   shown_on_page(t, "隐私政策")
   t.tap_text("服务条款")
-  { let __mbt_aa_16521 = t.opened().contains("https://still.fail/terms"); if !(__mbt_aa_16521) { panic("assertion failed at me_legal_wbtest.mbt:19: expected true") } }
+  { let __mbt_aa_16529 = t.opened().contains("https://still.fail/terms"); if !(__mbt_aa_16529) { panic("assertion failed at me_legal_wbtest.mbt:19: expected true") } }
   t.tap_text("隐私政策")
-  { let __mbt_aa_16522 = t.opened().contains("https://still.fail/privacy"); if !(__mbt_aa_16522) { panic("assertion failed at me_legal_wbtest.mbt:21: expected true") } }
+  { let __mbt_aa_16530 = t.opened().contains("https://still.fail/privacy"); if !(__mbt_aa_16530) { panic("assertion failed at me_legal_wbtest.mbt:21: expected true") } }
 }
 
 ///|

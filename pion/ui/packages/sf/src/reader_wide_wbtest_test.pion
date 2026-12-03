@@ -2,11 +2,11 @@
 // source: reader_wide_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
 import "ui"
@@ -102,29 +102,29 @@ fn runs_to(runs : Array[ui::TextRun]) -> Double {
 ///|
 test "a Markdown document over a wide window reads in a document's column, its wide table out to the window's edge" {
   let (para, cells, faults) = wide_doc_read("reader-wide-1440", 1440.0, 900.0, 0)
-  { let __mbt_aa_7258 = para.length() > 0 && cells.length() > 0; let __mbt_aa_7259 : String = "para \{para.length()} cells \{cells.length()}"; if !(__mbt_aa_7258) { panic("assertion failed at reader_wide_wbtest.mbt:96: " + __mbt_aa_7259) } }
+  { let __mbt_aa_7346 = para.length() > 0 && cells.length() > 0; let __mbt_aa_7347 : String = "para \{para.length()} cells \{cells.length()}"; if !(__mbt_aa_7346) { panic("assertion failed at reader_wide_wbtest.mbt:96: " + __mbt_aa_7347) } }
   let s = reader_style_default
   let size = s.size.to_double()
   // its paragraph's lines a document's measure: wider than a novel's 34em, no wider than 48em
   let para_w = runs_to(para) - runs_from(para)
-  { let __mbt_aa_7260 = para_w > desk_column_ems * size; let __mbt_aa_7261 : String = "paragraph \{mbt_compat::double_to_string(para_w)} wide, a novel's column \{mbt_compat::double_to_string(desk_column_ems * size)}"; if !(__mbt_aa_7260) { panic("assertion failed at reader_wide_wbtest.mbt:101: " + __mbt_aa_7261) } }
-  { let __mbt_aa_7262 = para_w <= doc_column_ems * size + 0.5; let __mbt_aa_7263 : String = "paragraph \{mbt_compat::double_to_string(para_w)} wide, at most \{mbt_compat::double_to_string(doc_column_ems * size)}"; if !(__mbt_aa_7262) { panic("assertion failed at reader_wide_wbtest.mbt:102: " + __mbt_aa_7263) } }
+  { let __mbt_aa_7348 = para_w > desk_column_ems * size; let __mbt_aa_7349 : String = "paragraph \{mbt_compat::double_to_string(para_w)} wide, a novel's column \{mbt_compat::double_to_string(desk_column_ems * size)}"; if !(__mbt_aa_7348) { panic("assertion failed at reader_wide_wbtest.mbt:101: " + __mbt_aa_7349) } }
+  { let __mbt_aa_7350 = para_w <= doc_column_ems * size + 0.5; let __mbt_aa_7351 : String = "paragraph \{mbt_compat::double_to_string(para_w)} wide, at most \{mbt_compat::double_to_string(doc_column_ems * size)}"; if !(__mbt_aa_7350) { panic("assertion failed at reader_wide_wbtest.mbt:102: " + __mbt_aa_7351) } }
   // the column in the window's middle
   let column = doc_column_ems * size + 2.0 * s.margin.to_double()
   let column_from = (1440.0 - column) / 2.0 + s.margin.to_double()
-  { let __mbt_aa_7264 = (runs_from(para) - column_from).abs() < 1.0; let __mbt_aa_7265 : String = "paragraph from \{mbt_compat::double_to_string(runs_from(para))}, its column's \{mbt_compat::double_to_string(column_from)}"; if !(__mbt_aa_7264) { panic("assertion failed at reader_wide_wbtest.mbt:106: " + __mbt_aa_7265) } }
+  { let __mbt_aa_7352 = (runs_from(para) - column_from).abs() < 1.0; let __mbt_aa_7353 : String = "paragraph from \{mbt_compat::double_to_string(runs_from(para))}, its column's \{mbt_compat::double_to_string(column_from)}"; if !(__mbt_aa_7352) { panic("assertion failed at reader_wide_wbtest.mbt:106: " + __mbt_aa_7353) } }
   // the table from where the words start, out past the column toward the window's edge (its margin and its copy key's
   // room kept), not scrolled
-  { let __mbt_aa_7266 = (runs_from(cells) - runs_from(para)).abs() < 16.0; let __mbt_aa_7267 : String = "table from \{mbt_compat::double_to_string(runs_from(cells))}, the words from \{mbt_compat::double_to_string(runs_from(para))}"; if !(__mbt_aa_7266) { panic("assertion failed at reader_wide_wbtest.mbt:109: " + __mbt_aa_7267) } }
+  { let __mbt_aa_7354 = (runs_from(cells) - runs_from(para)).abs() < 16.0; let __mbt_aa_7355 : String = "table from \{mbt_compat::double_to_string(runs_from(cells))}, the words from \{mbt_compat::double_to_string(runs_from(para))}"; if !(__mbt_aa_7354) { panic("assertion failed at reader_wide_wbtest.mbt:109: " + __mbt_aa_7355) } }
   let column_to = column_from + doc_column_ems * size
-  { let __mbt_aa_7268 = runs_to(cells) > column_to + 120.0; let __mbt_aa_7269 : String = "table to \{mbt_compat::double_to_string(runs_to(cells))}, the column to \{mbt_compat::double_to_string(column_to)}"; if !(__mbt_aa_7268) { panic("assertion failed at reader_wide_wbtest.mbt:111: " + __mbt_aa_7269) } }
-  { let __mbt_aa_7270 = runs_to(cells) <= 1440.0 - s.margin.to_double() - table_key_room + 0.5; let __mbt_aa_7271 : String = "table to \{mbt_compat::double_to_string(runs_to(cells))}"; if !(__mbt_aa_7270) { panic("assertion failed at reader_wide_wbtest.mbt:112: " + __mbt_aa_7271) } }
-  { let __mbt_aa_7272 = faults; if !(__mbt_aa_7272 == []) { panic("assert_eq failed at reader_wide_wbtest.mbt:113") } }
+  { let __mbt_aa_7356 = runs_to(cells) > column_to + 120.0; let __mbt_aa_7357 : String = "table to \{mbt_compat::double_to_string(runs_to(cells))}, the column to \{mbt_compat::double_to_string(column_to)}"; if !(__mbt_aa_7356) { panic("assertion failed at reader_wide_wbtest.mbt:111: " + __mbt_aa_7357) } }
+  { let __mbt_aa_7358 = runs_to(cells) <= 1440.0 - s.margin.to_double() - table_key_room + 0.5; let __mbt_aa_7359 : String = "table to \{mbt_compat::double_to_string(runs_to(cells))}"; if !(__mbt_aa_7358) { panic("assertion failed at reader_wide_wbtest.mbt:112: " + __mbt_aa_7359) } }
+  { let __mbt_aa_7360 = faults; if !(__mbt_aa_7360 == []) { panic("assert_eq failed at reader_wide_wbtest.mbt:113") } }
 }
 
 ///|
 test "a plain text keeps a novel's column over a wide window while a Markdown document takes a document's" {
-  { let __mbt_aa_7273 = doc_column_ems > desk_column_ems; if !(__mbt_aa_7273) { panic("assertion failed at reader_wide_wbtest.mbt:118: expected true") } }
+  { let __mbt_aa_7361 = doc_column_ems > desk_column_ems; if !(__mbt_aa_7361) { panic("assertion failed at reader_wide_wbtest.mbt:118: expected true") } }
   // (the column's room by the kind of text: reader_node's ems)
   let _t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=1440.0, h=900.0, loc="src/controls/reader_wide_wbtest.mbt:120:12-120:76@ui")
   let r = reading_for("reader-wide-bleed")
@@ -133,39 +133,39 @@ test "a plain text keeps a novel's column over a wide window while a Markdown do
   let s = reader_style_default
   let novel = reader_bleed(r, fn() { Some(desk_column_ems) }, wide, style, fn() { 1440.0 })
   let doc = reader_bleed(r, fn() { Some(doc_column_ems) }, wide, style, fn() { 1440.0 })
-  { let __mbt_aa_7274 = novel > doc && doc > 0.0; let __mbt_aa_7275 : String = "novel \{mbt_compat::double_to_string(novel)}, doc \{mbt_compat::double_to_string(doc)}"; if !(__mbt_aa_7274) { panic("assertion failed at reader_wide_wbtest.mbt:127: " + __mbt_aa_7275) } }
+  { let __mbt_aa_7362 = novel > doc && doc > 0.0; let __mbt_aa_7363 : String = "novel \{mbt_compat::double_to_string(novel)}, doc \{mbt_compat::double_to_string(doc)}"; if !(__mbt_aa_7362) { panic("assertion failed at reader_wide_wbtest.mbt:127: " + __mbt_aa_7363) } }
   let column = doc_column_ems * s.size.to_double() + 2.0 * s.margin.to_double()
-  { let __mbt_aa_7276 = (doc - (1440.0 - column) / 2.0).abs() < 0.01; let __mbt_aa_7277 : String = "doc \{mbt_compat::double_to_string(doc)}"; if !(__mbt_aa_7276) { panic("assertion failed at reader_wide_wbtest.mbt:129: " + __mbt_aa_7277) } }
+  { let __mbt_aa_7364 = (doc - (1440.0 - column) / 2.0).abs() < 0.01; let __mbt_aa_7365 : String = "doc \{mbt_compat::double_to_string(doc)}"; if !(__mbt_aa_7364) { panic("assertion failed at reader_wide_wbtest.mbt:129: " + __mbt_aa_7365) } }
   // none where the column fills the row
-  { let __mbt_aa_7278 = reader_bleed(r, fn() { Some(doc_column_ems) }, wide, style, fn() { 390.0 }) < table_key_room; if !(__mbt_aa_7278) { panic("assertion failed at reader_wide_wbtest.mbt:131: expected true") } }
+  { let __mbt_aa_7366 = reader_bleed(r, fn() { Some(doc_column_ems) }, wide, style, fn() { 390.0 }) < table_key_room; if !(__mbt_aa_7366) { panic("assertion failed at reader_wide_wbtest.mbt:131: expected true") } }
   // none where the column is as wide as the row (the layout's 铺满)
   // (but for the hair either side the row keeps: reader_middle_grows)
-  { let __mbt_aa_7279 = reader_bleed(r, fn() { Option::None }, wide, style, fn() { 1440.0 }) < 2.0; if !(__mbt_aa_7279) { panic("assertion failed at reader_wide_wbtest.mbt:134: expected true") } }
+  { let __mbt_aa_7367 = reader_bleed(r, fn() { Option::None }, wide, style, fn() { 1440.0 }) < 2.0; if !(__mbt_aa_7367) { panic("assertion failed at reader_wide_wbtest.mbt:134: expected true") } }
   reader_let_go("reader-wide-bleed")
 }
 
 ///|
 test "a Markdown document on a narrow screen keeps its words inside the window, its table from where they start" {
   let (para, cells, faults) = wide_doc_read("reader-wide-390", 390.0, 844.0, 2)
-  { let __mbt_aa_7280 = para.length() > 0 && cells.length() > 0; let __mbt_aa_7281 : String = "para \{para.length()} cells \{cells.length()}"; if !(__mbt_aa_7280) { panic("assertion failed at reader_wide_wbtest.mbt:141: " + __mbt_aa_7281) } }
+  { let __mbt_aa_7368 = para.length() > 0 && cells.length() > 0; let __mbt_aa_7369 : String = "para \{para.length()} cells \{cells.length()}"; if !(__mbt_aa_7368) { panic("assertion failed at reader_wide_wbtest.mbt:141: " + __mbt_aa_7369) } }
   let margin = reader_style_default.margin.to_double()
-  { let __mbt_aa_7282 = runs_from(para) >= margin - 0.5; let __mbt_aa_7283 : String = "paragraph from \{mbt_compat::double_to_string(runs_from(para))}"; if !(__mbt_aa_7282) { panic("assertion failed at reader_wide_wbtest.mbt:143: " + __mbt_aa_7283) } }
-  { let __mbt_aa_7284 = runs_to(para) <= 390.0 - margin + 0.5; let __mbt_aa_7285 : String = "paragraph to \{mbt_compat::double_to_string(runs_to(para))}"; if !(__mbt_aa_7284) { panic("assertion failed at reader_wide_wbtest.mbt:144: " + __mbt_aa_7285) } }
-  { let __mbt_aa_7286 = (runs_from(cells) - runs_from(para)).abs() < 16.0; let __mbt_aa_7287 : String = "table from \{mbt_compat::double_to_string(runs_from(cells))}, the words from \{mbt_compat::double_to_string(runs_from(para))}"; if !(__mbt_aa_7286) { panic("assertion failed at reader_wide_wbtest.mbt:145: " + __mbt_aa_7287) } }
-  { let __mbt_aa_7288 = faults; if !(__mbt_aa_7288 == []) { panic("assert_eq failed at reader_wide_wbtest.mbt:146") } }
+  { let __mbt_aa_7370 = runs_from(para) >= margin - 0.5; let __mbt_aa_7371 : String = "paragraph from \{mbt_compat::double_to_string(runs_from(para))}"; if !(__mbt_aa_7370) { panic("assertion failed at reader_wide_wbtest.mbt:143: " + __mbt_aa_7371) } }
+  { let __mbt_aa_7372 = runs_to(para) <= 390.0 - margin + 0.5; let __mbt_aa_7373 : String = "paragraph to \{mbt_compat::double_to_string(runs_to(para))}"; if !(__mbt_aa_7372) { panic("assertion failed at reader_wide_wbtest.mbt:144: " + __mbt_aa_7373) } }
+  { let __mbt_aa_7374 = (runs_from(cells) - runs_from(para)).abs() < 16.0; let __mbt_aa_7375 : String = "table from \{mbt_compat::double_to_string(runs_from(cells))}, the words from \{mbt_compat::double_to_string(runs_from(para))}"; if !(__mbt_aa_7374) { panic("assertion failed at reader_wide_wbtest.mbt:145: " + __mbt_aa_7375) } }
+  { let __mbt_aa_7376 = faults; if !(__mbt_aa_7376 == []) { panic("assert_eq failed at reader_wide_wbtest.mbt:146") } }
 }
 
 ///|
 test "the layout's width: standard keeps a novel's 34em and a document's 48em, wide 48em and 64em, full none" {
-  { let __mbt_aa_7289 = reader_column_ems(false, "standard"); let __mbt_aa_7290 = Some(desk_column_ems); if !(__mbt_aa_7289 == __mbt_aa_7290) { panic("assert_eq failed at reader_wide_wbtest.mbt:151") } }
-  { let __mbt_aa_7291 = reader_column_ems(true, "standard"); let __mbt_aa_7292 = Some(doc_column_ems); if !(__mbt_aa_7291 == __mbt_aa_7292) { panic("assert_eq failed at reader_wide_wbtest.mbt:152") } }
-  { let __mbt_aa_7293 = reader_column_ems(false, "wide"); let __mbt_aa_7294 = Some(wide_text_ems); if !(__mbt_aa_7293 == __mbt_aa_7294) { panic("assert_eq failed at reader_wide_wbtest.mbt:153") } }
-  { let __mbt_aa_7295 = reader_column_ems(true, "wide"); let __mbt_aa_7296 = Some(wide_doc_ems); if !(__mbt_aa_7295 == __mbt_aa_7296) { panic("assert_eq failed at reader_wide_wbtest.mbt:154") } }
-  { let __mbt_aa_7297 = reader_column_ems(false, "full"); if !(__mbt_aa_7297 == Option::None) { panic("assert_eq failed at reader_wide_wbtest.mbt:155") } }
-  { let __mbt_aa_7298 = reader_column_ems(true, "full"); if !(__mbt_aa_7298 == Option::None) { panic("assert_eq failed at reader_wide_wbtest.mbt:156") } }
+  { let __mbt_aa_7377 = reader_column_ems(false, "standard"); let __mbt_aa_7378 = Some(desk_column_ems); if !(__mbt_aa_7377 == __mbt_aa_7378) { panic("assert_eq failed at reader_wide_wbtest.mbt:151") } }
+  { let __mbt_aa_7379 = reader_column_ems(true, "standard"); let __mbt_aa_7380 = Some(doc_column_ems); if !(__mbt_aa_7379 == __mbt_aa_7380) { panic("assert_eq failed at reader_wide_wbtest.mbt:152") } }
+  { let __mbt_aa_7381 = reader_column_ems(false, "wide"); let __mbt_aa_7382 = Some(wide_text_ems); if !(__mbt_aa_7381 == __mbt_aa_7382) { panic("assert_eq failed at reader_wide_wbtest.mbt:153") } }
+  { let __mbt_aa_7383 = reader_column_ems(true, "wide"); let __mbt_aa_7384 = Some(wide_doc_ems); if !(__mbt_aa_7383 == __mbt_aa_7384) { panic("assert_eq failed at reader_wide_wbtest.mbt:154") } }
+  { let __mbt_aa_7385 = reader_column_ems(false, "full"); if !(__mbt_aa_7385 == Option::None) { panic("assert_eq failed at reader_wide_wbtest.mbt:155") } }
+  { let __mbt_aa_7386 = reader_column_ems(true, "full"); if !(__mbt_aa_7386 == Option::None) { panic("assert_eq failed at reader_wide_wbtest.mbt:156") } }
   // (a width the core never says: the standard column)
-  { let __mbt_aa_7299 = reader_column_ems(true, "huge"); let __mbt_aa_7300 = Some(doc_column_ems); if !(__mbt_aa_7299 == __mbt_aa_7300) { panic("assert_eq failed at reader_wide_wbtest.mbt:158") } }
-  { let __mbt_aa_7301 = reader_style_default.width; let __mbt_aa_7302 = "standard"; if !(__mbt_aa_7301 == __mbt_aa_7302) { panic("assert_eq failed at reader_wide_wbtest.mbt:159") } }
+  { let __mbt_aa_7387 = reader_column_ems(true, "huge"); let __mbt_aa_7388 = Some(doc_column_ems); if !(__mbt_aa_7387 == __mbt_aa_7388) { panic("assert_eq failed at reader_wide_wbtest.mbt:158") } }
+  { let __mbt_aa_7389 = reader_style_default.width; let __mbt_aa_7390 = "standard"; if !(__mbt_aa_7389 == __mbt_aa_7390) { panic("assert_eq failed at reader_wide_wbtest.mbt:159") } }
 }
 
 ///|
@@ -195,28 +195,28 @@ test "a Markdown document's column follows the layout's width as it is changed: 
   }
   let (para, _) = read()
   let standard_w = runs_to(para) - runs_from(para)
-  { let __mbt_aa_7303 = standard_w <= doc_column_ems * size + 0.5; let __mbt_aa_7304 : String = "standard: \{mbt_compat::double_to_string(standard_w)}"; if !(__mbt_aa_7303) { panic("assertion failed at reader_wide_wbtest.mbt:189: " + __mbt_aa_7304) } }
+  { let __mbt_aa_7391 = standard_w <= doc_column_ems * size + 0.5; let __mbt_aa_7392 : String = "standard: \{mbt_compat::double_to_string(standard_w)}"; if !(__mbt_aa_7391) { panic("assertion failed at reader_wide_wbtest.mbt:189: " + __mbt_aa_7392) } }
   // 宽: a document's 64em, wider than the standard 48em; its table still out past it
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { (viewer_host().set_reader_style)(.Width("wide")) })
   t.draw()
   let (para, cells) = read()
   let wide_w = runs_to(para) - runs_from(para)
-  { let __mbt_aa_7305 = wide_w > doc_column_ems * size && wide_w <= wide_doc_ems * size + 0.5; let __mbt_aa_7306 : String = "wide: \{mbt_compat::double_to_string(wide_w)}"; if !(__mbt_aa_7305) { panic("assertion failed at reader_wide_wbtest.mbt:195: " + __mbt_aa_7306) } }
+  { let __mbt_aa_7393 = wide_w > doc_column_ems * size && wide_w <= wide_doc_ems * size + 0.5; let __mbt_aa_7394 : String = "wide: \{mbt_compat::double_to_string(wide_w)}"; if !(__mbt_aa_7393) { panic("assertion failed at reader_wide_wbtest.mbt:195: " + __mbt_aa_7394) } }
   let column_from = (w - (wide_doc_ems * size + 2.0 * margin)) / 2.0 + margin
-  { let __mbt_aa_7307 = (runs_from(para) - column_from).abs() < 1.0; let __mbt_aa_7308 : String = "wide from \{mbt_compat::double_to_string(runs_from(para))}, its column's \{mbt_compat::double_to_string(column_from)}"; if !(__mbt_aa_7307) { panic("assertion failed at reader_wide_wbtest.mbt:197: " + __mbt_aa_7308) } }
-  { let __mbt_aa_7309 = runs_to(cells) > column_from + wide_doc_ems * size + 40.0; let __mbt_aa_7310 : String = "wide table to \{mbt_compat::double_to_string(runs_to(cells))}"; if !(__mbt_aa_7309) { panic("assertion failed at reader_wide_wbtest.mbt:198: " + __mbt_aa_7310) } }
-  { let __mbt_aa_7311 = runs_to(cells) <= w - margin - table_key_room + 0.5; let __mbt_aa_7312 : String = "wide table to \{mbt_compat::double_to_string(runs_to(cells))}"; if !(__mbt_aa_7311) { panic("assertion failed at reader_wide_wbtest.mbt:199: " + __mbt_aa_7312) } }
-  { let __mbt_aa_7313 = t.audit(); if !(__mbt_aa_7313 == []) { panic("assert_eq failed at reader_wide_wbtest.mbt:200") } }
+  { let __mbt_aa_7395 = (runs_from(para) - column_from).abs() < 1.0; let __mbt_aa_7396 : String = "wide from \{mbt_compat::double_to_string(runs_from(para))}, its column's \{mbt_compat::double_to_string(column_from)}"; if !(__mbt_aa_7395) { panic("assertion failed at reader_wide_wbtest.mbt:197: " + __mbt_aa_7396) } }
+  { let __mbt_aa_7397 = runs_to(cells) > column_from + wide_doc_ems * size + 40.0; let __mbt_aa_7398 : String = "wide table to \{mbt_compat::double_to_string(runs_to(cells))}"; if !(__mbt_aa_7397) { panic("assertion failed at reader_wide_wbtest.mbt:198: " + __mbt_aa_7398) } }
+  { let __mbt_aa_7399 = runs_to(cells) <= w - margin - table_key_room + 0.5; let __mbt_aa_7400 : String = "wide table to \{mbt_compat::double_to_string(runs_to(cells))}"; if !(__mbt_aa_7399) { panic("assertion failed at reader_wide_wbtest.mbt:199: " + __mbt_aa_7400) } }
+  { let __mbt_aa_7401 = t.audit(); if !(__mbt_aa_7401 == []) { panic("assert_eq failed at reader_wide_wbtest.mbt:200") } }
   // 铺满: the whole row less the margins, its table within it
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { (viewer_host().set_reader_style)(.Width("full")) })
   t.draw()
   let (para, cells) = read()
   let full_w = runs_to(para) - runs_from(para)
-  { let __mbt_aa_7314 = full_w > wide_doc_ems * size && full_w <= w - 2.0 * margin + 0.5; let __mbt_aa_7315 : String = "full: \{mbt_compat::double_to_string(full_w)}"; if !(__mbt_aa_7314) { panic("assertion failed at reader_wide_wbtest.mbt:206: " + __mbt_aa_7315) } }
-  { let __mbt_aa_7316 = (runs_from(para) - margin).abs() < 2.0; let __mbt_aa_7317 : String = "full from \{mbt_compat::double_to_string(runs_from(para))}"; if !(__mbt_aa_7316) { panic("assertion failed at reader_wide_wbtest.mbt:207: " + __mbt_aa_7317) } }
-  { let __mbt_aa_7318 = (runs_from(cells) - runs_from(para)).abs() < 16.0; let __mbt_aa_7319 : String = "full table from \{mbt_compat::double_to_string(runs_from(cells))}"; if !(__mbt_aa_7318) { panic("assertion failed at reader_wide_wbtest.mbt:208: " + __mbt_aa_7319) } }
-  { let __mbt_aa_7320 = runs_to(cells) <= w - margin + 0.5; let __mbt_aa_7321 : String = "full table to \{mbt_compat::double_to_string(runs_to(cells))}"; if !(__mbt_aa_7320) { panic("assertion failed at reader_wide_wbtest.mbt:209: " + __mbt_aa_7321) } }
-  { let __mbt_aa_7322 = t.audit(); if !(__mbt_aa_7322 == []) { panic("assert_eq failed at reader_wide_wbtest.mbt:210") } }
+  { let __mbt_aa_7402 = full_w > wide_doc_ems * size && full_w <= w - 2.0 * margin + 0.5; let __mbt_aa_7403 : String = "full: \{mbt_compat::double_to_string(full_w)}"; if !(__mbt_aa_7402) { panic("assertion failed at reader_wide_wbtest.mbt:206: " + __mbt_aa_7403) } }
+  { let __mbt_aa_7404 = (runs_from(para) - margin).abs() < 2.0; let __mbt_aa_7405 : String = "full from \{mbt_compat::double_to_string(runs_from(para))}"; if !(__mbt_aa_7404) { panic("assertion failed at reader_wide_wbtest.mbt:207: " + __mbt_aa_7405) } }
+  { let __mbt_aa_7406 = (runs_from(cells) - runs_from(para)).abs() < 16.0; let __mbt_aa_7407 : String = "full table from \{mbt_compat::double_to_string(runs_from(cells))}"; if !(__mbt_aa_7406) { panic("assertion failed at reader_wide_wbtest.mbt:208: " + __mbt_aa_7407) } }
+  { let __mbt_aa_7408 = runs_to(cells) <= w - margin + 0.5; let __mbt_aa_7409 : String = "full table to \{mbt_compat::double_to_string(runs_to(cells))}"; if !(__mbt_aa_7408) { panic("assertion failed at reader_wide_wbtest.mbt:209: " + __mbt_aa_7409) } }
+  { let __mbt_aa_7410 = t.audit(); if !(__mbt_aa_7410 == []) { panic("assert_eq failed at reader_wide_wbtest.mbt:210") } }
   reader_let_go(key)
   (viewer_host().set_reader_style)(.Width("standard"))
 }

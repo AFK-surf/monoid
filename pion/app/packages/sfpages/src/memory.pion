@@ -2,11 +2,11 @@
 // source: memory.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 469781bca5f97f9dae360bf582b1ed7f3eb228e9796409a1171cc1ec3b81f673
+// abi-sha256: d4e72cb0d42a8048ab52a9725afd481edf1d96e61514a089f939aa3724951c64
 
 import "mbt_compat"
 import "settings"
@@ -600,11 +600,28 @@ fn memory_diff_node(v : view::View, diff : () -> Array[MemoryDiffLine]) -> Unit 
 fn memory_row_node(parent : view::View, title : () -> String, sub : () -> String, value : () -> String, changed? : () -> String, diff? : () -> Array[MemoryDiffLine], folds? : () -> Bool, press : () -> Unit) -> Unit {
   match (changed, diff) {
     (Some(ch), Some(df)) =>
-    sf::link_row_node(parent, title, press, value=value, note=sub, note_cut=true, title_after=fn(a) { sf::row_tag_node(a, ch, loc="src/sfpages/memory.mbt:766:29-766:52@stillfail") }, title_after_shown=fn() { ch() != "" }, below=fn(b) { memory_diff_below_node(b, df) }, below_open=fn() { if df().length() > 0 { 1.0 } else { 0.0 } }, folds?=folds, loc="src/sfpages/memory.mbt:759:7-771:8@stillfail")
+    sf::row_box_node(parent, title, press=press, fn(r) {
+      r.title(after=fn(a) { sf::row_tag_node(a, ch, loc="src/sfpages/memory.mbt:760:31-760:54@stillfail") }, after_shown=fn() { ch() != "" }, after_baseline=true)
+      r.value(value)
+      r.note(sub, cut=true)
+      r.below(fn(b) { memory_diff_below_node(b, df) }, open=fn() { if df().length() > 0 { 1.0 } else { 0.0 } })
+      match folds {
+        Some(open) => r.chevron(kind=.ChevronFold(open))
+        Option::None => r.chevron()
+      }
+    }, loc="src/sfpages/memory.mbt:759:7-768:9@stillfail")
     (Some(ch), None) =>
-    sf::link_row_node(parent, title, press, value=value, note=sub, note_cut=true, title_after=fn(a) { sf::row_tag_node(a, ch, loc="src/sfpages/memory.mbt:780:29-780:52@stillfail") }, title_after_shown=fn() { ch() != "" }, folds?=folds, loc="src/sfpages/memory.mbt:773:7-783:8@stillfail")
+    sf::row_box_node(parent, title, press=press, fn(r) {
+      r.title(after=fn(a) { sf::row_tag_node(a, ch, loc="src/sfpages/memory.mbt:771:31-771:54@stillfail") }, after_shown=fn() { ch() != "" }, after_baseline=true)
+      r.value(value)
+      r.note(sub, cut=true)
+      match folds {
+        Some(open) => r.chevron(kind=.ChevronFold(open))
+        Option::None => r.chevron()
+      }
+    }, loc="src/sfpages/memory.mbt:770:7-778:9@stillfail")
     _ =>
-    sf::link_row_node(parent, title, press, value=value, note=sub, note_cut=true, folds?=folds, loc="src/sfpages/memory.mbt:785:7-793:8@stillfail")
+    sf::link_row_node(parent, title, press, value=value, note=sub, note_cut=true, folds?=folds, loc="src/sfpages/memory.mbt:780:7-788:8@stillfail")
   }
 }
 
@@ -615,5 +632,5 @@ fn memory_sample() -> mbt_compat::MbtJson {
   let row = fn(name : Int, line : Int, group : String) -> mbt_compat::MbtJson {
     mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(sf::sample_words(name))), ("line", mbt_compat::MbtJson::String(sf::sample_words(line))), ("size", mbt_compat::MbtJson::String(sf::sample_words(3))), ("group", mbt_compat::MbtJson::String(group))]))
   }
-  mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("global", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("size", mbt_compat::MbtJson::String(sf::sample_words(3))), ("sections", mbt_compat::MbtJson::Array(mbt_compat::arr_map([4, 6, 5], fn(n) { mbt_compat::MbtJson::Object(({ let __mbt_pairs_813_44 : Array[(String, mbt_compat::MbtJson)] = [("title", mbt_compat::MbtJson::String(sf::sample_words(n))), ("note", mbt_compat::MbtJson::String(sf::sample_words(3)))]; mbt_compat::ordered_map_from_array(__mbt_pairs_813_44) })) })))]))), ("skills", mbt_compat::MbtJson::Array([row(6, 18, "project"), row(5, 14, "skill"), row(8, 20, "skill")]))]))
+  mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("global", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("size", mbt_compat::MbtJson::String(sf::sample_words(3))), ("sections", mbt_compat::MbtJson::Array(mbt_compat::arr_map([4, 6, 5], fn(n) { mbt_compat::MbtJson::Object(({ let __mbt_pairs_808_44 : Array[(String, mbt_compat::MbtJson)] = [("title", mbt_compat::MbtJson::String(sf::sample_words(n))), ("note", mbt_compat::MbtJson::String(sf::sample_words(3)))]; mbt_compat::ordered_map_from_array(__mbt_pairs_808_44) })) })))]))), ("skills", mbt_compat::MbtJson::Array([row(6, 18, "project"), row(5, 14, "skill"), row(8, 20, "skill")]))]))
 }

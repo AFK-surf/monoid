@@ -84,6 +84,8 @@ struct Harness {
   station_docs : Map[String, String]
   // (rows read by a statement whole, by the statement: a chat's entries, its thread, its row)
   canned : Map[String, Array[base_codec::Json]]
+  // (statements a test answers itself, asked first: a transcript held by number)
+  extra_sql : Array[(String, Array[base_codec::Json]) -> Option[Array[base_codec::Json]]]
 }
 
 fn param_text(params : Array[base_codec::Json], i : Int) -> String {
@@ -126,6 +128,12 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     _ => []
   }
   let rows : Array[base_codec::Json] = []
+  for f in self.extra_sql {
+    match f(stmt, p) {
+      Some(rs) => return if op == "sql.run" { shell::AskResult::Ok(base_codec::json_int(rs.length())) } else { shell::AskResult::Ok(base_codec::json_arr(rs)) }
+      None => ()
+    }
+  }
   if stmt == "SELECT json FROM account_doc WHERE name = ?" {
     match self.docs.get(param_text(p, 0)) {
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(j)]))
@@ -227,7 +235,7 @@ fn Harness::new() -> Harness {
     fn(op : String, args : base_codec::Json) -> shell::AskResult { holder[0].sql(op, args) },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new() }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [] }
   holder.push(h)
   h
 }

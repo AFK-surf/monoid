@@ -316,7 +316,8 @@ void pion_stillfail_host_attach(void) {
 #if !defined(STILLFAIL_CORE_TS)
     /* Must run on main thread before `mb_core_start()` spawns the Pion core's worker thread.
      * Under `STILLFAIL_CORE_TS` the Hermes core never executes Pion code (its worker only calls
-     * pure-C `mb_post`), so staying single-threaded preserves inline RC and slab fast paths. */
+     * pure-C `mb_post`, and any future Pion `spawn` calls `pion_enter_mt()` automatically), so
+     * staying single-threaded preserves inline RC and slab fast paths. */
     pion_enter_mt();
 #endif
 

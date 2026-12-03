@@ -2,11 +2,11 @@
 // source: tabs_node_wbtest.mbt
 // target: native
 // mbt2pion_commit: 273f6fd61b9cfd98114b154d39aa3393bc64fe2c
-// toolchain_lock: c251ac2413134d14b569d0d1983b89b6b2e551c6a701c104abefa17efe671fa0
-// source_commit: 138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5
+// toolchain_lock: fe756ae49ebdf7a612eea181999dfb92ec83b8d1f457660df37b9e4617260cb4
+// source_commit: 178d230a9ff974c085100bab3119489c944e109e
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 25ea2838a5e63d461e20de6b096b17a07266f2b4428946db9576fe5578beae95
+// abi-sha256: 35989c9ed655c6b1e371b8b6686b6e742e591548d3583415299c7ac978760c89
 
 import "mbt_compat"
 import "signals"
@@ -80,21 +80,21 @@ fn tabs2_mark(t : ui::Tester, h : Double) -> (Int, Int) {
 ///|
 test "tabs: the chosen one read out selected, its panel the one read out and shown; a press on another chooses it, its panel shown in place of the other; the bar under the chosen tab, there by move_most_ms; nothing the audit finds" {
   let k = tabs2()
-  { let __mbt_aa_8972 = tabs2_said(k.t); let __mbt_aa_8973 = (["对话"], ["对话"]); if !(__mbt_aa_8972 == __mbt_aa_8973) { panic("assert_eq failed at tabs_node_wbtest.mbt:73") } }
-  { let __mbt_aa_8974 = k.t.rect_of("对话面板") is Some(_); if !(__mbt_aa_8974) { panic("assertion failed at tabs_node_wbtest.mbt:74: expected true") } }
+  { let __mbt_aa_9060 = tabs2_said(k.t); let __mbt_aa_9061 = (["对话"], ["对话"]); if !(__mbt_aa_9060 == __mbt_aa_9061) { panic("assert_eq failed at tabs_node_wbtest.mbt:73") } }
+  { let __mbt_aa_9062 = k.t.rect_of("对话面板") is Some(_); if !(__mbt_aa_9062) { panic("assertion failed at tabs_node_wbtest.mbt:74: expected true") } }
   let tab = fn(name : String) {
     let r = k.t.get(view::Role::Tab, label=name).rect
     (r.0.round().to_int(), r.2.round().to_int())
   }
-  { let __mbt_aa_8975 = tabs2_mark(k.t, tabs_bar_h); let __mbt_aa_8976 = tab("对话"); if !(__mbt_aa_8975 == __mbt_aa_8976) { panic("assert_eq failed at tabs_node_wbtest.mbt:79") } }
-  { let __mbt_aa_8977 = k.t.audit(); if !(__mbt_aa_8977 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:80") } }
+  { let __mbt_aa_9063 = tabs2_mark(k.t, tabs_bar_h); let __mbt_aa_9064 = tab("对话"); if !(__mbt_aa_9063 == __mbt_aa_9064) { panic("assert_eq failed at tabs_node_wbtest.mbt:79") } }
+  { let __mbt_aa_9065 = k.t.audit(); if !(__mbt_aa_9065 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:80") } }
   k.t.click(view::Role::Tab, label="任务")
   k.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8978 = tabs2_said(k.t); let __mbt_aa_8979 = (["任务"], ["任务"]); if !(__mbt_aa_8978 == __mbt_aa_8979) { panic("assert_eq failed at tabs_node_wbtest.mbt:83") } }
-  { let __mbt_aa_8980 = k.t.rect_of("对话面板") is Option::None && k.t.rect_of("任务面板") is Some(_); if !(__mbt_aa_8980) { panic("assertion failed at tabs_node_wbtest.mbt:84: expected true") } }
-  { let __mbt_aa_8981 = tabs2_mark(k.t, tabs_bar_h); let __mbt_aa_8982 = tab("任务"); if !(__mbt_aa_8981 == __mbt_aa_8982) { panic("assert_eq failed at tabs_node_wbtest.mbt:85") } }
-  { let __mbt_aa_8983 = k.told; let __mbt_aa_8984 = ["jobs"]; if !(__mbt_aa_8983 == __mbt_aa_8984) { panic("assert_eq failed at tabs_node_wbtest.mbt:86") } }
-  { let __mbt_aa_8985 = k.t.audit(); if !(__mbt_aa_8985 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:87") } }
+  { let __mbt_aa_9066 = tabs2_said(k.t); let __mbt_aa_9067 = (["任务"], ["任务"]); if !(__mbt_aa_9066 == __mbt_aa_9067) { panic("assert_eq failed at tabs_node_wbtest.mbt:83") } }
+  { let __mbt_aa_9068 = k.t.rect_of("对话面板") is Option::None && k.t.rect_of("任务面板") is Some(_); if !(__mbt_aa_9068) { panic("assertion failed at tabs_node_wbtest.mbt:84: expected true") } }
+  { let __mbt_aa_9069 = tabs2_mark(k.t, tabs_bar_h); let __mbt_aa_9070 = tab("任务"); if !(__mbt_aa_9069 == __mbt_aa_9070) { panic("assert_eq failed at tabs_node_wbtest.mbt:85") } }
+  { let __mbt_aa_9071 = k.told; let __mbt_aa_9072 = ["jobs"]; if !(__mbt_aa_9071 == __mbt_aa_9072) { panic("assert_eq failed at tabs_node_wbtest.mbt:86") } }
+  { let __mbt_aa_9073 = k.t.audit(); if !(__mbt_aa_9073 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:87") } }
 }
 
 ///|
@@ -107,23 +107,23 @@ test "tabs, the pill look: the lifted capsule under the chosen tab, sliding to a
       (r.0.round().to_int(), r.2.round().to_int())
     }
     let (px, pw) = tabs2_mark(k.t, tabs_pill_h)
-    { let __mbt_aa_8986 = (px, pw); let __mbt_aa_8987 = tab("对话"); if !(__mbt_aa_8986 == __mbt_aa_8987) { panic("assert_eq failed at tabs_node_wbtest.mbt:100") } }
+    { let __mbt_aa_9074 = (px, pw); let __mbt_aa_9075 = tab("对话"); if !(__mbt_aa_9074 == __mbt_aa_9075) { panic("assert_eq failed at tabs_node_wbtest.mbt:100") } }
     let pill_rects = mbt_compat::arr_filter(k.t.drawn_rects(), fn(r) {
       r.4 == ui::tree_theme().lifted && (r.3 - tabs_pill_h).abs() <= 0.5 && (r.0 - px.to_double()).abs() < 1.0
     })
-    { let __mbt_aa_8988 = pill_rects.length(); let __mbt_aa_8989 = 1; let __mbt_aa_8990 : String = "dark=\{dark}: resting tabs Pill must draw 1 lifted pill"; if !(__mbt_aa_8988 == __mbt_aa_8989) { panic("assert_eq failed at tabs_node_wbtest.mbt:104" + ": " + __mbt_aa_8990) } }
+    { let __mbt_aa_9076 = pill_rects.length(); let __mbt_aa_9077 = 1; let __mbt_aa_9078 : String = "dark=\{dark}: resting tabs Pill must draw 1 lifted pill"; if !(__mbt_aa_9076 == __mbt_aa_9077) { panic("assert_eq failed at tabs_node_wbtest.mbt:104" + ": " + __mbt_aa_9078) } }
     let pr = pill_rects[0]
     let pill_insts = mbt_compat::arr_filter(k.t.drawn_instances(), fn(a) {
       a.length() > 6 && a[5] == 0.0 && (a[0] - pr.0).abs() < 1.0 && (a[1] - pr.1).abs() < 1.0 && (a[2] - pr.2).abs() < 1.0 && (a[3] - pr.3).abs() < 1.0
     })
-    { let __mbt_aa_8991 = pill_insts.length() >= 1; let __mbt_aa_8992 : String = "dark=\{dark}: resting tabs Pill rect instance must be present"; if !(__mbt_aa_8991) { panic("assertion failed at tabs_node_wbtest.mbt:109: " + __mbt_aa_8992) } }
-    { let __mbt_aa_8993 = mbt_compat::arr_filter(pill_insts, fn(a) { a[6] > 0.0 }).length(); let __mbt_aa_8994 = 0; let __mbt_aa_8995 : String = "dark=\{dark}: resting tabs Pill must draw zero border"; if !(__mbt_aa_8993 == __mbt_aa_8994) { panic("assert_eq failed at tabs_node_wbtest.mbt:110" + ": " + __mbt_aa_8995) } }
-    { let __mbt_aa_8996 = mbt_compat::arr_filter(k.t.drawn_instances(), fn(a) { a.length() > 6 && a[5] == 2.0 }).length(); let __mbt_aa_8997 = 0; let __mbt_aa_8998 : String = "dark=\{dark}: resting tabs Pill must draw zero shadow"; if !(__mbt_aa_8996 == __mbt_aa_8997) { panic("assert_eq failed at tabs_node_wbtest.mbt:111" + ": " + __mbt_aa_8998) } }
-    { let __mbt_aa_8999 = k.t.audit(); if !(__mbt_aa_8999 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:112") } }
+    { let __mbt_aa_9079 = pill_insts.length() >= 1; let __mbt_aa_9080 : String = "dark=\{dark}: resting tabs Pill rect instance must be present"; if !(__mbt_aa_9079) { panic("assertion failed at tabs_node_wbtest.mbt:109: " + __mbt_aa_9080) } }
+    { let __mbt_aa_9081 = mbt_compat::arr_filter(pill_insts, fn(a) { a[6] > 0.0 }).length(); let __mbt_aa_9082 = 0; let __mbt_aa_9083 : String = "dark=\{dark}: resting tabs Pill must draw zero border"; if !(__mbt_aa_9081 == __mbt_aa_9082) { panic("assert_eq failed at tabs_node_wbtest.mbt:110" + ": " + __mbt_aa_9083) } }
+    { let __mbt_aa_9084 = mbt_compat::arr_filter(k.t.drawn_instances(), fn(a) { a.length() > 6 && a[5] == 2.0 }).length(); let __mbt_aa_9085 = 0; let __mbt_aa_9086 : String = "dark=\{dark}: resting tabs Pill must draw zero shadow"; if !(__mbt_aa_9084 == __mbt_aa_9085) { panic("assert_eq failed at tabs_node_wbtest.mbt:111" + ": " + __mbt_aa_9086) } }
+    { let __mbt_aa_9087 = k.t.audit(); if !(__mbt_aa_9087 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:112") } }
     k.t.click(view::Role::Tab, label="文件")
     k.t.run_for(ui::move_most_ms)
-    { let __mbt_aa_9000 = tabs2_mark(k.t, tabs_pill_h); let __mbt_aa_9001 = tab("文件"); if !(__mbt_aa_9000 == __mbt_aa_9001) { panic("assert_eq failed at tabs_node_wbtest.mbt:115") } }
-    { let __mbt_aa_9002 = k.t.audit(); if !(__mbt_aa_9002 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:116") } }
+    { let __mbt_aa_9088 = tabs2_mark(k.t, tabs_pill_h); let __mbt_aa_9089 = tab("文件"); if !(__mbt_aa_9088 == __mbt_aa_9089) { panic("assert_eq failed at tabs_node_wbtest.mbt:115") } }
+    { let __mbt_aa_9090 = k.t.audit(); if !(__mbt_aa_9090 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:116") } }
   }
   set_dark(Option::None)
 }
@@ -144,11 +144,11 @@ test "tabs, chosen by the keys: Tab stops at the chosen tab, → and ← choose 
   let home = k.chosen.get()
   k.t.key(ui::key_code_end)
   k.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9003 = first; let __mbt_aa_9004 = "对话"; if !(__mbt_aa_9003 == __mbt_aa_9004) { panic("assert_eq failed at tabs_node_wbtest.mbt:137") } }
-  { let __mbt_aa_9005 = right; let __mbt_aa_9006 = ("文件", "files"); if !(__mbt_aa_9005 == __mbt_aa_9006) { panic("assert_eq failed at tabs_node_wbtest.mbt:138") } }
-  { let __mbt_aa_9007 = round; let __mbt_aa_9008 = ("任务", "jobs"); if !(__mbt_aa_9007 == __mbt_aa_9008) { panic("assert_eq failed at tabs_node_wbtest.mbt:139") } }
-  { let __mbt_aa_9009 = (home, k.chosen.get()); let __mbt_aa_9010 = ("chat", "jobs"); if !(__mbt_aa_9009 == __mbt_aa_9010) { panic("assert_eq failed at tabs_node_wbtest.mbt:140") } }
-  { let __mbt_aa_9011 = tabs2_said(k.t); let __mbt_aa_9012 = (["任务"], ["任务"]); if !(__mbt_aa_9011 == __mbt_aa_9012) { panic("assert_eq failed at tabs_node_wbtest.mbt:141") } }
+  { let __mbt_aa_9091 = first; let __mbt_aa_9092 = "对话"; if !(__mbt_aa_9091 == __mbt_aa_9092) { panic("assert_eq failed at tabs_node_wbtest.mbt:137") } }
+  { let __mbt_aa_9093 = right; let __mbt_aa_9094 = ("文件", "files"); if !(__mbt_aa_9093 == __mbt_aa_9094) { panic("assert_eq failed at tabs_node_wbtest.mbt:138") } }
+  { let __mbt_aa_9095 = round; let __mbt_aa_9096 = ("任务", "jobs"); if !(__mbt_aa_9095 == __mbt_aa_9096) { panic("assert_eq failed at tabs_node_wbtest.mbt:139") } }
+  { let __mbt_aa_9097 = (home, k.chosen.get()); let __mbt_aa_9098 = ("chat", "jobs"); if !(__mbt_aa_9097 == __mbt_aa_9098) { panic("assert_eq failed at tabs_node_wbtest.mbt:140") } }
+  { let __mbt_aa_9099 = tabs2_said(k.t); let __mbt_aa_9100 = (["任务"], ["任务"]); if !(__mbt_aa_9099 == __mbt_aa_9100) { panic("assert_eq failed at tabs_node_wbtest.mbt:141") } }
 }
 
 ///|
@@ -163,9 +163,9 @@ test "tabs, manual: the arrow keys move the focus alone, Space or Enter choosing
   k.t.key(ui::key_code_right)
   k.t.enter()
   k.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9013 = moved; let __mbt_aa_9014 = ("文件", "chat"); if !(__mbt_aa_9013 == __mbt_aa_9014) { panic("assert_eq failed at tabs_node_wbtest.mbt:156") } }
-  { let __mbt_aa_9015 = (spaced, k.chosen.get()); let __mbt_aa_9016 = ("files", "jobs"); if !(__mbt_aa_9015 == __mbt_aa_9016) { panic("assert_eq failed at tabs_node_wbtest.mbt:157") } }
-  { let __mbt_aa_9017 = tabs2_said(k.t); let __mbt_aa_9018 = (["任务"], ["任务"]); if !(__mbt_aa_9017 == __mbt_aa_9018) { panic("assert_eq failed at tabs_node_wbtest.mbt:158") } }
+  { let __mbt_aa_9101 = moved; let __mbt_aa_9102 = ("文件", "chat"); if !(__mbt_aa_9101 == __mbt_aa_9102) { panic("assert_eq failed at tabs_node_wbtest.mbt:156") } }
+  { let __mbt_aa_9103 = (spaced, k.chosen.get()); let __mbt_aa_9104 = ("files", "jobs"); if !(__mbt_aa_9103 == __mbt_aa_9104) { panic("assert_eq failed at tabs_node_wbtest.mbt:157") } }
+  { let __mbt_aa_9105 = tabs2_said(k.t); let __mbt_aa_9106 = (["任务"], ["任务"]); if !(__mbt_aa_9105 == __mbt_aa_9106) { panic("assert_eq failed at tabs_node_wbtest.mbt:158") } }
 }
 
 ///|
@@ -175,27 +175,27 @@ test "tabs, kept panels: each made once and kept as another is chosen, hidden an
   kept.t.run_for(ui::move_most_ms)
   kept.t.click(view::Role::Tab, label="对话")
   kept.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9019 = tabs2_said(kept.t); let __mbt_aa_9020 = (["对话"], ["对话"]); if !(__mbt_aa_9019 == __mbt_aa_9020) { panic("assert_eq failed at tabs_node_wbtest.mbt:168") } }
-  { let __mbt_aa_9021 = (mbt_compat::ordered_map_get_mapkey(kept.made, "chat"), mbt_compat::ordered_map_get_mapkey(kept.made, "files"), mbt_compat::ordered_map_get_mapkey(kept.made, "jobs")); let __mbt_aa_9022 = (Some(1), Some(1), Some(1)); if !(__mbt_aa_9021 == __mbt_aa_9022) { panic("assert_eq failed at tabs_node_wbtest.mbt:169") } }
+  { let __mbt_aa_9107 = tabs2_said(kept.t); let __mbt_aa_9108 = (["对话"], ["对话"]); if !(__mbt_aa_9107 == __mbt_aa_9108) { panic("assert_eq failed at tabs_node_wbtest.mbt:168") } }
+  { let __mbt_aa_9109 = (mbt_compat::ordered_map_get_mapkey(kept.made, "chat"), mbt_compat::ordered_map_get_mapkey(kept.made, "files"), mbt_compat::ordered_map_get_mapkey(kept.made, "jobs")); let __mbt_aa_9110 = (Some(1), Some(1), Some(1)); if !(__mbt_aa_9109 == __mbt_aa_9110) { panic("assert_eq failed at tabs_node_wbtest.mbt:169") } }
   // (the chosen one's words where they were before another was chosen: the kept ones take no room)
   let at_first = mbt_compat::opt_unwrap(kept.t.rect_of("对话面板"))
-  { let __mbt_aa_9023 = kept.t.rect_of("文件面板") is Option::None; if !(__mbt_aa_9023) { panic("assertion failed at tabs_node_wbtest.mbt:172: expected true") } }
-  { let __mbt_aa_9024 = kept.t.audit(); if !(__mbt_aa_9024 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:173") } }
+  { let __mbt_aa_9111 = kept.t.rect_of("文件面板") is Option::None; if !(__mbt_aa_9111) { panic("assertion failed at tabs_node_wbtest.mbt:172: expected true") } }
+  { let __mbt_aa_9112 = kept.t.audit(); if !(__mbt_aa_9112 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:173") } }
   let plain = tabs2()
   let plain_at = mbt_compat::opt_unwrap(plain.t.rect_of("对话面板"))
   plain.t.click(view::Role::Tab, label="文件")
   plain.t.run_for(ui::move_most_ms)
   plain.t.click(view::Role::Tab, label="对话")
   plain.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9025 = (mbt_compat::ordered_map_get_mapkey(plain.made, "chat"), mbt_compat::ordered_map_get_mapkey(plain.made, "files"), mbt_compat::ordered_map_get_mapkey(plain.made, "jobs")); if !(__mbt_aa_9025 == (Some(2), Some(1), Option::None)) { panic("assert_eq failed at tabs_node_wbtest.mbt:180") } }
-  { let __mbt_aa_9026 = at_first; let __mbt_aa_9027 = plain_at; if !(__mbt_aa_9026 == __mbt_aa_9027) { panic("assert_eq failed at tabs_node_wbtest.mbt:181") } }
+  { let __mbt_aa_9113 = (mbt_compat::ordered_map_get_mapkey(plain.made, "chat"), mbt_compat::ordered_map_get_mapkey(plain.made, "files"), mbt_compat::ordered_map_get_mapkey(plain.made, "jobs")); if !(__mbt_aa_9113 == (Some(2), Some(1), Option::None)) { panic("assert_eq failed at tabs_node_wbtest.mbt:180") } }
+  { let __mbt_aa_9114 = at_first; let __mbt_aa_9115 = plain_at; if !(__mbt_aa_9114 == __mbt_aa_9115) { panic("assert_eq failed at tabs_node_wbtest.mbt:181") } }
 }
 
 ///|
 test "tabs in a phone's width, both looks: nothing the audit finds" {
   for look in [TabsLook::Underline, TabsLook::Pill] {
     let k = tabs2(look=look, w=390.0)
-    { let __mbt_aa_9028 = k.t.audit(); let __mbt_aa_9029 : String = if look is TabsLook::Pill { "pill" } else { "underline" }; if !(__mbt_aa_9028 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:188" + ": " + __mbt_aa_9029) } }
+    { let __mbt_aa_9116 = k.t.audit(); let __mbt_aa_9117 : String = if look is TabsLook::Pill { "pill" } else { "underline" }; if !(__mbt_aa_9116 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:188" + ": " + __mbt_aa_9117) } }
   }
 }
 
@@ -208,7 +208,7 @@ test "tabs_node: indicator slide animation causes zero relayout (laid == 0)" {
     k.t.tree_frames_from_now()
     k.t.run_for(ui::move_most_ms)
     for f in k.t.tree_frames() {
-      { let __mbt_aa_9030 = f.laid; let __mbt_aa_9031 = 0; let __mbt_aa_9032 : String = "tabs_node indicator slide relaid out: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_9030 == __mbt_aa_9031) { panic("assert_eq failed at tabs_node_wbtest.mbt:201" + ": " + __mbt_aa_9032) } }
+      { let __mbt_aa_9118 = f.laid; let __mbt_aa_9119 = 0; let __mbt_aa_9120 : String = "tabs_node indicator slide relaid out: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_9118 == __mbt_aa_9119) { panic("assert_eq failed at tabs_node_wbtest.mbt:201" + ": " + __mbt_aa_9120) } }
     }
   }
 }
@@ -223,28 +223,28 @@ test "tabs_node: panel content enters in sync with indicator direction and settl
     if !ui::test_at_a_rate() {
       k.t.frame()
       let w_mid = mbt_compat::opt_unwrap(mbt_compat::arr_iter(k.t.words()).find_first(fn(w) { w.0 == "任务面板" }))
-      { let __mbt_aa_9033 = w_mid.1 > rest_x; let __mbt_aa_9034 : String = "rightward switch enters from +x: rest=\{mbt_compat::double_to_string(rest_x)}, mid=\{mbt_compat::double_to_string(w_mid.1)}"; if !(__mbt_aa_9033) { panic("assertion failed at tabs_node_wbtest.mbt:216: " + __mbt_aa_9034) } }
-      { let __mbt_aa_9035 = w_mid.5 > 0.0 && w_mid.5 < 1.0; let __mbt_aa_9036 : String = "rightward switch fades in: alpha=\{mbt_compat::double_to_string(w_mid.5)}"; if !(__mbt_aa_9035) { panic("assertion failed at tabs_node_wbtest.mbt:217: " + __mbt_aa_9036) } }
+      { let __mbt_aa_9121 = w_mid.1 > rest_x; let __mbt_aa_9122 : String = "rightward switch enters from +x: rest=\{mbt_compat::double_to_string(rest_x)}, mid=\{mbt_compat::double_to_string(w_mid.1)}"; if !(__mbt_aa_9121) { panic("assertion failed at tabs_node_wbtest.mbt:216: " + __mbt_aa_9122) } }
+      { let __mbt_aa_9123 = w_mid.5 > 0.0 && w_mid.5 < 1.0; let __mbt_aa_9124 : String = "rightward switch fades in: alpha=\{mbt_compat::double_to_string(w_mid.5)}"; if !(__mbt_aa_9123) { panic("assertion failed at tabs_node_wbtest.mbt:217: " + __mbt_aa_9124) } }
     }
     k.t.run_for(ui::move_most_ms)
     let w_end = mbt_compat::opt_unwrap(mbt_compat::arr_iter(k.t.words()).find_first(fn(w) { w.0 == "任务面板" }))
-    { let __mbt_aa_9037 = (w_end.1 - rest_x).abs() < 0.5; let __mbt_aa_9038 : String = "settled x matches rest: rest=\{mbt_compat::double_to_string(rest_x)}, end=\{mbt_compat::double_to_string(w_end.1)}"; if !(__mbt_aa_9037) { panic("assertion failed at tabs_node_wbtest.mbt:221: " + __mbt_aa_9038) } }
-    { let __mbt_aa_9039 = (w_end.5 - 1.0).abs() < 0.01; let __mbt_aa_9040 : String = "settled alpha is 1: \{mbt_compat::double_to_string(w_end.5)}"; if !(__mbt_aa_9039) { panic("assertion failed at tabs_node_wbtest.mbt:222: " + __mbt_aa_9040) } }
-    { let __mbt_aa_9041 = k.t.audit(); if !(__mbt_aa_9041 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:223") } }
+    { let __mbt_aa_9125 = (w_end.1 - rest_x).abs() < 0.5; let __mbt_aa_9126 : String = "settled x matches rest: rest=\{mbt_compat::double_to_string(rest_x)}, end=\{mbt_compat::double_to_string(w_end.1)}"; if !(__mbt_aa_9125) { panic("assertion failed at tabs_node_wbtest.mbt:221: " + __mbt_aa_9126) } }
+    { let __mbt_aa_9127 = (w_end.5 - 1.0).abs() < 0.01; let __mbt_aa_9128 : String = "settled alpha is 1: \{mbt_compat::double_to_string(w_end.5)}"; if !(__mbt_aa_9127) { panic("assertion failed at tabs_node_wbtest.mbt:222: " + __mbt_aa_9128) } }
+    { let __mbt_aa_9129 = k.t.audit(); if !(__mbt_aa_9129 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:223") } }
 
     // (switch leftward: 任务 -> 对话; panel starts shifted left (-dx) and fades in)
     k.t.click(view::Role::Tab, label="对话")
     if !ui::test_at_a_rate() {
       k.t.frame()
       let w_left = mbt_compat::opt_unwrap(mbt_compat::arr_iter(k.t.words()).find_first(fn(w) { w.0 == "对话面板" }))
-      { let __mbt_aa_9042 = w_left.1 < rest_x; let __mbt_aa_9043 : String = "leftward switch enters from -x: rest=\{mbt_compat::double_to_string(rest_x)}, mid=\{mbt_compat::double_to_string(w_left.1)}"; if !(__mbt_aa_9042) { panic("assertion failed at tabs_node_wbtest.mbt:230: " + __mbt_aa_9043) } }
-      { let __mbt_aa_9044 = w_left.5 > 0.0 && w_left.5 < 1.0; let __mbt_aa_9045 : String = "leftward switch fades in: alpha=\{mbt_compat::double_to_string(w_left.5)}"; if !(__mbt_aa_9044) { panic("assertion failed at tabs_node_wbtest.mbt:231: " + __mbt_aa_9045) } }
+      { let __mbt_aa_9130 = w_left.1 < rest_x; let __mbt_aa_9131 : String = "leftward switch enters from -x: rest=\{mbt_compat::double_to_string(rest_x)}, mid=\{mbt_compat::double_to_string(w_left.1)}"; if !(__mbt_aa_9130) { panic("assertion failed at tabs_node_wbtest.mbt:230: " + __mbt_aa_9131) } }
+      { let __mbt_aa_9132 = w_left.5 > 0.0 && w_left.5 < 1.0; let __mbt_aa_9133 : String = "leftward switch fades in: alpha=\{mbt_compat::double_to_string(w_left.5)}"; if !(__mbt_aa_9132) { panic("assertion failed at tabs_node_wbtest.mbt:231: " + __mbt_aa_9133) } }
     }
     k.t.run_for(ui::move_most_ms)
     let w_back = mbt_compat::opt_unwrap(mbt_compat::arr_iter(k.t.words()).find_first(fn(w) { w.0 == "对话面板" }))
-    { let __mbt_aa_9046 = (w_back.1 - rest_x).abs() < 0.5; let __mbt_aa_9047 : String = "settled back x matches rest: rest=\{mbt_compat::double_to_string(rest_x)}, back=\{mbt_compat::double_to_string(w_back.1)}"; if !(__mbt_aa_9046) { panic("assertion failed at tabs_node_wbtest.mbt:235: " + __mbt_aa_9047) } }
-    { let __mbt_aa_9048 = (w_back.5 - 1.0).abs() < 0.01; let __mbt_aa_9049 : String = "settled back alpha is 1: \{mbt_compat::double_to_string(w_back.5)}"; if !(__mbt_aa_9048) { panic("assertion failed at tabs_node_wbtest.mbt:236: " + __mbt_aa_9049) } }
-    { let __mbt_aa_9050 = k.t.audit(); if !(__mbt_aa_9050 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:237") } }
+    { let __mbt_aa_9134 = (w_back.1 - rest_x).abs() < 0.5; let __mbt_aa_9135 : String = "settled back x matches rest: rest=\{mbt_compat::double_to_string(rest_x)}, back=\{mbt_compat::double_to_string(w_back.1)}"; if !(__mbt_aa_9134) { panic("assertion failed at tabs_node_wbtest.mbt:235: " + __mbt_aa_9135) } }
+    { let __mbt_aa_9136 = (w_back.5 - 1.0).abs() < 0.01; let __mbt_aa_9137 : String = "settled back alpha is 1: \{mbt_compat::double_to_string(w_back.5)}"; if !(__mbt_aa_9136) { panic("assertion failed at tabs_node_wbtest.mbt:236: " + __mbt_aa_9137) } }
+    { let __mbt_aa_9138 = k.t.audit(); if !(__mbt_aa_9138 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:237") } }
   }
 }
 
@@ -256,30 +256,30 @@ test "tabs_node: 1.0x and 1.3x keep exact tab height; 2.0x scales tabs and indic
       TabsLook::Pill => tabs_pill_h
     }
     let k = tabs2(look=look)
-    { let __mbt_aa_9051 = k.t.get(view::Role::Tab, label="对话").rect.3; let __mbt_aa_9052 = base_h; let __mbt_aa_9053 : String = "1.0x tab height \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9051 == __mbt_aa_9052) { panic("assert_eq failed at tabs_node_wbtest.mbt:249" + ": " + __mbt_aa_9053) } }
-    { let __mbt_aa_9054 = k.t.fixed_outgrown(); let __mbt_aa_9055 : String = "1.0x fixed_outgrown \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9054 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:250" + ": " + __mbt_aa_9055) } }
-    { let __mbt_aa_9056 = k.t.squeeze_faults(); let __mbt_aa_9057 : String = "1.0x squeeze_faults \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9056 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:251" + ": " + __mbt_aa_9057) } }
+    { let __mbt_aa_9139 = k.t.get(view::Role::Tab, label="对话").rect.3; let __mbt_aa_9140 = base_h; let __mbt_aa_9141 : String = "1.0x tab height \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9139 == __mbt_aa_9140) { panic("assert_eq failed at tabs_node_wbtest.mbt:249" + ": " + __mbt_aa_9141) } }
+    { let __mbt_aa_9142 = k.t.fixed_outgrown(); let __mbt_aa_9143 : String = "1.0x fixed_outgrown \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9142 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:250" + ": " + __mbt_aa_9143) } }
+    { let __mbt_aa_9144 = k.t.squeeze_faults(); let __mbt_aa_9145 : String = "1.0x squeeze_faults \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9144 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:251" + ": " + __mbt_aa_9145) } }
     k.t.set_font_scale(1.3)
     k.t.draw()
-    { let __mbt_aa_9058 = k.t.get(view::Role::Tab, label="对话").rect.3; let __mbt_aa_9059 = base_h; let __mbt_aa_9060 : String = "1.3x tab height \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9058 == __mbt_aa_9059) { panic("assert_eq failed at tabs_node_wbtest.mbt:254" + ": " + __mbt_aa_9060) } }
-    { let __mbt_aa_9061 = k.t.fixed_outgrown(); let __mbt_aa_9062 : String = "1.3x fixed_outgrown \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9061 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:255" + ": " + __mbt_aa_9062) } }
-    { let __mbt_aa_9063 = k.t.squeeze_faults(); let __mbt_aa_9064 : String = "1.3x squeeze_faults \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9063 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:256" + ": " + __mbt_aa_9064) } }
+    { let __mbt_aa_9146 = k.t.get(view::Role::Tab, label="对话").rect.3; let __mbt_aa_9147 = base_h; let __mbt_aa_9148 : String = "1.3x tab height \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9146 == __mbt_aa_9147) { panic("assert_eq failed at tabs_node_wbtest.mbt:254" + ": " + __mbt_aa_9148) } }
+    { let __mbt_aa_9149 = k.t.fixed_outgrown(); let __mbt_aa_9150 : String = "1.3x fixed_outgrown \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9149 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:255" + ": " + __mbt_aa_9150) } }
+    { let __mbt_aa_9151 = k.t.squeeze_faults(); let __mbt_aa_9152 : String = "1.3x squeeze_faults \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9151 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:256" + ": " + __mbt_aa_9152) } }
     k.t.set_font_scale(2.0)
     k.t.draw()
     let h2 = k.t.get(view::Role::Tab, label="对话").rect.3
     if look is TabsLook::Pill {
-      { let __mbt_aa_9065 = h2 > base_h; let __mbt_aa_9066 : String = "2.0x pill tab height grew: \{mbt_compat::double_to_string(h2)}"; if !(__mbt_aa_9065) { panic("assertion failed at tabs_node_wbtest.mbt:261: " + __mbt_aa_9066) } }
+      { let __mbt_aa_9153 = h2 > base_h; let __mbt_aa_9154 : String = "2.0x pill tab height grew: \{mbt_compat::double_to_string(h2)}"; if !(__mbt_aa_9153) { panic("assertion failed at tabs_node_wbtest.mbt:261: " + __mbt_aa_9154) } }
     } else {
-      { let __mbt_aa_9067 = h2 >= base_h; let __mbt_aa_9068 : String = "2.0x underline tab height: \{mbt_compat::double_to_string(h2)}"; if !(__mbt_aa_9067) { panic("assertion failed at tabs_node_wbtest.mbt:263: " + __mbt_aa_9068) } }
+      { let __mbt_aa_9155 = h2 >= base_h; let __mbt_aa_9156 : String = "2.0x underline tab height: \{mbt_compat::double_to_string(h2)}"; if !(__mbt_aa_9155) { panic("assertion failed at tabs_node_wbtest.mbt:263: " + __mbt_aa_9156) } }
     }
-    { let __mbt_aa_9069 = k.t.fixed_outgrown(); let __mbt_aa_9070 : String = "2.0x fixed_outgrown \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9069 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:265" + ": " + __mbt_aa_9070) } }
-    { let __mbt_aa_9071 = k.t.squeeze_faults(); let __mbt_aa_9072 : String = "2.0x squeeze_faults \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9071 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:266" + ": " + __mbt_aa_9072) } }
+    { let __mbt_aa_9157 = k.t.fixed_outgrown(); let __mbt_aa_9158 : String = "2.0x fixed_outgrown \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9157 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:265" + ": " + __mbt_aa_9158) } }
+    { let __mbt_aa_9159 = k.t.squeeze_faults(); let __mbt_aa_9160 : String = "2.0x squeeze_faults \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9159 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:266" + ": " + __mbt_aa_9160) } }
     k.t.set_font_scale(3.0)
     k.t.draw()
     let h3 = k.t.get(view::Role::Tab, label="对话").rect.3
-    { let __mbt_aa_9073 = h3 > base_h; let __mbt_aa_9074 : String = "3.0x tab height grew \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}: \{mbt_compat::double_to_string(h3)}"; if !(__mbt_aa_9073) { panic("assertion failed at tabs_node_wbtest.mbt:270: " + __mbt_aa_9074) } }
-    { let __mbt_aa_9075 = k.t.fixed_outgrown(); let __mbt_aa_9076 : String = "3.0x fixed_outgrown \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9075 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:271" + ": " + __mbt_aa_9076) } }
-    { let __mbt_aa_9077 = k.t.squeeze_faults(); let __mbt_aa_9078 : String = "3.0x squeeze_faults \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9077 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:272" + ": " + __mbt_aa_9078) } }
+    { let __mbt_aa_9161 = h3 > base_h; let __mbt_aa_9162 : String = "3.0x tab height grew \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}: \{mbt_compat::double_to_string(h3)}"; if !(__mbt_aa_9161) { panic("assertion failed at tabs_node_wbtest.mbt:270: " + __mbt_aa_9162) } }
+    { let __mbt_aa_9163 = k.t.fixed_outgrown(); let __mbt_aa_9164 : String = "3.0x fixed_outgrown \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9163 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:271" + ": " + __mbt_aa_9164) } }
+    { let __mbt_aa_9165 = k.t.squeeze_faults(); let __mbt_aa_9166 : String = "3.0x squeeze_faults \{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"; if !(__mbt_aa_9165 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:272" + ": " + __mbt_aa_9166) } }
   }
 }
 
@@ -287,19 +287,19 @@ test "tabs_node: 1.0x and 1.3x keep exact tab height; 2.0x scales tabs and indic
 test "tabs_node(Pill): shared thumb primitive keeps rest 0 glass, held kind==6 lens, solid fallback, reduced as held, laid==0, and manual tab/panel semantics" {
   let k = tabs2(look=TabsLook::Pill, manual=true)
   // Rest: 0 glass, Tab & TabPanel semantics intact.
-  { let __mbt_aa_9079 = k.t.drawn_glass().length(); let __mbt_aa_9080 = 0; let __mbt_aa_9081 : String = "Pill rest must have 0 glass"; if !(__mbt_aa_9079 == __mbt_aa_9080) { panic("assert_eq failed at tabs_node_wbtest.mbt:280" + ": " + __mbt_aa_9081) } }
-  { let __mbt_aa_9082 = tabs2_said(k.t); let __mbt_aa_9083 = (["对话"], ["对话"]); if !(__mbt_aa_9082 == __mbt_aa_9083) { panic("assert_eq failed at tabs_node_wbtest.mbt:281") } }
+  { let __mbt_aa_9167 = k.t.drawn_glass().length(); let __mbt_aa_9168 = 0; let __mbt_aa_9169 : String = "Pill rest must have 0 glass"; if !(__mbt_aa_9167 == __mbt_aa_9168) { panic("assert_eq failed at tabs_node_wbtest.mbt:280" + ": " + __mbt_aa_9169) } }
+  { let __mbt_aa_9170 = tabs2_said(k.t); let __mbt_aa_9171 = (["对话"], ["对话"]); if !(__mbt_aa_9170 == __mbt_aa_9171) { panic("assert_eq failed at tabs_node_wbtest.mbt:281") } }
   // Manual keyboard semantics preserved: arrow moves focus without switching, Space commits.
   k.t.act(.Button, .Focus, label="别处")
   k.t.tab()
   k.t.key(ui::key_code_right)
-  { let __mbt_aa_9084 = mbt_compat::opt_map(k.t.focused(), fn(s) { s.label }); if !(__mbt_aa_9084 == Some("文件")) { panic("assert_eq failed at tabs_node_wbtest.mbt:286") } }
-  { let __mbt_aa_9085 = k.chosen.get(); let __mbt_aa_9086 = "chat"; if !(__mbt_aa_9085 == __mbt_aa_9086) { panic("assert_eq failed at tabs_node_wbtest.mbt:287") } }
-  { let __mbt_aa_9087 = tabs2_said(k.t); let __mbt_aa_9088 = (["对话"], ["对话"]); if !(__mbt_aa_9087 == __mbt_aa_9088) { panic("assert_eq failed at tabs_node_wbtest.mbt:288") } }
+  { let __mbt_aa_9172 = mbt_compat::opt_map(k.t.focused(), fn(s) { s.label }); if !(__mbt_aa_9172 == Some("文件")) { panic("assert_eq failed at tabs_node_wbtest.mbt:286") } }
+  { let __mbt_aa_9173 = k.chosen.get(); let __mbt_aa_9174 = "chat"; if !(__mbt_aa_9173 == __mbt_aa_9174) { panic("assert_eq failed at tabs_node_wbtest.mbt:287") } }
+  { let __mbt_aa_9175 = tabs2_said(k.t); let __mbt_aa_9176 = (["对话"], ["对话"]); if !(__mbt_aa_9175 == __mbt_aa_9176) { panic("assert_eq failed at tabs_node_wbtest.mbt:288") } }
   k.t.key(ui::key_space)
   k.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9089 = k.chosen.get(); let __mbt_aa_9090 = "files"; if !(__mbt_aa_9089 == __mbt_aa_9090) { panic("assert_eq failed at tabs_node_wbtest.mbt:291") } }
-  { let __mbt_aa_9091 = tabs2_said(k.t); let __mbt_aa_9092 = (["文件"], ["文件"]); if !(__mbt_aa_9091 == __mbt_aa_9092) { panic("assert_eq failed at tabs_node_wbtest.mbt:292") } }
+  { let __mbt_aa_9177 = k.chosen.get(); let __mbt_aa_9178 = "files"; if !(__mbt_aa_9177 == __mbt_aa_9178) { panic("assert_eq failed at tabs_node_wbtest.mbt:291") } }
+  { let __mbt_aa_9179 = tabs2_said(k.t); let __mbt_aa_9180 = (["文件"], ["文件"]); if !(__mbt_aa_9179 == __mbt_aa_9180) { panic("assert_eq failed at tabs_node_wbtest.mbt:292") } }
   // Held drag on Pill mounts 1 kind==6 clear lens (blur==0, droplet_role=3) with laid==0.
   let r_files = k.t.get(view::Role::Tab, label="文件").rect
   let r_jobs = k.t.get(view::Role::Tab, label="任务").rect
@@ -307,29 +307,29 @@ test "tabs_node(Pill): shared thumb primitive keeps rest 0 glass, held kind==6 l
   k.t.press_at(r_files.0 + r_files.2 / 2.0, cy)
   k.t.run_for(part_whole_ms)
   let lenses = mbt_compat::arr_filter(k.t.drawn_instances(), fn(i) { i[5] == 6.0 })
-  { let __mbt_aa_9093 = lenses.length(); let __mbt_aa_9094 = 1; let __mbt_aa_9095 : String = "held Pill must emit 1 kind==6 lens"; if !(__mbt_aa_9093 == __mbt_aa_9094) { panic("assert_eq failed at tabs_node_wbtest.mbt:300" + ": " + __mbt_aa_9095) } }
-  { let __mbt_aa_9096 = lenses[0][14]; let __mbt_aa_9097 = 0.0; let __mbt_aa_9098 : String = "held Pill lens must have blur==0"; if !(__mbt_aa_9096 == __mbt_aa_9097) { panic("assert_eq failed at tabs_node_wbtest.mbt:301" + ": " + __mbt_aa_9098) } }
-  { let __mbt_aa_9099 = (lenses[0][7] - -48.0).abs() < 0.01; let __mbt_aa_9100 : String = "held Pill lens must have droplet_role=3 (slot7=-48)"; if !(__mbt_aa_9099) { panic("assertion failed at tabs_node_wbtest.mbt:302: " + __mbt_aa_9100) } }
+  { let __mbt_aa_9181 = lenses.length(); let __mbt_aa_9182 = 1; let __mbt_aa_9183 : String = "held Pill must emit 1 kind==6 lens"; if !(__mbt_aa_9181 == __mbt_aa_9182) { panic("assert_eq failed at tabs_node_wbtest.mbt:300" + ": " + __mbt_aa_9183) } }
+  { let __mbt_aa_9184 = lenses[0][14]; let __mbt_aa_9185 = 0.0; let __mbt_aa_9186 : String = "held Pill lens must have blur==0"; if !(__mbt_aa_9184 == __mbt_aa_9185) { panic("assert_eq failed at tabs_node_wbtest.mbt:301" + ": " + __mbt_aa_9186) } }
+  { let __mbt_aa_9187 = (lenses[0][7] - -48.0).abs() < 0.01; let __mbt_aa_9188 : String = "held Pill lens must have droplet_role=3 (slot7=-48)"; if !(__mbt_aa_9187) { panic("assertion failed at tabs_node_wbtest.mbt:302: " + __mbt_aa_9188) } }
   k.t.tree_frames_from_now()
   k.t.move_to(r_jobs.0 + r_jobs.2 / 2.0, cy)
   k.t.run_for(part_whole_ms / 2.0)
   for f in k.t.tree_frames() {
-    { let __mbt_aa_9101 = f.laid; let __mbt_aa_9102 = 0; let __mbt_aa_9103 : String = "Pill drag must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_9101 == __mbt_aa_9102) { panic("assert_eq failed at tabs_node_wbtest.mbt:307" + ": " + __mbt_aa_9103) } }
+    { let __mbt_aa_9189 = f.laid; let __mbt_aa_9190 = 0; let __mbt_aa_9191 : String = "Pill drag must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_9189 == __mbt_aa_9190) { panic("assert_eq failed at tabs_node_wbtest.mbt:307" + ": " + __mbt_aa_9191) } }
   }
   // glass_solid() drops glass to 0; reduced_motion() keeps the held lens (only its motions at once).
   let held_glass = k.t.drawn_glass().length()
   ui::set_glass_solid(Some(true))
   k.t.draw()
-  { let __mbt_aa_9104 = k.t.drawn_glass().length(); let __mbt_aa_9105 = 0; let __mbt_aa_9106 : String = "glass_solid must draw 0 glass"; if !(__mbt_aa_9104 == __mbt_aa_9105) { panic("assert_eq failed at tabs_node_wbtest.mbt:313" + ": " + __mbt_aa_9106) } }
+  { let __mbt_aa_9192 = k.t.drawn_glass().length(); let __mbt_aa_9193 = 0; let __mbt_aa_9194 : String = "glass_solid must draw 0 glass"; if !(__mbt_aa_9192 == __mbt_aa_9193) { panic("assert_eq failed at tabs_node_wbtest.mbt:313" + ": " + __mbt_aa_9194) } }
   ui::set_glass_solid(Option::None)
   k.t.set_reduce_motion(true)
   k.t.draw()
-  { let __mbt_aa_9107 = k.t.drawn_glass().length(); let __mbt_aa_9108 = held_glass; let __mbt_aa_9109 : String = "reduced_motion must keep the held lens"; if !(__mbt_aa_9107 == __mbt_aa_9108) { panic("assert_eq failed at tabs_node_wbtest.mbt:317" + ": " + __mbt_aa_9109) } }
+  { let __mbt_aa_9195 = k.t.drawn_glass().length(); let __mbt_aa_9196 = held_glass; let __mbt_aa_9197 : String = "reduced_motion must keep the held lens"; if !(__mbt_aa_9195 == __mbt_aa_9196) { panic("assert_eq failed at tabs_node_wbtest.mbt:317" + ": " + __mbt_aa_9197) } }
   k.t.set_reduce_motion(false)
   k.t.release(r_jobs.0 + r_jobs.2 / 2.0, cy)
   k.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9110 = k.chosen.get(); let __mbt_aa_9111 = "jobs"; if !(__mbt_aa_9110 == __mbt_aa_9111) { panic("assert_eq failed at tabs_node_wbtest.mbt:321") } }
-  { let __mbt_aa_9112 = k.t.drawn_glass().length(); let __mbt_aa_9113 = 0; if !(__mbt_aa_9112 == __mbt_aa_9113) { panic("assert_eq failed at tabs_node_wbtest.mbt:322") } }
-  { let __mbt_aa_9114 = tabs2_said(k.t); let __mbt_aa_9115 = (["任务"], ["任务"]); if !(__mbt_aa_9114 == __mbt_aa_9115) { panic("assert_eq failed at tabs_node_wbtest.mbt:323") } }
-  { let __mbt_aa_9116 = k.t.audit(); if !(__mbt_aa_9116 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:324") } }
+  { let __mbt_aa_9198 = k.chosen.get(); let __mbt_aa_9199 = "jobs"; if !(__mbt_aa_9198 == __mbt_aa_9199) { panic("assert_eq failed at tabs_node_wbtest.mbt:321") } }
+  { let __mbt_aa_9200 = k.t.drawn_glass().length(); let __mbt_aa_9201 = 0; if !(__mbt_aa_9200 == __mbt_aa_9201) { panic("assert_eq failed at tabs_node_wbtest.mbt:322") } }
+  { let __mbt_aa_9202 = tabs2_said(k.t); let __mbt_aa_9203 = (["任务"], ["任务"]); if !(__mbt_aa_9202 == __mbt_aa_9203) { panic("assert_eq failed at tabs_node_wbtest.mbt:323") } }
+  { let __mbt_aa_9204 = k.t.audit(); if !(__mbt_aa_9204 == []) { panic("assert_eq failed at tabs_node_wbtest.mbt:324") } }
 }
