@@ -92,6 +92,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     let mut refresh_live = false
     let mut refresh_cards = false
     let mut refresh_feedback = false
+    let mut refresh_prefs = false
     let changed_chat_keys : Array[(String, String)] = []
     let mut all_chats_dirty = false
     for i in 0..<evs.length() {
@@ -161,6 +162,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         sync::CoreEvent::OverlayApplied(_, _, kind) =>
         if kind == "chat_window" {
           refresh_chat = true
+        } else if kind == "prefs" {
+          // (a chat's side panel's tabs kept in the prefs: the prefs and the chat its tabs are of)
+          refresh_prefs = true
+          refresh_chat = true
         } else if kind == "overview" {
           refresh_stations = true
           // (a history reads its station's overview: its connect's bot, the Slack people, the workspaces)
@@ -197,6 +202,9 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         _ => ()
       }
       emit_core_event(evs[i])
+    }
+    if refresh_prefs {
+      emit_topic_refresh(sess, "prefs")
     }
     if refresh_chat {
       emit_topic_refresh(sess, "chat")
