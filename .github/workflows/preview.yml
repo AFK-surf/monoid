@@ -524,7 +524,7 @@ jobs:
 
   # DEBUG (to revert before merge): WIN_UI=pion's packaging on a branch, as desktop-win(-arm64) runs it on main
   # (win.sh build, core, setup-bare, put, setup), signing and putting left out.
-  # (run 3: the core's log whole, the build's log said whatever the core did)
+  # (run 4: the logs kept; put and setup through mbui's win.sh)
   windows-pion-smoke:
     if: github.repository_owner == 'AFK-surf' && github.ref != 'refs/heads/main' && github.event_name == 'push'
     strategy:
@@ -584,8 +584,16 @@ jobs:
           core_rc=0; bash apps/mbui/scripts/win.sh core > "$RUNNER_TEMP/core.log" 2>&1 || core_rc=$?
           grep -v 'warning: the variable' "$RUNNER_TEMP/core.log" | tail -40
           while [ ! -s "$B/status" ]; do sleep 1; done
-          cat "$B/log"; [ "$(cat "$B/status")" = 0 ] && [ "$core_rc" = 0 ]
+          echo "status=$(cat "$B/status") core=$core_rc log=$(wc -c < "$B/log") bytes"
+          tr '\r' '\n' < "$B/log" | grep -v '^[[:space:]]*$' | tail -80
+          ls -la apps/mbui/out/pion-ui/*/ || true
+          cp "$B/log" "$RUNNER_TEMP/build.log"
+          [ "$(cat "$B/status")" = 0 ] && [ "$core_rc" = 0 ]
           echo "build+core+setup-bare: $(( $(date +%s) - T0 ))s since the job began"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with: { name: "windows-pion-smoke-${{ matrix.arch }}-logs", path: "${{ runner.temp }}/*.log", retention-days: 3 }
       - name: Put and pack (setup), as release.sh's MBUI_WIN_BUILT
         run: |
           bash apps/mbui/scripts/win.sh put

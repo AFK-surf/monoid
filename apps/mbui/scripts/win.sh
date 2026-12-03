@@ -421,13 +421,13 @@ case ${STILLFAIL_UI:-mbui} in
         [ "${MBUI_WIN_CORE:-1}" = 0 ] || cp "$A/out/core/core.hbc" "$dir/" || exit 1
         ls -la "$dir" ;;
       run) cd "$dir" && exec ./stillfail.exe ;;
-      core) core ;;
-      put) put core ;;
-      setup) setup ;;
-      setup-bare) setup_bare ;;
+      core) core; exit ;;
+      # (as mbui's: through mbui's win.sh, whose environment ARM64's installer program is compiled in (arm64_env); what
+      # they put and pack is built_dir's, this UI's)
+      put | setup | setup-bare) ;;
       *) echo "win.sh: STILLFAIL_UI=pion has build, run, core, put, setup and setup-bare, not $1" >&2; exit 1 ;;
     esac
-    exit 0 ;;
+    [ "${1:-build}" != build ] || exit 0 ;;
   *) echo "win.sh: STILLFAIL_UI is mbui or pion, not $STILLFAIL_UI" >&2; exit 1 ;;
 esac
 export MBUI_IN_WIN_SH=1 MBUI_WIN_HOOK="$AD/win.sh"
