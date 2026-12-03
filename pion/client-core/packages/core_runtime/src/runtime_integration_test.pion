@@ -997,7 +997,24 @@ test "runtime: the vault's host wired as the device's keys are read; vault calls
   send(h, sess, "{\"id\":33,\"call\":\"vault.addDevice\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"vault\":\"v_x\"}}")
   runtime_integration_must(emitted("\"id\":33,\"error\":{\"code\":\"unknown_call\"") == 1, "a later wave's call refused: " + emitted_text())
   // (no signer on any lock yet: made nowhere, said why, nothing sent)
+  // (outside safe mode it waits for the person's own lock as read from the device: `lockRead`)
   send(h, sess, "{\"id\":34,\"call\":\"vault.create\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"name\":\"P\"}}")
+  runtime_integration_must(emitted("\"id\":34,") == 0, "waits for the person's own lock to be read: " + emitted_text())
+  // (what is kept beside it read: nothing kept)
+  let mut answered = true
+  while answered {
+    answered = false
+    for i in 0..<h.held.length() {
+      let c = h.held[i]
+      if !c.taken && c.op == "storage.get" {
+        c.taken = true
+        answered = true
+        h.sh.answer(c.id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+        let _ = h.rt.run_ready()
+      }
+    }
+  }
+  let _ = drain_and_emit(sess)
   runtime_integration_must(emitted("\"id\":34,\"error\"") == 1 && emitted("PUT /vault/vaults") == 0, "refused: " + emitted_text())
   match sess.identity {
     Some(id) => id.forget()

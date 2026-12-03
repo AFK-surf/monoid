@@ -16,8 +16,12 @@ fn vault_supersedes(a : base_codec::Json, b : base_codec::Json) -> Bool {
   views::vault_supersedes(codec_to_form(a), codec_to_form(b))
 }
 
-/// Whether item `i` is kept over `had` (`newer`): the later version, or of one version the one every station keeps.
+/// Whether item `i` is kept over `had` (`newer`): the later version, or of one version the one every station keeps;
+/// never one not of the shape kept.
 fn vault_item_newer(h : VaultHeldEdit, fit : VaultFits, i : base_codec::Json, had : Option[base_codec::Json]) -> Bool {
+  if !fit.item_shaped(vj_text(i, "vault"), i) {
+    return false
+  }
   match had {
     None => true
     Some(x) => {
@@ -76,6 +80,9 @@ fn vault_first_of(on : Array[(String, base_codec::Json)]) -> Option[String] {
 /// `station` holds vault `v` (and these items, where said) (`holds`): its host the first by id of those holding it,
 /// the version kept the one the rules take (`take`).
 fn vault_holds(h : VaultHeldEdit, v : base_codec::Json, station : String, items : Option[Array[base_codec::Json]], fit : VaultFits) -> Unit {
+  if !fit.shaped(v) {
+    return
+  }
   let id = vj_text(v, "id")
   let _ = vault_keeps(h, station)
   let on = vj_fields(h.get_in("on", id)).copy()
@@ -119,14 +126,15 @@ fn vault_holds(h : VaultHeldEdit, v : base_codec::Json, station : String, items 
   vault_take(h, v, fit)
 }
 
-/// A nested map field's entry `h[field][outer]` with `f`'s changes (taken out where it is left empty).
+/// A nested map field's entry `h[field][outer]` with `f`'s changes (taken out where it is left empty); written only
+/// where anything in it changed, however deep.
 fn vault_edit_nested(h : VaultHeldEdit, field : String, outer : String, f : (Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)]) -> Unit {
   let had = vj_fields(h.get_in(field, outer))
   if had.length() == 0 {
     return
   }
   let next = f(had.copy())
-  if next.length() == had.length() {
+  if base_codec::json_stringify(base_codec::json_obj(next)) == base_codec::json_stringify(base_codec::json_obj(had)) {
     return
   }
   if next.length() == 0 {
@@ -139,6 +147,9 @@ fn vault_edit_nested(h : VaultHeldEdit, field : String, outer : String, f : (Arr
 /// Vault `v` held over the version held where the rules say so (`take`); a later one the lock does not take yet kept
 /// aside (`later`); one under a new key keeps the version it replaces as the last of its key (`before`).
 fn vault_take(h : VaultHeldEdit, v : base_codec::Json, fit : VaultFits) -> Unit {
+  if !fit.shaped(v) {
+    return
+  }
   let id = vj_text(v, "id")
   let had = h.get_in("vaults", id)
   let later = match had {
@@ -523,6 +534,58 @@ fn ClientCore::vault_forget_if_out(self : ClientCore, ws : String, id : String, 
   self.vault_forget_items(ws, id)
 }
 
+/// The lock of workspace `ws` came or moved (`vaultCome`): the versions kept aside that it takes now held
+/// (`takeLater`), their items read again of the station holding them, and the pages told.
+fn ClientCore::vault_come(self : ClientCore, ws : String) -> Unit {
+  if !self.can_read_workspace(ws) {
+    return
+  }
+  let fit = self.vault_fits(ws)
+  let now : Array[base_codec::Json] = []
+  match self.vault_held(ws) {
+    Ok(x) => {
+      for f in VaultHeldEdit::of(x).map("later") {
+        if fit.vault(f.1) {
+          now.push(f.1)
+        }
+      }
+    }
+    Err(_) => return
+  }
+  if now.length() == 0 {
+    self.vault_touched(ws)
+    return
+  }
+  let took = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+    for v in now {
+      h.set_in("later", vj_text(v, "id"), None)
+      vault_take(h, v, fit)
+    }
+  })
+  if !took {
+    return
+  }
+  let h = match self.vault_held(ws) {
+    Ok(x) => VaultHeldEdit::of(x)
+    Err(_) => return
+  }
+  for v in now {
+    let id = vj_text(v, "id")
+    let mut station = ""
+    for o in vj_fields(h.get_in("on", id)) {
+      if station.length() == 0 && vj_num(o.1, "seq") == vj_num(v, "seq") {
+        station = o.0
+      }
+    }
+    if station.length() == 0 {
+      station = match vj_str(h.get_in("at", id)) { Some(x) => x; None => "" }
+    }
+    if station.length() > 0 {
+      self.vault_read_items(ws + "/" + station, id)
+    }
+  }
+}
+
 /// A station's event of the vault (`heard`): a vault, an item, a box certificate, an ask or a request as it is now, a
 /// vault gone; one that says a vault may be found, or that joins changed, reads it again.
 fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d : base_codec::Json) -> Unit {
@@ -657,6 +720,9 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
       }
       if status != "pending" {
         self.vault_mark_settled(id)
+      } else if self.vault.settled.contains(id) {
+        // (a request answered here, its pending word coming late, is never shown waiting again: `settledRequests`)
+        return
       }
       let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
         if status == "pending" {

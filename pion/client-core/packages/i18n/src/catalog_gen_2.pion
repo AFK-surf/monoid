@@ -3,6 +3,8 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "station.core.incompleteReply" => Some(LangEntries::{ zh: CatalogEntry::Plain("收到的记录不完整，请重试"), zh_tw: CatalogEntry::Plain("收到的紀錄不完整，請重試"), en: CatalogEntry::Plain("Couldn't load all the records; try again"), ja: CatalogEntry::Plain("レコードをすべて読み込めませんでした。再試行してください"), ko: CatalogEntry::Plain("기록을 모두 불러오지 못했습니다. 다시 시도하세요") })
+    "station.core.localGone" => Some(LangEntries::{ zh: CatalogEntry::Plain("本机页面已停止提供"), zh_tw: CatalogEntry::Plain("本機頁面已停止提供"), en: CatalogEntry::Plain("Local page no longer available"), ja: CatalogEntry::Plain("ローカルページの提供は終了しました"), ko: CatalogEntry::Plain("로컬 페이지가 더 이상 제공되지 않습니다") })
     "station.core.requestFailed" => Some(LangEntries::{ zh: CatalogEntry::Plain("请求失败（{status}）"), zh_tw: CatalogEntry::Plain("請求失敗（{status}）"), en: CatalogEntry::Plain("Request failed ({status})"), ja: CatalogEntry::Plain("リクエスト失敗（{status}）"), ko: CatalogEntry::Plain("요청 실패 ({status})") })
     "station.core.sessionDeleted" => Some(LangEntries::{ zh: CatalogEntry::Plain("会话已删除"), zh_tw: CatalogEntry::Plain("工作階段已刪除"), en: CatalogEntry::Plain("Session deleted"), ja: CatalogEntry::Plain("セッションが削除されました"), ko: CatalogEntry::Plain("세션이 삭제되었습니다") })
     "station.mcp.card.confirm" => Some(LangEntries::{ zh: CatalogEntry::Plain("批准并应用"), zh_tw: CatalogEntry::Plain("核准並套用"), en: CatalogEntry::Plain("Approve and apply"), ja: CatalogEntry::Plain("承認して適用"), ko: CatalogEntry::Plain("승인 후 적용") })

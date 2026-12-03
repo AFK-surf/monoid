@@ -1,0 +1,145 @@
+// The vault through a whole `RuntimeSession`, every message as the host sends it (`pion_core_runtime_send`): a
+// `vault.open`'s answer stamped with the connection and the generations it ran under, one said under an authorization
+// moved refused; a station's own vault card (`card.vault`) shown on a chat the runtime answers itself, told again as
+// the vaults change; what is kept that cannot be read failing a call closed, its bytes kept.
+
+import "base_codec"
+import "sync"
+
+fn rv_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+/// A station's plain library answering one item (`GET /vault/plain/item`), counting what it was asked.
+fn rv_station(asked : Array[String]) -> sync::StationTransport {
+  sync::StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      asked.push(m + " " + p)
+      let body = if m == "GET" && p.starts_with("/vault/plain/item") {
+        "{\"item\":{\"id\":\"p1\",\"version\":0,\"kind\":\"token\",\"name\":\"Old\",\"fields\":{\"value\":\"plain-v\"}}}"
+      } else {
+        "{\"error\":\"no route\"}"
+      }
+      k(effect::Exit::Succeeded(sync::HttpReply::{ status: if body.contains("no route") { 404 } else { 200 }, headers: [], body: body.to_bytes() }))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+}
+
+fn rv_session(h : Harness) -> RuntimeSession {
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  send(h, sess, "{\"id\":2,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  sess
+}
+
+test "runtime vault: vault.open answers stamped with its connection and generations; one said under an authorization moved is refused" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  let station = IT_WS1 + "/" + IT_ST1
+  let asked : Array[String] = []
+  sess.core.attach_station_transport(station, rv_station(asked), workspace=IT_WS1)
+  h.prefs.set(IT_WS1 + "\u{1}vault", "{\"plain\":{\"p1\":{\"id\":\"p1\",\"station\":\"" + IT_ST1 + "\",\"kind\":\"token\",\"name\":\"Old\",\"version\":0}}}")
+  let conn = sess.core.auth.conn_seq()
+  let gen = sess.core.auth.workspace_auth_gen(IT_WS1)
+  let vg = sess.core.auth.vault_workspace_gen(IT_WS1)
+  let auth = fn(ag : Int) -> String {
+    "{\"conn\":" + conn.to_string() + ",\"workspace\":\"" + IT_WS1 + "\",\"authGen\":" + ag.to_string() + ",\"vaultGen\":" + vg.to_string() + "}"
+  }
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":40,\"call\":\"vault.open\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"item\":\"p1\"},\"auth\":" + auth(gen) + "}")
+  let _ = drain_and_emit(sess)
+  let frame = emitted_text()
+  rv_must(emitted("\"id\":40,\"ok\"") == 1 && emitted("plain-v") >= 1, "opened: " + frame)
+  rv_must(
+    emitted("\"conn\":" + conn.to_string()) >= 1 && emitted("\"authGen\":" + gen.to_string()) >= 1 && emitted("\"vaultGen\":" + vg.to_string()) >= 1,
+    "stamped with what it ran under: " + frame,
+  )
+  // an authorization moved since it was said: refused, the station not asked
+  let before = asked.length()
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":41,\"call\":\"vault.open\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"item\":\"p1\"},\"auth\":" + auth(gen + 3) + "}")
+  let _ = drain_and_emit(sess)
+  rv_must(emitted("\"id\":41,\"error\"") == 1 && emitted("auth_stale") >= 1 && emitted("plain-v") == 0, "refused: " + emitted_text())
+  rv_must(asked.length() == before, "nothing asked of the station")
+  // said once on this connection, a protected read saying nothing is refused too
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":42,\"call\":\"vault.open\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"item\":\"p1\"}}")
+  let _ = drain_and_emit(sess)
+  rv_must(emitted("\"id\":42,\"error\"") == 1 && emitted("auth_stale") >= 1, "a bare protected call refused: " + emitted_text())
+}
+
+test "runtime vault: a station's own card.vault shown on a chat the runtime answers, told again as the vaults change" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  let station = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(station, true)
+  let asking = "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"bot\",\"ts\":\"t2\",\"text\":\"need a key\",\"at\":2000,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"once\"}],\"vault\":{\"request\":\"r1\",\"name\":\"GH\",\"reason\":\"deploy\",\"mode\":\"env\",\"hosts\":[]}}}"
+  h.canned.set("SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?", [
+    base_codec::json_arr([base_codec::json_int(2), base_codec::json_str(asking)]),
+  ])
+  h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
+    base_codec::json_arr([
+      base_codec::json_int(42), base_codec::json_int(2), base_codec::json_int(2), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"T\"}"),
+    ]),
+  ])
+  h.canned.set("SELECT station, archived, id, json FROM chat WHERE station = ? AND +archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1", [
+    base_codec::json_arr([
+      base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-42"),
+      base_codec::json_str("{\"id\":\"c-42\",\"thread\":42,\"title\":\"T\",\"agents\":[]}"),
+    ]),
+  ])
+  h.overviews.set(station, "{\"feedback\":false}")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":40,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
+  let _ = drain_and_emit(sess)
+  rv_must(emitted("\"id\":40,\"value\"") == 1, "shown: " + emitted_text())
+  rv_must(emitted("\"vault\":\"r1\"") >= 1 && emitted("\"vaultAsk\":{") >= 1 && emitted("\"name\":\"GH\"") >= 1, "its request and ask: " + emitted_text())
+  // no app keeping keys here yet: answered elsewhere
+  rv_must(emitted("\"answer\":\"elsewhere\"") >= 1, "answered as this device can: " + emitted_text())
+  // the vaults change (this app keeps keys now, its box key read): the chat told again by itself
+  let frames = emitted("\"id\":40,")
+  sess.core.set_vault_host(runtime_vault_host(sess))
+  let _ = drain_and_emit(sess)
+  reply_storage(h, "vault-box-pub", None)
+  let _ = drain_and_emit(sess)
+  rv_must(emitted("\"id\":40,") > frames, "told again: " + emitted_text())
+  let last = emitted_text()
+  rv_must(last.contains("\"answer\":\"approve\"") || last.contains("\"answer\":\"noKey\""), "answered anew: " + last)
+  // a request told by the station: the vaults' record changes, noted for the runtime's chats and taken by its drain
+  sess.core.station_memory_told(station, "vault-request", base_codec::json_obj([
+    ("id", base_codec::json_str("r2")), ("vault", base_codec::json_str("v_1")), ("item", base_codec::json_str("i1")), ("status", base_codec::json_str("pending")),
+    ("mode", base_codec::json_str("env")), ("hosts", base_codec::json_arr([])), ("at", base_codec::json_int(4)),
+  ]))
+  let _ = drain_and_emit(sess)
+  rv_must(!sess.core.take_vault_touched(), "the drain took the vaults' change and told the chats")
+}
+
+test "runtime vault: what is kept that cannot be read fails a call closed, its bytes kept, read again the same" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  sess.core.set_vault_host(runtime_vault_host(sess))
+  let _ = drain_and_emit(sess)
+  reply_storage(h, "vault-box-pub", None)
+  let bad = "{\"vaults\":{\"v_x\":{\"v\":2}}}"
+  h.prefs.set(IT_WS1 + "\u{1}vault", bad)
+  for round in 0..<2 {
+    pion_rt_test_emitted_clear()
+    let id = 50 + round
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"vault.create\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"name\":\"P\"}}")
+    let _ = drain_and_emit(sess)
+    rv_must(emitted("\"id\":" + id.to_string() + ",\"error\"") == 1 && emitted("vault_disk_unreadable") >= 1, "refused: " + emitted_text())
+    rv_must(h.prefs.get(IT_WS1 + "\u{1}vault") == Some(bad), "kept byte for byte")
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":" + (60 + round).to_string() + ",\"subscribe\":{\"topic\":\"vaultItems\",\"workspace\":\"" + IT_WS1 + "\",\"vault\":\"v_x\"}}")
+    let _ = drain_and_emit(sess)
+    rv_must(emitted("vault_disk_unreadable") >= 1 && emitted("\"items\":[]") == 0, "the topic's error, never none: " + emitted_text())
+  }
+}

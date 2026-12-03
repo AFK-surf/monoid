@@ -568,8 +568,7 @@ test "vault: an answer after the account, the authorization or the vault moved k
   h.hold = false
   let answer = h.held[0]
   answer()
-  let r = vt_call(core, 999, "vault.state", "{" + vt_ws() + "}")
-  let _ = r
+  let _ = rt.run_ready()
   let evs = core.drain_pending_wire_events()
   let mut stale = false
   for e in evs {
@@ -619,6 +618,14 @@ test "vault: an answer after the account, the authorization or the vault moved k
     sql::SqlResult::Ok(Some(t)) => vt_must(!t.contains("\"lasts\":\"once\""), "nothing written of the account let go of: " + t)
     _ => ()
   }
+  // (the write on its way is answered, never left waiting: its answer dropped is `auth_stale`)
+  let mut stale3 = false
+  for e in core.drain_pending_wire_events() {
+    if e.0.contains("\"id\":5") && e.0.contains("auth_stale") {
+      stale3 = true
+    }
+  }
+  vt_must(stale3, "the write whose account went: auth_stale")
 }
 
 test "vault: a station that keeps no copy is brought what it lacks; one refusing vaults is said so" {
@@ -689,7 +696,9 @@ test "vault: calls of later waves refused as unknown; a vault's prompts and brow
     let a = vt_call(core, 1, name, "{" + vt_ws() + "}")
     vt_must(vt_code(a) == "unknown_call", name + ": " + base_codec::json_stringify(a))
   }
-  let prompts = vt_ok(vt_call(core, 2, "vault.prompts", "{}"))
+  // (a vault call names its workspace: `core/calls.ts` `["workspace", S, "req"]`)
+  vt_must(vt_code(vt_call(core, 2, "vault.prompts", "{}")) == "invalid_params", "a workspace named")
+  let prompts = vt_ok(vt_call(core, 2, "vault.prompts", "{" + vt_ws() + "}"))
   vt_must(base_codec::json_stringify(prompts) == "{\"asks\":[]}", "no asks: " + base_codec::json_stringify(prompts))
   let browse = vt_ok(vt_call(core, 3, "vault.browseCandidates", "{" + vt_ws() + "}"))
   vt_must(base_codec::json_stringify(browse).contains("\"workspaces\":[]"), "nothing to browse: " + base_codec::json_stringify(browse))

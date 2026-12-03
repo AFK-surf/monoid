@@ -352,8 +352,9 @@ fn project_card(
   let out : Array[(String, base_codec::Json)] = [("type", base_codec::json_str(ctype))]
   push_opt_str(out, "assignee", j_opt_str(card, "assignee"))
   push_opt_str(out, "assigneeText", j_opt_str(card, "assigneeText"))
-  push_opt_str(out, "vault", j_opt_str(card, "vault"))
-  match card_vault_ask(card) {
+  let (vault_request, vault_ask) = card_vault_shown(card, lang)
+  push_opt_str(out, "vault", vault_request)
+  match vault_ask {
     Some(ask) => out.push(("vaultAsk", ask))
     None => ()
   }

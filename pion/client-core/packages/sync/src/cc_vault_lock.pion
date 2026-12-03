@@ -364,7 +364,19 @@ fn vault_box_for(h : VaultHeldEdit, lock : vault::LockView, device : String, sub
 
 /// What the rules take of what a station says (`fitsWith`): checked against the lock as held here.
 struct VaultFits {
+  ws : String
   lock : Option[vault::LockView]
+}
+
+/// Whether a vault's version is of the shape kept (`vault_core::vault_record_shape_ok`): one that is not is never put
+/// among what is kept.
+fn VaultFits::shaped(self : VaultFits, v : base_codec::Json) -> Bool {
+  vault_core::vault_record_shape_ok(self.ws, v)
+}
+
+/// Whether an item's version of vault `vid` is of the shape kept.
+fn VaultFits::item_shaped(self : VaultFits, vid : String, i : base_codec::Json) -> Bool {
+  vault_core::item_record_shape_ok(self.ws, vid, i)
 }
 
 fn VaultFits::vault(self : VaultFits, v : base_codec::Json) -> Bool {
@@ -397,8 +409,8 @@ fn VaultFits::ask(self : VaultFits, a : base_codec::Json) -> Bool {
 
 fn ClientCore::vault_fits(self : ClientCore, ws : String) -> VaultFits {
   match self.vault_lock_of(ws) {
-    Ok(l) => VaultFits::{ lock: Some(l) }
-    Err(_) => VaultFits::{ lock: None }
+    Ok(l) => VaultFits::{ ws, lock: Some(l) }
+    Err(_) => VaultFits::{ ws, lock: None }
   }
 }
 

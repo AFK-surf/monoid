@@ -66,15 +66,44 @@ fn strings_of(j : Option[base_codec::Json], keep : (String) -> Bool) -> Array[ba
   out
 }
 
-/// `String.prototype.trim`.
-pub fn js_trim(s : String) -> String {
-  let mut a = 0
-  let mut b = s.length()
-  while a < b && js_space(s.code_unit_at(a)) {
-    a += 1
+/// The code point at byte `i` of `s` (UTF-8, as Pion keeps a string) and how many bytes it takes.
+fn cp_at(s : String, i : Int) -> (Int, Int) {
+  let b = s.code_unit_at(i)
+  let n = s.length()
+  let (len, init) = if b < 0x80 { (1, b) } else if b < 0xE0 { (2, b & 0x1F) } else if b < 0xF0 { (3, b & 0x0F) } else { (4, b & 0x07) }
+  let mut cp = init
+  for k in 1..<len {
+    if i + k < n {
+      cp = (cp << 6) | (s.code_unit_at(i + k) & 0x3F)
+    }
   }
-  while b > a && js_space(s.code_unit_at(b - 1)) {
-    b -= 1
+  (cp, len)
+}
+
+/// `String.prototype.trim`: white space as JavaScript takes it (`js_space`, by code point, never by byte) taken off
+/// both ends.
+pub fn js_trim(s : String) -> String {
+  let n = s.length()
+  let mut a = 0
+  while a < n {
+    let (cp, len) = cp_at(s, a)
+    if !js_space(cp) {
+      break
+    }
+    a += len
+  }
+  let mut b = n
+  while b > a {
+    // (the last code point's first byte: back over its continuation bytes)
+    let mut st = b - 1
+    while st > a && (s.code_unit_at(st) & 0xC0) == 0x80 {
+      st -= 1
+    }
+    let (cp, _) = cp_at(s, st)
+    if !js_space(cp) {
+      break
+    }
+    b = st
   }
   s.slice(a, b)
 }
@@ -101,7 +130,7 @@ pub fn file_problem(lang : String, fields : Array[(String, base_codec::Json)]) -
   }
   match base_codec::json_obj_get(fields, "filename") {
     Some(base_codec::Json::Str(name)) => {
-      let mut bad = name.length() > 200 || name == "." || name == ".."
+      let mut bad = js_length(name) > 200 || name == "." || name == ".."
       for i in 0..<name.length() {
         let u = name.code_unit_at(i)
         if u == 47 || u == 92 || u == 0 {
@@ -184,7 +213,7 @@ pub fn listing_of(lang : String, v : Option[base_codec::Json]) -> Result[Option[
     Some(a) => js_trim(a)
     None => ""
   }
-  if about.length() > about_most {
+  if js_length(about) > about_most {
     return Err(GivenError::{ code: "vault_about_long", message: i18n::tr(lang, "core-misc.vault.aboutTooLong", [("most", about_most.to_string())]) })
   }
   let out : Array[(String, base_codec::Json)] = [

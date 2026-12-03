@@ -59,10 +59,15 @@ struct VaultMem {
   /// The workspaces whose stations were read once as the vault first came (`cameRead`).
   came_read : Map[String, Bool]
   mut host : Option[VaultHost]
+  /// The spreads waiting on a station's (`scheduler.enqueue` of `<address> vault-spread`): one at a time a station,
+  /// a background one already waiting not queued again.
+  spreads : Map[String, Array[(Option[String], () -> Unit, Bool)]]
+  /// What was held changed since the runtime last asked (`take_vault_touched`): its own chats told again.
+  mut chats_touched : Bool
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None }
+  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false }
 }
 
 /// Give the core its host for the vault (once, as the session starts): this app keeps keys from then on.
@@ -70,6 +75,11 @@ pub fn ClientCore::set_vault_host(self : ClientCore, host : VaultHost) -> Unit {
   self.vault.host = Some(host)
   // (its box key's public half read now, nobody asked: one that cannot be read is none this run, not kept as none)
   host.storage_get(VAULT_BOX_PUB, fn(r : Result[Option[Bytes], String]) -> Unit {
+    // (a box key made meanwhile, `vault_ensure_box_k`, stays: this read is older than it)
+    match self.vault.box {
+      Some(Some(_)) => return
+      _ => ()
+    }
     self.vault.box = match r {
       Ok(Some(b)) => Some(Some(bytes_to_str(b)))
       Ok(None) => Some(None)
@@ -117,13 +127,25 @@ fn ClientCore::vault_change(self : ClientCore, ws : String, f : (VaultHeldEdit) 
   if !e.dirty {
     return true
   }
-  match store::put_workspace_pref(self.db, ws, "vault", e.held.text()) {
+  let text = e.held.text()
+  // (what is written is read back as it will be: a record that would not read is never written)
+  match vault_core::held_of(ws, Some(text)) {
+    Ok(_) => ()
+    Err(_) => return false
+  }
+  match store::put_workspace_pref(self.db, ws, "vault", text) {
     sql::SqlResult::Ok(_) => {
       self.vault_touched(ws)
       true
     }
     sql::SqlResult::Err(_) => false
   }
+}
+
+/// What a write that could not be written down here answers (`fail("storage", …)`): never taken as written.
+fn ClientCore::vault_unwritten(self : ClientCore) -> protocol::CoreError {
+  let _ = self
+  vault_err("storage", "could not write the vault down on this device")
 }
 
 /// A vault's items as kept (`items`): none where none are; Err where they are kept and cannot be read.
@@ -158,7 +180,12 @@ fn ClientCore::vault_change_items(self : ClientCore, ws : String, vault_id : Str
   if !f(all) {
     return true
   }
-  match store::put_workspace_pref(self.db, ws, "vaultItems:" + vault_id, base_codec::json_stringify(base_codec::json_obj(all))) {
+  let text = base_codec::json_stringify(base_codec::json_obj(all))
+  match vault_core::items_of(ws, vault_id, Some(text)) {
+    Ok(_) => ()
+    Err(_) => return false
+  }
+  match store::put_workspace_pref(self.db, ws, "vaultItems:" + vault_id, text) {
     sql::SqlResult::Ok(_) => {
       self.vault_touched(ws)
       true
@@ -387,7 +414,44 @@ fn ClientCore::vault_keep_key(self : ClientCore, ws : String, v : base_codec::Js
       Some(k) => if k.until <= self.rt.now() {
         self.vault.keys.remove(slot)
         vault_core::zero_bytes(k.key)
-        let _ = self.auth.bump_vault(ws, vault_id=id)
+        // (a newer epoch's key still in hand keeps the vault open: only where none is is it locked, the older keys of
+        // it let go of with it)
+        let now = self.rt.now()
+        let prefix = ws + "/" + id + "/"
+        let epoch = vj_num(v, "epoch")
+        let mut newer = false
+        let older : Array[String] = []
+        let slots = self.vault.keys.keys()
+        for i in 0..<slots.length() {
+          let sl = slots[i]
+          if !sl.starts_with(prefix) {
+            continue
+          }
+          let suffix = sl.slice(prefix.length(), sl.length())
+          match base_codec::parse_int64_str(suffix) {
+            Some(e) =>
+            match self.vault.keys.get(sl) {
+              Some(other) =>
+              if e > epoch && other.until > now && other.cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) {
+                newer = true
+              } else {
+                older.push(sl)
+              }
+              None => ()
+            }
+            None => ()
+          }
+        }
+        if !newer {
+          for sl in older {
+            match self.vault.keys.get(sl) {
+              Some(o) => vault_core::zero_bytes(o.key)
+              None => ()
+            }
+            self.vault.keys.remove(sl)
+          }
+          let _ = self.auth.bump_vault(ws, vault_id=id)
+        }
         self.vault_touched(ws)
       }
       None => ()
@@ -430,16 +494,14 @@ fn ClientCore::vault_wipe_keys(self : ClientCore, ws : Option[String]) -> Unit {
 fn ClientCore::vault_lock_all(self : ClientCore, ws : String) -> Unit {
   self.vault_wipe_keys(None)
   self.vault_bump_all_vaults()
-  self.vault_touched(ws)
+  let _ = ws
+  self.vault_touched_all()
 }
 
-/// Every vault's generation moved on (`bumpAllVaults`), the workspaces' own left as they are.
+/// Every vault's generation moved on (`bumpAllVaults`): the global vault generation, the workspaces' own left as
+/// they are.
 fn ClientCore::vault_bump_all_vaults(self : ClientCore) -> Unit {
-  let wss = self.membership.known_workspaces()
-  for i in 0..<wss.length() {
-    let _ = self.auth.bump_vault(wss[i])
-  }
-  let _ = self.auth.bump_vault(self.workspace)
+  let _ = self.auth.bump_all_vaults()
 }
 
 // ── let go of ──
@@ -450,6 +512,23 @@ fn ClientCore::vault_let_go_account(self : ClientCore) -> Unit {
   self.vault.refused.clear()
   self.vault.settled.clear()
   self.vault.came_read.clear()
+  // (spreads waiting let go of, each told it ran: what it was asked under went)
+  let waiting : Array[() -> Unit] = []
+  let ks = self.vault.spreads.keys()
+  for i in 0..<ks.length() {
+    match self.vault.spreads.get(ks[i]) {
+      Some(q) => {
+        for w in q {
+          waiting.push(w.1)
+        }
+      }
+      None => ()
+    }
+  }
+  self.vault.spreads.clear()
+  for d in waiting {
+    d()
+  }
 }
 
 /// What was held of workspace `ws`'s vaults let go of with it (`purge_workspace_memory`).
@@ -482,6 +561,13 @@ fn ClientCore::vault_box_shown(self : ClientCore, mine : Option[base_codec::Json
 /// This app's box key's public half: the one kept, else made now, its private half kept for the person with nobody
 /// asked, and kept (`ensureBoxKey`). One making at a time; one that could not be read is never made anew over.
 fn ClientCore::vault_ensure_box_k(self : ClientCore, k : (Result[String, protocol::CoreError]) -> Unit) -> Unit {
+  self.vault_box_made_k(None, k)
+}
+
+/// The box key, made anew where `dead` (the public half kept as the system could no longer open its private one,
+/// `renewBoxKey`) is what is still kept or nothing is; one kept that is another is the one made meanwhile, kept.
+/// Without `dead`, `ensureBoxKey`. One making at a time, those asking meanwhile told its end.
+fn ClientCore::vault_box_made_k(self : ClientCore, dead : Option[Option[String]], k : (Result[String, protocol::CoreError]) -> Unit) -> Unit {
   let host = match self.vault.host {
     Some(h) => h
     None => {
@@ -507,34 +593,48 @@ fn ClientCore::vault_ensure_box_k(self : ClientCore, k : (Result[String, protoco
     }
     self.vault_touched_all()
   }
-  host.storage_get(VAULT_BOX_PUB, fn(r : Result[Option[Bytes], String]) -> Unit {
-    match r {
-      Err(e) => done(Err(vault_err("vault_refused", e)))
-      Ok(Some(b)) => done(Ok(bytes_to_str(b)))
-      Ok(None) => {
-        let priv_key = host.random(32)
-        let pub_key = match vault_core::box_public(priv_key) {
-          Ok(p) => p
-          Err(e) => {
-            vault_core::zero_bytes(priv_key)
-            done(Err(vault_err("vault_refused", e)))
-            return
-          }
-        }
-        host.secure_set(VAULT_BOX_KEY, priv_key, fn(s : Result[Unit, String]) -> Unit {
-          vault_core::zero_bytes(priv_key)
-          match s {
+  let make = fn() -> Unit {
+    let priv_key = host.random(32)
+    let pub_key = match vault_core::box_public(priv_key) {
+      Ok(p) => p
+      Err(e) => {
+        vault_core::zero_bytes(priv_key)
+        done(Err(vault_err("vault_refused", e)))
+        return
+      }
+    }
+    host.secure_set(VAULT_BOX_KEY, priv_key, fn(s : Result[Unit, String]) -> Unit {
+      vault_core::zero_bytes(priv_key)
+      match s {
+        Err(e) => done(Err(vault_err("vault_refused", e)))
+        Ok(_) =>
+        host.storage_set(VAULT_BOX_PUB, pub_key.to_bytes(), fn(w : Result[Unit, String]) -> Unit {
+          match w {
+            Ok(_) => done(Ok(pub_key))
             Err(e) => done(Err(vault_err("vault_refused", e)))
-            Ok(_) =>
-            host.storage_set(VAULT_BOX_PUB, pub_key.to_bytes(), fn(w : Result[Unit, String]) -> Unit {
-              match w {
-                Ok(_) => done(Ok(pub_key))
-                Err(e) => done(Err(vault_err("vault_refused", e)))
-              }
-            })
           }
         })
       }
+    })
+  }
+  host.storage_get(VAULT_BOX_PUB, fn(r : Result[Option[Bytes], String]) -> Unit {
+    match r {
+      Err(e) => done(Err(vault_err("vault_refused", e)))
+      Ok(Some(b)) => {
+        let now = bytes_to_str(b)
+        match dead {
+          Some(d) => if d == Some(now) {
+            // (the dead one's public half no longer said: nothing is sealed to it while the new one is made)
+            self.vault.box = Some(None)
+            self.vault_touched_all()
+            make()
+          } else {
+            done(Ok(now))
+          }
+          None => done(Ok(now))
+        }
+      }
+      Ok(None) => make()
     }
   })
 }
@@ -551,6 +651,25 @@ fn ClientCore::vault_box_key_k(self : ClientCore, reason : String, k : (Result[B
   }
   host.secure_get(VAULT_BOX_KEY, reason, fn(r : Result[Option[Bytes], String]) -> Unit {
     match r {
+      // (one the system can no longer open is made anew, never sealed to again, and the person told the way back)
+      Err("key_invalidated") =>
+      host.storage_get(VAULT_BOX_PUB, fn(kept : Result[Option[Bytes], String]) -> Unit {
+        match kept {
+          Err(e) => k(Err(vault_err("vault_refused", e)))
+          Ok(was) => {
+            let dead = match was {
+              Some(b) => Some(bytes_to_str(b))
+              None => None
+            }
+            self.vault_box_made_k(Some(dead), fn(m : Result[String, protocol::CoreError]) -> Unit {
+              match m {
+                Err(e) => k(Err(e))
+                Ok(_) => k(Err(vault_err("key_invalidated", self.vault_word("core-misc.vault.keyRenewed"))))
+              }
+            })
+          }
+        }
+      })
       Err(e) => k(Err(secure_refused(self.lang, self.cloud_origin, e, "vault_refused")))
       Ok(Some(b)) =>
       if b.length() == 32 {

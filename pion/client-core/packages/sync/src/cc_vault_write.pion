@@ -1,0 +1,325 @@
+// A vault's and an item's versions written to their stations, 1:1 with `client/core-ts/src/views/vault.ts`
+// `#putVault`, `#putItem`, `#stationGuarded` and `localFallback`: one station at a time in `writeHosts` order, each
+// waited on `WRITE_TRY_MS` where another may take it; a station that may not be written now (its access gone, its
+// workspace's permissions confirmed again) refuses the write, never passing it on as offline; an answer coming after
+// what it was asked under moved on is `auth_stale`, and the vault's capability must stand as it is sent and answered.
+
+import "base_codec"
+import "form"
+import "i18n"
+import "protocol"
+
+/// How long a write waits on one station before the next that holds the vault is tried (`WRITE_TRY_MS`).
+let VAULT_WRITE_TRY_MS : Int = 3000
+
+/// What one station did with a write.
+enum VaultTry {
+  /// Its answer (status 0: it could not be reached or did not answer).
+  Answered(Int, base_codec::Json)
+  /// It may not be written now (`write_refused`): the write's refusal, never passed on.
+  Refused(protocol::CoreError)
+  /// What it was asked under moved on before it answered.
+  Gone
+  /// `VAULT_WRITE_TRY_MS` passed with no answer, another station left to try.
+  TooLong
+}
+
+/// One write to station `address` (`#stationGuarded`): `k` called once.
+fn ClientCore::vault_try_k(
+  self : ClientCore,
+  address : String,
+  path : String,
+  body : base_codec::Json,
+  wait : Bool,
+  cap : VaultCapability,
+  k : (VaultTry) -> Unit,
+) -> Unit {
+  match self.write_refused(address) {
+    Some(e) => {
+      k(VaultTry::Refused(e))
+      return
+    }
+    None => ()
+  }
+  let over : Array[Bool] = [false]
+  let once = fn(t : VaultTry) -> Unit {
+    if !over[0] {
+      over[0] = true
+      k(t)
+    }
+  }
+  let sent = self.station_send_k(
+    address,
+    "PUT",
+    path,
+    body,
+    "vault",
+    fn(got : StationGot) -> Unit {
+      match got {
+        StationGot::Answered(status, said) => once(VaultTry::Answered(status, said))
+        StationGot::NotAnswered(_) => once(VaultTry::Answered(0, base_codec::json_null()))
+      }
+    },
+    on_drop=fn() -> Unit { once(VaultTry::Gone) },
+    may=fn() -> Bool { cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) },
+  )
+  if !sent {
+    once(VaultTry::Answered(0, base_codec::json_null()))
+    return
+  }
+  if wait {
+    // timer: a deadline (`WRITE_TRY_MS`): the next station holding the vault is tried after it
+    self.rt.after_with(VAULT_WRITE_TRY_MS, fn() -> Unit { once(VaultTry::TooLong) }, true, "vault:write-try")
+  }
+}
+
+/// A vault's version taken by its station (`#putVault`), held here as it is; where no station can take it now (none
+/// holds it, or each `localFallback`), held here alone and brought to each as it can be. A refusal by the rules fails
+/// it; `cap` must stand as it is sent and as it answers.
+fn ClientCore::vault_put_vault_k(
+  self : ClientCore,
+  ws : String,
+  next : base_codec::Json,
+  station : String,
+  cap : VaultCapability,
+  local_ok : Bool,
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let id = vj_text(next, "id")
+  let sub = self.membership.effective_sub()
+  let stale = fn() -> protocol::CoreError { vault_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale", [])) }
+  if cap.workspace != ws || cap.vault_id != id || !cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) {
+    k(Err(stale()))
+    return
+  }
+  let targets : Array[String] = []
+  if station.length() > 0 {
+    targets.push(station)
+    for s in self.vault_write_hosts(ws, id) {
+      if s != station {
+        targets.push(s)
+      }
+    }
+  }
+  let alone = fn() -> Unit {
+    if !local_ok {
+      k(Err(vault_err("vault_station_offline", i18n::tr(self.lang, "core-misc.vault.removeOffline", []))))
+      return
+    }
+    if !cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) {
+      k(Err(stale()))
+      return
+    }
+    let fit = self.vault_fits(ws)
+    if !self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit { vault_take(h, next, fit) }) {
+      k(Err(self.vault_unwritten()))
+      return
+    }
+    self.vault_spread_all(ws)
+    k(Ok(next))
+  }
+  let step : Array[(Int) -> Unit] = []
+  step.push(fn(n : Int) -> Unit {
+    if n >= targets.length() {
+      alone()
+      return
+    }
+    let s = targets[n]
+    self.vault_try_k(ws + "/" + s, "/vault/vaults", next, targets.length() > 1, cap, fn(t : VaultTry) -> Unit {
+      if !cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) {
+        k(Err(stale()))
+        return
+      }
+      match t {
+        VaultTry::Refused(e) => k(Err(e))
+        VaultTry::Gone => k(Err(stale()))
+        VaultTry::TooLong => (step[0])(n + 1)
+        VaultTry::Answered(st, said) => {
+          if vault_ok_status(st) {
+            match self.vault_receipt(ws, id, said, Some(next)) {
+              Some(raw) => {
+                let fit = self.vault_fits(ws)
+                if !self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit { vault_holds(h, raw, s, None, fit) }) {
+                  k(Err(self.vault_unwritten()))
+                  return
+                }
+                self.vault_spread_all(ws)
+                k(Ok(raw))
+              }
+              None => (step[0])(n + 1)
+            }
+            return
+          }
+          let e = self.station_refusal(st, said)
+          if e.code == "auth_stale" || (st != 0 && !vault_local_fallback(st, e.code)) {
+            if e.code == "vault_invalid" {
+              self.vault.refused.set(ws + "/" + id, vj_num(next, "seq") - 1L)
+            }
+            k(Err(e))
+            return
+          }
+          (step[0])(n + 1)
+        }
+      }
+    })
+  })
+  (step[0])(0)
+}
+
+/// Whether a station's receipt of an item holds it as sent or after (`#putItem`'s `rawOk`): this workspace's, vault's
+/// and id's, taken by the rules, deleted or at least of the epoch and version sent.
+fn ClientCore::vault_item_receipt_ok(self : ClientCore, ws : String, vid : String, next : base_codec::Json, raw : base_codec::Json) -> Bool {
+  vj_is_obj(Some(raw)) &&
+  vj_field(raw, "ws") == Some(ws) &&
+  vj_field(raw, "vault") == Some(vid) &&
+  vj_field(raw, "id") == vj_field(next, "id") &&
+  (match self.vault_held(ws) { Ok(h) => self.vault_fits(ws).item(VaultHeldEdit::of(h), raw); Err(_) => false }) &&
+  (vj_true(raw, "deleted") || (vj_num(raw, "epoch") >= vj_num(next, "epoch") && vj_num(raw, "version") >= vj_num(next, "version")))
+}
+
+/// An item's version taken by its station (`#putItem`): one that was not the next (written elsewhere meanwhile) has
+/// the vault's items read again before it fails; where no station can take it now, held here alone and brought to
+/// each as it can be. `strict` (`allowLocalFallback: false`): only a receipt that holds it (`vault_item_receipt_ok`)
+/// counts, never the version sent taken as held, and with stations to take it none held here alone.
+fn ClientCore::vault_put_item_k(
+  self : ClientCore,
+  ws : String,
+  next : base_codec::Json,
+  v : base_codec::Json,
+  cap : VaultCapability,
+  strict : Bool,
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let vid = vj_text(v, "id")
+  let iid = vj_text(next, "id")
+  let sub = self.membership.effective_sub()
+  let stale = fn() -> protocol::CoreError { vault_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale", [])) }
+  if cap.workspace != ws || cap.vault_id != vid || !cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) {
+    k(Err(stale()))
+    return
+  }
+  let targets = self.vault_write_hosts(ws, vid)
+  let answer = fn(item : base_codec::Json) -> base_codec::Json {
+    base_codec::json_obj([("id", base_codec::json_str(vj_text(item, "id"))), ("version", base_codec::json_int64(vj_num(item, "version")))])
+  }
+  // (held here, and where a station took it, said held there; false where it could not be written down)
+  let keep = fn(item : base_codec::Json, on : String) -> Bool {
+    let fit = self.vault_fits(ws)
+    let h = match self.vault_held(ws) {
+      Ok(x) => VaultHeldEdit::of(x)
+      Err(_) => return false
+    }
+    let wrote = self.vault_change_items(ws, vid, fn(all : Array[(String, base_codec::Json)]) -> Bool {
+      if vault_item_newer(h, fit, item, base_codec::json_obj_get(all, iid)) {
+        base_codec::json_obj_set(all, iid, item)
+        true
+      } else {
+        false
+      }
+    })
+    if !wrote {
+      return false
+    }
+    if on.length() > 0 {
+      let _ = self.vault_change(ws, fn(hh : VaultHeldEdit) -> Unit {
+        match hh.get_in("on", vid) {
+          Some(o) =>
+          match base_codec::json_get(o, on) {
+            Some(at) => {
+              let fs = vj_fields(Some(o)).copy()
+              base_codec::json_obj_set(fs, on, vault_holding_with(at, item))
+              hh.set_in("on", vid, Some(base_codec::json_obj(fs)))
+            }
+            None => ()
+          }
+          None => ()
+        }
+      })
+    }
+    self.vault_spread_all(ws)
+    true
+  }
+  let last : Array[Option[protocol::CoreError]] = [None]
+  let step : Array[(Int) -> Unit] = []
+  step.push(fn(n : Int) -> Unit {
+    if n >= targets.length() {
+      if strict && targets.length() > 0 {
+        k(Err(match last[0] { Some(e) => e; None => vault_err("vault_no_station", i18n::tr(self.lang, "core-misc.vault.noStation", [])) }))
+        return
+      }
+      if !cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) {
+        k(Err(stale()))
+        return
+      }
+      if !keep(next, "") {
+        k(Err(self.vault_unwritten()))
+        return
+      }
+      k(Ok(answer(next)))
+      return
+    }
+    let s = targets[n]
+    self.vault_try_k(ws + "/" + s, "/vault/items", next, targets.length() > 1, cap, fn(t : VaultTry) -> Unit {
+      if !cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) {
+        k(Err(stale()))
+        return
+      }
+      match t {
+        VaultTry::Refused(e) => k(Err(e))
+        VaultTry::Gone => k(Err(stale()))
+        VaultTry::TooLong => {
+          last[0] = Some(vault_err("vault_no_station", i18n::tr(self.lang, "core-misc.vault.noStation", [])))
+          (step[0])(n + 1)
+        }
+        VaultTry::Answered(st, said) => {
+          if vault_ok_status(st) {
+            let raw = base_codec::json_get(said, "item")
+            let item = if strict {
+              match raw {
+                Some(r) => if self.vault_item_receipt_ok(ws, vid, next, r) { Some(r) } else { None }
+                None => None
+              }
+            } else {
+              match raw {
+                Some(r) => if vj_field(r, "ws") == Some(ws) && vj_field(r, "vault") == Some(vid) && vj_field(r, "id") == Some(iid) { Some(r) } else { Some(next) }
+                None => Some(next)
+              }
+            }
+            match item {
+              Some(it) => {
+                if !keep(it, s) {
+                  k(Err(self.vault_unwritten()))
+                  return
+                }
+                k(Ok(answer(it)))
+              }
+              None => {
+                last[0] = Some(vault_err("vault_invalid", i18n::tr(self.lang, "core-misc.vault.untrusted", [])))
+                (step[0])(n + 1)
+              }
+            }
+            return
+          }
+          let e = self.station_refusal(st, said)
+          if e.code == "auth_stale" {
+            k(Err(e))
+            return
+          }
+          if e.code == "vault_conflict" {
+            self.vault_read_items(ws + "/" + s, vid)
+            k(Err(e))
+            return
+          }
+          last[0] = Some(e)
+          let fallback = st == 0 || vault_local_fallback(st, e.code)
+          if (strict || !fallback) && (targets.length() == 1 || !fallback) {
+            k(Err(e))
+            return
+          }
+          (step[0])(n + 1)
+        }
+      }
+    })
+  })
+  (step[0])(0)
+}

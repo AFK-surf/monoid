@@ -189,6 +189,10 @@ pub struct ClientCore {
   pub vault_key_asks : Array[views::VaultKeyAskInput]
   /// What the core holds of the vaults in memory (`cc_vault_held.pion`).
   vault : VaultMem
+  /// What the call being handled says it was asked under (`protocol::call_auth_of`), and whether this connection
+  /// has said it for any call (`store.ts` `#authEnforced`): from then on a protected write must say it.
+  mut call_auth : Option[protocol::CallAuth]
+  mut call_auth_enforced : Bool
   pub mut notify_on : Bool
   pub mut notify_asked : Bool
   pub mut notify_push : Bool
@@ -376,6 +380,8 @@ pub fn ClientCore::new(
     pair: PairState::new(),
     vault_key_asks: [],
     vault: VaultMem::new(),
+    call_auth: None,
+    call_auth_enforced: false,
     notify_on: true,
     notify_asked: false,
     notify_push: true,
