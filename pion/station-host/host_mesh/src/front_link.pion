@@ -159,7 +159,7 @@ fn Plane::front_drain(self : Plane, w : World) -> Unit {
     for d in batch {
       let now=clock_monotonic_us()/1000L
       let secs=host_shim::wall_ms()/1000L
-      if !self.mesh_completed(w,d,now,secs) { self.completed(d,now,secs) }
+      if !self.mesh_completed(w,d,now,secs) { self.completed(w,d,now,secs) }
     }
   }
 }

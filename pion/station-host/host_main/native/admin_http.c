@@ -17,7 +17,7 @@ struct response { char *data; size_t used, capacity; };
 static size_t append(char *p, size_t size, size_t count, void *opaque) {
   struct response *r = opaque;
   size_t n = size * count;
-  if (n > 8 * 1024 * 1024 - r->used) return 0;
+  if (n > 16 * 1024 * 1024 - r->used) return 0;
   if (r->used + n > r->capacity) {
     size_t cap = (r->used + n) * 2;
     char *grown = realloc(r->data, cap);
