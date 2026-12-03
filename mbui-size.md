@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [9fefd94a8](https://github.com/AFK-surf/monoid/commit/9fefd94a83b5ea5590be36ebed1e66c7cd3fc436) fix(station,core,mbui): send a login's local start | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [d23972a16](https://github.com/AFK-surf/monoid/commit/d23972a164d9ddcfbc9c9b5d2ed964ebc1d6d253) fix(sfstorybook): fix remaining 3 upstream red sto | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [c27248cf9](https://github.com/AFK-surf/monoid/commit/c27248cf9abf738cd9cb88b06a43ec67be395c17) feat(pion-core): chat pages, station cards, job lo | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [0ad2e2677](https://github.com/AFK-surf/monoid/commit/0ad2e26772fcad82255b525786a2e8e5df3132b5) feat(core,mbui): name the subscription tier in ove | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [cf8787787](https://github.com/AFK-surf/monoid/commit/cf87877877d7ccc4a20c006e674834633ebc150c) feat(pion-core): cut cold-start fan-out, send comp | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.83 | 118.15 |
 | [3da64fc31](https://github.com/AFK-surf/monoid/commit/3da64fc3109e7b28624f4d0526e6dfbfc8de9dab) feat(desktop): build, release and update the Windo | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.83 | 118.15 |
 | [05000e52a](https://github.com/AFK-surf/monoid/commit/05000e52af760cc836d955e35f8b7ba77728eec8) fix(mbui): slide back when a sub-chat crumb opens  | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.67 | 121.88 |
-| [00ce277f6](https://github.com/AFK-surf/monoid/commit/00ce277f68cb5b953c0dbee266c59b392f53b5ea) fix(station): restart Kiro sessions after re-login | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.63 | 128.09 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [9fefd94a8](https://github.com/AFK-surf/monoid/commit/9fefd94a83b5ea5590be36ebed1e66c7cd3fc436) fix(station,core,mbui): send a login's local start | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 58.87 |
 | [d23972a16](https://github.com/AFK-surf/monoid/commit/d23972a164d9ddcfbc9c9b5d2ed964ebc1d6d253) fix(sfstorybook): fix remaining 3 upstream red sto | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.49 |
 | [c27248cf9](https://github.com/AFK-surf/monoid/commit/c27248cf9abf738cd9cb88b06a43ec67be395c17) feat(pion-core): chat pages, station cards, job lo | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.13 |
 | [0ad2e2677](https://github.com/AFK-surf/monoid/commit/0ad2e26772fcad82255b525786a2e8e5df3132b5) feat(core,mbui): name the subscription tier in ove | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.03 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [cf8787787](https://github.com/AFK-surf/monoid/commit/cf87877877d7ccc4a20c006e674834633ebc150c) feat(pion-core): cut cold-start fan-out, send comp | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 58.87 |
 | [3da64fc31](https://github.com/AFK-surf/monoid/commit/3da64fc3109e7b28624f4d0526e6dfbfc8de9dab) feat(desktop): build, release and update the Windo | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.21 |
 | [05000e52a](https://github.com/AFK-surf/monoid/commit/05000e52af760cc836d955e35f8b7ba77728eec8) fix(mbui): slide back when a sub-chat crumb opens  | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.07 |
-| [00ce277f6](https://github.com/AFK-surf/monoid/commit/00ce277f68cb5b953c0dbee266c59b392f53b5ea) fix(station): restart Kiro sessions after re-login | 0.62 | 0.82 | 3.15 | 4.15 | 7.71 | 2.33 | 6.51 | 58.97 |
