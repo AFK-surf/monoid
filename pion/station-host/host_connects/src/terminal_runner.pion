@@ -245,6 +245,42 @@ fn adopt_live_runners(data_dir : String) -> Array[AdoptedRunner] {
   out
 }
 
+// Build runner argv: default to user's login shell (`$SHELL -l`, fallback `/bin/sh -l`)
+// matching `station/src/terminals/module.ts:22-26`, while preserving explicit `pty_cmd` overrides.
+fn build_term_runner_argv(
+  runner_bin : String,
+  runners_dir : String,
+  id : String,
+  cwd : String,
+  cols : Int,
+  rows : Int,
+  pty_cmd : String,
+  user_shell : String,
+) -> Array[String] {
+  let argv : Array[String] = [
+    runner_bin,
+    "--dir",
+    runners_dir,
+    "--id",
+    id,
+    "--cwd",
+    cwd,
+    "--pty",
+    cols.to_string() + "x" + rows.to_string(),
+    "--",
+  ]
+  if pty_cmd != "" {
+    argv.push("/bin/sh")
+    argv.push("-c")
+    argv.push(pty_cmd)
+  } else {
+    let sh = if user_shell.trim() != "" { user_shell.trim() } else { "/bin/sh" }
+    argv.push(sh)
+    argv.push("-l")
+  }
+  argv
+}
+
 fn spawn_term_runner(
   w : World,
   data_dir : String,
@@ -261,23 +297,8 @@ fn spawn_term_runner(
   let base_dir = if data_dir != "" { data_dir } else { "/tmp/stillfail-terminals" }
   let runners_dir = base_dir + "/run/runners"
   let _ = hc_mkdir_p(runners_dir.as_cstr())
-  let argv : Array[String] = [
-    runner_bin,
-    "--dir",
-    runners_dir,
-    "--id",
-    id,
-    "--cwd",
-    cwd,
-    "--pty",
-    cols.to_string() + "x" + rows.to_string(),
-    "--",
-    "/bin/sh",
-  ]
-  if pty_cmd != "" {
-    argv.push("-c")
-    argv.push(pty_cmd)
-  }
+  let user_shell = env_get(w, "SHELL").unwrap_or("")
+  let argv = build_term_runner_argv(runner_bin, runners_dir, id, cwd, cols, rows, pty_cmd, user_shell)
   // Strip station-internal env vars (1:1 with `station/src/terminals/module.ts:28-41`
   // & `station/src/ops/agent-env.ts:98-100`) so user shells cannot inherit the mesh front.
   let internal_unset : Array[String] = [

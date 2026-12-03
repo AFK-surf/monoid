@@ -248,7 +248,7 @@ pub fn ConnectsHandle::serve_terminal_view(
     }
   } else {
     let ch : Channel[Result[(Int, String, Mutex[TermInCredit]), (Int, String)]] = Channel::new(1)
-    if !self.hub_cmds.send(HubCmd::Attach(own_str(active_id), ws_owned, cols, rows, ask_control, ask_taken, viewer.read_only, out_box, queued_bytes, evict_tok, ch)) {
+    if !self.hub_cmds.send(HubCmd::Attach(own_str(active_id), ws_owned, own_str(viewer.name), cols, rows, ask_control, ask_taken, viewer.read_only, out_box, queued_bytes, evict_tok, ch)) {
       open_err = Some((503, "terminals hub stopped"))
     } else {
       match ch.recv() {

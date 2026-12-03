@@ -92,7 +92,7 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
     let routes = host_http::Routes::new()
     let viewer_of = fn(req : host_http::Request) -> host_connects::TerminalViewer { r5_http_viewer(req) }
     host_connects::ConnectsRoutes::new(h.clone(), viewer_of)
-    .with_pty_cmd("")
+    .with_pty_cmd("/bin/sh")
     .with_offered(fn() -> Bool { true })
     .with_chat_dir_entry("c-r5-test", chat_ws)
     .register(routes)
@@ -107,6 +107,15 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
         host_runtime::cancel(http_tok)
         return
       }
+      // R11 P1: Empty list (200 {"terminals":[]}) BEFORE creating any terminal.
+      let req_list = "GET /admin-api/terminals HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n"
+      match http_req_all(w, port, req_list) {
+        Ok(resp) => if !resp.contains("200") || !resp.contains("{\"terminals\":[]}") {
+          err_msg = Some("R11 P1: expected 200 empty terminals list before open, got: " + resp)
+          host_runtime::cancel(http_tok); return
+        }
+        Err(e) => { err_msg = Some("R11 P1: list before open failed: " + e); host_runtime::cancel(http_tok); return }
+      }
       let req_new = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_rw + "\n"
 
       // ── (1) P1-1: STILLFAIL_MESH_FRONT must NOT leak into spawned shell ──
@@ -119,6 +128,14 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       if live_term_id == "" {
         err_msg = Some("r5 did not get live_term_id: " + rx_a0)
         tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
+      }
+      // R11 P1: After creating terminal, list endpoint returns 200 containing `live_term_id`.
+      match http_req_all(w, port, req_list) {
+        Ok(resp) => if !resp.contains("200") || !resp.contains(live_term_id) {
+          err_msg = Some("R11 P1: terminals list missing newly opened " + live_term_id + ": " + resp)
+          tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
+        }
+        Err(e) => { err_msg = Some("R11 P1: list after open failed: " + e); tcp_close(w, fd_a); host_runtime::cancel(http_tok); return }
       }
       let _ = tcp_write(w, fd_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s=[%s]\\n' MF _VAL \"$STILLFAIL_MESH_FRONT\"\n"))
       let env_out = hub_read_until(w, fd_a, "MF_VAL=[", 30)
@@ -302,6 +319,11 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       if base_screens < 1 {
         let preview = if rx_s0.length() > 200 { rx_s0.slice(0, 200) } else { rx_s0 }
         err_msg = Some("P1-4: spectator did not receive initial SCREEN (len=" + rx_s0.length().to_string() + ", frames=" + r4_decode_stream_frames(rx_s0).length().to_string() + ", head=" + preview + ")")
+        tcp_close(w, fd_spec); tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
+      }
+      // R11 P2-1: Dual-viewer STATE frame must report typing & looking viewer names.
+      if !rx_s0.contains("\"typing\":\"alice-r5\"") || !rx_s0.contains("\"looking\":[\"viewer-ro\"]") {
+        err_msg = Some("R11 P2-1: dual-viewer STATE missing typing/looking names, got: " + rx_s0)
         tcp_close(w, fd_spec); tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
       }
       // Send two RESIZE frames back-to-back in a single write without waiting between them!

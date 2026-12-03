@@ -646,3 +646,15 @@ test "R9/R10 P1-2: in_credit + drain_tx_box_into_q bound pending to (256 KiB, 64
   tx_box.stop()
   let _ = close(tx_box.fd)
 }
+
+test "R11 P2-2: build_term_runner_argv defaults to $SHELL -l (fallback /bin/sh -l) and preserves explicit pty_cmd" {
+  let a1 = build_term_runner_argv("/bin/runner", "/tmp/r", "term-1", "/tmp", 80, 24, "", "/bin/zsh")
+  let n1 = a1.length()
+  debug_assert(n1 >= 3 && a1[n1 - 3] == "--" && a1[n1 - 2] == "/bin/zsh" && a1[n1 - 1] == "-l", "uses $SHELL -l")
+  let a2 = build_term_runner_argv("/bin/runner", "/tmp/r", "term-2", "/tmp", 80, 24, "", "  ")
+  let n2 = a2.length()
+  debug_assert(n2 >= 3 && a2[n2 - 3] == "--" && a2[n2 - 2] == "/bin/sh" && a2[n2 - 1] == "-l", "falls back to /bin/sh -l")
+  let a3 = build_term_runner_argv("/bin/runner", "/tmp/r", "term-3", "/tmp", 80, 24, "echo hi", "/bin/zsh")
+  let n3 = a3.length()
+  debug_assert(n3 >= 4 && a3[n3 - 4] == "--" && a3[n3 - 3] == "/bin/sh" && a3[n3 - 2] == "-c" && a3[n3 - 1] == "echo hi", "explicit pty_cmd override")
+}

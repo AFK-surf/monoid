@@ -1,3 +1,4 @@
+import "base_codec"
 import "host_runtime"
 import "json"
 import "net"
@@ -53,6 +54,7 @@ fn reset_in_credit(pending_in : Mutex[TermInCredit]) -> Unit {
 
 struct TermView {
   id : Int
+  name : String
   read_only : Bool
   out_box : host_runtime::Mailbox[String]
   queued_bytes : AtomicInt
@@ -87,7 +89,7 @@ pub enum HubCmd {
   ReserveNew(Channel[Result[String, (Int, String)]])
   CancelReserve(String)
   CommitNew(String, String, String, String, String, Option[String], Int, Int, Bool, Bool, Int, Int, Int, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(Int, String, Mutex[TermInCredit]), (Int, String)]])
-  Attach(String, String, Int, Int, Bool, Bool, Bool, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(Int, String, Mutex[TermInCredit]), (Int, String)]])
+  Attach(String, String, String, Int, Int, Bool, Bool, Bool, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(Int, String, Mutex[TermInCredit]), (Int, String)]])
   Detach(String, Int, Channel[Unit])
   WritePty(String, Int, String, Channel[Bool])
   Resize(String, Int, Int, Int, Channel[Bool])
@@ -133,21 +135,34 @@ fn past_screen(at : Int64, data : String, shown_at : Int64) -> Option[String] {
 
 fn state_frame_for(t : ManagedTerminal, view_id : Int) -> String {
   let types = t.typing_view != 0 && t.typing_view == view_id
-  let ended = if t.ended {
-    Some(terminals_proto::TerminalEnded::{ code: t.ended_code, signal: t.ended_signal })
-  } else {
-    None
+  let mut typing_name : Option[String] = None
+  let looking_json : Array[base_codec::Json] = []
+  for v in t.views {
+    if t.typing_view != 0 && v.id == t.typing_view {
+      typing_name = Some(v.name)
+    } else {
+      looking_json.push(base_codec::json_str(v.name))
+    }
   }
-  let st = terminals_proto::TerminalStateMsg::{
-    id: t.id,
-    types: types,
-    cols: t.cols,
-    rows: t.rows,
-    cwd: t.cwd,
-    inband: true,
-    ended: ended,
+  let typing_val = match typing_name {
+    Some(n) => base_codec::json_str(n)
+    None => base_codec::json_null()
   }
-  encode_terminal_frame(TERM_KIND_STATE, st.to_json())
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(t.id)),
+    ("types", base_codec::json_bool(types)),
+    ("typing", typing_val),
+    ("looking", base_codec::json_arr(looking_json)),
+    ("cols", base_codec::json_int(t.cols)),
+    ("rows", base_codec::json_int(t.rows)),
+    ("cwd", base_codec::json_str(t.cwd)),
+    ("inband", base_codec::json_bool(true)),
+  ]
+  if t.ended {
+    let ended = terminals_proto::TerminalEnded::{ code: t.ended_code, signal: t.ended_signal }
+    fields.push(("ended", ended.to_json_value()))
+  }
+  encode_terminal_frame(TERM_KIND_STATE, base_codec::json_stringify(base_codec::json_obj(fields)))
 }
 
 // Non-blocking delivery: if a slow viewer's bounded mailbox is full, immediately cancel its
@@ -402,6 +417,7 @@ fn run_terminals_hub_pump(
                     let types = ask_control && !read_only
                     let view = TermView::{
                       id: view_id,
+                      name: own_str(by),
                       read_only: read_only,
                       out_box: out_box,
                       queued_bytes: queued_bytes,
@@ -450,7 +466,7 @@ fn run_terminals_hub_pump(
               }
             }
           }
-          HubCmd::Attach(term_id, workspace, cols, rows, ask_control, ask_taken, read_only, out_box, queued_bytes, evict_tok, reply) => {
+          HubCmd::Attach(term_id, workspace, viewer_name, cols, rows, ask_control, ask_taken, read_only, out_box, queued_bytes, evict_tok, reply) => {
             match terms.get(term_id) {
               Some(t) if !t.detached && t.workspace == workspace => {
                 let view_id = next_view
@@ -458,6 +474,7 @@ fn run_terminals_hub_pump(
                 let types = !read_only && ask_control && (ask_taken || t.typing_view == 0)
                 let new_view = TermView::{
                   id: view_id,
+                  name: own_str(viewer_name),
                   read_only: read_only,
                   out_box: out_box,
                   queued_bytes: queued_bytes,

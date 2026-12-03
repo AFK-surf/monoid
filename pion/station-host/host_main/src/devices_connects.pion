@@ -173,7 +173,7 @@ fn handle_member_duplex_open(
         Ok(pair) => pair
         Err(e) => { open.reply_error(w, 503, e); return }
       }
-      let pty_cmd = env_get(w, "STILLFAIL_TERMINAL_CMD").unwrap_or("/bin/sh")
+      let pty_cmd = env_get(w, "STILLFAIL_TERMINAL_CMD").unwrap_or("")
       let initial = (open.head_json + "\n" + open.carry).to_bytes()
       let cancel = open.cancel
       let c_handle = connects.clone()
