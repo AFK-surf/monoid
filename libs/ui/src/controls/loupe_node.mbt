@@ -1,7 +1,7 @@
 // The loupe (iOS 27's UITextLoupeSession, Android's Magnifier) as a node of the window's tree: what a finger hides as
 // it drags what needs seeing where it is (@ui.finger_reads: a field's caret or the ends of what is picked by their
 // handles, a long press's word slid on) shown larger over it (View::magnifies), in an iOS 27 liquid glass lens capsule
-// (`droplet_role=4`, 115x85 pt, r=42.5, lifted 75 pt over the caret, 1.25x content zoom, 8% white sheen, tight outer
+// (`droplet_role=5`, 115x85 pt, r=42.5, lifted 75 pt over the caret, 1.25x content zoom, 8% white sheen, tight outer
 // elevation shadow), over all else of the window (View::over_all), taking no press nor the focus.
 
 ///|
@@ -15,15 +15,12 @@ pub fn loupe_node(root : @view.View, on : () -> Bool, loc~ : SourceLoc) -> Unit 
     @ui.finger_reads,
     bg=fn() { theme().p.bg },
     solid=fn() { theme().p.raised },
-    shadow_color=fn() { if theme().dark { 0x00000040L } else { 0x0000001AL } },
     width=loupe_w,
     height=loupe_h,
     zoom=loupe_zoom,
     lift=loupe_lift,
     side_inset=loupe_side,
     grow=loupe_grow,
-    shadow_blur=lens_shadow,
-    shadow_y=lens_shadow_y,
     loc~,
   )
 }
@@ -47,10 +44,3 @@ let loupe_side : Double = 8.0
 
 ///|
 let loupe_grow : Double = 1.0
-
-///|
-/// Tight outer elevation shadow calibrated against real iOS 27 text loupe (`shR=6.7, shOff=(0, 3.67..11)`).
-let lens_shadow : Double = 9.0
-
-///|
-let lens_shadow_y : Double = 5.0

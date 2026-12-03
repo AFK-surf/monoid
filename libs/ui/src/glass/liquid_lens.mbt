@@ -125,7 +125,7 @@ pub fn liquid_lens_overlay_node(
 ///|
 /// Generic floating text/drag magnifying loupe over the whole window (`View::over_all` +
 /// `View::magnifies` + `@motion.SpringFollow2D` velocity-stretched capsule + iOS 27
-/// `droplet_role=4` Snell refractive lens with 8% white sheen and tight outer elevation shadow).
+/// `droplet_role=5` Snell refractive & dispersive lens with 8% white sheen and tight outer elevation shadow).
 /// Renders 0 nodes and 0 glass whenever inactive and settled.
 #callsite(autofill(loc))
 pub fn liquid_loupe_node(
@@ -134,7 +134,7 @@ pub fn liquid_loupe_node(
   target : () -> (Double, Double)?,
   bg? : () -> Int64 = fn() { colors().paper },
   solid? : () -> Int64 = fn() { colors().paper },
-  shadow_color? : () -> Int64 = fn() { if is_dark() { 0x00000040L } else { 0x0000001AL } },
+  shadow_color? : () -> Int64 = liquid_loupe_shadow_color,
   width? : Double = 115.0,
   height? : Double = 85.0,
   zoom? : Double = 1.25,
@@ -216,6 +216,8 @@ pub fn liquid_loupe_node(
         .alpha(By(fn() { dmin(1.0, follow.held_shown(at)) }))
         .scale(By(fn() {
           let h = follow.held_shown(at)
+          // Pop in from 0.78 -> 1.0 (matching iOS 27 UITextLoupeSession appear scale) when resting at 1.0;
+          // callers passing grow > 1.0 retain the legacy 1.0 -> grow stretch.
           let s0 = if grow > 1.0 { 1.0 } else { 0.78 }
           s0 + (grow - s0) * h
         }))
@@ -245,8 +247,7 @@ pub fn liquid_loupe_node(
             if lens.glass_solid() || @ui.glass_material() != Liquid || full <= 0.001 {
               None
             } else {
-              let g = liquid_tab_lens_glass(full, solid=solid())
-              Some({ ..g, zoom: 1.0, strength: full, chroma: 0.025 * full })
+              Some(liquid_loupe_glass(full, solid=solid()))
             }
           }))
           .edge(By(fn() {

@@ -1104,7 +1104,7 @@ test "liquid_segmented_node(glass_track=false): held lens matches iOS 27 45pt he
 }
 
 ///|
-test "liquid_loupe_node: iOS 27 115x85 droplet_role=4 lens with dispersion, elevation shadow, and frosted fallback" {
+test "liquid_loupe_node: iOS 27 115x85 droplet_role=5 lens with dispersion, elevation shadow, and frosted fallback" {
   for dark in [false, true] {
     let on = @signals.signal(false)
     let pt : @signals.Signal[(Double, Double)?] = @signals.signal(None)
@@ -1133,19 +1133,19 @@ test "liquid_loupe_node: iOS 27 115x85 droplet_role=4 lens with dispersion, elev
         let cy = inst[1] + inst[3] / 2.0
         assert_true((cx - 180.0).abs() < 0.5, msg="dark=\{dark}: loupe cx \{cx} want 180")
         assert_true((cy - 185.0).abs() < 0.5, msg="dark=\{dark}: loupe cy \{cy} want 185 (260 - 75)")
-        assert_true((inst[7] - -64.0).abs() < 0.01, msg="dark=\{dark}: loupe slot7 \{inst[7]} want -64 (role 4, zoom 1.0)")
+        assert_true((inst[7] - -80.0).abs() < 0.01, msg="dark=\{dark}: loupe slot7 \{inst[7]} want -80 (role 5, zoom 1.0)")
         assert_true(inst[11] < 0.001, msg="dark=\{dark}: loupe clear droplet tint alpha \{inst[11]} want 0")
-        assert_true((inst[22] - 0.025).abs() < 0.005, msg="dark=\{dark}: loupe chroma \{inst[22]} want 0.025")
+        assert_true((inst[22] - 0.04).abs() < 0.005, msg="dark=\{dark}: loupe chroma \{inst[22]} want 0.04")
       }
     }
-    let expected_shadow_col = if dark { 0x00000040L } else { 0x0000001AL }
+    let expected_shadow_col = liquid_loupe_shadow_color()
     let found_shadow = t.drawn_shadows().iter().any(fn(s) {
       (s.2 - 115.0).abs() < 1.0 &&
       (s.3 - 85.0).abs() < 1.0 &&
       (s.5 - 9.0).abs() < 0.1 &&
       s.6 == expected_shadow_col
     })
-    assert_true(found_glass, msg="dark=\{dark}: active loupe must draw role-4 liquid glass")
+    assert_true(found_glass, msg="dark=\{dark}: active loupe must draw role-5 liquid glass")
     assert_true(found_shadow, msg="dark=\{dark}: active loupe must draw outer elevation shadow")
     assert_eq(t.audit(), [], msg="dark=\{dark}: active loupe audit must be empty")
 
