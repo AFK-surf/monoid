@@ -890,3 +890,25 @@ test "bar ios27: cross-tab drag from tab 1 past left edge (px < 0) and return in
   assert_tab0_concentric_at_rest(t2, "left-drag return inside")
   t2.assert_idle()
 }
+
+///|
+test "bar ios27: holding any non-active slot of a 4-slot bar past long-press and releasing stays steady (#5170)" {
+  let (t, _) = bar_four_at_rest()
+  let items = bar_laid(bar.told.unwrap()).items
+  assert_eq(items.length(), 4)
+  for key in items {
+    if key == "chats" {
+      continue
+    }
+    let (x, y, w, h) = said_at(t, bar_said_of(key)).unwrap()
+    let cx = x + w / 2.0
+    let cy = y + h / 2.0
+    t.button_down(cx, cy, 0)
+    t.run_for(bar_hold_ms * 4.0)
+    t.button_up(cx, cy, 0)
+    to_bar_rest(t)
+    let (hx, hy, hw, hh) = said_at(t, bar_said_of("chats")).unwrap()
+    t.tap(hx + hw / 2.0, hy + hh / 2.0)
+    to_bar_rest(t)
+  }
+}
