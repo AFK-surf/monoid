@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [154db1337](https://github.com/AFK-surf/monoid/commit/154db1337bfceab4b02588076892608296716095) fix(ios,mbui): align iPhone Duo tab bar and More s | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.17 | 124.88 | 112.72 |
 | [c9a7699be](https://github.com/AFK-surf/monoid/commit/c9a7699bef747a220377d544d269b8aabf8a6719) fix(core): read $…$ in a line as a formula where n | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.15 | 124.78 | 119.21 |
 | [63bb4c4ea](https://github.com/AFK-surf/monoid/commit/63bb4c4eab3377d8881f1c902ca2cbeffedae8cf) feat(pion-core): vault data, live topics and calls | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.15 | 124.9 | 123.28 |
 | [8a47af1be](https://github.com/AFK-surf/monoid/commit/8a47af1be367777bbdbe2ae9a6f500110100f3c1) feat(station): use LM Studio, llama.cpp and a loca | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.15 | 124.9 | 123.28 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [81157af77](https://github.com/AFK-surf/monoid/commit/81157af77c513219131f098101706768fa0ff8dd) feat(pion/station-host): stream a hand-over's file | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.75 | 122.19 | 122.8 |
 | [3607f51c1](https://github.com/AFK-surf/monoid/commit/3607f51c1c8adcc8d028492d93857282c6d87cb7) feat(telemetry): capture lock-free main-thread sta | 0 | 0 | 0 | 31.93 |  | 36.03 | 72.75 | 122.19 | 118.63 |
 | [357cec9a9](https://github.com/AFK-surf/monoid/commit/357cec9a9c31f1bcc0066395549a82a261a7b1c1) chore(pion-ui): pin invar@a27921f6e3 + pion@a49383 | 0 | 0 | 0 | 31.93 |  | 36.03 | 72.75 | 122.19 | 118.63 |
-| [357cec9a9](https://github.com/AFK-surf/monoid/commit/357cec9a9c31f1bcc0066395549a82a261a7b1c1) chore(pion-ui): pin invar@a27921f6e3 + pion@a49383 | 0 | 0 | 0 | 31.93 |  | 36.03 | 72.75 | 122.19 | 118.63 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [154db1337](https://github.com/AFK-surf/monoid/commit/154db1337bfceab4b02588076892608296716095) fix(ios,mbui): align iPhone Duo tab bar and More s | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.05 |
 | [c9a7699be](https://github.com/AFK-surf/monoid/commit/c9a7699bef747a220377d544d269b8aabf8a6719) fix(core): read $…$ in a line as a formula where n | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 58.9 |
 | [63bb4c4ea](https://github.com/AFK-surf/monoid/commit/63bb4c4eab3377d8881f1c902ca2cbeffedae8cf) feat(pion-core): vault data, live topics and calls | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 58.75 |
 | [8a47af1be](https://github.com/AFK-surf/monoid/commit/8a47af1be367777bbdbe2ae9a6f500110100f3c1) feat(station): use LM Studio, llama.cpp and a loca | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 58.95 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [81157af77](https://github.com/AFK-surf/monoid/commit/81157af77c513219131f098101706768fa0ff8dd) feat(pion/station-host): stream a hand-over's file | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 58.92 |
 | [3607f51c1](https://github.com/AFK-surf/monoid/commit/3607f51c1c8adcc8d028492d93857282c6d87cb7) feat(telemetry): capture lock-free main-thread sta | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.08 |
 | [357cec9a9](https://github.com/AFK-surf/monoid/commit/357cec9a9c31f1bcc0066395549a82a261a7b1c1) chore(pion-ui): pin invar@a27921f6e3 + pion@a49383 | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.05 |
-| [357cec9a9](https://github.com/AFK-surf/monoid/commit/357cec9a9c31f1bcc0066395549a82a261a7b1c1) chore(pion-ui): pin invar@a27921f6e3 + pion@a49383 | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.1 |
