@@ -451,6 +451,7 @@ fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> 
       Err(e) => { debug_assert(false, e); return }
     }
     debug_assert(pending_rec.thread == Some(101L) && pending_rec.card_ts.is_some(), "device_use persisted pending card thread + card_ts")
+    debug_assert(pending_rec.at == now_secs, "P2: pending request at stored in Unix seconds")
     let gid = pending_rec.id
     let decide_head = "{\"adb\":{\"op\":\"decide\",\"request\":\"" + gid + "\",\"scope\":\"idle\",\"signed\":{\"body\":{\"v\":1,\"request\":\"" + gid + "\"},\"sig\":{\"key\":\"ed25519:aa\",\"sig\":\"bb\"}}}}"
     let r_dec = svc.handle_phone_control(w, phone_key, "LIN@EXAMPLE.COM", "ws-1", decide_head, req_tok)
@@ -598,8 +599,22 @@ fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> 
     debug_assert(relay_wrong_ws.status == 422, "wrong-ws relay targeting local grant denied")
     debug_assert(tcp_write(w, live_fd, "STIL") == 4 && tcp_read(w, live_fd, 16) == "STIL", "cross-station/owner/ws relay revokes leave local grant stream alive")
 
-    // Local revoke cuts the production ADB stream immediately AND edits/closes the card via production outbox replay!
+    // R5 P1: Cross-workspace normal signed revoke AND mismatched signed body.request MUST fail 422
+    // with ZERO adb_revokes pollution, ZERO adb-revoke events, and live stream intact!
+    let _ = dev_ev.drain()
     let rev_head = "{\"adb\":{\"op\":\"revoke\",\"request\":\"" + gid + "\",\"signed\":{\"body\":{\"v\":1,\"station\":\"ws-1/st1\",\"request\":\"" + gid + "\",\"exp\":" + rev_exp.to_string() + "},\"sig\":{\"key\":\"ed25519:aa\",\"sig\":\"rv1\"}}}}"
+    let r_xws_norm = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-2", rev_head, req_tok)
+    debug_assert(r_xws_norm.status == 422, "cross-workspace normal signed revoke rejected 422")
+    let rev_mismatch = "{\"adb\":{\"op\":\"revoke\",\"request\":\"" + gid + "\",\"signed\":{\"body\":{\"v\":1,\"station\":\"ws-1/st1\",\"request\":\"other-id\",\"exp\":" + rev_exp.to_string() + "},\"sig\":{\"key\":\"ed25519:aa\",\"sig\":\"rv1\"}}}}"
+    let r_mism = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", rev_mismatch, req_tok)
+    debug_assert(r_mism.status == 422, "mismatched signed body.request rejected 422")
+    debug_assert(dev_ev.drain().length() == 0, "rejected revokes emit zero adb-revoke events")
+    let chk_unpolluted = match host_devices::DevicesStore::open(db, "ws-1", station_id="st1") { Ok(st) => st; Err(e) => { debug_assert(false, e); return } }
+    debug_assert(chk_unpolluted.is_phone_grant_revoked("lin@example.com", gid, now_secs) == Ok(false), "rejected normal revoke did NOT pollute adb_revokes")
+    chk_unpolluted.close()
+    debug_assert(tcp_write(w, live_fd, "KEEP") == 4 && tcp_read(w, live_fd, 16) == "KEEP", "live stream intact after rejected normal revokes")
+
+    // Local revoke cuts the production ADB stream immediately AND edits/closes the card via production outbox replay!
     let r_rev = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", rev_head, req_tok)
     debug_assert(r_rev.status == 200 && r_rev.body.contains("\"status\":\"ended\""), "local revoke 200")
     debug_assert(tcp_read(w, live_fd, 16) == "", "production ADB stream cut IMMEDIATELY on revoke")

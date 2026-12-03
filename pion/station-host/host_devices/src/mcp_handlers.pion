@@ -289,7 +289,7 @@ fn handle_ask_phone_grant_for_mcp(
     chat: session,
     owner: resolved_owner,
     reason: reason.trim(),
-    at: at_ms,
+    at: now_secs,
     status: grant_proto::GrantStatus::Pending,
     grant_scope: None,
     exp: None,

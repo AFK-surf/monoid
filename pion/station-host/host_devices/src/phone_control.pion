@@ -552,23 +552,6 @@ fn handle_phone_control_op(
       }
       return
     }
-    match base_codec::json_get(ask, "signed") {
-      Some(Null) | None => ()
-      Some(v) => {
-        match store.keep_phone_revoke(email_lc, v, now_secs) {
-          Ok(Some((req_id, kept_json))) => {
-            emit_device_event(event_subs, DeviceEvent::{
-              name: "adb-revoke",
-              data_json: kept_json,
-              workspace: workspace,
-              email: email_lc,
-              key: "adb-revoke\u{0}" + email_lc + "\u{0}" + req_id,
-            })
-          }
-          _ => ()
-        }
-      }
-    }
     let id = match base_codec::json_get(ask, "request") { Some(Str(s)) => s; _ => "" }
     let existing = match store.get_phone_request(id) {
       Ok(Some(r)) => r
@@ -590,6 +573,24 @@ fn handle_phone_control_op(
         return
       }
     }
+    let signed_val : Option[base_codec::Json] = match base_codec::json_get(ask, "signed") {
+      Some(Null) | None => None
+      Some(v) => {
+        match validate_signed_revoke(v) {
+          Ok((s_req_id, _, _)) => {
+            if s_req_id != id {
+              let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json("signed revoke does not match request") })
+              return
+            }
+            Some(v)
+          }
+          Err(why) => {
+            let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json(why) })
+            return
+          }
+        }
+      }
+    }
     let next_status = match existing.status {
       grant_proto::GrantStatus::Pending => grant_proto::GrantStatus::Denied
       _ => grant_proto::GrantStatus::Ended
@@ -603,6 +604,23 @@ fn handle_phone_control_op(
     match store.settle_phone_request_atomic(ended, false, true, email_lc, now_ms, None) {
       Err(e) => { let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json(e) }) }
       Ok(_) => {
+        match signed_val {
+          Some(v) => {
+            match store.keep_phone_revoke(email_lc, v, now_secs) {
+              Ok(Some((req_id, kept_json))) => {
+                emit_device_event(event_subs, DeviceEvent::{
+                  name: "adb-revoke",
+                  data_json: kept_json,
+                  workspace: workspace,
+                  email: email_lc,
+                  key: "adb-revoke\u{0}" + email_lc + "\u{0}" + req_id,
+                })
+              }
+              _ => ()
+            }
+          }
+          None => ()
+        }
         let _ = store.replay_card_outcomes(now_ms)
         cut_phone_grant_tunnels(doors, phones, id, email_lc, workspace)
         let shown = phone_request_shown_json(store, ended)

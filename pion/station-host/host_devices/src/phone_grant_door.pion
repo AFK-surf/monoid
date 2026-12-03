@@ -583,6 +583,12 @@ fn run_grant_door_loop_unix(
               }
               match reply.recv() {
                 Some(Ok(child_tok)) => {
+                  let kept_toks : Array[host_runtime::CancelToken] = []
+                  for ct in child_tokens {
+                    if !host_runtime::cancelled(ct) { kept_toks.push(ct) }
+                  }
+                  child_tokens.clear()
+                  for ct in kept_toks { child_tokens.push(ct) }
                   child_tokens.push(child_tok)
                   let sp = own_str(backend_sock)
                   let gid_c = own_str(grant_id)
