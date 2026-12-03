@@ -392,6 +392,10 @@ for platform in $platforms; do
         rkey="rescue/stillfail-rescue-0.1.$build-$rp$rext"
         rtype=application/octet-stream; case $rp in win32-*) rtype=application/vnd.microsoft.portable-executable ;; esac
         put "$rlocal" "$rkey" "$rtype"
+        # (win32-arm64's put but left out of the signed words until STILLFAIL_RESCUE_WIN_ARM64=1: a station from before
+        # shared/release-signed.ts named it refuses a rescue.json naming a file it does not know, every platform's
+        # upgrade with it. Turned on 7 days after the stations that take it ship, by the root AGENTS.md's rule.)
+        [ "$rp" != win32-arm64 ] || [ "${STILLFAIL_RESCUE_WIN_ARM64:-}" = 1 ] || continue
         rescue_signing="$rescue_signing $rp=$rlocal,$rkey"
       done
       # shellcheck disable=SC2086

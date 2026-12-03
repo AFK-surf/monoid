@@ -448,8 +448,8 @@ function ghosttyVt(): Part {
 
 /// A crate that links libghostty-vt where it is made for macOS, Linux or Windows: that build of it is in its key, and
 /// its build is told where it is (GHOSTTY_VT_DIR, which the crate's build.rs reads). Windows on ARM64's is the DLL the
-/// app carries (ghosttyVtMore), not a static library: linked here by its import library (the crate's build.rs knows no
-/// such target and leaves it alone), the DLL beside the executable in the artifact.
+/// app carries (ghosttyVtMore), which the crate's build.rs links by its import library: the DLL goes beside the
+/// executable in the artifact.
 function withGhosttyVt(part: Part): Part {
   const linked = (t: Target) => t === "darwin-arm64" || LINUX(t) || WIN(t);
   const dll = "ghostty-vt.dll";
@@ -458,26 +458,16 @@ function withGhosttyVt(part: Part): Part {
     files: (t) => (t === "win32-arm64" ? [...part.files(t), dll] : part.files(t)),
     recipe: (t) => ({ ...(part.recipe(t) as object), ...(linked(t) ? { ghosttyVt: key("ghostty-vt", t) } : {}), ...(t === "win32-arm64" ? { ghosttyVtDll: dll } : {}) }),
     build(t, out) {
-      const before = { GHOSTTY_VT_DIR: process.env.GHOSTTY_VT_DIR, [GNULLVM_RUSTFLAGS]: process.env[GNULLVM_RUSTFLAGS] };
+      const before = process.env.GHOSTTY_VT_DIR;
       const dir = linked(t) ? ensure("ghostty-vt", t) : null;
       if (dir) process.env.GHOSTTY_VT_DIR = dir;
-      if (dir && t === "win32-arm64") {
-        const lib = join(out, ".ghostty-vt-lib");
-        mkdirSync(lib, { recursive: true });
-        copyFileSync(join(dir, "lib/ghostty-vt.lib"), join(lib, "ghostty_vt.lib"));
-        process.env[GNULLVM_RUSTFLAGS] = `-L native=${lib} -l dylib=ghostty_vt`;
-      }
       try {
         part.build(t, out);
         if (dir && t === "win32-arm64") copyFileSync(join(dir, "bin", dll), join(out, dll));
-      } finally {
-        for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
-        rmSync(join(out, ".ghostty-vt-lib"), { recursive: true, force: true });
-      }
+      } finally { if (before === undefined) delete process.env.GHOSTTY_VT_DIR; else process.env.GHOSTTY_VT_DIR = before; }
     },
   };
 }
-const GNULLVM_RUSTFLAGS = "CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS";
 
 /// An mbui offscreen program and its portable launcher. The sources are conservative: a change to an app component or
 /// the framework selects a new binary. A separate scene or drive file is never part of the key.

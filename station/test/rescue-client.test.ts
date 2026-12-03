@@ -433,6 +433,12 @@ test("verifyRescueFeed verifies Ed25519-signed rescue.json slow-channel manifest
 
   assert.throws(() => verifyRescueFeed({ ...feed, version: "0.1.99999" }, trusted), /version/);
   assert.throws(() => verifyRescueFeed(feed, new Map()), /key/);
+
+  // Windows on ARM64's rescue, when scripts/release.sh signs it (STILLFAIL_RESCUE_WIN_ARM64=1): taken by this station
+  const arm = { ...words, builds: { ...words.builds, "win32-arm64": { file: "rescue/stillfail-rescue-0.1.12345-win32-arm64.exe", sha256: sha256(Buffer.from("arm")), size: 3 } } };
+  const armPayload = Buffer.from(JSON.stringify(arm));
+  const armFeed = { ...feed, release: armPayload.toString("base64"), signature: sign(null, armPayload, privateKey).toString("base64") };
+  assert.equal(verifyRescueFeed(armFeed, trusted).builds["win32-arm64"]?.size, 3);
 });
 
 test("executeRescueUpgrade pings platform, verifies signed rescue.json + sha256, and pushes control.upgrade_rescue", async () => {

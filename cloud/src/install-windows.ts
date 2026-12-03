@@ -172,7 +172,18 @@ if ($env:STILLFAIL_ARCHIVE -and $env:STILLFAIL_ARCHIVE -match '[\\\\/]stillfail-
   Move-Item -LiteralPath $env:STILLFAIL_ARCHIVE $zip
   Remove-Item -Recurse -Force (Split-Path -Parent $env:STILLFAIL_ARCHIVE) -ErrorAction SilentlyContinue
 } else {
-  Download "$origin/releases/$release" $zip
+  try {
+    Download "$origin/releases/$release" $zip
+  } catch {
+    $status = $null
+    try { $status = [int]$_.Exception.Response.StatusCode } catch {}
+    # (Windows on ARM64's release not yet on this channel, as until its first stable: x64's, which that machine runs,
+    # in its place. Never for a station updating itself: it names the build it installs.)
+    if ($status -ne 404 -or $platform -ne 'win32-arm64' -or $env:STILLFAIL_RELEASE_SHA256) { throw }
+    $arch = 'AMD64'; $platform = 'win32-x64'; $nodeArch = 'x64'; $wantMachine = 0x8664
+    $release = $release -replace 'win32-arm64', 'win32-x64'
+    Download "$origin/releases/$release" $zip
+  }
 }
 # A station updating itself says what the release must hash to, as its signed words say (station/src/updates/signed.ts):
 # anything else is not installed.
@@ -271,6 +282,21 @@ function PeSubsystem([string]$path) {
     } finally { $fs.Dispose() }
   } catch { return 0 }
 }
+# Whether this release's rescue ($src) takes the installed one's place ($installed): a console-subsystem binary (PE
+# subsystem 3, before rescue was a GUI program) opens a console window on the desktop at every logon, and one for the
+# other machine (an x64 station's on ARM64, installed again as ARM64's) asks for that machine's upgrades. One of the
+# other machine newer than this release (its slow channel's: <versionFile> 0.1.<build>, against <buildFile>'s build)
+# stays until a rescue of this machine as new comes.
+function RescueTakesOver([string]$installed, [string]$src, [string]$versionFile, [string]$buildFile) {
+  if ((PeSubsystem $installed) -eq 3 -and (PeSubsystem $src) -eq 2) { return $true }
+  $machine = PeMachine $src
+  if ($machine -eq 0 -or (PeMachine $installed) -eq $machine) { return $false }
+  $have = $null; $comes = $null
+  try { $have = [int64](((Get-Content -Raw -LiteralPath $versionFile).Trim()) -replace '^0\\.1\\.', '') } catch {}
+  try { $comes = [int64]((Get-Content -Raw -LiteralPath $buildFile).Trim()) } catch {}
+  return -not ($null -ne $have -and $null -ne $comes -and $comes -lt $have)
+}
+
 function EnsureRescue {
   if ($env:STILLFAIL_NO_RESCUE) { return }
   $rSrc = $null
@@ -290,12 +316,10 @@ function EnsureRescue {
     } catch {}
   }
   if (-not (Test-Path -LiteralPath $rescueBin)) { return }
-  # The two replacements of an installed rescue: a console-subsystem binary (PE subsystem 3, before rescue was a GUI
-  # program) opens a console window on the desktop at every logon; and one for the other machine (an x64 station's on
-  # ARM64, installed again as ARM64's) would ask for that machine's upgrades. When this release's is a GUI one (2), or
-  # for another machine, its task and the processes running that exact file stop, the file is replaced, and the task
-  # below starts it again.
-  if ($rSrc -and (((PeSubsystem $rescueBin) -eq 3 -and (PeSubsystem $rSrc) -eq 2) -or ((PeMachine $rSrc) -ne 0 -and (PeMachine $rescueBin) -ne (PeMachine $rSrc)))) {
+  # When this release's takes the installed one's place (RescueTakesOver), its task and the processes running that
+  # exact file stop, the file is replaced, and the task below starts it again.
+  $releaseBuild = if (Test-Path -LiteralPath (Join-Path $new 'BUILD')) { Join-Path $new 'BUILD' } else { Join-Path $app 'BUILD' }
+  if ($rSrc -and (RescueTakesOver $rescueBin $rSrc (Join-Path $rescueDir 'VERSION') $releaseBuild)) {
     try {
       & $rSrc --self-check | Out-Null
       if ($LASTEXITCODE -eq 0) {

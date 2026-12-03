@@ -1116,28 +1116,36 @@ jobs:
           # (the machine's own, as the registry keeps it: Git's bash is x64's, which emulation tells AMD64)
           reg query 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' //v PROCESSOR_ARCHITECTURE | grep -q ARM64
           app="$RUNNER_TEMP/bundle/stillfail"
-          # Each started as Windows starts it: a DLL it lacks ends it at once with STATUS_DLL_NOT_FOUND (0xC0000135)
-          started() { node -e '
+          # Each started as Windows starts it, held to the one exit it must give (a DLL it lacks ends it at once with
+          # STATUS_DLL_NOT_FOUND, 0xC0000135), its first lines kept in $RUNNER_TEMP/said for what it must say.
+          expect() { node -e '
             const { spawnSync } = require("node:child_process");
-            const [exe, ...args] = process.argv.slice(1);
+            const [want, exe, ...args] = process.argv.slice(1);
             const r = spawnSync(exe, args, { encoding: "utf8", timeout: 30000 });
-            const out = `${r.stdout ?? ""}${r.stderr ?? ""}`.trim().split("\n").slice(0, 3).join(" | ");
-            console.log(`${exe.split(/[\\/]/).pop()} ${args.join(" ")}: exit ${r.status}${r.error ? ` (${r.error.message})` : ""}: ${out}`);
-            process.exit(r.status === 0xc0000135 || r.error ? 1 : 0);
-          ' "$(cygpath -w "$1")" "${@:2}"; }
+            const out = `${r.stdout ?? ""}${r.stderr ?? ""}`.trim();
+            console.log(`${exe.split(/[\\/]/).pop()} ${args.join(" ")}: exit ${r.status}${r.error ? ` (${r.error.message})` : ""}: ${out.split("\n").slice(0, 3).join(" | ")}`);
+            require("node:fs").writeFileSync(process.env.RUNNER_TEMP + "/said", out);
+            process.exit(!r.error && String(r.status) === want ? 0 : 1);
+          ' "$1" "$(cygpath -w "$2")" "${@:3}"; }
           node scripts/native.ts check-win "$app" win32-arm64 --redist agent-desktop.exe
-          started "$app/station/stillfail-pion.exe" --version | tee "$RUNNER_TEMP/pion.txt"
-          grep -q 'target=win32-arm64' "$RUNNER_TEMP/pion.txt"
-          started "$app/station/stillfail-station-pion.exe" --version
-          started "$app/mesh/target/release/stillfail-station.exe" handoff-version
-          started "$app/rescue/stillfail-rescue.exe" --version
-          started "$app/station/stillfail-runner.exe"
-          started "$app/station/agent-desktop.exe" --version
+          expect 0 "$app/station/stillfail-pion.exe" --version
+          grep -q 'target=win32-arm64' "$RUNNER_TEMP/said"
+          expect 0 "$app/station/stillfail-station-pion.exe" --version
+          expect 0 "$app/mesh/target/release/stillfail-station.exe" handoff-version
+          grep -qx '4' "$RUNNER_TEMP/said"
+          expect 0 "$app/rescue/stillfail-rescue.exe" --version
+          expect 0 "$app/rescue/stillfail-rescue.exe" --self-check
+          expect 2 "$app/station/stillfail-runner.exe"
+          grep -q 'usage: stillfail-runner' "$RUNNER_TEMP/said"
+          expect 0 "$app/station/agent-desktop.exe" --version
           node -e 'const m = require(process.argv[1]); console.log(`mesh.node: ${process.platform}-${process.arch}, ${Object.keys(m).length} exports`); if (process.arch !== "arm64" || Object.keys(m).length === 0) process.exit(1)' "$(cygpath -w "$app/station/mesh.node")"
+          # The release's station, on this machine's Node, as its command line: a station's id in a data directory of its own
+          expect 0 "$(command -v node)" "$(cygpath -w "$app/station/main.js")" id --data "$(cygpath -w "$RUNNER_TEMP/station-data")"
+          grep -qE '[0-9a-f]{12}' "$RUNNER_TEMP/said"
           # The runner without the ghostty-vt.dll beside it does not start: the DLL is what it links
           alone="$RUNNER_TEMP/runner-alone"
           mkdir -p "$alone" && cp "$app/station/stillfail-runner.exe" "$alone/"
-          if started "$alone/stillfail-runner.exe"; then echo "::error::the runner started without ghostty-vt.dll"; exit 1; fi
+          expect 3221225781 "$alone/stillfail-runner.exe"
 
   # The same machine's tests beside it (each job its 5 minutes: PowerShell and WMI start slowly there): the installer's
   # architecture, and agents' runners and terminals on the runner as its copy runs it, ghostty-vt.dll beside it.
@@ -1158,7 +1166,7 @@ jobs:
       - uses: ./.github/actions/natives
         with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: The installer's architecture on Windows on ARM64
-        run: node --test --test-name-pattern='architecture|PeMachine|PeSubsystem|PowerShell parses' cloud/test/install-windows.test.ts
+        run: node --test --test-name-pattern='architecture|PeMachine|PeSubsystem|PowerShell parses|its own is not out|RescueTakesOver' cloud/test/install-windows.test.ts
       - name: Agents' runners and terminals on Windows on ARM64
         run: |
           (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
