@@ -178,6 +178,34 @@ pub fn[T] DuplexQueue::try_push(self : DuplexQueue[T], item : T) -> Bool {
   true
 }
 
+// Reserves a worker + queue slot without blocking so callers can defer FD/mailbox allocation until admitted.
+pub fn[T] DuplexQueue::try_reserve(self : DuplexQueue[T]) -> Bool {
+  if self.closed.load() != 0 { return false }
+  let arr = self.items.lock()
+  if self.closed.load() != 0 || arr.length() >= self.cap || self.active.load() >= self.max_active {
+    self.items.unlock()
+    return false
+  }
+  let _ = self.active.fetch_add(1)
+  self.items.unlock()
+  true
+}
+
+pub fn[T] DuplexQueue::cancel_reserve(self : DuplexQueue[T]) -> Unit {
+  let _ = self.active.fetch_add(-1)
+}
+
+pub fn[T] DuplexQueue::push_reserved(self : DuplexQueue[T], item : T) -> Unit {
+  let arr = self.items.lock()
+  arr.push(move item)
+  let need_wake = self.wake_pending.load() == 0
+  if need_wake { self.wake_pending.store(1) }
+  self.items.unlock()
+  if need_wake {
+    let _ = self.wake.send(true)
+  }
+}
+
 pub fn[T] DuplexQueue::recv(self : DuplexQueue[T]) -> Option[T] {
   while true {
     let arr = self.items.lock()
@@ -217,6 +245,7 @@ pub fn[T] DuplexQueue::close(self : DuplexQueue[T]) -> Unit {
 
 pub enum MemberDuplexKind {
   Terminal
+  PeerRig
   Phone
 }
 
@@ -267,6 +296,7 @@ pub fn authorize_member_duplex(kind : MemberDuplexKind, viewer : Viewer, method 
       }
       Ok(())
     }
+    MemberDuplexKind::PeerRig => Err((404, "not found"))
     MemberDuplexKind::Phone => {
       if viewer.read_only() {
         return Err((403, "read-only members cannot lend or use phones"))

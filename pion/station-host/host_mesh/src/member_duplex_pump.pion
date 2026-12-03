@@ -608,6 +608,10 @@ pub fn MemberDuplexOpen::pump_socket(
   }
   reactor.close(w)
   tcp_close(w, mesh_fd)
-  self.release_with_plane(w, aborted || host_runtime::cancelled(self.cancel))
+  let was_cancelled = host_runtime::cancelled(self.cancel)
+  if !aborted && was_cancelled && result.is_ok() {
+    result = Err("duplex cancelled")
+  }
+  self.release_with_plane(w, aborted || was_cancelled)
   result
 }
