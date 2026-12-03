@@ -1072,7 +1072,7 @@ test "4H-22a R5 rig.decide: this device said again waiting its turn behind anoth
   rg_must(rg_err(rg_frame(core, 1)).0 == "auth_stale", "stale")
 }
 
-test "4H-22a R5 rig.decide: what lost its place signed again waiting its turn, her own lock begun anew meanwhile: nothing signed again" {
+test "4H-22a R5 rig.decide: what lost its place signed again waiting its turn, its workspace's authorization moving meanwhile: nothing signed again, left for the next act" {
   let rt = effect::Runtime::new()
   let st = LwStation::new(rt)
   let pseed = lw_seed(232)
@@ -1099,4 +1099,16 @@ test "4H-22a R5 rig.decide: what lost its place signed again waiting its turn, h
   let _ = rt.run_ready()
   rg_must(h.signs == 0 && rg_posts(cloud) == 0 && rg_held(st, "POST /rigs/") == 0, "nothing signed again or sent: " + h.signs.to_string() + " " + rg_posts(cloud).to_string())
   rg_must(rg_err(rg_frame(core, 1)).0 == "auth_stale", "stale")
+  // (the next act takes it up: X signed again once, before the grant)
+  let _ = lw_call(core, 2, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r2\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [c.g, c.dz, c.oth])
+  let x = ed25519_key_id(lw_seed(287))
+  let mut xs = 0
+  for i in 0..<cloud.asked.length() {
+    if cloud.asked[i].1 == "POST" && cloud.asked[i].3.contains(x) {
+      xs += 1
+    }
+  }
+  rg_must(xs == 1, "X signed again once by the next act: " + xs.to_string() + " of " + rg_posts(cloud).to_string())
 }
