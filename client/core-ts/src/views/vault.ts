@@ -65,6 +65,7 @@ import type { Owner } from "../core/routing.ts";
 import { CoreError, asCoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import { type Entry, Signer, canonical, entryHash } from "../lock.ts";
+import { PERSON_CHAIN_CANDIDATES_MAX, type PersonRecoverySucc, personSupersedes, unsupersededPersonChains } from "../lock-form.ts";
 import { keep } from "../lock-keep.ts";
 import { allFoldedDevices } from "../lock-moved.ts";
 import { OTHERS_MS, answersOf, askPerson, baseOf, tookOrRefused, deviceText, deviceVerifyCode, held as lockHeld, inForceOf, leftIn, lockSeen, movedHere, onBoundPerson, readSeen, reopenedIn, servesDeviceKeys, view as workspaceView, nameOf as workspaceName, KEYS_SHOWN, signerKnown, signerOf, signerShown, stateOf } from "./lock.ts";
@@ -735,8 +736,31 @@ type Held = {
   /// (`settleBefore`).
   before?: Record<string, Record<string, Vault>>;
   /// Non-safe-mode teammates' personal chains returned by `GET /vault/boxes` (folded & verified locally in
-  /// `personalLockOf`; never replaces this person's own pinned personal lock).
+  /// `personalLockOf`; never replaces this person's own pinned personal lock; withheld while conflicted).
   memberChains?: Record<string, Entry[]>;
+  /// Teammate personal-lock roots pinned by this client (`sub -> genesis[]`). Never cleared while conflicted;
+  /// collapses to `[winner]` only when verified `supersedes` or 6C-2 `recovery_succeeds` settles every required root.
+  memberPinnedRoots?: Record<string, string[]>;
+  /// Monotonically merged verified chains per `(sub, genesis)` (`keep` preserves previously seen device removals).
+  memberVerifiedRoots?: Record<string, Record<string, Entry[]>>;
+  /// Latest active personal chain per `(sub, station)` reported by `GET /vault/boxes`.
+  memberChainsByStation?: Record<string, Record<string, Entry[]>>;
+  /// Witness chains (`superseded` + `chainPaths`) per `(sub, station)` reported by `GET /vault/boxes`.
+  memberSupersededByStation?: Record<string, Record<string, Entry[][]>>;
+  /// Per-station conflict / `incomplete` flags (`sub -> station -> true`).
+  memberConflictsByStation?: Record<string, Record<string, true>>;
+  /// Stations whose latest `GET /vault/boxes` omitted both `conflicts` and `incomplete` (legacy pre-#9808 stations).
+  memberLegacyStations?: Record<string, true>;
+  /// Members whose personal-lock state has been reported by at least one conflict-aware (upgraded) station (`sub -> true`).
+  /// Prevents a compromised upgraded station from silently swapping a member's root by omitting conflict fields.
+  memberUpgradedSeen?: Record<string, true>;
+  /// Active unresolved teammate personal-lock conflicts (`sub -> { roots, stations, incomplete? }`).
+  memberConflicts?: Record<string, { roots: string[]; stations: string[]; incomplete?: true }>;
+  /// Station-confirmed `(seq, sig)` receipts per vault id (set only after verified `holds()`).
+  confirmed?: Record<string, { seq: number; sig: string }>;
+  /// Locally signed unpublished vault provenance (`vaultId -> { seq, sig, genesis }`), guarding against publishing
+  /// stale local envelopes after a lock/personal genesis switch.
+  unpublishedGenesis?: Record<string, { seq: number; sig: string; genesis: string }>;
   /// Non-safe-mode own historical/alternate personal chains returned by `GET /vault/boxes` (`ownChains` +
   /// `chains[ownerSub]`), keyed by 64-hex genesis hash. Never alters `personalLockOf`; used strictly by `vault.recover`
   /// to verify prior roots carrying `recovery_pubs[wsTag]` on fresh devices after `replace`.
@@ -899,9 +923,37 @@ const isLockTrustRefusal = (e: CoreError): boolean =>
 const localFallback = (e: CoreError) =>
   e.status === undefined || e.status >= 500 || e.status === 408 || e.status === 429 || e.status === 404 || e.code === "vault_needs_lock" || e.code === "vault_handover";
 
+/// Strips obsolete teammate-override fields (`memberAcceptedRoots` / `memberRejectedRoots` / `memberOpaqueConflicts`)
+/// persisted by earlier preview builds, dropping any overridden `memberChains` so the next station read re-verifies
+/// cleanly without permanently bricking the member.
+export function sanitizeObsoleteMemberOverrides(raw: Held): Held {
+  const anyRaw = raw as J;
+  const hasAccepted = Object.prototype.hasOwnProperty.call(anyRaw, "memberAcceptedRoots");
+  const hasRejected = Object.prototype.hasOwnProperty.call(anyRaw, "memberRejectedRoots");
+  const hasOpaque = Object.prototype.hasOwnProperty.call(anyRaw, "memberOpaqueConflicts");
+  if (!hasAccepted && !hasRejected && !hasOpaque) return raw;
+  const overrideSubs = new Set<string>();
+  if (isObject(anyRaw.memberAcceptedRoots)) {
+    for (const s of Object.keys(anyRaw.memberAcceptedRoots as Record<string, unknown>)) if (s !== "") overrideSubs.add(s);
+  }
+  if (isObject(anyRaw.memberRejectedRoots)) {
+    for (const s of Object.keys(anyRaw.memberRejectedRoots as Record<string, unknown>)) if (s !== "") overrideSubs.add(s);
+  }
+  const clean: Held = { ...raw };
+  delete (clean as J).memberAcceptedRoots;
+  delete (clean as J).memberRejectedRoots;
+  delete (clean as J).memberOpaqueConflicts;
+  if (overrideSubs.size > 0 && clean.memberChains) {
+    const nextChains = { ...clean.memberChains };
+    for (const s of overrideSubs) delete nextChains[s];
+    clean.memberChains = nextChains;
+  }
+  return clean;
+}
+
 function held(inner: Inner, ws: string): Held {
   const h = inner.data.record("vault", ws);
-  return isObject(h) ? { ...EMPTY, ...(h as Partial<Held>) } : EMPTY;
+  return isObject(h) ? sanitizeObsoleteMemberOverrides({ ...EMPTY, ...(h as Partial<Held>) }) : EMPTY;
 }
 
 /// The held record changed by `change` (on a copy), and what shows it told.
@@ -1104,177 +1156,687 @@ function personalLockOf(inner: Inner, ws: string): Checked | CoreError {
   return lock;
 }
 
-/// Merges a teammate's personal lock chain `incoming` into `existing` (outside security mode):
-/// - Same genesis: applies the exact rules fork choice (`rules.person_chain_js` via `lock-keep.ts` `keep` +
-///   `personRules`, one vote per device with `device.remove` semantics) so a revoked device's longer fork can NEVER
-///   override the removal branch.
-/// - Different genesis: first checks the full undirected connected component of verified per-workspace 24-word
-///   recovery succession edges across `[existing, incoming, ...extraChains]` (using `chainPaths` from `GET /vault/boxes`
-///   so teammates who skipped an intermediate replacement `A -> B -> C` advance deterministically), then falls back to
-///   active vault -> newest valid `BoxCert` -> tail `at` timestamp -> genesis hash.
-function mergeMemberChain(
-  existing: readonly Entry[] | undefined,
-  incoming: readonly Entry[],
-  sub: string,
-  ws: string,
-  vaults: Record<string, Vault>,
-  boxes: readonly BoxCert[],
-  extraChains: readonly (readonly Entry[])[] = [],
-): Entry[] | null {
-  if (incoming.length === 0) return null;
+/// Authoritative set of station IDs currently in workspace `ws` when the workspace view has loaded `stations`,
+/// or `null` before the workspace view loads.
+function activeWorkspaceStations(inner: Inner, ws: string): ReadonlySet<string> | null {
+  const v = view(inner, ws);
+  if (!isObject(v) || !Array.isArray(get(v, "stations"))) return null;
+  const ids = new Set<string>();
+  for (const s of get(v, "stations") as unknown[]) {
+    const id = str(get(s, "id"));
+    if (id !== null && id !== "") ids.add(id);
+  }
+  return ids;
+}
+
+function memberDisplayName(inner: Inner, ws: string, sub: string): string {
+  for (const m of arr(get(view(inner, ws), "members"))) {
+    if (str(get(m, "sub")) === sub) {
+      return str(get(m, "name")) ?? str(get(m, "email")) ?? sub;
+    }
+  }
+  return sub;
+}
+
+type FoldedMemberCandidate = {
+  chain: Entry[];
+  genesis: string;
+  deviceKeys: string[];
+  deviceIds: string[];
+  supersedes: ReadonlyMap<string, ReadonlySet<string>>;
+  recoveryPub: string | null;
+  recoverySucceeds: readonly PersonRecoverySucc[];
+  genesisAt: number;
+};
+
+function foldValidMemberChain(mSub: string, ws: string, chain: readonly Entry[]): FoldedMemberCandidate | null {
+  if (chain.length === 0) return null;
   try {
-    const incOut = timed("vault.personal", () => rules.person_fold_js(incoming, sub, personCrypto)) as J;
-    if ("error" in incOut) return null;
-    if (!existing || existing.length === 0) return [...incoming];
-    const curOut = timed("vault.personal", () => rules.person_fold_js(existing, sub, personCrypto)) as J;
-    if ("error" in curOut) return [...incoming];
-    const curRoot = entryHash(existing[0]!);
-    const incRoot = entryHash(incoming[0]!);
-    if (curRoot === incRoot) {
-      const merged = keep({ entries: [...existing], aside: [] }, incoming, personRules(sub, curRoot));
-      return merged.kept.entries;
-    }
-    // Build the full undirected connected component of verified 24-word recovery succession edges across
-    // `[existing, incoming, ...extraChains]` (mirroring `station/src/cloud/vault-lock.ts` `successionResult`).
-    const wsTag = recoveryWsTag(sub, ws);
-    type Node = {
-      root: string;
-      chain: Entry[];
-      genesisAt: number;
-      pub: string | null;
-      sucs: { root: string; at: number }[];
+    const out = timed("vault.personal", () => rules.person_fold_js(chain, mSub, personCrypto)) as J;
+    if (!isObject(out) || "error" in out) return null;
+    const genesis = entryHash(chain[0]!);
+    const devices = Array.isArray(out.devices) ? (out.devices as { id: string; key: string }[]) : [];
+    const wsTag = recoveryWsTag(mSub, ws);
+    const rawPub = isObject(out.recovery_pubs) ? out.recovery_pubs[wsTag] : undefined;
+    const recoveryPub = typeof rawPub === "string" && rawPub.startsWith("ed25519:") ? rawPub : null;
+    const rawSucs = isObject(out.recovery_succeeds) ? out.recovery_succeeds[wsTag] : undefined;
+    const recoverySucceeds: PersonRecoverySucc[] = Array.isArray(rawSucs)
+      ? (rawSucs as { root?: unknown; at?: unknown }[]).filter(
+          (s): s is PersonRecoverySucc => typeof s?.root === "string" && typeof s?.at === "number",
+        )
+      : [];
+    const genesisAt = typeof chain[0]?.at === "number" ? chain[0]!.at : 0;
+    return {
+      chain: [...chain],
+      genesis,
+      deviceKeys: devices.map((d) => d.key),
+      deviceIds: devices.map((d) => d.id),
+      supersedes: personSupersedes(chain, genesis),
+      recoveryPub,
+      recoverySucceeds,
+      genesisAt,
     };
-    const byGen = new Map<string, Node>();
-    const addCandidate = (ch: readonly Entry[], prefolded?: J) => {
-      if (ch.length === 0) return;
-      try {
-        const root = entryHash(ch[0]!);
-        const had = byGen.get(root);
-        const mergedChain = had !== undefined
-          ? keep({ entries: [...had.chain], aside: [] }, ch, personRules(sub, root)).kept.entries
-          : [...ch];
-        const out = had === undefined && prefolded !== undefined
-          ? prefolded
-          : (timed("vault.personal", () => rules.person_fold_js(mergedChain, sub, personCrypto)) as J);
-        if (!isObject(out) || "error" in out) return;
-        const rawPub = isObject(out.recovery_pubs) ? out.recovery_pubs[wsTag] : undefined;
-        const pub = typeof rawPub === "string" && rawPub.startsWith("ed25519:") ? rawPub : null;
-        const rawSucs = isObject(out.recovery_succeeds) ? out.recovery_succeeds[wsTag] : undefined;
-        const sucs = Array.isArray(rawSucs)
-          ? (rawSucs as { root?: unknown; at?: unknown }[])
-              .filter((s): s is { root: string; at: number } =>
-                typeof s?.root === "string" && typeof s?.at === "number")
-          : [];
-        const genesisAt = typeof mergedChain[0]?.at === "number" ? mergedChain[0]!.at : 0;
-        byGen.set(root, { root, chain: mergedChain, genesisAt, pub, sucs });
-      } catch {
-        // Ignore malformed bridge chain.
-      }
-    };
-    addCandidate(existing, curOut);
-    addCandidate(incoming, incOut);
-    for (const ex of extraChains) addCandidate(ex);
-    const outEdges = new Map<string, { to: string; at: number }[]>();
-    const inEdges = new Map<string, string[]>();
-    for (const y of byGen.values()) {
-      if (y.pub === null || y.sucs.length === 0) continue;
-      for (const s of y.sucs) {
-        if (s.root === y.root) continue;
-        const x = byGen.get(s.root);
-        if (x === undefined || x.pub !== y.pub) continue;
-        const list = outEdges.get(x.root) ?? [];
-        const hadEdge = list.find((e) => e.to === y.root);
-        if (hadEdge !== undefined) {
-          if (s.at > hadEdge.at) hadEdge.at = s.at;
-        } else {
-          list.push({ to: y.root, at: s.at });
-          outEdges.set(x.root, list);
-          const rev = inEdges.get(y.root) ?? [];
-          rev.push(x.root);
-          inEdges.set(y.root, rev);
-        }
-      }
-    }
-    if (outEdges.size > 0) {
-      const comp = new Set<string>([curRoot]);
-      const queue: string[] = [curRoot];
-      for (let i = 0; i < queue.length; i++) {
-        const u = queue[i]!;
-        for (const e of outEdges.get(u) ?? []) {
-          if (!comp.has(e.to)) { comp.add(e.to); queue.push(e.to); }
-        }
-        for (const prev of inEdges.get(u) ?? []) {
-          if (!comp.has(prev)) { comp.add(prev); queue.push(prev); }
-        }
-      }
-      if (comp.has(incRoot)) {
-        const depth = new Map<string, number>();
-        const maxAt = new Map<string, number>();
-        for (const g of comp) { depth.set(g, 0); maxAt.set(g, 0); }
-        for (let round = 0; round < comp.size; round++) {
-          let changed = false;
-          for (const u of comp) {
-            const du = depth.get(u) ?? 0;
-            for (const e of outEdges.get(u) ?? []) {
-              if (!comp.has(e.to)) continue;
-              const cand = Math.min(du + 1, comp.size);
-              if (cand > (depth.get(e.to) ?? 0)) { depth.set(e.to, cand); changed = true; }
-              if (e.at > (maxAt.get(e.to) ?? 0)) maxAt.set(e.to, e.at);
-            }
-          }
-          if (!changed) break;
-        }
-        const terms = [...comp].filter((g) => !(outEdges.get(g) ?? []).some((e) => comp.has(e.to)));
-        const candidates = (terms.length > 0 ? terms : [...comp]).map((g) => byGen.get(g)!);
-        candidates.sort((a, b) => {
-          const dd = (depth.get(b.root) ?? 0) - (depth.get(a.root) ?? 0);
-          if (dd !== 0) return dd;
-          const da = (maxAt.get(b.root) ?? 0) - (maxAt.get(a.root) ?? 0);
-          if (da !== 0) return da;
-          if (b.genesisAt !== a.genesisAt) return b.genesisAt - a.genesisAt;
-          return a.root < b.root ? -1 : a.root > b.root ? 1 : 0;
-        });
-        if (candidates[0] !== undefined) return candidates[0].chain;
-      }
-    }
-    const devicesOf = (out: J) => (Array.isArray(out.devices) ? (out.devices as { id: string; sign_key?: string; sign_keys?: string[] }[]) : []);
-    const curDevs = devicesOf(curOut);
-    const incDevs = devicesOf(incOut);
-    const matchesKey = (devs: { sign_key?: string; sign_keys?: string[] }[], key: string | undefined) =>
-      typeof key === "string" && devs.some((d) => d.sign_key === key || (Array.isArray(d.sign_keys) && d.sign_keys.includes(key)));
-    for (const v of Object.values(vaults)) {
-      if (v.owner !== sub || v.deleted) continue;
-      const curHit = matchesKey(curDevs, v.sig?.key);
-      const incHit = matchesKey(incDevs, v.sig?.key);
-      if (curHit !== incHit) return incHit ? [...incoming] : [...existing];
-    }
-    const lockFor = (devs: { id: string; sign_key?: string; sign_keys?: string[] }[]): Checked => {
-      const dMap = new Map<string, LockDevice>();
-      const sMap = new Map<string, string[]>();
-      for (const d of devs) {
-        dMap.set(d.id, { id: d.id, sub, kind: "app" as const, ...(typeof d.sign_key === "string" ? { sign_key: d.sign_key } : {}), own: true });
-        sMap.set(d.id, Array.isArray(d.sign_keys) ? d.sign_keys : []);
-      }
-      return {
-        ws, head: "", genesis: "", members: new Map([[sub, "member"]]), devices: dMap, passkeys: new Map(),
-        signed: new Set([sub]), signKeys: sMap, origins: [], rp_id: "", disabled: false, cloudKeys: null,
-      };
-    };
-    const curLock = lockFor(curDevs);
-    const incLock = lockFor(incDevs);
-    const sortedBoxes = [...boxes].sort((a, b) => b.at - a.at);
-    for (const cert of sortedBoxes) {
-      const curHit = curLock.devices.has(cert.device) && rules.cert_ok_js(curLock, cert, false, rulesCrypto) === null;
-      const incHit = incLock.devices.has(cert.device) && rules.cert_ok_js(incLock, cert, false, rulesCrypto) === null;
-      if (curHit !== incHit) return incHit ? [...incoming] : [...existing];
-    }
-    const curAt = typeof existing[existing.length - 1]?.at === "number" ? existing[existing.length - 1]!.at : 0;
-    const incAt = typeof incoming[incoming.length - 1]?.at === "number" ? incoming[incoming.length - 1]!.at : 0;
-    if (incAt !== curAt) return incAt > curAt ? [...incoming] : [...existing];
-    return incRoot > curRoot ? [...incoming] : [...existing];
   } catch {
     return null;
   }
+}
+
+/// Pure fail-closed selection for teammate `sub` over a set of candidate personal-lock chains:
+/// - Validates each chain with `person_fold_js` and merges same-genesis candidates via canonical fork choice.
+/// - Applies verified `supersedes` edges and Wave 6C-2 `recovery_succeeds` connected-component resolution
+///   (`unsupersededPersonChains`).
+/// - Returns the unique unsuperseded chain when exactly one remains, or `null` (fail closed) whenever zero,
+///   multiple, or >`PERSON_CHAIN_CANDIDATES_MAX` roots remain. Never uses vault/box/timestamp heuristics.
+export function selectMemberChain(
+  chains: readonly (readonly Entry[])[],
+  sub: string,
+  ws = "",
+): Entry[] | null {
+  const byGenesis = new Map<string, Entry[]>();
+  let overflowed = false;
+  for (const chain of chains) {
+    if (chain.length === 0) continue;
+    try {
+      const out = timed("vault.personal", () => rules.person_fold_js(chain, sub, personCrypto)) as J;
+      if (!isObject(out) || "error" in out) continue;
+      const genesis = entryHash(chain[0]!);
+      const prev = byGenesis.get(genesis);
+      if (prev !== undefined) {
+        const merged = keep({ entries: [...prev], aside: [] }, chain, personRules(sub, genesis));
+        byGenesis.set(genesis, merged.kept.entries);
+      } else if (byGenesis.size < PERSON_CHAIN_CANDIDATES_MAX) {
+        byGenesis.set(genesis, [...chain]);
+      } else {
+        overflowed = true;
+      }
+    } catch {
+      continue;
+    }
+  }
+  if (overflowed) return null;
+  const candidates: FoldedMemberCandidate[] = [];
+  for (const chain of byGenesis.values()) {
+    const f = foldValidMemberChain(sub, ws, chain);
+    if (f !== null) candidates.push(f);
+  }
+  const pool = unsupersededPersonChains(candidates);
+  return pool.length === 1 ? [...pool[0]!.chain] : null;
+}
+
+type IncomingConflicts = Record<string, readonly (readonly Entry[])[]>;
+
+export function parseBoxesMetadata(boxesRes: unknown, ownerSub: string | null): {
+  incomingChains: Record<string, Entry[]>;
+  incomingOwnChains: Entry[][];
+  incomingChainPaths: Record<string, Entry[][]>;
+  incomingConflicts: IncomingConflicts;
+  incomingSuperseded: IncomingConflicts;
+  incomingIncomplete: string[];
+  malformedIncomplete: boolean;
+  malformedConflicts: boolean;
+  incomingRoles: Record<string, string>;
+  hasChainsField: boolean;
+  hasConflictsField: boolean;
+  isLegacyStation: boolean;
+} {
+  const incomingChains: Record<string, Entry[]> = {};
+  const incomingOwnChains: Entry[][] = [];
+  const incomingChainPaths: Record<string, Entry[][]> = {};
+  const incomingConflicts: IncomingConflicts = {};
+  const incomingSuperseded: IncomingConflicts = {};
+  const incomingIncomplete: string[] = [];
+  let malformedIncomplete = false;
+  let malformedConflicts = false;
+  const incomingRoles: Record<string, string> = {};
+  const rawChains = get(boxesRes, "chains");
+  const hasChainsField = isObject(rawChains);
+  if (hasChainsField) {
+    for (const [mSub, mChain] of Object.entries(rawChains as Record<string, unknown>)) {
+      if (Array.isArray(mChain) && mChain.length > 0) {
+        if (mSub === ownerSub) incomingOwnChains.push(mChain as Entry[]);
+        else if (mSub !== "") incomingChains[mSub] = mChain as Entry[];
+      }
+    }
+  }
+  const rawOwnChains = get(boxesRes, "ownChains");
+  if (Array.isArray(rawOwnChains)) {
+    for (const oc of rawOwnChains) {
+      if (Array.isArray(oc) && oc.length > 0) incomingOwnChains.push(oc as Entry[]);
+    }
+  }
+  const rawChainPaths = get(boxesRes, "chainPaths");
+  if (isObject(rawChainPaths)) {
+    for (const [mSub, paths] of Object.entries(rawChainPaths as Record<string, unknown>)) {
+      if (mSub === "" || mSub === ownerSub || !Array.isArray(paths)) continue;
+      const valid = paths.filter((p): p is Entry[] => Array.isArray(p) && p.length > 0);
+      if (valid.length > 0) incomingChainPaths[mSub] = valid;
+    }
+  }
+  const rawConflicts = get(boxesRes, "conflicts");
+  const rawIncomplete = get(boxesRes, "incomplete");
+  const isLegacyStation = rawConflicts === undefined && rawIncomplete === undefined;
+  const hasConflictsField = isObject(rawConflicts) || Array.isArray(rawConflicts);
+  if (rawConflicts !== undefined && !hasConflictsField) {
+    malformedConflicts = true;
+  } else if (isObject(rawConflicts)) {
+    for (const [mSub, rawList] of Object.entries(rawConflicts as Record<string, unknown>)) {
+      if (mSub === "" || mSub === ownerSub) continue;
+      incomingConflicts[mSub] = Array.isArray(rawList)
+        ? rawList.filter((c): c is Entry[] => Array.isArray(c) && c.length > 0)
+        : [];
+    }
+  } else if (Array.isArray(rawConflicts)) {
+    for (const mSub of rawConflicts) {
+      if (typeof mSub === "string" && mSub !== "" && mSub !== ownerSub) incomingConflicts[mSub] = [];
+    }
+  }
+  const rawSuperseded = get(boxesRes, "superseded");
+  if (isObject(rawSuperseded)) {
+    for (const [mSub, rawList] of Object.entries(rawSuperseded as Record<string, unknown>)) {
+      if (mSub === "" || mSub === ownerSub || !Array.isArray(rawList)) continue;
+      const list = rawList.filter((c): c is Entry[] => Array.isArray(c) && c.length > 0);
+      if (list.length > 0) incomingSuperseded[mSub] = list;
+    }
+  }
+  if (rawIncomplete !== undefined) {
+    if (!Array.isArray(rawIncomplete)) {
+      malformedIncomplete = true;
+    } else {
+      for (const item of rawIncomplete) {
+        if (typeof item !== "string") {
+          malformedIncomplete = true;
+        } else if (item !== "" && item !== ownerSub && !incomingIncomplete.includes(item)) {
+          incomingIncomplete.push(item);
+        }
+      }
+      incomingIncomplete.sort();
+    }
+  }
+  const rawRoles = get(boxesRes, "roles");
+  if (isObject(rawRoles)) {
+    for (const [mSub, mRole] of Object.entries(rawRoles as Record<string, unknown>)) {
+      if (typeof mRole === "string" && mRole !== "") incomingRoles[mSub] = mRole;
+    }
+  }
+  return {
+    incomingChains,
+    incomingOwnChains,
+    incomingChainPaths,
+    incomingConflicts,
+    incomingSuperseded,
+    incomingIncomplete,
+    malformedIncomplete,
+    malformedConflicts,
+    incomingRoles,
+    hasChainsField,
+    hasConflictsField,
+    isLegacyStation,
+  };
+}
+
+function mergeVerifiedRoot(
+  verifiedMap: Record<string, Record<string, Entry[]>>,
+  mSub: string,
+  cand: FoldedMemberCandidate,
+): void {
+  const byGenesis = (verifiedMap[mSub] ??= {});
+  const prev = byGenesis[cand.genesis];
+  if (prev !== undefined) {
+    byGenesis[cand.genesis] = keep({ entries: [...prev], aside: [] }, cand.chain, personRules(mSub, cand.genesis)).kept.entries;
+  } else if (Object.keys(byGenesis).length < PERSON_CHAIN_CANDIDATES_MAX) {
+    byGenesis[cand.genesis] = [...cand.chain];
+  }
+}
+
+/// Migrate pre-#9881 `h.memberChains` into `h.memberPinnedRoots` + `h.memberVerifiedRoots` before updating or pruning
+/// so cached roots and previously verified device-removal history are preserved across upgrades.
+function migrateLegacyMemberChains(h: Held, ws: string): void {
+  const pinned = (h.memberPinnedRoots ??= {});
+  const verified = (h.memberVerifiedRoots ??= {});
+  if (h.memberChains) {
+    for (const [mSub, legacy] of Object.entries(h.memberChains)) {
+      if (!Array.isArray(legacy) || legacy.length === 0) continue;
+      const f = foldValidMemberChain(mSub, ws, legacy);
+      if (f !== null) {
+        const cur = pinned[mSub];
+        if (cur === undefined) pinned[mSub] = [f.genesis];
+        else if (!cur.includes(f.genesis) && cur.length < PERSON_CHAIN_CANDIDATES_MAX) pinned[mSub] = [...cur, f.genesis].sort();
+        mergeVerifiedRoot(verified, mSub, f);
+      }
+    }
+  }
+  if (Object.keys(pinned).length === 0) delete h.memberPinnedRoots;
+  if (Object.keys(verified).length === 0) delete h.memberVerifiedRoots;
+}
+
+/// Outside security mode (`lock.genesis === ""`), whether automatic shared-vault key wrapping may wrap keys to
+/// teammate `sub`: requires zero active conflict/incomplete flag and a resolved chain in `h.memberChains`.
+/// Supports legacy pre-#9808 stations (which omit `conflicts`/`incomplete`) while still failing closed whenever any
+/// active station flags a conflict/incomplete or multiple stations disagree on unrelated roots.
+export function memberAutoGrantAllowed(
+  h: Held,
+  lock: Checked,
+  ownerSub: string | null,
+  sub: string,
+  activeStations: ReadonlySet<string> | null = null,
+): boolean {
+  if (lock.genesis !== "" || sub === ownerSub) return true;
+  if (h.memberConflicts?.[sub] !== undefined) return false;
+  const stationActive = (st: string) => activeStations === null || activeStations.has(st);
+  if (Object.entries(h.memberConflictsByStation?.[sub] ?? {}).some(([st, flag]) => flag && stationActive(st))) return false;
+  const selected = h.memberChains?.[sub];
+  return Array.isArray(selected) && selected.length > 0;
+}
+
+/// Filters `candidates` to roots in `requiredRoots` plus bridge chains connected to `requiredRoots` via verified
+/// `supersedes` or same-`recoveryPub` `recovery_succeeds` edges, so unrelated stray bridge chains cannot trigger
+/// spurious conflicts while multi-hop `A -> B -> C` and Wave 6C-2 `A -> {B1, B2}` bridge resolution always succeed.
+function filterConnectedCandidates(
+  candidates: readonly FoldedMemberCandidate[],
+  requiredRoots: ReadonlySet<string>,
+): FoldedMemberCandidate[] {
+  if (candidates.length === 0) return [];
+  const byGen = new Map(candidates.map((c) => [c.genesis, c]));
+  const adj = new Map<string, Set<string>>();
+  const link = (a: string, b: string) => {
+    let sa = adj.get(a);
+    if (sa === undefined) adj.set(a, (sa = new Set()));
+    sa.add(b);
+    let sb = adj.get(b);
+    if (sb === undefined) adj.set(b, (sb = new Set()));
+    sb.add(a);
+  };
+  for (const y of candidates) {
+    for (const [targetRoot, signers] of y.supersedes) {
+      if (targetRoot === y.genesis) continue;
+      const x = byGen.get(targetRoot);
+      if (x === undefined) continue;
+      if (x.deviceKeys.some((k) => signers.has(k))) link(y.genesis, x.genesis);
+    }
+    if (y.recoveryPub !== null) {
+      for (const s of y.recoverySucceeds) {
+        if (s.root === y.genesis) continue;
+        const x = byGen.get(s.root);
+        if (x !== undefined && x.recoveryPub === y.recoveryPub) link(y.genesis, x.genesis);
+      }
+    }
+  }
+  const keepSet = new Set<string>();
+  const queue: string[] = [];
+  for (const r of requiredRoots) {
+    if (byGen.has(r) && !keepSet.has(r)) {
+      keepSet.add(r);
+      queue.push(r);
+    }
+  }
+  for (let i = 0; i < queue.length; i++) {
+    for (const nb of adj.get(queue[i]!) ?? []) {
+      if (!keepSet.has(nb)) {
+        keepSet.add(nb);
+        queue.push(nb);
+      }
+    }
+  }
+  return candidates.filter((c) => keepSet.has(c.genesis));
+}
+
+function recomputeMemberSelection(
+  h: Held,
+  ws: string,
+  allowed: (mSub: string) => boolean,
+  activeStations: ReadonlySet<string> | null = null,
+): void {
+  migrateLegacyMemberChains(h, ws);
+  const stationActive = (st: string) => activeStations === null || activeStations.has(st);
+  if (h.memberLegacyStations && activeStations !== null) {
+    const nextLegacy: Record<string, true> = {};
+    for (const [st, flag] of Object.entries(h.memberLegacyStations)) {
+      if (flag && stationActive(st)) nextLegacy[st] = true;
+    }
+    if (Object.keys(nextLegacy).length > 0) h.memberLegacyStations = nextLegacy;
+    else delete h.memberLegacyStations;
+  }
+  const nextByStation: Record<string, Record<string, Entry[]>> = {};
+  for (const [mSub, bySt] of Object.entries(h.memberChainsByStation ?? {})) {
+    if (!allowed(mSub)) continue;
+    const filtered: Record<string, Entry[]> = {};
+    for (const [st, ch] of Object.entries(bySt)) {
+      if (stationActive(st)) filtered[st] = ch;
+    }
+    if (Object.keys(filtered).length > 0) nextByStation[mSub] = filtered;
+  }
+  const nextSupByStation: Record<string, Record<string, Entry[][]>> = {};
+  for (const [mSub, bySt] of Object.entries(h.memberSupersededByStation ?? {})) {
+    if (!allowed(mSub)) continue;
+    const filtered: Record<string, Entry[][]> = {};
+    for (const [st, list] of Object.entries(bySt)) {
+      if (stationActive(st)) filtered[st] = list;
+    }
+    if (Object.keys(filtered).length > 0) nextSupByStation[mSub] = filtered;
+  }
+  const nextConflictsByStation: Record<string, Record<string, true>> = {};
+  for (const [mSub, bySt] of Object.entries(h.memberConflictsByStation ?? {})) {
+    if (!allowed(mSub)) continue;
+    const filtered: Record<string, true> = {};
+    for (const [st, flag] of Object.entries(bySt)) {
+      if (flag && stationActive(st)) filtered[st] = true;
+    }
+    if (Object.keys(filtered).length > 0) nextConflictsByStation[mSub] = filtered;
+  }
+  const nextPinnedRoots: Record<string, string[]> = {};
+  for (const [mSub, roots] of Object.entries(h.memberPinnedRoots ?? {})) {
+    if (!allowed(mSub) || !Array.isArray(roots)) continue;
+    const clean = [...new Set(roots.filter((r): r is string => typeof r === "string" && r !== ""))].sort();
+    if (clean.length > 0) nextPinnedRoots[mSub] = clean;
+  }
+  const nextVerifiedRoots: Record<string, Record<string, Entry[]>> = {};
+  for (const [mSub, byGenesis] of Object.entries(h.memberVerifiedRoots ?? {})) {
+    if (!allowed(mSub) || !isObject(byGenesis)) continue;
+    const copy: Record<string, Entry[]> = {};
+    for (const [g, ch] of Object.entries(byGenesis)) {
+      if (typeof g === "string" && g !== "" && Array.isArray(ch) && ch.length > 0) copy[g] = [...ch];
+    }
+    if (Object.keys(copy).length > 0) nextVerifiedRoots[mSub] = copy;
+  }
+  const nextChains: Record<string, Entry[]> = {};
+  const nextConflicts: Record<string, { roots: string[]; stations: string[]; incomplete?: true }> = {};
+  const subs = new Set<string>([
+    ...Object.keys(nextByStation),
+    ...Object.keys(nextConflictsByStation),
+    ...Object.keys(nextPinnedRoots),
+  ]);
+  for (const mSub of subs) {
+    if (!allowed(mSub)) continue;
+    const conflictStations = Object.keys(nextConflictsByStation[mSub] ?? {}).sort();
+    const reportingStations = Object.keys(nextByStation[mSub] ?? {}).sort();
+    const stationCands: { st: string; cand: FoldedMemberCandidate }[] = [];
+    for (const [st, ch] of Object.entries(nextByStation[mSub] ?? {})) {
+      const f = foldValidMemberChain(mSub, ws, ch);
+      if (f !== null) {
+        stationCands.push({ st, cand: f });
+        mergeVerifiedRoot(nextVerifiedRoots, mSub, f);
+      }
+    }
+    const existingPinned = nextPinnedRoots[mSub] ?? [];
+    // Against legacy pre-#9808 stations that have never advertised conflict fields for `mSub`, a single legacy station
+    // replacing its own root matches `origin/main` (P1-1), while two active legacy stations disagreeing still fail
+    // closed because both roots appear in `stationCands`. Once any upgraded station reports `mSub`, `existingPinned`
+    // stays pinned even against a subsequent downgrade attempt.
+    const legacyOnlyReplace = reportingStations.length > 0
+      && reportingStations.every((st) => h.memberLegacyStations?.[st] === true)
+      && h.memberUpgradedSeen?.[mSub] !== true;
+    const requiredRoots = new Set<string>(legacyOnlyReplace ? [] : existingPinned);
+    let overflowed = !legacyOnlyReplace && existingPinned.length > PERSON_CHAIN_CANDIDATES_MAX;
+    for (const sc of stationCands) requiredRoots.add(sc.cand.genesis);
+    if (requiredRoots.size > PERSON_CHAIN_CANDIDATES_MAX) overflowed = true;
+    const boundedRoots = [...requiredRoots].sort().slice(0, PERSON_CHAIN_CANDIDATES_MAX);
+    if (conflictStations.length > 0 || overflowed) {
+      nextConflicts[mSub] = {
+        roots: boundedRoots,
+        stations: [...new Set([...conflictStations, ...reportingStations])].sort(),
+        ...(overflowed || conflictStations.length > 0 ? { incomplete: true as const } : {}),
+      };
+      if (boundedRoots.length > 0) nextPinnedRoots[mSub] = boundedRoots;
+      continue;
+    }
+    if (requiredRoots.size === 0) continue;
+    // Build unified candidate pool: required roots first (merged monotonically with `nextVerifiedRoots` so lagging
+    // stations can never erase previously observed device removals), then active-station bridge chains (`superseded`
+    // and Wave 6C-2 `chainPaths`), bounded to `PERSON_CHAIN_CANDIDATES_MAX`.
+    const poolByGenesis = new Map<string, Entry[]>();
+    const addToPool = (ch: readonly Entry[], required: boolean): boolean => {
+      const f = foldValidMemberChain(mSub, ws, ch);
+      if (f === null) return false;
+      const prev = poolByGenesis.get(f.genesis);
+      if (prev !== undefined) {
+        poolByGenesis.set(f.genesis, keep({ entries: [...prev], aside: [] }, f.chain, personRules(mSub, f.genesis)).kept.entries);
+        return true;
+      }
+      if (!required && poolByGenesis.size >= PERSON_CHAIN_CANDIDATES_MAX) return false;
+      if (poolByGenesis.size >= PERSON_CHAIN_CANDIDATES_MAX) {
+        overflowed = true;
+        return false;
+      }
+      poolByGenesis.set(f.genesis, [...f.chain]);
+      return true;
+    };
+    const localVerified = nextVerifiedRoots[mSub] ?? {};
+    for (const r of requiredRoots) {
+      const local = localVerified[r];
+      if (local !== undefined && local.length > 0) addToPool(local, true);
+    }
+    for (const sc of stationCands) addToPool(sc.cand.chain, true);
+    for (const list of Object.values(nextSupByStation[mSub] ?? {})) {
+      for (const ch of list) addToPool(ch, false);
+    }
+    for (const [g, ch] of Object.entries(localVerified)) {
+      if (!requiredRoots.has(g)) addToPool(ch, false);
+    }
+    const missingRequired = [...requiredRoots].some((r) => !poolByGenesis.has(r));
+    if (overflowed || missingRequired) {
+      nextConflicts[mSub] = {
+        roots: boundedRoots,
+        stations: reportingStations,
+        incomplete: true,
+      };
+      if (boundedRoots.length > 0) nextPinnedRoots[mSub] = boundedRoots;
+      continue;
+    }
+    const foldedPool: FoldedMemberCandidate[] = [];
+    for (const ch of poolByGenesis.values()) {
+      const f = foldValidMemberChain(mSub, ws, ch);
+      if (f !== null) foldedPool.push(f);
+    }
+    const connected = filterConnectedCandidates(foldedPool, requiredRoots);
+    const live = unsupersededPersonChains(connected);
+    if (live.length === 1) {
+      const winner = live[0]!;
+      let merged = [...winner.chain];
+      const prevWinner = nextVerifiedRoots[mSub]?.[winner.genesis];
+      if (prevWinner !== undefined && prevWinner.length > 0) {
+        merged = keep({ entries: [...prevWinner], aside: [] }, merged, personRules(mSub, winner.genesis)).kept.entries;
+      }
+      for (const sc of stationCands) {
+        if (sc.cand.genesis === winner.genesis) {
+          merged = keep({ entries: merged, aside: [] }, sc.cand.chain, personRules(mSub, winner.genesis)).kept.entries;
+        }
+      }
+      nextChains[mSub] = merged;
+      nextPinnedRoots[mSub] = [winner.genesis];
+      (nextVerifiedRoots[mSub] ??= {})[winner.genesis] = merged;
+    } else {
+      nextConflicts[mSub] = {
+        roots: boundedRoots,
+        stations: reportingStations,
+      };
+      if (boundedRoots.length > 0) nextPinnedRoots[mSub] = boundedRoots;
+    }
+  }
+  h.memberChains = nextChains;
+  if (Object.keys(nextByStation).length > 0) h.memberChainsByStation = nextByStation;
+  else delete h.memberChainsByStation;
+  if (Object.keys(nextSupByStation).length > 0) h.memberSupersededByStation = nextSupByStation;
+  else delete h.memberSupersededByStation;
+  if (Object.keys(nextConflictsByStation).length > 0) h.memberConflictsByStation = nextConflictsByStation;
+  else delete h.memberConflictsByStation;
+  if (Object.keys(nextPinnedRoots).length > 0) h.memberPinnedRoots = nextPinnedRoots;
+  else delete h.memberPinnedRoots;
+  if (Object.keys(nextVerifiedRoots).length > 0) h.memberVerifiedRoots = nextVerifiedRoots;
+  else delete h.memberVerifiedRoots;
+  if (Object.keys(nextConflicts).length > 0) h.memberConflicts = nextConflicts;
+  else delete h.memberConflicts;
+}
+
+function ingestMemberBoxes(
+  inner: Inner,
+  ws: string,
+  station: string,
+  h: Held,
+  meta: ReturnType<typeof parseBoxesMetadata>,
+  ownerSub: string | null,
+  cloudSubs: Set<string> | null,
+  extraVaults: readonly Vault[] = [],
+): void {
+  const vaultSubs = cloudSubs === null ? null : activeVaultSubs(h);
+  const allowed = (mSub: string) => cloudSubs === null || cloudSubs.has(mSub) || vaultSubs!.has(mSub);
+  const activeStations = activeWorkspaceStations(inner, ws);
+  if (meta.isLegacyStation) {
+    (h.memberLegacyStations ??= {})[station] = true;
+  } else if (h.memberLegacyStations?.[station]) {
+    delete h.memberLegacyStations[station];
+    if (Object.keys(h.memberLegacyStations).length === 0) delete h.memberLegacyStations;
+  }
+  const bySt = (h.memberChainsByStation ??= {});
+  const supBySt = (h.memberSupersededByStation ??= {});
+  const confBySt = (h.memberConflictsByStation ??= {});
+  const verified = (h.memberVerifiedRoots ??= {});
+  const pinned = (h.memberPinnedRoots ??= {});
+  // Collect all member subs mentioned by this station or already tracked for this station.
+  const touchedSubs = new Set<string>([
+    ...Object.keys(meta.incomingChains),
+    ...Object.keys(meta.incomingConflicts),
+    ...Object.keys(meta.incomingSuperseded),
+    ...Object.keys(meta.incomingChainPaths),
+    ...meta.incomingIncomplete.filter((s) => s !== "*"),
+  ]);
+  for (const [mSub, map] of Object.entries(bySt)) if (Object.prototype.hasOwnProperty.call(map, station)) touchedSubs.add(mSub);
+  for (const [mSub, map] of Object.entries(supBySt)) if (Object.prototype.hasOwnProperty.call(map, station)) touchedSubs.add(mSub);
+  for (const [mSub, map] of Object.entries(confBySt)) if (Object.prototype.hasOwnProperty.call(map, station)) touchedSubs.add(mSub);
+  const incompleteAll = meta.malformedIncomplete || meta.malformedConflicts || meta.incomingIncomplete.includes("*");
+  if (incompleteAll) {
+    for (const mSub of Object.keys(h.memberChains ?? {})) touchedSubs.add(mSub);
+    for (const mSub of Object.keys(h.memberRoles ?? {})) touchedSubs.add(mSub);
+    for (const mSub of Object.keys(meta.incomingRoles)) touchedSubs.add(mSub);
+    for (const mSub of cloudSubs ?? []) touchedSubs.add(mSub);
+  }
+  for (const mSub of touchedSubs) {
+    if (mSub === "" || mSub === ownerSub || !allowed(mSub)) continue;
+    const isInc = incompleteAll || meta.incomingIncomplete.includes(mSub);
+    const rawConf = Object.prototype.hasOwnProperty.call(meta.incomingConflicts, mSub) ? meta.incomingConflicts[mSub] : undefined;
+    let stationFlagged = isInc || rawConf !== undefined;
+    if (!meta.isLegacyStation && (stationFlagged || meta.incomingChains[mSub] !== undefined)) {
+      (h.memberUpgradedSeen ??= {})[mSub] = true;
+    }
+    if (rawConf !== undefined) {
+      for (const ch of rawConf) {
+        const f = foldValidMemberChain(mSub, ws, ch);
+        if (f !== null) {
+          mergeVerifiedRoot(verified, mSub, f);
+          const cur = pinned[mSub];
+          if (cur === undefined) pinned[mSub] = [f.genesis];
+          else if (!cur.includes(f.genesis) && cur.length < PERSON_CHAIN_CANDIDATES_MAX) pinned[mSub] = [...cur, f.genesis].sort();
+        }
+      }
+    }
+    const incChain = meta.incomingChains[mSub];
+    if (incChain !== undefined) {
+      const f = foldValidMemberChain(mSub, ws, incChain);
+      if (f !== null) {
+        (bySt[mSub] ??= {})[station] = f.chain;
+        mergeVerifiedRoot(verified, mSub, f);
+      } else if (!meta.isLegacyStation) {
+        stationFlagged = true;
+      }
+    } else if (meta.hasChainsField && bySt[mSub]?.[station] !== undefined) {
+      delete bySt[mSub]![station];
+    }
+    const witnesses: Entry[][] = [];
+    for (const ch of meta.incomingSuperseded[mSub] ?? []) {
+      const f = foldValidMemberChain(mSub, ws, ch);
+      if (f !== null) {
+        witnesses.push(f.chain);
+        mergeVerifiedRoot(verified, mSub, f);
+      }
+    }
+    for (const ch of meta.incomingChainPaths[mSub] ?? []) {
+      const f = foldValidMemberChain(mSub, ws, ch);
+      if (f !== null) {
+        witnesses.push(f.chain);
+        mergeVerifiedRoot(verified, mSub, f);
+      }
+    }
+    if (witnesses.length > 0) {
+      (supBySt[mSub] ??= {})[station] = witnesses;
+    } else if (supBySt[mSub]?.[station] !== undefined) {
+      delete supBySt[mSub]![station];
+    }
+    if (stationFlagged) {
+      (confBySt[mSub] ??= {})[station] = true;
+    } else if (!meta.isLegacyStation && confBySt[mSub]?.[station] !== undefined) {
+      // Only upgraded stations (sending `conflicts`/`incomplete`) may clear their own conflict flag;
+      // a legacy station never clears a conflict flag.
+      delete confBySt[mSub]![station];
+    }
+  }
+  recomputeMemberSelection(h, ws, allowed, activeStations);
+  if (ownerSub !== null && meta.incomingOwnChains.length > 0) {
+    const mergedOwn = mergeOwnStationChains(
+      h.ownStationChains,
+      meta.incomingOwnChains,
+      ownerSub,
+      ws,
+      currentPersonalRoot(inner, ws, ownerSub),
+      [
+        ...Object.values(h.vaults),
+        ...extraVaults,
+        ...Object.values(h.reanchorBefore ?? {}).flatMap((m) => Object.values(m)),
+        ...Object.values(h.before ?? {}).flatMap((m) => Object.values(m)),
+      ],
+    );
+    if (mergedOwn !== undefined) h.ownStationChains = mergedOwn;
+  }
+  if (Object.keys(meta.incomingRoles).length > 0 || (cloudSubs !== null && h.memberRoles !== undefined)) {
+    const nextRoles: Record<string, string> = {};
+    for (const [mSub, mRole] of Object.entries(h.memberRoles ?? {})) {
+      if (allowed(mSub)) nextRoles[mSub] = mRole;
+    }
+    for (const [mSub, mRole] of Object.entries(meta.incomingRoles)) {
+      if (allowed(mSub)) nextRoles[mSub] = mRole;
+    }
+    h.memberRoles = nextRoles;
+  }
+}
+
+/// Re-evaluates cached teammate personal-lock conflicts when the workspace station or member roster changes (e.g. a
+/// conflicted or removed station or member leaves the workspace, clearing stale flags cleanly without a manual refresh).
+function reconcileMemberConflicts(inner: Inner, ws: string): void {
+  if (safeMode(inner, ws)) return;
+  const h0 = held(inner, ws);
+  if (
+    !h0.memberConflictsByStation
+    && !h0.memberChainsByStation
+    && !h0.memberConflicts
+    && !h0.memberPinnedRoots
+    && !h0.memberVerifiedRoots
+  ) return;
+  const activeStations = activeWorkspaceStations(inner, ws);
+  const hasStaleStation = (map: Record<string, Record<string, unknown>> | undefined) =>
+    activeStations !== null && Object.values(map ?? {}).some((bySt) => Object.keys(bySt).some((st) => !activeStations.has(st)));
+  const cloudSubs = cloudMemberSubs(inner, ws);
+  const vaultSubs = cloudSubs === null ? null : activeVaultSubs(h0);
+  const allowed0 = (mSub: string) => cloudSubs === null || cloudSubs.has(mSub) || vaultSubs!.has(mSub);
+  const hasRemovedMember = cloudSubs !== null && (
+    Object.keys(h0.memberConflicts ?? {}).some((m) => !allowed0(m))
+    || Object.keys(h0.memberChains ?? {}).some((m) => !allowed0(m))
+    || Object.keys(h0.memberPinnedRoots ?? {}).some((m) => !allowed0(m))
+    || Object.keys(h0.memberVerifiedRoots ?? {}).some((m) => !allowed0(m))
+    || Object.keys(h0.memberConflictsByStation ?? {}).some((m) => !allowed0(m))
+    || Object.keys(h0.memberChainsByStation ?? {}).some((m) => !allowed0(m))
+    || Object.keys(h0.memberSupersededByStation ?? {}).some((m) => !allowed0(m))
+  );
+  if (
+    !hasRemovedMember
+    && !hasStaleStation(h0.memberConflictsByStation)
+    && !hasStaleStation(h0.memberChainsByStation)
+    && !hasStaleStation(h0.memberSupersededByStation)
+  ) {
+    return;
+  }
+  change(inner, ws, (h) => {
+    const vSubs = cloudSubs === null ? null : activeVaultSubs(h);
+    const allowed = (mSub: string) => cloudSubs === null || cloudSubs.has(mSub) || vSubs!.has(mSub);
+    recomputeMemberSelection(h, ws, allowed, activeStations);
+  });
 }
 
 /// `sub`'s own lock of `entries` (none: one naming no device) merged with verified teammates' personal chains and
@@ -1989,7 +2551,7 @@ function whyNot(inner: Inner, ws: string): { code: string; text: string; confirm
   // lock this workspace is not bound to, has nothing to confirm)
   if (force.said === "on" && onBoundPerson(inner, ws) && sub !== null && inner.adb.personal().signerUnsaid(sub)) return { code: "vault_signer_unsaid", text: t("core-misc.vault.signerUnsaid"), confirm: true };
   // (no safe mode: the vault goes by the person's own lock, which names this device by the signer it says there)
-  if (!safeMode(inner, ws) && sub !== null && inner.adb.personal().standing(sub) === "member" && inner.adb.personal().signerUnsaid(sub)) return { code: "vault_signer_unsaid", text: t("core-misc.vault.signerUnsaid"), confirm: true };
+  if (!safeMode(inner, ws) && sub !== null && inner.adb.personal().standing(sub) === "member" && (inner.adb.personal().signerUnsaid(sub) || inner.adb.personal().supersedeUnsaid(sub).length > 0)) return { code: "vault_signer_unsaid", text: t("core-misc.vault.signerUnsaid"), confirm: true };
   return null;
 }
 
@@ -2161,10 +2723,7 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
     let boxes: BoxCert[] = [];
     let keyAsks: KeyAsk[] = [];
     let joinsRes: { joins: JoinAsk[]; dismisses: JoinDismiss[]; nextDismissCursor?: { vault: string; sub: string } } | null = null;
-    const incomingChains: Record<string, Entry[]> = {};
-    const incomingChainPaths: Record<string, Entry[][]> = {};
-    const incomingOwnChains: Entry[][] = [];
-    const incomingRoles: Record<string, string> = {};
+    let boxesMeta: ReturnType<typeof parseBoxesMetadata> | null = null;
     if (vaults._tag === "Failure") {
       const e = vaults.failure;
       if (e.status !== undefined && e.status >= 400 && e.status < 500) change(inner, ws, (h) => {
@@ -2180,85 +2739,27 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
       // Older stations without `/vault/asks` or `/vault/joins` answer 404: treat as none.
       keyAsks = yield* Effect.orElseSucceed(Effect.map(ask(inner, address, "GET", "/vault/asks"), (r) => arr(get(r, "asks")) as KeyAsk[]), () => [] as KeyAsk[]);
       joinsRes = yield* readJoinsPages(inner, address);
-      const ownerSub = inner.workspaces.owner(ws);
-      const rawChains = get(boxesRes, "chains");
-      if (isObject(rawChains)) {
-        for (const [mSub, mChain] of Object.entries(rawChains as Record<string, unknown>)) {
-          if (Array.isArray(mChain) && mChain.length > 0) {
-            if (mSub === ownerSub) incomingOwnChains.push(mChain as Entry[]);
-            else incomingChains[mSub] = mChain as Entry[];
-          }
-        }
-      }
-      const rawOwnChains = get(boxesRes, "ownChains");
-      if (Array.isArray(rawOwnChains)) {
-        for (const oc of rawOwnChains) {
-          if (Array.isArray(oc) && oc.length > 0) incomingOwnChains.push(oc as Entry[]);
-        }
-      }
-      const rawChainPaths = get(boxesRes, "chainPaths");
-      if (isObject(rawChainPaths)) {
-        for (const [mSub, paths] of Object.entries(rawChainPaths as Record<string, unknown>)) {
-          if (!Array.isArray(paths)) continue;
-          const valid = paths.filter((p): p is Entry[] => Array.isArray(p) && p.length > 0);
-          if (valid.length > 0) incomingChainPaths[mSub] = valid;
-        }
-      }
-      const rawRoles = get(boxesRes, "roles");
-      if (isObject(rawRoles)) {
-        for (const [mSub, mRole] of Object.entries(rawRoles as Record<string, unknown>)) {
-          if (typeof mRole === "string" && mRole !== "") incomingRoles[mSub] = mRole;
-        }
-      }
+      boxesMeta = parseBoxesMetadata(boxesRes, inner.workspaces.owner(ws));
     }
     for (const v of [...(plainItems !== null ? [PLAIN] : []), ...(list ?? []).map((v) => v.id)]) yield* readUses(inner, address, v);
     yield* readCrossUses(inner, address);
-    // Merge teammates' personal chains and roles before computing `fit`, so their BoxCerts and workspace vaults are
-    // verified on the very first station read. Prune cached entries outside this workspace when cloud members are known.
+    // Merge teammates' personal chains, conflicts, and roles before computing `fit`, so their BoxCerts and workspace
+    // vaults are verified fail-closed on the very first station read.
     const cloudSubs = cloudMemberSubs(inner, ws);
     const ownerSubNow = inner.workspaces.owner(ws);
-    if (Object.keys(incomingChains).length > 0 || incomingOwnChains.length > 0 || Object.keys(incomingRoles).length > 0 || cloudSubs !== null) {
+    if (boxesMeta !== null || cloudSubs !== null) {
       change(inner, ws, (h) => {
-        const vaultSubs = cloudSubs === null ? null : activeVaultSubs(h);
-        const allowed = (mSub: string) => cloudSubs === null || cloudSubs.has(mSub) || vaultSubs!.has(mSub);
-        if (Object.keys(incomingChains).length > 0 || (cloudSubs !== null && h.memberChains !== undefined)) {
-          const mergedBoxes = [...allBoxes(h), ...boxes];
-          const nextChains: Record<string, Entry[]> = {};
-          for (const [mSub, mChain] of Object.entries(h.memberChains ?? {})) {
-            if (allowed(mSub)) nextChains[mSub] = mChain;
+        if (boxesMeta !== null) {
+          ingestMemberBoxes(inner, ws, station, h, boxesMeta, ownerSubNow, cloudSubs, list ?? []);
+        } else if (cloudSubs !== null) {
+          const vaultSubs = activeVaultSubs(h);
+          const allowed = (mSub: string) => cloudSubs.has(mSub) || vaultSubs.has(mSub);
+          recomputeMemberSelection(h, ws, allowed, activeWorkspaceStations(inner, ws));
+          if (h.memberRoles !== undefined) {
+            const nextRoles: Record<string, string> = {};
+            for (const [mSub, mRole] of Object.entries(h.memberRoles)) if (allowed(mSub)) nextRoles[mSub] = mRole;
+            h.memberRoles = nextRoles;
           }
-          for (const [mSub, mChain] of Object.entries(incomingChains)) {
-            if (!allowed(mSub)) continue;
-            const chosen = mergeMemberChain(nextChains[mSub], mChain, mSub, ws, h.vaults, mergedBoxes, incomingChainPaths[mSub]);
-            if (chosen !== null) nextChains[mSub] = chosen;
-          }
-          h.memberChains = nextChains;
-        }
-        if (ownerSubNow !== null && incomingOwnChains.length > 0) {
-          const mergedOwn = mergeOwnStationChains(
-            h.ownStationChains,
-            incomingOwnChains,
-            ownerSubNow,
-            ws,
-            currentPersonalRoot(inner, ws, ownerSubNow),
-            [
-              ...Object.values(h.vaults),
-              ...(list ?? []),
-              ...Object.values(h.reanchorBefore ?? {}).flatMap((m) => Object.values(m)),
-              ...Object.values(h.before ?? {}).flatMap((m) => Object.values(m)),
-            ],
-          );
-          if (mergedOwn !== undefined) h.ownStationChains = mergedOwn;
-        }
-        if (Object.keys(incomingRoles).length > 0 || (cloudSubs !== null && h.memberRoles !== undefined)) {
-          const nextRoles: Record<string, string> = {};
-          for (const [mSub, mRole] of Object.entries(h.memberRoles ?? {})) {
-            if (allowed(mSub)) nextRoles[mSub] = mRole;
-          }
-          for (const [mSub, mRole] of Object.entries(incomingRoles)) {
-            if (allowed(mSub)) nextRoles[mSub] = mRole;
-          }
-          h.memberRoles = nextRoles;
         }
       });
     }
@@ -2509,88 +3010,16 @@ function readJoins(inner: Inner, address: string): Effect.Effect<void> {
       const boxesRes = yield* Effect.orElseSucceed(ask(inner, address, "GET", "/vault/boxes", null, null, guard), () => null);
       if (boxesRes !== null && cap.isValid()) {
         refreshedBoxes = arr(get(boxesRes, "boxes")) as BoxCert[];
+        const station = address.slice(ws.length + 1);
         const ownerSub = inner.workspaces.owner(ws);
-        const incomingChains: Record<string, Entry[]> = {};
-        const incomingChainPaths: Record<string, Entry[][]> = {};
-        const incomingOwnChains: Entry[][] = [];
-        const incomingRoles: Record<string, string> = {};
-        const rawChains = get(boxesRes, "chains");
-        if (isObject(rawChains)) {
-          for (const [mSub, mChain] of Object.entries(rawChains as Record<string, unknown>)) {
-            if (Array.isArray(mChain) && mChain.length > 0) {
-              if (mSub === ownerSub) incomingOwnChains.push(mChain as Entry[]);
-              else incomingChains[mSub] = mChain as Entry[];
-            }
-          }
-        }
-        const rawOwnChains = get(boxesRes, "ownChains");
-        if (Array.isArray(rawOwnChains)) {
-          for (const oc of rawOwnChains) {
-            if (Array.isArray(oc) && oc.length > 0) incomingOwnChains.push(oc as Entry[]);
-          }
-        }
-        const rawChainPaths = get(boxesRes, "chainPaths");
-        if (isObject(rawChainPaths)) {
-          for (const [mSub, paths] of Object.entries(rawChainPaths as Record<string, unknown>)) {
-            if (!Array.isArray(paths)) continue;
-            const valid = paths.filter((p): p is Entry[] => Array.isArray(p) && p.length > 0);
-            if (valid.length > 0) incomingChainPaths[mSub] = valid;
-          }
-        }
-        const rawRoles = get(boxesRes, "roles");
-        if (isObject(rawRoles)) {
-          for (const [mSub, mRole] of Object.entries(rawRoles as Record<string, unknown>)) {
-            if (typeof mRole === "string" && mRole !== "") incomingRoles[mSub] = mRole;
-          }
-        }
+        const boxesMeta = parseBoxesMetadata(boxesRes, ownerSub);
         const cloudSubs = cloudMemberSubs(inner, ws);
-        if (Object.keys(incomingChains).length > 0 || incomingOwnChains.length > 0 || Object.keys(incomingRoles).length > 0 || cloudSubs !== null) {
-          cap.commit(() => {
-            change(inner, ws, (h) => {
-              const vaultSubs = cloudSubs === null ? null : activeVaultSubs(h);
-              const allowed = (mSub: string) => cloudSubs === null || cloudSubs.has(mSub) || vaultSubs!.has(mSub);
-              if (Object.keys(incomingChains).length > 0 || (cloudSubs !== null && h.memberChains !== undefined)) {
-                const mergedBoxes = [...allBoxes(h), ...refreshedBoxes];
-                const nextChains: Record<string, Entry[]> = {};
-                for (const [mSub, mChain] of Object.entries(h.memberChains ?? {})) {
-                  if (allowed(mSub)) nextChains[mSub] = mChain;
-                }
-                for (const [mSub, mChain] of Object.entries(incomingChains)) {
-                  if (!allowed(mSub)) continue;
-                  const chosen = mergeMemberChain(nextChains[mSub], mChain, mSub, ws, h.vaults, mergedBoxes, incomingChainPaths[mSub]);
-                  if (chosen !== null) nextChains[mSub] = chosen;
-                }
-                h.memberChains = nextChains;
-              }
-              if (ownerSub !== null && incomingOwnChains.length > 0) {
-                const mergedOwn = mergeOwnStationChains(
-                  h.ownStationChains,
-                  incomingOwnChains,
-                  ownerSub,
-                  ws,
-                  currentPersonalRoot(inner, ws, ownerSub),
-                  [
-                    ...Object.values(h.vaults),
-                    ...Object.values(h.reanchorBefore ?? {}).flatMap((m) => Object.values(m)),
-                    ...Object.values(h.before ?? {}).flatMap((m) => Object.values(m)),
-                  ],
-                );
-                if (mergedOwn !== undefined) h.ownStationChains = mergedOwn;
-              }
-              if (Object.keys(incomingRoles).length > 0 || (cloudSubs !== null && h.memberRoles !== undefined)) {
-                const nextRoles: Record<string, string> = {};
-                for (const [mSub, mRole] of Object.entries(h.memberRoles ?? {})) {
-                  if (allowed(mSub)) nextRoles[mSub] = mRole;
-                }
-                for (const [mSub, mRole] of Object.entries(incomingRoles)) {
-                  if (allowed(mSub)) nextRoles[mSub] = mRole;
-                }
-                h.memberRoles = nextRoles;
-              }
-            });
+        cap.commit(() => {
+          change(inner, ws, (h) => {
+            ingestMemberBoxes(inner, ws, station, h, boxesMeta, ownerSub, cloudSubs);
           });
-          fit = fits(inner, ws);
-        }
+        });
+        fit = fits(inner, ws);
       }
     }
     cap.commit(() => {
@@ -2765,6 +3194,218 @@ function kept(inner: Inner, ws: string, station: string): void {
   if (anew) spreadAll(inner, ws);
 }
 
+/// Effective active genesis for `ws`: workspace-lock genesis in safe mode (`lock.genesis !== ""`), or the owner's
+/// current pinned personal-lock root outside safe mode (where `lock.genesis === ""`).
+function currentLockGenesis(inner: Inner, ws: string, lock: Checked): string {
+  if (lock.genesis !== "") return lock.genesis;
+  const ownerSub = inner.workspaces.owner(ws);
+  return ownerSub !== null ? (currentPersonalRoot(inner, ws, ownerSub) ?? "") : "";
+}
+
+function recordUnpublishedGenesis(h: Held, v: Vault, genesis: string): void {
+  const sig = typeof v.sig?.sig === "string" ? v.sig.sig : "";
+  if (sig === "") return;
+  (h.unpublishedGenesis ??= {})[v.id] = { seq: v.seq, sig, genesis };
+}
+
+function isConfirmedVault(h: Held, v: Vault): boolean {
+  const sig = typeof v.sig?.sig === "string" ? v.sig.sig : "";
+  if (sig === "") return false;
+  const conf = h.confirmed?.[v.id];
+  if (conf !== undefined && conf.seq === v.seq && conf.sig === sig) return true;
+  return Object.values(h.on[v.id] ?? {}).some((at) => at.seq === v.seq && at.sig === sig);
+}
+
+function memberHasConflict(
+  h: Held,
+  lock: Checked,
+  ownerSub: string | null,
+  sub: string,
+  activeStations: ReadonlySet<string> | null = null,
+): boolean {
+  if (lock.genesis !== "" || sub === ownerSub) return false;
+  if (h.memberConflicts?.[sub] !== undefined) return true;
+  const stationActive = (st: string) => activeStations === null || activeStations.has(st);
+  return Object.entries(h.memberConflictsByStation?.[sub] ?? {}).some(([st, flag]) => flag && stationActive(st));
+}
+
+/// Checks whether vault envelope `v` is currently safe to publish to a station (`spread`, `askLatest`) or hand over
+/// to a peer (`pair.ts` write-time filter). Returns `null` when publishable, or a short reason string otherwise.
+/// Uses 6C-1 composite `(device, signer)` ownership (`certOwners` + `boxFor`) and checks both safe-mode workspace
+/// lock genesis and non-safe-mode personal-lock root (`currentLockGenesis`).
+export function mayPublishError(
+  inner: Inner,
+  ws: string,
+  v: Vault,
+  opts?: { lock?: Checked; expectedGenesis?: string },
+): string | null {
+  const curLock = opts?.lock ?? lockOf(inner, ws);
+  if (curLock instanceof CoreError) return "lock_unavailable";
+  const curHeld = held(inner, ws);
+  const confirmed = isConfirmedVault(curHeld, v);
+  const curGen = opts?.expectedGenesis ?? currentLockGenesis(inner, ws, curLock);
+  const sig = typeof v.sig?.sig === "string" ? v.sig.sig : "";
+  if (!confirmed) {
+    if (opts?.expectedGenesis === undefined) {
+      const rec = curHeld.unpublishedGenesis?.[v.id];
+      if (rec === undefined || rec.seq !== v.seq || rec.sig !== sig) return "unpublished_provenance_missing";
+      if (rec.genesis !== curGen) return "lock_genesis_changed";
+    } else if (opts.expectedGenesis !== currentLockGenesis(inner, ws, curLock)) {
+      return "lock_genesis_changed";
+    }
+  }
+  const ever = confirmed;
+  if (rules.vault_ok_js(curLock, null, v, true, rulesCrypto) !== null) return "vault_untrusted";
+  if (!confirmed && ownSigners(curLock, v.sig?.key ?? "").length === 0) return "vault_untrusted";
+  if (v.deleted) return null;
+  const ownerSub = inner.workspaces.owner(ws);
+  const activeStations = activeWorkspaceStations(inner, ws);
+  for (const k of v.keys) {
+    if (rules.cert_ok_js(curLock, k.cert, ever, rulesCrypto) !== null) return "cert_untrusted";
+    const owners = certOwners(curLock, k.cert, ever).filter((m) => v.members.includes(m));
+    if (owners.length === 0) return "key_owner_invalid";
+    const allowedOwners = owners.filter((m) => memberAutoGrantAllowed(curHeld, curLock, ownerSub, m, activeStations));
+    if (allowedOwners.length === 0) return "member_conflict";
+    if (!confirmed) {
+      const boxFresh = allowedOwners.some((m) => {
+        const curBox = boxFor(curHeld, curLock, k.cert.device, m);
+        return curBox === undefined || curBox.box === k.cert.box;
+      });
+      if (!boxFresh) return "stale_box_cert";
+    }
+  }
+  return null;
+}
+
+export function mayPublish(inner: Inner, ws: string, v: Vault, opts?: { lock?: Checked }): boolean {
+  return mayPublishError(inner, ws, v, opts) === null;
+}
+
+/// Validates (and, for pre-upgrade unprovenanced unpublished envelopes whose only issue is a rotated signer cert,
+/// re-signs at the same `seq` with freshened certs) a vault envelope before publishing via `spread` or `askLatest`.
+/// Returns the publishable `Vault` or `null` (fail closed).
+function preparePublishableVault(
+  inner: Inner,
+  ws: string,
+  v: Vault,
+  opts?: { lock?: Checked },
+): Effect.Effect<Vault | null> {
+  return Effect.gen(function* () {
+    const curLock = opts?.lock ?? lockOf(inner, ws);
+    if (curLock instanceof CoreError) return null;
+    const h = held(inner, ws);
+    if (isConfirmedVault(h, v)) {
+      return mayPublishError(inner, ws, v, { lock: curLock }) === null ? v : null;
+    }
+    const sig = typeof v.sig?.sig === "string" ? v.sig.sig : "";
+    const rec = h.unpublishedGenesis?.[v.id];
+    if (rec !== undefined && rec.seq === v.seq && rec.sig === sig) {
+      return mayPublishError(inner, ws, v, { lock: curLock }) === null ? v : null;
+    }
+    // Pre-upgrade unprovenanced unpublished envelope (or legacy peer `takeHanded` without `genesis`):
+    // verify against the current live lock; if valid, stamp provenance and publish.
+    const curGen = currentLockGenesis(inner, ws, curLock);
+    const liveErr = mayPublishError(inner, ws, v, { lock: curLock, expectedGenesis: curGen });
+    if (liveErr === null) {
+      change(inner, ws, (heldNow) => {
+        if (heldNow.vaults[v.id]?.seq === v.seq && heldNow.vaults[v.id]?.sig?.sig === v.sig?.sig) {
+          recordUnpublishedGenesis(heldNow, v, curGen);
+        }
+      });
+      return v;
+    }
+    // If the envelope passes `trusted` (`ever = true`) and only failed because a wrapped cert needs freshening after
+    // signer rotation, freshen and re-sign at the same `seq` when this device is a manager.
+    if ((liveErr === "vault_untrusted" || liveErr === "cert_untrusted") && !v.deleted && trusted(curLock, v)) {
+      const signer = yield* Effect.orElseSucceed(Signer.load(inner.host), () => null);
+      const who = signer !== null ? me(curLock, signer.id) : null;
+      if (signer !== null && who !== null && canManage(curLock, v, who.sub)) {
+        const latest = new Map(
+          certs(inner, ws, curLock)
+            .filter((c) => v.members.includes(c.sub))
+            .map((c) => [`${c.device}\0${c.box}`, bare(c)]),
+        );
+        let freshened = false;
+        const nextKeys = v.keys.map((k) => {
+          if (rules.cert_ok_js(curLock, k.cert, false, rulesCrypto) === null) return k;
+          const c = latest.get(`${k.cert.device}\0${k.cert.box}`);
+          if (c === undefined || c.sig.key === k.cert.sig.key) return k;
+          freshened = true;
+          return { cert: c, wrapped: k.wrapped };
+        });
+        if (freshened) {
+          const { sig: _, ...rest } = v;
+          const reSigned = sign({ ...rest, keys: nextKeys }, TAG.vault, signer);
+          if (mayPublishError(inner, ws, reSigned, { lock: curLock, expectedGenesis: curGen }) === null) {
+            const fit = fitsWith(inner, ws, curLock);
+            change(inner, ws, (heldNow) => {
+              if (heldNow.vaults[v.id]?.seq === v.seq && heldNow.vaults[v.id]?.sig?.sig === v.sig?.sig) {
+                heldNow.vaults[v.id] = reSigned;
+                recordUnpublishedGenesis(heldNow, reSigned, curGen);
+              } else {
+                take(heldNow, reSigned, fit);
+              }
+            });
+            return reSigned;
+          }
+        }
+      }
+    }
+    return null;
+  });
+}
+
+/// Pure synchronous write-time guard for `pair.ts` right before `d.send`: strips any `vault` entry that is no longer
+/// publishable under the current live lock (e.g. a member became conflicted or the lock genesis changed while pairing
+/// was waiting for transport write), while preserving the `cert` entry.
+/// Accepts optional `chains` from `approve()` so offline-approved pending devices under the still-current pinned
+/// personal root remain publishable without weakening root-switch or live member-conflict checks.
+export function filterHandedForWrite(
+  inner: Inner,
+  rawVaults: readonly HandedVault[],
+  chains?: Record<string, Entry[]>,
+): HandedVault[] {
+  const out: HandedVault[] = [];
+  for (const item of rawVaults) {
+    if (item.vault === undefined) {
+      out.push(item);
+      continue;
+    }
+    const ownerSub = inner.workspaces.owner(item.ws);
+    const pendingChain = !safeMode(inner, item.ws) && ownerSub !== null ? chains?.[ownerSub] : undefined;
+    let curLock: Checked | CoreError;
+    if (pendingChain && pendingChain.length > 0) {
+      const liveRoot = inner.adb.personal().root(ownerSub!);
+      if (liveRoot === null || entryHash(pendingChain[0]!) !== liveRoot) {
+        out.push({ ws: item.ws, cert: item.cert });
+        continue;
+      }
+      const { memberChains, memberRoles } = personalExtras(inner, item.ws, ownerSub!);
+      curLock = personalChecked(item.ws, ownerSub!, pendingChain, memberChains, memberRoles);
+    } else {
+      curLock = lockOf(inner, item.ws);
+    }
+    if (curLock instanceof CoreError) {
+      out.push({ ws: item.ws, cert: item.cert });
+      continue;
+    }
+    if (item.genesis !== undefined && item.genesis !== currentLockGenesis(inner, item.ws, curLock)) {
+      out.push({ ws: item.ws, cert: item.cert });
+      continue;
+    }
+    const err = mayPublishError(inner, item.ws, item.vault, {
+      lock: curLock,
+      ...(item.genesis !== undefined ? { expectedGenesis: item.genesis } : {}),
+    });
+    if (err === null) {
+      out.push(item);
+    } else {
+      out.push({ ws: item.ws, cert: item.cert });
+    }
+  }
+  return out;
+}
+
 /// `station` holds vault `v` (and these items, when said): the version kept of those held anywhere is the one shown.
 /// (Holding one, it keeps vaults: `keeps`.)
 function holds(h: Held, v: Vault, station: string, items: Item[] | null, fit: Fits): void {
@@ -2780,6 +3421,14 @@ function holds(h: Held, v: Vault, station: string, items: Item[] | null, fit: Fi
   // from the same version (one written to another meanwhile is refused, not a second of its seq).
   h.at[v.id] = Object.keys(on).sort()[0]!;
   take(h, v, fit);
+  if (h.vaults[v.id] === v && fit.vault(v) && typeof v.sig?.sig === "string" && v.sig.sig !== "") {
+    (h.confirmed ??= {})[v.id] = { seq: v.seq, sig: v.sig.sig };
+    const unp = h.unpublishedGenesis?.[v.id];
+    if (unp !== undefined && (unp.seq <= v.seq || (unp.seq === v.seq && unp.sig === v.sig.sig))) {
+      delete h.unpublishedGenesis![v.id];
+      if (Object.keys(h.unpublishedGenesis!).length === 0) delete h.unpublishedGenesis;
+    }
+  }
 }
 
 /// Where vault `id` is written from this device (`at` as it is written to, `hostOf`): the first of `writeHosts`, of the
@@ -2815,6 +3464,11 @@ function take(h: Held, v: Vault, fit: Fits): void {
   const later = had !== undefined && rules.vault_supersedes_js(v, had);
   if (had === undefined || over(fit.vault(v), () => fit.vault(had), later)) {
     h.vaults[v.id] = v;
+    const unp = h.unpublishedGenesis?.[v.id];
+    if (unp !== undefined && (unp.seq !== v.seq || unp.sig !== (v.sig?.sig ?? ""))) {
+      delete h.unpublishedGenesis![v.id];
+      if (Object.keys(h.unpublishedGenesis!).length === 0) delete h.unpublishedGenesis;
+    }
     // (a vault deleted keeps no items or asks; once a device's box is keyed in `v.keys`, prune its satisfied ask)
     if (v.deleted) {
       delete h.before?.[v.id];
@@ -2944,19 +3598,27 @@ function forgetIfOut(inner: Inner, ws: string, id: string, station: string): voi
 function askLatest(inner: Inner, address: string, ids: string[]): Effect.Effect<void> {
   const ws = ofAddress(address);
   const station = address.slice(ws.length + 1);
-  const mine = ids.map((id) => held(inner, ws).vaults[id]).filter((v): v is Vault => v !== undefined);
-  return Effect.flatMap(
-    Effect.orElseSucceed(Effect.map(ask(inner, address, "POST", "/vault/vaults/latest", { held: mine }), (r) => arr(get(r, "vaults")) as Vault[]), () => [] as Vault[]),
-    (latest) => Effect.sync(() => {
-      const fit = fits(inner, ws);
-      change(inner, ws, (h) => {
-        for (const v of latest) if (ids.includes(v.id)) holds(h, v, station, null, fit);
-        // (it holds them: the copy of a station that lists one no more for this person; held here no longer as theirs)
-        for (const v of latest) unheld(h, v.id, station);
-      });
-      for (const id of ids) forgetIfOut(inner, ws, id, station);
-    }),
-  );
+  return Effect.gen(function* () {
+    const mine: Vault[] = [];
+    for (const id of ids) {
+      const v = held(inner, ws).vaults[id];
+      if (v === undefined) continue;
+      const pub = yield* preparePublishableVault(inner, ws, v);
+      if (pub !== null) mine.push(pub);
+    }
+    if (mine.length === 0) return;
+    const latest = yield* Effect.orElseSucceed(
+      Effect.map(ask(inner, address, "POST", "/vault/vaults/latest", { held: mine }), (r) => arr(get(r, "vaults")) as Vault[]),
+      () => [] as Vault[],
+    );
+    const fit = fits(inner, ws);
+    change(inner, ws, (h) => {
+      for (const v of latest) if (ids.includes(v.id)) holds(h, v, station, null, fit);
+      // (it holds them: the copy of a station that lists one no more for this person; held here no longer as theirs)
+      for (const v of latest) unheld(h, v.id, station);
+    });
+    for (const id of ids) forgetIfOut(inner, ws, id, station);
+  });
 }
 
 /// `station` no longer holds vault `id`: gone where no station holds it; its host another that does.
@@ -2967,6 +3629,8 @@ function letGo(h: Held, id: string, station: string): void {
     delete h.on[id];
     delete h.vaults[id];
     delete h.at[id];
+    delete h.confirmed?.[id];
+    delete h.unpublishedGenesis?.[id];
     delete h.before?.[id];
     delete h.asks?.[id];
     delete h.extraAsks?.[id];
@@ -3026,12 +3690,14 @@ export function spread(inner: Inner, address: string, opts?: { cap?: AuthScopeCa
       }
       const guard = () => cap.isValid();
       if (want.vault !== null) {
-        const said = yield* Effect.result(ask(inner, address, "PUT", "/vault/vaults?copy=1", want.vault, null, guard));
+        const publishable = yield* preparePublishableVault(inner, ws, want.vault);
+        if (publishable === null) continue;
+        const said = yield* Effect.result(ask(inner, address, "PUT", "/vault/vaults?copy=1", publishable, null, guard));
         if (said._tag === "Failure") continue;
         const fit = fits(inner, ws);
         // Same verified receipt gate as `#putVault`: require a verified signed `vault` object in the response
         // (never fall back to `want.vault` on missing/unverified payload).
-        const raw = verifiedVaultReceipt(said.success, ws, want.vault.id, fit);
+        const raw = verifiedVaultReceipt(said.success, ws, publishable.id, fit);
         if (raw === null) continue;
         const committed = cap.commit(() => {
           change(inner, ws, (h) => holds(h, raw, station, null, fit));
@@ -3632,6 +4298,8 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
 /// a chat's vault cards are answered by is there as the chat opens, not checked then (a chat opens by looking up what
 /// it shows: test/chat-open-lookup.test.ts).
 export function vaultCome(inner: Inner, ws: string): void {
+  // Prune stale teammate conflict flags for stations that have left the workspace roster.
+  reconcileMemberConflicts(inner, ws);
   // A version told before the lock that takes it came (this device let in again): held now.
   takeLater(inner, ws);
   // (where the chain moved: what of the state took each version, as it is now)
@@ -3885,7 +4553,7 @@ function renewBoxKey(inner: Inner, dead: string | null): Effect.Effect<string, C
   }));
 }
 
-export type HandedVault = { ws: string; cert: BoxCert; vault?: Vault };
+export type HandedVault = { ws: string; cert: BoxCert; vault?: Vault; genesis?: string };
 
 function handoverWorkspaces(inner: Inner, subs: readonly string[], workspaces: readonly string[]): string[] {
   const out = new Set<string>(workspaces);
@@ -4033,7 +4701,8 @@ export function handoverForApproved(
         inner.runner.fork(Effect.ignore(ask(inner, `${ws}/${s.id}`, "PUT", "/vault/boxes", cert), { log: "Unhandled", message: "vault handover box put" }));
       }
       const vaults = new Vaults(inner, ws, null);
-      const wsHanded = yield* Effect.orElseSucceed(vaults.handover(cert, opts.boxPriv, lock, signer), () => [] as HandedVault[]);
+      const overrideGenesis = chain && chain.length > 0 ? entryHash(chain[0]!) : undefined;
+      const wsHanded = yield* Effect.orElseSucceed(vaults.handover(cert, opts.boxPriv, lock, signer, overrideGenesis), () => [] as HandedVault[]);
       if (wsHanded.length > 0) handed.push(...wsHanded);
       else handed.push({ ws, cert });
     }
@@ -4044,6 +4713,9 @@ export function handoverForApproved(
 /// On the newly approved device: verifies and stores the handed-over `BoxCert` and `Vault` records immediately so the
 /// vault is ready with zero extra clicks, then enqueues `readStation` to fetch encrypted items and `spreadAll` to push
 /// `seq + 1` once stations catch up on the lock.
+/// Compatible with legacy peers that omit `genesis`: when `genesis` is present it must match the live lock genesis
+/// (`currentLockGenesis`) and is recorded in `unpublishedGenesis`; when absent, `take()` still runs without stamping
+/// `unpublishedGenesis` so `preparePublishableVault` validates it live before any `spread`.
 export function takeHanded(inner: Inner, raw: unknown): void {
   const list = arr(raw);
   if (list.length === 0) return;
@@ -4053,10 +4725,23 @@ export function takeHanded(inner: Inner, raw: unknown): void {
     const cert = get(item, "cert") as BoxCert | undefined;
     if (ws === null || !isObject(cert) || typeof cert.device !== "string") continue;
     const vault = get(item, "vault") as Vault | undefined;
+    const handedGen = str(get(item, "genesis"));
+    const lock = lockOf(inner, ws);
+    const curGen = lock instanceof CoreError ? null : currentLockGenesis(inner, ws, lock);
     const fit = fits(inner, ws);
     change(inner, ws, (h) => {
       mergeBox(h, cert, fit);
-      if (isObject(vault) && typeof vault.id === "string") take(h, vault, fit);
+      if (isObject(vault) && typeof vault.id === "string") {
+        if (handedGen !== null) {
+          if (curGen === null || handedGen !== curGen) return;
+          take(h, vault, fit);
+          if (h.vaults[vault.id] === vault && !isConfirmedVault(h, vault)) {
+            recordUnpublishedGenesis(h, vault, curGen);
+          }
+        } else {
+          take(h, vault, fit);
+        }
+      }
     });
     touched.add(ws);
   }
@@ -4399,9 +5084,31 @@ export function vaultsView(inner: Inner, ws: string): J {
   // its members' own locks, station/src/cloud/vault-lock.ts; said as old, never as safe mode wanting)
   // (only of stations the workspace has now: one taken out stays in `refused`, nothing reading it again to say otherwise)
   const refusedRows = Object.entries(h.refused).filter(([id]) => stationName.has(id)).map(([id, code]) => ({ station: id, name: stationName.get(id) ?? "", code: !safe && code === "vault_needs_lock" ? "station_old" : code }));
+  // Unresolved teammate personal-lock conflicts (non-actionable status cards only; no teammate override button).
+  const activeStations = activeWorkspaceStations(inner, ws);
+  const memberConflictRows = safe
+    ? []
+    : Object.entries(h.memberConflicts ?? {})
+        .filter(([mSub]) => mSub !== "" && mSub !== sub)
+        .map(([mSub, c]) => {
+          const filteredStations = activeStations === null ? c.stations : c.stations.filter((st) => activeStations.has(st));
+          const names = filteredStations.map((st) => stationName.get(st) || st.slice(0, 8));
+          const info = memberOf(mSub);
+          return {
+            sub: mSub,
+            name: info.ownerName,
+            ...(info.ownerEmail ? { email: info.ownerEmail } : {}),
+            roots: c.roots,
+            stations: filteredStations,
+            stationNames: names,
+            ...(c.incomplete ? { incomplete: true as const } : {}),
+          };
+        })
+        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.sub < b.sub ? -1 : a.sub > b.sub ? 1 : 0));
   // (`locked`: whether the workspace is in safe mode, as the `lock` topic says it; the vault is encrypted either way)
   const base = {
     available: able(inner), locked: safe && !(lock instanceof CoreError), canSign: false, setUp: false, vaults: [] as J[], requests: [] as J[], refused: refusedRows,
+    ...(memberConflictRows.length > 0 ? { memberConflicts: memberConflictRows } : {}),
     ...(baseCode ? { thisDeviceCode: baseCode } : {}),
     thisDeviceText,
     ...(thisDeviceTofuCode ? { thisDeviceTofuCode } : {}),
@@ -5241,7 +5948,12 @@ export class Vaults {
   /// members' boxes on the same device ID); when an existing `device`'s `box` rotated, only update it for a cert
   /// sharing a vault-member owner with the existing key.
   #missing(lock: Checked, v: Vault, device: string | null, target?: { sub?: string; box?: string }): Vouched[] {
-    const memberCerts = certs(this.#inner, this.ws, lock).filter((c) => v.members.includes(c.sub));
+    const h = held(this.#inner, this.ws);
+    const ownerSub = this.#inner.workspaces.owner(this.ws);
+    const activeStations = activeWorkspaceStations(this.#inner, this.ws);
+    const memberCerts = certs(this.#inner, this.ws, lock).filter(
+      (c) => v.members.includes(c.sub) && memberAutoGrantAllowed(h, lock, ownerSub, c.sub, activeStations),
+    );
     const existingByDev = new Map(v.keys.map((k) => [k.cert.device, k.cert]));
     const candidates: Vouched[] = [];
     for (const c of memberCerts) {
@@ -5328,7 +6040,7 @@ export class Vaults {
   /// without prompting again. Each `seq + 1` is held here at once and handed to the new device over the pairing link;
   /// the stations are brought it afterwards (`spreadAll`, each in its own lane), so a slow or stuck station never holds
   /// the pairing up, and one whose lock has not taken the new device yet is brought it again as it is next read.
-  handover(cert: BoxCert, boxPriv: Uint8Array | null, effectiveLock?: Checked, givenSigner?: Signer): Effect.Effect<HandedVault[], CoreError> {
+  handover(cert: BoxCert, boxPriv: Uint8Array | null, effectiveLock?: Checked, givenSigner?: Signer, overrideGenesis?: string): Effect.Effect<HandedVault[], CoreError> {
     const self = this;
     return Effect.gen(function* () {
       const inner = self.#inner;
@@ -5348,19 +6060,22 @@ export class Vaults {
         who = me(lock, signer.id) ?? ready.self;
       }
       const cleanCert = bare({ ...cert, sub: who.sub });
+      const effectiveGenesis = overrideGenesis ?? currentLockGenesis(inner, self.ws, lock);
       const out: HandedVault[] = [];
       const privPub = boxPriv !== null && boxPriv.length === 32 ? boxPublic(boxPriv) : null;
       for (const cur of Object.values(held(inner, self.ws).vaults)) {
         if (cur.deleted || !trusted(lock, cur) || !canManage(lock, cur, who.sub) || !cur.keys.some((k) => k.cert.device === who.device)) continue;
         if (cur.keys.some((k) => k.cert.device === cleanCert.device && k.cert.box === cleanCert.box)) {
-          out.push({ ws: self.ws, vault: cur, cert: cleanCert });
+          out.push({ ws: self.ws, vault: cur, cert: cleanCert, ...(effectiveGenesis !== null ? { genesis: effectiveGenesis } : {}) });
           continue;
         }
         const entry = yield* self.#giving(cur.id)(
           Effect.gen(function* () {
             const v = held(inner, self.ws).vaults[cur.id];
             if (!v || v.deleted || !trusted(lock, v) || !canManage(lock, v, who.sub)) return null;
-            if (v.keys.some((k) => k.cert.device === cleanCert.device && k.cert.box === cleanCert.box)) return { ws: self.ws, vault: v, cert: cleanCert };
+            if (v.keys.some((k) => k.cert.device === cleanCert.device && k.cert.box === cleanCert.box)) {
+              return { ws: self.ws, vault: v, cert: cleanCert, ...(effectiveGenesis !== null ? { genesis: effectiveGenesis } : {}) };
+            }
             let key: Uint8Array | null = keptKey(inner, self.ws, v);
             if (key === null && boxPriv !== null && privPub !== null) {
               const mine = v.keys.find((k) => k.cert.device === who.device);
@@ -5385,9 +6100,14 @@ export class Vaults {
             // is rejected by `vault_ok` so handover must skip this vault rather than diverge from stations).
             if (rules.vault_ok_js(lock, v, next, true, rulesCrypto) !== null) return null;
             const fit = fitsWith(inner, self.ws, lock);
-            change(inner, self.ws, (h) => take(h, next, fit));
+            change(inner, self.ws, (h) => {
+              take(h, next, fit);
+              if (h.vaults[next.id] === next && !isConfirmedVault(h, next)) {
+                recordUnpublishedGenesis(h, next, effectiveGenesis);
+              }
+            });
             spreadAll(inner, self.ws);
-            return { ws: self.ws, vault: next, cert: cleanCert };
+            return { ws: self.ws, vault: next, cert: cleanCert, ...(effectiveGenesis !== null ? { genesis: effectiveGenesis } : {}) };
           }),
         );
         if (entry !== null) out.push(entry);
@@ -5791,8 +6511,15 @@ export class Vaults {
       if (opts?.allowLocalFallback === false) {
         return yield* fail("vault_station_offline", t("core-misc.vault.removeOffline"));
       }
+      const curLock = lockOf(inner, self.ws);
+      const localGenesis = curLock instanceof CoreError ? null : currentLockGenesis(inner, self.ws, curLock);
       yield* cap.commitOrFail(() => {
-        change(inner, self.ws, (h) => take(h, next, fits(inner, self.ws)));
+        change(inner, self.ws, (h) => {
+          take(h, next, fits(inner, self.ws));
+          if (h.vaults[next.id] === next && !isConfirmedVault(h, next) && localGenesis !== null) {
+            recordUnpublishedGenesis(h, next, localGenesis);
+          }
+        });
         spreadAll(inner, self.ws);
       });
       return next;
@@ -7502,11 +8229,15 @@ export class Vaults {
           (v) => !v.deleted && v.scope === "workspace" && (trusted(lock, v) || waitingAs(inner, self.ws, lock, v) !== null),
         );
         if (hasWorkspace) return yield* fail("vault_exists", "a workspace vault already exists");
+        const activeStations = activeWorkspaceStations(inner, self.ws);
         if (opts?.members !== undefined) {
           const seen = new Set<string>();
           memberSubs = [];
           for (const m of opts.members) {
             if (seen.has(m)) continue;
+            if (memberHasConflict(h, lock, who.sub, m, activeStations)) {
+              return yield* fail("vault_member_conflict", t("core-misc.vault.memberConflict", { name: memberDisplayName(inner, self.ws, m) }));
+            }
             if (!lock.members.has(m)) return yield* Effect.fail(CoreError.invalid(`member ${m} is not in workspace`));
             seen.add(m);
             memberSubs.push(m);
@@ -7514,10 +8245,12 @@ export class Vaults {
           if (!seen.has(who.sub)) memberSubs.unshift(who.sub);
         } else {
           const cloudSubs = safeMode(inner, self.ws) ? null : cloudMemberSubs(inner, self.ws);
-          memberSubs = [...lock.members.keys()].filter((m) => m !== "" && (cloudSubs === null || cloudSubs.has(m)));
+          memberSubs = [...lock.members.keys()].filter(
+            (m) => m !== "" && (cloudSubs === null || cloudSubs.has(m)) && !memberHasConflict(h, lock, who.sub, m, activeStations),
+          );
           if (!memberSubs.includes(who.sub)) memberSubs.unshift(who.sub);
         }
-        to = uniqueByDevice(allCerts.filter((c) => memberSubs.includes(c.sub)));
+        to = uniqueByDevice(allCerts.filter((c) => memberSubs.includes(c.sub) && memberAutoGrantAllowed(h, lock, who.sub, c.sub, activeStations)));
       } else {
         memberSubs = [who.sub];
         if (opts?.exactRecipients === undefined) {
@@ -7961,6 +8694,10 @@ export class Vaults {
         let v = yield* self.#vault(lock, vaultId);
         if (v.scope !== "workspace") return yield* fail("vault_not_workspace", "only workspace vaults support managing members");
         if (!canManage(lock, v, who.sub)) return yield* fail("vault_not_admin", t("core-misc.vault.notOwner"));
+        const activeStations = activeWorkspaceStations(inner, self.ws);
+        if (memberHasConflict(held(inner, self.ws), lock, who.sub, memberSub, activeStations)) {
+          return yield* fail("vault_member_conflict", t("core-misc.vault.memberConflict", { name: memberDisplayName(inner, self.ws, memberSub) }));
+        }
         if (!lock.members.has(memberSub)) return yield* fail("vault_invalid", t("core-misc.vault.memberNotOnStation"));
         if (v.members.includes(memberSub)) {
           const keyedDevices = v.keys.filter((k) => certOwners(lock, k.cert, true).includes(memberSub)).length;
@@ -8013,10 +8750,19 @@ export class Vaults {
           }
         }
         const oldKey = yield* self.#key(v, who, false, t("core-misc.vault.reason.unlock", { name: v.name }), false, undefined, cap);
+        const hNow = held(inner, self.ws);
+        const activeNow = activeWorkspaceStations(inner, self.ws);
+        if (memberHasConflict(hNow, lock, who.sub, memberSub, activeNow)) {
+          return yield* fail("vault_member_conflict", t("core-misc.vault.memberConflict", { name: memberDisplayName(inner, self.ws, memberSub) }));
+        }
         const nextMembers = [...v.members, memberSub];
         const { keys: kept } = self.#freshened(lock, v);
         const keptDevices = new Set(kept.map((k) => k.cert.device));
-        const addCerts = uniqueByDevice(certs(inner, self.ws, lock).filter((c) => nextMembers.includes(c.sub) && !keptDevices.has(c.device)));
+        const addCerts = uniqueByDevice(
+          certs(inner, self.ws, lock).filter(
+            (c) => nextMembers.includes(c.sub) && !keptDevices.has(c.device) && memberAutoGrantAllowed(hNow, lock, who.sub, c.sub, activeNow),
+          ),
+        );
         const context = keyContext(self.ws, v.id, v.epoch);
         const wrappedAdd: { cert: BoxCert; wrapped: string }[] = [];
         const addDevices = new Set<string>();
@@ -8095,7 +8841,11 @@ export class Vaults {
         inner.host.randomBytes(newKey);
         const nextEpoch = v.epoch + 1;
         const context = keyContext(self.ws, v.id, nextEpoch);
-        const to = uniqueByDevice(certs(inner, self.ws, lock).filter((c) => nextMembers.includes(c.sub)));
+        const hNow = held(inner, self.ws);
+        const activeNow = activeWorkspaceStations(inner, self.ws);
+        const to = uniqueByDevice(
+          certs(inner, self.ws, lock).filter((c) => nextMembers.includes(c.sub) && memberAutoGrantAllowed(hNow, lock, who.sub, c.sub, activeNow)),
+        );
         const keys: { cert: BoxCert; wrapped: string }[] = [];
         for (const c of to) {
           const cert = bare(c);
@@ -8153,9 +8903,14 @@ export class Vaults {
       if (!canManage(lock, v0, who.sub)) return yield* fail("vault_not_admin", t("core-misc.vault.notOwner"));
       const seen = new Set<string>();
       const nextMembers: string[] = [];
+      const h0 = held(inner, self.ws);
+      const activeStations0 = activeWorkspaceStations(inner, self.ws);
       for (const m of members) {
         if (seen.has(m)) continue;
-        if (!lock.members.has(m)) return yield* Effect.fail(CoreError.invalid(`member ${m} is not in workspace`));
+        if (!v0.members.includes(m) && memberHasConflict(h0, lock, who.sub, m, activeStations0)) {
+          return yield* fail("vault_member_conflict", t("core-misc.vault.memberConflict", { name: memberDisplayName(inner, self.ws, m) }));
+        }
+        if (!v0.members.includes(m) && !lock.members.has(m)) return yield* Effect.fail(CoreError.invalid(`member ${m} is not in workspace`));
         seen.add(m);
         nextMembers.push(m);
       }
@@ -8170,8 +8925,13 @@ export class Vaults {
           const v = yield* self.#vault(lock, id);
           if (v.scope !== "workspace") return yield* fail("vault_not_workspace", "only workspace vaults support managing members");
           if (!canManage(lock, v, who.sub)) return yield* fail("vault_not_admin", t("core-misc.vault.notOwner"));
+          const hNow = held(inner, self.ws);
+          const activeNow = activeWorkspaceStations(inner, self.ws);
           for (const m of nextMembers) {
-            if (!lock.members.has(m)) return yield* Effect.fail(CoreError.invalid(`member ${m} is not in workspace`));
+            if (!v.members.includes(m) && memberHasConflict(hNow, lock, who.sub, m, activeNow)) {
+              return yield* fail("vault_member_conflict", t("core-misc.vault.memberConflict", { name: memberDisplayName(inner, self.ws, m) }));
+            }
+            if (!v.members.includes(m) && !lock.members.has(m)) return yield* Effect.fail(CoreError.invalid(`member ${m} is not in workspace`));
           }
           if (!nextMembers.includes(who.sub)) return yield* Effect.fail(CoreError.invalid("cannot remove yourself from workspace vault"));
           const added = nextMembers.filter((m) => !v.members.includes(m));
@@ -8181,7 +8941,13 @@ export class Vaults {
           if (removed.length === 0) {
             const { keys: kept } = self.#freshened(lock, v);
             const keyedDevices = new Set(kept.map((k) => k.cert.device));
-            const addCerts = uniqueByDevice(certs(inner, self.ws, lock).filter((c) => nextMembers.includes(c.sub) && !keyedDevices.has(c.device)));
+            const hAfter = held(inner, self.ws);
+            const activeAfter = activeWorkspaceStations(inner, self.ws);
+            const addCerts = uniqueByDevice(
+              certs(inner, self.ws, lock).filter(
+                (c) => nextMembers.includes(c.sub) && !keyedDevices.has(c.device) && memberAutoGrantAllowed(hAfter, lock, who.sub, c.sub, activeAfter),
+              ),
+            );
             const context = keyContext(self.ws, v.id, v.epoch);
             const wrappedAdd: { cert: BoxCert; wrapped: string }[] = [];
             const addDevices = new Set<string>();
@@ -8210,7 +8976,11 @@ export class Vaults {
           inner.host.randomBytes(newKey);
           const nextEpoch = v.epoch + 1;
           const context = keyContext(self.ws, v.id, nextEpoch);
-          const to = uniqueByDevice(certs(inner, self.ws, lock).filter((c) => nextMembers.includes(c.sub)));
+          const hAfter = held(inner, self.ws);
+          const activeAfter = activeWorkspaceStations(inner, self.ws);
+          const to = uniqueByDevice(
+            certs(inner, self.ws, lock).filter((c) => nextMembers.includes(c.sub) && memberAutoGrantAllowed(hAfter, lock, who.sub, c.sub, activeAfter)),
+          );
           const keys: { cert: BoxCert; wrapped: string }[] = [];
           for (const c of to) {
             const cert = bare(c);
@@ -8310,9 +9080,28 @@ export class Vaults {
       const { lock, self: who } = yield* self.#ready();
       const v = yield* self.#vault(lock, id);
       if (!canManage(lock, v, who.sub)) return yield* fail("vault_not_owner", t("core-misc.vault.notOwner"));
+      const hNow = held(inner, self.ws);
+      const activeNow = activeWorkspaceStations(inner, self.ws);
       let effectiveTarget = target;
+      if (effectiveTarget?.sub !== undefined && memberHasConflict(hNow, lock, who.sub, effectiveTarget.sub, activeNow)) {
+        return yield* fail("vault_member_conflict", t("core-misc.vault.memberConflict", { name: memberDisplayName(inner, self.ws, effectiveTarget.sub) }));
+      }
       if (device !== null) {
-        const memberCerts = certs(inner, self.ws, lock).filter((c) => v.members.includes(c.sub) && c.device === device);
+        const memberCerts = certs(inner, self.ws, lock).filter(
+          (c) => v.members.includes(c.sub) && c.device === device && memberAutoGrantAllowed(hNow, lock, who.sub, c.sub, activeNow),
+        );
+        if (memberCerts.length === 0) {
+          for (const mSub of v.members) {
+            if (!memberHasConflict(hNow, lock, who.sub, mSub, activeNow)) continue;
+            const roots = hNow.memberVerifiedRoots?.[mSub] ?? {};
+            for (const chain of Object.values(roots)) {
+              const folded = foldValidMemberChain(mSub, self.ws, chain);
+              if (folded !== null && folded.deviceIds.includes(device)) {
+                return yield* fail("vault_member_conflict", t("core-misc.vault.memberConflict", { name: memberDisplayName(inner, self.ws, mSub) }));
+              }
+            }
+          }
+        }
         const existing = v.keys.find((k) => k.cert.device === device)?.cert;
         const existingHeldByMember = existing !== undefined && memberCerts.some((m) => m.box === existing.box);
         const matching = memberCerts.filter((c) =>

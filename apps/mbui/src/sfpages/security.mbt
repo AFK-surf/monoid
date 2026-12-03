@@ -84,6 +84,8 @@ pub fn security_node(
           // the core's `ownStep`, FB-99)
           if flag(field(l, "me"), "ownStep") {
             out.push("own-step")
+          } else if text(field(l, "me"), "confirmText") != "" {
+            out.push("confirm-signer")
           }
           out.push("off")
           pending_keys(l, out)

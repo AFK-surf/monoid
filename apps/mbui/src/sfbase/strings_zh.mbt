@@ -3755,6 +3755,8 @@ let zh : Map[String, String] = {
   "web-pages.vault.lockCodeCopied": "已复制密钥库核对码",
   "web-pages.vault.lockCodeNote": "其他预登记设备确认加入时请核对此码",
   "web-pages.vault.lockCodeTitle": "密钥库核对码",
+  "web-pages.vault.memberConflict.title": "等待成员确认受信任设备",
+  "web-pages.vault.memberConflict.words": "各 station 对 {name} 的受信任设备记录不一致，已暂停向 {name} 共享密钥。等待 {name} 在其设备上确认后即可恢复。",
   "web-pages.vault.members.approve": "通过",
   "web-pages.vault.members.approveWhat": "通过加入申请",
   "web-pages.vault.members.approved": "已通过并拉入团队密钥库",

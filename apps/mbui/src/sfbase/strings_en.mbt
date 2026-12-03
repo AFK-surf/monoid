@@ -3786,6 +3786,8 @@ let en : Map[String, String] = {
   "web-pages.vault.lockCodeCopied": "Vault code copied",
   "web-pages.vault.lockCodeNote": "Compare this code when confirming on your other devices",
   "web-pages.vault.lockCodeTitle": "Vault verification code",
+  "web-pages.vault.memberConflict.title": "Waiting for trusted device confirmation",
+  "web-pages.vault.memberConflict.words": "Your stations disagree on {name}’s trusted devices, so sharing with {name} is paused. Waiting for {name} to confirm on their device.",
   "web-pages.vault.members.approve": "Approve",
   "web-pages.vault.members.approveWhat": "approve join request",
   "web-pages.vault.members.approved": "Approved and added to workspace vault",

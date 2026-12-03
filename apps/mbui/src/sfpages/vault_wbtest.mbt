@@ -2963,3 +2963,21 @@ test "personal lock approval screen with nobody to ask offers to begin anew at o
     assert_true(faults.is_empty(), msg="\{with_approvers} 320x640 @1.3: " + faults.join(" | "))
   }
 }
+
+///|
+test "密钥, at each width and with either hand, a teammate's trusted devices disagree across stations: non-actionable status card only" {
+  for case in page_cases {
+    let (w, platform) = case
+    let t = setting_tester(Vault, w, platform~, mode="settings-vault-member-conflict")
+    t.run_for(@ui.move_most_ms)
+    let at = "\{w} platform \{platform}"
+    let words = "各 station 对 Bob 的受信任设备记录不一致，已暂停向 Bob 共享密钥。等待 Bob 在其设备上确认后即可恢复。"
+    assert_true(t.find("等待成员确认受信任设备") is Some(_), msg=at)
+    assert_true(t.find(words) is Some(_), msg=at)
+    // Non-actionable: no teammate confirm button or verification code box
+    assert_true(t.query(Button, label="确认") is None, msg=at)
+    let faults = t.audit()
+    assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+  }
+}
+

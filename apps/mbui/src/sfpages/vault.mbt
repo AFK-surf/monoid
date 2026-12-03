@@ -230,6 +230,44 @@ fn vault_pending_recovery_node(b : @view.View, core : Core, ws : () -> String, v
   })
 }
 
+fn vault_member_conflict_subs(v : Json?) -> Array[String] {
+  let subs : Array[String] = []
+  for row in items(v, "memberConflicts") {
+    let sub = text(Some(row), "sub")
+    if sub != "" {
+      subs.push(sub)
+    }
+  }
+  subs
+}
+
+fn vault_member_conflict_entry(v : Json?, sub : String) -> Json? {
+  for row in items(v, "memberConflicts") {
+    if text(Some(row), "sub") == sub {
+      return Some(row)
+    }
+  }
+  None
+}
+
+fn vault_member_conflict_node(
+  b : @view.View,
+  v : () -> Json?,
+  sub : String,
+) -> Unit {
+  let name = fn() {
+    let n = text(vault_member_conflict_entry(v(), sub), "name")
+    if n != "" { n } else { sub }
+  }
+  @sf.page_card_node(b, fn(k) {
+    @sf.card_lines_node(
+      k,
+      fn() { @sf.t("web-pages.vault.memberConflict.title") },
+      words=fn() { @sf.t("web-pages.vault.memberConflict.words", args=[("name", name())]) },
+    )
+  })
+}
+
 fn vault_library_keys(v : Json?) -> Array[String] {
   let plain = flag(v, "plain")
   let vaults = items(v, "vaults")
@@ -239,6 +277,11 @@ fn vault_library_keys(v : Json?) -> Array[String] {
   }
   if !plain && flag(v, "recoveryLost") {
     out.push("recovery-lost")
+  }
+  if !plain {
+    for sub in vault_member_conflict_subs(v) {
+      out.push("member-conflict/" + sub)
+    }
   }
   if items(v, "requests").length() > 0 {
     out.push("requests")
@@ -307,6 +350,10 @@ fn vault_library_block(
   match key {
     "pending-recovery" => vault_pending_recovery_node(b, core, ws, v)
     "recovery-lost" => @sf.page_card_node(b, fn(k) { @sf.card_lines_node(k, fn() { @sf.t("web-pages.vault.recoveryLost") }) })
+    k if k.has_prefix("member-conflict/") => {
+      let sub = k.exact_view(start=16).to_owned()
+      vault_member_conflict_node(b, v, sub)
+    }
     "recover-replaced" =>
       @sf.group_node(b, fn(g) {
         @sf.link_row_node(
