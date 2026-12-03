@@ -3121,3 +3121,323 @@ test "f6a_p1_1_commit_rig_due_stops_all_in_rig_only_and_leaves_workspace_in_mixe
   test_wd_assert(leave2.length() == 1 && leave2[0].0 == "ws-home" && leave2[0].1, "mixed-mode must leave ws-home with is_home=true")
   test_wd_assert(clear2.length() == 1 && clear2[0] == "ws-home", "mixed-mode must clear rig grants for ws-home")
 }
+
+test "PR10067: mixed-mode unpinned joined rig dispatches rig.added via live is_rig_workspace, rejects forged add on bootstrap, persists pending lock" {
+  let now_s : Int64 = 1796000000L
+  let now_ms : Int64 = now_s * 1000L
+  let (_, st_pub, _) = test_wd_seed(181)
+  let (lin_seed, lin_pub, _) = test_wd_seed(182)
+  let (forger_seed, forger_pub, _) = test_wd_seed(183)
+  let (_, peer_st, _) = test_wd_seed(184)
+  let (lin_gen, lin_gen_h) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
+  let ws_home = "ws-home-boot"
+  let ws_join = "ws-joined-unpinned"
+  let target_lock_hash = rsec_hex_repeat("5a", 32)
+
+  let mfs = MemCloudFs::new()
+  let ops_mem = MemFs::new()
+  let cs = station_cloud::CloudState::{
+    provider: None, origin: "https://app.still.fail", station: st_pub, workspace: ws_home,
+    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, name: "box",
+    relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
+    relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
+    grant_keys: base_codec::json_obj([]), peers: [], revocations: [], gateway_keys: None,
+    removed_at: None, removed_code: None,
+    joined: [
+      station_cloud::Joined::{
+        workspace: ws_join,
+        workspace_name: "Team",
+        workspace_emoji: None,
+        workspace_icon: None,
+        name: "rig-a",
+        peers: [rsec_peer_json(peer_st, "peer-a")],
+        revocations: [],
+        locked: true,
+        rigs: None,
+        ways: None,
+        rig: Some(station_cloud::RigSelf::{
+          owner: "sub-lin",
+          owner_email: "lin@example.com",
+          owner_name: "Lin",
+          person: lin_gen_h,
+        }),
+      },
+    ],
+    rigs: [], ways: None, rig: None, rig_pending: Map::new(), full_pending: Map::new(), rig_due: [],
+  }
+  test_wd_assert(station_cloud::write_state("/pr10067-mixed", cs, mfs.as_fs()) is Ok(_), "write_state")
+  let cloud = station_cloud::CloudStore::open("/pr10067-mixed", mfs.as_fs())
+  // Note: static `rig_workspaces: []` intentionally empty (simulating unpinned joined rig excluded from startup
+  // `rig_memberships`); live `wire_whole_rig_persistence` MUST route `rig.added` / `rig.proof` to `self.rig`!
+  let cfg = station_whole::WholeCoreConfig::{
+    station_id: st_pub, station_build: "0.1.0", data_dir: "/pr10067-mixed", drive_roots: [], drive_protected: [],
+    assets_dir: "/pr10067-mixed/assets", runner_bin: "", mcp_port: 0, home_workspace: ws_home,
+    allowed_workspaces: [ws_home], rig_workspaces: [],
+    rig_owner_email: "", rig_owner_name: "", rig_person_lock_id: "",
+  }
+  let core = test_init_pre_handover_with_deps(
+    cfg, MemDriveFs::new().fs(), None, test_noop_fs(), test_noop_proc_backend(),
+    fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) }, None, fn() -> Int64 { now_ms }, held_rig=false,
+  )
+  wire_whole_rig_persistence(core, cloud, ops_mem.ops(), "/pr10067-mixed", "/", 99)
+
+  // 1. Forged self-signed `rig.added` with `require_person_trust=true` MUST be rejected and NOT persisted!
+  let forged_add = wa1_make_rig_stmt(
+    forger_seed, forger_pub, station_rig::Kind::Add,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws_join)), ("rig", form::Json::Str(st_pub)),
+      ("sub", form::Json::Str("sub-lin")), ("at", form::Json::Num(now_s.to_double())),
+      ("lock", form::Json::Str(target_lock_hash)),
+    ]),
+  )
+  let forged_params = form::Json::Obj([("signed", forged_add), ("chain", form::Json::Arr([lin_gen]))])
+  match core.handle_peer_rpc(peer_st, ws_join, "rig.added", forged_params, now_ms, require_person_trust=true) {
+    Ok(_) => panic("forged rig.added must be refused on bootstrap path")
+    Err(_) => ()
+  }
+  test_wd_assert(core.rig.grants.proof(ws_join) is None, "forged add must not persist proof")
+
+  // 2. Owner-signed `rig.added` succeeds, saves proof, and writes joined pending lock file!
+  let valid_add = wa1_make_rig_stmt(
+    lin_seed, lin_pub, station_rig::Kind::Add,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws_join)), ("rig", form::Json::Str(st_pub)),
+      ("sub", form::Json::Str("sub-lin")), ("at", form::Json::Num(now_s.to_double())),
+      ("lock", form::Json::Str(target_lock_hash)),
+    ]),
+  )
+  let valid_params = form::Json::Obj([("signed", valid_add), ("chain", form::Json::Arr([lin_gen]))])
+  match core.handle_peer_rpc(peer_st, ws_join, "rig.added", valid_params, now_ms, require_person_trust=true) {
+    Ok(_) => ()
+    Err(e) => panic("owner-signed rig.added on unpinned joined rig failed: " + e)
+  }
+  test_wd_assert(core.rig.grants.proof(ws_join) is Some(_), "valid proof stored")
+  let pending_path = station_cloud::joined_pending_path("/pr10067-mixed", ws_join, sep="/")
+  test_wd_assert(ops_mem.find_idx(pending_path) >= 0, "joined pending lock hash persisted to disk")
+
+  // 3. Subsequent forged `rig.added` with `require_person_trust=true` MUST NOT overwrite the valid stored proof!
+  match core.handle_peer_rpc(peer_st, ws_join, "rig.added", forged_params, now_ms, require_person_trust=true) {
+    Ok(_) => panic("subsequent forged rig.added must fail")
+    Err(_) => ()
+  }
+  match core.rig.grants.proof(ws_join) {
+    Some(saved) => {
+      test_wd_assert(saved.sig.key == "ed25519:" + lin_pub, "valid owner proof must remain intact")
+    }
+    None => panic("valid proof lost")
+  }
+}
+
+test "PR10067: bootstrap lock sync hides local logs/bodies, rejects workspace-chain/read methods, and blocks personal-log forks" {
+  let now_s : Int64 = 1796000000L
+  let (_, st_pub, _) = test_wd_seed(185)
+  let (lin_seed, lin_pub, _) = test_wd_seed(186)
+  let (_, dev2_pub, _) = test_wd_seed(187)
+  let (_, dev3_pub, _) = test_wd_seed(188)
+  let (_, peer_boot, _) = test_wd_seed(189)
+  let ws = "ws-boot-lock"
+  let (lin_gen, lin_gen_h) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
+  let sign_p = fn(seq : Int, prev : String, dev_pub : String, label : String, at_s : Int64) -> form::Json {
+    test_wd_sign_entry(lin_seed, lin_pub, [
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str("person:sub-lin")),
+      ("seq", form::Json::Num(seq.to_double())),
+      ("prev", form::Json::Str(prev)),
+      ("at", form::Json::Num(at_s.to_double())),
+      ("kind", form::Json::Str("device")),
+      ("body", form::Json::Obj([
+        ("key", form::Json::Str("ed25519:" + dev_pub)),
+        ("id", form::Json::Str(dev_pub)),
+        ("label", form::Json::Str(label)),
+        ("sign_key", form::Json::Str("ed25519:" + dev_pub)),
+      ])),
+    ])
+  }
+  let e1 = sign_p(1, lin_gen_h, dev2_pub, "main-1", now_s + 10L)
+  let e1_h = station_cloud::hash_of_entry(e1)
+  // Competing longer fork branching off genesis (seq 1 + seq 2)
+  let f1 = sign_p(1, lin_gen_h, dev3_pub, "fork-1", now_s + 20L)
+  let f1_h = station_cloud::hash_of_entry(f1)
+  let f2 = sign_p(2, f1_h, dev2_pub, "fork-2", now_s + 30L)
+
+  let cloud = r2_make_cloud_with_ws(ws, st_pub, "/pr10067-boot-sync")
+  // 1. Fresh log via bootstrap `lock.person.offer` succeeds (head-only from genesis)!
+  let offer_main = base_codec::json_obj([
+    ("method", base_codec::json_str("lock.person.offer")),
+    ("genesis", base_codec::json_str(lin_gen_h)),
+    ("entries", base_codec::json_arr([station_rules_bridge::form_to_base(lin_gen), station_rules_bridge::form_to_base(e1)])),
+  ])
+  match handle_whole_peer_lock_sync(cloud, None, ws, peer_boot, offer_main, now_s.to_double(), bootstrap=true) {
+    Ok(res) => {
+      let taken = match base_codec::json_get(res, "taken") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => -1 }
+      test_wd_assert(taken == 2, "bootstrap lock.person.offer must ingest fresh chain from genesis")
+    }
+    Err(e) => panic("bootstrap lock.person.offer failed: " + e)
+  }
+
+  // 2. Competing longer fork via bootstrap `lock.person.offer` MUST take 0 entries and NOT switch head!
+  let offer_fork = base_codec::json_obj([
+    ("method", base_codec::json_str("lock.person.offer")),
+    ("genesis", base_codec::json_str(lin_gen_h)),
+    ("entries", base_codec::json_arr([
+      station_rules_bridge::form_to_base(lin_gen),
+      station_rules_bridge::form_to_base(f1),
+      station_rules_bridge::form_to_base(f2),
+    ])),
+  ])
+  match handle_whole_peer_lock_sync(cloud, None, ws, peer_boot, offer_fork, now_s.to_double(), bootstrap=true) {
+    Ok(res) => {
+      let taken = match base_codec::json_get(res, "taken") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => -1 }
+      test_wd_assert(taken == 0, "bootstrap fork offer must take 0 entries")
+    }
+    Err(e) => panic("unexpected error on fork offer: " + e)
+  }
+  let mut active_head = ""
+  for i in 0..<cloud.person_chains.length() {
+    if cloud.person_chains[i].0 == lin_gen_h {
+      let es = cloud.person_chains[i].1
+      active_head = station_cloud::hash_of_entry(es[es.length() - 1])
+    }
+  }
+  test_wd_assert(active_head == e1_h, "bootstrap fork must never switch active person-chain head")
+
+  // 3. Bootstrap `lock.person.kept` and `lock.bodies.kept` reveal nothing; workspace-chain & read methods return NOT_GIVEN.
+  match handle_whole_peer_lock_sync(cloud, None, ws, peer_boot, base_codec::json_obj([("method", base_codec::json_str("lock.person.kept"))]), now_s.to_double(), bootstrap=true) {
+    Ok(res) => test_wd_assert(base_codec::json_stringify(res) == "{\"logs\":{}}", "bootstrap lock.person.kept must return empty logs")
+    Err(e) => panic("bootstrap lock.person.kept failed: " + e)
+  }
+  match handle_whole_peer_lock_sync(cloud, None, ws, peer_boot, base_codec::json_obj([("method", base_codec::json_str("lock.bodies.kept"))]), now_s.to_double(), bootstrap=true) {
+    Ok(res) => test_wd_assert(base_codec::json_stringify(res) == "{\"hashes\":[]}", "bootstrap lock.bodies.kept must return empty hashes")
+    Err(e) => panic("bootstrap lock.bodies.kept failed: " + e)
+  }
+  for m in ["lock.head", "lock.kept", "lock.get", "lock.put", "lock.offer", "lock.person.get", "lock.bodies.get"] {
+    match handle_whole_peer_lock_sync(cloud, None, ws, peer_boot, base_codec::json_obj([("method", base_codec::json_str(m))]), now_s.to_double(), bootstrap=true) {
+      Err(e) => test_wd_assert(e == station_mesh::NOT_GIVEN, "bootstrap must refuse " + m + " with NOT_GIVEN")
+      Ok(_) => panic("bootstrap must not answer " + m)
+    }
+  }
+}
+
+test "PR10067: pure rig dispatch_rig_peer_rpc_ext handles LockSyncBootstrap (lock.person/bodies) and BusBootstrap (owner-verified rig.added)" {
+  let now_s : Int64 = 1796000000L
+  let now_ms : Int64 = now_s * 1000L
+  let (_, st_pub, _) = test_wd_seed(191)
+  let (lin_seed, lin_pub, _) = test_wd_seed(192)
+  let (forger_seed, forger_pub, _) = test_wd_seed(193)
+  let (_, peer_boot, _) = test_wd_seed(194)
+  let ws = "ws-pure-boot"
+  let (lin_gen, lin_gen_h) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
+  let cloud = r2_make_cloud_with_ws(ws, st_pub, "/pr10067-pure")
+  let rig = wa1_make_test_rig(ws, st_pub, "sub-lin", lin_gen_h, true, now_ms)
+  let roster = station_mesh::CloudRoster::{
+    origin: "https://app.still.fail",
+    station_id: st_pub,
+    peers_current: true,
+    stillfail_relays: [],
+    memberships: [
+      station_mesh::WorkspaceMembership::{
+        workspace: ws,
+        name: "pure-rig",
+        home: true,
+        is_rig_here: true,
+        waiting: true,
+        peers: [],
+        unprotected: [station_mesh::PeerInfo::{ id: peer_boot, name: "post-move" }],
+        rigs: [],
+        rigs_named: [],
+      },
+    ],
+    moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
+  }
+  let hooks = RigDispatchHooks::{
+    on_lock_sync: fn(w : String, p : String, req : base_codec::Json, boot : Bool) -> Result[base_codec::Json, String] {
+      handle_whole_peer_lock_sync(cloud, None, w, p, req, now_s.to_double(), bootstrap=boot)
+    },
+    on_ways_sync: fn(_w, _r) { Err("unused") },
+    on_vault_exec: fn(_r) { Err("unused") },
+    on_vault_revoke: fn(_p, _i) {},
+    take_grants_write_err: fn() { None },
+    read_under_hook: None,
+    write_under_hook: None,
+    open_ro_under_hook: None,
+    pread_ro_hook: None,
+    close_ro_hook: None,
+    unlink_under_hook: None,
+    clone_file_hook: None,
+    clone_verified_hook: None,
+    find_donors_hook: None,
+  }
+  let jm = station_jobs::JobManager::new(
+    "/pr10067-pure",
+    test_noop_fs(),
+    test_noop_proc_backend(),
+    "http://127.0.0.1:4750/jobs/notify",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+  let remote = station_jobs::RemoteManager::new(
+    "/pr10067-pure",
+    test_noop_fs(),
+    jm,
+    station_jobs::noop_remote_callbacks(),
+  )
+  let incoming = station_vault::IncomingRegistry::new()
+  let vgrants = station_vault::GrantStore::new()
+  let mk_env = fn(req : base_codec::Json) -> station_mesh::PeerRequestEnvelope {
+    station_mesh::PeerRequestEnvelope::{ workspace: ws, request: req, has_bytes: false }
+  }
+
+  // 1. Pure rig bootstrap lock.person.offer ingests root log via shared handle_whole_peer_lock_sync!
+  let offer_req = base_codec::json_obj([
+    ("method", base_codec::json_str("lock.person.offer")),
+    ("genesis", base_codec::json_str(lin_gen_h)),
+    ("entries", base_codec::json_arr([station_rules_bridge::form_to_base(lin_gen)])),
+  ])
+  match dispatch_rig_peer_rpc_ext(roster, peer_boot, mk_env(offer_req), None, false, rig, remote, incoming, vgrants, fn() { base_codec::json_obj([]) }, hooks, now_ms) {
+    Ok(rep) => {
+      let taken = match base_codec::json_get(rep.json, "taken") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => -1 }
+      test_wd_assert(taken == 1, "pure rig LockSyncBootstrap must ingest lock.person.offer")
+    }
+    Err(e) => panic("pure rig lock.person.offer failed: " + e)
+  }
+  // 2. Pure rig bootstrap refuses lock.get / lock.person.get with NOT_GIVEN.
+  match dispatch_rig_peer_rpc_ext(roster, peer_boot, mk_env(base_codec::json_obj([("method", base_codec::json_str("lock.person.get"))])), None, false, rig, remote, incoming, vgrants, fn() { base_codec::json_obj([]) }, hooks, now_ms) {
+    Err(e) => test_wd_assert(e == station_mesh::NOT_GIVEN, "pure rig bootstrap must refuse lock.person.get")
+    Ok(_) => panic("pure rig bootstrap must not answer lock.person.get")
+  }
+  // 3. Pure rig BusBootstrap rejects forged rig.added without persisting, and accepts owner-signed rig.added!
+  let forged_add = wa1_make_rig_stmt(
+    forger_seed, forger_pub, station_rig::Kind::Add,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(st_pub)),
+      ("sub", form::Json::Str("sub-lin")), ("at", form::Json::Num(now_s.to_double())),
+    ]),
+  )
+  let forged_env = mk_env(base_codec::json_obj([
+    ("method", base_codec::json_str("rig.added")),
+    ("signed", station_rules_bridge::form_to_base(forged_add)),
+    ("chain", base_codec::json_arr([station_rules_bridge::form_to_base(lin_gen)])),
+  ]))
+  match dispatch_rig_peer_rpc_ext(roster, peer_boot, forged_env, None, false, rig, remote, incoming, vgrants, fn() { base_codec::json_obj([]) }, hooks, now_ms) {
+    Ok(_) => panic("pure rig BusBootstrap must reject forged rig.added")
+    Err(_) => test_wd_assert(rig.grants.proof(ws) is None, "forged rig.added must not persist proof")
+  }
+  let valid_add = wa1_make_rig_stmt(
+    lin_seed, lin_pub, station_rig::Kind::Add,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(st_pub)),
+      ("sub", form::Json::Str("sub-lin")), ("at", form::Json::Num(now_s.to_double())),
+    ]),
+  )
+  let valid_env = mk_env(base_codec::json_obj([
+    ("method", base_codec::json_str("rig.added")),
+    ("signed", station_rules_bridge::form_to_base(valid_add)),
+    ("chain", base_codec::json_arr([station_rules_bridge::form_to_base(lin_gen)])),
+  ]))
+  match dispatch_rig_peer_rpc_ext(roster, peer_boot, valid_env, None, false, rig, remote, incoming, vgrants, fn() { base_codec::json_obj([]) }, hooks, now_ms) {
+    Ok(_) => test_wd_assert(rig.grants.proof(ws) is Some(_), "owner-signed rig.added persisted via BusBootstrap")
+    Err(e) => panic("pure rig owner-signed rig.added failed: " + e)
+  }
+}

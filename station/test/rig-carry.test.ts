@@ -174,7 +174,7 @@ test("what its person signed (rig_outbox) is brought again with a backoff, in or
   w.rigUp(true);
   await w.clock.begun(1);
   await w.pass(CARRY_RETRY_MS[0]);
-  assert.deepEqual(w.reached, ["rig.revoke", "rig.device", "rig.added", "rig.settings", "rig.grant"]);
+  assert.deepEqual(w.reached, ["rig.added", "rig.revoke", "rig.device", "rig.settings", "rig.grant"]);
   assert.equal(w.outbox.has(WS, RIG.id), false);
   assert.equal(w.requests.get(id)!.delivered, true);
   assert.equal(w.carry.armed(), 0);
@@ -237,4 +237,30 @@ test("transient waiting/startup refusals keep rig_outbox rows and grants queued 
   assert.equal(w.requests.get(id)!.delivered, true);
   assert.equal(w.carry.armed(), 0);
   await w.time.close();
+});
+
+test("rig_outbox delivers queued added ahead of earlier settings so rig-pinning is never head-of-line blocked", async () => {
+  const db = new DatabaseSync(":memory:");
+  const delivered: string[] = [];
+  let pinned = false;
+  const outbox = new RigOutbox(
+    db,
+    async (_rig, request) => {
+      if (request.method === "rig.added") {
+        delivered.push("rig.added");
+        pinned = true;
+        return { ok: true };
+      }
+      if (!pinned) throw new PeerRefused(NOT_GIVEN);
+      delivered.push(String(request.method));
+      return { ok: true };
+    },
+    () => {},
+  );
+  // Queue settings BEFORE added while rig is still in rig-pinning (refuses settings with NOT_GIVEN).
+  outbox.queue(WS, RIG.id, "settings", { signed: "s1" });
+  outbox.queue(WS, RIG.id, "added", { signed: "a1" });
+  assert.equal(await outbox.flush(WS, RIG.id), true, "added is flushed first, unblocking settings immediately");
+  assert.deepEqual(delivered, ["rig.added", "rig.settings"]);
+  assert.equal(outbox.has(WS, RIG.id), false);
 });

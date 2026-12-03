@@ -90,7 +90,8 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
       // Peer sync routes authenticated by `station_mesh::route_incoming_peer`:
       // `lock.*`, `ways.*`, `stationMarks.*`, and `meshScopes.*`/`meshRelays.*`.
       match auth.route {
-        station_mesh::PeerRouteTarget::LockSync(sync_ws) => {
+        station_mesh::PeerRouteTarget::LockSync(sync_ws) | station_mesh::PeerRouteTarget::LockSyncBootstrap(sync_ws) => {
+          let is_bootstrap = auth.route is station_mesh::PeerRouteTarget::LockSyncBootstrap(_)
           let verify_cb = Some(station_cloud::shell_verifier_of_client(ctx.shell_client))
           let is_mut = is_mutating_lock_peer_rpc(method)
           let before_head = if is_mut {
@@ -98,7 +99,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
           } else {
             ""
           }
-          match handle_whole_peer_lock_sync(ctx.cloud, verify_cb, sync_ws, auth.remote_id, req, now_secs_sync) {
+          match handle_whole_peer_lock_sync(ctx.cloud, verify_cb, sync_ws, auth.remote_id, req, now_secs_sync, bootstrap=is_bootstrap) {
             Ok(res_j) => {
               if is_mut {
                 let after_head = form::json_stringify(lock_http_head_json(ctx.cloud, lock_http_joined_ws(ctx.cloud, sync_ws)))
@@ -108,6 +109,25 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
                 }
               }
               let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+              ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+            }
+            Err(msg) => {
+              let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+              ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+            }
+          }
+          return
+        }
+        station_mesh::PeerRouteTarget::BusBootstrap(boot_ws) => {
+          let params_form = station_rules_bridge::base_to_form(req)
+          match st.core.handle_peer_rpc(auth.remote_id, boot_ws, method, params_form, now_w, require_person_trust=true) {
+            Ok(res_form) => {
+              if method == "rig.added" {
+                let (_, online) = ctx.current_front_and_online()
+                self.on_cloud_changed(ctx, now_w / 1000L, now_w, online)
+              }
+              let res_base = station_rules_bridge::form_to_base(res_form)
+              let reply_b = station_mesh::encode_peer_answer_ok(res_base, false, v2_bytes)
               ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
             }
             Err(msg) => {

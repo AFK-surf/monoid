@@ -186,7 +186,9 @@ export class RigOutbox {
     if (going === undefined) {
       going = (async () => {
         for (;;) {
-          const row = this.#db.prepare("SELECT n, kind, body FROM rig_outbox WHERE ws = ? AND rig = ? ORDER BY n LIMIT 1").get(ws, rig) as { n: number; kind: string; body: string } | undefined;
+          // Deliver `added` ahead of other queued messages so a rig in `rig-pinning` or `waiting` (which only accepts
+          // `rig.added`/`rig.proof`) is never deadlocked behind an earlier `settings`/`revoke`/`device`/`release` row.
+          const row = this.#db.prepare("SELECT n, kind, body FROM rig_outbox WHERE ws = ? AND rig = ? ORDER BY (kind != 'added'), n LIMIT 1").get(ws, rig) as { n: number; kind: string; body: string } | undefined;
           if (row === undefined) return true;
           try {
             await this.#ask(rig, { method: `rig.${row.kind}`, workspace: ws, ...JSON.parse(row.body) });

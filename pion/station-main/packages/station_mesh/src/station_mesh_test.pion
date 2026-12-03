@@ -961,30 +961,29 @@ test "route_incoming_peer bootstraps post-move waiting peers and joined-rig pinn
     }
   }
 
-  // 1. Moved-chain waiting rig: post-move peer (in unprotected) can send lock.* and rig.added/rig.proof, NOT describe/settings/ways.
+  // 1. Moved-chain waiting rig: post-move peer (in unprotected) gets LockSyncBootstrap for head-only person/bodies
+  //    sync and BusBootstrap for rig.added/rig.proof, NOT workspace-chain lock.*, read lock.*.get, describe, settings, or ways.
   match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", "lock.person.kept"), true, false) {
-    Ok(PeerRouteTarget::LockSync(ws)) => assert(ws == "ws-moved")
-    _ => panic("expected LockSync for lock.person.kept while waiting")
+    Ok(PeerRouteTarget::LockSyncBootstrap(ws)) => assert(ws == "ws-moved")
+    _ => panic("expected LockSyncBootstrap for lock.person.kept while waiting")
   }
   match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", "lock.bodies.offer"), false, false) {
-    Ok(PeerRouteTarget::LockSync(ws)) => assert(ws == "ws-moved")
-    _ => panic("expected LockSync for lock.bodies.offer while waiting")
+    Ok(PeerRouteTarget::LockSyncBootstrap(ws)) => assert(ws == "ws-moved")
+    _ => panic("expected LockSyncBootstrap for lock.bodies.offer while waiting")
   }
   match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", "rig.added"), true, false) {
-    Ok(PeerRouteTarget::BusLocal(ws)) => assert(ws == "ws-moved")
-    _ => panic("expected BusLocal for rig.added while waiting")
+    Ok(PeerRouteTarget::BusBootstrap(ws)) => assert(ws == "ws-moved")
+    _ => panic("expected BusBootstrap for rig.added while waiting")
   }
   match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", "rig.proof"), true, false) {
-    Ok(PeerRouteTarget::BusLocal(ws)) => assert(ws == "ws-moved")
-    _ => panic("expected BusLocal for rig.proof while waiting")
+    Ok(PeerRouteTarget::BusBootstrap(ws)) => assert(ws == "ws-moved")
+    _ => panic("expected BusBootstrap for rig.proof while waiting")
   }
-  match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", "rig.settings"), true, false) {
-    Err(e) => assert(e == NOT_GIVEN)
-    Ok(_) => panic("expected NOT_GIVEN for rig.settings while waiting")
-  }
-  match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", "ways.get"), true, false) {
-    Err(e) => assert(e == NOT_GIVEN)
-    Ok(_) => panic("expected NOT_GIVEN for ways.get while waiting")
+  for m in ["lock.head", "lock.kept", "lock.get", "lock.put", "lock.offer", "lock.person.get", "lock.bodies.get", "rig.settings", "ways.get"] {
+    match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", m), true, false) {
+      Err(e) => assert(e == NOT_GIVEN)
+      Ok(_) => panic("expected NOT_GIVEN for " + m + " from unverified bootstrap peer")
+    }
   }
   // Outsider not listed in ws-moved is still rejected as outside workspace.
   match route_incoming_peer(cloud, "peer-outsider", mk_env("ws-moved", "rig.added"), true, false) {
@@ -992,14 +991,14 @@ test "route_incoming_peer bootstraps post-move waiting peers and joined-rig pinn
     Ok(_) => panic("expected outside workspace refusal for outsider")
   }
 
-  // 2. Joined rig awaiting lock pin (`ws-pin`): listed peer can ONLY send rig.added / rig.proof, NOT lock.* or rig.settings.
+  // 2. Joined rig awaiting lock pin (`ws-pin`): listed peer can ONLY send rig.added / rig.proof (BusBootstrap), NOT lock.* or rig.settings.
   match route_incoming_peer(cloud, "peer-pin", mk_env("ws-pin", "rig.added"), true, false) {
-    Ok(PeerRouteTarget::BusLocal(ws)) => assert(ws == "ws-pin")
-    _ => panic("expected BusLocal for rig.added while rig-pinning")
+    Ok(PeerRouteTarget::BusBootstrap(ws)) => assert(ws == "ws-pin")
+    _ => panic("expected BusBootstrap for rig.added while rig-pinning")
   }
   match route_incoming_peer(cloud, "peer-pin", mk_env("ws-pin", "rig.proof"), false, false) {
-    Ok(PeerRouteTarget::BusLocal(ws)) => assert(ws == "ws-pin")
-    _ => panic("expected BusLocal for rig.proof while rig-pinning")
+    Ok(PeerRouteTarget::BusBootstrap(ws)) => assert(ws == "ws-pin")
+    _ => panic("expected BusBootstrap for rig.proof while rig-pinning")
   }
   match route_incoming_peer(cloud, "peer-pin", mk_env("ws-pin", "lock.person.kept"), true, false) {
     Err(e) => assert(e == NOT_GIVEN)

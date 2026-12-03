@@ -655,6 +655,7 @@ pub fn RigGrants::added(
   signed_json : form::Json,
   pin : Option[form::Json],
   chain : Option[Array[form::Json]],
+  require_person_trust : Bool = false,
 ) -> Result[Option[String], Refusal] {
   let self_ws = match self.self_for_ws(workspace) { Ok(s) => s; Err(e) => return Err(e) }
   let s = match parse_signed_add(signed_json) {
@@ -668,30 +669,74 @@ pub fn RigGrants::added(
   if !signature_holds(Kind::Add, signed_json, self.deps.crypto) {
     return Err(refusal_err(RefusalCode::SignatureInvalid, "the signature does not hold"))
   }
-  let prev_add = self.kept.adds.get(workspace)
-  self.kept.adds.set(workspace, (s, signed_json))
-  match self.save() {
-    Ok(_) => ()
-    Err(e) => { om_restore(self.kept.adds, workspace, prev_add); return Err(e) }
-  }
-  let (given, cand_json) = match pin {
-    Some(form::Json::Null) | None => (false, signed_json)
-    Some(p) => (true, p)
-  }
-  let cp = match parse_signed_add(cand_json) {
-    Some(x) if x.body.lock is Some(_) => x
-    _ => return if given { Err(refusal_err(RefusalCode::PinNoLock, "the pin names no lock")) } else { Ok(None) }
-  }
-  match chain {
-    Some(ch) => match self.take_chain(workspace, Some(ch)) {
-      Ok(_) => ()
-      Err(e) => return if given { Err(e) } else { Ok(None) }
+  let save_add = fn() -> Result[Unit, Refusal] {
+    let prev_add = self.kept.adds.get(workspace)
+    self.kept.adds.set(workspace, (s, signed_json))
+    match self.save() {
+      Ok(_) => Ok(())
+      Err(e) => { om_restore(self.kept.adds, workspace, prev_add); Err(e) }
     }
-    None => ()
   }
-  match self.check_envelope(workspace, Kind::Add, cand_json, cp.body.sub, cp.body.ws, cp.body.rig, cp.sig.key) {
-    Ok(_) => Ok(cp.body.lock)
-    Err(e) => if given { Err(e) } else { Ok(None) }
+  match pin {
+    Some(p) if !(p is form::Json::Null) => {
+      let cp = match parse_signed_add(p) {
+        Some(x) if x.body.lock is Some(_) => x
+        _ => return Err(refusal_err(RefusalCode::PinNoLock, "the pin names no lock"))
+      }
+      match (b.lock, cp.body.lock) {
+        (Some(sl), Some(pl)) if sl != pl => {
+          return Err(refusal_err(RefusalCode::PinNoLock, "the pin names another lock"))
+        }
+        _ => ()
+      }
+      match chain {
+        Some(ch) => match self.take_chain(workspace, Some(ch)) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        None => ()
+      }
+      match self.check_envelope(workspace, Kind::Add, p, cp.body.sub, cp.body.ws, cp.body.rig, cp.sig.key) {
+        Ok(_) => {
+          match save_add() {
+            Ok(_) => Ok(cp.body.lock)
+            Err(e) => Err(e)
+          }
+        }
+        Err(e) => Err(e)
+      }
+    }
+    _ => {
+      let mut person_err : Option[Refusal] = None
+      let mut chain_ok = true
+      match chain {
+        Some(ch) => match self.take_chain(workspace, Some(ch)) {
+          Ok(_) => ()
+          Err(e) => {
+            chain_ok = false
+            person_err = Some(e)
+          }
+        }
+        None => ()
+      }
+      let mut person_verified = false
+      if chain_ok {
+        match self.check_envelope(workspace, Kind::Add, signed_json, b.sub, b.ws, b.rig, s.sig.key) {
+          Ok(_) => person_verified = true
+          Err(e) => person_err = Some(e)
+        }
+      }
+      if !person_verified && require_person_trust {
+        match person_err {
+          Some(e) => return Err(e)
+          None => return Err(refusal_err(RefusalCode::KeyNotOnLock, "signed by a key not on this rig's person's own lock"))
+        }
+      }
+      match save_add() {
+        Ok(_) => if person_verified { Ok(b.lock) } else { Ok(None) }
+        Err(e) => Err(e)
+      }
+    }
   }
 }
 

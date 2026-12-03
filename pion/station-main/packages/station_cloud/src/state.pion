@@ -2396,6 +2396,46 @@ pub fn CloudStore::syncing_moved(
   false
 }
 
+/// Whether `peer` is already explicitly removed by a committed `station.remove` body in `ws` while not in
+/// `eff.state.stations` (so removed stations stay excluded from moved-lock bootstrap even when another body is
+/// lacking).
+pub fn CloudStore::is_removed_station(
+  self : CloudStore,
+  now_secs : Double,
+  peer : String,
+  ws : Option[String] = None,
+) -> Bool {
+  if peer.length() == 0 {
+    return false
+  }
+  let eff = match self.locked(now_secs, ws=ws) {
+    Some(e) => e
+    None => return false
+  }
+  if eff.waiting {
+    return false
+  }
+  match eff.state {
+    Some(st) => if st.stations.contains(peer) { return false }
+    None => return false
+  }
+  let bodies = self.bodies(ws=ws).values()
+  for i in 0..<bodies.length() {
+    let b = bodies[i]
+    let is_remove = match form::json_field(Some(b), "kind") {
+      Some(form::Json::Str(k)) => k == "station.remove"
+      _ => false
+    }
+    if is_remove {
+      match form::json_field(Some(b), "key") {
+        Some(form::Json::Str(k)) if k == peer => return true
+        _ => ()
+      }
+    }
+  }
+  false
+}
+
 /// Effective roster state for `ws`: while a moved workspace is `waiting`, falls back to the pinned
 /// pre-move chain's roster so stations can still sync logs and bodies (`Cloud.rosterOf`).
 pub fn CloudStore::roster_of(

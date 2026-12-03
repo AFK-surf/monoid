@@ -390,58 +390,122 @@ fn store_person_chain_and_save(
   }
 }
 
+/// Filter `entries` to those already known plus those extending the current active head in order
+/// (1:1 with Node `PersonChains.#onHead` when `fork = false`): prevents unverified bootstrap peers from
+/// switching branches or injecting forks.
+fn filter_person_on_head(
+  had_active : Array[form::Json],
+  had_aside : Array[form::Json],
+  entries : Array[form::Json],
+) -> Array[form::Json] {
+  let known : Map[String, Bool] = Map::new()
+  for i in 0..<had_active.length() {
+    let h = station_cloud::hash_of_entry(had_active[i])
+    if h.length() > 0 {
+      known.set(h, true)
+    }
+  }
+  for i in 0..<had_aside.length() {
+    let h = station_cloud::hash_of_entry(had_aside[i])
+    if h.length() > 0 {
+      known.set(h, true)
+    }
+  }
+  let mut head : Option[String] = if had_active.length() == 0 {
+    None
+  } else {
+    let h = station_cloud::hash_of_entry(had_active[had_active.length() - 1])
+    if h.length() > 0 { Some(h) } else { None }
+  }
+  let line : Array[form::Json] = []
+  for i in 0..<entries.length() {
+    let e = entries[i]
+    let h = station_cloud::hash_of_entry(e)
+    if h.length() > 0 && known.contains(h) {
+      line.push(e)
+      continue
+    }
+    let prev = station_cloud::entry_prev(e)
+    if prev != head {
+      break
+    }
+    if h.length() > 0 {
+      known.set(h, true)
+      head = Some(h)
+    }
+    line.push(e)
+  }
+  line
+}
+
 fn handle_whole_peer_person_lock_sync(
   cloud : station_cloud::CloudStore,
   lock_crypto : lock::Crypto,
   ws : String,
   req : base_codec::Json,
   now_secs : Double,
+  fork : Bool = true,
+  reveal : Bool = true,
 ) -> Result[base_codec::Json, String] {
+  let method = json_str_field(req, "method")
+  if !reveal {
+    if method == "lock.person.heads" {
+      return Ok(base_codec::json_obj([("heads", base_codec::json_obj([]))]))
+    }
+    if method == "lock.person.kept" {
+      return Ok(base_codec::json_obj([("logs", base_codec::json_obj([]))]))
+    }
+    if method == "lock.person.get" {
+      return Err(station_mesh::NOT_GIVEN)
+    }
+  }
   let needed = workspace_needed_person_geneses(cloud, ws, now_secs)
   let heard : Array[station_mesh::PersonChainView] = []
-  for ci in 0..<cloud.person_chains.length() {
-    let (genesis, active) = cloud.person_chains[ci]
-    let ws_heard = person_heard_set_for(cloud.person_chains_heard, genesis)
-    if !sync_str_in(ws_heard, ws) && !needed.contains(genesis) {
-      continue
-    }
-    let chain_base : Array[base_codec::Json] = []
-    let all_items : Array[station_mesh::LockEntryItem] = []
-    for i in 0..<active.length() {
-      let b = station_rules_bridge::form_to_base(active[i])
-      chain_base.push(b)
-      let h = station_cloud::hash_of_entry(active[i])
-      if h.length() > 0 {
-        all_items.push(
-          station_mesh::LockEntryItem::{
-            hash: h,
-            seq: station_cloud::entry_seq(active[i]).to_int(),
-            raw: b,
-          },
-        )
+  if reveal {
+    for ci in 0..<cloud.person_chains.length() {
+      let (genesis, active) = cloud.person_chains[ci]
+      let ws_heard = person_heard_set_for(cloud.person_chains_heard, genesis)
+      if !sync_str_in(ws_heard, ws) && !needed.contains(genesis) {
+        continue
       }
-    }
-    let aside = person_aside_for(cloud.person_chains_aside, genesis)
-    for i in 0..<aside.length() {
-      let b = station_rules_bridge::form_to_base(aside[i])
-      let h = station_cloud::hash_of_entry(aside[i])
-      if h.length() > 0 {
-        all_items.push(
-          station_mesh::LockEntryItem::{
-            hash: h,
-            seq: station_cloud::entry_seq(aside[i]).to_int(),
-            raw: b,
-          },
-        )
+      let chain_base : Array[base_codec::Json] = []
+      let all_items : Array[station_mesh::LockEntryItem] = []
+      for i in 0..<active.length() {
+        let b = station_rules_bridge::form_to_base(active[i])
+        chain_base.push(b)
+        let h = station_cloud::hash_of_entry(active[i])
+        if h.length() > 0 {
+          all_items.push(
+            station_mesh::LockEntryItem::{
+              hash: h,
+              seq: station_cloud::entry_seq(active[i]).to_int(),
+              raw: b,
+            },
+          )
+        }
       }
+      let aside = person_aside_for(cloud.person_chains_aside, genesis)
+      for i in 0..<aside.length() {
+        let b = station_rules_bridge::form_to_base(aside[i])
+        let h = station_cloud::hash_of_entry(aside[i])
+        if h.length() > 0 {
+          all_items.push(
+            station_mesh::LockEntryItem::{
+              hash: h,
+              seq: station_cloud::entry_seq(aside[i]).to_int(),
+              raw: b,
+            },
+          )
+        }
+      }
+      heard.push(
+        station_mesh::PersonChainView::{
+          genesis: genesis,
+          chain: chain_base,
+          all_entries: all_items,
+        },
+      )
     }
-    heard.push(
-      station_mesh::PersonChainView::{
-        genesis: genesis,
-        chain: chain_base,
-        all_entries: all_items,
-      },
-    )
   }
 
   let take_person = fn(
@@ -483,9 +547,10 @@ fn handle_whole_peer_person_lock_sync(
     }
     let had_aside = person_aside_for(cloud.person_chains_aside, genesis)
     let expected_ws = "person:" + sub
+    let brought_entries = if fork { form_entries } else { filter_person_on_head(had_active, had_aside, form_entries) }
     let took = match station_cloud::keep_entries(
       station_cloud::Kept::{ entries: had_active, aside: had_aside },
-      form_entries,
+      brought_entries,
       fn(all : Array[form::Json]) -> Result[lock::Chain, lock::LockError] {
         lock::person_chain(all, genesis, lock_crypto)
       },
@@ -656,9 +721,19 @@ fn handle_whole_peer_lock_bodies_sync(
   peer : String,
   req : base_codec::Json,
   now_secs : Double,
+  reveal : Bool = true,
 ) -> Result[base_codec::Json, String] {
+  let method = json_str_field(req, "method")
+  if !reveal {
+    if method == "lock.bodies.kept" {
+      return Ok(base_codec::json_obj([("hashes", base_codec::json_arr([]))]))
+    }
+    if method == "lock.bodies.get" {
+      return Err(station_mesh::NOT_GIVEN)
+    }
+  }
   let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
-  let given = lock_bodies_given_to(cloud, ws, peer, now_secs)
+  let given = if reveal { lock_bodies_given_to(cloud, ws, peer, now_secs) } else { Map::new() }
   station_mesh::answer_bodies(
     given,
     req,
@@ -693,6 +768,7 @@ pub fn handle_whole_peer_lock_sync(
   peer : String,
   req : base_codec::Json,
   now_secs : Double,
+  bootstrap : Bool = false,
 ) -> Result[base_codec::Json, String] {
   let method = json_str_field(req, "method")
   let eff_verify : Option[(String, Bytes, Bytes, Bytes) -> Bool] = match verify_cb {
@@ -700,6 +776,18 @@ pub fn handle_whole_peer_lock_sync(
     None => cloud.verify_fn
   }
   let lock_crypto = station_rules_bridge::lock_crypto_with(eff_verify)
+  if bootstrap {
+    if method == "lock.person.kept" ||
+    method == "lock.person.heads" ||
+    method == "lock.person.offer" ||
+    method == "lock.person.put" {
+      return handle_whole_peer_person_lock_sync(cloud, lock_crypto, ws, req, now_secs, fork=false, reveal=false)
+    }
+    if method == "lock.bodies.kept" || method == "lock.bodies.offer" {
+      return handle_whole_peer_lock_bodies_sync(cloud, ws, peer, req, now_secs, reveal=false)
+    }
+    return Err(station_mesh::NOT_GIVEN)
+  }
   if method.starts_with("lock.person.") {
     return handle_whole_peer_person_lock_sync(cloud, lock_crypto, ws, req, now_secs)
   }

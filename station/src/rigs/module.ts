@@ -15,7 +15,7 @@ import type { Device, GrantBody, Timeout } from "../../../client/core-ts/src/rig
 import { wellFormed } from "../../../client/core-ts/src/rig-form.ts";
 import { grantChatTitle } from "../adb/title.ts";
 import { shortCode } from "../../../shared/lock.ts";
-import type { Rig } from "../cloud/state.ts";
+import { NOT_GIVEN, type Rig } from "../cloud/state.ts";
 import { Refused as PeerRefused } from "../mesh/bus.ts";
 import { PeerStopped } from "../mesh/peer.ts";
 import { managesStation } from "../mesh/credential.ts";
@@ -303,7 +303,27 @@ export const RigsLive = Layer.effectDiscard(
             return tellSoon(ws);
           }
         }
-        take(ws, rig.id, await wall.within(ASK_MS, ask(rig.id, { method: "rig.describe", workspace: ws }), "the rig did not answer"), true);
+        try {
+          take(ws, rig.id, await wall.within(ASK_MS, ask(rig.id, { method: "rig.describe", workspace: ws }), "the rig did not answer"), true);
+        } catch (error) {
+          // If the rig answered NOT_GIVEN (still pinning its workspace lock or waiting for moved-lock state) and this
+          // station already holds its owner-signed add, resend `rig.added` once so a rig whose initial add was dropped
+          // by an older station can still pin its lock and recover without manual re-vouching.
+          if (error instanceof PeerRefused && error.message === NOT_GIVEN) {
+            const held = adds.get(ws, rig.id);
+            if (held !== null) {
+              const lock = cloud.locked(ws === cloud.home() ? null : ws)?.state ?? null;
+              const bound = lock?.persons.get(rig.owner);
+              const chain = bound === undefined ? null : personChainsOf(cloud).kept(bound);
+              await wall.within(
+                ASK_MS,
+                ask(rig.id, { method: "rig.added", workspace: ws, signed: held, ...(chain !== null ? { chain } : {}) }),
+                "the rig did not answer",
+              ).catch(() => {});
+            }
+          }
+          throw error;
+        }
       } catch (error) {
         const was = heard.get(key(ws, rig.id));
         heard.set(key(ws, rig.id), { workspace: ws, rig: was?.rig ?? null, at: was?.at ?? 0, reached: false });

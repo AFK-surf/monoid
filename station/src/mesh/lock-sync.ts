@@ -9,7 +9,7 @@
 // with each one's stations, asked in it.
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
-import type { Cloud } from "../cloud/state.ts";
+import { type Cloud, NOT_GIVEN } from "../cloud/state.ts";
 import { asEntry, type Entry, fold } from "../../../shared/lock.ts";
 import { type Kept, hashOf } from "../../../shared/log-keep.ts";
 import type { PeerCall } from "./bus.ts";
@@ -75,6 +75,21 @@ export function answerLock(cloud: Cloud, request: any, workspace: string | null 
     }
   }
   throw new Error("unknown lock method");
+}
+
+/// Least-privilege lock handler for an unverified control-plane peer during moved-lock bootstrap (`Cloud.bootstrapPeer`
+/// `"waiting"`): accepts only head-only personal-log extensions (`fork: false`) and commitment-verified statement
+/// bodies, never revealing local logs/bodies and never admitting workspace-chain writes or keeper fork-switching.
+export function answerLockBootstrap(cloud: Cloud, request: any, workspace: string | null = null, peer: string | null = null): unknown {
+  const method = request?.method;
+  const ws = workspace ?? cloud.home() ?? "";
+  if (method === "lock.person.kept" || method === "lock.person.heads" || method === "lock.person.offer" || method === "lock.person.put") {
+    return answerPerson(personChainsOf(cloud), request, ws, { fork: false, reveal: false });
+  }
+  if (method === "lock.bodies.kept" || method === "lock.bodies.offer") {
+    return answerBodies(cloud, request, ws, peer, { reveal: false });
+  }
+  throw new Error(NOT_GIVEN);
 }
 
 /// Brings one peer and this station level in workspace `ws` (null: the home one): gives it every entry it lacks, takes

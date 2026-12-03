@@ -611,69 +611,10 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
       )
 
       let dispatch_hooks = RigDispatchHooks::{
-        on_lock_sync: fn(ws : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-          let is_home = cloud.is_home(Some(ws))
-          let ws_opt : Option[String] = if is_home { None } else { Some(ws) }
-          let (seq, head, genesis) = match cloud.chain(ws=ws_opt) {
-            Some(ch) => {
-              match ch.state {
-                Some(st) => (st.seq.to_int(), Some(st.head), Some(st.genesis))
-                None => (ch.entries.length(), None, None)
-              }
-            }
-            None => (0, None, None)
-          }
-          let kept_form = cloud.lock_kept(ws=ws_opt)
-          let kept_items : Array[station_mesh::LockEntryItem] = []
-          for i in 0..<kept_form.length() {
-            let h = lock::entry_hash(kept_form[i], lock_crypto).unwrap_or("")
-            let raw_b = station_rules_bridge::form_to_base(kept_form[i])
-            let s_n = match base_codec::json_get(raw_b, "seq") {
-              Some(base_codec::Json::Num(d, _)) => d.to_int()
-              _ => i
-            }
-            if h.length() > 0 {
-              kept_items.push(station_mesh::LockEntryItem::{ hash: h, seq: s_n, raw: raw_b })
-            }
-          }
-          let apply_entries = fn(entries : Array[base_codec::Json], fork : Bool) -> Result[station_mesh::LockWriteResult, String] {
-            let form_entries : Array[form::Json] = []
-            for i in 0..<entries.length() {
-              form_entries.push(station_rules_bridge::base_to_form(entries[i]))
-            }
-            let now_s = (host_shim::wall_ms() / 1000L).to_double()
-            match cloud.keep_lock(form_entries, Some(now_s), ws=ws_opt, fork=fork) {
-              Ok(took) => {
-                let (n_seq, n_head) = match cloud.chain(ws=ws_opt) {
-                  Some(ch2) => {
-                    match ch2.state {
-                      Some(st2) => (st2.seq.to_int(), Some(st2.head))
-                      None => (ch2.entries.length(), None)
-                    }
-                  }
-                  None => (0, None)
-                }
-                match took.refusal {
-                  Some(msg) => if took.taken == 0 { Err(msg) } else { Ok(station_mesh::LockWriteResult::{ taken: took.taken, seq: n_seq, hash: n_head }) }
-                  None => Ok(station_mesh::LockWriteResult::{ taken: took.taken, seq: n_seq, hash: n_head })
-                }
-              }
-              Err(e) => Err(e)
-            }
-          }
-          station_mesh::answer_lock(
-            seq,
-            head,
-            genesis,
-            kept_items,
-            req,
-            fn(entries : Array[base_codec::Json]) -> Result[station_mesh::LockWriteResult, String] {
-              apply_entries(entries, false)
-            },
-            fn(entries : Array[base_codec::Json]) -> Result[station_mesh::LockWriteResult, String] {
-              apply_entries(entries, true)
-            },
-          )
+        on_lock_sync: fn(ws : String, peer : String, req : base_codec::Json, bootstrap : Bool) -> Result[base_codec::Json, String] {
+          let verify_cb = Some(station_cloud::shell_verifier_of_client(ctx.shell_client))
+          let now_s = (host_shim::wall_ms() / 1000L).to_double()
+          handle_whole_peer_lock_sync(cloud, verify_cb, ws, peer, req, now_s, bootstrap=bootstrap)
         },
         on_ways_sync: fn(ws : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
           station_mesh::answer_ways(ways_store, req, ws)

@@ -459,27 +459,40 @@ export class RigGrants {
   }
 
   /// What the person signed taking this rig into `workspace` in security mode (`AddBody`).
-  added(workspace: string, signed: unknown, pin?: unknown, chain?: unknown): { lock: string | null } {
+  /// When `requirePersonTrust` is true (unverified bootstrap peer), refuses unless `signed` itself or a matching `pin`
+  /// verifies against the owner's pinned personal lock; never overwrites a stored proof before trust checks pass.
+  added(workspace: string, signed: unknown, pin?: unknown, chain?: unknown, requirePersonTrust = false): { lock: string | null } {
     const self = this.#selfFor(workspace);
     if (!wellFormed("add", signed)) throw new Refusal("not a rig's add");
     const s = signed as Signed<AddBody>;
     if (s.body.rig !== self.id || s.body.ws !== self.workspace || s.body.sub !== self.owner) throw new Refusal("signed for another rig, workspace or person");
     if (!signatureHolds("add", s)) throw new Refusal("the signature does not hold");
-    this.#kept.adds[workspace] = s;
-    this.#save();
     const given = pin !== undefined && pin !== null;
-    const candidate = (given ? pin : signed) as Signed<AddBody> | null;
-    if (typeof candidate?.body?.lock !== "string") {
-      if (given) throw new Refusal("the pin names no lock");
-      return { lock: null };
+    if (given) {
+      if (!wellFormed("add", pin) || typeof (pin as Signed<AddBody>).body.lock !== "string") throw new Refusal("the pin names no lock");
+      const p = pin as Signed<AddBody>;
+      if (s.body.lock !== undefined && p.body.lock !== s.body.lock) throw new Refusal("the pin names another lock");
+      if (chain !== undefined && chain !== null) this.takeChain(workspace, chain);
+      const checked = this.#checked<AddBody>(workspace, "add", p);
+      this.#kept.adds[workspace] = s;
+      this.#save();
+      return { lock: checked.body.lock ?? null };
     }
+    let lock: string | null = null;
+    let personVerified = false;
+    let personError: unknown = null;
     try {
       if (chain !== undefined && chain !== null) this.takeChain(workspace, chain);
-      return { lock: this.#checked<AddBody>(workspace, "add", candidate).body.lock ?? null };
+      const checked = this.#checked<AddBody>(workspace, "add", s);
+      personVerified = true;
+      lock = typeof checked.body.lock === "string" ? checked.body.lock : null;
     } catch (error) {
-      if (given) throw error;
-      return { lock: null };
+      personError = error;
     }
+    if (!personVerified && requirePersonTrust) throw personError;
+    this.#kept.adds[workspace] = s;
+    this.#save();
+    return { lock };
   }
 
   /// Its person's word that this machine is to be a whole station again in `workspace` (`FullBody`).

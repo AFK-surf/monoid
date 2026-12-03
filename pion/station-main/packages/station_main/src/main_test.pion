@@ -2067,7 +2067,7 @@ fn format_hub_json(pid : Int) -> String {
 
 fn default_rig_dispatch_hooks() -> RigDispatchHooks {
   RigDispatchHooks::{
-    on_lock_sync: fn(_ws : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    on_lock_sync: fn(_ws : String, _peer : String, req : base_codec::Json, _bootstrap : Bool) -> Result[base_codec::Json, String] {
       station_mesh::answer_lock(
         0,
         None,

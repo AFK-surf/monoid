@@ -13,7 +13,7 @@ import type { Json } from "../store/store.ts";
 import { type Cloud, joinedPendingPath, pendingLockPath } from "../cloud/state.ts";
 import { pendingLock } from "../cloud/presence.ts";
 import { writePrivateSoon } from "../ops/files.ts";
-import { Refused, type PeerBus } from "../mesh/bus.ts";
+import { BOOTSTRAP_PEER, Refused, type PeerBus } from "../mesh/bus.ts";
 import { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { CommandLog } from "./log.ts";
@@ -297,7 +297,7 @@ export class Rig {
           this.grants.device(workspace, request.signed, request.chain);
           return { ok: true };
         case "rig.added":
-          return this.#added(workspace, this.grants.added(workspace, request.signed, request.pin, request.chain).lock);
+          return this.#added(workspace, this.grants.added(workspace, request.signed, request.pin, request.chain, Boolean(request?.[BOOTSTRAP_PEER])).lock);
         case "rig.full": {
           const s = this.grants.full(workspace, request.signed, request.chain);
           this.#d.cloud.update((st) => {

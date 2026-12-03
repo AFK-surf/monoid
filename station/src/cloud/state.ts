@@ -1554,6 +1554,9 @@ export class Cloud {
     return list.some((p) => p?.id === peer);
   }
 
+  /// Cached result of `syncingMoved` per workspace, keyed on lock head, waiting flag, person-chain version, and bodies version.
+  private syncingMovedCache = new Map<string, { key: string; syncing: boolean }>();
+
   /// Whether `ws` has a pinned moved chain whose trusted logs (the root log and bound owner/admin logs) are still
   /// missing a log or a committed statement body: until those arrive, a station added after the move cannot yet appear
   /// in `state4Moved.stations` and must be allowed to finish `personSyncWith` / `bodiesSyncWith`.
@@ -1566,33 +1569,47 @@ export class Cloud {
     if (locked.waiting === true) return true;
     const state = locked.state;
     if (state === null) return false;
+    const id = this.idOf(ws);
+    const bodies = this.bodies(ws);
+    const cacheKey = `${l.state?.head ?? ""}:${this.forceWord(ws)}:${this.personsVer ?? 0}:${bodies.version}`;
+    const cache = (this.syncingMovedCache ??= new Map());
+    const hit = cache.get(id);
+    if (hit !== undefined && hit.key === cacheKey) return hit.syncing;
     const trusted = new Set<string>([root]);
     for (const [sub, genesis] of state.persons) {
       const role = state.members.get(sub)?.role;
       if (role === "owner" || role === "admin") trusted.add(genesis);
     }
-    const id = this.idOf(ws);
     const chains = personChainsOf(this);
-    const bodies = this.bodies(ws);
+    let syncing = false;
     for (const g of trusted) {
       const es = chains.kept(g);
-      if (es === null) return true;
+      if (es === null) {
+        syncing = true;
+        break;
+      }
       const t = wsTag(id, g);
       for (const e of es as Entry[]) {
         const b = e.body as { t?: unknown; h?: unknown } | null;
-        if (e.kind === "ws" && b?.t === t && typeof b.h === "string" && !bodies.has(b.h)) return true;
+        if (e.kind === "ws" && b?.t === t && typeof b.h === "string" && !bodies.has(b.h)) {
+          syncing = true;
+          break;
+        }
       }
+      if (syncing) break;
     }
-    return false;
+    cache.set(id, { key: cacheKey, syncing });
+    return syncing;
   }
 
   /// Whether `peer` (listed by the control plane, not yet in the lock-filtered roster) may reach this station in
   /// `workspace` (or any workspace when omitted) solely to bootstrap safe-mode state:
   /// - `"waiting"`: this station or rig pinned a moved chain and is still missing its root log, a bound owner/admin
-  ///   log, or a committed statement body (`syncingMoved`), so stations added after the move can bring `lock.*` (and
-  ///   `rig.added`/`rig.proof` on a rig);
+  ///   log, or a committed statement body (`syncingMoved`), excluding peers already explicitly removed by an in-force
+  ///   removal (`outOf`), so stations added after the move can bring head-only personal logs and statement bodies (and
+  ///   owner-verified `rig.added`/`rig.proof` on a rig);
   /// - `"rig-pinning"`: this machine is a rig of joined workspace `ws` whose lock is not pinned yet (`leftOut` is
-  ///   `"unpinned"` or `"pending"`, never `"home"`), so workspace stations can bring owner-signed `rig.added` (FB-45)
+  ///   `"unpinned"` or `"pending"`, never `"home"`), so workspace stations can bring owner-verified `rig.added` (FB-45)
   ///   and read `rig.proof`.
   bootstrapPeer(peer: string, workspace?: string | null): "waiting" | "rig-pinning" | null {
     const s = this.state;
@@ -1600,7 +1617,15 @@ export class Cloud {
     const check = (ws: string): "waiting" | "rig-pinning" | null => {
       if (!this.planePeerIn(ws, peer)) return null;
       const w = ws === s.workspace ? null : ws;
-      if (this.syncingMoved(w)) return "waiting";
+      if (this.syncingMoved(w)) {
+        const l = this.lockOf(w);
+        const root = l?.state?.moved;
+        const locked = this.locked(w);
+        if (l !== null && root !== undefined && locked !== null && locked.waiting !== true && this.outOf(w, l, root).has(peer)) {
+          return null;
+        }
+        return "waiting";
+      }
       if (w !== null && this.rigIn(ws) !== null) {
         const left = this.leftOut(ws);
         if (left === "unpinned" || left === "pending") return "rig-pinning";

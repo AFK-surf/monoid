@@ -1882,14 +1882,18 @@ pub fn Store::enqueue_rig_outbox(
   })
 }
 
-/// Peek the oldest pending `rig_outbox` row for `(ws, rig)`.
+/// Prioritize `added` ahead of other queued `rig_outbox` rows so a rig in `rig-pinning` or `waiting`
+/// is never head-of-line blocked behind earlier `settings`/`revoke`/`device`/`release` rows.
+pub let PEEK_RIG_OUTBOX_SQL : String = "SELECT n, ws, rig, kind, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 ORDER BY (kind != 'added'), n LIMIT 1"
+
+/// Peek the next pending `rig_outbox` row for `(ws, rig)` (`added` prioritized ahead of other kinds).
 pub fn Store::peek_rig_outbox(
   self : Store,
   ws : String,
   rig : String,
 ) -> Result[Option[RigOutboxRow], sql_db::SqlError] {
   match self.db.first(
-    "SELECT n, ws, rig, kind, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 ORDER BY n LIMIT 1",
+    PEEK_RIG_OUTBOX_SQL,
     [base_codec::json_str(ws), base_codec::json_str(rig)],
   ) {
     Ok(Some(row)) => Ok(Some(RigOutboxRow::{

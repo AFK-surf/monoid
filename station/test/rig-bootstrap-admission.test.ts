@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { type AddBody, type Kind, type SettingsBody, signedBytes } from "../../client/core-ts/src/rig-form.ts";
-import { entryHash } from "../../shared/lock.ts";
+import { entryHash, personFold } from "../../shared/lock.ts";
 import { applyState } from "../src/cloud/presence.ts";
 import { Cloud, NOT_GIVEN, pendingLockPath, writeState } from "../src/cloud/state.ts";
 import { PeerBus, Refused } from "../src/mesh/bus.ts";
@@ -20,7 +20,7 @@ import { bodiesSyncWith, personSyncWith } from "../src/mesh/person-sync.ts";
 import { personChainsOf } from "../src/mesh/serve.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { Rig } from "../src/rig/module.ts";
-import { WS, WS2, type Key, bring, ed, handover, station, world } from "./lock-moved-world.ts";
+import { WS, WS2, type Key, bring, ed, handover, signed as signEntry, station, world } from "./lock-moved-world.ts";
 import { memoryMesh } from "./memory-mesh.ts";
 
 const NOW = 2_000_000;
@@ -141,12 +141,36 @@ test("mixed-mode rig joining a moved workspace accepts rig.proof, rig.added, and
       assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.proof" }), { add: null });
       const addBody: AddBody = { v: 1, sub: "alice", ws: WS, rig: rigKey, at: NOW, lock: entryHash(w.first) };
       const signedAdd = says("add", addBody, w.alice.app.key);
+      // Adversarial: a forged self-signed rig.added from an unverified bootstrap peer MUST be refused before saving!
+      const forgedAdd = says("add", addBody, ed());
+      await assert.rejects(
+        g1Call(rigKey, WS, { method: "rig.added", signed: forgedAdd, chain: w.alice.entries }),
+        (e: unknown) => e instanceof Refused && /not on this rig's person's own lock/.test(e.message),
+      );
+      assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.proof" }), { add: null }, "forged add never persisted");
       assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.added", signed: signedAdd, chain: w.alice.entries }), { ok: true });
       assert.deepEqual((await g1Call(rigKey, WS, { method: "rig.proof" })).add?.body.rig, rigKey);
+      // Adversarial: a subsequent forged rig.added or bad pin MUST NOT overwrite the valid persisted proof!
+      await assert.rejects(
+        g1Call(rigKey, WS, { method: "rig.added", signed: forgedAdd }),
+        (e: unknown) => e instanceof Refused,
+      );
+      assert.equal((await g1Call(rigKey, WS, { method: "rig.proof" })).add?.sig.key, w.alice.app.key.id, "valid proof preserved");
 
-      // 2. While waiting: non-bootstrap RPCs from g1 get NOT_GIVEN (NOT "outside workspaces") and do NOT run.
+      // 2. While waiting: non-bootstrap RPCs AND workspace-chain/read lock.* methods get NOT_GIVEN;
+      //    lock.person.kept and lock.bodies.kept reveal nothing (empty maps/lists).
+      assert.deepEqual(await g1Call(rigKey, WS, { method: "lock.person.kept" }), { logs: {} });
+      assert.deepEqual(await g1Call(rigKey, WS, { method: "lock.person.heads" }), { heads: {} });
+      assert.deepEqual(await g1Call(rigKey, WS, { method: "lock.bodies.kept" }), { hashes: [] });
       const settingsBody: SettingsBody = { v: 1, sub: "alice", ws: WS, rig: rigKey, seq: 1, open: true, at: NOW };
       for (const req of [
+        { method: "lock.head" },
+        { method: "lock.kept" },
+        { method: "lock.get", after: -1 },
+        { method: "lock.put", entries: [w.first] },
+        { method: "lock.offer", entries: [w.first] },
+        { method: "lock.person.get", genesis: w.alice.genesis },
+        { method: "lock.bodies.get", hashes: [] },
         { method: "rig.describe" },
         { method: "describe" },
         { method: "ways.get" },
@@ -394,6 +418,96 @@ test("joined rig in unpinned/pending state accepts only rig.added and rig.proof 
       await Promise.all([g1Ep.close(), rigEp.close(), unlockedEp.close()]);
     }
   } finally {
+    rmSync(rigDir, { recursive: true, force: true });
+  }
+});
+
+test("bootstrap waiting peer cannot fork-switch personal logs (fork=false) and removed stations stay excluded even when a body is lacking", async () => {
+  const w = world();
+  handover(w);
+  const mesh = memoryMesh();
+  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  const [bootEp, rigEp] = await Promise.all([bind(), bind()]);
+  const bootKey = bootEp.id();
+  const rigKey = rigEp.id();
+  const removedKey = ed().hex;
+
+  // Add then explicitly remove `removedKey` in alice's log, and add one extra statement for `bootKey` whose body we
+  // intentionally withhold so `syncingMoved` stays true while `outOf` already knows `removedKey` was removed.
+  const remAdded = w.alice.say("station", { key: removedKey });
+  w.alice.say("station.remove", { key: removedKey, cancels: [remAdded.h] });
+  w.alice.say("station", { key: bootKey });
+
+  // Build a REAL cryptographically valid, longer competing fork off alice's genesis (validated by `personFold`!).
+  const forkEntries: any[] = [w.alice.entries[0]!];
+  let prevHash = w.alice.genesis;
+  for (let seq = 1; seq <= w.alice.entries.length + 3; seq++) {
+    const devKey = ed();
+    const e = signEntry(
+      { v: 1, ws: "person:alice", seq, prev: prevHash, at: NOW + seq, kind: "device", body: { key: devKey.id, id: devKey.hex, label: `fork-${seq}`, sign_key: devKey.id } },
+      w.alice.app.key,
+    );
+    forkEntries.push(e);
+    prevHash = entryHash(e);
+  }
+  // Prove the competing fork is genuinely valid on its own (would win fork choice under fork=true!).
+  assert.equal(personFold(forkEntries, "alice").genesis, w.alice.genesis);
+
+  const rigDir = mkdtempSync(join(tmpdir(), "rig-fork-clean-"));
+  try {
+    writeState(rigDir, {
+      origin: "https://app.still.fail",
+      station: rigKey,
+      workspace: WS,
+      workspace_name: "Team",
+      name: "rig-fork",
+      relay_url: "",
+      relay_urls: [],
+      grant_keys: { keys: [] },
+      peers: [{ id: bootKey, name: "boot" }, { id: removedKey, name: "removed" }],
+      revocations: [],
+      rig: { owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: w.alice.genesis },
+    });
+    const cloud2 = new Cloud(rigDir, false);
+    cloud2.takeLock([w.first, w.moved] as never);
+    applyState(cloud2, JSON.stringify({ type: "state", peers: [{ id: bootKey, name: "boot" }, { id: removedKey, name: "removed" }] }));
+    cloud2.peersCurrent = true;
+    personChainsOf(cloud2).take(w.alice.genesis, "alice", w.alice.entries, WS, true);
+    const keptBodiesWithoutBoot = [...w.alice.bodies.values(), ...w.bob.bodies.values()].filter((b: any) => !(b?.kind === "station" && b?.key === bootKey));
+    cloud2.takeBodies(null, keptBodiesWithoutBoot);
+    assert.equal(cloud2.waiting(null), false, "root log present -> waiting is false");
+    assert.equal(cloud2.bootstrapPeer(bootKey, WS), "waiting", "bootKey admitted while its body is missing");
+    assert.equal(cloud2.bootstrapPeer(removedKey, WS), null, "explicitly removed station is NEVER admitted by bootstrapPeer");
+
+    const headBefore = entryHash(personChainsOf(cloud2).kept(w.alice.genesis)!.at(-1) as any);
+    const bus2 = new PeerBus({ sleep: () => new Promise<void>(() => {}) });
+    const made2 = new Rig({ data: rigDir, cloud: cloud2, bus: bus2, busy: () => false, stop: () => {}, running: () => [] });
+    await serveOn(rigEp, cloud2, bus2);
+    const bootCloud = Object.assign(Object.create(Cloud.prototype), {
+      state: { workspace: WS, workspace_name: "Team", name: "boot", station: bootKey, peers: [{ id: rigKey }], revocations: [] },
+      lock: null,
+      peersCurrent: true,
+      listeners: new Set(),
+      relays: () => [],
+    });
+    const bootCall = peerCall(bootEp, bootCloud, (id) => ({ id, relays: [], addrs: [] }));
+    try {
+      // Competing longer valid fork offered by unverified bootstrap peer MUST NOT switch active head (fork=false)!
+      const offerRes = await bootCall(rigKey, WS, { method: "lock.person.offer", genesis: w.alice.genesis, entries: forkEntries });
+      assert.equal(offerRes.taken, 0, "longer competing fork is ignored under fork=false");
+      assert.equal(entryHash(personChainsOf(cloud2).kept(w.alice.genesis)!.at(-1) as any), headBefore, "active head unchanged after lock.person.offer");
+      await assert.rejects(bootCall(rigKey, WS, { method: "lock.person.put", chain: forkEntries }), (e: unknown) => e instanceof Refused);
+      assert.equal(entryHash(personChainsOf(cloud2).kept(w.alice.genesis)!.at(-1) as any), headBefore, "active head unchanged after lock.person.put");
+      // Bootstrap peer cannot read local logs or bodies even when cloud2 holds them.
+      assert.deepEqual(await bootCall(rigKey, WS, { method: "lock.person.kept" }), { logs: {} });
+      assert.deepEqual(await bootCall(rigKey, WS, { method: "lock.bodies.kept" }), { hashes: [] });
+      await assert.rejects(bootCall(rigKey, WS, { method: "lock.person.get", genesis: w.alice.genesis }), (e: unknown) => e instanceof Refused && e.message === NOT_GIVEN);
+    } finally {
+      bootCall.close?.();
+      await made2.close();
+    }
+  } finally {
+    await Promise.all([bootEp.close(), rigEp.close()]);
     rmSync(rigDir, { recursive: true, force: true });
   }
 });

@@ -87,8 +87,8 @@ pub struct CloudRoster {
   /// mapped to the control-plane listed peer IDs in that joined workspace (`cloud/state.ts` `bootstrapPeer`).
   pub rig_pinning_peers : Map[String, Array[String]]
   /// Workspaces whose pinned moved chain is still missing a trusted log or committed statement body
-  /// (`Cloud.syncingMoved`), so post-move stations can finish `personSyncWith` / `bodiesSyncWith`.
-  pub syncing_moved_ws : Map[String, Bool]
+  /// (`Cloud.syncingMoved`), mapped to non-removed unprotected peer IDs eligible for moved-lock bootstrap.
+  pub syncing_moved_ws : Map[String, Array[String]]
 }
 
 pub fn CloudRoster::empty() -> CloudRoster {
