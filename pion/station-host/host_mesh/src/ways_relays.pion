@@ -81,6 +81,8 @@ fn Plane::ways_roster(self : Plane, secs : Int64) -> station_mesh::CloudRoster {
     stillfail_relays: cloud_relays(store),
     memberships: out,
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
 }
 
