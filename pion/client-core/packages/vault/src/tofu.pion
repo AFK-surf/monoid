@@ -178,3 +178,90 @@ pub fn prereg_of(raw : base_codec::Json, ws : String, sub : String, now : Int64)
   }
   Some(PreReg::{ ..p, box_cert: cert })
 }
+
+/// How long a device's name may be, in UTF-8 bytes, in what it pre-registers (`TOFU_LABEL_MAX`).
+pub let TOFU_LABEL_MAX : Int = 120
+
+/// `s` cut to at most `max` UTF-8 bytes on a character's edge (`truncateUtf8`; this core's strings are UTF-8).
+pub fn tofu_truncate_utf8(s : String, max : Int) -> String {
+  let b = s.to_bytes()
+  if max <= 0 || b.length() == 0 {
+    return ""
+  }
+  if b.length() <= max {
+    return s
+  }
+  // (back from the cut to the first byte of a character: never one of its continuation bytes, 10xxxxxx)
+  let mut end = max
+  while end > 0 && (b[end].to_int() & 0xC0) == 0x80 {
+    end -= 1
+  }
+  s.slice(0, end)
+}
+
+/// What a device's pre-registration key signs of itself (`signTofuKeyPop`'s bytes): `{v, sub, base, key}`.
+pub fn tofu_key_pop_bytes(sub : String, base : String, key : String) -> Bytes {
+  tf_tagged(TAG_TOFU_KEY, tf_canonical([("v", form::Json::Num(1.0)), ("sub", form::Json::Str(sub)), ("base", form::Json::Str(base)), ("key", form::Json::Str(key))]))
+}
+
+/// What a device's signer signs of its pre-registration (`tofuSignBytes`): the workspace-bound tuple.
+pub fn tofu_sign_bytes(p : PreReg) -> Bytes {
+  tf_tagged(TAG_TOFU_SIGN, tofu_bind_text(p))
+}
+
+/// What a device's base key signs of its pre-registration (`tofuBaseBytes`): the same tuple under its own tag.
+pub fn tofu_base_bytes(p : PreReg) -> Bytes {
+  tf_tagged(TAG_TOFU_BASE, tofu_bind_text(p))
+}
+
+/// The box certificate a pre-registration carries, before it is signed (`{v, ws, device, box, at}`).
+pub fn tofu_box_cert_body(p : PreReg) -> base_codec::Json {
+  base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("ws", base_codec::json_str(p.ws)),
+    ("device", base_codec::json_str(p.base)),
+    ("box", base_codec::json_str(p.box_key)),
+    ("at", base_codec::json_int64(p.at)),
+  ])
+}
+
+/// A device's pre-registration as it is sent (`PUT /lock/device-keys`, `preRegSetUp`'s `buildRecord`), its fields in
+/// that order: the tuple, its three signatures (hex) and its signed box certificate (`p.box_cert`).
+pub fn prereg_record(p : PreReg, key_sig : String, sign_sig : String, base_sig : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("ws", base_codec::json_str(p.ws)),
+    ("sub", base_codec::json_str(p.sub)),
+    ("base", base_codec::json_str(p.base)),
+    ("key", base_codec::json_str(p.key)),
+    ("sign_key", base_codec::json_str(p.sign_key)),
+    ("box", base_codec::json_str(p.box_key)),
+    ("label", base_codec::json_str(p.label)),
+    ("at", base_codec::json_int64(p.at)),
+    ("key_sig", base_codec::json_str(key_sig)),
+    ("sign_sig", base_codec::json_str(sign_sig)),
+    ("base_sig", base_codec::json_str(base_sig)),
+    ("box_cert", p.box_cert),
+  ])
+}
+
+/// Whether the base key's word inside a genesis holds (`verifyTofuGenesisBaseSig`): `base_sig` by `base` over
+/// `tofuGenesisBaseBytes`.
+pub fn tofu_genesis_base_ok(sub : String, base : String, key : String, sign_key : String, base_sig : String) -> Bool {
+  is_lower_hex(base, 64) && is_lower_hex(base_sig, 128) && ed25519_key_ok("ed25519:" + base, tofu_genesis_base_bytes(sub, base, key, sign_key), base_sig)
+}
+
+/// The digest of a root's code (`tofuLockCodeDigest`): what `acceptTofu` must name of the code the person checked.
+pub fn tofu_lock_code_digest(sub : String, root : String, base : String, key : String, sign_key : String) -> Option[String] {
+  let body = form::Json::Obj([
+    ("sub", form::Json::Str(sub)),
+    ("root", form::Json::Str(root)),
+    ("base", form::Json::Str(base)),
+    ("key", form::Json::Str(key)),
+    ("sign_key", form::Json::Str(sign_key)),
+  ])
+  match form::canonical(body) {
+    Ok(t) => Some(hex_of(crypto::sha256(("stillfail-tofu-root/1\u{0}" + t).to_bytes())))
+    Err(_) => None
+  }
+}

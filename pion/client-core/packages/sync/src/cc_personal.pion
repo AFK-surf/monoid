@@ -39,6 +39,16 @@ pub struct PersonalHost {
   /// That key taken up (its lock begun): no longer one to forget, the seed kept beside it given once under a handle of
   /// its own (`#freshSeed`, for `#addApproved`), None where it is no longer that key's; "" lets it go.
   keep_fresh : (String) -> Option[Int]
+  /// An account's pre-registration key made asking nobody (`ensurePreReg`, `device_identity_prereg.pion`): its id and
+  /// its proof of itself (the bytes it signs made of its id), hex.
+  prereg_make : (String, (String) -> Bytes, (Result[(String, String), String]) -> Unit) -> Unit
+  /// That key of `sub` unsealed for its claim, the person asked once with the words given, for it and the keys named
+  /// beside it (the box key): its handle and what they held. Refused where it is not the key named.
+  prereg_unseal : (String, String, String, Array[String], (Result[(Int, Array[Option[Bytes]]), String]) -> Unit) -> Unit
+  /// The key in hand under a handle taken up as this device's key on the person's own lock where none is kept there.
+  prereg_promote : (Int, String, (Result[Unit, String]) -> Unit) -> Unit
+  /// That key's seed let go of (`clearUnclaimedPreReg`).
+  prereg_drop : (String, (Result[Unit, String]) -> Unit) -> Unit
 }
 
 /// Give the core its host for the person's own lock (once, as the session starts).
@@ -93,9 +103,12 @@ struct PersonalState {
   mut tofu_wal_ws : Option[String]
   /// The set-up's record as written (`#tofuWal`), whatever its stage: what `cc_vault_tofu_wal.pion` changes.
   mut tofu_wal_rec : Option[base_codec::Json]
-  /// A pre-registration of an app from before claimed for a root (`#prereg`'s `claimedRoot` with its code's digest):
-  /// a chain of that root is only seen here, its check the vault's.
+  /// This device's pre-registration for the person's first vault as kept (`#prereg`, `cc_vault_prereg.pion`), and
+  /// the root it was claimed for (`claimedRoot`, its code's digest kept with it).
+  mut prereg : Option[PreRegKept]
   mut prereg_claimed : Option[String]
+  /// A pre-registration kept that is not of the shape written: acts held back, nothing written over it.
+  mut prereg_bad : Bool
   /// A page showing the lock asked what is kept beside it to be read (`personal_load_shown`), once.
   mut shown_read : Bool
   /// What each statement of a moved workspace this device said showed (`#shown`, kept as `statedAs`): its act, name
@@ -138,7 +151,9 @@ fn PersonalState::new() -> PersonalState {
     tofu_wal: None,
     tofu_wal_ws: None,
     tofu_wal_rec: None,
+    prereg: None,
     prereg_claimed: None,
+    prereg_bad: false,
     shown_read: false,
     stated: Map::new(),
     stated_order: [],
@@ -511,14 +526,6 @@ fn personal_tofu_wal_of(w : base_codec::Json, sub : String, keep : Option[base_c
   Some((root, chain, stage))
 }
 
-/// A pre-registration claimed for a root (`claimed: true`, `claimedRoot`, `claimedCodeDigest` both said): that root.
-fn personal_prereg_claimed_of(m : base_codec::Json) -> Option[String] {
-  match (base_codec::json_get(m, "claimed"), base_codec::json_get(m, "claimedRoot"), base_codec::json_get(m, "claimedCodeDigest")) {
-    (Some(base_codec::Json::Bool(true)), Some(base_codec::Json::Str(r)), Some(base_codec::Json::Str(_))) => Some(r)
-    _ => None
-  }
-}
-
 fn personal_tofu_keep_key(sub : String) -> String {
   "personal-tofu-rec-keep-" + base_codec::hex_encode(sub.to_bytes())
 }
@@ -592,7 +599,7 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
       read(personal_left_key(sub), fn(left : Result[Option[base_codec::Json], String]) -> Unit {
         read(personal_pending_key(sub), fn(pending : Result[Option[base_codec::Json], String]) -> Unit {
           read(personal_genesis_key(sub), fn(genesis : Result[Option[base_codec::Json], String]) -> Unit {
-            read(personal_prereg_key(sub), fn(prereg : Result[Option[base_codec::Json], String]) -> Unit {
+            read_turned(personal_prereg_key(sub), fn(prereg : Result[Option[base_codec::Json], String]) -> Unit {
               read_turned(personal_tofu_wal_key(sub), fn(wal : Result[Option[base_codec::Json], String]) -> Unit {
                 read(personal_tofu_keep_key(sub), fn(keep : Result[Option[base_codec::Json], String]) -> Unit {
                   read(personal_stated_key(sub), fn(stated : Result[Option[base_codec::Json], String]) -> Unit {
@@ -632,12 +639,6 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                           }
                           _ => None
                         }
-                        let present = fn(r : Result[Option[base_codec::Json], String]) -> Bool {
-                          match r {
-                            Ok(Some(_)) => true
-                            _ => false
-                          }
-                        }
                         // (decided before anything kept is let go of: while what an app from before keeps holds acts back, the
                         // disk stays as it is)
                         // (recovery words kept to be saved are the vault's, written and let go of by this core too,
@@ -649,9 +650,13 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                           Ok(Some(w)) => personal_wal_kind(w, sub, match keep { Ok(x) => x; Err(_) => None }, self.personal_pinned())
                           _ => "none"
                         }
-                        let foreign = present(prereg) || wal_kind == "bad"
+                        // (this device's pre-registration, `cc_vault_prereg.pion`: taken up where it is of the shape
+                        // written, else it holds the acts back and is never written over)
+                        let prereg_why = match prereg { Ok(x) => self.prereg_take(sub, x); Err(_) => None }
+                        st.prereg_bad = prereg_why.is_some()
+                        let foreign = prereg_why.is_some() || wal_kind == "bad"
                         if foreign {
-                          st.blocked = Some("kept by an app from before: a pre-registration or a vault set-up of this lock's")
+                          st.blocked = Some(match prereg_why { Some(w) => w; None => "kept by an app from before: a vault set-up of this lock's" })
                         }
                         match wal {
                           Ok(Some(w)) => if wal_kind == "active" {
@@ -675,10 +680,6 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                           }
                           _ => self.tofu_wal_take(None)
                         }
-                        st.prereg_claimed = match prereg {
-                          Ok(Some(m)) => personal_prereg_claimed_of(m)
-                          _ => None
-                        }
                         self.personal_take_kept(fence, soft(aside), soft(left), rows, gen, !foreign)
                         // (what statements showed, as kept: what is not of that shape is let be, as the TypeScript core does)
                         personal_take_stated(st, stated)
@@ -690,6 +691,8 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                           st.blocked = Some("kept by an app from before: geneses turned down, not of the shape written")
                         }
                         self.personal_loaded_now(st)
+                        // (a pre-registration whose key is on the chain pinned is claimed, `#load`'s `onPinned`)
+                        self.prereg_pinned_claim(fence)
                         if wal_kind == "sweep" || wal_kind == "migrate" || wal_kind == "retire" {
                           self.tofu_wal_sweep(fence, wal_kind == "retire")
                         }

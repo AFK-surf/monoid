@@ -321,10 +321,9 @@ fn ClientCore::personal_heard_now_k(
     // its whole batch (or a removal after it), no other root seen; the set-up's own record left as it is (the vault's).
     self.personal_wal_heard_k(fence, entries, match from.chains { Some(cs) => cs; None => [] }, from.n, end)
   } else if holds && entries.length() > 0 && stations && st.prereg_claimed.is_some() {
-    // A pre-registration claimed for a root (`#prereg`'s): its chain only seen here, checked and pinned by the vault's
-    // acceptance alone (`#validTofuCandidateFrom`), never by another branch of a read.
-    self.personal_put_seen(entries, Some(from.n))
-    end()
+    // A pre-registration claimed for a root (`#prereg`'s) and not pinned, cut short between the two: only a chain of
+    // that root put together with the one claimed and checked as a candidate is pinned (`cc_vault_accept.pion`).
+    self.prereg_heard_k(fence, entries, from.n, end)
   } else if holds && entries.length() > 0 && self.personal_own_genesis_heard(entries) {
     // (this device's own genesis kept to be sent again, the stations keeping it, or none to ask: pinned)
     if (stations || self.personal_no_stations()) && self.person_lock_entries.length() == 0 && st.beginning.is_none() {

@@ -280,6 +280,13 @@ fn handle_sign_out_call(sess : RuntimeSession, id : Int64, params : base_codec::
     }
   }
   let req_session_gen = sess.session_gen
+  // (the mounted account's pre-registration for a first vault taken back at once, never waiting on the cloud:
+  // `clearAccountPreReg`, `cc_vault_prereg.pion`)
+  if sess.core.db_account_sub == Some(sub) {
+    sess.core.prereg_withdraw_k(fn() -> Unit {
+      let _ = drain_and_emit(sess)
+    })
+  }
   cloud_logout_k(sess, acct.refresh, fn() -> Unit {
     if sess.stopped {
       return

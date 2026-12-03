@@ -297,10 +297,12 @@ fn ClientCore::vault_confirm_k(self : ClientCore, ws : String, recovery_id : Opt
         }
       }
       // (with none named, a set-up's record left being let go of swept first, `confirmAndClearTofuWal`, and an app from
-      // before's done one moved to its keep, so the keeps let go of are those it left, never one it makes after)
+      // before's done one moved to its keep, so the keeps let go of are those it left, never one it makes after; with
+      // the words of an app from before's done one named, that one moved first too, so its keep let go of here never
+      // comes back from a record whose deletion failed before)
       let settled = fn(then : () -> Unit) -> Unit {
         match self.lock_writes.personal.tofu_wal_rec {
-          Some(w) => if id.is_none() && tofu_wal_over(w) {
+          Some(w) => if (id.is_none() && tofu_wal_over(w)) || (tofu_wal_legacy(w) && id.is_some() && vj_field(w, "localRecoveryPub") == id) {
             self.tofu_wal_settle_k(sub, false, ok, fn(c : Result[Unit, protocol::CoreError]) -> Unit {
               match c {
                 Ok(_) => if ok() { then() } else { k(Err(self.vault_stale())) }

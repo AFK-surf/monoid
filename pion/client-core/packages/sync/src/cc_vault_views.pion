@@ -2,9 +2,9 @@
 // `usesOf`, `lastUses`, `vaultNoKey`, `notHere`, `deviceLabelOf`, `memberInfoOf` and `dependentVaultWorkspaces` (an
 // agent's requests, `cc_vault_asks.pion`): made of what is held and the
 // lock as held here, its rows shaped by `vault_core`'s `shown.pion`, each topic through its shape (`present::as_shaped`)
-// on its way out. Not shown here yet: a first set-up's and a recovery's words (`tofuCandidate`, `setupPending`,
-// `recoveryLost`, `canRecoverReplaced`), the person's own lock kept elsewhere (`elsewhere*`), vaults to join
-// (`availableWorkspaceVaults`, `joinRequests`) and versions waiting to be keyed anew (`waits`).
+// on its way out. Not shown here yet: a recovery's words (`recoveryLost`, `canRecoverReplaced`), the person's own
+// lock kept elsewhere (`elsewhere*`), vaults to join (`availableWorkspaceVaults`, `joinRequests`) and versions waiting
+// to be keyed anew (`waits`).
 
 import "base_codec"
 import "form"
@@ -551,6 +551,24 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
     base.push(("thisDeviceCode", base_codec::json_str(pair_device_code(self.device_id))))
   }
   base.push(("thisDeviceText", base_codec::json_str(self.lock_device_text(self.device_kind, self.lock_device_name(), false))))
+  // (a first vault trusting this device: its own pre-registration's code, its root's code once on it, and a lock of
+  // the person's it is on that waits for the person, `cc_vault_accept.pion`)
+  if !safe && self.membership.effective_sub().length() > 0 {
+    match self.tofu_this_code(ws) {
+      Some(c) => base.push(("thisDeviceTofuCode", base_codec::json_str(c)))
+      None => ()
+    }
+    if self.personal_standing() == "member" {
+      match vault_core::lock_root_code(self.membership.effective_sub(), self.person_lock_root(), personal_first(self.personal_pinned())) {
+        Some(c) => base.push(("thisLockCode", base_codec::json_str(c)))
+        None => ()
+      }
+    }
+    match self.tofu_candidate_json() {
+      Some(c) => base.push(("tofuCandidate", c))
+      None => ()
+    }
+  }
   // (said before the lock is: words waiting are shown whatever the person's own lock stands as, `vaultsView`)
   match self.vault_setup_pending(ws, safe) {
     Some(p) => base_codec::json_obj_set(base, "setupPending", base_codec::json_str(p))

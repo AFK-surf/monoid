@@ -588,22 +588,30 @@ fn ClientCore::tofu_begin_batch_k(
         }
         before_resume(sel, fn(e : Option[protocol::CoreError]) -> Unit {
           match e {
-            Some(err) => {
+            Some(err) =>
+            // (decided and let go of in the person's turn, as a read of the stations pins the batch in it: a read proving
+            // it meanwhile never leaves a chain pinned with its record let go of)
+            self.in_personal_turn(fn(done : () -> Unit) -> Unit {
               // (its root pinned while the devices were read again: taken as it is, never let go of; one moved on
               // meanwhile kept as it is)
               let now_pinned = self.personal_pinned()
               if err.code == "tofu_snapshot_stale" && stands() && now_pinned.length() > 0 && personal_root_of(now_pinned) == root {
+                done()
                 // (gone over once more, nothing read again: never a loop)
                 self.tofu_begin_batch_k(ws, devices, certs, selected, reason, ok, before_sign, fn(_s, then) { then(Some(self.tofu_pinned_err())) }, k)
                 return
               }
               let same = match self.tofu_wal_now() { Some(x) => vj_text(x, "root") == root && (vj_text(x, "stage") == "prepared" || vj_text(x, "stage") == "publishing"); None => false }
-              if same && err.code == "tofu_snapshot_stale" {
-                self.tofu_wal_clear_k(sub, stands, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { k(Err(err)) })
+              if same && err.code == "tofu_snapshot_stale" && now_pinned.length() == 0 {
+                self.tofu_wal_clear_k(sub, stands, fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
+                  done()
+                  k(Err(err))
+                })
               } else {
+                done()
                 k(Err(err))
               }
-            }
+            })
             None => publish()
           }
         })

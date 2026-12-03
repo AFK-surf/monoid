@@ -67,6 +67,23 @@ fn DpKeep::keep(self : DpKeep) -> PersonalKeep {
       self.asks += 1
       k(self.ask)
     },
+    get_sealed_many: fn(keys : Array[String], _reason : String, k : (Result[Array[Option[Bytes]], String]) -> Unit) -> Unit {
+      self.asks += 1
+      match self.ask {
+        Err(e) => k(Err(e))
+        Ok(_) => {
+          let out : Array[Option[Bytes]] = []
+          for key in keys {
+            out.push(match self.sealed.get(key) { Some(v) => Some(copy_bytes(v)); None => None })
+          }
+          k(Ok(out))
+        }
+      }
+    },
+    delete_sealed: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      self.sealed.remove(key)
+      k(Ok(()))
+    },
   }
 }
 

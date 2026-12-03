@@ -51,6 +51,12 @@ struct PlHost {
   // (an unsealing held in `unseal_held` until let go of, the person still answering)
   mut hold_unseal : Bool
   unseal_held : Array[() -> Unit]
+  // (pre-registration seeds sealed by their slot, the seed the next one is made of, what else an unsealing reads by
+  // its key (the box key), and the base key that signs where set)
+  sealed : Map[String, Bytes]
+  mut pre_seed : Bytes
+  extras : Map[String, Bytes]
+  mut base_seed : Option[Bytes]
 }
 
 fn PlHost::new(seed : Bytes) -> PlHost {
@@ -79,6 +85,10 @@ fn PlHost::new(seed : Bytes) -> PlHost {
     kept_seed: false,
     hold_unseal: false,
     unseal_held: [],
+    sealed: Map::new(),
+    pre_seed: lw_seed(0x5a),
+    extras: Map::new(),
+    base_seed: None,
   }
 }
 
@@ -194,12 +204,65 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
         k(false)
       }
     },
-    sign_base: fn(_b : Bytes, k : (Option[Bytes]) -> Unit) -> Unit {
+    sign_base: fn(b : Bytes, k : (Option[Bytes]) -> Unit) -> Unit {
       if self.hold_base {
         self.held.push(fn() -> Unit { k(None) })
       } else {
-        k(None)
+        match self.base_seed {
+          Some(seed) => {
+            let (_, sig) = mesh::ed25519_sign(seed, b)
+            k(Some(sig))
+          }
+          None => k(None)
+        }
       }
+    },
+    prereg_make: fn(sub : String, pop_of : (String) -> Bytes, k : (Result[(String, String), String]) -> Unit) -> Unit {
+      let seed = self.pre_seed
+      let key = ed25519_key_id(seed)
+      let (_, sig) = mesh::ed25519_sign(seed, pop_of(key))
+      self.sealed.set("personal-prereg-" + base_codec::hex_encode(sub.to_bytes()), seed)
+      self.writes.push("prereg " + sub)
+      k(Ok((key, base_codec::hex_encode(sig))))
+    },
+    prereg_unseal: fn(sub : String, key : String, reason : String, extra : Array[String], k : (Result[(Int, Array[Option[Bytes]]), String]) -> Unit) -> Unit {
+      self.asked.push(reason)
+      match self.refuse {
+        Some(w) => {
+          k(Err(w))
+          return
+        }
+        None => ()
+      }
+      if self.hold_unseal {
+        self.hold_unseal = false
+        self.unseal_held.push(fn() -> Unit { self.prereg_open(sub, key, extra, k) })
+        return
+      }
+      self.prereg_open(sub, key, extra, k)
+    },
+    prereg_promote: fn(h : Int, key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      match self.seeds.get(h) {
+        Some(seed) => if ed25519_key_id(seed) != key {
+          k(Err("personal_no_key"))
+        } else {
+          match self.id {
+            Some(id) => k(if id == key { Ok(()) } else { Err("personal_no_key") })
+            None => {
+              self.id = Some(key)
+              self.seed = seed
+              self.writes.push("promote " + key)
+              k(Ok(()))
+            }
+          }
+        }
+        None => k(Err("personal_no_key"))
+      }
+    },
+    prereg_drop: fn(sub : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      self.sealed.remove("personal-prereg-" + base_codec::hex_encode(sub.to_bytes()))
+      self.writes.push("drop " + sub)
+      k(Ok(()))
     },
     read: fn(key : String, k : (Result[Option[base_codec::Json], String]) -> Unit) -> Unit {
       self.reads += 1
@@ -667,5 +730,30 @@ fn PlHost::release(self : PlHost) -> Unit {
   self.held.clear()
   for i in 0..<fs.length() {
     (fs[i])()
+  }
+}
+
+fn lw_copy(b : Bytes) -> Bytes {
+  let c = Bytes::new(b.length())
+  for i in 0..<b.length() {
+    c[i] = b[i]
+  }
+  c
+}
+
+fn PlHost::prereg_open(self : PlHost, sub : String, key : String, extra : Array[String], k : (Result[(Int, Array[Option[Bytes]]), String]) -> Unit) -> Unit {
+  match self.sealed.get("personal-prereg-" + base_codec::hex_encode(sub.to_bytes())) {
+    Some(seed) => if ed25519_key_id(seed) == key {
+      self.next += 1
+      self.seeds.set(self.next, seed)
+      let out : Array[Option[Bytes]] = []
+      for x in extra {
+        out.push(match self.extras.get(x) { Some(b) => Some(lw_copy(b)); None => None })
+      }
+      k(Ok((self.next, out)))
+    } else {
+      k(Err("personal_no_key"))
+    }
+    None => k(Err("personal_no_key"))
   }
 }
