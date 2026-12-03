@@ -1565,7 +1565,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 3
     env:
-      PION_CACHE_MAX_MB: "1024"
+      PION_CACHE_MAX_MB: "320"
     defaults:
       run:
         shell: bash
@@ -1647,8 +1647,10 @@ jobs:
           restore-keys: |
             pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-host-win-x64-v2-
             pion-ui-cas-host-win-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-host-win-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-host-win-x64-v1-
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -1801,13 +1803,19 @@ jobs:
 
       - name: Check time budget and prune CAS before saving
         id: save-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: steps.cas-cache.outputs.cache-hit != 'true'
         run: |
-          left=$(( JOB_START_EPOCH + 172 - $(date +%s) ))
-          if [ "$left" -ge 20 ] && [ -d ~/.cache/pion/cas ]; then
+          if [ -d ~/.cache/pion/cas ]; then
+            before="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
             rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
               ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
-            echo "Saving pruned CAS ($(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)) with ${left}s left"
+            "$PIONC" cache prune
+            after="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
+            echo "Pruned CAS: ${before} -> ${after} (cap ${PION_CACHE_MAX_MB} MB)"
+          fi
+          left=$(( JOB_START_EPOCH + 172 - $(date +%s) ))
+          if [ "$left" -ge 20 ] && [ -d ~/.cache/pion/cas ]; then
+            echo "CAS save eligible (${left}s left; uploads on main/workflow_dispatch)"
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
             echo "Skipping CAS save (${left}s left, 20s reserve required)"
@@ -1854,7 +1862,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 3
     env:
-      PION_CACHE_MAX_MB: "1024"
+      PION_CACHE_MAX_MB: "256"
     defaults:
       run:
         shell: bash
@@ -1936,8 +1944,10 @@ jobs:
           restore-keys: |
             pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-host-win-arm64-v2-
             pion-ui-cas-host-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-host-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-host-win-arm64-v1-
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -2046,13 +2056,19 @@ jobs:
 
       - name: Check time budget and prune CAS before saving
         id: save-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: steps.cas-cache.outputs.cache-hit != 'true'
         run: |
-          left=$(( JOB_START_EPOCH + 172 - $(date +%s) ))
-          if [ "$left" -ge 20 ] && [ -d ~/.cache/pion/cas ]; then
+          if [ -d ~/.cache/pion/cas ]; then
+            before="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
             rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
               ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
-            echo "Saving pruned CAS ($(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)) with ${left}s left"
+            "$PIONC" cache prune
+            after="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
+            echo "Pruned CAS: ${before} -> ${after} (cap ${PION_CACHE_MAX_MB} MB)"
+          fi
+          left=$(( JOB_START_EPOCH + 172 - $(date +%s) ))
+          if [ "$left" -ge 20 ] && [ -d ~/.cache/pion/cas ]; then
+            echo "CAS save eligible (${left}s left; uploads on main/workflow_dispatch)"
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
             echo "Skipping CAS save (${left}s left, 20s reserve required)"
@@ -2081,7 +2097,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 3
     env:
-      PION_CACHE_MAX_MB: "1024"
+      PION_CACHE_MAX_MB: "256"
     defaults:
       run:
         shell: bash
@@ -2134,7 +2150,7 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           src_hash="$(git rev-parse \
-            HEAD:pion/ui HEAD:pion/app HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:apps/mbui/src/host HEAD:apps/mbui/src/sfcore/apple_product.h \
             HEAD:libs/ui/src/host/mini_json.h HEAD:libs/ui/src/host/post_api.h | sha256sum | cut -c1-12)"
           test "${#src_hash}" -eq 12
@@ -2163,8 +2179,10 @@ jobs:
           restore-keys: |
             pion-ui-cas-ui-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-ui-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-ui-win-arm64-v2-
             pion-ui-cas-ui-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-ui-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-ui-win-arm64-v1-
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -2283,13 +2301,19 @@ jobs:
 
       - name: Check time budget and prune CAS before saving
         id: save-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: steps.cas-cache.outputs.cache-hit != 'true'
         run: |
-          left=$(( JOB_START_EPOCH + 172 - $(date +%s) ))
-          if [ "$left" -ge 20 ] && [ -d ~/.cache/pion/cas ]; then
+          if [ -d ~/.cache/pion/cas ]; then
+            before="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
             rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
               ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
-            echo "Saving pruned CAS ($(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)) with ${left}s left"
+            "$PIONC" cache prune
+            after="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
+            echo "Pruned CAS: ${before} -> ${after} (cap ${PION_CACHE_MAX_MB} MB)"
+          fi
+          left=$(( JOB_START_EPOCH + 172 - $(date +%s) ))
+          if [ "$left" -ge 20 ] && [ -d ~/.cache/pion/cas ]; then
+            echo "CAS save eligible (${left}s left; uploads on main/workflow_dispatch)"
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
             echo "Skipping CAS save (${left}s left, 20s reserve required)"
