@@ -152,9 +152,20 @@ struct PersonWrite {
   waiting : Array[(Bool) -> Unit]
   // the latest is the lock let go of (`forget`), written as none: a disk read after it never pins what it kept again
   mut deleting : Bool
-  // the chain and aside a pin goes in place of where its write fails (`rollbackPendingGenesis`: a first pin, none; a
-  // restart, the root before), for that write alone
-  mut rollback_to : Option[(Array[base_codec::Json], Array[base_codec::Json])]
+  // the aside beside the latest (`#aside`), what a mount again puts up with it
+  mut aside : Array[base_codec::Json]
+  // what a pin goes in place of where its write fails (`rollbackPendingGenesis`: a first pin, none; a restart, the
+  // root before), for the write of that pin alone
+  mut rollback_to : Option[PersonRollback]
+}
+
+/// What a pin taken back on its write's failure goes back to: the chain and aside before it, whether that chain was
+/// written then, and the pin's own chain (by its fingerprint), the one write it is taken back for.
+struct PersonRollback {
+  fp : String
+  was : Array[base_codec::Json]
+  had : Array[base_codec::Json]
+  was_kept : Bool
 }
 
 /// What a lock write was asked under: the account (`epoch`, `sub`) and the workspace's authorization as it stood

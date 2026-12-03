@@ -716,6 +716,14 @@ pub fn ClientCore::load_person_lock_json(
   raw : base_codec::Json,
   sub : String,
 ) -> Bool {
+  // (what this run pinned of them is the word: the disk's read never put up first, not even for a moment)
+  match self.lock_writes.person_writes.get(sub) {
+    Some(w) => if w.deleting || w.latest.length() > 0 {
+      self.merge_person_writes(sub)
+      return true
+    }
+    None => ()
+  }
   let ok = self.load_person_lock_json_inner(raw, sub, true).0
   self.merge_person_writes(sub)
   ok

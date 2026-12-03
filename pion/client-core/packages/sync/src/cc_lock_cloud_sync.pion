@@ -125,6 +125,11 @@ fn ClientCore::keep_person_lock_pinned(self : ClientCore, sub : String) -> Unit 
 /// The same, `k` told whether what is pinned now (or one pinned after it) was written: the one way the chain pinned
 /// reaches the disk, a chain let go of (`forget`, none pinned) written as none.
 fn ClientCore::keep_person_lock_pinned_k(self : ClientCore, sub : String, k : (Bool) -> Unit, rollback_to : Option[(Array[base_codec::Json], Array[base_codec::Json])] = None) -> Unit {
+  // (whether what a pin goes back to was written: read off what waits before this pin goes in its place)
+  let was_kept = match (rollback_to, self.lock_writes.person_writes.get(sub)) {
+    (Some((was, _)), Some(prev)) => prev.kept && !prev.deleting && person_lock_entries_fingerprint(prev.latest) == person_lock_entries_fingerprint(was)
+    _ => true
+  }
   if sub.length() == 0 || self.lock_writes.on_person_lock_pinned.is_none() {
     k(false)
     return
@@ -132,7 +137,7 @@ fn ClientCore::keep_person_lock_pinned_k(self : ClientCore, sub : String, k : (B
   let w = match self.lock_writes.person_writes.get(sub) {
     Some(x) => x
     None => {
-      let x = PersonWrite::{ latest: [], writing: false, again: false, kept: true, waiting: [], deleting: false, rollback_to: None }
+      let x = PersonWrite::{ latest: [], writing: false, again: false, kept: true, waiting: [], deleting: false, aside: [], rollback_to: None }
       self.lock_writes.person_writes.set(sub, x)
       x
     }
@@ -142,8 +147,12 @@ fn ClientCore::keep_person_lock_pinned_k(self : ClientCore, sub : String, k : (B
   for i in 0..<self.person_lock_entries.length() {
     snap.push(self.person_lock_entries[i])
   }
-  w.rollback_to = rollback_to
+  w.rollback_to = match rollback_to {
+    Some((was, had)) => Some(PersonRollback::{ fp: person_lock_entries_fingerprint(snap), was: was.copy(), had: had.copy(), was_kept: was_kept })
+    None => None
+  }
   w.latest = snap
+  w.aside = self.person_lock_aside.copy()
   // (none pinned: the lock let go of, `forget`, is the latest word, written as none and never taken back by the disk)
   w.deleting = snap.length() == 0
   w.kept = false
@@ -181,24 +190,31 @@ fn ClientCore::write_person_lock(self : ClientCore, sub : String, w : PersonWrit
       }
     } else if !w.again {
       match this_rb {
-        // (a pin taken back where its write fails, `rollbackPendingGenesis`: what it went in place of is the word
-        // again, here and for the account mounted, whichever mount it is; nothing of it written again)
-        Some((was, had)) => {
-          if was.length() == 0 {
+        // (a pin taken back where its write fails, `rollbackPendingGenesis`, only by the write of that pin: what it
+        // went in place of is the word again, here and for the account mounted, whichever mount it is, written as it
+        // was before (its aside put back, the chain written again where it was not))
+        Some(rb) => if rb.fp == snap_fp {
+          if rb.was.length() == 0 {
             self.lock_writes.person_writes.remove(sub)
           } else {
-            w.latest = was.copy()
+            w.latest = rb.was.copy()
+            w.aside = rb.had.copy()
             w.deleting = false
-            w.kept = true
+            w.kept = rb.was_kept
             w.rollback_to = None
+            if rb.had.length() > 0 {
+              self.personal_write(personal_aside_key(sub), Some(base_codec::json_arr(rb.had)), fn(_ : Result[Unit, String]) -> Unit { () })
+            }
           }
           if sub == self.membership.effective_sub() && person_lock_entries_fingerprint(self.person_lock_entries) == snap_fp {
-            self.person_lock_entries = was.copy()
-            self.person_lock_aside = had.copy()
+            self.person_lock_entries = rb.was.copy()
+            self.person_lock_aside = rb.had.copy()
             self.refresh_all_moved_effective()
             self.wake_paused_stations_on_lock_change("")
             self.pair_told(false, true)
           }
+        } else {
+          w.kept = false
         }
         None => w.kept = false
       }
@@ -248,6 +264,7 @@ pub fn ClientCore::merge_person_writes(self : ClientCore, sub : String) -> Unit 
     self.person_lock_entries = []
     self.person_lock_aside = []
     let _ = self.load_person_lock_json_inner(base_codec::json_arr(w.latest), sub, true)
+    self.person_lock_aside = w.aside.copy()
     self.refresh_all_moved_effective()
   }
   self.retry_person_write(sub)

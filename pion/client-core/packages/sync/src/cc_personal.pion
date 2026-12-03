@@ -911,7 +911,8 @@ fn ClientCore::personal_pin_k(
     }
     // (a pin taken back where its write fails is taken back by that write itself, what it went in place of the word
     // again for whichever mount is up, `rollbackPendingGenesis`)
-    let rollback_to = if rollback { Some((was, had)) } else { None }
+    // (the aside's write waited on: a chain moved on meanwhile is no pin of this one's to take back)
+    let rollback_to = if rollback && person_lock_entries_fingerprint(self.person_lock_entries) == pinned_fp { Some((was, had)) } else { None }
     self.keep_person_lock_pinned_k(sub, rollback_to=rollback_to, fn(ok : Bool) -> Unit {
       match self.personal_fence_broken(fence) {
         Some(e) => {
