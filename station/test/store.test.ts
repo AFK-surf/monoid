@@ -1700,7 +1700,7 @@ test("jobs: started, said, ended and cleared", () => {
   store.jobEnded("j1", "exited", 0);
   assert.deepEqual(store.clearEndedJobs("a"), [["j1", "/w/a/j1.log"]]);
   assert.deepEqual(store.listJobs(null), []);
-  assert.deepEqual(h.changes.slice(-2), [{ type: "session", key: "a" }, { type: "jobRemoved", id: "j1", session: "a" }]);
+  assert.deepEqual(h.changes.slice(-3), [{ type: "session", key: "a" }, { type: "jobRemoved", id: "j1", session: "a" }, { type: "workload" }]);
   h.stop();
 });
 

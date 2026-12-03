@@ -807,6 +807,7 @@ pub fn WholeCore::init_pre_handover(
   agents.jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
     let _ = store.update_job_state(j)
     api.events.overview_changed("jobs")
+    api.events.workload_changed(live_clock())
   }
   let pending_job_notices : Array[(String, String)] = []
   let job_notify_ready : Array[Bool] = [false]
