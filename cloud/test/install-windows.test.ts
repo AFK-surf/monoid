@@ -593,9 +593,11 @@ test("RescueTakesOver: a console rescue or one of the other machine is replaced,
   }
 });
 
-test("the Windows non-handoff restart holds install.lock, backs up the Scheduled Task before stopping, requires fresh startedAt, and defines RollbackRestart", () => {
+test("the Windows non-handoff restart holds install.lock\\pid, backs up the Scheduled Task before Swap, requires fresh startedAt, and defines RollbackRestart", () => {
   const script = windowsInstallScript("https://ember.test", "stable", "en");
-  assert.match(script, /\[IO\.File\]::Open\(\$lockPath, \[IO\.FileMode\]::OpenOrCreate, \[IO\.FileAccess\]::ReadWrite, \[IO\.FileShare\]::None\)/);
+  assert.match(script, /\$lockDir = Join-Path \$run 'install\.lock'/);
+  assert.match(script, /\[IO\.File\]::Open\(\$lockPidPath, \[IO\.FileMode\]::OpenOrCreate, \[IO\.FileAccess\]::ReadWrite, \[IO\.FileShare\]::Read\)/);
+  assert.match(script, /Remove-Item -LiteralPath \$lockDir -Recurse -Force/);
   assert.match(script, /Export-ScheduledTask -TaskName \$task -ErrorAction Stop/);
   assert.match(script, /^function RollbackRestart\(\[string\]\$why\)/m);
   assert.match(script, /Register-ScheduledTask -TaskName \$task -Xml \$prevTaskXml -Force/);
@@ -603,14 +605,18 @@ test("the Windows non-handoff restart holds install.lock, backs up the Scheduled
   assert.match(script, /rolled back to the previous version/);
   assert.match(script, /\$null = \$startedProc\.Handle/);
   assert.match(script, /if \(-not \$healthy\) \{\s*RollbackRestart 'station failed to become ready after restart'/);
+  // Lock acquisition must happen BEFORE reading station.json / ScheduledTask snapshot!
+  const lockIdx = script.indexOf("$lockDir = Join-Path $run 'install.lock'");
+  const saidReadIdx = script.indexOf("$said = Get-Content (Join-Path $run 'station.json')");
+  assert.ok(lockIdx > 0 && saidReadIdx > lockIdx, "install.lock must be acquired before reading station/task snapshot");
+  // Export-ScheduledTask backup must run BEFORE the first Swap (including handoff).
+  const exportIdx = script.indexOf("Export-ScheduledTask -TaskName $task");
+  const handoffSwapIdx = script.indexOf("Step 'handoff'");
+  assert.ok(exportIdx > 0 && handoffSwapIdx > exportIdx, "Scheduled Task XML must be backed up before first Swap");
   // CleanupOld must be called ONLY after the non-handoff start block (never right after Swap!).
   const startIdx = script.indexOf("Register-ScheduledTask -TaskName $task -Action $action");
   const cleanupCallIdx = script.indexOf("\nCleanupOld\n");
   assert.ok(startIdx > 0 && cleanupCallIdx > startIdx, "CleanupOld must run after station startup succeeds");
-  // Export-ScheduledTask backup must run BEFORE Stop-ScheduledTask / Swap.
-  const exportIdx = script.indexOf("Export-ScheduledTask -TaskName $task");
-  const stopIdx = script.indexOf("Step 'restart'");
-  assert.ok(exportIdx > 0 && stopIdx > exportIdx, "Scheduled Task XML must be backed up before stopping/swapping");
 });
 
 test("Windows RollbackRestart restores the previous app directory, Scheduled Task XML, and falls back or unregisters newly created tasks", { skip: !powershell && "no PowerShell" }, () => {

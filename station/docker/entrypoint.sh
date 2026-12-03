@@ -9,6 +9,8 @@
 # The release, the station's data and the agents' homes are all in the volume ($HOME): the installer puts the release in
 # ~/.stillfail/app, and from then on the station updates itself there (cloud/src/install.ts, STILLFAIL_CONTAINER).
 set -eu
+export STILLFAIL_CONTAINER=1
+export STILLFAIL_CONTAINER_ROLLBACK=1
 origin=${STILLFAIL_ORIGIN:-https://app.still.fail}
 data=${STILLFAIL_DATA:-$HOME/.stillfail}
 log="$data/stillfail.log"
@@ -30,6 +32,20 @@ install() {
   rm -f "$data/install.sh"
 }
 
+rollback_app_old() {
+  [ -d "$data/app.old" ] || return 1
+  rm -rf "$data/app.failed"
+  if [ -e "$data/app" ]; then
+    mv "$data/app" "$data/app.failed" || return 1
+  fi
+  if mv "$data/app.old" "$data/app"; then
+    rm -rf "$data/app.failed" "$data/run/rollback-pending"
+    return 0
+  fi
+  [ -e "$data/app.failed" ] && mv "$data/app.failed" "$data/app" 2>/dev/null || true
+  return 1
+}
+
 joined() { [ -f "$data/mesh/cloud.json" ]; }
 if [ -f "$data/uninstalled" ]; then
   say "the station here was uninstalled (stillfail uninstall); its data is kept in the volume. Remove $data/uninstalled to install it again"
@@ -43,8 +59,12 @@ if ! joined; then
   fi
   install "$@"
 elif [ ! -x "$data/app/bin/stillfail" ]; then
-  # Joined, its release gone (a volume restored without it): installed again, the same station.
-  install
+  if [ -x "$data/app.old/bin/stillfail" ] && rollback_app_old; then
+    say "new station binary missing on startup; rolled back to previous release"
+  else
+    # Joined, its release gone (a volume restored without it): installed again, the same station.
+    install
+  fi
 fi
 
 # The station's output goes to its log in the data, as the installer's services write it (the station cuts it in place);
@@ -157,24 +177,15 @@ prune_unused_node() {
   fi
 }
 
-rollback_app_old() {
-  [ -d "$data/app.old" ] || return 1
-  rm -rf "$data/app.failed"
-  if mv "$data/app" "$data/app.failed"; then
-    if mv "$data/app.old" "$data/app"; then
-      rm -rf "$data/app.failed" "$data/run/rollback-pending"
-      return 0
-    fi
-    mv "$data/app.failed" "$data/app" 2>/dev/null || true
-  fi
-  return 1
-}
-
 while [ -z "$stopping" ]; do
   install_done
   [ -z "$stopping" ] || break
   if [ ! -x "$data/app/bin/stillfail" ]; then
     [ -f "$data/uninstalled" ] && { say "the station was uninstalled; its data is kept in the volume"; break; }
+    if [ -x "$data/app.old/bin/stillfail" ] && rollback_app_old; then
+      say "new station binary missing; rolled back to previous release"
+      continue
+    fi
     say "no release in $data/app; installing it again"
     install || { sleep 10; continue; }
   fi
@@ -194,7 +205,7 @@ while [ -z "$stopping" ]; do
   station=$!
   if [ -n "$have_rollback" ]; then
     start_ok=""
-    wait_s="${STILLFAIL_START_WAIT:-75}"
+    wait_s="${STILLFAIL_START_WAIT:-150}"
     waited_s=0
     while [ "$waited_s" -lt "$wait_s" ] && [ -z "$stopping" ]; do
       cur_started=$(said_field startedAt)

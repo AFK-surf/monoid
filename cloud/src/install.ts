@@ -681,10 +681,30 @@ if [ -n "$pid" ] && [ ! -f "$app/OVERRIDE" ] && [ -f "$app/VERSION" ] && cmp -s 
   exit 0
 fi
 
+# Back up the existing service definition BEFORE any \`swap_app\` (including a handoff attempt that may later
+# fall back to non-handoff restart), so an unreadable plist/unit fails closed while the previous station is untouched.
+had_prev_service=""
+had_prev_nohup=""
+if use_launchd && [ -f "$plist" ]; then
+  if ! cp "$plist" "$tmp/service.old"; then
+    echo "stillfail install: failed to back up \${plist}; aborting before stopping station" >&2
+    exit 1
+  fi
+  had_prev_service=yes
+elif user_systemd && [ -f "$unit_dir/$unit" ]; then
+  if ! cp "$unit_dir/$unit" "$tmp/service.old"; then
+    echo "stillfail install: failed to back up \${unit_dir}/\${unit}; aborting before stopping station" >&2
+    exit 1
+  fi
+  had_prev_service=yes
+elif [ -z "\${STILLFAIL_CONTAINER:-}" ] && { [ -f "$cur/stillfail.pid" ] || [ -n "$pid" ]; }; then
+  had_prev_nohup=yes
+fi
+
 swapped=""
 swap_app() {
   mkdir -p "$data"
-  rm -rf "$app.old" "$app.new"
+  rm -rf "$app.new"
   # Stage on $data's filesystem before moving $app aside: when $tmp is on another mount (e.g.
   # tmpfs /tmp vs btrfs /data), mv falls back to a multi-second recursive copy; staging into
   # $app.new first keeps $app live until both same-filesystem renames complete immediately.
@@ -692,6 +712,26 @@ swap_app() {
     rm -rf "$app.new"
     return 1
   fi
+  # If a container upgrade is still awaiting startup verification (\`run/rollback-pending\` + \`$app.old\`),
+  # preserve the last verified release in \`$app.old\` instead of overwriting it with an unverified intermediate build.
+  if [ -n "\${STILLFAIL_CONTAINER:-}" ] && [ -f "$cur/run/rollback-pending" ] && [ -d "$app.old" ]; then
+    rm -rf "$app.failed"
+    if [ -d "$app" ]; then
+      if ! mv "$app" "$app.failed"; then
+        rm -rf "$app.new"
+        return 1
+      fi
+    fi
+    if ! mv "$app.new" "$app"; then
+      [ -d "$app.failed" ] && [ ! -e "$app" ] && mv "$app.failed" "$app"
+      rm -rf "$app.new"
+      return 1
+    fi
+    rm -rf "$app.failed"
+    swapped=yes
+    return 0
+  fi
+  rm -rf "$app.old"
   if [ -d "$app" ]; then
     if ! mv "$app" "$app.old"; then
       rm -rf "$app.new"
@@ -757,7 +797,6 @@ fi
 restart_and_finish() {
 prev_started=$(said startedAt)
 new_pid=""
-had_prev_service=""
 service_written=""
 rollback_restart() {
   rb_why="$1"
@@ -774,7 +813,7 @@ rollback_restart() {
     rb_restored=""
     if mv "$app" "$app.failed"; then
       if mv "$app.old" "$app"; then
-        rm -rf "$app.failed"
+        rm -rf "$app.failed" "$cur/run/rollback-pending"
         rb_restored=yes
       else
         mv "$app.failed" "$app" 2>/dev/null || true
@@ -793,18 +832,36 @@ rollback_restart() {
         rb_boot=""
         for _ in 1 2 3 4 5; do launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null && { rb_boot=yes; break; }; sleep 1; done
         [ -n "$rb_boot" ] || rb_start_ok=""
-      elif [ -n "$service_written" ]; then
-        rm -f "$plist" 2>/dev/null || true
+      else
+        [ -n "$service_written" ] && rm -f "$plist" 2>/dev/null || true
+        if [ -n "$had_prev_nohup" ]; then
+          if [ -x "$app/bin/stillfail" ]; then
+            nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
+            echo $! > "$data/stillfail.pid"
+          else
+            rb_start_ok=""
+          fi
+        fi
       fi
     elif user_systemd; then
       if [ -n "$had_prev_service" ] && [ -f "$tmp/service.old" ]; then
         cp "$tmp/service.old" "$unit_dir/$unit" || rb_start_ok=""
         systemctl --user daemon-reload 2>/dev/null || rb_start_ok=""
         systemctl --user restart "$unit" 2>/dev/null || rb_start_ok=""
-      elif [ -n "$service_written" ]; then
-        systemctl --user disable --now "$unit" 2>/dev/null || true
-        rm -f "$unit_dir/$unit" 2>/dev/null || true
-        systemctl --user daemon-reload 2>/dev/null || true
+      else
+        if [ -n "$service_written" ]; then
+          systemctl --user disable --now "$unit" 2>/dev/null || true
+          rm -f "$unit_dir/$unit" 2>/dev/null || true
+          systemctl --user daemon-reload 2>/dev/null || true
+        fi
+        if [ -n "$had_prev_nohup" ]; then
+          if [ -x "$app/bin/stillfail" ]; then
+            nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
+            echo $! > "$data/stillfail.pid"
+          else
+            rb_start_ok=""
+          fi
+        fi
       fi
     elif [ -z "\${STILLFAIL_CONTAINER:-}" ]; then
       if [ -x "$app/bin/stillfail" ]; then
@@ -824,24 +881,6 @@ rollback_restart() {
   fi
   exit 1
 }
-
-# Back up the existing service definition BEFORE stopping the running station or swapping \`$app\`,
-# so an unreadable plist/unit fails closed while the previous station is still untouched and running.
-if [ -z "$handed" ]; then
-  if use_launchd && [ -f "$plist" ]; then
-    if ! cp "$plist" "$tmp/service.old"; then
-      echo "stillfail install: failed to back up \${plist}; aborting before stopping station" >&2
-      exit 1
-    fi
-    had_prev_service=yes
-  elif user_systemd && [ -f "$unit_dir/$unit" ]; then
-    if ! cp "$unit_dir/$unit" "$tmp/service.old"; then
-      echo "stillfail install: failed to back up \${unit_dir}/\${unit}; aborting before stopping station" >&2
-      exit 1
-    fi
-    had_prev_service=yes
-  fi
-fi
 
 if [ -z "$handed" ] && [ -n "$pid" ] && [ -n "$(said drain)" ] && [ -z "\${STILLFAIL_NO_DRAIN:-}" ]; then
   # Restarted: once no turn runs, so none is cut off (at most 10 minutes; it takes no new ones meanwhile).
@@ -908,7 +947,8 @@ fi
 # with a live PID. Returns 0 on verified takeover, 1 on premature crash/timeout.
 wait_station_ready() {
   ws_mode="$1"
-  ws_wait="\${STILLFAIL_START_WAIT:-75}"
+  ws_wait="\${STILLFAIL_START_WAIT:-150}"
+  [ "$ws_wait" = "0" ] && return 0
   for _ in $(seq 1 "$ws_wait"); do
     cur_started=$(said startedAt)
     cur_pid=$(said pid)
@@ -961,11 +1001,8 @@ elif use_launchd; then
     rollback_restart "launchctl bootstrap"
   fi
   if [ -d "$app.old" ]; then
-    launchctl_bin=$(command -v launchctl 2>/dev/null || true)
-    if [ "$launchctl_bin" = /bin/launchctl ] || [ -n "\${STILLFAIL_VERIFY_START:-}" ] || launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
-      if ! wait_station_ready launchd; then
-        rollback_restart "launchd station did not become ready"
-      fi
+    if ! wait_station_ready launchd; then
+      rollback_restart "launchd station did not become ready"
     fi
   fi
 else
@@ -979,22 +1016,47 @@ else
       rollback_restart "systemctl restart"
     fi
     if [ -d "$app.old" ]; then
-      systemctl_bin=$(command -v systemctl 2>/dev/null || true)
-      unit_state=$(systemctl --user show -p ActiveState --value "$unit" 2>/dev/null || true)
-      if [ "$systemctl_bin" = /usr/bin/systemctl ] || [ "$systemctl_bin" = /bin/systemctl ] || [ -n "\${STILLFAIL_VERIFY_START:-}" ] || [ -n "$unit_state" ]; then
-        if ! wait_station_ready systemd; then
-          rollback_restart "systemd station did not become ready (\${unit_state:-unknown})"
-        fi
+      if ! wait_station_ready systemd; then
+        unit_state=$(systemctl --user show -p ActiveState --value "$unit" 2>/dev/null || true)
+        rollback_restart "systemd station did not become ready (\${unit_state:-unknown})"
       fi
     fi
     # Also with no one logged in (a server): the user's services start with the machine.
     loginctl enable-linger "$(id -un)" 2>/dev/null || lingering="no"
   elif [ -n "\${STILLFAIL_CONTAINER:-}" ]; then
-    # (the container's entrypoint starts it once install.lock is released, and commits or rolls back \`$app.old\`)
     in_container="yes"
-    if [ -d "$app.old" ]; then
-      mkdir -p "$cur/run"
-      printf '%s\\n' "\${prev_started:-}" > "$cur/run/rollback-pending"
+    if [ -n "\${STILLFAIL_CONTAINER_ROLLBACK:-}" ]; then
+      # New container entrypoint verifies startup and commits or rolls back \`$app.old\` once install.lock is released.
+      if [ -d "$app.old" ] && [ ! -f "$cur/run/rollback-pending" ]; then
+        mkdir -p "$cur/run"
+        printf '%s\\n' "\${prev_started:-}" > "$cur/run/rollback-pending"
+      fi
+    elif [ -d "$app.old" ] && [ "\${STILLFAIL_START_WAIT:-150}" != "0" ]; then
+      # Older container image whose entrypoint does not know \`rollback-pending\`: mark \`rollback-pending\` so any
+      # concurrent installer preserves \`$app.old\`, release \`install.lock\` so the entrypoint starts the new release,
+      # wait for fresh \`startedAt\`, then clean up or re-lock and roll back.
+      if [ ! -f "$cur/run/rollback-pending" ]; then
+        mkdir -p "$cur/run"
+        printf '%s\\n' "\${prev_started:-}" > "$cur/run/rollback-pending"
+      fi
+      lock_holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
+      rm -rf "$lock_dir"
+      if ! wait_station_ready container; then
+        if mkdir "$lock_dir" 2>/dev/null; then
+          [ -n "$lock_holder" ] && printf '%s\\n' "$lock_holder" > "$lock_dir/pid" 2>/dev/null || true
+        fi
+        bad_pid=$(said pid)
+        if [ -n "$bad_pid" ] && kill -0 "$bad_pid" 2>/dev/null; then
+          kill "$bad_pid" 2>/dev/null || true
+          for _ in 1 2 3 4 5; do kill -0 "$bad_pid" 2>/dev/null || break; sleep 1; done
+        fi
+        rollback_restart "container station did not become ready"
+      fi
+      rm -rf "$app.old" "$data/app.before-replace" "$cur/run/rollback-pending"
+      prune_node
+    else
+      rm -rf "$app.old" "$data/app.before-replace" "$cur/run/rollback-pending"
+      prune_node
     fi
   else
     nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
@@ -1056,15 +1118,17 @@ if [ -z "$handed" ] && [ -n "$pid" ] && inside_station; then
   echo "  ${say("cloud.install.insideLog", { log: "$data/run/update.log" })}"
   trap - EXIT
   set -m
-  # (the lock held on by what goes on, its pid and process signature updated to the background subshell)
+  # (the lock held on by what goes on, clearing meta before swapping pid so a competitor never sees mismatched pid+sig)
   ( trap '' HUP
-    trap 'rm -rf "$tmp" "$app.new" "$lock_dir"' EXIT
     for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -f "$lock_dir/bg" ] && break; sleep 0.1 2>/dev/null || sleep 1; done
+    my_lock_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
+    trap 'rm -rf "$tmp" "$app.new"; [ -n "\${my_lock_pid:-}" ] && [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$my_lock_pid" ] && rm -rf "$lock_dir"' EXIT
     restart_and_finish
   ) > "$cur/run/update.log" 2>&1 < /dev/null &
   bg_pid=$!
-  printf '%s\\n%s\\n' "$cur_boot" "$(lock_proc_sig "$bg_pid")" > "$lock_dir/meta.tmp" && mv "$lock_dir/meta.tmp" "$lock_dir/meta"
+  rm -f "$lock_dir/meta"
   printf '%s\\n' "$bg_pid" > "$lock_dir/pid.tmp" && mv "$lock_dir/pid.tmp" "$lock_dir/pid"
+  printf '%s\\n%s\\n' "$cur_boot" "$(lock_proc_sig "$bg_pid")" > "$lock_dir/meta.tmp" && mv "$lock_dir/meta.tmp" "$lock_dir/meta"
   : > "$lock_dir/bg"
   exit 0
 fi

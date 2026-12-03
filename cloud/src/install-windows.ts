@@ -252,6 +252,31 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
   Copy-Item (Join-Path $nodeDir 'node.exe') (Join-Path $new 'node\\node.exe')
 }
 
+# Cross-installer mutual exclusion on this data directory: acquired BEFORE reading station/task snapshots
+# so queued installers never act on stale state, using \`run\\install.lock\\pid\` (a directory matching Unix and
+# \`stillfail-rescue\`, with an exclusive write handle on \`pid\` sharing read access so rescue reads the live PID).
+New-Item -ItemType Directory -Force $data | Out-Null
+New-Item -ItemType Directory -Force $run | Out-Null
+$installLock = $null
+$lockDir = Join-Path $run 'install.lock'
+$lockPidPath = Join-Path $lockDir 'pid'
+$lockDeadline = (Get-Date).AddSeconds(900)
+while (-not $installLock) {
+  try {
+    if (Test-Path -LiteralPath $lockDir -PathType Leaf) { Remove-Item -LiteralPath $lockDir -Force -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory -Force $lockDir | Out-Null
+    $installLock = [IO.File]::Open($lockPidPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Read)
+    $pidBytes = [Text.Encoding]::ASCII.GetBytes($PID.ToString() + [char]10)
+    $installLock.SetLength(0)
+    $installLock.Write($pidBytes, 0, $pidBytes.Length)
+    $installLock.Flush()
+  } catch [IO.IOException] {
+    if ($installLock) { try { $installLock.Dispose() } catch {}; $installLock = $null }
+    if ((Get-Date) -ge $lockDeadline) { Fail 'another stillfail installer is still running for this data directory after 900 s' }
+    Start-Sleep 1
+  }
+}
+
 # What runs now, by run\\station.json: still that launcher (a pid is reused once its process is gone).
 $station = $null
 $said = $null
@@ -369,21 +394,6 @@ if ($haveTask) {
   $runs = @((Get-ScheduledTask -TaskName $task).Actions)[0]
   $sameTask = [bool]($runs -and $runs.Execute -eq $launch -and $runs.Arguments -eq $arguments)
 }
-New-Item -ItemType Directory -Force $data | Out-Null
-New-Item -ItemType Directory -Force $run | Out-Null
-# Cross-installer mutual exclusion on this data directory: held until after startup verification and CleanupOld
-# (released automatically by Windows if this process crashes, and explicitly in the outer finally block).
-$installLock = $null
-$lockPath = Join-Path $run 'install.lock'
-$lockDeadline = (Get-Date).AddSeconds(900)
-while (-not $installLock) {
-  try {
-    $installLock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-  } catch [IO.IOException] {
-    if ((Get-Date) -ge $lockDeadline) { Fail 'another stillfail installer is still running for this data directory after 900 s' }
-    Start-Sleep 1
-  }
-}
 # The release before goes aside: its runners (agents', jobs') and the launcher go on running from there, which Windows
 # lets a directory be moved but not removed for; what nothing holds any more is removed, now or at a next update.
 $old = { Get-ChildItem $data -Directory -Filter 'app.old*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue }
@@ -425,6 +435,17 @@ function HandoffWhy {
   $why = Get-Content (Join-Path $run 'handoff-failed') -Raw -ErrorAction SilentlyContinue
   if ($why) { return $why.Trim() }
   return ''
+}
+
+# Back up the existing Scheduled Task XML BEFORE the first Swap (including a handoff attempt that may later fall
+# through to non-handoff restart) so export failure aborts cleanly while the previous station is untouched.
+$prevTaskXml = $null
+if ($haveTask) {
+  try {
+    $prevTaskXml = Export-ScheduledTask -TaskName $task -ErrorAction Stop
+  } catch {
+    Fail ('failed to export existing scheduled task before update: ' + $_.Exception.Message)
+  }
 }
 
 # Handed over without stopping (as install.sh does): the new release goes where the old one was, and the launcher,
@@ -481,7 +502,6 @@ if (-not $Token -and $station -and $sameTask -and $said.handoff -eq 1) {
 # By <app> in their command lines: the release's, and one moved aside (app.old-…) on a handover or rollback.
 $ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe', 'stillfail-station-pion.exe' } }
 $prevStarted = if ($said) { $said.startedAt } else { $null }
-$prevTaskXml = $null
 $hadPrevTask = $haveTask
 $registeredNewTask = $false
 
@@ -547,13 +567,6 @@ function RollbackRestart([string]$why) {
 }
 
 if (-not $handed) {
-  if ($haveTask) {
-    try {
-      $prevTaskXml = Export-ScheduledTask -TaskName $task -ErrorAction Stop
-    } catch {
-      Fail ('failed to export existing scheduled task before update: ' + $_.Exception.Message)
-    }
-  }
   # Restarted once no turn runs (at most 10 minutes; it takes no new ones meanwhile), where the launcher drains.
   if ($station -and $said.drain -eq 1 -and -not $env:STILLFAIL_NO_DRAIN) {
     Remove-Item (Join-Path $run 'drained') -ErrorAction SilentlyContinue
@@ -622,20 +635,25 @@ function WriteCmd([string]$file, [string]$target) {
 
 # The command: ~\\.local\\bin\\stillfail.cmd, that directory on the user's PATH.
 $bin = if ($binApart) { $binApart } else { Join-Path $env:USERPROFILE '.local\\bin' }
-New-Item -ItemType Directory -Force $bin | Out-Null
-WriteCmd (Join-Path $bin "$product.cmd") (Join-Path $app 'bin\\stillfail.cmd')
-$kept = @{}
-if ($task -ne "$productName station") { $kept.task = $task }
-if ($binApart) { $kept.bin = $binApart }
-if ($adminRun) { $kept.admin = $true }
-if ($kept.Count -gt 0) { $kept | ConvertTo-Json | Set-Content -Path (Join-Path $data 'windows.json') -Encoding UTF8 }
-else { Remove-Item (Join-Path $data 'windows.json') -ErrorAction SilentlyContinue }
-# Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
-Remove-Item (Join-Path $data 'uninstalled') -ErrorAction SilentlyContinue
-$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-if (-not $binApart -and -not (($userPath -split ';') -contains $bin)) {
-  [Environment]::SetEnvironmentVariable('Path', ((@($bin) + @($userPath -split ';' | Where-Object { $_ })) -join ';'), 'User')
-  Say (__SAY(cloud.install.win.pathAdded, dir=$bin))
+try {
+  New-Item -ItemType Directory -Force $bin | Out-Null
+  WriteCmd (Join-Path $bin "$product.cmd") (Join-Path $app 'bin\\stillfail.cmd')
+  $kept = @{}
+  if ($task -ne "$productName station") { $kept.task = $task }
+  if ($binApart) { $kept.bin = $binApart }
+  if ($adminRun) { $kept.admin = $true }
+  if ($kept.Count -gt 0) { $kept | ConvertTo-Json | Set-Content -Path (Join-Path $data 'windows.json') -Encoding UTF8 }
+  else { Remove-Item (Join-Path $data 'windows.json') -ErrorAction SilentlyContinue }
+  # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
+  Remove-Item (Join-Path $data 'uninstalled') -ErrorAction SilentlyContinue
+  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+  if (-not $binApart -and -not (($userPath -split ';') -contains $bin)) {
+    [Environment]::SetEnvironmentVariable('Path', ((@($bin) + @($userPath -split ';' | Where-Object { $_ })) -join ';'), 'User')
+    Say (__SAY(cloud.install.win.pathAdded, dir=$bin))
+  }
+} catch {
+  if (-not $handed -and $swap.aside -and (Test-Path -LiteralPath $swap.aside)) { RollbackRestart ('post-swap setup failed: ' + $_.Exception.Message) }
+  throw
 }
 
 if ($Token) {
@@ -682,7 +700,7 @@ if (-not $handed) {
     $taskSaid = $null
   }
   if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) {
-    $waitSec = if ($env:STILLFAIL_START_WAIT_SEC) { [int]$env:STILLFAIL_START_WAIT_SEC } else { 75 }
+    $waitSec = if ($env:STILLFAIL_START_WAIT_SEC) { [int]$env:STILLFAIL_START_WAIT_SEC } else { 150 }
     $deadline = (Get-Date).AddSeconds($waitSec)
     $healthy = $false
     while ((Get-Date) -lt $deadline) {
@@ -736,7 +754,10 @@ if ($missing.Count -gt 0) {
   Say (__SAY(cloud.install.agents.signIn))
 }
 } finally {
-  if ($installLock) { try { $installLock.Dispose() } catch {} }
+  if ($installLock) {
+    try { $installLock.Dispose() } catch {}
+    Remove-Item -LiteralPath $lockDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 `;
