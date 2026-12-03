@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [271ecf552](https://github.com/AFK-surf/monoid/commit/271ecf552e573adef60f96298b997d8fdbf0c831) feat(pion-core): show what a chat's agents said in | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.63 | 128.09 |
 | [295a80a0a](https://github.com/AFK-surf/monoid/commit/295a80a0a175185cd7809c78552f95c33b597ff4) feat(station): inherit Comma connect bind model fo | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.6 | 123.06 |
 | [33c265c2a](https://github.com/AFK-surf/monoid/commit/33c265c2af89771b7bc1c9abaaeaf576fef48013) feat(pion-core): Core Wave 5B-3 — moved root adopt | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.75 | 122.19 | 122.8 |
 | [cebcc1adc](https://github.com/AFK-surf/monoid/commit/cebcc1adc270b8d187681a67b955a43da63c611a) test(station): report grandchild PID over loopback | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.75 | 122.19 | 122.8 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [45e777d23](https://github.com/AFK-surf/monoid/commit/45e777d2333d07da7e5ad2f33c7add8bd008ed06) feat(pion-core): Core Wave 4H-10b — present.overvi | 0 | 0 | 0 | 31.88 |  | 35.81 | 72.65 | 124.04 | 122.4 |
 | [1d2546a46](https://github.com/AFK-surf/monoid/commit/1d2546a464c884f569ae0cca1ff75f465c26b4f5) feat(ui): unify compact nav_bar back button to cir | 0 | 0 | 0 | 31.88 |  | 35.81 | 72.65 | 120.85 | 120.29 |
 | [ff24ff6c1](https://github.com/AFK-surf/monoid/commit/ff24ff6c13cc9221c07cd0612a927d7f7414df01) feat(web): Wave 8D — ship Web Beta (youdid.wtf) wi | 0 | 0 | 0 | 31.88 |  | 35.81 | 72.65 | 124.44 | 118.78 |
-| [5dd430211](https://github.com/AFK-surf/monoid/commit/5dd4302113686994b707f58ee313e5273f3a2ca9) fix(ui): align inline bare-text row tags on shared | 3.09 | 4.23 | 17.99 | 31.88 |  | 35.81 | 72.65 | 124.44 | 118.78 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [271ecf552](https://github.com/AFK-surf/monoid/commit/271ecf552e573adef60f96298b997d8fdbf0c831) feat(pion-core): show what a chat's agents said in | 0.62 | 0.82 | 3.15 | 4.15 | 7.71 | 2.33 | 6.51 | 58.95 |
 | [295a80a0a](https://github.com/AFK-surf/monoid/commit/295a80a0a175185cd7809c78552f95c33b597ff4) feat(station): inherit Comma connect bind model fo | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.13 |
 | [33c265c2a](https://github.com/AFK-surf/monoid/commit/33c265c2af89771b7bc1c9abaaeaf576fef48013) feat(pion-core): Core Wave 5B-3 — moved root adopt | 0.62 | 0.82 | 3.15 | 4.15 | 7.71 | 2.33 | 6.51 | 58.92 |
 | [cebcc1adc](https://github.com/AFK-surf/monoid/commit/cebcc1adc270b8d187681a67b955a43da63c611a) test(station): report grandchild PID over loopback | 0.62 | 0.82 | 3.15 | 4.15 | 7.71 | 2.33 | 6.51 | 59.08 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [45e777d23](https://github.com/AFK-surf/monoid/commit/45e777d2333d07da7e5ad2f33c7add8bd008ed06) feat(pion-core): Core Wave 4H-10b — present.overvi | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.25 |
 | [1d2546a46](https://github.com/AFK-surf/monoid/commit/1d2546a464c884f569ae0cca1ff75f465c26b4f5) feat(ui): unify compact nav_bar back button to cir | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.51 |
 | [ff24ff6c1](https://github.com/AFK-surf/monoid/commit/ff24ff6c13cc9221c07cd0612a927d7f7414df01) feat(web): Wave 8D — ship Web Beta (youdid.wtf) wi | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 58.89 |
-| [5dd430211](https://github.com/AFK-surf/monoid/commit/5dd4302113686994b707f58ee313e5273f3a2ca9) fix(ui): align inline bare-text row tags on shared | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.13 |
