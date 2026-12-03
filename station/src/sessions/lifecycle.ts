@@ -15,6 +15,7 @@ import { DISK_LOW_BYTES } from "../ops/disk.ts";
 import { PlaceRefused } from "../ops/places.ts";
 import { log } from "../ops/log.ts";
 import { tr, type Lang, stationLang } from "../ops/i18n.ts";
+import { code, render } from "../ops/notice-code.ts";
 import { clean, inside, samePath, within } from "../ops/paths.ts";
 import { RELIEVE_FULL_EVERY_MS, pruneRepoWorktrees, relieveOrphanTranscripts, treeBytes } from "../ops/storage.ts";
 import { IDLE_MEASURED_MAX, emptyUpkeepState, patchUpkeepState } from "../ops/upkeep-state.ts";
@@ -1661,7 +1662,7 @@ async function continueFound(hub: Hub, roots: Roots, found: MachineSession, crea
   try {
     if (found.runtime !== "agy") await hub.places.directory(found.cwd, { lang });
   } catch (e) {
-    if (e instanceof PlaceRefused && (e.code === "gone" || e.code === "not_a_directory")) throw new Error(tr(lang, "station.session.cwdGone", { cwd: found.cwd }));
+    if (e instanceof PlaceRefused && (e.reason === "gone" || e.reason === "not_a_directory")) throw new Error(tr(lang, "station.session.cwdGone", { cwd: found.cwd }));
     throw e;
   }
   // Looked at again, in case it was continued meanwhile.
@@ -1717,8 +1718,8 @@ async function continueFound(hub: Hub, roots: Roots, found: MachineSession, crea
     // where it was when it came here (the pages open `?history=<session>&entry=<n>` links there).
     const at = last !== null ? `&entry=${last}` : "";
     const origin = { runtime: runtimeTitle(runtime), link: `?history=${key}${at}` };
-    const note = runtime === "agy" ? tr(lang, "station.session.imported", origin) : tr(lang, "station.session.continued", { ...origin, cwd: found.cwd });
-    store.insertMessage({ thread: thread.id, ts: hub.nextTs(), authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text: note });
+    const notice = runtime === "agy" ? code("station.session.imported", origin) : code("station.session.continued", { ...origin, cwd: found.cwd });
+    store.insertMessage({ thread: thread.id, ts: hub.nextTs(), authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text: render(notice, lang), notice });
     store.setRead(createdBy, thread.id, store.lastEntry(thread.id));
     return [key, thread];
   };

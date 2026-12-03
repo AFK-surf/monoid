@@ -28,6 +28,7 @@ import { allLeft } from "../src/agents/runner.ts";
 import { existingRunners } from "./runners-kept.ts";
 import { modelLimitOf } from "../src/agents/runtime.ts";
 import type { AgentSession, OpenOptions, RuntimeEvent } from "../src/agents/runtime.ts";
+import { code } from "../src/ops/notice-code.ts";
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), "fake");
 process.env.PATH = `${fake}${delimiter}${process.env.PATH}`;
@@ -699,7 +700,7 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     const d2 = driver(undefined, async (_p, rejected) => {
       if (transient) {
         transient = false;
-        throw new Said("network down");
+        throw new Said(code("station.claudeAuth.refreshFailed"));
       }
       assert.equal(rejected, "kept-tok");
       return { token: "sub-3", expiresAt: Date.now() + 3600_000 };
@@ -719,7 +720,7 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     // 3. Permanent refusal (RenewRefused) in open() hands over the kept token without RENEWED so a 401 fails on auth
     //    (triggering recheck/failover) instead of throwing in open() or letting Claude Code delete .credentials.json.
     const d3 = driver(undefined, async () => {
-      throw new RenewRefused(400, "revoked");
+      throw new RenewRefused(400);
     });
     const o3 = subOptions();
     const l3 = listen();

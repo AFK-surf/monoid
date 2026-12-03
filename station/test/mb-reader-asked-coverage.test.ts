@@ -317,6 +317,8 @@ function scanPionOps(pion: Sources) {
         unresolved.push(`${file}:${call.line} ${fnName} missing arg[${argIdx}]`);
         continue;
       }
+      // (`failed_words_k` forwards its own `how`, collected at its callers)
+      if (fnName === "coded_words_k" && file === "sessions_actors/actor_run_turn.pion" && expr.trim() === "how") continue;
       const resolved = resolveStringOpExpr(clean, call.index, expr);
       if (resolved === null) {
         unresolved.push(`${file}:${call.line} unresolved non-literal op in ${fnName}: ${expr}`);
@@ -339,6 +341,7 @@ function scanPionOps(pion: Sources) {
     collectHelper(file, clean, "agent_do_k", 2, actorAgent);
     collectHelper(file, clean, "words_k", 1, actorWords);
     collectHelper(file, clean, "failed_words_k", 1, actorWords);
+    collectHelper(file, clean, "coded_words_k", 1, actorWords);
     collectHelper(file, clean, "jnode_k", 0, jobsNode);
     collectHelper(file, clean, "jstore_k", 0, jobsStore);
     collectHelper(file, clean, "lnode_k", 0, liveNode);
@@ -373,8 +376,10 @@ function scanPionOps(pion: Sources) {
           const argsExpr = call.args[opIdx + 1] ?? "";
           const wLit = /jstr\("([^"]+)"\)/.exec(argsExpr);
           if (wLit) actorWords.add(wLit[1]!);
+          // (`coded_words_k` asks `["coded", name, ...]`, and by `name` alone (`plain`) of a Node that does not code)
+          else if (file === "sessions_actors/actor_run_turn.pion" && argsExpr.trim() === "coded") actorWords.add("coded");
           else if (
-            !(file === "sessions_actors/actor_run_turn.pion" && (argsExpr.trim() === "full" || argsExpr.includes("jstr(how)")))
+            !(file === "sessions_actors/actor_run_turn.pion" && (["full", "plain"].includes(argsExpr.trim()) || argsExpr.includes("jstr(how)")))
           ) {
             unresolved.push(`${file}:${call.line} unresolved node.words key in ${argsExpr}`);
           }
@@ -723,7 +728,7 @@ test("sessions-host-ops.json has 100% bidirectional set parity with Pion --sessi
   assert.equal(totalOutboundOps, 175);
   assert.equal(manifest.outbound.envelopes.actors.length, 9);
   assert.equal(manifest.outbound.envelopes.agents.length, 9);
-  assert.equal(manifest.outbound.actor.words.length, 28);
+  assert.equal(manifest.outbound.actor.words.length, 29);
   assert.equal(manifest.inbound.posts.actors.length, 10);
   assert.equal(manifest.inbound.posts.agents.length, 24);
   assert.equal(manifest.inbound.calls.actor.length, 38);

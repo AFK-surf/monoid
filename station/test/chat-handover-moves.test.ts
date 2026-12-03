@@ -18,6 +18,8 @@ import { stationLang, tr } from "../src/ops/i18n.ts";
 import { hearLines } from "../src/ops/log.ts";
 import { PREVIOUS_LIMIT_MS } from "../src/ops/previous.ts";
 import { WS, A, B, C, type Station, world, endTurn, stillfailChat, gitEnv, homeThread, entries, retiredCopy } from "./move-world.ts";
+import { code } from "../src/ops/notice-code.ts";
+import { codeProblems } from "./notice-code-check.ts";
 
 type Json = any;
 
@@ -319,7 +321,7 @@ test("a chat held as what it needs moved away says so as its process ends, not t
   const lines: string[] = [];
   hearLines((l) => void lines.push(l.message));
   try {
-    await a.rig.hub.holdChat(key, "stopped: waits for accounts own:solo@A, moved away", () => "waits for its account");
+    await a.rig.hub.holdChat(key, "stopped: waits for accounts own:solo@A, moved away", () => code("station.move.stoppedChatHere", { here: "A", item: "waits for its account" }));
     await a.rig.quiet();
   } finally {
     hearLines(null);
@@ -330,6 +332,12 @@ test("a chat held as what it needs moved away says so as its process ends, not t
   // (what it waits for is said as a person next speaks in it, never as its turn is cut: move-accounts.test.ts)
   const said = (a.rig.store.db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'station'").all(t.id) as { text: string }[]).map((r) => r.text);
   assert.ok(!said.some((x) => x.includes("waits for its account")), `nothing said by the stop itself: ${JSON.stringify(said)}`);
+  // As a person speaks in it, the held chat answers with the code it was held with, "⚠️ " first so a failed one.
+  say(a.rig.hub, t.id, "p@x", "are you there?");
+  await a.rig.quiet();
+  const here = a.rig.store.entriesBefore(t.id, null, 5).find((e) => e.authorKind === "station")!;
+  assert.deepEqual(here.noticeCode, { key: "station.move.stoppedChatHere", args: { here: "A", item: "waits for its account" }, failed: true });
+  assert.deepEqual(codeProblems(here.noticeCode, here.text!), []);
 });
 
 test("an account that cannot be borrowed moved first: its chats here stop, naming it; a message to one is delivered once after it moved; moved back, the others go on here", async () => {
@@ -389,6 +397,9 @@ test("a chat stopped as its account moved away says once what it waits for, as a
   await w.quiet();
   assert.equal(said().length, 1, `said once as a person spoke: ${JSON.stringify(said())}`);
   assert.match(said()[0]!, shape, "what it waits for, in the station's words");
+  const stopped = a.rig.store.entriesBefore(t.id, null, 5).find((e) => e.authorKind === "station")!;
+  assert.deepEqual(stopped.noticeCode, { key: "station.move.stoppedChat", args: { here: "A", item: "solo", there: "B" }, failed: true });
+  assert.deepEqual(codeProblems(stopped.noticeCode, stopped.text!), []);
   say(a.rig.hub, t.id, "p@x", "still there?");
   await w.quiet();
   assert.equal(said().length, 1, "not a second time in this stop");

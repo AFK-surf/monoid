@@ -1066,6 +1066,46 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     return Err("load_thread_entry_view edit row mismatch: " + edit_view_s)
   }
 
+  // 13f2. Real SQLite: a lead notice is stored with its code (`entries.notice`) and the live entry (`"thread"` SSE, as
+  //       `GET /threads/:id/entries`) carries it as `noticeCode`; its leader, a Slack thread with no title, named by the
+  //       first line a person wrote in it as Node's `leaderName` names it.
+  let lead_seed = [
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (9401, 'slack', 'C94', '94.1', 1700000006100)",
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (9401, 's-lead', 'cl', 1700000006100)",
+    "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (9401, 1, 'message', '94.1', 'person', 'U1', '<@UBOT>   fix the  login bug\nand more', 1700000006100)",
+    "INSERT INTO opened_chats (child_station, child, parent_station, parent, key, created_at, led) VALUES ('', 's-lead-child', '', 's-lead', 'adopt:s-lead-child', 1700000006100, 1)",
+  ]
+  for i in 0..<lead_seed.length() {
+    match st.db.exec(lead_seed[i]) {
+      Ok(_) => ()
+      Err(e) => return Err("seed lead notice sql[" + i.to_string() + "] failed: " + e.message)
+    }
+  }
+  // (posted in the smoke chat for the child that row names)
+  station_whole::cs_insert_lead_notice(agents, st, "ws-main", chat_tid, "s-lead-child", "station.session.adoptedByAgent", 1700000006200L)
+  let lead_n = match st.db.first("SELECT MAX(n) AS n, notice FROM entries WHERE thread = ?1 AND n = (SELECT MAX(n) FROM entries WHERE thread = ?1)", [sql_db::int64_to_json(chat_tid)]) {
+    Ok(Some(r)) => {
+      let want_code = "{\"key\":\"station.session.adoptedByAgent\",\"args\":{\"from\":\"fix the login bug\"}}"
+      match r.get("notice") {
+        Some(base_codec::Json::Str(n)) if n == want_code => ()
+        other => return Err("lead notice stored code mismatch: " + base_codec::json_stringify(other.unwrap_or(base_codec::json_null())))
+      }
+      match r.get("n") {
+        Some(base_codec::Json::Num(v, _)) => v.to_int64()
+        _ => return Err("lead notice n missing")
+      }
+    }
+    _ => return Err("lead notice not stored")
+  }
+  let lead_view_s = base_codec::json_stringify(
+    station_whole::load_thread_entry_view(st, agents, tmp, chat_tid, lead_n, Some(station_api::Viewer::{ email: "a@x.com", sub: "u-a", name: "A", workspace: "ws-main", home: true, role: "owner", device: Some("d1"), lock_base: None, lock_proof: None }), base_codec::json_null()),
+  )
+  if !lead_view_s.contains("\"authorKind\":\"station\"") ||
+  !lead_view_s.contains("\"noticeCode\":{\"key\":\"station.session.adoptedByAgent\",\"args\":{\"from\":\"fix the login bug\"}}") ||
+  !lead_view_s.contains(station_ops::tr(station_ops::station_lang(), "station.session.adoptedByAgent", [("from", "fix the login bug")])) {
+    return Err("load_thread_entry_view lead notice mismatch: " + lead_view_s)
+  }
+
   // 13g. Real SQLite R3-P1-1: `WholeCore` startup queues dead-job notices during `adopt_active_jobs`
   //      WITHOUT waking idle actors prematurely before live-runner adoption sets `Running` + `current_turn_id`,
   //      and skips archived sessions when `release_job_notices()` runs!

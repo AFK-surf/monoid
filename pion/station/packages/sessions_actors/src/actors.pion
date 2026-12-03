@@ -1951,12 +1951,13 @@ pub fn Actors::heard_json(self : Actors, said : base_codec::Json, dispatch : ses
   match sessions_core::jget(said, "codexUpdated") {
     Some(base_codec::Json::Num(id, _)) => {
       let why = sessions_core::str_of(sessions_core::jget(said, "why"))
+      let why_code = sessions_core::field_of(said, "whyCode")
       let cid = id.to_int()
       ctx.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
         ctx.enqueue_k(
           a,
           fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
-            (ctx.handlers.codex_updated_k)(ctx, a, cid, why, tk)
+            (ctx.handlers.codex_updated_k)(ctx, a, cid, why, why_code, tk)
           },
           k,
         )

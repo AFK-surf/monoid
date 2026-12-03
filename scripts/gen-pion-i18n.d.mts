@@ -39,6 +39,7 @@ export const CLIENT_CORE_OUT: string;
 export const CLIENT_CORE_PACKAGES: string;
 export const CLIENT_CORE_KEYS_PER_FILE: number;
 export function isClientCoreCatalog(name: string): boolean;
+export const CLIENT_CORE_STATION_CODES_OUT: string;
 export const TARGETS: Record<
   Target,
   { out: string; generate: (root?: string) => string; files?: (root?: string) => { out: string; text: string }[] }
@@ -56,6 +57,9 @@ export function scanSource(
 export function clientCoreSources(root?: string): Source[];
 export function clientCoreKeys(catalog: Catalog, sources: Source[]): string[];
 export function generateStation(root?: string): string;
+/// What `client/i18n/notice-codes.json` says of each notice key, checked against the catalog.
+export function noticeCodes(catalog: Catalog, root?: string): Record<string, Record<string, unknown>>;
+export function stationCodeKeys(catalog: Catalog, table: Record<string, Record<string, unknown>>): string[];
 export function generateClientCore(root?: string, sources?: Source[]): string;
 export function generateClientCoreFiles(root?: string, sources?: Source[]): { out: string; text: string }[];
 export function run(options: { targets: Target[]; check: boolean; root?: string }): string[];

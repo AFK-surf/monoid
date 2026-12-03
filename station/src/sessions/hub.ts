@@ -39,6 +39,7 @@ import { normalizeMemberEmail, resolveMemberEmail, resolveSessionGitIdentity } f
 import { samePath } from "../ops/paths.ts";
 import { type UpkeepState, readUpkeepState as defaultReadUpkeepState } from "../ops/upkeep-state.ts";
 import { tr, stationLang } from "../ops/i18n.ts";
+import { type Coded, code, coded, failedCode, type NoticeCode, render } from "../ops/notice-code.ts";
 import { iso, sessionPlaces } from "../read/transcript.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
@@ -51,7 +52,7 @@ import { isNotice, markNotice } from "./chat.ts";
 import { runChanged, runShown } from "./run-change.ts";
 import type { PolicyChecks } from "./archive-policy.ts";
 import type { ChatListFilter, RecentChatList } from "../store/chat-list.ts";
-import { AccountCapError, Accounts, formatOverageCreditsNotice, type RunOn } from "./accounts.ts";
+import { AccountCapError, Accounts, overageCreditsCode, type RunOn } from "./accounts.ts";
 import type { SlotClaimResult } from "../share/index.ts";
 
 /// Cross-station concurrency coordinator (`Sharing`) wired into `Hub`.
@@ -632,8 +633,9 @@ export class Hub {
   /// Chats made lately by session key: the key their client gave them, and when (NewChat.clientKey).
   readonly clientKeysMade = new Map<string, [string, number]>();
   /// Conversations a chat was relayed to whose agent has not posted there yet, by thread: the session and the station's
-  /// first message there, which that post goes into (relay.ts). Kept in memory: after a restart it is a reply.
-  readonly openings = new Map<number, { session: string; ts: string; claimed?: boolean }>();
+  /// first message there, which that post goes into (relay.ts), with its words and their code. Kept in memory: after a
+  /// restart it is a reply.
+  readonly openings = new Map<number, { session: string; ts: string; text: string; notice: NoticeCode; claimed?: boolean }>();
   /// Posts chat_post held back because messages the agent had not read came in their thread first (conversations.ts),
   /// by session and then by id, until it sends them with send or the station restarts.
   readonly heldPosts = new Map<string, Map<string, Args>>();
@@ -1066,11 +1068,19 @@ export class Hub {
   /// What a chat stopped by a move says once, as a person next speaks in it (`stoppedNotice`): its words, made as it
   /// is said, and whether they were said in this stop. Nothing is said by the stop itself: a login moved away never posts
   /// into every chat that used it.
-  private readonly stopNotices = new Map<string, { words: () => string; told: boolean }>();
+  private readonly stopNotices = new Map<string, { words: () => NoticeCode; told: boolean }>();
+
+  /// What chat `key` stopped by a move says, once in its stop (`stopNotices`): its words and their code; null: nothing.
+  private stoppedNotice(key: string): Coded | null {
+    const n = this.stopNotices.get(key);
+    if (n === undefined || n.told || !this.heldChats.has(key)) return null;
+    n.told = true;
+    return coded(n.words());
+  }
 
   /// Holds session `key` (`why`: for the status), at once: none of its turns starts from now on. `notice`: what it
   /// answers, once in this hold, as a person speaks in it (a chat stopped by a move: what it waits for and where).
-  async holdChat(key: string, why: string, notice?: () => string): Promise<void> {
+  async holdChat(key: string, why: string, notice?: () => NoticeCode): Promise<void> {
     this.heldChats.set(key, why);
     // (a stop anew, or what it waits for now: said once in it)
     if (notice !== undefined) this.stopNotices.set(key, { words: notice, told: false });
@@ -3134,8 +3144,8 @@ export class Hub {
     const row = this.store.getSession(key);
     const profile = row ? (this.accounts.profile(row.profile)?.name ?? row.profile) : (ranOn ?? "");
     const kind = runtimeNamed(runtime);
-    const words = tr(stationLang(), "station.notice.toolsOutOfReach", { runtime: kind ? runtimeTitle(kind) : runtime, profile });
-    await postNotice(this.deps, key, `⚠️ ${words}`);
+    const said = code("station.notice.toolsOutOfReach", { runtime: kind ? runtimeTitle(kind) : runtime, profile });
+    await postNotice(this.deps, key, `⚠️ ${render(said)}`, null, null, undefined, undefined, failedCode(said));
     return null;
   }
 
@@ -3199,8 +3209,8 @@ export class Hub {
       await pendingMove;
       if (this.handedOver(key)) return;
       if (this.store.hasOverageNoticeSince(key, latest.thread.id, info.sameAccountIds, info.sinceMs)) return;
-      const text = formatOverageCreditsNotice(stationLang(), info.profileName, info.credits);
-      const posted = await postNotice(this.deps, key, text, info.profileId);
+      const said = overageCreditsCode(info.profileName, info.credits);
+      const posted = await postNotice(this.deps, key, render(said), info.profileId, null, undefined, undefined, said);
       if (!posted && this.#overageTold.get(key) === sig) this.#overageTold.delete(key);
       return;
     }
@@ -3209,8 +3219,8 @@ export class Hub {
       return;
     }
     this.#overageTold.set(key, sig);
-    const text = formatOverageCreditsNotice(stationLang(), info.profileName, info.credits);
-    const posted = await postNotice(this.deps, key, text, info.profileId);
+    const said = overageCreditsCode(info.profileName, info.credits);
+    const posted = await postNotice(this.deps, key, render(said), info.profileId, null, undefined, undefined, said);
     if (!posted && this.#overageTold.get(key) === sig) this.#overageTold.delete(key);
   }
 
@@ -3507,11 +3517,9 @@ export class Hub {
       },
       cleanArchive: (key) => this.cold.pack(key),
       held: (key) => this.holdsNow.size > 0 || this.heldChats.has(key) || !this.inAWorkspace(key),
-      stoppedNotice: (key) => {
-        const n = this.stopNotices.get(key);
-        if (n === undefined || n.told || !this.heldChats.has(key)) return null;
-        n.told = true;
-        return n.words();
+      stoppedNotice: (key, coded) => {
+        const n = this.stoppedNotice(key);
+        return n === null ? null : coded === true ? n : n.text;
       },
       stopJobs: async (key) => {
         const jobs = this.jobs;

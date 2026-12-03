@@ -4,6 +4,7 @@ import "base64"
 import "base_codec"
 import "nodepath"
 import "station_common"
+import "station_ops"
 import "station_pool"
 import "station_sessions_host"
 import "station_store"
@@ -99,6 +100,30 @@ pub fn plan_actor_notice_delivery(
       }
       Ok((ws, Some((target, ext_req))))
     }
+  }
+}
+
+/// What `node.notice [text, profile, runtime, change, about, quiet, code]` keeps beside its text (Node
+/// `mb-actor.ts` `notice` -> `postNotice`): the profile id and runtime it is about, how its run changed, and its code.
+pub fn actor_notice_fields(args : Array[base_codec::Json]) -> station_store::EntryNotice {
+  let obj_text = fn(i : Int) -> Option[String] {
+    if i < args.length() {
+      match args[i] {
+        base_codec::Json::Obj(_) => Some(base_codec::json_stringify(args[i]))
+        _ => None
+      }
+    } else {
+      None
+    }
+  }
+  let profile = sh_arg_str(args, 1)
+  let runtime = sh_arg_str(args, 2)
+  let code = if args.length() > 6 && station_ops::valid_code(args[6]) { obj_text(6) } else { None }
+  station_store::EntryNotice::{
+    profile: if profile.length() > 0 { Some(profile) } else { None },
+    runtime: if runtime.length() > 0 { Some(runtime) } else { None },
+    change: obj_text(3),
+    notice: code,
   }
 }
 

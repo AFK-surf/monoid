@@ -612,6 +612,8 @@ pub fn project_chat(
 
   // Fold entry-level edits, deletes, and card answers from the loaded raw_entries stream.
   let entry_edits : Map[Int, String] = Map::new()
+  // (each edit's words and the station's code of them, in order, a notice's: `entries.ts` `mergeNow`)
+  let entry_edit_steps : Map[Int, Array[(String, Option[base_codec::Json])]] = Map::new()
   let entry_deletes : Map[Int, Bool] = Map::new()
   let entry_card_answers : Map[Int, CardAnswerOverlay] = Map::new()
   let mut oldest_opt : Option[Int] = None
@@ -636,7 +638,17 @@ pub fn project_chat(
       match j_opt_int(raw, "target") {
         Some(t) => {
           match j_opt_str_any(raw, "text") {
-            Some(txt) => entry_edits.set(t, txt)
+            Some(txt) => {
+              entry_edits.set(t, txt)
+              let code = match base_codec::json_get(raw, "noticeCode") {
+                Some(base_codec::Json::Obj(f)) => Some(base_codec::Json::Obj(f))
+                _ => None
+              }
+              match entry_edit_steps.get(t) {
+                Some(steps) => steps.push((txt, code))
+                None => entry_edit_steps.set(t, [(txt, code)])
+              }
+            }
             None => ()
           }
         }
@@ -998,7 +1010,27 @@ pub fn project_chat(
     }
 
     if system_flag {
-      put_notice_fields(mf, raw, text, notice_ctx, lang)
+      // (the station's code of its words: `entries.ts` `mergeNow`, `messageOf`)
+      let own_code = match base_codec::json_get(raw, "noticeCode") {
+        Some(base_codec::Json::Obj(f)) => Some(base_codec::Json::Obj(f))
+        _ => None
+      }
+      // (kept as the edits come: new words take their own code, or none; the same words keep the one they have)
+      let mut shown_text = j_str(raw, "text")
+      let mut shown_code = own_code
+      match entry_edit_steps.get(n) {
+        Some(steps) => {
+          for step in steps {
+            if step.0 != shown_text {
+              shown_text = step.0
+              shown_code = step.1
+            }
+          }
+        }
+        None => ()
+      }
+      let code = if text == shown_text { shown_code } else { None }
+      put_notice_fields(mf, raw, text, notice_ctx, lang, code=code)
     }
     messages.push(base_codec::json_obj(mf))
   }

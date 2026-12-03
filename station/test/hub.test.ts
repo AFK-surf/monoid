@@ -21,6 +21,7 @@ import { Readers } from "../src/read/pool.ts";
 import { messageFiles as slackMessageFiles } from "../src/slack/surface.ts";
 import { messageOf as feishuMessageOf } from "../src/feishu/parse.ts";
 import { FakeDriver, Rig, given, matches, message, reply, say, settle, testClock } from "./hub-fakes.ts";
+import { codeProblems } from "./notice-code-check.ts";
 
 const chat = (runtime: "claude" | "codex" = "claude") => ({ runtime, createdBy: "local" });
 const untimed = (text: string) => text.replace(/^\[Delivered at [^\n]+\]\n/, "");
@@ -2259,6 +2260,28 @@ test("an agent whose process never reached the station's tools is started again 
   assert.ok(!second.disposed);
   assert.equal(r.claude.count(), 2);
   assert.deepEqual(second.prompts.map(untimed), [TOOLS_LOST, NUDGE]);
+  await r.close();
+});
+
+test("a chat kept to its profile whose processes keep missing the station's tools is told so once, in a notice of its code", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock, maxNudges: 2, toolsHeard: new Map<string, number>() });
+  const m = message();
+  await r.accept(m);
+  await settle();
+  const key = r.claude.last().options.route;
+  r.store.setSessionProfile(key, r.session(key).profile, true);
+  // Three processes in a row never reach them, the last after the backoff: nowhere to go on, so it is told.
+  for (let miss = 0; miss < 3; miss++) {
+    r.claude.last().complete();
+    await settle();
+    if (miss < 2) await time.adjust(5_000);
+    await settle();
+  }
+  const told = r.store.entriesBefore(r.thread(m.channel, m.threadTs ?? m.ts).id, null, 5).filter((e) => e.noticeCode?.key === "station.notice.toolsOutOfReach");
+  assert.equal(told.length, 1, "once");
+  assert.deepEqual(told[0]!.noticeCode, { key: "station.notice.toolsOutOfReach", args: { runtime: "Claude Code", profile: r.session(key).profile }, failed: true });
+  assert.deepEqual(codeProblems(told[0]!.noticeCode, told[0]!.text!), []);
   await r.close();
 });
 
@@ -5319,6 +5342,9 @@ test("a session the machine kept goes on in a chat, run in its own directory, wi
   assert.ok(said[0]!.text.startsWith("继续本机 Claude Code 在"), said[0]!.text);
   const last = readTimeline("claude", found.path).length - 1;
   assert.ok(said[0]!.text.endsWith(`[查看之前的对话](?history=${key}&entry=${last})`), said[0]!.text);
+  const kept = r.store.entriesBefore(thread.id, null, 1)[0]!;
+  assert.deepEqual(kept.noticeCode, { key: "station.session.continued", args: { runtime: "Claude Code", link: `?history=${key}&entry=${last}`, cwd: project } });
+  assert.deepEqual(codeProblems(kept.noticeCode, kept.text!), []);
   await settle();
   assert.equal(r.claude.count(), 0, "what was said before is not handed to the agent again");
 

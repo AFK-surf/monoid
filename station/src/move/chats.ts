@@ -8,6 +8,7 @@ import { type SessionRow, comingWs, handedWs } from "../store/rows.ts";
 import { type Item, type ItemState, type Module, type Need, type PlanReads, type Progress, Said, unanswered, notAnswered } from "./module.ts";
 import { repoItemId } from "./repos.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
+import { code, type NoticeCode } from "../ops/notice-code.ts";
 import { log } from "../ops/log.ts";
 import { accountItemId } from "./accounts.ts";
 import { connectItemId } from "./connects.ts";
@@ -35,7 +36,7 @@ export const giveBack = () => new Promise<void>((resolve) => setImmediate(resolv
 export type ChatsDeps = {
   store: Store;
   handover: Handover;
-  hub: { holdChat(key: string, why: string, notice?: () => string): Promise<void>; releaseChat(key: string): boolean; busy?(key: string): boolean };
+  hub: { holdChat(key: string, why: string, notice?: () => NoticeCode): Promise<void>; releaseChat(key: string): boolean; busy?(key: string): boolean };
   /// What people call station `id` (its id's start where the roster has no name).
   name?: (id: string) => string;
   /// Its jobs stopped and kept as one being handed over has them (jobs.ts `keep`), and started again here.
@@ -168,7 +169,7 @@ export function chatsModule(d: ChatsDeps): Module {
       // that does not come in the time the other is told again, the other gone since, is on its way, said so)
       for (const k of keysOf(item)) {
         if (await d.handover.arrived(k, ARRIVE_WAIT_MS)) continue;
-        throw new Said(tr(stationLang(), "station.move.onItsWay", { station: d.name?.(from) ?? from.slice(0, 12) }));
+        throw new Said(code("station.move.onItsWay", { station: d.name?.(from) ?? from.slice(0, 12) }));
       }
     },
     state(item): ItemState {
@@ -193,7 +194,7 @@ export function chatsModule(d: ChatsDeps): Module {
       const keys = keysOf(item);
       // (said once in the chat as a person next speaks in it, not by the stop: station's words, in its language)
       const name = (id: string) => d.name?.(id) ?? id.slice(0, 12);
-      const notice = () => tr(stationLang(), waitsFor.at === undefined ? "station.move.stoppedChatHere" : "station.move.stoppedChat", { here: name(d.here()), item: waitsFor.label ?? `${waitsFor.module} ${waitsFor.id}`, there: waitsFor.at === undefined ? "" : name(waitsFor.at) });
+      const notice = () => code(waitsFor.at === undefined ? "station.move.stoppedChatHere" : "station.move.stoppedChat", { here: name(d.here()), item: waitsFor.label ?? `${waitsFor.module} ${waitsFor.id}`, there: waitsFor.at === undefined ? "" : name(waitsFor.at) });
       for (const k of keys) await d.hub.holdChat(k, `stopped: waits for ${waitsFor.module} ${waitsFor.id}, moved away`, notice);
       await d.jobs.keep(keys, `its chat waits for ${waitsFor.module} ${waitsFor.id}, which moved to another station`);
     },

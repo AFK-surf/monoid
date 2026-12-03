@@ -7,6 +7,7 @@ import { PlaceRefused } from "../ops/places.ts";
 import { wall } from "../ops/fibers.ts";
 import { formatHistory, parseThreadAddress, threadAddress } from "../agents/instructions.ts";
 import { log } from "../ops/log.ts";
+import { restingAt } from "../ops/notice-code.ts";
 import { isSlackWrite } from "../tools/mcp.ts";
 import { LegacyEditsUnavailable, makeStore as makeReadStore, statePendingCard as readStatePendingCard, stateQuestion as readStateQuestion } from "../read/store.ts";
 import { CARD_POSTS_PENDING } from "../store/card-post-index.ts";
@@ -279,7 +280,7 @@ export async function staged(hub: Hub, key: string, args: Args, links: boolean):
         try {
           copy = await take(path);
         } catch (e) {
-          if (line === null || !(e instanceof PlaceRefused) || e.code !== "gone") throw e;
+          if (line === null || !(e instanceof PlaceRefused) || e.reason !== "gone") throw e;
           copy = await take(path.slice(0, line.index));
         }
         const as = copy.includes(" ") ? `<${copy}>` : copy;
@@ -707,6 +708,9 @@ async function intoOpening(hub: Hub, key: string, chat: ChatSurface, thread: Thr
     }
     if (opening === null) return null;
     const whole = `${opening.text}\n\n${text}`;
+    // (the station's words keep their code, the post after them quoted as it is, as the person's note before it is;
+    // words changed meanwhile are no longer the code's)
+    const notice = opening.text === pending.text ? restingAt(pending.notice, pending.notice.restAt ?? opening.text.length + 2) : undefined;
     checkTurn();
     try {
       if (!(await edit({ channel: thread.channel, threadTs: thread.threadTs }, pending.ts, whole))) return null;
@@ -715,10 +719,10 @@ async function intoOpening(hub: Hub, key: string, chat: ChatSurface, thread: Thr
       return null;
     }
     edited = true;
-    if (prepare === null) hub.store.editMessage(thread.surface, thread.channel, thread.threadTs, pending.ts, whole);
+    if (prepare === null) hub.store.editMessage(thread.surface, thread.channel, thread.threadTs, pending.ts, whole, notice);
     else {
       // The platform edit has happened: finish recording it even if the caller goes away meanwhile.
-      while (hub.store.editMessageIfReady(thread.surface, thread.channel, thread.threadTs, pending.ts, whole) === undefined)
+      while (hub.store.editMessageIfReady(thread.surface, thread.channel, thread.threadTs, pending.ts, whole, notice) === undefined)
         await prepare();
     }
     return [pending.ts, opening.n];

@@ -7,7 +7,7 @@ import { applyKeyed } from "../src/collections.ts";
 import { CoreError } from "../src/error.ts";
 import { apply as applyOps } from "../src/delta.ts";
 import * as format from "../src/format.ts";
-import { holdLanguage, t as words } from "../src/i18n.ts";
+import { holdLanguage, setCurrent, t as words } from "../src/i18n.ts";
 import { merge } from "../src/entries.ts";
 import { isExternalFailure } from "../src/notice.ts";
 import { topicKey, type Topic } from "../src/protocol.ts";
@@ -2418,6 +2418,134 @@ test("a_failure_notice_is_offered_to_report_where_the_station_takes_bug_reports"
   t.set(overview("ws/a"), { ...overviewOf([], []), feedback: true });
   await t.read(u, 1);
   assert.deepEqual(reportable(), [[1, false], [2, true], [3, false]]);
+});
+
+test("a_coded_notice_is_said_in_the_viewers_language_and_reported_as_its_code_says", async () => {
+  const t = setup();
+  const u = ui();
+  t.subscribe(1, chatTopic("ws/a", 7));
+  const now = t.host.nowMs();
+  t.set(sessions("ws/a"), [fullSession("k", { connect: "ember" })]);
+  t.set(threads("ws/a"), [thread(7, ["k"], now)]);
+  const ember = (n: number, text: string, noticeCode?: J): J => ({ ...entry(n, text), authorKind: "ember", author: "ember", ...(noticeCode ? { noticeCode } : {}) });
+  t.set(pageOf("ws/a", 7), {
+    first: 1, last: 6, thread: null, entries: [
+      entry(1, "开始吧"),
+      // an English station's: said in the viewer's Chinese
+      ember(2, "⚠️ Couldn't start the agent: Account authentication failed", { key: "station.notice.cannotStartWhy", args: { why: { key: "station.failure.auth" } }, failed: true }),
+      ember(3, "⚠️ This turn failed: upstream 500", { key: "station.notice.failedWhy", args: { why: "upstream 500" }, failed: true }),
+      // the person's to fix, though its text never said so: not reported
+      ember(4, "⚠️ Couldn't update Codex: This profile uses a different Codex installation from software settings, so it cannot be updated here", { key: "station.notice.codexUpdateFailed", args: { why: { key: "station.notice.codexDifferentPath" } }, failed: true }),
+      ember(5, "⚠️ Couldn't start the agent: Codex is missing a component its tools need. Check and repair its installation in this station's software settings.", { key: "station.notice.cannotStartWhy", args: { why: { key: "station.updates.codexMissingHostChat" } }, failed: true }),
+      // a code not valid whole: its text, as before
+      ember(6, "⚠️ This turn failed; reply to retry", { key: "station.notice.failed", args: { why: "x" }, failed: true }),
+    ],
+  });
+  t.set(overview("ws/a"), { ...overviewOf([], []), feedback: true });
+  await t.read(u, 1);
+  const ms = u.value.messages;
+  assert.equal(ms[1].notice.words, "无法启动 agent：账号认证失败");
+  assert.equal(ms[1].reportable ?? false, false);
+  assert.equal(ms[2].notice.words, "本轮出错：upstream 500");
+  assert.equal(ms[2].reportable, true);
+  assert.equal(ms[3].notice.words, "Codex 更新失败：此 Profile 使用的 Codex 与软件设置中的安装不同，无法在此更新");
+  assert.equal(ms[3].reportable ?? false, false);
+  assert.equal(ms[4].notice.words, "无法启动 agent：Codex 缺少执行组件，无法使用工具");
+  assert.equal(ms[4].notice.software?.runtime, "codex");
+  assert.equal(ms[5].notice.words, "This turn failed; reply to retry");
+  assert.equal(ms[5].reportable, true);
+  for (const m of ms) assert.equal(m.noticeCode, undefined);
+  // (never sent on: the shown message leaves it out too)
+  assert.equal("noticeCode" in shownMessage(ember(2, "⚠️ x", { key: "station.notice.rateLimit", failed: true }), [], null, [], [], [], undefined), false);
+});
+
+test("a_notice_reads_across_versions_old_station_new_core_and_new_station_old_core", async () => {
+  const t = setup();
+  const u = ui();
+  t.subscribe(1, chatTopic("ws/a", 7));
+  const now = t.host.nowMs();
+  t.set(sessions("ws/a"), [fullSession("k", { connect: "ember" })]);
+  t.set(threads("ws/a"), [thread(7, ["k"], now)]);
+  const coded = { ...entry(3, "Stopped the current task"), authorKind: "ember", author: "ember", noticeCode: { key: "station.notice.stopped" } };
+  t.set(pageOf("ws/a", 7), {
+    first: 1, last: 3, thread: null, entries: [
+      entry(1, "开始吧"),
+      // a station from before codes: its text alone, read as it always was
+      { ...entry(2, "Stopped the current task"), authorKind: "ember", author: "ember" },
+      // a new station's: its code said in the viewer's Chinese
+      coded,
+    ],
+  });
+  await t.read(u, 1);
+  const ms = u.value.messages;
+  assert.equal(ms[1].notice.words, "Stopped the current task");
+  assert.equal(ms[2].notice.words, "已停止当前任务");
+  // A core from before codes reads a new station's entry by its text alone (noticeOf), as it read every notice: the
+  // station's words, which the station still writes beside the code.
+  assert.equal(noticeOf(coded.text, false).words, "Stopped the current task");
+});
+
+test("a_real_reader_page_of_a_coded_notice_is_said_in_the_readers_language_and_by_its_text_without_the_code", async () => {
+  // The page an English station's reader answered for a failed turn (station/test/notice-code-e2e.test.ts holds it to the
+  // reader byte for byte): its notice said from its code in this reader's Chinese.
+  const real = JSON.parse(readFileSync(new URL("../../../station/test/fixtures/notice-reader-page.json", import.meta.url), "utf8")) as { last: number; entries: J[] };
+  const coded = real.entries.find((e) => e.noticeCode !== undefined)!;
+  const why = "API Error: Connection dropped (ECONNRESET)";
+  const shownOf = async (entries: J[]) => {
+    const t = setup();
+    const u = ui();
+    t.subscribe(1, chatTopic("ws/a", 1));
+    t.set(sessions("ws/a"), [fullSession("k", { connect: "cl" })]);
+    t.set(threads("ws/a"), [thread(1, ["k"], t.host.nowMs())]);
+    t.set(pageOf("ws/a", 1), { first: 1, last: real.last, thread: null, entries });
+    await t.read(u, 1);
+    return u.value.messages.find((m: J) => m.notice !== undefined);
+  };
+  // (a) a new station's: from its code, in the reader's language
+  const said = await shownOf(real.entries);
+  assert.equal(said.notice.words, `模型服务出错：${why}`);
+  assert.equal(said.notice.failed, true);
+  assert.equal(said.noticeCode, undefined);
+  // (b) the same page as a station from before codes sends it: its text, as it always was read
+  const old = real.entries.map(({ noticeCode: _, ...e }) => e);
+  const plain = await shownOf(old);
+  assert.equal(plain.notice.words, noticeOf(coded.text, false).words);
+  assert.ok(plain.notice.words.startsWith("The model failed"), plain.notice.words);
+  // (c) a core from before codes: the code is one member more on the wire, which its decoder (`merge`, whose
+  // `messageOf` takes only the members it knows) leaves out as it leaves out any it does not know; what it shows is then
+  // the text's words, the same text the station wrote before codes.
+  const unknown = real.entries.map((e) => (e.noticeCode === undefined ? e : { ...old.find((o) => o.n === e.n), fromTheFuture: e.noticeCode }));
+  const merged = merge(unknown).find((m) => m.seq === coded.n)!;
+  assert.ok(!("fromTheFuture" in merged) && !("noticeCode" in merged), JSON.stringify(Object.keys(merged)));
+  assert.deepEqual(merged, merge(old).find((m) => m.seq === coded.n));
+  assert.equal(merged.text, coded.text);
+  assert.deepEqual(Object.keys(coded).filter((k) => !Object.keys(old.find((o) => o.n === coded.n)!).includes(k)), ["noticeCode"], "only noticeCode is new");
+});
+
+test("a_coded_notice_of_an_open_chat_is_said_again_when_the_language_changes", async () => {
+  const t = setup();
+  const u = ui();
+  t.subscribe(1, chatTopic("ws/a", 7));
+  const now = t.host.nowMs();
+  t.set(sessions("ws/a"), [fullSession("k", { connect: "ember" })]);
+  t.set(threads("ws/a"), [thread(7, ["k"], now)]);
+  t.set(pageOf("ws/a", 7), {
+    first: 1, last: 2, thread: null, entries: [
+      entry(1, "开始吧"),
+      { ...entry(2, "⚠️ This turn failed: upstream 500"), authorKind: "ember", author: "ember", noticeCode: { key: "station.notice.failedWhy", args: { why: "upstream 500" }, failed: true } },
+    ],
+  });
+  await t.read(u, 1);
+  assert.equal(u.value.messages[1].notice.words, "本轮出错：upstream 500");
+  try {
+    // (the core follows the language its prefs say: prefs.ts withLang)
+    setCurrent("en");
+    t.set(prefs(), { lang: "en" });
+    await t.read(u, 1);
+    assert.equal(u.value.messages[1].notice.words, "This turn failed: upstream 500");
+  } finally {
+    setCurrent("zh");
+  }
 });
 
 test("external_failure_notices_are_never_reportable_and_offer_continue_when_current", async () => {

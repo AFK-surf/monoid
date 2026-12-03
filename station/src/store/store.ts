@@ -19,6 +19,7 @@ import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlit
 import { liveClock } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
+import { asNotice, type NoticeCode, validCode } from "../ops/notice-code.ts";
 import { readArchive, threadFile } from "./archive.ts";
 import { matchCloseCardOption } from "./card-choice.ts";
 import {
@@ -3665,6 +3666,9 @@ export class Store {
           at: m.at ?? this.now(),
           ...(m.letter !== undefined ? { letter: m.letter } : {}),
           ...(m.change !== undefined ? { change: m.change } : {}),
+          // (kept only valid whole, as the Pion station keeps one (`station_ops::valid_code`): a code over a client's
+          // bounds, a title over 4,000 units, is none, its text read instead)
+          ...(m.notice !== undefined && validCode(asNotice(m.text, m.notice)) ? { noticeCode: asNotice(m.text, m.notice) } : {}),
           ...(m.proposal !== undefined ? { proposal: m.proposal } : {}),
         },
         changes,
@@ -3677,18 +3681,20 @@ export class Store {
     });
   }
 
-  /// A platform edit: an edit entry with the message's new words. The thread, or null for a message the station never
-  /// recorded or one whose words did not change.
-  editMessage(surface: string, channel: string, threadTs: string, ts: string, text: string): number | null {
-    return this.#editMessage(surface, channel, threadTs, ts, text, false) ?? null;
+  /// A platform edit: an edit entry with the message's new words, and the station's code of them where they are its
+  /// notice's (kept as `insertMessage` keeps one: only valid; the cores' edit rule, client/i18n/notice-edit-vectors.json,
+  /// gives new words that code or none). The thread, or null for a message the station never recorded or one whose
+  /// words did not change.
+  editMessage(surface: string, channel: string, threadTs: string, ts: string, text: string, notice?: NoticeCode): number | null {
+    return this.#editMessage(surface, channel, threadTs, ts, text, false, notice) ?? null;
   }
 
   /// The same edit, or undefined when its old edit lookup must first be prepared off the station thread.
-  editMessageIfReady(surface: string, channel: string, threadTs: string, ts: string, text: string): number | null | undefined {
-    return this.#editMessage(surface, channel, threadTs, ts, text, true);
+  editMessageIfReady(surface: string, channel: string, threadTs: string, ts: string, text: string, notice?: NoticeCode): number | null | undefined {
+    return this.#editMessage(surface, channel, threadTs, ts, text, true, notice);
   }
 
-  #editMessage(surface: string, channel: string, threadTs: string, ts: string, text: string, bounded: boolean): number | null | undefined {
+  #editMessage(surface: string, channel: string, threadTs: string, ts: string, text: string, bounded: boolean, notice?: NoticeCode): number | null | undefined {
     surface = ownName(surface);
     return this.#with((changes) => {
       const thread = this.threadAt(surface, channel, threadTs);
@@ -3701,6 +3707,7 @@ export class Store {
           agentIdentity: undefined, thread: message.thread, n: 0, kind: "edit", target: message.n, ts: null,
           authorKind: message.authorKind, author: message.author, text, attachments: message.attachments, quotes: message.quotes,
           declared: null, client: null, profile: null, runtime: null, options: undefined, card: undefined, at: this.now(),
+          ...(notice !== undefined && validCode(asNotice(text, notice)) ? { noticeCode: asNotice(text, notice) } : {}),
         },
         changes,
       );
@@ -6277,9 +6284,9 @@ export class Store {
   #insertEntry(e: EntryRow): void {
     const c = entryColumns(e);
     this.#run(
-      "INSERT INTO entries (thread, n, kind, target, ts, author_kind, author, text, attachments, quotes, declared, client, profile, runtime, options, card, at, agent_identity, letter, change, proposal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO entries (thread, n, kind, target, ts, author_kind, author, text, attachments, quotes, declared, client, profile, runtime, options, card, at, agent_identity, letter, change, notice, proposal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       c.thread, c.n, c.kind, c.target, c.ts, c.author_kind, c.author, c.text, c.attachments, c.quotes, c.declared, c.client, c.profile, c.runtime,
-      c.options, c.card, c.at, c.agent_identity, c.letter, c.change, c.proposal,
+      c.options, c.card, c.at, c.agent_identity, c.letter, c.change, c.notice, c.proposal,
     );
   }
 

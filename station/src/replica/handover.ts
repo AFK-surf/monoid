@@ -52,6 +52,7 @@ import { carriedTo, moved } from "./restore.ts";
 import { roomOfSoon } from "../sessions/footprint.ts";
 import type { Told } from "../move/told.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
+import { code, type NoticeArg, type NoticeCode } from "../ops/notice-code.ts";
 
 type Json = any;
 
@@ -73,6 +74,8 @@ export const liveHereWords = (_keys: readonly string[], name: string) => why("li
 
 /// Why a hand-over did not go, in the station's language (`station.move.why.*`): every reason the chat's failure gives.
 const why = (key: string, args: Record<string, unknown> = {}) => tr(stationLang(), `station.move.why.${key}`, args);
+/// The same reason as a code (ops/notice-code.ts), what a `Said` of it is made of.
+const whyCode = (key: string, args: Record<string, NoticeArg> = {}) => code(`station.move.why.${key}`, args);
 
 /// What carrying a chat's files failed of, in the station's words (`station.move.why.*`), what happened and what to do:
 /// what a person can act on of its own (a file this station cannot read, no room left), the other station not
@@ -80,15 +83,15 @@ const why = (key: string, args: Record<string, unknown> = {}) => tr(stationLang(
 /// what the other station said, or the move's own words, as they are. The error as it came is the log's alone.
 const carryWords = (e: unknown): Error => {
   // (the other found gone as its files went, `#ask`'s: said as what it means here)
-  if (e instanceof Gone) return new Said(why("carryUnanswered"));
+  if (e instanceof Gone) return new Said(whyCode("carryUnanswered"));
   if (e instanceof Refused || e instanceof Said) return e;
   const err = e as NodeJS.ErrnoException;
-  if (err?.code === "EACCES" || err?.code === "EPERM") return new Said(why("cannotRead", { path: err.path ?? "", count: 1 }));
-  if (err?.code === "ENOSPC") return new Said(why("noSpace"));
+  if (err?.code === "EACCES" || err?.code === "EPERM") return new Said(whyCode("cannotRead", { path: err.path ?? "", count: 1 }));
+  if (err?.code === "ENOSPC") return new Said(whyCode("noSpace"));
   const cause = err?.message ?? String(e);
   log.warn("handover", "a chat's files could not be carried", { error: cause, code: err?.code ?? null });
   // (mesh/peer.ts PeerGone says its connection was gone and the request got no answer)
-  return new Said(why(UNANSWERED.test(cause) ? "carryUnanswered" : "carryFailed"));
+  return new Said(whyCode(UNANSWERED.test(cause) ? "carryUnanswered" : "carryFailed"));
 };
 
 /// What a session's account is known by across the workspace: the share it is a copy of or the host of (`share`), the
@@ -196,7 +199,7 @@ export type HandoverDeps = {
   /// The hub (sessions/hub.ts): a chat held one at a time and let go, its turn's state, what a thread's platform said
   /// waited for, a chat woken, a connect's surface.
   hub: {
-    holdChat(key: string, why: string, notice?: () => string): Promise<void>;
+    holdChat(key: string, why: string, notice?: () => NoticeCode): Promise<void>;
     releaseChat(key: string): boolean;
     wakeChat(key: string): void;
     busy(key: string): boolean;
@@ -813,10 +816,10 @@ export class Handover {
   }
 
   /// Localized reason for a hand-over stopped before it went, naming who stopped it when known.
-  #abandonedWords(o: Out): string {
+  #abandonedWords(o: Out): NoticeCode {
     return typeof o.abandonedBy === "string" && o.abandonedBy !== ""
-      ? why("abandonedBy", { by: o.abandonedBy })
-      : why("abandoned");
+      ? whyCode("abandonedBy", { by: o.abandonedBy })
+      : whyCode("abandoned");
   }
 
   /// Localized failure reason with the current stage (`o.stage`) when known.
@@ -1016,13 +1019,13 @@ export class Handover {
         this.#mark(o, "turn");
         for (const k of keys) {
           if (!this.#d.hub.busy(k)) continue;
-          if (opts.wait !== true) throw new Said(why("inTurn", { chat: this.#chatName(k) }));
+          if (opts.wait !== true) throw new Said(whyCode("inTurn", { chat: this.#chatName(k) }));
           let late: () => void = () => {};
           const deadline = new Promise<"late">((resolve) => (late = this.#d.fibers.after(TURN_WAIT_MS, () => resolve("late")))); // timer: a deadline for the turn's end
           this.#waitingTurn.add(o.id);
           const ended = await Promise.race([this.#d.hub.turnEnded(k).then(() => "ended" as const), deadline]).finally(() => this.#waitingTurn.delete(o.id));
           late();
-          if (ended === "late") throw new Said(why("turnLate", { chat: this.#chatName(k), minutes: TURN_WAIT_MS / 60_000 }));
+          if (ended === "late") throw new Said(whyCode("turnLate", { chat: this.#chatName(k), minutes: TURN_WAIT_MS / 60_000 }));
         }
       } catch (e) {
         const error = this.#stageError(o, e);
@@ -1110,18 +1113,18 @@ export class Handover {
     const db = join(d.data, "stillfail.db");
     const g: Gathered = await this.#work.gather(d.data, db, o.ws, false, scratch(d.data, o.id), undefined, null, o.keys).catch((e) => Promise.reject(carryWords(e)));
     // (a file of its room this station cannot read: the chat does not go, rather than go without it)
-    if ((g.unreadableCount ?? 0) > 0) throw new Said(why("cannotRead", { path: (g.unreadable ?? []).join(tr(stationLang(), "station.list.separator")), count: g.unreadableCount }));
+    if ((g.unreadableCount ?? 0) > 0) throw new Said(whyCode("cannotRead", { path: { list: g.unreadable ?? [] }, count: g.unreadableCount ?? 0 }));
     const floor = floorOf(typeof begun?.total === "number" ? begun.total : null);
     // (what it adds there, held before it is placed: what that station lacks of it, a twentieth more for what placing
     // makes; what it has in place already, a room left there before, is not sent and adds nothing)
     const fits = (adds: number) => {
       const need = adds + Math.ceil(adds / 20);
-      if (typeof begun?.free === "number" && begun.free - need < HEADROOM) throw new Said(why("noRoom", { station: o.toName || o.to.slice(0, 12), free: gb(begun.free), need: gb(need), floor: gb(HEADROOM) }));
+      if (typeof begun?.free === "number" && begun.free - need < HEADROOM) throw new Said(whyCode("noRoom", { station: o.toName || o.to.slice(0, 12), free: gb(begun.free), need: gb(need), floor: gb(HEADROOM) }));
     };
     const whole = g.bytes + Math.ceil(g.bytes / 20);
     // (below the floor with all of it: a reminder, logged; what it lacks there may well leave the floor free)
     if (!held && typeof begun?.free === "number" && begun.free - whole < floor) log.warn("handover", "may go below the room kept free there: a reminder, not a limit", { id: o.id, station: o.to.slice(0, 12), free: begun.free, whole, floor });
-    if (g.gits > 0 && begun?.git === false) throw new Said(why("noGit", { station: o.toName || o.to.slice(0, 12), n: g.gits }));
+    if (g.gits > 0 && begun?.git === false) throw new Said(whyCode("noGit", { station: o.toName || o.to.slice(0, 12), n: g.gits }));
     d.fail?.("files");
     const carry = await sendGathered(g, {
       // (where each goes and how big, so that what is in place there already is not sent again)
@@ -1167,7 +1170,7 @@ export class Handover {
       done: (bytes) => void (held || (o.done += bytes, progress?.({ done: o.done, total: o.total, unit: "bytes" }))),
     }, held, [], true).catch((e) => Promise.reject(carryWords(e)));
     this.#given(o);
-    if (carry === null) throw new Said(why("stopping"));
+    if (carry === null) throw new Said(whyCode("stopping"));
     // (placed there by itself, told back as it goes and as it ends: a placing of minutes waits on no request's answer)
     o.stage = "place";
     const key = `place:${o.id}:${held ? "held" : "first"}:${carry}`;
@@ -1176,7 +1179,7 @@ export class Handover {
       o.placing = { done: p.done, total: p.total };
       d.changed?.(o.id);
     }).finally(() => void delete o.placing);
-    if (held && typeof placed?.missing === "number" && placed.missing > 0) throw new Said(why("filesMissing", { n: placed.missing }));
+    if (held && typeof placed?.missing === "number" && placed.missing > 0) throw new Said(whyCode("filesMissing", { n: placed.missing }));
   }
 
   /// Held, steps 3 to 5 up to `gone`: its files again (what changed since the first pass), its rows, the counts.
@@ -1204,7 +1207,7 @@ export class Handover {
     d.fail?.("counts");
     this.#given(o);
     const differs = counts === undefined ? "it said nothing" : differ(sent, counts);
-    if (differs !== null) throw new Said(why("notWhatSent", { what: differs }));
+    if (differs !== null) throw new Said(whyCode("notWhatSent", { what: differs }));
     // Gone: said here first, durably, before anything else is told.
     o.counts = counts!;
     o.there = Object.fromEntries(o.keys.map((k) => [k, { thread: d.store.homeChat(k)?.id ?? null, there: typeof (counts as Json).homes?.[k] === "number" ? (counts as Json).homes[k] : null }]));
@@ -1223,7 +1226,7 @@ export class Handover {
     await this.#save(o);
     // (a test's: what another process of this station does as this one is about to decide, waited for)
     await d.fail?.("decide");
-    if ((await decided(d.data, o.id, "gone")) !== "gone") throw new Said(tr(stationLang(), "station.move.restartedMidway", { station: o.toName || o.to.slice(0, 12) }));
+    if ((await decided(d.data, o.id, "gone")) !== "gone") throw new Said(code("station.move.restartedMidway", { station: o.toName || o.to.slice(0, 12) }));
     this.#mark(o, "gone");
     o.step = "gone";
     await this.#save(o);

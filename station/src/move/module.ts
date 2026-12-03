@@ -5,6 +5,7 @@
 
 import { log } from "../ops/log.ts";
 import { Said, stationLang, tr } from "../ops/i18n.ts";
+import { code, coded, type NoticeCode } from "../ops/notice-code.ts";
 import { Refused } from "../mesh/bus.ts";
 
 /// An item a module's needs name, by its module and its id there (an id the workspace knows it by, the same on every
@@ -37,10 +38,16 @@ export class Gone extends Said {}
 /// error as it came: a file's, a request's, a process's) logged whole and said in the catalog's: the other station not
 /// answering, or that it could not be done, with what to do.
 export function sayOf(e: unknown, what: string): string {
+  return sayCodeOf(e, what).text;
+}
+/// `sayOf`, with its code: a `Said`'s own, the catalog's for an error as it came; a refusal (another station's words, or
+/// this one's) as it is, with none.
+export function sayCodeOf(e: unknown, what: string): { text: string; code: NoticeCode | null } {
   const message = (e as Error)?.message ?? String(e);
-  if (e instanceof Said || e instanceof Refused) return message;
+  if (e instanceof Said) return { text: message, code: e.code };
+  if (e instanceof Refused) return { text: message, code: null };
   log.warn("move", "an item failed: the error, said to people in the station's words", { item: what, error: message });
-  return tr(stationLang(), UNANSWERED.test(message) ? "station.move.why.unanswered" : "station.move.why.failedHere");
+  return coded(code(UNANSWERED.test(message) ? "station.move.why.unanswered" : "station.move.why.failedHere"));
 }
 /// What the transport says of a station that did not answer (mesh/peer.ts: no answer, its connection gone, no answer in
 /// time; a test's transport: unreachable).

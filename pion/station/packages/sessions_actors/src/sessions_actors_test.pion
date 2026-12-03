@@ -613,6 +613,7 @@ test "sessions_actors: close cancels timers & opening_rpc, settles queued items 
       _a : Actor,
       _id : Int,
       _why : Option[String],
+      _why_code : base_codec::Json,
       k : (effect::Exit[Unit]) -> Unit,
     ) -> Unit {
       codex_ran = true
@@ -805,6 +806,7 @@ test "sessions_actors: ActorRunHandlers fake covers routed/live_for_actor, codex
       _a : Actor,
       id : Int,
       _why : Option[String],
+      _why_code : base_codec::Json,
       k : (effect::Exit[Unit]) -> Unit,
     ) -> Unit {
       codex_seen_id = id

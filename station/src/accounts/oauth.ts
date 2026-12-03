@@ -13,6 +13,7 @@ import { writePrivateSoon } from "../ops/files.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Lang, Said, stationLang, tr } from "../ops/i18n.ts";
+import { code as noticeCode } from "../ops/notice-code.ts";
 import { platform } from "../platform/index.ts";
 import { profileFetch } from "../ops/agent-env.ts";
 import { claudeUserAgent } from "./claude-reset.ts";
@@ -42,7 +43,7 @@ type Credentials = { data: Json; keychain: boolean };
 function access(c: Credentials, lang: Lang): [string, number] {
   const oauth = c.data?.claudeAiOauth;
   const token = oauth?.accessToken;
-  if (typeof token !== "string" || token === "") throw new Said(tr(lang, "station.claudeAuth.noCredentials"));
+  if (typeof token !== "string" || token === "") throw new Said(noticeCode("station.claudeAuth.noCredentials"), lang);
   return [token, Number.isInteger(oauth.expiresAt) ? oauth.expiresAt : 0];
 }
 
@@ -76,13 +77,13 @@ async function run(command: string, args: string[], env: Env, input?: string): P
 async function read(env: Env, home: string, machine: boolean, lang: Lang): Promise<Credentials> {
   if (machine && platform.hasKeychain) {
     const found = await readClaudeKeychain(env);
-    if (found.kind === "unreadable") throw new Said(tr(lang, "station.claudeAuth.keychainUnreadable"));
+    if (found.kind === "unreadable") throw new Said(noticeCode("station.claudeAuth.keychainUnreadable"), lang);
     if (found.kind === "found") {
       // An unreadable keychain entry must not be replaced with a stale file's login.
       try {
         return { data: JSON.parse(found.text), keychain: true };
       } catch {
-        throw new Said(tr(lang, "station.claudeAuth.keychainUnreadable"));
+        throw new Said(noticeCode("station.claudeAuth.keychainUnreadable"), lang);
       }
     }
   }
@@ -96,16 +97,16 @@ async function read(env: Env, home: string, machine: boolean, lang: Lang): Promi
       try {
         text = await readFile(file, "utf8");
       } catch {
-        throw new Said(tr(lang, "station.claudeAuth.noCredentials"));
+        throw new Said(noticeCode("station.claudeAuth.noCredentials"), lang);
       }
     } else {
-      throw new Said(tr(lang, "station.claudeAuth.noCredentials"));
+      throw new Said(noticeCode("station.claudeAuth.noCredentials"), lang);
     }
   }
   try {
     return { data: JSON.parse(text), keychain: false };
   } catch {
-    throw new Said(tr(lang, "station.claudeAuth.credentialsUnreadable"));
+    throw new Said(noticeCode("station.claudeAuth.credentialsUnreadable"), lang);
   }
 }
 
@@ -115,28 +116,28 @@ async function save(env: Env, home: string, c: Credentials, lang: Lang) {
       await writePrivateSoon(join(home, ".credentials.json"), JSON.stringify(c.data));
       return;
     } catch {
-      throw new Said(tr(lang, "station.claudeAuth.saveFailed"));
+      throw new Said(noticeCode("station.claudeAuth.saveFailed"), lang);
     }
   }
   // Secrets kept off argv, as Claude Code does: `security -i` reads its commands from stdin.
   const who = await run("/usr/bin/id", ["-un"], process.env as Env);
   const account = who?.stdout.trim() ?? "";
-  if (!who?.ok || account === "" || /["\\\n\r]/.test(account)) throw new Said(tr(lang, "station.claudeAuth.keychainAccount"));
+  if (!who?.ok || account === "" || /["\\\n\r]/.test(account)) throw new Said(noticeCode("station.claudeAuth.keychainAccount"), lang);
   const input = `add-generic-password -U -a "${account}" -s "${ITEM}" -X "${Buffer.from(JSON.stringify(c.data)).toString("hex")}"\n`;
   await new Promise<void>((resolve, reject) => {
     const child = spawn("security", ["-i"], { env: env as NodeJS.ProcessEnv, stdio: ["pipe", "ignore", "ignore"] });
     const timer = wall.after(10_000, () => {
       child.kill("SIGKILL");
-      reject(new Said(tr(lang, "station.claudeAuth.keychainTimeout")));
+      reject(new Said(noticeCode("station.claudeAuth.keychainTimeout"), lang));
     });
     child.on("error", () => {
       timer();
-      reject(new Said(tr(lang, "station.claudeAuth.keychainWrite")));
+      reject(new Said(noticeCode("station.claudeAuth.keychainWrite"), lang));
     });
     child.on("exit", (code) => {
       timer();
       if (code === 0) resolve();
-      else reject(new Said(tr(lang, "station.claudeAuth.keychainSaveFailed")));
+      else reject(new Said(noticeCode("station.claudeAuth.keychainSaveFailed"), lang));
     });
     // (none: it never started, its error told on the next tick)
     child.stdin?.end(input);
@@ -296,7 +297,7 @@ export async function saveClaudeToken(home: string, token: string, now: number, 
     try {
       await writePrivateSoon(join(home, ".credentials.json"), JSON.stringify(data));
     } catch {
-      throw new Said(tr(lang, "station.claudeToken.saveFailed"));
+      throw new Said(noticeCode("station.claudeToken.saveFailed"), lang);
     }
   });
 }
@@ -307,7 +308,7 @@ async function renew(env: Env, home: string, machine: boolean, rejected: string 
   if (usable(credentials, rejected, lang, margin)) return access(credentials, lang);
   const oauth = credentials.data?.claudeAiOauth ?? {};
   const refresh = oauth.refreshToken;
-  if (typeof refresh !== "string" || refresh === "") throw new RenewRefused(null, t("station.claudeAuth.expiredNoRefresh"));
+  if (typeof refresh !== "string" || refresh === "") throw new RenewRefused(null, noticeCode("station.claudeAuth.expiredNoRefresh"), lang);
   const body: Json = { grant_type: "refresh_token", refresh_token: refresh, client_id: typeof oauth.clientId === "string" && oauth.clientId !== "" ? oauth.clientId : CLIENT_ID };
   if (Array.isArray(oauth.scopes)) {
     const scopes = oauth.scopes.filter((s: unknown) => typeof s === "string");
@@ -317,32 +318,32 @@ async function renew(env: Env, home: string, machine: boolean, rejected: string 
   try {
     response = await profileFetch(endpoint, { method: "POST", headers: { "content-type": "application/json", ...claudeUserAgent(version) }, body: JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(30_000) });
   } catch {
-    throw new Said(t("station.claudeAuth.refreshFailed"));
+    throw new Said(noticeCode("station.claudeAuth.refreshFailed"), lang);
   }
   if (!response.ok) {
     // A CLI version using different locks may have won: its credentials are never erased or rolled back.
     const latest = await read(env, home, machine, lang);
     if (usable(latest, rejected, lang)) return access(latest, lang);
     const status = response.status;
-    if (status === 400 || status === 401) throw new RenewRefused(status, t("station.claudeAuth.refreshRefused", { status }));
-    throw new Said(t("station.claudeAuth.refreshUnavailable", { status }));
+    if (status === 400 || status === 401) throw new RenewRefused(status, noticeCode("station.claudeAuth.refreshRefused", { status }), lang);
+    throw new Said(noticeCode("station.claudeAuth.refreshUnavailable", { status }), lang);
   }
   let answer: Json;
   try {
     answer = await response.json();
   } catch {
-    throw new Said(t("station.claudeAuth.badResponse"));
+    throw new Said(noticeCode("station.claudeAuth.badResponse"), lang);
   }
   const token = answer?.access_token;
-  if (typeof token !== "string" || token === "") throw new Said(t("station.claudeAuth.noAccessToken"));
+  if (typeof token !== "string" || token === "") throw new Said(noticeCode("station.claudeAuth.noAccessToken"), lang);
   const seconds = answer?.expires_in;
   const sane = (s: unknown): s is number => Number.isInteger(s) && (s as number) > 0 && (s as number) < Number.MAX_SAFE_INTEGER / 2000;
-  if (!sane(seconds)) throw new Said(t("station.claudeAuth.noExpiry"));
+  if (!sane(seconds)) throw new Said(noticeCode("station.claudeAuth.noExpiry"), lang);
   const latest = await read(env, home, machine, lang);
   if (latest.keychain !== credentials.keychain || JSON.stringify(latest.data?.claudeAiOauth?.refreshToken) !== JSON.stringify(oauth.refreshToken)) {
     // A simultaneous login wins over this refresh, even of another account.
     if (usable(latest, null, lang)) return access(latest, lang);
-    throw new Said(t("station.claudeAuth.changedDuringRefresh"));
+    throw new Said(noticeCode("station.claudeAuth.changedDuringRefresh"), lang);
   }
   const updated = latest.data.claudeAiOauth;
   updated.accessToken = token;
@@ -386,7 +387,7 @@ export class RefreshLock {
         await mkdir(path);
         break;
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw new Said(tr(lang, "station.claudeAuth.lockFailed"));
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw new Said(noticeCode("station.claudeAuth.lockFailed"), lang);
         let age = 0;
         try {
           age = wall.now() - (await stat(path)).mtimeMs;
@@ -401,7 +402,7 @@ export class RefreshLock {
             if ((e as NodeJS.ErrnoException).code === "ENOENT") continue;
           }
         }
-        if (wall.now() >= deadline) throw new Said(tr(lang, "station.claudeAuth.refreshLocked"));
+        if (wall.now() >= deadline) throw new Said(noticeCode("station.claudeAuth.refreshLocked"), lang);
         await wall.sleep(100);
       }
     }
