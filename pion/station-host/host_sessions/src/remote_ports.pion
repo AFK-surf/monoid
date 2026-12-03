@@ -281,9 +281,17 @@ fn Remoting::file_put(self : Remoting, path : String, req : base_codec::Json, re
         Some(sp_path) => {
           let sp_sz = match file_size(sp_path) { Some(s) => s; None => { reply(Err(rpc_err("the file did not all come"))); return } }
           if sp_sz != size { reply(Err(rpc_err("the file did not all come"))); return }
-          if is_link(path) { reply(Err(rpc_err("only regular files can be transferred"))); return }
-          let _ = station_sys::mkdir_p(nodepath::dirname("/", path))
-          if !station_sys::rename(sp_path, path) { reply(Err(rpc_err("cannot write the file"))); return }
+          let real_root = station_sys::realpath(self.root).unwrap_or(self.root)
+          let root_pfx = self.root + "/"
+          let real_pfx = real_root + "/"
+          let sp_rel = if sp_path.starts_with(real_pfx) { sp_path.slice(real_pfx.length(), sp_path.length()) } else if sp_path.starts_with(root_pfx) { sp_path.slice(root_pfx.length(), sp_path.length()) } else { "" }
+          let dst_rel = if path.starts_with(real_pfx) { path.slice(real_pfx.length(), path.length()) } else if path.starts_with(root_pfx) { path.slice(root_pfx.length(), path.length()) } else { "" }
+          if sp_rel.length() == 0 || dst_rel.length() == 0 { reply(Err(rpc_err("file path must be under remote root"))); return }
+          let parent_rel = nodepath::dirname("/", dst_rel)
+          if parent_rel != "" && parent_rel != "." {
+            if station_sys::ensure_dir_mode_under_nofollow(real_root, parent_rel, 448).is_err() { reply(Err(rpc_err("cannot write the file"))); return }
+          }
+          if station_sys::publish_replace_under_nofollow(real_root, sp_rel, dst_rel).is_err() { reply(Err(rpc_err("cannot write the file"))); return }
           reply(Ok(base_codec::json_obj([("bytes",base_codec::json_int64(size)),("whole",base_codec::json_bool(true))])))
           return
         }
@@ -364,13 +372,8 @@ fn Remoting::file_get(self : Remoting, path : String, req : base_codec::Json, re
   if size > MAX_FILE { let _ = ro.close(); reply(Err(rpc_err("file limit exceeded"))); return }
   let offset = match base_codec::json_get(req,"offset") { Some(Num(n,_)) => n.to_int64(); _ => 0L }
   if offset < 0L || offset > size { let _ = ro.close(); reply(Err(rpc_err("offset past end"))); return }
-  if flag_of(req,"whole") {
+  if flag_of(req,"whole") && size - offset <= WHOLE_GET_MAX {
     let want = size - offset
-    if want > WHOLE_GET_MAX {
-      let _ = ro.close()
-      reply(Err(rpc_err("file too large for whole transfer; use chunked file.get")))
-      return
-    }
     let data = match read_ro_bounded(ro, offset, want) {
       Ok(b) => { let _ = ro.close(); b }
       Err(e) => { let _ = ro.close(); reply(Err(rpc_err(e))); return }

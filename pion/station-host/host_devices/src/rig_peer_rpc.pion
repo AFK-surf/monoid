@@ -1,11 +1,10 @@
-// Formal `stillfail/station/2` `rig.*` Peer RPC handlers (`rig.describe`, `rig.grant`, `rig.revoke`,
-// `rig.release`, `rig.settings`, `rig.device`) and direct session-grant authorization with `touch` renewal.
-// Executes on the serial `DevicesActor` thread, 1:1 with `station/src/rig/module.ts:313-334` and `grants.ts`.
-import "base_codec"
+// Thin adapter over `station_rig::Rig` (`RigGrants` + `CommandLog`) for formal `stillfail/station/2`
+// `rig.*` Peer RPCs (`rig.{describe,grant,revoke,release,settings,device,proof,log,added}`) and
+// session-grant authorization with `touch` renewal on the serial `DevicesActor` thread.
 import "form"
 import "host_runtime"
 import "rig_proto"
-import "rig_signed_proto"
+import "station_rig"
 
 fn push_rig_device_event(event_subs : Array[DeviceEventsQueue], workspace : String, name : String, now_ms : Int64) -> Unit {
   let ev = DeviceEvent::{
@@ -28,190 +27,150 @@ fn find_rig_for_workspace(rigs : Map[String, RigState], workspace : String) -> O
   None
 }
 
-fn load_or_init_grants_root(path : String) -> Array[(String, form::Json)] {
-  match read_optional_file_strict(path) {
-    Ok(Some(raw)) => match form::parse_json(raw) {
-      Ok(form::Json::Obj(m)) => m
-      _ => []
-    }
-    _ => []
+fn read_rig_owner_meta(cloud_path : String, workspace : String) -> Option[station_rig::RigOwnerMeta] {
+  let raw = match read_optional_file_strict(cloud_path) {
+    Ok(Some(s)) => s
+    _ => return None
   }
-}
-
-fn write_grants_root_atomic(w : World, path : String, root : Array[(String, form::Json)]) -> Unit {
-  if path.length() == 0 { return }
-  let dir = parent_dir_of(path)
-  let _ = fs_mkdir_p(w, dir)
-  let tmp = path + ".tmp." + os_self_pid().to_string()
-  if fs_write(w, tmp, form::json_stringify(form::Json::Obj(root))).is_ok() {
-    if !fs_rename(w, tmp, path) {
-      let _ = fs_remove(w, tmp)
-    }
+  let root = match form::parse_json(raw) {
+    Ok(form::Json::Obj(m)) => m
+    _ => return None
   }
-}
-
-fn remove_json_obj_field(fields : Array[(String, form::Json)], key : String) -> Array[(String, form::Json)] {
-  let out : Array[(String, form::Json)] = []
-  for i in 0..<fields.length() {
-    let (k, v) = fields[i]
-    if k != key { out.push((k, v)) }
+  let extract = fn(rig_val : Option[form::Json]) -> Option[station_rig::RigOwnerMeta] {
+    let obj = match rig_val { Some(form::Json::Obj(m)) => m; _ => return None }
+    let email = match form::json_obj_get(obj, "owner_email") { Some(form::Json::Str(s)) => s; _ => "" }
+    let name = match form::json_obj_get(obj, "owner_name") { Some(form::Json::Str(s)) => s; _ => "" }
+    Some(station_rig::RigOwnerMeta::{ owner_email: email, owner_name: name })
   }
-  out
-}
-
-fn get_obj_or_empty(fields : Array[(String, form::Json)], key : String) -> Array[(String, form::Json)] {
-  match form::json_obj_get(fields, key) {
-    Some(form::Json::Obj(m)) => m
-    _ => []
+  match form::json_obj_get(root, "workspace") {
+    Some(form::Json::Str(ws)) if ws == workspace => return extract(form::json_obj_get(root, "rig"))
+    _ => ()
   }
-}
-
-fn persist_rig_grant_record(
-  w : World,
-  path : String,
-  workspace : String,
-  request_id : String,
-  signed_form : form::Json,
-  used_at_ms : Int64,
-  chain_opt : Option[form::Json],
-) -> Unit {
-  let mut root = load_or_init_grants_root(path)
-  match chain_opt {
-    Some(cv) => { root = update_json_obj_field(root, "chain", cv) }
-    None => ()
-  }
-  let sgm = get_obj_or_empty(root, "scopedGrants")
-  let bucket = get_obj_or_empty(sgm, workspace)
-  let entry = form::Json::Obj([("signed", signed_form), ("usedAt", form::Json::Num(used_at_ms.to_double()))])
-  let new_bucket = update_json_obj_field(bucket, request_id, entry)
-  let new_sgm = update_json_obj_field(sgm, workspace, form::Json::Obj(new_bucket))
-  root = update_json_obj_field(root, "scopedGrants", form::Json::Obj(new_sgm))
-  write_grants_root_atomic(w, path, root)
-}
-
-fn persist_rig_revoke_or_release(
-  w : World,
-  path : String,
-  workspace : String,
-  request_id : String,
-  exp_secs : Int64,
-  bucket_name : String,
-) -> Unit {
-  let mut root = load_or_init_grants_root(path)
-  let sgm = get_obj_or_empty(root, "scopedGrants")
-  let g_bucket = remove_json_obj_field(get_obj_or_empty(sgm, workspace), request_id)
-  let new_sgm = update_json_obj_field(sgm, workspace, form::Json::Obj(g_bucket))
-  root = update_json_obj_field(root, "scopedGrants", form::Json::Obj(new_sgm))
-  let rm = get_obj_or_empty(root, bucket_name)
-  let r_bucket = update_json_obj_field(get_obj_or_empty(rm, workspace), request_id, form::Json::Num(exp_secs.to_double()))
-  let new_rm = update_json_obj_field(rm, workspace, form::Json::Obj(r_bucket))
-  root = update_json_obj_field(root, bucket_name, form::Json::Obj(new_rm))
-  write_grants_root_atomic(w, path, root)
-}
-
-fn persist_rig_settings_json(
-  w : World,
-  path : String,
-  workspace : String,
-  device_opt : Option[String],
-  signed_form : form::Json,
-  chain_opt : Option[form::Json],
-) -> Unit {
-  let mut root = load_or_init_grants_root(path)
-  match chain_opt {
-    Some(cv) => { root = update_json_obj_field(root, "chain", cv) }
-    None => ()
-  }
-  match device_opt {
-    None => {
-      let sm = get_obj_or_empty(root, "settings")
-      let new_sm = update_json_obj_field(sm, workspace, signed_form)
-      root = update_json_obj_field(root, "settings", form::Json::Obj(new_sm))
-    }
-    Some(dev_id) => {
-      let dsm = get_obj_or_empty(root, "deviceSettings")
-      let bucket = update_json_obj_field(get_obj_or_empty(dsm, workspace), dev_id, signed_form)
-      let new_dsm = update_json_obj_field(dsm, workspace, form::Json::Obj(bucket))
-      root = update_json_obj_field(root, "deviceSettings", form::Json::Obj(new_dsm))
-    }
-  }
-  write_grants_root_atomic(w, path, root)
-}
-
-fn persist_rig_device_json(
-  w : World,
-  path : String,
-  workspace : String,
-  dev_id : String,
-  removed : Bool,
-  signed_form : form::Json,
-  chain_opt : Option[form::Json],
-) -> Unit {
-  let mut root = load_or_init_grants_root(path)
-  match chain_opt {
-    Some(cv) => { root = update_json_obj_field(root, "chain", cv) }
-    None => ()
-  }
-  let dm = get_obj_or_empty(root, "devices")
-  let bucket = get_obj_or_empty(dm, workspace)
-  let new_bucket = if removed { remove_json_obj_field(bucket, dev_id) } else { update_json_obj_field(bucket, dev_id, signed_form) }
-  let new_dm = update_json_obj_field(dm, workspace, form::Json::Obj(new_bucket))
-  root = update_json_obj_field(root, "devices", form::Json::Obj(new_dm))
-  if removed {
-    let dsm = get_obj_or_empty(root, "deviceSettings")
-    let ds_bucket = remove_json_obj_field(get_obj_or_empty(dsm, workspace), dev_id)
-    root = update_json_obj_field(root, "deviceSettings", form::Json::Obj(update_json_obj_field(dsm, workspace, form::Json::Obj(ds_bucket))))
-  }
-  write_grants_root_atomic(w, path, root)
-}
-
-fn advance_rpc_chain(
-  store : DevicesStore,
-  rig : RigState,
-  req_form : form::Json,
-  now_secs : Int64,
-) -> Result[(Array[String], Option[form::Json]), String] {
-  match form::json_field(Some(req_form), "chain") {
-    Some(cv) if !(cv is form::Json::Null) => {
-      let vc = store.advance_person_chain(rig.person, rig.owner, form::json_stringify(cv), now_secs)?
-      Ok((vc.keys, Some(cv)))
-    }
-    _ => {
-      match store.load_verified_person_chain(rig.person, rig.owner)? {
-        Some(vc) => Ok((vc.keys, None))
-        None => Ok(([], None))
+  match form::json_obj_get(root, "joined") {
+    Some(form::Json::Arr(items)) => {
+      for item in items {
+        match item {
+          form::Json::Obj(jm) => match form::json_obj_get(jm, "workspace") {
+            Some(form::Json::Str(ws)) if ws == workspace => return extract(form::json_obj_get(jm, "rig"))
+            _ => ()
+          }
+          _ => ()
+        }
       }
     }
+    _ => ()
+  }
+  None
+}
+
+fn make_command_log_backend(w : World) -> station_rig::LogBackend {
+  station_rig::LogBackend::{
+    ensure_dir: fn(path : String) -> Bool {
+      let dir = parent_dir_of(path)
+      fs_exists(w, dir) || fs_mkdir_p(w, dir)
+    },
+    stat_size: fn(path : String) -> Int64 {
+      match fs_read(w, path) {
+        Ok(s) => s.to_bytes().length().to_int64()
+        Err(_) => 0L
+      }
+    },
+    rename: fn(from : String, to : String) -> Bool { fs_rename(w, from, to) },
+    append: fn(path : String, data : Bytes) -> Bool {
+      let dir = parent_dir_of(path)
+      if !fs_exists(w, dir) && !fs_mkdir_p(w, dir) { return false }
+      let prev = match fs_read(w, path) { Ok(s) => s; Err(_) => "" }
+      fs_write(w, path, prev + data.to_string()).is_ok()
+    },
+    read_tail: fn(path : String, max_bytes : Int64) -> Option[(Bytes, Int64)] {
+      let raw = match fs_read(w, path) { Ok(s) => s.to_bytes(); Err(_) => return None }
+      let size = raw.length().to_int64()
+      let from = if size > max_bytes { size - max_bytes } else { 0L }
+      let len = (size - from).to_int()
+      let out = Bytes::new(len)
+      let start = from.to_int()
+      for i in 0..<len { out[i] = raw[start + i] }
+      Some((out, from))
+    },
   }
 }
 
-fn verify_signed_rig_revoke(
-  signed_val : form::Json,
-  expected_ws : String,
-  expected_rig : String,
-  expected_owner_sub : String,
-  owner_keys : Array[String],
-) -> Result[String, String] {
-  let body_val = match form::json_field(Some(signed_val), "body") {
-    Some(form::Json::Obj(m)) => form::Json::Obj(m)
-    _ => return Err("not a rig revoke statement: missing body")
+fn make_station_rig_module(w : World, cfg : DevicesConfig, rigs : Map[String, RigState]) -> station_rig::Rig {
+  let data_dir = parent_dir_of(cfg.db_path)
+  let grants_path = data_dir + "/rig/grants.json"
+  let cloud_path = data_dir + "/mesh/cloud.json"
+  let log_path = data_dir + "/rig/commands.jsonl"
+  let rig_crypto = station_rig::default_rig_crypto()
+  let gdeps = station_rig::GrantsDeps::{
+    read_text: fn() -> Option[String] {
+      match read_optional_file_strict(grants_path) {
+        Ok(v) => v
+        Err(_) => Some("{corrupt-unreadable")
+      }
+    },
+    write_text: fn(text : String) -> Result[Unit, String] {
+      let dir = parent_dir_of(grants_path)
+      if !fs_exists(w, dir) && !fs_mkdir_p(w, dir) { return Err("cannot create rig directory: " + dir) }
+      let tmp = grants_path + ".tmp." + os_self_pid().to_string()
+      match fs_write(w, tmp, text) {
+        Err(e) => return Err("failed writing rig grants.json: " + e)
+        Ok(_) => ()
+      }
+      if !fs_rename(w, tmp, grants_path) {
+        let _ = fs_remove(w, tmp)
+        return Err("failed renaming rig grants.json into place")
+      }
+      Ok(())
+    },
+    now_ms: fn() -> Int64 { clock_now_ms(w) },
+    self_for: fn(ws : String) -> Option[station_rig::RigWs] {
+      match find_rig_for_workspace(rigs, ws) {
+        Some(r) => Some(station_rig::RigWs::{ id: r.rig_id, workspace: r.workspace, owner: r.owner, person: r.person })
+        None => None
+      }
+    },
+    workspaces: fn() -> Array[station_rig::RigWs] {
+      let out : Array[station_rig::RigWs] = []
+      for k in rigs.keys() {
+        match rigs.get(k) {
+          Some(r) => out.push(station_rig::RigWs::{ id: r.rig_id, workspace: r.workspace, owner: r.owner, person: r.person })
+          None => ()
+        }
+      }
+      out
+    },
+    busy: fn(_ws : String, _st : String, _sess : String) -> Bool { false },
+    stop: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
+    running: fn() -> Array[station_rig::RunningChat] { [] },
+    ended: fn(_ev : station_rig::Ended) -> Unit { () },
+    cut: fn(_ws : String, _dev : String, _st : Option[String], _sess : Option[String]) -> Unit { () },
+    changed: fn(_ws : String) -> Unit { () },
+    held: false,
+    crypto: rig_crypto,
   }
-  let sig_val = match form::json_field(Some(signed_val), "sig") {
-    Some(form::Json::Obj(m)) => form::Json::Obj(m)
-    _ => return Err("not a rig revoke statement: missing sig")
+  let grants = station_rig::RigGrants::new(gdeps)
+  let commands = station_rig::CommandLog::new(log_path, make_command_log_backend(w))
+  let mdeps = station_rig::RigModuleDeps::{
+    boot: "b-" + cfg.self_pid.to_string(),
+    now_ms: fn() -> Int64 { clock_now_ms(w) },
+    is_rig_workspace: fn(ws : String) -> Bool { find_rig_for_workspace(rigs, ws).is_some() },
+    owner_meta: fn(ws : String) -> Option[station_rig::RigOwnerMeta] { read_rig_owner_meta(cloud_path, ws) },
+    on_pending_lock: fn(ws : String, hash : String) -> Result[Unit, String] {
+      let target = if ws == cfg.home_workspace { data_dir + "/mesh/pending-lock.json" } else { data_dir + "/mesh/joined/" + ws + "/pending-lock.json" }
+      if fs_exists(w, target) { return Ok(()) }
+      let dir = parent_dir_of(target)
+      if !fs_exists(w, dir) && !fs_mkdir_p(w, dir) { return Err("cannot create pending lock dir") }
+      fs_write(w, target, "{\"hash\":\"" + hash + "\"}")
+    },
+    on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
+    on_join: fn(_tok : String, _person : String, _lock : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] {
+      Err("rig.join requires launcher enrollment path")
+    },
+    reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("handled by host_devices tunnel") },
+    stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
+    running: fn() -> Array[station_rig::RunningChat] { [] },
   }
-  if form_safe_int64(form::json_field(Some(body_val), "v")) != Some(1L) {
-    return Err("not a rig revoke statement: unsupported version")
-  }
-  let sub = match form::json_field(Some(body_val), "sub") { Some(form::Json::Str(s)) => s; _ => return Err("missing sub") }
-  let ws = match form::json_field(Some(body_val), "ws") { Some(form::Json::Str(s)) => s; _ => return Err("missing ws") }
-  let rig = match form::json_field(Some(body_val), "rig") { Some(form::Json::Str(s)) => s; _ => return Err("missing rig") }
-  let req_id = match form::json_field(Some(body_val), "request") { Some(form::Json::Str(s)) if s.length() > 0 && s.length() <= 128 => s; _ => return Err("missing request") }
-  if form_safe_int64(form::json_field(Some(body_val), "at")).is_none() { return Err("missing at") }
-  if ws != expected_ws || rig != expected_rig { return Err("signed for another rig or workspace") }
-  if sub != expected_owner_sub { return Err("not signed by this rig's person") }
-  verify_form_rig_sig("revoke", body_val, sig_val, owner_keys)?
-  Ok(req_id)
+  station_rig::Rig::new(grants, commands, mdeps)
 }
 
 fn recheck_rig_tunnels_ws(
@@ -233,10 +192,7 @@ fn recheck_rig_tunnels_ws(
             Some(r) => rig_check_device_access(r, t.workspace, t.station, t.session, t.device_id, now_secs, false, for_dial=false).is_ok()
             None => false
           }
-          if !ok {
-            host_runtime::cancel(t.token)
-            cut_ids.push(tid)
-          }
+          if !ok { host_runtime::cancel(t.token); cut_ids.push(tid) }
         }
       }
       None => ()
@@ -251,6 +207,7 @@ fn handle_check_rig_session_access(
   cfg : DevicesConfig,
   store : DevicesStore,
   rigs : Map[String, RigState],
+  rig_mod : station_rig::Rig,
   now_secs : Int64,
   workspace : String,
   rig_id : String,
@@ -280,6 +237,7 @@ fn handle_check_rig_session_access(
             rig.verified_grants.set(req_id, vg)
             let _ = store.save_rig_grant_last_used(workspace, req_id, now_secs)
             persist_rig_grant_used_at_json(w, parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, req_id, now_secs * 1000L)
+            rig_mod.grants.reload()
           }
           let _ = reply.send(Ok(()))
           return
@@ -297,6 +255,7 @@ fn handle_rig_peer_rpc(
   store : DevicesStore,
   rigs : Map[String, RigState],
   rig_tunnels : Map[Int64, ActiveRigTunnel],
+  rig_mod : station_rig::Rig,
   event_subs : Array[DeviceEventsQueue],
   now_ms : Int64,
   now_secs : Int64,
@@ -313,218 +272,59 @@ fn handle_rig_peer_rpc(
     Some(form::Json::Str(s)) => s
     _ => ""
   }
-  let rig = match find_rig_for_workspace(rigs, workspace) {
-    Some(r) => r
+  let rig_opt = find_rig_for_workspace(rigs, workspace)
+  match rig_opt {
     None => {
-      if method == "rig.describe" {
-        let _ = reply.send(Ok("{}"))
-      } else {
-        let _ = reply.send(Err("this rig is of another workspace"))
-      }
+      if method == "rig.describe" { let _ = reply.send(Ok("{}")) }
+      else { let _ = reply.send(Err("this rig is of another workspace")) }
       return
     }
+    Some(r) => if r.held { let _ = reply.send(Err("this rig is stopping: ask again once it is back")); return }
   }
-  if rig.held {
-    let _ = reply.send(Err("this rig is stopping: ask again once it is back"))
-    return
+  if rig_mod.grants.load_failed {
+    let grants_path = parent_dir_of(cfg.db_path) + "/rig/grants.json"
+    let _ = rig_mod.grants.try_recover_from_load_failure(fn() -> Result[Option[String], String] { read_optional_file_strict(grants_path) })
   }
-  let boot = "b-" + cfg.self_pid.to_string()
-  let grants_path = parent_dir_of(cfg.db_path) + "/rig/grants.json"
-  if method == "rig.describe" {
-    let summary = build_rig_summary(rig, now_secs)
-    let grants_arr : Array[base_codec::Json] = []
-    for g in summary.grants {
-      let gfs : Array[(String, base_codec::Json)] = [
-        ("request", base_codec::json_str(g.request)),
-        ("station", base_codec::json_str(g.station)),
-        ("session", base_codec::json_str(g.session)),
-        ("exp", base_codec::json_int64(g.exp)),
-        ("until", base_codec::json_int64(g.until)),
-      ]
-      match g.device { Some(d) => gfs.push(("device", base_codec::json_str(d))); None => () }
-      grants_arr.push(base_codec::json_obj(gfs))
-    }
-    let devs_arr : Array[base_codec::Json] = []
-    for d in summary.devices {
-      devs_arr.push(base_codec::json_obj([
-        ("id", base_codec::json_str(d.id)),
-        ("name", base_codec::json_str(d.name)),
-        ("kind", base_codec::json_str(d.kind)),
-        ("target", base_codec::json_str(d.target)),
-        ("open", base_codec::json_bool(d.open)),
-      ]))
-    }
-    let view = base_codec::json_obj([
-      ("owner", base_codec::json_str(rig.owner)),
-      ("person", base_codec::json_str(rig.person)),
-      ("open", base_codec::json_bool(rig.open)),
-      ("grants", base_codec::json_arr(grants_arr)),
-      ("devices", base_codec::json_arr(devs_arr)),
-    ])
-    let resp = base_codec::json_obj([
-      ("sessions", base_codec::json_bool(false)),
-      ("messages", base_codec::json_bool(false)),
-      ("reads", base_codec::json_bool(false)),
-      ("chats", base_codec::json_bool(false)),
-      ("boot", base_codec::json_str(boot)),
-      ("rev", base_codec::json_int64(rig.rev)),
-      ("rig", view),
-    ])
-    let _ = reply.send(Ok(base_codec::json_stringify(resp)))
-    return
-  }
-  if method == "rig.grant" {
-    let (auth_keys, chain_opt) = match advance_rpc_chain(store, rig, req_form, now_secs) {
-      Ok(p) => p
-      Err(e) => { let _ = reply.send(Err(e)); return }
-    }
-    let signed_form = match form::json_field(Some(req_form), "signed") {
-      Some(v) => v
-      None => { let _ = reply.send(Err("not a rig's grant")); return }
-    }
-    let bc = match base_codec::json_parse(form::json_stringify(signed_form)) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(e) => { let _ = reply.send(Err("invalid signed grant: " + e)); return }
-    }
-    let sg = match rig_signed_proto::SignedRigGrant::from_json_value(bc) {
-      Ok(s) => s
-      Err(e) => { let _ = reply.send(Err("not a rig's grant: " + e)); return }
-    }
-    match rig.apply_signed_grant(peer, sg, auth_keys, now_secs) {
-      Err(e) => { let _ = reply.send(Err(e)); return }
-      Ok(_) => ()
-    }
-    let _ = store.save_rig_grant_last_used(workspace, sg.body.request, now_secs)
-    persist_rig_grant_record(w, grants_path, workspace, sg.body.request, signed_form, now_ms, chain_opt)
-    push_rig_device_event(event_subs, workspace, "rig-grant", now_ms)
-    let resp = base_codec::json_obj([
-      ("until", base_codec::json_int64(sg.body.exp)),
-      ("boot", base_codec::json_str(boot)),
-      ("rev", base_codec::json_int64(rig.rev)),
-    ])
-    let _ = reply.send(Ok(base_codec::json_stringify(resp)))
-    return
-  }
-  if method == "rig.revoke" {
-    let (auth_keys, _chain_opt) = match advance_rpc_chain(store, rig, req_form, now_secs) {
-      Ok(p) => p
-      Err(e) => { let _ = reply.send(Err(e)); return }
-    }
-    let signed_form = match form::json_field(Some(req_form), "signed") {
-      Some(v) => v
-      None => { let _ = reply.send(Err("not a rig's revoke")); return }
-    }
-    let req_id = match verify_signed_rig_revoke(signed_form, workspace, rig.rig_id, rig.owner, auth_keys) {
-      Ok(id) => id
-      Err(e) => { let _ = reply.send(Err(e)); return }
-    }
-    let exp = match rig.verified_grants.get(req_id) {
-      Some(vg) => vg.signed.body.exp
-      None => now_secs + RIG_TIMEOUT_MAX
-    }
-    rig.revoke_grant_id(req_id, exp)
-    persist_rig_revoke_or_release(w, grants_path, workspace, req_id, exp, "scopedRevoked")
-    recheck_rig_tunnels_ws(rigs, rig_tunnels, workspace, rig.rig_id, now_secs)
-    push_rig_device_event(event_subs, workspace, "rig-revoke", now_ms)
-    let _ = reply.send(Ok("{\"ok\":true}"))
-    return
-  }
-  if method == "rig.release" {
-    let req_id = match form::json_field(Some(req_form), "request") {
-      Some(form::Json::Str(s)) => s
-      _ => ""
-    }
-    let released = match rig.verified_grants.get(req_id) {
-      Some(vg) if vg.signed.body.ws == workspace && vg.signed.body.station == peer => {
-        rig.revoke_grant_id(req_id, vg.signed.body.exp)
-        persist_rig_revoke_or_release(w, grants_path, workspace, req_id, vg.signed.body.exp, "scopedReleased")
-        recheck_rig_tunnels_ws(rigs, rig_tunnels, workspace, rig.rig_id, now_secs)
-        push_rig_device_event(event_subs, workspace, "rig-revoke", now_ms)
-        true
-      }
-      _ => false
-    }
-    let _ = reply.send(Ok(if released { "{\"released\":true}" } else { "{\"released\":false}" }))
-    return
-  }
-  if method == "rig.settings" {
-    let (auth_keys, chain_opt) = match advance_rpc_chain(store, rig, req_form, now_secs) {
-      Ok(p) => p
-      Err(e) => { let _ = reply.send(Err(e)); return }
-    }
-    let signed_form = match form::json_field(Some(req_form), "signed") {
-      Some(v) => v
-      None => { let _ = reply.send(Err("not a rig's settings")); return }
-    }
-    let dev_opt : Option[String] = match form::json_field(form::json_field(Some(signed_form), "body"), "device") {
-      Some(form::Json::Str(s)) => Some(s)
-      _ => None
-    }
-    let (open, seq) = match verify_signed_rig_settings(signed_form, workspace, rig.rig_id, rig.owner, dev_opt, auth_keys) {
-      Ok(p) => p
-      Err(e) => { let _ = reply.send(Err(e)); return }
-    }
-    match dev_opt {
-      None => {
-        if seq < rig.settings_seq { let _ = reply.send(Err("older than the settings this rig has")); return }
-        rig.open = open
-        rig.settings_seq = seq
-        rig.rev = rig.rev + 1L
-        persist_rig_settings_json(w, grants_path, workspace, None, signed_form, chain_opt)
-        if !open { recheck_rig_tunnels_ws(rigs, rig_tunnels, workspace, rig.rig_id, now_secs) }
-      }
-      Some(dev_id) => {
-        let cur = match rig.devices.get(dev_id) {
-          Some(d) => d
-          None => { let _ = reply.send(Err("no such device on this rig")); return }
+  match rig_mod.heard(peer, req_form, workspace) {
+    Err(refusal) => { let _ = reply.send(Err(refusal.message)) }
+    Ok(resp_form) => {
+      let mutating = method == "rig.grant" || method == "rig.revoke" || method == "rig.release" ||
+      method == "rig.settings" || method == "rig.device" || method == "rig.added"
+      if mutating {
+        match rig_opt {
+          Some(r) => {
+            let _ = reload_one_rig(w, cfg, store, r, rig_tunnels, now_secs)
+            recheck_rig_tunnels_ws(rigs, rig_tunnels, workspace, r.rig_id, now_secs)
+          }
+          None => ()
         }
-        if seq < cur.settings { let _ = reply.send(Err("older than the settings this device has")); return }
-        rig.devices.set(dev_id, rig_proto::RigDeviceSpec::{ ..cur, open: open, settings: seq })
-        rig.rev = rig.rev + 1L
-        persist_rig_settings_json(w, grants_path, workspace, Some(dev_id), signed_form, chain_opt)
-        if !open && !rig.open { recheck_rig_tunnels_ws(rigs, rig_tunnels, workspace, rig.rig_id, now_secs) }
+        push_rig_device_event(event_subs, workspace, method, now_ms)
       }
+      let _ = reply.send(Ok(form::json_stringify(resp_form)))
     }
-    push_rig_device_event(event_subs, workspace, "rig-settings", now_ms)
-    let _ = reply.send(Ok("{\"ok\":true}"))
-    return
   }
-  if method == "rig.device" {
-    let (auth_keys, chain_opt) = match advance_rpc_chain(store, rig, req_form, now_secs) {
-      Ok(p) => p
-      Err(e) => { let _ = reply.send(Err(e)); return }
-    }
-    let signed_form = match form::json_field(Some(req_form), "signed") {
-      Some(v) => v
-      None => { let _ = reply.send(Err("not a rig's device")); return }
-    }
-    let (spec, removed) = match verify_signed_rig_device(signed_form, workspace, rig.rig_id, rig.owner, auth_keys) {
-      Ok(p) => p
-      Err(e) => { let _ = reply.send(Err(e)); return }
-    }
-    if removed {
-      let _ = rig.detach_device(spec.id)
-      let rm_grants : Array[(String, Int64)] = []
-      for rid in rig.verified_grants.keys() {
-        match rig.verified_grants.get(rid) {
-          Some(vg) if vg.signed.body.device == Some(spec.id) => rm_grants.push((rid, vg.signed.body.exp))
-          _ => ()
-        }
-      }
-      for item in rm_grants {
-        rig.revoke_grant_id(item.0, item.1)
-        persist_rig_revoke_or_release(w, grants_path, workspace, item.0, item.1, "scopedReleased")
-      }
-    } else {
-      rig.attach_device(spec)
-    }
-    persist_rig_device_json(w, grants_path, workspace, spec.id, removed, signed_form, chain_opt)
-    recheck_rig_tunnels_ws(rigs, rig_tunnels, workspace, rig.rig_id, now_secs)
-    push_rig_device_event(event_subs, workspace, "rig-device", now_ms)
-    let _ = reply.send(Ok("{\"ok\":true}"))
-    return
-  }
-  let _ = reply.send(Err("unsupported peer request"))
+}
+
+fn handle_record_rig_command(
+  rig_mod : station_rig::Rig,
+  now_ms : Int64,
+  workspace : String,
+  station : String,
+  session : String,
+  key : String,
+  name : String,
+  command : String,
+) -> Unit {
+  rig_mod.commands.add(station_rig::Command::{
+    at: now_ms,
+    workspace: Some(workspace),
+    station: station,
+    session: session,
+    key: key,
+    name: name,
+    command: command,
+    kind: station_rig::CommandKind::Task,
+  })
 }
 
 pub fn DevicesService::handle_rig_peer_rpc(
@@ -553,4 +353,16 @@ pub fn DevicesService::check_rig_session_access(
     return Err("devices actor stopped")
   }
   reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::record_rig_command(
+  self : DevicesService,
+  workspace : String,
+  station : String,
+  session : String,
+  key : String,
+  name : String,
+  command : String,
+) -> Unit {
+  let _ = self.mailbox.send(DeviceCommand::RecordRigCommand(workspace, station, session, key, name, command))
 }

@@ -118,5 +118,10 @@ test "check_rig_peer_gate fails closed when cloud.json is missing, corrupt, or w
   // 4. Valid full workspace ws1 with allow_rig=false -> Ok(false); with allow_rig=true -> Err (no devices)
   debug_assert(host_sessions::check_rig_peer_gate(base, None, "ws1", "peer1", req, allow_rig=false) == Ok(false), "verified full workspace passes")
   debug_assert(host_sessions::check_rig_peer_gate(base, None, "ws1", "peer1", req, allow_rig=true).is_err(), "allow_rig=true must still enforce rig gate")
+  // 5. Corrupt non-null `rig` field -> Unknown -> Err (fail-closed, never treated as Full!)
+  let _ = station_sys::write_file_atomic(base + "/mesh/cloud.json", "{\"station\":\"st1\",\"workspace\":\"ws1\",\"rig\":{\"owner\":\"u1\",\"person\":\"BAD\"}}".to_bytes())
+  debug_assert(host_sessions::check_rig_peer_gate(base, None, "ws1", "peer1", req, allow_rig=false).is_err(), "corrupt rig object must fail closed")
+  let _ = station_sys::write_file_atomic(base + "/mesh/cloud.json", "{\"station\":\"st1\",\"workspace\":\"ws1\",\"rig\":\"corrupt\"}".to_bytes())
+  debug_assert(host_sessions::check_rig_peer_gate(base, None, "ws1", "peer1", req, allow_rig=false).is_err(), "non-object rig field must fail closed")
   let _ = station_sys::unlink(base + "/mesh/cloud.json")
 }

@@ -53,6 +53,13 @@ fn rig_obj_has_valid_self(raw : Option[base_codec::Json]) -> Bool {
   }
 }
 
+fn classify_rig_field(raw : Option[base_codec::Json], station_id : String) -> WorkspaceRole {
+  match raw {
+    None | Some(base_codec::Json::Null) => WorkspaceRole::Full(station_id)
+    Some(_) => if rig_obj_has_valid_self(raw) { WorkspaceRole::Rig(station_id) } else { WorkspaceRole::Unknown("invalid rig object") }
+  }
+}
+
 /// Fail-closed 3-state workspace role lookup from `<data>/mesh/cloud.json`.
 pub fn rig_workspace_role(data : String, ws : String) -> WorkspaceRole {
   if ws.length() == 0 {
@@ -75,10 +82,7 @@ pub fn rig_workspace_role(data : String, ws : String) -> WorkspaceRole {
     _ => ""
   }
   if home_ws == ws {
-    if rig_obj_has_valid_self(base_codec::json_obj_get(fs, "rig")) {
-      return WorkspaceRole::Rig(station_id)
-    }
-    return WorkspaceRole::Full(station_id)
+    return classify_rig_field(base_codec::json_obj_get(fs, "rig"), station_id)
   }
   match base_codec::json_obj_get(fs, "joined") {
     Some(base_codec::Json::Arr(items)) => {
@@ -90,10 +94,7 @@ pub fn rig_workspace_role(data : String, ws : String) -> WorkspaceRole {
               _ => ""
             }
             if jws == ws {
-              if rig_obj_has_valid_self(base_codec::json_obj_get(jfs, "rig")) {
-                return WorkspaceRole::Rig(station_id)
-              }
-              return WorkspaceRole::Full(station_id)
+              return classify_rig_field(base_codec::json_obj_get(jfs, "rig"), station_id)
             }
           }
           _ => ()
@@ -149,6 +150,19 @@ pub fn check_rig_peer_gate(
   if !is_rig_ungated_method(method) && !method.starts_with("rig.") {
     let session = station_common::json_str_field(request, "session").unwrap_or("")
     check_rig_session_grant_auth(devices, station_id, ws, peer, session, true)?
+    if method == "task.prepare" {
+      match (devices, base_codec::json_get(request, "spec")) {
+        (Some(dev), Some(spec)) => {
+          let cmd = station_common::json_str_field(spec, "command").unwrap_or("")
+          if cmd.length() > 0 {
+            let key = station_common::json_str_field(request, "key").unwrap_or("")
+            let name = station_common::json_str_field(spec, "name").unwrap_or("")
+            dev.record_rig_command(ws, peer, session, key, name, cmd)
+          }
+        }
+        _ => ()
+      }
+    }
   }
   Ok(true)
 }

@@ -470,7 +470,7 @@ fn Plane::answered(self : Plane,token : Int64,result : Result[PeerAnswer,String]
 // says now (removed meanwhile, its lock pending) goes out as a refusal, whatever the part had found.
 fn still_admitted(store : station_cloud::CloudStore,ws : String,peer : String,secs : Int64,result : Result[PeerAnswer,String],allow_rig : Bool=false) -> Result[PeerAnswer,String] {
   match result {
-    Ok(_) if eligible(store,ws,peer,secs).is_none() && !(allow_rig && eligible_rig_peer(store,ws,peer,secs).is_some()) => Err("peer membership changed")
+    Ok(_) if eligible(store,ws,peer,secs).is_none() && !(allow_rig && (eligible_rig_peer(store,ws,peer,secs).is_some() || rig_peer(store,ws,peer,secs).is_some())) => Err("peer membership changed")
     _ => result
   }
 }
@@ -495,7 +495,7 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
     }
   } else {
     for m in self.client.store.full_memberships(secs.to_double()) {
-      if eligible(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
+      if eligible(self.client.store,m.workspace,id,secs).is_some() || rig_peer(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
     }
     if !allowed {
       for m in self.client.store.memberships(secs.to_double()) {
@@ -742,16 +742,15 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   let env=match station_mesh::decode_peer_request(head) { Ok(v) => v; Err(_) => { self.reply(q,station_mesh::encode_peer_answer_err("invalid request",true),None); return } }
   let method=station_common::json_str_field(env.request,"method").unwrap_or("")
   let allow_off=method=="lock.kept" || method=="lock.offer" || method=="lock.get"
+  let mut req_is_rig = false
   if peer_exchange_eligible(self.client.store,self.client.key.id,env.workspace,q.peer,secs,allow_off).is_none() {
-    if eligible_rig_peer(self.client.store,env.workspace,q.peer,secs).is_none() {
-      self.reply(q,station_mesh::encode_peer_answer_err("peer not admitted",true),None)
-      return
-    }
-    if !is_rig_allowed_rpc_method(method) {
-      self.reply(q,station_mesh::encode_peer_answer_err("method not allowed on rig: "+method,true),None)
-      return
-    }
-    q.allow_rig=true
+    if eligible_rig_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
+      if !is_rig_allowed_rpc_method(method) { self.reply(q,station_mesh::encode_peer_answer_err("method not allowed on rig: "+method,true),None); return }
+      q.allow_rig=true
+      req_is_rig=true
+    } else if method=="task.changed" && rig_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
+      q.allow_rig=true
+    } else { self.reply(q,station_mesh::encode_peer_answer_err("peer not admitted",true),None); return }
   }
   q.workspace=env.workspace
   q.allow_lock_off=allow_off
@@ -779,7 +778,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
     (true,None) => (Some(q.frame.body().to_string()),None)
   }
   q.detach_gate()
-  let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(env.request),raw:raw,spool:spool,allow_rig:q.allow_rig,token:token,inbox:self.inbox}
+  let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(env.request),raw:raw,spool:spool,allow_rig:req_is_rig,token:token,inbox:self.inbox}
   match dispatch_peer_request(self.net.sinks, method, move asked) {
     Some(true) => {
       self.serial = token

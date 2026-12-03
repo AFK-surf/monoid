@@ -9,7 +9,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign as nodeSign } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { createRequire } from "node:module";
@@ -66,12 +66,12 @@ function makeOwner(sub) {
   return { genesis: h, chain, signRig };
 }
 
-async function until(check, ms = 12000) {
+async function until(check, ms = 12000, stepMs = 50) {
   const deadline = Date.now() + ms;
   let lastErr;
   do {
     try { return await check(); } catch (e) { lastErr = e; }
-    await delay(40);
+    await delay(stepMs);
   } while (Date.now() < deadline);
   throw lastErr;
 }
@@ -1299,16 +1299,13 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
     await s.write(Buffer.from(JSON.stringify(env) + "\n"));
     const readP = (async () => {
       const { head, carry } = await readHead(s);
-      if (head.bytes) {
-        const chunks = carry.length > 0 ? [carry] : [];
-        for (;;) {
-          const ch = await s.read();
-          if (ch === null) break;
-          chunks.push(ch);
-        }
-        return { head, body: Buffer.concat(chunks) };
+      const chunks = head.bytes && carry.length > 0 ? [carry] : [];
+      for (;;) {
+        const ch = await s.read();
+        if (ch === null) break;
+        if (head.bytes) chunks.push(ch);
       }
-      return { head, body: Buffer.alloc(0) };
+      return { head, body: head.bytes ? Buffer.concat(chunks) : Buffer.alloc(0) };
     })();
     if (bodyBuf !== null && bodyBuf.length > 0) {
       const CHUNK = 262144;
@@ -1376,7 +1373,7 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
         assert.equal(g.error, undefined);
         assert.equal(g.result?.job?.state, "exited");
         assert.equal(g.result?.job?.exitCode, 0);
-      }, 15000);
+      }, 15000, 200);
 
       // P1-6: Pure rig MUST have pushed outbound `task.changed` to source peer!
       await until(async () => {
@@ -1447,7 +1444,7 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
         assert.notEqual(g.result?.job?.state, "stopped", `idle grant must NOT kill active running task: ${JSON.stringify(g)}`);
         assert.equal(g.result?.job?.state, "exited");
         assert.equal(g.result?.job?.exitCode, 0);
-      }, 15000);
+      }, 15000, 200);
     } finally {
       try { rpcConn2.close(0, "done"); } catch {}
     }
@@ -1459,6 +1456,314 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
     }
     await peerEp.close();
     await acceptLoop.catch(() => {});
+    for (const c of wss.clients) c.terminate();
+    wss.close();
+    httpServer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, rig.proof/log, read-only dir error, multi-owner chains handover to Node RigGrants, and seq/device floors", async () => {
+  assert.ok(binary, "pass compiled host binary as argv[2]");
+  assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node");
+
+  const root = await mkdtemp(join(tmpdir(), "n3-r10-interop-"));
+  const rigDir = join(root, "rig");
+  const wholeDir = join(root, "whole");
+  const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
+  const wholeId = execFileSync(binary, ["id", "--data", wholeDir], { encoding: "utf8" }).trim();
+  const rigAddr = await freeUdpAddr();
+  const wholeAddr = await freeUdpAddr();
+  const peerAddr = await freeUdpAddr();
+
+  for (const dir of [rigDir, wholeDir]) {
+    await writeFile(join(dir, "BUILD"), "99");
+    await mkdir(join(dir, "homes/local"), { recursive: true });
+    await mkdir(join(dir, "mesh"), { recursive: true });
+    await writeFile(join(dir, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: "homes/local" }] }));
+  }
+
+  const addon = require(meshNative);
+  const peerEp = await addon.bind({
+    secretKey: randomBytes(32),
+    relayUrls: [],
+    alpns: [],
+    discovery: false,
+    dht: false,
+    bindAddr: peerAddr,
+  });
+  const peerId = peerEp.id();
+
+  // Separate mock rig keypair to verify Pion whole station admits ONLY `task.changed` from a listed rig in `m.rigs`.
+  const rigPeerEp = await addon.bind({
+    secretKey: randomBytes(32),
+    relayUrls: [],
+    alpns: [],
+    discovery: false,
+    dht: false,
+    bindAddr: "127.0.0.1:0",
+  });
+  const rigPeerId = rigPeerEp.id();
+
+  const ownerA = makeOwner("user-owner-a");
+  const ownerB = makeOwner("user-owner-b");
+  const rigSelfB = { owner: "user-owner-b", owner_email: "ownerb@example.com", owner_name: "Owner B", person: ownerB.genesis };
+
+  // Pre-seed `grants.json` on the rig with Owner A's chain to verify multi-owner `chains` preservation!
+  await mkdir(join(rigDir, "rig"), { recursive: true });
+  await writeFile(join(rigDir, "rig/grants.json"), JSON.stringify({
+    chains: { [ownerA.genesis]: ownerA.chain },
+  }));
+
+  const peersList = [
+    { id: wholeId, name: "pion-whole", ips: [wholeAddr] },
+    { id: peerId, name: "test-peer", ips: [peerAddr] },
+  ];
+  const rigsList = [
+    { id: rigId, name: "pion-rig", owner: "user-owner-b", person: ownerB.genesis, ips: [rigAddr] },
+    { id: rigPeerId, name: "rig-sender", owner: "user-owner-b", person: ownerB.genesis, ips: [] },
+  ];
+
+  const wholeState = {
+    workspace: "ws-r10",
+    workspace_name: "R10 Interop",
+    name: "pion-whole",
+    peers: peersList,
+    rigs: rigsList,
+    relay_urls: [],
+    relay_url: "",
+    revocations: [],
+    grant_keys: null,
+    joined: [],
+  };
+  const rigState = {
+    workspace: "ws-r10",
+    workspace_name: "R10 Interop",
+    name: "pion-rig",
+    peers: [{ id: rigId, name: "pion-rig", ips: [rigAddr] }, ...peersList],
+    rigs: rigsList,
+    relay_urls: [],
+    relay_url: "",
+    revocations: [],
+    grant_keys: null,
+    rig: rigSelfB,
+    joined: [],
+  };
+
+  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const wss = new WebSocketServer({ server: httpServer });
+  wss.on("connection", (ws, req) => {
+    const auth = String(req.headers.authorization || "");
+    const st = auth.includes(rigId) ? rigState : wholeState;
+    ws.send(JSON.stringify({ type: "state", ...st, workspaces: [] }));
+    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+  });
+  httpServer.listen(0, "127.0.0.1");
+  await once(httpServer, "listening");
+  const origin = "http://127.0.0.1:" + httpServer.address().port;
+
+  await writeFile(join(wholeDir, "mesh/cloud.json"), JSON.stringify({ origin, station: wholeId, ...wholeState }));
+  await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...rigState }));
+
+  const wholeChild = spawn(binary, ["run", "--data", wholeDir, "--app", wholeDir], {
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: wholeAddr },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+  const wholeEnded = once(wholeChild, "exit");
+  const rigChild = spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: rigAddr },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+  const rigEnded = once(rigChild, "exit");
+
+  const peerRpcOn = async (conn, request, bodyBuf = null) => {
+    const s = await conn.openBi();
+    const env = bodyBuf !== null
+      ? { workspace: "ws-r10", request, bytes: true }
+      : { workspace: "ws-r10", request };
+    await s.write(Buffer.from(JSON.stringify(env) + "\n"));
+    const readP = (async () => {
+      const { head, carry } = await readHead(s);
+      const chunks = head.bytes && carry.length > 0 ? [carry] : [];
+      for (;;) {
+        const ch = await s.read();
+        if (ch === null) break;
+        if (head.bytes) chunks.push(ch);
+      }
+      return { head, body: head.bytes ? Buffer.concat(chunks) : Buffer.alloc(0) };
+    })();
+    if (bodyBuf !== null && bodyBuf.length > 0) {
+      const CHUNK = 262144;
+      for (let off = 0; off < bodyBuf.length; off += CHUNK) {
+        await s.write(bodyBuf.subarray(off, Math.min(off + CHUNK, bodyBuf.length)));
+      }
+    }
+    await s.finish();
+    return await readP;
+  };
+
+  try {
+    await until(async () => assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true));
+    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+
+    // 1. P1 #2: Real Pion whole station accepts `task.changed` from a listed rig (in `m.rigs`, NOT `m.peers`),
+    //    and rejects non-notify methods from that rig!
+    const rigToWhole = await rigPeerEp.connect({ id: wholeId, ips: [wholeAddr] }, Buffer.from("stillfail/station/2"), []);
+    try {
+      const changedResp = (await peerRpcOn(rigToWhole, { method: "task.changed", workspace: "ws-r10", ref: "d".repeat(64) })).head;
+      assert.doesNotMatch(String(changedResp.error || ""), /peer not admitted|peer unavailable|missing session/i, `Pion whole must admit task.changed from listed rig into #remote: ${JSON.stringify(changedResp)}`);
+      const deniedFromRig = (await peerRpcOn(rigToWhole, { method: "task.prepare", workspace: "ws-r10", session: "s1", key: "k1", spec: { name: "x", command: "echo hi" } })).head;
+      assert.match(String(deniedFromRig.error || ""), /peer not admitted/i, `Pion whole must reject non-task.changed from rig: ${JSON.stringify(deniedFromRig)}`);
+    } finally {
+      try { rigToWhole.close(0, "done"); } catch {}
+    }
+
+    // 2. P1 #1/#3/#4/#5/#6: Real Pion rig RPCs via `station_rig::Rig` + 20 MiB upload + 20 MiB `whole:true` chunked download loop + `rig.log`!
+    const rpcConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
+    const ask = async (req, body = null) => (await peerRpcOn(rpcConn, req, body)).head;
+    const nowSecs = Math.floor(Date.now() / 1000);
+    try {
+      const proof = await ask({ method: "rig.proof" });
+      assert.equal(proof.error, undefined, `rig.proof failed: ${JSON.stringify(proof)}`);
+      assert.equal(proof.result?.add, null);
+
+      const gB = ownerB.signRig("grant", {
+        v: 1, sub: "user-owner-b", ws: "ws-r10", rig: rigId, station: peerId, session: "s-r10", chat: "CHAT/s-r10",
+        request: "req-r10-b", title: "R10 Task", by: "ownerb@example.com",
+        timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 10, exp: nowSecs + 7200,
+      });
+      const gr = await ask({ method: "rig.grant", signed: gB, chain: ownerB.chain });
+      assert.equal(gr.error, undefined, `rig.grant failed: ${JSON.stringify(gr)}`);
+
+      // `rig.describe` MUST include `g.timeout.kind`, `owner_email`, `owner_name`.
+      const desc = await ask({ method: "rig.describe" });
+      assert.equal(desc.error, undefined);
+      assert.equal(desc.result?.rig?.owner_email, "ownerb@example.com");
+      assert.equal(desc.result?.rig?.grants?.length, 1);
+      assert.equal(desc.result?.rig?.grants?.[0]?.timeout?.kind, "idle");
+      assert.equal(desc.result?.rig?.grants?.[0]?.timeout?.seconds, 3600);
+
+      // Upload 20 MiB via spooled `file.put` (atomic `publish_replace_under_nofollow`), run task, then download ALL 20 MiB
+      // using the official Node `file.get` `{ whole: true }` loop (which receives 256 KiB `{ data, size, eof }` chunks > 16 MiB!).
+      const SIZE_20M = 20 * 1024 * 1024;
+      const buf20m = Buffer.alloc(SIZE_20M, 0x5a);
+      Buffer.from("HEAD20M!").copy(buf20m, 0);
+      Buffer.from("!TAIL20M").copy(buf20m, SIZE_20M - 8);
+
+      const prep = await ask({ method: "task.prepare", session: "s-r10", key: "k-r10-20m", spec: { name: "copy20m", command: "cp big.bin out20m.bin && echo R10-OK", small: true } });
+      assert.equal(prep.error, undefined, `task.prepare failed: ${JSON.stringify(prep)}`);
+      const put = await ask({ method: "file.put", session: "s-r10", key: "k-r10-20m", path: "big.bin", offset: 0, size: SIZE_20M, final: true }, buf20m);
+      assert.equal(put.error, undefined, `20 MiB file.put failed: ${JSON.stringify(put)}`);
+      const st = await ask({ method: "task.start", session: "s-r10", key: "k-r10-20m" });
+      assert.equal(st.error, undefined);
+      await until(async () => {
+        const g = await ask({ method: "task.get", session: "s-r10", key: "k-r10-20m" });
+        assert.equal(g.error, undefined);
+        assert.equal(g.result?.job?.state, "exited");
+        assert.equal(g.result?.job?.exitCode, 0);
+      }, 15000, 200);
+
+      // Official Node client download loop with `whole: true`:
+      const dlChunks = [];
+      let offset = 0;
+      for (;;) {
+        const res = await peerRpcOn(rpcConn, { method: "file.get", session: "s-r10", key: "k-r10-20m", path: "out20m.bin", offset, whole: true });
+        assert.equal(res.head.error, undefined, `file.get whole:true at offset ${offset} failed: ${JSON.stringify(res.head)}`);
+        if (res.head.bytes) {
+          dlChunks.push(res.body);
+          offset += res.body.length;
+          break;
+        }
+        const chunk = Buffer.from(res.head.result.data, "base64");
+        dlChunks.push(chunk);
+        offset += chunk.length;
+        if (res.head.result.eof || chunk.length === 0) break;
+      }
+      const downloaded = Buffer.concat(dlChunks);
+      assert.equal(downloaded.length, SIZE_20M, `20 MiB whole:true loop must download all ${SIZE_20M} bytes`);
+      assert.equal(downloaded.subarray(0, 8).toString("utf8"), "HEAD20M!");
+      assert.equal(downloaded.subarray(SIZE_20M - 8).toString("utf8"), "!TAIL20M");
+      assert.equal(Buffer.compare(downloaded, buf20m), 0, "20 MiB downloaded bytes must match uploaded bytes exactly");
+
+      // `rig.log` must return the recorded task command!
+      const logRes = await ask({ method: "rig.log", limit: 10 });
+      assert.equal(logRes.error, undefined, `rig.log failed: ${JSON.stringify(logRes)}`);
+      assert.ok(Array.isArray(logRes.result?.commands) && logRes.result.commands.some((c) => c.key === "k-r10-20m" && c.command.includes("out20m.bin")),
+        `rig.log must include k-r10-20m: ${JSON.stringify(logRes)}`);
+
+      // P1 #6: Settings sequence monotonicity & device removal timestamp floor!
+      const set2 = ownerB.signRig("settings", { v: 1, sub: "user-owner-b", ws: "ws-r10", rig: rigId, open: true, seq: 2, at: nowSecs });
+      assert.equal((await ask({ method: "rig.settings", signed: set2 })).error, undefined);
+      const set1 = ownerB.signRig("settings", { v: 1, sub: "user-owner-b", ws: "ws-r10", rig: rigId, open: false, seq: 1, at: nowSecs + 1 });
+      assert.ok((await ask({ method: "rig.settings", signed: set1 })).error, "older settings seq 1 must be refused");
+      const set2Tamper = ownerB.signRig("settings", { v: 1, sub: "user-owner-b", ws: "ws-r10", rig: rigId, open: false, seq: 2, at: nowSecs + 2 });
+      assert.ok((await ask({ method: "rig.settings", signed: set2Tamper })).error, "same-seq tampered settings must be refused");
+      const set3Close = ownerB.signRig("settings", { v: 1, sub: "user-owner-b", ws: "ws-r10", rig: rigId, open: false, seq: 3, at: nowSecs + 3 });
+      assert.equal((await ask({ method: "rig.settings", signed: set3Close })).error, undefined);
+
+      const devR10 = "aaaaaaaaaaaaaaaa";
+      const devAdd = ownerB.signRig("device", { v: 1, sub: "user-owner-b", ws: "ws-r10", rig: rigId, at: nowSecs + 10, removed: false, device: { id: devR10, name: "Box", kind: "tcp", target: "127.0.0.1:9999" } });
+      assert.equal((await ask({ method: "rig.device", signed: devAdd })).error, undefined);
+      const devRem = ownerB.signRig("device", { v: 1, sub: "user-owner-b", ws: "ws-r10", rig: rigId, at: nowSecs + 20, removed: true, device: { id: devR10, name: "Box", kind: "tcp", target: "127.0.0.1:9999" } });
+      assert.equal((await ask({ method: "rig.device", signed: devRem })).error, undefined);
+      const devOldAdd = ownerB.signRig("device", { v: 1, sub: "user-owner-b", ws: "ws-r10", rig: rigId, at: nowSecs + 15, removed: false, device: { id: devR10, name: "Box", kind: "tcp", target: "127.0.0.1:9999" } });
+      assert.ok((await ask({ method: "rig.device", signed: devOldAdd })).error, "stale add older than removal floor must be refused");
+
+      // P1 #4: Read-only `rig/` directory MUST fail `rig.grant` / `rig.revoke` honestly!
+      if (typeof process.getuid === "function" && process.getuid() !== 0) {
+        await chmod(join(rigDir, "rig"), 0o555);
+        try {
+          const gRo = ownerB.signRig("grant", {
+            v: 1, sub: "user-owner-b", ws: "ws-r10", rig: rigId, station: peerId, session: "s-ro", chat: "CHAT/s-ro",
+            request: "req-r10-ro", title: "RO", by: "ownerb@example.com",
+            timeout: { kind: "fixed", seconds: 60 }, at: nowSecs, exp: nowSecs + 60,
+          });
+          const roRes = await ask({ method: "rig.grant", signed: gRo });
+          assert.ok(roRes.error, `rig.grant on read-only rig/ dir MUST return error, got: ${JSON.stringify(roRes)}`);
+        } finally {
+          await chmod(join(rigDir, "rig"), 0o755);
+        }
+      }
+    } finally {
+      try { rpcConn.close(0, "done"); } catch {}
+    }
+
+    // 3. P1 #5: Multi-owner `chains` handover to real Node `station/src/rig/grants.ts` `RigGrants`!
+    rigChild.kill("SIGTERM");
+    assert.deepEqual(await rigEnded, [0, null]);
+
+    const rawGrants = JSON.parse(await readFile(join(rigDir, "rig/grants.json"), "utf8"));
+    assert.ok(Array.isArray(rawGrants.chains?.[ownerA.genesis]), "Owner A chain must be preserved in grants.json");
+    assert.ok(Array.isArray(rawGrants.chains?.[ownerB.genesis]), "Owner B chain must be persisted in grants.json");
+
+    const wsSelfB = { id: rigId, workspace: "ws-r10", owner: "user-owner-b", person: ownerB.genesis };
+    const nodeGrants = new RigGrants({
+      path: join(rigDir, "rig/grants.json"),
+      selfFor: (ws) => (ws === "ws-r10" ? wsSelfB : null),
+      workspaces: () => [wsSelfB],
+      busy: () => false,
+      stop: () => {},
+      running: () => [],
+      ended: () => {},
+      changed: () => {},
+    });
+    assert.equal(nodeGrants.view("ws-r10")?.grants?.length, 1, "Node RigGrants must load Owner B grant written by Pion");
+    const revB = ownerB.signRig("revoke", { v: 1, sub: "user-owner-b", ws: "ws-r10", rig: rigId, request: "req-r10-b", at: nowSecs + 30 });
+    nodeGrants.revoke("ws-r10", revB);
+    assert.equal(nodeGrants.view("ws-r10")?.grants?.length, 0, "Node RigGrants must revoke Owner B grant cleanly");
+    nodeGrants.close();
+  } finally {
+    try { await chmod(join(rigDir, "rig"), 0o755); } catch {}
+    if (wholeChild.exitCode === null && wholeChild.signalCode === null) {
+      wholeChild.kill("SIGTERM");
+      await wholeEnded;
+    }
+    if (rigChild.exitCode === null && rigChild.signalCode === null) {
+      rigChild.kill("SIGTERM");
+      await rigEnded;
+    }
+    await peerEp.close();
+    await rigPeerEp.close();
     for (const c of wss.clients) c.terminate();
     wss.close();
     httpServer.close();
