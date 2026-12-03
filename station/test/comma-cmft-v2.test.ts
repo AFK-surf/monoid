@@ -768,8 +768,9 @@ test("CmftConnectRuntime.dispatch inherits Comma connect.bind for new and existi
     assert.equal(wRow3.profiles, null);
     assert.equal(restarted.length, 1);
 
-    // 3. Explicit Cue override to codex -> switches runtime, clears runtimeSessionId, never leaks claude effort
+    // 3. Explicit Cue override to codex -> switches runtime, records ranIn, preserves runtimeSessionId (configure/afresh semantics), clears contextBefore
     store.setRuntimeSessionId(workerKey, "claude-old-sid");
+    store.setSessionContextBefore(workerKey, 50000);
     await cmft.dispatch("comma-2", "https://salix-staging.comma.surf", "ws-1", {
       id: "bind-w4",
       thread_key: "cmft:worker:p1:a1:s1",
@@ -783,7 +784,9 @@ test("CmftConnectRuntime.dispatch inherits Comma connect.bind for new and existi
     assert.equal(wRow4.model, "gpt-6.2-sol");
     assert.equal(wRow4.effort, "high");
     assert.equal(wRow4.profile, "prof-codex");
-    assert.equal(wRow4.runtimeSessionId, null);
+    assert.equal(wRow4.runtimeSessionId, "claude-old-sid", "runtime switch preserves runtimeSessionId for afresh handoff");
+    assert.equal(wRow4.contextBefore, null, "runtime switch clears contextBefore");
+    assert.equal(store.runtimeSessions(workerKey).includes("claude-old-sid"), true, "prior runtimeSessionId recorded in ranIn");
     assert.equal(restarted.length, 2);
 
     // 4. Clearing Cue override -> reverts back to connect.bind (claude / claude-opus-5-5 / medium)
@@ -798,6 +801,22 @@ test("CmftConnectRuntime.dispatch inherits Comma connect.bind for new and existi
     assert.equal(wRow5.effort, "medium");
     assert.equal(wRow5.profile, "prof-opus");
     assert.equal(restarted.length, 3);
+
+    // 4b. Cross-runtime failover (`accounts.takeAcross`) or manual station model change MUST NOT be
+    // overwritten by subsequent dispatches while `connect.bind` and Cue frame target remain unchanged!
+    store.setSessionRuntime(workerKey, "codex", "prof-codex", false, "gpt-6.2-sol", null, null, null, null);
+    store.setRuntimeSessionId(workerKey, "codex-takeacross-sid");
+    await cmft.dispatch("comma-2", "https://salix-staging.comma.surf", "ws-1", {
+      id: "bind-w6",
+      thread_key: "cmft:worker:p1:a1:s1",
+      text: "Next turn after takeAcross",
+      metadata: { _applied_target_sig: "spoofed-sig" },
+    });
+    const wRow6 = store.getSession(workerKey)!;
+    assert.equal(wRow6.runtime, "codex", "unchanged bind must not fight takeAcross");
+    assert.equal(wRow6.model, "gpt-6.2-sol");
+    assert.equal(wRow6.runtimeSessionId, "codex-takeacross-sid", "takeAcross runtimeSessionId preserved");
+    assert.equal(restarted.length, 3, "no restart when target signature unchanged");
 
     // 5. Existing legacy Router session with model=null, effort=null converges to connect.bind on next turn
     const routerKey = cmftConnectSessionKey("comma-2", "cmft:router:p1");
@@ -834,7 +853,19 @@ test("CmftConnectRuntime.dispatch inherits Comma connect.bind for new and existi
     assert.equal(rRow1.runtimeSessionId, "existing-router-sid", "same-runtime model update preserves runtimeSessionId");
     assert.equal(restarted.length, 4);
 
-    // 6. Live connect.bind cleared (model & effort removed) -> session converges to null model/effort & unpins
+    // 5b. Manual model override on Router persists while connect.bind is unchanged
+    store.setSessionModel(routerKey, "claude-sonnet-5-5", "low");
+    await cmft.dispatch("comma-2", "https://salix-staging.comma.surf", "ws-1", {
+      id: "bind-r1b",
+      thread_key: "cmft:router:p1",
+      text: "Keep manual model",
+    });
+    const rRow1b = store.getSession(routerKey)!;
+    assert.equal(rRow1b.model, "claude-sonnet-5-5", "manual model override preserved when bind unchanged");
+    assert.equal(rRow1b.effort, "low");
+    assert.equal(restarted.length, 4);
+
+    // 6. Live connect.bind cleared (model & effort removed) -> target signature changes -> session converges to null model/effort & unpins
     connectBind = { runtime: "claude" };
     await cmft.dispatch("comma-2", "https://salix-staging.comma.surf", "ws-1", {
       id: "bind-r2",

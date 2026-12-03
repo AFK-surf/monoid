@@ -517,18 +517,48 @@ export function resolveChannelInstructions(
   return { contextRev: existing.contextRev, systemInstructions: existing.systemInstructions, changed: false };
 }
 
-export function mergeSessionMetaJson(prevJson: string, incoming: Record<string, Json>): string {
+const CMFT_APPLIED_TARGET_SIG_KEY = "_applied_target_sig";
+
+export function mergeSessionMetaJson(
+  prevJson: string,
+  incoming: Record<string, Json>,
+  appliedTargetSig?: string,
+): string {
   const merged: Record<string, Json> = {};
   try {
     const prev = JSON.parse(prevJson);
     if (isPlainObject(prev)) Object.assign(merged, prev);
   } catch {}
   for (const [k, v] of Object.entries(incoming)) {
+    if (k === CMFT_APPLIED_TARGET_SIG_KEY) continue;
     if (v === null || v === undefined) continue;
     if (typeof v === "string" && v === "") continue;
     merged[k] = v;
   }
+  if (appliedTargetSig !== undefined) {
+    merged[CMFT_APPLIED_TARGET_SIG_KEY] = appliedTargetSig;
+  }
   return JSON.stringify(merged);
+}
+
+export function readAppliedTargetSig(metaJson: string | null | undefined): string | null {
+  if (!metaJson) return null;
+  try {
+    const parsed = JSON.parse(metaJson);
+    if (isPlainObject(parsed) && typeof parsed[CMFT_APPLIED_TARGET_SIG_KEY] === "string") {
+      return parsed[CMFT_APPLIED_TARGET_SIG_KEY];
+    }
+  } catch {}
+  return null;
+}
+
+export function cmftTargetSignature(target: CmftSessionTarget): string {
+  return JSON.stringify([
+    target.runtime,
+    target.model ?? "",
+    target.effort,
+    target.profileIds ? [...target.profileIds] : [],
+  ]);
 }
 
 function collectSourceIds(meta: Record<string, Json>, out: string[], seen: Set<string>): void {
@@ -1192,30 +1222,17 @@ export class CmftConnectRuntime {
   }
 
   private connectBindFor(connectId: string): CmftConnectBind | null {
-    const config = this.deps.hub.config();
-    const connects = Array.isArray(config.connects) ? config.connects : [];
-    const found = connects.find((c) => c.id === connectId);
-    if (!found || !found.bind) return null;
-    const runtime = typeof found.bind.runtime === "string" ? found.bind.runtime.trim() : "";
-    const model =
-      typeof found.bind.model === "string" && found.bind.model.trim() !== ""
-        ? found.bind.model.trim()
-        : null;
-    const effort =
-      typeof found.bind.effort === "string" && found.bind.effort.trim() !== ""
-        ? found.bind.effort.trim()
-        : null;
-    const profiles =
-      Array.isArray(found.bind.profiles) && found.bind.profiles.length > 0
-        ? found.bind.profiles.filter((id): id is string => typeof id === "string" && id !== "")
-        : typeof found.bind.profile === "string" && found.bind.profile !== ""
-          ? [found.bind.profile]
-          : null;
+    const connects = this.deps.hub.config().connects;
+    const found = Array.isArray(connects) ? connects.find((c) => c.id === connectId) : undefined;
+    if (!found?.bind) return null;
+    const { runtime, model, effort, profile, profiles } = found.bind;
+    const profileIds =
+      profiles && profiles.length > 0 ? profiles : profile ? [profile] : null;
     return {
       runtime,
-      model,
-      effort,
-      profileIds: profiles && profiles.length > 0 ? profiles : null,
+      model: model ?? null,
+      effort: effort ?? null,
+      profileIds,
     };
   }
 
@@ -1418,12 +1435,16 @@ export class CmftConnectRuntime {
     const target = resolveCmftConnectTarget(msg, connectBind, (model, preferredRuntime) =>
       this.inferRuntimeForModel(targetWs || null, model, preferredRuntime),
     );
+    const nextTargetSig = cmftTargetSignature(target);
+    const prevTargetSig = readAppliedTargetSig(existingCcRow?.metaJson);
+    const targetSigChanged = prevTargetSig !== nextTargetSig;
     const now = this.deps.store.now();
     const title = msg.title !== "" ? msg.title : msg.threadKey;
     const author = `channel:${msg.sender !== "" ? msg.sender : "unknown"}`;
 
     let existedBefore = false;
     let sessionCfgChanged = false;
+    let targetApplied = true;
     let threadId = 0;
 
     if (existingSrow !== null) {
@@ -1431,120 +1452,138 @@ export class CmftConnectRuntime {
       if (existingSrow.archivedAt !== null) {
         this.deps.hub.unarchiveSession(chatKey);
       }
-      const wantedRt = target.runtime !== "" ? runtimeNamed(target.runtime) : null;
-      const targetRt = wantedRt ?? runtimeNamed(existingSrow.runtime);
-      if (wantedRt !== null && wantedRt !== existingSrow.runtime) {
-        try {
-          const picked = this.pickRuntimeAndProfile(
-            targetWs || null,
-            wantedRt,
-            target.model,
-            target.profileIds,
-          );
-          if (picked.runtime === wantedRt) {
-            const nextEffort = this.resolveAllowedEffort(
-              targetWs || null,
-              picked.runtime,
-              picked.model,
-              target.effort,
-            );
-            this.deps.store.setSessionRuntime(
-              chatKey,
-              picked.runtime,
-              picked.profileId,
-              picked.profilePinned,
-              picked.model,
-              nextEffort,
-              existingSrow.fast,
-              existingSrow.context,
-              picked.profiles,
-            );
-            this.deps.store.setRuntimeSessionId(chatKey, null);
-            sessionCfgChanged = true;
-          }
-        } catch {
-          // Requested runtime unavailable in workspace: keep current runtime.
-        }
-      } else if (targetRt !== null) {
-        const config = this.deps.hub.config();
-        const home = this.deps.hub.workspaces()[0] ?? null;
-        const enabled = config.profiles.filter(
-          (p) => p.enabled !== false && allowedIn(p, targetWs || null, home),
-        );
-        let nextModel = existingSrow.model;
-        if (target.model !== null) {
-          const served = enabled.some((p) => p.runtimes.includes(targetRt) && serves(p, target.model));
-          if (served) nextModel = target.model;
-        } else if (target.fromConnectBind) {
-          nextModel = null;
-        }
-        let nextEffort = existingSrow.effort;
-        if (target.effort !== "") {
-          const resolved = this.resolveAllowedEffort(targetWs || null, targetRt, nextModel, target.effort);
-          nextEffort = resolved ?? (target.fromConnectBind ? null : existingSrow.effort);
-        } else if (target.fromConnectBind) {
-          nextEffort = null;
-        }
-        const curProf = enabled.find((p) => p.id === existingSrow.profile);
-        const profileIncompatible =
-          curProf === undefined || !curProf.runtimes.includes(targetRt) || !serves(curProf, nextModel);
-        const boundPool =
-          target.profileIds !== null && target.profileIds.length > 0
-            ? enabled
-                .filter(
-                  (p) =>
-                    p.runtimes.includes(targetRt) &&
-                    serves(p, nextModel) &&
-                    target.profileIds!.includes(p.id),
-                )
-                .map((p) => p.id)
-            : [];
-        const expectedProfiles = boundPool.length > 0 ? boundPool : null;
-        const curProfiles = existingSrow.profiles ?? null;
-        const profilesChanged =
-          target.fromConnectBind &&
-          ((expectedProfiles === null) !== (curProfiles === null) ||
-            (expectedProfiles !== null &&
-              curProfiles !== null &&
-              (expectedProfiles.length !== curProfiles.length ||
-                expectedProfiles.some((id, idx) => curProfiles[idx] !== id))));
-        const boundMismatch =
-          expectedProfiles !== null && !expectedProfiles.includes(existingSrow.profile);
-        if (profileIncompatible || boundMismatch || profilesChanged) {
+      // Only converge runtime/model/effort/profile when the resolved target fingerprint changed
+      // (legacy session migration, live `connect.bind` edit, or Cue model override change).
+      // Leaving an unchanged target alone avoids fighting `accounts.takeAcross` cross-runtime
+      // failovers and preserves manual model changes made on the station.
+      if (targetSigChanged) {
+        const wantedRt = target.runtime !== "" ? runtimeNamed(target.runtime) : null;
+        const targetRt = wantedRt ?? runtimeNamed(existingSrow.runtime);
+        if (wantedRt !== null && wantedRt !== existingSrow.runtime) {
           try {
             const picked = this.pickRuntimeAndProfile(
               targetWs || null,
-              targetRt,
-              nextModel,
+              wantedRt,
+              target.model,
               target.profileIds,
             );
-            const pickedEffort =
-              target.effort !== ""
-                ? this.resolveAllowedEffort(targetWs || null, picked.runtime, picked.model, target.effort)
-                : target.fromConnectBind
-                  ? null
-                  : existingSrow.effort;
-            this.deps.store.setSessionRuntime(
-              chatKey,
-              picked.runtime,
-              picked.profileId,
-              picked.profilePinned,
-              picked.model,
-              pickedEffort,
-              existingSrow.fast,
-              existingSrow.context,
-              picked.profiles,
-            );
-            if (picked.runtime !== existingSrow.runtime) {
-              this.deps.store.setRuntimeSessionId(chatKey, null);
+            if (picked.runtime === wantedRt) {
+              const nextEffort = this.resolveAllowedEffort(
+                targetWs || null,
+                picked.runtime,
+                picked.model,
+                target.effort,
+              );
+              // Match `lifecycle.configure` (`movedRuntime`): record prior runtime session in `ranIn`
+              // and preserve `runtimeSessionId` while clearing `context_before` so `startsAfresh`
+              // hands context across runtimes instead of treating it as a manual clear.
+              if (existingSrow.runtimeSessionId) {
+                this.deps.store.ranIn(chatKey, existingSrow.runtimeSessionId, existingSrow.profile);
+              }
+              this.deps.store.setSessionRuntime(
+                chatKey,
+                picked.runtime,
+                picked.profileId,
+                picked.profilePinned,
+                picked.model,
+                nextEffort,
+                existingSrow.fast,
+                existingSrow.context,
+                picked.profiles,
+              );
+              this.deps.store.setSessionContextBefore(chatKey, null);
+              sessionCfgChanged = true;
+            } else {
+              targetApplied = false;
             }
-            sessionCfgChanged = true;
           } catch {
-            // Keep existing profile when no replacement profile is available.
+            // Requested runtime unavailable in workspace: keep current runtime and retry on later dispatch.
+            targetApplied = false;
           }
-        } else if (nextModel !== existingSrow.model || nextEffort !== existingSrow.effort) {
-          this.deps.store.setSessionModel(chatKey, nextModel, nextEffort);
-          sessionCfgChanged = true;
+        } else if (targetRt !== null) {
+          const config = this.deps.hub.config();
+          const home = this.deps.hub.workspaces()[0] ?? null;
+          const enabled = config.profiles.filter(
+            (p) => p.enabled !== false && allowedIn(p, targetWs || null, home),
+          );
+          let nextModel = existingSrow.model;
+          if (target.model !== null) {
+            const served = enabled.some((p) => p.runtimes.includes(targetRt) && serves(p, target.model));
+            if (served) nextModel = target.model;
+          } else if (target.fromConnectBind) {
+            nextModel = null;
+          }
+          let nextEffort = existingSrow.effort;
+          if (target.effort !== "") {
+            const resolved = this.resolveAllowedEffort(targetWs || null, targetRt, nextModel, target.effort);
+            nextEffort = resolved ?? (target.fromConnectBind ? null : existingSrow.effort);
+          } else if (target.fromConnectBind) {
+            nextEffort = null;
+          }
+          const curProf = enabled.find((p) => p.id === existingSrow.profile);
+          const profileIncompatible =
+            curProf === undefined || !curProf.runtimes.includes(targetRt) || !serves(curProf, nextModel);
+          const boundPool =
+            target.profileIds !== null && target.profileIds.length > 0
+              ? enabled
+                  .filter(
+                    (p) =>
+                      p.runtimes.includes(targetRt) &&
+                      serves(p, nextModel) &&
+                      target.profileIds!.includes(p.id),
+                  )
+                  .map((p) => p.id)
+              : [];
+          const expectedProfiles = boundPool.length > 0 ? boundPool : null;
+          const curProfiles = existingSrow.profiles ?? null;
+          const profilesChanged =
+            target.fromConnectBind &&
+            ((expectedProfiles === null) !== (curProfiles === null) ||
+              (expectedProfiles !== null &&
+                curProfiles !== null &&
+                (expectedProfiles.length !== curProfiles.length ||
+                  expectedProfiles.some((id, idx) => curProfiles[idx] !== id))));
+          const boundMismatch =
+            expectedProfiles !== null && !expectedProfiles.includes(existingSrow.profile);
+          if (profileIncompatible || boundMismatch || profilesChanged) {
+            try {
+              const picked = this.pickRuntimeAndProfile(
+                targetWs || null,
+                targetRt,
+                nextModel,
+                target.profileIds,
+              );
+              const pickedEffort =
+                target.effort !== ""
+                  ? this.resolveAllowedEffort(targetWs || null, picked.runtime, picked.model, target.effort)
+                  : target.fromConnectBind
+                    ? null
+                    : existingSrow.effort;
+              if (picked.runtime !== existingSrow.runtime && existingSrow.runtimeSessionId) {
+                this.deps.store.ranIn(chatKey, existingSrow.runtimeSessionId, existingSrow.profile);
+              }
+              this.deps.store.setSessionRuntime(
+                chatKey,
+                picked.runtime,
+                picked.profileId,
+                picked.profilePinned,
+                picked.model,
+                pickedEffort,
+                existingSrow.fast,
+                existingSrow.context,
+                picked.profiles,
+              );
+              if (picked.runtime !== existingSrow.runtime) {
+                this.deps.store.setSessionContextBefore(chatKey, null);
+              }
+              sessionCfgChanged = true;
+            } catch {
+              // Keep existing profile when no replacement profile is available.
+            }
+          } else if (nextModel !== existingSrow.model || nextEffort !== existingSrow.effort) {
+            this.deps.store.setSessionModel(chatKey, nextModel, nextEffort);
+            sessionCfgChanged = true;
+          }
         }
       }
       const homeThread =
@@ -1634,7 +1673,8 @@ export class CmftConnectRuntime {
           nextInstructions = resolved.systemInstructions;
           const nextMcpJson =
             msg.sessionMcp !== null ? JSON.stringify(msg.sessionMcp) : (prev?.sessionMcpJson ?? "{}");
-          const nextMetaJson = mergeSessionMetaJson(prev?.metaJson ?? "{}", msg.metadata);
+          const appliedSig = targetApplied ? nextTargetSig : (prevTargetSig ?? undefined);
+          const nextMetaJson = mergeSessionMetaJson(prev?.metaJson ?? "{}", msg.metadata, appliedSig);
           db.prepare(
             `INSERT INTO cloud_channel_sessions
                (chat_key, thread_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at)

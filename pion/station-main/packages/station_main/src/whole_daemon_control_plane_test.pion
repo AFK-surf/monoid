@@ -352,4 +352,25 @@ test "cmft_v2: /v1/connect inherits connect.bind runtime/model/effort/profile an
   // Without connect_bind (e.g. managed /v1/station): passes through frame fields only
   let t0 = cp_resolve_cmft_connect_target("", "", "", None)
   cp_t_assert(t0.runtime.is_none() && t0.model.is_none() && t0.effort.is_none() && !t0.from_connect_bind, "no connect bind")
+
+  // Multi-profile pool (`profiles.length() > 1`) MUST NOT pin to profiles[0]
+  let multi_cfg = cp_t_json(
+    "{\"connects\":[{\"id\":\"comma-pool\",\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profiles\":[\"prof-a\",\"prof-b\"]}}]}",
+  )
+  let multi_bind = match cp_connect_bind_from_config(multi_cfg, "comma-pool") {
+    Some(b) => b
+    None => panic("expected connect bind for comma-pool")
+  }
+  cp_t_assert(multi_bind.profile == "", "multi-profile pool stays unpinned")
+
+  // Target signature fingerprinting + spoofing rejection in meta_json
+  let sig1 = cp_cmft_target_signature(t1)
+  let sig2 = cp_cmft_target_signature(t2)
+  cp_t_assert(sig1 != sig2, "distinct targets produce distinct signatures")
+  let merged_meta = cp_merge_session_meta_json(
+    "{}",
+    cp_t_json("{\"project_id\":\"p1\",\"_applied_target_sig\":\"spoofed\"}"),
+    applied_target_sig=Some(sig1),
+  )
+  cp_t_assert(cp_opt_str_eq(cp_read_applied_target_sig(merged_meta), Some(sig1)), "applied_target_sig ignores untrusted metadata")
 }
