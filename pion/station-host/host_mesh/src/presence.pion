@@ -552,7 +552,7 @@ fn Plane::completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int
           None => ()
         }
         // (a revocation, a role or a membership the frame changed: members' doors as they are now)
-        if frame!="pong" { self.members_changed(secs); self.rosters_changed(); self.sync_locks_look(now, secs) }
+        if frame!="pong" { self.members_changed(secs); self.rosters_changed(); self.mark_lock_sync_dirty(); self.sync_locks_look(now, secs) }
         for f in applied.outbound { self.queued.push(base_codec::json_stringify(f)) }
         if self.queued.length()>256 { self.disconnect(None,"presence send queue full",now,secs); return }
         self.send_next(id)
@@ -578,6 +578,7 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
     if store.reload_state_if_changed() {
       p.members_changed(secs)
       p.rosters_changed()
+      p.mark_lock_sync_dirty()
       if p.opening!=0L { p.stale_open=true }
       if p.client.ws_handle.is_some() { p.disconnect(None,"membership changed",now,secs) }
       store.reached=false
@@ -585,9 +586,9 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
       p.next=now
     }
     let relocked=store.reload_lock_if_changed(secs.to_double())
-    if relocked { p.members_changed(secs); p.sync_locks_look(now,secs) }
+    if relocked { p.members_changed(secs); p.mark_lock_sync_dirty() }
     p.drain_lock_sync_replies(now,secs)
-    p.sync_locks_look(now,secs)
+    p.sync_locks_tick(now,secs)
     p.mesh_tick(w,now)
     p.tick(now,secs)
     let status=p.client.last_presence_json

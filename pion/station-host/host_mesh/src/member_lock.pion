@@ -146,6 +146,7 @@ fn Plane::lock_route(self : Plane, viewer : Viewer, method : String, query : Str
     Ok(t) => {
       if t.taken > 0 {
         self.members_changed(secs)
+        self.mark_lock_sync_dirty()
         self.sync_locks_look(now, secs)
       }
       let head = head_of(store, ws)

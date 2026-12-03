@@ -374,26 +374,36 @@ fn shared_workspace(store : station_cloud::CloudStore,wanted : Option[String],id
   None
 }
 
-// Dial `id` and ask it `request` in workspace `wanted` (the shared one when absent).
-fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None) -> Unit {
+// Start dialing `id` with `request` without touching `answer` on synchronous pre-dial refusal.
+fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None,allow_lock_off : Bool=false) -> Result[Unit,(String,Bool)] {
   let store=self.client.store
-  // (a file it was to send let go with any answer given before it is under way)
-  let refuse=fn(why : String,unreached : Bool) -> Unit {
-    match source { Some(f) => { let _=f.close() }; None => () }
-    if unreached { answer.tell_unreached(why) } else { deliver(answer,Err(why)) }
+  let ws=match shared_workspace(store,wanted,id,secs) { Some(ws) => ws; None => return Err(("that station is not another station of this chat's workspace",false)) }
+  let peer=match eligible(store,ws,id,secs) {
+    Some(p) => p
+    None => if allow_lock_off { match off_eligible(store,ws,id) { Some(p) => p; None => return Err(("station has no current admitted peer",false)) } } else { return Err(("station has no current admitted peer",false)) }
   }
-  let ws=match shared_workspace(store,wanted,id,secs) { Some(ws) => ws; None => { refuse("that station is not another station of this chat's workspace",false); return } }
-  let peer=match eligible(store,ws,id,secs) { Some(p) => p; None => { refuse("station has no current admitted peer",false); return } }
-  if self.net.endpoint<0L { refuse("peer transport unavailable: the station is not on the mesh yet",true); return }
-  if self.net.busy()>=MAX_EXCHANGES { refuse("peer transport busy",true); return }
+  if self.net.endpoint<0L { return Err(("peer transport unavailable: the station is not on the mesh yet",true)) }
+  if self.net.busy()>=MAX_EXCHANGES { return Err(("peer transport busy",true)) }
   let env=station_mesh::PeerRequestEnvelope::{workspace:ws,request:request,has_bytes:body.is_some() || source.is_some()}
-  let head=match station_mesh::encode_peer_request(env,true) { Ok(b) => b; Err(e) => { refuse(e,false); return } }
+  let head=match station_mesh::encode_peer_request(env,true) { Ok(b) => b; Err(e) => return Err((e,false)) }
   let ips : Array[String]=[]
   match base_codec::json_get(peer,"ips") { Some(Arr(values)) => { for v in values { match v { Str(s) => ips.push(s); _ => () } } }; _ => () }
   let relays=match store.state { Some(st) => st.relay_urls; None => [] }
   let q=exchange_for(id,ws,head,body,listed,Some(answer),-1L,Connect,now+(if listed.is_some() { LIST_MS } else { CONNECT_MS }))
   q.source=source
   self.exchange(q,Connect,mesh_door::direct_iroh_connect(self.net.endpoint,id,station_mesh::PEER_BYTES_ALPN,[],relays,ips=ips))
+  Ok(())
+}
+
+// Dial `id` and ask it `request` in workspace `wanted` (the shared one when absent).
+fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None) -> Unit {
+  match self.ask_start(wanted,id,request,body,listed,answer,now,secs,source=source) {
+    Ok(_) => ()
+    Err((why,unreached)) => {
+      match source { Some(f) => { let _=f.close() }; None => () }
+      if unreached { answer.tell_unreached(why) } else { deliver(answer,Err(why)) }
+    }
+  }
 }
 
 fn Plane::lookup(self : Plane,wanted : Option[String],name : String,answer : Reply,now : Int64,secs : Int64) -> Unit {

@@ -368,48 +368,116 @@ fn refused_bodies_json(refused : Array[station_cloud::BodyRefused]) -> form::Jso
   form::Json::Arr(arr)
 }
 
-fn validate_pin_brought(
-  store : station_cloud::CloudStore,
-  ws_id : String,
-  entries : Array[form::Json],
+fn parse_pin_brought_inputs(
   logs_field : Option[form::Json],
   bodies_field : Option[form::Json],
-  viewer : Viewer,
-  self_station_id : String,
-  now_d : Double,
-) -> Result[(Array[Array[form::Json]], Array[form::Json]), String] {
-  let logs_raw = match logs_field { Some(form::Json::Arr(a)) => a; _ => return Err("a moved lock is brought with the logs and bodies its state is made of") }
-  let bodies_raw = match bodies_field { Some(form::Json::Arr(a)) => a; _ => return Err("a moved lock is brought with the logs and bodies its state is made of") }
+) -> Result[(Array[Array[form::Json]], Array[form::Json]), (Int, String)] {
+  let logs_raw = match logs_field { Some(form::Json::Arr(a)) => a; _ => return Err((403, "a moved lock is brought with the logs and bodies its state is made of")) }
+  let bodies_raw = match bodies_field { Some(form::Json::Arr(a)) => a; _ => return Err((403, "a moved lock is brought with the logs and bodies its state is made of")) }
+  if bodies_raw.length() > LOCK_BODIES_MOST {
+    return Err((400, "bodies: too many statements"))
+  }
   let logs_arr : Array[Array[form::Json]] = []
   for raw_log in logs_raw {
     match raw_log {
       form::Json::Arr(es) if es.length() > 0 => {
+        if es.length() > PERSON_CHAIN_MAX_LEN { return Err((409, "personal chain exceeds maximum length")) }
         let checked : Array[form::Json] = []
         for e in es {
-          match station_rules_bridge::as_entry(e) { Some(ve) => checked.push(ve); None => return Err("a moved lock is brought with the logs and bodies its state is made of") }
+          match station_rules_bridge::as_entry(e) { Some(ve) => checked.push(ve); None => return Err((403, "a moved lock is brought with the logs and bodies its state is made of")) }
         }
         logs_arr.push(checked)
       }
-      _ => return Err("a moved lock is brought with the logs and bodies its state is made of")
+      _ => return Err((403, "a moved lock is brought with the logs and bodies its state is made of"))
     }
-  }
-  let s4 = station_rules_bridge::state4_moved(ws_id, entries, logs_arr, bodies_raw, now_d, verify_fn=store.verify_fn)
-  match lock::admit(s4.lock, viewer.sub, viewer.device, viewer.lock_base, viewer.lock_proof, now_d, mesh_lock_crypto()) {
-    Ok(_) => ()
-    Err(e) => return Err(lock::error_msg(e))
-  }
-  match s4.lock.members.get(viewer.sub) {
-    Some(m) if m.role == "owner" => ()
-    _ => return Err("the lock is brought by its owner")
-  }
-  if self_station_id.length() == 0 || !s4.lock.stations.contains(self_station_id) {
-    return Err("the lock does not name this station")
   }
   Ok((logs_arr, bodies_raw))
 }
 
-// Atomic commit order: persist ALL logs and ALL bodies first (never swallowing errors),
-// then publish the workspace lock head last so a mid-flight failure leaves `lock.json` unpinned and retryable.
+fn upsert_cand_chains(chains : Array[(String, Array[form::Json])], genesis : String, entries : Array[form::Json]) -> Array[(String, Array[form::Json])] {
+  let out : Array[(String, Array[form::Json])] = []
+  let mut replaced = false
+  for kv in chains {
+    if kv.0 == genesis { out.push((genesis, entries)); replaced = true } else { out.push(kv) }
+  }
+  if !replaced { out.push((genesis, entries)) }
+  out
+}
+
+fn upsert_cand_aside(aside_opt : Option[form::Json], genesis : String, aside : Array[form::Json]) -> Option[form::Json] {
+  let fields : Array[(String, form::Json)] = []
+  match aside_opt {
+    Some(form::Json::Obj(fs)) => { for f in fs { if f.0 != genesis { fields.push(f) } } }
+    _ => ()
+  }
+  if aside.length() > 0 { fields.push((genesis, form::Json::Arr(aside))) }
+  if fields.length() > 0 { Some(form::Json::Obj(fields)) } else { None }
+}
+
+fn upsert_cand_heard(heard_opt : Option[form::Json], genesis : String, ws : String) -> Option[form::Json] {
+  let fields : Array[(String, form::Json)] = []
+  let ws_list : Array[String] = []
+  match heard_opt {
+    Some(form::Json::Obj(fs)) => {
+      for f in fs {
+        if f.0 == genesis {
+          match f.1 {
+            form::Json::Arr(xs) => {
+              for x in xs {
+                match x { form::Json::Str(s) if !ws_list.contains(s) => ws_list.push(s); _ => () }
+              }
+            }
+            _ => ()
+          }
+        } else {
+          fields.push(f)
+        }
+      }
+    }
+    _ => ()
+  }
+  if ws.length() > 0 && !ws_list.contains(ws) { ws_list.push(ws) }
+  if ws_list.length() > 0 {
+    let arr : Array[form::Json] = []
+    for w in ws_list { arr.push(form::Json::Str(w)) }
+    fields.push((genesis, form::Json::Arr(arr)))
+  }
+  if fields.length() > 0 { Some(form::Json::Obj(fields)) } else { None }
+}
+
+fn moved_state_needed_geneses(
+  eff_ws : String,
+  ws_moved_root : Option[String],
+  s4 : lock::State4,
+  cand_chains : Array[(String, Array[form::Json])],
+) -> Map[String, Bool] {
+  let needed : Map[String, Bool] = Map::new()
+  match ws_moved_root { Some(r) if r.length() > 0 => needed.set(r, true); _ => () }
+  match s4.lock.moved { Some(r) if r.length() > 0 => needed.set(r, true); _ => () }
+  for pk in s4.lock.persons.keys() {
+    match s4.lock.persons.get(pk) {
+      Some(pin) if pin.length() > 0 => needed.set(pin, true)
+      _ => ()
+    }
+  }
+  for kv in cand_chains {
+    let (g, es) = kv
+    let tag = station_rules_bridge::ws_tag(eff_ws, g)
+    for e in es {
+      if station_cloud::entry_kind(e) == "ws" {
+        match form::json_field(form::json_field(Some(e), "body"), "t") {
+          Some(form::Json::Str(t)) if t == tag => { needed.set(g, true); break }
+          _ => ()
+        }
+      }
+    }
+  }
+  needed
+}
+
+// P1-1 & P1-2: Run fork-choice in memory against local person-chain history, verify owner/device/station,
+// statement bodies, and per-person 8-chain quota for extraneous logs BEFORE touching disk, then commit
+// atomically with full rollback on any disk failure so restarts observe zero dirty residue.
 fn pin_moved_lock_in_store(
   store : station_cloud::CloudStore,
   self_station_id : String,
@@ -420,37 +488,188 @@ fn pin_moved_lock_in_store(
   now_d : Double,
 ) -> Result[Int, (Int, String)] {
   let eff_ws = if viewer.workspace.length() > 0 { viewer.workspace } else { store.home().unwrap_or("") }
-  let (logs_arr, bodies_arr) = match validate_pin_brought(
-    store,
-    eff_ws,
-    entries,
-    form::json_field(Some(said), "logs"),
-    form::json_field(Some(said), "bodies"),
-    viewer,
-    self_station_id,
-    now_d,
-  ) {
-    Ok(pair) => pair
-    Err(msg) => return Err((403, msg))
+  let (logs_arr, bodies_arr) = parse_pin_brought_inputs(form::json_field(Some(said), "logs"), form::json_field(Some(said), "bodies"))?
+  let ws_moved_root = match station_rules_bridge::fold(entries, Some(now_d)) {
+    Ok(s) => s.moved
+    Err(e) => return Err((403, lock::error_msg(e)))
   }
+  // 1) In-memory fork-choice for all incoming personal logs against local history.
+  let c = mesh_lock_crypto()
+  let mut cand_chains : Array[(String, Array[form::Json])] = []
+  let existing_geneses : Map[String, Bool] = Map::new()
+  for kv in store.person_chains {
+    cand_chains.push(kv)
+    existing_geneses.set(kv.0, true)
+  }
+  let mut cand_aside = store.person_chains_aside
+  let mut cand_heard = store.person_chains_heard
+  let staged_meta : Array[(String, String, Bool)] = []
+  let mut any_pc_changed = false
   for log_entries in logs_arr {
-    match person_sub_of(log_entries) {
-      Some(psub) => { let _ = take_person_chain(store, psub, eff_ws, log_entries, true, now_d, uncapped=true)? }
+    let psub = match person_sub_of(log_entries) {
+      Some(s) => s
       None => return Err((400, "a moved lock's log must name its person"))
     }
+    let pf = match station_rules_bridge::person_fold(log_entries, psub, verify_fn=store.verify_fn) {
+      Ok(p) => p
+      Err(e) => return Err((409, lock::error_msg(e)))
+    }
+    let genesis = pf.genesis
+    if genesis.length() == 0 { return Err((409, "invalid genesis entry")) }
+    let mut had_active : Array[form::Json] = []
+    for kv in cand_chains { if kv.0 == genesis { had_active = kv.1; break } }
+    let had_aside = person_aside_for(cand_aside, genesis)
+    let expected_ws = "person:" + psub
+    let took = match station_cloud::keep_entries(
+      station_cloud::Kept::{ entries: had_active, aside: had_aside },
+      log_entries,
+      fn(all : Array[form::Json]) -> Result[lock::Chain, lock::LockError] { lock::person_chain(all, genesis, c) },
+      pre_fn=Some(fn(e : form::Json) -> Option[String] {
+        if station_cloud::entry_ws(e) != expected_ws { Some("an entry of another lock") } else { None }
+      }),
+    ) {
+      Ok(t) => t
+      Err(e) => return Err((409, e))
+    }
+    let chosen = took.kept.entries
+    if chosen.length() == 0 { return Err((409, PERSON_AT_ODDS)) }
+    if chosen.length() > PERSON_CHAIN_MAX_LEN { return Err((409, "personal chain exceeds maximum length")) }
+    let on_chosen = entries_all_on(chosen, log_entries)
+    let heard_before = person_heard_for(cand_heard, genesis)
+    let heard_new = eff_ws.length() > 0 && !heard_before.contains(eff_ws)
+    if took.changed || !existing_geneses.contains(genesis) || heard_new { any_pc_changed = true }
+    cand_chains = upsert_cand_chains(cand_chains, genesis, chosen)
+    cand_aside = upsert_cand_aside(cand_aside, genesis, took.kept.aside)
+    cand_heard = upsert_cand_heard(cand_heard, genesis, eff_ws)
+    staged_meta.push((genesis, psub, on_chosen))
   }
-  if bodies_arr.length() > LOCK_BODIES_MOST {
-    return Err((400, "bodies: too many statements"))
+  // 2) Pre-validate every incoming body in memory against fork-chosen candidate chains.
+  let cand_bodies : Array[form::Json] = []
+  let seen_body : Map[String, Bool] = Map::new()
+  for b in store.bodies(ws=ws_opt).values() {
+    cand_bodies.push(b)
+    match station_rules_bridge::body_hash(b) { Some(h) => seen_body.set(h, true); None => () }
+  }
+  for b in bodies_arr {
+    let text = match form::canonical(b) {
+      Ok(s) => s
+      Err(_) => return Err((403, "required moved-lock statement body refused: a body is {ws, kind, …, salt}"))
+    }
+    if form::utf16_len(text) > station_cloud::BODY_MOST {
+      return Err((403, "required moved-lock statement body refused: a body this long is no statement"))
+    }
+    let h = match station_rules_bridge::body_hash(b) {
+      Some(v) => v
+      None => return Err((403, "required moved-lock statement body refused: a body is {ws, kind, …, salt}"))
+    }
+    if !seen_body.contains(h) {
+      match station_rules_bridge::body_refusal(eff_ws, b, commits_to_body(cand_chains, cand_aside, h), verify_fn=store.verify_fn) {
+        Some(why) => return Err((403, "required moved-lock statement body refused: " + why))
+        None => ()
+      }
+      cand_bodies.push(form::parse_json(text).unwrap_or(b))
+      seen_body.set(h, true)
+    }
+  }
+  // 3) Evaluate state4_moved on the ACTUAL fork-chosen candidate chains & bodies, then verify owner/device/station.
+  let cand_chain_values : Array[Array[form::Json]] = []
+  for kv in cand_chains { cand_chain_values.push(kv.1) }
+  let s4 = station_rules_bridge::state4_moved(eff_ws, entries, cand_chain_values, cand_bodies, now_d, verify_fn=store.verify_fn)
+  match lock::admit(s4.lock, viewer.sub, viewer.device, viewer.lock_base, viewer.lock_proof, now_d, c) {
+    Ok(_) => ()
+    Err(e) => return Err((403, lock::error_msg(e)))
+  }
+  match s4.lock.members.get(viewer.sub) {
+    Some(m) if m.role == "owner" => ()
+    _ => return Err((403, "the lock is brought by its owner"))
+  }
+  if self_station_id.length() == 0 || !s4.lock.stations.contains(self_station_id) {
+    return Err((403, "the lock does not name this station"))
+  }
+  // 4) P1-2: Only logs needed for this workspace's moved state are uncapped; extraneous logs obey the 8-chain quota.
+  let needed = moved_state_needed_geneses(eff_ws, ws_moved_root, s4, cand_chains)
+  for m in staged_meta {
+    if needed.contains(m.0) && !m.2 {
+      return Err((409, PERSON_AT_ODDS))
+    }
+  }
+  let _ = store.apply_person_resets()
+  let checked_new : Map[String, Bool] = Map::new()
+  let added_countable : Map[String, Int] = Map::new()
+  let spent_room : Map[String, Int] = Map::new()
+  for m in staged_meta {
+    let (genesis, psub, _) = m
+    if existing_geneses.contains(genesis) || checked_new.contains(genesis) { continue }
+    checked_new.set(genesis, true)
+    let is_needed = needed.contains(genesis) || person_needed_anywhere(store, genesis, now_d) || person_bound_anywhere(store, genesis, psub, now_d)
+    if !is_needed {
+      let cur_count = person_countable(store, psub, now_d) + added_countable.get(psub).unwrap_or(0)
+      if cur_count >= PERSON_CHAINS_A_PERSON {
+        let used = spent_room.get(psub).unwrap_or(0)
+        if store.person_room_of(psub) - used <= 0 { return Err((409, PERSON_FULL)) }
+        spent_room.set(psub, used + 1)
+      }
+      added_countable.set(psub, added_countable.get(psub).unwrap_or(0) + 1)
+    }
+  }
+  // 5) Atomic disk commit: snapshot disk & memory, write logs -> bodies -> lock.json, rollback on any error.
+  let prev_chains = store.person_chains
+  let prev_aside = store.person_chains_aside
+  let prev_heard = store.person_chains_heard
+  let prev_room = store.person_chains_room
+  let pc_path = station_cloud::person_chains_path(store.data, sep=store.sep)
+  let prev_pc_text = match (store.fs.read_text)(pc_path) { Ok(v) => v; Err(_) => None }
+  let b_path = store.bodies(ws=ws_opt).path
+  let prev_b_text = match b_path { Some(p) => match (store.fs.read_text)(p) { Ok(v) => v; Err(_) => None }; None => None }
+  let rollback_pc = fn() -> Unit {
+    store.set_person_chains(prev_chains)
+    store.person_chains_aside = prev_aside
+    store.person_chains_heard = prev_heard
+    store.person_chains_room = prev_room
+    match prev_pc_text {
+      Some(t) => { let _ = (store.fs.write_private_text)(pc_path, t) }
+      None => { let _ = (store.fs.remove_file)(pc_path) }
+    }
+  }
+  let rollback_bodies = fn() -> Unit {
+    match b_path {
+      Some(p) => match prev_b_text {
+        Some(t) => { let _ = (store.fs.write_private_text)(p, t) }
+        None => { let _ = (store.fs.remove_file)(p) }
+      }
+      None => ()
+    }
+  }
+  if any_pc_changed {
+    for sub_k in spent_room.keys() {
+      let used = spent_room.get(sub_k).unwrap_or(0)
+      if used > 0 { store.set_person_room(sub_k, store.person_room_of(sub_k) - used) }
+    }
+    store.set_person_chains(cand_chains)
+    store.person_chains_aside = cand_aside
+    store.person_chains_heard = cand_heard
+    match store.save_person_chains() {
+      Ok(_) => ()
+      Err(e) => { rollback_pc(); return Err((500, "not kept on this station, try again: " + e)) }
+    }
   }
   match store.bodies(ws=ws_opt).take(eff_ws, bodies_arr, fn(h : String) -> Array[lock::Commit] { commits_to_body(store.person_chains, store.person_chains_aside, h) }, fs=Some(store.fs), verify_fn=store.verify_fn, sep=store.sep) {
-    Err(e) => return Err((500, "not kept on this station, try again: " + e))
+    Err(e) => {
+      if any_pc_changed { rollback_pc() }
+      return Err((500, "not kept on this station, try again: " + e))
+    }
     Ok(res) => if res.refused.length() > 0 {
+      if any_pc_changed { rollback_pc() }
       return Err((403, "required moved-lock statement body refused: " + res.refused[0].why))
     }
   }
   match store.keep_lock(entries, Some(now_d), ws=ws_opt, fork=false) {
     Ok(_) => ()
-    Err(e) => return Err((403, e))
+    Err(e) => {
+      rollback_bodies()
+      if any_pc_changed { rollback_pc() }
+      return Err((403, e))
+    }
   }
   store.refilter(now_d)
   Ok(entries.length())
@@ -467,10 +686,11 @@ fn Plane::pin_moved_lock(
 ) -> (Int, String) {
   let store = self.client.store
   match pin_moved_lock_in_store(store, self.client.key.id, viewer, ws_opt, entries, said, secs.to_double()) {
-    Err((status, msg)) => lock_said(status, [("error", form::Json::Str(msg))])
+    Err((status, msg)) => lock_person_refused(status, msg)
     Ok(taken) => {
       self.ask_new_kept_person_locks(secs)
       self.members_changed(secs)
+      self.mark_lock_sync_dirty()
       self.sync_locks_look(now, secs)
       lock_said(200, [("taken", form::Json::Num(taken.to_double())), ("head", head_of(store, ws_opt))])
     }

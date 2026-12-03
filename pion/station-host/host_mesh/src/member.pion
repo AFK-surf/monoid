@@ -91,6 +91,7 @@ struct Door {
   mut writing : Bool
   mut queue : Array[mesh_door::ShellEnvelope]
   mut viewer : Option[Viewer]
+  mut lock_id : Option[String]
   // The role the credential named, the lock's may only lower it.
   mut named : String
   mut exp : Int64
@@ -156,7 +157,7 @@ fn Plane::member_accepted(self : Plane, handle : Int64, device : String) -> Unit
     let _ = self.issue(mesh_door::direct_conn_close(handle,2,"station_removed"))
     return
   }
-  let door = Door::{conn:handle,device:device,state:mesh_door::DoorConn::new(handle),control:-1L,writing:false,queue:[],viewer:None,named:"",exp:0L,iat:0L,sid:""}
+  let door = Door::{conn:handle,device:device,state:mesh_door::DoorConn::new(handle),control:-1L,writing:false,queue:[],viewer:None,lock_id:None,named:"",exp:0L,iat:0L,sid:""}
   self.members.doors.set(handle,door)
   self.member_issue(handle,Credentials,mesh_door::direct_conn_accept_bi(handle))
 }
@@ -171,7 +172,7 @@ fn int_claim(claims : base_codec::Json, k : String) -> Int64 {
 
 // A credential line checked (credential.ts `verifyMemberOf`, serve.ts `check`): the member, the role the credential
 // named, its expiry, issue time and session; or why not, and the door's reason (plus the verified viewer on lock refusal).
-fn Plane::verify_member(self : Plane, line : base_codec::Json, device : String, secs : Int64) -> Result[(Viewer,String,Int64,Int64,String),(Option[Viewer],String,String)] {
+fn Plane::verify_member(self : Plane, line : base_codec::Json, device : String, secs : Int64) -> Result[(Viewer,Option[String],String,Int64,Int64,String),(Option[Viewer],String,String)] {
   let store = self.client.store
   let (viewer,named,exp,iat,sid) = match credential_member(line,station_cloud::spec_of(store.provider()).credential,store.full_memberships(secs.to_double()),store.home(),fn(ws : String, home : Bool) -> base_codec::Json {
     store.grant_keys(secs.to_double(),ws=if home { None } else { Some(ws) })
@@ -185,7 +186,7 @@ fn Plane::verify_member(self : Plane, line : base_codec::Json, device : String, 
   // closed, once this hello's answer is out: `member_completed`)
   if kept.anew { self.members.recheck = true }
   match role {
-    Ok(r) => Ok((Viewer::{..viewer,role:r},named,exp,iat,sid))
+    Ok(r) => Ok((Viewer::{..viewer,role:r},kept.lock_id,named,exp,iat,sid))
     Err((why,reason)) => Err((Some(viewer),why,reason))
   }
 }
@@ -268,6 +269,7 @@ fn lock_role_in(store : station_cloud::CloudStore, viewer : Viewer, named : Stri
       if device.kind == "app" && state.persons.contains(viewer.sub) && device.by != Some("chain") {
         return personal_role(store,state,viewer,named,hello,kept,secs)
       }
+      if device.id.length() > 0 { kept.lock_id = Some(device.id) }
       Ok(if rank(role) < rank(named) { role } else { named })
     }
   }
@@ -292,8 +294,9 @@ fn Plane::member_line(self : Plane, door : Door, line : base_codec::Json, first 
     Err((viewer_opt,why,reason)) => {
       Err(build_lock_refusal(self.client.store,viewer_opt,why,reason,asked,secs))
     }
-    Ok((viewer,named,exp,iat,sid)) => {
+    Ok((viewer,lock_id,named,exp,iat,sid)) => {
       door.viewer = Some(viewer)
+      door.lock_id = lock_id
       self.streams_held(door)
       door.named = named
       door.exp = exp
@@ -327,8 +330,9 @@ fn Plane::member_gone(self : Plane, door : Door, secs : Int64) -> mesh_door::Str
   // (whether its workspace is the station's home as it is now: a home that became a joined one is not the home's
   // chats any more, nor goes by the home's lock)
   let viewer = Viewer::{..viewer,home:store.home() == Some(viewer.workspace)}
-  match self.lock_role(viewer,door.named,secs) {
-    Ok(role) => { door.viewer = Some(Viewer::{..viewer,role:role}); self.streams_held(door); mesh_door::StreamGuardVerdict::Allow }
+  let kept = person_kept(self.members.quarantined)
+  match lock_role_in(self.client.store,viewer,door.named,None,kept,secs) {
+    Ok(role) => { door.viewer = Some(Viewer::{..viewer,role:role}); door.lock_id = kept.lock_id; self.streams_held(door); mesh_door::StreamGuardVerdict::Allow }
     Err(_) => mesh_door::StreamGuardVerdict::Close(3,"lock_unconfirmed")
   }
 }
@@ -445,7 +449,7 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
               if !frame.floor_checked {
                 frame.floor_checked = true
                 match door.viewer {
-                  Some(v) => match self.members.builds.check_floor_and_record(self.client.store,v,head,secs) {
+                  Some(v) => match self.members.builds.check_floor_and_record(self.client.store,v,head,secs,lock_id=door.lock_id) {
                     Some((status,answer)) => { self.drop_frame(sid); self.member_reply(door,sid,status,"application/json",answer); return true }
                     None => ()
                   }
@@ -470,7 +474,7 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
               if !frame.floor_checked {
                 frame.floor_checked = true
                 match door.viewer {
-                  Some(v) => match self.members.builds.check_floor_and_record(self.client.store,v,head,secs) {
+                  Some(v) => match self.members.builds.check_floor_and_record(self.client.store,v,head,secs,lock_id=door.lock_id) {
                     Some((status,answer)) => { self.drop_frame(sid); self.member_reply(door,sid,status,"application/json",answer); return true }
                     None => ()
                   }
@@ -521,7 +525,7 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   let viewer = match door.viewer { Some(v) => v; None => { self.member_reply(door,sid,401,"application/json","{\"error\":\"no credential\"}"); return } }
   if !frame.floor_checked {
     frame.floor_checked = true
-    match self.members.builds.check_floor_and_record(self.client.store,viewer,head,secs) {
+    match self.members.builds.check_floor_and_record(self.client.store,viewer,head,secs,lock_id=door.lock_id) {
       Some((status,answer)) => { self.member_reply(door,sid,status,"application/json",answer); return }
       None => ()
     }

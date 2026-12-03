@@ -111,8 +111,13 @@ fn DeviceBuilds::saw(self : DeviceBuilds, store : station_cloud::CloudStore, dev
   self.save_row(store, dev_id, next_b, next_at)
 }
 
-// Authenticated device id: verified `lock_base` (proven by Ed25519 endpoint proof) else `viewer.device`.
-fn authenticated_device_id(viewer : Viewer) -> String {
+// Authenticated device id: admitted lock device id (`serve.ts:760` `lockId: device.id`),
+// else verified `lock_base` (proven by Ed25519 endpoint proof), else `viewer.device`.
+fn authenticated_device_id(viewer : Viewer, lock_id : Option[String] = None) -> String {
+  match lock_id {
+    Some(id) if id.length() > 0 => return id
+    _ => ()
+  }
   match (viewer.lock_base, viewer.lock_proof) {
     (Some(b), Some(p)) if b.length() == 64 && verify_endpoint_proof(viewer.workspace, b, viewer.device, p) => b
     _ => viewer.device
@@ -194,9 +199,10 @@ fn DeviceBuilds::check_floor_and_record(
   viewer : Viewer,
   head : base_codec::Json,
   secs : Int64,
+  lock_id : Option[String] = None,
 ) -> Option[(Int, String)] {
   let build_opt = header_build_of(head)
-  let dev_id = authenticated_device_id(viewer)
+  let dev_id = authenticated_device_id(viewer, lock_id=lock_id)
   if dev_id.length() > 0 { self.saw(store, dev_id, build_opt, secs) }
   match build_opt {
     Some(build_num) if build_num >= BUILD_COUNTED_FROM => {
