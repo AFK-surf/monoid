@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "station_cloud"
 import "station_http"
 import "host_shim"
@@ -587,8 +588,27 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
       }
     }
   }
-  for id in p.net.active.keys() { p.end_exchange(p.net.active[id],Err("station stopping")) }
-  for token in p.net.waiting.keys() { p.end_exchange(p.net.waiting[token],Err("station stopping")) }
+  for id in p.net.active.keys() {
+    match p.net.active.get(id) {
+      Some(q) => {
+        q.cancel_reason = "station stopping"
+        host_runtime::cancel(q.cancel)
+        p.remove_active(q)
+        p.end_exchange(q, Err("station stopping"))
+      }
+      None => ()
+    }
+  }
+  for token in p.net.waiting.keys() {
+    match p.net.waiting.get(token) {
+      Some(q) => {
+        q.cancel_reason = "station stopping"
+        host_runtime::cancel(q.cancel)
+        p.end_exchange(q, Err("station stopping"))
+      }
+      None => ()
+    }
+  }
   for token in p.members.duplex.keys() {
     match p.members.duplex.get(token) {
       Some(d) => p.duplex_cut(token, d)
