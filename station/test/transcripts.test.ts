@@ -371,6 +371,9 @@ function corpus(): { claude: string; codex: string } {
     item({ type: "custom_tool_call_output", call_id: "x1", output: "done" }),
     item({ type: "custom_tool_call", name: "exec", call_id: "x2", input: 'await tools.exec_command({"cmd":"pwd"})' }),
     item({ type: "custom_tool_call_output", call_id: "x2", output: "/w" }),
+    // A script that is nothing but two calls: a step of its own (READING 4).
+    item({ type: "custom_tool_call", name: "exec", call_id: "x3", input: 'text(await tools.exec_command({"cmd":"ls"})); text(await tools.exec_command({"cmd":"false"}))' }),
+    item({ type: "custom_tool_call_output", call_id: "x3", output: "Script failed\nWall time 0.1 seconds\nOutput:\n" }),
     item({ type: "custom_tool_call", name: "apply_patch", call_id: "p1", input: "*** Begin Patch" }),
     { type: "event_msg", timestamp: at, payload: { type: "token_count", info: null } },
   ];
@@ -380,7 +383,7 @@ function corpus(): { claude: string; codex: string } {
 
 /// What lines gave when READING was each: a reading kept on disk (read/transcripts.ts) counts and marks entries as lines
 /// gave them then.
-const READ_AS: Record<number, string> = { 2: "8a08a82d23cb7c00", 3: "a566fc514beb28bf" };
+const READ_AS: Record<number, string> = { 2: "8a08a82d23cb7c00", 3: "a566fc514beb28bf", 4: "6fdd96a3144f4e3d" };
 
 test("a prompt that came while a Claude agent worked is read as one that began a turn, where it was given", () => {
   const dir = temp();
@@ -614,18 +617,39 @@ test("a Codex call failed by what Codex writes of it: a script failed or out of 
   }
 });
 
-test("a Codex script's failure is its call's only when the script made one call", () => {
+test("a Codex script's failure is its call's only when the script made one call and printed no result done well", () => {
   const item = (payload: object) => ({ type: "response_item", timestamp: "2026-10-24T00:00:00Z", payload });
-  const failedScript = [{ type: "input_text", text: "Script failed\nWall time 0.1 seconds\nOutput:\n" }];
-  const oks = (script: string) => {
+  const head = (h: string) => ({ type: "input_text", text: `${h}\nWall time 0.1 seconds\nOutput:\n` });
+  const printed = (o: object) => ({ type: "input_text", text: JSON.stringify(o) });
+  const read = (script: string, output: object[]) => {
     const state = { inner: new Map<string, number>() };
-    const out: TimelineEntry[] = [];
-    timelineOf("codex", item({ type: "custom_tool_call", name: "exec", call_id: "x", input: script }), state, out);
+    const calls: TimelineEntry[] = [];
+    timelineOf("codex", item({ type: "custom_tool_call", name: "exec", call_id: "x", input: script }), state, calls);
     const given: TimelineEntry[] = [];
-    timelineOf("codex", item({ type: "custom_tool_call_output", call_id: "x", output: failedScript }), state, given);
-    return given.map((e) => e.ok);
+    timelineOf("codex", item({ type: "custom_tool_call_output", call_id: "x", output }), state, given);
+    return { calls: calls.map((e) => [e.tool, e.callId]), oks: given.map((e) => [e.callId, e.ok]) };
   };
-  assert.deepEqual(oks('const a = await tools.exec_command({"cmd":"ls"}); const b = await tools.exec_command({"cmd":"false"}); text(a, b)'), [false, true, true]);
-  assert.deepEqual(oks('const a = await tools.exec_command({"cmd":"false"}); text(a)'), [false, false]);
+  const two = 'const a = await tools.exec_command({"cmd":"ls"}); const b = await tools.exec_command({"cmd":"false"}); text(a, b)';
+  const one = 'const a = await tools.exec_command({"cmd":"false"}); text(a.output.trim().split("x")[9].y)';
+  // Two calls: which one failed is not said.
+  assert.deepEqual(read(two, [head("Script failed")]).oks, [["x", false], ["x#0", true], ["x#1", true]]);
+  // Nothing but two calls: the script is still a step of its own, its calls inside it.
+  const only = read('text(await tools.exec_command({"cmd":"ls"})); text(await tools.exec_command({"cmd":"false"}))', [
+    head("Script completed"),
+    printed({ chunk_id: "a", exit_code: 0, output: "" }),
+    printed({ chunk_id: "b", exit_code: 1, output: "" }),
+  ]);
+  assert.deepEqual(only.calls, [["exec", "x"], ["exec_command", "x#0"], ["exec_command", "x#1"]]);
+  assert.deepEqual(only.oks, [["x", false], ["x#0", true], ["x#1", true]]);
+  // Nothing but one call: the script's output answers it.
+  assert.deepEqual(read('text(await tools.exec_command({"cmd":"false"}))', [head("Script completed"), printed({ chunk_id: "a", exit_code: 1, output: "" })]), {
+    calls: [["exec_command", "x"]],
+    oks: [["x", false]],
+  });
+  // One call: its failure, unless it printed its result done well and the script failed after it.
+  assert.deepEqual(read(one, [head("Script failed")]).oks, [["x", false], ["x#0", false]]);
+  assert.deepEqual(read(one, [head("Script completed"), printed({ chunk_id: "a", exit_code: 1, output: "" })]).oks, [["x", false], ["x#0", false]]);
+  assert.deepEqual(read(one, [head("Script failed"), printed({ chunk_id: "a", exit_code: 0, output: "" }), { type: "input_text", text: "Script error:\nTypeError" }]).oks, [["x", false], ["x#0", true]]);
+  assert.deepEqual(read(one, [head("Script failed"), printed({ status: "fulfilled", value: { content: [], isError: false } })]).oks, [["x", false], ["x#0", true]]);
 });
 

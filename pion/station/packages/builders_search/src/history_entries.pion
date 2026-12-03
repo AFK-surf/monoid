@@ -818,7 +818,9 @@ fn codex_entry(r : js_json::JValue, state : ReadState, out : Array[Entry]) -> Un
       None => ""
     }
     let (calls, only) = script_calls(script)
-    if !only {
+    // transcript.ts: the script's output answers its call when the script is nothing but that one call.
+    let single = only && calls.length() == 1
+    if !single {
       let e = make_entry(at, "tool_call", clip(script), tool=Some("exec"), call_id=call_id)
       out.push(with_brief(e, Some(jv_str(script))))
     }
@@ -826,14 +828,14 @@ fn codex_entry(r : js_json::JValue, state : ReadState, out : Array[Entry]) -> Un
       let (tool, args) = calls[i]
       let id = match call_id {
         None => None
-        Some(cid) => if only && i == 0 { Some(cid) } else { Some(cid + "#" + i.to_string()) }
+        Some(cid) => if single { Some(cid) } else { Some(cid + "#" + i.to_string()) }
       }
       let text = js_json::stringify_pretty(args)
       let body = if is_posting(tool) { text } else { clip(text) }
       let e = make_entry(at, "tool_call", body, tool=Some(tool), call_id=id)
       out.push(with_brief(e, Some(args)))
     }
-    if !only && calls.length() > 0 {
+    if !single && calls.length() > 0 {
       match call_id {
         Some(id) => state.set_count(id, calls.length())
         None => ()
@@ -886,7 +888,7 @@ fn codex_entry(r : js_json::JValue, state : ReadState, out : Array[Entry]) -> Un
       Some(id) => id
       None => ""
     }
-    let each_ok = in_script_ok(failed, count)
+    let each_ok = in_script_ok(failed, count, fn() { printed_well(out_val) })
     for i in 0..<count {
       out.push(
         make_entry(
@@ -1358,9 +1360,48 @@ pub fn entry_json(e : Entry, briefed : Bool) -> base_codec::Json {
 }
 
 /// Whether a call taken out of a script is told done well (transcript.ts `timelineOf`): a script's failure is its call's
-/// only when the script made one call, since of several, which one failed is not said.
-fn in_script_ok(failed : Bool, count : Int) -> Bool {
-  !(failed && count == 1)
+/// only when the script made one call (of several, which one failed is not said), and not when the script printed its
+/// call's result whole, done well (`well`, asked only then), and failed after it.
+fn in_script_ok(failed : Bool, count : Int, well : () -> Bool) -> Bool {
+  !(failed && count == 1 && !well())
+}
+
+/// transcript.ts `printedWell`: whether a script's output says its call went well, a result printed whole that did and
+/// none that did not.
+fn printed_well(output : js_json::JValue) -> Bool {
+  let items = match output {
+    js_json::JValue::Arr(xs) => xs
+    _ => return false
+  }
+  let mut well = false
+  for i in 1..<items.length() {
+    match printed_of(items[i]) {
+      None => ()
+      Some(v) => {
+        if printed_failed(v) {
+          return false
+        }
+        let value = if status_of(v) == "fulfilled" { last_field(v, "value") } else { Some(v) }
+        match value {
+          Some(x) => {
+            let ran = match (last_field(x, "chunk_id"), last_field(x, "exit_code")) {
+              (Some(js_json::JValue::Str(_)), Some(js_json::JValue::Num(code))) => code == 0.0
+              _ => false
+            }
+            let answered = match (last_field(x, "isError"), last_field(x, "content")) {
+              (Some(js_json::JValue::Bool(false)), Some(js_json::JValue::Arr(_))) => true
+              _ => false
+            }
+            if ran || answered {
+              well = true
+            }
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  well
 }
 
 /// transcript.ts `codexFailed`: whether a Codex tool's output says it failed, by what Codex itself writes (a call it could
@@ -1402,24 +1443,32 @@ fn codex_failed(output : js_json::JValue, text : String) -> Bool {
 
 /// A script's output item that is nothing but a call's result printed whole, one that failed (transcript.ts `codexFailed`).
 fn printed_item_failed(item : js_json::JValue) -> Bool {
+  match printed_of(item) {
+    Some(v) => printed_failed(v)
+    None => false
+  }
+}
+
+/// transcript.ts `printedOf`: what a script's output item is when it is nothing but JSON the script printed whole.
+fn printed_of(item : js_json::JValue) -> Option[js_json::JValue] {
   match last_field(item, "type") {
     Some(js_json::JValue::Str(t)) => {
       if js_json::sanitize_str(t) != "input_text" {
-        return false
+        return None
       }
     }
-    _ => return false
+    _ => return None
   }
   let units = match last_field(item, "text") {
     Some(js_json::JValue::Str(u)) => u
-    _ => return false
+    _ => return None
   }
   if units.length() == 0 || (units[0] != 123 && units[0] != 91) {
-    return false
+    return None
   }
   match js_json::parse_units(units) {
-    Ok(v) => printed_failed(v)
-    Err(_) => false
+    Ok(v) => Some(v)
+    Err(_) => None
   }
 }
 

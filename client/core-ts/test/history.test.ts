@@ -845,6 +845,25 @@ test("stillfail_tools_coalesced_edits_and_clean_thoughts_across_runtimes", () =>
   assert.equal(g.rows[6].content.hint, "./scripts/check.sh");
 });
 
+test("a Codex script that failed after its one call went well shows both, the call not failed", () => {
+  const exec = (callId: string, failed: boolean, innerOk: boolean): J[] => [
+    { kind: "tool_call", tool: "exec", callId, text: 'const r = await tools.exec_command({ cmd: "ls" });\ntext(r.nope.length);' },
+    { kind: "tool_call", tool: "exec_command", callId: `${callId}#0`, text: JSON.stringify({ cmd: "ls" }) },
+    { kind: "tool_result", callId: `${callId}#0`, ok: innerOk, text: "", inScript: true },
+    { kind: "tool_result", callId, ok: !failed, text: failed ? "Script failed\nWall time 0.1 seconds\nOutput:\n" : "a.txt" },
+  ];
+  const rows = (timeline: J[]) => {
+    const h = presentHistory({ timeline: [{ kind: "user", text: '<message via="web" thread="CHAT/1" from="a@b.com" ts="1">go</message>' }, ...timeline] }, cx([], [], []));
+    return h.items[1].body.kind === "group" ? h.items[1].body.content.rows.map((r: J) => [r.content.name, r.content.meta]) : [[h.items[1].body.content.name, h.items[1].body.content.meta]];
+  };
+  // Its call went well and the script failed after it: two steps, only the script failed.
+  assert.deepEqual(rows(exec("c1", true, true)), [["exec", "失败"], ["Bash", ""]]);
+  // Its call failed: one step, failed.
+  assert.deepEqual(rows(exec("c2", true, false)), [["Bash", "失败"]]);
+  // Done well: one step.
+  assert.deepEqual(rows(exec("c3", false, true)), [["Bash", ""]]);
+});
+
 test("codex_exec_wrappers_and_multi_runtime_tools_are_unwrapped_and_labeled", () => {
   const timeline: J[] = [
     { kind: "user", text: "<message via=\"web\" thread=\"CHAT/1\" from=\"a@b.com\" ts=\"1\">check multi-runtime</message>" },

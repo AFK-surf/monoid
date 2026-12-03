@@ -684,9 +684,39 @@ test "codex_failed reads what Codex writes of a call, never words a command prin
   check("a script's words with an exit code", "{\"type\":\"response_item\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"x\",\"output\":\"Script completed\\nWall time 1 seconds\\nOutput:\\nProcess exited with code 2\"}}", false)
 }
 
-test "in_script_ok tells a script's failure to its call only when the script made one call" {
-  expect_bs(in_script_ok(true, 1) == false, "one call: its own failure")
-  expect_bs(in_script_ok(true, 2) == true, "two calls: which one failed is not said")
-  expect_bs(in_script_ok(false, 2) == true, "a script done well")
-  expect_bs(in_script_ok(false, 1) == true, "a script done well, one call")
+test "in_script_ok tells a script's failure to its call only when the script made one call and printed no result done well" {
+  let well = fn() { true }
+  let not_well = fn() { false }
+  expect_bs(in_script_ok(true, 1, not_well) == false, "one call: its own failure")
+  expect_bs(in_script_ok(true, 1, well) == true, "one call done well, the script failed after it")
+  expect_bs(in_script_ok(true, 2, not_well) == true, "two calls: which one failed is not said")
+  expect_bs(in_script_ok(false, 2, not_well) == true, "a script done well")
+  expect_bs(in_script_ok(false, 1, not_well) == true, "a script done well, one call")
+}
+
+test "printed_well: a result printed whole done well and none that failed (transcripts.test.ts)" {
+  let out = fn(printed : Array[String]) -> js_json::JValue {
+    let items : Array[js_json::JValue] = [
+      js_json::JValue::Obj([
+        (js_json::utf16_units("type"), js_json::JValue::Str(js_json::utf16_units("input_text"))),
+        (js_json::utf16_units("text"), js_json::JValue::Str(js_json::utf16_units("Script failed\nWall time 0.1 seconds\nOutput:\n"))),
+      ]),
+    ]
+    for i in 0..<printed.length() {
+      items.push(
+        js_json::JValue::Obj([
+          (js_json::utf16_units("type"), js_json::JValue::Str(js_json::utf16_units("input_text"))),
+          (js_json::utf16_units("text"), js_json::JValue::Str(js_json::utf16_units(printed[i]))),
+        ]),
+      )
+    }
+    js_json::JValue::Arr(items)
+  }
+  expect_bs(printed_well(out([])) == false, "nothing printed")
+  expect_bs(printed_well(out(["{\"chunk_id\":\"a\",\"exit_code\":0,\"output\":\"\"}", "Script error:\nTypeError"])), "a command that exited 0")
+  expect_bs(printed_well(out(["{\"status\":\"fulfilled\",\"value\":{\"content\":[],\"isError\":false}}"])), "an MCP answer, settled")
+  expect_bs(printed_well(out(["{\"chunk_id\":\"a\",\"exit_code\":1}"])) == false, "a command that exited 1")
+  expect_bs(printed_well(out(["{\"chunk_id\":\"a\",\"exit_code\":0}", "{\"chunk_id\":\"b\",\"exit_code\":1}"])) == false, "one well, one failed")
+  expect_bs(printed_well(out(["{\"exit_code\":0}"])) == false, "no chunk")
+  expect_bs(printed_well(js_json::JValue::Str(js_json::utf16_units("Script failed\n"))) == false, "words alone")
 }
