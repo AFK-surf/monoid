@@ -20,13 +20,25 @@ test "is_rig_raw_cloud_json aligns 1:1 with launcher data.rs::is_rig" {
   debug_assert(!is_rig_raw_cloud_json("not json"), "malformed json is not rig")
 }
 
-test "find_main_subcommand handles -C worktree, flags, and unknown commands" {
+test "find_main_subcommand handles -C worktree, boolean/value flags, and unknown commands" {
   debug_assert(find_main_subcommand(["-C", "/repo", "worktree", "add", "/tmp/w"]) == Some("worktree"), "-C repo worktree")
   debug_assert(find_main_subcommand(["-C/repo", "worktree", "list"]) == Some("worktree"), "-Crepo worktree")
-  debug_assert(find_main_subcommand(["--data", "/d", "status"]) == Some("status"), "flag before command")
+  debug_assert(find_main_subcommand(["--data", "/d", "status"]) == Some("status"), "value flag before command")
+  debug_assert(find_main_subcommand(["--json", "status"]) == Some("status"), "boolean --json before status")
+  debug_assert(find_main_subcommand(["--beta", "update"]) == Some("update"), "boolean --beta before update")
+  debug_assert(find_main_subcommand(["--whole-daemon", "run", "--data", "/d"]) == Some("run"), "boolean --whole-daemon before run")
+  debug_assert(find_main_subcommand(["--data", "/d", "--json", "status"]) == Some("status"), "mixed value + boolean flags before status")
   debug_assert(find_main_subcommand(["bogus-cmd"]) == Some("bogus-cmd"), "unknown command returned for exit 2")
   debug_assert(!is_cli_command("bogus-cmd"), "unknown command not in cli set")
   debug_assert(is_cli_command("worktree") && is_cli_command("update") && is_cli_command("admin"), "known commands in cli set")
+}
+
+test "is_launcher_command_line matches only launcher executable basename" {
+  debug_assert(is_launcher_command_line("/usr/local/bin/stillfail-station run --data /d\n"), "posix path launcher")
+  debug_assert(is_launcher_command_line("stillfail-station\n"), "bare launcher name")
+  debug_assert(!is_launcher_command_line("/app/station/stillfail-station-pion run --data /d\n"), "must exclude stillfail-station-pion")
+  debug_assert(!is_launcher_command_line("/bin/cat /tmp/stillfail-station.log\n"), "must exclude arg substring match")
+  debug_assert(!is_launcher_command_line(""), "empty ps output")
 }
 
 test "classify_hooks_tui_command matches subcommand names and .mjs script paths" {

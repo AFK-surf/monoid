@@ -65,36 +65,6 @@ fn run_builder(w : World, args : Array[String]) -> Int {
   error(w, "failed to exec builder: " + reader)
 }
 
-fn cli(w : World, args : Array[String], data : String) -> Int {
-  let names : Array[String] = []
-  let mut i = 2
-  while i < args.length() {
-    let a = args[i]
-    if a == "--app" || a == "--data" || a == "--data-dir" || a == "--workspace" || a == "--person" { i = i + 2; continue }
-    if a != "--json" { names.push(a) }
-    i = i + 1
-  }
-  if args[1] == "update" { return run_station_cli(w, args) }
-  if args[1] == "channel" && names.length() > 1 { return 2 }
-  let dir = data + "/run"
-  let result = match args[1] {
-    "id" => match seed(w,data + "/mesh") {
-      Ok(k) => match public_id(k) {
-        Ok(id) => Ok(if args.contains("--json") { json::stringify(obj([json::field("id",json::JsonValue::JStr(id))])) } else { id })
-        Err(e) => Err(e)
-      }
-      Err(e) => Err(e)
-    }
-    "enroll" => enroll(w,args,data)
-    "lock" => lock_cli(w,args,names,data)
-    "channel" => channel(w,args,names,data)
-    "heap" => file_request(w,dir,"heap.request","heap.answer",getpid().to_string(),120000)
-    "status" => local_status(w,dir)
-    _ => Err("unknown station command: " + args[1])
-  }
-  match result { Ok(s) => { io_println(w,s); 0 }; Err(e) => error(w,"Error: " + e) }
-}
-
 fn flag_present(args : Array[String], key : String) -> Bool {
   for i in 2..<args.length() {
     if args[i] == key { return true }
