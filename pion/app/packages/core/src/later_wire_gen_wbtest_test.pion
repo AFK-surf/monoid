@@ -364,3 +364,47 @@ test "seeded differential test: text_wire_check == msg_stale_for across valid, s
   undo_v()
   undo_ws()
 }
+
+///|
+test "O(1) wire scanning handles multi-byte UTF-8, emoji, >1 MiB payloads, and non-ASCII boundaries" {
+  // Multi-byte UTF-8 (Chinese + 4-byte emoji surrogate pairs) in body
+  let zh_val = "{\"id\":42,\"value\":{\"title\":\"中文测试🎉🚀\",\"n\":1},\"conn\":1795869167405123,\"authGen\":7}"
+  { let __mbt_aa_1077 = head_of(zh_val); if !(__mbt_aa_1077 == Some((42, true))) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:367") } }
+  { let __mbt_aa_1078 = tail_wire_gen(zh_val); if !(__mbt_aa_1078 == Some((Some(1795869167405123L), Some(7), Option::None))) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:368") } }
+
+  let zh_delta = "{\"id\":999999999,\"delta\":[{\"path\":[\"消息\"],\"set\":\"你好🌍\"}],\"conn\":12,\"authGen\":3,\"vaultGen\":4}"
+  { let __mbt_aa_1079 = head_of(zh_delta); if !(__mbt_aa_1079 == Some((999999999, false))) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:371") } }
+  { let __mbt_aa_1080 = tail_wire_gen(zh_delta); if !(__mbt_aa_1080 == Some((Some(12L), Some(3), Some(4)))) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:372") } }
+
+  // 10-digit id rejected by head_of; non-ASCII after digits rejected; missing closing quote before `,` rejected by tail_wire_gen
+  { let __mbt_aa_1081 = head_of("{\"id\":1000000000,\"value\":1}"); if !(__mbt_aa_1081 == Option::None) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:375") } }
+  { let __mbt_aa_1082 = head_of("{\"id\":1中,\"value\":1}"); if !(__mbt_aa_1082 == Option::None) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:376") } }
+  { let __mbt_aa_1083 = tail_wire_gen("{\"id\":1,\"value\":中文,\"conn\":1,\"authGen\":2}"); if !(__mbt_aa_1083 == Option::None) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:377") } }
+  { let __mbt_aa_1084 = tail_wire_gen("{\"id\":1,\"value\":\"中文🎉\",\"conn\":1,\"authGen\":2}"); if !(__mbt_aa_1084 == Some((Some(1L), Some(2), Option::None))) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:378") } }
+
+  // >1 MiB multi-byte UTF-8 payload (above UTF-16 cache cap in both UTF-16 code units and UTF-8 bytes)
+  let chunk = "中文字段与消息内容测试🚀,"
+  let sb = StringBuilder()
+  sb.write_string("{\"id\":7,\"value\":\"")
+  for let mut _i = 0; _i < 90000; _i = _i + 1 {
+    sb.write_string(chunk)
+  }
+  sb.write_string("\",\"conn\":1795869167405123,\"authGen\":9}")
+  let big = sb.to_string()
+  { let __mbt_aa_1085 = wire_byte_len(big) > 1048576; if !(__mbt_aa_1085) { panic("assertion failed at later_wire_gen_wbtest.mbt:389: expected true") } }
+  for let mut _k = 0; _k < 50; _k = _k + 1 {
+    { let __mbt_aa_1086 = head_of(big); if !(__mbt_aa_1086 == Some((7, true))) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:391") } }
+    { let __mbt_aa_1087 = tail_wire_gen(big); if !(__mbt_aa_1087 == Some((Some(1795869167405123L), Some(9), Option::None))) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:392") } }
+  }
+
+  // js_array_index & field_name with ASCII vs multi-byte UTF-8
+  { let __mbt_aa_1088 = js_array_index("0"); if !(__mbt_aa_1088 == Some(0L)) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:396") } }
+  { let __mbt_aa_1089 = js_array_index("4294967294"); if !(__mbt_aa_1089 == Some(4294967294L)) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:397") } }
+  { let __mbt_aa_1090 = js_array_index("4294967295"); if !(__mbt_aa_1090 == Option::None) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:398") } }
+  { let __mbt_aa_1091 = js_array_index("01"); if !(__mbt_aa_1091 == Option::None) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:399") } }
+  { let __mbt_aa_1092 = js_array_index("中文"); if !(__mbt_aa_1092 == Option::None) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:400") } }
+  { let __mbt_aa_1093 = js_array_index("1中"); if !(__mbt_aa_1093 == Option::None) { panic("assert_eq failed at later_wire_gen_wbtest.mbt:401") } }
+  { let __mbt_aa_1094 = field_name("chatRows"); if !(__mbt_aa_1094) { panic("assertion failed at later_wire_gen_wbtest.mbt:402: expected true") } }
+  { let __mbt_aa_1095 = field_name("标题"); if __mbt_aa_1095 { panic("assertion failed at later_wire_gen_wbtest.mbt:403: expected false") } }
+  { let __mbt_aa_1096 = field_name("a中b"); if __mbt_aa_1096 { panic("assertion failed at later_wire_gen_wbtest.mbt:404: expected false") } }
+}

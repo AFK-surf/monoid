@@ -11,12 +11,12 @@ let weights_deep : Int = 4
 ///|
 /// Whether `k` reads as a field's name (letters alone, 24 at most): another key is one of a map's.
 fn field_name(k : String) -> Bool {
-  let n = k.length()
+  let n = wire_byte_len(k)
   if n == 0 || n > 24 {
     return false
   }
   for i in 0..<n {
-    let ch = k.unsafe_get(i).to_int()
+    let ch = wire_byte_at(k, i)
     if !((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)) {
       return false
     }

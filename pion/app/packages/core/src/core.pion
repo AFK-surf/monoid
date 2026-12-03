@@ -396,7 +396,7 @@ fn perf_counts() -> Bool {
 
 ///|
 fn perf_in(what : String, text : String, bytes : Option[Bytes], ms : Double) -> Unit {
-  let n = mbt_compat::utf16_len(text) +
+  let n = wire_byte_len(text) +
   (match bytes {
     Some(b) => b.length()
     Option::None => 0

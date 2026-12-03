@@ -922,13 +922,13 @@ fn handed_part(p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], bytes : 
         match (o.get(key), o.get("blob")) {
           (Some(String(v)), Some(.Object(b))) if ok(v) =>
           match b.get("hostBytes") {
-            __mbt_mc_1080 => match __mbt_mc_1080 { Option::Some(mbt_compat::MbtJson::Array(__mbt_ap_1079)) => if __mbt_ap_1079.length() == 2 { let __mbt_el_1081 = __mbt_ap_1079[0]; let __mbt_el_1082 = __mbt_ap_1079[1]; match (__mbt_el_1081, __mbt_el_1082) { (mbt_compat::MbtJson::Number(__mbt_pb_start_1077, _), mbt_compat::MbtJson::Number(__mbt_pb_len_1078, _)) => { let start = __mbt_pb_start_1077; let len = __mbt_pb_len_1078; {
+            __mbt_mc_1100 => match __mbt_mc_1100 { Option::Some(mbt_compat::MbtJson::Array(__mbt_ap_1099)) => if __mbt_ap_1099.length() == 2 { let __mbt_el_1101 = __mbt_ap_1099[0]; let __mbt_el_1102 = __mbt_ap_1099[1]; match (__mbt_el_1101, __mbt_el_1102) { (mbt_compat::MbtJson::Number(__mbt_pb_start_1097, _), mbt_compat::MbtJson::Number(__mbt_pb_len_1098, _)) => { let start = __mbt_pb_start_1097; let len = __mbt_pb_len_1098; {
               let s = start.to_int()
               let n = len.to_int()
               if s >= 0 && n >= 0 && s + n <= all.length() {
                 return Some(mbt_compat::bytes_makei(n, fn(i) { all[s + i] }))
               }
-            } }, _ => match __mbt_mc_1080 { _ => () } } } else { match __mbt_mc_1080 { _ => () } }, _ => match __mbt_mc_1080 { _ => () } }
+            } }, _ => match __mbt_mc_1100 { _ => () } } } else { match __mbt_mc_1100 { _ => () } }, _ => match __mbt_mc_1100 { _ => () } }
           }
           _ => ()
         }
