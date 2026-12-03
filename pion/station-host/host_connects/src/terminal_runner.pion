@@ -17,7 +17,7 @@ let term_max_tx_q_items : Int = 64
 
 enum RunnerTx {
   Write(String)
-  Resize(Int, Int)
+  Resize(Int, Int, Int)
   Screen
   Kill
 }
@@ -25,13 +25,19 @@ enum RunnerTx {
 // Single ordered FIFO command item for `run_term_runner_io` (`tx_q`).
 enum TxItem {
   Write(String, Int, Bool)
-  RawLine(String)
+  RawLine(String, Int)
 }
 
 struct OutRec {
   wire : String
   mut off : Int
   credit_raw : Int
+  credit_items : Int
+}
+
+fn kill_spawned_runner(runner_pid : Int, pty_pgid : Int) -> Unit {
+  if pty_pgid > 1 { let _ = hc_kill_runner_pg(pty_pgid) }
+  if runner_pid > 1 { let _ = hc_kill_runner_pg(runner_pid) }
 }
 
 struct AdoptedRunner {
@@ -247,7 +253,7 @@ fn spawn_term_runner(
   cols : Int,
   rows : Int,
   pty_cmd : String,
-) -> Result[(Int, Int), String] {
+) -> Result[(Int, Int, Int), String] {
   let runner_bin = match find_term_runner_binary(w) {
     Some(p) => p
     None => return Err("stillfail-runner binary not found")
@@ -289,6 +295,7 @@ fn spawn_term_runner(
   let mut buf = ""
   let mut socket_path = ""
   let mut runner_pid = 0
+  let mut pty_pgid = 0
   let deadline = clock_monotonic_us() + 10000000L
   while clock_monotonic_us() < deadline && socket_path == "" {
     match proc::child_read_stdout_timeout(w, child, 8192, 100) {
@@ -305,6 +312,9 @@ fn spawn_term_runner(
               if is_ready {
                 socket_path = station_common::json_str_field(v, "socket").unwrap_or("")
                 runner_pid = station_common::json_int64_field(v, "runner").unwrap_or(0L).to_int()
+                pty_pgid = station_common::json_int64_field(v, "pgid").unwrap_or(
+                  station_common::json_int64_field(v, "pid").unwrap_or(0L),
+                ).to_int()
                 break
               }
             }
@@ -327,15 +337,15 @@ fn spawn_term_runner(
   }
   let sock_fd = hc_runner_connect(socket_path.as_cstr(), runner_pid)
   if sock_fd < 0 {
-    if runner_pid > 1 { let _ = hc_kill_runner_pg(runner_pid) }
+    kill_spawned_runner(runner_pid, pty_pgid)
     return Err("cannot connect to stillfail-runner socket")
   }
   if !runner_send_attach(sock_fd) {
     let _ = hc_fs_close_root(sock_fd)
-    if runner_pid > 1 { let _ = hc_kill_runner_pg(runner_pid) }
+    kill_spawned_runner(runner_pid, pty_pgid)
     return Err("cannot attach to stillfail-runner")
   }
-  Ok((sock_fd, runner_pid))
+  Ok((sock_fd, runner_pid, pty_pgid))
 }
 
 // Remaining capacity in `tx_q` before hitting `term_max_tx_q_items` pending entries.
@@ -351,7 +361,7 @@ fn drain_tx_box_into_q(
   tx_box : host_runtime::Mailbox[RunnerTx],
   tx_q : Array[TxItem],
   tx_head : Int,
-  pending_in : Mutex[Int],
+  pending_in : Mutex[TermInCredit],
   out_q : Array[OutRec],
 ) -> (Bool, Bool) {
   let budget = tx_q_drain_budget(tx_q.length(), tx_head)
@@ -362,23 +372,23 @@ fn drain_tx_box_into_q(
         tx_q.push(TxItem::Write(data, 0, data.length() > 256))
         drained += 1
       }
-      Ok(Some(RunnerTx::Resize(cols, rows))) => {
-        tx_q.push(TxItem::RawLine(runner_resize_line(cols, rows)))
+      Ok(Some(RunnerTx::Resize(cols, rows, credit_items))) => {
+        tx_q.push(TxItem::RawLine(runner_resize_line(cols, rows), credit_items))
         drained += 1
       }
       Ok(Some(RunnerTx::Screen)) => {
-        tx_q.push(TxItem::RawLine(runner_screen_line()))
+        tx_q.push(TxItem::RawLine(runner_screen_line(), 0))
         drained += 1
       }
       Ok(Some(RunnerTx::Kill)) => {
         for i in tx_head..<tx_q.length() {
           match tx_q[i] {
-            TxItem::Write(data, off, _) => release_in_bytes(pending_in, data.length() - off)
-            _ => ()
+            TxItem::Write(data, off, _) => release_in_credit(pending_in, data.length() - off, 1)
+            TxItem::RawLine(_, ci) => release_in_credit(pending_in, 0, ci)
           }
         }
         tx_q.clear()
-        out_q.push(OutRec::{ wire: runner_kill_lines(), off: 0, credit_raw: 0 })
+        out_q.push(OutRec::{ wire: runner_kill_lines(), off: 0, credit_raw: 0, credit_items: 0 })
         return (false, true)
       }
       Ok(None) => return (true, false)
@@ -395,7 +405,7 @@ fn run_term_runner_io(
   cmds : Channel[HubCmd],
   stop : host_runtime::CancelToken,
   abort_flag : AtomicInt,
-  pending_in : Mutex[Int],
+  pending_in : Mutex[TermInCredit],
   id : String,
   sock_fd : Int,
   runner_pid : Int,
@@ -405,7 +415,7 @@ fn run_term_runner_io(
   let reactor = match opened {
     Ok(r) => r
     Err(_) => {
-      reset_in_bytes(pending_in)
+      reset_in_credit(pending_in)
       tx_box.stop()
       tx_box.release(w)
       let ack : Channel[Unit] = Channel::new(1)
@@ -459,25 +469,27 @@ fn run_term_runner_io(
     // subsequent Resize/Screen/Write commands behind it.
     while out_head >= out_q.length() && tx_head < tx_q.length() {
       match tx_q[tx_head] {
-        TxItem::RawLine(line) => {
-          out_q.push(OutRec::{ wire: line, off: 0, credit_raw: 0 })
+        TxItem::RawLine(line, ci) => {
+          out_q.push(OutRec::{ wire: line, off: 0, credit_raw: 0, credit_items: ci })
           tx_head += 1
         }
         TxItem::Write(data, off, pace) => {
           if !pace {
-            out_q.push(OutRec::{ wire: runner_write_chunk_line(data), off: 0, credit_raw: data.length() })
+            out_q.push(OutRec::{ wire: runner_write_chunk_line(data), off: 0, credit_raw: data.length(), credit_items: 1 })
             tx_head += 1
           } else {
             if clock_monotonic_us() < next_pace_us { break }
             let rem_in = data.length() - off
             let take = if rem_in > 256 { 256 } else { rem_in }
+            let new_off = off + take
+            let done_item = new_off >= data.length()
             out_q.push(OutRec::{
               wire: runner_write_chunk_line(data.slice(off, off + take)),
               off: 0,
               credit_raw: take,
+              credit_items: if done_item { 1 } else { 0 },
             })
-            let new_off = off + take
-            if new_off >= data.length() {
+            if done_item {
               tx_head += 1
             } else if new_off >= 4096 {
               tx_q[tx_head] = TxItem::Write(data.slice(new_off, data.length()), 0, true)
@@ -512,7 +524,7 @@ fn run_term_runner_io(
         rec.off += wn
         write_blocked_since = 0L
         if rec.off >= rec.wire.length() {
-          release_in_bytes(pending_in, rec.credit_raw)
+          release_in_credit(pending_in, rec.credit_raw, rec.credit_items)
           out_head += 1
         }
       } else if wn == -11 {
@@ -606,7 +618,7 @@ fn run_term_runner_io(
                             Some(b) => {
                               let end_at = at + b.length().to_int64()
                               if end_at > out_at { out_at = end_at }
-                              out_q.push(OutRec::{ wire: runner_ack_line(out_at), off: 0, credit_raw: 0 })
+                              out_q.push(OutRec::{ wire: runner_ack_line(out_at), off: 0, credit_raw: 0, credit_items: 0 })
                               let _ = cmds.send(HubCmd::RunnerOut(own_str(id), at, own_str(b.to_string())))
                             }
                             None => ()
@@ -667,7 +679,7 @@ fn run_term_runner_io(
     let done_line = runner_done_line()
     let _ = hc_sock_write_nb(sock_fd, done_line.as_cstr(), done_line.length())
   }
-  reset_in_bytes(pending_in)
+  reset_in_credit(pending_in)
   tx_box.stop()
   tx_box.release(w)
   // Distinguish confirmed runner/shell exit (`saw_exit` or `hc_pid_gone(runner_pid) == 1`)

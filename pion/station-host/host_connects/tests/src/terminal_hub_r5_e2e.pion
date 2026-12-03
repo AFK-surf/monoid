@@ -262,6 +262,33 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
         tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
       }
 
+      // ── (2d) R10 P1-2: 80-frame continuous RESIZE flood pauses EV_READ without disconnecting view ──
+      let flood_sb = StringBuilder()
+      for i in 0..<79 {
+        let c = 81 + (i % 40)
+        flood_sb.write_string(host_connects::encode_terminal_frame(
+          host_connects::TERM_KIND_RESIZE,
+          terminals_proto::TerminalSize::{ cols: c, rows: 30 }.to_json(),
+        ))
+      }
+      flood_sb.write_string(host_connects::encode_terminal_frame(
+        host_connects::TERM_KIND_RESIZE,
+        terminals_proto::TerminalSize::{ cols: 105, rows: 33 }.to_json(),
+      ))
+      flood_sb.write_string(host_connects::encode_terminal_frame(
+        host_connects::TERM_KIND_INPUT,
+        "printf 'R10_FLOOD_OK:%s\\n' \"$(stty size)\"\n",
+      ))
+      if !r5_write_all_nb(w, fd_a, flood_sb.to_string(), 5000) {
+        err_msg = Some("R10 P1-2: failed to write 80-frame RESIZE flood")
+        tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
+      }
+      let flood_out = hub_read_until(w, fd_a, "R10_FLOOD_OK:33 105", 50)
+      if !flood_out.contains("R10_FLOOD_OK:33 105") {
+        err_msg = Some("R10 P1-2: view dropped or reordered during 80-frame RESIZE flood, got: " + flood_out)
+        tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
+      }
+
       // ── (3) P1-4: Back-to-back RESIZEs converge spectator to latest 112x34 STATE & SCREEN ──
       let fd_spec = tcp_connect(w, "127.0.0.1", port)
       if fd_spec < 0 { err_msg = Some("r5 connect fd_spec failed"); tcp_close(w, fd_a); host_runtime::cancel(http_tok); return }
@@ -432,12 +459,13 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
   })
   if err_msg.is_some() { return Err(err_msg.unwrap_or("unknown")) }
 
-  // ── (4c) R9 P1-1: spawn_term_runner kills runner_pid when initial socket connect fails ──
+  // ── (4c) R9/R10 P1-1: spawn_term_runner kills BOTH pty_pgid (separate session) and runner_pid on connect failure ──
   let bad_conn_dir = base + "/hub_r9_bad_conn"
   let _ = fs_mkdir_p(w, bad_conn_dir)
   let mock_runner = bad_conn_dir + "/mock-runner.sh"
-  let pid_file = bad_conn_dir + "/child.pid"
-  let mock_script = "#!/bin/sh\nsleep 30 </dev/null >/dev/null 2>&1 &\np=$!\necho \"$p\" > \"" + pid_file + "\"\nprintf '{\"ready\":true,\"socket\":\"%s/nonexistent.sock\",\"runner\":%d}\\n' \"" + bad_conn_dir + "\" \"$p\"\n"
+  let runner_pid_file = bad_conn_dir + "/runner.pid"
+  let pty_pid_file = bad_conn_dir + "/pty.pid"
+  let mock_script = "#!/bin/sh\npython3 -c 'import os,subprocess,sys; p=subprocess.Popen([\"sleep\",\"30\"],start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); open(sys.argv[1],\"w\").write(str(p.pid))' \"" + pty_pid_file + "\"\nsleep 30 </dev/null >/dev/null 2>&1 &\nrp=$!\necho \"$rp\" > \"" + runner_pid_file + "\"\npp=$(cat \"" + pty_pid_file + "\")\nprintf '{\"ready\":true,\"socket\":\"%s/nonexistent.sock\",\"runner\":%d,\"pid\":%d,\"pgid\":%d}\\n' \"" + bad_conn_dir + "\" \"$rp\" \"$pp\" \"$pp\"\n"
   let _ = fs_write(w, mock_runner, mock_script)
   let _ = chmod(mock_runner.as_cstr(), 493)
   let prev_runner = env_get(w, "STILLFAIL_RUNNER").unwrap_or("")
@@ -467,9 +495,9 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
         let req_bc = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_rw + "\n"
         match http_req_all(w, port, req_bc) {
           Ok(resp) => if !resp.contains("503") {
-            err_msg = Some("R9 P1-1: expected 503 on failed runner connect, got: " + resp)
+            err_msg = Some("R10 P1-1: expected 503 on failed runner connect, got: " + resp)
           }
-          Err(e) => { err_msg = Some("R9 P1-1: http_req_all failed: " + e) }
+          Err(e) => { err_msg = Some("R10 P1-1: http_req_all failed: " + e) }
         }
       }
       host_runtime::cancel(http_tok)
@@ -483,17 +511,18 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
   } else {
     let _ = unsetenv("STILLFAIL_RUNNER".as_cstr())
   }
-  let orphan_pid = atoi(fs_read(w, pid_file).unwrap_or("").trim().as_cstr())
-  if orphan_pid <= 1 {
-    return Err("R9 P1-1: mock runner did not record child pid")
+  let orphan_runner = atoi(fs_read(w, runner_pid_file).unwrap_or("").trim().as_cstr())
+  let orphan_pty = atoi(fs_read(w, pty_pid_file).unwrap_or("").trim().as_cstr())
+  if orphan_runner <= 1 || orphan_pty <= 1 || orphan_runner == orphan_pty {
+    return Err("R10 P1-1: mock runner did not record distinct runner/pty pids")
   }
   let mut killed_ok = false
   for _ in 0..<25 {
-    if hc_pid_gone(orphan_pid) != 0 { killed_ok = true; break }
+    if hc_pid_gone(orphan_runner) != 0 && hc_pid_gone(orphan_pty) != 0 { killed_ok = true; break }
     sleep_ms(w, 10)
   }
   if !killed_ok {
-    return Err("R9 P1-1: spawn_term_runner leaked orphan runner_pid=" + orphan_pid.to_string())
+    return Err("R10 P1-1: leaked runner_pid=" + orphan_runner.to_string() + " or pty_pgid=" + orphan_pty.to_string())
   }
   if err_msg.is_some() { return Err(err_msg.unwrap_or("unknown")) }
 

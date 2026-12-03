@@ -8,34 +8,45 @@ let TERM_VIEW_MAX_BYTES : Int = 1048576
 let TERM_VIEW_PENDING_MAX : Int = 512
 pub let MAX_TERM_PENDING_IN_BYTES : Int = 262144
 
-fn try_reserve_in_bytes(pending_in : Mutex[Int], n : Int) -> Bool {
-  let cur = pending_in.lock()
-  if cur + n > MAX_TERM_PENDING_IN_BYTES {
+struct TermInCredit {
+  bytes : Int
+  items : Int
+}
+
+fn new_in_credit() -> Mutex[TermInCredit] {
+  Mutex::new(TermInCredit::{ bytes: 0, items: 0 })
+}
+
+fn try_reserve_in_credit(pending_in : Mutex[TermInCredit], bytes : Int, items : Int) -> Bool {
+  let c = pending_in.lock()
+  if c.bytes + bytes > MAX_TERM_PENDING_IN_BYTES || c.items + items > term_max_tx_q_items {
     pending_in.unlock()
     return false
   }
-  pending_in.set(cur + n)
+  pending_in.set(TermInCredit::{ bytes: c.bytes + bytes, items: c.items + items })
   pending_in.unlock()
   true
 }
 
-fn release_in_bytes(pending_in : Mutex[Int], n : Int) -> Unit {
-  if n <= 0 { return }
-  let cur = pending_in.lock()
-  let next = if cur > n { cur - n } else { 0 }
-  pending_in.set(next)
+fn release_in_credit(pending_in : Mutex[TermInCredit], bytes : Int, items : Int) -> Unit {
+  if bytes <= 0 && items <= 0 { return }
+  let c = pending_in.lock()
+  let nb = if c.bytes > bytes { c.bytes - bytes } else { 0 }
+  let ni = if c.items > items { c.items - items } else { 0 }
+  pending_in.set(TermInCredit::{ bytes: nb, items: ni })
   pending_in.unlock()
 }
 
-fn read_in_bytes(pending_in : Mutex[Int]) -> Int {
-  let cur = pending_in.lock()
+fn read_in_bytes(pending_in : Mutex[TermInCredit]) -> Int {
+  let c = pending_in.lock()
+  let b = c.bytes
   pending_in.unlock()
-  cur
+  b
 }
 
-fn reset_in_bytes(pending_in : Mutex[Int]) -> Unit {
+fn reset_in_credit(pending_in : Mutex[TermInCredit]) -> Unit {
   let _ = pending_in.lock()
-  pending_in.set(0)
+  pending_in.set(TermInCredit::{ bytes: 0, items: 0 })
   pending_in.unlock()
 }
 
@@ -57,7 +68,7 @@ struct ManagedTerminal {
   tx_box : host_runtime::Mailbox[RunnerTx]
   reader_stop : host_runtime::CancelToken
   abort_flag : AtomicInt
-  pending_in : Mutex[Int]
+  pending_in : Mutex[TermInCredit]
   mut detached : Bool
   mut cols : Int
   mut rows : Int
@@ -74,12 +85,12 @@ struct ManagedTerminal {
 pub enum HubCmd {
   ReserveNew(Channel[Result[String, (Int, String)]])
   CancelReserve(String)
-  CommitNew(String, String, String, String, String, Option[String], Int, Int, Bool, Bool, Int, Int, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(Int, String, Mutex[Int]), (Int, String)]])
-  Attach(String, String, Int, Int, Bool, Bool, Bool, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(Int, String, Mutex[Int]), (Int, String)]])
+  CommitNew(String, String, String, String, String, Option[String], Int, Int, Bool, Bool, Int, Int, Int, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(Int, String, Mutex[TermInCredit]), (Int, String)]])
+  Attach(String, String, Int, Int, Bool, Bool, Bool, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(Int, String, Mutex[TermInCredit]), (Int, String)]])
   Detach(String, Int, Channel[Unit])
   WritePty(String, Int, String, Channel[Bool])
-  Resize(String, Int, Int, Int, Channel[Unit])
-  Control(String, Int, Bool, Bool, Int, Int, Bool, Channel[Unit])
+  Resize(String, Int, Int, Int, Channel[Bool])
+  Control(String, Int, Bool, Bool, Int, Int, Bool, Channel[Bool])
   EndTerminal(String, String, Channel[Bool])
   KillAll(Channel[Int])
   LiveCount(Channel[Int])
@@ -180,11 +191,11 @@ fn send_runner_tx(t : ManagedTerminal, msg : RunnerTx) -> Bool {
   false
 }
 
-fn bump_screen_gen_and_resize(t : ManagedTerminal, cols : Int, rows : Int) -> Unit {
+fn bump_screen_gen_and_resize(t : ManagedTerminal, cols : Int, rows : Int, credit_items : Int) -> Bool {
   t.cols = cols
   t.rows = rows
   t.screen_gen += 1
-  let _ = send_runner_tx(t, RunnerTx::Resize(cols, rows))
+  send_runner_tx(t, RunnerTx::Resize(cols, rows, credit_items))
 }
 
 // Epoch-tracked screen refresh: preserves `v.pending` across back-to-back RESIZEs while a
@@ -251,7 +262,7 @@ fn spawn_runner_io(
   cmds : Channel[HubCmd],
   r_stop : host_runtime::CancelToken,
   abort_flag : AtomicInt,
-  pending_in : Mutex[Int],
+  pending_in : Mutex[TermInCredit],
   id : String,
   sock_fd : Int,
   runner_pid : Int,
@@ -287,7 +298,7 @@ fn run_terminals_hub_pump(
       }
       let r_stop = host_runtime::CancelToken::new()
       let abort_flag = AtomicInt::new(0)
-      let pending_in = Mutex::new(0)
+      let pending_in = new_in_credit()
       let t = ManagedTerminal::{
         id: own_str(ar.id),
         workspace: own_str(ar.workspace),
@@ -365,12 +376,13 @@ fn run_terminals_hub_pump(
           HubCmd::CancelReserve(id) => {
             let _ = reserved.remove(id)
           }
-          HubCmd::CommitNew(id, workspace, by, by_email, cwd, chat, cols, rows, ask_control, read_only, sock_fd, runner_pid, out_box, queued_bytes, evict_tok, reply) => {
+          HubCmd::CommitNew(id, workspace, by, by_email, cwd, chat, cols, rows, ask_control, read_only, sock_fd, runner_pid, pty_pgid, out_box, queued_bytes, evict_tok, reply) => {
             let _ = reserved.remove(id)
             match save_terminal_meta(data_dir, id, workspace, by, by_email, cwd, chat, hc_wall_ms()) {
               Err(e) => {
-                let _ = runner_send_kill(sock_fd)
+                let sent_kill = runner_send_kill(sock_fd)
                 let _ = hc_fs_close_root(sock_fd)
+                if !sent_kill { kill_spawned_runner(runner_pid, pty_pgid) }
                 let _ = reply.send(Err((503, e)))
               }
               Ok(()) => {
@@ -378,8 +390,9 @@ fn run_terminals_hub_pump(
                 match box_res {
                   Err(e) => {
                     remove_terminal_meta(data_dir, id)
-                    let _ = runner_send_kill(sock_fd)
+                    let sent_kill = runner_send_kill(sock_fd)
                     let _ = hc_fs_close_root(sock_fd)
+                    if !sent_kill { kill_spawned_runner(runner_pid, pty_pgid) }
                     let _ = reply.send(Err((503, e)))
                   }
                   Ok(tx_box) => {
@@ -398,7 +411,7 @@ fn run_terminals_hub_pump(
                     }
                     let r_stop = host_runtime::CancelToken::new()
                     let abort_flag = AtomicInt::new(0)
-                    let pending_in = Mutex::new(0)
+                    let pending_in = new_in_credit()
                     let t = ManagedTerminal::{
                       id: own_str(id),
                       workspace: own_str(workspace),
@@ -421,6 +434,14 @@ fn run_terminals_hub_pump(
                     }
                     let init_state = state_frame_for(t, view_id)
                     terms.set(id, t)
+                    // Register in Connects BEFORE spawning runner IO so RegisterTerminalRecord
+                    // strictly precedes any RunnerDetached -> CloseTerminalRecord on connects_box.
+                    let reg_ch : Channel[Unit] = Channel::new(1)
+                    if connects_box.send(ConnectsCmd::RegisterTerminalRecord(
+                      own_str(id), own_str(workspace), own_str(by), own_str(cwd), cols, rows, reg_ch,
+                    )) {
+                      let _ = reg_ch.recv_timeout(1000L)
+                    }
                     let _ = reply.send(Ok((view_id, init_state, pending_in)))
                     spawn_runner_io(w, s, hub_cmds, r_stop, abort_flag, pending_in, id, sock_fd, runner_pid, tx_box)
                   }
@@ -449,7 +470,7 @@ fn run_terminals_hub_pump(
                 if types {
                   t.typing_view = view_id
                   resized = cols != t.cols || rows != t.rows
-                  bump_screen_gen_and_resize(t, cols, rows)
+                  let _ = bump_screen_gen_and_resize(t, cols, rows, 0)
                 }
                 let init_state = state_frame_for(t, view_id)
                 broadcast_state(t, skip_view=view_id)
@@ -497,20 +518,22 @@ fn run_terminals_hub_pump(
             let _ = reply.send(ok)
           }
           HubCmd::Resize(term_id, view_id, cols, rows, ack) => {
-            match terms.get(term_id) {
+            let sent = match terms.get(term_id) {
               Some(t) if !t.ended && !t.detached && t.typing_view == view_id => {
                 let changed = cols != t.cols || rows != t.rows
-                bump_screen_gen_and_resize(t, cols, rows)
+                let ok = bump_screen_gen_and_resize(t, cols, rows, 1)
                 broadcast_state(t)
                 if changed {
                   refresh_other_screens(t, view_id)
                 }
+                ok
               }
-              _ => ()
+              _ => false
             }
-            let _ = ack.send(())
+            let _ = ack.send(sent)
           }
           HubCmd::Control(term_id, view_id, want_ctrl, want_taken, opt_cols, opt_rows, read_only, ack) => {
+            let mut sent_resize = false
             match terms.get(term_id) {
               Some(t) => {
                 if !want_ctrl && t.typing_view == view_id {
@@ -520,7 +543,7 @@ fn run_terminals_hub_pump(
                   t.typing_view = view_id
                   let mut resized = false
                   if valid_terminal_size(opt_cols, opt_rows) && (opt_cols != t.cols || opt_rows != t.rows) {
-                    bump_screen_gen_and_resize(t, opt_cols, opt_rows)
+                    sent_resize = bump_screen_gen_and_resize(t, opt_cols, opt_rows, 1)
                     resized = true
                   }
                   broadcast_state(t)
@@ -531,7 +554,7 @@ fn run_terminals_hub_pump(
               }
               None => ()
             }
-            let _ = ack.send(())
+            let _ = ack.send(sent_resize)
           }
           HubCmd::EndTerminal(term_id, workspace, reply) => {
             let ok = match terms.get(term_id) {

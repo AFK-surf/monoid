@@ -172,7 +172,7 @@ pub fn ConnectsHandle::serve_terminal_view(
   let ws_owned = own_str(viewer.workspace)
   let mut view_id = 0
   let mut init_state = ""
-  let mut in_pending = Mutex::new(0)
+  let mut in_pending = new_in_credit()
   let mut open_err : Option[(Int, String)] = None
 
   if is_new {
@@ -194,8 +194,8 @@ pub fn ConnectsHandle::serve_terminal_view(
               let _ = self.hub_cmds.send(HubCmd::CancelReserve(own_str(new_id)))
               open_err = Some((503, e))
             }
-            Ok((sock_fd, runner_pid)) => {
-              let commit_ch : Channel[Result[(Int, String, Mutex[Int]), (Int, String)]] = Channel::new(1)
+            Ok((sock_fd, runner_pid, pty_pgid)) => {
+              let commit_ch : Channel[Result[(Int, String, Mutex[TermInCredit]), (Int, String)]] = Channel::new(1)
               let ok_send = self.hub_cmds.send(HubCmd::CommitNew(
                 own_str(new_id),
                 own_str(ws_owned),
@@ -209,16 +209,17 @@ pub fn ConnectsHandle::serve_terminal_view(
                 viewer.read_only,
                 sock_fd,
                 runner_pid,
+                pty_pgid,
                 out_box,
                 queued_bytes,
                 evict_tok,
                 commit_ch,
               ))
               if !ok_send {
-                // Hub never received `CommitNew`; caller still owns `sock_fd` and `runner_pid`.
+                // Hub never received `CommitNew`; caller still owns `sock_fd`, `runner_pid`, `pty_pgid`.
                 let _ = runner_send_kill(sock_fd)
                 let _ = hc_fs_close_root(sock_fd)
-                if runner_pid > 1 { let _ = hc_kill_runner_pg(runner_pid) }
+                kill_spawned_runner(runner_pid, pty_pgid)
                 open_err = Some((503, "terminals hub stopped"))
               } else {
                 // Once `CommitNew` is enqueued, Hub is the sole owner of `sock_fd`
@@ -229,7 +230,6 @@ pub fn ConnectsHandle::serve_terminal_view(
                     view_id = vid
                     init_state = st_frame
                     in_pending = pending_ctr
-                    self.register_terminal_record(own_str(active_id), own_str(ws_owned), own_str(viewer.name), own_str(cwd), cols, rows)
                   }
                   Some(Err(e)) => {
                     open_err = Some(e)
@@ -247,7 +247,7 @@ pub fn ConnectsHandle::serve_terminal_view(
       }
     }
   } else {
-    let ch : Channel[Result[(Int, String, Mutex[Int]), (Int, String)]] = Channel::new(1)
+    let ch : Channel[Result[(Int, String, Mutex[TermInCredit]), (Int, String)]] = Channel::new(1)
     if !self.hub_cmds.send(HubCmd::Attach(own_str(active_id), ws_owned, cols, rows, ask_control, ask_taken, viewer.read_only, out_box, queued_bytes, evict_tok, ch)) {
       open_err = Some((503, "terminals hub stopped"))
     } else {
@@ -284,75 +284,86 @@ pub fn ConnectsHandle::serve_terminal_view(
   let resp_head = "{\"status\":200,\"headers\":{\"content-type\":\"" + TERMINAL_CONTENT_TYPE + "\"}}\n"
   let mut client_overflow = resp_head + init_state
   let mut in_buf = carry
-  let mut parked_in : Option[String] = None
+  let mut parked_frame : Option[(Int, String)] = None
   let mut pty_ended = false
   let mut running = true
 
-  while running && !host_runtime::cancelled(token) && !host_runtime::cancelled(evict_tok) {
-    // Retry any parked INPUT frame BEFORE decoding newer frames so frame order is preserved
-    // and `in_pending` never exceeds `MAX_TERM_PENDING_IN_BYTES` even by 1 byte.
-    match parked_in {
-      Some(p) if !pty_ended => {
-        if try_reserve_in_bytes(in_pending, p.length()) {
-          parked_in = None
-          let wch : Channel[Bool] = Channel::new(1)
-          let sent = if self.hub_cmds.send(HubCmd::WritePty(own_str(active_id), view_id, own_str(p), wch)) {
-            wch.recv().unwrap_or(false)
+  let try_dispatch_frame = fn(kind : Int, payload : String) -> Bool {
+    if kind == TERM_KIND_INPUT && !viewer.read_only && payload.length() > 0 {
+      if !try_reserve_in_credit(in_pending, payload.length(), 1) { return false }
+      let wch : Channel[Bool] = Channel::new(1)
+      let sent = if self.hub_cmds.send(HubCmd::WritePty(own_str(active_id), view_id, own_str(payload), wch)) {
+        wch.recv().unwrap_or(false)
+      } else {
+        false
+      }
+      if !sent { release_in_credit(in_pending, payload.length(), 1) }
+      true
+    } else if kind == TERM_KIND_RESIZE && !viewer.read_only {
+      match terminals_proto::TerminalSize::from_json(payload) {
+        Ok(sz) if valid_terminal_size(sz.cols, sz.rows) => {
+          if !try_reserve_in_credit(in_pending, 0, 1) { return false }
+          let ach : Channel[Bool] = Channel::new(1)
+          let sent = if self.hub_cmds.send(HubCmd::Resize(own_str(active_id), view_id, sz.cols, sz.rows, ach)) {
+            ach.recv().unwrap_or(false)
           } else {
             false
           }
-          if !sent { release_in_bytes(in_pending, p.length()) }
+          if !sent { release_in_credit(in_pending, 0, 1) }
+        }
+        _ => ()
+      }
+      true
+    } else if kind == TERM_KIND_CONTROL {
+      match json::parse(payload) {
+        Ok(v) => {
+          let want_ctrl = match json::obj_get(v, "control") { Some(JBool(b)) => Some(b); _ => None }
+          let want_taken = match json::obj_get(v, "taken") { Some(JBool(true)) => true; _ => false }
+          let opt_cols = match json::obj_get(v, "cols") { Some(JInt(n)) => n.to_int(); _ => 0 }
+          let opt_rows = match json::obj_get(v, "rows") { Some(JInt(n)) => n.to_int(); _ => 0 }
+          match want_ctrl {
+            Some(c) => {
+              let may_resize = c && !viewer.read_only && valid_terminal_size(opt_cols, opt_rows)
+              if may_resize && !try_reserve_in_credit(in_pending, 0, 1) { return false }
+              let ach : Channel[Bool] = Channel::new(1)
+              let sent_resize = if self.hub_cmds.send(HubCmd::Control(own_str(active_id), view_id, c, want_taken, opt_cols, opt_rows, viewer.read_only, ach)) {
+                ach.recv().unwrap_or(false)
+              } else {
+                false
+              }
+              if may_resize && !sent_resize { release_in_credit(in_pending, 0, 1) }
+            }
+            None => ()
+          }
+        }
+        Err(_) => ()
+      }
+      true
+    } else {
+      true
+    }
+  }
+
+  while running && !host_runtime::cancelled(token) && !host_runtime::cancelled(evict_tok) {
+    // Retry any parked INPUT/RESIZE/CONTROL frame BEFORE decoding newer frames so frame order
+    // is strictly preserved and `in_pending` stays within `(bytes <= 262,144, items <= 64)`.
+    match parked_frame {
+      Some((pk, pp)) if !pty_ended => {
+        if try_dispatch_frame(pk, pp) {
+          parked_frame = None
         }
       }
       _ => ()
     }
     // Strictly preserve arrival order of INPUT, RESIZE, and CONTROL frames
     // (1:1 with station/src/terminals/terminals.ts:301-343).
-    while running && !pty_ended && parked_in.is_none() {
+    while running && !pty_ended && parked_frame.is_none() {
       match decode_terminal_frame(in_buf) {
         Ok(Some((kind, payload, rest))) => {
           in_buf = rest
-          if kind == TERM_KIND_INPUT && !viewer.read_only && payload.length() > 0 {
-            if !try_reserve_in_bytes(in_pending, payload.length()) {
-              parked_in = Some(payload)
-              break
-            }
-            let wch : Channel[Bool] = Channel::new(1)
-            let sent = if self.hub_cmds.send(HubCmd::WritePty(own_str(active_id), view_id, own_str(payload), wch)) {
-              wch.recv().unwrap_or(false)
-            } else {
-              false
-            }
-            if !sent { release_in_bytes(in_pending, payload.length()) }
-          } else if kind == TERM_KIND_RESIZE && !viewer.read_only {
-            match terminals_proto::TerminalSize::from_json(payload) {
-              Ok(sz) if valid_terminal_size(sz.cols, sz.rows) => {
-                let ach : Channel[Unit] = Channel::new(1)
-                if self.hub_cmds.send(HubCmd::Resize(own_str(active_id), view_id, sz.cols, sz.rows, ach)) {
-                  let _ = ach.recv()
-                }
-              }
-              _ => ()
-            }
-          } else if kind == TERM_KIND_CONTROL {
-            match json::parse(payload) {
-              Ok(v) => {
-                let want_ctrl = match json::obj_get(v, "control") { Some(JBool(b)) => Some(b); _ => None }
-                let want_taken = match json::obj_get(v, "taken") { Some(JBool(true)) => true; _ => false }
-                let opt_cols = match json::obj_get(v, "cols") { Some(JInt(n)) => n.to_int(); _ => 0 }
-                let opt_rows = match json::obj_get(v, "rows") { Some(JInt(n)) => n.to_int(); _ => 0 }
-                match want_ctrl {
-                  Some(c) => {
-                    let ach : Channel[Unit] = Channel::new(1)
-                    if self.hub_cmds.send(HubCmd::Control(own_str(active_id), view_id, c, want_taken, opt_cols, opt_rows, viewer.read_only, ach)) {
-                      let _ = ach.recv()
-                    }
-                  }
-                  None => ()
-                }
-              }
-              Err(_) => ()
-            }
+          if !try_dispatch_frame(kind, payload) {
+            parked_frame = Some((kind, payload))
+            break
           }
         }
         Ok(None) => break
@@ -371,7 +382,7 @@ pub fn ConnectsHandle::serve_terminal_view(
     if pty_ended && client.pending() == 0 && client_overflow.length() == 0 {
       break
     }
-    let in_paused = parked_in.is_some()
+    let in_paused = parked_frame.is_some()
     let want_write = client.pending() > 0 || client_overflow.length() > 0
     let want_read = !pty_ended && !in_paused && in_buf.length() < TERM_MAX_FRAME_WIRE
     let _ = reactor.interest(w, client.fd, want_read, want_write)
