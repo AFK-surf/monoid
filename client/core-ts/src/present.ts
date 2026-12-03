@@ -1345,7 +1345,7 @@ export function profileTrouble(p: J): J {
   const serving = get(p, "serving");
   if (get(serving, "state") === "failed") {
     const title = t("core-views.present.profile.serving.failed");
-    return issue(title, detail({ detail: get(serving, "error") }, title), t("core-views.present.trouble.serving_next"), "check", t("core-views.present.trouble.check_label"));
+    return issue(title, detail({ detail: get(serving, "error") }, title), t("core-views.present.trouble.serving_next", { name: providers.find(str(get(get(p, "access"), "provider")) ?? "")?.name ?? "" }), "check", t("core-views.present.trouble.check_label"));
   }
   const state = get(check, "state");
   if (state === "login" || state === "failed") {

@@ -1,6 +1,7 @@
 // Model servers the station starts itself (agents/model-servers.ts, Portato): started once for the sessions opening
 // on one, kept while a session's process is on it, ended five minutes after the last went (at once where the machine is
 // short of memory), taken up by the next station, and never started for a check.
+import { tr } from "../src/ops/i18n.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,6 +16,7 @@ import { ConfigFile } from "../src/ops/config.ts";
 import { Store } from "../src/store/store.ts";
 import { checkProfile } from "../src/accounts/profiles.ts";
 import { ModelServers, READY_MS, WARM_MS, portato, type Recipe, type ServerProcess } from "../src/agents/model-servers.ts";
+import { llamaCpp, lmStudio, ollama } from "../src/agents/model-servers.ts";
 import * as modelServers from "../src/agents/model-servers.ts";
 import * as runners from "../src/agents/runner.ts";
 import { profileEnv, profileModel, profileRuntimes, servedAt, servedBy } from "../src/agents/profiles.ts";
@@ -66,18 +68,25 @@ type World = {
   changes: number;
   moved: string[];
   nextPort: number;
+  /// One a person runs themselves, answering at this port now (null: none running).
+  external: number | null;
+  /// Whether the station may start one of its own (LM Studio: never).
+  startable: boolean;
 };
 
 const recipe = (w: World): Recipe => ({
   id: "portato",
   name: "Portato",
   missing: async () => w.missing,
-  command: (port) => ({ program: "/nowhere/Portato", args: ["serve", "--port", String(port)], env: {} }),
+  external: async () => w.external,
+  ...(w.startable
+    ? { command: (port: number) => ({ program: "/nowhere/Portato", args: ["serve", "--port", String(port)], env: {} }) }
+    : { closed: { key: "station.modelServer.lmstudioClosed", args: { name: "LM Studio" } } }),
 });
 
 function manager(over: Partial<World> = {}, dir = mkdtempSync(join(tmpdir(), "model-servers-")), users?: (id: string) => number) {
   const time = testClock();
-  const w: World = { users: 0, missing: null, healthy: true, taken: new Set(), found: [], started: [], startGate: null, changes: 0, moved: [], nextPort: 41_000, ...over };
+  const w: World = { users: 0, missing: null, healthy: true, taken: new Set(), found: [], started: [], startGate: null, changes: 0, moved: [], nextPort: 41_000, external: null, startable: true, ...over };
   const servers = new ModelServers({
     data: dir,
     clock: time.clock,
@@ -234,7 +243,8 @@ test("its port is chosen once and kept; one taken by something else is replaced,
   const first = manager({}, dir);
   first.servers.settled();
   assert.equal(await first.servers.ensure("portato"), "http://127.0.0.1:41000");
-  assert.deepEqual(JSON.parse(readFileSync(join(dir, "run", "model-servers.json"), "utf8")), { portato: 41000 });
+  await settle();
+  assert.equal(JSON.parse(readFileSync(join(dir, "run", "model-servers.json"), "utf8")).portato, 41000);
   assert.deepEqual(first.w.moved, [], "a first port moves nobody");
   await first.servers.close();
 
@@ -250,7 +260,8 @@ test("its port is chosen once and kept; one taken by something else is replaced,
   taken.servers.settled();
   assert.equal(await taken.servers.ensure("portato"), "http://127.0.0.1:42000");
   assert.deepEqual(taken.w.moved, ["portato"]);
-  assert.deepEqual(JSON.parse(readFileSync(join(dir, "run", "model-servers.json"), "utf8")), { portato: 42000 });
+  await settle();
+  assert.equal(JSON.parse(readFileSync(join(dir, "run", "model-servers.json"), "utf8")).portato, 42000);
   await taken.servers.close();
 });
 
@@ -425,7 +436,7 @@ test("the pages are told when its state changes, not at every look", async () =>
 
 test("Portato's recipe: the app's own Electron as Node, this machine's address alone, weights let go after five minutes idle", async () => {
   const r = portato("/Applications/Portato.app", { os: "macos", arch: "arm64" });
-  assert.deepEqual(r.command(8765), {
+  assert.deepEqual(r.command!(8765), {
     program: "/Applications/Portato.app/Contents/MacOS/Portato",
     args: ["/Applications/Portato.app/Contents/Resources/app/node_modules/@mlx-node/cli/dist/cli.js", "serve", "--host", "127.0.0.1", "--port", "8765", "--idle-release", "5m"],
     env: { ELECTRON_RUN_AS_NODE: "1", MLX_CORE_NATIVE_LIBRARY_PATH: "/Applications/Portato.app/Contents/Resources/native/mlx-core.darwin-arm64.node" },
@@ -928,6 +939,308 @@ test("an account on Portato: offered only where the app is, made without address
     store.close();
     await new Promise<void>((resolve) => http.close(() => resolve()));
   }
+});
+
+// ── a server a person runs themselves (Ollama, LM Studio): used as it is ─────────────────────────────────────────────
+
+test("a server a person runs is used as it is: the station never starts, ends, evicts or restarts it", async () => {
+  const { time, w, servers } = manager({ external: 11_434 });
+  servers.settled();
+  // (a session opening counts as on it, as the hub says it)
+  w.users = 1;
+  assert.equal(await servers.ensure("portato"), "http://127.0.0.1:11434", "the one running is the one used");
+  assert.equal(w.started.length, 0, "none of the station's own is started beside it");
+  assert.equal(servers.view("portato")?.state, "using", "the same states as one the station runs");
+  assert.equal(servers.running("portato"), "http://127.0.0.1:11434");
+  // The machine short of memory, with and without sessions on it: nothing of it is ended.
+  assert.equal(await servers.evictIdle(), 0);
+  w.users = 0;
+  servers.used();
+  assert.equal(await servers.evictIdle(), 0, "not the station's to end, used or not");
+  await time.adjust(WARM_MS * 3);
+  await settle();
+  assert.equal(servers.view("portato")?.state, "cold", "with nobody on it, it is simply not the station's concern");
+  assert.equal(w.started.length, 0);
+  assert.deepEqual(w.moved, []);
+  // It goes while a session is on it (the person quit it): not started again for them by the station, as one of its
+  // own would be.
+  w.users = 1;
+  await servers.ensure("portato");
+  w.external = null;
+  await time.adjust(10 * MIN);
+  await settle();
+  assert.equal(w.started.length, 0, "never restarted: it was not the station's");
+  // The next session to open finds it gone and starts the station's own; the sessions that were on the other are told.
+  assert.equal(await servers.ensure("portato"), "http://127.0.0.1:41000");
+  assert.equal(w.started.length, 1);
+  assert.deepEqual(w.moved, ["portato"]);
+  await servers.close();
+  assert.ok(!w.started[0]!.server.ended);
+});
+
+test("the station's own server is ended as ever though a person opened theirs meanwhile; theirs is never touched", async () => {
+  const { time, w, servers } = manager();
+  servers.settled();
+  w.users = 1;
+  assert.equal(await servers.ensure("portato"), "http://127.0.0.1:41000");
+  // The person opens theirs: the sessions open and opening go on on the station's own.
+  w.external = 11_434;
+  assert.equal(await servers.ensure("portato"), "http://127.0.0.1:41000");
+  w.users = 0;
+  servers.used();
+  await time.adjust(WARM_MS);
+  await settle();
+  assert.ok(w.started[0]!.server.ended, "the station's own ends five minutes after its last session");
+  // From then on the person's is used.
+  assert.equal(await servers.ensure("portato"), "http://127.0.0.1:11434");
+  assert.equal(w.started.length, 1);
+  await servers.close();
+});
+
+test("one the station never starts (LM Studio) that is not running tells the chat what to open, and is used once it runs", async () => {
+  const { w, servers } = manager({ startable: false });
+  servers.settled();
+  await assert.rejects(servers.ensure("portato"), /LM Studio/);
+  assert.equal(w.started.length, 0, "never started by the station");
+  const view = servers.view("portato", "zh");
+  assert.equal(view?.state, "failed");
+  assert.match(view?.error ?? "", /本地服务/);
+  w.external = 1234;
+  w.users = 1;
+  assert.equal(await servers.ensure("portato"), "http://127.0.0.1:1234");
+  assert.equal(servers.view("portato")?.state, "using");
+  assert.equal(await servers.evictIdle(), 0);
+  await servers.close();
+});
+
+test("Ollama's recipe: the one at 11434 is used where it is Ollama; else `ollama serve` at the station's own port with a 64k context", async () => {
+  const answers: Record<string, { ok: boolean; text: string }> = {};
+  const probe = async (url: string) => answers[url] ?? null;
+  const r = ollama({ probe, exists: async (path) => path === "/opt/homebrew/bin/ollama", dirs: ["/usr/bin", "/opt/homebrew/bin"] });
+  assert.equal(r.id, "ollama-local");
+  assert.equal(await r.missing(), null);
+  assert.deepEqual(r.command!(41_000), { program: "/opt/homebrew/bin/ollama", args: ["serve"], env: { OLLAMA_HOST: "127.0.0.1:41000", OLLAMA_CONTEXT_LENGTH: "65536" } });
+  assert.equal(r.health, "/");
+  assert.equal(await r.external!(), null, "nothing at 11434");
+  // Something else answers there: not taken for Ollama.
+  answers["http://127.0.0.1:11434/"] = { ok: true, text: "hello" };
+  assert.equal(await r.external!(), null);
+  answers["http://127.0.0.1:11434/"] = { ok: true, text: "Ollama is running" };
+  assert.equal(await r.external!(), null, "its greeting alone is not enough");
+  answers["http://127.0.0.1:11434/api/version"] = { ok: true, text: '{"version":"0.40.17"}' };
+  assert.equal(await r.external!(), 11_434);
+  // Not installed, none running: not offered. Running though no binary is found: usable.
+  const none = ollama({ probe: async () => null, exists: async () => false, dirs: [] });
+  assert.equal((await none.missing())?.key, "station.modelServer.notInstalled");
+  assert.equal(await ollama({ probe, exists: async () => false, dirs: [] }).missing(), null);
+});
+
+test("llama.cpp's recipe: `llama-server` as a router over its own cache, tools on, asleep after five minutes idle", async () => {
+  const r = llamaCpp({ exists: async (path) => path === "/usr/local/bin/llama-server", dirs: ["/opt/homebrew/bin", "/usr/local/bin"] });
+  assert.equal(r.id, "llama-cpp");
+  assert.equal(await r.missing(), null);
+  assert.deepEqual(r.command!(41_000), { program: "/usr/local/bin/llama-server", args: ["--host", "127.0.0.1", "--port", "41000", "--jinja", "--sleep-idle-seconds", "300"], env: {} });
+  assert.equal(r.external, undefined, "only one the station starts");
+  assert.equal((await llamaCpp({ exists: async () => false, dirs: ["/opt/homebrew/bin"] }).missing())?.key, "station.modelServer.notInstalled");
+});
+
+test("LM Studio's recipe: its own port, checked to be LM Studio; never started by the station", async () => {
+  const files: Record<string, string> = { "/home/u/.cache/lm-studio/.internal/http-server-config.json": JSON.stringify({ port: 4321 }) };
+  const answers: Record<string, { ok: boolean; text: string }> = {};
+  const r = lmStudio({ home: "/home/u", read: async (path) => files[path] ?? null, probe: async (url) => answers[url] ?? null });
+  assert.equal(r.id, "lmstudio");
+  assert.equal(r.command, undefined, "the station has no command for it");
+  assert.equal(r.closed?.key, "station.modelServer.lmstudioClosed");
+  assert.equal(await r.missing(), null, "installed: it keeps its settings there");
+  assert.equal(await r.external!(), null, "its server is not on");
+  answers["http://127.0.0.1:4321/lmstudio-greeting"] = { ok: true, text: '{"hello":true}' };
+  assert.equal(await r.external!(), null, "another program at its port is not it");
+  answers["http://127.0.0.1:4321/lmstudio-greeting"] = { ok: true, text: '{"lmstudio":true}' };
+  assert.equal(await r.external!(), 4321, "at the port its own settings name");
+  assert.equal((await lmStudio({ home: "/home/v", read: async () => null, probe: async () => null }).missing())?.key, "station.modelServer.notInstalled");
+});
+
+test("the local sources: served, Claude Code alone, LM Studio without tool search; the Ollama of an address by hand is as it was", () => {
+  for (const id of ["ollama-local", "llama-cpp", "lmstudio"]) {
+    const source = find(id)!;
+    assert.ok(source.served && !source.endpointRequired && source.keyOptional, id);
+    const profile = { id, runtime: "claude" as const, home: "/h", model: "m", access: { kind: "api-provider" as const, provider: id } };
+    assert.equal(servedBy(profile), id);
+    assert.deepEqual(profileRuntimes(profile), ["claude"]);
+    const env = profileEnv(servedAt(profile, "http://127.0.0.1:41000"), "claude");
+    assert.equal(env.ANTHROPIC_BASE_URL, "http://127.0.0.1:41000");
+    assert.equal(env.ENABLE_TOOL_SEARCH, id === "lmstudio" ? "false" : undefined, `${id}: LM Studio's /v1/messages refuses tool_reference blocks`);
+    assert.match(shareRefusal({ access: { kind: "api-provider", provider: id } }) ?? "", /this station's sessions alone/);
+  }
+  const byHand = find("ollama")!;
+  assert.ok(!byHand.served && byHand.endpointRequired, "the Ollama of an address typed in is not served");
+  assert.deepEqual(endpoints(byHand, "http://127.0.0.1:11434/v1", undefined), { chat: "http://127.0.0.1:11434/v1" });
+});
+
+// ── review of the local clients ──────────────────────────────────────────────────────────────────────────────────────
+
+test("the port of a server the station started is kept by its runner's id: one whose arguments name none is found again", async () => {
+  const data = mkdtempSync(join(tmpdir(), "runner-ports-"));
+  assert.deepEqual(await modelServers.runnerPorts(data), {}, "none kept yet");
+  await modelServers.keepRunnerPort(data, "model-ollama-local-1a2b3c4d", 41_000);
+  await modelServers.keepRunnerPort(data, "model-portato-5e6f7a8b", 41_001);
+  const kept = await modelServers.runnerPorts(data);
+  // Ollama's port is in its environment alone (`OLLAMA_HOST`): its arguments say nothing of it.
+  assert.equal(modelServers.portOf({ id: "model-ollama-local-1a2b3c4d", args: ["serve"] }, kept), 41_000);
+  assert.equal(modelServers.portOf({ id: "model-portato-5e6f7a8b", args: ["cli.js", "serve", "--port", "8765"] }, kept), 41_001, "what was kept, before its arguments");
+  // One started by a station from before this (nothing kept of it): by its arguments, as before.
+  assert.equal(modelServers.portOf({ id: "model-portato-0000aaaa", args: ["cli.js", "serve", "--port", "8765"] }, kept), 8765);
+  assert.equal(modelServers.portOf({ id: "model-ollama-local-0000aaaa", args: ["serve"] }, kept), null, "no port known: not taken up");
+  // Only the runners alive are kept on.
+  await modelServers.keepRunnerPort(data, "model-portato-9c9c9c9c", 41_002, ["model-portato-9c9c9c9c", "model-portato-5e6f7a8b"]);
+  assert.deepEqual(Object.keys(await modelServers.runnerPorts(data)).sort(), ["model-portato-5e6f7a8b", "model-portato-9c9c9c9c"]);
+});
+
+test("a server started again by itself at another port tells the sessions on the old one", async () => {
+  const { time, w, servers } = manager();
+  servers.settled();
+  w.users = 1;
+  assert.equal(await servers.ensure("portato"), "http://127.0.0.1:41000");
+  await time.adjust(10 * MIN);
+  // It goes, and something else takes its port before it is started again.
+  w.taken.add(41_000);
+  w.started[0]!.server.gone();
+  await settle();
+  await time.adjust(1_000);
+  await settle();
+  assert.equal(w.started.length, 2);
+  assert.equal(w.started[1]!.port, 41_001);
+  assert.deepEqual(w.moved, ["portato"], "the sessions' processes look for it where it no longer is: started again");
+  await servers.close();
+});
+
+test("the station's own server crashes after a person opened theirs: started again it is theirs, and the sessions on the old port are told", async () => {
+  const { time, w, servers } = manager();
+  servers.settled();
+  w.users = 1;
+  assert.equal(await servers.ensure("portato"), "http://127.0.0.1:41000", "the station's own, at its own port");
+  // The person opens their own (it answers at its usual port); the sessions go on on the station's.
+  w.external = 11_434;
+  await time.adjust(10 * MIN);
+  // The station's own goes under them. Started again by itself, the one found is the person's.
+  w.started[0]!.server.gone();
+  await settle();
+  await time.adjust(1_000);
+  await settle();
+  assert.equal(w.started.length, 1, "none of the station's own is started beside the person's");
+  assert.equal(servers.address("portato"), "http://127.0.0.1:11434");
+  assert.deepEqual(w.moved, ["portato"], "the sessions' processes still look at the old port: told, so they are started again");
+  await servers.close();
+});
+
+test("a probe of a server a person runs follows no redirect: what answers elsewhere is not it", async () => {
+  const real = createServer((_req, res) => res.end("Ollama is running"));
+  await new Promise<void>((resolve) => real.listen(0, "127.0.0.1", () => resolve()));
+  const to = `http://127.0.0.1:${(real.address() as AddressInfo).port}/`;
+  const redirecting = createServer((_req, res) => {
+    res.statusCode = 302;
+    res.setHeader("location", to);
+    res.end();
+  });
+  await new Promise<void>((resolve) => redirecting.listen(0, "127.0.0.1", () => resolve()));
+  try {
+    assert.deepEqual(await modelServers.probeAt(to), { ok: true, text: "Ollama is running" });
+    const sent = await modelServers.probeAt(`http://127.0.0.1:${(redirecting.address() as AddressInfo).port}/`);
+    assert.equal(sent?.ok, false, "a redirect is not an answer");
+    assert.ok(!sent?.text.includes("Ollama is running"), "and what it points to is not read");
+  } finally {
+    await new Promise<void>((resolve) => real.close(() => resolve()));
+    await new Promise<void>((resolve) => redirecting.close(() => resolve()));
+  }
+});
+
+test("a server taken up that does not answer is not ended before the sessions of before are taken up", async () => {
+  const kept = new FakeServer();
+  const { time, servers } = manager({ healthy: false, found: [{ process: kept, port: 41_234, startedAt: 1 }] });
+  await servers.takeUp();
+  await settle();
+  // Taking the sessions up takes longer than its two minutes: who is on it is not known yet.
+  await time.adjust(READY_MS * 2);
+  await settle();
+  assert.ok(!kept.ended, "not ended while its sessions are still being taken up");
+  assert.equal(servers.address("portato"), "http://127.0.0.1:41234");
+  // Taken up, nobody on it: ended as any nobody uses.
+  servers.settled();
+  await time.adjust(WARM_MS);
+  await settle();
+  assert.ok(kept.ended);
+  await servers.close();
+});
+
+test("a server with no model says how to get one, each in its own way", () => {
+  const words = (id: string) => tr("zh", modelServers.noModelsKey(id), { name: "X" });
+  assert.match(words("ollama-local"), /ollama pull/);
+  assert.match(words("llama-cpp"), /llama-server -hf/);
+  assert.match(words("lmstudio"), /下载/);
+  assert.match(words("portato"), /下载/);
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"] as const) {
+    for (const id of ["ollama-local", "llama-cpp", "lmstudio"]) assert.notEqual(tr(lang, modelServers.noModelsKey(id), { name: "X" }), modelServers.noModelsKey(id), `${lang} ${id}`);
+  }
+});
+
+test("a runner's port is written down before the runner is started, and none is started where that fails", async () => {
+  const data = mkdtempSync(join(tmpdir(), "runner-ports-"));
+  const r = recipe({ startable: true, missing: null, external: null } as World);
+  const order: string[] = [];
+  const spawned: string[] = [];
+  const spawn = async (id: string) => {
+    // What a station started after a crash would read, were this one to die right here.
+    order.push(`spawn:${JSON.stringify(await modelServers.runnerPorts(data))}`);
+    spawned.push(id);
+    throw new Error("stop here: no real runner in a test");
+  };
+  await assert.rejects(modelServers.startServer(data, r, 41_000, spawn), /stop here/);
+  assert.equal(spawned.length, 1);
+  assert.deepEqual(order, [`spawn:${JSON.stringify({ [spawned[0]!]: 41_000 })}`], "its port was kept before it was started");
+  // Where the record cannot be written, nothing is started.
+  const broken = mkdtempSync(join(tmpdir(), "runner-ports-"));
+  writeFileSync(join(broken, "run"), "not a directory");
+  await assert.rejects(modelServers.startServer(broken, r, 41_000, spawn));
+  assert.equal(spawned.length, 1, "no runner started without its port kept");
+  // A record written for a runner that never came to be (the station died between the two) is let go of as it starts.
+  await modelServers.keepRunnerPort(data, "model-portato-dead0000", 41_009);
+  assert.deepEqual(Object.keys(await modelServers.prunedRunnerPorts(data, ["model-portato-live0000"])), []);
+  assert.deepEqual(await modelServers.runnerPorts(data), {});
+});
+
+test("a station started again knows the address the sessions were last given, a person's too, and tells them when it changes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "model-servers-"));
+  // The sessions are on a person's own (11434) when the station is started again.
+  const before = manager({ external: 11_434 }, dir);
+  before.servers.settled();
+  before.w.users = 1;
+  assert.equal(await before.servers.ensure("portato"), "http://127.0.0.1:11434");
+  await before.servers.close();
+  // The next station: the person has quit theirs meanwhile; a session taken up is still on its address.
+  const after = manager({ users: 1 }, dir);
+  await after.servers.takeUp();
+  after.servers.settled();
+  assert.equal(await after.servers.ensure("portato"), "http://127.0.0.1:41000", "the station's own now");
+  assert.deepEqual(after.w.moved, ["portato"], "the session taken up was given 11434: told");
+  await after.servers.close();
+});
+
+test("with no address on record, sessions taken up on a server count as on another address; a session opening alone does not", async () => {
+  // Sessions taken up are on the server, and nothing says at which address (a station from before kept none).
+  const taken = manager({ users: 1 });
+  await taken.servers.takeUp();
+  taken.servers.settled();
+  await taken.servers.ensure("portato");
+  assert.deepEqual(taken.w.moved, ["portato"], "they cannot be known to be on this address: started again on it");
+  await taken.servers.close();
+  // Nobody was taken up on it: the first session to open is simply given its address.
+  const fresh = manager();
+  await fresh.servers.takeUp();
+  fresh.servers.settled();
+  fresh.w.users = 1;
+  await fresh.servers.ensure("portato");
+  assert.deepEqual(fresh.w.moved, []);
+  await fresh.servers.close();
 });
 
 // ── with the hub: who uses a server is its sessions whose process is up ───────────────────────────────────────────────

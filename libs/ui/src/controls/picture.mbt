@@ -72,7 +72,7 @@ let mono_makers : Array[String] = [
   "anthropic", "openai", "kimi", "xai", "mistral", "xiaomi", "ant-ling", "openrouter", "command-code", "open-design",
   "vercel", "cloudflare", "azure", "groq", "together", "fireworks", "cerebras", "huggingface",
   "nvidia", "baseten", "dsh", "cursor", "devin", "hermes", "pi", "copilot", "github", "kiro", "meta", "stepfun", "tencent",
-  "meituan", "ollama",
+  "meituan", "ollama", "lmstudio", "llamacpp",
 ]
 
 ///|

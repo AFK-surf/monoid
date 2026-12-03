@@ -54,8 +54,139 @@ export type Recipe = {
   name: string;
   /// Why it cannot run on this machine (not installed, not this kind of machine), null when it can.
   missing(): Promise<Words | null>;
-  command(port: number): { program: string; args: string[]; env: Record<string, string> };
+  /// How the station starts one of its own; none for one it never starts (LM Studio: its server is its app's).
+  command?(port: number): { program: string; args: string[]; env: Record<string, string> };
+  /// Where it says it is up (default `/health`).
+  health?: string;
+  /// One a person runs themselves on this machine, where it runs now: the port it answers at, checked to be this
+  /// server and not another program there. Such a one is used as it is: the station never starts, ends, restarts or
+  /// changes anything of it.
+  external?(): Promise<number | null>;
+  /// What a chat is told where none runs and the station starts none: what to open.
+  closed?: Words;
 };
+
+/// What a recipe looks at of this machine (a test's own).
+export type Machine = {
+  /// A GET of an address on this machine: whether it answered well and what it said; null where nothing answers.
+  probe?: (url: string) => Promise<{ ok: boolean; text: string } | null>;
+  exists?: (path: string) => Promise<boolean>;
+  read?: (path: string) => Promise<string | null>;
+  home?: string;
+  /// Where a program is looked for: PATH's directories and Homebrew's fixed places.
+  dirs?: string[];
+};
+
+const machineOf = (m: Machine) => ({
+  probe: m.probe ?? probeAt,
+  exists: m.exists ?? ((path: string) => access(path).then(() => true, () => false)),
+  read: m.read ?? ((path: string) => readFile(path, "utf8").catch(() => null)),
+  home: m.home ?? homedir(),
+  dirs: m.dirs ?? [...(process.env.PATH ?? "").split(":").filter((d) => d !== ""), "/opt/homebrew/bin", "/usr/local/bin"],
+});
+
+/// (No redirect is followed: what answers elsewhere is not the program asked for at this address.)
+export async function probeAt(url: string): Promise<{ ok: boolean; text: string } | null> {
+  try {
+    const response = await profileFetch(url, { signal: AbortSignal.timeout(1_000), redirect: "manual" });
+    return { ok: response.ok, text: await response.text() };
+  } catch {
+    return null;
+  }
+}
+
+/// The first of `dirs` that has program `name`.
+async function programIn(name: string, dirs: string[], exists: (path: string) => Promise<boolean>): Promise<string | null> {
+  for (const dir of dirs) if (await exists(join(dir, name))) return join(dir, name);
+  return null;
+}
+
+/// Ollama on this machine. Its app (or a person's `ollama serve`) answering at its usual port is used as it is. With
+/// none there the station starts `ollama serve` at a port of its own, with the 64k context Claude Code needs
+/// (https://docs.ollama.com/integrations/claude-code): set only for the station's own, a person's is theirs to set, and
+/// one of less still serves (its answers may be cut short). Ollama lets go of a model 5 minutes after its last answer
+/// by itself (`OLLAMA_KEEP_ALIVE`).
+export function ollama(machine: Machine = {}): Recipe {
+  const m = machineOf(machine);
+  const usual = 11_434;
+  let program: string | null = null;
+  const external = async () => {
+    const said = await m.probe(`${address(usual)}/`);
+    if (said === null || !said.ok || !said.text.includes("Ollama is running")) return null;
+    const version = await m.probe(`${address(usual)}/api/version`);
+    try {
+      return version !== null && version.ok && typeof JSON.parse(version.text)?.version === "string" ? usual : null;
+    } catch {
+      return null;
+    }
+  };
+  return {
+    id: "ollama-local",
+    name: "Ollama",
+    health: "/",
+    external,
+    async missing() {
+      program = await programIn("ollama", [...m.dirs, "/Applications/Ollama.app/Contents/Resources"], m.exists);
+      return program !== null || (await external()) !== null ? null : { key: "station.modelServer.notInstalled", args: { name: "Ollama" } };
+    },
+    command: (port) => ({ program: program ?? "ollama", args: ["serve"], env: { OLLAMA_HOST: `127.0.0.1:${port}`, OLLAMA_CONTEXT_LENGTH: "65536" } }),
+  };
+}
+
+/// llama.cpp's `llama-server` with no model named: a router over the models in llama.cpp's own cache (those fetched
+/// with `-hf`), each loaded as it is first asked for by name. `--jinja` for tool calls; asleep (its models let go of)
+/// after 5 minutes idle. Its port is always given: its default changed between versions.
+export function llamaCpp(machine: Machine = {}): Recipe {
+  const m = machineOf(machine);
+  let program: string | null = null;
+  return {
+    id: "llama-cpp",
+    name: "llama.cpp",
+    async missing() {
+      program = await programIn("llama-server", m.dirs, m.exists);
+      return program !== null ? null : { key: "station.modelServer.notInstalled", args: { name: "llama.cpp" } };
+    },
+    command: (port) => ({ program: program ?? "llama-server", args: ["--host", "127.0.0.1", "--port", String(port), "--jinja", "--sleep-idle-seconds", "300"], env: {} }),
+  };
+}
+
+/// LM Studio's local server, which runs inside its app: the station has no process of it to hold, so it starts none
+/// and ends none. It is used where it runs, at the port its own settings name, checked by the greeting its own tools
+/// know it by; where it does not, the chat is told to turn it on.
+export function lmStudio(machine: Machine = {}): Recipe {
+  const m = machineOf(machine);
+  const settings = [join(m.home, ".cache", "lm-studio"), join(m.home, ".lmstudio")].map((home) => join(home, ".internal", "http-server-config.json"));
+  const port = async (): Promise<number | null> => {
+    for (const file of settings) {
+      const text = await m.read(file);
+      if (text === null) continue;
+      try {
+        const kept = JSON.parse(text)?.port;
+        return Number.isInteger(kept) && kept > 0 && kept < 65536 ? kept : 1234;
+      } catch {
+        return 1234;
+      }
+    }
+    return null;
+  };
+  return {
+    id: "lmstudio",
+    name: "LM Studio",
+    closed: { key: "station.modelServer.lmstudioClosed", args: { name: "LM Studio" } },
+    async missing() {
+      return (await port()) !== null ? null : { key: "station.modelServer.notInstalled", args: { name: "LM Studio" } };
+    },
+    async external() {
+      const at = await port();
+      const said = at === null ? null : await m.probe(`${address(at)}/lmstudio-greeting`);
+      try {
+        return said !== null && said.ok && JSON.parse(said.text)?.lmstudio === true ? at : null;
+      } catch {
+        return null;
+      }
+    },
+  };
+}
 
 export const PORTATO_APP = "/Applications/Portato.app";
 
@@ -120,6 +251,9 @@ type Entry = {
   /// nor cold, no session is given its address and none is started beside it.
   state: "cold" | "starting" | "up" | "stopping" | "failed";
   process: ServerProcess | null;
+  /// Up as one a person runs themselves (`Recipe.external`): no process of the station's, nothing of it ever ended,
+  /// restarted or kept warm by the station.
+  external: boolean;
   port: number | null;
   error: Words | null;
   /// The one start every session opening meanwhile waits for.
@@ -130,6 +264,8 @@ type Entry = {
   pressedUntil: number;
   /// What a person asked for that is reading it now (`use`): counted with the sessions on it.
   reading: number;
+  /// Sessions were taken up on it and nothing says at which address (`settled`, `at`).
+  unplaced: boolean;
   /// What the pages were last told of it (`tell`).
   told: string;
   /// How many times in a row it was started again after going under its sessions (`hold`), and the wait before the
@@ -154,12 +290,15 @@ export class ModelServers {
   private ready = false;
   private closed = false;
   private ports: Record<string, number> | null = null;
+  /// The port each server's sessions were last given (`at`), kept so a station started again knows it.
+  private given: Record<string, number> = {};
+  private keeping: Promise<void> = Promise.resolve();
 
   constructor(deps: ModelServersDeps) {
     this.deps = deps;
     this.time = new Fibers("model-servers", deps.clock);
-    for (const recipe of deps.recipes ?? [portato()]) {
-      this.entries.set(recipe.id, { recipe, state: "cold", process: null, port: null, error: null, starting: null, idleOff: null, spares: [], pressedUntil: 0, reading: 0, told: "cold", restarts: 0, restartOff: null, runs: false, looked: null });
+    for (const recipe of deps.recipes ?? [portato(), ollama(), llamaCpp(), lmStudio()]) {
+      this.entries.set(recipe.id, { recipe, state: "cold", process: null, external: false, port: null, error: null, starting: null, idleOff: null, spares: [], pressedUntil: 0, reading: 0, unplaced: false, told: "cold", restarts: 0, restartOff: null, runs: false, looked: null });
     }
   }
 
@@ -180,6 +319,11 @@ export class ModelServers {
     e.pressedUntil = 0;
     if (e.starting) return e.starting;
     return this.begin(e, async () => {
+      // (a person's own is used only while it still runs; gone, the station starts its own where it may, and the
+      // sessions that were on the other are started again)
+      if (e.state === "up" && e.external && (await e.recipe.external?.().catch(() => null)) !== e.port) {
+        this.cold(e);
+      }
       if (e.state === "up" && e.port !== null) return address(e.port);
       // (one being ended is waited for, never joined: a session given its address would be cut off as it goes)
       if (e.state === "stopping" && !(await this.finishEnd(e))) throw new Said(said(e.error ?? this.notEnded(e)));
@@ -279,6 +423,8 @@ export class ModelServers {
   /// Every session a station before this had running is taken up: from here one nobody uses is kept warm, then ended.
   settled() {
     this.ready = true;
+    // Sessions taken up on a server whose address nothing says (none taken up, none on record): `at`.
+    for (const e of this.entries.values()) e.unplaced = e.port === null && this.users(e) > 0;
     this.used();
   }
 
@@ -295,8 +441,11 @@ export class ModelServers {
       }
     }
     if (e.state !== "up") return;
+    // A person's own with nobody of the station's on it is no longer the station's concern: nothing is kept warm,
+    // nothing ended.
+    if (e.external && e.starting === null && this.users(e) === 0) return this.cold(e);
     this.tell(e);
-    if (e.starting !== null || this.users(e) > 0) {
+    if (e.external || e.starting !== null || this.users(e) > 0) {
       this.idleOff(e);
       return;
     }
@@ -336,7 +485,7 @@ export class ModelServers {
   /// Ends one that no session uses, if none does still (looked at again here, in the queue: a session that began to
   /// open meanwhile keeps it). Whether it was ended.
   private async endIdle(e: Entry, why: string): Promise<boolean> {
-    if (e.state !== "up" || e.process === null || e.starting !== null || this.users(e) > 0) return false;
+    if (e.state !== "up" || e.external || e.process === null || e.starting !== null || this.users(e) > 0) return false;
     log.info("agents::model-servers", "ending a model server nobody uses", { server: e.recipe.id, why });
     this.idleOff(e);
     e.state = "stopping";
@@ -370,6 +519,7 @@ export class ModelServers {
 
   private cold(e: Entry) {
     e.process = null;
+    e.external = false;
     e.state = "cold";
     e.error = null;
     this.tell(e);
@@ -382,7 +532,7 @@ export class ModelServers {
     return this.serial(async () => {
       let ended = 0;
       for (const e of this.entries.values()) {
-        if (e.state !== "up" || !this.ready) continue;
+        if (e.state !== "up" || e.external || !this.ready) continue;
         this.idleOff(e);
         if (await this.endIdle(e, "the machine is short of memory")) ended++;
         else e.pressedUntil = this.time.now() + PRESSED_MS;
@@ -403,6 +553,19 @@ export class ModelServers {
     const recipe = e.recipe;
     const missing = await recipe.missing();
     if (missing !== null) return this.failed(e, missing);
+    // One a person runs themselves is used as it is; with none, one the station never starts says what to open.
+    const theirs = (await recipe.external?.().catch(() => null)) ?? null;
+    if (theirs !== null) {
+      e.external = true;
+      e.process = null;
+      this.at(e, theirs);
+      e.state = "up";
+      e.error = null;
+      this.tell(e);
+      return address(theirs);
+    }
+    if (recipe.command === undefined) return this.failed(e, recipe.closed ?? { key: "station.modelServer.notInstalled", args: { name: recipe.name } });
+    e.external = false;
     e.state = "starting";
     e.error = null;
     this.tell(e);
@@ -443,14 +606,15 @@ export class ModelServers {
   private async untilReady(e: Entry, process: ServerProcess, port: number, deadline: number, adopted: boolean): Promise<string> {
     let gone = false;
     void process.exited.then(() => (gone = true));
-    const healthy = this.deps.healthy ?? healthyAt;
+    const healthy = this.deps.healthy ?? ((at: number) => healthyAt(at, e.recipe.health ?? "/health"));
     for (let step = 0; ; step++) {
       if (await healthy(port).catch(() => false)) break;
       // (one that went as it started is told at once, not waited for until the deadline)
       await Promise.resolve();
       if (gone) return this.failed(e, { key: "station.modelServer.exited", args: { name: e.recipe.name, detail: lastLine(process.errors()) } });
       if (this.time.now() >= deadline) {
-        if (adopted && this.users(e) > 0) {
+        // (who is on one taken up is not known until the sessions of before are taken up: not ended before then)
+        if (adopted && (!this.ready || this.users(e) > 0)) {
           log.warn("agents::model-servers", "a model server taken up does not answer, kept for the sessions on it", { server: e.recipe.id, port });
           break;
         }
@@ -468,7 +632,7 @@ export class ModelServers {
   /// started again at the same address, which their processes keep.
   private hold(e: Entry, process: ServerProcess, port: number) {
     e.process = process;
-    e.port = port;
+    this.at(e, port);
     e.state = "up";
     e.error = null;
     this.tell(e);
@@ -520,28 +684,47 @@ export class ModelServers {
   private async portFor(e: Entry): Promise<number> {
     const ports = await this.readPorts();
     const kept = ports[e.recipe.id];
+    // (the sessions of before were started with the port kept: what `at` compares the next address with)
+    if (e.port === null && kept !== undefined) e.port = kept;
     const free = this.deps.portFree ?? portFree;
     if (kept !== undefined && (await free(kept))) return kept;
     const port = await (this.deps.freePort ?? freePort)();
     ports[e.recipe.id] = port;
     await this.writePorts(ports);
-    if (kept !== undefined) {
-      log.warn("agents::model-servers", "a model server's port is taken by something else, another chosen", { server: e.recipe.id, was: kept, port });
-      this.deps.moved?.(e.recipe.id);
-    }
+    if (kept !== undefined) log.warn("agents::model-servers", "a model server's port is taken by something else, another chosen", { server: e.recipe.id, was: kept, port });
     return port;
+  }
+
+  /// Server `e` answers at `port` from here. Where that is not where it last did (another port chosen, the station's
+  /// own in place of a person's or the other way), the sessions started with the old address are told (`moved`):
+  /// whatever brought the new one, a session's opening or a start by itself.
+  private at(e: Entry, port: number) {
+    const before = e.port;
+    e.port = port;
+    // (sessions taken up on it with no address on record cannot be known to be on this one: as if it had changed)
+    if (before === null ? e.unplaced : before !== port) this.deps.moved?.(e.recipe.id);
+    e.unplaced = false;
+    if (this.given[e.recipe.id] === port) return;
+    this.given[e.recipe.id] = port;
+    this.keeping = this.keeping
+      .then(async () => this.writePorts(await this.readPorts()))
+      .catch((error) => log.warn("agents::model-servers", "the address a model server's sessions were given was not kept", { server: e.recipe.id, error: String(error) }));
   }
 
   private portsFile() {
     return join(this.deps.data, "run", "model-servers.json");
   }
 
+  /// What is kept of the servers' ports (`<data>/run/model-servers.json`): by server, the port the station's own
+  /// listens at (chosen once, used again); under `at`, the port its sessions were last given, a person's own too.
   private async readPorts(): Promise<Record<string, number>> {
     if (this.ports !== null) return this.ports;
+    const valid = (port: unknown): port is number => Number.isInteger(port) && (port as number) > 0 && (port as number) < 65536;
     const ports: Record<string, number> = {};
     try {
-      const read = JSON.parse(await readFile(this.portsFile(), "utf8"));
-      for (const [id, port] of Object.entries(read ?? {})) if (Number.isInteger(port) && (port as number) > 0 && (port as number) < 65536) ports[id] = port as number;
+      const read = JSON.parse(await readFile(this.portsFile(), "utf8")) ?? {};
+      for (const [id, port] of Object.entries(read)) if (valid(port)) ports[id] = port;
+      for (const [id, port] of Object.entries(read.at ?? {})) if (valid(port)) this.given[id] = port;
     } catch {}
     return (this.ports = ports);
   }
@@ -549,7 +732,7 @@ export class ModelServers {
   private async writePorts(ports: Record<string, number>) {
     const file = this.portsFile();
     await mkdir(join(this.deps.data, "run"), { recursive: true });
-    await writeFile(`${file}.tmp`, JSON.stringify(ports), { mode: 0o600 });
+    await writeFile(`${file}.tmp`, JSON.stringify({ ...ports, at: this.given }), { mode: 0o600 });
     await rename(`${file}.tmp`, file);
   }
 
@@ -561,7 +744,10 @@ export class ModelServers {
   takeUp(): Promise<void> {
     return this.serial(async () => {
       const found = this.deps.found ?? ((r: Recipe) => foundServers(this.deps.data, r));
+      await this.readPorts();
       for (const e of this.entries.values()) {
+        // (where the sessions of before were last given it, a person's own too: what a new address is compared with)
+        if (e.port === null) e.port = this.given[e.recipe.id] ?? null;
         // (whether it can run here is known before the pages first ask: `offered` answers at once, right)
         e.runs = (await e.recipe.missing().catch(() => undefined)) === null;
         e.looked = this.time.now();
@@ -591,6 +777,7 @@ export class ModelServers {
     if (this.closed) return;
     this.closed = true;
     await this.queue.catch(() => undefined);
+    await this.keeping;
     for (const e of this.entries.values()) {
       this.idleOff(e);
       this.restartOff(e);
@@ -604,8 +791,8 @@ export class ModelServers {
 
 const lastLine = (text: string) => text.trim().split("\n").at(-1)?.slice(0, 300) ?? "";
 
-async function healthyAt(port: number): Promise<boolean> {
-  const response = await profileFetch(`${address(port)}/health`, { signal: AbortSignal.timeout(2_000) });
+async function healthyAt(port: number, path: string): Promise<boolean> {
+  const response = await profileFetch(`${address(port)}${path}`, { signal: AbortSignal.timeout(2_000) });
   return response.ok;
 }
 
@@ -640,25 +827,78 @@ const runnerPrefix = (recipe: Recipe) => `model-${recipe.id}-`;
 /// through one), and what its recipe sets.
 const serverEnv = (recipe: Record<string, string>): Record<string, string> => ({ ...Object.fromEntries(Object.entries(startEnv()).filter(([name]) => !machineProxy(name))), ...recipe });
 
-async function startServer(data: string, recipe: Recipe, port: number): Promise<ServerProcess> {
+/// Starts a server's runner. Its port is kept by its id before it is started, so a station started after a crash at
+/// any moment finds it; where that cannot be written, none is started. `spawn`: a test's own.
+export async function startServer(data: string, recipe: Recipe, port: number, spawn?: (id: string) => Promise<RunnerInfo>): Promise<ServerProcess> {
+  if (recipe.command === undefined) throw new Error(`${recipe.name} is not the station's to start`);
   const { program, args, env } = recipe.command(port);
   const dir = modelRunnersDir(data);
   await mkdir(dir, { recursive: true });
-  const info = await startRunner(data, `${runnerPrefix(recipe)}${randomBytes(4).toString("hex")}`, program, args, serverEnv(env), homedir(), undefined, dir);
+  const id = `${runnerPrefix(recipe)}${randomBytes(4).toString("hex")}`;
+  await keepRunnerPort(data, id, port);
+  const info = await (spawn ?? ((runner) => startRunner(data, runner, program, args, serverEnv(env), homedir(), undefined, dir)))(id);
   return attached(info);
 }
 
 /// The server's runners alive, each attached to.
 async function foundServers(data: string, recipe: Recipe): Promise<Found[]> {
   const found: Found[] = [];
-  for (const info of await liveRunners(data, { dir: modelRunnersDir(data) })) {
+  const live = await liveRunners(data, { dir: modelRunnersDir(data) });
+  // (a port written for a runner that never came to be, or is gone, is let go of)
+  const ports = await prunedRunnerPorts(data, live.map((r) => r.id)).catch(() => runnerPorts(data));
+  for (const info of live) {
     if (!info.id.startsWith(runnerPrefix(recipe)) || !(await listeningSoon(info))) continue;
-    const port = Number(info.args[info.args.indexOf("--port") + 1]);
-    if (!info.args.includes("--port") || !Number.isInteger(port) || port <= 0) continue;
+    const port = portOf(info, ports);
+    if (port === null) continue;
     found.push({ process: attached(info), port, startedAt: info.startedAt });
   }
   return found;
 }
+
+/// The port each model server's runner was started at, by its runner's id: a server's port may be in its environment
+/// alone (Ollama's `OLLAMA_HOST`), which its runner's record does not keep.
+const runnerPortsFile = (data: string) => join(data, "run", "model-runner-ports.json");
+
+export async function runnerPorts(data: string): Promise<Record<string, number>> {
+  const ports: Record<string, number> = {};
+  try {
+    for (const [id, port] of Object.entries(JSON.parse(await readFile(runnerPortsFile(data), "utf8")) ?? {})) if (Number.isInteger(port) && (port as number) > 0 && (port as number) < 65536) ports[id] = port as number;
+  } catch {}
+  return ports;
+}
+
+/// Runner `id` listens at `port`; `alive`: the runners there are now, the others' ports let go of.
+export async function keepRunnerPort(data: string, id: string, port: number, alive?: readonly string[]) {
+  const kept = await runnerPorts(data);
+  const ports = Object.fromEntries(Object.entries(kept).filter(([runner]) => alive === undefined || alive.includes(runner)));
+  ports[id] = port;
+  await mkdir(join(data, "run"), { recursive: true });
+  await writeFile(`${runnerPortsFile(data)}.tmp`, JSON.stringify(ports), { mode: 0o600 });
+  await rename(`${runnerPortsFile(data)}.tmp`, runnerPortsFile(data));
+}
+
+/// The ports kept, less those of runners not among `alive`, written back where that let any go.
+export async function prunedRunnerPorts(data: string, alive: readonly string[]): Promise<Record<string, number>> {
+  const kept = await runnerPorts(data);
+  const ports = Object.fromEntries(Object.entries(kept).filter(([runner]) => alive.includes(runner)));
+  if (Object.keys(ports).length !== Object.keys(kept).length) {
+    await writeFile(`${runnerPortsFile(data)}.tmp`, JSON.stringify(ports), { mode: 0o600 });
+    await rename(`${runnerPortsFile(data)}.tmp`, runnerPortsFile(data));
+  }
+  return ports;
+}
+
+/// The port a runner's server listens at: the one kept for it, else (one started before ports were kept) the `--port`
+/// of its arguments; none known: null.
+export function portOf(info: { id: string; args: string[] }, kept: Record<string, number>): number | null {
+  if (kept[info.id] !== undefined) return kept[info.id]!;
+  const named = Number(info.args[info.args.indexOf("--port") + 1]);
+  return info.args.includes("--port") && Number.isInteger(named) && named > 0 ? named : null;
+}
+
+/// What a person is told where a server has no model: how to get one, in that server's own way.
+export const noModelsKey = (id: string): string =>
+  id === "ollama-local" ? "station.modelServer.noModels.ollama" : id === "llama-cpp" ? "station.modelServer.noModels.llamaCpp" : id === "lmstudio" ? "station.modelServer.noModels.lmStudio" : "station.modelServer.noModels";
 
 /// The most of a server's errors kept to say why it went.
 const ERRORS_KEPT = 2_000;
