@@ -472,13 +472,13 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.transcript?.ended(this.sessionId, outcome);
   }
 
-  async prompt(text: string) {
+  async prompt(text: string, options?: { resend?: boolean }) {
     this.startable();
     const owner = `${PROMPT}${uuid()}`;
     this.#pendingPrompt = text;
     this.turn.busy = true;
     this.turn.owner = owner;
-    this.proc.say("acpPrompt", { owner, ...(this.transcript !== null ? { text } : {}) });
+    this.proc.say("acpPrompt", options?.resend ? { owner, resend: true } : { owner, ...(this.transcript !== null ? { text } : {}) });
     this.proc.write(rpc(owner, "session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text: this.promptText(text) }] }));
     this.#stalled = false;
     this.#calls.clear();

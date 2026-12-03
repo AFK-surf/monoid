@@ -2257,7 +2257,7 @@ pub fn ActorsGen::start_turn_k(
             if kind != "model_retry" {
               a.model_unsupported_tried = []
             }
-            if kind != "stall_retry" && a.overloads == 0 {
+            if kind != "stall_retry" && kind != "stall_resend" && a.overloads == 0 {
               a.stall_retries = 0
               a.stall_reopens = 0
             }
@@ -2914,7 +2914,15 @@ fn ActorsGen::start_turn_send_prompt_k(
                     effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
                     effect::Exit::Succeeded(_) => {
                       let drained_notices = drain_notices(a, notices_taken)
-                      self.agent_do_k(a, agent, "prompt", [sessions_core::jstr(prompt)], fn(
+                      let prompt_args = if kind == "stall_resend" {
+                        [
+                          sessions_core::jstr(prompt),
+                          base_codec::json_obj([("resend", sessions_core::jbool(true))]),
+                        ]
+                      } else {
+                        [sessions_core::jstr(prompt)]
+                      }
+                      self.agent_do_k(a, agent, "prompt", prompt_args, fn(
                         ex_p : effect::Exit[base_codec::Json],
                       ) -> Unit {
                         match ex_p {
@@ -3021,7 +3029,7 @@ fn ActorsGen::start_turn_send_prompt_k(
                                             a,
                                             ag2,
                                             "prompt",
-                                            [sessions_core::jstr(prompt)],
+                                            prompt_args,
                                             fn(ex_p2 : effect::Exit[base_codec::Json]) -> Unit {
                                               match ex_p2 {
                                                 // Do not call `markUndelivered` when the 2nd prompt is
@@ -3312,6 +3320,7 @@ pub fn ActorsGen::begin_turn_k(
             open_tools: [],
           })
           a.turn_had_output = false
+          a.turn_stall_retries_start = a.stall_retries
           a.deferred_end = None
           a.warm = false
           a.phase = "running"
@@ -5619,11 +5628,11 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                                                     ("maxReopens", sessions_core::jint(STALL_RETRY_TOTAL_MOST)),
                                                   ],
                                                 )
-                                                let launch_retry = fn(retry_text : String) -> Unit {
+                                                let launch_retry = fn(retry_kind : String, retry_text : String) -> Unit {
                                                   if self.gen.counters.max_concurrent_turns > 0 &&
                                                   self.active_turn_slots() > self.gen.counters.max_concurrent_turns {
                                                     a.queued_retry = Some(QueuedRetry::{
-                                                      kind: "stall_retry",
+                                                      kind: retry_kind,
                                                       text: retry_text,
                                                       by: t.by,
                                                       codex_retried: t.codex_retried,
@@ -5636,13 +5645,13 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                                                   }
                                                   self.start_turn_k(
                                                     a,
-                                                    "stall_retry",
+                                                    retry_kind,
                                                     retry_text,
                                                     t.by,
                                                     None,
-                                                    false,
-                                                    0,
                                                     t.passive,
+                                                    0,
+                                                    false,
                                                     fn(ex_st : effect::Exit[Unit]) -> Unit {
                                                       match ex_st {
                                                         effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -5663,13 +5672,13 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                                                   )
                                                 }
                                                 if !a.turn_had_output && t.tools_count == 0 && a.turn_text.length() > 0 {
-                                                  launch_retry(a.turn_text)
+                                                  launch_retry("stall_resend", a.turn_text)
                                                 } else {
                                                   self.words_k(a, "GO_ON_AFTER_STALL", [], fn(ex_w : effect::Exit[String]) -> Unit {
                                                     match ex_w {
                                                       effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                                                       effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                                      effect::Exit::Succeeded(words) => launch_retry(words)
+                                                      effect::Exit::Succeeded(words) => launch_retry("stall_retry", words)
                                                     }
                                                   })
                                                 }

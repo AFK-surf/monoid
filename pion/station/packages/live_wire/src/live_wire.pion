@@ -209,10 +209,6 @@ pub fn live(e : js_json::JValue) -> js_json::JValue {
   obj([("type", jstr("live")), ("event", e)])
 }
 
-pub fn live_guarded(e : js_json::JValue) -> js_json::JValue {
-  obj([("type", jstr("live")), ("event", e), ("guarded", js_json::JValue::Bool(true))])
-}
-
 /// A turn's failed outcome (runtime.ts `TurnOutcome`).
 pub fn failed(reason : String, message : String) -> js_json::JValue {
   obj([

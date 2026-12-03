@@ -49,7 +49,7 @@ export type RuntimeEvent =
   | { type: "toolsLost"; why: string }
   /// It compacted its context (on its own as it filled, or asked for by hand): what it had read is now a summary.
   | { type: "compacted" }
-  | { type: "live"; event: LiveEvent; guarded?: boolean };
+  | { type: "live"; event: LiveEvent };
 
 export type Profile = {
   id: string;
@@ -113,7 +113,7 @@ export interface AgentSession {
   runtimeUpdateMatchesStation?(): Promise<boolean>;
   busy(): boolean;
   /// Starts a turn. Fails when a turn is already running (or the runtime cannot take one as it is).
-  prompt(text: string): Promise<void>;
+  prompt(text: string, options?: { resend?: boolean }): Promise<void>;
   /// Adds input to the running turn. False when nothing is running or the turn cannot take it.
   steer(text: string): Promise<boolean>;
   /// Moves the tool calls the running turn waits on to the background (Claude's ctrl+b); nothing for a runtime that

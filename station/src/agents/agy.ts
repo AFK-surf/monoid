@@ -1565,11 +1565,11 @@ export class AgySession extends AcpSession {
 
   /// Refreshes hard-linked `.agent/skills/<name>/SKILL.md` entries before sending a turn so atomic renames to shared
   /// skills never leave a warm Antigravity CLI session reading a stale inode.
-  override async prompt(text: string) {
+  override async prompt(text: string, options?: { resend?: boolean }) {
     if (!this.turn.closed && !this.turn.busy && this.#skillsDir !== undefined) {
       await refreshAgySkillLinks(this.#cwd, this.#skillsDir).catch(() => {});
     }
-    return super.prompt(text);
+    return super.prompt(text, options);
   }
 
   /// Into the running turn: Antigravity CLI immediately resolves the superseded prompt and finishes on the new one.

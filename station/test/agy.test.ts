@@ -663,6 +663,9 @@ test("hub automatically reopens and continues silently stalled agy turns (zero-o
     assert.ok(prompts()[1]!.includes("zero-output-check"), "zero-output stall resends original prompt");
     assert.equal(prompts()[1]!.includes(GO_ON_AFTER_STALL), false, "zero-output stall does not use GO_ON_AFTER_STALL");
     assert.equal(chat.texts().some((t) => t.includes("heard nothing") || t.includes("网络")), false);
+    const sid0 = store.listSessions()[0]!.runtimeSessionId!;
+    const t0Entries = readFileSync(transcriptPath("agy", home, sid0)!, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(t0Entries.filter((e) => e.type === "user" && String(e.text).includes("zero-output-check")).length, 1, "zero-output resend does not duplicate user line in kept transcript");
 
     // 2. Mid-turn silent stall after output: killed at AGY_STALL_MS, reopened via session/load, prompted GO_ON_AFTER_STALL.
     const chunksMidBefore = heardFirstChunks;
@@ -776,6 +779,88 @@ test("hub stall recovery ignores agy session/load ghost history replay and still
     await until(() => !store.listSessions()[0]!.running && chat.texts().some((t) => t.includes("heard nothing") || t.includes("4 minutes")));
     await hubSettle();
     assert.equal(opens(), 3, "blackholed upstream with ghost load replay stops after STALL_RETRY_MOST (2) reopens");
+    const sidR = store.listSessions()[0]!.runtimeSessionId!;
+    const trEntries = readFileSync(transcriptPath("agy", home, sidR)!, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(trEntries.filter((e) => e.type === "user" && String(e.text).includes("replay-blackhole-check")).length, 1, "zero-output stall resends + ghost replay write only one user line in kept transcript");
+  } finally {
+    await hub.shutdown();
+    await driver.shutdown();
+    await until(() => closedSessions >= openedSessions);
+    store.close();
+  }
+});
+
+test("hub stall recovery does not re-run a real tool that completed within 5s of session/load before stalling", async () => {
+  const { Hub } = await import("../src/sessions/hub.ts");
+  const { InternalChat } = await import("../src/sessions/internal.ts");
+  const { FakeChat, message, settle: hubSettle } = await import("./hub-fakes.ts");
+  const { GO_ON_AFTER_STALL } = await import("../src/agents/instructions.ts");
+  const hubDir = mkdtempSync(join(data, "hub-stall-realtool-"));
+  const dump = join(hubDir, "dump");
+  const home = join(hubDir, "homes", "ag");
+  mkdirSync(home, { recursive: true });
+  const raw = {
+    askToName: false,
+    profiles: [
+      {
+        id: "ag",
+        runtime: "agy",
+        home,
+        access: { kind: "api-provider", provider: "google", key: "gemini-key" },
+        env: { PATH: fake, FAKE_DUMP: dump },
+      },
+    ],
+    connects: [{ id: "cl", bind: { runtime: "agy" } }],
+  };
+  const cfg = hubConfig(raw, hubDir);
+  const store = Store.open(join(hubDir, "stillfail.db"));
+  const chat = new FakeChat("UBOT");
+  const time = testClock();
+  const driver = new AgyDriver({ data: hubDir, clock: time.clock });
+  let openedSessions = 0;
+  let closedSessions = 0;
+  const open = driver.open.bind(driver);
+  driver.open = (options, events) => {
+    openedSessions++;
+    return open(options, (event) => {
+      if (event.type === "closed") closedSessions++;
+      events(event);
+    });
+  };
+  const hub = new Hub({ config: () => cfg, store, chats: (id) => (id === "cl" ? chat : undefined), drivers: [driver], mcpUrl: "http://127.0.0.1:1/mcp", internal: new InternalChat() });
+  hub.skillsLinker = async () => "";
+  try {
+    cfg.maxNudges = 0;
+    const safeRpc = () => {
+      try { return rpc(dump); } catch { return []; }
+    };
+    const opens = () => safeRpc().filter((m) => m.method === "initialize").length;
+    const prompts = () => safeRpc().filter((m) => m.method === "session/prompt").map((m) => m.params.prompt[0].text as string);
+
+    // 1. Initial prompt stalls with zero output; reopened session has NO replay and executes a real tool within <5s before stalling.
+    writeFileSync(dump + ".deaf-silent-times", "1");
+    writeFileSync(dump + ".tool-then-deaf", "1");
+    await hub.accept("cl", message({ text: "append-once-side-effect" }));
+    await until(() => opens() === 1 && prompts().length === 1);
+    await settle(20);
+
+    // Stall #1 (zero output) -> Reopen #1 resends original prompt; fake executes real tool once (<5s) and stalls.
+    await time.adjust(AGY_STALL_MS);
+    await until(() => opens() === 2 && prompts().length === 2 && existsSync(dump + ".tool-runs"));
+    await settle(20);
+    assert.ok(prompts()[1]!.includes("append-once-side-effect"), "zero-output stall resends original prompt");
+
+    // Stall #2 (after real fast tool completed) -> Reopen #2 MUST send GO_ON_AFTER_STALL, NOT resend original prompt.
+    await time.adjust(AGY_STALL_MS);
+    await until(() => opens() === 3 && prompts().length === 3 && !store.listSessions()[0]!.running);
+    await hubSettle();
+    assert.ok(prompts()[2]!.includes(GO_ON_AFTER_STALL), "after real tool completed within 5s of session/load, next reopen continues with GO_ON_AFTER_STALL");
+    assert.equal(prompts()[2]!.includes("append-once-side-effect"), false, "never resends original instruction after a real tool ran");
+    const runs = readFileSync(dump + ".tool-runs", "utf8").trim().split("\n").filter(Boolean);
+    assert.equal(runs.length, 1, "side-effect tool executed exactly once");
+    const sid = store.listSessions()[0]!.runtimeSessionId!;
+    const entries = readFileSync(transcriptPath("agy", home, sid)!, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(entries.filter((e) => e.type === "user" && String(e.text).includes("append-once-side-effect")).length, 1, "only one user line in kept transcript");
   } finally {
     await hub.shutdown();
     await driver.shutdown();

@@ -827,6 +827,7 @@ export class AcpReference {
   session = "";
   loading = true;
   private loadReplayGuard = false;
+  private stageKept = false;
   private guardStartedAt: number | null = null;
   private stagedKept: Json[] = [];
   live = new LiveFromAcp();
@@ -845,20 +846,28 @@ export class AcpReference {
   }
 
   opened(resumed = false) {
-    if (this.loading && this.flavor === "agy" && resumed) this.loadReplayGuard = true;
+    if (this.loading && this.flavor === "agy" && resumed) {
+      this.loadReplayGuard = true;
+      this.stageKept = true;
+    }
     this.loading = false;
   }
 
   private emitKept(line: Json, events: Json[]) {
-    if (this.loadReplayGuard && this.guardStartedAt !== null) this.stagedKept.push({ type: "kept", line });
+    if (this.stageKept && this.guardStartedAt !== null) this.stagedKept.push({ type: "kept", line });
     else events.push({ type: "kept", line });
   }
 
-  private flushStaged(events: Json[]) {
+  private flushStagedKept(events: Json[]) {
     for (const e of this.stagedKept) events.push(e);
     this.stagedKept = [];
-    this.loadReplayGuard = false;
+    this.stageKept = false;
     this.guardStartedAt = null;
+  }
+
+  private flushStaged(events: Json[]) {
+    this.flushStagedKept(events);
+    this.loadReplayGuard = false;
   }
 
   private normalized(update: Json) {
@@ -909,18 +918,17 @@ export class AcpReference {
       return;
     }
     if (!this.turn.busy && turnStep(update) && !this.unprompted(events)) return;
-    if (this.loadReplayGuard) {
-      if (this.guardStartedAt !== null && this.now() - this.guardStartedAt >= 5000) this.flushStaged(events);
+    if (this.stageKept) {
+      if (this.guardStartedAt !== null && this.now() - this.guardStartedAt >= 5000) this.flushStagedKept(events);
       else if (this.guardStartedAt === null && this.turn.busy) this.guardStartedAt = this.now();
-      if (update?.sessionUpdate === "usage_update") this.flushStaged(events);
     }
+    if (this.loadReplayGuard && update?.sessionUpdate === "usage_update") this.flushStaged(events);
     const done = this.track(update);
     if (update?.sessionUpdate === "agent_message_chunk") {
       if (typeof update.content?.text === "string") this.saidLast += update.content.text;
     } else if (turnStep(update)) this.saidLast = "";
     this.take(update, done, events);
-    const guarded = this.loadReplayGuard && this.guardStartedAt !== null;
-    for (const event of this.live.feed(update)) events.push(guarded ? { ...live(event), guarded: true } : live(event));
+    for (const event of this.live.feed(update)) events.push(live(event));
     if (update?.sessionUpdate === "usage_update") events.push({ type: "usage", update, owner: this.turn.owner });
     if (done !== null && done.failed && stationTool(done.name) && unreachable(done.text)) events.push({ type: "toolsLost", why: chars(done.text, 300) });
   }
@@ -995,11 +1003,12 @@ export class AcpReference {
     if (failed !== null) outcome = { kind: "failed", reason: failed, message: chars(said.slice(said.lastIndexOf("\n") + 1).trim(), 1000) };
     if (this.flavor === "agy" && this.loadReplayGuard && !this.turn.aborting && this.turn.steering.length === 0 && outcome.kind === "completed" && !hasTurnUsage(answer)) {
       this.loadReplayGuard = false;
+      this.stageKept = false;
       this.guardStartedAt = null;
       this.stagedKept = [];
       this.said = null;
       this.calls.clear();
-      for (const event of this.live.ended()) events.push({ ...live(event), guarded: true });
+      for (const event of this.live.ended()) events.push(live(event));
       for (const event of this.live.prompted()) events.push(live(event));
       this.turn.busy = true;
       events.push({ type: "loadReplay", id });
@@ -1025,7 +1034,7 @@ export class AcpReference {
     this.saidLast = "";
     this.turn.owner = owner;
     this.user(text, false, events);
-    if (this.loadReplayGuard) this.guardStartedAt = this.now();
+    if (this.stageKept) this.guardStartedAt = this.now();
     for (const event of this.live.prompted()) events.push(live(event));
     return events;
   }
@@ -1035,6 +1044,7 @@ export class AcpReference {
     this.turn.busy = true;
     this.saidLast = "";
     this.turn.owner = owner;
+    if (this.stageKept) this.guardStartedAt = this.now();
     for (const event of this.live.prompted()) events.push(live(event));
     return events;
   }

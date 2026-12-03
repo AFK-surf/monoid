@@ -176,6 +176,7 @@ pub struct Actor {
   pub mut last_said : String
   pub mut turn_text : String
   pub mut turn_had_output : Bool
+  pub mut turn_stall_retries_start : Int
   pub mut posted : Bool
   pub mut stop_requested : Bool
   pub mut resume_lost : Bool
@@ -730,6 +731,7 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         last_said: "",
         turn_text: "",
         turn_had_output: false,
+        turn_stall_retries_start: 0,
         posted: false,
         stop_requested: false,
         resume_lost: false,
@@ -1288,21 +1290,8 @@ pub fn ActorsGen::routed(
         } else if ev_type == "turnStarted" {
           Some(filter_obj_fields(fields, ["turn", "turnId", "from", "to"], None, None))
         } else if ev_type == "live" {
-          let guarded = match sessions_core::jget(event, "guarded") {
-            Some(base_codec::Json::Bool(true)) => true
-            _ => false
-          }
           match live_for_actor(sessions_core::field_of(event, "event")) {
-            Some(ev) => {
-              let out : Array[(String, base_codec::Json)] = [
-                ("type", sessions_core::jstr("live")),
-                ("event", ev),
-              ]
-              if guarded {
-                out.push(("guarded", sessions_core::jbool(true)))
-              }
-              Some(base_codec::json_obj(out))
-            }
+            Some(ev) => Some(base_codec::json_obj([("type", sessions_core::jstr("live")), ("event", ev)]))
             None => None
           }
         } else if ev_type == "renew" || ev_type == "kept" || ev_type == "answered" || ev_type == "usage" || ev_type == "rateLimit" {

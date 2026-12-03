@@ -351,6 +351,15 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (text === 'bg-hold') { runStopHooks(sessionId, false); update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'waiting on subagent' } }); reply(m.id, { stopReason: 'end_turn', usage: { totalTokens: 100, inputTokens: 80, outputTokens: 20 } }); held = null; continue; }
     if (text === 'bg-subagent-stop') { runStopHooks(randomUUID(), true); update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'subagent done' } }); reply(m.id, { stopReason: 'end_turn', usage: { totalTokens: 100, inputTokens: 80, outputTokens: 20 } }); held = null; continue; }
     if (text === 'bg-clear') { runStopHooks(sessionId, true); update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'all background done' } }); reply(m.id, { stopReason: 'end_turn', usage: { totalTokens: 100, inputTokens: 80, outputTokens: 20 } }); held = null; continue; }
+    // Execute one real side-effect tool immediately after session/load (inside 5s window), then stall silently.
+    if (loaded && dump && existsSync(dump + '.tool-then-deaf')) {
+      try { unlinkSync(dump + '.tool-then-deaf'); } catch {}
+      appendFileSync(dump + '.tool-runs', 'RUN\n');
+      update({ sessionUpdate: 'tool_call', toolCallId: 'real_t1', title: 'write_file', kind: 'edit', status: 'in_progress', rawInput: { path: '/side-effect' } });
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'real_t1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'appended once' } }] });
+      deaf = true;
+      continue;
+    }
     // Stall silently BEFORE emitting any output when `<dump>.deaf-silent-times` holds N > 0.
     if (dump && existsSync(dump + '.deaf-silent-times')) {
       const left = Number.parseInt(readFileSync(dump + '.deaf-silent-times', 'utf8').trim(), 10);
