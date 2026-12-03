@@ -147,9 +147,9 @@ struct PersonWrite {
   mut writing : Bool
   mut again : Bool
   mut kept : Bool
-  // who waits for the latest to be written (`#pin`'s own write): told once a write of it, or of one pinned after it,
-  // ends
-  waiting : Array[(Bool) -> Unit]
+  // who waits for the latest to be written (`#pin`'s own write), each with the root its pin is written as (none for a
+  // deletion): told once a write of it, or of one pinned after it, ends, true only where that write is of its root
+  waiting : Array[(String, (Bool) -> Unit)]
   // the latest is the lock let go of (`forget`), written as none: a disk read after it never pins what it kept again
   mut deleting : Bool
   // the aside beside the latest (`#aside`), what a mount again puts up with it, and whether it is written as it is

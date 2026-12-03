@@ -1001,3 +1001,93 @@ test "personal lock R13: a pin whose chain goes on while its aside is written is
   lw_must(got == [true], "told as what went on from it is written")
   lw_must(kept[kept.length() - 1] == ("u-alice", 3), "what went on written")
 }
+
+test "personal lock R14: a restart whose chain goes on, the same root, while its aside is written is told it was written" {
+  let rt = effect::Runtime::new()
+  let mine = lw_seed(1412)
+  let h = PlHost::new(mine)
+  let kept : Array[(String, Int)] = []
+  let st = LwStation::new(rt)
+  let core = pl_core(rt, "pl-r14-goes-on", h, st, kept)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let other = lw_seed(1413)
+  let old = pl_genesis(other, None)
+  pl_pin(core, [old])
+  core.person_lock_aside = [form_to_codec(lw_person_add(other, "u-alice", 1, lw_hash(old), lw_seed(1414)))]
+  h.hold.push(personal_aside_key("u-alice"))
+  let _ = lw_call(core, 1401, "lock.restartOwn", "{\"workspace\":\"" + LW_WS + "\"}")
+  cloud.reply(200, base_codec::json_obj([]))
+  st.reply_any(200, "{}")
+  let _ = rt.run_ready()
+  lw_must(h.held.length() == 1, "the restart's aside's write out")
+  let n = codec_to_form(core.person_lock_entries[0])
+  // (the new root goes on meanwhile)
+  let e = lw_person_add(mine, "u-alice", 1, lw_hash(n), lw_seed(1415))
+  let _ = core.load_person_lock_json_inner(lw_codec([n, e]), "u-alice", false)
+  core.keep_person_lock_pinned("u-alice")
+  h.hold.clear()
+  (h.held[0])()
+  let _ = rt.run_ready()
+  lw_must(lw_ok(lw_frame(lw_frames(core), 1401)), "the restart told it was written")
+  lw_must(kept[kept.length() - 1] == ("u-alice", 2), "what went on from the new root written")
+  lw_must(core.lock_writes.personal.cloud_genesis is None && !h.kv.contains(personal_genesis_key("u-alice")), "its genesis let go of")
+}
+
+test "personal lock R14: a restart and forget waiting on the old root's write: the deletion written, only forget told so" {
+  let rt = effect::Runtime::new()
+  let h = PlHost::new(lw_seed(1422))
+  let kept : Array[(String, Int)] = []
+  let st = LwStation::new(rt)
+  let (core, o0) = r13_forget_core(rt, "pl-r14-restart-forget", h, st, kept)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let written : Array[Array[base_codec::Json]] = []
+  let held : Array[(Bool) -> Unit] = []
+  core.set_on_person_lock_pinned(fn(_s : String, es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+    written.push(es)
+    held.push(done)
+  })
+  // (the old root goes on, its write out)
+  let o1 = lw_person_add(lw_seed(1323), "u-alice", 1, lw_hash(o0), lw_seed(1424))
+  let got_pin : Array[Bool] = []
+  core.personal_pin_k(core.personal_fence(), [o0, o1], None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { got_pin.push(r is Ok(_)) })
+  let _ = rt.run_ready()
+  lw_must(held.length() == 1, "the old root's write out")
+  // (begun anew, then forgotten, both waiting)
+  let _ = lw_call(core, 1421, "lock.restartOwn", "{\"workspace\":\"" + LW_WS + "\"}")
+  cloud.reply(200, base_codec::json_obj([]))
+  st.reply_any(200, "{}")
+  let _ = rt.run_ready()
+  let got : Array[Bool] = []
+  core.personal_forget_k(core.personal_fence(), "forget", fn(r : Result[Unit, protocol::CoreError]) -> Unit { got.push(r is Ok(_)) })
+  let _ = rt.run_ready()
+  lw_must(held.length() == 1 && got.length() == 0, "both wait")
+  (held[0])(true)
+  let _ = rt.run_ready()
+  lw_must(got_pin == [true], "the old root's pin told")
+  lw_must(held.length() == 2 && written[1].length() == 0, "the deletion written next, never the new root")
+  (held[1])(true)
+  let _ = rt.run_ready()
+  lw_must(got == [true], "forget told")
+  lw_must(lw_err(lw_frame(lw_frames(core), 1421)) == "storage", "the restart told it was not written")
+}
+
+test "personal lock R14: forget written again lets go of what was kept beside it, its genesis too" {
+  let rt = effect::Runtime::new()
+  let h = PlHost::new(lw_seed(1432))
+  let kept : Array[(String, Int)] = []
+  let (core, _) = r13_forget_core(rt, "pl-r14-forget-again", h, LwStation::new(rt), kept)
+  h.kv.set(personal_genesis_key("u-alice"), "{}")
+  h.fail_keep = true
+  let got : Array[Bool] = []
+  core.personal_forget_k(core.personal_fence(), "forget", fn(r : Result[Unit, protocol::CoreError]) -> Unit { got.push(r is Ok(_)) })
+  let _ = rt.run_ready()
+  lw_must(got == [false], "its deletion not written")
+  lw_must(h.kv.contains(personal_aside_key("u-alice")) && h.kv.contains(personal_genesis_key("u-alice")), "nothing beside it let go of yet")
+  h.fail_keep = false
+  core.retry_person_write("u-alice")
+  let _ = rt.run_ready()
+  lw_must(kept[kept.length() - 1] == ("u-alice", 0), "the deletion written")
+  lw_must(!h.kv.contains(personal_aside_key("u-alice")) && !h.kv.contains(personal_genesis_key("u-alice")), "its aside and genesis let go of")
+}
