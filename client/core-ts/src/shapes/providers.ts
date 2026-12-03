@@ -335,7 +335,7 @@ export const SOURCES: Source[] = [
   "id": "ollama",
   "name": "Ollama",
   "group": "local",
-  "mark": null,
+  "mark": "ollama",
   "endpointRequired": true,
   "protocols": [
    "chat_completions"
@@ -361,7 +361,7 @@ export const SOURCES: Source[] = [
   "id": "portato",
   "name": "Portato",
   "group": "local",
-  "mark": null,
+  "mark": "portato",
   "protocols": [
    "anthropic"
   ],

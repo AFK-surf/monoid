@@ -86,9 +86,9 @@ fn fm_sources() -> Array[FmSource] {
     fm_src("nvidia", "NVIDIA", "hosted", Some("nvidia"), chat=Some("https://integrate.api.nvidia.com/v1")),
     fm_src("baseten", "Baseten", "hosted", Some("baseten"), chat=Some("https://inference.baseten.co/v1")),
     fm_src("cloudflare-workers-ai", "Cloudflare Workers AI", "hosted", Some("cloudflare"), endpoint_required=true, protocols=["chat_completions"]),
-    fm_src("ollama", "Ollama", "local", None, endpoint_required=true, protocols=["chat_completions"], key_optional=true),
+    fm_src("ollama", "Ollama", "local", Some("ollama"), endpoint_required=true, protocols=["chat_completions"], key_optional=true),
     fm_src("custom", "Custom", "local", None, endpoint_required=true, protocols=["chat_completions", "responses", "anthropic"], key_optional=true),
-    fm_src("portato", "Portato", "local", None, protocols=["anthropic"], key_optional=true, served=true),
+    fm_src("portato", "Portato", "local", Some("portato"), protocols=["anthropic"], key_optional=true, served=true),
   ]
 }
 
