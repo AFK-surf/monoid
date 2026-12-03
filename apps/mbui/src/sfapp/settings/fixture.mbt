@@ -2434,6 +2434,23 @@ fn fx_many_profiles() -> Array[Json] {
 }
 
 ///|
+/// The machine's logins the station offers: Willow's own Codex login, with its allowance where the fixture says so
+/// (settings-profiles-offer), and with offers_three its GitHub Copilot and Kiro ones too (settings-new-profile-offers).
+fn fx_machine_logins() -> Array[Json] {
+  let logins = [
+    obj([("runtime", str("codex")), ("installed", Json::boolean(true)), ("loggedIn", Json::boolean(true)), ("email", str("lin@example.com")), ("plan", str("plus")), ("planText", str("Plus")), ("usable", Json::boolean(true)), ("text", str("")), ("offered", Json::boolean(true)),
+      // (null where the fixture says none: a field left as it is, as field_made has it)
+      ("quota", if fx.offer_quota { fx_offer_quota() } else { Json::null() }),
+    ]),
+  ]
+  if fx.offers_three {
+    logins.push(obj([("runtime", str("copilot")), ("installed", Json::boolean(true)), ("loggedIn", Json::boolean(true)), ("email", str("lin-dev")), ("plan", str("pro")), ("planText", str("Pro")), ("usable", Json::boolean(true)), ("text", str("")), ("offered", Json::boolean(true)), ("quota", Json::null())]))
+    logins.push(obj([("runtime", str("kiro")), ("installed", Json::boolean(true)), ("loggedIn", Json::boolean(true)), ("email", str("lin@example.com")), ("plan", str("pro")), ("planText", str("Pro")), ("usable", Json::boolean(true)), ("text", str("")), ("offered", Json::boolean(true)), ("quota", Json::null())]))
+  }
+  logins
+}
+
+///|
 /// The offered login's allowance (settings-profiles-offer): the figures of the fixture's own Claude subscription,
 /// as the Mac's text has them.
 fn fx_offer_quota() -> Json {
@@ -3622,23 +3639,7 @@ fn fx_station(address : String) -> Json {
           ..if fx.profile_withheld { [("profileWithheld", Json::boolean(true))] } else { [] },
           // (absent from a station older than it)
           ..if fx.claude_token { [("claudeTokenSignIn", Json::boolean(true))] } else { [] },
-          (
-            "machineLogins",
-            [
-              obj([("runtime", str("codex")), ("installed", Json::boolean(true)), ("loggedIn", Json::boolean(true)), ("email", str("lin@example.com")), ("plan", str("plus")), ("planText", str("Plus")), ("usable", Json::boolean(true)), ("text", str("")), ("offered", Json::boolean(true)),
-                // (null where the fixture says none: a field left as it is, as field_made has it)
-                ("quota", if fx.offer_quota { fx_offer_quota() } else { Json::null() }),
-              ]),
-              ..if fx.offers_three {
-                [
-                  obj([("runtime", str("copilot")), ("installed", Json::boolean(true)), ("loggedIn", Json::boolean(true)), ("email", str("lin-dev")), ("plan", str("pro")), ("planText", str("Pro")), ("usable", Json::boolean(true)), ("text", str("")), ("offered", Json::boolean(true)), ("quota", Json::null())]),
-                  obj([("runtime", str("kiro")), ("installed", Json::boolean(true)), ("loggedIn", Json::boolean(true)), ("email", str("lin@example.com")), ("plan", str("pro")), ("planText", str("Pro")), ("usable", Json::boolean(true)), ("text", str("")), ("offered", Json::boolean(true)), ("quota", Json::null())]),
-                ]
-              } else {
-                []
-              },
-            ],
-          ),
+          ("machineLogins", Json::array(fx_machine_logins())),
           (
             "archiving",
             // (the core's words and choices)

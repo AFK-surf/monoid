@@ -66,6 +66,12 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "chat.send" => return self.call_chat_send(req, id, call_name, params)
     "decision.answer" => return self.call_decision_answer(req, id, call_name, params)
     "chat.read" => return self.call_chat_read(req, id, call_name, params)
+    "profile.put" if is_profile_models_call(call_name, params) => return self.call_profile_models(id, params)
+    "profiles.reorder" => return self.call_profiles_reorder(id, params)
+    "station.join" => return self.call_station_join(id, params)
+    "preset.setProject" => return self.call_preset_set_project(id, params)
+    "history.tool" => return self.call_steps(id, call_name, params)
+    "chat.publishPreview" => return self.call_steps(id, call_name, params)
     "history.older" => return self.call_history_older(id, params)
     "history.detail" => return self.call_history_detail(id, params)
     "download.start" => return self.call_download(id, call_name, params)
@@ -122,6 +128,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "drive.transfer.cancel" | "drive.transfer.retry" => return self.call_drive_transfer_act(id, call_name, params)
     _ => ()
   }
+  if is_picker_call(call_name) {
+    return self.call_picker(id, call_name, params, bytes)
+  }
   if views::is_words_call(call_name) {
     return self.call_words(id, call_name, params)
   }
@@ -166,6 +175,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "draft.get" => self.call_draft_get(req, id, params)
     "draft.put" => self.call_draft_put(req, id, params)
     "markdown" => self.call_markdown(req, id, params)
+    "code.ink" => self.call_code_ink(id, params)
     "link.parse" => self.call_link_parse(req, id, params)
     "composer.text" => self.call_composer_text(req, id, params)
     "composer.append" => self.call_composer_append(req, id, params)

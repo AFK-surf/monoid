@@ -453,11 +453,11 @@ test "key asks, join asks and dismissals: each refusal as the TypeScript core sa
   vc_must(ask_ok(lock, signed_ask(tag_ask, ask_body("ws1", vault_good, "-1", "")), false) == Some("a key ask's at is a whole number"), "negative at")
   vc_must(
     ask_ok(lock, signed_ask(tag_ask, ask_body("ws2", vault_good, "5", "")), false) ==
-    Some("a key ask is {v: 1, ws, vault, device, box, at, sig} of this workspace"),
+    Some("a key ask is {v: 1, ws, vault, device, box, to?, at, sig} of this workspace"),
     "ws",
   )
   vc_must(
-    ask_ok(lock, signed_ask(tag_ask, ask_body("ws1", vault_good, "5", ",\"x\":1")), false) == Some("a key ask is {v: 1, ws, vault, device, box, at, sig}"),
+    ask_ok(lock, signed_ask(tag_ask, ask_body("ws1", vault_good, "5", ",\"x\":1")), false) == Some("a key ask is {v: 1, ws, vault, device, box, to?, at, sig}"),
     "a key more",
   )
   vc_must(ask_ok(lock, form::Json::Arr([]), false) == Some("a key ask is an object"), "not an object")

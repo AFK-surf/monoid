@@ -35,6 +35,8 @@ pub struct VaultHost {
   /// The secret kept for the person under a key, the person asked with `reason`: none where nothing is.
   secure_get : (String, String, (Result[Option[Bytes], String]) -> Unit) -> Unit
   secure_set : (String, Bytes, (Result[Unit, String]) -> Unit) -> Unit
+  /// The secret kept for the person under a key let go of (`secureDelete`): recovery words saved or let go.
+  secure_delete : (String, (Result[Unit, String]) -> Unit) -> Unit
   random : (Int) -> Bytes
   /// A request to a service out on the net (`host.fetch`: a sign-in's code changed for its token): its status and
   /// body, or why it went nowhere.
@@ -95,10 +97,34 @@ struct VaultMem {
   /// `device/vault-oauth`'s turns, the device's (`vault_oauth_turn_k`): one under way, and those waiting.
   mut oauth_busy : Bool
   oauth_waiting : Array[(() -> Unit) -> Unit]
+  /// `<ws>/<vault>` to how many times this device asked for its key (`askGen`): a late conflict of an older choice never
+  /// overwrites a newer one.
+  ask_gen : Map[String, Int]
+  /// `<ws>/<vault>` of the workspace vaults whose ask of one approver failed as a station from before or a conflict
+  /// would (`askFallback`): the page keeps asking everyone beside it until that is taken or the vault keyed here.
+  ask_fallback : Array[String]
+  /// How many times each `(sub, ws)`'s recovery state was written this run (`recoveryStateGen`).
+  rec_gen : Map[String, Int]
+  /// The recovery words waiting to be saved, by person, as last read (`#tofuRecoveryKeeps`).
+  keeps : Map[String, Array[vault_core::RecoveryKeep]]
+  /// How many times each station's vaults were read whole this run (`readStationChecked`'s true).
+  read_ok : Map[String, Int]
+  /// The disk records' turns (`vault_disk_turn_k`): by record, never let go of with an account.
+  disk_turns : Map[String, Array[(() -> Unit) -> Unit]]
+  /// How many times each person's keeps were written this run: a read that began before a write is never held over it.
+  keeps_ver : Map[String, Int]
+  /// The persons whose keeps a page's first read is on its way for (`vault_setup_pending`).
+  keeps_loading : Map[String, Bool]
+  /// The persons whose keeps were read once this account's run: those marked `cleanup_pending` swept then.
+  keeps_swept : Map[String, Bool]
+  /// The last of the numbers given to entropy written to a slot no keep held yet, and each such slot's own: a set-up
+  /// that failed lets go of only the entropy it wrote. Never let go of with an account.
+  mut slot_seq : Int64
+  slot_owner : Map[String, Int64]
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), oauth_busy: false, oauth_waiting: [] }
+  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), oauth_busy: false, oauth_waiting: [], ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new() }
 }
 
 /// Give the core its host for the vault (once, as the session starts): this app keeps keys from then on.
@@ -561,6 +587,12 @@ fn ClientCore::vault_let_go_account(self : ClientCore) -> Unit {
   self.vault.out.clear()
   self.vault.before_out.clear()
   self.vault.took_cache.clear()
+  self.vault.ask_gen.clear()
+  self.vault.ask_fallback.clear()
+  self.vault.keeps.clear()
+  self.vault.keeps_loading.clear()
+  self.vault.keeps_swept.clear()
+  self.vault.read_ok.clear()
   // (spreads waiting let go of, each told it ran: what it was asked under went)
   let waiting : Array[() -> Unit] = []
   let ks = self.vault.spreads.keys()
@@ -593,6 +625,17 @@ fn ClientCore::vault_let_go_workspace(self : ClientCore, ws : String) -> Unit {
   self.vault.out.remove(ws)
   self.vault.before_out.remove(ws)
   self.vault.took_cache.clear()
+  for key in self.vault.ask_gen.keys() {
+    if key.starts_with(ws + "/") {
+      self.vault.ask_gen.remove(key)
+    }
+  }
+  let _ = self.vault_ask_fallback_drop_where(fn(key) { key.starts_with(ws + "/") })
+  for key in self.vault.read_ok.keys() {
+    if key.starts_with(ws + "/") {
+      self.vault.read_ok.remove(key)
+    }
+  }
 }
 
 // ── the box key ──

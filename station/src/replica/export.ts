@@ -10,6 +10,9 @@ export type Told = {
   removedThreads: { id: number; ws: string | null }[];
   marks: { table: string; key: Row }[];
   transcripts?: boolean;
+  /// No place wants the transcripts (no S3 target with `includeTranscripts`; keepers hold the chats alone): the export
+  /// packs none and lets go of what it packed. Said each pass; a pass that does not say it keeps the last word.
+  noTranscripts?: boolean;
 };
 export const nothingTold = (): Told => ({ sessions: [], threads: [], removedSessions: [], removedThreads: [], marks: [] });
 

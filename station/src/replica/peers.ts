@@ -81,8 +81,11 @@ export class PeerPlace implements Place {
     }
   }
 
-  async drop(ws: string, origin: string, gen: string, batches: string[], files: string[]): Promise<void> {
-    await this.ask(this.station, { method: "replica.drop", workspace: ws, origin, gen, batches, files });
+  async drop(ws: string, origin: string, gen: string, batches: string[], files: string[], opts?: { allowCurrentGenTranscripts?: boolean }): Promise<void> {
+    await this.ask(this.station, {
+      method: "replica.drop", workspace: ws, origin, gen, batches, files,
+      ...(opts?.allowCurrentGenTranscripts === true ? { allowCurrentGenTranscripts: true } : {}),
+    });
   }
 
   /// The stations whose copies it keeps in `ws`, each generation's head.
@@ -203,7 +206,8 @@ export function serve(s: Serving) {
           // Only the station a copy is of says what of it goes; the rest only add to it.
           if (peer !== origin) throw new Refused("only the station a copy is of folds it");
           const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-          await runWrite(() => s.place.drop(ws, origin, String(request.gen ?? ""), list(request.batches), list(request.files)));
+          const opts = request.allowCurrentGenTranscripts === true ? { allowCurrentGenTranscripts: true } : undefined;
+          await runWrite(() => s.place.drop(ws, origin, String(request.gen ?? ""), list(request.batches), list(request.files), opts));
           return { ok: true };
         }
       }

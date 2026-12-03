@@ -100,7 +100,7 @@ fn ClientCore::vault_browse_of(self : ClientCore, ws : String, strict : Bool) ->
       if vj_true(v, "deleted") || vault_is_ws(v) || vj_text(v, "owner") != sub {
         continue
       }
-      if !vault_trusted(lock, v) || !vault_keyed_to(v, device, box_key) {
+      if self.vault_read_as(other, lock, v, Some(device)).is_none() || !vault_keyed_to(v, device, box_key) {
         has_unkeyed = true
         continue
       }
@@ -115,7 +115,7 @@ fn ClientCore::vault_browse_of(self : ClientCore, ws : String, strict : Bool) ->
           None => continue
         }
         // (under the vault's key, or an earlier key's last version this device may read: `crossItemReadable`)
-        if vault_cross_readable(lock, h, v, device, Some(box_key), i).is_none() {
+        if self.vault_cross_readable(other, lock, h, v, device, Some(box_key), i).is_none() {
           continue
         }
         let hows : Array[String] = []
@@ -206,7 +206,7 @@ fn ClientCore::vault_cross_no_key(self : ClientCore, src : String, r : Option[ba
   match r {
     Some(req) =>
     match h.get_in("vaults", vj_text(req, "vault")) {
-      Some(v) => vj_true(v, "deleted") || vault_is_ws(v) || vj_text(v, "owner") != sub || !vault_trusted(lock, v) || !vault_keyed_to(v, device, box_key)
+      Some(v) => vj_true(v, "deleted") || vault_is_ws(v) || vj_text(v, "owner") != sub || self.vault_read_as(src, lock, v, Some(device)).is_none() || !vault_keyed_to(v, device, box_key)
       None => true
     }
     None => false
@@ -266,41 +266,16 @@ fn ClientCore::vault_asks_rows(self : ClientCore) -> Array[base_codec::Json] {
         if !vault_members(v).contains(csub) || vault_keyed_to(v, device, bx) {
           continue
         }
-        let mut asked : Option[Int64] = None
-        let asks : Array[base_codec::Json] = []
-        match h.get_in("asks", f.0) {
-          Some(m) => match base_codec::json_get(m, device) { Some(a) => asks.push(a); None => () }
-          None => ()
-        }
-        match h.get_in("extraAsks", f.0) {
-          Some(m) =>
-          match base_codec::json_get(m, device) {
-            Some(x) => {
-              for g in vj_fields(Some(x)) {
-                asks.push(g.1)
-              }
-            }
-            None => ()
-          }
-          None => ()
-        }
-        for a in asks {
-          if vj_field(a, "ws") != Some(ws) || vj_field(a, "vault") != Some(f.0) || vj_field(a, "device") != Some(device) || vj_field(a, "box") != Some(bx) {
-            continue
-          }
-          if vault_core::ask_ok(lock, codec_to_form(a), false).is_some() || !vault_core::ask_owners(lock, codec_to_form(a), false).contains(csub) {
-            continue
-          }
-          let at = vj_num(a, "at")
-          match asked {
-            Some(m) => if at > m { asked = Some(at) }
-            None => asked = Some(at)
-          }
-        }
-        let at = match asked {
+        // (when `to` is signed on the ask, only the targeted approver's keyed devices are prompted)
+        let ask_rec = match vault_asked(lock, h, ws, f.0, cert, Some(csub)) {
           Some(x) => x
           None => continue
         }
+        match vj_field(ask_rec, "to") {
+          Some(t) => if t != me_sub { continue }
+          None => ()
+        }
+        let at = vj_num(ask_rec, "at")
         let mut hidden = -1L
         for key in [f.0 + "/" + device + "/" + csub, f.0 + "/" + device, device + "/" + csub, device] {
           match h.get_in("hidden", key) {
@@ -540,4 +515,43 @@ fn ClientCore::with_vault_cards(self : ClientCore, view : base_codec::Json, stat
     out.push(vault_merge(m, [("card", vault_merge(card, [("vaultAsk", shown)]))]))
   }
   vault_merge(view, [("messages", base_codec::json_arr(out))])
+}
+
+/// The latest ask of `vid` by `cert`'s device and box that holds (`vaultAsked`), the greater canonical text of two of
+/// one `at`; of `sub`'s own where said.
+fn vault_asked(lock : vault::LockView, h : VaultHeldEdit, ws : String, vid : String, cert : base_codec::Json, sub : Option[String]) -> Option[base_codec::Json] {
+  let device = vj_text(cert, "device")
+  let bx = vj_text(cert, "box")
+  let mut best : Option[base_codec::Json] = None
+  for a in vault_asks_for(h, vid, device) {
+    if vj_field(a, "ws") != Some(ws) || vj_field(a, "vault") != Some(vid) || vj_field(a, "device") != Some(device) || vj_field(a, "box") != Some(bx) {
+      continue
+    }
+    let f = codec_to_form(a)
+    if vault_core::ask_ok(lock, f, false).is_some() {
+      continue
+    }
+    match sub {
+      Some(s) => if !vault_core::ask_owners(lock, f, false).contains(s) { continue }
+      None => ()
+    }
+    best = match best {
+      None => Some(a)
+      Some(b) =>
+      if vj_num(a, "at") > vj_num(b, "at") || (vj_num(a, "at") == vj_num(b, "at") && vault_canonical_gt(a, b)) {
+        Some(a)
+      } else {
+        Some(b)
+      }
+    }
+  }
+  best
+}
+
+/// Whether `a`'s canonical text sorts after `b`'s (`canonical(a) > canonical(b)`, UTF-16 code units).
+fn vault_canonical_gt(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  match (vault_canonical(a), vault_canonical(b)) {
+    (Some(x), Some(y)) => form::utf16_cmp(x, y) > 0
+    _ => false
+  }
 }
