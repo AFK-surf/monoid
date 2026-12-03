@@ -412,9 +412,19 @@ export class Accounts {
   private poolFor(row: SessionRow, candidates: Profile[]): [Profile[], string[] | null] {
     const kept = new Set(row.profiles ?? []);
     const subset = candidates.filter((p) => kept.has(p.id));
-    const allowed = subset.length > 0 ? subset : candidates;
+    // Its set, where one of it runs its model (or none here does: a connect bound before models were enabled); else
+    // those that do, the set kept for when one of it runs it again (`keptPool`).
+    const runsIt = (p: Profile) => row.model === null || serves(p, row.model);
+    const own = subset.length > 0 && (subset.some(runsIt) || !candidates.some(runsIt));
+    const allowed = own ? subset : candidates;
     const pool = row.speed === "ultrafast" ? allowed.filter((p) => this.supportsUltrafast(p, row.model)) : allowed;
-    return [pool, subset.length > 0 ? row.profiles ?? null : null];
+    return [pool, own ? row.profiles ?? null : null];
+  }
+
+  /// The set a session moved to `poolFor`'s pick keeps: `poolFor`'s, else, borrowing outside it while none of it runs,
+  /// the one it was kept to, so it goes back onto it once one does (Pion `resolve_authorized_profile`).
+  private keptPool(row: SessionRow, kept: string[] | null): string[] | null {
+    return kept ?? (!row.profilePinned && row.profiles && row.profiles.length > 0 ? row.profiles : null);
   }
 
   /// The profiles session `row` could go on on other than its own, left to the station: those of its runtime allowed in
@@ -737,9 +747,7 @@ export class Accounts {
     }
     if (candidates.length === 0) throw new Error(`session ${key}: no profile runs ${row.runtime}`);
     const next = this.pick(among, row.model, false, key, excludeCapped);
-    // The pool it is kept to stays its own while none of it runs (another borrowed meanwhile), so it is taken back onto
-    // it once one does (`poolFor` gives it that one first).
-    const keptNow = keptProfiles ?? (row.profiles && row.profiles.length > 0 ? row.profiles : null);
+    const keptNow = this.keptPool(row, keptProfiles);
     if (next.id !== row.profile || keptNow !== (row.profiles ?? null)) {
       store.setSessionProfile(key, next.id, false, keptNow);
       if (next.id !== row.profile) {
@@ -791,7 +799,7 @@ export class Accounts {
       if (others.length > 0) pool = others;
     }
     const next = this.pick(pool, row.model, false, key);
-    store.setSessionProfile(key, next.id, false, keptProfiles);
+    store.setSessionProfile(key, next.id, false, this.keptPool(row, keptProfiles));
     if (next.id !== row.profile) log.info("hub", "session's account picked again", { session: key, from: row.profile, to: next.id });
   }
 
@@ -896,7 +904,7 @@ export class Accounts {
     }
     const pickPool = uncappedPaid.length > 0 ? candidates.filter((p) => !capped(p)) : candidates;
     const next = this.pick(pickPool, row.model, false, key);
-    store.setSessionProfile(key, next.id, false, keptProfiles);
+    store.setSessionProfile(key, next.id, false, this.keptPool(row, keptProfiles));
     log.info("hub", "allowance ran out; session taken on by another profile", { session: key, from: left, to: next.id });
     this.deps.moved?.(key, row);
     const prev = config.profiles.find((p) => p.id === left);
@@ -973,7 +981,7 @@ export class Accounts {
     }
     const pickPool = uncappedPaid.length > 0 ? candidates.filter((p) => !capped(p)) : candidates;
     const next = this.pick(pickPool, row.model, false, key);
-    store.setSessionProfile(key, next.id, false, keptProfiles);
+    store.setSessionProfile(key, next.id, false, this.keptPool(row, keptProfiles));
     log.info("hub", "model unsupported on profile; session taken on by another profile", { session: key, from: left, to: next.id, model: row.model });
     this.deps.moved?.(key, row);
     const prev = config.profiles.find((p) => p.id === left);
@@ -1040,7 +1048,7 @@ export class Accounts {
     );
     if (candidates.length > 0) {
       const next = this.pick(candidates, row.model, false, key);
-      store.setSessionProfile(key, next.id, false, keptProfiles);
+      store.setSessionProfile(key, next.id, false, this.keptPool(row, keptProfiles));
       log.info("hub", "the station's tools out of reach; session taken on by another profile", { session: key, from: left, to: next.id });
       this.deps.moved?.(key, row);
       return [name(left), next.name];
