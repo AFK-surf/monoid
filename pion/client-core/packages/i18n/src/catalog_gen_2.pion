@@ -3,6 +3,8 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.usage.by.chats" => Some(LangEntries::{ zh: CatalogEntry::Plain("按对话"), zh_tw: CatalogEntry::Plain("按對話"), en: CatalogEntry::Plain("By chat"), ja: CatalogEntry::Plain("チャット別"), ko: CatalogEntry::Plain("대화별") })
+    "core-views.usage.by.models" => Some(LangEntries::{ zh: CatalogEntry::Plain("按模型"), zh_tw: CatalogEntry::Plain("按模型"), en: CatalogEntry::Plain("By model"), ja: CatalogEntry::Plain("モデル別"), ko: CatalogEntry::Plain("모델별") })
     "core-views.usage.by.people" => Some(LangEntries::{ zh: CatalogEntry::Plain("按人"), zh_tw: CatalogEntry::Plain("按人"), en: CatalogEntry::Plain("By person"), ja: CatalogEntry::Plain("メンバー別"), ko: CatalogEntry::Plain("사용자별") })
     "core-views.usage.by.profiles" => Some(LangEntries::{ zh: CatalogEntry::Plain("按账号"), zh_tw: CatalogEntry::Plain("按帳號"), en: CatalogEntry::Plain("By account"), ja: CatalogEntry::Plain("アカウント別"), ko: CatalogEntry::Plain("계정별") })
     "core-views.usage.note.offline" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name} 离线，其用量未计入"), zh_tw: CatalogEntry::Plain("{name} 離線，其用量未計入"), en: CatalogEntry::Plain("{name} offline; its usage isn't included"), ja: CatalogEntry::Plain("{name} はオフラインのため、使用量は含まれていません"), ko: CatalogEntry::Plain("{name} 오프라인, 사용량 집계 제외") })
