@@ -2259,6 +2259,7 @@ pub fn ActorsGen::start_turn_k(
             }
             if kind != "stall_retry" && a.overloads == 0 {
               a.stall_retries = 0
+              a.stall_reopens = 0
             }
             self.start_turn_body_k(
               a,
@@ -4800,6 +4801,7 @@ fn ActorsGen::on_turn_ended_body_k(
   let stalled_init = init_kind == "failed" && reason == "network" && is_opt_json_true(sessions_core::jget(outcome, "stalled")) && !stop_requested && turn_undeclared
   if !stalled_init && !overloaded_init {
     a.stall_retries = 0
+    a.stall_reopens = 0
   }
   let had_steered = a.steered.length() > 0
   let after_trailing_auth = fn(kind : String) -> Unit {
@@ -5573,16 +5575,19 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                       reason == "network" &&
                       is_opt_json_true(sessions_core::jget(outcome, "stalled")) &&
                       !stop_requested
-                      if stalled_outcome && a.stall_retries < STALL_RETRY_MOST {
+                      if stalled_outcome &&
+                      a.stall_retries < STALL_RETRY_MOST &&
+                      a.stall_reopens < STALL_RETRY_TOTAL_MOST {
                         match turn {
                           Some(t) => {
-                            if !t.passive && !is_some(t.declared) {
+                            if !is_some(t.declared) {
                               self.held_k(a, fn(ex_h : effect::Exit[Bool]) -> Unit {
                                 match ex_h {
                                   effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                                   effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
                                   effect::Exit::Succeeded(true) => {
                                     a.stall_retries = 0
+                                    a.stall_reopens = 0
                                     a.overloads = 0
                                     continue_to_notices()
                                   }
@@ -5601,6 +5606,7 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                                               effect::Exit::Succeeded(_) => {
                                                 a.nudges = 0
                                                 a.stall_retries = a.stall_retries + 1
+                                                a.stall_reopens = a.stall_reopens + 1
                                                 self.log(
                                                   a,
                                                   "warn",
@@ -5609,6 +5615,8 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                                                     ("runtime", sessions_core::jstr(a.runtime)),
                                                     ("attempt", sessions_core::jint(a.stall_retries)),
                                                     ("max", sessions_core::jint(STALL_RETRY_MOST)),
+                                                    ("reopens", sessions_core::jint(a.stall_reopens)),
+                                                    ("maxReopens", sessions_core::jint(STALL_RETRY_TOTAL_MOST)),
                                                   ],
                                                 )
                                                 let launch_retry = fn(retry_text : String) -> Unit {
@@ -5619,7 +5627,7 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                                                       text: retry_text,
                                                       by: t.by,
                                                       codex_retried: t.codex_retried,
-                                                      passive: false,
+                                                      passive: t.passive,
                                                       fresh: false,
                                                     })
                                                     self.enqueue_turn_wait(a)
@@ -5634,7 +5642,7 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                                                     None,
                                                     false,
                                                     0,
-                                                    false,
+                                                    t.passive,
                                                     fn(ex_st : effect::Exit[Unit]) -> Unit {
                                                       match ex_st {
                                                         effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -5682,6 +5690,7 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                       }
                       if stalled_outcome {
                         a.stall_retries = 0
+                        a.stall_reopens = 0
                         a.overloads = 0
                       }
                       continue_to_notices()

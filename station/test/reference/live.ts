@@ -919,7 +919,8 @@ export class AcpReference {
       if (typeof update.content?.text === "string") this.saidLast += update.content.text;
     } else if (turnStep(update)) this.saidLast = "";
     this.take(update, done, events);
-    for (const event of this.live.feed(update)) events.push(live(event));
+    const guarded = this.loadReplayGuard && this.guardStartedAt !== null;
+    for (const event of this.live.feed(update)) events.push(guarded ? { ...live(event), guarded: true } : live(event));
     if (update?.sessionUpdate === "usage_update") events.push({ type: "usage", update, owner: this.turn.owner });
     if (done !== null && done.failed && stationTool(done.name) && unreachable(done.text)) events.push({ type: "toolsLost", why: chars(done.text, 300) });
   }
@@ -998,7 +999,7 @@ export class AcpReference {
       this.stagedKept = [];
       this.said = null;
       this.calls.clear();
-      for (const event of this.live.ended()) events.push(live(event));
+      for (const event of this.live.ended()) events.push({ ...live(event), guarded: true });
       for (const event of this.live.prompted()) events.push(live(event));
       this.turn.busy = true;
       events.push({ type: "loadReplay", id });

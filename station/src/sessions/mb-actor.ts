@@ -991,7 +991,7 @@ export class MbActor {
         this.#mirror = { ...this.#mirror, unread: [] };
         this.#readAt = this.#sent + 1;
       }
-      this.#post({ event: { type: "live", event: e.kind === "start" && e.step === "tool" ? { kind: e.kind, step: e.step, id: e.id, tool: e.tool } : e }, generation });
+      this.#post({ event: { type: "live", event: e.kind === "start" && e.step === "tool" ? { kind: e.kind, step: e.step, id: e.id, tool: e.tool } : e, ...(event.guarded ? { guarded: true } : {}) }, generation });
       return;
     }
     if (event.type === "turnEnded") {

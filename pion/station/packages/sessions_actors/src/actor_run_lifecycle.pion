@@ -2470,6 +2470,7 @@ pub fn ActorsGen::stop_waiting_k(
         if !is_json_null(last) && retrying(last) {
           a.overloads = 0
           a.stall_retries = 0
+          a.stall_reopens = 0
           after_jobs(effect::Exit::Succeeded(()))
         } else if !keep_jobs {
           self.deps_k(a, "stopJobs", [sessions_core::jstr(a.key)], fn(

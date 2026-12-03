@@ -164,6 +164,7 @@ pub struct Actor {
   pub asked_to_name : Array[String]
   pub mut overloads : Int
   pub mut stall_retries : Int
+  pub mut stall_reopens : Int
   pub mut tools_lost : Option[String]
   pub mut tools_lost_heard : Option[Double]
   pub mut tools_restarts : Int
@@ -717,6 +718,7 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         asked_to_name: [],
         overloads: 0,
         stall_retries: 0,
+        stall_reopens: 0,
         tools_lost: None,
         tools_lost_heard: None,
         tools_restarts: 0,
@@ -1286,8 +1288,21 @@ pub fn ActorsGen::routed(
         } else if ev_type == "turnStarted" {
           Some(filter_obj_fields(fields, ["turn", "turnId", "from", "to"], None, None))
         } else if ev_type == "live" {
+          let guarded = match sessions_core::jget(event, "guarded") {
+            Some(base_codec::Json::Bool(true)) => true
+            _ => false
+          }
           match live_for_actor(sessions_core::field_of(event, "event")) {
-            Some(ev) => Some(base_codec::json_obj([("type", sessions_core::jstr("live")), ("event", ev)]))
+            Some(ev) => {
+              let out : Array[(String, base_codec::Json)] = [
+                ("type", sessions_core::jstr("live")),
+                ("event", ev),
+              ]
+              if guarded {
+                out.push(("guarded", sessions_core::jbool(true)))
+              }
+              Some(base_codec::json_obj(out))
+            }
             None => None
           }
         } else if ev_type == "renew" || ev_type == "kept" || ev_type == "answered" || ev_type == "usage" || ev_type == "rateLimit" {

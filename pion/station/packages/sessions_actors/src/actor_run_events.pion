@@ -74,6 +74,10 @@ pub fn ActorsGen::say(self : ActorsGen, a : Actor, status : base_codec::Json) ->
 
 /// Track live turn steps & update working status line (`actor_run.mbt:1769-1797`).
 pub fn ActorsGen::on_live(self : ActorsGen, a : Actor, event : base_codec::Json) -> Unit {
+  self.on_live_with(a, event, false)
+}
+
+fn ActorsGen::on_live_with(self : ActorsGen, a : Actor, event : base_codec::Json, guarded : Bool) -> Unit {
   if self.gen.counters.sealed || a.gen_epoch != self.gen.counters.epoch {
     return
   }
@@ -85,13 +89,15 @@ pub fn ActorsGen::on_live(self : ActorsGen, a : Actor, event : base_codec::Json)
         Some(_) => ()
       }
       t.last_live_at = self.gen.counters.now
-      if kind == "start" || kind == "delta" {
+      if !guarded && (kind == "start" || kind == "delta") {
         a.turn_had_output = true
       }
       if kind == "start" &&
       opt_str_is(sessions_core::str_of(sessions_core::jget(event, "step")), "tool") {
-        t.tools_count = t.tools_count + 1
-        t.last_tool_at = self.gen.counters.now
+        if !guarded {
+          t.tools_count = t.tools_count + 1
+          t.last_tool_at = self.gen.counters.now
+        }
         match sessions_core::str_of(sessions_core::jget(event, "id")) {
           Some(tid) => {
             let mut open = false
@@ -120,7 +126,8 @@ pub fn ActorsGen::on_live(self : ActorsGen, a : Actor, event : base_codec::Json)
               }
             }
             t.open_tools = kept
-            if closed_tool {
+            if closed_tool && !guarded {
+              a.turn_had_output = true
               a.stall_retries = 0
             }
           }
@@ -458,10 +465,11 @@ pub fn ActorsGen::on_event_k(
       return
     }
     let ev = sessions_core::field_of(event, "event")
+    let guarded = is_opt_json_true(sessions_core::jget(event, "guarded"))
     let finish_live = fn() -> Unit {
       if self.is_current(a, generation) {
         self.hear_words(a, ev)
-        self.on_live(a, ev)
+        self.on_live_with(a, ev, guarded)
       }
       k(effect::Exit::Succeeded(()))
     }

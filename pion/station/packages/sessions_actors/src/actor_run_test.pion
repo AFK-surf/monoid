@@ -4858,7 +4858,7 @@ test "stall_retry: exhausts STALL_RETRY_MOST and posts failure notice; non-stall
   assert_run_rt_clean(s.actors.host.rt)
 }
 
-test "stall_retry: completing a tool call resets the streak; overload and stall do not reset each other" {
+test "stall_retry: guarded replay ignored, tool progress resets streak up to STALL_RETRY_TOTAL_MOST, overload isolated" {
   let s = r2_new()
   let mut pending_left = true
   let mut open_calls = 0
@@ -4944,18 +4944,39 @@ test "stall_retry: completing a tool call resets the streak; overload and stall 
   let a = get_actor(s.actors, "s1")
   assert_run(open_calls == 1 && is_some(a.turn), "initial turn started")
 
-  // Three isolated stalls, each followed by a completed tool call: every stall recovers because progress resets stall_retries.
+  // Four isolated stalls, each followed by a completed non-guarded tool call:
+  // stall_retries resets to 0 on each real tool completion, while stall_reopens increments 1..4.
+  // Also verify guarded (replayed history) tool calls do NOT reset stall_retries or set turn_had_output.
   let mut gen = 1
-  for i in 1..<4 {
-    let ts = 1000 + i * 10000
+  for i in 1..<5 {
+    let ts = i * 10000
     s.actors.heard(
       "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":" + ts.to_string() + ",\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}}}",
       s.disp,
     )
     s.drive(responder)
     gen = gen + 1
-    assert_run(open_calls == gen && is_some(a.turn), "isolated stall #" + i.to_string() + " reopened")
-    assert_run(a.stall_retries == 1, "stall_retries incremented to 1 after reopen")
+    assert_run(
+      a.stall_retries == 1 && a.stall_reopens == i && is_some(a.turn),
+      "stall " + i.to_string() + " reopened with stall_retries=1 and stall_reopens=" + i.to_string(),
+    )
+    // Replayed ghost tool call while load_replay_guard is up must be ignored for progress and output.
+    let gtid = "ghost-" + i.to_string()
+    s.actors.heard(
+      "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":" + (ts + 200).to_string() + ",\"event\":{\"type\":\"live\",\"guarded\":true,\"event\":{\"kind\":\"start\",\"step\":\"tool\",\"id\":\"" + gtid + "\",\"tool\":\"view_file\"}}}",
+      s.disp,
+    )
+    s.actors.heard(
+      "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":" + (ts + 300).to_string() + ",\"event\":{\"type\":\"live\",\"guarded\":true,\"event\":{\"kind\":\"end\",\"id\":\"" + gtid + "\"}}}",
+      s.disp,
+    )
+    s.drive(responder)
+    assert_run(
+      a.stall_retries == 1 && !a.turn_had_output,
+      "guarded replay tool events do not reset stall_retries or set turn_had_output",
+    )
+
+    // Real (non-guarded) tool start + end resets stall_retries to 0, but preserves stall_reopens.
     let tid = "tool-" + i.to_string()
     s.actors.heard(
       "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":" + (ts + 1000).to_string() + ",\"event\":{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"step\":\"tool\",\"id\":\"" + tid + "\",\"tool\":\"bash\"}}}",
@@ -4968,55 +4989,77 @@ test "stall_retry: completing a tool call resets the streak; overload and stall 
       s.disp,
     )
     s.drive(responder)
-    assert_run(a.stall_retries == 0, "tool completion resets stall_retries to 0")
+    assert_run(
+      a.stall_retries == 0 && a.stall_reopens == i,
+      "real tool completion resets stall_retries to 0 while keeping stall_reopens=" + i.to_string(),
+    )
   }
-  assert_run(notices == 0, "no failure notice across 3 isolated stalls with tool progress")
+  assert_run(notices == 0, "no failure notice while within STALL_RETRY_TOTAL_MOST (4)")
 
-  // Verify overload and stall do not reset each other:
+  // 5th stall hits STALL_RETRY_TOTAL_MOST (4) even though stall_retries was reset to 0 by tool progress!
   s.actors.heard(
     "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":50000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}}}",
     s.disp,
   )
   s.drive(responder)
+  s.actors.heard("{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":50001,\"event\":{\"type\":\"closed\"}}", s.disp)
+  s.drive(responder)
+  assert_run(
+    notices == 1 && a.stall_retries == 0 && a.stall_reopens == 0 && !is_some(a.turn),
+    "5th stall exhausts STALL_RETRY_TOTAL_MOST (4) even with tool progress and posts notice",
+  )
+
+  // Fresh prompt chain: verify overload and stall do not reset each other.
+  pending_left = true
+  s.actors.heard("{\"call\":2,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":60000}", s.disp)
+  s.drive(responder)
   gen = gen + 1
-  assert_run(a.stall_retries == 1 && a.overloads == 0, "first stall sets stall_retries=1")
+  assert_run(is_some(a.turn) && a.stall_retries == 0 && a.stall_reopens == 0, "fresh chain started")
 
   s.actors.heard(
-    "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":51000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"overloaded\",\"message\":\"529\"}}}",
+    "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":61000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}}}",
+    s.disp,
+  )
+  s.drive(responder)
+  gen = gen + 1
+  assert_run(a.stall_retries == 1 && a.stall_reopens == 1 && a.overloads == 0, "first stall sets stall_retries=1")
+
+  s.actors.heard(
+    "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":62000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"overloaded\",\"message\":\"529\"}}}",
     s.disp,
   )
   s.drive(responder)
   assert_run(
-    a.overloads == 1 && a.stall_retries == 1 && !is_some(a.turn),
-    "overload preserves stall_retries while waiting to retry",
+    a.overloads == 1 && a.stall_retries == 1 && a.stall_reopens == 1 && !is_some(a.turn),
+    "overload preserves stall_retries and stall_reopens while waiting to retry",
   )
 
   pending_left = true
-  s.actors.heard("{\"call\":2,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":70000}", s.disp)
+  s.actors.heard("{\"call\":3,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":80000}", s.disp)
   s.drive(responder)
   assert_run(
-    a.overloads == 1 && a.stall_retries == 1 && is_some(a.turn),
-    "retry turn after overload preserves stall_retries",
+    a.overloads == 1 && a.stall_retries == 1 && a.stall_reopens == 1 && is_some(a.turn),
+    "retry turn after overload preserves stall counters",
   )
 
   s.actors.heard(
-    "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":75000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}}}",
+    "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":85000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}}}",
     s.disp,
   )
   s.drive(responder)
   gen = gen + 1
-  assert_run(a.stall_retries == 2 && a.overloads == 1, "second stall preserves overloads and reaches cap 2")
+  assert_run(a.stall_retries == 2 && a.stall_reopens == 2 && a.overloads == 1, "second stall preserves overloads and reaches cap 2")
 
   let before_exhaust = notices
   s.actors.heard(
-    "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":80000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}}}",
+    "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":90000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}}}",
     s.disp,
   )
   s.drive(responder)
-  s.actors.heard("{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":80001,\"event\":{\"type\":\"closed\"}}", s.disp)
+  s.actors.heard("{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":90001,\"event\":{\"type\":\"closed\"}}", s.disp)
   s.drive(responder)
   assert_run(
-    notices == before_exhaust + 1 && a.stall_retries == 0 && a.overloads == 0 && !is_some(a.turn),
+    notices == before_exhaust + 1 && a.stall_retries == 0 && a.stall_reopens == 0 && a.overloads == 0 && !is_some(a.turn),
     "exhausted after alternating overload+stall without infinite loop",
   )
   assert_run_rt_clean(s.actors.host.rt)

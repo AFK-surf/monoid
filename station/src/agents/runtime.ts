@@ -49,7 +49,7 @@ export type RuntimeEvent =
   | { type: "toolsLost"; why: string }
   /// It compacted its context (on its own as it filled, or asked for by hand): what it had read is now a summary.
   | { type: "compacted" }
-  | { type: "live"; event: LiveEvent };
+  | { type: "live"; event: LiveEvent; guarded?: boolean };
 
 export type Profile = {
   id: string;

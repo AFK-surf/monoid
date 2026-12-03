@@ -1172,8 +1172,13 @@ fn Session::update_with(
   self.heard_said(update)
   self.take(update, done, events)
   let fed = self.live.feed_with(update, fmt_num)
+  let guarded = self.load_replay_guard && !(self.guard_started_at is None)
   for i in 0..<fed.length() {
-    events.push(live_wire::live(fed[i]))
+    if guarded {
+      events.push(live_wire::live_guarded(fed[i]))
+    } else {
+      events.push(live_wire::live(fed[i]))
+    }
   }
   if live_wire::is_str(live_wire::field(update, "sessionUpdate"), "usage_update") {
     match update {
@@ -1566,7 +1571,7 @@ fn Session::end_with(
     self.calls.clear()
     let ended = self.live.ended()
     for i in 0..<ended.length() {
-      events.push(live_wire::live(ended[i]))
+      events.push(live_wire::live_guarded(ended[i]))
     }
     let prompted = self.live.prompted()
     for i in 0..<prompted.length() {

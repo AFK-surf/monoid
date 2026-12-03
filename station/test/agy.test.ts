@@ -624,7 +624,6 @@ test("hub automatically reopens and continues silently stalled agy turns (zero-o
   const chat = new FakeChat("UBOT");
   const time = testClock();
   const driver = new AgyDriver({ data: hubDir, clock: time.clock });
-  let endedTurns = 0;
   let openedSessions = 0;
   let closedSessions = 0;
   let heardFirstChunks = 0;
@@ -632,7 +631,6 @@ test("hub automatically reopens and continues silently stalled agy turns (zero-o
   driver.open = (options, events) => {
     openedSessions++;
     return open(options, (event) => {
-      if (event.type === "turnEnded") endedTurns++;
       if (event.type === "closed") closedSessions++;
       if (event.type === "live" && event.event.kind === "delta" && event.event.text.includes("first ")) heardFirstChunks++;
       events(event);
@@ -658,7 +656,7 @@ test("hub automatically reopens and continues silently stalled agy turns (zero-o
     await settle(20);
     assert.equal(heardFirstChunks, 0, "no output emitted before zero-output stall");
     await time.adjust(AGY_STALL_MS);
-    await until(() => endedTurns >= 2 && opens() === 2 && !store.listSessions()[0]!.running);
+    await until(() => opens() === 2 && prompts().length === 2 && !store.listSessions()[0]!.running);
     await hubSettle();
     assert.equal(loads(), 1);
     assert.equal(prompts().length, 2);
@@ -667,21 +665,20 @@ test("hub automatically reopens and continues silently stalled agy turns (zero-o
     assert.equal(chat.texts().some((t) => t.includes("heard nothing") || t.includes("网络")), false);
 
     // 2. Mid-turn silent stall after output: killed at AGY_STALL_MS, reopened via session/load, prompted GO_ON_AFTER_STALL.
-    const endedMidBefore = endedTurns;
     const chunksMidBefore = heardFirstChunks;
+    const promptsMidBefore = prompts().length;
     writeFileSync(dump + ".deaf-times", "1");
     await hub.accept("cl", reply(m0, "2000.1", "<@UBOT> analyze logs", { addressed: true }));
     await until(() => heardFirstChunks > chunksMidBefore);
     await settle(10);
     await time.adjust(AGY_STALL_MS);
-    await until(() => endedTurns >= endedMidBefore + 2 && opens() === 3 && !store.listSessions()[0]!.running);
+    await until(() => opens() === 3 && prompts().length >= promptsMidBefore + 2 && !store.listSessions()[0]!.running);
     await hubSettle();
     assert.equal(loads(), 2);
     assert.ok(prompts()[prompts().length - 1]!.includes(GO_ON_AFTER_STALL), "mid-turn stall auto-reopens with GO_ON_AFTER_STALL");
     assert.equal(chat.texts().some((t) => t.includes("heard nothing") || t.includes("网络")), false);
 
     // 3. Three consecutive silent stalls: auto-retries twice (opens 4 and 5), then fails with network notice on the 3rd.
-    const endedBefore = endedTurns;
     writeFileSync(dump + ".deaf-times", "3");
     let chunksBefore = heardFirstChunks;
     await hub.accept("cl", reply(m0, "2000.2", "<@UBOT> keep checking", { addressed: true }));
@@ -696,9 +693,89 @@ test("hub automatically reopens and continues silently stalled agy turns (zero-o
     await until(() => opens() === 5 && heardFirstChunks > chunksBefore);
     await settle(10);
     await time.adjust(AGY_STALL_MS);
-    await until(() => endedTurns >= endedBefore + 3 && !store.listSessions()[0]!.running && chat.texts().some((t) => t.includes("heard nothing") || t.includes("4 minutes")));
+    await until(() => !store.listSessions()[0]!.running && chat.texts().some((t) => t.includes("heard nothing") || t.includes("4 minutes")));
     await hubSettle();
     assert.equal(opens(), 5, "exhausted after STALL_RETRY_MOST (2) retries");
+  } finally {
+    await hub.shutdown();
+    await driver.shutdown();
+    await until(() => closedSessions >= openedSessions);
+    store.close();
+  }
+});
+
+test("hub stall recovery ignores agy session/load ghost history replay and still exhausts STALL_RETRY_MOST", async () => {
+  const { Hub } = await import("../src/sessions/hub.ts");
+  const { InternalChat } = await import("../src/sessions/internal.ts");
+  const { FakeChat, message, settle: hubSettle } = await import("./hub-fakes.ts");
+  const { GO_ON_AFTER_STALL } = await import("../src/agents/instructions.ts");
+  const hubDir = mkdtempSync(join(data, "hub-stall-replay-"));
+  const dump = join(hubDir, "dump");
+  const home = join(hubDir, "homes", "ag");
+  mkdirSync(home, { recursive: true });
+  const raw = {
+    askToName: false,
+    profiles: [
+      {
+        id: "ag",
+        runtime: "agy",
+        home,
+        access: { kind: "api-provider", provider: "google", key: "gemini-key" },
+        env: { PATH: fake, FAKE_DUMP: dump, FAKE_AGY_LOAD_REPLAY: "1" },
+      },
+    ],
+    connects: [{ id: "cl", bind: { runtime: "agy" } }],
+  };
+  const cfg = hubConfig(raw, hubDir);
+  const store = Store.open(join(hubDir, "stillfail.db"));
+  const chat = new FakeChat("UBOT");
+  const time = testClock();
+  const driver = new AgyDriver({ data: hubDir, clock: time.clock });
+  let openedSessions = 0;
+  let closedSessions = 0;
+  const open = driver.open.bind(driver);
+  driver.open = (options, events) => {
+    openedSessions++;
+    return open(options, (event) => {
+      if (event.type === "closed") closedSessions++;
+      events(event);
+    });
+  };
+  const hub = new Hub({ config: () => cfg, store, chats: (id) => (id === "cl" ? chat : undefined), drivers: [driver], mcpUrl: "http://127.0.0.1:1/mcp", internal: new InternalChat() });
+  hub.skillsLinker = async () => "";
+  try {
+    cfg.maxNudges = 0;
+    const safeRpc = () => {
+      try { return rpc(dump); } catch { return []; }
+    };
+    const opens = () => safeRpc().filter((m) => m.method === "initialize").length;
+    const prompts = () => safeRpc().filter((m) => m.method === "session/prompt").map((m) => m.params.prompt[0].text as string);
+
+    // Blackholed upstream (3 consecutive silent stalls) with FAKE_AGY_LOAD_REPLAY=1 replaying a completed ghost tool call on each session/load.
+    writeFileSync(dump + ".deaf-silent-times", "3");
+    await hub.accept("cl", message({ text: "replay-blackhole-check" }));
+    await until(() => opens() === 1 && prompts().length === 1);
+    await settle(20);
+
+    // Stall #1 -> reopen #1 (session/load triggers ghost tool replay + loadReplay resend, then stalls silently).
+    await time.adjust(AGY_STALL_MS);
+    await until(() => opens() === 2 && prompts().length === 3);
+    await settle(20);
+    assert.ok(prompts()[2]!.includes("replay-blackhole-check"), "reopen #1 after zero-output stall resends original prompt");
+    assert.equal(prompts()[2]!.includes(GO_ON_AFTER_STALL), false, "ghost replay does not mark turn_had_output");
+
+    // Stall #2 -> reopen #2 (session/load triggers ghost tool replay + loadReplay resend, then stalls silently).
+    await time.adjust(AGY_STALL_MS);
+    await until(() => opens() === 3 && prompts().length === 5);
+    await settle(20);
+    assert.ok(prompts()[4]!.includes("replay-blackhole-check"), "reopen #2 still resends original prompt despite ghost replay");
+    assert.equal(prompts()[4]!.includes(GO_ON_AFTER_STALL), false, "ghost replay still does not mark turn_had_output");
+
+    // Stall #3 -> STALL_RETRY_MOST (2) exhausted; posts failure notice instead of reopening forever.
+    await time.adjust(AGY_STALL_MS);
+    await until(() => !store.listSessions()[0]!.running && chat.texts().some((t) => t.includes("heard nothing") || t.includes("4 minutes")));
+    await hubSettle();
+    assert.equal(opens(), 3, "blackholed upstream with ghost load replay stops after STALL_RETRY_MOST (2) reopens");
   } finally {
     await hub.shutdown();
     await driver.shutdown();
