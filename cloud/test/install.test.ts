@@ -1708,3 +1708,114 @@ test("Windows on ARM64's station release, its kept archives and deltas, and its 
     assert.equal(releaseType(bad), null, bad);
   }
 });
+
+test("non-handoff macOS restart rolls back app, LaunchAgent plist, and old Node when launchctl bootstrap fails", () => {
+  const m = machine("mac");
+  const data = join(m.home, ".stillfail");
+  const plist = join(m.home, "Library", "LaunchAgents", "fail.still.station.plist");
+  try {
+    assert.equal(m.run(["tok"]).status, 0);
+    mkdirSync(join(data, "mesh"), { recursive: true });
+    writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+    writeFileSync(join(data, "app", "VERSION"), "old-mac\n");
+    mkdirSync(join(data, "node", "v22.0.0"), { recursive: true });
+    writeFileSync(join(data, "node", "v22.0.0", "marker"), "keep-me");
+    const oldPlist = readFileSync(plist, "utf8").replace("</dict>", "  <!-- old-plist-marker -->\n</dict>");
+    writeFileSync(plist, oldPlist);
+
+    // Fail the first 5 bootstrap attempts (new release), then succeed on rollback bootstrap.
+    const countFile = join(m.root, "boot-count");
+    writeFileSync(
+      join(m.root, "stub", "launchctl"),
+      `#!/bin/sh\necho "launchctl $*" >> "$HOME/said"\n[ "$1" = print ] && exit 1\nif [ "$1" = bootstrap ]; then\n  n=$(cat "${countFile}" 2>/dev/null || echo 0)\n  n=$((n + 1))\n  echo "$n" > "${countFile}"\n  [ "$n" -le 5 ] && exit 1\nfi\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    writeFileSync(join(m.home, "said"), "");
+    // Speed up sleep inside the bootstrap retry loop by stubbing sleep to no-op.
+    writeFileSync(join(m.root, "stub", "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+    const upd = m.run([], {}, installScript("https://app.still.fail", "stable", "en"));
+    assert.equal(upd.status, 1, upd.out);
+    assert.match(upd.out, /rolled back to the previous version/);
+    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old-mac\n", "previous app restored");
+    assert.equal(existsSync(join(data, "app.old")), false, "no stray app.old left after restore");
+    assert.equal(existsSync(join(data, "node", "v22.0.0", "marker")), true, "old Node preserved on rollback");
+    assert.match(readFileSync(plist, "utf8"), /old-plist-marker/, "previous plist restored");
+    assert.equal(Number(readFileSync(countFile, "utf8").trim()), 6, "5 failed attempts + 1 rollback bootstrap");
+  } finally {
+    m.done();
+  }
+});
+
+test("non-handoff Linux systemd restart rolls back app, unit file, and old Node when systemctl restart or ActiveState fails", () => {
+  for (const mode of ["restart-exit", "state-failed"] as const) {
+    const m = machine("linux", true);
+    const data = join(m.home, ".stillfail");
+    const unit = join(m.home, ".config", "systemd", "user", "stillfail-station.service");
+    try {
+      assert.equal(m.run(["tok"]).status, 0);
+      mkdirSync(join(data, "mesh"), { recursive: true });
+      writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+      writeFileSync(join(data, "app", "VERSION"), "old-systemd\n");
+      mkdirSync(join(data, "node", "v22.0.0"), { recursive: true });
+      writeFileSync(join(data, "node", "v22.0.0", "marker"), "keep-me");
+      const oldUnit = `${readFileSync(unit, "utf8")}# old-unit-marker\n`;
+      writeFileSync(unit, oldUnit);
+
+      const restartCount = join(m.root, "restart-count");
+      const stubBody =
+        mode === "restart-exit"
+          ? `if [ "$2" = restart ]; then\n  n=$(cat "${restartCount}" 2>/dev/null || echo 0)\n  n=$((n + 1))\n  echo "$n" > "${restartCount}"\n  [ "$n" -eq 1 ] && exit 1\nfi\nexit 0\n`
+          : `if [ "$2" = show ]; then echo failed; exit 0; fi\nexit 0\n`;
+      writeFileSync(join(m.root, "stub", "systemctl"), `#!/bin/sh\necho "systemctl $*" >> "$HOME/said"\n${stubBody}`, { mode: 0o755 });
+      writeFileSync(join(m.home, "said"), "");
+
+      const upd = m.run([], {}, installScript("https://app.still.fail", "stable", "en"));
+      assert.equal(upd.status, 1, `${mode}: ${upd.out}`);
+      assert.match(upd.out, /rolled back to the previous version/, mode);
+      assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old-systemd\n", `${mode}: previous app restored`);
+      assert.equal(existsSync(join(data, "app.old")), false, `${mode}: app.old moved back`);
+      assert.equal(existsSync(join(data, "node", "v22.0.0", "marker")), true, `${mode}: old Node preserved`);
+      assert.match(readFileSync(unit, "utf8"), /old-unit-marker/, `${mode}: previous unit restored`);
+      assert.match(upd.said, /systemctl --user daemon-reload[\s\S]*systemctl --user restart stillfail-station\.service/, mode);
+    } finally {
+      m.done();
+    }
+  }
+});
+
+test("non-handoff Linux nohup restart rolls back app and restarts previous binary when new release crashes immediately", () => {
+  const m = machine("linux", false);
+  const data = join(m.home, ".stillfail");
+  try {
+    assert.equal(m.run(["tok"]).status, 0);
+    mkdirSync(join(data, "mesh"), { recursive: true });
+    writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+    writeFileSync(join(data, "app", "VERSION"), "old-nohup\n");
+    writeFileSync(join(data, "app", "bin", "stillfail"), '#!/bin/sh\necho "old-bin $*" >> "$HOME/said"\n', { mode: 0o755 });
+    mkdirSync(join(data, "node", "v22.0.0"), { recursive: true });
+    writeFileSync(join(data, "node", "v22.0.0", "marker"), "keep-me");
+
+    // Repack release.tar.gz with a new binary that crashes immediately (exit 1) on start.
+    writeFileSync(join(m.root, "release", "stillfail", "bin", "stillfail"), '#!/bin/sh\necho "broken-bin $*" >> "$HOME/said"\nexit 1\n', { mode: 0o755 });
+    execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", join(m.root, "release"), "stillfail"]);
+    writeFileSync(join(m.home, "said"), "");
+
+    const upd = m.run([], { STILLFAIL_NOHUP_WAIT: "1" }, installScript("https://app.still.fail", "stable", "en"));
+    assert.equal(upd.status, 1, upd.out);
+    assert.match(upd.out, /rolled back to the previous version/);
+    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old-nohup\n", "previous app restored");
+    assert.equal(existsSync(join(data, "node", "v22.0.0", "marker")), true, "old Node preserved");
+    // The rollback relaunches the previous binary via `nohup ... &` right before exit 1; wait briefly for its stub to flush.
+    let said = upd.said;
+    const deadline = Date.now() + 2000;
+    while (!/old-bin start/.test(said) && Date.now() < deadline) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      said = existsSync(join(m.home, "said")) ? readFileSync(join(m.home, "said"), "utf8") : "";
+    }
+    assert.match(said, /broken-bin start/, "attempted new release");
+    assert.match(said, /old-bin start/, "restarted restored previous release");
+  } finally {
+    m.done();
+  }
+});

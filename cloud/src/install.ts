@@ -755,6 +755,45 @@ fi
 
 # Stopped and started again (when not handed over), and said how it went.
 restart_and_finish() {
+prev_started=$(said startedAt)
+new_pid=""
+rollback_restart() {
+  rb_why="$1"
+  if [ -d "$app.old" ]; then
+    if use_launchd; then
+      launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+      for _ in 1 2 3 4 5; do launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break; sleep 1; done
+    elif user_systemd; then
+      systemctl --user stop "$unit" 2>/dev/null || true
+    elif [ -n "\${new_pid:-}" ]; then
+      kill "$new_pid" 2>/dev/null || true
+    fi
+    rm -rf "$app.failed"
+    if mv "$app" "$app.failed"; then
+      if mv "$app.old" "$app"; then
+        rm -rf "$app.failed"
+      else
+        mv "$app.failed" "$app" 2>/dev/null || true
+      fi
+    fi
+    [ -e "$app/bin/stillfail" ] && ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product"
+    if use_launchd; then
+      [ -f "$tmp/service.old" ] && cp "$tmp/service.old" "$plist"
+      launchctl enable "gui/$(id -u)/$label" 2>/dev/null || true
+      for _ in 1 2 3 4 5; do launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null && break; sleep 1; done
+    elif user_systemd; then
+      [ -f "$tmp/service.old" ] && cp "$tmp/service.old" "$unit_dir/$unit"
+      systemctl --user daemon-reload 2>/dev/null || true
+      systemctl --user restart "$unit" 2>/dev/null || true
+    elif [ -z "\${STILLFAIL_CONTAINER:-}" ]; then
+      nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
+      echo $! > "$data/stillfail.pid"
+    fi
+    echo "${say("cloud.install.restart.rolledBack", { why: "\${rb_why}" })}" >&2
+  fi
+  exit 1
+}
+
 if [ -z "$handed" ] && [ -n "$pid" ] && [ -n "$(said drain)" ] && [ -z "\${STILLFAIL_NO_DRAIN:-}" ]; then
   # Restarted: once no turn runs, so none is cut off (at most 10 minutes; it takes no new ones meanwhile).
   rm -f "$cur/run/drained"
@@ -802,8 +841,6 @@ for dp_pair in $dup_products; do
   if [ -L "$HOME/.local/bin/$dp" ]; then case "$(readlink "$HOME/.local/bin/$dp")" in "$data/app/"*) rm -f "$HOME/.local/bin/$dp" ;; esac; fi
 done
 [ -n "$swapped" ] || swap_app
-rm -rf "$app.old" "$data/app.before-replace"
-prune_node
 fi
 mkdir -p "$HOME/.local/bin"
 ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product"
@@ -813,13 +850,16 @@ rm -f "$data/uninstalled"
 if [ -n "$token" ]; then
   echo "${say("cloud.install.join")}"
   # (its data named: called as \`stillfail\`, the command takes ~/.stillfail, not another product's ~/.monoid)
-  STILLFAIL_DATA="$data" "$app/bin/stillfail" station enroll "$origin" "$token" --stay \${lock:+--lock "$lock"} \${rig:+--rig "\${rig#rig:}"}
+  if ! STILLFAIL_DATA="$data" "$app/bin/stillfail" station enroll "$origin" "$token" --stay \${lock:+--lock "$lock"} \${rig:+--rig "\${rig#rig:}"}; then
+    rollback_restart "enroll failed"
+  fi
 fi
 
 if [ -n "$handed" ]; then
   ensure_rescue
 elif use_launchd; then
   mkdir -p "$(dirname "$plist")"
+  [ -f "$plist" ] && cp "$plist" "$tmp/service.old"
   cp "$tmp/service" "$plist"
   started=""
   # (stopped from the app, the service is disabled: enabled, or bootstrap would load it and never start it)
@@ -828,14 +868,56 @@ elif use_launchd; then
     launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null && { started=yes; break; }
     sleep 2
   done
-  [ -n "$started" ] || { echo "${say("cloud.install.launchdFailed", { command: "launchctl bootstrap gui/$(id -u) ${plist}" })}" >&2; exit 1; }
+  if [ -z "$started" ]; then
+    echo "${say("cloud.install.launchdFailed", { command: "launchctl bootstrap gui/$(id -u) ${plist}" })}" >&2
+    rollback_restart "launchctl bootstrap"
+  fi
+  if [ -d "$app.old" ] && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
+    # Real launchd loaded the plist: verify the new station did not crash immediately after bootstrap.
+    start_ok=""
+    for _ in $(seq 1 "\${STILLFAIL_START_WAIT:-15}"); do
+      cur_started=$(said startedAt)
+      cur_pid=$(said pid)
+      if [ -n "$cur_started" ] && [ "$cur_started" != "$prev_started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
+        start_ok=yes
+        break
+      fi
+      lp=$(launchctl print "gui/$(id -u)/$label" 2>/dev/null || true)
+      case "$lp" in
+        *"pid = "*)
+          [ -z "$prev_started" ] && { start_ok=yes; break; }
+          ;;
+        *"last exit code = "*)
+          case "$lp" in
+            *"last exit code = 0"*) ;;
+            *) break ;;
+          esac
+          ;;
+      esac
+      sleep 1
+    done
+    if [ -z "$start_ok" ]; then
+      lp=$(launchctl print "gui/$(id -u)/$label" 2>/dev/null || true)
+      case "$lp" in
+        *"pid = "*) ;;
+        *) rollback_restart "launchd service failed to stay running" ;;
+      esac
+    fi
+  fi
 else
   if user_systemd; then
     mkdir -p "$unit_dir"
+    [ -f "$unit_dir/$unit" ] && cp "$unit_dir/$unit" "$tmp/service.old"
     cp "$tmp/service" "$unit_dir/$unit"
-    systemctl --user daemon-reload
-    systemctl --user enable "$unit" >/dev/null 2>&1
-    systemctl --user restart "$unit"
+    if ! { systemctl --user daemon-reload && systemctl --user enable "$unit" >/dev/null 2>&1 && systemctl --user restart "$unit"; }; then
+      rollback_restart "systemctl restart"
+    fi
+    if [ -d "$app.old" ]; then
+      unit_state=$(systemctl --user show -p ActiveState --value "$unit" 2>/dev/null || true)
+      if [ "$unit_state" = failed ] || [ "$unit_state" = inactive ]; then
+        rollback_restart "systemd unit \${unit_state}"
+      fi
+    fi
     # Also with no one logged in (a server): the user's services start with the machine.
     loginctl enable-linger "$(id -un)" 2>/dev/null || lingering="no"
   elif [ -n "\${STILLFAIL_CONTAINER:-}" ]; then
@@ -843,9 +925,22 @@ else
     in_container="yes"
   else
     nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
-    echo $! > "$data/stillfail.pid"
+    new_pid=$!
+    echo "$new_pid" > "$data/stillfail.pid"
+    if [ -d "$app.old" ]; then
+      sleep "\${STILLFAIL_NOHUP_WAIT:-1}"
+      if ! kill -0 "$new_pid" 2>/dev/null; then
+        if ! wait "$new_pid" 2>/dev/null; then
+          rollback_restart "station exited on start"
+        fi
+      fi
+    fi
     no_service="yes"
   fi
+fi
+if [ -z "$handed" ]; then
+  rm -rf "$app.old" "$data/app.before-replace"
+  prune_node
 fi
 [ -n "$handed" ] || ensure_rescue
 

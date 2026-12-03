@@ -592,3 +592,65 @@ test("RescueTakesOver: a console rescue or one of the other machine is replaced,
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the Windows non-handoff restart backs up the Scheduled Task, cleans old files only after startup, and defines RollbackRestart", () => {
+  const script = windowsInstallScript("https://ember.test", "stable", "en");
+  assert.match(script, /Export-ScheduledTask -TaskName \$task/);
+  assert.match(script, /^function RollbackRestart\(\[string\]\$why\)/m);
+  assert.match(script, /Register-ScheduledTask -TaskName \$task -Xml \$prevTaskXml -Force/);
+  assert.match(script, /rolled back to the previous version/);
+  // CleanupOld must be called ONLY after the non-handoff start block (never right after Swap!).
+  const startIdx = script.indexOf("Register-ScheduledTask -TaskName $task -Action $action");
+  const cleanupCallIdx = script.indexOf("\nCleanupOld\n");
+  assert.ok(startIdx > 0 && cleanupCallIdx > startIdx, "CleanupOld must run after station startup succeeds");
+});
+
+test("Windows RollbackRestart restores the previous app directory and Scheduled Task XML on startup failure", { skip: !powershell && "no PowerShell" }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "win-rollback-"));
+  try {
+    const script = windowsInstallScript("https://ember.test", "stable", "en");
+    const fn = /^function RollbackRestart\(\[string\]\$why\)[\s\S]*?^\}$/m.exec(script)?.[0];
+    assert.ok(fn);
+    const appDir = join(dir, "app");
+    const oldDir = join(dir, "app.old-1");
+    mkdirSync(appDir, { recursive: true });
+    mkdirSync(oldDir, { recursive: true });
+    writeFileSync(join(appDir, "VERSION"), "broken-new\n");
+    writeFileSync(join(oldDir, "VERSION"), "good-old\n");
+    const logFile = join(dir, "ops.log");
+    const file = join(dir, "rb.ps1");
+    writeFileSync(
+      file,
+      "\ufeff" +
+        [
+          "$ErrorActionPreference = 'Stop'",
+          `$app = '${appDir.replaceAll("'", "''")}'`,
+          `$swap = @{ aside = '${oldDir.replaceAll("'", "''")}'; done = $true }`,
+          "$haveTask = $true",
+          "$task = 'still.fail station'",
+          "$prevTaskXml = '<Task>previous-xml</Task>'",
+          "$arguments = 'run'",
+          "$ours = { @() }",
+          `function Stop-ScheduledTask { param($TaskName, $ErrorAction) Add-Content -LiteralPath '${logFile.replaceAll("'", "''")}' -Value "stop:$TaskName" }`,
+          `function Register-ScheduledTask { param($TaskName, $Xml, [switch]$Force) Add-Content -LiteralPath '${logFile.replaceAll("'", "''")}' -Value "register:$TaskName:$Xml" }`,
+          `function Start-ScheduledTask { param($TaskName) Add-Content -LiteralPath '${logFile.replaceAll("'", "''")}' -Value "start:$TaskName" }`,
+          "function Fail([string]$t) { Write-Error $t; exit 1 }",
+          fn,
+          "RollbackRestart 'task start failed'",
+        ].join("\n"),
+    );
+    const ran = spawnSync(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], {
+      encoding: "utf8",
+    });
+    assert.equal(ran.status, 1, ran.stdout + ran.stderr);
+    assert.match(ran.stderr, /rolled back to the previous version/);
+    assert.equal(readFileSync(join(appDir, "VERSION"), "utf8"), "good-old\n", "previous app directory restored");
+    assert.equal(existsSync(oldDir), false, "old backup moved back into place");
+    const ops = readFileSync(logFile, "utf8");
+    assert.match(ops, /stop:still\.fail station/);
+    assert.match(ops, /register:still\.fail station:<Task>previous-xml<\/Task>/);
+    assert.match(ops, /start:still\.fail station/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -464,7 +464,57 @@ if (-not $Token -and $station -and $sameTask -and $said.handoff -eq 1) {
   }
 }
 
+# By <app> in their command lines: the release's, and one moved aside (app.old-…) on a handover or rollback.
+$ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe', 'stillfail-station-pion.exe' } }
+$prevStarted = if ($said) { $said.startedAt } else { $null }
+$prevTaskXml = $null
+
+function CleanupOld {
+  & $old
+  Remove-Item -LiteralPath (Join-Path $data 'app.before-replace') -Recurse -Force -ErrorAction SilentlyContinue
+  # The Nodes no release here runs on any more: all of them once it runs on none.
+if ($nodeDir) {
+  Get-ChildItem (Join-Path $data 'node') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $nodeDir } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+} else {
+  Remove-Item -LiteralPath (Join-Path $data 'node') -Recurse -Force -ErrorAction SilentlyContinue
+}
+}
+
+function RollbackRestart([string]$why) {
+  if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) {
+    if ($haveTask) { Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue }
+    & $ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $failed = $app + '.failed'
+    Remove-Item $failed -Recurse -Force -ErrorAction SilentlyContinue
+    try {
+      Move-Item $app $failed
+      Move-Item $swap.aside $app
+      Remove-Item $failed -Recurse -Force -ErrorAction SilentlyContinue
+    } catch {
+      if (-not (Test-Path $app) -and (Test-Path $failed)) { Move-Item $failed $app -ErrorAction SilentlyContinue }
+      throw
+    }
+    if ($prevTaskXml) {
+      try {
+        Register-ScheduledTask -TaskName $task -Xml $prevTaskXml -Force | Out-Null
+        Start-ScheduledTask -TaskName $task
+      } catch {}
+    } else {
+      $prevLaunch = Join-Path $app 'mesh\\target\\release\\stillfail-station-w.exe'
+      if (-not (Test-Path -LiteralPath $prevLaunch)) { $prevLaunch = Join-Path $app 'mesh\\target\\release\\stillfail-station.exe' }
+      if (Test-Path -LiteralPath $prevLaunch) {
+        try { Start-Process -FilePath $prevLaunch -ArgumentList $arguments -WindowStyle Hidden } catch {}
+      }
+    }
+    Fail (__SAY(cloud.install.restart.rolledBack, why=$why))
+  }
+  Fail $why
+}
+
 if (-not $handed) {
+  if ($haveTask) {
+    try { $prevTaskXml = Export-ScheduledTask -TaskName $task -ErrorAction Stop } catch { $prevTaskXml = $null }
+  }
   # Restarted once no turn runs (at most 10 minutes; it takes no new ones meanwhile), where the launcher drains.
   if ($station -and $said.drain -eq 1 -and -not $env:STILLFAIL_NO_DRAIN) {
     Remove-Item (Join-Path $run 'drained') -ErrorAction SilentlyContinue
@@ -482,8 +532,6 @@ if (-not $handed) {
     Say (__SAY(cloud.install.win.stopping))
     if ($haveTask) { Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue }
     if ($station) { Stop-Process -Id $station.ProcessId -Force -ErrorAction SilentlyContinue }
-    # By <app> in their command lines: the release's, and one moved aside (app.old-…) on a handover that failed.
-    $ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe', 'stillfail-station-pion.exe' } }
     $deadline = (Get-Date).AddSeconds(30)
     while ((& $ours) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
     & $ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -496,14 +544,6 @@ if (-not $handed) {
     }
   }
   if (-not $swap.done) { Swap }
-}
-& $old
-Remove-Item -LiteralPath (Join-Path $data 'app.before-replace') -Recurse -Force -ErrorAction SilentlyContinue
-# The Nodes no release here runs on any more: all of them once it runs on none.
-if ($nodeDir) {
-  Get-ChildItem (Join-Path $data 'node') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $nodeDir } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-} else {
-  Remove-Item -LiteralPath (Join-Path $data 'node') -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # Where a .cmd names a path (station/src/platform/windows.ts cmdPath, the same rule): cmd reads the file in the
@@ -564,25 +604,65 @@ if ($Token) {
   $pin = if ($Lock) { @('--lock', $Lock) } else { @() }
   if ($Rig) { $pin += @('--rig', $Rig.Substring(4)) }
   & (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe') enroll $origin $Token --stay --data $data @pin
-  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  if ($LASTEXITCODE -ne 0) {
+    if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) { RollbackRestart ("enroll exited with " + $LASTEXITCODE) }
+    exit $LASTEXITCODE
+  }
 }
 
 # At sign-in, with no window; started again a minute after it ends (the launcher itself starts its station again). A
 # station handed over runs on as its task started it.
 $taskSaid = __SAY(cloud.install.win.task, task=$task)
-if (-not $handed) { try {
-  $action = New-ScheduledTaskAction -Execute $launch -Argument $arguments -WorkingDirectory $data
-  $trigger = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
-  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -StartWhenAvailable
-  $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel $runLevel
-  Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
-  Start-ScheduledTask -TaskName $task
-} catch {
-  $why = $_.Exception.Message
-  [Console]::Error.WriteLine(__SAY(cloud.install.win.taskFailed, why=$why))
-  Start-Process -FilePath $launch -ArgumentList $arguments -WindowStyle Hidden
-  $taskSaid = $null
-} }
+if (-not $handed) {
+  $startedProc = $null
+  $usedTask = $false
+  try {
+    $action = New-ScheduledTaskAction -Execute $launch -Argument $arguments -WorkingDirectory $data
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -StartWhenAvailable
+    $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel $runLevel
+    Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
+    Start-ScheduledTask -TaskName $task
+    $usedTask = $true
+  } catch {
+    $why = $_.Exception.Message
+    [Console]::Error.WriteLine(__SAY(cloud.install.win.taskFailed, why=$why))
+    try {
+      $startedProc = Start-Process -FilePath $launch -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    } catch {
+      RollbackRestart $_.Exception.Message
+    }
+    $taskSaid = $null
+  }
+  if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) {
+    if ($startedProc) {
+      $waitMs = if ($env:STILLFAIL_START_WAIT_MS) { [int]$env:STILLFAIL_START_WAIT_MS } else { 2000 }
+      Start-Sleep -Milliseconds $waitMs
+      if ($startedProc.HasExited -and $startedProc.ExitCode -ne 0) {
+        RollbackRestart ("station exited with " + $startedProc.ExitCode)
+      }
+    } elseif ($usedTask -and $prevStarted) {
+      $waitSec = if ($env:STILLFAIL_START_WAIT_SEC) { [int]$env:STILLFAIL_START_WAIT_SEC } else { 30 }
+      $deadline = (Get-Date).AddSeconds($waitSec)
+      $healthy = $false
+      while ((Get-Date) -lt $deadline) {
+        $now = Said
+        if ($now -and $now.startedAt -ne $prevStarted -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue)) {
+          $healthy = $true
+          break
+        }
+        Start-Sleep -Milliseconds 500
+      }
+      if (-not $healthy) {
+        $live = @(& $ours)
+        if ($live.Count -eq 0) {
+          RollbackRestart 'scheduled task station failed to start'
+        }
+      }
+    }
+  }
+}
+CleanupOld
 EnsureRescue
 
 Say ''
