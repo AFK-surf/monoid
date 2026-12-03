@@ -794,16 +794,26 @@ service_written=""
 stopped_prev=""
 is_our_station_pid() {
   cmd_s=$(ps -p "$1" -o command= 2>/dev/null || true)
-  case "$cmd_s" in
-    *"$app/bin/stillfail"*|*"$data/app/bin/stillfail"*|*"$app/mesh/"*|*"$data/app/mesh/"*) return 0 ;;
-    *stillfail-station*)
-      case "$cmd_s" in
-        *"$data"*|*"$cur"*) return 0 ;;
-        *"--data "*|*"/app/"*) return 1 ;;
-        *) return 0 ;;
-      esac ;;
-    *) return 1 ;;
-  esac
+  [ -n "$cmd_s" ] || return 1
+  printf '%s\\n' "$cmd_s" | awk -v app="$app" -v data="$data" -v cur="$cur" '
+    {
+      for (i = 1; i <= NF; i++) {
+        if ($i == "--data" && i < NF && $(i+1) != data && $(i+1) != cur) exit 1
+        if ($i == "--app" && i < NF && $(i+1) != app && $(i+1) != data "/app") exit 1
+        if (index($i, "--data=") == 1 && substr($i, 8) != data && substr($i, 8) != cur) exit 1
+        if (index($i, "--app=") == 1 && substr($i, 7) != app && substr($i, 7) != data "/app") exit 1
+      }
+      exe = $1
+      base = exe; sub(/^.*\\//, "", base)
+      if ((base == "sh" || base == "dash" || base == "bash") && NF >= 2) {
+        exe = $2
+      }
+      if (exe == app "/bin/stillfail" || exe == data "/app/bin/stillfail" || exe == app "/mesh/target/release/stillfail-station" || exe == data "/app/mesh/target/release/stillfail-station") exit 0
+      ebase = exe; sub(/^.*\\//, "", ebase)
+      if (ebase == "stillfail-station" && index(exe, "/app/") == 0) exit 0
+      exit 1
+    }
+  '
 }
 stop_pid() {
   sp="$1"

@@ -1988,17 +1988,28 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
     assert.equal(existsSync(oldExited), true, "macOS launchd migration stopped existing nohup process before bootstrap");
     assert.equal(existsSync(join(mData, "stillfail.pid")), false, "stale stillfail.pid removed");
 
-    // 3. Stale reused PID in stillfail.pid belonging to an unrelated process must NEVER receive TERM or KILL.
-    const bystander = spawn("sleep", ["30"], { stdio: "ignore" });
+    // 3. Stale reused PID in stillfail.pid belonging to an unrelated process, a tail reading our binary path,
+    //    or a sibling station with a shared path prefix (.stillfail-secondary) must NEVER receive TERM or KILL.
+    const sibDir = join(mm.home, ".stillfail-secondary");
+    mkdirSync(join(sibDir, "app", "mesh", "target", "release"), { recursive: true });
+    const sibBin = join(sibDir, "app", "mesh", "target", "release", "stillfail-station");
+    writeFileSync(sibBin, "#!/bin/sh\nwhile :; do sleep 0.2; done\n", { mode: 0o755 });
+    const bystanders = [
+      { label: "sleep", proc: spawn("sleep", ["30"], { stdio: "ignore" }) },
+      { label: "tail-bin", proc: spawn("tail", ["-f", join(mData, "app", "bin", "stillfail")], { stdio: "ignore" }) },
+      { label: "sibling-prefix-launcher", proc: spawn(sibBin, ["--app", join(sibDir, "app"), "--data", sibDir], { stdio: "ignore" }) },
+    ];
     try {
-      writeFileSync(join(mData, "stillfail.pid"), `${bystander.pid}\n`);
-      const mr2 = mm.run([], { STILLFAIL_START_WAIT: "0" });
-      assert.equal(mr2.status, 0, mr2.out);
-      let alive = false;
-      try { process.kill(bystander.pid!, 0); alive = true; } catch {}
-      assert.equal(alive, true, "unrelated process whose PID collided with stale stillfail.pid was not signaled");
+      for (const { label, proc } of bystanders) {
+        writeFileSync(join(mData, "stillfail.pid"), `${proc.pid}\n`);
+        const mr2 = mm.run([], { STILLFAIL_START_WAIT: "0" });
+        assert.equal(mr2.status, 0, `${label}: ${mr2.out}`);
+        let alive = false;
+        try { process.kill(proc.pid!, 0); alive = true; } catch {}
+        assert.equal(alive, true, `${label}: unrelated/sibling process whose PID collided with stale stillfail.pid was not signaled`);
+      }
     } finally {
-      try { bystander.kill("SIGKILL"); } catch {}
+      for (const { proc } of bystanders) { try { proc.kill("SIGKILL"); } catch {} }
     }
   } finally {
     if (oldMacPid) { try { process.kill(oldMacPid, "SIGKILL"); } catch {} }
